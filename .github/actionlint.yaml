@@ -11,3 +11,5 @@ self-hosted-runner:
     - boat
     - boat-large
     - boat-xlarge
+    - pill-linux-arm64-32c
+    - pill-macos-15-xlarge
