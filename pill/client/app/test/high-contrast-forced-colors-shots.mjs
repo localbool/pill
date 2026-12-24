@@ -50,12 +50,15 @@ export async function at(app, { width, height, finger, mode, scheme, forced, has
 
 const PAGE = `!!document.querySelector('.us-page #us-t')?.textContent`;
 export const HARNESS = { name: "harness", hash: "#/settings/models/claude-code", ready: `${PAGE} && !!document.querySelector('.us-page .hx-seg') && !!document.querySelector('.us-page .u-btn')` };
+/** Every sheet where it stands: it opens from 98.5% of its size, and on a busy machine is still growing after any fixed wait. */
+const still = (app) => app.until(`[...document.querySelectorAll('.u-sheet-in')].every((e) => e.getAnimations().every((a) => a.playState !== 'running'))`, 15_000);
 /** WhatsApp's setup sheet: "Can do" is a choice, its foot a primary button beside a second one. */
 export const SETUP = { name: "setup", hash: "#/settings/integrations/wacli", ready: `${PAGE} && !!document.querySelector('.us-page .u-btn.pri')` };
 export async function openSetup(app) {
   await app.run(`(document.querySelector('.us-page .u-btn.pri').click(), true)`);
   await app.until(`!!document.querySelector('.u-sheet .u-seg') && !!document.querySelector('.u-sheet .u-sheet-f .u-btn')`, 15_000);
   await wait(500);
+  await still(app);
 }
 
 /** A new Home discussion: the model's and the place's chips, buttons of the kit's own, in the composer's bar. */
@@ -199,6 +202,7 @@ export function scenes(ids) {
 export async function atScene(app, o, scene) {
   await at(app, { ...o, hash: scene.hash, ready: scene.ready });
   await opened(app, scene);
+  await still(app);
   if (scene.act) await scene.act(app);
 }
 
