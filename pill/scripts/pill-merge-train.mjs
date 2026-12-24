@@ -1510,11 +1510,6 @@ export function planVerification(files, fs, plan = {}) {
       for (const ws of workspacesUnder(root || ".", fs)) wholeWorkspaces.add(ws);
       continue;
     }
-    // Rust sources, manifests and build scripts; and any other file inside a crate but what is never compiled in
-    // (neverCompiledIn: docs, git's files, entitlements):
-    // assets, fixtures, templates, migrations, schemas, fonts... are compiled in (include_bytes!, include_str!,
-    // sqlx::migrate!, tauri-build), so they plan that crate's clippy and tests like its src/ does.
-    const rustish = /\.(rs|toml)$|(^|\/)Cargo\.lock$|(^|\/)build\.rs$/.test(file) || /(^|\/)(src|tests|benches|examples)\//.test(file);
     // Files other crates compile in (COMPILED_IN_ELSEWHERE: pill/harnesses/*.json, pill/providers/prices.json,
     // another crate's src/ by include_str! or #[path]...): those crates too, Markdown included.
     for (const dir of compiledInBy(file)) {
@@ -1539,8 +1534,8 @@ export function planVerification(files, fs, plan = {}) {
       else if (target.bin) r.bins.add(target.bin);
       else r.lib.add(target.lib);
     }
-    if (!rustish && neverCompiledIn(file)) continue;
-    const crate = rustish ? crateOf(file, fs) : crateOfCached(file);
+    if (!plansOwnCrate(file)) continue;
+    const crate = crateOfCached(file);
     if (crate) {
       touch(crate, file);
       const root = file === crate.workspace || file === crate.workspace.replace(/Cargo\.toml$/, "Cargo.lock");
@@ -1981,6 +1976,19 @@ export const COMPILED_IN_FILES = Object.freeze(["pill/desktop/Pill.entitlements"
 export function neverCompiledIn(file) {
   if (COMPILED_IN_DIRS.test(file) || COMPILED_IN_FILES.includes(file)) return false;
   return /\.(md|mdx|markdown)$/i.test(file) || /(^|\/)\.git(ignore|attributes)$/.test(file) || /\.entitlements$/.test(file);
+}
+
+/**
+ * Whether a change to `file` plans the clippy and tests of the crate it is in:
+ * Rust sources, manifests and build scripts, anything under `src/`, `tests/`,
+ * `benches/` or `examples/` (Markdown an include_str! beside lib.rs reads
+ * too), and any other file but what is never compiled in (neverCompiledIn):
+ * assets, fixtures, templates, migrations, schemas, fonts... are compiled in
+ * (include_bytes!, include_str!, sqlx::migrate!, tauri-build). The drift guard
+ * (COMPILED_IN_GUARD) holds every file a crate compiles in of its own to this.
+ */
+export function plansOwnCrate(file) {
+  return /\.(rs|toml)$|(^|\/)Cargo\.lock$/.test(file) || /(^|\/)(src|tests|benches|examples)\//.test(file) || !neverCompiledIn(file);
 }
 
 /**

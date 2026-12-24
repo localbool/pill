@@ -67,6 +67,7 @@ import {
   messagesOf,
   packageName,
   parseArgs,
+  plansOwnCrate,
   planVerification,
   priorityRank,
   selectBatch,
@@ -4113,6 +4114,11 @@ test("#32689 R3 compiled-in files outside src/ (assets, fixtures, templates, mig
   assert.equal(neverCompiledIn("pill/desktop/Pill.entitlements"), false);
   // A Markdown file under src/ (include_str! prompts) still plans the crate, as before.
   assert.deepEqual(names(["pill/crates/hub/src/prompts/x.md"]), ["rust: clippy pill-hub", "rust: tests pill-hub"]);
+  // One beside lib.rs too, in no compiled-in folder: by src/ alone, which the drift guard goes by as well (plansOwnCrate).
+  assert.deepEqual(names(["pill/crates/hub/src/guide.md"]), ["rust: clippy pill-hub", "rust: tests pill-hub"]);
+  assert.equal(neverCompiledIn("pill/crates/hub/src/guide.md"), true);
+  assert.equal(plansOwnCrate("pill/crates/hub/src/guide.md"), true);
+  assert.equal(plansOwnCrate("pill/crates/hub/guide.md"), false, "beside Cargo.toml: COMPILED_IN_FILES names one a crate compiles in");
   // M1 keeps such branches out of C-leaf.
   assert.equal(isLeafCandidate(["pill/crates/hub/assets/fonts/Inter.ttf"]), false);
 });
@@ -4332,7 +4338,7 @@ test("#32818 M2 compiledInBy: exact files and whole folders, sorted, de-duplicat
 
 // The drift guard's title, built from COMPILED_IN_GUARD.pattern so the step planVerification plans runs it (and,
 // by the self-check below, only it).
-const GUARD_TITLE = `#32818 M2 ${COMPILED_IN_GUARD.pattern}: every include_str!/include_bytes!/include! and #[path] in the tree that reaches outside its crate is in COMPILED_IN_ELSEWHERE, nested ones too, and every CARGO_MANIFEST_DIR read outside it in RUNTIME_READS`;
+const GUARD_TITLE = `#32818 M2 ${COMPILED_IN_GUARD.pattern}: every include_str!/include_bytes!/include! and #[path] in the tree that reaches outside its crate is in COMPILED_IN_ELSEWHERE, nested ones too, every one inside it plans that crate, and every CARGO_MANIFEST_DIR read outside it is in RUNTIME_READS`;
 
 const normPath = (p) => p.split("/").reduce((out, part) => (part === ".." ? out.slice(0, -1) : part === "." || part === "" ? out : [...out, part]), []).join("/");
 // A crate folder's COMPILED_IN_ELSEWHERE covers `target`: the file, or the folder an entry names.
@@ -4362,7 +4368,8 @@ test(GUARD_TITLE, () => {
 
   // Compiled in: include macros and #[path]s, through #[path]/include! targets for the crate including them.
   const missing = new Set();
-  const refs = compiledInScan(sources, { readText, crateDirOf });
+  const own = new Set();
+  const refs = compiledInScan(sources, { readText, crateDirOf, inCrate: (target) => own.add(target) });
   for (const { src, crate, target, via } of refs) {
     if (!crate || !compiledInto(target, crate)) missing.add(`${src} -> ${target} (${crate || "no crate"}${via.length > 1 ? `, included by ${via.slice(0, -1).join(" <- ")}` : ""})`);
   }
@@ -4373,6 +4380,12 @@ test(GUARD_TITLE, () => {
     assert.ok(existsSync(join(root, path)), `${path} is in the tree`);
     for (const dir of crates) assert.ok(isCrate(dir), `${dir} is a crate`);
   }
+  // And a file its own crate compiles in plans that crate, by the planner's own rule. A ref in a comment or a
+  // test's Rust text may name no file.
+  assert.ok(own.size > 100, `the scan found ${own.size} includes inside their crate: is it reading the tree?`);
+  const unplanned = [...own].filter((f) => existsSync(join(root, f)) && !plansOwnCrate(f));
+  assert.deepEqual(unplanned, [], "add these to COMPILED_IN_FILES in pill-merge-train.mjs");
+  for (const f of COMPILED_IN_FILES) assert.ok(own.has(f), `${f} is still compiled in`);
 
   // Read at run time: CARGO_MANIFEST_DIR joins outside the crate are planned (COMPILED_IN_ELSEWHERE: the whole
   // crate; RUNTIME_READS: the reading target) or left to CI by name (RUNTIME_READS_LEFT_TO_CI).
@@ -4406,28 +4419,6 @@ test(GUARD_TITLE, () => {
   const tree = treeFs(root);
   const problems = [...new Set(RUNTIME_READS.flatMap(([, srcs]) => srcs))].map((src) => readerTargetProblem(src, tree)).filter(Boolean);
   assert.deepEqual(problems, [], "fix runtimeReadTarget, or the reader's entry in RUNTIME_READS");
-});
-
-test("no crate compiles in a file of its own that neverCompiledIn leaves out of its checks", () => {
-  const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
-  if (!existsSync(join(root, "pill/desktop/Cargo.toml"))) return; // not run from a pill checkout
-  const included = new Set();
-  const walk = (dir) => {
-    for (const name of readdirSync(join(root, dir))) {
-      if (name.startsWith(".") || name === "target" || name === "node_modules") continue;
-      const rel = `${dir}/${name}`;
-      if (lstatSync(join(root, rel)).isDirectory()) walk(rel);
-      else if (name.endsWith(".rs")) {
-        for (const m of readFileSync(join(root, rel), "utf8").matchAll(/\binclude_(?:str|bytes)!\s*\(\s*"([^"]+)"/g)) included.add(normPath(`${dir}/${m[1]}`));
-      }
-    }
-  };
-  for (const top of ["crates", "pill"]) if (existsSync(join(root, top))) walk(top);
-  assert.ok(included.size > 100, `the scan found ${included.size} includes: is it reading the tree?`);
-  // One from outside its crate is planned by COMPILED_IN_ELSEWHERE (the drift guard above).
-  const left = [...included].filter((f) => existsSync(join(root, f)) && neverCompiledIn(f) && compiledInBy(f).length === 0);
-  assert.deepEqual(left, [], "add these to COMPILED_IN_FILES in pill-merge-train.mjs");
-  for (const f of COMPILED_IN_FILES) assert.ok(included.has(f), `${f} is still compiled in`);
 });
 
 test("#33453 M1 COMPILED_IN_GUARD.pattern names exactly one test of this file, the drift guard", () => {
@@ -4469,11 +4460,12 @@ function compiledInRefs(text) {
 // A source's refs are its own crate's; through a `#[path]` module or include! target outside that crate, the
 // target's refs are the including crate's too (CARGO_MANIFEST_DIR is the including crate's; a file-relative
 // path stays relative to the target), and so on down. `via`: the chain of files, the source first. A file
-// already in the chain is not entered again (a cycle), nor is one inside the crate (its own walk scans it).
+// already in the chain is not entered again (a cycle), nor is one inside the crate (its own walk scans it):
+// `inCrate`, when given, hears of each of those.
 // A `#[path]` module's own `mod x;` children (no #[path] of their own) are compiled in with it, and theirs in turn:
 // rustc treats every #[path] file as a mod.rs, so its children are its siblings (`x.rs`, `x/mod.rs`); a child
 // `x.rs`'s are in `x/`. (An include! target's `mod`s, and a `mod` inside an inline `mod a { }`, are not followed.)
-function compiledInScan(sources, { readText, crateDirOf }) {
+function compiledInScan(sources, { readText, crateDirOf, inCrate = () => {} }) {
   const out = [];
   // `modRs`: a module file whose children are its siblings (true), or in the folder named as it (false); null: no module.
   const visit = (file, crate, via, modRs = null) => {
@@ -4481,7 +4473,10 @@ function compiledInScan(sources, { readText, crateDirOf }) {
     if (text == null) return;
     for (const ref of compiledInRefs(text)) {
       const target = normPath(`${ref.from === "manifest" ? crate : dirname(file)}/${ref.path}`);
-      if (crate && target.startsWith(`${crate}/`)) continue; // its own crate's file: crateOf finds it
+      if (crate && target.startsWith(`${crate}/`)) {
+        inCrate(target); // its own crate's file: crateOf finds it
+        continue;
+      }
       out.push({ src: file, crate, target, via });
       if (ref.source && target.endsWith(".rs") && !via.includes(target)) visit(target, crate, [...via, target], ref.module ? true : null);
     }

@@ -27,10 +27,11 @@
 # questions and System Settings is "Pill Node", it has Pill's icon, it is a UI
 # element (LSUIElement: no Dock icon), and
 # its Info.plist says why it asks for each thing pill-node.entitlements lets
-# it ask for (NODE_PURPOSES below: Automation, Calendars, Contacts, the
-# microphone, Reminders). As the responsible app it is asked on behalf of the
-# node and every agent it starts, and macOS refuses a request with no purpose
-# string outright.
+# it ask for (Automation, Calendars, Contacts, Reminders) and for the folders
+# macOS guards: NODE_PURPOSES below. (The microphone's is checked for both
+# apps, above.) As the responsible app it is asked on behalf of the node and
+# every agent it starts, and macOS refuses a request with no purpose string
+# outright.
 #
 #   pill/scripts/check-macos-app.sh <Pill.app | PillNode.app>
 #
