@@ -3,7 +3,9 @@
 // (itm_01MAHZYGQ4GG15WCJYGVW7K3NA). There each control takes the system's own colours, as the kit's do
 // (high-contrast-forced-colors.test.mjs); what holds others keeps the browser's and takes a frame. Never by an outline
 // (no-focus-outline.css takes those off whatever has the focus), never outside the media query, nothing moved. Read from
-// the stylesheet, then (CHROME set) from the running app: every control of every scene, at rest, focused and pointed at.
+// the stylesheet, then (CHROME set) from the running app: every control of every scene, at rest, focused and pointed at, with
+// the app's mode the system's and against it (Pill starts Dark whatever the system's: a tone of its own left under the
+// system's ink then reads as nothing, and one that matches it hides).
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -11,7 +13,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { MODES, VIEWS, wait } from "./high-contrast-forced-colors-shots.mjs";
-import { SCENES, openGuide, openScene } from "./onboarding-forced-colors-shots.mjs";
+import { SCENES, clear, openGuide, openScene } from "./onboarding-forced-colors-shots.mjs";
 
 const J = JSON.stringify;
 const live = !!process.env.CHROME;
@@ -52,7 +54,7 @@ test("under forced colors the guide names the system's colours alone, and only t
 });
 
 test("only a control opts out of the forced colors, never what holds others", () => {
-  const LEAF = /^(?:(?:button)?\.onb-(?:btn|ib|chip|seg|st|sw|in|mr|rl)\b|\.btn\b|\.chip\b|select\b|i\b|\[data-slot="segmented-control-item"\]|\[aria-current="true"\])/;
+  const LEAF = /^(?:(?:button)?\.onb-(?:btn|ib|chip|seg|st|sw|in|mr|rl)\b|button:hover$|\.btn\b|\.chip\b|select\b|\.sel-v\b|i\b|\[data-slot="segmented-control-item"\]|\[aria-current="true"\])/;
   const out = RULES.filter((r) => /forced-color-adjust:none/.test(r.body)).flatMap((r) => r.on);
   assert.ok(out.length > 12, `${out.length} opt out`);
   for (const sel of out) assert.match(sel.split(/[\s>]+/).at(-1), LEAF, sel);
@@ -60,10 +62,14 @@ test("only a control opts out of the forced colors, never what holds others", ()
 });
 
 test("a frame's 1px comes out of its own padding, and no control changes its size", () => {
-  const framed = RULES.filter((r) => /(?:^|;)border(?:-top)?:/.test(r.body));
-  assert.ok(framed.length >= 5);
-  for (const r of framed) assert.match(r.body, /padding(?:-top)?:|position:absolute;inset:0/, r.on.join());
-  for (const r of RULES.filter((x) => !framed.includes(x))) assert.doesNotMatch(r.body, /(?:^|;)(?:(?:min-|max-)?(?:width|height)|padding|margin|font|gap)[\w-]*:/, r.on.join());
+  const framed = RULES.filter((r) => /(?:^|;)border:/.test(r.body));
+  assert.ok(framed.length >= 11);
+  for (const r of framed) assert.match(r.body, /padding:|position:absolute;inset:0/, r.on.join());
+  // Padding alone only where it shrinks what is painted inside a box that stands (`content-box`): the live test holds the box.
+  const clipped = RULES.filter((r) => /background-clip:content-box/.test(r.body));
+  assert.deepEqual(clipped.flatMap((r) => r.on), ['.onb .onb-mini .onb-rl[aria-current="true"]']);
+  for (const r of clipped) assert.doesNotMatch(r.body, /(?:^|;)(?:(?:min-|max-)?(?:width|height)|margin|font|gap)[\w-]*:/);
+  for (const r of RULES.filter((x) => !framed.includes(x) && !clipped.includes(x))) assert.doesNotMatch(r.body, /(?:^|;)(?:(?:min-|max-)?(?:width|height)|padding|margin|font|gap)[\w-]*:/, r.on.join());
 });
 
 const CLEAR = "rgba(0, 0, 0, 0)";
@@ -102,20 +108,36 @@ const HELD = (s) => {
     [".onb-sw", s.ButtonFace, null, HAIR(s.ButtonBorder), s.ButtonText],
     [`.onb-in${OFF}`, s.Field, s.GrayText, HAIR(s.GrayText)],
     [".onb-in", s.Field, s.FieldText, HAIR(s.ButtonBorder)],
-    [".onb-lanes > i.c", s.Highlight, null, "none"],
+    [".onb-lanes > i.c", s.Highlight, null, `${s.Highlight} 0px 0px 0px 1px`],
     [":is(.onb-lanes > i.d, .onb-who .trk > i.k)", s.CanvasText, null, HAIR(s.CanvasText)],
     [":is(.onb-lanes, .onb-who .trk) > i", CLEAR, null, HAIR(s.CanvasText)],
     ['.onb-mini :is(.onb-mr[aria-current="page"], .onb-rl[aria-current="true"], .onb-dock [aria-current="true"])', ...made],
+    [`.onb-hx .btn.pri.dng${OFF}`, ...dead],
+    [".onb-hx .btn.pri.dng", ...made],
+    [`.onb-pairw .ppab .btn.ton${OFF}`, ...dead],
+    [".onb-pairw .ppab .btn.ton", ...face],
     [`:is(.onb-hx, .onb-pairw) .btn${OFF}`, ...dead],
     [":is(.onb-hx, .onb-pairw) .btn.pri", ...made],
     [":is(.onb-hx, .onb-pairw) .btn", ...face],
     ['.onb-hx .pks .chip[aria-pressed="true"]', ...made],
     [".onb-hx .pks .chip", ...face],
-    [".onb-hx .sel > select", s.Field, s.FieldText, HAIR(s.ButtonBorder)],
+    [`.onb-hx .sel.hx-sel > select${OFF}`, s.Field, s.GrayText, HAIR(s.GrayText)],
+    [".onb-hx .sel.hx-sel > select", s.Field, s.FieldText, HAIR(s.ButtonBorder)],
+    [`.onb-hx .stf .sel > select${OFF}`, s.Field, s.GrayText, HAIR(s.GrayText)],
+    [".onb-hx .stf .sel > select", s.Field, s.FieldText, HAIR(s.ButtonBorder)],
+    [`.onb-hx .sel > select${OFF} ~ .sel-v`, CLEAR, s.GrayText, "none"],
+    [".onb-hx .sel > .sel-v", CLEAR, s.FieldText, "none"],
   ];
 };
-/** What holds others: its own frame, the browser's colours for it and all inside. */
-const FRAMES = [[".onb-hr.open", 4], [".onb-pairw", 4], [".onb-ck .sub.onb-hx", 4], [".onb-relay", 4], [".onb-prompt", 4], [".onb-sheet-in", 1]];
+/** What holds others: its own frame (top, right, bottom, left), the browser's colours for it and all inside. */
+const ALL = "1px 1px 1px 1px";
+const FRAMES = [
+  ...[".onb-hr.open", ".onb-pairw", ".onb-ck .sub.onb-hx", ".onb-relay", ".onb-prompt", ".onb-pairw .ppa", ".onb-pairw .pplk .pcm", ".onb-cp", ".onb-ask:not(.done)", ".onb-menu", ".onb-msg.me"].map((sel) => [sel, ALL]),
+  [".onb-sheet-in", "1px 1px 0px 1px"],
+  [".onb-solo .onb-phone", "6px 6px 6px 6px"],
+];
+/** The app's own controls in the guide's panels, and the miniature's that answer a mouse: pointed at where they stand. */
+const POINTED = /\.btn|\.pks|select|\.onb-snd/;
 
 /** Every state a control has, most of which no scene is in, set down in the step's own pane. */
 const item = (attrs) => `<button type="button" role="radio" data-slot="segmented-control-item" ${attrs}><svg class="onb-ic s"></svg><span>Choice</span><small>Why</small></button>`;
@@ -134,7 +156,9 @@ const STATES = `<div id="hc-states" style="display:grid;gap:8px;justify-items:st
 
 const PROBE = `(() => {
   const sys = (c) => { const e = document.createElement('i'); e.style.cssText = 'forced-color-adjust:none;color:' + c; document.body.append(e); const v = getComputedStyle(e).color; e.remove(); return v; };
-  const paint = (e) => { const s = getComputedStyle(e), knob = e.matches('.onb-sw') ? getComputedStyle(e, '::after').backgroundColor : null; return { bg: s.backgroundColor, ink: s.color, shadow: s.boxShadow, opacity: s.opacity, knob }; };
+  // As it is seen: dimmed by whatever holds it too.
+  const seen = (e) => { let o = 1; for (let x = e; x && !x.matches('.onbw'); x = x.parentElement) o *= Number(getComputedStyle(x).opacity); return String(o); };
+  const paint = (e) => { const s = getComputedStyle(e), knob = e.matches('.onb-sw') ? getComputedStyle(e, '::after').backgroundColor : null; return { bg: s.backgroundColor, ink: s.color, shadow: s.boxShadow, opacity: seen(e), knob }; };
   const shown = (e) => e.checkVisibility() && e.getBoundingClientRect().width > 0;
   globalThis.__g = {
     paint,
@@ -143,13 +167,33 @@ const PROBE = `(() => {
     read: (kinds) => {
       const out = [];
       const known = new Set();
-      kinds.forEach((sel, kind) => { for (const e of globalThis.__g.all(sel)) { if (known.has(e)) continue; known.add(e); out.push({ kind, say: e.outerHTML.slice(0, 140), ...paint(e), words: [...new Set([...e.querySelectorAll(':not(svg *, select *)')].map((x) => getComputedStyle(x).color))] }); } });
+      kinds.forEach((sel, kind) => { for (const e of globalThis.__g.all(sel)) { if (known.has(e)) continue; known.add(e); out.push({ kind, say: e.outerHTML.slice(0, 140), ...paint(e), words: [...new Set([...e.querySelectorAll(':not(svg *, select *)')].map((x) => getComputedStyle(x).color))], options: [...new Set([...e.querySelectorAll('option, optgroup')].map((x) => getComputedStyle(x).backgroundColor + ' / ' + getComputedStyle(x).color))], chevron: e.matches('select') ? getComputedStyle(e.parentElement.querySelector(':scope > .ic')).color : null }); } });
       return out;
     },
+    /** What opts out of the forced colors, options too, and every icon, painted in a colour that is not one of \`sys\`. */
+    strays: (sys) => {
+      const ours = new Set([...sys, 'rgba(0, 0, 0, 0)']);
+      const say = (e, what) => what + ' ' + (e.closest('button, select, .sel, li, div') ?? e).className + ' > ' + e.outerHTML.slice(0, 120);
+      const own = [...document.querySelectorAll('.onb *')].filter((e) => !e.closest('.onb-desk, .wmk, .pqr') && !e.parentElement.closest('svg'));
+      const out = [];
+      let read = 0;
+      for (const e of own) {
+        const s = getComputedStyle(e);
+        if (e.matches('svg')) { if (!shown(e)) continue; read++; if (!ours.has(s.color)) out.push(say(e, 'icon ' + s.color)); continue; }
+        if (s.forcedColorAdjust !== 'none' || !(e.matches('option, optgroup') || shown(e))) continue;
+        read++;
+        if (!ours.has(s.backgroundColor)) out.push(say(e, 'fill ' + s.backgroundColor));
+        if (!ours.has(s.color)) out.push(say(e, 'ink ' + s.color));
+        for (const c of s.boxShadow.match(/(?:rgba?|color|oklab|oklch)\\([^)]*\\)/g) ?? []) if (!ours.has(c)) out.push(say(e, 'edge ' + c));
+      }
+      return { read, out };
+    },
+    /** Which of the lockup's two drawings shows. */
+    lockup: () => [...document.querySelectorAll('.onb .onb-logo .wmk > svg')].map(shown),
     /** Where everything in the guide stands, but the pals (alive) and what is inside a picture. */
     boxes: () => [...document.querySelectorAll('.onb *')].filter((e) => !e.closest('.onb-desk') && !e.parentElement.closest('svg') && shown(e)).map((e) => { const r = e.getBoundingClientRect(); return [e.tagName + '.' + (e.getAttribute('class') ?? ''), e.textContent, ...[r.left, r.top + document.querySelector('.onbw').scrollTop, r.width, r.height].map((n) => Math.round(n * 10) / 10)]; }),
   };
-  return Object.fromEntries(['Canvas', 'CanvasText', 'ButtonFace', 'ButtonText', 'ButtonBorder', 'Highlight', 'HighlightText', 'GrayText', 'Field', 'FieldText'].map((c) => [c, sys(c)]));
+  return Object.fromEntries(['Canvas', 'CanvasText', 'ButtonFace', 'ButtonText', 'ButtonBorder', 'Highlight', 'HighlightText', 'GrayText', 'Field', 'FieldText', 'LinkText'].map((c) => [c, sys(c)]));
 })()`;
 const settled = async (app) => {
   for (let i = 0; i < 60; i++) {
@@ -165,16 +209,39 @@ for (const v of VIEWS)
     try {
       await app.send("Emulation.setFocusEmulationEnabled", { enabled: true });
       const seen = new Set();
+      await app.send("DOM.enable", {});
+      await app.send("CSS.enable", {});
+      /** Under the pointer as the inspector holds it there, itself and what it stands in, read, and let go. */
+      const pointedAt = async (selector) => {
+        const { root } = await app.send("DOM.getDocument", { depth: 0 });
+        const ids = [];
+        for (const one of [selector, `:has(> ${selector})`]) ids.push((await app.send("DOM.querySelector", { nodeId: root.nodeId, selector: one })).nodeId);
+        assert.ok(ids[0], selector);
+        for (const nodeId of ids.filter(Boolean)) await app.send("CSS.forcePseudoState", { nodeId, forcedPseudoClasses: ["hover"] });
+        await settled(app);
+        const e = await app.run(`__g.paint(document.querySelector(${J(selector)}))`);
+        for (const nodeId of ids.filter(Boolean)) await app.send("CSS.forcePseudoState", { nodeId, forcedPseudoClasses: [] });
+        return e;
+      };
       for (const mode of MODES)
         for (const scene of SCENES.filter((s) => !s.phone || v.view === "phone")) {
           let before;
-          for (const on of [false, true]) {
-            const tag = `${v.view} ${mode} ${scene.name} ${on ? "forced" : "normal"}`;
-            await openScene(app, scene, { ...v, mode, forced: on });
+          for (const [on, scheme] of [[false, mode], [true, mode], [true, MODES.find((m) => m !== mode)]]) {
+            const tag = `${v.view} ${mode}${scheme === mode ? "" : ` on the system's ${scheme}`} ${scene.name} ${on ? "forced" : "normal"}`;
+            await openScene(app, scene, { ...v, mode, scheme, forced: on });
             const sys = await app.run(PROBE);
             if (scene.name === "welcome") await app.run(`(document.querySelector('.onb .onb-body').insertAdjacentHTML('beforeend', ${J(STATES)}), true)`);
+            // The states of the app's own controls no scene is in, each beside the one it is of.
+            const beside = (sel, change) => app.run(`(() => { const b = document.querySelector(${J(sel)}); const c = b.cloneNode(true); (${change})(c); b.after(c); return true; })()`);
+            const shut = `(c) => { for (const x of c.matches('button') ? [c] : c.querySelectorAll('button, select')) x.disabled = true; }`;
             // Add waits on the form's fields: beside it, one that does not.
-            if (scene.name === "harness-provider") await app.run(`(() => { const b = document.querySelector('.onb .onb-hx .stfa > .btn.pri'); const c = b.cloneNode(true); c.disabled = false; c.removeAttribute('aria-disabled'); b.after(c); return true; })()`);
+            if (scene.name === "harness-provider") {
+              await beside(".onb .onb-hx .stfa > .btn.pri", `(c) => { c.disabled = false; c.removeAttribute('aria-disabled'); }`);
+              await beside(".onb .onb-hx .stf .sel.pd-sel", shut);
+            }
+            if (scene.name === "harness-picked") await beside(".onb .onb-hx .sel.hx-sel", shut);
+            if (scene.name === "harness-sign-out") await beside(".onb .onb-hx .pcf .btn.pri.dng", shut);
+            if (scene.name === "devices-asking") await beside(".onb .onb-pairw .ppa", shut);
             await wait(200);
             await settled(app);
             const held = HELD(sys);
@@ -184,7 +251,9 @@ for (const v of VIEWS)
             assert.ok(all.length > 3 && boxes.length > 40, `${tag}: ${all.length} controls, ${boxes.length} boxes`);
             if (!on) {
               before = boxes;
-              for (const e of all) assert.equal(e.shadow, "none", `${tag}: flat: ${e.say}`);
+              // The app's red action has an edge of its own.
+              for (const e of all) if (!held[e.kind][0].includes(".dng")) assert.equal(e.shadow, "none", `${tag}: flat: ${e.say}`);
+              assert.deepEqual(await app.run(`__g.lockup()`), [mode === "ink", mode === "paper"], `${tag}: the app's own lockup`);
               continue;
             }
 
@@ -198,11 +267,19 @@ for (const v of VIEWS)
             }
             assert.ok(same > 40, `${tag}: ${same} compared`);
 
+            // Nothing that opts out, and no icon, keeps a colour of Pill's; the lockup is the one for the system's palette.
+            const strays = await app.run(`__g.strays(${J(Object.values(sys))})`);
+            assert.ok(strays.read > 10, `${tag}: ${strays.read} read`);
+            assert.deepEqual(strays.out, [], `${tag}: only the system's colours`);
+            assert.deepEqual(await app.run(`__g.lockup()`), [scheme === "ink", scheme === "paper"], `${tag}: the lockup for the system's palette`);
+
             const hold = (e, how) => {
               const [sel, bg, ink, shadow, knob = null] = held[e.kind];
               const say = `${tag}: ${sel}${how}: ${e.say}`;
               assert.deepEqual([e.bg, e.shadow, e.opacity, e.knob], [bg, shadow, "1", knob], say);
               if (ink) assert.deepEqual([e.ink, ...e.words.filter((c) => c !== ink)], [ink], say);
+              if (e.options?.length) assert.deepEqual(e.options, [`${sys.Field} / ${ink}`], `${say}: its options`);
+              if (e.chevron) assert.equal(e.chevron, ink, `${say}: its chevron`);
             };
             for (const e of all) {
               seen.add(e.kind);
@@ -218,20 +295,38 @@ for (const v of VIEWS)
             }
 
             // What holds others: a frame of the system's ink, while something in it has the focus too; its own words the browser's.
-            const frames = await app.run(`${J(FRAMES)}.flatMap(([sel, sides]) => __g.all(sel).map((e) => { const s = getComputedStyle(e); return { sel, sides, fca: s.forcedColorAdjust, inside: [...e.querySelectorAll('span, p, b, small, h1, div')].filter((x) => !x.closest('button, a, .onb-seg, .onb-lanes, .trk, .btn, .chip, .onb-ib, .onb-chip, .onb-mini')).every((x) => getComputedStyle(x).forcedColorAdjust === 'auto'), widths: [s.borderTopWidth, s.borderRightWidth, s.borderBottomWidth, s.borderLeftWidth], top: s.borderTopColor }; }))`);
+            const frames = await app.run(`${J(FRAMES)}.flatMap(([sel, sides]) => __g.all(sel).map((e) => { const s = getComputedStyle(e); return { sel, sides, fca: s.forcedColorAdjust, inside: [...e.querySelectorAll('span, p, b, small, h1, div')].filter((x) => !x.closest('button, a, .onb-seg, .onb-lanes, .trk, .btn, .chip, .onb-ib, .onb-chip, .onb-dock [aria-current], .sel-v')).every((x) => getComputedStyle(x).forcedColorAdjust === 'auto'), widths: [s.borderTopWidth, s.borderRightWidth, s.borderBottomWidth, s.borderLeftWidth].join(' '), top: s.borderTopColor }; }))`);
             for (const f of frames) {
-              assert.deepEqual([f.fca, f.inside, f.top], ["auto", true, sys.CanvasText], `${tag}: ${f.sel}`);
-              assert.deepEqual(f.widths, f.sides === 4 ? ["1px", "1px", "1px", "1px"] : ["1px", "0px", "0px", "0px"], `${tag}: ${f.sel}`);
+              assert.deepEqual([f.fca, f.inside, f.top, f.widths], ["auto", true, sys.CanvasText, f.sides], `${tag}: ${f.sel}`);
+              seen.add(f.sel);
             }
-            for (const f of frames) seen.add(f.sel);
             const mini = await app.run(`(() => { const e = document.querySelector('.onb .onb-wrap > .onb-mini'); if (!e) return null; const s = getComputedStyle(e, '::after'); return [getComputedStyle(e).forcedColorAdjust, s.borderTopWidth, s.borderTopColor, s.width === e.clientWidth + 'px']; })()`);
             if (mini) assert.deepEqual(mini, ["auto", "1px", sys.CanvasText, true], `${tag}: the miniature`);
 
-            // Under the pointer: what is chosen keeps its colours, a quiet button takes its edge.
+            // The rail's current icon under a finger: painted 32px in its 44, clear of the frame.
+            const rail = v.finger ? await app.run(`(() => { const e = document.querySelector('.onb .onb-mini .onb-rl[aria-current=true]'); if (!e?.checkVisibility()) return null; const s = getComputedStyle(e), r = e.getBoundingClientRect(); return [s.backgroundClip, r.width - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight), r.height - parseFloat(s.paddingTop) - parseFloat(s.paddingBottom), r.width, r.height]; })()`) : null;
+            if (rail) assert.deepEqual(rail, ["content-box", 32, 32, 44, 44], `${tag}: the rail's icon`);
+            if (v.view === "tablet") assert.ok(rail, `${tag}: the rail has its current icon`);
+
+            // Under the pointer the app's own controls say what they said, where they stand.
+            if (!v.finger) {
+              for (const kind of new Set(all.map((e) => e.kind))) {
+                if (!POINTED.test(held[kind][0])) continue;
+                await app.run(`(() => { const kinds = ${kinds}; const earlier = kinds.slice(0, ${kind}); for (const x of document.querySelectorAll('[data-pointed]')) x.removeAttribute('data-pointed'); __g.all(kinds[${kind}]).find((x) => !earlier.some((s) => x.matches('.onb :is(' + s + ')'))).setAttribute('data-pointed', ''); return true; })()`);
+                hold({ kind, say: held[kind][0], words: [], ...(await pointedAt("[data-pointed]")) }, ", under the pointer");
+              }
+              if (scene.name === "tour-at")
+                for (const [selector, ...want] of [
+                  [`.onb .onb-menu button`, sys.Highlight, sys.HighlightText, "none"],
+                  [`.onb .onb-cpr button.onb-ib:not(.onb-snd)`, CLEAR, sys.ButtonText, HAIR(sys.ButtonBorder)],
+                ]) {
+                  const e = await pointedAt(selector);
+                  assert.deepEqual([e.bg, e.ink, e.shadow, e.opacity], [...want, "1"], `${tag}: ${selector} under the pointer`);
+                }
+            }
+
+            // What is chosen keeps its colours under it, a quiet button takes its edge.
             if (scene.name === "welcome" && !v.finger) {
-              await app.send("DOM.enable", {});
-              await app.send("CSS.enable", {});
-              const { root } = await app.send("DOM.getDocument", { depth: 0 });
               for (const [sel, ...want] of [
                 [".onb-btn.pri", sys.Highlight, sys.HighlightText, "none"],
                 [".onb-btn.q", CLEAR, sys.ButtonText, HAIR(sys.ButtonBorder)],
@@ -244,12 +339,8 @@ for (const v of VIEWS)
                 [`.onb-opts > ${ITEM}[aria-disabled="true"][aria-checked="false"]`, CLEAR, sys.GrayText, "none"],
               ]) {
                 const selector = `.onb #hc-states ${sel}`;
-                const { nodeId } = await app.send("DOM.querySelector", { nodeId: root.nodeId, selector });
-                assert.ok(nodeId, selector);
-                await app.send("CSS.forcePseudoState", { nodeId, forcedPseudoClasses: ["hover"] });
-                const e = await app.run(`__g.paint(document.querySelector(${J(selector)}))`);
+                const e = await pointedAt(selector);
                 assert.deepEqual([e.bg, e.ink, e.shadow, e.opacity], [...want, "1"], `${tag}: ${sel} under the pointer`);
-                await app.send("CSS.forcePseudoState", { nodeId, forcedPseudoClasses: [] });
               }
             }
           }
@@ -257,9 +348,10 @@ for (const v of VIEWS)
       // Every kind was met, so none is held to nothing: a phone has no rail or sidebar, a wider screen no Menu.
       const kinds = HELD({}).map(([sel]) => sel);
       const missed = [...kinds.filter((_, i) => !seen.has(i)), ...FRAMES.map(([sel]) => sel).filter((sel) => !seen.has(sel))];
-      const known = v.view === "phone" ? [] : [".onb-sheet-in"];
+      const known = [...(v.view === "phone" ? [] : [".onb-sheet-in", ".onb-solo .onb-phone"]), ...(v.finger ? [] : kinds.filter((sel) => sel.includes(".sel-v")))];
       assert.deepEqual(missed.filter((sel) => !known.includes(sel)), [], `${v.view}: every control was met`);
     } finally {
+      await clear(app).catch(() => {});
       await app.close();
     }
   });
