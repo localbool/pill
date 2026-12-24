@@ -17,8 +17,8 @@
 //!   the person installed for themselves (`~/.local/lib/python*`), and
 //!   nothing else of their home: a reader finds no command line tool's own
 //!   sign-in or dotfiles there. Of `/proc` it reads its own process and a few
-//!   counts: Landlock refuses it another process's environment and memory,
-//!   but not the command line. Seccomp refuses it every `AF_UNIX` socket
+//!   counts, never another process's entry, its command line and environment
+//!   included. Seccomp refuses it every `AF_UNIX` socket
 //!   (Landlock mediates no connection to one by its path, so `hub.sock`
 //!   would stay within reach). macOS: Seatbelt refuses it Pill's data, the
 //!   sockets in it, the Keychain (where the hub's and the desktop app's keys

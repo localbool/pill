@@ -20,8 +20,8 @@
 //!   scrubbed from everything said back, records included.
 //! - The OS keeps Pill's own data from it ([`crate::data_walls`]): the hub's
 //!   keys, records and socket, this node's data but its own folder and, on
-//!   Linux, the person's home too (a package installed for the user alone is
-//!   not found). A machine that cannot hold it so does not run it.
+//!   Linux, the person's home too, but for the Python packages they installed
+//!   for themselves. A machine that cannot hold it so does not run it.
 //! - It runs in a process group of its own, for at most what the hub gives
 //!   it, held to a second up to [`READER_READ_MAX_MS`] (a `health` to
 //!   [`READER_HEALTH_MS`]). However it ends, nothing it started runs on.
