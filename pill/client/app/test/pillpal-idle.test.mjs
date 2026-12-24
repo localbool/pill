@@ -106,7 +106,9 @@ async function stillOnly(app, id, x) {
   await app.until(`document.querySelector('#${id} .ab-av')?.dataset.pal === '3d'`, 30_000);
   assert.equal(await app.run(`!!document.querySelector('#${id} .pps, #${id} canvas.pps-cv')`), false, `${id}: no live stage`);
   const s = await app.run(`__pillStage.stats()`);
-  assert.deepEqual([s.soft, s.stages, s.running], [true, 0, false], `${id}: read as software, no stage, no frame loop: ${JSON.stringify(s)}`);
+  // The cost probe's verdict, not `soft`: a provisional one holds `soft` only while its context lingers (live.js
+  // `LINGER_MS`, 3 s), and a busy machine may take longer than that to draw the still picture waited for above.
+  assert.deepEqual([s.cost.slow, s.stages, s.running], [true, 0, false], `${id}: read as software, no stage, no frame loop: ${JSON.stringify(s)}`);
   return s;
 }
 
