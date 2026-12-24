@@ -32,7 +32,9 @@ fn fixture_path() -> PathBuf {
 }
 
 fn harness() -> CodexHarness {
-    CodexHarness::new().with_executable(fixture_path())
+    CodexHarness::new()
+        .with_executable(fixture_path())
+        .with_codex_version(Some(semver::Version::new(0, 180, 0)))
 }
 
 #[cfg(unix)]
@@ -839,6 +841,12 @@ async fn decisions(workspace: &std::path::Path, asks: &[String], access: AccessM
 /// [`decisions`], the run with variables of its own. The caller holds
 /// [`EDITS_AND_GIT`].
 async fn decisions_with(workspace: &std::path::Path, asks: &[String], access: AccessMode, sandbox: SandboxLevel, env: &[(&str, &str)]) -> (String, usize) {
+    let (said, asked) = decisions_and_questions(&harness(), workspace, asks, access, sandbox, env).await;
+    (said, asked.len())
+}
+
+/// [`decisions_with`], with what each question said.
+async fn decisions_and_questions(harness: &CodexHarness, workspace: &std::path::Path, asks: &[String], access: AccessMode, sandbox: SandboxLevel, env: &[(&str, &str)]) -> (String, Vec<String>) {
     let file = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(file.path(), asks.join("\n") + "\n").unwrap();
     let (controls, asked, _steer) = recording_controls("No");
@@ -849,11 +857,128 @@ async fn decisions_with(workspace: &std::path::Path, asks: &[String], access: Ac
     req.cwd = workspace.display().to_string();
     req.env.insert("FAKE_CODEX_ASKS".into(), file.path().display().to_string());
     req.env.extend(env.iter().map(|(name, value)| (name.to_string(), value.to_string())));
-    let events = run_to_end(&harness(), req, controls).await;
+    let events = run_to_end(harness, req, controls).await;
     assert!(matches!(events.last(), Some(AgentEvent::Done { status: DoneStatus::Completed, .. })), "{events:?}");
     let said = events.iter().filter_map(|e| if let AgentEvent::TextDelta { text } = e { Some(text.as_str()) } else { None }).collect();
-    let asked = asked.lock().unwrap().len();
+    let asked = asked.lock().unwrap().iter().map(|q| q.question.clone()).collect();
     (said, asked)
+}
+
+/// An edit's item starting, and Codex asking about it: as 0.180.0 sends the
+/// two, what it changes said by the first alone.
+fn edit_of(thread: &str, item: &str, changes: serde_json::Value) -> String {
+    let started = serde_json::json!({ "method": "item/started", "params": { "threadId": thread, "turnId": "t-1", "item": { "id": item, "type": "fileChange", "changes": changes, "status": "inProgress" } } });
+    let ask = serde_json::json!({ "threadId": thread, "turnId": "t-1", "itemId": item, "startedAtMs": 1, "reason": null, "grantRoot": null });
+    format!("note {started}\nedit {ask}")
+}
+
+/// Auto-accept edits lets an edit through unasked when all it changes is in
+/// the run's folder. Any other is asked, and the question names what is not.
+#[tokio::test]
+async fn auto_accept_edits_asks_before_an_edit_outside_the_folder() {
+    let _alone = EDITS_AND_GIT.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (work, out) = (dir.path().join("work"), dir.path().join("out"));
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(work.join("a"), "a").unwrap();
+    std::os::unix::fs::symlink(&out, work.join("link")).unwrap();
+    let add = |path: std::path::PathBuf| serde_json::json!({ "path": path, "kind": { "type": "add" } });
+    let moved = serde_json::json!([{ "path": work.join("a"), "kind": { "type": "update", "move_path": out.join("moved") } }]);
+    let bare = |more: serde_json::Value| {
+        let mut ask = serde_json::json!({ "threadId": "th-1", "turnId": "t-1", "itemId": "bare" });
+        ask.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        format!("edit {ask}")
+    };
+    let inside = [
+        edit_of("th-1", "e1", serde_json::json!([add(work.join("a"))])),
+        edit_of("th-1", "e2", serde_json::json!([add(work.join("b")), add(work.join("new/folder/c"))])),
+        edit_of("child", "e1", serde_json::json!([add(work.join("d"))])),
+    ];
+    let outside = [
+        edit_of("th-1", "e3", serde_json::json!([add(out.join("b"))])),
+        edit_of("th-1", "e4", serde_json::json!([add(work.join("a")), add(out.join("b"))])),
+        edit_of("th-1", "e5", serde_json::json!([add(work.join("../out/b"))])),
+        edit_of("th-1", "e6", serde_json::json!([add(work.join("link/b"))])),
+        edit_of("th-1", "e7", moved),
+        // A child agent's, its item's id one of its parent's inside.
+        edit_of("child", "e2", serde_json::json!([add(out.join("child"))])),
+        // Not told of, and by a request's own word it does not count.
+        bare(serde_json::json!({ "changes": [add(work.join("a"))] })),
+        // Inside, and more asked for with it.
+        format!("{}\n{}", edit_of("th-1", "bare", serde_json::json!([add(work.join("a"))])), bare(serde_json::json!({ "grantRoot": out }))),
+    ];
+    let asks: Vec<String> = inside.iter().chain(&outside).cloned().collect();
+    let harness = harness();
+    let run = |access| decisions_and_questions(&harness, &work, &asks, access, SandboxLevel::WorkspaceWrite, &[]);
+
+    let (said, asked) = run(AccessMode::AutoAcceptEdits).await;
+    // The last is two: let through, then asked for with the grant.
+    assert_eq!(said, "accept ".repeat(3) + &"decline ".repeat(7) + "accept decline ");
+    let real = out.canonicalize().unwrap();
+    let whole = |path: std::path::PathBuf| format!("Codex wants to modify {}, outside this thread's folder. Allow it?", path.display());
+    assert_eq!(
+        asked,
+        [
+            whole(out.join("b")),
+            whole(out.join("b")),
+            whole(work.join("../out/b")),
+            format!("Codex wants to modify {} (leads to {}), outside this thread's folder. Allow it?", work.join("link/b").display(), real.join("b").display()),
+            whole(out.join("moved")),
+            whole(out.join("child")),
+            "Codex wants to modify files, maybe outside this thread's folder. Allow it?".to_owned(),
+            format!("Codex wants to modify files, and to write anywhere in {}. Allow it?", out.display()),
+        ]
+    );
+
+    let (said, asked) = run(AccessMode::FullAccess).await;
+    assert_eq!((said, asked.len()), ("accept ".repeat(12), 0), "full access asks nothing");
+    let (said, asked) = run(AccessMode::Supervised).await;
+    assert_eq!((said, asked.len()), ("decline ".repeat(12), 12), "supervised asks every edit");
+}
+
+/// Before 0.148 Codex may leave a file out of what an edit's item names: each
+/// is asked, and each of a Codex that may be such a one.
+#[tokio::test]
+async fn auto_accept_edits_asks_before_every_edit_of_an_old_or_unknown_codex() {
+    let _alone = EDITS_AND_GIT.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let asks = [edit_of("th-1", "e1", serde_json::json!([{ "path": dir.path().join("a"), "kind": { "type": "add" } }]))];
+    for (version, answer) in [("0.147.0", "decline "), ("0.148.0", "accept "), ("unknown", "decline ")] {
+        let codex = dir.path().join(format!("codex-{version}"));
+        let script = format!("#!/bin/sh\n[ \"$1\" = --version ] && {{ echo 'codex-cli {version}'; exit 0; }}\nexec '{}' \"$@\"\n", fixture_path().display());
+        std::fs::write(&codex, script).unwrap();
+        std::fs::set_permissions(&codex, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        // Named by the run, as an installed one is asked its version; a
+        // test's fixed one is not.
+        let env = [("CODEX_EXECUTABLE", codex.to_str().unwrap())];
+        let (said, _) = decisions_and_questions(&CodexHarness::new(), dir.path(), &asks, AccessMode::AutoAcceptEdits, SandboxLevel::WorkspaceWrite, &env).await;
+        assert_eq!(said, answer, "{version}");
+    }
+    let fixed = CodexHarness::new().with_executable(fixture_path());
+    let (said, _) = decisions_and_questions(&fixed, dir.path(), &asks, AccessMode::AutoAcceptEdits, SandboxLevel::WorkspaceWrite, &[]).await;
+    assert_eq!(said, "decline ", "a fixed one nobody said the version of");
+}
+
+/// A no to a second approval of one edit does not take back the first's yes:
+/// no `git` read is let through beside it until its item ends.
+#[tokio::test]
+async fn an_edit_let_through_holds_git_up_whatever_becomes_of_its_other_approvals() {
+    let _alone = EDITS_AND_GIT.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    assert!(std::process::Command::new("git").arg("-C").arg(dir.path()).args(["init", "-q"]).status().unwrap().success());
+    let git = |item: &str| {
+        format!("command {}", serde_json::json!({ "threadId": "th-1", "turnId": "t-1", "itemId": item, "command": "/bin/bash -lc 'git status'", "cwd": dir.path() }))
+    };
+    let asks = [
+        edit_of("th-1", "e1", serde_json::json!([{ "path": dir.path().join("a"), "kind": { "type": "add" } }])),
+        format!("edit {}", serde_json::json!({ "threadId": "th-1", "turnId": "t-1", "itemId": "e1", "grantRoot": "/outside" })),
+        git("g1"),
+        format!("note {}", serde_json::json!({ "method": "item/completed", "params": { "threadId": "th-1", "turnId": "t-1", "item": { "id": "e1", "type": "fileChange", "changes": [], "status": "completed" } } })),
+        git("g2"),
+    ];
+    let (said, asked) = decisions(dir.path(), &asks, AccessMode::AutoAcceptEdits, SandboxLevel::WorkspaceWrite).await;
+    assert_eq!((said.as_str(), asked), ("accept decline decline accept ", 2));
 }
 
 /// Codex 0.179 asks before a plain `cat` too: the driver says yes to a
@@ -1019,9 +1144,7 @@ async fn auto_accept_edits_never_lets_an_edit_and_git_through_side_by_side() {
     let git = |item: &str| {
         format!("command {}", serde_json::json!({ "threadId": "th-1", "turnId": "t-1", "itemId": item, "command": "/bin/bash -lc 'git status'", "cwd": dir.path() }))
     };
-    let edit = |item: &str| {
-        format!("edit {}", serde_json::json!({ "threadId": "th-1", "turnId": "t-1", "itemId": item, "changes": [{ "path": "/a.rs", "kind": "update" }] }))
-    };
+    let edit = |item: &str| edit_of("th-1", item, serde_json::json!([{ "path": dir.path().join("a.rs"), "kind": { "type": "update", "move_path": null } }]));
     let note = |method: &str, thread: &str, item: &str, kind: &str| {
         format!("note {}", serde_json::json!({ "method": method, "params": { "threadId": thread, "turnId": "t-1", "item": { "id": item, "type": kind, "command": "git status", "changes": [], "status": "inProgress" } } }))
     };
@@ -1054,7 +1177,9 @@ async fn auto_accept_edits_never_lets_an_edit_and_git_through_side_by_side() {
 async fn auto_accept_edits_applies_file_changes_and_asks_before_the_rest() {
     let _alone = EDITS_AND_GIT.lock().await;
     let (controls, asked, _steer) = recording_controls("No");
+    let dir = tempfile::tempdir().unwrap();
     let mut req = request("scenario:auto-edits");
+    req.cwd = dir.path().display().to_string();
     req.auto_approve = false;
     req.access = AccessMode::AutoAcceptEdits;
     let events = run_to_end(&harness(), req, controls).await;

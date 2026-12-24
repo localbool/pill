@@ -33,7 +33,8 @@
 //!   Under `"untrusted"` Codex 0.179 asks before every command no
 //!   exec-policy rule matches, a plain `cat` too, whatever the sandbox. The
 //!   driver accepts the ones it knows only read the workspace
-//!   ([`plain_read`]); auto-accept edits accepts file changes too. An
+//!   ([`plain_read`]); auto-accept edits accepts file changes in the
+//!   thread's folder too, and asks before any other ([`edits`]). An
 //!   accepted command runs in the mode's sandbox, unless the model asked to
 //!   leave it: with no reason given Codex's request does not say so, which is
 //!   why a plain read must be harmless with no sandbox at all.
@@ -73,6 +74,7 @@
 //!   unresponsive; the stream always ends with `Done { status: Interrupted }`.
 
 pub(crate) mod catalog;
+mod edits;
 mod elicitation;
 mod normalize;
 pub mod npm_repair;
@@ -750,6 +752,8 @@ pub fn login_command(codex_home: &std::path::Path) -> Result<Command, HarnessErr
 pub struct CodexHarness {
     models_cache: crate::catalog::Catalog,
     executable: Option<PathBuf>,
+    /// The version of a fixed `executable`, as whoever fixed it knows it.
+    pub(crate) codex_version: Option<semver::Version>,
     /// Grace between `turn/interrupt` and SIGTERM.
     interrupt_grace: Duration,
     /// Grace between SIGTERM and SIGKILL.
@@ -790,6 +794,7 @@ impl Default for CodexHarness {
         Self {
             models_cache: crate::catalog::Catalog::default(),
             executable: None,
+            codex_version: None,
             interrupt_grace: Duration::from_millis(1_500),
             kill_grace: Duration::from_secs(2),
             stop_deadline: DEFAULT_STOP_DEADLINE,
@@ -809,6 +814,13 @@ impl CodexHarness {
     /// Use a fixed CLI binary instead of PATH/known-location resolution.
     pub fn with_executable(mut self, path: impl Into<PathBuf>) -> Self {
         self.executable = Some(path.into());
+        self
+    }
+
+    /// The version of the Codex [`Self::with_executable`] fixed, which is never
+    /// asked for it. Of one not known, auto-accept edits asks before every edit.
+    pub fn with_codex_version(mut self, version: Option<semver::Version>) -> Self {
+        self.codex_version = version;
         self
     }
 
@@ -1769,6 +1781,8 @@ impl crate::BareStandby for CodexStandby {
             idle: false,
             prepared: Some(thread),
             executable: exe,
+            // A bare run's edits are declined, whatever the version.
+            codex_version: None,
             child,
             client,
             incoming,
@@ -1857,8 +1871,8 @@ impl CodexHarness {
                 .canonicalize()
                 .map_err(HarnessError::Io)?,
         );
-        // Cached per binary; a fixed test executable is never version-probed.
-        if self.executable.is_none() {
+        // Cached per binary; a fixed executable is never version-probed.
+        let codex_version = if self.executable.is_none() {
             let probe = exe.clone();
             let version =
                 tokio::task::spawn_blocking(move || crate::executable::binary_version(&probe))
@@ -1866,7 +1880,10 @@ impl CodexHarness {
                     .ok()
                     .flatten();
             check_codex_version(version.as_ref())?;
-        }
+            version
+        } else {
+            self.codex_version.clone()
+        };
         // A read-only consult is read off the request as it came, before its
         // sandbox becomes the access mode's: Supervised makes any run's
         // sandbox `read-only`, and a marked run that may write is no consult.
@@ -1894,6 +1911,7 @@ impl CodexHarness {
             idle,
             prepared: None,
             executable: exe,
+            codex_version,
             child,
             client,
             incoming,
@@ -2334,6 +2352,8 @@ async fn unsubscribe_thread(client: &RpcClient, thread_id: &str) -> Result<(), H
 
 struct Session {
     executable: PathBuf,
+    /// `executable`'s, if it is known.
+    codex_version: Option<semver::Version>,
     title_only: bool,
     /// A read-only consult ([`is_read_only_consult`]), read off the request
     /// as it came, before its sandbox became the access mode's; never a
@@ -2713,6 +2733,7 @@ fn composed_thread_config(request: &RunRequest) -> Result<serde_json::Map<String
 async fn run_session(session: Session) {
     let Session {
         executable,
+        codex_version,
         title_only,
         consult,
         idle,
@@ -3279,6 +3300,7 @@ async fn run_session(session: Session) {
     // The edits and `git` reads under way, any thread's of this session, held
     // apart from every other session's too.
     let edit_fence = plain_read::EditFence::new();
+    let names_every_file = edits::names_every_file(codex_version.as_ref());
     // An interrupted turn's background-terminal query in flight: the turn
     // and the process ids Codex still runs (`None`: it could not say).
     let mut prune_query: Option<tokio::sync::oneshot::Receiver<(String, Option<HashSet<String>>)>> =
@@ -4138,6 +4160,7 @@ async fn run_session(session: Session) {
                             access: run_access(&live),
                             workspace: &live.cwd,
                             fence: &edit_fence,
+                            names_every_file,
                             context: &run_context,
                         },
                         &request_input,
@@ -4853,17 +4876,20 @@ fn approval_action(method: &str) -> crate::approval::Action {
 /// What a run lets through by itself, for [`handle_server_request`].
 struct ApprovingRun<'a> {
     access: AccessMode,
-    /// The run's folder: where a plain read may read.
+    /// The run's folder: where a plain read may read, and an edit may be made
+    /// unasked.
     workspace: &'a str,
     fence: &'a plain_read::EditFence,
+    /// Whether this Codex says of an edit all it changes.
+    names_every_file: bool,
     context: &'a Arc<plain_read::RunContext>,
 }
 
 /// Serve one server→client request. An approval the run's `access` covers
 /// is accepted outright (full access: belt to the wire-level `"never"`;
-/// auto-accept edits: file changes), and so is a command that only reads in
-/// Supervised and auto-accept edits ([`plain_read`]: Codex asks before each
-/// one, and does not say when `accept` would run it out of the mode's
+/// auto-accept edits: file changes that stay in the run's folder, [`edits`]),
+/// and so is a command that only reads in Supervised and auto-accept edits
+/// ([`plain_read`]: Codex asks before each one, and does not say when `accept` would run it out of the mode's
 /// sandbox, so it is held to the workspace without counting on one). An edit
 /// and a `git` read are not both let through at once, in any Codex session of
 /// this process ([`plain_read::EditFence`]): the later is asked. Any other round-trips through
@@ -4882,16 +4908,19 @@ fn handle_server_request(
     slots: &RequestSlots,
 ) {
     let access = run.access;
-    let slot = || {
-        let permit = slots.try_acquire();
-        if permit.is_none() {
-            tracing::warn!(
-                target: "zeron_harness::codex",
-                "too many pending server requests; refusing {method}"
-            );
-            client.respond_error(&id, -32000, "client overloaded: too many pending requests");
+    let slot = {
+        let (client, slots, id, method) = (client.clone(), slots.clone(), id.clone(), method.to_owned());
+        move || {
+            let permit = slots.try_acquire();
+            if permit.is_none() {
+                tracing::warn!(
+                    target: "zeron_harness::codex",
+                    "too many pending server requests; refusing {method}"
+                );
+                client.respond_error(&id, -32000, "client overloaded: too many pending requests");
+            }
+            permit
         }
-        permit
     };
     // A tool's user-input request (EXPERIMENTAL, codex 0.146.x) is a CONTENT
     // question, never auto-approvable — route it to the input bridge and
@@ -4969,12 +4998,40 @@ fn handle_server_request(
             return;
         }
     };
-    let is_edit = method == "item/fileChange/requestApproval";
-    let clear_of_git = !is_edit || run.fence.start_edit(params);
-    if crate::approval::allowed_without_asking(access, approval_action(method))
-        && (clear_of_git || access == AccessMode::FullAccess)
-    {
+    let edit = (method == "item/fileChange/requestApproval").then(|| run.fence.start_edit(params));
+    let covered = crate::approval::allowed_without_asking(access, approval_action(method));
+    if covered && access == AccessMode::FullAccess {
+        if let Some(edit) = edit {
+            edit.accept();
+        }
         client.respond(&id, reply(params, true));
+        return;
+    }
+    // Short of full access a mode covers edits alone, and of those the ones in
+    // the run's folder, which takes a look: one is under way meanwhile, so no
+    // `git` read is let through beside it. Nobody is asked yet, so it holds no
+    // slot, and any number may be looked at.
+    if covered && let Some(mut edit) = edit {
+        let named = run.fence.files(params).filter(|_| run.names_every_file);
+        let workspace = run.workspace.to_owned();
+        let asked_beside_git = approval_question(method, params);
+        let (params, client, request_input) = (params.clone(), client.clone(), Arc::clone(request_input));
+        if !edit.is_clear {
+            edit.ask();
+        }
+        tokio::spawn(async move {
+            let outside = edits::Reach::of(named.as_ref(), &workspace).await.question(&params);
+            if outside.is_none() && edit.is_clear {
+                edit.accept();
+                client.respond(&id, reply(&params, true));
+                return;
+            }
+            let Some(_permit) = slot() else { return };
+            edit.ask();
+            let question = outside.unwrap_or(asked_beside_git);
+            let accept = ask_edit(edit, question, &request_input).await;
+            client.respond(&id, reply(&params, accept));
+        });
         return;
     }
 
@@ -4985,12 +5042,7 @@ fn handle_server_request(
     .then(|| plain_read::PlainRead::of(params))
     .flatten();
 
-    let Some(permit) = slot() else {
-        if is_edit {
-            run.fence.refuse_edit(params);
-        }
-        return;
-    };
+    let Some(permit) = slot() else { return };
     let (workspace, fence, context) = (run.workspace.to_owned(), run.fence.clone(), Arc::clone(run.context));
     // A `git` read is let through in the epoch its repository is looked at
     // in, and none beside an edit.
@@ -4998,9 +5050,10 @@ fn handle_server_request(
         let epoch = if read.has_git() { Some(fence.start_git(params)?) } else { None };
         Some((read, epoch))
     });
-    if is_edit {
-        fence.ask_edit(params);
-    }
+    let edit = edit.map(|mut edit| {
+        edit.ask();
+        edit
+    });
     let question = approval_question(method, params);
     let params = params.clone();
     let client = client.clone();
@@ -5014,24 +5067,38 @@ fn handle_server_request(
                 return;
             }
         }
-        // The engine's input bridge owns the `InputRequested`/`InputResolved`
-        // lifecycle (it mints the request id the resolver is parked under);
-        // emitting our own copy here doubled the doc's input part with an id
-        // `respond_input` could never match.
-        //
-        // A dropped sender (caller went away) degrades to a decline so the
-        // agent is unblocked — never silently allowed.
-        let answers = (request_input)(vec![question.clone()])
-            .await
-            .unwrap_or_default();
-        let accept = crate::approval::approved(&question, &answers);
-        if is_edit && accept {
-            fence.start_edit(&params);
-        } else if is_edit {
-            fence.refuse_edit(&params);
-        }
+        let accept = match edit {
+            Some(edit) => ask_edit(edit, question, &request_input).await,
+            None => ask(question, &request_input).await,
+        };
         client.respond(&id, reply(&params, accept));
     });
+}
+
+/// Whether the person says yes to an approval's `question`.
+///
+/// The engine's input bridge owns the `InputRequested`/`InputResolved`
+/// lifecycle (it mints the request id the resolver is parked under);
+/// emitting our own copy here doubled the doc's input part with an id
+/// `respond_input` could never match.
+///
+/// A dropped sender (caller went away) degrades to a decline so the
+/// agent is unblocked — never silently allowed.
+async fn ask(question: UserInputQuestion, request_input: &RequestInputFn) -> bool {
+    let answers = (request_input)(vec![question.clone()])
+        .await
+        .unwrap_or_default();
+    crate::approval::approved(&question, &answers)
+}
+
+/// [`ask`], of `edit`: under way from their yes, or refused, before Codex
+/// hears of it.
+async fn ask_edit(edit: plain_read::AskedEdit, question: UserInputQuestion, request_input: &RequestInputFn) -> bool {
+    let accept = ask(question, request_input).await;
+    if accept {
+        edit.accept();
+    }
+    accept
 }
 
 /// Parse `item/tool/requestUserInput` questions into (wire id, question)
@@ -5510,10 +5577,82 @@ mod tests {
             methods.map(|method| allowed_without_asking(access, approval_action(method)))
         };
         assert_eq!(allowed(AccessMode::FullAccess), [true, true, true]);
+        // Those in the run's folder ([`edits`]).
         assert_eq!(allowed(AccessMode::AutoAcceptEdits), [true, false, false]);
         assert_eq!(allowed(AccessMode::Supervised), [false, false, false]);
         // What auto-review escalates is asked.
         assert_eq!(allowed(AccessMode::Auto), [false, false, false]);
+    }
+
+    /// Whether an edit stays in the folder is looked at off the message loop: a
+    /// `git` read asked for meanwhile is not let through beside it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_git_read_is_asked_while_an_edit_is_still_looked_at() {
+        let dir = tempfile::tempdir().unwrap();
+        let (work, said) = (dir.path().join("work"), dir.path().join("said"));
+        std::fs::create_dir_all(&work).unwrap();
+        assert!(std::process::Command::new("git").arg("-C").arg(&work).args(["init", "-q"]).status().unwrap().success());
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "exec cat > \"$0\""])
+            .arg(&said)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let (client, _incoming) = RpcClient::new(child.stdin.take().unwrap(), child.stdout.take().unwrap());
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let asks = asked.clone();
+        // Nobody answers: a no.
+        let request_input: Arc<RequestInputFn> = Arc::new(Box::new(move |questions: Vec<UserInputQuestion>| {
+            asks.lock().unwrap().extend(questions.into_iter().map(|q| q.question));
+            tokio::sync::oneshot::channel().1
+        }));
+        // A fence of this test's own: others run beside it.
+        let fence = plain_read::EditFence::alone();
+        let context = Arc::new(plain_read::RunContext::new(Path::new("/opt/codex/bin/codex"), &Default::default()));
+        let slots = RequestSlots::default();
+        let serve = |id: i64, method: &str, params: Value| {
+            let run = ApprovingRun {
+                access: AccessMode::AutoAcceptEdits,
+                workspace: work.to_str().unwrap(),
+                fence: &fence,
+                names_every_file: true,
+                context: &context,
+            };
+            handle_server_request(&client, json!(id), method, &params, &run, &request_input, &slots);
+        };
+        let git = |item: &str| json!({ "threadId": "t", "turnId": "u", "itemId": item, "command": "/bin/bash -lc 'git status'", "cwd": work });
+        let edit = json!({ "id": "e", "type": "fileChange", "changes": [{ "path": work.join("a"), "kind": { "type": "add" } }] });
+        let decisions = |count: usize| {
+            let said = said.clone();
+            async move {
+                loop {
+                    let text = std::fs::read_to_string(&said).unwrap_or_default();
+                    let replies: Vec<Value> = text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect();
+                    if replies.len() == count {
+                        return replies.iter().map(|r| (r["id"].as_i64().unwrap(), r["result"]["decision"] == "accept")).collect::<std::collections::BTreeMap<_, _>>();
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }
+        };
+
+        fence.note("item/started", &json!({ "threadId": "t", "item": edit }));
+        // This test's runtime has one thread: the look cannot start before
+        // the read is asked for.
+        serve(1, "item/fileChange/requestApproval", json!({ "threadId": "t", "turnId": "u", "itemId": "e" }));
+        serve(2, "item/commandExecution/requestApproval", git("g1"));
+        let first = tokio::time::timeout(Duration::from_secs(20), decisions(2)).await.expect("both answered");
+        assert_eq!(first, [(1, true), (2, false)].into());
+        assert_eq!(*asked.lock().unwrap(), ["Codex wants to run `/bin/bash -lc 'git status'`. Allow it?"]);
+        // Once the edit has ended the same read is let through.
+        fence.note("item/completed", &json!({ "threadId": "t", "item": edit }));
+        serve(3, "item/commandExecution/requestApproval", git("g2"));
+        let last = tokio::time::timeout(Duration::from_secs(20), decisions(3)).await.expect("answered");
+        assert!(last[&3], "{last:?}");
+        assert_eq!(asked.lock().unwrap().len(), 1);
     }
 
     #[test]

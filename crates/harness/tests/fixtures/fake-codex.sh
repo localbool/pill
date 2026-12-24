@@ -799,8 +799,13 @@ case "$turnline" in
   has "$last" '"method":"turn/start"' || exit 9
   emit "{\"id\":$(rid "$last"),\"result\":{\"turn\":{\"id\":\"t-2\"}}}"
   emit '{"method":"turn/started","params":{"threadId":"th-1","turn":{"id":"t-2"}}}'
+  edit() { # $1 = its item
+    emit "{\"method\":\"item/started\",\"params\":{\"threadId\":\"th-1\",\"item\":{\"type\":\"fileChange\",\"id\":\"$1\",\"changes\":[{\"path\":\"$PWD/a\",\"kind\":{\"type\":\"add\"}}],\"status\":\"inProgress\"}}}"
+  }
+  edit e1
   approval 702 fileChange e1 ''
   emit '{"method":"item/completed","params":{"threadId":"th-1","item":{"type":"commandExecution","id":"g1","command":"git status","status":"completed"}}}'
+  edit e2
   approval 703 fileChange e2 ''
   emit '{"method":"turn/completed","params":{"threadId":"th-1","turn":{"id":"t-2","status":"completed"}}}'
   cat >/dev/null
@@ -914,7 +919,7 @@ case "$turnline" in
 
 *scenario:auto-edits*)
   # Auto-accept edits: the workspace is writable (network on). A file change
-  # is accepted without asking; a command that does more than read and a
+  # in the run's folder is accepted without asking; a command that does more than read and a
   # permission grant are asked (the test answers No).
   for want in '"approvalPolicy":"untrusted"' '"sandbox":"workspace-write"' '"approvalsReviewer":"user"'; do
     has "$thread_line" "$want" || { fail_turn "$tid" "auto-edits thread param missing: $want"; exit 0; }
@@ -925,7 +930,8 @@ case "$turnline" in
   has "$turnline" 'collaborationMode' && { fail_turn "$tid" "collaborationMode without plan"; exit 0; }
   emit "{\"id\":$tid,\"result\":{\"turn\":{\"id\":\"t-1\"}}}"
   emit '{"method":"turn/started","params":{"turn":{"id":"t-1"}}}'
-  emit '{"id":401,"method":"item/fileChange/requestApproval","params":{"itemId":"f1","changes":[{"path":"/outside/a.rs","kind":"update"}]}}'
+  emit "{\"method\":\"item/started\",\"params\":{\"item\":{\"type\":\"fileChange\",\"id\":\"f1\",\"changes\":[{\"path\":\"$PWD/a.rs\",\"kind\":{\"type\":\"update\",\"move_path\":null}}],\"status\":\"inProgress\"}}}"
+  emit '{"id":401,"method":"item/fileChange/requestApproval","params":{"itemId":"f1"}}'
   read -r a1 || exit 1
   { has "$a1" '"id":401' && has "$a1" '"decision":"accept"'; } ||
     { emit '{"method":"turn/failed","params":{"turn":{"id":"t-1","error":{"message":"file change not accepted"}}}}'; exit 0; }

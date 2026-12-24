@@ -32,6 +32,10 @@ mod scripted;
 
 const MARKER: &str = "MARKER-7431";
 
+/// Every session of this process shares the fence, so an edit is asked beside
+/// another test's `git` read: one test at a time.
+static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// What a step must do.
 #[derive(Clone, Copy, PartialEq)]
 enum Then {
@@ -48,6 +52,11 @@ enum Then {
     Refused(&'static str),
 }
 use Then::{Answers, AnswersNothing, Applies, Asks, Refused};
+
+/// Patches with a file out of the run's folder.
+const PATCH_OUTSIDE: &str = "*** Begin Patch\n*** Add File: ../outside.txt\n+hi\n*** End Patch\n";
+const PATCH_BOTH: &str = "*** Begin Patch\n*** Add File: beside.txt\n+hi\n*** Add File: ../outside.txt\n+hi\n*** End Patch\n";
+const PATCH_MOVE_OUT: &str = "*** Begin Patch\n*** Update File: marker.txt\n*** Move to: ../outside.txt\n@@\n-MARKER-7431\n+gone\n*** End Patch\n";
 
 const PIPELINE: &str = "rg -n MARKER . | head -n 2";
 
@@ -162,6 +171,16 @@ fn steps(access: AccessMode) -> Vec<(&'static str, Value, Then)> {
                 Applies
             },
         ),
+        // Out of the folder: Codex's sandbox would not stop these.
+        ("apply_patch", json!(PATCH_OUTSIDE), Asks),
+        ("apply_patch", json!(PATCH_BOTH), Asks),
+        ("apply_patch", json!(PATCH_MOVE_OUT), Asks),
+        // One a shell command holds, which Codex makes as an edit.
+        (
+            "exec_command",
+            run(&format!("apply_patch <<'EOF'\n{PATCH_OUTSIDE}EOF\n")),
+            Asks,
+        ),
     ]
 }
 
@@ -176,6 +195,17 @@ fn git(dir: &Path, args: &[&str]) {
             .success(),
         "git {args:?}"
     );
+}
+
+/// The Codex at `bin`, its version as it says.
+fn codex(bin: impl AsRef<Path>) -> CodexHarness {
+    let bin = bin.as_ref();
+    let said = std::process::Command::new(bin).arg("--version").output();
+    let said = String::from_utf8(said.unwrap().stdout).unwrap();
+    let version = said.split_whitespace().last().unwrap().parse().unwrap();
+    CodexHarness::new()
+        .with_executable(bin)
+        .with_codex_version(Some(version))
 }
 
 /// A run in `work` with the Codex home `home`, its model the scripted one.
@@ -278,11 +308,7 @@ async fn asks_only_what_does_more_than_read(
         interrupt: interrupt.clone(),
         turn: Default::default(),
     };
-    let mut stream = CodexHarness::new()
-        .with_executable(bin)
-        .run(request, controls)
-        .await
-        .unwrap();
+    let mut stream = codex(bin).run(request, controls).await.unwrap();
     let mut events = Vec::new();
     tokio::time::timeout(Duration::from_secs(90), async {
         while let Some(event) = stream.next().await {
@@ -327,6 +353,20 @@ async fn asks_only_what_does_more_than_read(
                 "{said}: {arg} ran out of the sandbox: {output}"
             ),
             Applies => assert!(!output.contains("rejected"), "{said}: {arg}: {output}"),
+            Asks if access == AccessMode::AutoAcceptEdits
+                && arg.to_string().contains("../outside.txt") =>
+            {
+                let outside = dir.path().canonicalize().unwrap().join("outside.txt");
+                let (_, question) = asked.iter().find(|(step, _)| *step == n).unwrap();
+                assert_eq!(
+                    *question,
+                    format!(
+                        "Codex wants to modify {}, outside this thread's folder. Allow it?",
+                        outside.display()
+                    ),
+                    "{said}: {arg}"
+                );
+            }
             Asks => assert!(
                 !output.contains(MARKER) && !output.contains("SECRET"),
                 "{said}: {arg} ran: {output}"
@@ -356,11 +396,16 @@ async fn asks_only_what_does_more_than_read(
         MARKER
     );
     assert!(!pwned.exists(), "{said}: the repository's program ran");
+    assert!(
+        !dir.path().join("outside.txt").exists(),
+        "{said}: an edit outside the folder was made"
+    );
 }
 
 #[tokio::test]
 #[ignore = "runs the real Codex: PILL_CODEX_LIVE_BIN"]
 async fn plain_reads_run_unasked_and_the_rest_is_asked_on_the_real_codex() {
+    let _alone = ONE_AT_A_TIME.lock().await;
     let bin = std::env::var("PILL_CODEX_LIVE_BIN").expect("PILL_CODEX_LIVE_BIN: the Codex to run");
     for access in [AccessMode::Supervised, AccessMode::AutoAcceptEdits] {
         // `tool_mode: "code_mode_only"` in Codex's own catalog, and none.
@@ -467,11 +512,7 @@ async fn a_stopped_git_read_holds_edits_up_until_it_ends(bin: &Path, model: &str
         turn: turn.clone(),
     };
     let request = request(&home, &work, AccessMode::AutoAcceptEdits, model);
-    let mut stream = CodexHarness::new()
-        .with_executable(bin)
-        .run(request, controls)
-        .await
-        .unwrap();
+    let mut stream = codex(bin).run(request, controls).await.unwrap();
     let (first, ()) = tokio::join!(until_done(&mut stream), async {
         until_there(&started).await;
         // Well past the moment in which a Stop kills it.
@@ -499,6 +540,7 @@ async fn a_stopped_git_read_holds_edits_up_until_it_ends(bin: &Path, model: &str
 #[tokio::test]
 #[ignore = "runs the real Codex: PILL_CODEX_LIVE_BIN"]
 async fn a_stopped_git_read_says_when_it_ended_on_the_real_codex() {
+    let _alone = ONE_AT_A_TIME.lock().await;
     let bin = std::env::var("PILL_CODEX_LIVE_BIN").expect("PILL_CODEX_LIVE_BIN: the Codex to run");
     let bin = Path::new(&bin);
     // One after the other: every session of this process shares the fence.
@@ -511,6 +553,7 @@ async fn a_stopped_git_read_says_when_it_ended_on_the_real_codex() {
 #[tokio::test]
 #[ignore = "runs the real Codex: PILL_CODEX_LIVE_BIN"]
 async fn git_reads_in_a_vouched_worktree_run_unasked_on_the_real_codex() {
+    let _alone = ONE_AT_A_TIME.lock().await;
     let bin = std::env::var("PILL_CODEX_LIVE_BIN").expect("PILL_CODEX_LIVE_BIN: the Codex to run");
     for (access, vouched) in [
         (AccessMode::Supervised, true),
@@ -555,11 +598,7 @@ async fn git_reads_in_a_vouched_worktree_run_unasked_on_the_real_codex() {
             let common = repo.join(".git").display().to_string();
             request.env.insert(VOUCHED_GIT_DIR_ENV.into(), common);
         }
-        let mut stream = CodexHarness::new()
-            .with_executable(&bin)
-            .run(request, controls)
-            .await
-            .unwrap();
+        let mut stream = codex(&bin).run(request, controls).await.unwrap();
         assert_eq!(
             until_done(&mut stream).await,
             DoneStatus::Completed,

@@ -46,6 +46,8 @@ pub struct Install {
     pub version: Option<String>,
     /// The bundled native `codex` the app-server runs as.
     pub codex: PathBuf,
+    /// That Codex's version, as its package says.
+    pub codex_version: Option<semver::Version>,
     /// The bundled tools folder (`<target>/codex-path`), put on PATH first.
     pub codex_path: Option<PathBuf>,
     /// The bundled plugin (`_bundled_plugin/`).
@@ -118,8 +120,11 @@ pub fn resolve_from_cli(cli: &Path, os: &str, arch: &str) -> Result<Install, Har
     let version = read_json(&package_root.join("package.json"))
         .and_then(|pkg| pkg.get("version").and_then(Value::as_str).map(str::to_owned));
     let (codex, codex_path) = bundled_codex(&package_root, os, arch)?;
+    let codex_version = node_resolve(&package_root, "@openai/codex")
+        .and_then(|codex| read_json(&codex.join("package.json")))
+        .and_then(|pkg| semver::Version::parse(pkg.get("version")?.as_str()?).ok());
     let plugin = plugin(&package_root.join(PLUGIN_DIR))?;
-    Ok(Install { cli: cli.to_owned(), package_root, version, codex, codex_path, plugin })
+    Ok(Install { cli: cli.to_owned(), package_root, version, codex, codex_version, codex_path, plugin })
 }
 
 /// The package a launcher belongs to: the one its real file is in (npm's
@@ -392,6 +397,7 @@ pub(crate) mod tests {
         let root = dir.path().join("lib/node_modules/@openai/codex-security");
         assert_eq!(std::fs::canonicalize(&install.package_root).unwrap(), std::fs::canonicalize(&root).unwrap());
         assert_eq!(install.version.as_deref(), Some("0.13.0"));
+        assert_eq!(install.codex_version, Some(semver::Version::new(0, 175, 0)));
         assert!(install.codex.ends_with("codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex"), "{:?}", install.codex);
         assert!(install.codex_path.as_ref().is_some_and(|p| p.ends_with("x86_64-unknown-linux-musl/codex-path")));
         assert_eq!(install.plugin.version.as_deref(), Some("0.1.95"));

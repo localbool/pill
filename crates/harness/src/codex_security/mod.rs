@@ -146,12 +146,14 @@ impl CodexSecurityHarness {
         let mut kept = self.engine.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some((codex, engine)) = kept.as_ref()
             && *codex == install.codex
+            && engine.codex_version == install.codex_version
         {
             return engine.clone();
         }
         let engine = Arc::new(
             CodexHarness::new()
                 .with_executable(&install.codex)
+                .with_codex_version(install.codex_version.clone())
                 .with_graces(self.interrupt_grace, self.kill_grace)
                 .with_probe_env(self.probe_env(install)),
         );
@@ -315,6 +317,7 @@ impl Guest {
             package_root: self.there(&install.package_root),
             version: install.version,
             codex: self.there(&install.codex),
+            codex_version: install.codex_version,
             codex_path: install.codex_path.map(|path| self.there(&path)),
             plugin: install::Plugin {
                 root: self.there(&root),

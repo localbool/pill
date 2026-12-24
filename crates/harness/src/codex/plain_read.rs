@@ -42,7 +42,7 @@
 //! command as asked, without `GIT_OPTIONAL_LOCKS=0`. No hook runs for it, and
 //! nothing else is written.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
@@ -53,6 +53,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use tokio::fs;
 
+use super::edits;
 use crate::process::{Command, Stdio};
 
 /// Where a shell, or a command named by its path, may live: folders the
@@ -71,8 +72,9 @@ const KNOWN_FIELDS: &str = "kind threadId turnId itemId startedAtMs approvalId e
     networkApprovalContext command cwd commandActions additionalPermissions \
     proposedExecpolicyAmendment proposedNetworkPolicyAmendments availableDecisions";
 
-/// How long checking a command's files and repositories may take.
-const CHECK: Duration = Duration::from_secs(5);
+/// How long checking a command's files and repositories, or an edit's files,
+/// may take.
+pub(super) const CHECK: Duration = Duration::from_secs(5);
 
 /// How many files a pattern's folders may hold and still be looked through.
 const PATTERN_FILES: usize = 10_000;
@@ -545,30 +547,47 @@ fn normal(path: &Path) -> PathBuf {
     out
 }
 
-/// The run's own folder: where a plain read may read.
-struct Workspace {
+/// The run's own folder: where a plain read may read, and an edit may be made
+/// unasked ([`edits`]).
+pub(super) struct Workspace {
     /// Links followed.
     root: PathBuf,
     /// As the run names it.
     named: PathBuf,
 }
 
+/// Where a path leads, its links followed: its nearest folder that is there
+/// (or the file itself), and what of it is not there yet.
+pub(super) struct Place {
+    real: PathBuf,
+    rest: PathBuf,
+}
+
+impl Place {
+    pub(super) fn is_in(&self, workspace: &Workspace) -> bool {
+        self.real.starts_with(&workspace.root)
+    }
+
+    pub(super) fn path(&self) -> PathBuf {
+        // Joined to nothing, a path gets a `/` at its end.
+        if self.rest.as_os_str().is_empty() {
+            self.real.clone()
+        } else {
+            self.real.join(&self.rest)
+        }
+    }
+}
+
 impl Workspace {
-    /// `None` when there is nothing to hold a read to: no folder, the whole
-    /// disk, what the kernel answers rather than files, or a folder the
-    /// person's home is in (their keys and sign-ins with it).
-    async fn of(root: &str, homes: &[PathBuf]) -> Option<Self> {
+    /// The folder `root`, or `None` when there is nothing to hold a read or an
+    /// edit to: no whole path to a folder, the whole disk, or what the kernel
+    /// answers rather than files.
+    pub(super) async fn at(root: &str) -> Option<Self> {
         let named = PathBuf::from(root);
         if !named.is_absolute() {
             return None;
         }
         let root = fs::canonicalize(&named).await.ok()?;
-        for home in homes {
-            let home = fs::canonicalize(home).await.unwrap_or(home.clone());
-            if home.starts_with(&root) {
-                return None;
-            }
-        }
         let kernel = ["/proc", "/dev", "/sys"]
             .iter()
             .any(|dir| root.starts_with(dir));
@@ -578,55 +597,69 @@ impl Workspace {
         })
     }
 
+    /// The one a plain read is held to ([`Self::at`]): not a folder the
+    /// person's home is in either (their keys and sign-ins with it).
+    pub(super) async fn of(root: &str, homes: &[PathBuf]) -> Option<Self> {
+        let workspace = Self::at(root).await?;
+        for home in homes {
+            let home = fs::canonicalize(home).await.unwrap_or(home.clone());
+            if home.starts_with(&workspace.root) {
+                return None;
+            }
+        }
+        Some(workspace)
+    }
+
+    /// Whether `path` is in the workspace as it is written.
+    pub(super) fn names(&self, path: &Path) -> bool {
+        let written = normal(path);
+        written.starts_with(&self.root) || written.starts_with(&self.named)
+    }
+
+    /// Where `path` leads. A file that is not there yet is where its nearest
+    /// folder is; a link to nothing is nowhere.
+    pub(super) async fn place_of(&self, path: &Path) -> Option<Place> {
+        let mut there = path.to_owned();
+        loop {
+            match fs::canonicalize(&there).await {
+                Ok(real) => {
+                    let rest = path.strip_prefix(&there).ok()?.to_owned();
+                    return Some(Place { real, rest });
+                }
+                Err(error) if !is_missing(&error) => return None,
+                Err(_) => {}
+            }
+            // `..` past what is not there is not followed.
+            if fs::symlink_metadata(&there).await.is_ok() || there.file_name().is_none() {
+                return None;
+            }
+            there.pop();
+        }
+    }
+
     /// Whether `path`, named from `from`, is in the workspace both as it is
-    /// written and with its links followed. A file that is not there yet is
-    /// where its nearest folder is; a link to nothing is nowhere.
+    /// written and with its links followed.
     async fn holds(&self, from: &Path, path: &str) -> bool {
         if path == "/dev/null" {
             return true;
         }
-        let mut path = from.join(path);
-        let written = normal(&path);
-        if !written.starts_with(&self.root) && !written.starts_with(&self.named) {
-            return false;
-        }
-        loop {
-            match fs::canonicalize(&path).await {
-                Ok(real) => return real.starts_with(&self.root),
-                Err(error) if !is_missing(&error) => return false,
-                Err(_) => {}
-            }
-            // `..` past what is not there is not followed.
-            if fs::symlink_metadata(&path).await.is_ok() || path.file_name().is_none() {
-                return false;
-            }
-            path.pop();
-        }
+        let path = from.join(path);
+        self.names(&path)
+            && self
+                .place_of(&path)
+                .await
+                .is_some_and(|place| place.is_in(self))
     }
 
     /// Whether `path` is well out of the workspace: whole, and as it is
-    /// written and with its links followed both. One that is not there yet is
-    /// where its nearest folder is.
+    /// written and with its links followed both.
     async fn is_away(&self, path: &Path) -> bool {
-        let written = normal(path);
-        if !path.is_absolute()
-            || written.starts_with(&self.root)
-            || written.starts_with(&self.named)
-        {
-            return false;
-        }
-        let mut path = path.to_owned();
-        loop {
-            match fs::canonicalize(&path).await {
-                Ok(real) => return !real.starts_with(&self.root),
-                Err(error) if !is_missing(&error) => return false,
-                Err(_) => {}
-            }
-            if fs::symlink_metadata(&path).await.is_ok() || path.file_name().is_none() {
-                return false;
-            }
-            path.pop();
-        }
+        path.is_absolute()
+            && !self.names(path)
+            && self
+                .place_of(path)
+                .await
+                .is_some_and(|place| !place.is_in(self))
     }
 
     /// The folders of `path`, a `PATH`, or `None` where a command looked up
@@ -1476,9 +1509,9 @@ impl GitRead {
         else {
             return false;
         };
-        let dirs: Vec<&str> = said.lines().collect();
+        // One a line, each name whole: a `\r` that ends one is the folder's.
         let mut real = Vec::new();
-        for dir in dirs {
+        for dir in said.strip_suffix('\n').unwrap_or(&said).split('\n') {
             let Ok(dir) = fs::canonicalize(dir).await else {
                 return false;
             };
@@ -1736,15 +1769,20 @@ static IN_FLIGHT: LazyLock<Arc<Mutex<InFlight>>> = LazyLock::new(Arc::default);
 /// program. Under `untrusted` Codex asks before each edit, so each is seen
 /// here first; a session that asks before none says when each starts.
 ///
-/// An edit's request does not say what it changes, and one may be of files
-/// outside its session's folder: each is held apart from every session's
-/// `git`, whatever folder either is in.
+/// An edit may be of files outside its session's folder: each is held apart
+/// from every session's `git`, whatever folder either is in.
+///
+/// It also keeps the files each of its session's edits names, which the
+/// edit's request does not say ([`Self::files`]).
 #[derive(Clone)]
 pub(super) struct EditFence(Arc<Session>);
 
 struct Session {
     id: u64,
     all: Arc<Mutex<InFlight>>,
+    /// What each edit begun and not ended names, by its thread and item, if
+    /// that can be told.
+    files: Mutex<HashMap<(String, String), edits::Named>>,
 }
 
 /// An item by its session, thread and id: a child agent's are its own
@@ -1753,19 +1791,105 @@ type Item = (u64, String, String);
 
 #[derive(Default)]
 struct InFlight {
-    edits: HashSet<Item>,
-    /// Edits a person is asked about: nothing is written until they answer,
-    /// which may take hours.
-    waiting: HashSet<Item>,
+    edits: HashMap<Item, Edit>,
     git: HashSet<Item>,
     /// Goes up as each edit starts and ends: one that came and went while a
     /// repository was looked at shows.
     epoch: u64,
+    /// The last approval of an edit asked for: each has a number of its own.
+    asked: u64,
+}
+
+impl InFlight {
+    fn has_edit(&self) -> bool {
+        self.edits.values().any(Edit::is_under_way)
+    }
+}
+
+/// An edit's item. More than one approval may be asked for it, and what
+/// becomes of one says nothing of the others.
+#[derive(Default)]
+struct Edit {
+    /// It started, and no approval of it was asked of a person or refused
+    /// since.
+    begun: bool,
+    /// An approval of it was given. Only its end takes that back.
+    accepted: bool,
+    /// The approvals being looked at.
+    checking: HashSet<u64>,
+    /// Those a person is asked about: nothing is written until they answer,
+    /// which may take hours.
+    waiting: HashSet<u64>,
+}
+
+impl Edit {
+    fn is_under_way(&self) -> bool {
+        self.begun || self.accepted || !self.checking.is_empty()
+    }
+
+    /// The approval `asked` is one no more. Whether it still was.
+    fn settle(&mut self, asked: u64) -> bool {
+        self.checking.remove(&asked) || self.waiting.remove(&asked)
+    }
+}
+
+/// An approval asked for an edit, from the asking to the answer. Dropped with
+/// no yes, it was refused.
+#[must_use]
+pub(super) struct AskedEdit {
+    fence: EditFence,
+    item: Item,
+    id: u64,
+    /// Whether no `git` command let through was under way as it was asked.
+    pub(super) is_clear: bool,
+}
+
+impl AskedEdit {
+    /// A person is asked about it: by this one, the edit is not under way
+    /// until they say yes.
+    pub(super) fn ask(&mut self) {
+        let mut in_flight = self.fence.0.in_flight();
+        if let Some(edit) = in_flight.edits.get_mut(&self.item)
+            && edit.checking.remove(&self.id)
+        {
+            edit.waiting.insert(self.id);
+            edit.begun = false;
+        }
+    }
+
+    /// Yes: the edit is under way until its item ends, if it has not yet.
+    pub(super) fn accept(self) {
+        let mut in_flight = self.fence.0.in_flight();
+        if let Some(edit) = in_flight.edits.get_mut(&self.item)
+            && edit.settle(self.id)
+        {
+            edit.accepted = true;
+            in_flight.epoch += 1;
+        }
+    }
+}
+
+impl Drop for AskedEdit {
+    fn drop(&mut self) {
+        let mut in_flight = self.fence.0.in_flight();
+        if let Some(edit) = in_flight.edits.get_mut(&self.item)
+            && edit.settle(self.id)
+        {
+            edit.begun = false;
+            if !edit.is_under_way() && edit.waiting.is_empty() {
+                in_flight.edits.remove(&self.item);
+            }
+        }
+    }
 }
 
 impl Session {
     fn in_flight(&self) -> MutexGuard<'_, InFlight> {
         self.all.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn files(&self) -> MutexGuard<'_, HashMap<(String, String), edits::Named>> {
+        self.files.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -1773,13 +1897,14 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         let mut in_flight = self.in_flight();
-        let edits = in_flight.edits.len();
-        in_flight.edits.retain(|(session, ..)| *session != self.id);
-        in_flight
-            .waiting
-            .retain(|(session, ..)| *session != self.id);
+        let mut ended = 0;
+        in_flight.edits.retain(|(session, ..), edit| {
+            let is_own = *session == self.id;
+            ended += u64::from(is_own && edit.is_under_way());
+            !is_own
+        });
         in_flight.git.retain(|(session, ..)| *session != self.id);
-        in_flight.epoch += (edits - in_flight.edits.len()) as u64;
+        in_flight.epoch += ended;
     }
 }
 
@@ -1789,11 +1914,18 @@ impl EditFence {
         Self::among(&IN_FLIGHT)
     }
 
+    /// One held apart from no other session's.
+    #[cfg(test)]
+    pub(super) fn alone() -> Self {
+        Self::among(&Arc::default())
+    }
+
     fn among(all: &Arc<Mutex<InFlight>>) -> Self {
         static SESSIONS: AtomicU64 = AtomicU64::new(0);
         Self(Arc::new(Session {
             id: SESSIONS.fetch_add(1, Ordering::Relaxed),
             all: Arc::clone(all),
+            files: Mutex::default(),
         }))
     }
 
@@ -1805,6 +1937,39 @@ impl EditFence {
         self.item(said(params, "threadId"), said(params, "itemId"))
     }
 
+    /// The files the edit `params` ask for names, by the item last told of, or
+    /// `None` when that was not told or does not say.
+    pub(super) fn files(&self, params: &Value) -> Option<edits::Named> {
+        let edit = (said(params, "threadId"), said(params, "itemId"));
+        self.0.files().get(&edit).cloned()
+    }
+
+    /// Keeps what an edit's item names from its start to its end. Codex
+    /// (0.180.0) settles the changes before the item starts, and tells of a
+    /// patch being written (`patchUpdated`, its paths as the model gave them)
+    /// before that. Were one told of later, it is what counts.
+    fn note_files(&self, method: &str, params: &Value) {
+        let item = &params["item"];
+        let (id, changes) = match method {
+            "item/fileChange/patchUpdated" => (said(params, "itemId"), &params["changes"]),
+            _ => (said(item, "id"), &item["changes"]),
+        };
+        let edit = (said(params, "threadId"), id);
+        let mut files = self.0.files();
+        let named = match method {
+            "item/started" if is_edit(item) => edits::Named::of(changes),
+            "item/fileChange/patchUpdated" if files.contains_key(&edit) => {
+                edits::Named::of(changes)
+            }
+            "item/completed" => None,
+            _ => return,
+        };
+        match named {
+            Some(named) => files.insert(edit, named),
+            None => files.remove(&edit),
+        };
+    }
+
     /// Follows items as they start and end, any thread's. Only its own end
     /// ends one: a command outlives its turn, and a Stop too, but for one that
     /// started within the last 100 ms or so, which Codex kills. Either way
@@ -1813,51 +1978,45 @@ impl EditFence {
     /// older releases, is under way until the session ends, and what it is
     /// held apart from is asked.
     pub(super) fn note(&self, method: &str, params: &Value) {
+        self.note_files(method, params);
         if !matches!(method, "item/started" | "item/completed") {
             return;
         }
         let item = self.item(said(params, "threadId"), said(&params["item"], "id"));
-        let kind = params["item"]["type"].as_str();
-        let is_edit = matches!(kind, Some("fileChange" | "file_change"));
+        let is_edit = is_edit(&params["item"]);
         let mut in_flight = self.0.in_flight();
         if method == "item/completed" {
             in_flight.git.remove(&item);
-            let was_waiting = in_flight.waiting.remove(&item);
-            if in_flight.edits.remove(&item) || (is_edit && !was_waiting) {
+            let ended = in_flight.edits.remove(&item);
+            // One not known may have been made; one only asked about was not.
+            if ended.map_or(is_edit, |edit| edit.is_under_way()) {
                 in_flight.epoch += 1;
             }
-        } else if is_edit && !in_flight.waiting.contains(&item) {
-            in_flight.edits.insert(item);
-            in_flight.epoch += 1;
+        } else if is_edit {
+            let edit = in_flight.edits.entry(item).or_default();
+            if edit.waiting.is_empty() {
+                edit.begun = true;
+                in_flight.epoch += 1;
+            }
         }
     }
 
-    /// An edit may be made: under way from now until its item ends. Whether
-    /// no `git` command let through is.
-    pub(super) fn start_edit(&self, params: &Value) -> bool {
+    /// An approval of an edit is asked for: under way from now, until it is
+    /// answered or a person is asked ([`AskedEdit`]).
+    pub(super) fn start_edit(&self, params: &Value) -> AskedEdit {
         let item = self.asked_item(params);
         let mut in_flight = self.0.in_flight();
-        in_flight.waiting.remove(&item);
-        in_flight.edits.insert(item);
+        in_flight.asked += 1;
         in_flight.epoch += 1;
-        in_flight.git.is_empty()
-    }
-
-    /// A person is asked about an edit: not under way until they say yes
-    /// ([`Self::start_edit`]).
-    pub(super) fn ask_edit(&self, params: &Value) {
-        let item = self.asked_item(params);
-        let mut in_flight = self.0.in_flight();
-        in_flight.edits.remove(&item);
-        in_flight.waiting.insert(item);
-    }
-
-    /// An edit asked for was refused.
-    pub(super) fn refuse_edit(&self, params: &Value) {
-        let item = self.asked_item(params);
-        let mut in_flight = self.0.in_flight();
-        in_flight.edits.remove(&item);
-        in_flight.waiting.remove(&item);
+        let id = in_flight.asked;
+        let edit = in_flight.edits.entry(item.clone()).or_default();
+        edit.checking.insert(id);
+        AskedEdit {
+            fence: self.clone(),
+            item,
+            id,
+            is_clear: in_flight.git.is_empty(),
+        }
     }
 
     /// A `git` command is to be let through: under way from now, before its
@@ -1865,7 +2024,7 @@ impl EditFence {
     /// nothing under way, beside an edit.
     pub(super) fn start_git(&self, params: &Value) -> Option<u64> {
         let mut in_flight = self.0.in_flight();
-        if !in_flight.edits.is_empty() {
+        if in_flight.has_edit() {
             return None;
         }
         in_flight.git.insert(self.asked_item(params));
@@ -1877,12 +2036,16 @@ impl EditFence {
     /// under way.
     pub(super) fn may_run_git(&self, params: &Value, epoch: u64, passed: bool) -> bool {
         let mut in_flight = self.0.in_flight();
-        let may = passed && in_flight.edits.is_empty() && in_flight.epoch == epoch;
+        let may = passed && !in_flight.has_edit() && in_flight.epoch == epoch;
         if !may {
             in_flight.git.remove(&self.asked_item(params));
         }
         may
     }
+}
+
+fn is_edit(item: &Value) -> bool {
+    matches!(item["type"].as_str(), Some("fileChange" | "file_change"))
 }
 
 fn said(params: &Value, field: &str) -> String {
@@ -3391,8 +3554,40 @@ git remote -n"##;
         assert_eq!(programs, ["/usr/bin/git", "git"]);
     }
 
+    /// What is looked at is the folder `git` reads, whatever its name ends in,
+    /// and never one beside it.
+    #[tokio::test]
+    async fn the_folders_git_names_are_taken_whole() {
+        let space = Space::new();
+        let work = space.work();
+        let (repo, decoy) = (work.join("repo\r"), work.join("repo"));
+        space.git(&["clone", "-q", "--bare", ".", repo.to_str().unwrap()]);
+        git_in(&repo, &["remote", "remove", "origin"]);
+        git_in(
+            &repo,
+            &["worktree", "add", "-q", work.join("tree").to_str().unwrap()],
+        );
+        std::fs::create_dir_all(decoy.join("objects/info")).unwrap();
+        assert!(space.passes("git -C tree log").await);
+        let link = repo.join("refs/heads/link");
+        symlink(space.0.path().join("out/secret"), &link).unwrap();
+        assert!(!space.passes("git -C tree log").await, "a link");
+        std::fs::remove_file(link).unwrap();
+        let objects = work.join(".git/objects").display().to_string();
+        std::fs::write(repo.join("objects/info/alternates"), objects + "\n").unwrap();
+        assert!(!space.passes("git -C tree log").await, "another's objects");
+    }
+
     fn all() -> Arc<Mutex<InFlight>> {
         Arc::default()
+    }
+
+    /// Lets an edit through. Whether no `git` was under way.
+    fn made(fence: &EditFence, params: &Value) -> bool {
+        let edit = fence.start_edit(params);
+        let is_clear = edit.is_clear;
+        edit.accept();
+        is_clear
     }
 
     #[test]
@@ -3401,9 +3596,9 @@ git remote -n"##;
         // Git first: an edit waits for a person until it ends.
         let epoch = fence.start_git(&of("t", "g")).unwrap();
         assert!(fence.may_run_git(&of("t", "g"), epoch, true));
-        assert!(!fence.start_edit(&of("t", "e")));
+        assert!(!made(&fence, &of("t", "e")));
         fence.note("item/completed", &item("t", "g", "commandExecution"));
-        assert!(fence.start_edit(&of("t", "e")));
+        assert!(made(&fence, &of("t", "e")));
         // An edit under way, asked for or only started, a child agent's too.
         assert_eq!(fence.start_git(&of("t", "g")), None);
         fence.note("item/completed", &item("t", "e", "fileChange"));
@@ -3411,24 +3606,23 @@ git remote -n"##;
         assert_eq!(fence.start_git(&of("t", "g")), None);
         fence.note("item/completed", &item("child", "e", "fileChange"));
         // One refused holds nothing up, nor does a `git` that did not pass.
-        fence.start_edit(&of("t", "e"));
-        fence.refuse_edit(&of("t", "e"));
+        drop(fence.start_edit(&of("t", "e")));
         let epoch = fence.start_git(&of("t", "g")).unwrap();
         assert!(!fence.may_run_git(&of("t", "g"), epoch, false));
-        assert!(fence.start_edit(&of("t", "e")));
+        assert!(made(&fence, &of("t", "e")));
     }
 
     #[test]
     fn an_edit_that_came_and_went_while_a_repository_was_looked_at_shows() {
         let fence = EditFence::among(&all());
         // Under way first: not looked at.
-        fence.start_edit(&of("t", "e"));
+        made(&fence, &of("t", "e"));
         let refused = fence.start_git(&of("t", "g"));
         fence.note("item/completed", &item("t", "e", "fileChange"));
         assert_eq!(refused, None);
         // Asked for, or only told of, and over before the look is.
         let epoch = fence.start_git(&of("t", "g")).unwrap();
-        assert!(!fence.start_edit(&of("t", "e")));
+        assert!(!made(&fence, &of("t", "e")));
         fence.note("item/completed", &item("t", "e", "fileChange"));
         assert!(!fence.may_run_git(&of("t", "g"), epoch, true));
         let epoch = fence.start_git(&of("t", "g")).unwrap();
@@ -3446,17 +3640,53 @@ git remote -n"##;
     }
 
     #[test]
+    fn what_an_edit_names_is_kept_from_its_start_to_its_end() {
+        let fence = EditFence::among(&all());
+        let told = |method: &str, thread: &str, kind: &str, changes: Value| {
+            let item = json!({ "id": "e", "type": kind, "changes": changes });
+            fence.note(method, &json!({ "threadId": thread, "item": item }));
+        };
+        let at = |path: &str| json!([{ "path": path, "kind": { "type": "add" } }]);
+        let of_files = |thread: &str| fence.files(&of(thread, "e"));
+        assert_eq!(of_files("t"), None);
+        // A child agent's item may have the same id.
+        told("item/started", "t", "fileChange", at("/w/a"));
+        told("item/started", "child", "fileChange", at("/o/b"));
+        assert_eq!(of_files("t"), edits::Named::of(&at("/w/a")));
+        assert_eq!(of_files("child"), edits::Named::of(&at("/o/b")));
+        assert_eq!(fence.files(&of("t", "other")), None);
+        // The latest told counts, one that does not say as well.
+        let updated = |changes: Value| {
+            let patch = json!({ "threadId": "t", "itemId": "e", "changes": changes });
+            fence.note("item/fileChange/patchUpdated", &patch);
+        };
+        updated(at("/o/c"));
+        assert_eq!(of_files("t"), edits::Named::of(&at("/o/c")));
+        updated(json!([]));
+        assert_eq!(of_files("t"), None);
+        // A patch still being written is of no item yet.
+        updated(at("/w/a"));
+        assert_eq!(of_files("t"), None);
+        told("item/started", "t", "commandExecution", at("/w/a"));
+        assert_eq!(of_files("t"), None);
+        told("item/started", "t", "fileChange", at("/w/a"));
+        told("item/completed", "t", "fileChange", at("/w/a"));
+        assert_eq!(of_files("t"), None);
+        assert!(of_files("child").is_some());
+    }
+
+    #[test]
     fn git_that_outlives_its_turn_still_holds_edits_up() {
         let fence = EditFence::among(&all());
         let epoch = fence.start_git(&of("t", "g")).unwrap();
         assert!(fence.may_run_git(&of("t", "g"), epoch, true));
         for end in ["turn/completed", "turn/failed", "turn/aborted"] {
             fence.note(end, &json!({ "threadId": "t", "turn": { "id": "t-1" } }));
-            assert!(!fence.start_edit(&of("t", "e")), "let through after {end}");
+            assert!(!made(&fence, &of("t", "e")), "let through after {end}");
             fence.note("item/completed", &item("t", "e", "fileChange"));
         }
         fence.note("item/completed", &item("t", "g", "commandExecution"));
-        assert!(fence.start_edit(&of("t", "e")));
+        assert!(made(&fence, &of("t", "e")));
         fence.note("turn/completed", &json!({ "threadId": "t" }));
         assert_eq!(
             fence.start_git(&of("t", "g")),
@@ -3465,8 +3695,8 @@ git remote -n"##;
         );
     }
 
-    /// Whatever folder each is in: an edit's request does not say what it
-    /// changes, and it may be another session's repository.
+    /// Whatever folder each is in: an edit may be of another session's
+    /// repository.
     #[test]
     fn every_session_holds_every_other_up() {
         let all = all();
@@ -3476,7 +3706,7 @@ git remote -n"##;
         let epoch = a.start_git(&of("t", "g")).unwrap();
         assert!(a.may_run_git(&of("t", "g"), epoch, true));
         b.note("item/completed", &item("t", "g", "commandExecution"));
-        assert!(!b.start_edit(&of("t", "e")));
+        assert!(!made(&b, &of("t", "e")));
         a.note("item/completed", &item("t", "g", "commandExecution"));
         // An edit in the other: `git` is asked.
         assert_eq!(a.start_git(&of("t", "g")), None);
@@ -3488,22 +3718,21 @@ git remote -n"##;
         assert!(!a.may_run_git(&of("t", "g"), epoch, true));
         // A session's end takes its own with it, and no one else's, and an
         // edit it left shows.
-        a.start_edit(&of("t", "mine"));
-        b.start_edit(&of("t", "e"));
+        made(&a, &of("t", "mine"));
+        made(&b, &of("t", "e"));
         drop(b);
         assert_eq!(a.start_git(&of("t", "g")), None);
         a.note("item/completed", &item("t", "mine", "fileChange"));
         let b = EditFence::among(&all);
         let epoch = a.start_git(&of("t", "g")).unwrap();
-        b.start_edit(&of("t", "e"));
+        made(&b, &of("t", "e"));
         drop(b);
         assert!(!a.may_run_git(&of("t", "g"), epoch, true));
         let b = EditFence::among(&all);
         b.start_git(&of("t", "g")).unwrap();
-        assert!(!a.start_edit(&of("t", "e")));
-        a.refuse_edit(&of("t", "e"));
+        assert!(!a.start_edit(&of("t", "e")).is_clear);
         drop(b);
-        assert!(a.start_edit(&of("t", "e")));
+        assert!(made(&a, &of("t", "e")));
     }
 
     /// Nothing is written while a person has yet to answer, for hours maybe.
@@ -3512,21 +3741,69 @@ git remote -n"##;
         let all = all();
         let (a, b) = (EditFence::among(&all), EditFence::among(&all));
         b.note("item/started", &item("t", "e", "fileChange"));
-        b.start_edit(&of("t", "e"));
-        b.ask_edit(&of("t", "e"));
+        let mut asked = b.start_edit(&of("t", "e"));
+        asked.ask();
         // Told of late, it still waits.
         b.note("item/started", &item("t", "e", "fileChange"));
         let epoch = a.start_git(&of("t", "g")).unwrap();
         // Yes: under way, and it shows.
-        assert!(!b.start_edit(&of("t", "e")));
+        asked.accept();
         assert!(!a.may_run_git(&of("t", "g"), epoch, true));
         assert_eq!(a.start_git(&of("t", "g")), None);
         b.note("item/completed", &item("t", "e", "fileChange"));
         // No: nothing was made.
-        b.start_edit(&of("t", "e"));
-        b.ask_edit(&of("t", "e"));
+        let mut asked = b.start_edit(&of("t", "e"));
+        asked.ask();
         let epoch = a.start_git(&of("t", "g")).unwrap();
-        b.refuse_edit(&of("t", "e"));
+        drop(asked);
         assert!(a.may_run_git(&of("t", "g"), epoch, true));
+    }
+
+    /// Codex may ask for one edit's approval more than once: what becomes of
+    /// one takes nothing back that another was given.
+    #[test]
+    fn an_edits_approvals_do_not_undo_one_another() {
+        let fence = EditFence::among(&all());
+        let edit = || fence.start_edit(&of("t", "e"));
+        let is_free = || {
+            let epoch = fence.start_git(&of("t", "g"));
+            epoch.is_some_and(|epoch| !fence.may_run_git(&of("t", "g"), epoch, false))
+        };
+        let end = || fence.note("item/completed", &item("t", "e", "fileChange"));
+        // One given, and another asked of a person, then refused.
+        edit().accept();
+        let mut second = edit();
+        second.ask();
+        assert!(!is_free(), "a person is asked");
+        drop(second);
+        assert!(!is_free(), "refused");
+        end();
+        assert!(is_free());
+        // One still looked at.
+        let (first, mut second) = (edit(), edit());
+        second.ask();
+        drop(second);
+        assert!(!is_free());
+        drop(first);
+        assert!(is_free());
+        // Two a person is asked about: a no to one is not a yes to the other,
+        // and the item told of late does not begin it.
+        let (mut first, mut second) = (edit(), edit());
+        first.ask();
+        second.ask();
+        drop(first);
+        fence.note("item/started", &item("t", "e", "fileChange"));
+        assert!(is_free());
+        second.accept();
+        assert!(!is_free());
+        end();
+        // A yes once it has ended holds nothing up, not even one of its id.
+        let mut late = edit();
+        late.ask();
+        end();
+        let mut next = edit();
+        next.ask();
+        late.accept();
+        assert!(is_free());
     }
 }

@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
-/// What an `apply_patch` step does.
+/// What an `apply_patch` step does, unless it has a patch of its own.
 pub const PATCH: &str = "*** Begin Patch\n*** Add File: patched.txt\n+hi\n*** End Patch\n";
 
 /// A Codex home whose model is the one listening on `port`, `SCRIPTED_KEY`
@@ -27,7 +27,7 @@ pub fn write_config(home: &Path, port: u16, features: &str) {
 fn call_item(n: usize, code_mode: bool, tool: &str, arg: &Value) -> Value {
     let (name, input) = match (code_mode, tool) {
         (true, _) => ("exec", format!("text(await tools.{tool}({arg}));")),
-        (false, "apply_patch") => ("apply_patch", PATCH.to_owned()),
+        (false, "apply_patch") => ("apply_patch", arg.as_str().expect("a patch").to_owned()),
         (false, _) => {
             return json!({ "type": "function_call", "id": format!("fc_{n}"), "call_id": format!("call_{n}"), "name": tool, "arguments": arg.to_string() });
         }
