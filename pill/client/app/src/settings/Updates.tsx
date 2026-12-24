@@ -11,7 +11,7 @@
 // in fixed words (`fleet/words.ts`), never the node's own. An update that ended is named once, as its section's name
 // ("Updated to {v}", the owner's delta 5); nowhere else says it.
 
-import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onSettled } from "solid-js";
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { useModel } from "../model";
@@ -367,10 +367,11 @@ export function updatesTitle(path: string[]): string {
  * member asked for): the workspace row does not say, and the list of Settings reads it from here (P2-5).
  */
 const [lastLookFailed, setLastLookFailed] = createSignal(false, { ownedWrite: true });
-// The page's reads of `fleet.status`, numbered as they are asked for, and the latest one whose answer was taken. They
-// overlap and may answer out of order. Kept here, not in the page: what they say outlives it (`versions`, above).
+// The page's reads of `fleet.status`, numbered as they are asked for, and the latest one that counted: its answer taken,
+// or its failure said. They overlap and may answer out of order. Kept here, not in the page: what they say outlives it
+// (`versions`, above).
 let statusAsked = 0;
-let statusTaken = 0;
+let statusSettled = 0;
 /** The area's line on the list, as `says` gives it: "Couldn't check" once the last look failed. */
 export const updatesSays = (ws: Row | undefined): string => updatesAreaLine(ws, lastLookFailed() ? "failed" : null);
 
@@ -595,18 +596,23 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
   // The page's column (U5-A's `us-col`): its sections stand in it directly, 32 apart, with no wrapper of this page's.
   let section: HTMLElement | undefined;
   let marker: HTMLSpanElement | undefined;
+  // Left, a look or a command of this page may still answer: it reads nothing more, and what it had asked is dropped, so
+  // it never takes a turn from the page open now.
+  let left = false;
+  onCleanup(() => void (left = true));
   const fetchNow = async () => {
+    if (left) return;
     // Against the row as it is now: trusted while the row holds the same offer.
     const key = offerKey(f().available);
     // A read begun before or during a look asked for never clears what that look said.
     const asked = asks;
-    // An answer older than the one taken last says nothing. Any newer one is taken, not the newest read's alone: with a
-    // hub slower than the poll, that one would always still be out.
+    // An answer older than the last read that counted says nothing, and never clears a newer one's failure. Any newer one
+    // is taken, not the newest read's alone: with a hub slower than the poll, that one would always still be out.
     const mine = ++statusAsked;
     try {
       const s = await readStatus();
-      if (mine < statusTaken) return;
-      statusTaken = mine;
+      if (left || mine < statusSettled) return;
+      statusSettled = mine;
       setSt(() => s);
       setStKey(key);
       setReadWhy("");
@@ -620,8 +626,9 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
       // As shown: Places' machine rows and details say the release a certified build runs, as Updates does.
       setVersions(() => Object.fromEntries(s.nodes.map((n) => [n.node, shownVersion(n)])));
     } catch (e) {
-      // The hub swapping, or the line down a moment: the last list stays, and the next read tries again.
-      if (mine < statusTaken || hubUpdating() || lineDown(e)) return;
+      // The hub swapping, or the line down a moment: the last list stays, and the line's return reads again (below).
+      if (left || mine < statusSettled || hubUpdating() || lineDown(e)) return;
+      statusSettled = mine;
       setReadWhy("Couldn't load the machines");
     }
   };
@@ -647,6 +654,8 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
     () => offerKey(f().available),
     (key, was) => void (was !== undefined && key !== was && fetchNow()),
   );
+  // And once the line is back: a page opened, or left standing, while it was down has nothing else to read it.
+  createEffect(lineReady, (ready, was) => void (ready && was === false && fetchNow()));
   const polling = () => onScreen() && pageShown() && !!rollout() && (rollout()!.state === "rolling" || rollout()!.state === "paused");
   // Every 1.5 s while it rolls, every 3 s while it is paused.
   createEffect(

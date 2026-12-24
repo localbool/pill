@@ -104,6 +104,8 @@ export interface FixtureOptions {
    * answers overlapping reads in any order. A read still out stays out when another stand-in is put in.
    */
   holdStatus?: boolean;
+  /** Every `fleet.status` read is refused at once. */
+  failStatus?: boolean;
   /** How long ago the rollout's record last moved (10 s by default): a hub quiet a while says so under Elapsed. */
   heardAgo?: number;
 }
@@ -401,7 +403,8 @@ export function install(opts: FixtureOptions = {}): void {
     const said = JSON.parse(JSON.stringify(status())) as FleetStatus;
     return new Promise((ok, no) => void out.push((fail) => (fail ? no(new Error("the hub refused")) : ok(said))));
   };
-  setFixture({ ws, status: opts.holdStatus ? asked : status, act, check });
+  const refused = (): Promise<FleetStatus> => Promise.reject(new Error("the hub refused"));
+  setFixture({ ws, status: opts.failStatus ? refused : opts.holdStatus ? asked : status, act, check });
 }
 
 /** The `fleet.status` reads held back (`holdStatus`) and not answered yet, oldest first. */

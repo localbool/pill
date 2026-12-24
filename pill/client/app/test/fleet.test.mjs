@@ -780,6 +780,138 @@ test("reads of the fleet that answer out of order: an older answer, or an older 
   }
 });
 
+const LOST = "Couldn't load the machines";
+const machinesShown = `((${NODE_ROWS})?.length ?? 0)`;
+const heldReads = (app) => app.run(`__pill.fleet.held()`);
+const saysLost = `${UPD}.textContent.includes(${J(LOST)})`;
+
+test("an older answer never clears a newer read's failure; the next newer answer does, with a newer read still out", async (t) => {
+  const app = await openApp({ signal: t.signal });
+  try {
+    // Stopped by the breaker: nothing polls, so what a late answer leaves on screen stays there.
+    const put = (opts) => app.run(`__pill.fleet.fixture({ state: "halted", away: false, ...${J(opts)} })`);
+    await put({ nodes: 4 });
+    await updates(app);
+    await app.until(`${machinesShown} === 4`);
+
+    step("a read held back, then the update moves a wave and the newer read fails: said, the last list kept");
+    await put({ nodes: 3, wave: 2, holdStatus: true });
+    await app.until(`__pill.fleet.held().then((n) => n > 0)`);
+    await put({ nodes: 5, wave: 3, failStatus: true });
+    await app.until(saysLost);
+    assert.equal(await app.run(machinesShown), 4);
+
+    step("the older read answers last: dropped, the failure still said");
+    assert.ok((await heldReads(app)) > 0, "no older read was still out");
+    await app.run(`__pill.fleet.answer()`);
+    await sleep(300);
+    assert.equal(await app.run(saysLost), true, "an older answer cleared a newer failure");
+    assert.equal(await app.run(machinesShown), 4, "an older answer was shown after a newer failure");
+
+    step("a newer read answers, with one newer still out: shown, and the failure gone");
+    await put({ nodes: 6, wave: 1, holdStatus: true });
+    await app.until(`__pill.fleet.held().then((n) => n > 0)`);
+    const first = await heldReads(app);
+    await put({ nodes: 7, wave: 2, holdStatus: true });
+    await app.until(`__pill.fleet.held().then((n) => n > ${first})`);
+    await app.run(`__pill.fleet.answer(${first})`);
+    await app.until(`${machinesShown} === 6 && !${saysLost}`);
+    assert.ok((await heldReads(app)) > 0, "the newer read is not out");
+    await app.run(`__pill.fleet.answer()`);
+    await app.until(`${machinesShown} === 7 && !${saysLost}`);
+  } finally {
+    await app.close();
+  }
+});
+
+test("Updates left with a read or a look out: the page left writes nothing and reads nothing more, and one opened after reads for itself", async (t) => {
+  const app = await openApp({ signal: t.signal });
+  const TRACK = `!!${UPD}?.querySelector('[data-row=track]')`;
+  const toasted = `[...document.querySelectorAll('.u-toast-card')].some((c) => c.textContent.includes('Up to date'))`;
+  try {
+    await app.run(`__pill.fleet.fixture({ state: "none", redpill: true, holdStatus: true, checkMs: 3000 })`);
+    await updates(app);
+    await app.until(`__pill.fleet.held().then((n) => n > 0)`);
+    await app.run(`__pill.fleet.answer()`);
+    await app.until(TRACK);
+
+    step("left for Places with a read out: its answer is dropped");
+    const known = rows(app.hub, "node").filter((n) => !n.revoked && !n.sandbox).map((n) => ({ node: n.id, name: n.name }));
+    await close(app);
+    await app.run(`__pill.fleet.fixture({ state: "none", redpill: true, holdStatus: true, checkMs: 3000, away: false, known: ${J(known)} })`);
+    await updates(app);
+    await app.until(`__pill.fleet.held().then((n) => n > 0)`);
+    await placesTable(app);
+    await app.run(`__pill.fleet.answer()`);
+    await sleep(300);
+    assert.equal(await app.run(PVER), false, "a page already left wrote what its read said");
+    await updates(app);
+    await app.until(`__pill.fleet.held().then((n) => n > 0)`);
+    await app.run(`__pill.fleet.answer()`);
+    await app.until(TRACK);
+    await placesTable(app);
+    await app.until(PVER);
+    await updates(app);
+    await app.until(`__pill.fleet.held().then((n) => n > 0)`);
+    await app.run(`__pill.fleet.answer()`);
+    await app.until(TRACK);
+
+    // Home meanwhile, not Updates again: a page that is open reads each time its row is told, so only with none open is
+    // a read surely the left page's.
+    step("Check for updates, then away while the look is out: once it answers, the page left asks for no read");
+    await app.run(click(UPD, "Check for updates"));
+    await app.until(`__pill.fleet.sent().some((s) => s.name === 'fleet.check')`);
+    await close(app);
+    const before = await app.run(`__pill.fleet.reads()`);
+    assert.equal(await app.run(toasted), false, "the look answered before the page was left");
+    await app.until(toasted, 10_000);
+    await sleep(300);
+    assert.equal(await app.run(`__pill.fleet.reads()`), before, "a page already left read the status");
+
+    step("and back: the page open now reads for itself, and its answer is shown");
+    await updates(app);
+    await app.until(`__pill.fleet.held().then((n) => n > 0)`);
+    assert.equal(await app.run(TRACK), false, "the track shown before the read was answered");
+    await app.run(`__pill.fleet.answer()`);
+    await app.until(TRACK);
+  } finally {
+    await app.close();
+  }
+});
+
+test("Updates opened while the line is down: the machines are read once it is back, with nothing polling", async (t) => {
+  const app = await openApp({ restartable: true, signal: t.signal });
+  const lineUp = `(() => { const s = __pill.the().status; return s.line === 'open' && s.caughtUp && s.sync.phase === 'ready'; })()`;
+  try {
+    await app.run(`__pill.fleet.fixture({ state: "halted", away: false, nodes: 4 })`);
+    await updates(app);
+    await app.until(`${machinesShown} === 4 && ${lineUp}`, 30_000);
+    await close(app);
+
+    step("the hub goes away, and Updates is opened: its read fails, and nothing is said of it");
+    const r = await fetch(`http://127.0.0.1:${app.port}/__demo/update`, { method: "POST", body: J({ hold_ms: 10_000 }) });
+    assert.ok(r.ok, `the hub did not go: ${r.status}`);
+    await app.until(`__pill.the().status.line !== 'open' && __pill.the().status.sync.phase !== 'ready'`);
+    await app.run(`__pill.fleet.fixture({ state: "halted", away: false, nodes: 4, holdStatus: true })`);
+    await updates(app);
+    await app.until(`__pill.fleet.held().then((n) => n > 0)`);
+    await app.run(`__pill.fleet.answer(undefined, true)`);
+    await sleep(1_000);
+    assert.equal(await app.run(`__pill.the().status.line !== 'open'`), true, "the hub was back before the read failed");
+    assert.equal(await heldReads(app), 0, "read again with the line down");
+    assert.equal(await app.run(machinesShown), 0);
+    assert.equal(await app.run(saysLost), false, "the line down was said as a failure");
+
+    step("the line back: read again, and the machines are there");
+    await app.until(`__pill.fleet.held().then((n) => n > 0)`, 45_000);
+    await app.run(`__pill.fleet.answer()`);
+    await app.until(`${machinesShown} === 4`);
+    assert.equal(await app.run(`${rollState}`), "halted");
+  } finally {
+    await app.close();
+  }
+});
+
 test("why in fixed words: each code, one this app does not know, a version as released, a refusal only as a sentence", async () => {
   const W = await load("fleet/words");
   assert.equal(W.failure("fetch_failed"), "Download failed");
