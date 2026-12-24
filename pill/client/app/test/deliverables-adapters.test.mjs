@@ -1399,6 +1399,9 @@ test("nothing outside adapters/ is touched by this layer's sources", () => {
       // waves/active #59719, #61502: whether a field has the keys, the app's one reading of it (`../../shell/typing`: the
       // event's target in, yes or no out, no hub), in place of a copy of its own, by the views with keys of their own.
       const typing = ["PdfAdapter.tsx", "ImageAdapter.tsx", "MediaAdapter.tsx"].includes(f) && m[1] === "../../shell/typing";
+      // waves/active #60790 (N9e): whether a finger pulls a full-screen file away now (`../../kit/pullAway`'s `pulls`: no
+      // argument in, yes or no out, no hub), so a fitted picture is not panned under the same finger; the picture alone.
+      const pull = f === "ImageAdapter.tsx" && m[1] === "../../kit/pullAway";
       // Inline editing (#26809): the editable adapters put Undo and Redo in the surface's own bar, as Pill Office
       // does (`../ChromeTools`); they save through `../hostContext`'s sink, never to the hub themselves.
       // (`editChrome.tsx` draws them with the bar's own `IconTool`), and a save's bytes are hashed with the app's own
@@ -1427,7 +1430,7 @@ test("nothing outside adapters/ is touched by this layer's sources", () => {
       const ok = f === "longText.ts"
         ? /^\.\.\/\.\.\/files\/stream$|^\.\.\/localBytes$/
         : /^\.\.\/\.\.\/(md\/(pierre|Words|imageRef)|wiki\/Mermaid)$|^\.\.\/(localBytes|hostContext|office\/officeFormats)$/;
-      assert.ok(own || video || pdf || typing || pinch || bar || mark || heic || livePage || pictures || ok.test(m[1]), `${f} imports ${m[1]} (read-only reuse only)`);
+      assert.ok(own || video || pdf || typing || pinch || pull || bar || mark || heic || livePage || pictures || ok.test(m[1]), `${f} imports ${m[1]} (read-only reuse only)`);
     }
   }
   const c = code("CodeAndDocsAdapter.tsx");

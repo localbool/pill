@@ -310,9 +310,12 @@ test("a Quick review whose last ask is taken back is complete, and says no All c
 
 const DONE = `document.querySelector('.main.akn .rq-done-h')?.textContent.trim()`;
 const TOKENS = `[...document.querySelectorAll('.main.akn .rq-done-t > li')].map((l) => l.textContent.trim())`;
-/** The ask's own Snooze, in its header beside the list: the first time it offers. */
-const snoozeInHeader = async (app) => {
-  const B = `document.querySelector('.main.akv .akv-m .akv-sz')`;
+/** The ask's own Snooze, in its header beside the list; and a Quick review's, on its bar. The first time either offers. */
+const HEADER = `document.querySelector('.main.akv .akv-m .akv-sz')`;
+const BAR = `document.querySelector('.main.akv .rq-snz')`;
+/** Everything the page animates by this wave's own hand has ended (All clear breathes out for over a second). */
+const atRest = (app) => app.until(`(() => { const l = ${LEFT}; return !l.pictures && !l.running; })()`, 5000);
+const snoozeBy = async (app, B) => {
   await app.until(`!!${B}`, 15_000);
   await sleep(700);
   await press(app, B);
@@ -321,7 +324,7 @@ const snoozeInHeader = async (app) => {
   await app.run(`[...document.querySelectorAll('.snz .mi')].find((x) => !/Unsnooze/.test(x.textContent)).click()`);
 };
 
-test("in a Quick review at 1440 the header's own Snooze is the review's: counted, handed over, and All clear after the last", { timeout: 240_000 }, async () => {
+test("in a Quick review at 1440 the ask stands alone, its one Snooze the bar's: counted, handed over, and All clear after the last", { timeout: 240_000 }, async () => {
   const app = await opened();
   try {
     // Two threads: the poster's one ask, and one of the plan's three.
@@ -333,20 +336,21 @@ test("in a Quick review at 1440 the header's own Snooze is the review's: counted
     await listed(app, 2);
     await app.run(`document.querySelector('.rq-go').click()`);
     await app.until(`!!${PRIMARY} && !!document.querySelector('.main.akv[data-review-queue]')`, 20_000);
+    // The list steps aside for a review (`App.tsx`), and the header's Snooze is only for an ask beside it.
+    assert.deepEqual(await app.run(`({ list: !!document.querySelector('.main.akn'), header: !!${HEADER}, bar: !!${BAR} })`), { list: false, header: false, bar: true });
     await app.run(WATCH);
     const first = await app.run(SHOWN);
-    await snoozeInHeader(app);
+    await snoozeBy(app, BAR);
     await app.until(`${SHOWN} !== null && ${SHOWN} !== ${J(first)} && !!document.querySelector('.main.akv[data-review-queue]')`, 10_000);
     assert.ok(await app.run(`window.__leaving`) > 0, "the ask snoozed is seen leaving");
     await app.until(`!document.querySelector('[data-u-leave]')`, 4000);
-    await snoozeInHeader(app);
-    await app.until(`${DONE} !== undefined`, 10_000);
+    await snoozeBy(app, BAR);
+    await app.until(`!!${DONE}`, 10_000);
     assert.equal(await app.run(DONE), "All clear", "the member's own doing, never Quick review complete");
     assert.deepEqual(await app.run(TOKENS), ["2 snoozed"]);
-    await sleep(1200);
+    await atRest(app);
     assert.equal(await app.run(DONE), "All clear", "and it stays");
     assert.equal(await app.run(`!!document.querySelector('.main.akv')`), false);
-    assert.deepEqual(await app.run(LEFT), { pictures: 0, running: 0 });
   } finally {
     await app.close();
   }
@@ -364,14 +368,14 @@ test("outside a review the header's Snooze hands over to the next ask, and the l
     assert.equal(await app.run(`!!document.querySelector('.main.akv[data-review-queue]')`), false);
     await app.run(WATCH);
     const first = await app.run(SHOWN);
-    await snoozeInHeader(app);
+    await snoozeBy(app, HEADER);
     await app.until(`${SHOWN} !== null && ${SHOWN} !== ${J(first)}`, 10_000);
     assert.ok(await app.run(`window.__leaving`) > 0, "handed over, not cut");
     await app.until(`!document.querySelector('[data-u-leave]')`, 4000);
-    await snoozeInHeader(app);
+    await snoozeBy(app, HEADER);
     await app.until(`document.querySelector('.main.akn .aclr .rq-done-h')?.textContent.trim() === 'All clear'`, 10_000);
-    await sleep(900);
-    assert.deepEqual(await app.run(LEFT), { pictures: 0, running: 0 });
+    await atRest(app);
+    assert.equal(await app.run(`document.querySelector('.main.akn .aclr .rq-done-h')?.textContent.trim()`), "All clear", "and it stays");
   } finally {
     await app.close();
   }
@@ -411,32 +415,6 @@ test("a finger turning a model, or filling a sheet down, never pulls the file aw
       await app.close();
     }
   });
-  for (const [device, width, height] of DEVICES) await t.test(`a video's seek bar on ${device}`, async () => {
-    const app = await opened({ width, height, finger: true });
-    try {
-      await fileOf(app, "mp4");
-      const SKIN = `document.querySelector('${MAIN} video-skin')?.shadowRoot`;
-      await app.until(`!!${SKIN}?.querySelector('media-time-slider') && document.querySelector('${MAIN} .dla-media video')?.readyState >= 1`, 40_000);
-      // Started, then held: its bar is up and stays.
-      await app.run(`(async () => { const v = document.querySelector('${MAIN} .dla-media video'); v.muted = true; await v.play(); await new Promise((r) => setTimeout(r, 400)); v.pause(); return true; })()`);
-      await app.until(`!!${SKIN}.querySelector('.video-controls-content[data-visible]')`, 10_000);
-      await sleep(600);
-      const bar = await app.run(`(() => { const r = ${SKIN}.querySelector('media-time-slider').getBoundingClientRect(); return [r.left + r.width * 0.7, r.top + r.height / 2]; })()`);
-      const under = await app.run(`(() => { const e = ${SKIN}.elementFromPoint(${bar[0]}, ${bar[1]}); return { bar: !!e?.closest('media-time-slider'), role: !!e?.closest('[role=slider]') }; })()`);
-      assert.deepEqual(under, { bar: true, role: false }, "on the bar, and not on its thumb");
-      await app.run(COUNT);
-      await drag(app, line(bar[0], bar[1], 0, Math.min(320, height - bar[1] - 4)));
-      await sleep(700);
-      assert.equal(await app.run(`window.__pulls`), 0, "the drag is the player's");
-      assert.equal(await app.run(`!!${SKIN}`), true, "still open");
-      // Its picture is no control: a finger there takes the video away, as it does a picture.
-      const [x, y] = await mid(app, `document.querySelector('${MAIN} .dla-media video')`);
-      await drag(app, line(x, y - 40, 0, 320));
-      await app.until(`window.__pulls > 0 && !${SKIN}`, 5000);
-    } finally {
-      await app.close();
-    }
-  });
   await t.test("a sheet's fill handle on an iPad", async () => {
     const app = await opened({ width: 834, height: 1194, finger: true });
     try {
@@ -460,6 +438,35 @@ test("a finger turning a model, or filling a sheet down, never pulls the file aw
       await sleep(500);
       assert.equal(await app.run(`window.__pulls`), 0);
       assert.equal(await app.run(`!!${CELL}`), true, "still open");
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+test("a finger on a video's seek bar never pulls the video away; one on its picture does", { timeout: 300_000 }, async (t) => {
+  for (const [device, width, height] of DEVICES) await t.test(device, async () => {
+    const app = await opened({ width, height, finger: true });
+    try {
+      await fileOf(app, "mp4");
+      const SKIN = `document.querySelector('${MAIN} video-skin')?.shadowRoot`;
+      await app.until(`!!${SKIN}?.querySelector('media-time-slider') && document.querySelector('${MAIN} .dla-media video')?.readyState >= 1`, 40_000);
+      // Started, then held: its bar is up and stays.
+      await app.run(`(async () => { const v = document.querySelector('${MAIN} .dla-media video'); v.muted = true; await v.play(); await new Promise((r) => setTimeout(r, 400)); v.pause(); return true; })()`);
+      await app.until(`!!${SKIN}.querySelector('.video-controls-content[data-visible]')`, 10_000);
+      await sleep(600);
+      const bar = await app.run(`(() => { const r = ${SKIN}.querySelector('media-time-slider').getBoundingClientRect(); return [r.left + r.width * 0.7, r.top + r.height / 2]; })()`);
+      const under = await app.run(`(() => { const e = ${SKIN}.elementFromPoint(${bar[0]}, ${bar[1]}); return { bar: !!e?.closest('media-time-slider'), role: !!e?.closest('[role=slider]') }; })()`);
+      assert.deepEqual(under, { bar: true, role: false }, "on the bar, and not on its thumb");
+      await app.run(COUNT);
+      await drag(app, line(bar[0], bar[1], 0, Math.min(320, height - bar[1] - 4)));
+      await sleep(700);
+      assert.equal(await app.run(`window.__pulls`), 0, "the drag is the player's");
+      assert.equal(await app.run(`!!${SKIN}`), true, "still open");
+      // Its picture is no control: a finger there takes the video away, as it does a picture.
+      const [x, y] = await mid(app, `document.querySelector('${MAIN} .dla-media video')`);
+      await drag(app, line(x, y - 40, 0, 320));
+      await app.until(`window.__pulls > 0 && !${SKIN}`, 5000);
     } finally {
       await app.close();
     }

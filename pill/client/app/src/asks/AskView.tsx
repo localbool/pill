@@ -966,7 +966,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
    * Snoozed from its own button beside the Inbox's list: every ask of its thread leaves the list with it, so the next one
    * after them opens, or the list alone after the last, as after an answer. One not opened from the list (by its address)
    * stays, as it does answered; so does one that had left the list already (opened from Snoozed, given another time).
-   * In a Quick review it is that review's Snooze, as from its bar: counted, and the review moves on, or is complete.
+   * A Quick review has the ask alone, with no such button (`App.tsx`): should one ever be pressed in it, it is the bar's.
    */
   const snoozedBeside = () => {
     if (rqOn()) return void rqSnoozed();
