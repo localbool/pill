@@ -53,6 +53,9 @@ pub struct MockDriver {
     /// it saves together passes only once every one of their saves has
     /// begun (saves one after another wait on it for ever).
     pub save_gate: Option<Arc<tokio::sync::Barrier>>,
+    /// While set, a connection the node ends first is never seen to end on
+    /// the guest's side, as a VMM that does not pass that end on has it.
+    pub keeps_ended: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// A mock VM's guest, which [`MockDriver::crash`] ends.
@@ -105,6 +108,7 @@ struct MockVm {
     fail_save: Arc<std::sync::atomic::AtomicBool>,
     save_ms: Arc<std::sync::atomic::AtomicU64>,
     save_gate: Option<Arc<tokio::sync::Barrier>>,
+    keeps_ended: Arc<std::sync::atomic::AtomicBool>,
 }
 
 #[async_trait::async_trait]
@@ -141,7 +145,7 @@ impl MicroVmDriver for MockDriver {
         self.log.lock().unwrap().push(Did::Boot { id: spec.id.clone(), memory_mb: spec.memory_mb, cpus: spec.cpus, restored, shares: spec.shares.len() });
         let crash = Arc::new(Crash::default());
         self.up.lock().unwrap().push(crash.clone());
-        Ok(Box::new(MockVm { crash, id: spec.id.clone(), state: spec.state.clone(), restored, can_save: self.can_save, log: self.log.clone(), fail_save: self.fail_save.clone(), save_ms: self.save_ms.clone(), save_gate: self.save_gate.clone() }))
+        Ok(Box::new(MockVm { crash, id: spec.id.clone(), state: spec.state.clone(), restored, can_save: self.can_save, log: self.log.clone(), fail_save: self.fail_save.clone(), save_ms: self.save_ms.clone(), save_gate: self.save_gate.clone(), keeps_ended: self.keeps_ended.clone() }))
     }
 }
 
@@ -174,6 +178,7 @@ impl Running for MockVm {
         // and must not take with it what the guest said back that is not
         // yet passed on (its exit). `copy_bidirectional` ends both ways at
         // the first error, and the node then read an end with no exit.
+        let keeps_ended = self.keeps_ended.load(std::sync::atomic::Ordering::SeqCst);
         let relay = tokio::spawn(async move {
             use tokio::io::AsyncWriteExt;
             let (mut from_node, mut to_node) = tokio::io::split(near);
@@ -184,6 +189,9 @@ impl Running for MockVm {
             };
             let down = async {
                 let _ = tokio::io::copy(&mut from_guest, &mut to_node).await;
+                if keeps_ended {
+                    std::future::pending::<()>().await;
+                }
                 let _ = to_node.shutdown().await;
             };
             tokio::join!(up, down);

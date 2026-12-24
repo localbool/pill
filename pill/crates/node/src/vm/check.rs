@@ -14,14 +14,18 @@
 //!
 //! In the shared folder the guest makes a tree of files, moves it, asks `git
 //! status` of it (where the image has git), replaces a symlink as `ln -sfn`
-//! does and removes it all, each timed ([`FilesFound`]).
+//! does and removes it all, each timed ([`FilesFound`]). The machine and the
+//! guest then add lines to one file, in turns and at once, and every line must
+//! be in it whole; at once, a driver known to lose some says so in `limits`
+//! ([`keeps_lines_added_at_once`]).
 //!
 //! With the network on it also runs a whole harness in the VM, as an isolated
 //! thread's turn does ([`HarnessFound`]): a stand-in `claude` put in the
 //! guest user's own folder, started by the machine's launcher (Windows) or
 //! `vm-exec --harness`, which reaches a model's address on this machine
 //! through the egress proxy alone; and one ended outright, which must be gone
-//! from the guest too.
+//! from the guest too, and no longer count as running in the node (on libkrun
+//! within [`LET_GO_WITHIN`]).
 //!
 //! Where the machine has `mkfs.ext4`, the VM's overlay comes formatted from
 //! the warm pool (`overlay_pooled`), so the guest must mount what this
@@ -29,7 +33,8 @@
 //!
 //! With `--switch` it also puts the VM to sleep and wakes it as it is first,
 //! timing the wake (`restore_ms`) and saying whether it restored; the
-//! report's `metrics` say how its VM woke throughout.
+//! report's `metrics` say how its VM woke throughout. It is put to sleep only
+//! once nothing counts as running in it ([`idle`]), as a node does.
 //!
 //! The real-VM test (`tests/vm_real.rs`, `#[ignore]`d) runs the same.
 
@@ -38,7 +43,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use pill_proto::vm::exec::Request;
-use pill_proto::vm::{Isolation, VmNetwork, VmSettings};
+use pill_proto::vm::{Isolation, VmDriverKind, VmNetwork, VmSettings, VmState};
 use serde::Serialize;
 
 use super::{VmManager, exec, image};
@@ -88,6 +93,10 @@ pub struct Report {
     /// The VM's overlay, with the guest's work written to it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub overlay: Option<OverlayFound>,
+    /// What this driver is known not to do, as it showed here: no problem of
+    /// this build's.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub limits: Vec<String>,
     /// Each way the VM was not as it should be; empty when it was.
     pub problems: Vec<String>,
 }
@@ -141,6 +150,9 @@ pub struct HarnessFound {
     /// From ending its process on the machine to nothing of it left in the
     /// guest.
     pub ended_ms: u64,
+    /// From ending it to nothing counting as running in the VM: until then the
+    /// VM neither sleeps nor takes a change of its network.
+    pub let_go_ms: u64,
 }
 
 /// How long a VM's overlay is, and how much of the disk it takes: only what
@@ -186,9 +198,16 @@ pub struct FilesFound {
     /// How long after the machine wrote a file anew the guest, which had read
     /// it, read the new words.
     pub fresh_ms: u64,
-    /// Lines of the machine's and the guest's, added to one file at once, that
-    /// are in it whole: all of [`BOTH_LINES`] from each.
+    /// Lines of the machine's and the guest's, added to one file in turns, that
+    /// are in it whole: all of [`TURN_LINES`] from each.
+    pub turn_lines: usize,
+    /// The same of lines added at once, [`BOTH_LINES`] from each, the guest
+    /// opening the file for each of its own.
     pub both_lines: usize,
+    /// And with the guest keeping the file open, as what writes a log does
+    /// (None: not asked on Windows).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held_lines: Option<usize>,
 }
 
 pub struct Options {
@@ -235,15 +254,59 @@ pub const TREE_FILES: usize = 1000;
 /// How many lines the machine and the guest each add to one file at once.
 pub const BOTH_LINES: usize = 200;
 
+/// How many lines each adds to one file in turns.
+pub const TURN_LINES: usize = 20;
+
+/// How the guest adds its lines to `check-both` while the machine adds its own.
+const OPENED_FOR_EACH: &str = "for n in $(seq 0 LAST); do echo \"guest $n\" >> check-both; done";
+const HELD_OPEN: &str = "exec 3>> check-both; for n in $(seq 0 LAST); do echo \"guest $n\" >&3; sleep 0.001; done";
+
+/// Whether every line is kept when the machine and the guest add to one file
+/// at once. Not through Virtualization.framework: its virtio-fs server writes
+/// an append where the guest last knew the file's end to be, over what the
+/// machine added since, and it is Apple's. Where the server is libkrun's, pill
+/// has it append (`vm/krun/patches/0010`, on macOS; Linux does by itself).
+fn keeps_lines_added_at_once(driver: VmDriverKind) -> bool {
+    driver != VmDriverKind::VirtualizationFramework
+}
+
+/// Whether so many whole lines, of [`BOTH_LINES`] from each side added at once,
+/// are too few for `driver`. Where some are known to be lost, no more than one
+/// side's worth: then one side may have lost every line it added.
+fn too_few_lines(driver: VmDriverKind, whole: usize) -> bool {
+    whole < 2 * BOTH_LINES && (keeps_lines_added_at_once(driver) || whole <= BOTH_LINES)
+}
+
+/// How long after its caller's end a command may count as running on libkrun:
+/// the guest's 2 seconds to end it, and less than the 5 that libkrun kept the
+/// node waiting before `vm/krun/patches/0009`.
+const LET_GO_WITHIN: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// Whether `driver` lets a command go that late only if something broke. Not
+/// asked of Windows' libkrun 2.0, which has no patch 0009.
+fn lets_go_late(driver: VmDriverKind, let_go_ms: u64) -> bool {
+    cfg!(not(windows)) && driver == VmDriverKind::Libkrun && u128::from(let_go_ms) >= LET_GO_WITHIN.as_millis()
+}
+
 /// How long the guest may go on with what it read of a file before the
 /// machine changed it: what it keeps, and the time to ask.
 const FRESH_WITHIN: std::time::Duration = std::time::Duration::from_secs(3);
 
+/// Of `lines` lines of the machine's and as many of the guest's, how many are
+/// whole in `text`; and what is wrong with it, unless it is those and no more.
+fn lines_kept(text: &str, lines: usize) -> (usize, Option<String>) {
+    let there: std::collections::HashSet<&str> = text.lines().collect();
+    let whole = (0..lines).flat_map(|n| [format!("machine {n}"), format!("guest {n}")]).filter(|line| there.contains(line.as_str())).count();
+    let all = text.lines().count();
+    (whole, (whole != 2 * lines || all != 2 * lines).then(|| format!("of {} lines the machine and the guest added to one file, {whole} are in it whole ({all} lines)", 2 * lines)))
+}
+
 /// What the machine and the guest see of each other's writes while both hold
 /// the shared folder: a file read, written anew by the machine (as long as
 /// before, so only its words say so) and read again until it is the new one;
-/// and one file both add lines to.
-async fn both_at_once(socket: &Path, id: &str, folder: &Path, files: &mut FilesFound, problems: &mut Vec<String>) -> anyhow::Result<()> {
+/// and one file both add lines to, in turns and at once.
+async fn both_at_once(socket: &Path, id: &str, folder: &Path, driver: VmDriverKind, files: &mut FilesFound, limits: &mut Vec<String>, problems: &mut Vec<String>) -> anyhow::Result<()> {
+    use std::io::Write;
     let (fresh, both) = (folder.join("check-fresh"), folder.join("check-both"));
     std::fs::write(&fresh, "old\n")?;
     let read = |script: &str| once(socket.to_owned(), id, folder, script.to_owned());
@@ -261,25 +324,61 @@ async fn both_at_once(socket: &Path, id: &str, folder: &Path, files: &mut FilesF
         problems.push(format!("the guest read {first:?} of a file that held \"old\""));
     }
     std::fs::write(&both, "")?;
-    let at = both.clone();
-    let here = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-        use std::io::Write;
-        let mut file = std::fs::OpenOptions::new().append(true).open(at)?;
-        for n in 0..BOTH_LINES {
-            file.write_all(format!("machine {n}\n").as_bytes())?;
-            std::thread::sleep(std::time::Duration::from_millis(1));
+    for n in 0..TURN_LINES {
+        std::fs::OpenOptions::new().append(true).open(&both)?.write_all(format!("machine {n}\n").as_bytes())?;
+        read(&format!("echo 'guest {n}' >> check-both")).await?;
+    }
+    let (whole, wrong) = lines_kept(&std::fs::read_to_string(&both)?, TURN_LINES);
+    files.turn_lines = whole;
+    problems.extend(wrong.map(|wrong| format!("in turns, {wrong}")));
+    for (how, script) in [("the guest opening it for each", OPENED_FOR_EACH), ("the guest keeping it open", HELD_OPEN)] {
+        let held = script == HELD_OPEN;
+        // Not asked there, and no known loss is hidden by it: libkrun 2.0's
+        // Windows server appends to the file's end by itself.
+        if held && cfg!(windows) {
+            continue;
         }
-        Ok(())
-    });
-    let (_, err, _) = read(&format!("for n in $(seq 0 {}); do echo \"guest $n\" >> check-both; done", BOTH_LINES - 1)).await?;
-    here.await??;
-    let text = std::fs::read_to_string(&both)?;
-    let lines: std::collections::HashSet<&str> = text.lines().collect();
-    files.both_lines = (0..BOTH_LINES).flat_map(|n| [format!("machine {n}"), format!("guest {n}")]).filter(|line| lines.contains(line.as_str())).count();
-    if files.both_lines != 2 * BOTH_LINES || text.lines().count() != 2 * BOTH_LINES {
-        problems.push(format!("of {} lines the machine and the guest added to one file, {} are in it whole ({} lines){}", 2 * BOTH_LINES, files.both_lines, text.lines().count(), err.lines().next().map(|e| format!(": {e}")).unwrap_or_default()));
+        std::fs::write(&both, "")?;
+        let at = both.clone();
+        let here = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+            let mut file = std::fs::OpenOptions::new().append(true).open(at)?;
+            for n in 0..BOTH_LINES {
+                file.write_all(format!("machine {n}\n").as_bytes())?;
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            Ok(())
+        });
+        let (_, err, code) = read(&script.replace("LAST", &(BOTH_LINES - 1).to_string())).await?;
+        here.await??;
+        if code != 0 {
+            problems.push(format!("the guest could not add its lines ({how}): {}", err.lines().next().unwrap_or("no reason given")));
+        }
+        let (whole, wrong) = lines_kept(&std::fs::read_to_string(&both)?, BOTH_LINES);
+        if held {
+            files.held_lines = Some(whole);
+        } else {
+            files.both_lines = whole;
+        }
+        if let Some(wrong) = wrong {
+            let known = !keeps_lines_added_at_once(driver) && !too_few_lines(driver, whole);
+            let said = if known { &mut *limits } else { &mut *problems };
+            said.push(format!("at once, {how}, {wrong}"));
+        }
     }
     let _ = (std::fs::remove_file(fresh), std::fs::remove_file(both));
+    Ok(())
+}
+
+/// Waits until nothing counts as running in VM `id`: a command's end reaches
+/// the node a moment after its exit reaches its caller, and one whose caller
+/// was ended within [`exec::CALLER_GONE_GRACE`]. One that still counts past
+/// that is never let go: its VM would not sleep again, nor its network change.
+async fn idle(manager: &VmManager, id: &str) -> anyhow::Result<()> {
+    let started = Instant::now();
+    while manager.report().active.iter().any(|a| a.id == id && a.idle_since.is_none()) {
+        anyhow::ensure!(started.elapsed() < exec::CALLER_GONE_GRACE + std::time::Duration::from_secs(5), "a command that ended still counts as running in the VM after {} s", started.elapsed().as_secs());
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
     Ok(())
 }
 
@@ -393,7 +492,7 @@ async fn check(data: &Path, options: &Options) -> anyhow::Result<Report> {
     let id = manager.assign(&Isolation { key: key.into(), compartment: None, label: "vm check".into(), network: None }, &folder).map_err(|why| anyhow::anyhow!(why))?;
     let vm_dir = image::instances_dir(data).join(&id);
     let pooled = manager.metrics().overlay_pool_hits == 1;
-    let mut found = examine(&manager, &id, &folder).await;
+    let mut found = examine(&manager, probe.driver, &id, &folder).await;
     if let Ok(report) = &mut found {
         if pool_ready && !pooled {
             report.problems.push("an overlay was ready in the pool, but the VM was not given it".into());
@@ -404,7 +503,7 @@ async fn check(data: &Path, options: &Options) -> anyhow::Result<Report> {
         && report.net.is_some()
         && program.file_stem().is_some_and(|name| name == "pill-node")
     {
-        match examine_harness(&manager, &program, data, key, &id, &folder, &mut report.problems).await {
+        match examine_harness(&manager, probe.driver, &program, data, key, &id, &folder, &mut report.problems).await {
             Ok(harness) => report.harness = Some(harness),
             Err(why) => report.problems.push(format!("a whole harness in the VM: {why:#}")),
         }
@@ -414,6 +513,9 @@ async fn check(data: &Path, options: &Options) -> anyhow::Result<Report> {
             Ok(switched) => {
                 if switched.restored == Some(true) && switched.restored_kept_tmp == Some(false) {
                     report.problems.push("the VM said it restored its saved state, but its /tmp was empty".into());
+                }
+                if switched.slept != format!("{:?}", VmState::Sleeping) {
+                    report.problems.push(format!("the VM was not put to sleep with nothing running in it ({})", switched.slept));
                 }
                 if switched.kept_tmp {
                     report.problems.push(format!("after its network changed the VM was woken ({}), not booted again", switched.slept));
@@ -468,7 +570,7 @@ async fn once(socket: PathBuf, id: &str, folder: &Path, script: String) -> anyho
     .await?
 }
 
-async fn examine(manager: &Arc<VmManager>, id: &str, folder: &Path) -> anyhow::Result<Report> {
+async fn examine(manager: &Arc<VmManager>, driver: VmDriverKind, id: &str, folder: &Path) -> anyhow::Result<Report> {
     let socket = manager.exec_socket();
     let started = Instant::now();
     let (stdout, stderr, exit_code) = once(socket.clone(), id, folder, COMMAND.into()).await.map_err(|why| anyhow::anyhow!("the command did not run: {why}"))?;
@@ -491,7 +593,8 @@ async fn examine(manager: &Arc<VmManager>, id: &str, folder: &Path) -> anyhow::R
     if problems.len() > before && !files_err.trim().is_empty() {
         problems.push(format!("the shared folder's errors: {}", files_err.lines().take(5).collect::<Vec<_>>().join("; ")));
     }
-    both_at_once(&socket, id, folder, &mut files, &mut problems).await.map_err(|why| anyhow::anyhow!("what the machine and the guest see of each other's writes: {why}"))?;
+    let mut limits = Vec::new();
+    both_at_once(&socket, id, folder, driver, &mut files, &mut limits, &mut problems).await.map_err(|why| anyhow::anyhow!("what the machine and the guest see of each other's writes: {why}"))?;
     let user = stderr.lines().find_map(|l| l.strip_prefix("user ")).unwrap_or_default().to_owned();
     if user == "root" || user == "0" || user.is_empty() {
         problems.push(format!("commands run as {user:?}, not a user of their own"));
@@ -526,6 +629,7 @@ async fn examine(manager: &Arc<VmManager>, id: &str, folder: &Path) -> anyhow::R
         metrics: None,
         overlay_pooled: None,
         overlay: None,
+        limits,
         problems,
     })
 }
@@ -574,7 +678,8 @@ fn stand_in_run(manager: &VmManager, program: &Path, data: &Path, key: &str, fol
     Ok(command)
 }
 
-async fn examine_harness(manager: &Arc<VmManager>, program: &Path, data: &Path, key: &str, id: &str, folder: &Path, problems: &mut Vec<String>) -> anyhow::Result<HarnessFound> {
+#[allow(clippy::too_many_arguments)]
+async fn examine_harness(manager: &Arc<VmManager>, driver: VmDriverKind, program: &Path, data: &Path, key: &str, id: &str, folder: &Path, problems: &mut Vec<String>) -> anyhow::Result<HarnessFound> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let socket = manager.exec_socket();
     let (_, why, code) = once(socket.clone(), id, folder, STAND_IN.into()).await?;
@@ -661,6 +766,11 @@ async fn examine_harness(manager: &Arc<VmManager>, program: &Path, data: &Path, 
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     found.ended_ms = ending.elapsed().as_millis() as u64;
+    idle(manager, id).await?;
+    found.let_go_ms = ending.elapsed().as_millis() as u64;
+    if lets_go_late(driver, found.let_go_ms) {
+        problems.push(format!("a harness ended on the machine counted as running in the VM for {} ms more", found.let_go_ms));
+    }
     Ok(found)
 }
 
@@ -669,6 +779,7 @@ async fn switch(manager: &Arc<VmManager>, key: &str, id: &str, folder: &Path) ->
     once(socket.clone(), id, folder, "echo here > /tmp/pill-check-mark".into()).await?;
     // Asleep and woken as it is: restored where its driver saves (its /tmp
     // as it was), booted cold where not.
+    idle(manager, id).await?;
     manager.sleep_all().await;
     let before = manager.metrics();
     let started = Instant::now();
@@ -676,6 +787,7 @@ async fn switch(manager: &Arc<VmManager>, key: &str, id: &str, folder: &Path) ->
     let restore_ms = started.elapsed().as_millis();
     let restored = manager.metrics().restores > before.restores;
     let restored_kept_tmp = out.lines().any(|l| l == "kept");
+    idle(manager, id).await?;
     manager.sleep_all().await;
     let slept = manager.report().active.iter().find(|a| a.id == id).map(|a| format!("{:?}", a.state)).unwrap_or_else(|| "gone".into());
     let isolation = Isolation { key: key.into(), compartment: None, label: "vm check".into(), network: Some(VmNetwork::OFF) };
@@ -770,6 +882,35 @@ mod tests {
         problems.clear();
         files_found("make 1\nfiles 990\nlinks not replaced\n", &mut problems);
         assert_eq!(problems.len(), 4, "{problems:?}");
+    }
+
+    #[test]
+    fn lines_lost_cut_or_doubled_are_told_and_whose_driver_may_lose_them() {
+        let whole = "machine 0\nguest 0\nguest 1\nmachine 1\n";
+        assert_eq!(lines_kept(whole, 2), (4, None));
+        // One gone, as Virtualization.framework loses them.
+        let (kept, wrong) = lines_kept("machine 0\nguest 0\nguest 1\n", 2);
+        assert_eq!((kept, wrong.as_deref()), (3, Some("of 4 lines the machine and the guest added to one file, 3 are in it whole (3 lines)")));
+        // One written over in part, as libkrun's server did on macOS; and one twice.
+        assert_eq!(lines_kept("machine 0\nguest 0\nguest 1\n 1\n", 2).0, 3);
+        assert!(lines_kept(&format!("{whole}guest 1\n"), 2).1.is_some());
+        for driver in [VmDriverKind::Libkrun, VmDriverKind::CloudHypervisor] {
+            assert!(keeps_lines_added_at_once(driver), "{driver:?}");
+        }
+        assert!(!keeps_lines_added_at_once(VmDriverKind::VirtualizationFramework));
+        // Some lost is that driver's way; a side's worth lost is not.
+        let all = 2 * BOTH_LINES;
+        assert!(too_few_lines(VmDriverKind::Libkrun, all - 1) && !too_few_lines(VmDriverKind::Libkrun, all));
+        for (whole, few) in [(0, true), (BOTH_LINES, true), (BOTH_LINES + 1, false), (313, false), (all, false)] {
+            assert_eq!(too_few_lines(VmDriverKind::VirtualizationFramework, whole), few, "{whole}");
+        }
+    }
+
+    #[test]
+    fn a_command_let_go_as_late_as_libkruns_reaper_is_a_problem() {
+        assert_eq!(lets_go_late(VmDriverKind::Libkrun, 5_003), cfg!(not(windows)));
+        assert!(!lets_go_late(VmDriverKind::Libkrun, 2_100), "the guest's own grace");
+        assert!(!lets_go_late(VmDriverKind::VirtualizationFramework, 5_003));
     }
 
     /// The commands themselves, by this machine's own bash in a folder of its

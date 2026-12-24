@@ -19,7 +19,7 @@
 
 use std::path::Path;
 
-pub use os::{Blocking, Listener, Stream, bind, connect, connect_blocking};
+pub use os::{Blocking, Listener, ReadHalf, Stream, bind, connect, connect_blocking};
 
 /// Makes `dir` for sockets, or makes the one there fit for them: owner only,
 /// never a link.
@@ -45,6 +45,8 @@ mod os {
 
     pub type Listener = tokio::net::UnixListener;
     pub type Stream = tokio::net::UnixStream;
+    /// What `Stream::into_split` reads with.
+    pub type ReadHalf = tokio::net::unix::OwnedReadHalf;
     /// A stream for a program with no runtime (`vm-exec`).
     pub type Blocking = std::os::unix::net::UnixStream;
 
@@ -72,6 +74,8 @@ mod os {
     /// Connected: a TCP stream's type around an `AF_UNIX` socket (see the
     /// module).
     pub type Stream = tokio::net::TcpStream;
+    /// What `Stream::into_split` reads with.
+    pub type ReadHalf = tokio::net::tcp::OwnedReadHalf;
     /// A stream for a program with no runtime (`vm-exec`).
     pub type Blocking = Socket;
 

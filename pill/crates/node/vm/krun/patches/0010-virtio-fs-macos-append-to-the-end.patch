@@ -1,0 +1,101 @@
+pill: on macOS what a guest appends to a shared file goes to the file's end.
+
+The guest sends each write with an offset, which for an O_APPEND file is
+where it last knew the end to be. Linux ignores the offset of a pwritev on
+an O_APPEND file; macOS writes there. So a line the host (or another guest)
+had added since was overwritten: of 400 lines added at once, 166 were lost to
+a guest that keeps the file open and 3 to 8 to one that opens it for each
+line. Such a write is now one write(2) to the O_APPEND descriptor, which the host's kernel
+puts at the end. What the guest's page cache writes back (a shared mapping)
+keeps its offset.
+
+--- a/src/devices/src/virtio/fs/macos/passthrough.rs
++++ b/src/devices/src/virtio/fs/macos/passthrough.rs
+@@ -1163,6 +1163,28 @@
+     }
+ }
+ 
++/// Whether every plain write to `file` goes to its end (pill patch 0010).
++fn is_append_only(file: &File) -> bool {
++    // Safe because this only reads the flags of a descriptor `file` owns.
++    let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
++    flags >= 0 && flags & libc::O_APPEND != 0
++}
++
++/// Adds the next `size` bytes of `from` to the end of `file`, opened with
++/// O_APPEND, in one write: whoever else adds to it, on the host or in another
++/// guest, neither side's bytes land on the other's (pill patch 0010).
++fn append<R: io::Read>(mut file: &File, from: &mut R, size: usize) -> io::Result<usize> {
++    // 1 MiB at most: Server::write refuses more than MAX_BUFFER_SIZE before this.
++    let mut bytes = vec![0; size];
++    from.read_exact(&mut bytes).map_err(linux_error)?;
++    loop {
++        match io::Write::write(&mut file, &bytes) {
++            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
++            written => return written.map_err(linux_error),
++        }
++    }
++}
++
+ fn do_set_secctx(file: &InodeHandle, secctx: &SecContext, options: i32) -> io::Result<()> {
+     let ret = match file {
+         InodeHandle::Path(path) => unsafe {
+@@ -1791,9 +1813,9 @@
+         size: u32,
+         offset: u64,
+         _lock_owner: Option<u64>,
+-        _delayed_write: bool,
++        delayed_write: bool,
+         kill_priv: bool,
+-        _flags: u32,
++        flags: u32,
+     ) -> io::Result<usize> {
+         let data = self
+             .handles
+@@ -1807,7 +1829,14 @@
+         // This is safe because read_to uses pwritev64, so the underlying file descriptor
+         // offset is not affected by this operation.
+         let f = data.file.read().unwrap();
+-        let result = r.read_to(&f, size as usize, offset);
++        // pill patch 0010: an append goes to the end the host has. The guest's offset is
++        // the end as it last knew it, and macOS writes there whatever O_APPEND says.
++        let appends = !delayed_write && flags as i32 & bindings::LINUX_O_APPEND != 0;
++        let result = if appends && is_append_only(&f) {
++            append(&f, &mut r, size as usize)
++        } else {
++            r.read_to(&f, size as usize, offset)
++        };
+ 
+         // If write succeeded and kill_priv is set, clear security.capability and suid/sgid
+         if result.is_ok() && kill_priv {
+@@ -2868,3 +2897,30 @@
+         Ok(())
+     }
+ }
++
++#[cfg(test)]
++mod pill_append_tests {
++    use super::*;
++    use std::os::unix::fs::OpenOptionsExt;
++
++    /// What pwritev does to an O_APPEND file here, and what append does instead.
++    #[test]
++    fn an_append_goes_to_the_end_the_host_has() {
++        let path = std::env::temp_dir().join(format!("pill-append-{}", std::process::id()));
++        let file = std::fs::OpenOptions::new()
++            .create(true)
++            .append(true)
++            .mode(0o600)
++            .open(&path)
++            .unwrap();
++        assert!(is_append_only(&file));
++        assert!(!is_append_only(&File::open(&path).unwrap()));
++        std::fs::write(&path, "the host's line\n").unwrap();
++        // The guest took the file for empty when it sent this.
++        let line = b"the guest's line\n";
++        assert_eq!(append(&file, &mut &line[..], line.len()).unwrap(), line.len());
++        let held = std::fs::read_to_string(&path).unwrap();
++        let _ = std::fs::remove_file(&path);
++        assert_eq!(held, "the host's line\nthe guest's line\n");
++    }
++}

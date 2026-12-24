@@ -191,6 +191,57 @@ async fn a_vm_boots_on_its_first_command_balloons_sleeps_and_restores() {
     assert!(!w.vm.stop(&id).await.unwrap());
 }
 
+/// A command `script` in VM `id`, over a connection of its own: its caller's
+/// end, and the node serving it with `grace` for a caller that is gone.
+async fn start_in(vm: &Arc<VmManager>, id: &str, script: &str, grace: std::time::Duration) -> (tokio::net::UnixStream, tokio::task::JoinHandle<()>) {
+    let (mut caller, node) = tokio::net::UnixStream::pair().unwrap();
+    let vm = vm.clone();
+    let served = tokio::spawn(async move { exec::one(&vm, node, grace).await });
+    let request = Request { vm: id.into(), argv: vec!["/bin/sh".into(), "-c".into(), format!("echo up; {script}")], cwd: String::new(), env: Default::default() };
+    pill_vm_wire::write_frame(&mut caller, pill_proto::vm::exec::REQUEST, &serde_json::to_vec(&request).unwrap()).await.unwrap();
+    let up = pill_vm_wire::read_frame(&mut caller).await.unwrap();
+    assert_eq!(up, Some((pill_proto::vm::exec::STDOUT, b"up\n".to_vec())));
+    (caller, served)
+}
+
+/// A command whose caller is killed never holds its VM awake, nor on the
+/// network it had: not where the guest's end of it is never heard (a VMM that
+/// does not pass it on), nor where the guest never took its input. Once the
+/// grace is over nothing counts as running: the VM sleeps, and its network
+/// turned off is off for the next command.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_killed_commands_vm_sleeps_and_its_network_goes_off() {
+    use pill_proto::vm::VmNetwork;
+    use tokio::io::AsyncWriteExt;
+    let mut driver = MockDriver::new();
+    driver.net = Some("/opt/pill/pill-vm-net".into());
+    let w = world(driver, true).await;
+    w.vm.run().unwrap();
+    for (key, unread_input) in [("thr_01JD000000000000000000000B", false), ("thr_01JD000000000000000000000C", true)] {
+        let folder = w.folder(key);
+        let id = w.vm.assign(&isolation(key), &folder).unwrap();
+        let look = |vm: &VmManager| vm.report().active.iter().find(|a| a.id == id).map(|a| (a.state, a.idle_since.is_some())).unwrap();
+        w.driver.keeps_ended.store(!unread_input, std::sync::atomic::Ordering::SeqCst);
+        let (mut caller, served) = start_in(&w.vm, &id, "exec sleep 60", std::time::Duration::from_secs(1)).await;
+        w.driver.keeps_ended.store(false, std::sync::atomic::Ordering::SeqCst);
+        if unread_input {
+            let input = pill_proto::vm::exec::frame(pill_proto::vm::exec::STDIN, &[b'x'; 32 * 1024]);
+            while tokio::time::timeout(std::time::Duration::from_millis(300), caller.write_all(&input)).await.is_ok() {}
+        }
+        w.vm.sleep_all().await;
+        assert_eq!(look(&w.vm), (VmState::Running, false), "a command runs in it");
+        drop(caller);
+        tokio::time::timeout(std::time::Duration::from_secs(15), served).await.expect("let go once the grace is over").unwrap();
+        assert_eq!(look(&w.vm), (VmState::Running, true), "nothing counts as running");
+        w.vm.sleep_all().await;
+        assert_eq!(look(&w.vm).0, VmState::Sleeping);
+        w.vm.assign(&Isolation { network: Some(VmNetwork::OFF), ..isolation(key) }, &folder).unwrap();
+        run_in(&w.vm, &id, "true").await;
+        let (net, _) = w.driver.networks.lock().unwrap().last().cloned().expect("a boot");
+        assert!(net.is_none(), "it kept its network: {net:?}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_vm_whose_state_cannot_be_saved_boots_cold_after_sleeping() {
     let mut driver = MockDriver::new();

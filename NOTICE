@@ -201,10 +201,12 @@ Release builds ship libkrun (https://github.com/libkrun/libkrun), version and
 commit pinned in pill/crates/node/vm/krun/libkrun.lock, dynamically linked by
 pill-vm-krun. pill modifies it: the patches in pill/crates/node/vm/krun/patches
 (virtio-fs looks a name up again on each use; a guest's names stay inside the
-folders it was given), each saying what it changes and why, applied by
-libkrun.sh before the build. libkrun is licensed under the Apache License,
-Version 2.0; its license and a notice naming the exact source and the
-modification are shipped beside it (lib/LICENSE-libkrun, lib/NOTICE-libkrun).
+folders it was given; on macOS an append goes to the file's end; a host that
+closes its end of a vsock connection is told at once), each saying what it
+changes and why, applied by libkrun.sh before the build. libkrun is licensed
+under the Apache License, Version 2.0; its license and a notice naming the exact
+source and the modification are shipped beside it (lib/LICENSE-libkrun,
+lib/NOTICE-libkrun).
 
   Copyright the libkrun authors
 

@@ -24,6 +24,7 @@ use pill_vm_wire as wire;
 use pill_vm_wire::{Launch, read_frame, write_frame};
 
 use super::VmManager;
+use super::af_unix::{ReadHalf, Stream};
 use super::egress::NO_CREDENTIAL;
 
 /// Listens on the exec socket, serving each command: this user's alone, by
@@ -49,7 +50,7 @@ pub fn serve(manager: Arc<VmManager>) -> anyhow::Result<()> {
             match listener.accept().await {
                 Ok((stream, _)) => {
                     let manager = manager.clone();
-                    tokio::spawn(async move { one(&manager, stream).await });
+                    tokio::spawn(async move { one(&manager, stream, CALLER_GONE_GRACE).await });
                 }
                 Err(err) => {
                     tracing::warn!(error = %err, "the VM's exec socket");
@@ -61,11 +62,9 @@ pub fn serve(manager: Arc<VmManager>) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// One command: its request, then both ways until it ends.
-pub async fn one<S>(manager: &VmManager, mut stream: S)
-where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
-{
+/// One command: its request, then both ways until it ends, or until `grace`
+/// after its caller is gone ([`CALLER_GONE_GRACE`]).
+pub async fn one(manager: &VmManager, mut stream: Stream, grace: std::time::Duration) {
     // A request, or a whole harness's launch: passed on whole.
     let via = match read_frame(&mut stream).await {
         Ok(Some((exec::REQUEST, body))) => match serde_json::from_slice::<wire::LaunchVia>(&body) {
@@ -90,7 +89,7 @@ where
     }
     .await;
     match guest {
-        Ok(guest) => pump(stream, guest, CALLER_GONE_GRACE).await,
+        Ok(guest) => pump(stream, guest, grace).await,
         Err(err) => refuse(&mut stream, &format!("{err:#}")).await,
     }
 }
@@ -150,23 +149,41 @@ impl Drop for Counted<'_> {
 
 /// How long the guest has, once the command's caller is gone, to end the
 /// command and close its side, before the node closes it.
+///
+/// The most, not what it takes: on libkrun the guest's side closes within
+/// milliseconds of the caller's end (`vm/krun/patches/0009`), and the command
+/// counts as running no longer, while the guest still gives it up to 2 seconds
+/// after `SIGTERM` (`pill_vm_guest::TERM_GRACE`). A VM put to sleep or booted
+/// again in between ends it sooner.
 pub const CALLER_GONE_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How often a caller whose input the guest is not taking is looked at.
+const CALLER_LOOK: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// The guest's frames reach the command whole; what the command sends after
 /// the guest stopped reading is let go.
 /// The caller's side ending (it was killed, or timed out) is passed on at
 /// once: the guest sees its input end and ends the command; past `grace`
 /// the node lets go of the guest's side all the same.
-pub async fn pump<S, G>(stream: S, guest: G, grace: std::time::Duration)
+///
+/// A command that never takes its input is let go too: the caller's end,
+/// behind that input, is looked for. The guest is not told of it, though: its
+/// agent waits on the same input and never reads the connection's end. The
+/// command stops counting as running, so its VM may sleep, but it can go on in
+/// the guest until the VM stops.
+///
+/// A caller says its input is over with `STDIN_END`, never by closing its half
+/// of the connection (`shutdown(SHUT_WR)`): that reads as the caller gone, and
+/// input the guest has not taken yet is then dropped.
+pub async fn pump<G>(stream: Stream, guest: G, grace: std::time::Duration)
 where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
     G: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
 {
     use tokio::io::AsyncWriteExt;
-    let (mut from_cmd, mut to_cmd) = tokio::io::split(stream);
+    let (mut from_cmd, mut to_cmd) = stream.into_split();
     let (mut from_guest, mut to_guest) = tokio::io::split(guest);
     let up = async {
-        let _ = tokio::io::copy(&mut from_cmd, &mut to_guest).await;
+        pass_input(&mut from_cmd, &mut to_guest).await;
         let _ = to_guest.shutdown().await;
     };
     let down = async {
@@ -182,6 +199,38 @@ where
             }
         }
     }
+}
+
+/// Passes the caller's input on until it ends, the guest takes no more, or
+/// the caller is gone with the guest not taking what it sent: waited on
+/// alone, such a write never ends, and the command would count as running,
+/// its VM awake on the network it had, for as long as the VM is there.
+async fn pass_input(from: &mut ReadHalf, to: &mut (impl tokio::io::AsyncWrite + Unpin)) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = match from.read(&mut buf).await {
+            Ok(0) | Err(_) => return,
+            Ok(n) => n,
+        };
+        let passed = to.write_all(&buf[..n]);
+        tokio::pin!(passed);
+        loop {
+            match tokio::time::timeout(CALLER_LOOK, &mut passed).await {
+                Ok(Ok(())) => break,
+                Ok(Err(_)) => return,
+                Err(_) if caller_gone(from) => return,
+                Err(_) => {}
+            }
+        }
+    }
+}
+
+/// Whether the caller closed its side, though what it sent before that may
+/// still be unread.
+fn caller_gone(from: &ReadHalf) -> bool {
+    use futures::FutureExt;
+    from.ready(tokio::io::Interest::READABLE).now_or_never().is_some_and(|ready| ready.is_ok_and(|ready| ready.is_read_closed()))
 }
 
 async fn refuse<S: tokio::io::AsyncWrite + Unpin>(stream: &mut S, why: &str) {
@@ -2382,15 +2431,73 @@ mod tests {
         let _ = std::fs::remove_dir_all(&data);
     }
 
+    /// Both ends of a connection to the exec socket: the caller's, the node's.
+    async fn connected() -> (Stream, Stream) {
+        let dir = std::env::temp_dir().join(format!("pex-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("exec.sock");
+        let listener = super::super::af_unix::bind(&socket).unwrap();
+        let (caller, node) = tokio::join!(super::super::af_unix::connect(&socket), listener.accept());
+        let _ = std::fs::remove_dir_all(&dir);
+        (caller.unwrap(), node.unwrap().0)
+    }
+
+    /// Sends until no more is taken: the other side stopped reading.
+    async fn fill(caller: &mut Stream) -> usize {
+        use tokio::io::AsyncWriteExt;
+        let mut sent = 0;
+        while let Ok(n) = tokio::time::timeout(std::time::Duration::from_millis(300), caller.write(&[7u8; 64 * 1024])).await {
+            sent += n.unwrap();
+        }
+        sent
+    }
+
     /// A command whose caller is killed, with a guest that never ends it,
     /// lets go of its VM after the grace all the same.
     #[tokio::test]
     async fn a_caller_gone_lets_go_even_of_a_guest_that_hangs() {
-        let (caller, node_side) = tokio::io::duplex(1024);
+        let (caller, node_side) = connected().await;
         let (guest_side, _hung_guest) = tokio::io::duplex(1024);
         let pumped = tokio::spawn(pump(node_side, guest_side, std::time::Duration::from_millis(200)));
         drop(caller);
         tokio::time::timeout(std::time::Duration::from_secs(5), pumped).await.expect("let go in time").unwrap();
+    }
+
+    /// And with input the guest never takes: the caller's end is behind it,
+    /// where no read comes to it. Waited for there, it was never let go.
+    #[tokio::test]
+    async fn a_caller_gone_lets_go_of_a_guest_that_never_took_its_input() {
+        let (mut caller, node_side) = connected().await;
+        let (guest_side, _hung_guest) = tokio::io::duplex(1024);
+        let pumped = tokio::spawn(pump(node_side, guest_side, std::time::Duration::from_millis(200)));
+        // Some of it is still unread at the node, however little a socket holds
+        // (macOS: 8 KiB): no more was taken.
+        assert!(fill(&mut caller).await > 1024, "more than the guest holds");
+        assert!(!pumped.is_finished(), "its caller is there");
+        drop(caller);
+        tokio::time::timeout(std::time::Duration::from_secs(10), pumped).await.expect("let go in time").unwrap();
+    }
+
+    /// A caller that is there is waited for however long the guest takes over
+    /// its input, and all of it arrives.
+    #[tokio::test]
+    async fn a_caller_that_waits_on_a_slow_guest_is_not_taken_for_gone() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut caller, node_side) = connected().await;
+        let (guest_side, mut guest) = tokio::io::duplex(1024);
+        let pumped = tokio::spawn(pump(node_side, guest_side, std::time::Duration::from_millis(50)));
+        let sent = fill(&mut caller).await;
+        tokio::time::sleep(CALLER_LOOK * 3).await;
+        assert!(!pumped.is_finished(), "let go of a caller that is there");
+        let mut taken = vec![0u8; sent];
+        guest.read_exact(&mut taken).await.unwrap();
+        assert!(taken.iter().all(|b| *b == 7));
+        guest.write_all(b"done").await.unwrap();
+        drop(guest);
+        let mut answer = String::new();
+        caller.read_to_string(&mut answer).await.unwrap();
+        assert_eq!(answer, "done");
+        tokio::time::timeout(std::time::Duration::from_secs(5), pumped).await.expect("ended with the guest").unwrap();
     }
 
     /// Which harnesses the engine starts through a launcher is read off what it

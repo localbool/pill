@@ -264,7 +264,7 @@ cat > "$out/NOTICE-libkrun" <<NOTICE
 libkrun $LIBKRUN_VERSION (https://github.com/libkrun/libkrun, commit $LIBKRUN_COMMIT)
 Copyright the libkrun authors (see AUTHORS in its source).
 Licensed under the Apache License, Version 2.0 (LICENSE-libkrun).
-Modified by pill: the patches in pill/crates/node/vm/krun/patches (virtio-fs looks a name up again on each use; a guest's names stay inside the folders it was given).
+Modified by pill: the patches in pill/crates/node/vm/krun/patches (virtio-fs looks a name up again on each use; a guest's names stay inside the folders it was given; on macOS an append goes to the file's end; a host that closes its end of a vsock connection is told at once).
 Built by pill with: cargo build --release -p libkrun --no-default-features --features blk,net
 Source: $LIBKRUN_URL (sha256 $LIBKRUN_SHA256)
 NOTICE

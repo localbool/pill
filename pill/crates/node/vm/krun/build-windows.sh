@@ -36,7 +36,8 @@
 # ESTALE to an open, once, so no read of it is cut short);
 # 0001 is
 # what v2.0.0's krun_fs_device_set_cache_timeouts does (pill-vm-krun calls
-# it). Linux and macOS keep libkrun 1.19 (libkrun.sh, build.sh).
+# it). 0009 and 0010 are libkrun 1.19's alone. Linux and macOS keep that
+# (libkrun.sh, build.sh).
 #
 # Each PE file is checked with llvm-readobj and llvm-objdump: no dynamic C runtime import
 # (vcruntime*, msvcp*, ucrtbase*, concrt*, vcomp*, api-ms-win-crt-*);

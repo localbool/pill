@@ -47,6 +47,29 @@ async fn a_real_vm_with_the_network_reaches_the_internet_and_nothing_of_the_mach
     assert!(!switched.kept_tmp && switched.interfaces == "lo", "{switched:?}");
 }
 
+/// The check as `pill-node` runs it, which alone runs a whole harness in the
+/// VM and ends one outright (`examine_harness`): the VM then sleeps and its
+/// network goes off, as with nothing ever ended in it, and the ended one is
+/// let go as the guest ends it, not when the node gives up on it.
+#[test]
+#[ignore = "boots a real VM: needs KVM or Apple's hypervisor, an image and the helpers"]
+fn a_real_vm_sleeps_and_loses_its_network_after_a_harness_is_ended_outright() {
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_pill-node"));
+    command.args(["vm", "check", "--switch"]);
+    if let Some(image) = std::env::var_os("PILL_VM_IMAGE") {
+        command.arg("--image").arg(image);
+    }
+    let ran = command.output().unwrap();
+    let (out, err) = (String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr));
+    eprintln!("{out}\n{err}");
+    assert!(ran.status.success(), "{err}");
+    let report: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(report["switched"]["slept"], "Sleeping");
+    assert_eq!(report["switched"]["interfaces"], "lo");
+    // How long it may take is the check's to say.
+    assert!(report["harness"]["let_go_ms"].is_u64(), "a harness was run and ended");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "boots a real VM: needs KVM or Apple's hypervisor, an image and the helpers"]
 async fn a_real_vm_without_the_network_has_loopback_alone() {
