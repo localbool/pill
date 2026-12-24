@@ -731,36 +731,62 @@ fn pill_roots_in(data: &std::path::Path, home: Option<&std::path::Path>) -> Vec<
     roots
 }
 
+/// The sockets a hub listens on, in its data folder.
+const HUB_SOCKETS: [&str; 3] = ["hub.sock", "gateway.sock", "run/node.sock"];
+
 /// Every place of Pill's own data on this machine, there yet or not, for the
 /// walls around a child the node starts ([`crate::data_walls`]): the folders
 /// an agent's read never reaches ([`pill_roots_in`]) for the person's home
-/// (`home`) and the node's own; a hub's data this node's lies in (a hub's own
-/// node keeps its in `<hub data>/local-node/data`); and the files kept beside
-/// what is not Pill's alone ([`pill_secret_files`]), with the desktop app's
-/// `device-token`, which lies beside its hub's folder.
+/// (`home`) and the node's own, by the name it was given and as it really is
+/// (its folder may be a link into a hub's); a hub's data this node's lies in
+/// (a hub's own node keeps its in `<hub data>/local-node/data`); the hub's
+/// socket where `PILL_HUB_SOCKET` puts it; and the files kept beside what is
+/// not Pill's alone ([`pill_secret_files`]) with that hub's sockets, and the
+/// desktop app's `device-token`, which lies beside its hub's folder.
 pub(crate) fn pill_places(data: &std::path::Path, key_file: Option<&std::path::Path>, home: &std::path::Path) -> Vec<std::path::PathBuf> {
-    let data = std::path::absolute(data).unwrap_or_else(|_| data.to_path_buf());
-    let mut places: Vec<std::path::PathBuf> = pill_roots(&data);
-    let env = |name: &str| std::env::var_os(name).map(std::path::PathBuf::from).filter(|dir| dir.is_absolute());
+    use std::path::PathBuf;
+    let below = |base: &std::path::Path, rest: &str| rest.split('/').fold(base.to_path_buf(), |path, part| path.join(part));
+    let env = |name: &str| std::env::var_os(name).map(PathBuf::from).filter(|path| path.is_absolute());
+    let mut places: Vec<PathBuf> = Vec::new();
+    let given = std::path::absolute(data).unwrap_or_else(|_| data.to_path_buf());
+    let real = std::fs::canonicalize(&given).ok().filter(|real| *real != given);
+    for data in std::iter::once(given).chain(real) {
+        places.extend(pill_roots(&data));
+        // A folder above that holds a hub's record is that hub's data: walled
+        // whole, unless the system shares it with everything (its files then).
+        for above in data.ancestors().skip(1).filter(|dir| dir.join("record.db").is_file() || dir.join("local.key").is_file()) {
+            if crate::drive::shared_with_everything(above) {
+                places.extend(pill_files::pill_top_files(above));
+            } else {
+                places.push(above.to_path_buf());
+                places.extend(above.parent().map(|beside| beside.join("device-token")));
+            }
+        }
+    }
     for home in [Some(home.to_path_buf()), env("HOME")].into_iter().flatten().filter(|home| home.is_absolute()) {
-        places.extend(HOME_PILL_DATA.iter().map(|rest| rest.split('/').fold(home.clone(), |path, part| path.join(part))));
+        places.extend(HOME_PILL_DATA.iter().map(|rest| below(&home, rest)));
     }
     if let Some(share) = env("XDG_DATA_HOME") {
         places.extend(["pill", "dev.pill.app", "pill-hub"].map(|name| share.join(name)));
     }
-    // A folder above that holds a hub's record is that hub's data: walled
-    // whole, unless the system shares it with everything (its files then).
-    for above in data.ancestors().skip(1).filter(|dir| dir.join("record.db").is_file() || dir.join("local.key").is_file()) {
-        if crate::drive::shared_with_everything(above) {
-            places.extend(pill_files::pill_top_files(above));
-        } else {
-            places.push(above.to_path_buf());
+    places.extend([pill_files::INSTALL_HUB_MAC, pill_files::INSTALL_HUB_ROOT, "/var/lib/pill"].map(PathBuf::from));
+    places.extend(env("PILL_HUB_SOCKET"));
+    places.extend(pill_secret_files(key_file));
+    let as_they_are: Vec<PathBuf> = places.iter().filter_map(|place| std::fs::canonicalize(place).ok()).collect();
+    places.extend(as_they_are);
+    let mut beside: Vec<PathBuf> = Vec::new();
+    for place in &places {
+        let Some((folder, name)) = place.parent().zip(place.file_name()) else { continue };
+        if name == "hub" {
+            beside.push(folder.join("device-token"));
+        }
+        // A record named by itself is one in a shared folder.
+        if name == "record.db" {
+            beside.extend(HUB_SOCKETS.iter().map(|socket| below(folder, socket)));
         }
     }
-    let beside: Vec<std::path::PathBuf> = places.iter().filter(|place| place.file_name().is_some_and(|name| name == "hub")).filter_map(|hub| hub.parent()).map(|parent| parent.join("device-token")).collect();
     places.extend(beside);
-    places.extend(pill_secret_files(key_file));
-    let mut out: Vec<std::path::PathBuf> = Vec::new();
+    let mut out: Vec<PathBuf> = Vec::new();
     for place in places {
         if !out.contains(&place) {
             out.push(place);

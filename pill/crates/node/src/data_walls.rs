@@ -13,34 +13,48 @@
 //!   `device-token` beside its hub). Exact places, never a name's start:
 //!   `~/.local/share/pill-notes` is somebody else's.
 //! - **A reader** needs its interpreter, the system's libraries and its own
-//!   run's folder. Linux: Landlock lets it read those and nothing else, the
-//!   person's home included, and seccomp refuses it every `AF_UNIX` socket
+//!   run's folder. Linux: Landlock lets it read those, the Python packages
+//!   the person installed for themselves (`~/.local/lib/python*`), and
+//!   nothing else of their home: a reader finds no command line tool's own
+//!   sign-in or dotfiles there. Of `/proc` it reads its own process and a few
+//!   counts: Landlock refuses it another process's environment and memory,
+//!   but not the command line. Seccomp refuses it every `AF_UNIX` socket
 //!   (Landlock mediates no connection to one by its path, so `hub.sock`
 //!   would stay within reach). macOS: Seatbelt refuses it Pill's data, the
-//!   sockets in it, and asking launchd or another app to act for it. It is
-//!   never run unconfined: with no Landlock or no `sandbox-exec` it is
-//!   refused, as a call from elsewhere is (`crate::integrations`).
+//!   sockets in it, the Keychain (where the hub's and the desktop app's keys
+//!   are), any other process's details or a signal to it, and asking launchd
+//!   or another app to act for it; the rest of the person's home stays
+//!   readable. It is never run unconfined: where the OS cannot hold it (Linux
+//!   before 6.2) it is refused, as a call from elsewhere is
+//!   (`crate::integrations`).
 //! - **A probe** is the person's own CLI or MCP server with their own
-//!   sign-in, so all but Pill's data stays open to it. macOS: Seatbelt, as
-//!   above. Linux: Landlock only allows, so everything beside Pill's data is
-//!   allowed, a folder at a time, down to it. What that costs: a probe makes
-//!   no new entry directly in a folder above Pill's data (the home folder
-//!   itself, when `~/.pill` is in it). A Unix socket stays within reach (`docker`, `ssh-agent`), but
-//!   `hub.sock` answers only to a key it cannot read. Where the kernel has no
-//!   Landlock a probe still runs, with a warning: it is the program every
-//!   thread already runs. So does a snap's, whose launcher is setuid and
-//!   cannot start under Landlock.
+//!   sign-in, so all but Pill's data stays open to it, the Keychain, launchd
+//!   and other apps included. One that lies in a thread's folder (a server an
+//!   agent built) reads and runs from that folder, but for what the node
+//!   keeps in it. macOS: Seatbelt refuses it Pill's data and the sockets in
+//!   it. Linux: Landlock only allows, so everything beside Pill's data is
+//!   allowed, a folder at a time, down to it. What that costs: a probe
+//!   neither lists nor makes a new entry directly in a folder above a place
+//!   Pill keeps its data, there yet or not (the home folder itself). A Unix
+//!   socket stays within reach (`docker`, `ssh-agent`): `hub.sock` answers
+//!   only to a key it cannot read, while a shim's (`<data>/shims/*.sock`)
+//!   asks only that its caller is the same user. Where the kernel cannot hold
+//!   it a probe still runs, with a warning: it is the program every thread
+//!   already runs. So does a snap's, whose launcher is setuid and cannot
+//!   start under Landlock.
+//! - **What Landlock leaves**: it mediates no `chmod`, so a held child may
+//!   change the mode of a file of the same user's, and reads it no better for
+//!   it.
 //! - **A routine's script** ([`crate::routines`]) is not held by the OS, on
-//!   purpose: only its environment is cleaned ([`own_env`]). It is the
-//!   person's own program and may do anything they do. Under Seatbelt no
-//!   setuid program runs (`ps`, `sudo`) and no sandbox nests, so a script
-//!   that starts a coding harness breaks; Landlock takes `sudo` and nested
-//!   sandboxes away too, and its rules are bound to the files there when it
-//!   starts: a watcher that runs for weeks would lose each file replaced or
-//!   made since.
+//!   purpose: only its environment is cleaned ([`own_env`]). It is trusted as
+//!   the person's own program and may do anything they do, reading Pill's
+//!   data included. Under Seatbelt no setuid program runs (`ps`, `sudo`) and
+//!   no sandbox nests, so a script that starts a coding harness breaks;
+//!   Landlock takes `sudo` and nested sandboxes away too, and keeps a script
+//!   from making anything directly in the home folder.
 //! - **The environment**: neither probe nor routine's script is given any of
-//!   the node's own `PILL_*` variables ([`own_env`]); a reader starts from an
-//!   empty one.
+//!   the node's own `PILL_*` variables ([`own_env`]) but the mark a crashed
+//!   node's next run finds what it left by; a reader starts from an empty one.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -50,14 +64,15 @@ use crate::process::LaunchSpec;
 /// The node's own variables, by name: every `PILL_*` one it was started
 /// with (its hub's data, its key's file, its sockets), taken out of what a
 /// child inherits. Not `PILL_ROUTER_*`: another program's, the person's to
-/// set.
+/// set. Nor the run's mark ([`crate::process::MARK`]), no secret: what a
+/// crash leaves running is found by it ([`crate::process::find_orphans`]).
 pub(crate) fn own_env() -> Vec<OsString> {
     std::env::vars_os().map(|(name, _)| name).filter(|name| is_own(name)).collect()
 }
 
 fn is_own(name: &OsStr) -> bool {
     let name = name.to_string_lossy().to_ascii_uppercase();
-    name.starts_with("PILL_") && !name.starts_with("PILL_ROUTER_")
+    name.starts_with("PILL_") && !name.starts_with("PILL_ROUTER_") && name != crate::process::MARK
 }
 
 /// Pill's data on this machine, and what in it a child may still read.
@@ -69,7 +84,20 @@ pub struct DataWalls {
     /// The folders in them programs are installed in, read and run from:
     /// never one that holds anything kept.
     programs: Vec<PathBuf>,
+    /// The folder threads' own folders are in.
+    threads: Vec<PathBuf>,
 }
+
+/// A probed program's thread folder: read and run from, but for `closed`.
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
+struct ThreadFolder {
+    dir: PathBuf,
+    closed: Vec<PathBuf>,
+}
+
+/// What the node keeps in a thread's folder, a harness's home and sign-in
+/// among it: never opened to a probe with the rest.
+const KEPT_IN_THREAD: [&str; 4] = [".pill", crate::harness_tools::HUB_SKILLS_OWN, crate::harness_tools::HUB_OVERLAYS, crate::harness_tools::HUB_RECORD];
 
 impl DataWalls {
     /// The walls of a node whose data is `data` and whose key was read from
@@ -89,7 +117,32 @@ impl DataWalls {
             .into_iter()
             .filter(|dir| dir.is_dir() && kept.iter().any(|kept| dir.starts_with(kept)) && !kept.iter().any(|kept| kept.starts_with(dir)))
             .collect();
-        DataWalls { kept, programs }
+        DataWalls { kept, programs, threads: named_both_ways([data.join("threads")]) }
+    }
+
+    /// The thread's folder a probe's program is in, or the script it is given
+    /// to run (`node <folder>/server.js`: its first word that is no option).
+    #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
+    fn thread_folders(&self, program: &Path, args: &[String]) -> Vec<ThreadFolder> {
+        let script = args.iter().find(|arg| !arg.starts_with('-')).map(PathBuf::from).filter(|path| path.is_absolute());
+        let mut out: Vec<ThreadFolder> = Vec::new();
+        for file in std::iter::once(program.to_path_buf()).chain(script) {
+            let Ok(file) = std::fs::canonicalize(file) else { continue };
+            for threads in &self.threads {
+                let Ok(rest) = file.strip_prefix(threads) else { continue };
+                let mut parts = rest.components();
+                // A file in a thread's folder, never one beside them.
+                let (Some(thread), Some(_)) = (parts.next(), parts.next()) else { continue };
+                let dir = threads.join(thread);
+                if out.iter().any(|known| known.dir == dir) {
+                    continue;
+                }
+                let kept = self.kept.iter().filter(|kept| **kept != dir && kept.starts_with(&dir)).cloned();
+                let closed = KEPT_IN_THREAD.iter().map(|name| dir.join(name)).chain(kept).collect();
+                out.push(ThreadFolder { dir, closed });
+            }
+        }
+        out
     }
 
     /// `spec` (a reader's launch of `program`, an absolute path, in its own
@@ -100,7 +153,7 @@ impl DataWalls {
         if !crate::integrations::can_confine() {
             return Err("this Mac has no sandbox-exec: a reader is never run unconfined".into());
         }
-        let profile = seatbelt(&self.kept, &self.programs, Some(dir));
+        let profile = seatbelt(&self.kept, &self.programs, &[], Some(dir));
         spec.wrapped(crate::integrations::SANDBOX_EXEC, ["-p".to_owned(), profile]).map_err(|err| format!("the reader could not be confined: {err}"))
     }
 
@@ -134,21 +187,21 @@ impl DataWalls {
             return Err("this Mac has no sandbox-exec: a health probe is never run unconfined".into());
         }
         let mut command = tokio::process::Command::new(crate::integrations::SANDBOX_EXEC);
-        command.arg("-p").arg(seatbelt(&self.kept, &self.programs, None)).arg(program).args(args);
+        command.arg("-p").arg(seatbelt(&self.kept, &self.programs, &self.thread_folders(program, args), None)).arg(program).args(args);
         Ok(command)
     }
 
     #[cfg(target_os = "linux")]
     fn probe_command(&self, program: &Path, args: &[String]) -> Result<tokio::process::Command, String> {
-        use crate::integration_egress::linux::{abi, enter_held, held_probe};
+        use crate::integration_egress::linux::{HELD_ABI, abi, enter_held, held_probe};
         let mut command = tokio::process::Command::new(program);
         command.args(args);
-        let snap = std::fs::canonicalize(program).is_ok_and(|real| real.file_name().is_some_and(|name| name == "snap"));
-        if snap || abi() < 1 {
-            tracing::warn!(program = %program.display(), snap, "a health probe runs with Pill's data not kept from it by the kernel: it is a snap's, or this kernel has no Landlock");
+        let snap = std::fs::canonicalize(program).is_ok_and(|real| is_snap(&real));
+        if snap || abi() < HELD_ABI {
+            tracing::warn!(program = %program.display(), snap, "a health probe runs with Pill's data not kept from it by the kernel: it is a snap's, or this kernel's Landlock is too old (before Linux 6.2) or not there");
             return Ok(command);
         }
-        let held = held_probe(&self.probe_grants())?;
+        let held = held_probe(&self.probe_grants(&self.thread_folders(program, args)))?;
         // SAFETY: as in `hold_reader`.
         unsafe {
             command.pre_exec(move || enter_held(&held));
@@ -163,6 +216,23 @@ impl DataWalls {
         command.args(args);
         Ok(command)
     }
+}
+
+/// Whether `real` (links followed) is snapd's own launcher, which every
+/// snap's command is a link to: by its exact places, never its name alone.
+#[cfg(target_os = "linux")]
+fn is_snap(real: &Path) -> bool {
+    if real == Path::new("/usr/bin/snap") {
+        return true;
+    }
+    // `/snap/snapd/<revision>/usr/bin/snap`, where snapd runs from its snap.
+    ["/snap/snapd", "/var/lib/snapd/snap/snapd"].iter().any(|snapd| {
+        let mut parts = match real.strip_prefix(snapd) {
+            Ok(rest) => rest.components(),
+            Err(_) => return false,
+        };
+        matches!(parts.next(), Some(std::path::Component::Normal(_))) && parts.as_path() == Path::new("usr/bin/snap")
+    })
 }
 
 /// `paths`, each as named and as the system names it once links are
@@ -198,13 +268,15 @@ fn real(path: &Path) -> PathBuf {
 /// The Seatbelt profile that keeps `kept` from a child: not read, listed,
 /// written, linked to elsewhere or connected to, and no folder above it
 /// moved (Seatbelt goes by path: a folder moved would carry what is kept out
-/// of the rules). `programs` are read again. For a reader, `own` is its
-/// run's folder, read and written, and it starts nothing outside its sandbox
-/// through launchd, another app or LaunchServices. The last rule that
-/// matches wins.
+/// of the rules). `programs` are read again, and a probe's `threads` but for
+/// what each keeps closed. For a reader, `own` is its run's folder, read and
+/// written; it starts nothing outside its sandbox through launchd, another
+/// app or LaunchServices, asks nothing of the Keychain (`trustd` stays, for
+/// TLS), and learns nothing of a process outside its sandbox, nor signals
+/// one. The last rule that matches wins.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn seatbelt(kept: &[PathBuf], programs: &[PathBuf], own: Option<&Path>) -> String {
-    let quoted = |path: &Path| format!("\"{}\"", path.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\""));
+fn seatbelt(kept: &[PathBuf], programs: &[PathBuf], threads: &[ThreadFolder], own: Option<&Path>) -> String {
+    use crate::integration_egress::{KEYCHAIN_SERVICES, quoted};
     let all = |kind: &str, paths: &[PathBuf]| paths.iter().map(|path| format!("({kind} {})", quoted(path))).collect::<Vec<_>>().join(" ");
     let above = |paths: &[PathBuf]| {
         let mut out: Vec<PathBuf> = Vec::new();
@@ -216,7 +288,9 @@ fn seatbelt(kept: &[PathBuf], programs: &[PathBuf], own: Option<&Path>) -> Strin
         out
     };
     let own = named_both_ways(own.map(Path::to_path_buf));
-    let again: Vec<PathBuf> = programs.iter().chain(&own).cloned().collect();
+    let read: Vec<PathBuf> = programs.iter().cloned().chain(threads.iter().map(|thread| thread.dir.clone())).collect();
+    let closed: Vec<PathBuf> = threads.iter().flat_map(|thread| thread.closed.iter().cloned()).collect();
+    let again: Vec<PathBuf> = read.iter().chain(&own).cloned().collect();
     let mut rules = String::from("(version 1)\n(allow default)\n");
     // A rule with no path in it would match every one.
     let mut rule = |verb: &str, kind: &str, paths: &[PathBuf]| {
@@ -230,10 +304,18 @@ fn seatbelt(kept: &[PathBuf], programs: &[PathBuf], own: Option<&Path>) -> Strin
     rule("deny network-bind", "subpath", kept);
     // The folders above what is read again: looked up, never listed.
     rule("allow file-read-metadata", "literal", &above(&again));
-    rule("allow file-read*", "subpath", programs);
+    rule("allow file-read*", "subpath", &read);
+    rule("deny file-read*", "subpath", &closed);
     rule("allow file-read* file-write* file-link", "subpath", &own);
     if !own.is_empty() {
         rules.push_str("(deny job-creation)\n(deny appleevent-send)\n(deny lsopen)\n");
+        let keychain = KEYCHAIN_SERVICES.iter().map(|name| format!("(global-name \"{name}\")")).collect::<Vec<_>>().join(" ");
+        rules.push_str(&format!("(deny mach-lookup {keychain})\n"));
+        // Denied whole, then given back for its own sandbox (its children):
+        // `(target others)` alone denies nothing under `(allow default)`
+        // (tried on macOS 27). A process's arguments and environment are read
+        // through `sysctl`, which `process-info*` does not cover.
+        rules.push_str("(deny process-info*)\n(allow process-info* (target same-sandbox))\n(deny signal)\n(allow signal (target same-sandbox))\n(deny sysctl-read (sysctl-name-prefix \"kern.procargs\"))\n");
     }
     rules
 }
@@ -241,10 +323,10 @@ fn seatbelt(kept: &[PathBuf], programs: &[PathBuf], own: Option<&Path>) -> Strin
 // --------------------------------------------------------------------- Linux
 
 /// What a reader reads and runs from on Linux, beside its interpreter's own
-/// folders: the system's, whole (a package's programs among them). `/proc`
-/// tells it nothing of another process that needs a debugger's leave (its
-/// environment, its files, its memory): Landlock refuses that outside its
-/// own.
+/// folders: the system's, whole (a package's programs among them). Of
+/// `/proc`, the few files a runtime reads to size itself; its own process's
+/// entry is given in the child (`files_plan`), never another's, whose command
+/// line anyone may read.
 #[cfg(target_os = "linux")]
 const READER_SYSTEM: &[&str] = &[
     "/usr",
@@ -260,7 +342,18 @@ const READER_SYSTEM: &[&str] = &[
     "/run/current-system",
     "/snap",
     "/home/linuxbrew/.linuxbrew",
-    "/proc",
+    "/proc/cpuinfo",
+    "/proc/stat",
+    "/proc/meminfo",
+    "/proc/filesystems",
+    "/proc/loadavg",
+    "/proc/uptime",
+    "/proc/version",
+    "/proc/sys/kernel/ngroups_max",
+    "/proc/sys/kernel/osrelease",
+    "/proc/sys/kernel/random",
+    "/proc/sys/net/core/somaxconn",
+    "/proc/sys/vm/overcommit_memory",
     "/sys/devices/system/cpu",
     "/sys/fs/cgroup",
     // Files of `/etc` that are often links out of it: read where they lead.
@@ -288,11 +381,17 @@ impl DataWalls {
         read.extend(crate::integrations::program_roots(program, path, &[home.to_path_buf()]));
         // A version manager's shims (`~/.pyenv/shims/python3`) run what is
         // installed beside them.
-        read.extend(program.parent().filter(|dir| dir.file_name().is_some_and(|name| name == "shims")).and_then(Path::parent).map(Path::to_path_buf));
+        // Never the home itself, nor a folder above it (`~/shims/python3`).
+        let homes = named_both_ways([home.to_path_buf()]);
+        let shims = named_both_ways([program.to_path_buf()]).into_iter().filter_map(|program| program.parent().filter(|dir| dir.ends_with("shims")).and_then(Path::parent).map(real));
+        read.extend(shims.filter(|dir| !homes.iter().any(|home| home.starts_with(dir))));
         for path in read {
             grants.extend(self.clear(&path).into_iter().map(|(path, dir)| Grant { path, dir, access: Access::ReadRun }));
         }
         grants.extend(self.programs.iter().map(|path| Grant { path: path.clone(), dir: true, access: Access::ReadRun }));
+        for path in user_site(home) {
+            grants.extend(self.clear(&path).into_iter().map(|(path, dir)| Grant { path, dir, access: Access::Read }));
+        }
         for path in READER_TEMPORARY {
             grants.extend(self.clear(Path::new(path)).into_iter().map(|(path, dir)| Grant { path, dir, access: Access::Write }));
         }
@@ -300,56 +399,82 @@ impl DataWalls {
         grants
     }
 
-    /// What a probe may reach: everything but what is kept.
-    fn probe_grants(&self) -> Vec<crate::integration_egress::linux::Grant> {
+    /// What a probe may reach: everything but what is kept, and `threads`,
+    /// each but for what it keeps closed.
+    fn probe_grants(&self, threads: &[ThreadFolder]) -> Vec<crate::integration_egress::linux::Grant> {
         use crate::integration_egress::linux::{Access, Grant};
         let mut grants: Vec<Grant> = self.clear(Path::new("/")).into_iter().map(|(path, dir)| Grant { path, dir, access: Access::All }).collect();
         grants.extend(self.programs.iter().map(|path| Grant { path: path.clone(), dir: true, access: Access::ReadRun }));
+        for thread in threads {
+            // Listed whole, so a module beside a script is found.
+            grants.push(Grant { path: thread.dir.clone(), dir: true, access: Access::List });
+            grants.extend(clear_of(&thread.dir, &thread.closed).into_iter().map(|(path, dir)| Grant { path, dir, access: Access::ReadRun }));
+        }
         grants
     }
 
-    /// `path` as it really is, when nothing kept is in it; else its parts
-    /// that are clear of what is kept, a folder at a time (Landlock cannot
-    /// take a folder back out of one it allows). Each with whether it is a
-    /// folder. A link in a folder taken apart is left out: where it leads is
-    /// reached, or kept, by its own name. So is a mount that does not answer
-    /// ([`MOUNT_WAIT`]): the child opens each before it runs its program,
-    /// and would hang there.
+    /// [`clear_of`] all that is kept.
     fn clear(&self, path: &Path) -> Vec<(PathBuf, bool)> {
-        let Ok(path) = std::fs::canonicalize(path) else { return Vec::new() };
-        // A place nothing is kept in yet takes no folder apart: there is
-        // nothing there to read, and a child runs a short while.
-        let there: Vec<&PathBuf> = self.kept.iter().filter(|kept| std::fs::symlink_metadata(kept).is_ok()).collect();
-        let mounts = mount_points(&std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default());
-        let dir = path.is_dir();
-        let mut out = Vec::new();
-        self.clear_into(path, dir, &there, &mounts, &mut out);
-        out
+        clear_of(path, &self.kept)
     }
+}
 
-    fn clear_into(&self, path: PathBuf, dir: bool, there: &[&PathBuf], mounts: &[PathBuf], out: &mut Vec<(PathBuf, bool)>) {
-        if self.kept.iter().any(|kept| path.starts_with(kept)) {
+/// The folders the person's own Python packages are in
+/// (`~/.local/lib/python3.12/site-packages`), as they really are: only those
+/// that lie there, never where a link out of it leads.
+#[cfg(target_os = "linux")]
+fn user_site(home: &Path) -> Vec<PathBuf> {
+    let Ok(lib) = std::fs::canonicalize(home.join(".local").join("lib")) else { return Vec::new() };
+    let Ok(entries) = std::fs::read_dir(&lib) else { return Vec::new() };
+    entries
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("python"))
+        .filter_map(|entry| std::fs::canonicalize(entry.path().join("site-packages")).ok())
+        .filter(|site| site.is_dir() && site.starts_with(&lib) && site.ends_with("site-packages"))
+        .collect()
+}
+
+/// `path` as it really is, when no place in `kept` is in it; else its parts
+/// that are clear of them, a folder at a time (Landlock cannot take a folder
+/// back out of one it allows). A place not there yet counts as one that is:
+/// made while the child runs, it is not the child's to read. Each with
+/// whether it is a folder. A link in a folder taken apart is left out: where
+/// it leads is reached, or kept, by its own name. So is a mount that does not
+/// answer ([`MOUNT_WAIT`]): the child opens each before it runs its program,
+/// and would hang there.
+#[cfg(target_os = "linux")]
+fn clear_of(path: &Path, kept: &[PathBuf]) -> Vec<(PathBuf, bool)> {
+    let Ok(path) = std::fs::canonicalize(path) else { return Vec::new() };
+    let mounts = mount_points(&std::fs::read("/proc/self/mountinfo").unwrap_or_default());
+    let dir = path.is_dir();
+    let mut out = Vec::new();
+    clear_into(path, dir, kept, &mounts, &mut out);
+    out
+}
+
+#[cfg(target_os = "linux")]
+fn clear_into(path: PathBuf, dir: bool, kept: &[PathBuf], mounts: &[PathBuf], out: &mut Vec<(PathBuf, bool)>) {
+    if kept.iter().any(|kept| path.starts_with(kept)) {
+        return;
+    }
+    if mounts.contains(&path) {
+        let at = path.clone();
+        if crate::fs_probe::probe_bounded(&path, MOUNT_WAIT, move || std::fs::metadata(at).is_ok()).is_err() {
+            tracing::warn!(mount = %path.display(), "a mount did not answer: it is left out of what a child the node starts may reach");
             return;
         }
-        if mounts.contains(&path) {
-            let at = path.clone();
-            if crate::fs_probe::probe_bounded(&path, MOUNT_WAIT, move || std::fs::metadata(at).is_ok()).is_err() {
-                tracing::warn!(mount = %path.display(), "a mount did not answer: it is left out of what a child the node starts may reach");
-                return;
-            }
-        }
-        if !there.iter().any(|kept| kept.starts_with(&path)) {
-            out.push((path, dir));
-            return;
-        }
-        // One that cannot be listed gives nothing.
-        let Ok(entries) = std::fs::read_dir(&path) else { return };
-        for entry in entries.flatten() {
-            // From the folder's own listing: no entry is touched.
-            let Ok(kind) = entry.file_type() else { continue };
-            if !kind.is_symlink() {
-                self.clear_into(entry.path(), kind.is_dir(), there, mounts, out);
-            }
+    }
+    if !kept.iter().any(|kept| kept.starts_with(&path)) {
+        out.push((path, dir));
+        return;
+    }
+    // One that cannot be listed gives nothing.
+    let Ok(entries) = std::fs::read_dir(&path) else { return };
+    for entry in entries.flatten() {
+        // From the folder's own listing: no entry is touched.
+        let Ok(kind) = entry.file_type() else { continue };
+        if !kind.is_symlink() {
+            clear_into(entry.path(), kind.is_dir(), kept, mounts, out);
         }
     }
 }
@@ -359,19 +484,36 @@ impl DataWalls {
 const MOUNT_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Where each mount `mountinfo` (`/proc/self/mountinfo`) lists is: its
-/// fifth field, a space, tab, line break or backslash in it written in octal.
-/// The root's own is left out.
+/// fifth field, a space, tab, line break or backslash in it written as three
+/// octal digits. The root's own is left out.
 #[cfg(target_os = "linux")]
-fn mount_points(mountinfo: &str) -> Vec<PathBuf> {
-    let plain = |field: &str| [("\\040", " "), ("\\011", "\t"), ("\\012", "\n"), ("\\134", "\\")].iter().fold(field.to_owned(), |text, (octal, plain)| text.replace(octal, plain));
-    mountinfo.lines().filter_map(|line| line.split(' ').nth(4)).filter(|field| *field != "/").map(|field| PathBuf::from(plain(field))).collect()
+fn mount_points(mountinfo: &[u8]) -> Vec<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let plain = |field: &[u8]| {
+        let mut out = Vec::with_capacity(field.len());
+        let mut at = 0;
+        while at < field.len() {
+            match field[at..] {
+                [b'\\', a @ b'0'..=b'3', b @ b'0'..=b'7', c @ b'0'..=b'7', ..] => {
+                    out.push((a - b'0') << 6 | (b - b'0') << 3 | (c - b'0'));
+                    at += 4;
+                }
+                _ => {
+                    out.push(field[at]);
+                    at += 1;
+                }
+            }
+        }
+        PathBuf::from(OsString::from_vec(out))
+    };
+    mountinfo.split(|byte| *byte == b'\n').filter_map(|line| line.split(|byte| *byte == b' ').nth(4)).filter(|field| *field != b"/").map(plain).collect()
 }
 
 /// Whether this machine can hold a reader at all.
 #[cfg(test)]
 pub(crate) fn holds_readers() -> bool {
     #[cfg(target_os = "linux")]
-    return crate::integration_egress::linux::abi() >= 1;
+    return crate::integration_egress::linux::abi() >= crate::integration_egress::linux::HELD_ABI;
     #[cfg(target_os = "macos")]
     return crate::integrations::can_confine();
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]

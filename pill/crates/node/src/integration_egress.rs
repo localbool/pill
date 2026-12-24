@@ -1443,7 +1443,7 @@ pub(crate) fn helpers_found(helpers: &[String], own_bin: &Path, path: &OsString,
 
 // ------------------------------------------------------------------ Seatbelt
 
-fn quoted(path: &Path) -> String {
+pub(crate) fn quoted(path: &Path) -> String {
     format!("\"{}\"", path.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\""))
 }
 
@@ -1864,15 +1864,11 @@ pub(crate) mod linux {
     }
 
     /// A reader's filter ([`held_reader`]): the calls a proxied run never
-    /// makes refused too, but a server of its own (`listen`), and `truncate`
-    /// by path on a kernel whose Landlock does not hold it (before ABI 3);
-    /// and of sockets the internet's and netlink's (a resolver lists its
-    /// addresses through it) alone, so none to a path (`hub.sock`).
-    pub(crate) fn reader_filter(abi: i64) -> Vec<Insn> {
-        let mut calls: Vec<libc::c_long> = refused().into_iter().filter(|nr| ![libc::SYS_listen, libc::SYS_accept, libc::SYS_accept4].contains(nr)).collect();
-        if abi < 3 {
-            calls.push(libc::SYS_truncate);
-        }
+    /// makes refused too, but a server of its own (`listen`); and of sockets
+    /// the internet's and netlink's (a resolver lists its addresses through
+    /// it) alone, so none to a path (`hub.sock`).
+    pub(crate) fn reader_filter() -> Vec<Insn> {
+        let calls: Vec<libc::c_long> = refused().into_iter().filter(|nr| ![libc::SYS_listen, libc::SYS_accept, libc::SYS_accept4].contains(nr)).collect();
         assemble(&calls, Sockets::Internet)
     }
 
@@ -2190,20 +2186,50 @@ pub(crate) mod linux {
         }
         drop_capabilities();
         apply(&plan.landlock)?;
-        close_inherited();
+        close_inherited()?;
         seccomp(&plan.filter)
     }
 
     /// Every descriptor but stdio closed on exec: one the node inherited
-    /// without `O_CLOEXEC` (an `AF_UNIX` one above all) never reaches the
-    /// program around the `socket()` refusal. A kernel before 5.11 has no
-    /// `CLOSE_RANGE_CLOEXEC`: left as it is.
-    fn close_inherited() {
+    /// without `O_CLOEXEC` (an `AF_UNIX` one above all, or a file no path
+    /// rule holds once it is open) never reaches the program. Where the call
+    /// is refused (a container's own filter), each is marked by itself; when
+    /// that cannot be done either, an error, and the program never runs.
+    fn close_inherited() -> std::io::Result<()> {
         const CLOSE_RANGE_CLOEXEC: libc::c_uint = 1 << 2;
         // SAFETY: close_range(2) on this process's own descriptor table.
-        unsafe {
-            libc::syscall(libc::SYS_close_range, 3 as libc::c_uint, libc::c_uint::MAX, CLOSE_RANGE_CLOEXEC);
+        if unsafe { libc::syscall(libc::SYS_close_range, 3 as libc::c_uint, libc::c_uint::MAX, CLOSE_RANGE_CLOEXEC) } == 0 {
+            return Ok(());
         }
+        cloexec_each()
+    }
+
+    /// The most descriptors [`cloexec_each`] goes through.
+    const DESCRIPTORS_MOST: libc::rlim_t = 1 << 20;
+
+    /// Every descriptor but stdio this process may have open marked to close
+    /// on exec, one at a time: system calls alone, so it may run between
+    /// fork and exec. An error where the limit on them is not known, or too
+    /// high to go through.
+    pub(crate) fn cloexec_each() -> std::io::Result<()> {
+        // SAFETY: getrlimit into a struct on the stack; fcntl on this
+        // process's own descriptors, one not open answered with EBADF.
+        unsafe {
+            let mut limit: libc::rlimit = std::mem::zeroed();
+            check(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit))?;
+            if limit.rlim_cur > DESCRIPTORS_MOST {
+                return Err(std::io::Error::from_raw_os_error(libc::EMFILE));
+            }
+            for fd in 3..limit.rlim_cur as libc::c_int {
+                if libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) < 0 {
+                    let err = std::io::Error::last_os_error();
+                    if err.raw_os_error() != Some(libc::EBADF) {
+                        return Err(err);
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The listening socket a child made in its own namespace, as it sent
@@ -2286,6 +2312,10 @@ pub(crate) mod linux {
     /// path and all below it.
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub(crate) enum Access {
+        /// Listed alone: the names in it and below it, no file's text.
+        List,
+        /// Read, never run from.
+        Read,
         /// Read, and run from.
         ReadRun,
         /// Read, written and run from; no device made.
@@ -2310,16 +2340,21 @@ pub(crate) mod linux {
         filter: Option<Vec<Insn>>,
     }
 
-    /// A ruleset of files alone (its network left as it is): `grants`, and
-    /// the few devices every program reads and writes.
-    fn files_plan(grants: &[Grant], scoped: u64) -> Result<Plan, String> {
-        let abi = abi();
-        if abi < 1 {
-            return Err("this machine's kernel has no Landlock (Linux 5.13 or later, with landlock among its security modules): a reader is never run unconfined".into());
+    /// The least Landlock ABI a reader or a probe is held with: before 3
+    /// (Linux 6.2) a file is still cut short, by path or by opening it so,
+    /// whatever the rules say.
+    pub(crate) const HELD_ABI: i64 = 3;
+
+    /// A ruleset of files alone (its network left as it is) on a kernel that
+    /// speaks `abi`: `grants`, and the few devices every program reads and
+    /// writes. `own_proc`: its own process's `/proc` entry too.
+    pub(crate) fn files_plan(grants: &[Grant], scoped: u64, own_proc: bool, abi: i64) -> Result<Plan, String> {
+        if abi < HELD_ABI {
+            return Err("this machine's kernel cannot keep Pill's data from it (Linux 6.2 or later, with landlock among its security modules): it is never run unconfined".into());
         }
         let fs = handled_fs(abi);
         let size = match abi {
-            1..=3 => 8,
+            ..=3 => 8,
             4 | 5 => 16,
             _ => std::mem::size_of::<RulesetAttr>(),
         };
@@ -2329,6 +2364,8 @@ pub(crate) mod linux {
         }
         for grant in grants {
             let access = match grant.access {
+                Access::List => READ_DIR,
+                Access::Read => READ_DATA,
                 Access::ReadRun => READ_DATA | EXECUTE,
                 Access::Write => WRITE_NO_EXEC | EXECUTE,
                 Access::All => u64::MAX,
@@ -2337,32 +2374,36 @@ pub(crate) mod linux {
             let path = CString::new(grant.path.as_os_str().as_bytes()).map_err(|_| format!("{} has a NUL in it", grant.path.display()))?;
             rules.push(Rule { path, access });
         }
+        if own_proc {
+            // Opened in the child, so it is the child's own.
+            rules.push(Rule { path: c"/proc/self".into(), access: READ_DATA & fs });
+        }
         Ok(Plan { fs, net: 0, scoped: if abi >= 6 { scoped } else { 0 }, size, rules, connect: Vec::new() })
     }
 
     /// A reader held to `grants`: no abstract socket or signal outside it
-    /// (ABI 6), and [`reader_filter`]. Refused where the kernel has no
-    /// Landlock.
+    /// (ABI 6), its own process's `/proc` entry, and [`reader_filter`].
+    /// Refused where the kernel cannot hold it ([`HELD_ABI`]).
     pub(crate) fn held_reader(grants: &[Grant]) -> Result<Held, String> {
-        Ok(Held { landlock: files_plan(grants, SCOPE_ABSTRACT_UNIX | SCOPE_SIGNAL)?, filter: Some(reader_filter(abi())) })
+        Ok(Held { landlock: files_plan(grants, SCOPE_ABSTRACT_UNIX | SCOPE_SIGNAL, true, abi())?, filter: Some(reader_filter()) })
     }
 
     /// A probe held to `grants`, its system calls as they are.
     pub(crate) fn held_probe(grants: &[Grant]) -> Result<Held, String> {
-        Ok(Held { landlock: files_plan(grants, 0)?, filter: None })
+        Ok(Held { landlock: files_plan(grants, 0, false, abi())?, filter: None })
     }
 
     /// Applies `held` to this process between fork and exec, as [`enter`]
     /// does a proxied run's: system calls alone, and any failure and the
-    /// program never runs. A reader keeps no capability and no descriptor of
-    /// the node's.
+    /// program never runs. Neither keeps a descriptor of the node's; a reader
+    /// keeps no capability either.
     pub(crate) fn enter_held(held: &Held) -> std::io::Result<()> {
         if held.filter.is_some() {
             drop_capabilities();
         }
         apply(&held.landlock)?;
+        close_inherited()?;
         if let Some(filter) = &held.filter {
-            close_inherited();
             seccomp(filter)?;
         }
         Ok(())
