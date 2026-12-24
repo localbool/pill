@@ -466,7 +466,7 @@ EOF
                 let (mut failed, mut said, mut slowest) = (0, String::new(), Duration::ZERO);
                 for n in 0..5 {
                     let name = format!("{how}-{wait}-{n}");
-                    let (here, there) = (folder.join(&name), format!("'{seen}/{name}'"));
+                    let (here, there) = (folder.join(&name), sh_quote(&format!("{seen}/{name}")));
                     self.in_vm(vm, &format!("echo old > {there}"));
                     let since = Instant::now();
                     if how == "deleted" {

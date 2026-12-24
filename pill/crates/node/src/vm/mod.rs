@@ -974,7 +974,15 @@ impl VmManager {
         // open (`serving`): a new node's waits for these very harnesses.
         if self.settings().enabled && self.ran.load(Ordering::SeqCst) {
             self.layer_fetch.anew();
-            self.probe().await;
+            // To its end, though the order that brought them is dropped part way:
+            // sent again they are the same, and nothing would look for them.
+            let looked = self.to_its_end(|me| async move {
+                me.probe().await;
+                Ok(())
+            });
+            if let Err(err) = looked.await {
+                tracing::warn!(error = %format!("{err:#}"), "the harnesses for isolated threads were not looked at");
+            }
         }
     }
 
@@ -2683,6 +2691,24 @@ mod capability_tests {
         let _ = std::fs::remove_dir_all(&data);
     }
 
+    /// A new node's manager, which may fetch, and its data folder.
+    fn a_new_node(driver: Arc<dyn MicroVmDriver>) -> (PathBuf, Arc<VmManager>) {
+        let data = std::env::temp_dir().join(format!("pvh-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
+        install_an_image_for(&data, &[], true);
+        // No folder for them: a fetch that starts ends there, and asks
+        // nothing of the network.
+        std::fs::write(layer::root(&data), b"no folder").unwrap();
+        let vm = VmManager::new(&data, driver, Arc::new(config::SystemClock), PathBuf::from("pill-node"));
+        vm.set_overlay_formatter(None);
+        vm.set_auto_fetch(Some(AutoFetch { base: "http://127.0.0.1:9".into(), channel: "stable".into(), pinned: None }));
+        (data, vm)
+    }
+
+    /// Whether a fetch of the harnesses runs, or ran and failed.
+    fn fetched(vm: &VmManager) -> bool {
+        vm.layers_say().is_some()
+    }
+
     /// A new node, started with no settings: the first it is sent have Isolated
     /// VMs on, and what it lacks of the member's harnesses is fetched as they are
     /// taken, not at the loop's next look, though nothing listens yet. With them
@@ -2696,18 +2722,8 @@ mod capability_tests {
             let driver = mock::MockDriver::new();
             #[cfg(windows)]
             let driver = Ready;
-            let data = std::env::temp_dir().join(format!("pvh-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
-            install_an_image_for(&data, &[], true);
-            // No folder for them: a fetch that starts ends there, and asks
-            // nothing of the network.
-            std::fs::write(layer::root(&data), b"no folder").unwrap();
-            let vm = VmManager::new(&data, Arc::new(driver), Arc::new(config::SystemClock), PathBuf::from("pill-node"));
-            vm.set_overlay_formatter(None);
-            vm.set_auto_fetch(Some(AutoFetch { base: "http://127.0.0.1:9".into(), channel: "stable".into(), pinned: None }));
-            (data, vm)
+            a_new_node(Arc::new(driver))
         };
-        // One runs, or ran and failed.
-        let fetched = |vm: &VmManager| vm.layers_say().is_some();
 
         // As `main` starts a node, and as it then takes its settings.
         let (data, vm) = new_node();
@@ -2739,6 +2755,61 @@ mod capability_tests {
         assert!(!fetched(&vm), "before the node runs");
         vm.probe().await;
         assert!(fetched(&vm), "the start's look");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// A driver whose look waits while `held` is, and says that it was asked.
+    #[derive(Clone, Default)]
+    struct HeldLook {
+        held: Arc<tokio::sync::Mutex<()>>,
+        asked: Arc<tokio::sync::Notify>,
+    }
+
+    #[async_trait::async_trait]
+    impl MicroVmDriver for HeldLook {
+        fn kind(&self) -> VmDriverKind {
+            VmDriverKind::Mock
+        }
+        async fn probe(&self) -> Probe {
+            if self.held.try_lock().is_err() {
+                self.asked.notify_one();
+                let _let_go = self.held.lock().await;
+            }
+            Probe::yes(self.kind())
+        }
+        fn can_save(&self) -> bool {
+            false
+        }
+        async fn boot(&self, _: &BootSpec) -> anyhow::Result<Box<dyn Running>> {
+            anyhow::bail!("nothing boots here")
+        }
+    }
+
+    /// The line to the hub ends as a new node looks for the harnesses it was
+    /// just sent: they are fetched as that look ends. The hub sends the same
+    /// again on its next line, which has nothing new to look for.
+    #[tokio::test]
+    async fn harnesses_offered_are_fetched_though_the_order_is_cut_short() {
+        const SOON: std::time::Duration = std::time::Duration::from_secs(10);
+        let harnesses = ["claude-code".to_owned()];
+        let driver = HeldLook::default();
+        let (data, vm) = a_new_node(Arc::new(driver.clone()));
+        vm.probe().await;
+        vm.run().unwrap();
+        vm.configure(VmSettings { enabled: true, ..VmSettings::default() }).await.unwrap();
+
+        let held = driver.held.lock().await;
+        let (manager, sent) = (vm.clone(), harnesses.clone());
+        let order = tokio::spawn(async move { manager.offer(&sent).await });
+        tokio::time::timeout(SOON, driver.asked.notified()).await.expect("looked for");
+        order.abort();
+        assert!(order.await.unwrap_err().is_cancelled());
+        tokio::time::timeout(SOON, vm.offer(&harnesses)).await.expect("the same again");
+        assert!(!fetched(&vm), "the look is still held");
+        drop(held);
+        // The look under way has the gate: past it, that look has ended.
+        drop(tokio::time::timeout(SOON, vm.probe_gate.lock()).await.expect("the look ends"));
+        assert!(fetched(&vm), "not before the next look");
         let _ = std::fs::remove_dir_all(&data);
     }
 
