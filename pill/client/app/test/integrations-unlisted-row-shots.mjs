@@ -10,7 +10,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { openApp } from "./browser.mjs";
-import { PLUGIN, offerSentry, seedPlugin, seedUnlisted } from "./integrations-unlisted-seed.mjs";
+import { PLUGIN, offerJira, seedPlugin, seedUnlisted } from "./integrations-unlisted-seed.mjs";
 
 const out = resolve(process.argv[2] ?? "integrations-unlisted-row-shots");
 mkdirSync(out, { recursive: true });
@@ -19,7 +19,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const missed = [];
 const taken = [];
 const measured = {};
-const BTN = `document.querySelector('button[aria-label="Disconnect Sentry"]')`;
+const BTN = `document.querySelector('button[aria-label="Disconnect Jira"]')`;
 const DIALOG = `document.querySelector('[role="alertdialog"]')`;
 const goTo = (path) => `(__pill.go({ project: null, screen: ${J({ kind: "settings-page", area: "integrations", ...(path ? { path } : {}) })} }), true)`;
 const type = (q) => `(() => { const i = document.querySelector('.um-int-top input'); i.value = ${J(q)}; i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`;
@@ -46,7 +46,7 @@ const MEASURE = `(() => {
 })()`;
 
 for (const [view, width, height, finger] of [["desktop", 1440, 900, false], ["tablet", 834, 1194, true], ["phone", 390, 844, true]]) {
-  offerSentry();
+  offerJira();
   const app = await openApp({ width, height, plugins: true, hover: !finger, restartable: true });
   try {
     if (finger) await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
@@ -99,11 +99,11 @@ for (const [view, width, height, finger] of [["desktop", 1440, 900, false], ["ta
         check("a sideways scroll", m.overflowX, false);
         await shot("connected");
         await app.run(`(${BTN}.click(), true)`);
-        await app.until(`${DIALOG}?.innerText.includes("Triage new errors")`, 10_000);
+        await app.until(`${DIALOG}?.innerText.includes("Triage new issues")`, 10_000);
         await confirm("confirm-unlisted");
         await cancel();
-        await app.run(type("sentry"));
-        await app.until(`!!document.querySelector('.um-int-found button[aria-label="Disconnect Sentry"]')`, 5_000);
+        await app.run(type("jira"));
+        await app.until(`!!document.querySelector('.um-int-found button[aria-label="Disconnect Jira"]')`, 5_000);
         await shot("search");
         await app.run(type(""));
         await app.run(goTo(["github"]));
