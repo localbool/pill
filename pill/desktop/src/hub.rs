@@ -735,8 +735,9 @@ mod tests {
         assert_eq!(existing(&data), Existing::None);
         assert!(!dir.join("watchdog.json").exists());
         assert!(!log.exists(), "nothing was stopped, so nothing is said");
-        // A live holder whose app is gone: stopped.
-        let script = format!("exec 9>>'{}'; flock -x 9; trap 'exit 0' TERM; while :; do sleep 0.05; done", dir.join("watchdog.lock").display());
+        // A live holder whose app is gone: stopped. Its trap is set before it
+        // takes the lock: it may be told to stop as soon as the lock is seen.
+        let script = format!("trap 'exit 0' TERM; exec 9>>'{}'; flock -x 9; while :; do sleep 0.05; done", dir.join("watchdog.lock").display());
         if std::process::Command::new("sh").args(["-c", "command -v flock"]).output().is_ok_and(|o| o.status.success()) {
             let mut holder = std::process::Command::new("sh").args(["-c", &script]).spawn().unwrap();
             let until = Instant::now() + Duration::from_secs(5);
