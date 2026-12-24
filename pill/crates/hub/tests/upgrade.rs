@@ -28,7 +28,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use common::{free_port, wait, Client, Scratch};
@@ -42,36 +42,73 @@ use tokio_tungstenite::tungstenite::Message;
 const FROM: &str = "0.1.0";
 const TO: &str = "0.2.0";
 
-fn cargo_build(args: &[&str]) {
+fn cargo_build(args: &[&str], build_dir: Option<&Path>) {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let mut command = Command::new(cargo);
     // rustc's own threads overflow a lowered stack.
-    let built = Command::new(cargo).args(["build", "-q"]).args(args).current_dir(env!("CARGO_MANIFEST_DIR")).env_remove("RUST_MIN_STACK").status().expect("cargo runs");
+    command.args(["build", "-q"]).args(args).current_dir(env!("CARGO_MANIFEST_DIR")).env_remove("RUST_MIN_STACK");
+    if let Some(dir) = build_dir {
+        command.env("CARGO_BUILD_BUILD_DIR", dir);
+    }
+    let built = command.status().expect("cargo runs");
     assert!(built.success(), "cargo build {args:?}");
 }
 
+/// Names a hub already built one schema step on, by its whole path, for a
+/// run that made one beforehand: it is used as it is and nothing is built.
+/// It has to be of this same source, built with `--features
+/// next-schema,pill-release/test-fixtures`; the tests' own checks of the
+/// schema it migrates to fail on this build's plain hub.
+const NEXT_HUB: &str = "PILL_UPGRADE_TEST_HUB_BIN";
+
 /// This build's hub, the watchdog beside it, and a hub one schema step on.
+/// Worked out once for the tests of this process; under nextest, where each
+/// has a process of its own, the second finds cargo's build of the first.
 fn binaries() -> (PathBuf, PathBuf, PathBuf) {
-    let hub = PathBuf::from(env!("CARGO_BIN_EXE_pill-hub"));
-    let target = hub.parent().unwrap().parent().unwrap().to_path_buf();
-    let profile = hub.parent().unwrap().file_name().unwrap().to_owned();
-    let watchdog = hub.with_file_name("pill-watchdog");
-    if !watchdog.exists() {
-        cargo_build(&["-p", "pill-watchdog"]);
-    }
+    static BUILT: OnceLock<(PathBuf, PathBuf, PathBuf)> = OnceLock::new();
+    BUILT
+        .get_or_init(|| {
+            let hub = PathBuf::from(env!("CARGO_BIN_EXE_pill-hub"));
+            let watchdog = hub.with_file_name("pill-watchdog");
+            if !watchdog.exists() {
+                cargo_build(&["-p", "pill-watchdog"], None);
+            }
+            let next = match std::env::var_os(NEXT_HUB).filter(|at| !at.is_empty()) {
+                Some(at) => {
+                    let at = PathBuf::from(at);
+                    // Never a quiet build in its place: whoever set it meant it.
+                    assert!(at.is_absolute() && at.is_file(), "{NEXT_HUB} is not the whole path of a file: {}", at.display());
+                    at
+                }
+                None => build_next(&hub),
+            };
+            (hub, watchdog, next)
+        })
+        .clone()
+}
+
+/// Builds the hub one schema step on. It is a program of its own, not this
+/// build's hub again: `next-schema` changes the record and all that is built
+/// on it. Everything below the record is the same, so cargo is pointed at
+/// this build's own intermediates (`build-dir`), under the same profile, and
+/// asked for this test's target, which gives the dependencies the features
+/// they have here (dev-dependencies' included): it compiles only what differs.
+/// The finished program goes to a folder of its own (`target-dir`), so this
+/// build's `pill-hub`, which other tests run, is never replaced.
+fn build_next(hub: &Path) -> PathBuf {
+    let profile = hub.parent().unwrap();
+    let target = profile.parent().unwrap();
     let next_target = target.join("next-schema");
-    let next = next_target.join(&profile).join("pill-hub");
-    // `pill-release/test-fixtures` as this test's own build has it (a
-    // dev-dependency): the next hub keeps the test keys' fixture root
-    // (`seed_trust`) the way the first one does.
-    let mut args = vec!["-p", "pill-hub", "--bin", "pill-hub", "--features", "next-schema,pill-release/test-fixtures", "--target-dir"];
+    let next = next_target.join(profile.file_name().unwrap()).join("pill-hub");
     let dir = next_target.to_string_lossy().into_owned();
-    args.push(&dir);
-    if profile != "debug" {
-        args.push("--release");
-    }
-    cargo_build(&args);
+    // `cargo test`'s profile is `test` (its programs in debug/); any other has its folder's name.
+    let as_here = match profile.file_name().unwrap().to_str().unwrap() {
+        "debug" => "test",
+        named => named,
+    };
+    cargo_build(&["-p", "pill-hub", "--test", "upgrade", "--features", "next-schema,pill-release/test-fixtures", "--profile", as_here, "--target-dir", &dir], Some(target));
     assert!(next.exists(), "{}", next.display());
-    (hub, watchdog, next)
+    next
 }
 
 /// A `pill-hub` that is `real` at `version`.
