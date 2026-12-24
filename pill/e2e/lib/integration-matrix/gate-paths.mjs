@@ -15,15 +15,26 @@
 // `git diff --name-status` line counts by its paths (both, for a rename).
 //
 //   node pill/e2e/lib/integration-matrix/gate-paths.mjs \
-//     [--changed-paths BASE..HEAD [--repo DIR]] [--files a,b] [--stdin] [--force]
+//     [--changed-paths BASE..HEAD [--repo DIR]] [--files a,b] [--stdin] [--force] [--force-full]
 //
-// Prints the decision as one JSON line: { run, reason, files, matched }.
+// Prints the decision as one JSON line: { run, reason, files, matched, scope,
+// slugs, scope_reason }. `scope` is `none` (a skip), `full` (every visible
+// built-in) or `manifests`: every change is inside the folders of built-ins
+// that are still here and offered (`slugs`), or is words no program reads
+// (INERT), so the matrix need try only those. Anything else is `full`: shared
+// code beside a manifest, a file at the manifests' root, a built-in removed,
+// renamed, held back or unknown, a path that cannot be read plainly, --force
+// and --force-full.
 // Exits 0 on a decision (run or skip), 2 on a bad call.
 
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { heldBack } from "./catalog.mjs";
+
+/** The built-ins' manifests in this checkout, the ones the matrix would run. */
+const PLUGINS = fileURLToPath(new URL("../../../plugins/integrations", import.meta.url));
 
 /** The trigger paths, from the repository's root. */
 export const TRIGGER_PATHS = Object.freeze([
@@ -60,6 +71,17 @@ export const TRIGGER_PATHS = Object.freeze([
 const NAME_STATUS = /^[ACDMRTUX]\d*\t/;
 
 export const SKIP_MESSAGE = "skip: no integration/auth/setup-sheet/node-runner changes";
+
+/**
+ * What may change beside a manifest and leave the run to that manifest: documents and release notes. An allowlist, so a
+ * path nobody thought of runs every built-in. Never `*.md` anywhere: some are compiled into the hub or read by it.
+ */
+export const INERT = Object.freeze([/^pill\/docs\//, /^pill\/changelog\//, /^pill\/[^/]+\.md$/]);
+
+/** The built-ins the matrix tries: a manifest in `dir`, and not held back by the hub. */
+export function visibleBuiltIns(dir = PLUGINS, held = heldBack()) {
+  return new Set(readdirSync(dir).filter((id) => existsSync(join(dir, id, "pill-plugin.json")) && !held.has(id)));
+}
 
 /** A path as the repository's root names it: forward slashes, no `./`, under `pill/`. */
 export function normalizePath(p) {
@@ -99,13 +121,35 @@ export function parseFileList(text) {
     .flatMap((s) => (NAME_STATUS.test(s) ? s.replace(NAME_STATUS, "").split("\t").map((x) => x.trim()).filter(Boolean) : [s]));
 }
 
-/** The decision: `{ run, reason, files, matched: [{ path, trigger }] }`. */
-export function decide({ files = [], force = false } = {}) {
+/**
+ * Which built-ins a change to `paths` (normalized, one of them a trigger) needs tried: `{ scope: "manifests", slugs }`
+ * when each is inside a `visible` built-in's own folder or INERT, else `{ scope: "full" }` with the first reason why.
+ */
+export function scopeOf(paths, visible = null) {
+  const full = (why) => ({ scope: "full", slugs: [], scope_reason: why });
+  if (!visible) return full("the built-ins here could not be read");
+  const slugs = new Set();
+  for (const p of paths) {
+    if (p.split("/").some((part) => part === "." || part === "..")) return full(`${p} is not a plain path`);
+    const slug = /^pill\/plugins\/integrations\/([^/]+)\/./.exec(p)?.[1];
+    if (slug && visible.has(slug)) slugs.add(slug);
+    else if (slug) return full(`${slug} is not a built-in offered here (removed, renamed, held back or unknown)`);
+    else if (matchTrigger(p) || !INERT.some((re) => re.test(p))) return full(`${p} is shared by every built-in, or not known not to be`);
+  }
+  if (!slugs.size) return full("no built-in's own folder changed");
+  return { scope: "manifests", slugs: [...slugs].sort(), scope_reason: `only ${slugs.size} built-in folder(s) changed` };
+}
+
+/**
+ * The decision: `{ run, reason, files, matched: [{ path, trigger }], scope, slugs, scope_reason }`. `visible`: the
+ * built-ins offered here (`visibleBuiltIns()`); without them a run is never narrowed.
+ */
+export function decide({ files = [], force = false, forceFull = false, visible = null } = {}) {
   const uniq = [...new Set(files.map(normalizePath).filter(Boolean))];
   const matched = uniq.map((path) => ({ path, trigger: matchTrigger(path) })).filter((m) => m.trigger);
-  if (force) return { run: true, reason: "forced", files: uniq.length, matched };
-  if (matched.length) return { run: true, reason: `${matched.length} integration path(s) changed`, files: uniq.length, matched };
-  return { run: false, reason: SKIP_MESSAGE, files: uniq.length, matched };
+  if (force || forceFull) return { run: true, reason: "forced", files: uniq.length, matched, scope: "full", slugs: [], scope_reason: "forced" };
+  if (matched.length) return { run: true, reason: `${matched.length} integration path(s) changed`, files: uniq.length, matched, ...scopeOf(uniq, visible) };
+  return { run: false, reason: SKIP_MESSAGE, files: uniq.length, matched, scope: "none", slugs: [], scope_reason: SKIP_MESSAGE };
 }
 
 /** The files a `BASE..HEAD` (or `BASE...HEAD`) range changes, by `git diff --name-only`. */
@@ -116,7 +160,7 @@ export function changedPaths(range, repo = process.cwd()) {
 }
 
 export function parseArgs(argv) {
-  const o = { range: null, repo: null, files: [], stdin: false, force: false };
+  const o = { range: null, repo: null, files: [], stdin: false, force: false, forceFull: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const [flag, inline] = a.startsWith("--") && a.includes("=") ? [a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1)] : [a, null];
@@ -131,10 +175,11 @@ export function parseArgs(argv) {
       case "--files": o.files.push(...parseFileList(val())); break;
       case "--stdin": o.stdin = true; break;
       case "--force": o.force = true; break;
+      case "--force-full": o.forceFull = true; break;
       default: throw new Error(`unknown flag ${a}`);
     }
   }
-  if (!o.force && !o.range && !o.stdin && !o.files.length) throw new Error("give --changed-paths BASE..HEAD, --files a,b, --stdin or --force");
+  if (!o.force && !o.forceFull && !o.range && !o.stdin && !o.files.length) throw new Error("give --changed-paths BASE..HEAD, --files a,b, --stdin, --force or --force-full");
   return o;
 }
 
@@ -143,7 +188,11 @@ export function main(argv = process.argv.slice(2), { stdinText = null } = {}) {
   const files = [...o.files];
   if (o.range) files.push(...changedPaths(o.range, o.repo ?? process.cwd()));
   if (o.stdin) files.push(...parseFileList(stdinText ?? readFileSync(0, "utf8")));
-  return decide({ files, force: o.force });
+  let visible = null;
+  try {
+    visible = visibleBuiltIns();
+  } catch {}
+  return decide({ files, force: o.force, forceFull: o.forceFull, visible });
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

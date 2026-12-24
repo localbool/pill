@@ -36,8 +36,12 @@
 #                 default the repository holding this script; needs .git) ·
 #                 --files a,b · --stdin (one path a line; `git diff
 #                 --name-status` lines too) · --force (run whatever changed)
-# What runs:      --tier1-only · --tier2-only · --only id,id (built-ins, both
-#                 tiers) · --os linux|macos (Tier 1; default this machine's)
+# What runs:      every built-in offered, unless every change is inside the
+#                 folders of some of them (or is a document): then those alone
+#                 (gate-paths.mjs, `scope`). --force-full runs them all
+#                 whatever changed · --only id,id (these, both tiers) ·
+#                 --tier1-only · --tier2-only ·
+#                 --os linux|macos (Tier 1; default this machine's)
 #                 --track redpill|stable: the release track the hubs are on
 #                 (default redpill, where a release goes first; a Stable
 #                 release's gate says stable, which may offer less)
@@ -51,20 +55,36 @@
 #                 says a check did not run (harness_crash,
 #                 profile_row_unreadable, harness, rows-unreadable) is never
 #                 waived: a file naming one is a bad call.
-# Where:          --out DIR (reports + gate.json; default a temp folder) ·
-#                 --bin-dir DIR (Tier 1's pill-hub, pill-node and, beside
-#                 it, Pill's own helpers; default pill/target/release, where
-#                 Tier 2 also looks)
+# How:            both tiers at once, each with a HOME of its own. Tier 2 runs
+#                 --ui-workers N browsers at a time over --ui-shards M parts of
+#                 each cell; by default what the machine's CPUs and memory
+#                 hold. Every built-in must be in the reports exactly once a
+#                 cell: a gap is a crash, never waived.
+# Where:          --out DIR (reports + gate.json; default a temp folder)
+# Programs:       --bin-dir DIR: pill-hub, pill-node and, beside it, Pill's own
+#                 helpers and (Tier 2) stand_in_node or examples/stand_in_node,
+#                 built already. Default pill/target/release. Tier 2 looks only
+#                 there, so when it runs another folder's programs are copied
+#                 there first, over what it holds.
+#                 --bin-manifest FILE: { "commit", "binaries": { NAME:
+#                 { "sha256", "relpath"? } } }. Each program both tiers run is
+#                 checked against it, and with --expected-commit SHA (all 40
+#                 characters) the commit too. Any mismatch, gap or manifest
+#                 that cannot be read is exit 3, or with --build a fresh build.
+#                 --require-bin-dir: never that build; exit 3 instead
 # Build:          --build compiles pill-hub, pill-node, Pill's own helpers
 #                 the node runs from beside it (pill-quickbooks,
 #                 pill-zoho-cliq) and stand_in_node (release, into
 #                 pill/target) and the web app when its dist is missing,
-#                 before the run
+#                 before the run. Programs --bin-manifest proves are not
+#                 built again; --bin-dir with no manifest proves nothing, so
+#                 --build builds unless --require-bin-dir
 # Other:          --dry-run prints the decision and the commands, runs nothing
 #
-# Exits 0 on a skip or a pass, 1 on a new breach (or a tier that could not
-# run), 2 on a bad call or an unsafe environment, 3 when what a tier needs is
-# missing or --build failed.
+# Exits 0 on a skip or a pass, 1 on new breaches alone, 2 on a bad call or an
+# unsafe environment, 3 when a check did not run: a tier crashed, a cell or a
+# built-in was not tried (new breaches beside it or not), what a tier needs is
+# missing or not what its manifest says, or --build failed.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -79,6 +99,7 @@ die() { echo "[connect-gate] $*" >&2; exit 2; }
 log() { echo "[connect-gate] $*" >&2; }
 
 range="" files="" use_stdin=0 force=0 tier1=1 tier2=1 only="" track="" out="" bin_dir="" os="" build=0 dry=0 git_repo="$repo" waivers=""
+force_full=0 bin_manifest="" expected_commit="" require_bins=0 ui_workers="" ui_shards=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --changed-paths) [ $# -ge 2 ] || die "--changed-paths needs BASE..HEAD"; range="$2"; shift 2 ;;
@@ -88,6 +109,7 @@ while [ $# -gt 0 ]; do
     --files=*) files="${files:+$files,}${1#*=}"; shift ;;
     --stdin) use_stdin=1; shift ;;
     --force) force=1; shift ;;
+    --force-full) force_full=1; shift ;;
     --tier1-only) tier2=0; shift ;;
     --tier2-only) tier1=0; shift ;;
     --only) [ $# -ge 2 ] || die "--only needs ids"; only="$2"; shift 2 ;;
@@ -98,7 +120,18 @@ while [ $# -gt 0 ]; do
     --known-waivers=*) waivers="${1#*=}"; shift ;;
     --out) [ $# -ge 2 ] || die "--out needs a folder"; out="$2"; shift 2 ;;
     --out=*) out="${1#*=}"; shift ;;
-    --bin-dir) [ $# -ge 2 ] || die "--bin-dir needs a folder"; bin_dir="$2"; shift 2 ;;
+    # Empty (an unset variable) is a bad call, never "not given": that would run programs nothing checked.
+    --bin-dir) [ -n "${2:-}" ] || die "--bin-dir needs a folder"; bin_dir="$2"; shift 2 ;;
+    --bin-dir=*) bin_dir="${1#*=}"; [ -n "$bin_dir" ] || die "--bin-dir needs a folder"; shift ;;
+    --bin-manifest) [ -n "${2:-}" ] || die "--bin-manifest needs a file"; bin_manifest="$2"; shift 2 ;;
+    --bin-manifest=*) bin_manifest="${1#*=}"; [ -n "$bin_manifest" ] || die "--bin-manifest needs a file"; shift ;;
+    --expected-commit) [ -n "${2:-}" ] || die "--expected-commit needs a commit"; expected_commit="$2"; shift 2 ;;
+    --expected-commit=*) expected_commit="${1#*=}"; [ -n "$expected_commit" ] || die "--expected-commit needs a commit"; shift ;;
+    --require-bin-dir) require_bins=1; shift ;;
+    --ui-workers) [ -n "${2:-}" ] || die "--ui-workers needs a number"; ui_workers="$2"; shift 2 ;;
+    --ui-workers=*) ui_workers="${1#*=}"; [ -n "$ui_workers" ] || die "--ui-workers needs a number"; shift ;;
+    --ui-shards) [ -n "${2:-}" ] || die "--ui-shards needs a number"; ui_shards="$2"; shift 2 ;;
+    --ui-shards=*) ui_shards="${1#*=}"; [ -n "$ui_shards" ] || die "--ui-shards needs a number"; shift ;;
     --os) [ $# -ge 2 ] || die "--os needs linux or macos"; os="$2"; shift 2 ;;
     --build) build=1; shift ;;
     --dry-run) dry=1; shift ;;
@@ -109,8 +142,18 @@ done
 [ "$tier1$tier2" != "00" ] || die "--tier1-only and --tier2-only leave nothing to run"
 case "$os" in ""|linux|macos) ;; *) die "--os is linux or macos" ;; esac
 case "$track" in ""|redpill|stable) ;; *) die "--track is redpill or stable" ;; esac
-[ -n "$range" ] || [ -n "$files" ] || [ "$use_stdin" = 1 ] || [ "$force" = 1 ] \
-  || die "give --changed-paths BASE..HEAD, --files a,b, --stdin or --force"
+[ -n "$range" ] || [ -n "$files" ] || [ "$use_stdin" = 1 ] || [ "$force" = 1 ] || [ "$force_full" = 1 ] \
+  || die "give --changed-paths BASE..HEAD, --files a,b, --stdin, --force or --force-full"
+[ "$force_full" = 0 ] || [ -z "$only" ] || die "--force-full runs every built-in: not with --only"
+if [ -z "$bin_dir" ] && { [ -n "$bin_manifest$expected_commit" ] || [ "$require_bins" = 1 ]; }; then
+  die "--bin-manifest, --expected-commit and --require-bin-dir are about --bin-dir's programs: give it"
+fi
+[ -z "$expected_commit" ] || [ -n "$bin_manifest" ] || die "--expected-commit needs --bin-manifest, which says what the programs are"
+[[ -z "$expected_commit" || "$expected_commit" =~ ^[0-9a-fA-F]{40}$ ]] || die "--expected-commit is a full commit (40 characters), not $expected_commit"
+for n in "$ui_workers" "$ui_shards"; do
+  case "$n" in "") ;; 0*|*[!0-9]*|????*) die "--ui-workers and --ui-shards are whole numbers from 1 to 999, not $n" ;; esac
+done
+if [ -n "$only" ]; then only="$(node "$verdict_js" --check-only "$only")" || die "bad --only"; fi
 if [ -n "$waivers" ]; then
   [ -f "$waivers" ] || die "no waiver file $waivers"
   waivers="$(cd "$(dirname "$waivers")" && pwd)/$(basename "$waivers")"
@@ -123,10 +166,15 @@ args=()
 [ -n "$files" ] && args+=(--files "$files")
 [ "$use_stdin" = 1 ] && args+=(--stdin)
 [ "$force" = 1 ] && args+=(--force)
+[ "$force_full" = 1 ] && args+=(--force-full)
 decision="$(node "$e2e/lib/integration-matrix/gate-paths.mjs" "${args[@]}")" || die "could not read the changed paths"
 run="$(printf '%s' "$decision" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(String(JSON.parse(s).run)))')"
+# A change inside some built-ins' own folders tries those; the member's own --only stands.
+if [ "$run" = true ] && [ -z "$only" ]; then
+  only="$(printf '%s' "$decision" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);process.stdout.write(j.scope==="manifests"?j.slugs.join(","):"")})')"
+fi
 
-# gate.json, always through gate-verdict.mjs (JSON escaping, waivers): verdict [--tier1 N] [--tier2 N] [--error why]
+# gate.json, always through gate-verdict.mjs (JSON escaping, waivers): verdict [--tier1 N] [--tier2 N] [--expect all|ids] [--error why]
 verdict() { node "$verdict_js" --out "$out" --decision "$decision" ${waivers:+--known-waivers "$waivers"} "$@"; }
 
 if [ "$run" != true ]; then
@@ -135,29 +183,42 @@ if [ "$run" != true ]; then
   exit 0
 fi
 log "run: $(printf '%s' "$decision" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);process.stdout.write(j.reason+(j.matched.length?": "+j.matched.slice(0,8).map(m=>m.path).join(", ")+(j.matched.length>8?", …":""):""))})')"
+log "tries: ${only:-every built-in offered}"
 
 # ---------------------------------------------------------------- plan
 [ -n "$out" ] || out="$(mktemp -d "${TMPDIR:-/tmp}/connect-gate.XXXXXX")"
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
-bin_dir="${bin_dir:-$pill/target/release}"
+# Where cargo puts what --build compiles, and the one place Tier 2 (the demo it drives) looks.
+built_dir="$pill/target/release"
+given_bins="$bin_dir"
+bin_dir="${bin_dir:-$built_dir}"
+if [ "$tier2" = 1 ]; then
+  ui_plan="$(node "$verdict_js" --ui-plan "${only:-all}")" || die "could not plan Tier 2"
+  ui_workers="${ui_workers:-${ui_plan% *}}" ui_shards="${ui_shards:-${ui_plan#* }}"
+fi
+plan_tiers() {
 t1=(node "$e2e/integration-connect-matrix.mjs" --gate --tier 1 --bin-dir "$bin_dir" --json "$out/tier1.json" --markdown "$out/tier1.md")
 [ -n "$os" ] && t1+=(--os "$os")
 [ -n "$only" ] && t1+=(--only "$only")
 [ -n "$track" ] && t1+=(--track "$track")
-t2=(node "$e2e/integration-connect-ui-matrix.mjs" --gate --json "$out/tier2.json" --markdown "$out/tier2.md" --shots "$out/tier2-shots" --parts "$out/tier2-parts")
+t2=(node "$e2e/integration-connect-ui-matrix.mjs" --gate --json "$out/tier2.json" --markdown "$out/tier2.md" --shots "$out/tier2-shots" --parts "$out/tier2-parts" --workers "$ui_workers" --shards "$ui_shards")
 [ -n "$only" ] && t2+=(--only "$only")
 [ -n "$track" ] && t2+=(--track "$track")
+return 0
+}
+plan_tiers
 
 if [ "$dry" = 1 ]; then
   echo "decision: $decision"
+  echo "programs: $bin_dir${bin_manifest:+ (checked against $bin_manifest${expected_commit:+, commit $expected_commit})}"
   echo "waivers: ${waivers:-none}"
   [ "$tier1" = 1 ] && echo "tier1: ${t1[*]}"
   [ "$tier2" = 1 ] && echo "tier2: ${t2[*]}"
   exit 0
 fi
 # An earlier run's reports in the same folder are never this run's verdict.
-rm -rf "$out/gate.json" "$out/tier1.json" "$out/tier1.md" "$out/tier1.log" "$out/tier2.json" "$out/tier2.md" "$out/tier2.log" "$out/tier2-parts"
+rm -rf "$out/gate.json" "$out/tier1.json" "$out/tier1.md" "$out/tier1.log" "$out/tier2.json" "$out/tier2.md" "$out/tier2.log" "$out/tier2-parts" "$out/bins.json"
 
 # ---------------------------------------------------------------- isolate (before any build)
 # Nothing that could reach a live hub: the harnesses make their own.
@@ -172,21 +233,72 @@ if env | grep -qi 'pill\.tail'; then
   die "refusing: the environment still names pill.tail ($bad)"
 fi
 
+# ---------------------------------------------------------------- the run's own folder
+# Short: a hub's command socket is under it, and a socket's path has room for about 100 characters.
+scratch="$(mktemp -d "${TMPDIR:-/tmp}/cg.XXXXXX")"
+pids=()
+cleanup() {
+  # Each tier is a process group of its own: its workers, hubs and browsers go with it.
+  if [ ${#pids[@]} -gt 0 ]; then
+    for p in "${pids[@]}"; do kill -TERM -- "-$p" 2>/dev/null || true; done
+    sleep 1
+    for p in "${pids[@]}"; do kill -KILL -- "-$p" 2>/dev/null || true; done
+  fi
+  rm -rf "$scratch" 2>/dev/null || true
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+
+# ---------------------------------------------------------------- programs built already
+# stage DIR INTO [flags]: DIR's programs, checked, where the tiers look; what was staged goes in gate.json.
+need=(pill-hub pill-node)
+[ "$tier1" = 1 ] && need+=("${helpers[@]}")
+[ "$tier2" = 1 ] && need+=(stand_in_node)
+stage() {
+  local from="$1" into="$2" said; shift 2
+  said="$(node "$verdict_js" --stage-bins "$from" --into "$into" --need "$(IFS=,; echo "${need[*]}")" "$@")" || return 1
+  printf '%s\n' "$said" >"$out/bins.json"
+}
+compile="$build"
+if [ -n "$bin_manifest" ]; then
+  into="$scratch/bin"
+  [ "$tier2" = 1 ] && into="$built_dir"
+  if stage "$bin_dir" "$into" --bin-manifest "$bin_manifest" ${expected_commit:+--expected-commit "$expected_commit"}; then
+    log "programs from $bin_dir match $bin_manifest: not built again"
+    bin_dir="$into" compile=0
+  elif [ "$build" = 1 ] && [ "$require_bins" = 0 ]; then
+    log "programs from $bin_dir are not what $bin_manifest says: not used, building them"
+    bin_dir="$built_dir"
+  else
+    verdict --error "the programs in $bin_dir are not what $bin_manifest says" >/dev/null || true
+    log "refused: the programs in $bin_dir are not what $bin_manifest says"
+    exit 3
+  fi
+elif [ -n "$given_bins" ] && [ "$require_bins" = 1 ]; then
+  compile=0
+elif [ -n "$given_bins" ] && [ "$build" = 1 ]; then
+  log "nothing says what the programs in $bin_dir are (no --bin-manifest): not used, building them"
+  bin_dir="$built_dir"
+fi
+
 # ---------------------------------------------------------------- build / preflight
-if [ "$build" = 1 ]; then
+if [ "$compile" = 1 ] || { [ "$build" = 1 ] && [ "$tier2" = 1 ] && [ ! -f "$pill/client/app/dist/index.html" ]; }; then
   # Everything into pill/target: Tier 2 (and the demo it drives) only looks there.
   set +e
   (
     set -euo pipefail
     cd "$pill"
     unset CARGO_TARGET_DIR
-    if [ -f scripts/boat-rust-tools.sh ]; then bash scripts/boat-rust-tools.sh >&2; . scripts/boat-rust-env.sh; fi
-    # The hub and the helpers in one call: a second one builds what they share again, with the features it alone asks.
-    cargo build --release --locked -p pill-hub --bin pill-hub -p pill-plugin "${helpers[@]/#/--bin=}" >&2
-    # pill-node is a workspace of its own (crates/node/Cargo.toml).
-    cargo build --release --locked --manifest-path crates/node/Cargo.toml --bin pill-node --target-dir "$pill/target" >&2
+    if [ "$compile" = 1 ]; then
+      if [ -f scripts/boat-rust-tools.sh ]; then bash scripts/boat-rust-tools.sh >&2; . scripts/boat-rust-env.sh; fi
+      # The hub and the helpers in one call: a second one builds what they share again, with the features it alone asks.
+      cargo build --release --locked -p pill-hub --bin pill-hub -p pill-plugin "${helpers[@]/#/--bin=}" >&2
+      # pill-node is a workspace of its own (crates/node/Cargo.toml).
+      cargo build --release --locked --manifest-path crates/node/Cargo.toml --bin pill-node --target-dir "$pill/target" >&2
+      if [ "$tier2" = 1 ]; then cargo build --release --locked -p pill-sync --example stand_in_node >&2; fi
+    fi
     if [ "$tier2" = 1 ]; then
-      cargo build --release --locked -p pill-sync --example stand_in_node >&2
       if [ ! -f client/app/dist/index.html ]; then
         # The app compiles client/sync's sources too (fflate): its packages first, as pill-redpill-release does.
         npm --prefix client/sync ci --ignore-scripts --no-audit --no-fund >&2
@@ -212,7 +324,8 @@ if [ "$tier1" = 1 ]; then
   for b in "${helpers[@]}"; do { [ -f "$beside/$b" ] && [ -x "$beside/$b" ]; } || missing+=("tier1: $beside/$b"); done
 fi
 if [ "$tier2" = 1 ]; then
-  for b in pill-hub pill-node examples/stand_in_node; do [ -x "$pill/target/release/$b" ] || missing+=("tier2: pill/target/release/$b"); done
+  for b in pill-hub pill-node; do [ -x "$bin_dir/$b" ] || missing+=("tier2: $bin_dir/$b"); done
+  [ -x "$bin_dir/examples/stand_in_node" ] || { [ "$bin_dir" != "$built_dir" ] && [ -x "$bin_dir/stand_in_node" ]; } || missing+=("tier2: $bin_dir/examples/stand_in_node")
   [ -f "$pill/client/app/dist/index.html" ] || missing+=("tier2: pill/client/app/dist (npm --prefix pill/client/app run build)")
   if [ -z "${CHROME:-}" ]; then
     for c in google-chrome-stable google-chrome chromium chromium-browser; do
@@ -228,35 +341,54 @@ if [ ${#missing[@]} -gt 0 ]; then
   exit 3
 fi
 
-# ---------------------------------------------------------------- throwaway HOME
+# Programs given with no manifest: both tiers still run the same ones.
+if [ "$tier2" = 1 ] && [ "$bin_dir" != "$built_dir" ]; then
+  if ! stage "$bin_dir" "$built_dir"; then
+    verdict --error "the programs in $bin_dir could not be put in pill/target/release, where Tier 2 looks" >/dev/null || true
+    exit 3
+  fi
+  bin_dir="$built_dir"
+fi
+plan_tiers
+
+# ---------------------------------------------------------------- throwaway HOMEs
 real_home="${HOME:-/root}"
 # Toolchains stay where they are; everything a run writes under HOME is thrown away.
 export CARGO_HOME="${CARGO_HOME:-$real_home/.cargo}"
 export RUSTUP_HOME="${RUSTUP_HOME:-$real_home/.rustup}"
 export PATH="$real_home/.local/bin:$CARGO_HOME/bin:$PATH"
-scratch="$(mktemp -d "${TMPDIR:-/tmp}/connect-gate-home.XXXXXX")"
-trap 'rm -rf "$scratch" 2>/dev/null || true' EXIT
-export HOME="$scratch/home" XDG_CONFIG_HOME="$scratch/home/.config" XDG_DATA_HOME="$scratch/home/.local/share" XDG_STATE_HOME="$scratch/home/.local/state" XDG_CACHE_HOME="$scratch/cache"
-export npm_config_cache="$scratch/cache/npm"
-mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME"
+# launch N COMMAND...: tier N in the background, its log in $out, its HOME its own. Its TMPDIR too where one is set or
+# (Tier 1) both run, if the path stays short enough for a socket. Tier 2 is never the first to set one: with none, it
+# keeps its hubs and browsers in /dev/shm (client/app/test/browser.mjs ephemeralTmpdir), each in a new folder.
+launch() {
+  local n="$1" own="$scratch/$1"; shift
+  mkdir -p "$own/home/.config" "$own/home/.local/share" "$own/home/.local/state" "$own/cache" "$own/t"
+  # A process group of its own, for cleanup.
+  set -m
+  (
+    export HOME="$own/home" XDG_CONFIG_HOME="$own/home/.config" XDG_DATA_HOME="$own/home/.local/share" XDG_STATE_HOME="$own/home/.local/state" XDG_CACHE_HOME="$own/cache"
+    export npm_config_cache="$own/cache/npm"
+    if [ ${#own} -le 40 ] && { [ -n "${TMPDIR:-}" ] || [ "$n$tier2" = 11 ]; }; then export TMPDIR="$own/t"; fi
+    exec "$@"
+  ) </dev/null >"$out/tier$n.log" 2>&1 &
+  pids+=($!)
+  set +m
+}
 
 # ---------------------------------------------------------------- run
-codes=()
-if [ "$tier1" = 1 ]; then
-  log "tier 1: ${t1[*]}"
-  set +e; "${t1[@]}" >"$out/tier1.log" 2>&1; c=$?; set -e
-  codes+=(--tier1 "$c")
-  log "tier 1 exit $c (log $out/tier1.log)"; tail -n 5 "$out/tier1.log" >&2 || true
-fi
-if [ "$tier2" = 1 ]; then
-  log "tier 2: ${t2[*]}"
-  set +e; "${t2[@]}" >"$out/tier2.log" 2>&1; c=$?; set -e
-  codes+=(--tier2 "$c")
-  log "tier 2 exit $c (log $out/tier2.log)"; tail -n 3 "$out/tier2.log" >&2 || true
-fi
+# Both at once; what is said about them comes after both, always in the same order.
+if [ "$tier1" = 1 ]; then log "tier 1: ${t1[*]}"; launch 1 "${t1[@]}"; p1=$!; fi
+if [ "$tier2" = 1 ]; then log "tier 2: ${t2[*]}"; launch 2 "${t2[@]}"; p2=$!; fi
+codes=() c1=0 c2=0
+if [ "$tier1" = 1 ]; then wait "$p1" || c1=$?; codes+=(--tier1 "$c1"); fi
+if [ "$tier2" = 1 ]; then wait "$p2" || c2=$?; codes+=(--tier2 "$c2"); fi
+pids=()
+if [ "$tier1" = 1 ]; then log "tier 1 exit $c1 (log $out/tier1.log)"; tail -n 5 "$out/tier1.log" >&2 || true; fi
+if [ "$tier2" = 1 ]; then log "tier 2 exit $c2 (log $out/tier2.log)"; tail -n 3 "$out/tier2.log" >&2 || true; fi
 
-set +e; verdict "${codes[@]}"; v=$?; set -e
-[ "$v" = 0 ] && exit 0
-[ "$v" = 1 ] && exit 1
+v=0; verdict "${codes[@]}" --expect "${only:-all}" || v=$?
+case "$v" in 0|1|3) exit "$v" ;; esac
 log "could not write the verdict (exit $v)"
-exit 1
+# A waiver file gone bad under the run is a bad call still; anything else, a check that did not run.
+[ -z "$waivers" ] || node "$verdict_js" --check-waivers "$waivers" >/dev/null || exit 2
+exit 3

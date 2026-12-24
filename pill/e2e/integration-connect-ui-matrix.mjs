@@ -46,13 +46,16 @@
 //
 // Needs the release `pill-hub`, `pill-node` and `stand_in_node` in pill/target/release and the built app
 // (client/app/dist). Runs on a build sandbox (boat.dev), never on a member's machine, and never against a live hub.
-// `--gate`: exits 1 on any P1 (a typed secret echoed back as words and an unreadable hub read included), a manifest
+// `--shards M` splits each cell's manifests over M workers (a hub, nodes and a browser each) and `--workers N` holds how
+// many run at once (6, a cell each, by default). The parts are put together in the plan's order, whichever ended first,
+// and the report's `coverage` says whether every manifest was swept in every cell and phase exactly once.
+// `--gate`: exits 1 on a manifest swept in some cell never or twice, on any P1 (a typed secret echoed back as words and an unreadable hub read included), a manifest
 // the matrix could not finish (`harness`), a raw reason shown to the member (`raw-error`), and a cell that could not
 // run (a worker that died or wrote no part), for the release gate.
 
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir, totalmem } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_TRACK, heldBack, offeredAuth, trackOf } from "./lib/integration-matrix/catalog.mjs";
@@ -1184,6 +1187,92 @@ export function gateBlocking(records) {
   return records.flatMap((r) => r.findings.filter((f) => f.sev === "P1" || GATE_P2.has(f.code)).map((f) => ({ id: r.id, cell: r.cell, sev: f.sev, code: f.code })));
 }
 
+// ------------------------------------------------------------------ the plan and its parts
+
+/** Every cell of a full run, as a record names it. */
+export const CELLS = Object.keys(VIEWPORTS).flatMap((v) => Object.keys(THEMES).map((t) => `${v}-${t}`));
+
+/** The most workers a cell's manifests are split over unless asked: past it, starting hubs costs what it saves. */
+const MAX_SHARDS = 4;
+/** The fewest manifests worth a hub, two nodes and a browser of their own. */
+const MIN_PER_SHARD = 12;
+
+/**
+ * How a run of `manifests` built-ins over every cell is split where nobody says: `{ workers, shards }`. A worker is a
+ * browser, a hub and its nodes, given 2 GiB and four thirds of a CPU, with 6 GiB left for the system and Tier 1's
+ * installs beside it. Timing out on a crowded machine reads as a breach, so a small one gets fewer workers.
+ */
+export function uiPlan({ manifests: n, cpus = availableParallelism(), memory = memoryLimit() }) {
+  const shards = Math.max(1, Math.min(MAX_SHARDS, Math.ceil(n / MIN_PER_SHARD)));
+  const fits = Math.min(Math.floor(cpus * 0.75), Math.floor((memory / 2 ** 30 - 6) / 2));
+  return { workers: Math.max(1, Math.min(CELLS.length * shards, fits)), shards };
+}
+
+/** The memory this process may use: the machine's, or its cgroup's limit where that is lower. */
+function memoryLimit() {
+  const held = process.constrainedMemory?.() ?? 0;
+  return held > 0 ? Math.min(held, totalmem()) : totalmem();
+}
+
+/** A count flag's value: a whole number from 1, or a bad call (a NaN would plan no work at all). */
+function countOf(name, value) {
+  if (!/^[1-9]\d{0,3}$/.test(String(value))) throw new Error(`--${name} is a whole number from 1, not ${value}`);
+  return Number(value);
+}
+
+/** The jobs of a run, in order: each cell's shards. */
+export const jobsOf = (cells, shards) => cells.flatMap((c) => Array.from({ length: shards }, (_, i) => ({ ...c, shard: `${i}/${shards}` })));
+
+/** The manifests of shard `i/n`: every nth, so slow kinds spread evenly. */
+export function shardOf(picked, shard) {
+  const [i, n] = String(shard).split("/").map(Number);
+  return picked.filter((_, k) => k % n === i);
+}
+
+/**
+ * The parts of a run (one a job, in `jobsOf`'s order) as one report's `{ cells, records }`: the same whichever worker
+ * ended first. Records go by cell, then the sweep's phases, then `order` (the manifests').
+ */
+export function mergeParts(parts, order = () => 0) {
+  const byCell = new Map();
+  for (const p of parts) {
+    const c = byCell.get(p.cell) ?? { cell: p.cell, records: 0, ms: 0, notes: [], error: "" };
+    c.records += p.records.length;
+    c.ms = Math.max(c.ms, p.ms);
+    c.notes.push(...p.notes);
+    if (p.error) c.error = (c.error ? c.error + "; " : "") + p.error.split("\n")[0];
+    byCell.set(p.cell, c);
+  }
+  const phase = (r) => (SWEPT.includes(r.phase) ? SWEPT.indexOf(r.phase) : SWEPT.length);
+  const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+  return {
+    cells: [...byCell.values()].sort((a, b) => cmp(a.cell, b.cell)),
+    records: parts.flatMap((p) => p.records).sort((a, b) => cmp(a.cell, b.cell) || phase(a) - phase(b) || order(a.id) - order(b.id) || cmp(a.id, b.id)),
+  };
+}
+
+/** The phases that sweep manifests; a record of any other (`end`, `rows`) is about the cell. */
+const SWEPT = ["linux", "macos"];
+
+/**
+ * Whether `records` sweep every manifest of `all` in every one of `cells` exactly once, a macOS-only one in both phases:
+ * `{ ok, expected, swept, missing, duplicate, unexpected }`, each list of `id@cell/phase`. Never judged by a count: one
+ * lost and one swept twice is the right number of records.
+ */
+export function coverageOf(records, all, cells) {
+  const want = new Set(cells.flatMap((cell) => all.flatMap((m) => (m.linux ? SWEPT.slice(0, 1) : SWEPT).map((phase) => `${m.id}@${cell}/${phase}`))));
+  const seen = new Map();
+  for (const r of Array.isArray(records) ? records : []) {
+    if (!SWEPT.includes(r?.phase)) continue;
+    const key = `${r.id}@${r.cell}/${r.phase}`;
+    seen.set(key, (seen.get(key) ?? 0) + 1);
+  }
+  const missing = [...want].filter((k) => !seen.has(k)).sort();
+  const duplicate = [...seen].filter(([, n]) => n > 1).map(([k]) => k).sort();
+  const unexpected = [...seen.keys()].filter((k) => !want.has(k)).sort();
+  return { ok: want.size > 0 && !missing.length && !duplicate.length && !unexpected.length, expected: want.size, swept: [...want].filter((k) => seen.has(k)).length, missing, duplicate, unexpected };
+}
+
 // ------------------------------------------------------------------ main
 
 async function main() {
@@ -1218,8 +1307,7 @@ async function main() {
   // A worker: one cell (and one shard of the manifests), its part written for the parent.
   if (flag("cell", "")) {
     const [viewport, theme] = flag("cell").split(":");
-    const [i, n] = flag("shard", "0/1").split("/").map(Number);
-    const mine = picked.filter((_, k) => k % n === i);
+    const mine = shardOf(picked, flag("shard", "0/1"));
     let part;
     try {
       part = await runCell({ viewport, theme }, mine, opts);
@@ -1231,19 +1319,22 @@ async function main() {
   }
 
   const cells = viewports.flatMap((viewport) => themes.map((theme) => ({ viewport, theme })));
-  const shards = Math.max(1, Number(flag("shards", "1")));
-  const workers = Math.max(1, Number(flag("workers", String(cells.length * shards))));
-  const jobs = cells.flatMap((c) => Array.from({ length: shards }, (_, i) => ({ ...c, shard: `${i}/${shards}` })));
+  // Never more shards than manifests: an empty one would start a hub and a browser for nothing.
+  const shards = Math.min(countOf("shards", flag("shards", "1")), Math.max(1, picked.length));
+  const workers = countOf("workers", flag("workers", String(Math.max(1, cells.length))));
+  const jobs = jobsOf(cells, shards);
   // Its own folder unless given: never another run's parts.
   const partsDir = resolve(flag("parts", "") || (opts.shots ? join(opts.shots, "ui-matrix-parts") : mkdtempSync(join(tmpdir(), "ui-matrix-parts-"))));
   mkdirSync(partsDir, { recursive: true });
   const self = fileURLToPath(import.meta.url);
   const passOn = argv.filter((a, k) => !["--workers", "--shards", "--viewports", "--themes", "--json", "--markdown", "--gate", "--parts"].includes(a) && !["--workers", "--shards", "--viewports", "--themes", "--json", "--markdown", "--parts"].includes(argv[k - 1]));
-  const parts = [];
+  // By job, never by which worker ended first.
+  const parts = new Array(jobs.length);
   let next = 0;
   const run = async () => {
     for (;;) {
-      const j = jobs[next++];
+      const at = next++;
+      const j = jobs[at];
       if (!j) return;
       const file = join(partsDir, `${j.viewport}-${j.theme}-${j.shard.replace("/", "of")}.json`);
       const t = Date.now();
@@ -1258,26 +1349,20 @@ async function main() {
       let part;
       try {
         part = JSON.parse(readFileSync(file, "utf8"));
+        if (part?.cell !== `${j.viewport}-${j.theme}` || !Array.isArray(part.records) || !Array.isArray(part.notes)) throw new Error("not this cell's part");
       } catch (e) {
-        part = { cell: `${j.viewport}-${j.theme}`, records: [], notes: [], ms: Date.now() - t, error: `the worker wrote no part: ${e.message}` };
+        part = { cell: `${j.viewport}-${j.theme}`, records: [], notes: [], ms: Date.now() - t, error: `the worker wrote no part: ${String(e.message).split("\n")[0]}` };
       }
       // A worker that died (a crash, out of memory, a signal) is a failed cell, whatever it wrote.
       if (exit.error || exit.code !== 0) part.error = [part.error, `the worker ${exit.error ? `could not start: ${exit.error}` : `exited ${exit.code ?? exit.signal}`}`].filter(Boolean).join("; ");
       console.error(`cell ${j.viewport}-${j.theme} shard ${j.shard}: ${part.records.length} records in ${Math.round((Date.now() - t) / 1000)}s${part.error ? ` FAILED ${part.error.slice(0, 400)}` : ""}`);
-      parts.push(part);
+      parts[at] = part;
     }
   };
   await Promise.all(Array.from({ length: Math.min(workers, jobs.length) }, run));
-  const byCell = new Map();
-  for (const p of parts) {
-    const c = byCell.get(p.cell) ?? { cell: p.cell, records: 0, ms: 0, notes: [], error: "" };
-    c.records += p.records.length;
-    c.ms = Math.max(c.ms, p.ms);
-    c.notes.push(...p.notes);
-    if (p.error) c.error = (c.error ? c.error + "; " : "") + p.error.split("\n")[0];
-    byCell.set(p.cell, c);
-  }
-  const report = { version: 1, at: new Date().toISOString(), all: picked.map(({ id, name, kind, flow, os, locality }) => ({ id, name, kind, flow, os, locality })), cells: [...byCell.values()].sort((a, b) => a.cell.localeCompare(b.cell)), records: parts.flatMap((p) => p.records) };
+  const merged = mergeParts(parts, opts.index);
+  const coverage = coverageOf(merged.records, picked, cells.map((c) => `${c.viewport}-${c.theme}`));
+  const report = { version: 1, at: new Date().toISOString(), all: picked.map(({ id, name, kind, flow, os, locality }) => ({ id, name, kind, flow, os, locality })), workers, shards, coverage, ...merged };
   const md = markdown(report);
   if (flag("json", "")) writeFileSync(resolve(flag("json")), J(report, null, 1));
   if (flag("markdown", "")) writeFileSync(resolve(flag("markdown")), md);
@@ -1286,7 +1371,8 @@ async function main() {
   const failedCells = report.cells.filter((c) => c.error).length;
   const blocking = gateBlocking(report.records);
   console.log(`integration-connect-ui-matrix: ${report.records.length} records, ${report.cells.length} cells (${failedCells} failed), P1 ${p1}, P2 ${count(report.records, "P2")}, gate-blocking ${blocking.length}`);
-  if (has("gate") && (blocking.length || failedCells)) process.exit(1);
+  if (!coverage.ok) console.log(`integration-connect-ui-matrix: swept ${coverage.swept} of ${coverage.expected}: ${coverage.missing.length} missing, ${coverage.duplicate.length} twice, ${coverage.unexpected.length} not asked for (first: ${[...coverage.missing, ...coverage.duplicate, ...coverage.unexpected].slice(0, 5).join(", ")})`);
+  if (has("gate") && (blocking.length || failedCells || !coverage.ok)) process.exit(1);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

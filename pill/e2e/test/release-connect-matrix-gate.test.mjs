@@ -3,15 +3,16 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { SKIP_MESSAGE, TRIGGER_PATHS, changedPaths, decide, main, matchTrigger, normalizePath, parseArgs, parseFileList } from "../lib/integration-matrix/gate-paths.mjs";
+import { SKIP_MESSAGE, TRIGGER_PATHS, changedPaths, decide, main, matchTrigger, normalizePath, parseArgs, parseFileList, visibleBuiltIns } from "../lib/integration-matrix/gate-paths.mjs";
 import { builtInHelpers } from "../lib/integration-matrix/probes.mjs";
-import { UNWAIVABLE, gateReport, isUnwaivable, judgeTier, parseWaivers, tierBreaches } from "../lib/integration-matrix/gate-verdict.mjs";
-import { STUB, UNANSWERED, blockedSince, gateBlocking, leftoverRecords, machineBlocked, markSent, markdown, secretEcho, secretsTyped, syntheticSecret } from "../integration-connect-ui-matrix.mjs";
+import { UNWAIVABLE, expectedBuiltIns, gateReport, isUnwaivable, judgeTier, parseWaivers, readBinManifest, stageBins, tier1Coverage, tierBreaches } from "../lib/integration-matrix/gate-verdict.mjs";
+import { CELLS, STUB, UNANSWERED, blockedSince, coverageOf, gateBlocking, jobsOf, leftoverRecords, machineBlocked, manifests, markSent, markdown, mergeParts, secretEcho, secretsTyped, shardOf, syntheticSecret, uiPlan } from "../integration-connect-ui-matrix.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const GATE = resolve(here, "../scripts/release-connect-matrix-gate.sh");
@@ -269,7 +270,8 @@ test("gate: without --build, a built-in helper missing beside pill-node is exit 
       return { ...r, missing: [...r.err.matchAll(/^ {2}tier1: (.*)$/gm)].map((m) => m[1]) };
     };
     putBins(bins, ["pill-hub", "pill-node", ...helpers]);
-    assert.equal(run().code, 1, "nothing missing: tier 1 runs (and its stub hub fails it)");
+    const ran = run();
+    assert.deepEqual([ran.code, ran.missing, existsSync(join(dir, "out", "tier1.log"))], [3, [], true], "nothing missing: tier 1 runs (and its stub hub crashes it)");
     for (const helper of helpers) {
       rmSync(join(bins, helper));
       const gone = run();
@@ -293,7 +295,7 @@ test("gate: without --build, a built-in helper missing beside pill-node is exit 
     symlinkSync(join(real, "pill-node"), join(bins, "pill-node"));
     assert.deepEqual(run().missing, helpers.map((h) => join(real, h)));
     putBins(real, helpers);
-    assert.equal(run().code, 1);
+    assert.deepEqual([run().missing, existsSync(join(dir, "out", "tier1.log"))], [[], true]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -698,7 +700,7 @@ test("gate: a waiver file that is missing or malformed is a bad call; a dry run 
   }
 });
 
-test("gate: a tier that crashes fails the gate (exit 1, gate.json pass:false), and stale reports are never read", () => {
+test("gate: a tier that crashes fails the gate (exit 3, gate.json pass:false), and stale reports are never read", () => {
   const dir = mkdtempSync(join(tmpdir(), "gate-crash-"));
   try {
     const bins = join(dir, "bin");
@@ -710,7 +712,7 @@ test("gate: a tier that crashes fails the gate (exit 1, gate.json pass:false), a
     // A passing report left from an earlier run must not decide this one.
     writeFileSync(join(out, "tier1.json"), JSON.stringify({ gate: { breaches: [] } }));
     const r = gate(["--force", "--tier1-only", "--only", "github", "--bin-dir", bins, "--out", out]);
-    assert.equal(r.code, 1, r.err + r.out);
+    assert.equal(r.code, 3, r.err + r.out);
     const j = JSON.parse(readFileSync(join(out, "gate.json"), "utf8"));
     assert.equal(j.pass, false);
     assert.equal(j.tiers.tier1.exit, 2);
@@ -749,12 +751,13 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --bin) bins="$bins $2"; shift ;;
     --bin=*) bins="$bins \${1#--bin=}" ;;
+    --example) bins="$bins examples/$2"; shift ;;
     --target-dir) target="$2"; shift ;;
   esac
   shift
 done
 case "$all" in *"-p pill-hub"*) [ -n "$bins" ] || bins=pill-hub ;; esac
-mkdir -p "$target/release"
+mkdir -p "$target/release/examples"
 for b in $bins; do printf '#!/bin/sh\\nexit 1\\n' >"$target/release/$b"; chmod 755 "$target/release/$b"; done
 exit 0`;
 
@@ -786,7 +789,7 @@ function buildRun(script, args, { failCall = 0 } = {}) {
       code: r.status,
       err: r.stderr,
       builds: (read(calls) ?? "").split("\n").filter((line) => line.split("|")[2]?.startsWith("build ")),
-      bins: existsSync(join(target, "release")) ? readdirSync(join(target, "release")).sort() : [],
+      bins: existsSync(join(target, "release")) ? readdirSync(join(target, "release")).filter((f) => f !== "examples").sort() : [],
       ran: existsSync(join(out, "tier1.log")) || existsSync(join(dir, "node.calls")),
       result: read(join(out, "matrix-exit-code")),
       verdict: JSON.parse(read(join(out, "gate.json")) ?? "null"),
@@ -820,6 +823,493 @@ for (const [script, args] of [
     }
   });
 }
+
+// ------------------------------------------------------------------ which built-ins a change needs tried
+
+const VISIBLE = visibleBuiltIns();
+const MANIFEST = "pill/plugins/integrations";
+
+test("scope: a change inside built-ins' own folders tries those alone, sorted; documents beside it change nothing", () => {
+  const of = (...files) => decide({ files, visible: VISIBLE });
+  const one = of(`${MANIFEST}/exa/pill-plugin.json`);
+  assert.deepEqual([one.run, one.scope, one.slugs], [true, "manifests", ["exa"]]);
+  assert.deepEqual(of(`${MANIFEST}/linear/icon.svg`, `${MANIFEST}/exa/AUDIT.md`, `${MANIFEST}/linear/pill-plugin.json`).slugs, ["exa", "linear"]);
+  assert.deepEqual(of("plugins/integrations/exa/pill-plugin.json").slugs, ["exa"], "from the inner pill/ folder");
+  const docs = of(`${MANIFEST}/exa/pill-plugin.json`, "README.md", "pill/README.md", "pill/docs/architecture.md", "pill/changelog/redpill.json");
+  assert.deepEqual([docs.scope, docs.slugs], ["manifests", ["exa"]]);
+  // The decision a real call prints, with the built-ins of this checkout.
+  assert.deepEqual(main(["--files", `${MANIFEST}/exa/pill-plugin.json`]).slugs, ["exa"]);
+});
+
+test("scope: anything shared, unknown, removed or held back beside a manifest tries every built-in", () => {
+  const exa = `${MANIFEST}/exa/pill-plugin.json`;
+  const full = (files, opts = {}) => {
+    const d = decide({ files, visible: VISIBLE, ...opts });
+    assert.deepEqual([d.run, d.scope, d.slugs], [true, "full", []], files.join(" "));
+  };
+  // Every trigger that is not a manifest's, and shared code that is no trigger alone.
+  for (const p of TRIGGERED.filter((p) => !p.startsWith(`${MANIFEST}/`))) full([exa, p]);
+  for (const p of ["pill/crates/hub/src/runner.rs", "pill/crates/proto/src/lib.rs", "pill/crates/node/src/lib.rs", "pill/crates/record/src/lib.rs", "pill/crates/plugin/src/manifest.rs", "crates/plugin-guard/src/lib.rs", "pill/client/app/src/design/base.css", "pill/client/app/demo/run.mjs", "pill/e2e/lib/hub.mjs", "pill/plugins/harnesses/codex/manifest.json", "Cargo.lock", "rust-toolchain.toml", "pill/something/new.txt"]) full([exa, p]);
+  // Words a program may read are not documents: only docs/, the changelog and a top folder's own.
+  for (const p of ["pill/crates/hub/src/prompts/x.md", "pill/client/app/src/help.md", "pill/e2e/README.md"]) full([exa, p]);
+  // The manifests' own root, a folder itself, and paths that do not say plainly where they are.
+  for (const p of [`${MANIFEST}/README.md`, `${MANIFEST}.json`, `${MANIFEST}/exa`, `${MANIFEST}/exa/../../../crates/hub/src/way_in.rs`, `PILL/PLUGINS/INTEGRATIONS/exa/pill-plugin.json`]) full([p]);
+  // Removed, renamed away (both its paths count), or held back.
+  full([`${MANIFEST}/no-longer-here/pill-plugin.json`]);
+  full(parseFileList(`R100\t${MANIFEST}/no-longer-here/pill-plugin.json\t${exa}`));
+  const held = readdirSync(join(PILL, "plugins/integrations")).find((id) => !VISIBLE.has(id));
+  assert.ok(held, "no built-in is held back: name another case");
+  full([`${MANIFEST}/${held}/pill-plugin.json`, exa]);
+  // Forced, or with no catalog to check against: never narrowed.
+  full([exa], { force: true });
+  full([exa], { forceFull: true });
+  full([exa], { visible: null });
+  assert.equal(decide({ files: ["README.md"], forceFull: true }).scope, "full");
+  assert.deepEqual([decide({ files: UNRELATED, visible: VISIBLE }).run, decide({ files: UNRELATED, visible: VISIBLE }).scope], [false, "none"]);
+});
+
+test("gate: the scope reaches both tiers as --only; --force-full and shared changes pass none; the member's --only stands", () => {
+  const plan = (...args) => {
+    const r = gate([...args, "--dry-run"]);
+    assert.equal(r.code, 0, r.err);
+    const only = (t) => new RegExp(`^tier${t}: .* --only (\\S+)`, "m").exec(r.out)?.[1] ?? null;
+    return [only(1), only(2)];
+  };
+  const files = `${MANIFEST}/linear/pill-plugin.json,${MANIFEST}/exa/pill-plugin.json`;
+  assert.deepEqual(plan("--files", files), ["exa,linear", "exa,linear"]);
+  assert.deepEqual(plan("--files", files, "--force-full"), [null, null]);
+  assert.deepEqual(plan("--files", files, "--force"), [null, null]);
+  assert.deepEqual(plan("--files", `${files},pill/crates/proto/src/integrations.rs`), [null, null]);
+  assert.deepEqual(plan("--files", files, "--only", "github,github"), ["github", "github"], "named twice is tried once");
+  assert.equal(gate(["--force-full", "--only", "exa", "--dry-run"]).code, 2);
+  assert.equal(gate(["--force", "--only", "exa,no-such-built-in", "--dry-run"]).code, 2);
+  assert.match(gate(["--files", "README.md"]).out, /^skip: /m);
+});
+
+// ------------------------------------------------------------------ Tier 2's shards, and what was tried
+
+/** What a clean sweep of `ms` leaves: each in every cell, a macOS-only one in both phases. */
+const swept = (ms, cells = CELLS) => cells.flatMap((cell) => ms.flatMap((m) => (m.linux ? ["linux"] : ["linux", "macos"]).map((phase) => ({ id: m.id, cell, phase, findings: [], ux: [] }))));
+const pick = (...ids) => manifests().filter((m) => ids.includes(m.id));
+
+test("Tier 2: any number of shards covers each cell's manifests exactly once, and merges the same whichever ended first", () => {
+  const all = manifests().filter((m) => VISIBLE.has(m.id));
+  const order = new Map(all.map((m, i) => [m.id, i]));
+  const cells = CELLS.map((c) => ({ viewport: c.split("-")[0], theme: c.split("-")[1] }));
+  const run = (shards) =>
+    jobsOf(cells, shards).map((j) => {
+      const cell = `${j.viewport}-${j.theme}`;
+      return { cell, records: swept(shardOf(all, j.shard), [cell]), notes: [], ms: 1 };
+    });
+  const at = (id) => order.get(id);
+  const whole = mergeParts(run(1), at);
+  assert.equal(coverageOf(whole.records, all, CELLS).ok, true);
+  for (const shards of [2, 4, 7]) {
+    const parts = run(shards);
+    assert.equal(parts.length, 6 * shards);
+    assert.deepEqual(mergeParts(parts, at), whole, `${shards} shards`);
+    assert.deepEqual(mergeParts([...parts].reverse(), at), whole);
+  }
+  const failed = run(2);
+  failed[3].error = "the worker exited SIGKILL\nmore";
+  assert.deepEqual(mergeParts(failed, at).cells.filter((c) => c.error).map((c) => [c.cell, c.error]), [[failed[3].cell, "the worker exited SIGKILL"]]);
+});
+
+test("Tier 2: one tuple missing, twice or not asked for fails, never judged by the count", () => {
+  const ms = pick("exa", "imessage");
+  assert.deepEqual(ms.map((m) => m.linux), [true, false], "one of each kind");
+  const good = swept(ms);
+  assert.equal(good.length, 18);
+  assert.deepEqual(coverageOf([...good, { id: "exa", cell: "desktop-dark", phase: "end", findings: [] }], ms, CELLS), { ok: true, expected: 18, swept: 18, missing: [], duplicate: [], unexpected: [] });
+  const judge = (records, code = 0) => judgeTier("tier2", code, t2Report(records), new Set(), ms);
+  assert.deepEqual([judge(good).pass, judge(good).crashed], [true, false]);
+  const lost = good.filter((r) => !(r.id === "imessage" && r.cell === "phone-dark" && r.phase === "macos"));
+  const once = good.find((r) => r.id === "exa" && r.cell === "ipad-light");
+  const cases = {
+    missing: [lost, "imessage@phone-dark/macos"],
+    duplicate: [[...good, once], "exa@ipad-light/linux"],
+    unexpected: [[...good, { ...once, id: "github" }], "github@ipad-light/linux"],
+  };
+  for (const [kind, [records, key]] of Object.entries(cases)) {
+    assert.deepEqual(coverageOf(records, ms, CELLS)[kind], [key]);
+    for (const code of [0, 1]) {
+      const v = judge(records, code);
+      assert.deepEqual([v.pass, v.crashed], [false, true], `${kind}, exit ${code}`);
+      assert.match(v.unwaivable.join("\n"), new RegExp(`^harness_crash: 1 of 18 .*${key}`, "m"));
+    }
+  }
+  // One lost and one twice: the right number of records.
+  const both = judge([...lost, once]);
+  assert.equal([...lost, once].length, good.length);
+  assert.equal(both.unwaivable.length, 2);
+  assert.equal(judge([]).pass, false);
+  assert.equal(judgeTier("tier2", 0, null, new Set(), ms).pass, false, "exit 0 with no report is no pass");
+  assert.equal(coverageOf([], [], CELLS).ok, false, "nothing to sweep is no clean sweep");
+});
+
+test("Tier 1: a built-in never tried, or twice, fails though the tier said it passed", () => {
+  const results = (...ids) => ids.map((id) => ({ id }));
+  assert.equal(tier1Coverage(results("exa", "imessage"), ["imessage", "exa"]).ok, true);
+  assert.deepEqual(tier1Coverage(results("exa"), ["exa", "imessage"]).missing, ["imessage"]);
+  assert.deepEqual(tier1Coverage(results("exa", "exa"), ["exa"]).duplicate, ["exa"]);
+  assert.equal(tier1Coverage(undefined, ["exa"]).ok, false);
+  const v = judgeTier("tier1", 0, { ...t1Report([]), results: results("exa") }, new Set(), pick("exa", "imessage"));
+  assert.deepEqual([v.pass, v.crashed], [false, true]);
+  assert.deepEqual(expectedBuiltIns("all"), [...VISIBLE].sort());
+  assert.deepEqual(expectedBuiltIns("linear,exa,linear"), ["linear", "exa"]);
+  for (const bad of ["", " , ", "exa,nope"]) assert.throws(() => expectedBuiltIns(bad));
+});
+
+test("Tier 2's default workers fit the machine, and shards the manifests", () => {
+  const GiB = 2 ** 30;
+  assert.deepEqual(uiPlan({ manifests: 231, cpus: 16, memory: 31.3 * GiB }), { workers: 12, shards: 4 });
+  assert.deepEqual(uiPlan({ manifests: 231, cpus: 8, memory: 15.6 * GiB }), { workers: 4, shards: 4 });
+  assert.deepEqual(uiPlan({ manifests: 231, cpus: 2, memory: 1 * GiB }), { workers: 1, shards: 4 });
+  assert.deepEqual(uiPlan({ manifests: 1, cpus: 64, memory: 256 * GiB }), { workers: 6, shards: 1 });
+});
+
+test("Tier 2 itself: a bad count is refused, and workers that cannot run leave gaps that fail --gate", () => {
+  const UI = resolve(here, "../integration-connect-ui-matrix.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "ui-parts-"));
+  try {
+    const run = (...args) => spawnSync(process.execPath, [UI, "--gate", "--only", "exa", "--parts", join(dir, "parts"), "--json", join(dir, "t2.json"), ...args], { encoding: "utf8", timeout: 60_000, env: { ...process.env, CHROME: join(dir, "no-chrome"), TMPDIR: dir } });
+    for (const bad of [["--shards", "x"], ["--shards", "0"], ["--workers", "-1"], ["--workers", "1.5"]]) assert.equal(run(...bad).status, 2, bad.join(" "));
+    const r = run("--shards", "4", "--workers", "2");
+    assert.equal(r.status, 1, r.stderr);
+    const j = JSON.parse(readFileSync(join(dir, "t2.json"), "utf8"));
+    assert.deepEqual([j.workers, j.shards, j.cells.length, j.coverage.missing.length], [2, 1, 6, 6], "no more shards than manifests");
+    assert.match(r.stdout, /swept 0 of 6: 6 missing/);
+    assert.equal(judgeTier("tier2", 1, j, new Set(), pick("exa")).crashed, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ------------------------------------------------------------------ programs built already
+
+const COMMIT = "c7535b37c52f94a1a44e911d7a444d5142cb2e76";
+const sha256 = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");
+const T2_BINS = ["pill-hub", "pill-node", ...builtInHelpers(), "stand_in_node"];
+
+/** A folder of programs (cargo's layout) and its manifest: `{ bins, manifest, write(change) }`. */
+function bundle(dir) {
+  const bins = join(dir, "bundle");
+  putBins(bins, T2_BINS.slice(0, -1), "exit 7");
+  putBins(join(bins, "examples"), ["stand_in_node"], "exit 8");
+  const at = (name) => join(bins, name === "stand_in_node" ? "examples/stand_in_node" : name);
+  const manifest = join(dir, "bins.json");
+  const write = (change = () => {}) => {
+    const m = { commit: COMMIT, binaries: Object.fromEntries(T2_BINS.map((n) => [n, { sha256: sha256(at(n)) }])) };
+    change(m);
+    writeFileSync(manifest, JSON.stringify(m));
+  };
+  write();
+  return { bins, at, manifest, write };
+}
+
+test("stageBins: programs that match are put in place, by the names cargo gives them; relpath and a flat stand-in too", () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "bins-")));
+  try {
+    const b = bundle(dir);
+    const into = join(dir, "target/release");
+    const args = { dir: b.bins, into, need: T2_BINS, manifest: b.manifest };
+    const got = stageBins({ ...args, expectedCommit: COMMIT.toUpperCase() });
+    assert.deepEqual([got.commit, got.verified, Object.keys(got.binaries)], [COMMIT, true, T2_BINS]);
+    assert.equal(sha256(join(into, "examples/stand_in_node")), sha256(b.at("stand_in_node")));
+    assert.deepEqual(readdirSync(into).sort(), ["examples", ...T2_BINS.slice(0, -1)].sort(), "nothing half-made left");
+    // What was there is replaced, never written through: cargo hard-links it to a file of its own.
+    const deps = join(dir, "deps-hub");
+    rmSync(join(into, "pill-hub"));
+    writeFileSync(deps, "cargo's own");
+    linkSync(deps, join(into, "pill-hub"));
+    stageBins(args);
+    assert.equal(readFileSync(deps, "utf8"), "cargo's own");
+    assert.equal(sha256(join(into, "pill-hub")), sha256(b.at("pill-hub")));
+    // Already in place: checked there.
+    assert.equal(stageBins({ ...args, dir: into }).verified, true);
+    mkdirSync(join(b.bins, "linux"));
+    renameSync(join(b.bins, "pill-hub"), join(b.bins, "linux/hub-x86_64"));
+    renameSync(join(b.bins, "examples/stand_in_node"), join(b.bins, "stand_in_node"));
+    const m = JSON.parse(readFileSync(b.manifest, "utf8"));
+    m.binaries["pill-hub"].relpath = "linux/hub-x86_64";
+    writeFileSync(b.manifest, JSON.stringify(m));
+    const flat = join(dir, "again");
+    stageBins({ ...args, into: flat });
+    assert.deepEqual(readdirSync(flat).sort(), ["examples", ...T2_BINS.slice(0, -1)].sort());
+    assert.equal(stageBins({ ...args, dir: flat, into: join(dir, "third"), manifest: null }).verified, false, "no manifest: said to be unchecked");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("stageBins: any doubt is refused with nothing changed", () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "bins-bad-")));
+  try {
+    const cases = {
+      "a changed program": [(b) => writeFileSync(b.at("pill-node"), "#!/bin/sh\nexit 0\n"), /pill-node: .* has sha256 \w{64}, the manifest says/],
+      "a changed stand-in": [(b) => writeFileSync(b.at("stand_in_node"), "x"), /stand_in_node: .* the manifest says/],
+      "a missing program": [(b) => rmSync(b.at("pill-hub")), /pill-hub: no .*pill-hub/],
+      "one nobody may run": [(b) => chmodSync(b.at("pill-hub"), 0o644), /pill-hub: .* may not be run/],
+      "a folder of its name": [(b) => (rmSync(b.at("pill-hub")), mkdirSync(b.at("pill-hub"))), /pill-hub: .* is not a file/],
+      "one not listed": [(b) => b.write((m) => delete m.binaries["pill-quickbooks"]), /pill-quickbooks: the manifest does not list it/],
+      "one listed with no sha256": [(b) => b.write((m) => (m.binaries["pill-hub"] = {})), /pill-hub: the manifest gives it no sha256/],
+      "a relpath out of the folder": [(b) => b.write((m) => (m.binaries["pill-hub"].relpath = "../bundle/pill-hub")), /leaves the folder/],
+      "an absolute relpath": [(b) => b.write((m) => (m.binaries["pill-hub"].relpath = b.at("pill-hub"))), /leaves the folder/],
+      "another commit": [(b) => b.write((m) => (m.commit = "0".repeat(40))), /of commit 0{40}, not c7535b37/],
+      "a short commit": [(b) => b.write((m) => (m.commit = COMMIT.slice(0, 12))), /names no full commit/],
+      "no binaries": [(b) => b.write((m) => delete m.binaries), /lists no binaries/],
+      "no JSON": [(b) => writeFileSync(b.manifest, "{"), /could not be read/],
+      "no manifest": [(b) => rmSync(b.manifest), /could not be read/],
+    };
+    for (const [why, [spoil, says]] of Object.entries(cases)) {
+      const own = mkdtempSync(join(dir, "case-"));
+      const b = bundle(own);
+      const into = join(own, "release");
+      putBins(into, ["pill-hub"], "echo before");
+      const before = sha256(join(into, "pill-hub"));
+      spoil(b);
+      assert.throws(() => stageBins({ dir: b.bins, into, need: T2_BINS, manifest: b.manifest, expectedCommit: COMMIT }), says, why);
+      assert.equal(sha256(join(into, "pill-hub")), before, why);
+      assert.deepEqual([...readdirSync(into), ...(existsSync(join(into, "examples")) ? readdirSync(join(into, "examples")) : [])].filter((f) => f !== "examples"), ["pill-hub"], `${why}: nothing left behind`);
+    }
+    assert.throws(() => stageBins({ dir, into: dir, need: ["x"], expectedCommit: COMMIT }), /no manifest/);
+    assert.throws(() => readBinManifest(dir), /could not be read/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ------------------------------------------------------------------ the entrypoint with both tiers
+
+/** A tier's stand-in: says it started, waits for the other (`meet`), then writes `plan`'s report and exits as told. */
+const TIER_STUB = `
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+const [dir, tier, ...args] = process.argv.slice(2);
+const plan = JSON.parse(readFileSync(dir + "/plan.json", "utf8"));
+const mine = plan["tier" + tier];
+const said = { args, home: process.env.HOME, tmp: process.env.TMPDIR ?? null, pid: process.pid };
+writeFileSync(dir + "/started" + tier, JSON.stringify(said));
+const other = dir + "/started" + (tier === "1" ? "2" : "1");
+for (let i = 0; plan.meet && !existsSync(other); i++) {
+  if (i > 400) process.exit(9);
+  await new Promise((r) => setTimeout(r, 25));
+}
+if (mine.hang) await new Promise((r) => setTimeout(r, 60000));
+await new Promise((r) => setTimeout(r, mine.wait ?? 0));
+if (mine.spoil) writeFileSync(mine.spoil, "not a waiver\\n");
+if (mine.report) writeFileSync(args[args.indexOf("--json") + 1], JSON.stringify(mine.report));
+console.log("tier " + tier + " stub done");
+process.exit(mine.exit);
+`;
+
+/** The gate itself in a pill/ of its own (linked, but for target/, scripts/ and the built app), its tiers TIER_STUB. */
+function gateTree() {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "gate-both-")));
+  const pill = join(dir, "pill");
+  mkdirSync(pill);
+  for (const name of readdirSync(PILL)) if (!["scripts", "target", "client"].includes(name)) symlinkSync(join(PILL, name), join(pill, name));
+  putBins(join(pill, "scripts"), ["boat-rust-tools.sh", "boat-rust-env.sh"], ":");
+  mkdirSync(join(pill, "client/app/dist"), { recursive: true });
+  writeFileSync(join(pill, "client/app/dist/index.html"), "<!doctype html>");
+  writeFileSync(join(dir, "tier.mjs"), TIER_STUB);
+  const home = join(dir, "home");
+  const bin = join(home, ".cargo/bin");
+  const calls = join(dir, "cargo.calls");
+  putBins(bin, ["cargo"], cargoStub(calls, 0));
+  putBins(bin, ["npm", "chrome"], "exit 0");
+  putBins(bin, ["node"], `case "$1" in\n*/integration-connect-matrix.mjs) t=1 ;;\n*/integration-connect-ui-matrix.mjs) t=2 ;;\n*) exec "${process.execPath}" --preserve-symlinks --preserve-symlinks-main "$@" ;;\nesac\nshift\nexec "${process.execPath}" "${dir}/tier.mjs" "${dir}" $t "$@"`);
+  const out = join(dir, "out");
+  const env = { PATH: `${bin}:${process.env.PATH}`, HOME: home, CHROME: join(bin, "chrome") };
+  const args = (extra) => [join(pill, "e2e/scripts/release-connect-matrix-gate.sh"), "--out", out, ...extra];
+  const read = (path) => (existsSync(path) ? readFileSync(path, "utf8") : null);
+  return {
+    dir,
+    pill,
+    out,
+    env,
+    args,
+    release: join(pill, "target/release"),
+    started: (n) => JSON.parse(read(join(dir, `started${n}`)) ?? "null"),
+    run(plan, extra = ["--force", "--only", "exa,imessage"]) {
+      for (const f of ["started1", "started2", "cargo.calls"]) rmSync(join(dir, f), { force: true });
+      writeFileSync(join(dir, "plan.json"), JSON.stringify(plan));
+      const r = spawnSync("bash", args(extra), { cwd: dir, encoding: "utf8", timeout: 60_000, env });
+      return { code: r.status, out: r.stdout, err: r.stderr, gate: JSON.parse(read(join(out, "gate.json")) ?? "null"), builds: (read(calls) ?? "").split("\n").filter(Boolean).length, ran: [1, 2].filter((n) => existsSync(join(dir, `started${n}`))) };
+    },
+    done: () => rmSync(dir, { recursive: true, force: true }),
+  };
+}
+
+const TWO = pick("exa", "imessage");
+const okT1 = (breaches = []) => ({ exit: breaches.length ? 1 : 0, report: { ...t1Report(breaches), results: TWO.map((m) => ({ id: m.id })) } });
+const okT2 = (findings = [], drop = 0) => {
+  const records = swept(TWO).slice(drop);
+  records[0] = { ...records[0], findings };
+  return { exit: findings.length || drop ? 1 : 0, report: { cells: CELLS.map((cell) => ({ cell })), records } };
+};
+const P1 = { sev: "P1", code: "stuck-disabled" };
+
+test("gate: both tiers run at once, each with a HOME of its own, and what is said keeps its order", () => {
+  const t = gateTree();
+  try {
+    putBins(t.release, T2_BINS.slice(0, -1));
+    putBins(join(t.release, "examples"), ["stand_in_node"]);
+    // Each waits for the other to start: run one after the other, the first would give up.
+    const r = t.run({ meet: true, tier1: { ...okT1(), wait: 400 }, tier2: okT2() });
+    assert.equal(r.code, 0, r.err + r.out);
+    assert.ok(r.err.indexOf("tier 1 exit 0") < r.err.indexOf("tier 2 exit 0"), "though Tier 2 ended first");
+    const [a, b] = [t.started(1), t.started(2)];
+    assert.notEqual(a.home, b.home);
+    for (const h of [a.home, b.home]) assert.ok(!h.startsWith(t.env.HOME) && !existsSync(h), "thrown away");
+    if (!process.env.TMPDIR) assert.equal(b.tmp, null, "Tier 2 keeps /dev/shm: a TMPDIR would turn it off");
+    assert.match(b.args.join(" "), /--workers \d+ --shards 1 --only exa,imessage$/);
+    assert.deepEqual([r.gate.tiers.tier1.coverage.swept, r.gate.tiers.tier2.coverage.swept, r.gate.tried], [2, 18, ["exa", "imessage"]]);
+    const own = t.run({ tier1: okT1(), tier2: okT2() }, ["--force", "--only", "exa,imessage", "--ui-workers", "9", "--ui-shards=3", "--track", "stable"]);
+    assert.equal(own.code, 0, own.err);
+    assert.match(t.started(2).args.join(" "), /--workers 9 --shards 3 .*--track stable$/);
+    assert.match(t.started(1).args.join(" "), /--track stable$/);
+  } finally {
+    t.done();
+  }
+});
+
+test("gate: the exit code of two tiers: a check that did not run (3) over a new breach (1) over a pass (0); a bad waiver file is 2", () => {
+  const t = gateTree();
+  try {
+    putBins(t.release, T2_BINS.slice(0, -1));
+    putBins(join(t.release, "examples"), ["stand_in_node"]);
+    const b1 = okT1([{ id: "exa", kind: "install_asset_404", severity: "P1" }]);
+    const b2 = okT2([P1]);
+    const waivers = join(t.dir, "waivers.txt");
+    writeFileSync(waivers, "exa:install_asset_404\nexa:stuck-disabled\n");
+    const crash = { exit: 2 };
+    const only = ["--force", "--only", "exa,imessage"];
+    for (const [why, tier1, tier2, want, extra = []] of [
+      ["pass + pass", okT1(), okT2(), 0],
+      ["fail + pass", b1, okT2(), 1],
+      ["pass + fail", okT1(), b2, 1],
+      ["fail + fail", b1, b2, 1],
+      ["fail + fail, both known", b1, b2, 0, ["--known-waivers", waivers]],
+      ["fail + crash", b1, crash, 3],
+      ["crash + fail", crash, b2, 3],
+      ["crash + pass", crash, okT2(), 3],
+      ["pass + killed", okT1(), { exit: 137 }, 3],
+      ["known + crash", b1, crash, 3, ["--known-waivers", waivers]],
+      ["known, then a crash after its report", { ...b1, exit: 2 }, okT2(), 3, ["--known-waivers", waivers]],
+      ["pass + a tuple never swept", okT1(), okT2([], 1), 3],
+      ["pass + a tuple never swept, said to be a pass", okT1(), { ...okT2([], 1), exit: 0 }, 3],
+      ["a crash on one built-in", okT1([{ id: "exa", kind: "harness_crash", severity: "P1" }]), okT2(), 3],
+      ["exit 0 and no report", { exit: 0 }, okT2(), 3],
+    ]) {
+      const r = t.run({ tier1, tier2 }, [...only, ...extra]);
+      assert.equal(r.code, want, `${why}: ${r.err}${r.out}`);
+      assert.deepEqual([r.gate.pass, r.gate.exit], [want === 0, want], why);
+      assert.deepEqual(r.ran, [1, 2], `${why}: one tier's end never stops the other`);
+    }
+    const bad = join(t.dir, "bad.txt");
+    writeFileSync(bad, "exa:harness_crash\n");
+    const refused = t.run({ tier1: crash, tier2: crash }, [...only, "--known-waivers", bad]);
+    assert.deepEqual([refused.code, refused.ran], [2, []], "refused before a tier runs");
+    const under = t.run({ tier1: { ...b1, spoil: waivers }, tier2: okT2() }, [...only, "--known-waivers", waivers]);
+    assert.equal(under.code, 2, `gone bad under the run: ${under.err}`);
+  } finally {
+    t.done();
+  }
+});
+
+test("gate: programs their manifest proves run in both tiers with nothing built; any doubt is exit 3, or a build with --build", () => {
+  const t = gateTree();
+  try {
+    const b = bundle(t.dir);
+    const pass = { tier1: okT1(), tier2: okT2() };
+    const only = ["--force", "--only", "exa,imessage", "--bin-dir", b.bins];
+    const proved = [...only, "--bin-manifest", b.manifest, "--expected-commit", COMMIT];
+    const ok = t.run(pass, [...proved, "--build"]);
+    assert.deepEqual([ok.code, ok.builds, ok.ran], [0, 0, [1, 2]], ok.err);
+    assert.equal(sha256(join(t.release, "pill-hub")), sha256(b.at("pill-hub")));
+    assert.match(t.started(1).args.join(" "), new RegExp(`--bin-dir ${t.release} `), "the same ones as Tier 2");
+    assert.deepEqual([ok.gate.bins.commit, ok.gate.bins.verified, ok.gate.bins.binaries["pill-node"].sha256], [COMMIT, true, sha256(b.at("pill-node"))]);
+
+    const spoils = {
+      tampered: () => writeFileSync(b.at("pill-hub"), "#!/bin/sh\nexit 0\n"),
+      "another commit": () => b.write((m) => (m.commit = "0".repeat(40))),
+      missing: () => rmSync(b.at("pill-node")),
+      "no manifest": () => rmSync(b.manifest),
+    };
+    for (const [why, spoil] of Object.entries(spoils)) {
+      rmSync(b.bins, { recursive: true });
+      Object.assign(b, bundle(t.dir));
+      rmSync(t.release, { recursive: true, force: true });
+      spoil();
+      for (const extra of [[], ["--require-bin-dir"], ["--require-bin-dir", "--build"]]) {
+        const no = t.run(pass, [...proved, ...extra]);
+        assert.deepEqual([no.code, no.builds, no.ran, no.gate.pass], [3, 0, [], false], `${why} ${extra}: ${no.err}`);
+        assert.match(no.gate.error, /are not what .* says/);
+      }
+      const built = t.run(pass, [...proved, "--build"]);
+      assert.deepEqual([built.code, built.builds, built.gate.bins], [0, 3, undefined], `${why}: ${built.err}`);
+      assert.match(built.err, /not used, building them/);
+      assert.match(t.started(1).args.join(" "), new RegExp(`--bin-dir ${t.release} `));
+    }
+
+    // No manifest: used as given, the same in both tiers and said to be unchecked; --build builds instead.
+    rmSync(b.bins, { recursive: true });
+    Object.assign(b, bundle(t.dir));
+    const plain = t.run(pass, only);
+    assert.deepEqual([plain.code, plain.builds, plain.gate.bins.verified], [0, 0, false], plain.err);
+    assert.equal(sha256(join(t.release, "pill-hub")), sha256(b.at("pill-hub")));
+    assert.equal(t.run(pass, [...only, "--build"]).builds, 3);
+    assert.equal(t.run(pass, [...only, "--build", "--require-bin-dir"]).builds, 0);
+  } finally {
+    t.done();
+  }
+});
+
+test("gate: an empty or half-given programs flag is a bad call, never a run nothing checked", () => {
+  for (const bad of [
+    ["--bin-dir", ""],
+    ["--bin-dir="],
+    ["--bin-dir", "/x", "--bin-manifest", ""],
+    ["--bin-dir", "/x", "--bin-manifest="],
+    ["--bin-dir", "/x", "--bin-manifest", "/m", "--expected-commit", ""],
+    ["--bin-dir", "/x", "--bin-manifest", "/m", "--expected-commit", "c7535b37"],
+    ["--bin-dir", "/x", "--expected-commit", COMMIT],
+    ["--bin-manifest", "/m"],
+    ["--require-bin-dir"],
+    ["--ui-workers", "0"],
+    ["--ui-shards", "two"],
+    ["--ui-shards="],
+  ]) assert.equal(gate(["--force", "--dry-run", ...bad]).code, 2, bad.join(" "));
+});
+
+test("gate: stopped, it takes both tiers with it and its folder", async () => {
+  const t = gateTree();
+  try {
+    putBins(t.release, T2_BINS.slice(0, -1));
+    putBins(join(t.release, "examples"), ["stand_in_node"]);
+    writeFileSync(join(t.dir, "plan.json"), JSON.stringify({ tier1: { hang: true, exit: 0 }, tier2: { hang: true, exit: 0 } }));
+    const c = spawn("bash", t.args(["--force", "--only", "exa,imessage"]), { cwd: t.dir, env: t.env, stdio: "ignore" });
+    const ended = new Promise((res) => c.on("exit", (code) => res(code)));
+    const read = (n) => {
+      try {
+        return t.started(n);
+      } catch {
+        return null;
+      }
+    };
+    for (let i = 0; i < 400 && !(read(1) && read(2)); i++) await new Promise((r) => setTimeout(r, 25));
+    const [a, b] = [read(1), read(2)];
+    c.kill("SIGTERM");
+    assert.equal(await ended, 143);
+    for (const { pid, home } of [a, b]) {
+      assert.throws(() => process.kill(pid, 0), /ESRCH/);
+      assert.equal(existsSync(home), false);
+    }
+  } finally {
+    t.done();
+  }
+});
 
 // ---- the Mac leg's Seatbelt smoke
 

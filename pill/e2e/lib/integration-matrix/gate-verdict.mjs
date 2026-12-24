@@ -12,15 +12,32 @@
 // file (exit 2).
 //
 //   node pill/e2e/lib/integration-matrix/gate-verdict.mjs --out DIR --decision '<json>' \
-//     [--tier1 EXIT] [--tier2 EXIT] [--known-waivers FILE] [--error 'why']
+//     [--tier1 EXIT] [--tier2 EXIT] [--expect all|ID,ID] [--known-waivers FILE] [--error 'why']
 //   node pill/e2e/lib/integration-matrix/gate-verdict.mjs --check-waivers FILE
+//   node pill/e2e/lib/integration-matrix/gate-verdict.mjs --check-only ID,ID
+//   node pill/e2e/lib/integration-matrix/gate-verdict.mjs --ui-plan all|ID,ID
+//   node pill/e2e/lib/integration-matrix/gate-verdict.mjs --stage-bins DIR --into DIR --need NAME,NAME \
+//     [--bin-manifest FILE [--expected-commit SHA]]
 //
-// Writes DIR/gate.json and prints one line. Exits 0 when the gate passes, 1 when it does not, 2 on a bad call.
+// `--expect` names what the tiers were to try, worked out here from the manifests and never from a report: each
+// built-in exactly once in Tier 1, and exactly once in every cell and phase of Tier 2. One missing, there twice or not
+// asked for is a harness crash, whatever the tier's exit code says.
+//
+// Writes DIR/gate.json and prints one line. Exits 0 when the gate passes, 1 on new breaches alone, 3 when a check did
+// not run (a crashed tier, a cell that could not run, an UNWAIVABLE breach, a gap in what was tried, --error), new
+// breaches beside it or not, and 2 on a bad call.
+//
+// `--stage-bins` puts programs built elsewhere where both tiers look (`--into`, by the names cargo gives them), each
+// checked before any is put there: a regular file anyone may run and, with `--bin-manifest`, the sha256 it lists. What
+// is hashed is the copy that runs. The manifest is `{ commit, binaries: { NAME: { sha256, relpath? } } }`, `relpath`
+// from the programs' folder. Prints what it staged as JSON; exits 1, having changed nothing, on any doubt.
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { accessSync, chmodSync, closeSync, constants, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { gateBlocking } from "../../integration-connect-ui-matrix.mjs";
+import { CELLS, coverageOf, gateBlocking, manifests, uiPlan } from "../../integration-connect-ui-matrix.mjs";
+import { visibleBuiltIns } from "./gate-paths.mjs";
 
 const LINE = /^[A-Za-z0-9][A-Za-z0-9._-]*:[A-Za-z0-9_.-]+$/;
 
@@ -80,6 +97,45 @@ export function tierBreaches(tier, report) {
   return { breaches: gateBlocking(report.records ?? []).map((b) => ({ id: b.id, kind: b.code, severity: b.sev, cell: b.cell })), unwaivable: failed };
 }
 
+// ------------------------------------------------------------------ what was to be tried
+
+/** The built-ins a run tries: every visible one for `all`, else the ones listed. Throws on none, or one not offered. */
+export function expectedBuiltIns(asked, visible = visibleBuiltIns()) {
+  if (asked === "all") return [...visible].sort();
+  const ids = [...new Set(String(asked).split(",").map((s) => s.trim()).filter(Boolean))];
+  if (!ids.length) throw new Error("no built-in named");
+  const unknown = ids.filter((id) => !visible.has(id));
+  if (unknown.length) throw new Error(`no such built-in offered to connect: ${unknown.join(", ")}`);
+  return ids;
+}
+
+/** Whether Tier 1's `results` try each of `ids` exactly once: as `coverageOf`, by id. */
+export function tier1Coverage(results, ids) {
+  const want = new Set(ids);
+  const seen = new Map();
+  for (const r of Array.isArray(results) ? results : []) seen.set(r?.id, (seen.get(r?.id) ?? 0) + 1);
+  const missing = [...want].filter((id) => !seen.has(id)).sort();
+  const duplicate = [...seen].filter(([, n]) => n > 1).map(([id]) => id).sort();
+  const unexpected = [...seen.keys()].filter((id) => !want.has(id)).map(String).sort();
+  return { ok: want.size > 0 && !missing.length && !duplicate.length && !unexpected.length, expected: want.size, swept: want.size - missing.length, missing, duplicate, unexpected };
+}
+
+/** What a tier's report covers of `expected` (manifests as the UI matrix reads them), or null with no report to read. */
+function coverage(tier, report, expected) {
+  if (!report || !expected) return null;
+  return tier === "tier1" ? tier1Coverage(report.results, expected.map((m) => m.id)) : coverageOf(report.records, expected, CELLS);
+}
+
+/** A coverage's gaps in words, each a check that did not run as planned: `harness_crash`, never waived. */
+function gaps(c) {
+  if (!c || c.ok) return [];
+  const say = (list, what) => (list.length ? [`harness_crash: ${list.length} of ${c.expected} ${what}: ${list.slice(0, 5).join(", ")}${list.length > 5 ? ", …" : ""}`] : []);
+  const said = [...say(c.missing, "never tried"), ...say(c.duplicate, "tried more than once"), ...say(c.unexpected, "not asked for")];
+  return said.length ? said : ["harness_crash: nothing was to be tried"];
+}
+
+// ------------------------------------------------------------------ the verdict
+
 /** Groups breaches by `id:kind`: `[{ key, id, kind, count, cells? }]`. */
 function group(list) {
   const by = new Map();
@@ -95,11 +151,15 @@ function group(list) {
 
 /**
  * The verdict of one tier that ran with exit `code` and wrote `report`: exit 0 passes; exit 1 passes only when every
- * breach its report names is waived and nothing unwaivable happened; anything else fails.
+ * breach its report names is waived and nothing unwaivable happened; anything else fails. With `expected` (the
+ * manifests it was to try) the report is read whatever the exit, and any gap in it is unwaivable. `crashed`: some check
+ * did not run, so the breaches named may not be all of them.
  */
-export function judgeTier(tier, code, report, waivers = new Set()) {
+export function judgeTier(tier, code, report, waivers = new Set(), expected = null) {
   if (code == null) return null;
-  const { breaches, unwaivable } = code === 0 ? { breaches: [], unwaivable: [] } : tierBreaches(tier, report);
+  const { breaches, unwaivable } = code === 0 && !expected ? { breaches: [], unwaivable: [] } : tierBreaches(tier, report);
+  const covered = coverage(tier, report, expected);
+  unwaivable.push(...gaps(covered));
   if (code !== 0 && code !== 1) unwaivable.unshift(`it crashed (exit ${code})`);
   if (code === 1 && !unwaivable.length && !breaches.length) unwaivable.push("it failed with no breach in its report");
   const all = group(breaches);
@@ -107,14 +167,15 @@ export function judgeTier(tier, code, report, waivers = new Set()) {
   const waives = (g) => waivers.has(g.key) && !isUnwaivable(g.kind);
   const waived = all.filter(waives);
   const fresh = all.filter((g) => !waives(g));
-  return { exit: code, pass: !unwaivable.length && !fresh.length, unwaivable, waived, new_breaches: fresh };
+  const crashed = unwaivable.length > 0 || fresh.some((g) => isUnwaivable(g.kind));
+  return { exit: code, pass: !unwaivable.length && !fresh.length, crashed, unwaivable, waived, new_breaches: fresh, ...(covered ? { coverage: covered } : {}) };
 }
 
 /** gate.json: the decision, each tier's verdict, the waived and new breaches across tiers, and the result. */
-export function gateReport({ decision, out, tier1 = null, tier2 = null, reports = {}, waivers = new Set(), waiversFile = null, error = null }) {
+export function gateReport({ decision, out, tier1 = null, tier2 = null, reports = {}, waivers = new Set(), waiversFile = null, error = null, expected = null, bins = null }) {
   const tiers = {};
-  if (tier1 != null) tiers.tier1 = judgeTier("tier1", tier1, reports.tier1, waivers);
-  if (tier2 != null) tiers.tier2 = judgeTier("tier2", tier2, reports.tier2, waivers);
+  if (tier1 != null) tiers.tier1 = judgeTier("tier1", tier1, reports.tier1, waivers, expected);
+  if (tier2 != null) tiers.tier2 = judgeTier("tier2", tier2, reports.tier2, waivers, expected);
   const ran = Object.values(tiers);
   const tag = (t) => (g) => ({ tier: t, ...g });
   const waived = Object.entries(tiers).flatMap(([t, v]) => v.waived.map(tag(t)));
@@ -124,6 +185,8 @@ export function gateReport({ decision, out, tier1 = null, tier2 = null, reports 
   return {
     decision,
     ...(error ? { error } : {}),
+    ...(expected ? { tried: expected.map((m) => m.id) } : {}),
+    ...(bins ? { bins } : {}),
     waivers_file: waiversFile,
     waivers: waivers.size,
     unused_waivers: [...waivers].filter((k) => !used.has(k)).sort(),
@@ -131,12 +194,109 @@ export function gateReport({ decision, out, tier1 = null, tier2 = null, reports 
     waived,
     new_breaches: fresh,
     pass,
+    exit: pass ? 0 : error || !ran.length || ran.some((v) => v.crashed) ? 3 : 1,
     out,
   };
 }
 
+// ------------------------------------------------------------------ programs built elsewhere
+
+/** Where each program is in a folder of them: its name, but for cargo's examples (which a bundle may keep flat). */
+const placesOf = (name) => (name === "stand_in_node" ? ["examples/stand_in_node", "stand_in_node"] : [name]);
+
+/** A programs' manifest, checked: `{ commit, binaries }`. Throws on anything that is not one. */
+export function readBinManifest(file, expectedCommit = null) {
+  let m;
+  try {
+    m = JSON.parse(readFileSync(file, "utf8"));
+  } catch (e) {
+    throw new Error(`the manifest ${file} could not be read: ${String(e.message).split("\n")[0]}`);
+  }
+  const commit = typeof m?.commit === "string" ? m.commit.toLowerCase() : "";
+  if (!/^[0-9a-f]{40}$/.test(commit)) throw new Error(`the manifest ${file} names no full commit`);
+  if (expectedCommit && commit !== expectedCommit.toLowerCase()) throw new Error(`the programs are of commit ${commit}, not ${expectedCommit}`);
+  if (!m.binaries || typeof m.binaries !== "object" || Array.isArray(m.binaries)) throw new Error(`the manifest ${file} lists no binaries`);
+  return { commit, binaries: m.binaries };
+}
+
+function sha256Of(file) {
+  const hash = createHash("sha256");
+  const fd = openSync(file, "r");
+  try {
+    const buf = Buffer.allocUnsafe(1 << 20);
+    for (let n; (n = readSync(fd, buf, 0, buf.length, null)) > 0; ) hash.update(buf.subarray(0, n));
+  } finally {
+    closeSync(fd);
+  }
+  return hash.digest("hex");
+}
+
+const realOr = (path) => {
+  try {
+    return realpathSync(path);
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Copies the programs `need` names from `dir` to `into`, where the tiers look for them, and answers
+ * `{ commit, verified, binaries: { name: { path, sha256 } } }`. All are checked first and put in place only if every one
+ * passes; a program already in its place is checked there. Throws with every problem found. Each is put in place by a
+ * rename, never written through: cargo's `release/pill-hub` is a hard link to a file it reads again.
+ */
+export function stageBins({ dir, into, need, manifest = null, expectedCommit = null }) {
+  if (expectedCommit && !manifest) throw new Error("a commit is expected and no manifest says which these are");
+  const listed = manifest ? readBinManifest(manifest, expectedCommit) : null;
+  const problems = [];
+  const staged = [];
+  try {
+    for (const name of need) {
+      try {
+        const entry = listed ? (Object.hasOwn(listed.binaries, name) ? listed.binaries[name] : null) : {};
+        if (!entry) throw new Error("the manifest does not list it");
+        const want = listed ? String(entry.sha256 ?? "").toLowerCase() : null;
+        if (listed && !/^[0-9a-f]{64}$/.test(want)) throw new Error("the manifest gives it no sha256");
+        const rel = entry.relpath;
+        if (rel != null && (typeof rel !== "string" || !rel || isAbsolute(rel) || rel.split(/[\\/]/).includes(".."))) throw new Error(`its relpath ${JSON.stringify(rel)} leaves the folder`);
+        const places = rel != null ? [rel] : placesOf(name);
+        const from = join(dir, places.find((p) => existsSync(join(dir, p))) ?? places[0]);
+        const real = realOr(from);
+        if (!real) throw new Error(`no ${from}`);
+        if (!statSync(real).isFile()) throw new Error(`${from} is not a file`);
+        try {
+          accessSync(real, constants.X_OK);
+        } catch {
+          throw new Error(`${from} may not be run`);
+        }
+        const to = join(into, placesOf(name)[0]);
+        const inPlace = realOr(to) === real;
+        const copy = inPlace ? to : join(dirname(to), `.${basename(to)}.staged-${process.pid}`);
+        if (!inPlace) {
+          mkdirSync(dirname(to), { recursive: true });
+          staged.push({ copy, to });
+          copyFileSync(real, copy, constants.COPYFILE_FICLONE);
+          chmodSync(copy, 0o755);
+        }
+        const got = sha256Of(copy);
+        if (want && got !== want) throw new Error(`${from} has sha256 ${got}, the manifest says ${want}`);
+        staged.push({ name, to, sha256: got });
+      } catch (e) {
+        problems.push(`${name}: ${e.message}`);
+      }
+    }
+    if (problems.length) throw new Error(problems.join("; "));
+    for (const s of staged) if (s.copy) renameSync(s.copy, s.to);
+  } finally {
+    for (const s of staged) if (s.copy) rmSync(s.copy, { force: true });
+  }
+  return { commit: listed?.commit ?? null, verified: !!listed, binaries: Object.fromEntries(staged.filter((s) => s.name).map((s) => [s.name, { path: s.to, sha256: s.sha256 }])) };
+}
+
+// ------------------------------------------------------------------ the command line
+
 function parseArgs(argv) {
-  const o = { out: null, decision: null, tier1: null, tier2: null, waivers: null, error: null, check: null };
+  const o = { out: null, decision: null, tier1: null, tier2: null, waivers: null, error: null, check: null, expect: null, checkOnly: null, uiPlan: null, stage: null, into: null, need: null, binManifest: null, expectedCommit: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const val = () => {
@@ -156,6 +316,14 @@ function parseArgs(argv) {
       case "--known-waivers": o.waivers = val() || null; break;
       case "--error": o.error = val(); break;
       case "--check-waivers": o.check = val(); break;
+      case "--expect": o.expect = val(); break;
+      case "--check-only": o.checkOnly = val(); break;
+      case "--ui-plan": o.uiPlan = val(); break;
+      case "--stage-bins": o.stage = val(); break;
+      case "--into": o.into = val(); break;
+      case "--need": o.need = val().split(",").filter(Boolean); break;
+      case "--bin-manifest": o.binManifest = val(); break;
+      case "--expected-commit": o.expectedCommit = val(); break;
       default: throw new Error(`unknown flag ${a}`);
     }
   }
@@ -169,17 +337,42 @@ export function main(argv = process.argv.slice(2)) {
     console.log(`waivers: ${n}`);
     return 0;
   }
+  if (o.checkOnly != null) {
+    console.log(expectedBuiltIns(o.checkOnly).join(","));
+    return 0;
+  }
+  if (o.uiPlan != null) {
+    const { workers, shards } = uiPlan({ manifests: expectedBuiltIns(o.uiPlan).length });
+    console.log(`${workers} ${shards}`);
+    return 0;
+  }
+  if (o.stage != null) {
+    if (!o.into || !o.need?.length) throw new Error("--stage-bins needs --into and --need");
+    try {
+      console.log(JSON.stringify(stageBins({ dir: resolve(o.stage), into: resolve(o.into), need: o.need, manifest: o.binManifest, expectedCommit: o.expectedCommit })));
+      return 0;
+    } catch (e) {
+      console.error(`[connect-gate] ${e.message}`);
+      return 1;
+    }
+  }
   if (!o.out) throw new Error("--out is required");
   const out = resolve(o.out);
   mkdirSync(out, { recursive: true });
   const waivers = readWaivers(o.waivers);
   const reports = { tier1: o.tier1 != null ? readJson(join(out, "tier1.json")) : null, tier2: o.tier2 != null ? readJson(join(out, "tier2.json")) : null };
-  const g = gateReport({ decision: o.decision, out, tier1: o.tier1, tier2: o.tier2, reports, waivers, waiversFile: o.waivers ? resolve(o.waivers) : null, error: o.error });
+  let expected = null;
+  if (o.expect != null) {
+    const ids = new Set(expectedBuiltIns(o.expect));
+    expected = manifests().filter((m) => ids.has(m.id));
+  }
+  const g = gateReport({ expected, bins: readJson(join(out, "bins.json")), decision: o.decision, out, tier1: o.tier1, tier2: o.tier2, reports, waivers, waiversFile: o.waivers ? resolve(o.waivers) : null, error: o.error });
   writeFileSync(join(out, "gate.json"), JSON.stringify(g, null, 2) + "\n");
-  const t = Object.entries(g.tiers).map(([k, v]) => `${k} exit ${v.exit}${v.waived.length ? ` (${v.waived.length} waived)` : ""}${v.new_breaches.length ? ` ${v.new_breaches.length} new` : ""}${v.unwaivable.length ? ` ${v.unwaivable.length} unwaivable` : ""}`);
+  const t = Object.entries(g.tiers).map(([k, v]) => `${k} exit ${v.exit}${v.waived.length ? ` (${v.waived.length} waived)` : ""}${v.new_breaches.length ? ` ${v.new_breaches.length} new` : ""}${v.unwaivable.length ? ` ${v.unwaivable.length} unwaivable` : ""}${v.coverage ? ` (tried ${v.coverage.swept}/${v.coverage.expected})` : ""}`);
   console.log(`connect gate: ${g.pass ? "PASS" : "FAIL"}${t.length ? ` · ${t.join(" · ")}` : ""}${g.error ? ` · ${g.error}` : ""} · ${join(out, "gate.json")}`);
   if (!g.pass) for (const b of g.new_breaches.slice(0, 20)) console.error(`[connect-gate] new: ${b.tier} ${b.key}${b.cells ? ` (${b.cells.join(", ")})` : ""}`);
-  return g.pass ? 0 : 1;
+  for (const [tier, v] of Object.entries(g.tiers)) for (const why of v.unwaivable) console.error(`[connect-gate] did not run: ${tier} ${why}`);
+  return g.exit;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
