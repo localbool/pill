@@ -189,9 +189,12 @@ function rawNames(): Set<string> {
 const asCount = (v: unknown) => (Number.isSafeInteger(v) && (v as number) > 0 ? (v as number) : 0);
 const readGen = () => asCount(Number(rawOf("localStorage", GEN_KEY)));
 
+/** The number this page last gave the store; -1 for none yet, which a store with no number (0) never is. */
+let ownGen = -1;
 function keepGen(gen: number): void {
   try {
     store("localStorage")?.setItem(GEN_KEY, String(gen));
+    ownGen = gen;
   } catch {
     // Full or blocked: this copy reads as older than the journal, which puts it right.
   }
@@ -455,7 +458,7 @@ function record(name: string, value: string | null, gen: number, dropped: (strin
   }
   const r: Written = { name, value, gen, at, ...(cleared.size ? { cleared: [...cleared].slice(-CLEARED_MOST) } : {}) };
   known.set(name, r);
-  if (uncounted()) early.add(name);
+  if (wipedGen === null) early.add(name);
   return r;
 }
 
@@ -471,8 +474,6 @@ function adopt(name: string, raw: string | null, gen: number): void {
 /** The store went back to an older copy under this page, its journal read before: what is written or heard of until it is read
  *  again counts from that copy, and is later than all the journal holds. */
 let astray = false;
-/** Whether what is written now may be numbered lower than what the journal holds. */
-const uncounted = () => wipedGen === null || astray;
 /** Has the store looked through again where it went back since this page last saw it: by its number alone, the next write
  *  would say it is up to date. */
 function noticeBack(): void {
@@ -609,8 +610,9 @@ async function reconcile(): Promise<void> {
   // Every draft thrown away by another tab since the last look: what it left no word of is gone too, but for what was
   // written here while the journal was read.
   const wiped = !!got && wipedGen !== null && got.clearedAllGen > wipedGen;
-  // While the store lacks a write it is not numbered, and tabs count apart: which is the later is told by the time.
-  const apart = behind.size > 0 || readGen() < from;
+  // While the store lacks a write it is not numbered, and tabs count apart, as they do once it went back: which is the later
+  // is told by the time.
+  const apart = behind.size > 0 || readGen() < from || astray;
   const later = (theirs: Written, r: Written) => (apart && r.at ? theirs.at > r.at : theirs.gen > r.gen);
   if (got) {
     wipedGen = Math.max(got.clearedAllGen, unread?.wipedGen ?? 0);
@@ -622,6 +624,8 @@ async function reconcile(): Promise<void> {
   for (const name of new Set([...rawNames(), ...(got?.records.keys() ?? []), ...known.keys()])) {
     const theirs: Written | undefined = got?.records.get(name);
     let r = known.get(name);
+    // With no journal to say so: never seen here, in a store last written before every draft was thrown away, and not since.
+    if (!got && !r && owedAt > 0 && owedAt < out.at && (saidAt(said, name) ?? 0) <= out.at && rawAny(name) !== null) putRight(name, null);
     const raw = rawAny(name);
     if (theirs) memAt = Math.max(memAt, theirs.at);
     // As old as the copy the journal was last read beside, or written since: by a name said, or one changed since.
@@ -718,12 +722,15 @@ function hearAt(at: number): void {
   }
 }
 
-/** The number of another tab's last write: what was heard of it is as new as that, the store too. */
+/** The number of another tab's last write: what was heard of it is as new as that, the store too, unless this page has written
+ *  over the number since. Lower than one seen before, the other tab counts from an older copy: it says nothing here. */
 function hearGen(gen: number): void {
-  seenGen = Math.max(seenGen, gen);
+  const back = gen < seenGen;
+  const at = readGen();
+  if (at >= gen || at !== ownGen) seenGen = Math.max(seenGen, gen);
   for (const name of undated) {
     const r = known.get(name);
-    if (r && !r.at) r.gen = Math.max(r.gen, gen);
+    if (r && !r.at && !back) r.gen = Math.max(r.gen, gen);
   }
   undated.clear();
 }
