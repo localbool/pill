@@ -162,6 +162,8 @@ export class Stage {
     if (w === this.w && h === this.h) return;
     this.w = w;
     this.h = h;
+    // what was drawn has another shape: it is drawn anew, never pulled into this one
+    this.drawn = false;
     this.wake();
   }
   wake(): void {

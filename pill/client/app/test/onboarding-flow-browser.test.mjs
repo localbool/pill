@@ -119,6 +119,25 @@ test("where nothing can be drawn: the same capsules, flat, in the same places, w
   }
 });
 
+test("a phone's keyboard up: the field typed in is on screen, with nothing over it", async () => {
+  const app = await open(NEW, { width: 390, height: 844 });
+  try {
+    for (const [step, field] of [["welcome", ".ofl-cp input"], ["assistant", "#onb-name"]]) {
+      await app.run(`__pill.onboarding.open(${J(step)})`);
+      await at(app, step);
+      // as shell/viewport.ts says it, with an iPhone's keys and Safari's bar over the page
+      await app.run(`(() => { const r = document.documentElement; r.dataset.uKb = ''; r.style.setProperty('--app-h', '400px'); return true; })()`);
+      await new Promise((r) => setTimeout(r, 900));
+      const seen = await app.run(`(() => { const e = document.querySelector(${J(field)}); const r = e.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, on: document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === e, room: document.querySelector('.ofl-room').getBoundingClientRect().height }; })()`);
+      assert.ok(seen.on && seen.top >= 0 && seen.bottom <= 400, `${step}: ${J(seen)}`);
+      assert.ok(seen.room >= 90, `${step}: the capsule is still there: ${J(seen)}`);
+      await app.run(`(() => { const r = document.documentElement; delete r.dataset.uKb; r.style.removeProperty('--app-h'); return true; })()`);
+    }
+  } finally {
+    await app.close();
+  }
+});
+
 for (const [name, width, height] of [["phone", 390, 844], ["smallest phone", 360, 640], ["tablet", 834, 1194], ["laptop", 1280, 720]])
   test(`${name}: nothing goes past the side, every control can be reached, and the page's own button is on screen`, async () => {
     const app = await open(NEW, { width, height });

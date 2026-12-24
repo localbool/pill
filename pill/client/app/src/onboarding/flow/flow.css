@@ -190,8 +190,14 @@
   .ofl .ofl-pair .ppr:not(.ppj){grid-template-columns:minmax(0,1fr);justify-items:center;row-gap:14px}
   .ofl .ofl-pair .pplk{width:100%}
   .ofl .ofl-kv{margin-top:24px}
-  html[data-u-kb] .ofl-main>.ofl-room{height:120px}
-  html[data-u-kb] .ofl-main[data-step=welcome]>.ofl-room{min-height:150px}
+}
+/* a phone's keyboard is up: what is typed in is what is on screen, and nothing floats over it */
+@media (max-width:999px){
+  html[data-u-kb] .ofl-main[data-step]>.ofl-room{flex:none;height:104px;min-height:0}
+  html[data-u-kb] .ofl-main[data-step=welcome]>.ofl-room{height:148px}
+  html[data-u-kb] .ofl-main:not([data-step=welcome]) .ofl-lede{display:none}
+  html[data-u-kb] .ofl :is(.ofl-name,.ofl-cp){margin-top:14px}
+  html[data-u-kb] .ofl .ofl-acts{position:static;margin-top:0;padding-top:20px}
 }
 /* a finger's 44 */
 @media (pointer:coarse){

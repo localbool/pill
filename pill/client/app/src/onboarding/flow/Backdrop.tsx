@@ -28,9 +28,12 @@ export function Backdrop(props: { take: Take; page: Accessor<HTMLElement | undef
     const r = room.getBoundingClientRect();
     if (!p.width || !p.height) return;
     const [w, h] = [page.clientWidth, page.clientHeight];
+    const resized = cv.style.height !== "" && cv.style.height !== `${h}px`;
     cv.style.height = `${h}px`;
     take.lay({ w, h, room: { x: r.left - p.left, y: r.top - p.top + page.scrollTop, w: r.width, h: r.height }, wide: props.wide() });
     stage?.size(w, h);
+    // in the frame it changes size in (a phone's keyboard coming up): never seen in its old shape
+    if (resized) stage?.now();
   };
   onSettled(() => {
     const page = props.page();
