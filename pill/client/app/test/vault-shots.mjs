@@ -110,6 +110,15 @@ const SHOTS = [
   ["source-proton-paused", { surface: "vault", src: "vs_pp01" }],
   // Its conflicts: one the manager takes a change for, as the hub tells it; one gone from its source; one compared with
   // the manager's own metadata (drawn when the hub sends it, which it does not yet).
+  // Kept where its manager does not run: what moves it, from its page and from the list's strip.
+  ["source-misplaced-cloud", { surface: "vault", src: "vs_bw01", mis: "vs_bw01" }],
+  ["source-misplaced-mac", { surface: "vault", src: "vs_apw01", mis: "vs_apw01" }],
+  ["source-move-cloud", { surface: "vault", src: "vs_bw01", mis: "vs_bw01", move: "1" }],
+  ["source-move-mac", { surface: "vault", src: "vs_apw01", mis: "vs_apw01", move: "1" }],
+  ["source-move-no-mac", { surface: "vault", src: "vs_apw01", mis: "vs_apw01", move: "1", nomac: "1" }],
+  ["source-move-file", { surface: "vault", src: "vs_kpx01", mis: "vs_kpx01", move: "1" }],
+  ["vault-list-misplaced", { surface: "vault", need: "one", mis: "vs_bw01" }],
+  ["vault-sources-misplaced", { surface: "vault", tab: "sources", mis: "vs_apw01" }],
   ["source-conflict-sheet", { surface: "vault", src: "vs_kpx01", resolve: "1" }],
   ["source-conflict-gone", { surface: "vault", src: "vs_kpx01", resolve: "1", gone: "1" }],
   ["source-conflict-compared", { surface: "vault", src: "vs_kpx01", resolve: "1", upstream: "1" }],
@@ -142,6 +151,7 @@ const SHOTS = [
   ["rtl-list", { surface: "vault", dir: "rtl" }],
   ["rtl-wizard-1", { surface: "vault", wizard: "1", dir: "rtl" }],
   ["rtl-source", { surface: "vault", src: "vs_1p01", dir: "rtl" }],
+  ["rtl-move", { surface: "vault", src: "vs_apw01", mis: "vs_apw01", move: "1", dir: "rtl" }],
   ["rtl-conflict", { surface: "vault", src: "vs_kpx01", resolve: "1", dir: "rtl" }],
 ];
 

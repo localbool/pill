@@ -289,7 +289,7 @@ test("Add source asks each manager for what its adapter takes (VS-2A, 2E, 2F)", 
   assert.match(w, /not its one-time token/, "Keeper: the config, never the token redeeming it spends");
   assert.match(w, /opens your whole vault, like your master password/, "Dashlane: what a Service Device Key is worth is said before it is pasted");
   assert.match(w, /placeholder=\{s\.hint \?\? "Paste it here"\}/);
-  assert.match(w, /machines\(\)\.filter\(\(n\) => machineTakes\(way\(\), isMac\(n\)\)\)/, "a service device is never offered a Mac");
+  assert.match(code("settings/VaultSources.tsx"), /machines\(\)\.filter\(\(n\) => machineTakes\(props\.way, isMac\(n\)\)\)/, "a service device is never offered a Mac");
   const s = code("settings/VaultSources.tsx");
   assert.ok(!/data="apple-mode"/.test(s), "the bridge and an export are never switched on a kept source: their ids differ");
   assert.match(s, /when=\{way\(\) === "apple_bridge"\}[\s\S]*?!bridgeSeeded\(change\(s\(\)\.scope\.allow_domains\), s\(\)\.settings\.export_path\) \? Promise\.resolve\(KEEP_SEED\)/, "its last website stays while no export names any");
@@ -336,6 +336,7 @@ test("a sheet closes at any time, and nothing typed into one is held to be sent 
     ["settings/VaultAdd.tsx", "const close = ", "const save = "],
     ["settings/VaultEntry.tsx", "const close = ", "const save = "],
     ["settings/VaultSources.tsx", "const close = ", "const save = "],
+    ["settings/VaultSources.tsx", "const close = () => {\n    session++;\n    setPicked", "const ready = "],
     ["settings/VaultSourceWizard.tsx", "const close = ", "onCleanup("],
     ["settings/VaultConflictSheet.tsx", "const close = ", "const resolve = "],
   ]) {

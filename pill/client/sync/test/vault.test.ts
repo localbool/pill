@@ -16,7 +16,7 @@ import {
   buildLoginEdit, buildSourceAdd, domainFromInput, domainOk, entryAddresses, entryHosts, entryInFilter, filterEntries, loginPolicyFor, providerOfName, scheduleWords,
   searchIndex, sourceHealth, sourceTokens, sourcesOf, syncErrorWords,
   HEALTH_WORDS, addressFromInput, editKeepsAll, loginDirection, massHeld, syncedWords,
-  ACCESS_WORDS, byTitle, credentialFixes, entryFacts, entryInTab, entryLine, entryTitle, lastSyncWords, nextSyncWords, probeOn, readyWords, sourceNeed, sourceNeeds, websiteFilterWords,
+  ACCESS_WORDS, byTitle, credentialFixes, misplacedTo, moveSource, sourceErrorWords, entryFacts, entryInTab, entryLine, entryTitle, lastSyncWords, nextSyncWords, probeOn, readyWords, sourceNeed, sourceNeeds, websiteFilterWords,
 } from "../src/vault.js";
 import type { ConnectWay, SourceDraft, VaultEntry } from "../src/vault.js";
 
@@ -683,6 +683,44 @@ test("a source asks for its owner only when something waits on them, and says wh
   assert.deepEqual(sourceNeeds([of({ conflict_count: 1 }), apple, of({})], T).map((n) => n.source.id), ["vs_b", "vs_a"], "those held first");
   const guarded = of({ last_error_code: "mass_tombstone_guard" }, { id: "vs_c" });
   assert.deepEqual(sourceNeeds([of({ conflict_count: 1 }), guarded], T).map((n) => n.source.id), ["vs_c", "vs_a"], "a removal held stands with them");
+});
+
+test("a source kept where its manager does not run says where it does, on the hub's word alone, and moves there", () => {
+  const T = 1_800_000_000_000;
+  const stuck = { halted: true, consecutive_failures: 1, last_error_code: "locality_mismatch" };
+  const of = (provider: string, locality: string, more: Record<string, unknown> = {}) => sourcesOf([{ id: "vs_a", provider, label: "S", locality, status: stuck, ...more }])[0]!;
+  assert.equal(syncErrorWords("locality_mismatch"), "Wrong place to sync");
+  for (const [provider, locality, to, words] of [
+    ["bitwarden", "machine_pool", "hub", "Only syncs in the cloud"],
+    ["proton_pass", "machine_pool", "hub", "Only syncs in the cloud"],
+    ["keeper", "machine_pool", "hub", "Only syncs in the cloud"],
+    ["apple_passwords", "hub", "machine_pool", "Only syncs on a Mac"],
+    ["keepassxc", "hub", "machine_pool", "Only syncs on a machine"],
+  ] as const) {
+    const s = of(provider, locality);
+    assert.equal(misplacedTo(s), to, provider);
+    assert.equal(sourceErrorWords(s), words, provider);
+    assert.deepEqual(((n) => n && [n.words, n.act])(sourceNeed(s, T)), [words, "move"], provider);
+    // Moved, the code still kept until its next sync: no longer said.
+    const moved = { ...s, ...moveSource(s, to, ["nod_a"]), status: { ...s.status, halted: false, consecutive_failures: 0 } };
+    assert.equal(misplacedTo(moved), null, provider);
+    assert.equal(sourceHealth(moved), "never", provider);
+    assert.equal(sourceNeed(moved, T), null, provider);
+    assert.deepEqual(moveSource(moved, to), {}, "moved already, from another device: nothing more is sent");
+  }
+  // A rename lifts the hub's hold until its next try, and mends nothing.
+  const renamed = of("bitwarden", "machine_pool", { status: { last_error_code: "locality_mismatch" } });
+  assert.equal(sourceHealth(renamed), "halted");
+  assert.equal(nextSyncWords(renamed, T), "On hold");
+  assert.equal(sourceNeed({ ...renamed, paused: true }, T), null, "a paused source waits on nobody");
+  // Not one the hub has not said it of, nor one that runs on both: its word stands, and there is nowhere to move it.
+  assert.equal(misplacedTo(of("bitwarden", "machine_pool", { status: {} })), null);
+  assert.equal(misplacedTo(of("onepassword", "hub")), null);
+  assert.deepEqual(((n) => n && [n.words, n.act])(sourceNeed(of("onepassword", "hub"), T)), ["Wrong place to sync", "review"]);
+  // To machines: those picked alone, each with its file, never live fetch (the hub refuses it there).
+  const kpx = of("keepassxc", "hub", { mode: "jit_metadata", node_settings: { nod_old: { database_path: "/old.kdbx" } } });
+  assert.deepEqual(moveSource(kpx, "machine_pool", ["nod_b"], { nod_b: " /b.kdbx ", nod_c: "/c.kdbx" }), { locality: "machine_pool", machine_pool: ["nod_b"], node_settings: { nod_b: { database_path: "/b.kdbx" } }, mode: "mirror" });
+  assert.deepEqual(moveSource(of("bitwarden", "machine_pool", { machine_pool: ["nod_a"] }), "hub"), { locality: "hub" });
 });
 
 test("when it syncs next and synced last, and what its filter comes to, in a word or two", () => {

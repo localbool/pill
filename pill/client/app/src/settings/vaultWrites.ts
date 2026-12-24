@@ -93,11 +93,13 @@ function writesOf<S, C>(apply: (now: S, change: C) => S) {
 // ---- A source ----
 
 /** What the owner changes of a source here; its credential goes on its own (`VaultSources.tsx`). */
-export type SourcePatch = Partial<Pick<VaultSource, "label" | "direction" | "schedule" | "mode" | "default_policy" | "machine_pool" | "scope" | "paused" | "settings" | "node_settings">>;
+export type SourcePatch = Partial<Pick<VaultSource, "label" | "direction" | "schedule" | "mode" | "default_policy" | "locality" | "machine_pool" | "scope" | "paused" | "settings" | "node_settings">>;
 /** A change, worked out from the source as it stands when its turn comes. */
 export type SourceEdit = (now: VaultSource) => SourcePatch;
 
-const sources = writesOf<VaultSource, SourcePatch>((now, patch) => ({ ...now, ...patch }));
+// One moved is no longer on hold, as the hub leaves it: never said to be in the wrong place while its row is on its way.
+const moved = (now: VaultSource, patch: SourcePatch): VaultSource["status"] => (patch.locality && patch.locality !== now.locality ? { ...now.status, halted: false, consecutive_failures: 0 } : now.status);
+const sources = writesOf<VaultSource, SourcePatch>((now, patch) => ({ ...now, ...patch, status: moved(now, patch) }));
 
 /** A source as it will stand once its changes are in: what its page shows, and what the next change is made to. */
 export const sourceAhead = (at: RowAt<VaultSource>): VaultSource => sources.ahead(at.row.id, at);

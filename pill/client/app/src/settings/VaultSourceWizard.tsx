@@ -29,7 +29,7 @@ import { ManagerMark } from "./vaultMarks";
 import { FieldWhy, Fold, PlainField, SegRow, TokenField, UnlockRow } from "./vaultForm";
 import { expectSource } from "./vaultWrites";
 import { ACCESS } from "./VaultAccess";
-import { DIRECTIONS, SCHEDULES, STORAGE, STORAGE_LINE, useOwnerMachines } from "./VaultSources";
+import { DIRECTIONS, SCHEDULES, STORAGE, STORAGE_LINE, MachinePicks, Tick, useOwnerMachines } from "./VaultSources";
 import type { GoTo } from "./Settings";
 
 /**
@@ -418,52 +418,17 @@ export function VaultSourceWizard(props: { open: boolean; onClose: () => void; g
                     <Again busy={checking()} onPress={() => void check()} />
                   </Show>
                 </div>
-                <Show
-                  when={offered().length}
-                  fallback={
-                    <div class="vt-pick vt-pick-said" data-vault="no-machine">
-                      <Ic i={macOnly() ? "i-laptop" : "i-server"} class="u-ic" />
-                      <span class="vt-pick-t">
-                        <span class="vt-pick-n">{macOnly() ? "No Mac paired yet" : "No machine paired yet"}</span>
-                        <span class="vt-pick-l">{macOnly() ? "Pair the Mac you use Passwords on" : "Pair the one your file is on"}</span>
-                      </span>
-                      <Btn onClick={() => (close(), props.go("places"))}>{macOnly() ? "Pair a Mac" : "Pair"}</Btn>
-                    </div>
-                  }
-                >
-                  <div class="vt-ways" data-n={offered().length > 1 ? "many" : "one"} role="group" aria-labelledby="vt-wz-pool-l">
-                    <For each={offered()}>
-                      {(n: Row) => {
-                        const id = str(n.id);
-                        const on = () => pool().includes(id);
-                        const seen = () => (online(n) ? probeOn(provider()!, probes(), id) : { words: "Offline", ok: false });
-                        return (
-                          <div class="vt-wz-m" data-node={id}>
-                            <button type="button" class="vt-pick" role="checkbox" aria-checked={on() ? "true" : "false"} onClick={() => (setPool((p) => (on() ? p.filter((x) => x !== id) : [...p, id])), setProblems((x) => ({ ...x, machine_pool: "" })))}>
-                              <Ic i={isMac(n) ? "i-laptop" : "i-server"} class="u-ic" />
-                              <span class="vt-pick-t">
-                                <span class="vt-pick-n">{str(n.name) || "Machine"}</span>
-                                <span class="vt-pick-l">{seen()?.words ?? "Online"}</span>
-                              </span>
-                              <Tick on={on()} />
-                            </button>
-                            <Show when={on() && way() === "keepass_file"}>
-                              <PlainField
-                                id={`vt-wz-p-${id}`}
-                                label={`Database on ${str(n.name) || "this machine"}`}
-                                value={nodePaths()[id] ?? ""}
-                                placeholder="~/Documents/Passwords.kdbx"
-                                why={problems()[`path:${id}`]}
-                                mono
-                                onInput={(v) => (setNodePaths((p) => ({ ...p, [id]: v })), setProblems((x) => ({ ...x, [`path:${id}`]: "" })))}
-                              />
-                            </Show>
-                          </div>
-                        );
-                      }}
-                    </For>
-                  </div>
-                </Show>
+                <MachinePicks
+                  id="vt-wz"
+                  way={way()}
+                  pool={pool()}
+                  onPool={(p) => (setPool(p), setProblems((x) => ({ ...x, machine_pool: "" })))}
+                  paths={nodePaths()}
+                  onPath={(n, v) => (setNodePaths((p) => ({ ...p, [n]: v })), setProblems((x) => ({ ...x, [`path:${n}`]: "" })))}
+                  problems={problems()}
+                  says={(n) => probeOn(provider()!, probes(), str(n.id))?.words}
+                  onPair={() => (close(), props.go("places"))}
+                />
                 <FieldWhy id="vt-wz-pool-h" why={problems().machine_pool} />
               </div>
             </Show>
@@ -564,17 +529,6 @@ export function VaultSourceWizard(props: { open: boolean; onClose: () => void; g
         </Show>
       </div>
     </Sheet>
-  );
-}
-
-/** Whether a choice is taken: a check on a filled round, or the round alone. Its button says it to a screen reader. */
-function Tick(props: { on: boolean }): JSX.Element {
-  return (
-    <span class="vt-tick" data-on={props.on ? "" : undefined} aria-hidden="true">
-      <Show when={props.on}>
-        <Ic i="i-check" class="u-ic" />
-      </Show>
-    </span>
   );
 }
 

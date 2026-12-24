@@ -825,7 +825,7 @@ export const massHeld = (s: Pick<VaultSource, "status">): boolean => s.status.la
 export function sourceHealth(s: VaultSource): SourceHealth {
   if (s.paused) return "paused";
   if (massHeld(s)) return "held";
-  if (s.status.halted) return "halted";
+  if (s.status.halted || misplacedTo(s)) return "halted";
   if (s.status.pull_behind_since || s.status.due_when_online) return "behind";
   if (s.status.consecutive_failures > 0 || s.status.failed_writebacks > 0) return "failing";
   if (s.status.conflict_count > 0) return "conflicts";
@@ -918,6 +918,8 @@ export const SYNC_ERROR_WORDS: Readonly<Record<string, string>> = {
   timed_out: "Timed out",
   timeout: "Timed out",
   mass_tombstone_guard: "Mass removal held",
+  // Said by its manager's own rule wherever the source is known (`sourceErrorWords`).
+  locality_mismatch: "Wrong place to sync",
   already_running: "Already syncing",
   rate_limited: "Rate limited",
   network: "Network error",
@@ -929,6 +931,35 @@ export const SYNC_ERROR_WORDS: Readonly<Record<string, string>> = {
 export function syncErrorWords(code: string | undefined): string {
   if (!code) return "";
   return Object.hasOwn(SYNC_ERROR_WORDS, code) ? SYNC_ERROR_WORDS[code]! : "Sync error";
+}
+/** Where a manager syncs, when it is not where `s` is kept: the hub, or the owner's machines; null when it is, or for one that runs on both. */
+const placeWanted = (s: Pick<VaultSource, "provider" | "locality">): SyncLocalityKind | null => {
+  const info = PROVIDER_INFO[s.provider];
+  if (s.locality === "hub") return info.hub ? null : "machine_pool";
+  return info.machine ? null : "hub";
+};
+/**
+ * Where a source must move before it can sync, or null. Only on the hub's own word (`locality_mismatch`): a hub that
+ * says nothing of it is never second-guessed. The code outlives a rename or a pause, which lift the hold and mend
+ * nothing, and is over once the source stands where its manager runs.
+ */
+export const misplacedTo = (s: Pick<VaultSource, "provider" | "locality" | "status">): SyncLocalityKind | null => (s.status.last_error_code === "locality_mismatch" ? placeWanted(s) : null);
+/** A source's error in plain words: one kept where its manager does not run says where it does. `code`: a sync's own answer, before the row says it. */
+export function sourceErrorWords(s: Pick<VaultSource, "provider" | "locality" | "status">, code: string | undefined = s.status.last_error_code): string {
+  const to = code === "locality_mismatch" ? placeWanted(s) : null;
+  if (!to) return syncErrorWords(code);
+  return to === "hub" ? "Only syncs in the cloud" : PROVIDER_INFO[s.provider].mac ? "Only syncs on a Mac" : "Only syncs on a machine";
+}
+/**
+ * The change that moves a source to where its manager runs (`vault.source_update`), or none once it is there. To the
+ * hub, its place alone: the machines it named do no harm there. To machines, those picked, with each one's database
+ * (`paths`, KeePassXC's), and never live fetch, which only the hub does.
+ */
+export function moveSource(now: VaultSource, to: SyncLocalityKind, pool: readonly string[] = [], paths: Readonly<Record<string, string>> = {}): Partial<Pick<VaultSource, "locality" | "machine_pool" | "node_settings" | "mode">> {
+  if (now.locality === to) return {};
+  if (to === "hub") return { locality: "hub" };
+  const own = Object.fromEntries(pool.map((n) => [n, { ...(now.node_settings[n] ?? {}), ...(paths[n]?.trim() ? { database_path: paths[n]!.trim() } : {}) }]));
+  return { locality: "machine_pool", machine_pool: [...pool], node_settings: pruneNodeSettings(own, pool), ...(now.mode === "mirror" ? {} : { mode: "mirror" as const }) };
 }
 /**
  * What a sync came to, as a toast says it: `12 pulled`, `12 pulled, 3 removed`, `4 pushed, 1 not sent`. What left the vault is
@@ -1161,7 +1192,7 @@ export const byTitle = (a: VaultEntry, b: VaultEntry): number => entryTitle(a).l
 export interface SourceNeed {
   source: VaultSource;
   words: string;
-  act: "credential" | "conflicts" | "review";
+  act: "credential" | "conflicts" | "move" | "review";
 }
 /** A failure is the owner's to look at once it kept failing; before that the hub tries again by itself. */
 const FAILS_SHOWN = 3;
@@ -1174,9 +1205,10 @@ const DAY_MS = 86_400_000;
 export function sourceNeed(s: VaultSource, now: number): SourceNeed | null {
   const st = s.status;
   if (s.paused) return null;
-  const said = syncErrorWords(st.last_error_code);
+  const said = sourceErrorWords(s);
   // The hub never halts for it (the pull went well), so it is read by its code: else the source would read Synced.
   if (massHeld(s)) return { source: s, words: said, act: "review" };
+  if (misplacedTo(s)) return { source: s, words: said, act: "move" };
   if (st.halted) return { source: s, words: said || HEALTH_WORDS.halted, act: credentialFixes(s) ? "credential" : "review" };
   if (st.conflict_count > 0) return { source: s, words: `${st.conflict_count} ${st.conflict_count === 1 ? "conflict" : "conflicts"}`, act: "conflicts" };
   if (st.failed_writebacks > 0) return { source: s, words: `${st.failed_writebacks} ${st.failed_writebacks === 1 ? "change" : "changes"} not sent`, act: "review" };
@@ -1190,7 +1222,7 @@ export const sourceNeeds = (sources: readonly VaultSource[], now: number): Sourc
     .map((s) => sourceNeed(s, now))
     .filter((n): n is SourceNeed => !!n)
     .sort((a, b) => Number(held(b.source)) - Number(held(a.source)));
-const held = (s: VaultSource) => s.status.halted || massHeld(s);
+const held = (s: VaultSource) => s.status.halted || massHeld(s) || !!misplacedTo(s);
 /** Whether a new credential is what lets a held source go on. */
 export const credentialFixes = (s: VaultSource): boolean => wayHasCredential(wayOfSource(s)) && ["bad_credential", "source_key_missing", "credential_missing", "credential_incomplete"].includes(s.status.last_error_code ?? "");
 
@@ -1200,7 +1232,7 @@ export const lastSyncWords = (then: number | undefined, now: number): string => 
 export function nextSyncWords(s: VaultSource, now: number, online = false): string {
   const st = s.status;
   if (s.paused) return "Paused";
-  if (st.halted) return "On hold";
+  if (st.halted || misplacedTo(s)) return "On hold";
   if (st.due_when_online) return online ? "Soon" : "When online";
   if (s.schedule.every === "manual") return "Manual";
   if (st.next_pull_at) return st.next_pull_at > now ? `In ${spanShort(st.next_pull_at - now)}` : "Soon";

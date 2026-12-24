@@ -16,6 +16,7 @@
 //                    does not send yet), `upstream=same` with metadata that reads the same on both sides, `upstream=sub` the same with
 //                    one address on a subdomain (accounts.google.com), `upstream=path` with one address on another path. `own=1` a login
 //                    with a policy of its own. `offline=1` a page opened before its line is up (`__vaultLine()` opens one).
+//                    `mis=<source id>` that source kept where its manager does not run (`move=1` its Move sheet open).
 //                    `held=1` the hub holds a mass removal of Work 1Password's (`remove=1` its confirm open). `kept=1` two logins kept after their
 //                    source was disconnected, and one of Apple's on this Mac's own address. `gate=off` a hub with password
 //                    manager sync off, `gate=wait` one that has not said yet. `wait=1` the workspace's row not in yet.
@@ -73,6 +74,8 @@ const goneUp = q.get("gone") === "1";
 const pullOnly = q.get("pull") === "1";
 const upstreamToo = q.get("upstream") ?? "";
 const held = q.get("held") === "1";
+// `mis=<source id>`: kept where its manager does not run, as one from before the hub refused that is: held with its code.
+const mis = q.get("mis") ?? "";
 const keptToo = q.get("kept") === "1";
 const gate = q.get("gate") ?? "on";
 const ownPolicy = q.get("own") === "1";
@@ -102,6 +105,12 @@ const SOURCES = [
   { id: "vs_kpx01", provider: "keepassxc", label: "Archive.kdbx", direction: pullOnly ? "pull_only" : "two_way", locality: "machine_pool", machine_pool: [LNX, MAC], schedule: { every: "daily" }, has_credential: true, node_settings: { [LNX]: { database_path: "/home/alex/Archive.kdbx" }, [MAC]: { database_path: "/Users/alex/Archive.kdbx" } }, status: { item_count: 17, last_pull_at: NOW - 2 * 24 * 60 * MIN, pull_behind_since: NOW - 2 * 24 * 60 * MIN + 30 * MIN, missed_pulls: 2, due_when_online: true, failed_writebacks: 1, conflict_count: 1, supports_writeback: true } },
   { id: "vs_pp01", provider: "proton_pass", label: "Proton Pass", locality: "hub", mode: "jit_metadata", paused: true, has_credential: true, status: { item_count: 6, last_pull_at: NOW - 5 * 24 * 60 * MIN } },
 ];
+const misplaced = SOURCES.find((s) => s.id === mis);
+if (misplaced) {
+  const toMachines = misplaced.provider === "apple_passwords" || misplaced.provider === "keepassxc";
+  Object.assign(misplaced, toMachines ? { locality: "hub", machine_pool: [], node_settings: {} } : { locality: "machine_pool", machine_pool: [MAC] });
+  misplaced.status = { item_count: 0, halted: true, consecutive_failures: 1, last_error_code: "locality_mismatch", last_error_at: NOW - 9 * MIN } as never;
+}
 const SITES = ["github.com", "gitlab.com", "aws.amazon.com", "accounts.google.com", "figma.com", "notion.so", "linear.app", "slack.com", "dashboard.stripe.com", "vercel.com", "dash.cloudflare.com", "app.hubspot.com", "zoom.us", "dropbox.com", "atlassian.net", "heroku.com", "digitalocean.com", "netlify.com", "grafana.com", "pagerduty.com", "twilio.com", "sendgrid.com", "mailchimp.com", "shopify.com", "paypal.com", "wise.com", "revolut.com", "airbnb.com", "booking.com", "linkedin.com", "x.com", "medium.com", "openai.com", "anthropic.com", "docker.com", "npmjs.com", "pypi.org", "apple.com", "microsoft.com", "adobe.com", "canva.com", "miro.com", "asana.com", "trello.com", "zendesk.com", "intercom.com", "calendly.com", "loom.com", "1password.com", "proton.me"];
 const WHO = ["alex", "ops", "billing", "admin", "dev", "design", "finance", "support", "alex.member", "team"];
 const PREFIX: Record<string, string> = { onepassword: "1p", apple_passwords: "apw", bitwarden: "bw", keepassxc: "kpx", proton_pass: "pp" };
@@ -618,6 +627,10 @@ async function vaultSettle() {
   if (credSheet) {
     if (document.querySelector(".vt-cred-b")) press(".vt-cred-b");
     else press(".vt-cred-r button");
+    await wait(400);
+  }
+  if (q.get("move") === "1") {
+    press(src ? ".vt-move-b" : ".vt-strip-b");
     await wait(400);
   }
   if (unset) {

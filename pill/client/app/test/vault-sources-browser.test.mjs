@@ -351,6 +351,59 @@ test("P1-2: a mass removal held is said, and no sync goes out before the owner h
   assert.deepEqual(await sent("vault.source_sync"), [{ id: "vs_1p01", mode: "both" }]);
 });
 
+test("a source kept where its manager does not run says where it does, and one press moves it there", async () => {
+  // Bitwarden runs on the hub alone: from its page.
+  await open({ src: "vs_bw01", mis: "vs_bw01", delay: LATE });
+  assert.equal(await words(".vt-health"), "Only syncs in the cloud");
+  assert.ok(!(await has(".vt-sync-b")) && !(await has('[data-vault="source-pool"]')), "no sync, and no order of machines, that could not help");
+  await click(".vt-more-b");
+  assert.ok(await until(`!!document.querySelector('[role="menu"]')`));
+  assert.ok(!/Sync now/.test(await words('[role="menu"]')), "nor one under More");
+  await key("Escape");
+  await click(".vt-move-b");
+  assert.ok(await until(`!!document.querySelector('.vt-move [data-vault="move-hub"]')`));
+  assert.ok(await pressWords(".vt-move", "Move"));
+  assert.ok(await gone(".vt-move [data-to]"));
+  assert.deepEqual(await sent("vault.source_update"), [{ id: "vs_bw01", locality: "hub" }]);
+  assert.ok(await toastSays("Moved to cloud"));
+  assert.ok(await until(`!!document.querySelector(".vt-sync-b")`), "it can be synced now");
+  assert.equal(await words(".vt-health"), "Not synced yet");
+  assert.deepEqual(await sent("vault.source_sync"), [], "its hub syncs it by itself");
+
+  // Apple Passwords on a Mac alone: from the list's strip, the Mac picked already, the Linux machine never offered.
+  await open({ need: "none", mis: "vs_apw01" });
+  assert.match(await words('[data-vault="attention"]'), /Only syncs on a Mac/);
+  await click(".vt-strip-b");
+  assert.ok(await until(`document.querySelectorAll(".vt-move [data-node]").length === 1`));
+  await click(".vt-move .vt-pick");
+  assert.ok(await pressWords(".vt-move", "Move"));
+  assert.match(await words(".vt-move"), /Pick a Mac/, "never to none");
+  assert.deepEqual(await sent("vault.source_update"), []);
+  await click(".vt-move .vt-pick");
+  assert.ok(await pressWords(".vt-move", "Move"));
+  await until(`globalThis.__vault.sent.some(([c]) => c === "vault.source_update")`);
+  const [apple] = await sent("vault.source_update");
+  assert.deepEqual([apple.locality, apple.machine_pool.length, apple.node_settings], ["machine_pool", 1, {}]);
+  assert.ok(await gone('[data-vault="attention"]'), "and nothing waits on its owner");
+
+  // KeePassXC needs its file on each machine; one the hub refuses is said, and stays where it was.
+  await open({ src: "vs_kpx01", mis: "vs_kpx01" });
+  await click(".vt-move-b");
+  assert.ok(await until(`!!document.querySelector(".vt-move .vf-in")`));
+  assert.ok(await pressWords(".vt-move", "Move"));
+  assert.match(await words(".vt-move"), /Required/);
+  await click(".vt-move .vf-in");
+  await type("~/Archive.kdbx");
+  await run(`void (globalThis.__vault.refuse = { "vault.source_update": "no machine of the owner's" })`);
+  assert.ok(await pressWords(".vt-move", "Move"));
+  assert.ok(await until(`!!document.querySelector('.vt-move [role="alert"]:not([hidden])')?.textContent.trim()`));
+  await run(`void (globalThis.__vault.refuse = {})`);
+  assert.ok(await pressWords(".vt-move", "Move"));
+  assert.ok(await gone(".vt-move [data-to]"));
+  const moves = await sent("vault.source_update");
+  assert.deepEqual(moves[1].node_settings, { [moves[1].machine_pool[0]]: { database_path: "~/Archive.kdbx" } });
+});
+
 test("P1-3: a login kept after its source went is not edited here while a change would drop its code or notes", async () => {
   for (const path of ["bw/old-forum", "bw/wiki"]) {
     await open({ kept: "1", path });

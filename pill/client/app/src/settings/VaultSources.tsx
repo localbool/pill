@@ -1,6 +1,6 @@
 // One password manager the vault syncs from, `#/settings/vault/sources/<id>` (VS-3; redrawn in VS-3R; wiki
 // `security/vault-password-manager-sync` 5), top to bottom in the order it is asked about: whose it is and how it
-// stands, with the one press that helps (Sync now, Resume, Update credential) and the rest behind More; its figures in
+// stands, with the one press that helps (Sync now, Resume, Update credential, Move) and the rest behind More; its figures in
 // one strip; its conflicts, only while it has any; how it syncs; what it takes; the machines it syncs on; how it
 // connects; Disconnect.
 //
@@ -13,9 +13,9 @@ import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import {
   CREDENTIAL_FIELDS, EXPORT_WANTED, HEALTH_WORDS, PROVIDER_INFO, SCOPE_FIELDS, bridgeSeeded, buildCredential, credentialFixes, directionLocked, entryLine, entryTitle, exportPathOk, isMachine, keepItemsAllowed, lastSyncWords, machineTakes,
-  massHeld, nextSyncWords, pruneNodeSettings, scheduleWith, scopeNameProblem, sourceHealth, sourceNeed, sourceWritesBack, syncErrorQuiet, syncErrorWords, syncedWords, wayHasCredential, wayOfSource, websiteFilterWords,
+  massHeld, misplacedTo, moveSource, nextSyncWords, pruneNodeSettings, scheduleWith, scopeNameProblem, sourceErrorWords, sourceHealth, sourceNeed, sourceWritesBack, syncErrorQuiet, syncedWords, wayHasCredential, wayOfSource, websiteFilterWords,
 } from "@pill/sync";
-import type { Row, SourceHealth, SyncDirectionKind, SyncEvery, SyncModeKind, VaultEntry, VaultSource } from "@pill/sync";
+import type { ConnectWay, Row, SourceHealth, SyncDirectionKind, SyncEvery, SyncModeKind, VaultEntry, VaultSource } from "@pill/sync";
 import { send, useHealth, useRows } from "../sync";
 import { useModel } from "../model";
 import { Ic, str } from "../ui";
@@ -32,7 +32,7 @@ import type { GoTo } from "./Settings";
 import { plainWords } from "../shell/refusals";
 import { HubAway, NO_LINE, lineUp, refreshVault, useLineAway, useNow, useSourcesIn, vaultEntries, vaultSourcesOf } from "./vaultParts";
 import { EntryMark, ManagerMark } from "./vaultMarks";
-import { FieldWhy, Fold, SegRow, SetRow, TokenField, UnlockRow } from "./vaultForm";
+import { FieldWhy, Fold, PlainField, SegRow, SetRow, TokenField, UnlockRow } from "./vaultForm";
 import type { ListEdit } from "./vaultForm";
 import { ACCESS } from "./VaultAccess";
 import { VaultConflictSheet } from "./VaultConflictSheet";
@@ -70,7 +70,7 @@ export async function syncSource(s: VaultSource, mode: "pull" | "push" | "both" 
     }
     const out = ((a as { output?: unknown }).output ?? {}) as Record<string, unknown>;
     const err = str(out.error);
-    if (err) toast(syncErrorQuiet(err) ? { text: syncErrorWords(err) } : { text: syncErrorWords(err), tone: "fault" });
+    if (err) toast(syncErrorQuiet(err) ? { text: sourceErrorWords(s, err) } : { text: sourceErrorWords(s, err), tone: "fault" });
     else toast({ text: syncedWords(out, mode) });
     void refreshVault(true);
     return !err;
@@ -96,7 +96,8 @@ export function useOwnerMachines() {
 
 /** Where a source syncs from: the cloud, by the hub itself, or its first machine. */
 export function whereWords(s: VaultSource, nameOf: (id: string | undefined) => string): string {
-  if (s.locality === "hub") return "Cloud 24/7";
+  // One that cannot sync there is only kept there: never promised round the clock.
+  if (s.locality === "hub") return misplacedTo(s) ? "Cloud" : "Cloud 24/7";
   const first = nameOf(s.machine_pool[0]);
   return s.machine_pool.length > 1 ? `${first} +${s.machine_pool.length - 1}` : first || "No machine";
 }
@@ -251,6 +252,216 @@ export function CredentialSheet(props: { source: VaultSource | null; onClose: ()
   );
 }
 
+/** Whether a choice is taken: a check on a filled round, or the round alone. Its button says it to a screen reader. */
+export function Tick(props: { on: boolean }): JSX.Element {
+  return (
+    <span class="vt-tick" data-on={props.on ? "" : undefined} aria-hidden="true">
+      <Show when={props.on}>
+        <Ic i="i-check" class="u-ic" />
+      </Show>
+    </span>
+  );
+}
+
+/**
+ * The machines a way may sync on, each a choice with how it stands (`says`: what a probe found of its manager, while it is
+ * online), and under one picked its database where the way reads a file; with none paired, the way to pairing one.
+ */
+export function MachinePicks(props: {
+  id: string;
+  way: ConnectWay;
+  pool: readonly string[];
+  onPool: (pool: string[]) => void;
+  paths: Readonly<Record<string, string>>;
+  onPath: (node: string, path: string) => void;
+  /** By `path:<node>`. */
+  problems: Readonly<Record<string, string>>;
+  says?: (n: Row) => string | undefined;
+  onPair: () => void;
+}): JSX.Element {
+  const { machines, online, isMac } = useOwnerMachines();
+  const macOnly = () => !machineTakes(props.way, false);
+  const offered = createMemo(() => machines().filter((n) => machineTakes(props.way, isMac(n))));
+  return (
+    <Show
+      when={offered().length}
+      fallback={
+        <div class="vt-pick vt-pick-said" data-vault="no-machine">
+          <Ic i={macOnly() ? "i-laptop" : "i-server"} class="u-ic" />
+          <span class="vt-pick-t">
+            <span class="vt-pick-n">{macOnly() ? "No Mac paired yet" : "No machine paired yet"}</span>
+            <span class="vt-pick-l">{macOnly() ? "Pair the Mac you use Passwords on" : "Pair the one your file is on"}</span>
+          </span>
+          <Btn onClick={() => props.onPair()}>{macOnly() ? "Pair a Mac" : "Pair"}</Btn>
+        </div>
+      }
+    >
+      <div class="vt-ways" data-n={offered().length > 1 ? "many" : "one"} role="group" aria-labelledby={`${props.id}-pool-l`}>
+        <For each={offered()}>
+          {(n: Row) => {
+            const id = str(n.id);
+            const on = () => props.pool.includes(id);
+            return (
+              <div class="vt-wz-m" data-node={id}>
+                <button type="button" class="vt-pick" role="checkbox" aria-checked={on() ? "true" : "false"} onClick={() => props.onPool(on() ? props.pool.filter((x) => x !== id) : [...props.pool, id])}>
+                  <Ic i={isMac(n) ? "i-laptop" : "i-server"} class="u-ic" />
+                  <span class="vt-pick-t">
+                    <span class="vt-pick-n">{str(n.name) || "Machine"}</span>
+                    <span class="vt-pick-l">{online(n) ? props.says?.(n) ?? "Online" : "Offline"}</span>
+                  </span>
+                  <Tick on={on()} />
+                </button>
+                <Show when={on() && props.way === "keepass_file"}>
+                  <PlainField id={`${props.id}-p-${id}`} label={`Database on ${str(n.name) || "this machine"}`} value={props.paths[id] ?? ""} placeholder="~/Documents/Passwords.kdbx" why={props.problems[`path:${id}`]} mono onInput={(v) => props.onPath(id, v)} />
+                </Show>
+              </div>
+            );
+          }}
+        </For>
+      </div>
+    </Show>
+  );
+}
+
+/** What moves a misplaced source, as its button and its sheet say it. */
+export const moveWords = (s: VaultSource): string => (misplacedTo(s) === "hub" ? "Move to cloud" : PROVIDER_INFO[s.provider].mac ? "Move to a Mac" : "Move to a machine");
+
+/**
+ * A source kept where its manager does not run (`misplacedTo`), moved to where it does: to the hub, or to the machines
+ * picked here, the ones it named before picked already. The hub then syncs it at its next slot by itself.
+ */
+export function MoveSheet(props: { source: VaultSource | null; onClose: () => void; go: GoTo }): JSX.Element {
+  const m = useModel();
+  const { machines, online, nameOf, isMac } = useOwnerMachines();
+  const [picked, setPicked] = createSignal<string[] | null>(null);
+  const [typed, setTyped] = createSignal<Record<string, string>>({});
+  const [problems, setProblems] = createSignal<Record<string, string>>({});
+  const [busy, setBusy] = createSignal(false);
+  const [why, setWhy] = createSignal("");
+  // Held while its move is on its way: drawn moved already, the sheet still says where it goes.
+  const [going, setGoing] = createSignal<{ title: string; to: "hub" | "machine_pool"; from: string } | null>(null);
+  const to = () => going()?.to ?? (props.source ? misplacedTo(props.source) : null);
+  const title = () => going()?.title ?? (props.source ? moveWords(props.source) : "Move");
+  const from = (s: VaultSource) => going()?.from ?? whereWords(s, nameOf);
+  const way = () => (props.source ? wayOfSource(props.source) : "keepass_file");
+  const takes = createMemo(() => machines().filter((n) => machineTakes(way(), isMac(n))));
+  /** Until the owner picks: the machines it named before, else the first that takes it, one online before one not. */
+  const pool = () => {
+    const now = picked();
+    if (now) return now;
+    const was = (props.source?.machine_pool ?? []).filter((id) => takes().some((n) => n.id === id));
+    const first = takes().find(online) ?? takes()[0];
+    return was.length ? was : first ? [str(first.id)] : [];
+  };
+  const paths = () => {
+    const s = props.source;
+    return Object.fromEntries(takes().map((n) => ((id) => [id, typed()[id] ?? s?.node_settings[id]?.database_path ?? s?.settings.database_path ?? ""])(str(n.id))));
+  };
+  // Which opening an answer belongs to: the sheet closes at any time, and one that comes after changes nothing in the next.
+  let session = 0;
+  onCleanup(() => session++);
+  const close = () => {
+    session++;
+    setPicked(null);
+    setTyped({});
+    setProblems({});
+    setBusy(false);
+    setWhy("");
+    setGoing(null);
+    props.onClose();
+  };
+  const ready = () => to() === "hub" || takes().length > 0;
+  const move = async () => {
+    const s = props.source;
+    const where = to();
+    if (!s || !where || busy() || !ready()) return;
+    const nodes = where === "hub" ? [] : pool();
+    const at = paths();
+    const wrong: Record<string, string> = {};
+    if (where === "machine_pool") {
+      if (!nodes.length) wrong.machine_pool = PROVIDER_INFO[s.provider].mac ? "Pick a Mac" : "Pick a machine";
+      if (way() === "keepass_file") for (const n of nodes) if (!/\.kdbx$/i.test((at[n] ?? "").trim())) wrong[`path:${n}`] = (at[n] ?? "").trim() ? "A .kdbx file" : "Required";
+    }
+    setProblems(wrong);
+    if (Object.keys(wrong).length) return;
+    if (!lineUp()) return void setWhy(NO_LINE);
+    const mine = session;
+    const id = s.id;
+    setGoing({ title: title(), to: where, from: from(s) });
+    setBusy(true);
+    setWhy("");
+    const w = await editSource(() => keptSource(m, id), (now) => moveSource(now, where, nodes, way() === "keepass_file" ? at : {}), "Not moved");
+    if (w === true) toast({ text: where === "hub" ? "Moved to cloud" : nodes.length === 1 ? `Moved to ${nameOf(nodes[0])}` : `Moved to ${nodes.length} machines` });
+    else if (mine !== session) toast({ text: `${s.label} not moved`, tone: "fault" });
+    if (mine !== session) return;
+    if (w === true) return void close();
+    setGoing(null);
+    setBusy(false);
+    setWhy(String(w));
+  };
+  return (
+    <Sheet
+      open={!!props.source}
+      title={title()}
+      onClose={close}
+      class="vt-move"
+      foot={
+        <>
+          <Btn onClick={close}>Cancel</Btn>
+          <Btn kind="pri" aria-disabled={busy() || !ready() ? "true" : undefined} aria-busy={busy() ? "true" : undefined} onClick={() => void move()}>
+            {busy() ? "Moving" : "Move"}
+          </Btn>
+        </>
+      }
+    >
+      <div class="vt-add-f" data-to={to() ?? undefined}>
+        <Show when={props.source}>
+          {(s) => (
+            <p class="vt-whose">
+              <ManagerMark provider={s().provider} size={28} />
+              <span class="vt-whose-n">{s().label}</span>
+              <span class="vt-whose-s">{from(s())}</span>
+            </p>
+          )}
+        </Show>
+        <Show
+          when={to() === "hub"}
+          fallback={
+            <div class="vt-wz-f vt-wz-pool" data-state={problems().machine_pool ? "error" : undefined}>
+              <span class="vt-wz-l" id="vt-mv-pool-l">
+                {machineTakes(way(), false) ? "Machine" : "Mac"}
+              </span>
+              <MachinePicks
+                id="vt-mv"
+                way={way()}
+                pool={pool()}
+                onPool={(p) => (setPicked(p), setProblems((x) => ({ ...x, machine_pool: "" })))}
+                paths={paths()}
+                onPath={(n, v) => (setTyped((x) => ({ ...x, [n]: v })), setProblems((x) => ({ ...x, [`path:${n}`]: "" })))}
+                problems={problems()}
+                onPair={() => (close(), props.go("places"))}
+              />
+              <FieldWhy id="vt-mv-pool-h" why={problems().machine_pool} />
+            </div>
+          }
+        >
+          <div class="vt-pick vt-pick-said" data-vault="move-hub">
+            <Ic i="i-cloud" class="u-ic" />
+            <span class="vt-pick-t">
+              <span class="vt-pick-n">Your hub</span>
+              <span class="vt-pick-l">Syncs 24/7, no machine needed</span>
+            </span>
+          </div>
+        </Show>
+        <p class="u-note fault" role="alert" hidden={!why()}>
+          <Ic i="i-fault" class="u-ic" />
+          <span>{why()}</span>
+        </p>
+      </div>
+    </Sheet>
+  );
+}
+
 /** Said when the last thing an Apple Passwords bridge reads by would go: with none it reads nothing. */
 const KEEP_SEED = "Keep a website or an export file";
 
@@ -365,15 +576,17 @@ function MachinePool(props: { source: VaultSource; edit: (edit: SourceEdit) => P
 /** The states a source's head says in the fault's colour: what stops it, or waits on the owner. */
 const HEALTH_BAD: ReadonlySet<SourceHealth> = new Set<SourceHealth>(["halted", "held", "behind", "failing", "conflicts"]);
 
+/** The source `id` as the copy has it, with its row's own revision. */
+function keptSource(m: ReturnType<typeof useModel>, id: string): RowAt<VaultSource> | null {
+  const ws = m.workspace();
+  const row = vaultSourcesOf(ws).find((s) => s.id === id);
+  return row ? { row, rev: revOf(ws) } : null;
+}
+
 export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
   const m = useModel();
   if (vaultEntries() === null) void refreshVault();
-  /** The source `id` as the copy has it, with its row's own revision. */
-  const kept = (id: string): RowAt<VaultSource> | null => {
-    const ws = m.workspace();
-    const row = vaultSourcesOf(ws).find((s) => s.id === id);
-    return row ? { row, rev: revOf(ws) } : null;
-  };
+  const kept = (id: string) => keptSource(m, id);
   // As it will stand once the changes made here are in: every control reads it, and the next change is made to it.
   const source = createMemo(() => ((at) => at && sourceAhead(at))(kept(props.id)));
   // Read from the model, never from a memo: changes still waiting go out once this page is left, and its memos stop with it.
@@ -388,6 +601,7 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
   const [syncing, setSyncing] = createSignal<"" | "both" | "push">("");
   const [pausing, setPausing] = createSignal(false);
   const [cred, setCred] = createSignal(false);
+  const [moving, setMoving] = createSignal(false);
   const [resolving, setResolving] = createSignal<VaultEntry | null>(null);
   const [disconnecting, setDisconnecting] = createSignal(false);
   const [keepItems, setKeepItems] = createSignal(true);
@@ -463,19 +677,22 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
   const back = () => source()!.locality === "machine_pool" && machines().some((n) => source()!.machine_pool.includes(str(n.id)) && online(n));
   const stale = () => back() && ["machine_away", "machine_went_away"].includes(source()!.status.last_error_code ?? "");
   const bad = () => HEALTH_BAD.has(health()) && !stale();
-  const words = () => (health() === "conflicts" || !bad() ? "" : syncErrorWords(source()!.status.last_error_code)) || sourceNeed(source()!, now())?.words || HEALTH_WORDS[health()];
-  // The one thing to press: a sign-in refused is fixed by its credential, a paused source by Resume, any other synced.
-  const lead = (): "credential" | "resume" | "sync" => (source()!.paused ? "resume" : source()!.status.halted && credentialFixes(source()!) ? "credential" : "sync");
+  const words = () => (health() === "conflicts" || !bad() ? "" : sourceErrorWords(source()!)) || sourceNeed(source()!, now())?.words || HEALTH_WORDS[health()];
+  // The one thing to press: a sign-in refused is fixed by its credential, a paused source by Resume, one kept where it cannot sync moved, any other synced.
+  const lead = (): "credential" | "resume" | "move" | "sync" => (source()!.paused ? "resume" : misplacedTo(source()!) ? "move" : source()!.status.halted && credentialFixes(source()!) ? "credential" : "sync");
   const owed = () => source()!.status.pending_writebacks + source()!.status.failed_writebacks;
   const act = (v: string) => {
     if (v === "sync") void run("both");
     else if (v === "push") void run("push");
     else if (v === "pause") void pause();
     else if (v === "credential") setCred(true);
+    else if (v === "move") setMoving(true);
   };
   const more = () => [
-    ...(lead() === "sync" || source()!.paused ? [] : [{ value: "sync", label: "Sync now", icon: "i-loop" }]),
-    ...(owed() && !source()!.paused ? [{ value: "push", label: "Send changes now", icon: "i-upl" }] : []),
+    ...(source()!.paused && misplacedTo(source()!) ? [{ value: "move", label: moveWords(source()!), icon: misplacedTo(source()!) === "hub" ? "i-cloud" : PROVIDER_INFO[source()!.provider].mac ? "i-laptop" : "i-server" }] : []),
+    // Nothing is sent or read where its manager does not run: a sync is offered again once it has moved.
+    ...(lead() === "sync" || source()!.paused || misplacedTo(source()!) ? [] : [{ value: "sync", label: "Sync now", icon: "i-loop" }]),
+    ...(owed() && !source()!.paused && !misplacedTo(source()!) ? [{ value: "push", label: "Send changes now", icon: "i-upl" }] : []),
     ...(wayHasCredential(way()) && lead() !== "credential" ? [{ value: "credential", label: "Update credential", icon: "i-key" }] : []),
     ...(source()!.paused ? [] : [{ value: "pause", label: "Pause", icon: "i-pause" }]),
   ];
@@ -509,6 +726,11 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
                   <Show when={lead() === "resume"}>
                     <Btn kind="pri" icon="i-play" aria-busy={pausing() ? "true" : undefined} aria-disabled={pausing() ? "true" : undefined} onClick={() => void pause()}>
                       Resume
+                    </Btn>
+                  </Show>
+                  <Show when={lead() === "move"}>
+                    <Btn kind="pri" class="vt-move-b" onClick={() => setMoving(true)}>
+                      {moveWords(s())}
                     </Btn>
                   </Show>
                   <Show when={lead() === "sync"}>
@@ -632,7 +854,8 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
                 </LRows>
               </LSection>
 
-              <Show when={s().locality === "machine_pool"}>
+              {/* No order of machines mends one that syncs on none of them. */}
+              <Show when={s().locality === "machine_pool" && !misplacedTo(s())}>
                 <LSection name="Machines" class="vt-sec" data={{ "data-vault": "source-pool" }}>
                   <MachinePool source={s()} edit={edit} />
                 </LSection>
@@ -684,6 +907,7 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
                 </Show>
               </Confirm>
               <CredentialSheet source={cred() ? s() : null} onClose={() => setCred(false)} />
+              <MoveSheet source={moving() ? s() : null} onClose={() => setMoving(false)} go={props.go} />
               <VaultConflictSheet entry={resolving()} onClose={() => setResolving(null)} />
             </>
           )}

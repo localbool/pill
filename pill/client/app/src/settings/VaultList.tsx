@@ -29,7 +29,7 @@ import { LActs, LPage, LRow, LRows } from "./DetailParts";
 import type { GoTo } from "./Settings";
 import { EntryMark, ManagerGlyph, ManagerMark } from "./vaultMarks";
 import { HubAway, refreshVault, syncStateBad, syncStateWords, useLineAway, useNow, useSourcesIn, vaultEntries, vaultFault, vaultSourcesOf, vaultSyncEnabled } from "./vaultParts";
-import { CredentialSheet, useOwnerMachines, whereWords } from "./VaultSources";
+import { CredentialSheet, MoveSheet, useOwnerMachines, whereWords } from "./VaultSources";
 import { AddSheet } from "./VaultAdd";
 import { VaultSourceWizard } from "./VaultSourceWizard";
 import { VaultConflictSheet } from "./VaultConflictSheet";
@@ -68,6 +68,7 @@ export function VaultList(props: { go: GoTo }): JSX.Element {
   const [wizard, setWizard] = createSignal(false);
   const [resolving, setResolving] = createSignal<VaultEntry | null>(null);
   const [credential, setCredential] = createSignal<string>("");
+  const [moving, setMoving] = createSignal<string>("");
   const [shown, setShown] = createSignal(VAULT_PAGE);
   const typed = () => query().trim();
 
@@ -98,6 +99,7 @@ export function VaultList(props: { go: GoTo }): JSX.Element {
 
   const fix = (n: SourceNeed) => {
     if (n.act === "credential") return void setCredential(n.source.id);
+    if (n.act === "move") return void setMoving(n.source.id);
     if (n.act === "conflicts") {
       const mine = conflicts().filter((e) => e.source_id === n.source.id);
       if (mine.length === 1) return void setResolving(mine[0]!);
@@ -213,6 +215,7 @@ export function VaultList(props: { go: GoTo }): JSX.Element {
         <VaultSourceWizard open={wizard()} onClose={() => setWizard(false)} go={props.go} />
         <VaultConflictSheet entry={resolving()} onClose={() => setResolving(null)} />
         <CredentialSheet source={sources().find((s) => s.id === credential()) ?? null} onClose={() => setCredential("")} />
+        <MoveSheet source={sources().find((s) => s.id === moving()) ?? null} onClose={() => setMoving("")} go={props.go} />
       </Show>
     </LPage>
   );
@@ -273,7 +276,7 @@ function Tabs(props: { active: TabId; count: (id: TabId) => number; onPick: (id:
 
 // ---- The strip over the ledger ----
 
-const FIX: Readonly<Record<SourceNeed["act"], string>> = { credential: "Update credential", conflicts: "Resolve", review: "Review" };
+const FIX: Readonly<Record<SourceNeed["act"], string>> = { credential: "Update credential", conflicts: "Resolve", move: "Move", review: "Review" };
 
 /** What needs the owner: one source and its fix, or how many do and the way to them. */
 function NeedStrip(props: { needs: SourceNeed[]; onFix: (n: SourceNeed) => void; onAll: () => void }): JSX.Element {
