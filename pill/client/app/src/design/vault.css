@@ -1405,6 +1405,10 @@ html[data-u-at="phone"] .vt-tf-in {
   flex: 1 1 auto;
   padding: 0 6px;
 }
+html[data-u-at="phone"] .vt-kinds.u-seg > button {
+  flex: 1 1 auto;
+  padding: 0 4px;
+}
 .vt-docs.u-btn {
   text-decoration: none;
 }

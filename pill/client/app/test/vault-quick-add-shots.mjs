@@ -89,7 +89,9 @@ try {
   };
   const type = (text) => app.send("Input.insertText", { text });
   const fill = (sel, v) => app.run(`(() => { const i = document.querySelector(${J(sel)}); Object.getOwnPropertyDescriptor(Object.getPrototypeOf(i), 'value').set.call(i, ${J(v)}); i.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`);
-  const open = async (draft = "") => {
+  const open = async (draft = "", fresh = "") => {
+    // A new discussion's draft too, before the page is read again: a page open keeps its own over one written under it.
+    await app.run(`(localStorage.setItem(${J(`pill:draft:new:${project}`)}, ${J(fresh)}), true)`);
     await app.run(`(${draft ? `localStorage.setItem(${J(`pill:draft:${thread}`)}, ${J(draft)})` : `localStorage.removeItem(${J(`pill:draft:${thread}`)})`}, true)`);
     await app.send("Page.reload", { ignoreCache: false });
     await sleep(500);
@@ -166,8 +168,8 @@ try {
     },
     sent: async () => {
       // Sent from a new discussion's composer, as a member sends it: its own bubble, in the thread it makes.
-      await open();
-      await app.run(`(localStorage.setItem(${J(`pill:draft:new:${project}`)}, ${J(DRAFT)}), __pill.go(${J({ project, screen: { kind: "new" } })}), true)`);
+      await open("", DRAFT);
+      await app.run(`(__pill.go(${J({ project, screen: { kind: "new" } })}), true)`);
       await app.until(`document.querySelectorAll('.th.fresh .rte .ich[data-type="vault"]').length === 4`, 10_000);
       await app.run(`(document.querySelector('form.comp').requestSubmit(), true)`);
       await app.until(`location.hash.includes('thr_') && document.querySelectorAll('.msgs .ech[data-vault]').length >= 4 && !!document.querySelector('.msgs .ech[data-vault] use[href="#i-card"]')`, 15_000);

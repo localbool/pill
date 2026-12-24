@@ -772,7 +772,7 @@ test("the legacy notice is gone, and the part takes its place", () => {
   // P1-3: words that look like a secret are never kept as a draft while a secret ask is open, and a held send clears it.
   // Read with each long paste's words in place of its chip, and its pastes kept off the device with it.
   assert.match(comp, /const held = secretLooking\(words\);[\s\S]{0,600}?keepDraft\(shownKey, held \? "" : words\);\s*if \(held\) clearPastes\(shownKey\);/);
-  assert.match(comp, /const secretLooking = \(words: string\) => !!props\.thread && !!openSecretAsk\(\) && looksSecret\(wordsExpanded\(words, shownKey\)\);/);
+  assert.match(comp, /const secretLooking = \(words: string\) => !!props\.thread && !!openSecretAsk\(\) && looksSecret\(withoutVaultChips\(wordsExpanded\(words, shownKey\)\)\);/);
   assert.match(comp, /guardSecretWords\(props\.thread, going, !!openSecretAsk\(\)\)\) \{\s*\/\/[^\n]*\n\s*keepDraft\(shownKey, ""\);\s*clearPastes\(shownKey\);/);
   // openSecretAsk is declared before keepTyped reads it (no use before its declaration as the composer starts).
   assert.ok(comp.indexOf("const openSecretAsk") < comp.indexOf("const keepTyped"));

@@ -876,7 +876,7 @@ test("Step 4 P2-1, M1, M2, M5: a secret asked for holds the spoken send; a refus
   assert.match(composer, /sendDisabled=\{hubUpdating\(\) \|\| !!editing\(\) \|\| !!openSecretAsk\(\)\}/);
   assert.match(composer, /if \(take && \(editing\(\) \|\| openSecretAsk\(\)\)\) return false;/);
   // P2-1 (b): a secret asked for since Send holds words that look like one, read live at the send.
-  assert.match(composer, /if \(dictation && looksSecret\(expandInlinePastes\(text, pasted\)\.text\) && untrack\(m\.asks\)\.some\(\(a\) => str\(a\.thread\) === thread && hasOpenSecret\(a\)\)\) return Promise\.resolve\(HELD_AS_SECRET\);/);
+  assert.match(composer, /if \(dictation && looksSecret\(withoutVaultChips\(expandInlinePastes\(text, pasted\)\.text\)\) && untrack\(m\.asks\)\.some\(\(a\) => str\(a\.thread\) === thread && hasOpenSecret\(a\)\)\) return Promise\.resolve\(HELD_AS_SECRET\);/);
   const UploadSend = src("thread/UploadSend.tsx");
   assert.match(UploadSend, /if \(!failed\(\) \|\| props\.item\.error\(\) === HELD_AS_SECRET\) return false;/, "held: Edit and Cancel, no Retry");
   assert.match(UploadSend, /return !d \|\| d\.state\(\) === "done" \|\| d\.active\(\) \|\| d\.canRetry\(\);/, "M4");

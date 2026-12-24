@@ -5,7 +5,7 @@
 //
 // The keys are the field's: Up and Down walk the rows, Enter takes one, Escape closes and gives the words the focus back.
 
-import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, untrack } from "solid-js";
 import { Portal } from "@solidjs/web";
 import type { JSX } from "@solidjs/web";
 import { Command, CommandInput, CommandItem, CommandList } from "@ui-sdk/solid/command";
@@ -67,6 +67,22 @@ function Picker(props: VaultPickerProps): JSX.Element {
     const e = all().find((x) => x.name === value);
     if (e) props.onPick({ name: e.name, label: entryTitle(e), kind: e.kind });
   };
+  // The row Enter takes: the first found, until the member moves to another (a list read again leaves them there). Never
+  // Add by default while the vault is still read: it stands alone then, and the first entry takes its place.
+  const [lit, setLit] = createSignal<string | null>(null, { ownedWrite: true });
+  let moved = false;
+  let was = "";
+  createEffect(
+    () => ({ q: query(), reading: state() === "reading", rows: [...found().slice(0, VAULT_PAGE).map((e) => e.name), ...(owner() ? [ADD] : [])] }),
+    ({ q, reading, rows }) => {
+      if (q !== was) moved = false;
+      was = q;
+      const now = untrack(lit);
+      if (moved && now !== null && rows.includes(now)) return;
+      moved = false;
+      setLit(reading ? null : (rows[0] ?? null));
+    },
+  );
   // Words typed start again at the top.
   createEffect(query, () => box?.querySelector<HTMLElement>(".vpk-s")?.scrollTo({ top: 0 }));
   return (
@@ -103,7 +119,19 @@ function Picker(props: VaultPickerProps): JSX.Element {
           );
         }}
       >
-        <Command class="vpk-c" query={query()} onQueryChange={(q: string) => setQuery(q)} filter={() => true} onAction={(v: string) => pick(v)}>
+        <Command
+          class="vpk-c"
+          value={lit()}
+          onValueChange={(v: string | null, details: { reason: string }) => {
+            if (details.reason !== "list-navigation" && details.reason !== "item-hover") return;
+            moved = true;
+            setLit(v);
+          }}
+          query={query()}
+          onQueryChange={(q: string) => setQuery(q)}
+          filter={() => true}
+          onAction={(v: string) => pick(v)}
+        >
           <div class="vpk-f">
             <Ic i="i-search" class="ic s" />
             <CommandInput aria-label="Search vault" placeholder="Search vault" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go" />

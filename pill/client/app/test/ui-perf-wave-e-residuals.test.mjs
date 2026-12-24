@@ -378,7 +378,7 @@ test("Step 4 Composer: a kept brief's rest is added where words are sent now, an
   assert.ok(composerSrc.indexOf("return void sendLater(how,") < composerSrc.indexOf("withKeptTail(props.thread, said0)"), "never consumed before a deferred send");
   // The words are completed from the kept brief first thing in dispatch, right after a spoken send's secret hold (#50045), which reads
   // each long paste's words in place of its chip.
-  assert.match(composerSrc, /dispatch = \(text, inline\) => \{\n(?:\s+\/\/[^\n]*\n)*\s+if \(dictation && looksSecret\(expandInlinePastes\(text, pasted\)\.text\)[^\n]*return Promise\.resolve\(HELD_AS_SECRET\);\n\s+const words = withKeptTail\(thread, compose\(text\)\);/);
+  assert.match(composerSrc, /dispatch = \(text, inline\) => \{\n(?:\s+\/\/[^\n]*\n)*\s+if \(dictation && looksSecret\(withoutVaultChips\(expandInlinePastes\(text, pasted\)\.text\)\)[^\n]*return Promise\.resolve\(HELD_AS_SECRET\);\n\s+const words = withKeptTail\(thread, compose\(text\)\);/);
   assert.match(composerSrc, /says whether it asked for the removal/);
   const up = source("thread/uploadSend.ts");
   assert.match(up, /const heldInThread = \(i: OutgoingInput, thread: string\): boolean =>\n\s+!i\.thread && !!i\.newThread && i\.newThread\.id === thread && i\.newThread\.made\(\) && !i\.newThread\.landed\(\) && items\(\)\.some\(\(j\) => j\.thread === thread\);/);
