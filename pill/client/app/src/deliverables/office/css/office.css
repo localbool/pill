@@ -66,7 +66,9 @@
    panel), in the interface's 13px, as Replace and All beside it, and 1px up on their line: a browser stands it on the
    line of the 16px that is typed there. */
 .dlv-mfind .dlv-input::placeholder{color:var(--u-text-2);font:var(--u-t-ui);opacity:1;transform:translateY(-1px)}
-/* Replace and All, pressed or with the keys on them: the step a pointer shows, on the face alone. */
+/* Replace and All, pressed or with the keys on them: the step a pointer shows, on the face alone (in Light the deeper one,
+   as every control's that has a face at rest). */
+html[data-mode="paper"] .dlv .dlv-mfind .dlv-mfind-act{--dlv-over:color-mix(in srgb,var(--u-text) 14%,var(--u-ground))}
 .dlv .dlv-mfind .dlv-btn.dlv-mfind-act:is(:active,:focus-visible):not(:disabled){background-color:var(--dlv-over)}
 /* On a short, wide surface (`data-short-wide`: a phone on its side, a low split) the one bar holds the Replace too, after
    the Find, each field half of what the buttons leave. The bar is 44px: a field's face is 32px in it, as a button's is,
@@ -103,5 +105,7 @@
 /* A workbook's Find on a phone: its formula bar gives way, so the grid starts right under the Find, as Sheets does. */
 .dlv-office-sheet[data-find-mobile=true] .dlv-formula{display:none}
 
+/* The count reads in its own order (`2 / 8`) right to left too, as the phone's does above. */
+.dlv-docfind-count,.dlv-ss-find-n,.dlv-sp-find-n{unicode-bidi:plaintext}
 /* A Find's count is drawn only once there is one: no blank before anything is typed, at any width. */
 .dlv-docfind .dlv-docfind-count:empty,.dlv-ss-find .dlv-ss-find-n:empty,.dlv-sp-find .dlv-sp-find-n:empty{display:none;min-width:0;margin:0}

@@ -245,7 +245,7 @@ describe("Iter 3B: smooth saved ink, Annotations rows, zoom keys (no page)", () 
     assert.match(css, /\.pdfe-rail\[data-annots\]\{width:232px\}/);
     assert.match(css, /@media \(pointer:coarse\)\{[^@]*\.pdfe-outline-go,\.pdfe-annot-go\{min-height:44px\}\s*\.pdfe-annot-del\{width:44px;min-height:44px\}/);
     // Where the keys are is a tone, never a ring (design/no-focus-outline.css takes every one off).
-    assert.match(css, /\.pdfe-annot-go:focus-visible\{background-color:var\(--dlv-over,var\(--u-control\)\)\}/);
+    assert.match(css, /:is\(\.pdfe-outline-go,\.pdfe-annot-go\):focus-visible\{background-color:color-mix\(in srgb,var\(--u-text\) 12%,transparent\)\}/);
     assert.match(css, /\.pdfe-annot-del:focus-visible\{background-color:var\(--dlv-over,var\(--u-control\)\);color:var\(--u-text\)\}/);
   });
 });

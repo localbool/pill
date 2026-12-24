@@ -218,6 +218,8 @@ html[data-mode="paper"] .dlv .dlv-sp-menubar{--dlv-over:color-mix(in srgb,var(--
 .dlv-tool.dlv-sp-case>span{font:600 13px/1 var(--u-sans);letter-spacing:0}
 .dlv-tool.dlv-sp-find-more>.ic{transition:transform .15s cubic-bezier(.2,.8,.2,1)}
 .dlv-tool.dlv-sp-find-more[aria-expanded=true]>.ic{transform:rotate(90deg)}
+/* Open, it turns and takes no disc, as Docs' and a phone's: the row it opened says the rest. */
+.dlv-tool.dlv-sp-find-more[aria-expanded=true]:not(:focus-visible,:active){background-color:transparent}
 [dir=rtl] .dlv-tool.dlv-sp-find-more:not([aria-expanded=true])>.ic{transform:scaleX(-1)}
 .dlv-tool.dlv-sp-find-btn{flex:none;padding:0 10px;background-color:var(--u-step);color:var(--u-text);font:var(--u-t-ui)}
 @media (hover:hover){.dlv-tool.dlv-sp-find-btn:hover:not(:disabled,[aria-pressed=true]){background-color:var(--dlv-over)}}

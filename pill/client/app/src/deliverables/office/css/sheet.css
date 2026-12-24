@@ -81,7 +81,7 @@
 .dlv-ss-find-row>.dlv-input{flex:1 1 auto;min-width:0;min-height:32px;padding:0 14px;background-color:var(--dlv-well);border-radius:var(--u-r-pill)}
 /* While the panel is open the toolbar's own Find gives way to it: one field, one count. */
 .dlv-sheet-tools .dlv-sheet-find[hidden]{display:none}
-.dlv-ss-find-n{flex:none;min-inline-size:56px;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums;text-align:end}
+.dlv-ss-find-n{flex:none;min-inline-size:56px;margin-inline:4px 2px;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums;text-align:end}
 .dlv-ss-find-act{flex:none;min-height:32px;padding:0 12px}
 .dlv-ss-find-opts{flex-wrap:wrap;row-gap:4px}
 .dlv-ss-find .dlv-tool.dlv-ss-opt{min-height:28px;padding:0 10px;color:var(--u-text-2);font:var(--u-t-small)}

@@ -50,7 +50,7 @@ const lined = (body) => decls(body).some(([p, v]) =>
   (p === "box-shadow" && splitList(v).some(line)) ||
   (/^border(?:-(?:top|right|bottom|left|(?:block|inline)(?:-start|-end)?))?$/.test(p) && /\b(?:solid|dashed|dotted|double)\b/.test(v) && /(?<![\w.])(?:\d*\.)?\d*[1-9]\d*(?:\.\d+)?(?:px|r?em)|\b(?:thin|medium|thick)\b/.test(v) && !/\btransparent\b/.test(bare(v))) ||
   (/^(?:border.*|outline)-width$/.test(p) && /[1-9]|thin|medium|thick/.test(v)) ||
-  (p === "outline" && !/^(?:0|none)/.test(v)));
+  (p === "outline" && !/^(?:0(?![.\d])|none)/.test(v)));
 /** A corner under 12px: neither a pill nor a soft panel. */
 const tight = (body) => decls(body).some(([p, v]) => /^border-(?:.*-)?radius$/.test(p) && /(?<![\d.])(?:[1-9]|1[01])(?:\.\d+)?px/.test(v) && v !== "calc(var(--pdfe-act)/2 + 4px)");
 const parts = (sel) => splitList(sel);
@@ -68,6 +68,8 @@ const CORNER = {
   // A finger's choice on a track: its clear edge is 8px over and 2px beside, so a round end is 14px past each.
   ".dlv :is([data-strip],.dlv-office-tools) .dlv-office-viewswitch>.dlv-tool": "16px/22px",
   ".dla .dla-tools .dla-seg>.dla-tool": "16px/22px",
+  // The same for a PDF's text size: 6px over and under, nothing beside.
+  ":is(.dla,.dlv-bottom,.dlv-bar-slot) .pdfe-size .pdfe-size-pick select": "16px/22px",
 };
 
 test("no local corner or ring token: a control's shape is the kit's", () => {
@@ -82,14 +84,14 @@ test("a tight corner, a ring or a 1px box is drawn only by what is listed, each 
 });
 
 test("a line is seen however it is written, and what draws none is not", () => {
-  for (const b of ["box-shadow:0 0 0 1px red", "box-shadow:inset 0 0 0 2px var(--u-rule)", "box-shadow:inset 0 -1px 0 var(--u-rule)", "box-shadow:inset 1px 0 0 red", "box-shadow:0 1px 0 red", "box-shadow:0 8px 16px -8px #000,0 0 0 1px red", "box-shadow:color-mix(in srgb,red 8%,blue) 0 0 0 1px", "border:1px solid red", "border:solid 1px red", "border-top:red dashed 1px", "border-inline-start:2px dotted #A9AAA2", "border:3px double red", "border:.5px solid red", "border:thin solid red", "border-bottom:1px solid color-mix(in srgb,var(--u-text) 8%,transparent)", "box-shadow:1px 0 0 color-mix(in srgb,var(--u-text) 14%,transparent)", "border-width:0 1.5px", "outline:1px solid red", "outline-width:1.5px", "box-shadow:color-mix(in srgb,rgb(0,0,0) 20%,transparent) 0 0 0 1px,0 2px 4px #000", "box-shadow:0 2px 4px #000,color-mix(in srgb,var(--u-text) 8%,rgb(0 0 0/.2)) 0 1px 0", "box-shadow:0 0 0 .1em red", "border:0.1rem solid red", "border:.125em solid red", "border-inline-end:solid 1rem red"]) assert.ok(lined(b), b);
-  for (const b of ["box-shadow:none", "box-shadow:0 0 0 0 red", "box-shadow:0 0 0 transparent", "box-shadow:0 8px 24px -12px var(--shade)", "box-shadow:var(--u-shadow-float)", "border:0", "border:0 solid red", "border:none", "border:6px solid transparent", "border-block:solid 8px transparent", "border-width:0", "border-radius:12px", "outline:0", "outline:none", "outline-width:0", "outline-offset:-2px", "box-shadow:color-mix(in srgb,rgb(0,0,0) 20%,transparent) 0 2px 4px,0 8px 24px #000", "border:0rem solid red", "border:0.0em solid red", "border:.5rem solid transparent"]) assert.ok(!lined(b), b);
+  for (const b of ["box-shadow:0 0 0 1px red", "box-shadow:inset 0 0 0 2px var(--u-rule)", "box-shadow:inset 0 -1px 0 var(--u-rule)", "box-shadow:inset 1px 0 0 red", "box-shadow:0 1px 0 red", "box-shadow:0 8px 16px -8px #000,0 0 0 1px red", "box-shadow:color-mix(in srgb,red 8%,blue) 0 0 0 1px", "border:1px solid red", "border:solid 1px red", "border-top:red dashed 1px", "border-inline-start:2px dotted #A9AAA2", "border:3px double red", "border:.5px solid red", "border:thin solid red", "border-bottom:1px solid color-mix(in srgb,var(--u-text) 8%,transparent)", "box-shadow:1px 0 0 color-mix(in srgb,var(--u-text) 14%,transparent)", "border-width:0 1.5px", "outline:1px solid red", "outline:0.1rem solid red", "outline:0.5px solid red", "outline-width:1.5px", "box-shadow:color-mix(in srgb,rgb(0,0,0) 20%,transparent) 0 0 0 1px,0 2px 4px #000", "box-shadow:0 2px 4px #000,color-mix(in srgb,var(--u-text) 8%,rgb(0 0 0/.2)) 0 1px 0", "box-shadow:0 0 0 .1em red", "border:0.1rem solid red", "border:.125em solid red", "border-inline-end:solid 1rem red"]) assert.ok(lined(b), b);
+  for (const b of ["box-shadow:none", "box-shadow:0 0 0 0 red", "box-shadow:0 0 0 transparent", "box-shadow:0 8px 24px -12px var(--shade)", "box-shadow:var(--u-shadow-float)", "border:0", "border:0 solid red", "border:none", "border:6px solid transparent", "border-block:solid 8px transparent", "border-width:0", "border-radius:12px", "outline:0", "outline:0 solid red", "outline:0px solid red", "outline:none", "outline-width:0", "outline-offset:-2px", "box-shadow:color-mix(in srgb,rgb(0,0,0) 20%,transparent) 0 2px 4px,0 8px 24px #000", "border:0rem solid red", "border:0.0em solid red", "border:.5rem solid transparent"]) assert.ok(!lined(b), b);
 });
 
 test("where the keys are is a tone step, never an outline: no sheet of the surface's own, a deck's, a sheet's, a PDF's or a view's draws a dead one", () => {
   // (design/no-focus-outline.css takes every focus ring off with `!important`, so one written here is never seen.)
   const OWN = ["deliverables.css", "office/css/deck.css", "office/css/sheet.css", "office/css/sheet-po2b.css", "office/slides-parity.css", "pdf/pdf-editor.css", "adapters/adapters.css"];
-  const rings = RULES.filter((r) => OWN.includes(r.name) && parts(r.sel).some((x) => /:focus(?:-visible)?(?![-\w])/.test(x.replace(/:not\([^)]*\)/g, ""))) && decls(r.body).some(([p, v]) => /^outline(?:-width|-style)?$/.test(p) && !/^(?:0|none)/.test(v)));
+  const rings = RULES.filter((r) => OWN.includes(r.name) && parts(r.sel).some((x) => /:focus(?:-visible)?(?![-\w])/.test(x.replace(/:not\([^)]*\)/g, ""))) && decls(r.body).some(([p, v]) => /^outline(?:-width|-style)?$/.test(p) && !/^(?:0(?![.\d])|none)/.test(v)));
   assert.deepEqual(rings.map((r) => `${r.name}: ${r.sel}`), []);
   const tint = (sel) => RULES.filter((r) => r.name === "deliverables.css" && r.sel === sel).map((r) => r.body);
   assert.deepEqual(tint(".dlv :is(.dlv-tool,.dla-tool):focus-visible:not(.is-primary,.dlv-sp-present-btn):not([aria-pressed=true],[aria-checked=true]):not([aria-expanded=true])"), ["background-color:var(--dlv-over);color:var(--u-text)"], "a tool: the step a pointer on it shows");
@@ -104,7 +106,7 @@ test("where the keys are is a tone step, never an outline: no sheet of the surfa
   // Whether each step shows, on a track as in a row, is measured: deliverables-pill-faces-browser.test.mjs.
   for (const r of RULES) if (/\.(?:dlv|dla)-tool\b[^{]*:focus-visible/.test(r.sel)) assert.doesNotMatch(r.body, /background:|box-shadow|border/, `${r.sel}: its fill alone, inside a finger's 32px face`);
   // The rest that a finger's plate may hold: each has a step of its own, and it is the fill alone (its corner may be said).
-  const KEYS = ["dlv-icon-btn", "dlv-btn", "dlv-retry", "dlv-was-h", "dla-review-chip", "dla-track", "dla-pin", "dla-viewport", "dla-pdf-view", "dla-grid", "dla-plain", "dla-code-host", "pdfe-tool", "pdfe-chip", "pdfe-mini", "pdfe-swatch", "pdfe-size-pick", "pdfe-mark", "pdfe-mark-words", "pdfe-obj", "pdfe-act", "pdfe-pop-ink", "pdfe-rail-page", "pdfe-thumb-page", "pdfe-outline-go", "pdfe-annot-go", "pdfe-annot-del"];
+  const KEYS = ["dlv-icon-btn", "dlv-btn", "dlv-retry", "dlv-was-h", "dla-review-chip", "dla-track", "dla-track-note", "dla-pin", "dla-viewport", "dla-pdf-view", "dla-grid", "dla-plain", "dla-code-host", "pdfe-tool", "pdfe-chip", "pdfe-mini", "pdfe-swatch", "pdfe-size-pick", "pdfe-mark", "pdfe-mark-words", "pdfe-obj", "pdfe-act", "pdfe-pop-ink", "pdfe-rail-page", "pdfe-thumb-page", "pdfe-outline-go", "pdfe-annot-go", "pdfe-annot-del"];
   const focused = RULES.filter((r) => OWN.includes(r.name) && /:focus-visible/.test(r.sel.replace(/:not\([^)]*\)/g, "")));
   for (const k of KEYS) {
     const own = focused.filter((r) => new RegExp(`\\.${k}(?![\\w-])`).test(r.sel));

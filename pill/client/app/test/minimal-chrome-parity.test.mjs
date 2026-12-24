@@ -18,7 +18,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { atRuleHolding } from "./css-selectors.mjs";
+import { atRuleHolding, splitList } from "./css-selectors.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(HERE, "../src/deliverables");
@@ -202,9 +202,11 @@ test("Step 4: the plate under a finger only, fills as colours, Docs folds, a sav
   assert.equal(adapters.indexOf(".dla :is(.dla-tools,.pdfe-bar) .dla-tool{"), adapters.lastIndexOf(".dla :is(.dla-tools,.pdfe-bar) .dla-tool{"), "one plate rule");
   assert.match(adapters, /\.dla \.dla-stepper input\[type\]\{background:none;box-shadow:none\}/, "V1(a): outweighs `.dla input[type=number]`");
   // P1-2: no plated control's state writes the `background` shorthand (it resets `background-clip`).
-  const plated = /\.(dlv-icon-btn|dlv-btn|dlv-tool|dlv-rev-btn|dlv-tab|dlv-mb-t|dlv-docs-menu|dlv-sheet-stat-pick|dla-tool|pdfe-tool|pdfe-chip|dlv-notes-btn|dlv-compare-btn)\b/;
+  const plated = /\.(dlv-icon-btn|dlv-btn|dlv-tool|dlv-rev-btn|dlv-tab|dlv-mb-t|dlv-docs-menu|dlv-sheet-stat-pick|dla-tool|pdfe-tool|pdfe-chip|dlv-notes-btn|dlv-compare-btn|dla-review-chip|pdfe-swatch)\b/;
+  // (A ::before or ::after has no plate: a swatch's is the colour itself.)
+  const own = (sel) => splitList(sel).some((x) => plated.test(x) && !/::(?:before|after)$/.test(x));
   for (const [name, css] of [["deliverables.css", surface], ["document.css", docCss], ["sheet.css", sheetCss], ["sheets-parity.css", sheetsCss], ["slides-parity.css", slidesCss], ["docs-parity.css", docsCss], ["adapters.css", adapters], ["pdf-editor.css", pdfCss]])
-    for (const m of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) if (plated.test(m[1])) assert.doesNotMatch(m[2], /(^|;)background:(var\(|none|transparent|color-mix\()/, `${name}: ${m[1].trim()} writes background-color`);
+    for (const m of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) if (own(m[1].trim())) assert.doesNotMatch(m[2], /(^|;)background:(var\(|none|transparent|color-mix\()/, `${name}: ${m[1].trim()} writes background-color`);
   assert.match(surface, /\.dlv \.dlv-sheet-stat-pick\{\s*box-sizing:border-box;border:6px solid transparent/, "the stat picker's plate outweighs its own `border:0`");
   // P1-3: the fold comes after the bar's own rule.
   assert.ok(docsCss.indexOf("@container (max-width: 1024px){\n  .dlv-docs-menubar{display:none}") > docsCss.indexOf(".dlv-docs-menubar{display:flex"), "the fold outweighs the bar by coming later");

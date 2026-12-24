@@ -49,9 +49,13 @@
 .dla-seg>.dla-tool[aria-pressed="true"]{color:var(--u-text);font:var(--u-t-name)}
 .dla-seg+.dla-readout{margin-inline-start:2px}
 /* Where the keys are is a tone, never a ring (design/no-focus-outline.css). What scrolls or pans under them (a picture's
-   stage, a PDF's, a table, a text) is its ground a shade off; a timeline, a step on from its own fill. */
-.dla :is(.dla-viewport,.dla-pdf-view,.dla-grid,.dla-plain,.dla-code-host)[tabindex]:focus-visible{background-color:color-mix(in srgb,var(--u-text) 4%,var(--u-ground))}
-.dla-track:focus-visible,.dla [role="slider"]:focus-visible{background-color:color-mix(in srgb,var(--u-text) 16%,var(--u-control-g))}
+   stage, a PDF's, a table, a text) is what it rests on (`--_rest`: the ground; the panel for code, and for a text over
+   the page, board9a.css `pre.out`) a shade off. Code is painted in its own shadow root, over its host, in `--diffs-bg`.
+   A timeline is a step on from its own fill, the recording's whole view (its one stop) shown there too. */
+.dla-code-host,.dlo .dla-plain{--_rest:var(--u-panel)}
+.dla :is(.dla-viewport,.dla-pdf-view,.dla-grid,.dla-plain,.dla-code-host)[tabindex]:focus-visible{background-color:color-mix(in srgb,var(--u-text) 5%,var(--_rest,var(--u-ground)))}
+.dla-code-host[tabindex]:focus-visible>diffs-container{--diffs-bg:color-mix(in srgb,var(--u-text) 5%,var(--_rest))}
+.dla-track:focus-visible,.dla [role="slider"]:focus-visible,.dla-media-a:focus-visible .dla-track{background-color:color-mix(in srgb,var(--u-text) 16%,var(--u-control-g))}
 /* A number a tool row says (a zoom, a page count, a size, a time): small, in the second colour, its digits one width. */
 .dla-readout{padding:0 6px;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums;white-space:nowrap}
 .dla-readout:empty{display:none}
@@ -116,7 +120,7 @@
 .dla-pdf-page .dla-pin-n{background:var(--dla-mark);color:#FFFFFF}
 /* A pin the keys are on: its box a deeper tint, its number a shade off its fill. */
 .dla .dla-pin[data-shape="box"]:focus-visible{background-color:color-mix(in srgb,var(--dla-mark,var(--u-text)) 24%,transparent)}
-.dla-pin:focus-visible .dla-pin-n{background-color:color-mix(in srgb,var(--u-button) 76%,var(--u-ground))}
+:is(.dla-pin,.dla-track-note):focus-visible .dla-pin-n{background-color:color-mix(in srgb,var(--u-button) 76%,var(--u-ground))}
 .dla-pdf-page .dla-pin:focus-visible .dla-pin-n{background-color:color-mix(in srgb,var(--dla-mark) 76%,#FFFFFF)}
 .dla-pdf-page .dla-sel{border-color:var(--dla-mark);background:color-mix(in srgb,var(--dla-mark) 8%,transparent)}
 /* `display:grid` above would show a pin the adapter hid (`#10713`): hidden wins. */
@@ -246,12 +250,15 @@
 .dla-review-notes{display:flex;flex:1 1 auto;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}
 .dla-review-acts{display:flex;flex:none;flex-wrap:wrap;align-items:center;gap:4px;margin-inline-start:auto}
 .dla-review-chip{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border:0;border-radius:var(--u-r-pill);background-color:var(--u-step);color:var(--u-text);font:var(--u-t-ui);white-space:nowrap;cursor:pointer}
+/* Light's 9% is 7 levels off a chip's own face: the deeper step, as Find's words take. */
+html[data-mode="paper"] .dla-review-chip{--dlv-over:color-mix(in srgb,var(--u-text) 14%,var(--u-ground))}
 .dla-review-chip:is(:active,:focus-visible){background-color:var(--dlv-over,var(--u-control))}
 @media (hover:hover){.dla-review-chip:hover:not([data-selected]){background-color:var(--dlv-over,var(--u-control))}}
 .dla-review-chip[data-selected]{background-color:color-mix(in srgb,var(--u-text) 20%,var(--u-ground))}
 .dla-review-chip[data-resolved]{opacity:.6}
 .dla-review-chip[data-selected]:focus-visible{background-color:color-mix(in srgb,var(--u-text) 28%,var(--u-ground))}
 .dla-review-n{color:var(--u-text-2);font:var(--u-t-name)}
+.dla-review-chip[data-selected] .dla-review-n{color:var(--u-text)}
 .dla-review-range{padding:0 4px;color:var(--u-text-2);white-space:nowrap}
 /* Compare's read-only side with no notes: an empty row the editable side's height (a control's, `--u-tap`), so the two
    stages line up. */
@@ -271,6 +278,7 @@
 .dla-track-head{position:absolute;top:-3px;bottom:-3px;width:2px;margin-left:-1px;background:var(--u-text);pointer-events:none}
 .dla-track-note{position:absolute;top:0;bottom:0;min-width:2px;padding:0;border:0;background:color-mix(in srgb,var(--u-button) 35%,transparent);cursor:pointer}
 .dla-track-note .dla-pin-n{position:absolute;top:0;left:0;transform:translate(-50%,-70%)}
+.dla-track-note:focus-visible{background-color:color-mix(in srgb,var(--u-button) 60%,transparent)}
 .dla-track-note[data-resolved]{opacity:.55}
 .dla-rate{display:inline-flex;align-items:center}
 /* A recording's transport stands under its timeline: Back, Play or Pause, Forward, the time, and the speed at its end.
@@ -498,6 +506,9 @@
    A pin on a page, a picture or a model (`.dla-pin`) paints its 22px number on a phone too, never a 44px blob over the
    file: its 44 by 44 press is the finger's invisible reach below. A line's, a quote's and a track's number keep it. */
 .dla[data-placement="mobile"] :is(.dla-tool,input:where(:not([type=checkbox],[type=radio])),select,.dla-review-chip),.dla[data-placement="mobile"] :where(:not(.dla-pin))>.dla-pin-n{min-height:44px;min-width:44px}
+/* A note's chip is a 32px face in that 44px, the first one's on the stage's edge. */
+.dla[data-placement="mobile"] .dla-review-chip{box-sizing:border-box;border:6px solid transparent;background-clip:padding-box}
+.dla[data-placement="mobile"] .dla-review-notes{gap:0;margin-inline-start:-6px}
 .dla[data-placement="mobile"] .dla-tools{min-height:48px}
 .dla[data-placement="mobile"] :is(.dla-tool,.dla-field)>.ic{width:18px;height:18px}
 @media (pointer:coarse){.dla :is(.dla-tool,input:where(:not([type=checkbox],[type=radio])),select,.dla-review-chip){min-height:44px;min-width:44px}.dla-track{height:44px}.dla-tools{min-height:48px}.dla :is(.dla-tool,.dla-field)>.ic{width:18px;height:18px}.dla-seg{padding:0}.dla-stepper{padding:0}.dla-stepper>.dla-tool.is-icon{width:44px;height:44px}.dla .dla-stepper .dla-pageno input{height:44px}
@@ -505,6 +516,8 @@
      state's fill inside it, never on a mouse, whose 32px tools paint their whole box. */
   .dla :is(.dla-tools,.pdfe-bar) .dla-tool{box-sizing:border-box;border:6px solid transparent;border-radius:var(--u-r-pill);background-clip:padding-box}
   .dla :is(.dla-tools,.pdfe-bar) .dla-tool:not(.is-icon){padding-inline:6px}
+  .dla .dla-review-chip{box-sizing:border-box;border:6px solid transparent;background-clip:padding-box}
+  .dla .dla-review-notes{gap:0;margin-inline-start:-6px}
   /* A choice on a track (Preview | Source, Unified | Split): a 28px thumb, 2px clear of it all round (deliverables.css). */
   .dla .dla-tools .dla-seg>.dla-tool{border-block:8px solid transparent;border-inline:2px solid transparent;border-radius:16px/22px;padding-inline:10px}
   /* A picker in the row (a recording's speed) is one of its tools: the same 32px face, never a slab beside Play. */

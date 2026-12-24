@@ -95,6 +95,9 @@ html[data-mode="paper"] .dlv-bottom{--dlv-track:color-mix(in srgb,var(--u-text) 
 .dlv-retry{display:inline-flex;align-items:center;justify-content:center;flex:none;min-height:28px;padding:0 14px;border:0;border-radius:var(--u-r-pill,999px);background-color:var(--u-control);color:var(--u-text);font:500 var(--u-t-ui,13px/18px var(--u-sans));white-space:nowrap;cursor:pointer;-webkit-tap-highlight-color:transparent}
 @media (hover:hover){.dlv-retry:hover:not(:disabled){background-color:color-mix(in srgb,var(--u-text) 8%,var(--u-control))}}
 .dlv-retry:focus-visible{background-color:color-mix(in srgb,var(--u-text) 8%,var(--u-control))}
+/* On Light's panel 8% is all but the panel's own tone. */
+html[data-mode="paper"] .dlv-retry:focus-visible{background-color:color-mix(in srgb,var(--u-text) 14%,var(--u-control))}
+@media (hover:hover){html[data-mode="paper"] .dlv-retry:hover:not(:disabled){background-color:color-mix(in srgb,var(--u-text) 14%,var(--u-control))}}
 .dlv-retry:disabled{opacity:.52;cursor:default}
 @media (pointer:coarse){.dlv-retry{min-height:44px;padding:0 18px}}
 /* On a narrow surface (a phone, a narrow side panel) a word at rest (Pinned, Delivered, Read-only, Proposed) is not
@@ -202,6 +205,8 @@ html[data-mode="paper"] .dlv .seg.dlv-seg>:is(button,[data-slot=segmented-contro
    classes too, and stands on the ground: it keeps the ground's step, as --u-control is the ground itself in Light. */
 .dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find):not(.dlv-mfind){--u-step:var(--u-control)}
 html[data-mode="paper"] .dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find){--dlv-over:color-mix(in srgb,var(--u-text) 9%,var(--u-ground));--dlv-on:color-mix(in srgb,var(--u-text) 12%,var(--u-ground))}
+/* In Light a resting word is brighter than the panel, so its next steps go past the panel's tone, never onto it. */
+html[data-mode="paper"] .dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find):not(.dlv-mfind){--dlv-over:color-mix(in srgb,var(--u-text) 14%,var(--u-ground));--dlv-on:color-mix(in srgb,var(--u-text) 22%,var(--u-ground))}
 .dlv-find-input{width:min(280px,40cqi)}
 .dlv-input.dlv-find-input{padding-inline:14px;border-radius:var(--u-r-pill)}
 /* Find's one tint (unified.css `--u-find-*`), as a thread's and a Wiki doc's; findInFile.ts FIND_SHADOW_CSS says the same, verbatim. */
@@ -1056,6 +1061,9 @@ html[data-u-platform="android"] .bd .app.r27:not(.phn)>.main.dlv-page{padding-bo
 .dlv :is(.dlv-tool,.dla-tool):focus-visible:not(.is-primary,.dlv-sp-present-btn):not([aria-pressed=true],[aria-checked=true]):not([aria-expanded=true]){background-color:var(--dlv-over);color:var(--u-text)}
 .dlv :is(.dlv-tool,.dla-tool):focus-visible:is([aria-pressed=true],[aria-checked=true],[aria-expanded=true]):not(.is-primary){background-color:color-mix(in srgb,var(--u-text) 6%,var(--dlv-on))}
 .dlv .dlv-tool:is(.is-primary,.dlv-sp-present-btn):focus-visible{background-color:color-mix(in srgb,var(--u-button) 88%,var(--u-ground))}
+/* A value in a well at a phone's foot, or in its bar on its side (Docs' text size, a PDF's between its steps): the well is
+   the panel's tone there, 7 levels off Light's 9%, so it takes the deeper steps, as Find's words do. */
+html[data-mode="paper"] :is(.dlv-bottom,.dlv-bar) :is(.dlv-docs-sizebox,.pdfe-size,.dla-stepper){--dlv-over:color-mix(in srgb,var(--u-text) 14%,var(--u-ground));--dlv-on:color-mix(in srgb,var(--u-text) 22%,var(--u-ground))}
 /* The bar's own buttons (Back, Find, Download, Compare, Notes, More, Edit Rev H), the same three ways; the revision's and
    the proposals' pills say theirs beside them. A file still opening has its bar outside `.dlv`: the kit's hover there. */
 .dlv-bar :is(.dlv-icon-btn,.dlv-btn):focus-visible:not(.is-primary,[aria-pressed=true],[aria-expanded=true]){background-color:var(--dlv-over,var(--u-hover));color:var(--u-text)}
@@ -1112,6 +1120,8 @@ html[data-mode="paper"] .dlv :is(.dlv-office-viewswitch>.dlv-tool,.dla-seg>.dla-
 /* Edit Rev H in the bar (an older revision in view): words and its glyph, quiet until pointed at. */
 .dlv-bar .dlv-head-btn{flex:none;gap:6px;padding-inline:8px 10px;background-color:var(--u-step);box-shadow:none;color:var(--u-text);font:var(--u-t-small)}
 @media (hover:hover){.dlv-bar .dlv-head-btn:hover{background-color:var(--dlv-over)}}
+/* It has a face at rest, so in Light its step is the deeper one (the bar's 9% is 7 levels off that face). */
+html[data-mode="paper"] .dlv-bar .dlv-head-btn{--dlv-over:color-mix(in srgb,var(--u-text) 14%,var(--u-ground))}
 /* A narrow surface (a phone, a Side Panel, a small window): the pill is its plate, the dot and the count, its words in
    its name; the sidebar's toggle gives the name its room (Cmd/Ctrl+\ still brings the sidebar, and with the toggle
    hidden the window-edge strip is drawn again: sidebar-ux.css hides it only beside a toggle in sight). */
@@ -1141,10 +1151,12 @@ html[data-mode="paper"] .dlv :is(.dlv-office-viewswitch>.dlv-tool,.dla-seg>.dla-
   .dlv-bar :is(.dlv-icon-btn,.dlv-btn,.dlv-tool),.dlv-bar .dlv-rev.dlv-rev-btn,.dlv :is(.dlv-tools,[data-strip],.dlv-office-tools,.dlv-office-viewswitch,.pdfe-bar) :is(.dlv-tool,.dlv-btn),.dlv-sheet-foot .dlv-tab,.dlv .dlv-sheet-stat-pick{
     box-sizing:border-box;border:6px solid transparent;border-radius:var(--u-r-pill);background-clip:padding-box}
   .dlv-bar .dlv-btn{padding-inline:6px}
-  /* A desktop's Find under a finger (a tablet's), as the strips: its rows keep no gap, the clear edges are one. */
+  /* A desktop's Find under a finger (a tablet's), as the strips: 32px faces, its fields' too, and no gap in its rows or
+     between them: the clear edges leave 12px each way. */
   .dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find):not(.dlv-mfind) :is(.dlv-tool,.dlv-btn){
     box-sizing:border-box;border:6px solid transparent;border-radius:var(--u-r-pill);background-clip:padding-box}
-  .dlv :is(.dlv-docfind-row,.dlv-ss-find-row,.dlv-ss-find-scope,.dlv-sp-find-row){gap:0}
+  .dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find):not(.dlv-mfind) .dlv-input{box-sizing:border-box;padding-block:0;border:6px solid transparent;background-clip:padding-box}
+  .dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find):not(.dlv-mfind),.dlv :is(.dlv-docfind-row,.dlv-ss-find-row,.dlv-ss-find-scope,.dlv-sp-find-row){gap:0}
   .dlv-bar .dlv-rev.dlv-rev-btn{padding-inline:6px 2px}
   .dlv-bar .dlv-notes-btn{padding-inline:4px}
   /* Compare's word, where the bar has room for it: the pill's face keeps 12px either side of the word. */

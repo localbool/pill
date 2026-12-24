@@ -17,6 +17,9 @@
 //     keys give a plain tool, nor reads as the unchosen one beside it; and in a strip that scrolls a tool is brought in
 //     whole, clear of the fade at the strip's ends, whichever way the keys go; the bar's own buttons, a film's notes and a
 //     PDF editor's tools as well;
+//   - so are what scrolls under them, by the pixels painted (code is painted in a shadow root, over its host): a file of
+//     code, a long text, on the page and over it, a table, a PDF's stage, a recording's timeline;
+//   - under a finger a Find's fields and words, and a film's notes, are 32px faces in 44px targets;
 //   - Slides' Present, pointed at or held, shows it, and stays a primary: never the grey step under its light words;
 //   - and right to left, the tracks, the strips and both Finds are held to the same.
 //
@@ -31,6 +34,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { pickRevision } from "./canvas-focus-probe.mjs";
 
 const J = JSON.stringify;
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -59,8 +63,8 @@ const FACES = `(() => {
   const say = (c) => c.slice(0, 3).map(Math.round).join(",");
   const name = (e) => (e.getAttribute("aria-label") ?? e.getAttribute("placeholder") ?? e.textContent.trim()).slice(0, 30) + " <" + e.tagName.toLowerCase() + "." + [...e.classList].slice(0, 3).join(".") + ">";
   // The paper (white in both modes), a colour's own swatch and the app's own parts beside the file are not the chrome's;
-  // Docs' Find turns its chevron and takes no face open (document.css): the field it opened says the rest.
-  const NOT = ".dlv-doc, .dlv-grid, .dlv-od-slide, .dlv-od-film, .dla-pdf-page, .dla-grid, .dla-md-body, .dlv-notes, .u-toasts, .pdfe-pad, [class*=swatch], [class*=ink], video-player, .dla-vjs, .dlv-docfind-more";
+  // Docs' and Slides' Find turn their chevron and take no face open: the field it opened says the rest.
+  const NOT = ".dlv-doc, .dlv-grid, .dlv-od-slide, .dlv-od-film, .dla-pdf-page, .dla-grid, .dla-md-body, .dlv-notes, .u-toasts, .pdfe-pad, [class*=swatch], [class*=pdfe-pop-ink], video-player, .dla-vjs, .dlv-docfind-more, .dlv-sp-find-more";
   // A row of tools is never a field's well, however slim it is.
   const BAND = ".dlv-bar, .dlv-tools, [data-strip], .dlv-office-tools, .dla-tools, .pdfe-bar, .pdfe-groups, .pdfe-sub, .dlv-formula, .dla-cellbar";
   const roots = [document.querySelector(${J(MAIN)}), ...[...document.querySelectorAll(".upop, .pdfe-scrim, .pdfe-fsheet")].filter((p) => !p.closest(${J(MAIN)}))].filter(Boolean);
@@ -129,15 +133,21 @@ const SEATED = `(() => {
  * ring, a fill it had at rest, on a track a half that reads as the other or outshines the chosen one, or off one a primary
  * or a chosen control in the keys' tone of a plain tool, or reading as the unchosen one beside it. A box of the filter's
  * shows it on its row or, under a finger, on its words. `held`: the primaries and chosen ones walked, by name.
+ * A step is 8 levels or more. A Find's words, a film's notes and a PDF rail's rows also stand 12 off what is behind them
+ * (one between its rest and its ground sinks into it) and 8 off a chosen one at rest. Known, and left for its own change
+ * with Docs' own menu bar: in Light every editor's band of tools steps to 9% (`--dlv-over` on a panel), 7 levels off the
+ * band, for a tool with no face at rest. Only those, there, are held to 6.
  */
 const KEYED = (what) => `(async () => {
   const bad = [], from = document.activeElement, plain = [], held = [];
   let seen = 0;
-  const chosen = (e) => ["aria-pressed", "aria-expanded", "aria-checked", "aria-selected"].some((a) => e.getAttribute(a) === "true") || e.hasAttribute("data-selected");
+  const chosen = (e) => ["aria-pressed", "aria-expanded", "aria-checked", "aria-selected"].some((a) => e.getAttribute(a) === "true") || e.hasAttribute("data-selected") || (e.getAttribute("aria-current") ?? "false") !== "false";
+  const FAINT = ".dlv-office-tools, .dlv-sheet-chrome, .dlv-formula, .dlv-sheet-foot, .dlv-filmstrip, .dlv-od-panel, .dla-tools, .dla-more, .pdfe-bar, .pdfe-rail-tabs, .pdfe-organizer", paper = document.documentElement.dataset.mode === "paper";
+  const CLEAR = ".dlv-docfind, .dlv-ss-find, .dlv-sp-find, .dlv-mfind, .dla-review-notes, .pdfe-outline, .pdfe-annots";
   // A colour over what is behind it, as the page paints it: a canvas reads any colour space the same way.
   const pen = Object.assign(document.createElement("canvas"), { width: 1, height: 1 }).getContext("2d", { willReadFrequently: true });
   const TRACK = ".dlv-office-viewswitch, .dla-seg";
-  const shown = (e) => { const fills = []; for (let n = e.closest(".dlv-filter-item")?.querySelector("span") ?? e; n; n = n.parentElement) { fills.push(getComputedStyle(n).backgroundColor); if (n.matches(TRACK + ", .dlv-filter-btn")) fills.push(getComputedStyle(n, "::before").backgroundColor); } pen.clearRect(0, 0, 1, 1); for (const f of fills.reverse()) { pen.fillStyle = f; pen.fillRect(0, 0, 1, 1); } return [...pen.getImageData(0, 0, 1, 1).data].slice(0, 3); };
+  const shown = (e) => { const fills = []; for (let n = e.closest(".dlv-filter-item")?.querySelector("span") ?? e; n; n = n.parentElement) { fills.push(getComputedStyle(n).backgroundColor); if (n.matches(TRACK + ", .dlv-filter-btn, .pdfe-size, .dla-stepper")) fills.push(getComputedStyle(n, "::before").backgroundColor); } pen.clearRect(0, 0, 1, 1); for (const f of fills.reverse()) { pen.fillStyle = f; pen.fillRect(0, 0, 1, 1); } return [...pen.getImageData(0, 0, 1, 1).data].slice(0, 3); };
   const apart = (a, b) => Math.max(...a.map((v, i) => Math.abs(v - b[i])));
   // Where a fill comes to rest: a PDF's tools take theirs in a short transition.
   const rested = () => { for (const a of document.getAnimations()) if (a instanceof CSSTransition) a.finish(); };
@@ -154,12 +164,18 @@ const KEYED = (what) => `(async () => {
     seen++;
     const now = shown(e), other = e.closest(TRACK) && [...e.parentElement.children].find((x) => x !== e && x.matches("button"));
     if (getComputedStyle(e).outlineStyle !== "none") bad.push("a ring on the keys' tool: " + name);
-    if (apart(rest, now) < 6) bad.push("the keys' place does not show: " + name + ", " + rest + " then " + now);
+    const behind = shown(e.parentElement), clear = e.closest(CLEAR);
+    const least = paper && !clear && apart(rest, behind) < 3 && e.closest(FAINT) ? 6 : 8;
+    if (apart(rest, now) < least) bad.push("the keys' place does not show: " + name + ", " + rest + " then " + now);
+    if (clear) {
+      if (apart(now, behind) < 12) bad.push("the keys' one sinks into what is behind it: " + name + ", " + now + " on " + behind);
+      for (const x of clear.querySelectorAll("button")) if (x !== e && x.getClientRects().length && chosen(x) && apart(shown(x), shown(x.parentElement)) >= 6 && apart(now, shown(x)) < 8) bad.push("the keys' one reads as the chosen one: " + name + ", " + now + " by " + shown(x));
+    }
     if (other && apart(now, shown(other)) < 8) bad.push("the keys' half reads as the other: " + name + ", " + now + " by " + shown(other));
     const [half, not] = other && e.getAttribute("aria-pressed") === "true" ? [now, shown(other)] : [other && shown(other), now];
     if (other && light(half) - light(not) < 8) bad.push("the chosen half is not the brighter: the keys on " + name + ", " + half + " by " + not);
     // (A colour's chosen one is told by the ring round it: its plate is every swatch's.)
-    if (other || e.matches("[class*=swatch], [class*=ink]")) continue;
+    if (other || e.matches("[class*=swatch], .pdfe-pop-ink")) continue;
     // Off a track: a primary (Present is one by its own class) or a chosen one goes on from its own fill.
     if (!e.matches(".is-primary, .dlv-sp-present-btn") && !chosen(e)) { plain.push(now); continue; }
     held.push({ name, now });
@@ -208,6 +224,37 @@ const FILL = (sel) => `(() => {
   const b = e.getBoundingClientRect();
   return { fill: [...pen.getImageData(0, 0, 1, 1).data].slice(0, 3), x: b.left + b.width / 2, y: b.top + b.height / 2, on: e.matches(":hover"), down: e.matches(":active") };
 })()`;
+/** In the page: a Find's fields and words, or a film's notes, under a finger that are not a 32px face in a 44px target. */
+const PLATES = `(() => {
+  const bad = [];
+  let seen = 0;
+  for (const e of document.querySelectorAll(":is(.dlv-docfind, .dlv-ss-find, .dlv-sp-find):not(.dlv-mfind) :is(.dlv-input, .dlv-tool, .dlv-btn), .dla-review-chip")) {
+    if (!e.getClientRects().length) continue;
+    seen++;
+    const s = getComputedStyle(e), tall = e.getBoundingClientRect().height, face = s.backgroundClip === "padding-box" ? tall - parseFloat(s.borderTopWidth) - parseFloat(s.borderBottomWidth) : tall;
+    if (tall < 43.5 || Math.abs(face - 32) > 0.5) bad.push("a " + face + "px face in a " + tall + "px target: " + (e.getAttribute("aria-label") ?? e.textContent.trim()).slice(0, 30));
+  }
+  return { bad, seen };
+})()`;
+/** In the page: a Find's count whose first figure does not stand left of its last (`1 / 75`, never `75 / 1`). */
+const COUNTS = `(() => {
+  const bad = [];
+  let seen = 0;
+  for (const e of document.querySelectorAll(".dlv-docfind-count, .dlv-ss-find-n, .dlv-sp-find-n")) {
+    const words = e.textContent.trim();
+    if (!e.getClientRects().length || !/^\\d+ \\/ \\d+$/.test(words)) continue;
+    seen++;
+    const walk = document.createTreeWalker(e, NodeFilter.SHOW_TEXT), at = [];
+    for (let t; (t = walk.nextNode()); ) for (let i = 0; i < t.length; i++) if (/\\d/.test(t.data[i])) { const r = document.createRange(); r.setStart(t, i); r.setEnd(t, i + 1); at.push(r.getBoundingClientRect().left); }
+    if (!(at[0] < at.at(-1))) bad.push("a count read backwards: " + words);
+  }
+  return { bad, seen };
+})()`;
+/** What scrolls or plays under the keys, by view: what takes them, what shows it, and `edge` where only its start is bare. */
+const STAGES = {
+  code: [".dla-code-host", ".dla-code-host"], "text-more": [".dla-plain", ".dla-plain"], "text-overlay": [".dlo .dla-plain", ".dlo .dla-plain"],
+  csv: [".dla-grid", ".dla-grid"], pdf: [".dla-pdf-view", ".dla-pdf-view", "edge"], audio: [".dla-media-a", ".dla-track"],
+};
 /** What the keys are walked over: the bar's own buttons, a strip, a panel's rails, both tracks, a PDF's bars and its rail's
  *  tabs, a film's notes, both Finds, Sheets' filter and their buttons. */
 const BAR = `${MAIN} .dlv-bar :is(.dlv-icon-btn, .dlv-btn)`;
@@ -215,9 +262,13 @@ const TOOLS = `${BAR}, ${MAIN} .dlv-tool, ${MAIN} .dla-tool, ${MAIN} .dlv-filter
 const PDF_BAR = `${MAIN} .pdfe-bar :is(.pdfe-tool, .pdfe-chip, .pdfe-swatch, .pdfe-size-pick select)`;
 const WALKED = {
   docx: TOOLS, xlsx: TOOLS, "pptx-colour": TOOLS, pdf: TOOLS, "md-preview-source": TOOLS, "diff-unified-split": TOOLS,
-  "pdf-edit": PDF_BAR, "pdf-edit-text": PDF_BAR, "pdf-rail": `${MAIN} .pdfe-rail-tabs .pdfe-chip, ${MAIN} .pdfe-rail .pdfe-outline-go`,
-  "film-note-chosen": `${BAR}, ${MAIN} .dla-review-chip`,
-  "docx-find": ".dlv-docfind .dlv-tool", "xlsx-find": ".dlv-ss-find :is(.dlv-tool, .dlv-btn)", "pptx-find": ".dlv-sp-find .dlv-tool",
+  "pdf-edit": PDF_BAR, "pdf-edit-text": PDF_BAR, "pdf-page-chosen": `${MAIN} .pdfe-thumb[data-chosen] .pdfe-mini`,
+  // (A list is walked apart: a chosen one is told from the plain ones of its own kind.)
+  "pdf-rail": [`${MAIN} .pdfe-rail-tabs .pdfe-chip`, `${MAIN} .pdfe-rail .pdfe-outline-go`],
+  "film-note-chosen": [BAR, `${MAIN} .dla-review-chip`],
+  "xlsx-rev-1": `${MAIN} .dlv-bar .dlv-head-btn`,
+  // A phone's Find is the bar's (`.dlv-mfind`), its Replace row at the foot.
+  "docx-find": ".dlv-docfind .dlv-tool, .dlv-mfind :is(.dlv-tool, .dlv-btn)", "xlsx-find": ".dlv-ss-find :is(.dlv-tool, .dlv-btn), .dlv-mfind :is(.dlv-tool, .dlv-btn)", "pptx-find": ".dlv-sp-find .dlv-tool, .dlv-mfind :is(.dlv-tool, .dlv-btn)",
   "xlsx-filter": ".dlv-filter-pop :is(.dlv-link, .dlv-btn, input[type=checkbox])",
 };
 /** The primary or chosen one a view is walked for: never passed over without a word. */
@@ -227,9 +278,11 @@ const CLOSE = {
   docx: { find: `${BAR}[aria-label="Find in file"]`, notes: `${MAIN} .dlv-notes-btn` },
   xlsx: { back: `${MAIN} .dlv-back`, download: `${MAIN} .dlv-download-btn`, compare: `${MAIN} .dlv-compare-btn`, more: `${MAIN} [aria-label="More"]` },
   "pptx-colour": { present: `${MAIN} .dlv-sp-present-btn` },
-  "docx-find": { replace: ".dlv-docfind .dlv-docfind-act", case: ".dlv-docfind .dlv-docfind-case" },
-  "xlsx-find": { replace: ".dlv-ss-find .dlv-ss-find-act:not(:disabled)", option: '.dlv-ss-find [aria-label="Entire cell"]', chosen: '.dlv-ss-find [role=radio][aria-checked="true"]' },
-  "pptx-find": { replace: ".dlv-sp-find .dlv-sp-find-btn", case: ".dlv-sp-find .dlv-sp-case" },
+  "xlsx-rev-1": { edit: `${MAIN} .dlv-bar .dlv-head-btn` },
+  "pdf-page-chosen": { turn: `${MAIN} .pdfe-thumb[data-chosen] .pdfe-mini` },
+  "docx-find": { "phone-replace": ".dlv-mfind-foot .dlv-mfind-act", replace: ".dlv-docfind .dlv-docfind-act", case: ".dlv-docfind .dlv-docfind-case" },
+  "xlsx-find": { "phone-replace": ".dlv-mfind-foot .dlv-mfind-act", replace: ".dlv-ss-find .dlv-ss-find-act:not(:disabled)", option: '.dlv-ss-find [aria-label="Entire cell"]', chosen: '.dlv-ss-find [role=radio][aria-checked="true"]' },
+  "pptx-find": { "phone-replace": ".dlv-mfind-foot .dlv-mfind-act", replace: ".dlv-sp-find .dlv-sp-find-btn", case: ".dlv-sp-find .dlv-sp-case" },
   "pdf-edit": { tool: `${MAIN} .pdfe-bar [aria-label="Draw"]`, pressed: `${MAIN} .pdfe-bar .pdfe-tool[aria-pressed="true"]` },
   "pdf-edit-text": { size: `${MAIN} .pdfe-size-pick select`, swatch: `${MAIN} .pdfe-swatch`, align: `${MAIN} .pdfe-sub .pdfe-chip[aria-checked="true"]` },
   "pdf-rail": { tab: `${MAIN} .pdfe-rail-tabs .pdfe-chip[aria-selected="true"]`, row: `${MAIN} .pdfe-outline-go` },
@@ -240,11 +293,11 @@ const DEVICES = [
   { name: "a mouse at 1440×900", id: "desktop", width: 1440, height: 900 },
   { name: "a finger at 834×1194", id: "tablet", width: 834, height: 1194, touch: true },
   { name: "a finger at 390×844", id: "phone", width: 390, height: 844, touch: true },
-  // A desktop window drawn in to a phone's width: the phone's layout, a mouse's faces.
   // Right to left: what has a side of its own (a track's first half, a strip's start and end), and both Finds.
-  { name: "a mouse at 1440×900, right to left", id: "desktop-rtl", width: 1440, height: 900, rtl: true, only: ["docx", "xlsx", "md-preview-source", "xlsx-find", "pptx-find"] },
-  { name: "a finger at 834×1194, right to left", id: "tablet-rtl", width: 834, height: 1194, touch: true, rtl: true, only: ["docx", "xlsx", "md-preview-source", "xlsx-find", "pptx-find"] },
+  { name: "a mouse at 1440×900, right to left", id: "desktop-rtl", width: 1440, height: 900, rtl: true, only: ["docx", "xlsx", "md-preview-source", "docx-find", "xlsx-find", "pptx-find"] },
+  { name: "a finger at 834×1194, right to left", id: "tablet-rtl", width: 834, height: 1194, touch: true, rtl: true, only: ["docx", "xlsx", "md-preview-source", "docx-find", "xlsx-find", "pptx-find"] },
   { name: "a finger at 390×844, right to left", id: "phone-rtl", width: 390, height: 844, touch: true, rtl: true, only: ["docx", "xlsx", "md-preview-source"], least: 1 },
+  // A desktop window drawn in to a phone's width: the phone's layout, a mouse's faces.
   { name: "a mouse at 390×844", id: "narrow", width: 390, height: 844, only: ["docx", "pdf-signature", "md-preview-source", "diff-unified-split", "audio", "pptx-colour", "xlsx-filter"] },
 ];
 
@@ -295,6 +348,15 @@ for (const d of DEVICES) {
       // A Find's words (Replace, Replace all) are off until there is a match: something is typed, and both are there.
       const type = async (sel, text) => { await app.until(`!!(${shown(sel)})`, 8_000); await app.run(`(${shown(sel)}).focus(), true`); await app.send("Input.insertText", { text }); };
       const matched = (sel) => app.until(`(() => { const b = [...document.querySelectorAll(${J(sel)})].filter((x) => x.getClientRects().length); return b.length === 2 && b.every((x) => !x.disabled); })()`, 8_000);
+      /** The file's own Find, by the bar's button or its More, `q` typed in it, and Replace out: a phone's is always. */
+      const find = async (q, input, more, words) => {
+        if (await app.run(`!!(${shown(`${MAIN} .dlv-find-btn`)})`)) await click(shown(`${MAIN} .dlv-find-btn`));
+        else { await click(shown(`${MAIN} [aria-label="More"]`)); await click(named("[role=menu] [role^=menuitem]", "Find in file")); }
+        if (d.id === "phone") { await type(".dlv-mfind-top .dlv-mfind-input", q); await matched(".dlv-mfind-foot .dlv-mfind-act"); return; }
+        await type(input, q);
+        if (more) await click(shown(more));
+        await matched(words);
+      };
       const VIEWS = [
         ["docx", () => open(files.docx, ".dlv-office-doc .dlv-para")],
         ["xlsx", () => open(files.xlsx, ".dlv-grid td")],
@@ -306,7 +368,9 @@ for (const d of DEVICES) {
         ["pdf-rail", async () => { await open(files.form, ".dla-pdf-canvas"); if (!(await app.run(`!!(${shown(".pdfe-rail-tabs")})`))) await click(shown(`${MAIN} .pdfe-rail-toggle`)); await click(named(".pdfe-rail-tabs button", "Outline")); }, "desktop tablet"],
         ["pdf-organizer", async () => { await open(files.pdf, ".dla-pdf-canvas"); await edit(); await click(`[...document.querySelectorAll(".pdfe-bar button")].find((b) => /page/i.test(b.getAttribute("aria-label") ?? "") && b.hasAttribute("aria-pressed"))`); await app.until(`!!(${shown(".pdfe-organizer")})`, 8_000); }, "desktop tablet"],
         ["pdf-form-list", async () => { await open(files.w9, ".dla-pdf-canvas"); await edit(); await click(named(".pdfe-bar button", "Fill form")); await app.until(`!!document.querySelector('[data-field="state"]')`, 20_000); await press(`document.querySelector('[data-field="state"]')`); await app.until(`!!(${shown(".pdfe-fsheet select")})`, 8_000); }, "phone"],
+        ["pdf-page-chosen", async () => { await open(files.pdf, ".dla-pdf-canvas"); await edit(); await click(named(".pdfe-bar button", "Pages")); await click(shown(".pdfe-organizer .pdfe-thumb-check input")); await app.until(`!!document.querySelector(".pdfe-thumb[data-chosen]")`, 8_000); }, "desktop tablet"],
         ["md", () => open(files.md, ".dla-md-body")],
+        ["code", async () => { await open(files.ts, ".dla-code-host"); await app.until(`!!document.querySelector(".dla-code-host>diffs-container")?.shadowRoot?.querySelector("[data-line]")`, 20_000); }],
         ["md-preview-source", async () => { await open(files.big, ".dla-seg"); }],
         ["diff-unified-split", () => open(files.diff, ".dla-seg")],
         ["text-more", () => open(files.log, ".dla-more")],
@@ -317,12 +381,14 @@ for (const d of DEVICES) {
         ["film-note-chosen", async () => { await open(files.mp4, ".dla-review-chip"); await click(shown(".dla-review-chip")); await app.until(`!!document.querySelector(".dla-review-chip[data-selected]")`, 8_000); }],
         ["docx-link", async () => { await open(files.docx, ".dlv-office-doc .dlv-para"); await press(`document.querySelectorAll(${J(`${MAIN} .dlv-office-doc .dlv-para`)})[2]`); await app.until(`!!document.querySelector("textarea.dlv-office-edit")`, 4_000).catch(async () => { await press(`document.querySelectorAll(${J(`${MAIN} .dlv-office-doc .dlv-para`)})[2]`); await app.until(`!!document.querySelector("textarea.dlv-office-edit")`, 8_000); }); await app.run(`(() => { const t = document.querySelector("textarea.dlv-office-edit"); t.focus(); t.setSelectionRange(0, 7); t.dispatchEvent(new Event("select", { bubbles: true })); return true; })()`); await click(`document.querySelector(${J(`${MAIN} .dlv-docs-linktool`)})`); await app.until(`!!(${shown(".dlv-doclink-input")})`, 8_000); await app.run(`(document.querySelector(".dlv-doclink-input").focus(), true)`); await app.send("Input.insertText", { text: "not a link" }); await app.until(`document.querySelector(".dlv-doclink-input").getAttribute("aria-invalid") === "true"`, 5_000); }, "desktop phone"],
         ["pptx-colour", async () => { await open(files.pptx, ".dlv-od-film .dlv-film"); await app.run(`document.querySelectorAll(${J(`${MAIN} .dlv-od-film .dlv-film`)})[2].click(), true`); await click(`[...document.querySelectorAll(${J(`${MAIN} .dlv-od-hit`)})].at(-1)`); await app.until(`!!(${shown(".dlv-od-panel .dlv-od-hex")})`, 10_000); await app.run(`(() => { const e = ${shown(".dlv-od-panel .dlv-od-hex")}; e.scrollIntoView({ block: "center", inline: "center" }); e.focus(); e.value = "NOTRED"; e.dispatchEvent(new Event("input", { bubbles: true })); e.dispatchEvent(new Event("change", { bubbles: true })); return true; })()`); await app.until(`(${shown(".dlv-od-panel .dlv-od-hex")}).getAttribute("aria-invalid") === "true"`, 5_000); }],
-        ["docx-find", async () => { await open(files.docx, ".dlv-office-doc .dlv-para"); if (await app.run(`!!(${shown(`${MAIN} .dlv-find-btn`)})`)) await click(shown(`${MAIN} .dlv-find-btn`)); else { await click(shown(`${MAIN} [aria-label="More"]`)); await click(named("[role=menu] [role^=menuitem]", "Find in file")); } await type(".dlv-docfind .dlv-docfind-input", "the"); await click(shown(".dlv-docfind .dlv-docfind-more")); await matched(".dlv-docfind .dlv-docfind-act"); }, "desktop tablet"],
-        // A phone's Find has its scope in a menu, so the panel's radios are a wider surface's.
-        ["xlsx-find", async () => { await open(files.xlsx, ".dlv-grid td"); await click(shown(`${MAIN} [aria-label="More"]`)); await click(named("[role=menu] [role^=menuitem]", "Find in file")); await app.until(`!!(${named(".dlv-ss-find-scope [role=radio]", "This sheet")})`, 8_000); await type(".dlv-ss-find .dlv-ss-find-q", "a"); await matched(".dlv-ss-find .dlv-ss-find-act"); }, "desktop tablet"],
-        // Its Replace is under a chevron.
-        ["pptx-find", async () => { await open(files.pptx, ".dlv-od-slide"); await click(shown(`${MAIN} [aria-label="More"]`)); await click(named("[role=menu] [role^=menuitem]", "Find in file")); await type(".dlv-sp-find .dlv-sp-find-input", "e"); await click(shown('.dlv-sp-find [aria-label="Show replace"]')); await matched(".dlv-sp-find .dlv-sp-find-btn"); }, "desktop tablet"],
+        ["xlsx-rev-1", async () => { await open(files.xlsx, ".dlv-grid td"); await pickRevision(app, "Rev 1"); await app.until(`!!(${shown(`${MAIN} .dlv-bar .dlv-head-btn`)})`, 10_000); }],
+        ["docx-find", async () => { await open(files.docx, ".dlv-office-doc .dlv-para"); await find("the", ".dlv-docfind .dlv-docfind-input", ".dlv-docfind .dlv-docfind-more", ".dlv-docfind .dlv-docfind-act"); }],
+        // (A phone's has its scope in a menu: the panel's radios are a wider surface's.)
+        ["xlsx-find", async () => { await open(files.xlsx, ".dlv-grid td"); await find("a", ".dlv-ss-find .dlv-ss-find-q", null, ".dlv-ss-find .dlv-ss-find-act"); }],
+        ["pptx-find", async () => { await open(files.pptx, ".dlv-od-slide"); await find("e", ".dlv-sp-find .dlv-sp-find-input", '.dlv-sp-find [aria-label="Show replace"]', ".dlv-sp-find .dlv-sp-find-btn"); }],
         ["xlsx-filter", async () => { await open(files.xlsx, ".dlv-filter-btn"); await click(`[...document.querySelectorAll(${J(`${MAIN} .dlv-filter-btn`)})].at(-1)`); await app.until(`!!(${shown(".dlv-filter-pop")})`, 8_000); }],
+        // Last: a file over the page stays there until the page is loaded again.
+        ["text-overlay", async () => { await app.run(`__pill.go({ project: null, screen: { kind: "needs" } })`); await app.until(`!document.querySelector(${J(MAIN)})`, 10_000); await app.run(`__pill.canvas.overlay({ bytes: btoa(${J("The Gulf opens first, on the second Monday of the quarter.\n")}.repeat(40000)), mime: "text/plain", name: "Import run, over the page.txt" }).then(() => true)`); await app.until(`!!(${shown(".dlo .dla-plain")})`, 30_000); }],
       ].filter(([view, , on]) => (d.only ? d.only.includes(view) : !on || on.includes(d.id)));
 
       /** With PILL_SHOTS: the band of the screen round one control, `keys` on it or as it stands. */
@@ -335,8 +401,14 @@ for (const d of DEVICES) {
         const { data } = await app.send("Page.captureScreenshot", { format: "webp", quality: 90, clip });
         writeFileSync(join(SHOTS, `${name}-${d.id}-${mode}.webp`), Buffer.from(data, "base64"));
       };
+      /** The tone most painted of what is in sight of `sel` (its first 8px across, `edge`), read off the screen itself. */
+      const painted = async (sel, edge) => {
+        const clip = await app.run(`(() => { const b = (${shown(sel)}).getBoundingClientRect(), x = Math.max(0, b.left) + ${edge ? 1 : 0}, y = Math.max(0, b.top) + ${edge ? 1 : 0}; return { x, y, width: Math.min(${edge ? 8 : 320}, innerWidth - x, b.right - x), height: Math.min(160, innerHeight - y, b.bottom - y), scale: 1 }; })()`);
+        const { data } = await app.send("Page.captureScreenshot", { format: "png", clip });
+        return app.run(`(async () => { const i = await createImageBitmap(new Blob([Uint8Array.from(atob(${J(data)}), (c) => c.charCodeAt(0))], { type: "image/png" })); const c = new OffscreenCanvas(i.width, i.height).getContext("2d"); c.drawImage(i, 0, 0); const p = c.getImageData(0, 0, i.width, i.height).data, n = new Map(); for (let k = 0; k < p.length; k += 4) { const t = p[k] + "," + p[k + 1] + "," + p[k + 2]; n.set(t, (n.get(t) ?? 0) + 1); } return [...n].sort((a, b) => b[1] - a[1])[0][0].split(",").map(Number); })()`);
+      };
       const wrong = [];
-      let seen = { fields: 0, painted: 0, on: 0 }, keyed = 0, quiet = 0, tracks = 0;
+      let seen = { fields: 0, painted: 0, on: 0 }, keyed = 0, quiet = 0, tracks = 0, counts = 0, plates = 0;
       for (const mode of ["dark", "light"]) {
         await app.run(`(localStorage.setItem("pill.theme", ${J(mode)}), true)`);
         await app.send("Page.reload", {});
@@ -352,9 +424,30 @@ for (const d of DEVICES) {
           for (const b of [...r.bad, ...(opened ? await app.run(SEATED) : [])]) wrong.push(`${view}, ${mode}: ${b}`);
           // The side a track's and a strip's rules read is the page's: never left to right without a word.
           if (opened && d.rtl) {
-            const ways = await app.run(`[...document.querySelectorAll(".dla-seg, .dlv-office-viewswitch, .dlv [data-strip], .dlv-ss-find, .dlv-sp-find")].filter((e) => e.getClientRects().length).map((e) => [e.className, getComputedStyle(e).direction, e.matches(".dla-seg, .dlv-office-viewswitch")])`);
+            const ways = await app.run(`[...document.querySelectorAll(".dla-seg, .dlv-office-viewswitch, .dlv [data-strip], .dlv-docfind, .dlv-ss-find, .dlv-sp-find")].filter((e) => e.getClientRects().length).map((e) => [e.className, getComputedStyle(e).direction, e.matches(".dla-seg, .dlv-office-viewswitch")])`);
             tracks += ways.filter((x) => x[2]).length;
             if (!ways.length || ways.some((x) => x[1] !== "rtl")) wrong.push(`${view}, ${mode}: not drawn right to left: ${J(ways)}`);
+            const read = await app.run(COUNTS);
+            counts += read.seen;
+            for (const b of read.bad) wrong.push(`${view}, ${mode}: ${b}`);
+          }
+          if (opened && d.touch) {
+            const p = await app.run(PLATES);
+            plates += p.seen;
+            for (const b of p.bad) wrong.push(`${view}, ${mode}: ${b}`);
+          }
+          if (opened && STAGES[view]) {
+            const [takes, shows, edge] = STAGES[view], wait = () => app.run("new Promise((r) => setTimeout(() => r(true), 200))");
+            await app.run("(document.activeElement?.blur?.(), true)");
+            await wait();
+            const rest = await painted(shows, edge);
+            for (const type of ["keyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Shift", code: "ShiftLeft", windowsVirtualKeyCode: 16 });
+            const on = await app.run(`(() => { const e = ${shown(takes)}; e.focus({ preventScroll: true, focusVisible: true }); return e.matches(":focus-visible"); })()`);
+            await wait();
+            const now = await painted(shows, edge);
+            if (SHOTS) { const { data } = await app.send("Page.captureScreenshot", { format: "webp", quality: 86 }); writeFileSync(join(SHOTS, `${view}-stage-keys-${d.id}-${mode}.webp`), Buffer.from(data, "base64")); }
+            if (!on) wrong.push(`${view}, ${mode}: ${takes} never took the keys`);
+            if (Math.max(...now.map((v, i) => Math.abs(v - rest[i]))) < 8) wrong.push(`${view}, ${mode}: the keys on ${takes} do not show on ${shows}: ${rest} then ${now}`);
           }
           // Present, pointed at (a mouse's) and held (either's: `:active` by the mouse's button is a finger's too).
           if (opened && view === "pptx-colour") {
@@ -399,12 +492,17 @@ for (const d of DEVICES) {
           if (opened && WALKED[view]) {
             await app.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Shift", code: "ShiftLeft", windowsVirtualKeyCode: 16 });
             await app.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Shift", code: "ShiftLeft", windowsVirtualKeyCode: 16 });
-            const k = await app.run(KEYED(WALKED[view]));
+            const k = { bad: [], seen: 0, held: [] };
+            for (const what of [WALKED[view]].flat()) {
+              const one = await app.run(KEYED(what));
+              if (!one.seen) wrong.push(`${view}, ${mode}: the keys reached none of ${what}`);
+              k.bad.push(...one.bad), (k.seen += one.seen), k.held.push(...one.held);
+            }
             keyed += k.seen;
-            if (!k.seen) wrong.push(`${view}, ${mode}: the keys reached none of what they are walked over`);
+            const phoneFind = d.id === "phone" && view.endsWith("-find");
             if (SHOTS) for (const [what, sel] of Object.entries(CLOSE[view] ?? {})) await closeUp(`${view}-keys-${what}`, mode, sel, true);
-            if (HELD[view] && !k.held.some((n) => HELD[view].test(n))) wrong.push(`${view}, ${mode}: the keys were never on ${HELD[view]}: ${J(k.held)}`);
-            if (view === "xlsx-find") {
+            if (HELD[view] && !phoneFind && !k.held.some((n) => HELD[view].test(n))) wrong.push(`${view}, ${mode}: the keys were never on ${HELD[view]}: ${J(k.held)}`);
+            if (view === "xlsx-find" && !phoneFind) {
               // Find opens on All sheets. The arrows move the choice with the keys: This sheet, chosen by them, is held to the same.
               const scope = (t) => named(".dlv-ss-find-scope [role=radio]", t);
               await app.run(`(${scope("All sheets")}).focus({ focusVisible: true }), true`);
@@ -420,11 +518,13 @@ for (const d of DEVICES) {
           }
         }
       }
-      t.diagnostic(`${d.id}: ${VIEWS.length} views in two modes; ${J(seen)}; ${keyed} tools walked by the keys; ${quiet} of the filter's pointed at or pressed${d.rtl ? `; ${tracks} tracks right to left` : ""}`);
+      t.diagnostic(`${d.id}: ${VIEWS.length} views in two modes; ${J(seen)}; ${keyed} tools walked by the keys; ${quiet} of the filter's pointed at or pressed${d.rtl ? `; ${tracks} tracks and ${counts} counts right to left` : ""}${plates ? `; ${plates} plates` : ""}`);
       const least = d.least ?? (d.only ? 4 : 10), filter = VIEWS.some(([view]) => view === "xlsx-filter");
       assert.ok(seen.fields > least && seen.painted > least && seen.on > least * 2, `the controls were read: ${J(seen)}`);
       assert.ok(keyed > least, `the keys were walked over the tools: ${keyed}`);
       if (d.rtl) assert.ok(tracks >= 2, `a track was seated right to left, in Dark and in Light: ${tracks}`);
+      if (d.rtl && VIEWS.some(([view]) => view === "pptx-find")) assert.ok(counts >= 4, `Docs' and Slides' counts were read right to left: ${counts}`);
+      if (d.id === "tablet") assert.ok(plates >= 40, `the Finds' and the notes' plates were read: ${plates}`);
       if (filter) assert.ok(quiet >= 4, `the filter's own were pointed at or pressed: ${quiet}`);
       assert.deepEqual(wrong, []);
     } finally {
