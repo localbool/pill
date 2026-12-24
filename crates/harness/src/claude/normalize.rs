@@ -270,7 +270,7 @@ fn one_line(text: Option<&str>) -> Option<String> {
 
 /// The spawning call a frame's `parent_tool_use_id` names: `None` for the
 /// parent's own frame, whose id is absent, `null` or empty.
-fn subagent_parent(id: Option<&str>) -> Option<&str> {
+pub(super) fn subagent_parent(id: Option<&str>) -> Option<&str> {
     id.filter(|parent| !parent.is_empty())
 }
 
@@ -986,6 +986,11 @@ struct TypedFork {
     /// `None` until its replay begins, then whether the replay repeated a
     /// record `seen`.
     replayed: Option<bool>,
+    /// `None` until a message of its names a model, then whether one was an
+    /// answer of the fallback model a safety stop left the session on: a
+    /// skill can name a model of its own, and a failed call is
+    /// `<synthetic>`'s.
+    on_fallback: Option<bool>,
 }
 
 /// Per-run normalization state.
@@ -1059,9 +1064,11 @@ pub(crate) struct Normalizer {
     /// The safety stop that moved this process's session to a fallback model
     /// which has not answered yet. The CLI stays on that model and says
     /// nothing of the refusal again, so a later turn's "model not found" is
-    /// still this stop's. A local command's turn (`/context`, `/usage`, a
-    /// failed `/compact`) completes on that model with no answer of its own,
-    /// and leaves it.
+    /// still this stop's. A compaction and a completed typed fork are
+    /// answers of that model's too, though no parent `message_delta` says
+    /// so. A local command's turn (`/context`, `/usage`, a failed
+    /// `/compact`) completes on that model with no answer of its own, and
+    /// leaves it.
     session_refusal_fallback: Option<SafetyStop>,
     /// The model this turn's `system:init` said it starts on, if one came.
     turn_init_model: Option<String>,
@@ -1198,6 +1205,47 @@ impl Normalizer {
                 .take_if(|stop| stop.fallback_model.is_some() && !stop.fell_back_to(model));
         }
         self.turn_init_model = model;
+    }
+
+    /// The turn completed: the session is off its safety stop if the
+    /// fallback model answered. A typed fork's turn says so by the fork
+    /// alone, whose frames are never the parent's: it completed, and nothing
+    /// shows another model ran it. (Of two in one turn, which the CLI never
+    /// runs, the last speaks.) Any other turn that began on that model with
+    /// it still unanswered was a local command's. Asked before
+    /// [`Normalizer::settle_typed_fork`] takes the fork.
+    fn turn_completed(&mut self, still_on_fallback: bool) {
+        let answered = match &self.typed_fork {
+            Some(fork) => {
+                fork.status.unwrap_or(DoneStatus::Completed) == DoneStatus::Completed
+                    && fork.on_fallback != Some(false)
+            }
+            None => !still_on_fallback,
+        };
+        if answered {
+            self.session_refusal_fallback = None;
+        }
+    }
+
+    /// A message of `parent`'s: when that is the typed fork, whether the
+    /// fallback model the session is stuck on answered it.
+    fn note_fork_model(&mut self, parent: &str, f: &MessageFrame) {
+        let Some(fallback) = self
+            .session_refusal_fallback
+            .as_ref()
+            .filter(|stop| stop.fallback_model.is_some())
+        else {
+            return;
+        };
+        if let Some(fork) = self.typed_fork.as_mut().filter(|fork| fork.chip == parent)
+            && let Some(model) = f.message.model.as_deref().filter(|m| !m.is_empty())
+        {
+            let answer = fallback.fell_back_to(model)
+                && f.error.is_none()
+                && !f.is_api_error_message
+                && !refused(f.message.stop_reason.as_deref());
+            fork.on_fallback = Some(fork.on_fallback == Some(true) || answer);
+        }
     }
 
     /// What the CLI says of a safety stop between the refused response and
@@ -1557,6 +1605,7 @@ impl Normalizer {
             return Vec::new();
         };
         let events = if assistant {
+            self.note_fork_model(&chip, &f);
             note_commands(&f, &mut self.command_calls);
             subagent_message(&mut self.tool_paths, &chip, &f)
         } else {
@@ -1735,6 +1784,7 @@ impl Normalizer {
                         session: f.session_id.clone(),
                         seen: std::collections::HashSet::new(),
                         replayed: None,
+                        on_fallback: None,
                     });
                     return out;
                 }
@@ -1922,6 +1972,11 @@ impl Normalizer {
                     if let Some(parent) = subagent_parent(f.parent_tool_use_id.as_deref()) {
                         return vec![tag(self.route(parent), compacted)];
                     }
+                    // The session's model wrote the summary: the fallback a
+                    // safety stop left it on is there. Not `answered`: a
+                    // compaction amid the turn is no answer to its request,
+                    // which the safeguards may stop yet.
+                    self.session_refusal_fallback = None;
                     let mut out = vec![compacted];
                     if let Some(tokens) = after_tokens {
                         out.push(AgentEvent::ContextUsage {
@@ -2052,6 +2107,7 @@ impl Normalizer {
                     if self.fork_repeat(parent, f.uuid.as_deref()) {
                         return Vec::new();
                     }
+                    self.note_fork_model(parent, &f);
                     return subagent_message(&mut self.tool_paths, parent, &f);
                 }
                 // Record spawn tool ids up front: `task_notification` keys on
@@ -2319,8 +2375,11 @@ impl Normalizer {
                 let safety_stop = self.turn_safety_stop.take();
                 let session_stop = self.session_refusal_fallback.clone();
                 // The turn began on the fallback model the session is stuck
-                // on: ending well with that model still unanswered, it was a
-                // local command's, and the next failure is the stop's yet.
+                // on, still unanswered: a parent's `message_delta` or
+                // `compact_boundary` would have cleared the stop by now. So a
+                // turn that ends well here was a local command's, and the
+                // next failure is the stop's yet, unless a typed fork
+                // completed in it (see [`Normalizer::turn_completed`]).
                 let still_on_fallback = self.turn_init_model.take().is_some_and(|model| {
                     session_stop
                         .as_ref()
@@ -2358,8 +2417,8 @@ impl Normalizer {
                     } else {
                         DoneStatus::Completed
                     };
-                    if status == DoneStatus::Completed && !still_on_fallback {
-                        self.session_refusal_fallback = None;
+                    if status == DoneStatus::Completed {
+                        self.turn_completed(still_on_fallback);
                     }
                     let mut out = self.settle_typed_fork(status);
                     out.push(AgentEvent::Done {
@@ -2428,9 +2487,11 @@ impl Normalizer {
                         .message(None);
                     }
                     // `safety_stops` counts the process's life: it speaks for
-                    // the fallback model alone, on an API call that failed. A
-                    // failure a part has shown was told there as what it is:
-                    // the turn's end never makes a stop of it.
+                    // the fallback model alone, on an API call that failed,
+                    // and never makes a stop of a bare error code a part has
+                    // shown. `told` still does of a failure whose words name
+                    // the fallback model, or that ends a turn stopped with
+                    // no answer since.
                     let of_fallback = !error_shown
                         && f.safety_stops.is_some_and(|stops| stops > 0)
                         && matches!(
@@ -2551,8 +2612,8 @@ impl Normalizer {
                 }
                 out.push(usage);
                 if let AgentEvent::Done { status, .. } = &done {
-                    if *status == DoneStatus::Completed && !still_on_fallback {
-                        self.session_refusal_fallback = None;
+                    if *status == DoneStatus::Completed {
+                        self.turn_completed(still_on_fallback);
                     }
                     out.extend(self.settle_typed_fork(*status));
                 }
@@ -5116,6 +5177,225 @@ mod tests {
         assert_eq!(error.as_deref(), Some("API Error: 502 Bad Gateway"));
     }
 
+    /// The fallback's own id may ask for a window (`[1m]`) that the turn's
+    /// `init` leaves out, or the other way round: one model all the same.
+    #[test]
+    fn a_fallback_named_with_its_window_is_the_model_turns_start_on() {
+        let local = r#"{"type":"result","subtype":"success","is_error":false,"num_turns":0,"result":"","session_id":"s"}"#;
+        let [_, failed] = failed_call(None, 502, "API Error: 502 Bad Gateway");
+        let windowed = REFUSAL_FALLBACK.replace(
+            r#""fallback_model":"claude-opus-4-8""#,
+            r#""fallback_model":"claude-opus-4-8[1m]""#,
+        );
+        assert_ne!(windowed, REFUSAL_FALLBACK);
+        for started_on in ["claude-opus-4-8", "claude-opus-4-8[1m]"] {
+            let mut norm = Normalizer::new();
+            turn_of(
+                &mut norm,
+                &[
+                    &init_on("claude-opus-5-6"),
+                    REFUSED_DELTA,
+                    &windowed,
+                    NO_FALLBACK_RESULT,
+                ],
+            );
+            let on_fallback = init_on(started_on);
+            let (errors, done) = turn_of(&mut norm, &[&on_fallback, local]);
+            assert_eq!((errors, done), (vec![], (DoneStatus::Completed, None)));
+            let (_, (_, error)) = turn_of(&mut norm, &[&on_fallback, &failed]);
+            assert_safety_stop(
+                &error.unwrap(),
+                FLAGGED,
+                "(Fallback to claude-opus-4-8[1m] failed: API Error: 502",
+            );
+            // Another model is another model.
+            let (_, (_, error)) = turn_of(&mut norm, &[&init_on("claude-opus-5-6"), &failed]);
+            assert_eq!(error.as_deref(), Some("API Error: 502 Bad Gateway"));
+        }
+    }
+
+    /// Whether a later turn's failed call is still told as the safety stop's.
+    fn still_stuck(norm: &mut Normalizer) -> bool {
+        let [_, failed] = failed_call(None, 502, "API Error: 502 Bad Gateway");
+        let (_, (status, error)) = turn_of(norm, &[&init_on("claude-opus-4-8"), &failed]);
+        assert_eq!(status, DoneStatus::Errored);
+        let error = error.unwrap();
+        let stuck = error.contains("Safety stop");
+        assert!(stuck || error == "API Error: 502 Bad Gateway", "{error}");
+        stuck
+    }
+
+    /// A compaction is a model call that worked: the fallback model is there,
+    /// whether `/compact` asked for it or the CLI did. A subagent's says
+    /// nothing of the session's model.
+    #[test]
+    fn a_compaction_on_the_fallback_model_frees_the_session() {
+        let local = r#"{"type":"result","subtype":"success","is_error":false,"num_turns":0,"result":"","session_id":"s"}"#;
+        let compacted = |parent: Value| {
+            json!({"type":"system","subtype":"compact_boundary","parent_tool_use_id":parent,"compact_metadata":{"trigger":"manual","pre_tokens":120000,"post_tokens":9000}}).to_string()
+        };
+        for (parent, stuck) in [
+            (Value::Null, false),
+            (json!(""), false),
+            (json!("toolu_1"), true),
+        ] {
+            let mut norm = stuck_on_fallback();
+            let boundary = compacted(parent.clone());
+            turn_of(&mut norm, &[&init_on("claude-opus-4-8"), &boundary, local]);
+            assert_eq!(still_stuck(&mut norm), stuck, "{parent}");
+        }
+    }
+
+    /// A compaction amid a turn is no answer to it: the refusal and the
+    /// switch after it are still told, and hold for the next turn.
+    #[test]
+    fn a_refusal_after_a_compaction_of_the_same_turn_is_still_told() {
+        let boundary = r#"{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"auto","pre_tokens":180000,"post_tokens":9000}}"#;
+        let mut norm = Normalizer::new();
+        let (errors, _) = turn_of(
+            &mut norm,
+            &[
+                &init_on("claude-opus-5-6"),
+                boundary,
+                REFUSAL_FALLBACK,
+                NO_FALLBACK_MODEL,
+                NO_FALLBACK_RESULT,
+            ],
+        );
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_safety_stop(&errors[0], FLAGGED, FALLBACK_FAILED);
+        assert!(still_stuck(&mut norm));
+    }
+
+    /// A message of the typed fork's replay, by `model`.
+    fn fork_said(model: &str) -> String {
+        json!({"type":"assistant","parent_tool_use_id":"forked-command-fanout","message":{"model":model,"content":[{"type":"text","text":"alpha"}]}}).to_string()
+    }
+
+    /// A typed `/skill` that forks runs on the session's model with frames
+    /// all its own: completed, the fallback model answered it. Its start and
+    /// notification come ahead of the turn's `init` (live 2.1.310).
+    #[test]
+    fn a_completed_typed_fork_frees_the_session_from_its_fallback() {
+        let on_fallback = init_on("claude-opus-4-8");
+        let torn = r#"{"type":"result","subtype":"success","is_error":false,"errors":7}"#;
+        let own = fork_said("claude-opus-4-8");
+        let windowed = fork_said("claude-opus-4-8[1m]");
+        let (on_fallback, own, windowed) = (on_fallback.as_str(), own.as_str(), windowed.as_str());
+        for end in [TURN_END, torn] {
+            for fork in [
+                &[TYPED_NOTIFIED, on_fallback, own][..],
+                &[TYPED_NOTIFIED, on_fallback, windowed],
+                // Its transcript never replayed, or never notified: the turn
+                // completed with it.
+                &[TYPED_NOTIFIED, on_fallback],
+                &[on_fallback, own],
+            ] {
+                let mut norm = stuck_on_fallback();
+                let mut frames = vec![TYPED_STARTED];
+                frames.extend(fork);
+                frames.push(end);
+                let (errors, (status, _)) = turn_of(&mut norm, &frames);
+                assert_eq!((errors, status), (vec![], DoneStatus::Completed));
+                assert!(!still_stuck(&mut norm), "{fork:?} {end}");
+            }
+        }
+    }
+
+    /// A typed fork that failed or was stopped answered nothing, whatever its
+    /// turn's end says; nor did one of a turn that failed or was stopped.
+    #[test]
+    fn a_typed_fork_that_did_not_complete_leaves_the_session_on_its_fallback() {
+        let on_fallback = init_on("claude-opus-4-8");
+        let torn = r#"{"type":"result","subtype":"success","is_error":false,"errors":7}"#;
+        for status in ["failed", "killed"] {
+            let notified = TYPED_NOTIFIED.replace("completed", status);
+            for end in [TURN_END, torn] {
+                let mut norm = stuck_on_fallback();
+                let (_, (turn, _)) =
+                    turn_of(&mut norm, &[TYPED_STARTED, &notified, &on_fallback, end]);
+                assert_eq!(turn, DoneStatus::Completed);
+                assert!(still_stuck(&mut norm), "{status} {end}");
+            }
+        }
+        let [_, failed] = failed_call(None, 502, "API Error: 502 Bad Gateway");
+        let aborted =
+            r#"{"type":"result","subtype":"success","terminal_reason":"aborted_streaming"}"#;
+        for end in [failed.as_str(), aborted] {
+            let mut norm = stuck_on_fallback();
+            let (_, (turn, _)) = turn_of(
+                &mut norm,
+                &[TYPED_STARTED, TYPED_NOTIFIED, &on_fallback, end],
+            );
+            assert_ne!(turn, DoneStatus::Completed);
+            assert!(still_stuck(&mut norm), "{end}");
+        }
+    }
+
+    /// A skill can name its own model, and a fork can end `completed` on a
+    /// call that failed: neither is a word of the fallback model's. Read off
+    /// disk or replayed, its messages say so.
+    #[test]
+    fn a_typed_fork_another_model_answered_leaves_the_session_on_its_fallback() {
+        let on_fallback = init_on("claude-opus-4-8");
+        let failed = NO_FALLBACK_MODEL.replace(
+            r#""parent_tool_use_id":null"#,
+            r#""parent_tool_use_id":"forked-command-fanout""#,
+        );
+        let refused = fork_said("claude-opus-4-8")
+            .replace(r#""content":"#, r#""stop_reason":"refusal","content":"#);
+        let (other, own) = (fork_said("claude-haiku-5-5"), fork_said("claude-opus-4-8"));
+        let (other, own, failed) = (other.as_str(), own.as_str(), failed.as_str());
+        for (said, stuck) in [
+            (vec![other], true),
+            (vec![failed], true),
+            (vec![refused.as_str()], true),
+            // One answer of its is enough.
+            (vec![own, failed], false),
+            (vec![other, own], false),
+        ] {
+            for from_disk in [false, true] {
+                let mut norm = stuck_on_fallback();
+                feed(&mut norm, TYPED_STARTED);
+                if from_disk {
+                    for raw in &said {
+                        norm.fork_record(serde_json::from_str(raw).unwrap());
+                    }
+                }
+                let mut frames = vec![TYPED_NOTIFIED, on_fallback.as_str()];
+                if !from_disk {
+                    frames.extend(&said);
+                }
+                frames.push(TURN_END);
+                turn_of(&mut norm, &frames);
+                assert_eq!(still_stuck(&mut norm), stuck, "{said:?} disk={from_disk}");
+            }
+        }
+    }
+
+    /// Of two typed forks in one turn, the one that settles with it speaks.
+    #[test]
+    fn the_last_typed_fork_of_a_turn_says_whether_the_fallback_answered() {
+        let second = TYPED_STARTED.replace(r#""task_id":"t1""#, r#""task_id":"t2""#);
+        for (status, stuck) in [("completed", false), ("failed", true)] {
+            let notified = TYPED_NOTIFIED
+                .replace(r#""task_id":"t1""#, r#""task_id":"t2""#)
+                .replace("completed", status);
+            let mut norm = stuck_on_fallback();
+            turn_of(
+                &mut norm,
+                &[
+                    TYPED_STARTED,
+                    &second,
+                    &notified,
+                    &init_on("claude-opus-4-8"),
+                    TURN_END,
+                ],
+            );
+            assert_eq!(still_stuck(&mut norm), stuck, "{status}");
+        }
+    }
+
     /// Said once the model has answered, it is about a stop got past.
     #[test]
     fn a_refusal_with_no_fallback_told_after_an_answer_is_ignored() {
@@ -5166,12 +5446,16 @@ mod tests {
     fn a_stop_during_the_fallback_leaves_the_session_on_it() {
         let stopped =
             r#"{"type":"result","subtype":"error_during_execution","is_error":true,"errors":[]}"#;
+        // Each turn says the model it starts on: the refused one its own,
+        // the next one the fallback the CLI stayed on.
+        let refused_on = init_on("claude-opus-5-6");
+        let next_on = init_on("claude-opus-4-8");
         for next in [
-            &[NO_FALLBACK_MODEL, NO_FALLBACK_RESULT][..],
-            &[NO_FALLBACK_RESULT],
+            &[next_on.as_str(), NO_FALLBACK_MODEL, NO_FALLBACK_RESULT][..],
+            &[next_on.as_str(), NO_FALLBACK_RESULT],
         ] {
             let mut norm = Normalizer::new();
-            for raw in [REFUSED_DELTA, REFUSAL_FALLBACK] {
+            for raw in [refused_on.as_str(), REFUSED_DELTA, REFUSAL_FALLBACK] {
                 feed(&mut norm, raw);
             }
             let end = norm.normalize(crate::claude::wire::parse_frame(stopped).unwrap(), true);

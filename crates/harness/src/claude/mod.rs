@@ -83,7 +83,7 @@ use crate::process::{ChildStdin, Command, Stdio};
 use crate::{Harness, HarnessError, RunControls, Signal, send_signal};
 use catalog::{apply_ultrathink, to_effort};
 use fork_tail::ForkTail;
-use normalize::{Normalizer, Transcript};
+use normalize::{Normalizer, Transcript, subagent_parent};
 use wire::{
     ControlRequestFrame, Frame, allow_response, control_error_line, control_response_line,
     deny_response,
@@ -3089,7 +3089,7 @@ async fn run_session(session: Session) {
                     // `message_start`, more content) is the turn going on.
                     let mut ends_turn_here = false;
                     match &frame {
-                        Frame::StreamEvent(stream) if stream.parent_tool_use_id.is_none() => {
+                        Frame::StreamEvent(stream) if subagent_parent(stream.parent_tool_use_id.as_deref()).is_none() => {
                             if stream.event.kind != "message_stop" {
                                 end_turn_at = None;
                             }
@@ -3126,7 +3126,7 @@ async fn run_session(session: Session) {
                         // unconfirmed calls never run.
                         Frame::System(system)
                             if system.subtype == "api_retry"
-                                && system.parent_tool_use_id.as_deref().is_none_or(str::is_empty) =>
+                                && subagent_parent(system.parent_tool_use_id.as_deref()).is_none() =>
                         {
                             for id in unconfirmed_stream_tools.drain() {
                                 open_tools.remove(&id);
@@ -3134,7 +3134,7 @@ async fn run_session(session: Session) {
                         }
                         Frame::Assistant(message) => {
                             end_turn_at = None;
-                            ends_turn_here = message.parent_tool_use_id.is_none()
+                            ends_turn_here = subagent_parent(message.parent_tool_use_id.as_deref()).is_none()
                                 && ends_turn(message.message.stop_reason.as_deref());
                         }
                         Frame::User(_) | Frame::Result(_) | Frame::ControlRequest(_) => {
@@ -3259,7 +3259,7 @@ async fn run_session(session: Session) {
                             let confirmed = started || Commands::is_terminal(&cmd.state);
                             (confirmed.then(|| cmd.command_uuid.clone()), started)
                         }
-                        Frame::User(user) if user.parent_tool_use_id.is_none() => {
+                        Frame::User(user) if subagent_parent(user.parent_tool_use_id.as_deref()).is_none() => {
                             let replayed = user
                                 .uuid
                                 .clone()
@@ -6661,5 +6661,153 @@ mod account_switch_tests {
             assert!(!cold.iter().any(|a| a == FLAG), "{cold:?}");
             assert!(cold.iter().any(|a| a == "--no-session-persistence"), "{cold:?}");
         }
+    }
+}
+
+/// Whose frame it is, by the `parent_tool_use_id` a scripted CLI sends: the
+/// turn's own when absent, `null` or empty, else a subagent's.
+#[cfg(all(test, unix))]
+mod parent_id_tests {
+    use super::*;
+
+    const OWN: [&str; 2] = ["null", r#""""#];
+    const SUBAGENTS: &str = r#""toolu_1""#;
+
+    fn request() -> RunRequest {
+        RunRequest {
+            mcp: None,
+            prompt: "hi".into(),
+            harness: None,
+            model: None,
+            reasoning: None,
+            model_options: serde_json::Map::new(),
+            cwd: String::new(),
+            sandbox: zeron_proto::SandboxLevel::DangerFullAccess,
+            auto_approve: true,
+            access: Default::default(),
+            plan: false,
+            attachments: Vec::new(),
+            worktree: None,
+            resume: None,
+            env: Default::default(),
+            bare_system_prompt: None,
+            extra_mcp: Vec::new(),
+        }
+    }
+
+    /// One turn of a CLI that answers the handshake, reads the prompt, says
+    /// `init` and then plays `script`, `PARENT` in it the id `parent`: its
+    /// events through its `Done`. `steer` waits for the CLI from the start.
+    async fn turn(script: &str, parent: &str, steer: Option<&str>) -> Vec<AgentEvent> {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("claude");
+        let script = script.replace("PARENT", parent);
+        crate::test_exec::exec_ready_script(
+            &exe,
+            &format!(
+                r#"emit() {{ printf '%s\n' "$1"; }}
+read -r first || exit 1
+case "$first" in *'"request_id":"zeron_initialize"'*)
+  emit '{{"type":"control_response","response":{{"subtype":"success","request_id":"zeron_initialize","response":{{}}}}}}'
+  read -r first || exit 1 ;;
+esac
+emit '{{"type":"system","subtype":"init","model":"m","tools":[],"cwd":"/tmp","session_id":"s"}}'
+{script}"#
+            ),
+        );
+        let (steer_tx, steering) = tokio::sync::mpsc::channel(1);
+        if let Some(steer) = steer {
+            steer_tx
+                .send(crate::SteerMessage::text(steer))
+                .await
+                .unwrap();
+        }
+        let controls = RunControls {
+            realtime: None,
+            execution_lease: None,
+            request_input: Box::new(|_| tokio::sync::oneshot::channel().1),
+            steering,
+            interrupt: crate::CancellationToken::new(),
+            turn: Default::default(),
+        };
+        let mut stream = ClaudeHarness::new()
+            .with_executable(&exe)
+            .with_graces(Duration::from_millis(300), Duration::from_millis(300))
+            .with_turn_silence(Some(Duration::from_secs(3)))
+            .with_end_turn_drain(Some(Duration::from_millis(200)))
+            .run(request(), controls)
+            .await
+            .expect("run starts");
+        tokio::time::timeout(Duration::from_secs(20), async {
+            let mut events = Vec::new();
+            while let Some(event) = stream.next().await {
+                events.push(event.expect("an event"));
+                if matches!(events.last(), Some(AgentEvent::Done { .. })) {
+                    break;
+                }
+            }
+            events
+        })
+        .await
+        .expect("the turn ends")
+    }
+
+    fn status(events: &[AgentEvent]) -> DoneStatus {
+        match events.last() {
+            Some(AgentEvent::Done { status, .. }) => *status,
+            other => panic!("no Done: {other:?}"),
+        }
+    }
+
+    /// The turn's own `end_turn`, on its `message_delta` or its `assistant`
+    /// frame, starts the drain, so a `result` that never comes still ends the
+    /// turn well. A subagent's does not: the watchdog ends that one, errored.
+    #[tokio::test]
+    async fn an_empty_parent_ids_end_turn_drains_as_the_turns_own() {
+        for script in [
+            r#"emit '{"type":"stream_event","parent_tool_use_id":PARENT,"event":{"type":"message_delta","delta":{"stop_reason":"end_turn"}}}'
+exec sleep 30"#,
+            r#"emit '{"type":"assistant","parent_tool_use_id":PARENT,"message":{"content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn"}}'
+exec sleep 30"#,
+        ] {
+            for parent in OWN {
+                let events = turn(script, parent, None).await;
+                assert_eq!(
+                    status(&events),
+                    DoneStatus::Completed,
+                    "{parent}: {events:?}"
+                );
+            }
+            let events = turn(script, SUBAGENTS, None).await;
+            assert_eq!(status(&events), DoneStatus::Errored, "{events:?}");
+        }
+    }
+
+    /// The replay of a steer confirms it, before what the model says to it.
+    #[tokio::test]
+    async fn an_empty_parent_ids_replay_confirms_its_steer() {
+        let script = r#"read -r steer || exit 1
+id=$(printf '%s\n' "$steer" | sed 's/.*"uuid":"\([^"]*\)".*/\1/')
+emit '{"type":"user","parent_tool_use_id":PARENT,"uuid":"'"$id"'","message":{"role":"user","content":"more"}}'
+emit '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"answered"}}}'
+emit '{"type":"result","subtype":"success","result":"answered","session_id":"s"}'
+exec sleep 30"#;
+        let steered_first = |events: &[AgentEvent]| {
+            let steered = events
+                .iter()
+                .position(|e| matches!(e, AgentEvent::Steered { .. }));
+            let answered = events
+                .iter()
+                .position(|e| matches!(e, AgentEvent::TextDelta { text } if text == "answered"))
+                .expect("the answer");
+            steered.is_some_and(|at| at < answered)
+        };
+        for parent in OWN {
+            let events = turn(script, parent, Some("more")).await;
+            assert!(steered_first(&events), "{parent}: {events:?}");
+            assert_eq!(status(&events), DoneStatus::Completed, "{events:?}");
+        }
+        let events = turn(script, SUBAGENTS, Some("more")).await;
+        assert!(!steered_first(&events), "{events:?}");
     }
 }
