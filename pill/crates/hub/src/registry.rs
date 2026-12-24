@@ -2457,7 +2457,14 @@ async fn read_session(
                 .ok_or("the hub does not hold this past session whole yet, and its node cannot be asked from here")?
         }
     };
-    page.entries.iter_mut().for_each(redact_entry);
+    let (from, next) = (page.from, page.next);
+    // Up to 500 entries, each as long as it was said: off the async worker.
+    let entries = tokio::task::spawn_blocking(move || {
+        page.entries.iter_mut().for_each(redact_entry);
+        page.entries
+    })
+    .await
+    .map_err(|err| err.to_string())?;
     let source = session_source(&held);
     let mut out = json!({
         "session": {
@@ -2471,9 +2478,9 @@ async fn read_session(
             "attribution": source,
             "thread": held.thread,
         },
-        "from": page.from,
-        "next": page.next,
-        "entries": page.entries,
+        "from": from,
+        "next": next,
+        "entries": entries,
         "label": source.label,
     });
     // Its title, and what the thread that went on from it says it did.
@@ -5657,9 +5664,8 @@ async fn hydrate(record: &Record, with: &ReadWith<'_>, evidence: &mut [Evidence]
         reads.push(async move {
             let cut = tokio::time::timeout_at(until, tokio::task::spawn_blocking(move || -> Option<(String, String)> {
                 let (title, said) = past.said_text(&node, &source, &id).ok().flatten()?;
-                // Secrets out of the whole text first: a key split across a
-                // window's edge never keeps its tail.
-                let said = pill_record::redact::secrets(&said).into_owned();
+                // Given with its secrets out of the whole text already: a
+                // key split across a window's edge never keeps its tail.
                 let terms = anchored(&own, &plan, &said);
                 let matcher = |text: &str| matched_each(terms, text);
                 let passage = crate::tiers::passage(&said, &matcher, crate::tiers::PASSAGE_MOST, crate::tiers::PASSAGE_WINDOWS)?;
