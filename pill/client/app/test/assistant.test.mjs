@@ -1385,6 +1385,7 @@ test("the Assistant on a phone: the list, then what it opens, and Back", async (
     // Pre-approve's Close is a phone's 44px target too.
     await app.run(`document.querySelector('.asx .apreb').click()`);
     await app.until(`!!document.querySelector('.apd form.apf')`);
+    await sheetAtRest(app);
     const close = await app.run(`(() => { const r = document.querySelector('.apd button[aria-label="Close"]').getBoundingClientRect(); return [r.width, r.height]; })()`);
     assert.ok(close[0] >= 44 && close[1] >= 44, `Close is ${close}`);
     assert.deepEqual(await sheetPinned(app), { boxScroll: 0, headTop: 12 }, "the head stays under the grab once Fine-tune's switches scroll the body");
@@ -1802,6 +1803,22 @@ test("the Assistant at an iPad's 834: Back shows the list at once, focus on the 
 });
 
 /**
+ * Pre-approve's sheet at rest: its way in ended, and its box the same two frames on. It opens scaled from 0.985
+ * (unified.css's `u-in-c`) and a busy machine can draw its first frame late: till then a 44px part measures 43.34.
+ */
+const sheetAtRest = (app) =>
+  app.until(
+    `(() => {
+      const s = document.querySelector('.apd');
+      if (!s || s.getAnimations({ subtree: true }).some((a) => a.playState !== 'finished' && a.effect?.getComputedTiming().endTime !== Infinity)) return false;
+      const box = () => { const b = s.getBoundingClientRect(); return [b.left, b.top, b.width, b.height].join(); };
+      const was = box();
+      // No frame drawn within a second: not at rest yet, so asked again until the deadline below.
+      return new Promise((r) => { setTimeout(() => r(false), 1000); requestAnimationFrame(() => requestAnimationFrame(() => r(box() === was))); });
+    })()`,
+    20_000,
+  );
+/**
  * Pre-approve's sheet, its body scrolled to Expires under Fine-tune (its switches carry ui-sdk's hidden inputs): the
  * sheet's own box never scrolls, and its head keeps its place (0 on a desktop or a tablet, under the grab on a phone).
  */
@@ -1809,7 +1826,7 @@ async function sheetPinned(app) {
   await app.run(`[...document.querySelectorAll('.apd .aacs [data-slot=segmented-control-item]')].find((b) => b.textContent.trim() === 'Fine-tune').click()`);
   await app.until(`!!document.querySelector('.apd .acapl')`);
   await app.run(`document.querySelector('.apd [data-f=expires]').scrollIntoView({ block: 'start' })`);
-  await sleep(150);
+  await sheetAtRest(app);
   return app.run(`(() => { const s = document.querySelector('.apd'); return { boxScroll: s.scrollTop, headTop: Math.round(s.querySelector(':scope > .u-sheet-h').getBoundingClientRect().top - s.getBoundingClientRect().top) }; })()`);
 }
 /** A finger at an iPad's width: touch on, and nothing that hovers (as integrations-ui.test.mjs's `coarse`). */
@@ -1905,7 +1922,7 @@ test("Pre-approve on a desktop with a mouse: a channel name longer than the shee
       assert.equal(await app.run(`matchMedia('(pointer: coarse)').matches`), false, "no finger: the desktop's hugging parts");
       await app.run(`document.querySelector('.asx .apreb').click()`);
       await app.until(`!!document.querySelector('.apd form.apf .aseg[aria-labelledby=ap-ll] .asegl')`);
-      await sleep(150);
+      await sheetAtRest(app);
       // The four as shipped hug their parts, each whole.
       const four = await app.run(CHANNEL_PARTS);
       partsFit(four, `${mode} 1440 four channels`);
@@ -1957,7 +1974,7 @@ test("Pre-approve to a finger, iPad to a narrow phone: no channel's name cut to 
         await fresh(app, { mode, width, height, tab: "requests" });
         await app.run(`document.querySelector('.asx .apreb').click()`);
         await app.until(`!!document.querySelector('.apd form.apf .aseg[aria-labelledby=ap-ll] .asegl')`);
-        await sleep(150);
+        await sheetAtRest(app);
         // The four channels as shipped: each whole, on one row at 390 and wider.
         const four = await app.run(CHANNEL_PARTS);
         assert.deepEqual(four.parts.map((p) => p.name), ["iMessage", "WhatsApp", "Telegram", "Email"]);
@@ -2019,7 +2036,7 @@ test("Pre-approve with two iMessage lines (#20687): iMessage and iMessage (Sendb
         await fresh(app, { mode, width, height, opts: { opaque: true }, tab: "requests" });
         await app.run(`document.querySelector('.asx .apreb').click()`);
         await app.until(`!!document.querySelector('.apd form.apf .aseg[aria-labelledby=ap-ll] .asegl')`);
-        await sleep(150);
+        await sheetAtRest(app);
         const m = await app.run(CHANNEL_PARTS);
         const names = m.parts.map((p) => p.name);
         assert.ok(names.includes("iMessage") && names.includes("iMessage (Sendblue)"), J(names));
