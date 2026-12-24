@@ -258,6 +258,41 @@ test("a refusal keeps the earlier edit the hub took, its row not here yet, and t
   assert.deepEqual(shown(), row.caps, "refused with A's row here: the row's");
 });
 
+test("a refusal keeps every edit the hub took, their rows not here yet, not only the newest", async () => {
+  const { sent, send, until } = heldSends();
+  let row = { rev: 5, caps: { ...L.capsOf("trusted") } };
+  const saver = L.capsSaver(send, () => {}, () => row.rev);
+  const says = (caps) => [caps.auto_reply, caps.private_from_contacts, caps.run_tools, caps.memory];
+  const shown = () => says(saver.shown(row.caps));
+  /** One edit, answered: what its save said. */
+  const save = async (key, value, ok, rev) => {
+    const n = sent.length;
+    const done = saver.edit(() => row.caps, key, value);
+    await until(n + 1);
+    sent[n].answer(ok, rev);
+    assert.equal(await done, ok);
+    return says(sent[n].caps);
+  };
+  assert.deepEqual(shown(), [true, false, true, "read_store"]);
+  // A1, then A2, both taken before either row is here.
+  await save("auto_reply", false, true, 9);
+  assert.deepEqual(await save("private_from_contacts", true, true, 10), [false, true, true, "read_store"]);
+  await save("run_tools", false, false);
+  assert.deepEqual(shown(), [false, true, true, "read_store"], "A1 and A2 kept, B back");
+  // An edit in that gap: on both, without what was refused. Refused too: both stay.
+  assert.deepEqual(await save("memory", "off", false), [false, true, true, "off"]);
+  assert.deepEqual(shown(), [false, true, true, "read_store"]);
+  // A1's row alone: A2 is still waited for, and a refusal keeps both.
+  row = { rev: 9, caps: { ...row.caps, auto_reply: false } };
+  assert.deepEqual(await save("run_tools", false, false), [false, true, false, "read_store"]);
+  assert.deepEqual(shown(), [false, true, true, "read_store"], "A2 kept over A1's row");
+  // A2's row, then a change made elsewhere: the row's, neither edit over it.
+  row = { rev: 10, caps: { ...row.caps, private_from_contacts: true } };
+  assert.deepEqual(saver.shown(row.caps), row.caps);
+  row = { rev: 12, caps: { ...row.caps, auto_reply: true, private_from_contacts: false } };
+  assert.deepEqual(saver.shown(row.caps), row.caps);
+});
+
 test("a refusal after a hub switch or restore goes back to the new hub's row, not to an edit the old one took", async () => {
   const { sent, send, until } = heldSends();
   let rev = 900;
