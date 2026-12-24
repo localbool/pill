@@ -1478,6 +1478,7 @@ async fn a_steer_then_a_stop_as_a_turn_is_prepared_starts_nothing_until_someone_
     reading(&gate, 1).await;
     steer(&hub, &owner, &thread, "and this").await;
     stop(&hub, &owner, &thread).await;
+    preps(&hub).await;
     gate.release();
     node.caught_up(&hub).await;
     let held = |row: &Thread| row.turn.is_none() && !matches!(row.state, ThreadState::Running | ThreadState::Queued) && heads(row) == ["and this"];
@@ -1504,6 +1505,7 @@ async fn a_steer_then_a_stop_as_a_turn_is_prepared_starts_nothing_until_someone_
     say(&hub, &owner, &busy, "next").await;
     steer(&hub, &owner, &busy, "and this").await;
     stop(&hub, &owner, &busy).await;
+    preps(&hub).await;
     gate.release();
     node.started(&busy, 1).await;
     stopped(hub, dir).await;
