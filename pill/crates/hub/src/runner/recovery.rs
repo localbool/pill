@@ -67,6 +67,21 @@ const NOT_A_CRASH: &[&str] = &[
     "canceled",
 ];
 
+/// What a node says when a thread's Isolated VM cannot run its harness until
+/// someone sets the machine up otherwise (a guest image too old, the VM's
+/// network off, a harness the VM does not have, a machine that runs none),
+/// lowercase, anywhere in the error: `pill-node vm-exec` says it and exits,
+/// and its engine wraps that as a harness that `exited unexpectedly`. A fresh
+/// process is refused the same way. The node reads by the same words
+/// (`pill-node`'s `process::VM_REFUSED`).
+const VM_REFUSED: &[&str] = &[
+    "its guest image is older",
+    "update the guest image on this machine",
+    "isolated vm's network is off",
+    "not installed in the thread's isolated vm",
+    "cannot run an isolated vm",
+];
+
 /// Whether an error's first line (`first`, lowercase) is the harness's word
 /// that its process wedged on a prompt sent right after a cancel and was
 /// retired for it (zeron-harness's `post_cancel_stall_error`: `Antigravity
@@ -96,11 +111,12 @@ fn has_word(text: &str, word: &str) -> bool {
 /// or it wedged on a prompt sent right after a cancel and was retired
 /// ([`post_cancel_stall`]). Never a usage, rate or quota limit ([`retryable`], held and waited
 /// out instead), a refused sign-in, an MCP server that failed to start, a
-/// context the provider rejects, a harness that is not there, a
+/// context the provider rejects, a harness that is not there, an Isolated VM
+/// that cannot run it as the machine is set up ([`VM_REFUSED`]), a
 /// configuration or model refused, or a stop someone asked for.
 pub(crate) fn is_unplanned_crash(error: &str) -> bool {
     let error = error.to_lowercase();
-    if error.trim().is_empty() || is_context_poison_or_refusal(&error) {
+    if error.trim().is_empty() || is_context_poison_or_refusal(&error) || VM_REFUSED.iter().any(|said| error.contains(said)) {
         return false;
     }
     let first = error.lines().next().unwrap_or_default();

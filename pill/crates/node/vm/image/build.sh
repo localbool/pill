@@ -305,12 +305,15 @@ format=raw; [ "$arch" = x86_64 ] && format=elf
     echo "}"
 } > "$out/rootfs-source.json"
 
+# agent_protocol: what the pill-vm-guest packed above speaks
+# (REQUIRED_AGENT_PROTOCOL in src/vm/image.rs; the two move together).
 cat > "$out/manifest.json" <<JSON
 {
   "version": "$version",
   "kernel_sha256": "$(sum "$out/vmlinux")",$bzimage_line
   "rootfs_sha256": "$(sum "$out/rootfs.img")",
   "arch": "$arch",
+  "agent_protocol": 2,
   "kernel_format": "$format",
   "cmdline": "console=hvc0 root=/dev/vda ro rootfstype=ext4 init=/init quiet panic=-1 lockdown=confidentiality"
 }

@@ -526,6 +526,33 @@ fn an_acp_turn_cut_at_its_token_or_request_cap_is_never_run_again() {
     assert!(retryable("The agent stopped early: output token limit reached (max_tokens)."));
 }
 
+/// `itm_01MAKVHWNCY2BW8B2R8DGWTWSC`: a node updated past its guest image
+/// refused every turn of an isolated thread, and each was taken up again as a
+/// crash, 17 times over. Both errors as reported, verbatim, and every other
+/// refusal an Isolated VM makes until its machine is set up otherwise: none is
+/// a crash, a limit to wait out or a passing fault, wherever in the error it
+/// is said.
+#[test]
+fn an_isolated_vm_that_cannot_run_the_harness_is_never_run_again() {
+    for said in [
+        "harness protocol error: initialize: app-server exited before responding; stderr: pill: the Isolated VM: its guest image is older than this harness needs. Update the guest image on this machine, then send your message again",
+        "harness protocol error: initialize: app-server exited before responding; Antigravity exited unexpectedly (exit code 126): pill: the Isolated VM: its guest image is older than this harness needs. Update the guest image on this machine, then …",
+        "Antigravity exited unexpectedly (exit code 126)\nstderr: starting\npill: the Isolated VM: its guest image is older than this harness needs. Update the guest image on this machine, then send your message again",
+        "Antigravity exited unexpectedly (exit code 126): starting\npill: agy cannot run: its Isolated VM's network is off, and it reaches its models through that alone (turn the network on for this thread, its project or this machine)",
+        "Codex exited unexpectedly (exit code 127): codex is not installed in the thread's Isolated VM",
+        "Codex exited unexpectedly (exit code 126)\nstderr: this machine cannot run an Isolated VM: no KVM",
+    ] {
+        assert!(!is_unplanned_crash(said), "{said}");
+        assert!(!retryable(said), "{said}");
+        assert!(!transient_resume(said) && transient_resume_kind(said).is_none(), "{said}");
+        assert!(!outage_stop(said) && !limit_stop(said), "{said}");
+    }
+    // The exit alone, or a VM that went away under its harness, still is one.
+    for crash in ["Antigravity exited unexpectedly (exit code 126): boom", "Codex exited unexpectedly (exit code 1): pill: the Isolated VM ended the harness without its exit"] {
+        assert!(is_unplanned_crash(crash), "{crash}");
+    }
+}
+
 /// A named wait is never cut short, is spread by up to a fifth of the
 /// thread's own (the same each time), and stays within the hub's least
 /// and most, and never past an hour.

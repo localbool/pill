@@ -12,6 +12,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use pill_release::version::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -55,7 +56,21 @@ pub struct Kernels {
     /// thread's VM (Windows), a VM is given only for one of these.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub harnesses: Vec<String>,
+    /// What the image's guest agent speaks ([`REQUIRED_AGENT_PROTOCOL`]).
+    /// Unnamed by an image built before manifests said it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_protocol: Option<u32>,
 }
+
+/// The guest agent this node's harnesses need, as `build.sh` names the one it
+/// packs (`agent_protocol`; the two move together). 2: it opens a harness its
+/// own way to the egress proxy (`wire::EGRESS_READY`,
+/// `LaunchVia::loopback_egress`). An older one still boots and runs what asks
+/// for nothing newer.
+pub const REQUIRED_AGENT_PROTOCOL: u32 = 2;
+
+/// The guest agent of an image whose manifest names none.
+const UNNAMED_AGENT_PROTOCOL: u32 = 1;
 
 /// The file a [`Kernels::bzimage_sha256`] names.
 pub const BZIMAGE: &str = "bzImage";
@@ -79,6 +94,18 @@ impl Image {
     /// The harnesses the image's manifest says it carries.
     pub fn harnesses(&self) -> Vec<String> {
         read_kernels(&self.dir).map(|kernels| kernels.harnesses).unwrap_or_default()
+    }
+    /// What its guest agent speaks ([`REQUIRED_AGENT_PROTOCOL`]).
+    pub fn agent_protocol(&self) -> u32 {
+        read_kernels(&self.dir).ok().and_then(|kernels| kernels.agent_protocol).unwrap_or(UNNAMED_AGENT_PROTOCOL)
+    }
+    /// Whether a release's newer image is worth asking for, on a node of
+    /// release `node` (None: a build of no release, which is newer than
+    /// nothing): its guest agent is older than this node's harnesses need, or
+    /// it is of an older release than the node. Never for an image whose
+    /// version is no release's: one built by hand, which nothing replaces.
+    pub fn outdated(&self, node: Option<&Version>) -> bool {
+        Version::parse(&self.manifest.version).is_ok_and(|own| self.agent_protocol() < REQUIRED_AGENT_PROTOCOL || node.is_some_and(|node| *node > own))
     }
     /// The `bzImage` beside `vmlinux`, when the image's manifest names one.
     pub fn bzimage(&self) -> Option<PathBuf> {
@@ -105,6 +132,12 @@ pub fn bzimage_beside(vmlinux: &Path) -> Result<PathBuf, String> {
         return Err(INCOMPLETE.into());
     }
     Ok(file)
+}
+
+/// The image installed in `dir`, by its manifest: whether its files are there
+/// is not looked at ([`find`]).
+pub fn at(dir: &Path) -> Result<Image, String> {
+    Ok(Image { manifest: read_manifest(dir)?, dir: dir.to_owned() })
 }
 
 pub fn images_dir(data: &Path) -> PathBuf {
@@ -191,6 +224,19 @@ pub fn find_for(data: &Path, needs_bzimage: bool) -> Result<Image, String> {
         }
     }
     Ok(image)
+}
+
+/// Whether the image unpacked in `dir` is one this machine boots, by its
+/// manifest: what [`find`] would say of it once installed, asked before it
+/// takes the place of one that works.
+pub(super) fn boots_here(dir: &Path) -> Result<(), String> {
+    if read_manifest(dir)?.arch != this_arch() {
+        return Err(OTHER_ARCH.into());
+    }
+    if NEEDS_BZIMAGE && read_kernels(dir)?.bzimage_sha256.is_none() {
+        return Err(NO_BZIMAGE.into());
+    }
+    Ok(())
 }
 
 pub fn sha256_of(path: &Path) -> std::io::Result<String> {
@@ -571,6 +617,46 @@ mod tests {
         // No manifest at all: incomplete, not a missing bzImage.
         assert_eq!(bzimage_beside(&scratch.join("nowhere").join("vmlinux")).unwrap_err(), INCOMPLETE);
         let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    /// A manifest from before `agent_protocol` still loads, and installed again
+    /// names none; one that names it keeps it. Which of them a node asks a
+    /// newer image for hangs on the agent, and on the node's own release.
+    #[test]
+    fn the_guest_agent_an_image_names_is_kept_and_an_image_naming_none_still_loads() {
+        let scratch = scratch("agent");
+        let install_with = |version: &str, agent: Option<u32>| {
+            let (data, from) = (scratch.join("data"), scratch.join("built"));
+            let manifest = built(&from, version);
+            let kernels = Kernels { agent_protocol: agent, ..Kernels::default() };
+            std::fs::write(from.join("manifest.json"), serde_json::to_vec(&Written { manifest: &manifest, kernels: &kernels }).unwrap()).unwrap();
+            install_for(&data, &from, false, false).unwrap()
+        };
+        let node = Version::parse("0.3.0-redpill.2").unwrap();
+        let older = Version::parse("0.3.0-redpill.1").unwrap();
+
+        let legacy = install_with("0.3.0-redpill.2", None);
+        assert!(!std::fs::read_to_string(legacy.dir.join("manifest.json")).unwrap().contains("agent_protocol"));
+        assert_eq!(find_for(&scratch.join("data"), false).unwrap(), legacy);
+        assert_eq!(legacy.agent_protocol(), 1);
+        assert!(legacy.outdated(None) && legacy.outdated(Some(&node)), "its agent is too old whatever the node is");
+
+        let now = install_with("0.3.0-redpill.2", Some(REQUIRED_AGENT_PROTOCOL));
+        assert_eq!(read_kernels(&now.dir).unwrap().agent_protocol, Some(REQUIRED_AGENT_PROTOCOL));
+        assert!(!now.outdated(None) && !now.outdated(Some(&node)) && !now.outdated(Some(&older)));
+        assert!(now.outdated(Some(&Version::parse("0.3.0-redpill.10").unwrap())), "10 is after 2");
+
+        // Built by hand, under a name no release has: never.
+        assert!(!install_with("mine", None).outdated(Some(&node)));
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    /// `build.sh` names the agent this node needs: one moved without the other
+    /// would leave every image it builds outdated, or an old one taken for good.
+    #[test]
+    fn the_image_built_names_the_guest_agent_this_node_needs() {
+        let script = include_str!("../../vm/image/build.sh");
+        assert!(script.contains(&format!("\n  \"agent_protocol\": {REQUIRED_AGENT_PROTOCOL},\n")), "build.sh's manifest names another");
     }
 
     #[test]

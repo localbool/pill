@@ -400,12 +400,29 @@ pub fn left_by_turn(all: &[Started], node: i32, turn_started_s: u64, own_exe: Op
         .collect()
 }
 
+/// What this node says when a thread's Isolated VM cannot run its harness
+/// until someone sets the machine up otherwise, lowercase, anywhere in the
+/// error: `vm-exec` says it and exits, which reads as a harness that `exited
+/// unexpectedly`, and no harness ever ran. The hub reads by the same words
+/// (`pill-hub`'s `runner::recovery::VM_REFUSED`).
+const VM_REFUSED: &[&str] = &[
+    "its guest image is older",
+    "update the guest image on this machine",
+    "isolated vm's network is off",
+    "not installed in the thread's isolated vm",
+    "cannot run an isolated vm",
+];
+
 /// Whether a turn's error says its harness's process ended under it
 /// unplanned (HC-R2 C4): it exited unexpectedly, was killed by a signal, or
 /// ran out of memory. What it left running is reaped before the thread is
-/// taken up again ([`crash_orphans`]).
+/// taken up again ([`crash_orphans`]). Never an Isolated VM that could not
+/// run it at all ([`VM_REFUSED`]).
 pub fn is_crash(error: &str) -> bool {
     let error = error.to_lowercase();
+    if VM_REFUSED.iter().any(|said| error.contains(said)) {
+        return false;
+    }
     let first = error.lines().next().unwrap_or_default();
     ["exited unexpectedly", "killed by signal", "stream ended without done"].iter().any(|said| error.contains(said))
         || ["exit code 137", "exit status 137", "sigkill", "sigsegv", "sigabrt", "sigbus", "out of memory", "process exited"].iter().any(|said| first.contains(said))
@@ -792,6 +809,24 @@ mod tests {
         // A node that is the first process: its children are its own, not orphans.
         let under_init = [started(50, 1, 60, "job", "/bin/job"), started(51, 50, 60, "child", "/bin/child")];
         assert!(crash_orphans(&under_init, 1, &[], 0, 100, |_| true).is_empty());
+    }
+
+    /// The two errors `itm_01MAKVHWNCY2BW8B2R8DGWTWSC` reported, verbatim, and
+    /// every other refusal of an Isolated VM's: `vm-exec` exits on each, and
+    /// none is a harness that crashed.
+    #[test]
+    fn an_isolated_vm_that_cannot_run_the_harness_is_no_crash() {
+        for refused in [
+            "harness protocol error: initialize: app-server exited before responding; stderr: pill: the Isolated VM: its guest image is older than this harness needs. Update the guest image on this machine, then send your message again",
+            "harness protocol error: initialize: app-server exited before responding; Antigravity exited unexpectedly (exit code 126): pill: the Isolated VM: its guest image is older than this harness needs. Update the guest image on this machine, then …",
+            "Antigravity exited unexpectedly (exit code 126): starting\npill: agy cannot run: its Isolated VM's network is off, and it reaches its models through that alone",
+            "Codex exited unexpectedly (exit code 127): codex is not installed in the thread's Isolated VM",
+            "Codex exited unexpectedly (exit code 126)\nstderr: this machine cannot run an Isolated VM: no KVM",
+        ] {
+            assert!(!is_crash(refused), "{refused}");
+        }
+        assert!(is_crash("Antigravity exited unexpectedly (exit code 126): boom"), "that exit alone still is");
+        assert!(is_crash("Codex exited unexpectedly (exit code 1): pill: the Isolated VM ended the harness without its exit"), "a VM that went away under it is a crash");
     }
 
     #[test]
