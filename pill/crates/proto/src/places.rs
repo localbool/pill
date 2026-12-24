@@ -2007,12 +2007,20 @@ pub fn integrated_field_for_env(env_var: &str) -> Option<IntegratedSetupField> {
     INTEGRATED_IDS.iter().flat_map(|id| integrated_setup(id)).find(|f| f.env_var == Some(env_var))
 }
 
+/// Packed fields that name a sandbox's base image: no integrated provider
+/// asks for one, but a custom provider's settings may, and it is no secret (a
+/// plugin's `list` says it of every sandbox).
+const IMAGE_FIELDS: [&str; 2] = ["default_image", "image"];
+
 /// Whether a packed field named `name` is one a member keeps secret: a key
-/// of any integrated provider's, or a name none of them gives (so nothing
-/// unknown is ever shown).
+/// of any integrated provider's, or a name neither they nor
+/// [`IMAGE_FIELDS`] give (so nothing unknown is ever shown).
 pub fn integrated_field_secret(name: &str) -> bool {
     let mut known = INTEGRATED_IDS.iter().flat_map(|id| integrated_setup(id)).filter(|f| f.name == name).peekable();
-    known.peek().is_none() || known.any(|f| f.kind == SetupFieldKind::Secret)
+    if known.peek().is_none() {
+        return !IMAGE_FIELDS.contains(&name);
+    }
+    known.any(|f| f.kind == SetupFieldKind::Secret)
 }
 
 /// This machine, as it names itself: `scutil --get ComputerName` on macOS,
@@ -2320,6 +2328,14 @@ mod tests {
         assert_eq!(integrated_field_for_env("MODAL_TOKEN_SECRET").map(|f| f.name), Some("token_secret"));
         assert!(integrated_field_secret("api_key") && integrated_field_secret("token_id") && integrated_field_secret("unknown"));
         assert!(!integrated_field_secret("workspace") && !integrated_field_secret("url") && !integrated_field_secret("region"));
+        // A base image's name is no secret; any other name none gives is one.
+        assert!(!integrated_field_secret("default_image") && !integrated_field_secret("image"));
+        for name in ["token", "bearer", "password", "secret", "key", "Image", "image_token", "default_image_key", ""] {
+            assert!(integrated_field_secret(name), "{name}");
+        }
+        for f in INTEGRATED_IDS.iter().flat_map(|id| integrated_setup(id)).filter(|f| f.kind == SetupFieldKind::Secret) {
+            assert!(integrated_field_secret(f.name), "{}", f.name);
+        }
         // Only Blaxel and Modal bind every interface; sprites sets no TTL.
         assert!(integrated_binds_all("blaxel.ai") && integrated_binds_all("modal.com") && !integrated_binds_all("boat.dev"));
         assert!(integrated("e2b.dev", true).sets_ttl() && !integrated("sprites.dev", true).sets_ttl());

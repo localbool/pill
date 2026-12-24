@@ -509,8 +509,8 @@ fn shown_field(var: &str) -> Option<pill_proto::places::IntegratedSetupField> {
 
 /// Every value of a kept secret never to be shown: the whole of it, and,
 /// kept as JSON fields, each field a member keeps secret (a key, or one no
-/// integrated provider names), of 4 characters or more. A workspace or a
-/// region is not hidden.
+/// integrated provider names), of 4 characters or more. A workspace, a
+/// region or a base image is not hidden.
 pub fn secret_values(value: &str) -> Vec<String> {
     let mut all = vec![value.to_owned()];
     if let Some(fields) = packed_fields(value) {
@@ -724,9 +724,13 @@ pub async fn call_watching(program: &Path, args: &[&str], watch: &[String], with
 
 /// The values of a plugin's environment never to be shown: each secret's
 /// ([`secret_values`]), but for a field a member may see (a workspace, a
-/// region).
+/// region), given under an integrated provider's variable or, to a plugin
+/// that declares several, under the field's own name (`url`,
+/// `default_image`). `PILL_SANDBOX_CREDENTIAL` is neither: the whole secret
+/// is always hidden.
 pub fn hidden_values(secrets: &[(String, String)]) -> Vec<String> {
-    secrets.iter().filter(|(name, _)| shown_field(name).is_none()).flat_map(|(_, v)| secret_values(v)).collect()
+    let shown = |name: &str| shown_field(name).is_some() || !pill_proto::places::integrated_field_secret(name);
+    secrets.iter().filter(|(name, _)| !shown(name)).flat_map(|(_, v)| secret_values(v)).collect()
 }
 
 /// `describe`, given no secret, watching for `watch`: what the plugin at
@@ -7892,6 +7896,72 @@ mod tests {
         let c = call(&plugin, &["count"], &env, Duration::from_secs(5)).await.unwrap();
         assert!(!c.leaked, "{}", c.stdout);
         assert_eq!(c.out["workspace"], "acme-co");
+    }
+
+    /// A custom provider's token, and its secret kept as fields: its
+    /// address and its default image beside that token.
+    const LAB_TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const LAB_URL: &str = "http://100.64.0.1:7420";
+
+    fn lab_secret() -> String {
+        format!(r#"{{"url":"{LAB_URL}","token":"{LAB_TOKEN}","default_image":"heavy-ci"}}"#)
+    }
+
+    #[test]
+    fn a_packed_secrets_address_and_default_image_are_not_hidden() {
+        let packed = lab_secret();
+        let mut hidden = secret_values(&packed);
+        hidden.sort();
+        assert_eq!(hidden, [LAB_TOKEN.to_owned(), packed.clone()]);
+        // A field none names is hidden still.
+        let odd = secret_values(r#"{"image":"heavy-ci","passphrase":"hunter2-hunter2"}"#);
+        assert!(odd.contains(&"hunter2-hunter2".to_owned()) && !odd.contains(&"heavy-ci".to_owned()), "{odd:?}");
+    }
+
+    /// A plugin that declares its fields' own names as its variables is given
+    /// each: only the token, and the whole secret, are hidden.
+    #[test]
+    fn a_field_given_under_its_own_name_is_hidden_only_when_secret() {
+        let packed = lab_secret();
+        let env = secret_env(&["url".into(), "token".into(), "default_image".into()], &packed);
+        assert_eq!(env[1..], [("url".to_owned(), LAB_URL.to_owned()), ("token".to_owned(), LAB_TOKEN.to_owned()), ("default_image".to_owned(), "heavy-ci".to_owned())]);
+        let hidden = hidden_values(&env);
+        assert!(hidden.contains(&packed) && hidden.contains(&LAB_TOKEN.to_owned()), "{hidden:?}");
+        assert!(hidden.iter().all(|h| *h == packed || h == LAB_TOKEN), "{hidden:?}");
+        // One declared alone is given the whole secret: hidden, whatever its name.
+        let whole = hidden_values(&secret_env(&["image".into()], &packed));
+        assert!(whole.contains(&packed) && whole.contains(&LAB_TOKEN.to_owned()), "{whole:?}");
+        let plain = hidden_values(&secret_env(&["image".into()], LAB_TOKEN));
+        assert_eq!(plain, [LAB_TOKEN]);
+    }
+
+    /// A `list` that says each sandbox's image is answered, though the image
+    /// is the default kept beside the token; one that prints the token, or
+    /// the whole secret as it was given, is dropped.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_list_that_names_the_default_image_is_no_leak_and_one_that_prints_the_token_is() {
+        let packed = lab_secret();
+        for declared in [vec![], vec!["url".to_owned(), "token".to_owned(), "default_image".to_owned()]] {
+            let env = secret_env(&declared, &packed);
+            let (_dir, plugin) = script("lab-list", "#!/bin/sh\necho '{\"sandboxes\":[{\"id\":\"sb1\",\"image\":\"heavy-ci\"}]}'\n");
+            let c = call(&plugin, &["list"], &env, Duration::from_secs(5)).await.unwrap();
+            assert!(!c.leaked, "{}", c.stdout);
+            assert_eq!(answer(c, "list").unwrap(), json!({ "sandboxes": [{ "id": "sb1", "image": "heavy-ci" }] }));
+            let dropped = "printed its secret back";
+            for (name, text, says) in [
+                ("lab-token", format!("#!/bin/sh\necho '{{\"sandboxes\":[{{\"id\":\"sb1\",\"image\":\"{LAB_TOKEN}\"}}]}}'\n"), dropped),
+                ("lab-whole-beside", "#!/bin/sh\nprintf '%s\\n' \"$PILL_SANDBOX_CREDENTIAL\" >&2\necho '{\"sandboxes\":[]}'\n".to_owned(), dropped),
+                // Redacted whole, nothing of it is left to read as JSON.
+                ("lab-whole", "#!/bin/sh\nprintf '%s\\n' \"$PILL_SANDBOX_CREDENTIAL\"\n".to_owned(), "did not answer in JSON"),
+            ] {
+                let (_dir, plugin) = script(name, &text);
+                let c = call(&plugin, &["list"], &env, Duration::from_secs(5)).await.unwrap();
+                assert!(c.leaked && !c.stdout.contains(LAB_TOKEN) && !c.stderr.contains(LAB_TOKEN), "{name}: {} {}", c.stdout, c.stderr);
+                let why = answer(c, "list").unwrap_err();
+                assert!(why.contains(says) && !why.contains(LAB_TOKEN), "{name}: {why}");
+            }
+        }
     }
 
     /// An endpoint's headers are checked whole: names a header can have,
