@@ -2956,7 +2956,7 @@ mod capability_tests {
         std::fs::write(layer::root(&data), b"no folder").unwrap();
         let vm = VmManager::new(&data, driver, Arc::new(config::SystemClock), PathBuf::from("pill-node"));
         vm.set_overlay_formatter(None);
-        vm.set_auto_fetch(Some(AutoFetch { base: "http://127.0.0.1:9".into(), channel: "stable".into(), pinned: None }));
+        vm.set_auto_fetch(Some(AutoFetch { base: "http://127.0.0.1:9".into(), channel: "stable".into(), pinned: None, node: None }));
         (data, vm)
     }
 
