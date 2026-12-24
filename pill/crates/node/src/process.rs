@@ -411,6 +411,8 @@ const VM_REFUSED: &[&str] = &[
     "isolated vm's network is off",
     "not installed in the thread's isolated vm",
     "cannot run an isolated vm",
+    "holds no model credential",
+    "the vm's proxy cannot carry",
 ];
 
 /// Whether a turn's error says its harness's process ended under it
@@ -822,10 +824,13 @@ mod tests {
             "Antigravity exited unexpectedly (exit code 126): starting\npill: agy cannot run: its Isolated VM's network is off, and it reaches its models through that alone",
             "Codex exited unexpectedly (exit code 127): codex is not installed in the thread's Isolated VM",
             "Codex exited unexpectedly (exit code 126)\nstderr: this machine cannot run an Isolated VM: no KVM",
+            "harness protocol error: initialize: app-server exited before responding; Antigravity exited unexpectedly (exit code 127): pill: agy does not run: the run holds no model credential the VM's proxy can carry (a sign-in stays on the machine), and an isolated thread's harness never runs on this machine itself. Provide an API key, or run it in a thread that is not isolated",
+            "Claude exited unexpectedly (exit code 127)\nstderr: pill: claude does not run: the VM's proxy cannot carry ANTHROPIC_API_KEY (anthropic: the value cannot be a header), and an isolated thread's harness never runs on this machine itself",
         ] {
             assert!(!is_crash(refused), "{refused}");
         }
         assert!(is_crash("Antigravity exited unexpectedly (exit code 126): boom"), "that exit alone still is");
+        assert!(is_crash("Codex exited unexpectedly (exit code 127): pill: codex does not run: the VM's egress proxy did not start (another run holds it), and an isolated thread's harness never runs on this machine itself"), "a proxy that did not start may the next time, though its refusal ends in the same words");
         assert!(is_crash("Codex exited unexpectedly (exit code 1): pill: the Isolated VM ended the harness without its exit"), "a VM that went away under it is a crash");
     }
 

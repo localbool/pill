@@ -65,7 +65,14 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   checked against the manifest before it is unpacked. Its `User-Agent` header names only the node's
   release (`pill-node/<version>`): no commit hash, no instance ID, and no hardware or OS details. It
   asks once, then again after a minute, 5, 15 and 60 minutes while it fails, then every hour until a
-  download succeeds, and never once an image this machine can use is installed.
+  download succeeds. Once an image this machine can use is installed, it asks again only while its
+  Isolated VM is on, the machine can run one, and that image is behind the node: from an older
+  release, or with an older guest agent than the node needs. It then asks for the manifest and its
+  signature when the node starts, as soon as Isolated VMs are turned off and on again, and every
+  hour, or after a minute, 5, 15 and 60 minutes while that fails. It downloads the image only when
+  the manifest names a newer one; a download that fails or is refused is tried again at those same
+  intervals. It never asks about an image whose version is not a release's, nor about an older
+  release you installed by name with `--allow-downgrade`. A node in a cloud sandbox never asks.
   `releases.pill.dev` serves these manifest and image downloads but does not count them: it skips
   every request whose `User-Agent` starts with `pill-node/` when it counts downloads. Set
   `PILL_VM_AUTO_FETCH=0` on the node to turn it off; `pill-node vm image install` then installs one by

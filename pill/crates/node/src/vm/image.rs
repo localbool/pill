@@ -5,7 +5,8 @@
 //! for Virtualization.framework on an Intel Mac) and `manifest.json`; the
 //! image is read only and
 //! shared by every VM. `<node data>/vm/images/current` names the version in
-//! use. Each VM has `<node data>/vm/instances/<id>/` with its sparse
+//! use, and `.pinned` one that a release's newer image never replaces by itself
+//! ([`Image::pinned`]). Each VM has `<node data>/vm/instances/<id>/` with its sparse
 //! copy-on-write `overlay.img` (blank, or formatted ahead in the warm pool,
 //! `pool.rs`), its saved `state/` and its console log.
 
@@ -72,6 +73,10 @@ pub const REQUIRED_AGENT_PROTOCOL: u32 = 2;
 /// The guest agent of an image whose manifest names none.
 const UNNAMED_AGENT_PROTOCOL: u32 = 1;
 
+/// The file beside `current` that names the version pinned ([`Image::pinned`]).
+/// One naming a version not in use pins nothing.
+const PINNED: &str = ".pinned";
+
 /// The file a [`Kernels::bzimage_sha256`] names.
 pub const BZIMAGE: &str = "bzImage";
 
@@ -103,9 +108,16 @@ impl Image {
     /// release `node` (None: a build of no release, which is newer than
     /// nothing): its guest agent is older than this node's harnesses need, or
     /// it is of an older release than the node. Never for an image whose
-    /// version is no release's: one built by hand, which nothing replaces.
+    /// version is no release's: one built by hand, which nothing replaces. Nor
+    /// for one [`Image::pinned`].
     pub fn outdated(&self, node: Option<&Version>) -> bool {
-        Version::parse(&self.manifest.version).is_ok_and(|own| self.agent_protocol() < REQUIRED_AGENT_PROTOCOL || node.is_some_and(|node| *node > own))
+        Version::parse(&self.manifest.version).is_ok_and(|own| self.agent_protocol() < REQUIRED_AGENT_PROTOCOL || node.is_some_and(|node| *node > own)) && !self.pinned()
+    }
+    /// Whether the member asked for this very release, older or not
+    /// (`pill-node vm image install --release <version> --allow-downgrade`):
+    /// the way back from a bad image, kept until another is installed.
+    pub fn pinned(&self) -> bool {
+        self.dir.parent().and_then(|root| std::fs::read_to_string(root.join(PINNED)).ok()).is_some_and(|version| version.trim() == self.manifest.version)
     }
     /// The `bzImage` beside `vmlinux`, when the image's manifest names one.
     pub fn bzimage(&self) -> Option<PathBuf> {
@@ -299,8 +311,18 @@ pub fn install_from(data: &Path, from: &Path, consume: bool) -> Result<Image, St
     install_for(data, from, consume, NEEDS_BZIMAGE)
 }
 
+/// As [`install_from`], moving the files out of `from`, and pinned
+/// ([`Image::pinned`]). Any install but this one takes a pin back.
+pub(super) fn install_pinned(data: &Path, from: &Path) -> Result<Image, String> {
+    put_in_use(data, from, true, NEEDS_BZIMAGE, true)
+}
+
 /// As [`install_from`], for a machine that boots the `bzImage` or not.
 fn install_for(data: &Path, from: &Path, consume: bool, needs_bzimage: bool) -> Result<Image, String> {
+    put_in_use(data, from, consume, needs_bzimage, false)
+}
+
+fn put_in_use(data: &Path, from: &Path, consume: bool, needs_bzimage: bool, pin: bool) -> Result<Image, String> {
     let manifest = read_manifest(from)?;
     let mut kernels = read_kernels(from)?;
     if !safe_version(&manifest.version) {
@@ -362,10 +384,68 @@ fn install_for(data: &Path, from: &Path, consume: bool, needs_bzimage: bool) -> 
         std::fs::remove_dir_all(&dir).map_err(|err| err.to_string())?;
     }
     std::fs::rename(&part, &dir).map_err(|err| err.to_string())?;
-    let current = root.join(".current.part");
-    std::fs::write(&current, &manifest.version).map_err(|err| err.to_string())?;
-    std::fs::rename(&current, root.join("current")).map_err(|err| err.to_string())?;
+    let name_in = |file: &str, part: &str| {
+        std::fs::write(root.join(part), &manifest.version).and_then(|()| std::fs::rename(root.join(part), root.join(file))).map_err(|err| err.to_string())
+    };
+    // The pin before the image it is of is in use, and taken back after another
+    // is: a node that looks in between never sees the one asked for unpinned.
+    if pin {
+        name_in(PINNED, ".pinned.part")?;
+    }
+    name_in("current", ".current.part")?;
+    if !pin
+        && let Err(err) = std::fs::remove_file(root.join(PINNED))
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(error = %err, "an earlier guest image's pin could not be removed");
+    }
     Ok(Image { manifest, dir })
+}
+
+/// How long an image's folder has stood unchanged before [`prune`] may remove
+/// it: one being installed (by `pill-node vm image install`, another process) is
+/// in its place a moment before `current` names it.
+const SETTLED: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Removes the images installed that nothing uses any more: all but the one
+/// `current` names and those in `keep` (versions). What is no image of ours is
+/// left alone. The versions removed.
+pub fn prune(data: &Path, keep: &[String]) -> Vec<String> {
+    prune_at(data, keep, std::time::SystemTime::now())
+}
+
+fn prune_at(data: &Path, keep: &[String], now: std::time::SystemTime) -> Vec<String> {
+    let root = images_dir(data);
+    let mut removed = Vec::new();
+    let Ok(current) = std::fs::read_to_string(root.join("current")) else { return removed };
+    let Ok(entries) = std::fs::read_dir(&root) else { return removed };
+    for entry in entries.flatten() {
+        let version = entry.file_name().to_string_lossy().into_owned();
+        if !safe_version(&version) || version == current.trim() || keep.contains(&version) {
+            continue;
+        }
+        let dir = entry.path();
+        // A folder itself, never a link to one.
+        let settled = std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir() && meta.modified().is_ok_and(|at| now.duration_since(at).is_ok_and(|age| age >= SETTLED)));
+        if !settled || !dir.join("manifest.json").is_file() {
+            continue;
+        }
+        // Out of the way whole first: one that cannot go at once is no image any
+        // more, and goes with what an interrupted install left
+        // (`fetch::sweep_staging`).
+        let gone = root.join(format!(".old-{version}.part"));
+        let _ = std::fs::remove_dir_all(&gone);
+        if let Err(err) = std::fs::rename(&dir, &gone) {
+            tracing::debug!(version, error = %err, "an older guest image could not be removed yet");
+            continue;
+        }
+        make_writable(&gone);
+        if let Err(err) = std::fs::remove_dir_all(&gone) {
+            tracing::debug!(version, error = %err, "an older guest image is not all gone yet");
+        }
+        removed.push(version);
+    }
+    removed
 }
 
 pub(super) fn make_writable(dir: &Path) {
@@ -648,6 +728,64 @@ mod tests {
 
         // Built by hand, under a name no release has: never.
         assert!(!install_with("mine", None).outdated(Some(&node)));
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    /// An image installed pinned is never outdated, however old it and its agent
+    /// are; any other install, of that very version too, takes the pin back.
+    #[test]
+    fn a_pinned_image_is_never_outdated_until_another_is_installed() {
+        let scratch = scratch("pin");
+        let (data, from) = (scratch.join("data"), scratch.join("built"));
+        let node = Version::parse("0.3.0").unwrap();
+        let install = |version: &str, pin: bool| {
+            built(&from, version);
+            put_in_use(&data, &from, false, false, pin).unwrap()
+        };
+        assert!(install("0.2.0", false).outdated(Some(&node)));
+        assert!(!install("0.1.0", true).outdated(Some(&node)));
+        // Kept on disk: as a node started again finds it.
+        assert!(!find_for(&data, false).unwrap().outdated(Some(&node)));
+        // One refused takes nothing back.
+        std::fs::write(from.join("rootfs.img"), b"changed").unwrap();
+        assert!(install_for(&data, &from, false, false).is_err());
+        assert!(find_for(&data, false).unwrap().pinned());
+        assert!(install("0.1.0", false).outdated(Some(&node)));
+        install("0.1.0", true);
+        assert!(install("0.2.0", false).outdated(Some(&node)));
+        assert!(!images_dir(&data).join(PINNED).exists());
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    /// Only images go, whole: never the one in use, one kept, one just put in
+    /// place, nor what is no image.
+    #[test]
+    fn images_nothing_uses_are_removed_and_nothing_else() {
+        let scratch = scratch("prune");
+        let (data, from) = (scratch.join("data"), scratch.join("built"));
+        for version in ["0.1.0", "0.2.0", "0.3.0"] {
+            built(&from, version);
+            install_for(&data, &from, false, false).unwrap();
+        }
+        let root = images_dir(&data);
+        std::fs::create_dir_all(root.join("notes")).unwrap();
+        std::fs::create_dir_all(root.join(".fetch-1")).unwrap();
+        let names = || {
+            let mut names: Vec<String> = std::fs::read_dir(&root).unwrap().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
+            names.sort();
+            names
+        };
+        let now = std::time::SystemTime::now();
+        assert!(prune_at(&data, &[], now).is_empty(), "each was put in place a moment ago");
+        let later = now + SETTLED + std::time::Duration::from_secs(5);
+        assert_eq!(prune_at(&data, &["0.2.0".into()], later), ["0.1.0"]);
+        assert_eq!(names(), [".fetch-1", "0.2.0", "0.3.0", "current", "notes"]);
+        // None in use: nothing says which may go.
+        std::fs::rename(root.join("current"), root.join("aside")).unwrap();
+        assert!(prune_at(&data, &[], later).is_empty());
+        std::fs::rename(root.join("aside"), root.join("current")).unwrap();
+        assert_eq!(prune_at(&data, &[], later), ["0.2.0"]);
+        assert_eq!(find_for(&data, false).unwrap().manifest.version, "0.3.0");
         let _ = std::fs::remove_dir_all(&scratch);
     }
 

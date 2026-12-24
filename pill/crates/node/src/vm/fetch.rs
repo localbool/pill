@@ -64,7 +64,8 @@ async fn get(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, String> {
 
 /// Fetches, checks and installs the guest image of a release: `version`, or
 /// the channel's current one. Never one older than the image installed now,
-/// unless `allow_downgrade` (the member asked for that release by name).
+/// unless `allow_downgrade` (the member asked for that release by name): it is
+/// pinned then, so that the node does not put a newer one back by itself.
 /// Checked against the root this build pins for `channel`, so a node with
 /// no trust state saved yet takes its own channel's releases (a `redpill`
 /// node's are signed by the Redpill key, never the stable one).
@@ -80,7 +81,35 @@ pub async fn from_release_trusting(data: &Path, base: &str, channel: &str, versi
     let installed_now = image::find(data).ok().map(|image| image.manifest.version.trim_start_matches('v').to_owned());
     let manifest = checked_manifest(&client, data, base, channel, version, installed_now.as_deref(), allow_downgrade, pinned).await?;
     let artifact = artifact_for(&manifest, image::this_arch()).ok_or_else(|| format!("release {} has no guest image for {}", manifest.version, image::this_arch()))?;
-    install_artifact(&client, data, &manifest.version, artifact, false).await
+    let put = if allow_downgrade && version.is_some() { Put::Pinned } else { Put::Plain };
+    install_artifact(&client, data, &manifest.version, artifact, put).await
+}
+
+/// How a downloaded image is put in use.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Put {
+    Plain,
+    /// Kept until another is installed ([`Image::pinned`]).
+    Pinned,
+    /// In the place of one that works, by the node itself ([`may_replace`]).
+    Replacing,
+}
+
+/// Whether the image unpacked in `dir`, release `release`'s, may take the place
+/// of the one in use: this machine boots it, it is no step back, and the one in
+/// use is still one to replace (another may have been installed by hand, or
+/// pinned, while this one was downloaded).
+fn may_replace(data: &Path, dir: &Path, release: &str) -> Result<(), String> {
+    image::boots_here(dir).map_err(|why| format!("release {release}'s guest image is of no use here: {why}"))?;
+    let installed = image::find(data)?;
+    if installed.pinned() || !newer_than_installed(data, release)? {
+        return Err(format!("another guest image was installed while release {release}'s was downloaded"));
+    }
+    let (its, now) = (image::at(dir)?.agent_protocol(), installed.agent_protocol());
+    if its < now {
+        return Err(format!("release {release}'s guest image has an older guest agent ({its}) than the one installed ({now})"));
+    }
+    Ok(())
 }
 
 /// What [`refresh`] came to.
@@ -118,7 +147,7 @@ pub async fn refresh(data: &Path, base: &str, channel: &str, pinned: Option<&Roo
         return Ok(Refreshed::NotNewer(manifest.version));
     }
     let Some(artifact) = artifact_for(&manifest, image::this_arch()) else { return Ok(Refreshed::NoImage(manifest.version)) };
-    install_artifact(&client, data, &manifest.version, artifact, true).await.map(Refreshed::Installed)
+    install_artifact(&client, data, &manifest.version, artifact, Put::Replacing).await.map(Refreshed::Installed)
 }
 
 /// Whether `release` is newer than the image in use.
@@ -153,9 +182,8 @@ async fn checked_manifest(client: &reqwest::Client, data: &Path, base: &str, cha
 }
 
 /// Downloads release `version`'s guest image, checks it against its manifest
-/// and installs it. `replaces`: it takes the place of one that works, so it is
-/// installed only if this machine boots it and it is still the newer one.
-async fn install_artifact(client: &reqwest::Client, data: &Path, version: &str, artifact: &pill_release::manifest::Artifact, replaces: bool) -> Result<Image, String> {
+/// and installs it as `put` says.
+async fn install_artifact(client: &reqwest::Client, data: &Path, version: &str, artifact: &pill_release::manifest::Artifact, put: Put) -> Result<Image, String> {
     let staging = image::images_dir(data).join(format!(".fetch-{}", std::process::id()));
     // What touches the disk at length (making the folder, the image's sum,
     // its unpacking and install, a GiB root among them) runs off the
@@ -187,15 +215,10 @@ async fn install_artifact(client: &reqwest::Client, data: &Path, version: &str, 
                 .map_err(|err| err.to_string())
                 .and_then(|()| unpack(&packed, &staging, Some(&release)))
                 .and_then(|dir| {
-                    if replaces {
-                        image::boots_here(&dir).map_err(|why| format!("release {release}'s guest image is of no use here: {why}"))?;
-                        // Asked again: another may have been installed by hand
-                        // while this one was downloaded.
-                        if !newer_than_installed(&data, &release)? {
-                            return Err(format!("a guest image as new as release {release}'s was installed meanwhile"));
-                        }
+                    if put == Put::Replacing {
+                        may_replace(&data, &dir, &release)?;
                     }
-                    image::install_from(&data, &dir, true)
+                    if put == Put::Pinned { image::install_pinned(&data, &dir) } else { image::install_from(&data, &dir, true) }
                 })
         } else {
             Err(format!("the guest image could not be fetched: {last}"))
@@ -542,15 +565,26 @@ pub(crate) mod testing {
     /// [`publish_built_for`], the manifest's `.sig` file whatever `sign`
     /// makes of its bytes.
     pub fn publish_signed(server: &Server, at: &Path, channel: &str, version: &str, arch: &str, sign: impl FnOnce(&[u8]) -> String) {
-        let packed = packed_for(at, version, arch, |_| {});
-        let bytes = std::fs::read(&packed).unwrap();
+        publish_packed(server, channel, version, &packed_for(at, version, arch, |_| {}), sign);
+    }
+
+    /// [`publish`], the image's manifest naming the guest agent `agent`.
+    #[cfg(unix)]
+    pub fn publish_with_agent(server: &Server, at: &Path, channel: &str, version: &str, key: &str, agent: Option<u32>) {
+        let key = pill_release::keys::test::by_name(key).expect("a test key");
+        let packed = packed_with(at, version, image::this_arch(), agent, |_| {});
+        publish_packed(server, channel, version, &packed, |manifest| pill_release::sshsig::sign_ed25519(&key, manifest, pill_release::MANIFEST_NAMESPACE));
+    }
+
+    fn publish_packed(server: &Server, channel: &str, version: &str, packed: &Path, sign: impl FnOnce(&[u8]) -> String) {
+        let bytes = std::fs::read(packed).unwrap();
         let name = format!("pill-vm-image-v{version}-linux-{}.tar.gz", image::this_arch());
         let artifact = Artifact {
             name: name.clone(),
             os: "linux".into(),
             arch: image::this_arch().into(),
             kind: super::KIND.into(),
-            sha256: image::sha256_of(&packed).unwrap(),
+            sha256: image::sha256_of(packed).unwrap(),
             size: bytes.len() as u64,
             url: format!("{}/v{version}/{name}", server.base),
             mirrors: Vec::new(),
@@ -561,6 +595,7 @@ pub(crate) mod testing {
 
     /// Publishes release `version` of `channel` with no guest image, as
     /// `pill-redpill-release --skip-vm-image` does, signed by test key `key`.
+    #[cfg(unix)]
     pub fn publish_without_image(server: &Server, channel: &str, version: &str, key: &str) {
         let key = pill_release::keys::test::by_name(key).expect("a test key");
         let node = Artifact {

@@ -69,17 +69,21 @@ const NOT_A_CRASH: &[&str] = &[
 
 /// What a node says when a thread's Isolated VM cannot run its harness until
 /// someone sets the machine up otherwise (a guest image too old, the VM's
-/// network off, a harness the VM does not have, a machine that runs none),
-/// lowercase, anywhere in the error: `pill-node vm-exec` says it and exits,
-/// and its engine wraps that as a harness that `exited unexpectedly`. A fresh
-/// process is refused the same way. The node reads by the same words
-/// (`pill-node`'s `process::VM_REFUSED`).
+/// network off, a harness the VM does not have, a machine that runs none, no
+/// credential its proxy can carry), lowercase, anywhere in the error:
+/// `pill-node vm-exec` says it and exits, and its engine wraps that as a
+/// harness that `exited unexpectedly`. A fresh process is refused the same
+/// way. Never the words such a refusal ends in (`never runs on this machine
+/// itself`): a proxy that did not start says them too, and the next may. The
+/// node reads by the same words (`pill-node`'s `process::VM_REFUSED`).
 const VM_REFUSED: &[&str] = &[
     "its guest image is older",
     "update the guest image on this machine",
     "isolated vm's network is off",
     "not installed in the thread's isolated vm",
     "cannot run an isolated vm",
+    "holds no model credential",
+    "the vm's proxy cannot carry",
 ];
 
 /// Whether an error's first line (`first`, lowercase) is the harness's word

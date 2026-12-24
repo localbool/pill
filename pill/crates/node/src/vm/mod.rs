@@ -492,6 +492,47 @@ impl Fetcher {
     }
 }
 
+/// A fetch of the guest image under way ([`Fetcher::running`]). However it ends,
+/// a panic or its task cancelled too, the next may run; one that never said how
+/// it went failed, so that what stopped it is not met again at once.
+struct FetchRun {
+    me: Arc<VmManager>,
+    /// It asks for an image newer than the one in use, whose failures are
+    /// counted apart.
+    newer: bool,
+    /// How it went was counted.
+    ended: bool,
+}
+
+impl FetchRun {
+    /// It failed: how many in a row have, and how long until the next.
+    fn failed(&mut self) -> (u32, std::time::Duration) {
+        self.ended = true;
+        let fetcher = &self.me.fetcher;
+        let (count, at) = if self.newer { (&fetcher.refresh_failures, &fetcher.refresh_at) } else { (&fetcher.failures, &fetcher.next_at) };
+        let failures = count.fetch_add(1, Ordering::SeqCst).saturating_add(1);
+        let wait = image_fetch_backoff(failures);
+        at.store(self.me.clock.now().saturating_add(wait.as_millis() as u64), Ordering::SeqCst);
+        (failures, wait)
+    }
+
+    /// It went well: nothing is asked for again before the usual while.
+    fn done(&mut self) {
+        self.ended = true;
+        self.me.fetcher.anew();
+        self.me.fetcher.refresh_at.store(self.me.clock.now().saturating_add(IMAGE_REFRESH_EVERY.as_millis() as u64), Ordering::SeqCst);
+    }
+}
+
+impl Drop for FetchRun {
+    fn drop(&mut self) {
+        if !self.ended {
+            self.failed();
+        }
+        self.me.fetcher.running.store(false, Ordering::SeqCst);
+    }
+}
+
 /// As [`Fetcher`], for the harnesses the image does not carry; whether the
 /// node fetches at all is the one switch of both.
 #[derive(Default)]
@@ -2350,6 +2391,7 @@ impl VmManager {
         if self.fetcher.running.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err() {
             return Fetching::Now;
         }
+        let mut run = FetchRun { me: me.clone(), newer: false, ended: false };
         tracing::info!(channel = source.channel, base = source.base, "no guest image is installed: fetching the channel's");
         runtime.spawn(async move {
             // What an interrupted fetch left (a node restarted mid-download)
@@ -2370,27 +2412,21 @@ impl VmManager {
             match fetched {
                 Ok(image) => {
                     tracing::info!(version = image.manifest.version, arch = image.manifest.arch, "the guest image was fetched and installed");
-                    me.fetcher.anew();
                     // It is the channel's newest: nothing newer to ask for yet.
-                    me.refresh_again_in(IMAGE_REFRESH_EVERY);
+                    run.done();
+                    me.prune_images().await;
                 }
                 Err(why) => {
-                    let failures = me.fetcher.failures.fetch_add(1, Ordering::SeqCst).saturating_add(1);
-                    let wait = image_fetch_backoff(failures);
-                    me.fetcher.next_at.store(me.clock.now().saturating_add(wait.as_millis() as u64), Ordering::SeqCst);
+                    let (failures, wait) = run.failed();
                     tracing::warn!(error = why, failures, retry_in_s = wait.as_secs(), "the guest image could not be fetched");
                 }
             }
-            me.fetcher.running.store(false, Ordering::SeqCst);
+            drop(run);
             // Looked at again at once: available now (and the pool fills),
             // or the reason as it stands after the failure.
             me.probe().await;
         });
         Fetching::Now
-    }
-
-    fn refresh_again_in(&self, wait: std::time::Duration) {
-        self.fetcher.refresh_at.store(self.clock.now().saturating_add(wait.as_millis() as u64), Ordering::SeqCst);
     }
 
     /// Asks the node's channel, in the background, for a guest image newer than
@@ -2408,6 +2444,7 @@ impl VmManager {
         if self.fetcher.running.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err() {
             return;
         }
+        let mut run = FetchRun { me: me.clone(), newer: true, ended: false };
         let had = installed.manifest.version.clone();
         tracing::info!(installed = had, agent_protocol = installed.agent_protocol(), channel = source.channel, base = source.base, "the guest image is behind this node: asking its channel for a newer one");
         runtime.spawn(async move {
@@ -2421,23 +2458,42 @@ impl VmManager {
                         fetch::Refreshed::NotNewer(release) => tracing::info!(installed = had, release, "the channel has no newer guest image yet"),
                         fetch::Refreshed::NoImage(release) => tracing::info!(installed = had, release, "the channel's release ships no guest image for this machine: the one installed stays"),
                     }
-                    me.fetcher.refresh_failures.store(0, Ordering::SeqCst);
-                    me.refresh_again_in(IMAGE_REFRESH_EVERY);
+                    run.done();
                 }
                 Err(why) => {
-                    let failures = me.fetcher.refresh_failures.fetch_add(1, Ordering::SeqCst).saturating_add(1);
-                    let wait = image_fetch_backoff(failures);
-                    me.refresh_again_in(wait);
+                    let (failures, wait) = run.failed();
                     tracing::warn!(installed = had, error = why, failures, retry_in_s = wait.as_secs(), "a newer guest image could not be fetched: the one installed stays");
                 }
             }
-            me.fetcher.running.store(false, Ordering::SeqCst);
-            if let Ok(fetch::Refreshed::Installed(image)) = refreshed {
-                me.recycle_prewarmed(&image.manifest.version).await;
-                // What the new image carries may be other than the old one did.
-                me.probe().await;
-            }
+            let Ok(fetch::Refreshed::Installed(image)) = refreshed else { return };
+            // Still this fetch's: another begins only once these are done.
+            me.recycle_prewarmed(&image.manifest.version).await;
+            me.prune_images().await;
+            drop(run);
+            // What the new image carries may be other than the old one did.
+            me.probe().await;
         });
+    }
+
+    /// Removes the images installed earlier that nothing uses any more: neither
+    /// the one in use nor one a VM awake was booted with. (One asleep boots with
+    /// the one in use, whatever it was booted with: [`VmManager::wake`].)
+    async fn prune_images(&self) {
+        // Read before the VMs are looked at: one that begins to boot after that
+        // boots with this one, or with one installed since, which is not touched.
+        let Ok(image) = image::find(&self.data) else { return };
+        let mut keep = vec![image.manifest.version];
+        for vm in self.awake_except(None) {
+            let booted = vm.meta.read().unwrap_or_else(std::sync::PoisonError::into_inner).booted_image.clone();
+            // Which one a VM that boots now took is not said yet: at a later look.
+            let (Some(booted), false) = (booted, vm.state() == VmState::Booting) else { return };
+            keep.push(booted.version);
+        }
+        let data = self.data.clone();
+        let removed = tokio::task::spawn_blocking(move || image::prune(&data, &keep)).await.unwrap_or_default();
+        if !removed.is_empty() {
+            tracing::info!(removed = removed.join(", "), "guest images nothing uses any more were removed");
+        }
     }
 
     /// Boots again, with image `version`, the VMs booted ahead with another that
@@ -2549,6 +2605,7 @@ impl VmManager {
                 if looked.is_multiple_of(60) {
                     manager.probe().await;
                     manager.remove_leftovers();
+                    manager.prune_images().await;
                 }
             }
         });
@@ -3461,7 +3518,7 @@ mod share_tests {
 mod tests {
     use super::*;
     use config::ManualClock;
-    use fetch::testing::{Server, publish, publish_without_image};
+    use fetch::testing::{Server, publish, publish_with_agent, publish_without_image};
     use mock::MockDriver;
 
     struct World {
@@ -3794,7 +3851,6 @@ mod tests {
         refreshed(&w.vm).await;
         assert_eq!(in_use(&w), "0.3.0-redpill.2");
         assert_eq!(image::find(w.vm.data()).unwrap().agent_protocol(), image::REQUIRED_AGENT_PROTOCOL);
-        assert!(image::images_dir(w.vm.data()).join("0.3.0-redpill.1").join("rootfs.img").is_file(), "a VM awake may still run on it");
         // Up to date: never asked again, however long.
         for _ in 0..3 {
             w.clock.advance(IMAGE_REFRESH_EVERY.as_millis() as u64);
@@ -3946,13 +4002,11 @@ mod tests {
 
         publish(&server, &w.at.join("release"), "redpill", "0.3.0-redpill.2", "redpill-primary");
         on_release(&w, &server, "0.3.0-redpill.2");
+        driver.boot_ms.store(100, Ordering::SeqCst);
         w.vm.probe().await;
         refreshed(&w.vm).await;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        while boots(&driver, &ahead).len() < 2 || w.vm.by_id(&ahead).unwrap().state() != VmState::Running {
-            assert!(std::time::Instant::now() < deadline, "never booted again: {:?}", driver.did());
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
+        // Before another fetch may run: nothing left to wait for.
+        assert_eq!(w.vm.by_id(&ahead).unwrap().state(), VmState::Running);
         let new = Some("0.3.0-redpill.2".to_owned());
         let old = Some("0.3.0-redpill.1".to_owned());
         assert_eq!((boots(&driver, &ahead), booted_with(&w, &ahead)), (vec![false, false], new.clone()));
@@ -3967,6 +4021,142 @@ mod tests {
         assert_eq!(boots(&driver, &asleep), [false, false, true], "restored as ever");
         drop(w.vm.connect(&used).await.unwrap());
         assert_eq!((boots(&driver, &used), booted_with(&w, &used)), (vec![false, false], new), "with it once it slept");
+    }
+
+    /// An older release asked for by name with a downgrade allowed stays in use
+    /// on a newer node, look after look and past a restart, though its channel
+    /// has a newer one, and a refresh under way as it is installed does not put
+    /// that one back. Any other install lets the node keep it up to date again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_downgrade_asked_for_by_name_is_not_undone() {
+        let agent = Some(image::REQUIRED_AGENT_PROTOCOL);
+        let server = Server::start().await;
+        let w = world(MockDriver::new(), None);
+        for version in ["0.3.0-redpill.8", "0.3.0-redpill.9", "0.3.0-redpill.10"] {
+            publish(&server, &w.at.join(version), "redpill", version, "redpill-primary");
+        }
+        let root = pill_release::keys::test::fixture_root_for("redpill").unwrap();
+        install(&w, "0.3.0-redpill.10", agent);
+        fetch::from_release_trusting(w.vm.data(), &server.base, "redpill", Some("0.3.0-redpill.9"), true, &root).await.unwrap();
+        on_release(&w, &server, "0.3.0-redpill.10");
+        for _ in 0..3 {
+            assert!(w.vm.probe().await.available);
+            refreshed(&w.vm).await;
+            w.clock.advance(IMAGE_REFRESH_EVERY.as_millis() as u64);
+        }
+        assert_eq!((in_use(&w).as_str(), fetches(&server)), ("0.3.0-redpill.9", 0));
+        let again = VmManager::new(w.vm.data(), Arc::new(MockDriver::new()), w.clock.clone(), PathBuf::from("pill-node"));
+        again.set_overlay_formatter(None);
+        again.set_auto_fetch(Some(AutoFetch::trusting(&server.base, "redpill", Some(root.clone())).on_release("0.3.0-redpill.10")));
+        again.probe().await;
+        refreshed(&again).await;
+        assert_eq!((in_use(&w).as_str(), fetches(&server)), ("0.3.0-redpill.9", 0), "a node started again");
+        // As one that began before it was asked for ends.
+        let late = fetch::refresh(w.vm.data(), &server.base, "redpill", Some(&root)).await.unwrap_err();
+        assert!(late.contains("another guest image was installed"), "{late}");
+        assert_eq!(in_use(&w), "0.3.0-redpill.9");
+        // By name again, no downgrade allowed: as any other install.
+        fetch::from_release_trusting(w.vm.data(), &server.base, "redpill", Some("0.3.0-redpill.9"), false, &root).await.unwrap();
+        w.vm.probe().await;
+        refreshed(&w.vm).await;
+        assert_eq!(in_use(&w), "0.3.0-redpill.10");
+    }
+
+    /// A newer release whose image has an older guest agent than the one in use
+    /// (built from a stale tree) is refused, and waited out as any failure.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_newer_image_with_an_older_guest_agent_is_refused() {
+        let server = Server::start().await;
+        let w = world(MockDriver::new(), None);
+        install(&w, "0.3.0-redpill.1", Some(image::REQUIRED_AGENT_PROTOCOL));
+        publish_with_agent(&server, &w.at.join("stale"), "redpill", "0.3.0-redpill.2", "redpill-primary", None);
+        on_release(&w, &server, "0.3.0-redpill.3");
+        w.vm.probe().await;
+        refreshed(&w.vm).await;
+        assert_eq!((in_use(&w).as_str(), downloads(&server)), ("0.3.0-redpill.1", 1));
+        assert_eq!(w.vm.fetcher.refresh_failures.load(Ordering::SeqCst), 1);
+        assert!(!image::images_dir(w.vm.data()).join("0.3.0-redpill.2").exists());
+        publish(&server, &w.at.join("release"), "redpill", "0.3.0-redpill.3", "redpill-primary");
+        w.clock.advance(60_000);
+        w.vm.probe().await;
+        refreshed(&w.vm).await;
+        assert_eq!(in_use(&w), "0.3.0-redpill.3");
+    }
+
+    /// Once a newer image is in use, those before it go, but for one a VM awake
+    /// was booted with: that one goes once the VM sleeps, and it wakes with the
+    /// newer.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_image_replaced_is_removed_once_no_vm_awake_was_booted_with_it() {
+        let agent = Some(image::REQUIRED_AGENT_PROTOCOL);
+        let server = Server::start().await;
+        let driver = MockDriver::new();
+        let w = world(driver.clone(), None);
+        install(&w, "0.3.0-redpill.1", agent);
+        install(&w, "0.3.0-redpill.2", agent);
+        assert!(w.vm.probe().await.available);
+        let id = a_vm(&w, "thr_awake");
+        w.vm.begin(&id);
+        drop(w.vm.connect(&id).await.unwrap());
+        let there = |version: &str| image::images_dir(w.vm.data()).join(version).exists();
+        // Installed long ago.
+        for version in ["0.3.0-redpill.1", "0.3.0-redpill.2"] {
+            let dir = std::fs::File::open(image::images_dir(w.vm.data()).join(version)).unwrap();
+            dir.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600)).unwrap();
+        }
+        publish(&server, &w.at.join("release"), "redpill", "0.3.0-redpill.3", "redpill-primary");
+        on_release(&w, &server, "0.3.0-redpill.3");
+        w.vm.probe().await;
+        refreshed(&w.vm).await;
+        assert_eq!(in_use(&w), "0.3.0-redpill.3");
+        assert!(!there("0.3.0-redpill.1"), "nothing uses it");
+        assert!(there("0.3.0-redpill.2"), "a VM awake runs on it");
+        // Nor is any removed while a VM boots: which it took is not said yet.
+        w.vm.end(&id);
+        w.vm.sleep_all().await;
+        w.vm.by_id(&id).unwrap().set(VmState::Booting);
+        w.vm.prune_images().await;
+        assert!(there("0.3.0-redpill.2"));
+        w.vm.by_id(&id).unwrap().set(VmState::Sleeping);
+        w.vm.prune_images().await;
+        assert!(!there("0.3.0-redpill.2") && there("0.3.0-redpill.3"));
+        drop(w.vm.connect(&id).await.unwrap());
+        assert_eq!((boots(&driver, &id), booted_with(&w, &id).as_deref()), (vec![false, false], Some("0.3.0-redpill.3")));
+    }
+
+    /// A fetch that panics, or whose task is cancelled, is a failure as any
+    /// other: the next runs, once its backoff is over.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_fetch_that_panics_or_is_cancelled_never_stops_the_next() {
+        let server = Server::start().await;
+        let w = world(MockDriver::new(), Some(&server));
+        publish(&server, &w.at.join("release"), "redpill", "0.3.0-redpill.2", "redpill-primary");
+        let begun = |newer: bool| {
+            assert!(!w.vm.fetcher.running.swap(true, Ordering::SeqCst));
+            FetchRun { me: w.vm.clone(), newer, ended: false }
+        };
+        let run = begun(false);
+        assert!(tokio::spawn(async move {
+            let _run = run;
+            panic!("a fetch that panics");
+        })
+        .await
+        .unwrap_err()
+        .is_panic());
+        let run = begun(true);
+        let cancelled = tokio::spawn(async move {
+            let _run = run;
+            std::future::pending::<()>().await;
+        });
+        cancelled.abort();
+        assert!(cancelled.await.unwrap_err().is_cancelled());
+        assert!(!w.vm.fetching_image());
+        assert_eq!((w.vm.fetcher.failures.load(Ordering::SeqCst), w.vm.fetcher.refresh_failures.load(Ordering::SeqCst)), (1, 1));
+        assert_eq!(w.vm.probe().await.reason.as_deref(), Some(IMAGE_NOT_DOWNLOADED));
+        assert_eq!(fetches(&server), 0, "within its backoff");
+        w.clock.advance(60_000);
+        w.vm.probe().await;
+        assert!(settled(&w.vm).await.available);
     }
 
     /// A VM awake on an image whose guest agent is too old boots again at its
