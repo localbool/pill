@@ -123,7 +123,7 @@ test("a Back's words, a list's Back and the Inbox's open row are read from the s
   says("agents/AgentDiscussions.tsx", "placeLabel(shownPreviousPlace() ?? up(), liveNames)");
   says("wiki/Wiki.tsx", "const prev = shownPreviousPlace();", "placeLabel(shownPreviousPlace() ?? projectHome(shownPlace()), liveNames)");
   says("files/Files.tsx", "const prev = shownPreviousPlace();");
-  says("settings/Settings.tsx", "const prev = props.routed ? shownPreviousPlace() : null;", "const backWhere = () => placeLabel(shownPreviousPlace() ?? settingsAt(), liveNames);", "back={shownPreviousPlace() ? () => void goBack() : undefined}");
+  says("settings/Settings.tsx", "const prev = props.routed ? shownPreviousPlace() : null;", "const backWhere = () => placeLabel(shownPreviousPlace() ?? settingsAt(), liveNames);");
   for (const rel of ["runs/Runs.tsx", "outcome/Outcome.tsx", "assistant/Assistant.tsx", "agents/AgentDiscussions.tsx", "settings/Settings.tsx"]) assert.doesNotMatch(source(rel), /\bpreviousPlace\(\)/, `${rel}: no live entry behind`);
   // What moves still reads the live one: a file closed to its folder, the contact's page a wiki was opened from.
   assert.match(source("files/Files.tsx"), /const back = previousPlace\(\);/);

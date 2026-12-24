@@ -189,7 +189,8 @@ for (const d of CELLS) {
         await backToNew("a page");
 
         step(`${tag}: left for another screen, the new discussion lets its ask go`);
-        await app.run(`__pill.go(${J({ project: null, screen: { kind: "runs" } })})`);
+        // A pushed screen, not a root: on a phone nothing is behind a root to come back to (#62368).
+        await app.run(`__pill.go(${J({ project: null, screen: { kind: "settings-page", area: "models" } })})`);
         await app.until(`!document.querySelector('.fresh')`, 15_000);
         await app.run(`(history.back(), true)`);
         await app.until(`location.hash === ${J(newHash)} && ${words} === ${J(WORDS)}`, 15_000);
