@@ -109,6 +109,21 @@ fn records_its_runs(ran: &Path) -> String {
     format!("#!/bin/sh\n[ \"$1\" = --version ] || echo \"$*\" >> '{}'\nexit 0\n", ran.display())
 }
 
+/// The runs a stand-in of [`records_its_runs`] noted, once a whole line is
+/// there: the shell makes the file before `echo` writes to it.
+async fn recorded_runs(ran: &Path) -> String {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match std::fs::read_to_string(ran) {
+                Ok(runs) if runs.ends_with('\n') => return runs,
+                _ => tokio::time::sleep(Duration::from_millis(20)).await,
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{} was never written: its program was not started", ran.display()))
+}
+
 /// A run told its own program (Pill's, for a thread in an Isolated VM) is
 /// started by it, never by the installed harness: not where that program is
 /// gone either.
@@ -134,13 +149,7 @@ async fn a_run_told_its_program_is_never_started_by_the_installed_one() {
             request
         };
         let run = harness.run(told(&own), controls()).await;
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while !ran("own").exists() {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("its own program was started");
+        recorded_runs(&ran("own")).await;
         drop(run);
         std::fs::remove_file(ran("own")).unwrap();
         for gone in [dir.path().join("gone"), PathBuf::new()] {
@@ -174,14 +183,8 @@ async fn an_antigravity_gateway_run_is_started_by_the_cli_its_run_names() {
         .map(|(name, value)| (name.to_owned(), value)),
     );
     let run = AcpHarness::antigravity().run(request, controls()).await;
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while !ran("cli").exists() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("the CLI its run names was started");
+    let started = recorded_runs(&ran("cli")).await;
     drop(run);
-    assert!(std::fs::read_to_string(ran("cli")).unwrap().starts_with("acp "), "as a run of the CLI is");
+    assert!(started.starts_with("acp "), "as a run of the CLI is: {started:?}");
     assert!(!ran("server").exists());
 }

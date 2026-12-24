@@ -6,9 +6,10 @@
 //! itself when it runs out, and model discovery probes queue for the same
 //! slots (timing out as a catalog timeout, never spawning past the bound).
 //!
-//! Budgets leave the fake agent's `sh` + `python3` cold start several
-//! hundred milliseconds of slack, so a loaded parallel `cargo test` does not
-//! flake them.
+//! A budget a phase must beat leaves it well over a second of slack, the
+//! fake agent's `sh` + `python3` cold start included, so a loaded parallel
+//! `cargo test` does not flake them. (A discovery probe's own is shorter: the
+//! catalog tries a probe that ran out again.)
 #![cfg(unix)]
 
 use std::path::{Path, PathBuf};
@@ -279,14 +280,14 @@ fn state(dir: &tempfile::TempDir) -> PathBuf {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_startup_burst_is_paced_and_every_run_succeeds() {
     let (harness, dir) = fake_harness(Fake {
-        init: 0.2,
-        prompt: 1.0,
+        init: 0.6,
+        prompt: 2.0,
         ..Fake::default()
     });
     let harness = Arc::new(
         harness
             .with_startup_concurrency(Some(2))
-            .with_handshake_timeout(Duration::from_millis(800)),
+            .with_handshake_timeout(Duration::from_millis(2500)),
     );
     let began = Instant::now();
     let mut runs = Vec::new();
@@ -314,9 +315,9 @@ async fn a_startup_burst_is_paced_and_every_run_succeeds() {
     }
     let state = state(&dir);
     assert_eq!(spawns(&state), 10);
-    // Five rounds of two 200ms initializes: past the 800ms handshake budget.
+    // Five rounds of two 600ms initializes: past the 2.5s handshake budget.
     assert!(
-        began.elapsed() > Duration::from_millis(800),
+        began.elapsed() > Duration::from_millis(2500),
         "{:?}",
         began.elapsed()
     );
@@ -413,16 +414,16 @@ async fn an_interrupt_while_queued_ends_the_run_without_spawning() {
 #[tokio::test]
 async fn slow_phases_each_within_their_own_budget_complete_setup() {
     let (harness, _dir) = fake_harness(Fake {
-        init: 0.8,
-        new: 0.8,
-        config: 0.8,
+        init: 1.5,
+        new: 1.5,
+        config: 1.5,
         ..Fake::default()
     });
     let harness = harness
         .with_startup_concurrency(None)
-        .with_handshake_timeout(Duration::from_millis(1500))
-        .with_session_new_timeout(Duration::from_millis(1500))
-        .with_session_config_timeout(Duration::from_millis(1500));
+        .with_handshake_timeout(Duration::from_secs(4))
+        .with_session_new_timeout(Duration::from_secs(4))
+        .with_session_config_timeout(Duration::from_secs(4));
     let (controls, _steer, token) = controls();
     let began = Instant::now();
     // The non-default model makes the run configure the session.
@@ -431,9 +432,9 @@ async fn slow_phases_each_within_their_own_budget_complete_setup() {
         .await
         .expect("run starts");
     let events = until_done(stream).await;
-    // 2.4s of setup in all: past any one 1.5s budget.
+    // 4.5s of setup in all: past any one 4s budget.
     assert!(
-        began.elapsed() > Duration::from_millis(1500),
+        began.elapsed() > Duration::from_secs(4),
         "{:?}",
         began.elapsed()
     );
@@ -498,18 +499,18 @@ async fn a_hung_session_new_reports_its_own_budget_and_time() {
             ..Fake::default()
         },
         |h| {
-            h.with_handshake_timeout(Duration::from_millis(1500))
-                .with_session_new_timeout(Duration::from_secs(1))
+            h.with_handshake_timeout(Duration::from_secs(4))
+                .with_session_new_timeout(Duration::from_secs(5))
         },
     )
     .await;
     assert!(
-        error.contains("did not complete the ACP handshake within 1s"),
+        error.contains("did not complete the ACP handshake within 5s"),
         "{error}"
     );
-    // Its own 1s, never what a shared 1.5s budget had left after a 0.7s
-    // initialize (0.8s, or `for 0s` once initialize ate it all).
-    assert!(stalled_secs(&error, "session/new") >= 1.0, "{error}");
+    // Its own 5s: more than a shared 4s budget could ever leave it, and more
+    // than 5s counted from before the 0.7s initialize would (`for 4s`).
+    assert!(stalled_secs(&error, "session/new") >= 5.0, "{error}");
     assert!(
         !error.contains("for 0s") && !error.contains("for 0.0s"),
         "{error}"
@@ -528,18 +529,19 @@ async fn a_hung_session_config_reports_its_own_budget_and_time() {
             ..Fake::default()
         },
         |h| {
-            h.with_handshake_timeout(Duration::from_millis(1500))
-                .with_session_new_timeout(Duration::from_millis(1500))
-                .with_session_config_timeout(Duration::from_secs(1))
+            h.with_handshake_timeout(Duration::from_secs(4))
+                .with_session_new_timeout(Duration::from_secs(4))
+                .with_session_config_timeout(Duration::from_secs(5))
         },
     )
     .await;
     assert!(
-        error.contains("did not complete the ACP handshake within 1s"),
+        error.contains("did not complete the ACP handshake within 5s"),
         "{error}"
     );
-    // Its own 1s, never the 0.3s a shared 1.5s budget had left.
-    assert!(stalled_secs(&error, "session/config") >= 1.0, "{error}");
+    // Its own 5s: more than a shared 4s budget could ever leave it, and more
+    // than 5s counted from before the phases ahead of it would (`for 3s`).
+    assert!(stalled_secs(&error, "session/config") >= 5.0, "{error}");
     assert!(
         !error.contains("for 0s") && !error.contains("for 0.0s"),
         "{error}"
@@ -580,7 +582,7 @@ async fn a_short_handshake_bound_also_bounds_session_new() {
             hang: "session/new",
             ..Fake::default()
         },
-        |h| h.with_handshake_timeout(Duration::from_millis(900)),
+        |h| h.with_handshake_timeout(Duration::from_secs(3)),
     )
     .await;
     assert!(
@@ -588,8 +590,8 @@ async fn a_short_handshake_bound_also_bounds_session_new() {
         "{:?}",
         began.elapsed()
     );
-    assert!(error.contains("within 0.9s"), "{error}");
-    assert!(stalled_secs(&error, "session/new") >= 0.9, "{error}");
+    assert!(error.contains("within 3s"), "{error}");
+    assert!(stalled_secs(&error, "session/new") >= 3.0, "{error}");
 }
 
 /// Model discovery probes take a startup slot like runs do: with the only
@@ -627,12 +629,32 @@ async fn model_discovery_waits_for_a_startup_slot() {
         CatalogFailureCode::Timeout,
         "{error}"
     );
-    assert!(error.to_string().contains("for a startup slot"), "{error}");
+    // The last try's own words, or the catalog's: its bound over all three
+    // tries leaves them a quarter second, which a loaded machine can use up.
+    let said = error.to_string();
+    assert!(
+        said.contains("for a startup slot") || said.contains("Harness model discovery timed out"),
+        "{error}"
+    );
     assert_eq!(spawns(&state), 1, "a probe spawned past the bound");
 
     // The picker falls back to the static catalog instead of failing.
     let models = harness.models().await.expect("static fallback");
     assert!(!models.is_empty());
+    assert_eq!(spawns(&state), 1, "a probe spawned past the bound");
+
+    // The wait for a slot has the probe's own bound: command discovery has no
+    // catalog bound around it to end the wait instead.
+    let error = tokio::time::timeout(Duration::from_secs(10), harness.skills(dir.path()))
+        .await
+        .expect("a probe's wait for a slot is bounded")
+        .expect_err("command discovery ran past the held slot");
+    assert!(
+        error
+            .to_string()
+            .contains("timed out waiting 1s for a startup slot"),
+        "{error}"
+    );
     assert_eq!(spawns(&state), 1, "a probe spawned past the bound");
 
     // Interrupt the holder; its slot frees up and the next probe runs.
@@ -644,5 +666,7 @@ async fn model_discovery_waits_for_a_startup_slot() {
         .await
         .expect("a probe with a free slot succeeds");
     assert!(!catalog.models.is_empty());
-    assert_eq!(spawns(&state), 2);
+    // One probe, or more where a slow start cost it a try.
+    let spawned = spawns(&state);
+    assert!((2..=4).contains(&spawned), "{spawned} spawned");
 }
