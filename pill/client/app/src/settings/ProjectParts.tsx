@@ -36,7 +36,7 @@ import { StopsList } from "../shell/Stops";
 import { useReaching } from "./Reach";
 import { useTargets } from "./PlaceTargetPicker";
 import { machineLabel } from "./placesWords";
-import { parseFailoverChain } from "../thread/failover";
+import { offeredChain } from "../thread/failover";
 import { FailoverBadge, FailoverOrder } from "../thread/FailoverBadge";
 import { LRow, LRows, LSection } from "./DetailParts";
 import { ProjectCards } from "./VaultSection";
@@ -91,7 +91,7 @@ export function PlacesPart(props: { project: Row; /** On the project's settings 
   // A paired machine with no place of its own yet: shown all the same, chosen as a target.
   const unplaced = createMemo(() => unplacedNodes(every(), m.places().map((p) => str(p.node))));
   const lines = createMemo((): PlaceLine[] => [
-    ...isolated().map((t) => ({ key: t.target, name: t.label, chain: parseFailoverChain(t.target, t.label), badge: (t.kind === "vm" ? "Isolated VM" : "Cloud sandbox") as Badge, on: target() === t.target, up: t.available, ordered: false })),
+    ...isolated().map((t) => ({ key: t.target, name: t.label, chain: offeredChain(every(), t.target), badge: (t.kind === "vm" ? "Isolated VM" : "Cloud sandbox") as Badge, on: target() === t.target, up: t.available, ordered: false })),
     ...unplaced().map((t) => ({ key: t.target, name: t.label, badge: (t.target === `node:${localNode()}` ? "Local" : "Machine") as Badge, on: target() === t.target, up: t.available, ordered: false })),
     ...order().map((x) => {
       const row = m.places().find((p) => str(p.id) === x.place);

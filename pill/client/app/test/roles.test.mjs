@@ -34,7 +34,7 @@ const settle = async (ok, ms = 30_000) => {
 const step = (what) => console.log(`step: ${what}`);
 
 const { roleLoads, starved, fill, stepUpFromNoLimit, membersTurn, keyStepsUp } = await load("roles/capacity");
-const { inheritedWhere, inheritedParts, inheritedSaid, whereArgs, compactTarget } = await load("roles/where", { "@pill/sync": 'import { targetLabel } from "../../../sync/src/targets";' });
+const { inheritedWhere, inheritedParts, inheritedSaid, whereArgs, compactTarget } = await load("roles/where", { "@pill/sync": 'import { allTargets, targetLabel } from "../../../sync/src/targets";' });
 
 test("where a role runs, inherited: the project's place, else the workspace's, by name; set or cleared as the hub takes it", () => {
   const targets = {
@@ -74,6 +74,12 @@ test("where a role runs, inherited from an auto chain: the first and how many st
   const parts = inheritedParts(hub(["Home Sandbox", "boat.dev"]), { target: "sandbox:auto" }, null);
   assert.deepEqual(parts, { word: "Project default", at: "Home Sandbox → boat.dev", chain: { primary: "Home Sandbox", failovers: ["boat.dev"], count: 1, full: "Home Sandbox → boat.dev" } });
   assert.equal(inheritedSaid(parts, true), "Project default (Home Sandbox, +1)", "where the word has no room");
+  // A provider with an arrow in its own name is one provider still.
+  const arrowed = hub(["Rack → Studio", "boat.dev"]);
+  arrowed.groups[0].targets.unshift(...["Rack → Studio", "boat.dev"].map((label, i) => ({ target: `sandbox:sbx_${i}`, kind: "sandbox", label, available: true })));
+  assert.equal(inheritedWhere(arrowed, { target: "sandbox:auto" }, null), "Project default (Rack → Studio, +1 failover)");
+  // A list of providers is never among the targets: the word alone.
+  assert.equal(inheritedWhere(arrowed, { target: "sandbox:sbx_0,sbx_1" }, null), "Project default");
   // An older hub's sentence is said the same way.
   const older = (names) => chain(`In order: ${names.join(", then ")}`);
   assert.equal(inheritedWhere(older(["Home Sandbox", "boat.dev"]), { target: "sandbox:auto" }, null), "Project default (Home Sandbox, +1 failover)");

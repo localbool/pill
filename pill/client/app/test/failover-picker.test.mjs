@@ -2,7 +2,8 @@
 // and how many stand behind it, the whole order in the name and the tooltip. The composer's place chip (alone in a
 // project, beside the model at Home), what it gives up as its row narrows, the open list, Places, Roles, a task's
 // one-off target and the places in a project's settings, at a desktop, a tablet and a phone; then the same count and order
-// on a right-to-left page. Needs target/release/pill-hub.
+// on a right-to-left page; then a thread's own list of providers (`sandbox:a,b,c`) in its composer, one of them with an
+// arrow in its name. Needs target/release/pill-hub.
 // CHROME=… node --test test/failover-picker.test.mjs
 
 import { test } from "node:test";
@@ -228,6 +229,58 @@ for (const [view, width, height, finger] of VIEWS) {
         await reads(`${PLACE}.querySelector('.u-mp-place-b')`, PLACE, COUNT, `${dir}, a project's places`);
         await starts(`${PLACE}.querySelector('.u-mp-order')`, `${PLACE}.querySelector('.ppch > b')`, `${dir}, a project's places`);
       }
+    } finally {
+      chain?.done();
+      await app.close();
+    }
+  });
+}
+
+for (const [view, width, height, finger] of VIEWS) {
+  test(`${view}: a thread's own list of providers is its first and "+2 failovers" in the composer, a name with an arrow in it whole`, async () => {
+    const app = await openApp({ width, height, hover: !finger });
+    let chain = null;
+    try {
+      await frame(app, view, width, height, finger);
+      chain = addChain(app.hub, ["Home Sandbox", "Rack → Studio", "boat.dev", "Lab"]);
+      must(app.hub, "workspace.set_target", { target: "sandbox:auto" });
+      const TITLE = "Runs in three places";
+      await app.run(`__pill.the().send("thread.create", { project: null, title: ${J(TITLE)}, harness: "claude-code" }).answer.then(() => true)`);
+      const thread = rows(app.hub, "thread").find((t) => t.title === TITLE);
+      must(app.hub, "thread.set_target", { thread: thread.id, target: `sandbox:${["boat.dev", "Rack → Studio", "Home Sandbox"].map((n) => chain.ids[n]).join(",")}` });
+      const SAID = "Where it runs: boat.dev → Rack → Studio → Home Sandbox";
+      const settled = () => app.run(`document.fonts.ready.then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))))`);
+      await app.run(`__pill.go(${J({ project: null, screen: { kind: "thread", id: thread.id } })})`);
+      for (const dir of ["ltr", "rtl"]) {
+        await app.run(`(document.documentElement.dir = ${J(dir)}, true)`);
+        await app.until(`${CHIP}?.title === ${J(SAID)} && !!${CHIP}.querySelector('.u-mp-place-b')`, 25_000);
+        await settled();
+        // The chip: the list's own first and count, never "Cloud sandbox" nor what the thread would inherit.
+        const chip = await app.run(LOOK);
+        assert.deepEqual([chip.name, chip.badge, chip.label, chip.tall, chip.centred, chip.spill], ["boat.dev", "+2 failovers", SAID, 18, true, false], `${dir}: ${J(chip)}`);
+        const count = await app.run(SEEN(`${CHIP}.querySelector('.u-mp-place-b')`, CHIP));
+        assert.deepEqual([count.seen, count.direction], [chip.word ? "+2failovers" : "+2", "ltr"], `${dir}: ${J(count)}`);
+        // Its row in the open list is the one chosen, with the order under it. The auto order counts the name with an
+        // arrow once.
+        await app.run(`${CHIP}.click()`);
+        await app.until(`document.querySelectorAll('.pkp.plp .u-mp-order').length === 3`, 10_000);
+        await settled();
+        const list = await app.run(`${ROWS}.map((o) => ({ name: o.querySelector('.pkfn')?.textContent ?? o.querySelector('.pkn').textContent, badge: o.querySelector('.u-mp-place-b')?.textContent ?? null, order: [...(o.querySelector('.u-mp-order')?.children ?? [])].map((e) => e.textContent.trim()), on: o.getAttribute('aria-selected') === 'true' }))`);
+        const AUTO = ["→ Rack → Studio", "→ boat.dev", "→ Lab"];
+        assert.deepEqual(list.filter((r) => r.badge), [
+          { name: "Home Sandbox", badge: "+3 failovers", order: AUTO, on: false },
+          { name: "boat.dev", badge: "+2 failovers", order: ["→ Rack → Studio", "→ Home Sandbox"], on: true },
+          { name: "Home Sandbox", badge: "+3 failovers", order: AUTO, on: false },
+        ], `${dir}: ${J(list)}`);
+        assert.ok(list.some((r) => r.name === "Rack → Studio" && !r.badge), "that provider alone: its whole name, no count");
+        await app.run(`${CHIP}.click()`);
+        await app.until(`!document.querySelector('.pkp.plp')`, 5_000);
+      }
+      // Its row narrowed, the word goes and the count stays.
+      await app.run(`(document.documentElement.dir = 'ltr', ${CHIP}.parentElement.style.maxWidth = '200px', true)`);
+      await settled();
+      const tight = await app.run(LOOK);
+      assert.ok(!tight.word && tight.badge.startsWith("+2") && tight.inside && Number(tight.fit) >= 1, J(tight));
     } finally {
       chain?.done();
       await app.close();

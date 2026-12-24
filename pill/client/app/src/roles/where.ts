@@ -2,9 +2,9 @@
 // inherits, the project's place ("Project default"), else the workspace's ("Workspace default"). No page here, so
 // the unit tests read it.
 
-import { targetLabel } from "@pill/sync";
+import { allTargets, targetLabel } from "@pill/sync";
 import type { PlaceTargets, Row } from "@pill/sync";
-import { failoverCount, failoverWords, parseFailoverChain } from "../thread/failover";
+import { failoverCount, failoverWords, offeredChain } from "../thread/failover";
 import type { FailoverChain } from "../thread/failover";
 
 const NONE: PlaceTargets = { groups: [], default: null, safest: null };
@@ -24,7 +24,8 @@ export const compactTarget = (label: string): string => {
 };
 
 /** What a role that names no place of its own inherits: its word (`Project default`) and, when the targets name it,
- *  where that is (`Home Sandbox → boat.dev`; empty when they don't). `chain`: that order in its parts, when it is one. */
+ *  where that is (`Home Sandbox → boat.dev`; empty when they don't, as for a list of providers, which they never
+ *  name). `chain`: that order in its parts, when it is one. */
 export interface Inherited {
   word: string;
   at: string;
@@ -36,7 +37,7 @@ export function inheritedParts(targets: PlaceTargets | null, project: Row | null
   const own = str(project?.target) || null;
   const at = own ?? (str(workspace?.default_target) || null);
   const label = targetLabel(targets ?? NONE, at);
-  const chain = parseFailoverChain(at, label);
+  const chain = offeredChain(allTargets(targets ?? NONE), at);
   return { word: own ? "Project default" : "Workspace default", at: compactTarget(label), ...(chain ? { chain } : {}) };
 }
 

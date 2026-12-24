@@ -33,17 +33,40 @@ function poolOf(target: string | null | undefined): number | "any" {
   return named >= 2 ? named : 0;
 }
 
+/** The names `order` (`A → B → C`) is made of, each one of `known` and in their order; null when they do not make it up. */
+function namesIn(order: string, known: readonly string[]): string[] | null {
+  for (const [i, name] of known.entries()) {
+    if (order === name) return [name];
+    if (!order.startsWith(name + ARROW)) continue;
+    const rest = namesIn(order.slice(name.length + ARROW.length), known.slice(i + 1));
+    if (rest) return [name, ...rest];
+  }
+  return null;
+}
+
 /**
  * `label` as a chain, only when `target` is one: `sandbox:auto`, or a list of two or more providers. A machine or one
  * provider with an arrow in its own name is never split, nor a list whose label does not say as many names as it has.
+ * `known`: the providers' own names, in the hub's order. With an arrow in one of them the label is read by those names,
+ * never split at that arrow; a label they do not make up is no chain, and is said whole.
  * Reads the hub's order (`A → B`) and an older hub's sentence (`In order: A, then B`).
  */
-export function parseFailoverChain(target: string | null | undefined, label: string): FailoverChain | null {
+export function parseFailoverChain(target: string | null | undefined, label: string, known: readonly string[] = []): FailoverChain | null {
   const pool = poolOf(target);
   if (!pool) return null;
   const sentence = /^In order: (.+)$/.exec(label);
-  const chain = failoverChain(sentence ? sentence[1]!.split(", then ") : label.split(ARROW));
+  const order = sentence ? sentence[1]!.split(", then ").join(ARROW) : label;
+  const chain = failoverChain((known.some((n) => n.includes(ARROW)) ? namesIn(order, known) : order.split(ARROW)) ?? []);
   return chain && (pool === "any" || chain.count + 1 === pool) ? chain : null;
+}
+
+/**
+ * `target` as a chain, by its label among the targets `offered` with it (`allTargets`); null when it is not offered.
+ * The hub offers each provider on its own too, in the order it joins their names, so those are the names it is read by.
+ */
+export function offeredChain(offered: readonly { target: string; label: string }[], target: string | null | undefined): FailoverChain | null {
+  const label = offered.find((t) => t.target === target)?.label;
+  return label ? parseFailoverChain(target, label, offered.filter((t) => t.target !== target && t.target.startsWith("sandbox:")).map((t) => t.label)) : null;
 }
 
 /** `failover` or `failovers`. */

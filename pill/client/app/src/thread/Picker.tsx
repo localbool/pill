@@ -29,7 +29,7 @@ import { usePickerData } from "./pickerData";
 import { rowsFor, withModel, withPlace } from "./pickRows";
 import { holdPage } from "./scrollHold";
 import { LOST_TARGET, agentManagedAt, agentManagedNodeOf, mobilityLock, placeChoiceBeforeTargets, sandboxRunsThreads, sandboxTargetName, showPlacePicker, startsStuck, targetWords, unlistedTarget } from "./execLocation";
-import { parseFailoverChain } from "./failover";
+import { offeredChain } from "./failover";
 import type { FailoverChain } from "./failover";
 import { FailoverBadge, FailoverOrder } from "./FailoverBadge";
 import { effectivePickerReaching } from "../settings/threadReach";
@@ -155,8 +155,7 @@ export function Picker(props: { value: Choice; onChange: (c: Choice) => void; al
   const chainOf = (target: string | null | undefined): FailoverChain | null => {
     const t = targets();
     if (!t || !target) return null;
-    const label = targetLabel(t, target);
-    return label ? parseFailoverChain(target, label) : (targetWords(target, [], m.workspace())?.chain ?? null);
+    return targetLabel(t, target) ? offeredChain(allTargets(t), target) : (targetWords(target, [], m.workspace())?.chain ?? null);
   };
   const unlistedChain = () => (unlisted() === LOST_TARGET ? null : chainOf(props.value.target));
   // The accounts, the harnesses, the catalogue and how each runs now, read once for every picker on the screen.
@@ -365,19 +364,14 @@ export function Picker(props: { value: Choice; onChange: (c: Choice) => void; al
   // On a phone the lock's popover is a sheet over the page, as the place chip's is: the page behind holds still.
   const lockHold = `${hold}l`;
   useHold(() => lockOpen() && phone(), lockHold);
-  // A contact's conversation set to an order of providers: the same words, in their parts.
-  const lockChain = (label: string) => {
-    const chain = chainOf(str(threadRow()?.runs_at));
-    return chain?.full === label ? chain : null;
-  };
   // Read through `l`, never once: its words follow the rows as they come (the machine's name once its row is in).
-  // Locked: the same chip, its mark a lock, that opens only to say where it runs and why it stays there.
+  // Locked: the same chip, its mark a lock, that opens only to say where it runs and why it stays there. Always one
+  // place, never an order of providers: a contact is pinned to one (crates/proto `RunsAt`), a VM is one machine's.
   const lockedChip = (l: () => { label: string; reason: string; kind: string }) => (
     <Popover open={lockOpen()} onOpenChange={(o: boolean) => (setLockOpen(o), !o && props.onClose?.())}>
-      <PopoverTrigger class="u-btn u-mp-place pkc plc pkc-lock" data-pkline={hold} data-locked={l().kind} aria-label={`Where it runs: ${l().label}, locked. ${l().reason}`} title={lockChain(l().label) ? `Where it runs: ${l().label}` : undefined}>
+      <PopoverTrigger class="u-btn u-mp-place pkc plc pkc-lock" data-pkline={hold} data-locked={l().kind} aria-label={`Where it runs: ${l().label}, locked. ${l().reason}`}>
         <Ic i="i-lock" class="u-ic" />
-        <span class="u-mp-place-n pkcm">{lockChain(l().label)?.primary ?? l().label}</span>
-        <Show when={lockChain(l().label)}>{(c) => <FailoverBadge count={c().count} />}</Show>
+        <span class="u-mp-place-n pkcm">{l().label}</span>
       </PopoverTrigger>
       <PopoverContent class={phone() ? "pkp upop pksh plp pkp-lock" : "pkp upop plp pkp-lock"} side={side()} align="start" sideOffset={8} collisionPadding={8} aria-label="Where it runs" data-pkhold={lockHold}>
         <div class="pkr">

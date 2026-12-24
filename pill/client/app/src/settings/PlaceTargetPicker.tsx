@@ -14,7 +14,7 @@ import { useModel } from "../model";
 import { Select } from "../Select";
 import { str } from "../ui";
 import { unlistedTarget } from "../thread/execLocation";
-import { failoverSaid, parseFailoverChain } from "../thread/failover";
+import { failoverSaid, offeredChain } from "../thread/failover";
 import { displayedTargets } from "./placesWords";
 
 /**
@@ -126,8 +126,9 @@ export function inheritedLabel(targets: PlaceTargets | null, inherited: string |
  * The picker. `none`: the choice that sets nothing (a thread inherits its project's, Places runs anywhere), left
  * out when there is none to offer. `targets`: an answer already read on the screen, shared rather than read twice.
  * A target that cannot take a run now is offered disabled, unless it is the one set: then why is said under it.
- * Providers tried in order are said short (`Home Sandbox (+3 failovers)`), the whole order the select's tooltip while
- * chosen; `short` leaves the word out (`Home Sandbox (+3)`). `noneTitle`: that tooltip for `none`, when what it inherits is such an order.
+ * The order of providers it offers (`sandbox:auto`) is said short (`Home Sandbox (+3 failovers)`), the whole order the
+ * select's tooltip while chosen; `short` leaves the word out (`Home Sandbox (+3)`). `noneTitle`: that tooltip for
+ * `none`, when what it inherits is such an order.
  */
 export function PlaceTargetPicker(props: {
   value: string | null;
@@ -150,10 +151,11 @@ export function PlaceTargetPicker(props: {
   const shown = displayedTargets();
   const targets = () => shown((props.targets !== undefined ? props.targets : own!()) ?? NONE, localNodeOf(m.workspace()));
   const chosen = (): PlaceTarget | undefined => (props.value ? allTargets(targets()).find((t) => t.target === props.value) : undefined);
-  // A target set before and not offered: kept as the select's value, said as a pool ("Cloud sandbox") or as no longer
-  // available (its node removed), as the composer's picker says it (`unlistedTarget`).
+  // A target set before and not offered: kept as the select's value, said by its kind for a pool ("Cloud sandbox") or
+  // as no longer available (its node removed): `unlistedTarget`. A list of providers is such a pool: named here by its
+  // kind alone, where the composer's chip names its first provider and counts the rest.
   const unlisted = () => unlistedTarget(targets(), props.value, m.workspace());
-  const chainOf = (t: PlaceTarget | undefined) => (t ? parseFailoverChain(t.target, t.label) : null);
+  const chainOf = (t: PlaceTarget | undefined) => (t ? offeredChain(allTargets(targets()), t.target) : null);
   const nameOf = (t: PlaceTarget) => {
     const chain = chainOf(t);
     return chain ? failoverSaid(chain, props.short) : t.label;
