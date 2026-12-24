@@ -35,6 +35,9 @@ globalThis.history = {
   get state() {
     return stack[at].state;
   },
+  get length() {
+    return stack.length;
+  },
   pushState: (s, _t, url) => {
     writes.push(["push", url]);
     stack.splice(at + 1, Infinity, { state: s, url });
@@ -379,6 +382,73 @@ test("a step the browser drops: the root is a stack of its own where the history
   go(R, TA);
   assert.equal(back(R), true);
   assert.deepEqual([R.place(), back(R)], [INBOX, false]);
+});
+
+test("a stack deeper than the browser keeps (50 entries): the root is a stack of its own at once, no tap waits for a step it drops", async () => {
+  const { R } = await opened("#/", { wide: true });
+  for (let i = 0; i < 60; i++) go(R, P("prj_1", { kind: "thread", id: `thr_${i}` }));
+  // The oldest let go, as Chromium does.
+  stack.splice(0, stack.length - 50);
+  at = 49;
+  resized(true);
+  slow = true;
+  go(R, INBOX);
+  assert.deepEqual([asked, R.stepInFlight(), R.place(), location.hash], [[], false, INBOX, "#/inbox"], "no step asked");
+  assert.deepEqual([R.canGoBack(), R.canGoBackHistory()], [false, false]);
+  go(R, TA);
+  assert.deepEqual(R.place(), TA, "the next tap opens at once");
+  assert.deepEqual(R.backTarget(), INBOX);
+  // One the browser still holds the first entry of steps back to it as ever.
+  const kept = await opened("#/", { wide: true });
+  for (let i = 0; i < 49; i++) go(kept.R, P("prj_1", { kind: "thread", id: `thr_${i}` }));
+  resized(true);
+  go(kept.R, INBOX);
+  assert.deepEqual(urls(), ["#/inbox"]);
+});
+
+test("the browser's Forward left ahead of a root, then its Back and Forward again: each said the way it went", async () => {
+  const { R } = await opened("#/");
+  go(R, TA);
+  assert.equal(back(R), true);
+  go(R, INBOX);
+  const said = [];
+  R.onNavTransition((dir, from, to) => said.push([dir, R.hashOf(from), R.hashOf(to)]));
+  const walked = (by) => {
+    history.go(by);
+    flush();
+    return said.splice(0);
+  };
+  const [inbox, thread] = [INBOX, TA].map(R.hashOf);
+  assert.deepEqual(walked(1), [["push", inbox, thread]]);
+  assert.deepEqual(walked(-1), [["pop", thread, inbox]], "a Back, so one the browser drew is never slid again");
+  assert.deepEqual(walked(1), [["push", inbox, thread]]);
+  assert.deepEqual(walked(-1), [["pop", thread, inbox]]);
+  // An answer that comes later says the same.
+  walked(1);
+  let yes;
+  const off = R.beforeLeave(() => new Promise((r) => (yes = r)));
+  history.go(-1);
+  yes(true);
+  await new Promise((r) => setImmediate(r));
+  flush();
+  off();
+  assert.deepEqual(said, [["pop", thread, inbox]]);
+  assert.deepEqual([R.place(), R.canGoBack()], [INBOX, false]);
+});
+
+test("a root opened by a press is no step back (Usage keeps its choices for a real one alone)", async () => {
+  const { R } = await opened("#/");
+  go(R, LIST, TA);
+  const before = R.lastTraversalAt();
+  slow = true;
+  go(R, P(null, { kind: "usage" }));
+  land();
+  assert.deepEqual([location.hash, R.lastTraversalAt()], [R.hashOf(R.place()), before]);
+  slow = false;
+  go(R, TA);
+  const now = Date.now();
+  assert.equal(back(R), true);
+  assert.ok(R.lastTraversalAt() >= now, "a Back is");
 });
 
 test("closing a flow onto a root leaves nothing of it, nor of what came before", async () => {

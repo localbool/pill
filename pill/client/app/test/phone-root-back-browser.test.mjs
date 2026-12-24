@@ -127,7 +127,7 @@ describe("a phone's roots", { concurrency: 3 }, () => {
       assert.ok(seen.every((s) => s.left === 16), J(seen));
       const usage = seen.find((s) => s.row === "Usage");
       const overview = seen.find((s) => s.row === "Overview");
-      assert.ok(Math.abs(overview.mid - usage.mid) <= 3 && overview.size === usage.size, `Overview's title as the other roots': ${J(seen)}`);
+      assert.ok(Math.abs(overview.mid - usage.mid) <= 1 && overview.size === usage.size, `Overview's title as the other roots': ${J(seen)}`);
       await tab("home");
       await wait("#/", "the dock's Home");
       assert.equal(await index(), first);
@@ -195,6 +195,37 @@ describe("a phone's roots", { concurrency: 3 }, () => {
     }
   });
 
+  test("a file link to a machine Files does not list: back on the thread it was pressed in, said why; opened cold, a machine it has", { skip }, async () => {
+    const { app, project, A, go, load, backs, wait, hashOf, at, index } = await opened();
+    try {
+      const FILE = P(null, { kind: "files", node: "nod_01MAKGONE00000000000000000", path: "/srv/work/notes.md" });
+      const DEEPER = P(null, { kind: "files", node: FILE.screen.node, path: "/srv/work/old/plan.md" });
+      const press = (...places) => app.run(`(${J(places)}.forEach((p) => __pill.go(p)), true)`);
+      const [list, thread] = [await hashOf(P(project, { kind: "none" })), await hashOf(A)];
+      const said = `[...document.querySelectorAll('.u-toast-item')].map((e) => e.textContent).join(' | ')`;
+      // One link, then a file opened from another on that machine: over both, to the thread.
+      for (const [places, name] of [[[FILE], "notes.md"], [[FILE, DEEPER], "plan.md"]]) {
+        await go(P(project, { kind: "none" }));
+        const first = await index();
+        await go(A);
+        await press(...places);
+        await app.until(`(${said}).includes(${J(`Machine not available. ${name} not opened.`)})`, 10_000).catch(async (e) => assert.fail(`${e.message}: ${await at()}, said ${J(await app.run(said))}`));
+        await wait(thread, "back on the thread");
+        await sleep(300);
+        assert.equal(await index(), first + 1, "on the thread's own entry");
+        assert.equal((await backs()).length, 1);
+        assert.equal(await app.run(`__pill.nav.back()`), true);
+        await wait(list, "and Back from it goes where it did");
+      }
+      await load(await hashOf(FILE));
+      await app.until(`location.hash.startsWith('#/files/nod_') && !location.hash.includes(${J(FILE.screen.node)})`, 10_000).catch(async (e) => assert.fail(`${e.message}: ${await at()}`));
+      await sleep(300);
+      assert.deepEqual([await backs(), await app.run(`__pill.nav.back()`)], [[], false], "a machine's root");
+    } finally {
+      await app.close();
+    }
+  });
+
   for (const [name, width, height, finger] of [["an iPad", 834, 1194, true], ["a desktop", 1440, 900, false]]) {
     test(`${name}: the sidebar's Back takes every screen in turn, roots too, and Forward goes on again`, { skip }, async () => {
       const { app, project, A, go, index, wait, hashOf } = await opened({ width, height, finger });
@@ -213,6 +244,13 @@ describe("a phone's roots", { concurrency: 3 }, () => {
         assert.equal(await app.run(`!!${BACK}`), false, "gone at the session's first screen");
         await app.run(`(history.forward(), true)`);
         await wait(await hashOf(walk[0]), "Forward");
+        // A file link to a machine Files does not list: another machine, the thread still behind it.
+        await go(A);
+        await app.run(`(__pill.go(${J(P(null, { kind: "files", node: "nod_01MAKGONE00000000000000000", path: "/srv/notes.md" }))}), true)`);
+        await app.until(`location.hash.startsWith('#/files/nod_') && !location.hash.includes('GONE')`, 10_000);
+        await sleep(300);
+        await app.run(`(${BACK}.click(), true)`);
+        await wait(await hashOf(A), "Back to the thread");
       } finally {
         await app.close();
       }

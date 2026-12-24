@@ -496,6 +496,19 @@ let high = 0;
 /** The entries opened by a jump across the app (Search, a link in a thread or a doc, an ask's card), by absolute index. */
 const jumped = new Set<number>();
 const entryAt = (i: number): string | undefined => entries[i - base];
+/**
+ * Where an entry of a stack let go stood among the browser's entries, by the index it was given as the browser came back to
+ * it (`synced`): that one is past every other, the entry is not (a root written on a phone with the browser's Forward left
+ * ahead of it, then that Forward and a Back). Read for which way the browser went alone (`steppedFrom`).
+ */
+const stood = new Map<number, number>();
+const orderOf = (i: number): number => stood.get(i) ?? i;
+/** How far the browser stepped from the entry `was` to the one it is on; by the way alone where the indices say another. */
+function steppedFrom(was: number): number {
+  const by = cursor - was;
+  const way = Math.sign(orderOf(cursor) - orderOf(was));
+  return way !== 0 && way !== Math.sign(by) ? way : by;
+}
 /** What the UI reads of the stack: bumped on every change so Back's button and label follow it. */
 const [navTick, setNavTick] = createSignal(0, { ownedWrite: true });
 const told = () => {
@@ -532,7 +545,10 @@ function synced(): void {
   if (s && s.pillIdx >= base && s.pillIdx < base + entries.length) {
     cursor = s.pillIdx;
     entries[cursor - base] = here;
-  } else freshStack(at);
+  } else {
+    freshStack(at);
+    if (s) stood.set(cursor, orderOf(s.pillIdx));
+  }
   told();
 }
 /** A new entry after the shown one: what was ahead of it let go, the oldest let go past the cap. */
@@ -542,6 +558,7 @@ function pushed(at: string, jump = false): void {
   entries.push(at);
   cursor++;
   high = Math.max(high, cursor);
+  stood.delete(cursor);
   if (jump) jumped.add(cursor);
   if (entries.length > NAV_CAP) {
     entries.shift();
@@ -1184,6 +1201,11 @@ function toRoot(at: string): void {
     onlyEntry(at);
     return told();
   }
+  // The browser keeps fewer entries than the stack (50, in Chromium), so it no longer has the first: it would drop the step.
+  if (cursor - base >= history.length) {
+    freshStack(at);
+    return told();
+  }
   const by = base - cursor;
   stepping = { to: entryAt(base)!, timer: setTimeout(lapsed, 1500), left: true, then: at, by, on: base, reset: true };
   cursor = base;
@@ -1321,8 +1343,9 @@ function applyLocation(pop: boolean, e?: Event): void {
     return told();
   }
   if (pop) {
-    // Stamped before anything is put up: a screen drawn by this step (Usage) reads it as it mounts.
-    traversedAt = Date.now();
+    // Stamped before anything is put up: a screen drawn by this step (Usage) reads it as it mounts. A root's own step
+    // (`toRoot`) is a press, never a Back.
+    if (!stepping?.reset) traversedAt = Date.now();
     uaTransition = Boolean((e as (PopStateEvent & { hasUAVisualTransition?: boolean }) | undefined)?.hasUAVisualTransition);
     was = traversedFrom = restoring ? restoring.home : cursor;
     clearTimeout(appStepTimer);
@@ -1376,7 +1399,7 @@ function applyLocation(pop: boolean, e?: Event): void {
     } else restoring.went = cursor;
   }
   // How far through the stack it stepped (its popstate syncs first: the hashchange after it finds the place there).
-  const step = restoring ? cursor - was : cursor - before;
+  const step = steppedFrom(restoring ? was : before);
   // A step over a flow on its way to the screen already shown (`closeTo`): the entry it lands on is written over, never
   // drawn, and nothing is left a second time.
   if (stepping?.then !== undefined && norm(location.hash) === stepping.to) return void landed();
@@ -1465,7 +1488,7 @@ function revertTo(was: number): void {
  */
 function accepted(was: number): void {
   const r = restoring;
-  if (!r) return arrive(parse(location.hash), cursor - was, was);
+  if (!r) return arrive(parse(location.hash), steppedFrom(was), was);
   r.home = r.went;
   r.wait = RETURN_MS;
   r.then = [];

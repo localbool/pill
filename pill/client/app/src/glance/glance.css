@@ -123,6 +123,9 @@
 .bd .app.r27.phn>.main.pjo{overflow-x:hidden}
 /* Home's overview is a root of the phone, with no Back: its name starts on the page's edge, as every root's does. */
 .bd .app.r27.phn>.main.pjo>.pgh.wrh>h1.tt.who:first-child{margin-inline-start:var(--phx)}
+/* Its bar stands as the other roots' do (`.u-bar`), not as a pushed outcome's: the name on their line, no rule at rest. */
+.bd .app.r27.phn>.main.pjo>.pgh.wrh.ho-bar{padding-block:4px;border-bottom-color:transparent;transition:border-color var(--u-fast) linear}
+.bd .app.r27.phn>.main.pjo>.pgh.wrh.ho-bar[data-under="1"]{border-bottom-color:var(--u-rule)}
 
 /* Home: the same parts over the threads, in the one scroller, on the threads' own column. */
 .ht-gl{margin-block-end:12px}

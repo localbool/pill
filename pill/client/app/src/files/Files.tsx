@@ -35,7 +35,7 @@ import { ReaderTrouble } from "./ReaderTrouble";
 import { toast } from "../kit/Toast";
 import { placeIcon } from "../kit/permission";
 import { SVG, SVG_MOST, dropUrl, fileUrl } from "../md/imageRef";
-import { beforeLeave, discussBrief, go, goBack, phone, place, previousPlace, replacePlace, setUpPlace } from "../route";
+import { beforeFlow, beforeLeave, closeTo, discussBrief, go, goBack, phone, place, previousPlace, replacePlace, setUpPlace, stepInFlight } from "../route";
 import { shownPlace, shownPreviousPlace, shownScreen } from "../shell/shownPlace";
 import type { Place } from "../route";
 import { liveNames, placeLabel } from "../shell/backLabel";
@@ -288,14 +288,23 @@ export function Files(): JSX.Element {
     keepValue(KEPT_NODE, node);
     open(node, null);
   };
-  // An address naming a machine that is gone (unpaired, or never this hub's): the machine shown, at its root.
+  // An address naming a machine that is gone (unpaired, or never this hub's): the machine shown, at its root. On a phone
+  // that root would let go of what is behind (`route.ts`), so a file or folder opened from a screen goes back to it, over
+  // any others opened on that machine, and says why.
   createEffect(
     () => `${nodesLoaded() ? 1 : 0}\u0000${screen().node ?? ""}\u0000${nodeId()}`,
     () => {
       const a = untrack(screen);
       const id = untrack(nodeId);
       if (!untrack(nodesLoaded) || !a.node || !id || a.node === id || untrack(nodes).some((n) => n.id === a.node)) return;
-      if (untrack(place).screen.kind === "files") replacePlace({ project: null, screen: { kind: "files", node: id } });
+      if (untrack(place).screen.kind !== "files") return;
+      const gone = (p: Place) => p.screen.kind === "files" && p.screen.node === a.node;
+      const from = untrack(() => (phone() && a.path && !stepInFlight() ? beforeFlow(gone) : null));
+      if (from) {
+        toast({ text: `Machine not available. ${baseName(a.path!)} not opened.`, tone: "fault" });
+        return closeTo(from, gone);
+      }
+      replacePlace({ project: null, screen: { kind: "files", node: id } });
     },
   );
 
