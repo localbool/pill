@@ -11,6 +11,8 @@
 //   it springs back; a sheet that names no stops is as it was;
 // - a sheet taken while still on its way (rising, eased to another height, springing back) stays under the finger, and
 //   where it goes next is the finger's own travel: what was left of the motion it cut short never counts;
+// - a drag whose finger's lift never came (what it pressed left the page) is given up at the next finger down alone: the
+//   sheet springs back, and that finger may take it; a second finger beside the first gives up nothing;
 // - an `onStop` that throws leaves the sheet free to be dragged again;
 // - a delegated sheet kept in the page and opened again (`toggle`) has all of its last drag taken off, and the way out
 //   it was waited on for is waited on no longer;
@@ -93,6 +95,10 @@ function rig({ height = 400, top = 444, list = null, ignore = () => false, selec
     stopped,
     get dismissed() {
       return dismissed;
+    },
+    /** How far it still is by a motion of its own from now on (see `rig`). */
+    set away(px) {
+      away = px;
     },
     tick: (ms) => (clock += ms),
     /** A finger from y0 down to y1 in `steps` moves `ms` apart, then lifted (or cancelled). */
@@ -647,6 +653,77 @@ test("over where it stands is a height only a lift shows: taken by its body ther
   r.tick(40);
   r.ev("touchmove", 540);
   assert.equal(r.el.style.props.get("translate"), "0 10px", "no way lost to a height it could not show");
+});
+
+/** A lone finger `id` at `y`, and any `others` on the screen with it. */
+const touch = (r, type, id, y, others = []) => {
+  const one = { clientX: 100, clientY: y, identifier: id };
+  r.listeners.get(type).fn({ type, touches: type === "touchend" ? others : [one, ...others], changedTouches: [one], target: {}, cancelable: true, preventDefault() {} });
+};
+
+test("a finger whose lift never came (what it pressed left the page): the next one down springs the sheet back and may take it", () => {
+  // The next finger as iOS names it (a new identifier), and as Chrome does (the same one again).
+  for (const next of [7, 0]) {
+    const lost = (o) => {
+      const r = rig(o);
+      touch(r, "touchstart", 0, 460);
+      for (let y = 480; y <= 560; y += 20) r.tick(40), touch(r, "touchmove", 0, y);
+      assert.equal(r.el.style.props.get("translate"), "0 80px");
+      assert.equal(r.el.dataset.settled, "", "part-way down, and no lift to come");
+      r.tick(3000);
+      return r;
+    };
+    // A tap alone: back where it stands, nothing left on it, and its way in not run again.
+    const tapped = lost();
+    touch(tapped, "touchstart", next, 600);
+    assert.equal(tapped.el.style.props.get("translate"), "0 0px", `finger ${next}: springs back`);
+    assert.match(tapped.el.style.props.get("transition"), /^translate 240ms /);
+    assert.equal(tapped.el.dataset.settled, "", "still the drag's as it springs back");
+    touch(tapped, "touchend", next, 600);
+    tapped.flush();
+    for (const p of ["translate", "transition", "--u-lift"]) assert.equal(tapped.el.style.props.has(p), false, `${p} off`);
+    assert.equal("settled" in tapped.el.dataset, false, "let go of");
+    assert.equal(tapped.el.style.props.get("animation"), "none", "its way in never runs again");
+    assert.equal(tapped.scrim.style.props.has("--u-pull"), false, "the scrim as it was");
+    assert.equal(tapped.dismissed, 0);
+    // A pull: taken on its way back, 70px short of it, and from there it follows this finger alone.
+    const pulled = lost();
+    touch(pulled, "touchstart", next, 600);
+    pulled.away = 70;
+    pulled.tick(40);
+    touch(pulled, "touchmove", next, 610);
+    assert.equal(pulled.el.style.props.get("translate"), "0 70px", `finger ${next}: held where it was, nothing jumps`);
+    for (let y = 630; y <= 770; y += 20) pulled.tick(40), touch(pulled, "touchmove", next, y);
+    assert.equal(pulled.el.style.props.get("translate"), "0 230px", "1:1 from there");
+    pulled.tick(4);
+    touch(pulled, "touchend", next, 770);
+    pulled.flush();
+    assert.equal(pulled.dismissed, 1, "and pulled past the threshold it goes");
+  }
+});
+
+test("a finger whose lift never came, on a sheet pulled up: springs back down to its height", () => {
+  const r = rig(HALF);
+  touch(r, "touchstart", 0, 454);
+  for (let y = 434; y >= 394; y -= 20) r.tick(40), touch(r, "touchmove", 0, y);
+  assert.equal(r.el.style.props.get("--u-lift"), "40px");
+  touch(r, "touchstart", 7, 420);
+  assert.equal(r.el.style.props.get("--u-lift"), "0px");
+  assert.match(r.el.style.props.get("transition"), /^height 240ms /);
+  touch(r, "touchend", 7, 420);
+  r.flush();
+  assert.equal(r.el.style.props.has("--u-lift"), false);
+  assert.equal("settled" in r.el.dataset, false);
+  assert.equal(r.stopped.length + r.dismissed, 0);
+});
+
+test("a second finger landing beside the one that holds the sheet gives nothing up", () => {
+  const r = rig();
+  touch(r, "touchstart", 0, 460);
+  for (let y = 480; y <= 560; y += 20) r.tick(40), touch(r, "touchmove", 0, y);
+  touch(r, "touchstart", 7, 600, [{ clientX: 100, clientY: 560, identifier: 0 }]);
+  assert.equal(r.el.style.props.get("translate"), "0 80px", "where the first finger holds it");
+  assert.equal(r.timers.length, 0, "not on its way back");
 });
 
 test("an `onStop` that throws leaves the sheet free to be dragged again, with nothing of the drag on it", () => {

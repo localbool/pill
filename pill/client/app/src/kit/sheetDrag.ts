@@ -359,7 +359,14 @@ export function sheetDrag(el: SheetEl, o: SheetDragOptions): SheetDrag {
   };
 
   const start = (e: TouchEventLike) => {
-    if (state === "drag") return;
+    if (state === "drag") {
+      if (e.touches.length !== 1) return;
+      // One finger on the screen, just landed: the one that held the sheet is gone, and its lift never came here. (What
+      // it pressed was taken out of the page mid-drag, as a note card is once its note is resolved: the browser sends the
+      // rest of a touch where it began.) The sheet springs back, and this finger may take it on its way as any other.
+      // Never `reset`: that lets its way in run again, under the finger.
+      back();
+    }
     if (leaving || e.touches.length !== 1) return void (state = "idle");
     if (el.closest?.(LIBRARY_DRIVEN) || ignore(e.target) || selecting() || !canDismiss()) return void (state = "idle");
     const t = e.touches[0]!;

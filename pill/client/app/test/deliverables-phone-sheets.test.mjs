@@ -9,6 +9,8 @@
 //     leaves and its corners show the surface's ground: the file is cut to under them once the sheet is there, and is
 //     whole again under a finger.
 //   - A note that comes in while a finger holds it (the record read again under it) never takes it from that finger.
+//   - A note resolved while a finger pulls the sheet by its card takes the card, and that finger's lift, from the page: the
+//     next finger springs the sheet back to its height, or takes it on.
 //   - Taken while it is still on its way (a press on its grab still easing it up, a short lift still springing back),
 //     it stays where it is under the finger, and its other height is counted from where it rests: mid-press it goes on
 //     down to half, exactly; mid-spring-back, pulled down, it is put away (Review 1 #30808 P2-2). With less motion
@@ -45,11 +47,11 @@ const FILTER = ".dlv-filter-pop";
 /** The filter list that shows: one still in the page on its way out, or kept there closed, is not it. */
 const SHOWN = `[...document.querySelectorAll(${JSON.stringify(FILTER)})].find((p) => p.getClientRects().length > 0 && !p.closest("[data-ending-style], [data-closed]"))`;
 
-/** A finger from (x, y) by `dy` in `steps` moves `ms` apart; lifted there unless `held`. */
-async function finger(app, x, y, dy, { steps = 12, ms = 16, held = false } = {}) {
-  await app.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y, id: 1 }] });
+/** A finger from (x, y) by `dy` in `steps` moves `ms` apart; lifted there unless `held`. `id`: the finger's own. */
+async function finger(app, x, y, dy, { steps = 12, ms = 16, held = false, id = 1 } = {}) {
+  await app.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y, id }] });
   for (let i = 1; i <= steps; i++) {
-    await app.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: Math.round(y + (dy * i) / steps), id: 1 }] });
+    await app.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: Math.round(y + (dy * i) / steps), id }] });
     await sleep(ms);
   }
   if (!held) await lift(app);
@@ -63,8 +65,8 @@ async function draw(app, x, from, to, { steps = 12, ms = 30 } = {}) {
   }
 }
 /** A press and its lift at one place: a tap. */
-async function tap(app, x, y) {
-  await app.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y, id: 1 }] });
+async function tap(app, x, y, id = 1) {
+  await app.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y, id }] });
   await sleep(40);
   await lift(app);
 }
@@ -448,6 +450,63 @@ test("a note that comes in while a finger holds the phone's Notes sheet leaves i
     await app.until(`document.querySelector(${J(SURFACE)}).dataset.sheet === "half"`, 3_000);
     await rested(app);
     assertAt(await app.run(SHEET), "half", "drawn on down by the same finger");
+  } catch (e) {
+    throw await traced(app, e);
+  } finally {
+    await app.close();
+  }
+});
+
+// The browser sends the rest of a touch where it began: to a card no longer in the page, never to the sheet. The next
+// finger has an identifier of its own, as each touch has on iOS: with the last one's it would pass for the finger lost.
+test("a note resolved while a finger pulls the phone's Notes sheet by its card: the next finger springs the sheet back, or takes it on", { timeout: 300_000 }, async (t) => {
+  const app = await openApp({ width: 1440, height: 900, signal: t.signal });
+  try {
+    const w = await seedShowcase(app.hub, { log: () => {} });
+    await sleep(600);
+    await phone(app);
+    await open(app, w.project, w.files.xlsx.deliverable, ".dlv-grid td");
+    await openNotes(app);
+    await rested(app);
+
+    await app.run(`(window.__ids = [], addEventListener("touchstart", (e) => window.__ids.push(e.changedTouches[0].identifier), { capture: true, passive: true }), true)`);
+    /** The finger that came last is another than the one before it, as the page was told. */
+    const another = async (what) => {
+      const ids = await app.run(`window.__ids.slice(-2)`);
+      assert.ok(ids.length === 2 && ids[0] !== ids[1], `${what}: a new finger to the page (${J(ids)})`);
+    };
+    /** Pulls the sheet by its one open note's card, resolves that note under the finger, and lifts it. */
+    const lose = async (what) => {
+      const card = await app.until(
+        `(() => { const n = document.querySelector(${J(`${NOTES} li.dlv-note[data-note]`)}); if (!n) return null; window.__card = n; const r = n.getBoundingClientRect(); return { id: n.dataset.note, x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`,
+        15_000,
+      );
+      await finger(app, card.x, card.y, 60, { steps: 12, ms: 30, held: true });
+      const held = await app.run(SHEET);
+      assert.ok(held.settled && followed(held.pulled, 60), `${what}: pulled by the card (${J(held)})`);
+      cmd(app.hub, "deliverable.note_update", { note: card.id, status: "resolved" });
+      await app.until(`!window.__card.isConnected`, 15_000);
+      await lift(app);
+      await sleep(400);
+      const left = await app.run(SHEET);
+      step(`${what}: the card gone from under the finger, and the finger lifted: ${J(left)}`);
+      assert.ok(left.settled && left.pulled === held.pulled, `${what}: the lift never came to the sheet (${J({ held, left })})`);
+      return left;
+    };
+
+    let s = await lose("tapped");
+    await tap(app, s.grab.x, s.grab.y, 2);
+    await another("tapped");
+    await rested(app);
+    assertAt(await app.run(SHEET), "half", "tapped: sprung back");
+    assert.equal(await app.run(`document.querySelector(${J(NOTES)}).style.animationName`), "none", "its way in is not run again");
+
+    cmd(app.hub, "deliverable.note_add", { deliverable: w.files.xlsx.deliverable, revision: w.files.xlsx.head, selector: { kind: "whole" }, body: "One more to resolve.", send: true }, w.thread);
+    s = await lose("pulled");
+    await finger(app, s.grab.x, s.grab.y, 240, { id: 2 });
+    await another("pulled");
+    await app.until(`!document.querySelector(${J(NOTES)})`, 3_000);
+    assert.equal((await app.run(SHEET)).notes, "closed", "pulled on down by the next finger: away");
   } catch (e) {
     throw await traced(app, e);
   } finally {
