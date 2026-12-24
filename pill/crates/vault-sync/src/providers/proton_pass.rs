@@ -475,10 +475,12 @@ fn session_dir() -> Result<PrivateHome, SyncError> {
 const BAD_ID: &str = "bad_external_id";
 
 /// A share's or an item's id as `pass-cli` may be given it: Proton's are
-/// base64url. Whatever else came from upstream, a row or an ask is refused
-/// before it is on a command line, one that begins as an option does too.
+/// base64url, so one in 64 begins with `-`, which is taken: an id is only
+/// ever put on a command line in one argument with its option's name
+/// ([`share_flag`], [`item_flag`]). Whatever else came from upstream, a row or
+/// an ask is refused before it is on one.
 fn cli_id(id: &str) -> Result<&str, SyncError> {
-    let fits = (1..=256).contains(&id.len()) && !id.starts_with('-') && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'='));
+    let fits = (1..=256).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'='));
     if fits { Ok(id) } else { Err(SyncError::Invalid(BAD_ID.into())) }
 }
 
@@ -1071,16 +1073,16 @@ mod tests {
     /// not an id is put on a command line at all.
     #[tokio::test]
     async fn an_id_that_is_not_one_never_reaches_a_command_line() {
-        for good in ["itemA", "l8vWAXHBQmv0u7OVtPbcqMa4iwQaBqow-INS_jPrxAr==", &"a".repeat(256)] {
-            assert_eq!(item_flag(good).unwrap(), format!("--item-id={good}"));
+        for good in ["itemA", "l8vWAXHBQmv0u7OVtPbcqMa4iwQaBqow-INS_jPrxAr==", "-l8vWAXHBQmv0u7OVtPbcqMa4iwQaBqow-INS_jPrxA==", "--output", &"a".repeat(256)] {
+            assert_eq!((item_flag(good).unwrap(), share_flag(good).unwrap()), (format!("--item-id={good}"), format!("--share-id={good}")), "one argument each");
         }
         let long = "a".repeat(257);
-        let bad = ["", "-h", "--output", "--share-id=x", "a b", "a\nb", "a\0b", "a;b", "a:b", "../x", "$(x)", "é", long.as_str()];
+        let bad = ["", "a b", "-h x", "a\nb", "a\0b", "a;b", "a:b", "../x", "$(x)", "é", long.as_str()];
         for id in bad {
             assert_eq!(share_flag(id), Err(SyncError::Invalid(BAD_ID.into())), "{id:?}");
         }
         // One an ask or a row names is refused with nothing run for it.
-        for id in ["--help", "a b", &format!("{WORK}:--output"), &format!("--config:{PERSONAL}")] {
+        for id in ["a b", &format!("{WORK}:--output x"), &format!("--con fig:{PERSONAL}")] {
             let mock = Arc::new(MockCommandRunner::new().installed(PASS_CLI));
             mock.push_ok("ok");
             mock.push_ok(vaults_json());
@@ -1095,14 +1097,49 @@ mod tests {
         // whole: nothing is taken as deleted for it.
         let mock = Arc::new(MockCommandRunner::new().installed(PASS_CLI));
         mock.push_ok("ok");
-        mock.push_ok(json!({"vaults": [{"name": "Odd", "vault_id": "vOdd", "share_id": "--show-secrets"}, {"name": "Work", "vault_id": "vWork", "share_id": WORK}]}).to_string());
+        mock.push_ok(json!({"vaults": [{"name": "Odd", "vault_id": "vOdd", "share_id": "--show secrets"}, {"name": "Work", "vault_id": "vWork", "share_id": WORK}]}).to_string());
         mock.push(failed(AGENT_REFUSED));
-        mock.push_ok(list_json(WORK, &["--output", "itemA"]));
+        mock.push_ok(list_json(WORK, &["--output json", "itemA"]));
         mock.push_ok(view_json(&Login::default()));
         mock.push_ok("bye");
         let batch = adapter(&mock).pull(&pull_req(VaultSourceScope::default(), &[])).await.unwrap();
         assert_eq!(batch.items.iter().map(|item| item.external_id.clone()).collect::<Vec<_>>(), vec![format!("{WORK}:itemA")]);
         assert!(!batch.complete);
+    }
+
+    /// Review 1 P2-2: base64url ids begin with `-` now and then. A vault and
+    /// a login with such ids are read, changed and let go like any other,
+    /// and the pull is whole.
+    #[tokio::test]
+    async fn ids_that_begin_with_a_dash_are_ids_like_any_other() {
+        const SHARE: &str = "-dashShare_x==";
+        const ITEM: &str = "--dashItem==";
+        let login = Login { share: SHARE, id: ITEM, ..Default::default() };
+        let vaults = json!({"vaults": [{"name": "Dash", "vault_id": "vDash", "share_id": SHARE}]}).to_string();
+        let mock = Arc::new(MockCommandRunner::new().installed(PASS_CLI));
+        mock.push_ok("ok");
+        mock.push_ok(vaults.clone());
+        mock.push(failed(AGENT_REFUSED));
+        mock.push_ok(list_json(SHARE, &[ITEM]));
+        mock.push_ok(view_json(&login));
+        mock.push_ok("bye");
+        let batch = adapter(&mock).pull(&pull_req(VaultSourceScope::default(), &[])).await.unwrap();
+        assert!(batch.complete, "nothing left out");
+        assert_eq!(batch.items.iter().map(|item| item.external_id.clone()).collect::<Vec<_>>(), vec![format!("{SHARE}:{ITEM}")]);
+        let flags = [format!("--share-id={SHARE}"), format!("--item-id={ITEM}")];
+        assert_eq!(mock.runs()[4].args, ["item", "view", &flags[0], &flags[1], "--output", "json"]);
+
+        let mock = Arc::new(MockCommandRunner::new().installed(PASS_CLI));
+        mock.push_ok("ok");
+        mock.push_ok(vaults);
+        mock.push_ok(view_json(&login));
+        mock.push_ok("Item successfully moved to trash");
+        mock.push_ok("bye");
+        let current = batch.items[0].clone();
+        adapter(&mock).push(&push_req(WritebackOp::Delete, current.clone(), Some(current.external_hash.clone()), &[])).await.unwrap();
+        assert_eq!(mock.runs()[3].args, ["item", "trash", &flags[0], &flags[1]]);
+        // Never an argument of its own, where it could be read as an option.
+        assert!(mock.runs().iter().all(|run| run.args.iter().all(|arg| arg != SHARE && arg != ITEM)));
     }
 
     #[tokio::test]
