@@ -11,10 +11,12 @@
 #   - a part builds its own arch and nothing else, and packs no tarball; the
 #     join compiles nothing and needs no secret;
 #   - a part that is missing, another version's, another arch's or holds more
-#     than its programs stops the join, and so does a program missing from it;
+#     than its programs (a link, a device, a name that leads out) stops the
+#     join before it is unpacked, and so does a program missing from it;
 #   - the values and knobs that are refused.
 #
 #   bash pill/scripts/tests/build-release-macos-parts.sh
+#   /bin/bash pill/scripts/tests/build-release-macos-parts.sh   # macOS's bash 3.2
 set -uo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 repo="$(cd "$here/../.." && pwd)"
@@ -40,7 +42,9 @@ is() { # <name> <got> <want>
 }
 gtar=tar
 tar --version 2>/dev/null | grep -q 'GNU tar' || gtar=gtar
-command -v "$gtar" >/dev/null 2>&1 || { echo "build-release-macos-parts tests: GNU tar is needed" >&2; exit 1; }
+for tool in "$gtar" python3; do
+  command -v "$tool" >/dev/null 2>&1 || { echo "build-release-macos-parts tests: $tool is needed" >&2; exit 1; }
+done
 
 version=1.2.3
 export SOURCE_DATE_EPOCH=1700000000 CALLS="$tmp/calls"
@@ -182,9 +186,10 @@ for a in aarch64 x86_64 universal; do
   t="pill-v$version-macos-$a.tar.gz"
   if cmp "$tmp/o-whole/dist/$t" "$tmp/o-join/dist/$t" 2>"$tmp/err"; then ok "  ... $a: byte for byte the one built in one go"; else bad "  ... $a: byte for byte the one built in one go: $(cat "$tmp/err")"; fi
 done
+# (ls -l's mode alone: macOS adds an @ for a file with extended attributes.)
 is "  ... and the programs the desktop app takes, modes too" \
-  "$(cd "$tmp/o-join/bin" && find . -type f -exec ls -l {} + | awk '{ print $1, $NF }' | sort -k2; cd "$tmp/o-join/bin" && find . -type f -exec cksum {} + | sort -k3)" \
-  "$(cd "$tmp/o-whole/bin" && find . -type f -exec ls -l {} + | awk '{ print $1, $NF }' | sort -k2; cd "$tmp/o-whole/bin" && find . -type f -exec cksum {} + | sort -k3)"
+  "$(cd "$tmp/o-join/bin" && find . -type f -exec ls -l {} + | awk '{ print substr($1, 1, 10), $NF }' | sort -k2; cd "$tmp/o-join/bin" && find . -type f -exec cksum {} + | sort -k3)" \
+  "$(cd "$tmp/o-whole/bin" && find . -type f -exec ls -l {} + | awk '{ print substr($1, 1, 10), $NF }' | sort -k2; cd "$tmp/o-whole/bin" && find . -type f -exec cksum {} + | sort -k3)"
 "$gtar" -tzf "$tmp/o-join/dist/pill-v$version-macos-universal.tar.gz" >"$tmp/list"
 has "  ... PillNode.app in it" "$tmp/list" "pill-v$version-macos-universal/PillNode.app/Contents/MacOS/pill-node"
 # The comparison sees a difference: one byte of one program of one part.
@@ -216,6 +221,47 @@ refused "one arch's part under the other's name" "$tmp/swapped" "holds something
 unpart x86_64; mkdir -p "$tmp/edit/bin/universal"; echo x >"$tmp/edit/bin/universal/pill"
 retar "$tmp/more" x86_64 bin
 refused "a part that holds more" "$tmp/more" "holds something else than bin/x86_64/"
+# What is no file or folder, each beside a whole set of programs, and names
+# that lead out: refused before the part is unpacked.
+crafted() { # <kind>: x86_64's part, and one entry more
+  mkdir -p "$tmp/crafted"
+  cp "$tmp"/parts/* "$tmp/crafted/"
+  python3 -I - "$tmp/crafted/pill-v$version-macos-x86_64-part.tar" "$1" <<'PY'
+import io, sys, tarfile
+path, kind = sys.argv[1:]
+top = "bin/x86_64"
+name, how, link = {
+    "symlink": (f"{top}/extra", tarfile.SYMTYPE, "/etc/passwd"),
+    "inner symlink": (f"{top}/extra", tarfile.SYMTYPE, "pill"),
+    "hard link": (f"{top}/extra", tarfile.LNKTYPE, f"{top}/pill"),
+    "fifo": (f"{top}/extra", tarfile.FIFOTYPE, ""),
+    "device": (f"{top}/extra", tarfile.CHRTYPE, ""),
+    "dot-dot": (f"{top}/../../extra", tarfile.REGTYPE, ""),
+    "absolute": ("/extra", tarfile.REGTYPE, ""),
+    "newline": (f"{top}/ex\ntra", tarfile.REGTYPE, ""),
+    "twice": (f"{top}/pill", tarfile.REGTYPE, ""),
+}[kind]
+with tarfile.open(path, "a:") as tar:
+    entry = tarfile.TarInfo(name)
+    entry.type, entry.linkname, entry.size = how, link, 0
+    tar.addfile(entry, io.BytesIO())
+PY
+}
+while IFS='|' read -r kind why; do
+  crafted "$kind"
+  refused "a part with one entry more: $kind" "$tmp/crafted" "$why"
+  if [ -e "$tmp/o-refused/bin/x86_64" ]; then bad "  ... before it is unpacked"; else ok "  ... before it is unpacked"; fi
+done <<'KINDS'
+symlink|holds neither a file nor a folder: bin/x86_64/extra
+inner symlink|holds neither a file nor a folder: bin/x86_64/extra
+hard link|holds neither a file nor a folder: bin/x86_64/extra
+fifo|holds neither a file nor a folder: bin/x86_64/extra
+device|holds neither a file nor a folder: bin/x86_64/extra
+dot-dot|holds something else than bin/x86_64/
+absolute|holds something else than bin/x86_64/
+newline|holds a name with a control character
+twice|holds an entry twice: bin/x86_64/pill
+KINDS
 printf 'not a tar' >"$tmp/junk/pill-v$version-macos-x86_64-part.tar"
 refused "a part that is no tar" "$tmp/junk" "cannot be read"
 unpart x86_64; rm "$tmp/edit/bin/x86_64/pill-gateway"

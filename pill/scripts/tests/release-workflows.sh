@@ -217,6 +217,13 @@ for a, b in (("build", "rebuild"), ("build-macos", "rebuild-macos"), ("package-m
 # Every leg that compiles builds pill-vm-net, and not every runner has Go.
 for name, at in (("build", ""), ("build-macos", ""), ("rebuild", "rebuild/source/"), ("rebuild-macos", "rebuild/source/")):
     assert f"\n          bash {at}pill/scripts/ci/setup-go.sh\n" in jobs[name].text, f"{name} installs no Go"
+# Until they are compared, each artifact is taken by its own name.
+for name in built | rebuilt | {"reproduce"}:
+    assert "          pattern: " not in jobs[name].text, f"{name} takes artifacts by a pattern"
+for name, part in (("package-macos-universal", "part-macos-"), ("repackage-macos-universal", "rebuild-part-macos-")):
+    assert sorted(w for w, _ in jobs[name].down) == sorted(["app-dist", part + "arm64", part + "x86_64"]), jobs[name].down
+# The macOS leg tests the parts under macOS's own bash.
+assert "        if: runner.os == 'macOS'\n        run: /bin/bash pill/scripts/tests/build-release-macos-parts.sh\n" in jobs["desktop"].text
 # The joins compile nothing and are given no secret.
 for name in ("package-macos-universal", "repackage-macos-universal"):
     assert "secrets." not in jobs[name].text and "setup-rust" not in jobs[name].text and "rustup" not in jobs[name].text, name
@@ -311,6 +318,23 @@ exits "reproduce: no second side" 1 compare
 sides; for s in first second; do mv "$rt/$s/pill-v1.2.3-macos-universal.tar.gz" "$rt/$s/pill-v1.2.2-macos-universal.tar.gz"; done
 exits "reproduce: another version's on both sides" 1 compare
 
+step "$vm_workflow" version Version >"$tmp/vm-version.sh"
+vm_version() { # <version> <epoch>
+  : >"$tmp/gh-out"
+  (cd "$repo" && env GITHUB_OUTPUT="$tmp/gh-out" IN_VERSION="$1" IN_EPOCH="$2" bash -e "$tmp/vm-version.sh")
+}
+given() { if [ "$(cat "$tmp/gh-out")" = "$2" ]; then ok "  ... $1"; else bad "  ... $1: $(cat "$tmp/gh-out")"; fi; }
+exits "vm-image.yml: a version and a time" 0 vm_version v1.2.3-rc.1 1700000000
+given "handed on, without the v" "version=1.2.3-rc.1
+epoch=1700000000"
+for v in 1.2 1.2.3+x ../1.2.3 '1.2.3 ' '1.2.3;id' $'1.2.3\nepoch=1' $'x\n1.2.3'; do
+  exits "vm-image.yml: version $(printf %q "$v") is refused" 1 vm_version "$v" 1700000000
+  given "nothing handed on" ""
+done
+for e in soon -1 1.5 '1 2' $'1\nversion=9.9.9'; do
+  exits "vm-image.yml: epoch $(printf %q "$e") is refused" 1 vm_version 1.2.3 "$e"
+  given "nothing handed on" ""
+done
 step "$vm_workflow" image "Compare the two builds" >"$tmp/vm-compare.sh"
 step "$vm_workflow" image "Build both roots" >"$tmp/vm-roots.sh"
 for f in vm-compare vm-roots; do

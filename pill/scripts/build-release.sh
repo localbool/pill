@@ -84,8 +84,9 @@
 #       build-release.sh --parts <dir> <version> macos <app-dist> <out-dir>
 #       Compiles nothing (no Rust, no secret): takes both archs' parts from
 #       <dir>, makes universal (lipo) and each PillNode.app, and packs all
-#       three. A part that is missing, or holds anything but its own
-#       bin/<arch>/, stops it; a program missing from one stops package.sh.
+#       three. A part that is missing, or holds anything but files and
+#       folders in its own bin/<arch>/ (no link, no device), stops it before
+#       it is unpacked; a program missing from one stops package.sh.
 #
 # --libkrun-cache <dir> (or PILL_LIBKRUN_CACHE_DIR) lets a fast Redpill build
 # reuse the libkrun it built before (pill/crates/node/vm/krun/libkrun.sh
@@ -327,6 +328,36 @@ gnu_tar() {
   done
   echo "build-release.sh: GNU tar is needed (gtar on macOS)" >&2
   return 1
+}
+
+# A part's entries, read before it is unpacked: files and folders in
+# bin/<arch>/, each once, and nothing else. No build stages a link there.
+check_part() { # part arch
+  python3 -I - "$1" "bin/$2" <<'PY'
+import posixpath, sys, tarfile
+path, top = sys.argv[1:]
+def bad(why):
+    sys.exit(f"build-release.sh: {path} {why}")
+try:
+    with tarfile.open(path, "r:") as tar:
+        members = tar.getmembers()
+except (OSError, EOFError, tarfile.TarError) as err:
+    bad(f"cannot be read: {err}")
+seen = set()
+for m in members:
+    name = m.name
+    if any(ord(c) < 32 or ord(c) == 127 for c in name):
+        bad(f"holds a name with a control character: {name!r}")
+    if not (name == top or name.startswith(top + "/")) or ".." in name.split("/") or posixpath.normpath(name) != name:
+        bad(f"holds something else than {top}/: {name}")
+    if not (m.isreg() or m.isdir()):
+        bad(f"holds neither a file nor a folder: {name}")
+    if name in seen:
+        bad(f"holds an entry twice: {name}")
+    seen.add(name)
+if not any(m.isreg() for m in members):
+    bad("holds no file")
+PY
 }
 
 arch_of() { case "$1" in x86_64-*) echo x86_64 ;; aarch64-*) echo aarch64 ;; esac; }
@@ -669,10 +700,7 @@ if [ "$mac_part" = join ]; then
     a="$(arch_of "$t")"
     part="$parts/pill-v$version-macos-$a-part.tar"
     [ -f "$part" ] || { echo "build-release.sh: no $a part to join: $part is not there" >&2; exit 1; }
-    held="$("$(gnu_tar)" -tf "$part")" || { echo "build-release.sh: $part cannot be read" >&2; exit 1; }
-    if [ -z "$held" ] || grep -qvE "^bin/$a/" <<<"$held" || grep -qE '(^|/)\.\.(/|$)' <<<"$held"; then
-      echo "build-release.sh: $part holds something else than bin/$a/" >&2; exit 1
-    fi
+    check_part "$part" "$a" || exit 1
     rm -rf "${out:?}/bin/$a"
     "$(gnu_tar)" --no-same-owner -xpf "$part" -C "$out"
   done

@@ -79,7 +79,11 @@ jobs:
           [ -n "$version" ] || version="$(sed -n 's/^version = "\(.*\)"/\1/p' pill/Cargo.toml | head -1)"
           epoch="$IN_EPOCH"
           [ -n "$epoch" ] || epoch="$(git log -1 --pretty=%ct)"
-          echo "version=${version#v}" >>"$GITHUB_OUTPUT"
+          version="${version#v}"
+          # Checked before they name files and reach the jobs after this one.
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::the version is not X.Y.Z"; exit 1; }
+          [[ "$epoch" =~ ^[0-9]+$ ]] || { echo "::error::source_date_epoch is not a time in seconds"; exit 1; }
+          echo "version=$version" >>"$GITHUB_OUTPUT"
           echo "epoch=$epoch" >>"$GITHUB_OUTPUT"
 
   # The kernel's and every package's sources, mirrored: the GPL's

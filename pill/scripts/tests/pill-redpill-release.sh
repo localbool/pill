@@ -2951,7 +2951,8 @@ printf '%s\n' 'echo "chrome.sh secret=${PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRE
   'echo "chrome.sh telegram=${PILL_TELEGRAM_API_ID-<unset>}${PILL_TELEGRAM_API_HASH-<unset>}${TELEGRAM_APP_CREDS_IN-<unset>}${TG_API_ID_IN-<unset>}${TG_API_HASH_IN-<unset>}" >>"$GATE_CALLS"' \
   '[ "${CHROME_SH_RC:-0}" = 0 ] || { echo "chrome.sh: no Chrome for Testing" >&2; exit "$CHROME_SH_RC"; }' \
   'echo /fake/chrome-headless-shell' >"$gw/pill/client/sync/bench/chrome.sh"
-printf '%s\n' '#!/usr/bin/env bash' 'echo "npm $*" >>"$GATE_CALLS"' >"$gb/npm"
+printf '%s\n' '#!/usr/bin/env bash' 'echo "npm $*" >>"$GATE_CALLS"' \
+  'case "$*" in *" run build") echo "web build secrets=${PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET-<unset>}|${PILL_TELEGRAM_API_ID-<unset>}|${PILL_TELEGRAM_API_HASH-<unset>}" >>"$GATE_CALLS" ;; esac' >"$gb/npm"
 real_node="$(command -v node)"
 printf '%s\n' '#!/usr/bin/env bash' "[ \"\$1\" != -e ] || exec '$real_node' \"\$@\"" \
   'echo "node CHROME=$CHROME $*" >>"$GATE_CALLS"' \
@@ -2995,12 +2996,14 @@ for receipt in none false junk; do
 done
 exits "boot gate: Antigravity's secret set for pill-hub's build" 0 gate_build AG_CLIENT_SECRET_IN=ag-gate-canary
 holds "  ... handed to neither chrome.sh nor the gate" test "$(grep -c 'secret=<unset>' "$tmp/gate-calls")" = 2
+says "  ... nor the web app's build" "$tmp/gate-calls" "web build secrets=<unset>|<unset>|<unset>"
 says_not "  ... never seen by either" "$tmp/gate-calls" "ag-gate-canary"
 for given in "TELEGRAM_APP_CREDS_IN=$TG_JSON" "TG_API_ID_IN=$TG_ID TG_API_HASH_IN=$TG_HASH"; do
   # shellcheck disable=SC2086 # one variable a word: neither value holds a space
   exits "boot gate: Pill's Telegram app set for pill-node's build (${given%%=*})" 0 gate_build $given
   holds "  ... handed to neither chrome.sh nor the gate" test "$(grep -c 'telegram=<unset><unset><unset><unset><unset>' "$tmp/gate-calls")" = 2
-  says_not "  ... never seen by either" "$tmp/gate-calls" "$TG_HASH"
+  says "  ... nor the web app's build" "$tmp/gate-calls" "web build secrets=<unset>|<unset>|<unset>"
+  says_not "  ... never seen by any" "$tmp/gate-calls" "$TG_HASH"
   holds "  ... packed" test -s "$gw/out/app-dist.tar.gz"
 done
 

@@ -1106,7 +1106,9 @@ fi
 if [ "$step" != linux ]; then
   npm --prefix client/sync ci --ignore-scripts --no-audit --no-fund
   npm --prefix client/app ci --ignore-scripts --no-audit --no-fund
-  npm --prefix client/app run build
+  # The web app's build runs its dependencies' code: handed none of the
+  # secrets, as chrome.sh and the boot gate below are not.
+  env -u PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET -u PILL_TELEGRAM_API_ID -u PILL_TELEGRAM_API_HASH npm --prefix client/app run build
   rm -rf "$out"
   mkdir -p "$out"
   # The boot gate (scripts/app-boot-gate.mjs): the web app just built, booted

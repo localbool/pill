@@ -140,9 +140,10 @@ in the future when you fetched it, and that its `sha256` for each file matches t
 ## Reproducing a release from source
 
 The CLI tarballs build byte for byte the same from source. The release workflow proves it on every release:
-its `reproduce` job rebuilds Linux x86_64, Linux aarch64 and macOS on fresh runners, from a checkout at
-another path with another Cargo home, and nothing is attested or published unless every tarball's SHA-256
-matches the first build's.
+its `rebuild` (Linux x86_64 and aarch64) and `rebuild-macos` (each Mac architecture) jobs build them again
+on fresh runners, from a checkout at another path with another Cargo home. Its `reproduce` job then compares
+the two sets, and nothing is signed, attested or published unless every tarball is byte for byte the first
+build's.
 
 - **Linux.** The tarballs published are those very files, so your rebuild has the published SHA-256.
 - **macOS.** The tarballs are built and compared before they are signed. Only then does the
@@ -163,7 +164,7 @@ What makes that hold:
 - **Fixed time and paths.** `SOURCE_DATE_EPOCH` is the commit's time. The checkout, `CARGO_HOME` and
   `RUSTUP_HOME` are remapped out of the binaries (to `/build`, `/cargo` and `/rustup`), for Rust and for the
   C and C++ that build scripts compile; on Linux, the Zig musl toolchain's folder is remapped to `/musl` as
-  well (`reproduce` installs Zig into a separate folder to prove the map). One codegen unit, no incremental
+  well (`rebuild` installs Zig into a separate folder to prove the map). One codegen unit, no incremental
   state.
 - **Deterministic packing.** [`pill/scripts/package.sh`](../scripts/package.sh) sorts entries by name, sets
   every mtime to `SOURCE_DATE_EPOCH`, owner and group to 0, and fixed modes, and compresses with `gzip -n`.
