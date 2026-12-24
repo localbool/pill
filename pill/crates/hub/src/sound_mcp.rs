@@ -30,26 +30,28 @@
 //!   alone, streamed to disk, at most [`SOUND_FILE_MOST`]; kept for its
 //!   thread and project ([`crate::attachments::keep_fetched_for`]); and
 //!   named by its `pill-att://` link everywhere the answer named its
-//!   address ([`with_kept_file`]).
+//!   address ([`with_kept_file`]). Once for each task, one call at a time
+//!   ([`KeptOnce`]): asked for again, it is the same file.
 //! - **No address or key goes on.** An answer carries no `_meta`, no web
 //!   address and never the key ([`Upstream::hide`]); a failure's words are
-//!   the hub's own.
+//!   the hub's own. The key goes to the address it was given for alone
+//!   ([`SoundBridge::key_for`]).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper::header::{HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE};
-use pill_proto::{mcp_request_id, mcp_rpc_error, AttachmentMeta, McpServerId, Millis, Thread, ThreadId, ThreadState, Workspace, MCP_ACCESS_DENIED, MCP_HOST_OFFLINE, MCP_PROXY_REPLY_MOST, WORKSPACE_KEY};
+use pill_proto::{mcp_request_id, mcp_rpc_error, AttachmentId, AttachmentMeta, McpServerId, Millis, Thread, ThreadId, ThreadState, Workspace, MCP_ACCESS_DENIED, MCP_HOST_OFFLINE, MCP_PROXY_REPLY_MOST, WORKSPACE_KEY};
 use pill_record::{SqliteStore, StoreError};
 use serde_json::{json, Map, Value};
 use tokio::io::AsyncWriteExt;
 use zeroize::Zeroizing;
 
 use crate::access_policy::Audience;
-use crate::attachments::{Fetching, Stores};
+use crate::attachments::{Fetching, Sender, Stores};
 use crate::decisions::Https;
 use crate::keys::Keys;
 use crate::record::Record;
@@ -100,6 +102,7 @@ const MCP_NO_METHOD: i64 = -32601;
 const AWAY: &str = "Sound is not available just now: try again shortly";
 const LOST: &str = "the render's outcome is not known: it may have happened, so it was not sent again. Ask the user before rendering it again";
 const NOT_FOUND: &str = "sound task not found";
+const ANOTHER_TASK: &str = "pill-router answered of another sound: ask for this one again with get_audio_result";
 const NOT_KEPT: &str = "the sound was made, but its file could not be kept. Ask for it again with get_audio_result";
 const TOO_LARGE: &str = "it is too large";
 const OVER_MOST: &str = "the sound was made, but its file is over the 64 MiB the hub keeps. Do not ask for it again: it will never fit. A shorter one would; ask the user before rendering it";
@@ -172,11 +175,18 @@ fn plan(store: &SqliteStore, audience: &Audience, sound: fn(&pill_proto::PillRou
     Ok(router.status.as_ref().and_then(sound).map(|sound| SoundPlan { root: crate::pill_router::root_of(&router.url).to_owned(), path: sound.mcp.clone(), has_key: router.has_key }))
 }
 
-/// Whose each render's task is: the thread its answer went to. The newest
-/// [`TASKS_MOST`], in memory alone (pill-router's own go as it restarts).
+/// The file a task's sound was kept as, once it was. Held by the one call
+/// that is keeping it, until it is kept or let go again: so a late store
+/// let go never takes the bytes from under the call after it, and a task
+/// asked for again is given the file it has.
+type KeptOnce = tokio::sync::Mutex<Option<AttachmentId>>;
+
+/// Whose each render's task is: the thread its answer went to, and the
+/// file it was kept as. The newest [`TASKS_MOST`], in memory alone
+/// (pill-router's own go as it restarts).
 #[derive(Debug, Default)]
 pub struct TaskOwners {
-    of: HashMap<String, ThreadId>,
+    of: HashMap<String, (ThreadId, Arc<KeptOnce>)>,
     order: VecDeque<String>,
 }
 
@@ -184,11 +194,10 @@ impl TaskOwners {
     /// Notes `task` as `thread`'s, the newest. One that is another
     /// thread's stays theirs.
     pub fn bind(&mut self, task: &str, thread: &ThreadId) {
-        if self.of.get(task).is_some_and(|owner| owner != thread) {
-            return;
-        }
-        if self.of.insert(task.to_owned(), thread.clone()).is_some() {
-            self.order.retain(|held| held != task);
+        match self.of.get(task) {
+            Some((owner, _)) if owner != thread => return,
+            Some(_) => self.order.retain(|held| held != task),
+            None => drop(self.of.insert(task.to_owned(), (thread.clone(), Arc::default()))),
         }
         self.order.push_back(task.to_owned());
         while self.order.len() > TASKS_MOST {
@@ -199,7 +208,12 @@ impl TaskOwners {
     }
 
     pub fn owns(&self, task: &str, thread: &ThreadId) -> bool {
-        self.of.get(task) == Some(thread)
+        self.kept_once(task, thread).is_some()
+    }
+
+    /// Where the file of `task` is noted, where it is `thread`'s.
+    fn kept_once(&self, task: &str, thread: &ThreadId) -> Option<&Arc<KeptOnce>> {
+        self.of.get(task).filter(|(owner, _)| owner == thread).map(|(_, kept)| kept)
     }
 }
 
@@ -225,7 +239,17 @@ pub fn file_path_of(url: &str) -> Option<String> {
 /// else goes whole, whatever is in it.
 fn without_addresses(text: &str) -> Option<String> {
     let lower = text.to_ascii_lowercase();
-    let next = |from: usize| ["http://", "https://", "http:\\/\\/", "https:\\/\\/"].iter().filter_map(|scheme| lower[from..].find(scheme)).min().map(|at| from + at);
+    // Each `http` looked at once, whatever follows it: never the whole rest
+    // of the text again for a scheme that is not in it.
+    let next = |mut from: usize| loop {
+        let at = from + lower[from..].find("http")?;
+        from = at + "http".len();
+        let rest = &lower[from..];
+        let rest = rest.strip_prefix('s').unwrap_or(rest);
+        if rest.starts_with("://") || rest.starts_with(":\\/\\/") {
+            return Some(at);
+        }
+    };
     let mut at = next(0)?;
     if lower[..at].trim().is_empty() && !text.trim().contains(char::is_whitespace) {
         return Some(ADDRESS_HIDDEN.to_owned());
@@ -249,8 +273,13 @@ fn without_addresses(text: &str) -> Option<String> {
 }
 
 /// Takes every `_meta` and web address out of what pill-router said, at any
-/// depth: in JSON written as text too, read first, so an address is seen
-/// whole however it was escaped.
+/// depth, an object's keys too (of keys left alike, the one last in the
+/// map's own order, by its bytes, stays): in JSON written as text too, read
+/// first, so an address is seen whole however it was escaped. Such text is
+/// written again, its keys in that order, where anything was taken out of
+/// it, or where it says a key twice ([`says_a_key_twice`]): only the last
+/// is read, and what the others hold would go on unseen. Any other stays
+/// as it was written.
 fn plain_result(value: &mut Value) {
     match value {
         Value::String(text) => {
@@ -258,7 +287,7 @@ fn plain_result(value: &mut Value) {
                 if let Ok(said) = serde_json::from_str::<Value>(text) {
                     let mut plain = said.clone();
                     plain_result(&mut plain);
-                    if plain != said {
+                    if plain != said || says_a_key_twice(text) {
                         *text = plain.to_string();
                     }
                     return;
@@ -272,9 +301,67 @@ fn plain_result(value: &mut Value) {
         Value::Object(map) => {
             map.remove("_meta");
             map.values_mut().for_each(plain_result);
+            let named: Vec<(String, String)> = map.keys().filter_map(|key| Some((key.clone(), without_addresses(key)?))).collect();
+            for (key, plain) in named {
+                if let Some(item) = map.remove(&key) {
+                    map.insert(plain, item);
+                }
+            }
         }
         Value::Null | Value::Bool(_) | Value::Number(_) => {}
     }
+}
+
+/// Whether an object in `text`, JSON, says a key twice, at any depth,
+/// however each is escaped.
+fn says_a_key_twice(text: &str) -> bool {
+    use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+    struct Twice(bool);
+    struct Look;
+    impl<'de> Deserialize<'de> for Twice {
+        fn deserialize<D: Deserializer<'de>>(said: D) -> Result<Twice, D::Error> {
+            said.deserialize_any(Look).map(Twice)
+        }
+    }
+    impl<'de> Visitor<'de> for Look {
+        type Value = bool;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("JSON")
+        }
+        fn visit_unit<E>(self) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_bool<E>(self, _: bool) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_i64<E>(self, _: i64) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_u64<E>(self, _: u64) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_f64<E>(self, _: f64) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_str<E>(self, _: &str) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<bool, A::Error> {
+            let mut twice = false;
+            while let Some(Twice(inside)) = items.next_element()? {
+                twice |= inside;
+            }
+            Ok(twice)
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut items: A) -> Result<bool, A::Error> {
+            let (mut keys, mut twice) = (HashSet::new(), false);
+            while let Some((key, Twice(inside))) = items.next_entry::<String, Twice>()? {
+                twice |= inside | !keys.insert(key);
+            }
+            Ok(twice)
+        }
+    }
+    serde_json::from_str(text).is_ok_and(|Twice(twice)| twice)
 }
 
 /// Takes a schema's `$schema` out at any depth: an address no one reads,
@@ -525,11 +612,19 @@ fn answer_to(said: &[u8], id: &Value) -> Option<Value> {
 struct JustKept {
     stores: Stores,
     meta: Option<AttachmentMeta>,
+    /// Its task's, held until it is given or (a field goes after `drop`)
+    /// let go again.
+    once: Option<tokio::sync::OwnedMutexGuard<Option<AttachmentId>>>,
 }
 
 impl JustKept {
+    /// Its answer is given: noted as its task's file.
     fn given(mut self) -> Option<AttachmentMeta> {
-        self.meta.take()
+        let meta = self.meta.take()?;
+        if let Some(once) = &mut self.once {
+            **once = Some(meta.id.clone());
+        }
+        Some(meta)
     }
 }
 
@@ -575,12 +670,28 @@ impl SoundBridge {
         self.owners.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// pill-router as `plan` says; none where its key is no longer held (it
-    /// was let go meanwhile) or no client can be made.
-    fn upstream(&self, plan: &SoundPlan) -> Option<Upstream> {
-        let key = if plan.has_key { Some(Zeroizing::new(self.keys.secret(crate::way_in::PILL_ROUTER_KEY_SECRET)?.0)) } else { None };
+    /// pill-router as `plan` says; none where its key is no longer held or
+    /// is another address's now ([`SoundBridge::key_for`]), or no client can
+    /// be made.
+    async fn upstream(&self, plan: &SoundPlan) -> Option<Upstream> {
+        let key = if plan.has_key { Some(self.key_for(plan).await?) } else { None };
         let client = crate::pill_router::client().ok()?;
         Some(Upstream { client, root: plan.root.clone(), path: plan.path.clone(), key })
+    }
+
+    /// The key kept for pill-router at `plan`'s address: read with the
+    /// address the record has now, no change of the two under way
+    /// ([`Keys::pill_router_change`]). None where pill-router was switched
+    /// off or has moved since `plan` was made: its key is never sent to
+    /// where it was.
+    async fn key_for(&self, plan: &SoundPlan) -> Option<Zeroizing<String>> {
+        let _unchanging = self.keys.pill_router_change.read().await;
+        // On the short readers: a change waits for this.
+        let router = self.record.read_fast(|store| Ok(store.find::<Workspace>(WORKSPACE_KEY)?.and_then(|ws| ws.pill_router))).await.ok()??;
+        if !router.enabled || !router.has_key || crate::pill_router::root_of(&router.url) != plan.root {
+            return None;
+        }
+        self.keys.secret(crate::way_in::PILL_ROUTER_KEY_SECRET).map(|(key, _)| Zeroizing::new(key))
     }
 
     /// The answer to one message of `thread`'s harness, before `deadline`;
@@ -621,7 +732,7 @@ impl SoundBridge {
             params.insert("cursor".into(), cursor.clone());
         }
         let ask = json!({ "jsonrpc": "2.0", "id": id, "method": "tools/list", "params": params });
-        let upstream = self.upstream(plan)?;
+        let upstream = self.upstream(plan).await?;
         let mut answered = upstream.post(&ask, id, LIST_ATTEMPT_WITHIN).await;
         if matches!(answered, Err(Failed::NotReached | Failed::Lost)) {
             answered = upstream.post(&ask, id, LIST_ATTEMPT_WITHIN).await;
@@ -646,13 +757,16 @@ impl SoundBridge {
         let result = |result: Value| json!({ "jsonrpc": "2.0", "id": id, "result": result });
         let render = RENDERS.contains(&tool);
         let arguments = message.pointer("/params/arguments").filter(|given| !given.is_null()).cloned().unwrap_or_else(|| json!({}));
-        if tool == GET_RESULT && !arguments.get("task_id").and_then(Value::as_str).is_some_and(|task| self.owners().owns(task, thread)) {
+        // The task asked for, its thread's own: what its answer is of,
+        // whatever that says.
+        let asked = arguments.get("task_id").and_then(Value::as_str).filter(|_| tool == GET_RESULT).map(str::to_owned);
+        if tool == GET_RESULT && !asked.as_deref().is_some_and(|task| self.owners().owns(task, thread)) {
             return result(tool_error("not_found", NOT_FOUND, None));
         }
         if render && self.stores.get().is_none() {
             return result(tool_error("unavailable", NO_STORE, None));
         }
-        let Some(upstream) = self.upstream(plan) else { return result(tool_error("unavailable", AWAY, None)) };
+        let Some(upstream) = self.upstream(plan).await else { return result(tool_error("unavailable", AWAY, None)) };
         // The tool and its arguments alone: nothing else the harness put
         // beside them (`_meta`) leaves the hub.
         let ask = json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": tool, "arguments": arguments } });
@@ -676,7 +790,13 @@ impl SoundBridge {
         let failed = said.get("isError").and_then(Value::as_bool) == Some(true);
         let mut out = said.clone();
         if let Some(structured) = structured_of(said) {
-            let task = structured.get("task_id").and_then(Value::as_str).filter(|task| !task.is_empty() && task.len() <= TASK_ID_MOST).map(str::to_owned);
+            let named = structured.get("task_id").filter(|task| !task.is_null());
+            if let Some(asked) = asked.as_deref().filter(|asked| named.is_some_and(|named| named != asked)) {
+                eprintln!("pill-hub: pill-router's Sound tool {tool} answered of another task than thread {thread} asked for");
+                return result(tool_error("unavailable", ANOTHER_TASK, Some(asked)));
+            }
+            let named = named.and_then(Value::as_str).filter(|task| !task.is_empty() && task.len() <= TASK_ID_MOST);
+            let task = asked.or_else(|| named.map(str::to_owned));
             if let Some(task) = task.as_deref().filter(|_| render) {
                 // Whatever became of it: pill-router names the task of a
                 // render it lost track of, which may yet be finished. And
@@ -685,7 +805,7 @@ impl SoundBridge {
                 self.owners().bind(task, thread);
             }
             if !failed && (render || tool == GET_RESULT) && structured.get("status").and_then(Value::as_str) == Some("completed") {
-                match self.keep(&upstream, thread, &structured, until, now).await {
+                match self.keep(&upstream, thread, task.as_deref(), &structured, until, now).await {
                     Ok(kept) => out = with_kept_file(said, structured, kept.id.as_str()),
                     Err(why) => {
                         eprintln!("pill-hub: a sound made for thread {thread} was not kept: {why}");
@@ -702,18 +822,33 @@ impl SoundBridge {
         result(out)
     }
 
-    /// The file a finished call names, fetched and kept for `thread`: why
-    /// not, in fixed words that name no address.
-    async fn keep(&self, upstream: &Upstream, thread: &ThreadId, said: &Map<String, Value>, until: Until, now: Millis) -> Result<AttachmentMeta, &'static str> {
+    /// The file a finished call names, fetched and kept for `thread`, or
+    /// the one `task` was kept as already, while it is there and still its
+    /// thread's to send: why not, in fixed words that name no address.
+    async fn keep(&self, upstream: &Upstream, thread: &ThreadId, task: Option<&str>, said: &Map<String, Value>, until: Until, now: Millis) -> Result<AttachmentMeta, &'static str> {
         const NOT_STORED: &str = "it could not be stored";
         let file = said.get("file").and_then(Value::as_object).ok_or("no file was named")?;
         let path = file.get("url").and_then(Value::as_str).and_then(file_path_of).ok_or("its address is not one of pill-router's files")?;
         let stores = self.stores.get().ok_or(NOT_STORED)?.clone();
+        // One call at a time for a task: the one before is waited for, a
+        // store it gave up on too.
+        let once = task.and_then(|task| self.owners().kept_once(task, thread).cloned());
+        let once = match once {
+            Some(once) => Some(tokio::time::timeout(left_until(until.kept), once.lock_owned()).await.map_err(|_| "it is still being stored")?),
+            None => None,
+        };
         // Whose it is, as the record says now: none for a thread gone,
         // archived or a contact's.
         let of = thread.clone();
         let row = self.record.read(move |store| store.find::<Thread>(of.as_str())).await.ok().flatten();
         let row = row.filter(|row| row.state != ThreadState::Archived && !row.contact_conversation()).ok_or("its thread keeps no files")?;
+        if let Some(id) = once.as_ref().and_then(|once| (**once).clone()) {
+            let (uploads, sender) = (stores.uploads.clone(), Sender::Work(row.project.clone()));
+            let there = tokio::task::spawn_blocking(move || crate::attachments::recall(&uploads, &id).filter(|_| crate::attachments::may_send(&uploads, &id, &sender))).await;
+            if let Some(kept) = there.ok().flatten() {
+                return Ok(kept);
+            }
+        }
         let within = FETCH_WITHIN.min(left_until(until.fetched));
         let fetched = tokio::time::timeout(within, upstream.fetch(&path, &stores, SOUND_FILE_MOST)).await.map_err(|_| "it took too long to fetch")??;
         let text = |key: &str| file.get(key).and_then(Value::as_str).map(str::to_owned);
@@ -723,7 +858,7 @@ impl SoundBridge {
         let kept = tokio::task::spawn_blocking(move || {
             #[cfg(test)]
             std::thread::sleep(slow_store);
-            crate::attachments::keep_fetched_for(&stores, &fetched, name.as_deref(), mime.as_deref(), &thread, row.project.as_ref(), now, SOUND_FILE_MOST).map(|meta| JustKept { stores, meta: Some(meta) })
+            crate::attachments::keep_fetched_for(&stores, &fetched, name.as_deref(), mime.as_deref(), &thread, row.project.as_ref(), now, SOUND_FILE_MOST).map(|meta| JustKept { stores, meta: Some(meta), once })
         });
         // Not waited for past its time: stored after it, it is let go again
         // ([`JustKept`]), and its task can be asked for once more.
@@ -798,6 +933,59 @@ mod tests {
         let mut same = json!("{ \"a\":  1 }");
         plain_result(&mut same);
         assert_eq!(same, "{ \"a\":  1 }");
+        // `http` alone, or before another word, is no address; one right
+        // after it is.
+        assert_eq!(without_addresses("http https http:/x httpd https:\\/x"), None);
+        assert_eq!(without_addresses("an httphttps://a.example/x b").as_deref(), Some("an http[address removed] b"));
+    }
+
+    /// An address in a key, or under a key said twice, goes as one in a
+    /// value does: in an object, and in JSON written as text, which stays
+    /// JSON.
+    #[test]
+    fn addresses_in_keys_and_under_keys_said_twice_are_taken_out() {
+        let mut keyed = json!({ "https://a.example/x?sig=1": 1, "see http://b.example/y": { "HTTPS://c.example": 2 }, "plain": 3 });
+        plain_result(&mut keyed);
+        assert_eq!(keyed, json!({ "[address removed]": 1, "see [address removed]": { "[address removed]": 2 }, "plain": 3 }));
+        for (text, left) in [
+            (r#"{"https://a.example/x\"y?sig=1":1,"n":2}"#, json!({ "[address removed]": 1, "n": 2 })),
+            (r#"{"\u0068ttps:\/\/a.example\/x":1}"#, json!({ "[address removed]": 1 })),
+            (r#"{"u":"https://a.example/x\"y?sig=1","u":"none"}"#, json!({ "u": "none" })),
+            (r#"[{"u":{"v":"https:\/\/a.example\/x?sig=1"},"u":2}]"#, json!([{ "u": 2 }])),
+            // However it is escaped there, in JSON in JSON, or a `_meta`.
+            (r#"{"u":"\u0068ttp://a.example/x?sig=1","u":"none"}"#, json!({ "u": "none" })),
+            (r#"{"u":"http\u003a//a.example/x?sig=1","u":"none"}"#, json!({ "u": "none" })),
+            (r#"{"u":"https:\u002f\u002fa.example/x?sig=1","u":"none"}"#, json!({ "u": "none" })),
+            (r#"{"a":"{\"u\":\"https:\\/\\/a.example\\/x?sig=1\"}","a":"ok"}"#, json!({ "a": "ok" })),
+            (r#"{"a":{"_meta":{"sig":"x"}},"a":1}"#, json!({ "a": 1 })),
+            (r#"{"\u0061":"http\u003a//a.example/x?sig=1","a":1}"#, json!({ "a": 1 })),
+            (r#"{"in":"{\"a\":{\"_meta\":{\"sig\":1}},\"a\":1}"}"#, json!({ "in": "{\"a\":1}" })),
+        ] {
+            let mut said = json!(text);
+            plain_result(&mut said);
+            let said = said.as_str().unwrap();
+            assert_eq!(serde_json::from_str::<Value>(said).unwrap(), left, "{text}");
+            assert!(!said.contains("example") && !said.contains("sig"), "{said}");
+        }
+        // With nothing to take out and each key once in its object, it is
+        // left as it was written.
+        for clean in [r#"{ "b": [1, -2, 0.5, null, true],  "a": { "b": "\u0068i" } }"#, r#"[ {"a":1}, {"a":2} ]"#] {
+            let mut same = json!(clean);
+            plain_result(&mut same);
+            assert_eq!(same, clean);
+        }
+    }
+
+    /// Text full of addresses, or of what only begins like one, is read
+    /// through once: were it read to its end again for each, a few MiB
+    /// would take minutes.
+    #[test]
+    fn text_full_of_addresses_is_read_through_once() {
+        const TIMES: usize = 200_000;
+        let began = Instant::now();
+        assert_eq!(without_addresses(&"http://a.example/x ".repeat(TIMES)).unwrap(), format!("{ADDRESS_HIDDEN} ").repeat(TIMES));
+        assert_eq!(without_addresses(&"https:/ http ".repeat(TIMES)), None);
+        assert!(began.elapsed() < Duration::from_secs(20), "{:?}", began.elapsed());
     }
 
     /// All three places name the kept file, and nothing else of the answer
@@ -862,8 +1050,10 @@ mod tests {
         // Never another's: it stays whose it was.
         owners.bind("t-0", &b);
         assert!(owners.owns("t-0", &a) && !owners.owns("t-0", &b));
-        // Named again, it is the newest.
+        // Named again, it is the newest, and still has its file.
+        *owners.kept_once("t-0", &a).unwrap().try_lock().unwrap() = Some("att_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap());
         owners.bind("t-0", &a);
+        assert!(owners.kept_once("t-0", &a).unwrap().try_lock().unwrap().is_some() && owners.kept_once("t-0", &b).is_none());
         for n in 2..=TASKS_MOST {
             owners.bind(&format!("t-{n}"), &b);
         }
@@ -908,57 +1098,184 @@ mod tests {
         }
     }
 
-    /// Step 3 P2-1: a file that takes too long to store is given up in
-    /// time for the call to say so itself, its task named and still its
-    /// thread's; what is stored after that is let go again.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_file_too_slow_to_store_is_said_with_its_task_in_time() {
+    /// A bridge to a stand-in pill-router whose every answer names the one
+    /// finished task `snd_1`, for a thread of work.
+    struct OneSound {
+        dir: std::path::PathBuf,
+        bridge: SoundBridge,
+        stores: Stores,
+        thread: ThreadId,
+        plan: SoundPlan,
+        /// How often its file was fetched.
+        fetched: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    async fn one_sound(name: &str) -> OneSound {
         let wav = [b"RIFF\x24\0\0\0WAVE".as_slice(), &[0u8; 88]].concat();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let root = format!("http://{}", listener.local_addr().unwrap());
+        let fetched = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let fetches = fetched.clone();
         tokio::spawn(async move {
             use tokio::io::AsyncReadExt;
             while let Ok((mut stream, _)) = listener.accept().await {
                 let mut asked = [0u8; 4096];
                 let n = stream.read(&mut asked).await.unwrap_or(0);
                 let said = json!({ "task_id": "snd_1", "status": "completed", "file": { "url": "/v1/sound/files/f1", "name": "a.wav" } });
-                let body = if asked[..n].starts_with(b"GET") { wav.clone() } else { json!({ "jsonrpc": "2.0", "id": 1, "result": { "content": [], "structuredContent": said } }).to_string().into_bytes() };
+                let body = if asked[..n].starts_with(b"GET") {
+                    fetches.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    wav.clone()
+                } else {
+                    json!({ "jsonrpc": "2.0", "id": 1, "result": { "content": [], "structuredContent": said } }).to_string().into_bytes()
+                };
                 let _ = stream.write_all(format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len()).as_bytes()).await;
                 let _ = stream.write_all(&body).await;
             }
         });
-        let dir = crate::nodes::door_tests::scratch("sound-slow-store");
+        let dir = crate::nodes::door_tests::scratch(name);
         let (record, owner, _node, _transcripts) = crate::nodes::door_tests::with_a_node(&dir).await;
         let made = pill_proto::Command::ThreadCreate(serde_json::from_value(json!({ "title": "film" })).unwrap());
         let made = record.apply(pill_proto::Envelope::new("t-1", pill_proto::Actor::Member { member: owner }, made)).await.unwrap();
         let pill_proto::Output::Created { row } = made.output else { panic!("{:?}", made.output) };
         let thread: ThreadId = row.id.parse().unwrap();
         let keys = Arc::new(Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap());
-        let mut bridge = SoundBridge::new(record, keys);
+        let bridge = SoundBridge::new(record, keys);
         let stores = Stores::under(&dir);
         bridge.set_stores(stores.clone());
         let plan = SoundPlan { root, path: "/v1/mcp/sound".into(), has_key: false };
-        let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "generate_audio", "arguments": {} } });
-        let kept = || std::fs::read_dir(stores.uploads.join(".index")).map_or(0, |list| list.flatten().filter(|entry| entry.file_name().to_string_lossy().ends_with(".json")).count());
+        OneSound { dir, bridge, stores, thread, plan, fetched }
+    }
 
-        bridge.slow_store = Duration::from_secs(6);
+    impl OneSound {
+        /// The structured answer to one call of `tool`, within `budget`.
+        async fn call(&self, tool: &str, budget: Duration) -> Value {
+            let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": tool, "arguments": { "task_id": "snd_1" } } });
+            let answer = self.bridge.answer(&self.thread, &self.plan, &call, Instant::now() + budget, 1).await.unwrap();
+            answer["result"]["structuredContent"].clone()
+        }
+
+        /// The file a finished call was answered with: there to be read.
+        async fn file(&self, tool: &str) -> AttachmentId {
+            let said = self.call(tool, Duration::from_secs(30)).await;
+            let id: AttachmentId = said["file"]["attachment_id"].as_str().unwrap_or_else(|| panic!("{said}")).parse().unwrap();
+            assert!(crate::attachments::recall(&self.stores.uploads, &id).is_some(), "its file is there");
+            id
+        }
+
+        /// How many files are kept.
+        fn kept(&self) -> usize {
+            std::fs::read_dir(self.stores.uploads.join(".index")).map_or(0, |list| list.flatten().filter(|entry| entry.file_name().to_string_lossy().ends_with(".json")).count())
+        }
+
+        fn fetched(&self) -> usize {
+            self.fetched.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    /// Step 3 P2-1: a file that takes too long to store is given up in
+    /// time for the call to say so itself, its task named and still its
+    /// thread's; what is stored after that is let go again. Asked for
+    /// meanwhile, its task waits for that, so the file it is then given
+    /// is not let go with it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_file_too_slow_to_store_is_said_with_its_task_in_time() {
+        let mut one = one_sound("sound-slow-store").await;
+        one.bridge.slow_store = Duration::from_secs(6);
         let (began, budget) = (Instant::now(), Duration::from_secs(4));
-        let answer = bridge.answer(&thread, &plan, &call, began + budget, 1).await.unwrap();
+        let said = one.call("generate_audio", budget).await;
         assert!(began.elapsed() < budget, "before the call's own time ran out: {:?}", began.elapsed());
-        let said = &answer["result"]["structuredContent"];
-        assert_eq!((said["error"]["code"].as_str(), said["task_id"].as_str()), (Some("unavailable"), Some("snd_1")), "{answer}");
-        assert!(said["error"]["message"].as_str().unwrap().contains(GET_RESULT), "{answer}");
-        assert!(bridge.owners().owns("snd_1", &thread));
-        // Stored after all, it is let go: nothing named it.
-        tokio::time::sleep(Duration::from_secs(4)).await;
-        assert_eq!(kept(), 0);
+        assert_eq!((said["error"]["code"].as_str(), said["task_id"].as_str()), (Some("unavailable"), Some("snd_1")), "{said}");
+        assert!(said["error"]["message"].as_str().unwrap().contains(GET_RESULT), "{said}");
+        assert!(one.bridge.owners().owns("snd_1", &one.thread));
 
-        // Asked for again once the disk keeps up: kept.
-        bridge.slow_store = Duration::ZERO;
-        let again = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": GET_RESULT, "arguments": { "task_id": "snd_1" } } });
-        let answer = bridge.answer(&thread, &plan, &again, Instant::now() + Duration::from_secs(30), 2).await.unwrap();
-        assert!(answer["result"]["structuredContent"]["file"]["attachment_id"].is_string(), "{answer}");
-        assert_eq!(kept(), 1);
+        // Asked for again while that store is still under way, by a call
+        // with no time to wait it out, then by one with.
+        one.bridge.slow_store = Duration::ZERO;
+        let said = one.call(GET_RESULT, Duration::from_secs(1)).await;
+        assert_eq!((said["error"]["code"].as_str(), said["task_id"].as_str()), (Some("unavailable"), Some("snd_1")), "{said}");
+        assert_eq!((one.fetched(), one.kept()), (1, 0), "still being stored");
+        one.file(GET_RESULT).await;
+        assert!(began.elapsed() >= Duration::from_secs(6), "it waited: {:?}", began.elapsed());
+        assert_eq!((one.fetched(), one.kept()), (2, 1), "the late one let go, nothing having named it");
+        let _ = std::fs::remove_dir_all(&one.dir);
+    }
+
+    /// A finished task asked for again, or by several calls at once, is
+    /// given the one file it was kept as, fetched once; only where that is
+    /// gone is it kept anew.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_task_asked_for_again_is_given_the_file_it_has() {
+        let one = one_sound("sound-once-kept").await;
+        one.bridge.owners().bind("snd_1", &one.thread);
+        let (a, b, c) = tokio::join!(one.file(GET_RESULT), one.file(GET_RESULT), one.file(GET_RESULT));
+        assert!(a == b && b == c, "{a} {b} {c}");
+        assert_eq!(one.file(GET_RESULT).await, a);
+        assert_eq!((one.fetched(), one.kept()), (1, 1));
+        crate::attachments::forget(&one.stores.uploads, &a);
+        let anew = one.file(GET_RESULT).await;
+        assert_ne!(anew, a);
+        assert_eq!(one.file(GET_RESULT).await, anew);
+        assert_eq!((one.fetched(), one.kept()), (2, 1));
+        let _ = std::fs::remove_dir_all(&one.dir);
+    }
+
+    /// pill-router's key goes with the address it was given for alone: a
+    /// change of the two is waited for, and a call planned before it is
+    /// told Sound is away, the new key never read for the old address.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_key_is_never_read_for_an_address_it_was_not_given_for() {
+        let dir = crate::nodes::door_tests::scratch("sound-key-moved");
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let config = crate::Config::at(&dir);
+        let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        let send = |name: &'static str, args: Value| {
+            let (way, owner) = (hub.way.clone(), pill_proto::Actor::Member { member: owner.clone() });
+            async move { way.send(owner, None, name, args, vec![]).await.map(|_| ()) }
+        };
+        let bridge = Arc::new(SoundBridge::new(hub.record.clone(), hub.keys.clone()));
+        let plan = |root: &str| SoundPlan { root: root.into(), path: "/v1/mcp/sound".into(), has_key: true };
+        let kept = || hub.keys.secret(crate::way_in::PILL_ROUTER_KEY_SECRET).map(|(key, _)| key);
+        async fn read(bridge: &SoundBridge, plan: &SoundPlan) -> Option<String> {
+            bridge.upstream(plan).await.map(|upstream| upstream.key.unwrap().to_string())
+        }
+        let (old, new) = (plan("http://127.0.0.1:1"), plan("http://127.0.0.1:2"));
+        send("pill_router.connect", json!({ "url": "http://127.0.0.1:1/v1", "key": "sk-old", "verify": false })).await.expect("connected");
+        assert_eq!(read(&bridge, &old).await.as_deref(), Some("sk-old"));
+
+        // Moved while a call reads the two: neither changes until it has.
+        let reading = hub.keys.pill_router_change.read().await;
+        let moved = tokio::spawn(send("pill_router.update", json!({ "url": "http://127.0.0.1:2/v1", "key": "sk-new", "verify": false })));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!moved.is_finished());
+        assert_eq!(kept().as_deref(), Some("sk-old"));
+        drop(reading);
+        moved.await.unwrap().expect("moved");
+        assert_eq!(kept().as_deref(), Some("sk-new"));
+        assert_eq!(read(&bridge, &old).await, None, "planned before it moved");
+        assert_eq!(read(&bridge, &new).await.as_deref(), Some("sk-new"));
+
+        // Read while they change: once they have.
+        let changing = hub.keys.pill_router_change.write().await;
+        let (reader, its) = (bridge.clone(), new.clone());
+        let reading = tokio::spawn(async move { read(&reader, &its).await });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!reading.is_finished());
+        drop(changing);
+        assert_eq!(reading.await.unwrap().as_deref(), Some("sk-new"));
+
+        // Switched off since: not read. On again, it is.
+        send("pill_router.update", json!({ "enabled": false, "verify": false })).await.expect("off");
+        assert_eq!(read(&bridge, &new).await, None);
+        send("pill_router.update", json!({ "enabled": true, "verify": false })).await.expect("on");
+        assert_eq!(read(&bridge, &new).await.as_deref(), Some("sk-new"));
+
+        // A key put in place of another at one address goes there.
+        send("pill_router.update", json!({ "key": "sk-newer", "verify": false })).await.expect("rotated");
+        assert_eq!(read(&bridge, &new).await.as_deref(), Some("sk-newer"));
+        send("pill_router.update", json!({ "clear_key": true, "verify": false })).await.expect("let go");
+        assert_eq!(read(&bridge, &new).await, None);
+        hub.stop().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
 

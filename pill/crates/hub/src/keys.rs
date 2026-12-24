@@ -25,7 +25,7 @@ pub mod vault_lock;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use pill_proto::{DeviceId, MemberId, Millis, NodeId, PageAuthBundle, PageAuthKind, PageAuthScope, PageAuthStatus, ProjectId, SidebarPageId, ThreadId, PAGE_AUTH_PER_MEMBER_MOST};
 use rusqlite::types::ValueRef;
@@ -168,6 +168,12 @@ pub struct Keys {
     /// began, so one begun before a pairing or a revoke never lands after
     /// the read that followed it.
     reading: tokio::sync::Mutex<()>,
+    /// Held to write while pill-router's key and its address change
+    /// together (`pill_router.connect` and `.update`: the key is kept here
+    /// before the record takes the address, and put back where it refuses),
+    /// and to read by what needs the two as one ([`crate::sound_mcp`]), so
+    /// a key is never read beside an address it was not given for.
+    pub(crate) pill_router_change: Arc<tokio::sync::RwLock<()>>,
     /// What this file held of pairings before the record kept them: moved
     /// into the record once, at start.
     earlier: (Vec<Paired>, Vec<PairedDevice>),
@@ -543,6 +549,7 @@ impl Keys {
             devices: RwLock::new(HashMap::new()),
             current: AtomicBool::new(false),
             reading: tokio::sync::Mutex::new(()),
+            pill_router_change: Arc::default(),
             earlier: (nodes.into_values().collect(), devices.into_values().collect()),
             local_key: local_key(local_key_path)?,
             kek,

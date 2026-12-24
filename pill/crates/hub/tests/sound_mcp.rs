@@ -449,6 +449,25 @@ async fn a_task_is_its_own_threads_to_ask_for() {
     assert_eq!(w.call(&maker, "get_audio_result", json!({ "task_id": "snd_7" })).await["structuredContent"]["status"], "pending");
     let done = w.call(&maker, "get_audio_result", json!({ "task_id": "snd_7" })).await;
     assert!(done["structuredContent"]["file"]["attachment_id"].is_string(), "{done}");
+    // Asked for once more: the same file, not fetched again.
+    w.router.says(Say::Result(finished("snd_7", "/v1/sound/files/f7")));
+    assert_eq!(w.call(&maker, "get_audio_result", json!({ "task_id": "snd_7" })).await, done);
+    assert_eq!(w.router.asked().iter().filter(|seen| seen.method == "GET").count(), 1);
+    // Its answer names no task: it is of the one asked for.
+    let mut unnamed = finished("snd_7", "/v1/sound/files/f7");
+    unnamed["structuredContent"].as_object_mut().unwrap().remove("task_id");
+    w.router.says(Say::Result(unnamed));
+    let again = w.call(&maker, "get_audio_result", json!({ "task_id": "snd_7" })).await;
+    assert_eq!(again["structuredContent"]["file"]["attachment_id"], done["structuredContent"]["file"]["attachment_id"], "{again}");
+    // It names another: refused, nothing fetched, and still to be asked for.
+    for another in [json!("snd_8"), json!(""), json!(7)] {
+        let mut other = finished("snd_7", "/v1/sound/files/f8");
+        other["structuredContent"]["task_id"] = another.clone();
+        w.router.says(Say::Result(other));
+        let refused = w.call(&maker, "get_audio_result", json!({ "task_id": "snd_7" })).await;
+        assert_eq!((error_code(&refused), refused["structuredContent"]["task_id"].as_str()), ("unavailable", Some("snd_7")), "{another}");
+    }
+    assert!(w.router.asked().iter().all(|seen| seen.method != "GET"));
     // Another thread's answer that names it takes it from no one.
     w.router.says(Say::Result(pending("snd_7")));
     w.call(&other, "generate_audio", json!({})).await;

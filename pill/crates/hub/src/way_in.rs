@@ -1836,7 +1836,12 @@ impl WayIn {
     /// record answers with its first result and nothing is done: the key
     /// store is not touched, so a resent rotation or `clear_key` never
     /// writes over or lets go of a key kept since.
-    async fn pill_router_keyed(&self, mut envelope: Envelope) -> Result<Applied, Rejected> {
+    ///
+    /// One at a time ([`Keys::pill_router_change`]), and in a task of its
+    /// own once its turn has come: it runs to its end though its caller goes
+    /// meanwhile (its line closed), so its key is never left kept beside the
+    /// address before. A caller gone before its turn has changed nothing.
+    async fn pill_router_keyed(&self, envelope: Envelope) -> Result<Applied, Rejected> {
         // A thread's (its key named, never given: `key_by_ref`) is asked of
         // the member by the record; his yes comes back here as him.
         if matches!(envelope.actor, Actor::Thread { .. }) {
@@ -1845,6 +1850,20 @@ impl WayIn {
         if !matches!(envelope.actor, Actor::Member { .. }) {
             return Err(Rejected::MembersOnly { command: envelope.command.name().to_owned() });
         }
+        let Some(way) = self.me.get().and_then(std::sync::Weak::upgrade) else { return Err(Rejected::Failed { error: "the hub is starting or stopping: try again in a moment".into() }) };
+        let changing = self.keys.pill_router_change.clone().write_owned().await;
+        let changed = tokio::spawn(async move { way.pill_router_rekeyed(envelope, changing).await });
+        changed.await.unwrap_or_else(|err| Err(Rejected::Failed { error: format!("pill-router's change was cut short: {err}") }))
+    }
+
+    /// What [`WayIn::pill_router_keyed`] does in its turn, `changing` held
+    /// until the record has answered, and the key is put back or let go
+    /// where it must be: no one who needs both reads the new key beside the
+    /// old address meanwhile. Run to its end, never dropped on the way.
+    async fn pill_router_rekeyed(&self, mut envelope: Envelope, changing: tokio::sync::OwnedRwLockWriteGuard<()>) -> Result<Applied, Rejected> {
+        let _changing = changing;
+        // Looked at in its turn: of two sent at once under one id, the
+        // second finds the first recorded.
         let id = envelope.id.to_string();
         let again = self.record.read(move |store| store.recorded(&id)).await.map_err(failed)?;
         if again {
@@ -1923,14 +1942,14 @@ impl WayIn {
             _ => unreachable!("only pill_router.connect and .update carry its key"),
         }
         let applied = self.apply_now(envelope).await;
-        match &applied {
-            Err(_) => {
-                for (name, prior) in kept.into_iter().rev() {
-                    self.put_back(&name, prior);
-                }
+        // Refused, or answered from an earlier try or with nothing changed:
+        // the key kept before is the one the record's address goes with.
+        if !matches!(&applied, Ok(done) if !done.replayed && matches!(done.output, pill_proto::Output::Done)) {
+            for (name, prior) in kept.into_iter().rev() {
+                self.put_back(&name, prior);
             }
-            Ok(done) if let_go && !done.replayed && matches!(done.output, pill_proto::Output::Done) => self.let_go_of_pill_router_key(),
-            Ok(_) => {}
+        } else if let_go {
+            self.let_go_of_pill_router_key();
         }
         applied
     }
@@ -10346,6 +10365,167 @@ fn fork_copy_unnamed(applied: &Result<Applied, Rejected>, dest: &ThreadId) -> bo
         Ok(done) => done.replayed || !matches!(&done.output, pill_proto::Output::Created { row } if row.kind == RowKind::Thread && row.id == dest.as_str()),
         Err(Rejected::Failed { .. }) => false,
         Err(_) => true,
+    }
+}
+
+#[cfg(test)]
+mod pill_router_key_tests {
+    use super::*;
+
+    const OLD: &str = "http://127.0.0.1:1";
+    const NEW: &str = "http://127.0.0.1:2";
+
+    /// A hub whose pill-router is at [`OLD`], its key `sk-old`.
+    struct Keyed {
+        dir: PathBuf,
+        hub: crate::Hub,
+        owner: Actor,
+    }
+
+    async fn keyed(name: &str) -> Keyed {
+        let dir = crate::nodes::door_tests::scratch(name);
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let config = crate::Config::at(&dir);
+        let member = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let k = Keyed { dir, hub: crate::Hub::start(config, clock).await.unwrap(), owner: Actor::Member { member } };
+        k.send("connect", "pill_router.connect", json!({ "url": OLD, "key": "sk-old", "verify": false })).await.unwrap().expect("connected");
+        assert_eq!(k.now().await, (OLD.to_owned(), Some("sk-old".to_owned())));
+        k
+    }
+
+    impl Keyed {
+        /// A command of the owner's, in a task that can be stopped.
+        fn send(&self, id: &str, name: &'static str, args: Value) -> tokio::task::JoinHandle<Result<Applied, Rejected>> {
+            let (way, owner, id) = (self.hub.way.clone(), self.owner.clone(), id.to_owned());
+            tokio::spawn(async move { way.send(owner, Some(id), name, args, vec![]).await })
+        }
+
+        fn key(&self) -> Option<String> {
+            self.hub.keys.secret(PILL_ROUTER_KEY_SECRET).map(|(key, _)| key)
+        }
+
+        /// The address and the key, once no change of them is under way.
+        async fn now(&self) -> (String, Option<String>) {
+            let _unchanging = tokio::time::timeout(Duration::from_secs(30), self.hub.keys.pill_router_change.read()).await.expect("no change left under way");
+            let ws = self.hub.record.read(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.unwrap().unwrap();
+            (ws.pill_router.expect("connected").url, self.key())
+        }
+
+        /// Stops the record's writer until what is answered is sent to or
+        /// let go: commands wait in its queue.
+        async fn writer_held(&self) -> std::sync::mpsc::Sender<()> {
+            let (go, wait) = std::sync::mpsc::channel::<()>();
+            let (held, holding) = tokio::sync::oneshot::channel();
+            let record = self.hub.record.clone();
+            tokio::spawn(async move {
+                let hold = move |_: &pill_record::SqliteStore| {
+                    let _ = held.send(());
+                    let _ = wait.recv();
+                    Ok(())
+                };
+                record.maintain(hold).await
+            });
+            holding.await.expect("the writer is held");
+            go
+        }
+
+        /// Waits until `key` is the one kept.
+        async fn kept(&self, key: &str) {
+            for _ in 0..1_200 {
+                if self.key().as_deref() == Some(key) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            panic!("never kept: {key}");
+        }
+
+        async fn stop(self) {
+            self.hub.stop().await;
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// Step 3 P1: a caller gone with its key kept and the record yet to
+    /// answer (its line closed) leaves the change to end as it would have:
+    /// taken, both are the new ones; refused, both the old. One gone before
+    /// its turn changes nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_change_whose_caller_is_gone_is_made_whole_or_not_at_all() {
+        let k = keyed("router-key-gone").await;
+        let moved = |key: &str| json!({ "url": NEW, "key": key, "verify": false });
+        let gone = |sent: tokio::task::JoinHandle<Result<Applied, Rejected>>| async move {
+            sent.abort();
+            assert!(sent.await.is_err_and(|err| err.is_cancelled()), "gone before it was answered");
+        };
+
+        // Before its turn.
+        let turn = k.hub.keys.pill_router_change.clone().write_owned().await;
+        let sent = k.send("early", "pill_router.update", moved("sk-early"));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        gone(sent).await;
+        drop(turn);
+        assert_eq!(k.now().await, (OLD.to_owned(), Some("sk-old".to_owned())));
+
+        // Refused: its id is another command's, told to the record first.
+        let go = k.writer_held().await;
+        let mut first = Box::pin(k.hub.record.apply(Envelope::new("taken", k.owner.clone(), Command::PillRouterSync(Default::default()))));
+        assert!(tokio::time::timeout(Duration::from_millis(10), &mut first).await.is_err(), "it waits for the writer");
+        let sent = k.send("taken", "pill_router.update", moved("sk-refused"));
+        k.kept("sk-refused").await;
+        gone(sent).await;
+        drop(go);
+        first.await.expect("the first under its id");
+        assert_eq!(k.now().await, (OLD.to_owned(), Some("sk-old".to_owned())));
+
+        // Taken.
+        let go = k.writer_held().await;
+        let sent = k.send("moved", "pill_router.update", moved("sk-new"));
+        k.kept("sk-new").await;
+        gone(sent).await;
+        drop(go);
+        assert_eq!(k.now().await, (NEW.to_owned(), Some("sk-new".to_owned())));
+        k.stop().await;
+    }
+
+    /// Step 3 P1: one command sent twice at once, another key put in
+    /// between: the second is told again, and puts no older key back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_command_sent_twice_at_once_never_puts_an_older_key_over_a_newer() {
+        let k = keyed("router-key-twice").await;
+        let turn = k.hub.keys.pill_router_change.clone().write_owned().await;
+        let mut sent = Vec::new();
+        for (id, key) in [("one", "sk-one"), ("two", "sk-two"), ("one", "sk-one")] {
+            sent.push(k.send(id, "pill_router.update", json!({ "key": key, "verify": false })));
+            // In turn: each waits for the one before.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        drop(turn);
+        let mut replayed = Vec::new();
+        for sent in sent {
+            replayed.push(sent.await.unwrap().expect("answered").replayed);
+        }
+        assert_eq!(replayed, [false, false, true]);
+        assert_eq!(k.now().await, (OLD.to_owned(), Some("sk-two".to_owned())));
+        k.stop().await;
+    }
+
+    /// Answered from an earlier try the record took after it was looked
+    /// for: the key kept meanwhile is put back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_key_kept_for_a_command_the_record_took_before_is_put_back() {
+        let k = keyed("router-key-replayed").await;
+        let go = k.writer_held().await;
+        let update = pill_proto::command::PillRouterUpdate { verify: false, has_key: Some(true), ..Default::default() };
+        let mut first = Box::pin(k.hub.record.apply(Envelope::new("same", k.owner.clone(), Command::PillRouterUpdate(update))));
+        assert!(tokio::time::timeout(Duration::from_millis(10), &mut first).await.is_err(), "it waits for the writer");
+        let sent = k.send("same", "pill_router.update", json!({ "key": "sk-again", "verify": false }));
+        k.kept("sk-again").await;
+        drop(go);
+        assert!(!first.await.expect("taken").replayed);
+        assert!(sent.await.unwrap().expect("answered").replayed);
+        assert_eq!(k.now().await, (OLD.to_owned(), Some("sk-old".to_owned())));
+        k.stop().await;
     }
 }
 
