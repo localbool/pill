@@ -27,6 +27,10 @@ import { AgentStep } from "./AgentStep";
 import { Side, resetMini } from "./MiniPreview";
 import { resetTour } from "./tour";
 import { resetProgress } from "./live";
+import { Flow } from "./flow/Flow";
+import { flowOn } from "./flow/on";
+import { ReviewFlow, flowRun } from "./flow/ReviewFlow";
+import { REVIEW } from "../kit/pieces";
 import "./onboarding.css";
 
 /** The lockup, its gradient ids its own: the sidebar's lockup is in the document too, and an id is one element's. */
@@ -296,9 +300,14 @@ export function OnboardingHost(): JSX.Element {
   return (
     <Dialog open={open()} onOpenChange={(o: boolean) => void (!o && closeOnboarding())}>
       <Show when={open()}>
-        <div class={{ onbw: true, phw: narrow() }}>
-          <DialogContent class="onb" inline tabindex="-1" initialFocus="content" aria-labelledby="onb-h">
-            <Guide />
+        <div class={{ onbw: true, phw: narrow(), oflw: flowOn() }}>
+          <DialogContent class={flowOn() ? "onb ofl" : "onb"} inline tabindex="-1" initialFocus="content" aria-labelledby="onb-h">
+            <Show when={flowOn()} fallback={<Guide />}>
+              <Show when={flowRun()} keyed>
+                {(_run) => <Flow />}
+              </Show>
+            </Show>
+            {REVIEW && <ReviewFlow />}
           </DialogContent>
         </div>
       </Show>

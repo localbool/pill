@@ -1,0 +1,198 @@
+/* The rebuilt setup guide (flow/Flow.tsx): the words on one edge, the capsules in the room beside them (under 1000px,
+   over them), one canvas behind both. Everything is under `.ofl`. The app's own panels it holds (a harness's row, its
+   sign-in, the pairing code) keep their rules from onboarding.css; here they are only given this page's measures.
+   Surfaces step in tone; every control is a pill; the only colour is the capsules'. */
+
+.onbw.oflw{overflow:hidden}
+.onb.ofl{--ofl-edge:max(40px,calc((100vw - 1360px) / 2));--ofl-pane:448px;--ofl-bar:72px;--onb-step:var(--u-control-g);--onb-surf:var(--u-ground);
+  display:block;height:100%;min-height:0;overflow:hidden;background:var(--u-ground);color:var(--u-text)}
+.ofl-main{position:absolute;inset:0;display:grid;grid-template-columns:calc(var(--ofl-edge) + var(--ofl-pane)) minmax(0,1fr);overflow:hidden}
+.ofl-main[data-step=welcome]{--ofl-pane:clamp(480px,43vw,640px)}
+.ofl-cv{position:absolute;inset:0 auto auto 0;width:100%;height:100%;pointer-events:none;opacity:0}
+.ofl-cv[data-on]{opacity:1}
+.ofl-room{min-width:0;margin-inline-end:var(--ofl-edge);touch-action:none;-webkit-tap-highlight-color:transparent}
+.ofl-main[data-step=welcome]>.ofl-room{margin-inline-end:0}
+
+/* ---------- the bar ---------- */
+.ofl-bar{position:absolute;inset:0 0 auto;z-index:2;display:flex;align-items:center;gap:8px;height:var(--ofl-bar);padding-inline:var(--ofl-edge);pointer-events:none}
+.ofl-bar>*{pointer-events:auto}
+.ofl-bar>.ofl-sp{flex:1;pointer-events:none}
+.ofl .onb-logo{margin-inline-end:20px;padding:8px 0;border-radius:999px}
+.ofl-steps{display:flex;align-items:center;gap:2px}
+.ofl-st{display:inline-flex;align-items:center;gap:6px;height:36px;padding:0 14px;border-radius:999px;color:var(--u-text-2);font:500 14px/20px var(--u-sans);text-decoration:none;transition:background-color .14s linear,color .14s linear}
+.ofl-st[aria-current=step]{background:var(--u-control-g);color:var(--u-text)}
+.ofl-ib,.ofl-later{display:inline-flex;align-items:center;justify-content:center;height:36px;border:0;border-radius:999px;background:var(--u-control-g);color:var(--u-text);font:500 14px/20px var(--u-sans)}
+.ofl-ib{width:36px;padding:0}
+.ofl-later{padding:0 16px}
+@media (hover:hover){.ofl-st:hover{color:var(--u-text)}.ofl-ib:hover,.ofl-later:hover{background:var(--u-control)}[data-mode=paper] :is(.ofl-ib,.ofl-later):hover{background:var(--u-paper-3)}}
+
+/* ---------- the words ---------- */
+.ofl-pane{position:relative;z-index:1;display:flex;flex-direction:column;min-width:0;height:100%;padding-inline-start:var(--ofl-edge);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none;
+  -webkit-mask-image:linear-gradient(transparent 48px,#000 88px);mask-image:linear-gradient(transparent 48px,#000 88px)}
+.ofl-pane::-webkit-scrollbar{display:none}
+.ofl-body{display:flex;flex-direction:column;align-items:stretch;flex:none;min-height:min(440px,56vh);padding-top:max(112px,23vh)}
+.ofl .ofl-h{font:600 42px/46px var(--u-sans);letter-spacing:-.03em;text-wrap:balance;overflow-wrap:anywhere}
+.ofl .ofl-lede{margin-top:14px;color:var(--u-text-2);font:400 17px/26px var(--u-sans);letter-spacing:-.005em;text-wrap:pretty}
+.ofl .ofl-acts{position:sticky;bottom:0;flex-wrap:nowrap;gap:6px;margin-top:0;padding:32px 0 40px;background:linear-gradient(transparent,var(--u-ground) 28px)}
+.ofl .ofl-acts .onb-btn{height:48px;padding:0 24px;gap:8px;font:600 15px/20px var(--u-sans)}
+.ofl .ofl-acts .onb-btn.q{padding:0 18px;font-weight:500}
+.ofl .ofl-acts .onb-btn.pri[aria-disabled=true]{opacity:1;background:var(--u-control-g);color:var(--u-text-2)}
+.ofl .ofl-acts .onb-why{flex-basis:auto}
+.ofl .ofl-acts .onb-why:empty{display:none}
+.ofl-act{display:contents}
+
+/* the first screen: said large, in the middle of the page */
+.ofl-pane.big{justify-content:center}
+.ofl-pane.big>.ofl-body{min-height:0;padding-top:0}
+.ofl .big .ofl-h{font-size:clamp(52px,5.7vw,88px);line-height:.98;letter-spacing:-.045em}
+.ofl .big .ofl-h>span{display:block}
+.ofl .big .ofl-lede{max-width:30ch;margin-top:24px;font-size:20px;line-height:29px}
+.ofl-pane.big>.ofl-acts{position:static;padding:16px 0 0;background:none}
+
+/* ---------- fields: one shape, one tone, no edge ---------- */
+.ofl-cp,.ofl-name{display:flex;align-items:center;gap:4px;border-radius:999px;background:var(--u-control-g);transition:background-color .14s linear}
+.ofl-cp{width:min(100%,400px);height:56px;margin-top:36px;padding:0 6px 0 22px}
+.ofl-name{height:64px;margin-top:36px;padding:0 12px}
+.ofl :is(.ofl-cp,.ofl-name)>input{flex:1;min-width:0;height:100%;padding:0;border:0;background:none;color:var(--u-text);font:500 17px/24px var(--u-sans);outline:0}
+.ofl .ofl-name>input{padding-inline:8px;font:600 22px/28px var(--u-sans);letter-spacing:-.015em}
+.ofl .ofl-cp>input::placeholder{color:var(--u-text-2);opacity:1}
+.ofl-snd{display:grid;place-items:center;flex:none;width:44px;height:44px;padding:0;border:0;border-radius:999px;background:var(--u-button);color:var(--u-on-button);transition:background-color .14s linear,color .14s linear}
+.ofl-snd[aria-disabled=true]{background:var(--u-control);color:var(--u-text-2);cursor:default}
+.ofl-pic{display:grid;place-items:center;flex:none;width:40px;height:40px;padding:0;border:0;border-radius:999px;background:var(--u-control);color:var(--u-text-2)}
+.ofl-quiet{flex:none;height:36px;padding:0 12px;border:0;border-radius:999px;background:none;color:var(--u-text-2);font:var(--u-t-ui)}
+.ofl-say{min-height:20px;margin-top:8px!important;padding-inline-start:20px!important;font:var(--u-t-ui);color:var(--u-text-2)}
+.ofl-ideas{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
+.ofl .ofl-ideas>.onb-chip{height:36px;padding:0 16px;font:500 14px/20px var(--u-sans)}
+.ofl .ofl-ideas>.onb-chip[aria-pressed=true]{background:var(--u-button);color:var(--u-on-button)}
+
+/* ---------- what it runs on ---------- */
+.ofl .ofl-list{display:grid;gap:6px;margin-top:28px}
+.ofl .ofl-list+.ofl-list{margin-top:20px}
+.ofl .ofl-list>.onb-lab{margin:0 0 4px;font:500 13px/20px var(--u-sans)}
+.ofl .ofl-router{margin-bottom:0}
+.ofl .onb-hr{grid-template-columns:24px minmax(0,1fr) auto;column-gap:14px;min-height:64px;margin:0;padding:10px 12px 10px 18px;border-radius:20px;background:var(--u-panel);--onb-step:var(--u-control);--onb-surf:var(--u-panel)}
+.ofl .onb-hr+.onb-hr{margin:0}
+.ofl .onb-hr.open{padding-block:14px 18px}
+.ofl .onb-hr>:is(.pg,.ic.pg){width:24px;height:24px;color:var(--u-text)}
+.ofl .onb-hr .nm{font:600 15px/20px var(--u-sans)}
+.ofl .onb-hr .st2{margin-top:1px;font:500 13px/18px var(--u-sans)}
+.ofl .onb-hr .onb-btn.sm{height:36px;padding:0 16px;font:600 13px/20px var(--u-sans)}
+.ofl .onb-hr .ok{height:36px;padding:0 8px;font:600 13px/20px var(--u-sans)}
+.ofl .onb-hr .onb-hx{margin-top:18px;padding-inline-end:6px}
+.ofl .ofl-more>.onb-lk{justify-self:start;font:500 14px/20px var(--u-sans)}
+.ofl .ofl-more [data-slot=collapsible-panel],.ofl .ofl-more>div{display:grid;gap:6px}
+
+/* ---------- the pairing code ---------- */
+.ofl .ofl-pair{margin-top:28px;padding:18px;border-radius:24px;background:var(--u-panel)}
+.ofl .ofl-pair .ppr{grid-template-columns:184px minmax(0,1fr);column-gap:20px;align-items:center}
+.ofl .ofl-pair .pqr{width:184px;height:184px;padding:4px;border-radius:14px}
+.ofl .ofl-pair .ppr.ppj{min-height:184px}
+.ofl .onb-relay{min-height:56px;margin-top:8px;padding:8px 18px;border-radius:20px;background:var(--u-panel)}
+.ofl .onb-relay b{font:600 15px/20px var(--u-sans)}
+.ofl .onb-relay small{font:500 13px/18px var(--u-sans)}
+.ofl .ofl-devs{margin-top:8px;gap:0}
+.ofl .onb-dev{min-height:48px;padding:0 18px;font:500 15px/20px var(--u-sans)}
+
+/* ---------- an agent's prompt, and what it has done ---------- */
+.ofl .ofl-prompt{margin-top:28px;padding:6px 6px 6px 18px;border-radius:20px;background:var(--u-panel)}
+.ofl .ofl-prompt>pre{max-height:min(200px,24vh);padding-block:12px}
+.ofl .ofl-ck{gap:0;margin-top:20px}
+.ofl .ofl-ck>li{grid-template-columns:22px minmax(0,1fr) auto;column-gap:14px;min-height:44px;padding:0 0 0 18px}
+.ofl .ofl-ck b{font:500 15px/20px var(--u-sans);color:var(--u-text-2)}
+.ofl .ofl-ck li.on b{color:var(--u-text)}
+.ofl .ofl-ck small{font:500 13px/18px var(--u-sans)}
+.ofl-tick{display:grid;place-items:center;width:22px;height:22px;border-radius:999px;background:var(--u-control-g);transition:background-color .2s linear}
+.ofl .ofl-ck li.on>.ofl-tick{background:var(--u-text)}
+.ofl .ofl-ck li.on>.ofl-tick .onb-ic{color:var(--u-ground);stroke-width:2.6;width:12px;height:12px}
+.ofl .ofl-ck .sub{grid-column:1/-1}
+
+/* ---------- what there is, at the end ---------- */
+.ofl .ofl-kv{display:grid;gap:6px;margin-top:32px}
+.ofl .ofl-kv>div{display:grid;grid-template-columns:92px minmax(0,1fr) auto;align-items:center;column-gap:12px;min-height:60px;padding:8px 12px 8px 20px;border-radius:20px;background:var(--u-panel);--onb-step:var(--u-control)}
+.ofl .ofl-kv dt{color:var(--u-text-2);font:500 14px/20px var(--u-sans)}
+.ofl .ofl-kv dd{min-width:0;font:600 15px/20px var(--u-sans);overflow-wrap:anywhere}
+.ofl .ofl-kv dd.none{color:var(--u-text-2);font-weight:500}
+.ofl .ofl-kv .onb-btn.sm{height:36px;padding:0 16px}
+
+/* ---------- the words come in as the capsules move: at once there, and at once live ---------- */
+@media (prefers-reduced-motion:no-preference){
+  :root:not([data-u-still]) .ofl-pane>.ofl-body>*{animation:ofl-in .52s cubic-bezier(.22,1,.36,1) backwards}
+  :root:not([data-u-still]) .ofl-pane>.ofl-body>:nth-child(2){animation-delay:.04s}
+  :root:not([data-u-still]) .ofl-pane>.ofl-body>:nth-child(3){animation-delay:.09s}
+  :root:not([data-u-still]) .ofl-pane>.ofl-body>:nth-child(n+4){animation-delay:.13s}
+  @keyframes ofl-in{from{opacity:0;translate:0 14px}}
+  .ofl-flat{transition:transform .8s cubic-bezier(.22,1,.36,1),width .8s cubic-bezier(.22,1,.36,1),height .8s cubic-bezier(.22,1,.36,1),opacity .3s linear}
+  .ofl-flat>i{transition:translate .5s cubic-bezier(.22,1,.36,1)}
+}
+
+/* ---------- with nothing to draw them with: the same capsules, flat ---------- */
+.ofl-flats{position:absolute;inset:0;overflow:hidden;pointer-events:none}
+.ofl-flat{position:absolute;inset:0 auto auto 0;border-radius:999px;background:linear-gradient(90deg,var(--ofl-body) 52%,transparent 52%);color:var(--ofl-ink)}
+.ofl-flat>i{position:absolute;inset:0 0 0 50%;border-radius:0 999px 999px 0;background:var(--ofl-cap);translate:var(--ofl-gap) 0}
+.ofl-flat>span{position:absolute;inset:0 50% 0 0;display:grid;align-items:center;padding-inline-start:16%;overflow:hidden;font-weight:600;letter-spacing:-.02em;white-space:nowrap}
+
+/* ---------- under 1000px: the room is over the words, and the page scrolls as one ---------- */
+@media (max-width:999px){
+  .onb.ofl{--ofl-edge:max(40px,calc((100vw - 600px) / 2));--ofl-bar:64px}
+  .ofl-main{display:flex;flex-direction:column;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none}
+  .ofl-main::-webkit-scrollbar{display:none}
+  .ofl-main>.ofl-room{order:-1;flex:none;width:100%;height:36vh;margin:var(--ofl-bar) 0 0;touch-action:pan-y}
+  .ofl-main[data-step=welcome]>.ofl-room{flex:1 1 0;min-height:300px;margin-top:0}
+  .ofl-main:is([data-step=harnesses],[data-step=devices],[data-step=agent])>.ofl-room{height:24vh}
+  .ofl-pane{flex:1 0 auto;height:auto;padding-inline:var(--ofl-edge);overflow:visible;-webkit-mask-image:none;mask-image:none}
+  .ofl-pane.big{flex:none}
+  .ofl-body{min-height:0;padding-top:8px}
+  .ofl .ofl-acts{margin-top:auto;padding:28px 0 calc(28px + var(--u-safe-b,0px))}
+  .ofl-pane.big>.ofl-acts{padding:16px 0 calc(40px + var(--u-safe-b,0px))}
+  .ofl .big .ofl-h{font-size:72px}
+  .ofl .big .ofl-lede{max-width:none}
+  .ofl-main:not([data-step=welcome])~.ofl-bar{background:var(--u-ground)}
+}
+@media (max-width:699px){
+  .onb.ofl{--ofl-edge:20px;--ofl-bar:56px}
+  .ofl-bar{padding-inline:12px;gap:4px}
+  .ofl-main[data-step=welcome]~.ofl-bar{padding-inline-start:20px}
+  .ofl .ofl-h{font-size:32px;line-height:36px}
+  .ofl .ofl-lede{margin-top:10px;font-size:16px;line-height:24px}
+  .ofl .big .ofl-h{font-size:clamp(40px,13vw,56px)}
+  .ofl .big .ofl-lede{margin-top:14px;font-size:17px;line-height:25px}
+  .ofl-cp{width:100%;margin-top:22px}
+  .ofl-name{margin-top:22px}
+  .ofl-main>.ofl-room{height:30vh}
+  .ofl-main:is([data-step=harnesses],[data-step=devices],[data-step=agent])>.ofl-room{height:20vh}
+  .ofl .ofl-acts{padding:24px 0 calc(16px + var(--u-safe-b,0px))}
+  .ofl .ofl-acts .onb-btn{height:52px}
+  .ofl .ofl-acts .onb-btn.pri{flex:1}
+  .ofl-pane.big>.ofl-acts{flex-direction:column;align-items:stretch;padding:12px 0 calc(8px + var(--u-safe-b,0px))}
+  .ofl-pane.big>.ofl-acts .onb-btn.pri{flex:none}
+  .ofl-steps{flex:1;justify-content:center;gap:0}
+  .ofl-st{padding:0 12px}
+  .ofl-bar>.ofl-steps~.ofl-sp{display:none}
+  .ofl-later{background:none;padding:0 10px;color:var(--u-text-2)}
+  .ofl-main:not([data-step=welcome])~.ofl-bar .ofl-ib{background:none}
+  .ofl .ofl-list{margin-top:22px}
+  .ofl .ofl-pair{margin-top:22px;padding:16px}
+  .ofl .ofl-pair .ppr:not(.ppj){grid-template-columns:minmax(0,1fr);justify-items:center;row-gap:14px}
+  .ofl .ofl-pair .pplk{width:100%}
+  .ofl .ofl-kv{margin-top:24px}
+  html[data-u-kb] .ofl-main>.ofl-room{height:120px}
+  html[data-u-kb] .ofl-main[data-step=welcome]>.ofl-room{min-height:150px}
+}
+/* a finger's 44 */
+@media (pointer:coarse){
+  :is(.ofl-st,.ofl-ib,.ofl-later){height:44px}
+  .ofl-ib{width:44px}
+  .ofl .ofl-ideas>.onb-chip,.ofl :is(.onb-hr,.ofl-kv) .onb-btn.sm{height:44px}
+  .ofl-pic{width:44px;height:44px}
+  .ofl-quiet{height:44px}
+}
+
+/* ---------- the review's own controls (never shipped) ---------- */
+.ofl-rv{position:absolute;z-index:4;right:16px;bottom:calc(16px + var(--u-safe-b,0px));display:grid;justify-items:end;gap:8px;font:500 13px/20px var(--u-sans)}
+.ofl-rv-b{height:32px;padding:0 14px;border:0;border-radius:999px;background:var(--u-control);color:var(--u-text)}
+.ofl-rv-m{display:grid;width:220px;max-height:70vh;overflow:auto;padding:6px;border-radius:16px;background:var(--u-control);box-shadow:var(--u-shadow-float)}
+[data-mode=paper] :is(.ofl-rv-b,.ofl-rv-m){background:var(--u-paper-3)}
+.ofl-rv-m>button{height:36px;padding:0 12px;border:0;border-radius:999px;background:none;color:inherit;text-align:start}
+.ofl-rv-m>button:hover{background:color-mix(in srgb,var(--u-text) 9%,transparent)}
+.ofl-rv-m>hr{width:100%;height:0;margin:6px 0;border:0}
+@media (max-width:999px){.ofl-rv{top:calc(var(--ofl-bar) + 4px);bottom:auto}.ofl-rv>.ofl-rv-b{order:-1}}

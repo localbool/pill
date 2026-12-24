@@ -1,0 +1,91 @@
+// The first screen: what Pill is, done rather than told. What is typed is printed on one capsule; sent, every one of
+// them turns and has it. Nothing here reaches the hub.
+
+import { createSignal, onSettled } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { announce } from "../../shell/Announcer";
+import { hapticTick } from "../../platform/haptics";
+import { after, less } from "../../craft/clock";
+import { progress, setProgress } from "../live";
+import { Go, I } from "../parts";
+import { Pane } from "./parts";
+import type { Take } from "./take";
+
+/** As long as is still read on a capsule. */
+const MOST = 22;
+const FIRST = "We ship Fridays";
+
+export function Meet(props: { take: Take; first: boolean }): JSX.Element {
+  const [text, setText] = createSignal("", { ownedWrite: true });
+  onSettled(() => {
+    if (props.take.told) return;
+    // The first time it is shown once: they come in, one is told, and all of them know.
+    if (!props.first || less()) return void props.take.knew(FIRST);
+    const off = [after(900, () => props.take.type(FIRST)), after(1650, () => props.take.tell(FIRST))];
+    return () => {
+      for (const f of off) f();
+      if (!props.take.told) props.take.told = FIRST;
+    };
+  });
+  const tell = () => {
+    const words = text().trim();
+    if (!words) return;
+    props.take.tell(words);
+    hapticTick();
+    announce(`All of them know: ${words}`);
+    setText("");
+  };
+  const met = () => !progress().tourDone && setProgress((p) => ({ ...p, tourDone: true }));
+  return (
+    <Pane
+      big
+      h={
+        <>
+          Tell one. <span>They all know.</span>
+        </>
+      }
+      lede="Pill runs all your agents as one mind, on your own machine."
+      acts={
+        <>
+          <span class="ofl-act" onClick={met}>
+            <Go step="assistant" class="onb-btn pri">
+              Set up Pill
+            </Go>
+          </span>
+          <span class="ofl-act" onClick={met}>
+            <Go step="agent" class="onb-btn q">
+              Have an agent do it
+            </Go>
+          </span>
+        </>
+      }
+    >
+      <form
+        class="ofl-cp"
+        onSubmit={(e) => {
+          e.preventDefault();
+          tell();
+        }}
+      >
+        <input
+          type="text"
+          value={text()}
+          maxlength={MOST}
+          placeholder="Tell one something"
+          aria-label="Tell one agent something"
+          autocomplete="off"
+          autocorrect="off"
+          spellcheck="false"
+          enterkeyhint="send"
+          onInput={(e) => {
+            setText(e.currentTarget.value);
+            props.take.type(e.currentTarget.value.trim());
+          }}
+        />
+        <button type="submit" class="ofl-snd" aria-label="Tell them" aria-disabled={text().trim() ? undefined : "true"}>
+          <I i="i-up" />
+        </button>
+      </form>
+    </Pane>
+  );
+}

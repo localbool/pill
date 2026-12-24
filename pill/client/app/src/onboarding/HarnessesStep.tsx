@@ -211,7 +211,7 @@ export function HarnessAuth(props: { harness: string; label: string; s: Setup })
  * one tap that adds each compatible harness this machine has and puts every one not on it yet on it, so no harness
  * needs a sign-in of its own.
  */
-function RouterSection(props: { s: Setup }): JSX.Element {
+export function RouterSection(props: { s: Setup }): JSX.Element {
   const s = props.s;
   const [open, setOpen] = createSignal(false, { ownedWrite: true });
   const [moving, setMoving] = createSignal(false, { ownedWrite: true });
@@ -308,7 +308,7 @@ function RouterSection(props: { s: Setup }): JSX.Element {
   );
 }
 
-interface RowItem {
+export interface RowItem {
   id: string;
   label: string;
   account?: string;
@@ -317,7 +317,7 @@ interface RowItem {
   signedInHere: boolean;
 }
 
-function HarnessRow(props: { h: RowItem; s: Setup; open: boolean; onToggle: () => void; onAdded: (id: string) => void }): JSX.Element {
+export function HarnessRow(props: { h: RowItem; s: Setup; open: boolean; onToggle: () => void; onAdded: (id: string) => void }): JSX.Element {
   const s = props.s;
   const h = () => props.h;
   const added = () => !!s.rowOf(h().id);
@@ -390,7 +390,7 @@ function HarnessRow(props: { h: RowItem; s: Setup; open: boolean; onToggle: () =
 }
 
 /** How a connected pill-router stands, on Advanced while it is folded: what stops it where something does. */
-const routerTag = (pr: ReturnType<Setup["pillRouter"]>): string => {
+export const routerTag = (pr: ReturnType<Setup["pillRouter"]>): string => {
   const { words, bad } = pillRouterMeta(pr);
   return `pill-router ${bad || words === "Off" ? words.toLowerCase() : "connected"}`;
 };
@@ -398,8 +398,8 @@ const routerTag = (pr: ReturnType<Setup["pillRouter"]>): string => {
 /** What to start with where no machine has a harness yet, in this order. */
 const SUGGESTED: readonly string[] = ["claude-code", "codex"];
 
-export function HarnessesStep(props: { s: Setup }): JSX.Element {
-  const s = props.s;
+/** The harnesses a guide lists, in their groups, and which one is open on its way in. */
+export function useHarnessList(s: Setup) {
   const [stay, setStay] = createSignal<string[]>([], { ownedWrite: true });
   // The machine's harnesses (installed, or added already), the two suggested where it has none, then the rest Pill
   // ships, folded: each harness in one of them.
@@ -424,8 +424,6 @@ export function HarnessesStep(props: { s: Setup }): JSX.Element {
     return { mine, suggested, rest };
   });
   const [open, setOpen] = createSignal<string>("", { ownedWrite: true });
-  const [more, setMore] = createSignal(false, { ownedWrite: true });
-  const [advanced, setAdvanced] = createSignal(false, { ownedWrite: true });
   const toggle = (id: string) => setOpen((o) => (o === id ? "" : id));
   // After Add: the row opens on its way in, and the keyboard lands on its header, never on the page.
   const added = (id: string, folded: boolean) => {
@@ -443,6 +441,14 @@ export function HarnessesStep(props: { s: Setup }): JSX.Element {
       });
     });
   };
+  return { items, open, toggle, added };
+}
+
+export function HarnessesStep(props: { s: Setup }): JSX.Element {
+  const s = props.s;
+  const { items, open, toggle, added } = useHarnessList(s);
+  const [more, setMore] = createSignal(false, { ownedWrite: true });
+  const [advanced, setAdvanced] = createSignal(false, { ownedWrite: true });
   // The first group says what it holds: harnesses this machine has, or those added that it has not.
   const heading = () => (items().mine.every((h) => h.here) ? "On this machine" : "Your harnesses");
   const ok = () => s.ready().length > 0;

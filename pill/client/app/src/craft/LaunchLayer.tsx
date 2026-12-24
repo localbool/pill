@@ -57,7 +57,7 @@ export function LaunchLayer(props: { gate: Accessor<boolean> }): JSX.Element {
 }
 const SIZE = 320;
 /** How the logo's own capsule stands. */
-const STAND = mul(axis(0, 0, 1, -0.21), axis(0, 1, 0, 0.4));
+export const STAND = mul(axis(0, 0, 1, -0.21), axis(0, 1, 0, 0.4));
 function Launch(props: { gate: Accessor<boolean> }): JSX.Element {
   let cv: HTMLCanvasElement | undefined;
   const t = new Tumble();
@@ -133,7 +133,7 @@ function Launch(props: { gate: Accessor<boolean> }): JSX.Element {
   return <canvas ref={(el) => (cv = el)} class="cft-launch" aria-hidden="true" />;
 }
 /** The logo's own capsule, in the lockup at the head of the column. */
-function logo(): { x: number; y: number; len: number } | null {
+export function logo(): { x: number; y: number; len: number } | null {
   for (const s of document.querySelectorAll<SVGElement>(".scr.app .wmk svg")) {
     const r = s.getBoundingClientRect();
     if (r.width > 0 && r.height > 0) return { x: r.left + r.width * 0.1233, y: r.top + r.height * 0.51, len: r.height * 0.794 };
@@ -156,7 +156,7 @@ function soft(): [ms: number, easing: string] {
   return [parseFloat(css), css.slice(css.indexOf(" ") + 1)];
 }
 /** The app comes in round it: the rail, the column, then the page, each from a little below. */
-function enter(): void {
+export function enter(): void {
   const app = document.querySelector(".scr.app");
   if (!app) return;
   const [duration, easing] = soft();

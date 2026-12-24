@@ -127,6 +127,8 @@ export function ready(): boolean {
 }
 /** Whether what begins now is to be drawn: with nothing to draw it with, or too slowly, it is a picture. */
 export const canDraw = (): boolean => !slow && ready();
+/** Known not to draw, without waiting to find out: there is nothing to draw with, or it is too slow. */
+export const cannotDraw = (): boolean => slow || held === null;
 export const tooSlow = (): void => void (slow = true);
 /**
  * Has everything made without waiting for it, so the first capsule asked for is only drawn: the program is most of the

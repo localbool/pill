@@ -1,0 +1,145 @@
+// What the guide's take is drawn on: one canvas behind the words, from the first screen to the last. Where it cannot be
+// drawn (no graphics, or too slow for it) the same capsules stand in the same places as flat ones, their words on them.
+
+import { For, Show, createSignal, onCleanup, onSettled } from "solid-js";
+import type { Accessor } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { Stage } from "../../craft/stage";
+import { cannotDraw, canDraw, reprint, warm } from "../../craft/engine";
+import { LONG } from "./take";
+import type { Body, Take } from "./take";
+
+/** How long the drawing may take to be ready before the flat ones stand in. */
+const WAIT_MS = 3000;
+
+export function Backdrop(props: { take: Take; page: Accessor<HTMLElement | undefined>; room: Accessor<HTMLElement | undefined>; wide: Accessor<boolean> }): JSX.Element {
+  let cv: HTMLCanvasElement | undefined;
+  let stage: Stage | null = null;
+  const take = props.take;
+  const [how, setHow] = createSignal<"wait" | "drawn" | "flat">("wait", { ownedWrite: true });
+  const [turn, setTurn] = createSignal(0, { ownedWrite: true });
+  const lay = () => {
+    const page = props.page();
+    const room = props.room();
+    if (!page || !room || !cv) return;
+    const p = page.getBoundingClientRect();
+    const r = room.getBoundingClientRect();
+    if (!p.width || !p.height) return;
+    const [w, h] = [page.clientWidth, page.clientHeight];
+    cv.style.height = `${h}px`;
+    take.lay({ w, h, room: { x: r.left - p.left, y: r.top - p.top + page.scrollTop, w: r.width, h: r.height }, wide: props.wide() });
+    stage?.size(w, h);
+  };
+  onSettled(() => {
+    const page = props.page();
+    const room = props.room();
+    if (!page || !room || !cv) return;
+    let gone = false;
+    take.onWake = () => {
+      stage?.wake();
+      if (!stage) queueMicrotask(() => !gone && setTurn((n) => n + 1));
+    };
+    const flat = () => {
+      if (gone || stage) return;
+      take.still();
+      setHow("flat");
+    };
+    const begin = () => {
+      if (gone || stage || !cv) return;
+      if (!canDraw()) return void flat();
+      setHow("drawn");
+      lay();
+      stage = new Stage(cv, page.clientWidth, page.clientHeight, take.play, { busy: true, lost: () => ((stage = null), flat()) });
+      void document.fonts?.ready.then(() => (reprint(), stage?.wake()));
+    };
+    lay();
+    warm(begin);
+    if (cannotDraw()) flat();
+    const late = setTimeout(flat, WAIT_MS);
+    const ro = new ResizeObserver(lay);
+    ro.observe(page);
+    ro.observe(room);
+    hand(room, take);
+    return () => {
+      gone = true;
+      clearTimeout(late);
+      ro.disconnect();
+      take.onWake = null;
+      stage?.dispose();
+    };
+  });
+  onCleanup(() => stage?.dispose());
+  const bodies = () => (turn(), [take.pill, ...take.others, take.twin]);
+  return (
+    <>
+      <canvas ref={(el) => (cv = el)} class="ofl-cv" aria-hidden="true" data-u-pic="" data-on={how() === "drawn" ? "" : undefined} />
+      <Show when={how() === "flat"}>
+        <div class="ofl-flats" aria-hidden="true">
+          <For each={bodies()}>{(b) => <Flat of={b} turn={turn} />}</For>
+        </div>
+      </Show>
+    </>
+  );
+}
+
+/** The hand on them: pressed, one turns; held, it rolls under the finger; the pointer near, it leans that way. */
+function hand(room: HTMLElement, take: Take): void {
+  let last: { x: number; y: number; t: number; far: number } | null = null;
+  const at = (e: PointerEvent) => {
+    const p = room.offsetParent!.getBoundingClientRect();
+    return [e.clientX - p.left, e.clientY - p.top + (room.offsetParent as HTMLElement).scrollTop] as const;
+  };
+  room.addEventListener("pointerdown", (e) => {
+    const [x, y] = at(e);
+    if (e.button !== 0 || !take.grab(x, y)) return;
+    room.setPointerCapture(e.pointerId);
+    last = { x: e.clientX, y: e.clientY, t: e.timeStamp, far: 0 };
+  });
+  room.addEventListener("pointermove", (e) => {
+    const [x, y] = at(e);
+    if (!last) {
+      if (e.pointerType !== "mouse") return;
+      room.style.cursor = take.over(x, y) ? "grab" : "";
+      return take.lean(x, y);
+    }
+    const [dx, dy] = [e.clientX - last.x, e.clientY - last.y];
+    take.drag(dx, dy, (e.timeStamp - last.t) / 1000);
+    last = { x: e.clientX, y: e.clientY, t: e.timeStamp, far: last.far + Math.hypot(dx, dy) };
+  });
+  const end = (tap: boolean) => {
+    if (!last) return;
+    take.free(tap && last.far < 4);
+    last = null;
+  };
+  room.addEventListener("pointerup", () => end(true));
+  room.addEventListener("pointercancel", () => end(false));
+  room.addEventListener("pointerleave", () => !last && take.lean(null));
+}
+
+/** One of them, flat: the logo's own drawing, in its two colours, where the drawn one would come to rest. */
+function Flat(props: { of: Body; turn: Accessor<number> }): JSX.Element {
+  const b = props.of;
+  const at = () => {
+    props.turn();
+    const len = b.len.to;
+    const thick = len / LONG;
+    return {
+      width: `${len}px`,
+      height: `${thick}px`,
+      "font-size": `${Math.min(thick * 0.27, (len * 0.42) / Math.max(4, b.says.length * 0.54))}px`,
+      transform: `translate(${b.x.to - len / 2}px,${b.y.to - thick / 2}px) rotate(${(-b.tilt.to * 180) / Math.PI}deg)`,
+      opacity: String(b.fade.to),
+      "--ofl-cap": b.finish.id === "logo" ? "#ff4019" : b.finish.flat.cap,
+      "--ofl-body": b.finish.id === "logo" ? "#f7f6f1" : b.finish.flat.body,
+      "--ofl-ink": inkOf(b.finish.ink),
+      "--ofl-gap": `${(b.gap.to * len) / LONG}px`,
+    };
+  };
+  return (
+    <div class="ofl-flat" style={at()}>
+      <span>{(props.turn(), b.says)}</span>
+      <i />
+    </div>
+  );
+}
+const inkOf = (v: readonly number[]): string => `rgb(${v.map((c) => Math.round(255 * (c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055))).join(" ")})`;

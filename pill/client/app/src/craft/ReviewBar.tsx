@@ -27,6 +27,10 @@ import { setViaPick } from "../onboarding/pick";
 import { openOnboarding } from "../onboarding/parts";
 import { forgetVisit } from "../onboarding/host";
 
+import { reviewed } from "../onboarding/flow/ReviewFlow";
+import { flowOn } from "../onboarding/flow/on";
+import { sampleRelay, sampleSignIn } from "../onboarding/flow/sample";
+
 export { REVIEW };
 
 /** Every row of a kind this device holds: asked, and waited for (the first answer can take a moment). */
@@ -141,7 +145,7 @@ function art(id: string, dark: boolean, px: number): string {
 export function ReviewBar(): JSX.Element {
   const [open, setOpen] = createSignal(false, { ownedWrite: true });
   if (new URLSearchParams(location.search).has("film")) {
-    (globalThis as { __film?: unknown }).__film = { ...film, setCrafted, playLaunch, running, shipOne, proposed, art, quickReview, allClear, connect, openPairing, pairPhone, finishSetup, files, setPlays, showAllClear, setSamplePaired, setSampleReady };
+    (globalThis as { __film?: unknown }).__film = { ...film, setCrafted, playLaunch, running, shipOne, proposed, art, quickReview, allClear, connect, openPairing, pairPhone, finishSetup, files, setPlays, showAllClear, setSamplePaired, setSampleReady, onboarding: reviewed, openOnboarding, sampleSignIn, sampleRelay, flowOn };
     return null;
   }
   const Act = (p: { name: string; on: () => void }) => (
@@ -149,6 +153,17 @@ export function ReviewBar(): JSX.Element {
       {p.name}
     </button>
   );
+  // In this review the setup guide is what is looked at: from anywhere else, one press runs it again from the start.
+  if (flowOn())
+    return (
+      <Show when={place().screen.kind !== "onboarding"}>
+        <div class="cft-bar ofl-again">
+          <button type="button" class="cft-bar-b" onClick={() => void reviewed.startOver()}>
+            Run setup again
+          </button>
+        </div>
+      </Show>
+    );
   const now = () => PIECES.every(plays);
   const Pick = <T extends string>(p: { label: string; at: () => T; options: ReadonlyArray<readonly [T, string]>; pick: (v: T) => void }) => (
     <div class="cft-bar-s" role="radiogroup" aria-label={p.label}>
