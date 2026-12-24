@@ -178,9 +178,9 @@ export function PdfFormFieldSheet(props: { ctl: PdfEditController }) {
         {(_shown) => {
           const f = untrack(field)!;
           const refusal = () => c.refusals().get(f.name);
-          // What it refused last, to put right, else its value: the one on its way to the engine, if there is one.
+          // The newest value: one on its way to the engine, else what it refused last, to put right, else its own.
           const start = untrack(() => {
-            const r = refusal()?.value ?? c.filling(f.name);
+            const r = c.filling(f.name) ?? refusal()?.value;
             return r === undefined ? valueOf(f) : String(r);
           });
           const id = `pdfe-fsheet-${f.name.replace(/[^\w-]/g, "_")}`;

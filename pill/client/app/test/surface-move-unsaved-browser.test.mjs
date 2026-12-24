@@ -671,6 +671,35 @@ describe(`unsaved edits cross between Expanded and the Side Panel in ${BROWSER}`
           }));
 
         if (at.ipad)
+          test("a PDF field put right in the sheet, stepped past and back before the engine answered: the newer value shows", { timeout: 120_000 }, (t) => onPage(t, async (p) => {
+            await expanded(p, FORM);
+            await editPdf(p);
+            await press(p, "Fill form");
+            await sheeted(p);
+            await throughSheet(p, HAN);
+            await p.until(marked);
+            const input = (name) => `document.activeElement?.id === "pdfe-fsheet-${name}"`;
+            await p.run(`((__engine.hold = true), ${COMPANY}.click(), true)`);
+            await p.until(`${input("company")} && document.activeElement.value === ${J(HAN)}`);
+            await p.page.keyboard.press(p.all);
+            const right = `Right ${ipad(at)}${plain ? "plain" : "own"}`;
+            await p.page.keyboard.type(right);
+            await p.page.click(`${PANEL} .pdfe-fsheet [aria-label="Next field"]`);
+            await p.until(input("contact"));
+            await p.until(`__engine.held.length > 0`);
+            await p.page.click(`${PANEL} .pdfe-fsheet [aria-label="Previous field"]`);
+            await p.until(input("company"));
+            assert.equal(await p.run(`document.activeElement.value`), right, "never the refused words again");
+            await engineDone(p);
+            await p.page.click(`${PANEL} .pdfe-fsheet-done`);
+            await p.until(`${COMPANY}.textContent === ${J(right)} && !${COMPANY}.hasAttribute("data-refused")`);
+            await leave(p);
+            await gone(p);
+            assert.deepEqual(p.asked, [], "nothing asked");
+            await reopened(FORM, right);
+          }));
+
+        if (at.ipad)
           test("a PDF form value refused from the sheet under a finger: the sheet goes, Done stays, leaving asks", { timeout: 120_000 }, (t) => onPage(t, async (p) => {
             await expanded(p, FORM);
             await editPdf(p);

@@ -70,7 +70,7 @@ const enc = (v) => new TextEncoder().encode(JSON.stringify(v));
 const dec = (b) => JSON.parse(new TextDecoder().decode(b));
 
 /** An engine whose "PDF" is the JSON list of op names applied: enough to see what a session sends, keeps and saves. */
-function fakeEngine({ refuse = () => null, crashTimes = 0, level = "editable", code: roCode, Refusal = C.PdfRefusal } = {}) {
+function fakeEngine({ refuse = () => null, crashTimes = 0, level = "editable", code: roCode, Refusal = C.PdfRefusal, crashOn = () => false } = {}) {
   let crashes = crashTimes;
   const engine = {
     calls: [],
@@ -86,6 +86,7 @@ function fakeEngine({ refuse = () => null, crashTimes = 0, level = "editable", c
         crashes -= 1;
         throw new C.PdfEngineCrashedError();
       }
+      if (crashOn(ops)) throw new C.PdfEngineCrashedError();
       const r = refuse(ops);
       if (r) throw new Refusal(r);
       const list = [...dec(bytes), ...ops.map((o) => o.op)];
@@ -2237,8 +2238,8 @@ describe("a form value the engine refuses: one record of it, unsaved while it st
    * surface runs them. The engine's bytes name each value they were given (`city=Tartu`); `hold()` keeps its answers until
    * the function it gives is called.
    */
-  async function form({ refuse = refuseHan, save = sink() } = {}) {
-    const engine = fakeEngine({ refuse, Refusal: RCl.PdfRefusal });
+  async function form({ refuse = refuseHan, save = sink(), crashOn } = {}) {
+    const engine = fakeEngine({ refuse, crashOn, Refusal: RCl.PdfRefusal });
     const inspect = engine.inspect;
     engine.inspect = async (bytes) => ({ ...(await inspect(bytes)), form_fields: [city, name, agree] });
     let gate = Promise.resolve();
@@ -2638,7 +2639,11 @@ describe("a form value the engine refuses: one record of it, unsaved while it st
         h.ctl.setDraft(text, { stage: async () => {}, drop: () => {}, op: () => ({ op: "text_box", page: 0, rect: [0, 0, 90, 20], text: text.value }) });
         await h.ctl.downloadMine();
         assert.deepEqual((await copy()).filter((x) => x.includes("=")), ["agree=true", "name=Ada", "text=Typed"]);
-        assert.equal(h.now(() => h.ctl.notice()), `City not saved. ${WHY}`, "what the copy is without");
+        assert.equal(h.now(() => h.ctl.notice()), `${RS.PDF_SESSION_WORDS.conflict} City isn't in the download. ${WHY}`, "the conflict, then what the copy is without");
+        text.value = "東";
+        await h.ctl.downloadMine();
+        assert.equal(h.now(() => h.ctl.notice()), `${RS.PDF_SESSION_WORDS.conflict} City isn't in the download. ${WHY} Your text box isn't in the download. A text box can't hold “東”.`, "no note is suggested: none can be placed");
+        text.value = "Typed";
         assert.equal(h.ctl.hasDraft(box), true, "nothing staged by it");
         assert.equal(h.holds("name"), null);
 
@@ -2656,6 +2661,53 @@ describe("a form value the engine refuses: one record of it, unsaved while it st
         h.dispose();
       }
     }));
+
+  test("a conflict's Download with a value that stops the engine: the staged edits are downloaded, once, and its field named", () =>
+    onAPage(async (page) => {
+      const h = await form({ save: sink("conflict"), crashOn: (ops) => ops.some((o) => o.value === "Boom") });
+      try {
+        await h.ctl.fillField("agree", true);
+        assert.equal(await h.ctl.fillField("city", "Boom"), "refused");
+        await h.ctl.save();
+        assert.equal(h.now(() => h.ctl.conflict()), true);
+        await h.ctl.downloadMine();
+        assert.equal(page.downloads.length, 1);
+        assert.deepEqual(dec(new Uint8Array(await page.downloads[0].arrayBuffer())).filter((x) => x.includes("=")), ["agree=true"]);
+        assert.equal(h.now(() => h.ctl.notice()), `${RS.PDF_SESSION_WORDS.conflict} City isn't in the download. ${RS.PDF_SESSION_WORDS.crashed}`);
+      } finally {
+        h.dispose();
+      }
+    }));
+
+  test("Send with a text box that can't be staged says why, never a Retry that isn't there", async () => {
+    const h = await form();
+    const why = "A text box can't hold “東”. Use a note for it instead.";
+    try {
+      h.ctl.setDraft({ value: "東" }, { stage: () => h.ctl.setNotice(why), drop: () => {} });
+      assert.equal(await h.send(), why);
+    } finally {
+      h.dispose();
+    }
+  });
+
+  test("exportWith: an edit that stops the engine is tried twice, then left out by place; the staged edits alone failing throws", async () => {
+    let base = 0;
+    const boom = (ops) => ops.some((o) => o.name === "boom") || (ops.some((o) => o.op === "redact") && base-- > 0);
+    const { session, engine } = await open(fakeEngine({ crashOn: boom }));
+    // A redaction is held back from the view, so what is staged is first written by the export.
+    await session.stage({ label: "Redact", ops: [{ op: "redact", areas: [{ page: 0, rects: [[0, 0, 9, 9]] }] }] });
+    const field = (n) => [{ op: "set_field", name: n, value: "x" }];
+    engine.calls.length = 0;
+    const out = await session.exportWith([field("a"), field("boom"), field("b")]);
+    assert.deepEqual(dec(out.bytes), ["redact", "set_field", "set_field"]);
+    assert.deepEqual(out.left, [{ at: 1, message: S.PDF_SESSION_WORDS.crashed }]);
+    assert.equal(engine.calls.length, 5, "what is staged, a, boom twice, b");
+    base = 1;
+    assert.deepEqual(dec(await session.exportBytes()), ["redact"], "stopped once: tried again");
+    base = 2;
+    await assert.rejects(session.exportWith([field("a")]), (e) => C.isPdfCrash(e), "nothing to download without them");
+    assert.equal(session.state.staged, 1);
+  });
 
   test("exportWith: each edit the engine takes is in the copy, those it refuses are left out by place, none is staged", async () => {
     const { session } = await open(fakeEngine({ refuse: (ops) => (ops.some((o) => o.name === "bad") ? { code: "op_failed", message: "no" } : null) }));

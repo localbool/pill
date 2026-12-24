@@ -566,13 +566,22 @@ export class PdfEditSession {
   }
 
   /**
-   * The same, with `more` over the applied steps: edits not staged, each taken if the engine takes it. Those it refuses
-   * are `left` out, by their place in `more`, with why. Nothing is staged by it.
+   * The same, with `more` over the applied steps: edits not staged, each taken if the engine takes it. Those it doesn't
+   * (refused, or stopping the engine twice, as `stage` tries it) are `left` out, by their place in `more`, with why.
+   * Nothing is staged by it. Throws only if the applied steps alone can't be made.
    */
   exportWith(more: readonly (readonly PdfStagedOp[])[]): Promise<{ bytes: Uint8Array; left: { at: number; message: string }[] }> {
     return this.serial(async () => {
+      const make = async (of: readonly PdfStep[]) => {
+        try {
+          return await this.written(of, true);
+        } catch (e) {
+          if (!isPdfCrash(e)) throw e;
+          return this.written(of, true);
+        }
+      };
       let steps = this.steps;
-      let made: PdfView | null = null;
+      let made = await make(steps);
       const left: { at: number; message: string }[] = [];
       for (const [at, ops] of more.entries()) {
         const known = ops.map((o) => (o.op === "drop" ? null : liveRefusal(o))).find((why) => why !== null);
@@ -582,14 +591,13 @@ export class PdfEditSession {
         }
         const next = [...steps, { label: "", ops: [...ops] }];
         try {
-          made = await this.written(next, true);
+          made = await make(next);
           steps = next;
         } catch (e) {
-          if (!isPdfRefusal(e)) throw e;
           left.push({ at, message: pdfFailureWords(e) });
         }
       }
-      return { bytes: (made ?? (await this.written(steps, true))).bytes, left };
+      return { bytes: made.bytes, left };
     });
   }
 

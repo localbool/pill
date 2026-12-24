@@ -15,7 +15,7 @@ import { isSafeFileUrl } from "../types";
 import { isPdfCrash, PdfRefusal, sharedPdfEngine, type PdfEngineClient } from "./pdfClient";
 import { PdfEditSession, PdfJournal, PDF_MOST_BYTES, PDF_SESSION_WORDS, pdfFailureWords, type PdfSaveResult, type PdfSessionState } from "./pdfEditSession";
 import { PDF_COLORS, STAMP_WORDS, TOOL_GROUPS, changesPages, fieldLabel, fieldValues, groupOf, marksAfter, movable, pdfCompareChanges, shifted, stepLabel, toolForKey, type PdfFormStep, type PdfTool, type PdfToolGroup } from "./pdfEditModel";
-import { canMove, duplicated, hasWords, liveObjects, newOid, objectWord, restyled, styleOf, translated, type PdfObject, type PdfObjectStyle } from "./pdfObjects";
+import { PDF_OBJECT_WORDS, canMove, duplicated, hasWords, liveObjects, newOid, objectWord, restyled, styleOf, translated, type PdfObject, type PdfObjectStyle } from "./pdfObjects";
 import type { PdfInspection, PdfLiveOp, PdfOp, PdfStagedOp, Point, Rect, Rgb, SignatureInk } from "./pdfTypes";
 
 export const PDF_EDIT_WORDS = {
@@ -42,6 +42,7 @@ export const PDF_EDIT_WORDS = {
   readOnlySigned: "This PDF is digitally signed. Editing it would break the signature, so it opens read-only.",
   sendBlocked: "Your edits weren't saved. Retry, then send.",
   fieldRefused: (field: string) => `${field} not saved.`,
+  leftOut: (what: string) => `${what} isn't in the download.`,
   revert: "Revert",
   revertField: (field: string) => `Revert ${field}`,
 } as const;
@@ -1141,29 +1142,27 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
   /**
    * After a conflict: the edited PDF downloaded, so nothing is lost. Built from the base with every applied op,
    * redactions included (the view leaves them out); when it can't be built, nothing is downloaded. Nothing can be staged
-   * now, so the words in open boxes and the values refused before go into the copy alone; one the engine refuses there is
-   * said, before Discard edits drops it.
+   * now, so the words in open boxes and the values refused before go into the copy alone; one the engine doesn't take
+   * there is said after the conflict, before Discard edits drops it.
    */
   const downloadMine = async () => {
     const s = live;
     if (!s || typeof document === "undefined") return;
     const open = [...drafts.values()];
-    const more: { op: PdfStagedOp; field?: string }[] = [];
-    for (const [name, r] of refused) if (!open.some((d) => d.field === name)) more.push({ op: { op: "set_field", name, value: r.value }, field: name });
+    const more: PdfStagedOp[] = [];
+    for (const [name, r] of refused) if (!open.some((d) => d.field === name)) more.push({ op: "set_field", name, value: r.value });
     for (const d of open) {
       const op = d.op?.();
-      if (op) more.push({ op, field: d.field });
+      if (op) more.push(op);
     }
+    const what = (op: PdfStagedOp) => (op.op === "set_field" ? fieldLabel(op.name) : op.op === "text_box" ? "Your text box" : op.op === "drop" ? "Your deletion" : "Your note");
     let bytes: Uint8Array;
     try {
-      const made = await s.exportWith(more.map((m) => [m.op]));
+      const made = await s.exportWith(more.map((op) => [op]));
       bytes = made.bytes;
-      const left = made.left.map(({ at, message }) => {
-        const field = more[at]!.field;
-        return field === undefined ? message : refusedWords(field, whyOf(message));
-      });
-      if (left.length > 0) setNotice(left.join(" "));
-      else if (untrack(conflict)) setNotice(PDF_SESSION_WORDS.conflict);
+      // No note can be placed now either, so none is suggested.
+      const left = made.left.map(({ at, message }) => `${PDF_EDIT_WORDS.leftOut(what(more[at]!))} ${whyOf(message).replace(` ${PDF_OBJECT_WORDS.useNote}`, "")}`);
+      if (untrack(conflict)) setNotice([PDF_SESSION_WORDS.conflict, ...left].join(" "));
     } catch (e) {
       setNotice(`${PDF_EDIT_WORDS.keepCopyFailed} ${pdfFailureWords(e)}`);
       return;
@@ -1233,7 +1232,8 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
       sayRefused();
       const name = refusedField(untrack(said)) ?? [...refused.keys()].at(-1);
       const r = name === undefined ? undefined : refused.get(name);
-      return r ? refusedWords(name!, r.why) : PDF_EDIT_WORDS.sendBlocked;
+      // A box's own words (a text box holding what it can't) are said in the bar, with no Retry to press.
+      return r ? refusedWords(name!, r.why) : (untrack(notice) ?? PDF_EDIT_WORDS.sendBlocked);
     }
     if (!(await settleRedactions())) return PDF_EDIT_WORDS.redactPending;
     if (await saveAll()) return null;

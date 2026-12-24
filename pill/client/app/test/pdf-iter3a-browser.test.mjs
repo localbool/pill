@@ -24,6 +24,7 @@ import { tmpdir } from "node:os";
 import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { reportPdf } from "./pdf-fixture.mjs";
+import { formPdf as signUpPdf } from "./pdf-fixtures.mjs";
 import { pageDrawn } from "./pdf-page-drawn.mjs";
 import { SYNC_ALIAS } from "./sync-alias.mjs";
 
@@ -123,6 +124,8 @@ const FILES = {
   // Its second text field a name too, of another party (as many letters, so the file's offsets hold).
   "/f/parties.pdf": Buffer.from(Buffer.from(formPdf()).toString("latin1").replace("(applicant.city)", "(recipient.name)"), "latin1"),
   "/f/w9.pdf": w9Pdf(),
+  // One field in two boxes of the page.
+  "/f/twice.pdf": Buffer.from(signUpPdf({ twice: true })),
   "/f/report.pdf": new Uint8Array(reportPdf({ pages: 5, pad: 64, title: "Quarterly report" })),
 };
 
@@ -561,6 +564,51 @@ describe("Iter 3A PDF Acrobat parity in Chrome (a mouse)", { skip: RUN }, () => 
     }
   });
 
+  test("a field in two boxes: the one only passed through never puts its older value back, answered or refused", async () => {
+    const h = await harness(FINE_FLAGS);
+    const { page } = h;
+    try {
+      await openEditor(page, { placement: "fullpage", theme: "dark", fileUrl: "/f/twice.pdf" });
+      await chooseTool(page, "Fill form");
+      const BOXES = `[...document.querySelectorAll('.pdfe-overlay [data-field="company"]')]`;
+      await page.until(`${BOXES}.length === 2`);
+      const shown = () => page.run(`${BOXES}.map((b) => b.value)`);
+      const enter = async (i) => {
+        await page.click(await page.run(`(() => { const r = ${BOXES}[${i}].getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`));
+        await page.until(`document.activeElement === ${BOXES}[${i}]`);
+      };
+      /** Typed in the first box, the second entered, the engine's answer waited for (`answer`), the second left. */
+      const through = async (words, answer) => {
+        await enter(0);
+        await retype(page, words);
+        await enter(1);
+        await page.until(answer);
+        await new Promise((r) => setTimeout(r, 400));
+        assert.equal(await page.run(`document.activeElement === ${BOXES}[1]`), true, "still in the second");
+        await page.key("Enter");
+        await new Promise((r) => setTimeout(r, 400));
+      };
+      await through("Acme", `window.__staged() && !document.querySelector(".pdfe-bar[data-busy]")`);
+      assert.deepEqual(await shown(), ["Acme", "Acme"]);
+      await through("東京", `${BOXES}[0].hasAttribute("data-refused")`);
+      assert.deepEqual(await shown(), ["東京", "東京"], "the refused words kept");
+      assert.equal(await page.run(`${BOXES}.every((b) => b.hasAttribute("data-refused"))`), true, "and marked");
+      assert.equal(await page.run(NOTICE), `Company not saved. ${REFUSED}`);
+      // Typed in the second, it is an entry like any other; one Undo each, so nothing else was staged.
+      await enter(1);
+      await retype(page, "Globex");
+      await page.key("Enter");
+      await page.until(`${BOXES}.every((b) => b.value === "Globex" && !b.hasAttribute("data-refused"))`);
+      await page.run(`window.__btn("Undo").click()`);
+      await page.until(`${BOXES}.every((b) => b.value === "Acme")`);
+      await page.run(`window.__btn("Undo").click()`);
+      await page.until(`${BOXES}.every((b) => b.value === "") && !window.__staged()`);
+      assert.deepEqual(page.said, []);
+    } finally {
+      await h.close();
+    }
+  });
+
   test("two fields refused: the notice names one until neither is; dismissed, it stays so; a value on its way is not said unsaved", async () => {
     const h = await harness(FINE_FLAGS);
     const { page } = h;
@@ -613,7 +661,7 @@ describe("Iter 3A PDF Acrobat parity in Chrome (a mouse)", { skip: RUN }, () => 
         await refuse("name", "東京都");
         await refuse("city", "東京都");
         await page.run(WATCH_NOTICES);
-        await page.run(`(() => { for (const n of ${J(order)}) { const e = document.querySelector('.pdfe-overlay [data-field="applicant.' + n + '"]'); e.value = "Osaka " + ${J(order[0])}; e.dispatchEvent(new FocusEvent("blur")); } return true; })()`);
+        await page.run(`(() => { for (const n of ${J(order)}) { const e = document.querySelector('.pdfe-overlay [data-field="applicant.' + n + '"]'); e.value = "Osaka " + ${J(order[0])}; e.dispatchEvent(new InputEvent("input", { bubbles: true })); e.dispatchEvent(new FocusEvent("blur")); } return true; })()`);
         await page.until(`!${FIELD("applicant.name")}.invalid && !${FIELD("applicant.city")}.invalid`);
         assert.equal(await page.run(NOTICE), null);
         assert.deepEqual(await page.run(`window.__notices`), [], order.join(", "));

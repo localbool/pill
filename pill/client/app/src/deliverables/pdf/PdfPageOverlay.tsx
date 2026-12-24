@@ -523,14 +523,15 @@ export function PdfPageOverlay(props: { ctl: PdfEditController; pageSize: { widt
    */
   const commitTyping = (el: HTMLTextAreaElement, t: PdfTyping): false | Promise<unknown> | undefined => {
     const words = boxWords(el);
+    // Nothing can be staged now (a conflict to settle, redactions being applied): the words are never let go for it, and
+    // nothing is said over it.
+    if (words !== t.text && !untrack(c.canEdit)) return false;
     // Words the engine can't set in a text box: said at once, and the box stays open with what was typed.
     const ch = t.kind === "text" ? unsupportedChar(words) : null;
     if (ch) {
       c.setNotice(PDF_OBJECT_WORDS.unsupported(ch));
       return false;
     }
-    // Nothing can be staged now (a conflict to settle, redactions being applied): the words are never let go for it.
-    if (words !== t.text && !untrack(c.canEdit)) return false;
     const step = typedStep(el, t);
     // Another box opened since is not this one's to put down.
     if (untrack(c.typing) === t) c.setTyping(null);
@@ -963,9 +964,14 @@ export function PdfPageOverlay(props: { ctl: PdfEditController; pageSize: { widt
                 const stageText = (el: Box): Promise<void> | undefined => {
                   const value = el.value;
                   if (sending?.value === value) return sending.done;
-                  // Only passed through while another value of the field is on its way: what it shows is the old one, not an entry.
-                  const passed = !c.hasDraft(el) && c.filling(f.name) !== undefined;
-                  if (!sending && (passed || !c.unstaged(f.name, value))) return void c.setDraft(el, null);
+                  // Nothing typed in it, only passed through: it may show an older value than the field's (typed in the
+                  // field's other box on the page, answered or refused since), which is no entry. It shows the field's now.
+                  if (!c.hasDraft(el)) {
+                    const now = untrack(text);
+                    if (value !== now) el.value = now;
+                    return;
+                  }
+                  if (!sending && !c.unstaged(f.name, value)) return void c.setDraft(el, null);
                   c.setDraft(el, draftOf(el));
                   const mine: { value: string; done: Promise<void> } = {
                     value,

@@ -523,8 +523,11 @@ export function unsupportedChar(text: string): string | null {
 /** Typed words as a text box keeps them: tabs as spaces, every line break one `\n`. */
 export const typedWords = (text: string) => text.replace(/\r\n?/g, "\n").replace(/\t/g, "    ");
 
+const USE_NOTE = "Use a note for it instead.";
 export const PDF_OBJECT_WORDS = {
-  unsupported: (ch: string) => `A text box can't hold “${ch}”. Use a note for it instead.`,
+  unsupported: (ch: string) => `A text box can't hold “${ch}”. ${USE_NOTE}`,
+  /** What `unsupported` suggests: left unsaid where no note can be placed (a conflict). */
+  useNote: USE_NOTE,
   shortArrow: "An arrow needs two different ends.",
 } as const;
 

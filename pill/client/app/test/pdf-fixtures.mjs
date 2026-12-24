@@ -95,18 +95,21 @@ export function mixedPdf() {
   return new Uint8Array(Buffer.from(body, "latin1"));
 }
 
-/** A one-page sign-up form: a company and a contact, fields tall enough to be typed in place under a finger too. */
-export function formPdf() {
+/**
+ * A one-page sign-up form: a company and a contact, fields tall enough to be typed in place under a finger too. `twice`:
+ * no contact, the company's one field in both boxes.
+ */
+export function formPdf({ twice = false } = {}) {
   const text = [["Sign-up", 24, 700], ["Company", 11, 610], ["Contact", 11, 530]].map(([words, size, y]) => `BT /F1 ${size} Tf 72 ${y} Td (${words}) Tj ET`).join("\n");
   const field = (name, y) => `<</Type/Annot/Subtype/Widget/FT/Tx/T(${name})/Rect[72 ${y} 460 ${y + 44}]/P 4 0 R/DA(/Helv 12 Tf 0 g)/F 4>>`;
+  const box = (parent, y) => `<</Type/Annot/Subtype/Widget/Parent ${parent} 0 R/Rect[72 ${y} 460 ${y + 44}]/P 4 0 R/F 4>>`;
   const objs = [
-    "<</Type/Catalog/Pages 2 0 R/AcroForm<</Fields[6 0 R 7 0 R]/DA(/Helv 12 Tf 0 g)/DR<</Font<</Helv 3 0 R>>>>>>>>",
+    `<</Type/Catalog/Pages 2 0 R/AcroForm<</Fields[${twice ? "8 0 R" : "6 0 R 7 0 R"}]/DA(/Helv 12 Tf 0 g)/DR<</Font<</Helv 3 0 R>>>>>>>>`,
     "<</Type/Pages/Kids[4 0 R]/Count 1>>",
     "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
     "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 3 0 R>>>>/Contents 5 0 R/Annots[6 0 R 7 0 R]>>",
     `<</Length ${text.length}>>stream\n${text}\nendstream`,
-    field("company", 560),
-    field("contact", 480),
+    ...(twice ? [box(8, 560), box(8, 480), "<</FT/Tx/T(company)/DA(/Helv 12 Tf 0 g)/Kids[6 0 R 7 0 R]>>"] : [field("company", 560), field("contact", 480)]),
   ];
   let body = "%PDF-1.7\n";
   const at = [];
