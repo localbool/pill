@@ -970,7 +970,9 @@ impl VmManager {
             }
             *offered = Some(ids);
         }
-        if self.settings().enabled && self.serving.load(Ordering::SeqCst) {
+        // Before `run` a node's start looks by itself. Not whether the socket is
+        // open (`serving`): a new node's waits for these very harnesses.
+        if self.settings().enabled && self.ran.load(Ordering::SeqCst) {
             self.layer_fetch.anew();
             self.probe().await;
         }
@@ -2678,6 +2680,65 @@ mod capability_tests {
         assert_eq!(wanted(), if cfg!(windows) { vec!["claude-code"] } else { vec!["claude-code", "opencode"] });
         vm.offer(&[]).await;
         assert!(wanted().is_empty());
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// A new node, started with no settings: the first it is sent have Isolated
+    /// VMs on, and what it lacks of the member's harnesses is fetched as they are
+    /// taken, not at the loop's next look, though nothing listens yet. With them
+    /// off, or before the node runs, nothing is looked at for it.
+    #[tokio::test]
+    async fn a_new_nodes_first_settings_have_its_harnesses_fetched_at_once() {
+        let on = VmSettings { enabled: true, ..VmSettings::default() };
+        let harnesses = ["claude-code".to_owned()];
+        let new_node = || {
+            #[cfg(unix)]
+            let driver = mock::MockDriver::new();
+            #[cfg(windows)]
+            let driver = Ready;
+            let data = std::env::temp_dir().join(format!("pvh-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
+            install_an_image_for(&data, &[], true);
+            // No folder for them: a fetch that starts ends there, and asks
+            // nothing of the network.
+            std::fs::write(layer::root(&data), b"no folder").unwrap();
+            let vm = VmManager::new(&data, Arc::new(driver), Arc::new(config::SystemClock), PathBuf::from("pill-node"));
+            vm.set_overlay_formatter(None);
+            vm.set_auto_fetch(Some(AutoFetch { base: "http://127.0.0.1:9".into(), channel: "stable".into(), pinned: None }));
+            (data, vm)
+        };
+        // One runs, or ran and failed.
+        let fetched = |vm: &VmManager| vm.layers_say().is_some();
+
+        // As `main` starts a node, and as it then takes its settings.
+        let (data, vm) = new_node();
+        vm.probe().await;
+        vm.run().unwrap();
+        vm.configure(on).await.unwrap();
+        assert!(!fetched(&vm), "which harnesses is not known yet");
+        assert!(!vm.serving.load(Ordering::SeqCst), "nothing listens before there is one");
+        vm.offer(&harnesses).await;
+        assert!(fetched(&vm), "not before the next look");
+        assert!([DOWNLOADING_AGENTS, AGENTS_NOT_DOWNLOADED].contains(&vm.report().reason.as_deref().unwrap_or_default()), "and the hub is told: {:?}", vm.report());
+        let _ = std::fs::remove_dir_all(&data);
+
+        // Off: not until they are turned on.
+        let (data, vm) = new_node();
+        vm.probe().await;
+        vm.run().unwrap();
+        vm.configure(VmSettings { enabled: false, ..on }).await.unwrap();
+        vm.offer(&harnesses).await;
+        assert!(!fetched(&vm), "with Isolated VMs off");
+        vm.configure(on).await.unwrap();
+        assert!(fetched(&vm), "turned on");
+        let _ = std::fs::remove_dir_all(&data);
+
+        // Started again with them on: the start's own look, one alone.
+        let (data, vm) = new_node();
+        vm.configure(on).await.unwrap();
+        vm.offer(&harnesses).await;
+        assert!(!fetched(&vm), "before the node runs");
+        vm.probe().await;
+        assert!(fetched(&vm), "the start's look");
         let _ = std::fs::remove_dir_all(&data);
     }
 

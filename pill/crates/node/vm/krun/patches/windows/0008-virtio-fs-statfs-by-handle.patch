@@ -33,7 +33,7 @@ index 4e049f4..722a859 100644
  
  [dev-dependencies]
 diff --git a/src/devices/src/virtio/fs/windows/passthrough.rs b/src/devices/src/virtio/fs/windows/passthrough.rs
-index b7c068c..f8d8472 100644
+index b7c068c..8b8a9fe 100644
 --- a/src/devices/src/virtio/fs/windows/passthrough.rs
 +++ b/src/devices/src/virtio/fs/windows/passthrough.rs
 @@ -32,9 +32,10 @@ use windows_sys::Wdk::Storage::FileSystem::{
@@ -199,7 +199,7 @@ index b7c068c..f8d8472 100644
      }
  
      /// A file the host deleted since the guest looked it up is ESTALE to the inode the guest
-@@ -8643,6 +8644,26 @@ mod tests {
+@@ -8643,6 +8644,64 @@ mod tests {
          }
      }
  
@@ -220,6 +220,44 @@ index b7c068c..f8d8472 100644
 +            assert_eq!(said.f_blocks, total / said.f_bsize);
 +            assert!(said.f_bfree > 0 && said.f_bfree <= said.f_blocks);
 +            assert!(said.f_bavail > 0 && said.f_bavail <= said.f_bfree);
++        }
++    }
++
++    /// As any use of a folder the host deleted: stale once, then missing.
++    #[test]
++    fn the_space_asked_of_a_deleted_folder_is_stale_once_and_then_missing() {
++        let share = Share::new("statfs-gone-dir");
++        let fs = share.served();
++        let sub = fs.lookup(CTX, fuse::ROOT_ID, c"sub").unwrap().inode;
++        fs::remove_dir_all(share.root.join("sub")).unwrap();
++        refused(fs.statfs(CTX, sub), estale(), "the first time");
++        for _ in 0..2 {
++            refused(fs.statfs(CTX, sub), enoent(), "again");
++        }
++    }
++
++    /// A file the host deleted, or replaced, while it is open is still there by its ID, and told
++    /// its volume's space, as Linux tells an open file's: until it is closed.
++    #[test]
++    fn the_space_asked_of_a_file_deleted_while_open_is_told_until_it_is_closed() {
++        for how in ["deleted", "replaced"] {
++            let share = Share::new("statfs-gone-open");
++            let path = share.root.join("sub").join("inside.txt");
++            let fs = share.served();
++            let inode = inside(&fs);
++            let (held, _) = fs.open(CTX, inode, false, 0).unwrap();
++            fs::remove_file(&path).unwrap();
++            if how == "replaced" {
++                fs::write(&path, b"new one").unwrap();
++            }
++            for _ in 0..2 {
++                assert!(fs.statfs(CTX, inode).unwrap().f_blocks > 0, "{how}");
++            }
++            // The next open is still the one told that the file is gone.
++            refused(fs.open(CTX, inode, false, 0), estale(), how);
++            fs.release(CTX, inode, 0, held.unwrap(), false, false, None)
++                .unwrap();
++            refused(fs.statfs(CTX, inode), estale(), &format!("{how}, and closed"));
 +        }
 +    }
 +

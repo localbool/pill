@@ -64,6 +64,7 @@ mod windows {
     use std::time::{Duration, Instant};
 
     use pill_node::vm::{exec, image, paths};
+    use pill_proto::sandbox_jobs::sh_quote;
     use pill_proto::vm::{Isolation, VmSettings, exec::Request};
     use pill_proto::wire::{HarnessSettings, HubFrame, Settings, StagedAttachment, TurnOutcome, VmStopOrder};
     use pill_proto::{IdGen, ThreadId};
@@ -386,22 +387,15 @@ EOF
         }
         w.codex_by_its_launcher(&thread, &model, root).await;
         w.take_away(false).await;
-        // A turn of Codex's through the node (its `app-server`) needs links in its
-        // home, which a person without Developer Mode may not make (os error
-        // 1314): that alone is said, and not judged here. Its thread may be given a
-        // VM all the same.
+        // A turn of Codex's through the node (its `app-server`).
         let codex = w.hub.create("Isolated", "codex").await;
         let (from, file) = (model.asked(), model.arm());
         let came_to = w.run(&codex, true).await;
         println!("a turn of codex's through the node: {came_to:?}");
-        if !came_to.as_ref().is_err_and(|why| why.contains("os error 1314")) {
-            let asked = model.since(from);
-            assert_eq!(came_to, Ok(TurnOutcome::Completed), "{asked:#?}");
-            w.ran_in_the_guest(&codex, &file, "codex, a turn through the node", &asked);
-        }
-        if w.vm().is_some() {
-            w.take_away(false).await;
-        }
+        let asked = model.since(from);
+        assert_eq!(came_to, Ok(TurnOutcome::Completed), "{asked:#?}");
+        w.ran_in_the_guest(&codex, &file, "codex, a turn through the node", &asked);
+        w.take_away(false).await;
         w.nothing_here(&thread, "fetched");
         // Started again, it finds them as they are: read through, not fetched.
         // With Isolated VMs off it reads nothing, and says all the same that this
@@ -609,10 +603,11 @@ EOF
             assert!(out.status.success(), "codex app-server's end: {err}");
             assert_eq!(self.in_vm(vm, "ls /home/pill/.codex-databases/state_5.sqlite 2>&1; true").trim(), "/home/pill/.codex-databases/state_5.sqlite", "its databases, on the VM's own disk: {err}");
             let share = paths::guest_cwd(scratch).unwrap();
+            let (on_a_share, quoted) = (sh_quote(&format!("{share}/codex-on-a-share")), sh_quote(&share));
             // (Its folder goes with the VM's: a clone of Codex's may still write in it.)
-            let there = self.in_vm(vm, &format!("d='{share}/codex-on-a-share'; mkdir -p \"$d\"; (echo '{first}'; sleep 5) | CODEX_HOME=\"$d\" CODEX_SQLITE_HOME=\"$d\" timeout 40 /opt/pill/harness/codex-*/bin/codex app-server 2>&1 | grep -aE '\"id\":1,|state DB' | cut -c1-600; true"));
+            let there = self.in_vm(vm, &format!("d={on_a_share}; mkdir -p \"$d\"; (echo '{first}'; sleep 5) | CODEX_HOME=\"$d\" CODEX_SQLITE_HOME=\"$d\" timeout 40 /opt/pill/harness/codex-*/bin/codex app-server 2>&1 | grep -aE '\"id\":1,|state DB' | cut -c1-600; true"));
             println!("codex app-server with its databases on a share: {}", there.trim().replace('\n', " | "));
-            let blocks = self.in_vm(vm, &format!("stat -f -c %b '{share}' 2>&1; true"));
+            let blocks = self.in_vm(vm, &format!("stat -f -c %b {quoted} 2>&1; true"));
             assert!(blocks.trim().parse::<u64>().is_ok_and(|blocks| blocks > 0), "the space of the share {share}: {blocks}");
             println!("the guest is told a share's space: {} blocks", blocks.trim());
         }
