@@ -1300,7 +1300,7 @@ class Browser {
     const n = tabs++;
     const { d } = this;
     const own = { queue: [], timers: new Map(), window: new EventTarget(), document: Object.assign(new EventTarget(), { visibilityState: "visible" }) };
-    const told = (k, was) => d.local.getItem(k) !== was && this.open.forEach((t) => t !== own && t.queue.push(k));
+    const told = (k, was) => d.local.getItem(k) !== was && this.open.forEach((t) => t !== own && t.queue.push({ key: k, newValue: d.local.getItem(k) }));
     const local = {
       get length() {
         return d.local.length;
@@ -1341,7 +1341,7 @@ class Browser {
     for (let i = 0; i < 5; i++) {
       await new Promise((r) => setImmediate(r));
       for (const t of this.open)
-        for (const key of t.queue.splice(0)) t.window.dispatchEvent(Object.assign(new Event("storage"), { key, storageArea: t.global.localStorage }));
+        for (const told of t.queue.splice(0)) t.window.dispatchEvent(Object.assign(new Event("storage"), { ...told, storageArea: t.global.localStorage }));
     }
   }
   /** Time passes: what was typed is journaled. */
@@ -2025,6 +2025,105 @@ test("the store full, a tab with no journal given back on an older copy, no room
   assert.equal(b.d.local.getItem(UNREAD), null, "no room for all it knows");
   assert.equal(one.D.draftOf(THREAD), "typed since");
   assert.equal(b.d.local.getItem(words(THREAD)), "typed since", "in the store still");
+});
+
+/** Plays `steps`, a moment apart, then closes every window: the next starts have each draft as it was last written. A window
+ *  is named by its place in the order they were opened. */
+async function played(which, steps) {
+  const b = new Browser();
+  const at = [];
+  const want = new Map([THREAD, PROJECT, HOME].map((k) => [k, ""]));
+  let older = null;
+  const does = {
+    open: async (journal) => at.push(await b.tab({ journal: journal === "journal" })),
+    type: (n, key, w) => (at[n].D.keepDraft(key, w), want.set(key, w)),
+    clear: (n, key) => (at[n].D.clearDraft(key), want.set(key, "")),
+    signOut: (n) => (at[n].D.clearAllDrafts(), want.forEach((_, k) => want.set(k, ""))),
+    copy: () => (older = copyOf(b.d)),
+    putBack: () => rollBack(b.d, older),
+    show: (n) => b.show(at[n]),
+    awayAndBack: async (n) => (await b.hide(at[n]), await b.show(at[n])),
+    close: (n) => b.close(at[n]),
+    clockBack: () => (clock -= 60 * 60_000),
+    // For every window there is by then: opened again by none of them.
+    journalDies: () => ((b.d.idb.refused = true), (b.d.idb.lost = Infinity)),
+  };
+  for (const [step, ...of] of steps) {
+    await does[step](...of);
+    await b.later();
+  }
+  for (const t of [...b.open]) await b.close(t);
+  await startsWith(b, want, which);
+}
+
+test("signed out, an older copy put back, then words typed in another window not shown since: they are kept", async () => {
+  await played("signed out with the journal", [
+    ["open", "journal"], ["open", "journal"], ["copy"], ["type", 0, PROJECT, "signed out"], ["signOut", 0], ["putBack"], ["type", 1, THREAD, "typed since"],
+  ]);
+  await played("words signed out that the journal was never told of", [
+    ["open", "none"], ["open", "journal"], ["open", "journal"], ["copy"], ["type", 0, HOME, "signed out"], ["signOut", 2], ["putBack"], ["type", 1, PROJECT, "typed since"],
+  ]);
+});
+
+test("an older copy from before a sign-out put back under a window that never saw what it holds: writing there does not bring it back", async () => {
+  await played("signed out before it was opened", [
+    ["open", "none"], ["type", 0, HOME, "signed out"], ["copy"], ["signOut", 0], ["open", "journal"], ["putBack"], ["type", 1, THREAD, "typed since"],
+  ]);
+});
+
+test("an older copy a tab with no journal counted on from, up to a later write's number: it is not taken for as new as that", async () => {
+  await played("a window with its journal writes next", [
+    ["open", "journal"], ["open", "journal"], ["copy"], ["type", 1, PROJECT, "journaled"], ["clear", 1, HOME], ["putBack"],
+    ["open", "none"], ["type", 2, HOME, "typed there"], ["close", 0], ["type", 1, THREAD, "typed here"],
+  ]);
+  await played("the window with no journal that wrote it is shown", [
+    ["open", "none"], ["open", "journal"], ["copy"], ["type", 0, HOME, "typed here"], ["putBack"], ["open", "none"], ["type", 2, THREAD, "typed there"], ["show", 0],
+  ]);
+  await played("the window with no journal that wrote it writes next", [
+    ["open", "none"], ["open", "none"], ["copy"], ["type", 1, HOME, "typed there"], ["clear", 0, THREAD], ["putBack"],
+    ["open", "none"], ["type", 2, THREAD, "over it"], ["type", 0, THREAD, "over that"],
+  ]);
+});
+
+test("an older copy put back, all a window with its journal knows in it again: what a tab with no journal threw away stays away", async () => {
+  await played("one draft", [
+    ["open", "none"], ["type", 0, PROJECT, "kept"], ["copy"], ["type", 0, HOME, "thrown away"], ["open", "journal"], ["clear", 0, HOME], ["putBack"], ["type", 1, THREAD, "typed since"],
+  ]);
+  await played("every draft", [
+    ["open", "none"], ["open", "journal"], ["type", 0, HOME, "signed out"], ["copy"], ["type", 0, PROJECT, "signed out too"], ["awayAndBack", 1], ["signOut", 0], ["putBack"], ["type", 1, HOME, "typed since"],
+  ]);
+});
+
+test("a draft thrown away on an older copy without it, the journal gone meanwhile: another tab does not put it back", async () => {
+  await played("one draft", [
+    ["open", "journal"], ["journalDies"], ["copy"], ["type", 0, HOME, "kept"], ["type", 0, PROJECT, "thrown away"], ["open", "none"], ["putBack"], ["clear", 0, PROJECT], ["awayAndBack", 1],
+  ]);
+});
+
+test("signed out in one window, an older copy put back: a tab with no journal does not bring back what it knew", async () => {
+  await played("the other window signed out", [
+    ["open", "none"], ["open", "journal"], ["type", 0, HOME, "signed out"], ["copy"], ["signOut", 1], ["type", 0, PROJECT, "typed since"], ["open", "none"], ["putBack"], ["show", 2], ["type", 0, THREAD, "typed last"],
+  ]);
+  await played("the copy counted on from since", [
+    ["open", "none"], ["type", 0, PROJECT, "signed out"], ["type", 0, HOME, "first"], ["copy"], ["type", 0, HOME, "signed out"], ["signOut", 0], ["type", 0, THREAD, "typed since"], ["putBack"],
+    ["open", "journal"], ["type", 0, THREAD, "typed last"],
+  ]);
+  await played("words typed since, the window that heard of it shown again", [
+    ["open", "none"], ["open", "journal"], ["type", 0, HOME, "first"], ["copy"], ["type", 1, HOME, "signed out"], ["signOut", 0], ["type", 0, HOME, "typed since"], ["putBack"], ["awayAndBack", 1],
+  ]);
+  await played("three windows, each writing since", [
+    ["open", "journal"], ["open", "journal"], ["type", 0, HOME, "signed out"], ["open", "none"], ["copy"], ["signOut", 1], ["type", 1, PROJECT, "typed since"], ["putBack"],
+    ["type", 0, PROJECT, "typed over it"], ["type", 2, THREAD, "typed there"], ["type", 0, PROJECT, "typed last"],
+  ]);
+});
+
+test("the clock set back, then signed out on an older copy: words another window wrote before that do not come back", async () => {
+  await played("the clock set back", [
+    ["open", "journal"], ["open", "none"], ["type", 0, THREAD, "signed out"], ["clockBack"], ["copy"], ["type", 0, PROJECT, "signed out too"], ["putBack"], ["signOut", 1],
+  ]);
+  await played("signed out in a window opened after they were written", [
+    ["open", "journal"], ["open", "none"], ["type", 1, HOME, "first"], ["clockBack"], ["copy"], ["type", 0, HOME, "signed out"], ["open", "none"], ["putBack"], ["signOut", 2],
+  ]);
 });
 
 /** A run of random steps against what a member would expect: each draft holds what was last written of it, in any tab. */

@@ -80,7 +80,7 @@ function holdKnown(at: number): void {
   for (const [name, r] of known) {
     const raw = rawAny(name);
     if (raw === r.value || isLater(said, name, r)) continue;
-    if (isBehind(name, r, raw, at, memGen)) behind.add(name);
+    if (isBehind(name, r, raw, ageOf(said, name, at), memGen)) behind.add(name);
     // Removed, and the store numbered on since by another tab: not shown again before `reconcile` tells which it is.
     else if (!isRemoved(r, raw)) continue;
     cache.set(name, r.value);
@@ -157,6 +157,18 @@ function putRaw(name: string, value: string | null): boolean {
   return value === null ? rawAny(name) === null : kept;
 }
 
+/** Has the other tabs hear that `name` was thrown away, where the store held nothing to take out: it went back to a copy
+ *  without it, and a tab still holding the words would put them back. */
+function tellGone(name: string): void {
+  try {
+    store("localStorage")?.setItem(name, "");
+  } catch {
+    // Full or blocked: they are not told.
+    return;
+  }
+  putRaw(name, null);
+}
+
 /** Every draft's name either store holds. */
 function rawNames(): Set<string> {
   const names = new Set<string>();
@@ -189,10 +201,12 @@ function keepGen(gen: number): void {
 let memGen = readGen();
 const nextGen = () => (memGen = Math.max(memGen, readGen()) + 1);
 
+/** When the last write the store says was made, 0 for not known. */
+const storeAt = () => asCount(Number(rawOf("localStorage", AT_KEY)));
 /** The latest write's time this page knows. */
-let memAt = 0;
+let memAt = storeAt();
 /** The time now, after every write before it, in any tab, though the device's clock was set back since. */
-const timeNow = () => Math.max(Date.now(), memAt + 1, asCount(Number(rawOf("localStorage", AT_KEY))) + 1);
+const timeNow = () => Math.max(Date.now(), memAt + 1, storeAt() + 1);
 /** The time of a write made now. */
 function nextAt(): number {
   memAt = timeNow();
@@ -225,9 +239,11 @@ const draftsIn = (u: Unread) => new Set([...u.names.keys(), ...u.found.keys()].m
 
 const unreadFrom = (gen: number, names: [string, number][] = []): Unread => ({ gen, names: new Map(names), found: new Map(), wiped: 0, wipedGen: 0 });
 
-function readUnread(): Unread | null {
+const readUnread = () => parseUnread(rawOf("localStorage", UNREAD_KEY));
+
+function parseUnread(raw: string | null): Unread | null {
   try {
-    const got = JSON.parse(rawOf("localStorage", UNREAD_KEY) ?? "null") as { gen?: unknown; names?: unknown; found?: unknown; wiped?: unknown; wipedGen?: unknown } | null;
+    const got = JSON.parse(raw ?? "null") as { gen?: unknown; names?: unknown; found?: unknown; wiped?: unknown; wipedGen?: unknown } | null;
     if (!got || !Array.isArray(got.names)) return null;
     const counts = (of: unknown) =>
       new Map((Array.isArray(of) ? of : []).filter((n): n is [string, unknown] => Array.isArray(n) && typeof n[0] === "string").map(([name, n]) => [name, asCount(n)]));
@@ -264,6 +280,10 @@ const saidAt = (u: Unread | null, name: string) => (u && Math.max(u.names.get(na
 
 /** Whether `u`, kept beside the store's words, says they were written after the last of `name` this page knows. */
 const isLater = (u: Unread | null, name: string, r: Written) => (saidAt(u, name) ?? 0) > (r.at || r.seen || 0);
+
+/** The number of the copy the store's word on `name` is from, the store's own being `at`. Counted on from an older copy, that
+ *  says nothing of a name `u` does not say was written since: it may have come up to a later write's by chance. */
+const ageOf = (u: Unread | null, name: string, at: number) => (u && saidAt(u, name) === undefined ? Math.min(at, Math.max(u.gen, u.found.get(name) ?? 0)) : at);
 
 /** Keeps it on the device, or nothing where there is no room for it: a name written and not said would be put back as it
  *  was. */
@@ -322,15 +342,18 @@ function mendUnread(but?: string): void {
   if (said) takeWiped(unread, said);
   // Every draft was thrown away since that copy: the ones in it that this page never saw go too.
   const again = was.wiped > (said?.wiped ?? 0) ? rawNames() : [];
+  // Its last write was made before then: so was all it holds, whatever number it has come up to.
+  const last = storeAt();
+  const allGone = last > 0 && last < unread.wiped;
   for (const name of new Set([...was.names.keys(), ...known.keys(), ...again])) {
     if (name === but) continue;
     const r = known.get(name);
-    if (!r && unread.wiped > (saidAt(said, name) ?? 0)) putRight(name, null, unread.wiped);
+    if ((!r || (allGone && r.value === null && rawAny(name) !== null)) && unread.wiped > (saidAt(said, name) ?? 0)) putRight(name, null, unread.wiped);
     // Written since by another tab, that counts from the older copy.
     if (r && isLater(said, name, r)) continue;
     const raw = rawAny(name);
     const wrote = r?.at || was.names.get(name);
-    if (r && raw !== r.value && isBehind(name, r, raw, at, memGen)) {
+    if (r && raw !== r.value && isBehind(name, r, raw, ageOf(said, name, at), memGen)) {
       // When the older words were written says nothing of these.
       unread.names.delete(name);
       putRight(name, r.value, wrote || undefined);
@@ -388,6 +411,9 @@ function stamp(was = memGen): void {
   if (behind.size) return void (seenGen = readGen());
   const at = readGen();
   if (at < was) holdKnown(at);
+  // From before every draft was thrown away, and holding one this page never saw: not numbered, so `reconcile` or the next
+  // start takes it out. Which it is, that or one just written by another tab, only the journal tells.
+  if (at < Math.min(was, out.gen) && [...rawNames()].some((name) => !known.has(name))) return void (seenGen = at);
   if (!behind.size && at < memGen) {
     // The older copy may still say it is as old as it was: up to date but for the names it says, by this page's own journal.
     const said = at < was && wipedGen !== null ? readUnread() : null;
@@ -463,7 +489,9 @@ function drop(name: string, asked: boolean): void {
   const held = [rawOf("sessionStorage", name), rawOf("localStorage", name), cache.get(name)].filter((v) => v != null);
   cache.set(name, null);
   if (!held.length && !asked && (known.get(name)?.value ?? null) === null) return;
+  const unheard = rawOf("localStorage", name) === null && (held.length > 0 || (known.get(name)?.value ?? null) !== null);
   noteWrite(name, null, noteKept(name, putMember(name, null)), held);
+  if (unheard) tellGone(name);
   if (held.length) bump(name);
 }
 
@@ -479,6 +507,12 @@ let unread = readUnread();
 let wipes = 0;
 /** The number of the last time every draft was thrown away, as this page knows; null until the journal was read. */
 let wipedGen: number | null = null;
+/** The last time every draft was thrown away, in any tab, as this page knows, the journal read or not: its number, and when.
+ *  0 for never. */
+let out = { gen: unread?.wipedGen ?? 0, at: unread?.wiped ?? 0 };
+function knowOut(at: number, gen: number): void {
+  if (at > out.at) out = { gen, at };
+}
 
 /** Makes `value` what is held under `name`: in the store, or on this page alone where the store will not have it.
  *  `at`: when it was written, said too where there is no journal to say it. */
@@ -530,7 +564,11 @@ async function reconcile(): Promise<void> {
       for (const [name, wrote] of [...told]) if (wrote <= got.clearedAllAt) (told.delete(name), unread.names.delete(name));
     // Or never told: what it has from before then is written over, by what the store holds.
     for (const [name, r] of got.records) if (r.value !== null && r.at < unread.wiped && !told.has(name)) told.set(name, unread.wiped);
-    if (unread.wiped > got.clearedAllAt) journalWiped(unread.wipedGen, unread.wiped);
+    if (unread.wiped > got.clearedAllAt) {
+      journalWiped(unread.wipedGen, unread.wiped);
+      // The store, put right by this page, is numbered no lower than that.
+      memGen = Math.max(memGen, unread.wipedGen);
+    }
   }
   if (got)
     for (const [name, wrote] of told) {
@@ -558,6 +596,8 @@ async function reconcile(): Promise<void> {
   const later = (theirs: Written, r: Written) => (apart && r.at ? theirs.at > r.at : theirs.gen > r.gen);
   if (got) {
     wipedGen = Math.max(got.clearedAllGen, unread?.wipedGen ?? 0);
+    knowOut(got.clearedAllAt, got.clearedAllGen);
+    if (unread) knowOut(unread.wiped, unread.wipedGen);
     early.clear();
   }
   for (const name of new Set([...rawNames(), ...(got?.records.keys() ?? []), ...known.keys()])) {
@@ -582,7 +622,9 @@ async function reconcile(): Promise<void> {
       // one before it.
       journal(r);
     }
-    if (got && got.clearedAllGen > at && !(r && r.value !== null && r.gen > got.clearedAllGen)) {
+    // Written after every draft was thrown away, by its number or, that counted on from an older copy, by when it was.
+    const outlives = !!got && !!r && r.value !== null && (r.gen > got.clearedAllGen || (got.clearedAllAt > 0 && r.at > got.clearedAllAt));
+    if (got && got.clearedAllGen > at && !outlives) {
       if (raw !== null || (cache.get(name) ?? null) !== null) putRight(name, null);
       if (r?.value !== null) record(name, null, got.clearedAllGen, [raw]);
     } else if (r && raw !== r.value && !(since && isLater(said, name, r)) && isBehind(name, r, raw, at, top)) {
@@ -621,6 +663,25 @@ async function reconcile(): Promise<void> {
   pruneJournal(tombs.filter((r, i) => i >= TOMBS_MOST || r.at < old));
 }
 
+/** Every draft thrown away in another tab, as it says beside the drafts: those it did not hold, the store gone back to a copy
+ *  without them, are told of by nothing else, and this page would put them back. */
+function hearOut(said: Unread | null): void {
+  if (!said || said.wiped <= out.at) return;
+  knowOut(said.wiped, said.wipedGen);
+  // What is written here from now on is later, though the clock was set back.
+  memAt = Math.max(memAt, said.wiped);
+  if (unread) takeWiped(unread, said);
+  for (const [name, r] of [...known]) {
+    if (r.value === null || (r.at || r.seen || 0) > said.wiped || rawAny(name) !== null) continue;
+    const wasEarly = early.has(name);
+    behind.delete(name);
+    record(name, null, said.wipedGen, [r.value], said.wiped);
+    if (!wasEarly) early.delete(name);
+    cache.delete(name);
+    bump(name);
+  }
+}
+
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (e) => {
     if (e.storageArea && e.storageArea !== store("localStorage")) return;
@@ -629,9 +690,12 @@ if (typeof window !== "undefined") {
       behind.clear();
       return reread();
     }
+    if (e.key === UNREAD_KEY) return hearOut(parseUnread(e.newValue));
     if (!isDraftName(e.key)) return;
     // The store is as new as that write, though this page did not make it: lower from now on, it went back.
     seenGen = Math.max(seenGen, readGen());
+    // And what is written here from now on is later than it, though the store goes back and the clock was set back.
+    memAt = Math.max(memAt, storeAt());
     // Written since, there: said here too, or this tab keeps what it knows without it once that tab had no room to.
     if (unread) sayWritten(unread, e.key, timeNow());
     const raw = rawAny(e.key);
@@ -874,8 +938,10 @@ export function clearAllDrafts(): void {
   const gen = nextGen();
   wipes++;
   if (wipedGen !== null) wipedGen = gen;
-  const tombs = [...held].map(([name, values]) => record(name, null, gen, values));
+  // One time for all: a draft's own, any earlier, would read as from before they were all thrown away.
   const at = nextAt();
+  const tombs = [...held].map(([name, values]) => record(name, null, gen, values, at));
+  knowOut(at, gen);
   early.clear();
   stamp();
   // The journal may never be told: said on the device, until it is.
