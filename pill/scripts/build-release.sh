@@ -621,12 +621,17 @@ for t in "${targets[@]}"; do
       exit 1
     fi
   done
-  # Build all non-hub workspace binaries and pill-hub library dependencies first
-  # in parallel, then compile pill-hub alone (-j 1) so its single-CGU release
-  # build never competes with pill-coalition for 16 GB Linux runner RAM.
-  (cd "$pill" && cargo build --release --locked --target "$t" --workspace --exclude pill-hub --bins --manifest-path "$src/pill/Cargo.toml")
-  (cd "$pill" && cargo build --release --locked --target "$t" -p pill-record -p pill-sync -p pill-files -p pill-git-handoff -p pill-office --lib --manifest-path "$src/pill/Cargo.toml")
-  (cd "$pill" && CARGO_BUILD_JOBS=1 cargo build --release --locked --target "$t" -p pill-hub --bins -j 1 --manifest-path "$src/pill/Cargo.toml")
+  # pill/Cargo.toml uses lto=false: CGU=16 is bit-for-bit reproducible on
+  # rustc 1.100.1 (verified identical SHA-256 across independent checkouts)
+  # and keeps pill-hub peak RSS at ~9.4-10.5 GiB instead of >16 GiB OOM on
+  # public 16 GB Linux runners at CGU=1. Cap Linux builds at 2 jobs so
+  # pill-hub never shares 16 GB RAM with 3 peers. pill-node (lto="thin",
+  # below) keeps CARGO_PROFILE_RELEASE_CODEGEN_UNITS=$codegen_units (1).
+  (
+    export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+    if [ "$os" = linux ]; then export CARGO_BUILD_JOBS=2; fi
+    (cd "$pill" && cargo build --release --locked --target "$t" --workspace --bins --manifest-path "$src/pill/Cargo.toml")
+  )
   if ! (cd "$pill" && ${node_cargo_env[@]+"${node_cargo_env[@]}"} cargo build --release --locked --target "$nt" --bins --manifest-path "$src/pill/crates/node/Cargo.toml"); then
     # A dry run packs what builds; a release needs every program.
     [ "${PILL_PACKAGE_ALLOW_MISSING:-0}" = 1 ] || exit 1
