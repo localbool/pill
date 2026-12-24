@@ -903,7 +903,30 @@ mod tests {
     async fn listening(captures: &Captures, req: StartRequest) -> (String, u16) {
         let started = captures.start(req).await;
         assert_eq!(started.status, Status::Listening, "{:?}", started.detail);
-        (started.id.unwrap(), started.port.unwrap())
+        let port = started.port.unwrap();
+        assert_ne!(port, 0);
+        (started.id.unwrap(), port)
+    }
+
+    /// A port for a test that lets it go, then asks whether it is closed or
+    /// listens on it again.
+    struct FixedPort {
+        port: u16,
+        _lease: std::net::UdpSocket,
+    }
+
+    /// Nobody else gets it meanwhile. The OS gives it to no one who asks for
+    /// any port (those start at 32768 or above), and the lease, the same port
+    /// for UDP, keeps every other test here off it, in this process or another.
+    async fn fixed_port() -> FixedPort {
+        let from = 20_000 + (std::process::id() % 10_000) as u16;
+        for port in from..from + 1_000 {
+            let Ok(lease) = std::net::UdpSocket::bind((V4, port)) else { continue };
+            if !answers((V4, port).into()).await && !answers((V6, port).into()).await {
+                return FixedPort { port, _lease: lease };
+            }
+        }
+        panic!("no free port from {from}");
     }
 
     async fn send(ip: IpAddr, port: u16, raw: impl AsRef<[u8]>) -> String {
@@ -944,8 +967,8 @@ mod tests {
                     continue;
                 }
                 let (captures, mut events) = captures();
-                let (id, port) = listening(&captures, req("localhost", 0)).await;
-                assert_ne!(port, 0);
+                let fixed = fixed_port().await;
+                let (id, port) = listening(&captures, req("localhost", fixed.port)).await;
                 let page = get(ip, port, &good()).await;
                 assert_eq!(status(&page), 200);
                 assert!(page.contains("<h1>Sign-in received</h1>") && page.contains("close this tab"));
@@ -982,7 +1005,7 @@ mod tests {
     fn a_wrong_state_is_refused_and_the_right_one_still_taken() {
         run(async {
             let (captures, mut events) = captures();
-            let (_, port) = listening(&captures, req("127.0.0.1", 0)).await;
+            let (_, port) = listening(&captures, req("localhost", 0)).await;
             let mut flipped = STATE.to_owned();
             flipped.replace_range(STATE.len() - 1.., "4");
             for query in [
@@ -1078,8 +1101,9 @@ mod tests {
             }
             // `[::1]` alone held: in use for `localhost`, which may go there.
             if has_ipv6().await {
-                let other = std::net::TcpListener::bind((V6, 0)).unwrap();
-                let port = other.local_addr().unwrap().port();
+                let fixed = fixed_port().await;
+                let port = fixed.port;
+                let _other = std::net::TcpListener::bind((V6, port)).unwrap();
                 assert_eq!(captures.start(req("localhost", port)).await.status, Status::PortInUse);
                 assert!(is_closed(V4, port).await, "the half it bound is let go");
                 assert_eq!(captures.start(req("127.0.0.1", port)).await.status, Status::Listening);
@@ -1107,7 +1131,8 @@ mod tests {
     fn it_ends_when_its_time_runs_out() {
         run(async {
             let (captures, mut events) = captures();
-            let ask = Ask { ttl: Duration::from_millis(80), ..check(req("127.0.0.1", 0)).ok().unwrap() };
+            let fixed = fixed_port().await;
+            let ask = Ask { ttl: Duration::from_millis(80), ..check(req("127.0.0.1", fixed.port)).ok().unwrap() };
             let started = captures.listen(ask).await;
             let event = events.recv().await.unwrap();
             assert_eq!((Some(event.id), event.kind, event.query), (started.id, Kind::Timeout, None));
@@ -1120,7 +1145,8 @@ mod tests {
     fn a_cancel_frees_the_port_for_the_next() {
         run(async {
             let (captures, mut events) = captures();
-            let (id, port) = listening(&captures, req("localhost", 0)).await;
+            let fixed = fixed_port().await;
+            let (id, port) = listening(&captures, req("localhost", fixed.port)).await;
             assert!(!captures.end("not-an-id", Kind::Cancelled, None).await);
             assert!(captures.end(&id, Kind::Cancelled, None).await);
             assert!(!captures.end(&id, Kind::Cancelled, None).await);
@@ -1140,7 +1166,8 @@ mod tests {
     fn a_newer_sign_in_takes_our_own_port_over() {
         run(async {
             let (captures, mut events) = captures();
-            let (old, port) = listening(&captures, req("localhost", 0)).await;
+            let fixed = fixed_port().await;
+            let (old, port) = listening(&captures, req("localhost", fixed.port)).await;
             let mut newer = req("localhost", port);
             newer.state = "another-state".into();
             let (new, _) = listening(&captures, newer).await;
@@ -1253,23 +1280,25 @@ mod tests {
             let (captures, mut events) = captures();
             let mut ports = Vec::new();
             for _ in 0..MAX_CAPTURES {
-                ports.push(listening(&captures, req("localhost", 0)).await.1);
+                let fixed = fixed_port().await;
+                listening(&captures, req("localhost", fixed.port)).await;
+                ports.push(fixed);
             }
             // One connected before, its request sent after.
-            let mut early = TcpStream::connect((V4, ports[0])).await.unwrap();
+            let mut early = TcpStream::connect((V4, ports[0].port)).await.unwrap();
             tokio::time::sleep(Duration::from_millis(20)).await;
             captures.page_left().await;
-            for port in &ports {
+            for FixedPort { port, .. } in &ports {
                 assert!(is_closed(V4, *port).await && is_closed(V6, *port).await, "refused: the address stays in the browser");
             }
-            early.write_all(format!("GET {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", good(), ports[0]).as_bytes()).await.unwrap();
+            early.write_all(format!("GET {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", good(), ports[0].port).as_bytes()).await.unwrap();
             let mut all = Vec::new();
             early.read_to_end(&mut all).await.unwrap();
             assert_eq!(status(&String::from_utf8(all).unwrap()), 400);
             assert!(events.try_recv().is_err(), "no page knows them");
             // None counts against the next page's, on the same port or another.
-            listening(&captures, req("localhost", ports[0])).await;
-            assert_eq!(status(&get(V4, ports[0], &good()).await), 200);
+            listening(&captures, req("localhost", ports[0].port)).await;
+            assert_eq!(status(&get(V4, ports[0].port, &good()).await), 200);
             assert_eq!(events.recv().await.unwrap().kind, Kind::Caught);
         });
     }
@@ -1282,7 +1311,8 @@ mod tests {
             let there = Arc::new(AtomicBool::new(true));
             let main = there.clone();
             let captures = Captures::new(move || main.load(Ordering::SeqCst), move |event| drop(tx.send(event)));
-            let (_, port) = listening(&captures, req("127.0.0.1", 0)).await;
+            let fixed = fixed_port().await;
+            let (_, port) = listening(&captures, req("127.0.0.1", fixed.port)).await;
             there.store(false, Ordering::SeqCst);
             assert_eq!(status(&get(V4, port, &good()).await), 400, "main is gone, its event not heard yet");
             assert!(is_closed(V4, port).await);
@@ -1299,7 +1329,8 @@ mod tests {
     fn a_start_the_page_left_during_listens_nowhere() {
         run(async {
             let (captures, _events) = captures();
-            let (listeners, port) = bind(Host::Localhost, 0).await.unwrap();
+            let fixed = fixed_port().await;
+            let (listeners, port) = bind(Host::Localhost, fixed.port).await.unwrap();
             let page = captures.lock().page;
             captures.page_left().await;
             let started = captures.open(check(req("localhost", port)).ok().unwrap(), page, listeners, port);
@@ -1312,7 +1343,8 @@ mod tests {
     fn a_start_and_a_cancel_wait_for_a_capture_still_closing() {
         run(async {
             let (captures, _events) = captures();
-            let (id, port) = listening(&captures, req("localhost", 0)).await;
+            let fixed = fixed_port().await;
+            let (id, port) = listening(&captures, req("localhost", fixed.port)).await;
             let taken = captures.take(&id).unwrap();
             let start = tokio::spawn({
                 let captures = captures.clone();
@@ -1339,7 +1371,8 @@ mod tests {
         use std::os::fd::AsFd;
         run(async {
             let (captures, _events) = captures();
-            let (listeners, port) = bind(Host::Localhost, 0).await.unwrap();
+            let fixed = fixed_port().await;
+            let (listeners, port) = bind(Host::Localhost, fixed.port).await.unwrap();
             let copies: Vec<_> = listeners.iter().map(|l| l.as_fd().try_clone_to_owned().unwrap()).collect();
             let started = captures.open(check(req("localhost", port)).ok().unwrap(), 0, listeners, port);
             assert!(captures.end(&started.id.unwrap(), Kind::Cancelled, None).await);
@@ -1349,26 +1382,14 @@ mod tests {
         });
     }
 
-    /// Listening on a port the OS gives nobody who asks for any (those start
-    /// at 32768 or above): between two captures on it, no other test gets it.
-    async fn listening_on_a_fixed_port(captures: &Captures) -> (String, u16) {
-        let from = 20_000 + (std::process::id() % 10_000) as u16;
-        for port in from..from + 100 {
-            let started = captures.start(req("localhost", port)).await;
-            if let Some(id) = started.id {
-                return (id, port);
-            }
-        }
-        panic!("no free port from {from}");
-    }
-
     /// On several threads, as in the app: whoever ends the old one, the port is never found in use.
     #[test]
     fn a_cancel_and_a_takeover_at_once_never_find_the_port_in_use() {
         tauri::async_runtime::block_on(async {
             let race = async {
                 let (captures, _events) = captures();
-                let (mut id, port) = listening_on_a_fixed_port(&captures).await;
+                let fixed = fixed_port().await;
+                let (mut id, port) = listening(&captures, req("localhost", fixed.port)).await;
                 for round in 0..300 {
                     let cancel = tokio::spawn({
                         let captures = captures.clone();
@@ -1448,15 +1469,17 @@ mod tests {
             let (captures, mut events) = captures();
             let mut ports = Vec::new();
             for _ in 0..MAX_CAPTURES {
-                ports.push(listening(&captures, req("127.0.0.1", 0)).await.1);
+                let fixed = fixed_port().await;
+                listening(&captures, req("127.0.0.1", fixed.port)).await;
+                ports.push(fixed);
             }
             let refused = captures.start(req("127.0.0.1", 0)).await;
             assert_eq!(refused.status, Status::Error);
             assert!(refused.id.is_none() && refused.detail.is_some());
             captures.shutdown();
             tokio::time::sleep(Duration::from_millis(50)).await;
-            for port in ports {
-                assert!(is_closed(V4, port).await);
+            for FixedPort { port, .. } in &ports {
+                assert!(is_closed(V4, *port).await);
             }
             assert!(events.try_recv().is_err(), "nobody told while quitting");
         });
