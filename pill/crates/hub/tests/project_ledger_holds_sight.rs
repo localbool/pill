@@ -10,6 +10,12 @@
 //! the check-in digest (`project.check_in_state`, the project's work and
 //! the caller's sight both) leaves out.
 //!
+//! What the project's micro check-ins saw close lately
+//! (`micro_check_in_marks.recent_closes`) is told by the same sight, and a
+//! routine whose task the work does not see is neither due nor failing in
+//! its check-in state (`itm_01M9Z6J7CZAB0A6F671PRDFA4K`, `#17365` N1 and
+//! `#18396` N1).
+//!
 //! `itm_01M9TY43TXEP5G9B3RCQ0WVQMN` (`#12878` M3).
 //!
 //! Run with `cargo test -p pill-hub --test project_ledger_holds_sight`.
@@ -120,6 +126,13 @@ async fn desk(name: &str) -> Desk {
 /// closes (`release_item`), set by the member before that item's thread
 /// moved behind the sealed wall.
 async fn desk_with(name: &str, release: bool) -> Desk {
+    desk_before(name, release, |_, _, _, _| {}).await
+}
+
+/// [`desk_with`]; `before` is run by the member, given the launch, its
+/// outcome and the paper stock's item, before that item's thread moves
+/// behind the sealed wall.
+async fn desk_before(name: &str, release: bool, before: impl FnOnce(&mut Client, &str, &str, &str)) -> Desk {
     let scratch = Scratch::new(name);
     let data = scratch.dir.join("hub");
     std::fs::create_dir_all(&data).unwrap();
@@ -148,6 +161,7 @@ async fn desk_with(name: &str, release: bool) -> Desk {
         member.done("project.set_check_in_ledger", json!({ "project": launch, "upsert_holds": [upsert] }));
     }
 
+    before(&mut member, &launch, &outcome, &walled);
     member.done("thread.move", json!({ "thread": print, "project": vault }));
     let sealed = member.created("compartment.create", json!({ "name": "Clients", "sealed": true }));
     member.done("project.set_compartment", json!({ "project": vault, "compartment": sealed }));
@@ -321,6 +335,70 @@ async fn a_hold_s_release_item_is_told_only_to_who_sees_it() {
     }
     for (how, ledger, _) in ledgers(&mut member, &launch) {
         assert_eq!(kit_hold(&ledger).unwrap()["release_item"], json!(walled), "the member, {how}: {ledger}");
+    }
+    hub.stop().await;
+}
+
+/// 4. The items a project's micro check-ins saw close lately are told only
+/// to who sees each: one owed by the print run, closed before it moved
+/// behind the sealed wall, to neither the Hive nor its worker in any read
+/// of the project; the kit's own proof to both; the member reads both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn items_closed_lately_are_told_only_where_seen() {
+    let mut closed = Vec::new();
+    let Desk { _scratch, hub, mut member, launch, hive, worker, .. } = desk_before("ledger-recent-closes", false, |member, _, outcome, walled| {
+        let print = read(member, "record.rows", json!({ "collection": "items", "id": walled }))["rows"][0]["thread"].as_str().unwrap().to_owned();
+        let proof = filed(member, json!({ "outcome": outcome, "title": "Proof the kit" }));
+        let stock = filed(member, json!({ "thread": print, "title": "Weigh the paper" }));
+        for item in [&proof, &stock] {
+            member.done("item.close", json!({ "item": item, "proof": { "kind": "manual", "note": "done" } }));
+        }
+        closed = vec![proof, stock];
+    })
+    .await;
+    let marks = |client: &mut Client| -> Vec<(&'static str, Value, String)> {
+        let whole = read(client, "record.rows", json!({ "collection": "projects", "id": launch }));
+        let listed = read(client, "record.rows", json!({ "collection": "projects", "fields": ["id", "micro_check_in_marks"], "limit": 100 }));
+        let row = listed["rows"].as_array().unwrap().iter().find(|row| row["id"] == json!(launch)).cloned().unwrap_or_else(|| panic!("{listed}"));
+        vec![("by id", whole["rows"][0]["micro_check_in_marks"].clone(), whole.to_string()), ("fields", row["micro_check_in_marks"].clone(), listed.to_string())]
+    };
+    let ids = |marks: &Value| -> Vec<String> { marks["recent_closes"].as_array().map(|l| l.iter().filter_map(|c| c["item"].as_str().map(str::to_owned)).collect()).unwrap_or_default() };
+    for (how, told, _) in marks(&mut member) {
+        assert_eq!(ids(&told), closed, "the member, {how}: {told}");
+    }
+    for (reader, who) in [(&hive, "the Hive"), (&worker, "the worker")] {
+        for (how, told, answer) in marks(&mut as_thread(&hub, reader)) {
+            assert_eq!(ids(&told), closed[..1], "{who}, {how}: {told}");
+            assert!(!answer.contains(closed[1].as_str()), "{who}, {how}: the walled close is told: {answer}");
+        }
+    }
+    hub.stop().await;
+}
+
+/// 5. A routine due within the hour is said in the check-in state only
+/// where a read of routines tells it and the project's work sees it: the
+/// one whose runs go to the paper stock's item, behind a sealed wall, to
+/// nobody there, and its own to all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_routine_whose_task_the_work_does_not_see_is_not_due() {
+    let mut made = Vec::new();
+    let Desk { _scratch, hub, mut member, mine, launch, hive, .. } = desk_before("ledger-routine-due", false, |member, launch, _, walled| {
+        for (name, to) in [("Morning sweep", json!({ "kind": "new_thread" })), ("Chase the paper", json!({ "kind": "task", "item": walled }))] {
+            let args = json!({ "scope": { "kind": "project", "project": launch }, "name": name, "when": { "kind": "every", "interval": 1_800_000 }, "does": { "kind": "turn", "text": "Look it over", "to": to } });
+            made.push(member.created("routine.create", args));
+        }
+    })
+    .await;
+    let mut hives = as_thread(&hub, &hive);
+    let routines = read(&mut hives, "record.rows", json!({ "collection": "routines", "limit": 100 })).to_string();
+    assert!(routines.contains(made[0].as_str()) && !routines.contains(made[1].as_str()), "the premise: what a read of routines tells the Hive: {routines}");
+    for (client, who) in [(&mut member, "the member"), (&mut hives, "the Hive"), (&mut as_thread(&hub, &mine), "the owner's assistant")] {
+        let state = read(client, "project.check_in_state", json!({ "project": launch }));
+        let due = state["digest"]["due"].to_string();
+        assert!(due.contains(made[0].as_str()), "{who}: its own is due: {state}");
+        assert_eq!(state["digest"]["due_count"], json!(1), "{who}: {due}");
+        let whole = state.to_string();
+        assert!(!whole.contains(made[1].as_str()) && !whole.contains("Chase the paper"), "{who}: the hidden routine is told: {whole}");
     }
     hub.stop().await;
 }

@@ -389,7 +389,8 @@ pub struct ReadyItem {
     /// The lanes it is in.
     pub lanes: Vec<String>,
     /// Why it may not start beside what is under way now (a claimed
-    /// overlap, paths or touches under way, a full lane), in words.
+    /// overlap, paths or touches under way, a full lane), in words: for a
+    /// caller, only what it sees under way (`hub::Busy::seen_by`).
     pub conflict: Option<String>,
 }
 
@@ -808,6 +809,15 @@ fn slots_free(roles: &[RoleRoom]) -> u32 {
 /// no note that says it was placed ([`Notes::noted`]).
 /// `ledger` and `busy` are the digest's own, read once; each outcome and
 /// placing thread is read once a pass.
+///
+/// Its `active` and `free` alone are held to nobody's sight: they are the
+/// role's whole room (`hub::role_used`), what the hub weighs every start
+/// against, so a thread working in the role that the reader does not see
+/// still takes its slot. Held to sight they would offer room that is not
+/// there, and what is placed in it would only wait. They are bare numbers
+/// of the project's own role: which threads take the slots, their titles
+/// and what they work on are said only where [`AskSight`] and
+/// [`BehindSight`] see them.
 fn role_rooms(ctx: &Ctx, project: &ProjectId, ledger: &CheckInLedger, busy: &hub::Busy, behind_seen: &mut BehindSight<'_>, notes: &mut Notes<'_>) -> R<Vec<RoleRoom>> {
     // Ready items held for each role, room or not, and those placeable now.
     let mut ready: BTreeMap<RoleId, (u32, u32)> = BTreeMap::new();
@@ -1039,7 +1049,8 @@ pub(crate) fn time_of(ctx: &Ctx, since: Revision) -> R<Option<Millis>> {
 /// their last wait was resolved. Asks the project's work does not see
 /// (`seen`) are not counted, nor are items the digest does not see
 /// (`behind_seen`): closed, unblocked, lapsed, reclaimed or said stuck,
-/// one it does not see is neither named nor counted.
+/// one it does not see is neither named nor counted. Nor is a failed turn
+/// of a thread it does not see (`seen`, [`failed_turns`]).
 fn delta(ctx: &Ctx, project: &Project, since: Revision, seen: &mut AskSight<'_>, behind_seen: &mut BehindSight<'_>) -> R<Delta> {
     let rev = Sql::Integer(since.0 as i64);
     let of = Sql::Text(project.id.to_string());
@@ -1086,7 +1097,7 @@ fn delta(ctx: &Ctx, project: &Project, since: Revision, seen: &mut AskSight<'_>,
     let lost = item_events(ctx, &project.id, since, &[EventKind::ItemLeaseLapsed, EventKind::ItemClaimReclaimed, EventKind::ItemStuck], behind_seen)?;
     let of = |kind: EventKind| lost.get(&kind).copied().unwrap_or(0);
     Ok(Delta {
-        failed_turns: failed_turns(ctx, &project.id, since)?,
+        failed_turns: failed_turns(ctx, &project.id, since, seen)?,
         claims_lapsed: of(EventKind::ItemLeaseLapsed),
         claims_reclaimed: of(EventKind::ItemClaimReclaimed),
         items_stuck: of(EventKind::ItemStuck),
@@ -1159,8 +1170,12 @@ fn item_events(ctx: &Ctx, project: &ProjectId, since: Revision, kinds: &[EventKi
 pub(crate) const FAILED_TURNS_WHERE: &str = "kind = ?2 AND json_extract(detail, '$.how') = 'failed'";
 
 /// How many turns of the project's threads failed after `since`, each
-/// counted once, those of this command's own as well as the record's.
-fn failed_turns(ctx: &Ctx, project: &ProjectId, since: Revision) -> R<usize> {
+/// counted once, those of this command's own as well as the record's. Only
+/// those of threads the digest sees (`seen`, [`AskSight::thread_seen`]):
+/// there, none of the assistant's conversations, across no sealed wall and
+/// straddling none, and seen by the caller. One of a thread that is gone,
+/// whose it was cannot be told, counts nowhere.
+fn failed_turns(ctx: &Ctx, project: &ProjectId, since: Revision, seen: &mut AskSight<'_>) -> R<usize> {
     let mut events = crate::store::read_events_since_where(ctx.conn, since, FAILED_TURNS_WHERE, &[Sql::Text(EventKind::TurnEnded.as_str().to_owned())])?;
     events.extend(ctx.events.iter().filter(|e| e.kind == EventKind::TurnEnded && e.detail["how"] == "failed").cloned());
     let mut of: HashMap<String, bool> = HashMap::new();
@@ -1169,7 +1184,10 @@ fn failed_turns(ctx: &Ctx, project: &ProjectId, since: Revision) -> R<usize> {
         let ours = match of.get(&event.row.id) {
             Some(ours) => *ours,
             None => {
-                let ours = ctx.get::<Thread>(&event.row.id)?.is_some_and(|t| t.project.as_ref() == Some(project));
+                let ours = match ctx.get::<Thread>(&event.row.id)?.filter(|t| t.project.as_ref() == Some(project)) {
+                    Some(thread) => seen.thread_seen(ctx, &thread.id)?,
+                    None => false,
+                };
                 of.insert(event.row.id.clone(), ours);
                 ours
             }
@@ -1243,7 +1261,11 @@ impl<'a> AskSight<'a> {
         Ok(self.viewer.as_ref().expect("made above"))
     }
 
-    fn thread_seen(&mut self, ctx: &Ctx, thread: &ThreadId) -> R<bool> {
+    /// Whether the digest sees a thread: there (one that is gone fails
+    /// closed), none of the assistant's conversations, across no sealed
+    /// wall from the project's work, and seen by the caller. Worked out
+    /// once a thread.
+    pub(crate) fn thread_seen(&mut self, ctx: &Ctx, thread: &ThreadId) -> R<bool> {
         if let Some(seen) = self.threads.get(thread) {
             return Ok(*seen);
         }
@@ -1662,12 +1684,56 @@ fn answered_rev(ctx: &Ctx, ask: &AskId) -> R<Option<Revision>> {
     Ok(stored.and_then(|rev| u64::try_from(rev).ok()).map(Revision).into_iter().chain(pending).max())
 }
 
+/// Whether a digest tells of a routine of its project: one the project's
+/// work sees (`setting::Viewer::sees_routine`: none of the assistant's, nor
+/// one whose last run went to, that was proposed in, or that turns in a
+/// thread held from the work or across a sealed wall), whose live threads
+/// (those three) the caller sees too (`seen`); whose tasks (the one its
+/// runs go to, the one its last run filed) the digest sees (`behind_seen`)
+/// and the outcome its runs are filed under the work sees, each where it is
+/// there, one gone holding nothing; and, read for a caller, one the caller
+/// is told by a read of routines (`sees_routine`, the hub's
+/// `sees_routine_in`).
+fn routine_seen(ctx: &Ctx, routine: &Routine, seen: &mut AskSight<'_>, behind_seen: &mut BehindSight<'_>, sees_routine: Option<&dyn Fn(&Routine) -> bool>) -> R<bool> {
+    if sees_routine.is_some_and(|sees| !sees(routine)) || !seen.viewer(ctx)?.sees_routine(ctx, routine)? {
+        return Ok(false);
+    }
+    let named = routine.does.named_thread();
+    for thread in [&routine.last_thread, &routine.proposed_in, &named].into_iter().flatten() {
+        // One that is gone was weighed by the work's sight above.
+        if ctx.get::<Thread>(thread.as_str())?.is_some() && !seen.thread_seen(ctx, thread)? {
+            return Ok(false);
+        }
+    }
+    let mut tasks = vec![routine.last_item.clone()];
+    match routine.does.target() {
+        Some(RoutineTarget::Task { item }) => tasks.push(Some(item)),
+        Some(RoutineTarget::NewTask { outcome: Some(outcome) } | RoutineTarget::SameTask { outcome: Some(outcome) }) => {
+            if let Some(outcome) = ctx.get::<Outcome>(outcome.as_str())? {
+                if !seen.viewer(ctx)?.sees_outcome(ctx, &outcome)? {
+                    return Ok(false);
+                }
+            }
+        }
+        _ => {}
+    }
+    for task in tasks.into_iter().flatten() {
+        if let Some(item) = ctx.get::<Item>(task.as_str())? {
+            if !behind_seen.sees(ctx, &item)? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
 /// What is due: the project's overdue board schedules, its routines due
-/// within the hour, and overdue wakes on what the digest sees: an item
+/// within the hour that the digest sees ([`routine_seen`]), and overdue
+/// wakes on what the digest sees: an item
 /// only when `behind_seen` sees it, a thread only when `seen` does (there,
 /// none of the assistant's conversations, across no sealed wall, and seen
 /// by the caller); a wake on one gone is never said.
-fn due(ctx: &Ctx, project: &ProjectId, seen: &mut AskSight<'_>, behind_seen: &mut BehindSight<'_>) -> R<Vec<String>> {
+fn due(ctx: &Ctx, project: &ProjectId, seen: &mut AskSight<'_>, behind_seen: &mut BehindSight<'_>, sees_routine: Option<&dyn Fn(&Routine) -> bool>) -> R<Vec<String>> {
     let mut due: Vec<(Millis, String)> = Vec::new();
     for schedule in ctx.list::<BoardSchedule>("project = ? AND state = 'live' AND next_at <= ?", &[Sql::Text(project.to_string()), Sql::Integer(ctx.now)])? {
         due.push((schedule.next_at, format!("board schedule in `{}` {} overdue", flat(&schedule.path), span(ctx.now - schedule.next_at))));
@@ -1678,6 +1744,9 @@ fn due(ctx: &Ctx, project: &ProjectId, seen: &mut AskSight<'_>, behind_seen: &mu
         &[Sql::Text(project.to_string()), Sql::Integer(ctx.now.saturating_add(ROUTINE_DUE_WITHIN_MS))],
     )? {
         let Some(at) = routine.next_at else { continue };
+        if !routine_seen(ctx, &routine, seen, behind_seen, sees_routine)? {
+            continue;
+        }
         let when = if at <= ctx.now { format!("{} overdue", span(ctx.now - at)) } else { format!("due in {}", span(at - ctx.now)) };
         due.push((at, format!("routine {} `{}` {when}", cut(&routine.name, TITLE_CHARS), routine.id)));
     }
@@ -1757,8 +1826,17 @@ fn last_failed_at(ctx: &Ctx, routine: &RoutineId) -> R<Option<Millis>> {
 /// run that failed. One turned off (by Hive, or by the hub after failing
 /// too often) is said only while its failure is newer than the last
 /// check-in (`since_at`; none: always), so it is said once, not at every
-/// check-in after it was dealt with.
-pub(crate) fn failed_routines(ctx: &Ctx, project: &ProjectId, since_at: Option<Millis>) -> R<Vec<FailedRoutine>> {
+/// check-in after it was dealt with. One the digest does not see
+/// ([`routine_seen`]) is left out whole: its name and its last error are
+/// what its own runs say.
+fn failed_routines(
+    ctx: &Ctx,
+    project: &ProjectId,
+    since_at: Option<Millis>,
+    seen: &mut AskSight<'_>,
+    behind_seen: &mut BehindSight<'_>,
+    sees_routine: Option<&dyn Fn(&Routine) -> bool>,
+) -> R<Vec<FailedRoutine>> {
     let mut failing = Vec::new();
     for r in ctx.list::<Routine>(&format!("{} = ?", crate::schema::SCOPE_PROJECT), &[Sql::Text(project.to_string())])? {
         let (watch_status, watch_error) = match r.watch.as_ref().map(|w| &w.status) {
@@ -1768,6 +1846,9 @@ pub(crate) fn failed_routines(ctx: &Ctx, project: &ProjectId, since_at: Option<M
         };
         let newest_failed = newest_run_times(ctx, r.id.as_str())?.is_some_and(|run| run.result.as_deref() == Some("failed"));
         if r.failures == 0 && watch_status.is_none() && !newest_failed {
+            continue;
+        }
+        if !routine_seen(ctx, &r, seen, behind_seen, sees_routine)? {
             continue;
         }
         if r.state == RoutineState::Off {
@@ -1809,7 +1890,16 @@ pub(crate) fn failed_routines(ctx: &Ctx, project: &ProjectId, since_at: Option<M
 /// outcomes' columns, never their whole rows, and skips one it cannot
 /// read: the tick asks this of every idle project, and one bad row never
 /// holds the tick up.
-pub(crate) fn ready_outcomes(ctx: &Ctx, project: &ProjectId, since_rev: Option<Revision>) -> R<Vec<ReadyOutcome>> {
+///
+/// Its settled items are counted, and make it ready, only where the digest
+/// sees them ([`seen_settled_under`]); that it was offered is its own
+/// state, told whoever reads its row. What is still owed under it is
+/// weighed whole, seen or not, and only ever keeps it from being said
+/// ready: Hive closes what is said ready, and work it does not see would
+/// be closed over. An item filed under an outcome is owed by no thread, so
+/// every reader of the project sees it; only a record from before keeps
+/// one a thread owes there.
+pub(crate) fn ready_outcomes(ctx: &Ctx, project: &ProjectId, since_rev: Option<Revision>, behind_seen: &mut BehindSight<'_>) -> R<Vec<ReadyOutcome>> {
     let sql = format!(
         "SELECT id, rev, parent, json_extract(body, '$.offered'), json_extract(body, '$.title'), json_extract(body, '$.rank') \
          FROM {} WHERE gone = 0 AND project = ?1 AND state = 'open'",
@@ -1836,7 +1926,7 @@ pub(crate) fn ready_outcomes(ctx: &Ctx, project: &ProjectId, since_rev: Option<R
         if crate::derive::owed_under(ctx.conn, &id)? {
             continue;
         }
-        let (closed_items, dropped_items, settled_rev) = crate::derive::settled_under(ctx.conn, &id)?;
+        let (closed_items, dropped_items, settled_rev) = seen_settled_under(ctx, &id, behind_seen)?;
         if !offered && closed_items + dropped_items == 0 {
             continue;
         }
@@ -1860,6 +1950,38 @@ pub(crate) fn ready_outcomes(ctx: &Ctx, project: &ProjectId, since_rev: Option<R
         top.retain(|o| o.rev > since);
     }
     Ok(top)
+}
+
+/// The settled items under an outcome that the digest sees, as
+/// `derive::settled_under` counts them all: how many closed, how many
+/// dropped, and the newest revision any of them was written at. They are
+/// read one by one only where one a thread owes is not seen (a record from
+/// before keeps such an item): else the columns' count is the whole of it.
+fn seen_settled_under(ctx: &Ctx, outcome: &OutcomeId, behind_seen: &mut BehindSight<'_>) -> R<(usize, usize, Option<Revision>)> {
+    let mut hidden = false;
+    for id in crate::derive::settled_owed_under(ctx.conn, outcome)? {
+        if let Some(item) = ctx.get::<Item>(&id)? {
+            hidden |= !behind_seen.sees(ctx, &item)?;
+        }
+    }
+    if !hidden {
+        return crate::derive::settled_under(ctx.conn, outcome);
+    }
+    let mut newest: Option<Revision> = None;
+    let mut counted = |state: ItemState| -> R<usize> {
+        let mut n = 0;
+        for id in crate::derive::items_under(ctx.conn, outcome, state)? {
+            if let Some(item) = ctx.get::<Item>(&id)? {
+                if behind_seen.sees(ctx, &item)? {
+                    n += 1;
+                    newest = newest.max(Some(item.rev));
+                }
+            }
+        }
+        Ok(n)
+    };
+    let (closed, dropped) = (counted(ItemState::Closed)?, counted(ItemState::Dropped)?);
+    Ok((closed, dropped, newest))
 }
 
 // ------------------------------------------------------------------ stale
@@ -2402,7 +2524,13 @@ fn handed_back_by(ctx: &Ctx, seen: &mut AskSight<'_>, back: &hub::HandedBack) ->
 /// items On you with no ask, the stale and the ready ones, each role's
 /// ready count, the delta's closed, unblocked, lapsed, reclaimed and stuck
 /// items, and the overdue wakes on items and threads: each named and
-/// counted only when seen. What it says of the board (its queues, threads
+/// counted only when seen. So are its routines due and failing
+/// ([`routine_seen`]), the failed turns since the last check-in
+/// ([`failed_turns`]) and what settled under an outcome ready to close
+/// ([`ready_outcomes`]); and, for a caller, what is under way that a ready
+/// item conflicts with and that fills a lane (`hub::Busy::seen_by`). Told
+/// whole, seen or not, as bare numbers and never a name: each role's
+/// active threads and free slots ([`role_rooms`]). What it says of the board (its queues, threads
 /// marked ready, recent posts) is held to `board`, the reader's read gate
 /// (`board::read_gate`, or the Hive seat's for the periodic check-in): only
 /// channels it allows are counted, and with none nothing of the board is.
@@ -2459,7 +2587,7 @@ pub(crate) fn digest_with_ready(
     counted: Option<&HashSet<ItemId>>,
     sees_rules: bool,
 ) -> R<CheckInDigest> {
-    digest_inner(ctx, project, since, since_at, caller, board, reaches, known_ready, counted, None, sees_rules)
+    digest_inner(ctx, project, since, since_at, caller, board, reaches, None, known_ready, counted, None, sees_rules)
 }
 
 /// [`digest_reaching`], its ready items paged through `filter`
@@ -2467,7 +2595,10 @@ pub(crate) fn digest_with_ready(
 /// up to its limit, each read only after the digest sees it; who handed
 /// one on and its hold note read for the page alone. Every other count,
 /// the friction and each role's room are the whole digest's, and
-/// `ready_page` says where the page stands.
+/// `ready_page` says where the page stands. With no `filter`, the digest
+/// unpaged. `sees_routine`: whether the caller is told a routine by a read
+/// of routines (none: the member and the hub), weighed beside the digest's
+/// own sight of it ([`routine_seen`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn digest_filtered(
     ctx: &Ctx,
@@ -2477,10 +2608,11 @@ pub(crate) fn digest_filtered(
     caller: Option<&dyn Fn(&ThreadId) -> bool>,
     board: Option<&crate::board::ReadGate>,
     reaches: Option<&dyn Fn(&Reach) -> bool>,
-    filter: &ReadyFilter,
+    sees_routine: Option<&dyn Fn(&Routine) -> bool>,
+    filter: Option<&ReadyFilter>,
     sees_rules: bool,
 ) -> R<CheckInDigest> {
-    digest_inner(ctx, project, since, since_at, caller, board, reaches, None, None, Some(filter), sees_rules)
+    digest_inner(ctx, project, since, since_at, caller, board, reaches, sees_routine, None, None, filter, sees_rules)
 }
 
 /// A digest that takes this long, in milliseconds, or longer says where its
@@ -2532,6 +2664,7 @@ fn digest_inner(
     caller: Option<&dyn Fn(&ThreadId) -> bool>,
     board: Option<&crate::board::ReadGate>,
     reaches: Option<&dyn Fn(&Reach) -> bool>,
+    sees_routine: Option<&dyn Fn(&Routine) -> bool>,
     known_ready: Option<&[Item]>,
     counted: Option<&HashSet<ItemId>>,
     filter: Option<&ReadyFilter>,
@@ -2616,11 +2749,19 @@ fn digest_inner(
     let stuck = stuck(ctx, id, &mut seen, &mut behind_seen)?;
     let (needs_recovery, needs_recovery_count) = needs_recovery(ctx, id, &ledger, &mut seen, &mut behind_seen)?;
     laps.end("recovery");
-    let due = due(ctx, id, &mut seen, &mut behind_seen)?;
+    let due = due(ctx, id, &mut seen, &mut behind_seen, sees_routine)?;
     let stale_days = project.check_in_policy.stale_days();
     let stale = stale(ctx, id, stale_days, &mut behind_seen)?;
     laps.end("due");
-    let busy = hub::Busy::of(ctx, id)?;
+    // What is under way, as this reader is told it: for a caller, only what
+    // it sees too, so what is ready, each conflict, the counts of both,
+    // each role's placeable work, the friction and the lanes all say one
+    // thing and none is backed by work kept from it. The hub's own starts
+    // weigh `Busy::of`, whoever reads.
+    let busy = match caller {
+        Some(_) => hub::Busy::seen_by(ctx, id, &mut seen, &mut behind_seen)?,
+        None => hub::Busy::of(ctx, id)?,
+    };
     laps.end("busy");
     // Each role's room, read once: the free slots are its bounded roles'
     // free room summed, as [`free_slots`] counts them, and the bounded
@@ -2680,9 +2821,9 @@ fn digest_inner(
             (kept_ready(ctx, &mut seen, &mut behind_seen, rows)?, Some(page))
         }
     };
-    let failed = failed_routines(ctx, id, since_at)?;
+    let failed = failed_routines(ctx, id, since_at, &mut seen, &mut behind_seen, sees_routine)?;
     laps.end("ready_page");
-    let outcomes_ready = ready_outcomes(ctx, id, None)?;
+    let outcomes_ready = ready_outcomes(ctx, id, None, &mut behind_seen)?;
     laps.end("outcomes_ready");
     // A project's first check-in reads the last day's, as the board's
     // recent posts do.
@@ -3026,7 +3167,7 @@ fn active_outcomes(ctx: &Ctx, project: &Project, seen: &mut AskSight<'_>, behind
     let mut out = Vec::new();
     for (outcome, offered, title, rank, keeper) in open {
         if !crate::derive::owed_under(ctx.conn, &outcome)? {
-            let (closed, dropped, _) = crate::derive::settled_under(ctx.conn, &outcome)?;
+            let (closed, dropped, _) = seen_settled_under(ctx, &outcome, behind_seen)?;
             if offered || closed + dropped > 0 {
                 // Ready to close: said with the outcomes ready, not here.
                 continue;
@@ -3457,7 +3598,7 @@ fn touch_fanout(broad: &[&str]) -> Vec<String> {
 /// [`UNLIMITED_LANE_BUSY`] or more claimed items (limit 0: unlimited),
 /// counting only claimed items the project's work sees (`busy`, read once
 /// by the caller for what is ready too) and, with `seen`, the digest's
-/// caller too.
+/// caller too (a limited lane by `busy` itself, `hub::Busy::seen_by`).
 pub(crate) fn lane_loads_of(ctx: &Ctx, project: &Project, busy: &hub::Busy, seen: Option<&mut BehindSight<'_>>) -> R<Vec<LaneLoad>> {
     debug_assert_eq!(busy.project, project.id, "a project's lanes counted from another's `Busy`");
     let limits = &project.check_in_policy.lane_limits;

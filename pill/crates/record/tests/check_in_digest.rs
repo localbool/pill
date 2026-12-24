@@ -1150,7 +1150,7 @@ fn an_escalated_ask_counts_and_the_line_is_capped_in_id_order() {
 
 /// The project's digest read as `project.check_in_state` pages it.
 fn digest_paged(w: &World, project: &ProjectId, caller: Option<&dyn Fn(&ThreadId) -> bool>, asked: pill_proto::reads::CheckInStateArgs) -> (pill_record::CheckInDigest, String) {
-    w.store.check_in_digest_filtered(project, w.now, caller, Some(&pill_record::ReadGate::open()), None, &asked, true).unwrap()
+    w.store.check_in_digest_filtered(project, w.now, caller, Some(&pill_record::ReadGate::open()), None, None, &asked, true).unwrap()
 }
 
 /// A role of the project, bounded to `at_once` (none: unbounded).
@@ -1768,7 +1768,7 @@ fn the_check_in_state_pages_ready_items_by_role_and_actionable() {
     // Another project's role, or none, is refused, naming the project's
     // own roles alone (never another project's).
     for by in [theirs.as_str(), "Reviewer two", "nobody"] {
-        let refused = w.store.check_in_digest_filtered(&project, w.now, None, Some(&pill_record::ReadGate::open()), None, &asked(Some(by), false, None, None), true).expect_err(by);
+        let refused = w.store.check_in_digest_filtered(&project, w.now, None, Some(&pill_record::ReadGate::open()), None, None, &asked(Some(by), false, None, None), true).expect_err(by);
         let said = refused.to_string();
         assert!(said.contains(&format!("no role `{by}` in this project")), "{by}: {said}");
         let own = said.split("its roles: ").nth(1).unwrap_or_else(|| panic!("the roles said: {said}"));
@@ -1828,7 +1828,7 @@ fn the_check_in_state_matches_a_shared_workspace_role_but_never_a_system_one() {
         assert_eq!(ids(&digest), vec![copy.clone()], "{by}: {text}");
         assert_eq!(digest.ready_page.clone().unwrap().ready_total_matching, 1, "{by}");
     }
-    let refuse = |by: &str| w.store.check_in_digest_filtered(&project, w.now, None, Some(&pill_record::ReadGate::open()), None, &asked(by), true).expect_err(by).to_string();
+    let refuse = |by: &str| w.store.check_in_digest_filtered(&project, w.now, None, Some(&pill_record::ReadGate::open()), None, None, &asked(by), true).expect_err(by).to_string();
     let mut asked_for: Vec<String> = vec![theirs.to_string(), "Reviewer two".into()];
     for role in &system {
         asked_for.push(role.id.to_string());
@@ -1882,7 +1882,7 @@ fn the_check_in_state_takes_a_blank_role_as_none_and_matches_names_by_their_word
     }
     let said = w
         .store
-        .check_in_digest_filtered(&project, w.now, None, Some(&pill_record::ReadGate::open()), None, &CheckInStateArgs { role: Some("Review Leads".into()), ..CheckInStateArgs::default() }, true)
+        .check_in_digest_filtered(&project, w.now, None, Some(&pill_record::ReadGate::open()), None, None, &CheckInStateArgs { role: Some("Review Leads".into()), ..CheckInStateArgs::default() }, true)
         .expect_err("no such role")
         .to_string();
     assert!(said.contains("no role `Review Leads` in this project; its roles: "), "{said}");

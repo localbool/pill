@@ -4132,6 +4132,9 @@ impl SqliteStore {
     /// `asked` sets no paging field: the plain digest). The project's
     /// `rules` page is inlined only with `sees_rules`, the caller allowed
     /// to read the project's wiki ([`SqliteStore::can_read_project_wiki`]).
+    /// Its due and failing routines are those the project's work sees and,
+    /// for a caller, those a read of routines tells it (`sees_routine`:
+    /// none for the member).
     #[allow(clippy::too_many_arguments)]
     pub fn check_in_digest_filtered(
         &self,
@@ -4140,6 +4143,7 @@ impl SqliteStore {
         sees: Option<&dyn Fn(&ThreadId) -> bool>,
         board: Option<&crate::board::ReadGate>,
         reaches: Option<&dyn Fn(&Reach) -> bool>,
+        sees_routine: Option<&dyn Fn(&Routine) -> bool>,
         asked: &pill_proto::reads::CheckInStateArgs,
         sees_rules: bool,
     ) -> Result<(crate::check_in::CheckInDigest, String), StoreError> {
@@ -4149,10 +4153,7 @@ impl SqliteStore {
         let filter = (filter != crate::check_in::ReadyFilter::default()).then_some(filter);
         self.reading(now, |ctx| {
             let row: Project = ctx.need(project.as_str())?;
-            let digest = match &filter {
-                Some(filter) => crate::check_in::digest_filtered(ctx, &row, row.last_check_in_rev, row.last_check_in_at, sees, board, reaches, filter, sees_rules)?,
-                None => crate::check_in::digest_reaching(ctx, &row, row.last_check_in_rev, row.last_check_in_at, sees, board, reaches, sees_rules)?,
-            };
+            let digest = crate::check_in::digest_filtered(ctx, &row, row.last_check_in_rev, row.last_check_in_at, sees, board, reaches, sees_routine, filter.as_ref(), sees_rules)?;
             let text = crate::check_in::render(&digest);
             Ok((digest, text))
         })

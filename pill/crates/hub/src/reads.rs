@@ -1880,9 +1880,17 @@ async fn read_seen_here(record: &Record, with: &ReadWith<'_>, sight: Sight, acto
             // caller sees too, one whose owing thread is gone left to the
             // work as `Seer::item` leaves it; stricter than `Seer::item`,
             // which weighs the caller alone. Due wakes on threads go by
-            // `AskSight`'s thread sight. Not yet held so: a ready item's
-            // `conflict` words (work sight only, #17365 M2) and some
-            // counts that name nothing (`itm_01M9Z6J7CZAB0A6F671PRDFA4K`).
+            // `AskSight`'s thread sight, and so do the delta's failed
+            // turns. What a ready item conflicts with, and what fills a
+            // lane, is only what is under way that the caller sees too
+            // (`hub::Busy::seen_by`); its routines, due or failing, only
+            // those the work sees and `sees_routine_in` tells the caller;
+            // what settled under an outcome ready to close, by its items.
+            // Told whole, as bare numbers that name nothing: each role's
+            // active threads and free slots, the room every start is
+            // weighed against (`check_in::role_rooms`). And work the caller
+            // does not see that is still owed under an outcome keeps it
+            // from being said ready to close (`check_in::ready_outcomes`).
             // What it says of the board is held to the caller's read gate
             // (its grants): a caller refused the board is told nothing of
             // it, neither its recent posts nor its threads marked ready.
@@ -1893,6 +1901,9 @@ async fn read_seen_here(record: &Record, with: &ReadWith<'_>, sight: Sight, acto
                     // Its connections, as a read of connections: only those
                     // whose reach reaches the caller (`Sight::reached`).
                     let reaches = |reach: &Reach| seer.reached(reach);
+                    // Its routines, as a read of routines: one that cannot
+                    // be weighed is left out.
+                    let sees_routine = |routine: &pill_proto::Routine| sees_routine_in(store, &seer, routine).unwrap_or(false);
                     let gate = match store.board_read_gate(&of, &reader) {
                         Ok(gate) => Some(gate),
                         Err(pill_record::StoreError::Refused(_)) => None,
@@ -1906,7 +1917,7 @@ async fn read_seen_here(record: &Record, with: &ReadWith<'_>, sight: Sight, acto
                     // The ready items paged after the digest's own sight
                     // weighs each: a role names only the project's own or
                     // the workspace's shared ones, never a built-in's.
-                    store.check_in_digest_filtered(&of, now, caller.then_some(&sees as &dyn Fn(&ThreadId) -> bool), gate.as_ref(), caller.then_some(&reaches as &dyn Fn(&Reach) -> bool), &asked, sees_rules)
+                    store.check_in_digest_filtered(&of, now, caller.then_some(&sees as &dyn Fn(&ThreadId) -> bool), gate.as_ref(), caller.then_some(&reaches as &dyn Fn(&Reach) -> bool), caller.then_some(&sees_routine as &dyn Fn(&pill_proto::Routine) -> bool), &asked, sees_rules)
                 })
                 .await
                 .map_err(store_err)?;
@@ -4359,8 +4370,9 @@ impl<'a> Seer<'a> {
         }
         let seen = match collection {
             // Seen where the caller sees the project, told only the asks
-            // its check-in ledger tracks and the holds it keeps that the
-            // caller sees too ([`Seer::scrub_project`]).
+            // its check-in ledger tracks, the holds it keeps and the items
+            // it was shown or saw close lately that the caller sees too
+            // ([`Seer::scrub_project`]).
             C::Projects => {
                 let seen = row["id"].as_str().is_some_and(|id| self.projects.contains(id));
                 if seen {
@@ -5252,6 +5264,13 @@ impl<'a> Seer<'a> {
     /// A project the caller sees, as it is told it: of the ready items its
     /// last check-in was shown (`check_in_shown`), only those the caller
     /// sees ([`Seer::item`]), the list left out once empty or not a list.
+    /// Of the items its micro check-ins saw close lately
+    /// (`micro_check_in_marks.recent_closes`), only those it sees, alike;
+    /// marks left empty are left out. When each micro check-in last fired
+    /// (`last_fired`) is told as it is: its keys are the hub's own words
+    /// (`close_burst`, `sandbox_failures`) and `capacity:<role>`, a role
+    /// one of the project's threads works in, and never name an item or a
+    /// thread (`check_in_ops::fired`: an ask's marks no key).
     /// Of the asks its check-in ledger tracks
     /// (`check_in_ledger.pending_asks`), only those it sees
     /// ([`Seer::ask_id_seen`]), as `record.rows` of asks tells them
@@ -5286,6 +5305,21 @@ impl<'a> Seer<'a> {
             };
             if !kept {
                 fields.remove("check_in_shown");
+            }
+        }
+        // The items closed lately its next close burst counts: a record from
+        // before, or an item moved since, may keep one the caller does not
+        // see.
+        if let Some(marks) = fields.get_mut("micro_check_in_marks") {
+            let kept = match marks.as_object_mut() {
+                Some(marks) => {
+                    Self::scrub_ledger_list(marks, "recent_closes", "item", |item| self.item(item));
+                    !marks.is_empty()
+                }
+                None => false,
+            };
+            if !kept {
+                fields.remove("micro_check_in_marks");
             }
         }
         let Some(ledger) = fields.get_mut("check_in_ledger") else { return };
@@ -5377,7 +5411,7 @@ impl<'a> Seer<'a> {
         }
     }
 
-    /// Of a check-in ledger's `list`, only the entries whose `key` names a
+    /// Of a check-in ledger's (or the micro check-in marks') `list`, only the entries whose `key` names a
     /// row by a non-empty id that is `seen`; a list of any other shape, or
     /// one left empty, is left out.
     fn scrub_ledger_list(ledger: &mut serde_json::Map<String, Value>, list: &str, key: &str, seen: impl Fn(&str) -> bool) {
@@ -8984,6 +9018,59 @@ mod tests {
         // The member reads a malformed row as it is.
         let odd = shaped(json!({ "holds": [hold(GONE_ITEM), null, hold(&walled)] }));
         assert_eq!(row_of(&seen_among(&store, &sights[0].1, RowCollection::Projects, vec![odd.clone()]).unwrap(), &launch), odd);
+
+        // What its micro check-ins remember, scrubbed alike: the items
+        // closed lately only where seen, when each last fired as it is.
+        // Beside an unseen item it was shown and a ledger of unseen holds,
+        // and in a row with no ledger or none shown, the same.
+        let closed = |item: &str| json!({ "item": item, "at": AT });
+        let fired = json!({ "close_burst": AT, "capacity:rol_01JD0000000000000000000001": AT });
+        for (marks, want) in [
+            // Only unseen, missing or malformed entries: no list, no marks.
+            (json!({ "recent_closes": [closed(&walled)] }), None),
+            (json!({ "recent_closes": [closed(&booked)] }), None),
+            (json!({ "recent_closes": [closed(GONE_ITEM)] }), None),
+            (json!({ "recent_closes": [] }), None),
+            (json!({ "recent_closes": [null, 7, "x", {}, { "item": "" }, { "item": 7 }, { "item": [kit] }, { "item": { "id": kit } }, [kit], kit] }), None),
+            (json!({ "recent_closes": { "item": kit } }), None),
+            (json!({ "recent_closes": kit }), None),
+            (json!({}), None),
+            (json!([closed(&walled)]), None),
+            (json!(walled), None),
+            (Value::Null, None),
+            // Kept beside what else is remembered.
+            (json!({ "recent_closes": [closed(&walled)], "last_fired": fired }), Some(json!({ "last_fired": fired }))),
+            (json!({ "recent_closes": [closed(&walled), closed(&kit), closed(GONE_ITEM), closed(&booked)] }), Some(json!({ "recent_closes": [closed(&kit)] }))),
+            (json!({ "recent_closes": [closed(&kit)], "last_fired": fired }), Some(json!({ "recent_closes": [closed(&kit)], "last_fired": fired }))),
+        ] {
+            for ledger in [None, Some(json!({ "holds": [hold(&walled), hold(&kit)] }))] {
+                let mut row = stored.clone();
+                row["micro_check_in_marks"] = marks.clone();
+                let fields = row.as_object_mut().unwrap();
+                match &ledger {
+                    Some(ledger) => {
+                        fields.insert("check_in_ledger".into(), ledger.clone());
+                        fields.insert("check_in_shown".into(), json!([walled, kit]));
+                    }
+                    None => {
+                        fields.remove("check_in_ledger");
+                        fields.remove("check_in_shown");
+                    }
+                }
+                let hives = told(row.clone());
+                assert_eq!(hives.get("micro_check_in_marks"), want.as_ref(), "{marks} told as {hives}");
+                assert_eq!(hives.get("check_in_ledger"), ledger.as_ref().map(|_| json!({ "holds": [hold(&kit)] })).as_ref(), "the ledger is scrubbed beside it: {hives}");
+                assert_eq!(hives.get("check_in_shown"), ledger.as_ref().map(|_| json!([kit])).as_ref(), "what it was shown is scrubbed beside it: {hives}");
+                assert!(!hives.to_string().contains(walled.as_str()) && !hives.to_string().contains(booked.as_str()), "{hives}");
+                // The member reads every row as it is.
+                assert_eq!(row_of(&seen_among(&store, &sights[0].1, RowCollection::Projects, vec![row.clone()]).unwrap(), &launch), row);
+            }
+        }
+        // The owner's assistant is told its own helper's close too.
+        let mut row = stored.clone();
+        row["micro_check_in_marks"] = json!({ "recent_closes": [closed(&walled), closed(&booked), closed(&kit)] });
+        let his = row_of(&seen_among(&store, &sights[3].1, RowCollection::Projects, vec![row]).unwrap(), &launch);
+        assert_eq!(his["micro_check_in_marks"], json!({ "recent_closes": [closed(&booked), closed(&kit)] }), "{his}");
     }
 }
 

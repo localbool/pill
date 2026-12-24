@@ -10996,7 +10996,9 @@ pub(crate) fn outcome_ready_since(ctx: &Ctx, project: &ProjectId, since_rev: Opt
             return Ok(false);
         }
     }
-    Ok(!crate::check_in::ready_outcomes(ctx, project, since_rev)?.is_empty())
+    // As the check-in it wakes is told them: by the project's work's sight.
+    let mut work = crate::check_in::BehindSight::new(project, None);
+    Ok(!crate::check_in::ready_outcomes(ctx, project, since_rev, &mut work)?.is_empty())
 }
 
 /// Whether a project with its check-in due is active enough to be woken
@@ -12796,7 +12798,8 @@ impl Busy {
     /// between turns with background work, a wait, a turn waiting, a job,
     /// a wake, a blocking ask of its own, a question of its own open at a
     /// peer, a live board schedule or a board watch of its own that brings
-    /// it back), not held from work, and seen by the project's work: one
+    /// it back), not held from work, and seen by the project's work (and,
+    /// weighed for a digest's caller, by `digest`: [`Busy::seen_by`]): one
     /// across a sealed wall, or the assistant's, says nothing here. An idle writing helper (its
     /// turn done, none of those) holds nothing, and its sight is never
     /// worked out. One idle or not seen is still looked under, so one at
@@ -12805,6 +12808,7 @@ impl Busy {
     /// the wall too, `reaching_of`). `reads` is the pass's: what brings
     /// an idle helper back read at most once for every lead weighed, and
     /// each idle helper's board watch asked at most once.
+    #[allow(clippy::too_many_arguments)]
     fn has_visible_writing_helper(
         &self,
         ctx: &Ctx,
@@ -12813,6 +12817,7 @@ impl Busy {
         children: &mut HelperChildren,
         work: &mut Option<Viewer>,
         reads: &mut ResumeReads,
+        mut digest: Option<&mut crate::check_in::AskSight<'_>>,
     ) -> R<bool> {
         let mut visited: BTreeSet<String> = BTreeSet::from([root.to_string()]);
         let mut queue: VecDeque<(String, usize)> = VecDeque::from([(root.to_string(), 0)]);
@@ -12846,7 +12851,9 @@ impl Busy {
                 if writing_helper_active(ctx, &row, reads)? {
                     #[cfg(test)]
                     stalled_reads::count(&stalled_reads::SIGHT);
-                    let seen = if crate::reduce::assistant::held_from_work(ctx.conn, &row)? {
+                    let seen = if let Some(threads) = digest.as_deref_mut() {
+                        threads.thread_seen(ctx, &row.id)?
+                    } else if crate::reduce::assistant::held_from_work(ctx.conn, &row)? {
                         false
                     } else {
                         if work.is_none() {
@@ -12887,7 +12894,30 @@ impl Busy {
     /// read once a pass, and only when an idle writing helper is reached;
     /// a board watch is asked of each such helper alone, once a pass.
     /// Lanes and named overlaps count the claim either way.
+    ///
+    /// The project's work's sight alone, whoever asks: what the hub starts,
+    /// what is ready to it and what refuses a dispatch are weighed by this,
+    /// never by [`Busy::seen_by`].
     pub(crate) fn of(ctx: &Ctx, project: &ProjectId) -> R<Busy> {
+        Busy::weighed(ctx, project, None)
+    }
+
+    /// [`Busy::of`] as a digest read for a caller tells it
+    /// (`project.check_in_state`): of what the project's work sees under
+    /// way, only the claimed items the caller sees too (`items`,
+    /// `check_in::BehindSight`: their overlaps, paths, touches and lanes),
+    /// and the focus paths and writing helpers of threads it sees too
+    /// (`threads`, `check_in::AskSight`). So no conflict, count or lane the
+    /// digest says is backed by work the caller does not see. For what is
+    /// said alone: never for what is started.
+    pub(crate) fn seen_by(ctx: &Ctx, project: &ProjectId, threads: &mut crate::check_in::AskSight<'_>, items: &mut crate::check_in::BehindSight<'_>) -> R<Busy> {
+        Busy::weighed(ctx, project, Some((threads, items)))
+    }
+
+    /// [`Busy::of`], or, with a digest's sight of threads and items,
+    /// [`Busy::seen_by`].
+    fn weighed(ctx: &Ctx, project: &ProjectId, digest: Option<(&mut crate::check_in::AskSight<'_>, &mut crate::check_in::BehindSight<'_>)>) -> R<Busy> {
+        let (mut threads, mut items) = digest.unzip();
         let of = [Sql::Text(project.to_string())];
         let policy = ctx.get::<Project>(project.as_str())?.map(|p| p.check_in_policy).unwrap_or_default();
         // Who is exempt is all that is read before the rows: the rest of
@@ -12908,7 +12938,11 @@ impl Busy {
         let mut work: Option<Viewer> = None;
         let mut claimed = Vec::new();
         for item in ctx.list::<Item>("project = ? AND state = 'open' AND claim_thread IS NOT NULL", &of)? {
-            if seen_by_project_work(ctx, project, &item, &mut work)? {
+            let seen = match items.as_deref_mut() {
+                Some(items) => items.sees(ctx, &item)?,
+                None => seen_by_project_work(ctx, project, &item, &mut work)?,
+            };
+            if seen {
                 claimed.push(item);
             }
         }
@@ -12936,6 +12970,12 @@ impl Busy {
                 continue;
             }
             if busy.exempt_thread(ctx, &thread)? {
+                continue;
+            }
+            if let Some(threads) = threads.as_deref_mut() {
+                if threads.thread_seen(ctx, &thread.id)? {
+                    admitted.insert(thread.id.to_string(), paths);
+                }
                 continue;
             }
             if work.is_none() {
@@ -12976,7 +13016,7 @@ impl Busy {
                 continue;
             }
             if thread.role.as_ref().is_some_and(|role| busy.policy_exempt_roles.contains(role)) {
-                if !busy.has_visible_writing_helper(ctx, project, &thread.id, &mut children, &mut work, &mut reads)? {
+                if !busy.has_visible_writing_helper(ctx, project, &thread.id, &mut children, &mut work, &mut reads, threads.as_deref_mut())? {
                     busy.path_exempt.insert(item.id.clone());
                 }
                 continue;
@@ -12989,8 +13029,11 @@ impl Busy {
             if paths.is_empty() {
                 continue;
             }
-            let sight = sight.get_or_insert_with(|| crate::check_in::AskSight::new(project, None));
-            if sight.governed_claim_thread(ctx, item, &claim.thread)?.is_some() {
+            let governed = match threads.as_deref_mut() {
+                Some(threads) => threads.governed_claim_thread(ctx, item, &claim.thread)?,
+                None => sight.get_or_insert_with(|| crate::check_in::AskSight::new(project, None)).governed_claim_thread(ctx, item, &claim.thread)?,
+            };
+            if governed.is_some() {
                 admitted.insert(id, paths);
             }
         }
