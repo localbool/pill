@@ -31,7 +31,10 @@
 //! - **Overflow.** A provider behind a full one takes the job by its own
 //!   policy: `when_full` at once, `after_wait` once the job has waited its
 //!   `overflow_wait_s`, `never` not at all. A provider out of capacity (it
-//!   said so) cools down for a short while, and jobs go past it at once.
+//!   said so) cools down for a short while, and jobs go past it at once. A
+//!   job it turned away waits for one after it that may take the job, even
+//!   past the cooldown, and asks it again only while none after it may: a
+//!   job in line for one ahead of it still goes past to it.
 //!   A provider whose minute budget is spent takes no more overflow.
 //! - **Failover.** A provider that fails is passed over for the next with no
 //!   policy to wait on. After [`Pace::breaker_after`] failures in a row it is
@@ -125,7 +128,8 @@ fn cap_out<S: serde::Serializer>(n: &usize, s: S) -> Result<S::Ok, S::Error> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Out {
     /// It said it is out of capacity: overflow goes past it until then (its
-    /// cooldown's end), and it may be tried again after.
+    /// cooldown's end), and it may be tried again after, once none behind
+    /// it may take the job.
     Full(Instant),
     /// It failed, or could not be run: failover goes past it for good.
     Failed,
@@ -242,10 +246,22 @@ pub struct Permit {
     number: u64,
 }
 
+impl Grant {
+    /// Lets the provider go for a job nothing ran for there (it was turned
+    /// away, or ended first): none of its minutes are kept, and its group's
+    /// place in the fair order is as if it had never been given it.
+    pub fn discard_unstarted(mut self) {
+        // Taken, so the permit's own drop lets nothing go again.
+        if let Some(scheduler) = std::mem::take(&mut self.permit.scheduler).upgrade() {
+            scheduler.let_go(self.permit.number, false);
+        }
+    }
+}
+
 impl Drop for Permit {
     fn drop(&mut self) {
         if let Some(scheduler) = self.scheduler.upgrade() {
-            scheduler.release(self.number);
+            scheduler.let_go(self.number, true);
         }
     }
 }
@@ -253,7 +269,8 @@ impl Drop for Permit {
 /// What a waiting job is sent: a provider, or why it never gets one.
 type Answer = Result<Grant, String>;
 
-/// A job waiting for a provider. Dropped, it leaves the line.
+/// A job waiting for a provider. Dropped, it leaves the line, and lets go
+/// one it was given and never took ([`Grant::discard_unstarted`]).
 pub struct Waiting {
     scheduler: Arc<Scheduler>,
     ticket: u64,
@@ -294,18 +311,33 @@ impl Waiting {
         }
     }
 
+    /// Waits until a provider is given, left here to take
+    /// ([`Waiting::try_take`]); or why none ever will be.
+    pub async fn ready(&mut self) -> Result<(), NoGrant> {
+        if self.said.is_none() {
+            self.said = Some((&mut self.rx).await.map_err(|_| NoGrant::Gone)?);
+        }
+        match &self.said {
+            Some(Err(why)) => Err(NoGrant::Refused(why.clone())),
+            _ => Ok(()),
+        }
+    }
+
     /// The provider given, once one is; or why none ever will be.
     pub async fn granted(&mut self) -> Result<Grant, NoGrant> {
-        let said = match self.said.take() {
-            Some(said) => said,
-            None => (&mut self.rx).await.map_err(|_| NoGrant::Gone)?,
-        };
-        said.map_err(NoGrant::Refused)
+        self.ready().await?;
+        self.try_take().ok_or(NoGrant::Gone)
     }
 }
 
 impl Drop for Waiting {
     fn drop(&mut self) {
+        // One given and never taken: nothing ran for it. Closed first, so
+        // one given from here on goes back the same way ([`Scheduler::pump`]).
+        self.rx.close();
+        if let Some(grant) = self.try_take() {
+            grant.discard_unstarted();
+        }
         self.scheduler.leave(self.ticket);
     }
 }
@@ -515,6 +547,20 @@ struct Held {
     group: String,
     since: Instant,
     counted_to: Instant,
+    /// Of the minutes used today and this month, those it was counted for
+    /// (in seconds): given back should nothing run for it.
+    day_s: f64,
+    month_s: f64,
+    /// Its group's [`State::served`] before it was given the provider, and
+    /// as that set it (0: it never did, a job reattached).
+    prev_served: Option<u64>,
+    served_stamp: u64,
+}
+
+impl Held {
+    fn new(provider: SandboxProviderId, group: String, now: Instant, prev_served: Option<u64>, served_stamp: u64) -> Held {
+        Held { provider, group, since: now, counted_to: now, day_s: 0.0, month_s: 0.0, prev_served, served_stamp }
+    }
 }
 
 /// Minutes used, by provider id, in the period they were used in.
@@ -684,7 +730,7 @@ impl Scheduler {
 
     /// The providers some job waiting in line may take a slot of before a
     /// job still to pack its folder ([`Self::waits_for`]): one freed goes
-    /// to the line ([`Scheduler::release`]) before anyone is told of it.
+    /// to the line ([`Scheduler::let_go`]) before anyone is told of it.
     ///
     /// Said rather too often than too seldom: also of a job that may not
     /// take the next slot yet, as it asks again only later (`not_before`),
@@ -880,19 +926,27 @@ impl Scheduler {
             let mut st = self.state();
             let number = st.next;
             st.next += 1;
-            st.held.insert(number, Held { provider: provider.clone(), group, since: now, counted_to: now });
+            st.held.insert(number, Held::new(provider.clone(), group, now, None, 0));
             number
         };
         self.changed();
         Grant { provider, reason: PlacementReason::Pinned, permit: Permit { scheduler: self.me.clone(), number }, at: now }
     }
 
-    fn release(&self, number: u64) {
+    /// A job lets its provider go: one that `ran` with its minutes counted,
+    /// one nothing ran for as if it was never given it
+    /// ([`Grant::discard_unstarted`]).
+    fn let_go(&self, number: u64, ran: bool) {
         let now = Instant::now();
         let notices = {
             let mut st = self.state();
+            if !ran {
+                Self::forget_unstarted(&mut st, number);
+            }
             let notices = self.count(&mut st, now, crate::now_ms());
-            st.held.remove(&number);
+            if ran {
+                st.held.remove(&number);
+            }
             notices
         };
         self.post(notices);
@@ -900,6 +954,37 @@ impl Scheduler {
         self.pump(now);
         // Its provider has room again (unless a waiting job took it).
         self.changed();
+    }
+
+    /// Takes back what giving a job its provider counted: its minutes so
+    /// far (each tick counts them), and its group's turn, unless that was
+    /// served again since (then the later one goes back to before this).
+    fn forget_unstarted(st: &mut State, number: u64) {
+        let Some(gone) = st.held.remove(&number) else { return };
+        let State { held, used, served, dirty, .. } = &mut *st;
+        for (used, counted) in [(&mut used.day_s, gone.day_s), (&mut used.month_s, gone.month_s)] {
+            if let Some(secs) = used.get_mut(gone.provider.as_str()).filter(|_| counted > 0.0) {
+                *secs = (*secs - counted).max(0.0);
+                *dirty = true;
+            }
+        }
+        for later in held.values_mut().filter(|h| h.group == gone.group && h.prev_served == Some(gone.served_stamp)) {
+            later.prev_served = gone.prev_served;
+        }
+        if served.get(&gone.group) == Some(&gone.served_stamp) {
+            match gone.prev_served {
+                Some(prev) => served.insert(gone.group, prev),
+                None => served.remove(&gone.group),
+            };
+        }
+    }
+
+    /// When each of `ids`' cooldowns for a job of `shape` (its
+    /// [`Ask::capacity_key`]) ends or ended, as told so far: none for one
+    /// that never cooled down.
+    pub fn cooling_until<'a>(&self, ids: impl IntoIterator<Item = &'a SandboxProviderId>, shape: Option<&str>) -> HashMap<SandboxProviderId, Instant> {
+        let st = self.state();
+        ids.into_iter().filter_map(|id| st.cooling.get(id).into_iter().chain(shape_cooling_until(&st, id, shape)).max().map(|until| (id.clone(), *until))).collect()
     }
 
     /// The provider said it is out of capacity: passed over for a while,
@@ -1060,12 +1145,14 @@ impl Scheduler {
         if st.used.day != day {
             st.used.day = day.clone();
             st.used.day_s.clear();
+            st.held.values_mut().for_each(|h| h.day_s = 0.0);
             st.used.warned.retain(|w| !w.contains(":d:"));
             st.dirty = true;
         }
         if st.used.month != month {
             st.used.month = month.clone();
             st.used.month_s.clear();
+            st.held.values_mut().for_each(|h| h.month_s = 0.0);
             st.used.warned.retain(|w| !w.contains(":m:"));
             st.dirty = true;
         }
@@ -1075,6 +1162,8 @@ impl Scheduler {
             if secs > 0.0 {
                 *used.day_s.entry(h.provider.to_string()).or_default() += secs;
                 *used.month_s.entry(h.provider.to_string()).or_default() += secs;
+                h.day_s += secs;
+                h.month_s += secs;
                 h.counted_to = now;
                 *dirty = true;
             }
@@ -1205,13 +1294,38 @@ impl Scheduler {
         if ask.not_before.is_some_and(|at| at > now) {
             return Pick::Wait;
         }
+        // Turned away by one for capacity, it waits for one after it that
+        // may take it but for its cap, though the first one's cooldown is
+        // over: that one may have room by its own cap alone (its host is
+        // full), and would turn it away again, for ever. One with none such
+        // after it is asked again: a job never waits behind a busy provider
+        // ahead of it while newer jobs overflow past that one.
+        let mut ask_again_from = 0;
+        let full_over = |id: &SandboxProviderId| matches!(ask.out.get(id), Some(Out::Full(until)) if *until <= now);
+        if !ask.pinned && ask.candidates.iter().any(full_over) {
+            let (pick, at_cap) = Self::scan(st, ask, now, extra, waited_counts, usize::MAX);
+            if !matches!(pick, Pick::Wait) {
+                return pick;
+            }
+            ask_again_from = at_cap.map_or(0, |(_, last)| last + 1);
+        }
+        Self::scan(st, ask, now, extra, waited_counts, ask_again_from).0
+    }
+
+    /// One look at a job's providers in order, for [`Self::choose_in`]: what
+    /// it is given, and the first and the last (their places in its order)
+    /// that may take it but for their caps. One that turned it away for
+    /// capacity is passed over while it cools down, and after too when it is
+    /// before `ask_again_from` in its order.
+    fn scan(st: &State, ask: &Ask, now: Instant, extra: &HashMap<SandboxProviderId, usize>, waited_counts: bool, ask_again_from: usize) -> (Pick, Option<(usize, usize)>) {
         // Why each provider ahead was passed over: full by its cap, out of
         // capacity (or cooling down), or failed. `held` notes one that may
         // take the job again later (its breaker closes); `spent` the
         // providers failover would go to but whose minutes are spent.
-        let (mut at_cap, mut full, mut failed, mut held) = (false, false, false, false);
+        let (mut full, mut failed, mut held) = (false, false, false);
+        let mut at_cap: Option<(usize, usize)> = None;
         let mut spent: Vec<String> = Vec::new();
-        for id in &ask.candidates {
+        for (n, id) in ask.candidates.iter().enumerate() {
             let Some(known) = st.providers.get(id) else {
                 failed = true;
                 continue;
@@ -1221,7 +1335,7 @@ impl Scheduler {
                     failed = true;
                     continue;
                 }
-                out @ Some(Out::Full(_)) if is_excluded(out, now) => {
+                out @ Some(Out::Full(_)) if n < ask_again_from || is_excluded(out, now) => {
                     full = true;
                     continue;
                 }
@@ -1238,7 +1352,8 @@ impl Scheduler {
             let cooling = is_cooling(st, id, ask.capacity_key.as_deref(), now);
             let room = Self::running_on(st, id).saturating_add(extra.get(id).copied().unwrap_or(0)) < known.limits.max_jobs().as_usize();
             if ask.pinned {
-                return if room && !cooling { Pick::Now(id.clone(), PlacementReason::Pinned) } else { Pick::Wait };
+                let pick = if room && !cooling { Pick::Now(id.clone(), PlacementReason::Pinned) } else { Pick::Wait };
+                return (pick, None);
             }
             if st.open_until.get(id).is_some_and(|until| *until > now) {
                 failed = true;
@@ -1252,7 +1367,7 @@ impl Scheduler {
             // Overflow whenever one ahead is healthy but busy or full, even
             // if another ahead failed: its policy and the job's own say.
             // Failover only past providers that failed alone.
-            let reason = if at_cap || full {
+            let reason = if at_cap.is_some() || full {
                 PlacementReason::Overflow
             } else if failed {
                 PlacementReason::Failover
@@ -1262,7 +1377,7 @@ impl Scheduler {
             match reason {
                 PlacementReason::Overflow => {
                     if !ask.overflow {
-                        return Pick::Wait;
+                        return (Pick::Wait, at_cap);
                     }
                     let waited = now.saturating_duration_since(ask.since);
                     let allowed = match known.limits.overflow() {
@@ -1270,7 +1385,7 @@ impl Scheduler {
                         OverflowPolicy::WhenFull => true,
                         // Past a provider out of capacity at once; past one
                         // merely busy, once the job waited.
-                        OverflowPolicy::AfterWait => !at_cap || (waited_counts && waited >= Duration::from_secs(u64::from(known.limits.overflow_wait_s()))),
+                        OverflowPolicy::AfterWait => at_cap.is_none() || (waited_counts && waited >= Duration::from_secs(u64::from(known.limits.overflow_wait_s()))),
                     };
                     if !allowed || Self::spent(st, id, known) {
                         continue;
@@ -1285,17 +1400,17 @@ impl Scheduler {
                 _ => {}
             }
             if !room {
-                at_cap = true;
+                at_cap = Some((at_cap.map_or(n, |(first, _)| first), n));
                 continue;
             }
-            return Pick::Now(id.clone(), reason);
+            return (Pick::Now(id.clone(), reason), at_cap);
         }
         // Every provider ahead failed for good and every one left has spent
         // its minutes: it would wait for a new day or month, so it is told.
-        if !spent.is_empty() && !(at_cap || full || held) {
-            return Pick::Never(format!("the providers ahead failed and {}", spent.join(" and ")));
+        if !spent.is_empty() && !(at_cap.is_some() || full || held) {
+            return (Pick::Never(format!("the providers ahead failed and {}", spent.join(" and "))), at_cap);
         }
-        Pick::Wait
+        (Pick::Wait, at_cap)
     }
 
     /// The providers `ask` may take once they have room, in its order: the
@@ -1333,9 +1448,11 @@ impl Scheduler {
 
     /// Whether a job turned away by a provider has another it may go to as
     /// it asks now, room or not: the first such, skipping any it passed
-    /// over, failing, cooling down, spent, or closed to its overflow. Err:
-    /// none, and why each one it did not pass over before was skipped (it
-    /// waits for those that turned it away, or fails saying so).
+    /// over (one out of capacity too, though its cooldown is over: it is
+    /// asked again only by the job's own backoff), failing, cooling down,
+    /// spent, or closed to its overflow. Err: none, and why each one it did
+    /// not pass over before was skipped (it waits for those that turned it
+    /// away, or fails saying so).
     pub fn elsewhere(&self, ask: &Ask) -> Result<SandboxProviderId, Vec<String>> {
         if ask.pinned {
             return Err(Vec::new());
@@ -1352,13 +1469,16 @@ impl Scheduler {
                 }
                 continue;
             };
-            if is_excluded(ask.out.get(id), now) {
-                if ask.out.get(id).is_some_and(|o| o.is_failed() || o.is_paused()) {
-                    failed = true;
-                } else {
+            match ask.out.get(id) {
+                Some(Out::Full(_)) => {
                     busy = true;
+                    continue;
                 }
-                continue;
+                out if is_excluded(out, now) => {
+                    failed = true;
+                    continue;
+                }
+                _ => {}
             }
             if st.open_until.get(id).is_some_and(|until| *until > now) {
                 failed = true;
@@ -1455,8 +1575,8 @@ impl Scheduler {
                     st.next += 1;
                     st.grants += 1;
                     let (group, stamp) = (st.queue[i].ask.group.clone(), st.grants);
-                    st.served.insert(group.clone(), stamp);
-                    st.held.insert(number, Held { provider: provider.clone(), group, since: now, counted_to: now });
+                    let prev = st.served.insert(group.clone(), stamp);
+                    st.held.insert(number, Held::new(provider.clone(), group, now, prev, stamp));
                     done.insert(ticket);
                     picks.push((ticket, Ok((provider, reason, number))));
                 }
@@ -1476,11 +1596,13 @@ impl Scheduler {
             }
             out
         };
-        // Sent once the lock is let go: a job gone meanwhile drops its grant,
-        // and its permit lets the provider go again.
+        // Sent once the lock is let go: a job gone meanwhile never took its
+        // grant, so its provider is let go again as for one nothing ran for.
         let granted = answers.iter().any(|(_, answer)| answer.is_ok());
         for (tx, answer) in answers {
-            let _ = tx.send(answer);
+            if let Err(Ok(grant)) = tx.send(answer) {
+                grant.discard_unstarted();
+            }
         }
         // A provider given has less room now.
         if granted {
@@ -1488,8 +1610,19 @@ impl Scheduler {
         }
     }
 
-    /// The first provider a waiting job may still run on.
+    /// The provider a waiting job waits on: past any that turned it away for
+    /// capacity, cools down or is skipped after failures, the one that may
+    /// take it but for its cap; else the first it may still run on.
     fn first_waiting(st: &State, ask: &Ask, now: Instant) -> Option<SandboxProviderId> {
+        if !ask.pinned {
+            let on = match Self::scan(st, ask, now, &HashMap::new(), true, usize::MAX) {
+                (Pick::Now(id, _), _) => Some(id),
+                (_, at_cap) => at_cap.map(|(first, _)| ask.candidates[first].clone()),
+            };
+            if on.is_some() {
+                return on;
+            }
+        }
         ask.candidates.iter().find(|id| !is_excluded(ask.out.get(*id), now) && st.providers.contains_key(*id)).cloned()
     }
 
@@ -1498,8 +1631,8 @@ impl Scheduler {
     /// reached, a dry run of [`Self::pump`] with the cap lifted says which
     /// jobs would start and where, each placed counting toward its
     /// provider's `max_jobs` for the jobs after it: those are held by the
-    /// cap, on that provider. Every other job waits on its first provider
-    /// it may still run on. Reads only.
+    /// cap, on that provider. Every other job waits on the one
+    /// [`Self::first_waiting`] says. Reads only.
     fn waiting_snapshot(&self, st: &State, now: Instant) -> Vec<(Option<SandboxProviderId>, bool)> {
         let mut placed: HashMap<u64, SandboxProviderId> = HashMap::new();
         if st.held.len() >= st.at_once {
@@ -1553,7 +1686,7 @@ impl Scheduler {
     }
 
     /// What a waiting job waits on, in a few words: the workspace's cap, or
-    /// its first provider's; for a job pinned to its provider, that and
+    /// its provider's ([`Self::first_waiting`]); for a job pinned to its provider, that and
     /// `; ` [`PINNED_WAITS`].
     pub fn waiting_on(&self, ticket: u64) -> String {
         let st = self.state();
@@ -1566,8 +1699,8 @@ impl Scheduler {
         }
         let now = Instant::now();
         let Some(entry) = st.queue.iter().find(|e| e.ticket == ticket) else { return all() };
-        let first = entry.ask.candidates.iter().find(|id| !is_excluded(entry.ask.out.get(*id), now) && st.providers.contains_key(*id));
-        let said = match first.and_then(|id| st.providers.get(id).map(|k| (id, k))) {
+        let first = Self::first_waiting(&st, &entry.ask, now);
+        let said = match first.as_ref().and_then(|id| st.providers.get(id).map(|k| (id, k))) {
             Some((id, known)) if is_cooling(&st, id, entry.ask.capacity_key.as_deref(), now) => format!("{} is out of capacity", known.name),
             Some((_, known)) => match known.limits.max_jobs() {
                 JobCap::Count(n) => format!("{} runs {n} jobs at once", known.name),
@@ -2357,6 +2490,278 @@ mod tests {
         // Somewhere else to go: the provider behind one out of capacity.
         let until = s.capacity_exhausted(&id(1));
         assert_eq!(s.elsewhere(&Ask { out: HashMap::from([(id(1), Out::Full(until))]), ..ask("b", &[1, 2]) }).ok(), Some(id(2)));
+    }
+
+    /// A, B (room by their caps) and C (one job, held): the scheduler, C's
+    /// holder and a job A and B turned away for capacity, their cooldowns
+    /// over, that waits.
+    fn turned_away_by_a_and_b(w: &Workspace) -> (Arc<Scheduler>, Grant, Waiting) {
+        let (s, _) = scheduler_paced(w, steady());
+        let holder = s.ask(pinned("holder", 3)).try_take().expect("C has room");
+        let over = Instant::now();
+        let mut waiting = s.ask(Ask { out: HashMap::from([(id(1), Out::Full(over)), (id(2), Out::Full(over))]), ..ask("a", &[1, 2, 3]) });
+        // The run loop's ticks past the cooldowns.
+        for _ in 0..3 {
+            s.configure(Some(w));
+        }
+        assert!(waiting.try_take().is_none() && waiting.refused().is_none(), "it waits");
+        (s, holder, waiting)
+    }
+
+    /// A job two providers turned away for capacity waits for the third, at
+    /// its cap, past their cooldowns: never given back to one with room by
+    /// its cap alone, it is said to wait on the third, and runs there.
+    #[tokio::test]
+    async fn a_job_turned_away_for_capacity_waits_for_the_next_past_the_cooldown() {
+        let w = workspace(None, &[limits(8, OverflowPolicy::AfterWait), limits(8, OverflowPolicy::WhenFull), limits(1, OverflowPolicy::AfterWait)]);
+        let (s, holder, mut waiting) = turned_away_by_a_and_b(&w);
+        assert_eq!(s.waiting_on(waiting.ticket()), "C runs 1 jobs at once");
+        assert_eq!(s.digest_summary().providers.iter().map(|p| p.queued).collect::<Vec<_>>(), [0, 0, 1]);
+        assert_eq!(s.status()["providers"].as_array().unwrap().iter().map(|p| p["queued"].as_u64().unwrap()).collect::<Vec<_>>(), [0, 0, 1]);
+        // A job neither turned away still runs on A.
+        assert_eq!(on(&s.ask(ask("b", &[1, 2, 3])).try_take().expect("A has room")), ('A', PlacementReason::Primary));
+        drop(holder);
+        assert_eq!(on(&waiting.try_take().expect("C's slot is free")), ('C', PlacementReason::Overflow));
+    }
+
+    /// Only one at its cap *behind* a provider that turned the job away
+    /// holds it back from that one: past its cooldown the job overflows to
+    /// it from the line of one ahead, as any newer job would.
+    #[tokio::test]
+    async fn a_job_turned_away_is_held_back_only_by_one_at_its_cap_behind() {
+        let (over, later) = (Instant::now(), Instant::now() + Duration::from_secs(60));
+        let overflow = |c: char| Some((c, PlacementReason::Overflow));
+        // Those at their cap, those that turned it away and until when,
+        // where it goes, and the one it is said to wait for.
+        let cases = [
+            (vec![1], vec![(2, over)], overflow('B'), ""),
+            (vec![1], vec![(2, later)], None, "A runs 1 jobs at once"),
+            (vec![1, 3], vec![(2, over)], None, "A runs 1 jobs at once"),
+            (vec![2], vec![(1, over), (3, over)], overflow('C'), ""),
+            (vec![2], vec![(1, over), (3, later)], None, "B runs 1 jobs at once"),
+            (vec![3], vec![(1, over), (2, over)], None, "C runs 1 jobs at once"),
+        ];
+        for (at_cap, full, goes, waits_on) in cases {
+            let w = workspace(None, &[1, 2, 3].map(|n| limits(if at_cap.contains(&n) { 1 } else { 8 }, OverflowPolicy::WhenFull)));
+            let (s, _) = scheduler_paced(&w, steady());
+            let _holders: Vec<Grant> = at_cap.iter().map(|n| s.ask(pinned("holder", *n)).try_take().expect("room")).collect();
+            // The third is one of its providers only in the cases with it.
+            let candidates: Vec<u8> = (1..=3).filter(|n| at_cap.contains(n) || full.iter().any(|(f, _)| f == n)).collect();
+            let mut waiting = s.ask(Ask { out: full.iter().map(|(n, until)| (id(*n), Out::Full(*until))).collect(), ..ask("a", &candidates) });
+            for _ in 0..3 {
+                s.configure(Some(&w));
+            }
+            let case = format!("at their cap {at_cap:?}, turned away by {full:?}");
+            if goes.is_none() {
+                assert_eq!(s.waiting_on(waiting.ticket()), waits_on, "{case}");
+            }
+            assert_eq!(waiting.try_take().map(|g| on(&g)), goes, "{case}");
+        }
+    }
+
+    /// A job past providers skipped after failures or cooling down is said to
+    /// wait on the one after them at its cap, whether one turned it away or
+    /// none did; with none after them, on the first of them.
+    #[tokio::test]
+    async fn a_job_past_failing_or_cooling_providers_is_said_to_wait_on_the_one_at_its_cap() {
+        let w = workspace(None, &[limits(8, OverflowPolicy::AfterWait), limits(8, OverflowPolicy::WhenFull), limits(1, OverflowPolicy::AfterWait)]);
+        for failing in [true, false] {
+            for turned_away in [true, false] {
+                let (s, _) = scheduler_paced(&w, steady());
+                let _holder = s.ask(pinned("holder", 3)).try_take().expect("C has room");
+                let skip = |n: u8| match failing {
+                    true => (0..s.pace().breaker_after).for_each(|_| s.failed(&id(n))),
+                    false => {
+                        s.capacity_exhausted(&id(n));
+                    }
+                };
+                skip(1);
+                let mut out = HashMap::new();
+                if turned_away {
+                    out.insert(id(2), Out::Full(Instant::now()));
+                } else {
+                    skip(2);
+                }
+                let mut waiting = s.ask(Ask { out: out.clone(), ..ask("a", &[1, 2, 3]) });
+                let case = format!("failing: {failing}, turned away: {turned_away}");
+                assert!(waiting.try_take().is_none() && waiting.refused().is_none(), "{case}");
+                assert_eq!(s.waiting_on(waiting.ticket()), "C runs 1 jobs at once", "{case}");
+                assert_eq!(s.digest_summary().providers.iter().map(|p| p.queued).collect::<Vec<_>>(), [0, 0, 1], "{case}");
+                let alone = s.ask(ask("b", &[1]));
+                assert!(s.waiting_on(alone.ticket()).starts_with("A "), "{case}: {}", s.waiting_on(alone.ticket()));
+            }
+        }
+    }
+
+    /// The one it waits for may take it no more: it asks one that turned it
+    /// away again, its cooldown over, rather than wait for ever.
+    #[tokio::test]
+    async fn a_job_turned_away_for_capacity_goes_back_once_no_other_may_take_it() {
+        for gone in ["removed", "never", "spent", "failing", "cooling"] {
+            let third = ProviderJobLimits { daily_minutes: Some(10), ..limits(1, OverflowPolicy::WhenFull) };
+            let mut w = workspace(None, &[limits(8, OverflowPolicy::AfterWait), limits(8, OverflowPolicy::WhenFull), third]);
+            let (s, _holder, mut waiting) = turned_away_by_a_and_b(&w);
+            w.rev = pill_proto::Revision(2);
+            match gone {
+                "removed" => w.sandbox_providers.retain(|p| p.id != id(3)),
+                "never" => {
+                    w.sandbox_jobs.providers.insert(id(3), limits(1, OverflowPolicy::Never));
+                }
+                "spent" => s.count_minutes(&id(3), 10.0),
+                "failing" => (0..s.pace().breaker_after).for_each(|_| s.failed(&id(3))),
+                _ => {
+                    s.capacity_exhausted(&id(3));
+                }
+            }
+            s.configure(Some(&w));
+            assert_eq!(on(&waiting.try_take().unwrap_or_else(|| panic!("C {gone}: A again"))), ('A', PlacementReason::Primary), "{gone}");
+        }
+        // Nor while C is taken as paused.
+        let w = workspace(None, &[limits(8, OverflowPolicy::AfterWait), limits(8, OverflowPolicy::WhenFull), limits(1, OverflowPolicy::WhenFull)]);
+        let (s, _) = scheduler(&w);
+        let over = Instant::now();
+        let paused = Ask { out: HashMap::from([(id(1), Out::Full(over)), (id(2), Out::Full(over)), (id(3), Out::Paused(over + Duration::from_secs(60)))]), ..ask("a", &[1, 2, 3]) };
+        assert_eq!(on(&s.ask(paused).try_take().expect("A again")), ('A', PlacementReason::Primary));
+        // Nor does one that takes no overflow wait for C.
+        let w = workspace(None, &[limits(8, OverflowPolicy::AfterWait), limits(8, OverflowPolicy::WhenFull), limits(1, OverflowPolicy::WhenFull)]);
+        let (s, _) = scheduler(&w);
+        let own = Ask { overflow: false, out: HashMap::from([(id(1), Out::Full(Instant::now()))]), ..ask("a", &[1, 3]) };
+        assert_eq!(on(&s.ask(own).try_take().expect("A again")), ('A', PlacementReason::Primary));
+    }
+
+    /// Every provider turned the job away for capacity: nowhere else, though
+    /// an earlier one's cooldown ended while a later one took long to say
+    /// so. One not yet asked is still somewhere to go.
+    #[tokio::test]
+    async fn elsewhere_never_names_one_that_turned_the_job_away_though_its_cooldown_is_over() {
+        let w = workspace(None, &[limits(8, OverflowPolicy::WhenFull), limits(8, OverflowPolicy::WhenFull), limits(8, OverflowPolicy::WhenFull)]);
+        let (s, _) = scheduler(&w);
+        let (over, later) = (Instant::now(), Instant::now() + Duration::from_secs(60));
+        let mut turned = Ask { out: HashMap::from([(id(1), Out::Full(over)), (id(2), Out::Full(over))]), ..ask("a", &[1, 2, 3]) };
+        assert_eq!(s.elsewhere(&turned), Ok(id(3)));
+        turned.out.insert(id(3), Out::Full(later));
+        assert_eq!(s.elsewhere(&turned), Err(Vec::new()));
+        turned.out.insert(id(3), Out::Failed);
+        assert_eq!(s.elsewhere(&turned), Err(Vec::new()));
+    }
+
+    /// A group whose job was given a provider that then turned it away keeps
+    /// its place: it goes ahead of one asking after it, where a job that ran
+    /// would have put it behind.
+    #[tokio::test]
+    async fn a_grant_nothing_ran_for_never_costs_its_group_its_turn() {
+        for (ran, first) in [(false, "a"), (true, "b")] {
+            let w = workspace(None, &[limits(1, OverflowPolicy::Never)]);
+            let (s, _) = scheduler(&w);
+            let given = s.ask(ask("a", &[1])).try_take().expect("room");
+            if ran {
+                drop(given);
+            } else {
+                given.discard_unstarted();
+            }
+            assert_eq!(s.running().0, 0, "its room is let go");
+            let holder = s.ask(ask("holder", &[1])).try_take().expect("room");
+            let mut a = s.ask(waited(ask("a", &[1]), 20));
+            let mut b = s.ask(waited(ask("b", &[1]), 10));
+            drop(holder);
+            let went = if a.try_take().is_some() { "a" } else { "b" };
+            assert_eq!(went, first, "ran: {ran}");
+            assert!(ran || b.try_take().is_some(), "a's room, let go, goes to b");
+        }
+    }
+
+    /// A provider given to a job that leaves before it takes it, or left
+    /// already, is let go as one nothing ran for: its group keeps its turn.
+    #[tokio::test]
+    async fn a_grant_never_taken_never_costs_its_group_its_turn() {
+        let w = workspace(None, &[limits(1, OverflowPolicy::Never)]);
+        let (s, _) = scheduler(&w);
+        let served = || s.state().served.get("a").copied();
+        let untaken = s.ask(ask("a", &[1]));
+        assert_eq!((s.running().0, served()), (1, Some(1)), "given");
+        drop(untaken);
+        assert_eq!((s.running().0, served()), (0, None), "left before it took it");
+        // Seen given, still not taken.
+        let mut seen = s.ask(ask("a", &[1]));
+        seen.ready().await.expect("given");
+        drop(seen);
+        assert_eq!((s.running().0, served()), (0, None));
+        // Gone as it is given: nobody hears of it.
+        let holder = s.ask(ask("holder", &[1])).try_take().expect("room");
+        let mut gone = s.ask(ask("a", &[1]));
+        gone.rx.close();
+        drop(holder);
+        assert_eq!((s.running().0, served()), (0, None), "nobody to take it");
+        // Taken and let go, it ran.
+        drop(s.ask(ask("a", &[1])).try_take().expect("room"));
+        assert!(served().is_some());
+    }
+
+    /// Several of a group's grants given back, in either order, leave its
+    /// turn as it was before them all; one that ran keeps its own.
+    #[tokio::test]
+    async fn grants_given_back_in_any_order_restore_the_turn_before_them() {
+        let w = workspace(None, &[limits(8, OverflowPolicy::Never)]);
+        let (s, _) = scheduler(&w);
+        let give = || s.ask(ask("a", &[1])).try_take().expect("room");
+        let served = || s.state().served.get("a").copied();
+        for before in [None, Some(1)] {
+            if before.is_some() {
+                s.state().grants = 0;
+                drop(give());
+            }
+            assert_eq!(served(), before);
+            for earlier_first in [true, false] {
+                let (one, two) = (give(), give());
+                let (x, y) = if earlier_first { (one, two) } else { (two, one) };
+                x.discard_unstarted();
+                y.discard_unstarted();
+                assert_eq!(served(), before, "{earlier_first}");
+            }
+        }
+        let (one, two) = (give(), give());
+        let latest = served();
+        one.discard_unstarted();
+        drop(two);
+        assert_eq!(served(), latest, "the later one ran");
+        // One reattached never took a turn, so has none to give back.
+        s.attach(id(1), "a".into()).discard_unstarted();
+        assert_eq!(served(), latest);
+    }
+
+    /// The minutes a job held a provider that then turned it away, counted
+    /// on every tick meanwhile, are given back; those of a job that ran
+    /// beside it are kept.
+    #[tokio::test]
+    async fn a_grant_nothing_ran_for_gives_its_minutes_back() {
+        let w = workspace(None, &[limits(8, OverflowPolicy::Never)]);
+        let (s, _) = scheduler(&w);
+        let used = || {
+            let st = s.state();
+            [&st.used.day_s, &st.used.month_s].map(|u| (u.get(id(1).as_str()).copied().unwrap_or(0.0) / 60.0).round())
+        };
+        let (turned, ran) = (s.ask(ask("a", &[1])).try_take().unwrap(), s.ask(ask("b", &[1])).try_take().unwrap());
+        let (now, wall) = (Instant::now(), crate::now_ms());
+        for minutes in [5, 10] {
+            let mut st = s.state();
+            s.count(&mut st, now + Duration::from_secs(minutes * 60), wall);
+        }
+        assert_eq!(used(), [20.0, 20.0]);
+        turned.discard_unstarted();
+        assert_eq!(used(), [10.0, 10.0]);
+        // A new day since: only what was counted in it is given back.
+        let next = s.ask(ask("a", &[1])).try_take().unwrap();
+        for (minutes, days) in [(20, 0), (25, 40)] {
+            let mut st = s.state();
+            s.count(&mut st, now + Duration::from_secs(minutes * 60), wall + days * 86_400_000);
+        }
+        assert_eq!(used(), [10.0, 10.0], "5 each, of the new day and month");
+        {
+            let mut st = s.state();
+            Scheduler::forget_unstarted(&mut st, next.permit.number);
+        }
+        assert_eq!(used(), [5.0, 5.0]);
+        drop((ran, next));
     }
 
     /// A job whose providers were all removed while it waited is told so,

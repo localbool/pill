@@ -2200,6 +2200,19 @@ fn let_go_of_pauses(sandboxes: &Sandboxes, out: &mut HashMap<pill_proto::Sandbox
     unpaused
 }
 
+/// From when a job that asked at `asked_at` was in line behind other jobs
+/// for one of `on`, and no longer waiting out its own backoff
+/// (`not_before`), nor their cooldowns: those it was told itself (`out`),
+/// and those `cooling` as it asked.
+fn in_line_from(asked_at: tokio::time::Instant, not_before: Option<tokio::time::Instant>, out: &HashMap<pill_proto::SandboxProviderId, crate::placement::Out>, cooling: &HashMap<pill_proto::SandboxProviderId, tokio::time::Instant>, on: &[&pill_proto::SandboxProviderId]) -> tokio::time::Instant {
+    let told = on.iter().filter_map(|id| match out.get(*id) {
+        Some(crate::placement::Out::Full(until)) => Some(*until),
+        _ => None,
+    });
+    let cooled = on.iter().filter_map(|id| cooling.get(*id).copied());
+    told.chain(cooled).chain(not_before).fold(asked_at, std::cmp::Ord::max)
+}
+
 /// Whether a provider a job passes over as paused was said not to be since.
 fn pause_is_over(sandboxes: &Sandboxes, provider: &pill_proto::SandboxProviderId, pauses: &HashMap<pill_proto::SandboxProviderId, HeldPause>) -> bool {
     pauses.get(provider).is_none_or(|held| sandboxes.provider_unpaused(provider) > held.unpaused)
@@ -5121,7 +5134,8 @@ impl Jobs {
             // asks again once they cooled down, a while longer each
             // time, keeping those that failed it, or that are taken as paused
             // for now, passed over, and fails only past the longest it keeps
-            // asking since it was first turned away. None: it fails now. The
+            // asking since it was first turned away (its time in line behind
+            // other jobs left out). None: it fails now. The
             // provider's words (`why`, the latest it said out of capacity) are
             // said the first time and whenever they change from those said last
             // (`said`), never again alike.
@@ -5184,11 +5198,27 @@ impl Jobs {
                     }
                     std::future::pending::<()>().await;
                 };
+                let asked_at = tokio::time::Instant::now();
+                // As it asks: one another job starts later is met in line.
+                let cooling = scheduler.cooling_until(candidates.iter().map(|p| &p.id), capacity_key.as_deref());
                 let given = tokio::select! {
                     biased;
-                    given = self.wait_for_provider(&setup, row, ask_now(&out, not_before), stop) => given,
-                    () = unpaused => continue,
+                    given = self.wait_for_provider(&setup, row, ask_now(&out, not_before), stop) => Some(given),
+                    () = unpaused => None,
                 };
+                // Its time in line behind other jobs is never part of how
+                // long it keeps asking those out of capacity, or a long line
+                // would leave it none should the one it waited for turn it
+                // away. Its own backoff and the cooldowns it sat out are.
+                if let Some(first) = first_full {
+                    let on: Vec<&pill_proto::SandboxProviderId> = match &given {
+                        Some(Ok(grant)) => vec![&grant.provider],
+                        // Unpaused first: past every one's cooldown.
+                        _ => candidates.iter().map(|p| &p.id).collect(),
+                    };
+                    first_full = Some(first + in_line_from(asked_at, not_before, &out, &cooling, &on).elapsed());
+                }
+                let Some(given) = given else { continue };
                 let grant = match given {
                     Ok(grant) => grant,
                     Err(Unplaced::End(end)) => break end,
@@ -5204,7 +5234,10 @@ impl Jobs {
                 drop(spooled.permit.take());
                 // Asked again and given one: its next waits are said again.
                 not_before = None;
-                let Some(at) = candidates.iter().position(|p| p.id == grant.provider) else { break JobEnd::failed("its provider is gone".into()) };
+                let Some(at) = candidates.iter().position(|p| p.id == grant.provider) else {
+                    grant.discard_unstarted();
+                    break JobEnd::failed("its provider is gone".into());
+                };
                 let provider = &candidates[at];
                 // Seen paused (again) meanwhile, by another job or a thread's
                 // sandbox: not asked while the job may wait for one that was
@@ -5227,7 +5260,7 @@ impl Jobs {
                             // Not asked by this job: held, never `Failed`.
                             out.insert(provider.id.clone(), held.again(seen, false, setup.sandboxes.pause_ttl(), scheduler.pace().requeue_most));
                             printed(JobStream::Stderr, format!("sandbox: {} is {still}paused by its operator ({}); waiting for another provider\n", hide(&provider.name), one_line(&hide(&reason), CAPACITY_WHY_MOST)));
-                            drop(grant);
+                            grant.discard_unstarted();
                             continue;
                         }
                     }
@@ -5269,7 +5302,7 @@ impl Jobs {
                         failed.push(why.clone());
                         scheduler.failed(&provider.id);
                         out.insert(provider.id.clone(), Out::Failed);
-                        drop(grant);
+                        grant.discard_unstarted();
                         let skipped = if pinned {
                             Vec::new()
                         } else {
@@ -5309,7 +5342,7 @@ impl Jobs {
                         let why = hide(&why);
                         failed.push(why.clone());
                         out.insert(provider.id.clone(), Out::Failed);
-                        drop(grant);
+                        grant.discard_unstarted();
                         let skipped = if pinned {
                             Vec::new()
                         } else {
@@ -5394,13 +5427,13 @@ impl Jobs {
                 // failed over). One read for each sandbox made.
                 if self.job_owner_gone(row).await {
                     printed(JobStream::Stderr, OWNER_GONE_LINE.into());
-                    drop(grant);
+                    grant.discard_unstarted();
                     break JobEnd::stopped();
                 }
                 // Nor for one whose secrets the owner took back, or whose
                 // unlock lapsed, while it waited.
                 if let Err(why) = self.unlocks_stand(placed).await {
-                    drop(grant);
+                    grant.discard_unstarted();
                     break JobEnd::not_given(&why);
                 }
                 if let Some(sandbox) = &asked.sandbox {
@@ -5409,7 +5442,7 @@ impl Jobs {
                     // never run in, so no retry destroys it under the job.
                     if let Some(why) = doomed_sandbox_refusal(&setup.ledger, &provider.id, sandbox) {
                         printed(JobStream::Stderr, format!("{why}\n"));
-                        drop(grant);
+                        grant.discard_unstarted();
                         break JobEnd::failed(why);
                     }
                     // Its time ran while it waited for its turn: a sandbox a
@@ -5418,12 +5451,12 @@ impl Jobs {
                     // so the provider never ends it under the job.
                     if let Some(why) = self.kept_outlived(&provider.id, sandbox, asked).await {
                         printed(JobStream::Stderr, format!("{why}\n"));
-                        drop(grant);
+                        grant.discard_unstarted();
                         break JobEnd::failed(why);
                     }
                     // Its secrets, last: the sandbox is there, and its turn.
                     if let Err(end) = Box::pin(self.secrets_given(row, placed, stop, &mut leased_env, &leased_hidden, &mut run)).await {
-                        drop(grant);
+                        grant.discard_unstarted();
                         break end;
                     }
                     let until = crate::sandboxes::job_deadline(asked);
@@ -5437,7 +5470,7 @@ impl Jobs {
                 // locked): said now, before a sandbox is made for nothing.
                 if leased_env.is_none() {
                     if let Err(why) = Box::pin(self.leases_ready(&row.thread, &placed.leased)).await {
-                        drop(grant);
+                        grant.discard_unstarted();
                         break JobEnd::not_given(&why);
                     }
                 }
@@ -5599,12 +5632,13 @@ impl Jobs {
                             setup.sandboxes.forget_lists(provider);
                         }
                         failed.push(crate::sandboxes::could_not_make(&run, &err));
-                        drop(grant);
                         // Stopped while it was being made: no other is tried.
                         if *stop.borrow() {
+                            grant.discard_unstarted();
                             break JobEnd::stopped();
                         }
                         if !err.failover_eligible() {
+                            grant.discard_unstarted();
                             break JobEnd::failed(all_failed(&once_each(&failed)));
                         }
                         if out_of_capacity(&err) {
@@ -5630,6 +5664,10 @@ impl Jobs {
                             scheduler.failed(&provider.id);
                             out.insert(provider.id.clone(), Out::Failed);
                         }
+                        // Let go once its cooldown or failure is told: the
+                        // next in line is never given it just to be turned
+                        // away too.
+                        grant.discard_unstarted();
                         let skipped = if pinned {
                             Vec::new()
                         } else {
@@ -6245,10 +6283,10 @@ impl Jobs {
         }
         let mut tick = tokio::time::interval_at(since + setup.progress_every, setup.progress_every);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let grant = loop {
+        loop {
             tokio::select! {
-                got = waiting.granted() => match got {
-                    Ok(grant) => break grant,
+                got = waiting.ready() => match got {
+                    Ok(()) => break,
                     Err(crate::placement::NoGrant::Refused(why)) => return Err(Unplaced::Refused(why)),
                     Err(crate::placement::NoGrant::Gone) => return Err(Unplaced::End(JobEnd::failed("This hub runs no sandbox jobs any more".into()))),
                 },
@@ -6264,10 +6302,11 @@ impl Jobs {
                     self.printed(&row.id, JobStream::Stderr, format!("sandbox: still waiting ({running} running, the longest for {}; {} waiting ahead)\n", spoken(longest), setup.scheduler.ahead(waiting.ticket())));
                 }
             }
-        };
+        }
         // A guard: the hub stops a waiting job through its stop, so this holds
         // only for a record changed without the hub knowing. Ended while it
-        // waited, its slot goes to the next at once (the grant is dropped).
+        // waited, its slot goes to the next at once: not taken yet, it is let
+        // go with `waiting` (so too should this wait be given up here).
         let ended = self.states(vec![row.id.clone()]).await.get(&row.id).copied().flatten().is_some_and(|s| s.ended());
         // Its thread archived or removed while it waited: nothing is made
         // for it, and its slot goes to the next at once.
@@ -6282,7 +6321,7 @@ impl Jobs {
             let waited = since.elapsed().as_secs();
             self.printed(&row.id, JobStream::Stderr, format!("sandbox: a slot is free after {}m {:02}s of waiting\n", waited / 60, waited % 60));
         }
-        Ok(grant)
+        waiting.try_take().ok_or_else(|| Unplaced::End(JobEnd::failed("This hub runs no sandbox jobs any more".into())))
     }
 
     /// A sandbox job runs, on the provider it was placed on and why: the
@@ -12474,6 +12513,209 @@ esac
         assert!(text.contains("sandbox: Secondary is paused by its operator (provider_paused: create: secondary is paused); waiting for another provider\n"), "{text}");
         assert!(text.contains("sandbox: on Tertiary (overflow)\n") && text.contains("ran\n"), "{text}");
         assert_eq!((creates(&primary), creates(&secondary), lines(&tertiary.join("made")).len()), (1, 0, 1), "{text}");
+    }
+
+    /// Three providers at `pace`, Tertiary's one slot held until the gate
+    /// goes, and a job Primary (failing with `code`) and Secondary (out of
+    /// capacity) turned away, waiting in line for Tertiary.
+    #[cfg(target_os = "linux")]
+    async fn in_line_for_tertiary(w: &mut World, pace: SandboxPace, code: &str) -> (Arc<Jobs>, [std::path::PathBuf; 3], std::path::PathBuf, JobId, JobId) {
+        let named = [("Primary", PRIMARY_SECRET), ("Secondary", SECONDARY_SECRET), ("Tertiary", "tertiary-secret")];
+        let (jobs, dirs, _) = w.providers_pausing(named, pace, crate::sandboxes::PROVIDER_PAUSE_TTL).await;
+        let third = w.provider_id("Tertiary").await;
+        let set: Command = serde_json::from_value(json!({ "name": "sandbox_provider.update", "args": { "provider": third, "max_jobs": 1 } })).unwrap();
+        assert!(matches!(w.member(set).await, pill_proto::Output::Done));
+        let gate = w.dir.join("tertiary-gate");
+        std::fs::write(&gate, "").unwrap();
+        let holder = w.sandbox_job(&held_while(&gate), json!({ "provider": third, "upload": false })).await;
+        jobs.start(holder.clone()).await;
+        until("the holder is made", || lines(&dirs[2].join("made")).len() == 1).await;
+        create_fails(&dirs[0], code, "primary says no");
+        create_fails(&dirs[1], "capacity_exhausted", "secondary is full");
+        let job = w.sandbox_job("echo ran", json!({ "upload": false })).await;
+        jobs.start(job.clone()).await;
+        until("it waits for Tertiary", || all_text(&jobs, &job).contains("sandbox: waiting for a free slot (Tertiary runs 1 jobs at once; ")).await;
+        (jobs, dirs, gate, holder, job)
+    }
+
+    /// A job failed over past providers out of capacity waits in line for
+    /// the next, at its cap, long past their cooldowns: it asks none of them
+    /// again meanwhile, though each has room by its own cap, and runs on the
+    /// one it waited for.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_job_in_line_past_full_providers_never_asks_them_again_meanwhile() {
+        for code in ["unavailable", "capacity_exhausted"] {
+            let mut w = World::new(&format!("full-in-line-{code}")).await;
+            let pace = test_pace(SANDBOX_JOBS_AT_ONCE, WAIT_PROGRESS_EVERY);
+            let cooldown = pace.placement.cooldown;
+            let (jobs, [primary, secondary, tertiary], gate, holder, job) = in_line_for_tertiary(&mut w, pace, code).await;
+            tokio::time::sleep(cooldown * 10).await;
+            let text = all_text(&jobs, &job);
+            assert_eq!((creates(&primary), creates(&secondary), creates(&tertiary)), (1, 1, 1), "{code}: {text}");
+            assert!(text.contains("; failing over to Tertiary\n") && !text.contains("a slot is free after"), "{code}: {text}");
+            std::fs::remove_file(&gate).unwrap();
+            let row = w.ended(&job).await;
+            let text = all_text(&jobs, &job);
+            assert_eq!(row.state, JobState::Done, "{code}: {text} {:?}", row.log);
+            assert!(text.contains("sandbox: on Tertiary (overflow)\n") && text.contains("ran\n") && !text.contains("asking again in "), "{code}: {text}");
+            assert_eq!((creates(&primary), creates(&secondary), lines(&tertiary.join("made")).len()), (1, 1, 2), "{code}: {text}");
+            assert_eq!(w.ended(&holder).await.state, JobState::Done);
+        }
+    }
+
+    /// Its wait in line is no part of how long a job keeps asking providers
+    /// out of capacity: turned away by the one it waited for longer than
+    /// that, it asks again rather than fail at once.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_job_turned_away_after_a_long_wait_in_line_still_asks_again() {
+        let mut w = World::new("full-after-line").await;
+        let mut pace = test_pace(SANDBOX_JOBS_AT_ONCE, WAIT_PROGRESS_EVERY);
+        pace.placement.requeue_most = Duration::from_secs(4);
+        let most = pace.placement.requeue_most;
+        let (jobs, [_, _, tertiary], gate, holder, job) = in_line_for_tertiary(&mut w, pace, "unavailable").await;
+        // Full once, as it comes free.
+        full_once(&tertiary, &w.dir.join("no-gate"));
+        tokio::time::sleep(most + Duration::from_millis(500)).await;
+        std::fs::remove_file(&gate).unwrap();
+        let row = w.ended(&job).await;
+        let text = all_text(&jobs, &job);
+        assert_eq!(row.state, JobState::Done, "{text} {:?}", row.log);
+        assert!(text.contains("asking again in ") && text.contains("ran\n"), "{text}");
+        assert_eq!((creates(&tertiary), lines(&tertiary.join("made")).len()), (3, 2), "{text}");
+        assert_eq!(w.ended(&holder).await.state, JobState::Done);
+    }
+
+    /// A provider's `create` that says it is out of capacity once, once
+    /// `gate` is gone: the file removes itself.
+    #[cfg(target_os = "linux")]
+    fn full_once(dir: &std::path::Path, gate: &std::path::Path) {
+        std::fs::write(dir.join("create-fails"), format!("rm -f \"$(dirname \"$0\")/create-fails\"\n{}\necho '{{\"error\":{{\"code\":\"capacity_exhausted\",\"message\":\"full\"}}}}'\n", held_while(gate))).unwrap();
+    }
+
+    /// A job in line for its first provider, at its cap, turned away once by
+    /// the one behind it, asks that one again past its cooldown: it never
+    /// waits out the line while newer jobs overflow past it.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_job_in_line_for_its_first_provider_asks_a_full_one_behind_it_again() {
+        let mut w = World::new("line-ahead-of-full").await;
+        let (jobs, primary, secondary, _) = w.two_providers().await;
+        let (first, second) = (w.provider_id("Primary").await, w.provider_id("Secondary").await);
+        for (provider, set) in [(&first, json!({ "max_jobs": 1 })), (&second, json!({ "overflow": "when_full" }))] {
+            let mut args = set;
+            args["provider"] = json!(provider);
+            let set: Command = serde_json::from_value(json!({ "name": "sandbox_provider.update", "args": args })).unwrap();
+            assert!(matches!(w.member(set).await, pill_proto::Output::Done));
+        }
+        let gate = w.dir.join("primary-gate");
+        std::fs::write(&gate, "").unwrap();
+        let holder = w.sandbox_job(&held_while(&gate), json!({ "provider": first, "upload": false })).await;
+        jobs.start(holder.clone()).await;
+        until("the holder is made", || lines(&primary.join("made")).len() == 1).await;
+        full_once(&secondary, &w.dir.join("no-gate"));
+        let job = w.sandbox_job("echo ran", json!({ "upload": false })).await;
+        jobs.start(job.clone()).await;
+        // Ended while Primary is still held.
+        let row = w.ended(&job).await;
+        let text = all_text(&jobs, &job);
+        assert_eq!(row.state, JobState::Done, "{text} {:?}", row.log);
+        assert!(text.contains("; failing over to Primary\n") && text.contains("ran\n"), "{text}");
+        assert_eq!(text.matches("sandbox: on Secondary (overflow)\n").count(), 2, "{text}");
+        assert_eq!((creates(&primary), creates(&secondary)), (1, 2), "{text}");
+        assert!(!w.row(&holder).await.state.ended());
+        std::fs::remove_file(&gate).unwrap();
+        assert_eq!(w.ended(&holder).await.state, JobState::Done);
+    }
+
+    /// A job asking a full provider again, then in line behind that one's
+    /// cap for longer than a job keeps asking, still asks again should it be
+    /// turned away then: pinned there, or with no other provider left.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_job_asking_again_never_spends_its_time_to_ask_in_line() {
+        for pinned in [true, false] {
+            let mut w = World::new(&format!("asking-again-in-line-{pinned}")).await;
+            let mut pace = test_pace(SANDBOX_JOBS_AT_ONCE, WAIT_PROGRESS_EVERY);
+            pace.placement.requeue_most = Duration::from_secs(4);
+            let most = pace.placement.requeue_most;
+            let (jobs, primary, secondary, _) = w.two_providers_paced(pace).await;
+            let first = w.provider_id("Primary").await;
+            let set: Command = serde_json::from_value(json!({ "name": "sandbox_provider.update", "args": { "provider": first, "max_jobs": 1 } })).unwrap();
+            assert!(matches!(w.member(set).await, pill_proto::Output::Done));
+            create_fails(&secondary, "unavailable", "secondary is down");
+            let gate = w.dir.join("full-gate");
+            std::fs::write(&gate, "").unwrap();
+            full_once(&primary, &gate);
+            let sandbox = if pinned { json!({ "provider": first, "upload": false }) } else { json!({ "upload": false }) };
+            let job = w.sandbox_job("echo ran", sandbox).await;
+            jobs.start(job.clone()).await;
+            until("Primary is asked", || creates(&primary) == 1).await;
+            // Primary's one slot is another's from before the job is turned
+            // away until long after it would ask again.
+            let held = jobs.sandboxes.get().unwrap().scheduler.attach(first.clone(), "another".into());
+            std::fs::remove_file(&gate).unwrap();
+            until("it asks again", || all_text(&jobs, &job).contains("asking again in ")).await;
+            tokio::time::sleep(most + Duration::from_millis(1_500)).await;
+            assert_eq!(creates(&primary), 1, "{pinned}: {}", all_text(&jobs, &job));
+            full_once(&primary, &gate);
+            drop(held);
+            let row = w.ended(&job).await;
+            let text = all_text(&jobs, &job);
+            assert_eq!(row.state, JobState::Done, "{pinned}: {text} {:?}", row.log);
+            assert_eq!(text.matches("asking again in ").count(), 2, "{pinned}: {text}");
+            assert_eq!((creates(&primary), creates(&secondary)), (3, usize::from(!pinned)), "{pinned}: {text}");
+        }
+    }
+
+    /// A full provider's cooldown a job sits out, the other passed over as
+    /// paused, is part of how long it keeps asking: it is in no line then.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_cooldown_sat_out_is_part_of_how_long_a_job_keeps_asking() {
+        let mut w = World::new("cooldown-counts").await;
+        let mut pace = test_pace(SANDBOX_JOBS_AT_ONCE, WAIT_PROGRESS_EVERY);
+        // Asked at 0, 3 (past its cooldown) and 6 s (past the backoff), then
+        // for as long as it may; the first 3 s left out, once more at 12 s.
+        pace.placement.cooldown = Duration::from_secs(3);
+        pace.placement.requeue_most = Duration::from_secs(5);
+        let (jobs, primary, secondary, _) = w.two_providers_paced(pace).await;
+        let second = w.provider_id("Secondary").await;
+        let gate = w.dir.join("full-gate");
+        std::fs::write(&gate, "").unwrap();
+        std::fs::write(primary.join("create-fails"), format!("{}\necho '{{\"error\":{{\"code\":\"capacity_exhausted\",\"message\":\"primary is full\"}}}}'\n", held_while(&gate))).unwrap();
+        let job = w.sandbox_job("echo ran", json!({ "upload": false })).await;
+        jobs.start(job.clone()).await;
+        until("Primary is asked", || creates(&primary) == 1).await;
+        jobs.sandboxes.get().unwrap().sandboxes.note_provider_paused(&second, "provider_paused: create: secondary is paused");
+        std::fs::remove_file(&gate).unwrap();
+        let row = w.ended(&job).await;
+        let text = all_text(&jobs, &job);
+        assert_eq!(row.state, JobState::Done, "{text} {:?}", row.log);
+        assert!(text.contains("sandbox: no other provider took it; asking Secondary though lately paused by its operator\n"), "{text}");
+        assert_eq!((creates(&primary), creates(&secondary), text.matches("asking again in ").count()), (3, 1, 1), "{text}");
+    }
+
+    /// Only time in line counts as such: from the last of when it asked, its
+    /// backoff's end, and the cooldowns of the one it waited for.
+    #[test]
+    fn a_job_is_in_line_once_its_backoff_and_the_cooldowns_are_over() {
+        use crate::placement::Out;
+        let id = |n: u8| pill_proto::SandboxProviderId::parse(&format!("sbx_01JD00000000000000000000{n:02}")).unwrap();
+        let (a, b) = (id(1), id(2));
+        let asked = tokio::time::Instant::now();
+        let at = |s: u64| asked + Duration::from_secs(s);
+        let (none, no_out) = (HashMap::new(), HashMap::new());
+        assert_eq!(in_line_from(asked, None, &no_out, &none, &[&a]), asked);
+        assert_eq!(in_line_from(at(5), Some(at(3)), &no_out, &none, &[&a]), at(5), "a backoff over before it asked");
+        assert_eq!(in_line_from(asked, Some(at(3)), &no_out, &none, &[&a]), at(3));
+        let out = HashMap::from([(a.clone(), Out::Full(at(7))), (b.clone(), Out::Paused(at(90)))]);
+        assert_eq!(in_line_from(asked, Some(at(3)), &out, &none, &[&a]), at(7), "it sat out what it was told itself");
+        assert_eq!(in_line_from(asked, None, &out, &none, &[&b]), asked, "never another's, nor a pause");
+        let cooling = HashMap::from([(b.clone(), at(9))]);
+        assert_eq!(in_line_from(asked, None, &out, &cooling, &[&b]), at(9), "nor what another job was told");
+        assert_eq!(in_line_from(asked, None, &out, &cooling, &[&a, &b]), at(9), "not given one: the last of all");
     }
 
     /// One passed over so was never asked by the job: it is still asked, as
