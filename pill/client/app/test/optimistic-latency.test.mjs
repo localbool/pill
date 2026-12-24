@@ -704,7 +704,14 @@ const LISTED = `[...document.querySelectorAll('.col section[aria-label=Discussio
 /** The toasts up now, with their tone. */
 const TOAST_CARDS = `[...document.querySelectorAll('.u-toasts .u-toast-item:not([data-leaving])')].map((e) => ({ t: e.querySelector('.u-toast-t')?.textContent.trim() ?? '', fault: e.matches('[data-tone=fault]') || !!e.querySelector('[data-tone=fault]') || /fault/.test(e.className) }))`;
 
-/** A project with discussions on screen, and one of them (not the first, so nothing pinned or running is picked). */
+/** A listed row's Settle button, by its exact name. */
+const settleButton = (title) => `[...document.querySelectorAll('.col button.stl')].find((b) => b.getAttribute('aria-label') === ${J(`Settle ${title}`)})`;
+
+/**
+ * A project with discussions on screen, and one of them: never pinned, snoozed or archived, an idle one if any is (just
+ * after launch the seeded ones may all be in a turn), and off the last slot shown when it can be, for a row coming back
+ * above that one folds it into "Show N more" (the list's cap).
+ */
 async function aDiscussion() {
   const threads = await hubRows(app.hub, "thread");
   const projects = (await hubRows(app.hub, "project")).filter((p) => p.state === "active");
@@ -713,9 +720,12 @@ async function aDiscussion() {
     await app.run(`__pill.go({ project: ${J(p.id)}, screen: { kind: "none" } })`);
     const shown = await app.until(`(() => { const l = (${LISTED}).filter((t) => !/^(Show \\d+ more|Show less)$/.test(t)); return l.length >= 3 && l; })()`, 15_000).catch(() => null);
     if (!shown) continue;
-    const title = shown[shown.length - 1];
-    const row = threads.find((t) => t.project === p.id && t.title === title);
-    if (row && !row.pinned && !row.snoozed_until) return { project: p.id, title, id: row.id };
+    const free = (idle) => (title) => threads.find((t) => t.project === p.id && t.title === title && t.state !== "archived" && !t.pinned && !t.snoozed_until && !(idle && (t.turn || t.state === "running")));
+    const pick = (idle) => shown.slice(0, -1).findLast(free(idle)) ?? shown.slice(-1).find(free(idle));
+    const title = pick(true) ?? pick(false);
+    if (!title) continue;
+    await app.until(`!!${settleButton(title)}`, 5_000);
+    return { project: p.id, title, id: free(false)(title).id };
   }
   throw new Error("no project with discussions listed");
 }
@@ -727,7 +737,7 @@ test("9: Settle held 900ms: out of the list and Undo up within 100ms, kept throu
   await noToasts();
   const d = await aDiscussion();
   proxy.hold("thread.archive", { delayMs: 900 });
-  const clicked = await sampleAfter(app, settleProbe(d.title), `() => document.querySelector('.col [aria-label="Settle ${d.title}"]').click()`, 25);
+  const clicked = await sampleAfter(app, settleProbe(d.title), `() => ${settleButton(d.title)}.click()`, 25);
   const cmd = await seen("thread.archive");
   assert.equal(cmd.args?.thread, d.id, J(cmd));
   await sleep(350);
@@ -742,6 +752,8 @@ test("9: Settle held 900ms: out of the list and Undo up within 100ms, kept throu
   assert.deepEqual(late, [], `settled and said from 100ms on, the whole wait and after: ${brief(late)}`);
   assert.equal((await threadOnHub(d.id))?.state, "archived", "the hub kept it");
   await hubCmd(app.hub, "thread.unarchive", { thread: d.id });
+  // Back on the page too: coming in later, it would fold away the row the next test picks (the list's cap).
+  await app.until(`__pill.the().row("thread", ${J(d.id)})?.state !== "archived" && (${LISTED}).includes(${J(d.title)}) && !!${settleButton(d.title)}`, 10_000);
   await app.run(`document.querySelectorAll('.u-toasts .u-toast-item:not([data-leaving]) .u-toast-x').forEach((x) => x.click())`);
 });
 
@@ -749,7 +761,7 @@ test("10: Settle refused after 600ms: settled while it waits, then back in the l
   await noToasts();
   const d = await aDiscussion();
   proxy.hold("thread.archive", { delayMs: 600, refuse: { reason: "Settling is held by the test" } });
-  const clicked = await sampleAfter(app, settleProbe(d.title), `() => document.querySelector('.col [aria-label="Settle ${d.title}"]').click()`, 25);
+  const clicked = await sampleAfter(app, settleProbe(d.title), `() => ${settleButton(d.title)}.click()`, 25);
   const cmd = await seen("thread.archive");
   await app.until(`(${LISTED}).includes(${J(d.title)}) && ${TOAST_CARDS}.some((x) => x.t === ${J(`Couldn't settle “${d.title}”`)})`, 10_000).catch(async (e) => {
     const rows = await stopSamples(app);
@@ -775,7 +787,7 @@ test("11: Settle then Undo while it is held: back within 100ms of Undo, no fault
   proxy.hold("thread.archive", { delayMs: 900 });
   // Held past the settle's release, so it reaches the hub after it, as one line in order carries them.
   proxy.hold("thread.unarchive", { delayMs: 900 });
-  await sampleAfter(app, settleProbe(d.title), `() => document.querySelector('.col [aria-label="Settle ${d.title}"]').click()`, 25);
+  await sampleAfter(app, settleProbe(d.title), `() => ${settleButton(d.title)}.click()`, 25);
   const settle = await seen("thread.archive");
   await app.until(`!(${LISTED}).includes(${J(d.title)}) && ${TOAST_CARDS}.some((x) => x.t === ${J(settledSaid(d.title))})`, 5_000);
   await sleep(150);
