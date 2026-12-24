@@ -354,7 +354,8 @@ const LEGACY_CARRY_ONS: &[&str] = &["Continue where you left off."];
 /// longest is tried first, so a shorter one a longer one starts with (an
 /// older default) never leaves the rest of the longer as someone's words.
 /// What a carry-on says of the asks its cut withdrew
-/// ([`is_withdrawn_asks_paragraph`]) is the hub's too: never kept.
+/// ([`is_withdrawn_asks_paragraph`]), and of the jobs its thread still has
+/// going ([`is_active_jobs_paragraph`]), is the hub's too: never kept.
 pub(super) fn hub_prompt_rest(text: &str, prompts: &[String]) -> Option<String> {
     let prompts: Vec<&str> = prompts.iter().map(String::as_str).collect();
     hub_prompt_rest_for(text, &prompts, true)
@@ -364,10 +365,7 @@ pub(super) fn hub_prompt_rest(text: &str, prompts: &[String]) -> Option<String> 
 /// with `include_legacy`: what follows the hub's words `text` starts with,
 /// `None` when it starts with none of them.
 pub(super) fn hub_prompt_rest_for(text: &str, prompts: &[&str], include_legacy: bool) -> Option<String> {
-    let legacy: &[&str] = if include_legacy { LEGACY_CARRY_ONS } else { &[] };
-    let mut known: Vec<&str> = prompts.iter().map(|prompt| prompt.trim()).chain(legacy.iter().copied()).filter(|prompt| !prompt.is_empty()).collect();
-    known.sort_unstable_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
-    known.dedup();
+    let known = known_carry_ons(prompts, include_legacy);
     let breaks = |c: char| c == '\n' || c == '\r';
     let mut rest = text.trim_start();
     let mut found = false;
@@ -383,8 +381,28 @@ pub(super) fn hub_prompt_rest_for(text: &str, prompts: &[&str], include_legacy: 
     }
     // Told apart on their trimmed words, kept as written: someone's
     // indentation and blank lines stay theirs (Minor 3).
-    let words: Vec<&str> = rest.split("\n\n").filter(|said| !known.contains(&said.trim()) && !is_withdrawn_asks_paragraph(said)).collect();
+    let words: Vec<&str> = rest.split("\n\n").filter(|said| !known.contains(&said.trim()) && !is_withdrawn_asks_paragraph(said) && !is_active_jobs_paragraph(said)).collect();
     Some(words.join("\n\n").trim_matches(breaks).trim_end().to_owned())
+}
+
+/// The hub's words a message may start with: `prompts`, trimmed, and
+/// [`LEGACY_CARRY_ONS`] too only with `include_legacy`; the longest first,
+/// never an empty one.
+fn known_carry_ons<'a>(prompts: &[&'a str], include_legacy: bool) -> Vec<&'a str> {
+    let legacy: &[&str] = if include_legacy { LEGACY_CARRY_ONS } else { &[] };
+    let mut known: Vec<&str> = prompts.iter().map(|prompt| prompt.trim()).chain(legacy.iter().copied()).filter(|prompt| !prompt.is_empty()).collect();
+    known.sort_unstable_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    known.dedup();
+    known
+}
+
+/// Where the hub's carry-on that `text` starts with ends in it, as
+/// [`hub_prompt_rest`] tells it: `None` when it starts with none of them.
+pub(super) fn leading_carry_on(text: &str, prompts: &[String]) -> Option<usize> {
+    let prompts: Vec<&str> = prompts.iter().map(String::as_str).collect();
+    let said = text.trim_start();
+    let prompt = known_carry_ons(&prompts, true).into_iter().find(|prompt| said.starts_with(prompt))?;
+    Some(text.len() - said.len() + prompt.len())
 }
 
 /// The hub's carry-ons, as `config` says them ([`Runner::carry_ons`]): what
@@ -3177,6 +3195,27 @@ mod tests {
         assert_eq!(hub_prompt_rest(&note, &prompts), None, "never a carry-on by itself");
         let noted = recovery_message("again-1".into(), format!("{transient}\n\n{note}"), 0);
         assert!(is_hub_carry_on(&noted, &prompts));
+    }
+
+    /// What a carry-on says of its thread's jobs still going is the hub's
+    /// too, alone or beside what its cut withdrew, cut once or twice: never
+    /// kept as someone's words, whose own around it are.
+    #[test]
+    fn what_a_carry_on_says_of_active_jobs_is_never_someones_words() {
+        let pickup = crate::config::RECOVERY_PICKUP_PROMPT;
+        let transient = "Your last turn failed before it finished: a passing error.";
+        let prompts = [pickup.to_owned(), transient.to_owned(), String::new()];
+        let jobs = format!("{ACTIVE_JOBS_HEADER}\n- `job_01ARZ3NDEKTSV4RRFFQ69G5FA1` (running) \u{2014} cargo test\n- `job_01ARZ3NDEKTSV4RRFFQ69G5FA2` (queued) \u{2014} make");
+        let asks = format!("{WITHDRAWN_ASKS_HEADER}\n- `ask_01ARZ3NDEKTSV4RRFFQ69G5FA1` \u{2014} May I tag the release?");
+        let rest = |text: String| hub_prompt_rest(&text, &prompts);
+        assert_eq!(rest(format!("{pickup}\n\n{jobs}")).as_deref(), Some(""), "a bare carry-on");
+        assert_eq!(rest(format!("{pickup}\n\n{jobs}\n\n{asks}")).as_deref(), Some(""), "beside what its cut withdrew");
+        assert_eq!(rest(format!("{pickup}\n\n{jobs}\n\n{asks}\n\n{transient}\n\n{asks}\n\n{jobs}\n\nShip it")).as_deref(), Some("Ship it"), "cut twice, a steer folded in");
+        assert_eq!(rest(format!("{pickup}\n\n{jobs}\n\n    let x = 1;")).as_deref(), Some("    let x = 1;"), "indentation after it stays");
+        let quoted = format!("Why did it say \"{ACTIVE_JOBS_HEADER}\"?");
+        assert_eq!(rest(format!("{pickup}\n\n{quoted}")).as_deref(), Some(quoted.as_str()), "quoting it is someone's");
+        assert_eq!(rest(jobs.clone()), None, "never a carry-on by itself");
+        assert!(is_hub_carry_on(&recovery_message("recover-1".into(), format!("{pickup}\n\n{jobs}"), 0), &prompts));
     }
 
     /// B69 FU3: a stop's let-go of a run again's put-back head spares only

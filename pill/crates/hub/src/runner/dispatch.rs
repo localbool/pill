@@ -1,7 +1,7 @@
 //! Starting turns: leases, nodes, dispatch, sources and what a node says it holds.
 
 use super::*;
-use pill_proto::AskFrom;
+use pill_proto::{AskFrom, Job, JobState};
 use std::collections::BTreeSet;
 
 /// The most providers in turn a turn waits for its sandbox to be made at
@@ -866,6 +866,76 @@ pub(super) fn is_withdrawn_asks_paragraph(paragraph: &str) -> bool {
     lines.peek().is_some() && lines.all(|line| line.starts_with("- `"))
 }
 
+/// The first line of what a carry-on says of the jobs its thread still has
+/// going ([`active_jobs_said`]): told apart by it as the hub's words, never
+/// someone's folded in ([`is_active_jobs_paragraph`]).
+pub(super) const ACTIVE_JOBS_HEADER: &str = "Jobs of this thread still queued or running from before the interruption (wait with `op_wait` or read with `job_output` instead of starting duplicates):";
+
+/// The most characters of a job's command a carry-on says.
+const ACTIVE_JOB_COMMAND_MOST: usize = 120;
+
+/// The words a carry-on adds for `jobs` of its thread: those queued or
+/// running that the thread did not stop itself, in id order, each command on
+/// one line and kept short; `None` when there is none. A turn cut as its
+/// `job_start` waited never read the job's id, and would start it again.
+pub(super) fn active_jobs_said(mut jobs: Vec<Job>) -> Option<String> {
+    jobs.retain(|job| matches!(job.state, JobState::Queued | JobState::Running) && !job.self_stopped);
+    if jobs.is_empty() {
+        return None;
+    }
+    jobs.sort_by(|a, b| a.id.cmp(&b.id));
+    jobs.dedup_by(|a, b| a.id == b.id);
+    let mut said = String::from(ACTIVE_JOBS_HEADER);
+    for job in &jobs {
+        let state = if job.state == JobState::Queued { "queued" } else { "running" };
+        let command: String = job.command.split(|c: char| c.is_whitespace() || c.is_control()).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
+        let short = match command.char_indices().nth(ACTIVE_JOB_COMMAND_MOST) {
+            Some(_) => format!("{}\u{2026}", command.chars().take(ACTIVE_JOB_COMMAND_MOST - 1).collect::<String>().trim_end()),
+            None => command,
+        };
+        said.push_str(&format!("\n- `{}` ({state}) \u{2014} {short}", job.id));
+    }
+    Some(said)
+}
+
+/// Whether `paragraph` (one of a message's, between blank lines) is what a
+/// carry-on says of its thread's jobs ([`active_jobs_said`]): its header
+/// line, then one or more lines each naming a job. Someone's words that
+/// only quote the header are never taken for it.
+pub(super) fn is_active_jobs_paragraph(paragraph: &str) -> bool {
+    let Some(after) = paragraph.trim().strip_prefix(ACTIVE_JOBS_HEADER) else {
+        return false;
+    };
+    let Some(lines) = after.strip_prefix("\r\n").or_else(|| after.strip_prefix('\n')) else {
+        return false;
+    };
+    let mut lines = lines.lines().peekable();
+    lines.peek().is_some() && lines.all(|line| line.starts_with("- `job_"))
+}
+
+/// The hub's carry-on `text` as it is handed: what it says of its thread's
+/// jobs (`note`, [`active_jobs_said`]) right after the prompt it starts with
+/// (one of `prompts`, or one an earlier hub wrote), before anyone's words
+/// folded in, so the hub's words come first; and any said in it before is
+/// gone, never said twice nor of a job that ended since. `text` as it is
+/// when it starts with none of them: not the hub's carry-on.
+pub(super) fn with_active_jobs(text: &str, prompts: &[String], note: Option<&str>) -> String {
+    let Some(prompt) = leading_carry_on(text, prompts) else { return text.to_owned() };
+    let (said, rest) = text.split_at(prompt);
+    let rest: Vec<&str> = rest.split("\n\n").filter(|paragraph| !is_active_jobs_paragraph(paragraph)).collect();
+    let rest = rest.join("\n\n");
+    let Some(note) = note else { return format!("{said}{rest}") };
+    // Always a paragraph of its own, whatever followed the prompt; the
+    // indentation of the next line is someone's.
+    let breaks = |c: char| c == '\n' || c == '\r';
+    let line = rest.trim_start_matches([' ', '\t']);
+    let rest = if line.is_empty() || line.starts_with(breaks) { line.trim_start_matches(breaks) } else { line };
+    match rest.trim().is_empty() {
+        true => format!("{said}\n\n{note}"),
+        false => format!("{said}\n\n{note}\n\n{rest}"),
+    }
+}
+
 /// What a fork's harness is told before the conversation it was copied
 /// with, when it edits a repository: its worktree is cut afresh from the
 /// folder's current `HEAD`, never from the branch its source worked on.
@@ -1706,6 +1776,29 @@ impl Runner {
             }
         };
         withdrawn_asks_said(asks.into_iter().filter(|ask| ask.thread.as_ref() == Some(thread) && ask.turn.as_ref() == Some(turn)).collect(), &cut_held)
+    }
+
+    /// The words `message` is handed with: a carry-on of the hub's
+    /// ([`is_hub_carry_on`]) says which of its thread's jobs are still
+    /// queued or running ([`with_active_jobs`]), read as it is handed, so
+    /// one that ended while the carry-on waited is never named; any other
+    /// message its own words. Said in the turn's frame alone, never kept in
+    /// the queue or on disk. Jobs that could not be read are left out: they
+    /// never hold a recovery back.
+    async fn words_handed(&self, thread: &ThreadId, message: &QueuedMessage) -> String {
+        let prompts = self.carry_ons();
+        if !is_hub_carry_on(message, &prompts) {
+            return message.text.clone();
+        }
+        let of = thread.clone();
+        let jobs = match self.record.read_fast(move |store| store.active_jobs_of(&of)).await {
+            Ok(jobs) => jobs,
+            Err(err) => {
+                eprintln!("pill-hub: the jobs of {thread} still going were not read, so its carry-on does not name them: {err}");
+                Vec::new()
+            }
+        };
+        with_active_jobs(&message.text, &prompts, active_jobs_said(jobs).as_deref())
     }
 
     /// Notes the thread's run once more of a sign-in, run again by cutting
@@ -3790,6 +3883,7 @@ impl Runner {
         let context = join_context(context.as_deref(), backup);
         let sender = sender_message_context(&message.by, thread, &message.text, message.via.as_deref(), self.noted(thread, &message.id), &names);
         let context = join_context(context.as_deref(), sender);
+        let words = Box::pin(self.words_handed(thread, &message)).await;
         // Said apart from the context: the node puts it before the context
         // and words only once it has rotated the session.
         let brief = match &rotated {
@@ -3911,7 +4005,7 @@ impl Runner {
             // Fitted to the target's window, tightened a tier down where
             // its target refused the last try as too long.
             let (tighten, floor) = self.handoff_tightened(thread, &auth_harness, runs.model.as_deref());
-            let budget = crate::handoff::history_budget(&handoff_caps, handoff_opening_tokens, crate::handoff::estimate_tokens(&message.text), tighten);
+            let budget = crate::handoff::history_budget(&handoff_caps, handoff_opening_tokens, crate::handoff::estimate_tokens(&words), tighten);
             let known = match self.handoff_briefs.get(thread) {
                 Some(crate::handoff::BriefState::Written(key, brief)) => Some((*key, brief.clone())),
                 _ => None,
@@ -4222,8 +4316,9 @@ impl Runner {
                 self.inline_spent.insert(thread.clone(), spent);
                 // The node it goes to may copy them onto its machine.
                 self.staged_grants.grant(&node, thread, staged.iter().map(|file| file.id.clone()));
-                // The words as the queue held them: the transcript's.
-                let (text, attachment_notes) = notes_for(message.text.clone(), notes, speaks.attachment_notes);
+                // The words as the queue held them, a carry-on's with its
+                // thread's jobs: the transcript's.
+                let (text, attachment_notes) = notes_for(words, notes, speaks.attachment_notes);
                 let files = message_files(&message.attachments);
                 let (via_from, sender_name) = turn_sender(message.via_from.as_ref(), message.via_from_name.as_deref());
                 TurnMessage { id: message.id.clone(), from: self.sender_for(speaks.system_message, thread, &message), text, attachment_notes, files, attachments, mentions: crate::mentions::for_node(&tags_sent, speaks.project_mentions), context, staged, via: entry_via(&message.by, message.via.as_deref()), in_app: in_app(&message.by, message.via.as_deref()), via_from, sender_name, attached: message.attached }
@@ -7056,7 +7151,8 @@ fn apply_replayed_holds_work<E: std::fmt::Display>(cache: &mut HashMap<ThreadId,
 mod tests {
     //! What a carry-on says of the asks a cut withdrew
     //! ([`withdrawn_asks_said`]), and how it is told apart as the hub's
-    //! ([`is_withdrawn_asks_paragraph`]); and what a word answered as
+    //! ([`is_withdrawn_asks_paragraph`]); the same of the jobs its thread
+    //! still has going ([`active_jobs_said`]); and what a word answered as
     //! before leaves of the threads that hold background work
     //! ([`apply_replayed_holds_work`]).
     use super::*;
@@ -7165,6 +7261,111 @@ mod tests {
         assert!(!is_withdrawn_asks_paragraph(&format!("{WITHDRAWN_ASKS_HEADER} I'd rather you did not.\n- `{FIRST}` \u{2014} First")), "more on its line");
         assert!(!is_withdrawn_asks_paragraph(&format!("{WITHDRAWN_ASKS_HEADER}\nPlease re-raise them.")), "prose under it");
         assert!(!is_withdrawn_asks_paragraph(&format!("{said}\nAnd ship it")), "prose after the asks");
+    }
+
+    const JOB_A: &str = "job_01ARZ3NDEKTSV4RRFFQ69G5FA1";
+    const JOB_B: &str = "job_01ARZ3NDEKTSV4RRFFQ69G5FA2";
+    const JOB_C: &str = "job_01ARZ3NDEKTSV4RRFFQ69G5FA3";
+
+    fn job(id: &str, command: &str, state: JobState) -> Job {
+        let job: Job = serde_json::from_value(serde_json::json!({
+            "id": id,
+            "thread": a_thread(),
+            "command": command,
+            "state": "queued",
+            "rev": 1,
+            "created_rev": 1,
+        }))
+        .unwrap_or_else(|err| panic!("a job: {err}"));
+        Job { state, ..job }
+    }
+
+    /// The jobs still going are said in id order, each once, whatever order
+    /// they were read in, with how each stands.
+    #[test]
+    fn active_jobs_are_said_once_each_in_id_order() {
+        let (a, b) = (job(JOB_A, "make", JobState::Running), job(JOB_B, "make test", JobState::Queued));
+        let want = format!("{ACTIVE_JOBS_HEADER}\n- `{JOB_A}` (running) \u{2014} make\n- `{JOB_B}` (queued) \u{2014} make test");
+        assert_eq!(active_jobs_said(vec![b.clone(), a.clone(), b.clone()]).as_deref(), Some(want.as_str()));
+        assert_eq!(active_jobs_said(vec![a, b]).as_deref(), Some(want.as_str()), "stable across orders");
+    }
+
+    /// A job that ended, or that the thread stopped itself, is never said;
+    /// with no other, nothing is.
+    #[test]
+    fn ended_and_self_stopped_jobs_are_never_said() {
+        let over = || [JobState::Done, JobState::Failed, JobState::Stopped].map(|state| job(JOB_A, "make", state));
+        let stopping = || Job { self_stopped: true, ..job(JOB_B, "make test", JobState::Running) };
+        assert_eq!(active_jobs_said(Vec::new()), None);
+        assert_eq!(active_jobs_said(over().into_iter().chain([stopping()]).collect()), None);
+        let said = active_jobs_said(over().into_iter().chain([stopping(), job(JOB_C, "make docs", JobState::Running)]).collect()).unwrap_or_default();
+        assert_eq!(said, format!("{ACTIVE_JOBS_HEADER}\n- `{JOB_C}` (running) \u{2014} make docs"));
+    }
+
+    /// A command is said on one line, its whitespace and control characters
+    /// collapsed, and cut at 120 characters, never inside one.
+    #[test]
+    fn a_jobs_command_is_one_line_cut_at_120_characters() {
+        let shown = |command: &str| {
+            let said = active_jobs_said(vec![job(JOB_A, command, JobState::Running)]).unwrap_or_default();
+            assert_eq!(said.lines().count(), 2, "{said}");
+            assert!(is_active_jobs_paragraph(&said), "{said}");
+            said.lines().nth(1).and_then(|line| line.strip_prefix(&format!("- `{JOB_A}` (running) \u{2014} "))).unwrap_or_else(|| panic!("by id: {said}")).to_owned()
+        };
+        assert_eq!(shown("cd app &&\n\n\tcargo   test\r\n\u{1b}[0m\u{0}--locked"), "cd app && cargo test [0m --locked");
+        let whole = "\u{e9}".repeat(ACTIVE_JOB_COMMAND_MOST);
+        assert_eq!(shown(&whole), whole, "as long as it may be");
+        let cut = shown(&format!("{whole}\u{1f680}"));
+        assert_eq!(cut, format!("{}\u{2026}", "\u{e9}".repeat(ACTIVE_JOB_COMMAND_MOST - 1)));
+        assert_eq!(cut.chars().count(), ACTIVE_JOB_COMMAND_MOST);
+    }
+
+    /// What [`active_jobs_said`] says is told apart as the hub's, with any
+    /// line ending; someone's words that quote its header, or add to it, are
+    /// never taken for it.
+    #[test]
+    fn an_active_jobs_paragraph_is_told_apart_from_someones_words() {
+        let said = active_jobs_said(vec![job(JOB_A, "make", JobState::Running), job(JOB_B, "make test", JobState::Queued)]).unwrap_or_default();
+        assert!(is_active_jobs_paragraph(&said));
+        assert!(is_active_jobs_paragraph(&format!("  {said}\n")), "trimmed");
+        assert!(is_active_jobs_paragraph(&said.replace('\n', "\r\n")), "CRLF");
+        assert!(!is_active_jobs_paragraph(""));
+        assert!(!is_active_jobs_paragraph(ACTIVE_JOBS_HEADER), "the header alone names no job");
+        assert!(!is_active_jobs_paragraph(&format!("{ACTIVE_JOBS_HEADER}\n")), "nor with a line break after it");
+        assert!(!is_active_jobs_paragraph(&format!("Why did it say \"{ACTIVE_JOBS_HEADER}\"?")), "quoted");
+        assert!(!is_active_jobs_paragraph(&format!("{ACTIVE_JOBS_HEADER} stop them.\n- `{JOB_A}` (running) \u{2014} make")), "more on its line");
+        assert!(!is_active_jobs_paragraph(&format!("{ACTIVE_JOBS_HEADER}\n- `{FIRST}` \u{2014} First")), "names no job");
+        assert!(!is_active_jobs_paragraph(&format!("{said}\nAnd stop them")), "prose after the jobs");
+        assert!(!is_withdrawn_asks_paragraph(&said));
+    }
+
+    /// The jobs go right after the hub's prompt, before what its cut
+    /// withdrew and anyone's words, kept as written; said again, the old
+    /// ones are replaced, never said twice, and gone once none is going.
+    #[test]
+    fn a_carry_on_says_its_jobs_once_right_after_the_prompt() {
+        let prompts = ["Carry on.".to_owned(), "Carry on. Check first.".to_owned(), String::new()];
+        let old = active_jobs_said(vec![job(JOB_A, "make", JobState::Running)]).unwrap_or_default();
+        let new = active_jobs_said(vec![job(JOB_B, "make test", JobState::Queued)]).unwrap_or_default();
+        let asks = withdrawn_asks_said(vec![pill(FIRST, "First")], &BTreeSet::new()).unwrap_or_default();
+        let with = |text: &str, note: Option<&str>| with_active_jobs(text, &prompts, note);
+        assert_eq!(with("Carry on.", Some(&new)), format!("Carry on.\n\n{new}"));
+        assert_eq!(with("Carry on. Check first.", Some(&new)), format!("Carry on. Check first.\n\n{new}"), "after the whole prompt, never the shorter one it starts with");
+        assert_eq!(with("Continue where you left off.", Some(&new)), format!("Continue where you left off.\n\n{new}"), "an earlier hub's");
+        let words = "    let x = 1;\n\n\n\nThen ship it";
+        assert_eq!(with(&format!("Carry on.\n\n{asks}\n\n{words}"), Some(&new)), format!("Carry on.\n\n{new}\n\n{asks}\n\n{words}"));
+        assert_eq!(with("Carry on.\nShip it", Some(&new)), format!("Carry on.\n\n{new}\n\nShip it"), "someone's words are never run into its last line");
+        assert_eq!(with("Carry on. Ship it", Some(&new)), format!("Carry on.\n\n{new}\n\nShip it"));
+        // Said before: replaced, or gone.
+        for before in [format!("Carry on.\n\n{old}\n\nShip it"), format!("Carry on.\n\nShip it\n\n{old}"), format!("Carry on.\n\n{old}\n\n{old}\n\nShip it")] {
+            assert_eq!(with(&before, Some(&new)), format!("Carry on.\n\n{new}\n\nShip it"), "{before}");
+            assert_eq!(with(&before, None), "Carry on.\n\nShip it", "{before}");
+        }
+        // Nothing going, or not the hub's carry-on: as it was.
+        assert_eq!(with(&format!("Carry on.\n\n{words}"), None), format!("Carry on.\n\n{words}"));
+        assert_eq!(with("Count the links", Some(&new)), "Count the links");
+        // Whatever it says, what is kept of it is someone's words alone.
+        assert_eq!(hub_prompt_rest(&with(&format!("Carry on.\n\n{asks}\n\n{words}"), Some(&new)), &prompts).as_deref(), Some(words));
     }
 
     fn a_thread() -> ThreadId {

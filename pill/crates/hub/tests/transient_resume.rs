@@ -31,8 +31,8 @@ use std::time::{Duration, Instant};
 use common::*;
 use pill_hub::{Config, Hub, ManualClock};
 use pill_proto::transcript::{EntryBody, MessageFrom};
-use pill_proto::wire::{AskDetail, AskKind, AskQuestion, AskState, EntryFrame, HubFrame, NodeFrame, StartTurn, TurnEnd, TurnMark, TurnOutcome};
-use pill_proto::{AskId, IdGen, NodeId, ThreadId};
+use pill_proto::wire::{AskDetail, AskKind, AskQuestion, AskState, EntryFrame, HubFrame, JobOut, JobOutKind, NodeFrame, StartTurn, TurnEnd, TurnMark, TurnOutcome};
+use pill_proto::{AskId, IdGen, JobId, NodeId, ThreadId};
 use serde_json::json;
 
 const QUICK: Duration = Duration::from_secs(10);
@@ -2293,6 +2293,165 @@ async fn a_carry_on_waiting_for_room_keeps_the_withdrawn_ask_it_says() {
     let pickup = turn_of(&mut node, &tid).await;
     assert!(carries_on(&pickup), "{:?}", pickup.message.text);
     assert!(pickup.message.text.contains(&format!("- `{blocking}` — May I tag the release?")), "{:?}", pickup.message.text);
+}
+
+// --- the jobs a cut turn's thread still has going -------------------------------
+
+/// What a carry-on says of the jobs its thread still has going.
+const JOBS_SAID: &str = "Jobs of this thread still queued or running from before the interruption";
+
+/// A job of `thread` running `command`, sent to its node; begun there with
+/// `begun`.
+async fn job_of(client: &mut Client, node: &mut StandIn, thread: &str, command: &str, begun: bool) -> JobId {
+    let job: JobId = client.created("job.start", json!({ "thread": thread, "command": command, "notify_on_end": false })).parse().expect("a job's id");
+    node.until("the job, sent", |frame| matches!(frame, HubFrame::RunJob(run) if run.job == job).then_some(())).await;
+    if begun {
+        node.send(&NodeFrame::JobOut(JobOut { job: job.clone(), out: JobOutKind::Started })).await;
+        job_is(client, &job, "running");
+    }
+    job
+}
+
+/// `job`, begun on `node`, ends well there.
+async fn job_ends(client: &mut Client, node: &mut StandIn, job: &JobId) {
+    node.send(&NodeFrame::JobOut(JobOut { job: job.clone(), out: JobOutKind::Ended { exit_code: Some(0), stopped: false } })).await;
+    job_is(client, job, "done");
+}
+
+fn job_is(client: &mut Client, job: &JobId, state: &str) {
+    wait("the job's state", QUICK, || {
+        let rows = client.get("rows", json!({ "kind": "job" }));
+        rows.as_array().into_iter().flatten().any(|row| row["row"]["id"] == job.as_str() && row["row"]["state"] == state).then_some(())
+    });
+}
+
+/// A turn cut as its node restarted is told, right after the hub's prompt,
+/// which jobs its thread still has going: each by its id, how it stands and
+/// its command, so none is started twice. Never one that ended, nor
+/// another thread's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cut_turns_carry_on_names_the_jobs_its_thread_still_has_going() {
+    let scratch = Scratch::new("transient-jobs-cut");
+    let (_hub, mut client, mut node, thread, tid, _, _) = a_thread(&scratch).await;
+    let other = client.created("thread.create", json!({ "title": "Count the files", "harness": "a-harness" }));
+    // Its jobs run where it did: on the node.
+    begun(&mut client, &mut node, &other, &thread_id(&other)).await;
+    begun(&mut client, &mut node, &thread, &tid).await;
+    let over = job_of(&mut client, &mut node, &thread, "cargo fmt", true).await;
+    job_ends(&mut client, &mut node, &over).await;
+    let theirs = job_of(&mut client, &mut node, &other, "wc -l", true).await;
+    let running = job_of(&mut client, &mut node, &thread, "cd app &&\n  cargo test --locked", true).await;
+    let queued = job_of(&mut client, &mut node, &thread, "make docs", false).await;
+
+    let cut = TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: Some("Run interrupted by engine restart".into()), how: Some(TurnEnd::Cut), grant: None, prompt_persisted: false };
+    node.send(&NodeFrame::Entry(text_piece(&tid, 2, 1, false, "Working on it"))).await;
+    node.send(&NodeFrame::Entry(mark_piece(&tid, 3, cut))).await;
+    node.until("the cut, acknowledged", |frame| acked(frame, &tid, 3)).await;
+    let again = turn_of(&mut node, &tid).await;
+    let text = &again.message.text;
+    let (prompt, said) = text.split_once("\n\n").unwrap_or_else(|| panic!("no jobs said: {text:?}"));
+    assert_eq!(prompt, pill_hub::config::RECOVERY_PICKUP_PROMPT);
+    assert!(said.starts_with(JOBS_SAID) && said.contains("`op_wait`") && said.contains("`job_output`"), "{text:?}");
+    let mut want = [format!("- `{running}` (running) — cd app && cargo test --locked"), format!("- `{queued}` (queued) — make docs")];
+    want.sort();
+    assert_eq!(said.lines().skip(1).collect::<Vec<_>>(), want, "by id: {text:?}");
+    assert!(!text.contains(over.as_str()) && !text.contains(theirs.as_str()), "{text:?}");
+}
+
+/// The jobs are read as the carry-on is handed: one that ended while it
+/// waited its moment is not named, and a carry-on cut twice says them once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_carry_on_cut_twice_names_only_the_jobs_going_as_it_is_handed() {
+    let scratch = Scratch::new("transient-jobs-twice");
+    let (_hub, mut client, mut node, thread, tid, _, _) = a_thread_with(&scratch, &[("PILL_HUB_RETRY_LEAST_MS", "3000")]).await;
+    begun(&mut client, &mut node, &thread, &tid).await;
+    let first = job_of(&mut client, &mut node, &thread, "cargo build", true).await;
+    let second = job_of(&mut client, &mut node, &thread, "cargo test", true).await;
+    faults_after_writing(&mut node, &tid, 2).await;
+    let again = turn_of(&mut node, &tid).await;
+    assert!(carries_on(&again), "{:?}", again.message.text);
+    for job in [&first, &second] {
+        assert!(again.message.text.contains(&format!("- `{job}` (running)")), "{:?}", again.message.text);
+    }
+
+    // Begun, and cut again: its run again waits its moment, and a job ends.
+    node.applied(&again.id).await;
+    node.send(&NodeFrame::Entry(mark_piece(&tid, 4, started()))).await;
+    node.until("the run again's start, acknowledged", |frame| acked(frame, &tid, 4)).await;
+    faults_after_writing(&mut node, &tid, 5).await;
+    run_again_waits(&mut client, &thread);
+    job_ends(&mut client, &mut node, &first).await;
+    let last = turn_of(&mut node, &tid).await;
+    let text = &last.message.text;
+    assert!(carries_on(&last), "{text:?}");
+    assert_eq!(text.matches(JOBS_SAID).count(), 1, "said once: {text:?}");
+    assert!(text.contains(&format!("- `{second}` (running) — cargo test")) && !text.contains(first.as_str()), "{text:?}");
+}
+
+/// The least a sandbox provider answers: each sandbox a folder beside the
+/// plugin, its commands run there.
+#[cfg(target_os = "linux")]
+const MOCK_SANDBOX: &str = r#"#!/bin/sh
+root="$(dirname "$0")/boxes"; mkdir -p "$root"
+c="$1"; shift
+case "$c" in
+describe) echo '{"api":1,"name":"Mock","fields":{}}' ;;
+create) n="sb-$$"; mkdir "$root/$n"; echo "{\"id\":\"$n\",\"state\":\"starting\"}" ;;
+status) shift; if [ -d "$root/$1" ]; then echo "{\"id\":\"$1\",\"state\":\"running\"}"; else echo '{"error":{"code":"not_found"}}'; exit 1; fi ;;
+exec) shift; id="$1"; shift; cd "$root/$id" || exit 1; exec "$@" ;;
+destroy) shift; rm -rf "$root/$1"; echo "{\"id\":\"$1\",\"state\":\"destroyed\"}" ;;
+*) echo '{"error":{"code":"unsupported"}}'; exit 3 ;;
+esac
+"#;
+
+/// A hub restarted before the run again began makes its carry-on anew, and
+/// names the jobs as they stand then: a sandbox job the hub took up again
+/// still, a job on its machine, which the restart failed, no more.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_carry_on_made_again_after_a_hub_restart_names_only_the_jobs_that_outlived_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("transient-jobs-restart");
+    let (mut hub, mut client, mut node, thread, tid, node_id, key) = a_thread(&scratch).await;
+    let plugin_dir = scratch.dir.join("plugin");
+    std::fs::create_dir_all(&plugin_dir).unwrap();
+    let plugin = plugin_dir.join("pill-sandbox-mock");
+    std::fs::write(&plugin, MOCK_SANDBOX).unwrap();
+    std::fs::set_permissions(&plugin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    client.done("sandbox_provider.add", json!({ "kind": "custom", "plugin": plugin, "name": "Mock", "fields": {}, "use_for_heavy_jobs": true }));
+    begun(&mut client, &mut node, &thread, &tid).await;
+    let local = job_of(&mut client, &mut node, &thread, "cargo test", true).await;
+    // Held open until the test lets it go.
+    let gate = scratch.dir.join("gate");
+    std::fs::write(&gate, "").unwrap();
+    let held = format!("echo begun; while [ -e '{}' ]; do sleep 0.05; done", gate.display());
+    let sandboxed: JobId = client.created("job.start", json!({ "thread": thread, "command": held, "sandbox": { "upload": false }, "notify_on_end": false })).parse().expect("a job's id");
+    wait("the sandbox job's command, begun", Duration::from_secs(30), || {
+        let read = client.ask(json!({ "do": "read", "name": "job.output", "args": { "job": sandboxed, "after": 0 } }));
+        read["result"]["chunks"].as_array().into_iter().flatten().any(|chunk| chunk["stream"] == "stdout" && chunk["text"].as_str().is_some_and(|text| text.contains("begun"))).then_some(())
+    });
+    job_is(&mut client, &sandboxed, "running");
+
+    faults_after_writing(&mut node, &tid, 2).await;
+    let again = turn_of(&mut node, &tid).await;
+    for job in [&local, &sandboxed] {
+        assert!(again.message.text.contains(&format!("- `{job}` (running)")), "{:?}", again.message.text);
+    }
+    drop(node);
+    drop(client);
+    hub.stop();
+    hub.start_again();
+    let mut client = hub.client();
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
+    let carried = turn_of(&mut node, &tid).await;
+    job_is(&mut client, &local, "failed");
+    job_is(&mut client, &sandboxed, "running");
+    let text = &carried.message.text;
+    assert!(carries_on(&carried), "{text:?}");
+    assert_eq!(carried.id, again.id, "the same frame: a node that took it already does it once");
+    assert!(text.contains(&format!("- `{sandboxed}` (running)")) && !text.contains(local.as_str()), "{text:?}");
+    std::fs::remove_file(&gate).unwrap();
+    job_is(&mut client, &sandboxed, "done");
 }
 
 /// The run again of a worker's turn faulting twice in a row, in the second

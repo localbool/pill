@@ -413,8 +413,8 @@ pub(super) fn person_waits_in(row: &Thread, queued: &[Folded], in_flight: Option
 
 /// Whether `message` is shown to be one of the hub's own run-again prompts
 /// and nothing else (`prompts`, [`hub_prompt_rest_for`]: one or more of
-/// them, and what a cut's carry-on says of the asks it withdrew), whatever
-/// its id:
+/// them, and what a carry-on says of the asks its cut withdrew and of its
+/// thread's jobs still going), whatever its id:
 /// the hub's, on no line, with no files, nobody else's words folded into it
 /// (`folded`, as the hub noted them; after a restart, by its sender alone,
 /// and its text the prompt alone then holds nobody's words). A held turn's
@@ -2689,6 +2689,11 @@ mod tests {
         assert!(pure_run_again(&prompts, &noted, &hub_only), "put back by a failed turn");
         let twice = recovery_message("failed-req-2".into(), format!("{carry_on}\n\n{note}\n\n{carry_on}\n\n{note}"), 0);
         assert!(pure_run_again_content(&prompts, &twice, &hub_only), "cut twice before its pickup");
+        let jobs = format!("{ACTIVE_JOBS_HEADER}\n- `job_01ARZ3NDEKTSV4RRFFQ69G5FA1` (running) \u{2014} cargo test");
+        for said in [format!("{carry_on}\n\n{jobs}"), format!("{carry_on}\n\n{jobs}\n\n{note}")] {
+            assert!(pure_run_again_content(&prompts, &recovery_message("failed-req-5".into(), said, 0), &hub_only), "its thread's jobs still going are the hub's words too");
+        }
+        assert!(!pure_run_again_content(&prompts, &recovery_message("failed-req-6".into(), format!("{carry_on}\n\n{jobs}\n\nShip it"), 0), &hub_only), "a steer after them");
         let steered = recovery_message("failed-req-3".into(), format!("{carry_on}\n\n{note}\n\nShip it"), 0);
         assert!(!pure_run_again_content(&prompts, &steered, &hub_only), "a steer in its text");
         let member = Actor::Member { member: pill_proto::IdGen::new().id(1) };

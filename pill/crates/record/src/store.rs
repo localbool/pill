@@ -2428,6 +2428,17 @@ impl SqliteStore {
         Ok(false)
     }
 
+    /// The jobs of `thread` queued or running now, by id: what the carry-on
+    /// of a turn cut short names, so none of them is started twice. Its own
+    /// alone, never one another thread started whose end wakes it. Read
+    /// along the index on a job's thread ([`schema::JOB_THREAD_AT`]), never
+    /// every job.
+    pub fn active_jobs_of(&self, thread: &ThreadId) -> Result<Vec<Job>, StoreError> {
+        let mut jobs = ctx::list::<Job>(&self.conn, crate::reduce::run::OPEN_JOBS_OF_A_THREAD, &[Sql::Text(thread.to_string())])?;
+        jobs.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(jobs)
+    }
+
     /// Each job's thread.
     pub fn job_threads(&self) -> Result<Vec<(String, Option<String>)>, StoreError> {
         let mut stmt = self.conn.prepare_cached("SELECT id, json_extract(body, '$.thread') FROM r_job WHERE gone = 0")?;
@@ -8085,6 +8096,36 @@ mod active_job_tests {
         assert!(store.has_active_local_job_for(&[quiet.clone(), done.clone(), running.clone()]).unwrap(), "any one of them");
         assert!(!store.has_active_local_job_for(&[quiet.clone(), boxed.clone(), remote.clone()]).unwrap());
         assert!(!store.has_active_local_job_for(&[]).unwrap(), "no thread, no job");
+    }
+
+    /// A thread's active jobs are its own queued and running ones, by id,
+    /// wherever they run: never one that ended or is gone, nor another
+    /// thread's, one whose end wakes this thread included.
+    #[test]
+    fn a_threads_active_jobs_are_its_own_queued_and_running_ones() {
+        let store = SqliteStore::in_memory().unwrap();
+        let (ours, theirs, idle) = (thread(1), thread(2), thread(3));
+        job(&store, 5, &ours, None, Runs::Sandbox, "queued", false);
+        job(&store, 1, &ours, None, Runs::Local, "running", false);
+        job(&store, 3, &ours, None, Runs::Remote, "running", false);
+        for (n, state) in [(6, "done"), (7, "failed"), (8, "stopped")] {
+            job(&store, n, &ours, None, Runs::Local, state, false);
+        }
+        job(&store, 9, &ours, None, Runs::Local, "running", true);
+        job(&store, 2, &theirs, Some(&ours), Runs::Local, "running", false);
+        job(&store, 4, &idle, None, Runs::Local, "done", false);
+        // Read whole, so each under a job's own id, with its command.
+        let id = |n: u32| format!("job_01ARZ3NDEKTSV4RRFFQ69G5FA{n}");
+        for n in 1..=9 {
+            store
+                .conn
+                .execute("UPDATE r_job SET id = ?1, body = json_set(body, '$.id', ?1, '$.command', 'make', '$.rev', 1, '$.created_rev', 1) WHERE id = ?2", rusqlite::params![id(n), format!("job_{n:05}")])
+                .unwrap();
+        }
+        let active = |of: &ThreadId| store.active_jobs_of(of).unwrap().into_iter().map(|job| job.id.to_string()).collect::<Vec<_>>();
+        assert_eq!(active(&ours), [id(1), id(3), id(5)]);
+        assert_eq!(active(&theirs), [id(2)]);
+        assert!(active(&idle).is_empty());
     }
 
     /// The live jobs alone are read, through the index on

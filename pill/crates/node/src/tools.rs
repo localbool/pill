@@ -684,8 +684,8 @@ impl Tools {
     }
 
     /// The calls still waiting, to be sent again after a reconnect: each as
-    /// it was first sent, but a long poll asking only for the `wait` it has
-    /// left ([`replayed`]).
+    /// it was first sent, but one the hub holds asking only for the wait it
+    /// has left ([`replayed`]).
     pub fn waiting(&self) -> Vec<ToolCallFrame> {
         let waiting = self.waiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut frames: Vec<ToolCallFrame> = waiting.values().filter(|waiting| !waiting.paused).map(|waiting| replayed(waiting.frame.clone(), waiting.since.elapsed())).collect();
@@ -1795,41 +1795,96 @@ fn long_poll(tool: &str, arguments: &Value) -> Option<Duration> {
     (seconds > 0).then(|| Duration::from_secs(seconds))
 }
 
-/// B93: `frame` as it is sent again `elapsed` after it was first sent. A
-/// long poll ([`long_poll`]) asks only for the whole seconds of its `wait`
-/// left, and for 0 once that is gone, which the hub answers at once: the
-/// node waits [`LONG_POLL_GRACE`] past the first `wait`, so the hub always
-/// answers before the node gives up. Anything else, a `wait` the hub does
-/// not wait on included, is sent again exactly as it was.
+/// The least the hub holds a call that says its wait in milliseconds
+/// (`op_wait`, a blocking `consult_model`, a `job_start` that waits): any
+/// shorter one is held as long. Well within [`LONG_POLL_GRACE`].
+const WAIT_MS_LEAST: u64 = 5_000;
+
+/// What a call of `tool` asks the hub to wait when it is sent again
+/// `elapsed` after it was first sent, as the argument that says it and what
+/// is left of it: a long poll's `wait` in whole seconds ([`long_poll`]);
+/// the `wait_ms` of a `job_start` that waits for its job, an `op_wait` or a
+/// blocking `consult_model`. None for any other call, and for one whose
+/// wait the hub refuses to read: sent again as it was.
 ///
-/// A [`TOOL_RUN`] call of a long poll ([`runs`], in any shape) asks the
-/// same of the arguments it runs with, where they sit: its `args`, its
-/// `arguments`, or a `tool_run` of `tool_run`'s. One whose arguments sit in
-/// no object (written into its `name`) is sent again in the canonical
-/// shape, `{"name": <tool>, "args": {...}}`, which every hub reads the same.
-fn replayed(mut frame: ToolCallFrame, elapsed: Duration) -> ToolCallFrame {
-    let (asked, tool, at, arguments) = {
-        let run = runs(&frame.tool, &frame.arguments);
-        let Some(asked) = long_poll(&run.tool, &run.arguments) else { return frame };
-        let arguments = (run.at == ArgsAt::Written).then(|| run.arguments.clone().into_owned());
-        (asked, run.tool.into_owned(), run.at, arguments)
+/// A `job_start` with less than [`WAIT_MS_LEAST`] left asks for no wait:
+/// the hub answers with its job's id at once. The other two have no such
+/// answer, so they ask for the least the hub holds them.
+fn wait_left(tool: &str, arguments: &Value, elapsed: Duration) -> Option<(&'static str, u64)> {
+    let ms_left = |asked: Duration| u64::try_from(asked.saturating_sub(elapsed).as_millis()).unwrap_or(u64::MAX);
+    // As the hub reads each: left out or null says nothing, anything else
+    // that is not a whole number is refused.
+    let said = |name: &str| match arguments.get(name) {
+        None | Some(Value::Null) => Some(None),
+        Some(ms) => ms.as_u64().map(Some),
     };
-    let left = json!(asked.saturating_sub(elapsed).as_secs());
+    match tool {
+        "job_start" => {
+            let left = ms_left(job_wait_within(arguments)?);
+            Some(("wait_ms", if left < WAIT_MS_LEAST { 0 } else { left }))
+        }
+        "op_wait" => {
+            let asked = match (said("wait_ms")?, said("timeout_ms")?) {
+                // The hub holds one that says `timeout_ms` alone no longer
+                // than one that says nothing.
+                (None, Some(ms)) => Duration::from_millis(ms.max(WAIT_MS_LEAST)).min(op_wait_within(arguments)),
+                _ => op_wait_within(arguments),
+            };
+            Some(("wait_ms", ms_left(asked).max(WAIT_MS_LEAST)))
+        }
+        "consult_model" if arguments.get("blocking").and_then(Value::as_bool) != Some(false) => {
+            said("wait_ms")?;
+            said("timeout_ms")?;
+            Some(("wait_ms", ms_left(consult_within(arguments)).max(WAIT_MS_LEAST)))
+        }
+        _ => long_poll(tool, arguments).map(|asked| ("wait", asked.saturating_sub(elapsed).as_secs())),
+    }
+}
+
+/// B93: `frame` as it is sent again `elapsed` after it was first sent. A
+/// call the hub holds asks only for what is left of its wait
+/// ([`wait_left`]): a long poll for the whole seconds of its `wait`, and
+/// for 0 once that is gone, which the hub answers at once; one that says
+/// `wait_ms` for the milliseconds of it. The node waits [`LONG_POLL_GRACE`]
+/// past the first wait, so the hub answers before the node gives up.
+/// Anything else, a wait the hub does not wait on included, is sent again
+/// exactly as it was. A `timeout_ms` (the older name of `wait_ms`) beside
+/// a `wait_ms` written here says the same, so a hub that reads either
+/// waits as long.
+///
+/// A [`TOOL_RUN`] call of one ([`runs`], in any shape) asks the same of the
+/// arguments it runs with, where they sit: its `args`, its `arguments`, or
+/// a `tool_run` of `tool_run`'s. One whose arguments sit in no object
+/// (written into its `name`) is sent again in the canonical shape,
+/// `{"name": <tool>, "args": {...}}`, which every hub reads the same.
+fn replayed(mut frame: ToolCallFrame, elapsed: Duration) -> ToolCallFrame {
+    let ((name, left), tool, at, arguments) = {
+        let run = runs(&frame.tool, &frame.arguments);
+        let Some(left) = wait_left(&run.tool, &run.arguments, elapsed) else { return frame };
+        let arguments = (run.at == ArgsAt::Written).then(|| run.arguments.clone().into_owned());
+        (left, run.tool.into_owned(), run.at, arguments)
+    };
+    let ask = |args: &mut serde_json::Map<String, Value>| {
+        args.insert(name.to_owned(), json!(left));
+        if name == "wait_ms" && tool != "job_start" && let Some(older) = args.get_mut("timeout_ms").filter(|older| !older.is_null()) {
+            *older = json!(left);
+        }
+    };
     match at {
         ArgsAt::Own => {
             if let Some(own) = frame.arguments.as_object_mut() {
-                own.insert("wait".to_owned(), left);
+                ask(own);
             }
         }
         ArgsAt::Under(path) => {
             if let Some(under) = pill_proto::tool_run::args_under(&mut frame.arguments, &path) {
-                under.insert("wait".to_owned(), left);
+                ask(under);
             }
         }
         ArgsAt::Written => {
             let mut args = arguments.unwrap_or_else(|| json!({}));
             if let Some(args) = args.as_object_mut() {
-                args.insert("wait".to_owned(), left);
+                ask(args);
             }
             frame.arguments = json!({ "name": tool, "args": args });
         }
@@ -3186,6 +3241,108 @@ mod tests {
             ("board_read", json!([120])),
         ] {
             assert_eq!(replayed(frame(tool, arguments.clone()), secs(100)), frame(tool, arguments), "{tool}");
+        }
+    }
+
+    /// A call that says its wait in `wait_ms` is sent again asking only for
+    /// the milliseconds left of it, as the hub clamps and defaults it: a
+    /// `job_start` for none under the least the hub holds one, so its job's
+    /// id comes back at once; an `op_wait` and a blocking `consult_model`
+    /// for that least. A wait the hub does not wait on, or refuses, is sent
+    /// again as it was.
+    #[test]
+    fn a_wait_ms_sent_again_asks_only_for_what_is_left() {
+        let ms = Duration::from_millis;
+        let thread: ThreadId = pill_proto::IdGen::new().id(1);
+        let frame = |tool: &str, arguments: Value| ToolCallFrame { call: "c1".into(), thread: thread.clone(), tool: tool.into(), arguments, at: 7 };
+        // Direct, and in every place `tool_run` holds arguments.
+        let again = |tool: &str, sent: Value, elapsed: u64, wanted: Value| {
+            assert_eq!(replayed(frame(tool, sent.clone()), ms(elapsed)), frame(tool, wanted.clone()), "{tool} {sent} after {elapsed}");
+            for key in ["args", "arguments"] {
+                let run = |arguments: &Value| json!({ "name": tool, key: arguments });
+                assert_eq!(replayed(frame(TOOL_RUN, run(&sent)), ms(elapsed)), frame(TOOL_RUN, run(&wanted)), "{tool} {sent} in {key} after {elapsed}");
+                let nested = |arguments: &Value| json!({ "name": TOOL_RUN, "args": run(arguments) });
+                assert_eq!(replayed(frame(TOOL_RUN, nested(&sent)), ms(elapsed)), frame(TOOL_RUN, nested(&wanted)), "{tool} {sent} nested after {elapsed}");
+            }
+        };
+        let job = |wait: Value| json!({ "thread": "t", "command": "make", "wait_ms": wait });
+        for (asked, elapsed, left) in [
+            (420_000, 0, 420_000),
+            (420_000, 100_500, 319_500),
+            (420_000, 415_000, 5_000),
+            (420_000, 415_001, 0),
+            (420_000, 420_000, 0),
+            (420_000, 434_000, 0),
+            // Clamped as the hub clamps it first.
+            (9_000_000, 100_000, 500_000),
+            (1, 0, 5_000),
+            (1, 1, 0),
+        ] {
+            again("job_start", job(json!(asked)), elapsed, job(json!(left)));
+        }
+        for (sent, elapsed, wanted) in [
+            (json!({ "id": "job_1", "wait_ms": 420_000 }), 100_500, json!({ "id": "job_1", "wait_ms": 319_500 })),
+            (json!({ "id": "job_1", "wait_ms": 420_000 }), 416_000, json!({ "id": "job_1", "wait_ms": 5_000 })),
+            (json!({ "id": "job_1", "wait_ms": 420_000 }), 434_000, json!({ "id": "job_1", "wait_ms": 5_000 })),
+            (json!({ "id": "job_1", "wait_ms": 9_000_000 }), 0, json!({ "id": "job_1", "wait_ms": 600_000 })),
+            (json!({ "ids": ["a", "b"], "mode": "all" }), 60_000, json!({ "ids": ["a", "b"], "mode": "all", "wait_ms": 240_000 })),
+            (json!({ "id": "job_1", "wait_ms": null }), 60_000, json!({ "id": "job_1", "wait_ms": 240_000 })),
+            // `timeout_ms` alone: what the hub would have held it, never
+            // the longer default.
+            (json!({ "id": "job_1", "timeout_ms": 45_000 }), 10_000, json!({ "id": "job_1", "timeout_ms": 35_000, "wait_ms": 35_000 })),
+            (json!({ "id": "job_1", "timeout_ms": 600_000 }), 10_000, json!({ "id": "job_1", "timeout_ms": 290_000, "wait_ms": 290_000 })),
+        ] {
+            again("op_wait", sent, elapsed, wanted);
+        }
+        for (sent, elapsed, wanted) in [
+            (json!({ "question": "q", "wait_ms": 420_000 }), 100_500, json!({ "question": "q", "wait_ms": 319_500 })),
+            (json!({ "question": "q", "blocking": true, "wait_ms": 60_000 }), 59_000, json!({ "question": "q", "blocking": true, "wait_ms": 5_000 })),
+            (json!({ "question": "q" }), 60_000, json!({ "question": "q", "wait_ms": 240_000 })),
+            (json!({ "question": "q", "blocking": null, "timeout_ms": 90_000 }), 30_000, json!({ "question": "q", "blocking": null, "timeout_ms": 60_000, "wait_ms": 60_000 })),
+            (json!({ "question": "q", "timeout_ms": 600_000, "wait_ms": 90_000 }), 30_000, json!({ "question": "q", "timeout_ms": 60_000, "wait_ms": 60_000 })),
+            (json!({ "question": "q", "timeout_ms": null, "wait_ms": 90_000 }), 30_000, json!({ "question": "q", "timeout_ms": null, "wait_ms": 60_000 })),
+        ] {
+            again("consult_model", sent, elapsed, wanted);
+        }
+        // Written into its `name`: the canonical shape.
+        let written = replayed(frame(TOOL_RUN, json!({ "name": "op_wait\", \"args\": {\"id\": \"job_1\", \"wait_ms\": 120000}}" })), ms(45_000));
+        assert_eq!(written.arguments, json!({ "name": "op_wait", "args": { "id": "job_1", "wait_ms": 75_000 } }));
+        for (tool, sent) in [
+            ("job_start", json!({ "thread": "t", "command": "make" })),
+            ("job_start", job(json!(0))),
+            ("job_start", job(Value::Null)),
+            ("job_start", job(json!("60000"))),
+            ("op_wait", json!({ "id": "job_1", "wait_ms": "soon" })),
+            ("op_wait", json!({ "id": "job_1", "wait_ms": 60_000, "timeout_ms": -5 })),
+            ("consult_model", json!({ "question": "q", "blocking": false })),
+            ("consult_model", json!({ "question": "q", "blocking": false, "wait_ms": 60_000 })),
+            ("consult_model", json!({ "question": "q", "wait_ms": 12.5 })),
+            ("thread_ask_peer", json!({ "blocking": true, "wait": 600_000 })),
+            ("job_output", json!({ "job": "j", "wait_ms": 60_000 })),
+        ] {
+            again(tool, sent.clone(), 30_000, sent);
+        }
+    }
+
+    /// Whenever a call that says `wait_ms` is sent again, the hub, holding
+    /// it as long as it then asks, answers before the node gives it up:
+    /// up to [`LONG_POLL_GRACE`] less the hub's least past the wait asked.
+    #[test]
+    fn a_wait_ms_sent_again_ends_before_the_node_gives_up() {
+        let thread: ThreadId = pill_proto::IdGen::new().id(1);
+        let grace = LONG_POLL_GRACE.as_millis() as u64;
+        for tool in ["job_start", "op_wait", "consult_model"] {
+            for asked in [5_000, 60_000, 420_000, 600_000] {
+                let arguments = json!({ "wait_ms": asked });
+                let gives_up = wait_for(tool, &arguments, Duration::ZERO).as_millis() as u64;
+                assert_eq!(gives_up, asked + grace, "{tool}");
+                for elapsed in [0, 1, asked / 2, asked - 1, asked, asked + grace - WAIT_MS_LEAST] {
+                    let frame = ToolCallFrame { call: "c1".into(), thread: thread.clone(), tool: tool.into(), arguments: arguments.clone(), at: 7 };
+                    let left = replayed(frame, Duration::from_millis(elapsed)).arguments["wait_ms"].as_u64().unwrap();
+                    assert!(elapsed + left <= gives_up, "{tool} asking {asked}, sent again after {elapsed} asking {left}");
+                    assert!(left == 0 || (WAIT_MS_LEAST..=600_000).contains(&left), "{tool}: {left}");
+                }
+            }
         }
     }
 
