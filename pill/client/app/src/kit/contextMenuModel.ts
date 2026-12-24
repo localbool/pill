@@ -21,11 +21,27 @@ export const NATIVE_ZONE = 'input, textarea, select, pre, code, [contenteditable
 export const TOUCH_SKIP = ".ra, .sw-ta, .sw-act, .sw-more, .row-more, .tact, .cxm, .cxm-pv";
 
 /**
- * Whether a held finger may open this kind's menu. Never a message's: a hold on its words is the device's own way to
- * select them. A chip or a card inside a message is its own kind (`findTarget`), and keeps its hold.
+ * Whether a held finger or pen may open this kind's menu. Never a message's, nor over the words of a file a notice shows
+ * whole (`fileWords`): a hold there is the device's own way to select them. A chip or a card inside a message is its own
+ * kind (`findTarget`), and keeps its hold.
  */
-export function allowTouchHold(kind: CtxKind): boolean {
-  return kind !== "message";
+export function allowTouchHold(kind: CtxKind, fileWords = false): boolean {
+  return kind !== "message" && !fileWords;
+}
+
+/** A file a notice shows whole: its own target, where a card is only the file's name and a crop of it. */
+export const FILE_VIEW = ".akn-file";
+
+/** What a file shows that has no words to select: a picture, a video. */
+export const PICTURE = "img, canvas, video";
+
+/**
+ * Whether what was pressed can be selected, from the `user-select` of it and of each element round it, innermost first:
+ * the first that says decides. Chrome and Safari hand it down themselves; Firefox answers "auto" for what is inside.
+ */
+export function selectable(userSelect: Iterable<string>): boolean {
+  for (const v of userSelect) if (v && v !== "auto") return v !== "none";
+  return true;
 }
 
 /** Inside a message or a card, a link keeps the browser's own menu (Open in new tab, Copy link address). */

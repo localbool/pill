@@ -7,7 +7,8 @@
 // message or a card. A finger held still on a target gives a little at 160ms and, at 420ms, the device's tap: the menu
 // opens beside a lifted preview of what was held, over a blurred scrim. A move past 10px, a second finger, a scroll or a
 // lift before then is a scroll, a swipe or a tap as before, never the menu. A message's words are the device's to select:
-// a finger held on them, or anywhere while words are selected, is never the menu's (`allowTouchHold`).
+// a finger held on them, or anywhere while words are selected, is never the menu's (`allowTouchHold`). So are the words
+// of a file a notice shows whole (`onFileWords`).
 
 import { Show, createSignal, flush, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
@@ -36,7 +37,7 @@ import { toggleDeliverablePin } from "../views/pins";
 import { toast } from "./Toast";
 import { ContextMenuLayer, POPOVER_MENU, closeContextMenu, contextMenuState, isRtl, openContextMenu, registerSplitOpener, splitOpenerNow, updateContextPreview } from "./ContextMenu";
 import type { CtxLine, CtxOpenSpec, CtxPreview } from "./ContextMenu";
-import { LINK_ZONE, LONG_PRESS, NATIVE_ZONE, TOUCH_SKIP, allowTouchHold, excerpt, fileKind, findTarget, isMenuKey, mayHijack, menuFromPen, menuFromTouch, movedPast, pressEndsPen, saysTouch, shortId } from "./contextMenuModel";
+import { FILE_VIEW, LINK_ZONE, LONG_PRESS, NATIVE_ZONE, PICTURE, TOUCH_SKIP, allowTouchHold, excerpt, fileKind, findTarget, isMenuKey, mayHijack, menuFromPen, menuFromTouch, movedPast, pressEndsPen, saysTouch, selectable, shortId } from "./contextMenuModel";
 import type { CtxHit, CtxKind } from "./contextMenuModel";
 
 type Hit = CtxHit<HTMLElement>;
@@ -422,9 +423,12 @@ export function ContextMenuHost(): JSX.Element {
   let rightDown: { at: number; sel: Sel } | null = null;
   /**
    * The selection before a pen's press on a target (`el`), and when the pen lifted (ms, Date.now(); null while down):
-   * Chromium picks the word under a long press before it sends the menu. Never a message's: a pen selects its words.
+   * Chromium picks the word under a long press before it sends the menu. Never a message's, nor a notice's file's: a pen
+   * selects their words.
    */
   let penDown: { id: number; el: HTMLElement; sel: Sel; lifted: number | null } | null = null;
+  /** The pen on the screen now, wherever it came down: a finger beside it is a palm, and holds nothing. */
+  let penHeld: number | null = null;
   /** Until when the lifting finger's click, and the OS's own long-press menu, are the menu's (ms, Date.now()). */
   let swallowUntil = 0;
   /**
@@ -444,6 +448,17 @@ export function ContextMenuHost(): JSX.Element {
   let why = "";
   const said = (w: () => string) => {
     if (TESTING) why = w();
+  };
+
+  /** Whether `t` is among the words of a file a notice shows whole: never its bar or its cells (no selection), nor a picture. */
+  const onFileWords = (hit: Hit, t: Element): boolean => {
+    if (hit.kind !== "deliverable" || !hit.el.matches(FILE_VIEW) || t.closest(PICTURE)) return false;
+    const said: string[] = [];
+    for (let n: Element | null = t; n && hit.el.contains(n); n = n.parentElement) {
+      const s = getComputedStyle(n);
+      said.push(s.userSelect || s.getPropertyValue("-webkit-user-select"));
+    }
+    return selectable(said);
   };
 
   const unarm = () => {
@@ -498,8 +513,12 @@ export function ContextMenuHost(): JSX.Element {
       return;
     }
     if (e.pointerType === "pen") {
-      const hit = findTarget(e.target as HTMLElement | null) as Hit | null;
-      if (hit && allowTouchHold(hit.kind)) penDown = { id: e.pointerId, el: hit.el, sel: selectionNow(), lifted: null };
+      // A palm set down before it: its hold never opens a menu ahead of the pen's.
+      unarm();
+      penHeld = e.pointerId;
+      const t = e.target as HTMLElement | null;
+      const hit = findTarget(t) as Hit | null;
+      if (t && hit && allowTouchHold(hit.kind, onFileWords(hit, t))) penDown = { id: e.pointerId, el: hit.el, sel: selectionNow(), lifted: null };
       return;
     }
     if (e.pointerType !== "touch") return;
@@ -508,6 +527,7 @@ export function ContextMenuHost(): JSX.Element {
     if (!e.isPrimary) return unarm();
     unarm();
     if (contextMenuState()) return;
+    if (penHeld !== null) return said(() => "hold: a pen is down");
     const t = e.target as Element | null;
     // Fields, code, a row's own controls and a live crop (a release's QR code, Install) keep the device's own long press.
     if (!t?.closest || t.closest(TOUCH_SKIP) || t.closest(NATIVE_ZONE) || t.closest(".dlc-live")) return said(() => "hold: the device's own (a control, a field, code)");
@@ -517,7 +537,7 @@ export function ContextMenuHost(): JSX.Element {
     if ((hit.kind === "message" || hit.kind === "deliverable") && t.closest(LINK_ZONE)) return said(() => "hold: a link");
     // A row swiped open (Home's runs too, whose open state is on the row around the target) or renamed in place.
     if (hit.el.closest('[data-sw]:not([data-sw="close"]), [data-editing]')) return said(() => "hold: swiped open or renamed");
-    if (!allowTouchHold(hit.kind)) return said(() => "hold: message text stays selectable");
+    if (!allowTouchHold(hit.kind, onFileWords(hit, t))) return said(() => (hit.kind === "message" ? "hold: message text stays selectable" : "hold: a file's words stay selectable"));
     // Words selected: the finger is at their handles, or at the device's own menu for them. A bare caret is not words.
     const sel = selectionNow();
     if (sel.picked) return said(() => "hold: words are selected");
@@ -540,6 +560,8 @@ export function ContextMenuHost(): JSX.Element {
     };
   };
   const onMove = (e: PointerEvent) => {
+    // A pen that hovers has lifted, whatever became of its lift.
+    if (e.pointerId === penHeld && !e.buttons) penHeld = null;
     if (press && e.pointerId === press.id && movedPast(e.clientX - press.x, e.clientY - press.y)) {
       said(() => "hold: moved");
       unarm();
@@ -547,6 +569,7 @@ export function ContextMenuHost(): JSX.Element {
   };
   const onEnd = (e: PointerEvent) => {
     if (cancelling) return;
+    if (e.pointerId === penHeld) penHeld = null;
     if (penDown && e.pointerId === penDown.id) penDown.lifted = Date.now();
     if (heldFinger !== null && e.pointerId === heldFinger) {
       heldFinger = null;
@@ -640,6 +663,11 @@ export function ContextMenuHost(): JSX.Element {
       if (contextMenuState()) {
         e.preventDefault();
         return said(() => "touch, a menu is open");
+      }
+      // A palm's, beside a pen still down: neither ours nor the device's. One that does not say may be the pen's own.
+      if (penHeld !== null && (e as PointerEvent).pointerType === "touch") {
+        e.preventDefault();
+        return said(() => "touch, a pen is down");
       }
       if (!hit || press?.hit.el !== hit.el) return said(() => "touch, the device's");
       e.preventDefault();

@@ -72,6 +72,16 @@ test("a held finger opens every kind's menu but a message's: its words are the d
   }
 });
 
+test("the words of a file a notice shows whole are the device's to select too: what the file marks unselectable keeps the hold", () => {
+  assert.equal(M.allowTouchHold("deliverable", true), false);
+  assert.equal(M.allowTouchHold("deliverable", false), true, "a card, a chip's file, the file's bar");
+  assert.equal(M.selectable([]), true);
+  assert.equal(M.selectable(["auto", "", "auto"]), true);
+  assert.equal(M.selectable(["none"]), false);
+  assert.equal(M.selectable(["auto", "none"]), false, "a button in the bar, where the browser does not hand it down");
+  assert.equal(M.selectable(["text", "none"]), true, "a field in the bar");
+});
+
 test("what a menu says of itself: its pointer type where it has one, its capabilities only where it has none", () => {
   const fires = { firesTouchEvents: true };
   assert.equal(M.saysTouch({ pointerType: "touch" }), true);
@@ -1106,6 +1116,25 @@ const putInMessage = (id) => `(() => { document.querySelector('#n9c-in')?.remove
 const CHIP_IN = `document.querySelector('.th article.ag[data-k] #n9c-chip .ech[data-entity]')`;
 const CARD_IN = `document.querySelector('.th article.ag[data-k] [data-deliverable="del_01N9CHOLD"] .dlc-name')`;
 
+/** A pen's (or, by `by`, a finger's or a mouse's) events sent at a point, and the word Chromium picks under a long press. */
+const putPen = (app) =>
+  app.run(`(window.__pen = {
+    at(type, p, by = {}) {
+      const e = new PointerEvent(type, { bubbles: true, cancelable: true, composed: true, clientX: p.x, clientY: p.y, button: 0, pointerId: 9, pointerType: 'pen', isPrimary: true, ...by });
+      document.elementFromPoint(p.x, p.y).dispatchEvent(e);
+      return e.defaultPrevented;
+    },
+    pick(p) {
+      const c = document.caretRangeFromPoint(p.x, p.y), s = getSelection();
+      if (c?.startContainer.nodeType !== 3) return '';
+      s.removeAllRanges();
+      s.addRange(c);
+      s.modify('move', 'backward', 'word');
+      s.modify('extend', 'forward', 'word');
+      return s.toString().trim();
+    },
+  }, true)`);
+
 /** Threads enough in a project to fill its list past the window's foot, whatever the screen, and all of them shown (Show more). */
 async function fillList(app, project, n = 24) {
   for (let i = 1; i <= n; i++) cmd(app.hub, "thread.create", { project, title: `Held in place ${i}`, harness: "claude-code" });
@@ -1493,22 +1522,7 @@ test("right after a finger: the real menu keys open the app's menu, the browser'
     await app.send("Emulation.setTouchEmulationEnabled", { enabled: false });
     await app.send("Emulation.setEmulatedMedia", { features: [] });
     await app.until(`!matchMedia('(pointer: coarse)').matches`, 5000);
-    await app.run(`(window.__pen = {
-      at(type, p, by = {}) {
-        const e = new PointerEvent(type, { bubbles: true, cancelable: true, composed: true, clientX: p.x, clientY: p.y, button: 0, pointerId: 9, pointerType: 'pen', isPrimary: true, ...by });
-        document.elementFromPoint(p.x, p.y).dispatchEvent(e);
-        return e.defaultPrevented;
-      },
-      pick(p) {
-        const c = document.caretRangeFromPoint(p.x, p.y), s = getSelection();
-        if (c?.startContainer.nodeType !== 3) return '';
-        s.removeAllRanges();
-        s.addRange(c);
-        s.modify('move', 'backward', 'word');
-        s.modify('extend', 'forward', 'word');
-        return s.toString().trim();
-      },
-    }, true)`);
+    await putPen(app);
     const selected = () => app.run(`getSelection().toString().trim()`);
     const clear = () => app.run(`(__pillContextMenu.close(), getSelection().removeAllRanges(), true)`);
     const TITLE_IN = `${CHIP_IN}.querySelector('.echt')`;
@@ -1570,10 +1584,13 @@ test("right after a finger: the real menu keys open the app's menu, the browser'
         const p = ${J(at)}, c = ${J(palmAt)}, by = ${J(by)}, palm = ${J(palm)};
         __pen.at('pointerdown', p, { ...by, buttons: by.button || 1 });
         __pen.at('pointerdown', c, { ...palm, buttons: 1 });
-        const armed = __pillContextMenu.why();
-        return { armed, prevented: __pen.at('contextmenu', p, by) };
+        const armed = __pillContextMenu.why(), word = __pen.pick(p);
+        return { armed, word, prevented: __pen.at('contextmenu', p, by) };
       })()`);
-      assert.deepEqual(held, { armed: "hold: armed on deliverable", prevented: true }, `${by.pointerType}: ${await why()}`);
+      assert.ok(held.word, `${by.pointerType}: a word picked`);
+      assert.equal(held.armed, by.pointerType === "pen" ? "hold: a pen is down" : "hold: armed on deliverable", by.pointerType);
+      assert.equal(held.prevented, true, `${by.pointerType}, a palm set down beside it: ${await why()}`);
+      assert.equal(await selected(), "", `${by.pointerType}: the picked word let go, a palm down or not`);
       // Past the palm's own clock, then its long press as the device sends it.
       await sleep(M.LONG_PRESS.COMMIT_MS + 200);
       const still = async (when) => {
@@ -1587,11 +1604,152 @@ test("right after a finger: the real menu keys open the app's menu, the browser'
       await app.run(`(__pen.at('pointerup', ${J(palmAt)}, ${J(palm)}), __pen.at('pointerup', ${J(at)}, ${J(by)}), true)`);
       await still("both lifted");
     }
+
+    // What a pen pressed decides: a menu it sends on something else reads the words selected there as the person's.
+    await clear();
+    const other = await centre(app, CARD_IN);
+    const from = await centre(app, TITLE_IN);
+    const moved = await app.run(`(() => { const p = ${J(from)}, c = ${J(other)}; __pen.at('pointerdown', p, { buttons: 1 }); const word = __pen.pick(c), prevented = __pen.at('contextmenu', c); __pen.at('pointerup', c); return { word, prevented }; })()`);
+    assert.ok(moved.word, "a word of the card picked");
+    assert.equal(moved.prevented, false, `pressed on a chip, the menu on a card: ${await why()}`);
+    assert.equal(await state(app), null, "the menu on another target than the pen pressed: the browser's");
+    assert.equal(await selected(), moved.word, "and its words stay selected");
+
+    // A palm's hold never runs out ahead of the pen's long press, set down just before the pen or just after it, the pen on
+    // a chip or on a message's words.
+    // The words beside the chip, by the card: found with no scroll, so the palm's point still holds.
+    const WORDS_IN = `document.querySelector('.th article.ag[data-k] #n9c-chip')`;
+    const palm = { pointerType: "touch", pointerId: 11 };
+    const lift = (penAt, palmAt) => app.run(`(__pen.at('pointerup', ${J(penAt)}), __pen.at('pointerup', ${J(palmAt)}, ${J(palm)}), true)`);
+    for (const [what, find] of [["a chip", () => centre(app, TITLE_IN)], ["a message's words", () => textAt(app, WORDS_IN)]]) {
+      for (const first of ["palm", "pen"]) {
+        const tag = `a pen on ${what}, the ${first} down first`;
+        await clear();
+        const palmAt = await centre(app, CARD_IN);
+        const at = await find();
+        const downs = await app.run(`(() => {
+          const pen = () => __pen.at('pointerdown', ${J(at)}, { buttons: 1 });
+          const palm = () => (__pen.at('pointerdown', ${J(palmAt)}, { ...${J(palm)}, buttons: 1 }), __pillContextMenu.why());
+          if (${first === "palm"}) { const said = palm(); pen(); return said; }
+          pen();
+          return palm();
+        })()`);
+        assert.equal(downs, first === "palm" ? "hold: armed on deliverable" : "hold: a pen is down", tag);
+        await sleep(M.LONG_PRESS.COMMIT_MS + 200);
+        assert.equal(await state(app), null, `${tag}: the palm's hold opened no menu: ${await why()}`);
+        assert.equal(await app.run(`document.querySelectorAll('[data-ctx-pressing]').length`), 0, `${tag}: the card is not left pressed in`);
+        assert.equal(await app.run(`__pen.at('contextmenu', ${J(palmAt)}, ${J(palm)})`), true, `${tag}: nor the device's own menu for the palm`);
+        assert.equal(await why(), "touch, a pen is down", tag);
+        const got = await app.run(`(() => { const p = ${J(at)}; return { word: __pen.pick(p), prevented: __pen.at('contextmenu', p) }; })()`);
+        assert.ok(got.word, `${tag}: a word picked`);
+        assert.equal(got.prevented, what === "a chip", `${tag}: the pen's own long press as ever: ${await why()}`);
+        assert.equal((await state(app))?.target.kind ?? null, what === "a chip" ? "entity" : null, tag);
+        await lift(at, palmAt);
+      }
+    }
+
+    // The pen gone (lifted, taken by the browser, or hovering after a lift that never came), a finger holds again.
+    await clear();
+    const cardAt = await centre(app, CARD_IN);
+    const chipAt = await centre(app, TITLE_IN);
+    for (const [gone, by] of [["pointerup", {}], ["pointercancel", {}], ["pointermove", { buttons: 0 }]]) {
+      const said = await app.run(`(() => {
+        const finger = (type) => __pen.at(type, ${J(cardAt)}, ${J(palm)});
+        __pen.at('pointerdown', ${J(chipAt)}, { buttons: 1 });
+        __pen.at('pointermove', ${J(chipAt)}, { buttons: 1 });
+        finger('pointerdown');
+        const under = __pillContextMenu.why();
+        finger('pointerup');
+        __pen.at(${J(gone)}, ${J(chipAt)}, ${J(by)});
+        finger('pointerdown');
+        const after = __pillContextMenu.why();
+        finger('pointerup');
+        return { under, after };
+      })()`);
+      assert.deepEqual(said, { under: "hold: a pen is down", after: "hold: armed on deliverable" }, `after the pen's ${gone}`);
+    }
     await clear();
   } finally {
     await app.close();
   }
 });
+
+for (const [width, height] of [
+  [834, 1194],
+  [390, 844],
+]) {
+  test(`a notice's file at ${width}x${height}: its words are a finger's and a pen's to select, never the menu; its bar keeps the hold`, { skip }, async (t) => {
+    const { openApp } = await import("./browser.mjs");
+    const { registerKept } = await import("./deliverables-seed.mjs");
+    const app = await openApp({ width, height, signal: t.signal });
+    const why = () => app.run(`__pillContextMenu.why()`);
+    const selected = () => app.run(`getSelection().toString().trim()`);
+    const clear = () => app.run(`(__pillContextMenu.close(), getSelection().removeAllRanges(), true)`);
+    try {
+      if (width <= 600) await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 2, mobile: true });
+      await byTouch(app);
+      const { project, id: thread } = rows(app.hub, "thread").find((r) => r.title === "Client address in the dashboard");
+      const deliverable = registerKept(app.hub, { project, thread, name: "Launch note.md", mime: "text/markdown", bytes: Buffer.from("# Launch note\n\nThe launch moves to Tuesday morning, and the partners hear an hour later.\n", "utf8") });
+      const text = "The launch note is ready";
+      const out = cmd(app.hub, "notice.post", { project, thread, text, key: `n9c-${width}` }, thread);
+      const notice = J(out).match(/ntc_[0-9A-HJKMNP-TV-Z]{26}/)?.[0] ?? rows(app.hub, "notice").find((n) => n.text === text)?.id;
+      assert.ok(notice, `the notice posted: ${J(out).slice(0, 400)}`);
+      cmd(app.hub, "deliverable.pin", { notice, deliverables: [{ deliverable }] });
+      await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "needs", notice: ${J(notice)} } })`);
+      const PROSE = `document.querySelector('.akn-file .dla-md-body')`;
+      const BAR = `document.querySelector('.akn-file .dlv-bar .dlv-title')`;
+      await app.until(`!!${PROSE}?.textContent.includes('Tuesday') && !!${BAR}`, 30_000);
+      await putPen(app);
+
+      // A finger, held past the hold's clock: nothing pressed in, no menu of ours, the device's own let through, its word kept.
+      await clear();
+      let at = await textAt(app, PROSE);
+      await touch(app, "touchStart", at.x, at.y);
+      assert.equal(await why(), "hold: a file's words stay selectable");
+      await sleep(M.LONG_PRESS.COMMIT_MS + 200);
+      assert.equal(await app.run(`document.querySelectorAll('[data-ctx-pressing]').length`), 0, "never pressed in");
+      const byFinger = await app.run(`(() => { const p = ${J(at)}; return { word: __pen.pick(p), prevented: __pen.at('contextmenu', p, { pointerType: 'touch', pointerId: 11 }) }; })()`);
+      assert.ok(byFinger.word, "a word picked");
+      assert.equal(byFinger.prevented, false, `a finger's: the device's own menu stands: ${await why()}`);
+      await touch(app, "touchEnd");
+      await sleep(200);
+      assert.equal(await state(app), null, "no menu under a finger, nor once let go");
+      assert.equal(await selected(), byFinger.word, "a finger's word stays selected");
+
+      // A pen, its menu while it is held and on its lift.
+      for (const onLift of [false, true]) {
+        const tag = `a pen's, ${onLift ? "on its lift" : "while held"}`;
+        await clear();
+        at = await textAt(app, PROSE);
+        const byPen = await app.run(`(() => { const p = ${J(at)}; __pen.at('pointerdown', p, { buttons: 1 }); const word = __pen.pick(p); if (${onLift}) __pen.at('pointerup', p); const prevented = __pen.at('contextmenu', p); if (${!onLift}) __pen.at('pointerup', p); return { word, prevented }; })()`);
+        assert.ok(byPen.word, `${tag}: a word picked`);
+        assert.equal(byPen.prevented, false, `${tag}: the browser's own menu: ${await why()}`);
+        assert.equal(await state(app), null, tag);
+        assert.equal(await selected(), byPen.word, `${tag}: the word stays selected`);
+      }
+
+      // The file's bar has no words to select: a finger held there opens the file's menu, as on its card.
+      await clear();
+      at = await centre(app, BAR);
+      await touch(app, "touchStart", at.x, at.y);
+      await app.until(`__pillContextMenu.state()?.touch === true`, 5000).catch(async () => assert.fail(`a finger held on the file's bar opened no menu: ${J({ at, why: await why() })}`));
+      assert.equal((await state(app)).target.kind, "deliverable");
+      await touch(app, "touchEnd");
+      await sleep(200);
+      await clear();
+      await sleep(950);
+
+      // A right click on its words (an iPad's trackpad) is the file's menu still.
+      if (width > 600) {
+        const { s } = await rightClickWords(app, PROSE, "a notice's file, by a trackpad", () => app.run(`(getSelection().removeAllRanges(), true)`));
+        assert.equal(s.target.kind, "deliverable");
+        assert.equal(s.touch, false);
+      }
+    } finally {
+      await app.close();
+    }
+  });
+}
 
 test("a phone held by a finger: a thread's and a file's lifted previews, 44px rows inside the window", { skip }, async (t) => {
   const { openApp } = await import("./browser.mjs");
