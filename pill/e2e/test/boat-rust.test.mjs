@@ -6,8 +6,9 @@
 // stays gone, and nothing under pill/ or crates/ calls the boat CLI (but for
 // what quotes a call as data, and pill-sandbox-boat, the native plugin).
 // boat-rust-tools.sh fails without rsync and carries on without mold.
-// boat-rust-env.sh holds cargo's jobs to the memory (2.5 GiB kept, 3 GiB a
-// job, one per CPU at most, the cgroup's limit when lower) and turns
+// boat-rust-env.sh holds cargo's jobs to the memory (13 GiB for the first,
+// 2.25 GiB for each more, one per CPU at most, the cgroup's limit when
+// lower), as offbox-verify.sh build does by sourcing it, and turns
 // incremental compilation and (on Linux) test debug info off unless asked
 // for, from sh, dash and bash under `set -eu` and pipefail, leaving none of
 // its own variables behind. It turns sccache on by itself only with a
@@ -215,23 +216,27 @@ for (const [name, shell] of SHELLS) {
   };
   const expect = (opts, jobs, what) => assert.equal(run(opts, what).jobs, jobs, what);
 
-  test(`boat-rust-env.sh (${name}): 2.5 GiB kept and one job per 3 GiB, one up to 8 GiB`, { skip }, () => {
+  test(`boat-rust-env.sh (${name}): 13 GiB for the first job and 2.25 GiB for each more`, { skip }, () => {
     for (const [gib, cpus, jobs] of [
+      [1.5, 2, "1"],
       [4, 2, "1"], // boat.dev small
       [7.0, 4, "1"], // boat.dev default, as usable
-      [7.75, 4, "1"],
+      [7.8, 4, "1"],
       [8.0, 4, "1"],
-      [8.4, 4, "1"],
-      [8.5, 4, "2"],
-      [11.4, 8, "2"],
-      [11.5, 8, "3"],
-      [14.4, 8, "3"],
-      [14.5, 8, "4"],
-      [15.6, 8, "4"], // boat.dev large, as usable
-      [16.0, 8, "4"],
-      [31.0, 16, "9"], // boat.dev xlarge
+      [12.9, 8, "1"], // under the first job's share: still one
+      [13.0, 8, "1"],
+      [15.2, 8, "1"],
+      [15.25, 8, "2"],
+      [15.6, 8, "2"], // boat.dev large, as usable
+      [16.0, 8, "2"],
+      [17.4, 8, "2"],
+      [17.5, 8, "3"],
+      [24.0, 8, "5"],
+      [30.9, 16, "8"],
+      [31.0, 16, "9"],
+      [31.34, 16, "9"], // boat.dev xlarge, as usable
       [32.0, 16, "9"],
-      [1.5, 2, "1"], // less than the reserve: still one
+      [64.0, 16, "16"], // one per CPU
     ]) {
       expect({ meminfo: memTotal(gib), cpus: String(cpus) }, jobs, `${gib} GiB / ${cpus} CPUs`);
     }
@@ -251,9 +256,9 @@ for (const [name, shell] of SHELLS) {
   test(`boat-rust-env.sh (${name}): a lower cgroup v2 memory.max wins`, { skip }, () => {
     const bytes = (gib) => `${gib * 1024 * 1024 * 1024}\n`;
     expect({ meminfo: memTotal(32), cgroup: bytes(8), cpus: "16" }, "1", "8 GiB cgroup on a 32 GiB host");
-    expect({ meminfo: memTotal(32), cgroup: bytes(16), cpus: "16" }, "4", "16 GiB cgroup on a 32 GiB host");
+    expect({ meminfo: memTotal(32), cgroup: bytes(16), cpus: "16" }, "2", "16 GiB cgroup on a 32 GiB host");
     // A higher limit, none, or one not a number: MemTotal.
-    expect({ meminfo: memTotal(16), cgroup: bytes(64), cpus: "16" }, "4", "a higher limit");
+    expect({ meminfo: memTotal(16), cgroup: bytes(64), cpus: "16" }, "2", "a higher limit");
     for (const cgroup of ["max\n", "max", "", "lots\n", "8G\n", "0\n", "-1\n", "8589934592 extra\n", "99999999999999999999999\n"]) {
       expect({ meminfo: memTotal(32), cgroup, cpus: "16" }, "9", `memory.max ${JSON.stringify(cgroup)}`);
     }
@@ -474,3 +479,44 @@ for (const [name, shell] of SHELLS) {
     }
   });
 }
+
+// --- offbox-verify.sh build ---
+
+// offbox-verify.sh and boat-rust-env.sh in a tree of their own, run as `build`
+// on a fake 15.6 GiB, 8 CPU box: cargo and npm are fakes, cargo logging the
+// CARGO_BUILD_JOBS and arguments of each call.
+function verifyBuild({ uname = "Linux", env: extra = {} } = {}) {
+  const run = mkdtempSync(join(dir, "verify-"));
+  const put = (rel, body, mode = 0o644) => {
+    mkdirSync(dirname(join(run, rel)), { recursive: true });
+    writeFileSync(join(run, rel), body);
+    chmodSync(join(run, rel), mode);
+  };
+  put("pill/e2e/scripts/offbox-verify.sh", readFileSync(join(PILL_ROOT, "e2e/scripts/offbox-verify.sh")));
+  put("pill/scripts/boat-rust-env.sh", readFileSync(ENV_SH));
+  for (const f of ["target/release/pill-hub", "target/release/examples/stand_in_node", "client/app/dist/index.html", "client/sync/dist/bench/scale.js"]) put(`pill/${f}`, "");
+  put("meminfo", memTotal(15.6));
+  put("shims/uname", `#!/bin/sh\necho ${uname}\n`, 0o755);
+  put("shims/nproc", "#!/bin/sh\necho 8\n", 0o755);
+  put("shims/npm", "#!/bin/sh\n", 0o755);
+  put("shims/cargo", '#!/bin/sh\necho "jobs=${CARGO_BUILD_JOBS-unset} $*" >> "$HOME/cargo.log"\n', 0o755);
+  const none = join(run, "none");
+  const r = spawnSync(BASH, [join(run, "pill/e2e/scripts/offbox-verify.sh"), "build"], {
+    encoding: "utf8",
+    env: { PATH: `${join(run, "shims")}:${process.env.PATH}`, HOME: run, PILL_BOAT_MEMINFO: join(run, "meminfo"), PILL_BOAT_CGROUP_MEM_MAX: none, PILL_BOAT_SHM: none, PILL_BOAT_MOUNTS: none, ...extra },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  const builds = readFileSync(join(run, "cargo.log"), "utf8").split("\n").filter((l) => / build /.test(l));
+  assert.equal(builds.length, 2, "both release builds ran");
+  return { out: r.stdout, jobs: [...new Set(builds.map((l) => l.split(" ")[0]))] };
+}
+
+test("offbox-verify.sh build holds cargo's jobs to the memory on Linux, a caller's own kept", { skip: !BASH && "bash is not installed" }, () => {
+  const got = verifyBuild();
+  assert.deepEqual(got.jobs, ["jobs=2"]);
+  assert.match(got.out, /^offbox-verify build: CARGO_BUILD_JOBS=2$/m);
+  assert.deepEqual(verifyBuild({ env: { CARGO_BUILD_JOBS: "" } }).jobs, ["jobs=2"], "empty is not set");
+  assert.deepEqual(verifyBuild({ env: { CARGO_BUILD_JOBS: "6" } }).jobs, ["jobs=6"], "the caller's");
+  // Not Linux: cargo's own default.
+  assert.deepEqual(verifyBuild({ uname: "Darwin" }).jobs, ["jobs=unset"], "a Mac");
+});

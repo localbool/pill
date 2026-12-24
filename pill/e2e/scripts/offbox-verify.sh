@@ -71,6 +71,11 @@ echo "offbox-verify $step: node $(node --version), $(uname -sm)"
 case "$step" in
   build)
     rust
+    # Cargo's jobs held to the box's memory, unless the caller chose them (or sourced this already).
+    if [ -z "${CARGO_BUILD_JOBS:-}" ] && [ "$(uname -s)" = Linux ]; then
+      . "$pill/scripts/boat-rust-env.sh"
+    fi
+    echo "offbox-verify build: CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-unset}"
     cargo --version
     cargo build --release -p pill-hub -p pill-gateway -p pill-release
     cargo build --release -p pill-sync --example stand_in --example stand_in_node

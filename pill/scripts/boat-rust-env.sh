@@ -42,18 +42,20 @@
 # even if asked for: sccache cannot cache it, and its hit rate is best
 # without it.
 #
-# Cargo's jobs are held to the memory: 2.5 GiB kept for the system and the
-# linker, then one job per 3 GiB, at least one and at most one per CPU. So a
-# box of up to 8 GiB (boat.dev's small, and default with 7-8 GiB usable)
-# builds with CARGO_BUILD_JOBS=1, 16 GiB (large, 8 CPUs) with 4 and 32 GiB
-# (xlarge, 16 CPUs) with 9. Dependencies compile optimised in tests (and
-# everything in a release build), and an optimising rustc, or a link of one
-# of pill-hub's big test binaries beside it, can take about 3 GB: at one job
-# per 2.5 GiB, two or three jobs on a default 8 GB sandbox were killed out of
-# memory (SIGKILL, exit 137) on pill-hub's lib tests. The memory is MemTotal,
-# or the cgroup v2 limit (memory.max) when that is lower. With no MemTotal to
-# read (not Linux, or nothing readable), nothing is set. CARGO_BUILD_JOBS set
-# beforehand is kept.
+# Cargo's jobs are held to the memory: the first job is given 13 GiB, each
+# further one 2.25 GiB, at least one and at most one per CPU. So a box of up
+# to 15 GiB builds with CARGO_BUILD_JOBS=1, 16 GiB (large, 8 CPUs, 15.6 GiB
+# usable) with 2 and 32 GiB (xlarge, 16 CPUs, 31.3 GiB usable) with 9. The
+# first is that big for pill-hub's lib alone, whose release rustc held 9.4
+# GiB at 2 jobs and 13.4 at 9 (cargo's jobs are also how many codegen threads
+# it runs). Measured on a release build of the hub (Dec 2026): at 4 jobs a
+# large box had pill-hub, pill-record and pill-proto compiling at once and
+# reached 14.8 GiB, and some such builds were killed out of memory (SIGKILL);
+# at 2 it peaked at 12.2. Fewer codegen units are no cure: with 4 of them
+# pill-hub alone passed 14.7 GiB. The memory is MemTotal, or the cgroup v2
+# limit (memory.max) when that is lower. With no MemTotal to read (not Linux,
+# or nothing readable), nothing is set. CARGO_BUILD_JOBS set beforehand is
+# kept.
 #
 # Incremental compilation is off (CARGO_INCREMENTAL=0) unless set beforehand,
 # as in CI: a sandbox builds once and is thrown away, and pill's incremental
@@ -88,7 +90,9 @@ if [ -z "${CARGO_BUILD_JOBS:-}" ]; then
     _pbe_cpus=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
     case "$_pbe_cpus" in '' | *[!0-9]* | 0*) _pbe_cpus=1 ;; esac
     if [ "${#_pbe_cpus}" -gt 18 ]; then _pbe_cpus=1; fi
-    _pbe_jobs=$(((_pbe_mem_kib - 2621440) / 3145728))
+    # 13 GiB, then 2.25 GiB a job (in KiB). Below 13 GiB the shell's division
+    # rounds to zero or less: the floor of one, below, holds.
+    _pbe_jobs=$((1 + (_pbe_mem_kib - 13631488) / 2359296))
     if [ "$_pbe_jobs" -gt "$_pbe_cpus" ]; then _pbe_jobs=$_pbe_cpus; fi
     if [ "$_pbe_jobs" -lt 1 ]; then _pbe_jobs=1; fi
     export CARGO_BUILD_JOBS=$_pbe_jobs
