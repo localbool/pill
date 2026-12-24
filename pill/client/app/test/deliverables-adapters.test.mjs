@@ -914,6 +914,50 @@ test("a page whose scripts are linked, not inside it, is known: its Preview woul
   assert.ok(performance.now() - began < 2_000, "tags never closed are read once, not once each");
 });
 
+test("a module's imports are read from its code, never from its comments, strings or line endings", () => {
+  const module = (js) => `<script type="module">${js}</script>`;
+  for (const js of [
+    // Windows line endings, with a comment among the names.
+    'import {\r\n Scene, // the scene\r\n} from "https://esm.sh/three"',
+    'import {\r\n  a, // it\'s = here; `x`\r\n  b, /* and\r\n this */\r\n} from "x"\r\n',
+    '// the app\r\nimport "app"\r\n',
+    'import { a, // import this one\n  b } from "x"',
+    'import a from /* pinned */ "x"',
+    'const m = await import(/* @vite-ignore */ "x")',
+    `import {${"name as n, ".repeat(1_500)}} from "icons"`,
+    // What looks like a comment, a string or a template, and is not one, hides nothing after it.
+    'const u = "https://example.com"; import("x")',
+    'const u = `https://${host}/a`; import("x")',
+    'input.accept = "image/*"; import("x")',
+    'const r = /[/*"]/; import("x")',
+    'const t = s.replace(/`/g, ""); import("x")',
+    'const half = a / 2; import("x"); b / 2',
+    "const s = 'it\\'s'; import('x')",
+    'const s = "a\\\r\nb"; import("x")',
+    'const t = html`<p>${on ? html`<b>${{ a: 1 }.a}</b>` : ""} // `; import("x")',
+    'const t = `${await import("x")}`',
+  ])
+    assert.equal(SAFE.linksScripts(module(js)), true, js.slice(0, 80));
+  for (const js of [
+    '/** @type {import("three").Scene} */\nlet scene;',
+    "/**\r\n * @param {import('./a.js').T} t\r\n */\r\nfunction f(t) {}",
+    '// const m = await import("x")\ngo()',
+    'go() // import("x")\r\n',
+    '/* import("x") */ go()',
+    '/*\nimport a from "x"\n*/\ngo()',
+    '/* import("x")',
+    "go(\"import('x')\")",
+    'const t = `${a} import("x")`',
+    'const t = `\nimport a from "x"\n`',
+  ])
+    assert.equal(SAFE.linksScripts(module(js)), false, js);
+  // Past 4 MiB, as read once the reader asks: answered, never thrown out of the engine's stack.
+  const big = 6 << 20;
+  for (const [start, unit] of [["import a", "a"], ["import a ", "\n"], ["import", " "], ["import a //", "x"], ["import a /*", "x"], ["import a ", "//x\n"], ["import a ", `//${"x".repeat(1_990)}\n`], ["import a ", `/*${"x".repeat(1_990)}*/`], ["import a = '", "\\'"], ["`", "${`"], ["", "=/["]])
+    assert.equal(SAFE.linksScripts(module(start + unit.repeat(big / unit.length))), false, start + unit.slice(0, 10));
+  assert.equal(SAFE.linksScripts(module(`const data = "${"A".repeat(big)}";\nimport("x")`)), true, "an import after a long string");
+});
+
 /** `previewDoc`'s own script, run on a stand-in for the frame's window, where storage and cookies throw as an opaque origin's do. */
 function pageStart({ opaque = true, htmlGround = "rgba(0, 0, 0, 0)" } = {}) {
   const heard = {};

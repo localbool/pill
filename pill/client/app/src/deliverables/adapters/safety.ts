@@ -108,15 +108,83 @@ export function previewDoc(html: string): string {
 
 /**
  * A module script's `import` or `export … from`, whatever it names: an address, a path, or a bare name (`"react"`),
- * which nothing in the frame resolves. Read where a statement starts, so `Array.from("a")` and a sentence with "from" in
- * it are not one, and only with `from` (or nothing) right before the name, so a key `import: "Import CSV"` is not either.
- * A comment in the clause is passed over whole, whatever it holds. A clause, and a comment in it, ends at the next
- * `import` or `export`, so many never closed are read once, not once each.
+ * which nothing in the frame resolves. Read in `codeOf` the script, where a statement starts, so `Array.from("a")` is not
+ * one, and only with `from` (or nothing) right before the name, so a key `import: "Import CSV"` is not either. A clause
+ * ends at the next `import` or `export`, so many never closed are read once, not once each, and at 20,000 characters:
+ * each one read takes room on the engine's stack, and a clause of millions would throw.
  */
-const IMPORTS =
-  /(?:^|[;}\n]|\*\/)[^\S\n]*(?:import\b\s*|(?:import\b|export\s*[*{])(?:(?!\b(?:im|ex)port\b)(?:[^"'`;=/]|\/\/(?:(?!\b(?:im|ex)port\b).)*\n|\/\*(?:(?!\*\/|\b(?:im|ex)port\b)[^])*\*\/))*\bfrom\s*)["']/;
-/** The same asked for as it runs: `import("react")`, its name in any quotes. */
-const IMPORT_CALL = /(?<![.\w$])import\s*\(\s*["'`]/;
+const IMPORTS = /(?:^|[;}\n])[^\S\n]*(?:import\b\s*|(?:import\b|export\s*[*{])(?:(?!\b(?:im|ex)port\b)[^"';=/]){0,20000}\bfrom\s*)["']/;
+/** The same asked for as it runs: `import("react")`, its name in any quotes (`codeOf` writes them all as `""`). */
+const IMPORT_CALL = /(?<![.\w$])import\s*\(\s*"/;
+/** What stands before a `/` that opens a regular expression; after anything else, it divides. */
+const BEFORE_REGEX = /(?:^|[(,=:[!&|?{;>~^%*<]|(?<![.\w$])(?:return|typeof|case|in|of|do|else|void|delete|throw|yield|await))$/;
+
+/** Where the string or regular expression that `mark` opened before `at` ends: past its own `mark`, or with its line. */
+function literalEnd(js: string, at: number, mark: string): number {
+  let set = false; // In a regular expression's `[…]`, where a `/` is only itself.
+  for (let i = at; i < js.length; i++) {
+    const c = js[i]!;
+    if (c === "\\") i += js.startsWith("\r\n", i + 1) ? 2 : 1;
+    else if (c === "\n") return i;
+    else if (c === mark && !set) return i + 1;
+    else if (mark === "/" && (c === "[" || c === "]")) set = c === "[";
+  }
+  return js.length;
+}
+
+/** Where a template's text, read from `at`, stops: past its closing backtick, or past the `${` of code within it. */
+function templateEnd(js: string, at: number): number {
+  for (let i = at; i < js.length; i++) {
+    const c = js[i]!;
+    if (c === "\\") i++;
+    else if (c === "`") return i + 1;
+    else if (c === "$" && js[i + 1] === "{") return i + 2;
+  }
+  return js.length;
+}
+
+/**
+ * A script's code alone, for `IMPORTS` and `IMPORT_CALL` to read: its comments taken out, and each string, template and
+ * regular expression written `""`. So an import with a comment among its names is seen whole, and the words of one in a
+ * comment, a JSDoc type or a string are not taken for one. Read once, end to end. Not a parser: a regular expression right
+ * after a `)` or `}` is read as a division.
+ */
+function codeOf(js: string): string {
+  const marks = /\/[/*]?|["'`{}]/g;
+  const out: string[] = [];
+  const holes: number[] = []; // For each template whose `${…}` is being read, the braces open in it.
+  let from = 0;
+  let before = "";
+  for (let m = marks.exec(js); m; m = marks.exec(js)) {
+    const mark = m[0];
+    const near = js.slice(Math.max(from, m.index - 64), m.index).trimEnd();
+    if (near) before = near;
+    let end = marks.lastIndex;
+    let as = '""';
+    if (mark === "//" || mark === "/*") {
+      const shut = js.indexOf(mark === "//" ? "\n" : "*/", end);
+      end = shut < 0 ? js.length : mark === "//" ? shut : shut + 2;
+      as = "\n";
+    } else if (mark === "{") {
+      if (holes.length) holes[holes.length - 1]!++;
+      continue;
+    } else if (mark === "`" || mark === "}") {
+      if (mark === "}" && (!holes.length || holes[holes.length - 1]!-- > 0)) continue;
+      if (mark === "}") holes.pop();
+      end = templateEnd(js, end);
+      if (js[end - 1] === "{") holes.push(0);
+      before = js[end - 1] === "{" ? "{" : '"';
+    } else {
+      if (mark === "/" && !BEFORE_REGEX.test(before)) continue;
+      end = literalEnd(js, end, mark);
+      before = '"';
+    }
+    out.push(js.slice(from, m.index), as);
+    from = marks.lastIndex = end;
+  }
+  out.push(js.slice(from));
+  return out.join("");
+}
 
 /** Where a tag begun before `at` ends (its `>`, never one inside a quoted value); -1 when it never does. */
 function tagEnd(html: string, at: number): number {
@@ -155,8 +223,8 @@ export function linksScripts(html: string): boolean {
     close.lastIndex = end;
     const shut = close.exec(html)?.index ?? html.length;
     if (type === "module") {
-      const body = html.slice(end + 1, shut);
-      if (IMPORTS.test(body) || IMPORT_CALL.test(body)) return true;
+      const code = codeOf(html.slice(end + 1, shut));
+      if (IMPORTS.test(code) || IMPORT_CALL.test(code)) return true;
     }
     next.lastIndex = shut;
   }
