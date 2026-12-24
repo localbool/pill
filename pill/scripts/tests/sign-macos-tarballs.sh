@@ -623,7 +623,7 @@ job desktop >"$tmp/job"
 exits "release.yml: desktop after the rebuild, as sign-macos-tarballs is" 0 grep -qxF "    needs: [prepare, app, build, reproduce]" "$tmp/job"
 is "  ... with no condition of its own" "$(grep -c '^    if:' "$tmp/job")" 0
 has "  ... its macOS leg in the Apple secrets' environment, on a tag" "$tmp/job" "    environment: \${{ matrix.key == 'macos' && needs.prepare.outputs.dry_run != 'true' && 'apple-signing' || '' }}"
-for j in build reproduce; do
+for j in build rebuild reproduce; do
   job "$j" >"$tmp/job"
   if grep -Eq 'APPLE_|apple-signing|PILL_MACOS_SIGN' "$tmp/job"; then bad "release.yml: $j signs with an identity"; else ok "release.yml: $j stays ad hoc signed"; fi
 done
@@ -649,6 +649,7 @@ want = [
         # Made once all is signed, and taken at once.
         "release-dist": "30",
         # Uploaded only when reproduce fails, for a person to compare.
+        "rebuild-dist-${{ matrix.key }}": "1",
         "repro-${{ matrix.key }}": "7",
     },
     {"vmimage-${{ matrix.arch }}": "35"},

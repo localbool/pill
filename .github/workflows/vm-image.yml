@@ -53,7 +53,7 @@ jobs:
   image:
     name: Guest image ${{ matrix.arch }}
     # x86_64 on boat-large while the repository is private (see the header).
-    runs-on: ${{ (matrix.runner == 'ubuntu-24.04' && github.event.repository.private) && 'boat-large' || matrix.runner }}
+    runs-on: ${{ matrix.runner == 'ubuntu-24.04' && 'boat-xlarge' || matrix.runner }}
     timeout-minutes: 120
     strategy:
       fail-fast: false

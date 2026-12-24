@@ -137,7 +137,7 @@ env:
 jobs:
   prepare:
     name: Tag, keys and version
-    runs-on: ${{ github.event.repository.private && 'boat' || 'ubuntu-24.04' }}
+    runs-on: boat-xlarge
     timeout-minutes: 30
     # A release started by hand waits for its reviewer here, before any step.
     environment: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'release' && 'release-trigger' || '' }}
@@ -453,7 +453,7 @@ jobs:
 
   app:
     name: Web app
-    runs-on: ${{ github.event.repository.private && 'boat' || 'ubuntu-24.04' }}
+    runs-on: boat-xlarge
     timeout-minutes: 20
     # GitHub's hosted runners' locale (C.UTF-8), whatever runs the job.
     env:
@@ -489,7 +489,7 @@ jobs:
     needs: [prepare, app]
     # Linux x86_64 on boat-large while the repository is private (see the
     # header).
-    runs-on: ${{ (matrix.runner == 'ubuntu-24.04' && github.event.repository.private) && 'boat-large' || matrix.runner }}
+    runs-on: ${{ matrix.runner == 'ubuntu-24.04' && 'boat-xlarge' || matrix.runner }}
     # GitHub's hosted runners' 6 h, every leg.
     timeout-minutes: 360
     # An empty `container` runs the leg on the runner itself.
@@ -517,7 +517,8 @@ jobs:
         if: matrix.container != ''
         run: |
           bash -euo pipefail -c "$CONTAINER_BASE"
-          echo "CARGO_BUILD_JOBS=4" >>"$GITHUB_ENV"
+          mem_gb=$(awk '/^MemTotal:/{printf "%d", $2/1048576}' /proc/meminfo)
+          if [ "${mem_gb:-0}" -ge 24 ]; then echo "CARGO_BUILD_JOBS=$(nproc)" >>"$GITHUB_ENV"; else echo "CARGO_BUILD_JOBS=4" >>"$GITHUB_ENV"; fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -567,12 +568,12 @@ jobs:
           if-no-files-found: error
           retention-days: 35
 
-  reproduce:
-    name: Rebuild ${{ matrix.key }} and compare
-    needs: [prepare, app, build]
+  rebuild:
+    name: Rebuild ${{ matrix.key }} (independent)
+    needs: [prepare, app]
     # Linux x86_64 on boat-large while the repository is private (see the
     # header).
-    runs-on: ${{ (matrix.runner == 'ubuntu-24.04' && github.event.repository.private) && 'boat-large' || matrix.runner }}
+    runs-on: ${{ matrix.runner == 'ubuntu-24.04' && 'boat-xlarge' || matrix.runner }}
     # GitHub's hosted runners' 6 h, every leg.
     timeout-minutes: 360
     # An empty `container` runs the leg on the runner itself.
@@ -595,7 +596,8 @@ jobs:
         if: matrix.container != ''
         run: |
           bash -euo pipefail -c "$CONTAINER_BASE"
-          echo "CARGO_BUILD_JOBS=4" >>"$GITHUB_ENV"
+          mem_gb=$(awk '/^MemTotal:/{printf "%d", $2/1048576}' /proc/meminfo)
+          if [ "${mem_gb:-0}" -ge 24 ]; then echo "CARGO_BUILD_JOBS=$(nproc)" >>"$GITHUB_ENV"; else echo "CARGO_BUILD_JOBS=4" >>"$GITHUB_ENV"; fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: rebuild/source
@@ -621,10 +623,6 @@ jobs:
         with:
           name: app-dist
           path: ${{ runner.temp }}/app-dist
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: dist-${{ matrix.key }}
-          path: ${{ runner.temp }}/first
       - name: Tools, in a Cargo and rustup home of their own
         run: |
           set -euo pipefail
@@ -663,6 +661,31 @@ jobs:
           PILL_TELEGRAM_API_ID: ${{ secrets.PILL_TELEGRAM_API_ID }}
           PILL_TELEGRAM_API_HASH: ${{ secrets.PILL_TELEGRAM_API_HASH }}
         run: bash pill/scripts/build-release.sh "$VERSION" "$OS" "$RUNNER_TEMP/app-dist" "$RUNNER_TEMP/second"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rebuild-dist-${{ matrix.key }}
+          path: ${{ runner.temp }}/second/dist/*
+          if-no-files-found: error
+          retention-days: 1
+
+  reproduce:
+    name: Compare ${{ matrix.key }} byte for byte
+    needs: [prepare, build, rebuild]
+    runs-on: ${{ github.event.repository.private && 'boat-small' || 'ubuntu-24.04' }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        key: [linux-x86_64, linux-aarch64, macos]
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-${{ matrix.key }}
+          path: ${{ runner.temp }}/first
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rebuild-dist-${{ matrix.key }}
+          path: ${{ runner.temp }}/second/dist
       - name: Byte for byte
         run: |
           set -euo pipefail
@@ -819,7 +842,7 @@ jobs:
     needs: [prepare, app, build, reproduce]
     # Linux x86_64 on boat-large while the repository is private (see the
     # header).
-    runs-on: ${{ (matrix.runner == 'ubuntu-24.04' && github.event.repository.private) && 'boat-large' || matrix.runner }}
+    runs-on: ${{ matrix.runner == 'ubuntu-24.04' && 'boat-xlarge' || matrix.runner }}
     # An empty `container` runs the leg on the runner itself.
     container: ${{ matrix.container }}
     # A stuck notarization queue must not hold a runner for hours.
@@ -846,7 +869,8 @@ jobs:
         if: matrix.container != ''
         run: |
           bash -euo pipefail -c "$CONTAINER_BASE"
-          echo "CARGO_BUILD_JOBS=4" >>"$GITHUB_ENV"
+          mem_gb=$(awk '/^MemTotal:/{printf "%d", $2/1048576}' /proc/meminfo)
+          if [ "${mem_gb:-0}" -ge 24 ]; then echo "CARGO_BUILD_JOBS=$(nproc)" >>"$GITHUB_ENV"; else echo "CARGO_BUILD_JOBS=4" >>"$GITHUB_ENV"; fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

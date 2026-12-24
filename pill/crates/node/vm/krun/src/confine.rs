@@ -409,6 +409,11 @@ mod imp {
     }
 
     /// System calls the helper never makes: refused with EPERM.
+    #[cfg(all(target_arch = "aarch64", target_env = "musl"))]
+    const SYS_KEXEC_FILE_LOAD: libc::c_long = 294;
+    #[cfg(not(all(target_arch = "aarch64", target_env = "musl")))]
+    const SYS_KEXEC_FILE_LOAD: libc::c_long = libc::SYS_kexec_file_load;
+
     fn refused() -> Vec<libc::c_long> {
         #[cfg_attr(not(target_arch = "x86_64"), allow(unused_mut))]
         let mut nrs = vec![
@@ -420,7 +425,7 @@ mod imp {
             libc::SYS_process_madvise,
             libc::SYS_pidfd_getfd,
             libc::SYS_kexec_load,
-            libc::SYS_kexec_file_load,
+            SYS_KEXEC_FILE_LOAD,
             libc::SYS_reboot,
             libc::SYS_mount,
             libc::SYS_umount2,

@@ -629,7 +629,10 @@ for t in "${targets[@]}"; do
   # below) keeps CARGO_PROFILE_RELEASE_CODEGEN_UNITS=$codegen_units (1).
   (
     export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
-    if [ "$os" = linux ]; then export CARGO_BUILD_JOBS=2; fi
+    if [ "$os" = linux ]; then
+      mem_kb=$(awk '/^MemTotal:/{print $2}' /proc/meminfo 2>/dev/null || echo 0)
+      if [ "${mem_kb:-0}" -lt 25165824 ]; then export CARGO_BUILD_JOBS=3; fi
+    fi
     (cd "$pill" && cargo build --release --locked --target "$t" --workspace --bins --manifest-path "$src/pill/Cargo.toml")
   )
   if ! (cd "$pill" && ${node_cargo_env[@]+"${node_cargo_env[@]}"} cargo build --release --locked --target "$nt" --bins --manifest-path "$src/pill/crates/node/Cargo.toml"); then
