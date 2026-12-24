@@ -746,6 +746,8 @@ fn main() {
                 // A copy opened while the hub drains waits for this one rather than bringing it forward.
                 begin_shutdown(&shell);
                 stop_hub(&shell);
+                // What came on disk while the hub drained.
+                downloads::finish_quitting();
                 release_instance(&shell);
                 update::apply_on_quit(&shell.data);
             }

@@ -39,6 +39,9 @@ getrandom = "0.3"
 # A sign-in's `state` compared in constant time (`oauth_capture`); already in
 # Cargo.lock through pill-release.
 subtle = "2"
+# Names compared whichever way an accent is written (`downloads`); already in
+# Cargo.lock through pill-proto.
+unicode-normalization = "0.1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

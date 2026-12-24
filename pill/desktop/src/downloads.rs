@@ -21,8 +21,9 @@
 //! window that closes takes its handler with it, and macOS may finish its
 //! downloads all the same, telling nobody. So what a closed window (or Pill,
 //! quitting) leaves on its way gets Pill's mark as soon as it is on disk
-//! (`window_closed`, `quitting`): WebKit writes a download in its own place
-//! from the start, so the mark stays on the whole file.
+//! (`window_closed`, `quitting`, `finish_quitting`): WebKit writes a download
+//! in its own place from the start, so the mark stays on the whole file.
+//! Windows has nothing to mark, and lets go of it at once.
 //!
 //! Linux keeps wry's own. Its windows share one `WebKitWebContext`, where wry
 //! connects each window's handler and never takes it off again, and the first
@@ -39,14 +40,19 @@ use std::time::{Duration, Instant};
 
 use tauri::webview::DownloadEvent;
 use tauri::{Manager, Runtime, Url, WebviewWindowBuilder};
+use unicode_normalization::UnicodeNormalization;
 
 use crate::files_native::{is_hub_stream_url, quarantine, sanitize_filename};
 
 /// The most names tried (`name (1)` … ) before a download is refused.
 const MAX_TRIES: u32 = 10_000;
 
-/// How long a closed window's download may take to be on disk before it is let go of, and how often it is looked for.
-const LEFT_WAIT: Duration = Duration::from_secs(120);
+/// Whether what a closed window leaves is watched for and marked: macOS alone (elsewhere `quarantine` marks nothing).
+const WATCH_CLOSED: bool = cfg!(target_os = "macos");
+
+/// How long a closed window's download may take to be on disk before it is let go of (macOS), and how often it is
+/// looked for. Short: a file another app saves under that name meanwhile would get Pill's mark.
+const LEFT_WAIT: Duration = Duration::from_secs(5);
 const LEFT_EVERY: Duration = Duration::from_millis(250);
 
 /// A download on its way.
@@ -111,15 +117,14 @@ pub fn refuse_all<'a, R: Runtime, M: Manager<R>>(builder: WebviewWindowBuilder<'
     builder.on_download(|_, _| false)
 }
 
-/// A window closed (every window, `main.rs`): what it left on its way is let go of and, on macOS, watched for until it
-/// is on disk and marked. Runs on the main thread, so the disk is never asked here. (Elsewhere `quarantine` marks
-/// nothing: there is nothing to watch for, and `begin` forgets what is past its time.)
+/// A window closed (every window, `main.rs`): on macOS what it left on its way is watched for until it is on disk and
+/// marked; elsewhere it is forgotten, its names free again. Runs on the main thread, so the disk is never asked here.
 pub fn window_closed(label: &str) {
-    leave(&ACTIVE, Some(label), Instant::now());
-    if cfg!(target_os = "macos") && starts_watch(&ACTIVE, &WATCHING, &QUITTING) {
-        let watcher = std::thread::Builder::new().name("pill-downloads".to_owned()).spawn(|| watch(&ACTIVE, &WATCHING, LEFT_EVERY, quarantine));
+    let_go(&ACTIVE, Some(label), WATCH_CLOSED, Instant::now());
+    if starts_watch(&ACTIVE, &WATCHING, &QUITTING) {
+        let watcher = std::thread::Builder::new().name("pill-downloads".to_owned()).spawn(|| watch(&ACTIVE, &WATCHING, &QUITTING, LEFT_EVERY, quarantine));
         if watcher.is_err() {
-            WATCHING.store(false, Ordering::SeqCst);
+            watch_failed(&ACTIVE, &WATCHING);
         }
     }
 }
@@ -128,8 +133,14 @@ pub fn window_closed(label: &str) {
 /// is started from now on (one that runs goes on until Pill has ended).
 pub fn quitting() {
     QUITTING.store(true, Ordering::SeqCst);
-    leave(&ACTIVE, None, Instant::now());
+    let_go(&ACTIVE, None, WATCH_CLOSED, Instant::now());
     settle(&ACTIVE, Instant::now(), quarantine);
+}
+
+/// The hub has stopped, the last wait before Pill ends: what came on disk meanwhile is marked too. That wait may be
+/// longer than `LEFT_WAIT` (`hub::DRAIN_FOR`), so nothing is too late here. With nothing left, the disk is not asked.
+pub fn finish_quitting() {
+    mark_left(&ACTIVE, quarantine);
 }
 
 /// Whether the page may save what is at `url`: the hub's own stream, or a `blob:` its page made.
@@ -145,8 +156,9 @@ pub fn may_download(url: &Url, port: u16) -> bool {
 /// `suggested` (the web view's own choice) only the file's name is taken. An
 /// address already on its way is refused a second time: macOS tells the two
 /// apart by nothing once one of them ends (`end`). A name on its way is taken
-/// in any case (`Page.html`, `page.html`): macOS and Windows keep one file for
-/// both, and the first is not on disk yet to say so.
+/// in any case (`Page.html`, `page.html`) and either form of an accent: macOS
+/// keeps one file for both (Windows, for the case), and the first is not on
+/// disk yet to say so.
 fn begin(active: &Mutex<Vec<Download>>, window: &str, url: &Url, port: u16, dir: &Path, suggested: &Path) -> Option<PathBuf> {
     if !dir.is_absolute() || !may_download(url, port) {
         return None;
@@ -167,17 +179,29 @@ fn on_disk(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok()
 }
 
-/// A path to compare whatever its case (`ß`, `ẞ` and `SS` alike: `ẞ` has to be made small first). One that only looks
-/// taken costs a number, no more.
+/// A path to compare whatever its case (`ß`, `ẞ` and `SS` alike: `ẞ` has to be made small first) and whether an accent
+/// is part of its letter or a mark after it (NFC, NFD). Taken apart before the case is folded and again after, which can
+/// put letters together. One that only looks taken costs a number, no more.
 fn caseless(path: &Path) -> String {
-    path.to_string_lossy().to_lowercase().to_uppercase().to_lowercase()
+    let apart: String = path.to_string_lossy().nfd().collect();
+    apart.to_lowercase().to_uppercase().to_lowercase().nfd().collect()
 }
 
 fn held(active: &Mutex<Vec<Download>>) -> MutexGuard<'_, Vec<Download>> {
     active.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Lets go of what the window (every window for None) has on its way: no window says how it ends now.
+/// A window (every window for None) is gone: what it has on its way is left to be watched for, or, where nobody watches
+/// (`watch_closed` false), forgotten at once: its name would stay taken after the file is saved, moved or deleted.
+fn let_go(active: &Mutex<Vec<Download>>, window: Option<&str>, watch_closed: bool, now: Instant) {
+    if watch_closed {
+        leave(active, window, now);
+    } else {
+        held(active).retain(|d| window.is_some_and(|w| w != d.window));
+    }
+}
+
+/// Leaves what the window (every window for None) has on its way: no window says how it ends now.
 fn leave(active: &Mutex<Vec<Download>>, window: Option<&str>, now: Instant) {
     for d in held(active).iter_mut().filter(|d| d.left.is_none() && window.is_none_or(|w| w == d.window)) {
         d.left = Some(now);
@@ -189,14 +213,16 @@ fn forget_late(active: &mut Vec<Download>, now: Instant) {
     active.retain(|d| d.left.is_none_or(|since| now.saturating_duration_since(since) < LEFT_WAIT));
 }
 
-/// Marks each download left that is on disk now and forgets it, and forgets the late ones. A slow disk (a Downloads
-/// folder in a cloud or on a server) holds up nobody else: it is asked, and the mark made, with `active` let go.
+/// Forgets the late ones, then marks what is on disk of the rest (`mark_left`).
 fn settle(active: &Mutex<Vec<Download>>, now: Instant, mark: impl Fn(&Path)) {
-    let left: Vec<(u64, PathBuf)> = {
-        let mut active = held(active);
-        forget_late(&mut active, now);
-        active.iter().filter(|d| d.left.is_some()).map(|d| (d.id, d.to.clone())).collect()
-    };
+    forget_late(&mut held(active), now);
+    mark_left(active, mark);
+}
+
+/// Marks each download left that is on disk now and forgets it. A slow disk (a Downloads folder in a cloud or on a
+/// server) holds up nobody else: it is asked, and the mark made, with `active` let go.
+fn mark_left(active: &Mutex<Vec<Download>>, mark: impl Fn(&Path)) {
+    let left: Vec<(u64, PathBuf)> = held(active).iter().filter(|d| d.left.is_some()).map(|d| (d.id, d.to.clone())).collect();
     let mut marked = Vec::new();
     for (id, to) in left {
         if on_disk(&to) {
@@ -216,11 +242,23 @@ fn starts_watch(active: &Mutex<Vec<Download>>, watching: &AtomicBool, quitting: 
     !quitting.load(Ordering::SeqCst) && active.iter().any(|d| d.left.is_some()) && !watching.swap(true, Ordering::SeqCst)
 }
 
+/// The thread `starts_watch` asked for could not be started: the next window that closes may start one. Said with the
+/// list held, as `watch` says it has ended.
+fn watch_failed(active: &Mutex<Vec<Download>>, watching: &AtomicBool) {
+    let _active = held(active);
+    watching.store(false, Ordering::SeqCst);
+}
+
 /// Settles what is left, again and again until nothing is. It says it has ended while it still holds the list it found
-/// empty: what a window leaves is seen here, or starts another thread.
-fn watch(active: &Mutex<Vec<Download>>, watching: &AtomicBool, every: Duration, mark: impl Fn(&Path)) {
+/// empty: what a window leaves is seen here, or starts another thread. Once Pill is quitting nothing is too late any
+/// more: it is kept for `finish_quitting`.
+fn watch(active: &Mutex<Vec<Download>>, watching: &AtomicBool, quitting: &AtomicBool, every: Duration, mark: impl Fn(&Path)) {
     loop {
-        settle(active, Instant::now(), &mark);
+        if quitting.load(Ordering::SeqCst) {
+            mark_left(active, &mark);
+        } else {
+            settle(active, Instant::now(), &mark);
+        }
         {
             let active = held(active);
             if active.iter().all(|d| d.left.is_none()) {
@@ -392,6 +430,30 @@ mod tests {
     }
 
     #[test]
+    fn an_accent_in_its_letter_or_after_it_is_one_name() {
+        let dir = scratch("accents");
+        let active = Mutex::new(Vec::new());
+        let blob = |n: u8| url(&format!("blob:http://127.0.0.1:7420/0f6a1c2e-1111-4a3b-9c2d-12345678900{n}"));
+        let to = |n: u8, name: &str| begin(&active, "main", &blob(n), PORT, &dir, Path::new(name)).unwrap();
+        // The name is kept as it was written; only the comparison folds it.
+        assert_eq!(to(1, "caf\u{00e9}.txt"), dir.join("caf\u{00e9}.txt"));
+        assert_eq!(to(2, "cafe\u{0301}.txt"), dir.join("cafe\u{0301} (1).txt"), "NFD after NFC");
+        assert_eq!(to(3, "CAF\u{00c9}.txt"), dir.join("CAF\u{00c9} (2).txt"), "in another case too");
+        assert_eq!(to(4, "CAFE\u{0301}.TXT"), dir.join("CAFE\u{0301} (3).TXT"));
+        assert_eq!(to(5, "cafe.txt"), dir.join("cafe.txt"), "no accent is another name");
+        assert_eq!(to(6, "u\u{0308}ber.txt"), dir.join("u\u{0308}ber.txt"));
+        assert_eq!(to(7, "\u{00dc}BER.txt"), dir.join("\u{00dc}BER (1).txt"), "NFC after NFD");
+        let same = |a: &str, b: &str| caseless(Path::new(a)) == caseless(Path::new(b));
+        assert!(same("CAF\u{00c9}.txt", "cafe\u{0301}.txt"));
+        assert!(same("stra\u{00df}e\u{0301}", "STRASS\u{00c9}") && same("STRA\u{1e9e}\u{00c9}", "strasse\u{0301}"));
+        // Letters one case has whole and the other only in parts; marks in another order; Hangul.
+        assert!(same("\u{0390}", "\u{0399}\u{0308}\u{0301}") && same("\u{01f0}", "J\u{030c}"));
+        assert!(same("a\u{0323}\u{0302}", "A\u{0302}\u{0323}") && same("\u{ac00}", "\u{1100}\u{1161}"));
+        assert!(!same("caf\u{00e9}", "caf\u{00e8}"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn what_a_closed_window_leaves_on_its_way_is_marked_once_on_disk() {
         let dir = scratch("closed");
         let active = Mutex::new(Vec::new());
@@ -445,6 +507,111 @@ mod tests {
             .collect()
     }
 
+    /// macOS (`watch_closed`) and everywhere else, both on any system.
+    #[test]
+    fn a_closed_windows_names_stay_taken_only_where_they_are_watched_for() {
+        for (watch_closed, again) in [(true, "1 (1).html"), (false, "1.html")] {
+            let dir = scratch(&format!("let-go-{watch_closed}"));
+            let active = Mutex::new(Vec::new());
+            let (watching, quitting) = (AtomicBool::new(false), AtomicBool::new(false));
+            let to = begun(&active, "popout-1", &dir, 1..3);
+            let open = begun(&active, "main", &dir, 3..4).remove(0);
+            // Saved, the window closed and the file deleted: what is saved next under that name.
+            std::fs::write(&to[0], b"x").unwrap();
+            let_go(&active, Some("popout-1"), watch_closed, Instant::now());
+            std::fs::remove_file(&to[0]).unwrap();
+            assert_eq!(held(&active).iter().filter(|d| d.left.is_some()).count(), if watch_closed { 2 } else { 0 });
+            assert_eq!(starts_watch(&active, &watching, &quitting), watch_closed);
+            assert!(held(&active).iter().any(|d| d.to == open && d.left.is_none()), "another window's goes on");
+            assert_eq!(begun(&active, "main", &dir, 1..2), [dir.join(again)], "{watch_closed}");
+
+            // Quitting: every window's.
+            quitting.store(true, Ordering::SeqCst);
+            let_go(&active, None, watch_closed, Instant::now());
+            assert!(held(&active).iter().all(|d| d.left.is_some()));
+            assert_eq!(held(&active).len(), if watch_closed { 4 } else { 0 });
+            std::fs::write(&open, b"x").unwrap();
+            let marked = Mutex::new(Vec::new());
+            settle(&active, Instant::now(), |p| marked.lock().unwrap().push(p.to_owned()));
+            assert_eq!(*marked.lock().unwrap(), if watch_closed { vec![open] } else { vec![] });
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// Each download left, as one left `LEFT_WAIT` ago.
+    fn make_late(active: &Mutex<Vec<Download>>) {
+        for d in held(active).iter_mut() {
+            d.left = d.left.map(|at| at.checked_sub(LEFT_WAIT).unwrap());
+        }
+    }
+
+    #[test]
+    fn a_late_download_is_forgotten_by_the_next_one() {
+        let dir = scratch("late");
+        let active = Mutex::new(Vec::new());
+        let to = begun(&active, "popout-1", &dir, 0..1);
+        leave(&active, Some("popout-1"), Instant::now());
+        make_late(&active);
+        assert_eq!(begun(&active, "main", &dir, 0..1), to, "its name is free again");
+        assert_eq!(held(&active).len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The hub may take longer to stop than `LEFT_WAIT`.
+    #[test]
+    fn what_comes_while_the_hub_stops_is_marked_however_late() {
+        let dir = scratch("drain");
+        let active = Mutex::new(Vec::new());
+        let (watching, quitting) = (AtomicBool::new(true), AtomicBool::new(true));
+        let marked = Mutex::new(Vec::new());
+        let mark = |p: &Path| marked.lock().unwrap().push(p.to_owned());
+        let to = begun(&active, "main", &dir, 0..3);
+        leave(&active, None, Instant::now());
+        make_late(&active);
+        mark_left(&active, mark);
+        assert_eq!(held(&active).len(), 3, "none is on disk, none is forgotten");
+        // With no watch: the last pass alone.
+        std::fs::write(&to[0], b"x").unwrap();
+        mark_left(&active, mark);
+        assert_eq!(*marked.lock().unwrap(), to[..1]);
+        // With one that runs: it forgets none meanwhile.
+        std::thread::scope(|threads| {
+            threads.spawn(|| watch(&active, &watching, &quitting, Duration::from_millis(1), mark));
+            std::thread::sleep(Duration::from_millis(20));
+            std::fs::write(&to[1], b"x").unwrap();
+            std::fs::write(&to[2], b"x").unwrap();
+        });
+        let mut marked = marked.into_inner().unwrap();
+        marked.sort();
+        assert_eq!(marked, to);
+        // Nothing left: nothing asked, nothing marked. One whose window is open is nobody's to mark.
+        begun(&active, "main", &dir, 3..4);
+        std::fs::write(dir.join("3.html"), b"x").unwrap();
+        mark_left(&active, |p| panic!("{}", p.display()));
+        assert_eq!(held(&active).len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_watch_that_could_not_start_says_so_with_the_list_held() {
+        let dir = scratch("no-thread");
+        let active = Mutex::new(Vec::new());
+        let (watching, quitting) = (AtomicBool::new(false), AtomicBool::new(false));
+        begun(&active, "popout-1", &dir, 0..1);
+        leave(&active, Some("popout-1"), Instant::now());
+        assert!(starts_watch(&active, &watching, &quitting));
+        std::thread::scope(|threads| {
+            let list = held(&active);
+            let failed = threads.spawn(|| watch_failed(&active, &watching));
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(watching.load(Ordering::SeqCst) && !failed.is_finished(), "it waits for the list");
+            drop(list);
+        });
+        assert!(!watching.load(Ordering::SeqCst));
+        assert!(starts_watch(&active, &watching, &quitting), "the next window that closes starts one");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn the_disk_is_asked_and_the_mark_made_with_the_list_let_go() {
         let dir = scratch("unheld");
@@ -484,7 +651,7 @@ mod tests {
         // It ends once nothing is left, and says so: the next window's starts another.
         std::fs::write(&to, b"x").unwrap();
         std::fs::write(dir.join("1.html"), b"x").unwrap();
-        watch(&active, &watching, Duration::ZERO, |_| {});
+        watch(&active, &watching, &quitting, Duration::ZERO, |_| {});
         assert!(held(&active).is_empty() && !watching.load(Ordering::SeqCst));
         begun(&active, "popout-4", &dir, 2..4);
         assert!(close("popout-4"));
@@ -516,7 +683,7 @@ mod tests {
                         leave(active, Some(&window), Instant::now());
                         if starts_watch(active, watching, quitting) {
                             threads.spawn(move || {
-                                watch(active, watching, Duration::ZERO, |path| {
+                                watch(active, watching, quitting, Duration::ZERO, |path| {
                                     assert_eq!(now_watching.fetch_add(1, Ordering::SeqCst), 0, "one watch at a time");
                                     marked.lock().unwrap().push(path.to_owned());
                                     now_watching.fetch_sub(1, Ordering::SeqCst);
@@ -544,16 +711,17 @@ mod tests {
             window_closed("popout-real");
         }
         assert!(held(&ACTIVE).iter().all(|d| d.left.is_some()));
+        assert_eq!(held(&ACTIVE).len(), if cfg!(target_os = "macos") { 2 } else { 0 }, "forgotten where nobody watches");
         assert_eq!(WATCHING.load(Ordering::SeqCst), cfg!(target_os = "macos"));
         std::fs::write(&to[0], b"x").unwrap();
         quitting();
         assert!(held(&ACTIVE).iter().all(|d| d.to != to[0]), "marked and forgotten");
         assert!(QUITTING.load(Ordering::SeqCst));
-        assert!(!starts_watch(&ACTIVE, &AtomicBool::new(false), &QUITTING), "one is still left, and none is started");
-        // Where nobody watches, what never came is forgotten by the next download.
-        held(&ACTIVE).iter_mut().for_each(|d| d.left = d.left.and_then(|at| at.checked_sub(LEFT_WAIT)));
-        begun(&ACTIVE, "main", &dir, 2..3);
-        assert!(held(&ACTIVE).iter().all(|d| d.to != to[1]));
+        assert!(!starts_watch(&ACTIVE, &AtomicBool::new(false), &QUITTING), "none is started, one still left or not");
+        // The other comes while the hub stops.
+        std::fs::write(&to[1], b"x").unwrap();
+        finish_quitting();
+        assert!(held(&ACTIVE).is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -562,7 +730,10 @@ mod tests {
         let main = include_str!("main.rs");
         assert!(main.contains("RunEvent::WindowEvent { label, event: WindowEvent::Destroyed, .. } => downloads::window_closed(&label),"));
         let exit = &main[main.find("RunEvent::Exit => {").unwrap()..];
-        assert!(exit.find("downloads::quitting();").unwrap() < exit.find("stop_hub(&shell);").unwrap(), "before the wait for the hub");
+        let at = |what: &str| exit.find(what).expect(what);
+        assert!(at("downloads::quitting();") < at("stop_hub(&shell);"), "before the wait for the hub");
+        assert!(at("stop_hub(&shell);") < at("downloads::finish_quitting();"), "and after it");
+        assert!(at("downloads::finish_quitting();") < at("release_instance(&shell);"), "before another Pill may save anything");
     }
 
     #[test]
