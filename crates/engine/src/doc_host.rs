@@ -1453,7 +1453,28 @@ impl ChatDocHandle {
         if self.doc.has_entry(message_id)? {
             return Ok(());
         }
-        self.doc.push_message(&SessionMessageEntry {
+        self.doc
+            .push_message(&self.user_entry(message_id, text, created_at))
+    }
+
+    /// Write a user message sent again under its own id into the restart
+    /// `fork`, pending: its entry, above the cut and with the words it was
+    /// first sent with, is one [`Self::write_user_message`] leaves alone.
+    /// The marker as now kept, where it moved
+    /// ([`SessionDoc::resend_below_cut`]).
+    pub fn resend_user_message(
+        &self,
+        fork: &zeron_doc::FreshFork,
+        message_id: &str,
+        text: &str,
+        created_at: i64,
+    ) -> Result<Option<zeron_doc::FreshFork>, DocError> {
+        self.doc
+            .resend_below_cut(fork, &self.user_entry(message_id, text, created_at))
+    }
+
+    fn user_entry(&self, message_id: &str, text: &str, created_at: i64) -> SessionMessageEntry {
+        SessionMessageEntry {
             id: message_id.to_string(),
             role: MessageRole::User,
             parts: vec![MessagePart::Text {
@@ -1465,7 +1486,7 @@ impl ChatDocHandle {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
-        })
+        }
     }
 
     /// Record that the chat moved from provider `from` to provider `to`: a

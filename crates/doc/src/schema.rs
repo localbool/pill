@@ -447,6 +447,22 @@ pub struct FreshFork {
     /// The fresh session has not started yet: the edit's own run (and a
     /// retry of it) sends only the caller's prompt.
     pub pending: bool,
+    /// While pending: the cut in force before it, put back if it is given
+    /// up with nothing sent after it. `None` where that is not known: made
+    /// without the doc, or by an engine that did not record it (which reads
+    /// a marker with one as before, and drops it as it settles).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prior: Option<PriorCut>,
+}
+
+/// The cut before a [`FreshFork`]'s own ([`FreshFork::prior`]). A type of
+/// its own, so a known cut of nothing (`{"through":null}`) never reads as
+/// one not known (no `prior` at all), as a nested `Option` would.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PriorCut {
+    /// Its last entry, as [`FreshFork::through`] (`None`: nothing was cut).
+    pub through: Option<String>,
 }
 
 impl FreshFork {
@@ -1246,6 +1262,65 @@ impl SessionDoc {
             self.commit();
         }
         Ok(())
+    }
+
+    /// Send the user's message `entry` again under the id it already has,
+    /// while the restart `fork` is pending: one that sits at or above its
+    /// cut goes to the transcript's end, as `entry` has it (its prompt now
+    /// carries what was cut), so a replay from the cut holds it. In one
+    /// commit with the marker, which is returned as kept: a cut that named
+    /// the message names the entry before it instead. `None`, with nothing
+    /// written, where the message is not above the cut.
+    pub fn resend_below_cut(
+        &self,
+        fork: &FreshFork,
+        entry: &SessionMessageEntry,
+    ) -> Result<Option<FreshFork>, DocError> {
+        let Some(through) = fork.through.as_deref().filter(|_| fork.pending) else {
+            return Ok(None);
+        };
+        let _change = self.write_guard();
+        let messages = self.doc.get_list("messages");
+        // (Each entry's own id field, no entry read whole.)
+        let ids: Vec<Option<String>> = (0..messages.len())
+            .map(|ix| match messages.map_at(ix)?.get("id") {
+                Some(loro::ValueOrContainer::Value(LoroValue::String(id))) => Some(id.to_string()),
+                _ => None,
+            })
+            .collect();
+        let (Some(at), Some(cut)) = (
+            ids.iter().rposition(|id| id.as_ref() == Some(&entry.id)),
+            ids.iter().position(|id| id.as_deref() == Some(through)),
+        ) else {
+            return Ok(None);
+        };
+        if at > cut {
+            return Ok(None);
+        }
+        let before = ids[..at].iter().rev().flatten().next();
+        let kept_cut = |cut: &Option<String>| {
+            if cut.as_deref() == Some(entry.id.as_str()) {
+                before.cloned()
+            } else {
+                cut.clone()
+            }
+        };
+        let moved = FreshFork {
+            through: kept_cut(&fork.through),
+            pending: true,
+            prior: fork.prior.as_ref().map(|prior| PriorCut {
+                through: kept_cut(&prior.through),
+            }),
+        };
+        // Serialized before the first op, as in `set_fresh_fork`.
+        let marker = serde_json::to_string(&moved)?;
+        insert_whole(&messages, messages.len(), |map| write_entry(map, entry))?;
+        messages.delete_at(at)?;
+        self.doc
+            .get_map("meta")
+            .insert(FRESH_FORK_META_KEY, marker)?;
+        self.commit();
+        Ok(Some(moved))
     }
 
     pub fn chat_id(&self) -> Option<String> {
@@ -6108,6 +6183,7 @@ mod fresh_fork_tests {
         FreshFork {
             through: Some(through.into()),
             pending: true,
+            ..Default::default()
         }
     }
 
@@ -6151,6 +6227,7 @@ mod fresh_fork_tests {
         let settled = FreshFork {
             through: Some("entry-9".into()),
             pending: false,
+            ..Default::default()
         };
         doc.set_fresh_fork(&settled).unwrap();
         assert_eq!(doc.fresh_fork(), Some(settled));
@@ -6158,6 +6235,7 @@ mod fresh_fork_tests {
         let empty_chat = FreshFork {
             through: None,
             pending: true,
+            ..Default::default()
         };
         doc.set_fresh_fork(&empty_chat).unwrap();
         assert_eq!(doc.fresh_fork(), Some(empty_chat));
@@ -6179,7 +6257,8 @@ mod fresh_fork_tests {
             doc.fresh_fork(),
             Some(FreshFork {
                 through: Some("entry-9".into()),
-                pending: false
+                pending: false,
+                ..Default::default()
             })
         );
         // Unreadable, or not a string: none.
@@ -6195,6 +6274,206 @@ mod fresh_fork_tests {
         assert_eq!(raw(&doc), None);
     }
 
+    fn with_prior(fork: FreshFork, through: Option<&str>) -> FreshFork {
+        FreshFork {
+            prior: Some(PriorCut {
+                through: through.map(Into::into),
+            }),
+            ..fork
+        }
+    }
+
+    /// The cut before a pending one: known to be some entry, known to be
+    /// nothing, and not known are three things, on the wire and read back.
+    #[test]
+    fn the_cut_before_reads_back_as_it_was_known() {
+        let doc = SessionDoc::init("chat").unwrap();
+        for (fork, wire) in [
+            (
+                with_prior(pending("entry-9"), Some("entry-2")),
+                r#"{"through":"entry-9","pending":true,"prior":{"through":"entry-2"}}"#,
+            ),
+            (
+                with_prior(pending("entry-9"), None),
+                r#"{"through":"entry-9","pending":true,"prior":{"through":null}}"#,
+            ),
+            // Not known: exactly what older engines wrote.
+            (
+                pending("entry-9"),
+                r#"{"through":"entry-9","pending":true}"#,
+            ),
+        ] {
+            doc.set_fresh_fork(&fork).unwrap();
+            assert_eq!(raw(&doc).as_deref(), Some(wire));
+            assert_eq!(doc.fresh_fork(), Some(fork.clone()));
+            let reloaded = SessionDoc::from_doc(LoroDoc::new());
+            reloaded.import(&doc.export_snapshot().unwrap()).unwrap();
+            assert_eq!(reloaded.fresh_fork(), Some(fork));
+        }
+        // What another engine may write reads as plainly.
+        put_raw(&doc, r#"{"through":"entry-9","pending":true,"prior":{}}"#);
+        assert_eq!(
+            doc.fresh_fork(),
+            Some(with_prior(pending("entry-9"), None))
+        );
+        put_raw(&doc, r#"{"through":"entry-9","pending":true,"prior":null}"#);
+        assert_eq!(doc.fresh_fork(), Some(pending("entry-9")));
+        // It alone keeps no marker.
+        let settled = with_prior(FreshFork::default(), Some("entry-2"));
+        assert!(!settled.holds());
+        doc.set_fresh_fork(&settled).unwrap();
+        assert_eq!(raw(&doc), None);
+    }
+
+    /// An engine from before the cut before was kept, as it reads a marker.
+    #[test]
+    fn an_older_engine_reads_a_marker_with_the_cut_before() {
+        #[derive(Debug, PartialEq, Default, Deserialize)]
+        #[serde(default)]
+        struct Older {
+            through: Option<String>,
+            pending: bool,
+        }
+        let doc = SessionDoc::init("chat").unwrap();
+        doc.set_fresh_fork(&with_prior(pending("entry-9"), Some("entry-2")))
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Older>(&raw(&doc).unwrap()).unwrap(),
+            Older {
+                through: Some("entry-9".into()),
+                pending: true
+            }
+        );
+    }
+
+    fn message(id: &str, role: MessageRole, text: &str) -> SessionMessageEntry {
+        SessionMessageEntry {
+            id: id.into(),
+            role,
+            parts: vec![MessagePart::Text {
+                id: "t0".into(),
+                text: text.into(),
+            }],
+            created_at: 1,
+            device_id: "dev".into(),
+            status: Some(MessageStatus::Complete),
+            continuation_of: None,
+            duration_ms: None,
+        }
+    }
+
+    fn chat(entries: &[&str]) -> SessionDoc {
+        let doc = SessionDoc::init("chat").unwrap();
+        for id in entries {
+            let role = if id.starts_with('m') {
+                MessageRole::User
+            } else {
+                MessageRole::Assistant
+            };
+            doc.push_message(&message(id, role, "as first sent")).unwrap();
+        }
+        doc
+    }
+
+    fn ids(doc: &SessionDoc) -> Vec<String> {
+        let entries = doc.read_entries().unwrap();
+        entries.into_iter().map(|entry| entry.id).collect()
+    }
+
+    /// A message sent again under its id goes below the pending cut, once,
+    /// with the words it is sent with now; every other entry, the marker
+    /// and what a reload reads stay right.
+    #[test]
+    fn a_message_sent_again_goes_below_the_cut_it_sat_above() {
+        let doc = chat(&["m1", "a1", "m2", "a2"]);
+        let fork = with_prior(pending("a2"), None);
+        doc.set_fresh_fork(&fork).unwrap();
+        // (The entry index and the read cache are warm.)
+        assert!(doc.has_entry("m2").unwrap());
+        assert_eq!(ids(&doc), ["m1", "a1", "m2", "a2"]);
+
+        let again = message("m2", MessageRole::User, "with all that came before");
+        assert_eq!(
+            doc.resend_below_cut(&fork, &again).unwrap(),
+            Some(fork.clone())
+        );
+        assert_eq!(doc.pending_changes(), 0, "committed under its own hold");
+        assert_eq!(ids(&doc), ["m1", "a1", "a2", "m2"]);
+        assert_eq!(doc.read_last_entry().unwrap(), Some(again.clone()));
+        assert_eq!(doc.fresh_fork(), Some(fork.clone()));
+        assert!(doc.has_entry("m2").unwrap());
+        let reloaded = SessionDoc::from_doc(LoroDoc::new());
+        reloaded.import(&doc.export_snapshot().unwrap()).unwrap();
+        assert_eq!(ids(&reloaded), ["m1", "a1", "a2", "m2"]);
+
+        // Below it now: nothing moves again, and no op is made.
+        let before = doc.doc().oplog_vv();
+        assert_eq!(doc.resend_below_cut(&fork, &again).unwrap(), None);
+        assert_eq!(doc.doc().oplog_vv(), before);
+    }
+
+    /// Cut off with no reply, the message is the cut's own entry (and may be
+    /// the one before's too): each names the entry before it instead, so
+    /// neither moves down with it.
+    #[test]
+    fn a_cut_named_by_the_message_sent_again_stays_where_it_was() {
+        let doc = chat(&["m1", "a1", "m2"]);
+        let fork = with_prior(pending("m2"), Some("m2"));
+        doc.set_fresh_fork(&fork).unwrap();
+        let moved = doc
+            .resend_below_cut(&fork, &message("m2", MessageRole::User, "whole"))
+            .unwrap();
+        let expected = with_prior(pending("a1"), Some("a1"));
+        assert_eq!(moved, Some(expected.clone()));
+        assert_eq!(doc.fresh_fork(), Some(expected));
+        assert_eq!(ids(&doc), ["m1", "a1", "m2"]);
+
+        // The chat's only entry: nothing is left above the cut.
+        let doc = chat(&["m1"]);
+        let fork = with_prior(pending("m1"), None);
+        doc.set_fresh_fork(&fork).unwrap();
+        let moved = doc
+            .resend_below_cut(&fork, &message("m1", MessageRole::User, "whole"))
+            .unwrap();
+        let expected = with_prior(
+            FreshFork {
+                pending: true,
+                ..Default::default()
+            },
+            None,
+        );
+        assert_eq!(moved, Some(expected.clone()));
+        assert_eq!(doc.fresh_fork(), Some(expected));
+        assert_eq!(ids(&doc), ["m1"]);
+    }
+
+    /// Nothing moves for a message the transcript lacks, a settled restart,
+    /// a cut of nothing, or one whose entry is gone.
+    #[test]
+    fn a_message_moves_only_from_above_a_pending_cut() {
+        let doc = chat(&["m1", "a1", "m2", "a2"]);
+        let before = doc.doc().oplog_vv();
+        let settled = FreshFork {
+            through: Some("a2".into()),
+            ..Default::default()
+        };
+        let nothing_cut = FreshFork {
+            pending: true,
+            ..Default::default()
+        };
+        for (fork, id) in [
+            (pending("a2"), "m3"),
+            (settled, "m2"),
+            (nothing_cut, "m2"),
+            (pending("gone"), "m2"),
+            (pending("a1"), "m2"),
+        ] {
+            let again = message(id, MessageRole::User, "whole");
+            assert_eq!(doc.resend_below_cut(&fork, &again).unwrap(), None, "{fork:?}");
+        }
+        assert_eq!(doc.doc().oplog_vv(), before);
+    }
+
     #[test]
     fn the_marker_outlives_a_reload() {
         let doc = SessionDoc::init("chat").unwrap();
@@ -6206,6 +6485,7 @@ mod fresh_fork_tests {
         let settled = FreshFork {
             through: Some("entry-9".into()),
             pending: false,
+            ..Default::default()
         };
         reloaded.set_fresh_fork(&settled).unwrap();
         let again = SessionDoc::from_doc(LoroDoc::new());

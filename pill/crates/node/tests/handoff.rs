@@ -842,7 +842,9 @@ async fn a_switch_back_after_a_completed_detour_resumes_its_own_session_with_the
 }
 
 /// Claude Code whose sessions can be resumed, and whose API refuses the
-/// session's own history on a message holding `REFUSED`, as the CLI says it.
+/// session's own history on the message `REFUSED`, as the CLI says it: the
+/// one it ends on, not one a replay of the conversation tells of (its quotes
+/// are escaped there).
 /// Each prompt, the nth, is a line of `turns` (the session it ran in), kept
 /// whole in `sent-<n>`; a launch resuming none runs in `sess-claude-<n>`.
 #[cfg(unix)]
@@ -864,7 +866,7 @@ while read -r line; do
       echo "$session" >> '@DIR@/turns'
       printf '%s\n' "{\"type\":\"system\",\"subtype\":\"init\",\"model\":\"a-model\",\"tools\":[],\"cwd\":\"/\",\"session_id\":\"$session\"}"
       case "$line" in
-        *REFUSED*)
+        *'REFUSED"'*)
           printf '%s\n' "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"result\":\"API Error: 400 messages.1.content.0: unexpected tool_use_id found in tool_result blocks\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1},\"session_id\":\"$session\"}" ;;
         *)
           printf '%s\n' "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"Done.\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1},\"session_id\":\"$session\"}" ;;
@@ -939,7 +941,7 @@ async fn a_session_resumed_natively_and_retired_later_keeps_the_conversation() {
     let (id, frame) = in_claude(&thread, "One more step", None);
     let applied = hub.order(&id, &frame).await;
     assert!(applied.ok, "{:?}", applied.error);
-    hub.turns_ended(&thread, 6, SOON).await;
+    assert_eq!(hub.turns_ended(&thread, 6, SOON).await.last(), Some(&TurnOutcome::Completed), "{}", node.log_tail());
     assert_eq!(sessions().last().map(String::as_str), Some("sess-claude-5"), "a fresh session: {:?}\n{}", sessions(), node.log_tail());
     let told = sent(5);
     assert_eq!(told.matches("Fix the flaky test").count(), 1, "what came before the detour, once: {told}");

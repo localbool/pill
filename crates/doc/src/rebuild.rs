@@ -407,6 +407,7 @@ mod tests {
         let pending = FreshFork {
             through: Some("m1".into()),
             pending: true,
+            ..Default::default()
         };
         source.set_fresh_fork(&pending).unwrap();
 
@@ -428,10 +429,23 @@ mod tests {
             .unwrap();
         assert_eq!(reloaded.fresh_fork(), Some(pending));
 
+        // So does the cut before it, known to be an entry or nothing.
+        for through in [Some("m1".to_string()), None] {
+            let pending = FreshFork {
+                through: Some("m2".into()),
+                pending: true,
+                prior: Some(crate::schema::PriorCut { through }),
+            };
+            source.set_fresh_fork(&pending).unwrap();
+            let rebuilt = rebuild_thin_doc(&source).unwrap();
+            assert_eq!(rebuilt.doc.fresh_fork(), Some(pending));
+        }
+
         // A settled one keeps its cut across the epoch too.
         let settled = FreshFork {
             through: Some("m2".into()),
             pending: false,
+            ..Default::default()
         };
         source.set_fresh_fork(&settled).unwrap();
         let rebuilt = rebuild_thin_doc(&source).unwrap();
