@@ -97,8 +97,9 @@ keeps its own license. pill/docs/licenses.md has the full inventory. In short:
   MIT OR Apache-2.0) and zune-jpeg (MIT OR Apache-2.0 OR Zlib). It carries
   PDFium's Foxit standard fonts and Adobe's CMap resources, both BSD-3-Clause;
   their texts are in THIRD_PARTY_NOTICES.md. It also carries, for form fields,
-  Liberation Sans 2.1.5 and Vazirmatn 33.003, unmodified, both under the SIL
-  Open Font License 1.1; their texts are in pill/crates/pdf-wasm/assets/
+  Liberation Sans 2.1.5 (a subset with its hinting removed, as reader-ops
+  bundles it) and Vazirmatn 33.003 (unmodified), both under the SIL Open Font
+  License 1.1; their texts are in pill/crates/pdf-wasm/assets/
   (LICENSE-Liberation.txt, LICENSE-Vazirmatn.txt). It links jpeg-encoder
   ((MIT OR Apache-2.0) AND IJG): this software is based in part on the work
   of the Independent JPEG Group.
