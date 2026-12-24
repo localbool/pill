@@ -475,16 +475,6 @@
   .onb :is(.onb-lanes i.d,.onb-who .trk i.k){background:CanvasText}
   .onb .onb-lanes i.c{background:Highlight;box-shadow:0 0 0 1px Highlight}
 
-  /* on is filled, off is hollow */
-  .onb .onb-sw{--sw-off:ButtonFace;--sw-on:Highlight;forced-color-adjust:none;color:ButtonText;box-shadow:inset 0 0 0 1px ButtonBorder}
-  .onb .onb-sw::after{background:ButtonText;box-shadow:none}
-  .onb .onb-sw[aria-checked="true"]{box-shadow:none}
-  .onb .onb-sw[aria-checked="true"]::after{background:HighlightText}
-  .onb .onb-sw:is(:disabled,[aria-disabled="true"]){--sw-on:GrayText;opacity:1;box-shadow:inset 0 0 0 1px GrayText}
-  .onb .onb-sw:is(:disabled,[aria-disabled="true"])::after{background:GrayText}
-  .onb .onb-sw[aria-checked="true"]:is(:disabled,[aria-disabled="true"]){box-shadow:none}
-  .onb .onb-sw[aria-checked="true"]:is(:disabled,[aria-disabled="true"])::after{background:Canvas}
-
   /* the guide's fields, and the app's selects: a provider's form's, and the provider a harness runs on (the form's other
      fields, `.fld`, are the app's to edge). An option inherits the opting out, so it takes the field's colours too. A finger
      reads the choice in `.sel-v`, drawn over the select. The weights are over r5c-polish.css's and accounts.css's. */

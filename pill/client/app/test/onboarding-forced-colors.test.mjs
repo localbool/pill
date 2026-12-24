@@ -54,7 +54,7 @@ test("under forced colors the guide names the system's colours alone, and only t
 });
 
 test("only a control opts out of the forced colors, never what holds others", () => {
-  const LEAF = /^(?:(?:button)?\.onb-(?:btn|ib|chip|seg|st|sw|in|mr|rl)\b|button:hover$|\.btn\b|\.chip\b|select\b|\.sel-v\b|i\b|\[data-slot="segmented-control-item"\]|\[aria-current="true"\])/;
+  const LEAF = /^(?:(?:button)?\.onb-(?:btn|ib|chip|seg|st|in|mr|rl)\b|button:hover$|\.btn\b|\.chip\b|select\b|\.sel-v\b|i\b|\[data-slot="segmented-control-item"\]|\[aria-current="true"\])/;
   const out = RULES.filter((r) => /forced-color-adjust:none/.test(r.body)).flatMap((r) => r.on);
   assert.ok(out.length > 12, `${out.length} opt out`);
   for (const sel of out) assert.match(sel.split(/[\s>]+/).at(-1), LEAF, sel);
@@ -76,7 +76,7 @@ const CLEAR = "rgba(0, 0, 0, 0)";
 const HAIR = (colour) => `${colour} 0px 0px 0px 1px inset`;
 const OFF = `:is(:disabled, [aria-disabled="true"], [data-disabled])`;
 const ITEM = `[data-slot="segmented-control-item"]`;
-/** What each control is held to, the first it matches: [its selector in `.onb`, fill, ink, edge, a switch's knob]. */
+/** What each control is held to (its switch is the kit's, `.u-switch`: u-switch-tone-step.test.mjs), the first it matches: [its selector in `.onb`, fill, ink, edge]. */
 const HELD = (s) => {
   const face = [s.ButtonFace, s.ButtonText, HAIR(s.ButtonBorder)], made = [s.Highlight, s.HighlightText, "none"], bare = [CLEAR, s.ButtonText, "none"], dead = [s.ButtonFace, s.GrayText, HAIR(s.GrayText)], gone = [CLEAR, s.GrayText, "none"];
   return [
@@ -102,10 +102,6 @@ const HELD = (s) => {
     [`.onb-opts > ${ITEM}`, ...bare],
     ['.onb-st[aria-current="step"]', ...made],
     [".onb-st", ...bare],
-    [`.onb-sw[aria-checked="true"]${OFF}`, s.GrayText, null, "none", s.Canvas],
-    [`.onb-sw${OFF}`, s.ButtonFace, null, HAIR(s.GrayText), s.GrayText],
-    ['.onb-sw[aria-checked="true"]', s.Highlight, null, "none", s.HighlightText],
-    [".onb-sw", s.ButtonFace, null, HAIR(s.ButtonBorder), s.ButtonText],
     [`.onb-in${OFF}`, s.Field, s.GrayText, HAIR(s.GrayText)],
     [".onb-in", s.Field, s.FieldText, HAIR(s.ButtonBorder)],
     [".onb-lanes > i.c", s.Highlight, null, `${s.Highlight} 0px 0px 0px 1px`],
@@ -149,7 +145,6 @@ const STATES = `<div id="hc-states" style="display:grid;gap:8px;justify-items:st
   each("button", "onb-chip", [...SHUT, 'aria-pressed="true"', 'aria-pressed="false"']),
   `<div class="onb-seg">${items}</div>`, `<div class="onb-opts">${items}</div>`, `<div class="onb-opts two">${items}</div>`,
   each("button", "onb-st", ["", 'aria-current="step"']),
-  each("button", "onb-sw", ["false", "true"].flatMap((c) => SHUT.map((a) => `role="switch" aria-checked="${c}" ${a}`))),
   each("input", "onb-in", ['placeholder="Name"', "disabled"]),
   `<div class="onb-lanes"><i class="d"></i><i class="c"></i><i></i></div>`,
 ].map((x) => `<div>${x}</div>`).join("")}</div>`;
@@ -158,7 +153,7 @@ const PROBE = `(() => {
   const sys = (c) => { const e = document.createElement('i'); e.style.cssText = 'forced-color-adjust:none;color:' + c; document.body.append(e); const v = getComputedStyle(e).color; e.remove(); return v; };
   // As it is seen: dimmed by whatever holds it too.
   const seen = (e) => { let o = 1; for (let x = e; x && !x.matches('.onbw'); x = x.parentElement) o *= Number(getComputedStyle(x).opacity); return String(o); };
-  const paint = (e) => { const s = getComputedStyle(e), knob = e.matches('.onb-sw') ? getComputedStyle(e, '::after').backgroundColor : null; return { bg: s.backgroundColor, ink: s.color, shadow: s.boxShadow, opacity: seen(e), knob }; };
+  const paint = (e) => { const s = getComputedStyle(e); return { bg: s.backgroundColor, ink: s.color, shadow: s.boxShadow, opacity: seen(e) }; };
   const shown = (e) => e.checkVisibility() && e.getBoundingClientRect().width > 0;
   globalThis.__g = {
     paint,
@@ -174,7 +169,7 @@ const PROBE = `(() => {
     strays: (sys) => {
       const ours = new Set([...sys, 'rgba(0, 0, 0, 0)']);
       const say = (e, what) => what + ' ' + (e.closest('button, select, .sel, li, div') ?? e).className + ' > ' + e.outerHTML.slice(0, 120);
-      const own = [...document.querySelectorAll('.onb *')].filter((e) => !e.closest('.onb-desk, .wmk, .pqr') && !e.parentElement.closest('svg'));
+      const own = [...document.querySelectorAll('.onb *')].filter((e) => !e.closest('.onb-desk, .wmk, .pqr, .u-switch') && !e.parentElement.closest('svg'));
       const out = [];
       let read = 0;
       for (const e of own) {
@@ -274,9 +269,9 @@ for (const v of VIEWS)
             assert.deepEqual(await app.run(`__g.lockup()`), [scheme === "ink", scheme === "paper"], `${tag}: the lockup for the system's palette`);
 
             const hold = (e, how) => {
-              const [sel, bg, ink, shadow, knob = null] = held[e.kind];
+              const [sel, bg, ink, shadow] = held[e.kind];
               const say = `${tag}: ${sel}${how}: ${e.say}`;
-              assert.deepEqual([e.bg, e.shadow, e.opacity, e.knob], [bg, shadow, "1", knob], say);
+              assert.deepEqual([e.bg, e.shadow, e.opacity], [bg, shadow, "1"], say);
               if (ink) assert.deepEqual([e.ink, ...e.words.filter((c) => c !== ink)], [ink], say);
               if (e.options?.length) assert.deepEqual(e.options, [`${sys.Field} / ${ink}`], `${say}: its options`);
               if (e.chevron) assert.equal(e.chevron, ink, `${say}: its chevron`);
