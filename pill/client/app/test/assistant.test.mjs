@@ -2081,6 +2081,13 @@ test("the Assistant's Channels: channels, a channel added in a wizard drawn from
       await app.until(`${page}?.querySelector('.adh h2')?.textContent === ${J(line.name)}`, 15_000);
       // No per-channel name: the assistant's name is the workspace's.
       assert.ok(!(await app.run(`[...${page}.querySelectorAll('.lnk')].some((k) => k.textContent.trim() === 'Called')`)), "a per-channel name");
+      // Until the page's own `channels.catalog` read answers, a kept key goes by its secret's name ("Token"), then by the
+      // label its plugin declares ("API token"): the rows are read once they have the declared ones.
+      const catalog = await app.run(`__pill.the().read('channels.catalog')`);
+      const runsOn = catalog.channels.find((c) => c.channel === line.name)?.plugin;
+      const labels = (catalog.plugins.find((p) => p.id === runsOn)?.auth ?? []).filter((f) => f.kind === "secret" || f.kind === "oauth").map((f) => f.label);
+      assert.ok(labels.length, `the catalog declares a key for ${line.name} (on ${runsOn})`);
+      await app.until(`(() => { const drawn = [...${page}.querySelectorAll('.lnr .lnk')].map((k) => k.textContent.trim()); return ${J(labels)}.every((l) => drawn.includes(l)); })()`, 15_000);
       const saved = await app.run(`[...${page}.querySelectorAll('.lnr')].filter((r) => r.querySelector('.lnval')?.textContent === 'Saved').map((r) => r.querySelector('.lnk').textContent.trim())`);
       // A row for each key the plugin declares (a webhook's secret is the hub's, never pasted, so it may have none).
       assert.ok(saved.length >= 1 && saved.length <= line.secrets.length, `a row for each key it keeps: ${J(saved)} of ${J(line.secrets.map((x) => x.name))}`);
