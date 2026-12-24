@@ -4308,7 +4308,7 @@ mod tests {
         let w = world(MockDriver::new(), None);
         let (dir, running) = (image::instances_dir(w.vm.data()).join(UP), StopsWhenLet::default());
         std::fs::create_dir_all(&dir).unwrap();
-        let meta = Meta { id: UP.into(), key: "thr_up".into(), compartment: None, label: String::new(), folder: dir.clone(), resolved: None, started_at: 0, driver: Some(VmDriverKind::Mock), network: None, booted_network: None, booted_harnesses: false };
+        let meta = Meta { id: UP.into(), key: "thr_up".into(), compartment: None, label: String::new(), folder: dir.clone(), resolved: None, started_at: 0, driver: Some(VmDriverKind::Mock), network: None, booted_network: None, booted_harnesses: false, booted_image: None };
         std::fs::write(dir.join("vm.json"), serde_json::to_vec(&meta).unwrap()).unwrap();
         let vm = VmManager::vm(meta, dir, 0);
         vm.set(VmState::Running);
