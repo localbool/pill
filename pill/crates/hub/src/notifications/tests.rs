@@ -1082,8 +1082,10 @@ async fn agent_activity_is_quiet_collapsed_per_thread_and_limited() {
         row
     };
     let coordinator = agent("thr_01JD0000000000000000000011");
-    for _ in 0..THREAD_PINGS_MOST {
+    for n in 1..=THREAD_PINGS_MOST {
         w.notifications.turn_done(&coordinator, &roles, HowEnded::Completed, None).await;
+        // Each posted before the next, which would else take its place.
+        w.posts(n).await;
     }
     let posts = w.posts(THREAD_PINGS_MOST).await;
     assert_eq!(posts.len(), THREAD_PINGS_MOST);
@@ -1687,6 +1689,11 @@ fn busy(status: u16, asked: Option<u64>) -> RelayAnswer {
     RelayAnswer { status, retry_after: asked.map(Duration::from_secs), ..Default::default() }
 }
 
+/// The relay's 502 for a push service that failed it.
+fn unavailable(asked: Option<u64>) -> RelayAnswer {
+    RelayAnswer { unavailable: true, ..busy(502, asked) }
+}
+
 #[test]
 fn a_retry_after_is_seconds_or_an_http_date() {
     let now = chrono::DateTime::parse_from_rfc3339("2026-12-24T12:00:00Z").unwrap().timestamp_millis();
@@ -1726,6 +1733,9 @@ fn only_a_busy_relay_is_asked_again() {
         assert!(!busy(status, Some(5)).busy(), "{status}");
     }
     assert!(!RelayAnswer { not_configured: true, ..busy(503, None) }.busy(), "no credentials for that push service");
+    assert!(unavailable(Some(5)).busy(), "Apple or Google said when to come back");
+    assert!(!unavailable(None).busy(), "a push its service may have taken");
+    assert!(!RelayAnswer { drop_token: true, ..unavailable(Some(5)) }.busy(), "a dead token");
     assert!(!RelayAnswer { drop_token: true, ..busy(429, None) }.busy(), "a dead token");
 }
 
@@ -1816,7 +1826,7 @@ async fn a_push_refused_503_backs_off_and_is_given_up_after_the_last_try() {
 
 #[tokio::test]
 async fn a_push_refused_for_good_is_posted_once() {
-    let refusals = [busy(400, None), busy(401, Some(5)), busy(403, None), busy(413, None), busy(502, Some(5)), RelayAnswer { not_configured: true, ..busy(503, None) }];
+    let refusals = [busy(400, None), busy(401, Some(5)), busy(403, None), busy(413, None), busy(502, Some(5)), unavailable(None), RelayAnswer { not_configured: true, ..busy(503, None) }];
     let w = World::refused("refused", &refusals).await;
     for n in 1..=refusals.len() {
         w.agent_notice(json!({ "text": format!("Notice {n}.") })).await;
@@ -1893,11 +1903,243 @@ async fn an_agents_ping_does_not_wait_out_the_retries() {
     w.member("thread.create", json!({ "id": thread, "title": "Release" })).await;
     let answered = tokio::time::timeout(Duration::from_secs(10), w.notifications.notify_user(&thread, &json!({ "title": "Look", "dedupe_key": "look" }))).await.expect("not held by the wait");
     assert_eq!(answered.1, None);
+    let said: Value = serde_json::from_str(&answered.0).unwrap();
+    assert_eq!(said, json!({ "status": "queued", "channels_sent": [] }), "not there yet, and not without a device");
+    assert!(spec().description.contains("`queued`"), "the agent is told what it means");
     w.paused(1).await;
     assert_eq!(w.relay.posts().len(), 1);
     gate.add_permits(1);
     w.posts(2).await;
     assert_eq!(w.settled().await.len(), 2, "and it still goes");
+}
+
+/// A ping a screen showed at once is delivered, its phone's push queued or
+/// not; one refused for good, or held back, is never said to be queued.
+#[tokio::test]
+async fn an_agents_ping_is_queued_only_while_nothing_else_reached_him() {
+    let (w, _gate) = World::held("queued-ping", &[busy(400, None), busy(429, Some(60))]).await;
+    let thread = ThreadId::parse("thr_01JD0000000000000000000008").unwrap();
+    w.member("thread.create", json!({ "id": thread, "title": "Release" })).await;
+    let ping = |key: &str| json!({ "title": "Look", "dedupe_key": key });
+    let said = |answer: (String, Option<String>)| -> Value { serde_json::from_str(&answer.0).unwrap() };
+    assert_eq!(said(w.notifications.notify_user(&thread, &ping("a")).await)["status"], "no_capable_device", "refused for good");
+    let _desk = w.notifications.lines.stand_in(&w.owner, Some(OTHER_DEV));
+    assert_eq!(said(w.notifications.notify_user(&thread, &ping("b")).await), json!({ "status": "delivered", "channels_sent": ["desktop"] }));
+    w.paused(1).await;
+    w.member("member.set_notification_prefs", json!({ "categories": { "agent_pings": false } })).await;
+    assert_eq!(said(w.notifications.notify_user(&thread, &ping("c")).await)["status"], "suppressed_by_prefs");
+}
+
+/// What the member chose, or took up, while a push waited holds it back as
+/// it would a new one.
+#[tokio::test]
+async fn a_push_that_waited_is_held_to_the_choices_as_they_are_now() {
+    let cases = [
+        ("master", json!({ "enabled": false })),
+        ("category", json!({ "categories": { "inbox_notices": false } })),
+        ("device", json!({ "device_overrides": { DEV: { "enabled": false } } })),
+        ("quiet", json!({ "quiet_hours": { "start_minute": 0, "end_minute": 0 } })),
+        ("elsewhere", json!({ "suppress_when_focused_elsewhere": true })),
+    ];
+    for (name, prefs) in cases {
+        let (w, gate) = World::held(&format!("busy-held-{name}"), &[busy(429, Some(60))]).await;
+        w.agent_notice(json!({ "text": "The build is green." })).await;
+        w.paused(1).await;
+        w.member("member.set_notification_prefs", prefs).await;
+        if name == "elsewhere" {
+            w.notifications.focus(&w.owner, &other_dev(), 1, &Focus { focused: true, surface: None });
+        }
+        gate.add_permits(1);
+        assert_eq!(w.settled().await.len(), 1, "{name}");
+    }
+}
+
+/// A project's own switch, too: its policy is read again.
+#[tokio::test]
+async fn a_push_that_waited_is_held_to_its_projects_policy_as_it_is_now() {
+    let (w, gate) = World::held("busy-held-project", &[busy(429, Some(60))]).await;
+    w.member("project.create", json!({ "id": PRJ, "name": "Spring launch" })).await;
+    let thread = ThreadId::parse("thr_01JD0000000000000000000008").unwrap();
+    w.member("thread.create", json!({ "id": thread, "project": PRJ, "title": "Release" })).await;
+    let answered = w.notifications.notify_user(&thread, &json!({ "title": "Look", "dedupe_key": "look" })).await;
+    assert!(answered.0.contains("queued"), "{answered:?}");
+    w.paused(1).await;
+    w.member("project.set_notifications", json!({ "project": PRJ, "agent_pings_enabled": false })).await;
+    gate.add_permits(1);
+    assert_eq!(w.settled().await.len(), 1);
+}
+
+/// A device shown it live needs no push once it is in use; one that was
+/// not is still sent it.
+#[tokio::test]
+async fn a_push_that_waited_is_dropped_only_where_the_device_in_use_was_shown_it() {
+    for shown in [true, false] {
+        let (w, gate) = World::held(&format!("busy-in-use-{shown}"), &[busy(429, Some(60))]).await;
+        // In the background: its line is kept, the phone not in use.
+        let line = shown.then(|| w.notifications.lines.stand_in(&w.owner, Some(DEV)));
+        w.agent_notice(json!({ "text": "The build is green." })).await;
+        w.paused(1).await;
+        if let Some(line) = line {
+            assert_eq!(notified(&w.frames(line, 1).await).len(), 1);
+        }
+        w.notifications.focus(&w.owner, &dev(), 1, &Focus { focused: true, surface: None });
+        gate.add_permits(1);
+        assert_eq!(w.settled().await.len(), if shown { 1 } else { 2 }, "shown live: {shown}");
+    }
+}
+
+/// Its words and sound are the device's as he has them now.
+#[tokio::test]
+async fn a_push_that_waited_is_shaped_as_the_device_has_it_now() {
+    let (w, gate) = World::held("busy-shaped", &[busy(429, Some(60))]).await;
+    w.agent_notice(json!({ "text": "The code is 4512." })).await;
+    w.paused(1).await;
+    w.member("member.set_notification_prefs", json!({ "preview_privacy": "private", "category_sounds": { "inbox_notices": "subtle" } })).await;
+    gate.add_permits(1);
+    w.posts(2).await;
+    let shown: Vec<ClientNotification> = w.settled().await.iter().map(|(_, body)| opened(body, &w.hub_id())).collect();
+    assert_eq!(shown.len(), 2);
+    assert_eq!((shown[0].body.as_str(), shown[0].sound.as_deref()), ("The code is 4512.", Some("default")));
+    assert_eq!((shown[1].body.as_str(), shown[1].sound.as_deref()), (PRIVATE_BODY, Some("subtle")));
+    assert_eq!(shown[0].id, shown[1].id, "the same notification");
+}
+
+/// A project sealed while a push of its waits: the push says its kind
+/// alone, and is not answered from the lock screen.
+#[tokio::test]
+async fn a_push_that_waited_keeps_the_words_of_a_project_sealed_since() {
+    let (w, gate) = World::held("busy-sealed", &[busy(429, Some(60))]).await;
+    let wall = "cmp_01ARZ3NDEKTSV4RRFFQ69G5F01";
+    w.member("project.create", json!({ "id": PRJ, "name": "Client work" })).await;
+    let asker = ThreadId::parse("thr_01JD0000000000000000000008").unwrap();
+    w.member("thread.create", json!({ "id": asker, "project": PRJ, "title": "Merger" })).await;
+    let part = json!({ "id": "p1", "kind": "approve", "action": "Send the merger memo", "does": "Mails it to the client.", "where": "mail", "undo": "None." });
+    w.as_thread(&asker, "ask.raise", json!({ "title": "Send the merger memo?", "to": w.owner, "context": "The memo is drafted and checked; yes mails it to the client now, no leaves it as a draft.", "blocking": true, "parts": [part] })).await;
+    w.paused(1).await;
+    w.member("compartment.create", json!({ "id": wall, "name": "Client", "sealed": true })).await;
+    w.member("project.set_compartment", json!({ "project": PRJ, "compartment": wall })).await;
+    gate.add_permits(1);
+    w.posts(2).await;
+    let shown: Vec<ClientNotification> = w.settled().await.iter().map(|(_, body)| opened(body, &w.hub_id())).collect();
+    assert_eq!(shown.len(), 2, "{shown:?}");
+    assert!(shown[0].title.contains("merger") && shown[0].quick_approve.is_some() && shown[0].project_name.is_some(), "{:?}", shown[0]);
+    assert_eq!((shown[1].title.as_str(), shown[1].body.as_str()), ("New ask", SEALED_BODY));
+    assert_eq!((&shown[1].project_name, &shown[1].quick_approve), (&None, &None));
+    assert_eq!(shown[1].project_id, shown[0].project_id);
+}
+
+#[test]
+fn a_sealed_in_app_message_keeps_its_title_and_reply() {
+    let reply = QuickReply { channel: "in-app".into(), reply_label: "Reply".into(), placeholder: "Message Pill".into() };
+    let mut said: ClientNotification = serde_json::from_value(json!({ "v": 1, "id": "ntf_1", "kind": "in_app_assistant", "title": "Pill", "body": "The memo is drafted" })).unwrap();
+    said.quick_reply = Some(reply.clone());
+    seal_words(&mut said, Some(NotificationCategory::InAppAssistant));
+    assert_eq!((said.title.as_str(), said.body.as_str(), said.quick_reply), ("Pill", SEALED_BODY, Some(reply)));
+}
+
+/// A dismissal only takes away: no choice holds one that waited.
+#[tokio::test]
+async fn a_dismissal_that_waited_goes_whatever_the_choices() {
+    let (w, gate) = World::held("busy-dismissal", &[RelayAnswer { status: 200, ..Default::default() }, busy(429, Some(60))]).await;
+    let ask = w.raise_from("thr_01JD0000000000000000000008").await;
+    w.posts(1).await;
+    w.member("ask.answer", json!({ "ask": ask, "part": "p1", "value": { "kind": "yes" } })).await;
+    w.paused(1).await;
+    w.member("member.set_notification_prefs", json!({ "enabled": false })).await;
+    gate.add_permits(1);
+    w.posts(3).await;
+    let shown: Vec<ClientNotification> = w.settled().await.iter().map(|(_, body)| opened(body, &w.hub_id())).collect();
+    assert_eq!(shown.len(), 3);
+    assert_eq!((shown[2].kind.as_str(), shown[2].badge, shown[2].body.as_str()), (DISMISS_KIND, Some(0), ""));
+}
+
+/// Every post slot taken: a push that waits for one, on its first try or a
+/// later one, is not posted once its ask is dismissed.
+#[tokio::test]
+async fn a_push_dismissed_while_it_waits_for_a_slot_never_goes() {
+    for retried in [false, true] {
+        let answers: &[RelayAnswer] = if retried { &[busy(429, Some(60))] } else { &[] };
+        let (w, gate) = World::held(&format!("slot-dismissed-{retried}"), answers).await;
+        let slots = || async { w.notifications.pushes.clone().acquire_many_owned(PUSHES_AT_ONCE as u32).await.unwrap() };
+        let (ask, taken) = if retried {
+            let ask = w.raise_from("thr_01JD0000000000000000000008").await;
+            w.paused(1).await;
+            let taken = slots().await;
+            gate.add_permits(1);
+            (ask, taken)
+        } else {
+            let taken = slots().await;
+            (w.raise_from("thr_01JD0000000000000000000008").await, taken)
+        };
+        // It has come to wait for a slot.
+        eventually(|| !w.notifications.newest.lock().unwrap().is_empty() && (!retried || gate.available_permits() == 0)).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let first = usize::from(retried);
+        assert_eq!(w.relay.posts().len(), first);
+        let turn = |w: &World| w.notifications.newest.lock().unwrap().values().copied().max();
+        let before = turn(&w);
+        w.member("ask.answer", json!({ "ask": ask, "part": "p1", "value": { "kind": "yes" } })).await;
+        eventually(|| turn(&w) > before).await;
+        drop(taken);
+        w.posts(first + 1).await;
+        let kinds: Vec<String> = w.settled().await[first..].iter().map(|(_, body)| opened(body, &w.hub_id()).kind).collect();
+        assert_eq!(kinds, [DISMISS_KIND], "retried: {retried}");
+    }
+}
+
+/// The choices are read once a slot is free, not before the wait for one.
+#[tokio::test]
+async fn a_push_waiting_for_a_slot_is_held_to_choices_made_meanwhile() {
+    let (w, gate) = World::held("slot-choices", &[busy(429, Some(60))]).await;
+    w.agent_notice(json!({ "text": "The build is green." })).await;
+    w.paused(1).await;
+    let taken = w.notifications.pushes.clone().acquire_many_owned(PUSHES_AT_ONCE as u32).await.unwrap();
+    gate.add_permits(1);
+    eventually(|| gate.available_permits() == 0).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    w.member("member.set_notification_prefs", json!({ "enabled": false })).await;
+    drop(taken);
+    assert_eq!(w.settled().await.len(), 1);
+}
+
+/// A message held back while an ask's push waited is counted in the badge
+/// the push sets, so reading the chat sets that badge again.
+#[tokio::test]
+async fn reading_the_chat_badges_again_a_device_whose_waiting_push_counted_it() {
+    let (w, gate) = World::held("busy-unread", &[busy(429, Some(60))]).await;
+    let assistant = w.in_app().await;
+    w.member("member.set_notification_prefs", json!({ "categories": { "in_app_assistant": false } })).await;
+    w.raise_from("thr_01JD0000000000000000000008").await;
+    w.paused(1).await;
+    w.assistant_says(&assistant, &["Held"]).await;
+    let chat = w.chat().await;
+    assert_eq!(chat["unread_count"], 1, "{chat}");
+    gate.add_permits(1);
+    w.posts(2).await;
+    w.settled().await;
+    w.member("member.mark_in_app_read", json!({ "read_at": chat["newest_in_at"] })).await;
+    w.posts(3).await;
+    let shown: Vec<ClientNotification> = w.settled().await.iter().map(|(_, body)| opened(body, &w.hub_id())).collect();
+    let badges: Vec<Option<u32>> = shown.iter().map(|n| n.badge).collect();
+    assert_eq!(badges, [Some(1), Some(2), Some(1)], "the ask; the ask and the message; the ask alone");
+    assert_eq!((shown[2].kind.as_str(), shown[2].collapse_id.clone()), (DISMISS_KIND, Some(crate::in_app::notification_collapse_id(&assistant))));
+}
+
+/// Apple or Google out for a moment, saying for how long: tried again.
+#[tokio::test]
+async fn a_push_its_service_could_not_take_goes_again_only_as_it_asks() {
+    let w = World::refused("busy-502", &[unavailable(Some(9)), unavailable(None)]).await;
+    w.agent_notice(json!({ "text": "The build is green." })).await;
+    w.posts(2).await;
+    assert_eq!(w.settled().await.len(), 2, "again once, then no wait named: given up");
+    let waits = w.pauses();
+    assert_eq!(waits.len(), 1);
+    assert!(waits[0] >= Duration::from_secs(9), "{waits:?}");
+    // No more tries than for any other.
+    w.relay.answers.lock().unwrap().extend([unavailable(Some(9)); 10]);
+    w.agent_notice(json!({ "text": "And again." })).await;
+    w.posts(2 + PUSH_TRIES as usize).await;
+    assert_eq!(w.settled().await.len(), 2 + PUSH_TRIES as usize);
 }
 
 #[tokio::test]
@@ -1908,6 +2150,8 @@ async fn the_relays_answer_is_read_with_its_retry_after() {
         ("503 Service Unavailable", "Retry-After: Thu, 01 Jan 2015 00:00:00 GMT\r\n", r#"{"ok":false,"error":"limiter_unavailable"}"#, busy(503, Some(0))),
         ("503 Service Unavailable", "", r#"{"ok":false,"error":"push_not_configured"}"#, RelayAnswer { not_configured: true, ..busy(503, None) }),
         ("429 Too Many Requests", "retry-after: soon\r\n", "not json", busy(429, None)),
+        ("502 Bad Gateway", "Retry-After: 9\r\n", r#"{"ok":false,"error":"provider_unavailable","reason":"ServiceUnavailable"}"#, unavailable(Some(9))),
+        ("502 Bad Gateway", "", r#"{"ok":false,"error":"provider_rejected","reason":"PayloadTooLarge"}"#, busy(502, None)),
         ("410 Gone", "", r#"{"ok":false,"error":"invalid_token","drop_token":true}"#, RelayAnswer { status: 410, drop_token: true, ..Default::default() }),
     ];
     for (status, header, body, want) in cases {

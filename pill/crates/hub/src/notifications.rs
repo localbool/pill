@@ -33,9 +33,10 @@
 //!   pill.link relay the owner keeps on (`POST /v1/push/send`, signed with
 //!   the hub's relay key). The relay, Apple and Google see an opaque
 //!   envelope. A token the relay says is dead is let go. A push the relay
-//!   is too busy for (429, 503) is tried again, [`PUSH_TRIES`] times in
-//!   all, no sooner than its `Retry-After` asks ([`push_retry_in`]), and
-//!   only while it is still wanted ([`Notifications::push_again`]).
+//!   cannot take now ([`RelayAnswer::busy`]) is tried again, [`PUSH_TRIES`]
+//!   times in all, no sooner than its `Retry-After` asks
+//!   ([`push_retry_in`]), and only while it is still wanted: held to the
+//!   member's choices as they are then ([`Notifications::push_again`]).
 //! - **Plain words.** A notification's title and body are read as plain
 //!   words before they are cut ([`plain`]): a lock screen, a banner and a
 //!   toast draw text as it is, so no `**`, code tick or link target of an
@@ -62,7 +63,7 @@ use pill_proto::notifications::{
 use pill_proto::wire::ToolSpec;
 use pill_proto::{Ask, AskId, AskState, Compartment, DeliverablePin, Device, DeviceId, Event, EventKind, HowEnded, Item, Member, MemberId, Millis, Notice, ParentAs, PartSpec, PinSubject, Project, ProjectId, ProjectRole, Role, RoleId, SidebarPage, Thread, ThreadId, ThreadOrigin, ThreadState, Workspace, WORKSPACE_KEY};
 use serde_json::{json, Value};
-use tokio::sync::{mpsc, Semaphore};
+use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
 use zeroize::Zeroizing;
 
 use crate::clients::Lines;
@@ -453,7 +454,7 @@ pub fn deep_link_ok(link: &str) -> bool {
 pub fn spec() -> ToolSpec {
     ToolSpec {
         name: TOOL.to_owned(),
-        description: "Notify the member on his devices (phone, desktop) about something he should see now: a result, a decision you need, a blocker. Held to his notification choices and quiet hours; at most 3 a thread in 10 minutes and 10 a project in an hour; a repeat of a `dedupe_key` within 15 minutes is not sent. Answers `status` (`delivered`, `suppressed_by_prefs`, `rate_limited`, `deduplicated`, `no_capable_device`) and `channels_sent`.".to_owned(),
+        description: "Notify the member on his devices (phone, desktop) about something he should see now: a result, a decision you need, a blocker. Held to his notification choices and quiet hours; at most 3 a thread in 10 minutes and 10 a project in an hour; a repeat of a `dedupe_key` within 15 minutes is not sent. Answers `status` (`delivered`; `queued`: not there yet, but a push is being tried again shortly, so do not send it another way; `suppressed_by_prefs`, `rate_limited`, `deduplicated`, `no_capable_device`) and `channels_sent`.".to_owned(),
         input: crate::tools::compact_schema(json!({
             "type": "object",
             "properties": {
@@ -483,15 +484,27 @@ pub struct RelayAnswer {
     /// The relay has no credentials for the device's push service
     /// (`push_not_configured`, a 503): no later try would do better.
     pub not_configured: bool,
+    /// The device's push service failed the relay (`provider_unavailable`,
+    /// a 502).
+    pub unavailable: bool,
     /// How long its `Retry-After` asks to wait, as it was said.
     pub retry_after: Option<Duration>,
 }
 
 impl RelayAnswer {
     /// Whether the same push may go through a little later: a limit reached
-    /// (429), or the relay unable to take it now (503).
+    /// (429), the relay unable to take it now (503), or the device's push
+    /// service unable to (502 `provider_unavailable`) where it said when to
+    /// come back. A 502 naming no wait is not: the relay may have lost the
+    /// service's answer to a push it took, and a second could show twice.
     pub fn busy(&self) -> bool {
-        !self.drop_token && (self.status == 429 || (self.status == 503 && !self.not_configured))
+        !self.drop_token
+            && match self.status {
+                429 => true,
+                502 => self.unavailable && self.retry_after.is_some(),
+                503 => !self.not_configured,
+                _ => false,
+            }
     }
 }
 
@@ -578,7 +591,7 @@ impl PushRelay for HttpsRelay {
                 let asked = response.headers().get(RETRY_AFTER).and_then(|v| v.to_str().ok()).and_then(|v| retry_after(v, crate::clock::SystemClock.now()));
                 let body = Limited::new(response.into_body(), 16 * 1024).collect().await.map(|b| b.to_bytes()).unwrap_or_default();
                 let said = serde_json::from_slice::<Value>(&body).unwrap_or_default();
-                Ok(RelayAnswer { status, drop_token: said["drop_token"] == true, not_configured: said["error"] == "push_not_configured", retry_after: asked })
+                Ok(RelayAnswer { status, drop_token: said["drop_token"] == true, not_configured: said["error"] == "push_not_configured", unavailable: said["error"] == "provider_unavailable", retry_after: asked })
             })
             .await
             .map_err(|_| "the relay did not answer in time".to_owned())?
@@ -594,9 +607,14 @@ impl PushRelay for HttpsRelay {
 #[derive(Clone, Debug)]
 struct Outgoing {
     member: MemberId,
-    /// None: a test, sent whatever his choices.
+    /// None: a test or a dismissal, sent whatever his choices.
     category: Option<NotificationCategory>,
+    /// The project whose choices hold it.
     project: Option<ProjectId>,
+    /// The projects its words are of: kept off a lock screen while any is
+    /// sealed ([`seal_words`]).
+    words_of: Vec<ProjectId>,
+    /// As it is before [`shape`] makes it a device's.
     notification: ClientNotification,
     priority: PushPriority,
     ttl_secs: u32,
@@ -607,6 +625,9 @@ struct Outgoing {
 pub struct Delivery {
     /// `desktop` (a live screen) and `mobile` (a push), each once.
     pub channels: Vec<&'static str>,
+    /// Whether the relay was too busy for a push to one of his devices,
+    /// which is tried again: known only where the pushes were waited on.
+    pub queued: bool,
     /// Why it went nowhere, where every device was held back.
     pub suppressed: Option<Suppressed>,
 }
@@ -666,24 +687,27 @@ impl Drop for PushTurn {
     }
 }
 
-/// One push on its way to one device: what it takes to seal it again.
+/// One push on its way to one device: what it takes to check, shape and
+/// seal it again.
 struct Sending {
     /// The relay's origin, canonical: a push goes to no other than the one
     /// it was first sent through.
     origin: String,
-    member: MemberId,
     device: DeviceId,
-    notification: ClientNotification,
-    priority: PushPriority,
-    ttl_secs: u32,
+    out: Outgoing,
+    /// Whether it sets the app's badge, counted again each time it goes.
+    badged: bool,
+    /// Whether the device was sent it live as well ([`shown_in_use`]).
+    shown_live: bool,
     turn: PushTurn,
 }
 
 /// What became of one post of a push.
+#[derive(Clone, Copy)]
 enum Posted {
     /// The relay took it.
     Taken,
-    /// It did not, and never will.
+    /// It did not, and never will; or a later push took its place first.
     Refused,
     /// The relay is too busy for it now; how long it asks to wait.
     Busy(Option<Duration>),
@@ -1010,7 +1034,7 @@ impl Notifications {
             EventKind::NotificationsTestAsked => {
                 let Ok(member) = MemberId::parse(&id) else { return };
                 let notification = self.notification(NotificationCategory::AgentPings.kind(), "Test notification".into(), "Notifications reach this device.".into(), None, None, None, None);
-                let out = Outgoing { member, category: None, project: None, notification, priority: PushPriority::High, ttl_secs: 600 };
+                let out = Outgoing { member, category: None, project: None, words_of: Vec::new(), notification, priority: PushPriority::High, ttl_secs: 600 };
                 self.deliver(out, false).await;
             }
             EventKind::DevicePushMetaSet => {
@@ -1052,14 +1076,33 @@ impl Notifications {
             .record
             .read(move |s| {
                 let Some(row) = s.find::<Project>(project.as_str())? else { return Ok((None, false)) };
-                let sealed = match &row.compartment {
-                    Some(c) => s.find::<Compartment>(c.as_str())?.is_some_and(|c| c.sealed),
-                    None => false,
-                };
+                let sealed = is_sealed(s, &row)?;
                 Ok((Some(row.name), sealed))
             })
             .await;
         read.unwrap_or((None, false))
+    }
+
+    /// Whether any of `projects` is sealed now; where that cannot be read,
+    /// yes, so no words go that may be a sealed project's.
+    async fn any_sealed(&self, projects: &[ProjectId]) -> bool {
+        if projects.is_empty() {
+            return false;
+        }
+        let projects = projects.to_vec();
+        self.record
+            .read(move |s| {
+                for project in &projects {
+                    if let Some(row) = s.find::<Project>(project.as_str())? {
+                        if is_sealed(s, &row)? {
+                            return Ok(true);
+                        }
+                    }
+                }
+                Ok(false)
+            })
+            .await
+            .unwrap_or(true)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1090,17 +1133,18 @@ impl Notifications {
     #[allow(clippy::too_many_arguments)]
     async fn of_project(&self, category: NotificationCategory, project: Option<&ProjectId>, title: String, body: String, deep_link: String, collapse_id: Option<String>, quick: Option<QuickApprove>) -> ClientNotification {
         let (name, sealed) = self.project(project).await;
+        let mut notification = self.notification(category.kind(), title, body, project.map(|p| (p.clone(), name)), Some(deep_link), collapse_id, quick);
         if sealed {
-            return self.notification(category.kind(), sealed_title(category).into(), SEALED_BODY.into(), project.map(|p| (p.clone(), None)), Some(deep_link), collapse_id, None);
+            seal_words(&mut notification, Some(category));
         }
-        self.notification(category.kind(), title, body, project.map(|p| (p.clone(), name)), Some(deep_link), collapse_id, quick)
+        notification
     }
 
-    /// The project a notice is of: the one it names, its thread's, and
-    /// that of the thread that posted it, the first sealed one among them
-    /// if any is (a notice naming none, or another, may still be a sealed
-    /// project's), else the first.
-    async fn notice_project(&self, notice: &Notice) -> Option<ProjectId> {
+    /// The projects a notice is of: the one it names, its thread's, and
+    /// that of the thread that posted it, each once. First the one it goes
+    /// as: the first sealed one among them if any is (a notice naming none,
+    /// or another, may still be a sealed project's), else the first.
+    async fn notice_projects(&self, notice: &Notice) -> Vec<ProjectId> {
         let threads: Vec<ThreadId> = notice.thread.iter().chain(notice.from.thread()).cloned().collect();
         let mut projects: Vec<ProjectId> = notice.project.iter().cloned().collect();
         let of_threads = self.record.read(move |s| threads.iter().map(|t| s.find::<Thread>(t.as_str()).map(|row| row.and_then(|row| row.project))).collect::<Result<Vec<_>, _>>()).await.unwrap_or_default();
@@ -1109,22 +1153,24 @@ impl Notifications {
                 projects.push(project);
             }
         }
-        for project in &projects {
-            if self.project(Some(project)).await.1 {
-                return Some(project.clone());
+        for n in 0..projects.len() {
+            if self.project(Some(&projects[n])).await.1 {
+                projects.swap(0, n);
+                break;
             }
         }
-        projects.into_iter().next()
+        projects
     }
 
     async fn notice(self: &Arc<Self>, notice: Notice) {
-        let project = self.notice_project(&notice).await;
+        let projects = self.notice_projects(&notice).await;
+        let project = projects.first().cloned();
         let title = if project.is_some() { "Notice" } else { "Inbox" };
         let category = NotificationCategory::InboxNotices;
         let body = words_or(notice.text.clone(), sealed_title(category));
         let notification = self.of_project(category, project.as_ref(), title.into(), body, format!("pill://inbox/{}", notice.id), Some(format!("notice:{}", notice.id)), None).await;
         for member in self.members_for(None).await {
-            let out = Outgoing { member, category: Some(category), project: project.clone(), notification: notification.clone(), priority: PushPriority::Normal, ttl_secs: 3600 };
+            let out = Outgoing { member, category: Some(category), project: project.clone(), words_of: projects.clone(), notification: notification.clone(), priority: PushPriority::Normal, ttl_secs: 3600 };
             self.deliver(out, false).await;
         }
     }
@@ -1146,7 +1192,7 @@ impl Notifications {
         let notification = self.of_project(category, ask.project.as_ref(), ask.title.clone(), body, format!("pill://inbox/{}", ask.id), Some(format!("ask:{}", ask.id)), quick).await;
         let priority = if ask.blocking { PushPriority::High } else { PushPriority::Normal };
         for member in self.members_for(ask.to.as_ref()).await {
-            let out = Outgoing { member, category: Some(category), project: ask.project.clone(), notification: notification.clone(), priority, ttl_secs: 24 * 3600 };
+            let out = Outgoing { member, category: Some(category), project: ask.project.clone(), words_of: ask.project.iter().cloned().collect(), notification: notification.clone(), priority, ttl_secs: 24 * 3600 };
             self.deliver(out, false).await;
         }
     }
@@ -1217,7 +1263,7 @@ impl Notifications {
         }
         let to = row.turn_by.as_ref().and_then(|by| by.member().cloned());
         for member in self.members_for(to.as_ref()).await {
-            let out = Outgoing { member, category: Some(category), project: row.project.clone(), notification: notification.clone(), priority: PushPriority::Normal, ttl_secs: 3600 };
+            let out = Outgoing { member, category: Some(category), project: row.project.clone(), words_of: row.project.iter().cloned().collect(), notification: notification.clone(), priority: PushPriority::Normal, ttl_secs: 3600 };
             self.deliver(out, false).await;
         }
     }
@@ -1249,12 +1295,15 @@ impl Notifications {
             Some(sender) => self.record.read(move |s| Ok(s.find::<pill_proto::Thread>(&sender)?.and_then(|row| row.project))).await.ok().flatten(),
             None => None,
         };
-        let body = if self.project(project.as_ref()).await.1 { SEALED_BODY.to_owned() } else { words_or(crate::in_app::notification_body(&detail), sealed_title(category)) };
+        let body = words_or(crate::in_app::notification_body(&detail), sealed_title(category));
         let collapse = crate::in_app::notification_collapse_id(&assistant);
         let mut notification = self.notification(category.kind(), title.clone(), body, None, Some(link), Some(collapse), None);
+        if self.project(project.as_ref()).await.1 {
+            seal_words(&mut notification, Some(category));
+        }
         notification.quick_reply = Some(QuickReply { channel: line.name.clone(), reply_label: "Reply".into(), placeholder: capped(&without_bidi(&format!("Message {title}")), TITLE_MOST) });
         for member in self.members_for(line.member.as_ref()).await {
-            let out = Outgoing { member, category: Some(category), project: None, notification: notification.clone(), priority: PushPriority::High, ttl_secs: 3600 };
+            let out = Outgoing { member, category: Some(category), project: None, words_of: project.iter().cloned().collect(), notification: notification.clone(), priority: PushPriority::High, ttl_secs: 3600 };
             self.deliver(out, false).await;
         }
     }
@@ -1273,7 +1322,7 @@ impl Notifications {
         };
         let notification = self.notification(category.kind(), "New message request".into(), body, None, Some("pill://home".into()), Some("assistant:requests".into()), None);
         for member in self.members_for(Some(member)).await {
-            let out = Outgoing { member, category: Some(category), project: None, notification: notification.clone(), priority: PushPriority::Normal, ttl_secs: 24 * 3600 };
+            let out = Outgoing { member, category: Some(category), project: None, words_of: Vec::new(), notification: notification.clone(), priority: PushPriority::Normal, ttl_secs: 24 * 3600 };
             self.deliver(out, false).await;
         }
     }
@@ -1283,7 +1332,7 @@ impl Notifications {
         let body = if stuck { "Stuck: it needs a look".to_owned() } else { "Done".to_owned() };
         let notification = self.of_project(category, item.project.as_ref(), item.title.clone(), body, format!("pill://task/{}", item.id), Some(format!("task:{}", item.id)), None).await;
         for member in self.members_for(None).await {
-            let out = Outgoing { member, category: Some(category), project: item.project.clone(), notification: notification.clone(), priority: PushPriority::Normal, ttl_secs: 3600 };
+            let out = Outgoing { member, category: Some(category), project: item.project.clone(), words_of: item.project.iter().cloned().collect(), notification: notification.clone(), priority: PushPriority::Normal, ttl_secs: 3600 };
             self.deliver(out, false).await;
         }
     }
@@ -1344,7 +1393,8 @@ impl Notifications {
             if seen.devices.get(&push.device).is_some_and(|row| push_eligible(row, &push)) {
                 let counts_unread = counts.unread > 0 && prefs.badge_source_for(Some(&push.device)).counts_assistant();
                 let notification = ClientNotification { badge: Some(badge_of(Some(&push.device))), ..dismissal.clone() };
-                if self.send_push(&seen, push, &notification, PushPriority::Silent, 3600).is_some() {
+                let out = Outgoing { member: member.clone(), category: None, project: None, words_of: Vec::new(), notification: notification.clone(), priority: PushPriority::Silent, ttl_secs: 3600 };
+                if self.send_push(&seen, push, &out, &notification, false).is_some() {
                     badged_unread |= counts_unread;
                 }
             }
@@ -1366,6 +1416,33 @@ impl Notifications {
             })
             .await
             .unwrap_or_default()
+    }
+
+    /// [`Notifications::counts`] for the badge of a push going again to
+    /// `device`. Where that badge counts unread messages, the chat is
+    /// remembered as pushed (as [`Notifications::deliver`] does), so reading
+    /// it sets the badge again; and counted once more after, as this runs
+    /// beside the events: a read just before was not dismissed here, and is
+    /// in the second count.
+    async fn counts_again(&self, member: &MemberId, prefs: &MemberNotificationPrefs, device: &DeviceId) -> Counts {
+        let counts = self.counts(member).await;
+        let counted = counts.unread > 0 && prefs.badge_source_for(Some(device)).counts_assistant();
+        let Some(assistant) = counts.assistant_thread.as_ref().filter(|_| counted) else { return counts };
+        self.remember_pushed(member, &crate::in_app::notification_collapse_id(assistant));
+        self.counts(member).await
+    }
+
+    /// Whether `out` may go now to `device` (none: a line that named none)
+    /// by its member's choices and what is in use, and if not, why. One of
+    /// no category always may.
+    fn check(&self, out: &Outgoing, seen: &Seen, device: Option<&DeviceId>) -> Result<(), Suppressed> {
+        let Some(category) = out.category else { return Ok(()) };
+        let candidate = Candidate { category, project: out.project.as_ref(), policy: seen.policy.as_ref(), local_minute: local_minute(self.now(), &seen.zone) };
+        evaluate_notification(&seen.prefs, &candidate, device, self.focused_elsewhere(&out.member, device))?;
+        if device.is_some_and(|device| self.on_screen(device, category)) {
+            return Err(Suppressed::ViewingChat);
+        }
+        Ok(())
     }
 
     /// What one notification for `member` reads of the record.
@@ -1404,19 +1481,6 @@ impl Notifications {
         let Some(seen) = self.seen(&out.member, out.project.as_ref()).await else { return Delivery::default() };
         let counts = if sets_badge(&out.notification.kind) { Some(self.counts(&out.member).await) } else { None };
         let shaped = |device: Option<&DeviceId>| shape(&out.notification, &seen.prefs, device, out.category, counts.as_ref());
-        let candidate = out.category.map(|category| Candidate { category, project: out.project.as_ref(), policy: seen.policy.as_ref(), local_minute: local_minute(self.now(), &seen.zone) });
-        let check = |device: Option<&DeviceId>| -> Result<(), Suppressed> {
-            match &candidate {
-                Some(candidate) => {
-                    evaluate_notification(&seen.prefs, candidate, device, self.focused_elsewhere(&out.member, device))?;
-                    if device.is_some_and(|device| self.on_screen(device, candidate.category)) {
-                        return Err(Suppressed::ViewingChat);
-                    }
-                    Ok(())
-                }
-                None => Ok(()),
-            }
-        };
         let mut delivery = Delivery::default();
         let mut last_why = None;
         // Live, to each screen that takes it and may have it: one frame for
@@ -1437,7 +1501,7 @@ impl Notifications {
                 if shaped(device.as_ref()) != one {
                     return false;
                 }
-                match check(device.as_ref()) {
+                match self.check(&out, &seen, device.as_ref()) {
                     Ok(()) => true,
                     Err(why) => {
                         *held_back.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(why);
@@ -1474,13 +1538,14 @@ impl Notifications {
             if !push_eligible(row, &push) {
                 continue;
             }
-            if let Err(why) = check(Some(&push.device)) {
+            if let Err(why) = self.check(&out, &seen, Some(&push.device)) {
                 last_why = Some(why);
                 continue;
             }
             let notification = shaped(Some(&push.device));
             let counts_unread = counts.as_ref().is_some_and(|counts| counts.unread > 0) && seen.prefs.badge_source_for(Some(&push.device)).counts_assistant();
-            if let Some(task) = self.send_push(&seen, push, &notification, out.priority, out.ttl_secs) {
+            let shown_live = reached.contains(&push.device);
+            if let Some(task) = self.send_push(&seen, push, &out, &notification, shown_live) {
                 sending.push(task);
                 badged_unread |= counts_unread;
             }
@@ -1499,39 +1564,47 @@ impl Notifications {
         if wait {
             let mut pushed = false;
             for task in sending {
-                pushed |= task.await.unwrap_or(false);
+                match task.await.unwrap_or(Posted::Refused) {
+                    Posted::Taken => pushed = true,
+                    Posted::Busy(_) => delivery.queued = true,
+                    Posted::Refused => {}
+                }
             }
             if pushed && !delivery.channels.contains(&"mobile") {
                 delivery.channels.push("mobile");
             }
         }
-        if delivery.channels.is_empty() {
+        if delivery.channels.is_empty() && !delivery.queued {
             delivery.suppressed = last_why;
         }
         delivery
     }
 
-    /// Seals one push here, then sends it on a task of its own. Whether the
-    /// relay took it, from the task; none when nothing can go (no relay, no
-    /// key, nothing sealed). One the relay is too busy for is not taken yet:
-    /// it goes again on another task ([`Notifications::push_later`]), which
-    /// nobody waits on.
-    fn send_push(self: &Arc<Self>, seen: &Seen, push: crate::keys::DevicePush, notification: &ClientNotification, priority: PushPriority, ttl_secs: u32) -> Option<tokio::task::JoinHandle<bool>> {
+    /// Seals one push of `out` here, `shaped` for its device, then sends it
+    /// on a task of its own. What became of it, from the task; none when
+    /// nothing can go (no relay, no key, nothing sealed). One the relay is
+    /// too busy for goes again on another task
+    /// ([`Notifications::push_later`]), which nobody waits on. `shown_live`:
+    /// whether the device was sent it live as well.
+    fn send_push(self: &Arc<Self>, seen: &Seen, push: crate::keys::DevicePush, out: &Outgoing, shaped: &ClientNotification, shown_live: bool) -> Option<tokio::task::JoinHandle<Posted>> {
         let origin = pill_link_protocol::canonical_origin(seen.relay.as_deref()?).ok()?;
-        let params = self.sealed(&push, notification, priority, ttl_secs)?;
-        let turn = PushTurn::take(&self.newest, &push.device, notification.collapse_id.as_deref());
-        let sending = Sending { origin, member: push.member.clone(), device: push.device.clone(), notification: notification.clone(), priority, ttl_secs, turn };
+        let params = self.sealed(&push, shaped, out.priority, out.ttl_secs)?;
+        let turn = PushTurn::take(&self.newest, &push.device, shaped.collapse_id.as_deref());
+        let sending = Sending { origin, device: push.device.clone(), out: out.clone(), badged: shaped.badge.is_some(), shown_live, turn };
         let me = self.clone();
         Some(tokio::spawn(async move {
-            match me.post_push(&sending, push.updated_at, &params).await {
-                Posted::Taken => true,
-                Posted::Refused => false,
-                Posted::Busy(asked) => {
-                    tokio::spawn(async move { me.push_later(sending, asked).await });
-                    false
-                }
+            let Some(slot) = me.post_slot().await else { return Posted::Refused };
+            let posted = me.post_push(slot, &sending, push.updated_at, &params).await;
+            if let Posted::Busy(asked) = posted {
+                tokio::spawn(async move { me.push_later(sending, asked).await });
             }
+            posted
         }))
+    }
+
+    /// One of the [`PUSHES_AT_ONCE`] slots a push is posted in, once free.
+    async fn post_slot(&self) -> Option<OwnedSemaphorePermit> {
+        self.pushes.clone().acquire_owned().await.ok()
     }
 
     /// `notification`, sealed for the device `push` registers.
@@ -1553,12 +1626,15 @@ impl Notifications {
         Some(PushParams { provider: push.provider, environment: push.environment, priority, ttl_secs, device_token: push.token.clone(), ciphertext: envelope, collapse_id, topic })
     }
 
-    /// Posts a push once: a slot of [`PUSHES_AT_ONCE`] first, then signed
-    /// (so its clock is the moment it goes, and its nonce its own), then
-    /// posted. `kept_at`: when the registration it is for was kept.
-    async fn post_push(&self, sending: &Sending, kept_at: Millis, params: &PushParams) -> Posted {
+    /// Posts a push once, in its `slot`: signed now (so its clock is the
+    /// moment it goes, and its nonce its own), then posted, unless a later
+    /// push (a dismissal among them) took its place while it waited for the
+    /// slot. `kept_at`: when the registration it is for was kept.
+    async fn post_push(&self, slot: OwnedSemaphorePermit, sending: &Sending, kept_at: Millis, params: &PushParams) -> Posted {
         let Some(identity) = &self.identity else { return Posted::Refused };
-        let Ok(slot) = self.pushes.clone().acquire_owned().await else { return Posted::Refused };
+        if !sending.turn.holds() {
+            return Posted::Refused;
+        }
         let mut nonce = [0u8; 16];
         if getrandom::fill(&mut nonce).is_err() {
             return Posted::Refused;
@@ -1566,8 +1642,8 @@ impl Notifications {
         let body = push_crypto::signed_request(identity.signing_key(), &sending.origin, self.now().max(0) as u64, &nonce, params);
         let url = format!("{}{PUSH_PATH}", sending.origin);
         let answer = self.relay.post(&url, body).await;
-        // The slot is for the post alone: never held while waiting on the
-        // registrations' lock below, or to go again.
+        // Let go here: never held while waiting on the registrations' lock
+        // below, or to go again.
         drop(slot);
         match answer {
             Ok(answer) if (200..300).contains(&answer.status) => Posted::Taken,
@@ -1593,13 +1669,15 @@ impl Notifications {
 
     /// Sends a push the relay was too busy for again, up to [`PUSH_TRIES`]
     /// in all, waiting before each ([`push_retry_in`]; `asked`: what the
-    /// relay asked the first time).
+    /// relay asked the first time). Its slot is taken before it is read
+    /// anew, so what it goes by is not from before a wait for one.
     async fn push_later(&self, sending: Sending, mut asked: Option<Duration>) {
         let seed = format!("{}:{}", sending.device, sending.turn.n);
         for tries in 1..PUSH_TRIES {
             self.relay.pause(push_retry_in(tries, asked, &seed)).await;
+            let Some(slot) = self.post_slot().await else { return };
             let Some((kept_at, params)) = self.push_again(&sending).await else { return };
-            match self.post_push(&sending, kept_at, &params).await {
+            match self.post_push(slot, &sending, kept_at, &params).await {
                 Posted::Taken | Posted::Refused => return,
                 Posted::Busy(again) => asked = again,
             }
@@ -1607,30 +1685,40 @@ impl Notifications {
         eprintln!("pill-hub: a push was given up after {PUSH_TRIES} tries: the relay is too busy");
     }
 
-    /// A push that waited, sealed anew for the device's registration as it
-    /// is now, with when that was kept; none when it is no longer wanted:
-    /// the relay turned off or changed, the device unpaired or its pushes
-    /// off, or a later push (a dismissal among them) took its place. Its
-    /// badge, where it sets one, is counted again: a push that went ahead
-    /// of it may have set a newer one.
+    /// A push that waited, checked, shaped and sealed anew as
+    /// [`Notifications::deliver`] would now, for the device's registration
+    /// as it is, with when that was kept. None when it is no longer wanted:
+    /// a later push (a dismissal among them) took its place, the relay was
+    /// turned off or changed, the device unpaired or its pushes off, the
+    /// member's choices hold it back, or the device it was shown on live is
+    /// in use. Its words are kept off a lock screen if their project was
+    /// sealed since. Its badge, where it sets one, is counted again: a push
+    /// that went ahead of it may have set a newer one.
     async fn push_again(&self, sending: &Sending) -> Option<(Millis, PushParams)> {
-        let seen = self.seen(&sending.member, None).await?;
+        if !sending.turn.holds() {
+            return None;
+        }
+        let out = &sending.out;
+        let sealed = self.any_sealed(&out.words_of).await;
+        let seen = self.seen(&out.member, out.project.as_ref()).await?;
         if pill_link_protocol::canonical_origin(seen.relay.as_deref()?).ok()? != sending.origin {
             return None;
         }
-        let push = self.keys.get_member_push_devices(&sending.member).ok()?.into_iter().find(|push| push.device == sending.device)?;
+        let push = self.keys.get_member_push_devices(&out.member).ok()?.into_iter().find(|push| push.device == sending.device)?;
         if !push_eligible(seen.devices.get(&push.device)?, &push) {
             return None;
         }
-        let mut notification = sending.notification.clone();
-        if notification.badge.is_some() {
-            let counts = self.counts(&sending.member).await;
-            notification.badge = Some(seen.prefs.badge_source_for(Some(&push.device)).badge(counts.open_asks, counts.unread));
+        if (sending.shown_live && self.device_focused(&push.device)) || self.check(out, &seen, Some(&push.device)).is_err() {
+            return None;
         }
-        let params = self.sealed(&push, &notification, sending.priority, sending.ttl_secs)?;
-        // Last, once everything is read: nothing waits between it and the post
-        // but a slot.
-        sending.turn.holds().then_some((push.updated_at, params))
+        let counts = if sending.badged { Some(self.counts_again(&out.member, &seen.prefs, &push.device).await) } else { None };
+        let mut notification = out.notification.clone();
+        if sealed {
+            seal_words(&mut notification, out.category);
+        }
+        let shaped = shape(&notification, &seen.prefs, Some(&push.device), out.category, counts.as_ref());
+        let params = self.sealed(&push, &shaped, out.priority, out.ttl_secs)?;
+        Some((push.updated_at, params))
     }
 
     // ------------------------------------------------------------ agents
@@ -1666,10 +1754,11 @@ impl Notifications {
         };
         let priority = if ping.high { PushPriority::High } else { PushPriority::Normal };
         let mut channels: Vec<&str> = Vec::new();
-        let mut suppressed = false;
+        let (mut queued, mut suppressed) = (false, false);
         for member in self.members_for(to.as_ref()).await {
-            let out = Outgoing { member, category: Some(category), project: row.project.clone(), notification: notification.clone(), priority, ttl_secs: 3600 };
+            let out = Outgoing { member, category: Some(category), project: row.project.clone(), words_of: row.project.iter().cloned().collect(), notification: notification.clone(), priority, ttl_secs: 3600 };
             let delivery = self.deliver(out, true).await;
+            queued |= delivery.queued;
             suppressed |= delivery.suppressed.is_some();
             for channel in delivery.channels {
                 if !channels.contains(&channel) {
@@ -1677,10 +1766,14 @@ impl Notifications {
                 }
             }
         }
-        // Nothing reached and nothing held back: no device takes it (or the
-        // relay is off or down, which is as good as none).
+        // Nothing reached yet, but a push goes again: it may still arrive,
+        // so it is never said to have nowhere to go. Nothing reached and
+        // nothing held back: no device takes it (or the relay is off or
+        // down, which is as good as none).
         let status = if !channels.is_empty() {
             "delivered"
+        } else if queued {
+            "queued"
         } else if suppressed {
             "suppressed_by_prefs"
         } else {
@@ -1804,6 +1897,27 @@ fn ask_body(ask: &Ask, view: Option<&str>) -> String {
         None => "via view".to_owned(),
     };
     if line.is_empty() { via } else { format!("{via} · {line}") }
+}
+
+/// Whether a project is in a sealed compartment.
+fn is_sealed(store: &pill_record::SqliteStore, project: &Project) -> Result<bool, pill_record::StoreError> {
+    Ok(match &project.compartment {
+        Some(c) => store.find::<Compartment>(c.as_str())?.is_some_and(|c| c.sealed),
+        None => false,
+    })
+}
+
+/// Takes a sealed project's words out of its notification: it says its
+/// kind alone, names no project and is not answered from a lock screen. The
+/// assistant's In-app message keeps its title (the assistant's name) and
+/// its reply.
+fn seal_words(notification: &mut ClientNotification, category: Option<NotificationCategory>) {
+    if let Some(category) = category.filter(|category| *category != NotificationCategory::InAppAssistant) {
+        notification.title = sealed_title(category).to_owned();
+    }
+    notification.body = SEALED_BODY.to_owned();
+    notification.project_name = None;
+    notification.quick_approve = None;
 }
 
 fn sealed_title(category: NotificationCategory) -> &'static str {

@@ -139,7 +139,8 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   HKDF-SHA256, AES-256-GCM), so the relay, Apple (APNs) and Google (FCM) see only an opaque
   envelope, the device's push token, and when it was sent. The device's push token and push key
   are kept sealed in the hub's `keys.db`, never in the record; a token the relay reports as dead
-  is deleted. A push the relay is too busy for (`429` or `503`) is posted again at most twice, after
+  is deleted. A push the relay is too busy for (`429` or `503`), or that Apple or Google could not take
+  just then (a `502` that says when to come back), is posted again at most twice, after
   the wait it asks for (a minute or so at most). Each push the relay hands to Apple or Google is counted once (`push_wake`): the keyed
   hash of the hub's relay ID, the country and the release channel read from that `User-Agent`,
   never the push token, the push service, the version or the notification's size; development
