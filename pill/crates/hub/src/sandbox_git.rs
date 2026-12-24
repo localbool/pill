@@ -1699,7 +1699,9 @@ async fn run_within(mut command: tokio::process::Command, within: Duration, what
 /// while (for [`CACHE_STALE_MAX`]). A refusal is never answered from the
 /// cache, and drops what it held. Seedings of one repository at once share
 /// one refresh of it ([`join_refresh`]): `within` bounds how long this one
-/// waits, never the refresh.
+/// waits, never the refresh. Where that is less than a clone may take
+/// ([`SeedLimits::clone`]), running out of it is said as the time this
+/// seeding had left.
 pub async fn clone_on_hub(seed: &Seed, limits: &SeedLimits, within: Duration) -> Result<std::sync::Arc<Cloned>, String> {
     clone_on_hub_with(seed, limits, within, Retry::PROD).await
 }
@@ -1787,7 +1789,13 @@ async fn clone_on_hub_with(seed: &Seed, limits: &SeedLimits, within: Duration, r
                     Step::Doing(what) => what,
                     Step::Done(_) => "its clone",
                 };
-                return Err(format!("{doing} took longer than {} s (timed out)", within.as_secs()));
+                // Only a wait of a clone's whole time says the clone is slow:
+                // a shorter one is what the seeding had left, and no limit.
+                return Err(if within < limits.clone {
+                    format!("{doing} was not done in the {} s this seeding had left (timed out)", within.as_secs())
+                } else {
+                    format!("{doing} took longer than {} s (timed out)", within.as_secs())
+                });
             }
         }
     }
@@ -3951,7 +3959,8 @@ exit $rc
         std::fs::write(f.ctl.join("clone.sleep"), "2").unwrap();
         let (short, long) = tokio::join!(clone_on_hub_with(&seed, &f.limits, Duration::from_secs(1), FAST), clone_on_hub_with(&seed, &f.limits, Duration::from_secs(20), FAST));
         let why = short.err().unwrap();
-        assert!(why.contains("took longer than") && why.contains("timed out"), "{why}");
+        assert_eq!(why, "its clone was not done in the 1 s this seeding had left (timed out)", "what it had left, never said as a clone's limit");
+        assert!(crate::runner::sandbox_says_transient(&why), "tried again");
         assert_eq!(f.unpack(&long.expect("the one with time is sent it")).0, "hello\n");
         assert_eq!(f.calls(), ["clone"], "never begun again");
         assert!(f.entry(&seed).load().is_some());
@@ -5086,7 +5095,7 @@ esac
         timed_out(&clone_on_hub_with(&seed, &s.forge.limits, Duration::ZERO, FAST).await.err().unwrap());
         s.forge.hold("clone");
         let why = clone_on_hub_with(&seed, &s.forge.limits, Duration::from_secs(1), FAST).await.err().unwrap();
-        assert_eq!(why, "its clone took longer than 1 s (timed out)");
+        assert_eq!(why, "its clone was not done in the 1 s this seeding had left (timed out)");
         assert!(crate::runner::sandbox_says_transient(&why), "{why}");
 
         // Its clone cut while it ran, with an older commit cached: said by
