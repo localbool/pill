@@ -312,7 +312,12 @@ async fn a_discussions_first_turn_is_told_its_project_pulse_and_later_turns_noth
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_pulse_holds_to_its_budget_however_busy_the_project_and_only_discussions_are_told_it() {
-    let mut world = World::start("project-pulse-budget").await;
+    // Each item filed is told to Hive in a hidden worker, which gathers for
+    // `gather_ms` (real time) before it takes a turn. Nothing here ends those
+    // turns, and as many workers open as the node runs at once (8): once
+    // they ran, the turns this test sends waited for room for ever. The
+    // window outlasts the test, so the project is as busy and the node free.
+    let mut world = World::start_with("project-pulse-budget", |config| config.gather_ms = 3_600_000).await;
     let (project, _) = world.client.project_with("Busy", json!({ "harness": "a-harness" }));
     // Far more than 2.8 KB to tell, much of it in multi-byte characters.
     let wide = "Ünïcödé 漢字 🙂 ".repeat(12);

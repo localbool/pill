@@ -988,23 +988,41 @@ fn a_shell_command_names_the_files_it_writes_and_a_read_names_none() {
     }
 }
 
-/// How long one read of a pathological command may take, in any build:
-/// a read superlinear in the command's length takes seconds on one of
-/// 64 KiB.
+/// How long one read of a pathological command may take, in any build, by
+/// [`reading_clock`]: a read superlinear in the command's length takes
+/// seconds on one of 64 KiB.
 const READ_QUICKLY: Duration = Duration::from_millis(50);
 
-/// The quickest of five reads of `command`, and what it gave, as
-/// `transcripts`' own page timing takes its best of five: a read slowed
-/// once by its machine (another test's burst, a preemption: 91.9 ms seen
-/// of one well within 50 ms alone, under parallel debug load) is never
-/// taken for a slow reader, which is slow every time.
+/// The CPU time this thread has used: what a read costs, whoever else runs.
+/// A read is the calling thread's work alone, so on a machine with more to
+/// run than CPUs the wall clock also counts the time it stood waiting for
+/// one, which says nothing of the reader. The wall clock where the system
+/// gives no thread's CPU time.
+fn reading_clock() -> Duration {
+    #[cfg(unix)]
+    {
+        let mut used = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: `used` is a timespec of ours, written before it returns.
+        if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut used) } == 0 {
+            return Duration::new(used.tv_sec as u64, used.tv_nsec as u32);
+        }
+    }
+    static BEGAN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    BEGAN.get_or_init(std::time::Instant::now).elapsed()
+}
+
+/// The quickest of five reads of `command` by [`reading_clock`], and what
+/// it gave, as `transcripts`' own page timing takes its best of five: a read
+/// slowed once by its machine (cold caches, a CPU shared with another
+/// test's burst) is never taken for a slow reader, which is slow every
+/// time.
 fn quickest_read(command: &str) -> (Vec<String>, Duration) {
     let mut best = Duration::MAX;
     let mut paths = Vec::new();
     for _ in 0..5 {
-        let began = std::time::Instant::now();
+        let began = reading_clock();
         paths = exec_written_paths(command);
-        best = best.min(began.elapsed());
+        best = best.min(reading_clock() - began);
     }
     eprintln!("quickest of five reads of {} bytes: {best:?}", command.len());
     (paths, best)
@@ -1025,7 +1043,7 @@ fn a_pathological_command_is_read_quickly() {
     // Just within the cap: unclosed calls, write markers and all.
     let within = format!("python3 - <<'EOF'\nopen('/docs/w.md', 'w').write('x')\n{}\nEOF", "open(".repeat(12_000));
     assert!(within.len() < 64 * 1024);
-    let began = std::time::Instant::now();
+    let began = reading_clock();
     assert_eq!(exec_written_paths(&within), vec!["/docs/w.md".to_owned()]);
     let quoted = format!("python3 -c \"{}\"", "open('a', 'w')\\n".repeat(4_000));
     exec_written_paths(&quoted);
@@ -1033,7 +1051,8 @@ fn a_pathological_command_is_read_quickly() {
     assert_eq!(exec_written_paths(&nested), vec!["/docs/n.md".to_owned()]);
     let writes = format!("python3 -c \"{}\"", ").write_text(".repeat(5_000));
     assert!(exec_written_paths(&writes).is_empty());
-    assert!(began.elapsed() < Duration::from_secs(2), "{:?}", began.elapsed());
+    let took = reading_clock() - began;
+    assert!(took < Duration::from_secs(2), "{took:?}");
 
     // Review 2 P1-R1/P1-R2: a long folder entered by many subshells, and a
     // copy of many sources into a long folder, each just within the cap,

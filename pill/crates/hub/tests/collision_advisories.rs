@@ -55,6 +55,13 @@ impl World {
         let clock = Arc::new(ManualClock::at(T0));
         let mut config = Config::at(&data);
         config.tick_ms = 50;
+        // An item filed for Hive to place opens a hidden worker for it, which
+        // gathers what it is told for this long (real time, whatever the
+        // manual clock says) before it takes a turn. Running, it is placing
+        // the item, and no other thread may start a worker on it: a test
+        // slower than the window was refused. Longer than any test runs, so
+        // the workers are told and never run.
+        config.gather_ms = 3_600_000;
         let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
         let hub = Hub::start(config, clock).await.unwrap();
         let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
