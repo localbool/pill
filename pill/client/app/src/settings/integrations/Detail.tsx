@@ -666,7 +666,7 @@ export function VaultRow(props: { integration: string; profiles: readonly Pick<P
       }
       end={
         <button type="button" class="u-btn um-int-lock" aria-busy={busy() ? "true" : undefined} disabled={busy() || !props.profiles.length} onClick={() => void lockNow()}>
-          <span>Lock now</span>
+          <span class="um-int-lock-w">Lock now</span>
           <Show when={busy()}>
             <Spin label="Locking" />
           </Show>

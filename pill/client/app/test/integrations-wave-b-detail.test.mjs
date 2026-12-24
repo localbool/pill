@@ -769,7 +769,7 @@ test("NI-W4: a vault's page and its profiles' say Locked and Unlocks per lease i
   assert.match(detail, /export function VaultRow\(/);
   assert.match(detail, /secretLeaseLock\(\{ vault_profile_id: p\.id \}\)/);
   assert.match(detail, /line=\{left\(\) \? undefined : VAULT_LOCKED\.how\}/);
-  assert.match(detail, /<span>Lock now<\/span>/);
+  assert.match(detail, /<span class="um-int-lock-w">Lock now<\/span>/);
   // `Locked` is said once: the Status over it says the sign-in, which holds, and so does the profile's row in the list.
   assert.match(detail, /vault\(\) && props\.h\.word === VAULT_LOCKED\.word \? "Connected"/);
   assert.deepEqual([["bitwarden", "locked"], ["openbao", "locked"], ["bitwarden", "ok"], ["bitwarden", "expired"], ["github", "locked"]].map(([id, auth_state]) => C.vaultAtRest(byId(id), { auth_state })), [true, true, false, false, false]);

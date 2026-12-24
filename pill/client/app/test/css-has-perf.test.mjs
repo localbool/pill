@@ -9,7 +9,10 @@
 //
 // So, over every sheet under src (inside `@media`, `@container`, `@supports`, `@scope`, `@layer` and CSS nesting):
 //   1. no `:has()` left of a combinator unless the rule's rightmost compound names a class or an id;
-//   2. no `:has()` on html, :root, body, .bd or .scr.
+//   2. no `:has()` on html, :root, body, .bd or .scr;
+//   3. no `[aria-busy]` left of a combinator unless the rule's rightmost compound names a class or an id. Blink keeps one
+//      set per attribute of what a change to it may restyle, whatever class stands beside it: `.x[aria-busy] > span`
+//      restyles every span under any element that turns busy, a whole list being read again among them.
 // A subject `:has()` (`.x:has(.y)`, `.x:has(.y)::before`) is fine: it is the class/id it is attached to that is keyed.
 // The frame is one element under several names (`.scr.pd.app.r27`, App.tsx), all of them held to rule 2, and a `:has()`
 // counts wherever it sits in a compound: bare, or inside `:not()`, `:is()`, `:where()` or `:nth-child(… of …)`.
@@ -144,6 +147,12 @@ export function verdict(sel) {
   return null;
 }
 
+/** A complex selector reads `[aria-busy]` left of a combinator, its rightmost compound naming no class or id. */
+export function busyUnkeyed(sel) {
+  const cs = compounds(sel);
+  return cs.slice(0, -1).some((c) => /\[\s*aria-busy\b/i.test(c)) && !keyed(cs[cs.length - 1]);
+}
+
 const skipBody = /^@(-[\w]+-)?(keyframes|font-face|page|property|counter-style|font-feature-values|font-palette-values|view-transition)\b/i;
 
 /** Every style rule's complex selectors, resolved through nesting, with the line it starts on. */
@@ -224,6 +233,22 @@ test("no :has() on the document or the app's frame (html, :root, body, .bd, .scr
   assert.deepEqual(bad.root, [], `${bad.root.length} :has() rules on the document or frame: every change in the app re-tests them`);
   // Each kept one still there, word for word: a kept rule that moved is looked at again, never waved through.
   assert.deepEqual([...ALLOW.keys()].filter((k) => !allowed.has(k)), [], "an allowed frame :has() that no longer exists: drop it from ALLOW");
+});
+
+test("no [aria-busy] left of a combinator unless the rule's rightmost compound names a class or id", () => {
+  const bad = [];
+  let busy = 0;
+  for (const file of sheets(SRC)) {
+    for (const { sel, line } of rules(readFileSync(file, "utf8"))) {
+      if (!sel.includes("[aria-busy")) continue;
+      busy++;
+      if (busyUnkeyed(sel)) bad.push(`${relative(SRC, file)}:${line}  ${sel.replace(/\s+/g, " ").slice(0, 160)}`);
+    }
+  }
+  assert.ok(busy > 30, `the scan finds the [aria-busy] rules: ${busy}`);
+  assert.deepEqual(bad, [], `${bad.length} [aria-busy] rules whose rightmost compound is a tag, attribute, * or pseudo-class only: any list that turns busy restyles every such node in it. Key the rightmost compound on a class`);
+  for (const s of ['.a[aria-busy="true"] > span:first-child', "[aria-busy] b", ".a:has(> .b[aria-busy=true]) > :is(p, .c)", ".a:not([aria-busy]) > *"]) assert.equal(busyUnkeyed(s), true, s);
+  for (const s of ['.a[aria-busy="true"] > .b', ".a[aria-busy=true]", "span[aria-busy]::after", ".a[aria-busy] > span.b", ".a > span"]) assert.equal(busyUnkeyed(s), false, s);
 });
 
 const KIT = join(SRC, "sidebar-pages/kit.css");

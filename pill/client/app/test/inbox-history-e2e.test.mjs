@@ -75,6 +75,8 @@ function seed(hub) {
 const LIST = `document.querySelector('.main.ih #ih-list')`;
 const COUNT = `document.querySelectorAll('.main.ih .ih-row').length`;
 const SETTLED = `!!${LIST} && ${LIST}.getAttribute('aria-busy') !== 'true'`;
+/** A pressed Retry reads and its fade is over, however late the page began it: it reads at least `RETRY_SEEN_MS`. */
+const dimmed = (button) => `${button}?.getAttribute('aria-busy') === 'true' && !${button}.getAnimations().length`;
 /** The list as it stands: its rows, its scroll, where the ask's row is drawn, its count and its chips. */
 const STATE = `(() => {
   // The box the list scrolls in, whichever it is.
@@ -299,7 +301,7 @@ test("Inbox History: Back finds its pages and scroll, Active never shows Dismiss
         await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "none" });
       }
       await app.run(`(${RETRY}.focus(), ${RETRY}.click(), true)`);
-      await sleep(180);
+      await app.until(dimmed(RETRY), 5_000);
       const busy = await state("retry-reading");
       const dim = await app.run(`({ o: Number(getComputedStyle(${RETRY}).opacity), busy: ${RETRY}.getAttribute('aria-busy'), hover: ${RETRY}.matches(':hover') })`);
       assert.ok(same(busy) && busy.count === "Updating" && busy.why === null && dim.busy === "true" && Math.abs(dim.o - 0.45) < 0.02 && (d.touch || dim.hover), `seen to read: ${tag("busy", { ...busy, ...dim })}`);
@@ -346,7 +348,7 @@ test("Inbox History: Back finds its pages and scroll, Active never shows Dismiss
       // Pressed again: seen to read, then said again, another reason as the hub says it.
       await refuse("Too many reads at once");
       await again_();
-      await sleep(180);
+      await app.until(dimmed(MORE), 5_000);
       const reads = await end("reading");
       assert.ok(reads.words === "Retry" && reads.why === "Loading" && reads.busy && reads.on && reads.quiet && put(reads) && Math.abs(reads.o - 0.45) < 0.02, `seen to read, where it was: ${tag("reads", reads)}`);
       await app.until(`document.querySelector('.main.ih .ih-more-w')?.textContent.trim() === 'Too many reads at once'`, 5_000);
@@ -419,7 +421,7 @@ test("Inbox History: Back finds its pages and scroll, Active never shows Dismiss
       const failed = await line("first");
       assert.ok(failed.text === "Couldn't load Inbox history" && failed.said === "" && !failed.busy && !failed.quiet, `in the app's words, said once: ${tag("failed", failed)}`);
       await app.run(`(${AGAIN}.focus(), ${AGAIN}.click(), true)`);
-      await sleep(180);
+      await app.until(dimmed(AGAIN), 5_000);
       const trying = await line("reading");
       assert.ok(trying.on && trying.busy && Math.abs(trying.o - 0.45) < 0.02 && !trying.bars && trying.quiet && trying.text === failed.text && trying.said === "Loading", `it stands while it reads, the keyboard on it: ${tag("trying", trying)}`);
       if (SHOTS) await app.shot(join(SHOTS, `${d.name}-failed-reading.png`));

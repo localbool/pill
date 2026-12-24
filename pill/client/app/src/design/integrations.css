@@ -1916,7 +1916,7 @@ html[data-u-at="phone"] :is(.um-int-setup, .um-int-add, .um-int-top) :is(input, 
   opacity: 1;
   cursor: progress;
 }
-.um-int-lock[aria-busy="true"] > span:first-child {
+.um-int-lock[aria-busy="true"] > .um-int-lock-w {
   visibility: hidden;
 }
 .um-int-lock > .u-spin {
