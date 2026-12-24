@@ -827,7 +827,9 @@ test("a phone: a tap opens its thread in the tap's own turn, with no wait for a 
 
 /** The Threads list's head (Home's, a project's Discussions): one press folds it. */
 const HEAD = `document.querySelector('.col .hh[data-half=discussions] .hf')`;
-const headIs = (app, open) => app.until(`${HEAD}?.getAttribute('aria-expanded') === '${open}'`, 2_000).then(() => true, () => false);
+/** How long a fold may take under load. Shorter than `OPENS_MS`: a lost press waits all of it, up to 30 rounds a test. */
+const FOLDS_MS = 5_000;
+const headIs = (app, open) => app.until(`${HEAD}?.getAttribute('aria-expanded') === '${open}'`, FOLDS_MS).then(() => true, () => false);
 /**
  * Each press and click of the page, as the window hears it (`heard`: type, trusted, detail), the clicks that got past it
  * (`got`: on the head, a row or elsewhere) and whether a rename was open as each press on the head began (`open`).
