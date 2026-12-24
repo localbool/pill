@@ -518,6 +518,8 @@ pub struct Tick {
     ready: Vec<UsageTick>,
     importing: Option<Vec<ImportProgress>>,
     changed: bool,
+    /// Told when there is something to send ([`Tick::landed`]).
+    landed: Arc<tokio::sync::Notify>,
 }
 
 /// More keys than this waiting means nobody takes the ticks: they are
@@ -533,12 +535,21 @@ impl Tick {
         Tick { sent, watermark: sent, ..Tick::default() }
     }
 
+    /// Told each time something lands for a tick to say, so nobody looks
+    /// while nothing does.
+    pub fn landed(&self) -> Arc<tokio::sync::Notify> {
+        self.landed.clone()
+    }
+
     fn add(&mut self, id: u64, delta: UsageDelta) {
         self.staged.push((id, delta));
     }
 
     /// The transaction committed: what it staged joins the tick.
     pub fn commit(&mut self) {
+        if !self.staged.is_empty() {
+            self.landed.notify_one();
+        }
         for (id, delta) in std::mem::take(&mut self.staged) {
             if self.deltas.len() >= TICK_MOST {
                 // Dropped: the next tick starts after a gap.
@@ -564,11 +575,13 @@ impl Tick {
     /// The import progress changed: the next tick says it.
     pub fn importing(&mut self, progress: Vec<ImportProgress>) {
         self.importing = Some(progress);
+        self.landed.notify_one();
     }
 
     /// The settings changed: the next tick says to read again.
     pub fn changed(&mut self) {
         self.changed = true;
+        self.landed.notify_one();
     }
 
     /// Ends the tick being gathered here: what landed so far goes in a

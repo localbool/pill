@@ -268,6 +268,8 @@ fn tokens_short(n: i64) -> String {
 pub struct Requests {
     path: PathBuf,
     store: Mutex<Store>,
+    /// See [`Requests::landed`].
+    landed: Arc<tokio::sync::Notify>,
     /// The rollups' reader: the dashboards read from them alone.
     reader: Mutex<Option<Reader>>,
     /// The events' reader: a dashboard filtered or split by thread or
@@ -436,6 +438,7 @@ impl Requests {
         ingest.history = history.clone();
         let requests = Requests {
             path: path.to_owned(),
+            landed: ingest.tick.landed(),
             store: Mutex::new(Store { conn, cut_at: 0, ingest }),
             reader: Mutex::new(None),
             scoped_reader: Mutex::new(None),
@@ -677,14 +680,19 @@ impl Requests {
         self.lock().ingest.tick.take(now)
     }
 
-    /// The same, unless a write holds the store now: then at the next try.
-    /// Never waits, so an async thread may ask.
-    pub fn try_take_tick(&self, now: Millis) -> Vec<UsageTick> {
+    /// The same, unless a write holds the store now (`None`): then at the
+    /// next try. Never waits, so an async thread may ask.
+    pub fn try_take_tick(&self, now: Millis) -> Option<Vec<UsageTick>> {
         match self.store.try_lock() {
-            Ok(mut store) => store.ingest.tick.take(now),
-            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner().ingest.tick.take(now),
-            Err(std::sync::TryLockError::WouldBlock) => Vec::new(),
+            Ok(mut store) => Some(store.ingest.tick.take(now)),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner().ingest.tick.take(now)),
+            Err(std::sync::TryLockError::WouldBlock) => None,
         }
+    }
+
+    /// Told each time something lands for a tick to say ([`ingest::Tick::landed`]).
+    pub fn landed(&self) -> Arc<tokio::sync::Notify> {
+        self.landed.clone()
     }
 
     fn cut_in(store: &mut Store, keep: Keep, now: Millis) {

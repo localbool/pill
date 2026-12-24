@@ -1599,7 +1599,10 @@ impl Hub {
 
         // The feed's health row, kept as the mark changes.
         if let Some(clients) = &clients {
-            tasks.push(usage_ticks(usage_store.clone(), clients.feed.clone(), clock.clone()));
+            let feed = clients.feed.clone();
+            tasks.push(usage_ticks(usage_store.clone(), clock.clone(), move |tick| {
+                feed.usage_tick(tick);
+            }));
             tasks.push(health::keep(clock.clone(), record.clone(), gateway.clone(), nodes.clone(), clients.feed.clone(), Some(config.data.join("sessions.db"))));
         }
         // Branch handoffs kept past their 14 days, and what a transfer left
@@ -3080,16 +3083,27 @@ async fn move_pairings(record: &Record, keys: &Keys) {
 /// most four times a second.
 const USAGE_TICK_EVERY: Duration = Duration::from_millis(250);
 
-/// Sends each tick of usage to the lines that asked for a live dashboard.
-fn usage_ticks(usage: Arc<usage::Requests>, feed: pill_sync::Feed, clock: Arc<dyn Clock>) -> JoinHandle<()> {
+/// How soon a tick is taken again where a write held the usage store.
+const USAGE_TICK_AGAIN: Duration = Duration::from_millis(25);
+
+/// Sends each tick of usage to the lines that asked for a live dashboard:
+/// as soon as something lands, then no sooner than [`USAGE_TICK_EVERY`]
+/// after. With nothing landing it sleeps. Ticks are taken whether or not a
+/// line asked: they follow each other with no gap, so a dashboard opened
+/// later starts at its own read, never in the middle of one.
+fn usage_ticks(usage: Arc<usage::Requests>, clock: Arc<dyn Clock>, send: impl Fn(&pill_proto::usage::UsageTick) + Send + 'static) -> JoinHandle<()> {
+    let landed = usage.landed();
     tokio::spawn(async move {
-        let mut every = tokio::time::interval(USAGE_TICK_EVERY);
-        every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            every.tick().await;
-            for tick in usage.try_take_tick(clock.now()) {
-                feed.usage_tick(&tick);
-            }
+            landed.notified().await;
+            let ticks = loop {
+                match usage.try_take_tick(clock.now()) {
+                    Some(ticks) => break ticks,
+                    None => tokio::time::sleep(USAGE_TICK_AGAIN).await,
+                }
+            };
+            ticks.iter().for_each(&send);
+            tokio::time::sleep(USAGE_TICK_EVERY).await;
         }
     })
 }
@@ -3143,6 +3157,46 @@ pub(crate) fn sandbox_gateway_of(managed: Option<(std::net::SocketAddr, Option<s
         (Some((address, None)), _) => Err(format!("the hub's gateway listens on {address} and on no loopback address")),
         (None, Some(external)) => gateway_tunnel::tunnel_base(external),
         (None, None) => Err("the hub keeps no gateway for model requests and was told of none (PILL_HUB_MODELS_ADDRESS)".into()),
+    }
+}
+
+#[cfg(test)]
+mod usage_tick_tests {
+    use super::{usage, usage_ticks, USAGE_TICK_EVERY};
+    use crate::clock::{Clock, SystemClock};
+    use pill_proto::usage::ImportProgress;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    /// Nothing landing, nothing is sent; what lands is sent at once; and
+    /// what lands on its heels goes out together, a quarter second on.
+    #[tokio::test]
+    async fn usage_is_told_as_it_lands_and_at_most_four_times_a_second() {
+        let dir = std::env::temp_dir().join(format!("pill-usage-ticks-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let requests = Arc::new(usage::Requests::open(&dir.join("usage.db"), usage::Keep::default()).unwrap());
+        // What opening it left to say, if anything, is said and gone.
+        let _ = requests.take_tick(SystemClock.now());
+        let (sent, mut told) = tokio::sync::mpsc::unbounded_channel();
+        let ticking = usage_ticks(requests.clone(), Arc::new(SystemClock), move |tick| {
+            let _ = sent.send((Instant::now(), tick.importing.clone()));
+        });
+        assert!(tokio::time::timeout(Duration::from_millis(700), told.recv()).await.is_err(), "nothing landed");
+
+        let progress = |done: u64| pill_proto::wire::UsageFrame { epoch: "e".into(), progress: vec![ImportProgress { harness: "claude-code".into(), done, total: 9 }], ..Default::default() };
+        let landed = Instant::now();
+        requests.import("node", &progress(1), 0).unwrap();
+        let (first, _) = tokio::time::timeout(Duration::from_secs(5), told.recv()).await.expect("told").unwrap();
+        for done in 2..=9 {
+            requests.import("node", &progress(done), 0).unwrap();
+        }
+        let (second, last) = tokio::time::timeout(Duration::from_secs(5), told.recv()).await.expect("told again").unwrap();
+        assert!(first >= landed);
+        assert!(second - first >= USAGE_TICK_EVERY, "{:?} apart", second - first);
+        assert_eq!(last.and_then(|all| all.first().map(|p| p.done)), Some(9), "the last said, once");
+        assert!(tokio::time::timeout(Duration::from_millis(700), told.recv()).await.is_err(), "told once");
+        ticking.abort();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
