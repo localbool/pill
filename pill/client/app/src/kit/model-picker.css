@@ -838,11 +838,12 @@ html[data-u-at="phone"] .u-mp-stops {
   unicode-bidi: isolate;
 }
 /* Which they are, in order, on a line of its own under the name, a step smaller than it: each breaks to the next line
-   with its arrow, which the face draws low and is lifted to the middle of the small letters. */
+   with its arrow, which the face draws low and is lifted to the middle of the small letters. Each stands twice as far
+   from the one before as from its own arrow, so a name with an arrow in it ("Rack → Studio") reads as one. */
 .u-mp-order {
   display: flex;
   flex-wrap: wrap;
-  column-gap: 5px;
+  column-gap: 10px;
   min-width: 0;
   font: var(--u-t-small);
   /* First to last left to right on any page, as its arrows point; its lines keep the page's start edge. */

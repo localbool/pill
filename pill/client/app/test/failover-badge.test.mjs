@@ -101,6 +101,9 @@ test("the order under a name: one part everywhere, a step smaller than the name,
   const kit = source("kit/model-picker.css");
   const order = kit.slice(kit.indexOf(".u-mp-order {"), kit.indexOf("}", kit.indexOf(".u-mp-order {")));
   for (const d of ["flex-wrap: wrap;", "min-width: 0;", "font: var(--u-t-small);"]) assert.ok(order.includes(d), d);
+  const each = kit.slice(kit.indexOf(".u-mp-order > span {"), kit.indexOf("}", kit.indexOf(".u-mp-order > span {")));
+  const gap = (rule, prop) => Number(new RegExp(`\\n  ${prop}: (\\d+)px;`).exec(rule)?.[1]);
+  assert.ok(gap(order, "column-gap") >= 2 * gap(each, "gap"), "an arrow stands nearer its own name than the name before it");
   const app = source("design/app.css");
   assert.match(app, /\.pkp\.plp \.pkfr>\.pka\{max-width:384px;font:var\(--u-t-small\)\}/);
   assert.match(app, /\.pkp\.plp\.pksh \.pkl \.pkfr\{padding-block:12px\}/, "a sheet's row keeps the 44 rows' room round its words");
