@@ -2600,6 +2600,102 @@ async fn a_relay_holding_no_claim_keeps_its_branchs_item_so_a_takeover_under_its
     assert_eq!((tip(), last().id), (c3, "ghp_3".to_owned()));
 }
 
+/// What a push by a thread holding no claim keeps of the item its own last
+/// push of the branch was for: that item while it moves on or replaces the
+/// branch, whatever item the handoff names; none once the branch is made
+/// again (deleted through Pill, or pruned outside it), nor for the uncapped
+/// Hive. A follow-up of the item kept still moves the branch on only with a
+/// commit built on the relay's push.
+#[tokio::test]
+async fn a_relay_keeps_its_branchs_item_only_while_it_moves_that_branch_on_and_never_for_the_hive() {
+    let tmp = Tmp::new();
+    let (bare, dev, a, b0) = lease_world(&tmp);
+    let (relay, fixer, takeover, hive) = (thread_n(45), thread_n(46), thread_n(47), thread_n(48));
+    let repos: HashMap<ThreadId, PathBuf> = [&relay, &fixer, &takeover, &hive].into_iter().map(|t| (t.clone(), a.clone())).collect();
+    let scratch = tmp.0.join("node");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let node = EngineNode { repos, dir: scratch, exports: Mutex::new(HashMap::new()), staged: Mutex::new(HashMap::new()) };
+    let store = Arc::new(Store::open(&tmp.0.join("hub")).unwrap());
+    let origin = LocalOrigin(bare.clone());
+    let project: ProjectId = "prj_01JD0000000000000000000001".parse().unwrap();
+    let id = |n: u32| item_id(n).to_string();
+    let none: &[String] = &[];
+    let flow = |thread: &ThreadId, claimed: &[String], now: i64| Flow {
+        store: store.clone(),
+        project: project.clone(),
+        thread: thread.clone(),
+        policy: if *thread == hive { PushPolicy::AnyBranch } else { PushPolicy::WipOnly },
+        parent: None,
+        claimed_items: claimed.to_vec(),
+        // Item 1 closed, under the outcome of the takeover's item 6.
+        lineage: Lineage { closed_kin: if *thread == takeover { vec![id(1)] } else { Vec::new() }, ..Lineage::default() },
+        capped: None,
+        now,
+        node: &node,
+        remotes: &origin,
+    };
+    let to = |handoff: &str, branch: &str| json!({ "handoff": handoff, "remote_branch": branch });
+    let replace = |handoff: &str, branch: &str, lease: &str| json!({ "handoff": handoff, "remote_branch": branch, "force_with_lease": lease });
+
+    // C1, C2 built on it for the fixer's own item 4, and D1, forked from
+    // main, for the takeover's item 6.
+    let c1 = commit(&a, "x.txt", "x\n", "C1");
+    publish_with(&flow(&relay, &[id(1)], 1), &json!({}), "gho_c1".into()).await.unwrap();
+    let c2 = commit(&a, "x.txt", "x\ny\n", "C2");
+    let fixed = publish_with(&flow(&fixer, &[id(4)], 2), &json!({}), "gho_c2".into()).await.unwrap();
+    assert_eq!(fixed["item"].as_str(), Some(id(4).as_str()));
+    sh(&a, &["checkout", "-q", "-b", "forked", &b0]);
+    let d1 = commit(&a, "d.txt", "d\n", "D1");
+    publish_with(&flow(&takeover, &[id(6)], 3), &json!({}), "gho_d1".into()).await.unwrap();
+    let repo = store.list(project.as_str(), &Filter { limit: 1, ..Filter::default() }, 100).unwrap()[0].repo.clone();
+    let last = |branch: &str| store.last_push(project.as_str(), &repo, &format!("refs/heads/{branch}")).unwrap().unwrap();
+
+    // The relay makes docs/x for item 1, then moves it on holding nothing:
+    // item 1 kept, never the handoff's item 4 it does not hold.
+    push_with(&flow(&relay, &[id(1)], 4), &to("gho_c1", "docs/x"), "ghp_1".into()).await.unwrap();
+    push_with(&flow(&relay, none, 5), &to("gho_c2", "docs/x"), "ghp_2".into()).await.unwrap();
+    assert_eq!((last("docs/x").id.as_str(), last("docs/x").item.as_deref()), ("ghp_2", Some(id(1).as_str())), "its own last push's item, not the handoff's");
+
+    // The takeover, on a commit not built on the relay's push: refused, on
+    // its line already, so no tie to a pull request is named.
+    let another = format!("docs/x was pushed by thread {}, another line of work: push to a wip/<slug> of your own, or have the Hive push it", relay.as_str());
+    let why = push_with(&flow(&takeover, &[id(6)], 6), &to("gho_d1", "docs/x"), "ghp_n".into()).await.unwrap_err();
+    assert_eq!(why, format!("{another} (not built on {})", &c2[..12]));
+    let why = push_with(&flow(&takeover, &[id(6)], 6), &replace("gho_d1", "docs/x", &c1), "ghp_n".into()).await.unwrap_err();
+    assert_eq!(why, format!("{another}; a follow-up replaces or deletes it only leased at its last push through Pill (the full commit of {})", &c2[..12]));
+    assert_eq!((on_origin(&bare, "docs/x"), last("docs/x").id), (Some(c2.clone()), "ghp_2".to_owned()), "nothing pushed or kept");
+
+    // The relay replaces it, holding nothing: item 1 kept.
+    let replaced = push_with(&flow(&relay, none, 7), &replace("gho_d1", "docs/x", &c2), "ghp_3".into()).await.unwrap();
+    assert_eq!((replaced["forced"].as_bool(), on_origin(&bare, "docs/x").as_deref()), (Some(true), Some(d1.as_str())));
+    assert_eq!((last("docs/x").id.as_str(), last("docs/x").item.as_deref()), ("ghp_3", Some(id(1).as_str())), "a replace keeps it too");
+
+    // Pruned outside Pill, not yet kept as deleted: the relay makes it
+    // again, a fresh branch for no item.
+    sh(&dev, &["push", "-q", "origin", ":refs/heads/docs/x"]);
+    assert_eq!(last("docs/x").new, d1, "still live in the ledger");
+    let made = push_with(&flow(&relay, none, 8), &to("gho_c1", "docs/x"), "ghp_4".into()).await.unwrap();
+    assert_eq!((made["old"].clone(), made["pushed"].as_bool()), (Value::Null, Some(true)));
+    assert_eq!((last("docs/x").id.as_str(), last("docs/x").item), ("ghp_4", None), "made again: for no item");
+
+    // Deleted through Pill by the relay, item 1 held, then made again
+    // outside it: the relay moves that one on for no item either.
+    push_with(&flow(&relay, &[id(1)], 9), &to("gho_c1", "wip/y"), "ghp_5".into()).await.unwrap();
+    delete_with(&flow(&relay, &[id(1)], 10), &json!({ "remote_branch": "wip/y" }), "ghd_1".into()).await.unwrap();
+    assert_eq!((last("wip/y").thread.as_str(), last("wip/y").new.as_str()), (relay.as_str(), ZERO_OID));
+    sh(&a, &["push", "-q", "origin", &format!("{c1}:refs/heads/wip/y")]);
+    let moved = push_with(&flow(&relay, none, 11), &to("gho_c2", "wip/y"), "ghp_6".into()).await.unwrap();
+    assert_eq!(moved["old"].as_str(), Some(c1.as_str()));
+    assert_eq!((last("wip/y").id.as_str(), last("wip/y").item), ("ghp_6", None), "after a deletion: for no item");
+
+    // The uncapped Hive, one push made while it held item 9: its next,
+    // holding nothing, is for none.
+    push_with(&flow(&hive, &[id(9)], 12), &to("gho_c1", "wip/h"), "ghp_7".into()).await.unwrap();
+    assert_eq!((last("wip/h").item.as_deref(), last("wip/h").any_branch), (Some(id(9).as_str()), Some(true)));
+    push_with(&flow(&hive, none, 13), &to("gho_c2", "wip/h"), "ghp_8".into()).await.unwrap();
+    assert_eq!((last("wip/h").id.as_str(), last("wip/h").item, last("wip/h").any_branch), ("ghp_8", None, Some(true)), "never the Hive's");
+}
+
 /// A thread the hub starts in the world's project as a workhorse: its
 /// origin the hub's, and `parent` its parent, if any.
 fn hub_started(w: &mut World, title: &str, parent: Option<(&ThreadId, pill_proto::ParentAs)>) -> ThreadId {
@@ -6962,6 +7058,7 @@ fn a_follow_up_moves_a_workers_branch_on_by_its_line_or_its_pull_request_and_nev
     let at_work = Lineage { pr_ties: vec![pr.clone(), wip_pr.clone(), tie(Some("acme/site"), None, &[1])], owed_other_items: vec![i1.clone()], ..Lineage::default() };
     let why = line(&flow(None, &s4, at_work.clone(), None), "feat/pr-1", &worker("feat/pr-1")).unwrap_err();
     assert!(why.contains("another line of work"), "Step 1's item owed: {why}");
+    assert!(!why.contains("tie your item"), "a tie opens nothing while it is owed: {why}");
     assert_eq!(line(&flow(None, &s4, at_work.clone(), None), "wip/pr-1", &worker("wip/pr-1")), Ok(Continuation::No));
     // ...but its own line as ever: its item held, the thread that started it.
     assert_eq!(line(&flow(None, std::slice::from_ref(&i1), at_work.clone(), None), "feat/pr-1", &worker("feat/pr-1")), Ok(Continuation::Yes));
@@ -6975,6 +7072,7 @@ fn a_follow_up_moves_a_workers_branch_on_by_its_line_or_its_pull_request_and_nev
     let busy = Lineage { active_other_threads: vec![step1.to_string()], ..tied_by(vec![pr.clone()]) };
     let why = line(&flow(None, &s4, busy.clone(), None), "feat/pr-1", &prior("feat/pr-1", &step1, None, Some(false))).unwrap_err();
     assert!(why.contains("another line of work"), "its thread at work: {why}");
+    assert!(!why.contains("tie your item"), "a tie opens nothing while its thread is at work: {why}");
     assert_eq!(line(&flow(None, &s4, busy.clone(), None), "feat/pr-1", &worker("feat/pr-1")), Ok(Continuation::IfBuiltOn));
     // An empty item reads as none: by its thread alone (N4).
     let blank = prior("feat/pr-1", &step1, Some(""), Some(false));
@@ -7026,6 +7124,7 @@ fn a_follow_up_moves_a_workers_branch_on_by_its_line_or_its_pull_request_and_nev
     ] {
         let why = line(&flow(None, &s4, lineage.clone(), None), "feat/pr-1", &worker("feat/pr-1")).unwrap_err();
         assert!(why.contains("another line of work"), "{what}: {why}");
+        assert!(why.ends_with("or have the Hive push it (or tie your item to its pull request)"), "{what}: a tie would open it: {why}");
         assert_eq!(line(&flow(None, &s4, lineage, None), "wip/pr-1", &worker("wip/pr-1")), Ok(Continuation::No), "{what} on a wip/<slug>");
     }
     // That sibling closed: its follow-up under the outcome, built on it.
@@ -7049,6 +7148,14 @@ fn a_follow_up_moves_a_workers_branch_on_by_its_line_or_its_pull_request_and_nev
     let legacy = prior("feat/pr-1", &step1, Some(&i1), None);
     let why = line(&flow(None, &s4, everything.clone(), None), "feat/pr-1", &legacy).unwrap_err();
     assert!(why.contains("another line of work"), "{why}");
+    assert!(why.ends_with("or have the Hive push it"), "no tie opens it, so none is named: {why}");
+    // A wip/<slug> refused outright names the tie on the same terms: a
+    // worker's push alone.
+    for (pushed_by, tie_named) in [(Some(false), true), (Some(true), false), (None, false)] {
+        let why = owned(&flow(None, &s4, Lineage::default(), None), repo, &at("wip/pr-1"), Some(&prior("wip/pr-1", &step1, Some(&i1), pushed_by))).unwrap_err();
+        assert!(why.contains("another line of work"), "{pushed_by:?}: {why}");
+        assert_eq!(why.contains("tie your item"), tie_named, "{pushed_by:?}: {why}");
+    }
     let mine = prior("feat/pr-1", &step4, None, None);
     assert_eq!(line(&flow(None, &s4, Lineage::default(), None), "feat/pr-1", &mine), Ok(Continuation::Yes));
 }

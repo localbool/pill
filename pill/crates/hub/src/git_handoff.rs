@@ -60,7 +60,8 @@
 //!   PR thing), never while the item it was for is still owed. A thread
 //!   holding no claim that moves on its own last push (a relay once its
 //!   item closed) keeps that push's item in the ledger (`own_last_item`),
-//!   so the item's follow-up or a takeover still finds its line.
+//!   so the item's follow-up or a takeover still finds its line; never the
+//!   uncapped Hive or the member, nor a push that makes the branch again.
 //!   A repository whose project set `no_ai_attribution`
 //!   ([`pill_proto::RepoLink`]) takes no push (to any branch, by anyone)
 //!   whose own commits carry an AI trailer, author or committer
@@ -3752,7 +3753,39 @@ fn filter_of(args: &Value) -> Result<Filter, String> {
 fn another_line(branch: &str, prior: &PushRecord, capped: Option<&str>) -> String {
     match capped {
         Some(cap) => format!("{branch} was pushed by thread {}, another line of work: this Hive thread is capped as a worker is ({cap}); push to a wip/<slug> of your own", prior.thread),
-        None => format!("{branch} was pushed by thread {}, another line of work: push to a wip/<slug> of your own, or have the Hive push it (or tie your item to its pull request)", prior.thread),
+        None => format!("{branch} was pushed by thread {}, another line of work: push to a wip/<slug> of your own, or have the Hive push it", prior.thread),
+    }
+}
+
+/// [`another_line`] for a push that is no line of the caller's at all
+/// ([`Continuation::No`]), naming the tie to its pull request that would
+/// make it one, only where such a tie opens it ([`line_of`]): a worker's
+/// push (`Some(false)`: never the Hive's, nor one from before the ledger
+/// kept who pushed), its line not still at work ([`at_work`]), for a caller
+/// that is no capped Hive.
+fn no_line(flow: &Flow<'_>, branch: &str, prior: &PushRecord) -> String {
+    let why = another_line(branch, prior, flow.capped);
+    if flow.capped.is_none() && prior.any_branch == Some(false) && !at_work(flow, prior) {
+        format!("{why} (or tie your item to its pull request)")
+    } else {
+        why
+    }
+}
+
+/// Whether the line of work that pushed `prior` is still at it, so a pull
+/// request's tie never opens it: its item still owed and not the caller's;
+/// or, for a push for no item, its thread at other work now (another line,
+/// still at work), or any thread a worker at other work now started
+/// directly (its recorded `parent`; chiefly a helper or handoff holding
+/// none of its own, whose work is its starter's). Conservative: a child
+/// that recorded no item though it holds a claim of its own is walled too,
+/// and so is a sibling of the caller's while the starter they share is at
+/// other work. The direct starter alone, never walked further up. A Hive
+/// that started it never holds it so, being at work always.
+fn at_work(flow: &Flow<'_>, prior: &PushRecord) -> bool {
+    match prior.item.as_deref().filter(|item| !item.is_empty()) {
+        Some(item) => flow.lineage.owed_other_items.iter().any(|owed| owed == item),
+        None => flow.lineage.active_other_threads.contains(&prior.thread) || prior.parent.as_ref().is_some_and(|parent| flow.lineage.active_other_workers.contains(parent)),
     }
 }
 
@@ -3780,20 +3813,8 @@ fn line_of(flow: &Flow<'_>, repo: &str, target: &PushTarget, prior: &PushRecord)
     // The thread that started it by its origin, whatever the lineage read.
     let started_by = flow.parent.as_ref().is_some_and(|parent| parent.as_str() == prior.thread);
     // A worker's push of a pull request an item it holds is tied to: never
-    // one for an item still owed that it does not hold, nor one for no item
-    // by a thread at other work now (another line, still at work), or by
-    // any thread a worker at other work now started directly (its recorded
-    // `parent`; chiefly a helper or handoff holding none of its own, whose
-    // work is its starter's). Conservative: a child that recorded no item
-    // though it holds a claim of its own is walled too, and so is a sibling
-    // of the caller's while the starter they share is at other work. The
-    // direct starter alone, never walked further up. A Hive that started
-    // it never holds it so, being at work always.
-    let at_work = match prior.item.as_deref().filter(|item| !item.is_empty()) {
-        Some(item) => flow.lineage.owed_other_items.iter().any(|owed| owed == item),
-        None => flow.lineage.active_other_threads.contains(&prior.thread) || prior.parent.as_ref().is_some_and(|parent| flow.lineage.active_other_workers.contains(parent)),
-    };
-    let pr_tied = || prior.any_branch == Some(false) && !at_work && flow.lineage.pr_ties.iter().any(|tie| pr_tie_matches(tie, repo, &target.branch, prior));
+    // while the line of work that pushed it is still at it.
+    let pr_tied = || prior.any_branch == Some(false) && !at_work(flow, prior) && flow.lineage.pr_ties.iter().any(|tie| pr_tie_matches(tie, repo, &target.branch, prior));
     let tied = |prior: &PushRecord| match continuation(prior, flow.thread.as_str(), &flow.claimed_items, &flow.lineage) {
         Continuation::No if pr_tied() => Continuation::IfBuiltOn,
         line => line,
@@ -3804,86 +3825,95 @@ fn line_of(flow: &Flow<'_>, repo: &str, target: &PushTarget, prior: &PushRecord)
     let own = prior.thread == flow.thread.as_str();
     match prior.any_branch {
         Some(true) => Err(format!("{} was last pushed by thread {} as the Hive: {}; push to a branch of your own (a new name, or a wip/<slug>)", target.branch, prior.thread, hive_alone(flow.capped, "moves, replaces or deletes it"))),
-        None if !own => Err(another_line(&target.branch, prior, flow.capped)),
+        None if !own => Err(no_line(flow, &target.branch, prior)),
         None => Ok(Continuation::Yes),
         Some(false) if started_by => Ok(Continuation::Yes),
         // A Hive capped to wip and its own branches never gains a worker's
         // branch for having started it: by its own ties alone.
         Some(false) if flow.capped.is_some() && prior.parent.as_deref() == Some(flow.thread.as_str()) => match tied(&PushRecord { parent: None, ..prior.clone() }) {
-            Continuation::No => Err(another_line(&target.branch, prior, flow.capped)),
+            Continuation::No => Err(no_line(flow, &target.branch, prior)),
             line => Ok(line),
         },
         Some(false) => match tied(prior) {
-            Continuation::No => Err(another_line(&target.branch, prior, flow.capped)),
+            Continuation::No => Err(no_line(flow, &target.branch, prior)),
             line => Ok(line),
         },
     }
 }
 
-/// Refused when `target` is a branch another line of work pushed (the
-/// push ledger, [`line_of`]), for a caller held to wip and its own
-/// branches. The push it may move on only with a commit built on it
-/// ([`Continuation::IfBuiltOn`]: a closed item's follow-up, or a worker's
-/// push of a pull request its item is tied to), when so: checked in the
-/// hub's cache once the handoff is in it.
-async fn owned(flow: &Flow<'_>, handoff: &Handoff, target: &PushTarget) -> Result<Option<PushRecord>, String> {
+/// The live push of `target` in `repo` through Pill (its newest ledger
+/// row, not a deletion), whoever made it, for a caller held to wip and its
+/// own branches: what every gate of its push, replace or deletion stands
+/// on, read once each time it is checked, so no two of them see the ledger
+/// apart. None, unread, for any other caller: none of them asks it.
+async fn live_push(flow: &Flow<'_>, repo: &str, target: &PushTarget) -> Result<Option<PushRecord>, String> {
     if flow.policy != PushPolicy::WipOnly {
         return Ok(None);
     }
-    let (store, project, repo, at) = (flow.store.clone(), flow.project.to_string(), handoff.repo.clone(), target.remote_ref());
-    // A branch deleted through Pill is no one's: a fresh push may make it.
-    let Some(prior) = blocking(move || store.last_push(&project, &repo, &at)).await?.filter(|prior| prior.new != ZERO_OID) else { return Ok(None) };
-    match line_of(flow, &handoff.repo, target, &prior)? {
+    let (store, project, repo, at) = (flow.store.clone(), flow.project.to_string(), repo.to_owned(), target.remote_ref());
+    Ok(blocking(move || store.last_push(&project, &repo, &at)).await?.filter(|prior| prior.new != ZERO_OID))
+}
+
+/// Refused when `target` is a branch another line of work pushed (`live`,
+/// its [`live_push`]; [`line_of`]), for a caller held to wip and its own
+/// branches. The push it may move on only with a commit built on it
+/// ([`Continuation::IfBuiltOn`]: a closed item's follow-up, or a worker's
+/// push of a pull request its item is tied to), when so: checked in the
+/// hub's cache once the handoff is in it. A branch deleted through Pill is
+/// no one's: a fresh push may make it.
+fn owned(flow: &Flow<'_>, repo: &str, target: &PushTarget, live: Option<&PushRecord>) -> Result<Option<PushRecord>, String> {
+    let Some(prior) = live.filter(|_| flow.policy == PushPolicy::WipOnly) else { return Ok(None) };
+    match line_of(flow, repo, target, prior)? {
         Continuation::Yes => Ok(None),
-        Continuation::IfBuiltOn => Ok(Some(prior)),
-        Continuation::No => Err(another_line(&target.branch, &prior, flow.capped)),
+        Continuation::IfBuiltOn => Ok(Some(prior.clone())),
+        Continuation::No => Err(no_line(flow, &target.branch, prior)),
     }
 }
 
-/// The item `target` in `repo`'s newest live push through Pill was for,
-/// when that push was the caller's own: a thread that relays a push once
-/// its item closed (holding no claim) keeps the branch on that item, so its
-/// follow-up or a takeover of it under the same outcome still finds it its
-/// line ([`continuation`]: a commit built on that push alone), never one
-/// for no item. Never another thread's push's: only what the ledger
-/// already gave this branch, no item a caller names.
-async fn own_last_item(flow: &Flow<'_>, repo: &str, target: &PushTarget) -> Result<Option<String>, String> {
-    let (store, project, repo, at) = (flow.store.clone(), flow.project.to_string(), repo.to_owned(), target.remote_ref());
-    let thread = flow.thread.to_string();
-    Ok(blocking(move || store.last_push(&project, &repo, &at)).await?.filter(|prior| prior.new != ZERO_OID && prior.thread == thread).and_then(|prior| prior.item).filter(|item| !item.is_empty()))
+/// The item the branch's live push through Pill (`live`, [`live_push`])
+/// was for, when that push was the caller's own: a thread held to wip and
+/// its own branches that relays a push once its item closed (holding no
+/// claim) keeps the branch on that item, so its follow-up or a takeover of
+/// it under the same outcome still finds it its line ([`continuation`]: a
+/// commit built on that push alone), never one for no item. Never another
+/// thread's push's: only what the ledger already gave this branch, no item
+/// a caller names. Never the uncapped Hive's or the member's: they push
+/// any branch, and one push made while holding an item would keep every
+/// later one on it.
+fn own_last_item(flow: &Flow<'_>, live: Option<&PushRecord>) -> Option<String> {
+    if flow.policy != PushPolicy::WipOnly || !flow.claimed_items.is_empty() {
+        return None;
+    }
+    live.filter(|prior| prior.thread == flow.thread.as_str()).and_then(|prior| prior.item.clone()).filter(|item| !item.is_empty())
 }
 
-/// Whether `target` in `repo` has a live push through Pill (its newest
-/// ledger row, not a deletion), whoever made it: a worker's fast-forward
-/// of a branch with none only makes the branch ([`push_with`]).
-async fn has_live_push(flow: &Flow<'_>, repo: &str, target: &PushTarget) -> Result<bool, String> {
-    let (store, project, repo, at) = (flow.store.clone(), flow.project.to_string(), repo.to_owned(), target.remote_ref());
-    Ok(blocking(move || store.last_push(&project, &repo, &at)).await?.is_some_and(|prior| prior.new != ZERO_OID))
+/// [`replaceable`], the branch's live push read now ([`live_push`]).
+async fn owned_live(flow: &Flow<'_>, repo: &str, target: &PushTarget, expected: Option<&str>) -> Result<Option<PushRecord>, String> {
+    replaceable(flow, repo, target, expected, live_push(flow, repo, target).await?.as_ref())
 }
 
 /// For a caller held to wip and its own branches, what a replace or a
 /// deletion of `target` in `repo` (leased at `expected`, when the caller
-/// named it) stands on: the live push of it its line of work made through
-/// Pill ([`line_of`]), or, for a follow-up's (of a closed item it waits on
-/// or under its outcome, or of a pull request an item it holds is tied
-/// to), only at that push's own commit, named in full. Never a branch Pill
-/// did not push, one deleted since, or one the Hive pushed last (the
-/// Hive's alone). Other callers: nothing to check.
-async fn owned_live(flow: &Flow<'_>, repo: &str, target: &PushTarget, expected: Option<&str>) -> Result<Option<PushRecord>, String> {
+/// named it) stands on: the live push of it (`live`, [`live_push`]) its
+/// line of work made through Pill ([`line_of`]), or, for a follow-up's (of
+/// a closed item it waits on or under its outcome, or of a pull request an
+/// item it holds is tied to), only at that push's own commit, named in
+/// full. Never a branch Pill did not push, one deleted since, or one the
+/// Hive pushed last (the Hive's alone). Other callers: nothing to check.
+fn replaceable(flow: &Flow<'_>, repo: &str, target: &PushTarget, expected: Option<&str>, live: Option<&PushRecord>) -> Result<Option<PushRecord>, String> {
     if flow.policy != PushPolicy::WipOnly {
         return Ok(None);
     }
-    let (store, project, of, at) = (flow.store.clone(), flow.project.to_string(), repo.to_owned(), target.remote_ref());
-    let Some(prior) = blocking(move || store.last_push(&project, &of, &at)).await?.filter(|prior| prior.new != ZERO_OID) else {
+    let Some(prior) = live else {
         return Err(format!("{} was not pushed through Pill by your line of work (or was deleted since): {}", target.branch, hive_alone(flow.capped, "replaces or deletes it")));
     };
-    match line_of(flow, repo, target, &prior)? {
-        Continuation::Yes => Ok(Some(prior)),
-        Continuation::IfBuiltOn if expected == Some(prior.new.as_str()) => Ok(Some(prior)),
+    match line_of(flow, repo, target, prior)? {
+        Continuation::Yes => Ok(Some(prior.clone())),
+        Continuation::IfBuiltOn if expected == Some(prior.new.as_str()) => Ok(Some(prior.clone())),
         // Its last push said by a prefix alone, as every refusal says a
         // commit: the lease is the caller's to know, never one to copy.
-        Continuation::IfBuiltOn => Err(format!("{}; a follow-up replaces or deletes it only leased at its last push through Pill (the full commit of {})", another_line(&target.branch, &prior, flow.capped), &prior.new[..prior.new.len().min(12)])),
-        Continuation::No => Err(another_line(&target.branch, &prior, flow.capped)),
+        Continuation::IfBuiltOn => Err(format!("{}; a follow-up replaces or deletes it only leased at its last push through Pill (the full commit of {})", another_line(&target.branch, prior, flow.capped), &prior.new[..prior.new.len().min(12)])),
+        Continuation::No => Err(no_line(flow, &target.branch, prior)),
     }
 }
 
@@ -4015,10 +4045,11 @@ pub(crate) async fn push_with(flow: &Flow<'_>, args: &Value, push_id: String) ->
     // one: checked in the ledger before origin is reached, and again once
     // the cache is held, so two pushes at once cannot both pass. A replace
     // stands on a live push of its own line of work.
-    match &lease {
-        Some(lease) => owned_live(flow, &handoff.repo, &target, Some(lease)).await.map(|_| ())?,
-        None => owned(flow, &handoff, &target).await.map(|_| ())?,
-    }
+    let stands_on = |live: Option<&PushRecord>| match &lease {
+        Some(lease) => replaceable(flow, &handoff.repo, &target, Some(lease), live),
+        None => owned(flow, &handoff.repo, &target, live),
+    };
+    stands_on(live_push(flow, &handoff.repo, &target).await?.as_ref())?;
     let Origin { remote, push, token_note, .. } = flow.remotes.remote(handoff.origin_url.as_deref()).await?;
     if remote.auth.is_none() && !remote.allow_local {
         return Err(no_key_reason(token_note.as_deref()));
@@ -4026,18 +4057,19 @@ pub(crate) async fn push_with(flow: &Flow<'_>, args: &Value, push_id: String) ->
     let cache = flow.store.cache_path(&handoff.project, &remote.url);
     let lock = cache_lock(&cache);
     let _held = lock.lock().await;
-    let built_on = match &lease {
-        Some(lease) => owned_live(flow, &handoff.repo, &target, Some(lease)).await?,
-        None => owned(flow, &handoff, &target).await?,
-    };
+    // The ledger as it is now, read once: a branch seen gone meanwhile
+    // (`git_remote_refs` keeps one without the cache lock) is gone for all
+    // that follows, or for none of it.
+    let live = live_push(flow, &handoff.repo, &target).await?;
+    let built_on = stands_on(live.as_ref())?;
     // Holding no claim, it moves on its own last push of the branch (a
     // relay once its item closed): kept for the item that push was for.
-    let relayed = if flow.claimed_items.is_empty() { own_last_item(flow, &handoff.repo, &target).await? } else { None };
+    let relayed = own_last_item(flow, live.as_ref());
     // A worker's fast-forward of a branch no push of its line of work
     // through Pill made: only one it makes now, never one already on
     // origin from elsewhere (a person's PR branch). A wip/<slug> keeps its
     // rules (`wip-push.sh` makes them outside Pill too).
-    let fresh_only = lease.is_none() && flow.policy == PushPolicy::WipOnly && target.wip.is_none() && !has_live_push(flow, &handoff.repo, &target).await?;
+    let fresh_only = lease.is_none() && flow.policy == PushPolicy::WipOnly && target.wip.is_none() && live.is_none();
     let (worker, capped) = (flow.policy == PushPolicy::WipOnly, flow.capped);
     let bundle = flow.store.bundle_path(&handoff.project, &handoff.id);
     let (h, branch, leased) = (handoff.clone(), target.branch.clone(), lease.clone());
@@ -4102,8 +4134,11 @@ pub(crate) async fn push_with(flow: &Flow<'_>, args: &Value, push_id: String) ->
             parent: flow.parent.as_ref().map(ThreadId::to_string).or_else(|| flow.lineage.parents.first().cloned()),
             // The item it is for, as the record has the caller holding it:
             // the handoff's, held, else the one it holds; holding none, the
-            // item its own last push of the branch was for ([`own_last_item`]).
-            item: handoff.item.clone().filter(|item| flow.claimed_items.contains(item)).or_else(|| (flow.claimed_items.len() == 1).then(|| flow.claimed_items[0].clone())).or(relayed),
+            // item its own last push of the branch was for ([`own_last_item`]),
+            // while origin still had the branch: one it makes again (pruned
+            // outside Pill, not yet kept as deleted) is a fresh one's, for
+            // no item, as after a deletion.
+            item: handoff.item.clone().filter(|item| flow.claimed_items.contains(item)).or_else(|| (flow.claimed_items.len() == 1).then(|| flow.claimed_items[0].clone())).or(relayed.filter(|_| pushed.old.is_some())),
             handoff: handoff.id.clone(),
             repo: handoff.repo.clone(),
             remote_ref: remote_ref.clone(),
