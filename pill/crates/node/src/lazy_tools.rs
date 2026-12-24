@@ -67,21 +67,29 @@ pub const PI_EAGER_MAX_TOOLS: usize = 16;
 /// any of [`PI_EAGER_BUDGET`] or [`PI_EAGER_MAX_TOOLS`].
 const PI_HUB_META: [&str; 2] = ["tool_find", "tool_run"];
 
+/// Tools [`pi_eager_tools`] never picks, whatever their size: their first
+/// call goes through Pi's meta-tools. `thread_create` ranks ahead of the
+/// board and channel tools and would take the room of several of them.
+/// Apart from [`PI_HUB_META`], as the bridge does register these bare from
+/// a list within [`PI_DEFER_THRESHOLD`] ([`pi_bare_tools`]).
+const PI_EAGER_SKIP: [&str; 1] = ["thread_create"];
+
 /// The tools a Pi thread is given as its own (`PI_MCP_EAGER_TOOLS`), in
 /// [`rank`]'s order for the thread's [`tier`] (`in_project`: its turn names
 /// a project), as a lazy harness's opening picks them ([`note`]): the tools
 /// that tier reaches for first, then the core lists, smallest first within
-/// each. Never `tool_find` or `tool_run` ([`PI_HUB_META`]). A tool
-/// [`rank`]ed none, or over [`PI_EAGER_PER_TOOL_MAX`], is skipped; so is
-/// one that would pass what is left of [`PI_EAGER_BUDGET`], and a smaller
-/// one after it may still fit. The list stops at [`PI_EAGER_MAX_TOOLS`].
+/// each. Never `tool_find` or `tool_run` ([`PI_HUB_META`]), nor
+/// `thread_create` ([`PI_EAGER_SKIP`]). A tool [`rank`]ed none, or over
+/// [`PI_EAGER_PER_TOOL_MAX`], is skipped; so is one that would pass what is
+/// left of [`PI_EAGER_BUDGET`], and a smaller one after it may still fit.
+/// The list stops at [`PI_EAGER_MAX_TOOLS`].
 /// Each tool's size is what Pi registers: its name, description and input
 /// schema as compact JSON.
 pub fn pi_eager_tools(in_project: bool, tools: &[ToolSpec]) -> Vec<String> {
     let tier = tier(in_project, tools);
     let mut ranked: Vec<((u8, usize), usize, &str)> = Vec::new();
     for tool in tools {
-        if PI_HUB_META.contains(&tool.name.as_str()) {
+        if PI_HUB_META.contains(&tool.name.as_str()) || PI_EAGER_SKIP.contains(&tool.name.as_str()) {
             continue;
         }
         let Some(at) = rank(&tool.name, tier) else { continue };
@@ -378,9 +386,12 @@ mod tests {
         spec
     }
 
-    /// The tools a turn reaches for first, as the record declares them.
+    /// The tools a turn reaches for first, as the record declares them,
+    /// less the ones Pi is never given eagerly ([`PI_EAGER_SKIP`]).
     fn first_reached() -> Vec<String> {
-        pill_proto::command::FIRST_REACHED.iter().map(|name| name.replace('.', "_")).collect()
+        let first: Vec<String> = pill_proto::command::FIRST_REACHED.iter().map(|name| name.replace('.', "_")).filter(|name| !PI_EAGER_SKIP.contains(&name.as_str())).collect();
+        assert!(first.len() >= PI_EAGER_MAX_TOOLS, "too few to fill every slot: {}", first.len());
+        first
     }
 
     #[test]
@@ -474,8 +485,9 @@ mod tests {
         for name in ["thread_send", "record_rows", "wiki_read", "item_claim", "item_close", "item_renew", "board_read", "board_post"] {
             assert!(bare.iter().any(|got| got == name), "{name}: {bare:?}");
         }
-        // In the Hive's order (`thread_create`, over the per-tool cap,
-        // passed over): its helpers and the record before its wiki.
+        // In the Hive's order (`thread_create`, ranked before them, is
+        // never picked: `PI_EAGER_SKIP`): its helpers and the record before
+        // its wiki.
         assert_eq!(&bare[..3], ["thread_send", "record_rows", "wiki_read"], "{bare:?}");
         assert!(bare.len() <= PI_EAGER_MAX_TOOLS);
         assert!(pi_used(&tools, &bare) <= PI_EAGER_BUDGET, "{}", pi_used(&tools, &bare));
@@ -508,6 +520,53 @@ mod tests {
         // its board and wiki are named.
         let hive = pi_bare_tools(true, &tools);
         assert!(hive.iter().any(|got| got == "wiki_read") && hive.iter().any(|got| got == "board_read"), "{hive:?}");
+    }
+
+    /// Pi is never given `thread_create` eagerly on any tier, however small
+    /// it gets, so it never takes the room of the board and channel tools
+    /// ranked after it; a list within the threshold, which the bridge
+    /// registers whole, still names it, and a lazy harness's opening still
+    /// says its schema.
+    #[test]
+    fn pi_is_never_given_thread_create_eagerly_however_small() {
+        const HIVE: &[&str] = &["thread_send", "record_rows", "wiki_read", "item_claim", "item_close", "item_renew", "board_read", "board_post", "board_reply"];
+        const HOME: &[&str] = &["thread_send", "record_rows", "channel_send", "project_create", "discussion_create", "channel_unsend", "channel_edit", "channel_react"];
+        const WORKER: &[&str] = &["thread_register", "wiki_read", "record_rows", "recall_ask", "board_read", "wiki_index", "item_claim", "item_close", "item_renew"];
+        for (at, in_project, wanted) in [(Core::Hive, true, HIVE), (Core::Home, false, HOME), (Core::Worker, true, WORKER)] {
+            // A worker's tiered list has no `thread_create`: its full one.
+            let live = if at == Core::Worker { live_full(at) } else { live_tiered(at) };
+            assert_eq!(tier(in_project, &live), at);
+            let mut tiny = live.clone();
+            *tiny.iter_mut().find(|tool| tool.name == "thread_create").unwrap() = sized("thread_create", 100);
+            for tools in [&live, &tiny] {
+                let eager = pi_eager_tools(in_project, tools);
+                assert!(!eager.iter().any(|name| name == "thread_create"), "{at:?}: {eager:?}");
+                for name in wanted {
+                    assert!(eager.iter().any(|got| got == name), "{at:?} {name}: {eager:?}");
+                }
+                assert!(pi_used(tools, &eager) <= PI_EAGER_BUDGET, "{at:?}: {}", pi_used(tools, &eager));
+            }
+            // Within the threshold, registered whole.
+            let small = [sized("tool_find", 100), sized("thread_create", 100), sized("board_read", 100)];
+            assert_eq!(pi_bare_tools(in_project, &small), ["thread_create", "board_read"], "{at:?}");
+            // An opening for a harness that loads its tools lazily.
+            let said = note("antigravity", "pill", in_project, &live).unwrap();
+            assert!(said.contains("- `thread_create`: "), "{at:?}: {said}");
+        }
+    }
+
+    /// The tiered fixture is as large as Pi registers the live lists, its
+    /// descriptions with it: `thread_create`, and all Pi is given eagerly
+    /// (`tool_budgets.rs`, `pi_eager_tools_keep_the_board_and_channels_bare`,
+    /// `PI hive Tiered` and `PI home Tiered` lines, where [`LIVE_SIZES`] was
+    /// measured).
+    #[test]
+    fn the_live_fixture_is_as_large_as_pi_registers_it() {
+        for (tier, in_project, used) in [(Core::Hive, true, 11_844), (Core::Home, false, 11_378)] {
+            let tools = live_tiered(tier);
+            assert_eq!(pi_size(tools.iter().find(|tool| tool.name == "thread_create").unwrap()), 3_107, "{tier:?}");
+            assert_eq!(pi_used(&tools, &pi_eager_tools(in_project, &tools)), used, "{tier:?}");
+        }
     }
 
     #[test]
@@ -618,7 +677,7 @@ mod tests {
     /// (`thread_create` and `thread_send` in it for its own helpers, never
     /// the Hive's marker or a project's setup: `hub::tools::WORKER_TOOLS`).
     fn live_full(tier: Core) -> Vec<ToolSpec> {
-        let mut tools: Vec<ToolSpec> = LIVE_SIZES.iter().map(|(name, size)| tool(name, padded(*size))).collect();
+        let mut tools: Vec<ToolSpec> = LIVE_SIZES.iter().map(live).collect();
         if tier == Core::Worker {
             tools.retain(|tool| !["outcome_propose", "project_create", "discussion_create"].contains(&tool.name.as_str()));
         }
@@ -641,11 +700,14 @@ mod tests {
                 "item_renew", "item_stuck", "job_start", "outcome_propose", "project_create", "record_rows", "thread_answer_peer", "thread_ask_peer", "thread_create", "thread_send", "wiki_read",
             ],
         };
-        let size = |name: &str| LIVE_TIERED_SIZES.iter().chain(LIVE_SIZES).find(|(listed, _)| *listed == name).map(|(_, size)| *size).unwrap_or_else(|| panic!("{name}"));
-        let index = "Find a tool you may call that is not listed here. Run one with `tool_run`. Yours, by family:\nboard (12): delete, edit, label …";
-        let mut tools = vec![ToolSpec { name: "tool_find".into(), description: index.into(), input: padded(size("tool_find")), ..ToolSpec::default() }, tool("tool_run", padded(size("tool_run")))];
-        tools.extend(names.iter().map(|name| tool(name, padded(size(name)))));
-        tools
+        let sizes = |name: &str| LIVE_TIERED_SIZES.iter().chain(LIVE_SIZES).find(|(listed, _, _)| *listed == name).unwrap_or_else(|| panic!("{name}"));
+        ["tool_find", "tool_run"].iter().chain(names).map(|name| live(sizes(name))).collect()
+    }
+
+    /// A tool of [`LIVE_SIZES`], with an input and a description of its
+    /// sizes: as large as the live one, whole, as Pi registers it.
+    fn live((name, input, described): &(&str, usize, usize)) -> ToolSpec {
+        ToolSpec { description: "d".repeat(*described), ..tool(name, padded(*input)) }
     }
 
     /// An input schema of exactly `n` bytes of compact JSON:
@@ -654,63 +716,66 @@ mod tests {
         json!({"type": "object", "description": "s".repeat(n.saturating_sub(34))})
     }
 
-    /// Each tool's input as the hub serves it under the full surface, in
-    /// bytes of compact JSON, measured on its catalog
-    /// (`hub/tests/tool_budgets.rs`, `lazy_first_reached_fit_the_opening`,
-    /// `LAZY-SIZE` lines, merged with main at `432577c16`, 2026-12-12):
-    /// `item_file`, `thread_create` and `threads_index` as their tools show
-    /// them (`hub::tools::ITEM_FILE_OMITTED`, `THREAD_CREATE_OMITTED`,
-    /// `THREADS_INDEX_ADVERTISED`). `job_output` was measured again at
-    /// `7ef382615`, 2026-12-23.
-    const LIVE_SIZES: &[(&str, usize)] = &[
-        ("ask_raise", 3_777),
-        ("board_list_channels", 259),
-        ("board_post", 1_670),
-        ("board_read", 1_870),
-        ("board_reply", 986),
-        ("board_search", 323),
-        ("board_task_create", 1_265),
-        ("board_task_move", 399),
-        ("board_tasks", 393),
-        ("channel_edit", 372),
-        ("channel_react", 638),
-        ("channel_send", 1_289),
-        ("channel_sent", 590),
-        ("channel_unsend", 186),
-        ("consult_model", 889),
-        ("discussion_create", 1_683),
-        ("files_read_from_node", 633),
-        ("item_claim", 378),
-        ("item_close", 1_179),
-        ("item_file", 4_963),
-        ("item_hold", 1_650),
-        ("item_release", 152),
-        ("item_renew", 378),
-        ("item_stuck", 379),
-        ("job_output", 922),
-        ("job_start", 2_079),
-        ("node_pair", 300),
-        ("outcome_propose", 340),
-        ("project_create", 1_736),
-        ("recall_ask", 2_062),
-        ("recall_search", 2_022),
-        ("record_rows", 1_195),
-        ("sandboxes_list", 894),
-        ("thread_answer_peer", 245),
-        ("thread_ask_peer", 334),
-        ("thread_create", 3_001),
-        ("thread_register", 1_274),
-        ("thread_send", 1_419),
-        ("threads_index", 1_646),
-        ("wiki_check_watch_paths", 324),
-        ("wiki_index", 526),
-        ("wiki_read", 367),
-        ("wiki_search", 511),
+    /// Each tool as the hub serves it under the full surface: its input's
+    /// bytes of compact JSON and its description's, escapes counted and
+    /// quotes not, measured on its catalog (`hub/tests/tool_budgets.rs`,
+    /// `lazy_first_reached_fit_the_opening`, `LAZY-SIZE` lines, all at
+    /// `a0435875d`, 2026-12-24). `node_pair`, which no tier ranks and no
+    /// `LAZY-SIZE` line says, was measured the same way. `item_file`,
+    /// `thread_create` and `threads_index` are as their tools show them
+    /// (`hub::tools::ITEM_FILE_OMITTED`, `THREAD_CREATE_OMITTED`,
+    /// `THREADS_INDEX_ADVERTISED`).
+    const LIVE_SIZES: &[(&str, usize, usize)] = &[
+        ("ask_raise", 3_870, 167),
+        ("board_list_channels", 259, 245),
+        ("board_post", 1_432, 280),
+        ("board_read", 1_729, 237),
+        ("board_reply", 877, 262),
+        ("board_search", 323, 246),
+        ("board_task_create", 1_192, 310),
+        ("board_task_move", 399, 250),
+        ("board_tasks", 393, 272),
+        ("channel_edit", 498, 226),
+        ("channel_react", 764, 249),
+        ("channel_send", 1_400, 377),
+        ("channel_sent", 590, 380),
+        ("channel_unsend", 312, 204),
+        ("consult_model", 1_176, 313),
+        ("discussion_create", 1_192, 313),
+        ("files_read_from_node", 1_167, 379),
+        ("item_claim", 357, 135),
+        ("item_close", 1_262, 95),
+        ("item_file", 5_392, 122),
+        ("item_hold", 2_027, 230),
+        ("item_release", 152, 112),
+        ("item_renew", 357, 116),
+        ("item_stuck", 379, 149),
+        ("job_output", 922, 397),
+        ("job_start", 3_784, 398),
+        ("node_pair", 121, 85),
+        ("outcome_propose", 174, 275),
+        ("project_create", 1_712, 279),
+        ("recall_ask", 2_062, 381),
+        ("recall_search", 2_022, 396),
+        ("record_rows", 1_248, 396),
+        ("sandboxes_list", 934, 396),
+        ("thread_answer_peer", 245, 164),
+        ("thread_ask_peer", 464, 399),
+        ("thread_create", 2_734, 317),
+        ("thread_register", 1_284, 403),
+        ("thread_send", 1_149, 377),
+        ("threads_index", 1_427, 378),
+        ("wiki_check_watch_paths", 324, 128),
+        ("wiki_index", 683, 382),
+        ("wiki_read", 411, 175),
+        ("wiki_search", 668, 185),
     ];
 
-    /// The sizes that differ under the tiered surface (its `$ref`s inlined),
-    /// and its two meta-tools' inputs, measured as [`LIVE_SIZES`].
-    const LIVE_TIERED_SIZES: &[(&str, usize)] = &[("tool_find", 243), ("tool_run", 204), ("project_create", 1_970)];
+    /// The tools that differ under the tiered surface (its `$ref`s inlined),
+    /// and its two meta-tools, measured as [`LIVE_SIZES`]. `tool_find`'s
+    /// description, an index of the caller's other tools, is the Hive's
+    /// (Home's is 1,271 bytes, a worker's 1,275).
+    const LIVE_TIERED_SIZES: &[(&str, usize, usize)] = &[("tool_find", 281, 1_155), ("tool_run", 204, 222), ("project_create", 1_946, 279)];
 
     fn schemas_said(said: &str) -> usize {
         said.lines().filter_map(|line| line.split_once("`: ")).map(|(_, input)| input.len()).sum()

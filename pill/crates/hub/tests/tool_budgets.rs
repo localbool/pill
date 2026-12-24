@@ -501,9 +501,9 @@ mod budget {
         // Hive opening headroom (2026-12-23, boat.dev,
         // itm_01MAGDX89RNJQG16B75N5JDPPB): its fields' words shortened. Was
         // 3520 (3486). `threads_index` (was 2112) and `board_read` (was
-        // 2176) fit 2 KB since, and are off the list. No shorter: under
-        // `PI_EAGER_PER_TOOL_MAX` it takes `board_post`'s room on Pi
-        // (`pi_eager_tools_keep_the_board_and_channels_bare`).
+        // 2176) fit 2 KB since, and are off the list. Its size is no
+        // matter to Pi, which never registers it eagerly (`PI_EAGER_SKIP`):
+        // it may get shorter.
         ("thread_create", 3136), // 3101
         ("wait_add", 4544), // 4509
         ("rule_add", 4352), // 4333
@@ -2336,6 +2336,13 @@ fn lazy_input(tool: &ToolSpec) -> usize {
     if tool.input.is_object() { bytes(&tool.input) } else { bytes(&json!({ "type": "object" })) }
 }
 
+/// The bytes of a tool's description inside its quotes in compact JSON, so
+/// with its escapes (`desc=` in the `LAZY-SIZE` lines): a plain ASCII one of
+/// this length takes the same room in what Pi registers.
+fn described(tool: &ToolSpec) -> usize {
+    bytes(&tool.description) - 2
+}
+
 /// How early `node::lazy_tools::rank` says a tool's schema to a thread of
 /// `tier` (said again here: the node is not a dependency of the hub):
 /// `tool_find` and `tool_run` first, then the tier's first reached in
@@ -2455,7 +2462,7 @@ fn lazy_first_reached_fit_the_opening() {
             assert!(size <= LAZY_PER_TOOL_MAX, "{kind} {surface:?}: `{name}` is {size} B, over the {LAZY_PER_TOOL_MAX} B one schema may take");
         }
         for tool in list.iter().filter(|tool| lazy_rank(&tool.name, tier).is_some()) {
-            eprintln!("LAZY-SIZE {kind} {surface:?}: {} {}", tool.name, lazy_input(tool));
+            eprintln!("LAZY-SIZE {kind} {surface:?}: {} {} desc={}", tool.name, lazy_input(tool), described(tool));
         }
         let (said, used) = lazy_opening(&list, tier);
         eprintln!("LAZY {kind} {surface:?}: {used} B of {LAZY_BUDGET}: {}", said.join(", "));
@@ -2532,12 +2539,14 @@ fn a_hive_always_reaches_its_board_items_and_asks_first() {
 // ------------------------------------------------------------ Pi's bare tools
 
 /// What Pi registers by their bare names (`node::lazy_tools`'s
-/// `PI_EAGER_BUDGET`, `PI_EAGER_PER_TOOL_MAX`, `PI_EAGER_MAX_TOOLS` and
-/// `PI_HUB_META`: said again here, as [`LAZY_BUDGET`] is).
+/// `PI_EAGER_BUDGET`, `PI_EAGER_PER_TOOL_MAX`, `PI_EAGER_MAX_TOOLS`,
+/// `PI_HUB_META` and `PI_EAGER_SKIP`: said again here, as [`LAZY_BUDGET`]
+/// is).
 const PI_EAGER_BUDGET: usize = 12 * 1024;
 const PI_EAGER_PER_TOOL_MAX: usize = 3 * 1024;
 const PI_EAGER_MAX_TOOLS: usize = 16;
 const PI_HUB_META: [&str; 2] = [TOOL_FIND, TOOL_RUN];
+const PI_EAGER_SKIP: [&str; 1] = ["thread_create"];
 
 /// A tool's bytes as Pi registers it: name, description and input schema.
 fn pi_registered(tool: &ToolSpec) -> usize {
@@ -2545,14 +2554,15 @@ fn pi_registered(tool: &ToolSpec) -> usize {
     bytes(&json!({ "name": tool.name, "description": tool.description, "inputSchema": input }))
 }
 
-/// What `node::lazy_tools::pi_eager_tools` picks of a list: by rank, then
-/// size, each under the per-tool cap taken while it fits the budget and
-/// passed over when it does not, up to the most tools. The names, in that
-/// order, and the bytes they take.
+/// What `node::lazy_tools::pi_eager_tools` picks of a list, less the hub's
+/// meta-tools and [`PI_EAGER_SKIP`]: by rank, then size, each under the
+/// per-tool cap taken while it fits the budget and passed over when it does
+/// not, up to the most tools. The names, in that order, and the bytes they
+/// take.
 fn pi_eager(list: &[ToolSpec], tier: Core) -> (Vec<String>, usize) {
     let mut ranked: Vec<((u8, usize), usize, &str)> = Vec::new();
     for tool in list {
-        if PI_HUB_META.contains(&tool.name.as_str()) {
+        if PI_HUB_META.contains(&tool.name.as_str()) || PI_EAGER_SKIP.contains(&tool.name.as_str()) {
             continue;
         }
         let Some(rank) = lazy_rank(&tool.name, tier) else { continue };
@@ -2578,26 +2588,31 @@ fn pi_eager(list: &[ToolSpec], tier: Core) -> (Vec<String>, usize) {
 
 /// With the hub's own schemas on the tiered surface, Pi keeps bare the
 /// tools a Hive coordinates by and the ones a thread outside every project
-/// talks with. `thread_create` ranks ahead of them and is passed over only
-/// for being over the per-tool cap: a few words shorter and it would take
-/// their room, so it is held over the cap here.
+/// talks with. `thread_create` ranks ahead of them and is never picked
+/// ([`PI_EAGER_SKIP`]), so the same holds however short it gets.
 #[test]
 fn pi_eager_tools_keep_the_board_and_channels_bare() {
     const HIVE: &[&str] = &["thread_send", "record_rows", "wiki_read", "item_claim", "item_close", "item_renew", "board_read", "board_post", "board_reply"];
     const HOME: &[&str] = &["thread_send", "record_rows", "channel_send", "project_create", "discussion_create", "channel_unsend", "channel_edit", "channel_react"];
     for (kind, tier, caller, wanted) in [("hive", Core::Hive, AssistantCaller::Hive, HIVE), ("home", Core::Home, AssistantCaller::Work, HOME)] {
-        let list = listed_for(held_to(every_tool(), &caller), &caller, ToolSurface::Tiered);
-        let create = list.iter().find(|tool| tool.name == "thread_create").unwrap_or_else(|| panic!("{kind} is not listed `thread_create`"));
-        let size = pi_registered(create);
-        let (eager, used) = pi_eager(&list, tier);
-        eprintln!("PI {kind} Tiered: thread_create {size} B, over the {PI_EAGER_PER_TOOL_MAX} B cap by {}", size.saturating_sub(PI_EAGER_PER_TOOL_MAX));
-        eprintln!("PI {kind} Tiered: {used} B of {PI_EAGER_BUDGET}: {}", eager.join(", "));
-        assert!(
-            size > PI_EAGER_PER_TOOL_MAX,
-            "{kind}: `thread_create` is {size} B as Pi registers it, within its {PI_EAGER_PER_TOOL_MAX} B cap: Pi would take it before the tools below. Keep its fields' words, or make room for both",
-        );
-        for name in wanted {
-            assert!(eager.iter().any(|eager| eager == name), "{kind}: Pi does not register `{name}` in {used} B: {}", eager.join(", "));
+        let live = listed_for(held_to(every_tool(), &caller), &caller, ToolSurface::Tiered);
+        let mut short = live.clone();
+        let create = short.iter_mut().find(|tool| tool.name == "thread_create").unwrap_or_else(|| panic!("{kind} is not listed `thread_create`"));
+        create.description = "Start a thread.".into();
+        create.input = json!({ "type": "object" });
+        for (list, said) in [(&live, "live"), (&short, "short")] {
+            let size = list.iter().find(|tool| tool.name == "thread_create").map(pi_registered).unwrap();
+            let (eager, used) = pi_eager(list, tier);
+            eprintln!("PI {kind} Tiered: thread_create {size} B ({said}), never picked");
+            eprintln!("PI {kind} Tiered: {used} B of {PI_EAGER_BUDGET}: {}", eager.join(", "));
+            if said == "short" {
+                assert!(size < PI_EAGER_PER_TOOL_MAX / 2, "{kind}: the short `thread_create` is {size} B, not well under the cap");
+            }
+            assert!(used <= PI_EAGER_BUDGET, "{kind} {said}: {used}");
+            assert!(!eager.iter().any(|name| name == "thread_create"), "{kind} {said}: Pi registers `thread_create`: {}", eager.join(", "));
+            for name in wanted {
+                assert!(eager.iter().any(|eager| eager == name), "{kind} {said}: Pi does not register `{name}` in {used} B: {}", eager.join(", "));
+            }
         }
     }
 }
