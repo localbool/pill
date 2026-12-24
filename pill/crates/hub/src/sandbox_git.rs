@@ -12,8 +12,11 @@
 //!   its address and the key it was cloned with (or none), so it is never
 //!   sent for another key or none: sent again while its forge's `HEAD` is
 //!   the same, and for up to a day while the forge fails for a while (never
-//!   once it refuses, which drops it, nor because this seeding ran out of
-//!   its own time); none kept past 7 days unused, nor past 4 GiB in all.
+//!   once it refuses, which drops it, nor because the hub ran out of time
+//!   to clone it); none kept past 7 days unused, nor past 4 GiB in all.
+//!   Its forge is asked, and it is cloned, by one task for all that seed it
+//!   at once ([`join_refresh`]), with a clone's whole time of its own: a
+//!   seeding out of its own time stops waiting, and never the task.
 //!   Its account's key reaches Git there alone: through a one-shot `GIT_ASKPASS` that reads it from a file in
 //!   that folder, answers only the forge's own address, and with redirects
 //!   off. Never on a command line. The sandbox is sent the clone (a
@@ -202,20 +205,20 @@ const CACHE_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// The most the hub's cache of clones holds.
 const CACHE_MAX_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
-/// How long after a waiting seeding queued another's check of the forge
-/// may have started for it to take that answer as its own.
+/// How long before a seeding came a read of the forge may have begun and
+/// still answer it.
 const VERIFIED_COALESCE_WINDOW: Duration = Duration::from_secs(2);
 
 /// How a Git call is retried: its waits, by attempt; and how fresh a
 /// check another made must be for one that waited to take it.
 #[derive(Clone, Copy)]
-struct Retry<'a> {
-    backoffs: &'a [Duration],
+struct Retry {
+    backoffs: &'static [Duration],
     verified_window: Duration,
 }
 
-impl Retry<'static> {
-    const PROD: Retry<'static> = Retry { backoffs: &GIT_BACKOFFS, verified_window: VERIFIED_COALESCE_WINDOW };
+impl Retry {
+    const PROD: Retry = Retry { backoffs: &GIT_BACKOFFS, verified_window: VERIFIED_COALESCE_WINDOW };
 }
 
 /// Whether Git's failure is the forge or the network failing for a while
@@ -1063,11 +1066,19 @@ pub fn redact_secret(text: &str, secrets: &[&str]) -> String {
 
 /// A repository cloned on the hub, packed to send: its folder, only the
 /// hub's user's, removed with everything in it (the key's file too) when
-/// this is dropped.
+/// this is dropped (by the last of the seedings that share it).
 pub struct Cloned {
     dir: PathBuf,
     /// The bare clone, as a tarball (not gzipped: Git's packs are already).
     pub packed: PathBuf,
+}
+
+impl Cloned {
+    /// An empty folder for one clone, under `limits`' work folder.
+    fn new(limits: &SeedLimits) -> Result<Cloned, String> {
+        let dir = private_dir(limits.work.as_deref())?;
+        Ok(Cloned { packed: dir.join("repo.tar"), dir })
+    }
 }
 
 impl Drop for Cloned {
@@ -1190,16 +1201,15 @@ fn cache_key(seed: &Seed) -> String {
     crate::keys::hex(&hash.finalize())
 }
 
-/// What the last seeding of a cached repository that asked its forge
-/// found, for those that waited on it.
-#[derive(Clone, Debug)]
+/// What a refresh ([`refresh`]) that asked the forge found of it, for the
+/// seedings that waited on it.
+#[derive(Clone, Copy, Debug)]
 enum SlotOutcome {
     /// The cache was found current, or made so, by a read of the forge
     /// begun at `probe_started`.
     Verified { probe_started: tokio::time::Instant },
-    /// The forge failed for a while: what it said, its key hidden, said to
-    /// each that waited with its own note ([`said_for`]).
-    TransientFail(SharedFail),
+    /// The forge failed for a while.
+    ForgeFailing,
 }
 
 /// A Git failure as it may be told to another seeding of the same
@@ -1223,20 +1233,62 @@ fn said_for(seed: &Seed, fail: &SharedFail) -> String {
     }
 }
 
-/// What a cached repository's lock guards.
-#[derive(Default)]
-struct SlotState {
-    last: Option<SlotOutcome>,
+/// How far a refresh is.
+#[derive(Clone)]
+enum Step {
+    /// What it does now, as a seeding that stops waiting says it.
+    Doing(&'static str),
+    Done(Landed),
 }
 
-/// One cached repository's lock in this hub, so seedings of the same one at
-/// once ask the forge once and never write over each other. `epoch` moves
-/// each time a holder asked the forge and found it current (or failing for
-/// a while): one that waited meanwhile takes that answer and asks nothing.
+/// What a refresh came to: the clone to send, shared by every seeding it
+/// answers, or why there is none (each says it with its own note,
+/// [`said_for`]).
+#[derive(Clone)]
+struct Landed {
+    got: Result<std::sync::Arc<Cloned>, SharedFail>,
+    outcome: Option<SlotOutcome>,
+    started: tokio::time::Instant,
+}
+
+impl Landed {
+    /// Whether this answers a seeding that came at `came`: it read the
+    /// forge about then or since (so a commit made before it came is never
+    /// missed), or found the forge failing. A refresh begun once it came
+    /// always does.
+    fn answers(&self, came: tokio::time::Instant, retry: Retry) -> bool {
+        let read = match self.outcome {
+            Some(SlotOutcome::ForgeFailing) => return true,
+            Some(SlotOutcome::Verified { probe_started }) => probe_started,
+            None => self.started,
+        };
+        came.saturating_duration_since(read) <= retry.verified_window
+    }
+}
+
+/// One cached repository in this hub: the refresh of it running now, if one
+/// is. Only one ever is, so seedings of it at once ask its forge once and
+/// never write over each other. Its lock is held for a moment alone, never
+/// while the forge is asked.
 #[derive(Default)]
 struct KeySlot {
-    state: tokio::sync::Mutex<SlotState>,
-    epoch: std::sync::atomic::AtomicU64,
+    running: std::sync::Mutex<Option<tokio::sync::watch::Receiver<Step>>>,
+}
+
+impl KeySlot {
+    fn running(&self) -> std::sync::MutexGuard<'_, Option<tokio::sync::watch::Receiver<Step>>> {
+        self.running.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// A running refresh's hold on its slot: let go however it ends (a panic
+/// too), so the next seeding starts another.
+struct Running(std::sync::Arc<KeySlot>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        *self.0.running() = None;
+    }
 }
 
 type Slots = std::sync::Mutex<std::collections::HashMap<(PathBuf, String), std::sync::Weak<KeySlot>>>;
@@ -1246,7 +1298,7 @@ fn slots() -> std::sync::MutexGuard<'static, std::collections::HashMap<(PathBuf,
     SLOTS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The lock of the cached repository `key` in `dir`.
+/// The slot of the cached repository `key` in `dir`.
 fn cache_slot(dir: &Path, key: &str) -> std::sync::Arc<KeySlot> {
     let mut slots = slots();
     slots.retain(|_, slot| slot.strong_count() > 0);
@@ -1259,8 +1311,8 @@ fn cache_slot(dir: &Path, key: &str) -> std::sync::Arc<KeySlot> {
     slot
 }
 
-/// The cached repositories in `dir` a seeding holds or waits on now: never
-/// pruned from under it.
+/// The cached repositories in `dir` a seeding waits on or a refresh writes
+/// now: never pruned from under it.
 fn live_keys(dir: &Path) -> std::collections::HashSet<String> {
     slots().iter().filter(|((at, _), slot)| at == dir && slot.strong_count() > 0).map(|((_, key), _)| key.clone()).collect()
 }
@@ -1308,6 +1360,7 @@ impl ServeFail {
 }
 
 /// One repository's place in the cache.
+#[derive(Clone)]
 struct CacheEntry {
     dir: PathBuf,
     key: String,
@@ -1642,9 +1695,10 @@ async fn run_within(mut command: tokio::process::Command, within: Duration, what
 /// cached beside it ([`cache_dir_for`]), by its address and key: sent again
 /// while the forge's `HEAD` is the same, and while the forge fails for a
 /// while (for [`CACHE_STALE_MAX`]). A refusal is never answered from the
-/// cache, and drops what it held. Seedings of one repository at once ask
-/// its forge once: those that waited take what the first found.
-pub async fn clone_on_hub(seed: &Seed, limits: &SeedLimits, within: Duration) -> Result<Cloned, String> {
+/// cache, and drops what it held. Seedings of one repository at once share
+/// one refresh of it ([`join_refresh`]): `within` bounds how long this one
+/// waits, never the refresh.
+pub async fn clone_on_hub(seed: &Seed, limits: &SeedLimits, within: Duration) -> Result<std::sync::Arc<Cloned>, String> {
     clone_on_hub_with(seed, limits, within, Retry::PROD).await
 }
 
@@ -1705,106 +1759,110 @@ fn said_stale(seed: &Seed, cached: &Cached, why: &str) {
     eprintln!("pill-hub: using cached seed for {} (age {}s) after transient forge error: {why}", seed.url, cached.age.as_secs());
 }
 
-async fn clone_on_hub_with(seed: &Seed, limits: &SeedLimits, within: Duration, retry: Retry<'_>) -> Result<Cloned, String> {
-    use std::sync::atomic::Ordering;
-    let deadline = tokio::time::Instant::now() + within;
-    let dir = private_dir(limits.work.as_deref())?;
-    // Removed when this goes, whatever happens below.
-    let cloned = Cloned { packed: dir.join("repo.tar"), dir: dir.clone() };
+async fn clone_on_hub_with(seed: &Seed, limits: &SeedLimits, within: Duration, retry: Retry) -> Result<std::sync::Arc<Cloned>, String> {
+    let came = tokio::time::Instant::now();
+    let deadline = came + within;
     let Some(cache) = CacheEntry::of(limits, seed) else {
+        let cloned = Cloned::new(limits)?;
         fresh_clone(seed, limits, &cloned, deadline, retry).await.map_err(CloneFail::into_message)?;
-        return Ok(cloned);
+        return Ok(std::sync::Arc::new(cloned));
     };
     let slot = cache_slot(&cache.dir, &cache.key);
-    let seen = slot.epoch.load(Ordering::Acquire);
-    let queued_at = tokio::time::Instant::now();
-    let left = deadline.saturating_duration_since(queued_at);
-    let Ok(mut state) = tokio::time::timeout(left, slot.state.lock()).await else {
-        return Err("seeding ran out of time waiting for another clone of it (timed out)".into());
-    };
-    // Another asked the forge while this waited: its answer is this one's,
-    // where it read the forge about when this came (a commit since is
-    // never missed), or found it failing.
-    if slot.epoch.load(Ordering::Acquire) != seen {
-        match state.last.clone() {
-            Some(SlotOutcome::Verified { probe_started }) if queued_at.saturating_duration_since(probe_started) <= retry.verified_window => {
-                if let Some(cached) = cache.load() {
-                    if cached.bytes > limits.most_bytes {
-                        return Err(too_large(limits));
-                    }
-                    match cache.serve(&cached, &cloned).await {
-                        Ok(()) => return Ok(cloned),
-                        Err(fail) => cache.evict_if(&fail),
-                    }
-                }
-            }
-            Some(SlotOutcome::Verified { .. }) | None => {}
-            Some(SlotOutcome::TransientFail(shared)) => {
-                let why = said_for(seed, &shared);
-                if let Some(cached) = cache.load().filter(|cached| cached.stale_ok(limits)) {
-                    match cache.serve(&cached, &cloned).await {
-                        Ok(()) => {
-                            said_stale(seed, &cached, &why);
-                            return Ok(cloned);
-                        }
-                        Err(fail) => cache.evict_if(&fail),
-                    }
-                }
-                return Err(why);
+    // Twice at most: the refresh running as this came may have read the
+    // forge too long before; the one after it was begun since.
+    loop {
+        if tokio::time::Instant::now() >= deadline {
+            return Err("seeding ran out of time waiting for its clone (timed out)".into());
+        }
+        let mut step = join_refresh(&slot, seed, limits, &cache, retry);
+        let waited = tokio::time::timeout_at(deadline, step.wait_for(|step| matches!(step, Step::Done(_)))).await.map(|done| done.map(|step| step.clone()));
+        match waited {
+            Ok(Ok(Step::Done(landed))) if landed.answers(came, retry) => return landed.got.map_err(|fail| said_for(seed, &fail)),
+            Ok(Ok(_)) => {}
+            Ok(Err(_)) => return Err("its clone stopped on the hub before it was done".into()),
+            Err(_) => {
+                let doing = match *step.borrow() {
+                    Step::Doing(what) => what,
+                    Step::Done(_) => "its clone",
+                };
+                return Err(format!("{doing} took longer than {} s (timed out)", within.as_secs()));
             }
         }
     }
-    let (got, outcome) = check_or_clone(seed, limits, &cache, &cloned, deadline, retry).await;
-    match outcome {
-        Some(outcome) => {
-            state.last = Some(outcome);
-            slot.epoch.fetch_add(1, Ordering::Release);
-        }
-        // A refusal, the hub's own failure, or nothing to cache: whoever
-        // waited asks for themselves.
-        None => state.last = None,
-    }
-    drop(state);
-    got.map(|()| cloned)
 }
 
-/// Under the repository's lock: what is cached sent where its forge's
-/// `HEAD` is the same, else cloned (and cached) afresh, else (the forge
-/// failing for a while, never this seeding out of its own time) what is
-/// cached sent if recent enough. What came of it, and what those that
-/// waited may take from it.
-async fn check_or_clone(seed: &Seed, limits: &SeedLimits, cache: &CacheEntry, cloned: &Cloned, deadline: tokio::time::Instant, retry: Retry<'_>) -> (Result<(), String>, Option<SlotOutcome>) {
+/// The refresh of `cache` running now, else one begun now: a task of its
+/// own, with a clone's whole time ([`SeedLimits::clone`]) whoever began it
+/// and however little time they had left. It goes on when they stop
+/// waiting, so what it clones is cached for whoever comes next: a clone
+/// longer than some seedings have left never keeps the cache behind for all.
+fn join_refresh(slot: &std::sync::Arc<KeySlot>, seed: &Seed, limits: &SeedLimits, cache: &CacheEntry, retry: Retry) -> tokio::sync::watch::Receiver<Step> {
+    let mut running = slot.running();
+    if let Some(step) = running.as_ref() {
+        return step.clone();
+    }
+    let (says, step) = tokio::sync::watch::channel(Step::Doing("its clone"));
+    *running = Some(step.clone());
+    drop(running);
+    let hold = Running(slot.clone());
+    let (seed, limits, cache) = (seed.clone(), limits.clone(), cache.clone());
+    tokio::spawn(async move {
+        let landed = refresh(&seed, &limits, &cache, retry, &says).await;
+        // Let go before it is said: one that finds it too old begins another.
+        drop(hold);
+        says.send_replace(Step::Done(landed));
+    });
+    step
+}
+
+/// One refresh, by [`join_refresh`]'s task.
+async fn refresh(seed: &Seed, limits: &SeedLimits, cache: &CacheEntry, retry: Retry, says: &tokio::sync::watch::Sender<Step>) -> Landed {
+    let started = tokio::time::Instant::now();
+    let cloned = match Cloned::new(limits) {
+        Ok(cloned) => cloned,
+        Err(why) => return Landed { got: Err(SharedFail::Raw(why)), outcome: None, started },
+    };
+    let (got, outcome) = check_or_clone(seed, limits, cache, &cloned, started + limits.clone, retry, says).await;
+    Landed { got: got.map(|()| std::sync::Arc::new(cloned)), outcome, started }
+}
+
+/// What is cached sent where its forge's `HEAD` is the same, else cloned
+/// (and cached) afresh, else (the forge failing for a while, never the hub
+/// out of time to clone) what is cached sent if recent enough. What came of
+/// it, and what it found of the forge. Run by one refresh at a time
+/// ([`join_refresh`]), which says to `says` what it does.
+async fn check_or_clone(seed: &Seed, limits: &SeedLimits, cache: &CacheEntry, cloned: &Cloned, deadline: tokio::time::Instant, retry: Retry, says: &tokio::sync::watch::Sender<Step>) -> (Result<(), SharedFail>, Option<SlotOutcome>) {
     // Held at once, so a prune while the forge is asked never takes it.
     let cached = cache.load().filter(|_| cache.pin(cloned).is_ok());
     let Some(cached) = cached else {
         // Nothing cached: cloned, and cached where its `HEAD` is known.
         return match clone_into_cache(seed, limits, cache, cloned, deadline, retry).await {
             Ok(outcome) => (Ok(()), outcome),
-            Err(CloneFail::Other(why)) => (Err(why), None),
+            Err(CloneFail::Other(why)) => (Err(SharedFail::Raw(why)), None),
             Err(CloneFail::Git(fail)) if fail.kind == GitFailKind::Transient => {
-                let shared = fail.shareable.then_some(SlotOutcome::TransientFail(fail.shared));
-                (Err(fail.why), shared)
+                (Err(fail.shared), fail.shareable.then_some(SlotOutcome::ForgeFailing))
             }
             Err(CloneFail::Git(fail)) => {
                 if fail.kind == GitFailKind::Refused {
                     cache.evict();
                 }
-                (Err(fail.why), None)
+                (Err(fail.shared), None)
             }
         };
     };
     // A forge that hangs gives way to a recent cached copy in time for
-    // those waiting on this one.
+    // those waiting on it.
     let stale_ok = cached.stale_ok(limits);
     let asked_by = if stale_ok { deadline.min(tokio::time::Instant::now() + LS_REMOTE_STALE_BUDGET) } else { deadline };
     let ls_remote = ["ls-remote", "--symref", "--", seed.url.as_str(), "HEAD"].map(std::ffi::OsStr::new);
     let probe_started = tokio::time::Instant::now();
     let ask = Ask { deadline: asked_by, cap: Some(LS_REMOTE_CAP), deadline_is_cap: asked_by < deadline };
+    says.send_replace(Step::Doing("its check of HEAD"));
     let fail = match run_git(seed, limits, &cloned.dir, &ls_remote, "its check of HEAD", ask, retry, || {}).await {
         Ok(out) => {
             if parse_ls_remote(&String::from_utf8_lossy(&out)).as_ref() == Some(&cached.head) {
                 if cached.bytes > limits.most_bytes {
-                    return (Err(too_large(limits)), None);
+                    return (Err(SharedFail::Raw(too_large(limits))), None);
                 }
                 match cache.serve(&cached, cloned).await {
                     Ok(()) => {
@@ -1816,48 +1874,48 @@ async fn check_or_clone(seed: &Seed, limits: &SeedLimits, cache: &CacheEntry, cl
                 }
             }
             // Moved on, empty, or not whole: cloned again.
+            says.send_replace(Step::Doing("its clone"));
             match clone_into_cache(seed, limits, cache, cloned, deadline, retry).await {
                 Ok(outcome) => return (Ok(()), outcome),
-                Err(CloneFail::Other(why)) => return (Err(why), None),
+                Err(CloneFail::Other(why)) => return (Err(SharedFail::Raw(why)), None),
                 // The forge answered, and what is cached is not what it
                 // has: a clone the hub had no time for is said, never the
                 // old commit sent for it, here or to those that waited.
-                Err(CloneFail::Git(fail)) if fail.timed_out => return (Err(fail.why), None),
+                Err(CloneFail::Git(fail)) if fail.timed_out => return (Err(fail.shared), None),
                 Err(CloneFail::Git(fail)) => fail,
             }
         }
         Err(fail) => fail,
     };
     match fail.kind {
-        GitFailKind::Local => (Err(fail.why), None),
+        GitFailKind::Local => (Err(fail.shared), None),
         GitFailKind::Refused => {
             // Refused: what was cached with this key is no longer sent.
             cache.evict();
-            (Err(fail.why), None)
+            (Err(fail.shared), None)
         }
         GitFailKind::Transient => {
-            // Only the forge's failure is told those that waited, or sends
-            // what is cached: this seeding's own deadline (with little left
-            // of it, perhaps, once it waited on a clone that found the
-            // cache behind) says nothing of the forge.
-            let shared = if fail.shareable { Some(SlotOutcome::TransientFail(fail.shared.clone())) } else { None };
+            // Only the forge's failure answers whoever waited however long,
+            // or sends what is cached: the refresh's own deadline says
+            // nothing of the forge.
+            let found = fail.shareable.then_some(SlotOutcome::ForgeFailing);
             if stale_ok && fail.shareable {
                 match cache.serve(&cached, cloned).await {
                     Ok(()) => {
                         said_stale(seed, &cached, &fail.why);
-                        return (Ok(()), shared);
+                        return (Ok(()), found);
                     }
                     Err(serving) => cache.evict_if(&serving),
                 }
             }
-            (Err(fail.why), shared)
+            (Err(fail.shared), found)
         }
     }
 }
 
 /// Clones afresh and caches it where its `HEAD` is known: whether the cache
 /// was made current (dropped where it has none).
-async fn clone_into_cache(seed: &Seed, limits: &SeedLimits, cache: &CacheEntry, cloned: &Cloned, deadline: tokio::time::Instant, retry: Retry<'_>) -> Result<Option<SlotOutcome>, CloneFail> {
+async fn clone_into_cache(seed: &Seed, limits: &SeedLimits, cache: &CacheEntry, cloned: &Cloned, deadline: tokio::time::Instant, retry: Retry) -> Result<Option<SlotOutcome>, CloneFail> {
     let probe_started = tokio::time::Instant::now();
     match fresh_clone(seed, limits, cloned, deadline, retry).await? {
         Some(head) => {
@@ -1877,7 +1935,7 @@ async fn clone_into_cache(seed: &Seed, limits: &SeedLimits, cache: &CacheEntry, 
 
 /// Clones `seed` into `cloned`'s folder, shallow and bare, and packs it: its
 /// tarball is kept, the clone it was made of is not. Its `HEAD` where it has one.
-async fn fresh_clone(seed: &Seed, limits: &SeedLimits, cloned: &Cloned, deadline: tokio::time::Instant, retry: Retry<'_>) -> Result<Option<HeadRef>, CloneFail> {
+async fn fresh_clone(seed: &Seed, limits: &SeedLimits, cloned: &Cloned, deadline: tokio::time::Instant, retry: Retry) -> Result<Option<HeadRef>, CloneFail> {
     let bare = cloned.dir.join("repo.git");
     let mut args = ["clone", "--bare", "--depth=1", "--no-local", "--quiet", "--", seed.url.as_str()].map(std::ffi::OsStr::new).to_vec();
     args.push(bare.as_os_str());
@@ -1932,7 +1990,7 @@ async fn run_git(
     args: &[&std::ffi::OsStr],
     what: &str,
     ask: Ask,
-    retry: Retry<'_>,
+    retry: Retry,
     clear: impl Fn(),
 ) -> Result<Vec<u8>, GitFail> {
     let Ask { deadline, cap, deadline_is_cap } = ask;
@@ -3529,7 +3587,8 @@ pub(crate) mod tests {
     /// file was there for it (`keys`); failing as `<op>.mode` says, for the
     /// next `<op>.times` calls (every one, where not set); an `ls-remote`
     /// removes the file `ls-remote.rm` names first; each `<op>` then waits
-    /// `<op>.sleep` seconds after reading the source, where set.
+    /// `<op>.sleep` seconds after reading the source, where set, and while
+    /// `<op>.hold` is there.
     const FAKE_GIT: &str = r#"#!/bin/sh
 ctl="$(dirname "$0")/ctl"
 op=""
@@ -3560,10 +3619,11 @@ git -c protocol.file.allow=always "$@"
 rc=$?
 # Slow after reading the forge: `<op>.sleep` seconds.
 if [ -f "$ctl/$op.sleep" ]; then sleep "$(cat "$ctl/$op.sleep")"; fi
+while [ -f "$ctl/$op.hold" ]; do sleep 0.05; done
 exit $rc
 "#;
 
-    const FAST: Retry<'static> = Retry { backoffs: &[Duration::ZERO, Duration::ZERO], verified_window: VERIFIED_COALESCE_WINDOW };
+    const FAST: Retry = Retry { backoffs: &[Duration::ZERO, Duration::ZERO], verified_window: VERIFIED_COALESCE_WINDOW };
     const URL: &str = "https://forge.invalid/acme/site.git";
 
     /// A source repository behind [`FAKE_GIT`], and where the hub clones.
@@ -3618,6 +3678,15 @@ exit $rc
             }
         }
 
+        /// Holds each `op` once it has read the source, till let go.
+        fn hold(&self, op: &str) {
+            std::fs::write(self.ctl.join(format!("{op}.hold")), "").unwrap();
+        }
+
+        fn let_go(&self, op: &str) {
+            std::fs::remove_file(self.ctl.join(format!("{op}.hold"))).unwrap();
+        }
+
         /// Each call to Git since the last asked.
         fn calls(&self) -> Vec<String> {
             let path = self.ctl.join("calls");
@@ -3638,7 +3707,7 @@ exit $rc
             CacheEntry { dir: self.cache(), key: cache_key(seed) }
         }
 
-        async fn fetch(&self, seed: &Seed) -> Result<Cloned, String> {
+        async fn fetch(&self, seed: &Seed) -> Result<std::sync::Arc<Cloned>, String> {
             clone_on_hub_with(seed, &self.limits, Duration::from_secs(30), FAST).await
         }
 
@@ -3871,21 +3940,139 @@ exit $rc
         assert!(!entry.tar().exists(), "let go: pruned");
     }
 
-    /// A seeding that runs out of its own time tells those that waited
-    /// nothing: each with time of its own clones for itself.
+    /// A seeding that runs out of its own time stops nothing: one that
+    /// waited beside it, with time, is sent the clone it had begun.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_seeding_out_of_its_own_time_is_no_forge_failure_for_those_that_waited() {
+    async fn a_seeding_out_of_its_own_time_leaves_the_clone_to_those_that_waited() {
         let f = Remote::new("own-time");
         let seed = seed_of(None);
         std::fs::write(f.ctl.join("clone.sleep"), "2").unwrap();
         let (short, long) = tokio::join!(clone_on_hub_with(&seed, &f.limits, Duration::from_secs(1), FAST), clone_on_hub_with(&seed, &f.limits, Duration::from_secs(20), FAST));
         let why = short.err().unwrap();
-        assert!(why.contains("took longer than") || why.contains("ran out of time"), "{why}");
-        let cloned = long.expect("the one with time clones for itself");
-        assert_eq!(f.unpack(&cloned).0, "hello\n");
-        let calls = f.calls();
-        assert!(calls.len() >= 2 && calls.iter().all(|c| c == "clone"), "each cloned for itself: {calls:?}");
+        assert!(why.contains("took longer than") && why.contains("timed out"), "{why}");
+        assert_eq!(f.unpack(&long.expect("the one with time is sent it")).0, "hello\n");
+        assert_eq!(f.calls(), ["clone"], "never begun again");
         assert!(f.entry(&seed).load().is_some());
+    }
+
+    /// The livelock of 2026-12-24: the forge's `HEAD` moves on, and its clone
+    /// takes longer than any of a queue of seedings has left. Each used to
+    /// begin a clone, be cut, and hand the next still less time, so the cache
+    /// was behind for good. One clone outlives them all, and is sent to every
+    /// seeding still waiting.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_queue_of_seedings_short_of_time_shares_one_clone_that_outlives_them() {
+        let f = Remote::new("convoy");
+        let seed = seed_of(None);
+        // However slow this machine: all came about when the clone began.
+        let retry = Retry { verified_window: Duration::from_secs(600), ..FAST };
+        drop(f.fetch(&seed).await.unwrap());
+        f.commit("again\n");
+        f.calls();
+        f.hold("clone");
+        for wave in 0..3 {
+            let short = (0..8).map(|n| clone_on_hub_with(&seed, &f.limits, Duration::from_millis(100 + 40 * n), retry));
+            for got in futures_util::future::join_all(short).await {
+                let why = got.err().unwrap_or_else(|| panic!("wave {wave}: sent the commit before"));
+                assert!(why.contains("timed out"), "{why}");
+            }
+        }
+        let long = futures_util::future::join_all((0..25).map(|_| clone_on_hub_with(&seed, &f.limits, Duration::from_secs(60), retry)));
+        let (long, ()) = tokio::join!(long, async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            f.let_go("clone");
+        });
+        let long: Vec<_> = long.into_iter().map(|got| got.expect("one with time is sent the clone")).collect();
+        assert!(long.iter().all(|cloned| std::sync::Arc::ptr_eq(cloned, &long[0])), "one clone, shared");
+        assert_eq!(f.unpack(&long[0]), ("again\n".to_owned(), f.head()));
+        assert_eq!(f.calls(), ["ls-remote", "clone"], "asked and cloned once for all 49");
+        drop(long);
+        drop(f.fetch(&seed).await.unwrap());
+        assert_eq!(f.calls(), ["ls-remote"], "the cache caught up");
+    }
+
+    /// A clone every seeding stopped waiting for is still cached, for the
+    /// next; one that comes with no time left begins none.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_clone_no_seeding_waits_for_any_more_is_still_cached() {
+        let f = Remote::new("abandoned");
+        let seed = seed_of(None);
+        drop(f.fetch(&seed).await.unwrap());
+        f.commit("again\n");
+        f.calls();
+        assert!(clone_on_hub_with(&seed, &f.limits, Duration::ZERO, FAST).await.is_err());
+        assert!(f.calls().is_empty(), "no time left: nothing begun");
+
+        f.hold("clone");
+        for _ in 0..4 {
+            assert!(clone_on_hub_with(&seed, &f.limits, Duration::from_millis(100), FAST).await.is_err());
+        }
+        f.let_go("clone");
+        let (entry, head) = (f.entry(&seed), f.head());
+        let caught_up = async {
+            while entry.load().is_none_or(|cached| cached.head.oid != head) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(30), caught_up).await.expect("cached with no one waiting");
+        assert_eq!(f.calls(), ["ls-remote", "clone"]);
+    }
+
+    /// Seedings that came too long after the running refresh read the forge
+    /// share the one after it: two for all, never one each.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn seedings_that_came_late_share_the_next_refresh() {
+        let f = Remote::new("late");
+        let seed = seed_of(None);
+        let retry = Retry { verified_window: Duration::ZERO, ..FAST };
+        f.hold("clone");
+        let late = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            futures_util::future::join_all((0..20).map(|_| clone_on_hub_with(&seed, &f.limits, Duration::from_secs(60), retry))).await
+        };
+        let (first, late, ()) = tokio::join!(clone_on_hub_with(&seed, &f.limits, Duration::from_secs(60), retry), late, async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            f.let_go("clone");
+        });
+        assert!(first.is_ok() && late.iter().all(Result::is_ok));
+        assert_eq!(f.calls(), ["clone", "ls-remote"]);
+    }
+
+    /// A refresh out of its own time ([`SeedLimits::clone`]) is said to those
+    /// waiting, and the next seeding begins another.
+    #[tokio::test]
+    async fn a_refresh_out_of_its_own_time_is_said_and_the_next_begins_another() {
+        let f = Remote::new("refresh-time");
+        let seed = seed_of(None);
+        let limits = SeedLimits { clone: Duration::from_secs(1), ..f.limits.clone() };
+        f.hold("clone");
+        let all = futures_util::future::join_all((0..3).map(|_| clone_on_hub_with(&seed, &limits, Duration::from_secs(60), FAST))).await;
+        for got in all {
+            let why = got.err().unwrap();
+            assert!(why.starts_with("its clone took longer than") && why.ends_with("s (timed out)"), "{why}");
+        }
+        assert_eq!(f.calls(), ["clone"]);
+        f.let_go("clone");
+        assert_eq!(f.unpack(&f.fetch(&seed).await.unwrap()).0, "hello\n");
+    }
+
+    /// A refresh cut short (its task let go, as by a panic) leaves its
+    /// repository free for the next.
+    #[test]
+    fn a_refresh_cut_short_never_blocks_the_next() {
+        let f = Remote::new("cut-short");
+        let seed = seed_of(None);
+        let entry = f.entry(&seed);
+        let slot = cache_slot(&entry.dir, &entry.key);
+        let runtime = || tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        f.hold("clone");
+        let first = runtime();
+        assert!(first.block_on(clone_on_hub_with(&seed, &f.limits, Duration::from_millis(200), FAST)).is_err());
+        assert!(slot.running().is_some(), "it goes on");
+        drop(first);
+        assert!(slot.running().is_none(), "let go");
+        f.let_go("clone");
+        assert!(runtime().block_on(f.fetch(&seed)).is_ok());
     }
 
     /// One that waited takes another's check only where it began about
@@ -3923,6 +4110,14 @@ exit $rc
         assert!(b.starts_with("its clone failed (no token is kept for Git account b@forge): fatal: unable to access") && b.contains("503"), "{b}");
         assert!(!b.contains("project A"), "{b}");
         assert_eq!(f.calls(), ["clone"; 3], "asked once: the one that waited took its answer");
+
+        // A refusal too: once for both, each with its own note.
+        f.fail("clone", "401", None);
+        let (a, b) = tokio::join!(f.fetch(&ours), f.fetch(&theirs));
+        let (a, b) = (a.err().unwrap(), b.err().unwrap());
+        assert!(a.starts_with("its clone failed (gh on the laptop of project A is offline): remote: Invalid username"), "{a}");
+        assert!(b.starts_with("its clone failed (no token is kept for Git account b@forge): remote: Invalid username"), "{b}");
+        assert_eq!(f.calls(), ["clone"]);
     }
 
     /// The hub failing to run Git is neither a refusal nor the forge's
@@ -4021,12 +4216,13 @@ exit $rc
         drop(f.fetch(&seed).await.unwrap());
         f.commit("again\n");
         std::fs::write(f.ctl.join("clone.sleep"), "30").unwrap();
+        let within = |secs| SeedLimits { clone: Duration::from_secs(secs), ..f.limits.clone() };
         for failed_first in [false, true] {
             f.calls();
             if failed_first {
                 f.fail("clone", "503", Some(1));
             }
-            let why = clone_on_hub_with(&seed, &f.limits, Duration::from_secs(3), FAST).await.err().expect("never the commit before");
+            let why = clone_on_hub_with(&seed, &within(3), Duration::from_secs(30), FAST).await.err().expect("never the commit before");
             assert!(why.starts_with("its clone took longer than"), "{why}");
             let calls = f.calls();
             assert_eq!(calls, if failed_first { vec!["ls-remote", "clone", "clone"] } else { vec!["ls-remote", "clone"] });
@@ -4034,10 +4230,10 @@ exit $rc
             f.heal();
         }
 
-        // Its check of `HEAD` past this seeding's own time says nothing of
-        // the forge either (one that waited on such a clone has little left).
+        // Its check of `HEAD` past the hub's own time says nothing of the
+        // forge either.
         std::fs::write(f.ctl.join("ls-remote.sleep"), "30").unwrap();
-        let why = clone_on_hub_with(&seed, &f.limits, Duration::from_secs(1), FAST).await.err().expect("never the commit before");
+        let why = clone_on_hub_with(&seed, &within(1), Duration::from_secs(30), FAST).await.err().expect("never the commit before");
         assert!(why.starts_with("its check of HEAD took longer than"), "{why}");
         std::fs::remove_file(f.ctl.join("ls-remote.sleep")).unwrap();
 
@@ -4047,14 +4243,15 @@ exit $rc
         assert_eq!(f.unpack(&cloned), ("hello\n".to_owned(), first));
     }
 
-    /// Nor is the commit before sent to those that waited on that clone: one
-    /// with no more time than it fails too, one with time clones the new.
+    /// Nor is the commit before sent to those that stop waiting for the new:
+    /// each fails, and one with time is sent the new.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn those_that_waited_on_a_clone_out_of_time_are_never_sent_the_commit_before() {
         let f = Remote::new("moved-waiters");
         let seed = seed_of(None);
         drop(f.fetch(&seed).await.unwrap());
         f.commit("again\n");
+        f.calls();
         std::fs::write(f.ctl.join("clone.sleep"), "4").unwrap();
         let within = |ms| clone_on_hub_with(&seed, &f.limits, Duration::from_millis(ms), FAST);
         let (holder, same, little, long) = tokio::join!(within(3000), within(3005), within(3300), within(40_000));
@@ -4062,7 +4259,8 @@ exit $rc
             let why = got.err().unwrap_or_else(|| panic!("{who} was sent the commit before"));
             assert!(why.contains("took longer than") || why.contains("timed out"), "{who}: {why}");
         }
-        assert_eq!(f.unpack(&long.expect("the one with time clones it")), ("again\n".to_owned(), f.head()));
+        assert_eq!(f.unpack(&long.expect("the one with time is sent it")), ("again\n".to_owned(), f.head()));
+        assert_eq!(f.calls(), ["ls-remote", "clone"], "the one clone, for all");
 
         // The forge failing the clone: all are sent what is cached, asked once.
         std::fs::remove_file(f.ctl.join("clone.sleep")).unwrap();
@@ -4881,15 +5079,13 @@ esac
             Ok(()) => panic!("sent past its deadline"),
         }
 
-        // Its clone past its time, and its wait for another's.
+        // No time for its clone, and its wait for one cut.
         let s = Seeding::new("seed-clone-out-of-time");
         timed_out(&clone_on_hub_with(&seed, &s.forge.limits, Duration::ZERO, FAST).await.err().unwrap());
-        let entry = s.forge.entry(&seed);
-        let slot = cache_slot(&entry.dir, &entry.key);
-        let _held = slot.state.lock().await;
-        let why = clone_on_hub_with(&seed, &s.forge.limits, Duration::from_millis(50), FAST).await.err().unwrap();
-        assert!(why.contains("waiting for another clone"), "{why}");
-        timed_out(&why);
+        s.forge.hold("clone");
+        let why = clone_on_hub_with(&seed, &s.forge.limits, Duration::from_secs(1), FAST).await.err().unwrap();
+        assert_eq!(why, "its clone took longer than 1 s (timed out)");
+        assert!(crate::runner::sandbox_says_transient(&why), "{why}");
 
         // Its clone cut while it ran, with an older commit cached: said by
         // the whole seeding, in words a start is tried again for too.
