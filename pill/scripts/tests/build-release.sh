@@ -904,7 +904,9 @@ ps_not "  ... nor on stdout" "$tmp/out" "installed-app-secret-canary"
 sed -n '/^# telegram-app-begin$/,/^# telegram-app-end$/p' "$script" >"$tmp/telegram-app.sh"
 exits "check_telegram_app, taken out of build-release.sh, is a shell script" 0 bash -n "$tmp/telegram-app.sh"
 holds_line() { if grep -qxF "$2" "$script"; then ok "$1"; else bad "$1"; fi; }
-holds_line "  ... and a release stops on it" "check_telegram_app || exit 1"
+# Joining a macOS release's parts compiles nothing, so it alone needs neither.
+holds_line "  ... and a release stops on it" '[ "$mac_part" = join ] || check_telegram_app || exit 1'
+holds_line "  ... as on Antigravity's secret" '[ "$mac_part" = join ] || check_provider_secrets || exit 1'
 tg_run() { env -u PILL_TELEGRAM_API_ID -u PILL_TELEGRAM_API_HASH -u PILL_ALLOW_MISSING_PROVIDER_SECRETS -u PILL_PACKAGE_ALLOW_MISSING "$@" bash -euo pipefail -c ". '$tmp/telegram-app.sh'; check_telegram_app; echo went on"; }
 tg_hash=fedcba9876543210fedcba9876543210
 exits "a release with no Telegram app fails" 1 tg_run

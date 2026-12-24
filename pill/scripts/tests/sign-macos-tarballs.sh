@@ -12,7 +12,8 @@
 #     entitlements), the audit in and out of PillNode.app, what is sent to
 #     Apple, the ticket, the modes and the bytes of what is packed;
 #   - each way it can fail, with nothing left in --out;
-#   - release.yml: signed only once reproduce has passed, the signing step run
+#   - release.yml: signed only once reproduce has passed (the graph itself:
+#     release-workflows.sh), the signing step run
 #     against stand-ins, `sums` in every state of its jobs, one macOS source;
 #     desktop's signing approval asked for beside it, and how long each
 #     artifact is kept (vm-image.yml's too).
@@ -606,12 +607,12 @@ step() { # <job> <step>: its run block
   job "$1" | awk -v s="      - name: $2" '$0 == s { f = 1; next } f && /^      - / { exit } f && /^        run: \|$/ { r = 1; next } r && /^        [^ ]/ { exit } r { sub(/^          /, ""); print }'
 }
 job sign-macos-tarballs >"$tmp/job"
-has "release.yml: sign-macos-tarballs after the rebuild" "$tmp/job" "    needs: [prepare, build, reproduce]"
+has "release.yml: sign-macos-tarballs after the comparison" "$tmp/job" "    needs: [prepare, package-macos-universal, reproduce]"
 has "  ... never in a dry run" "$tmp/job" "    if: needs.prepare.outputs.dry_run != 'true'"
 has "  ... with the Apple secrets' environment" "$tmp/job" "    environment: apple-signing"
 has "  ... on macOS" "$tmp/job" "    runs-on: pill-macos-15-xlarge"
 has "  ... with a limit" "$tmp/job" "    timeout-minutes: 120"
-has "  ... from build's tarballs" "$tmp/job" "          name: dist-macos"
+has "  ... from the build's tarballs" "$tmp/job" "          name: dist-macos"
 has "  ... into its own artifact" "$tmp/job" "          name: signed-macos-tarballs"
 has "  ... which must hold something" "$tmp/job" "          if-no-files-found: error"
 has "  ... no token left in the checkout" "$tmp/job" "          persist-credentials: false"
@@ -620,14 +621,15 @@ is "  ... the secrets given to one step alone" "$(grep -c 'APPLE_CERTIFICATE: ' 
 # desktop's macOS leg asks for the same approval at the same moment, and signs
 # nothing if a rebuild differs (a job `if` could run it all the same).
 job desktop >"$tmp/job"
-exits "release.yml: desktop after the rebuild, as sign-macos-tarballs is" 0 grep -qxF "    needs: [prepare, app, build, reproduce]" "$tmp/job"
+exits "release.yml: desktop after the comparison, as sign-macos-tarballs is" 0 grep -qxF "    needs: [prepare, app, build, package-macos-universal, reproduce]" "$tmp/job"
 is "  ... with no condition of its own" "$(grep -c '^    if:' "$tmp/job")" 0
 has "  ... its macOS leg in the Apple secrets' environment, on a tag" "$tmp/job" "    environment: \${{ matrix.key == 'macos' && needs.prepare.outputs.dry_run != 'true' && 'apple-signing' || '' }}"
-for j in build rebuild reproduce; do
+for j in build build-macos package-macos-universal rebuild rebuild-macos repackage-macos-universal reproduce; do
   job "$j" >"$tmp/job"
+  [ -s "$tmp/job" ] || bad "release.yml: no job $j"
   if grep -Eq 'APPLE_|apple-signing|PILL_MACOS_SIGN' "$tmp/job"; then bad "release.yml: $j signs with an identity"; else ok "release.yml: $j stays ad hoc signed"; fi
 done
-is "release.yml: no other job takes dist-macos but reproduce, sign and a dry run's sums" "$(grep -cE 'name: dist-macos$' "$workflow")" 2
+is "release.yml: dist-macos is package-macos-universal's, and no other job takes it but reproduce, sign and a dry run's sums" "$(grep -cE 'name: dist-macos$' "$workflow")" 4
 for want in "prepare|bash pill/scripts/tests/sign-macos-tarballs.sh" "desktop|/bin/bash pill/scripts/tests/sign-macos-tarballs.sh"; do
   job "${want%%|*}" >"$tmp/job"
   has "release.yml: ${want%%|*} runs these tests" "$tmp/job" "        run: ${want#*|}"
@@ -644,15 +646,22 @@ want = [
         "app-dist": "35",
         "dist-${{ matrix.key }}": "35",
         "bin-${{ matrix.key }}": "35",
+        "dist-macos": "35",
+        "bin-macos": "35",
         "signed-macos-tarballs": "35",
         "desktop-${{ matrix.key }}": "35",
         # Made once all is signed, and taken at once.
         "release-dist": "30",
-        # Uploaded only when reproduce fails, for a person to compare.
-        "rebuild-dist-${{ matrix.key }}": "1",
-        "repro-${{ matrix.key }}": "7",
+        # Taken before the approval alone, by the next job.
+        "part-macos-${{ matrix.key }}": "7",
+        "rebuild-dist-${{ matrix.key }}": "7",
+        "rebuild-part-macos-${{ matrix.key }}": "7",
+        "rebuild-dist-macos": "7",
     },
-    {"vmimage-${{ matrix.arch }}": "35"},
+    {
+        "vmimage-${{ matrix.arch }}": "35",
+        "vmimage-sources-${{ matrix.arch }}": "35",
+    },
 ]
 for path, kept in zip(sys.argv[1:], want):
     lines = open(path, encoding="utf-8").read().splitlines(keepends=True)
@@ -667,10 +676,7 @@ for path, kept in zip(sys.argv[1:], want):
         assert len(name) == 1 and len(days) == 1, f"{path}: an upload needs one name and one retention-days:\n{step}"
         assert name[0] not in got, f"{path}: {name[0]} is uploaded twice"
         got[name[0]] = days[0]
-        if name[0].startswith("repro-"):
-            assert re.search(r"^        if: failure\(\)$", step, re.M), f"{path}: {name[0]} is uploaded without a failure"
-        else:
-            assert re.search(r"^          if-no-files-found: error$", step, re.M), f"{path}: {name[0]} may be uploaded empty"
+        assert re.search(r"^          if-no-files-found: error$", step, re.M), f"{path}: {name[0]} may be uploaded empty"
     assert uploads == text.count("actions/upload-artifact"), f"{path}: an upload was not read"
     assert got == kept, f"{path}: {sorted(set(got.items()) ^ set(kept.items()))}"
 PY
@@ -681,7 +687,7 @@ exits "sums: one source for the macOS tarballs, and its condition in every state
 import itertools, re, sys
 text = open(sys.argv[1], encoding="utf-8").read()
 needs = re.search(r"^    needs: \[(.*)\]$", text, re.M).group(1).split(", ")
-want = {"prepare", "build", "reproduce", "sign-macos-tarballs", "desktop", "vm-image", "upgrade-rollback", "harness-smoke"}
+want = {"prepare", "build", "package-macos-universal", "reproduce", "sign-macos-tarballs", "desktop", "vm-image", "upgrade-rollback", "harness-smoke"}
 assert set(needs) == want, needs
 
 def evaluate(expr, results, dry, cancelled=False):

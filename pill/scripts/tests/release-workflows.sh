@@ -1,0 +1,372 @@
+#!/usr/bin/env bash
+# Tests of the release's job graph (.github/workflows/release.yml and the
+# vm-image.yml it calls), offline: that no release is signed, summed, attested
+# or drafted but from a build whose independent rebuild was byte for byte the
+# same. Checks:
+#   - in every state of the jobs before it (each failed, cancelled or skipped,
+#     on a tag and in a dry run), reproduce lets nothing through, and
+#     every job that signs, holds a release's permissions or takes a built
+#     artifact is after it;
+#   - the build and the rebuild are apart: neither side needs a job of the
+#     other's nor can take an artifact of the other's, and each is a clean,
+#     reproducible build (no cache, no fast mode);
+#   - the compare steps themselves, run as the workflows do: the same bytes
+#     pass, and a byte, a file or a side that is missing or differs does not.
+# Read without a YAML parser (the workflows' own two-space layout, checked as
+# it is read), as sign-macos-tarballs.sh does. Needs python3.
+#
+#   bash pill/scripts/tests/release-workflows.sh
+set -uo pipefail
+here="$(cd "$(dirname "$0")/.." && pwd)"
+repo="$(cd "$here/../.." && pwd)"
+workflow="$repo/.github/workflows/release.yml"
+vm_workflow="$repo/.github/workflows/vm-image.yml"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/pill-release-workflows-test.XXXXXX")" || exit 1
+[ -n "$tmp" ] || exit 1
+trap 'rm -rf "$tmp"' EXIT
+failed=0 passed=0
+ok() { passed=$((passed + 1)); echo "ok   $1"; }
+bad() { failed=$((failed + 1)); echo "FAIL $1" >&2; }
+exits() { # <name> <code> <command...>
+  local name="$1" want="$2" got=0; shift 2
+  "$@" >"$tmp/out" 2>"$tmp/err" || got=$?
+  if [ "$got" = "$want" ]; then ok "$name"; else bad "$name: exit $got, not $want ($(tail -n 5 "$tmp/err" "$tmp/out" | tr '\n' ' '))"; fi
+}
+
+cat >"$tmp/graph.py" <<'PY'
+import fnmatch, itertools, re, sys
+
+class Job:
+    pass
+
+def read(path):
+    """A workflow's jobs: needs, if, matrix legs, uploads and downloads."""
+    text = "".join(l for l in open(path, encoding="utf-8").read().splitlines(keepends=True) if not l.lstrip().startswith("#"))
+    body = text.split("\njobs:\n", 1)[1]
+    parts = re.split(r"^  ([A-Za-z0-9_-]+):\n", body, flags=re.M)
+    assert not parts[0].strip(), parts[0]
+    jobs = {}
+    for name, block in zip(parts[1::2], parts[2::2]):
+        assert name not in jobs, f"{name} twice"
+        j = jobs[name] = Job()
+        j.text = block
+        needs = re.findall(r"^    needs:(.*)$", block, re.M)
+        assert len(needs) <= 1, name
+        j.needs = re.findall(r"[A-Za-z0-9_-]+", needs[0]) if needs else []
+        assert not needs or j.needs, f"{name}: needs not read"
+        cond = re.search(r"^    if: >-\n((?:      .*\n)+)|^    if: (.*)$", block, re.M)
+        assert len(re.findall(r"^    if:", block, re.M)) == (1 if cond else 0), name
+        j.cond = (cond.group(1) or cond.group(2)) if cond else None
+        # The matrix: each leg's own values.
+        j.legs = [dict(re.findall(r'(\w+): ("[^"]*"|[^,}]+?)(?=,| })', leg)) for leg in re.findall(r"^          - (\{.*\})$", block, re.M)]
+        for key, values in re.findall(r"^        (\w+): \[(.*)\]$", block, re.M):
+            assert not j.legs, name
+            j.legs = [{key: v} for v in values.split(", ")]
+        assert bool(j.legs) == ("      matrix:" in block), f"{name}: matrix not read"
+        steps = re.split(r"^      - ", block, flags=re.M)[1:]
+        j.up, j.down = set(), []
+        for step in steps:
+            for kind in ("upload", "download"):
+                if f"actions/{kind}-artifact@" not in step:
+                    continue
+                named = re.findall(r"^          (name|pattern): (.*)$", step, re.M)
+                assert len(named) == 1, f"{name}: an artifact step needs one name or pattern:\n{step}"
+                assert "run-id:" not in step and "repository:" not in step, f"{name}: takes an artifact of another run"
+                when = re.search(r"^        if: (.*)$", step, re.M)
+                for leg in j.legs or [{}]:
+                    got = re.sub(r"\$\{\{ matrix\.(\w+) \}\}", lambda m: leg[m.group(1)], named[0][1])
+                    assert "${{" not in got, f"{name}: {got}"
+                    if kind == "upload":
+                        assert when is None, f"{name}: {got} is not always uploaded"
+                        assert got not in j.up, f"{name}: {got} twice"
+                        j.up.add(got)
+                    else:
+                        j.down.append((got, when.group(1) if when else None))
+        assert block.count("-artifact@") == sum(("-artifact@" in s) for s in steps), name
+    for name, j in jobs.items():
+        assert set(j.needs) <= set(jobs), f"{name} needs {set(j.needs) - set(jobs)}"
+    return jobs, text
+
+def before(jobs, name):
+    seen, todo = set(), list(jobs[name].needs)
+    while todo:
+        n = todo.pop()
+        if n not in seen:
+            seen.add(n)
+            todo += jobs[n].needs
+    return seen
+
+def value(expr, results, dry):
+    expr = expr.strip()
+    if expr.startswith("${{"):
+        expr = expr[3:-2]
+    expr = expr.replace("!cancelled()", "True")
+    expr = re.sub(r"needs\.prepare\.outputs\.dry_run", lambda m: repr(dry), expr)
+    expr = re.sub(r"needs\.([a-z-]+)\.result", lambda m: repr(results[m.group(1)]), expr)
+    expr = expr.replace("&&", " and ").replace("||", " or ")
+    assert not re.search(r"needs\.|\w\(", expr), expr
+    return eval(" ".join(expr.split()), {"__builtins__": {}})
+
+def run(jobs, forced, dry):
+    """Each job's result as GitHub works it out: with no status function in
+    its `if`, a job runs only when every job before it, however far, passed."""
+    results = {}
+    def visit(name):
+        if name in results:
+            return
+        j = jobs[name]
+        for n in j.needs:
+            visit(n)
+        cond = j.cond or ""
+        assert not re.search(r"\b(always|failure|success)\(", cond), f"{name}: {cond}"
+        go = "cancelled()" in cond or all(results[n] == "success" for n in before(jobs, name))
+        if go and cond:
+            go = value(cond, results, dry)
+        results[name] = forced.get(name, "success") if go else "skipped"
+    for name in jobs:
+        visit(name)
+    return results
+PY
+
+exits "release.yml: nothing is released but what reproduce matched" 0 env PYTHONPATH="$tmp" PYTHONDONTWRITEBYTECODE=1 python3 - "$workflow" <<'PY'
+import fnmatch, sys
+from graph import before, read, run
+jobs, text = read(sys.argv[1])
+gate = "reproduce"
+built = {"build", "build-macos", "package-macos-universal"}
+rebuilt = {"rebuild", "rebuild-macos", "repackage-macos-universal"}
+free = {"prepare", "app", "vm-image", "upgrade-rollback", "harness-smoke", "hold-commit"}
+after = set(jobs) - built - rebuilt - free - {gate}
+
+# The gate: no condition, nothing that carries on past a failure.
+assert jobs[gate].cond is None
+assert "continue-on-error" not in text
+assert before(jobs, gate) == built | rebuilt | {"prepare", "app"}, before(jobs, gate)
+for name in built | rebuilt | {"prepare", "app"}:
+    assert jobs[name].cond is None, name
+
+# Every job after it is known, and every one that could release anything is.
+assert after == {"sign-macos-tarballs", "desktop", "sums", "attest", "draft-release"}, after
+for name in after:
+    assert gate in before(jobs, name), f"{name} does not wait for {gate}"
+    # One that runs whatever failed before it asks for the gate itself.
+    if "cancelled()" in (jobs[name].cond or ""):
+        assert gate in jobs[name].needs and f"needs.{gate}.result == 'success'\n" in jobs[name].cond, f"{name} runs without {gate}"
+# What a job outside `after` may not do: sign, attest, write, or take a build.
+takes = lambda j, of: {a for n in of for a in jobs[n].up for d, _ in j.down if fnmatch.fnmatchcase(a, d)}
+for name in set(jobs) - after:
+    j = jobs[name]
+    for word in ("APPLE_", "apple-signing", "id-token:", "attestations:", "attest-build-provenance", "gh release", "PILL_MACOS_SIGN"):
+        assert word not in j.text, f"{name}: {word}"
+    # hold-commit puts a branch at the commit, before anything is built.
+    assert ("contents: write" in j.text) == (name == "hold-commit"), name
+assert "dist" not in jobs["hold-commit"].text and not jobs["hold-commit"].down
+
+# Every state of what comes before: whatever does not pass, nothing after runs.
+for dry in ("true", "false"):
+    good = run(jobs, {}, dry)
+    skipped = {n for n, r in good.items() if r == "skipped"}
+    assert skipped == ({"sign-macos-tarballs", "attest", "hold-commit", "draft-release"} if dry == "true" else set()), (dry, skipped)
+    for name in built | rebuilt | {"prepare", "app", gate}:
+        for how in ("failure", "cancelled", "skipped"):
+            got = run(jobs, {name: how}, dry)
+            ran = {n for n in after if got[n] != "skipped"}
+            assert not ran, f"{name} {how} (dry run {dry}): {ran} ran"
+print(f"{len(jobs)} jobs")
+PY
+
+exits "release.yml: the build and the rebuild are apart, and at once" 0 env PYTHONPATH="$tmp" PYTHONDONTWRITEBYTECODE=1 python3 - "$workflow" <<'PY'
+import fnmatch, re, sys
+from graph import before, read
+jobs, text = read(sys.argv[1])
+built = {"build", "build-macos", "package-macos-universal"}
+rebuilt = {"rebuild", "rebuild-macos", "repackage-macos-universal"}
+shared = {"prepare", "app"}
+made = {a: n for n, j in jobs.items() for a in j.up}
+assert sum(len(j.up) for j in jobs.values()) == len(made), "an artifact has two makers"
+for side, other in ((built, rebuilt), (rebuilt, built)):
+    for name in side:
+        assert not before(jobs, name) & other, f"{name} waits for the other side"
+        for want, when in jobs[name].down:
+            makers = {m for a, m in made.items() if fnmatch.fnmatchcase(a, want)}
+            assert makers and makers <= side | {"app"} and when is None, f"{name} takes {want} of {makers}"
+            assert makers <= before(jobs, name), f"{name} takes {want} before it is there"
+# Neither compiling side waits for the other's compile, nor macOS for the app.
+assert jobs["build-macos"].needs == jobs["rebuild"].needs == jobs["rebuild-macos"].needs == ["prepare"]
+# The same legs on both sides, the same runners and images.
+assert jobs["build"].legs == jobs["rebuild"].legs and len(jobs["build"].legs) == 2
+assert jobs["build-macos"].legs == jobs["rebuild-macos"].legs == [{"key": "arm64", "arch": "aarch64"}, {"key": "x86_64", "arch": "x86_64"}]
+# Another checkout path, Cargo home and rustup home for the rebuild.
+for name in rebuilt:
+    assert "          path: rebuild/source\n" in jobs[name].text and "working-directory: rebuild/source" in jobs[name].text, name
+for name in ("rebuild", "rebuild-macos"):
+    assert 'export CARGO_HOME="$RUNNER_TEMP/cargo-rebuild" RUSTUP_HOME="$RUNNER_TEMP/rustup-rebuild"' in jobs[name].text, name
+for name in built:
+    assert "rebuild/source" not in jobs[name].text and "cargo-rebuild" not in jobs[name].text, name
+# What build-release.sh is given is the same on both sides.
+def given(name):
+    step = [s for s in re.split(r"^      - ", jobs[name].text, flags=re.M) if "build-release.sh" in s]
+    assert len(step) == 1, name
+    return sorted(re.findall(r"^          ([A-Z_]+: .*)$", step[0], re.M))
+for a, b in (("build", "rebuild"), ("build-macos", "rebuild-macos"), ("package-macos-universal", "repackage-macos-universal")):
+    assert given(a) == given(b), (a, b)
+    # Clean and reproducible: no cache, no knob that makes it otherwise.
+    for name in (a, b):
+        for word in ("actions/cache", "sccache", "SCCACHE", "RUSTC_WRAPPER", "PILL_RELEASE_MODE", "PILL_MACOS_ARCHES", "LIBKRUN_CACHE", "libkrun-cache", "cache:", "PILL_ALLOW_MISSING_PROVIDER_SECRETS"):
+            assert word not in jobs[name].text, f"{name}: {word}"
+# Every leg that compiles builds pill-vm-net, and not every runner has Go.
+for name, at in (("build", ""), ("build-macos", ""), ("rebuild", "rebuild/source/"), ("rebuild-macos", "rebuild/source/")):
+    assert f"\n          bash {at}pill/scripts/ci/setup-go.sh\n" in jobs[name].text, f"{name} installs no Go"
+# The joins compile nothing and are given no secret.
+for name in ("package-macos-universal", "repackage-macos-universal"):
+    assert "secrets." not in jobs[name].text and "setup-rust" not in jobs[name].text and "rustup" not in jobs[name].text, name
+    assert "          PILL_MACOS_PART: join\n" in jobs[name].text, name
+# reproduce sets every tarball of one side beside the other's, by name.
+gate = [w for w, when in jobs["reproduce"].down if when is None]
+first, second = [w for w in gate if made[w] in built], [w for w in gate if made[w] in rebuilt]
+assert sorted(first) == ["dist-linux-aarch64", "dist-linux-x86_64", "dist-macos"], first
+assert sorted(second) == ["rebuild-dist-linux-aarch64", "rebuild-dist-linux-x86_64", "rebuild-dist-macos"], second
+for step in re.split(r"^      - ", jobs["reproduce"].text, flags=re.M)[1:]:
+    if "download-artifact@" in step:
+        name, path = (re.search(rf"^          {k}: (.*)$", step, re.M).group(1) for k in ("name", "path"))
+        assert path == "${{ runner.temp }}/" + ("first" if name in first else "second"), (name, path)
+# What the jobs after it take of the CLI tarballs is what it compared, never
+# a rebuild's nor a part.
+for name in ("sign-macos-tarballs", "desktop", "sums", "attest", "draft-release"):
+    for want, _ in jobs[name].down:
+        makers = {m for a, m in made.items() if fnmatch.fnmatchcase(a, want)}
+        assert not makers & rebuilt and "build-macos" not in makers, f"{name} takes {want} of {makers}"
+PY
+
+exits "vm-image.yml: an image is one its two builds agree on" 0 env PYTHONPATH="$tmp" PYTHONDONTWRITEBYTECODE=1 python3 - "$vm_workflow" "$workflow" <<'PY'
+import fnmatch, sys
+from graph import read
+jobs, text = read(sys.argv[1])
+release, _ = read(sys.argv[2])
+assert set(jobs) == {"version", "sources", "image"}
+assert "continue-on-error" not in text and all(j.cond is None for j in jobs.values())
+# Both builds of an arch are one job's, given nothing by another: two kernels,
+# and a root around each, in folders of their own.
+image = jobs["image"]
+assert [l["arch"] for l in image.legs] == ["x86_64", "aarch64"]
+assert image.needs == ["version"] and not image.down
+assert "          for twin in a b; do\n" in image.text and '--out "$RUNNER_TEMP/kernel-$twin"' in image.text
+assert '--kernel "$RUNNER_TEMP/kernel-$1" --out "$RUNNER_TEMP/$1"' in image.text
+assert text.count("build-kernel.sh") == 1 and text.count("image/build.sh --arch") == 1
+steps = [image.text.index(f"      - name: {n}\n") for n in ("Build both kernels", "Build both roots", "Compare the two builds")] + [image.text.index("actions/upload-artifact@")]
+assert steps == sorted(steps), steps
+for word in ("actions/cache", "sccache", "RUSTC_WRAPPER", "vm-image-release.sh", "cache:"):
+    assert word not in text, word
+# release.yml takes the images compared and their sources.
+taken = [w for w, _ in release["sums"].down if w.startswith("vm")]
+assert taken == ["vmimage-*"], taken
+for name, j in jobs.items():
+    for a in j.up:
+        got = any(fnmatch.fnmatchcase(a, w) for r in release.values() for w, _ in r.down)
+        assert got == (name in ("image", "sources")), (name, a)
+assert jobs["image"].up == {"vmimage-x86_64", "vmimage-aarch64"}
+PY
+
+# ------------------------------------------------ the compare steps, run
+step() { # <workflow> <job> <step>: its run block
+  awk -v j="  $2:" -v s="      - name: $3" '
+    $0 == j { in_job = 1; next }
+    in_job && /^  [^ #]/ { exit }
+    in_job && $0 == s { f = 1; next }
+    f && /^      - / { exit }
+    f && /^        run: \|$/ { r = 1; next }
+    r && /^        [^ ]/ { exit }
+    r { sub(/^          /, ""); print }' "$1"
+}
+step "$workflow" reproduce "Byte for byte" >"$tmp/compare.sh"
+if [ -s "$tmp/compare.sh" ] && bash -n "$tmp/compare.sh"; then ok "reproduce: its step is found"; else bad "reproduce: its step is found"; fi
+rt="$tmp/rt"
+sides() { # both sides, the same five tarballs
+  rm -rf "$rt"; mkdir -p "$rt/first" "$rt/second"
+  local on
+  for on in linux-x86_64 linux-aarch64 macos-aarch64 macos-x86_64 macos-universal; do
+    printf 'bytes of %s' "$on" | tee "$rt/first/pill-v1.2.3-$on.tar.gz" >"$rt/second/pill-v1.2.3-$on.tar.gz"
+  done
+}
+compare() { (cd "$tmp" && env RUNNER_TEMP="$rt" GITHUB_STEP_SUMMARY="$tmp/summary" VERSION=1.2.3 bash -e "$tmp/compare.sh"); }
+sides
+exits "reproduce: the same bytes pass" 0 compare
+for f in "$rt/first"/*; do
+  n="$(basename "$f")"
+  for side in first second; do
+    sides; printf x >>"$rt/$side/$n"
+    exits "reproduce: one byte more in the $side $n" 1 compare
+    sides; rm "$rt/$side/$n"
+    exits "reproduce: no $side $n" 1 compare
+  done
+  sides; rm "$rt/first/$n" "$rt/second/$n"
+  exits "reproduce: $n on neither side" 1 compare
+done
+sides; echo x >"$rt/first/more"; echo x >"$rt/second/more"
+exits "reproduce: a file more on both sides" 1 compare
+sides; rm -f "$rt/first"/* "$rt/second"/*
+exits "reproduce: two empty sides" 1 compare
+sides; rm -rf "$rt/second"
+exits "reproduce: no second side" 1 compare
+sides; for s in first second; do mv "$rt/$s/pill-v1.2.3-macos-universal.tar.gz" "$rt/$s/pill-v1.2.2-macos-universal.tar.gz"; done
+exits "reproduce: another version's on both sides" 1 compare
+
+step "$vm_workflow" image "Compare the two builds" >"$tmp/vm-compare.sh"
+step "$vm_workflow" image "Build both roots" >"$tmp/vm-roots.sh"
+for f in vm-compare vm-roots; do
+  if [ -s "$tmp/$f.sh" ] && bash -n "$tmp/$f.sh"; then ok "vm-image.yml: the $f step is found"; else bad "vm-image.yml: the $f step is found"; fi
+done
+twins() { # <arch>: both builds, as build.sh leaves them
+  local t f
+  rm -rf "$rt"
+  files=(vmlinux rootfs.img "pill-vm-image-v1.2.3-linux-$1.tar.gz" "pill-vm-source-v1.2.3-linux-$1.json")
+  [ "$1" != x86_64 ] || files+=(bzImage)
+  for t in a b; do
+    mkdir -p "$rt/$t"
+    for f in "${files[@]}"; do printf 'bytes of %s' "$f" >"$rt/$t/$f"; done
+    [ "$1" != x86_64 ] || { head -c 514 /dev/zero; printf HdrS; } >"$rt/$t/bzImage"
+    printf '{"bzimage_sha256": "%s"}' "$(sha256sum "$rt/$t/vmlinux" | cut -d' ' -f1)" >"$rt/$t/manifest.json"
+    [ "$1" != x86_64 ] || printf '{"bzimage_sha256": "%s"}' "$(sha256sum "$rt/$t/bzImage" | cut -d' ' -f1)" >"$rt/$t/manifest.json"
+  done
+  files+=(manifest.json)
+}
+vm_compare() { (cd "$tmp" && env RUNNER_TEMP="$rt" GITHUB_STEP_SUMMARY="$tmp/summary" VERSION=1.2.3 ARCH="$1" bash -e "$tmp/vm-compare.sh"); }
+nothing() { if [ -n "$(ls -A "$rt/dist" 2>/dev/null)" ]; then bad "  ... no image"; else ok "  ... no image"; fi; }
+for a in x86_64 aarch64; do
+  twins $a
+  exits "vm-image.yml, $a: the same bytes pass" 0 vm_compare $a
+  if [ "$(cd "$rt/dist" && echo *)" = "pill-vm-image-v1.2.3-linux-$a.tar.gz pill-vm-source-v1.2.3-linux-$a.json" ]; then ok "  ... the release's two files"; else bad "  ... the release's two files: $(ls "$rt/dist")"; fi
+  for f in "${files[@]}"; do
+    twins $a; printf x >>"$rt/b/$f"
+    exits "vm-image.yml, $a: another $f" 1 vm_compare $a; nothing
+    twins $a; rm "$rt/a/$f" "$rt/b/$f"
+    exits "vm-image.yml, $a: $f in neither" 1 vm_compare $a; nothing
+  done
+  twins $a; rm -rf "$rt/b"
+  exits "vm-image.yml, $a: no second build" 1 vm_compare $a; nothing
+done
+twins x86_64; for t in a b; do printf 'no kernel' >"$rt/$t/bzImage"; done
+exits "vm-image.yml: a bzImage that is none, in both" 1 vm_compare x86_64; nothing
+# The roots' step: each around its own kernel, at once or one after the other,
+# and either one failing fails it.
+mkdir -p "$tmp/roots/pill/crates/node/vm/image" "$tmp/mem"
+cat >"$tmp/roots/pill/crates/node/vm/image/build.sh" <<'FAKE'
+while [ $# -gt 0 ]; do case "$1" in --kernel) k="$2" ;; --out) o="$2" ;; esac; shift 2; done
+echo "$(basename "$k") $(basename "$o")" >>"$ROOTS"
+[ "$(basename "$o")" != "${FAIL_TWIN:-}" ] || { echo "it broke"; exit 3; }
+echo built
+FAKE
+for mem in 16 32; do
+  # The step reads /proc/meminfo: this machine's stands aside for a given one.
+  printf 'MemTotal: %s kB\n' "$((mem * 1048576))" >"$tmp/mem/$mem"
+  sed "s#/proc/meminfo#$tmp/mem/$mem#" "$tmp/vm-roots.sh" >"$tmp/vm-roots-$mem.sh"
+  for bad_twin in "" a b; do
+    rm -rf "$rt"; mkdir -p "$rt"; : >"$tmp/roots.log"
+    exits "vm-image.yml: the roots, $mem GB${bad_twin:+, build $bad_twin failing}" "$([ -z "$bad_twin" ] && echo 0 || echo 1)" \
+      env -C "$tmp/roots" ROOTS="$tmp/roots.log" FAIL_TWIN="$bad_twin" RUNNER_TEMP="$rt" VERSION=1.2.3 ARCH=x86_64 bash -e "$tmp/vm-roots-$mem.sh"
+    [ -n "$bad_twin" ] || { if [ "$(sort "$tmp/roots.log" | tr '\n' ' ')" = "kernel-a a kernel-b b " ]; then ok "  ... each around its own kernel"; else bad "  ... each around its own kernel: $(cat "$tmp/roots.log")"; fi; }
+  done
+done
+
+echo "release-workflows: $passed passed, $failed failed"
+[ "$failed" = 0 ]

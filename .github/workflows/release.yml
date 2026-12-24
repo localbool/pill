@@ -9,14 +9,29 @@
 # run): the desktop app (desktop) and the CLI tarballs' programs
 # (sign-macos-tarballs). The
 # tarballs are built and rebuilt ad hoc signed, and signed for release only
-# once reproduce has matched them byte for byte. desktop waits for reproduce
+# once reproduce has matched them byte for byte. desktop waits for it
 # too, so both ask for the environment's approval together, once, and nothing
 # is signed when a rebuild differs. GitHub holds a job for approval up to 30
 # days, and an artifact's days count from its upload, before that wait begins.
 # So every artifact taken after the approval is kept 35 days (vm-image.yml's
 # too), GitHub's limit for a whole run, waiting included: the builds before
 # the wait and the signing after it fit as well. release-dist, made once all
-# is signed, is kept 30, and repro-*, uploaded when reproduce fails, 7.
+# is signed, is kept 30. What is taken before the wait alone is kept 7: the
+# rebuild's tarballs (rebuild-dist-*) and each Mac arch's programs (part-*).
+#
+# The build and its rebuild run at once, on runners of their own, and neither
+# is given anything of the other's (only macOS's rebuild takes the app job's
+# web app, as its build does):
+#
+#   build (Linux) -----------------------------------------+
+#   build-macos (each arch) -> package-macos-universal ----+
+#   rebuild (Linux) ---------------------------------------+-> reproduce
+#   rebuild-macos (each arch) -> repackage-macos-universal +
+#
+# reproduce is the one way through: it has no condition of its own, so it
+# is skipped when any build failed, and every job that signs, sums, attests or
+# drafts needs it to have succeeded (pill/scripts/tests/release-workflows.sh
+# walks the graph).
 #
 # Push of a signed tag vX.Y.Z on the default branch: everything, ending in a
 # draft release whose notes are a Download & Install block for its installers
@@ -24,8 +39,8 @@
 # github-notes`); a tag missing from it is refused.
 # workflow_dispatch, mode dry_run (the default): a dry run of the same build
 # and checks, with no attestation, no Apple signing and no release (a version
-# missing from stable.json warns); its macOS tarballs are build's, as reproduce
-# checked them.
+# missing from stable.json warns); its macOS tarballs are the build's, as
+# reproduce checked them.
 # workflow_dispatch, mode release: the same release as a tag's, started with
 # no tag, from a phone or a tablet. It runs from the default branch alone, for
 # the very commit it is given (`commit_sha`, which must be the commit it runs
@@ -53,20 +68,18 @@
 #   release). The Developer ID's secrets: desktop's macOS leg and
 #   sign-macos-tarballs.
 #
-# Runners: the jobs this file defines follow the repository's visibility.
-# Public, every one runs on GitHub's hosted runners (free): Linux x86_64 and
-# the jobs that only check, sum, attest or draft on ubuntu-24.04 (4 vCPU,
-# 16 GB). While the repository is private, those ubuntu-24.04 jobs fall
-# back to Boat CI VMs, so a release or a dry run spends no Actions minutes
-# on them: prepare and app on boat, sums, attest and draft-release on
-# boat-small, and the Linux x86_64 legs of build, reproduce and desktop on
-# boat-xlarge (16 vCPU, 32 GB). Linux aarch64 runs on pill-linux-arm64-32c
-# (32 vCPU, 128 GB, Ubuntu 22.04) and macOS on pill-macos-15-xlarge (5-core
-# M2 Pro, 14 GB). The shipped Linux x86_64 programs and desktop
-# packages are built inside an ubuntu:22.04 container (glibc 2.35, pinned
-# by digest; build, reproduce and desktop name the same image), so they run
-# on every distribution the release supports. The helpers in
-# pill/scripts/ci/ install what a runner or the bare container lacks.
+# Runners: prepare, app and the Linux x86_64 legs of build, rebuild and
+# desktop run on Boat CI's boat-xlarge (16 vCPU, 32 GB), public or private.
+# The jobs that only compare, sum, attest or draft follow the repository's
+# visibility: GitHub's hosted ubuntu-24.04 once public, boat-small while
+# private. Linux aarch64 runs on pill-linux-arm64-32c (32 vCPU, 128 GB,
+# Ubuntu 22.04) and macOS on pill-macos-15-xlarge (5-core M2 Pro, 14 GB); the
+# two macOS joins, which compile nothing, on GitHub's own macos-15. The
+# shipped Linux x86_64 programs and desktop packages are built inside an
+# ubuntu:22.04 container (glibc 2.35, pinned by digest; build, rebuild and
+# desktop name the same image), so they run on every distribution the release
+# supports. The helpers in pill/scripts/ci/ install what a runner or the bare
+# container lacks.
 # Nothing is cached between runs (no Rust, Cargo or npm cache): every
 # artifact is built from its pinned sources alone, which is what reproduce
 # then proves of every CLI tarball. vm-image.yml, called below, follows the
@@ -119,13 +132,13 @@ env:
   CARGO_INCREMENTAL: "0"
   CARGO_TERM_COLOR: never
   CARGO_NET_RETRY: "4"
-  # The first step of every ubuntu:22.04 leg (build, reproduce, desktop),
+  # The first step of every ubuntu:22.04 leg (build, rebuild, desktop),
   # before the checkout, which needs git: the image has no git, curl,
   # compiler, Python or certificates, and runs as root with no sudo.
   # The image's own Ubuntu mirrors, each request retried.
-  # That step also caps cargo at 4 jobs (CARGO_BUILD_JOBS): with one codegen
-  # unit, a release rustc can take 2 GB and more, and ubuntu-24.04 (public)
-  # and boat-large (private) both have 16 GB. The bytes do not depend on -j.
+  # That step also sets cargo's jobs (CARGO_BUILD_JOBS): one a CPU on a
+  # runner with 24 GB or more (boat-xlarge), else 4, as a release rustc can
+  # take 2 GB and more. The bytes do not depend on -j.
   CONTAINER_BASE: |
     export DEBIAN_FRONTEND=noninteractive
     apt-get -o Acquire::Retries=3 update -qq
@@ -488,26 +501,24 @@ jobs:
   build:
     name: Build ${{ matrix.key }}
     needs: [prepare, app]
-    # Linux x86_64 on boat-large while the repository is private (see the
-    # header).
+    # Linux x86_64 on boat-xlarge (see the header).
     runs-on: ${{ matrix.runner == 'ubuntu-24.04' && 'boat-xlarge' || matrix.runner }}
     # GitHub's hosted runners' 6 h, every leg.
     timeout-minutes: 360
     # An empty `container` runs the leg on the runner itself.
     container: ${{ matrix.container }}
-    # v1 ships macOS (universal) and Linux (x86_64, aarch64). Windows is out
-    # of v1: pill-hub and pill-node are
+    # v1 ships macOS (universal; build-macos, below) and Linux (x86_64,
+    # aarch64). Windows is out of v1: pill-hub and pill-node are
     # Unix-only (signals, PTYs, Unix sockets).
     strategy:
       fail-fast: false
       matrix:
         include:
-          # ubuntu-24.04 (boat-large while private), in ubuntu:22.04 (glibc
+          # ubuntu-24.04 (run on boat-xlarge), in ubuntu:22.04 (glibc
           # 2.35): the same image as
-          # reproduce's and desktop's linux-x86_64 legs.
+          # rebuild's and desktop's linux-x86_64 legs.
           - { key: linux-x86_64, os: linux, runner: ubuntu-24.04, container: "ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb" }
           - { key: linux-aarch64, os: linux, runner: pill-linux-arm64-32c, container: "" }
-          - { key: macos, os: macos, runner: pill-macos-15-xlarge, container: "" }
     defaults:
       run:
         shell: bash
@@ -530,16 +541,11 @@ jobs:
       - name: Tools
         run: |
           set -euo pipefail
-          if [ "$RUNNER_OS" = Linux ]; then
-            # The node's Linux programs are static musl (build-release.sh):
-            # this arch's musl target, and the pinned Zig that compiles
-            # their C and C++.
-            bash pill/scripts/ci/setup-rust.sh --target "$(uname -m)-unknown-linux-musl"
-            bash pill/scripts/ci/setup-musl.sh
-          else
-            bash pill/scripts/ci/setup-rust.sh
-          fi
-          if [ "$RUNNER_OS" = macOS ]; then brew install gnu-tar; fi
+          # The node's Linux programs are static musl (build-release.sh):
+          # this arch's musl target, and the pinned Zig that compiles
+          # their C and C++.
+          bash pill/scripts/ci/setup-rust.sh --target "$(uname -m)-unknown-linux-musl"
+          bash pill/scripts/ci/setup-musl.sh
           # pill-vm-net's Go, where the runner has none (the container).
           bash pill/scripts/ci/setup-go.sh
       - name: Build and pack
@@ -569,11 +575,106 @@ jobs:
           if-no-files-found: error
           retention-days: 35
 
+  # Each Mac arch's programs, compiled on a runner of its own: no web app, no
+  # tarball yet (build-release.sh's PILL_MACOS_PART).
+  build-macos:
+    name: Build macos-${{ matrix.key }}
+    needs: prepare
+    runs-on: pill-macos-15-xlarge
+    # GitHub's hosted runners' 6 h.
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { key: arm64, arch: aarch64 }
+          - { key: x86_64, arch: x86_64 }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tools
+        run: |
+          set -euo pipefail
+          bash pill/scripts/ci/setup-rust.sh
+          brew install gnu-tar
+          # pill-vm-net's Go, which the runner has none of.
+          bash pill/scripts/ci/setup-go.sh
+      - name: Build
+        env:
+          SOURCE_DATE_EPOCH: ${{ needs.prepare.outputs.source_date_epoch }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PILL_MACOS_PART: ${{ matrix.arch }}
+          PILL_PACKAGE_ALLOW_MISSING: ${{ needs.prepare.outputs.dry_run == 'true' && '1' || '0' }}
+          # Antigravity's public installed-app OAuth client secret, built
+          # into pill-hub (pill/crates/hub/src/providers.rs): kept out of the
+          # repository's files so secret scanning never stops a push.
+          PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET: ${{ secrets.PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET }}
+          # Pill's own Telegram app, built into pill-node.
+          PILL_TELEGRAM_API_ID: ${{ secrets.PILL_TELEGRAM_API_ID }}
+          PILL_TELEGRAM_API_HASH: ${{ secrets.PILL_TELEGRAM_API_HASH }}
+        run: bash pill/scripts/build-release.sh "$VERSION" macos "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: part-macos-${{ matrix.key }}
+          path: ${{ runner.temp }}/out/part/*
+          if-no-files-found: error
+          retention-days: 7
+
+  # The two archs' programs made one release: universal (lipo), each
+  # PillNode.app, and the three tarballs. Compiles nothing, given no secret.
+  package-macos-universal:
+    name: Package macOS
+    needs: [prepare, app, build-macos]
+    runs-on: macos-15
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: app-dist
+          path: ${{ runner.temp }}/app-dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: part-macos-*
+          path: ${{ runner.temp }}/parts
+          merge-multiple: true
+      - name: GNU tar
+        run: brew install gnu-tar
+      - name: Join and pack
+        env:
+          SOURCE_DATE_EPOCH: ${{ needs.prepare.outputs.source_date_epoch }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PILL_MACOS_PART: join
+          PILL_PACKAGE_ALLOW_MISSING: ${{ needs.prepare.outputs.dry_run == 'true' && '1' || '0' }}
+        run: bash pill/scripts/build-release.sh --parts "$RUNNER_TEMP/parts" "$VERSION" macos "$RUNNER_TEMP/app-dist" "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-macos
+          path: ${{ runner.temp }}/out/dist/*
+          if-no-files-found: error
+          retention-days: 35
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bin-macos
+          path: ${{ runner.temp }}/out/bin
+          if-no-files-found: error
+          retention-days: 35
+
+  # The rebuild, beside the build and apart from it: it needs no build job and
+  # takes nothing of one's. reproduce, below, sets the two side by side.
   rebuild:
-    name: Rebuild ${{ matrix.key }} (independent)
-    needs: [prepare, app]
-    # Linux x86_64 on boat-large while the repository is private (see the
-    # header).
+    name: Rebuild ${{ matrix.key }}
+    needs: prepare
+    # Linux x86_64 on boat-xlarge (see the header).
     runs-on: ${{ matrix.runner == 'ubuntu-24.04' && 'boat-xlarge' || matrix.runner }}
     # GitHub's hosted runners' 6 h, every leg.
     timeout-minutes: 360
@@ -584,11 +685,11 @@ jobs:
       matrix:
         include:
           # Linux rebuilds the web app too, from scratch: its tarball then
-          # proves the app's bytes as well. macOS reuses the app job's.
+          # proves the app's bytes as well. macOS reuses the app job's
+          # (repackage-macos-universal).
           # linux-x86_64: build's image, on a runner of its own.
-          - { key: linux-x86_64, os: linux, runner: ubuntu-24.04, own_app: true, container: "ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb" }
-          - { key: linux-aarch64, os: linux, runner: pill-linux-arm64-32c, own_app: true, container: "" }
-          - { key: macos, os: macos, runner: pill-macos-15-xlarge, own_app: false, container: "" }
+          - { key: linux-x86_64, os: linux, runner: ubuntu-24.04, container: "ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb" }
+          - { key: linux-aarch64, os: linux, runner: pill-linux-arm64-32c, container: "" }
     defaults:
       run:
         shell: bash
@@ -604,11 +705,9 @@ jobs:
           path: rebuild/source
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        if: matrix.own_app
         with:
           node-version: ${{ env.NODE_VERSION }}
       - name: The web app, rebuilt
-        if: matrix.own_app
         working-directory: rebuild/source
         env:
           SOURCE_DATE_EPOCH: ${{ needs.prepare.outputs.source_date_epoch }}
@@ -619,11 +718,6 @@ jobs:
           npm --prefix pill/client/app run build
           mkdir -p "$RUNNER_TEMP/app-dist"
           cp -R pill/client/app/dist/. "$RUNNER_TEMP/app-dist/"
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: ${{ !matrix.own_app }}
-        with:
-          name: app-dist
-          path: ${{ runner.temp }}/app-dist
       - name: Tools, in a Cargo and rustup home of their own
         run: |
           set -euo pipefail
@@ -634,17 +728,12 @@ jobs:
           curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o "$RUNNER_TEMP/rustup-init.sh"
           sh "$RUNNER_TEMP/rustup-init.sh" -y --profile minimal --default-toolchain none --no-modify-path
           echo "$CARGO_HOME/bin" >>"$GITHUB_PATH"
-          if [ "$RUNNER_OS" = Linux ]; then
-            # build's static musl target and pinned Zig (setup-musl.sh), the
-            # Zig in a folder of its own too: its /musl map is proven.
-            export PILL_MUSL_CACHE_DIR="$RUNNER_TEMP/musl-rebuild"
-            echo "PILL_MUSL_CACHE_DIR=$PILL_MUSL_CACHE_DIR" >>"$GITHUB_ENV"
-            "$CARGO_HOME/bin/rustup" toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target "$(uname -m)-unknown-linux-musl"
-            bash rebuild/source/pill/scripts/ci/setup-musl.sh
-          else
-            "$CARGO_HOME/bin/rustup" toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-          fi
-          if [ "$RUNNER_OS" = macOS ]; then brew install gnu-tar; fi
+          # build's static musl target and pinned Zig (setup-musl.sh), the
+          # Zig in a folder of its own too: its /musl map is proven.
+          export PILL_MUSL_CACHE_DIR="$RUNNER_TEMP/musl-rebuild"
+          echo "PILL_MUSL_CACHE_DIR=$PILL_MUSL_CACHE_DIR" >>"$GITHUB_ENV"
+          "$CARGO_HOME/bin/rustup" toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target "$(uname -m)-unknown-linux-musl"
+          bash rebuild/source/pill/scripts/ci/setup-musl.sh
           # pill-vm-net's Go, where the runner has none (the container).
           bash rebuild/source/pill/scripts/ci/setup-go.sh
       - name: Rebuild
@@ -667,51 +756,175 @@ jobs:
           name: rebuild-dist-${{ matrix.key }}
           path: ${{ runner.temp }}/second/dist/*
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
 
-  reproduce:
-    name: Compare ${{ matrix.key }} byte for byte
-    needs: [prepare, build, rebuild]
-    runs-on: ${{ github.event.repository.private && 'boat-small' || 'ubuntu-24.04' }}
-    timeout-minutes: 20
+  rebuild-macos:
+    name: Rebuild macos-${{ matrix.key }}
+    needs: prepare
+    runs-on: pill-macos-15-xlarge
+    timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix:
-        key: [linux-x86_64, linux-aarch64, macos]
+        include:
+          - { key: arm64, arch: aarch64 }
+          - { key: x86_64, arch: x86_64 }
+    defaults:
+      run:
+        shell: bash
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: rebuild/source
+          persist-credentials: false
+      - name: Tools, in a Cargo and rustup home of their own
+        run: |
+          set -euo pipefail
+          # As rebuild's: another checkout path, Cargo home and rustup home
+          # than build-macos's.
+          export CARGO_HOME="$RUNNER_TEMP/cargo-rebuild" RUSTUP_HOME="$RUNNER_TEMP/rustup-rebuild"
+          { echo "CARGO_HOME=$CARGO_HOME"; echo "RUSTUP_HOME=$RUSTUP_HOME"; } >>"$GITHUB_ENV"
+          curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o "$RUNNER_TEMP/rustup-init.sh"
+          sh "$RUNNER_TEMP/rustup-init.sh" -y --profile minimal --default-toolchain none --no-modify-path
+          echo "$CARGO_HOME/bin" >>"$GITHUB_PATH"
+          "$CARGO_HOME/bin/rustup" toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          brew install gnu-tar
+          # pill-vm-net's Go, which the runner has none of.
+          bash rebuild/source/pill/scripts/ci/setup-go.sh
+      - name: Rebuild
+        working-directory: rebuild/source
+        env:
+          SOURCE_DATE_EPOCH: ${{ needs.prepare.outputs.source_date_epoch }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PILL_MACOS_PART: ${{ matrix.arch }}
+          PILL_PACKAGE_ALLOW_MISSING: ${{ needs.prepare.outputs.dry_run == 'true' && '1' || '0' }}
+          # Antigravity's public installed-app OAuth client secret, built
+          # into pill-hub (pill/crates/hub/src/providers.rs): kept out of the
+          # repository's files so secret scanning never stops a push.
+          PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET: ${{ secrets.PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET }}
+          # Pill's own Telegram app, built into pill-node.
+          PILL_TELEGRAM_API_ID: ${{ secrets.PILL_TELEGRAM_API_ID }}
+          PILL_TELEGRAM_API_HASH: ${{ secrets.PILL_TELEGRAM_API_HASH }}
+        run: bash pill/scripts/build-release.sh "$VERSION" macos "$RUNNER_TEMP/second"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rebuild-part-macos-${{ matrix.key }}
+          path: ${{ runner.temp }}/second/part/*
+          if-no-files-found: error
+          retention-days: 7
+
+  # package-macos-universal again, from the rebuilt parts alone.
+  repackage-macos-universal:
+    name: Repackage macOS
+    needs: [prepare, app, rebuild-macos]
+    runs-on: macos-15
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: rebuild/source
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: dist-${{ matrix.key }}
+          name: app-dist
+          path: ${{ runner.temp }}/app-dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: rebuild-part-macos-*
+          path: ${{ runner.temp }}/rebuild-parts
+          merge-multiple: true
+      - name: GNU tar
+        run: brew install gnu-tar
+      - name: Join and pack
+        working-directory: rebuild/source
+        env:
+          SOURCE_DATE_EPOCH: ${{ needs.prepare.outputs.source_date_epoch }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PILL_MACOS_PART: join
+          PILL_PACKAGE_ALLOW_MISSING: ${{ needs.prepare.outputs.dry_run == 'true' && '1' || '0' }}
+        run: bash pill/scripts/build-release.sh --parts "$RUNNER_TEMP/rebuild-parts" "$VERSION" macos "$RUNNER_TEMP/app-dist" "$RUNNER_TEMP/second"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rebuild-dist-macos
+          path: ${{ runner.temp }}/second/dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  # The gate: every CLI tarball of the build is the rebuild's, byte for byte,
+  # or nothing after this runs. No condition: a build that failed, or was
+  # cancelled or skipped, skips this job, and so all that needs it.
+  reproduce:
+    name: Compare the build and the rebuild
+    needs: [prepare, build, package-macos-universal, rebuild, repackage-macos-universal]
+    runs-on: ${{ github.event.repository.private && 'boat-small' || 'ubuntu-24.04' }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Each by its own name, never a pattern: what is compared is what the
+      # jobs after this take, and nothing else.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-linux-x86_64
           path: ${{ runner.temp }}/first
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: rebuild-dist-${{ matrix.key }}
-          path: ${{ runner.temp }}/second/dist
+          name: dist-linux-aarch64
+          path: ${{ runner.temp }}/first
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-macos
+          path: ${{ runner.temp }}/first
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rebuild-dist-linux-x86_64
+          path: ${{ runner.temp }}/second
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rebuild-dist-linux-aarch64
+          path: ${{ runner.temp }}/second
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rebuild-dist-macos
+          path: ${{ runner.temp }}/second
       - name: Byte for byte
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
-          sum() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
-          (cd "$RUNNER_TEMP/first" && sum * | LC_ALL=C sort -k2) >"$RUNNER_TEMP/first.sums"
-          (cd "$RUNNER_TEMP/second/dist" && sum * | LC_ALL=C sort -k2) >"$RUNNER_TEMP/second.sums"
+          export LC_ALL=C
+          # Every tarball a release has, by name: one that neither build made
+          # is a failure too, never two empty lists that agree.
+          for on in linux-aarch64 linux-x86_64 macos-aarch64 macos-universal macos-x86_64; do
+            echo "pill-v$VERSION-$on.tar.gz"
+          done >"$RUNNER_TEMP/want"
+          for side in first second; do
+            (cd "$RUNNER_TEMP/$side" && find . -mindepth 1 | sed 's|^\./||' | sort) >"$RUNNER_TEMP/$side.names"
+            if ! diff -u "$RUNNER_TEMP/want" "$RUNNER_TEMP/$side.names"; then
+              echo "::error::the $side build's tarballs are not the release's five"
+              exit 1
+            fi
+            (cd "$RUNNER_TEMP/$side" && xargs sha256sum <"$RUNNER_TEMP/want") >"$RUNNER_TEMP/$side.sums"
+          done
           cat "$RUNNER_TEMP/first.sums"
           if ! diff -u "$RUNNER_TEMP/first.sums" "$RUNNER_TEMP/second.sums"; then
-            echo "::error::the rebuild differs from the first build (the rebuilt tarballs are uploaded as repro-${{ matrix.key }}; compare with diffoscope)"
+            echo "::error::the rebuild differs from the build (the rebuilt tarballs are the rebuild-dist-* artifacts, the build's dist-*; compare with diffoscope)"
             exit 1
           fi
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: failure()
-        with:
-          name: repro-${{ matrix.key }}
-          path: ${{ runner.temp }}/second/dist/*
-          retention-days: 7
+          while read -r f; do cmp "$RUNNER_TEMP/first/$f" "$RUNNER_TEMP/second/$f"; done <"$RUNNER_TEMP/want"
+          { echo "### Built twice, the same bytes"; echo; echo '```'; cat "$RUNNER_TEMP/first.sums"; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
 
-  # The macOS CLI tarballs, signed for release: only what reproduce has just
-  # matched byte for byte, so the ad hoc build stays the reproducible one and
+  # The macOS CLI tarballs, signed for release: only what reproduce has
+  # just matched byte for byte, so the ad hoc build stays the reproducible one and
   # nothing but Apple's signatures and ticket is added to it. Never in a dry
-  # run, whose sums takes build's own tarballs.
+  # run, whose sums takes the build's own tarballs.
   sign-macos-tarballs:
     name: Sign and notarize macOS tarballs
-    needs: [prepare, build, reproduce]
+    needs: [prepare, package-macos-universal, reproduce]
     if: needs.prepare.outputs.dry_run != 'true'
     runs-on: pill-macos-15-xlarge
     # A stuck notarization queue must not hold a runner for hours.
@@ -837,12 +1050,11 @@ jobs:
 
   desktop:
     name: Desktop ${{ matrix.key }}
-    # reproduce hands this job nothing: waiting for it puts the macOS leg's
-    # approval beside sign-macos-tarballs', and the app is signed only around
-    # programs of a build that was reproduced.
-    needs: [prepare, app, build, reproduce]
-    # Linux x86_64 on boat-large while the repository is private (see the
-    # header).
+    # reproduce hands this job nothing: waiting for it puts the macOS
+    # leg's approval beside sign-macos-tarballs', and the app is signed only
+    # around programs of a build that was reproduced.
+    needs: [prepare, app, build, package-macos-universal, reproduce]
+    # Linux x86_64 on boat-xlarge (see the header).
     runs-on: ${{ matrix.runner == 'ubuntu-24.04' && 'boat-xlarge' || matrix.runner }}
     # An empty `container` runs the leg on the runner itself.
     container: ${{ matrix.container }}
@@ -858,8 +1070,8 @@ jobs:
       matrix:
         include:
           - { key: macos, bins: macos, runner: pill-macos-15-xlarge, target: universal-apple-darwin, arch: universal, container: "" }
-          # build's image (glibc 2.35), on ubuntu-24.04 (boat-large while
-          # private).
+          # build's image (glibc 2.35), on ubuntu-24.04 (run on
+          # boat-xlarge).
           - { key: linux-x86_64, bins: linux-x86_64, runner: ubuntu-24.04, target: x86_64-unknown-linux-gnu, arch: x86_64, container: "ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb" }
           - { key: linux-aarch64, bins: linux-aarch64, runner: pill-linux-arm64-32c, target: aarch64-unknown-linux-gnu, arch: aarch64, container: "" }
     defaults:
@@ -1273,7 +1485,7 @@ jobs:
 
   sums:
     name: SHA256SUMS
-    needs: [prepare, build, reproduce, sign-macos-tarballs, desktop, vm-image, upgrade-rollback, harness-smoke]
+    needs: [prepare, build, package-macos-universal, reproduce, sign-macos-tarballs, desktop, vm-image, upgrade-rollback, harness-smoke]
     # Every one must pass. A dry run signs no tarballs, and its skipped
     # sign-macos-tarballs would skip this job too without a condition of its
     # own: skipped is taken there, and on a tag only success is.
@@ -1281,6 +1493,7 @@ jobs:
       ${{ !cancelled()
       && needs.prepare.result == 'success'
       && needs.build.result == 'success'
+      && needs.package-macos-universal.result == 'success'
       && needs.reproduce.result == 'success'
       && needs.desktop.result == 'success'
       && needs.vm-image.result == 'success'
@@ -1301,7 +1514,7 @@ jobs:
           path: dist
           merge-multiple: true
       # The macOS tarballs, from one place alone: a tag's are the signed ones,
-      # never build's (dist-macos), which hold the same names.
+      # never the build's (dist-macos), which hold the same names.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: needs.prepare.outputs.dry_run == 'true'
         with:

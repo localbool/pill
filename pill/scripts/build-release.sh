@@ -70,6 +70,23 @@
 #                      aarch64, or x86_64: that arch alone, and no universal
 #                      (macos alone; refused for any other os)
 #
+# PILL_MACOS_PART builds the macos release in parts, so its two archs compile
+# at once on two machines (release.yml). Every version may use it: it is
+# always reproducible, and the three tarballs are the ones a build in one go
+# makes. It is refused for another os and with either knob above.
+#
+#   PILL_MACOS_PART=aarch64, or x86_64
+#       build-release.sh <version> macos <out-dir>
+#       That arch's programs alone, built and signed as ever, no web app
+#       needed: bin/<arch>/ and, holding it with its modes,
+#       <out-dir>/part/pill-v<version>-macos-<arch>-part.tar. No tarball.
+#   PILL_MACOS_PART=join
+#       build-release.sh --parts <dir> <version> macos <app-dist> <out-dir>
+#       Compiles nothing (no Rust, no secret): takes both archs' parts from
+#       <dir>, makes universal (lipo) and each PillNode.app, and packs all
+#       three. A part that is missing, or holds anything but its own
+#       bin/<arch>/, stops it; a program missing from one stops package.sh.
+#
 # --libkrun-cache <dir> (or PILL_LIBKRUN_CACHE_DIR) lets a fast Redpill build
 # reuse the libkrun it built before (pill/crates/node/vm/krun/libkrun.sh
 # --cache-dir, keyed by its pin, patches, OS, arch and rustc). Any other build
@@ -85,19 +102,36 @@
 set -euo pipefail
 export LC_ALL=C
 
-usage() { echo "usage: build-release.sh [--app-dist <dir>] [--libkrun-cache <dir>] <version> <os> [<app-dist>] <out-dir>" >&2; exit 2; }
+usage() { echo "usage: build-release.sh [--app-dist <dir>] [--libkrun-cache <dir>] [--parts <dir>] <version> <os> [<app-dist>] <out-dir>" >&2; exit 2; }
+mac_part="${PILL_MACOS_PART:-}"
+case "$mac_part" in
+  '' | aarch64 | x86_64 | join) ;;
+  *) echo "build-release.sh: PILL_MACOS_PART is aarch64, x86_64 or join, not $mac_part" >&2; exit 2 ;;
+esac
+parts=""
 prebuilt="${PILL_PREBUILT_APP_DIST:-}"
 libkrun_cache="${PILL_LIBKRUN_CACHE_DIR:-}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --app-dist) [ $# -ge 2 ] || usage; prebuilt="$2"; shift 2 ;;
     --libkrun-cache) [ $# -ge 2 ] || usage; libkrun_cache="$2"; shift 2 ;;
+    --parts) [ $# -ge 2 ] || usage; parts="$2"; shift 2 ;;
     --) shift; break ;;
     -*) echo "build-release.sh: unknown option $1" >&2; usage ;;
     *) break ;;
   esac
 done
-if [ -n "$prebuilt" ]; then
+if [ "$mac_part" = join ]; then
+  [ -n "$parts" ] && [ -d "$parts" ] || { echo "build-release.sh: PILL_MACOS_PART=join needs --parts <dir>, the folder with both archs' parts" >&2; exit 2; }
+  parts="$(cd "$parts" && pwd)"
+elif [ -n "$parts" ]; then
+  echo "build-release.sh: --parts is for PILL_MACOS_PART=join alone" >&2; exit 2
+fi
+if [ "$mac_part" = aarch64 ] || [ "$mac_part" = x86_64 ]; then
+  # One arch's programs: no tarball, so no web app.
+  [ -z "$prebuilt" ] && [ "$#" -eq 3 ] || usage
+  version="${1#v}" os="$2" app_dist="" out="$3"
+elif [ -n "$prebuilt" ]; then
   # A prebuilt web app: a folder that holds a built app, never an empty or
   # half-written one.
   [ -d "$prebuilt" ] || { echo "build-release.sh: --app-dist $prebuilt: no such folder" >&2; exit 2; }
@@ -122,7 +156,7 @@ pill="$(cd "$here/.." && pwd)"
 repo="$(cd "$pill/.." && pwd)"
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
-app_dist="$(cd "$app_dist" && pwd)"
+[ -z "$app_dist" ] || app_dist="$(cd "$app_dist" && pwd)"
 
 # PILL_BUILD_VERSION stamps the binaries with a version of their own (a
 # Redpill build's 0.1.1-redpill.1; pill/crates/build_version.rs), and cargo
@@ -155,6 +189,10 @@ esac
 [ "$mac_arches" = all ] || [ "$os" = macos ] || { echo "build-release.sh: PILL_MACOS_ARCHES=$mac_arches is for macos builds alone, not $os" >&2; exit 2; }
 if [ "$mode" != reproducible ] || [ "$mac_arches" != all ]; then
   [[ "$version" =~ $redpill_re ]] || { echo "build-release.sh: PILL_RELEASE_MODE=$mode PILL_MACOS_ARCHES=$mac_arches is for a Redpill build alone (X.Y.Z-redpill.N), not $version: every other release is built reproducibly, every arch" >&2; exit 2; }
+fi
+if [ -n "$mac_part" ]; then
+  [ "$os" = macos ] || { echo "build-release.sh: PILL_MACOS_PART=$mac_part is for macos builds alone, not $os" >&2; exit 2; }
+  [ "$mode" = reproducible ] && [ "$mac_arches" = all ] || { echo "build-release.sh: PILL_MACOS_PART=$mac_part is one part of a reproducible release of every arch: not with PILL_RELEASE_MODE=$mode PILL_MACOS_ARCHES=$mac_arches" >&2; exit 2; }
 fi
 # The libkrun cache: a fast (so Redpill) build's alone. Asked for by any
 # other, it is not read, and the plan says so.
@@ -200,8 +238,9 @@ case "$os" in
     targets=("$linux_arch-unknown-linux-gnu")
     ;;
   macos)
-    case "$mac_arches" in
-      all) targets=(aarch64-apple-darwin x86_64-apple-darwin) ;;
+    case "$mac_part:$mac_arches" in
+      aarch64:* | x86_64:*) targets=("$mac_part-apple-darwin") ;;
+      *:all) targets=(aarch64-apple-darwin x86_64-apple-darwin) ;;
       *) targets=("$mac_arches-apple-darwin") ;;
     esac
     ;;
@@ -280,13 +319,23 @@ if [ "$os" = linux ]; then
   static_bins=(pill-node pill-shim pill-zoho-cliq pill-quickbooks)
 fi
 
+# GNU tar, as package.sh finds it (gtar on macOS): a part's.
+gnu_tar() {
+  local t
+  for t in tar gtar; do
+    if "$t" --version 2>/dev/null | grep -q 'GNU tar'; then echo "$t"; return 0; fi
+  done
+  echo "build-release.sh: GNU tar is needed (gtar on macOS)" >&2
+  return 1
+}
+
 arch_of() { case "$1" in x86_64-*) echo x86_64 ;; aarch64-*) echo aarch64 ;; esac; }
 # The arches packed, one tarball each: every target's, and on macOS with
 # both halves built, universal (lipo) of the two.
 arches=()
 for t in "${targets[@]}"; do arches+=("$(arch_of "$t")"); done
 universal=0
-if [ "$os" = macos ] && [ "$mac_arches" = all ]; then universal=1; arches+=(universal); fi
+if [ "$os" = macos ] && [ "$mac_arches" = all ] && [ "${#targets[@]}" -eq 2 ]; then universal=1; arches+=(universal); fi
 
 # The Isolated VM's helpers built for a target's
 # arch, joined by +: libkrun runs on Linux and on Apple silicon (its macOS
@@ -370,6 +419,7 @@ cua_pin="${PILL_CUA_MANIFEST:-$pill/packaging/cua-driver.json}"
 if [ "${PILL_RELEASE_PLAN_ONLY:-0}" = 1 ]; then
   echo "mode: $mode"
   echo "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=$CARGO_PROFILE_RELEASE_CODEGEN_UNITS"
+  [ -z "$mac_part" ] || echo "part: $mac_part"
   echo "targets: ${targets[*]}"
   echo "node-targets: ${node_targets[*]}"
   echo "arches: ${arches[*]}"
@@ -398,8 +448,9 @@ if [ "${PILL_RELEASE_PLAN_ONLY:-0}" = 1 ]; then
     done
     echo "static: ${static_bins[*]} (readelf: no INTERP, no NEEDED)"
   fi
-  if [ "$os" = macos ]; then echo "node app: PillNode.app in ${arches[*]}"; else echo "node app: none"; fi
-  if [ -n "$prebuilt" ]; then echo "app-dist: prebuilt $app_dist"; else echo "app-dist: $app_dist"; fi
+  if [ "$os" = macos ] && { [ -z "$mac_part" ] || [ "$mac_part" = join ]; }; then echo "node app: PillNode.app in ${arches[*]}"; else echo "node app: none"; fi
+  if [ -z "$app_dist" ]; then echo "app-dist: none (a part packs no tarball)"
+  elif [ -n "$prebuilt" ]; then echo "app-dist: prebuilt $app_dist"; else echo "app-dist: $app_dist"; fi
   echo "libkrun-cache: $libkrun_cache_said"
   exit 0
 fi
@@ -413,8 +464,8 @@ fi
 # the host's and the targets' alike, is given the three maps by a wrapper,
 # which hands on to a RUSTC_WRAPPER (or CARGO_BUILD_RUSTC_WRAPPER) already
 # set (sccache). Cargo runs RUSTC_WRAPPER as a program; windows (not in v1)
-# keeps RUSTFLAGS alone.
-if [ "$os" != windows ]; then
+# keeps RUSTFLAGS alone. Joining parts runs no rustc.
+if [ "$os" != windows ] && [ "$mac_part" != join ]; then
   # No folder, no build: never a trap that removes an empty or unknown path.
   remap_dir="$(mktemp -d "${TMPDIR:-/tmp}/pill-rustc-remap.XXXXXX")" || exit 1
   [ -n "$remap_dir" ] || exit 1
@@ -546,8 +597,10 @@ for lock in "$pill/Cargo.lock" "$pill/crates/node/Cargo.lock" "$pill/desktop/Car
   fi
 done
 
-rustc --version
-cargo --version
+if [ "$mac_part" != join ]; then
+  rustc --version
+  cargo --version
+fi
 # Antigravity's public installed-app OAuth client secret is built into
 # pill-hub from the environment (pill/crates/hub/src/providers.rs), never
 # kept in the repository's files: a pill-hub built without it cannot sign a
@@ -566,7 +619,7 @@ check_provider_secrets() {
   return 1
 }
 # provider-secrets-end
-check_provider_secrets || exit 1
+[ "$mac_part" = join ] || check_provider_secrets || exit 1
 # Pill's own Telegram app (`api_id`, `api_hash`) is built into pill-node from
 # the environment, both or neither (pill/docs/reproducible-builds.md): a
 # pill-node without it refuses Telegram's sign-in by QR code or phone (a
@@ -593,7 +646,7 @@ check_telegram_app() {
   return 1
 }
 # telegram-app-end
-check_telegram_app || exit 1
+[ "$mac_part" = join ] || check_telegram_app || exit 1
 # The node's musl targets' C and C++ compilers and linker (Zig; see
 # pill/scripts/ci/setup-musl.sh, which installs it once, checked against its
 # pin): CC_<t>, CXX_<t>, AR_<t>, RANLIB_<t>, CXXSTDLIB_<t> and
@@ -607,8 +660,25 @@ if [ "$os" = linux ]; then
     done <<<"$musl_env"
   done
 fi
+# Joining parts builds no target: each part's bin/<arch>/ is put where its
+# build would have left it.
+build_targets=("${targets[@]}")
+if [ "$mac_part" = join ]; then
+  build_targets=()
+  for t in "${targets[@]}"; do
+    a="$(arch_of "$t")"
+    part="$parts/pill-v$version-macos-$a-part.tar"
+    [ -f "$part" ] || { echo "build-release.sh: no $a part to join: $part is not there" >&2; exit 1; }
+    held="$("$(gnu_tar)" -tf "$part")" || { echo "build-release.sh: $part cannot be read" >&2; exit 1; }
+    if [ -z "$held" ] || grep -qvE "^bin/$a/" <<<"$held" || grep -qE '(^|/)\.\.(/|$)' <<<"$held"; then
+      echo "build-release.sh: $part holds something else than bin/$a/" >&2; exit 1
+    fi
+    rm -rf "${out:?}/bin/$a"
+    "$(gnu_tar)" --no-same-owner -xpf "$part" -C "$out"
+  done
+fi
 i=0
-for t in "${targets[@]}"; do
+for t in ${build_targets[@]+"${build_targets[@]}"}; do
   nt="${node_targets[$i]}"
   i=$((i + 1))
   # rustup adds the targets; a toolchain installed without rustup (the Home
@@ -713,7 +783,7 @@ vm_helpers() {
     esac
   done
 }
-if ! vm_helpers; then
+if [ "$mac_part" != join ] && ! vm_helpers; then
   [ "${PILL_PACKAGE_ALLOW_MISSING:-0}" = 1 ] || exit 1
   echo "build-release.sh: warning: the Isolated VM's helpers did not build; left out (dry run)" >&2
 fi
@@ -726,6 +796,17 @@ for t in "${targets[@]}"; do
     cp "$out/bin/$a/LICENSES-pill-vm-net.txt" "$out/bin/$a/lib/LICENSES-pill-vm-net.txt"
   fi
 done
+
+# One arch's part ends here: its programs, with their modes (a workflow's
+# artifact keeps none), for PILL_MACOS_PART=join.
+if [ "$mac_part" = aarch64 ] || [ "$mac_part" = x86_64 ]; then
+  mkdir -p "$out/part"
+  COPYFILE_DISABLE=1 "$(gnu_tar)" --exclude='._*' --sort=name --format=pax --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner \
+    --pax-option=exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime \
+    -C "$out" -cf "$out/part/pill-v$version-macos-$mac_part-part.tar" "bin/$mac_part"
+  echo "build-release.sh: $out/part/pill-v$version-macos-$mac_part-part.tar"
+  exit 0
+fi
 
 # No Linux program or library links the system's OpenSSL, so a release runs
 # where no libssl is installed: every ELF file built (the programs, static

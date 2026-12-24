@@ -2,18 +2,24 @@
 # (pill/crates/node/vm/image/kernel) and the Debian root with pill-vm-guest
 # (pill/crates/node/vm/image/build.sh), for aarch64 and x86_64; x86_64's also
 # carries a bzImage of the same kernel (Virtualization.framework on an Intel
-# Mac boots no ELF vmlinux). Each is built twice, in two folders, and refused
-# unless both builds are byte for byte the same. The images and their source
-# manifests are uploaded as `vmimage-<arch>`; release.yml takes them into
-# SHA256SUMS, so the signed release manifest names each one (kind `vm-image`,
-# `vm-source`), which is what `pill-node vm image install --release` checks.
+# Mac boots no ELF vmlinux). Each is built twice, and refused unless both
+# builds are byte for byte the same: two kernels, then a root around each, in
+# folders of their own on one runner (image). One runner, as the bytes still
+# turn on the machine: another build of the same gcc makes another vmlinux,
+# and two machines with the same kernel were seen to make two rootfs.img (Dec
+# 2026). The kernels take every CPU in turn; the roots are built at once.
+# Only when all is the same are an image and its source manifest uploaded, as
+# `vmimage-<arch>`; the mirrored sources are fetched meanwhile, and uploaded
+# as `vmimage-sources-<arch>` (sources). release.yml takes every `vmimage-*`
+# into SHA256SUMS, once all of this has passed, so the
+# signed release manifest names each one (kind `vm-image`, `vm-source`), which
+# is what `pill-node vm image install --release` checks.
 #
-# On GitHub's hosted runners once the repository is public (free): x86_64
-# on ubuntu-24.04, aarch64 on ubuntu-24.04-arm. While it is private the
-# x86_64 leg falls back to a Boat CI VM (boat-large), so it spends no
-# Actions minutes; aarch64 stays on ubuntu-24.04-arm. pill/scripts/ci/
-# installs what a runner lacks. Nothing is cached between runs: every image
-# is built from its pinned sources alone.
+# x86_64's builds run on Boat CI's boat-xlarge, aarch64's on GitHub's hosted
+# ubuntu-24.04-arm. The jobs that build nothing run on ubuntu-24.04 once the
+# repository is public, on boat or boat-small while it is private.
+# pill/scripts/ci/ installs what a runner lacks. Nothing is cached between
+# runs: every image is built from its pinned sources alone.
 #
 # Called by release.yml; run by hand (Actions, "vm-image", "Run workflow") to
 # build the images alone.
@@ -50,9 +56,70 @@ env:
   CARGO_NET_RETRY: "4"
 
 jobs:
+  version:
+    name: Version
+    runs-on: ${{ github.event.repository.private && 'boat-small' || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      epoch: ${{ steps.version.outputs.epoch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Version
+        id: version
+        env:
+          IN_VERSION: ${{ inputs.version }}
+          IN_EPOCH: ${{ inputs.source_date_epoch }}
+        run: |
+          set -euo pipefail
+          version="$IN_VERSION"
+          [ -n "$version" ] || version="$(sed -n 's/^version = "\(.*\)"/\1/p' pill/Cargo.toml | head -1)"
+          epoch="$IN_EPOCH"
+          [ -n "$epoch" ] || epoch="$(git log -1 --pretty=%ct)"
+          echo "version=${version#v}" >>"$GITHUB_OUTPUT"
+          echo "epoch=$epoch" >>"$GITHUB_OUTPUT"
+
+  # The kernel's and every package's sources, mirrored: the GPL's
+  # corresponding source travels with each release's image.
+  sources:
+    name: Guest image ${{ matrix.arch }}, sources
+    needs: version
+    runs-on: ${{ github.event.repository.private && 'boat' || 'ubuntu-24.04' }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Tools
+        run: bash pill/scripts/ci/apt-install.sh python3 curl xz-utils openssl
+      - name: Sources beside the image
+        env:
+          SOURCE_DATE_EPOCH: ${{ needs.version.outputs.epoch }}
+          VERSION: ${{ needs.version.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: bash pill/crates/node/vm/image/gpl-sources.sh --arch "$ARCH" --version "$VERSION" --out "$RUNNER_TEMP/dist"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vmimage-sources-${{ matrix.arch }}
+          path: ${{ runner.temp }}/dist/*
+          if-no-files-found: error
+          # As vmimage-<arch>, below.
+          retention-days: 35
+
+  # The image built twice, kernel and root, is the same bytes, or there is no
+  # image and the workflow has failed.
   image:
     name: Guest image ${{ matrix.arch }}
-    # x86_64 on boat-large while the repository is private (see the header).
+    needs: version
+    # x86_64 on boat-xlarge (see the header).
     runs-on: ${{ matrix.runner == 'ubuntu-24.04' && 'boat-xlarge' || matrix.runner }}
     timeout-minutes: 120
     strategy:
@@ -72,31 +139,47 @@ jobs:
           bash pill/scripts/ci/apt-install.sh flex bison bc libelf-dev libssl-dev e2fsprogs build-essential python3
           bash pill/scripts/ci/setup-rust.sh --target "${{ matrix.arch }}-unknown-linux-musl"
           mke2fs -V
-      - name: Version
-        id: version
+      - name: Build both kernels
         env:
-          IN_VERSION: ${{ inputs.version }}
-          IN_EPOCH: ${{ inputs.source_date_epoch }}
-        run: |
-          set -euo pipefail
-          version="$IN_VERSION"
-          [ -n "$version" ] || version="$(sed -n 's/^version = "\(.*\)"/\1/p' pill/Cargo.toml | head -1)"
-          epoch="$IN_EPOCH"
-          [ -n "$epoch" ] || epoch="$(git log -1 --pretty=%ct)"
-          echo "version=${version#v}" >>"$GITHUB_OUTPUT"
-          echo "epoch=$epoch" >>"$GITHUB_OUTPUT"
-      - name: Build twice and compare
-        env:
-          SOURCE_DATE_EPOCH: ${{ steps.version.outputs.epoch }}
-          VERSION: ${{ steps.version.outputs.version }}
+          SOURCE_DATE_EPOCH: ${{ needs.version.outputs.epoch }}
           ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
-          image=pill/crates/node/vm/image
-          bash "$image/kernel/build-kernel.sh" --arch "$ARCH" --out "$RUNNER_TEMP/kernel-a"
-          bash "$image/kernel/build-kernel.sh" --arch "$ARCH" --out "$RUNNER_TEMP/kernel-b"
-          bash "$image/build.sh" --arch "$ARCH" --version "$VERSION" --kernel "$RUNNER_TEMP/kernel-a" --out "$RUNNER_TEMP/a"
-          bash "$image/build.sh" --arch "$ARCH" --version "$VERSION" --kernel "$RUNNER_TEMP/kernel-b" --out "$RUNNER_TEMP/b"
+          for twin in a b; do
+            bash pill/crates/node/vm/image/kernel/build-kernel.sh --arch "$ARCH" --out "$RUNNER_TEMP/kernel-$twin"
+          done
+      - name: Build both roots
+        env:
+          SOURCE_DATE_EPOCH: ${{ needs.version.outputs.epoch }}
+          VERSION: ${{ needs.version.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          root() { # <twin>
+            bash pill/crates/node/vm/image/build.sh --arch "$ARCH" --version "$VERSION" --kernel "$RUNNER_TEMP/kernel-$1" --out "$RUNNER_TEMP/$1" >"$RUNNER_TEMP/$1.log" 2>&1 \
+              || { tail -n 60 "$RUNNER_TEMP/$1.log"; echo "::error::build $1 of the $ARCH guest image failed"; return 1; }
+            tail -n 1 "$RUNNER_TEMP/$1.log"
+          }
+          # At once where there is the memory: each one's guest agent takes
+          # rustc 7 to 8 GB.
+          mem_gb=$(awk '/^MemTotal:/{printf "%d", $2/1048576}' /proc/meminfo)
+          if [ "${mem_gb:-0}" -ge 24 ]; then
+            root a & a=$!
+            root b & b=$!
+            failed=0
+            wait "$a" || failed=1
+            wait "$b" || failed=1
+            [ "$failed" = 0 ]
+          else
+            root a
+            root b
+          fi
+      - name: Compare the two builds
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
           files=(vmlinux rootfs.img manifest.json "pill-vm-image-v$VERSION-linux-$ARCH.tar.gz" "pill-vm-source-v$VERSION-linux-$ARCH.json")
           if [ "$ARCH" = x86_64 ]; then
             files+=(bzImage)
@@ -106,6 +189,7 @@ jobs:
             grep -q "\"bzimage_sha256\": \"$want\"" "$RUNNER_TEMP/a/manifest.json" || { echo "::error::manifest.json does not name bzImage's sum"; exit 1; }
           fi
           for f in "${files[@]}"; do
+            [ -s "$RUNNER_TEMP/a/$f" ] && [ -s "$RUNNER_TEMP/b/$f" ] || { echo "::error::$f is not in both builds"; exit 1; }
             a="$(sha256sum "$RUNNER_TEMP/a/$f" | cut -d' ' -f1)"; b="$(sha256sum "$RUNNER_TEMP/b/$f" | cut -d' ' -f1)"
             echo "$a  $f"
             [ "$a" = "$b" ] || { echo "::error::$f differs between two builds ($a, $b)"; exit 1; }
@@ -117,14 +201,6 @@ jobs:
             ls -l "$RUNNER_TEMP/dist"; du -h --apparent-size "$RUNNER_TEMP/a/rootfs.img"; du -h "$RUNNER_TEMP/a/rootfs.img"
             echo '```'
           } >>"$GITHUB_STEP_SUMMARY"
-      - name: Sources beside the image
-        # The kernel's and every package's sources, mirrored: the GPL's
-        # corresponding source travels with each release's image.
-        env:
-          SOURCE_DATE_EPOCH: ${{ steps.version.outputs.epoch }}
-          VERSION: ${{ steps.version.outputs.version }}
-          ARCH: ${{ matrix.arch }}
-        run: bash pill/crates/node/vm/image/gpl-sources.sh --arch "$ARCH" --version "$VERSION" --out "$RUNNER_TEMP/dist"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: vmimage-${{ matrix.arch }}
