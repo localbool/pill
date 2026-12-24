@@ -3418,6 +3418,36 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A system job's or a consult's Codex run is vouched no git folder and
+    /// granted no host, though its harness's settings name both.
+    #[test]
+    fn a_system_jobs_run_is_vouched_no_git_folder() {
+        use zeron_harness::acp::ANTIGRAVITY_HOST_ACCESS_ENV;
+        use zeron_harness::codex::VOUCHED_GIT_DIR_ENV;
+        const MARKS: [&str; 2] = [VOUCHED_GIT_DIR_ENV, ANTIGRAVITY_HOST_ACCESS_ENV];
+        let (dir, shared, row) = shared_with_agy_thread("vouch-job", "chat-vouch-job");
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../harnesses");
+        let mut codex: pill_proto::wire::HarnessSettings = serde_json::from_str(&std::fs::read_to_string(folder.join("codex.json")).unwrap()).unwrap();
+        codex.models.insert("default".into(), "a-model".into());
+        codex.env.extend(MARKS.map(|mark| (mark.to_owned(), "/set/by/settings".to_owned())));
+        *shared.settings.write().unwrap() = Settings { address: Some("http://hub:1".into()), harnesses: vec![codex], ..Default::default() };
+        for (name, read_only_thread) in [("job", None), ("consult", Some(row.thread.clone()))] {
+            let folder = dir.join("ephemeral").join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            let job = Ephemeral { harness: "codex".into(), token: Some("a-token".into()), folder, read_only_thread, ..Ephemeral::default() };
+            // What the settings name does get as far as the run's extras.
+            let given = shared.before_ephemeral_run("codex", &job).unwrap();
+            shared.set_ephemeral(name, job);
+            let run = shared.before_run("codex", Some(name)).unwrap();
+            for mark in MARKS {
+                assert_eq!(given.env.get(mark).map(String::as_str), Some("/set/by/settings"), "{name}: {mark}");
+                assert!(!run.env.contains_key(mark), "{name}: {mark}");
+            }
+        }
+        drop(shared);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Review 1 P1-1 (#56347): an isolated thread's VM stopped, or Isolated
     /// VMs turned off, between its turn's start and its run (or the engine's
     /// second try of it): the run does not start, here or anywhere, until a

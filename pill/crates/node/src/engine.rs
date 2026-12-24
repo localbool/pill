@@ -3065,6 +3065,31 @@ mod tests {
         }
     }
 
+    /// The git folder a run is vouched for comes only from the node's own
+    /// extras: one left in the request is taken out first.
+    #[tokio::test]
+    async fn a_vouched_git_folder_comes_from_the_node_alone() {
+        use zeron_harness::codex::VOUCHED_GIT_DIR_ENV;
+        struct Vouches;
+        impl RunHook for Vouches {
+            fn before_run(&self, _harness: &str, chat: Option<&str>) -> Result<RunExtras, String> {
+                let mut extras = RunExtras::default();
+                if chat == Some("vouched") {
+                    extras.env.insert(VOUCHED_GIT_DIR_ENV.to_owned(), "/the/nodes".to_owned());
+                }
+                Ok(extras)
+            }
+        }
+        let registry = zeron_engine::registry::HarnessRegistry::new();
+        registry.set_run_environment(Arc::new(Hooked::new(Arc::new(Vouches))));
+        for (chat, vouched) in [("thread", None), ("vouched", Some("/the/nodes"))] {
+            let mut request: zeron_proto::RunRequest = serde_json::from_value(json!({ "prompt": "", "model": null, "reasoning": null, "cwd": "/", "sandbox": "workspace-write", "resume": null })).unwrap();
+            request.env.insert(VOUCHED_GIT_DIR_ENV.to_owned(), "/the/requests".to_owned());
+            registry.prepare_run(zeron_engine::HarnessId::Codex, Some(chat), &mut request).await.unwrap();
+            assert_eq!(request.env.get(VOUCHED_GIT_DIR_ENV).map(String::as_str), vouched, "{chat}");
+        }
+    }
+
     /// Which program a harness is started by is the node's to say, and only for
     /// a run in an Isolated VM: a request's, or a setting's of a run that has no
     /// VM, never is.

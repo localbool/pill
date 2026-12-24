@@ -782,13 +782,19 @@ pub(crate) fn repo_root_of_worktree(at: &Path) -> Option<PathBuf> {
     Some(repo_root_of_common(&common))
 }
 
-/// The git folder of the worktree the node made at `tree`, when every record
-/// of it agrees: the `.git` in it, the pin beside it, git's own record in
-/// that git folder ([`pill_git_confine::find_repo`] holds the three to each
-/// other), and the repository the node noted it was made from (`repo_root`,
-/// in its own store, where nothing in a thread writes). `None` for anything
-/// else. No git is run.
+/// The git folder of the worktree the node made at `tree` (a folder, not a
+/// link), when every record there is of it agrees: the `.git` in it and git's
+/// own record in that git folder ([`pill_git_confine::find_repo`] holds the
+/// two to each other), and the repository the node noted it was made from
+/// (`repo_root`, in its own store, where nothing in a thread writes). The pin
+/// beside it ([`worktree_common_pin`]) must agree too where there is one. One
+/// that is not there is no refusal: a worktree made before the node pinned
+/// them has none, nor has one whose pin could not be written, and the node's
+/// note says the same. `None` for anything else. No git is run.
 pub(crate) fn vouched_common(tree: &Path, repo_root: &Path) -> Option<PathBuf> {
+    if !tree.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+        return None;
+    }
     let repo_at = |at: &Path| pill_git_confine::find_repo(at).ok().flatten();
     let made = repo_at(tree)?;
     let is_its_own = made.work_tree.is_some() && made.work_tree == tree.canonicalize().ok();
@@ -1836,8 +1842,9 @@ exit $status
         path
     }
 
-    /// A worktree's git folder is vouched for while the node's note, the pin,
-    /// git's own record and the worktree's `.git` all name one repository.
+    /// A worktree's git folder is vouched for while the node's note, git's own
+    /// record, the worktree's `.git` and the pin, where there is one, all name
+    /// one repository.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_worktrees_git_folder_is_vouched_for_only_where_every_record_agrees() {
@@ -1866,6 +1873,10 @@ exit $status
         assert_eq!(vouched_common(&repo, &repo), None, "a checkout, not a worktree");
         std::fs::create_dir(at.join("sub")).unwrap();
         assert_eq!(vouched_common(&at.join("sub"), &repo), None, "a folder in one");
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&at, &link).unwrap();
+        assert_eq!(vouched_common(&link, &repo), None, "a link to one");
+        assert_eq!(vouched_common(&root.join("gone"), &repo), None, "nothing there");
         // Its `.git` pointed at another worktree's record, of its own
         // repository and of another, and at a repository whole.
         let dot_git = std::fs::read(at.join(".git")).unwrap();
@@ -1877,9 +1888,15 @@ exit $status
         assert_eq!(vouched_common(&at, &other), None);
         std::fs::write(at.join(".git"), dot_git).unwrap();
         assert_eq!(vouched_common(&at, &repo), Some(common.clone()));
-        // Its pin saying another.
-        std::fs::write(worktree_common_pin(&at), format!("{}\n", other.join(".git").display())).unwrap();
-        assert_eq!(vouched_common(&at, &repo), None);
+        // Its pin saying another, or nothing.
+        for pin in [format!("{}\n", other.join(".git").display()), String::new()] {
+            std::fs::write(worktree_common_pin(&at), pin).unwrap();
+            assert_eq!(vouched_common(&at, &repo), None);
+        }
+        // No pin: the node's note is held to all the same.
+        std::fs::remove_file(worktree_common_pin(&at)).unwrap();
+        assert_eq!(vouched_common(&at, &repo), Some(common.clone()));
+        assert_eq!(vouched_common(&at, &other), None, "no pin, and made from another repository, the node says");
         let _ = std::fs::remove_dir_all(&root);
     }
 
