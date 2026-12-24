@@ -1362,6 +1362,9 @@ fn a_waking_threads_request_is_waited_for_over_the_link_once() {
 
         turns.end_turn(&one);
         world.served().ask_again(&thread_id(1));
+        // Told over the link: a request sent before the gateway let go of
+        // what it held would still be the open turn's, and served.
+        assert!(within(3_000, || world.link().tokens == 0).await);
         let began = Instant::now();
         let mut asking = std::pin::pin!(ask_messages(world.addr, &one, true));
         let reply = loop {
