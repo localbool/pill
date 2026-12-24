@@ -581,6 +581,7 @@ pub(crate) fn index(conn: &Connection, actor: &Actor, args: &ThreadsIndexArgs, n
                 role: role_ref(conn, &mut cache, &row.role)?,
                 status: status_of(&reg.state),
                 state: reg.state.clone(),
+                hidden_check_in: row.origin.is_hidden_hub(),
                 can_ask_peer,
                 stale,
                 registered_at: reg.registered_at,

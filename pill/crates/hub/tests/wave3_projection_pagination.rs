@@ -541,8 +541,11 @@ async fn threads_index_pages_brief_entries_by_the_records_own_cursor() {
     let briefly = read(&hub, now, &me, "threads.index", json!({ "fields": ["thread", "history"], "view": "brief" })).await;
     assert!(briefly["note"].as_str().unwrap().contains("`history` is in a full entry only"), "{briefly}");
     // The keys `fields` is checked against are a full entry's own.
+    // `hidden_check_in` alone is left out where false (Hill-Climb #5a).
     let entry = theirs["threads"][0].as_object().unwrap();
     let mut keys: Vec<&str> = entry.keys().map(String::as_str).collect();
+    assert!(!keys.contains(&"hidden_check_in"), "0 B on a thread that is none: {entry:?}");
+    keys.push("hidden_check_in");
     keys.sort_unstable();
     let mut declared = pill_hub::registry::INDEX_ENTRY_KEYS.to_vec();
     declared.sort_unstable();

@@ -461,7 +461,7 @@ fn index_page(out: &mut Value, mut entries: Vec<Value>, threads: &[pill_proto::r
 /// The keys of a thread's entry in the index ([`pill_proto::reads::IndexEntry`]),
 /// as `fields` names them: held equal to the entry's own fields by a test.
 pub const INDEX_ENTRY_KEYS: &[&str] = &[
-    "thread", "project", "project_name", "role", "status", "state", "can_ask_peer", "stale", "registered_at", "updated_at", "verified_at", "finished_at", "stood_down_for", "lineage", "current", "history", "history_total", "source",
+    "thread", "project", "project_name", "role", "status", "state", "hidden_check_in", "can_ask_peer", "stale", "registered_at", "updated_at", "verified_at", "finished_at", "stood_down_for", "lineage", "current", "history", "history_total", "source",
 ];
 
 /// What a brief entry says of its lineage instead (`projection::brief_index_entry`).
@@ -6962,6 +6962,32 @@ mod tests {
             assert_eq!(note.contains("view=\"brief\""), agent && (fields.is_empty() || full_current), "{case}: {note}");
             out["threads"] = Value::Array(kept);
             assert!(out.to_string().len() <= cap, "{case}: {} B", out.to_string().len());
+        }
+    }
+
+    /// Hill-Climb #5a: a thread's default (brief) page keeps the marker of
+    /// a hidden check-in, and says nothing of it on any other thread;
+    /// `fields` may name it.
+    #[test]
+    fn a_brief_threads_index_page_marks_a_hidden_check_in_alone() {
+        let entry = |id: &str, hidden: bool| {
+            json!({
+                "thread": id, "project": null, "role": null, "status": "idle", "state": "warm", "hidden_check_in": hidden, "can_ask_peer": false, "stale": false,
+                "registered_at": 1, "updated_at": 1, "verified_at": 1,
+                "lineage": { "root": id, "depth": 0, "origin_kind": "hub" },
+                "current": { "seq": 1, "at": 1, "title": "Hive", "short_desc": "d", "focus_paths": [], "reason": "initial" },
+                "history": [], "history_total": 1, "source": { "context": "project", "label": "[Project]" },
+            })
+        };
+        let threads: Vec<pill_proto::reads::IndexEntry> =
+            [("thr_01M9JVDZAA4TWNQYDY8P0BV001", true), ("thr_01M9JVDZAA4TWNQYDY8P0BV002", false)].iter().map(|(id, hidden)| serde_json::from_value(entry(id, *hidden)).unwrap()).collect();
+        let entries = || threads.iter().map(|entry| serde_json::to_value(entry).unwrap()).collect::<Vec<Value>>();
+        for fields in [vec![], vec!["thread".to_owned(), "hidden_check_in".to_owned()]] {
+            let mut out = json!({});
+            let kept = index_page(&mut out, entries(), &threads, None, &fields, true).unwrap();
+            assert_eq!(kept[0]["hidden_check_in"], json!(true), "{fields:?}: {}", kept[0]);
+            assert!(kept[1].get("hidden_check_in").is_none(), "{fields:?}: {}", kept[1]);
+            assert!(out.get("unknown_fields").is_none(), "{fields:?}: {out}");
         }
     }
 

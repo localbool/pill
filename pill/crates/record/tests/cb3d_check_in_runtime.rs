@@ -1112,6 +1112,40 @@ fn handing_an_outcome_to_a_hidden_check_in_says_to_start_a_fresh_hive_thread() {
     assert_eq!(w.store.find::<Outcome>(outcome.as_str()).unwrap().unwrap().keeper, None, "kept by none");
 }
 
+/// Hill-Climb #5a: a hidden check-in is in `threads_index` only once it
+/// registers itself (the record never registers one), and is marked there
+/// as what a handover refuses, so an agent picking a keeper from the index
+/// can tell it apart. No other entry carries the key (0 B).
+#[test]
+fn the_index_marks_a_hidden_check_in_an_outcome_is_not_handed_to() {
+    let mut w = World::new();
+    let (project, outcome, workhorse, hive) = launch(&mut w);
+    let hidden = hidden_hive(&mut w, &project, &workhorse, &hive);
+    let args: pill_proto::reads::ThreadsIndexArgs = serde_json::from_value(json!({ "project": project, "role": "hive" })).unwrap();
+    let before = w.store.threads_index(&w.member(), &args, w.now).unwrap();
+    assert!(before.threads.iter().all(|t| t.thread != hidden), "not registered by the record: {before:?}");
+    for thread in [&hidden, &hive] {
+        w.ok(World::agent(thread), command("thread.register", json!({ "title": "Coordinating", "short_desc": "Coordinating the press kit." })));
+    }
+    let index = w.store.threads_index(&w.member(), &args, w.now).unwrap();
+    let marked = |id: &ThreadId| index.threads.iter().find(|t| &t.thread == id).unwrap_or_else(|| panic!("{id} is listed: {index:?}")).hidden_check_in;
+    assert!(marked(&hidden), "{index:?}");
+    assert!(!marked(&hive), "{index:?}");
+    for entry in &index.threads {
+        let said = serde_json::to_value(entry).unwrap();
+        assert_eq!(said.get("hidden_check_in"), entry.hidden_check_in.then_some(&json!(true)), "{said}");
+        // An entry from a hub that does not say it reads as unmarked.
+        let mut old = said.clone();
+        old.as_object_mut().unwrap().remove("hidden_check_in");
+        assert!(!serde_json::from_value::<pill_proto::reads::IndexEntry>(old).unwrap().hidden_check_in);
+    }
+    // The marker says what the handover does: refused there, taken here.
+    let member = w.member();
+    let refused = w.refused(member, Command::OutcomeHandOver(OutcomeHandOver { outcome: outcome.clone(), to: hidden, why: "It runs this now.".into() }));
+    assert!(matches!(&refused, Rejected::Invalid { reason } if reason.starts_with("a hidden Hive check-in keeps no outcome")), "{refused:?}");
+    assert_eq!(member_hands(&mut w, &outcome, &hive), Output::Done);
+}
+
 // --------------------------- CB-4 Step 4: the rules page, said whole each time
 
 /// The project's `rules` page as it stands.

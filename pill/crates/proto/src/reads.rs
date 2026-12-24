@@ -242,6 +242,10 @@ pub struct IndexEntry {
     pub status: IndexStatusFilter,
     /// The thread's state: `running`, `warm`, `archived`...
     pub state: String,
+    /// One of the hub's own hidden check-ins, which keeps no outcome
+    /// (`outcome_hand_over` to it is refused). Left out when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden_check_in: bool,
     /// Whether the caller may ask it a question with `thread_ask_peer`
     /// now: it is not the caller and not archived.
     pub can_ask_peer: bool,
