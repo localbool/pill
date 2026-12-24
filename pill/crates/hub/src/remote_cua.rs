@@ -92,6 +92,9 @@ struct Hosted {
 struct Link {
     /// A cloud sandbox's link, and the thread it was dialled for.
     sandbox: Option<ThreadId>,
+    /// The connection that said it speaks it: what it may drive is told on
+    /// that one alone.
+    conn: u64,
 }
 
 #[derive(Default)]
@@ -131,8 +134,16 @@ impl Router {
         self.me.get().and_then(Weak::upgrade)
     }
 
+    /// Held, only the outbox's own lock is taken ([`crate::outbox::Outbox`]).
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Tests only: the connection `link` is kept under among those told what
+    /// they may drive, if it is.
+    #[cfg(test)]
+    pub(super) fn kept_on(&self, link: &NodeId) -> Option<u64> {
+        self.state().links.get(link).map(|kept| kept.conn)
     }
 
     /// The machines a link may drive are worked out again soon.
@@ -322,18 +333,22 @@ impl Inner {
         nodes
     }
 
-    /// A link welcomed: one that speaks remote computer use is told the
-    /// machines it may drive now, before anything else is sent it that
+    /// A link welcomed on `conn`: one that speaks remote computer use is told
+    /// the machines it may drive now, before anything else is sent it that
     /// could start a turn (`sandbox`: the thread a cloud sandbox's link was
     /// dialled for), so a harness started by its first turn is given
-    /// `pill_cua` already.
-    pub(super) async fn remote_cua_link_up(&self, link: &NodeId, features: &[String], sandbox: Option<&ThreadId>) {
+    /// `pill_cua` already. Nothing once a newer connection took its place, or
+    /// it ended.
+    pub(super) async fn remote_cua_link_up(&self, link: &NodeId, conn: u64, features: &[String], sandbox: Option<&ThreadId>) {
         if !features.iter().any(|f| f == REMOTE_CUA_FEATURE) {
             return;
         }
         {
             let mut state = self.remote_cua.state();
-            state.links.insert(link.clone(), Link { sandbox: sandbox.cloned() });
+            if self.outbox.connection(link) != Some(conn) || state.links.get(link).is_some_and(|had| conn < had.conn) {
+                return;
+            }
+            state.links.insert(link.clone(), Link { sandbox: sandbox.cloned(), conn });
             // A new connection is told again.
             state.sent.remove(link);
         }
@@ -729,6 +744,8 @@ impl Inner {
                 Ok((store.all::<Node>()?, store.all::<Place>()?, of_links))
             })
             .await;
+        #[cfg(test)]
+        self.outbox.paused(super::CUA_TARGETS_READ).await;
         let Ok((nodes, places, of_links)) = read else { return };
         let nodes = self.remote_cua_fresh(nodes);
         let online = |id: &NodeId| self.remote_cua_speaks(id);
@@ -753,11 +770,21 @@ impl Inner {
                 let targets = able.iter().filter(|n| n.id != link).map(|n| info_of(n, &places)).collect();
                 CuaTargets { targets, this: nodes.iter().find(|n| n.id == link).map(|n| info_of(n, &places)) }
             };
-            if self.remote_cua.state().sent.get(&link) == Some(&told) {
-                continue;
+            // Worked out for the connection it had as this began: one that
+            // took its place since is told by its own link-up, and may take
+            // none of it.
+            let kept = |state: &State| state.links.get(&link).is_some_and(|now| now.conn == kind.conn);
+            {
+                let state = self.remote_cua.state();
+                if !kept(&state) || state.sent.get(&link) == Some(&told) {
+                    continue;
+                }
             }
-            if self.outbox.send(&link, &HubFrame::CuaTargets(told.clone())) {
-                self.remote_cua.state().sent.insert(link, told);
+            if self.outbox.send_on(&link, kind.conn, &HubFrame::CuaTargets(told.clone())) {
+                let mut state = self.remote_cua.state();
+                if kept(&state) && self.outbox.connection(&link) == Some(kind.conn) {
+                    state.sent.insert(link.clone(), told);
+                }
             }
         }
     }

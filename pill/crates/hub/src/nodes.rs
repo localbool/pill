@@ -34,7 +34,7 @@ use tokio_tungstenite::tungstenite::Message;
 use crate::clock::Clock;
 use crate::files::ManagedMark;
 use crate::keys::{Admit, Keys};
-use crate::outbox::{Acks, Out, Outbox, Speaks};
+use crate::outbox::{Acks, Out, Outbox, Put, Speaks, NEWER_CONNECTION};
 use crate::runner::delegation::CallSummary;
 use crate::runner::Msg;
 use crate::settings::NodeSettings;
@@ -338,6 +338,11 @@ struct Inner {
     /// ends last ([`Inner::link_went_away`]). Never a paired node, even one
     /// that runs in a cloud sandbox.
     links_put: Mutex<HashSet<NodeId>>,
+    /// As [`Inner::links_put`], the paired nodes whose line was put
+    /// ([`Inner::note_and_put`]): each owes the runner a [`Msg::NodeDown`],
+    /// shown connected or not, said by whichever of its connections ends
+    /// last ([`Inner::went_away`]). Changed under [`Inner::noting`] alone.
+    nodes_put: Mutex<HashSet<NodeId>>,
     /// Tests only: how long taking each frame read from a node waits first,
     /// in milliseconds, so a reader is held up on it.
     #[cfg(test)]
@@ -1737,6 +1742,7 @@ impl Nodes {
                 open_actions: Mutex::default(),
                 noting: Mutex::default(),
                 links_put: Mutex::default(),
+                nodes_put: Mutex::default(),
                 #[cfg(test)]
                 slow_take_ms: AtomicU64::new(0),
                 #[cfg(test)]
@@ -1921,12 +1927,19 @@ impl Nodes {
     /// serving, should it still be ending, finds its end said. Its drops
     /// for gaps go with it: kept across its own ends while they count,
     /// they have nothing to count for now.
+    ///
+    /// One step under [`Inner::noting`]: a connection of it still on its way
+    /// in finds it let go, and never puts its line ([`Inner::put_link`]).
     pub(crate) fn forget_sandbox(&self, link: &NodeId, why: &str) {
-        self.inner.outbox.forget_sandbox(link, why);
-        if !self.inner.closing() {
-            self.inner.link_went_away(link);
+        let inner = &self.inner;
+        let _noting = inner.noting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        inner.outbox.forget_sandbox(link, why);
+        if !inner.closing() {
+            inner.link_went_away_locked(link);
         }
-        self.inner.gap_closes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(link);
+        inner.link_features.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(link);
+        inner.sandbox_features.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(link);
+        inner.gap_closes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(link);
     }
 
     /// The harnesses' grants, once the hub has set them.
@@ -2834,14 +2847,19 @@ impl Inner {
                 continue;
             }
             let watched = watched_of(&threads, |thread| lines.watching(thread));
-            if self.cua_watch_sent.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&node) == Some(&watched) {
+            // Held from here until it is noted: a newer connection put
+            // meanwhile forgets what the one before it was told
+            // ([`Inner::note_and_put`]) only after that is noted, never
+            // between the two. Only the outbox's own lock is taken under it.
+            let mut sent = self.cua_watch_sent.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if sent.get(&node) == Some(&watched) {
                 continue;
             }
             // Kept as told only once it went: a tick while the node's line
             // is being set up again (after its hello, before its outbox) is
             // tried again on the next one.
             if self.outbox.send(&node, &HubFrame::CuaWatch(pill_proto::wire::CuaWatch { threads: watched.clone() })) {
-                self.cua_watch_sent.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node, watched);
+                sent.insert(node, watched);
             }
         }
     }
@@ -2915,6 +2933,13 @@ impl Inner {
     /// Serves one node's connection. `from` names where it came from (the
     /// remote address, or `local`), for the limit on join attempts.
     async fn serve(self: Arc<Self>, stream: Box<dyn Line>, from: String) {
+        // Numbered before its WebSocket opens, and so before it can say
+        // hello. A node has one connection at a time and may give this one
+        // up at any point after that, its welcome not come in time or never
+        // waited for: the one it dials next always has a higher number,
+        // however long this one is held up here
+        // ([`crate::outbox::Put::Superseded`]).
+        let conn = self.next_conn.fetch_add(1, Ordering::AcqRel);
         // Counted below the WebSocket (TCP, or the local socket): how its
         // writes are timed, and how a large frame arriving slowly is told
         // from silence.
@@ -3042,8 +3067,6 @@ impl Inner {
         // has none: what an earlier version said is not kept as if it
         // still held.
         let computer_use = speaks.computer_use;
-        // A new connection: what is watched is said to it again.
-        self.cua_watch_sent.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&node);
         match (hello.computer_use.clone(), computer_use) {
             (Some(report), true) => self.cua_reported(&node, report),
             (_, false) => self.cua_reported(&node, pill_proto::cua::ComputerUseStatus { available: false, last_error: Some(TOO_OLD_FOR_CUA.into()), ..Default::default() }),
@@ -3077,6 +3100,8 @@ impl Inner {
             }
             None => (0, String::new()),
         };
+        #[cfg(test)]
+        self.outbox.paused(BEFORE_WELCOME).await;
         let features_now = features.clone();
         // It takes lists of tools by hash.
         let catalogs = features.iter().any(|f| f == TOOL_CATALOG_FEATURE);
@@ -3117,7 +3142,6 @@ impl Inner {
             }
             _ => None,
         };
-        let conn = self.next_conn.fetch_add(1, Ordering::AcqRel);
         // Bounded: a node that stops reading is cut off, not let grow the
         // hub without end.
         let (line, rx) = self.outbox.line();
@@ -3149,11 +3173,19 @@ impl Inner {
         // on them (`takes_*`) asked the moment the node shows connected is
         // never refused as if it ran an older pill.dev, nor let through to a
         // server of another project's.
-        self.note_and_put(&node, conn, line.clone(), noted.then(|| Noted { features: &features_now, sandbox: hello.sandbox.is_some(), row }));
-        // Again now that its line is in: a tick between the clear above
-        // and `put` may have sent a `CuaWatch` into the old, half-open line
-        // and kept it as told, so this connection would never be told it.
-        self.cua_watch_sent.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&node);
+        #[cfg(test)]
+        self.outbox.paused(BEFORE_PUT).await;
+        let put = self.note_and_put(&node, conn, line.clone(), noted.then(|| Noted { features: &features_now, sandbox: hello.sandbox.is_some(), row }));
+        // The node dialled again since this connection's welcome: told so by
+        // the writer already running, with nothing noted, shown, asked or
+        // said of it. What the newer one did, and its end, are its own.
+        if !put.installed() {
+            drop(line);
+            if tokio::time::timeout(Duration::from_secs(5), &mut writer).await.is_err() {
+                writer.abort();
+            }
+            return;
+        }
         // A move or a drain that began since the hello did not see this
         // connection. A drain lets it on, to be told and read until it
         // closes; a move ends it here.
@@ -3304,9 +3336,13 @@ impl Inner {
         if let Some(said) = &shown {
             self.link_up(&node, conn, said, None, hello.sandbox.is_some()).await;
         }
+        // One never shown, or replaced or ended since, starts none of what
+        // follows: the newer one's own welcome does, and a node that is away
+        // has nothing to be asked.
+        let present = || shown.is_some() && self.outbox.connection(&node) == Some(conn);
         // Its connected built-ins checked at the versions this hub pins:
         // never on a machine a sandbox provider started.
-        if hello.sandbox.is_none() && !self.outbox.is_sandbox_link(&node) {
+        if hello.sandbox.is_none() && !self.outbox.is_sandbox_link(&node) && present() {
             if let Some(reconciler) = self.integration_reconciler.get().and_then(std::sync::Weak::upgrade) {
                 reconciler.node_up(&node);
             }
@@ -3314,7 +3350,7 @@ impl Inner {
         // Its threads' sessions a retention purge could not reach while it
         // was away: asked of it again now.
         let way = self.staging.get().map(|(way, _)| way.clone()).or_else(|| self.skills.get().map(|(way, _)| way.clone()));
-        if let Some(way) = way.and_then(|way| way.upgrade()) {
+        if let Some(way) = way.and_then(|way| way.upgrade()).filter(|_| present()) {
             crate::retention::on_node_welcomed(&way, &node);
         }
         // A harness the record names that this node has not installed, by
@@ -3330,38 +3366,44 @@ impl Inner {
         // place. Replaced or dropped since it was shown (during the awaits
         // above): what they put in place for it goes again, but for what the
         // newer connection said it takes.
-        if shown.is_some() {
+        let said_up = shown.is_some() && {
             let _noting = self.noting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if self.outbox.connection(&node) != Some(conn) {
-                self.undo_overtaken_link_up(&node);
-            } else {
+            let up = self.outbox.connection(&node) == Some(conn);
+            if up {
                 let _ = self.runner.send(Msg::NodeUp { node: node.clone(), conn, live, speaks, await_word_conn: awaited.then_some(conn) });
+            } else {
+                self.undo_overtaken_link_up(&node);
             }
-        }
-        // Its watchers are said afresh on every welcome: it stopped them
-        // when its last connection ended.
-        if let Some(actions) = self.page_actions.get().and_then(std::sync::Weak::upgrade) {
-            actions.node_up(node.clone());
-        }
-        if let Some(routines) = self.routines.get() {
-            let _ = routines.send(crate::routines::Msg::NodeUp);
-        }
-        // The jobs it runs, against those the record has: each side is
-        // put right.
-        if let (Some(jobs), Some(mark)) = (self.files.jobs().cloned(), jobs_mark) {
-            let (on, running) = (node.clone(), hello.jobs.clone());
-            tokio::spawn(async move { jobs.reconnected_after(jobs_before, LANES_BEFORE_HELLO, &on, running, mark).await });
-        }
-        // A node first seen since the hub started (just paired, most
-        // often) is asked what it has, for first run to confirm: unless,
-        // by the time the task runs, it has answered or is on a look
-        // already (a client's `found` asked first), checked under the
-        // lock a look starts under, so it is never asked twice by this look.
-        if self.setup.last(&node).is_none() {
-            let (setup, outbox, looked) = (self.setup.clone(), self.outbox.clone(), node.clone());
-            tokio::spawn(async move {
-                let _ = setup.look_if_none(&outbox, &looked, Vec::new()).await;
-            });
+            up
+        };
+        // All that its coming back starts, only once it is said up: what an
+        // overtaken connection's hello held is not how the node is now.
+        if said_up {
+            // Its watchers are said afresh on every welcome: it stopped them
+            // when its last connection ended.
+            if let Some(actions) = self.page_actions.get().and_then(std::sync::Weak::upgrade) {
+                actions.node_up(node.clone());
+            }
+            if let Some(routines) = self.routines.get() {
+                let _ = routines.send(crate::routines::Msg::NodeUp);
+            }
+            // The jobs it runs, against those the record has: each side is
+            // put right.
+            if let (Some(jobs), Some(mark)) = (self.files.jobs().cloned(), jobs_mark) {
+                let (on, running) = (node.clone(), hello.jobs.clone());
+                tokio::spawn(async move { jobs.reconnected_after(jobs_before, LANES_BEFORE_HELLO, &on, running, mark).await });
+            }
+            // A node first seen since the hub started (just paired, most
+            // often) is asked what it has, for first run to confirm: unless,
+            // by the time the task runs, it has answered or is on a look
+            // already (a client's `found` asked first), checked under the
+            // lock a look starts under, so it is never asked twice by this look.
+            if self.setup.last(&node).is_none() {
+                let (setup, outbox, looked) = (self.setup.clone(), self.outbox.clone(), node.clone());
+                tokio::spawn(async move {
+                    let _ = setup.look_if_none(&outbox, &looked, Vec::new()).await;
+                });
+            }
         }
 
         let lanes = Lanes::start(&self, &node, &sent);
@@ -3574,6 +3616,14 @@ impl Inner {
         allow_older: bool,
         release: &str,
     ) -> String {
+        // Numbered as it is dialled, before anything is read of it, as a
+        // node's connection is.
+        let conn = self.next_conn.fetch_add(1, Ordering::AcqRel);
+        // Its line is put only while the link is still the hub's
+        // ([`Inner::put_link`]): it is registered before it is dialled, so
+        // one that is not by then was let go meanwhile. Unit tests that
+        // serve a link they never registered are let through.
+        let registered = !cfg!(test) || self.outbox.is_sandbox_link(&link);
         let (mut sink, mut source) = socket.split();
         let first = tokio::time::timeout(self.hello, async {
             loop {
@@ -3624,7 +3674,6 @@ impl Inner {
         // it does is not taken, whatever its hello says.
         // Nor syncs a password manager or fills a login (VS-1).
         features.retain(|f| f != pill_proto::vault::VAULT_CARD_FILL_FEATURE && f != pill_proto::vault::VAULT_SYNC_FEATURE && f != pill_proto::vault::VAULT_LOGIN_FILL_FEATURE);
-        let link_said = features.clone();
         // What it reads and does, kept with its line as a node's is.
         let speaks = Speaks::of(&features).in_sandbox();
         // It takes lists of tools by hash.
@@ -3655,8 +3704,10 @@ impl Inner {
             }
             None => (0, String::new()),
         };
-        // Kept for [`Nodes::says_now`] once the link is in, and for its
-        // link-up below.
+        #[cfg(test)]
+        self.outbox.paused(BEFORE_WELCOME).await;
+        // Kept for [`Nodes::says`] and [`Nodes::says_now`] once the link is
+        // in, and for its link-up below.
         let link_features = features.clone();
         let Ok(text) = serde_json::to_string(&HubFrame::Welcome(Welcome { wire, features, have, sources: Vec::new(), retry: Vec::new(), usage, usage_epoch, restored: self.transcripts.recent_restore() })) else {
             return refused(welcomed, "the welcome could not be written".into());
@@ -3670,7 +3721,6 @@ impl Inner {
                 return refused(welcomed, format!("{SANDBOX_TOOK_NO_WELCOME} {} ms", write_timeout.as_millis()));
             }
         }
-        let conn = self.next_conn.fetch_add(1, Ordering::AcqRel);
         let (line, rx) = self.outbox.line();
         let line = line.speaking(speaks);
         let _open = Open::new(&self);
@@ -3684,18 +3734,26 @@ impl Inner {
         // a node's does: the settings and `NodeUp` burst below are drained
         // as they come, never left to fill its queue unread.
         let mut writer = tokio::spawn(write_out_within(link.clone(), sink, rx, line.acks.clone(), catalogs, sent.clone(), pings.clone(), progress.clone(), write_timeout));
-        // What it says, read from here on ([`Nodes::says`], [`Nodes::says_now`]): before
-        // its line is routable, and so before anything its link-up starts
-        // may ask. Kept under this connection's number: an older one's end
-        // lets go of its own alone.
-        self.link_features.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(link.clone(), (conn, link_said));
-        self.sandbox_features.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(link.clone(), (conn, link_features.clone()));
-        // Its files are read as a machine's are: volumes, Quick Go-To,
-        // recent files, noted with its line as a node's are
-        // ([`Inner::put_link`]). A sandbox's desktop is no one's: never
-        // a path shown on it. The hub dialled it itself: no row says whose
+        #[cfg(test)]
+        self.outbox.paused(BEFORE_PUT).await;
+        // What it says is noted with its line, for [`Nodes::says`] and
+        // [`Nodes::says_now`]. Its files are read as a machine's are:
+        // volumes, Quick Go-To, recent files, noted with its line as a
+        // node's are ([`Inner::put_link`]). A sandbox's desktop is no one's:
+        // never a path shown on it. The hub dialled it itself: no row says whose
         // it is, and it is no Agent-Managed server.
-        self.put_link(&link, conn, line.clone(), Noted { features: &hello.features, sandbox: true, row: None });
+        let put = self.put_link(&link, conn, line.clone(), registered, &link_features, Noted { features: &hello.features, sandbox: true, row: None });
+        // Dialled again since its welcome, or let go: told so by its writer,
+        // with nothing kept or said of it, as a node's is. Whoever waits on
+        // it hears its link broke.
+        if !put.installed() {
+            drop(line);
+            let why = refused(welcomed, SANDBOX_LINK_BROKE_BEFORE_WELCOME.into());
+            if tokio::time::timeout(Duration::from_secs(5), &mut writer).await.is_err() {
+                writer.abort();
+            }
+            return why;
+        }
         #[cfg(test)]
         {
             let pause = self.after_link_put.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
@@ -4136,12 +4194,12 @@ impl Inner {
         if self.outbox.connection(id) != Some(conn) {
             return;
         }
-        self.remote_cua_link_up(id, said, thread).await;
+        self.remote_cua_link_up(id, conn, said, thread).await;
         // One that does not speak them was let go of above, under the lock:
         // never here, where it might be a newer connection's.
         let Some(mcp) = self.mcp.get().filter(|_| said.iter().any(|f| f == pill_proto::wire::HUB_MCP_PROXY_FEATURE)) else { return };
         if self.outbox.connection(id) == Some(conn) {
-            mcp.link_up(id, said, sandbox).await;
+            mcp.link_up(id, conn, said, sandbox).await;
         }
     }
 
@@ -4172,15 +4230,23 @@ impl Inner {
     /// All of it under [`Inner::noting`], where a newer connection's line is
     /// put and shown: a node that dialled again since its line was taken
     /// stays as that connection has it, whose own end (or its being turned
-    /// away) says so in its turn. Said once for each time the node showed
-    /// connected, whichever of its connections' ends comes here first. A
+    /// away) says so in its turn. Said to the runner once for each time the
+    /// node had a line ([`Inner::nodes_put`]), one that ended before it was
+    /// shown too: the runner may have passed over an older one's end while
+    /// that line was routable. One away all along stays away since it was,
+    /// and its routines, never told it came, are not told it went. A
     /// revoke tells the runner itself besides (`Command::NodeRevoke`), at
     /// once and for a node with no line too: the runner takes a second
     /// `NodeDown` as the same going away, its time away counted from the
     /// last.
     fn went_away(&self, node: &NodeId) {
         let _noting = self.noting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if self.outbox.holds_line(node) || self.shown_away(node) {
+        if self.outbox.holds_line(node) {
+            return;
+        }
+        let owed = self.nodes_put.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(node);
+        let was_shown = !self.shown_away(node);
+        if !was_shown && !owed {
             return;
         }
         self.remote_cua_link_down(node);
@@ -4194,13 +4260,15 @@ impl Inner {
         // P2-2): it only reads, so its pool's next machine may take it.
         self.files.give_up_vault_pulls(node);
         let at = self.clock.now();
-        self.with_now(node, |now| {
-            now.connected = false;
-            now.away_since = Some(at);
-            now.last_seen = Some(at);
-        });
-        if let Some(routines) = self.routines.get() {
-            let _ = routines.send(crate::routines::Msg::NodeDown(node.clone()));
+        if was_shown {
+            self.with_now(node, |now| {
+                now.connected = false;
+                now.away_since = Some(at);
+                now.last_seen = Some(at);
+            });
+            if let Some(routines) = self.routines.get() {
+                let _ = routines.send(crate::routines::Msg::NodeDown(node.clone()));
+            }
         }
         let _ = self.runner.send(Msg::NodeDown { node: node.clone(), at });
     }
@@ -4347,23 +4415,55 @@ impl Inner {
     /// ([`Inner::note_managed`]). One step under [`Inner::noting`], so a
     /// line is never routable ([`Outbox::connected`]) before they are
     /// noted, and a connection turned away or ended meanwhile never lets
-    /// go of what this one noted. `true` when it took the place of a
-    /// connection the node had.
-    fn note_and_put(&self, node: &NodeId, conn: u64, line: crate::outbox::Line, noted: Option<Noted<'_>>) -> bool {
+    /// go of what this one noted. From the same step on, a paired node's end
+    /// is owed to the runner ([`Inner::nodes_put`]), and what is watched of
+    /// its desktop is to be said to it again.
+    ///
+    /// Nothing at all of a connection no newer than one the node has had
+    /// ([`crate::outbox::Put::Superseded`]): its line is told to close.
+    fn note_and_put(&self, node: &NodeId, conn: u64, line: crate::outbox::Line, noted: Option<Noted<'_>>) -> Put {
         let _noting = self.noting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.put_noted(node, conn, line, noted)
+        let paired = noted.is_some();
+        let put = self.put_noted(node, conn, line, noted);
+        if put.installed() {
+            if paired {
+                self.nodes_put.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone());
+            }
+            self.cua_watch_sent.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(node);
+        }
+        put
     }
 
-    /// As [`Inner::note_and_put`], of a cloud sandbox's link: from the same
-    /// step on, its end is owed to the runner ([`Inner::links_put`]).
-    fn put_link(&self, link: &NodeId, conn: u64, line: crate::outbox::Line, noted: Noted<'_>) {
+    /// As [`Inner::note_and_put`], of a cloud sandbox's link, with what it
+    /// says (`said`), kept under this connection's number: an older one's
+    /// end lets go of its own alone. From the same step on, its end is owed
+    /// to the runner ([`Inner::links_put`]). Nothing of one let go since it
+    /// was dialled (`registered`: it was the hub's then), whose sandbox is
+    /// gone ([`Nodes::forget_sandbox`]).
+    fn put_link(&self, link: &NodeId, conn: u64, line: crate::outbox::Line, registered: bool, said: &[String], noted: Noted<'_>) -> Put {
         let _noting = self.noting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if registered && !self.outbox.is_sandbox_link(link) {
+            line.close("the thread's sandbox was let go");
+            return Put::Superseded;
+        }
+        if !self.outbox.accepts(link, conn) {
+            line.close(NEWER_CONNECTION);
+            return Put::Superseded;
+        }
         self.links_put.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(link.clone());
-        self.put_noted(link, conn, line, Some(noted));
+        self.link_features.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(link.clone(), (conn, said.to_vec()));
+        self.sandbox_features.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(link.clone(), (conn, said.to_vec()));
+        self.put_noted(link, conn, line, Some(noted))
     }
 
     /// What [`Inner::note_and_put`] does, called under [`Inner::noting`].
-    fn put_noted(&self, node: &NodeId, conn: u64, line: crate::outbox::Line, noted: Option<Noted<'_>>) -> bool {
+    fn put_noted(&self, node: &NodeId, conn: u64, line: crate::outbox::Line, noted: Option<Noted<'_>>) -> Put {
+        // Before anything is noted: what a newer one noted is never written
+        // over. No line is put but under `noting`, so it still holds below.
+        if !self.outbox.accepts(node, conn) {
+            line.close(NEWER_CONNECTION);
+            return Put::Superseded;
+        }
         if let Some(Noted { features, sandbox, row }) = noted {
             self.files.note_features(node, features, sandbox);
             self.note_hub_skills(node, features);
@@ -4461,6 +4561,11 @@ impl Inner {
         // ([`Inner::note_and_put`]): one that noted its own has put its
         // line too, and keeps them.
         let _noting = self.noting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.link_went_away_locked(link);
+    }
+
+    /// What [`Inner::link_went_away`] does, called under [`Inner::noting`].
+    fn link_went_away_locked(&self, link: &NodeId) {
         if self.outbox.holds_line(link) {
             return;
         }
@@ -4895,14 +5000,27 @@ impl Inner {
                 }
             }
             NodeFrame::Carries(carries) => {
-                self.with_now(node, |now| now.carries = carries.clone());
-                self.files.note_carries(node, &carries);
-                // A sandbox's link is never ordered to install a harness: it
-                // installs what a turn needs as the turn starts.
-                if !self.outbox.is_sandbox_link(node) {
-                    for order in self.settings.carried(node, carries) {
-                        self.outbox.send(node, &HubFrame::Harness(order));
+                // Kept only while the connection that said it is the node's
+                // still, under the lock a newer one is put and shown under:
+                // what that one carries is never written over by an older
+                // one's word read late.
+                let orders = {
+                    let _noting = self.noting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if conn.is_some_and(|conn| self.outbox.connection(node) != Some(conn)) {
+                        return None;
                     }
+                    self.with_now(node, |now| now.carries = carries.clone());
+                    self.files.note_carries(node, &carries);
+                    // A sandbox's link is never ordered to install a harness:
+                    // it installs what a turn needs as the turn starts.
+                    if self.outbox.is_sandbox_link(node) { Vec::new() } else { self.settings.carried(node, carries) }
+                };
+                for order in orders {
+                    let order = HubFrame::Harness(order);
+                    match conn {
+                        Some(conn) => self.outbox.send_on(node, conn, &order),
+                        None => self.outbox.send(node, &order),
+                    };
                 }
             }
             NodeFrame::Context(frame) => {
@@ -5299,6 +5417,17 @@ fn grant_said_at_end(turn: Option<&pill_proto::wire::TurnMark>) -> Option<&pill_
         _ => None,
     }
 }
+
+/// Tests only: where a connection (a node's or a sandbox's link) stops once
+/// its hello is taken, before its welcome is sent; where a welcomed one does
+/// before its line is put; and where what links may drive does once read
+/// from the record ([`Outbox::pause_at`]): the next one alone.
+#[cfg(test)]
+const BEFORE_WELCOME: &str = "its hello taken, before its welcome";
+#[cfg(test)]
+const BEFORE_PUT: &str = "welcomed, before its line is put";
+#[cfg(test)]
+const CUA_TARGETS_READ: &str = "cua targets read";
 
 /// What is noted of a node or a sandbox's link with its line, before the
 /// line is routable ([`Inner::note_and_put`]).
@@ -8168,9 +8297,10 @@ mod silent_cut_tests {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(!world.nodes.online().contains(&node), "never shown connected");
-        // It was away before it dialled, and replaced no connection: it is
-        // not said to go away again, nor its time away begun again.
-        assert_eq!(said_up_down(&mut world, &node), (0, 0), "never said up, nor down again");
+        // It was away before it dialled, and replaced no connection: its
+        // time away is not begun again. Its line was routable, though: the
+        // runner, which may have passed over an older end for it, hears its.
+        assert_eq!(said_up_down(&mut world, &node), (0, 1), "never said up, its line's end said once");
         assert_eq!(away_since(&world, &node), None, "its time away is not reset");
         listening.abort();
         world.end().await;
@@ -8559,40 +8689,10 @@ mod silent_cut_tests {
         closing.abort();
     }
 
-    /// One whole round of the router of remote computer use, told by a link
-    /// of the round's own: every round begun before this is over by then,
-    /// but the one that told it may still be telling others.
-    async fn cua_round(world: &World) {
-        let (inner, outbox) = (&world.nodes.inner, world.nodes.outbox());
-        let probe: NodeId = pill_proto::IdGen::new().id(1);
-        // Away as it comes up, so it is still to be told.
-        inner.remote_cua_link_up(&probe, &[pill_proto::remote_cua::REMOTE_CUA_FEATURE.to_owned()], None).await;
-        let (line, mut heard) = outbox.line();
-        outbox.put(&probe, u64::MAX, line);
-        inner.remote_cua.kick();
-        let said = tokio::time::timeout(Duration::from_secs(10), heard.recv()).await.expect("the router's round").expect("its line is kept");
-        assert!(matches!(said, Out::Frame(text) if text.contains("cua_targets")));
-        outbox.take(&probe, u64::MAX);
-        inner.remote_cua_link_down(&probe);
-    }
-
     /// Whether the router of remote computer use keeps `id` among the links
-    /// it tells what they may drive. Takes `id`'s place in the outbox: the
-    /// last thing asked of it. The world's node is renamed then, so what its
-    /// own link is told is news.
-    async fn cua_keeps(world: &World, id: &NodeId) -> bool {
-        // One begun while `id` was still kept is over first.
-        cua_round(world).await;
-        let outbox = world.nodes.outbox();
-        let (line, mut told) = outbox.line();
-        outbox.put(id, u64::MAX, line);
-        // Refused of a node revoked, which nothing told lately.
-        let rename = Command::NodeRename(pill_proto::command::NodeRename { node: world.node.clone(), name: "Renamed".into() });
-        let _ = world.hub.record.apply(Envelope::new("rename", Actor::Member { member: world.owner.clone() }, rename)).await;
-        cua_round(world).await;
-        cua_round(world).await;
-        outbox.take(id, u64::MAX);
-        std::iter::from_fn(|| told.try_recv().ok()).any(|out| matches!(out, Out::Frame(text) if text.contains("cua_targets")))
+    /// it tells what they may drive.
+    fn cua_keeps(world: &World, id: &NodeId) -> bool {
+        world.nodes.inner.remote_cua.kept_on(id).is_some()
     }
 
     /// Whether the terminals keep `id` as a machine up, whatever its line:
@@ -8600,9 +8700,10 @@ mod silent_cut_tests {
     async fn terminals_keep(world: &World, id: &NodeId) -> bool {
         let outbox = world.nodes.outbox();
         let (line, _held) = outbox.line();
-        outbox.put(id, u64::MAX, line);
+        let conn = world.nodes.inner.next_conn.fetch_add(1, Ordering::AcqRel);
+        assert!(outbox.put(id, conn, line).installed());
         let asked = tokio::time::timeout(Duration::from_millis(300), world.nodes.inner.files.terminals().list(1, Some(id.clone()))).await;
-        outbox.take(id, u64::MAX);
+        outbox.take(id, conn);
         !matches!(asked, Ok(Err(why)) if why == pill_proto::terminal::TERMINAL_MACHINE_OFFLINE)
     }
 
@@ -8659,7 +8760,7 @@ mod silent_cut_tests {
             assert_eq!(inner.reads.nodes(), gates);
             assert!(tokio::time::timeout(Duration::from_secs(10), pulling).await.expect("given up at once").unwrap().is_err());
             assert!(!terminals_keep(&world, &node).await);
-            assert!(!cua_keeps(&world, &node).await);
+            assert!(!cua_keeps(&world, &node));
             reading.abort();
             listening.abort();
             world.end().await;
@@ -8761,8 +8862,9 @@ mod silent_cut_tests {
     }
 
     /// A connection whose writer ended before it was shown never shows the
-    /// node connected, nor is said up; the node goes away with it if a
-    /// connection it replaced had shown it, and only then.
+    /// node connected, nor is said up; its end is said once, whether a
+    /// connection it replaced had shown the node or not, and the node's time
+    /// away begins with it only if one had.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_connection_whose_writer_ended_before_it_is_shown_is_never_said_up() {
         for shown_before in [true, false] {
@@ -8784,7 +8886,9 @@ mod silent_cut_tests {
             until_open(&world, 0).await;
             assert!(!world.nodes.online().contains(&node) && !outbox.holds_line(&node) && !mcp.speaks(&node));
             assert_ne!(version_shown(&world, &node), "0.2.0", "never shown");
-            assert_eq!(said_up_down(&mut world, &node), (0, usize::from(shown_before)));
+            assert_eq!(said_up_down(&mut world, &node), (0, 1), "never up, and down once");
+            assert_eq!(away_since(&world, &node).is_some(), shown_before);
+            assert!(world.nodes.inner.nodes_put.lock().unwrap().is_empty());
             lines.iter().for_each(tokio::task::JoinHandle::abort);
             listening.abort();
             world.end().await;
@@ -8825,7 +8929,7 @@ mod silent_cut_tests {
             assert_eq!(said_up_down(&mut world, &link), (0, 1), "{name}: never up, and down once, whether a connection before it was up or not");
             assert!(inner.links_put.lock().unwrap().is_empty());
             assert!(!mcp.speaks(&link) && !inner.files.holds(&link) && world.nodes.heard(&link).is_none());
-            assert!(!terminals_keep(&world, &link).await && !cua_keeps(&world, &link).await, "{name}");
+            assert!(!terminals_keep(&world, &link).await && !cua_keeps(&world, &link), "{name}");
             world.end().await;
         }
     }
@@ -8957,7 +9061,7 @@ mod silent_cut_tests {
                 assert_eq!(said_up_down(&mut world, &link), (0, 1));
             }
             assert!(!inner.files.holds(&link) && inner.links_put.lock().unwrap().is_empty());
-            assert!(!terminals_keep(&world, &link).await && !cua_keeps(&world, &link).await, "{name}: nothing left");
+            assert!(!terminals_keep(&world, &link).await && !cua_keeps(&world, &link), "{name}: nothing left");
             world.end().await;
         }
     }
@@ -9011,7 +9115,7 @@ mod silent_cut_tests {
                 over(serving).await;
             }
             assert_eq!(said_up_down(&mut world, &gone), (0, 0), "its serving's end says nothing again");
-            assert!(!kept(&inner) && !cua_keeps(&world, &gone).await);
+            assert!(!kept(&inner) && !cua_keeps(&world, &gone));
         }
         world.end().await;
     }
@@ -9066,7 +9170,7 @@ mod silent_cut_tests {
             // lacks, would be the older one's.
             let after = kinds_heard(&world, &node, &mut newer).await;
             assert!(!after.iter().any(|kind| ["harness", "cua_targets", "mcp_host_catalog"].contains(&kind.as_str())), "sent nothing of the older one's: {after:?}");
-            assert!(!cua_keeps(&world, &node).await);
+            assert!(!cua_keeps(&world, &node));
             older.abort();
             listening.abort();
             world.end().await;
@@ -9098,7 +9202,7 @@ mod silent_cut_tests {
             until_open(&world, 1).await;
             assert_eq!(mcp.speaks(&node), more, "{name}");
             assert_eq!(said_up_down(&mut world, &node), (0, 0));
-            assert_eq!(cua_keeps(&world, &node).await, more, "{name}");
+            assert_eq!(cua_keeps(&world, &node), more, "{name}");
             older.abort();
             newer.abort();
             listening.abort();
@@ -9106,11 +9210,9 @@ mod silent_cut_tests {
         }
     }
 
-    /// What an overtaken link-up puts in place after the newer connection
-    /// had its own, in the moment between its look at its line and its
-    /// putting it, goes again ([`Inner::undo_overtaken_link_up`]): what the
-    /// newer one does not take, or all of it once none is left. What the
-    /// newer one takes stays.
+    /// What a link-up put in place that the connection the node has now does
+    /// not take goes again ([`Inner::undo_overtaken_link_up`]); what it takes
+    /// stays. One whose connection ended puts nothing in place at all.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn what_an_overtaken_link_up_put_in_place_late_goes_again() {
         let given: Vec<String> = GIVEN.iter().map(|f| (*f).to_owned()).collect();
@@ -9124,28 +9226,390 @@ mod silent_cut_tests {
                 let id = if sandbox { pill_proto::IdGen::new().id(1) } else { world.node.clone() };
                 let reading = if sandbox { read_off(sandbox_saying(&world, &id, says).await.0) } else { read_off(dial_saying(address, &id, "0.2.0", says, true).await) };
                 until_said_up(&mut world, &id).await;
+                let conn = inner.outbox.connection(&id).expect("connected");
                 if !stays {
                     reading.abort();
                     until_open(&world, 0).await;
                 }
-                inner.remote_cua_link_up(&id, &given, None).await;
-                mcp.link_up(&id, &given, sandbox).await;
-                assert!(mcp.speaks(&id));
+                inner.remote_cua_link_up(&id, conn, &given, None).await;
+                mcp.link_up(&id, conn, &given, sandbox).await;
+                assert_eq!((mcp.speaks(&id), cua_keeps(&world, &id)), (stays, stays), "{name}, sandbox {sandbox}");
                 {
                     let _noting = inner.noting.lock().unwrap();
                     inner.undo_overtaken_link_up(&id);
                 }
                 let kept = takes && stays;
                 assert_eq!(mcp.speaks(&id), kept, "{name}, sandbox {sandbox}");
-                // A sandbox's link is told the same nothing again: only
-                // that it is let go of can be seen there.
-                if !(sandbox && kept) {
-                    assert_eq!(cua_keeps(&world, &id).await, kept, "{name}, sandbox {sandbox}");
-                }
+                assert_eq!(cua_keeps(&world, &id), kept, "{name}, sandbox {sandbox}");
                 reading.abort();
                 listening.abort();
                 world.end().await;
             }
+        }
+    }
+
+    /// How many times routines were told a node came and `node` went, up to
+    /// now.
+    fn routines_told(routines: &mut mpsc::UnboundedReceiver<crate::routines::Msg>, node: &NodeId) -> (usize, usize) {
+        let (mut ups, mut downs) = (0, 0);
+        while let Ok(msg) = routines.try_recv() {
+            ups += usize::from(matches!(msg, crate::routines::Msg::NodeUp));
+            downs += usize::from(matches!(msg, crate::routines::Msg::NodeDown(ref down) if down == node));
+        }
+        (ups, downs)
+    }
+
+    async fn close_heard(reading: tokio::task::JoinHandle<Option<String>>) -> String {
+        tokio::time::timeout(Duration::from_secs(10), reading).await.expect("its line ends").unwrap().expect("told why")
+    }
+
+    /// `itm_01MAJ648PNGTRSRHSTJDZ7A01M`: a node's connection held up between
+    /// its welcome and its line being put, while the node dials again. Once
+    /// it goes on, with the newer connection live or gone again, it is told
+    /// to close and nothing of it is kept or said: the newer one's line, its
+    /// features, whose the node is and what it was told is watched all stay,
+    /// and a node that is away is not brought back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_connection_held_up_before_its_line_is_put_never_takes_a_newer_ones_place() {
+        held_up_at(BEFORE_PUT, "put").await;
+    }
+
+    /// As above, held up between its hello and its welcome: a node that is
+    /// not welcomed in time, or starts again, dials without having read one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_connection_held_up_before_its_welcome_never_takes_a_newer_ones_place() {
+        held_up_at(BEFORE_WELCOME, "welcome").await;
+    }
+
+    async fn held_up_at(point: &'static str, name: &str) {
+        for newer_stays in [true, false] {
+            let mut world = World::start(&format!("held-up-{name}-{newer_stays}")).await;
+            let mcp = with_mcp(&world);
+            let (routines, mut routines_heard) = mpsc::unbounded_channel();
+            world.nodes.set_routines(routines);
+            let (address, listening) = world.nodes.listen("127.0.0.1:0").await.unwrap();
+            let (node, inner) = (world.node.clone(), world.nodes.inner.clone());
+            let (reached, go) = inner.outbox.pause_at(point);
+            let (_, older) = hear_bursts(dial_saying(address, &node, "0.1.0", &GIVEN, false).await);
+            paused(&reached).await;
+            assert!(!inner.outbox.holds_line(&node), "its line not put yet");
+
+            let mut newer = Some(read_off(dial_saying(address, &node, "0.2.0", &[pill_proto::wire::FILES_AGENT_READS_FEATURE], true).await));
+            until_said_up(&mut world, &node).await;
+            let live = inner.outbox.connection(&node);
+            // What only a connection put in its place would change.
+            {
+                let _noting = inner.noting.lock().unwrap();
+                inner.note_managed(&node, ManagedMark::AgentManaged(None));
+            }
+            inner.cua_watch_sent.lock().unwrap().insert(node.clone(), Vec::new());
+            if !newer_stays {
+                newer.take().unwrap().abort();
+                // The older one counts as served only from its welcome on.
+                until_open(&world, usize::from(point == BEFORE_PUT)).await;
+                assert_eq!(said_up_down(&mut world, &node), (0, 1));
+            }
+            let since = away_since(&world, &node);
+            world.clock.advance(1_000);
+
+            go.notify_one();
+            assert_eq!(close_heard(older).await, NEWER_CONNECTION);
+            until_open(&world, usize::from(newer_stays)).await;
+            assert_eq!(inner.outbox.connection(&node), live.filter(|_| newer_stays), "as the newer one left it");
+            assert_eq!(inner.outbox.holds_line(&node), newer_stays);
+            assert_eq!(world.nodes.online().contains(&node), newer_stays);
+            assert_eq!(away_since(&world, &node), since);
+            assert_eq!(version_shown(&world, &node), "0.2.0");
+            assert!(inner.files.takes_agent_reads(&node), "the newer one's features stay");
+            assert_eq!(inner.files.noted_managed(&node), Some(Some(None)), "whose it is stays");
+            assert_eq!(inner.managed.lock().unwrap().get(&node), Some(&None));
+            assert!(inner.cua_watch_sent.lock().unwrap().contains_key(&node), "what it was told is watched stays told");
+            assert!(!mcp.speaks(&node) && !cua_keeps(&world, &node), "nothing it takes is kept");
+            assert_eq!(inner.nodes_put.lock().unwrap().contains(&node), newer_stays, "one end owed for the newer one alone");
+            assert_eq!(said_up_down(&mut world, &node), (0, 0), "the runner hears nothing of it");
+            assert_eq!(routines_told(&mut routines_heard, &node), (1, usize::from(!newer_stays)), "routines hear the newer one alone");
+            newer.iter().for_each(tokio::task::JoinHandle::abort);
+            listening.abort();
+            world.end().await;
+        }
+    }
+
+    /// As above, of a sandbox's link; and of one whose sandbox is let go
+    /// meanwhile, which nothing brings back: its number is forgotten with it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_sandbox_link_held_up_before_its_line_is_put_never_comes_in_after_a_newer_one_or_its_end() {
+        link_held_up_at(BEFORE_PUT, "put").await;
+    }
+
+    /// As above, held up between its hello and its welcome.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_sandbox_link_held_up_before_its_welcome_never_comes_in_after_a_newer_one_or_its_end() {
+        link_held_up_at(BEFORE_WELCOME, "welcome").await;
+    }
+
+    async fn link_held_up_at(point: &'static str, held: &str) {
+        #[derive(Clone, Copy, PartialEq)]
+        enum Meanwhile {
+            Redialled,
+            RedialledAndGone,
+            LetGo,
+        }
+        for (name, meanwhile) in [("link-held-beside", Meanwhile::Redialled), ("link-held-after", Meanwhile::RedialledAndGone), ("link-held-let-go", Meanwhile::LetGo)] {
+            let mut world = World::start(&format!("{name}-{held}")).await;
+            let mcp = with_mcp(&world);
+            let inner = world.nodes.inner.clone();
+            let mut ids = pill_proto::IdGen::new();
+            let link: NodeId = ids.id(1);
+            inner.outbox.register_sandbox(&link, ids.id(1), "sb".into(), ids.id(1));
+            let (reached, go) = inner.outbox.pause_at(point);
+            let (older, older_serving, older_welcomed) = sandbox_dialling(&world, &link, "0.1.0", &GIVEN).await;
+            let (_, older) = hear_bursts(older);
+            paused(&reached).await;
+            assert!(!inner.outbox.holds_line(&link) && !world.nodes.is_sandbox_link(&link), "nothing of it is noted yet");
+
+            let mut kept = None;
+            if meanwhile == Meanwhile::LetGo {
+                world.nodes.forget_sandbox(&link, "the thread's sandbox was destroyed");
+            } else {
+                let (newer, serving, welcomed) = sandbox_dialling(&world, &link, "0.2.0", &[pill_proto::wire::FILES_AGENT_READS_FEATURE]).await;
+                assert_eq!(welcome_of(welcomed).await, Ok("0.2.0".to_owned()));
+                assert_eq!(said_up_down(&mut world, &link), (1, 0));
+                if meanwhile == Meanwhile::Redialled {
+                    kept = Some((newer, serving));
+                } else {
+                    drop(newer);
+                    over(serving).await;
+                    assert_eq!(said_up_down(&mut world, &link), (0, 1));
+                }
+            }
+            let live = inner.outbox.connection(&link);
+
+            go.notify_one();
+            assert_eq!(welcome_of(older_welcomed).await, Err(SANDBOX_LINK_BROKE_BEFORE_WELCOME.to_owned()), "{name}");
+            assert!(!close_heard(older).await.is_empty(), "{name}: told why");
+            over(older_serving).await;
+            let stays = kept.is_some();
+            assert_eq!(inner.outbox.connection(&link), live, "{name}");
+            assert_eq!(inner.outbox.holds_line(&link), stays, "{name}");
+            assert_eq!(inner.link_features.lock().unwrap().get(&link).map(|(conn, _)| *conn), live, "{name}: under the newer one's number");
+            assert_eq!(inner.sandbox_features.lock().unwrap().get(&link).map(|(conn, _)| *conn), live, "{name}");
+            assert_eq!(world.nodes.says(&link, pill_proto::wire::FILES_AGENT_READS_FEATURE), stays, "{name}");
+            assert!(!world.nodes.says(&link, pill_proto::terminal::TERMINAL_PTY_FEATURE), "{name}: never what the older one said");
+            assert_eq!((inner.files.holds(&link), inner.files.takes_agent_reads(&link)), (stays, stays), "{name}");
+            assert_eq!(world.nodes.heard(&link).is_some(), stays, "{name}");
+            assert_eq!(inner.links_put.lock().unwrap().contains(&link), stays, "{name}");
+            assert!(!mcp.speaks(&link) && !cua_keeps(&world, &link), "{name}");
+            assert_eq!(said_up_down(&mut world, &link), (0, 0), "{name}: the runner hears nothing of it");
+            if let Some((newer, serving)) = kept {
+                drop(newer);
+                over(serving).await;
+                assert_eq!(said_up_down(&mut world, &link), (0, 1), "{name}: the newer one's own end");
+            }
+            world.end().await;
+        }
+    }
+
+    /// `itm_01MAJVWBQRV3PZRGEBSRPPGRTN`, as of a sandbox's link: a node that
+    /// was up ends as it dials again, and the new connection is dropped once
+    /// its line is put, before it is shown. The runner hears that end too,
+    /// whether the older one's was said before it or comes last; a node away
+    /// already stays away since it was, its routines told nothing more.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_node_dropped_before_it_is_shown_is_said_down_after_an_older_ones_end() {
+        for older_first in [true, false] {
+            let mut world = World::start(if older_first { "node-owed" } else { "node-owed-last" }).await;
+            let (routines, mut routines_heard) = mpsc::unbounded_channel();
+            world.nodes.set_routines(routines);
+            let (address, listening) = world.nodes.listen("127.0.0.1:0").await.unwrap();
+            let (node, inner) = (world.node.clone(), world.nodes.inner.clone());
+            let older = dial_as(address, &node, "0.1.0").await;
+            until_said_up(&mut world, &node).await;
+            let (ending, end) = world.nodes.pause_before_went_away();
+            drop(older);
+            paused(&ending).await;
+            if older_first {
+                end.notify_one();
+                until_open(&world, 0).await;
+                assert_eq!(said_up_down(&mut world, &node), (0, 1), "the older one's end");
+                assert!(inner.nodes_put.lock().unwrap().is_empty());
+            }
+            let since = away_since(&world, &node);
+            assert_eq!(since.is_some(), older_first);
+            world.clock.advance(1_000);
+
+            let (reached, go) = world.nodes.pause_before_still_in();
+            let newer = read_off(dial_as(address, &node, "0.2.0").await);
+            paused(&reached).await;
+            assert!(inner.outbox.connected(&node), "routable, never shown");
+            inner.outbox.drop_node(&node, "the hub could not write what this node sent");
+            go.notify_one();
+            until_open(&world, usize::from(!older_first)).await;
+            assert_eq!(said_up_down(&mut world, &node), (0, 1), "its own end is said");
+            if older_first {
+                assert_eq!(away_since(&world, &node), since, "away since the older one's end");
+            } else {
+                assert!(away_since(&world, &node).is_some());
+                end.notify_one();
+                until_open(&world, 0).await;
+                assert_eq!(said_up_down(&mut world, &node), (0, 0), "the older one's says nothing again");
+            }
+            assert_eq!(version_shown(&world, &node), "0.1.0", "the newer one was never shown");
+            assert!(inner.nodes_put.lock().unwrap().is_empty(), "nothing owed");
+            assert_eq!(routines_told(&mut routines_heard, &node), (1, 1), "its routines hear it come and go once");
+            newer.abort();
+            listening.abort();
+            world.end().await;
+        }
+    }
+
+    /// The kinds of the frames sent down `rx` so far, taken out.
+    fn kinds_sent(rx: &mut mpsc::Receiver<Out>) -> Vec<String> {
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .filter_map(|out| if let Out::Frame(text) = out { Some(serde_json::from_str::<serde_json::Value>(&text).unwrap()["frame"].as_str().unwrap_or_default().to_owned()) } else { None })
+            .collect()
+    }
+
+    /// `itm_01MAJVWBQRV3PZRGEBSRPPGRTN`: a link-up whose connection was
+    /// replaced puts nothing in place, and one replaced while it reads the
+    /// record sends the newer connection nothing made for its own. The newer
+    /// one's link-up then tells it all afresh.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_link_up_never_reaches_a_connection_that_took_its_place() {
+        let world = World::start("link-up-conn").await;
+        let mcp = with_mcp(&world);
+        let (node, inner) = (world.node.clone(), world.nodes.inner.clone());
+        let given: Vec<String> = GIVEN.iter().map(|f| (*f).to_owned()).collect();
+        let put = |conn: u64| {
+            let (line, rx) = inner.outbox.line();
+            assert!(inner.outbox.put(&node, conn, line).installed());
+            rx
+        };
+        let _first = put(1);
+        let mut second = put(2);
+        inner.remote_cua_link_up(&node, 1, &given, None).await;
+        mcp.link_up(&node, 1, &given, false).await;
+        assert!(!cua_keeps(&world, &node) && !mcp.speaks(&node), "replaced before its link-up: nothing in place");
+        assert!(kinds_sent(&mut second).is_empty());
+
+        // Replaced while the machines it may drive are read.
+        let (reached, go) = inner.outbox.pause_at(CUA_TARGETS_READ);
+        let linking = {
+            let (inner, node, given) = (inner.clone(), node.clone(), given.clone());
+            tokio::spawn(async move { inner.remote_cua_link_up(&node, 2, &given, None).await })
+        };
+        paused(&reached).await;
+        let mut third = put(3);
+        go.notify_one();
+        linking.await.unwrap();
+        assert!(!kinds_sent(&mut third).contains(&"cua_targets".to_owned()), "never told what the one before it may drive");
+        inner.remote_cua_link_up(&node, 3, &given, None).await;
+        assert!(kinds_sent(&mut third).contains(&"cua_targets".to_owned()), "told by its own link-up");
+        inner.remote_cua_link_up(&node, 2, &given, None).await;
+        assert_eq!(inner.remote_cua.kept_on(&node), Some(3), "an older one's never takes its place");
+
+        // Replaced while what it hosts is read.
+        let (reached, go) = inner.outbox.pause_at("mcp catalogs read");
+        let linking = {
+            let (mcp, node, given) = (mcp.clone(), node.clone(), given.clone());
+            tokio::spawn(async move { mcp.link_up(&node, 3, &given, false).await })
+        };
+        paused(&reached).await;
+        let mut fourth = put(4);
+        go.notify_one();
+        linking.await.unwrap();
+        assert!(!kinds_sent(&mut fourth).contains(&"mcp_host_catalog".to_owned()), "never sent the one before it's catalog");
+        assert!(!mcp.catalog_sent_to(&node), "nor noted as sent it");
+        mcp.link_up(&node, 4, &given, false).await;
+        assert!(kinds_sent(&mut fourth).contains(&"mcp_host_catalog".to_owned()), "sent it by its own link-up");
+        world.end().await;
+    }
+
+    /// `itm_01MAJVWBQRV3PZRGEBSRPPGRTN`: what an older connection says it
+    /// carries, read only once a newer one is in its place, is never kept
+    /// over that one's, nor orders anything of it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_an_older_connection_carries_is_never_kept_over_a_newer_ones() {
+        let world = World::start("late-carries").await;
+        let (node, inner) = (world.node.clone(), world.nodes.inner.clone());
+        let _ = inner.settings.harnesses(vec![harness_x()]);
+        let carries = |installed: bool| NodeFrame::Carries(serde_json::from_value(serde_json::json!({ "harnesses": [{ "name": "x", "installed": installed }] })).unwrap());
+        let (older, mut older_rx) = inner.outbox.line();
+        inner.outbox.put(&node, 1, older);
+        assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(1), carries(false), false).await, None);
+        assert_eq!(kinds_sent(&mut older_rx), ["harness"], "ordered what it lacks, on its own connection");
+
+        let (newer, mut newer_rx) = inner.outbox.line();
+        inner.outbox.put(&node, 2, newer);
+        assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(2), carries(true), false).await, None);
+        assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(1), carries(false), false).await, None);
+        assert!(world.nodes.carries(&node).unwrap().harnesses[0].installed, "what the newer one carries stays");
+        assert!(inner.settings.orders(&node).is_empty(), "among the settings too");
+        assert!(kinds_sent(&mut newer_rx).is_empty(), "nothing is ordered of it");
+        world.end().await;
+    }
+
+    /// `itm_01MAJVWBQRV3PZRGEBSRPPGRTN`: a connection replaced or dropped
+    /// before it is said up starts nothing its coming back would: routines
+    /// are not told, and the jobs its hello named are not put right on the
+    /// newer one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_connection_never_said_up_starts_nothing_of_its_coming_back() {
+        for (name, shown, replaced) in [("unsaid-put-replaced", false, true), ("unsaid-shown-replaced", true, true), ("unsaid-put-dropped", false, false), ("unsaid-shown-dropped", true, false)] {
+            let mut world = World::start(name).await;
+            let (routines, mut routines_heard) = mpsc::unbounded_channel();
+            world.nodes.set_routines(routines);
+            let (address, listening) = world.nodes.listen("127.0.0.1:0").await.unwrap();
+            let (node, inner) = (world.node.clone(), world.nodes.inner.clone());
+            // It runs a job the record does not hold: said up, it is told to
+            // stop it.
+            let naming_a_job = || async {
+                let mut said: serde_json::Value = serde_json::from_str(&hello(&node)).unwrap();
+                said["jobs"] = serde_json::json!(["job_01JD0000000000000000000001"]);
+                let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}/")).await.unwrap();
+                socket.send(Message::Text(said.to_string())).await.unwrap();
+                socket
+            };
+            let (reached, go) = if shown { world.nodes.pause_after_shown() } else { world.nodes.pause_before_still_in() };
+            let older = read_off(naming_a_job().await);
+            paused(&reached).await;
+            *inner.before_still_in.lock().unwrap() = None;
+            if replaced {
+                let mut newer = dial_as(address, &node, "0.2.0").await;
+                until_said_up(&mut world, &node).await;
+                go.notify_one();
+                until_open(&world, 1).await;
+                // Longer than its jobs wait for the lanes before them.
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                let heard = kinds_heard(&world, &node, &mut newer).await;
+                assert!(!heard.contains(&"stop_job".to_owned()), "{name}: {heard:?}");
+                assert_eq!(routines_told(&mut routines_heard, &node), (1, 0), "{name}: the newer one alone");
+                assert_eq!(said_up_down(&mut world, &node), (0, 0), "{name}");
+                drop(newer);
+            } else {
+                inner.outbox.drop_node(&node, "the hub could not write what this node sent");
+                go.notify_one();
+                until_open(&world, 0).await;
+                assert_eq!(routines_told(&mut routines_heard, &node), (0, usize::from(shown)), "{name}");
+                assert_eq!(said_up_down(&mut world, &node), (0, 1), "{name}");
+            }
+            until_open(&world, 0).await;
+
+            // One said up does start them.
+            let mut last = naming_a_job().await;
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while let Some(Ok(message)) = last.next().await {
+                    if matches!(&message, Message::Text(text) if text.contains("\"stop_job\"")) {
+                        return;
+                    }
+                }
+                panic!("{name}: its line closed");
+            })
+            .await
+            .expect("told to stop the job it alone knows of");
+            assert_eq!(routines_told(&mut routines_heard, &node).0, 1, "{name}");
+            older.abort();
+            listening.abort();
+            world.end().await;
         }
     }
 
@@ -9274,8 +9738,8 @@ mod silent_cut_tests {
         let said: Vec<String> = [pill_proto::wire::FILES_AGENT_READS_FEATURE, pill_proto::wire::HUB_SKILLS_FEATURE].iter().map(|f| (*f).to_owned()).collect();
         let (older, _older_rx) = inner.outbox.line();
         let (newer, _newer_rx) = inner.outbox.line();
-        assert!(!inner.note_and_put(&node, 1, older, Some(Noted { features: &said, sandbox: false, row: None })), "the first replaces none");
-        assert!(inner.note_and_put(&node, 2, newer, Some(Noted { features: &said, sandbox: false, row: None })), "the newer takes its place");
+        assert_eq!(inner.note_and_put(&node, 1, older, Some(Noted { features: &said, sandbox: false, row: None })), Put::Put, "the first replaces none");
+        assert_eq!(inner.note_and_put(&node, 2, newer, Some(Noted { features: &said, sandbox: false, row: None })), Put::Replaced, "the newer takes its place");
         // The older one is turned away: its line is no longer the node's,
         // and what the newer one noted stays.
         assert!(!inner.let_go_turned_away(&node, 1, true), "its line was no longer the node's");

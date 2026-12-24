@@ -5,6 +5,12 @@
 //! node, an acknowledgement of a piece the first connection brought
 //! included, goes out on the second.
 //!
+//! Connections are numbered in the order they were dialled, as each is
+//! accepted (a sandbox's link, as it is dialled) and before anything is read
+//! of it, and a node only ever goes on to a higher one: an older connection
+//! held up on its way here never takes a newer one's place, nor that of one
+//! that came and went meanwhile ([`Put::Superseded`]).
+//!
 //! Each connection's queue is bounded ([`DEFAULT_BOUND`] frames). A node that
 //! reads so slowly that its queue fills is cut off rather than let the hub
 //! grow without end: the connection is dropped from here and told to close,
@@ -260,9 +266,46 @@ impl RunnerLink {
     }
 }
 
+/// What a connection offered as a node's ([`Outbox::put`]) came to. Never
+/// passed over outside this crate's own unit tests, most of which put a
+/// node's first connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(test), must_use = "a superseded connection was told to close: nothing may be kept or said of it")]
+pub enum Put {
+    /// It is the node's connection, which had none.
+    Put,
+    /// It is the node's connection, in place of the one it had.
+    Replaced,
+    /// The node had a newer connection already, here still or gone since:
+    /// this one was told to close, and nothing changed for it.
+    Superseded,
+}
+
+impl Put {
+    /// Whether the connection is the node's now.
+    pub fn installed(self) -> bool {
+        self != Put::Superseded
+    }
+}
+
+/// What a connection is told as a newer one of its node's is in its place.
+pub const NEWER_CONNECTION: &str = "a newer connection from this node took its place";
+
+/// The connections of every node and link, under the one lock.
+#[derive(Default)]
+struct Conns {
+    /// The one each has now.
+    active: HashMap<NodeId, (u64, Line)>,
+    /// The highest number each ever had: kept once that connection is gone,
+    /// so an older one never comes in after it. A sandbox link's goes as the
+    /// link is let go ([`Outbox::forget_sandbox`]).
+    highest: HashMap<NodeId, u64>,
+}
+
 #[derive(Clone)]
 pub struct Outbox {
-    conns: Arc<Mutex<HashMap<NodeId, (u64, Line)>>>,
+    /// Taken last: no other lock is ever taken while it is held.
+    conns: Arc<Mutex<Conns>>,
     /// The ids that are sandbox links, kept while the hub knows the
     /// sandbox (connected or not). Every other id is a node's.
     sandboxes: Arc<Mutex<HashMap<NodeId, LinkKind>>>,
@@ -348,9 +391,19 @@ impl Outbox {
     }
 
     /// Forgets a sandbox link once its sandbox is gone, dropping its
-    /// connection if it has one.
+    /// connection if it has one, and the numbers of those it had. Whoever
+    /// puts lines for links keeps one still on its way from coming in after
+    /// this: nothing here tells it from a new link's first.
     pub fn forget_sandbox(&self, link: &NodeId, why: &str) {
-        self.drop_node(link, why);
+        let removed = {
+            let mut conns = self.conns();
+            conns.highest.remove(link);
+            conns.active.remove(link)
+        };
+        if let Some((_, line)) = removed {
+            line.close(why);
+            self.ended.notify_waiters();
+        }
         self.sandboxes().remove(link);
     }
 
@@ -364,10 +417,10 @@ impl Outbox {
         if let Some(kind) = self.sandboxes().get(id) {
             return Some(kind.clone());
         }
-        self.conns().contains_key(id).then_some(LinkKind::Node)
+        self.conns().active.contains_key(id).then_some(LinkKind::Node)
     }
 
-    fn conns(&self) -> std::sync::MutexGuard<'_, HashMap<NodeId, (u64, Line)>> {
+    fn conns(&self) -> std::sync::MutexGuard<'_, Conns> {
         self.conns.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
@@ -382,28 +435,51 @@ impl Outbox {
         self.overflows.load(Ordering::Relaxed)
     }
 
-    /// Makes `conn` the node's connection. The one it had, if any, is told
-    /// to close.
-    pub fn put(&self, node: &NodeId, conn: u64, line: Line) -> bool {
-        let before = self.conns().insert(node.clone(), (conn, line));
+    /// Whether `conn` is newer than every connection the node has had: one
+    /// [`Outbox::put`] would take.
+    pub fn accepts(&self, node: &NodeId, conn: u64) -> bool {
+        self.conns().highest.get(node).is_none_or(|high| conn > *high)
+    }
+
+    /// Makes `conn` the node's connection, and tells the one it had, if any,
+    /// to close: only one newer than every connection the node has had
+    /// ([`Outbox::accepts`]). Any other is told to close itself, and changes
+    /// nothing.
+    pub fn put(&self, node: &NodeId, conn: u64, line: Line) -> Put {
+        let mut conns = self.conns();
+        if conns.highest.get(node).is_some_and(|high| conn <= *high) {
+            drop(conns);
+            line.close(NEWER_CONNECTION);
+            return Put::Superseded;
+        }
+        conns.highest.insert(node.clone(), conn);
+        let before = conns.active.insert(node.clone(), (conn, line));
+        drop(conns);
         self.arrived.notify_waiters();
         match before {
             Some((_, old)) => {
-                old.close("a newer connection from this node took its place");
+                old.close(NEWER_CONNECTION);
                 self.ended.notify_waiters();
-                true
+                Put::Replaced
             }
-            None => false,
+            None => Put::Put,
         }
+    }
+
+    /// Tests only: a number for the node's next connection, above every one
+    /// it has had.
+    #[cfg(test)]
+    pub(crate) fn next_conn(&self, node: &NodeId) -> u64 {
+        self.conns().highest.get(node).map_or(1, |high| high + 1)
     }
 
     /// Forgets the node's connection, if `conn` is still the one it has.
     /// `true` when the node is now away.
     pub fn take(&self, node: &NodeId, conn: u64) -> bool {
         let mut conns = self.conns();
-        match conns.get(node) {
+        match conns.active.get(node) {
             Some((current, _)) if *current == conn => {
-                conns.remove(node);
+                conns.active.remove(node);
                 drop(conns);
                 self.ended.notify_waiters();
                 true
@@ -414,7 +490,7 @@ impl Outbox {
 
     /// Drops the node's connection, whichever it is.
     pub fn drop_node(&self, node: &NodeId, why: &str) {
-        let removed = self.conns().remove(node);
+        let removed = self.conns().active.remove(node);
         if let Some((_, line)) = removed {
             line.close(why);
             self.ended.notify_waiters();
@@ -431,8 +507,8 @@ impl Outbox {
     /// what the node did with the frames: ask it to answer an order sent
     /// after them for that.
     pub async fn close_graceful(&self, node: &NodeId, why: &str, within: std::time::Duration) -> Closed {
-        let Some((conn, line)) = self.conns().get(node).cloned() else { return Closed::Absent };
-        let holds = || self.conns().get(node).is_some_and(|(current, _)| *current == conn);
+        let Some((conn, line)) = self.conns().active.get(node).cloned() else { return Closed::Absent };
+        let holds = || self.conns().active.get(node).is_some_and(|(current, _)| *current == conn);
         match line.tx.try_send(Out::Close(why.to_owned())) {
             // No room to close in its turn: cut now.
             Err(TrySendError::Full(_)) => {
@@ -465,8 +541,8 @@ impl Outbox {
     fn cut_if(&self, node: &NodeId, conn: u64, why: &str) {
         let removed = {
             let mut conns = self.conns();
-            match conns.get(node) {
-                Some((current, _)) if *current == conn => conns.remove(node),
+            match conns.active.get(node) {
+                Some((current, _)) if *current == conn => conns.active.remove(node),
                 _ => None,
             }
         };
@@ -479,7 +555,7 @@ impl Outbox {
     /// Tells every node's connection to close, saying why: the hub is
     /// stopping or restarting. Returns how many there were.
     pub fn close_all(&self, why: &str) -> usize {
-        let lines: Vec<Line> = self.conns().drain().map(|(_, (_, line))| line).collect();
+        let lines: Vec<Line> = self.conns().active.drain().map(|(_, (_, line))| line).collect();
         for line in &lines {
             line.close(why);
         }
@@ -490,7 +566,7 @@ impl Outbox {
     /// Which of the node's connections is the present one. Each has its
     /// own number.
     pub fn connection(&self, node: &NodeId) -> Option<u64> {
-        self.conns().get(node).filter(|(_, line)| !line.tx.is_closed()).map(|(conn, _)| *conn)
+        self.conns().active.get(node).filter(|(_, line)| !line.tx.is_closed()).map(|(conn, _)| *conn)
     }
 
     /// The node's present connection and what it reads, of one and the same
@@ -498,7 +574,7 @@ impl Outbox {
     /// it is made of one of these, and sent on that connection alone
     /// ([`Outbox::send_text_on`]).
     pub fn link(&self, node: &NodeId) -> Option<Link> {
-        self.conns().get(node).filter(|(_, line)| !line.tx.is_closed()).map(|(conn, line)| (*conn, line.speaks))
+        self.conns().active.get(node).filter(|(_, line)| !line.tx.is_closed()).map(|(conn, line)| (*conn, line.speaks))
     }
 
     /// What the node's present connection reads: nothing when it has none.
@@ -509,16 +585,16 @@ impl Outbox {
     /// Whether a line is kept for the node now, open or closing: one put
     /// ([`Outbox::put`]) and not yet forgotten.
     pub fn holds_line(&self, node: &NodeId) -> bool {
-        self.conns().contains_key(node)
+        self.conns().active.contains_key(node)
     }
 
     pub fn connected(&self, node: &NodeId) -> bool {
-        self.conns().get(node).is_some_and(|(_, line)| !line.tx.is_closed())
+        self.conns().active.get(node).is_some_and(|(_, line)| !line.tx.is_closed())
     }
 
     /// The nodes connected now: never a sandbox link.
     pub fn nodes(&self) -> Vec<NodeId> {
-        let ids: Vec<NodeId> = self.conns().keys().cloned().collect();
+        let ids: Vec<NodeId> = self.conns().active.keys().cloned().collect();
         let sandboxes = self.sandboxes();
         let mut nodes: Vec<NodeId> = ids.into_iter().filter(|id| !sandboxes.contains_key(id)).collect();
         nodes.sort();
@@ -545,7 +621,7 @@ impl Outbox {
     /// welcome says what the hub holds).
     pub fn ack(&self, node: &NodeId, thread: ThreadId, seq: u64) -> bool {
         let conns = self.conns();
-        let Some((_, line)) = conns.get(node) else { return false };
+        let Some((_, line)) = conns.active.get(node) else { return false };
         if line.tx.is_closed() {
             return false;
         }
@@ -568,12 +644,12 @@ impl Outbox {
 
     fn queue(&self, node: &NodeId, only: Option<u64>, text: String) -> bool {
         let mut conns = self.conns();
-        let Some((_, line)) = conns.get(node).filter(|(conn, _)| only.is_none_or(|only| only == *conn)) else { return false };
+        let Some((_, line)) = conns.active.get(node).filter(|(conn, _)| only.is_none_or(|only| only == *conn)) else { return false };
         match line.tx.try_send(Out::Frame(text)) {
             Ok(()) => true,
             Err(TrySendError::Closed(_)) => false,
             Err(TrySendError::Full(_)) => {
-                let removed = conns.remove(node);
+                let removed = conns.active.remove(node);
                 drop(conns);
                 if let Some((conn, line)) = removed {
                     self.overflows.fetch_add(1, Ordering::Relaxed);
@@ -597,7 +673,7 @@ mod tests {
         let node: NodeId = IdGen::new().id(1);
         let outbox = Outbox::with_bound(4);
         let (line, mut rx) = outbox.line();
-        assert!(!outbox.put(&node, 7, line.clone()));
+        assert_eq!(outbox.put(&node, 7, line.clone()), Put::Put);
         // Nobody reads: four frames fit, the fifth cuts the connection.
         for n in 0..4 {
             assert!(outbox.send_text(&node, format!("frame {n}")), "frame {n} fits");
@@ -744,7 +820,7 @@ mod tests {
         outbox.put(&node, 1, line.clone());
         assert!(outbox.send_text(&node, "fills it".into()));
         let (newer, _rx2) = outbox.line();
-        assert!(outbox.put(&node, 2, newer), "a newer connection takes its place");
+        assert_eq!(outbox.put(&node, 2, newer), Put::Replaced, "a newer connection takes its place");
         let why = tokio::time::timeout(std::time::Duration::from_secs(1), line.cut()).await.expect("the old one is told");
         assert!(why.contains("newer connection"), "{why}");
         assert_eq!(outbox.close_all("the hub is restarting"), 1);
@@ -866,12 +942,82 @@ mod tests {
         };
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         let (newer, mut newer_rx) = outbox.line();
-        assert!(outbox.put(&node, 3, newer.clone()), "it took the old one's place");
+        assert_eq!(outbox.put(&node, 3, newer.clone()), Put::Replaced, "it took the old one's place");
         let ended = tokio::time::timeout(std::time::Duration::from_secs(2), closing).await.expect("woken at once, not after 30 s").unwrap();
         assert_eq!(ended, Closed::Ended);
         assert_eq!(outbox.connection(&node), Some(3), "the newer connection stays");
         assert!(tokio::time::timeout(std::time::Duration::from_millis(100), newer.cut()).await.is_err(), "the newer connection is never cut");
         assert!(outbox.send_text(&node, "still here".into()));
         assert!(matches!(newer_rx.try_recv(), Ok(Out::Frame(text)) if text == "still here"));
+    }
+
+    /// What closed `rx`'s line, if it was told to.
+    fn told_to_close(rx: &mut Receiver<Out>) -> Option<String> {
+        std::iter::from_fn(|| rx.try_recv().ok()).find_map(|out| if let Out::Close(why) = out { Some(why) } else { None })
+    }
+
+    /// A connection no newer than one its node has had never takes its
+    /// place: not while that one is here, nor once it was taken, dropped or
+    /// cut for falling behind. It is told to close, and wakes no one.
+    #[tokio::test]
+    async fn an_older_connection_never_takes_a_newer_ones_place_nor_comes_in_after_it() {
+        let node: NodeId = IdGen::new().id(1);
+        let outbox = Outbox::with_bound(2);
+        assert!(outbox.accepts(&node, 1), "it has had none");
+        let (line, mut live) = outbox.line();
+        assert_eq!(outbox.put(&node, 5, line), Put::Put);
+        assert!(!outbox.accepts(&node, 4) && !outbox.accepts(&node, 5) && outbox.accepts(&node, 6));
+        for stale in [4, 5] {
+            let (line, mut rx) = outbox.line();
+            assert_eq!(outbox.put(&node, stale, line), Put::Superseded);
+            assert_eq!(told_to_close(&mut rx).as_deref(), Some(NEWER_CONNECTION));
+            assert_eq!(outbox.connection(&node), Some(5), "the newer one stays");
+            assert_eq!(told_to_close(&mut live), None, "and is told nothing");
+        }
+
+        // However the newer one goes, no older one comes in after it.
+        type Goes = fn(&Outbox, &NodeId);
+        let gone: [(u64, Goes); 3] = [
+            (5, |outbox, node| assert!(outbox.take(node, 5))),
+            (6, |outbox, node| outbox.drop_node(node, "revoked")),
+            (7, |outbox, node| while outbox.send_text(node, "unread".into()) {}),
+        ];
+        for (conn, goes) in gone {
+            let (line, _rx) = outbox.line();
+            if outbox.connection(&node) != Some(conn) {
+                assert_eq!(outbox.put(&node, conn, line), Put::Put);
+            }
+            goes(&outbox, &node);
+            assert!(!outbox.holds_line(&node));
+            let (line, mut rx) = outbox.line();
+            assert_eq!(outbox.put(&node, conn - 1, line), Put::Superseded, "after {conn} went");
+            assert_eq!(told_to_close(&mut rx).as_deref(), Some(NEWER_CONNECTION));
+            assert!(!outbox.holds_line(&node), "the node stays away");
+            assert!(!outbox.wait_connected(&node, std::time::Duration::from_millis(5)).await, "no one is told it came");
+        }
+        let (line, _rx) = outbox.line();
+        assert_eq!(outbox.put(&node, 8, line), Put::Put, "a newer one does");
+    }
+
+    /// A sandbox let go leaves no number behind, so links that come and go
+    /// never add up here; another's stays.
+    #[test]
+    fn a_sandbox_let_go_leaves_no_connection_number_behind() {
+        let mut ids = IdGen::new();
+        let (gone, kept): (NodeId, NodeId) = (ids.id(1), ids.id(1));
+        let outbox = Outbox::default();
+        let mut held = Vec::new();
+        for link in [&gone, &kept] {
+            outbox.register_sandbox(link, ids.id(1), "sb".into(), ids.id(1));
+            let (line, rx) = outbox.line();
+            assert_eq!(outbox.put(link, 9, line), Put::Put);
+            held.push(rx);
+        }
+        outbox.forget_sandbox(&gone, "destroyed");
+        assert_eq!(told_to_close(&mut held[0]).as_deref(), Some("destroyed"));
+        assert!(!outbox.holds_line(&gone) && !outbox.is_sandbox_link(&gone));
+        assert!(outbox.accepts(&gone, 1), "nothing is kept of it");
+        assert_eq!(outbox.conns().highest.len(), 1);
+        assert!(outbox.connected(&kept) && !outbox.accepts(&kept, 9));
     }
 }

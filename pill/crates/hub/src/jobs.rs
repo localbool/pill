@@ -17971,7 +17971,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
     /// one it had), read as [`World::sent`] reads: kept, to be put back.
     fn relined(w: &mut World) -> crate::outbox::Line {
         let (line, rx) = w.outbox.line();
-        w.outbox.put(&w.node, 1, line.clone());
+        w.outbox.put(&w.node, w.outbox.next_conn(&w.node), line.clone());
         w.rx = rx;
         line
     }
@@ -17987,9 +17987,9 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
 
     /// Its machine back, on `line`, saying as it is welcomed that it runs
     /// nothing: what the hub was waiting on there is lost.
-    async fn came_back(w: &World, jobs: &Jobs, line: &crate::outbox::Line, conn: u64) {
+    async fn came_back(w: &World, jobs: &Jobs, line: &crate::outbox::Line) {
         let mark = jobs.hello_mark();
-        w.outbox.put(&w.node, conn, line.clone());
+        w.outbox.put(&w.node, w.outbox.next_conn(&w.node), line.clone());
         jobs.reconnected(&w.node, Vec::new(), mark).await;
     }
 
@@ -18010,7 +18010,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
                 }
                 if !outbox.connected(&link) {
                     tokio::time::sleep(Duration::from_millis(50)).await;
-                    outbox.put(&link, 2, line);
+                    outbox.put(&link, outbox.next_conn(&link), line);
                 }
                 Ok(Some((link, None)))
             });
@@ -18057,7 +18057,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
                     gone_away(w);
                     // Its order noted as sent before its machine is welcomed back.
                     tokio::time::sleep(Duration::from_millis(50)).await;
-                    came_back(w, jobs, line, 3).await;
+                    came_back(w, jobs, line).await;
                     continue;
                 }
                 ran.push(order.command.clone());
@@ -18170,7 +18170,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         let job = w.sandbox_job("mkdir -p dist && echo built > dist/app.txt", json!({ "upload": false, "pull": { "paths": ["dist"], "to": to } })).await;
         jobs.start(job.clone()).await;
         said_line(&jobs, &job, "sandbox: waiting for the thread's machine to reconnect before bringing back its files\n").await;
-        came_back(&w, &jobs, &line, 2).await;
+        came_back(&w, &jobs, &line).await;
         let ran = answer_until_pulled(&mut w, &jobs, &job, &folder).await;
         let row = w.ended(&job).await;
         let text = all_text(&jobs, &job);
@@ -18253,7 +18253,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
                     return Err(why.to_owned());
                 }
                 if !outbox.connected(&link) {
-                    outbox.put(&link, 2, line);
+                    outbox.put(&link, outbox.next_conn(&link), line);
                 }
                 Ok(Some((link, None)))
             });
@@ -18604,7 +18604,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         assert_eq!(w.row(&job).await.state, JobState::Running, "handed on, never failed");
 
         // Its machine back: handed on from the hub's disk.
-        came_back(&w, &again, &line, 2).await;
+        came_back(&w, &again, &line).await;
         answer_until_pulled(&mut w, &again, &job, &folder).await;
         let row = w.ended(&job).await;
         let text = all_text(&again, &job);
@@ -18877,7 +18877,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         assert_eq!(receipt_of(&again, &job).await.map(|r| r.green()), Some(true), "the restart keeps it");
 
         // Its machine back: handed on, nothing made or run again.
-        came_back(&w, &again, &line, 2).await;
+        came_back(&w, &again, &line).await;
         answer_until_pulled(&mut w, &again, &job, &folder).await;
         let row = w.ended(&job).await;
         let text = all_text(&again, &job);
@@ -19660,7 +19660,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         let jobs = w.jobs(START_WITHIN);
         let line = relined(&mut w);
         let sent_on = w.outbox.connection(&w.node);
-        assert_eq!(sent_on, Some(1));
+        assert_eq!(sent_on, Some(2));
         let slow = "it took more than 15 minutes on its machine";
         assert!(jobs.link_went_away(&w.node, sent_on, "Its machine is away"));
         assert!(jobs.link_went_away(&w.node, sent_on, "Its machine lost it while it was away"));
@@ -19668,12 +19668,12 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         assert!(!jobs.link_went_away(&w.node, sent_on, slow));
         assert!(!jobs.link_went_away(&w.node, sent_on, "unpacking it exited 1: no room"));
         // Dialled again: the order went on a connection gone since.
-        w.outbox.put(&w.node, 2, line.clone());
+        w.outbox.put(&w.node, 3, line.clone());
         assert!(jobs.link_went_away(&w.node, sent_on, "Its machine did not start it"), "another connection in its place");
         assert!(jobs.link_went_away(&w.node, sent_on, slow));
         assert!(!jobs.link_went_away(&w.node, sent_on, "unpacking it exited 1: no room"), "what it said is never a line going away");
         gone_away(&w);
-        assert!(jobs.link_went_away(&w.node, Some(2), "Its machine did not start it"), "away: it never could");
+        assert!(jobs.link_went_away(&w.node, Some(3), "Its machine did not start it"), "away: it never could");
     }
 
     /// [#44028] A job its machine refused or cut only because it was

@@ -589,11 +589,29 @@ struct RemoteCall {
     if_revoked: Option<Value>,
 }
 
+/// Tests only: where the hosts' catalogs stop once read from the record,
+/// and where what turns were given does once checked against it
+/// ([`Outbox::pause_at`]).
+#[cfg(test)]
+const CATALOGS_READ: &str = "mcp catalogs read";
+#[cfg(test)]
+const GIVEN_CHECKED: &str = "mcp given checked";
+
+/// A link that takes the hub's MCP servers.
+#[derive(Clone, Copy, Debug)]
+struct LinkSpeaks {
+    /// A cloud sandbox's: it hosts none.
+    sandbox: bool,
+    /// The connection that said so: what is made for it goes on that one
+    /// alone.
+    conn: u64,
+}
+
 #[derive(Default)]
 struct State {
-    /// Links that said [`HUB_MCP_PROXY_FEATURE`] on their present
-    /// connection, and whether each is a cloud sandbox's (which hosts none).
-    speaks: HashMap<NodeId, bool>,
+    /// Links that said [`HUB_MCP_PROXY_FEATURE`], by the connection each
+    /// said it on.
+    speaks: HashMap<NodeId, LinkSpeaks>,
     /// What each thread's last turn was given, by the node or link it was
     /// sent to: kept across that link's drops (its turn runs on), and
     /// forgotten only past [`GIVEN_MOST`] or as it is given anew.
@@ -1178,7 +1196,7 @@ impl McpHub {
     /// Whether `node` hosts the hub's servers now: connected, speaking
     /// them, and no sandbox's link.
     pub fn hosts_now(&self, node: &NodeId) -> bool {
-        self.state().speaks.get(node).is_some_and(|sandbox| !sandbox) && self.outbox.connected(node)
+        self.state().speaks.get(node).is_some_and(|speaks| !speaks.sandbox) && self.outbox.connected(node)
     }
 
     /// A server was added, changed, opened or closed, or removed: every
@@ -1251,34 +1269,41 @@ impl McpHub {
         });
     }
 
-    /// A node or sandbox's link welcomed: one that speaks the hub's MCP
+    /// A node or sandbox's link welcomed on `conn`: one that speaks the hub's MCP
     /// servers is noted, and a node (never a sandbox's link) is sent what it
     /// hosts now, whatever it was sent before. What its threads' turns were
     /// given is held to the record again for it alone: a close it missed
     /// while away (access changed, a server switched off) is sent now, so a
     /// server no longer the thread's is never used on for the rest of its
-    /// turn, local or not.
-    pub async fn link_up(&self, node: &NodeId, features: &[String], sandbox: bool) {
+    /// turn, local or not. Nothing once a newer connection took its place, or
+    /// it ended; and one replaced meanwhile sends that newer one nothing it
+    /// did not say it takes.
+    pub async fn link_up(&self, node: &NodeId, conn: u64, features: &[String], sandbox: bool) {
         if !features.iter().any(|feature| feature == HUB_MCP_PROXY_FEATURE) {
-            self.link_down(node);
+            if self.outbox.connection(node) == Some(conn) {
+                self.link_down(node);
+            }
             return;
         }
         let owed = {
             let mut state = self.state();
-            state.speaks.insert(node.clone(), sandbox);
+            if self.outbox.connection(node) != Some(conn) || state.speaks.get(node).is_some_and(|had| conn < had.conn) {
+                return;
+            }
+            state.speaks.insert(node.clone(), LinkSpeaks { sandbox, conn });
             state.catalogs.remove(node);
             state.owed.remove(node).unwrap_or_default()
         };
         // What it was owed while away goes first: a server taken from one of
         // its threads then is closed for it now.
         for (thread, server) in owed {
-            self.send_or_owe(node, &thread, &server);
+            self.send_on_or_owe(node, Some(conn), &thread, &server);
         }
         self.run();
         if !sandbox {
-            self.push_catalogs(Some(node), true).await;
+            self.push_catalogs_on(Some(node), Some(conn), true).await;
         }
-        self.revoke(Some(node)).await;
+        self.revoke(Some((node, conn))).await;
     }
 
     /// A node or link went away: calls it made are cancelled on their
@@ -1436,7 +1461,7 @@ impl McpHub {
         if open.is_none() && !between && given.as_ref().is_none_or(|given| given.turn.is_none()) {
             return Err((MCP_ACCESS_DENIED, TURN_ENDED));
         }
-        let sandbox_link = self.state().speaks.get(caller).copied().unwrap_or(false);
+        let sandbox_link = self.state().speaks.get(caller).is_some_and(|speaks| speaks.sandbox);
         // Read only when what its turn was given must be worked out again
         // (a restart): never on every call.
         let link_provider = if sandbox_link && given.is_none() { self.link_provider.get().and_then(|of| of(caller)) } else { None };
@@ -2198,9 +2223,10 @@ impl McpHub {
     /// what the turn was given, and both the place that runs the thread
     /// and the server's host are told to close its sessions
     /// ([`McpProxyClose`] with no session: every one). `only`: what was
-    /// given at that node or link alone (it came back).
-    async fn revoke(&self, only: Option<&NodeId>) {
-        let given: Vec<((NodeId, ThreadId), Given)> = self.state().given.iter().filter(|((node, _), _)| only.is_none_or(|only| only == node)).map(|(key, given)| (key.clone(), given.clone())).collect();
+    /// given at that node or link alone (it came back on that connection,
+    /// and is told on no other that did not say it takes them).
+    async fn revoke(&self, only: Option<(&NodeId, u64)>) {
+        let given: Vec<((NodeId, ThreadId), Given)> = self.state().given.iter().filter(|((node, _), _)| only.is_none_or(|(only, _)| only == node)).map(|(key, given)| (key.clone(), given.clone())).collect();
         if given.is_empty() {
             return;
         }
@@ -2236,6 +2262,8 @@ impl McpHub {
                 return;
             }
         };
+        #[cfg(test)]
+        self.outbox.paused(GIVEN_CHECKED).await;
         let mut to: Vec<(NodeId, HubFrame)> = Vec::new();
         let mut ended: Vec<RemoteBound> = Vec::new();
         let mut refused: Vec<Listing> = Vec::new();
@@ -2282,7 +2310,10 @@ impl McpHub {
         }
         for (node, frame) in to {
             match frame {
-                HubFrame::McpProxyClose(McpProxyClose { thread, server, session_id: None }) => self.send_or_owe(&node, &thread, &server),
+                HubFrame::McpProxyClose(McpProxyClose { thread, server, session_id: None }) => {
+                    let on = only.filter(|(only, _)| **only == node).map(|(_, conn)| conn);
+                    self.send_on_or_owe(&node, on, &thread, &server);
+                }
                 frame => {
                     self.outbox.send(&node, &frame);
                 }
@@ -2298,13 +2329,25 @@ impl McpHub {
 
     /// Closes every session of `thread` with `server` at `node`, or, with
     /// `node` away (the outbox drops what it cannot send), keeps the close
-    /// owed to it until it is welcomed again ([`McpHub::link_up`]).
-    fn send_or_owe(&self, node: &NodeId, thread: &ThreadId, server: &McpServerId) {
+    /// owed to it until it is welcomed again ([`McpHub::link_up`]). `on`: on
+    /// that connection of its alone, or on a newer one that takes the hub's
+    /// MCP servers.
+    fn send_on_or_owe(&self, node: &NodeId, on: Option<u64>, thread: &ThreadId, server: &McpServerId) {
         let close = HubFrame::McpProxyClose(McpProxyClose { thread: thread.clone(), server: server.clone(), session_id: None });
-        if self.outbox.send(node, &close) {
+        let sent = match on {
+            Some(conn) => self.outbox.send_on(node, conn, &close),
+            None => self.outbox.send(node, &close),
+        };
+        if sent {
             return;
         }
         let mut state = self.state();
+        // One that came up meanwhile has taken what was owed already: what
+        // is owed only now would wait for the one after it.
+        let came = state.speaks.get(node).map(|speaks| speaks.conn).filter(|came| on.is_none_or(|conn| *came > conn));
+        if came.is_some_and(|conn| self.outbox.send_on(node, conn, &close)) {
+            return;
+        }
         let owed = state.owed.entry(node.clone()).or_default();
         if !owed.iter().any(|(t, s)| t == thread && s == server) {
             owed.push((thread.clone(), server.clone()));
@@ -2327,12 +2370,23 @@ impl McpHub {
     /// one working-out at a time, so a catalog never arrives behind an
     /// older one.
     pub async fn push_catalogs(&self, only: Option<&NodeId>, force: bool) {
+        self.push_catalogs_on(only, None, force).await;
+    }
+
+    /// [`McpHub::push_catalogs`], `on` that connection alone when given one.
+    /// Each host's is worked out for the connection it had as this began,
+    /// and sent on no other: one that took its place since is sent its own.
+    async fn push_catalogs_on(&self, only: Option<&NodeId>, on: Option<u64>, force: bool) {
         let _one = self.pushing.lock().await;
-        let hosts: Vec<NodeId> = self.state().speaks.iter().filter(|(node, sandbox)| !**sandbox && only.is_none_or(|only| only == *node)).map(|(node, _)| node.clone()).collect();
+        let hosts: Vec<(NodeId, u64)> = {
+            let state = self.state();
+            let hosts = state.speaks.iter().filter(|(node, speaks)| !speaks.sandbox && only.is_none_or(|only| only == *node) && on.is_none_or(|on| on == speaks.conn));
+            hosts.map(|(node, speaks)| (node.clone(), speaks.conn)).collect()
+        };
         if hosts.is_empty() {
             return;
         }
-        let asked = hosts.clone();
+        let asked: Vec<NodeId> = hosts.iter().map(|(host, _)| host.clone()).collect();
         let catalog = self.bridge().catalog;
         let (rows, integrations) = match self.record.read(move |store| Ok((hosted_rows(store, &asked)?, hosted_integrations(store, &catalog, &asked)?))).await {
             Ok(read) => read,
@@ -2341,7 +2395,9 @@ impl McpHub {
                 return;
             }
         };
-        for host in hosts {
+        #[cfg(test)]
+        self.outbox.paused(CATALOGS_READ).await;
+        for (host, conn) in hosts {
             let Some(rows) = rows.get(&host) else { continue };
             let mut servers: Vec<McpHostSpec> = rows.iter().map(|row| self.spec_of(row)).collect();
             // Its Integrations' `stdio_mcp` servers: how to run each, and
@@ -2352,7 +2408,7 @@ impl McpHub {
             let print = fingerprint(&catalog.servers);
             {
                 let mut state = self.state();
-                if !state.speaks.get(&host).is_some_and(|sandbox| !sandbox) {
+                if !state.speaks.get(&host).is_some_and(|speaks| !speaks.sandbox && speaks.conn == conn) || self.outbox.connection(&host) != Some(conn) {
                     continue;
                 }
                 if !force && state.catalogs.get(&host) == Some(&print) {
@@ -2360,8 +2416,12 @@ impl McpHub {
                 }
                 state.catalogs.insert(host.clone(), print);
             }
-            if !self.outbox.send(&host, &HubFrame::McpHostCatalog(catalog)) {
-                self.state().catalogs.remove(&host);
+            if !self.outbox.send_on(&host, conn, &HubFrame::McpHostCatalog(catalog)) {
+                let mut state = self.state();
+                // Not what a newer connection was sent since.
+                if state.speaks.get(&host).is_none_or(|speaks| speaks.conn == conn) {
+                    state.catalogs.remove(&host);
+                }
             }
         }
     }
@@ -5436,6 +5496,55 @@ mod tests {
         assert!(relay_wait(&init) < Duration::from_secs(60));
         for other in [serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "x" } }), serde_json::json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" })] {
             assert_eq!(relay_wait(&other), Duration::from_millis(MCP_PROXY_CALL_TIMEOUT_MS) + CALL_GRACE, "{other}");
+        }
+    }
+
+    /// What a turn was given and may not use any more is closed on the
+    /// connection its link-up is for, or on a newer one that takes the hub's
+    /// MCP servers: never on one that does not, for which it stays owed until
+    /// one that does comes up.
+    #[tokio::test]
+    async fn a_close_owed_to_a_replaced_connection_goes_only_where_it_is_taken() {
+        let takes = [HUB_MCP_PROXY_FEATURE.to_owned()];
+        let closes = |sent: &mut tokio::sync::mpsc::Receiver<crate::outbox::Out>| frames(sent).iter().filter(|frame| matches!(frame, HubFrame::McpProxyClose(_))).count();
+        for newer_takes in [true, false] {
+            let (hub, node, mut first, dir) = a_hub(if newer_takes { "owed-newer" } else { "owed-newer-old" }).await;
+            let (thread, server): (ThreadId, McpServerId) = (id("thr_", 1), id("mcp_", 1));
+            // Of a thread the record does not hold: it may use nothing.
+            hub.state().note_given((node.clone(), thread.clone()), Given { runtime: EffectiveRuntime::Node { node: node.clone() }, servers: vec![server.clone()], turn: None });
+            let (reached, go) = hub.outbox.pause_at(GIVEN_CHECKED);
+            let linking = {
+                let (hub, node, takes) = (hub.clone(), node.clone(), takes.clone());
+                tokio::spawn(async move { hub.link_up(&node, 1, &takes, false).await })
+            };
+            tokio::time::timeout(Duration::from_secs(10), reached.notified()).await.expect("what it was given is checked");
+            let (line, mut second) = hub.outbox.line();
+            assert!(hub.outbox.put(&node, 2, line).installed());
+            hub.link_up(&node, 2, if newer_takes { &takes } else { &[] }, false).await;
+            assert_eq!(hub.speaks(&node), newer_takes);
+            go.notify_one();
+            linking.await.unwrap();
+            assert_eq!(closes(&mut first), 0, "replaced: sent nothing more");
+            if newer_takes {
+                assert!(closes(&mut second) > 0, "closed on the newer one");
+                assert_eq!(hub.owed_to(&node), 0);
+                // One owed only once the newer one took what was owed goes
+                // on it now, never left for a connection after it.
+                hub.send_on_or_owe(&node, Some(1), &thread, &server);
+                assert_eq!((closes(&mut second), hub.owed_to(&node)), (1, 0));
+                // An older connection's link-up changes nothing of it.
+                hub.link_up(&node, 1, &[], false).await;
+                hub.link_up(&node, 1, &takes, true).await;
+                assert!(hub.hosts_now(&node), "still the newer one's word");
+            } else {
+                assert_eq!(closes(&mut second), 0, "it does not take them");
+                assert_eq!(hub.owed_to(&node), 1);
+                let (line, mut third) = hub.outbox.line();
+                assert!(hub.outbox.put(&node, 3, line).installed());
+                hub.link_up(&node, 3, &takes, false).await;
+                assert_eq!((closes(&mut third), hub.owed_to(&node)), (1, 0), "closed on the next that does");
+            }
+            let _ = std::fs::remove_dir_all(&dir);
         }
     }
 
@@ -9234,7 +9343,7 @@ mod tests {
     #[tokio::test]
     async fn a_views_stdio_call_is_its_own_session_on_its_host_and_declines_an_elicitation() {
         let (hub, node, mut sent, dir) = a_hub("view-host").await;
-        hub.state().speaks.insert(node.clone(), false);
+        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, conn: 1 });
         let mut call = view_call("update_item", true, CapabilityTier::Standard, Some(node.clone()));
         call.integration = "openscad".into();
         let calling = {
@@ -9470,7 +9579,7 @@ mod tests {
         let (line, sent) = outbox.line();
         outbox.put(&node, 1, line);
         let hub = McpHub::new(record.clone(), keys, outbox, transcripts);
-        hub.state().speaks.insert(node.clone(), false);
+        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, conn: 1 });
         let me = Actor::Member { member: owner };
         let command: Command = serde_json::from_value(serde_json::json!({ "name": "project.create", "args": { "name": "Docs" } })).unwrap();
         let Output::Created { row: project } = record.apply(Envelope::new("p-1".to_owned(), me.clone(), command)).await.unwrap().output else { panic!("no project") };
@@ -9611,7 +9720,7 @@ mod tests {
         outbox.put(&node, 1, line);
         let hub = McpHub::new(record.clone(), keys, outbox, transcripts);
         // The node hosts servers (a machine, not a sandbox).
-        hub.state().speaks.insert(node.clone(), false);
+        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, conn: 1 });
         let me = Actor::Member { member: owner };
         let apply = |id: &str, command: serde_json::Value| {
             let (record, me, id) = (record.clone(), me.clone(), id.to_owned());
