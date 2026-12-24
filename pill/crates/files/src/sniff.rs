@@ -356,6 +356,24 @@ fn is_utf16_text(h: &[u8]) -> bool {
     controls * 100 <= chars
 }
 
+/// A whole file's text and its encoding (`utf-16le` or `utf-16be`), where
+/// [`sniff`] takes all of it for UTF-16 text: the byte order mark dropped, and
+/// a character cut off at its end read as U+FFFD. `None` for anything else,
+/// UTF-8 included.
+pub fn utf16_text(bytes: &[u8]) -> Option<(String, &'static str)> {
+    if !is_utf16_text(bytes) {
+        return None;
+    }
+    let little = bytes[0] == 0xFF;
+    let (pairs, odd) = bytes[2..].as_chunks::<2>();
+    let units = pairs.iter().map(|pair| if little { u16::from_le_bytes(*pair) } else { u16::from_be_bytes(*pair) });
+    let mut text: String = char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect();
+    if !odd.is_empty() {
+        text.push(char::REPLACEMENT_CHARACTER);
+    }
+    Some((text, if little { "utf-16le" } else { "utf-16be" }))
+}
+
 fn text_kind(h: &[u8], ext: Option<&str>) -> &'static str {
     let body = h.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(h);
     match ext {
@@ -953,6 +971,24 @@ mod tests {
         }
         // UTF-32LE's mark starts with UTF-16LE's.
         assert_eq!(sniff(&[0xFF, 0xFE, 0, 0, b'h', 0, 0, 0, b'i', 0, 0, 0], Some("out.log")), OCTET);
+    }
+
+    #[test]
+    fn utf16_text_is_read_whole_without_its_mark() {
+        for (unit, encoding) in [(u16::to_le_bytes as fn(u16) -> [u8; 2], "utf-16le"), (u16::to_be_bytes, "utf-16be")] {
+            for text in ["", "one\r\ntwo\r\n", "报告 é 🎬\n"] {
+                assert_eq!(utf16_text(&utf16(text, unit)), Some((text.to_owned(), encoding)));
+            }
+            // Cut inside the last character: by a byte, by half a pair, by both.
+            let bytes = utf16("ab🎬", unit);
+            for (cut, read) in [(1, "ab\u{FFFD}\u{FFFD}"), (2, "ab\u{FFFD}"), (3, "ab\u{FFFD}")] {
+                assert_eq!(utf16_text(&bytes[..bytes.len() - cut]).unwrap().0, read, "{cut} cut off");
+            }
+            assert_eq!(utf16_text(&utf16("a\0b", unit)), None);
+        }
+        for bytes in [&b"plain"[..], b"\xEF\xBB\xBFmarked", b"", b"\xFF", &[0xFF, 0xFE, 0, 0, b'h', 0, 0, 0]] {
+            assert_eq!(utf16_text(bytes), None, "{bytes:02x?}");
+        }
     }
 
     #[test]

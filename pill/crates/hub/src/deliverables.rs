@@ -70,6 +70,7 @@
 //! `shape_index`, a sheet's `index`) are 0-based; spreadsheet cells are A1
 //! references, whose rows and columns are 1-based.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
@@ -2926,13 +2927,22 @@ impl Deliverables {
                 warnings.push(format!("the image is {} bytes, over the {INLINE_IMAGE_BYTES_MOST} shown here: {smaller}save it to your folder with `deliverable_save`", shown.len()));
             }
         } else {
-            match std::str::from_utf8(&bytes) {
-                Ok(text) => {
+            let read = match String::from_utf8(bytes) {
+                Ok(text) => Some((text, UTF_8)),
+                // Decoded on a blocking thread: it may be up to `BYTES_MOST`.
+                Err(not_utf8) => self.heavy(move || pill_files::sniff::utf16_text(not_utf8.as_bytes())).await?,
+            };
+            match read {
+                Some((text, encoding)) => {
                     let lines: Vec<&str> = text.lines().collect();
                     answer["kind"] = json!("text");
+                    // Said, as the file is not saved in what is shown here.
+                    if encoding != UTF_8 {
+                        answer["encoding"] = json!(encoding);
+                    }
                     answer["summary"] = json!({ "line_count": lines.len(), "lines": lines.iter().take(most).enumerate().map(|(i, line)| json!({ "line": i + 1, "text": line })).collect::<Vec<_>>(), "truncated": lines.len() > most });
                 }
-                Err(_) => answer["kind"] = json!("binary"),
+                None => answer["kind"] = json!("binary"),
             }
         }
         // Of a picture, nothing: `deliverable_patch` edits no picture.
@@ -3339,7 +3349,7 @@ pub fn commit_base64(text: &str) -> Result<Vec<u8>, ToolError> {
         return Err(too_large_inline());
     }
     let said = text.bytes().filter(|b| !b.is_ascii_whitespace()).count();
-    let compact: std::borrow::Cow<'_, str> = if said == text.len() { text.into() } else { text.chars().filter(|c| !c.is_ascii_whitespace()).collect::<String>().into() };
+    let compact: Cow<'_, str> = if said == text.len() { text.into() } else { text.chars().filter(|c| !c.is_ascii_whitespace()).collect::<String>().into() };
     let lenient = GeneralPurpose::new(&base64::alphabet::STANDARD, GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent));
     let bytes = lenient.decode(compact.as_bytes()).map_err(|_| ToolError::new("invalid_base64", "`bytes_base64` is not standard base64 (A-Z, a-z, 0-9, `+`, `/`, `=` padding): nothing was kept"))?;
     if bytes.len() > COMMIT_BASE64_BYTES_MOST {
@@ -4834,6 +4844,17 @@ fn inspect_package(cache: Option<Arc<crate::derived_assets::DerivedAssetCache>>,
     Ok(Inspected { audit, summary, range: cells, recalc, acceleration, summary_unavailable: inspection.summary_unavailable })
 }
 
+const UTF_8: &str = "utf-8";
+
+/// A file's text and its encoding: UTF-8, or UTF-16 by its byte order mark.
+/// `None` for anything else.
+fn text_of(bytes: &[u8]) -> Option<(Cow<'_, str>, &'static str)> {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => Some((Cow::Borrowed(text), UTF_8)),
+        Err(_) => pill_files::sniff::utf16_text(bytes).map(|(text, encoding)| (Cow::Owned(text), encoding)),
+    }
+}
+
 /// Two revisions' bytes compared: a semantic change set for two Office
 /// packages, changed lines for text, sizes for anything else. Blocking work.
 fn compare(before: &[u8], after: &[u8], most: usize) -> Result<Value, ToolError> {
@@ -4842,10 +4863,18 @@ fn compare(before: &[u8], after: &[u8], most: usize) -> Result<Value, ToolError>
         let changes = pill_office::diff_packages(before, after).map_err(|err| ToolError::new("unreadable_package", err.to_string()))?;
         return Ok(json!({ "kind": kind_word(changes.kind), "summary": changes.summary, "change_set": change_set_view(&changes, most) }));
     }
-    Ok(match (std::str::from_utf8(before), std::str::from_utf8(after)) {
-        (Ok(a), Ok(b)) => {
-            let lines = line_diff(a, b, most);
+    Ok(match (text_of(before), text_of(after)) {
+        (Some((a, from)), Some((b, to))) if from == to => {
+            let lines = line_diff(&a, &b, most);
             json!({ "kind": "text", "summary": lines["summary"].clone(), "lines": lines })
+        }
+        // Saved in another encoding: said, as the lines alone may all be the
+        // same. A UTF-8 mark is no line's change here.
+        (Some((a, from)), Some((b, to))) => {
+            let [a, b] = [&a, &b].map(|text| text.strip_prefix('\u{FEFF}').unwrap_or(text));
+            let lines = line_diff(a, b, most);
+            let summary = format!("{}; encoding changed from {from} to {to}", lines["summary"].as_str().unwrap_or_default());
+            json!({ "kind": "text", "summary": summary, "from_encoding": from, "to_encoding": to, "lines": lines })
         }
         _ => json!({ "kind": "binary", "summary": if before == after { "No changes" } else { "The bytes differ" }, "from_size": before.len(), "to_size": after.len() }),
     })
@@ -6041,6 +6070,26 @@ mod tests {
         assert_eq!(diff["removed"], json!([{ "line": 2, "text": "b" }]));
         assert_eq!(diff["added"], json!([{ "line": 2, "text": "B" }]));
         assert_eq!(line_diff("same", "same", 50)["summary"], "No line changes");
+    }
+
+    #[test]
+    fn utf16_texts_are_compared_line_by_line() {
+        let marked = |text: &str, unit: fn(u16) -> [u8; 2]| -> Vec<u8> { std::iter::once(0xFEFF).chain(text.encode_utf16()).flat_map(unit).collect() };
+        let (a, b) = ("one\r\ndeux é\r\n三 🎬\r\n", "one\r\ntwo\r\n三 🎬\r\n");
+        for (unit, encoding) in [(u16::to_le_bytes as fn(u16) -> [u8; 2], "utf-16le"), (u16::to_be_bytes, "utf-16be")] {
+            // Both in it: as the same texts in UTF-8.
+            let diff = compare(&marked(a, unit), &marked(b, unit), 50).unwrap();
+            assert_eq!(diff, compare(a.as_bytes(), b.as_bytes(), 50).unwrap());
+            assert_eq!((&diff["kind"], &diff["lines"]["removed"], &diff["lines"]["added"]), (&json!("text"), &json!([{ "line": 2, "text": "deux é" }]), &json!([{ "line": 2, "text": "two" }])));
+            // Only saved in another encoding, marked or not: never "nothing changed".
+            for utf8 in [a.to_owned(), format!("\u{FEFF}{a}")] {
+                let diff = compare(utf8.as_bytes(), &marked(a, unit), 50).unwrap();
+                assert_eq!(diff["summary"], format!("No line changes; encoding changed from utf-8 to {encoding}"));
+                assert_eq!((&diff["from_encoding"], &diff["to_encoding"], &diff["lines"]["removed"], &diff["lines"]["added"]), (&json!("utf-8"), &json!(encoding), &json!([]), &json!([])));
+            }
+            // A mark alone makes no text of what follows it.
+            assert_eq!(compare(&marked("a\0b", unit), &marked(a, unit), 50).unwrap()["kind"], "binary");
+        }
     }
 
     #[test]

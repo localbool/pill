@@ -1910,6 +1910,32 @@ async fn an_inspected_picture_is_shown_whole_or_made_smaller() {
     w.hub.stop().await;
 }
 
+/// A UTF-16 file with a byte order mark is read and compared as the text it
+/// is, its encoding said; its size and hash stay the file's own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn utf16_text_is_inspected_and_diffed_as_text() {
+    let mut w = world("inspect-utf16").await;
+    let writer = w.writer.clone();
+    for (unit, encoding) in [(u16::to_le_bytes as fn(u16) -> [u8; 2], "utf-16le"), (u16::to_be_bytes, "utf-16be")] {
+        let marked = |text: &str| -> Vec<u8> { std::iter::once(0xFEFF).chain(text.encode_utf16()).flat_map(unit).collect() };
+        let (v1, v2) = (marked("started\r\né 🎬\r\n"), marked("started\r\ndone\r\n"));
+        let (log, r1) = w.register("out.log", "text/plain", &format!("/work/{encoding}.log"), Some(&writer), v1.clone()).await;
+        let seen = w.call(&writer, "deliverable_inspect", json!({ "deliverable": log })).await.unwrap();
+        assert_eq!((&seen["kind"], &seen["encoding"]), (&json!("text"), &json!(encoding)), "{seen}");
+        assert_eq!(seen["summary"], json!({ "line_count": 2, "lines": [{ "line": 1, "text": "started" }, { "line": 2, "text": "é 🎬" }], "truncated": false }));
+        assert_eq!((&seen["byte_size"], &seen["sha256"]), (&json!(v1.len()), &json!(pill_proto::sha256_hex(&v1))));
+
+        let r2 = w.commit_as_member(&log, &v2, &format!("{encoding}-v2"), Some(&r1), None).await;
+        let diff = w.call(&writer, "deliverable_diff", json!({ "deliverable": log, "from_revision": r1, "to_revision": r2 })).await.unwrap();
+        assert_eq!((&diff["kind"], &diff["lines"]["removed"], &diff["lines"]["added"]), (&json!("text"), &json!([{ "line": 2, "text": "é 🎬" }]), &json!([{ "line": 2, "text": "done" }])), "{diff}");
+    }
+    // UTF-8 says no encoding, as ever.
+    let (notes, _) = w.register("n.md", "text/markdown", "/work/n.md", Some(&writer), b"# Notes\n".to_vec()).await;
+    let seen = w.call(&writer, "deliverable_inspect", json!({ "deliverable": notes })).await.unwrap();
+    assert!(seen["kind"] == "text" && seen.get("encoding").is_none(), "{seen}");
+    w.hub.stop().await;
+}
+
 /// What a deliverable is shown as is told by its bytes, never by the type
 /// it was registered with: an SVG or any bytes labelled a PNG are no
 /// picture, and a PNG labelled anything else is one.
