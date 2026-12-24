@@ -153,6 +153,9 @@ use serde_json::{json, Value};
 
 #[cfg(windows)]
 mod windows;
+mod private;
+
+pub use private::{make_dir as make_private_dir, refresh_key_backups, KEYS_DB};
 
 /// The hub's program in the install folder: `pill-hub`, `pill-hub.exe` on
 /// Windows.
@@ -414,6 +417,10 @@ pub const DEFAULT_STOP_GRACE_MS: u64 = 60_000;
 /// How many `backups/pre-*` snapshots are kept: the newest, and always the
 /// one a probation names.
 pub const KEEP_SNAPSHOTS: usize = 3;
+/// How many `backups/failed-*` folders are kept (what a failed run left,
+/// put aside by a rollback): the newest, and always one a rollback under
+/// way names.
+pub const KEEP_FAILED: usize = 3;
 /// How long a hub is healthy before it is passed a reload's SIGHUP. pill-hub
 /// handles SIGHUP from before it starts; the settle stays for older builds,
 /// which say `healthy` and only then install their handler.
@@ -1271,7 +1278,7 @@ pub fn snapshot_with(data: &Path, version: &str, warm: Option<&Path>, allow_refl
 fn snapshot_using(data: &Path, version: &str, warm: Option<&Path>, allow_reflink: bool, copy: &dyn Fn(&Path, &Path, bool) -> std::io::Result<bool>) -> std::io::Result<SnapshotReport> {
     let version = version.trim_start_matches('v');
     let backups = data.join("backups");
-    fs::create_dir_all(&backups)?;
+    private::make_dir(&backups)?;
     let dir = backups.join(format!("pre-{version}"));
     // Never taken for an old one by a prune running beside it.
     let _building = Building::enter(&dir);
@@ -1315,9 +1322,7 @@ fn build_snapshot(data: &Path, dir: &Path, warm: Option<(PathBuf, WarmManifest)>
         },
         None => None,
     };
-    if warm.is_none() {
-        fs::create_dir_all(&dir)?;
-    }
+    private::make_dir(&dir)?;
     let (mut copied, mut reused) = (0u64, 0u64);
     let (mut pinned, mut patched, mut cloned, mut plain) = (0u32, 0u32, 0u32, 0u32);
     let mut held: Vec<String> = Vec::new();
@@ -1367,6 +1372,8 @@ fn build_snapshot(data: &Path, dir: &Path, warm: Option<(PathBuf, WarmManifest)>
             if let Ok(f) = fs::File::open(&dst) {
                 let _ = f.sync_all();
             }
+        } else {
+            private::tighten_file(&dst)?;
         }
         held.push(name);
     }
@@ -1478,10 +1485,8 @@ fn prune_snapshots(data: &Path, kept: &Path, started: SystemTime) {
     let _one = PRUNING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let backups = data.join("backups");
     let named = |path: &Path| path.file_name().map(|n| n.to_owned());
-    let pending: Option<PathBuf> = fs::read(upgrade_dir(data).join("pending.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        .and_then(|p| p["snapshot"].as_str().map(PathBuf::from));
+    let pending_json: Value = fs::read(upgrade_dir(data).join("pending.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let pending: Option<PathBuf> = pending_json["snapshot"].as_str().map(PathBuf::from);
     let protected = |dir: &Path| named(dir) == named(kept) || pending.as_deref().is_some_and(|p| named(p) == named(dir));
     let mut all: Vec<(i64, PathBuf)> = fs::read_dir(&backups)
         .into_iter()
@@ -1522,6 +1527,23 @@ fn prune_snapshots(data: &Path, kept: &Path, started: SystemTime) {
             Err(err) => eprintln!("pill-watchdog: the old snapshot {}: {err}", dir.display()),
         }
     }
+    // What failed runs left, the newest [`KEEP_FAILED`] of them, and any a
+    // rollback under way has put aside.
+    let rolling: Vec<PathBuf> = pending_json["kept"].as_array().into_iter().flatten().filter_map(|k| k.as_str().map(PathBuf::from)).collect();
+    let mut left: Vec<(i64, PathBuf)> = fs::read_dir(&backups)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter_map(|e| Some((failed_at(e.file_name().to_str()?)?, e.path())))
+        .collect();
+    left.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    for (_, dir) in left.into_iter().skip(KEEP_FAILED).filter(|(_, dir)| !rolling.iter().any(|kept| named(kept) == named(dir))) {
+        match remove_folder_aside(&dir, &[data]) {
+            Ok(()) => eprintln!("pill-watchdog: deleted what an old failed run left, {}", dir.display()),
+            Err(err) => eprintln!("pill-watchdog: {err}"),
+        }
+    }
     for entry in fs::read_dir(&backups).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         let stale = name.starts_with(".trash-") || (is_warm_name(&name) && entry.metadata().and_then(|m| m.modified()).is_ok_and(|at| at < started));
@@ -1535,10 +1557,20 @@ fn prune_snapshots(data: &Path, kept: &Path, started: SystemTime) {
     }
 }
 
+/// When a [`failed_folder`] named `name` was made, from its name; the oldest
+/// (0) where it does not say. None for a folder of another kind.
+fn failed_at(name: &str) -> Option<i64> {
+    let mut parts = name.strip_prefix("failed-")?.rsplit('-').map(|part| part.parse::<i64>().ok());
+    // `-<ms>`, or `-<ms>-<n>`.
+    let (last, before) = (parts.next().flatten(), parts.next().flatten());
+    Some(before.filter(|ms| *ms > 1_000_000_000_000).or(last).unwrap_or(0))
+}
+
 /// Puts a snapshot's databases back. What the failed run left (the
 /// databases it migrated, a `-wal`, `-shm` or hot `-journal` it left) is
-/// moved first to `<data>/backups/failed-<version>-<ms>/`, never deleted:
-/// it is the only copy of anything written while the new hub was up.
+/// moved first to `<data>/backups/failed-<version>-<ms>/`: it is the only
+/// copy of anything written while the new hub was up, and is kept until
+/// [`KEEP_FAILED`] rollbacks after it have each left theirs.
 /// Answers that folder.
 pub fn restore(data: &Path, snapshot: &Path, failed_version: &str) -> std::io::Result<PathBuf> {
     let kept = failed_folder(data, failed_version, now_ms());
@@ -1571,7 +1603,14 @@ pub fn failed_folder(data: &Path, failed_version: &str, stamp_ms: i64) -> PathBu
 pub fn restore_into(data: &Path, snapshot: &Path, kept: &Path) -> std::io::Result<()> {
     let listed: Value = serde_json::from_slice(&fs::read(snapshot.join("snapshot.json"))?).map_err(std::io::Error::other)?;
     let held: Vec<String> = listed["files"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
-    fs::create_dir_all(kept)?;
+    // Nothing of the live ones moves for a snapshot that is not whole.
+    for name in &held {
+        fs::metadata(snapshot.join(name)).map_err(|err| while_doing(err, format_args!("the snapshot's {name}")))?;
+    }
+    if let Some(backups) = kept.parent() {
+        private::make_dir(backups)?;
+    }
+    private::make_dir(kept)?;
     for file in database_files(data) {
         let name = file.file_name().unwrap().to_owned();
         fs::rename(&file, kept.join(&name))?;
@@ -1679,7 +1718,7 @@ fn reflink_here(src: &Path, dst: &Path) -> std::io::Result<()> {
     #[allow(clippy::unnecessary_cast)]
     const FICLONE: libc::Ioctl = 0x4004_9409 as libc::Ioctl;
     let from = fs::File::open(src)?;
-    let mode = from.metadata()?.permissions().mode() & 0o7777;
+    let mode = private::owner_only(from.metadata()?.permissions().mode());
     let to = fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(dst)?;
     // SAFETY: an ioctl on two descriptors held open for the call.
     if unsafe { libc::ioctl(to.as_raw_fd(), FICLONE, from.as_raw_fd()) } != 0 {
@@ -1696,7 +1735,8 @@ fn reflink_here(_src: &Path, _dst: &Path) -> std::io::Result<()> {
     Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
 }
 
-/// Copies `src` to `dst` (replacing it): a copy-on-write clone where the
+/// Copies `src` to `dst` (replacing it), its owner's alone whatever `src`
+/// is: a copy-on-write clone where the
 /// disk makes them and [`NO_REFLINK_ENV`] allows, else a plain copy. Says
 /// whether it was a clone. A clone that fails for any reason (no support:
 /// `EOPNOTSUPP`, `EXDEV`, `EINVAL`, `ENOTTY`, …) falls back to the copy,
@@ -1709,13 +1749,17 @@ fn copy_file_with(src: &Path, dst: &Path, allow_reflink: bool) -> std::io::Resul
     remove_any(dst)?;
     if allow_reflink {
         match reflink(src, dst) {
-            Ok(()) => return Ok(true),
+            Ok(()) => {
+                // A clone keeps its source's mode.
+                private::tighten_file(dst)?;
+                return Ok(true);
+            }
             Err(_) => {
                 let _ = fs::remove_file(dst);
             }
         }
     }
-    fs::copy(src, dst)?;
+    private::copy_file(src, dst)?;
     Ok(false)
 }
 
@@ -1727,7 +1771,7 @@ pub fn reflink_supported(data: &Path) -> bool {
         return false;
     }
     let backups = data.join("backups");
-    if fs::create_dir_all(&backups).is_err() {
+    if private::make_dir(&backups).is_err() {
         return false;
     }
     let probe = data.join(format!(".reflink-probe-{}", std::process::id()));
@@ -2245,9 +2289,12 @@ pub fn plan_with_overrides(install: &Path, staged: &Path, data: Option<&Path>, a
     for name in names {
         let path = staged.join(&name);
         let program = name.strip_suffix(".exe").unwrap_or(&name);
-        if BINARIES.contains(&program) && path.is_file() {
+        // As it is itself, never what a link names: a release holds none at
+        // its top, and one would be swapped in for what it points at.
+        let kind = fs::symlink_metadata(&path)?.file_type();
+        if BINARIES.contains(&program) && kind.is_file() {
             out.push((name.clone(), name));
-        } else if SHARED.contains(&name.as_str()) && path.is_dir() {
+        } else if SHARED.contains(&name.as_str()) && kind.is_dir() {
             let to = match targets.iter().find(|(n, _, _)| *n == name) {
                 Some((_, _, target)) => target.clone(),
                 None => {
@@ -3422,7 +3469,7 @@ impl Watchdog {
         if !real.starts_with(&install) || !real.strip_prefix(&install).ok().and_then(|r| r.components().next()).and_then(|c| c.as_os_str().to_str()).is_some_and(|c| c.starts_with(".staging-")) {
             return Err(refused(format!("{} is not a staging folder of {}", real.display(), install.display())));
         }
-        if !real.join(hub_file_name()).is_file() {
+        if !fs::symlink_metadata(real.join(hub_file_name())).is_ok_and(|meta| meta.is_file()) {
             return Err(refused("the staging folder holds no pill-hub".into()));
         }
         // Where each folder goes is checked before the snapshot: a
@@ -5092,6 +5139,48 @@ mod tests {
         let mut left: Vec<String> = fs::read_dir(dir.join("backups")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         left.sort();
         assert_eq!(left, ["failed-x-1", "pre-e", "pre-f", "pre-g"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_the_newest_failed_runs_are_kept_and_never_one_a_rollback_is_making() {
+        let dir = scratch("prune-failed");
+        fs::write(dir.join("record.db"), "v1").unwrap();
+        let of = |n: i64| format!("failed-0.2.0-{}", 1_790_000_000_000 + n);
+        let names = [of(1), of(2), format!("{}-2", of(2)), of(3), of(4), "failed-0.2.0-rc-1".to_owned()];
+        for name in &names {
+            fs::create_dir_all(dir.join("backups").join(name)).unwrap();
+        }
+        write_json(&upgrade_dir(&dir).join("pending.json"), &json!({ "kept": [dir.join("backups").join(of(1))] })).unwrap();
+        snapshot(&dir, "f").unwrap();
+        let left = || {
+            let mut left: Vec<String> = fs::read_dir(dir.join("backups")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n != "pre-f").collect();
+            left.sort();
+            left
+        };
+        let now = left();
+        assert!(now.len() == 4 && [of(1), of(3), of(4)].iter().all(|name| now.contains(name)), "{now:?}");
+        fs::remove_file(upgrade_dir(&dir).join("pending.json")).unwrap();
+        snapshot(&dir, "f").unwrap();
+        assert_eq!(left().len(), KEEP_FAILED);
+        assert!(!left().contains(&of(1)));
+        assert_eq!((failed_at("failed-x-1"), failed_at("failed-x"), failed_at("pre-x")), (Some(1), Some(0), None));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_a_release_is_never_planned() {
+        let dir = scratch("plan-link");
+        let (install, staged) = (dir.join("install"), dir.join("staged"));
+        fs::create_dir_all(&install).unwrap();
+        fs::create_dir_all(dir.join("elsewhere")).unwrap();
+        fs::create_dir_all(&staged).unwrap();
+        fs::write(staged.join("pill-hub"), "hub").unwrap();
+        std::os::unix::fs::symlink(staged.join("pill-hub"), staged.join("pill-node")).unwrap();
+        std::os::unix::fs::symlink(dir.join("elsewhere"), staged.join("plugins")).unwrap();
+        let planned = plan_with_overrides(&install, &staged, None, None, None).unwrap();
+        assert_eq!(planned, vec![("pill-hub".to_owned(), "pill-hub".to_owned())]);
         let _ = fs::remove_dir_all(&dir);
     }
 
