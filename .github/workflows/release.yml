@@ -60,8 +60,9 @@
 # back to Boat CI VMs, so a release or a dry run spends no Actions minutes
 # on them: prepare and app on boat, sums, attest and draft-release on
 # boat-small, and the Linux x86_64 legs of build, reproduce and desktop on
-# boat-large (8 vCPU, 16 GB). Linux aarch64 stays on ubuntu-22.04-arm and macOS on
-# macos-15 either way. The shipped Linux x86_64 programs and desktop
+# boat-xlarge (16 vCPU, 32 GB). Linux aarch64 runs on pill-linux-arm64-32c
+# (32 vCPU, 128 GB, Ubuntu 22.04) and macOS on pill-macos-15-xlarge (5-core
+# M2 Pro, 14 GB). The shipped Linux x86_64 programs and desktop
 # packages are built inside an ubuntu:22.04 container (glibc 2.35, pinned
 # by digest; build, reproduce and desktop name the same image), so they run
 # on every distribution the release supports. The helpers in
@@ -505,8 +506,8 @@ jobs:
           # 2.35): the same image as
           # reproduce's and desktop's linux-x86_64 legs.
           - { key: linux-x86_64, os: linux, runner: ubuntu-24.04, container: "ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb" }
-          - { key: linux-aarch64, os: linux, runner: ubuntu-22.04-arm, container: "" }
-          - { key: macos, os: macos, runner: macos-15, container: "" }
+          - { key: linux-aarch64, os: linux, runner: pill-linux-arm64-32c, container: "" }
+          - { key: macos, os: macos, runner: pill-macos-15-xlarge, container: "" }
     defaults:
       run:
         shell: bash
@@ -586,8 +587,8 @@ jobs:
           # proves the app's bytes as well. macOS reuses the app job's.
           # linux-x86_64: build's image, on a runner of its own.
           - { key: linux-x86_64, os: linux, runner: ubuntu-24.04, own_app: true, container: "ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb" }
-          - { key: linux-aarch64, os: linux, runner: ubuntu-22.04-arm, own_app: true, container: "" }
-          - { key: macos, os: macos, runner: macos-15, own_app: false, container: "" }
+          - { key: linux-aarch64, os: linux, runner: pill-linux-arm64-32c, own_app: true, container: "" }
+          - { key: macos, os: macos, runner: pill-macos-15-xlarge, own_app: false, container: "" }
     defaults:
       run:
         shell: bash
@@ -712,7 +713,7 @@ jobs:
     name: Sign and notarize macOS tarballs
     needs: [prepare, build, reproduce]
     if: needs.prepare.outputs.dry_run != 'true'
-    runs-on: macos-15
+    runs-on: pill-macos-15-xlarge
     # A stuck notarization queue must not hold a runner for hours.
     timeout-minutes: 120
     # The same secrets as desktop's macOS leg, given to the signing step
@@ -856,11 +857,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { key: macos, bins: macos, runner: macos-15, target: universal-apple-darwin, arch: universal, container: "" }
+          - { key: macos, bins: macos, runner: pill-macos-15-xlarge, target: universal-apple-darwin, arch: universal, container: "" }
           # build's image (glibc 2.35), on ubuntu-24.04 (boat-large while
           # private).
           - { key: linux-x86_64, bins: linux-x86_64, runner: ubuntu-24.04, target: x86_64-unknown-linux-gnu, arch: x86_64, container: "ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb" }
-          - { key: linux-aarch64, bins: linux-aarch64, runner: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, arch: aarch64, container: "" }
+          - { key: linux-aarch64, bins: linux-aarch64, runner: pill-linux-arm64-32c, target: aarch64-unknown-linux-gnu, arch: aarch64, container: "" }
     defaults:
       run:
         shell: bash
