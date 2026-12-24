@@ -408,6 +408,10 @@ impl<'a> Scan<'a> {
             while matches!(self.byte(after), Some(b'=' | b'>')) && after == p + 1 {
                 after += 1;
             }
+            if self.byte(after) == Some(b'_') && self.text[after + 1..].starts_with(blank) {
+                // `_Password:_ …`.
+                after += 1;
+            }
             let bare = self.text[after..].trim_start_matches('*').len();
             let bare = self.text.len() - bare;
             (By::Mark { spaced: self.text[bare..].starts_with(char::is_whitespace) }, after)
@@ -658,7 +662,7 @@ impl<'a> Scan<'a> {
         if (from == end && !below) || given {
             return None;
         }
-        let value = if below { self.next_line(from)? } else { self.value(from, By::Space)? };
+        let value = self.before_label(if below { self.next_line(from)? } else { self.value(from, By::Space)? });
         let said = self.of(&value);
         if self.labelled(&value) || said.starts_with("[redacted") || said.chars().count() < 3 || said.contains(char::is_whitespace) || placeholder(said) || code(said) || identifier(said) {
             return None;
@@ -667,26 +671,39 @@ impl<'a> Scan<'a> {
     }
 
     /// Whether the word after a user name is the next label, not a password:
-    /// `password`; one with a mark before it that a `:` or `=` follows, or
+    /// `password`; or one with a mark before it that a `:` or `=` follows, or
     /// only its emphasis closes (`**Password:**`, `#password =`,
-    /// `**password** is`); or a run that ends in one (`db2/password:`).
+    /// `**password** is`).
     fn labelled(&self, value: &Value) -> bool {
         let said = self.of(value);
-        let label = |at: usize| {
-            let word = self.word(at);
-            let name = word.trim_matches(['_', '-']);
-            (names_secret(name).is_some() || names_password(name).is_some() || USERS.contains(&name) || NO_VALUE.contains(&name)).then_some(at + word.len())
-        };
-        let given = |end: usize| matches!(self.byte(self.wrapping(end)), Some(b':' | b'='));
         let first = said.find(super::name_char).unwrap_or(0);
-        if let Some(end) = label(value.from + first) {
-            let emphasis = |text: &str| text.bytes().all(|b| matches!(b, b'*' | b'~' | b'`'));
-            if first == 0 || given(end) || (end <= value.to && emphasis(&said[..first]) && emphasis(&self.text[end..value.to])) {
-                return true;
-            }
+        let Some(end) = self.label(value.from + first) else { return false };
+        let emphasis = |text: &str| text.bytes().all(|b| matches!(b, b'*' | b'~' | b'`'));
+        first == 0 || self.marked(end) || (end <= value.to && emphasis(&said[..first]) && emphasis(&self.text[end..value.to]))
+    }
+
+    /// `value` without the next label, where it runs into one with no space
+    /// (`…,host:`, `db2/password:`): what is before it may be a password, and
+    /// what the label gives is read after.
+    fn before_label(&self, value: Value) -> Value {
+        let Some((cut, mark)) = self.of(&value).char_indices().rev().find(|&(_, c)| !super::name_char(c)) else { return value };
+        let next = value.from + cut + mark.len_utf8();
+        if cut == 0 || value.quoted || !self.label(next).is_some_and(|end| self.marked(end)) {
+            return value;
         }
-        let last = said.rfind(|c: char| !super::name_char(c)).map_or(0, |n| n + said[n..].chars().next().map_or(1, char::len_utf8));
-        last > first && label(value.from + last).is_some_and(given)
+        Value { to: value.from + trimmed(&self.of(&value)[..cut]).len(), cut: false, ..value }
+    }
+
+    /// Where the word at `at` ends, if it names a user, a password or a host.
+    fn label(&self, at: usize) -> Option<usize> {
+        let word = self.word(at);
+        let name = word.trim_matches(['_', '-']);
+        (names_secret(name).is_some() || names_password(name).is_some() || USERS.contains(&name) || NO_VALUE.contains(&name)).then_some(at + word.len())
+    }
+
+    /// Whether a `:` or `=` follows what wraps a label that ends at `end`.
+    fn marked(&self, end: usize) -> bool {
+        matches!(self.byte(self.wrapping(end)), Some(b':' | b'='))
     }
 
     /// The password right after an account's name (`root …`, `root@pam …`)

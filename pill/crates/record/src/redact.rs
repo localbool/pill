@@ -987,6 +987,14 @@ mod tests {
             // A label at the end of what is after the name.
             ("https://192.0.2.10 root db2/password: Kestrel77!", "Kestrel77!"),
             ("user: root **db/password:** Kestrel77!", "Kestrel77!"),
+            // A password joined to the next label.
+            ("login: root / Kestrel77!,host: 192.0.2.10", "Kestrel77!"),
+            ("https://192.0.2.10 root Kestrel77!,user: ops", "Kestrel77!"),
+            ("https://192.0.2.10 root Kestrel77!;**host:** a", "Kestrel77!"),
+            ("192.0.2.10|root|Kestrel77!|user: ops", "Kestrel77!"),
+            // Emphasis that closes after the mark.
+            ("_Password:_ kestrel", "kestrel"),
+            ("_User:_ root _Password:_ Kestrel;77", "Kestrel;77"),
             // Over lines.
             ("host: 192.0.2.10\nuser: root\nKestrel77!", "Kestrel77!"),
             ("https://192.0.2.10:8006\nroot / Kestrel77!", "Kestrel77!"),
@@ -1059,6 +1067,7 @@ mod tests {
             "x.pass ? \"PASS\" : \"FAIL\"",
             "if password == \"\" { return }",
             "`EXAMPLE_API_KEY`: the member's key",
+            "let Login { password: _ , .. } = login2fa;",
             "| Credential | `authenticated` | Check |",
             "fn ask(access_token: &str) {",
             "reads a token: `s3 presign` and more",
@@ -1101,6 +1110,7 @@ mod tests {
         for piece in [
             "root ", "root@pam ", "password for a ", "password (", "pass `", "://", "://a:b", "a@", "user: \"", "curl -u ", "é password ", "user:a(", "root:(", "key:(", "pass: “a ", "pw: “a ", "pw: ‘a ", "pw: \"a ", "pw: 'a ",
             "pw: \\\"a ", "password for a: “x ", "pass:\r", "pass=;a", "user:a|", "| pass ", "| pass |\n", "user: root\n",
+            "root K3a,host:", "root K3a,host: ", "user: a;key=",
         ] {
             let text = |bytes: usize| format!("https://192.0.2.10 {}", piece.repeat(bytes / piece.len()));
             let (small, large) = (text(8 << 10), text(32 << 10));
@@ -1515,7 +1525,10 @@ mod tests {
         /// most the marks around it stay. One that starts with a quote and
         /// holds it again may read as a quoted value, and is left out.
         #[test]
-        fn any_generated_password_goes_whole(password in "[!-~]{16}", way in 0usize..12) {
+        fn any_generated_password_goes_whole(password in "[!-~]{16}", way in 0usize..15) {
+            // With no label it must itself read as one: a letter and a digit,
+            // and no mail address, link or label (`pw`).
+            let password = if matches!(way, 12 | 13) { format!("K3{}", password[2..].replace(['@', ':', 'w', 'W'], "x")) } else { password };
             let bare = password.trim_start_matches(['*', '_']);
             let quoted = ["\"", "'", "`", "\\\"", "\\'"].iter().any(|quote| bare.strip_prefix(quote).is_some_and(|rest| rest.contains(quote)));
             prop_assume!(!quoted);
@@ -1532,6 +1545,9 @@ mod tests {
                 ("login: root / *password: ", " *"),
                 ("**User:** root - **Password:** ", ""),
                 ("https://192.0.2.10 root db2/password: ", " ok"),
+                ("login: root / ", ",host: 192.0.2.10"),
+                ("https://192.0.2.10 root ", ",user: ops"),
+                ("_Password:_ ", " ok"),
             ][way];
             let out = secrets(&format!("{before}{password}{after}")).into_owned();
             let left = out.strip_prefix(before).and_then(|rest| rest.strip_suffix(after)).unwrap_or(&out).replacen(VALUE, "", 1);
