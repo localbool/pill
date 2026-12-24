@@ -2761,7 +2761,7 @@ mod tests {
             [
                 "appdrop_drop", "device", "device_push", "hub_secret", "meta", "node", "page_auth", "page_auth_version",
                 "reset_claim", "reset_spend", "secret", "secret_intake_token", "secret_meta", "secret_version", "token",
-                "vault_lock", "vault_notice_owed", "vault_sync_queue",
+                "vault_lock", "vault_notice_owed", "vault_sync_queue", "vault_tries",
             ]
         );
         assert_eq!(names(&conn, "index"), ["appdrop_drop_active", "reset_claim_of", "secret_meta_source"]);
@@ -2811,9 +2811,9 @@ mod tests {
         let kept: (String, Option<i64>) = conn.query_row("SELECT state, expect_left FROM reset_claim WHERE request_id = 'req_1'", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
         assert_eq!(kept, ("claimed".to_owned(), None));
         // Every table of a new file, VC-1's `secret_intake_token` and VS-1's
-        // `vault_sync_queue` and VP-1's `vault_lock` and `vault_notice_owed`
-        // with them.
-        assert_eq!(names(&conn, "table").len(), 18);
+        // `vault_sync_queue` and VP-1's `vault_lock`, `vault_notice_owed` and
+        // `vault_tries` with them.
+        assert_eq!(names(&conn, "table").len(), 19);
         drop(conn);
         // Opened again: nothing more to do, nothing lost.
         let conn = Keys::connect(&path).unwrap();

@@ -1320,7 +1320,8 @@ mod tests {
         let (text, _) = signed_redpill("0.2.0", 7, "", 4_000_000_000);
         let text = text.replace("\"channel\": \"redpill\"", "\"channel\": \"stable\"");
         let sig = pill_release::webauthn::sign_webauthn_for_tests(&test::webauthn_primary(), SITE, 5, text.as_bytes(), pill_release::MANIFEST_NAMESPACE, true).to_armored();
-        let releases = Releases::new(&data, "0.1.0");
+        let mut releases = Releases::new(&data, "0.1.0");
+        releases.on_mirror(format!("file://{}", data.join("mirror").display()));
         *releases.trust.lock().unwrap() = TrustState::with_root(root);
         let url = format!("file://{}/stable.json", mirror.display());
         std::fs::write(mirror.join("stable.json"), &text).unwrap();
@@ -1623,7 +1624,8 @@ mod tests {
         std::fs::create_dir_all(&mirror).unwrap();
         std::fs::write(mirror.join(name), &bytes).unwrap();
         let release = release_of_file("0.9.0", name, &bytes, format!("file://{}", mirror.join(name).display()));
-        let releases = Releases::new(&data, "0.1.0");
+        let mut releases = Releases::new(&data, "0.1.0");
+        releases.on_mirror(format!("file://{}", mirror.display()));
         let said = Mutex::new(Vec::new());
         let path = releases.artifact_saying(&release, name, &|p| said.lock().unwrap().push(p)).await.unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
@@ -1682,6 +1684,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&data);
     }
 
+    /// L-6: only a hub given a mirror on disk reads a release from it: a
+    /// manifest from anywhere else that names a file of this machine is told
+    /// no, whatever the file holds.
+    #[tokio::test]
+    async fn a_file_of_this_machine_is_read_only_for_a_mirror_on_disk() {
+        let data = scratch("file-refused");
+        let name = "pill-v0.9.0-linux-x86_64.tar.gz";
+        std::fs::write(data.join(name), b"the real release").unwrap();
+        let url = format!("file://{}", data.join(name).display());
+        let release = release_of_file("0.9.0", name, b"the real release", url.clone());
+        let mut releases = Releases::new(&data, "0.1.0");
+        for base in ["https://releases.example.com", "http://127.0.0.1:9"] {
+            releases.on_mirror(base.into());
+            assert!(releases.fetch(&url, SMALL_MOST, WITHIN).await.unwrap_err().contains("`file://` mirror"), "{base}");
+            let (code, err) = releases.artifact_coded(&release, name, &|_| {}).await.unwrap_err();
+            assert_eq!(code, FailureCode::FetchFailed, "{err}");
+        }
+        releases.on_mirror(format!("file://{}", data.display()));
+        assert_eq!(releases.fetch(&url, SMALL_MOST, WITHIN).await.unwrap(), b"the real release");
+    }
+
     /// The hub's own fetch says why it failed, so its rollout tries again
     /// only what the network may cure: no answer is `fetch_failed`; bytes
     /// that came but did not check are `verify_failed`, even when another
@@ -1695,7 +1718,8 @@ mod tests {
         let mirror = data.join("mirror");
         std::fs::create_dir_all(&mirror).unwrap();
         let at = mirror.join(name);
-        let releases = Releases::new(&data, "0.1.0");
+        let mut releases = Releases::new(&data, "0.1.0");
+        releases.on_mirror(format!("file://{}", mirror.display()));
 
         // Nothing there yet (no answer): fetch_failed.
         let release = release_of_file("0.9.0", name, &bytes, format!("file://{}", at.display()));

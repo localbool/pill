@@ -7283,7 +7283,7 @@ pub(crate) mod tests {
     #[test]
     fn a_database_not_in_wal_mode_is_copied_ahead_unpinned_and_patched_at_the_swap() {
         let data = scratch("warm-rollback-journal");
-        let db = data.join("keys.db");
+        let db = data.join("usage.db");
         {
             let conn = rusqlite::Connection::open(&db).unwrap();
             conn.execute_batch("PRAGMA journal_mode = DELETE; CREATE TABLE t (id INTEGER PRIMARY KEY, body BLOB);").unwrap();
@@ -7293,15 +7293,15 @@ pub(crate) mod tests {
         let pins = pin_warm_snapshot(&dir, "0.2.0", &files).unwrap();
         assert_eq!(pins.pinned(), 0);
         let manifest: pill_watchdog::WarmManifest = serde_json::from_slice(&std::fs::read(dir.join("warm.json")).unwrap()).unwrap();
-        assert!(!manifest.files["keys.db"].pinned);
-        assert_eq!(manifest.files["keys.db"].stamp, None);
+        assert!(!manifest.files["usage.db"].pinned);
+        assert_eq!(manifest.files["usage.db"].stamp, None);
         {
             let conn = rusqlite::Connection::open(&db).unwrap();
             insert(&conn, 100, 130);
         }
         let made = pill_watchdog::snapshot_with(&data, "0.2.0", Some(&dir), false).unwrap();
         assert_eq!(made.method, "warm_delta");
-        assert_eq!(std::fs::read(made.dir.join("keys.db")).unwrap(), std::fs::read(&db).unwrap());
+        assert_eq!(std::fs::read(made.dir.join("usage.db")).unwrap(), std::fs::read(&db).unwrap());
         drop(pins);
         let _ = std::fs::remove_dir_all(&data);
     }
