@@ -1903,11 +1903,12 @@ fn is_particle(before: &str, particle: &str) -> bool {
     let mut words = before.split_whitespace();
     let (first, last) = (words.next().unwrap_or_default(), words.next_back().unwrap_or_default());
     // Never `log`, `logs` or `logging`: they are things (`Checking logs on`).
-    let signs = matches!(last, "logged" | "signed" | "signing");
+    let signs = matches!(last, "logged" | "signed");
     // These may have what they switch before the particle.
     let switches = |word: &str| ["turn", "switch", "power"].iter().any(|verb| word.strip_prefix(verb).is_some_and(|end| matches!(end, "" | "s" | "es" | "ed" | "ing")));
     match particle {
-        "in" => signs || matches!(last, "opt" | "opted" | "opting" | "checked" | "built"),
+        // `signing` is a thing before `on` (`Checking commit signing on`).
+        "in" => signs || matches!(last, "signing" | "opt" | "opted" | "opting" | "checked" | "built"),
         "on" => signs || switches(last) || switches(first),
         _ => false,
     }
@@ -2048,8 +2049,12 @@ const SURE: &[&str] = &[
 ];
 
 /// First words that look at the kind of thing named after them, so that
-/// `list status` and `search logs` are a list and a search.
-const LOOKS: &[&str] = &["list", "view", "search", "find", "query", "tail", "watch", "test"];
+/// `list status` is a list.
+const LOOKS: &[&str] = &["list", "view", "tail", "watch", "test"];
+
+/// First words that look for what follows them, which is never said: it may
+/// be somebody's own words (`search budget plan`, `lookup budget list`).
+const SEARCHES: &[&str] = &["search", "find", "query", "lookup", "grep"];
 
 /// Kinds of thing that are also what a command does (`vercel link`, `helm
 /// package`): one with no verb is no look at any.
@@ -2063,6 +2068,40 @@ const ACTION_NOUNS: &[&str] = &[
 /// one is its value.
 const SWITCHES: &[&str] = &["-q", "--quiet", "-v", "--verbose", "--debug", "-y", "--yes", "--force", "--json", "--live", "--all", "--dry-run", "--help", "--async"];
 
+/// What a program does for a living, and what such a program is: one of each
+/// is a target's name (`send-worker`, `sync-api`), where `send-message` and
+/// `restart-worker` are something done.
+const JOB_VERBS: &[&str] = &[
+    "send", "post", "reply", "notify", "forward", "publish", "sync", "import", "export", "fetch", "upload", "download", "convert", "extract", "generate", "parse", "render", "scan", "search", "query",
+];
+const PROGRAMS: &[&str] = &["worker", "api", "app", "service", "server", "job", "queue", "gateway", "backend", "proxy", "runner", "agent", "consumer", "cron", "webapp"];
+
+/// Whether a word that starts as a verb does is a target's name. Anything
+/// that starts `resend-` is: it is named for the service.
+fn is_target_name(word: &str) -> bool {
+    let Some((verb, noun)) = word.split_once(['-', '_']) else {
+        return false;
+    };
+    verb == "resend" || (JOB_VERBS.contains(&verb) && noun.rsplit(['-', '_']).next().is_some_and(|last| PROGRAMS.contains(&last)))
+}
+
+/// Whether the word at `at`, past a subcommand's end, is the name its flag
+/// is given (`--app resend-api`) and so no verb. A flag not known to take a
+/// word is given only what is a name by itself ([`is_target_name`]), and a
+/// whole verb after any flag may be the verb (`--app delete`).
+fn is_flags_name(rest: &[String], at: usize) -> bool {
+    let word = rest[at].as_str();
+    let Some(flag) = at.checked_sub(1).map(|before| rest[before].as_str()).filter(|flag| flag.starts_with('-') && !is_switch(flag)) else {
+        return false;
+    };
+    !word.starts_with('-') && !word.contains(':') && (is_target_name(word) || (word.contains(['-', '_']) && flag.starts_with("--") && VALUE_FLAGS.contains(&flag)))
+}
+
+/// Whether a flag takes no word after it: it is known to, or has its value.
+fn is_switch(flag: &str) -> bool {
+    flag == "--" || flag.contains('=') || flag.starts_with("--no-") || SWITCHES.contains(&flag)
+}
+
 /// Whether words past a subcommand's end hold one that is no flag and no
 /// flag's value: it may be the verb (`builds --project acme submit`).
 fn has_bare_word(rest: &[String]) -> bool {
@@ -2071,8 +2110,7 @@ fn has_bare_word(rest: &[String]) -> bool {
         if !word.starts_with('-') {
             return true;
         }
-        let switch = word == "--" || word.contains('=') || word.starts_with("--no-") || SWITCHES.contains(&word.as_str());
-        if !switch {
+        if !is_switch(word) {
             words.next_if(|value| !value.starts_with('-'));
         }
     }
@@ -2089,7 +2127,7 @@ fn only_reads(verb: &str) -> bool {
 fn makes_a_noun(first: &str, word: &str) -> bool {
     match word {
         "logs" => matches!(first, "deploy" | "scale" | "sync"),
-        "status" | "view" | "check" | "info" => !LOOKS.contains(&first),
+        "status" | "view" | "check" | "info" => !LOOKS.contains(&first) && !SEARCHES.contains(&first),
         "inspect" => true,
         _ => PLAIN.contains(&word),
     }
@@ -2133,7 +2171,11 @@ fn subcommand(id: &str, argv: &[String]) -> Option<Subcommand> {
     let is_verb = |at: usize| words.get(at).is_some_and(|word| cli_verb(word).is_some());
     let names_a_thing = |at: usize| NOUN_VERBS.contains(&words[at].as_str()) && words.get(at + 1).is_some_and(|next| PLAIN.contains(&next.as_str()));
     // An AWS operation is always its service's second word, whatever it names.
-    let operation = |at: usize| words.get(at).and_then(|word| verb_noun(word, id == "aws" && at == 1));
+    // Elsewhere one after a kind of thing may be a target's name.
+    let operation = |at: usize| {
+        let any = id == "aws" && at == 1;
+        words.get(at).filter(|word| any || at == 0 || !is_target_name(word)).and_then(|word| verb_noun(word, any))
+    };
     let only = |verb: &str, nouns: Vec<String>| Some(Subcommand { verb: Some(verb.to_owned()), nouns });
 
     let first = words.first()?.as_str();
@@ -2159,15 +2201,19 @@ fn subcommand(id: &str, argv: &[String]) -> Option<Subcommand> {
     }
     if acts && !SURE.contains(&first) {
         let after = &words[1..];
-        let noun = if NOUN_VERBS.contains(&first) && !WHOLE.contains(&first) && !LEADING.contains(&first) {
+        let searches = SEARCHES.contains(&first);
+        let mut noun = if NOUN_VERBS.contains(&first) && !WHOLE.contains(&first) && !LEADING.contains(&first) {
             after.iter().any(|word| cli_verb(word).is_some())
         } else {
             after.iter().any(|word| makes_a_noun(first, word))
         };
         // `search index delete`, or a search for `delete`: no telling.
-        if noun && matches!(first, "search" | "find" | "query") && after.iter().any(|word| PLAIN.contains(&word.as_str()) && !only_reads(word)) {
+        if noun && searches && after.iter().any(|word| PLAIN.contains(&word.as_str()) && !only_reads(word)) {
             return None;
         }
+        // Only a verb right after a search is one (`search list`): a later
+        // one is looked for too (`search budget list`).
+        noun &= !searches || after.first().is_some_and(|word| makes_a_noun(first, word));
         acts = !noun;
         // A look may be given a word that looks (`logs --level info`).
         let looks = only_reads(first) || matches!(first, "version" | "health");
@@ -2176,19 +2222,16 @@ fn subcommand(id: &str, argv: &[String]) -> Option<Subcommand> {
         // A tagged name right after a look is given to it (`logs web:test`).
         let tagged = |word: &str| word.contains(':') && !word.starts_with('-');
         let given = |at: usize, word: &str| (!looks && (word == "--set" || word.starts_with("--set="))) || ((!looks || at == 0) && tagged(word));
-        if acts && rest.iter().enumerate().filter(|(at, word)| !given(*at, word)).filter_map(|(_, word)| later_verb(word)).any(|verb| !looks || !only_reads(&verb)) {
+        if acts && rest.iter().enumerate().filter(|(at, word)| !given(*at, word) && !is_flags_name(rest, *at)).filter_map(|(_, word)| later_verb(word)).any(|verb| !looks || !only_reads(&verb)) {
             return None;
         }
     }
     if acts {
-        if WHOLE.contains(&first) || matches!(first, "invoke" | "trigger") {
+        if WHOLE.contains(&first) || SEARCHES.contains(&first) || matches!(first, "invoke" | "trigger") {
             return only(first, Vec::new());
         }
         if LEADING.contains(&first) {
-            // What follows a search may be what is looked for (`search
-            // budget plan`), so it is never said.
-            let searches = matches!(first, "search" | "find" | "query");
-            return only(first, words.get(1).filter(|word| is_plain_kind(word) && !searches).cloned().into_iter().collect());
+            return only(first, words.get(1).filter(|word| is_plain_kind(word)).cloned().into_iter().collect());
         }
         return only(first, words[1..].iter().take_while(|word| is_plain_kind(word)).take(MOST_NOUNS - 1).cloned().collect());
     }
@@ -2230,7 +2273,8 @@ fn subcommand(id: &str, argv: &[String]) -> Option<Subcommand> {
     }
     // No verb was read. An AWS service alone does nothing, and one further
     // on may do anything.
-    if id == "aws" || words[end..].iter().chain(rest).any(|word| later_verb(word).is_some()) {
+    let unread = rest.iter().enumerate().filter(|(at, _)| !is_flags_name(rest, *at)).map(|(_, word)| word);
+    if id == "aws" || words[end..].iter().chain(unread).any(|word| later_verb(word).is_some()) {
         return None;
     }
     // With no verb after it, a thing put together of common words
@@ -2317,9 +2361,10 @@ const SERVICES: &[&str] =
 
 /// `describe-db-instances` as its verb and what it is done to; `bulk-` or
 /// `batch-` before a verb is left out. Only a known kind of thing, unless
-/// `any` (the word is a subcommand for certain).
+/// `any` (the word is a subcommand for certain), and then alone may it
+/// start `resend-` ([`is_target_name`]).
 fn verb_noun(word: &str, any: bool) -> Option<(String, Vec<String>)> {
-    if !any && is_kind(word) {
+    if !any && (is_kind(word) || word.starts_with("resend-") || word.starts_with("resend_")) {
         return None;
     }
     let one = word.strip_prefix("bulk-").or_else(|| word.strip_prefix("batch-"));
@@ -4569,6 +4614,31 @@ mod tests {
             ("stripe", "events resend evt_123", "Resending events on Stripe", "Resent events on Stripe"),
             ("resend", "emails list", "Listing emails on Resend", "Listed emails on Resend"),
             ("resend", "resend emails list", "Listing emails on Resend", "Listed emails on Resend"),
+            // A target named as a verb and a noun is no verb.
+            ("railway", "service resend-worker", "Using Railway", "Used Railway"),
+            ("railway", "service send-worker", "Using Railway", "Used Railway"),
+            ("railway", "service send_email_worker", "Using Railway", "Used Railway"),
+            ("railway", "service resend-emails", "Using Railway", "Used Railway"),
+            ("railway", "resend-worker", "Using Railway", "Used Railway"),
+            ("railway", "service send-worker delete", "Deleting on Railway", "Deleted on Railway"),
+            ("railway", "logs --service resend-worker", "Reading logs on Railway", "Read logs on Railway"),
+            ("railway", "deployments --service send-worker", "Checking deployments on Railway", "Checked deployments on Railway"),
+            ("flyctl", "logs --app resend-api", "Reading logs on Fly.io", "Read logs on Fly.io"),
+            ("flyctl", "logs -a resend-api", "Reading logs on Fly.io", "Read logs on Fly.io"),
+            ("flyctl", "logs --app sync-prod", "Reading logs on Fly.io", "Read logs on Fly.io"),
+            ("flyctl", "deploy --app send-worker", "Deploying on Fly.io", "Deployed on Fly.io"),
+            // One past the name, a switch or an unknown flag still may be.
+            ("flyctl", "logs --app resend-api delete", "Using Fly.io", "Used Fly.io"),
+            ("flyctl", "logs --app resend-api delete-volume", "Using Fly.io", "Used Fly.io"),
+            ("flyctl", "logs --json delete-volume", "Using Fly.io", "Used Fly.io"),
+            ("flyctl", "logs --frob delete-volume", "Using Fly.io", "Used Fly.io"),
+            // What is done, as a verb and a noun, still is.
+            ("hetzner-cloud", "server create-image web-1", "Creating server image on Hetzner Cloud", "Created server image on Hetzner Cloud"),
+            ("hetzner-cloud", "server delete-worker", "Deleting server worker on Hetzner Cloud", "Deleted server worker on Hetzner Cloud"),
+            ("railway", "service restart-worker", "Restarting service worker on Railway", "Restarted service worker on Railway"),
+            ("com.example.desk", "chat send-message", "Sending chat message on Desk", "Sent chat message on Desk"),
+            ("com.example.desk", "send-message", "Sending message on Desk", "Sent message on Desk"),
+            ("aws", "sqs send-message", "Sending SQS message on AWS", "Sent SQS message on AWS"),
             ("sentry", "issue events 12345", "Checking issue events on Sentry", "Checked issue events on Sentry"),
             // What an action sets, or a tagged name it is given, is no verb.
             ("helm", "install web ./chart --set a=b", "Installing on Helm", "Installed on Helm"),
@@ -4586,6 +4656,18 @@ mod tests {
             // What is looked for is not said.
             ("notion", "search budget plan", "Searching Notion", "Searched Notion"),
             ("notion", "search pages --query budget", "Searching Notion", "Searched Notion"),
+            ("notion", "search budget list", "Searching Notion", "Searched Notion"),
+            ("notion", "search budget plan show", "Searching Notion", "Searched Notion"),
+            ("notion", "find budget inspect", "Searching Notion", "Searched Notion"),
+            ("notion", "query budget list", "Searching Notion", "Searched Notion"),
+            ("notion", "lookup budget plan", "Searching Notion", "Searched Notion"),
+            ("notion", "lookup budget list", "Searching Notion", "Searched Notion"),
+            ("notion", "lookup budget status", "Searching Notion", "Searched Notion"),
+            ("notion", "lookup status", "Searching Notion", "Searched Notion"),
+            ("notion", "grep budget plan", "Searching Notion", "Searched Notion"),
+            ("notion", "search budget delete", "Using Notion", "Used Notion"),
+            ("notion", "lookup budget delete", "Using Notion", "Used Notion"),
+            ("notion", "query list", "Listing queries on Notion", "Listed queries on Notion"),
             ("stripe", "customers search --query x", "Searching customers on Stripe", "Searched customers on Stripe"),
             // A kind of thing that is an action too is no look.
             ("vercel", "link", "Using Vercel", "Used Vercel"),
@@ -4693,6 +4775,10 @@ mod tests {
             (json!({ "toolAction": "Checking what is turned on" }), both("Checking what is turned on in Cloudflare", "Checked what is turned on in Cloudflare")),
             (json!({ "toolAction": "Switching alerts on" }), both("Switching alerts on in Cloudflare", "Switched alerts on in Cloudflare")),
             (json!({ "toolAction": "Checking errors in" }), both("Checking errors on Cloudflare", "Checked errors on Cloudflare")),
+            // Signing is a thing before `on`, and the verb's own before `in`.
+            (json!({ "toolAction": "Checking commit signing on" }), both("Checking commit signing on Cloudflare", "Checked commit signing on Cloudflare")),
+            (json!({ "toolAction": "Checking who is signing in" }), both("Checking who is signing in on Cloudflare", "Checked who is signing in on Cloudflare")),
+            (json!({ "toolAction": "Checking who is signed on" }), both("Checking who is signed on in Cloudflare", "Checked who is signed on in Cloudflare")),
             // Logs are a thing, not signing in.
             (json!({ "toolAction": "Checking logs on" }), both("Checking logs on Cloudflare", "Checked logs on Cloudflare")),
             (json!({ "toolAction": "Reading worker logs in" }), both("Reading worker logs on Cloudflare", "Read worker logs on Cloudflare")),
@@ -4793,7 +4879,7 @@ mod tests {
     /// both its tenses, and no word is listed twice.
     #[test]
     fn the_words_of_command_lines_hold_together() {
-        for verb in LEADING.iter().chain(NOUN_VERBS).chain(PLAIN).chain(CLI_VERBS) {
+        for verb in LEADING.iter().chain(NOUN_VERBS).chain(PLAIN).chain(CLI_VERBS).chain(SEARCHES).chain(JOB_VERBS) {
             assert!(cli_verb(verb).is_some(), "{verb} has no tenses");
         }
         for noun in ACTION_NOUNS {
