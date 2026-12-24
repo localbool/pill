@@ -217,11 +217,11 @@ test("Add item to vault: offered where the hub offers it, found by what is kept 
 
 // ---- the app -------------------------------------------------------------------------------------------------------
 
-async function appOn(env, opts = {}) {
+async function appOn(t, env, opts = {}) {
   const had = process.env.PILL_DEMO_HUB_ENV;
   process.env.PILL_DEMO_HUB_ENV = J(env);
   try {
-    return await openApp(opts);
+    return await openApp({ ...opts, signal: t.signal });
   } finally {
     if (had === undefined) delete process.env.PILL_DEMO_HUB_ENV;
     else process.env.PILL_DEMO_HUB_ENV = had;
@@ -251,8 +251,8 @@ const sheet = `document.querySelector('.vt-add')`;
 const fill = (sel, v) => `(() => { const i = document.querySelector(${J(sel)}); const set = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(i), 'value').set; set.call(i, ${J(v)}); i.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`;
 const spy = `(() => { const p = __pill.the(); if (p.__spy) return true; const o = p.send.bind(p); p.__spy = true; window.__sent = []; p.send = (n, a, x) => { window.__sent.push([n, a]); return o(n, a, x); }; return true; })()`;
 
-test("in the app: /vault attaches an entry, its Add row and the palette's save one into the composer; sent as a chip", { timeout: 300_000 }, async () => {
-  const app = await appOn({ PILL_HUB_FEATURES: "composer_superpowers" }, { listen: true });
+test("in the app: /vault attaches an entry, its Add row and the palette's save one into the composer; sent as a chip", { timeout: 300_000 }, async (t) => {
+  const app = await appOn(t, { PILL_HUB_FEATURES: "composer_superpowers" }, { listen: true });
   // The caret is given back within a frame or two of the focus: a hand is never that quick.
   const settle = () => new Promise((r) => setTimeout(r, 300));
   const VALUES = ["hunter2-github-value", "4242424242424242", "pw-added-from-the-picker", "sk-added-from-the-palette", "pw-saved-from-nowhere"];
@@ -498,8 +498,8 @@ test("in the app: /vault attaches an entry, its Add row and the palette's save o
   }
 });
 
-test("on a hub that does not offer it: no command in the palette, and a chip in a draft still goes with its words", { timeout: 180_000 }, async () => {
-  const app = await appOn({ PILL_HUB_FEATURES: "" });
+test("on a hub that does not offer it: no command in the palette, and a chip in a draft still goes with its words", { timeout: 180_000 }, async (t) => {
+  const app = await appOn(t, { PILL_HUB_FEATURES: "" });
   try {
     const project = app.world.projects[0];
     await app.until(`Array.isArray(__pill.the().status.features)`, 30_000);
