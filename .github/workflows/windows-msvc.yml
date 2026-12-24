@@ -9,10 +9,10 @@ name: windows-msvc
 # `cfg(unix)` left out) breaks nothing there.
 #
 # A workflow of its own, not a job of ci.yml, for its path filter: only a
-# push that touches the paths below joins the queue on main, so the newest
-# such push is always checked. One in between may not be: a run still waiting
-# gives way to the next, as ci.yml's does. And a red run here means Windows
-# alone, where one red job reddens a whole ci run.
+# push that touches the paths below starts a run on main, so no other push
+# cancels one. A push in between may go unchecked: its run, started or still
+# waiting, gives way to the next such push's, as ci.yml's does. And a red run
+# here means Windows alone, where one red job reddens a whole ci run.
 #
 # Never make it a required check: a pull request its paths leave out gets no
 # run, and would wait for one forever.
@@ -56,12 +56,12 @@ on:
 permissions:
   contents: read
 
-# As ci.yml: a newer push to a pull request takes the place of its run. On
-# main a run that has started is never cancelled, but one still waiting is
-# dropped for the next push that touches the paths above.
+# As ci.yml: the latest run wins, on a pull request and on main alike. A new
+# run for the same ref cancels the one before it, started or still waiting.
+# No tag, release or schedule starts this workflow.
 concurrency:
   group: windows-msvc-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: true
 
 env:
   LANG: C.UTF-8

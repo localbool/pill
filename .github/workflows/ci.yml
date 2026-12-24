@@ -71,12 +71,14 @@ on:
 permissions:
   contents: read
 
-# A newer push to a pull request's branch takes the place of a run still
-# going. A run on main is never cancelled once it has started; a run on main
-# still waiting in the group gives way to a newer one (GitHub's rule).
+# The latest run wins, on a pull request and on main alike: a new run for the
+# same ref (a push, one by hand, or an older run started again) cancels the
+# one before it, started or still waiting. On main the newest commit holds
+# every earlier one, so once its run completes it covers them. No tag, release
+# or schedule starts this workflow, so none is ever cancelled here.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: true
 
 env:
   # Boat CI VMs set LC_ALL=en_US.UTF-8; GitHub's hosted Linux runners run
@@ -201,7 +203,9 @@ jobs:
   # rust-workspace (Boat) and rust-workspace-basic (a fork's or a bot's pull
   # request) this run needs must have passed, and the other must not have
   # failed. USE_BASIC_CHECK is rust-workspace-basic's own condition. Every
-  # value reaches the script through env, never spliced into it.
+  # value reaches the script through env, never spliced into it. Keep
+  # `if: always()`: with `!cancelled()` a cancelled run would skip this job,
+  # and a skipped required check counts as passed.
   rust-workspace-gate:
     name: Rust workspace
     needs: [rust-workspace, rust-workspace-basic]
