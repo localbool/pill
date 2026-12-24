@@ -52,6 +52,22 @@ test("the way in: no capsule goes through another, on any screen", () => {
   }
 });
 
+test("the way in while the name comes, the room settles and a device is found: none goes through another, and each ends where the last room has it", () => {
+  for (const [name, floor] of Object.entries(FLOORS)) for (const when of [1, 4, 8, 14, 22]) {
+    const t = take(floor);
+    const later = { ...floor, room: { ...floor.room, h: floor.room.h - 12 } };
+    let n = 0;
+    run(t, 4, (at) => {
+      if (++n === when) (t.know({ ...FACTS, name: "Otto" }), t.lay(later), t.know({ ...FACTS, name: "Otto", inviting: true }));
+      const all = [t.pill, ...t.others].filter((c) => seen(c, floor));
+      for (let i = 0; i < all.length; i++) for (let j = 0; j < i; j++) assert.ok(between(all[i], all[j]) > -1, `${name}, learned at frame ${when}, ${at.toFixed(2)}s: ${all[i].finish.id} in ${all[j].finish.id} by ${(-between(all[i], all[j])).toFixed(0)}px`);
+    });
+    const rest = take(later);
+    run(rest, 4);
+    [t.pill, ...t.others].forEach((c, i) => assert.ok(Math.hypot(c.x.x - [rest.pill, ...rest.others][i].x.x, c.y.x - [rest.pill, ...rest.others][i].y.x) < 1, `${name}, learned at frame ${when}: ${c.finish.id}`));
+  }
+});
+
 test("told: every one of them has it, the nearest first", () => {
   const t = take(FLOORS.desktop);
   run(t, 4);

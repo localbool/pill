@@ -152,6 +152,8 @@ export class Take {
   /** Something of it is to be somewhere else, or say something else: what is not stepped is put there. */
   onSet: (() => void) | null = null;
   private due: { in: number; f: () => void }[] = [];
+  /** Still to be sent on: each goes at its own time, to the place that is right then, whatever is learned before it. */
+  private readonly waiting = new Set<Body>();
   private laid = false;
   private flat = false;
   /** Where the pointer leans it. */
@@ -166,6 +168,17 @@ export class Take {
   private at(secs: number, f: () => void): void {
     if (less() || this.flat) return f();
     this.due.push({ in: secs, f });
+  }
+  private send(b: Body, secs: number, to: () => Pose): void {
+    this.waiting.add(b);
+    this.at(secs, () => {
+      this.waiting.delete(b);
+      b.to(to());
+    });
+  }
+  /** To there now, unless it is still to be sent on. */
+  private bring(b: Body, p: Pose, now = false): void {
+    if (now || !this.waiting.has(b)) b.to(p, now);
   }
   private wake(): void {
     this.onWake?.();
@@ -252,10 +265,9 @@ export class Take {
   }
   /** Everything to where this scene has it. */
   private settle(now: boolean): void {
-    this.pill.to(this.place(this.act), now);
+    this.bring(this.pill, this.place(this.act), now);
     this.twin.to(this.beside(), now);
-    // those that are still to be sent on go to the right place when they are
-    if (now || !this.due.length) this.others.forEach((b, i) => b.to(this.field(i, this.act !== "meet"), now));
+    this.others.forEach((b, i) => this.bring(b, this.field(i, this.act !== "meet"), now));
     if (now && this.act !== "meet") this.pill.print(this.facts.name);
   }
   /** Nothing steps it: it is shown as it would come to rest. */
@@ -269,10 +281,10 @@ export class Take {
     this.others.forEach((b, i) => {
       b.to(this.field(i, true, true), true);
       const far = Math.abs((this.floor.wide ? WIDE : TALL)[i]![0]);
-      this.at(0.12 + far * 0.09, () => b.to(this.field(i, false)));
+      this.send(b, 0.12 + far * 0.09, () => this.field(i, false));
     });
     this.pill.to({ ...this.field(-1, true, true), gap: 0 }, true);
-    this.at(0.12, () => this.pill.to(this.place("meet")));
+    this.send(this.pill, 0.12, () => this.place("meet"));
   }
   /** Typed: on the one in the middle alone. */
   type(words: string): void {
@@ -305,16 +317,17 @@ export class Take {
     const was = this.act;
     this.act = act;
     this.due = [];
+    this.waiting.clear();
     if (!this.laid) return;
     if (was === "meet") {
       // out along their own length, the outer rows first
       const rows = this.floor.wide ? WIDE : TALL;
-      this.others.forEach((b, i) => this.at((2 - Math.abs(rows[i]![0])) * 0.05, () => b.to(this.field(i, true))));
+      this.others.forEach((b, i) => this.send(b, (2 - Math.abs(rows[i]![0])) * 0.05, () => this.field(i, true)));
       this.pill.say(this.facts.name);
     } else if (act === "meet") {
       this.others.forEach((b, i) => {
         b.print(this.told);
-        this.at(0.1 + Math.abs((this.floor.wide ? WIDE : TALL)[i]![0]) * 0.06, () => b.to(this.field(i, false)));
+        this.send(b, 0.1 + Math.abs((this.floor.wide ? WIDE : TALL)[i]![0]) * 0.06, () => this.field(i, false));
       });
       this.pill.say(this.told);
     }
@@ -342,7 +355,7 @@ export class Take {
       this.twin.roll.set(-TURN * 0.5);
       this.twin.roll.to = 0;
     }
-    this.pill.to(this.place(this.act));
+    this.bring(this.pill, this.place(this.act));
     this.twin.to(this.beside());
     if (less()) this.settle(true);
     this.set();
