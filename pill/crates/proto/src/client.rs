@@ -80,15 +80,17 @@ pub const CLIENT_VERSION: u32 = FEED_VERSION as u32;
 ///
 /// `working_set`: the client holds a bounded working set rather than every
 /// row ever made. A catch-up sends it the threads that matter now (running,
-/// warm, queued, holding background work, pinned, those an open ask, claimed
-/// item, open access request or held notice names, and each place's first
+/// queued, holding background work, pinned, those an open ask, claimed
+/// item, open access request, job under way or held notice names, and each place's first
 /// listed discussions: 150 of the place on screen, 25 of Home, 10 of every
 /// other project), the `seen` rows of those threads, the newest notices and
 /// those past the member's `needs_you` mark, and the open items of the
 /// place on screen, those claimed and those an open ask or pending wake
-/// names (with their `item_thing` links). The rest it asks for a page at a
+/// names (with their `item_thing` links), and the jobs under way and those
+/// of the threads it holds. The rest it asks for a page at a
 /// time ([`Wanted::ThreadsPage`], [`Wanted::NoticesPage`],
-/// [`Wanted::ItemsPage`]) or by id ([`Wanted::Threads`], [`Wanted::Items`]).
+/// [`Wanted::ItemsPage`]) or by id ([`Wanted::Threads`], [`Wanted::Items`],
+/// [`Wanted::ThreadJobs`]).
 /// A hub that does not answer with it sends every row, as before, and a
 /// client that held a working set takes a whole catch-up from nothing.
 ///
@@ -106,15 +108,24 @@ pub const CLIENT_VERSION: u32 = FEED_VERSION as u32;
 ///
 /// `threads_page_scopes`: see [`THREADS_PAGE_SCOPES_FEATURE`].
 ///
+/// `working_set_jobs`: see [`WORKING_SET_JOBS_FEATURE`].
+///
 /// `integration_owner_step_input`: the hub takes the code an integration's
 /// sign-in page shows (`integration.owner_step_input`, and `owner_step`'s
 /// `login_complete`). A client offers a way in that needs one only on a hub
 /// that said so: an older one knows neither the command nor the way.
-pub const CLIENT_FEATURES: &[&str] = &["catch_up_parts", "app_version", crate::notifications::NOTIFICATIONS_FEATURE, PAGE_WINDOW_FEATURE, SIDEBAR_PAGE_MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, WORKING_SET_FEATURE, PIPELINED_UPLOAD_FEATURE, BINARY_BYTES_FEATURE, BINARY_FILES_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, crate::terminal::TERMINAL_PTY_CLIENT_FEATURE, PROJECT_PROPOSE_TEAM_FEATURE, crate::integrations_exec::INTEGRATION_OWNER_STEP_INPUT_FEATURE];
+pub const CLIENT_FEATURES: &[&str] = &["catch_up_parts", "app_version", crate::notifications::NOTIFICATIONS_FEATURE, PAGE_WINDOW_FEATURE, SIDEBAR_PAGE_MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, PIPELINED_UPLOAD_FEATURE, BINARY_BYTES_FEATURE, BINARY_FILES_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, crate::terminal::TERMINAL_PTY_CLIENT_FEATURE, PROJECT_PROPOSE_TEAM_FEATURE, crate::integrations_exec::INTEGRATION_OWNER_STEP_INPUT_FEATURE];
 
 /// The feature that says a client holds a bounded working set
 /// ([`CLIENT_FEATURES`]).
 pub const WORKING_SET_FEATURE: &str = "working_set";
+
+/// The feature that says a hub's working set ([`WORKING_SET_FEATURE`])
+/// holds the jobs that matter now alone (those under way, and those of the
+/// threads it holds), and that it answers [`Wanted::ThreadJobs`] for any
+/// other thread's. A client asks for a thread's jobs, and takes a copy kept
+/// from before afresh, only on a hub that said this.
+pub const WORKING_SET_JOBS_FEATURE: &str = "working_set_jobs";
 
 /// The feature that says a hub narrows a page of [`Wanted::ThreadsPage`]
 /// by its filters (`query`, `hidden_hub`, `contact`, `channel`, `routine`,
@@ -622,6 +633,12 @@ pub enum Wanted {
     /// a working set, [`PAGE_ROWS_MOST`] ids at most. A thread the hub does
     /// not hold is left out.
     Threads { threads: Vec<ThreadId> },
+    /// The jobs of a thread a working set may not hold
+    /// ([`WORKING_SET_JOBS_FEATURE`]): its own, and those whose end wakes it
+    /// (`Job::notify_thread`), the newest [`PAGE_ROWS_MOST`] at most.
+    /// Answered by [`FeedFrame::Got`]; a thread the hub does not hold has
+    /// none.
+    ThreadJobs { thread: ThreadId },
     /// A page and one version's content, to read in full: the latest
     /// version when none is named. Answered with [`PageRead`].
     Page {
@@ -3359,6 +3376,18 @@ mod tests {
         assert_eq!(channel.as_deref(), Some("telegram"));
         assert_eq!(routine.as_ref().map(RoutineId::to_string).as_deref(), Some("rtn_01JD0000000000000000000024"));
         assert_eq!(origin_thread.as_ref().map(ToString::to_string).as_deref(), Some("thr_01JD0000000000000000000001"));
+        assert_eq!(serde_json::to_string(&frame).unwrap(), text, "and back the same");
+    }
+
+    /// A thread's jobs are asked for by its id, under a feature of their own.
+    #[test]
+    fn a_threads_jobs_are_asked_for_by_its_id() {
+        assert!(CLIENT_FEATURES.contains(&WORKING_SET_JOBS_FEATURE));
+        assert_ne!(WORKING_SET_JOBS_FEATURE, WORKING_SET_FEATURE, "never the older feature overloaded");
+        let text = r#"{"t":"get","req":5,"what":"thread_jobs","thread":"thr_01JD0000000000000000000001"}"#;
+        let frame: ClientFrame = serde_json::from_str(text).unwrap();
+        let ClientFrame::Get(GetRequest { what: Wanted::ThreadJobs { thread }, .. }) = &frame else { panic!("{frame:?}") };
+        assert_eq!(thread.to_string(), "thr_01JD0000000000000000000001");
         assert_eq!(serde_json::to_string(&frame).unwrap(), text, "and back the same");
     }
 

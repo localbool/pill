@@ -210,6 +210,10 @@ pub fn notice_id(n: u64) -> NoticeId {
     NoticeId::from_ulid(ulid(8_000_000 + n))
 }
 
+pub fn job_id(n: u64) -> JobId {
+    JobId::from_ulid(ulid(1_000_000 + n))
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum Opener {
     Member,
@@ -229,6 +233,12 @@ pub fn thread(n: u64, place: Option<&ProjectId>, state: &str, origin: Opener, pi
         "last_line": format!("The last line of thread {n}, as a list draws it."), "last_at": last_at, "pinned_place": null,
         "rev": 0, "created_rev": 0,
     })
+}
+
+/// A job row of `thread`, whose end wakes `notify` (none: no thread).
+pub fn job(n: u64, thread: &ThreadId, state: &str, notify: Option<&ThreadId>) -> Value {
+    json!({"__kind": "job", "id": job_id(n), "thread": thread, "command": format!("cargo test -p crate-{n}"), "state": state, "at": START + n as i64,
+        "notify_on_end": notify.is_some(), "notify_thread": notify, "rev": 0, "created_rev": 0})
 }
 
 pub fn project_row(n: u64, state: &str) -> Value {

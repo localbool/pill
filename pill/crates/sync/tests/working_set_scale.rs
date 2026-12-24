@@ -220,3 +220,88 @@ async fn working_set_scale() {
     }
     hub.stop();
 }
+
+/// Rows and their JSON's bytes, by kind, of every change a catch-up sent.
+fn by_kind(caught: &Caught) -> std::collections::BTreeMap<String, (usize, usize)> {
+    let mut out = std::collections::BTreeMap::new();
+    for message in &caught.messages {
+        let FeedFrame::Rows(rows) = decode(message, 256 << 20).unwrap() else { continue };
+        for change in rows.changes {
+            let Change::Put { row } = change else { continue };
+            let row = serde_json::to_value(&row).unwrap();
+            let of: &mut (usize, usize) = out.entry(row["kind"].as_str().unwrap().to_owned()).or_default();
+            of.0 += 1;
+            of.1 += row["row"].to_string().len();
+        }
+    }
+    out
+}
+
+/// A hub as a live one was measured when a phone could no longer sync with
+/// it: 30,388 threads (25,982 warm, most of them workers and check-ins, 97
+/// running, 111 asleep, the rest archived) and 53,164 jobs of 10,437 of
+/// them (222 under way), about 2.5 KB each. A first catch-up of a working
+/// set is under a twentieth of every row, by rows and by bytes. Runs on
+/// older trees for a baseline, as the measure above.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn working_set_scale_of_warm_threads_and_jobs() {
+    const THREADS: u64 = 30_388;
+    const WITH_JOBS: u64 = 10_437;
+    const JOBS: u64 = 53_164;
+    let synth = Synth::new();
+    let member = MemberId::from_ulid(ulid(4_000_000));
+    let projects: Vec<ProjectId> = (0..40).map(project_id).collect();
+    synth.put_all((0..40).map(|p| project_row(p, "active")).collect());
+    let place = |n: u64| if n.is_multiple_of(25) { None } else { Some(projects[(n % 40) as usize].clone()) };
+    synth.put_all(
+        (0..THREADS)
+            .map(|n| {
+                let state = match n {
+                    0..25_982 => "warm",
+                    25_982..26_079 => "running",
+                    26_079..26_190 => "asleep",
+                    _ => "archived",
+                };
+                let opener = if n % 20 == 0 || n >= 26_079 { Opener::Member } else { Opener::CheckIn };
+                thread(n, place(n).as_ref(), state, opener, false, START + n as i64 * 1_000, &member)
+            })
+            .collect(),
+    );
+    let words = "test result: ok. 412 passed; 0 failed; 3 ignored; finished in 41.02s ".repeat(30);
+    synth.put_all(
+        (0..JOBS)
+            .map(|n| {
+                // 11 shares no factor with `WITH_JOBS`: every one of them has about five, as measured.
+                let of = thread_id((n * 11) % WITH_JOBS);
+                let live = n % 239 == 0 && n / 239 < 222;
+                json!({"__kind": "job", "id": JobId::from_ulid(ulid(1_000_000 + n)), "thread": of, "command": format!("bash -lc 'cargo test --locked -p crate-{n} -- --include-ignored'"),
+                    "state": if live { "running" } else { "done" }, "exit_code": if live { None } else { Some(0) }, "at": START + n as i64, "log": words,
+                    "notify_on_end": true, "notify_thread": of, "output_bytes": 40_000, "rev": 0, "created_rev": 0})
+            })
+            .collect(),
+    );
+    let hub = SynthHub::start(synth.clone(), &member, Config { whole_over: 20_000, ..quick() }, None).await;
+    hub.level().await;
+    let hello = |features: Vec<String>| Hello { token: "owner".into(), project: Some(projects[1].clone()), parts: true, features, ..Hello::default() };
+    let full = raw_catch_up(hub.addr, hello(vec!["catch_up_parts".into()])).await;
+    let ws = raw_catch_up(hub.addr, hello(vec!["catch_up_parts".into(), WORKING_SET.into(), "working_set_jobs".into()])).await;
+    let bounded = ws.messages.iter().any(|m| matches!(decode::<FeedFrame>(m, 256 << 20).unwrap(), FeedFrame::Welcome(w) if w.features.iter().any(|f| f == "working_set_jobs")));
+    let tag = std::env::var("SCALE_TAG").unwrap_or_else(|_| "new".into());
+    println!("\n{tag}: | catch-up | kind | rows | JSON bytes |\n|---|---|---:|---:|");
+    let mut sums = Vec::new();
+    for (mode, caught) in [("every row", &full), ("working set", &ws)] {
+        let kinds = by_kind(caught);
+        for (kind, (rows, bytes)) in &kinds {
+            println!("| {mode} | {kind} | {rows} | {bytes} |");
+        }
+        let sum = kinds.values().fold((0, 0), |sum, of| (sum.0 + of.0, sum.1 + of.1));
+        println!("| {mode} | all | {} | {} | (wire {} bytes, {:.1} ms)", sum.0, sum.1, caught.bytes, caught.ms);
+        sums.push(sum);
+    }
+    if bounded {
+        assert!(sums[1].0 * 20 < sums[0].0, "rows: {} of {}", sums[1].0, sums[0].0);
+        assert!(sums[1].1 * 20 < sums[0].1, "bytes: {} of {}", sums[1].1, sums[0].1);
+        assert_eq!(by_kind(&full)["job"].0, JOBS as usize, "every job, for a client without a working set");
+    }
+    hub.stop();
+}

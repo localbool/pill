@@ -29,7 +29,7 @@ use bytes::Bytes;
 use pill_proto::client::{slim_thread, Have, ThreadPageBucket};
 use pill_proto::reads::ThreadSearchKind;
 use pill_proto::{
-    seen_key, Actor, AnyRow, AskId, Change, IntegrationRequestId, IntegrationRequestState, ItemId, MemberId, Millis, NoticeId, OutcomeId,
+    seen_key, Actor, AnyRow, AskId, Change, IntegrationRequestId, IntegrationRequestState, ItemId, Job, JobId, MemberId, Millis, NoticeId, OutcomeId,
     ProjectId, ProjectRole, ProjectState, Rank, ReactionScope, Revision, Role, RowKind, RowRef, Scope, SeenList, SyncCollection, ParentAs, Thread,
     ThreadId, ThreadOrigin, ThreadState, WakeId, WakeState, WakeTarget,
 };
@@ -372,6 +372,38 @@ pub(crate) struct ItemFacts {
     pub claim: Option<ThreadId>,
 }
 
+/// What a working set needs to know of a job.
+#[derive(Clone, Debug)]
+pub(crate) struct JobFacts {
+    pub thread: ThreadId,
+    /// The thread its end wakes.
+    pub notify_thread: Option<ThreadId>,
+    pub created: Revision,
+    /// The revision by which it had ended; none while it is under way
+    /// (queued or running). Exact when the copy saw it end, else the
+    /// revision its row was at when the copy first took it, which is never
+    /// earlier: a job that may have been under way at a revision is never
+    /// taken for one that had ended by it.
+    pub ended: Option<Revision>,
+}
+
+impl JobFacts {
+    /// The facts of a job's row, given those of the row before it.
+    fn of(job: &Job, was: Option<&JobFacts>) -> JobFacts {
+        let ended = job.state.ended().then(|| was.and_then(|was| was.ended).unwrap_or(job.rev));
+        JobFacts { thread: job.thread.clone(), notify_thread: job.notify_thread.clone(), created: job.created_rev, ended }
+    }
+
+    fn live(&self) -> bool {
+        self.ended.is_none()
+    }
+
+    /// The threads it is a job of: its own, and the one its end wakes.
+    fn threads(&self) -> impl Iterator<Item = &ThreadId> {
+        std::iter::once(&self.thread).chain(self.notify_thread.as_ref().filter(|thread| **thread != self.thread))
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct AskFacts {
     pub thread: Option<ThreadId>,
@@ -425,6 +457,7 @@ pub(crate) enum Fact {
     Item(ItemId),
     /// An item's link to a thing, by its item.
     ItemThing(ItemId),
+    Job(JobId),
     Wake(WakeId),
     AccessRequest(IntegrationRequestId),
     /// A member's mark on what needs them: no thread's.
@@ -508,6 +541,9 @@ pub(crate) struct Mirror {
     /// so it says nothing of what was read.
     pub needs_you_seen: HashMap<MemberId, Revision>,
     pub items: HashMap<ItemId, ItemFacts>,
+    pub jobs: HashMap<JobId, JobFacts>,
+    /// The jobs of each thread ([`JobFacts::threads`]).
+    jobs_by_thread: HashMap<ThreadId, HashSet<JobId>>,
     /// The item each pending wake is for.
     pub wake_items: HashMap<WakeId, ItemId>,
     /// The thread of each open request for an integration.
@@ -588,6 +624,8 @@ impl Mirror {
             notices: HashMap::new(),
             needs_you_seen: HashMap::new(),
             items: HashMap::new(),
+            jobs: HashMap::new(),
+            jobs_by_thread: HashMap::new(),
             wake_items: HashMap::new(),
             access_request_threads: HashMap::new(),
         }
@@ -605,6 +643,8 @@ impl Mirror {
         self.notices.clear();
         self.needs_you_seen.clear();
         self.items.clear();
+        self.jobs.clear();
+        self.jobs_by_thread.clear();
         self.wake_items.clear();
         self.access_request_threads.clear();
         for row in rows {
@@ -769,6 +809,15 @@ impl Mirror {
                 Some(Fact::Item(item.id.clone()))
             }
             AnyRow::ItemThing(link) => Some(Fact::ItemThing(link.item.clone())),
+            AnyRow::Job(job) => {
+                let was = self.forget_job(&job.id);
+                let facts = JobFacts::of(job, was.as_ref());
+                for thread in facts.threads() {
+                    self.jobs_by_thread.entry(thread.clone()).or_default().insert(job.id.clone());
+                }
+                self.jobs.insert(job.id.clone(), facts);
+                Some(Fact::Job(job.id.clone()))
+            }
             AnyRow::Wake(wake) => {
                 match (&wake.target, wake.state) {
                     (WakeTarget::Item { item }, WakeState::Pending) => {
@@ -790,6 +839,20 @@ impl Mirror {
             }
             _ => None,
         }
+    }
+
+    /// Lets go of what is known of a job, and gives it.
+    fn forget_job(&mut self, job: &JobId) -> Option<JobFacts> {
+        let was = self.jobs.remove(job)?;
+        for thread in was.threads() {
+            if let Some(jobs) = self.jobs_by_thread.get_mut(thread) {
+                jobs.remove(job);
+                if jobs.is_empty() {
+                    self.jobs_by_thread.remove(thread);
+                }
+            }
+        }
+        Some(was)
     }
 
     fn forget(&mut self, fact: &Fact) {
@@ -821,6 +884,9 @@ impl Mirror {
                 self.items.remove(item);
             }
             Fact::ItemThing(_) => {}
+            Fact::Job(job) => {
+                self.forget_job(job);
+            }
             Fact::Wake(wake) => {
                 self.wake_items.remove(wake);
             }
@@ -904,7 +970,8 @@ impl Mirror {
     /// orders them (pinned, then the member's `rank`, then newest made:
     /// never by recency), the first [`FIRST_HOME_MOST`] or
     /// [`FIRST_PROJECT_MOST`]; every pinned one besides; and every one of
-    /// the place that runs, or is listed and warm. Everything else (archived
+    /// the place that runs. A warm thread is at rest: any that ran a turn
+    /// stays so for good. Everything else (archived
     /// threads, hidden check-ins, workers and routine runs at rest) comes
     /// with `Part::Threads`, which sends every thread the first did not.
     pub(crate) fn first_threads(&self, on_screen: Option<&ProjectId>) -> HashSet<ThreadId> {
@@ -921,7 +988,7 @@ impl Mirror {
             if facts.state == ThreadState::Archived || !facts.listed {
                 continue;
             }
-            if facts.state == ThreadState::Warm || facts.pinned {
+            if facts.pinned {
                 out.insert(thread.clone());
                 continue;
             }
@@ -972,6 +1039,21 @@ impl Mirror {
             .filter_map(|thread| collection.rows.get(&RowRef::new(RowKind::Thread, thread.to_string())))
             .map(|held| row_of_put(&held.json).to_string())
             .collect()
+    }
+
+    /// The rows of a thread's jobs ([`JobFacts::threads`]), in JSON: its own
+    /// first, each the newest first, `most` at most. None for a thread the
+    /// copy does not hold, as [`Mirror::thread_rows`] leaves it out. (The
+    /// record gives the copy a thread's newest `JOBS_HELD` alone: only those
+    /// that wake one thread from many others can pass `most`.)
+    pub(crate) fn thread_job_rows(&self, thread: &ThreadId, most: usize) -> Vec<String> {
+        if !self.threads.contains_key(thread) {
+            return Vec::new();
+        }
+        let mut jobs: Vec<(&JobId, &JobFacts)> = self.jobs_by_thread.get(thread).into_iter().flatten().filter_map(|job| Some((job, self.jobs.get(job)?))).collect();
+        jobs.sort_unstable_by_key(|(job, facts)| (facts.thread != *thread, Reverse(facts.created), *job));
+        jobs.truncate(most);
+        jobs.into_iter().filter_map(|(job, _)| self.row_json(&RowRef::new(RowKind::Job, job.to_string()), false)).collect()
     }
 
     /// What changed in a collection after `after`: the rows that left
@@ -1078,11 +1160,13 @@ impl Mirror {
     }
 
     /// The threads a working set holds, with the place on screen and the
-    /// notices it holds: every thread running, warm or queued, every one
+    /// notices it holds: every thread running or queued (a warm one is at
+    /// rest: any that ran a turn stays so for good), every one
     /// that holds background work and is not archived, every listed one that
     /// waits on its helpers and is not archived, every one pinned,
-    /// every one an ask, a claimed item, an open request for an integration
-    /// or one of `notices` (as its poster) names; and of the listed
+    /// every one an ask, a claimed item, an open request for an integration,
+    /// a job under way (its own thread, and the one its end wakes) or one
+    /// of `notices` (as its poster) names; and of the listed
     /// discussions not archived the first of each place as a list orders
     /// them: [`WORKING_SET_ACTIVE_PLACE_MOST`] of the place on screen,
     /// [`WORKING_SET_HOME_MOST`] of Home and [`WORKING_SET_OTHER_PLACE_MOST`]
@@ -1093,7 +1177,7 @@ impl Mirror {
         let mut out = HashSet::new();
         let mut places: HashMap<Option<&ProjectId>, Vec<(&ThreadId, &ThreadFacts)>> = HashMap::new();
         for (thread, facts) in &self.threads {
-            let moving = matches!(facts.state, ThreadState::Running | ThreadState::Warm | ThreadState::Queued)
+            let moving = matches!(facts.state, ThreadState::Running | ThreadState::Queued)
                 || ((facts.holds_work || (facts.waiting && facts.listed)) && facts.state != ThreadState::Archived);
             if moving || facts.pinned {
                 out.insert(thread.clone());
@@ -1111,6 +1195,7 @@ impl Mirror {
         out.extend(self.asks.values().filter_map(|ask| ask.thread.clone()));
         out.extend(self.items.values().filter_map(|item| item.claim.clone()));
         out.extend(self.access_request_threads.values().cloned());
+        out.extend(self.jobs.values().filter(|job| job.live()).flat_map(JobFacts::threads).cloned());
         out.extend(notices.iter().filter_map(|notice| self.notices.get(notice)?.poster.clone()));
         let order = |a: &(&ThreadId, &ThreadFacts)| (Reverse(a.1.pinned), a.1.rank.clone(), Reverse(a.1.created), a.0.clone());
         for (place, mut listed) in places {
@@ -1140,11 +1225,31 @@ impl Mirror {
         out
     }
 
+    /// The jobs a working set that holds `threads` holds: every one under
+    /// way, and every one of those threads ([`JobFacts::threads`]). The
+    /// rest, ended in threads it does not hold, are asked for as their
+    /// thread is opened ([`Mirror::thread_job_rows`]).
+    pub(crate) fn working_set_jobs(&self, threads: &HashSet<ThreadId>) -> HashSet<JobId> {
+        self.jobs.iter().filter(|(_, facts)| facts.live() || facts.threads().any(|thread| threads.contains(thread))).map(|(job, _)| job.clone()).collect()
+    }
+
+    /// Whether a client with a working set that was at `since` may hold a
+    /// job as it no longer is, though the working set does not hold it now:
+    /// it was made by then, and had not ended by then (every job under way
+    /// is in a working set). One that had ended by then says no more to a
+    /// screen that has not opened its thread, and is read afresh as it is
+    /// opened: a change made to thousands of them at once (their place
+    /// deleted) is never sent.
+    pub(crate) fn job_ended_after(&self, job: &JobId, since: Revision) -> bool {
+        self.jobs.get(job).is_some_and(|facts| facts.created <= since && facts.ended.is_none_or(|ended| ended > since))
+    }
+
     /// The working set cut by `key`, with its notices.
     pub(crate) fn working_set_of(&self, key: WsKey, notices: HashSet<NoticeId>) -> WorkingSet {
         let threads = self.working_set_threads(key.on_screen.as_ref(), &notices);
         let items = self.working_set_items(key.on_screen.as_ref());
-        WorkingSet { threads, notices, items }
+        let jobs = self.working_set_jobs(&threads);
+        WorkingSet { threads, notices, items, jobs }
     }
 
     /// Whether a thread came after `since`: a client at `since` never held it.
@@ -1422,24 +1527,26 @@ pub(crate) struct WsKey {
     pub member: Option<MemberId>,
 }
 
-/// The rows a client with a working set holds of the threads, the notices
-/// and the open items ([`Mirror::working_set_of`]).
+/// The rows a client with a working set holds of the threads, the notices,
+/// the open items and the jobs ([`Mirror::working_set_of`]).
 pub(crate) struct WorkingSet {
     pub threads: HashSet<ThreadId>,
     pub notices: HashSet<NoticeId>,
     pub items: HashSet<ItemId>,
+    pub jobs: HashSet<JobId>,
 }
 
 impl WorkingSet {
     /// Whether a row of the copy, by its fact, is in the working set: a
-    /// thread, its `seen` rows, a notice, an item and its links to things
-    /// only if picked; every other row (a list's `seen` mark among them,
+    /// thread, its `seen` rows, a notice, an item and its links to things,
+    /// and a job only if picked; every other row (a list's `seen` mark among them,
     /// which names no thread) always.
     pub(crate) fn holds(&self, fact: Option<&Fact>) -> bool {
         match fact {
             Some(Fact::Thread(thread) | Fact::Seen(_, thread)) => self.threads.contains(thread),
             Some(Fact::Notice(notice)) => self.notices.contains(notice),
             Some(Fact::Item(item) | Fact::ItemThing(item)) => self.items.contains(item),
+            Some(Fact::Job(job)) => self.jobs.contains(job),
             _ => true,
         }
     }

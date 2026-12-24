@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use common::*;
 use synth::*;
-use pill_proto::client::{ClientFrame, FeedFrame, GetRequest, Have, Hello, PageGot, Part, ThreadPageBucket, Wanted, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, WORKING_SET_FEATURE};
+use pill_proto::client::{ClientFrame, FeedFrame, GetRequest, Have, Hello, PageGot, Part, ThreadPageBucket, Wanted, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE};
 use pill_proto::client::ThreadPageSearchKind as ThreadSearchKind;
 use pill_proto::*;
 use pill_sync::Config;
@@ -101,11 +101,12 @@ fn small() -> Small {
         n
     };
     // 200 discussions on screen at rest: the first 150 as a list orders them
-    // (newest made first), and the pinned one wherever it sorts.
+    // (newest made first), and the pinned one wherever it sorts. Half are
+    // warm (they ran a turn once): at rest all the same, counted as any.
     let mut on_screen_ids = Vec::new();
     for _ in 0..200 {
         let k = next();
-        rows.push(thread(k, Some(&on_screen), "asleep", Opener::Member, false, START + k as i64, &member));
+        rows.push(thread(k, Some(&on_screen), if k % 2 == 0 { "warm" } else { "asleep" }, Opener::Member, false, START + k as i64, &member));
         on_screen_ids.push(thread_id(k));
     }
     // Newest made first: the last 150 put.
@@ -135,10 +136,10 @@ fn small() -> Small {
         rows.push(thread(k, Some(&archived_project), "asleep", Opener::Member, false, START, &member));
         left.insert(thread_id(k));
     }
-    // Hidden check-ins at rest and archived discussions: none.
+    // Hidden check-ins at rest, asleep or warm, and archived discussions: none.
     for _ in 0..60 {
         let k = next();
-        rows.push(thread(k, Some(&on_screen), "asleep", Opener::CheckIn, false, START + 10_000 + k as i64, &member));
+        rows.push(thread(k, Some(&on_screen), if k % 2 == 0 { "warm" } else { "asleep" }, Opener::CheckIn, false, START + 10_000 + k as i64, &member));
         left.insert(thread_id(k));
     }
     for _ in 0..30 {
@@ -146,12 +147,16 @@ fn small() -> Small {
         rows.push(thread(k, Some(&other), "archived", Opener::Member, false, START + 20_000 + k as i64, &member));
         left.insert(thread_id(k));
     }
-    // Running and warm (a hidden one too), and pinned (an archived one too): all.
+    // Warm in an archived project: at rest, so none, as one asleep.
+    let k = next();
+    rows.push(thread(k, Some(&archived_project), "warm", Opener::Member, false, START, &member));
+    left.insert(thread_id(k));
+    // Running (a hidden one too), and pinned (an archived one too): all.
     let k = next();
     let running = thread_id(k);
     rows.push(thread(k, Some(&other), "running", Opener::CheckIn, false, START, &member));
     held.insert(running.clone());
-    for (state, origin, pinned) in [("warm", Opener::Member, false), ("asleep", Opener::Member, true), ("archived", Opener::Member, true)] {
+    for (state, origin, pinned) in [("asleep", Opener::Member, true), ("archived", Opener::Member, true)] {
         let k = next();
         rows.push(thread(k, Some(&archived_project), state, origin, pinned, START, &member));
         held.insert(thread_id(k));
@@ -248,7 +253,7 @@ fn small() -> Small {
     Small { synth, member, on_screen, other, archived_project, held, left, notices, running, items }
 }
 
-/// Every thread running, warm, pinned or named, and the first listed
+/// Every thread running, pinned or named, and the first listed
 /// discussions of each place; the `seen` rows of those alone, with every
 /// list's mark; the newest notices and those not seen; and core whole.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1152,4 +1157,205 @@ async fn a_warm_catch_up_skips_the_hubs_alerts_made_while_away() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_catch_up_from_the_record_skips_the_hubs_alerts_made_while_away() {
     a_catch_up_skips_new_hub_alerts(true).await;
+}
+
+// ---------------------------------------------------------------------------
+// Jobs
+// ---------------------------------------------------------------------------
+
+fn jobs_held(client: &Client) -> HashSet<JobId> {
+    client.rows[1].values().filter_map(|row| if let AnyRow::Job(job) = row { Some(job.id.clone()) } else { None }).collect()
+}
+
+fn job_held(client: &Client, n: u64) -> Option<Job> {
+    client.rows[1].get(&RowRef::new(RowKind::Job, job_id(n).to_string())).map(|row| match row {
+        AnyRow::Job(job) => job.clone(),
+        other => panic!("not a job: {other:?}"),
+    })
+}
+
+fn job_ids(ns: impl IntoIterator<Item = u64>) -> HashSet<JobId> {
+    ns.into_iter().map(job_id).collect()
+}
+
+/// [`small`], with jobs: 1 ended in a thread held, 2 ended in one left out;
+/// 3 and 4 under way (running, queued) in ones left out; 5 ended in one left
+/// out but waking one held; 6 running in one left out and waking another;
+/// 100.. ended in ones left out.
+struct Jobs {
+    world: Small,
+    held_thread: ThreadId,
+    /// Threads left out, by id: of jobs 2, 3, 4 and 6 (its own, the one it wakes).
+    out: Vec<ThreadId>,
+}
+
+fn with_jobs() -> Jobs {
+    let world = small();
+    let mut out: Vec<ThreadId> = world.left.iter().cloned().collect();
+    out.sort();
+    let held_thread = world.running.clone();
+    let mut rows = vec![
+        job(1, &held_thread, "done", None),
+        job(2, &out[0], "failed", Some(&out[0])),
+        job(3, &out[1], "running", Some(&out[1])),
+        job(4, &out[2], "queued", None),
+        job(5, &out[0], "done", Some(&held_thread)),
+        job(6, &out[3], "running", Some(&out[4])),
+    ];
+    rows.extend((100..400u64).map(|n| job(n, &out[5 + n as usize % 60], "done", None)));
+    world.synth.put_all(rows);
+    Jobs { world, held_thread, out }
+}
+
+/// A working set holds the jobs under way, with the threads they are of and
+/// wake, and the jobs of the threads it holds; never an ended one of a
+/// thread it leaves out. A client without one is sent every job.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_working_set_holds_the_jobs_under_way_and_those_of_its_threads() {
+    let Jobs { world, out, .. } = with_jobs();
+    let hub = SynthHub::start(world.synth.clone(), &world.member, quick(), None).await;
+    hub.level().await;
+    for whole in [false, true] {
+        let hello = Hello { parts: !whole, ..ws_hello(Have::default(), Some(&world.on_screen)) };
+        let mut client = Client::dial(hub.addr, hello).await;
+        client.catch_up().await;
+        assert!(client.broken.is_empty(), "{:?}", client.broken);
+        assert_eq!(jobs_held(&client), job_ids([1, 3, 4, 5, 6]), "whole: {whole}");
+        let mut threads = world.held.clone();
+        threads.extend(out[1..5].iter().cloned());
+        assert_eq!(threads_held(&client), threads, "the threads of the jobs under way are held too");
+    }
+    let mut all = Client::dial(hub.addr, Hello { token: "owner".into(), project: Some(world.on_screen.clone()), parts: true, ..Hello::default() }).await;
+    all.catch_up().await;
+    assert_eq!(jobs_held(&all).len(), 306, "every job, as before");
+    hub.stop();
+}
+
+/// Back after a while: the jobs it held under way that ended are sent as
+/// they are now, though their threads are left out; those of threads left
+/// out that came and went, or that had ended by then and were all changed at
+/// once since (their place deleted), are not; one under way now is.
+async fn a_catch_up_sends_the_jobs_that_ended(from_record: bool) {
+    let Jobs { world, held_thread, out } = with_jobs();
+    let config = if from_record { Config { markers_kept: 2, ..quick() } } else { quick() };
+    let hub = SynthHub::start(world.synth.clone(), &world.member, config, None).await;
+    hub.level().await;
+    let mut client = Client::dial(hub.addr, ws_hello(Have::default(), Some(&world.on_screen))).await;
+    client.catch_up().await;
+    let (have, rows) = (client.have, client.rows.clone());
+    let made: HashMap<u64, u64> = (1..=6).chain(100..400).map(|n| (n, created(&world.synth, n))).collect();
+    drop(client);
+
+    let again = |n: u64, thread: &ThreadId, state: &str, notify: Option<&ThreadId>| {
+        let mut row = job(n, thread, state, notify);
+        row["created_rev"] = json!(made[&n]);
+        row["log"] = json!("changed while away");
+        row
+    };
+    // Those under way ended; the first of them is changed once more after.
+    world.synth.put(again(3, &out[1], "done", Some(&out[1])));
+    hub.level().await;
+    world.synth.put(again(3, &out[1], "done", Some(&out[1])));
+    world.synth.put(again(4, &out[2], "stopped", None));
+    world.synth.put(again(6, &out[3], "failed", Some(&out[4])));
+    // One of a thread held, and every old one of the threads left out, changed.
+    world.synth.put(again(1, &held_thread, "done", None));
+    world.synth.put_all((100..400u64).map(|n| again(n, &out[5 + n as usize % 60], "done", None)).collect());
+    // Came and went, in a thread left out; and one under way now, in another
+    // (which is held for it from now on).
+    for n in 500..520u64 {
+        world.synth.put(job(n, &out[9], "running", None));
+        let mut ended = job(n, &out[9], "done", None);
+        ended["created_rev"] = json!(world.synth.rev().0);
+        world.synth.put(ended);
+    }
+    world.synth.put(job(600, &out[0], "running", None));
+    if from_record {
+        for t in out.iter().rev().take(5) {
+            world.synth.gone(RowRef::new(RowKind::Thread, t.to_string()));
+        }
+        for n in 100..105u64 {
+            world.synth.gone(RowRef::new(RowKind::Job, job_id(n).to_string()));
+        }
+    }
+    hub.level().await;
+    let reads = hub.feed.stats().record_reads;
+
+    let mut back = Client::dial(hub.addr, ws_hello(have, Some(&world.on_screen))).await;
+    back.rows = rows;
+    back.catch_up().await;
+    assert!(back.broken.is_empty(), "{:?}", back.broken);
+    assert!(back.resets.is_empty(), "nothing goes whole: {:?}", back.resets);
+    assert_eq!(hub.feed.stats().record_reads > reads, from_record);
+    assert_eq!(jobs_held(&back), job_ids([1, 3, 4, 5, 6, 600]));
+    for (n, state) in [(1, JobState::Done), (3, JobState::Done), (4, JobState::Stopped), (6, JobState::Failed)] {
+        let held = job_held(&back, n).unwrap();
+        assert_eq!((held.state, held.log.as_deref()), (state, Some("changed while away")), "job {n} is stale");
+    }
+
+    // Live, as any row: each batch whole.
+    world.synth.put(job(700, &out[0], "done", None));
+    back.reach(world.synth.rev()).await;
+    assert!(jobs_held(&back).contains(&job_id(700)));
+    hub.stop();
+}
+
+fn created(synth: &Synth, n: u64) -> u64 {
+    let state = synth.state.lock().unwrap();
+    match &state.last[&RowRef::new(RowKind::Job, job_id(n).to_string())] {
+        Change::Put { row: AnyRow::Job(job) } => job.created_rev.0,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_warm_catch_up_sends_the_jobs_that_ended_and_no_old_ones() {
+    a_catch_up_sends_the_jobs_that_ended(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_catch_up_from_the_record_sends_the_jobs_that_ended_and_no_old_ones() {
+    a_catch_up_sends_the_jobs_that_ended(true).await;
+}
+
+/// A thread's jobs are read as it is opened: its own first, then those that
+/// wake it, newest first, 200 at most; read as a thread's row is
+/// ([`Wanted::Threads`]), so by any paired member, no line without a token,
+/// and nothing of a thread the hub does not hold, though jobs name it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_threads_jobs_are_read_on_demand_as_its_row_is() {
+    let Jobs { world, out, .. } = with_jobs();
+    let nowhere = thread_id(999_999);
+    world.synth.put(job(800, &nowhere, "done", None));
+    let hub = SynthHub::start(world.synth.clone(), &world.member, quick(), None).await;
+    hub.level().await;
+    let hello = Hello { features: vec!["catch_up_parts".into(), WORKING_SET_FEATURE.into(), WORKING_SET_JOBS_FEATURE.into()], ..ws_hello(Have::default(), Some(&world.on_screen)) };
+    let mut client = Client::dial(hub.addr, hello).await;
+    client.catch_up().await;
+    assert!(client.welcomed.as_ref().unwrap().features.iter().any(|f| f == WORKING_SET_JOBS_FEATURE), "the hub says it answers for a thread's jobs");
+    let ids = |frame: FeedFrame| -> Vec<JobId> {
+        let FeedFrame::Got(got) = frame else { panic!("{frame:?}") };
+        got.rows.iter().map(|row| if let AnyRow::Job(job) = row { job.id.clone() } else { panic!("not a job: {row:?}") }).collect()
+    };
+    assert_eq!(ids(get(&mut client, 1, Wanted::ThreadJobs { thread: out[0].clone() }).await), vec![job_id(5), job_id(2)]);
+    // Its own first, though the one that wakes it is newer.
+    world.synth.put(job(801, &out[6], "done", Some(&out[0])));
+    client.reach(world.synth.rev()).await;
+    assert_eq!(ids(get(&mut client, 2, Wanted::ThreadJobs { thread: out[0].clone() }).await), vec![job_id(5), job_id(2), job_id(801)]);
+    // One that left is left out, and a thread the hub does not hold has none, as its row is not given either.
+    world.synth.gone(RowRef::new(RowKind::Job, job_id(5).to_string()));
+    client.reach(world.synth.rev()).await;
+    assert_eq!(ids(get(&mut client, 3, Wanted::ThreadJobs { thread: out[0].clone() }).await), vec![job_id(2), job_id(801)]);
+    assert_eq!(ids(get(&mut client, 4, Wanted::ThreadJobs { thread: nowhere.clone() }).await), Vec::<JobId>::new());
+    match get(&mut client, 5, Wanted::Threads { threads: vec![nowhere] }).await {
+        FeedFrame::Got(got) => assert!(got.rows.is_empty()),
+        other => panic!("{other:?}"),
+    }
+    // Bounded, whatever wakes it.
+    world.synth.put_all((1_000..1_300u64).map(|n| job(n, &out[7], "done", Some(&out[8]))).collect());
+    client.reach(world.synth.rev()).await;
+    let most = ids(get(&mut client, 6, Wanted::ThreadJobs { thread: out[8].clone() }).await);
+    assert_eq!(most.len(), 200);
+    assert!(most.contains(&job_id(1_299)) && !most.contains(&job_id(1_000)), "the newest");
+    hub.stop();
 }

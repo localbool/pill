@@ -1492,10 +1492,12 @@ impl Lot {
 /// away: it never held them), the notices made after `since` the Inbox does
 /// not list (the hub's own alerts: a working set never holds them), and,
 /// when more than [`WORKING_SET_NOTICES_MOST`] listed notices came
-/// meanwhile, the new ones the working set does not hold; and the items made after `since` it does not
-/// hold, with their links to things. A row the client could hold at `since` is
-/// always sent as it is now, so none it holds goes stale; every marker of a
-/// row that left is sent.
+/// meanwhile, the new ones the working set does not hold; the items made after `since` it does not
+/// hold, with their links to things; and the jobs it does not hold that were
+/// made after `since` or had ended by it ([`Mirror::job_ended_after`]). A row the client could hold at `since` is
+/// always sent as it is now, so none it holds goes stale (a job ended by
+/// then, in a thread not held, is read again as its thread is opened);
+/// every marker of a row that left is sent.
 fn ws_delta(mirror: &Mirror, working: &WorkingSet, n: usize, since: Revision, after: Revision, slim: bool) -> Vec<Arc<str>> {
     if n == index(SyncCollection::Threads) {
         let keep = |_: &RowRef, fact: Option<&Fact>| match fact {
@@ -1512,6 +1514,9 @@ fn ws_delta(mirror: &Mirror, working: &WorkingSet, n: usize, since: Revision, af
             // An item made while away that the working set does not hold
             // (another project's, unclaimed), and its links: never held.
             Some(Fact::Item(item) | Fact::ItemThing(item)) => !mirror.item_made_after(item, since) || working.items.contains(item),
+            // One under way then that has ended since is sent; one that came
+            // and went, or that had ended by then, in a thread not held never.
+            Some(Fact::Job(job)) => working.jobs.contains(job) || mirror.job_ended_after(job, since),
             _ => true,
         };
         mirror.delta_keep(n, after, slim, &keep)
@@ -1534,6 +1539,7 @@ fn ws_record(mirror: &Mirror, working: &WorkingSet, n: usize, since: Revision, c
         }
         Change::Put { row: AnyRow::Item(item) } => item.created_rev <= since || working.items.contains(&item.id),
         Change::Put { row: AnyRow::ItemThing(link) } => !mirror.item_made_after(&link.item, since) || working.items.contains(&link.item),
+        Change::Put { row: AnyRow::Job(job) } => working.jobs.contains(&job.id) || mirror.job_ended_after(&job.id, since),
         _ => true,
     };
     changes.into_iter().filter(keeps).filter_map(|change| change_json(change, slim)).collect()
@@ -2701,7 +2707,7 @@ async fn read_rows_on(inner: &Inner, line: u64, member: &MemberId, get: GetReque
         },
         // From the copy, as the JSON it holds (`from_copy` answers these on
         // the line itself, in order with its batches).
-        wanted @ (Wanted::Threads { .. } | Wanted::Items { .. } | Wanted::ThreadsPage { .. } | Wanted::NoticesPage { .. } | Wanted::ItemsPage { .. }) => {
+        wanted @ (Wanted::Threads { .. } | Wanted::ThreadJobs { .. } | Wanted::Items { .. } | Wanted::ThreadsPage { .. } | Wanted::NoticesPage { .. } | Wanted::ItemsPage { .. }) => {
             let read = page_cursor(&wanted).and_then(|after| {
                 let mirror = locked(&inner.mirror);
                 copy_json(&mirror, member, get.req, &wanted, after.as_ref())
@@ -2813,6 +2819,9 @@ fn copy_json(mirror: &Mirror, member: &MemberId, req: u64, what: &Wanted, after:
         Wanted::Threads { threads } => {
             return Ok(format!(r#"{{"t":"got","req":{req},"rev":{},"rows":[{}]}}"#, mirror.rev.0, mirror.thread_rows(threads).join(",")));
         }
+        Wanted::ThreadJobs { thread } => {
+            return Ok(format!(r#"{{"t":"got","req":{req},"rev":{},"rows":[{}]}}"#, mirror.rev.0, mirror.thread_job_rows(thread, most).join(",")));
+        }
         Wanted::Items { items } => {
             return Ok(format!(r#"{{"t":"got","req":{req},"rev":{},"rows":[{}]}}"#, mirror.rev.0, mirror.item_rows(items).join(",")));
         }
@@ -2850,7 +2859,7 @@ const THREADS_IN_ORDER_MOST: usize = 8;
 /// and queued with the copy locked, so it goes in order with the batches
 /// (which are queued under the same lock). A page read at P is never
 /// overtaken by the batch after P, which may say one of its rows went.
-/// Pages and items by id go this way, and threads by id a few at a time
+/// Pages, items by id and a thread's jobs go this way, and threads by id a few at a time
 /// for a client with a working set; false for any other read, which waits
 /// its turn off the line. The cursor is read before the lock; an answer
 /// over [`DEFLATE_LOCKED_MOST`] goes plain, never deflated under the lock;
@@ -2868,7 +2877,7 @@ fn from_copy(inner: &Inner, conn: &Conn, get: &GetRequest) -> bool {
         }
     }
     let in_order = match &get.what {
-        Wanted::ThreadsPage { .. } | Wanted::NoticesPage { .. } | Wanted::ItemsPage { .. } | Wanted::Items { .. } => true,
+        Wanted::ThreadsPage { .. } | Wanted::NoticesPage { .. } | Wanted::ItemsPage { .. } | Wanted::Items { .. } | Wanted::ThreadJobs { .. } => true,
         Wanted::Threads { threads } => conn.has_feature(WORKING_SET_FEATURE) && threads.len() <= THREADS_IN_ORDER_MOST,
         _ => false,
     };
