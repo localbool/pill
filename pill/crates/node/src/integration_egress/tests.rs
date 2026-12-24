@@ -1427,7 +1427,7 @@ async fn live_under_seatbelt_the_xcode_python3_shim_runs_its_own_tool_alone() {
     let path = OsString::from("/usr/bin:/bin");
     let run = |program: &'static str, code: &'static str| {
         let exec = exec_allow(Path::new(program), &[], &path, &dir, None, &write);
-        let confine = crate::integrations::Confine { write: write.clone(), read: Vec::new(), private: vec![dir.join("private")], exec_files: exec.files, exec_dirs: exec.dirs, no_read: shared_bin_dirs(&dir, &path, None), proxy_port: None };
+        let confine = crate::integrations::Confine { write: write.clone(), read: Vec::new(), private: vec![dir.join("private")], exec_files: exec.files, exec_dirs: exec.dirs, no_read: shared_bin_dirs(&dir, &path, None), proxy_port: None, install: dir.clone() };
         let flag = if program.ends_with("python3") { "-c" } else { "-e" };
         let mut command = tokio::process::Command::new("/usr/bin/sandbox-exec");
         command.arg("-p").arg(crate::integrations::seatbelt_profile(&confine)).arg(program).args([flag, code]);
