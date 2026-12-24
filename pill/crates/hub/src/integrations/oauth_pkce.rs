@@ -30,7 +30,9 @@
 //!   ([`ensure_fresh`]): before every owner's test and agent's call, and
 //!   every [`REFRESH_EVERY`] for the triggers a machine polls by itself
 //!   ([`spawn_refresher`]). A refresh refused (`invalid_grant`) signs the
-//!   profile out and takes the token back from the machine.
+//!   profile out and takes the token back from the machine; one refused for
+//!   its scopes alone (`invalid_scope`) asks for a new sign-in and keeps
+//!   this one, which renews again once the scopes are allowed again.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -534,11 +536,12 @@ pub fn read_granted(status: u16, body: &[u8], what: &str) -> Result<Granted, Str
     })
 }
 
-/// A token answer's `scope`: left out, text, or something else (`null` too),
-/// which says nothing readable and is never taken as left out.
+/// A token answer's `scope`: left out (or `null`, which says no more, as
+/// [`GrantedScope::of`] reads it), text, or something else, which says
+/// nothing readable and is never taken as left out.
 fn scope_said(answered: Option<&Value>) -> GrantedScope {
     match answered {
-        None => GrantedScope::Unsaid,
+        None | Some(Value::Null) => GrantedScope::Unsaid,
         Some(Value::String(text)) => GrantedScope::Said(text.clone()),
         Some(_) => GrantedScope::Unreadable,
     }
@@ -557,7 +560,7 @@ pub enum Breach {
 
 /// Whether a grant is one to keep, for a sign-in at `tier` that asked for
 /// `asked`. A `scope` that is there and is not text is refused always. One
-/// left out grants what was asked for (RFC 6749 5.1), and a level past
+/// left out (or `null`) grants what was asked for (RFC 6749 5.1), and a level past
 /// Read-only is not held to its scopes, unless `strict`
 /// (`scope_in_token_request`): then the answer must name a scope, and no
 /// more than `asked`, at every level.
@@ -1139,12 +1142,25 @@ fn signed_out_by(why: &str, brokered: bool) -> bool {
     ["invalid_grant", "invalid_code", "invalid_client", "unauthorized_client"].iter().any(|code| why.ends_with(code))
 }
 
+/// A refresh refused for the scopes it was signed in with
+/// (`invalid_scope`): an admin took one from the client's allowed list after
+/// the sign-in. Renewing fails until they are allowed again or the member
+/// signs in again, but the refresh token itself was not refused, so the
+/// sign-in is kept ([`needs_sign_in`]).
+///
+/// Never a `brokered` one's: its client, and what that may ask for, is the
+/// broker's own trouble ([`signed_out_by`]).
+fn scope_refused(why: &str, brokered: bool) -> bool {
+    !brokered && why.ends_with(": invalid_scope")
+}
+
 /// The profile's access token, renewed where it runs out within
 /// [`REFRESH_AHEAD_MS`] and handed to `node` where it has not been yet: for
 /// a profile of a way the hub signs in alone ([`signs_in`]), else nothing.
 /// A profile with no sign-in kept is refused, and its machine's token taken
 /// back again (one it held when it was let go while the machine was away);
-/// a refresh refused signs it out.
+/// a refresh refused signs it out, or, refused for its scopes alone, says it
+/// needs a new sign-in and keeps this one.
 pub(crate) async fn ensure_fresh(way: &WayIn, entry: &Entry, row: &IntegrationProfileRow, node: &NodeId) -> Result<(), String> {
     let Ok(auth_way) = entry.manifest.way(row.provider.as_deref()) else { return Ok(()) };
     if !auth_way.hub_pkce() {
@@ -1228,6 +1244,7 @@ pub(crate) async fn ensure_fresh(way: &WayIn, entry: &Entry, row: &IntegrationPr
                 }
             }
             Err(why) if signed_out_by(&why, oauth.broker_url.is_some()) => return Err(sign_out(way, entry, row, node, (&store, &key, version), &envs, &why).await),
+            Err(why) if scope_refused(&why, oauth.broker_url.is_some()) => return Err(needs_sign_in(way, entry, row, (&store, &key, version), &why).await),
             Err(why) => return Err(why),
         }
     }
@@ -1280,6 +1297,28 @@ async fn sign_out(way: &WayIn, entry: &Entry, row: &IntegrationProfileRow, node:
         eprintln!("pill-hub: profile {}'s sign-out could not be kept: {err}", row.id);
     }
     format!("{} signed out ({why}): sign in again in Settings, Integrations", entry.name())
+}
+
+/// Tells a profile it needs a new sign-in while the one it has is kept
+/// ([`scope_refused`]; held under its `turn`): nothing let go, nothing taken
+/// back from the machine. The hub goes on trying to renew it, and a check
+/// that passes finds the profile good again. What the call is told.
+///
+/// As in [`sign_out`], only for the sign-in the renewal read (`kept`): one
+/// kept or let go meanwhile is never spoken for. Told once, not again at
+/// each try.
+async fn needs_sign_in(way: &WayIn, entry: &Entry, row: &IntegrationProfileRow, kept: (&RemoteMcpTokenStore, &str, u64), why: &str) -> String {
+    let (store, key, version) = kept;
+    if store.load(key).is_none_or(|(_, now)| now != version) {
+        return format!("{} could not renew the earlier sign-in ({why}), and it was changed meanwhile: retry", entry.name());
+    }
+    if row.auth_state != ProfileAuthState::Expired || row.auth_reason.as_deref() != Some(SIGNED_OUT_REASON) {
+        let ended = Command::HubIntegrationProfileChecked(pill_proto::IntegrationProfileChecked::found(row.id.clone(), ProfileAuthState::Expired, Some(SIGNED_OUT_REASON.into())));
+        if let Err(err) = way.record.hub(way.command_id("oauth-pkce-scope-refused", row.id.as_str()), ended).await {
+            eprintln!("pill-hub: profile {}'s refused renewal could not be kept: {err}", row.id);
+        }
+    }
+    format!("{} could not renew its sign-in ({why}): the access it was given is no longer allowed. Sign in again in Settings, Integrations", entry.name())
 }
 
 /// A sign-in let go by a lowered level ([`crate::remote_mcp_oauth::narrow`]):
@@ -1550,9 +1589,10 @@ mod tests {
         assert!(!granted_within(Some("zohocliq.messages.update"), &zoho));
     }
 
-    /// An answer's `scope` that is not text is refused for every way; one
-    /// left out, or naming nothing, only where the scopes are in the token
-    /// request (`strict`). Google's, Microsoft's and Zoho's stay as they were.
+    /// An answer's `scope` that is there and is neither text nor `null` is
+    /// refused for every way; one left out, `null` or naming nothing, only
+    /// where the scopes are in the token request (`strict`: Zendesk), never
+    /// for Google's, Microsoft's, Zoho's or a member's own plugin's.
     #[test]
     fn a_grant_that_does_not_say_what_it_reaches_is_refused_where_the_scopes_were_named() {
         let said = |scope: Value| read_granted(200, json!({ "access_token": "x", "scope": scope }).to_string().as_bytes(), "code").unwrap().scope;
@@ -1560,12 +1600,13 @@ mod tests {
         assert_eq!(left_out, GrantedScope::Unsaid);
         let asked = v(&["read", "tickets:write"]);
         let (read_only, standard) = (CapabilityTier::ReadOnly, CapabilityTier::Standard);
-        for unreadable in [json!(["read", "write"]), json!({ "read": true }), json!(7), json!(false), Value::Null] {
+        for unreadable in [json!(["read", "write"]), json!({ "read": true }), json!(7), json!(false)] {
             for (tier, strict) in [(read_only, false), (read_only, true), (standard, false), (standard, true)] {
                 assert_eq!(breach(&said(unreadable.clone()), &asked, tier, strict), Some(Breach::Unclear), "{unreadable} at {tier:?}, strict {strict}");
             }
         }
-        for nothing in [left_out, said(json!("")), said(json!("   ")), said(json!(",,"))] {
+        assert_eq!(said(Value::Null), GrantedScope::Unsaid, "`null` says no more than left out");
+        for nothing in [left_out, said(Value::Null), said(json!("")), said(json!("   ")), said(json!(",,"))] {
             for tier in [read_only, standard] {
                 assert_eq!(breach(&nothing, &asked, tier, true), Some(Breach::Unclear), "{nothing:?} at {tier:?}");
                 assert_eq!(breach(&nothing, &asked, tier, false), None, "{nothing:?} at {tier:?}: as before");
@@ -1669,7 +1710,14 @@ mod tests {
         }
         for why in ["the sign-in server answered the refresh token with 503", "the sign-in server could not be reached for the refresh token: timed out", "the sign-in server refused the refresh token: temporarily_unavailable"] {
             assert!(!signed_out_by(why, false) && !signed_out_by(why, true), "{why}");
+            assert!(!scope_refused(why, false), "{why}");
         }
+        // The scopes refused, not the refresh token (Zendesk, an admin having
+        // narrowed the client): told apart, so the sign-in is kept.
+        let why = read_granted(400, br#"{"error":"invalid_scope","error_description":"The requested scope is invalid"}"#, "refresh token").unwrap_err();
+        assert!(scope_refused(&why, false) && !scope_refused(&why, true), "{why}");
+        assert!(!signed_out_by(&why, false) && !signed_out_by(&why, true), "{why}");
+        assert!(!scope_refused("the sign-in server refused the refresh token: invalid_grant", false));
     }
 
     #[test]

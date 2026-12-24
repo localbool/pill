@@ -25,6 +25,9 @@
 //! - The hub's own refresher renews and hands over, and waits after a
 //!   failure, and leaves a hosted server's sign-in alone; a lowered level
 //!   lets the sign-in go on the machine too.
+//! - A renewal that answers `"scope": null` is kept, as one that leaves it
+//!   out; one refused for its scopes (`invalid_scope`) says the profile needs
+//!   a new sign-in and keeps the one it has, good again once it renews.
 //! - Zendesk, whose token endpoint grants `read write` where a token
 //!   request names no scope: the level's own scopes are sent there, for the
 //!   code and for each renewal, and a grant (or a renewal) past them, or one
@@ -89,7 +92,7 @@ struct Zoho {
     seen: Mutex<Vec<String>>,
     minted: AtomicU32,
     /// The scope a renewal says it granted (none: says none).
-    refresh_scope: Mutex<Option<String>>,
+    refresh_scope: Mutex<Option<Value>>,
     /// A renewal is refused with this `error` (Zoho: HTTP 200), or answered
     /// 503 where it is `"503"`.
     refuse_refresh: Mutex<Option<String>>,
@@ -127,7 +130,7 @@ impl Zoho {
         answer["refresh_token"] = json!(format!("1000.rt-{n}-0123456789"));
         if body.contains("grant_type=refresh_token") {
             if let Some(scope) = self.refresh_scope.lock().unwrap().clone() {
-                answer["scope"] = json!(scope);
+                answer["scope"] = scope;
             }
         }
         json(200, answer)
@@ -401,7 +404,7 @@ async fn a_programs_sign_in_is_run_kept_renewed_and_let_go_by_the_hub() {
 
     // --------------------- a renewal reaching past reading: signed out, taken back
     w.clock.advance(3_600_000);
-    *w.zoho.refresh_scope.lock().unwrap() = Some("ZohoCliq.Chats.READ,ZohoCliq.Messages.CREATE".into());
+    *w.zoho.refresh_scope.lock().unwrap() = Some(json!("ZohoCliq.Chats.READ,ZohoCliq.Messages.CREATE"));
     let asked = w.later("integration.profile_test", json!({ "integration_id": "zoho-cliq", "profile_id": w.work }));
     w.clears().await;
     let said = asked.await.unwrap().unwrap()["output"].clone();
@@ -484,6 +487,54 @@ async fn a_programs_sign_in_is_run_kept_renewed_and_let_go_by_the_hub() {
     assert_eq!((row.auth_state, row.auth_reason.as_deref()), (ProfileAuthState::Expired, Some("Level lowered, sign in again")));
 }
 
+/// A renewal that says `"scope": null` is kept, and one refused with
+/// `invalid_scope` (the client's allowed scopes narrowed after the sign-in)
+/// tells the profile it needs a new sign-in without letting this one go: told
+/// once, nothing taken back, and good again once the scopes are allowed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_renewal_refused_for_its_scopes_asks_for_a_sign_in_and_keeps_the_one_it_has() {
+    let mut w = World::open("oauth-pkce-invalid-scope").await;
+    w.sign_in("read_only").await;
+
+    w.clock.advance(3_600_000);
+    *w.zoho.refresh_scope.lock().unwrap() = Some(Value::Null);
+    let asked = w.later("integration.profile_test", json!({ "integration_id": "zoho-cliq", "profile_id": w.work }));
+    let renewed = w.keeps().await;
+    w.probed().await;
+    assert_eq!(asked.await.unwrap().unwrap()["output"]["ok"], true, "`null` is as left out");
+    assert_eq!(w.kept().unwrap().access_token, renewed);
+    *w.zoho.refresh_scope.lock().unwrap() = None;
+
+    w.clock.advance(3_600_000);
+    let (before, good) = (w.kept().unwrap(), w.profile().await);
+    assert_eq!(good.auth_state, ProfileAuthState::Ok);
+    *w.zoho.refuse_refresh.lock().unwrap() = Some("invalid_scope".into());
+    pill_hub::integrations::oauth_pkce::refresh_all(&w.hub.way).await;
+    let told = w.profile().await;
+    assert_eq!((told.auth_state, told.auth_reason.as_deref()), (ProfileAuthState::Expired, Some(pill_hub::integrations::oauth_pkce::SIGNED_OUT_REASON)));
+    assert_eq!(told.health_incident_epoch, good.health_incident_epoch + 1, "an incident, so the owner's assistant is told");
+
+    // Asked again: refused, saying why; the sign-in still kept as it was, the
+    // profile told nothing new.
+    let said = w.member.done("integration.profile_test", json!({ "integration_id": "zoho-cliq", "profile_id": w.work }))["output"].clone();
+    let error = said["error"].as_str().unwrap();
+    assert!(said["ok"] == false && error.contains("invalid_scope") && error.contains("Sign in again"), "{said}");
+    let kept = w.kept().expect("the sign-in is never let go");
+    assert_eq!((kept.access_token, kept.refresh_token), (before.access_token, before.refresh_token));
+    assert_eq!(w.profile().await.rev, told.rev, "told once");
+
+    // The scopes allowed again: renewed with the sign-in it kept. The first
+    // order the studio is sent since is the new token: none was taken back.
+    *w.zoho.refuse_refresh.lock().unwrap() = None;
+    let asked = w.later("integration.profile_test", json!({ "integration_id": "zoho-cliq", "profile_id": w.work }));
+    let renewed = w.keeps().await;
+    w.probed().await;
+    assert_eq!(asked.await.unwrap().unwrap()["output"]["ok"], true);
+    assert_eq!(w.kept().unwrap().access_token, renewed);
+    let row = w.profile().await;
+    assert_eq!((row.auth_state, row.auth_reason), (ProfileAuthState::Ok, None), "good again by its own check");
+}
+
 /// A program's sign-in takes its return as the browser gives it, too: traded
 /// for the redirect address it was started with, a paste for anywhere else
 /// refused first with nothing traded.
@@ -560,7 +611,7 @@ async fn a_sign_in_kept_while_a_renewal_is_in_flight_is_checked_again() {
 async fn a_sign_out_lets_go_only_the_sign_in_it_read() {
     let mut w = World::open("oauth-pkce-sign-out-cas").await;
     w.sign_in("read_only").await;
-    let past_reading = || Some("ZohoCliq.Chats.READ,ZohoCliq.Messages.CREATE".to_owned());
+    let past_reading = || Some(json!("ZohoCliq.Chats.READ,ZohoCliq.Messages.CREATE"));
 
     // ------------------------------ the refresher leaves a hosted sign-in alone
     // First, before any failed renewal puts the next one off: nothing else
