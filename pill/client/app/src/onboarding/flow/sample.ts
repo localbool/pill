@@ -20,7 +20,8 @@ export function clearSamples(): void {
   setSamplePaired(null);
 }
 
-const ON_IT = [{ harness: "claude-code", signedIn: true }, { harness: "codex", signedIn: true }];
+// Installed, not signed in: that is what the review workspace says once one is added, until the sample sign-in.
+const ON_IT = [{ harness: "claude-code", signedIn: false }, { harness: "codex", signedIn: false }];
 
 export function sampled(s: Setup): Setup {
   if (!REVIEW) return s;
