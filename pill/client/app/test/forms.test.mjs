@@ -8,6 +8,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,6 +16,8 @@ import { openApp } from "./browser.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const HUB = resolve(HERE, "../../../target/release/pill-hub");
+// The hub starts a built-in channel's program from its own folder; it is pill-plugin's, so `-p pill-hub` builds none.
+const SENDBLUE = resolve(dirname(HUB), "pill-sendblue");
 const hubRows = (hub, kind) => JSON.parse(execFileSync(HUB, ["get", "rows", JSON.stringify({ kind }), "--data", hub]).toString()).result.map((r) => r.row);
 const J = JSON.stringify;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -91,6 +94,7 @@ async function focusOn(app, field) {
 }
 
 test("forms: one focus ring, fields fill their row, info tips by touch and keyboard, and Sendblue added with its two keys only", async (t) => {
+  assert.ok(existsSync(SENDBLUE), `no release pill-sendblue beside pill-hub (npm -C ../sync run stand-in): ${SENDBLUE}`);
   // An iPad held upright, by touch: the owner's case, the wizard opened from the Assistant screen, outside Settings.
   const app = await openApp({ bare: true, plugins: true, width: 820, height: 1180, signal: t.signal });
   const sendblue = await fakeSendblue();

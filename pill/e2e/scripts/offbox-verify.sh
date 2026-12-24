@@ -78,6 +78,8 @@ case "$step" in
     echo "offbox-verify build: CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-unset}"
     cargo --version
     cargo build --release -p pill-hub -p pill-gateway -p pill-release
+    # The Sendblue channel's program, which the hub starts from its own folder (client/app/test/forms.test.mjs).
+    cargo build --release -p pill-plugin --bin pill-sendblue
     cargo build --release -p pill-sync --example stand_in --example stand_in_node
     if [ "${PILL_E2E_BUILD_NODE:-0}" = "1" ]; then
       (cd crates/node && cargo build --release --bin pill-node)
@@ -87,7 +89,7 @@ case "$step" in
     npm --prefix client/sync run build
     npm --prefix client/app ci --no-audit --no-fund
     npm --prefix client/app run build
-    ls -la target/release/pill-hub target/release/examples/stand_in_node client/app/dist/index.html client/sync/dist/bench/scale.js
+    ls -la target/release/pill-hub target/release/pill-sendblue target/release/examples/stand_in_node client/app/dist/index.html client/sync/dist/bench/scale.js
     ;;
   unit)
     chrome

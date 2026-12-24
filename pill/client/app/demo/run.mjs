@@ -51,7 +51,7 @@
 // The node answers every turn by telling it entry by entry (`say`), so a
 // thread reads like work: a thought, actions, words, sometimes an ask.
 // Needs the release builds of `pill-hub` and the stand-in node in
-// pill/target/release (`npm -C ../sync run stand-in`).
+// pill/target/release (`npm -C ../sync run stand-in`, which also builds `pill-sendblue` beside the hub for --plugins).
 
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";

@@ -17,7 +17,7 @@
   },
   "scripts": {
     "build": "tsc -p .",
-    "stand-in": "cargo build --quiet --release --manifest-path ../../Cargo.toml -p pill-sync --example stand_in --example stand_in_node && cargo build --quiet --release --manifest-path ../../Cargo.toml -p pill-hub --bin pill-hub && cargo build --quiet --release --manifest-path ../../Cargo.toml -p pill-link-server --bin pill-link",
+    "stand-in": "cargo build --quiet --release --manifest-path ../../Cargo.toml -p pill-sync --example stand_in --example stand_in_node && cargo build --quiet --release --manifest-path ../../Cargo.toml -p pill-hub --bin pill-hub && cargo build --quiet --release --manifest-path ../../Cargo.toml -p pill-plugin --bin pill-sendblue && cargo build --quiet --release --manifest-path ../../Cargo.toml -p pill-link-server --bin pill-link",
     "test": "npm run build && npm run stand-in && node --test --test-concurrency=1 --test-timeout=120000 --test-reporter=spec \"dist/test/*.test.js\"",
     "test:pbt": "npm run build && node --test --test-concurrency=1 --test-reporter=spec \"dist/test/*.pbt.test.js\"",
     "test:tear": "bash ../../scripts/tear-run.sh test test/*.tear.ts --runs 200",
