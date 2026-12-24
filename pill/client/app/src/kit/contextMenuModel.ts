@@ -98,14 +98,32 @@ export interface MenuFrom {
  * is never a finger's, whatever was pressed last (a palm set down while a pen is held). A mouse or a trackpad presses
  * first, so the last press is then its own. A menu at no point (0, 0), as a script's is, is never a finger's.
  *
- * The keyboard's cannot be told here: Chromium sends it at the middle of what has the focus, a point like any finger's.
- * The host opens ours on the key itself (`isMenuKey`) and lets that event go before it asks this.
+ * The keyboard's is told only by its type: Chrome says `mouse`, at the middle of what has the focus. Sent with no type, it
+ * is at a point like any finger's. The host opens ours on the key itself (`isMenuKey`) and lets that event go before it
+ * asks this.
  */
 export function menuFromTouch(f: MenuFrom): boolean {
   if (f.touch) return true;
   if (f.pointerType || !f.lastTouch) return false;
   if (f.button !== 2 && f.x === 0 && f.y === 0) return false;
   return f.sinceTouch < 2000 || f.button !== 2;
+}
+
+/** How long after a pen lifts the menu its press sent may still come (ms): some systems send it on the lift. */
+export const PEN_LIFT_MS = 500;
+
+/**
+ * Whether a menu may be the one a pen's press sent: it says a pen, or says nothing, and the pen is down (`lifted` null),
+ * however long, or lifted a moment ago.
+ */
+export function menuFromPen(f: { pointerType?: string; lifted: number | null; now: number }): boolean {
+  if (f.pointerType && f.pointerType !== "pen") return false;
+  return f.lifted === null || f.now - f.lifted <= PEN_LIFT_MS;
+}
+
+/** Whether a new press ends what a pen's press left: any does, but a finger's (a palm) while the pen is still down. */
+export function pressEndsPen(pointerType: string, lifted: number | null): boolean {
+  return pointerType !== "touch" || lifted !== null;
 }
 
 // ── Placement ──────────────────────────────────────────────────────────────────────────────────────────────────────

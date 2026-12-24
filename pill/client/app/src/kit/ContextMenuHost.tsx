@@ -36,7 +36,7 @@ import { toggleDeliverablePin } from "../views/pins";
 import { toast } from "./Toast";
 import { ContextMenuLayer, POPOVER_MENU, closeContextMenu, contextMenuState, isRtl, openContextMenu, registerSplitOpener, splitOpenerNow, updateContextPreview } from "./ContextMenu";
 import type { CtxLine, CtxOpenSpec, CtxPreview } from "./ContextMenu";
-import { LINK_ZONE, LONG_PRESS, NATIVE_ZONE, TOUCH_SKIP, allowTouchHold, excerpt, fileKind, findTarget, isMenuKey, mayHijack, menuFromTouch, movedPast, saysTouch, shortId } from "./contextMenuModel";
+import { LINK_ZONE, LONG_PRESS, NATIVE_ZONE, TOUCH_SKIP, allowTouchHold, excerpt, fileKind, findTarget, isMenuKey, mayHijack, menuFromPen, menuFromTouch, movedPast, pressEndsPen, saysTouch, shortId } from "./contextMenuModel";
 import type { CtxHit, CtxKind } from "./contextMenuModel";
 
 type Hit = CtxHit<HTMLElement>;
@@ -392,6 +392,8 @@ export function ContextMenuHost(): JSX.Element {
       preview: b.preview,
       target: b.target,
     };
+    // One menu at a time: a palm's hold still counting under a pen's or a mouse's menu never opens its own over it.
+    unarm();
     const seq = openContextMenu(spec);
     if (how.touch && b.later) void b.later().then((pv) => pv && updateContextPreview(seq, pv), () => undefined);
     return true;
@@ -418,6 +420,11 @@ export function ContextMenuHost(): JSX.Element {
   } | null = null;
   /** The selection before a right click's press: a Mac picks the word under the pointer before it sends the menu. */
   let rightDown: { at: number; sel: Sel } | null = null;
+  /**
+   * The selection before a pen's press on a target (`el`), and when the pen lifted (ms, Date.now(); null while down):
+   * Chromium picks the word under a long press before it sends the menu. Never a message's: a pen selects its words.
+   */
+  let penDown: { id: number; el: HTMLElement; sel: Sel; lifted: number | null } | null = null;
   /** Until when the lifting finger's click, and the OS's own long-press menu, are the menu's (ms, Date.now()). */
   let swallowUntil = 0;
   /**
@@ -482,11 +489,17 @@ export function ContextMenuHost(): JSX.Element {
     // A new press: whatever the last lift would have sent is gone.
     liftClickUntil = 0;
     heldSel = null;
+    if (penDown && pressEndsPen(e.pointerType, penDown.lifted)) penDown = null;
     // A row's More pressed: its menu comes, this one goes (never both on screen).
     if ((e.target as Element | null)?.closest?.(".row-more")) closeContextMenu(false);
     if (e.pointerType === "mouse") {
       // Ctrl and a click is a Mac's right click.
       if (e.button === 2 || (e.button === 0 && e.ctrlKey)) rightDown = { at: Date.now(), sel: selectionNow() };
+      return;
+    }
+    if (e.pointerType === "pen") {
+      const hit = findTarget(e.target as HTMLElement | null) as Hit | null;
+      if (hit && allowTouchHold(hit.kind)) penDown = { id: e.pointerId, el: hit.el, sel: selectionNow(), lifted: null };
       return;
     }
     if (e.pointerType !== "touch") return;
@@ -534,6 +547,7 @@ export function ContextMenuHost(): JSX.Element {
   };
   const onEnd = (e: PointerEvent) => {
     if (cancelling) return;
+    if (penDown && e.pointerId === penDown.id) penDown.lifted = Date.now();
     if (heldFinger !== null && e.pointerId === heldFinger) {
       heldFinger = null;
       // Put back now, and again past the lift's own mouse events (its mousedown moves the selection to where it lands).
@@ -622,14 +636,24 @@ export function ContextMenuHost(): JSX.Element {
     // no hold is armed on this target (a message's words, a field, code, a link, a row's controls), the device's own menu
     // (its selection and Paste) stands, however long the finger was held.
     if (menuFromTouch({ touch: saysTouch(e as PointerEvent), pointerType: (e as PointerEvent).pointerType, button: e.button, x: e.clientX, y: e.clientY, lastTouch: lastPointer === "touch", sinceTouch: Date.now() - lastTouchDown })) {
+      // A palm held on under a menu already open (a pen's): no second menu, the device's neither.
+      if (contextMenuState()) {
+        e.preventDefault();
+        return said(() => "touch, a menu is open");
+      }
       if (!hit || press?.hit.el !== hit.el) return said(() => "touch, the device's");
       e.preventDefault();
-      if (!contextMenuState()) commit();
+      commit();
       return said(() => "touch");
     }
     if (!hit) return said(() => "no target");
-    // A Mac selects the word under the pointer before it sends the menu: what was selected before the press decides.
-    const before = down && Date.now() - down.at < 1500 ? down.sel : null;
+    // A Mac selects the word under the pointer before it sends the menu, Chromium the one under a pen's long press: what
+    // was selected before the press decides. A pen's is read once too, and only on what it pressed.
+    let before = down && Date.now() - down.at < 1500 ? down.sel : null;
+    if (penDown && menuFromPen({ pointerType: (e as PointerEvent).pointerType, lifted: penDown.lifted, now: Date.now() })) {
+      if (penDown.el === hit.el) before = penDown.sel;
+      penDown = null;
+    }
     const facts = {
       shift: e.shiftKey,
       native: !!t.closest(NATIVE_ZONE),
