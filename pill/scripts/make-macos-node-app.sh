@@ -16,6 +16,10 @@
 #   Contents/Info.plist              pill/packaging/macos-node/Info.plist,
 #                                    @VERSION@ set (dev.pill.node, "Pill
 #                                    Node", LSUIElement, Apple Events' purpose)
+#   Contents/Resources/en.lproj/InfoPlist.strings
+#                                    the name macOS shows, "Pill Node": without
+#                                    it, it shows the file's own, "PillNode"
+#   Contents/Resources/icon.icns     Pill's icon (pill/desktop/icons)
 #   Contents/MacOS/pill-node         the bundle's executable: the node itself,
 #                                    so macOS charges it, and the cua-driver
 #                                    it spawns directly, to this one app
@@ -55,8 +59,12 @@ fi
 here="$(cd "$(dirname "$0")" && pwd)"
 pill="$(cd "$here/.." && pwd)"
 template="$pill/packaging/macos-node/Info.plist"
+names="$pill/packaging/macos-node/en.lproj/InfoPlist.strings"
+icon="$pill/desktop/icons/icon.icns"
 [ -d "$bin_dir" ] || { echo "make-macos-node-app.sh: no folder at $bin_dir" >&2; exit 1; }
 [ -f "$template" ] || { echo "make-macos-node-app.sh: no Info.plist at $template" >&2; exit 1; }
+[ -f "$names" ] || { echo "make-macos-node-app.sh: no InfoPlist.strings at $names" >&2; exit 1; }
+[ -f "$icon" ] || { echo "make-macos-node-app.sh: no icon at $icon" >&2; exit 1; }
 for f in pill-node cua/cua-driver cua/cua-cursor-theme; do
   [ -f "$bin_dir/$f" ] || { echo "make-macos-node-app.sh: $bin_dir has no $f: PillNode.app carries the node and Cua Driver" >&2; exit 1; }
 done
@@ -68,10 +76,12 @@ app="$out_dir/PillNode.app"
 work="$(mktemp -d "$out_dir/.PillNode.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 new="$work/PillNode.app"
-mkdir -p "$new/Contents/MacOS" "$new/Contents/Helpers" "$new/Contents/Resources"
+mkdir -p "$new/Contents/MacOS" "$new/Contents/Helpers" "$new/Contents/Resources/en.lproj"
 
 sed "s/@VERSION@/$version/g" "$template" >"$new/Contents/Info.plist"
 printf 'APPL????' >"$new/Contents/PkgInfo"
+cp "$names" "$new/Contents/Resources/en.lproj/InfoPlist.strings"
+cp "$icon" "$new/Contents/Resources/icon.icns"
 cp -p "$bin_dir/pill-node" "$new/Contents/MacOS/pill-node"
 for f in pill-shim pill-zoho-cliq pill-quickbooks pill-vm-krun pill-vm-darwin pill-vm-net; do
   [ ! -f "$bin_dir/$f" ] || cp -p "$bin_dir/$f" "$new/Contents/MacOS/$f"

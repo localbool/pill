@@ -1,0 +1,3 @@
+/* The name macOS shows for PillNode.app, in its questions and in System Settings. */
+CFBundleDisplayName = "Pill Node";
+CFBundleName = "Pill Node";

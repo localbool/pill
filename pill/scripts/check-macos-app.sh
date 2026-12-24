@@ -23,8 +23,9 @@
 #
 # PillNode.app (its Info.plist names dev.pill.node; pill/packaging/macos-node)
 # is also checked for what makes it the node's own app: its executable is
-# Contents/MacOS/pill-node itself (no launcher in between), its name in System
-# Settings is "Pill Node", it is a UI element (LSUIElement: no Dock icon), and
+# Contents/MacOS/pill-node itself (no launcher in between), its name in macOS's
+# questions and System Settings is "Pill Node", it has Pill's icon, it is a UI
+# element (LSUIElement: no Dock icon), and
 # its Info.plist says why it asks for each thing pill-node.entitlements lets
 # it ask for (NODE_PURPOSES below: Automation, Calendars, Contacts, the
 # microphone, Reminders). As the responsible app it is asked on behalf of the
@@ -90,7 +91,13 @@ fi
 
 if [ "$(value_of CFBundleIdentifier)" = dev.pill.node ] || [ "$(basename "$app")" = PillNode.app ]; then
   [ "$(value_of CFBundleIdentifier)" = dev.pill.node ] && pass "PillNode.app is dev.pill.node" || fail "PillNode.app's CFBundleIdentifier is not dev.pill.node"
-  [ "$(value_of CFBundleName)" = "Pill Node" ] && pass "System Settings lists it as Pill Node" || fail "PillNode.app's CFBundleName is not \"Pill Node\""
+  [ "$(value_of CFBundleName)" = "Pill Node" ] && pass "PillNode.app's CFBundleName is Pill Node" || fail "PillNode.app's CFBundleName is not \"Pill Node\""
+  # macOS shows an app's file name (PillNode) unless CFBundleDisplayName is that
+  # very name and an InfoPlist.strings gives another in its place.
+  [ "$(value_of CFBundleDisplayName)" = PillNode ] && pass "its CFBundleDisplayName is its file name, so macOS reads its localized one" || fail "PillNode.app's CFBundleDisplayName is not its file name, PillNode: macOS would show \"PillNode\", not \"Pill Node\""
+  if grep -qx 'CFBundleDisplayName = "Pill Node";' "$app/Contents/Resources/en.lproj/InfoPlist.strings" 2>/dev/null; then pass "System Settings lists it as Pill Node"; else fail "Contents/Resources/en.lproj/InfoPlist.strings does not name it \"Pill Node\""; fi
+  icon="$(value_of CFBundleIconFile)"
+  if [ -n "$icon" ] && [ "$(head -c 4 "$app/Contents/Resources/${icon%.icns}.icns" 2>/dev/null)" = icns ]; then pass "its icon is Contents/Resources/${icon%.icns}.icns"; else fail "PillNode.app has no icon (CFBundleIconFile in Contents/Resources): macOS shows a generic one in its questions"; fi
   [ "$(value_of CFBundleExecutable)" = pill-node ] && pass "its executable is pill-node itself" || fail "PillNode.app's CFBundleExecutable is not pill-node"
   if { tr -d '\n\t ' <"$plist"; } 2>/dev/null | grep -q '<key>LSUIElement</key><true/>'; then pass "a UI element: no Dock icon"; else fail "PillNode.app is not LSUIElement"; fi
   p="$app/Contents/MacOS/pill-node"

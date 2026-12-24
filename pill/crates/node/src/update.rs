@@ -4119,4 +4119,42 @@ mod tests {
             assert!(rest.split_once("</string>").unwrap().0.len() > 20, "{key} says why");
         }
     }
+
+    /// Automation is asked for integrations (Messages, Notes) as well as
+    /// computer use (other apps): the one reason macOS shows covers both, in
+    /// each app a node runs in.
+    #[test]
+    fn the_automation_reason_covers_integrations_and_computer_use() {
+        let node = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging/macos-node/Info.plist")).unwrap();
+        let desktop = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../desktop/Info.plist")).unwrap();
+        for plist in [node, desktop] {
+            let why = plist.split_once("<key>NSAppleEventsUsageDescription</key>").unwrap().1.split_once("<string>").unwrap().1.split_once("</string>").unwrap().0;
+            for said in ["Messages", "Notes", "other apps"] {
+                assert!(why.contains(said), "{said}: {why}");
+            }
+        }
+    }
+
+    /// The reasons macOS shows call the product Pill, as the app does:
+    /// pill.dev is its address.
+    #[test]
+    fn the_reasons_macos_shows_say_pill_never_its_address() {
+        let node = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging/macos-node/Info.plist")).unwrap();
+        let desktop = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../desktop/Info.plist")).unwrap();
+        for (file, plist) in [("macos-node/Info.plist", node), ("desktop/Info.plist", desktop)] {
+            let reasons: Vec<&str> = plist.split("UsageDescription</key>").skip(1).map(|rest| rest.split_once("<string>").unwrap().1.split_once("</string>").unwrap().0).collect();
+            assert!(!reasons.is_empty(), "{file} gives reasons");
+            for why in reasons {
+                assert!(why.contains("Pill") && !why.contains("pill.dev"), "{file}: {why}");
+            }
+        }
+    }
+
+    /// Guidance says "turn on Pill Node": the very name macOS shows for
+    /// `PillNode.app`. (A node inside `Pill.app` is listed as Pill.)
+    #[test]
+    fn guidance_names_the_app_as_macos_shows_it() {
+        let names = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging/macos-node/en.lproj/InfoPlist.strings")).unwrap();
+        assert!(names.lines().any(|line| line == format!("CFBundleDisplayName = \"{}\";", crate::os_alerts::HOST_APP)), "{names}");
+    }
 }

@@ -6,8 +6,7 @@
 //! macOS answers for the responsible process: the app this process runs
 //! in (`Pill.app`, `PillNode.app`), or the terminal for a node run by hand.
 //!
-//! Only `std` is used, so the desktop app (`pill/desktop`) builds this same
-//! file into `Pill.app`'s own process (`#[path]`): one copy of the calls.
+//! Only `std` is used.
 
 #![allow(non_upper_case_globals, dead_code)]
 
@@ -274,14 +273,16 @@ pub fn app_of(exe: &Path) -> Option<PathBuf> {
 }
 
 /// The name System Settings lists the app `exe` runs in under: its
-/// `CFBundleDisplayName`, else its `CFBundleName` (`Pill`, `Pill Node`),
-/// else the app's own name. None for a program in no app: the node names
-/// it by its terminal or itself (`host_name`).
+/// `CFBundleName` (`Pill`, `Pill Node`), else its `CFBundleDisplayName`,
+/// else the app's own name. The display name comes second: `PillNode.app`'s
+/// is its file name, which macOS needs to show its localized one. None for a
+/// program in no app: the node names it by its terminal or itself
+/// (`host_name`).
 pub fn host_app_name(exe: &Path) -> Option<String> {
     let app = app_of(exe)?;
     let plist = std::fs::read_to_string(app.join("Contents").join("Info.plist")).unwrap_or_default();
-    plist_string(&plist, "CFBundleDisplayName")
-        .or_else(|| plist_string(&plist, "CFBundleName"))
+    plist_string(&plist, "CFBundleName")
+        .or_else(|| plist_string(&plist, "CFBundleDisplayName"))
         .or_else(|| app.file_stem().map(|stem| stem.to_string_lossy().into_owned()).filter(|stem| !stem.is_empty()))
 }
 
@@ -304,10 +305,11 @@ mod tests {
         let contents = root.join("PillNode.app/Contents");
         std::fs::create_dir_all(contents.join("MacOS")).unwrap();
         let in_app = contents.join("MacOS/pill-node");
-        std::fs::write(contents.join("Info.plist"), "<dict><key>CFBundleName</key><string>Pill Node</string></dict>").unwrap();
+        let shipped = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging/macos-node/Info.plist")).unwrap();
+        std::fs::write(contents.join("Info.plist"), shipped).unwrap();
         assert_eq!(host_app_name(&in_app).as_deref(), Some("Pill Node"));
-        std::fs::write(contents.join("Info.plist"), "<dict><key>CFBundleDisplayName</key><string>Pill</string><key>CFBundleName</key><string>PillApp</string></dict>").unwrap();
-        assert_eq!(host_app_name(&in_app).as_deref(), Some("Pill"), "the display name first");
+        std::fs::write(contents.join("Info.plist"), "<dict><key>CFBundleDisplayName</key><string>Pill</string></dict>").unwrap();
+        assert_eq!(host_app_name(&in_app).as_deref(), Some("Pill"), "no bundle name: the display name");
         std::fs::remove_file(contents.join("Info.plist")).unwrap();
         assert_eq!(host_app_name(&in_app).as_deref(), Some("PillNode"), "an app with no plist: its own name");
         let _ = std::fs::remove_dir_all(&root);

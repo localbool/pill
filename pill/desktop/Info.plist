@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>pill.dev uses Automation for computer use: agents switch apps and choose menu items faster, on this Mac, only when you let them.</string>
+	<string>Pill's agents use Messages, Notes and other apps on this Mac when you ask them to.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Pill uses the microphone on this Mac for dictation.</string>
 	<key>NSAppTransportSecurity</key>

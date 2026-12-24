@@ -82,6 +82,8 @@ done
 cmp -s "$bin/pill-node" "$c/MacOS/pill-node" && ok "  ... the node itself, byte for byte (no launcher)" || bad "  ... MacOS/pill-node is not the node"
 has "  ... dev.pill.node" "$c/Info.plist" "<string>dev.pill.node</string>"
 has "  ... Pill Node" "$c/Info.plist" "<string>Pill Node</string>"
+cmp -s "$pill/packaging/macos-node/en.lproj/InfoPlist.strings" "$c/Resources/en.lproj/InfoPlist.strings" && ok "  ... the name macOS shows" || bad "  ... no en.lproj/InfoPlist.strings"
+cmp -s "$pill/desktop/icons/icon.icns" "$c/Resources/icon.icns" && ok "  ... Pill's icon" || bad "  ... no icon.icns"
 has "  ... the version set" "$c/Info.plist" "<string>0.1.1-redpill.3</string>"
 has "  ... Apple Events' purpose" "$c/Info.plist" "<key>NSAppleEventsUsageDescription</key>"
 for key in NSCalendarsUsageDescription NSCalendarsFullAccessUsageDescription NSContactsUsageDescription NSMicrophoneUsageDescription NSRemindersUsageDescription NSRemindersFullAccessUsageDescription; do
@@ -90,6 +92,11 @@ done
 if grep -q '@VERSION@' "$c/Info.plist"; then bad "  ... a placeholder left"; else ok "  ... no placeholder left"; fi
 if command -v plutil >/dev/null 2>&1; then
   exits "  ... a plist macOS reads" 0 plutil -lint "$c/Info.plist"
+  exits "  ... and its strings" 0 plutil -lint "$c/Resources/en.lproj/InfoPlist.strings"
+fi
+if [ "$mac" = 1 ]; then
+  shown="$(osascript -l JavaScript -e 'function run(a) { ObjC.import("Foundation"); return $.NSFileManager.defaultManager.displayNameAtPath(a[0]).js }' "$app" 2>&1)"
+  [ "$shown" = "Pill Node" ] && ok "  ... macOS shows it as Pill Node" || bad "  ... macOS shows it as '$shown', not Pill Node"
 fi
 cmp -s "$pill/packaging/cua-driver.LICENSE" "$c/Resources/LICENSE-cua-driver" && ok "  ... Cua Driver's licence" || bad "  ... no Cua Driver licence"
 [ -s "$c/Resources/THIRD_PARTY_NOTICES-cua-driver.md" ] && ok "  ... and its notices" || bad "  ... no notices"
@@ -121,6 +128,15 @@ broken="$tmp/broken/PillNode.app"
 mkapp() { rm -rf "$tmp/broken"; mkdir -p "$tmp/broken"; cp -R "$app" "$broken"; }
 mkapp; sed 's#<string>Pill Node</string>#<string>pill-node</string>#g' "$app/Contents/Info.plist" >"$broken/Contents/Info.plist"
 exits "check: another name in System Settings fails" 1 bash "$here/check-macos-app.sh" "$broken"
+# macOS falls back to the file's name, PillNode, in each of these.
+mkapp; sed 's#<string>PillNode</string>#<string>Pill Node</string>#' "$app/Contents/Info.plist" >"$broken/Contents/Info.plist"
+exits "check: a CFBundleDisplayName that is not the file's name fails" 1 bash "$here/check-macos-app.sh" "$broken"
+has "  ... saying what macOS would show" "$tmp/err" 'macOS would show "PillNode", not "Pill Node"'
+mkapp; rm -r "$broken/Contents/Resources/en.lproj"
+exits "check: no localized name fails" 1 bash "$here/check-macos-app.sh" "$broken"
+mkapp; rm "$broken/Contents/Resources/icon.icns"
+exits "check: no icon fails" 1 bash "$here/check-macos-app.sh" "$broken"
+has "  ... naming it" "$tmp/err" "has no icon"
 mkapp; sed 's#<true/>#<false/>#' "$app/Contents/Info.plist" >"$broken/Contents/Info.plist"
 exits "check: not a UI element fails" 1 bash "$here/check-macos-app.sh" "$broken"
 mkapp; sed 's#<key>NSAppleEventsUsageDescription</key>#<key>Nothing</key>#' "$app/Contents/Info.plist" >"$broken/Contents/Info.plist"
