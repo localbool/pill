@@ -131,7 +131,11 @@ test("a phone's keyboard up: the field typed in is on screen, with nothing over 
       await app.run(`__pill.onboarding.open(${J(step)})`);
       await at(app, step);
       // an iPhone's keys and Safari's bar over the page, as the browser says it; shell/viewport.ts does the rest
+      // the screen's heading takes the focus as it opens; then the member taps the field
+      await app.until(`document.activeElement?.id === 'onb-h'`, 5_000);
+      await new Promise((r) => setTimeout(r, 200));
       await app.run(`document.querySelector(${J(field)}).focus()`);
+      assert.equal(await app.run(`document.activeElement === document.querySelector(${J(field)})`), true);
       await app.run(`(Object.defineProperty(visualViewport, 'height', { configurable: true, get: () => 400 }), Object.defineProperty(visualViewport, 'offsetTop', { configurable: true, get: () => 0 }), visualViewport.dispatchEvent(new Event('resize')), true)`);
       await app.until(`document.documentElement.hasAttribute('data-u-kb')`, 5_000);
       await new Promise((r) => setTimeout(r, 900));
