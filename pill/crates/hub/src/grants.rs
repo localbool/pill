@@ -536,6 +536,19 @@ struct EarlyReport {
     done_rx: tokio::sync::watch::Receiver<Delivery>,
 }
 
+impl EarlyReport {
+    /// How far it has come: one whose sending ended without ever saying how
+    /// is [`Delivery::Exhausted`], sent by nobody any more.
+    fn delivery(&self) -> Delivery {
+        // Looked at first: once the sender is gone, what it last said stands.
+        let gone = self.done_rx.has_changed().is_err();
+        match *self.done_rx.borrow() {
+            Delivery::Sending | Delivery::Retrying if gone => Delivery::Exhausted,
+            state => state,
+        }
+    }
+}
+
 /// What an early report is known by: its thread, its token's digest and
 /// what it says of the account. Never the outcome's word alone: a ban is
 /// told as `rate_limited` too, and a passing limit never stands for one.
@@ -764,8 +777,9 @@ struct FeedbackQueue {
     /// The latest report of each kind of each account (by broker) the
     /// broker took.
     acked: Mutex<HashMap<(LeaseSource, String, FeedbackKind), u64>>,
-    /// The reports waiting to be sent again, oldest first.
-    pending: Mutex<VecDeque<u64>>,
+    /// The reports waiting to be sent again, oldest first, each with what
+    /// wakes its wait as it is let go (dropped with it, never sent on).
+    pending: Mutex<VecDeque<(u64, tokio::sync::oneshot::Sender<()>)>>,
     /// The waits before each time, where not [`FEEDBACK_RETRY_BACKOFF`].
     backoff: Mutex<Option<Vec<Duration>>>,
 }
@@ -790,11 +804,11 @@ impl FeedbackQueue {
     }
 
     fn is_pending(&self, seq: u64) -> bool {
-        lock(&self.pending).contains(&seq)
+        lock(&self.pending).iter().any(|(s, _)| *s == seq)
     }
 
     fn done(&self, seq: u64) {
-        lock(&self.pending).retain(|s| *s != seq);
+        lock(&self.pending).retain(|(s, _)| *s != seq);
     }
 
     /// The longest the reports sent again may take after the first is done.
@@ -807,13 +821,15 @@ impl FeedbackQueue {
     /// until the broker takes it or refuses it. Never once its broker is no
     /// longer the hub's (`slot`), nor once the broker took a later report of
     /// the same account; let go where more than [`MOST_FEEDBACK_RETRIES`]
-    /// wait. `done`, where given, is told how it ended.
+    /// wait, its own wait ended at once. `done`, where given, is told how it
+    /// ended.
     fn send_again(queue: Arc<FeedbackQueue>, slot: Arc<Mutex<BrokerSlot>>, report: FeedbackReport, done: Option<tokio::sync::watch::Sender<Delivery>>) {
+        let (kept, mut let_go) = tokio::sync::oneshot::channel::<()>();
         {
             let mut pending = lock(&queue.pending);
-            pending.push_back(report.seq);
+            pending.push_back((report.seq, kept));
             while pending.len() > MOST_FEEDBACK_RETRIES {
-                if let Some(dropped) = pending.pop_front() {
+                if let Some((dropped, _)) = pending.pop_front() {
                     eprintln!("pill-hub: too many reports to pill-router wait to be sent again; report {dropped} is let go");
                 }
             }
@@ -827,7 +843,10 @@ impl FeedbackQueue {
         tokio::spawn(async move {
             for (n, wait) in backoff.iter().enumerate() {
                 let jitter = crate::runner::spread(&report.account_id, n as u32, u64::try_from(wait.as_millis() / 5).unwrap_or(u64::MAX));
-                tokio::time::sleep(*wait + jitter).await;
+                tokio::select! {
+                    () = tokio::time::sleep(*wait + jitter) => {}
+                    _ = &mut let_go => {}
+                }
                 if !queue.is_pending(report.seq) {
                     ended(Delivery::Exhausted);
                     return;
@@ -1742,7 +1761,7 @@ impl Grants {
         // Told already, as its end was read off the wire: no second report,
         // and the account was left out from then on. Not where the broker
         // never took it and every try is over: told anew.
-        let early = grant.and_then(|grant| self.take_early(thread, &grant.token_digest, &outcome)).filter(|early| *early.done_rx.borrow() != Delivery::Exhausted);
+        let early = grant.and_then(|grant| self.take_early(thread, &grant.token_digest, &outcome));
         let told = match early {
             Some(early) => early.done_rx,
             None => self.send_failure(broker, blamed.source, blamed.lease, blamed.model, blamed.session, &outcome, error, now),
@@ -1777,7 +1796,7 @@ impl Grants {
         let Some(broker) = self.broker_for(&entry.source) else { return false };
         let key = (thread.to_owned(), grant.token_digest.clone(), FeedbackKind::of(&outcome));
         // Read and let go before `out` or `recent_failed` is taken.
-        let told = lock(&self.early_reported).get(&key).map(|early| *early.done_rx.borrow());
+        let told = lock(&self.early_reported).get(&key).map(EarlyReport::delivery);
         if told.is_some_and(|state| state != Delivery::Exhausted) {
             if entry.node == *node {
                 self.spoil_held(node, &entry.lease, now);
@@ -1811,7 +1830,9 @@ impl Grants {
     /// taken up. An error that names the time its quota resets is read as
     /// `quota_exhausted` or, nearer that time, as `rate_limited`: one told
     /// as either is the same failure, however late the runner reads it. A
-    /// ban is only ever a ban's.
+    /// ban is only ever a ban's. One the broker never took, every try over,
+    /// stands for nothing: it is let go, and the other limit's taken up where
+    /// that one still stands.
     fn take_early(&self, thread: &str, digest: &str, outcome: &crate::grant_broker::Outcome) -> Option<EarlyReport> {
         let kind = FeedbackKind::of(outcome);
         let other_limit = match kind {
@@ -1820,7 +1841,7 @@ impl Grants {
             FeedbackKind::Banned | FeedbackKind::Unauthorized | FeedbackKind::ValidationRequired | FeedbackKind::InvalidArgument => None,
         };
         let mut early = lock(&self.early_reported);
-        [Some(kind), other_limit].into_iter().flatten().find_map(|kind| early.remove(&(thread.to_owned(), digest.to_owned(), kind)))
+        [Some(kind), other_limit].into_iter().flatten().find_map(|kind| early.remove(&(thread.to_owned(), digest.to_owned(), kind)).filter(|early| early.delivery() != Delivery::Exhausted))
     }
 
     /// Lets go of `thread`'s early reports the runner never took up.
@@ -6271,7 +6292,7 @@ pub(crate) mod tests {
         for seq in 1..=(MOST_FEEDBACK_RETRIES as u64 + 6) {
             FeedbackQueue::send_again(queue.clone(), slot.clone(), report(seq, LeaseSource::Env), None);
         }
-        let pending: Vec<u64> = lock(&queue.pending).iter().copied().collect();
+        let pending: Vec<u64> = lock(&queue.pending).iter().map(|(seq, _)| *seq).collect();
         assert_eq!(pending.len(), MOST_FEEDBACK_RETRIES);
         assert_eq!(pending.first(), Some(&7), "the oldest let go");
         // A pill-router since changed (no longer at this generation): let go
@@ -7064,7 +7085,7 @@ pub(crate) mod tests {
     /// How far the early report of `kind` of `THREAD`'s failure on `grant`
     /// has come.
     fn early_state(grants: &Grants, grant: &TurnGrant, kind: FeedbackKind) -> Option<Delivery> {
-        lock(&grants.early_reported).get(&(THREAD.to_owned(), grant.token_digest.clone(), kind)).map(|early| *early.done_rx.borrow())
+        lock(&grants.early_reported).get(&(THREAD.to_owned(), grant.token_digest.clone(), kind)).map(EarlyReport::delivery)
     }
 
     /// Waits (a few seconds at most) until that early report is `state`.
@@ -7142,6 +7163,67 @@ pub(crate) mod tests {
         }
     }
 
+    /// A limit told early as both kinds: one the broker never took never
+    /// hides the other, which the runner takes up with no second report. A
+    /// report whose sending ended without saying how was never taken; one
+    /// settled stands, its sender gone as it always is by then.
+    #[test]
+    fn a_limit_told_as_both_kinds_is_taken_up_by_the_one_that_stands() {
+        use FeedbackKind::{QuotaExhausted, RateLimited};
+        for (error, own, other) in [(BANNER, QuotaExhausted, RateLimited), ("429 Too Many Requests", RateLimited, QuotaExhausted)] {
+            let outcome = crate::grant_broker::outcome_of(error).unwrap();
+            for (own_told, other_told, sender_gone, taken, left) in [
+                (Delivery::Exhausted, Some(Delivery::Settled), false, Some(Delivery::Settled), 0),
+                (Delivery::Exhausted, Some(Delivery::Retrying), false, Some(Delivery::Retrying), 0),
+                (Delivery::Exhausted, Some(Delivery::Settled), true, Some(Delivery::Settled), 0),
+                (Delivery::Exhausted, Some(Delivery::Exhausted), false, None, 0),
+                (Delivery::Exhausted, None, false, None, 0),
+                (Delivery::Settled, Some(Delivery::Settled), false, Some(Delivery::Settled), 1),
+                (Delivery::Retrying, Some(Delivery::Settled), false, Some(Delivery::Retrying), 1),
+                (Delivery::Sending, None, true, None, 0),
+                (Delivery::Retrying, None, true, None, 0),
+                (Delivery::Settled, None, true, Some(Delivery::Settled), 0),
+            ] {
+                let what = format!("{own:?} {own_told:?}, {other:?} {other_told:?}, sender gone: {sender_gone}");
+                let grants = Grants::default();
+                let mut senders = Vec::new();
+                for (kind, told) in [(own, Some(own_told)), (other, other_told)] {
+                    let Some(told) = told else { continue };
+                    let (done, done_rx) = tokio::sync::watch::channel(told);
+                    if !sender_gone {
+                        senders.push(done);
+                    }
+                    lock(&grants.early_reported).insert((THREAD.to_owned(), "digest".to_owned(), kind), EarlyReport { at: NOW, done_rx });
+                }
+                assert_eq!(grants.take_early(THREAD, "digest", &outcome).map(|early| early.delivery()), taken, "{what}");
+                assert_eq!(lock(&grants.early_reported).len(), left, "{what}");
+            }
+        }
+    }
+
+    /// An early report whose sending ended without saying how is told anew,
+    /// read off the wire again or by the runner.
+    #[tokio::test]
+    async fn an_early_report_nobody_sends_any_more_is_told_anew() {
+        for early in EARLY_THEN_RUNNER {
+            let router = Router::start(vec![leased_answer("ag-1", "ya29.one", NOW + HOUR), (200, json!({ "ok": true }))]).await;
+            let grants = router.grants(None, None);
+            let n = node();
+            let one = bound("ag-1", "ya29.one");
+            granted_on_lease(&grants, &n, turn(THREAD, "m1"), NOW).await;
+            let (done, done_rx) = tokio::sync::watch::channel(Delivery::Sending);
+            drop(done);
+            lock(&grants.early_reported).insert((THREAD.to_owned(), one.token_digest.clone(), FeedbackKind::QuotaExhausted), EarlyReport { at: NOW, done_rx });
+            if early {
+                assert!(grants.report_bound_failure_early(THREAD, &n, &one, BANNER, NOW + 1_000), "told anew");
+            }
+            let failure = TurnFailure { message: Some("m1"), now: NOW + 2_000, grant: Some(&one), ..untagged(THREAD, &n, "antigravity", BANNER) };
+            grants.report_failed_turn_with(failure).expect("reported").done.await.unwrap();
+            assert_eq!(feedback_told(&router).len(), 1, "early: {early}: once");
+            assert!(lock(&grants.early_reported).is_empty(), "taken up");
+        }
+    }
+
     /// The runner taking up, a minute late, what was told early leaves the
     /// moment the lease was spoiled as it first was: the upkeep's grace is
     /// not started again.
@@ -7203,6 +7285,61 @@ pub(crate) mod tests {
             tokio::time::sleep(Duration::from_millis(100)).await;
             assert_eq!(feedback_told(&router).len(), 1, "{error}: once");
         }
+    }
+
+    /// So is one met again while the first is still on its way, or waits to be
+    /// sent again.
+    #[tokio::test]
+    async fn an_early_report_still_being_sent_lets_go_of_the_lease_when_met_again() {
+        for (state, status, delay) in [(Delivery::Sending, 200, 3_000), (Delivery::Retrying, 500, 0)] {
+            let leased = || leased_answer("ag-1", "ya29.one", NOW + HOUR);
+            let router = Router::start(vec![leased(), (status, json!({ "__delay_ms": delay }))]).await;
+            let grants = router.grants(None, None);
+            grants.with_feedback_backoff(vec![Duration::from_secs(600)]);
+            let n = node();
+            let one = bound("ag-1", "ya29.one");
+            granted_on_lease(&grants, &n, turn(THREAD, "m1"), NOW).await;
+            assert!(grants.report_bound_failure_early(THREAD, &n, &one, BANNER, NOW), "{state:?}");
+            told_at_least(&router, 1).await;
+            early_comes_to(&grants, &one, FeedbackKind::QuotaExhausted, state).await;
+
+            let later = NOW + 5 * 60_000;
+            lock(&grants.recent_failed).clear();
+            router.answer(vec![leased()]);
+            granted_on_lease(&grants, &n, turn(THREAD, "m1"), later).await;
+            assert_eq!(spoiled_out(&grants, &n), Some(("ag-1".to_owned(), "ya29.one".to_owned(), false)), "{state:?}: leased anew");
+
+            assert!(!grants.report_bound_failure_early(THREAD, &n, &one, BANNER, later + 1_000), "{state:?}: told already");
+            assert_eq!(early_state(&grants, &one, FeedbackKind::QuotaExhausted), Some(state), "still so");
+            assert_eq!(leased_of(&grants, &n).spoiled_at, Some(later + 1_000), "{state:?}: let go afresh");
+            assert_eq!(lock(&grants.recent_failed).get(&(LeaseSource::Env, "ag-1".to_owned())), Some(&left_out_from(later + 1_000)), "{state:?}: left out afresh");
+            assert_eq!(feedback_told(&router).len(), 1, "{state:?}: once");
+        }
+    }
+
+    /// Met again on a node that was never handed the token, known only as
+    /// another node's: the account is left out afresh, but neither node's
+    /// lease is let go.
+    #[tokio::test]
+    async fn an_early_report_met_again_leaves_another_nodes_lease() {
+        let router = Router::start(vec![leased_answer("ag-1", "ya29.one", NOW + HOUR), leased_answer("ag-2", "ya29.two", NOW + HOUR), (200, json!({ "ok": true }))]).await;
+        let grants = router.grants(None, None);
+        let (holder, n) = (node(), NodeId::parse("nod_01JD0000000000000000000002").unwrap());
+        let one = bound("ag-1", "ya29.one");
+        granted_on_lease(&grants, &holder, turn(OTHER, "o1"), NOW).await;
+        granted_on_lease(&grants, &n, turn(THREAD, "m1"), NOW).await;
+        let leases = || (spoiled_out(&grants, &holder), spoiled_out(&grants, &n));
+        let held = (Some(("ag-1".to_owned(), "ya29.one".to_owned(), false)), Some(("ag-2".to_owned(), "ya29.two".to_owned(), false)));
+        assert_eq!(leases(), held);
+        assert!(grants.report_bound_failure_early(THREAD, &n, &one, BANNER, NOW));
+        early_comes_to(&grants, &one, FeedbackKind::QuotaExhausted, Delivery::Settled).await;
+        assert_eq!(leases(), held, "told");
+
+        lock(&grants.recent_failed).clear();
+        assert!(!grants.report_bound_failure_early(THREAD, &n, &one, BANNER, NOW + 60_000), "told already");
+        assert_eq!(leases(), held, "met again");
+        assert_eq!(lock(&grants.recent_failed).get(&(LeaseSource::Env, "ag-1".to_owned())), Some(&left_out_from(NOW + 60_000)));
+        assert_eq!(feedback_told(&router).len(), 1, "once");
     }
 
     /// An early report the broker never took, every try over, stands for
@@ -7321,6 +7458,19 @@ pub(crate) mod tests {
         }
         assert_eq!(ends[0], Delivery::Exhausted, "the oldest");
         assert!(ends[1..].iter().all(|end| *end == Delivery::Settled), "{ends:?}");
+
+        // Said at once as it is let go, never once its wait is over.
+        let queue = Arc::new(FeedbackQueue::default());
+        *lock(&queue.backoff) = Some(vec![Duration::from_secs(600)]);
+        let told: Vec<_> = (1..=MOST_FEEDBACK_RETRIES as u64 + 1)
+            .map(|seq| {
+                let (done, told) = tokio::sync::watch::channel(Delivery::Retrying);
+                FeedbackQueue::send_again(queue.clone(), slot.clone(), report(&router.url, seq, LeaseSource::Env), Some(done));
+                told
+            })
+            .collect();
+        assert_eq!(ended(told[0].clone()).await, Delivery::Exhausted, "the oldest");
+        assert!(told[1..].iter().all(|told| *told.borrow() == Delivery::Retrying), "the others still wait");
     }
 
     /// Early reports the runner never takes up are bounded: past

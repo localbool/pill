@@ -1628,9 +1628,19 @@ fn split_ascii_run(text: &str, is: fn(&u8) -> bool) -> (&str, &str) {
     text.split_at(text.bytes().take_while(is).count())
 }
 
+/// `text` up to the end of its first sentence: a `.` between two digits is a
+/// number's (`5.123s`), and ends none.
+fn first_sentence(text: &str) -> &str {
+    let bytes = text.as_bytes();
+    let digit = |at: usize| bytes.get(at).is_some_and(u8::is_ascii_digit);
+    let ends = |at: usize| bytes[at] == b'.' && !(at > 0 && digit(at - 1) && digit(at + 1));
+    (0..bytes.len()).find(|at| ends(*at)).map_or(text, |at| &text[..at])
+}
+
 /// Whether the duration `clause` opens with, lowercase (`2 hours, 29
-/// minutes`, `2h32m0s`), names a moment precise enough to know a banner by:
-/// two different units that are not zero, a minute or a second among them.
+/// minutes`, `2h32m0s`, `2m5.123s`), names a moment precise enough to know a
+/// banner by: two different units that are not zero, a minute or a second
+/// among them.
 /// `7 days`, `6 days, 23 hours` and `5h0m0s` are what any account's fresh
 /// limit is rounded to.
 fn is_specific_reset_duration(clause: &str) -> bool {
@@ -1639,12 +1649,12 @@ fn is_specific_reset_duration(clause: &str) -> bool {
     loop {
         rest = rest.trim_start_matches([' ', ',']);
         rest = rest.strip_prefix("and ").unwrap_or(rest);
-        let (digits, after) = split_ascii_run(rest, u8::is_ascii_digit);
+        let (digits, after) = split_ascii_run(rest, |b| b.is_ascii_digit() || *b == b'.');
         let (word, after) = split_ascii_run(after.trim_start_matches(' '), u8::is_ascii_lowercase);
         let Some(unit) = ResetUnit::of(word).filter(|_| !digits.is_empty()) else {
             break;
         };
-        if digits.bytes().any(|b| b != b'0') && !said.contains(&unit) {
+        if digits.bytes().any(|b| !matches!(b, b'0' | b'.')) && !said.contains(&unit) {
             said.push(unit);
         }
         rest = after;
@@ -1679,7 +1689,7 @@ fn has_specific_quota_reset(banner: &str) -> bool {
     let after = |said: &'static str| {
         banner
             .match_indices(said)
-            .map(move |(at, _)| banner[at + said.len()..].split('.').next().unwrap_or_default())
+            .map(move |(at, _)| first_sentence(&banner[at + said.len()..]))
     };
     ["reset in ", "resets in ", "reset after ", "resets after "]
         .into_iter()
@@ -4920,6 +4930,12 @@ mod turn_silence_tests {
             "Your quota resets after 2h29m5s.",
             "Your quota will reset after 0h51m9s.",
             "Your quota will reset after 2h29m5.123s.",
+            // A fraction is its number's, and never ends the sentence.
+            "Your quota will reset after 0h2m5.123s.",
+            "Your quota will reset after 0h2m0.5s. Try again later.",
+            "Your quota will reset after 5h0m0.123s",
+            "Your limit will reset in 2 minutes, 5.25 seconds.",
+            "Your limit will reset in 1.5 hours, 3 minutes.",
             // Any number of digits is read, never overflowing.
             "Your limit will reset in 99999999999999999999999999 hours, 29 minutes.",
             "Your limit will reset at 2026-12-23T22:51:09Z.",
@@ -4954,6 +4970,13 @@ mod turn_silence_tests {
             "Your quota will reset after 5h0m0s.",
             "Your quota will reset after 168h.",
             "Your quota will reset after 500ms.",
+            "Your quota will reset after 5h0m0.000s.",
+            "Your quota will reset after 0h0m5.123s.",
+            "Your quota will reset after 10.5s.",
+            "Your limit will reset in 2.5 hours.",
+            "Your limit will reset in 7 days.2 hours, 29 minutes.",
+            "Your limit will reset in 2 hours, .5 minutes.",
+            "Your limit will reset in 2 hours, 29. 5 minutes.",
             // Not a duration, or not within the clause.
             "Your limit will reset in hours, minutes.",
             "Your limit will reset in 2, 29 minutes.",
