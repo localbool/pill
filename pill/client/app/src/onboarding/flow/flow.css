@@ -24,10 +24,11 @@
 .ofl-steps{display:flex;align-items:center;gap:2px}
 .ofl-st{display:inline-flex;align-items:center;gap:6px;height:36px;padding:0 14px;border-radius:999px;color:var(--u-text-2);font:500 14px/20px var(--u-sans);text-decoration:none;transition:background-color .14s linear,color .14s linear}
 .ofl-st[aria-current=step]{background:var(--u-control-g);color:var(--u-text)}
-.ofl-ib,.ofl-later{display:inline-flex;align-items:center;justify-content:center;height:36px;border:0;border-radius:999px;background:var(--u-control-g);color:var(--u-text);font:500 14px/20px var(--u-sans)}
-.ofl-ib{width:36px;padding:0}
-.ofl-later{padding:0 16px}
-@media (hover:hover){.ofl-st:hover{color:var(--u-text)}.ofl-ib:hover,.ofl-later:hover{background:var(--u-control)}[data-mode=paper] :is(.ofl-ib,.ofl-later):hover{background:var(--u-paper-3)}}
+/* (a button's ink is under `.ofl`: the app's `.scr button{color:inherit}` outweighs one class) */
+.ofl .ofl-ib,.ofl .ofl-later{display:inline-flex;align-items:center;justify-content:center;height:36px;border:0;border-radius:999px;background:var(--u-control-g);color:var(--u-text);font:500 14px/20px var(--u-sans)}
+.ofl .ofl-ib{width:36px;padding:0}
+.ofl .ofl-later{padding:0 16px}
+@media (hover:hover){.ofl-st:hover{color:var(--u-text)}.ofl :is(.ofl-ib,.ofl-later):hover{background:var(--u-control)}[data-mode=paper] .ofl :is(.ofl-ib,.ofl-later):hover{background:var(--u-paper-3)}}
 
 /* ---------- the words ---------- */
 .ofl-pane{position:relative;z-index:1;display:flex;flex-direction:column;min-width:0;height:100%;padding-inline-start:var(--ofl-edge);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none;
@@ -59,10 +60,10 @@
 .ofl :is(.ofl-cp,.ofl-name)>input{flex:1;min-width:0;height:100%;padding:0;border:0;background:none;color:var(--u-text);font:500 17px/24px var(--u-sans);outline:0}
 .ofl .ofl-name>input{padding-inline:8px;font:600 22px/28px var(--u-sans);letter-spacing:-.015em}
 .ofl .ofl-cp>input::placeholder{color:var(--u-text-2);opacity:1}
-.ofl-snd{display:grid;place-items:center;flex:none;width:44px;height:44px;padding:0;border:0;border-radius:999px;background:var(--u-button);color:var(--u-on-button);transition:background-color .14s linear,color .14s linear}
-.ofl-snd[aria-disabled=true]{background:var(--u-control);color:var(--u-text-2);cursor:default}
-.ofl-pic{display:grid;place-items:center;flex:none;width:40px;height:40px;padding:0;border:0;border-radius:999px;background:var(--u-control);color:var(--u-text-2)}
-.ofl-quiet{flex:none;height:36px;padding:0 12px;border:0;border-radius:999px;background:none;color:var(--u-text-2);font:var(--u-t-ui)}
+.ofl .ofl-snd{display:grid;place-items:center;flex:none;width:44px;height:44px;padding:0;border:0;border-radius:999px;background:var(--u-button);color:var(--u-on-button);transition:background-color .14s linear,color .14s linear}
+.ofl .ofl-snd[aria-disabled=true]{background:var(--u-control);color:var(--u-text-2);cursor:default}
+.ofl .ofl-pic{display:grid;place-items:center;flex:none;width:40px;height:40px;padding:0;border:0;border-radius:999px;background:var(--u-control);color:var(--u-text-2)}
+.ofl .ofl-quiet{flex:none;height:36px;padding:0 12px;border:0;border-radius:999px;background:none;color:var(--u-text-2);font:var(--u-t-ui)}
 .ofl-say{min-height:20px;margin-top:8px!important;padding-inline-start:20px!important;font:var(--u-t-ui);color:var(--u-text-2)}
 .ofl-ideas{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
 .ofl .ofl-ideas>.onb-chip{height:36px;padding:0 16px;font:500 14px/20px var(--u-sans)}
@@ -201,11 +202,11 @@
 }
 /* a finger's 44 */
 @media (pointer:coarse){
-  :is(.ofl-st,.ofl-ib,.ofl-later){height:44px}
-  .ofl-ib{width:44px}
+  .ofl :is(.ofl-st,.ofl-ib,.ofl-later){height:44px}
+  .ofl .ofl-ib{width:44px}
   .ofl .ofl-ideas>.onb-chip,.ofl :is(.onb-hr,.ofl-kv) .onb-btn.sm{height:44px}
-  .ofl-pic{width:44px;height:44px}
-  .ofl-quiet{height:44px}
+  .ofl .ofl-pic{width:44px;height:44px}
+  .ofl .ofl-quiet{height:44px}
 }
 
 /* a short window: the words start higher, so what is under them is on it */

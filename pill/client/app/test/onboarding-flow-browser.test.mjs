@@ -60,6 +60,10 @@ test("offered: told, named, connected later, pill.link on, and into Pill; each a
     // Told: printed as it is typed, and the field is ready for the next.
     await type(app, ".ofl-cp input", "Prices include tax");
     await app.until(`!${button("Tell them")}.hasAttribute('aria-disabled')`);
+    // its arrow is seen on it: another ink than its own ground
+    await new Promise((r) => setTimeout(r, 400));
+    const ink = await app.run(`(() => { const c = getComputedStyle(${button("Tell them")}); return [c.color, c.backgroundColor]; })()`);
+    assert.notEqual(ink[0], ink[1]);
     await press(app, "Tell them");
     await app.until(`document.querySelector('.ofl-cp input').value === ''`);
 
