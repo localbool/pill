@@ -203,6 +203,9 @@ test("Google Cloud: the pasted code goes once to the waiting program, and the pr
     assert.doesNotMatch(await words(app), /Session ID/, "Google Cloud names no session");
     assert.deepEqual((await buttons(app)).map((b) => b.t).sort(), ["Finish sign-in", "Stop waiting"], "Stop waiting stands in for Cancel");
     assert.ok((await buttons(app)).find((b) => b.t === "Finish sign-in").off, "nothing to finish with yet");
+    // The field takes the focus in the frame that first draws it (SetupKinds.tsx), and headless Chrome's next frame can
+    // come over a second after the field is in the page: waited for here, and still asserted below.
+    await until(() => app.run(`document.activeElement === document.querySelector(${J(FIELD)})`));
     const box = await app.run(`(() => { const f = document.querySelector(${J(FIELD)}); const s = getComputedStyle(f); return { focus: document.activeElement === f, off: f.autocomplete, spell: f.getAttribute('spellcheck'), border: s.borderTopWidth, radius: parseFloat(s.borderTopLeftRadius) }; })()`);
     assert.deepEqual([box.focus, box.off, box.spell, box.border], [true, "off", "false", "0px"], J(box));
     assert.ok(box.radius >= 16, `a pill: ${box.radius}`);
