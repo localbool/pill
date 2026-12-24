@@ -37,7 +37,10 @@
    Light's step weighs no more than the face itself (`:where`), so a control's own state (the rail's underline tabs) wins. */
 .pdfe-tool[aria-pressed="true"],.pdfe-chip[aria-pressed="true"],.pdfe-chip[aria-selected="true"],.pdfe-chip[aria-checked="true"]{background-color:var(--dlv-on,var(--u-control))}
 .pdfe-tool:disabled,.pdfe-chip:disabled,.pdfe-mini:disabled{opacity:.52;cursor:default}
-.pdfe-tool:focus-visible,.pdfe-chip:focus-visible,.pdfe-mini:focus-visible,.pdfe-swatch:focus-visible,.pdfe-mark:focus-visible,.pdfe-thumb-page:focus-visible{outline:2px solid var(--u-text);outline-offset:2px}
+/* Where the keys are: the step a pointer shows; on a pressed or chosen one, a step on from its own fill. A tone, never a
+   ring, here and below (design/no-focus-outline.css takes every one off). */
+:is(.pdfe-tool,.pdfe-chip,.pdfe-mini):focus-visible:not([aria-pressed="true"],[aria-selected="true"],[aria-checked="true"]){background-color:var(--dlv-over,var(--u-control))}
+:is(.pdfe-tool,.pdfe-chip):focus-visible:is([aria-pressed="true"],[aria-selected="true"],[aria-checked="true"]){background-color:color-mix(in srgb,var(--u-text) 6%,var(--dlv-on,var(--u-control)))}
 /* A press answers at once, as a native control does; the browser's grey tap flash never shows. */
 .pdfe-tool,.pdfe-chip,.pdfe-mini,.pdfe-swatch,.pdfe-mark,.pdfe-mark-words,.pdfe-thumb-page,.pdfe-rail-page,.pdfe-menu-item,.pdfe-pop-ink,.pdfe-outline-go{-webkit-tap-highlight-color:transparent}
 .pdfe-tool:active:not(:disabled),.pdfe-chip:active:not(:disabled),.pdfe-mini:active:not(:disabled){background-color:var(--u-step,var(--u-control))}
@@ -57,7 +60,9 @@
 .pdfe-size>.pdfe-chip{width:var(--u-tap,32px);min-width:var(--u-tap,32px);padding:0}
 .pdfe-size-pick{position:relative;flex:none;display:inline-flex;align-items:center;height:var(--u-tap,32px)}
 :is(.dla,.dlv-bottom) .pdfe-size-pick select{appearance:none;-webkit-appearance:none;box-sizing:border-box;height:100%;width:auto;min-width:64px;margin:0;padding:0 28px 0 10px;border:0;border-radius:0;background:transparent;box-shadow:none;color:var(--u-text);font:var(--u-t-ui);font-variant-numeric:tabular-nums;text-align:center;cursor:pointer}
-:is(.dla,.dlv-bottom) .pdfe-size-pick select:focus-visible{outline:2px solid var(--u-text);outline-offset:-2px;border-radius:var(--u-r-pill)}
+/* The keys on it, or a finger: its face is a pill, the well's 32px at most under a finger, as the page box's is. */
+:is(.dla,.dlv-bottom,.dlv-bar-slot) .pdfe-size .pdfe-size-pick select:focus-visible{border-radius:var(--u-r-pill);background-color:var(--dlv-over,var(--u-control))}
+@media (pointer:coarse){:is(.dla,.dlv-bottom,.dlv-bar-slot) .pdfe-size .pdfe-size-pick select{border-block:6px solid transparent;background-clip:padding-box}}
 .pdfe-unit{position:absolute;right:10px;color:var(--u-text-2);font:var(--u-t-small);pointer-events:none}
 .pdfe-stroke path{stroke-linecap:round}
 /* Any colour: the wheel's own swatch, the colour field over it (unseen) taking the press. */
@@ -70,6 +75,8 @@
 .pdfe-swatches{display:inline-flex;align-items:center;gap:2px;flex:none}
 .pdfe-swatch{position:relative;flex:none;width:var(--u-tap,32px);height:var(--u-tap,32px);padding:0;border:0;border-radius:999px;background:transparent;cursor:pointer}
 .pdfe-swatch::after{content:"";position:absolute;inset:calc(50% - 7px);border-radius:999px;background:var(--pdfe-swatch);box-shadow:0 0 0 1px color-mix(in srgb,var(--u-text) 28%,transparent),inset 0 0 0 1px color-mix(in srgb,#000 18%,transparent)}
+/* The swatch the keys are on: a plate of the ink, as Slides' (`.dlv-sp-swatch`); the wheel's own is its unseen field's. */
+.pdfe-swatch:is(:focus-visible,:has(>.pdfe-color:focus-visible)){background-color:color-mix(in srgb,var(--u-text) 14%,transparent)}
 .pdfe-swatch::after{transition:transform 80ms var(--u-ease-out,ease)}
 .pdfe-swatch:active::after{transform:scale(.86)}
 .pdfe-thumb-page{transition:transform 80ms var(--u-ease-out,ease)}
@@ -127,8 +134,9 @@
 .pdfe-overlay[data-tool="select"] .pdfe-mark{touch-action:none}
 @media (hover:hover){.pdfe-mark:hover{border-color:color-mix(in srgb,var(--pdfe-focus) 55%,transparent)}}
 .pdfe-mark[data-selected]{border-color:var(--pdfe-focus);background:color-mix(in srgb,var(--pdfe-focus) 6%,transparent);cursor:move}
+.pdfe-mark:focus-visible{background-color:color-mix(in srgb,var(--pdfe-focus) 16%,transparent)}
 .dla .pdfe-field{position:absolute;height:auto;box-sizing:border-box;margin:0;padding:0 4px;border:1px solid color-mix(in srgb,var(--pdfe-focus) 45%,transparent);border-radius:2px;background:color-mix(in srgb,#e8f0ff 72%,transparent);color:#111;font-family:Helvetica,Arial,sans-serif;line-height:1.1;resize:none}
-.dla .pdfe-field:focus{outline:2px solid var(--pdfe-focus);outline-offset:0;background:#fff}
+.dla .pdfe-field:focus{background:#fff}
 .dla .pdfe-field:is([type="checkbox"],[type="radio"]){padding:0;accent-color:var(--pdfe-focus);background:transparent}
 /* Fill form: every field is its document's own box. A finger's 44px floor for controls (adapters.css) never reaches
    them: a field grown past its box covers the form under it. */
@@ -140,6 +148,8 @@
    empty room (a row of boxes under a name field never ticks one for a tap on the name). */
 .dla .pdfe-overlay[data-tool="form"] .pdfe-field:not(.pdfe-check > *){z-index:1}
 .dla .pdfe-check>.pdfe-field{inset:0;width:100%;height:100%;cursor:pointer}
+/* The browser draws the box, so the keys' tint stands round it. */
+.dla .pdfe-check:has(>:focus-visible)::before{content:"";position:absolute;inset:-4px;border-radius:4px;background-color:color-mix(in srgb,var(--pdfe-focus) 24%,transparent)}
 @media (pointer:coarse){.dla .pdfe-check::after{content:"";position:absolute;inset:min(0px,calc(50% - 22px))}}
 .dla[data-placement="mobile"] .pdfe-check::after{content:"";position:absolute;inset:min(0px,calc(50% - 22px))}
 /* A field too short for a finger's 16px words: its value, as the field shows it, and a tap fills it in the foot's sheet. */
@@ -163,7 +173,7 @@
 .pdfe-mark-words{position:absolute;left:50%;bottom:12px;transform:translateX(-50%);min-height:44px;padding:0 16px;border:0;border-radius:var(--u-r-pill);background-color:var(--u-panel);color:var(--u-text);font:var(--u-t-ui);box-shadow:var(--u-shadow-pop,0 6px 20px rgba(0,0,0,.18));cursor:pointer}
 @media (hover:hover){.pdfe-mark-words:hover{background-color:var(--dlv-over,var(--u-control))}}
 .pdfe-mark-words:active{background-color:var(--u-step,var(--u-control))}
-.pdfe-mark-words:focus-visible{outline:2px solid var(--u-text);outline-offset:2px}
+.pdfe-mark-words:focus-visible{background-color:var(--dlv-over,var(--u-control))}
 
 /* ---------------------------------------------------------------- live objects (marks placed while editing) */
 /* Drawn as the engine draws them on Save, in page space; never a target themselves (their `.pdfe-obj` is). */
@@ -180,7 +190,7 @@
 .pdfe-obj[data-selected]{touch-action:none}
 .pdfe-obj[data-movable]{cursor:move}
 @media (hover:hover){.pdfe-overlay:not([data-grabbing]) .pdfe-obj:not([data-selected]):hover{outline:1px solid color-mix(in srgb,var(--pdfe-focus) 60%,transparent);outline-offset:1px}}
-.pdfe-obj:focus-visible{outline:2px solid var(--pdfe-focus);outline-offset:2px}
+.pdfe-obj:focus-visible{background-color:color-mix(in srgb,var(--pdfe-focus) 16%,transparent)}
 .pdfe-overlay[data-grabbing]{cursor:grabbing}
 /* The chosen object: a frame, eight handles (four that keep a signature's or stamp's shape, an arrow's two ends). */
 .pdfe-sel{position:absolute;box-sizing:border-box;border:1px solid color-mix(in srgb,var(--pdfe-focus) 85%,transparent);border-radius:1px}
@@ -210,7 +220,7 @@
 .pdfe-act .pdfe-ic{width:16px;height:16px}
 @media (hover:hover){.pdfe-act:hover{background-color:var(--dlv-over,var(--u-control))}}
 .pdfe-act:active{background-color:var(--u-step,var(--u-control))}
-.pdfe-act:focus-visible{outline:2px solid var(--u-text);outline-offset:-2px}
+.pdfe-act:focus-visible{background-color:var(--dlv-over,var(--u-control))}
 /* A markup's ink under its glyph, as a word processor's font colour is. */
 .pdfe-markup .pdfe-act[style*="--pdfe-ink"]::after{content:"";position:absolute;left:30%;right:30%;bottom:3px;height:2px;border-radius:1px;background:var(--pdfe-ink)}
 .pdfe-pop-sep{flex:none;width:1px;height:18px;margin:0 3px;background:var(--u-line)}
@@ -218,7 +228,7 @@
 .pdfe-pop-ink{position:relative;flex:none;width:24px;height:var(--pdfe-act);padding:0;border:0;border-radius:var(--u-r-pill);background-color:transparent;cursor:pointer}
 .pdfe-pop-ink::after{content:"";position:absolute;inset:calc(50% - 7px);border-radius:999px;background:var(--pdfe-swatch);box-shadow:0 0 0 1px color-mix(in srgb,var(--u-text) 28%,transparent)}
 .pdfe-pop-ink[aria-checked="true"]::before{content:"";position:absolute;inset:calc(50% - 10px);border-radius:999px;box-shadow:0 0 0 2px var(--u-text)}
-.pdfe-pop-ink:focus-visible{outline:2px solid var(--u-text);outline-offset:-2px}
+.pdfe-pop-ink:focus-visible{background-color:color-mix(in srgb,var(--u-text) 14%,transparent)}
 @media (pointer:coarse){
   :is(.pdfe-sel-actions,.pdfe-pop){--pdfe-act:44px}
   :is(.pdfe-sel-actions,.pdfe-pop) .pdfe-act,.pdfe-pop-ink{box-sizing:border-box;border:6px solid transparent;border-radius:var(--u-r-pill);background-clip:padding-box}
@@ -232,12 +242,10 @@
 .pdfe-zoom-pick .pdfe-ic{width:14px;height:14px;color:var(--u-text-2)}
 @media (hover:hover){.dla-tool.pdfe-zoom-pick:hover:not([aria-expanded="true"]){background-color:var(--dlv-over,var(--u-control))}}
 .dla-tool.pdfe-zoom-pick[aria-expanded="true"]{background-color:var(--dlv-on,var(--u-control))}
-.dla-tool.pdfe-zoom-pick:focus-visible{outline:2px solid var(--u-text);outline-offset:-2px}
 .pdfe-menu{position:absolute;z-index:40;display:grid;min-width:148px;padding:4px;border-radius:var(--u-r-panel);background:var(--u-panel);color:var(--u-text);box-shadow:var(--u-shadow-pop,0 8px 24px rgba(0,0,0,.2));-webkit-user-select:none;user-select:none}
 .pdfe-menu-item{display:flex;align-items:center;gap:6px;height:28px;padding:0 12px 0 4px;border:0;border-radius:var(--u-r-hover);background:transparent;color:var(--u-text);font:var(--u-t-ui);font-variant-numeric:tabular-nums;text-align:start;white-space:nowrap;cursor:pointer}
 @media (hover:hover){.pdfe-menu-item:hover{background:var(--dlv-over,var(--u-control))}}
-.pdfe-menu-item:focus{outline:none;background:var(--dlv-over,var(--u-control))}
-.pdfe-menu-item:focus-visible{outline:2px solid var(--u-text);outline-offset:-2px}
+.pdfe-menu-item:focus{background-color:var(--dlv-over,var(--u-control))}
 .pdfe-menu-tick{display:inline-grid;place-items:center;width:16px;visibility:hidden}
 .pdfe-menu-tick .pdfe-ic{width:14px;height:14px}
 .pdfe-menu-item[aria-checked="true"] .pdfe-menu-tick{visibility:visible}
@@ -258,7 +266,9 @@
 .pdfe-rail-page canvas{display:block;width:96px;height:auto;aspect-ratio:612 / 792;background:#fff;border-radius:2px;box-shadow:0 1px 3px rgba(0,0,0,.28)}
 /* The page in view: a ring set off from the paper by a gap of the panel, so it reads on white paper in Dark too. */
 .pdfe-rail-item[data-current] .pdfe-rail-page canvas{box-shadow:0 0 0 2px var(--u-panel),0 0 0 4px var(--u-text)}
-.pdfe-rail-page:focus-visible{outline:2px solid var(--u-text);outline-offset:3px}
+/* The page the keys are on: a plate behind the paper and its number, past the ring of the page in view. */
+.pdfe-rail-item{position:relative;isolation:isolate}
+.pdfe-rail-item:has(>.pdfe-rail-page:focus-visible)::before{content:"";position:absolute;inset:-6px -12px -4px;z-index:-1;border-radius:var(--u-r-hover);background-color:var(--dlv-over,var(--u-control))}
 .pdfe-rail-n{color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums}
 .pdfe-rail-item[data-current] .pdfe-rail-n{color:var(--u-text)}
 /* Pages | Outline: Acrobat's two panels as one flat segmented switch at the rail's head, drawn only where the PDF has
@@ -267,9 +277,10 @@
 .pdfe-rail-tabs{display:flex;flex:none;gap:2px;margin:0;padding:8px 8px 4px;background-color:transparent}
 .pdfe-rail-tabs .pdfe-chip{position:relative;flex:none;min-width:0;height:28px;padding:0 10px;background-color:transparent;color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap}
 .pdfe-rail-tabs .pdfe-chip[aria-selected="true"]{background-color:var(--dlv-on,var(--u-control));color:var(--u-text);box-shadow:none}
-@media (hover:hover){.pdfe-rail-tabs .pdfe-chip:hover:not([aria-selected="true"]){background-color:transparent;color:var(--u-text)}}
+@media (hover:hover){.pdfe-rail-tabs .pdfe-chip:hover:not([aria-selected="true"],:focus-visible){background-color:transparent;color:var(--u-text)}}
 .pdfe-rail-tabs .pdfe-chip:active:not(:disabled){background-color:transparent}
-.pdfe-rail-tabs .pdfe-chip:focus-visible{outline-offset:-2px}
+.pdfe-rail-tabs .pdfe-chip:focus-visible{color:var(--u-text)}
+.pdfe-rail-tabs .pdfe-chip[aria-selected="true"]:focus-visible{background-color:color-mix(in srgb,var(--u-text) 6%,var(--dlv-on,var(--u-control)))}
 :is(.pdfe-rail-list,.pdfe-outline)[hidden]{display:none}
 /* The bookmarks: each by its depth, its page at its end, the chapter being read marked as the page shown is. */
 .pdfe-outline{flex:1 1 auto;min-height:0;display:grid;align-content:start;gap:1px;margin:0;padding:8px 6px 16px;overflow:auto;overscroll-behavior:contain;list-style:none;scrollbar-width:thin}
@@ -277,11 +288,12 @@
 .pdfe-outline-go[data-depth="1"]{color:var(--u-text)}
 .pdfe-outline-title{flex:1;min-width:0;display:-webkit-box;overflow:hidden;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere}
 .pdfe-outline-n{flex:none;color:var(--u-text-2);font-variant-numeric:tabular-nums}
+.pdfe-outline-go:focus-visible{background-color:var(--dlv-over,var(--u-control));color:var(--u-text)}
 .pdfe-outline-go[aria-current]{background-color:color-mix(in srgb,var(--u-text) 7%,transparent);color:var(--u-text)}
+.pdfe-outline-go[aria-current]:focus-visible{background-color:color-mix(in srgb,var(--u-text) 18%,transparent)}
 @media (hover:hover){.pdfe-outline-go:hover:not(:disabled,[aria-current]){background-color:var(--dlv-over,var(--u-control));color:var(--u-text)}}
 .pdfe-outline-go:active:not(:disabled){background-color:var(--u-step,var(--u-control))}
 .pdfe-outline-go:disabled{opacity:.52;cursor:default}
-.pdfe-outline-go:focus-visible{outline:2px solid var(--u-text);outline-offset:-2px}
 /* The page box is typed in, as Acrobat's: no steppers (the arrows beside it step pages; a stepper held by a mouse keeps
    stepping its number). */
 .dla-pdf .dla-pageno input{appearance:textfield;-moz-appearance:textfield}
@@ -317,11 +329,13 @@ html[data-mode="paper"] .dla-pdf .dla-pdf-page{box-shadow:0 0 0 1px rgba(0,0,0,.
 /* The mark's own colour, as data: a small dot beside its kind. */
 .pdfe-annot-dot{flex:none;width:6px;height:6px;border-radius:999px;box-shadow:inset 0 0 0 1px rgba(0,0,0,.15)}
 .pdfe-annot-words{grid-column:2;min-width:0;display:-webkit-box;overflow:hidden;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere;color:var(--u-text-2)}
+.pdfe-annot-go:focus-visible{background-color:var(--dlv-over,var(--u-control))}
 .pdfe-annot-go[aria-current]{background-color:color-mix(in srgb,var(--u-text) 7%,transparent)}
+.pdfe-annot-go[aria-current]:focus-visible{background-color:color-mix(in srgb,var(--u-text) 18%,transparent)}
 .pdfe-annot-go:active{background-color:var(--u-step,var(--u-control))}
-.pdfe-annot-go:focus-visible,.pdfe-annot-del:focus-visible{outline:2px solid var(--u-text);outline-offset:-2px}
 .pdfe-annot-del{flex:none;display:grid;place-items:center;box-sizing:border-box;width:28px;min-height:28px;padding:0;border:0;border-radius:var(--u-r-pill);background-color:transparent;color:var(--u-text-2);cursor:pointer;-webkit-tap-highlight-color:transparent;transition:background var(--u-fast,120ms) var(--u-ease-out,ease),opacity var(--u-fast,120ms) var(--u-ease-out,ease)}
 .pdfe-annot-del .pdfe-ic{width:16px;height:16px}
+.pdfe-annot-del:focus-visible{background-color:var(--dlv-over,var(--u-control));color:var(--u-text)}
 @media (hover:hover){
   .pdfe-annot-go:hover:not([aria-current]){background-color:var(--dlv-over,var(--u-control))}
   .pdfe-annot-del:hover{background-color:var(--dlv-over,var(--u-control));color:var(--u-text)}
@@ -356,7 +370,10 @@ html[data-mode="paper"] .dla-pdf .dla-pdf-page{box-shadow:0 0 0 1px rgba(0,0,0,.
 .pdfe-thumb{position:relative;display:grid;justify-items:center;align-content:start;gap:6px;border-radius:var(--u-r-hover)}
 .pdfe-thumb-card{position:relative}
 /* Pages chosen (their box, or Shift- and Cmd/Ctrl-click): a step up behind them, and what they can become in one bar. */
-.pdfe-thumb[data-chosen]{background:var(--dlv-on,var(--u-control));box-shadow:0 0 0 6px var(--dlv-on,var(--u-control))}
+.pdfe-thumb[data-chosen]{--_plate:var(--dlv-on,var(--u-control));background:var(--_plate);box-shadow:0 0 0 6px var(--_plate)}
+/* The page the keys are on: the card's own ground a step up, and a chosen one's a step on from its plate. */
+.pdfe-thumb:has(.pdfe-thumb-page:focus-visible){background-color:var(--dlv-over,var(--u-control))}
+.pdfe-thumb[data-chosen]:has(.pdfe-thumb-page:focus-visible){--_plate:color-mix(in srgb,var(--u-text) 6%,var(--dlv-on,var(--u-control)));background-color:var(--_plate)}
 /* A page's box stands on its paper at the foot, on the left: across from its number, and never on its grip's side, so the
    two stay clear of each other on a page of any shape (the paper never turns, so neither do they). It is light in either
    theme, as the paper is. */
@@ -460,6 +477,8 @@ html[data-mode="paper"] .dla-pdf .dla-pdf-page{box-shadow:0 0 0 1px rgba(0,0,0,.
 }
 /* A finger anywhere (a tablet's desktop frame, a phone, a host that sets no tap size): 44px targets. */
 @media (pointer:coarse){.pdfe-tool,.pdfe-chip,.pdfe-mini,.pdfe-swatch{min-width:44px;height:44px}}
+/* A swatch's plate is the bar's 32px too; the wheel's unseen field keeps the whole 44px. */
+@media (pointer:coarse){.pdfe-swatch{box-sizing:border-box;border:6px solid transparent;background-clip:padding-box}.pdfe-color{inset:-6px;width:calc(100% + 12px);height:calc(100% + 12px)}}
 /* Under a finger the bar's tools keep their 44px and paint a 32px pill inside it, never a 44px blob. */
 @media (pointer:coarse){:is(.pdfe-bar,.pdfe-dialog-head) :is(.pdfe-tool,.pdfe-chip){box-sizing:border-box;border:6px solid transparent;border-radius:var(--u-r-pill);background-clip:padding-box}.pdfe-bar .pdfe-chip{padding-inline:6px}.pdfe-size>.pdfe-chip{width:44px}}
 @media (pointer:coarse){.pdfe-size-pick{height:44px}}

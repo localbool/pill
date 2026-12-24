@@ -74,7 +74,7 @@ describe("the Deliverable Surface under a finger", () => {
 
   test("pressed, a control answers at once: an icon takes its hover's step, a pill gives a little while held", () => {
     // The surface's controls.
-    assert.match(surface, /\n:is\(\.dlv-btn,\.dlv-tool,\.dlv-tab\):active:not\(:disabled,\.is-primary,\[aria-pressed=true\],\[aria-selected=true\],\[aria-expanded=true\]\)\{background-color:var\(--dlv-over,var\(--u-hover\)\)\}/);
+    assert.match(surface, /\n:is\(\.dlv-btn,\.dlv-tool,\.dlv-tab\):active:not\(:disabled,\.is-primary,\.dlv-sp-present-btn,\[aria-pressed=true\],\[aria-selected=true\],\[aria-expanded=true\]\)\{background-color:var\(--dlv-over,var\(--u-hover\)\)\}/);
     assert.match(surface, /\n\.dlv-tool\.is-icon:active:not\(:disabled,\.is-primary\)\{color:var\(--u-text\)\}/);
     assert.match(surface, /\n\.dlv-icon-btn:active:not\(:disabled,\[aria-pressed=true\]\)\{background-color:var\(--dlv-over,var\(--u-hover\)\)\}/);
     assert.match(surface, /\n\.dlv-bar \.dlv-icon-btn:is\(:active,\[aria-expanded=true\],\[aria-pressed=true\]\)\{color:var\(--u-text\)\}/);

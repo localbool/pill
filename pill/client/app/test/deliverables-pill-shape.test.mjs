@@ -12,6 +12,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { splitList } from "./css-selectors.mjs";
 
 const LAYER = join(import.meta.dirname, "../src/deliverables");
 const sheets = (dir) => readdirSync(dir).flatMap((n) => { const p = join(dir, n); return statSync(p).isDirectory() ? sheets(p) : p.endsWith(".css") ? [p] : []; });
@@ -36,23 +37,23 @@ const KEPT = {
 };
 const kept = new Set(Object.values(KEPT).flat());
 /** The declarations of a rule, as [property, value]. */
-const decls = (body) => body.split(/;(?![^(]*\))/).map((d) => d.trim()).filter(Boolean).map((d) => [d.slice(0, d.indexOf(":")).trim(), d.slice(d.indexOf(":") + 1).trim()]);
+const decls = (body) => splitList(body, ";").map((d) => [d.slice(0, d.indexOf(":")).trim(), d.slice(d.indexOf(":") + 1).trim()]);
 /** A value with its functions and hex colours left out: `transparent` is then the colour itself, never one mixed with it. */
 const bare = (v) => { let was; do { was = v; v = v.replace(/[\w-]*\([^()]*\)/g, " "); } while (v !== was); return v.replace(/#\w+/g, " "); };
 /** Whether one shadow is a line: no blur, and spread out (a ring) or set off to a side (a hairline), in or out. */
 const line = (shadow) => {
-  const [x, y, blur, spread = 0] = (bare(shadow).match(/(?<![\w.-])-?(?:\d+\.?\d*|\.\d+)(?:px)?(?![\w.%])/g) ?? []).map(parseFloat);
+  const [x, y, blur, spread = 0] = (bare(shadow).match(/(?<![\w.-])-?(?:\d+\.?\d*|\.\d+)(?:px|r?em)?(?![\w.%])/g) ?? []).map(parseFloat);
   return !/\btransparent\b/.test(bare(shadow)) && y !== undefined && !blur && !!(x || y || spread);
 };
 /** A line (a ring or a hairline drawn as a shadow, an edge or an outline, however it is written) that is drawn. */
 const lined = (body) => decls(body).some(([p, v]) =>
-  (p === "box-shadow" && v.split(/,(?![^(]*\))/).some(line)) ||
-  (/^border(?:-(?:top|right|bottom|left|(?:block|inline)(?:-start|-end)?))?$/.test(p) && /\b(?:solid|dashed|dotted|double)\b/.test(v) && /(?<![\w.])(?:\d*\.)?\d*[1-9]\d*(?:\.\d+)?px|\b(?:thin|medium|thick)\b/.test(v) && !/\btransparent\b/.test(bare(v))) ||
+  (p === "box-shadow" && splitList(v).some(line)) ||
+  (/^border(?:-(?:top|right|bottom|left|(?:block|inline)(?:-start|-end)?))?$/.test(p) && /\b(?:solid|dashed|dotted|double)\b/.test(v) && /(?<![\w.])(?:\d*\.)?\d*[1-9]\d*(?:\.\d+)?(?:px|r?em)|\b(?:thin|medium|thick)\b/.test(v) && !/\btransparent\b/.test(bare(v))) ||
   (/^(?:border.*|outline)-width$/.test(p) && /[1-9]|thin|medium|thick/.test(v)) ||
   (p === "outline" && !/^(?:0|none)/.test(v)));
 /** A corner under 12px: neither a pill nor a soft panel. */
 const tight = (body) => decls(body).some(([p, v]) => /^border-(?:.*-)?radius$/.test(p) && /(?<![\d.])(?:[1-9]|1[01])(?:\.\d+)?px/.test(v) && v !== "calc(var(--pdfe-act)/2 + 4px)");
-const parts = (sel) => sel.split(/,(?![^(]*\))/).map((x) => x.trim());
+const parts = (sel) => splitList(sel);
 /** What is pressed or typed in, by the class its selector ends on. */
 const CONTROL = /(?:\.dlv-(?:btn|tool|icon-btn|tab|rev-btn|mb-t|docs-menu|sp-menu-t|input|head-btn|prov-mode|chip|od-chip|od-hex|notes-btn|docs-sizebox)|\.dla-(?:tool|review-chip|more-b|notice-b|cellbar-in)|\.pdfe-(?:tool|chip|mini|act|mark-words|fsheet-done|fsheet-input)|\b(?:button|select|input))(?![\w-])[^\s>+~]*$/;
 /** The corners a control has that are not the kit's pill, and why. */
@@ -81,13 +82,13 @@ test("a tight corner, a ring or a 1px box is drawn only by what is listed, each 
 });
 
 test("a line is seen however it is written, and what draws none is not", () => {
-  for (const b of ["box-shadow:0 0 0 1px red", "box-shadow:inset 0 0 0 2px var(--u-rule)", "box-shadow:inset 0 -1px 0 var(--u-rule)", "box-shadow:inset 1px 0 0 red", "box-shadow:0 1px 0 red", "box-shadow:0 8px 16px -8px #000,0 0 0 1px red", "box-shadow:color-mix(in srgb,red 8%,blue) 0 0 0 1px", "border:1px solid red", "border:solid 1px red", "border-top:red dashed 1px", "border-inline-start:2px dotted #A9AAA2", "border:3px double red", "border:.5px solid red", "border:thin solid red", "border-bottom:1px solid color-mix(in srgb,var(--u-text) 8%,transparent)", "box-shadow:1px 0 0 color-mix(in srgb,var(--u-text) 14%,transparent)", "border-width:0 1.5px", "outline:1px solid red", "outline-width:1.5px"]) assert.ok(lined(b), b);
-  for (const b of ["box-shadow:none", "box-shadow:0 0 0 0 red", "box-shadow:0 0 0 transparent", "box-shadow:0 8px 24px -12px var(--shade)", "box-shadow:var(--u-shadow-float)", "border:0", "border:0 solid red", "border:none", "border:6px solid transparent", "border-block:solid 8px transparent", "border-width:0", "border-radius:12px", "outline:0", "outline:none", "outline-width:0", "outline-offset:-2px"]) assert.ok(!lined(b), b);
+  for (const b of ["box-shadow:0 0 0 1px red", "box-shadow:inset 0 0 0 2px var(--u-rule)", "box-shadow:inset 0 -1px 0 var(--u-rule)", "box-shadow:inset 1px 0 0 red", "box-shadow:0 1px 0 red", "box-shadow:0 8px 16px -8px #000,0 0 0 1px red", "box-shadow:color-mix(in srgb,red 8%,blue) 0 0 0 1px", "border:1px solid red", "border:solid 1px red", "border-top:red dashed 1px", "border-inline-start:2px dotted #A9AAA2", "border:3px double red", "border:.5px solid red", "border:thin solid red", "border-bottom:1px solid color-mix(in srgb,var(--u-text) 8%,transparent)", "box-shadow:1px 0 0 color-mix(in srgb,var(--u-text) 14%,transparent)", "border-width:0 1.5px", "outline:1px solid red", "outline-width:1.5px", "box-shadow:color-mix(in srgb,rgb(0,0,0) 20%,transparent) 0 0 0 1px,0 2px 4px #000", "box-shadow:0 2px 4px #000,color-mix(in srgb,var(--u-text) 8%,rgb(0 0 0/.2)) 0 1px 0", "box-shadow:0 0 0 .1em red", "border:0.1rem solid red", "border:.125em solid red", "border-inline-end:solid 1rem red"]) assert.ok(lined(b), b);
+  for (const b of ["box-shadow:none", "box-shadow:0 0 0 0 red", "box-shadow:0 0 0 transparent", "box-shadow:0 8px 24px -12px var(--shade)", "box-shadow:var(--u-shadow-float)", "border:0", "border:0 solid red", "border:none", "border:6px solid transparent", "border-block:solid 8px transparent", "border-width:0", "border-radius:12px", "outline:0", "outline:none", "outline-width:0", "outline-offset:-2px", "box-shadow:color-mix(in srgb,rgb(0,0,0) 20%,transparent) 0 2px 4px,0 8px 24px #000", "border:0rem solid red", "border:0.0em solid red", "border:.5rem solid transparent"]) assert.ok(!lined(b), b);
 });
 
-test("where the keys are is a tone step, never an outline: no sheet of the surface's own, a deck's or a sheet's filter draws a dead one", () => {
+test("where the keys are is a tone step, never an outline: no sheet of the surface's own, a deck's, a sheet's, a PDF's or a view's draws a dead one", () => {
   // (design/no-focus-outline.css takes every focus ring off with `!important`, so one written here is never seen.)
-  const OWN = ["deliverables.css", "office/css/deck.css", "office/css/sheet-po2b.css", "office/slides-parity.css"];
+  const OWN = ["deliverables.css", "office/css/deck.css", "office/css/sheet.css", "office/css/sheet-po2b.css", "office/slides-parity.css", "pdf/pdf-editor.css", "adapters/adapters.css"];
   const rings = RULES.filter((r) => OWN.includes(r.name) && parts(r.sel).some((x) => /:focus(?:-visible)?(?![-\w])/.test(x.replace(/:not\([^)]*\)/g, ""))) && decls(r.body).some(([p, v]) => /^outline(?:-width|-style)?$/.test(p) && !/^(?:0|none)/.test(v)));
   assert.deepEqual(rings.map((r) => `${r.name}: ${r.sel}`), []);
   const tint = (sel) => RULES.filter((r) => r.name === "deliverables.css" && r.sel === sel).map((r) => r.body);
@@ -102,6 +103,29 @@ test("where the keys are is a tone step, never an outline: no sheet of the surfa
   }
   // Whether each step shows, on a track as in a row, is measured: deliverables-pill-faces-browser.test.mjs.
   for (const r of RULES) if (/\.(?:dlv|dla)-tool\b[^{]*:focus-visible/.test(r.sel)) assert.doesNotMatch(r.body, /background:|box-shadow|border/, `${r.sel}: its fill alone, inside a finger's 32px face`);
+  // The rest that a finger's plate may hold: each has a step of its own, and it is the fill alone (its corner may be said).
+  const KEYS = ["dlv-icon-btn", "dlv-btn", "dlv-retry", "dlv-was-h", "dla-review-chip", "dla-track", "dla-pin", "dla-viewport", "dla-pdf-view", "dla-grid", "dla-plain", "dla-code-host", "pdfe-tool", "pdfe-chip", "pdfe-mini", "pdfe-swatch", "pdfe-size-pick", "pdfe-mark", "pdfe-mark-words", "pdfe-obj", "pdfe-act", "pdfe-pop-ink", "pdfe-rail-page", "pdfe-thumb-page", "pdfe-outline-go", "pdfe-annot-go", "pdfe-annot-del"];
+  const focused = RULES.filter((r) => OWN.includes(r.name) && /:focus-visible/.test(r.sel.replace(/:not\([^)]*\)/g, "")));
+  for (const k of KEYS) {
+    const own = focused.filter((r) => new RegExp(`\\.${k}(?![\\w-])`).test(r.sel));
+    assert.ok(own.some((r) => /background-color:/.test(r.body)), `.${k}: a step for the keys`);
+    for (const r of own) assert.ok(decls(r.body).every(([p]) => !/^(?:background|box-shadow|border(?!-radius).*)$/.test(p)), `${r.name}: ${r.sel}{${r.body}}`);
+  }
+});
+
+test("Slides' Present is a primary by its own class: pressed it never takes the grey step, pointed at it moves toward the ground", () => {
+  const own = (name, end) => RULES.filter((r) => r.name === name && r.sel.endsWith(end)).map((r) => r.body);
+  const step = "background-color:color-mix(in srgb,var(--u-button) 88%,var(--u-ground))";
+  assert.deepEqual(own("office/slides-parity.css", ".dlv-sp-present-btn:hover:not(:disabled)"), [step]);
+  assert.deepEqual(own("office/slides-parity.css", ".dlv-sp-present-btn:active:not(:disabled)"), [step]);
+  const grey = RULES.filter((r) => r.name === "deliverables.css" && /^:is\(\.dlv-btn,\.dlv-tool,\.dlv-tab\):active/.test(r.sel) && /background-color/.test(r.body));
+  assert.equal(grey.length, 1);
+  assert.match(grey[0].sel, /:not\([^)]*\.is-primary,\.dlv-sp-present-btn,/);
+});
+
+test("Find's words have a face at rest on their panel; a phone's Find, on the bar's ground, keeps the ground's step", () => {
+  const rests = RULES.filter((r) => r.name === "deliverables.css" && /\.dlv-ss-find/.test(r.sel) && /--u-step:/.test(r.body));
+  assert.deepEqual(rests.map((r) => [r.sel, r.body]), [[".dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find):not(.dlv-mfind)", "--u-step:var(--u-control)"]]);
 });
 
 test("a control's own corner is the pill, and nothing else unless it is named with why", () => {

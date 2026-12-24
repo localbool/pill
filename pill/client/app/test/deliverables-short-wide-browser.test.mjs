@@ -147,9 +147,9 @@ test("short and wide in the live app: one bar, any Find in it, the file's height
       assert.ok(m.pdfRows.length === 2 && Math.abs(m.pdfRows[0].t - m.pdfRows[1].t) <= 1 && m.pdfRows.every((r) => r.w >= 120), `one line of two rows that scroll (${J(m)})`);
       near(m.bar.h, was.bar.h, "the bar as tall as it was");
       assert.ok(!m.bottom && m.overflowX <= 1 && !m.past.length && (!m.cut || m.title.w >= 90), J(m));
-      // Its text size is bare in the stepper's pill, never the browser's own box.
-      const size = await s.app.run(`(() => { const e = document.querySelector(".dlv-bar .pdfe-size-pick select"); if (!e) return null; const c = getComputedStyle(e); return { look: c.appearance, border: c.borderTopWidth, ground: c.backgroundColor }; })()`);
-      assert.deepEqual(size, { look: "none", border: "0px", ground: "rgba(0, 0, 0, 0)" });
+      // Its text size is bare in the stepper's pill, never the browser's own box: over and under it, a finger's clear edge.
+      const size = await s.app.run(`(() => { const e = document.querySelector(".dlv-bar .pdfe-size-pick select"); if (!e) return null; const c = getComputedStyle(e); return { look: c.appearance, edge: c.borderLeftWidth, clear: c.borderTopColor, clip: c.backgroundClip, ground: c.backgroundColor }; })()`);
+      assert.deepEqual(size, { look: "none", edge: "0px", clear: "rgba(0, 0, 0, 0)", clip: "padding-box", ground: "rgba(0, 0, 0, 0)" });
     });
 
     await t.test("a PDF's chosen tool stays in sight beside its own settings", async () => {

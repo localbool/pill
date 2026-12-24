@@ -4,8 +4,9 @@
 
 /** A selector list split at its top-level commas only, each selector trimmed (empty ones left out): a comma inside
  *  `(...)`, `[...]`, a quoted string or after a `\` belongs to the selector it stands in (`:not(.a, :is(.b))`,
- *  `[title="a,b"]`, `.a\,b`), however deep. */
-export const splitList = (list) => {
+ *  `[title="a,b"]`, `.a\,b`), however deep. A value's list (shadows) splits the same way, and with `sep` `;` a rule's
+ *  declarations. */
+export const splitList = (list, sep = ",") => {
   const out = [];
   let depth = 0, quote = "", start = 0;
   for (let i = 0; i < list.length; i++) {
@@ -17,7 +18,7 @@ export const splitList = (list) => {
     else if (ch === '"' || ch === "'") quote = ch;
     else if (ch === "(" || ch === "[") depth++;
     else if ((ch === ")" || ch === "]") && depth > 0) depth--;
-    else if (ch === "," && depth === 0) {
+    else if (ch === sep && depth === 0) {
       out.push(list.slice(start, i));
       start = i + 1;
     }

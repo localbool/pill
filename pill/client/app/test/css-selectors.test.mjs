@@ -25,6 +25,11 @@ test("splitList: a comma nested in pseudo-classes, attributes, strings or after 
   assert.deepEqual(splitList("input:not([type=checkbox],[type=radio]),textarea"), ["input:not([type=checkbox],[type=radio])", "textarea"]);
 });
 
+test("splitList: a shadow list and a rule's declarations split as a selector list does", () => {
+  assert.deepEqual(splitList("color-mix(in srgb,rgb(0,0,0) 20%,transparent) 0 0 0 1px,0 2px 4px #000"), ["color-mix(in srgb,rgb(0,0,0) 20%,transparent) 0 0 0 1px", "0 2px 4px #000"]);
+  assert.deepEqual(splitList('background:url("data:image/svg+xml;a(b"),url(data:x;y);color:red;', ";"), ['background:url("data:image/svg+xml;a(b"),url(data:x;y)', "color:red"]);
+});
+
 test("balanced: escaped and quoted parens and brackets never count, so whole selectors pass", () => {
   for (const sel of [
     ".a",

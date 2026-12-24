@@ -48,7 +48,10 @@
 .dla-seg>.dla-tool:active:not(:disabled,[aria-pressed="true"]){background-color:transparent;color:var(--u-text)}
 .dla-seg>.dla-tool[aria-pressed="true"]{color:var(--u-text);font:var(--u-t-name)}
 .dla-seg+.dla-readout{margin-inline-start:2px}
-.dla [tabindex]:focus-visible,.dla-pin:focus-visible,.dla-track:focus-visible,.dla [role="slider"]:focus-visible{outline:2px solid var(--u-text);outline-offset:2px}
+/* Where the keys are is a tone, never a ring (design/no-focus-outline.css). What scrolls or pans under them (a picture's
+   stage, a PDF's, a table, a text) is its ground a shade off; a timeline, a step on from its own fill. */
+.dla :is(.dla-viewport,.dla-pdf-view,.dla-grid,.dla-plain,.dla-code-host)[tabindex]:focus-visible{background-color:color-mix(in srgb,var(--u-text) 4%,var(--u-ground))}
+.dla-track:focus-visible,.dla [role="slider"]:focus-visible{background-color:color-mix(in srgb,var(--u-text) 16%,var(--u-control-g))}
 /* A number a tool row says (a zoom, a page count, a size, a time): small, in the second colour, its digits one width. */
 .dla-readout{padding:0 6px;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums;white-space:nowrap}
 .dla-readout:empty{display:none}
@@ -111,6 +114,10 @@
 .dla-pdf-page .dla-pin[data-shape="box"]{border-color:var(--dla-mark);background:color-mix(in srgb,var(--dla-mark) 10%,transparent)}
 .dla-pdf-page .dla-pin[data-resolved][data-shape="box"]{border-color:color-mix(in srgb,var(--dla-mark) 55%,transparent);background:color-mix(in srgb,var(--dla-mark) 5.5%,transparent)}
 .dla-pdf-page .dla-pin-n{background:var(--dla-mark);color:#FFFFFF}
+/* A pin the keys are on: its box a deeper tint, its number a shade off its fill. */
+.dla .dla-pin[data-shape="box"]:focus-visible{background-color:color-mix(in srgb,var(--dla-mark,var(--u-text)) 24%,transparent)}
+.dla-pin:focus-visible .dla-pin-n{background-color:color-mix(in srgb,var(--u-button) 76%,var(--u-ground))}
+.dla-pdf-page .dla-pin:focus-visible .dla-pin-n{background-color:color-mix(in srgb,var(--dla-mark) 76%,#FFFFFF)}
 .dla-pdf-page .dla-sel{border-color:var(--dla-mark);background:color-mix(in srgb,var(--dla-mark) 8%,transparent)}
 /* `display:grid` above would show a pin the adapter hid (`#10713`): hidden wins. */
 .dla-pin[hidden]{display:none}
@@ -238,12 +245,12 @@
 .dla-review{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 12px;min-height:32px}
 .dla-review-notes{display:flex;flex:1 1 auto;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}
 .dla-review-acts{display:flex;flex:none;flex-wrap:wrap;align-items:center;gap:4px;margin-inline-start:auto}
-.dla-review-chip{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border:0;border-radius:999px;background:var(--u-step);color:var(--u-text);font:var(--u-t-ui);white-space:nowrap;cursor:pointer}
-.dla-review-chip:active{background:var(--dlv-over,var(--u-control))}
-@media (hover:hover){.dla-review-chip:hover:not([data-selected]){background:var(--dlv-over,var(--u-control))}}
+.dla-review-chip{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border:0;border-radius:var(--u-r-pill);background-color:var(--u-step);color:var(--u-text);font:var(--u-t-ui);white-space:nowrap;cursor:pointer}
+.dla-review-chip:is(:active,:focus-visible){background-color:var(--dlv-over,var(--u-control))}
+@media (hover:hover){.dla-review-chip:hover:not([data-selected]){background-color:var(--dlv-over,var(--u-control))}}
 .dla-review-chip[data-selected]{background-color:color-mix(in srgb,var(--u-text) 20%,var(--u-ground))}
 .dla-review-chip[data-resolved]{opacity:.6}
-.dla-review-chip:focus-visible{outline:2px solid var(--u-text);outline-offset:2px}
+.dla-review-chip[data-selected]:focus-visible{background-color:color-mix(in srgb,var(--u-text) 28%,var(--u-ground))}
 .dla-review-n{color:var(--u-text-2);font:var(--u-t-name)}
 .dla-review-range{padding:0 4px;color:var(--u-text-2);white-space:nowrap}
 /* Compare's read-only side with no notes: an empty row the editable side's height (a control's, `--u-tap`), so the two

@@ -15,7 +15,10 @@
 //     Preview | Source from the other half too, and the chosen half stays the brighter one, wherever the keys are; a primary
 //     (Save, Slides' Present) or a chosen one (a pressed or open tool, the scope of Sheets' Find) never takes the tone the
 //     keys give a plain tool, nor reads as the unchosen one beside it; and in a strip that scrolls a tool is brought in
-//     whole, clear of the fade at the strip's ends, whichever way the keys go.
+//     whole, clear of the fade at the strip's ends, whichever way the keys go; the bar's own buttons, a film's notes and a
+//     PDF editor's tools as well;
+//   - Slides' Present, pointed at or held, shows it, and stays a primary: never the grey step under its light words;
+//   - and right to left, the tracks, the strips and both Finds are held to the same.
 //
 // Each file's surface is opened, and the places that go wrong most: a view's two halves (Preview | Source, Unified |
 // Split), more of a long file, a film's note chosen, a PDF's Pages | Outline, its organizer, a form's list under a finger,
@@ -55,8 +58,9 @@ const FACES = `(() => {
   const drawn = (e) => e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) && e.getBoundingClientRect().width > 8 && e.getBoundingClientRect().height > 8;
   const say = (c) => c.slice(0, 3).map(Math.round).join(",");
   const name = (e) => (e.getAttribute("aria-label") ?? e.getAttribute("placeholder") ?? e.textContent.trim()).slice(0, 30) + " <" + e.tagName.toLowerCase() + "." + [...e.classList].slice(0, 3).join(".") + ">";
-  // The paper (white in both modes), a colour's own swatch and the app's own parts beside the file are not the chrome's.
-  const NOT = ".dlv-doc, .dlv-grid, .dlv-od-slide, .dlv-od-film, .dla-pdf-page, .dla-grid, .dla-md-body, .dlv-notes, .u-toasts, .pdfe-pad, [class*=swatch], [class*=ink], video-player, .dla-vjs";
+  // The paper (white in both modes), a colour's own swatch and the app's own parts beside the file are not the chrome's;
+  // Docs' Find turns its chevron and takes no face open (document.css): the field it opened says the rest.
+  const NOT = ".dlv-doc, .dlv-grid, .dlv-od-slide, .dlv-od-film, .dla-pdf-page, .dla-grid, .dla-md-body, .dlv-notes, .u-toasts, .pdfe-pad, [class*=swatch], [class*=ink], video-player, .dla-vjs, .dlv-docfind-more";
   // A row of tools is never a field's well, however slim it is.
   const BAND = ".dlv-bar, .dlv-tools, [data-strip], .dlv-office-tools, .dla-tools, .pdfe-bar, .pdfe-groups, .pdfe-sub, .dlv-formula, .dla-cellbar";
   const roots = [document.querySelector(${J(MAIN)}), ...[...document.querySelectorAll(".upop, .pdfe-scrim, .pdfe-fsheet")].filter((p) => !p.closest(${J(MAIN)}))].filter(Boolean);
@@ -129,20 +133,24 @@ const SEATED = `(() => {
 const KEYED = (what) => `(async () => {
   const bad = [], from = document.activeElement, plain = [], held = [];
   let seen = 0;
-  const chosen = (e) => ["aria-pressed", "aria-expanded", "aria-checked"].some((a) => e.getAttribute(a) === "true");
+  const chosen = (e) => ["aria-pressed", "aria-expanded", "aria-checked", "aria-selected"].some((a) => e.getAttribute(a) === "true") || e.hasAttribute("data-selected");
   // A colour over what is behind it, as the page paints it: a canvas reads any colour space the same way.
   const pen = Object.assign(document.createElement("canvas"), { width: 1, height: 1 }).getContext("2d", { willReadFrequently: true });
   const TRACK = ".dlv-office-viewswitch, .dla-seg";
   const shown = (e) => { const fills = []; for (let n = e.closest(".dlv-filter-item")?.querySelector("span") ?? e; n; n = n.parentElement) { fills.push(getComputedStyle(n).backgroundColor); if (n.matches(TRACK + ", .dlv-filter-btn")) fills.push(getComputedStyle(n, "::before").backgroundColor); } pen.clearRect(0, 0, 1, 1); for (const f of fills.reverse()) { pen.fillStyle = f; pen.fillRect(0, 0, 1, 1); } return [...pen.getImageData(0, 0, 1, 1).data].slice(0, 3); };
   const apart = (a, b) => Math.max(...a.map((v, i) => Math.abs(v - b[i])));
+  // Where a fill comes to rest: a PDF's tools take theirs in a short transition.
+  const rested = () => { for (const a of document.getAnimations()) if (a instanceof CSSTransition) a.finish(); };
   const light = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
   const all = [...document.querySelectorAll(${J(what)})].filter((e) => !e.disabled && e.getClientRects().length && !e.closest(".dlv-notes"));
   for (const e of all) {
     // At rest, the keys are on another (never on nothing: a popover left without the focus may close).
     if (e === document.activeElement) all.find((x) => x !== e)?.focus({ preventScroll: true });
+    rested();
     const name = (e.getAttribute("aria-label") ?? (e.closest(".dlv-filter-item") ?? e).textContent.trim()).slice(0, 30), rest = shown(e);
     e.focus({ preventScroll: true, focusVisible: true });
     if (!e.matches(":focus-visible")) continue;
+    rested();
     seen++;
     const now = shown(e), other = e.closest(TRACK) && [...e.parentElement.children].find((x) => x !== e && x.matches("button"));
     if (getComputedStyle(e).outlineStyle !== "none") bad.push("a ring on the keys' tool: " + name);
@@ -150,7 +158,8 @@ const KEYED = (what) => `(async () => {
     if (other && apart(now, shown(other)) < 8) bad.push("the keys' half reads as the other: " + name + ", " + now + " by " + shown(other));
     const [half, not] = other && e.getAttribute("aria-pressed") === "true" ? [now, shown(other)] : [other && shown(other), now];
     if (other && light(half) - light(not) < 8) bad.push("the chosen half is not the brighter: the keys on " + name + ", " + half + " by " + not);
-    if (other) continue;
+    // (A colour's chosen one is told by the ring round it: its plate is every swatch's.)
+    if (other || e.matches("[class*=swatch], [class*=ink]")) continue;
     // Off a track: a primary (Present is one by its own class) or a chosen one goes on from its own fill.
     if (!e.matches(".is-primary, .dlv-sp-present-btn") && !chosen(e)) { plain.push(now); continue; }
     held.push({ name, now });
@@ -189,20 +198,53 @@ const QUIET = (n) => `(() => {
   const b = e.getBoundingClientRect(), s = getComputedStyle(e), clear = s.backgroundClip === "padding-box" ? parseFloat(s.borderTopWidth) : 0;
   return { name: e.textContent.trim(), bulk: e.matches(".dlv-link"), row: e.matches(".dlv-filter-item"), x: b.left + b.width / 2, y: b.top + b.height / 2, fill: [...pen.getImageData(0, 0, 1, 1).data].slice(0, 3), tall: b.height, face: b.height - 2 * clear, off: b.left + clear - pop.getBoundingClientRect().left, on: e.matches(":hover"), down: e.matches(":active") };
 })()`;
-/** What the keys are walked over: a strip, a panel's rails, both tracks, a PDF's bars, Sheets' Find, its filter and their buttons. */
-const TOOLS = `${MAIN} .dlv-tool, ${MAIN} .dla-tool, ${MAIN} .dlv-filter-btn`;
-const WALKED = { docx: TOOLS, xlsx: TOOLS, "pptx-colour": TOOLS, pdf: TOOLS, "md-preview-source": TOOLS, "diff-unified-split": TOOLS, "xlsx-find": ".dlv-ss-find .dlv-tool", "xlsx-filter": ".dlv-filter-pop :is(.dlv-link, .dlv-btn, input[type=checkbox])" };
+/** In the page: the fill of the one drawn control `sel` names, as painted over what is behind it, and where it is. */
+const FILL = (sel) => `(() => {
+  const e = [...document.querySelectorAll(${J(sel)})].find((x) => x.getClientRects().length);
+  if (!e) return null;
+  const pen = Object.assign(document.createElement("canvas"), { width: 1, height: 1 }).getContext("2d", { willReadFrequently: true });
+  const fills = []; for (let x = e; x; x = x.parentElement) fills.push(getComputedStyle(x).backgroundColor);
+  for (const f of fills.reverse()) { pen.fillStyle = f; pen.fillRect(0, 0, 1, 1); }
+  const b = e.getBoundingClientRect();
+  return { fill: [...pen.getImageData(0, 0, 1, 1).data].slice(0, 3), x: b.left + b.width / 2, y: b.top + b.height / 2, on: e.matches(":hover"), down: e.matches(":active") };
+})()`;
+/** What the keys are walked over: the bar's own buttons, a strip, a panel's rails, both tracks, a PDF's bars and its rail's
+ *  tabs, a film's notes, both Finds, Sheets' filter and their buttons. */
+const BAR = `${MAIN} .dlv-bar :is(.dlv-icon-btn, .dlv-btn)`;
+const TOOLS = `${BAR}, ${MAIN} .dlv-tool, ${MAIN} .dla-tool, ${MAIN} .dlv-filter-btn`;
+const PDF_BAR = `${MAIN} .pdfe-bar :is(.pdfe-tool, .pdfe-chip, .pdfe-swatch, .pdfe-size-pick select)`;
+const WALKED = {
+  docx: TOOLS, xlsx: TOOLS, "pptx-colour": TOOLS, pdf: TOOLS, "md-preview-source": TOOLS, "diff-unified-split": TOOLS,
+  "pdf-edit": PDF_BAR, "pdf-edit-text": PDF_BAR, "pdf-rail": `${MAIN} .pdfe-rail-tabs .pdfe-chip, ${MAIN} .pdfe-rail .pdfe-outline-go`,
+  "film-note-chosen": `${BAR}, ${MAIN} .dla-review-chip`,
+  "docx-find": ".dlv-docfind .dlv-tool", "xlsx-find": ".dlv-ss-find :is(.dlv-tool, .dlv-btn)", "pptx-find": ".dlv-sp-find .dlv-tool",
+  "xlsx-filter": ".dlv-filter-pop :is(.dlv-link, .dlv-btn, input[type=checkbox])",
+};
 /** The primary or chosen one a view is walked for: never passed over without a word. */
-const HELD = { "pptx-colour": "Present", "xlsx-find": "All sheets" };
-/** Known and left for its own change: Sheets' Find sets no step of its own for a button at rest, so its quiet words
- *  (Replace, Entire cell) are filled with the panel's own colour. Only that rule, and only these buttons, are passed over. */
-const RESTS_BARE = { "xlsx-find": /^a face the colour behind it: .*\.(?:dlv-ss-opt|dlv-ss-find-act)>/ };
+const HELD = { "pptx-colour": /^Present$/, "docx-find": /^Toggle replace$/, "xlsx-find": /^All sheets$/, "pptx-find": /^Show replace$/, "pdf-edit": /^Select$/, "pdf-edit-text": /^Text box$/, "pdf-rail": /^Outline$/, "film-note-chosen": /^Note 1 at / };
+/** With PILL_SHOTS, the keys' place close up: each one's row, the keys on it. */
+const CLOSE = {
+  docx: { find: `${BAR}[aria-label="Find in file"]`, notes: `${MAIN} .dlv-notes-btn` },
+  xlsx: { back: `${MAIN} .dlv-back`, download: `${MAIN} .dlv-download-btn`, compare: `${MAIN} .dlv-compare-btn`, more: `${MAIN} [aria-label="More"]` },
+  "pptx-colour": { present: `${MAIN} .dlv-sp-present-btn` },
+  "docx-find": { replace: ".dlv-docfind .dlv-docfind-act", case: ".dlv-docfind .dlv-docfind-case" },
+  "xlsx-find": { replace: ".dlv-ss-find .dlv-ss-find-act:not(:disabled)", option: '.dlv-ss-find [aria-label="Entire cell"]', chosen: '.dlv-ss-find [role=radio][aria-checked="true"]' },
+  "pptx-find": { replace: ".dlv-sp-find .dlv-sp-find-btn", case: ".dlv-sp-find .dlv-sp-case" },
+  "pdf-edit": { tool: `${MAIN} .pdfe-bar [aria-label="Draw"]`, pressed: `${MAIN} .pdfe-bar .pdfe-tool[aria-pressed="true"]` },
+  "pdf-edit-text": { size: `${MAIN} .pdfe-size-pick select`, swatch: `${MAIN} .pdfe-swatch`, align: `${MAIN} .pdfe-sub .pdfe-chip[aria-checked="true"]` },
+  "pdf-rail": { tab: `${MAIN} .pdfe-rail-tabs .pdfe-chip[aria-selected="true"]`, row: `${MAIN} .pdfe-outline-go` },
+  "film-note-chosen": { chosen: `${MAIN} .dla-review-chip[data-selected]`, chip: `${MAIN} .dla-review-chip:not([data-selected])` },
+};
 
 const DEVICES = [
   { name: "a mouse at 1440×900", id: "desktop", width: 1440, height: 900 },
   { name: "a finger at 834×1194", id: "tablet", width: 834, height: 1194, touch: true },
   { name: "a finger at 390×844", id: "phone", width: 390, height: 844, touch: true },
   // A desktop window drawn in to a phone's width: the phone's layout, a mouse's faces.
+  // Right to left: what has a side of its own (a track's first half, a strip's start and end), and both Finds.
+  { name: "a mouse at 1440×900, right to left", id: "desktop-rtl", width: 1440, height: 900, rtl: true, only: ["docx", "xlsx", "md-preview-source", "xlsx-find", "pptx-find"] },
+  { name: "a finger at 834×1194, right to left", id: "tablet-rtl", width: 834, height: 1194, touch: true, rtl: true, only: ["docx", "xlsx", "md-preview-source", "xlsx-find", "pptx-find"] },
+  { name: "a finger at 390×844, right to left", id: "phone-rtl", width: 390, height: 844, touch: true, rtl: true, only: ["docx", "xlsx", "md-preview-source"], least: 1 },
   { name: "a mouse at 390×844", id: "narrow", width: 390, height: 844, only: ["docx", "pdf-signature", "md-preview-source", "diff-unified-split", "audio", "pptx-colour", "xlsx-filter"] },
 ];
 
@@ -250,12 +292,16 @@ for (const d of DEVICES) {
         await app.until(`!!document.querySelector(${J(`${MAIN} ${ready}`)})`, 45_000);
       };
       const edit = async () => { await click(shown(`${MAIN} .pdfe-toggle`)); await app.until(`!!(${shown(".pdfe-bar")})`, 20_000); };
+      // A Find's words (Replace, Replace all) are off until there is a match: something is typed, and both are there.
+      const type = async (sel, text) => { await app.until(`!!(${shown(sel)})`, 8_000); await app.run(`(${shown(sel)}).focus(), true`); await app.send("Input.insertText", { text }); };
+      const matched = (sel) => app.until(`(() => { const b = [...document.querySelectorAll(${J(sel)})].filter((x) => x.getClientRects().length); return b.length === 2 && b.every((x) => !x.disabled); })()`, 8_000);
       const VIEWS = [
         ["docx", () => open(files.docx, ".dlv-office-doc .dlv-para")],
         ["xlsx", () => open(files.xlsx, ".dlv-grid td")],
         ["pptx", () => open(files.pptx, ".dlv-od-slide")],
         ["pdf", () => open(files.pdf, ".dla-pdf-canvas")],
         ["pdf-edit", async () => { await open(files.pdf, ".dla-pdf-canvas"); await edit(); }],
+        ["pdf-edit-text", async () => { await open(files.pdf, ".dla-pdf-canvas"); await edit(); await click(named(".pdfe-bar button", "Text box")); await app.until(`!!(${shown(".pdfe-size-pick select")}) && !!(${shown(".pdfe-swatch")})`, 8_000); }],
         ["pdf-signature", async () => { await open(files.pdf, ".dla-pdf-canvas"); await edit(); await click(named(".pdfe-bar button", "Sign")); if (!(await app.run(`!!(${shown(".pdfe-dialog")})`))) await click(`[...document.querySelectorAll(".pdfe-sub button")].find((b) => b.getClientRects().length && /signature|draw|sign/i.test((b.getAttribute("aria-label") ?? "") + b.textContent))`).catch(() => {}); await click(named(".pdfe-dialog [role=tab]", "Type")); await app.until(`!!(${shown(".pdfe-type-field input")})`, 5_000); await app.run(`(${shown(".pdfe-type-field input")}).focus(), true`); await app.send("Input.insertText", { text: "Noor Haddad" }); }],
         ["pdf-rail", async () => { await open(files.form, ".dla-pdf-canvas"); if (!(await app.run(`!!(${shown(".pdfe-rail-tabs")})`))) await click(shown(`${MAIN} .pdfe-rail-toggle`)); await click(named(".pdfe-rail-tabs button", "Outline")); }, "desktop tablet"],
         ["pdf-organizer", async () => { await open(files.pdf, ".dla-pdf-canvas"); await edit(); await click(`[...document.querySelectorAll(".pdfe-bar button")].find((b) => /page/i.test(b.getAttribute("aria-label") ?? "") && b.hasAttribute("aria-pressed"))`); await app.until(`!!(${shown(".pdfe-organizer")})`, 8_000); }, "desktop tablet"],
@@ -271,17 +317,31 @@ for (const d of DEVICES) {
         ["film-note-chosen", async () => { await open(files.mp4, ".dla-review-chip"); await click(shown(".dla-review-chip")); await app.until(`!!document.querySelector(".dla-review-chip[data-selected]")`, 8_000); }],
         ["docx-link", async () => { await open(files.docx, ".dlv-office-doc .dlv-para"); await press(`document.querySelectorAll(${J(`${MAIN} .dlv-office-doc .dlv-para`)})[2]`); await app.until(`!!document.querySelector("textarea.dlv-office-edit")`, 4_000).catch(async () => { await press(`document.querySelectorAll(${J(`${MAIN} .dlv-office-doc .dlv-para`)})[2]`); await app.until(`!!document.querySelector("textarea.dlv-office-edit")`, 8_000); }); await app.run(`(() => { const t = document.querySelector("textarea.dlv-office-edit"); t.focus(); t.setSelectionRange(0, 7); t.dispatchEvent(new Event("select", { bubbles: true })); return true; })()`); await click(`document.querySelector(${J(`${MAIN} .dlv-docs-linktool`)})`); await app.until(`!!(${shown(".dlv-doclink-input")})`, 8_000); await app.run(`(document.querySelector(".dlv-doclink-input").focus(), true)`); await app.send("Input.insertText", { text: "not a link" }); await app.until(`document.querySelector(".dlv-doclink-input").getAttribute("aria-invalid") === "true"`, 5_000); }, "desktop phone"],
         ["pptx-colour", async () => { await open(files.pptx, ".dlv-od-film .dlv-film"); await app.run(`document.querySelectorAll(${J(`${MAIN} .dlv-od-film .dlv-film`)})[2].click(), true`); await click(`[...document.querySelectorAll(${J(`${MAIN} .dlv-od-hit`)})].at(-1)`); await app.until(`!!(${shown(".dlv-od-panel .dlv-od-hex")})`, 10_000); await app.run(`(() => { const e = ${shown(".dlv-od-panel .dlv-od-hex")}; e.scrollIntoView({ block: "center", inline: "center" }); e.focus(); e.value = "NOTRED"; e.dispatchEvent(new Event("input", { bubbles: true })); e.dispatchEvent(new Event("change", { bubbles: true })); return true; })()`); await app.until(`(${shown(".dlv-od-panel .dlv-od-hex")}).getAttribute("aria-invalid") === "true"`, 5_000); }],
+        ["docx-find", async () => { await open(files.docx, ".dlv-office-doc .dlv-para"); if (await app.run(`!!(${shown(`${MAIN} .dlv-find-btn`)})`)) await click(shown(`${MAIN} .dlv-find-btn`)); else { await click(shown(`${MAIN} [aria-label="More"]`)); await click(named("[role=menu] [role^=menuitem]", "Find in file")); } await type(".dlv-docfind .dlv-docfind-input", "the"); await click(shown(".dlv-docfind .dlv-docfind-more")); await matched(".dlv-docfind .dlv-docfind-act"); }, "desktop tablet"],
         // A phone's Find has its scope in a menu, so the panel's radios are a wider surface's.
-        ["xlsx-find", async () => { await open(files.xlsx, ".dlv-grid td"); await click(shown(`${MAIN} [aria-label="More"]`)); await click(named("[role=menu] [role^=menuitem]", "Find in file")); await app.until(`!!(${named(".dlv-ss-find-scope [role=radio]", "This sheet")})`, 8_000); }, "desktop tablet"],
+        ["xlsx-find", async () => { await open(files.xlsx, ".dlv-grid td"); await click(shown(`${MAIN} [aria-label="More"]`)); await click(named("[role=menu] [role^=menuitem]", "Find in file")); await app.until(`!!(${named(".dlv-ss-find-scope [role=radio]", "This sheet")})`, 8_000); await type(".dlv-ss-find .dlv-ss-find-q", "a"); await matched(".dlv-ss-find .dlv-ss-find-act"); }, "desktop tablet"],
+        // Its Replace is under a chevron.
+        ["pptx-find", async () => { await open(files.pptx, ".dlv-od-slide"); await click(shown(`${MAIN} [aria-label="More"]`)); await click(named("[role=menu] [role^=menuitem]", "Find in file")); await type(".dlv-sp-find .dlv-sp-find-input", "e"); await click(shown('.dlv-sp-find [aria-label="Show replace"]')); await matched(".dlv-sp-find .dlv-sp-find-btn"); }, "desktop tablet"],
         ["xlsx-filter", async () => { await open(files.xlsx, ".dlv-filter-btn"); await click(`[...document.querySelectorAll(${J(`${MAIN} .dlv-filter-btn`)})].at(-1)`); await app.until(`!!(${shown(".dlv-filter-pop")})`, 8_000); }],
       ].filter(([view, , on]) => (d.only ? d.only.includes(view) : !on || on.includes(d.id)));
 
+      /** With PILL_SHOTS: the band of the screen round one control, `keys` on it or as it stands. */
+      const closeUp = async (name, mode, sel, keys = false) => {
+        const at = await app.run(`(() => { const e = [...document.querySelectorAll(${J(sel)})].find((x) => x.getClientRects().length && !x.disabled); if (!e) return null; if (${keys}) { e.scrollIntoView({ block: "nearest", inline: "nearest" }); e.focus({ focusVisible: true }); } const b = e.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })()`);
+        if (!at) return;
+        await app.run("new Promise((r) => setTimeout(() => r(true), 200))");
+        const width = Math.min(d.width, 560), height = 160;
+        const clip = { x: Math.max(0, Math.min(d.width - width, at.x - width / 2)), y: Math.max(0, Math.min(d.height - height, at.y - height / 2)), width, height, scale: 1 };
+        const { data } = await app.send("Page.captureScreenshot", { format: "webp", quality: 90, clip });
+        writeFileSync(join(SHOTS, `${name}-${d.id}-${mode}.webp`), Buffer.from(data, "base64"));
+      };
       const wrong = [];
-      let seen = { fields: 0, painted: 0, on: 0 }, keyed = 0, quiet = 0;
+      let seen = { fields: 0, painted: 0, on: 0 }, keyed = 0, quiet = 0, tracks = 0;
       for (const mode of ["dark", "light"]) {
         await app.run(`(localStorage.setItem("pill.theme", ${J(mode)}), true)`);
         await app.send("Page.reload", {});
         await app.until(`typeof __pill !== "undefined" && document.documentElement.dataset.mode === ${J(mode === "dark" ? "ink" : "paper")} && !!document.querySelector(".col, .main")`, 30_000);
+        if (d.rtl) await app.run(`(document.documentElement.dir = "rtl", true)`);
         for (const [view, go] of VIEWS) {
           const opened = await go().then(() => true, (e) => (wrong.push(`${view}, ${mode}: could not be opened: ${String(e.message).slice(0, 300)}`), false));
           await app.run("document.fonts.ready.then(() => true)");
@@ -289,7 +349,37 @@ for (const d of DEVICES) {
           const r = opened ? await app.run(FACES) : { bad: [], seen: { fields: 0, painted: 0, on: 0 } };
           if (SHOTS) { const { data } = await app.send("Page.captureScreenshot", { format: "webp", quality: 86 }); writeFileSync(join(SHOTS, `${view}-${d.id}-${mode}.webp`), Buffer.from(data, "base64")); }
           seen = { fields: seen.fields + r.seen.fields, painted: seen.painted + r.seen.painted, on: seen.on + r.seen.on };
-          for (const b of [...r.bad.filter((x) => !RESTS_BARE[view]?.test(x)), ...(opened ? await app.run(SEATED) : [])]) wrong.push(`${view}, ${mode}: ${b}`);
+          for (const b of [...r.bad, ...(opened ? await app.run(SEATED) : [])]) wrong.push(`${view}, ${mode}: ${b}`);
+          // The side a track's and a strip's rules read is the page's: never left to right without a word.
+          if (opened && d.rtl) {
+            const ways = await app.run(`[...document.querySelectorAll(".dla-seg, .dlv-office-viewswitch, .dlv [data-strip], .dlv-ss-find, .dlv-sp-find")].filter((e) => e.getClientRects().length).map((e) => [e.className, getComputedStyle(e).direction, e.matches(".dla-seg, .dlv-office-viewswitch")])`);
+            tracks += ways.filter((x) => x[2]).length;
+            if (!ways.length || ways.some((x) => x[1] !== "rtl")) wrong.push(`${view}, ${mode}: not drawn right to left: ${J(ways)}`);
+          }
+          // Present, pointed at (a mouse's) and held (either's: `:active` by the mouse's button is a finger's too).
+          if (opened && view === "pptx-colour") {
+            const sel = `${MAIN} .dlv-sp-present-btn`, mouse = (type, p) => app.send("Input.dispatchMouseEvent", { type, x: p.x, y: p.y, button: type === "mouseMoved" ? "none" : "left", clickCount: type === "mouseMoved" ? 0 : 1 });
+            const settle = () => app.run("new Promise((r) => setTimeout(() => r(true), 200))"), off = (a, b) => Math.max(...a.map((v, i) => Math.abs(v - b[i])));
+            await app.run(`([...document.querySelectorAll(${J(sel)})].find((x) => x.getClientRects().length)?.scrollIntoView({ block: "nearest", inline: "center" }), true)`);
+            await settle();
+            const rest = await app.run(FILL(sel)), tool = await app.run(`(() => { const s = getComputedStyle(document.querySelector(${J(sel)})); return s.color.match(/[\\d.]+/g).slice(0, 3).map(Number); })()`);
+            await mouse("mouseMoved", rest);
+            await settle();
+            const over = await app.run(FILL(sel));
+            if (SHOTS && !d.touch) await closeUp(`${view}-pointed-present`, mode, sel);
+            await mouse("mousePressed", rest);
+            await settle();
+            const down = await app.run(FILL(sel));
+            if (SHOTS) await closeUp(`${view}-held-present`, mode, sel);
+            await mouse("mouseMoved", { x: 1, y: 1 });
+            await mouse("mouseReleased", { x: 1, y: 1 });
+            const said = `${view}, ${mode}: Present`;
+            if (!d.touch && !over.on) wrong.push(`${said}: was not pointed at`);
+            if (!d.touch && off(rest.fill, over.fill) < 6) wrong.push(`${said}: pointed at, and it does not show: ${rest.fill} then ${over.fill}`);
+            if (!down.down) wrong.push(`${said}: was not held`);
+            if (off(rest.fill, down.fill) < 6) wrong.push(`${said}: held, and it does not show: ${rest.fill} then ${down.fill}`);
+            for (const s of [over, down]) if (off(s.fill, tool) < 120) wrong.push(`${said}: its words are lost on its fill: ${tool} on ${s.fill}`);
+          }
           if (opened && view === "xlsx-filter") for (let n = 0, at; (at = await app.run(QUIET(n))); n++) {
             // A finger's press is held by the mouse's button (`:active` is the same); a row has none to show under a finger.
             if (d.touch && at.row) continue;
@@ -311,7 +401,9 @@ for (const d of DEVICES) {
             await app.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Shift", code: "ShiftLeft", windowsVirtualKeyCode: 16 });
             const k = await app.run(KEYED(WALKED[view]));
             keyed += k.seen;
-            if (HELD[view] && !k.held.includes(HELD[view])) wrong.push(`${view}, ${mode}: the keys were never on ${HELD[view]}: ${J(k.held)}`);
+            if (!k.seen) wrong.push(`${view}, ${mode}: the keys reached none of what they are walked over`);
+            if (SHOTS) for (const [what, sel] of Object.entries(CLOSE[view] ?? {})) await closeUp(`${view}-keys-${what}`, mode, sel, true);
+            if (HELD[view] && !k.held.some((n) => HELD[view].test(n))) wrong.push(`${view}, ${mode}: the keys were never on ${HELD[view]}: ${J(k.held)}`);
             if (view === "xlsx-find") {
               // Find opens on All sheets. The arrows move the choice with the keys: This sheet, chosen by them, is held to the same.
               const scope = (t) => named(".dlv-ss-find-scope [role=radio]", t);
@@ -328,11 +420,12 @@ for (const d of DEVICES) {
           }
         }
       }
-      t.diagnostic(`${d.id}: ${VIEWS.length} views in two modes; ${J(seen)}; ${keyed} tools walked by the keys; ${quiet} of the filter's pointed at or pressed`);
-      const least = d.only ? 4 : 10;
+      t.diagnostic(`${d.id}: ${VIEWS.length} views in two modes; ${J(seen)}; ${keyed} tools walked by the keys; ${quiet} of the filter's pointed at or pressed${d.rtl ? `; ${tracks} tracks right to left` : ""}`);
+      const least = d.least ?? (d.only ? 4 : 10), filter = VIEWS.some(([view]) => view === "xlsx-filter");
       assert.ok(seen.fields > least && seen.painted > least && seen.on > least * 2, `the controls were read: ${J(seen)}`);
       assert.ok(keyed > least, `the keys were walked over the tools: ${keyed}`);
-      assert.ok(quiet >= 4, `the filter's own were pointed at or pressed: ${quiet}`);
+      if (d.rtl) assert.ok(tracks >= 2, `a track was seated right to left, in Dark and in Light: ${tracks}`);
+      if (filter) assert.ok(quiet >= 4, `the filter's own were pointed at or pressed: ${quiet}`);
       assert.deepEqual(wrong, []);
     } finally {
       await app.close();

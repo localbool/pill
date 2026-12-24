@@ -53,8 +53,8 @@ html[data-mode="paper"] .dlv .dlv-sp-menubar{--dlv-over:color-mix(in srgb,var(--
 .dlv-sp-a{font:600 15px/1 var(--u-sans);text-decoration:none}
 
 /* Border weight: three rules of growing weight. */
-.dlv-tool.dlv-sp-weight{display:inline-grid;place-items:center;width:var(--u-tap);min-width:var(--u-tap);padding:0;background:none;color:var(--u-text-2)}
-@media (hover:hover){.dlv-tool.dlv-sp-weight:hover:not(:disabled,[aria-expanded=true]){background:var(--dlv-over);color:var(--u-text)}}
+.dlv-tool.dlv-sp-weight{display:inline-grid;place-items:center;width:var(--u-tap);min-width:var(--u-tap);padding:0;background-color:transparent;color:var(--u-text-2)}
+@media (hover:hover){.dlv-tool.dlv-sp-weight:hover:not(:disabled,[aria-expanded=true]){background-color:var(--dlv-over);color:var(--u-text)}}
 .dlv-sp-weight-lines{display:grid;gap:3px;width:16px}
 .dlv-sp-weight-lines>i{display:block;height:1px;border-radius:1px;background:currentColor}
 .dlv-sp-weight-lines>i:nth-child(2){height:2px}
@@ -69,16 +69,19 @@ html[data-mode="paper"] .dlv .dlv-sp-menubar{--dlv-over:color-mix(in srgb,var(--
 .dlv-sp-font-input{width:3.4em;min-height:28px;padding:0 4px;box-sizing:border-box;border-radius:var(--u-r-pill);background:var(--dlv-well);text-align:center;font:var(--u-t-ui);font-variant-numeric:tabular-nums}
 
 /* Zoom: its value and a chevron, in the second colour like the icons beside it. */
-.dlv-tool.dlv-sp-zoom{display:inline-flex;align-items:center;gap:2px;min-width:64px;padding:0 6px 0 10px;background:none;color:var(--u-text-2);font:var(--u-t-ui);font-variant-numeric:tabular-nums}
-@media (hover:hover){.dlv-tool.dlv-sp-zoom:hover:not([aria-expanded=true]){background:var(--dlv-over);color:var(--u-text)}}
-.dlv-tool.dlv-sp-zoom[aria-expanded=true]{background:var(--dlv-on);color:var(--u-text)}
+.dlv-tool.dlv-sp-zoom{display:inline-flex;align-items:center;gap:2px;min-width:64px;padding:0 6px 0 10px;background-color:transparent;color:var(--u-text-2);font:var(--u-t-ui);font-variant-numeric:tabular-nums}
+@media (hover:hover){.dlv-tool.dlv-sp-zoom:hover:not([aria-expanded=true]){background-color:var(--dlv-over);color:var(--u-text)}}
+.dlv-tool.dlv-sp-zoom[aria-expanded=true]{background-color:var(--dlv-on);color:var(--u-text)}
 .dlv-sp-zoom .ic{width:14px;height:14px}
 .dlv-sp-glyph{width:20px;height:20px}
 
 /* Present: the one word in the bar, at its end, a pill on the surface's primary fill. */
-.dlv-tool.dlv-sp-present-btn{display:inline-flex;align-items:center;gap:6px;margin-inline-start:6px;padding:0 14px 0 12px;background:var(--u-button);color:var(--u-on-button);font:var(--u-t-ui);font-weight:600}
+.dlv-tool.dlv-sp-present-btn{display:inline-flex;align-items:center;gap:6px;margin-inline-start:6px;padding:0 14px 0 12px;background-color:var(--u-button);color:var(--u-on-button);font:var(--u-t-ui);font-weight:600}
 .dlv-tool.dlv-sp-present-btn .ic{width:16px;height:16px}
-@media (hover:hover){.dlv-tool.dlv-sp-present-btn:hover:not(:disabled){background:color-mix(in srgb,var(--u-button) 88%,var(--u-text))}}
+/* Pointed at or pressed, a shade toward the ground, as the keys show it (deliverables.css). Never toward --u-text: the
+   fill is that colour already, so nothing would show. */
+@media (hover:hover){.dlv-tool.dlv-sp-present-btn:hover:not(:disabled){background-color:color-mix(in srgb,var(--u-button) 88%,var(--u-ground))}}
+.dlv-tool.dlv-sp-present-btn:active:not(:disabled){background-color:color-mix(in srgb,var(--u-button) 88%,var(--u-ground))}
 
 /* ------------------------------------------------------------------------------------------- the canvas */
 
@@ -135,10 +138,10 @@ html[data-mode="paper"] .dlv .dlv-sp-menubar{--dlv-over:color-mix(in srgb,var(--
 [dir=rtl] .dlv-sp-back>.ic{transform:scaleX(-1)}
 
 /* Align text: the set alignment's glyph and a chevron, one button for the four; its menu's items glyph then word. */
-.dlv-tool.dlv-sp-talign{display:inline-flex;align-items:center;gap:0;padding:0 2px 0 6px;background:none;color:var(--u-text-2)}
+.dlv-tool.dlv-sp-talign{display:inline-flex;align-items:center;gap:0;padding:0 2px 0 6px;background-color:transparent;color:var(--u-text-2)}
 .dlv-tool.dlv-sp-talign>.ic:last-child{width:14px;height:14px}
-.dlv-tool.dlv-sp-talign[aria-expanded=true]{background:var(--dlv-on);color:var(--u-text)}
-@media (hover:hover){.dlv-tool.dlv-sp-talign:hover:not(:disabled,[aria-expanded=true]){background:var(--dlv-over);color:var(--u-text)}}
+.dlv-tool.dlv-sp-talign[aria-expanded=true]{background-color:var(--dlv-on);color:var(--u-text)}
+@media (hover:hover){.dlv-tool.dlv-sp-talign:hover:not(:disabled,[aria-expanded=true]){background-color:var(--dlv-over);color:var(--u-text)}}
 /* No alignment known (mixed, or the layout's): the button's even dashed lines, quieter, claiming none of the four. */
 .dlv-tool.dlv-sp-talign[data-unset=true]>.dlv-sp-talign-unset{opacity:.7}
 .dlv-sp-mi.dlv-sp-mi-g{gap:10px}
@@ -153,16 +156,16 @@ html[data-mode="paper"] .dlv .dlv-sp-menubar{--dlv-over:color-mix(in srgb,var(--
 
 /* The font: its name in a box of one width (the menu keeps the rest of a long one), a chevron at its end; the menu's
    own word in the second colour while no font is known. */
-.dlv-tool.dlv-sp-family{display:inline-flex;align-items:center;justify-content:space-between;gap:2px;width:96px;padding:0 4px 0 8px;background:none;color:var(--u-text);font:var(--u-t-ui)}
+.dlv-tool.dlv-sp-family{display:inline-flex;align-items:center;justify-content:space-between;gap:2px;width:96px;padding:0 4px 0 8px;background-color:transparent;color:var(--u-text);font:var(--u-t-ui)}
 .dlv-tool.dlv-sp-family[data-unset=true]{color:var(--u-text-2)}
 .dlv-sp-family-w{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:start}
 .dlv-tool.dlv-sp-family>.ic{width:14px;height:14px;flex:none;color:var(--u-text-2)}
 
 /* Background: a chip of the slide's own colour (a hairline while it follows its layout) and the word. */
-.dlv-tool.dlv-sp-bg{display:inline-flex;align-items:center;gap:6px;padding:0 10px 0 8px;background:none;color:var(--u-text);font:var(--u-t-ui)}
+.dlv-tool.dlv-sp-bg{display:inline-flex;align-items:center;gap:6px;padding:0 10px 0 8px;background-color:transparent;color:var(--u-text);font:var(--u-t-ui)}
 .dlv-sp-bg-chip{flex:none;width:16px;height:12px;border-radius:2px;background:var(--dlv-sp-c,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--u-text) 30%,transparent)}
-:is(.dlv-sp-family,.dlv-sp-bg).dlv-tool[aria-expanded=true]{background:var(--dlv-on);color:var(--u-text)}
-@media (hover:hover){:is(.dlv-sp-family,.dlv-sp-bg).dlv-tool:hover:not(:disabled,[aria-expanded=true]){background:var(--dlv-over);color:var(--u-text)}}
+:is(.dlv-sp-family,.dlv-sp-bg).dlv-tool[aria-expanded=true]{background-color:var(--dlv-on);color:var(--u-text)}
+@media (hover:hover){:is(.dlv-sp-family,.dlv-sp-bg).dlv-tool:hover:not(:disabled,[aria-expanded=true]){background-color:var(--dlv-over);color:var(--u-text)}}
 /* Custom color's picker: in the page (a picker opens from it) but never seen or reached. */
 .dlv-sp-bg-pick{position:absolute;width:1px;height:1px;padding:0;margin:0;border:0;opacity:0;pointer-events:none;overflow:hidden}
 
@@ -216,8 +219,8 @@ html[data-mode="paper"] .dlv .dlv-sp-menubar{--dlv-over:color-mix(in srgb,var(--
 .dlv-tool.dlv-sp-find-more>.ic{transition:transform .15s cubic-bezier(.2,.8,.2,1)}
 .dlv-tool.dlv-sp-find-more[aria-expanded=true]>.ic{transform:rotate(90deg)}
 [dir=rtl] .dlv-tool.dlv-sp-find-more:not([aria-expanded=true])>.ic{transform:scaleX(-1)}
-.dlv-tool.dlv-sp-find-btn{flex:none;padding:0 10px;background:var(--u-step);color:var(--u-text);font:var(--u-t-ui)}
-@media (hover:hover){.dlv-tool.dlv-sp-find-btn:hover:not(:disabled,[aria-pressed=true]){background:var(--dlv-over)}}
+.dlv-tool.dlv-sp-find-btn{flex:none;padding:0 10px;background-color:var(--u-step);color:var(--u-text);font:var(--u-t-ui)}
+@media (hover:hover){.dlv-tool.dlv-sp-find-btn:hover:not(:disabled,[aria-pressed=true]){background-color:var(--dlv-over)}}
 .dlv-tool.dlv-sp-find-btn:disabled{opacity:.45}
 @media (prefers-reduced-motion:reduce){.dlv-tool.dlv-sp-find-more>.ic{transition:none}}
 
@@ -225,12 +228,12 @@ html[data-mode="paper"] .dlv .dlv-sp-menubar{--dlv-over:color-mix(in srgb,var(--
    pill lined up with the slides' pictures. */
 .dlv-od-film>li.dlv-sp-new-li{position:sticky;bottom:-10px;z-index:2;margin-bottom:-10px;padding:6px 0 10px;background:var(--u-panel)}
 .dlv-sp-new{display:flex;align-items:center;margin-inline-start:26px;border-radius:var(--u-r-pill);background:var(--u-step)}
-.dlv-tool.dlv-sp-new-add{flex:1 1 auto;justify-content:flex-start;gap:6px;min-width:0;padding:0 8px;border-start-end-radius:0;border-end-end-radius:0;background:none;color:var(--u-text);font:var(--u-t-ui)}
+.dlv-tool.dlv-sp-new-add{flex:1 1 auto;justify-content:flex-start;gap:6px;min-width:0;padding:0 8px;border-start-end-radius:0;border-end-end-radius:0;background-color:transparent;color:var(--u-text);font:var(--u-t-ui)}
 .dlv-tool.dlv-sp-new-add>.ic{width:16px;height:16px;flex:none;color:var(--u-text-2)}
 .dlv-sp-new-w{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .dlv-tool.dlv-sp-new-menu{border-start-start-radius:0;border-end-start-radius:0;box-shadow:inset 1px 0 0 var(--u-rule)}
 .dlv-tool.dlv-sp-new-menu .ic{width:14px;height:14px}
-@media (hover:hover){.dlv-tool.dlv-sp-new-add:hover:not(:disabled){background:var(--dlv-over)}}
+@media (hover:hover){.dlv-tool.dlv-sp-new-add:hover:not(:disabled){background-color:var(--dlv-over)}}
 /* Why New slide is off when the reason is its own: one token in the second colour at the menu item's end, where a
    shortcut sits, never faded with the item's words, so it reads on every pointer (a title shows under a resting one). */
 .dlv-sp-off{flex:none;margin-inline-start:auto;color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap}

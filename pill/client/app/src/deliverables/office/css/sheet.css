@@ -94,7 +94,8 @@
 @media (pointer:coarse){
   .dlv-ss-find .dlv-input,.dlv-ss-find .dlv-tool,.dlv-ss-find .dlv-btn{min-height:44px}
   .dlv-ss-find .dlv-tool.is-icon{min-width:44px}
-  .dlv-ss-find .dlv-tool.dlv-ss-opt{min-height:44px}
+  /* Its clear edges (deliverables.css) take 12px of each: the options and the scope still share one line. */
+  .dlv-ss-find .dlv-tool.dlv-ss-opt{min-height:44px;padding:0 8px}
 }
 
 /* A function's hint under the formula field it belongs to: its name, then its arguments in the second colour. Kept in
