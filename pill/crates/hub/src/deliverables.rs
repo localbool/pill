@@ -4874,9 +4874,10 @@ fn compare(before: &[u8], after: &[u8], most: usize) -> Result<Value, ToolError>
         (Some((a, from)), Some((b, to))) if from == to => {
             let lines = line_diff(&a, &b, most);
             let same_lines = ["removed", "added"].iter().all(|side| lines[side].as_array().is_some_and(Vec::is_empty));
-            // Bytes that decode to the same lines (a stray last byte reads as
-            // U+FFFD whatever it is): said, never "nothing changed".
-            if from != UTF_8 && same_lines && before != after {
+            // Bytes that read as the same lines (only the ends of lines or the
+            // last newline differ, or a stray last UTF-16 byte, U+FFFD whatever
+            // it is): said, never "nothing changed".
+            if same_lines && before != after {
                 let summary = format!("{}; the bytes differ", lines["summary"].as_str().unwrap_or_default());
                 json!({ "kind": "text", "summary": summary, "from_size": before.len(), "to_size": after.len(), "lines": lines })
             } else {
@@ -6130,7 +6131,7 @@ mod tests {
     }
 
     #[test]
-    fn utf16_bytes_that_differ_are_never_said_unchanged() {
+    fn bytes_that_differ_are_never_said_unchanged() {
         for unit in [u16::to_le_bytes as fn(u16) -> [u8; 2], u16::to_be_bytes] {
             let marked = |text: &str, stray: &[u8]| -> Vec<u8> { std::iter::once(0xFEFF).chain(text.encode_utf16()).flat_map(unit).chain(stray.iter().copied()).collect() };
             // A stray last byte reads as U+FFFD, whichever it is; the ends of
@@ -6147,8 +6148,16 @@ mod tests {
             let diff = compare(&same, &marked("one\nthree", b"b"), 50).unwrap();
             assert!(diff["summary"] == "Lines changed from line 2: +1 −1" && diff.get("from_size").is_none(), "{diff}");
         }
-        // UTF-8 is as it was.
-        assert_eq!(compare(b"one\r\n", b"one\n", 50).unwrap()["summary"], "No line changes");
+        // UTF-8 alike: the ends of lines, or the last newline alone.
+        for (before, after) in [("one\r\ntwo\r\n", "one\ntwo\n"), ("one\ntwo\n", "one\ntwo")] {
+            let diff = compare(before.as_bytes(), after.as_bytes(), 50).unwrap();
+            assert_eq!((&diff["kind"], &diff["summary"]), (&json!("text"), &json!("No line changes; the bytes differ")), "{diff}");
+            assert_eq!((&diff["from_size"], &diff["to_size"], &diff["lines"]["removed"], &diff["lines"]["added"]), (&json!(before.len()), &json!(after.len()), &json!([]), &json!([])));
+        }
+        let diff = compare(b"one\r\n", b"one\r\n", 50).unwrap();
+        assert!(diff["summary"] == "No line changes" && diff.get("from_size").is_none(), "{diff}");
+        let diff = compare(b"one\r\ntwo\r\n", b"one\nthree\n", 50).unwrap();
+        assert!(diff["summary"] == "Lines changed from line 2: +1 −1" && diff.get("from_size").is_none(), "{diff}");
     }
 
     /// With every permit held, only a file with a UTF-16 mark waits for one.

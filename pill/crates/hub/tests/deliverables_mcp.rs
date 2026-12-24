@@ -1927,6 +1927,8 @@ async fn utf16_text_is_inspected_and_diffed_as_text() {
         // Sent back as `text` it would be saved as UTF-8: said, with the ways to keep it.
         let warning = seen["warning"].as_str().unwrap_or_default();
         assert!([encoding, "`text` as utf-8", "`file_path`", "`bytes_base64`"].iter().all(|said| warning.contains(said)), "{seen}");
+        // With it, that this thread cannot write the file.
+        assert!(seen["write_note"].as_str().is_some_and(|note| warning.contains(note)), "{seen}");
 
         let r2 = w.commit_as_member(&log, &v2, &format!("{encoding}-v2"), Some(&r1), None).await;
         let diff = w.call(&writer, "deliverable_diff", json!({ "deliverable": log, "from_revision": r1, "to_revision": r2 })).await.unwrap();
@@ -1946,9 +1948,13 @@ async fn utf16_text_is_inspected_and_diffed_as_text() {
     }
     // UTF-8 says no encoding and warns of none, as ever: only that this
     // thread cannot write the file.
-    let (notes, _) = w.register("n.md", "text/markdown", "/work/n.md", Some(&writer), b"# Notes\n".to_vec()).await;
+    let (notes, n1) = w.register("n.md", "text/markdown", "/work/n.md", Some(&writer), b"# Notes\n".to_vec()).await;
     let seen = w.call(&writer, "deliverable_inspect", json!({ "deliverable": notes })).await.unwrap();
     assert!(seen["kind"] == "text" && seen.get("encoding").is_none() && seen["warning"].is_string() && seen["warning"] == seen["write_note"], "{seen}");
+    // Its ends of lines alone changed: said of UTF-8 too.
+    let n2 = w.commit_as_member(&notes, b"# Notes\r\n", "notes-v2", Some(&n1), None).await;
+    let diff = w.call(&writer, "deliverable_diff", json!({ "deliverable": notes, "from_revision": n1, "to_revision": n2 })).await.unwrap();
+    assert_eq!((&diff["summary"], &diff["from_size"], &diff["to_size"]), (&json!("No line changes; the bytes differ"), &json!(8), &json!(9)), "{diff}");
     w.hub.stop().await;
 }
 
