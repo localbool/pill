@@ -1302,7 +1302,8 @@ test("P2-2 and P2-3: started with no project named from a project's Inbox, an as
     const second = raise(app, thread, "Pick the press day");
     const first = raise(app, thread, "Pick the launch day");
     await inbox(app, project);
-    await app.until(`!!document.querySelector('.main.akn .rq-go')`, 20_000);
+    // Both asks listed: started on the first alone, the queue would open the older and never hold the newer.
+    await app.until(`document.querySelector('.main.akn .rq-go .rq-cnt')?.textContent.trim() === '2'`, 20_000);
 
     step("started from the command bar's way in, with no project and no ids: this Inbox's asks");
     assert.equal(await app.run(`__pillReviewQueue.startReviewQueue()`), true);

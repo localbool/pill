@@ -199,9 +199,9 @@ test("interactive asks on Inbox's own page, against a real hub", { timeout: 420_
     await toCard(garden);
     const fromThread = await app.run("location.hash");
     await app.run(`(__pill.go({ project: null, screen: { kind: "needs", ask: ${J(garden.id)} } }, { via: "jump" }), true)`);
-    const gp = page(garden.id);
-    await app.until(`!!${gp}?.querySelector('.akb .btn.pri')`, 15_000);
-    assert.ok(await app.run(clickText(`${gp}.querySelector('.akb')`, ".btn", "Create project")), "Create project on its page");
+    const gardenPage = page(garden.id);
+    await app.until(`!!${gardenPage}?.querySelector('.akb .btn.pri')`, 15_000);
+    assert.ok(await app.run(clickText(`${gardenPage}.querySelector('.akb')`, ".btn", "Create project")), "Create project on its page");
     await landedIn("Garden");
     await app.run("(history.back(), true)");
     await app.until(`location.hash === ${J(fromThread)}`, 10_000);
