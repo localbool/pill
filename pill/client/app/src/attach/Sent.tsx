@@ -7,7 +7,7 @@ import { For, Match, Show, Switch, createEffect, createMemo } from "solid-js";
 import { render } from "@solidjs/web";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
-import { asJump, go, openThread, settingsAt, taskRefPlace } from "../route";
+import { go, openThread, taskRefPlace } from "../route";
 import { status, useRow } from "../sync";
 import { Ic, str } from "../ui";
 import { choicesOf, notePlace, refIcon, refWhere } from "./format";

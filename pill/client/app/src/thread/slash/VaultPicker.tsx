@@ -14,7 +14,6 @@ import { KIND_NAMES, VAULT_PAGE, byTitle, cardMetaOf, entryTitle, filterEntries,
 import type { SecretKind, VaultEntry } from "@pill/sync";
 import { Ic } from "../../ui";
 import { Btn, Spin } from "../../kit/Button";
-import { looksSecret } from "../../asks/secretGuard";
 import { EntryMark } from "../../settings/vaultMarks";
 import { refreshVault, useLineAway, useVaultOwner, vaultEntries, vaultFault } from "../../settings/vaultParts";
 import { attachable } from "./vaultItems";
@@ -31,8 +30,8 @@ export interface VaultPickerProps {
   /** The composer's box, which it stands on. */
   anchor: () => HTMLElement | undefined;
   onPick: (e: PickedEntry) => void;
-  /** Add an entry. `called`: what was looked for and not found, to name it by; empty otherwise. */
-  onAdd: (called: string) => void;
+  /** Add an entry. Never told what was looked for: a card's number or a password pasted in the search is no name. */
+  onAdd: () => void;
   /** Let go of with nothing picked. `back`: by Escape, so the words take the focus; a press elsewhere keeps its own. */
   onClose: (back: boolean) => void;
 }
@@ -66,28 +65,25 @@ function Picker(props: VaultPickerProps): JSX.Element {
   /** In the rows' place, when there are none: why. */
   const state = (): "rows" | "none" | "fault" | "away" | "reading" => (loaded() ? (found().length ? "rows" : "none") : vaultFault() ? "fault" : away() ? "away" : "reading");
   const pick = (value: string) => {
-    if (value === ADD) {
-      // Never a value pasted in the wrong field: a name is kept, and shown, as it is.
-      const sought = state() === "none" ? query().trim() : "";
-      return props.onAdd(looksSecret(sought) ? "" : sought);
-    }
+    if (value === ADD) return props.onAdd();
     const e = all().find((x) => x.name === value);
     if (e) props.onPick({ name: e.name, label: entryTitle(e), kind: e.kind });
   };
   // The row Enter takes: the first found, until the member moves to another (a list read again leaves them there). Never
-  // Add by default while the vault is still read: it stands alone then, and the first entry takes its place.
+  // Add by default while the vault is not read: still on its way, the first entry takes its place; the hub away or the
+  // vault refused, what is added could hardly be kept. It is there to press all the same.
   const [lit, setLit] = createSignal<string | null>(null, { ownedWrite: true });
   let moved = false;
   let was = "";
   createEffect(
-    () => ({ q: query(), reading: state() === "reading", rows: [...found().slice(0, VAULT_PAGE).map((e) => e.name), ...(owner() ? [ADD] : [])] }),
-    ({ q, reading, rows }) => {
+    () => ({ q: query(), unread: !["rows", "none"].includes(state()), rows: [...found().slice(0, VAULT_PAGE).map((e) => e.name), ...(owner() ? [ADD] : [])] }),
+    ({ q, unread, rows }) => {
       if (q !== was) moved = false;
       was = q;
       const now = untrack(lit);
       if (moved && now !== null && rows.includes(now)) return;
       moved = false;
-      setLit(reading ? null : (rows[0] ?? null));
+      setLit(unread ? null : (rows[0] ?? null));
     },
   );
   // Words typed start again at the top. Never returned: `scrollTo` gives a promise in current browsers, and what an

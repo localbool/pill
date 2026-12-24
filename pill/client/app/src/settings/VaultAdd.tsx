@@ -55,8 +55,6 @@ export interface AddSheetProps {
   pick?: boolean;
   /** What is saved goes into the composer it was opened from: said by its title. */
   attaches?: boolean;
-  /** What it opens named, until the member types another. */
-  called?: string;
   /** The hub took it, the sheet still open: told before `onClose`. */
   onSaved?: (saved: SavedEntry) => void;
   onClose: () => void;
@@ -64,8 +62,7 @@ export interface AddSheetProps {
 
 /** The sheet that adds one entry of `kind`, open while it is given. */
 export function AddSheet(props: AddSheetProps): JSX.Element {
-  const [typed, setLabel] = createSignal<string | null>(null);
-  const label = () => typed() ?? props.called ?? "";
+  const [label, setLabel] = createSignal("");
   const [name, setName] = createSignal("");
   const [named, setNamed] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
@@ -91,7 +88,7 @@ export function AddSheet(props: AddSheetProps): JSX.Element {
   const nameNow = () => (named() ? name() : nameFromLabel(label()));
   const reset = () => {
     fields?.wipe();
-    setLabel(null);
+    setLabel("");
     setName("");
     setNamed(false);
     setWhy("");
@@ -280,14 +277,14 @@ export function AddSheet(props: AddSheetProps): JSX.Element {
 
 // ---- Opened from anywhere (the ⌘K palette, the composer's /vault) ----
 
-/** Open while set: with the composer it was opened from, or none, and what it opens named. */
-const [asked, setAsked] = createSignal<{ hold: ComposerHold | null; called: string } | null>(null, { ownedWrite: true });
+/** Open while set: with the composer it was opened from, or none. */
+const [asked, setAsked] = createSignal<{ hold: ComposerHold | null } | null>(null, { ownedWrite: true });
 
 /**
  * Opens the sheet over the screen shown. `hold`: the composer what is saved goes into. Asked for again while it is open
  * (⌘K works over it), it stays as it was opened: what is typed in it, and the composer it goes into.
  */
-export const openVaultAdd = (hold: ComposerHold | null, called = ""): void => void setAsked((now) => now ?? { hold, called });
+export const openVaultAdd = (hold: ComposerHold | null): void => void setAsked((now) => now ?? { hold });
 
 /** The one sheet `openVaultAdd` opens, mounted by the app's frame. */
 export function VaultAddHost(): JSX.Element {
@@ -296,7 +293,6 @@ export function VaultAddHost(): JSX.Element {
       kind={asked() ? "password" : null}
       pick
       attaches={!!asked()?.hold}
-      called={asked()?.called}
       onSaved={(e) => {
         // The chip in the words says it went in there; the toast, what was kept.
         untrack(asked)?.hold?.attach(vaultChip(e.name, e.label, e.kind));

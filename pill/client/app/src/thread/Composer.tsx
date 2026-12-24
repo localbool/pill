@@ -3407,10 +3407,10 @@ export function Composer(props: {
           field?.insertChip(vaultChip(e.name, e.label, e.kind));
           requestAnimationFrame(() => field?.focus(true));
         }}
-        onAdd={(called) => {
+        onAdd={() => {
           const hold = holdComposer(held);
           setVaultOpen(false);
-          openVaultAdd(hold, called);
+          openVaultAdd(hold);
         }}
         onClose={(back) => {
           setVaultOpen(false);

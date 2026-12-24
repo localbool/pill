@@ -159,6 +159,9 @@ html[data-u-at="phone"] .pm-sheet.u-sheet-in{height:86dvh}
 /* An entry of the vault in the words, being written and sent: a pill, its kind's mark and what it is called. */
 .ech[data-vault]{padding-inline:8px 10px;border-radius:var(--u-r-pill,999px)}
 .ech[data-vault]>.echt{align-self:baseline}
+/* Room above and below, as the composer's chips have (`.rte .ich`): two on lines one under the other never touch. */
+.utx .ech[data-vault]{margin-block:1px}
+@media (pointer:coarse){.utx .ech[data-vault]{margin-block:2px}}
 /* Under a finger a chip's 44px reach runs over the lines above and below it: what is drawn of each chip stays over
    every other's reach, so a tap opens the chip it lands on (as the composer's ×, inline-composer.css). */
 @media (pointer:coarse){

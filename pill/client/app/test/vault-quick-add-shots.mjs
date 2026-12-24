@@ -75,6 +75,9 @@ const CHECK = `(() => {
     findOff: find && name ? Math.round((find.getBoundingClientRect().left - name.getBoundingClientRect().left) * 2) / 2 : 0,
     peek: cutRow,
     sentOff: sent.map((c) => { const at = line((m) => c.querySelector('.echt').append(m)); return Math.round(Math.min(Math.abs(at - line((m) => c.before(m))), Math.abs(at - line((m) => c.after(m)))) * 2) / 2; }).filter((d) => d > 0.5),
+    // The least room between two sent chips one under the other; null when none are.
+    sentGap: (() => { const box = sent.map((c) => c.getBoundingClientRect()); const gaps = box.flatMap((a, i) => box.filter((b, j) => j !== i && b.top > a.top + 4 && Math.min(a.right, b.right) > Math.max(a.left, b.left)).map((b) => b.top - a.bottom)); return gaps.length ? Math.round(Math.min(...gaps) * 10) / 10 : null; })(),
+    lit: all('.vpk .vpk-r[data-highlighted] .pkn').map((r) => r.textContent),
     sentCovered: matchMedia('(pointer: coarse)').matches ? sent.filter((c) => { const r = c.getBoundingClientRect(); return [r.top + 2, r.bottom - 2].some((y) => [r.left + 12, (r.left + r.right) / 2, r.right - 12].some((x) => document.elementFromPoint(x, y)?.closest('.ech') !== c)); }).map(named) : [],
     raw: document.body.innerText.includes('[[pill:') || document.body.innerText.includes('pill-vault://'),
     left: document.querySelectorAll('.vpk').length - all('.vpk').length,
@@ -241,6 +244,8 @@ try {
     if (c.findOff) problems.push(`the field's words ${c.findOff}px off the rows'`);
     if (state === "picker" && !(c.peek >= 14 && c.peek <= 40)) problems.push(`no peek of the next row: ${c.peek}`);
     if (c.sentOff.length) problems.push(`a sent chip's words off the line: ${J(c.sentOff)}`);
+    if (state === "sent" && !(c.sentGap >= (device.touch ? 4 : 2))) problems.push(`sent chips one under the other ${c.sentGap}px apart`);
+    if (["picker-reading", "picker-away", "picker-fault"].includes(state) && c.lit.length) problems.push(`lit with the vault not read: ${J(c.lit)}`);
     if (c.sentCovered.length) problems.push(`a sent chip under another's reach: ${J(c.sentCovered)}`);
     if (c.raw) problems.push("a raw token or link on the screen");
     for (const v of VALUES) if (text.includes(v)) problems.push(`a value on the screen: ${v.slice(0, 4)}…`);

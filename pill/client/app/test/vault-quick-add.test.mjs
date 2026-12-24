@@ -358,19 +358,30 @@ test("in the app: /vault attaches an entry, its Add row and the palette's save o
     const draft = `${attached}now `;
     assert.equal(await app.run(value), draft, "typing goes on after the chip");
 
-    step("nothing found: Add opens named by what was looked for; ⌘K over the sheet leaves it, and where it attaches, as they were");
-    await insert(app, "/vault");
-    await until(`!!document.querySelector('.slp [role=option]:not([hidden])')`, "the / list");
-    await key(app, "Enter");
-    await until(`document.activeElement?.matches('.vpk input')`, "the picker");
-    await insert(app, "heroku");
-    await until(`${lit} === 'Add item to vault' && ${rows}.length === 1`, "Add alone");
-    await key(app, "Enter");
-    await until(`!!${sheet} && document.querySelector('#vt-label')?.value === 'heroku' && document.activeElement?.id === 'vt-label'`, "the sheet, named");
-    // Taken whole, as any filled field a sheet opens on: typing writes over it, Tab keeps it.
-    await until(`(() => { const i = document.querySelector('#vt-label'); return i.selectionStart === 0 && i.selectionEnd === i.value.length; })()`, "its name selected");
+    step("nothing found: Add opens with no name, whatever was looked for: a card's number, a one-time code's seed, a word");
+    for (const sought of ["4000 0566 5566 5556", "JBSWY3DPEHPK3PXQ", "heroku"]) {
+      await insert(app, "/vault");
+      await until(`!!document.querySelector('.slp [role=option]:not([hidden])')`, "the / list");
+      await key(app, "Enter");
+      await until(`document.activeElement?.matches('.vpk input')`, "the picker");
+      await insert(app, sought);
+      await until(`${lit} === 'Add item to vault' && ${rows}.length === 1`, "Add alone");
+      await key(app, "Enter");
+      await until(`!!${sheet} && document.activeElement?.id === 'vt-label'`, "the sheet");
+      await settle();
+      assert.deepEqual(await app.run(`[document.querySelector('#vt-label').value, !!document.querySelector('.vt-add .vt-ref')]`), ["", false], `no name from ${sought}`);
+      if (sought === "heroku") break;
+      await app.run(`[...document.querySelectorAll('.vt-add .u-sheet-f button')][0].click()`);
+      await until(`!${sheet} && ${inWords}`, "closed, the words focused");
+      await settle();
+      // The space before a `/query` goes with it.
+      await insert(app, " ");
+      assert.equal(await app.run(value), draft);
+    }
+
+    step("⌘K over the sheet leaves it, and where it attaches, as they were");
     await insert(app, "Heroku staging");
-    await until(`document.querySelector('#vt-label').value === 'Heroku staging'`, "another typed over it");
+    await until(`document.querySelector('#vt-label').value === 'Heroku staging'`, "named");
     await key(app, "k", 2);
     await until(`document.activeElement?.matches('.srw .pcm input')`, "the palette over the sheet");
     await insert(app, "vault");
