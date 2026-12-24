@@ -184,8 +184,8 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
-/// `{}`: a new heavy-job sandbox, sent the thread's folder (in Git, what
-/// Git keeps; no `.git`, `PILL_JOB_GIT_*` set), destroyed after.
+/// `{}`: new heavy-job sandbox, sent the folder (in Git, what Git keeps; no
+/// `.git` or secret files like `.npmrc`; `PILL_JOB_GIT_*` set), destroyed after.
 ///
 /// Where a job runs when it runs in a sandbox, and what becomes of it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -212,6 +212,10 @@ pub struct JobSandbox {
     /// Git would keep is sent
     /// (tracked files, and new ones it does not ignore), else everything
     /// but `.git`, `target` and `node_modules`.
+    ///
+    /// Files named as secrets are (`.npmrc`, `.netrc`, `.git-credentials`,
+    /// anything in `.ssh`) are never sent, even ones Git tracks: the job's
+    /// stderr says which were left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
     /// Upload the folder first (default). False: send nothing; leave out
@@ -688,14 +692,46 @@ pub fn sh_quote(text: &str) -> String {
 
 /// The folders whose names, anywhere in a path, hold secrets
 /// ([`crate::node_files::SECRET_FOLDERS`]), as an extended regular
-/// expression over a relative path, matched without regard to case.
+/// expression in lower case, over a path lowered as it is matched.
 fn secret_names_re() -> String {
     let escape = |part: &str| part.chars().map(|c| if c.is_ascii_alphanumeric() || c == ' ' || c == '_' || c == '-' { c.to_string() } else { format!("\\{c}") }).collect::<String>();
-    let mut alternatives: Vec<String> = crate::node_files::SECRET_FOLDERS.iter().map(|parts| format!("(^|/){}(/|$)", parts.iter().map(|p| escape(p)).collect::<Vec<_>>().join("/"))).collect();
+    let mut alternatives: Vec<String> = crate::node_files::SECRET_FOLDERS.iter().map(|parts| format!("(^|/){}(/|$)", parts.iter().map(|p| escape(&p.to_ascii_lowercase())).collect::<Vec<_>>().join("/"))).collect();
     // The archives being made beside the thread's own files.
     alternatives.push("(^|/)\\.pill/sandbox-".into());
     alternatives.join("|")
 }
+
+/// Those of [`secret_names_re`] that are Pill's own housekeeping (the
+/// archives it makes, and the homes it makes for a thread's harnesses,
+/// [`crate::node_files::THREAD_OVERLAYS`]): left out of a pack as the rest
+/// are, but never named in what it says it left out, as nobody put them
+/// there to be sent.
+fn quiet_secret_names_re() -> &'static str {
+    "(^|/)\\.pill/sandbox-|(^|/)\\.pill-overlays(/|$)"
+}
+
+/// The `awk` program that takes the paths a pack listed (`$p/<name>`, one a
+/// line) and prints those it sends, as `./<name>`. One whose lowered path
+/// matches `RE` ([`secret_names_re`]) is never printed; unless it matches
+/// `QRE` too ([`quiet_secret_names_re`]) it is counted, once however often
+/// it is listed (Git lists a file in conflict once a side), and the file
+/// `DROP` is written one line saying how many there were and the first five,
+/// by their names in the folder: never the folder's own path (`P`), never
+/// what they hold. A control character in a name is said as `?`, and a name
+/// past 120 bytes is cut, never inside a character. Run with `LC_ALL=C`, it
+/// reads bytes; it keeps to what `mawk`, `gawk` and a Mac's `awk` share.
+const PACK_NAMES_AWK: &str = concat!(
+    r#"BEGIN { p = ENVIRON["P"]; n = length(p); re = ENVIRON["RE"]; quiet = ENVIRON["QRE"]; drop = ENVIRON["DROP"] } "#,
+    r#"substr($0, 1, n) != p { next } "#,
+    r#"{ rel = substr($0, n + 1); low = tolower($0) } "#,
+    r#"low !~ re { print "./" rel; next } "#,
+    r#"low ~ quiet || (rel in seen) { next } "#,
+    r#"{ seen[rel] = 1; if (++d > 5) next; gsub(/[\001-\037\177]/, "?", rel); "#,
+    r#"if (length(rel) > 120) { m = 117; while (m > 1 && substr(rel, m + 1, 1) ~ /[\200-\277]/) m--; rel = substr(rel, 1, m) "..." } "#,
+    r#"said = said (d > 1 ? ", " : "") rel } "#,
+    r#"END { if (d == 1) print "1 secret-named file was not sent: " said > drop; "#,
+    r#"else if (d > 1) print d " secret-named files were not sent: " said (d > 5 ? " (+" (d - 5) " more)" : "") > drop }"#,
+);
 
 /// Why a job naming a `folder` with `upload: false` is refused: `folder`
 /// is a folder on the thread's machine to send, never a path in the
@@ -837,7 +873,11 @@ const PACK_NO_METADATA: &str =
 /// name with the folder's own path before it (`$p/<name>`), so a secret
 /// named in several parts whose start is the folder itself
 /// (`auth.json` in `~/.codex`) is left out too; and so are links'
-/// targets and Git submodules. The archive is capped as it is written: one
+/// targets and Git submodules. The files left out for their names, tracked
+/// by Git or not, are said on stderr once the folder is packed: how many,
+/// and the first few by their names in it ([`PACK_NAMES_AWK`]); a pack that
+/// fails says nothing of them, so what `tar` said is read alone. The
+/// archive is capped as it is written: one
 /// past [`SANDBOX_ARCHIVE_MOST`] stops the pack there and then, refused
 /// and removed, never left to grow. The gzipped tar is written to the
 /// thread's own folder for archives in the node's state, outside any folder
@@ -1059,7 +1099,7 @@ fn pack_line_within(folder: Option<&str>, thread: &str, archive: &str, most: u64
     format!(
         "{dir}; {guard}\
 (umask 077 && mkdir -p \"$o\") || exit 1; a=\"$o\"/{archive}; t=\"$a.list\"; \
-k=0; trap 'rm -f \"$t\" \"$t.err\" \"$t.bad\"; [ \"$k\" = 1 ] || rm -f \"$a\"' EXIT; trap 'exit {hup}' HUP; trap 'exit {int}' INT; trap 'exit {term}' TERM; \
+k=0; trap 'rm -f \"$t\" \"$t.err\" \"$t.bad\" \"$t.drop\"; [ \"$k\" = 1 ] || rm -f \"$a\"' EXIT; trap 'exit {hup}' HUP; trap 'exit {int}' INT; trap 'exit {term}' TERM; \
 find \"$o\" -maxdepth 1 -name 'sandbox-job_*.tgz*' -mmin +{stale} -exec rm -rf {{}} + 2>/dev/null; \
 ir=0; ig=0; if iw=$(git rev-parse --is-inside-work-tree 2>/dev/null); then ir=1; [ \"$iw\" = true ] && ig=1; fi; \
 gh=-; gt=-; gd=0; gs=; if [ \"$ig\" = 1 ]; then \
@@ -1067,8 +1107,8 @@ gh=$(git rev-parse --verify -q HEAD 2>/dev/null) || gh=; [ -n \"$gh\" ] || gh=-;
 gt=$(git rev-parse --verify -q 'HEAD^{{tree}}' 2>/dev/null) || gt=; [ -n \"$gt\" ] || gt=-; \
 {dirty} fi; \
 pw() {{ find . \\( -name .git -o -name target -o -name node_modules \\) -prune -o \\( -type f -o -type l \\) -print0 | tr '\\n\\000' '\\001\\n'; }}; \
-pn() {{ while IFS= read -r f; do if [ -f \"$f\" ] || [ -L \"$f\" ]; then printf '%s/%s\\n' \"$p\" \"${{f#./}}\"; fi; done \
-| grep -viE {re} | LC_ALL=C P=\"$p/\" awk 'BEGIN {{ n = length(ENVIRON[\"P\"]) }} substr($0, 1, n) == ENVIRON[\"P\"] {{ print \"./\" substr($0, n + 1) }}' > \"$t\"; }}; \
+pn() {{ rm -f \"$t.drop\"; while IFS= read -r f; do if [ -f \"$f\" ] || [ -L \"$f\" ]; then printf '%s/%s\\n' \"$p\" \"${{f#./}}\"; fi; done \
+| LC_ALL=C P=\"$p/\" RE={re} QRE={quiet} DROP=\"$t.drop\" awk {names} > \"$t\"; }}; \
 if [ \"$ir\" = 1 ]; then git ls-files -z -co --exclude-standard | tr '\\n\\000' '\\001\\n' | sed 's|^|./|' | pn; else pw | pn; fi; \
 {ignored}if [ -n \"${SANDBOX_PACKER_VAR}\" ]; then tp() {{ \"${SANDBOX_PACKER_VAR}\" {SANDBOX_PACKER_ARG} \"$t\"; }}; else \
 if tar --verbatim-files-from --version > /dev/null 2>&1; then u='--verbatim-files-from --no-unquote'; elif tar --version 2>/dev/null | grep -q 'GNU tar'; then u=--no-unquote; else u=; fi; \
@@ -1078,6 +1118,7 @@ tp() {{ LC_CTYPE=\"${{LC_ALL:-${{LC_CTYPE:-${{LANG:-}}}}}}\" LC_ALL= LC_MESSAGES
 s=$(wc -c < \"$a\" | tr -d ' '); if [ \"$s\" -gt {most} ]; then rm -f \"$a\"; {big}; fi; \
 cat \"$t.err\" >&2; if [ -e \"$t.bad\" ]; then rm -f \"$a\"; \
 if [ \"$(cat \"$t.bad\")\" = 1 ] && LC_ALL=C grep -qE '{TAR_FILE_CHANGED}' \"$t.err\" && ! LC_ALL=C grep -qvE '^$|{TAR_FILE_CHANGED}' \"$t.err\"; then exit {PACK_FILE_CHANGED}; fi; exit 1; fi; \
+if [ -s \"$t.drop\" ]; then cat \"$t.drop\" >&2; fi; \
 d=$( (sha256sum \"$a\" 2>/dev/null || shasum -a 256 \"$a\") | cut -d' ' -f1); \
 if [ \"$ig\" = 1 ]; then gh2=$(git rev-parse --verify -q HEAD 2>/dev/null) || gh2=; [ -n \"$gh2\" ] || gh2=-; [ \"$gh2\" = \"$gh\" ] || gd=1; \
 if [ \"$gd\" = 0 ]; then {dirty} fi; \
@@ -1094,6 +1135,8 @@ if [ \"$gd\" = 1 ] && [ -n \"$gs\" ]; then printf '%s\\n' \"$gs\" | LC_ALL=C awk
         past = most + 1,
         archive = sh_quote(archive),
         re = sh_quote(&secret_names_re()),
+        quiet = sh_quote(quiet_secret_names_re()),
+        names = sh_quote(PACK_NAMES_AWK),
         stale = PACK_STALE_MINUTES,
         hup = PACK_SIGNALLED_HUP,
         int = PACK_SIGNALLED_INT,
@@ -1233,7 +1276,7 @@ pub fn pull_clean_line(archive: &str) -> String {
 /// as a job of the hub's own, in the thread's folder, however the pack
 /// went.
 pub fn pack_clean_line(archive: &str) -> String {
-    format!("{}; rm -f -- \"$o\"/{a} \"$o\"/{a}.list \"$o\"/{a}.list.err \"$o\"/{a}.list.bad", pack_dir("exit 0"), a = sh_quote(archive))
+    format!("{}; rm -f -- \"$o\"/{a} \"$o\"/{a}.list \"$o\"/{a}.list.err \"$o\"/{a}.list.bad \"$o\"/{a}.list.drop", pack_dir("exit 0"), a = sh_quote(archive))
 }
 
 /// What a pack said once it packed: the archive's size, its SHA-256 (in
@@ -1993,6 +2036,8 @@ mod tests {
         // ... and that no `.git` goes with it (a script's `git` finds no
         // repository there), only `PILL_JOB_GIT_*` saying where it came from.
         assert!(sandbox.contains("no `.git`") && sandbox.contains("PILL_JOB_GIT_*"), "{sandbox}");
+        // ... nor a file named as a secret is, tracked by Git or not.
+        assert!(sandbox.contains(".npmrc"), "{sandbox}");
 
         let why = JobSandbox { upload: false, folder: Some("~/work/app".into()), ..JobSandbox::default() }.check_for(Some(SELF)).unwrap_err();
         assert_eq!(why, FOLDER_NOT_UPLOADED);
@@ -2956,8 +3001,172 @@ mod tests {
             let (code, out, err) = run_pack(&pack_line(Some(&root.to_string_lossy()), SELF, "sandbox-test.tgz"), &thread, &home, &dir.0.join("node"));
             let (_, _, archive) = pack_said(&out).unwrap_or_else(|| panic!("{folder}: {code:?} {err}"));
             assert_eq!(listed(&archive), kept, "{folder}");
+            // And said, by their names in the folder sent alone.
+            let mut said = left_out_said(&err);
+            said.sort();
+            let mut left: Vec<&str> = files.iter().copied().filter(|f| !kept.contains(f)).collect();
+            left.sort_unstable();
+            assert_eq!(said, left, "{folder}: {err}");
+            assert!(!err.contains(&*dir.0.to_string_lossy()), "{folder}: {err}");
             std::fs::remove_file(&archive).unwrap();
         }
+    }
+
+    /// The names a pack said it left out, of a line that names them all.
+    fn left_out_said(err: &str) -> Vec<String> {
+        let (count, names) = err.strip_suffix('\n').and_then(|line| line.split_once(" not sent: ")).unwrap_or_else(|| panic!("one line saying what was not sent: {err:?}"));
+        let names: Vec<String> = names.split(", ").map(str::to_owned).collect();
+        assert_eq!(count, if names.len() == 1 { "1 secret-named file was".to_owned() } else { format!("{} secret-named files were", names.len()) }, "{err:?}");
+        names
+    }
+
+    /// Packs `folder` under every shell here: the names its archive holds,
+    /// where in Git it was packed from and what the pack said on stderr,
+    /// the same under each.
+    fn packed_saying(dir: &Scratch, folder: &std::path::Path) -> (Vec<String>, Option<PackGit>, String) {
+        let (home, node) = (dir.0.join("home"), dir.0.join("node"));
+        std::fs::create_dir_all(&home).unwrap();
+        let mut seen = None;
+        for shell in shells() {
+            let (code, out, err) = run_pack_on(shell, &pack_line(Some(&folder.to_string_lossy()), SELF, "sandbox-job_SAID.tgz"), &dir.0, &home, &node);
+            let (_, _, archive) = pack_said(&out).unwrap_or_else(|| panic!("{shell}: {code:?} {err}"));
+            assert_eq!(code, Some(0), "{shell}: {err}");
+            let (_, packs) = node_folders(&node);
+            assert_eq!(names_in(&packs), ["sandbox-job_SAID.tgz"], "{shell}: only the archive is left");
+            let got = (listed(&archive), pack_git_said(&out), err);
+            std::fs::remove_file(&archive).unwrap();
+            if let Some(before) = &seen {
+                assert_eq!(&got, before, "{shell}");
+            }
+            seen = Some(got);
+        }
+        seen.expect("a shell")
+    }
+
+    /// A file named as a secret is never sent though Git tracks it, whatever
+    /// its case and wherever it is, and the pack says so: the working tree
+    /// is as clean as it was, so nothing else would tell the job that its
+    /// folder is not all of the tree `PILL_JOB_GIT_TREE` names. A folder
+    /// holding none says nothing.
+    #[test]
+    fn a_tracked_secret_named_file_is_left_out_and_said() {
+        if !has_git() {
+            return;
+        }
+        let dir = Scratch::new("left-out-said");
+        let repo = dir.0.join("repo");
+        dir.write("repo/package.json", b"{}");
+        dir.write("repo/sub/npmrc.md", b"x");
+        git_in(&repo, &["init", "-q"]);
+        let commit = |what: &str| {
+            git_in(&repo, &["add", "-A", "-f"]);
+            git_in(&repo, &["commit", "-q", "-m", what]);
+        };
+        commit("none");
+        let sent = ["package.json", "sub/npmrc.md"];
+        let (names, git, err) = packed_saying(&dir, &repo);
+        assert_eq!((names, err.as_str()), (sent.map(str::to_owned).to_vec(), ""), "nothing left out, nothing said");
+        assert!(!git.unwrap().dirty);
+
+        dir.write("repo/.npmrc", b"//registry.example.com/:_authToken=HUSH");
+        commit("one");
+        let (names, git, err) = packed_saying(&dir, &repo);
+        assert_eq!((names, err.as_str()), (sent.map(str::to_owned).to_vec(), "1 secret-named file was not sent: .npmrc\n"));
+        let git = git.unwrap();
+        assert_eq!((git.head, git.tree, git.dirty), (Some(git_in(&repo, &["rev-parse", "HEAD"])), Some(git_in(&repo, &["rev-parse", "HEAD^{tree}"])), false));
+
+        dir.write("repo/sub/.npmrc", b"x");
+        dir.write("repo/upper/.NPMRC", b"x");
+        commit("three");
+        let (names, git, err) = packed_saying(&dir, &repo);
+        assert_eq!((names, err.as_str()), (sent.map(str::to_owned).to_vec(), "3 secret-named files were not sent: .npmrc, sub/.npmrc, upper/.NPMRC\n"));
+        assert!(!git.unwrap().dirty);
+    }
+
+    /// Git lists a file in conflict once for each side of it: it is one file
+    /// left out.
+    #[test]
+    fn a_secret_named_file_in_conflict_is_said_once() {
+        if !has_git() {
+            return;
+        }
+        let dir = Scratch::new("left-out-conflict");
+        let repo = dir.0.join("repo");
+        dir.write("repo/a.txt", b"x");
+        dir.write("repo/.npmrc", b"base");
+        git_in(&repo, &["init", "-q"]);
+        git_in(&repo, &["checkout", "-q", "-b", "ours"]);
+        git_in(&repo, &["add", "-A", "-f"]);
+        git_in(&repo, &["commit", "-q", "-m", "base"]);
+        git_in(&repo, &["checkout", "-q", "-b", "theirs"]);
+        dir.write("repo/.npmrc", b"theirs");
+        git_in(&repo, &["commit", "-q", "-a", "-m", "theirs"]);
+        git_in(&repo, &["checkout", "-q", "ours"]);
+        dir.write("repo/.npmrc", b"ours");
+        git_in(&repo, &["commit", "-q", "-a", "-m", "ours"]);
+        let merged = std::process::Command::new("git").args(["-c", "user.name=pill", "-c", "user.email=pill@example.invalid", "merge", "-q", "theirs"]).current_dir(&repo).output().unwrap();
+        assert!(!merged.status.success(), "the merge conflicts");
+        assert_eq!(git_in(&repo, &["ls-files", "-u"]).lines().count(), 3, "listed once a side");
+        let (names, _, err) = packed_saying(&dir, &repo);
+        assert_eq!((names, err.as_str()), (vec!["a.txt".to_owned()], "1 secret-named file was not sent: .npmrc\n"));
+    }
+
+    /// Past five, the rest are counted; a name's control characters are
+    /// said as `?` and a long one is cut, never inside a character, so what
+    /// is said is one short line whatever the names are.
+    #[test]
+    #[cfg(unix)] // names other systems do not take
+    fn many_long_or_odd_secret_names_are_said_in_one_short_line() {
+        let dir = Scratch::new("left-out-many");
+        dir.write("many/a.txt", b"x");
+        for n in 1..=5 {
+            dir.write(&format!("many/d{n}/.npmrc"), b"x");
+        }
+        let (names, _, err) = packed_saying(&dir, &dir.0.join("many"));
+        assert_eq!(names, ["a.txt"]);
+        assert!(err.starts_with("5 secret-named files were not sent: ") && !err.contains("more)"), "{err}");
+        assert_eq!(left_out_said(&err).len(), 5, "{err}");
+        for n in 6..=12 {
+            dir.write(&format!("many/d{n}/.npmrc"), b"x");
+        }
+        let (names, _, err) = packed_saying(&dir, &dir.0.join("many"));
+        assert_eq!(names, ["a.txt"]);
+        assert!(err.starts_with("12 secret-named files were not sent: ") && err.ends_with(" (+7 more)\n"), "{err}");
+        assert_eq!((err.lines().count(), err.matches(".npmrc").count()), (1, 5), "{err}");
+
+        dir.write("odd/.ssh/a\u{1b}[31m\tb\u{7f}", b"x");
+        let (_, _, err) = packed_saying(&dir, &dir.0.join("odd"));
+        assert_eq!(err, "1 secret-named file was not sent: .ssh/a?[31m?b?\n");
+
+        // 120 bytes are said whole; past them, 117 at most and `...`.
+        dir.write(&format!("fits/.ssh/{}", "k".repeat(115)), b"x");
+        let (_, _, err) = packed_saying(&dir, &dir.0.join("fits"));
+        assert_eq!(err, format!("1 secret-named file was not sent: .ssh/{}\n", "k".repeat(115)));
+        dir.write(&format!("long/.ssh/{}", "k".repeat(116)), b"x");
+        let (_, _, err) = packed_saying(&dir, &dir.0.join("long"));
+        assert_eq!(err, format!("1 secret-named file was not sent: .ssh/{}...\n", "k".repeat(112)));
+        // `.ssh/k` and two-byte characters: byte 117 would be half of one.
+        dir.write(&format!("wide/.ssh/k{}", "é".repeat(70)), b"x");
+        let (_, _, err) = packed_saying(&dir, &dir.0.join("wide"));
+        assert_eq!(err, format!("1 secret-named file was not sent: .ssh/k{}...\n", "é".repeat(55)));
+    }
+
+    /// Pill's own housekeeping (a thread's harnesses' homes, the archives
+    /// made beside its files) is left out as ever and never said: only what
+    /// someone may have meant to send is.
+    #[test]
+    fn pills_own_files_are_left_out_unsaid() {
+        let dir = Scratch::new("left-out-own");
+        dir.write("work/a.txt", b"x");
+        dir.write("work/.pill/notes.md", b"x");
+        dir.write("work/.pill/sandbox-job_X.tgz", b"x");
+        dir.write("work/.pill-overlays/gemini-home/token.json", b"x");
+        dir.write("work/.pill-overlays/home/.npmrc", b"x");
+        let (names, _, err) = packed_saying(&dir, &dir.0.join("work"));
+        assert_eq!((names, err.as_str()), (vec![".pill/notes.md".to_owned(), "a.txt".to_owned()], ""));
+        dir.write("work/.netrc", b"x");
+        let (names, _, err) = packed_saying(&dir, &dir.0.join("work"));
+        assert_eq!((names, err.as_str()), (vec![".pill/notes.md".to_owned(), "a.txt".to_owned()], "1 secret-named file was not sent: .netrc\n"));
     }
 
     /// R3: the archive is capped as it is written: past the most, the pack
@@ -2995,7 +3204,7 @@ mod tests {
         assert!(err.contains("packs past 65536 bytes, the most a sandbox is sent"), "{err}");
         assert!(names_in(&packs).is_empty(), "nothing is left behind: {:?}", names_in(&packs));
         // A pack stopped before its own clean-up: the hub's removes all it wrote.
-        for name in ["sandbox-job_CAP.tgz", "sandbox-job_CAP.tgz.list", "sandbox-job_CAP.tgz.list.err", "sandbox-job_CAP.tgz.list.bad"] {
+        for name in ["sandbox-job_CAP.tgz", "sandbox-job_CAP.tgz.list", "sandbox-job_CAP.tgz.list.err", "sandbox-job_CAP.tgz.list.bad", "sandbox-job_CAP.tgz.list.drop"] {
             std::fs::write(packs.join(name), "x").unwrap();
         }
         let (code, _, err) = run_pack(&pack_clean_line("sandbox-job_CAP.tgz"), &thread, &home, &node);
@@ -3072,6 +3281,38 @@ mod tests {
                 assert_eq!(err, says, "{shell}: {what}: what tar said is what the pack says");
                 assert!(left.is_empty(), "{shell}: {what}: left {left:?}");
             }
+        }
+    }
+
+    /// ... and so is one whose folder holds a file left out for its name:
+    /// that is said only of a folder that was packed, never beside what
+    /// `tar` said of one that was not, which would read as another failure.
+    #[cfg(unix)]
+    #[test]
+    fn a_pack_whose_files_changed_is_told_apart_with_a_secret_named_file_there() {
+        let dir = Scratch::new("file-changed-secret");
+        dir.write("work/a.txt", b"x");
+        dir.write("work/.npmrc", b"x");
+        if has_git() {
+            let repo = dir.0.join("work");
+            git_in(&repo, &["init", "-q"]);
+            git_in(&repo, &["add", "-A", "-f"]);
+            git_in(&repo, &["commit", "-q", "-m", "a"]);
+        }
+        let changed = "tar: ./a.txt: file changed as we read it\n";
+        for shell in shells() {
+            for (exits, most, code) in [(1, SANDBOX_ARCHIVE_MOST, PACK_FILE_CHANGED), (2, SANDBOX_ARCHIVE_MOST, 1), (1, 4, PACK_REFUSED)] {
+                let fake = format!("printf 'half an archive'; printf '%s' {} >&2; exit {exits}", sh_quote(changed));
+                let (got, out, err, left) = packed_by(shell, &dir, "work", most, &fake, &[]);
+                assert_eq!((got, pack_said(&out)), (Some(code), None), "{shell}: {out} {err}");
+                assert!(!err.contains("secret-named"), "{shell}: {err}");
+                assert!(code == PACK_REFUSED || err == changed, "{shell}: {err}");
+                assert!(left.is_empty(), "{shell}: left {left:?}");
+            }
+            // Packed, `tar` saying something: both are said, one a line.
+            let (got, out, err, _) = packed_by(shell, &dir, "work", SANDBOX_ARCHIVE_MOST, "printf x; echo 'tar: a warning' >&2", &[]);
+            assert!(got == Some(0) && pack_said(&out).is_some(), "{shell}: {got:?} {err}");
+            assert_eq!(err, "tar: a warning\n1 secret-named file was not sent: .npmrc\n", "{shell}");
         }
     }
 
@@ -3750,5 +3991,10 @@ mod tests {
             assert!(re.contains(&name.replace('.', "\\.")), "{name} in {re}");
         }
         assert!(!re.contains('\''), "it is quoted whole for the shell");
+        assert_eq!(re, re.to_ascii_lowercase(), "paths are lowered before they are matched");
+        // What is left out unsaid is of what is left out, never more.
+        for quiet in quiet_secret_names_re().split("|(^|/)") {
+            assert!(re.contains(quiet), "{quiet} in {re}");
+        }
     }
 }
