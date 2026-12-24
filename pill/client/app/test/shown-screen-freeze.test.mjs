@@ -96,7 +96,7 @@ test("every screen reads its own part of the address from the screen shown, neve
   assert.match(files, /note=\{\(shownScreen\(\) as \{ note\?: string \}\)\.note \?\? null\}/);
   assert.match(files, /notesOpen=\{!!\(shownScreen\(\) as \{ note\?: string \}\)\.note\}/);
   assert.match(files, /\(\) => \(\{ up: upPlace\(\), at: shownPlace\(\) \}\),/);
-  assert.match(files, /if \(untrack\(place\)\.screen\.kind === "files"\) replacePlace\(/);
+  assert.match(files, /if \(untrack\(place\)\.screen\.kind !== "files"\) return;[\s\S]{0,500}?return closeTo\(from, gone\);\s*\}\s*replacePlace\(/, "neither the way back nor the swap once the live place has left Files");
   assert.match(files, /const now = untrack\(place\)\.screen;\s*if \(closed \|\| now\.kind !== "files"/);
   assert.match(files, /const setFileView = \(v: "expanded" \| "compare" \| null\) => \{\s*const sc = place\(\)\.screen;\s*if \(sc\.kind !== "files"\) return;/);
   // Settings: the page from the shown screen; the sidebar's list of areas stays on the live place, as the sidebar does.

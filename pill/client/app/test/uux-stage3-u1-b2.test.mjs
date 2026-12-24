@@ -432,7 +432,7 @@ test("M-1, M-3: the breakdown's swatches keep their own order; the choices last 
   assert.match(usage, /const opening = openingChoices\(leftWith, lastTraversalAt\(\), Date\.now\(\)\);/);
   assert.doesNotMatch(usage, /addEventListener\("popstate"/, "never a listener of its own: it would hear the step after the screen was drawn");
   const route = source("route.ts");
-  assert.match(route, /if \(pop\) \{\s*\/\/[^\n]*\n\s*traversedAt = Date\.now\(\);/, "stamped first thing at the popstate, before arrive() puts the screen up");
+  assert.match(route, /if \(pop\) \{\s*(?:\/\/[^\n]*\n\s*)*if \(!stepping\?\.reset\) traversedAt = Date\.now\(\);/, "stamped first thing at the popstate, before arrive() puts the screen up; never for a phone root's own step (#62368)");
   assert.match(route, /export function lastTraversalAt\(\): number \{\s*return traversedAt;\s*\}/);
   assert.match(usage, /tone: partTones\(\)\.get\(id\) \?\? 4/);
 });

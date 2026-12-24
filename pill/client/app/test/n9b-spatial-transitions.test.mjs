@@ -248,7 +248,7 @@ test("route: each move is said synchronously, before its screen is set, and the 
   assert.match(r, /toIsAncestor: isAncestor\(to, from\)/, "P1-1: by ancestry");
   for (const at of ["goUp(up);\n  return true;", "goUp(target, Math.max(k, 1));", "() => goUp(up)"]) assert.ok(r.includes(at), `M4: ${at}`);
   assert.match(r, /window\.addEventListener\("popstate", \(e\?: Event\) => applyLocation\(true, e\)\);/, "P2-1: the popstate tells its own event");
-  assert.match(r, /if \(pop\) \{\s*(?:\/\/[^\n]*\n\s*)*traversedAt = Date\.now\(\);\s*uaTransition = Boolean\(/, "P2-1: the popstate's own transition read (after the step's stamp, #45371)");
+  assert.match(r, /if \(pop\) \{\s*(?:\/\/[^\n]*\n\s*)*if \(!stepping\?\.reset\) traversedAt = Date\.now\(\);\s*uaTransition = Boolean\(/, "P2-1: the popstate's own transition read (after the step's stamp, #45371)");
   assert.match(r, /function landed\(\): void \{[^}]*norm\(location\.hash\) === shown\) \{\s*clearSwipeBackCommit\(\);\s*uaTransition = false;/, "M5: a step that changes no address leaves no mark armed");
   assert.match(r, /function putUp\(next: Place, step: number, at = cursor\): void \{[\s\S]*?navigated\(parse\(shown\), next, \{ step, at \}\);\s*show\(next\);\s*\}/, "a step, the browser's or the app's: said, then set");
   assert.match(r, /putUp\(next, step, was\);\s*uaTransition = false;\s*landed\(\);/, "the browser's lands with its screen");
