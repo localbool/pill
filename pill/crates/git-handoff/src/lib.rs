@@ -740,11 +740,11 @@ pub fn parse_ls_remote(text: &str, heads: bool, tags: bool) -> RemoteRefs {
 /// Origin's default branch as `refs` say it: none for an empty repository
 /// (no `HEAD` at all), and an error when its `HEAD` is at a commit but
 /// names no branch (a detached `HEAD`, or a server that sends no symref),
-/// so whatever must know it (a replace, a deletion, a worker's push)
-/// refuses rather than guesses.
+/// so whatever must know it (a push, a replace, a deletion, a handoff's
+/// tag) refuses rather than guesses.
 pub fn known_default(refs: &RemoteRefs) -> Result<Option<String>, String> {
     match (&refs.default_branch, &refs.head) {
-        (None, Some(_)) => Err("remote default branch could not be determined: origin's HEAD names no branch (a detached HEAD?), so nothing is replaced, deleted or pushed by a worker".into()),
+        (None, Some(_)) => Err("remote default branch could not be determined: origin's HEAD names no branch (a detached HEAD?), so nothing is pushed, tagged, replaced or deleted".into()),
         (default, _) => Ok(default.clone()),
     }
 }
@@ -2196,7 +2196,7 @@ impl Git {
         if candidates.is_empty() {
             return Ok(());
         }
-        let BundlePack { prerequisites, commits, parents, offset } = self.inspect_bundle_pack(root, bundle, tip)?;
+        let BundlePack { prerequisites, commits, parents, offset, .. } = self.inspect_bundle_pack(root, bundle, tip)?;
         let no_parents: Vec<String> = Vec::new();
         let parents_of = |c: &str| parents.get(c).unwrap_or(&no_parents);
         // Parents outside the bundle that `root` holds walkable: its
@@ -2301,20 +2301,12 @@ impl Git {
         if !listed.ok {
             return Err(format!("a bundle's pack could not be read: {}", said(&listed.stderr)));
         }
-        let commits: BTreeSet<String> = listed
-            .text()
-            .lines()
-            .filter_map(|line| {
-                let mut words = line.split_whitespace();
-                let (oid, kind) = (words.next()?, words.next()?);
-                (kind == "commit" && check_commit_sha(oid).is_ok()).then(|| oid.to_owned())
-            })
-            .collect();
+        let (commits, own) = listed_commits(&listed.text(), pack_object_count(bundle, offset)?)?;
         if !commits.contains(tip) {
             return Err("the bundle's pack does not hold its commit".into());
         }
         let parents = self.commit_parents(&scratch.0, &commits)?;
-        Ok(BundlePack { prerequisites, commits, parents, offset })
+        Ok(BundlePack { prerequisites, commits, own, parents, offset })
     }
 
     /// Each commit's raw parents (its `parent` lines), read in one
@@ -2596,24 +2588,166 @@ impl Git {
         Ok(())
     }
 
+    /// Whether `commit` is on origin as the cache last synced it
+    /// ([`Git::sync_cache`]): reached from a live `refs/remotes/origin/*`.
+    /// Never merely held: a sync prunes the refs origin dropped or moved but
+    /// leaves their commits in the cache's objects, so one from before
+    /// origin's history was replaced is still there ([`Git::has_commit`])
+    /// and must never go up again. A commit the cache lacks is not on it.
+    pub fn is_on_origin(&self, cache: &Path, commit: &str) -> Result<bool, String> {
+        check_commit_sha(commit)?;
+        if !self.has_commit(cache, commit) {
+            return Ok(false);
+        }
+        let ran = self.hub_git(cache, &["for-each-ref", "--count=1", &format!("--contains={commit}"), "refs/remotes/origin/"])?;
+        if !ran.ok {
+            return Err(format!("git for-each-ref failed: {}", said(&ran.stderr)));
+        }
+        Ok(!ran.line().is_empty())
+    }
+
+    /// Whether the cache holds any live branch of origin's, as last synced:
+    /// none for an empty repository alone. A ref git cannot read is an
+    /// error, never no branch.
+    fn has_origin_branches(&self, cache: &Path) -> Result<bool, String> {
+        self.live_ref(cache, "refs/remotes/origin/").map(|at| at.is_some())
+    }
+
+    /// The object the first ref `pattern` names (a whole ref, or everything
+    /// under a `<prefix>/`) is at: none only when git read the refs and
+    /// there is none. Unlike [`Git::resolve`], a git that fails, or that
+    /// passes over a broken ref (which it only warns of), is an error.
+    fn live_ref(&self, cache: &Path, pattern: &str) -> Result<Option<String>, String> {
+        let ran = self.hub_git(cache, &["for-each-ref", "--count=1", "--format=%(objectname) %(refname)", pattern])?;
+        let line = ran.line();
+        if !ran.ok || (line.is_empty() && !ran.stderr.trim().is_empty()) {
+            return Err(format!("git for-each-ref failed: {}", said(&ran.stderr)));
+        }
+        // Git takes a whole ref as a prefix too (`release` names `release/1`).
+        let Some((sha, name)) = line.split_once(' ') else { return Ok(None) };
+        if !pattern.ends_with('/') && name != pattern {
+            return Ok(None);
+        }
+        check_commit_sha(sha)?;
+        Ok(Some(sha.to_owned()))
+    }
+
+    /// Refuses `commit` unless all its history is that of origin's default
+    /// branch (`default_branch`, as origin named it, at its synced
+    /// `refs/remotes/origin/<default>`): they share a commit, and it brings
+    /// in no root commit the default branch does not have. So neither work
+    /// on a history origin has since replaced, nor a merge that joins such a
+    /// history to the new one, is put on origin whole by a push or a tag.
+    ///
+    /// Nothing to hold it to only while origin has no branch at all (an
+    /// empty repository's first push). An origin that has some, but names no
+    /// default branch or one the cache lacks (renamed meanwhile, or its
+    /// `HEAD` at a branch not made yet), is refused: never guessed.
+    pub fn check_shares_history_with_default(&self, cache: &Path, default_branch: Option<&str>, commit: &str) -> Result<(), String> {
+        check_commit_sha(commit)?;
+        if !self.has_origin_branches(cache)? {
+            return Ok(());
+        }
+        let Some(default) = default_branch else {
+            return Err("refused: origin has branches but names no default branch among them (its HEAD is at a branch it does not have), so whether this shares its history cannot be told; nothing was pushed — set origin's default branch to one it has, and push again".into());
+        };
+        let tracking = format!("refs/remotes/origin/{default}");
+        check_git_ref_name(&tracking)?;
+        let Some(at) = self.live_ref(cache, &tracking)? else {
+            return Err(format!("refused: origin's default branch `{default}` is not among its branches just fetched (renamed or deleted meanwhile?), so whether this shares its history cannot be told; nothing was pushed — push again"));
+        };
+        if !self.merge_bases(cache, &[commit, &at], false)?.is_empty() {
+            // One shared commit is not enough: a merge can join a whole
+            // other history to it, and that history's root comes with it.
+            let ran = self.hub_git(cache, &["rev-list", "--max-parents=0", commit, "--not", &at, "--"])?;
+            if !ran.ok {
+                return Err(format!("git rev-list failed: {}", said(&ran.stderr)));
+            }
+            let text = ran.text();
+            let Some(root) = text.lines().map(str::trim).find(|sha| !sha.is_empty()) else { return Ok(()) };
+            check_commit_sha(root)?;
+            return Err(format!(
+                "refused: commit {} joins an unrelated history (its root commit {}) to origin's default branch `{default}` (at {}), and would put all of it on origin; nothing was pushed — fetch origin's `{default}` with `git_fetch`, replay your own changes alone onto it (`git rebase --onto origin/{default} <old-base>` or `git cherry-pick`, never a merge of the old history), publish a new handoff, and push again",
+                &commit[..12],
+                &root[..12],
+                &at[..12]
+            ));
+        }
+        Err(format!(
+            "refused: commit {} shares no history with origin's default branch `{default}` (at {}); nothing was pushed — fetch origin's `{default}` with `git_fetch`, replay your changes onto it (`git rebase --onto origin/{default} <old-base>` or `git cherry-pick`), publish a new handoff, and push again",
+            &commit[..12],
+            &at[..12]
+        ))
+    }
+
     /// Takes a stored handoff bundle into the hub's cache, onto `into_ref`,
-    /// checking it carries `branch` at `expected`.
+    /// checking it carries `branch` at `expected`. The cache is synced
+    /// first: every commit the bundle is built on (its header's
+    /// prerequisites) must be on origin now ([`Git::is_on_origin`]), and
+    /// every other commit it would put there must be in its own pack. `git
+    /// bundle verify` and the fetch alone take either from whatever the
+    /// cache holds, commits origin no longer has among them. Refused, it
+    /// leaves no `into_ref`.
+    ///
+    /// A commit origin dropped that the bundle does carry reads as new work:
+    /// from a full checkout, or a shallow one a bridge gave it
+    /// ([`Git::build_bridge_for`] cuts from whatever the cache holds). Only
+    /// [`Git::check_shares_history_with_default`] refuses it then, and only
+    /// when it comes with a root commit of its own.
     pub fn import_bundle(&self, cache: &Path, bundle: &Path, branch: &str, into_ref: &str, expected: &str) -> Result<(), String> {
         check_git_ref_name(branch)?;
         check_git_ref_name(into_ref)?;
         check_commit_sha(expected)?;
-        let bundle = bundle.to_string_lossy().into_owned();
+        let taken = self.take_bundle(cache, bundle, branch, into_ref, expected);
+        if taken.is_err() {
+            let _ = self.delete_ref(cache, into_ref);
+        }
+        taken
+    }
+
+    /// [`Git::import_bundle`], its names checked; `into_ref` may be left
+    /// when it is refused.
+    fn take_bundle(&self, cache: &Path, bundle_file: &Path, branch: &str, into_ref: &str, expected: &str) -> Result<(), String> {
+        let (needs, _) = bundle_header(bundle_file)?;
+        let bundle = bundle_file.to_string_lossy().into_owned();
         let verified = self.hub_git(cache, &["bundle", "verify", &bundle])?;
         if !verified.ok {
             return Err(format!("the handoff's base is not on origin, so it cannot be pushed from the hub: {}", said(&verified.stderr)));
+        }
+        for need in unique(&needs) {
+            if !self.is_on_origin(cache, &need)? {
+                return Err(format!(
+                    "the handoff's base ({}) is not on origin: it is not on any branch on origin (stale in the hub's cache or on a tag alone), so it cannot be pushed from the hub: fetch origin's default branch with `git_fetch`, rebase or cherry-pick your changes onto it, publish again, and push",
+                    &need[..12]
+                ));
+            }
         }
         let fetched = self.hub_git(cache, &["fetch", "--no-tags", "--quiet", &bundle, &format!("+refs/heads/{branch}:{into_ref}")])?;
         if !fetched.ok {
             return Err(format!("the handoff could not be taken into the hub's cache: {}", said(&fetched.stderr)));
         }
-        match self.resolve(cache, into_ref) {
-            Some(sha) if sha == expected => Ok(()),
-            _ => Err("the handoff's bundle does not carry its commit".into()),
+        if self.resolve(cache, into_ref).as_deref() != Some(expected) {
+            return Err("the handoff's bundle does not carry its commit".into());
+        }
+        // A shallow publisher's commits name parents it never had, and a
+        // header may leave a prerequisite out: the fetch joins either to
+        // what the cache still holds of a history origin has replaced.
+        let new = self.hub_git(cache, &["rev-list", expected, "--not", "--remotes=origin", "--"])?;
+        if !new.ok {
+            return Err(format!("git rev-list failed: {}", said(&new.stderr)));
+        }
+        let text = new.text();
+        let new: Vec<&str> = text.lines().map(str::trim).filter(|sha| !sha.is_empty()).collect();
+        if new.is_empty() {
+            return Ok(());
+        }
+        let own = self.inspect_bundle_pack(cache, bundle_file, expected)?.own;
+        match new.iter().find(|sha| !own.contains(**sha)) {
+            None => Ok(()),
+            Some(stale) => Err(format!(
+                "the handoff is built on commit {}, which it does not carry and which is not on origin (only stale in the hub's cache), so it cannot be pushed from the hub: fetch origin's default branch with `git_fetch`, replay your own changes alone onto it (`git rebase --onto` or `git cherry-pick`, never a merge of the old history), publish again, and push",
+                stale.get(..12).unwrap_or(stale)
+            )),
         }
     }
 
@@ -2772,8 +2906,10 @@ impl Git {
     /// moved meanwhile is refused by origin itself. Never makes a branch,
     /// never a bare `--force`. With `no_ai_attribution`, every commit of
     /// its own not on the base is checked, origin's branch tip no
-    /// exception (it is being replaced). Origin already at `commit`, as
-    /// leased: nothing to do.
+    /// exception (it is being replaced). Never a commit sharing no history
+    /// with origin's default branch
+    /// ([`Git::check_shares_history_with_default`]; the cache synced first).
+    /// Origin already at `commit`, as leased: nothing to do.
     pub fn push_with_lease(&self, cache: &Path, remote: &Remote, commit: &str, remote_branch: &str, expected: &str, options: PushOptions) -> Result<Pushed, String> {
         check_commit_sha(commit)?;
         check_lease(expected)?;
@@ -2784,6 +2920,9 @@ impl Git {
         // Origin's own default branch, asked of origin: fail-closed.
         let default = self.remote_default_branch(cache, remote)?;
         let remote_branch = rewritable_branch(remote_branch, default.as_deref())?;
+        // First: on an unrelated history the commits at fault are mostly
+        // not the caller's to rewrite.
+        self.check_shares_history_with_default(cache, default.as_deref(), commit)?;
         if options.no_ai_attribution {
             self.no_ai_attribution_with(cache, commit, &remote_branch, false)?;
         }
@@ -2988,22 +3127,22 @@ impl Git {
     /// rewrites or deletes refuses rather than guesses; none when origin
     /// names none (an empty repository).
     pub fn remote_default_branch(&self, cache: &Path, remote: &Remote) -> Result<Option<String>, String> {
-        let refs = self.ls_remote(cache, remote, false, false).map_err(|why| format!("{why} (origin's default branch must be known before a branch is replaced or deleted)"))?;
+        let refs = self.ls_remote(cache, remote, false, false).map_err(|why| format!("{why} (origin's default branch must be known before a branch is replaced or deleted, or a handoff tagged)"))?;
         known_default(&refs)
     }
 
     /// Origin's default branch (as [`Git::remote_default_branch`] reads
     /// it, fail-closed) and the commit its `branch` is at (none: origin has
     /// no such branch), both from one `git ls-remote --symref -- <url> HEAD
-    /// refs/heads/<branch>`: what a worker's fast-forward reads of origin
-    /// before it pushes.
+    /// refs/heads/<branch>`: what a fast-forward reads of origin before it
+    /// pushes.
     pub fn remote_branch_state(&self, cache: &Path, remote: &Remote, branch: &str) -> Result<(Option<String>, Option<String>), String> {
         let wanted = format!("refs/heads/{branch}");
         check_git_ref_name(&wanted)?;
         self.ensure_cache(cache)?;
         let ran = self.read_remote(cache, remote, &["ls-remote", "--symref", "--", &remote.url, "HEAD", &wanted])?;
         if !ran.ok {
-            return Err(format!("the hub could not read {}: {} (origin's default branch must be known before a worker pushes)", git_url_without_credentials(&remote.url), said(&ran.stderr)));
+            return Err(format!("the hub could not read {}: {} (origin's default branch must be known before a push)", git_url_without_credentials(&remote.url), said(&ran.stderr)));
         }
         let refs = parse_ls_remote(&ran.text(), true, false);
         self.remember_default_branch(cache, refs.default_branch.as_deref());
@@ -4284,8 +4423,11 @@ pub type BundleHeader = (Vec<String>, Vec<(String, String)>);
 struct BundlePack {
     /// Its header's `-<sha>` lines.
     prerequisites: HashSet<String>,
-    /// Every commit in its pack.
+    /// Every commit in its pack, as indexed: its own, and any of the
+    /// repository's a delta in it is on.
     commits: BTreeSet<String>,
+    /// Those of them the bundle itself carries.
+    own: BTreeSet<String>,
     /// Each of those commits' raw parents.
     parents: HashMap<String, Vec<String>>,
     /// Where its pack starts in the file.
@@ -4360,6 +4502,47 @@ pub fn bundle_pack_offset(path: &Path) -> Result<u64, String> {
     Ok(offset)
 }
 
+/// How many objects the pack at `offset` in `path` says it holds, by its own
+/// header: `PACK`, a version (2 or 3) and the count, each number 4 bytes,
+/// big-endian.
+fn pack_object_count(path: &Path, offset: u64) -> Result<usize, String> {
+    let mut file = std::fs::File::open(path).map_err(|e| format!("the bundle: {e}"))?;
+    file.seek(SeekFrom::Start(offset)).map_err(|e| format!("the bundle: {e}"))?;
+    let mut header = [0u8; 12];
+    file.read_exact(&mut header).map_err(|_| "the bundle's pack has no whole header".to_owned())?;
+    let [b'P', b'A', b'C', b'K', 0, 0, 0, 2 | 3, count @ ..] = header else {
+        return Err("the bundle's pack is not one Git writes".into());
+    };
+    usize::try_from(u32::from_be_bytes(count)).map_err(|e| format!("the bundle's pack: {e}"))
+}
+
+/// The commits `git verify-pack -v` lists (`listing`) of a pack indexed
+/// with `--fix-thin`: all of them, and those among the `sent` objects the
+/// pack was sent with. `--fix-thin` puts the delta bases it took from the
+/// repository after those, so they are the first `sent` by offset: counted,
+/// never told by the file's length, which bytes after the pack would add to.
+/// Refused when an object's offset cannot be read, or fewer are listed.
+fn listed_commits(listing: &str, sent: usize) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
+    let mut objects: Vec<(u64, &str, bool)> = Vec::new();
+    for line in listing.lines() {
+        // `<oid> <type> <size> <size in the pack> <offset> [<depth> <base>]`,
+        // then lines that count them.
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let [oid, kind @ ("commit" | "tree" | "blob" | "tag"), ref rest @ ..] = words[..] else { continue };
+        if check_commit_sha(oid).is_err() {
+            continue;
+        }
+        let at = rest.get(2).and_then(|at| at.parse::<u64>().ok()).ok_or("git verify-pack said no offset for an object of the bundle's pack")?;
+        objects.push((at, oid, kind == "commit"));
+    }
+    if objects.len() < sent {
+        return Err(format!("the bundle's pack says it holds {sent} objects, and git lists {}", objects.len()));
+    }
+    objects.sort_unstable();
+    let commits_of = |objects: &[(u64, &str, bool)]| objects.iter().filter(|(_, _, commit)| *commit).map(|(_, oid, _)| (*oid).to_owned()).collect();
+    Ok((commits_of(&objects), commits_of(&objects[..sent])))
+}
+
 /// A set of commits a bridge carries, refused past `most` or empty.
 fn within(set: Vec<(String, Vec<String>)>, most: usize, full: bool) -> Result<Vec<(String, Vec<String>)>, String> {
     if set.len() > most {
@@ -4431,6 +4614,34 @@ fn os(args: &[&str]) -> Vec<OsString> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a pack was sent with is told by its count, in pack order: never a
+    /// base put after it, however the listing is sorted; and never guessed.
+    #[test]
+    fn a_packs_own_commits_are_the_first_it_says_it_holds() {
+        let (own, tree, base) = ("a".repeat(40), "b".repeat(40), "c".repeat(40));
+        let listing = format!("{base} commit 181 134 232\n{own} commit 187 220 12 1 {base}\n{tree} tree 30 40 150\nnon delta: 2 objects\nchain length = 1: 1 object\n/x/bundle.pack: ok\n");
+        let set = |of: &[&String]| of.iter().map(|sha| (*sha).clone()).collect::<BTreeSet<String>>();
+        assert_eq!(listed_commits(&listing, 2).unwrap(), (set(&[&own, &base]), set(&[&own])));
+        assert_eq!(listed_commits(&listing, 3).unwrap().1, set(&[&own, &base]), "one it was sent with is its own");
+        assert!(listed_commits(&listing, 4).unwrap_err().contains("says it holds 4 objects, and git lists 3"));
+        for broken in [format!("{tree} tree 30 40 x\n"), format!("{own} commit 187 220\n")] {
+            assert!(listed_commits(&broken, 1).unwrap_err().contains("no offset"), "{broken}");
+        }
+
+        let scratch = Scratch(std::env::temp_dir().join(unique_name("pill-gh-count-")));
+        std::fs::create_dir_all(&scratch.0).unwrap();
+        let file = scratch.0.join("pack");
+        let count = |bytes: &[u8]| {
+            std::fs::write(&file, [b"ab", bytes].concat()).unwrap();
+            pack_object_count(&file, 2)
+        };
+        assert_eq!(count(b"PACK\0\0\0\x02\0\0\x01\x02rest"), Ok(258));
+        assert_eq!(count(b"PACK\0\0\0\x03\0\0\0\x01"), Ok(1));
+        for bad in [&b"PACK\0\0\0\x04\0\0\0\x01"[..], b"PACK\x01\0\0\x02\0\0\0\x01", b"JUNK\0\0\0\x02\0\0\0\x01", b"PACK\0\0\0\x02\0\0\0", b""] {
+            assert!(count(bad).is_err(), "{bad:?}");
+        }
+    }
 
     #[test]
     fn errors_never_say_a_key() {

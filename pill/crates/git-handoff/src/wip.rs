@@ -398,7 +398,9 @@ impl Git {
     /// oldest on a straight run, so the push can stay a fast-forward; with a
     /// merge in it, from where the branch left its base (the newest of
     /// origin/main it holds, by its id), or its root; always from a real
-    /// revision in the branch's own history.
+    /// revision in the branch's own history. A branch that shares no
+    /// history with its base is told so, and to replay its own changes onto
+    /// it instead.
     /// Nothing is changed: the caller rewrites and pushes again.
     pub fn no_ai_attribution(&self, cache: &Path, commit: &str, branch: &str) -> Result<(), String> {
         self.no_ai_attribution_with(cache, commit, branch, true)
@@ -469,21 +471,41 @@ impl Git {
         };
         // Where the branch left its base (origin's own `branch` aside): the
         // nearest of its merge bases with them, a real commit.
-        let left_base = || {
-            bases[..own_bases].iter().filter_map(|b| self.merge_base(cache, commit, b)).reduce(|near, next| if self.is_ancestor(cache, &near, &next) { next } else { near })
-        };
-        let (from, whence) = match (from, base) {
-            (Some(from), _) => (from, format!("from the oldest of them, {}, keeping the commits before it as they are", short(&oldest))),
-            (None, Some(base)) => match left_base() {
-                Some(left) => (short(&left), format!("from {}, where the branch left {base}", short(&left))),
-                None => ("--root".to_owned(), "from the branch's root commit".to_owned()),
-            },
-            (None, None) => ("--root".to_owned(), "from the branch's root commit".to_owned()),
-        };
+        // A git that fails is said, never read as no history shared.
+        let mut left: Option<String> = None;
+        for base in &bases[..own_bases] {
+            if let Some(next) = self.merge_bases(cache, &[commit, base], false)?.into_iter().next() {
+                left = Some(match left {
+                    Some(near) if !self.is_ancestor(cache, &near, &next) => near,
+                    _ => next,
+                });
+            }
+        }
         let measured = match (base, on_landed) {
             (Some(base), _) => format!("not on {base}"),
             (None, true) => format!("not on origin's {branch} (origin has no non-wip branch to measure from, so the rest of the branch's history counts)"),
             (None, false) => "in the branch's history (origin has no non-wip branch to measure from, so all of it counts)".to_owned(),
+        };
+        let refused = format!(
+            "refused: {} commit(s) for {branch} {measured} carry AI attribution, and this repository has `no_ai_attribution` enabled in its project repository settings; nothing was pushed and no commit was changed:\n{}",
+            commits.len(),
+            shown.join("\n"),
+        );
+        // On no history of its base's (one origin has since replaced, say),
+        // all of it counts and most of it may not be the caller's: nothing
+        // of it is to be rewritten where it is.
+        if let (Some(base), None) = (base, &left) {
+            let onto = if base == "origin/main" { base } else { "origin/<its default branch>" };
+            return Err(format!(
+                "{refused}\n\
+                 The branch shares no common history with {base}, so do not rewrite it where it is: fetch origin's default branch with `git_fetch`, then replay your own changes alone onto it (`git rebase --onto {onto} <old-base>`, or `git cherry-pick` each), under your own (a person's) identity and with no AI trailer.\n  \
+                 Then publish the branch again and push it."
+            ));
+        }
+        let (from, whence) = match (from, base.zip(left)) {
+            (Some(from), _) => (from, format!("from the oldest of them, {}, keeping the commits before it as they are", short(&oldest))),
+            (None, Some((base, left))) => (short(&left), format!("from {}, where the branch left {base}", short(&left))),
+            (None, None) => ("--root".to_owned(), "from the branch's root commit".to_owned()),
         };
         let mut steps = vec!["set your own (a person's) identity (git config user.name / user.email), not an AI tool's".to_owned()];
         if found.iter().any(|u| u.what == "trailer") {
@@ -494,11 +516,9 @@ impl Git {
         }
         let steps: Vec<String> = steps.iter().enumerate().map(|(n, step)| format!("  {}. {step}", n + 1)).collect();
         Err(format!(
-            "refused: {} commit(s) for {branch} {measured} carry AI attribution, and this repository has `no_ai_attribution` enabled in its project repository settings; nothing was pushed and no commit was changed:\n{}\n\
+            "{refused}\n\
              To fix, rewrite them {whence}:\n{}\n  \
              Then publish the branch again and push it. branch_push only fast-forwards unless told to replace: if origin's {branch} already holds a commit you rewrote, pass `force_with_lease` (origin's commit there; never a protected or default branch), or push the rewritten commits to a new wip/<slug> branch instead.",
-            commits.len(),
-            shown.join("\n"),
             steps.join("\n"),
         ))
     }

@@ -64,6 +64,14 @@
 //!   whose own commits carry an AI trailer, author or committer
 //!   ([`pill_git_handoff::Git::no_ai_attribution`]): refused with each named
 //!   and how to rewrite them, nothing pushed and nothing kept.
+//! - **Never a history origin has replaced.** The cache keeps the commits
+//!   of branches origin dropped or rewrote. So a handoff pushed or tagged is
+//!   built on commits origin's branches reach now, carrying every other one
+//!   itself ([`pill_git_handoff::Git::import_bundle`]), and shares its
+//!   default branch's history, with no other joined to it by a merge
+//!   ([`pill_git_handoff::Git::check_shares_history_with_default`]), whoever
+//!   asks, a leased replace too; and a commit tagged by its id is on one of
+//!   those branches ([`pill_git_handoff::Git::is_on_origin`]).
 //! - **Any branch but a protected one.** A worker ([`PushPolicy::WipOnly`])
 //!   pushes `wip/<slug>` and any other unprotected branch (`feat/*`,
 //!   `fix/*`, ...): one it makes, or one its own line of work pushed
@@ -3336,6 +3344,7 @@ pub(crate) async fn fetch_with(flow: &Flow<'_>, args: &Value) -> Result<Value, S
             folder,
             origin_url: handoff.origin_url.as_deref(),
             unshallow: false,
+            bundle_stage: GitStageKind::Bundle,
         },
     )
     .await?;
@@ -3373,6 +3382,9 @@ pub(crate) struct Delivery<'d> {
     /// A shallow receiver is given its whole history and left with no
     /// shallow boundary ([`Git::build_unshallow_bridge`]).
     pub unshallow: bool,
+    /// What the bundle is staged on the machine as: its kind alone says how
+    /// large a staged file the machine takes, never what is done with it.
+    pub bundle_stage: GitStageKind,
 }
 
 /// How a bundle landed: the node's answer, how many commits a bridge
@@ -3435,7 +3447,7 @@ async fn checked_base(flow: &Flow<'_>, folder: Option<String>, base_commit: &str
 /// it can ([`Git::cache_can_build_bridge_for`]), and says so; else
 /// origin's own failure is said.
 pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivered, String> {
-    let Delivery { bundle, sha256, branch, commit, base_commit, needs, target, checkout, folder, origin_url, unshallow } = d;
+    let Delivery { bundle, sha256, branch, commit, base_commit, needs, target, checkout, folder, origin_url, unshallow, bundle_stage } = d;
     let (checked, folder) = checked_base(flow, folder, base_commit, &needs, origin_url).await?;
     // Unshallowing asked of a full checkout is nothing to do: it is
     // delivered as ever.
@@ -3577,7 +3589,7 @@ pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivere
             None => None,
         }
     };
-    let mut payload = send_file(|order| flow.ask(order), &flow.thread, GitStageKind::Bundle, bundle).await?;
+    let mut payload = send_file(|order| flow.ask(order), &flow.thread, bundle_stage, bundle).await?;
     if payload.sha256 != sha256 {
         return Err("the bundle changed on the hub while it was sent: fetch again".into());
     }
@@ -3615,6 +3627,30 @@ fn unshallow_most(url: &str) -> (usize, u64) {
     }
     let _ = url;
     (UNSHALLOW_COMMITS_MOST, GIT_HANDOFF_BRIDGE_MOST)
+}
+
+/// The most bytes the one commit `git_fetch` carries from `url` may take:
+/// past a handoff's ([`GIT_HANDOFF_BUNDLE_MOST`]), as a repository begun
+/// from one whole commit is.
+fn fetch_bundle_most(url: &str) -> u64 {
+    #[cfg(test)]
+    if let Some((most, _)) = tests::fetch_limits(url) {
+        return most;
+    }
+    let _ = url;
+    GIT_HANDOFF_BRIDGE_MOST
+}
+
+/// The bytes past which `git_fetch`'s bundle from `url` is staged as
+/// [`GitStageKind::BridgePack`]: the most a machine takes staged as
+/// [`GitStageKind::Bundle`].
+fn bundle_stage_threshold(url: &str) -> u64 {
+    #[cfg(test)]
+    if let Some((_, threshold)) = tests::fetch_limits(url) {
+        return threshold;
+    }
+    let _ = url;
+    GIT_HANDOFF_BUNDLE_MOST
 }
 
 /// The bridge [`deliver`] sends a shallow receiver asked to be unshallowed
@@ -3979,12 +4015,14 @@ pub(crate) async fn push_with(flow: &Flow<'_>, args: &Value, push_id: String) ->
         if sha256_file(&bundle)? != h.bundle_sha256 {
             return Err(format!("handoff {}'s bundle on the hub no longer matches what was published: publish it again", h.id));
         }
-        // A worker never moves origin's default branch, whatever it is
-        // called: asked of origin, refused when it cannot be. Its branch's
-        // tip read in the same one ls-remote, and not asked again.
-        let seen = if worker && leased.is_none() {
+        // Origin's default branch, asked of origin and refused when it
+        // cannot be: a worker never moves it, whatever it is called, and
+        // whoever pushes shares its history. The branch's own tip read in
+        // the same one ls-remote, and not asked again. (A replace reads both
+        // itself: `push_with_lease`.)
+        let (default, there) = if leased.is_none() {
             let (default, there) = git.remote_branch_state(&cache, &remote, &branch)?;
-            if is_protected_branch(&branch, default.as_deref()) {
+            if worker && is_protected_branch(&branch, default.as_deref()) {
                 return Err(refused_why(format!("`{branch}` is origin's default branch: {WIP_ONLY}"), None, capped));
             }
             if let (true, Some(there)) = (fresh_only, &there) {
@@ -3994,13 +4032,20 @@ pub(crate) async fn push_with(flow: &Flow<'_>, args: &Value, push_id: String) ->
                     hive_alone(capped, "moves it")
                 ));
             }
-            Some(there)
+            (default, there)
         } else {
-            None
+            (None, None)
         };
         git.sync_cache(&cache, &remote)?;
         let taken = format!("refs/pill/handoffs/{}", safe_part(&h.id));
-        let pushed = git.import_bundle(&cache, &bundle, &h.branch, &taken, &h.commit).and_then(|()| match (&leased, &built_on) {
+        // Its base on origin now, and its history origin's default
+        // branch's: never one origin has since replaced, which the cache
+        // may still hold.
+        let imported = git.import_bundle(&cache, &bundle, &h.branch, &taken, &h.commit).and_then(|()| match &leased {
+            None => git.check_shares_history_with_default(&cache, default.as_deref(), &h.commit),
+            Some(_) => Ok(()),
+        });
+        let pushed = imported.and_then(|()| match (&leased, &built_on) {
             // A worker replaces only what stands on its own last push.
             (Some(expected), Some(prior)) => lease_on(&git, &cache, &branch, prior, expected, capped).and_then(|()| git.push_with_lease(&cache, &remote, &h.commit, &branch, expected, push)),
             (Some(expected), None) => git.push_with_lease(&cache, &remote, &h.commit, &branch, expected, push),
@@ -4010,10 +4055,7 @@ pub(crate) async fn push_with(flow: &Flow<'_>, args: &Value, push_id: String) ->
             (None, Some(prior)) if !git.is_ancestor(&cache, &prior.new, &h.commit) => Err(format!("{} (not built on {})", another_line(&branch, prior, capped), &prior.new[..12])),
             // Absent a moment ago: made leased as absent, so a branch made
             // meanwhile is refused by origin, never moved on and taken.
-            (None, _) => match &seen {
-                Some(old) => git.push_fast_forward_seen(&cache, &remote, &h.commit, &branch, old.clone(), push),
-                None => git.push_fast_forward_with(&cache, &remote, &h.commit, &branch, push),
-            },
+            (None, _) => git.push_fast_forward_seen(&cache, &remote, &h.commit, &branch, there.clone(), push),
         });
         // The ref it was taken in under goes, whatever the push came to.
         let _ = git.delete_ref(&cache, &taken);
@@ -4357,7 +4399,7 @@ pub(crate) async fn git_fetch_with(flow: &Flow<'_>, args: &Value, reads_only: bo
     // cache held, which may be behind origin (a tag never moves again once
     // a node holds it): origin's failure is said instead.
     let origin_target = named_target.as_deref().filter(|target| needs_git_fetch_refs(target)).map(str::to_owned);
-    let (fetched, base, sha256, needs, stale) = {
+    let (fetched, base, sha256, needs, stale, bundle_stage) = {
         let lock = cache_lock(&cache);
         let _held = lock.lock().await;
         let (cache, out, carried, git) = (cache.clone(), bundle.0.clone(), carried.clone(), git_for(&remote.url));
@@ -4398,12 +4440,17 @@ pub(crate) async fn git_fetch_with(flow: &Flow<'_>, args: &Value, reads_only: bo
             let base = git.bundle_commit(&cache, &fetched.commit, &carried, &out)?;
             // Sized before a node is sent any of it, as a publish is.
             let bytes = std::fs::metadata(&out).map_err(|e| format!("the fetch's bundle: {e}"))?.len();
-            if bytes > GIT_HANDOFF_BUNDLE_MOST {
-                return Err(format!("origin's {} is one commit of {} MiB, over the {} MiB a fetch carries: fetch it with git where origin's key is", fetched.remote_ref, bytes >> 20, GIT_HANDOFF_BUNDLE_MOST >> 20));
+            let most = fetch_bundle_most(&remote.url);
+            if bytes > most {
+                return Err(format!("origin's {} is one commit of {} MiB, over the {} MiB a fetch carries: fetch it with git where origin's key is", fetched.remote_ref, bytes.div_ceil(1 << 20), most.div_ceil(1 << 20)));
             }
+            // Past what a machine takes staged as a handoff's bundle, staged
+            // as a bridge's pack: it opens either the same, so one from
+            // before a fetch carried this much takes it too.
+            let bundle_stage = if bytes > bundle_stage_threshold(&remote.url) { GitStageKind::BridgePack } else { GitStageKind::Bundle };
             let sha256 = sha256_file(&out)?;
             let needs = prerequisites_of(&out)?;
-            Ok((fetched, base, sha256, needs, stale))
+            Ok((fetched, base, sha256, needs, stale, bundle_stage))
         })
         .await?
     };
@@ -4420,7 +4467,7 @@ pub(crate) async fn git_fetch_with(flow: &Flow<'_>, args: &Value, reads_only: bo
     check_handoff_target_ref(&target)?;
     let delivered = deliver(
         flow,
-        Delivery { bundle: &bundle.0, sha256: &sha256, branch: &carried, commit: &fetched.commit, base_commit: &base, needs, target: &target, checkout, folder, origin_url: Some(&repo), unshallow },
+        Delivery { bundle: &bundle.0, sha256: &sha256, branch: &carried, commit: &fetched.commit, base_commit: &base, needs, target: &target, checkout, folder, origin_url: Some(&repo), unshallow, bundle_stage },
     )
     .await?;
     let applied = delivered.applied;
@@ -4473,11 +4520,12 @@ pub(crate) async fn git_fetch_with(flow: &Flow<'_>, args: &Value, reads_only: bo
 
 /// `git_tag`: origin's tags listed (a project's threads that push), or one
 /// pushed or deleted (the Hive alone, [`tag_gate`]). A push puts a new tag
-/// at a published handoff's commit (`handoff_id`) or one origin holds
-/// (`commit`), lightweight or annotated (`message`), never over one origin
-/// has; a deletion is leased to what it is at, or to `expected_sha`. A
-/// repository's `no_ai_attribution` holds the commit's history and the
-/// message ([`Git::push_tag`]).
+/// at a published handoff's commit (`handoff_id`), built on origin and
+/// sharing its default branch's history as a push's is, or at one on
+/// origin's branches now (`commit`), lightweight or annotated (`message`),
+/// never over one origin has; a deletion is leased to what it is at, or to
+/// `expected_sha`. A repository's `no_ai_attribution` holds the commit's
+/// history and the message ([`Git::push_tag`]).
 pub(crate) async fn tag_with(flow: &Flow<'_>, args: &Value) -> Result<Value, String> {
     let action = tag_gate(flow.policy, args).map_err(|why| tag_refused_why(why, None, flow.capped))?;
     if action == TagAction::List {
@@ -4532,25 +4580,26 @@ pub(crate) async fn tag_with(flow: &Flow<'_>, args: &Value) -> Result<Value, Str
     let pushed = blocking(move || {
         let git = hub_git();
         git.sync_cache(&cache, &remote)?;
-        let taken = match &bundle {
-            Some((path, h)) => {
-                if sha256_file(path)? != h.bundle_sha256 {
-                    return Err(format!("handoff {}'s bundle on the hub no longer matches what was published: publish it again", h.id));
-                }
-                let taken = format!("refs/pill/handoffs/{}", safe_part(&h.id));
-                git.import_bundle(&cache, path, &h.branch, &taken, &h.commit)?;
-                Some(taken)
+        let tagged = || git.push_tag(&cache, &remote, &named, &at, message.as_deref(), push);
+        let Some((path, h)) = &bundle else {
+            // On origin's branches now, never merely in the cache: it may
+            // hold a history origin has since replaced.
+            if !git.is_on_origin(&cache, &at)? {
+                return Err(format!("origin holds no commit {} on its branches: publish it and name `handoff_id`, or name a commit on origin", &at[..12]));
             }
-            None => None,
+            return tagged();
         };
-        let pushed = if git.has_commit(&cache, &at) {
-            git.push_tag(&cache, &remote, &named, &at, message.as_deref(), push)
-        } else {
-            Err(format!("origin holds no commit {} on its branches: publish it and name `handoff_id`, or name a commit on origin", &at[..12]))
-        };
-        if let Some(taken) = taken {
-            let _ = git.delete_ref(&cache, &taken);
+        if sha256_file(path)? != h.bundle_sha256 {
+            return Err(format!("handoff {}'s bundle on the hub no longer matches what was published: publish it again", h.id));
         }
+        let taken = format!("refs/pill/handoffs/{}", safe_part(&h.id));
+        let pushed = git
+            .import_bundle(&cache, path, &h.branch, &taken, &h.commit)
+            .and_then(|()| git.remote_default_branch(&cache, &remote))
+            .and_then(|default| git.check_shares_history_with_default(&cache, default.as_deref(), &at))
+            .and_then(|()| tagged());
+        // The ref it was taken in under goes, whatever the tag came to.
+        let _ = git.delete_ref(&cache, &taken);
         pushed
     })
     .await?;

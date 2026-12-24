@@ -7478,3 +7478,337 @@ async fn a_fetch_with_no_repo_is_of_the_repository_its_folder_is_a_checkout_of()
     let got = git_fetch_with(&project_flow(&store, &project, &only, &node, &beside, false, 8), &json!({ "branch": "main", "folder": "https" }), false, true).await.unwrap();
     assert_eq!((got["repo"].as_str(), asked().len()), (Some(proj), 1), "{got}");
 }
+
+// ------------------------------------------- an origin whose history is replaced
+
+/// The most a `git_fetch` from an origin carries, and the bytes past which
+/// it is staged as a bridge's pack, where a test sets them
+/// ([`fetch_bundle_most`], [`bundle_stage_threshold`]).
+static TEST_FETCH_LIMITS: OnceLock<Mutex<HashMap<String, (u64, u64)>>> = OnceLock::new();
+
+pub(super) fn fetch_limits(url: &str) -> Option<(u64, u64)> {
+    TEST_FETCH_LIMITS.get()?.lock().unwrap().get(url).copied()
+}
+
+/// From now on a `git_fetch` from `url` carries at most `most` bytes,
+/// staged as a bridge's pack past `threshold`.
+fn fetch_at_most(url: &str, most: u64, threshold: u64) {
+    TEST_FETCH_LIMITS.get_or_init(Default::default).lock().unwrap().insert(url.to_owned(), (most, threshold));
+}
+
+/// An [`EngineNode`] that keeps the kind each piece was staged as.
+struct KindNode<'n> {
+    node: &'n EngineNode,
+    kinds: Mutex<Vec<GitStageKind>>,
+}
+
+impl KindNode<'_> {
+    /// The kinds staged since last asked, each once.
+    fn staged(&self) -> Vec<GitStageKind> {
+        let mut kinds = std::mem::take(&mut *self.kinds.lock().unwrap());
+        kinds.dedup();
+        kinds
+    }
+}
+
+impl NodeLink for KindNode<'_> {
+    fn ask<'a>(&'a self, order: HubFrame) -> Pin<Box<dyn Future<Output = Result<NodeFrame, String>> + Send + 'a>> {
+        if let HubFrame::GitBundleStagePiece(piece) = &order {
+            self.kinds.lock().unwrap().push(piece.kind);
+        }
+        self.node.ask(order)
+    }
+}
+
+/// Origin's `main` replaced by one new root commit of the same files (and
+/// whatever `dev` has staged), as a repository begun afresh is: that
+/// commit.
+fn cut_over(dev: &Path) -> String {
+    sh(dev, &["checkout", "-q", "--orphan", "fresh"]);
+    sh(dev, &["commit", "-q", "-m", "v1.0.0"]);
+    sh(dev, &["push", "-q", "--force", "origin", "fresh:main"]);
+    sh(dev, &["rev-parse", "HEAD"])
+}
+
+/// What a cache holds under `refs/pill/handoffs/`: nothing, once a push or
+/// a tag is done with.
+fn taken_in(cache: &Path) -> String {
+    sh(cache, &["for-each-ref", "refs/pill/handoffs/"])
+}
+
+/// A `main` begun afresh from one commit larger than a handoff may be is
+/// still fetched into a checkout of the old history, staged as a bridge's
+/// pack (which a machine takes larger), and work rebased onto it; a handoff
+/// is staged as ever; and past what a fetch carries it is refused, saying
+/// how much that is.
+#[tokio::test]
+async fn git_fetch_brings_a_large_new_root_into_a_checkout_of_the_replaced_history() {
+    assert_eq!((fetch_bundle_most("https://example.com/a.git"), bundle_stage_threshold("https://example.com/a.git")), (GIT_HANDOFF_BRIDGE_MOST, GIT_HANDOFF_BUNDLE_MOST));
+    let tmp = Tmp::new();
+    let (bare, dev, a, b0) = lease_world(&tmp);
+    commit(&a, "x.txt", "x\n", "C1");
+    // Past what rides inline, so it is staged.
+    std::fs::write(dev.join("large.bin"), noise(700 << 10)).unwrap();
+    sh(&dev, &["add", "--", "large.bin"]);
+    let new0 = cut_over(&dev);
+    let url = file_url(&bare);
+    fetch_at_most(&url, 1 << 20, 1 << 10);
+
+    let thread = thread_n(60);
+    let scratch = tmp.0.join("node");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let engine = EngineNode { repos: HashMap::from([(thread.clone(), a.clone())]), dir: scratch, exports: Mutex::new(HashMap::new()), staged: Mutex::new(HashMap::new()) };
+    let node = KindNode { node: &engine, kinds: Mutex::default() };
+    let store = Arc::new(Store::open(&tmp.0.join("hub")).unwrap());
+    let origin = LocalOrigin(bare.clone());
+    let project: ProjectId = "prj_01JD0000000000000000000001".parse().unwrap();
+    let w = |now: i64| Flow { store: store.clone(), project: project.clone(), thread: thread.clone(), policy: PushPolicy::WipOnly, parent: None, claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now, node: &node, remotes: &origin };
+
+    let got = git_fetch_with(&w(1), &json!({}), false, true).await.unwrap();
+    assert_eq!((got["target_ref"].as_str(), got["commit"].as_str(), got["bridged"].as_bool()), (Some("refs/remotes/origin/main"), Some(new0.as_str()), Some(false)), "{got}");
+    assert_eq!(node.staged(), [GitStageKind::BridgePack]);
+    assert_eq!(sh(&a, &["rev-parse", "refs/remotes/origin/main"]), new0);
+    sh(&a, &["rebase", "-q", "--onto", "refs/remotes/origin/main", &b0, "feat/x"]);
+    assert_eq!(sh(&a, &["rev-parse", "feat/x~1"]), new0);
+    assert_eq!(sh(&a, &["diff", "--name-only", "refs/remotes/origin/main..feat/x"]), "x.txt");
+
+    // Within what a machine takes as a bundle: staged as one.
+    fetch_at_most(&url, 1 << 20, 1 << 20);
+    git_fetch_with(&w(2), &json!({}), false, true).await.unwrap();
+    assert_eq!(node.staged(), [GitStageKind::Bundle]);
+
+    // A handoff, whatever a fetch may carry: as a bundle.
+    fetch_at_most(&url, 1 << 20, 1 << 10);
+    std::fs::write(a.join("mine.bin"), noise(600 << 10)).unwrap();
+    sh(&a, &["add", "--", "mine.bin"]);
+    sh(&a, &["commit", "-q", "-m", "C2"]);
+    publish_with(&w(3), &json!({}), "gho_l".into()).await.unwrap();
+    fetch_with(&w(4), &json!({ "handoff": "gho_l" })).await.unwrap();
+    assert_eq!(node.staged(), [GitStageKind::Bundle]);
+
+    // Past what a fetch carries: nothing sent.
+    std::fs::write(dev.join("larger.bin"), noise(3 << 20)).unwrap();
+    sh(&dev, &["add", "--", "larger.bin"]);
+    sh(&dev, &["commit", "-q", "-m", "too large"]);
+    sh(&dev, &["push", "-q", "origin", "fresh:main"]);
+    let why = git_fetch_with(&w(5), &json!({}), false, true).await.unwrap_err();
+    assert!(why.contains("origin's refs/heads/main is one commit of") && why.contains("over the 1 MiB a fetch carries"), "{why}");
+    // Rounded up: a little past the most never reads as the most.
+    fetch_at_most(&url, 2 << 20, 1 << 10);
+    std::fs::write(dev.join("just-over.bin"), noise((2 << 20) + 1024)).unwrap();
+    sh(&dev, &["checkout", "-q", "--orphan", "just-over"]);
+    sh(&dev, &["rm", "-q", "-rf", "--cached", "."]);
+    sh(&dev, &["add", "--", "just-over.bin"]);
+    sh(&dev, &["commit", "-q", "-m", "just over"]);
+    sh(&dev, &["push", "-q", "origin", "just-over"]);
+    let why = git_fetch_with(&w(6), &json!({ "branch": "just-over" }), false, true).await.unwrap_err();
+    assert!(why.contains("one commit of 3 MiB, over the 2 MiB a fetch carries"), "{why}");
+    assert!(node.staged().is_empty());
+    assert_eq!(sh(&a, &["rev-parse", "refs/remotes/origin/main"]), new0);
+}
+
+/// Work built on a history origin has since replaced never goes up from the
+/// hub's cache, which still holds that history: not as a new branch, a
+/// replace or a tag, a worker's or the Hive's, nor once a stray branch puts
+/// the old history back on origin. Rebased onto the new `main`, it does.
+#[tokio::test]
+async fn work_on_a_replaced_history_is_never_pushed_or_tagged_until_it_is_rebased() {
+    let tmp = Tmp::new();
+    let (bare, dev, a, b0) = lease_world(&tmp);
+    let (worker, hive) = (thread_n(61), thread_n(62));
+    let scratch = tmp.0.join("node");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let repos = [&worker, &hive].into_iter().map(|t| (t.clone(), a.clone())).collect();
+    let node = EngineNode { repos, dir: scratch, exports: Mutex::new(HashMap::new()), staged: Mutex::new(HashMap::new()) };
+    let store = Arc::new(Store::open(&tmp.0.join("hub")).unwrap());
+    let origin = LocalOrigin(bare.clone());
+    let project: ProjectId = "prj_01JD0000000000000000000001".parse().unwrap();
+    let w = |now: i64| flow_of(&store, &project, &origin, &node, &worker, false, now);
+    let h = |now: i64| flow_of(&store, &project, &origin, &node, &hive, true, now);
+    let cache = store.cache_path(project.as_str(), &file_url(&bare));
+    let git = Git::default();
+
+    // Before: a push and a tag at an old commit both go up, the cache warm.
+    let c1 = commit(&a, "x.txt", "x\n", "C1");
+    publish_with(&w(1), &json!({}), "gho_before".into()).await.unwrap();
+    push_with(&w(2), &json!({ "handoff": "gho_before", "remote_branch": "wip/before" }), "ghp_0".into()).await.unwrap();
+    tag_with(&h(2), &json!({ "action": "push", "tag": "snap-before", "commit": c1 })).await.unwrap();
+    let c2 = commit(&a, "x.txt", "x\ny\n", "C2");
+    publish_with(&w(3), &json!({}), "gho_old".into()).await.unwrap();
+
+    let new0 = cut_over(&dev);
+    sh(&dev, &["push", "-q", "origin", "--delete", "wip/before", "snap-before"]);
+
+    // Fast-forwards of branches yet to be made.
+    let why = push_with(&w(4), &json!({ "handoff": "gho_old", "remote_branch": "wip/w" }), "ghp_no".into()).await.unwrap_err();
+    assert!(why.contains("not on origin"), "{why}");
+    let why = push_with(&h(4), &json!({ "handoff": "gho_old", "remote_branch": "wip/h" }), "ghp_no".into()).await.unwrap_err();
+    assert!(why.contains("not on origin"), "{why}");
+    assert!(git.has_commit(&cache, &b0) && git.has_commit(&cache, &c1), "the cache still holds the old history");
+    // Tags: at an old commit, and at the old handoff.
+    for commit in [&b0, &c1] {
+        let why = tag_with(&h(5), &json!({ "action": "push", "tag": "snap-old", "commit": commit })).await.unwrap_err();
+        assert!(why.contains("origin holds no commit"), "{why}");
+    }
+    let why = tag_with(&h(5), &json!({ "action": "push", "tag": "snap-old", "handoff_id": "gho_old" })).await.unwrap_err();
+    assert!(why.contains("not on origin"), "{why}");
+    assert_eq!(taken_in(&cache), "");
+    assert_eq!(sh(&bare, &["for-each-ref", "--format=%(refname)"]), "refs/heads/main");
+
+    // Fetched, rebased, published again: pushed, and tagged.
+    git_fetch_with(&w(6), &json!({}), false, true).await.unwrap();
+    sh(&a, &["rebase", "-q", "--onto", "refs/remotes/origin/main", &b0, "feat/x"]);
+    let clean = sh(&a, &["rev-parse", "HEAD"]);
+    publish_with(&w(7), &json!({}), "gho_new".into()).await.unwrap();
+    push_with(&w(8), &json!({ "handoff": "gho_new", "remote_branch": "wip/w" }), "ghp_1".into()).await.unwrap();
+    push_with(&h(8), &json!({ "handoff": "gho_new", "remote_branch": "wip/h" }), "ghp_2".into()).await.unwrap();
+    tag_with(&h(8), &json!({ "action": "push", "tag": "snap-new", "handoff_id": "gho_new" })).await.unwrap();
+    tag_with(&h(8), &json!({ "action": "push", "tag": "snap-root", "commit": new0 })).await.unwrap();
+    assert_eq!((on_origin(&bare, "wip/w"), on_origin(&bare, "wip/h")), (Some(clean.clone()), Some(clean.clone())));
+    assert_eq!((tag_on(&bare, "snap-new"), tag_on(&bare, "snap-root")), (Some(clean.clone()), Some(new0)));
+
+    // Replaces of them, leased right; then all of it again with the old
+    // history on origin under a stray branch, which `main` never shared.
+    for (now, stray, said) in [(9, false, "not on origin"), (10, true, "shares no history with origin's default branch `main`")] {
+        if stray {
+            sh(&dev, &["push", "-q", "origin", &format!("{b0}:refs/heads/wip/stray")]);
+            for (flow, branch) in [(w(now), "wip/w2"), (h(now), "wip/h2")] {
+                let why = push_with(&flow, &json!({ "handoff": "gho_old", "remote_branch": branch }), "ghp_no".into()).await.unwrap_err();
+                assert!(why.contains(said), "{branch}: {why}");
+                assert_eq!(on_origin(&bare, branch), None);
+            }
+            let why = tag_with(&h(now), &json!({ "action": "push", "tag": "snap-old", "handoff_id": "gho_old" })).await.unwrap_err();
+            assert!(why.contains(said), "{why}");
+        }
+        for (flow, branch) in [(w(now), "wip/w"), (h(now), "wip/h")] {
+            let why = push_with(&flow, &json!({ "handoff": "gho_old", "remote_branch": branch, "force_with_lease": clean }), "ghp_no".into()).await.unwrap_err();
+            assert!(why.contains(said), "{branch}: {why}");
+            assert_eq!(on_origin(&bare, branch).as_deref(), Some(clean.as_str()), "left as it was");
+        }
+    }
+    assert_eq!(tag_on(&bare, "snap-old"), None);
+    assert!(!git.has_commit(&bare, &c2), "origin was never sent the old work");
+    assert_eq!(taken_in(&cache), "", "nothing taken in is left");
+
+    // Origin's `HEAD` at a branch it does not have, as an empty origin's is:
+    // it is not empty, so nothing goes up unchecked.
+    sh(&bare, &["symbolic-ref", "HEAD", "refs/heads/unborn"]);
+    for flow in [w(11), h(11)] {
+        let why = push_with(&flow, &json!({ "handoff": "gho_new", "remote_branch": "wip/unborn" }), "ghp_no".into()).await.unwrap_err();
+        assert!(why.contains("names no default branch"), "{why}");
+    }
+    let why = tag_with(&h(11), &json!({ "action": "push", "tag": "snap-unborn", "handoff_id": "gho_new" })).await.unwrap_err();
+    assert!(why.contains("names no default branch"), "{why}");
+    assert_eq!((on_origin(&bare, "wip/unborn"), tag_on(&bare, "snap-unborn"), taken_in(&cache)), (None, None, String::new()));
+
+    // Origin's `HEAD` naming no branch: no telling what a push must share,
+    // so the Hive's is refused as a worker's is.
+    sh(&bare, &["update-ref", "--no-deref", "HEAD", &clean]);
+    for flow in [w(11), h(11)] {
+        let why = push_with(&flow, &json!({ "handoff": "gho_new", "remote_branch": "wip/detached" }), "ghp_no".into()).await.unwrap_err();
+        assert!(why.contains("could not be determined"), "{why}");
+    }
+    assert_eq!(on_origin(&bare, "wip/detached"), None);
+}
+
+/// Old work with origin's new `main` merged into it, fetched, merged and
+/// published as an agent would, puts none of the old history on origin: not
+/// what only the hub's cache still holds (a shallow checkout's), nor what
+/// the handoff carries itself (a full one's); and by no way up. The work
+/// alone, replayed onto the new `main`, goes.
+///
+/// A `main` rewritten above a root it keeps is told apart only while the
+/// checkout lacks what was dropped: fetched with git itself here, as
+/// `git_fetch` bridges a shallow checkout with it from the hub's cache, and
+/// a handoff that carries it reads as new work
+/// ([`pill_git_handoff::Git::import_bundle`]).
+#[tokio::test]
+async fn old_work_merged_with_the_new_main_never_brings_the_old_history_up() {
+    for afresh in [true, false] {
+        let tmp = Tmp::new();
+        let (bare, dev, _, b0) = lease_world(&tmp);
+        // A secret put in and taken out again, before origin is replaced.
+        let secret = commit(&dev, "secret.txt", "hunter2\n", "secret in");
+        sh(&dev, &["rm", "-q", "secret.txt"]);
+        sh(&dev, &["commit", "-q", "-m", "secret out"]);
+        sh(&dev, &["push", "-q", "origin", "main"]);
+        let work = tmp.0.join("work");
+        let clone = |name: &str, depth: &[&str]| {
+            let (at, url) = (work.join(name), file_url(&bare));
+            let mut args = vec!["clone", "-q"];
+            args.extend(depth);
+            args.extend([url.as_str(), at.to_str().unwrap()]);
+            sh(&work, &args);
+            at
+        };
+        let mut checkouts = vec![(thread_n(63), clone("shallow", &["--depth=1"]), "not on origin")];
+        if afresh {
+            checkouts.push((thread_n(64), clone("full", &[]), "joins an unrelated history"));
+        }
+        let hive = thread_n(65);
+        let scratch = tmp.0.join("node");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let repos = checkouts.iter().map(|(thread, at, _)| (thread.clone(), at.clone())).chain([(hive.clone(), dev.clone())]).collect();
+        let node = EngineNode { repos, dir: scratch, exports: Mutex::new(HashMap::new()), staged: Mutex::new(HashMap::new()) };
+        let store = Arc::new(Store::open(&tmp.0.join("hub")).unwrap());
+        let origin = LocalOrigin(bare.clone());
+        let project: ProjectId = "prj_01JD0000000000000000000001".parse().unwrap();
+        let cache = store.cache_path(project.as_str(), &file_url(&bare));
+        let git = Git::default();
+        let h = |now: i64| flow_of(&store, &project, &origin, &node, &hive, true, now);
+
+        // The cache warm on the old history; then origin forgets it.
+        git_fetch_with(&h(1), &json!({}), false, true).await.unwrap();
+        let new = if afresh {
+            cut_over(&dev)
+        } else {
+            sh(&dev, &["checkout", "-q", "-b", "fresh", &b0]);
+            let new = commit(&dev, "new.txt", "new\n", "N");
+            sh(&dev, &["push", "-q", "--force", "origin", "fresh:main"]);
+            new
+        };
+        sh(&dev, &["push", "-q", "origin", "fresh:wip/lease"]);
+        sh(&bare, &["gc", "-q", "--prune=now"]);
+        assert!(git.has_commit(&cache, &secret) && !git.has_commit(&bare, &secret));
+
+        for (nth, (thread, at, said)) in checkouts.iter().enumerate() {
+            let w = |now: i64| flow_of(&store, &project, &origin, &node, thread, false, now);
+            sh(at, &["checkout", "-q", "-b", "feat/m"]);
+            let mine = commit(at, "work.txt", "work\n", "work");
+            if afresh {
+                git_fetch_with(&w(2), &json!({}), false, true).await.unwrap();
+            } else {
+                sh(at, &["fetch", "-q", "origin"]);
+                assert!(!git.has_commit(at, &secret));
+            }
+            sh(at, &["merge", "-q", "--allow-unrelated-histories", "-m", "merge main", "refs/remotes/origin/main"]);
+            let id = format!("gho_m{thread}");
+            let published = publish_with(&w(3), &json!({}), id.clone()).await.unwrap();
+            assert_eq!(published["base_commit"].as_str(), Some(new.as_str()), "{published}");
+
+            let ways = [
+                push_with(&w(4), &json!({ "handoff": id, "remote_branch": "wip/w" }), "ghp_no".into()).await,
+                push_with(&h(4), &json!({ "handoff": id, "remote_branch": "wip/h" }), "ghp_no".into()).await,
+                push_with(&h(4), &json!({ "handoff": id, "remote_branch": "wip/lease", "force_with_lease": new }), "ghp_no".into()).await,
+                tag_with(&h(4), &json!({ "action": "push", "tag": "snap-m", "handoff_id": id })).await,
+            ];
+            for (way, done) in ["a worker's push", "the Hive's", "a replace", "a tag"].into_iter().zip(ways) {
+                let why = done.unwrap_err();
+                assert!(why.contains(said), "afresh {afresh}, {way}: {why}");
+            }
+            assert_eq!(taken_in(&cache), "", "nothing taken in is left");
+            assert_eq!(sh(&bare, &["for-each-ref", "--format=%(refname) %(objectname)"]), format!("refs/heads/main {new}\nrefs/heads/wip/lease {new}"));
+            assert!(!git.has_commit(&bare, &secret) && !git.has_commit(&bare, &mine), "origin was sent none of it");
+
+            // Its own change alone, on the new main.
+            sh(at, &["checkout", "-q", "-B", "feat/m", "refs/remotes/origin/main"]);
+            sh(at, &["cherry-pick", &mine]);
+            let (clean, branch) = (format!("gho_c{thread}"), format!("wip/clean-{nth}"));
+            publish_with(&w(5), &json!({}), clean.clone()).await.unwrap();
+            push_with(&w(6), &json!({ "handoff": clean, "remote_branch": branch }), format!("ghp_c{nth}")).await.unwrap();
+            assert_eq!(on_origin(&bare, &branch), Some(sh(at, &["rev-parse", "HEAD"])));
+            sh(&dev, &["push", "-q", "origin", "--delete", &branch]);
+        }
+        assert!(!git.has_commit(&bare, &secret));
+    }
+}

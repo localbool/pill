@@ -483,6 +483,51 @@ fn with_no_base_at_all_the_whole_history_counts_and_merged_history_is_rewritten_
     assert!(!why.contains("rebase -i this") && !why.contains("rebase -i origin's"), "{why}");
 }
 
+/// A branch on a history its base never had (origin's `main` begun afresh,
+/// say) is told to replay its own changes onto the base, never to rewrite
+/// what is mostly not its own from its root or its oldest commit at fault:
+/// on a straight run, over a merge, and with no `main` to name.
+#[test]
+fn a_branch_sharing_no_history_with_its_base_is_told_to_replay_onto_it_never_to_rewrite_its_root() {
+    let w = World::new("disjoint");
+    let old = sh(&w.dev, &["rev-parse", "main"]);
+    let at_fault = sh(&w.dev, &["rev-parse", "main~1"]);
+    sh(&w.dev, &["checkout", "-q", "-b", "feat/straight"]);
+    let straight = commit(&w.dev, "mine.txt", "feat: mine");
+    sh(&w.dev, &["checkout", "-q", "main"]);
+    let (_, _, merged) = merged_pair(&w.dev);
+    sh(&w.dev, &["checkout", "-q", "--orphan", "fresh", "main"]);
+    sh(&w.dev, &["commit", "-q", "-m", "v1.0.0"]);
+    let new = sh(&w.dev, &["rev-parse", "HEAD"]);
+    sh(&w.dev, &["push", "-q", "--force", "origin", "fresh:main", "fresh:wip/mine"]);
+    w.sync();
+    w.take("feat/straight");
+    w.take("feat/x");
+    for (commit, base, onto) in [(&straight, "origin/main", "origin/main"), (&merged, "origin/main", "origin/main"), (&merged, "origin's non-wip branches", "origin/<its default branch>")] {
+        if base != "origin/main" {
+            sh(&w.dev, &["push", "-q", "origin", "fresh:trunk"]);
+            sh(&w.bare, &["symbolic-ref", "HEAD", "refs/heads/trunk"]);
+            sh(&w.bare, &["update-ref", "-d", "refs/heads/main"]);
+            w.sync();
+        }
+        let why = w.push(commit, "wip/feat-x").unwrap_err();
+        assert!(why.contains(&format!("not on {base} carry AI attribution")) && why.contains(&at_fault[..12]), "{why}");
+        assert!(why.contains(&format!("shares no common history with {base}")) && why.contains("`git_fetch`") && why.contains(&format!("`git rebase --onto {onto} <old-base>`")) && why.contains("`git cherry-pick`"), "{why}");
+        assert!(!why.contains("--root") && !why.contains("rebase -i") && !why.contains("--exec"), "{why}");
+        assert_eq!(w.on_origin("wip/feat-x"), None);
+        // A replace says the unrelated history alone, before any commit's
+        // attribution.
+        let why = w.git.push_with_lease(&w.cache, &local(&w.bare), commit, "wip/mine", &new, PushOptions { no_ai_attribution: true }).unwrap_err();
+        assert!(why.contains("shares no history with origin's default branch") && !why.contains("AI attribution"), "{why}");
+        assert_eq!(w.on_origin("wip/mine").as_deref(), Some(new.as_str()));
+    }
+    // As told: only its own change, on the new main, with nothing at fault.
+    sh(&w.dev, &["rebase", "-q", "--onto", "fresh", &old, "feat/straight"]);
+    let replayed = sh(&w.dev, &["rev-parse", "HEAD"]);
+    w.take("feat/straight");
+    assert_eq!(w.push(&replayed, "wip/feat-x"), Ok(true));
+}
+
 /// The rule holds for every way the hub moves origin: a lease-guarded
 /// replace of an unprotected branch that is no `wip/<slug>` (a pull
 /// request's), and a tag, its commit's own history and its message both.

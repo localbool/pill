@@ -4142,3 +4142,417 @@ fn a_detached_commits_bundle_runs_none_of_the_users_hooks() {
     let found = git.list_checkpoint_candidates(&repo, &tmp.0).unwrap();
     kept_and_restored(&git, &tmp, &bare, &repo, &found.branches[0]);
 }
+
+// ------------------------------------------- an origin whose history is replaced
+
+/// Origin's `main` replaced by one new root commit of the same files, as a
+/// repository begun afresh is: that commit.
+fn cut_over(dev: &Path) -> String {
+    sh(dev, &["checkout", "-q", "--orphan", "fresh", "main"]);
+    sh(dev, &["commit", "-q", "-m", "v1.0.0"]);
+    sh(dev, &["push", "-q", "--force", "origin", "fresh:main"]);
+    sh(dev, &["rev-parse", "HEAD"])
+}
+
+/// A cache warm from before origin's history was replaced still holds the
+/// old commits: none counts as on origin, no handoff built on one is taken
+/// in, and none (nor any other unrelated history) replaces a branch, even
+/// once a stray branch puts the old history back on origin. The same work
+/// replayed onto the new root goes up; so does an empty origin's first push.
+#[test]
+fn a_history_origin_replaced_never_goes_up_again_from_a_warm_cache() {
+    let tmp = Dir::new("cutover");
+    let git = Git::default();
+    let (bare, dev, old0) = origin(&tmp);
+    let remote = local(&bare);
+    let cache = tmp.at("hub/cache.git");
+    git.sync_cache(&cache, &remote).unwrap();
+    // As `git_fetch` leaves it: a ref of the cache's own at the old main, so
+    // `git bundle verify` finds the old history connected.
+    git.fetch_origin_ref(&cache, &remote, Some("main"), None).unwrap();
+    assert!(git.is_on_origin(&cache, &old0).unwrap());
+
+    sh(&dev, &["checkout", "-q", "-b", "feat/old"]);
+    let old1 = commit_file(&dev, "work.txt", "work\n", "work");
+    let old_bundle = tmp.at("old.bundle");
+    assert_eq!(export(&git, &dev, None, &old_bundle).base_commit, old0);
+
+    sh(&dev, &["checkout", "-q", "main"]);
+    let new0 = cut_over(&dev);
+    git.sync_cache(&cache, &remote).unwrap();
+    assert!(git.has_commit(&cache, &old0), "a sync leaves the old objects");
+    assert!(!git.is_on_origin(&cache, &old0).unwrap(), "held, but on no branch of origin's");
+    assert!(git.is_on_origin(&cache, &new0).unwrap());
+    assert!(!git.is_on_origin(&cache, &"e".repeat(40)).unwrap(), "one never held is no error");
+    assert!(git.is_on_origin(&cache, "main").is_err() && git.is_on_origin(&cache, &old0[..12]).is_err());
+
+    // The old handoff: git itself would take it.
+    assert!(sh_ok(&cache, &["bundle", "verify", "--quiet", old_bundle.to_str().unwrap()]));
+    let why = git.import_bundle(&cache, &old_bundle, "feat/old", "refs/pill/handoffs/old", &old1).unwrap_err();
+    assert!(why.contains("not on origin") && why.contains("is not on any branch on origin (stale in the hub's cache or on a tag alone)") && why.contains(&old0[..12]) && why.contains("git_fetch"), "{why}");
+    assert!(!git.has_commit(&cache, &old1), "nothing of it taken in");
+
+    // A whole history of its own needs nothing of origin, so it is taken in;
+    // sharing nothing with origin's main, it is refused.
+    sh(&dev, &["checkout", "-q", "--orphan", "alone"]);
+    sh(&dev, &["commit", "-q", "-m", "another root"]);
+    let alone = sh(&dev, &["rev-parse", "HEAD"]);
+    let alone_bundle = tmp.at("alone.bundle");
+    sh(&dev, &["bundle", "create", "-q", alone_bundle.to_str().unwrap(), "refs/heads/alone"]);
+    git.import_bundle(&cache, &alone_bundle, "alone", "refs/pill/handoffs/alone", &alone).unwrap();
+    for unrelated in [&alone, &old0] {
+        let why = git.check_shares_history_with_default(&cache, Some("main"), unrelated).unwrap_err();
+        assert!(why.contains("shares no history with origin's default branch `main`") && why.contains(&unrelated[..12]) && why.contains(&new0[..12]) && why.contains("nothing was pushed"), "{why}");
+    }
+    assert!(git.check_shares_history_with_default(&cache, Some("main"), "main").is_err(), "a full commit id alone");
+    git.check_shares_history_with_default(&cache, Some("main"), &new0).unwrap();
+
+    // Replayed onto the new root: taken in, and pushed.
+    sh(&dev, &["checkout", "-q", "-b", "feat/new", "fresh"]);
+    sh(&dev, &["cherry-pick", "feat/old"]);
+    let new1 = sh(&dev, &["rev-parse", "HEAD"]);
+    let new_bundle = tmp.at("new.bundle");
+    assert_eq!(export(&git, &dev, None, &new_bundle).base_commit, new0);
+    git.import_bundle(&cache, &new_bundle, "feat/new", "refs/pill/handoffs/new", &new1).unwrap();
+    git.check_shares_history_with_default(&cache, Some("main"), &new1).unwrap();
+    assert!(git.push_fast_forward(&cache, &remote, &new1, "wip/x").unwrap().pushed);
+
+    // A replace of that branch, its lease right.
+    let why = git.push_with_lease(&cache, &remote, &alone, "wip/x", &new1, PushOptions::default()).unwrap_err();
+    assert!(why.contains("shares no history"), "{why}");
+    // The old history on origin again under a stray branch: the old handoff
+    // is built on origin now, and still shares nothing with its main.
+    sh(&dev, &["push", "-q", "origin", &format!("{old0}:refs/heads/wip/stray")]);
+    git.sync_cache(&cache, &remote).unwrap();
+    assert!(git.is_on_origin(&cache, &old0).unwrap());
+    git.import_bundle(&cache, &old_bundle, "feat/old", "refs/pill/handoffs/old", &old1).unwrap();
+    assert!(git.check_shares_history_with_default(&cache, Some("main"), &old1).unwrap_err().contains("shares no history"));
+    let why = git.push_with_lease(&cache, &remote, &old1, "wip/x", &new1, PushOptions::default()).unwrap_err();
+    assert!(why.contains("shares no history"), "{why}");
+    assert_eq!(sh(&bare, &["rev-parse", "refs/heads/wip/x"]), new1, "left as it was");
+    assert!(!git.has_commit(&bare, &old1) && !git.has_commit(&bare, &alone), "origin was sent neither");
+
+    // An empty origin has no default branch: its first push is any root.
+    let empty = tmp.at("empty.git");
+    sh(&tmp.0, &["init", "-q", "--bare", "-b", "main", empty.to_str().unwrap()]);
+    let (remote, cache) = (local(&empty), tmp.at("hub/empty.git"));
+    let (default, there) = git.remote_branch_state(&cache, &remote, "main").unwrap();
+    assert_eq!((&default, &there), (&None, &None));
+    git.sync_cache(&cache, &remote).unwrap();
+    git.import_bundle(&cache, &alone_bundle, "alone", "refs/pill/handoffs/alone", &alone).unwrap();
+    git.check_shares_history_with_default(&cache, default.as_deref(), &alone).unwrap();
+    git.check_shares_history_with_default(&cache, Some("main"), &alone).unwrap();
+    assert!(git.push_fast_forward_seen(&cache, &remote, &alone, "main", there, PushOptions::default()).unwrap().pushed);
+    assert_eq!(sh(&empty, &["rev-parse", "refs/heads/main"]), alone);
+}
+
+/// Drops every object no ref of `bare` reaches, as if it had never held it.
+fn forget_unreached(bare: &Path) {
+    sh(bare, &["gc", "-q", "--prune=now"]);
+}
+
+/// Origin's `main` with a secret put in and taken out again: the commit
+/// that holds it, and the tip.
+fn with_a_secret(bare: &Path, dev: &Path) -> (String, String) {
+    let secret = commit_file(dev, "secret.txt", "hunter2\n", "secret in");
+    sh(dev, &["rm", "-q", "secret.txt"]);
+    sh(dev, &["commit", "-q", "-m", "secret out"]);
+    sh(dev, &["push", "-q", "origin", "main"]);
+    assert!(sh_ok(bare, &["cat-file", "-e", &secret]));
+    (secret, sh(dev, &["rev-parse", "HEAD"]))
+}
+
+/// In `repo`: `branch` with work of its own on the checkout's `main`, then
+/// origin's `main` as it is now merged into it. Its bundle, what its header
+/// says it needs beside that `main`, and the merge.
+fn merged_onto_new_main(git: &Git, tmp: &Dir, repo: &Path, branch: &str) -> (PathBuf, Vec<String>, String) {
+    sh(repo, &["checkout", "-q", "-b", branch]);
+    commit_file(repo, "work.txt", "work\n", "work");
+    sh(repo, &["fetch", "-q", "origin"]);
+    sh(repo, &["merge", "-q", "--allow-unrelated-histories", "-m", "merge main", "refs/remotes/origin/main"]);
+    let bundle = tmp.at(&unique_name("merged-"));
+    let info = export(git, repo, None, &bundle);
+    assert_eq!(info.base_commit, sh(repo, &["rev-parse", "refs/remotes/origin/main"]), "measured from the new main");
+    let beside = bundle_header(&bundle).unwrap().0.into_iter().filter(|need| *need != info.base_commit).collect();
+    (bundle, beside, info.commit)
+}
+
+/// Work on a replaced history with the new `main` merged into it needs only
+/// the new `main`, and shares it: neither is enough. From a shallow
+/// checkout the old history is the cache's own, and the handoff is never
+/// taken in; from a full one the bundle carries it, and its root refuses it.
+#[test]
+fn a_merge_joining_a_replaced_history_to_the_new_one_is_refused() {
+    let tmp = Dir::new("cutover-merge");
+    let git = Git::default();
+    let (bare, dev, _) = origin(&tmp);
+    let (secret, old) = with_a_secret(&bare, &dev);
+    let old_root = sh(&dev, &["rev-list", "--max-parents=0", "HEAD"]);
+    let (shallow, full) = (sandbox(&tmp, "shallow", &bare), full_clone(&tmp, "full", &bare));
+    let remote = local(&bare);
+    let cache = tmp.at("hub/cache.git");
+    git.sync_cache(&cache, &remote).unwrap();
+    let new0 = cut_over(&dev);
+    sh(&dev, &["push", "-q", "origin", "fresh:wip/x"]);
+    forget_unreached(&bare);
+    git.sync_cache(&cache, &remote).unwrap();
+    assert!(git.has_commit(&cache, &secret) && !git.is_on_origin(&cache, &secret).unwrap() && !git.has_commit(&bare, &secret));
+
+    let taken = "refs/pill/handoffs/m";
+    let (bundle, beside, merge) = merged_onto_new_main(&git, &tmp, &shallow, "feat/m");
+    assert!(beside.is_empty() && !git.has_commit(&shallow, &secret), "its publisher never held the old history, and its header names none");
+    let why = git.import_bundle(&cache, &bundle, "feat/m", taken, &merge).unwrap_err();
+    assert!(why.contains("not on origin") && why.contains("does not carry"), "{why}");
+    assert_eq!(git.resolve(&cache, taken), None, "nothing left taken in");
+    // Were it taken in all the same: its root would refuse it.
+    assert!(git.has_commit(&cache, &merge));
+    assert!(git.check_shares_history_with_default(&cache, Some("main"), &merge).unwrap_err().contains("joins an unrelated history"));
+
+    let (bundle, beside, merge) = merged_onto_new_main(&git, &tmp, &full, "feat/m");
+    assert!(beside.is_empty(), "{beside:?}");
+    git.import_bundle(&cache, &bundle, "feat/m", taken, &merge).unwrap();
+    assert_eq!(git.merge_base(&cache, &merge, &new0).as_deref(), Some(new0.as_str()), "a commit is shared");
+    let why = git.check_shares_history_with_default(&cache, Some("main"), &merge).unwrap_err();
+    assert!(why.contains("joins an unrelated history") && why.contains(&old_root[..12]) && why.contains("git_fetch") && why.contains("origin/main"), "{why}");
+    let why = git.push_with_lease(&cache, &remote, &merge, "wip/x", &new0, PushOptions::default()).unwrap_err();
+    assert!(why.contains("joins an unrelated history"), "{why}");
+    // Once origin's own main holds that root, it is no news to it.
+    sh(&dev, &["merge", "-q", "--allow-unrelated-histories", "-m", "join", &old]);
+    sh(&dev, &["push", "-q", "origin", "fresh:wip/joined"]);
+    git.sync_cache(&cache, &remote).unwrap();
+    git.check_shares_history_with_default(&cache, Some("wip/joined"), &merge).unwrap();
+    assert_eq!(sh(&bare, &["rev-parse", "refs/heads/wip/x"]), new0);
+}
+
+/// Origin's `main` rewritten above the root it keeps, a commit of it dropped:
+/// old work merged with the new `main` brings in no new root, and what the
+/// cache alone still holds is refused all the same. An ordinary merge of a
+/// `main` that only moved on, from a checkout as shallow, is taken.
+#[test]
+fn a_merge_reviving_a_commit_a_rewrite_dropped_is_refused_and_an_ordinary_one_is_taken() {
+    let tmp = Dir::new("rewrite-merge");
+    let git = Git::default();
+    let (bare, dev, b0) = origin(&tmp);
+    let remote = local(&bare);
+    let cache = tmp.at("hub/cache.git");
+    let taken = "refs/pill/handoffs/m";
+
+    let ordinary = sandbox(&tmp, "ordinary", &bare);
+    let (secret, _) = with_a_secret(&bare, &dev);
+    git.sync_cache(&cache, &remote).unwrap();
+    let (bundle, _, merge) = merged_onto_new_main(&git, &tmp, &ordinary, "feat/ok");
+    git.import_bundle(&cache, &bundle, "feat/ok", taken, &merge).unwrap();
+    git.check_shares_history_with_default(&cache, Some("main"), &merge).unwrap();
+
+    let shallow = sandbox(&tmp, "shallow", &bare);
+    sh(&dev, &["checkout", "-q", "-b", "rewritten", &b0]);
+    commit_file(&dev, "new.txt", "new\n", "N");
+    sh(&dev, &["push", "-q", "--force", "origin", "rewritten:main"]);
+    forget_unreached(&bare);
+    git.sync_cache(&cache, &remote).unwrap();
+    let (bundle, beside, merge) = merged_onto_new_main(&git, &tmp, &shallow, "feat/m");
+    assert!(beside.is_empty(), "{beside:?}");
+    let why = git.import_bundle(&cache, &bundle, "feat/m", taken, &merge).unwrap_err();
+    assert!(why.contains("not on origin") && why.contains(&secret[..12]), "{why}");
+    assert_eq!(git.resolve(&cache, taken), None);
+    git.check_shares_history_with_default(&cache, Some("main"), &merge).expect("its history's root is main's: only the bundle tells");
+    assert!(!git.has_commit(&bare, &secret));
+}
+
+/// SHA-1, for the checksum a pack made by hand ends with.
+fn sha1(bytes: &[u8]) -> [u8; 20] {
+    let mut h: [u32; 5] = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0];
+    let mut all = bytes.to_vec();
+    all.push(0x80);
+    while all.len() % 64 != 56 {
+        all.push(0);
+    }
+    all.extend((bytes.len() as u64 * 8).to_be_bytes());
+    for block in all.chunks(64) {
+        let mut w = [0u32; 80];
+        for (n, word) in block.chunks(4).enumerate() {
+            w[n] = u32::from_be_bytes(word.try_into().unwrap());
+        }
+        for n in 16..80 {
+            w[n] = (w[n - 3] ^ w[n - 8] ^ w[n - 14] ^ w[n - 16]).rotate_left(1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e] = h;
+        for (n, word) in w.iter().enumerate() {
+            let (f, k) = match n {
+                0..=19 => ((b & c) | (!b & d), 0x5a827999),
+                20..=39 => (b ^ c ^ d, 0x6ed9eba1),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8f1bbcdc),
+                _ => (b ^ c ^ d, 0xca62c1d6u32),
+            };
+            let t = a.rotate_left(5).wrapping_add(f).wrapping_add(e).wrapping_add(k).wrapping_add(*word);
+            (e, d, c, b, a) = (d, c, b.rotate_left(30), a, t);
+        }
+        for (sum, word) in h.iter_mut().zip([a, b, c, d, e]) {
+            *sum = sum.wrapping_add(word);
+        }
+    }
+    let mut out = [0u8; 20];
+    for (n, word) in h.iter().enumerate() {
+        out[n * 4..n * 4 + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
+/// `bytes` as a zlib stream, stored.
+fn stored(bytes: &[u8]) -> Vec<u8> {
+    let len = u16::try_from(bytes.len()).unwrap();
+    let mut out = vec![0x78, 0x01, 0x01];
+    out.extend(len.to_le_bytes());
+    out.extend((!len).to_le_bytes());
+    out.extend(bytes);
+    let (a, b) = bytes.iter().fold((1u32, 0u32), |(a, b), byte| ((a + u32::from(*byte)) % 65521, (b + a + u32::from(*byte)) % 65521));
+    out.extend(((b << 16) | a).to_be_bytes());
+    out
+}
+
+/// A number as a delta says a size: 7 bits a byte, low ones first.
+fn delta_size(mut n: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    while n > 0x7f {
+        out.push((n & 0x7f) as u8 | 0x80);
+        n >>= 7;
+    }
+    out.push(n as u8);
+    out
+}
+
+/// A bundle of `tip` as `branch` whose header says it needs nothing, and
+/// whose pack holds that one commit, as a delta on its parent `base`: the
+/// parent itself is nowhere in it.
+fn bundle_on_an_unsaid_base(repo: &Path, branch: &str, base: &str, tip: &str, out: &Path) {
+    let raw = |sha: &str| Command::new("git").args(["cat-file", "commit", sha]).current_dir(repo).output().unwrap().stdout;
+    let (from, to) = (raw(base), raw(tip));
+    let mut delta = [delta_size(from.len()), delta_size(to.len())].concat();
+    for part in to.chunks(127) {
+        delta.push(part.len() as u8);
+        delta.extend(part);
+    }
+    // The pack: one object, a delta on a named one (type 7).
+    let mut pack = b"PACK\0\0\0\x02\0\0\0\x01".to_vec();
+    let rest = delta_size(delta.len() >> 4);
+    pack.push((delta.len() & 0x0f) as u8 | (7 << 4) | 0x80);
+    pack.extend(rest);
+    pack.extend((0..20).map(|n| u8::from_str_radix(&base[n * 2..n * 2 + 2], 16).unwrap()));
+    pack.extend(stored(&delta));
+    let sum = sha1(&pack);
+    pack.extend(sum);
+    std::fs::write(out, [format!("# v2 git bundle\n{tip} refs/heads/{branch}\n\n").into_bytes(), pack].concat()).unwrap();
+}
+
+/// A bundle whose header leaves out what it needs: git takes that from the
+/// cache unsaid, even putting it in the pack it keeps when a delta is on
+/// it. Counted as neither on origin nor the bundle's own.
+#[test]
+fn a_bundle_that_leaves_out_what_it_needs_is_refused() {
+    let tmp = Dir::new("unsaid");
+    let git = Git::default();
+    let (bare, dev, b0) = origin(&tmp);
+    let remote = local(&bare);
+    let cache = tmp.at("hub/cache.git");
+    let stale = commit_file(&dev, "stale.txt", "stale\n", "stale");
+    sh(&dev, &["push", "-q", "origin", "main"]);
+    git.sync_cache(&cache, &remote).unwrap();
+    // Origin's main taken back to B0: the cache alone holds `stale`.
+    sh(&dev, &["push", "-q", "--force", "origin", &format!("{b0}:refs/heads/main")]);
+    git.sync_cache(&cache, &remote).unwrap();
+    assert!(git.has_commit(&cache, &stale) && !git.is_on_origin(&cache, &stale).unwrap());
+    let taken = "refs/pill/handoffs/u";
+
+    // As published, its prerequisite's line then taken out.
+    sh(&dev, &["checkout", "-q", "-b", "feat/u"]);
+    let tip = commit_file(&dev, "work.txt", "work\n", "work");
+    let said = tmp.at("said.bundle");
+    sh(&dev, &["bundle", "create", "-q", said.to_str().unwrap(), "refs/heads/feat/u", &format!("^{stale}")]);
+    assert!(git.import_bundle(&cache, &said, "feat/u", taken, &tip).unwrap_err().contains("not on origin"));
+    let bytes = std::fs::read(&said).unwrap();
+    let line = bytes.windows(41).position(|at| at == format!("-{stale}").as_bytes()).unwrap();
+    let end = line + bytes[line..].iter().position(|b| *b == b'\n').unwrap() + 1;
+    let unsaid = tmp.at("unsaid.bundle");
+    std::fs::write(&unsaid, [&bytes[..line], &bytes[end..]].concat()).unwrap();
+    assert_eq!(bundle_header(&unsaid).unwrap().0, Vec::<String>::new());
+    // A commit of the same files as the one left out, and a delta on it.
+    sh(&dev, &["checkout", "-q", "--detach", &stale]);
+    sh(&dev, &["commit", "-q", "--allow-empty", "-m", "the same files"]);
+    let same = sh(&dev, &["rev-parse", "HEAD"]);
+    let delta = tmp.at("delta.bundle");
+    bundle_on_an_unsaid_base(&dev, "feat/u", &stale, &same, &delta);
+
+    for (bundle, tip) in [(&unsaid, &tip), (&delta, &same)] {
+        assert!(sh_ok(&cache, &["bundle", "verify", "--quiet", bundle.to_str().unwrap()]), "git itself takes it");
+        let why = git.import_bundle(&cache, bundle, "feat/u", taken, tip).unwrap_err();
+        assert!(why.contains(&stale[..12]) && why.contains("does not carry") && why.contains("not on origin"), "{why}");
+        assert!(git.has_commit(&cache, tip), "refused only once git had fetched it");
+        assert_eq!(git.resolve(&cache, taken), None);
+    }
+
+    // Again with bytes after the pack: git, holding the commit now, fetches
+    // it unread, and the base put after the pack's own object would fall
+    // within the file's length.
+    let padded = tmp.at("padded.bundle");
+    for more in [1, 64, 4096] {
+        std::fs::write(&padded, [std::fs::read(&delta).unwrap(), vec![0; more]].concat()).unwrap();
+        sh(&cache, &["fetch", "-q", padded.to_str().unwrap(), "+refs/heads/feat/u:refs/pill/handoffs/plain"]);
+        git.import_bundle(&cache, &padded, "feat/u", taken, &same).expect_err("bytes after a pack make nothing its own");
+        assert_eq!(git.resolve(&cache, taken), None);
+    }
+}
+
+/// Whether history is shared is never guessed: with a git that fails, a
+/// broken ref, no default branch named or one the cache lacks, a commit is
+/// refused, a fine one too. Only an origin with no branch at all is let by.
+#[test]
+fn a_default_branch_that_cannot_be_read_refuses_rather_than_skips_the_history_check() {
+    let tmp = Dir::new("fail-closed");
+    let git = Git::default();
+    let (bare, dev, b0) = origin(&tmp);
+    let remote = local(&bare);
+    let cache = tmp.at("hub/cache.git");
+    git.sync_cache(&cache, &remote).unwrap();
+    git.check_shares_history_with_default(&cache, Some("main"), &b0).unwrap();
+
+    #[cfg(unix)]
+    for command in ["for-each-ref", "merge-base", "rev-list"] {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = tmp.at(&format!("no-{command}"));
+        std::fs::write(&bin, format!("#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = {command} ]; then echo 'fatal: out of luck' >&2; exit 128; fi\ndone\nexec git \"$@\"\n")).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        settle(&bin);
+        let why = Git::new(&bin).check_shares_history_with_default(&cache, Some("main"), &b0).unwrap_err();
+        assert!(why.contains(command) && why.contains("out of luck"), "{why}");
+    }
+
+    // A default branch gone since it was named; a name only others begin with.
+    sh(&dev, &["push", "-q", "origin", "main:refs/heads/release/1", "main:refs/heads/wip/x"]);
+    git.sync_cache(&cache, &remote).unwrap();
+    for gone in ["trunk", "release"] {
+        let why = git.check_shares_history_with_default(&cache, Some(gone), &b0).unwrap_err();
+        assert!(why.contains(&format!("`{gone}` is not among its branches")) && why.contains("nothing was pushed"), "{why}");
+    }
+    // Origin's `HEAD` at a branch it does not have: it names no default, as
+    // an empty one names none, and is not empty.
+    sh(&bare, &["symbolic-ref", "HEAD", "refs/heads/unborn"]);
+    let (default, _) = git.remote_branch_state(&cache, &remote, "wip/x").unwrap();
+    assert_eq!(default, None);
+    let why = git.check_shares_history_with_default(&cache, None, &b0).unwrap_err();
+    assert!(why.contains("names no default branch"), "{why}");
+    let why = git.push_with_lease(&cache, &remote, &b0, "wip/x", &b0, PushOptions::default()).unwrap_err();
+    assert!(why.contains("names no default branch"), "{why}");
+
+    // The one ref there is broken: git warns, and lists none.
+    let broken = tmp.at("hub/broken.git");
+    git.ensure_cache(&broken).unwrap();
+    for default in [None, Some("main")] {
+        git.check_shares_history_with_default(&broken, default, &b0).expect("no branch at all");
+    }
+    std::fs::create_dir_all(broken.join("refs/remotes/origin")).unwrap();
+    std::fs::write(broken.join("refs/remotes/origin/main"), "not a commit\n").unwrap();
+    for default in [None, Some("main")] {
+        let why = git.check_shares_history_with_default(&broken, default, &b0).unwrap_err();
+        assert!(why.contains("for-each-ref"), "{why}");
+    }
+}
