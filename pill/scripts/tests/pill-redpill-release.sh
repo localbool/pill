@@ -366,7 +366,7 @@ AG=ag-client-secret-canary-0f9e2d
 export PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET="$AG"
 # Pill's own Telegram app, which every build of pill-node is handed: each test
 # that builds a release gives it; none is taken from whoever runs this.
-unset TELEGRAM_APP_CREDS_IN PILL_TELEGRAM_API_ID PILL_TELEGRAM_API_HASH
+unset TELEGRAM_APP_CREDS_IN TG_API_ID_IN TG_API_HASH_IN PILL_TELEGRAM_API_ID PILL_TELEGRAM_API_HASH
 TG_ID=7654321 TG_HASH=fedcba9876543210fedcba9876543210
 TG_JSON="{\"v\":1,\"kind\":\"custom\",\"fields\":{\"api_id\":\"$TG_ID\",\"api_hash\":\"$TG_HASH\"}}"
 
@@ -1282,10 +1282,27 @@ holds "  ... the web app's boot gate between its build and its packing" sh -c '[
   "$(line_of "$tmp/recipe.sh" 'npm --prefix client/app run build')" "$(line_of "$tmp/recipe.sh" 'node scripts/app-boot-gate.mjs --dist client/app/dist')" "$(line_of "$tmp/recipe.sh" 'tar -czf "$out/app-dist.tar.gz"')"
 says "  ... the largest job, on the provider's own image" "$tmp/err" 'size: "xlarge", timeout_s: 14400, pull:'
 holds "  ... naming no image" sh -c "! grep -F 'job_start(command:' -A 2 '$tmp/err' | grep -q 'image:'"
-says "  ... Antigravity's secret and Pill's Telegram app under neutral env names" "$tmp/err" 'secrets: {AG_CLIENT_SECRET_IN: "PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET", TELEGRAM_APP_CREDS_IN: "release:telegram_app_credentials"})'
+says "  ... Antigravity's secret and Pill's Telegram app under neutral env names" "$tmp/err" 'secrets: {AG_CLIENT_SECRET_IN: "PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET", TG_API_ID_IN: "PILL_TELEGRAM_API_ID", TG_API_HASH_IN: "PILL_TELEGRAM_API_HASH"})'
 holds "  ... never an env name job_start refuses (PILL_...)" sh -c "! grep -Eq 'secrets: [{] *PILL_' '$tmp/err'"
 says "  ... saying the build re-exports it" "$tmp/err" "re-exports it as"
-says "  ... its macOS build told to bring Pill's Telegram app" "$tmp/err" 'secrets: {TELEGRAM_APP_CREDS_IN: "release:telegram_app_credentials"}'
+says "  ... its macOS build told to bring Pill's Telegram app" "$tmp/err" 'secrets: {TG_API_ID_IN: "PILL_TELEGRAM_API_ID", TG_API_HASH_IN: "PILL_TELEGRAM_API_HASH"}'
+# job_start hands a job plain vault secrets alone, under names that do not
+# start with PILL_: a custom one (namespace:name) is refused before the job
+# starts, as v1.0.0's first Linux job was.
+recipe_secrets_ok() { # file: every secrets: {...} of a recipe is one job_start takes
+  python3 -I - "$1" <<'PY'
+import re, sys
+found = re.findall(r"secrets: \{(.*?)\}", open(sys.argv[1], encoding="utf-8").read())
+assert found, "no secrets in the recipe"
+for one in found:
+    pairs = re.findall(r'(\w+): "([^"]*)"', one)
+    assert ", ".join(f'{env}: "{name}"' for env, name in pairs) == one, one
+    for env, name in pairs:
+        assert re.fullmatch(r"[A-Z][A-Z0-9_]*", env) and not env.startswith("PILL_"), env
+        assert re.fullmatch(r"[A-Z][A-Z0-9_]*", name), f"{name} is no plain vault secret"
+PY
+}
+holds "  ... plain vault secrets alone, none of kind custom" recipe_secrets_ok "$tmp/err"
 says "  ... the ship run takes this run's other flags" "$tmp/err" "plus this run's other"
 recipe_of() { # repo: job_recipe's ship line for a checkout
   bash -c '. "$1"; repo="$2"; commit=abc1234; version=0.1.1-redpill.2 sha=abc1234 app_version=x epoch=1 allow_missing=0 linux_mode=fast; job_recipe' _ "$script" "$1" | grep -- '--dist <dir>'
@@ -2205,6 +2222,8 @@ for a in aarch64 x86_64; do
 done
 says "  ... the release's own" "$tmp/pj.out" 'pull: {paths: [".pill-redpill-out/ship/dist"], to: "<dir>"}}'
 holds "  ... the secrets the release's job's alone" test "$(grep -c 'secrets: {AG_CLIENT_SECRET_IN' "$tmp/pj.out")" = 1
+holds "  ... plain vault secrets, which job_start takes" recipe_secrets_ok "$tmp/pj.out"
+says_not "  ... no custom one, which it refuses" "$tmp/pj.out" "release:telegram_app_credentials"
 says_not "  ... never to skip them" "$tmp/pj.out" "--skip-vm-image"
 says_not "  ... no builder asked" "$log" "home-rust"
 says_not "  ... nothing signed" "$log" "pill-release sign"
@@ -2834,16 +2853,17 @@ AM=1 ag_env PILL_PACKAGE_ALLOW_MISSING=0
 holds "  ... over the builder's own PILL_PACKAGE_ALLOW_MISSING=0" test "$(cat "$tmp/ag-env-pam")" = 1
 
 # ------------------------------------------- Pill's own Telegram app
-# TELEGRAM_APP_CREDS_IN (the vault's JSON, under a name job_start takes), or the
-# two variables pill-node's build reads: both exported, or neither. What is
+# TELEGRAM_APP_CREDS_IN (a custom secret's JSON), TG_API_ID_IN and
+# TG_API_HASH_IN (the recipe's, under names job_start takes), or the two
+# variables pill-node's build reads: both exported, or neither. What is
 # given and not whole stops the build before anything is built. Never printed.
 tg_env() { # [VAR=value...]: the build script's settings (step vm, nothing to build), and what it left exported
   rm -f "$tmp/tg-env"
   local s
   s="$(TGI="${TGI:-}" TGH="${TGH:-}" bash -c ". '$script'; ag_secret=''; ag_optout=0; tg_id=\"\$TGI\" tg_hash=\"\$TGH\"; version=0.1.1-redpill.2 sha=x app_version=x epoch=1 allow_missing=0 box_out=/o linux_mode=fast vm_need= vm_keys= rebuild_vm=0; build_script vm")"
-  env -u TELEGRAM_APP_CREDS_IN -u PILL_TELEGRAM_API_ID -u PILL_TELEGRAM_API_HASH "$@" bash -c '
+  env -u TELEGRAM_APP_CREDS_IN -u TG_API_ID_IN -u TG_API_HASH_IN -u PILL_TELEGRAM_API_ID -u PILL_TELEGRAM_API_HASH "$@" bash -c '
     tg_env_file="$2"
-    trap "env | grep -E \"^(TELEGRAM_APP_CREDS_IN|PILL_TELEGRAM_API_ID|PILL_TELEGRAM_API_HASH)=\" | sort >\"\$tg_env_file\" || true" EXIT
+    trap "env | grep -E \"^(TELEGRAM_APP_CREDS_IN|TG_API_ID_IN|TG_API_HASH_IN|PILL_TELEGRAM_API_ID|PILL_TELEGRAM_API_HASH)=\" | sort >\"\$tg_env_file\" || true" EXIT
     eval "$1"' _ "$s" "$tmp/tg-env" >"$tmp/out" 2>"$tmp/err"
 }
 tg_left() { cat "$tmp/tg-env"; }
@@ -2860,11 +2880,21 @@ exits_tg "  ... over the two already named" 0 TELEGRAM_APP_CREDS_IN="$TG_JSON" P
 holds "  ... the vault's" test "$(tg_left)" = "$tg_both"
 exits_tg "PILL_TELEGRAM_API_ID and PILL_TELEGRAM_API_HASH: kept as they were" 0 PILL_TELEGRAM_API_ID="$TG_ID" PILL_TELEGRAM_API_HASH="$TG_HASH"
 holds "  ... both" test "$(tg_left)" = "$tg_both"
-TGI="$TG_ID" TGH="$TG_HASH" exits_tg "the builder's own hand-over wins" 0 TELEGRAM_APP_CREDS_IN=telegram-canary
-holds "  ... and TELEGRAM_APP_CREDS_IN is unset" test "$(tg_left)" = "$tg_both"
+exits_tg "TG_API_ID_IN and TG_API_HASH_IN: the recipe's job's" 0 TG_API_ID_IN="$TG_ID" TG_API_HASH_IN="$TG_HASH"
+holds "  ... both re-exported for pill-node's build, and they unset" test "$(tg_left)" = "$tg_both"
+exits_tg "  ... over the two already named" 0 TG_API_ID_IN="$TG_ID" TG_API_HASH_IN="$TG_HASH" PILL_TELEGRAM_API_ID=99999 PILL_TELEGRAM_API_HASH=00000000000000000000000000000000
+holds "  ... the job's" test "$(tg_left)" = "$tg_both"
+for half in "TG_API_ID_IN=$TG_ID" "TG_API_HASH_IN=$TG_HASH"; do
+  # Never made whole by one of the builder's own.
+  exits_tg "${half%%=*} alone stops the build" 1 "$half" PILL_TELEGRAM_API_ID="$TG_ID" PILL_TELEGRAM_API_HASH="$TG_HASH"
+  says "  ... saying so" "$tmp/err" "Pill's Telegram app is not whole in TG_API_ID_IN and TG_API_HASH_IN"
+  holds "  ... nothing left exported" test -z "$(tg_left)"
+done
+TGI="$TG_ID" TGH="$TG_HASH" exits_tg "the builder's own hand-over wins" 0 TELEGRAM_APP_CREDS_IN=telegram-canary TG_API_ID_IN=telegram-canary TG_API_HASH_IN=telegram-canary
+holds "  ... and the neutral names are unset" test "$(tg_left)" = "$tg_both"
 exits_tg "none: the build goes on" 0
 holds "  ... nothing exported (never set empty)" test -z "$(tg_left)"
-exits_tg "empty ones are none" 0 TELEGRAM_APP_CREDS_IN= PILL_TELEGRAM_API_ID= PILL_TELEGRAM_API_HASH=
+exits_tg "empty ones are none" 0 TELEGRAM_APP_CREDS_IN= TG_API_ID_IN= TG_API_HASH_IN= PILL_TELEGRAM_API_ID= PILL_TELEGRAM_API_HASH=
 holds "  ... nothing exported" test -z "$(tg_left)"
 for bad in 'telegram-canary' '[]' '{}' '{"fields":{"api_id":"7654321"}}' '{"fields":{"api_id":"telegram-canary","api_hash":"'"$TG_HASH"'"}}' '{"fields":{"api_id":"7654321","api_hash":"telegram-canary"}}' '{"fields":{"api_id":"7654321","api_hash":"'"$TG_HASH"' x"}}'; do
   exits_tg "TELEGRAM_APP_CREDS_IN that is not whole stops the build" 1 TELEGRAM_APP_CREDS_IN="$bad"
@@ -2918,7 +2948,7 @@ gw="$tmp/gate-work"; gb="$tmp/gate-bin"
 rm -rf "$gw" "$gb"; mkdir -p "$gw/pill/client/app/dist" "$gw/pill/client/sync/bench" "$gb"
 printf '<!doctype html>' >"$gw/pill/client/app/dist/index.html"
 printf '%s\n' 'echo "chrome.sh secret=${PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET-<unset>}" >>"$GATE_CALLS"' \
-  'echo "chrome.sh telegram=${PILL_TELEGRAM_API_ID-<unset>}${PILL_TELEGRAM_API_HASH-<unset>}${TELEGRAM_APP_CREDS_IN-<unset>}" >>"$GATE_CALLS"' \
+  'echo "chrome.sh telegram=${PILL_TELEGRAM_API_ID-<unset>}${PILL_TELEGRAM_API_HASH-<unset>}${TELEGRAM_APP_CREDS_IN-<unset>}${TG_API_ID_IN-<unset>}${TG_API_HASH_IN-<unset>}" >>"$GATE_CALLS"' \
   '[ "${CHROME_SH_RC:-0}" = 0 ] || { echo "chrome.sh: no Chrome for Testing" >&2; exit "$CHROME_SH_RC"; }' \
   'echo /fake/chrome-headless-shell' >"$gw/pill/client/sync/bench/chrome.sh"
 printf '%s\n' '#!/usr/bin/env bash' 'echo "npm $*" >>"$GATE_CALLS"' >"$gb/npm"
@@ -2926,7 +2956,7 @@ real_node="$(command -v node)"
 printf '%s\n' '#!/usr/bin/env bash' "[ \"\$1\" != -e ] || exec '$real_node' \"\$@\"" \
   'echo "node CHROME=$CHROME $*" >>"$GATE_CALLS"' \
   'echo "node secret=${PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET-<unset>}" >>"$GATE_CALLS"' \
-  'echo "node telegram=${PILL_TELEGRAM_API_ID-<unset>}${PILL_TELEGRAM_API_HASH-<unset>}${TELEGRAM_APP_CREDS_IN-<unset>}" >>"$GATE_CALLS"' \
+  'echo "node telegram=${PILL_TELEGRAM_API_ID-<unset>}${PILL_TELEGRAM_API_HASH-<unset>}${TELEGRAM_APP_CREDS_IN-<unset>}${TG_API_ID_IN-<unset>}${TG_API_HASH_IN-<unset>}" >>"$GATE_CALLS"' \
   'json=""; while [ $# -gt 0 ]; do [ "$1" != --json ] || json="$2"; shift; done' \
   'case "${GATE_JSON:-ok}" in ok) echo "{\"ok\":true}" >"$json" ;; false) echo "{\"ok\":false}" >"$json" ;; junk) echo "not json" >"$json" ;; none) ;; esac' \
   '[ "${GATE_RC:-0}" = 0 ] || { echo "app-boot-gate: FAIL: client/app/dist does not boot; it must not ship"; exit "$GATE_RC"; }' \
@@ -2966,10 +2996,13 @@ done
 exits "boot gate: Antigravity's secret set for pill-hub's build" 0 gate_build AG_CLIENT_SECRET_IN=ag-gate-canary
 holds "  ... handed to neither chrome.sh nor the gate" test "$(grep -c 'secret=<unset>' "$tmp/gate-calls")" = 2
 says_not "  ... never seen by either" "$tmp/gate-calls" "ag-gate-canary"
-exits "boot gate: Pill's Telegram app set for pill-node's build" 0 gate_build TELEGRAM_APP_CREDS_IN="$TG_JSON"
-holds "  ... handed to neither chrome.sh nor the gate" test "$(grep -c 'telegram=<unset><unset><unset>' "$tmp/gate-calls")" = 2
-says_not "  ... never seen by either" "$tmp/gate-calls" "$TG_HASH"
-holds "  ... packed" test -s "$gw/out/app-dist.tar.gz"
+for given in "TELEGRAM_APP_CREDS_IN=$TG_JSON" "TG_API_ID_IN=$TG_ID TG_API_HASH_IN=$TG_HASH"; do
+  # shellcheck disable=SC2086 # one variable a word: neither value holds a space
+  exits "boot gate: Pill's Telegram app set for pill-node's build (${given%%=*})" 0 gate_build $given
+  holds "  ... handed to neither chrome.sh nor the gate" test "$(grep -c 'telegram=<unset><unset><unset><unset><unset>' "$tmp/gate-calls")" = 2
+  says_not "  ... never seen by either" "$tmp/gate-calls" "$TG_HASH"
+  holds "  ... packed" test -s "$gw/out/app-dist.tar.gz"
+done
 
 echo "$passed passed, $failed failed"
 [ "$failed" = 0 ]

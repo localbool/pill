@@ -159,9 +159,11 @@
 #                         neither fails before anything is built, unless it
 #                         is a dry run or PILL_ALLOW_MISSING_PROVIDER_SECRETS=1.
 #                         Pill's own Telegram app, built into pill-node, is
-#                         read from TELEGRAM_APP_CREDS_IN (the vault's
-#                         release:telegram_app_credentials, as JSON) or from
-#                         PILL_TELEGRAM_API_ID and PILL_TELEGRAM_API_HASH;
+#                         read from TG_API_ID_IN and TG_API_HASH_IN (the
+#                         names --print-job's job has them under), from
+#                         TELEGRAM_APP_CREDS_IN (a custom secret's JSON), or
+#                         from PILL_TELEGRAM_API_ID and
+#                         PILL_TELEGRAM_API_HASH;
 #                         never printed. A build with none, here
 #                         (--include-macos) or on the builder, fails before
 #                         anything is built, unless it is a dry run or
@@ -969,9 +971,12 @@ harness_smoke_gate() { # sha version work-dir
 
 # Pill's own Telegram app (its api_id and api_hash), which pill-node is built
 # with: PILL_TELEGRAM_API_ID and PILL_TELEGRAM_API_HASH, both exported or both
-# unset. Read from TELEGRAM_APP_CREDS_IN, a neutral name job_start takes, which
-# holds the vault's own JSON ({"v":1,"kind":"custom","fields":{"api_id":...,
-# "api_hash":...}}) and is dropped at once; else those two as they are. One
+# unset. Read from TELEGRAM_APP_CREDS_IN, a custom vault secret's own JSON
+# ({"v":1,"kind":"custom","fields":{"api_id":...,"api_hash":...}}), given by
+# hand (job_start refuses to hand a job a secret of that kind); else from
+# TG_API_ID_IN and TG_API_HASH_IN, the neutral names the job recipe gives the
+# two plain vault secrets (job_start refuses an env name that starts with
+# PILL_); else those two as they are. The neutral ones are dropped at once. One
 # given that is not whole fails; it is never printed, nor given to jq or
 # python3 as an argument. Run here and, written out by build_script, on the
 # builder: there the values are in the script itself, as Antigravity's secret
@@ -979,7 +984,8 @@ harness_smoke_gate() { # sha version work-dir
 # arguments on this machine and the builder while it runs.
 telegram_app_env() {
   local creds="${TELEGRAM_APP_CREDS_IN:-}" id="${PILL_TELEGRAM_API_ID:-}" hash="${PILL_TELEGRAM_API_HASH:-}" pair="" from="PILL_TELEGRAM_API_ID and PILL_TELEGRAM_API_HASH"
-  unset TELEGRAM_APP_CREDS_IN PILL_TELEGRAM_API_ID PILL_TELEGRAM_API_HASH
+  local id_in="${TG_API_ID_IN:-}" hash_in="${TG_API_HASH_IN:-}"
+  unset TELEGRAM_APP_CREDS_IN TG_API_ID_IN TG_API_HASH_IN PILL_TELEGRAM_API_ID PILL_TELEGRAM_API_HASH
   if [ -n "$creds" ]; then
     from=TELEGRAM_APP_CREDS_IN
     if command -v jq >/dev/null 2>&1; then
@@ -988,6 +994,8 @@ telegram_app_env() {
       pair="$(printf '%s' "$creds" | python3 -I -c 'import json, sys; f = json.load(sys.stdin)["fields"]; print(f["api_id"], f["api_hash"])' 2>/dev/null)" || pair=""
     fi
     id="${pair%% *}" hash="${pair#* }"
+  elif [ -n "$id_in$hash_in" ]; then
+    from="TG_API_ID_IN and TG_API_HASH_IN" id="$id_in" hash="$hash_in"
   elif [ -z "$id$hash" ]; then
     return 0
   fi
@@ -1027,7 +1035,7 @@ agsecret=""
 # Pill's own Telegram app, for pill-node's build alone, the same way: given
 # here, else the job's own (telegram_app_env, above).
 if [ -n "${tgid:-}" ]; then
-  unset TELEGRAM_APP_CREDS_IN
+  unset TELEGRAM_APP_CREDS_IN TG_API_ID_IN TG_API_HASH_IN
   export PILL_TELEGRAM_API_ID="$tgid" PILL_TELEGRAM_API_HASH="${tghash:-}"
 fi
 tgid="" tghash=""
@@ -1210,13 +1218,14 @@ starts it warm where that base is still there (it may be stale):
 
   job_start(command: "$job",
     sandbox: {folder: "$repo", size: "xlarge", timeout_s: 14400, pull: {paths: [".pill-redpill-out/ship/dist"], to: "<dir>"}},
-    secrets: {AG_CLIENT_SECRET_IN: "PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET", TELEGRAM_APP_CREDS_IN: "release:telegram_app_credentials"})
+    secrets: {AG_CLIENT_SECRET_IN: "PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET", TG_API_ID_IN: "PILL_TELEGRAM_API_ID", TG_API_HASH_IN: "PILL_TELEGRAM_API_HASH"})
 
 Antigravity's client secret goes in under the neutral env name AG_CLIENT_SECRET_IN (job_start refuses env names
 that start with PILL_); its value names the hub's vault secret that holds it. The job's build re-exports it as
 PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET for pill-hub's build and unsets AG_CLIENT_SECRET_IN. Pill's own
-Telegram app goes in the same way, as TELEGRAM_APP_CREDS_IN: the build reads its api_id and api_hash for pill-node's
-build and unsets it. The build boots the web app in headless Chrome before packing it (scripts/app-boot-gate.mjs)
+Telegram app goes in the same way, as TG_API_ID_IN and TG_API_HASH_IN (two plain vault secrets: job_start refuses
+one of kind custom): the build re-exports them as PILL_TELEGRAM_API_ID and PILL_TELEGRAM_API_HASH for pill-node's
+build and unsets both. The build boots the web app in headless Chrome before packing it (scripts/app-boot-gate.mjs)
 and stops if it does not boot. It leaves no program out (allow_missing=0, --allow-missing or not: what it builds is shipped), and the ship run
 refuses a tarball without Cua Driver (cua/) or the Isolated VM's helpers.
 
@@ -1229,7 +1238,7 @@ the next release; the rest come from the cache), plus this run's other flags (--
 
 If that run builds macOS too (--include-macos --app-dist <dir>), its pill-node needs Pill's Telegram app as well, or
 the run stops before building: run it as a job on the Mac with
-secrets: {TELEGRAM_APP_CREDS_IN: "release:telegram_app_credentials"} (PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET in
+secrets: {TG_API_ID_IN: "PILL_TELEGRAM_API_ID", TG_API_HASH_IN: "PILL_TELEGRAM_API_HASH"} (PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET in
 its environment, as ever).
 RECIPE
 }
@@ -1625,13 +1634,13 @@ if [ "$print_job" = 0 ] && { [ "$build" = 1 ] || [ "$include_macos" = 1 ]; }; th
   if [ -n "$tg_id" ]; then
     echo "telegram:  Pill's own app, from the environment"
   elif [ "$dry" != 1 ] && [ "${PILL_ALLOW_MISSING_PROVIDER_SECRETS:-0}" != 1 ]; then
-    fail "Pill's Telegram app is needed to build pill-node: give TELEGRAM_APP_CREDS_IN (the vault's release:telegram_app_credentials), or PILL_TELEGRAM_API_ID and PILL_TELEGRAM_API_HASH; nothing was built (PILL_ALLOW_MISSING_PROVIDER_SECRETS=1 builds without it)"
+    fail "Pill's Telegram app is needed to build pill-node: give PILL_TELEGRAM_API_ID and PILL_TELEGRAM_API_HASH (in a job_start job, those vault secrets as TG_API_ID_IN and TG_API_HASH_IN); nothing was built (PILL_ALLOW_MISSING_PROVIDER_SECRETS=1 builds without it)"
   else
     ag_optout=1
-    echo "telegram:  no TELEGRAM_APP_CREDS_IN, nor PILL_TELEGRAM_API_ID and PILL_TELEGRAM_API_HASH: this pill-node cannot sign in to Telegram by QR code or phone" >&2
+    echo "telegram:  no PILL_TELEGRAM_API_ID and PILL_TELEGRAM_API_HASH (nor TG_API_ID_IN and TG_API_HASH_IN): this pill-node cannot sign in to Telegram by QR code or phone" >&2
   fi
 fi
-unset TELEGRAM_APP_CREDS_IN PILL_TELEGRAM_API_ID PILL_TELEGRAM_API_HASH
+unset TELEGRAM_APP_CREDS_IN TG_API_ID_IN TG_API_HASH_IN PILL_TELEGRAM_API_ID PILL_TELEGRAM_API_HASH
 
 if [ "$dry" = 1 ] && [ -z "$dist" ] && [ "$build" = 0 ]; then
   echo "dry run: the changelog, the notes and the key are good; give --dist (or --build) to sign a copy too"
