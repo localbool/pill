@@ -541,7 +541,7 @@ jobs:
           fi
           if [ "$RUNNER_OS" = macOS ]; then brew install gnu-tar; fi
           # pill-vm-net's Go, where the runner has none (the container).
-          if [ "$RUNNER_OS" = Linux ]; then bash pill/scripts/ci/setup-go.sh; fi
+          bash pill/scripts/ci/setup-go.sh
       - name: Build and pack
         env:
           SOURCE_DATE_EPOCH: ${{ needs.prepare.outputs.source_date_epoch }}
@@ -646,7 +646,7 @@ jobs:
           fi
           if [ "$RUNNER_OS" = macOS ]; then brew install gnu-tar; fi
           # pill-vm-net's Go, where the runner has none (the container).
-          if [ "$RUNNER_OS" = Linux ]; then bash rebuild/source/pill/scripts/ci/setup-go.sh; fi
+          bash rebuild/source/pill/scripts/ci/setup-go.sh
       - name: Rebuild
         working-directory: rebuild/source
         env:

@@ -73,8 +73,8 @@ if [ "$(uname -s)" = Darwin ]; then
     flags=(--options runtime)
     if [ "${PILL_VM_SIGN_TIMESTAMP:-}" = none ]; then flags+=(--timestamp=none); else flags+=(--timestamp); fi
   fi
-  codesign --force --sign "$identity" "${flags[@]}" "$out/lib/libkrun.1.dylib"
-  codesign --force --sign "$identity" "${flags[@]}" \
+  codesign --force --sign "$identity" ${flags[@]+"${flags[@]}"} "$out/lib/libkrun.1.dylib"
+  codesign --force --sign "$identity" ${flags[@]+"${flags[@]}"} \
     --entitlements "$here/pill-vm-krun.entitlements" "$out/pill-vm-krun"
   codesign --verify --strict "$out/pill-vm-krun"
 fi
