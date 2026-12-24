@@ -30,8 +30,8 @@ const J = JSON.stringify;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const MOTION = `globalThis.__PILL_MOTION__ = true;`;
 
-async function opened({ width = 1440, height = 900, finger = false, less = false, also = "", webgl = false } = {}) {
-  const app = await openApp({ width, height, hover: !finger, quiet: true, webgl });
+async function opened(t, { width = 1440, height = 900, finger = false, less = false, also = "", webgl = false } = {}) {
+  const app = await openApp({ width, height, hover: !finger, quiet: true, webgl, signal: t.signal });
   try {
     return await ready(app, { finger, less, also });
   } catch (e) {
@@ -69,8 +69,8 @@ const review = async (app) => {
 
 test("an ask answered hands over to the next, the last to All clear, and nothing is left behind", { timeout: 240_000 }, async (t) => {
   for (const less of [false, true]) {
-    await t.test(less ? "with less motion" : "as it is", async () => {
-      const app = await opened({ less });
+    await t.test(less ? "with less motion" : "as it is", async (t) => {
+      const app = await opened(t, { less });
       try {
         await review(app);
         const first = await app.run(SHOWN);
@@ -125,8 +125,8 @@ const drag = async (app, points, ms = 260) => {
 const line = (x, y, dx, dy, n = 14) => Array.from({ length: n + 1 }, (_, i) => [x + (dx * i) / n, y + (dy * i) / n]);
 
 test("a full-screen picture follows a finger, springs back from a short pull and goes with a long one", { timeout: 300_000 }, async (t) => {
-  for (const [device, width, height, placed] of [["a phone", 390, 844, "mobile"], ["an iPad upright", 834, 1194, "fullpage"]]) await t.test(device, async () => {
-  const app = await opened({ width, height, finger: true });
+  for (const [device, width, height, placed] of [["a phone", 390, 844, "mobile"], ["an iPad upright", 834, 1194, "fullpage"]]) await t.test(device, async (t) => {
+  const app = await opened(t, { width, height, finger: true });
   try {
     await thread(app);
     // The icons of the screen as it is: what is seen behind the file has them no larger.
@@ -212,8 +212,8 @@ test("a full-screen picture follows a finger, springs back from a short pull and
 
 test("a file goes between the Side Panel, Expanded and Compare as one mount, with nothing left named", { timeout: 300_000 }, async (t) => {
   for (const [how, also] of [["with view transitions", ""], ["without them", "delete Document.prototype.startViewTransition;"]]) {
-    await t.test(how, async () => {
-      const app = await opened({ also });
+    await t.test(how, async (t) => {
+      const app = await opened(t, { also });
       try {
         assert.equal(await app.run(`typeof document.startViewTransition`), also ? "undefined" : "function");
         await thread(app);
@@ -254,8 +254,8 @@ const inbox = (app) => app.run(`__pill.go({ project: ${J(app.seeded.project)}, s
 /** Whether All clear, or an ask's picture leaving, was drawn at any moment from here on. */
 const WATCH = `(() => { window.__cleared = 0; window.__leaving = 0; const look = () => { if (document.querySelector('.aclr')) window.__cleared++; if (document.querySelector('[data-u-leave=handoff]')) window.__leaving++; requestAnimationFrame(look); }; look(); return true; })()`;
 
-test("an Inbox emptied by its askers never says All clear; the last ask answered on its row does", { timeout: 240_000 }, async () => {
-  const app = await opened();
+test("an Inbox emptied by its askers never says All clear; the last ask answered on its row does", { timeout: 240_000 }, async (t) => {
+  const app = await opened(t);
   try {
     await inbox(app);
     await listed(app, 4);
@@ -287,8 +287,8 @@ test("an Inbox emptied by its askers never says All clear; the last ask answered
   }
 });
 
-test("a Quick review whose last ask is taken back is complete, and says no All clear", { timeout: 240_000 }, async () => {
-  const app = await opened();
+test("a Quick review whose last ask is taken back is complete, and says no All clear", { timeout: 240_000 }, async (t) => {
+  const app = await opened(t);
   try {
     await inbox(app);
     await listed(app, 4);
@@ -324,8 +324,8 @@ const snoozeBy = async (app, B) => {
   await app.run(`[...document.querySelectorAll('.snz .mi')].find((x) => !/Unsnooze/.test(x.textContent)).click()`);
 };
 
-test("in a Quick review at 1440 the ask stands alone, its one Snooze the bar's: counted, handed over, and All clear after the last", { timeout: 240_000 }, async () => {
-  const app = await opened();
+test("in a Quick review at 1440 the ask stands alone, its one Snooze the bar's: counted, handed over, and All clear after the last", { timeout: 240_000 }, async (t) => {
+  const app = await opened(t);
   try {
     // Two threads: the poster's one ask, and one of the plan's three.
     await inbox(app);
@@ -356,8 +356,8 @@ test("in a Quick review at 1440 the ask stands alone, its one Snooze the bar's: 
   }
 });
 
-test("outside a review the header's Snooze hands over to the next ask, and the last to All clear", { timeout: 240_000 }, async () => {
-  const app = await opened();
+test("outside a review the header's Snooze hands over to the next ask, and the last to All clear", { timeout: 240_000 }, async (t) => {
+  const app = await opened(t);
   try {
     await inbox(app);
     await listed(app, 4);
@@ -398,8 +398,8 @@ const fileOf = async (app, key) => {
 const DEVICES = [["a phone", 390, 844], ["an iPad upright", 834, 1194]];
 
 test("a finger turning a model, or filling a sheet down, never pulls the file away", { timeout: 300_000 }, async (t) => {
-  for (const [device, width, height] of DEVICES) await t.test(`a model on ${device}`, async () => {
-    const app = await opened({ width, height, finger: true, webgl: true });
+  for (const [device, width, height] of DEVICES) await t.test(`a model on ${device}`, async (t) => {
+    const app = await opened(t, { width, height, finger: true, webgl: true });
     try {
       await fileOf(app, "glb");
       const HOST = `document.querySelector('${MAIN} .dla-3d-host')`;
@@ -415,8 +415,8 @@ test("a finger turning a model, or filling a sheet down, never pulls the file aw
       await app.close();
     }
   });
-  await t.test("a sheet's fill handle on an iPad", async () => {
-    const app = await opened({ width: 834, height: 1194, finger: true });
+  await t.test("a sheet's fill handle on an iPad", async (t) => {
+    const app = await opened(t, { width: 834, height: 1194, finger: true });
     try {
       await fileOf(app, "xlsx");
       const CELL = `document.querySelector('${MAIN} td[data-cell="2:2"]')`;
@@ -445,8 +445,8 @@ test("a finger turning a model, or filling a sheet down, never pulls the file aw
 });
 
 test("a finger on a video's seek bar never pulls the video away; one on its picture does", { timeout: 300_000 }, async (t) => {
-  for (const [device, width, height] of DEVICES) await t.test(device, async () => {
-    const app = await opened({ width, height, finger: true });
+  for (const [device, width, height] of DEVICES) await t.test(device, async (t) => {
+    const app = await opened(t, { width, height, finger: true });
     try {
       await fileOf(app, "mp4");
       const SKIN = `document.querySelector('${MAIN} video-skin')?.shadowRoot`;
@@ -474,8 +474,8 @@ test("a finger on a video's seek bar never pulls the video away; one on its pict
 });
 
 test("a file over an ask is pulled away in its overlay, and the app behind it never moves", { timeout: 300_000 }, async (t) => {
-  for (const [device, width, height] of DEVICES) await t.test(device, async () => {
-    const app = await opened({ width, height, finger: true });
+  for (const [device, width, height] of DEVICES) await t.test(device, async (t) => {
+    const app = await opened(t, { width, height, finger: true });
     try {
       const NAME = "release-notes.md";
       const TITLE = "Approve the release notes";
@@ -517,8 +517,8 @@ test("a file over an ask is pulled away in its overlay, and the app behind it ne
 
 test("a picture over an ask leaves its small one empty while it is in the hand, and there again after", { timeout: 300_000 }, async (t) => {
   const art = (await showcaseFiles()).find((x) => x.key === "png");
-  for (const [device, width, height] of DEVICES) await t.test(device, async () => {
-    const app = await opened({ width, height, finger: true });
+  for (const [device, width, height] of DEVICES) await t.test(device, async (t) => {
+    const app = await opened(t, { width, height, finger: true });
     try {
       const TITLE = "Approve the key art";
       const att = uploadKept(app.hub, art.name, art.mime, art.revisions[0].bytes);
@@ -583,8 +583,8 @@ const REFUSE = `(() => {
 })()`;
 
 test("a file with unsaved edits is home, whole and in sight, before it is asked about; saved, it goes", { timeout: 300_000 }, async (t) => {
-  for (const [device, width, height] of DEVICES) await t.test(device, async () => {
-    const app = await opened({ width, height, finger: true });
+  for (const [device, width, height] of DEVICES) await t.test(device, async (t) => {
+    const app = await opened(t, { width, height, finger: true });
     try {
       await thread(app);
       const BRIEF = `[...document.querySelectorAll('.th [data-deliverable]')].find((c) => /Launch brief/.test(c.textContent) || /Launch brief/.test(c.getAttribute('aria-label') ?? ''))`;
@@ -625,8 +625,8 @@ test("a file with unsaved edits is home, whole and in sight, before it is asked 
   });
 });
 
-test("caught as it springs back it goes on from there; left another way part way through, nothing plays on", { timeout: 300_000 }, async () => {
-  const app = await opened({ width: 834, height: 1194, finger: true });
+test("caught as it springs back it goes on from there; left another way part way through, nothing plays on", { timeout: 300_000 }, async (t) => {
+  const app = await opened(t, { width: 834, height: 1194, finger: true });
   try {
     await thread(app);
     await app.run(`${POSTER}.scrollIntoView({ block: 'center' })`);
@@ -684,8 +684,8 @@ test("caught as it springs back it goes on from there; left another way part way
   }
 });
 
-test("of two files pinned to an ask, the one expanded is the one carried", { timeout: 240_000 }, async () => {
-  const app = await opened();
+test("of two files pinned to an ask, the one expanded is the one carried", { timeout: 240_000 }, async (t) => {
+  const app = await opened(t);
   try {
     const TITLE = "Sign off the poster and the brief";
     cmd(app.hub, "ask.raise", { title: TITLE, blocking: false, context: "Both go to the printer and the team once they are final.", parts: [{ kind: "approve", action: "Sign off both", does: "Marks both final.", where: "Northwind", undo: "Reopen them" }] }, app.seeded.poster);
