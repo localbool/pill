@@ -224,6 +224,109 @@ test("a saved edit stays over the row until the row has it, and the next edit is
   assert.equal(await c, true);
 });
 
+test("a refusal keeps the earlier edit the hub took, its row not here yet, and the next edit is built on it", async () => {
+  const { sent, send, until } = heldSends();
+  let row = { rev: 5, caps: { ...L.capsOf("trusted") } };
+  const saver = L.capsSaver(send, () => {}, () => row.rev);
+  const shown = () => saver.shown(row.caps);
+  const a = saver.edit(() => row.caps, "auto_reply", false);
+  await until(1);
+  sent[0].answer(true, 9);
+  assert.equal(await a, true);
+  const b = saver.edit(() => row.caps, "run_tools", false);
+  await until(2);
+  sent[1].answer(false);
+  assert.equal(await b, false);
+  assert.deepEqual([shown().auto_reply, shown().run_tools], [false, true], "A kept, B back");
+  // An edit in that gap: on A, never on the old row, and without what was refused.
+  const c = saver.edit(() => row.caps, "memory", "off");
+  await until(3);
+  assert.deepEqual([sent[2].caps.auto_reply, sent[2].caps.run_tools, sent[2].caps.memory], [false, true, "off"]);
+  // Refused too, still in the gap: A stays.
+  sent[2].answer(false);
+  assert.equal(await c, false);
+  assert.deepEqual([shown().auto_reply, shown().run_tools, shown().memory], [false, true, "read_store"]);
+  // A's row, then a change made elsewhere: the row's, never A over it.
+  row = { rev: 9, caps: { ...row.caps, auto_reply: false } };
+  assert.deepEqual(shown(), row.caps);
+  row = { rev: 12, caps: { ...row.caps, auto_reply: true } };
+  const d = saver.edit(() => row.caps, "run_tools", false);
+  await until(4);
+  assert.equal(sent[3].caps.auto_reply, true);
+  sent[3].answer(false);
+  assert.equal(await d, false);
+  assert.deepEqual(shown(), row.caps, "refused with A's row here: the row's");
+});
+
+test("a refusal after a hub switch or restore goes back to the new hub's row, not to an edit the old one took", async () => {
+  const { sent, send, until } = heldSends();
+  let rev = 900;
+  const saver = L.capsSaver(send, () => {}, () => rev);
+  const hub = { ...L.capsOf("trusted") };
+  const a = saver.edit(() => hub, "auto_reply", false);
+  await until(1);
+  sent[0].answer(true, 1000);
+  await a;
+  // One out across the switch, refused after it.
+  const b = saver.edit(() => hub, "run_tools", false);
+  await until(2);
+  rev = 500;
+  saver.forget();
+  sent[1].answer(false);
+  assert.equal(await b, false);
+  assert.deepEqual(saver.shown(hub), hub);
+  // The new hub's own saves are kept as before.
+  const c = saver.edit(() => hub, "memory", "off");
+  await until(3);
+  assert.deepEqual([sent[2].caps.auto_reply, sent[2].caps.run_tools], [true, true], "nothing from the old hub");
+  sent[2].answer(true, 510);
+  await c;
+  const d = saver.edit(() => hub, "run_tools", false);
+  await until(4);
+  sent[3].answer(false);
+  assert.equal(await d, false);
+  assert.deepEqual(saver.shown(hub), { ...hub, memory: "off" });
+});
+
+test("a save that cannot be built is a refusal: false, never thrown, the earlier edit kept and the queue going on", async () => {
+  const unhandled = [];
+  const onUnhandled = (e) => unhandled.push(e);
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    const { sent, send, until } = heldSends();
+    const hub = { ...L.capsOf("trusted") };
+    const gone = () => {
+      throw new TypeError("no row");
+    };
+    let rev = () => 5;
+    const saver = L.capsSaver(send, () => {}, () => rev());
+    const a = saver.edit(() => hub, "auto_reply", false);
+    await until(1);
+    // Queued behind A, its row gone by the time it is sent; the one after it was built on it.
+    const b = saver.edit(gone, "run_tools", false);
+    const c = saver.edit(() => hub, "memory", "off");
+    sent[0].answer(true, 9);
+    assert.deepEqual(await Promise.all([a, b, c]), [true, false, false]);
+    assert.equal(sent.length, 1, "nothing sent for it");
+    assert.deepEqual(saver.shown(hub), { ...hub, auto_reply: false }, "A kept, the rest back");
+    const d = saver.edit(() => hub, "memory", "off");
+    await until(2);
+    assert.deepEqual([sent[1].caps.auto_reply, sent[1].caps.run_tools, sent[1].caps.memory], [false, true, "off"]);
+    sent[1].answer(true, 10);
+    assert.equal(await d, true);
+    // A pre-approval used or revoked: its revision is read off the same missing row, and throws too.
+    const e = saver.edit(gone, "run_tools", false);
+    rev = gone;
+    assert.equal(await e, false);
+    rev = () => 10;
+    assert.deepEqual(saver.shown(hub), hub);
+    await sleep(5);
+    assert.deepEqual(unhandled, []);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+});
+
 test("a hub switch or restore: Fine-tune waits for no row counted before it, nor for a save out across it", async () => {
   const { sent, send, until } = heldSends();
   let rev = 900;

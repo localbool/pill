@@ -263,8 +263,9 @@ export function accessArg(tier: Choice, caps: Caps | null): { tier: Choice; caps
  * capability (N4), so one built from the hub's row while an earlier save is still on its way would send that row's old
  * values back and undo it (Keep private turned on, then a hive mind picked, ending not private). Each edit is kept
  * over the hub's capabilities until its save is answered; a save is built when it is sent, from the hub's capabilities
- * then and every edit not yet settled, and sent once the one before it is answered. A refused save drops the edits
- * still waiting with it (theirs were built on it) and what is shown goes back to the hub's.
+ * then and every edit not yet settled, and sent once the one before it is answered. A refused save, or one that could
+ * not be built (`hub()` threw: its row is gone), drops the edits still waiting with it (theirs were built on it), and
+ * what is shown goes back to what the hub last took: the last save's edits until its row is here, then the hub's row.
  *
  * The hub's answer comes before the row it changed: the edits are kept over a row (`rev()`, its revision) until it is at
  * the last save's own, so what shows never goes back for a moment, nor is the next save built on a row from before it.
@@ -279,11 +280,21 @@ export interface CapsSaver {
 }
 export function capsSaver(send: (caps: Caps) => Promise<{ ok: boolean; rev?: number }>, changed: () => void = () => {}, rev: () => number = () => Infinity): CapsSaver {
   let overlay: Partial<Caps> = {};
+  // The edits the last save the hub took was sent with: what a refusal goes back to while its row is not here.
+  let saved: Partial<Caps> = {};
   let waiting = 0;
   // The last save's revision, which the row is waited for at; `session`, bumped by `forget`.
   let until = 0;
   let session = 0;
   const kept = (): Partial<Caps> => (waiting > 0 || rev() < until ? overlay : {});
+  const refusedTo = (): Partial<Caps> => {
+    try {
+      return rev() < until ? saved : {};
+    } catch {
+      // `rev()` reads the row `hub()` does: gone, there is none to wait for.
+      return {};
+    }
+  };
   // Bumped by a refusal: a save queued before it, built on what was refused, is dropped.
   let epoch = 0;
   let chain: Promise<unknown> = Promise.resolve();
@@ -301,11 +312,20 @@ export function capsSaver(send: (caps: Caps) => Promise<{ ok: boolean; rev?: num
       const run = chain.then(async () => {
         if (mine !== epoch) return false;
         const was = session;
-        const end = await send({ ...hub(), ...overlay }).catch(() => ({ ok: false, rev: undefined }));
+        const sent = overlay;
+        let end: { ok: boolean; rev?: number };
+        try {
+          end = await send({ ...hub(), ...sent });
+        } catch {
+          end = { ok: false };
+        }
         if (!end.ok) {
           epoch++;
-          overlay = {};
-        } else if (was === session) until = end.rev ?? until;
+          overlay = refusedTo();
+        } else if (was === session) {
+          saved = sent;
+          until = end.rev ?? until;
+        }
         return end.ok;
       });
       // The next save waits for this one's answer and its settling, whatever it was.
@@ -318,6 +338,7 @@ export function capsSaver(send: (caps: Caps) => Promise<{ ok: boolean; rev?: num
     forget() {
       session++;
       until = 0;
+      saved = {};
       changed();
     },
   };
