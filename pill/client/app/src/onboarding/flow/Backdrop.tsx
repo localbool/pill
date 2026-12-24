@@ -56,7 +56,7 @@ export function Backdrop(props: { take: Take; page: Accessor<HTMLElement | undef
     warm(() => {
       if (gone) return;
       const go = setTimeout(begin, GAUGE_MS);
-      void gauge().then(() => (clearTimeout(go), begin()));
+      void gauge(() => !gone && !stage).then(() => (clearTimeout(go), begin()));
     });
     if (cannotDraw()) flat();
     const late = setTimeout(flat, WAIT_MS);
