@@ -233,9 +233,9 @@ impl Found {
 }
 
 /// Words a machine's permission was denied with (macOS TCC: Full Disk
-/// Access, Automation, Calendars, Reminders, Notes, Messages).
+/// Access, Automation, Calendars, Reminders, Notes, Messages). TCC's own
+/// name is read as a word alone ([`names_tcc`]).
 const PERMISSION_DENIED: &[&str] = &[
-    "tcc",
     "full disk access",
     "operation not permitted",
     "not authorized to send apple events",
@@ -298,6 +298,10 @@ const AUTH_ENDED: &[&str] = &[
     // interactive prompts."; "No stored app authentication found for …".
     "authorization is required",
     "no stored app authentication",
+    // Outlook, a token it refused: IMAP's "NO AUTHENTICATE failed." and
+    // SMTP's "535 5.7.3 Authentication unsuccessful".
+    "no authenticate failed",
+    "5.7.3 authentication unsuccessful",
 ];
 
 /// What an `expired` is of when it says a sign-in ended: never a
@@ -369,8 +373,32 @@ const TRANSIENT: &[&str] = &[
 /// frontends say "User is authenticated but not connected" for a valid
 /// XOAUTH2 token on some of their addresses while others (and SMTP) take
 /// the same token: a passing outage in any check, the member's own
-/// included, never a sign-out, whatever sign-in words stand beside it.
+/// included, never a sign-out, whatever sign-in words stand beside it. Read
+/// from a word's start ([`starts_a_word`]): "unauthenticated but not
+/// connected" says the opposite.
 const SIGNED_IN_NOT_CONNECTED: &[&str] = &["authenticated but not connected"];
+
+/// Whether the byte beside a match is part of the same word.
+fn in_word(at: Option<&u8>) -> bool {
+    at.is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-')
+}
+
+/// Whether `said` holds `phrase` from a word's start, never inside a longer
+/// word.
+fn starts_a_word(said: &str, phrase: &str) -> bool {
+    said.match_indices(phrase).any(|(at, _)| !in_word(at.checked_sub(1).and_then(|i| said.as_bytes().get(i))))
+}
+
+/// Whether `said` (in lower case) names macOS's TCC: `tcc` or its daemon
+/// `tccd` as a word of its own, its database, its bundle or one of its
+/// services (`kTCCServiceCalendar`). Never part of an account's name, an
+/// email address or a host (`acme-tcc`, `me@tcc.example`,
+/// `imap.tcc.example`), each read here as one word.
+fn names_tcc(said: &str) -> bool {
+    said.split(|c: char| !(c.is_alphanumeric() || "_-.+@".contains(c)))
+        .map(|word| word.trim_matches('.'))
+        .any(|word| matches!(word, "tcc" | "tccd" | "tcc.db") || word.starts_with("com.apple.tcc") || word.starts_with("ktccservice"))
+}
 
 /// Whether `said` holds `401` as an HTTP status: standing alone (never
 /// inside a request id, a port, a longer number or a `file:401:5` line),
@@ -381,10 +409,9 @@ fn says_401(said: &str) -> bool {
         return false;
     }
     let bytes = said.as_bytes();
-    let near = |at: Option<&u8>| at.is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-');
     said.match_indices("401").any(|(at, _)| {
         let (before, after) = (at.checked_sub(1).and_then(|i| bytes.get(i)), bytes.get(at + 3));
-        !near(before) && !near(after) && !(before == Some(&b':') && after == Some(&b':'))
+        !in_word(before) && !in_word(after) && !(before == Some(&b':') && after == Some(&b':'))
     })
 }
 
@@ -459,10 +486,11 @@ fn json_says_signed_out(said: &str, local: bool) -> bool {
 pub fn classify_reason(entry: &Entry, provider: Option<&str>, reason: &str, background: bool) -> (ProfileAuthState, bool) {
     let said = reason.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|word| said.contains(word));
+    let permission_denied = has(PERMISSION_DENIED) || names_tcc(&said);
     let way = entry.manifest.way(provider).ok();
     let flow = way.as_ref().map(|way| way.flow);
     if flow == Some(AuthFlow::None) {
-        if has(PERMISSION_DENIED) {
+        if permission_denied {
             return (ProfileAuthState::PermissionRevoked, false);
         }
         return (ProfileAuthState::Unreachable, background || has(TRANSIENT));
@@ -485,24 +513,25 @@ pub fn classify_reason(entry: &Entry, provider: Option<&str>, reason: &str, back
     if local_permission && said.contains(pill_proto::integrations_exec::LOCAL_PERMISSION_NOT_ASKED) {
         return (ProfileAuthState::Unchecked, false);
     }
-    if has(PERMISSION_DENIED) || (local_permission && (said.contains("permission") || said.contains("denied") || said.contains("not allowed"))) {
+    if permission_denied || (local_permission && (said.contains("permission") || said.contains("denied") || said.contains("not allowed"))) {
         return (ProfileAuthState::PermissionRevoked, false);
     }
     // The sign-in was taken: before the sign-in words its answer carries
     // ("IMAP AUTHENTICATE XOAUTH2 failed: NO User is authenticated but not
     // connected").
-    if has(SIGNED_IN_NOT_CONNECTED) {
+    if SIGNED_IN_NOT_CONNECTED.iter().any(|phrase| starts_a_word(&said, phrase)) {
         return (ProfileAuthState::Unreachable, true);
     }
     if has(AUTH_ENDED) || sign_in_expired(&said) {
         return (ProfileAuthState::Expired, false);
     }
     // A passing outage's words before a bare `401`: "timed out after 401
-    // ms" beside a URL is no sign-out.
+    // ms" beside a URL is no sign-out, nor is "AUTHENTICATE failed:
+    // connection reset" (without the server's own `NO`).
     if has(TRANSIENT) {
         return (ProfileAuthState::Unreachable, true);
     }
-    if says_401(&said) {
+    if says_401(&said) || said.contains("authenticate failed") {
         return (ProfileAuthState::Expired, false);
     }
     if background {
@@ -1551,6 +1580,68 @@ mod tests {
         assert_eq!(classify_reason(&emails, Some("outlook_oauth"), "IMAP: authentication failed: NO User is authenticated but not connected.", false), (ProfileAuthState::Unreachable, true));
         // A token Outlook refused is signed out, as before.
         assert_eq!(classify_reason(&emails, Some("outlook_oauth"), "its test failed: imap: FAIL (IMAP AUTHENTICATE XOAUTH2 failed: NO AUTHENTICATE failed.), smtp: FAIL (authentication failed)", true), (ProfileAuthState::Expired, false));
+    }
+
+    /// `itm_01MADTEDH1WT790KC5B02MKT34` (M1): the words of a sign-in that was
+    /// taken are read from a word's start, so "unauthenticated but not
+    /// connected" is a sign-out, in the background too.
+    #[test]
+    fn unauthenticated_but_not_connected_is_signed_out() {
+        let emails = entry("emails");
+        for background in [true, false] {
+            for line in ["NO User is unauthenticated but not connected.", "Unauthenticated but not connected"] {
+                assert_eq!(classify_reason(&emails, Some("outlook_oauth"), line, background), (ProfileAuthState::Expired, false), "{line} ({background})");
+            }
+            for line in ["Authenticated but not connected", "NO User is authenticated but not connected.", "(authenticated but not connected)", "unauthenticated but not connected; then: authenticated but not connected"] {
+                assert_eq!(classify_reason(&emails, Some("outlook_oauth"), line, background), (ProfileAuthState::Unreachable, true), "{line} ({background})");
+            }
+        }
+    }
+
+    /// N1: a token Outlook refused, in IMAP's words or SMTP's alone, is a
+    /// sign-out in the background as in the member's own test. An
+    /// AUTHENTICATE cut off by an outage is not, nor the flake beside it.
+    #[test]
+    fn a_token_outlook_refused_is_signed_out_in_the_background_too() {
+        let emails = entry("emails");
+        for background in [true, false] {
+            for line in [
+                "its test failed: Account: main imap: FAIL (IMAP AUTHENTICATE XOAUTH2 failed: NO AUTHENTICATE failed.), TLS smtp: OK, TLS",
+                "imap: FAIL (NO AUTHENTICATE failed.), smtp: FAIL (timed out)",
+                "AUTHENTICATE failed.",
+                "its test failed: imap: OK, TLS smtp: FAIL (535 5.7.3 Authentication unsuccessful [AM0PR01CA0001.eurprd01.prod.example.com])",
+                "(535, b'5.7.3 Authentication unsuccessful')",
+            ] {
+                assert_eq!(classify_reason(&emails, Some("outlook_oauth"), line, background), (ProfileAuthState::Expired, false), "{line} ({background})");
+            }
+            for line in [
+                "AUTHENTICATE failed: connection reset by peer",
+                "IMAP AUTHENTICATE XOAUTH2 failed: timed out",
+                "imap: FAIL (NO User is authenticated but not connected.), smtp: FAIL (535 5.7.3 Authentication unsuccessful)",
+            ] {
+                assert_eq!(classify_reason(&emails, Some("outlook_oauth"), line, background), (ProfileAuthState::Unreachable, true), "{line} ({background})");
+            }
+        }
+    }
+
+    /// N2: `tcc` is macOS's only as a word of its own or in Apple's names,
+    /// never inside an account's name, an email address or a host.
+    #[test]
+    fn tcc_inside_a_name_or_an_address_is_no_permission_denied() {
+        let (emails, imessage, docker) = (entry("emails"), entry("imessage"), entry("docker"));
+        assert_eq!(docker.manifest.way(None).unwrap().flow, AuthFlow::None);
+        for name in ["acme-tcc", "tcc_mail", "mytccbox", "tcc@example.com", "me@tcc.example", "me.tcc@example.com", "tcc+news@example.com", "imap.tcc.example"] {
+            let outage = format!("Account: {name} imap: FAIL (timed out)");
+            assert_eq!(classify_reason(&emails, Some("outlook_oauth"), &outage, true), (ProfileAuthState::Unreachable, true), "{outage}");
+            assert_eq!(classify_reason(&docker, None, &outage, true), (ProfileAuthState::Unreachable, true), "{outage}");
+            let refused = format!("Account: {name} imap: FAIL (authentication failed)");
+            assert_eq!(classify_reason(&emails, Some("outlook_oauth"), &refused, true), (ProfileAuthState::Expired, false), "{refused}");
+        }
+        for line in ["authorization denied: tcc", "Refused by TCC.", "(TCC) no", "tccd refused the request", "could not open /Library/Application Support/com.apple.TCC/TCC.db", "missing kTCCServiceCalendar"] {
+            for entry in [&imessage, &emails, &docker] {
+                assert_eq!(classify_reason(entry, None, line, true), (ProfileAuthState::PermissionRevoked, false), "{line}");
+            }
+        }
     }
 
     /// Scenario 4: neither a permission taken back, a missing program, an
