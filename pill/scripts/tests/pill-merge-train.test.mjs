@@ -119,6 +119,7 @@ import {
   COMPILED_IN_FILES,
   COMPILED_IN_GUARD,
   compiledInBy,
+  FRAME_TEST,
   isEntryPoint,
   parseJsonc,
   pickTransport,
@@ -489,6 +490,46 @@ test("planVerification: path-scoped steps (client build + related tests, integra
 
   const lockfile = planVerification(["pill/Cargo.lock"], fs);
   assert.deepEqual(lockfile.map((s) => s.name), ["rust: cargo check pill/Cargo.toml"]);
+});
+
+test("planVerification: a changed client script that says iframe plans the frame test, one it does not name yet too", () => {
+  const app = "pill/client/app";
+  const files = {
+    [`${app}/package.json`]: JSON.stringify({ scripts: { build: "vite build" } }),
+    [`${app}/${FRAME_TEST.test}`]: 'const MAKERS = ["src/Gone.tsx"];',
+    [`${app}/src/New.tsx`]: '<iframe src="x" />',
+    [`${app}/src/deep/make.mts`]: 'document.createElement("IFRAME")',
+    [`${app}/src/plain.ts`]: "export {};",
+    [`${app}/src/frame.css`]: "iframe { border: 0 }",
+    [`${app}/tools/frame.ts`]: "// iframe",
+  };
+  const planned = (rels, tree = files) => {
+    const step = planVerification(rels.map((r) => `${app}/${r}`), fakeFs(tree)).find((s) => s.name.includes("node tests"));
+    return step ? step.cmd.split(" ").filter((w) => w.startsWith("test/")) : [];
+  };
+  assert.deepEqual(planned(["src/New.tsx"]), [FRAME_TEST.test]);
+  assert.deepEqual(planned(["src/plain.ts", "src/deep/make.mts"]), [FRAME_TEST.test], "any one of them, any script, any case");
+  assert.deepEqual(planned(["src/plain.ts", "src/frame.css", "tools/frame.ts"]), [], "what the test does not scan");
+  assert.deepEqual(planned(["src/Deleted.tsx"]), [], "a deleted file it does not name");
+  assert.deepEqual(planned(["src/Gone.tsx"]), [FRAME_TEST.test], "a deleted file it names");
+  assert.deepEqual(planned(["src/New.tsx", FRAME_TEST.test]), [FRAME_TEST.test], "once");
+  const { [`${app}/${FRAME_TEST.test}`]: _, ...without } = files;
+  assert.deepEqual(planned(["src/New.tsx"], without), [], "a package with no such test");
+  // The limit on related tests does not drop it.
+  const many = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`${app}/test/a${i}.test.mjs`, 'import "../src/New.tsx"; import "../src/Gone.tsx";']));
+  for (const changed of ["src/New.tsx", "src/Gone.tsx"]) {
+    const all = planned([changed], { ...files, ...many });
+    assert.equal(all.length, 25, changed);
+    assert.ok(all.includes(FRAME_TEST.test), all.join(" "));
+  }
+
+  // The tree's own: a new file there plans it.
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+  if (!existsSync(join(root, app, "package.json"))) return; // not run from a pill checkout
+  const tree = treeFs(root);
+  const added = `${app}/src/NewFrame.tsx`;
+  const steps = planVerification([added], { ...tree, readText: (p) => (p === added ? "<iframe />" : tree.readText(p)) });
+  assert.ok(steps.some((s) => s.cmd.includes(FRAME_TEST.test)), steps.map((s) => s.name).join(", "));
 });
 
 test("planVerification: a change to what the prebuilt Office WASM is built from runs client-wasm-sources.sh --check (no build)", () => {
@@ -4345,6 +4386,11 @@ const normPath = (p) => p.split("/").reduce((out, part) => (part === ".." ? out.
 const compiledInto = (target, dir) => compiledInBy(target).includes(dir) || compiledInBy(`${target}/`).includes(dir);
 // A RUNTIME_READS path covers `target`: the file, a file in the folder it names, or that folder itself.
 const readCovers = (path, target) => (path.endsWith("/") ? `${target}/`.startsWith(path) : target === path);
+// Whether a runtime read of `target` stays in the crate at `own`: a path in its folder, not in a crate nested there,
+// nor that crate's folder, nor one that holds such a crate (`crates`: every crate folder), which is read with it. The
+// crate's own folder stays in, nested crates or not: joined with a computed path, it names no folder read whole.
+const readStaysIn = (target, own, { crates, crateDirOf }) =>
+  target === own || (target.startsWith(`${own}/`) && crateDirOf(`${target}/.`) === own && !crates.some((dir) => dir.startsWith(`${target}/`)));
 
 test(GUARD_TITLE, () => {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -4356,12 +4402,14 @@ test(GUARD_TITLE, () => {
   };
   const readText = (file) => (existsSync(join(root, file)) && !lstatSync(join(root, file)).isDirectory() ? readFileSync(join(root, file), "utf8") : null);
   const sources = [];
+  const crates = [];
   const walk = (dir) => {
     for (const name of readdirSync(join(root, dir))) {
       if (name.startsWith(".") || name === "target" || name === "node_modules") continue;
       const rel = `${dir}/${name}`;
       if (lstatSync(join(root, rel)).isDirectory()) walk(rel);
       else if (name.endsWith(".rs")) sources.push(rel);
+      else if (name === "Cargo.toml" && isCrate(dir)) crates.push(dir);
     }
   };
   for (const top of ["crates", "pill"]) if (existsSync(join(root, top))) walk(top);
@@ -4400,11 +4448,11 @@ test(GUARD_TITLE, () => {
     if (!own) continue;
     for (const { path } of runtimeReads(text)) {
       const target = normPath(`${own}/${path}`);
-      // The crate's folder, or what is in it: not in a crate nested there, nor that crate's folder.
-      if (target === own || (target.startsWith(`${own}/`) && crateDirOf(`${target}/.`) === own)) continue;
+      if (readStaysIn(target, own, { crates, crateDirOf })) continue;
       reads.push({ src, own, target });
     }
   }
+  assert.ok(crates.length > 40, `the scan found ${crates.length} crates: is it reading the tree?`);
   assert.ok(reads.length > 100, `the scan found ${reads.length} runtime reads outside their crate: is it reading the tree?`);
   const leftToCi = (src, target) => RUNTIME_READS_LEFT_TO_CI.some(([path, readers]) => path === target && (readers === "*" || readers.includes(src)));
   const unmapped = reads
@@ -4915,6 +4963,16 @@ test("compiledInScan: a crate nested in another's folder is outside it, and what
     "pill/crates/node: pill/crates/node/vm/notes.txt",
     "pill/crates/node/vm/krun: pill/crates/node/vm/krun/src/a.txt",
   ]);
+});
+
+test("readStaysIn: a runtime read of a nested crate, or of a folder that holds one, is outside the crate", () => {
+  const crates = ["crates/node", "crates/node/vm/krun", "crates/node/vm/krun/fw", "crates/node-extra"];
+  const crateDirOf = (file) => crates.filter((dir) => file.startsWith(`${dir}/`)).sort((a, b) => b.length - a.length)[0] ?? null;
+  const stays = (target, own = "crates/node") => readStaysIn(target, own, { crates, crateDirOf });
+  for (const target of ["crates/node", "crates/node/src", "crates/node/src/lib.rs", "crates/node/vm/README.md", "crates/node/vm/kr", "crates/node/gone"]) assert.equal(stays(target), true, target);
+  for (const target of ["crates/node/vm", "crates/node/vm/krun", "crates/node/vm/krun/src/lib.rs", "crates/node/vm/krun/fw", "crates", "crates/node-extra", "docs"]) assert.equal(stays(target), false, target);
+  assert.equal(stays("crates/node/vm/krun/src", "crates/node/vm/krun"), true, "the nested crate's own");
+  assert.equal(stays("crates/node/vm/krun/fw", "crates/node/vm/krun"), false, "and one nested in it");
 });
 
 test("#33453 R1-M1 runtimeReads: CARGO_MANIFEST_DIR joins, concat!s and same-file helpers; include macros and computed tails are not", () => {

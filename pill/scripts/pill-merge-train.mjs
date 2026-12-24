@@ -1325,6 +1325,13 @@ function rosterGuardMain(opts, repo) {
 export const MOBILE_PKG = "pill/mobile";
 
 /**
+ * A client package's test of every frame its scripts make (pill/client/app's: none may ask for the microphone or the
+ * camera, and each file that makes one is listed in it). It scans all of src/, so a change to any script there that it
+ * names or that says `iframe`, a new one too, plans it (planVerification). `scans` and `says` are what it reads.
+ */
+export const FRAME_TEST = Object.freeze({ test: "test/iframe-permissions.test.mjs", scans: /^src\/.+\.[cm]?[jt]sx?$/, says: /iframe/i });
+
+/**
  * The checks a change to `files` needs, scoped to what it touched.
  * `fs` answers questions about the tree being verified:
  *   exists(path), readJson(path), listDir(path), readText(path)
@@ -1342,6 +1349,8 @@ export const MOBILE_PKG = "pill/mobile";
  * plans those crates too. Any `.rs` or `Cargo.toml` change, or a file in that
  * table, also plans the table's drift guard (COMPILED_IN_GUARD), so the
  * branch that adds an include from outside its crate is the one it stops.
+ * A client script that says `iframe` plans its package's test of every frame
+ * (FRAME_TEST), beside the tests that name the script.
  * A file another crate's tests read at run time (RUNTIME_READS: a
  * `CARGO_MANIFEST_DIR` join, as pill-hub's sidebar_page_smoke.rs reads the
  * app's route.ts) plans just the test target that reads it (`--test`,
@@ -1403,6 +1412,11 @@ export function planVerification(files, fs, plan = {}) {
         const text = fs.readText(`${pkg}/test/${t}`) || "";
         if (sources.some((s) => text.includes(`${s}"`) || text.includes(`${s}.`) || text.includes(`${s}'`))) tests.add(`test/${t}`);
       }
+    }
+    // Past the 24 above, which would drop it from a large batch. A deleted script says nothing: only its name plans it.
+    const frameTest = fs.readText(`${pkg}/${FRAME_TEST.test}`);
+    if (frameTest !== null && rels.some((r) => FRAME_TEST.scans.test(r) && (frameTest.includes(r) || FRAME_TEST.says.test(fs.readText(`${pkg}/${r}`) || "")))) {
+      tests.add(FRAME_TEST.test);
     }
     if (tests.size > 0) {
       // Strict as `npm test` and green-main-watch: a CDP deviceScaleFactor other than the launch's throws (app test/browser.mjs).
@@ -1753,7 +1767,8 @@ export function compiledInBy(file) {
  * merges leave them to green-main-watch, after main moves, and run just the
  * guard. The compiled-in drift guard (COMPILED_IN_GUARD) scans
  * the tree's joins and fails on one outside its crate missing here, in
- * COMPILED_IN_ELSEWHERE or in RUNTIME_READS_LEFT_TO_CI.
+ * COMPILED_IN_ELSEWHERE or in RUNTIME_READS_LEFT_TO_CI. A crate nested in the
+ * reader's folder is outside it, and so is a folder that holds one.
  */
 export const RUNTIME_READS = Object.freeze([
   [".github/workflows/ci.yml", ["crates/harness/tests/harness_contracts.rs"]],

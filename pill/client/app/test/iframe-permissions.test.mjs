@@ -22,9 +22,10 @@ const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SRC = join(APP, "src");
 const HELD = /microphone|camera/i;
 
-// The files that make a frame. Each by its whole path: the merge train runs this test before a change to one merges
-// because its `src/...` path is written here (planVerification in pill/scripts/pill-merge-train.mjs). The test holds
-// this to what the scan finds: add a new one, and drop one that makes no frame any more.
+// The files that make a frame. The merge train runs this test before a change merges to a script under src/ that says
+// `iframe` (FRAME_TEST in pill/scripts/pill-merge-train.mjs), or to one whose whole `src/...` path is written here: one
+// deleted, or that no longer says it. The test holds this to what the scan finds: add a new one, and drop one that
+// makes no frame any more.
 const MAKERS = [
   "src/chat/InAppCard.tsx",
   "src/deliverables/adapters/ProviderAdapter.tsx",
@@ -34,8 +35,9 @@ const MAKERS = [
   "src/wiki/Mermaid.tsx",
 ];
 
-// Files whose text only names `<iframe>` in words, which reads as markup, and how many times. One more is a frame.
-const MENTIONS = new Map([["src/sidebar-pages/lint.ts", 1]]);
+// Files whose text only names `<iframe>` in words, which reads as markup, and each such string, whole. Any other is a
+// frame. The test fails on one that is gone, file or words.
+const MENTIONS = new Map([["src/sidebar-pages/lint.ts", ["No <iframe>, <object>, <embed> or <base> in a Page."]]]);
 
 /** Stands in markup for what is computed: `${...}`, or a joined part that is no string. */
 const COMPUTED = "\0";
@@ -52,14 +54,15 @@ function markupFrames(markup) {
 }
 
 /**
- * What is wrong with the frames in a source, and how many it makes. A frame's `allow` must be readable here: a plain
+ * What is wrong with the frames in a source (`bad`), and what makes them (`made`): the whole text of each string of
+ * markup with a frame in it, null for a frame made any other way. A frame's `allow` must be readable here: a plain
  * string, never a computed value or a spread that could carry one. Anywhere in a file that makes a frame, `allow` set
  * by `setAttribute`, by property or by Object.assign is held to the same.
  */
 function frames(name, text) {
   const file = ts.createSourceFile(name, text, ts.ScriptTarget.Latest, true, /\.[jt]sx$/.test(name) ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
   const bad = [];
-  let made = 0;
+  const made = [];
   const sets = [];
   // An expression without its parentheses and casts: `(x)`, `x as T`, `<T>x`, `x satisfies T`, `x!`.
   const bare = (e) =>
@@ -111,10 +114,10 @@ function frames(name, text) {
   const isJoin = (n) => ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.PlusToken;
   // A string, a template or a `+` of them, as the text it makes; `joined` keeps the parts already read in a whole.
   const joined = new Set();
-  const written = (n) => {
+  const written = (e) => {
+    const n = bare(e);
     joined.add(n);
     if (ts.isStringLiteralLike(n)) return n.text;
-    if (ts.isParenthesizedExpression(n)) return written(n.expression);
     if (isJoin(n)) return written(n.left) + written(n.right);
     if (ts.isTemplateExpression(n)) return n.head.text + n.templateSpans.map((s) => written(s.expression) + s.literal.text).join("");
     joined.delete(n);
@@ -122,7 +125,7 @@ function frames(name, text) {
   };
   const visit = (node) => {
     if ((ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) && isFrameTag(node)) {
-      made++;
+      made.push(null);
       for (const a of node.attributes.properties) {
         if (ts.isJsxSpreadAttribute(a)) at(a, "a frame's attributes are spread: its allow cannot be read");
         else if (/^(?:attr:|prop:)?allow$/i.test(a.name.getText())) hold(a, a.initializer);
@@ -133,7 +136,7 @@ function frames(name, text) {
       const called = lastName(callee) ?? "";
       const args = node.arguments;
       if (/^createElement(NS)?$/.test(called) && args.some((a) => plain(a)?.toLowerCase() === "iframe")) {
-        made++;
+        made.push(null);
         args.forEach(holdObject);
       }
       if (called === "assign" && !ts.isIdentifier(callee) && lastName(bare(callee.expression)) === "Object") args.forEach(holdObject);
@@ -143,8 +146,10 @@ function frames(name, text) {
     if (ts.isBinaryExpression(node) && isAssignment(node.operatorToken.kind) && member(bare(node.left)) === "allow") sets.push([node, node.right]);
     // Markup in a string, a template or a join of them: `<iframe allow="…">` for an innerHTML or a srcdoc.
     if (!joined.has(node) && (ts.isStringLiteralLike(node) || ts.isTemplateExpression(node) || isJoin(node))) {
-      for (const attrs of markupFrames(written(node))) {
-        made++;
+      const markup = written(node);
+      const found = markupFrames(markup);
+      if (found.length > 0) made.push(markup);
+      for (const attrs of found) {
         for (const [key, value] of attrs) {
           if (key.includes(COMPUTED)) at(node, "a frame's attributes in markup are computed: its allow cannot be read");
           else if (key.toLowerCase() !== "allow") continue;
@@ -156,27 +161,62 @@ function frames(name, text) {
     ts.forEachChild(node, visit);
   };
   visit(file);
-  if (made > 0) for (const [node, value, why] of sets) why ? at(node, why) : hold(node, value);
+  if (made.length > 0) for (const [node, value, why] of sets) why ? at(node, why) : hold(node, value);
   return { made, bad };
+}
+
+/**
+ * What `sources` ([name, text] pairs) say of frames: `makers`, the files that make one; `bad`, what is wrong with them;
+ * `stale`, what `mentions` lists that is not there: a file that was not scanned, or words it no longer says.
+ */
+function scan(sources, mentions) {
+  const makers = [];
+  const bad = [];
+  const stale = [];
+  const unseen = new Set(mentions.keys());
+  for (const [name, text] of sources) {
+    unseen.delete(name);
+    const words = mentions.get(name) ?? [];
+    if (words.length === 0 && !/iframe/i.test(text)) continue;
+    const found = frames(name, text);
+    const rest = [...found.made];
+    for (const said of words) {
+      const at = rest.indexOf(said);
+      if (at < 0) stale.push(`${name} does not say ${JSON.stringify(said)}`);
+      else rest.splice(at, 1);
+    }
+    if (rest.length > 0) makers.push(name);
+    bad.push(...found.bad);
+  }
+  for (const name of unseen) stale.push(`${name} was not scanned`);
+  return { makers: makers.sort(), bad, stale };
 }
 
 test("no frame under src/ is given the microphone or the camera", () => {
   const sources = readdirSync(SRC, { recursive: true, withFileTypes: true }).filter((e) => e.isFile() && /\.[cm]?[jt]sx?$/.test(e.name));
-  const makers = [];
-  const bad = [];
-  for (const e of sources) {
-    const path = join(e.parentPath, e.name);
-    const text = readFileSync(path, "utf8");
-    if (!/iframe/i.test(text)) continue;
-    const name = relative(APP, path);
-    const found = frames(name, text);
-    const mentions = MENTIONS.get(name) ?? 0;
-    assert.ok(found.made >= mentions, `${name} names <iframe> ${found.made} times, not ${mentions}: update MENTIONS`);
-    if (found.made > mentions) makers.push(name);
-    bad.push(...found.bad);
-  }
+  const paths = sources.map((e) => join(e.parentPath, e.name));
+  const { makers, bad, stale } = scan(paths.map((path) => [relative(APP, path), readFileSync(path, "utf8")]), MENTIONS);
   assert.deepEqual(bad, []);
-  assert.deepEqual(makers.sort(), [...MAKERS].sort(), "MAKERS is the files that make a frame: add a new one, drop one that makes none");
+  assert.deepEqual(stale, [], "MENTIONS is the words that only name a frame, whole, and their files: update it");
+  assert.deepEqual(makers, [...MAKERS].sort(), "MAKERS is the files that make a frame: add a new one, drop one that makes none");
+});
+
+test("a mention is its exact words in a file that is there; anything else there is a frame", () => {
+  const mentions = new Map([["src/lint.ts", ["No <iframe> in a Page."]]]);
+  const said = `const no = "No <iframe> in a Page.";`;
+  const frame = `const f = document.createElement("iframe");`;
+  const of = (...sources) => {
+    const { makers, stale } = scan(sources, mentions);
+    return { makers, stale };
+  };
+  const reworded = ['src/lint.ts does not say "No <iframe> in a Page."'];
+  assert.deepEqual(of(["src/lint.ts", said], ["src/a.ts", "let a;"]), { makers: [], stale: [] });
+  assert.deepEqual(of(["src/lint.ts", `${said} ${frame}`]), { makers: ["src/lint.ts"], stale: [] }, "a frame beside it");
+  assert.deepEqual(of(["src/lint.ts", frame]), { makers: ["src/lint.ts"], stale: reworded }, "a frame in its place");
+  assert.deepEqual(of(["src/lint.ts", `const no = "No <iframe> here.";`]), { makers: ["src/lint.ts"], stale: reworded }, "other words");
+  assert.deepEqual(of(["src/lint.ts", "let a;"]), { makers: [], stale: reworded }, "no words left");
+  assert.deepEqual(of(["src/a.ts", "let a;"]), { makers: [], stale: ["src/lint.ts was not scanned"] }, "the file deleted");
+  assert.deepEqual(of(["src/lint.ts", said], ["src/a.ts", said]), { makers: ["src/a.ts"], stale: [] }, "the same words elsewhere");
 });
 
 test("the scan catches a frame given either, however it is written", () => {
@@ -224,6 +264,10 @@ test("the scan catches a frame given either, however it is written", () => {
     'el.innerHTML = `<iframe src="x" ${attrs}></iframe>`;',
     `el.innerHTML = '<iframe allow="' + policy + '"></iframe>';`,
     `el.innerHTML = '<iframe src="' + src + '" allow="camera"></iframe>';`,
+    `el.innerHTML = ("<iframe allow='" as string) + policy + "'>";`,
+    `el.innerHTML = (("<iframe allow='" + policy) as string)! + "'>";`,
+    `el.innerHTML = "<iframe " + ("allow='camera'" satisfies string) + ">";`,
+    "el.innerHTML = `<iframe ${\"allow='camera'\" as const}>`;",
     `el.innerHTML = '<iframe title="a > b" allow="camera"></iframe>';`,
     `el.innerHTML = "<IFRAME ALLOW=\\"camera\\">";`,
     'el.innerHTML = `<div>${on ? `<iframe allow="camera">` : ""}</div>`;',
@@ -247,6 +291,7 @@ test("the scan catches a frame given either, however it is written", () => {
     `createElement("video", { allow: "camera" });`,
     'el.innerHTML = `<iframe src="${src}" title="${a > b}" allow="autoplay"></iframe>`;',
     `el.innerHTML = '<iframe src="x"></iframe><p allow="camera">';`,
+    `el.innerHTML = ("<iframe allow='" as string) + ("autoplay" as const) + "'>";`,
     `const no = "No <iframe>, <object> or microphone in a Page.";`,
     `<video allow="microphone" />`,
     `o.allow = x;`,
