@@ -58,11 +58,21 @@ const HOLD = `(() => {
   return true;
 })()`;
 
-/** In the page, before anything runs: the PDF engine's edits held on their way to it while `__engine.hold`. */
+/**
+ * In the page, before anything runs: the PDF engine's edits held on their way to it while `__engine.hold`, and how many
+ * it was given (`asked`) and has answered (`answered`).
+ */
 const HOLD_ENGINE = `(() => {
-  const e = (globalThis.__engine = { hold: false, held: [] });
+  const e = (globalThis.__engine = { hold: false, held: [], asked: 0, answered: 0 });
+  const heard = new WeakSet();
+  const edits = new Set();
   const post = Worker.prototype.postMessage;
   Worker.prototype.postMessage = function (m, ...rest) {
+    if (m?.method === "apply_pdf_ops") {
+      e.asked++;
+      edits.add(m.id);
+      if (!heard.has(this)) heard.add(this), this.addEventListener("message", (r) => void (edits.delete(r.data?.id) && e.answered++));
+    }
     if (e.hold && m?.method === "apply_pdf_ops") return void e.held.push(() => post.call(this, m, ...rest));
     return post.call(this, m, ...rest);
   };
@@ -601,6 +611,13 @@ describe(`unsaved edits cross between Expanded and the Side Panel in ${BROWSER}`
           assert.equal(await p.run(marked), true, "and the value");
         }));
 
+        /** The engine let go, and every edit it was given answered and drawn: the late one too, before the file is left. */
+        const engineDone = async (p) => {
+          await p.run(`__engine.release()`);
+          await p.until(`__engine.answered > 0 && __engine.answered === __engine.asked`);
+          await p.run(`new Promise((r) => setTimeout(r, 300))`);
+          await p.until(`__engine.answered === __engine.asked`);
+        };
         test("a PDF field's own value typed back before the engine answered: that is what is saved", { timeout: 120_000 }, (t) => onPage(t, async (p) => {
           await expanded(p, FORM);
           await editPdf(p);
@@ -612,7 +629,8 @@ describe(`unsaved edits cross between Expanded and the Side Panel in ${BROWSER}`
           await p.until(`__engine.held.length > 0`);
           await fillField(p, "company", own);
           await p.page.keyboard.press("Enter");
-          await p.run(`__engine.release()`);
+          await engineDone(p);
+          assert.equal(await p.run(`${COMPANY}.value`), own, "the value typed last, still shown");
           await leave(p);
           await gone(p);
           assert.deepEqual(p.asked, [], "nothing asked");
@@ -644,7 +662,8 @@ describe(`unsaved edits cross between Expanded and the Side Panel in ${BROWSER}`
             await throughSheet(p, "Mistyped Co");
             await p.until(`__engine.held.length > 0`);
             await throughSheet(p, own);
-            await p.run(`__engine.release()`);
+            await engineDone(p);
+            assert.equal(await p.run(`${COMPANY}.textContent`), own, "the value typed last, still shown");
             await leave(p);
             await gone(p);
             assert.deepEqual(p.asked, [], "nothing asked");

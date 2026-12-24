@@ -70,7 +70,7 @@ const enc = (v) => new TextEncoder().encode(JSON.stringify(v));
 const dec = (b) => JSON.parse(new TextDecoder().decode(b));
 
 /** An engine whose "PDF" is the JSON list of op names applied: enough to see what a session sends, keeps and saves. */
-function fakeEngine({ refuse = () => null, crashTimes = 0, level = "editable", code: roCode } = {}) {
+function fakeEngine({ refuse = () => null, crashTimes = 0, level = "editable", code: roCode, Refusal = C.PdfRefusal } = {}) {
   let crashes = crashTimes;
   const engine = {
     calls: [],
@@ -87,7 +87,7 @@ function fakeEngine({ refuse = () => null, crashTimes = 0, level = "editable", c
         throw new C.PdfEngineCrashedError();
       }
       const r = refuse(ops);
-      if (r) throw new C.PdfRefusal(r);
+      if (r) throw new Refusal(r);
       const list = [...dec(bytes), ...ops.map((o) => o.op)];
       return { bytes: enc(list), mode: "incremental", page_count: 1 + list.filter((o) => o === "insert_blank").length, applied: ops.length };
     },
@@ -350,7 +350,7 @@ describe("PdfEditSession", () => {
     await t.stage({ label: "Redact", ops: [{ op: "redact", areas: [{ page: 0, rects: [[10, 10, 50, 20]] }] }] });
     await assert.rejects(t.exportBytes(), (e) => C.isPdfRefusal(e), "never the unredacted view instead");
     const ctl = code("pdf/pdfEditController.ts");
-    assert.match(ctl, /const downloadMine = async[\s\S]*?await s\.exportBytes\(\)/);
+    assert.match(ctl, /const downloadMine = async[\s\S]*?await s\.exportWith\(/);
     assert.doesNotMatch(ctl.slice(ctl.indexOf("const downloadMine")), /^[^\n]*s\.view\.bytes/m);
   });
 
@@ -2238,7 +2238,7 @@ describe("a form value the engine refuses: one record of it, unsaved while it st
    * the function it gives is called.
    */
   async function form({ refuse = refuseHan, save = sink() } = {}) {
-    const engine = fakeEngine({ refuse });
+    const engine = fakeEngine({ refuse, Refusal: RCl.PdfRefusal });
     const inspect = engine.inspect;
     engine.inspect = async (bytes) => ({ ...(await inspect(bytes)), form_fields: [city, name, agree] });
     let gate = Promise.resolve();
