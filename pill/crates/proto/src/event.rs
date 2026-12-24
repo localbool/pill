@@ -631,6 +631,13 @@ event_kinds! {
     /// `{line, request, from, group}`: a message from someone the assistant
     /// does not know, held unanswered.
     AssistantRequestHeld => "assistant.request_held",
+    /// `{request, more, member, line, channel, to, sealed}`: the owner is to
+    /// be told a new sender waits (`more`: how many others with them). The
+    /// hub writes the notice itself and sends it to `to` on `channel`, his
+    /// own address; both null where no line reaches him, and it notifies his
+    /// devices instead. Never told to a thread, and nothing the sender wrote
+    /// is here. `sealed`: the line they wrote on is in a sealed compartment.
+    AssistantSendersWaiting => "assistant.senders_waiting",
     /// `{line, request}`: dropped by the ignore policy, logged.
     AssistantRequestIgnored => "assistant.request_ignored",
     /// `{request, contact, thread, line, runs_at, parts}`: an approved

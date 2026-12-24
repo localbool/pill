@@ -377,6 +377,37 @@ fn pick_owner_line(pool: Vec<Channel>, chosen: Option<&str>, replies: Option<&st
     paused.into_iter().min_by_key(earliest)
 }
 
+/// Where the hub texts `member` that a new sender waits on `written_on`: a
+/// line and his own address there. His chosen line, else the one they wrote
+/// on, else his default ([`pick_owner_line`]); of his assistant lines that
+/// are on and finished. None: no line reaches him.
+///
+/// Never the In-app chat, which is his assistant's conversation; nor a line
+/// that would hear the notice back as his (one with no address of his apart
+/// from its own: a speaker, a note to self), which would hand a stranger's
+/// words to his assistant; nor another member's line (one that names no
+/// member is the workspace's owner's, and so is the chosen line: another
+/// member is told on his own lines or on none). A sealed line's senders are
+/// told of on that line alone.
+pub(crate) fn senders_notice_to(ctx: &Ctx, member: &MemberId, written_on: &str, sealed: bool) -> R<Option<(String, ChannelAddress)>> {
+    let owners = super::assistant::owner_member(ctx)?.as_ref() == Some(member);
+    let mut pool: Vec<Channel> = ctx
+        .list::<Channel>("1", &[])?
+        .into_iter()
+        .filter(|line| line.assistant && !line.line.paused && !line.setting_up && !line.is_in_app())
+        .filter(|line| line.member_address.as_ref().is_some_and(|member| !line_own_addresses(line).iter().any(|own| same_handle(own, member))))
+        .filter(|line| line.member.as_ref().map_or(owners, |own| own == member))
+        .filter(|line| !sealed || line.name == written_on)
+        .collect();
+    let (chosen, replies) = if owners { owner_choice(ctx)? } else { (None, None) };
+    let named = |name: &str| pool.iter().position(|line| line.name == name);
+    let line = match chosen.as_deref().and_then(named).or_else(|| named(written_on)) {
+        Some(at) => Some(pool.swap_remove(at)),
+        None => pick_owner_line(pool, None, replies.as_deref()),
+    };
+    Ok(line.and_then(|line| line.member_address.map(|to| (line.name, to))))
+}
+
 /// The owner's chosen line let go when that line goes or stops being an
 /// assistant line: never left naming a line that is not his.
 fn let_go_owner_line(ctx: &mut Ctx, name: &str) -> R<()> {
@@ -908,6 +939,7 @@ pub(crate) fn channel_add(ctx: &mut Ctx, a: &ChannelAdd) -> R<Output> {
         line: Default::default(),
         traffic: Default::default(),
         setting_up: a.setting_up,
+        notices: Vec::new(),
     };
     let thread = match (a.assistant, &member) {
         (true, Some(member)) => Some(assistant_thread(ctx, member)?),
@@ -1037,6 +1069,7 @@ fn switch_plugin(ctx: &mut Ctx, row: &mut Channel, id: &str) -> R<Plugin> {
     row.kind = new.id.clone();
     row.own_address = None;
     row.member_address = None;
+    row.notices.clear();
     // The old plugin's keys and settings are never the new one's (two
     // plugins may name a key alike): only what the same update gives.
     // The hub lets go of the keys no row names any more.
@@ -1457,8 +1490,23 @@ pub(crate) fn owners_conversation(ctx: &mut Ctx, channel: &Channel) -> R<(Thread
 
 /// What the owner wrote on one of his lines, into his assistant thread:
 /// queued under `queued_id` when it is one he sent before that handle was
-/// his, so a file of it fetched later joins it.
+/// his, so a file of it fetched later joins it. A new-sender notice he quotes
+/// or sends back goes on without the stranger's words: known by its id where
+/// he answers one (however little of it he picked to quote), else by its own
+/// ([`without_senders_notice`]).
 pub(crate) fn deliver_owner(ctx: &mut Ctx, channel: &Channel, a: &ChannelReceived, queued_id: Option<String>) -> R<Output> {
+    let text = without_senders_notice(&a.text, false);
+    let quoted = match a.reply_to.as_deref() {
+        Some(id) if channel.is_notice(id) => Some(SENDERS_NOTICE_LEFT_OUT.to_owned()),
+        _ => a.reply_to_text.as_deref().and_then(|said| without_senders_notice(said, true)),
+    };
+    let cleaned = (text.is_some() || quoted.is_some()).then(|| {
+        let mut own = a.clone();
+        own.text = text.unwrap_or(own.text);
+        own.reply_to_text = quoted.or(own.reply_to_text);
+        own
+    });
+    let a = cleaned.as_ref().unwrap_or(a);
     let (thread, member) = owners_conversation(ctx, channel)?;
     let out = deliver(ctx, channel, &thread, a, Actor::Member { member }, None, queued_id)?;
     // A repeat is remembered once, as it was the first time.
@@ -3395,6 +3443,7 @@ pub(crate) fn send_failed(ctx: &mut Ctx, a: &ChannelSendFailed) -> R<Output> {
     // What of it did go out is the thread's to edit or take back, as a
     // whole send's is, each with what it said.
     note_sent_ids(ctx, a.thread.as_ref(), &a.channel, a.to.as_ref(), &a.ids, &a.previews)?;
+    note_notice_ids(ctx, &a.channel, &a.send, &a.ids)?;
     if a.sent == 0 {
         if let Some(thread) = &a.thread {
             if let Some(mut thread) = ctx.get::<Thread>(thread.as_str())? {
@@ -3446,6 +3495,7 @@ pub(crate) fn delivered(ctx: &mut Ctx, a: &ChannelDelivered) -> R<Output> {
         // went.
         note_sent_ids(ctx, a.thread.as_ref(), &a.channel, a.to.as_ref(), &a.ids, &a.previews)?;
     }
+    note_notice_ids(ctx, &a.channel, &a.send, &a.ids)?;
     ctx.emit(
         EventKind::ChannelDelivered,
         row.clone(),
@@ -3453,6 +3503,21 @@ pub(crate) fn delivered(ctx: &mut Ctx, a: &ChannelDelivered) -> R<Output> {
     );
     super::in_app::delivered(ctx, row, a)?;
     Ok(Output::Done)
+}
+
+/// The provider's ids of a new-sender notice that went out (`send`, the
+/// hub's own id for it), kept on its line ([`Channel::note_notice`]).
+fn note_notice_ids(ctx: &mut Ctx, channel: &str, send: &str, ids: &[String]) -> R<()> {
+    if !send.starts_with(SENDERS_NOTICE_SEND) || ids.is_empty() {
+        return Ok(());
+    }
+    if let Some(mut line) = ctx.get::<Channel>(channel)? {
+        for id in ids {
+            line.note_notice(id);
+        }
+        ctx.put(&mut line)?;
+    }
+    Ok(())
 }
 
 /// The provider's ids of what a thread sent that went out, noted on it
@@ -3699,6 +3764,7 @@ pub(crate) fn move_personal_channel(ctx: &mut Ctx) -> R<()> {
         line: Default::default(),
         traffic: Default::default(),
         setting_up: false,
+        notices: Vec::new(),
     };
     ctx.put(&mut row)?;
     ctx.emit(
@@ -4052,6 +4118,7 @@ mod tests {
                     line: Default::default(),
                     traffic: Default::default(),
                     setting_up: false,
+                    notices: Vec::new(),
                 };
                 ctx.put(&mut line)?;
                 let mut health = Health {

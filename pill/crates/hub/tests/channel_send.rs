@@ -468,6 +468,8 @@ async fn an_owner_with_no_model_picked_is_told_so_on_his_line_and_nobody_else_is
     let scratch = Scratch::new("channel-no-model");
     let (hub, mut client, (node_id, node_key), hooks) = a_line(&scratch, &[("PILL_HUB_HARNESS", "")]);
     let path = "/hooks/Example%20line";
+    // A stranger is held without a word: the notice of one is not this test's.
+    client.done("assistant.policy.set_unknown", json!({ "policy": { "mode": "hold_silent" } }));
     let says = |from: &str, id: &str| assert_eq!(post(&hooks, path, SECRET, &json!({ "type": "message", "from": from, "text": "Hello?", "id": id })), 200);
     says("@stranger", "s1");
     says("@dana", "d1");

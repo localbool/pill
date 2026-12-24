@@ -6,7 +6,9 @@
 //!   posted, an ask raised (or passed on to the member, or released), a Home
 //!   thread's or a discussion's turn ended (one of the member's Discussions,
 //!   or, quietly and within limits, one of the project's Agent Activity), a
-//!   task closed or stuck, a test asked for. An ask answered or withdrawn, or a notice dismissed, takes
+//!   task closed or stuck, a test asked for; and, told by the channels, a
+//!   new sender waiting where no line reaches the owner
+//!   ([`Notifications::sender_waiting`]). An ask answered or withdrawn, or a notice dismissed, takes
 //!   its notification off every device ([`DISMISS_KIND`]).
 //! - **Whether it goes, and where.** [`evaluate_notification`], pure: the
 //!   member's master switch, the project's *Can notify you* (and its agents'
@@ -1253,6 +1255,25 @@ impl Notifications {
         notification.quick_reply = Some(QuickReply { channel: line.name.clone(), reply_label: "Reply".into(), placeholder: capped(&without_bidi(&format!("Message {title}")), TITLE_MOST) });
         for member in self.members_for(line.member.as_ref()).await {
             let out = Outgoing { member, category: Some(category), project: None, notification: notification.clone(), priority: PushPriority::High, ttl_secs: 3600 };
+            self.deliver(out, false).await;
+        }
+    }
+
+    /// A new sender waits in Requests, and no line reached the owner to say
+    /// so: notified as a notice, with who and their words
+    /// ([`pill_proto::assistant::sender_waiting`]), each taking the last
+    /// one's place. `more`: how many others wait with them. One who wrote on
+    /// a sealed line (`sealed`), or whose request could not be read (`None`),
+    /// is told of without either. To `member` alone.
+    pub async fn sender_waiting(self: &Arc<Self>, request: Option<&pill_proto::AssistantRequest>, more: usize, member: &MemberId, sealed: bool) {
+        let category = NotificationCategory::InboxNotices;
+        let body = match request.filter(|_| !sealed) {
+            Some(request) => pill_proto::assistant::sender_waiting(request, more),
+            None => "Open Requests in Pill to see it.".to_owned(),
+        };
+        let notification = self.notification(category.kind(), "New message request".into(), body, None, Some("pill://home".into()), Some("assistant:requests".into()), None);
+        for member in self.members_for(Some(member)).await {
+            let out = Outgoing { member, category: Some(category), project: None, notification: notification.clone(), priority: PushPriority::Normal, ttl_secs: 24 * 3600 };
             self.deliver(out, false).await;
         }
     }

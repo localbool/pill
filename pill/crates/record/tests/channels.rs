@@ -866,14 +866,16 @@ fn what_comes_in_goes_to_the_assistant_thread_or_the_contacts_conversation() {
     assert_eq!(queued.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["Lunch?\n\nOr dinner"], "the same conversation");
     assert_eq!(thread(&w, &assistant).queued.len(), 2, "not his thread");
 
-    // A stranger is not answered: held for the owner, whose assistant
-    // thread is told (nothing is sent on a line); nor is one the channel
-    // is told not to.
+    // A stranger is not answered: held for the owner, whom the hub is asked
+    // to tell (his assistant thread is not); nor is one the channel is told
+    // not to.
     let stranger = w
         .hub(received("iMessage", at("phone", "+1 555 0111"), "Hi"))
         .unwrap();
     assert!(matches!(stranger.output, Output::Done), "never a send: {:?}", stranger.output);
-    assert!(told_to(&w, &assistant).contains("+1 555 0111"), "the assistant is told");
+    assert_eq!(events_of(&stranger.events, EventKind::AssistantSendersWaiting).len(), 1, "the owner is told");
+    assert_eq!(told_to(&w, &assistant), "", "his assistant is not");
+    assert_eq!(thread(&w, &assistant).queued.len(), 2);
     assert!(events_of(&stranger.events, EventKind::ChannelReceived).is_empty());
     assert_eq!(events_of(&stranger.events, EventKind::AssistantRequestHeld).len(), 1);
     w.ok(

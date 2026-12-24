@@ -2706,7 +2706,7 @@ pub fn reads() -> Vec<ReadSpec> {
         },
         ReadSpec {
             name: "assistant.policy.get",
-            description: "Read the default for unknown senders (hold them and tell the owner's assistant thread, hold in Requests, or ignore), the owner's chosen line, quiet hours, bundling and the daily digest, with each line's override. The owner, or his own assistant thread.",
+            description: "Read the default for unknown senders (hold them and text the owner a notice, hold in Requests, or ignore), the owner's chosen line, quiet hours, bundling and the daily digest, with each line's override. The owner, or his own assistant thread.",
             args: schema_of::<ReadAll>(),
         },
         ReadSpec {

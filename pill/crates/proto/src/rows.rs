@@ -9313,6 +9313,12 @@ pub struct Channel {
     /// messages reach the assistant, and it sends only to him.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub setting_up: bool,
+    /// The provider's ids of the newest new-sender notices the hub texted
+    /// the owner on it, newest last
+    /// ([`NOTICES_MOST`](crate::assistant::NOTICES_MOST)): a message he
+    /// answers one with never quotes the stranger's words to his assistant.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notices: Vec<String>,
     pub rev: Revision,
     pub created_rev: Revision,
 }
@@ -9331,6 +9337,24 @@ impl Channel {
     /// Whether it runs on the In-app plugin, in the hub's own process.
     pub fn is_in_app(&self) -> bool {
         self.plugin.as_deref().is_some_and(is_in_app_plugin)
+    }
+
+    /// Keeps the provider's id of a new-sender notice that went out on it:
+    /// the newest [`NOTICES_MOST`](crate::assistant::NOTICES_MOST).
+    pub fn note_notice(&mut self, id: &str) {
+        let id = id.trim();
+        if id.is_empty() {
+            return;
+        }
+        self.notices.retain(|kept| kept != id);
+        self.notices.push(id.to_owned());
+        let over = self.notices.len().saturating_sub(crate::assistant::NOTICES_MOST);
+        self.notices.drain(..over);
+    }
+
+    /// Whether a message of this id is a new-sender notice it keeps.
+    pub fn is_notice(&self, id: &str) -> bool {
+        self.notices.iter().any(|kept| kept == id.trim())
     }
 }
 

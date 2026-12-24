@@ -145,12 +145,13 @@ fn a_finished_channel_moves_only_before_anything_went_in_or_out_and_no_contact_i
     w.ok(w.member(), Command::ChannelUpdate(ChannelUpdate { plugin: Some(SENDBLUE.into()), ..update("New line") }));
 }
 
-/// Whether a stranger's message on a line told the member: noted for the
-/// next notice, or put to his assistant thread.
-fn told(w: &World, before: &Thread) -> bool {
+/// Whether a stranger's message on a line has the member told: noted for the
+/// next notice, or asked of the hub now. Never put to his assistant thread.
+fn told(w: &World, applied: &Applied, before: &Thread) -> bool {
     let workspace = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap();
     let after = w.store.find::<Thread>(before.id.as_str()).unwrap().unwrap();
-    !workspace.assistant.unnotified.is_empty() || after.queued.len() != before.queued.len()
+    assert_eq!(after.queued.len(), before.queued.len(), "his assistant thread hears nothing of it");
+    !workspace.assistant.unnotified.is_empty() || !events_of(&applied.events, EventKind::AssistantSendersWaiting).is_empty()
 }
 
 #[test]
@@ -161,7 +162,7 @@ fn a_channel_being_set_up_holds_every_stranger_silently_and_lets_the_owner_throu
     // A stranger: held in Requests, and the member is never told.
     let held = w.hub(received("New line", "+15550222", "who is this?")).unwrap();
     assert_eq!(events_of(&held.events, EventKind::AssistantRequestHeld).len(), 1);
-    assert!(!told(&w, &before), "never told while the line is being set up");
+    assert!(!told(&w, &held, &before), "never told while the line is being set up");
     // A pre-approval never lets them in while it is.
     let requests = w.store.all::<AssistantRequest>().unwrap();
     assert!(requests.iter().all(|r| r.line == "New line" && r.state == RequestState::Waiting), "{requests:?}");
@@ -173,8 +174,8 @@ fn a_channel_being_set_up_holds_every_stranger_silently_and_lets_the_owner_throu
     w.ok(w.member(), Command::ChannelUpdate(ChannelUpdate { setting_up: Some(false), ..update("New line") }));
     let assistant = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().assistant_thread.unwrap();
     let before = w.store.find::<Thread>(assistant.as_str()).unwrap().unwrap();
-    w.hub(received("New line", "+15550222", "who is this?")).unwrap();
-    assert!(told(&w, &before), "a finished line tells him, as its policy says");
+    let held = w.hub(received("New line", "+15550222", "who is this?")).unwrap();
+    assert!(told(&w, &held, &before), "a finished line tells him, as its policy says");
 }
 
 #[test]

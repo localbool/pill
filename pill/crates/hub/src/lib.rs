@@ -1800,6 +1800,7 @@ impl Hub {
                 Arc::new(notifications::HttpsRelay::default()),
             );
             way.lines.set_notifications(notifying.clone());
+            book.set_notifications(notifying.clone());
             let watching = notifying.start();
             stop_on_demotion.push(watching.abort_handle());
             tasks.push(watching);
@@ -1932,9 +1933,9 @@ impl Hub {
             tasks.push(tick);
 
             // Bundled and quiet-hours notices of strangers writing reach the
-            // owner's assistant thread once their window ends, with no one
-            // writing again to set them off. The record tells the assistant
-            // thread; nothing is sent on a channel from here.
+            // owner once their window ends, with no one writing again to set
+            // them off. The record says who to tell; the channels' book, which
+            // follows it, sends the notice ([`channels::RecordBook`]).
             let flushing = record.clone();
             let flush_clock = clock.clone();
             let flush_every = Duration::from_millis(config.assistant_flush_ms.max(1));
