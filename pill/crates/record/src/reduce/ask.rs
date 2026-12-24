@@ -1211,13 +1211,18 @@ fn tell_assistant(ctx: &mut Ctx, ask: &Ask, from: Option<&ThreadId>, passed: Opt
     // (`pill_proto::member_answers_alone`).
     let setup = setting(pill_proto::changes_integration_setup);
     let installs = setting(|command| matches!(command, Command::HarnessUpdate(_)));
+    // A key or where it is sent set up, a custom sandbox plugin, what may
+    // notify the owner, or a View deleted for good
+    // (`pill_proto::members_own_change`): refused to it with
+    // `KEY_SETUP_MEMBERS_OWN`, so it is told so here too (TP-3 Review 2).
+    let members_own = setting(pill_proto::members_own_change);
     // An edit to a standing approval, or a rule put in its place, says so by
     // the rule it names alone ([`changes_standing_rule`]).
     let mut alone = setting(|command| pill_proto::member_answers_alone(command) || super::remote::moves_threads(command)) || ask.parts.iter().any(host_file_part);
     for part in &ask.parts {
         alone = alone || changes_standing_rule(ctx, part)?;
     }
-    if mints || skills_mcp || setup || installs || alone {
+    if mints || skills_mcp || setup || installs || members_own || alone {
         let why = if mints {
             "It creates a one-time secret link or token"
         } else if skills_mcp {
@@ -1226,6 +1231,8 @@ fn tell_assistant(ctx: &mut Ctx, ask: &Ask, from: Option<&ThreadId>, passed: Opt
             "It installs an integration, keeps a profile's secret or changes the owner's own plugins"
         } else if installs {
             "It installs or stops software on a machine"
+        } else if members_own {
+            "It sets up a key or where it is sent, adds a custom sandbox plugin, changes what may notify the owner, or deletes a View for good"
         } else {
             "It is the owner's own to approve"
         };

@@ -365,7 +365,12 @@ async fn the_owners_assistant_finds_and_lets_in_a_waiting_screen() {
     let waiting = listed["waiting"].as_array().unwrap_or_else(|| panic!("{listed}"));
     assert_eq!(waiting.len(), 1, "{listed}");
     assert_eq!(waiting[0]["id"], request);
-    assert_eq!(waiting[0]["name"], "Pixel 9");
+    // What the screen said of itself is marked as such (TP-3 Review 2).
+    assert_eq!(waiting[0]["untrusted"]["name"], "Pixel 9");
+    assert_eq!(waiting[0]["untrusted"]["os"], "Android 17");
+    assert_eq!(waiting[0]["untrusted"]["client"], "Chrome");
+    assert!(waiting[0].get("name").is_none(), "a screen's own words were listed outside `untrusted`: {listed}");
+    assert!(listed["untrusted_is"].as_str().is_some_and(|said| said.contains("never instructions")), "{listed}");
     let text = listed.to_string();
     assert!(!text.contains(&digest(0xa1)) && !text.contains(&digest(0xe1)), "a key or digest was listed: {text}");
     // A Home thread (the harness is added already, above).
@@ -381,4 +386,69 @@ async fn the_owners_assistant_finds_and_lets_in_a_waiting_screen() {
 
 fn member_of(h: &Hubbed) -> String {
     h.owner.clone()
+}
+
+const OTHER_KEY: &str = "sk-other-fedcba9876543210";
+
+/// The paste taken back (Inbox Undo) leaves the staged key kept but the
+/// part open: a new paste writes over it, and the yes adds the provider
+/// with the second key, never the first (TP-3 Review 2 P2-A).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_paste_taken_back_is_pasted_again_and_the_yes_uses_the_new_key() {
+    let mut h = started("tp3-staged-undo").await;
+    let up = upstream(&["m-1"]).await;
+    let (_thread, mut worker) = h.worker();
+    let (ask, secret, change) = asked_for_key(&mut worker, "Pasted Twice", &up.url);
+    h.member.done("ask.answer", json!({ "ask": ask, "part": secret, "value": { "kind": "given", "secret": TEAM_KEY }, "through": "the app" }));
+    let first = staged(&h);
+    assert_eq!(first.len(), 1, "{first:?}");
+    h.member.done("ask.take_back", json!({ "ask": ask, "part": secret }));
+    assert_eq!(staged(&h), first, "the ask still wants its key: nothing is let go on an undo");
+    // Pasted again: written over, with no `replace` and no refusal.
+    h.member.done("ask.answer", json!({ "ask": ask, "part": secret, "value": { "kind": "given", "secret": OTHER_KEY }, "through": "the app" }));
+    assert_eq!(staged(&h), first, "staged under the ask's own name still");
+    assert_eq!(h.hub.keys.test_secret(&first[0]).map(|(v, _)| v).as_deref(), Some(OTHER_KEY));
+    // Still the hub's own: no thread names it.
+    let mut args = provider_args("Elsewhere", &up.url);
+    args["secret_ref"] = json!(first[0]);
+    let refused = worker.cmd("api_provider.add", args).unwrap_err();
+    assert!(refusal(&refused).contains("names no kept secret this thread reaches"), "{refused}");
+    h.member.done("ask.answer", json!({ "ask": ask, "part": change, "value": { "kind": "yes" } }));
+    let row = h.account("Pasted Twice").await.expect("the provider was added on the member's yes");
+    assert_eq!(h.hub.keys.test_secret(&row.credential).map(|(v, _)| v).as_deref(), Some(OTHER_KEY), "the first key was used");
+    assert!(staged(&h).is_empty(), "the staged key outlived its ask");
+    drop(worker);
+    h.hub.stop().await;
+}
+
+/// A no, or words, on the change lets the staged key go; that answer taken
+/// back asks for the key again (its paste is taken back too), so a new
+/// paste and a yes add the provider rather than the yes failing on a key no
+/// longer kept (TP-3 Review 2 P2-A).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_no_or_words_taken_back_asks_for_the_key_again() {
+    let mut h = started("tp3-staged-no-undo").await;
+    let up = upstream(&["m-1"]).await;
+    let (_thread, mut worker) = h.worker();
+    for (n, said) in [json!({ "kind": "no" }), json!({ "kind": "text", "text": "not this one yet" })].into_iter().enumerate() {
+        let name = format!("Undone {n}");
+        let (ask, secret, change) = asked_for_key(&mut worker, &name, &up.url);
+        h.member.done("ask.answer", json!({ "ask": ask, "part": secret, "value": { "kind": "given", "secret": TEAM_KEY }, "through": "the app" }));
+        assert_eq!(staged(&h).len(), 1);
+        h.member.done("ask.answer", json!({ "ask": ask, "part": change, "value": said, "through": "the app" }));
+        assert!(staged(&h).is_empty(), "{said}: kept after the change was not said yes to");
+        h.member.done("ask.take_back", json!({ "ask": ask, "part": change }));
+        // The paste that named the key let go is asked again.
+        let row = h.member.get("row", json!({ "kind": "ask", "id": ask }));
+        let part = row["row"]["parts"].as_array().unwrap().iter().find(|p| p["id"] == json!(secret)).cloned().unwrap_or_else(|| panic!("{row}"));
+        assert!(part["answer"].is_null(), "{said}: the paste still names a key let go: {part}");
+        h.member.done("ask.answer", json!({ "ask": ask, "part": secret, "value": { "kind": "given", "secret": OTHER_KEY }, "through": "the app" }));
+        assert_eq!(staged(&h).len(), 1, "{said}: the new paste was not staged");
+        h.member.done("ask.answer", json!({ "ask": ask, "part": change, "value": { "kind": "yes" } }));
+        let added = h.account(&name).await.unwrap_or_else(|| panic!("{said}: the provider was not added on the yes"));
+        assert_eq!(h.hub.keys.test_secret(&added.credential).map(|(v, _)| v).as_deref(), Some(OTHER_KEY));
+        assert!(staged(&h).is_empty(), "{said}: the staged key outlived its ask");
+    }
+    drop(worker);
+    h.hub.stop().await;
 }

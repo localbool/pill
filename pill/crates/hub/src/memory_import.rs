@@ -313,12 +313,21 @@ fn entry_of(mut object: Map<String, Value>) -> Result<PastEntry, Vec<String>> {
     })
 }
 
+/// The source a thread's uploads are kept under: its own, apart from the
+/// member's ([`UPLOADED_SOURCE`]) and every other thread's, so no session
+/// id the member uploads (any non-control text, `:` and all) can ever be
+/// one a thread's upload replaces (TP-2 Review 2 R1).
+pub fn thread_uploaded_source(thread: &str) -> String {
+    format!("{UPLOADED_SOURCE}:{thread}")
+}
+
 /// Takes an upload: each file checked on its own, those right kept in the
 /// hub's store of past sessions, held whole and searchable. The bounds of
 /// the whole upload are checked first, and refuse it all. A thread's
-/// upload (TP-2) is kept under its own `namespace` (the thread's id, each
-/// session's id said as `<thread>:<id>`), so taken again it replaces only
-/// what that thread uploaded, never the member's sessions or another
+/// upload (TP-2) is kept under its own `namespace` (the thread's id): under
+/// its own source ([`thread_uploaded_source`]), each session's id said as
+/// `<thread>:<id>`, so taken again it replaces only what that thread
+/// uploaded, never the member's sessions (whatever their ids) or another
 /// thread's.
 pub fn import(past: &Past, files: &[ImportFile], now: i64, namespace: Option<&str>) -> Result<Vec<ImportedFile>, String> {
     if files.is_empty() {
@@ -360,7 +369,11 @@ pub fn import(past: &Past, files: &[ImportFile], now: i64, namespace: Option<&st
         }
     }
     if !rows.is_empty() {
-        let frame = SessionsFrame { source: UPLOADED_SOURCE.into(), rows, bodies: Some(bodies) };
+        let source = match namespace {
+            Some(namespace) => thread_uploaded_source(namespace),
+            None => UPLOADED_SOURCE.into(),
+        };
+        let frame = SessionsFrame { source, rows, bodies: Some(bodies) };
         past.take(&uploaded_node(), &frame)?;
     }
     Ok(told)
@@ -616,6 +629,21 @@ mod tests {
         let found = past.find("proxy", None, None, 10).unwrap();
         assert_eq!(found.len(), 3, "{found:?}");
         assert_eq!(found.iter().find(|f| f.row.id == "fix-1").unwrap().row.tool.as_deref(), Some("another editor"));
+        // A member's session whose id reads as a thread's own (`<thread>:<id>`)
+        // is never replaced by that thread's upload: they are kept under
+        // sources apart (TP-2 Review 2 R1).
+        let planted = GOOD.replace("an editor", "the member's colon editor").replace("\"id\": \"fix-1\"", "\"id\": \"thr_01JD0000000000000000000001:fix-1\"");
+        assert!(planted.contains("thr_01JD0000000000000000000001:fix-1"), "the fixture's id was not rewritten");
+        let told = import(&past, &[ImportFile { name: "colon.session.jsonl".into(), text: planted }], 2_800, None).unwrap();
+        assert!(told[0].accepted, "{:?}", told[0]);
+        import(&past, &[ImportFile { name: "fix-1.session.jsonl".into(), text: GOOD.replace("an editor", "the thread's editor again") }], 2_900, Some("thr_01JD0000000000000000000001")).unwrap();
+        let found = past.find("proxy", None, None, 10).unwrap();
+        let same_id: Vec<_> = found.iter().filter(|f| f.row.id == "thr_01JD0000000000000000000001:fix-1").collect();
+        assert_eq!(same_id.len(), 2, "{found:?}");
+        let members = same_id.iter().find(|f| f.source == UPLOADED_SOURCE).expect("the member's own");
+        assert_eq!(members.row.tool.as_deref(), Some("the member's colon editor"), "replaced by a thread's upload");
+        let threads = same_id.iter().find(|f| f.source == thread_uploaded_source("thr_01JD0000000000000000000001")).expect("the thread's own");
+        assert_eq!(threads.row.tool.as_deref(), Some("the thread's editor again"));
         assert!(import(&past, &[], 3_000, None).is_err());
         let big = vec![ImportFile { name: "a.session.jsonl".into(), text: "x".repeat(IMPORT_BATCH_BYTES_MOST + 1) }];
         assert!(import(&past, &big, 3_000, None).unwrap_err().contains("MiB"));

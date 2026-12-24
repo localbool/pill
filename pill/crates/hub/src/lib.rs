@@ -2001,6 +2001,23 @@ impl Hub {
             stop_on_demotion.push(vault_sync.abort_handle());
             tasks.push(vault_sync);
 
+            // A provider key staged for a thread's ask that is gone (removed
+            // with its thread, or ended where no answer swept it) is let go:
+            // the hub's start swept them once, then every few minutes (TP-3
+            // Review 2 P2-B). Each answer sweeps only the asks it handled.
+            let staging = way.clone();
+            let key_staging_sweep = tokio::spawn(async move {
+                let mut interval = tokio::time::interval(way_in::KEY_STAGING_SWEEP_EVERY);
+                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                interval.tick().await;
+                loop {
+                    interval.tick().await;
+                    staging.sweep_key_staging().await;
+                }
+            });
+            stop_on_demotion.push(key_staging_sweep.abort_handle());
+            tasks.push(key_staging_sweep);
+
             // Assets derived from a cloud provider's synced copies are let
             // go once their revision is 30 days old (the Workspace AI Tools
             // Addendum's most), read lately or not: at start, then hourly.

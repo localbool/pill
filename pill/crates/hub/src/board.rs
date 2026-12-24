@@ -2298,6 +2298,13 @@ async fn read_here(record: &Record, with: &crate::registry::ReadWith<'_>, actor:
         "hub.move_preflight" => {
             crate::reads::held_from_thread(record, actor, name, crate::reads::Held::Sealed).await?;
             let asked: pill_proto::reads::MovePreflight = crate::tool_args::from_args(args).map_err(shape)?;
+            // Each check walks the hub's data folder: a thread checks a
+            // few times a minute at most (TP-2 Review 2 N7).
+            if let Actor::Thread { thread } = actor {
+                if !crate::places::thread_preflight_allowed(thread) {
+                    return Err(format!("at most {} checks of a move a minute from one thread: wait, then check again", crate::places::THREAD_PREFLIGHTS_PER_MINUTE));
+                }
+            }
             let places = with.places.ok_or("a move is checked on the hub")?;
             // Each machine it would say something of, to a thread, is one its
             // work reaches: any other reads as one that is not there.

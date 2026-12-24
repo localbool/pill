@@ -922,13 +922,23 @@ impl WayIn {
         if matches!(&prior, Some(Prior::Value(value)) if crate::signed_in::Held::is_held(value)) {
             return Err(Rejected::invalid(format!("`{name}` holds a sign-in: it is never handed to an ask")));
         }
+        // The provider key staged for this ask's own key setup (TP-3): only
+        // this ask's own paste ever writes it, and only into its part with
+        // no answer (`secret_answer_part`, read again under this lock).
+        // A value still there is one the member took back (Inbox Undo), so
+        // a new paste writes over it unasked: the ask never sticks on a key
+        // it can no longer be given (TP-3 Review 2 P2-A).
+        let staged = key_staging_reserved(&name);
+        if staged && pasted.is_none() {
+            return Err(Rejected::invalid(format!("`{name}` is a secret the hub keeps for itself: it is never handed to an ask")));
+        }
         // A secret kept before is picked, or written over, only by work that
         // reaches it, and by a sealed compartment's work only when it is
         // that project's own: never across a wall either way (a sealed
         // project's own taken by an open ask, or a workspace's one taken
         // into, or written over from, a sealed one). Said to the member
         // answering, never to the asker, with no way through.
-        if prior.is_some() {
+        if prior.is_some() && !staged {
             let its = self.keys.secret_owner(&name);
             let uses = reach.side_uses(&self.record, &self.keys).await.map_err(|error| Rejected::Failed { error })?;
             if !reach.reaches_kept(its.as_ref(), &uses, &name) {
@@ -939,7 +949,7 @@ impl WayIn {
         }
         // A value pasted never writes over one kept unless the member said
         // so: a stale tab or another device never clobbers it unseen.
-        if pasted.is_some() && prior.is_some() && !replace {
+        if pasted.is_some() && prior.is_some() && !replace && !staged {
             let owner = self.keys.secret_owner(&name).map(|owner| owner.said());
             return Err(Rejected::SecretExists {
                 reason: format!("a secret is kept under `{name}` already: pick it as saved, or say `replace` to write over it"),
@@ -948,6 +958,7 @@ impl WayIn {
             });
         }
         let how = match (&pasted, &prior) {
+            (Some(_), _) if staged => pill_proto::HowKept::Saved,
             (Some(_), None) => pill_proto::HowKept::Saved,
             (Some(_), Some(_)) => pill_proto::HowKept::Replaced,
             (None, Some(_)) => pill_proto::HowKept::UsedSaved,
@@ -967,10 +978,6 @@ impl WayIn {
             }
         }
         let mut kept: Vec<(String, Option<Prior>)> = Vec::new();
-        let staged = key_staging_reserved(&name);
-        if staged && prior.is_some() {
-            return Err(Rejected::conflict("this key was given already: answer the ask's change"));
-        }
         let mut prior_typed = None;
         if let Some(value) = pasted {
             let value = zeroize::Zeroizing::new(value);
@@ -1009,14 +1016,20 @@ impl WayIn {
         if applied.is_err() {
             for (name, prior) in kept.into_iter().rev() {
                 match prior {
+                    // Never a staged key: the hub's own secrets are never
+                    // locked (`put_hub_secret` keeps it unlocked, and
+                    // `hub_reserved_name` keeps the Vault's lock off it).
                     Some(Prior::Locked(row)) => {
                         if let Err(err) = self.keys.put_sealed_row_back(&name, &row) {
                             eprintln!("pill-hub: the locked secret `{name}` could not be put back as it was: {err}");
                         }
                     }
+                    Some(Prior::Value(value)) if staged => self.put_back_staged(&name, Some(value)),
+                    None if staged => self.put_back_staged(&name, None),
                     Some(Prior::Value(value)) => self.put_back(&name, Some(value)),
                     None => self.put_back(&name, None),
                 }
+                // A typed one's notes; a staged key has none.
                 if let Some(typed) = &prior_typed {
                     self.keys.restore_typed(&name, typed);
                 }
@@ -1035,6 +1048,19 @@ impl WayIn {
     /// Whether the hub keeps the secret under `name` for itself ([`hub_keeps`]).
     pub(crate) fn hub_keeps(&self, name: &str) -> bool {
         hub_keeps(&self.keys, name)
+    }
+
+    /// A staged provider key as it was before a paste was put over it: the
+    /// hub's own still, or none.
+    fn put_back_staged(&self, name: &str, prior: Option<String>) {
+        match prior {
+            Some(value) => {
+                let _ = self.keys.put_hub_secret(name, &value, self.clock.now());
+            }
+            None => {
+                let _ = self.keys.drop_secret(name);
+            }
+        }
     }
 
     /// A secret as it was before a key was put over it: its old value, or
@@ -1691,12 +1717,87 @@ impl WayIn {
         sweep_key_staging_in(&self.record, &self.keys).await;
     }
 
+    /// [`WayIn::sweep_key_staging`] for these asks alone: each read by its
+    /// key (`read_fast`), never behind the shared queue's long reads, and
+    /// the keys it staged let go once it is done with them. Nothing is read
+    /// when no key is staged. Only a key the ask's own change names is let
+    /// go here ([`staged_key_names`]): a part's name alone may be another
+    /// ask's live key. One whose change names it no more, or whose ask is
+    /// gone altogether, is let go by the full sweep, which reads every ask,
+    /// at the hub's start and periodically ([`KEY_STAGING_SWEEP_EVERY`])
+    /// (TP-3 Review 2 P2-B).
+    pub(crate) async fn sweep_key_staging_of(&self, asks: Vec<pill_proto::AskId>) {
+        let staged: std::collections::HashSet<String> = self.keys.secret_names().into_iter().map(|(name, _)| name).filter(|name| key_staging_reserved(name)).collect();
+        if staged.is_empty() || asks.is_empty() {
+            return;
+        }
+        let read = self
+            .record
+            .read_fast(move |store| {
+                let mut done = Vec::new();
+                for ask in &asks {
+                    if let Some(row) = store.find::<pill_proto::Ask>(ask.as_str())? {
+                        if !still_wants_staged_key(&row) {
+                            done.extend(staged_key_names(&row));
+                        }
+                    }
+                }
+                Ok(done)
+            })
+            .await;
+        let Ok(done) = read else { return };
+        for name in done.into_iter().filter(|name| staged.contains(name)) {
+            if let Err(err) = self.keys.drop_secret(&name) {
+                eprintln!("pill-hub: a provider key staged for an ask that is done was not let go ({name}): {err}");
+            }
+        }
+    }
+
+    /// An answer taken back that opens a key setup's change again (a no,
+    /// or words, undone) after its staged key was let go: the paste that
+    /// named that key is taken back too, as whoever took the other back, so
+    /// the member pastes the key again rather than his yes failing on a key
+    /// no longer kept and the ask sticking (TP-3 Review 2 P2-A).
+    async fn restage_dropped_key(&self, id: &str, actor: &Actor, ask: &pill_proto::AskId) {
+        let of = ask.clone();
+        let Ok(Some(row)) = self.record.read_fast(move |store| store.find::<pill_proto::Ask>(of.as_str())).await else { return };
+        if !still_wants_staged_key(&row) {
+            return;
+        }
+        let names = staged_key_names(&row);
+        if names.is_empty() {
+            return;
+        }
+        let kept: std::collections::HashSet<String> = self.keys.secret_names().into_iter().map(|(name, _)| name).collect();
+        for part in &row.parts {
+            let pill_proto::PartSpec::Secret { name, .. } = &part.spec else { continue };
+            let name = name.trim();
+            if !names.iter().any(|staged| staged == name) || kept.contains(name) {
+                continue;
+            }
+            let pasted = part.answer.as_ref().is_some_and(|given| matches!(&given.value, pill_proto::AnswerValue::Given { kept: Some(kept), .. } if kept.trim() == name));
+            if !pasted {
+                continue;
+            }
+            let back = Command::AskTakeBack(pill_proto::command::AskTakeBack { ask: row.id.clone(), part: part.id.clone() });
+            let envelope = Envelope::new(format!("{id}:restage:{}", part.id), actor.clone(), back);
+            if let Err(why) = self.record.apply(envelope).await {
+                eprintln!("pill-hub: a key setup's paste whose key was let go was not asked again ({}): {}", row.id, plain_reason(&why));
+            }
+        }
+    }
+
     /// `channel.pair_finish` from a thread (TP-3 Review 1 P1-3): how a
     /// line's claim stands, a poll the member already said yes to the start
     /// of, answered by the hub with no ask. Only a thread the record knows,
     /// never a contact's conversation, on a channel its reach covers; any
     /// other is refused in one set of words, so none tells a channel apart.
     async fn pair_finish_for_thread(&self, thread: &ThreadId, on: &pill_proto::command::OnChannel) -> Result<Applied, Rejected> {
+        // Each poll can hold a task for about 20 s: a thread polls a few
+        // times a minute at most (TP-3 Review 2).
+        if !thread_pair_poll_allowed(thread) {
+            return Err(Rejected::conflict(format!("at most {THREAD_PAIR_POLLS_PER_MINUTE} claim polls a minute from one thread: wait, then poll again")));
+        }
         let (of, channel) = (thread.clone(), on.channel.trim().to_owned());
         let reached = self
             .record
@@ -5099,6 +5200,12 @@ impl WayIn {
         if matches!(command, Command::ThreadArchive(_) | Command::ThreadRemove(_) | Command::ThreadsSettleIdle(_)) && Staged::kept(&self.keys).any() {
             self.sweep_staged_later();
         }
+        // A no, or words, on a key setup's change taken back, its staged
+        // key let go meanwhile: the paste that named it is taken back too
+        // (TP-3 Review 2 P2-A).
+        if let Command::AskTakeBack(back) = &command {
+            built_on_heap(|| self.restage_dropped_key(id, actor, &back.ask)).await;
+        }
         match &command {
             // A message on a channel goes out now, once: the record took
             // it first, and a repeat of the command is never here. So does
@@ -5664,8 +5771,9 @@ impl WayIn {
         if wanted.setup && staged.setup {
             Box::pin(crate::integrations::drop_ended_staged_secrets(self)).await;
         }
+        // That ask alone, by its key: never every ask (TP-3 Review 2 P2-B).
         if wanted.key && staged.key {
-            Box::pin(self.sweep_key_staging()).await;
+            Box::pin(self.sweep_key_staging_of(vec![ask.clone()])).await;
         }
     }
 
@@ -5695,6 +5803,10 @@ impl WayIn {
             Ok((out, assistant))
         });
         let (asks, assistant) = read.await.map_err(|err| Rejected::Failed { error: err.to_string() })?;
+        // The asks answered that stage a provider key ([`Staged::of`], the
+        // one rule for whose answer sweeps), told from the rows just read:
+        // only these are swept once they are finished.
+        let staging: Vec<pill_proto::AskId> = asks.iter().filter(|ask| Staged::of(ask).key).map(|ask| ask.id.clone()).collect();
         let mut outputs = Vec::new();
         let mut refused = Vec::new();
         for ask in &asks {
@@ -5749,9 +5861,11 @@ impl WayIn {
             outputs.retain(|output| !withheld_from_threads(output));
         }
         // A provider key staged for an ask now done with (said no to,
-        // finished, refused) is let go (TP-3 Review 1 P1-1).
-        if staged.key {
-            Box::pin(self.sweep_key_staging()).await;
+        // finished, refused) is let go (TP-3 Review 1 P1-1): read again by
+        // their keys alone, and only when an ask answered stages one, so an
+        // answer never waits behind a scan of every ask (Review 2 P2-B).
+        if !staging.is_empty() {
+            Box::pin(self.sweep_key_staging_of(staging)).await;
         }
         match (outputs.len(), refused.is_empty()) {
             (0, true) => {}
@@ -8304,6 +8418,11 @@ pub(crate) async fn sweep_key_staging_in(record: &Record, keys: &Keys) {
     }
 }
 
+/// How often every staged provider key is checked against its ask, beside
+/// the hub's start and the asks each answer handles: one whose ask is gone
+/// is let go (TP-3 Review 2 P2-B).
+pub(crate) const KEY_STAGING_SWEEP_EVERY: Duration = Duration::from_secs(10 * 60);
+
 /// How many `channel.check`s one thread may run in a minute: each starts
 /// the channel's plugin (TP-3 Review 1 P2-5).
 const THREAD_CHECKS_PER_MINUTE: usize = 6;
@@ -8311,15 +8430,37 @@ const THREAD_CHECKS_PER_MINUTE: usize = 6;
 /// Whether a thread may run one more `channel.check` now, counted per
 /// thread over the last minute, in this process.
 fn thread_check_allowed(thread: &ThreadId) -> bool {
-    static CHECKS: OnceLock<Mutex<std::collections::HashMap<ThreadId, std::collections::VecDeque<std::time::Instant>>>> = OnceLock::new();
+    static CHECKS: PerThreadMinute = OnceLock::new();
+    per_thread_minute_allowed(&CHECKS, thread, THREAD_CHECKS_PER_MINUTE)
+}
+
+/// How many `channel.pair_finish` polls one thread may run in a minute:
+/// each can hold a task for about 20 s waiting on the line's claim (TP-3
+/// Review 2).
+const THREAD_PAIR_POLLS_PER_MINUTE: usize = 6;
+
+/// Whether a thread may poll a line's claim once more now, counted per
+/// thread over the last minute, in this process.
+fn thread_pair_poll_allowed(thread: &ThreadId) -> bool {
+    static POLLS: PerThreadMinute = OnceLock::new();
+    per_thread_minute_allowed(&POLLS, thread, THREAD_PAIR_POLLS_PER_MINUTE)
+}
+
+/// What a thread did lately, per thread: when, over the last minute.
+pub(crate) type PerThreadMinute = OnceLock<Mutex<std::collections::HashMap<ThreadId, std::collections::VecDeque<std::time::Instant>>>>;
+
+/// Whether `thread` may do once more what `counts` counts, at most `most`
+/// times over the last minute; counted when allowed. Threads idle a minute
+/// are forgotten.
+pub(crate) fn per_thread_minute_allowed(counts: &PerThreadMinute, thread: &ThreadId, most: usize) -> bool {
     let now = std::time::Instant::now();
-    let mut checks = CHECKS.get_or_init(Default::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    checks.retain(|_, at| at.back().is_some_and(|last| now.duration_since(*last) < Duration::from_secs(60)));
-    let at = checks.entry(thread.clone()).or_default();
+    let mut counts = counts.get_or_init(Default::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    counts.retain(|_, at| at.back().is_some_and(|last| now.duration_since(*last) < Duration::from_secs(60)));
+    let at = counts.entry(thread.clone()).or_default();
     while at.front().is_some_and(|first| now.duration_since(*first) >= Duration::from_secs(60)) {
         at.pop_front();
     }
-    if at.len() >= THREAD_CHECKS_PER_MINUTE {
+    if at.len() >= most {
         return false;
     }
     at.push_back(now);
@@ -11500,6 +11641,12 @@ mod account_credentials {
         assert!(account_credential_checked("the key of Example Max", true, false, false).is_ok());
         assert!(said("dictation:openai", true).contains("dictation:"));
         assert!(said("sandbox_thread:thr_1", true).contains("sandbox_thread:"));
+        // A provider key staged for a thread's ask, kept yet or not, in any
+        // case (TP-3 Review 2).
+        for staged in ["staging:key:r12", "STAGING:KEY:r7", " staging:key:r3 "] {
+            assert!(said(staged, false).contains("staging:key:"), "{staged:?}");
+            assert!(said(staged, true).contains("staging:key:"), "{staged:?}");
+        }
         for ok in ["", "team-key", "account:Claude Max"] {
             assert!(account_credential_checked(ok, false, false, false).is_ok(), "{ok:?}");
         }
@@ -12359,5 +12506,25 @@ mod assistant_finishing {
         for name in ["account.add", "account.update", "provider.add"] {
             assert!(!refused_notice(true, name, false, detail()).contains("Vault"), "{name}");
         }
+    }
+}
+
+#[cfg(test)]
+mod thread_pair_polls {
+    use super::*;
+
+    /// A thread polls a line's claim a few times a minute at most, counted
+    /// apart from every other thread's (TP-3 Review 2).
+    #[test]
+    fn a_thread_polls_a_claim_a_few_times_a_minute() {
+        let one = ThreadId::parse("thr_01JD00000000000000000000P1").unwrap();
+        let other = ThreadId::parse("thr_01JD00000000000000000000P2").unwrap();
+        for _ in 0..THREAD_PAIR_POLLS_PER_MINUTE {
+            assert!(thread_pair_poll_allowed(&one));
+        }
+        assert!(!thread_pair_poll_allowed(&one), "one more poll than a minute allows");
+        assert!(thread_pair_poll_allowed(&other), "another thread's polls were counted against it");
+        // A check is counted apart from a poll.
+        assert!(thread_check_allowed(&one));
     }
 }

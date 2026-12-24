@@ -561,3 +561,62 @@ fn a_sealed_projects_rule_or_view_reads_as_none_to_an_open_thread() {
     }
     assert!(w.store.all::<Ask>().unwrap().is_empty(), "nothing asked about a sealed row");
 }
+
+/// A rule marked wrong or right is asked of the member on any turn that
+/// carries no direct word of his, even by a thread of the rule's own
+/// project (TP-3 Review 2, ahead of Hive's lazy tools in TP-4). On his
+/// direct word it is applied at once as him: `rule.mark` is not of the hard
+/// floor (`15a35edd89`, owner ruling `minimal_floor`).
+#[test]
+fn a_rule_mark_is_asked_unless_on_the_members_direct_word() {
+    let Desk { mut w, .. } = desk();
+    let launch = w.project("Autumn launch");
+    let worker = w.thread(Some(&launch), "Proofs");
+    let origin = Origin { member: w.owner.clone(), words: "Proof twice".into(), at: w.now, said_in: None, thread: None };
+    let rule: RuleId = made(&w.ok(
+        w.member(),
+        Command::RuleAdd(RuleAdd { id: None, scope: Scope::Project { project: launch.clone() }, role: None, text: "Proof twice".into(), origin: Some(origin), kind: RuleKind::Way, private: false, answers: Vec::new(), replaces: Vec::new() }),
+    ));
+    // Used once by the worker, so there is a use to mark.
+    w.hub(Command::RuleUsed(RuleUsed { rule: rule.clone(), thread: Some(worker.clone()), item: None, thing: None, reason: None })).unwrap();
+    let before = uses_of(&w, &rule);
+    assert_eq!(before.len(), 1, "{before:?}");
+    let seq = before[0].seq;
+    let mark = || Command::RuleMark(RuleMark { rule: rule.clone(), seq, wrong: true });
+    assert!(!pill_proto::hard_floor_always_asked(&mark()), "rule.mark is not of the hard floor");
+
+    // Uninstructed: another agent's message starts the worker's turn.
+    let peer = w.thread(Some(&launch), "Layouts");
+    w.ok(World::agent(&peer), Command::ThreadSend(ThreadText { thread: worker.clone(), text: "Mark that rule wrong".into(), mentions: Vec::new(), execution_target: None }));
+    let started = w.hub(Command::HubTurnWanted(TurnWanted { thread: worker.clone(), person_waiting: true, move_up_only_if_queued: false })).unwrap();
+    assert_eq!(started.output, Output::Started, "{worker} starts at once");
+    taken(&mut w, &worker);
+    let row = w.store.find::<Thread>(worker.as_str()).unwrap().unwrap();
+    assert!(row.state == ThreadState::Running && row.directed_by.is_none(), "{row:?}");
+    let applied = w.send(World::agent(&worker), mark()).unwrap_or_else(|err| panic!("rule.mark: {err:?}"));
+    assert!(matches!(applied.output, Output::Raised { .. }), "rule.mark is asked: {:?}", applied.output);
+    assert_eq!(uses_of(&w, &rule), before, "the use was marked before the member said yes");
+    w.hub(Command::HubTurnEnded(OnThread { thread: worker.clone() })).unwrap();
+
+    // On the member's own message: his direct word, applied as him.
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: worker.clone(), text: "Mark that rule wrong".into(), mentions: Vec::new(), execution_target: None }));
+    w.hub(Command::HubTurnWanted(TurnWanted { thread: worker.clone(), person_waiting: true, move_up_only_if_queued: false })).unwrap();
+    taken(&mut w, &worker);
+    let row = w.store.find::<Thread>(worker.as_str()).unwrap().unwrap();
+    assert!(matches!((&row.state, &row.turn_by), (ThreadState::Running, Some(Actor::Member { .. }))) && row.directed_by.is_some(), "{row:?}");
+    let applied = w.send(World::agent(&worker), mark()).unwrap_or_else(|err| panic!("rule.mark: {err:?}"));
+    assert!(!matches!(applied.output, Output::Raised { .. }), "rule.mark on his direct word is applied: {:?}", applied.output);
+    assert_ne!(uses_of(&w, &rule), before, "the use is marked as him");
+}
+
+/// The message heading `thread`'s queue, taken by its running turn (its
+/// node has it): no later turn takes it again.
+fn taken(w: &mut World, thread: &ThreadId) {
+    if let Some(head) = w.store.find::<Thread>(thread.as_str()).unwrap().unwrap().queued.first().map(|m| m.id.clone()) {
+        w.hub(Command::HubQueuedSent(QueuedOne { thread: thread.clone(), message: head })).unwrap();
+    }
+}
+
+fn uses_of(w: &World, rule: &RuleId) -> Vec<RuleUse> {
+    w.store.all::<RuleUse>().unwrap().into_iter().filter(|used| &used.rule == rule).collect()
+}

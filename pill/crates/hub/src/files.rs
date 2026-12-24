@@ -3812,7 +3812,7 @@ impl Files {
     /// ([`hub_holds_sign_in`]). Its nodes then run on the hub's grants, so a
     /// sign-in, a sign-in called off or a sign-out on a machine is refused;
     /// how each stands is still read, so a sign-in left on one shows.
-    pub async fn harness_sign_in(&self, harness: &str, node: Option<&NodeId>, action: HarnessSignInAction, hub_holds: bool) -> Result<(String, Vec<NodeHarnessSignIn>), String> {
+    pub async fn harness_sign_in(&self, harness: &str, node: Option<&NodeId>, action: HarnessSignInAction, hub_holds: bool, told: Option<&HashSet<NodeId>>) -> Result<(String, Vec<NodeHarnessSignIn>), String> {
         let harness = pill_proto::api::harness_id(harness);
         if !SIGNS_IN_ON_NODES.contains(&harness.as_str()) {
             return Err(format!("{harness} does not sign in on a machine from here"));
@@ -3830,6 +3830,9 @@ impl Files {
                 return Err(format!("no machine is paired as {node}"));
             }
         }
+        // A thread's: only the machines it is told of are ever asked (TP-2
+        // Review 2 R3), never every machine with the rows cut afterwards.
+        paired.retain(|known| node_told(told, &known.id));
         paired.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.id.as_str().cmp(b.id.as_str())));
         let asks = paired.into_iter().map(|known| self.harness_sign_in_on(known, &harness, action));
         Ok((harness.clone(), futures_util::future::join_all(asks).await))
@@ -3892,7 +3895,7 @@ impl Files {
     /// One row per machine, by name: one away, from before, slow or failing
     /// says so in its own row and never holds up the others. The member's
     /// alone; what a node says is passed on and kept nowhere.
-    pub async fn harness_updates(&self, harness: &str, node: Option<&NodeId>, action: HarnessUpdatesAction) -> Result<(String, Vec<NodeHarnessUpdate>), String> {
+    pub async fn harness_updates(&self, harness: &str, node: Option<&NodeId>, action: HarnessUpdatesAction, told: Option<&HashSet<NodeId>>) -> Result<(String, Vec<NodeHarnessUpdate>), String> {
         let harness = pill_proto::api::harness_id(harness);
         if harness.is_empty() {
             return Err("name the harness".into());
@@ -3917,6 +3920,10 @@ impl Files {
             }
             None => paired.retain(|known| !is_sandbox(&known.id)),
         }
+        // A thread's: only the machines it is told of are asked, or sent to
+        // look for a release (TP-2 Review 2 R3), never every machine with
+        // the rows cut afterwards.
+        paired.retain(|known| node_told(told, &known.id));
         paired.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.id.as_str().cmp(b.id.as_str())));
         let asks = paired.into_iter().map(|known| self.harness_updates_on(known, &harness, action));
         Ok((harness.clone(), futures_util::future::join_all(asks).await))

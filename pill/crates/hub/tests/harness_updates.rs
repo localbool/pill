@@ -242,3 +242,76 @@ async fn a_harnesss_updates_are_asked_of_each_machine_and_its_versions_read_from
     laptop.close().await;
     old.close().await;
 }
+
+/// A thread's `harness_updates` `check` (and `status`) asks only the
+/// machines it is told of: one whose place is kept for a sealed
+/// compartment the thread is outside is never sent the order, nor made to
+/// look for a release (TP-2 Review 2 R3).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_threads_check_asks_only_the_machines_it_is_told_of() {
+    const CLIENTS: &str = "nod_01JD0000000000000000000005";
+    let scratch = Scratch::new("harness-updates-told");
+    let data = scratch.dir.join("hub");
+    std::fs::create_dir_all(&data).unwrap();
+    let clock = Arc::new(ManualClock::at(1_900_000_000_000));
+    let mut config = Config::at(&data);
+    config.tick_ms = 50;
+    let owner: MemberId = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner.to_string(), "key": hub.keys.local_key() }));
+    for (id, name) in [(LAPTOP, "Laptop"), (CLIENTS, "The client's box")] {
+        member.done("node.pair", json!({ "id": id, "name": name, "public_key": pill_hub::keys::digest(&format!("key-of-{id}")) }));
+    }
+    member.harness("codex");
+    let address = format!("ws://{}", hub.node_address());
+    let carries = || carrying(&[("codex", true, Some("codex-cli 0.167.1"))]);
+    let mut laptop = welcomed(&address, LAPTOP, &format!("key-of-{LAPTOP}"), &["durable_steer", HARNESS_UPDATES_FEATURE], carries()).await;
+    said_connected(&hub, &NodeId::parse(LAPTOP).unwrap()).await;
+    let mut clients = welcomed(&address, CLIENTS, &format!("key-of-{CLIENTS}"), &["durable_steer", HARNESS_UPDATES_FEATURE], carries()).await;
+    said_connected(&hub, &NodeId::parse(CLIENTS).unwrap()).await;
+    // The client's box is kept for a sealed compartment's project.
+    let client_a = member.created("project.create", json!({ "name": "Client A" }));
+    let sealed = member.created("compartment.create", json!({ "name": "Client", "sealed": true }));
+    member.done("project.set_compartment", json!({ "project": client_a, "compartment": sealed }));
+    let place = tokio::task::block_in_place(|| {
+        wait("the client's box's place", SOON, || {
+            let places = member.get("rows", json!({ "kind": "place" }));
+            places.as_array()?.iter().find(|place| place["row"]["node"].as_str() == Some(CLIENTS)).map(|place| place["row"]["id"].clone())
+        })
+    });
+    member.done("reach.set", json!({ "target": { "kind": "place", "place": place }, "reach": { "projects": { "kind": "only", "projects": [client_a] }, "threads": { "kind": "none" } } }));
+    // An open Home thread.
+    let mut create: pill_proto::command::ThreadCreate = serde_json::from_value(json!({ "title": "Errands" })).unwrap();
+    create.origin = Some(pill_proto::ThreadOrigin::Hub { why: "a Home thread's errands".into(), hidden: false, scope: None });
+    let home: pill_proto::ThreadId = match hub.record.apply(pill_proto::Envelope::new("r3-home", pill_proto::Actor::Hub, pill_proto::Command::ThreadCreate(create))).await.unwrap().output {
+        pill_proto::Output::Created { row } => row.id.parse().unwrap(),
+        other => panic!("{other:?}"),
+    };
+    for (n, action) in ["check", "status"].into_iter().enumerate() {
+        let args = json!({ "action": action, "harness": "codex" });
+        let call = format!("r3-{n}");
+        let ((said, error), ()) = tokio::join!(pill_hub::sign_in_tools::call(&hub.way, &home, &call, pill_hub::sign_in_tools::HARNESS_UPDATES, &args), async {
+            let order = laptop.until("the laptop's order", order_of).await;
+            laptop
+                .send(&NodeFrame::HarnessUpdatesState(HarnessUpdatesState {
+                    id: order.id,
+                    harness: "codex".into(),
+                    state: "up_to_date".into(),
+                    installed_version: Some("codex-cli 0.167.1".into()),
+                    latest_version: Some("0.167.1".into()),
+                    checked_at: Some(1000),
+                    ..HarnessUpdatesState::default()
+                }))
+                .await;
+        });
+        assert_eq!(error, None, "{action}: {said}");
+        let rows: serde_json::Value = serde_json::from_str(&said).unwrap();
+        let nodes: Vec<&str> = rows["nodes"].as_array().unwrap().iter().filter_map(|row| row["node"].as_str()).collect();
+        assert_eq!(nodes, [LAPTOP], "{action}: {rows}");
+        assert!(!said.contains("The client's box"), "{action}: {said}");
+    }
+    let asked = tokio::time::timeout(Duration::from_millis(500), clients.until("no order", order_of)).await;
+    assert!(asked.is_err(), "a machine the thread is not told of was sent the order");
+    laptop.close().await;
+    clients.close().await;
+}

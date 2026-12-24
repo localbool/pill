@@ -435,3 +435,35 @@ async fn a_running_one_reader_channel_checked_on_its_own_keys_is_answered_live_a
     h.check("check-live-3", json!({ "plugin": "dev.pill.whatsapp", "channel": "WA", "settings": settings, "secrets": [{ "name": "token", "value": "another-token-0123456789" }] })).await;
     assert_eq!(marked(), 2, "a new key is probed");
 }
+
+/// A thread's `channel.pair_start` is asked of the member; his yes is done
+/// by the hub as him and answers him with the line's claim
+/// (`channel_pairing`), which the thread is never handed (TP-3 Review 2:
+/// the e2e of what Review 1 P1-3 tested in parts).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_threads_claim_is_started_on_the_members_yes_and_answers_him_alone() {
+    let h = Hubbed::start("pair-on-yes").await;
+    let dir = package(&h.scratch.dir);
+    let install = pill_hub::channels::install_of(&Package::open(&dir).unwrap(), PluginSource::File { path: dir.display().to_string() }).unwrap();
+    h.feed("install", "plugin.install", serde_json::to_value(&install).unwrap()).await.expect("installed");
+    h.feed("add", "channel.add", json!({ "name": "Line", "plugin": PLUGIN, "setting_up": true, "secrets": [{ "name": "token", "value": "t-0123456789" }, { "name": "webhook", "value": "a-webhook-secret" }] })).await.expect("added");
+    h.feed("harness", "harness.add", json!({ "name": "a-harness", "version": "1" })).await.expect("a harness");
+    let created = h.feed("thread", "thread.create", json!({ "title": "Setting up the line", "harness": "a-harness" })).await.expect("a thread");
+    let thread = match created.output {
+        pill_proto::Output::Created { row } => pill_proto::ThreadId::parse(&row.id).unwrap(),
+        other => panic!("{other:?}"),
+    };
+    let as_thread = Actor::Thread { thread: thread.clone() };
+    let start: Command = serde_json::from_value(json!({ "name": "channel.pair_start", "args": { "channel": "Line" } })).unwrap();
+    let raised = h.hub.way.apply(Envelope::new("thread-pair".to_owned(), as_thread.clone(), start)).await.expect("asked");
+    let said = serde_json::to_value(&raised.output).unwrap();
+    assert!(said["ask"]["id"].is_string(), "a thread's claim is asked of the member: {said}");
+    assert!(!said.to_string().contains("pill-amber-cove-krtv"), "the thread was handed the claim: {said}");
+    let ask = said["ask"]["id"].as_str().unwrap_or_else(|| panic!("{said}")).to_owned();
+    let change = said["ask"]["parts"].as_array().unwrap().iter().find(|p| p["spec"]["kind"] == "change").unwrap_or_else(|| panic!("{said}"))["id"].as_str().unwrap().to_owned();
+    // His yes: the hub starts the claim as him, and answers him with it.
+    let yes = h.feed("yes", "ask.answer", json!({ "ask": ask, "part": change, "value": { "kind": "yes" }, "through": "the app" })).await.unwrap_or_else(|why| panic!("the yes: {why:?}"));
+    let said = serde_json::to_value(&yes.output).unwrap();
+    assert_eq!((said["kind"].clone(), said["show"]["kind"].clone(), said["show"]["code"].clone()), (json!("channel_pairing"), json!("code"), json!("pill-amber-cove-krtv")), "{said}");
+    h.feed("cancel", "channel.pair_cancel", json!({ "channel": "Line" })).await.expect("cancelled");
+}

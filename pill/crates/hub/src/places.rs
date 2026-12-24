@@ -996,6 +996,18 @@ pub(crate) async fn preflight_told(record: &Record, asked: &MovePreflight, told:
     Ok(())
 }
 
+/// How many checks of a move of the hub one thread may run in a minute:
+/// each walks the hub's data folder for its size (`folder_size`) (TP-2
+/// Review 2 N7).
+pub(crate) const THREAD_PREFLIGHTS_PER_MINUTE: usize = 2;
+
+/// Whether a thread may check a move of the hub once more now, counted per
+/// thread over the last minute, in this process.
+pub(crate) fn thread_preflight_allowed(thread: &ThreadId) -> bool {
+    static PREFLIGHTS: crate::way_in::PerThreadMinute = OnceLock::new();
+    crate::way_in::per_thread_minute_allowed(&PREFLIGHTS, thread, THREAD_PREFLIGHTS_PER_MINUTE)
+}
+
 /// What a move of the hub would do: each check and the steps it takes.
 pub async fn preflight(places: &Places, args: MovePreflight) -> Result<Value, String> {
     let record = &places.record;
@@ -1307,5 +1319,23 @@ mod tests {
         assert_eq!(served_url(file, 7420), None);
         assert!(!proxies_to("http://10.0.0.2:7420", 7420));
         assert_eq!(pill_proto::places::tailscale_setup(7420), "tailscale serve --bg http://127.0.0.1:7420");
+    }
+}
+
+#[cfg(test)]
+mod thread_preflights {
+    use super::*;
+
+    /// A thread checks a move of the hub a few times a minute at most,
+    /// counted apart from every other thread's (TP-2 Review 2 N7).
+    #[test]
+    fn a_thread_checks_a_move_a_few_times_a_minute() {
+        let one = ThreadId::parse("thr_01JD00000000000000000000M1").unwrap();
+        let other = ThreadId::parse("thr_01JD00000000000000000000M2").unwrap();
+        for _ in 0..THREAD_PREFLIGHTS_PER_MINUTE {
+            assert!(thread_preflight_allowed(&one));
+        }
+        assert!(!thread_preflight_allowed(&one), "one more check than a minute allows");
+        assert!(thread_preflight_allowed(&other), "another thread's checks were counted against it");
     }
 }

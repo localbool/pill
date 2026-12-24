@@ -3963,6 +3963,12 @@ pub(crate) fn always_asked(command: &Command) -> bool {
                 | Command::NotificationsTest(_)
                 | Command::DeviceSetPushMeta(_)
                 | Command::SidebarPageDelete(_)
+                // A rule marked wrong or right is the member's feedback on
+                // it: asked on any turn without his direct word, even one
+                // in the rule's own project (TP-3 Review 2, ahead of Hive's
+                // lazy tools in TP-4); on his direct word applied as him,
+                // as it is not of the hard floor (`15a35edd89`).
+                | Command::RuleMark(_)
         )
 }
 
@@ -7150,6 +7156,17 @@ fn reshown_as(ctx: &mut Ctx, row: &Thread, command: &Command) -> R<(String, NewP
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    /// `rule.mark` is asked of the member on every turn that carries no
+    /// direct word of his (TP-3 Review 2, ahead of Hive's lazy tools in
+    /// TP-4), yet is no part of the hard floor (`15a35edd89`).
+    #[test]
+    fn a_rule_mark_is_always_asked_but_not_of_the_hard_floor() {
+        let mark: Command = serde_json::from_value(serde_json::json!({ "name": "rule.mark", "args": { "rule": "rul_01ARZ3NDEKTSV4RRFFQ69G5FAV", "use": 1 } })).unwrap();
+        assert!(matches!(mark, Command::RuleMark(_)), "{mark:?}");
+        assert!(always_asked(&mark));
+        assert!(!pill_proto::hard_floor_always_asked(&mark));
+    }
 
     /// `hive_may_start` lets only a Hive thread of the asker's own project
     /// start a job asked of Hive: another project's Hive, one that decides

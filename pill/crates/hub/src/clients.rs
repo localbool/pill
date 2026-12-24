@@ -444,7 +444,7 @@ impl Rows for RecordRows {
                         Ok(accounts) => crate::files::hub_holds_sign_in(&id, &accounts),
                         Err(err) => return Err(format!("the record could not be read: {err}")),
                     };
-                    let (harness, nodes) = self.files.harness_sign_in(&harness, node.as_ref(), action, hub_holds).await?;
+                    let (harness, nodes) = self.files.harness_sign_in(&harness, node.as_ref(), action, hub_holds, None).await?;
                     Ok(FeedFrame::HarnessSignIn(pill_proto::client::HarnessSignInGot { req, harness, nodes }))
                 }
                 // How a harness's CLI stands and a check for its newest
@@ -458,7 +458,7 @@ impl Rows for RecordRows {
                             return Err(HARNESS_UPDATES_OWNER_ONLY.into());
                         }
                     }
-                    let (harness, nodes) = self.files.harness_updates(&harness, node.as_ref(), action).await?;
+                    let (harness, nodes) = self.files.harness_updates(&harness, node.as_ref(), action, None).await?;
                     Ok(FeedFrame::HarnessUpdates(pill_proto::client::HarnessUpdatesGot { req, harness, nodes }))
                 }
                 // The member's own sign-ins for a View: theirs alone (a

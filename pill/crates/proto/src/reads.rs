@@ -2859,7 +2859,7 @@ pub fn reads() -> Vec<ReadSpec> {
         },
         ReadSpec {
             name: "device.pairing_requests",
-            description: "List the screens waiting at the pairing handshake to be let in as the owner's device: each one's id (for `device_approve_pairing` or `device_deny_pairing`), its name, system and client, when it asked and when it lapses. Never a screen's key or its link's digest. The member's, or the owner's own assistant thread's.",
+            description: "List the screens waiting at the pairing handshake to be let in as the owner's device: each one's id (for `device_approve_pairing` or `device_deny_pairing`), its name, system and client as the screen gave them (`untrusted`), when it asked and when it lapses. Never a screen's key or its link's digest. The member's, or the owner's own assistant thread's.",
             args: schema_of::<ReadAll>(),
         },
         ReadSpec {

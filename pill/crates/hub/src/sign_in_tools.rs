@@ -257,7 +257,9 @@ async fn harness_updates(way: &WayIn, thread: &ThreadId, call: &str, args: Value
         let action = if asked.action == UpdatesAsked::Check { HarnessUpdatesAction::Check } else { HarnessUpdatesAction::Status };
         let files = way.files().ok_or(NO_MACHINES)?;
         let seen = told_of(&way.record, thread, asked.node.as_ref()).await?;
-        let (harness, mut nodes) = files.harness_updates(&asked.harness, asked.node.as_ref(), action).await?;
+        // Only the machines the thread is told of are asked (Review 2 R3);
+        // the rows are held to them again all the same.
+        let (harness, mut nodes) = files.harness_updates(&asked.harness, asked.node.as_ref(), action, seen.as_ref()).await?;
         nodes.retain(|row| crate::files::node_told(seen.as_ref(), &row.node));
         return Ok(json!({ "harness": harness, "nodes": nodes }));
     };
@@ -325,7 +327,7 @@ async fn sign_in_status(way: &WayIn, thread: &ThreadId, harness: &str, node: Opt
     let files = way.files().ok_or(NO_MACHINES)?;
     let seen = told_of(&way.record, thread, node).await?;
     let hub_holds = hub_holds(way, harness).await?;
-    let (harness, mut nodes) = files.harness_sign_in(harness, node, HarnessSignInAction::Status, hub_holds).await?;
+    let (harness, mut nodes) = files.harness_sign_in(harness, node, HarnessSignInAction::Status, hub_holds, seen.as_ref()).await?;
     nodes.retain(|row| crate::files::node_told(seen.as_ref(), &row.node));
     if !with_code {
         without_codes(&mut nodes);
@@ -489,7 +491,7 @@ pub(crate) async fn finish(way: &WayIn, actor: &Actor, command: &Command) -> Res
                 HarnessSignInStep::Cancel => HarnessSignInAction::Cancel,
                 HarnessSignInStep::Logout => HarnessSignInAction::Logout,
             };
-            let (_, rows) = files.harness_sign_in(&a.harness, Some(&a.node), action, hub_holds).await.map_err(Rejected::invalid)?;
+            let (_, rows) = files.harness_sign_in(&a.harness, Some(&a.node), action, hub_holds, None).await.map_err(Rejected::invalid)?;
             told(rows.iter().map(|row| row.error.as_deref()))
         }
         Command::HarnessUpdate(a) => {
@@ -502,7 +504,7 @@ pub(crate) async fn finish(way: &WayIn, actor: &Actor, command: &Command) -> Res
                 HarnessUpdateStep::Apply => HarnessUpdatesAction::Apply,
                 HarnessUpdateStep::Cancel => HarnessUpdatesAction::Cancel,
             };
-            let (_, rows) = files.harness_updates(&a.harness, Some(&a.node), action).await.map_err(Rejected::invalid)?;
+            let (_, rows) = files.harness_updates(&a.harness, Some(&a.node), action, None).await.map_err(Rejected::invalid)?;
             told(rows.iter().map(|row| row.error.as_deref()))
         }
         Command::SidebarPageAuthDisconnect(a) => {
