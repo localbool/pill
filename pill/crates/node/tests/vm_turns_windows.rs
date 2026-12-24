@@ -190,7 +190,21 @@ EOF
             let id = format!("settings-{}", self.next());
             let vm = VmSettings { enabled, ..VmSettings::default() };
             let settings = Settings { id: id.clone(), address: Some(self.address.clone()), harnesses: self.tables.clone(), vm: Some(vm), ..Settings::default() };
-            let applied = self.hub.order(&id, &HubFrame::Settings(settings)).await;
+            let (since, frame) = (Instant::now(), HubFrame::Settings(settings));
+            let mut hellos = self.hub.seen(|seen| seen.hellos.len());
+            assert!(self.hub.send(&frame), "no node is connected to take {id}");
+            // As the hub does: sent again to a node that says hello again.
+            let applied = self
+                .hub
+                .wait(&format!("the answer to {id}"), Duration::from_secs(60), |seen| {
+                    if seen.hellos.len() > hellos {
+                        hellos = seen.hellos.len();
+                        println!("{id} is sent again {:.1} s after it was: the node says hello again", since.elapsed().as_secs_f64());
+                        self.hub.send(&frame);
+                    }
+                    seen.applied.get(&id).cloned()
+                })
+                .await;
             assert!(applied.ok, "{:?}", applied.error);
         }
 
@@ -297,6 +311,14 @@ EOF
         table
     }
 
+    /// What confines this user's VMs, by name: each one's AppContainer profile
+    /// (its folder) and the ledger of what it was let at.
+    fn confined() -> std::collections::BTreeSet<String> {
+        let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
+        let names = |dir: PathBuf| std::fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned());
+        names(local.join("Packages")).chain(names(local.join("pill-vm-krun").join("confine"))).filter(|name| name.starts_with("pill.vm.")).collect()
+    }
+
     /// The image carries no harness and this machine has none (its `PATH` and
     /// home are the test's): the node fetches the makers' own, says so
     /// meanwhile, and runs them in the VM, without being started again.
@@ -304,6 +326,7 @@ EOF
         let data = root.join("node");
         std::fs::create_dir_all(&data).unwrap();
         image::install(&data, built).unwrap();
+        let before = confined();
         let model = Model::start().await;
         let hub = Hub::start().await;
         let home = root.join("home");
@@ -385,7 +408,12 @@ EOF
         // machine can run one: else nobody could turn them on again.
         for off in [false, true] {
             if off {
+                assert!(w.vm().is_some() && confined() != before, "a VM is up as they are turned off");
+                let since = Instant::now();
                 w.set_vms(false).await;
+                println!("turned off in {:.1} s", since.elapsed().as_secs_f64());
+                assert_eq!(w.vm(), None, "a VM is there with Isolated VMs off");
+                assert_eq!(confined(), before, "what confined a VM is there with Isolated VMs off");
             }
             w.node.kill();
             let (hellos, since) = (w.hub.seen(|seen| seen.hellos.len()), Instant::now());

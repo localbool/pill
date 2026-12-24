@@ -341,6 +341,9 @@ pub struct VmManager {
     /// VMs stopped whose folders could not be removed yet: tried again now
     /// and then ([`VmManager::remove_leftovers`]).
     unremoved: Mutex<std::collections::BTreeSet<String>>,
+    /// Held while settings are taken: each is taken whole, to its last VM
+    /// stopped, before the next ([`VmManager::configure`]).
+    configuring: tokio::sync::Mutex<()>,
     /// Itself, for background work started where only `&self` is at hand.
     me: Weak<VmManager>,
 }
@@ -913,6 +916,7 @@ impl VmManager {
             for_check: AtomicBool::new(false),
             new_launchers: AtomicBool::new(false),
             unremoved: Mutex::default(),
+            configuring: tokio::sync::Mutex::new(()),
             me: me.clone(),
         });
         manager.load_instances();
@@ -1368,11 +1372,35 @@ impl VmManager {
         Ok(())
     }
 
+    /// Runs `work` to its end, whatever becomes of the one who waits for it:
+    /// an order of the hub's is dropped part way when the line to the hub ends.
+    async fn to_its_end<T, F>(&self, work: impl FnOnce(Arc<Self>) -> F) -> anyhow::Result<T>
+    where
+        T: Send + 'static,
+        F: Future<Output = anyhow::Result<T>> + Send + 'static,
+    {
+        let me = self.me.upgrade().ok_or_else(|| anyhow::anyhow!("the node is ending"))?;
+        tokio::spawn(work(me)).await?
+    }
+
     /// Takes the member's settings. Turned off, every VM stops and its
-    /// folder goes.
+    /// folder goes: to the last one though the order is cut short, and said
+    /// to be done only then, to one that asks for the same again too.
     pub async fn configure(&self, settings: VmSettings) -> anyhow::Result<()> {
         settings.check().map_err(|why| anyhow::anyhow!(why))?;
+        self.to_its_end(move |me| async move {
+            let _one = me.configuring.lock().await;
+            me.take_settings(settings).await
+        })
+        .await
+    }
+
+    async fn take_settings(&self, settings: VmSettings) -> anyhow::Result<()> {
         if settings == self.settings() {
+            if !settings.enabled {
+                // Off already, but a node that ended as it stopped them left some.
+                self.stop_all().await;
+            }
             return Ok(());
         }
         config::save(&self.data, &settings)?;
@@ -2085,8 +2113,14 @@ impl VmManager {
         }
     }
 
-    /// Stops VM `id` and removes its folder.
+    /// Stops VM `id` and removes its folder, though the one who asked goes:
+    /// one left half stopped would be looked after by nobody.
     pub async fn stop(&self, id: &str) -> anyhow::Result<bool> {
+        let id = id.to_owned();
+        self.to_its_end(move |me| async move { me.stop_and_remove(&id).await }).await
+    }
+
+    async fn stop_and_remove(&self, id: &str) -> anyhow::Result<bool> {
         let Some(vm) = self.by_id(id) else { return Ok(false) };
         vm.set(VmState::Stopping);
         self.told();
@@ -3336,6 +3370,154 @@ mod tests {
             assert!(did.contains(&mock::Did::Save { id: id.into() }), "{id} was not saved: {did:?}");
             assert_eq!(w.vm.by_id(id).expect("still known").state(), VmState::Sleeping, "{id}");
         }
+    }
+
+    /// A VM that says when it is asked to stop, and stops when it is let.
+    #[derive(Clone, Default)]
+    struct StopsWhenLet {
+        asked: Arc<tokio::sync::Notify>,
+        lets: Arc<tokio::sync::Notify>,
+    }
+
+    #[async_trait::async_trait]
+    impl Running for StopsWhenLet {
+        fn restored(&self) -> bool {
+            false
+        }
+        fn can_save(&self) -> bool {
+            false
+        }
+        async fn connect(&self) -> anyhow::Result<Box<dyn driver::GuestStream>> {
+            anyhow::bail!("nothing connects to it here")
+        }
+        async fn balloon(&self, _: u32) -> anyhow::Result<()> {
+            Ok(())
+        }
+        async fn save(self: Box<Self>) -> anyhow::Result<()> {
+            anyhow::bail!("it is never saved here")
+        }
+        async fn stop(self: Box<Self>) -> anyhow::Result<()> {
+            self.asked.notify_one();
+            self.lets.notified().await;
+            Ok(())
+        }
+        fn gone(&self) -> Option<String> {
+            None
+        }
+    }
+
+    const UP: &str = "vm-up";
+    const SOON: std::time::Duration = std::time::Duration::from_secs(10);
+
+    /// A manager with one VM up, its folder there.
+    async fn one_up() -> (World, StopsWhenLet) {
+        let w = world(MockDriver::new(), None);
+        let (dir, running) = (image::instances_dir(w.vm.data()).join(UP), StopsWhenLet::default());
+        std::fs::create_dir_all(&dir).unwrap();
+        let meta = Meta { id: UP.into(), key: "thr_up".into(), compartment: None, label: String::new(), folder: dir.clone(), resolved: None, started_at: 0, driver: Some(VmDriverKind::Mock), network: None, booted_network: None, booted_harnesses: false };
+        std::fs::write(dir.join("vm.json"), serde_json::to_vec(&meta).unwrap()).unwrap();
+        let vm = VmManager::vm(meta, dir, 0);
+        vm.set(VmState::Running);
+        *vm.slot.lock().await = Some(Box::new(running.clone()));
+        w.vm.vms.lock().unwrap().insert(UP.into(), Arc::new(vm));
+        (w, running)
+    }
+
+    fn is_there(vm: &VmManager) -> bool {
+        vm.by_id(UP).is_some() || image::instances_dir(vm.data()).join(UP).exists()
+    }
+
+    async fn goes(vm: &VmManager) {
+        let by = std::time::Instant::now() + SOON;
+        while is_there(vm) {
+            assert!(std::time::Instant::now() < by, "it is still there: {:?}", vm.by_id(UP).map(|vm| vm.state()));
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+
+    /// Isolated VMs are turned off, and the line to the hub ends as a VM is
+    /// still waited for or stops: it stops all the same, and the hub, which
+    /// sends the settings again on its next line, hears that they are off once
+    /// it did.
+    #[tokio::test]
+    async fn vms_turned_off_all_stop_though_the_order_is_cut_short() {
+        for busy in [false, true] {
+            let (w, running) = one_up().await;
+            let (off, up) = (VmSettings { enabled: false, ..w.vm.settings() }, w.vm.by_id(UP).unwrap());
+            // Something else has the VM as it is to stop (it boots, say).
+            let held = if busy { Some(up.slot.lock().await) } else { None };
+            let manager = w.vm.clone();
+            let order = tokio::spawn(async move { manager.configure(off).await });
+            if busy {
+                while up.state() != VmState::Stopping {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            } else {
+                tokio::time::timeout(SOON, running.asked.notified()).await.expect("asked to stop");
+            }
+            order.abort();
+            assert!(order.await.unwrap_err().is_cancelled());
+            drop(held);
+            assert!(!w.vm.settings().enabled && is_there(&w.vm));
+            // Sent again: not said to be done while the VM is still up.
+            let manager = w.vm.clone();
+            let mut again = tokio::spawn(async move { manager.configure(off).await });
+            assert!(tokio::time::timeout(std::time::Duration::from_millis(100), &mut again).await.is_err(), "said to be off with a VM up, busy: {busy}");
+            running.lets.notify_one();
+            tokio::time::timeout(SOON, again).await.expect("in time").unwrap().unwrap();
+            assert!(!is_there(&w.vm), "busy: {busy}");
+        }
+    }
+
+    /// Nobody asks again: the VM goes all the same. And turned on again
+    /// meanwhile, they are on once those from before are gone, never before.
+    #[tokio::test]
+    async fn a_stop_cut_short_ends_by_itself_and_vms_are_on_again_only_after_it() {
+        for on_again in [false, true] {
+            let (w, running) = one_up().await;
+            let on = w.vm.settings();
+            let manager = w.vm.clone();
+            let order = tokio::spawn(async move { manager.configure(VmSettings { enabled: false, ..on }).await });
+            tokio::time::timeout(SOON, running.asked.notified()).await.expect("asked to stop");
+            order.abort();
+            assert!(order.await.unwrap_err().is_cancelled());
+            let manager = w.vm.clone();
+            let turned_on = on_again.then(|| tokio::spawn(async move { manager.configure(on).await }));
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            assert!(!w.vm.settings().enabled && is_there(&w.vm));
+            running.lets.notify_one();
+            goes(&w.vm).await;
+            if let Some(turned_on) = turned_on {
+                tokio::time::timeout(SOON, turned_on).await.expect("in time").unwrap().unwrap();
+                assert!(w.vm.settings().enabled);
+            }
+        }
+    }
+
+    /// One VM stopped by itself, its order cut short: the hub sends that once.
+    #[tokio::test]
+    async fn one_vm_stopped_goes_though_the_order_is_cut_short() {
+        let (w, running) = one_up().await;
+        let manager = w.vm.clone();
+        let order = tokio::spawn(async move { manager.stop(UP).await });
+        tokio::time::timeout(SOON, running.asked.notified()).await.expect("asked to stop");
+        order.abort();
+        assert!(order.await.unwrap_err().is_cancelled());
+        running.lets.notify_one();
+        goes(&w.vm).await;
+    }
+
+    /// A node that ended as it turned them off left a VM's folder: off again,
+    /// it goes.
+    #[tokio::test]
+    async fn vms_off_already_leave_none_of_a_run_that_ended_before_they_stopped() {
+        let (w, _running) = one_up().await;
+        let off = VmSettings { enabled: false, ..w.vm.settings() };
+        config::save(w.vm.data(), &off).unwrap();
+        let next = VmManager::new(w.vm.data(), Arc::new(MockDriver::new()), w.clock.clone(), PathBuf::from("pill-node"));
+        assert!(next.settings() == off && is_there(&next));
+        next.configure(off).await.unwrap();
+        assert!(!is_there(&next));
     }
 
     #[test]
