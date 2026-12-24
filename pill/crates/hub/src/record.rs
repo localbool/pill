@@ -1468,7 +1468,12 @@ impl Record {
         *self.revision.borrow()
     }
 
-    /// Changes each time the revision does.
+    /// Changes each time the revision does, and with it still on every
+    /// [`QUIET_TICKS`]th tick: a follower that also waits on what is not in
+    /// the record (a time come, a node connected, a read that failed) looks
+    /// again within that. Every commit of a command tells too, whether or not
+    /// the revision moved: a row put with no event leaves it as it was, so
+    /// an equal revision never says that nothing was written.
     pub fn follow(&self) -> watch::Receiver<Revision> {
         self.revision.clone()
     }
@@ -1905,6 +1910,27 @@ fn say(line: Option<String>) {
     }
 }
 
+/// How many ticks in a row may leave the revision as it was before those
+/// who follow it are told all the same ([`Record::follow`]): five seconds at
+/// the hub's tick. Told on every tick, each of them read the record again
+/// every second of an idle hub.
+const QUIET_TICKS: u32 = 5;
+
+/// Tells the followers of `revision` it is `now` after a tick: at once
+/// where it moved, else on the [`QUIET_TICKS`]th tick since they were last
+/// told. `quiet` counts the ticks between.
+fn tell_after_tick(revision: &watch::Sender<Revision>, now: Revision, quiet: &mut u32) {
+    revision.send_if_modified(|at| {
+        *quiet += 1;
+        let tell = *at != now || *quiet >= QUIET_TICKS;
+        *at = now;
+        if tell {
+            *quiet = 0;
+        }
+        tell
+    });
+}
+
 /// How often the record's tick prunes what retention lets go.
 const PRUNE_EVERY_MS: i64 = 60 * 60 * 1000;
 
@@ -1944,6 +1970,7 @@ fn run(
     // than one chunk is worked through a chunk a tick until it is gone.
     let retention = pill_record::Retention::default();
     let mut pruned_at: Option<i64> = None;
+    let mut quiet_ticks = 0;
     // A member's command goes ahead of the rest ([`WriteQueue`]).
     let mut queue = WriteQueue::default();
     let mut open = true;
@@ -2001,7 +2028,7 @@ fn run(
                 let began = Instant::now();
                 match store.tick_timed(clock.now()) {
                     Ok((appended, timing)) => {
-                        let _ = revision.send(store.revision());
+                        tell_after_tick(&revision, store.revision(), &mut quiet_ticks);
                         boards.note(&appended);
                         let (took, events) = (began.elapsed(), appended.len());
                         tell(appended);
@@ -2447,6 +2474,54 @@ mod tests {
             assert!(began.elapsed() < Duration::from_secs(20), "the log is emptied once nothing pins it");
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
+        drop(record);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A revision that moved is told at once; one that did not, on every
+    /// fifth tick, counted from the last time it was told.
+    #[test]
+    fn a_tick_that_changes_nothing_tells_followers_only_now_and_then() {
+        let (tx, mut rx) = watch::channel(Revision(1));
+        let mut quiet = 0;
+        let mut told = |at: u64| {
+            tell_after_tick(&tx, Revision(at), &mut quiet);
+            let told = rx.has_changed().unwrap();
+            assert_eq!(*rx.borrow_and_update(), Revision(at));
+            told
+        };
+        assert!(told(2), "it moved");
+        assert_eq!([2; 5].map(&mut told), [false, false, false, false, true]);
+        assert_eq!([2; 3].map(&mut told), [false; 3]);
+        assert!(told(3), "it moved again: at once");
+        assert_eq!([3; 5].map(&mut told), [false, false, false, false, true], "counted from then");
+    }
+
+    /// The same of a record: ticks with nothing due wake its followers one
+    /// time in [`QUIET_TICKS`], and a command's commit always does.
+    #[tokio::test]
+    async fn an_idle_records_followers_are_left_alone_between_quiet_ticks() {
+        let (record, _clock, me, _task, dir) = leased("quiet-ticks").await;
+        // What the first ticks have to do is done.
+        for _ in 0..3 {
+            record.tick();
+            record.barrier().await;
+        }
+        let mut follow = record.follow();
+        follow.borrow_and_update();
+        let (at, mut told) = (record.revision(), 0);
+        for _ in 0..QUIET_TICKS * 4 {
+            record.tick();
+            record.barrier().await;
+            told += u32::from(follow.has_changed().unwrap());
+            follow.borrow_and_update();
+        }
+        assert_eq!(record.revision(), at, "the premise: nothing was due");
+        assert_eq!(told, 4);
+        let command: Command = serde_json::from_value(serde_json::json!({ "name": "project.create", "args": { "name": "Loud" } })).unwrap();
+        record.apply(Envelope::new("loud", me.clone(), command)).await.unwrap();
+        assert!(follow.has_changed().unwrap());
+        assert!(record.revision() > at);
         drop(record);
         let _ = std::fs::remove_dir_all(&dir);
     }
