@@ -192,7 +192,7 @@ CREATE INDEX IF NOT EXISTS session_node_retry ON session (node, source, id) WHER
 
 /// The sessions a node sent alone before ([`NO_BODY`], written out for
 /// `session_node_unbodied`), asked for again whole.
-const ASK_BODIES_AGAIN: &str = "UPDATE session SET body = NULL, redacted_of = CASE WHEN redacted_of IS version THEN -version - 1 ELSE redacted_of END WHERE node = ?1 AND body = -1";
+const ASK_BODIES_AGAIN: &str = "UPDATE session SET body = NULL WHERE node = ?1 AND body = -1";
 const _: () = assert!(NO_BODY == -1, "ASK_BODIES_AGAIN and session_node_unbodied say NO_BODY as -1");
 
 /// The last version held whole of each of a node's sources ([`Past::versions`]).
@@ -229,25 +229,32 @@ const BODY_COLUMNS: [(&str, &str); 8] = [
 ];
 
 /// What `redacted_of` says of a session whose title, first message and
-/// words are all kept redacted: its version, or while its entries are not
-/// all in, `-version - 1`. So whatever an older hub writes since is told
-/// from it and redacted in its turn: a new version, and the entries of this
-/// one, which it indexes as they are said.
+/// words are all kept redacted: its version, once its entries are held whole
+/// (or it is removed); until then `-version - 1`, whether they are awaited,
+/// could not be read or were never sent. So whatever an older hub writes
+/// since is told from it and redacted in its turn: a new version, and the
+/// entries of this one, which it indexes as they are said.
 macro_rules! redacted {
     () => {
-        "CASE WHEN body IS NULL AND removed = 0 THEN -version - 1 ELSE version END"
+        "CASE WHEN removed = 0 AND (body IS NOT version OR body_error IS NOT NULL) THEN -version - 1 ELSE version END"
     };
 }
 const REDACTED: &str = redacted!();
 /// The sessions whose row and words may still hold a secret, newest first.
 /// Made by the first step that redacts them, never while the store opens
-/// (on a large store it reads every session), then kept, empty.
-const UNREDACTED_INDEX: &str = concat!("CREATE INDEX IF NOT EXISTS session_unredacted ON session (changed DESC) WHERE redacted_of IS NOT (", redacted!(), ")");
+/// (on a large store it reads every session), then kept, empty. Its `WHERE`
+/// is [`UNREDACTED`]'s word for word: changed, the index takes a new name,
+/// and the one before is dropped.
+const UNREDACTED_INDEX: &str = concat!(
+    "DROP INDEX IF EXISTS session_unredacted; CREATE INDEX IF NOT EXISTS session_unredacted_v2 ON session (changed DESC) WHERE redacted_of IS NOT (",
+    redacted!(),
+    ")"
+);
 /// The newest `?1` of them, by [`UNREDACTED_INDEX`].
-const UNREDACTED: &str = concat!("SELECT n, row FROM session INDEXED BY session_unredacted WHERE redacted_of IS NOT (", redacted!(), ") ORDER BY changed DESC LIMIT ?1");
-/// Set with `body`, which it is set beside: a session redacted before is
-/// said to be so with its new `body` (`?2`, [`Past::take_body`]'s) too.
-const STILL_REDACTED: &str = concat!("redacted_of = CASE WHEN redacted_of IS (", redacted!(), ") THEN CASE WHEN ?2 IS NULL AND removed = 0 THEN -version - 1 ELSE version END ELSE redacted_of END");
+const UNREDACTED: &str = concat!("SELECT n, row FROM session INDEXED BY session_unredacted_v2 WHERE redacted_of IS NOT (", redacted!(), ") ORDER BY changed DESC LIMIT ?1");
+/// Set as a session's entries are all in, redacted as they were indexed: one
+/// whose title and first message were too is redacted whole from now.
+const REDACTED_WHOLE: &str = "redacted_of = CASE WHEN redacted_of IS -version - 1 THEN version ELSE redacted_of END";
 /// `past_meta`'s key for the rules the store was redacted by, and what they
 /// are now: raised when [`pill_record::redact`] learns to find more, it has
 /// every session looked at again.
@@ -1262,7 +1269,7 @@ impl Past {
             let mut put = tx
                 .prepare_cached(
                     "INSERT INTO session (node, source, id, version, removed, row, changed, body, body_error, indexed_v2, redacted_of)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, 1, CASE WHEN ?8 IS NULL AND ?5 = 0 THEN -?4 - 1 ELSE ?4 END)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, 1, CASE WHEN ?5 = 0 THEN -?4 - 1 ELSE ?4 END)
                      ON CONFLICT (node, source, id) DO UPDATE SET version = excluded.version, removed = excluded.removed,
                      row = excluded.row, changed = excluded.changed, body = excluded.body, body_error = NULL, indexed_v2 = 1, redacted_of = excluded.redacted_of RETURNING n",
                 )
@@ -1271,7 +1278,7 @@ impl Past {
             let mut forget_entries =
                 tx.prepare_cached("UPDATE session SET entries_of = NULL, body_next = 0, body_tries = 0 WHERE n = ?1").map_err(sql)?;
             let mut drop_entries = tx.prepare_cached("DELETE FROM entry WHERE session = ?1").map_err(sql)?;
-            let mut no_body = tx.prepare_cached(&format!("UPDATE session SET body = ?2, {STILL_REDACTED} WHERE n = ?1")).map_err(sql)?;
+            let mut no_body = tx.prepare_cached("UPDATE session SET body = ?2 WHERE n = ?1").map_err(sql)?;
             for row in &frame.rows {
                 highest = highest.max(row.version);
                 let before: Option<(i64, u64, Option<i64>, bool)> = held
@@ -1385,9 +1392,9 @@ impl Past {
             // Not readable whole: read from its node when opened, and asked
             // for again later.
             tx.prepare_cached("DELETE FROM entry WHERE session = ?1").map_err(sql)?.execute(params![n]).map_err(sql)?;
-            tx.prepare_cached(&format!(
-                "UPDATE session SET body = ?2, entries_of = NULL, body_next = 0, body_error = ?3, body_tries = body_tries + 1, body_tried_at = ?4, {STILL_REDACTED} WHERE n = ?1"
-            ))
+            tx.prepare_cached(
+                "UPDATE session SET body = ?2, entries_of = NULL, body_next = 0, body_error = ?3, body_tries = body_tries + 1, body_tried_at = ?4 WHERE n = ?1",
+            )
             .map_err(sql)?
             .execute(params![n, held.version as i64, error, now_ms()])
             .map_err(sql)?;
@@ -1418,9 +1425,9 @@ impl Past {
         let next = body.from + body.entries.len() as u64;
         // Until it is whole the session is not held whole, even if the last
         // try failed.
-        tx.prepare_cached(&format!("UPDATE session SET entries_of = ?3, body_next = ?4, body = ?2, body_error = NULL, {STILL_REDACTED} WHERE n = ?1"))
+        tx.prepare_cached("UPDATE session SET entries_of = ?2, body_next = ?3, body = NULL, body_error = NULL WHERE n = ?1")
             .map_err(sql)?
-            .execute(params![n, None::<i64>, body.version as i64, next])
+            .execute(params![n, body.version as i64, next])
             .map_err(sql)?;
         if !body.done {
             return Ok(None);
@@ -1445,7 +1452,7 @@ impl Past {
         if let Some(body) = &words.body {
             tx.prepare_cached("UPDATE session_words SET body = ?2 WHERE rowid = ?1").map_err(sql)?.execute(params![n, safe(body)]).map_err(sql)?;
         }
-        tx.prepare_cached(&format!("UPDATE session SET body = ?2, body_tries = 0, body_tried_at = NULL, indexed_v2 = 1, {STILL_REDACTED} WHERE n = ?1"))
+        tx.prepare_cached(&format!("UPDATE session SET body = ?2, body_tries = 0, body_tried_at = NULL, indexed_v2 = 1, {REDACTED_WHOLE} WHERE n = ?1"))
             .map_err(sql)?
             .execute(params![n, held.version as i64])
             .map_err(sql)?;
@@ -4357,7 +4364,7 @@ mod tests {
         conn.execute("UPDATE session SET row = json_set(row, '$.title', ?1, '$.first', ?1, '$.later', 'kept'), redacted_of = NULL", [text]).unwrap();
         conn.execute("UPDATE session_words_v2 SET title = ?1, first = ?1, said = ?1, detail = ?1", [text]).unwrap();
         conn.execute("DELETE FROM past_meta WHERE k = ?1", [REDACT_RULES]).unwrap();
-        conn.execute_batch("DROP INDEX IF EXISTS session_unredacted;").unwrap();
+        conn.execute_batch("DROP INDEX IF EXISTS session_unredacted_v2;").unwrap();
     }
 
     fn found(past: &Past, words: &str) -> usize {
@@ -4465,30 +4472,68 @@ mod tests {
         conn.query_row(&format!("SELECT count(*) FROM session WHERE redacted_of IS NOT ({REDACTED})"), [], |r| r.get(0)).unwrap()
     }
 
-    /// Rolled back before a session's entries came: the older hub takes
-    /// them, and indexes them as they are said, under the very version this
-    /// one had redacted. They are redacted once this hub is back.
+    /// Rolled back before a session's entries came, after they could not be
+    /// read, or where its node sent none: the older hub takes them, and
+    /// indexes them as they are said, under the very version this one had
+    /// redacted. They are redacted once this hub is back.
     #[test]
     fn entries_an_older_hub_indexed_after_a_rollback_are_redacted() {
-        let dir = scratch("redact-rollback");
+        let unreadable = SessionBody { id: "a".into(), version: 3, error: Some("unreadable".into()), ..SessionBody::default() };
+        let session = || vec![row("a", 3, PASTED, PASTED, 10)];
+        for (before, sent) in [
+            ("awaited", frame("s", session(), Vec::new())),
+            ("partly in", frame("s", session(), vec![body("a", 3, 0, &["said"], false)])),
+            ("unreadable", frame("s", session(), vec![unreadable])),
+            ("sent alone", SessionsFrame { source: "s".into(), rows: session(), bodies: None }),
+        ] {
+            let dir = scratch(&format!("redact-rollback-{}", before.replace(' ', "-")));
+            let path = dir.join("sessions.db");
+            let node: NodeId = IdGen::new().id(1);
+            let past = Past::open_without_background_migration(&path).unwrap();
+            past.take(&node, &sent).unwrap();
+            while !past.redact_batch(64).unwrap() {}
+            assert_eq!(unredacted(&past), 0, "{before}: nothing to do meanwhile");
+            drop(past);
+            {
+                // As the hub before this one takes a body.
+                let conn = Connection::open(&path).unwrap();
+                conn.execute("UPDATE session_words_v2 SET said = ?1", [PASTED]).unwrap();
+                conn.execute("UPDATE session SET entries_of = 3, body_next = 1, body = 3, body_error = NULL, body_tries = 0, body_tried_at = NULL, indexed_v2 = 1", []).unwrap();
+            }
+            let past = Past::open_without_background_migration(&path).unwrap();
+            assert_eq!(found(&past, PASTED_PASSWORD), 1, "{before}");
+            while !past.redact_batch(64).unwrap() {}
+            assert_eq!((found(&past, PASTED_PASSWORD), found(&past, "heron rack")), (0, 1), "{before}");
+            assert!(!kept(&past).contains(PASTED_PASSWORD), "{before}");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// A store a build before this one opened has `session_unredacted` with
+    /// another `WHERE`: the store opens all the same, and it is dropped.
+    #[test]
+    fn a_store_with_the_index_of_a_build_before_opens() {
+        let dir = scratch("redact-index");
         let path = dir.join("sessions.db");
         let node: NodeId = IdGen::new().id(1);
         let past = Past::open_without_background_migration(&path).unwrap();
-        past.take(&node, &frame("s", vec![row("a", 3, PASTED, PASTED, 10)], Vec::new())).unwrap();
+        past.take(&node, &frame("s", vec![row("a", 1, PASTED, PASTED, 10)], vec![body("a", 1, 0, &[PASTED], true)])).unwrap();
         while !past.redact_batch(64).unwrap() {}
-        assert_eq!(unredacted(&past), 0, "its entries awaited, nothing to do");
+        past.conn()
+            .execute_batch("DROP INDEX session_unredacted_v2; CREATE INDEX session_unredacted ON session (changed DESC) WHERE redacted_of IS NOT version;")
+            .unwrap();
         drop(past);
-        {
-            // As the hub before this one takes a body.
-            let conn = Connection::open(&path).unwrap();
-            conn.execute("UPDATE session_words_v2 SET said = ?1", [PASTED]).unwrap();
-            conn.execute("UPDATE session SET entries_of = 3, body_next = 1, body = 3, body_error = NULL, body_tries = 0, body_tried_at = NULL, indexed_v2 = 1", []).unwrap();
-        }
         let past = Past::open_without_background_migration(&path).unwrap();
-        assert_eq!(found(&past, PASTED_PASSWORD), 1);
-        while !past.redact_batch(64).unwrap() {}
-        assert_eq!((found(&past, PASTED_PASSWORD), found(&past, "heron rack")), (0, 1));
-        assert!(!kept(&past).contains(PASTED_PASSWORD));
+        assert!(past.redact_batch(64).unwrap(), "nothing left to do");
+        let names: Vec<String> = past
+            .conn()
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'session_unredacted%'")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(names, ["session_unredacted_v2"]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
