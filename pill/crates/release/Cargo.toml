@@ -25,6 +25,8 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 sha2.workspace = true
+# A temporary file's name, which no one can have put a file at first.
+getrandom.workspace = true
 # SSH signatures (`ssh-keygen -Y`): plain Ed25519 for the test keys, and the
 # YubiKey's FIDO2 `sk-ssh-ed25519@openssh.com`, both verified here.
 ed25519-dalek = { version = "2", default-features = false, features = ["std"] }

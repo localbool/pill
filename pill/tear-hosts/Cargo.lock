@@ -846,6 +846,7 @@ version = "1.0.0"
 dependencies = [
  "base64",
  "ed25519-dalek",
+ "getrandom 0.3.4",
  "p256",
  "serde",
  "serde_json",
@@ -906,6 +907,7 @@ name = "pill-watchdog"
 version = "1.0.0"
 dependencies = [
  "libc",
+ "pill-platform",
  "serde",
  "serde_json",
  "windows-sys 0.61.2",

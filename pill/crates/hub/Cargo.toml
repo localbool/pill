@@ -95,6 +95,7 @@ sha2.workspace = true
 # Codex's redeem ids are name-based UUIDs (v5, SHA-1).
 sha1 = "0.10"
 # Sealing keys.db's secrets and thread tokens at rest (XChaCha20-Poly1305).
+# It always wipes a cipher's key as it is dropped: 0.10 has no feature for it.
 chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
 # Asking whether the gateway's process is still there, and telling it to stop.
 libc = "0.2"

@@ -187,7 +187,9 @@ Each `Cargo.toml` was adapted too: the `workspace = true` keys of
 pill-link's own workspace are spelled out (same versions and features), and
 `[lints] workspace = true` became `[lints.rust] unsafe_code = "forbid"`, so
 the crates build as members of Pill's workspace without reaching outside
-this repository.
+this repository. `crates/crypto/Cargo.toml` also turns on the `zeroize`
+feature of `aes-gcm` and of `aes` (named for that alone), so a cipher's keys
+are wiped as it is dropped; that belongs upstream too.
 
 **To go upstream.** `accept_direct`, `DirectOptions` and the `pump` it
 shares with `connect_device_url` belong in `pill-tech/pill-link` itself

@@ -3549,6 +3549,7 @@ version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
+ "getrandom 0.3.4",
  "p256",
  "serde",
  "serde_json",
@@ -3573,6 +3574,7 @@ version = "1.0.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
+ "getrandom 0.3.4",
  "keepass",
  "pill-platform",
  "pill-proto",
@@ -3582,6 +3584,7 @@ dependencies = [
  "sha2 0.10.9",
  "thiserror 2.0.20",
  "tokio",
+ "url",
  "zeroize",
 ]
 

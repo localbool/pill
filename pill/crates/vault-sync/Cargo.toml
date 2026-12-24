@@ -27,6 +27,11 @@ thiserror = "2"
 # The whole Public Suffix List (ICANN and PRIVATE sections), compiled in:
 # where a login's registrable domain ends (`domain::extract_etld_plus_one`).
 psl = "2"
+# A url read as a browser reads it (WHATWG): where its host ends, its
+# addresses, and its names in ASCII (UTS 46). Already in the node's lock.
+url = "2.5.8"
+# A Proton Pass session's key, from the system's CSPRNG on every OS.
+getrandom.workspace = true
 async-trait = "0.1"
 # The adapters' shared runtime (VS-1R): a manager's CLI run with a bound on
 # its time and output (`cli::SystemCommandRunner`), files read and written.
@@ -38,7 +43,8 @@ base64 = "0.22"
 keepass = { version = "0.8", features = ["save_kdbx4"] }
 # Whether the process that made a private folder still runs (`process::os`);
 # on Windows, a manager's CLI and all it starts ended as one
-# (`process::windows`): npm's run under `cmd.exe`, their `node` a child of it.
+# (`process::windows`): npm's run under `cmd.exe`, their `node` a child of it,
+# and a private folder's owner-only access list (`providers::private_home`).
 pill-platform = { path = "../platform" }
 
 [dev-dependencies]

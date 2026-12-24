@@ -11,7 +11,11 @@ publish = false
 
 [dependencies]
 pill-link-protocol = { path = "../protocol" }
-aes-gcm = "0.10.3"
+# `zeroize`: the GHASH key and, through `aes`'s own, the expanded round keys
+# are wiped as a cipher is dropped. (`chacha20poly1305` 0.10 always wipes its
+# key, and has no such feature.)
+aes = { version = "0.8.4", features = ["zeroize"] }
+aes-gcm = { version = "0.10.3", features = ["zeroize"] }
 chacha20poly1305 = "0.10.1"
 ed25519-dalek = { version = "2.2", features = ["rand_core", "zeroize"] }
 hkdf = "0.12.4"

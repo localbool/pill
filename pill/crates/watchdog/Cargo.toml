@@ -22,6 +22,8 @@ serde_json.workspace = true
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
+# Owner-only access lists on the snapshots' folders and files (src/private.rs).
+pill-platform = { path = "../platform", default-features = false }
 # The status pipe, console control events, the parent's and the gateway's
 # process handles, and file identities (src/windows.rs).
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Pipes", "Win32_System_Threading"] }
