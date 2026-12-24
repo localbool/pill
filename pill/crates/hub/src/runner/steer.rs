@@ -835,7 +835,8 @@ impl Runner {
         }
         // Its node with the connection it has now, and what that one reads:
         // what is decided below is decided, and sent, for that one alone.
-        let node = assigned.and_then(|node| self.outbox.link(&node).map(|link| (node, link)));
+        // One whose `NodeUp` is still to come counts as away.
+        let node = assigned.and_then(|node| self.taken_link(&thread, &node).map(|link| (node, link)));
         // Kept in order when the node is away, or when something kept
         // before and not sent yet is still to go first.
         let waiting = self.kept.get(&thread).is_some_and(|kept| kept.iter().any(|kept| !kept.sent));
@@ -874,6 +875,23 @@ impl Runner {
             self.kept.entry(thread).or_default().push(crate::orders::KeptOrder { turn, order: order.clone(), sent: false, node: None });
             self.send_order(&node, link, order, false).await;
         }
+    }
+
+    /// `node`'s present connection, once an order for `thread`'s running turn
+    /// may go out on it: its `NodeUp` is taken ([`Runner::up_on`]), or the
+    /// thread was handed its turn on that very connection. A line takes
+    /// frames from the moment it is put, before the runner has heard which
+    /// turns its node came back with: an order sent then could be for a turn
+    /// the node no longer has. None until then, so the order is kept, and
+    /// that `NodeUp` settles the turn first and sends or folds it after
+    /// ([`Runner::send_kept`]). A turn handed on the connection since is not
+    /// among what its hello said ([`cut_on_settle`]): what is for it goes at
+    /// once, as a stop kept for that `NodeUp` could be dropped there.
+    fn taken_link(&self, thread: &ThreadId, node: &NodeId) -> Option<Link> {
+        let link = self.outbox.link(node)?;
+        let taken = self.up_on.get(node) == Some(&link.0);
+        let handed_here = self.handed.get(thread).is_some_and(|(to, on, _, _)| to == node && *on == link.0);
+        (taken || handed_here).then_some(link)
     }
 
     /// Ends a running turn that a stop (`id`) was asked for while no node
@@ -1385,7 +1403,7 @@ impl Runner {
         let Some(mut kept) = self.kept.remove(thread) else { return };
         let rest = kept.split_off(ahead);
         let running = self.thread(thread).await.filter(|row| row.state == ThreadState::Running).and_then(|row| row.turn).map(|turn| turn.to_string());
-        let node = self.transcripts.view(thread).and_then(|view| view.runner()).and_then(|node| self.outbox.link(&node).map(|link| (node, link)));
+        let node = self.transcripts.view(thread).and_then(|view| view.runner()).and_then(|node| self.taken_link(thread, &node).map(|link| (node, link)));
         let open = self.transcripts.view(thread).is_some_and(|view| view.turn_open) || self.handed_running(thread, running.as_deref());
         let mut keep = Vec::new();
         let mut send = Vec::new();

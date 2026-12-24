@@ -2390,6 +2390,18 @@ impl Runner {
             self.attach_standalone_compaction(thread, &row, &message.id);
             return Look::Nothing;
         }
+        // Its node took this turn's own message and wrote the turn's end, and
+        // the record is still to be told of it (its mark waits behind what
+        // the loop takes now): this is another message, the next turn's.
+        // Handed for the turn that is over, it would run in one the record
+        // does not hold running, a steer or a stop for it refused. That end,
+        // told by its mark or found by the stale sweep, asks for its turn.
+        // A compaction's end is the hub's own, never the turn's.
+        let running = row.turn.as_ref().map(ToString::to_string);
+        let own_taken = taken_for(&view.sent, running.as_deref(), Some(&message.id)).is_some_and(|sent| !sent.starts_with(COMPACT_MESSAGE));
+        if own_taken && self.untold_end(&row, &view) {
+            return Look::Nothing;
+        }
         // The hub's carry-on parked in its queue for its node or sandbox
         // (HC-R2), let out by anything but its node's return (someone's new
         // message lifting its refusal, the routing changing, room or a
