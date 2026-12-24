@@ -104,7 +104,8 @@ if [ "$(value_of CFBundleIdentifier)" = dev.pill.node ] || [ "$(basename "$app")
   # network drives) are asked about by name, with the reason the app gives.
   # Calendars and Reminders are one entitlement (personal-information.calendars:
   # EventKit), each with its own question, and a full-access form since macOS 14.
-  NODE_PURPOSES="NSAppleEventsUsageDescription NSCalendarsUsageDescription NSCalendarsFullAccessUsageDescription NSContactsUsageDescription NSMicrophoneUsageDescription NSRemindersUsageDescription NSRemindersFullAccessUsageDescription NSDesktopFolderUsageDescription NSDocumentsFolderUsageDescription NSDownloadsFolderUsageDescription NSRemovableVolumesUsageDescription NSNetworkVolumesUsageDescription"
+  # The microphone's is every app's, checked above.
+  NODE_PURPOSES="NSAppleEventsUsageDescription NSCalendarsUsageDescription NSCalendarsFullAccessUsageDescription NSContactsUsageDescription NSRemindersUsageDescription NSRemindersFullAccessUsageDescription NSDesktopFolderUsageDescription NSDocumentsFolderUsageDescription NSDownloadsFolderUsageDescription NSRemovableVolumesUsageDescription NSNetworkVolumesUsageDescription"
   for key in $NODE_PURPOSES; do
     if [ -n "$(value_of "$key")" ]; then pass "Info.plist says why it asks ($key)"; else fail "PillNode.app's Info.plist has no $key: macOS refuses that request without asking"; fi
   done

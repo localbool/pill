@@ -14,7 +14,12 @@
 //!
 //! The handler hears what is asked for, not which frame asks: the address is
 //! the window's own page. A frame inside it is held by the web view's rules
-//! (another origin's needs `allow="microphone"`, which the app gives none).
+//! (another origin's needs `allow="microphone"`, which the app gives none:
+//! `client/app/test/iframe-permissions.test.mjs`).
+//!
+//! It hears new requests alone: wry says an answer the web view has saved is
+//! used without asking it. So on Windows, a grant WebView2 has saved for the
+//! hub's origin may stand without passing through here.
 
 use tauri::webview::{PermissionKind, PermissionResponse};
 use tauri::{Manager, Runtime, Url, WebviewWindowBuilder};
@@ -48,8 +53,9 @@ fn decide(label: &str, url: Option<&Url>, port: u16, kind: PermissionKind) -> Pe
         | PermissionKind::FileSystemAccess
         | PermissionKind::MediaKeySystemAccess => PermissionResponse::Deny,
         // Reading the clipboard, autoplay, several downloads at once,
-        // notifications, and any kind added later: as the web view does with
-        // no handler.
+        // notifications, and any kind added later: the web view's own way. On
+        // macOS wry makes that `WKPermissionDecision::Prompt`, which asks the
+        // person: safer than the `Grant` it gives there with no handler.
         _ => PermissionResponse::Default,
     }
 }

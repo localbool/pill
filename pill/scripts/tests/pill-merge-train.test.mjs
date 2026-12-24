@@ -115,6 +115,7 @@ import {
   neverCompiledIn,
   COMPILED_IN_DIRS,
   COMPILED_IN_ELSEWHERE,
+  COMPILED_IN_FILES,
   COMPILED_IN_GUARD,
   compiledInBy,
   isEntryPoint,
@@ -4107,6 +4108,9 @@ test("#32689 R3 compiled-in files outside src/ (assets, fixtures, templates, mig
   assert.equal(neverCompiledIn("pill/crates/hub/assets/x.ttf"), false);
   // Codesigning entitlements are macos-sign.sh's, not cargo's: the pill-deploy suite alone (its own test above).
   assert.deepEqual(names(["pill/crates/node/pill-node.entitlements"]).filter((n) => n.startsWith("rust")), []);
+  // But Pill.app's, which pill-desktop's permissions.rs compiles in (COMPILED_IN_FILES).
+  for (const lane of ["A", "B"]) assert.deepEqual(names(["pill/desktop/Pill.entitlements"], { lane }), ["rust: clippy pill-desktop", "rust: tests pill-desktop"], lane);
+  assert.equal(neverCompiledIn("pill/desktop/Pill.entitlements"), false);
   // A Markdown file under src/ (include_str! prompts) still plans the crate, as before.
   assert.deepEqual(names(["pill/crates/hub/src/prompts/x.md"]), ["rust: clippy pill-hub", "rust: tests pill-hub"]);
   // M1 keeps such branches out of C-leaf.
@@ -4402,6 +4406,28 @@ test(GUARD_TITLE, () => {
   const tree = treeFs(root);
   const problems = [...new Set(RUNTIME_READS.flatMap(([, srcs]) => srcs))].map((src) => readerTargetProblem(src, tree)).filter(Boolean);
   assert.deepEqual(problems, [], "fix runtimeReadTarget, or the reader's entry in RUNTIME_READS");
+});
+
+test("no crate compiles in a file of its own that neverCompiledIn leaves out of its checks", () => {
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+  if (!existsSync(join(root, "pill/desktop/Cargo.toml"))) return; // not run from a pill checkout
+  const included = new Set();
+  const walk = (dir) => {
+    for (const name of readdirSync(join(root, dir))) {
+      if (name.startsWith(".") || name === "target" || name === "node_modules") continue;
+      const rel = `${dir}/${name}`;
+      if (lstatSync(join(root, rel)).isDirectory()) walk(rel);
+      else if (name.endsWith(".rs")) {
+        for (const m of readFileSync(join(root, rel), "utf8").matchAll(/\binclude_(?:str|bytes)!\s*\(\s*"([^"]+)"/g)) included.add(normPath(`${dir}/${m[1]}`));
+      }
+    }
+  };
+  for (const top of ["crates", "pill"]) if (existsSync(join(root, top))) walk(top);
+  assert.ok(included.size > 100, `the scan found ${included.size} includes: is it reading the tree?`);
+  // One from outside its crate is planned by COMPILED_IN_ELSEWHERE (the drift guard above).
+  const left = [...included].filter((f) => existsSync(join(root, f)) && neverCompiledIn(f) && compiledInBy(f).length === 0);
+  assert.deepEqual(left, [], "add these to COMPILED_IN_FILES in pill-merge-train.mjs");
+  for (const f of COMPILED_IN_FILES) assert.ok(included.has(f), `${f} is still compiled in`);
 });
 
 test("#33453 M1 COMPILED_IN_GUARD.pattern names exactly one test of this file, the drift guard", () => {

@@ -1961,15 +1961,22 @@ function cargoDefaultPaths(kind, name, packageName) {
 export const COMPILED_IN_DIRS = /(^|\/)(assets|fixtures|templates|migrations|schemas|fonts|keys|prompts)\//;
 
 /**
+ * Files their own crate compiles in though their kind never is
+ * (neverCompiledIn): Pill.app's entitlements, which a test in pill-desktop's
+ * permissions.rs holds to the microphone alone.
+ */
+export const COMPILED_IN_FILES = Object.freeze(["pill/desktop/Pill.entitlements"]);
+
+/**
  * A file in a crate that is never compiled in: its Markdown docs, git's own
  * ignore/attributes files, and codesigning entitlements (read by
  * macos-sign.sh, checked by the pill-deploy suite: PILL_DEPLOY_SURFACE).
  * Anything under a compiled-in folder (COMPILED_IN_DIRS: `assets/`,
  * `fixtures/`, `templates/`, ...) is compiled in, Markdown too (zeron-engine's
- * `assets/plugin-guides/*.md`).
+ * `assets/plugin-guides/*.md`), and so is a file COMPILED_IN_FILES names.
  */
 export function neverCompiledIn(file) {
-  if (COMPILED_IN_DIRS.test(file)) return false;
+  if (COMPILED_IN_DIRS.test(file) || COMPILED_IN_FILES.includes(file)) return false;
   return /\.(md|mdx|markdown)$/i.test(file) || /(^|\/)\.git(ignore|attributes)$/.test(file) || /\.entitlements$/.test(file);
 }
 
