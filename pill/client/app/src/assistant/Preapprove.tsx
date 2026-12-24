@@ -8,7 +8,7 @@
 // and Pre-approve. Three groups, told apart by a rule above Access and above
 // Where it runs, never by a wrapper: the fields stay the form's own children.
 
-import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/solid/segmented-control";
 import { Ic, str } from "../ui";
@@ -102,7 +102,17 @@ function Fields(props: { lines: string[] }): JSX.Element {
   const [caps, setCaps] = createSignal<Caps>(capsOf("read_only"));
   const [runs, setRuns] = createSignal<string | null>(null);
   const [expiry, setExpiry] = createSignal("7d");
-  const [why, setWhy] = createSignal("");
+  // Why it was not sent, or was refused, with the channel it is about: shown only while that channel is the chosen one
+  // (the list may drop it, and another be chosen in its place).
+  const [refusal, setRefusal] = createSignal<{ on: string; words: string } | null>(null);
+  const why = () => (refusal()?.on === chosen() ? refusal()!.words : "");
+  // `open` and `busy` outlive this form. Once it is gone (Cancel, Close), a request still out has no form: the
+  // next one starts free, and the old answer leaves it alone.
+  let gone = false;
+  onCleanup(() => {
+    gone = true;
+    setBusy(false);
+  });
   const target = () => runs() ?? ctx.safe();
   // Places loading, failed or none: Pre-approve is off until Where it runs can be answered.
   const placesLoading = () => !ctx.d.workspace();
@@ -117,7 +127,7 @@ function Fields(props: { lines: string[] }): JSX.Element {
   };
   const pickLine = (l: string) => {
     setLine(l);
-    setWhy("");
+    setRefusal(null);
     // A handle the new channel can't take is cleared, not carried over.
     const h = handle().trim();
     if (h && !normalHandle(ctx.handleKind(l), h)) setHandle("");
@@ -129,10 +139,11 @@ function Fields(props: { lines: string[] }): JSX.Element {
     const l = chosen();
     const k = kind();
     const on = ctx.label(l);
-    if (!l) return void setWhy("Choose a channel.");
-    if (!h && !n) return void setWhy(noHandleWords(k));
-    if (h && !normalHandle(k, h)) return void setWhy(handleRefusal(k));
-    if (!target()) return void setWhy(PLACES_WORDS.unset);
+    const refuse = (words: string) => void setRefusal({ on: l, words });
+    if (!l) return refuse("Choose a channel.");
+    if (!h && !n) return refuse(noHandleWords(k));
+    if (h && !normalHandle(k, h)) return refuse(handleRefusal(k));
+    if (!target()) return refuse(PLACES_WORDS.unset);
     const ms = EXPIRY_OPTIONS.find((o) => o[0] === expiry())?.[2] ?? null;
     setBusy(true);
     const out = await act("assistant.contact.preapprove", {
@@ -144,13 +155,14 @@ function Fields(props: { lines: string[] }): JSX.Element {
       access: accessArg(tier(), caps()),
       runs_at: target(),
     });
-    setBusy(false);
+    if (!gone) setBusy(false);
     if (!out.ok) {
-      // Only under the channel it was sent on: with another chosen since, that channel's refusal is not this one's.
-      if (chosen() === l) setWhy(out.reason);
+      // Only beside what it refused: with another channel, handle or name there since, it is not about them. `gone` is
+      // read first: a form taken away has no fields to read.
+      if (!gone && chosen() === l && handle().trim() === h && name().trim() === n) refuse(out.reason);
       return;
     }
-    setOpen(false);
+    if (!gone) setOpen(false);
     say(`Pre-approved ${n || normalHandle(k, h)?.address || h} on ${on}`);
   };
   return (
@@ -183,12 +195,12 @@ function Fields(props: { lines: string[] }): JSX.Element {
             spellcheck="false"
             placeholder={field().placeholder}
             value={handle()}
-            onInput={(e) => (setHandle(e.currentTarget.value), setWhy(""))}
+            onInput={(e) => (setHandle(e.currentTarget.value), setRefusal(null))}
           />
         </label>
         <label class="afld" data-f="name">
           <span>Name</span>
-          <input class="ainp" name="name" type="text" autocomplete="off" value={name()} onInput={(e) => (setName(e.currentTarget.value), setWhy(""))} />
+          <input class="ainp" name="name" type="text" autocomplete="off" value={name()} onInput={(e) => (setName(e.currentTarget.value), setRefusal(null))} />
         </label>
       </div>
       <Show when={nameOnly()}>

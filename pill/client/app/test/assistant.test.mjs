@@ -1247,6 +1247,126 @@ test("changes on the hub: a refusal snaps back in plain words, arrow keys only m
   }
 });
 
+test("Pre-approve while the hub answers: an old answer never closes, holds or marks a form opened since, and a refusal shows only beside what it refused", async (t) => {
+  const app = await openApp({ signal: t.signal, listen: true });
+  const chan = (name) => `[...document.querySelectorAll('.apd .aseg[aria-labelledby=ap-ll] [data-slot=segmented-control-item]')].find((b) => b.textContent.trim() === ${J(name)})`;
+  const foot = (words) => `[...document.querySelectorAll('.apd .u-sheet-f button')].find((b) => b.textContent.trim() === ${J(words)})`;
+  const PRE = foot("Pre-approve");
+  const HANDLE = `document.querySelector('.apd input[name=handle]')`;
+  const type = (value) => `(() => { const i = ${HANDLE}; i.value = ${J(value)}; i.dispatchEvent(new InputEvent('input', { bubbles: true })); })()`;
+  const ERR = `(document.querySelector('.apd .aerr')?.textContent ?? null)`;
+  const OPEN = `document.querySelector('.asx .apreb').click()`;
+  const toasts = `[...document.querySelectorAll('.u-toast-item[data-toast="assistant-status"]:not([data-leaving]) .u-toast-t')].map((t) => t.textContent)`;
+  const preSent = async () => (await sent(app)).filter((x) => x.name === "assistant.contact.preapprove").map((x) => [x.args.line, x.args.handle]);
+  // The stand-in answers as soon as this task ends. Here the page is drawn between steps within the one task (Solid
+  // draws from `queueMicrotask`, run by hand), so each step is a press of its own, all of them before the answer.
+  const beforeAnswer = (steps) =>
+    app.run(`(() => {
+      const real = window.queueMicrotask;
+      const due = [];
+      window.queueMicrotask = (f) => void due.push(f);
+      const drawn = () => { while (due.length) due.shift()(); };
+      const seen = [];
+      try {
+        ${steps.map((s) => `seen.push(${s}); drawn();`).join("\n        ")}
+      } finally {
+        window.queueMicrotask = real;
+        for (const f of due) real(f);
+      }
+      return seen.map((x) => x ?? null);
+    })()`);
+  const openForm = async (channel) => {
+    await app.run(OPEN);
+    await app.until(`!!document.querySelector('.apd form.apf')`);
+    await app.run(`${chan(channel)}.click()`);
+    await app.until(`${chan(channel)}.getAttribute('aria-checked') === 'true'`);
+  };
+  const cancel = async () => {
+    assert.ok(await press(app, ".apd .u-sheet-f", "Cancel"));
+    await app.until(`!document.querySelector('.apd')`);
+  };
+  try {
+    step("cancelled while the hub answers, then opened again: free at once, and the old success leaves it and its words alone");
+    await fresh(app, { tab: "approved", sel: asId("ctc", 2) });
+    await openForm("Telegram");
+    await app.run(type("@sara_k"));
+    const again = await beforeAnswer([
+      `${PRE}.click()`,
+      `${PRE}.disabled`,
+      `${foot("Cancel")}.click()`,
+      `!!document.querySelector('.apd form.apf')`,
+      OPEN,
+      `!!${HANDLE} && ${HANDLE}.value`,
+      `${PRE}.disabled`,
+      type("+1 555 010 0142"),
+      `${toasts}.length`,
+    ]);
+    assert.deepEqual(again, [null, true, null, false, null, "", false, null, 0], "sent, closed, a new form drawn free, all before the answer");
+    await app.until(`${toasts}.includes('Pre-approved @sara_k on Telegram')`);
+    await sleep(150);
+    assert.equal(await app.run(`${HANDLE}?.value ?? null`), "+1 555 010 0142", "the new form is still open with what was typed");
+    assert.equal(await app.run(`${PRE}.disabled`), false);
+    assert.deepEqual(await preSent(), [["Telegram", "@sara_k"]]);
+    // The new form sends and closes as its own.
+    assert.ok(await press(app, ".apd .u-sheet-f", "Pre-approve"));
+    await app.until(`!document.querySelector('.apd')`);
+    assert.deepEqual(await preSent(), [["Telegram", "@sara_k"], ["iMessage", "+1 555 010 0142"]]);
+
+    step("the handle changed while the hub answers: the first one's refusal never shows beside the new one");
+    await fresh(app, { opts: { refuse: true }, tab: "approved", sel: asId("ctc", 2) });
+    await openForm("Telegram");
+    await app.run(type("@sara_k"));
+    await beforeAnswer([`${PRE}.click()`, type("@omar_k")]);
+    await app.until(`!${PRE}.disabled`);
+    await sleep(150);
+    assert.deepEqual(await preSent(), [["Telegram", "@sara_k"]]);
+    assert.deepEqual(await app.run(`[${HANDLE}.value, ${ERR}]`), ["@omar_k", null]);
+
+    step("Telegram, WhatsApp, Telegram while the hub answers: no refusal beside the emptied handle");
+    const round = await beforeAnswer([`${PRE}.click()`, `${chan("WhatsApp")}.click()`, `${HANDLE}.value`, `${chan("Telegram")}.click()`, `${HANDLE}.placeholder`]);
+    assert.deepEqual(round, [null, null, "", null, "@username"], "emptied by WhatsApp, back on Telegram, before the answer");
+    await app.until(`!${PRE}.disabled`);
+    await sleep(150);
+    assert.deepEqual(await preSent(), [["Telegram", "@sara_k"], ["Telegram", "@omar_k"]]);
+    assert.deepEqual(await app.run(`[${HANDLE}.value, ${ERR}]`), ["", null]);
+
+    step("nothing changed: the refusal still shows");
+    await app.run(type("@omar_k"));
+    await app.run(`${PRE}.click()`);
+    await app.until(`${ERR}?.includes("That didn't go through")`);
+
+    step("cancelled, then refused: nothing said, nothing raised, and the next form opens clean");
+    const errors = () => app.said.filter((s) => s.level === "error").map((s) => s.text);
+    const before = errors();
+    // The first step's own toast may still be up: what counts is that none is added.
+    const up = await app.run(toasts);
+    assert.deepEqual(await beforeAnswer([`${PRE}.click()`, `${foot("Cancel")}.click()`, `!!document.querySelector('.apd form.apf')`]), [null, null, false], "gone before the answer");
+    await app.until(`!document.querySelector('.apd')`);
+    await sleep(150);
+    assert.equal((await preSent()).length, 4);
+    assert.deepEqual((await app.run(toasts)).filter((x) => !up.includes(x)), [], "a refusal with no form is not said");
+    assert.deepEqual(errors(), before, "nothing raised");
+    await openForm("Telegram");
+    assert.deepEqual(await app.run(`[${HANDLE}.value, ${ERR}, ${PRE}.disabled]`), ["", null, false]);
+    await cancel();
+
+    step("the refused channel leaves the list: its refusal is not shown under the channel chosen in its place");
+    await fresh(app, { opts: { refuse: true, opaque: true }, tab: "approved", sel: asId("ctc", 2) });
+    await openForm("iMessage (Sendblue)");
+    await app.run(type("+1 555 010 0142"));
+    await app.run(`${PRE}.click()`);
+    await app.until(`${ERR}?.includes("That didn't go through")`);
+    assert.deepEqual(await preSent(), [["Sendblue", "+1 555 010 0142"]]);
+    await app.run(`__pill.assistant.fixture({ refuse: true })`);
+    await app.until(`!${chan("iMessage (Sendblue)")}`);
+    await app.until(`${ERR} === null`);
+    assert.equal(await app.run(`${HANDLE}.value`), "+1 555 010 0142", "the form is otherwise as it was");
+    await cancel();
+  } finally {
+    await app.close();
+  }
+});
+
 test("the Assistant on a phone: the list, then what it opens, and Back", async (t) => {
   const app = await openApp({ width: 390, height: 844, signal: t.signal });
   try {
