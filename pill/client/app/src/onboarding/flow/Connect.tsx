@@ -2,9 +2,10 @@
 // stands (the app's own rows and panels, HarnessesStep.tsx). pill-router first once it is connected: it needs no
 // sign-in of its own. The cap goes on Pill's capsule the moment something can run.
 
-import { For, Show, createSignal } from "solid-js";
+import { For, Show, createMemo, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/solid/collapsible";
+import { HARNESS_IDS } from "../data";
 import { setProgress } from "../live";
 import type { Setup } from "../live";
 import { HarnessRow, RouterSection, useHarnessList } from "../HarnessesStep";
@@ -12,12 +13,18 @@ import type { RowItem } from "../HarnessesStep";
 import { I, openOnboarding } from "../parts";
 import { Pane } from "./parts";
 
+const rank = (id: string): number => {
+  const i = HARNESS_IDS.indexOf(id);
+  return i < 0 ? HARNESS_IDS.length : i;
+};
+
 export function Connect(props: { s: Setup }): JSX.Element {
   const s = props.s;
   const { items, open, toggle, added } = useHarnessList(s);
   const [more, setMore] = createSignal(false, { ownedWrite: true });
   const ok = () => s.ready().length > 0;
-  const heading = () => (items().mine.every((h) => h.here) ? (s.machine() ? `On ${s.machine()}` : "On this machine") : "Added");
+  // One list in one order, whatever is added: a row never leaves from under the hand.
+  const first = createMemo(() => [...items().mine, ...items().suggested].sort((a, b) => rank(a.id) - rank(b.id)));
   const Rows = (p: { of: RowItem[]; folded?: boolean }) => (
     <For each={p.of} keyed={(h) => h.id}>
       {(h) => <HarnessRow h={h()} s={s} open={open() === h().id} onToggle={() => toggle(h().id)} onAdded={(id) => added(id, !!p.folded)} />}
@@ -55,17 +62,11 @@ export function Connect(props: { s: Setup }): JSX.Element {
           <RouterSection s={s} />
         </div>
       </Show>
-      <Show when={items().mine.length}>
-        <div class="ofl-list">
-          <span class="onb-lab">{heading()}</span>
-          <Rows of={items().mine} />
-        </div>
-      </Show>
-      <Show when={items().suggested.length}>
-        <div class="ofl-list">
-          <Rows of={items().suggested} />
-        </div>
-      </Show>
+      <div class="ofl-list">
+        <Show when={first().length} fallback={<p class="onb-note">Looking for what this machine has</p>}>
+          <Rows of={first()} />
+        </Show>
+      </div>
       <Collapsible class="ofl-list ofl-more" open={more()} onOpenChange={(o: boolean) => setMore(o)}>
         <CollapsibleTrigger class="onb-lk">
           More

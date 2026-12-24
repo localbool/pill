@@ -131,7 +131,7 @@ export class Body {
 
 /** Where each of the nine lies on the first screen: rows of them, side by side, every other row half a one along. */
 const WIDE: ReadonlyArray<readonly [row: number, along: number]> = [[-1, -0.5], [-1, 0.5], [0, 1], [1, -0.5], [1, 0.5], [-2, 0], [2, 0], [-2, 1]];
-const TALL: ReadonlyArray<readonly [row: number, along: number]> = [[-1, -0.5], [-1, 0.5], [0, -1], [0, 1], [1, -0.5], [1, 0.5], [-2, 0], [2, 0]];
+const TALL: ReadonlyArray<readonly [row: number, along: number]> = [[-1, -0.5], [-1, 0.5], [0, -1], [0, 1], [1, -0.5], [1, 0.5], [-2, 0], [-2, -1]];
 const LEAN = 0.2;
 
 export class Take {
@@ -175,7 +175,7 @@ export class Take {
     const len = wide ? clamp(w * 0.3, 300, 560) : Math.min(room.w * 0.74, room.h * 0.86, 520);
     const thick = len / LONG;
     const [row, along] = i < 0 ? [0, 0] : (wide ? WIDE : TALL)[i]!;
-    const a = along * (len + thick * 0.3) + (out ? (wide || row % 2 === 0 ? 1 : -1) * (w * 0.62 + len) : 0);
+    const a = along * (len + thick * 0.3) + (out ? (wide || row % 2 === 0 ? 1 : -1) * (w * 0.62 + len * 1.75) : 0);
     const d = row * thick * 1.22;
     const [c, s] = [Math.cos(LEAN), Math.sin(LEAN)];
     const cx = wide ? room.x + room.w * 0.56 : room.x + room.w / 2;

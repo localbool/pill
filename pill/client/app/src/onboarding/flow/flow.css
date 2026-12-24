@@ -32,7 +32,7 @@
 .ofl-pane::-webkit-scrollbar{display:none}
 .ofl-body{display:flex;flex-direction:column;align-items:stretch;flex:none;min-height:min(440px,56vh);padding-top:max(112px,23vh)}
 .ofl .ofl-h{font:600 42px/46px var(--u-sans);letter-spacing:-.03em;text-wrap:balance;overflow-wrap:anywhere}
-.ofl .ofl-lede{margin-top:14px;color:var(--u-text-2);font:400 17px/26px var(--u-sans);letter-spacing:-.005em;text-wrap:pretty}
+.ofl .ofl-lede{margin-top:14px;color:var(--u-text-2);font:400 17px/26px var(--u-sans);text-wrap:pretty}
 .ofl .ofl-acts{position:sticky;bottom:0;flex-wrap:nowrap;gap:6px;margin-top:0;padding:32px 0 40px;background:linear-gradient(transparent,var(--u-ground) 28px)}
 .ofl .ofl-acts .onb-btn{height:48px;padding:0 24px;gap:8px;font:600 15px/20px var(--u-sans)}
 .ofl .ofl-acts .onb-btn.q{padding:0 18px;font-weight:500}
@@ -87,6 +87,10 @@
 .ofl .ofl-pair .ppr{grid-template-columns:184px minmax(0,1fr);column-gap:20px;align-items:center}
 .ofl .ofl-pair .pqr{width:184px;height:184px;padding:4px;border-radius:14px}
 .ofl .ofl-pair .ppr.ppj{min-height:184px}
+/* the one that has just come in is where its code was */
+.ofl .ofl-pair:has(.ppj)~.ofl-devs>.onb-dev[data-new]{display:none}
+.ofl .onb-sw[aria-checked=true]{background:var(--u-button)}
+.ofl .onb-sw[aria-checked=true]::after{background:var(--u-on-button);box-shadow:none}
 .ofl .onb-relay{min-height:56px;margin-top:8px;padding:8px 18px;border-radius:20px;background:var(--u-panel)}
 .ofl .onb-relay b{font:600 15px/20px var(--u-sans)}
 .ofl .onb-relay small{font:500 13px/18px var(--u-sans)}
@@ -168,7 +172,7 @@
   .ofl-steps{flex:1;justify-content:center;gap:0}
   .ofl-st{padding:0 12px}
   .ofl-bar>.ofl-steps~.ofl-sp{display:none}
-  .ofl-later{background:none;padding:0 10px;color:var(--u-text-2)}
+  .ofl-main:not([data-step=welcome])~.ofl-bar .ofl-later{background:none;padding:0 10px;color:var(--u-text-2)}
   .ofl-main:not([data-step=welcome])~.ofl-bar .ofl-ib{background:none}
   .ofl .ofl-list{margin-top:22px}
   .ofl .ofl-pair{margin-top:22px;padding:16px}

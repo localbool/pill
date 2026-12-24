@@ -32,6 +32,7 @@ import { flowOn } from "./flow/on";
 import { ReviewFlow, flowRun } from "./flow/ReviewFlow";
 import { REVIEW } from "../kit/pieces";
 import "./onboarding.css";
+import "./flow/flow.css";
 
 /** The lockup, its gradient ids its own: the sidebar's lockup is in the document too, and an id is one element's. */
 const ONB_LOCKUP = LOCKUP.replace(/(id="|url\(#)(lk[dl][bc])/g, "$1onb-$2");

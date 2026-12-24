@@ -25,7 +25,6 @@ import { Ready } from "./Ready";
 import { sampled } from "./sample";
 import { Take } from "./take";
 import type { Act } from "./take";
-import "./flow.css";
 
 const MARK = LOCKUP.replace(/(id="|url\(#)(lk[dl][bc])/g, "$1ofl-$2");
 /** Wide enough for the words to stand beside the capsule; flow.css has the same width. */

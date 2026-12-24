@@ -9,20 +9,23 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { openApp } from "./browser.mjs";
+import { cmd, rows } from "./deliverables-seed.mjs";
 
 const out = resolve(process.argv[2] ?? "shots/onboarding-flow");
 const only = process.argv.slice(3);
 mkdirSync(out, { recursive: true });
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 export const DEVICES = {
-  desktop: { width: 1440, height: 900, finger: false, scale: 1 },
-  tablet: { width: 834, height: 1194, finger: true, scale: 1 },
+  desktop: { width: 1440, height: 900, finger: false, scale: 2 },
+  tablet: { width: 834, height: 1194, finger: true, scale: 2 },
   phone: { width: 390, height: 844, finger: true, scale: 2 },
 };
 /** The page open on the guide, its clock in our hands. */
 export async function studio(device, { scale } = {}) {
   const d = { ...DEVICES[device], ...(scale ? { scale } : {}) };
   const app = await openApp({ bare: true, width: d.width, height: d.height, hover: !d.finger, scale: d.scale, webgl: true, quiet: true });
+  // as Pill is first opened: nothing added
+  for (const h of rows(app.hub, "harness").filter((x) => x.state !== "available")) cmd(app.hub, "harness.remove", { harness: h.name });
   if (d.finger) {
     await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
     const m = (name, value) => ({ name, value });
@@ -61,7 +64,7 @@ if (process.argv[1]?.endsWith("onboarding-flow-shots.mjs")) {
         await to("harnesses");
         await picture(`3-connect-${at}`);
         await app.run(`document.querySelector('.onb-hr .onb-add')?.click()`);
-        await wait(900);
+        await app.until(`!!document.querySelector('.onb-hr.open .acx-go')`, 15_000).catch((e) => console.error(String(e)));
         await pass(900);
         await picture(`3-connect-open-${at}`);
         await app.run(`__film.sampleSignIn('claude-code')`);
@@ -85,6 +88,8 @@ if (process.argv[1]?.endsWith("onboarding-flow-shots.mjs")) {
         await to("agent");
         await picture(`6-agent-${at}`);
         await app.run(`__film.setSamplePaired(null), __film.sampleRelay(false)`);
+        for (const h of rows(app.hub, "harness").filter((x) => x.state !== "available")) cmd(app.hub, "harness.remove", { harness: h.name });
+        cmd(app.hub, "workspace.set_connection", { relay: false });
         console.log(`shots ${at}`);
       }
     } catch (e) {

@@ -9,7 +9,7 @@ export interface Play {
   /** The scene `dt` seconds on, and whether it still moves. */
   (dt: number): { scene: Scene; moving: boolean };
 }
-const FILM_SPP = 3;
+const FILM_SPP = 5;
 const REST_SPP = 12;
 /** Under a finger the screen is small and close-set, and the graphics chip a tenth of a desk's. */
 const coarse = typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
@@ -210,7 +210,7 @@ export class Stage {
     }
     if (unseen() && !this.first) return true;
     if (filmed()) {
-      this.paint(scene, 3, FILM_SPP);
+      this.paint(scene, 3, moving ? FILM_SPP : REST_SPP);
       return (this.on = moving);
     }
     const now = performance.now();

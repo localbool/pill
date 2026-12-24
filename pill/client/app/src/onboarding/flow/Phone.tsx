@@ -2,7 +2,7 @@
 // fifteen minutes, and Approve or Deny for a device that opened it. The other ways are folded under it. Once one is in,
 // a second capsule with the same name on it stands beside the first.
 
-import { For, Show, createMemo, createSignal } from "solid-js";
+import { For, Show, createMemo, createSignal, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/solid/collapsible";
@@ -27,6 +27,9 @@ export function Phone(props: { s: Setup }): JSX.Element {
   const paired = () => s.others().length > 0;
   const turnOn = useAct("Not turned on", (r) => hubWords(r, "Not turned on"));
   const shown = createMemo((): Via | null => (w.canPair() ? w.via() : null));
+  // One that comes in while its code is on screen is said where the code was (`PairBox`), so not again under it.
+  const before = new Set(untrack(s.others).map((d) => str(d.id)));
+  const relaySaid = () => keyless() || (w.via() === "relay" && s.conn().relayOn && s.relay().tone !== "ok");
   const keyless = () => !s.conn().relayKeyed && !s.conn().relayOn;
   const moveOff = () => turnOn.busy() || (w.move() === "relay-on" && !s.conn().relayKeyed);
   const doMove = () => {
@@ -90,14 +93,15 @@ export function Phone(props: { s: Setup }): JSX.Element {
         </Show>
         <PairRequests s={s} />
       </Show>
-      <Show when={s.conn().relayOn || keyless()}>
+      {/* On its way, or stopped: said here. Working, it is one of the other ways' own rows. */}
+      <Show when={relaySaid()}>
         <RelayRow s={s} />
       </Show>
       <Show when={paired()}>
         <div class="ofl-list ofl-devs">
           <For each={s.others()}>
             {(d: Row) => (
-              <div class="onb-dev" data-device={str(d.id)}>
+              <div class="onb-dev" data-device={str(d.id)} data-new={before.has(str(d.id)) ? undefined : ""}>
                 <DeviceIcon os={str(d.os)} />
                 <span>{str(d.name) || "A device"}</span>
                 <small>{str(d.os)}</small>
@@ -112,6 +116,9 @@ export function Phone(props: { s: Setup }): JSX.Element {
           <I i={ways() ? "i-down" : "i-chev"} s />
         </CollapsibleTrigger>
         <CollapsiblePanel>
+          <Show when={s.conn().relayOn && !relaySaid()}>
+            <RelayRow s={s} />
+          </Show>
           <SegmentedControl class="onb-opts two" orientation="vertical" aria-label="How devices reach Pill" value={w.via()} onValueChange={(v: string | null) => v && w.pick(v as Via)}>
             <For each={WAYS}>
               {(x) => (
