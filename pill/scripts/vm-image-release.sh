@@ -13,9 +13,11 @@
 #       (the kernel's pin and config, the Debian locks, the init, build.sh),
 #       the guest agent (pill/crates/node/vm/guest/), the wire it shares
 #       with the node (pill/crates/node/vm/wire/) and the protocol it
-#       speaks (pill/crates/proto/), the workspace's pill/Cargo.toml (what
-#       the protocol inherits), pill/crates/node's Cargo.toml and
-#       Cargo.lock, and rust-toolchain.toml. The same key with Git or
+#       speaks (what rustc compiles of pill/crates/proto: its Cargo.toml,
+#       its src/ and the price book its usage.rs includes, never its
+#       tests), the workspace's pill/Cargo.toml (what the protocol
+#       inherits), pill/crates/node's Cargo.toml and Cargo.lock, and
+#       rust-toolchain.toml. The same key with Git or
 #       without, and the same key, the same image: a release whose key is
 #       unchanged re-packs the image it has instead of building again.
 #
@@ -70,11 +72,23 @@ check_arch() { case "$1" in aarch64 | x86_64) ;; *) die "--arch aarch64 or x86_6
 
 # The paths an image is made from, under the repository, and the paths its
 # kernel alone is made from (among them).
-KEY_PATHS="pill/crates/node/vm/image pill/crates/node/vm/guest pill/crates/node/vm/wire pill/crates/proto pill/Cargo.toml pill/crates/node/Cargo.toml pill/crates/node/Cargo.lock rust-toolchain.toml"
+#
+# Of pill-proto, what the guest agent is compiled from, and no less: build.sh
+# runs `cargo build -p pill-vm-guest` in pill/crates/node's workspace;
+# pill-vm-guest and pill-vm-wire each depend on pill-proto, a crate with no
+# feature and no build script, whose lib.rs names every module without a cfg.
+# So rustc reads the whole of src/, though the agent calls vm.rs alone, and
+# one file outside it: usage.rs's include_str!("../../../providers/prices.json").
+# No single module can be left out while that is one crate. tests/ and
+# fixtures/ are its tests' alone, as is pill/Cargo.lock its own workspace's
+# (the agent is locked by pill/crates/node/Cargo.lock).
+# pill/scripts/tests/vm-image-key.sh holds this to the sources, and with
+# --dep-info to what rustc says it read.
+KEY_PATHS="pill/crates/node/vm/image pill/crates/node/vm/guest pill/crates/node/vm/wire pill/crates/proto/Cargo.toml pill/crates/proto/src pill/providers/prices.json pill/Cargo.toml pill/crates/node/Cargo.toml pill/crates/node/Cargo.lock rust-toolchain.toml"
 KERNEL_KEY_PATHS="pill/crates/node/vm/image/kernel"
 # Raised when what the keys cover, how they are worked out, or how the
 # parts are laid out, changes.
-KEY_FORMAT=3
+KEY_FORMAT=4
 
 # Each file's SHA-256, one line each in the order of the paths on stdin
 # (one a line, under <repo>): one sha256sum (or shasum) for them all.
