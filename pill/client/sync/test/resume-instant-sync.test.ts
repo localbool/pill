@@ -1404,7 +1404,7 @@ test("a way chosen before the engine read the device's copy is kept, not dialled
 // The device's database.
 
 /** A save of nothing but the revisions. */
-function saveOf(core: number, wholes: Array<[string, string]> = []): Delta {
+function saveOf(core: number, wholes: Delta["wholes"] = []): Delta {
   return { wholes, emptied: [], rows: new Map(), have: { core, open: core, threads: core }, runs: [], runsGone: [] };
 }
 
@@ -1493,7 +1493,7 @@ test("another tab opening a newer layout makes the disk step aside, and it opens
 
 test("a database deleted under the page: the next delta is refused, so the copy is saved whole, never a have over missing rows", async () => {
   const disk = new IdbDisk("resume-wiped");
-  const projects = JSON.stringify([{ id: "p1", name: "One" }]);
+  const projects = [{ id: "p1", name: "One" }];
   await disk.save(saveOf(5, [["project", projects]]));
   assert.equal((await disk.loadFirst())!.rows.length, 1);
   // Site data cleared, or evicted: the database is deleted while the page holds it open.

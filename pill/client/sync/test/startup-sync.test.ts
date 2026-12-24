@@ -186,7 +186,7 @@ test("the device is read once: the first read takes the FIRST kinds' bases and d
   const thread = (n: number): Row => ({ id: `thr_03${n}${"0".repeat(23)}`, project: "prj_03100000000000000000000000", title: `T${n}`, rev: n });
   const run: Run = { thread: "thr_03100000000000000000000000", after: 0, last: 3, pieces: [1, 2, 3].map((seq) => ({ seq, at: seq, block: seq, entry: { kind: "note", text: `p${seq}` } })), bytes: 300, live: false, touched: 1 };
   await disk.save({
-    wholes: [["thread", JSON.stringify([thread(1), thread(2)])], ["item", JSON.stringify([{ id: "itm_03100000000000000000000000", project: "prj_03100000000000000000000000", rev: 1 }])]],
+    wholes: [["thread", [thread(1), thread(2)]], ["item", [{ id: "itm_03100000000000000000000000", project: "prj_03100000000000000000000000", rev: 1 }]]],
     emptied: [],
     rows: new Map<string, Row | undefined>([["thread\u0001thr_03300000000000000000000000", thread(3)], ["item\u0001itm_03200000000000000000000000", { id: "itm_03200000000000000000000000", project: "prj_03100000000000000000000000", rev: 2 }], ["item\u0001itm_03100000000000000000000000", undefined]]),
     have: { core: 4, open: 4, threads: 4 },
@@ -303,7 +303,7 @@ test("a thread watched before the device's copy is read (a relaunch, a link) dra
   const disk = new IdbDisk(name);
   const run: Run = { thread: "thr_03100000000000000000000000", after: 0, last: 3, pieces: [1, 2, 3].map((seq) => ({ seq, at: seq, block: seq, entry: { kind: "note", text: `p${seq}` } })), bytes: 300, live: false, touched: 1 };
   await disk.save({
-    wholes: [["thread", JSON.stringify([{ id: "thr_03100000000000000000000000", project: "prj_03100000000000000000000000", rev: 1 }])]],
+    wholes: [["thread", [{ id: "thr_03100000000000000000000000", project: "prj_03100000000000000000000000", rev: 1 }]]],
     emptied: [],
     rows: new Map(),
     have: { core: 4, open: 4, threads: 4 },

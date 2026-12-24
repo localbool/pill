@@ -10,7 +10,7 @@ import type { Applied, Place } from "./copy.js";
 import type { Delta, Disk, Waiting } from "./disk.js";
 import { FIRST, NoDisk, deltaMost, keptOffDevice } from "./disk.js";
 import { digest } from "./digest.js";
-import { BINARY_BYTES, FEATURES, HEALTH_KEY, KINDS, MIN_VERSION, PAGE_WINDOW, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, VERSION, WORKING_SET_FEATURE, collectionOf, firstOf, heldKind, keyOf } from "./frames.js";
+import { BINARY_BYTES, FEATURES, HEALTH_KEY, KINDS, MIN_VERSION, PAGE_WINDOW, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, VERSION, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, collectionOf, firstOf, heldKind, keyOf } from "./frames.js";
 import type { AnyRow, ClientFrame, Cmd, Collection, Get, HubFrame, Json, Page, Piece, Pieces, RegisterPushFrame, Rejected, Row, Rows } from "./frames.js";
 import { ID_PREFIX, isItemId, isProjectId, isThreadId, isTypedId } from "./ids.js";
 import { Line } from "./line.js";
@@ -265,6 +265,7 @@ const P = ID_PREFIX;
 const GET_IDS: Partial<Record<string, Record<string, string>>> = {
   closed_items: { project: P.project },
   threads: { threads: P.thread },
+  thread_jobs: { thread: P.thread },
   items: { items: P.item },
   page: { page: P.page },
   folder: { node: P.node, place: P.place, project: P.project },
@@ -317,7 +318,8 @@ export function fillsWhenIdle(row: Row | undefined): boolean {
   const origin = row.origin as { kind?: unknown; hidden?: unknown; listed?: unknown; scope?: { kind?: unknown } | null } | null | undefined;
   if (origin?.kind === "hub" && (origin.hidden === true || origin.scope?.kind === "item")) return false;
   // A worker another thread started, or a routine's run no list shows: filled while it runs, never at rest.
-  const resting = row.state !== "running" && row.state !== "warm";
+  // Warm is at rest: a thread that ran a turn once stays so for good.
+  const resting = row.state !== "running" && row.state !== "queued";
   if (resting && origin?.kind === "thread") return false;
   if (resting && origin?.kind === "routine" && origin.listed !== true) return false;
   return true;
@@ -383,6 +385,14 @@ export const THREADS_KEPT_MOST = 1_500;
  */
 export function threadsKeptMost(seed: number | undefined): number {
   return Math.max(THREADS_KEPT_MOST, (seed ?? 0) * 2);
+}
+
+/** The most jobs a working set's copy holds before it is taken afresh, as `THREADS_KEPT_MOST`. */
+export const JOBS_KEPT_MOST = 1_500;
+
+/** The bound a working set's jobs grow to, as `threadsKeptMost`: `seed` is `wsSeedJobs`. */
+export function jobsKeptMost(seed: number | undefined): number {
+  return Math.max(JOBS_KEPT_MOST, (seed ?? 0) * 2);
 }
 export const HIDDEN_SAVE_GRACE_MS = 30_000;
 
@@ -468,6 +478,18 @@ export class Engine {
   private wsSeedThreads: number | undefined = undefined;
   /** The catch-up going sent the thread index whole. */
   private threadsWhole = false;
+  /**
+   * The copy's jobs are a working set's, taken from a hub that said `working_set_jobs` (kept on the device): one kept
+   * from before may hold every job and thread ever made, so it is let go once, at the first such welcome (`welcome`).
+   */
+  private wsJobsBounded = false;
+  /** How many jobs the last whole catch-up of a working set sent, as `wsSeedThreads`. */
+  private wsSeedJobs: number | undefined = undefined;
+  /** The catch-up going sent the open collection (jobs in it) whole. */
+  private openWhole = false;
+  /** Threads whose jobs were asked for since the last catch-up began (`hydrateJobs`), and those asks, by the line's `req`. */
+  private jobsAsked = new Set<string>();
+  private jobsHydrating = new Map<number, string>();
   /** Reads the page asked for whose rows are taken into the copy (threads by id), by the line's `req`. */
   private paged = new Set<number>();
   /** A thread watched that the copy does not hold, asked for by id: by the line's `req`, and the threads asked. */
@@ -765,7 +787,7 @@ export class Engine {
 
   /** Nothing in flight on the line: no command, read, page or fill waits for its answer, and the copy is caught up. */
   private idle(): boolean {
-    return this.caughtUp && !this.copy.catching && this.requests.size === 0 && this.paging.size === 0 && this.jumps.size === 0 && this.filling.size === 0 && this.hydrating.size === 0 && !this.waiting.some((w) => w.doneAt === undefined);
+    return this.caughtUp && !this.copy.catching && this.requests.size === 0 && this.paging.size === 0 && this.jumps.size === 0 && this.filling.size === 0 && this.hydrating.size === 0 && this.jobsHydrating.size === 0 && !this.waiting.some((w) => w.doneAt === undefined);
   }
 
   /**
@@ -793,7 +815,12 @@ export class Engine {
       const otherMode = saved !== null && Boolean(saved.workingSet) !== Boolean(this.opts.workingSet);
       // A working set grown past its bound (pages read, threads opened, every batch since taken whole): let go, and
       // taken afresh, so the device's copy never grows back to every row over days.
-      const regrown = saved !== null && saved.partial === true && saved.rows.reduce((n, [kind]) => n + (kind === "thread" ? 1 : 0), 0) > threadsKeptMost(saved.wsSeedThreads);
+      const threads = saved?.partial === true ? saved.rows.reduce((n, [kind]) => n + (kind === "thread" ? 1 : 0), 0) : 0;
+      // A working set kept by a client from before its jobs were bounded, on a hub whose working set had grown to every
+      // thread that ever ran: its jobs may be every job ever made, as one text of more than a phone can parse and live.
+      // What a first screen draws is kept until the hub answers; the rest is never read, and is taken whole.
+      const bloated = saved?.partial === true && saved.wsJobsBounded === undefined && threads > THREADS_KEPT_MOST;
+      const regrown = saved?.partial === true && !bloated && (threads > threadsKeptMost(saved.wsSeedThreads) || (saved.jobsKept ?? 0) > jobsKeptMost(saved.wsSeedJobs));
       if (saved && (otherMode || regrown)) {
         this.member = saved.member;
         this.savedTails = { ...saved.tails };
@@ -805,10 +832,15 @@ export class Engine {
         }
         this.takeSaved(saved.outbox);
       } else if (saved) {
-        first = true;
+        first = !bloated;
         this.partial = saved.partial === true;
         this.wsSeedThreads = saved.wsSeedThreads;
-        this.copy.load(saved.rows, saved.have, saved.slim);
+        this.wsJobsBounded = saved.wsJobsBounded === true;
+        this.wsSeedJobs = saved.wsSeedJobs;
+        // The rest not read: the collections it is in are at nothing, so any hub sends them whole, and the next save
+        // takes what the device held of them off it.
+        this.copy.load(saved.rows, bloated ? { core: 0, open: 0, threads: saved.have.threads } : saved.have, saved.slim);
+        if (bloated) this.saveWhole = true;
         this.member = saved.member;
         this.savedTails = { ...saved.tails };
         this.deltas = saved.deltas;
@@ -1203,12 +1235,14 @@ export class Engine {
         version: VERSION,
         min_version: MIN_VERSION,
         max_version: VERSION,
-        features: this.opts.workingSet ? [...FEATURES, WORKING_SET_FEATURE] : [...FEATURES],
+        features: this.opts.workingSet ? [...FEATURES, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE] : [...FEATURES],
       },
     ];
     // Thread rows asked for whole on the line before are asked for again.
     this.filling.clear();
     this.asked.clear();
+    // Moved to this line without a drop, too: the catch-up that follows may leave out jobs of threads on screen.
+    this.forgetJobsAsked();
     const fill = [...new Set([...this.threads.onScreen, ...this.wholeSubs.keys()])].filter((t) => isThreadId(t) && this.copy.slim.has(t));
     for (let at = 0; at < fill.length; at += FILL_MOST) {
       const part = fill.slice(at, at + FILL_MOST);
@@ -1278,6 +1312,7 @@ export class Engine {
       this.paged.clear();
       this.hydrating.clear();
       this.hydrateAsked.clear();
+      this.forgetJobsAsked();
       for (const thread of this.threadSubs.keys()) this.touchedThreads.add(thread);
       // A catch-up cut short: what it brought is drawn now.
       this.cancelCheckpoint();
@@ -1328,8 +1363,10 @@ export class Engine {
           // A copy that holds a working set, from a hub that holds none (an older one): it is not every row, so it is
           // let go and taken whole from nothing, never built on as if it were.
           const workingSet = (frame.features ?? []).includes(WORKING_SET_FEATURE);
+          const jobsBounded = workingSet && (frame.features ?? []).includes(WORKING_SET_JOBS_FEATURE);
           if (this.partial && !workingSet) {
             this.letGo(false);
+            this.wsJobsBounded = false;
             this.line.restart("the hub holds no working set: the copy is taken whole");
             return;
           }
@@ -1338,8 +1375,23 @@ export class Engine {
           if (workingSet && !this.partial && this.copy.kind("thread").size > THREADS_KEPT_MOST) {
             this.letGo(true);
             this.workingSetActive = true;
+            this.wsJobsBounded = jobsBounded;
             this.line.restart("the hub holds working sets: the copy is taken as one");
             return;
+          }
+          // A working set kept from before its jobs (and the threads that once ran) were bounded: let go once, and taken
+          // afresh. Never twice: `wsJobsBounded` is set before the line is dialled again, and only a hub that holds no
+          // working set at all unsets it (above), so the next welcome goes on. It is saved with the copy let go, or with
+          // what comes after it; a page ended before any save starts from the same copy and does this once more. A copy
+          // of which nothing was taken yet needs none.
+          if (jobsBounded && !this.wsJobsBounded) {
+            this.wsJobsBounded = true;
+            if (this.copy.have.open > 0 || this.copy.have.threads > 0) {
+              this.letGo(true);
+              this.workingSetActive = true;
+              this.line.restart("the hub bounds a working set's jobs: the copy is taken afresh");
+              return;
+            }
           }
           this.workingSetActive = workingSet;
           if (workingSet && !this.partial) {
@@ -1353,7 +1405,7 @@ export class Engine {
         this.welcomes++;
         // A catch-up follows: said so before anything below posts a status, so none says `ready` in between.
         this.copy.beginCatchUp();
-        this.threadsWhole = false;
+        this.threadsWhole = this.openWhole = false;
         // Moved to another way without closing, the copy caught up: what it missed is a moment's, and `caughtUp` stays
         // true while it comes, as on `behind`. After a drop, or on a first line, it is not caught up until it says so.
         this.quietCatchUp = this.movedWarm;
@@ -1388,13 +1440,16 @@ export class Engine {
         // A catch-up again on a line already caught up: `caughtUp` stays true (the copy is whole as of before) while
         // `copy.catching` is, so the phase says `history`, as for the rest of a first catch-up.
         this.copy.beginCatchUp();
-        this.threadsWhole = false;
+        this.threadsWhole = this.openWhole = false;
+        // The catch-up says nothing of jobs that came and went in threads the working set does not hold.
+        this.forgetJobsAsked();
         this.beginProgress(size.wire);
         this.status();
         break;
       case "rows": {
         const applied = this.copy.applyRows(frame);
         if (frame.to === undefined && frame.reset?.includes("threads")) this.threadsWhole = true;
+        if (frame.to === undefined && frame.reset?.includes("open")) this.openWhole = true;
         if (applied.broken) {
           this.counts.broken++;
           this.line.restart(applied.broken);
@@ -1457,8 +1512,15 @@ export class Engine {
           this.wsSeedThreads = this.copy.kind("thread").size;
           this.threadsWhole = false;
         }
-        // A thread on screen the working set does not hold is asked for by id.
-        for (const t of this.threadSubs.keys()) this.hydrate(t);
+        if (this.partial && this.openWhole) {
+          this.wsSeedJobs = this.copy.kind("job").size;
+          this.openWhole = false;
+        }
+        // A thread on screen the working set does not hold is asked for by id, and every one's jobs.
+        for (const t of this.threadSubs.keys()) {
+          this.hydrate(t);
+          this.hydrateJobs(t);
+        }
         this.caughtUp = true;
         this.settle();
         this.status();
@@ -1727,6 +1789,10 @@ export class Engine {
             this.touchedThreads.add(hydrated);
             break;
           }
+          if (this.jobsHydrating.delete(frame.req)) {
+            this.ingestPaged(frame.rows ?? [], false, frame.rev);
+            break;
+          }
           if (this.paged.has(frame.req)) {
             this.paged.delete(frame.req);
             // As a page: the rows taken reach the screens before the answer (`threads_page`).
@@ -1759,6 +1825,12 @@ export class Engine {
         if (hydrated !== undefined) {
           this.hydrating.delete(frame.req);
           this.hydrateAsked.delete(hydrated);
+        }
+        // Its jobs not given: asked for again when it is opened again, or at the next catch-up.
+        const jobsOf = this.jobsHydrating.get(frame.req);
+        if (jobsOf !== undefined) {
+          this.jobsHydrating.delete(frame.req);
+          this.jobsAsked.delete(jobsOf);
         }
         // A fill refused (the hub's reads queue was full, say): its rows may be asked for again, and `idle()` frees.
         const filled = this.filling.get(frame.req);
@@ -2387,7 +2459,10 @@ export class Engine {
         this.line.send({ t: "open", thread: what.thread, have: this.lastOf(what.thread) });
         this.fillWhole(what.thread);
         // Not in the working set: its row is asked for by id (a deep link, a push, a search opens one).
-        if (this.caughtUp && !this.copy.catching) this.hydrate(what.thread);
+        if (this.caughtUp && !this.copy.catching) {
+          this.hydrate(what.thread);
+          this.hydrateJobs(what.thread);
+        }
         // Its run on the device, read now: the window is drawn once it is in (`readRuns` touches the thread).
         void this.readRuns([what.thread]);
       }
@@ -2582,6 +2657,25 @@ export class Engine {
   }
 
   /**
+   * A thread watched has its jobs asked for: a working set holds only those under way of a thread it does not hold, and
+   * a catch-up leaves out those that came and went there. Once between catch-ups: from then on every batch brings what
+   * changes. Never of a hub that did not say `working_set_jobs`, which knows no such read.
+   */
+  private hydrateJobs(thread: string) {
+    if (!this.workingSetActive || !this.features?.includes(WORKING_SET_JOBS_FEATURE) || !isThreadId(thread) || this.jobsAsked.has(thread)) return;
+    const req = this.nextReq++;
+    if (!this.isUp(this.up(`r:${req}`, { t: "get", req, what: "thread_jobs", thread }))) return;
+    this.jobsHydrating.set(req, thread);
+    this.jobsAsked.add(thread);
+  }
+
+  /** What was asked of threads' jobs no longer holds: a new line or catch-up, or the copy let go. */
+  private forgetJobsAsked() {
+    this.jobsAsked.clear();
+    this.jobsHydrating.clear();
+  }
+
+  /**
    * The copy is let go: every row and revision, on the device at the next save too. `partial`: what comes next is a
    * working set (a copy of every row compacted to one), or every row (a working set the hub no longer holds).
    */
@@ -2591,6 +2685,7 @@ export class Engine {
     if (this.sinceStart) this.sinceStart.cleared = true;
     this.copy.clear();
     this.held.clear();
+    this.forgetJobsAsked();
     this.saveWhole = true;
     for (const held of this.lists.values()) held.list = new List(held.list.spec, this.rowsOf(held.list.spec.kind));
     this.rebuildOverlay();
@@ -3658,7 +3753,9 @@ export class Engine {
     for (const kind of wholeKinds) {
       const held = this.copy.kind(kind);
       if (held.size === 0) delta.emptied.push(kind);
-      else delta.wholes.push([kind, JSON.stringify([...held.values()])]);
+      // The rows as they are now, turned into text by the disk a chunk at a time: every kind's text at once is several
+      // times the copy, more than a phone gives a page.
+      else delta.wholes.push([kind, [...held.values()]]);
       this.deltas.delete(kind);
     }
     // Kinds an older version kept that no collection holds now: their base and deltas go from the device.
@@ -3683,6 +3780,10 @@ export class Engine {
     delta.workingSet = Boolean(this.opts.workingSet);
     delta.partial = this.partial;
     if (this.wsSeedThreads !== undefined) delta.wsSeedThreads = this.wsSeedThreads;
+    // Not said before a hub was heard: a copy kept from before stays known as one.
+    if (this.wsJobsBounded || this.features) delta.wsJobsBounded = this.wsJobsBounded;
+    if (this.wsSeedJobs !== undefined) delta.wsSeedJobs = this.wsSeedJobs;
+    delta.jobsKept = this.copy.kind("job").size;
     // A whole save writes the outbox too: after a database made afresh under the page (deleted, evicted), the commands
     // waiting are on the device again, so a relaunch still sends them. Only an outbox read whole is written over: one
     // never read (its read failed) may hold commands memory does not.
@@ -3727,6 +3828,7 @@ export class Engine {
     this.resend = [];
     this.missing.clear();
     this.heard.clear();
+    this.forgetJobsAsked();
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.saveTimer = null;
     // The tab that writes forgets what the device held; a tab that reads

@@ -79,6 +79,12 @@ export const FEATURES: readonly string[] = ["catch_up_parts", "app_version", "no
  * `notices_page`) or by id (`threads`). Said only by an engine started with `workingSet`.
  */
 export const WORKING_SET_FEATURE = "working_set";
+/**
+ * The feature that says a working set holds the jobs that matter now alone (those under way, and those of the threads
+ * it holds), and that the hub answers `get` `thread_jobs` for any other thread's (`WORKING_SET_JOBS_FEATURE`). Said
+ * with `WORKING_SET_FEATURE`; a thread's jobs are asked for only of a hub that said it.
+ */
+export const WORKING_SET_JOBS_FEATURE = "working_set_jobs";
 /** Which threads a page of `threads_page` holds: archived listed discussions, agents' threads, listed ones not archived, or all. */
 export type ThreadPageBucket = "settled" | "agent" | "listed" | "all";
 export const FLAG_DEFLATE = 0x01;
@@ -323,6 +329,8 @@ export interface DetailAsk { t: "detail"; req: number; thread: string; seq: numb
 export type Get =
   | { t: "get"; req: number; what: "closed_items"; project: string; since?: Rev }
   | { t: "get"; req: number; what: "threads"; threads: string[] }
+  /** The jobs of a thread a working set may not hold (`WORKING_SET_JOBS_FEATURE`), answered `got`. */
+  | { t: "get"; req: number; what: "thread_jobs"; thread: string }
   /** A page of threads a working set does not hold: `project`'s (Home's alone with `home_only`; every place when neither), of `bucket`, after `after` (a page's `next_cursor`), `limit` (50; 1 to 200). */
   | {
       t: "get";

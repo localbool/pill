@@ -41,7 +41,7 @@ class Tx {
       this.reads.push(r);
       return r;
     };
-    return { get: read, getAll: read, getAllKeys: read };
+    return { get: read, getAll: read, getAllKeys: read, openCursor: read };
   }
 }
 

@@ -29,7 +29,7 @@ class Recording extends NoDisk {
       at: performance.now(),
       catching: copy?.catching ?? false,
       parts: copy ? [...copy.whole] : [],
-      wholes: delta.wholes.map(([kind, json]) => [kind, (JSON.parse(json) as unknown[]).length]),
+      wholes: delta.wholes.map(([kind, rows]) => [kind, rows.length]),
     });
   }
 }

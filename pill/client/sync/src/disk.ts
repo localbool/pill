@@ -5,13 +5,24 @@
 // each run, and the commands not yet answered.
 //
 // How rows are kept: for each kind, one JSON text of all its rows (its
-// base), and beside it one record for each row changed since (a delta:
+// base; a large one in several texts, below), and beside it one record for each row changed since (a delta:
 // the row, or `null` for a row gone). A running workspace changes a few
 // hundred rows again and again, so saves write deltas, a few hundred small
 // records at most; when a kind's deltas pass an eighth of its rows (256 at
 // least), or a kind was sent whole, the save writes its base afresh and
 // drops its deltas. Reading a base is one record and one `JSON.parse`,
 // which is many times quicker than a record for each row.
+//
+// A base is written and read a chunk at a time (`CHUNK_CHARS`), so neither
+// ever holds more than about one chunk's text, whatever a kind has grown to:
+// a phone's web view given the text of every kind at once (hundreds of
+// megabytes) is ended by the OS before the save is in, and starts again with
+// nothing, for good. One that fits a chunk is one record under its kind, as
+// it always was; a larger one is records under `kind`, `SEP` and a number
+// (`chunkKey`). A client from before chunks would find such a kind missing
+// and its revisions covering it, so while any base is in chunks the
+// revisions are kept under a name of their own (`CHUNKED_HAVE`): that client
+// finds none, and takes everything afresh.
 //
 // Starting from the device is two reads, and neither reads a record twice.
 // The first takes what a first screen draws (`FIRST`: projects, the thread
@@ -198,6 +209,14 @@ export interface First {
   partial?: boolean;
   /** How many threads the last whole catch-up of a working set sent: what the copy may grow from. */
   wsSeedThreads?: number;
+  /**
+   * The copy's jobs are a working set's (the hub said `working_set_jobs`): true, or false when the hub last welcomed
+   * from did not say so. Left out: kept by a client from before it, whose copy may hold every job and thread ever made.
+   */
+  wsJobsBounded?: boolean;
+  /** How many jobs the last whole catch-up of a working set sent, and how many the copy held when last saved. */
+  wsSeedJobs?: number;
+  jobsKept?: number;
 }
 
 /** What the second read gives. */
@@ -210,8 +229,8 @@ export interface Rest {
 }
 
 export interface Delta {
-  /** Kinds whose rows are written whole (`JSON` of every row), their deltas dropped. */
-  wholes: Array<[string, string]>;
+  /** Kinds whose rows are written whole, their deltas dropped: the rows themselves, turned into text a chunk at a time as they are written. */
+  wholes: Array<[string, readonly Row[]]>;
   /** Kinds that hold nothing now: base and deltas dropped. */
   emptied: string[];
   /** Deltas: a row as it is now, or undefined for a row gone. */
@@ -227,6 +246,9 @@ export interface Delta {
   workingSet?: boolean;
   partial?: boolean;
   wsSeedThreads?: number;
+  wsJobsBounded?: boolean;
+  wsSeedJobs?: number;
+  jobsKept?: number;
   /**
    * With a whole save: the commands waiting, written in place of those on the device, in the same transaction. A
    * database deleted or evicted under the page (`IdbDisk` refuses the next delta, so the engine saves whole) holds
@@ -335,6 +357,8 @@ export const LOAD_FIRST_TIMEOUT_MS = 8_000;
 export interface IdbDiskOptions {
   openTimeoutMs?: number;
   loadFirstTimeoutMs?: number;
+  /** About how many characters of JSON one record of a base holds (`CHUNK_CHARS`). */
+  chunkChars?: number;
 }
 
 /** The database did not answer in time (`OPEN_TIMEOUT_MS`, `LOAD_FIRST_TIMEOUT_MS`): opening again at once would wait as long again. */
@@ -405,6 +429,84 @@ function range(kind: string): IDBKeyRange {
   return IDBKeyRange.bound(kind + SEP, kind + SEP + "\uffff");
 }
 
+/** About how many characters of JSON one record of a base holds: a row larger than this is a record of its own. */
+export const CHUNK_CHARS = 1_500_000;
+
+/** Where the revisions are kept while any base is in chunks, in place of `have` and `wsHave`. */
+const CHUNKED_HAVE = "chunkedHave";
+
+/** The key of a base's `n`th chunk. */
+export function chunkKey(kind: string, n: number): string {
+  return kind + SEP + String(n).padStart(4, "0");
+}
+
+/**
+ * The keys a kind's base is kept under: the kind itself, and its chunks'. Never another kind's, one whose name starts
+ * with this one's (`item`, `item_thing`) either: `SEP` sorts before every character a kind's name holds.
+ */
+export function baseRange(kind: string): IDBKeyRange {
+  return IDBKeyRange.bound(kind, kind + SEP + "\uffff");
+}
+
+/** The JSON of `rows` as arrays of about `most` characters each, made one at a time: nothing for no rows. */
+export function* chunksOf(rows: Iterable<Row>, most: number): Generator<string> {
+  let texts: string[] = [];
+  let size = 0;
+  for (const row of rows) {
+    const text = JSON.stringify(row);
+    if (texts.length && size + text.length > most) {
+      yield `[${texts.join(",")}]`;
+      texts = [];
+      size = 0;
+    }
+    texts.push(text);
+    size += text.length + 1;
+  }
+  if (texts.length) yield `[${texts.join(",")}]`;
+}
+
+/** The base of each kind read, one record at a time: as one record, and as chunks. */
+type Bases = Map<string, { whole?: Row[]; chunks: Row[] }>;
+
+/** Reads the bases in `keys` into `into` through a cursor: each record's text is parsed and let go before the next. */
+function readBases(base: IDBObjectStore, keys: IDBKeyRange, into: Bases): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const req = base.openCursor(keys);
+    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const at = req.result;
+      if (!at) return resolve();
+      try {
+        const key = String(at.key);
+        const sep = key.indexOf(SEP);
+        const kind = sep < 0 ? key : key.slice(0, sep);
+        let of = into.get(kind);
+        if (!of) into.set(kind, (of = { chunks: [] }));
+        const rows = JSON.parse(at.value as string) as Row[];
+        if (sep < 0) of.whole = rows;
+        else for (const row of rows) of.chunks.push(row);
+        at.continue();
+      } catch (e) {
+        reject(e);
+      }
+    };
+  });
+}
+
+/**
+ * A kind's base as it stands: its one record, else its chunks. Both are there, or chunks an older client (which knows
+ * none) left behind (`stale`), only when that client wrote after this one: what it wrote stands.
+ */
+function baseOf(bases: Bases, kind: string, stale: boolean): Row[] | undefined {
+  const of = bases.get(kind);
+  return of?.whole ?? (stale || !of?.chunks.length ? undefined : of.chunks);
+}
+
+/** Revisions kept under `CHUNKED_HAVE` beside the older names: an older client took the copy afresh since, and wrote it over. */
+function chunksStale(chunked: unknown, have: unknown, wsHave: unknown): boolean {
+  return chunked !== undefined && (have !== undefined || wsHave !== undefined);
+}
+
 /** The key ranges outside the closed intervals `held` (none of which overlap). */
 function outside(held: Array<readonly [string, string]>): IDBKeyRange[] {
   const sorted = [...held].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
@@ -424,9 +526,9 @@ export function restDeltaRanges(first: readonly string[] = FIRST): IDBKeyRange[]
   return outside(first.map((kind) => [kind + SEP, kind + SEP + "\uffff"] as const));
 }
 
-/** The key ranges of the bases store but the `first` kinds' own: the bases the second read takes. */
+/** The key ranges of the bases store but the `first` kinds' own (their chunks' too): the bases the second read takes. */
 export function restBaseRanges(first: readonly string[] = FIRST): IDBKeyRange[] {
-  return outside(first.map((kind) => [kind, kind] as const));
+  return outside(first.map((kind) => [kind, kind + SEP + "\uffff"] as const));
 }
 
 /** Deltas read as keys and values, by kind. */
@@ -444,9 +546,9 @@ function deltaKeys(deltas: Map<string, Map<string, Row | null>>): Map<string, Se
 }
 
 /** A kind's base and its deltas, as rows. */
-function rowsOf(kind: string, base: string | undefined, deltas: Map<string, Row | null> | undefined, out: Array<[string, string, Row]>) {
+function rowsOf(kind: string, base: Row[] | undefined, deltas: Map<string, Row | null> | undefined, out: Array<[string, string, Row]>) {
   const rows = new Map<string, Row>();
-  if (base) for (const row of JSON.parse(base) as Row[]) rows.set(keyOf(kind, row), row);
+  for (const row of base ?? []) rows.set(keyOf(kind, row), row);
   for (const [key, row] of deltas ?? []) {
     if (row === null) rows.delete(key);
     else rows.set(key, row);
@@ -466,6 +568,7 @@ export class IdbDisk implements Disk {
   private closed = false;
   private readonly openTimeoutMs: number;
   private readonly loadFirstTimeoutMs: number;
+  private readonly chunkChars: number;
 
   readonly name: string;
 
@@ -475,6 +578,7 @@ export class IdbDisk implements Disk {
     this.factory = factory;
     this.openTimeoutMs = opts.openTimeoutMs ?? OPEN_TIMEOUT_MS;
     this.loadFirstTimeoutMs = opts.loadFirstTimeoutMs ?? LOAD_FIRST_TIMEOUT_MS;
+    this.chunkChars = opts.chunkChars ?? CHUNK_CHARS;
     // Opened at once, as the first read follows. If this open fails, that read opens once more (`withDb`).
     this.open().catch(() => {});
   }
@@ -612,7 +716,9 @@ export class IdbDisk implements Disk {
       const deltaStore = tx.objectStore("rows");
       const meta = tx.objectStore("meta");
       // Only the `FIRST` kinds' deltas, by key range: the other kinds' are the second read's, and read only there.
-      const [fullHave, member, tails, slim, route, workingSet, partialKept, wsHave, wsSeedThreads, outbox, anyDelta, ...read] = (await readAll(tx, [
+      const bases: Bases = new Map();
+      const [chunkedHave, fullHave, member, tails, slim, route, workingSet, partialKept, wsHave, wsSeedThreads, wsJobsBounded, wsSeedJobs, jobsKept, outbox, anyDelta, ...read] = (await readAll(tx, [
+        done(meta.get(CHUNKED_HAVE)),
         done(meta.get("have")),
         done(meta.get("member")),
         done(meta.get("tails")),
@@ -622,22 +728,29 @@ export class IdbDisk implements Disk {
         done(meta.get("partial")),
         done(meta.get("wsHave")),
         done(meta.get("wsSeedThreads")),
+        done(meta.get("wsJobsBounded")),
+        done(meta.get("wsSeedJobs")),
+        done(meta.get("jobsKept")),
         done(tx.objectStore("outbox").getAll()),
         done(deltaStore.getAllKeys(null, 1)),
-        ...FIRST.map((kind) => done(base.get(kind))),
         ...FIRST.flatMap((kind) => [done(deltaStore.getAllKeys(range(kind))), done(deltaStore.getAll(range(kind)))]),
-      ])) as [HaveSaved | undefined, string | undefined, Record<string, number> | undefined, string[] | undefined, LastRoute | undefined, boolean | undefined, boolean | undefined, HaveSaved | undefined, number | undefined, Waiting[], string[], ...unknown[]];
+        ...FIRST.map((kind) => readBases(base, baseRange(kind), bases)),
+      ])) as [HaveSaved | undefined, HaveSaved | undefined, string | undefined, Record<string, number> | undefined, string[] | undefined, LastRoute | undefined, boolean | undefined, boolean | undefined, HaveSaved | undefined, number | undefined, boolean | undefined, number | undefined, number | undefined, Waiting[], string[], ...unknown[]];
+      const stale = chunksStale(chunkedHave, fullHave, wsHave);
       // A working set's revisions are kept apart (`wsHave`): a client from before working sets finds none, and takes
       // everything afresh rather than build on a copy that is not every row. Both kept: such a client wrote `have`
-      // after a rollback, over every row; that copy is every row again, and is built on as one.
-      const partial = partialKept === true && !(fullHave !== undefined && wsHave !== undefined);
-      const have = partial ? (wsHave ?? fullHave) : fullHave;
-      const bases = read.slice(0, FIRST.length) as Array<string | undefined>;
-      if (!have && anyDelta.length === 0 && outbox.length === 0 && bases.every((b) => b === undefined)) return null;
+      // after a rollback, over every row; that copy is every row again, and is built on as one. The same of one kept in
+      // chunks (`CHUNKED_HAVE`).
+      const partial = partialKept === true && !(fullHave !== undefined && (wsHave !== undefined || chunkedHave !== undefined));
+      const have = (stale ? undefined : chunkedHave) ?? (partial ? (wsHave ?? fullHave) : fullHave);
+      if (!have && anyDelta.length === 0 && outbox.length === 0 && bases.size === 0) return null;
       const deltas = new Map<string, Map<string, Row | null>>();
-      FIRST.forEach((_, n) => deltasOf(read[FIRST.length + 2 * n] as string[], read[FIRST.length + 2 * n + 1] as Array<Row | null>, deltas));
+      FIRST.forEach((_, n) => deltasOf(read[2 * n] as string[], read[2 * n + 1] as Array<Row | null>, deltas));
       const rows: Array<[string, string, Row]> = [];
-      FIRST.forEach((kind, n) => rowsOf(kind, bases[n], deltas.get(kind), rows));
+      for (const kind of FIRST) {
+        rowsOf(kind, baseOf(bases, kind, stale), deltas.get(kind), rows);
+        bases.delete(kind);
+      }
       outbox.sort((a, b) => a.n - b.n);
       return {
         member: member ?? null,
@@ -651,35 +764,39 @@ export class IdbDisk implements Disk {
         workingSet: workingSet === true,
         partial,
         ...(typeof wsSeedThreads === "number" ? { wsSeedThreads } : {}),
+        // What an older client wrote over is not what these say.
+        ...(typeof wsJobsBounded === "boolean" && !stale ? { wsJobsBounded } : {}),
+        ...(typeof wsSeedJobs === "number" && !stale ? { wsSeedJobs } : {}),
+        ...(typeof jobsKept === "number" && !stale ? { jobsKept } : {}),
       };
     });
   }
 
   async loadRest(): Promise<Rest> {
     return this.withDb(async (db) => {
-      const tx = db.transaction(["base", "rows"], "readonly");
+      const tx = db.transaction(["base", "rows", "meta"], "readonly");
       const base = tx.objectStore("base");
       const deltaStore = tx.objectStore("rows");
-      // Only the bases and deltas outside the `FIRST` kinds, by key range: the thread index's base, the largest by
-      // far, is never read twice.
-      const bases = restBaseRanges();
+      const meta = tx.objectStore("meta");
+      // Only the bases and deltas outside the `FIRST` kinds, by key range: the thread index's base, large as any, is
+      // never read twice. The bases a record at a time, never the text of every one at once.
+      const bases: Bases = new Map();
       const ranges = restDeltaRanges();
-      const read = (await readAll(tx, [
-        ...bases.flatMap((r) => [done(base.getAllKeys(r)), done(base.getAll(r))]),
+      const [chunkedHave, fullHave, wsHave, ...read] = await readAll(tx, [
+        done(meta.get(CHUNKED_HAVE)),
+        done(meta.get("have")),
+        done(meta.get("wsHave")),
         ...ranges.flatMap((r) => [done(deltaStore.getAllKeys(r)), done(deltaStore.getAll(r))]),
-      ])) as unknown[];
-      const kinds: string[] = [];
-      const texts: Array<string | undefined> = [];
-      bases.forEach((_, n) => {
-        kinds.push(...(read[2 * n] as string[]));
-        texts.push(...(read[2 * n + 1] as string[]));
-      });
+        ...restBaseRanges().map((r) => readBases(base, r, bases)),
+      ]);
+      const stale = chunksStale(chunkedHave, fullHave, wsHave);
       const deltas = new Map<string, Map<string, Row | null>>();
-      const at = 2 * bases.length;
-      ranges.forEach((_, n) => deltasOf(read[at + 2 * n] as string[], read[at + 2 * n + 1] as Array<Row | null>, deltas));
+      ranges.forEach((_, n) => deltasOf(read[2 * n] as string[], read[2 * n + 1] as Array<Row | null>, deltas));
       const rows: Array<[string, string, Row]> = [];
-      kinds.forEach((kind, n) => rowsOf(kind, texts[n], deltas.get(kind), rows));
-      for (const [kind, of] of deltas) if (!kinds.includes(kind)) rowsOf(kind, undefined, of, rows);
+      for (const kind of [...new Set([...bases.keys(), ...deltas.keys()])]) {
+        rowsOf(kind, baseOf(bases, kind, stale), deltas.get(kind), rows);
+        bases.delete(kind);
+      }
       return { rows, deltas: deltaKeys(deltas) };
     });
   }
@@ -710,39 +827,101 @@ export class IdbDisk implements Disk {
         throw new Error("the device's database was made afresh: the copy is saved whole next");
       }
       const tx = db.transaction(delta.outbox ? ["base", "rows", "meta", "runs", "outbox"] : ["base", "rows", "meta", "runs"], "readwrite");
-      const base = tx.objectStore("base");
-      const rows = tx.objectStore("rows");
-      for (const kind of delta.emptied) {
-        base.delete(kind);
-        rows.delete(range(kind));
+      const saved = finished(tx);
+      // Awaited below; said here too, so a save cut short while a chunk is being written is never a rejection nobody hears.
+      saved.catch(() => {});
+      try {
+        await this.write(tx, delta);
+      } catch (e) {
+        // Nothing of it is kept: cut short already (its own reason is the one to say), or here.
+        try {
+          tx.abort();
+        } catch {
+          await saved;
+        }
+        throw e;
       }
-      for (const [kind, text] of delta.wholes) {
-        base.put(text, kind);
-        rows.delete(range(kind));
-      }
-      for (const [place, row] of delta.rows) rows.put(row ?? null, place);
-      const meta = tx.objectStore("meta");
-      if (delta.have) {
-        const kept = delta.partial === true ? "wsHave" : "have";
-        meta.put({ ...delta.have, held: HELD } satisfies HaveSaved, kept);
-        meta.delete(kept === "have" ? "wsHave" : "have");
-      }
-      if (delta.member) meta.put(delta.member, "member");
-      if (delta.tails) meta.put(delta.tails, "tails");
-      if (delta.slim) meta.put(delta.slim, "slim");
-      if (delta.workingSet !== undefined) meta.put(delta.workingSet, "workingSet");
-      if (delta.partial !== undefined) meta.put(delta.partial, "partial");
-      if (delta.wsSeedThreads !== undefined) meta.put(delta.wsSeedThreads, "wsSeedThreads");
-      const runs = tx.objectStore("runs");
-      for (const run of delta.runs) runs.put(run, run.thread);
-      for (const thread of delta.runsGone) runs.delete(thread);
-      if (delta.outbox) {
-        const outbox = tx.objectStore("outbox");
-        outbox.clear();
-        for (const command of delta.outbox) if (!keptOffDevice(command.name, command.args)) outbox.put(command, command.n);
-      }
-      await finished(tx);
+      await saved;
     });
+  }
+
+  /** Writes a save in its transaction `tx`: all of it is kept, or nothing. */
+  private async write(tx: IDBTransaction, delta: Delta): Promise<void> {
+    const base = tx.objectStore("base");
+    const rows = tx.objectStore("rows");
+    const meta = tx.objectStore("meta");
+    const [baseKeys, chunkedHave, fullHave, wsHave] = (await Promise.all([
+      done(base.getAllKeys()),
+      done(meta.get(CHUNKED_HAVE)),
+      done(meta.get("have")),
+      done(meta.get("wsHave")),
+    ])) as [IDBValidKey[], HaveSaved | undefined, HaveSaved | undefined, HaveSaved | undefined];
+    const chunked = new Set(baseKeys.map(String).filter((key) => key.includes(SEP)));
+    const stale = chunksStale(chunkedHave, fullHave, wsHave);
+    if (stale) {
+      for (const key of chunked) base.delete(key);
+      chunked.clear();
+    }
+    const drop = (kind: string) => {
+      base.delete(baseRange(kind));
+      rows.delete(range(kind));
+      for (const key of chunked) if (key.startsWith(kind + SEP)) chunked.delete(key);
+    };
+    for (const kind of delta.emptied) drop(kind);
+    // At most about a chunk's text waits to be taken by the database at a time.
+    let waiting = 0;
+    const put = async (text: string, key: string) => {
+      const taken = done(base.put(text, key));
+      waiting += text.length;
+      if (waiting < this.chunkChars) {
+        // Not waited on: one that fails cuts the transaction short, which says so.
+        taken.catch(() => {});
+        return;
+      }
+      waiting = 0;
+      await taken;
+    };
+    for (const [kind, held] of delta.wholes) {
+      drop(kind);
+      const chunks = chunksOf(held, this.chunkChars);
+      let text = chunks.next();
+      let next = chunks.next();
+      if (next.done) {
+        await put(text.done ? "[]" : text.value, kind);
+        continue;
+      }
+      for (let n = 0; !text.done; n++) {
+        const key = chunkKey(kind, n);
+        chunked.add(key);
+        await put(text.value, key);
+        text = next;
+        next = chunks.next();
+      }
+    }
+    for (const [place, row] of delta.rows) rows.put(row ?? null, place);
+    // The revisions, under the name that says how the bases are kept: written as they change, and moved when that does.
+    const inChunks = chunked.size > 0;
+    if (delta.have || stale || inChunks !== (chunkedHave !== undefined)) {
+      const older = delta.partial === true ? (wsHave ?? fullHave) : fullHave;
+      const have = delta.have ? ({ ...delta.have, held: HELD } satisfies HaveSaved) : ((stale ? undefined : chunkedHave) ?? older);
+      const kept = inChunks ? CHUNKED_HAVE : delta.partial === true ? "wsHave" : "have";
+      if (have) meta.put(have, kept);
+      for (const name of [CHUNKED_HAVE, "have", "wsHave"]) if (name !== kept) meta.delete(name);
+    }
+    if (delta.member) meta.put(delta.member, "member");
+    if (delta.tails) meta.put(delta.tails, "tails");
+    if (delta.slim) meta.put(delta.slim, "slim");
+    for (const name of ["workingSet", "partial", "wsSeedThreads", "wsJobsBounded", "wsSeedJobs", "jobsKept"] as const) {
+      if (delta[name] !== undefined) meta.put(delta[name], name);
+    }
+    const runs = tx.objectStore("runs");
+    for (const run of delta.runs) runs.put(run, run.thread);
+    for (const thread of delta.runsGone) runs.delete(thread);
+    if (delta.outbox) {
+      const outbox = tx.objectStore("outbox");
+      outbox.clear();
+      for (const command of delta.outbox) if (!keptOffDevice(command.name, command.args)) outbox.put(command, command.n);
+    }
   }
 
   async putCommand(command: Waiting): Promise<void> {
