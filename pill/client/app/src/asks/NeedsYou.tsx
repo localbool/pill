@@ -858,7 +858,7 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
     if (untrack(isReviewQueueCompleted)) clearReviewQueue();
   });
   // Where a session started with no asks given (the command bar, while this Inbox is drawn) reads them: this list's.
-  onSettled(() => registerReviewQueueSource((p) => (p === undefined || (p ?? null) === where ? untrack(order) : [])));
+  onSettled(() => registerReviewQueueSource((p) => (p === undefined || (p ?? null) === where ? untrack(waitIds) : [])));
   /** The asks that wait: one just answered in a Quick review may still be listed for a moment, and waits for nobody. */
   const waitIds = () => order().filter((id) => !isQueueActedOn(id));
   const waits = () => waitIds().length;

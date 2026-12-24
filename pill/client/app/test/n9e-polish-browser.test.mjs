@@ -10,6 +10,8 @@
 //   4. A finger's drag that is a file's own (a model turned, a sheet filled down) pulls nothing.
 //   5. A file with unsaved edits comes home, whole and in sight, before anything is asked of it; it goes once they are saved.
 //   6. Caught as it springs back, it goes on from where it stands. Left another way part way through, nothing plays on.
+//      A video's seek bar is its own drag too, though it is drawn in a shadow root; its picture still pulls.
+//      A picture pulled over an ask leaves its small one there empty until it is back, or has landed.
 //   7. An Inbox its askers emptied never says All clear, however lately a key was pressed; nor does a Quick review.
 //   8. A file from the Side Panel to Expanded, to Compare and back: the same mount all the way, nothing named or marked
 //      after; so too where the browser has no view transitions.
@@ -306,6 +308,75 @@ test("a Quick review whose last ask is taken back is complete, and says no All c
   }
 });
 
+const DONE = `document.querySelector('.main.akn .rq-done-h')?.textContent.trim()`;
+const TOKENS = `[...document.querySelectorAll('.main.akn .rq-done-t > li')].map((l) => l.textContent.trim())`;
+/** The ask's own Snooze, in its header beside the list: the first time it offers. */
+const snoozeInHeader = async (app) => {
+  const B = `document.querySelector('.main.akv .akv-m .akv-sz')`;
+  await app.until(`!!${B}`, 15_000);
+  await sleep(700);
+  await press(app, B);
+  await app.until(`!!document.querySelector('.snz .mi')`, 5000);
+  await sleep(250);
+  await app.run(`[...document.querySelectorAll('.snz .mi')].find((x) => !/Unsnooze/.test(x.textContent)).click()`);
+};
+
+test("in a Quick review at 1440 the header's own Snooze is the review's: counted, handed over, and All clear after the last", { timeout: 240_000 }, async () => {
+  const app = await opened();
+  try {
+    // Two threads: the poster's one ask, and one of the plan's three.
+    await inbox(app);
+    await listed(app, 4);
+    const asks = openAsks(app);
+    const plan = asks.filter((a) => a.thread === app.seeded.plan);
+    for (const a of plan.slice(1)) takenBack(app, a);
+    await listed(app, 2);
+    await app.run(`document.querySelector('.rq-go').click()`);
+    await app.until(`!!${PRIMARY} && !!document.querySelector('.main.akv[data-review-queue]')`, 20_000);
+    await app.run(WATCH);
+    const first = await app.run(SHOWN);
+    await snoozeInHeader(app);
+    await app.until(`${SHOWN} !== null && ${SHOWN} !== ${J(first)} && !!document.querySelector('.main.akv[data-review-queue]')`, 10_000);
+    assert.ok(await app.run(`window.__leaving`) > 0, "the ask snoozed is seen leaving");
+    await app.until(`!document.querySelector('[data-u-leave]')`, 4000);
+    await snoozeInHeader(app);
+    await app.until(`${DONE} !== undefined`, 10_000);
+    assert.equal(await app.run(DONE), "All clear", "the member's own doing, never Quick review complete");
+    assert.deepEqual(await app.run(TOKENS), ["2 snoozed"]);
+    await sleep(1200);
+    assert.equal(await app.run(DONE), "All clear", "and it stays");
+    assert.equal(await app.run(`!!document.querySelector('.main.akv')`), false);
+    assert.deepEqual(await app.run(LEFT), { pictures: 0, running: 0 });
+  } finally {
+    await app.close();
+  }
+});
+
+test("outside a review the header's Snooze hands over to the next ask, and the last to All clear", { timeout: 240_000 }, async () => {
+  const app = await opened();
+  try {
+    await inbox(app);
+    await listed(app, 4);
+    for (const a of openAsks(app).filter((x) => x.thread === app.seeded.plan).slice(1)) takenBack(app, a);
+    await listed(app, 2);
+    await app.run(`document.querySelector('.main.akn li[data-ask-id] > .ar').click()`);
+    await app.until(`!!${PRIMARY}`, 20_000);
+    assert.equal(await app.run(`!!document.querySelector('.main.akv[data-review-queue]')`), false);
+    await app.run(WATCH);
+    const first = await app.run(SHOWN);
+    await snoozeInHeader(app);
+    await app.until(`${SHOWN} !== null && ${SHOWN} !== ${J(first)}`, 10_000);
+    assert.ok(await app.run(`window.__leaving`) > 0, "handed over, not cut");
+    await app.until(`!document.querySelector('[data-u-leave]')`, 4000);
+    await snoozeInHeader(app);
+    await app.until(`document.querySelector('.main.akn .aclr .rq-done-h')?.textContent.trim() === 'All clear'`, 10_000);
+    await sleep(900);
+    assert.deepEqual(await app.run(LEFT), { pictures: 0, running: 0 });
+  } finally {
+    await app.close();
+  }
+});
+
 // ------------------------------------------------------------------------------------------------ whose drag it is
 
 const touchTo = (app, type, p) => app.send("Input.dispatchTouchEvent", { type, touchPoints: p ? [{ x: p[0], y: p[1], id: 1 }] : [] });
@@ -336,6 +407,32 @@ test("a finger turning a model, or filling a sheet down, never pulls the file aw
       await sleep(700);
       assert.equal(await app.run(`window.__pulls`), 0);
       assert.equal(await app.run(`!!${HOST}`), true, "still open");
+    } finally {
+      await app.close();
+    }
+  });
+  for (const [device, width, height] of DEVICES) await t.test(`a video's seek bar on ${device}`, async () => {
+    const app = await opened({ width, height, finger: true });
+    try {
+      await fileOf(app, "mp4");
+      const SKIN = `document.querySelector('${MAIN} video-skin')?.shadowRoot`;
+      await app.until(`!!${SKIN}?.querySelector('media-time-slider') && document.querySelector('${MAIN} .dla-media video')?.readyState >= 1`, 40_000);
+      // Started, then held: its bar is up and stays.
+      await app.run(`(async () => { const v = document.querySelector('${MAIN} .dla-media video'); v.muted = true; await v.play(); await new Promise((r) => setTimeout(r, 400)); v.pause(); return true; })()`);
+      await app.until(`!!${SKIN}.querySelector('.video-controls-content[data-visible]')`, 10_000);
+      await sleep(600);
+      const bar = await app.run(`(() => { const r = ${SKIN}.querySelector('media-time-slider').getBoundingClientRect(); return [r.left + r.width * 0.7, r.top + r.height / 2]; })()`);
+      const under = await app.run(`(() => { const e = ${SKIN}.elementFromPoint(${bar[0]}, ${bar[1]}); return { bar: !!e?.closest('media-time-slider'), role: !!e?.closest('[role=slider]') }; })()`);
+      assert.deepEqual(under, { bar: true, role: false }, "on the bar, and not on its thumb");
+      await app.run(COUNT);
+      await drag(app, line(bar[0], bar[1], 0, Math.min(320, height - bar[1] - 4)));
+      await sleep(700);
+      assert.equal(await app.run(`window.__pulls`), 0, "the drag is the player's");
+      assert.equal(await app.run(`!!${SKIN}`), true, "still open");
+      // Its picture is no control: a finger there takes the video away, as it does a picture.
+      const [x, y] = await mid(app, `document.querySelector('${MAIN} .dla-media video')`);
+      await drag(app, line(x, y - 40, 0, 320));
+      await app.until(`window.__pulls > 0 && !${SKIN}`, 5000);
     } finally {
       await app.close();
     }
@@ -405,6 +502,47 @@ test("a file over an ask is pulled away in its overlay, and the app behind it ne
       await app.until(`!document.querySelector('.dlo')`, 5000);
       await sleep(500);
       assert.deepEqual(await app.run(`({ left: document.querySelectorAll('[data-pull], .pull-room, [inert].main').length, ask: document.querySelector('.main.akv[data-ask]')?.dataset.ask })`), { left: 0, ask });
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+test("a picture over an ask leaves its small one empty while it is in the hand, and there again after", { timeout: 300_000 }, async (t) => {
+  const art = (await showcaseFiles()).find((x) => x.key === "png");
+  for (const [device, width, height] of DEVICES) await t.test(device, async () => {
+    const app = await opened({ width, height, finger: true });
+    try {
+      const TITLE = "Approve the key art";
+      const att = uploadKept(app.hub, art.name, art.mime, art.revisions[0].bytes);
+      cmd(app.hub, "ask.raise", { title: TITLE, blocking: false, context: "The art goes out with the release on Friday.", attachments: [{ kind: "file", at: `pill-att://${att}`, title: art.name, media_type: art.mime }], parts: [{ kind: "approve", action: "Use the art", does: "Uses it.", where: "the site", undo: "Take it down" }] }, app.seeded.plan);
+      const ask = rows(app.hub, "ask").find((a) => a.title === TITLE).id;
+      await app.run(`__pill.go({ project: ${J(app.seeded.project)}, screen: { kind: "needs", ask: ${J(ask)} } })`);
+      const SEAT = `document.querySelector('.main.akv .lge-pic img')`;
+      await app.until(`${SEAT}?.naturalWidth > 0`, 20_000);
+      await sleep(700);
+      const seat = `(() => { const e = ${SEAT}; return { seen: getComputedStyle(e).opacity, own: e.style.opacity }; })()`;
+      // Focused as a press focuses it: what opened it is where it goes back to.
+      await app.run(`(() => { const b = ${SEAT}.closest('button'); b.focus(); b.click(); return true; })()`);
+      const OPEN = `!!document.querySelector('.dlo .dla-stage:not([data-wait]) .dla-img')`;
+      await app.until(OPEN, 20_000);
+      await sleep(900);
+      assert.deepEqual(await app.run(seat), { seen: "1", own: "" }, "untouched until it is pulled");
+      const [x, y] = await mid(app, `document.querySelector('.dlo .dla-img')`);
+      await touchTo(app, "touchStart", [x, y]);
+      for (const p of line(x, y, 0, 100).slice(1)) await sleep(12), await touchTo(app, "touchMove", p);
+      await sleep(150);
+      assert.equal(await app.run(`!!document.querySelector('.dlo[data-pull=alone]')`), true, "in the hand");
+      assert.equal((await app.run(seat)).seen, "0", "never seen twice");
+      await touchTo(app, "touchEnd");
+      await sleep(900);
+      assert.equal(await app.run(OPEN), true, "a short pull springs back");
+      assert.deepEqual(await app.run(seat), { seen: "1", own: "" });
+      await drag(app, line(x, y, 0, 300));
+      await app.until(`!document.querySelector('.dlo')`, 5000);
+      await sleep(500);
+      assert.deepEqual(await app.run(seat), { seen: "1", own: "" }, "landed: it is there, and nothing left on it");
+      assert.equal(await app.run(`document.querySelectorAll('[data-pull], .pull-room').length`), 0);
     } finally {
       await app.close();
     }

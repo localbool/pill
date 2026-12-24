@@ -966,16 +966,19 @@ function AskOfRecord(props: { id: string }): JSX.Element {
    * Snoozed from its own button beside the Inbox's list: every ask of its thread leaves the list with it, so the next one
    * after them opens, or the list alone after the last, as after an answer. One not opened from the list (by its address)
    * stays, as it does answered; so does one that had left the list already (opened from Snoozed, given another time).
+   * In a Quick review it is that review's Snooze, as from its bar: counted, and the review moves on, or is complete.
    */
   const snoozedBeside = () => {
+    if (rqOn()) return void rqSnoozed();
     if (!onThisAsk() || !queued() || !lastOrder.includes(props.id)) return;
     const th = threadId();
     const same = new Set(m.asks().filter((a) => str(a.thread) === th).map((a) => str(a.id)));
     const next = nextAfter(lastOrder, props.id, new Set(order().filter((id) => !same.has(id))));
     if (next) {
       moved([`ask:${next}`]);
+      handOff(rootEl, "snoozed");
       openAsk(next, { replace: true });
-    } else backToList();
+    } else leaveLast("snoozed", same);
   };
 
   // The ask left the queue with no move of this view (answered on another device or from its thread, withdrawn by its

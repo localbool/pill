@@ -139,6 +139,10 @@ test("All clear and the hand-over are the member's own: a review whose last ask 
   assert.match(view, /if \(hand\) handOff\(rootEl, hand\);/);
   assert.match(view, /completeReviewQueue\(\{ remote: !hand \}\);\s*if \(hand\) leaveLast\(hand, gone\);\s*else backToList\(\);/);
   assert.match(view, /rqMoveOn\(kind, undefined, byHand\(\[props\.id, untrack\(threadId\)\]\) \? kind : null\)/);
+  // The header's Snooze beside the list: the review's own while one runs; else it hands over as every other answer does.
+  assert.match(view, /const snoozedBeside = \(\) => \{\s*if \(rqOn\(\)\) return void rqSnoozed\(\);/);
+  assert.match(view, /handOff\(rootEl, "snoozed"\);\s*openAsk\(next, \{ replace: true \}\);\s*\} else leaveLast\("snoozed", same\);/);
+  assert.match(src("asks/NeedsYou.tsx"), /registerReviewQueueSource\([^\n]*untrack\(waitIds\)/, "a review started from the command bar opens no ask just acted on");
   assert.match(src("asks/ReviewQueueBar.tsx"), /when=\{props\.waiting > 0 \|\| props\.remote \|\| !plays\("handoff"\)\}/);
   assert.match(src("asks/NeedsYou.tsx"), /announce\("All clear"\)/, "heard as well as seen");
 });
@@ -147,6 +151,9 @@ test("a finger's drag that is a surface's own is never a pull; a picture's frame
   const list = P.KEEPS.split(", ").map((s) => s.trim());
   assert.ok(list.includes("[data-no-swipe-back]:not(.dla-viewport)"), "a model, a slide's shape, a page's picture, a PDF being edited");
   assert.ok(!list.includes("[data-no-swipe-back]"));
+  // A video's controls are in a shadow root, and its bars say no role: named, and looked for on the touch's whole way.
+  for (const bar of ["media-time-slider", "media-volume-slider"]) assert.ok(list.includes(bar), bar);
+  assert.match(src("kit/pullAway.ts"), /e\.composedPath\(\)[\s\S]{0,200}?path\.some\(\(el\) => el\.matches\(KEEPS\)\)/);
   for (const own of [".dla-3d-host", ".pdfe-overlay[data-drawing]", ".dlv-fill-handle", ".dlv-row-rs", ".dlv-col-rs", "[data-annotating]", ".dla-viewport:not([data-fitted])", "[data-no-pull]"]) assert.ok(list.includes(own), own);
   // The markers it reads are the ones those surfaces draw.
   const adapters = "deliverables/adapters/";

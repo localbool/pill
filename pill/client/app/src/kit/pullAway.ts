@@ -96,6 +96,8 @@ export interface Pulled {
 }
 
 const FIELDS = 'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="slider"], [role="textbox"], [role="menu"], [role="listbox"]';
+/** A video player's bars (Video.js): only the thumb on one says it is a slider, and a finger comes down anywhere along it. */
+const PLAYER = "media-time-slider, media-volume-slider";
 /**
  * What a finger drags in a file by itself: whatever says a drag there is its own and never the swipe back's (a model
  * turned, a slide's shape and its handles, a page's picture, a PDF being edited), a stroke on a PDF, a sheet's fill
@@ -106,16 +108,19 @@ const DRAGS = "[data-no-swipe-back]:not(.dla-viewport), .dla-3d-host, .pdfe-over
  * Never pulled by these: Notes has its own pull, a mark being drawn is the finger's, a zoomed picture pans, and Compare's
  * two sides are looked at together (Back leaves it).
  */
-export const KEEPS = `${FIELDS}, ${DRAGS}, .dlv-notes, [data-annotating], .dla-viewport:not([data-fitted]), .dlv[data-placement=compare], [data-no-pull]`;
+export const KEEPS = `${FIELDS}, ${PLAYER}, ${DRAGS}, .dlv-notes, [data-annotating], .dla-viewport:not([data-fitted]), .dlv[data-placement=compare], [data-no-pull]`;
 /** Whether a finger pulls a full-screen file away at all: a fitted picture under it is then not panned as well. */
 export const pulls = (): boolean => plays("files") && !reducedMotion();
 const BARS = ":scope > :is(.dlv-bar, .dlv-row, .dlv-banner-stack, .dlv-foot, .dlv-nav, .dlv-host-foot), .dla-tools";
+/** The picture a card or a row shows of its file. */
+const PICTURE = "img, video, canvas";
 /** What stands on its own with no page under it: seen alone as it is pulled, its bars gone. */
 const ALONE = ".dla-stage:not([data-wait]) .dla-img, .dla-media video";
 
-/** Whether anything from `target` up to `root` that scrolls is scrolled down: that drag is its. */
-function scrolledIn(target: Element | null, root: Element): boolean {
-  for (let el = target; el && el !== root; el = el.parentElement) {
+/** Whether anything on a touch's way (`path`, innermost first) up to `root` that scrolls is scrolled down: that drag is its. */
+function scrolledIn(path: readonly Element[], root: Element): boolean {
+  for (const el of path) {
+    if (el === root) break;
     if (el.scrollTop > 0 && el.scrollHeight > el.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(el).overflowY)) return true;
   }
   return false;
@@ -217,7 +222,7 @@ export function pullAway(root: HTMLElement, o: Pulled): Puller {
   /** The picture in the card it lands on, where that has one: on that, never on the words beside it. Else the card. */
   const seatNow = (): Element | null => {
     const card = o.home?.() ?? null;
-    return card?.querySelector("img, video, canvas") ?? card;
+    return card?.querySelector(PICTURE) ?? card;
   };
 
   const begin = (t: { x: number; y: number }, id: number): boolean => {
@@ -240,10 +245,11 @@ export function pullAway(root: HTMLElement, o: Pulled): Puller {
       under.el.setAttribute("inert", "");
       host.append(under.el);
       under.settle();
-      // The file is in the hand, not in its card as well: its place there is empty until it lands.
-      const s = seatNow();
-      if (s instanceof HTMLElement && under.el.contains(s)) (seat = s).style.opacity = "0";
     }
+    // The file is in the hand, not in its card as well: its place there is empty until it lands. Over the page itself (the
+    // Deliverable Overlay) that is the page's own picture; a card or a row with none stays as it is.
+    const s = seatNow();
+    if (s instanceof HTMLElement && (under?.el.contains(s) || s.matches(PICTURE))) (seat = s).style.opacity = "0";
     root.dataset.pull = alone ? "alone" : "page";
     held.style.transformOrigin = "0 0";
     pull = {
@@ -409,9 +415,11 @@ export function pullAway(root: HTMLElement, o: Pulled): Puller {
     }
     const t = e.touches[0]!;
     const on = e.target instanceof Element ? e.target : null;
-    const mine = !!on && pulls() && root.contains(on) && !on.closest(KEEPS) && String(getSelection()?.type) !== "Range";
+    // All it came down in, through open shadow roots: a video's controls are drawn in one, and `target` stops at its host.
+    const path = e.composedPath().filter((n): n is Element => n instanceof Element);
+    const mine = !!on && pulls() && root.contains(on) && !path.some((el) => el.matches(KEEPS)) && String(getSelection()?.type) !== "Range";
     if (pull) return void (mine && caught(pull, t));
-    touch = mine && !scrolledIn(on, root) ? { id: t.identifier, x: t.clientX, y: t.clientY } : null;
+    touch = mine && !scrolledIn(path, root) ? { id: t.identifier, x: t.clientX, y: t.clientY } : null;
   };
   const move = (e: TouchEvent) => {
     if (going || !touch) return;
