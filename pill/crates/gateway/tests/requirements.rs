@@ -128,6 +128,93 @@ fn r01_a_stuck_worker_is_noticed_from_outside_replaced_and_its_connections_close
     );
 }
 
+/// The one worker's beat, looked at every few milliseconds for `for_ms`:
+/// how old it was at its oldest, and how many times it was seen to beat.
+async fn beats(gateway: &Gateway, for_ms: u64) -> (u64, usize) {
+    let until = Instant::now() + ms(for_ms);
+    let (mut oldest, mut seen, mut last) = (0, 0, 0);
+    while Instant::now() < until {
+        let age = gateway.snapshot().workers[0].beat_age_ms;
+        seen += usize::from(age < last);
+        (oldest, last) = (oldest.max(age), age);
+        tokio::time::sleep(ms(3)).await;
+    }
+    (oldest, seen)
+}
+
+#[test]
+fn r01_a_worker_beats_slowly_at_rest_and_fast_the_moment_it_carries_a_request() {
+    // A provider that says nothing: only the beat wakes the loop.
+    let provider = Standin::start(|_, _| vec![Step::Hang]);
+    let world = World::start(vec![account("a", "messages", provider.addr)], |c| c.workers = 1);
+    let token = world.thread(1);
+    let addr = world.addr;
+    run(async {
+        tokio::time::sleep(ms(300)).await;
+        let (oldest, seen) = beats(&world.gateway, 2_000).await;
+        // Every 25 ms, it would have been 80.
+        assert!(seen <= 12, "at rest it beat {seen} times in two seconds");
+        assert!((300..1_500).contains(&oldest), "at rest its oldest beat was {oldest} ms");
+        assert!(world.gateway.snapshot().ok);
+
+        let asking = tokio::spawn(async move { ask_messages(addr, &token, true).await });
+        assert!(within(2_000, || provider.seen().len() == 1).await);
+        let (oldest, seen) = beats(&world.gateway, 1_000).await;
+        assert!(seen >= 15, "carrying a request it beat {seen} times in a second");
+        assert!(oldest < 300, "carrying a request its oldest beat was {oldest} ms");
+
+        // Its caller leaves, and it rests again.
+        asking.abort();
+        assert!(within(2_000, || world.gateway.snapshot().in_flight == 0).await);
+        tokio::time::sleep(ms(300)).await;
+        let (_, seen) = beats(&world.gateway, 2_000).await;
+        assert!(seen <= 12, "at rest again it beat {seen} times in two seconds");
+    });
+}
+
+/// Asks on a connection kept from an earlier request, once the worker has
+/// rested well past a slow beat, something that holds its loop.
+async fn held_after_a_rest(world: &World) -> TcpStream {
+    let bearer = |token: &str| format!("GET /v1/models HTTP/1.1\r\nhost: gateway.test\r\nauthorization: Bearer {token}\r\n\r\n");
+    let mut kept = TcpStream::connect(world.addr).await.unwrap();
+    kept.write_all(bearer(&world.thread(1)).as_bytes()).await.unwrap();
+    assert_eq!(read_answer(&mut kept, 2_000).await.0, 200);
+    tokio::time::sleep(ms(1_300)).await;
+    kept.write_all(bearer(FREEZE).as_bytes()).await.unwrap();
+    kept
+}
+
+#[test]
+fn r01_a_worker_held_just_under_the_limit_after_a_rest_is_not_replaced() {
+    let provider = Standin::start(|_, _| messages_whole());
+    let world = freezing_world(vec![account("a", "messages", provider.addr)], 1_700, |c| c.workers = 1);
+    run(async {
+        // Counted from a slow beat, up to 500 ms before, it would be.
+        let mut kept = held_after_a_rest(&world).await;
+        let (status, _) = read_answer(&mut kept, 5_000).await;
+        assert!(status >= 400, "a token nobody has was answered {status}");
+    });
+    assert_eq!(world.gateway.snapshot().workers_replaced, 0);
+}
+
+#[test]
+fn r01_a_worker_stuck_after_a_rest_is_replaced_at_two_seconds() {
+    let provider = Standin::start(|_, _| messages_whole());
+    let world = freezing_world(vec![account("a", "messages", provider.addr)], 4_000, |c| c.workers = 1);
+    assert_eq!(world.gateway.snapshot().workers.len(), 1);
+    run(async {
+        let mut kept = held_after_a_rest(&world).await;
+        let held = Instant::now();
+        assert!(closed_within(&mut kept, 3_500).await.is_some(), "the held connection stayed open");
+        let after = held.elapsed();
+        assert!(after >= ms(1_950) && after < ms(2_500), "closed after {after:?}");
+    });
+    assert_eq!(world.gateway.snapshot().workers_replaced, 1);
+    world.gateway.flush();
+    let replaced = world.hub.reports.replaced.lock().unwrap().clone();
+    assert!((2_000..2_500).contains(&replaced[0].1), "given up on after {} ms", replaced[0].1);
+}
+
 // 2. Every loop that reads a stream looks at the clock itself, gives way to
 //    others, and holds a bounded amount. Nothing waits for an unbounded
 //    opening part of a stream before passing it on.

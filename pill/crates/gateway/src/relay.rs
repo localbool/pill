@@ -54,6 +54,7 @@ use crate::pick::{limit_hint, pick, quota_reads_free, retry_after, untimed_lock,
 use crate::server::{STRIKES, STRIKE_LOCK_MS};
 use crate::server::{wall_now, Admit, Conn, Core, SpentLock, Worker};
 use crate::subscription::{self, Via};
+use crate::watch::Carried;
 
 /// An account whose refused credential could not be renewed for now (its
 /// provider's token endpoint busy, slow or not reached) is passed over for
@@ -686,10 +687,13 @@ pub(crate) struct Flight {
     /// The trial epoch its last send went in ([`crate::server::Board::epoch`]),
     /// for judging its account by how its answer ends.
     trial_epoch: u64,
+    /// Its worker beats fast for as long as this is held.
+    _carried: Carried,
 }
 
 impl Flight {
-    fn new(core: Arc<Core>, conn: Arc<Conn>, arrived: Instant, began: Instant) -> Self {
+    fn new(worker: &Worker, conn: Arc<Conn>, arrived: Instant, began: Instant) -> Self {
+        let core = worker.core.clone();
         core.stats.in_flight.fetch_add(1, Ordering::Relaxed);
         let queued = began.saturating_duration_since(arrived);
         let now = wall_now();
@@ -735,6 +739,7 @@ impl Flight {
             broken_off: false,
             upload: None,
             trial_epoch: 0,
+            _carried: worker.carry(),
         }
     }
 
@@ -829,7 +834,7 @@ pub(crate) async fn handle(
     core.watch.deadline(conn.sock, hard);
     core.stats.requests.fetch_add(1, Ordering::Relaxed);
 
-    let mut flight = Some(Flight::new(core, conn, arrived, began));
+    let mut flight = Some(Flight::new(&worker, conn, arrived, began));
     let mut shape: Option<Arc<dyn Format>> = None;
     match run(&worker, request, arrived, hard, &mut flight, &mut shape).await {
         Ok(answer) => answer,

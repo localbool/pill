@@ -30,12 +30,18 @@
 //! and providers' both, and a new worker takes its place. The old thread
 //! cannot be stopped from outside; if its loop ever runs again it sees that
 //! it was retired and ends.
+//!
+//! Between looks it sleeps until the first moment one could find anything
+//! ([`Watch::rest`]): a deadline (and its grace) reached, or a worker's
+//! beat grown too old. A nearer deadline set meanwhile wakes it. So nothing
+//! is found later than it is due, and with nothing under way it wakes about
+//! once each time a worker's loop is given to run.
 
 use std::collections::HashMap;
 use std::io;
 use std::net::{Shutdown, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 #[cfg(unix)]
@@ -66,13 +72,56 @@ use socket2::SockRef;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::Notify;
 
-/// What a worker's loop writes each time round, and reads to learn that it
-/// was given up on.
+/// What a worker's loop writes each time it wakes and each time round, and
+/// reads to learn that it was given up on.
 pub(crate) struct Beat {
     /// When the loop last ran, in milliseconds since the watch began.
     pub at: AtomicU64,
     /// Set from outside when the worker is given up on.
     pub retired: AtomicBool,
+    /// Requests the worker carries now ([`Beat::carry`]).
+    carried: AtomicUsize,
+    /// Told when the first of them begins: the loop beats fast from then.
+    begun: Notify,
+}
+
+impl Beat {
+    /// The beat of a worker started at `now_ms`, carrying nothing.
+    pub fn new(now_ms: u64) -> Self {
+        Self {
+            at: AtomicU64::new(now_ms),
+            retired: AtomicBool::new(false),
+            carried: AtomicUsize::new(0),
+            begun: Notify::new(),
+        }
+    }
+
+    /// One more request on this worker, until what this returns is dropped.
+    pub fn carry(self: &Arc<Self>) -> Carried {
+        if self.carried.fetch_add(1, Ordering::Relaxed) == 0 {
+            self.begun.notify_one();
+        }
+        Carried(self.clone())
+    }
+
+    /// Whether the worker carries a request now.
+    pub fn carries(&self) -> bool {
+        self.carried.load(Ordering::Relaxed) > 0
+    }
+
+    /// Waits until a worker that carried nothing carries a request.
+    pub async fn begun(&self) {
+        self.begun.notified().await;
+    }
+}
+
+/// A request a worker carries: over when dropped.
+pub(crate) struct Carried(Arc<Beat>);
+
+impl Drop for Carried {
+    fn drop(&mut self) {
+        self.0.carried.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 /// One life of one worker. A slot's worker is replaced by a new life.
@@ -125,6 +174,8 @@ struct Inner {
     seats: Vec<Seat>,
     turn: usize,
     lives: u64,
+    /// When the watch, asleep now, looks next. None: it is not asleep.
+    looks_at: Option<Instant>,
 }
 
 /// What the watch can say about one worker.
@@ -141,6 +192,8 @@ pub struct WorkerView {
 
 pub(crate) struct Watch {
     inner: Mutex<Inner>,
+    /// Wakes the watch before it meant to look ([`Watch::rest`]).
+    sooner: Condvar,
     began: Instant,
     stuck_after: Duration,
     grace: Duration,
@@ -162,7 +215,9 @@ impl Watch {
                 seats: Vec::new(),
                 turn: 0,
                 lives: 0,
+                looks_at: None,
             }),
+            sooner: Condvar::new(),
             began: Instant::now(),
             stuck_after,
             grace,
@@ -227,6 +282,7 @@ impl Watch {
                 cut: Some(cut.clone()),
             },
         );
+        self.due(inner, at + within);
         let accepted = Accepted {
             release: Release {
                 watch: self.clone(),
@@ -284,9 +340,60 @@ impl Watch {
 
     /// Sets when a caller's socket is closed from outside.
     pub fn deadline(&self, id: SockId, at: Instant) {
-        if let Some(held) = self.lock().socks.get_mut(&id.0) {
+        let mut guard = self.lock();
+        let inner = &mut *guard;
+        if let Some(held) = inner.socks.get_mut(&id.0) {
             held.deadline = Some(at);
+            self.due(inner, at);
         }
+    }
+
+    /// Wakes the watch where it means to sleep past `deadline` and its grace.
+    fn due(&self, inner: &Inner, deadline: Instant) {
+        if inner.looks_at.is_some_and(|at| deadline + self.grace < at) {
+            self.sooner.notify_one();
+        }
+    }
+
+    /// Sleeps until the next [`Watch::look`] could find anything: the first
+    /// deadline past its grace, or the oldest beat too old. A beat only
+    /// gets younger and a nearer deadline wakes it, so neither is found
+    /// late. Returns at once when `stopping`, and [`Watch::wake`] ends it.
+    pub fn rest(&self, stopping: &AtomicBool) {
+        let mut guard = self.lock();
+        if stopping.load(Ordering::Relaxed) {
+            return;
+        }
+        let now = Instant::now();
+        let at = self.next_look(&guard, now);
+        guard.looks_at = Some(at);
+        let (mut guard, _) = self
+            .sooner
+            .wait_timeout(guard, at.saturating_duration_since(now))
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.looks_at = None;
+    }
+
+    /// When a look could first find anything.
+    fn next_look(&self, inner: &Inner, now: Instant) -> Instant {
+        let deadlines = inner.socks.values().filter_map(|held| Some(held.deadline? + self.grace));
+        let beats = inner
+            .seats
+            .iter()
+            .map(|seat| self.began + Duration::from_millis(seat.beat.at.load(Ordering::Relaxed)) + self.stuck_after);
+        deadlines
+            .chain(beats)
+            .min()
+            .unwrap_or(now + self.stuck_after)
+            // Never spins, whatever is due.
+            .max(now + Duration::from_millis(1))
+    }
+
+    /// Ends the watch's sleep: the gateway is stopping.
+    pub fn wake(&self) {
+        // Under the lock: one about to sleep has seen why, or is asleep.
+        let _guard = self.lock();
+        self.sooner.notify_one();
     }
 
     /// Lets a socket go: its owner has closed it.
@@ -436,5 +543,147 @@ pub(crate) struct Release {
 impl Drop for Release {
     fn drop(&mut self) {
         self.watch.release(self.id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+    use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
+
+    const STUCK: Duration = Duration::from_millis(2_000);
+
+    /// A watch of one worker that never runs, and what is handed to it.
+    fn watched(stuck_after: Duration) -> (Arc<Watch>, Arc<Beat>, UnboundedReceiver<Accepted>) {
+        let watch = Arc::new(Watch::new(stuck_after, Duration::ZERO));
+        let (door, handed) = unbounded_channel();
+        let beat = Arc::new(Beat::new(watch.now_ms()));
+        watch.seat_workers(1, |_| (beat.clone(), door.clone()));
+        (watch, beat, handed)
+    }
+
+    /// Two ends of one connection: the caller's, and the gateway's.
+    fn connection() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let caller = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        (caller, listener.accept().unwrap().0)
+    }
+
+    /// The watch as the gateway runs it, on a thread of its own: how often
+    /// it looked, and when it gave up on a worker, its beat how old.
+    struct Looking {
+        looks: Arc<AtomicU64>,
+        gave_up: std::sync::mpsc::Receiver<(Instant, u64)>,
+        stopping: Arc<AtomicBool>,
+        watch: Arc<Watch>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    fn looking(watch: &Arc<Watch>) -> Looking {
+        let (looks, stopping) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
+        let (said, gave_up) = std::sync::mpsc::channel();
+        let (its, count, stop) = (watch.clone(), looks.clone(), stopping.clone());
+        let thread = std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                count.fetch_add(1, Ordering::Relaxed);
+                for (_, age) in its.look(|_| (Arc::new(Beat::new(its.now_ms())), unbounded_channel().0)) {
+                    let _ = said.send((Instant::now(), age));
+                }
+                its.rest(&stop);
+            }
+        });
+        Looking { looks, gave_up, stopping, watch: watch.clone(), thread: Some(thread) }
+    }
+
+    impl Drop for Looking {
+        fn drop(&mut self) {
+            self.stopping.store(true, Ordering::Relaxed);
+            self.watch.wake();
+            let _ = self.thread.take().unwrap().join();
+        }
+    }
+
+    #[test]
+    fn with_nothing_due_the_watch_sleeps_until_a_beat_could_be_too_old() {
+        let (watch, beat, _handed) = watched(STUCK);
+        let last = Duration::from_millis(beat.at.load(Ordering::Relaxed));
+        assert_eq!(watch.next_look(&watch.lock(), Instant::now()), watch.began + last + STUCK);
+        let looking = looking(&watch);
+        std::thread::sleep(Duration::from_millis(500));
+        // A look every 25 ms would have made 20.
+        assert_eq!(looking.looks.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn a_stuck_worker_is_given_up_on_at_the_limit_and_not_before() {
+        let (watch, beat, _handed) = watched(STUCK);
+        let looking = looking(&watch);
+        // The loop runs once more while the watch sleeps, and never again.
+        std::thread::sleep(Duration::from_millis(300));
+        let ran = Instant::now();
+        beat.at.store(watch.now_ms(), Ordering::Relaxed);
+        let (at, age) = looking.gave_up.recv_timeout(STUCK * 2).expect("given up on");
+        let after = at - ran;
+        // A beat is kept in whole milliseconds, rounded down.
+        assert!(age >= 2_000 && after >= Duration::from_millis(1_999), "given up on early: {after:?}, its beat {age} ms old");
+        assert!(after < Duration::from_millis(2_500), "given up on late: {after:?}");
+        assert!(beat.retired.load(Ordering::Relaxed));
+        assert_eq!(watch.replaced.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn a_nearer_deadline_wakes_the_watch_and_is_kept_on_time() {
+        // Had nothing come, it would sleep a minute.
+        let (watch, _beat, _handed) = watched(Duration::from_secs(60));
+        let _looking = looking(&watch);
+        std::thread::sleep(Duration::from_millis(100));
+        let (mut caller, ours) = connection();
+        caller.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let began = Instant::now();
+        watch.hand(ours, began, Duration::from_secs(30));
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(watch.closed_at_deadline.load(Ordering::Relaxed), 0);
+        watch.deadline(SockId(1), began + Duration::from_millis(400));
+        let ended = io::Read::read(&mut caller, &mut [0u8; 1]);
+        let took = began.elapsed();
+        assert!(matches!(ended, Ok(0)), "{ended:?}");
+        assert!(took >= Duration::from_millis(400) && took < Duration::from_millis(900), "closed after {took:?}");
+        assert_eq!(watch.closed_at_deadline.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn a_later_deadline_leaves_the_watch_asleep() {
+        let (watch, _beat, _handed) = watched(Duration::from_secs(60));
+        let looking = looking(&watch);
+        std::thread::sleep(Duration::from_millis(100));
+        let (_caller, ours) = connection();
+        watch.hand(ours, Instant::now(), Duration::from_secs(90));
+        for later in 100..200 {
+            watch.deadline(SockId(1), Instant::now() + Duration::from_secs(later));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(looking.looks.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn stopping_ends_the_watchs_sleep_at_once() {
+        let (watch, _beat, _handed) = watched(Duration::from_secs(60));
+        let looking = looking(&watch);
+        std::thread::sleep(Duration::from_millis(100));
+        let began = Instant::now();
+        drop(looking);
+        assert!(began.elapsed() < Duration::from_secs(1), "{:?}", began.elapsed());
+    }
+
+    #[test]
+    fn a_worker_carries_until_its_last_request_is_over() {
+        let beat = Arc::new(Beat::new(0));
+        assert!(!beat.carries());
+        let (first, second) = (beat.carry(), beat.carry());
+        drop(first);
+        assert!(beat.carries());
+        drop(second);
+        assert!(!beat.carries());
     }
 }

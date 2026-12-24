@@ -47,12 +47,14 @@ use crate::pick::{model_states, spent_lock, Rules};
 use crate::relay;
 use crate::upstream::{self, Client, READ_BUFFER};
 use crate::waits::Waits;
-use crate::watch::{Accepted, Beat, Release, SockId, Started, Watch, WorkerId, WorkerView};
+use crate::watch::{Accepted, Beat, Carried, Release, SockId, Started, Watch, WorkerId, WorkerView};
 
-/// How often a worker's loop marks that it ran.
+/// How often a worker's loop marks that it ran while it carries a request.
 const BEAT: Duration = Duration::from_millis(25);
-/// How often the watch looks at deadlines and beats.
-const LOOK: Duration = Duration::from_millis(25);
+/// How often, at most, one that carries none does ([`idle_beat`]). A loop
+/// marks each time it wakes too, so one woken and then held is counted
+/// from its waking, never from the last of these.
+const IDLE_BEAT: Duration = Duration::from_millis(500);
 /// How often model states are worked out again with nothing having happened.
 const RECHECK: Duration = Duration::from_secs(1);
 /// How long the hub is given to take what was recorded, when asked for.
@@ -240,6 +242,10 @@ pub struct Board {
     /// failed and shut it (those parked look for another account), a probe
     /// opened it again, or it ended.
     pub(crate) trial_changed: tokio::sync::Notify,
+    /// Told when an address is found not answering, by a request or by a
+    /// probe: the worker that sends probes works out when the next is due
+    /// ([`Board::probes_due`]).
+    pub(crate) probes_moved: tokio::sync::Notify,
 }
 
 #[derive(Default)]
@@ -382,6 +388,14 @@ impl Board {
     /// already under way when its probe lifted it, failing only now) says
     /// nothing of that trial: it is left open, its canary still out.
     pub fn failed(&self, account: &str, now: Millis, rules: &Rules, sent: u64) -> bool {
+        let down = self.count_failed(account, now, rules, sent);
+        if down {
+            self.probes_moved.notify_one();
+        }
+        down
+    }
+
+    fn count_failed(&self, account: &str, now: Millis, rules: &Rules, sent: u64) -> bool {
         let mut inner = self.inner.lock().unwrap();
         let inner = &mut *inner;
         let entry = inner.failing.entry(account.to_owned()).or_insert(Failing {
@@ -705,6 +719,19 @@ impl Board {
         due
     }
 
+    /// How long after `now` the first probe is due, as [`Board::probes_due`]
+    /// just left them. None while every address answers.
+    pub(crate) fn next_probe(&self, now: Millis, rules: &Rules) -> Option<Duration> {
+        let inner = self.inner.lock().unwrap();
+        if rules.probe_down_ms <= 0 {
+            return None;
+        }
+        let down = inner.failing.iter().filter(|(_, failing)| failing.count >= rules.down_after);
+        down.map(|(name, _)| inner.probes.get(name.as_str()).map_or(now, |probe| probe.due))
+            .min()
+            .map(|due| Duration::from_millis(due.saturating_sub(now).max(0) as u64))
+    }
+
     /// What a probe of the account found ([`crate::reprobe`]): `reached`,
     /// its address answered over HTTP below 500. The wait before its next
     /// probe doubles either way, up to [`Rules::probe_down_max_ms`]. Where
@@ -721,6 +748,7 @@ impl Board {
         probe.wait = probe.wait.saturating_mul(2).min(rules.probe_down_max_ms.max(rules.probe_down_ms)).max(1);
         if !reached {
             probe.due = now + probe.wait;
+            self.probes_moved.notify_one();
             // A trial its canary shut, its address not answering at all
             // now: what waited on it is let go, to be passed over as for
             // any address not answering.
@@ -1006,7 +1034,7 @@ impl Gateway {
                 for (slot, stuck_for_ms) in replaced {
                     for_watch.ledger.note(Note::Replaced(slot, stuck_for_ms));
                 }
-                std::thread::sleep(LOOK);
+                for_watch.watch.rest(&for_watch.stopping);
             }
         }));
         for listener in listeners {
@@ -1086,6 +1114,7 @@ impl Gateway {
             return;
         }
         self.core.stopping.store(true, Ordering::Relaxed);
+        self.core.watch.wake();
         // Each accept thread is waiting in `accept`: a connection wakes it.
         for addr in self.addrs.iter().chain(self.live.iter()) {
             let _ = TcpStream::connect_timeout(addr, Duration::from_millis(200));
@@ -1094,7 +1123,7 @@ impl Gateway {
             let _ = thread.join();
         }
         self.core.watch.close_all();
-        // Workers end at their next beat, and their records follow.
+        // Workers end as their doors close, and their records follow.
         std::thread::sleep(BEAT * 3);
         self.core.ledger.flush();
         self.core.ledger.stop();
@@ -1165,18 +1194,34 @@ fn accept(core: Arc<Core>, listener: TcpListener) {
 pub(crate) struct Worker {
     pub core: Arc<Core>,
     pub client: Client,
+    beat: Arc<Beat>,
+}
+
+impl Worker {
+    /// This worker carries one more request until what this returns is
+    /// dropped: meanwhile its loop beats every [`BEAT`].
+    pub fn carry(&self) -> Carried {
+        self.beat.carry()
+    }
+}
+
+/// How often a loop that carries nothing marks that it ran: well within the
+/// time after which it would be taken for stuck.
+fn idle_beat(stuck_after: Duration) -> Duration {
+    (stuck_after / 4).clamp(BEAT, IDLE_BEAT)
 }
 
 fn start_worker(core: Arc<Core>, id: WorkerId) -> Started {
-    let beat = Arc::new(Beat {
-        at: AtomicU64::new(core.watch.now_ms()),
-        retired: AtomicBool::new(false),
-    });
+    let beat = Arc::new(Beat::new(core.watch.now_ms()));
     let (door, mut handed) = unbounded_channel::<Accepted>();
     let its_beat = beat.clone();
+    let (woken, watch) = (beat.clone(), core.watch.clone());
     let run = move || {
         let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
             .enable_all()
+            // The loop wakes: however long what woke it then holds it is
+            // counted from here.
+            .on_thread_unpark(move || woken.at.store(watch.now_ms(), Ordering::Relaxed))
             .build()
         else {
             return;
@@ -1186,9 +1231,9 @@ fn start_worker(core: Arc<Core>, id: WorkerId) -> Started {
             let worker = Arc::new(Worker {
                 core: core.clone(),
                 client,
+                beat: its_beat.clone(),
             });
-            let mut beat_due = tokio::time::interval(BEAT);
-            beat_due.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let idle = idle_beat(Duration::from_millis(core.config.stuck_after_ms));
             // One worker tells every model's state when it starts, without
             // waiting for a first request or a first tick of the clock,
             let mut rechecked = Instant::now();
@@ -1197,28 +1242,40 @@ fn start_worker(core: Arc<Core>, id: WorkerId) -> Started {
                 tokio::spawn(async move { core.recheck().await });
             }
             loop {
-                tokio::select! {
-                    _ = beat_due.tick() => {
-                        its_beat.at.store(core.watch.now_ms(), Ordering::Relaxed);
-                        if its_beat.retired.load(Ordering::Relaxed) || core.stopping.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        // and looks at them again as time passes: a limit
-                        // ends without anything happening.
-                        if id.slot == 0 && rechecked.elapsed() >= RECHECK {
-                            rechecked = Instant::now();
-                            let core = core.clone();
-                            tokio::spawn(async move { core.recheck().await });
-                        }
-                        // An address that stopped answering is asked on its
-                        // own, so a model down with no request left to try
-                        // it comes back up. Nothing while all answer.
-                        if id.slot == 0 {
-                            for (account, generation) in core.board.probes_due(wall_now(), &core.config.rules) {
-                                tokio::spawn(crate::reprobe::probe(core.clone(), account, generation));
-                            }
-                        }
+                its_beat.at.store(core.watch.now_ms(), Ordering::Relaxed);
+                if its_beat.retired.load(Ordering::Relaxed) || core.stopping.load(Ordering::Relaxed) {
+                    break;
+                }
+                let mut wait = if its_beat.carries() { BEAT } else { idle };
+                if id.slot == 0 {
+                    // and looks at them again as time passes: a limit ends
+                    // without anything happening.
+                    if rechecked.elapsed() >= RECHECK {
+                        rechecked = Instant::now();
+                        let core = core.clone();
+                        tokio::spawn(async move { core.recheck().await });
                     }
+                    // An address that stopped answering is asked on its
+                    // own, so a model down with no request left to try it
+                    // comes back up. Nothing while all answer.
+                    let now = wall_now();
+                    for (account, generation) in core.board.probes_due(now, &core.config.rules) {
+                        tokio::spawn(crate::reprobe::probe(core.clone(), account, generation));
+                    }
+                    wait = wait.min(RECHECK.saturating_sub(rechecked.elapsed()));
+                    if let Some(probe) = core.board.next_probe(now, &core.config.rules) {
+                        wait = wait.min(probe);
+                    }
+                    wait = wait.max(BEAT);
+                }
+                tokio::select! {
+                    _ = tokio::time::sleep(wait) => {}
+                    // The first request of a worker that carried none: it
+                    // beats fast from here.
+                    _ = its_beat.begun() => {}
+                    // An address was just found not answering: the wait
+                    // before its next probe begins now.
+                    _ = core.board.probes_moved.notified(), if id.slot == 0 => {}
                     accepted = handed.recv() => match accepted {
                         Some(accepted) => {
                             tokio::spawn(serve(worker.clone(), accepted));

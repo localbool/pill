@@ -244,6 +244,40 @@ mod tests {
         assert_eq!(names(board.probes_due(1_120, &rules)), ["a"], "capped at the most");
     }
 
+    /// The worker that sends probes sleeps until the next is due, and is
+    /// woken when that moves nearer: at an address going down, and at a
+    /// probe back with no answer.
+    #[test]
+    fn the_next_probe_is_said_and_told_when_it_moves() {
+        let told = |board: &Board| {
+            let waker = std::task::Waker::noop();
+            std::future::Future::poll(std::pin::pin!(board.probes_moved.notified()), &mut std::task::Context::from_waker(waker)).is_ready()
+        };
+        let ms = |n| Some(Duration::from_millis(n));
+        let (board, rules) = (Board::default(), rules());
+        assert_eq!(board.next_probe(0, &rules), None, "every address answers");
+        board.failed("a", 0, &rules, board.epoch());
+        assert_eq!(board.next_probe(0, &rules), None, "one failure is not down");
+        assert!(!told(&board));
+        down(&board, &rules, 0);
+        assert!(told(&board), "it went down");
+        assert!(board.probes_due(0, &rules).is_empty());
+        assert_eq!(board.next_probe(0, &rules), ms(100));
+        assert_eq!(board.next_probe(60, &rules), ms(40));
+        let probe = sent(&board, &rules, 100);
+        assert_eq!(board.next_probe(100, &rules), ms(150), "its time, and the wait after it");
+        assert!(!told(&board));
+        board.probed("a", probe, false, 120, &rules);
+        assert!(told(&board), "no answer: the next is due sooner than it was");
+        assert_eq!(board.next_probe(120, &rules), ms(200));
+        let second = sent(&board, &rules, 320);
+        board.probed("a", second, true, 330, &rules);
+        assert_eq!(board.next_probe(330, &rules), None, "it answers again");
+        let off = Rules { probe_down_ms: 0, ..rules };
+        down(&board, &off, 400);
+        assert_eq!(board.next_probe(400, &off), None, "0 probes never");
+    }
+
     #[test]
     fn a_probe_answered_lifts_the_address_and_only_a_request_served_starts_the_wait_again() {
         let (board, rules) = (Board::default(), rules());
