@@ -36,6 +36,7 @@ use std::sync::Arc;
 use std::collections::{HashMap, HashSet};
 
 use pill_proto::reads::{RecallAskArgs, RecallReadArgs, RecallSearchArgs, RegistryHit, SessionRef, SessionThread, ThreadsIndexArgs, TimeRange};
+use pill_proto::wire::PastEntry;
 use pill_proto::{Actor, Attribution, ContextFilter, GROUP_SPEAKER, MemoryHit, Millis, NodeId, ProjectId, Recall, RecallFilter, RecalledFrom, SessionContext, ThreadId};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -2370,6 +2371,31 @@ async fn session_gates(record: &Record, actor: &Actor, sessions: &[SessionAsk]) 
         .map_err(|err| err.to_string())
 }
 
+/// A past session's entry with its secrets redacted, as a search's hits are
+/// ([`redact_raw_hits`]): everything said, thought and done, and whatever
+/// else its line held. Ids, times and files stay as they were.
+fn redact_entry(entry: &mut PastEntry) {
+    fn deep(value: &mut Value) {
+        match value {
+            Value::String(text) => redact_text(text),
+            Value::Array(items) => items.iter_mut().for_each(deep),
+            Value::Object(fields) => fields.values_mut().for_each(deep),
+            _ => {}
+        }
+    }
+    for text in [&mut entry.text, &mut entry.thinking, &mut entry.action, &mut entry.input, &mut entry.output, &mut entry.note].into_iter().flatten() {
+        redact_text(text);
+    }
+    entry.rest.values_mut().for_each(deep);
+}
+
+/// `text` with its secrets redacted, in place.
+fn redact_text(text: &mut String) {
+    if let std::borrow::Cow::Owned(safe) = pill_record::redact::secrets(text) {
+        *text = safe;
+    }
+}
+
 /// Reads a page of an imported past session for a caller who may: the
 /// same gate as finding it ([`past_open`]), and its project (the thread
 /// that went on from it, else its folder's) within the caller's scope.
@@ -2421,7 +2447,7 @@ async fn read_session(
         _ => return Err("that past session is not this caller's to read: its project's memory is off or began after it, or it is in a sealed compartment this thread does not reach".into()),
     }
     let limit = Some(limit.unwrap_or(pill_proto::reads::RECALL_READ_DEFAULT).clamp(1, 500));
-    let page = match with.outbox {
+    let mut page = match with.outbox {
         Some(outbox) => past.read(outbox, &session.node, &session.source, &session.id, from, limit).await?,
         None => {
             let (past, node, source, id) = (past.clone(), session.node.clone(), session.source.clone(), session.id.clone());
@@ -2431,8 +2457,9 @@ async fn read_session(
                 .ok_or("the hub does not hold this past session whole yet, and its node cannot be asked from here")?
         }
     };
+    page.entries.iter_mut().for_each(redact_entry);
     let source = session_source(&held);
-    Ok(json!({
+    let mut out = json!({
         "session": {
             "node": session.node,
             "source": session.source,
@@ -2448,7 +2475,10 @@ async fn read_session(
         "next": page.next,
         "entries": page.entries,
         "label": source.label,
-    }))
+    });
+    // Its title, and what the thread that went on from it says it did.
+    redact_text_fields(&mut out["session"]);
+    Ok(out)
 }
 
 /// Past sessions are direct work, never a contact's: a search held to
@@ -4726,13 +4756,7 @@ fn redact_text_fields(value: &mut Value) {
                         }
                     }
                     Value::String(text) if RAW_TEXT_FIELDS.contains(&key.as_str()) => {
-                        let safe = match pill_record::redact::secrets(text) {
-                            std::borrow::Cow::Owned(safe) => Some(safe),
-                            std::borrow::Cow::Borrowed(_) => None,
-                        };
-                        if let Some(safe) = safe {
-                            *text = safe;
-                        }
+                        redact_text(text);
                     }
                     Value::Object(_) | Value::Array(_) => redact_text_fields(field),
                     _ => {}
@@ -6162,6 +6186,36 @@ mod tests {
         assert_eq!(out["answer"], format!("left as written: {key}"));
     }
 
+    /// An uploaded session that opened with a pasted login: its title is a
+    /// hit's `title`, its first message `first`.
+    #[test]
+    fn a_past_sessions_title_says_no_password() {
+        let title = "Proxmox: https://192.0.2.10:8006 - user: root@pam - pass: Kestrel77! - set up a VM";
+        let mut out = json!({
+            "sessions": with_session_previews(vec![json!({ "id": "s1", "title": title, "first": title, "snippet": "[Past session (/up)] **[Password]:** Kestrel77!", "attribution": { "label": "[Past session (/up)]" } })]),
+        });
+        redact_raw_hits(&mut out);
+        let hit = &out["sessions"][0];
+        assert!(!out.to_string().contains("Kestrel77"), "{out}");
+        assert_eq!(hit["title"], "Proxmox: https://192.0.2.10:8006 - user: root@pam - pass: [redacted] - set up a VM");
+        assert_eq!(hit["first"], hit["title"]);
+    }
+
+    #[test]
+    fn a_past_sessions_entry_is_read_with_its_secrets_redacted_and_the_rest_whole() {
+        let mut entry: PastEntry = serde_json::from_value(json!({
+            "from": "person", "at": 7, "files": ["a/password.png"], "tool": "Bash", "text": "root password is Kestrel77", "thinking": "**Password:** Kestrel77",
+            "action": "Ran sshpass -p Kestrel77 ssh root@192.0.2.10", "input": "{\"password\":\"Kestrel77\"}", "output": "https://ops:Kestrel77@pve.example.com",
+            "note": "pass: Kestrel77", "extra": { "lines": ["pw: Kestrel77", 3] }, "uuid": "u-1",
+        }))
+        .unwrap();
+        redact_entry(&mut entry);
+        let read = serde_json::to_value(&entry).unwrap();
+        assert!(!read.to_string().contains("Kestrel77"), "{read}");
+        assert_eq!((&read["at"], &read["tool"], &read["uuid"], &read["files"][0], &read["extra"]["lines"][1]), (&json!(7), &json!("Bash"), &json!("u-1"), &json!("a/password.png"), &json!(3)));
+        assert_eq!(read["input"], "{\"password\":\"[redacted]\"}", "still JSON");
+    }
+
     #[test]
     fn a_search_mark_never_hides_a_secret_and_stays_where_there_is_none() {
         for (marked, gone) in [
@@ -7092,7 +7146,7 @@ mod tests {
         declared.sort_unstable();
         assert_eq!(keys, declared, "{piece}");
         let whole: Value = json!({ "from": "agent", "name": "n", "text": "t", "thinking": "h", "action": "a", "tool": "x", "input": "i", "output": "o", "failed": true, "note": "n", "at": 1, "files": ["f"] });
-        let entry: pill_proto::wire::PastEntry = serde_json::from_value(whole.clone()).unwrap();
+        let entry: PastEntry = serde_json::from_value(whole.clone()).unwrap();
         assert!(entry.rest.is_empty(), "every key is a declared one: {:?}", entry.rest);
         let mut keys: Vec<String> = serde_json::to_value(&entry).unwrap().as_object().unwrap().keys().cloned().collect();
         keys.sort_unstable();

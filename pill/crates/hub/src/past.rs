@@ -11,6 +11,13 @@
 //! search, so Memory and recall run on the hub, and a session is read from
 //! the hub's store even when its node is away.
 //!
+//! A first message may hold a password, and the title is its first line. So
+//! a row's title and first message, and every word indexed for search, are
+//! kept with their secrets redacted ([`pill_record::redact::secrets`]): a
+//! search neither shows one nor finds a session by it. What was kept before
+//! is redacted in the background ([`Past::redact_batch`]). The entries
+//! are the session as it was, and stay whole.
+//!
 //! Each welcome says the last version the hub holds whole of each source, so
 //! a node sends only what changed since. A session whose entries are not all
 //! in yet (cut off by a reconnect, or kept from before entries were sent)
@@ -125,6 +132,9 @@ const MIGRATE_BUDGET: Duration = Duration::from_millis(120);
 /// for each failure after, up to [`MIGRATE_RETRY_MOST`].
 const MIGRATE_RETRY: Duration = Duration::from_secs(5);
 const MIGRATE_RETRY_MOST: Duration = Duration::from_secs(60);
+/// The most sessions one step of [`Past::redact_batch`] looks at, in the
+/// same time a batch of the move may hold the writer.
+const REDACT_BATCH: usize = 64;
 /// How long a session its node could not read whole waits before it is
 /// asked for again: this, doubled for each try, up to `RETRY_MOST`.
 const RETRY_FIRST_MS: i64 = 60_000;
@@ -202,7 +212,10 @@ const RETRIES: &str = "SELECT source, id, body_tries, coalesce(body_tried_at, 0)
 /// that was and when last.
 /// `indexed_v2`: its words are in [`WORDS_V2`] (written since, or moved
 /// there by [`Past::migrate_v2_batch`]).
-const BODY_COLUMNS: [(&str, &str); 7] = [
+/// `redacted_of`: the version whose title, first message and words are kept
+/// with their secrets redacted ([`Past::redact_batch`]). A version an older
+/// hub wrote since is not it, so is redacted in its turn.
+const BODY_COLUMNS: [(&str, &str); 8] = [
     ("body", "ALTER TABLE session ADD COLUMN body INTEGER"),
     ("body_next", "ALTER TABLE session ADD COLUMN body_next INTEGER NOT NULL DEFAULT 0"),
     ("body_error", "ALTER TABLE session ADD COLUMN body_error TEXT"),
@@ -210,7 +223,20 @@ const BODY_COLUMNS: [(&str, &str); 7] = [
     ("body_tries", "ALTER TABLE session ADD COLUMN body_tries INTEGER NOT NULL DEFAULT 0"),
     ("body_tried_at", "ALTER TABLE session ADD COLUMN body_tried_at INTEGER"),
     ("indexed_v2", "ALTER TABLE session ADD COLUMN indexed_v2 INTEGER NOT NULL DEFAULT 0"),
+    ("redacted_of", "ALTER TABLE session ADD COLUMN redacted_of INTEGER"),
 ];
+
+/// The sessions whose row and words may still hold a secret, newest first.
+/// Made by the first step that redacts them, never while the store opens
+/// (on a large store it reads every session), then kept, empty.
+const UNREDACTED_INDEX: &str = "CREATE INDEX IF NOT EXISTS session_unredacted ON session (changed DESC) WHERE redacted_of IS NOT version";
+/// Whether any is left, by [`UNREDACTED_INDEX`].
+const UNREDACTED: &str = "SELECT 1 FROM session INDEXED BY session_unredacted WHERE redacted_of IS NOT version LIMIT 1";
+/// `past_meta`'s key for the rules the store was redacted by, and what they
+/// are now: raised when [`pill_record::redact`] learns to find more, it has
+/// every session looked at again.
+const REDACT_RULES: &str = "redact_rules";
+const REDACT_RULES_NOW: &str = "1";
 
 /// A session from a node that sends no entries: it holds nothing back.
 const NO_BODY: i64 = -1;
@@ -325,6 +351,9 @@ pub struct Past {
     /// dropped yet ([`V2_READY`] `'1'`): emptied and dropped a step at a
     /// time by [`Past::migrate_v2_batch`] ([`Past::retire_legacy`]).
     legacy_left: AtomicBool,
+    /// Sessions kept before may still hold a secret in their row or words
+    /// ([`Past::redact_batch`]).
+    unredacted: AtomicBool,
     /// Set when the store is let go: the background migration stops.
     stop: Arc<AtomicBool>,
     /// Nodes whose sessions sent alone before were asked for again since the
@@ -487,9 +516,10 @@ pub fn strip_harness_scaffolding(text: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Owned(out)
 }
 
-/// A session's first message as [`WORDS_V2`] holds it.
+/// A session's first message as [`WORDS_V2`] holds it: its secrets redacted
+/// before it is cut, so none is cut in half.
 fn first_indexed(first: &str) -> String {
-    head(strip_harness_scaffolding(first).trim(), FIRST_INDEXED).to_owned()
+    head(strip_harness_scaffolding(&safe(first)).trim(), FIRST_INDEXED).to_owned()
 }
 
 /// What of an entry is searched, in the index from before [`WORDS_V2`]:
@@ -584,12 +614,18 @@ fn entry_words(conn: &Connection, n: i64, legacy: bool) -> Result<EntryWords, St
     Ok(out)
 }
 
-/// Session `n`'s words in [`WORDS_V2`], in place of any there.
+/// `text` with its secrets redacted, as the store keeps it.
+fn safe(text: &str) -> std::borrow::Cow<'_, str> {
+    pill_record::redact::secrets(text)
+}
+
+/// Session `n`'s words in [`WORDS_V2`], in place of any there, their
+/// secrets redacted.
 fn put_v2(conn: &Connection, n: i64, title: &str, first: &str, said: &str, detail: &str) -> Result<(), String> {
     conn.prepare_cached("DELETE FROM session_words_v2 WHERE rowid = ?1").map_err(sql)?.execute(params![n]).map_err(sql)?;
     conn.prepare_cached("INSERT INTO session_words_v2 (rowid, title, first, said, detail) VALUES (?1, ?2, ?3, ?4, ?5)")
         .map_err(sql)?
-        .execute(params![n, title, first, said, detail])
+        .execute(params![n, safe(title), safe(first), safe(said), safe(detail)])
         .map_err(sql)?;
     Ok(())
 }
@@ -720,17 +756,19 @@ impl Past {
     /// index from before, moves them to [`WORDS_V2`] in the background, a
     /// batch at a time ([`Past::migrate_v2_batch`]): it opens at once
     /// however many sessions it holds, and searches read the index from
-    /// before until the move is done.
+    /// before until the move is done. Beside it, secrets kept before are
+    /// redacted ([`Past::redact_batch`]).
     pub fn open(path: &Path) -> Result<Arc<Past>, String> {
         let past = Self::open_without_background_migration(path)?;
-        if !past.v2_ready.load(Ordering::Acquire) || past.legacy_left.load(Ordering::Acquire) {
+        if !past.v2_ready.load(Ordering::Acquire) || past.legacy_left.load(Ordering::Acquire) || past.unredacted.load(Ordering::Acquire) {
             Self::migrate_in_background(&past);
         }
         Ok(past)
     }
 
     /// [`Past::open`] with no migration running by itself: whoever opens it
-    /// moves the sessions with [`Past::migrate_v2_batch`].
+    /// moves the sessions with [`Past::migrate_v2_batch`], and redacts them
+    /// with [`Past::redact_batch`].
     pub fn open_without_background_migration(path: &Path) -> Result<Arc<Past>, String> {
         let at = |err: rusqlite::Error| format!("{}: {err}", path.display());
         let mut conn = Connection::open(path).map_err(at)?;
@@ -823,6 +861,13 @@ impl Past {
         } else {
             false
         };
+        // Whether every session kept is redacted by the rules as they are:
+        // one look-up, by the index the first step makes.
+        let by_rules: Option<String> = tx.query_row("SELECT v FROM past_meta WHERE k = ?1", [REDACT_RULES], |r| r.get(0)).optional().map_err(at)?;
+        let unredacted = by_rules.as_deref() != Some(REDACT_RULES_NOW) || {
+            tx.execute_batch(UNREDACTED_INDEX).map_err(at)?;
+            tx.prepare(UNREDACTED).and_then(|mut q| q.exists([])).map_err(at)?
+        };
         tx.commit().map_err(at)?;
         // Reads keep more of the index in memory, and sort in memory.
         conn.execute_batch("PRAGMA cache_size = -65536; PRAGMA temp_store = MEMORY;").map_err(at)?;
@@ -846,6 +891,7 @@ impl Past {
             reader: Mutex::new(Reader { conn: reader, v2: ready, vocab_v2: ready }),
             v2_ready: AtomicBool::new(ready),
             legacy_left: AtomicBool::new(ready && legacy_left),
+            unredacted: AtomicBool::new(unredacted),
             stop: Arc::new(AtomicBool::new(false)),
             sending_bodies: Mutex::new(Default::default()),
             pages: Mutex::new(HashMap::new()),
@@ -853,8 +899,9 @@ impl Past {
         }))
     }
 
-    /// Moves the sessions to [`WORDS_V2`] a batch at a time, pausing
-    /// between, until every one is there. Holds the store only weakly, so
+    /// Redacts the sessions kept before ([`Past::redact_batch`]) and moves
+    /// them to [`WORDS_V2`], a batch of each at a time, pausing between,
+    /// until every one is done. Holds the store only weakly, so
     /// letting the store go stops it (as does its stop flag).
     fn migrate_in_background(past: &Arc<Past>) {
         let weak = Arc::downgrade(past);
@@ -866,14 +913,19 @@ impl Past {
                     return;
                 }
                 let Some(past) = weak.upgrade() else { return };
-                let pause = match past.migrate_v2_batch(MIGRATE_BATCH) {
-                    Ok(progress) if progress.ready => return,
-                    Ok(_) => {
+                // Each goes on whether or not the other fails.
+                let redacted = past.redact_batch(REDACT_BATCH).map_err(|err| format!("redacting secrets in Memory's past sessions: {err}"));
+                let moved = past.migrate_v2_batch(MIGRATE_BATCH).map(|progress| progress.ready).map_err(|err| format!("moving Memory's past sessions to the new index: {err}"));
+                let pause = match (redacted, moved) {
+                    (Ok(true), Ok(true)) => return,
+                    (Ok(_), Ok(_)) => {
                         retry = MIGRATE_RETRY;
                         MIGRATE_PAUSE
                     }
-                    Err(err) => {
-                        eprintln!("pill-hub: moving Memory's past sessions to the new index (again in {} s): {err}", retry.as_secs());
+                    (redacted, moved) => {
+                        for err in [redacted.err(), moved.err()].into_iter().flatten() {
+                            eprintln!("pill-hub: {err} (again in {} s)", retry.as_secs());
+                        }
                         let pause = retry;
                         retry = (retry * 2).min(MIGRATE_RETRY_MOST);
                         pause
@@ -884,7 +936,7 @@ impl Past {
             }
         });
         if let Err(err) = spawned {
-            eprintln!("pill-hub: Memory's past sessions cannot be moved to the new index in the background: {err}");
+            eprintln!("pill-hub: Memory's past sessions cannot be redacted and moved to the new index in the background: {err}");
         }
     }
 
@@ -1027,6 +1079,84 @@ impl Past {
         Ok(true)
     }
 
+    /// Redacts the secrets of up to `batch` sessions kept before the store
+    /// redacted them as they came ([`Past::take`]), the newest first, in one
+    /// transaction: in the row's title and first message, and in the words
+    /// of whichever index holds them. As many as fit in [`MIGRATE_BUDGET`],
+    /// one at least; whether none is left. One looked at already is not
+    /// looked at again, by this hub or after a restart, unless an older hub
+    /// wrote it since or the rules changed ([`REDACT_RULES_NOW`]).
+    pub fn redact_batch(&self, batch: usize) -> Result<bool, String> {
+        if !self.unredacted.load(Ordering::Acquire) {
+            return Ok(true);
+        }
+        let mut conn = self.conn();
+        let began = std::time::Instant::now();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(sql)?;
+        let by_rules: Option<String> = tx.query_row("SELECT v FROM past_meta WHERE k = ?1", [REDACT_RULES], |r| r.get(0)).optional().map_err(sql)?;
+        if by_rules.as_deref() != Some(REDACT_RULES_NOW) {
+            tx.execute_batch("UPDATE session SET redacted_of = NULL WHERE redacted_of IS NOT NULL;").map_err(sql)?;
+            tx.execute("INSERT OR REPLACE INTO past_meta (k, v) VALUES (?1, ?2)", [REDACT_RULES, REDACT_RULES_NOW]).map_err(sql)?;
+        }
+        tx.execute_batch(UNREDACTED_INDEX).map_err(sql)?;
+        let legacy = has_table(&tx, "session_words").map_err(sql)?;
+        let picked: Vec<(i64, String)> = tx
+            .prepare_cached("SELECT n, row FROM session INDEXED BY session_unredacted WHERE redacted_of IS NOT version ORDER BY changed DESC LIMIT ?1")
+            .and_then(|mut q| q.query_map(params![batch as i64], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>())
+            .map_err(sql)?;
+        for (at, (n, row)) in picked.iter().enumerate() {
+            if at > 0 && began.elapsed() >= MIGRATE_BUDGET {
+                break;
+            }
+            Self::redact_one(&tx, *n, row, legacy)?;
+        }
+        let left = tx.prepare_cached(UNREDACTED).and_then(|mut q| q.exists([])).map_err(sql)?;
+        tx.commit().map_err(sql)?;
+        // Under the writer's lock still: nothing unredacted comes after.
+        self.unredacted.store(left, Ordering::Release);
+        Ok(!left)
+    }
+
+    /// Redacts session `n`, whose row is `row`, and says so. Only what
+    /// changes is written.
+    fn redact_one(tx: &Transaction<'_>, n: i64, row: &str, legacy: bool) -> Result<(), String> {
+        // As JSON, not as a `SessionRow`: what another version of the hub
+        // keeps in it stays.
+        if let Ok(mut fields) = serde_json::from_str::<serde_json::Value>(row) {
+            let mut changed = false;
+            for name in ["title", "first"] {
+                if let Some(serde_json::Value::String(text)) = fields.get_mut(name) {
+                    if let std::borrow::Cow::Owned(redacted) = safe(text) {
+                        (*text, changed) = (redacted, true);
+                    }
+                }
+            }
+            if changed {
+                tx.prepare_cached("UPDATE session SET row = ?2 WHERE n = ?1").map_err(sql)?.execute(params![n, fields.to_string()]).map_err(sql)?;
+            }
+        }
+        type Words = [Option<String>; 4];
+        let words = |query: &str| -> Result<Option<Words>, String> {
+            tx.prepare_cached(query).map_err(sql)?.query_row(params![n], |r| Ok([r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?])).optional().map_err(sql)
+        };
+        let holds = |words: &Words| words.iter().flatten().any(|text| matches!(safe(text), std::borrow::Cow::Owned(_)));
+        if let Some(kept) = words("SELECT title, first, said, detail FROM session_words_v2 WHERE rowid = ?1")?.filter(holds) {
+            let [title, first, said, detail] = kept.map(Option::unwrap_or_default);
+            put_v2(tx, n, &title, &first, &said, &detail)?;
+        }
+        if legacy {
+            if let Some(kept) = words("SELECT title, first, body, NULL FROM session_words WHERE rowid = ?1")?.filter(holds) {
+                let [title, first, body, _] = kept.map(Option::unwrap_or_default);
+                tx.prepare_cached("UPDATE session_words SET title = ?2, first = ?3, body = ?4 WHERE rowid = ?1")
+                    .map_err(sql)?
+                    .execute(params![n, safe(&title), safe(&first), safe(&body)])
+                    .map_err(sql)?;
+            }
+        }
+        tx.prepare_cached("UPDATE session SET redacted_of = version WHERE n = ?1").map_err(sql)?.execute(params![n]).map_err(sql)?;
+        Ok(())
+    }
+
     fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -1061,7 +1191,9 @@ impl Past {
     /// above the one the hub holds for that session; entries only when they
     /// are of the version the hub holds and go on from where the last left
     /// off, or from the entries of the version they name as their base. The
-    /// source's version is the highest the hub has taken.
+    /// source's version is the highest the hub has taken. A row's title and
+    /// first message, and every word indexed, are kept with their secrets
+    /// redacted.
     pub fn take(&self, node: &NodeId, frame: &SessionsFrame) -> Result<Taken, String> {
         let mut conn = self.conn();
         // Read under the writer's lock: the migration's last batch changes
@@ -1083,10 +1215,10 @@ impl Past {
                 .map_err(sql)?;
             let mut put = tx
                 .prepare_cached(
-                    "INSERT INTO session (node, source, id, version, removed, row, changed, body, body_error, indexed_v2)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, 1)
+                    "INSERT INTO session (node, source, id, version, removed, row, changed, body, body_error, indexed_v2, redacted_of)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, 1, ?4)
                      ON CONFLICT (node, source, id) DO UPDATE SET version = excluded.version, removed = excluded.removed,
-                     row = excluded.row, changed = excluded.changed, body = excluded.body, body_error = NULL, indexed_v2 = 1 RETURNING n",
+                     row = excluded.row, changed = excluded.changed, body = excluded.body, body_error = NULL, indexed_v2 = 1, redacted_of = excluded.redacted_of RETURNING n",
                 )
                 .map_err(sql)?;
             let mut said_v2 = tx.prepare_cached("SELECT said, detail FROM session_words_v2 WHERE rowid = ?1").map_err(sql)?;
@@ -1137,6 +1269,7 @@ impl Past {
                         forget_entries.execute(params![n]).map_err(sql)?;
                     }
                 }
+                let row = &SessionRow { title: safe(&row.title).into_owned(), first: safe(&row.first).into_owned(), ..row.clone() };
                 let text = serde_json::to_string(row).map_err(|err| err.to_string())?;
                 let whole = if row.removed { None } else { body_of_new };
                 let n: i64 = put
@@ -1147,7 +1280,7 @@ impl Past {
                     if legacy {
                         tx.prepare_cached("INSERT INTO session_words (rowid, title, first, body) VALUES (?1, ?2, ?3, ?4)")
                             .map_err(sql)?
-                            .execute(params![n, row.title, row.first, body])
+                            .execute(params![n, row.title, row.first, safe(&body)])
                             .map_err(sql)?;
                     }
                 }
@@ -1251,7 +1384,7 @@ impl Past {
         let updated = tx
             .prepare_cached("UPDATE session_words_v2 SET said = ?2, detail = ?3 WHERE rowid = ?1")
             .map_err(sql)?
-            .execute(params![n, words.said, words.detail])
+            .execute(params![n, safe(&words.said), safe(&words.detail)])
             .map_err(sql)?;
         if updated == 0 {
             // Its row came before the store kept the new index, and has not
@@ -1264,7 +1397,7 @@ impl Past {
             put_v2(tx, n, &title, &first_indexed(&first), &words.said, &words.detail)?;
         }
         if let Some(body) = &words.body {
-            tx.prepare_cached("UPDATE session_words SET body = ?2 WHERE rowid = ?1").map_err(sql)?.execute(params![n, body]).map_err(sql)?;
+            tx.prepare_cached("UPDATE session_words SET body = ?2 WHERE rowid = ?1").map_err(sql)?.execute(params![n, safe(body)]).map_err(sql)?;
         }
         tx.prepare_cached("UPDATE session SET body = ?2, body_tries = 0, body_tried_at = NULL, indexed_v2 = 1 WHERE n = ?1")
             .map_err(sql)?
@@ -1363,8 +1496,16 @@ impl Past {
         tx.commit().map_err(sql)
     }
 
+    /// A session as it is given back: its title and first message redacted
+    /// here too, for one [`Past::redact_batch`] has not come to yet.
     fn held(node: String, source: String, row: String, ingested: bool, snippet: Option<String>) -> Option<Held> {
-        Some(Held { node: NodeId::parse(&node).ok()?, source, row: serde_json::from_str(&row).ok()?, ingested, snippet, relevance: None, thread: None })
+        let mut row: SessionRow = serde_json::from_str(&row).ok()?;
+        for text in [&mut row.title, &mut row.first] {
+            if let std::borrow::Cow::Owned(redacted) = safe(text) {
+                *text = redacted;
+            }
+        }
+        Some(Held { node: NodeId::parse(&node).ok()?, source, row, ingested, snippet, relevance: None, thread: None })
     }
 
     /// One session, removed or not.
@@ -1586,7 +1727,7 @@ impl Past {
             .map_err(sql)?;
         Ok(found.and_then(|(title, said)| {
             let said = said.filter(|s| !s.trim().is_empty())?;
-            Some((title.unwrap_or_default(), said))
+            Some((safe(&title.unwrap_or_default()).into_owned(), said))
         }))
     }
 
@@ -4133,5 +4274,164 @@ mod tests {
         let alone_still: i64 = past.conn().query_row("SELECT count(*) FROM session WHERE node = ?1 AND body = ?2", params![node.as_str(), NO_BODY], |r| r.get(0)).unwrap();
         assert_eq!(alone_still, 1, "nothing written by the repeat");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A synthetic login as someone pastes it to open a session, and its
+    /// password.
+    const PASTED: &str = "Proxmox https://192.0.2.10:8006 user: root@pam pass: Kestrel77 heron rack";
+    const PASTED_PASSWORD: &str = "Kestrel77";
+
+    /// Everything the store holds of its sessions but their entries (which
+    /// stay as they were said).
+    fn kept(past: &Past) -> String {
+        let conn = past.conn();
+        let mut out = String::new();
+        let mut queries = vec!["SELECT row FROM session", "SELECT title || ' ' || first || ' ' || said || ' ' || detail FROM session_words_v2"];
+        if has_table(&conn, "session_words").unwrap() {
+            queries.push("SELECT title || ' ' || first || ' ' || body FROM session_words");
+        }
+        for query in queries {
+            for text in conn.prepare(query).unwrap().query_map([], |r| r.get::<_, String>(0)).unwrap() {
+                out.push_str(&text.unwrap());
+                out.push('\n');
+            }
+        }
+        out
+    }
+
+    /// The store as an older hub left it: `text` as the title, the first
+    /// message and the words of every session, and none said redacted.
+    fn as_an_older_hub_kept(past: &Past, text: &str) {
+        let conn = past.conn();
+        conn.execute("UPDATE session SET row = json_set(row, '$.title', ?1, '$.first', ?1, '$.later', 'kept'), redacted_of = NULL", [text]).unwrap();
+        conn.execute("UPDATE session_words_v2 SET title = ?1, first = ?1, said = ?1, detail = ?1", [text]).unwrap();
+        conn.execute("DELETE FROM past_meta WHERE k = ?1", [REDACT_RULES]).unwrap();
+        conn.execute_batch("DROP INDEX IF EXISTS session_unredacted;").unwrap();
+    }
+
+    fn found(past: &Past, words: &str) -> usize {
+        past.find(words, None, None, 10).unwrap().len()
+    }
+
+    #[test]
+    fn a_password_in_a_title_or_first_message_is_never_kept_or_found() {
+        let dir = scratch("redact-take");
+        let past = Past::open_without_background_migration(&dir.join("sessions.db")).unwrap();
+        let node: NodeId = IdGen::new().id(1);
+        let tool = PastEntry { tool: Some("Bash".into()), input: Some(format!("sshpass -p {PASTED_PASSWORD} ssh root@192.0.2.10")), ..PastEntry::default() };
+        let mut whole = body("a", 1, 0, &[PASTED], true);
+        whole.entries.push(tool);
+        past.take(&node, &frame("s", vec![row("a", 1, PASTED, PASTED, 10)], vec![whole])).unwrap();
+        assert!(!kept(&past).contains(PASTED_PASSWORD), "{}", kept(&past));
+        assert_eq!(found(&past, PASTED_PASSWORD), 0, "not found by its password");
+        assert_eq!((found(&past, "heron rack"), found(&past, "192.0.2.10"), found(&past, "sshpass")), (1, 1, 1), "found by the rest");
+        let held = past.row(&node, "s", "a").unwrap();
+        assert_eq!(held.row.title, PASTED.replace(PASTED_PASSWORD, "[redacted]"));
+        assert_eq!(held.row.first, held.row.title);
+        // The session itself is as it was.
+        assert_eq!(texts(&past.kept_page(&node, "s", "a", 0, None).unwrap())[0], PASTED);
+        // A newer version, its entries not in yet: what the last one said is
+        // kept, and still says none.
+        past.take(&node, &frame("s", vec![row("a", 2, "Heron rack", PASTED, 20)], Vec::new())).unwrap();
+        assert!(!kept(&past).contains(PASTED_PASSWORD));
+        assert_eq!((found(&past, PASTED_PASSWORD), found(&past, "sshpass")), (0, 1));
+        // A node that sends no entries.
+        past.take(&node, &SessionsFrame { source: "t".into(), rows: vec![row("b", 1, PASTED, PASTED, 30)], bodies: None }).unwrap();
+        assert!(!kept(&past).contains(PASTED_PASSWORD));
+        // Nothing of these is left for the background.
+        while !past.redact_batch(64).unwrap() {}
+        let left: i64 = past.conn().query_row("SELECT count(*) FROM session WHERE redacted_of IS NOT version", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_password_past_what_is_indexed_of_a_first_message_is_never_cut_in_half() {
+        for at in FIRST_INDEXED - 40..FIRST_INDEXED + 4 {
+            let first = format!("{} password: Kestrel77-Heron-4417", "a".repeat(at - 20));
+            assert!(!first_indexed(&first).contains("Kes"), "{at}");
+        }
+    }
+
+    #[test]
+    fn passwords_kept_before_are_redacted_once_in_batches() {
+        let dir = scratch("redact-before");
+        let path = dir.join("sessions.db");
+        let node: NodeId = IdGen::new().id(1);
+        let past = Past::open_without_background_migration(&path).unwrap();
+        let rows: Vec<SessionRow> = (0..5).map(|n| row(&format!("s{n}"), 1, "t", "f", n)).collect();
+        let bodies = (0..5).map(|n| body(&format!("s{n}"), 1, 0, &[PASTED], true)).collect();
+        past.take(&node, &frame("s", rows, bodies)).unwrap();
+        as_an_older_hub_kept(&past, PASTED);
+        drop(past);
+
+        let past = Past::open_without_background_migration(&path).unwrap();
+        assert_eq!(found(&past, PASTED_PASSWORD), 5, "not redacted while it opens");
+        for held in past.find("", None, None, 10).unwrap() {
+            assert!(!held.row.title.contains(PASTED_PASSWORD) && !held.row.first.contains(PASTED_PASSWORD), "never shown meanwhile");
+        }
+        assert!(!past.said_text(&node, "s", "s0").unwrap().unwrap().0.contains(PASTED_PASSWORD));
+        assert!(!past.redact_batch(2).unwrap());
+        assert_eq!(found(&past, PASTED_PASSWORD), 3, "the first two");
+        let shown = past.row(&node, "s", "s4").unwrap().row;
+        assert_eq!(shown.title, PASTED.replace(PASTED_PASSWORD, "[redacted]"));
+        // Let go partway: goes on where it was.
+        drop(past);
+        let past = Past::open_without_background_migration(&path).unwrap();
+        while !past.redact_batch(2).unwrap() {}
+        assert!(!kept(&past).contains(PASTED_PASSWORD), "{}", kept(&past));
+        assert_eq!((found(&past, PASTED_PASSWORD), found(&past, "heron rack")), (0, 5));
+        let later: i64 = past.conn().query_row("SELECT count(*) FROM session WHERE json_extract(row, '$.later') = 'kept'", [], |r| r.get(0)).unwrap();
+        assert_eq!(later, 5, "the rest of a row stays");
+        assert_eq!(past.versions(&node), vec![SourceHave { source: "s".into(), version: 1 }], "no session is asked for again");
+        // Done: again, nothing is written, nor after another start.
+        let writes = |past: &Past| past.conn().total_changes();
+        let before = writes(&past);
+        assert!(past.redact_batch(64).unwrap());
+        assert_eq!(writes(&past), before);
+        drop(past);
+        let past = Past::open_without_background_migration(&path).unwrap();
+        assert!(!past.unredacted.load(Ordering::Acquire));
+        // An older hub writes a session's next version: that one is done again.
+        let raw = serde_json::to_string(&row("s1", 2, PASTED, PASTED, 50)).unwrap();
+        past.conn().execute("UPDATE session SET version = 2, row = ?1 WHERE id = 's1'", [raw]).unwrap();
+        drop(past);
+        let past = Past::open(&path).unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while past.unredacted.load(Ordering::Acquire) {
+            assert!(std::time::Instant::now() < until, "never redacted in the background");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!kept(&past).contains(PASTED_PASSWORD));
+        assert_eq!(integrity(&past), "ok");
+        drop(past);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A store still on the index from before: redacted there, and in the
+    /// new one as its sessions move, in either order.
+    #[test]
+    fn passwords_in_the_index_from_before_are_redacted_there_and_as_they_move() {
+        for redact_first in [true, false] {
+            let dir = scratch(&format!("redact-legacy-{redact_first}"));
+            let path = dir.join("sessions.db");
+            let node: NodeId = IdGen::new().id(1);
+            let from_body = LegacySession { body: Some(PASTED.into()), ..LegacySession::new("b", PASTED, Vec::new()) };
+            legacy_store(&path, &node, &[LegacySession::new("a", PASTED, vec![said(PASTED)]), from_body]);
+            let past = Past::open_without_background_migration(&path).unwrap();
+            assert_eq!(found(&past, PASTED_PASSWORD), 2);
+            if redact_first {
+                while !past.redact_batch(1).unwrap() {}
+                assert!(!past.v2_ready() && !kept(&past).contains(PASTED_PASSWORD));
+                assert_eq!((found(&past, PASTED_PASSWORD), found(&past, "heron rack")), (0, 2), "in the index from before");
+            }
+            while !past.migrate_v2_batch(1).unwrap().ready {}
+            assert_eq!((found(&past, PASTED_PASSWORD), found(&past, "heron rack")), (0, 2), "in the new one");
+            while !past.redact_batch(1).unwrap() {}
+            assert!(!kept(&past).contains(PASTED_PASSWORD));
+            assert_eq!(integrity(&past), "ok");
+            drop(past);
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 }

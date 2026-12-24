@@ -17,11 +17,16 @@
 //! - a value given to a password, secret, token or key (`password: …`,
 //!   `DB_PASSWORD=…`, `api_key = "…"`) → its name kept, the value
 //!   `[redacted]`;
+//! - a login as people write it down (`**Password:** …`, `pass: …`, `the
+//!   password is …`, `root / …` beside a host, `https://user:…@host`) →
+//!   its password `[redacted]` ([`logins`]);
 //! - a card number (13 to 19 digits, in groups or not, that passes the
 //!   Luhn check and starts as a card does, 2 to 6) → `****` and its last
 //!   four digits.
 
 use std::borrow::Cow;
+
+mod logins;
 
 /// What a redacted token reads as.
 pub const TOKEN: &str = "[redacted token]";
@@ -38,6 +43,9 @@ pub fn secrets(text: &str) -> Cow<'_, str> {
     }
     let out = pem_blocks(text);
     let out = tokens(&out);
+    // Before the assignments: they take a login's user for its value, and
+    // stop at a mark inside a password.
+    let out = logins::logins(&out);
     let out = assignments(&out);
     let out = cards(&out);
     if out == text {
@@ -58,7 +66,7 @@ fn could_hold(text: &str) -> bool {
     if TOKEN_PREFIXES.iter().any(|(prefix, _)| lower.contains(&prefix.to_ascii_lowercase())) {
         return true;
     }
-    if LONG_NAMES.iter().chain(SHORT_NAMES).any(|name| lower.contains(name)) {
+    if LONG_NAMES.iter().chain(SHORT_NAMES).any(|name| lower.contains(name)) || logins::could_hold(&lower) {
         return true;
     }
     let mut run = 0usize;
@@ -873,6 +881,147 @@ mod tests {
         assert_eq!(secrets("passphrase: \"correct horse battery staple\""), format!("passphrase: \"{VALUE}\""));
     }
 
+    /// A login's password goes however people write it down, and only it:
+    /// each text with its password, `{}` where that is.
+    #[test]
+    fn a_logins_password_is_redacted_however_it_is_written() {
+        for (text, password) in [
+            // `pass` and `pw`.
+            ("pass: Kestrel77", "Kestrel77"),
+            ("pass=dragonfly", "dragonfly"),
+            ("DB_PASS=kestrel", "kestrel"),
+            ("PW: K3strel!x", "K3strel!x"),
+            ("pass: \"dragonfly\"", "dragonfly"),
+            // Markdown around the label, the mark or the value.
+            ("**Password**: kestrel", "kestrel"),
+            ("**Password:** kestrel", "kestrel"),
+            ("- **Password:** `kestrel`", "kestrel"),
+            ("__Password:__ kestrel", "kestrel"),
+            ("*Password*: **kestrel77**", "kestrel77"),
+            ("`password`: kestrel", "kestrel"),
+            ("password: `kestrel heron`", "kestrel heron"),
+            ("**Pass:** Kestrel77", "Kestrel77"),
+            ("**Token**: a1b2c3d4e5f6g7", "a1b2c3d4e5f6g7"),
+            ("| Password | Kestrel77 |", "Kestrel77"),
+            ("Password (root): kestrel", "kestrel"),
+            ("Password:\nKestrel77\nnext", "Kestrel77"),
+            // JSON inside JSON, and typographic quotes.
+            ("{\\\"password\\\":\\\"kestrel\\\"}", "kestrel"),
+            ("password: “kestrel heron”", "“kestrel heron”"),
+            // Marks inside a password, past its first few characters.
+            ("Password: K,3;st&rel", "K,3;st&rel"),
+            // Sentences.
+            ("the password is Kestrel77", "Kestrel77"),
+            ("the password is Kestrel77.", "Kestrel77"),
+            ("password is now `Kestrel77`, thanks", "Kestrel77"),
+            ("The password for the gateway is Kestrel77", "Kestrel77"),
+            ("password for root: Kestrel77", "Kestrel77"),
+            ("Password - Kestrel77", "Kestrel77"),
+            ("my password was 48151623", "48151623"),
+            // A user name and its password.
+            ("username root password Kestrel77", "Kestrel77"),
+            ("user: root, pass: dragonfly", "dragonfly"),
+            ("username: ops password: dragonfly", "dragonfly"),
+            ("login: root / Kestrel77!", "Kestrel77!"),
+            ("creds: root / kestrel", "kestrel"),
+            ("creds root:Kestrel77", "Kestrel77"),
+            ("username: ops Kestrel77", "Kestrel77"),
+            ("Proxmox https://192.0.2.10:8006 root Kestrel77!", "Kestrel77!"),
+            ("Proxmox https://pve.example.com:8006 root@pam Kestrel77", "Kestrel77"),
+            ("set up 192.0.2.10 root:K3strel-Heron please", "K3strel-Heron"),
+            ("192.0.2.10 | root | Kestrel77 | rack 4", "Kestrel77"),
+            // Addresses.
+            ("https://ops:kestrel@pve.example.com:8006/x", "kestrel"),
+            ("postgres://app:K3s@trel@db.example.com/app", "K3s@trel"),
+            ("clone https://ops:kes/trel@git.example.com/a.git", "kes/trel"),
+            ("redis://:kestrel@localhost:6379", "kestrel"),
+            ("https://a1b2c3d4e5f6a7@git.example.com/a.git", "a1b2c3d4e5f6a7"),
+            ("root:Kestrel77@192.0.2.10", "Kestrel77"),
+            // Commands.
+            ("Password:\u{a0}kestrel", "\u{a0}kestrel"),
+            ("password for a\u{a0}host is Kestrel77", "Kestrel77"),
+            ("sshpass -p kestrel ssh root@192.0.2.10", "kestrel"),
+            ("sshpass -p 'kestrel heron' ssh root@192.0.2.10", "kestrel heron"),
+            ("curl -sk -u ops:kestrel https://192.0.2.10/api", "kestrel"),
+            ("mysql --password Kestrel77 app", "Kestrel77"),
+        ] {
+            assert_eq!(text.matches(password).count(), 1, "one place to look: {text}");
+            let safe = text.replace(password, VALUE);
+            assert_eq!(secrets(text), safe, "{text}");
+            assert_eq!(secrets(&safe), safe, "once redacted, left as it is");
+        }
+        // The title of a session that opened with a pasted sheet.
+        let title = "Proxmox: https://192.0.2.10:8006 - user: root@pam - pass: Kestrel77! - set up a VM";
+        assert_eq!(secrets(title), format!("Proxmox: https://192.0.2.10:8006 - user: root@pam - pass: {VALUE} - set up a VM"));
+        // `credentials:` gives a login: neither half of it stays.
+        let out = secrets("credentials: root / kestrel");
+        assert!(!out.contains("kestrel"), "{out}");
+    }
+
+    #[test]
+    fn words_about_passwords_and_logins_are_kept() {
+        for prose in [
+            "the password is required",
+            "The password is stored in the vault, never in chat",
+            "password is case-sensitive and must be 16-character or more",
+            "the password is SHA256-hashed",
+            "password reset-2026 runbook",
+            "the password manager opened thr_01JD0000000000000000000001",
+            "the password for the gateway: rotate it",
+            "| Password | Required | The account's own |",
+            "pass: 128, fail: 0",
+            "tests pass=128 fail=0",
+            "pass: true",
+            "Pass: the salt",
+            "all checks pass on main 3f9c2ab",
+            "we pass abc12345 to the hook",
+            "let pass = compute(a1);",
+            "All pass: `app-v0.1.9.tar.gz` and `run_args2`",
+            "Must still pass: `run_args2`",
+            "x.pass ? \"PASS\" : \"FAIL\"",
+            "if password == \"\" { return }",
+            "`EXAMPLE_API_KEY`: the member's key",
+            "| Credential | `authenticated` | Check |",
+            "fn ask(access_token: &str) {",
+            "reads a token: `s3 presign` and more",
+            "see https://example.com CapabilityTier::Admin, &[\"run2x\"]",
+            "opens `/login?token=` and 8 to 256 of `A-Za-z0-9`",
+            "--password \"$notary_password\" --team",
+            "pwd: /home/ops/work2",
+            // Who said it, and what a user did.
+            "User: deploy 3f9c2ab to staging2x",
+            "User: see src/app2x.rs",
+            "the user opened itm_01JD0000000000000000000001",
+            "login: oauth or passkey",
+            "username / password sign-in",
+            "username and password are required",
+            "admin dashboard2x for the team",
+            "ssh root@192.0.2.10 deploy2prod",
+            "https://example.com/admin build2026x",
+            "root:x:0:0:root:/root:/bin/bash",
+            // Addresses with no login in them.
+            "https://registry.example.com:443/@scope/pkg2x",
+            "https://example.com/?from=ops@example.com",
+            "ssh://git@git.example.com/a.git",
+            "git@git.example.com:ops/repo2x.git",
+            "npm:react@18.2.0 and image:tag@sha256:ab12",
+            "mailto:ops2026@example.com",
+            "docker run -u 1000:1000 app",
+        ] {
+            assert_eq!(secrets(prose), prose, "{prose}");
+        }
+    }
+
+    #[test]
+    fn many_logins_read_the_text_once() {
+        for piece in ["root ", "root@pam ", "password for a ", "password (", "pass `", "://", "://a:b", "a@", "user: \"", "curl -u ", "é password "] {
+            let text = format!("https://192.0.2.10 {}", piece.repeat(500_000 / piece.len()));
+            let started = std::time::Instant::now();
+            let _ = secrets(&text);
+            assert!(started.elapsed() < std::time::Duration::from_secs(5), "{piece}: {:?}", started.elapsed());
+        }
+    }
+
     #[test]
     fn review_two_probes_are_redacted_and_dates_are_not_cards() {
         // A key escaped onto one line, as JSON and a `.env` hold it.
@@ -1226,6 +1375,16 @@ mod tests {
         prop::collection::vec(piece, 0..24).prop_map(|pieces| pieces.concat())
     }
 
+    /// Texts thick with what logins are written with.
+    fn loginish() -> impl Strategy<Value = String> {
+        let word = prop::sample::select(vec![
+            "password", "Password", "pass", "pw", "token", "user", "username", "login", "creds", "credentials", "root", "admin", "root@pam", "is", "was", "for", "now", "sshpass", "-p", "curl", "-u", "https://", "192.0.2.10", "localhost",
+            "@", "example.com", "Kestrel77!", "kestrel", "[redacted]", "é", "日本", "“", "”",
+        ]);
+        let mark = prop::sample::select(vec![" ", " ", ": ", ":", "=", " = ", " / ", "/", " | ", "|", "**", "*", "__", "`", "\"", "'", "\\\"", "(", ")", " - ", "->", "\n", "\t", ", ", ";", ".", "<", "\u{a0}"]);
+        prop::collection::vec((word, mark), 0..12).prop_map(|pieces| pieces.into_iter().flat_map(|(word, mark)| [word, mark]).collect())
+    }
+
     proptest! {
         #![proptest_config(ProptestConfig { cases: 4096, ..ProptestConfig::default() })]
 
@@ -1234,6 +1393,13 @@ mod tests {
         fn the_scanners_redact_what_they_always_did(text in secretish()) {
             prop_assert_eq!(tokens(&text), as_it_was::tokens(&text));
             prop_assert_eq!(assignments(&text), as_it_was::assignments(&text));
+        }
+
+        /// A password on its own line goes, whatever is written around it.
+        #[test]
+        fn a_labelled_password_goes_whatever_is_around_it(before in loginish(), after in loginish(), label in prop::sample::select(vec!["Password: ", "**Password:** ", "pass=", "root password is ", "`password`: "])) {
+            let out = secrets(&format!("{before}\n{label}Heron-4417x\n{after}")).into_owned();
+            prop_assert!(!out.contains("Heron-4417x"), "{}", out);
         }
 
         /// So is every name told apart as it was.

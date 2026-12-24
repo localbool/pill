@@ -252,6 +252,34 @@ async fn a_small_workspace_with_no_curated_tier_answers_from_passages_of_its_arc
     hub.stop().await;
 }
 
+/// An uploaded session that opened with a pasted login: Memory finds it by
+/// everything but its password, and never says that, searched, asked or read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_password_in_a_past_sessions_title_is_never_searched_or_read() {
+    let t0 = 1_900_000_000_000;
+    let Started { scratch, hub, member: _member, owner } = start("recall-m4-title-secret", t0).await;
+    let past = Past::open(&scratch.dir.join("past.db")).unwrap();
+    let pasted = "Proxmox https://192.0.2.10:8006 user: root@pam pass: Kestrel77 heron rack";
+    keep_said(&past, &node(), "/up", "sheet", pasted, t0 - DAY, &[pasted, "the root password is Kestrel77, keep the heron rack powered"]);
+    let me = Actor::Member { member: owner };
+    for query in ["heron rack", "Proxmox", "root password"] {
+        let found = read(&hub, Some(&past), t0, &me, "recall.search", json!({ "query": query, "project": "all" })).await;
+        assert_eq!(found["sessions"].as_array().unwrap().len(), 1, "{query}: {found}");
+        assert_eq!(found["sessions"][0]["title"], pasted.replace("Kestrel77", "[redacted]"), "{query}");
+        assert!(!found.to_string().contains("Kestrel77"), "{query}: {found}");
+    }
+    let by_password = read(&hub, Some(&past), t0, &me, "recall.search", json!({ "query": "Kestrel77", "project": "all" })).await;
+    assert!(by_password["sessions"].as_array().unwrap().is_empty(), "{by_password}");
+    let answer = read(&hub, Some(&past), t0, &me, "recall.ask", json!({ "question": "what is on the heron rack?", "project": "all" })).await;
+    assert_eq!(evidence_of_kind(&answer, "session").len(), 1, "{answer}");
+    assert!(!answer.to_string().contains("Kestrel77"), "{answer}");
+    let whole = read(&hub, Some(&past), t0, &me, "recall.read", json!({ "session": { "node": node().to_string(), "source": "/up", "id": "sheet" } })).await;
+    assert_eq!(whole["session"]["title"], pasted.replace("Kestrel77", "[redacted]"), "{whole}");
+    assert_eq!(whole["entries"].as_array().unwrap().len(), 2, "{whole}");
+    assert!(!whole.to_string().contains("Kestrel77") && whole.to_string().contains("keep the heron rack powered"), "{whole}");
+    hub.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rules_are_whole_and_a_long_wiki_page_is_its_outline_and_the_sections_that_bear() {
     let t0 = 1_900_000_000_000;
