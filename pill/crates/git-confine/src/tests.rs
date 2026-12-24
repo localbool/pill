@@ -568,7 +568,7 @@ mod real_git {
         std::fs::write(relative.join(".git/objects/info/alternates"), "../../../private/.git/objects\n").unwrap();
         let http = repo(&dir.0, "http");
         std::fs::write(http.join(".git/objects/info/http-alternates"), "http://127.0.0.1:1/objects\n").unwrap();
-        assert!(refused(&http, &["status"]).contains("another repository"));
+        assert!(refused(&http, &["status"]).contains("borrows objects"));
         let quoted = make("quoted");
         std::fs::write(quoted.join(".git/objects/info/alternates"), format!("\"{}\"\n", private.join(".git/objects").display())).unwrap();
         let linked = make("linked");
@@ -582,13 +582,135 @@ mod real_git {
         for own in [borrows, relative, quoted, linked, info] {
             assert!(git(&own, &show).status.success(), "plain git reads it: {}", own.display());
             let why = refused(&own, &show);
-            assert!(why.contains("another repository") || why.contains("leads out of"), "{why}");
+            assert!(why.contains("borrows objects") || why.contains("leads out of"), "{why}");
         }
-        // Its own, kept apart, are its own.
-        let apart = make("apart");
-        std::fs::create_dir_all(apart.join(".git/more/objects/pack")).unwrap();
-        std::fs::write(apart.join(".git/objects/info/alternates"), format!("{}\n../more/objects\n", apart.join(".git/more/objects").display())).unwrap();
-        assert!(run(&apart, &["log", "-1"]).0);
+    }
+
+    /// Nor by way of a folder of its own: git goes on from a borrowed folder
+    /// to those it borrows from, and through any link in it.
+    #[test]
+    fn a_borrowed_folder_of_its_own_does_not_lead_on_to_anothers_objects() {
+        let dir = Dir::new();
+        let private = repo(&dir.0, "private");
+        let theirs = private.join(".git/objects");
+        let secret = good(&private, &["rev-parse", "HEAD:f"]).trim().to_owned();
+        let show = ["cat-file", "blob", secret.as_str()];
+        let lends = |folder: &Path, to: &str| {
+            std::fs::create_dir_all(folder.join("info")).unwrap();
+            std::fs::write(folder.join("info/alternates"), to).unwrap();
+        };
+        let make = |name: &str, borrows: &str| {
+            let own = repo(&dir.0, name);
+            assert!(!git(&own, &show).status.success());
+            lends(&own.join(".git/objects"), borrows);
+            own
+        };
+        let far = format!("{}\n", theirs.display());
+        let two = make("two", "../x\n");
+        lends(&two.join(".git/x"), &far);
+        // The second of two, and past a comment.
+        let second = make("second", "../x\n# more\n../y\n");
+        std::fs::create_dir(second.join(".git/x")).unwrap();
+        lends(&second.join(".git/y"), &far);
+        // As many on as git follows.
+        let five = make("five", "../1\n");
+        for at in 1..5 {
+            lends(&five.join(format!(".git/{at}")), &format!("{}\n", five.join(format!(".git/{}", at + 1)).display()));
+        }
+        lends(&five.join(".git/5"), &far);
+        // Links in its hooks and modules are not looked for.
+        let mut all = vec![two, second, five];
+        for name in ["hooks", "modules"] {
+            let own = make(name, &format!("../{name}/x\n"));
+            let x = own.join(".git").join(name).join("x");
+            std::fs::create_dir_all(&x).unwrap();
+            for entry in std::fs::read_dir(&theirs).unwrap() {
+                let entry = entry.unwrap();
+                symlink(entry.path(), x.join(entry.file_name())).unwrap();
+            }
+            all.push(own);
+        }
+        // A line's `\r` is of the name to git.
+        let ends = make("ends", "");
+        lends(&ends.join(".git/objects"), &format!("{}\r\n", ends.join(".git").display()));
+        symlink(&theirs, ends.join(".git\r")).unwrap();
+        all.push(ends);
+        for own in all {
+            assert!(git(&own, &show).status.success(), "plain git reads it: {}", own.display());
+            let why = refused(&own, &show);
+            assert!(why.contains("borrows objects"), "{why}");
+        }
+    }
+
+    /// Nor from a folder of its own, however it is said, though it holds
+    /// nothing of another's. A file of `alternates` that names none is let be.
+    #[test]
+    fn no_objects_are_borrowed_even_from_a_folder_of_its_own() {
+        let dir = Dir::new();
+        for file in ["alternates", "http-alternates"] {
+            let own = repo(&dir.0, file);
+            let git_dir = own.join(".git");
+            for folder in ["x/objects/pack", "x/objects/info", "x/refs", "hooks/x", "modules/x"] {
+                std::fs::create_dir_all(git_dir.join(folder)).unwrap();
+            }
+            std::fs::write(git_dir.join("x/HEAD"), "ref: refs/heads/main\n").unwrap();
+            let at = git_dir.join("objects/info").join(file);
+            let whole = format!("{}\n", git_dir.join("x/objects").display());
+            for borrows in [
+                "../x/objects\n",
+                "../x/objects",
+                "../x/objects\r\n",
+                "# its own\n\n../x/objects\n",
+                whole.as_str(),
+                "../objects\n",
+                ".\n",
+                "../hooks/x\n",
+                "../Hooks/x\n",
+                "../hoo\u{212a}s/x\n",
+                "../modules/x\n",
+                "../module\u{17f}/x\n",
+                "../hooks/../x/objects\n",
+                "\"../x/objects\"\n",
+                "../x/objects\0\n",
+                "\0\n",
+                " # not a comment\n",
+                "../none\n",
+                "\r\n",
+            ] {
+                std::fs::write(&at, borrows).unwrap();
+                assert!(refused(&own, &["status"]).contains("borrows objects"), "{file}: {borrows:?}");
+            }
+            for none in ["", "\n\n", "# none\n", "# none", "#\r\n\n# ../x/objects\n"] {
+                std::fs::write(&at, none).unwrap();
+                assert!(run(&own, &["log", "-1"]).0, "{file}: {none:?}");
+            }
+            // Through a link it is not read at all, be it to a file of its own.
+            std::fs::remove_file(&at).unwrap();
+            std::fs::write(git_dir.join("named"), "# none\n").unwrap();
+            symlink("../../named", &at).unwrap();
+            assert!(refused(&own, &["status"]).contains("not a regular file"), "{file}");
+            std::fs::remove_file(&at).unwrap();
+            symlink("../../nowhere", &at).unwrap();
+            assert!(refused(&own, &["status"]).contains("leads out of"), "{file}");
+        }
+    }
+
+    /// Why: `git fetch` asks a borrowed folder's repository for its refs, by
+    /// a git that reads the config there.
+    #[test]
+    fn a_fetch_reads_no_config_beside_borrowed_objects() {
+        let dir = Dir::new();
+        let own = repo(&dir.0, "own");
+        let other = repo(&dir.0, "other");
+        let inner = own.join(".git/x");
+        good(&own, &["init", "-q", "--bare", inner.to_str().unwrap()]);
+        // git says which config it cannot read.
+        std::fs::write(inner.join("config"), "[evil_xyz\n").unwrap();
+        std::fs::write(own.join(".git/objects/info/alternates"), "../x/objects\n").unwrap();
+        let fetch = ["-c", "protocol.file.allow=always", "fetch", other.to_str().unwrap(), "main"];
+        let said = String::from_utf8(git(&own, &fetch).stderr).unwrap();
+        assert!(said.contains(".git/x/config"), "plain git reads it: {said}");
+        assert!(refused(&own, &fetch).contains("borrows objects"));
     }
 
     /// git says what is in many a file of `.git`: a link among them, in any of

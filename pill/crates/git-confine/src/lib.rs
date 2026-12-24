@@ -23,7 +23,7 @@
 //! have ([`carried`]).
 //!
 //! The rest of a repository is checked before each run ([`contained`]): no
-//! link in it leads out of it, it borrows no other's objects, and a `.git`
+//! link in it leads out of it, it borrows no objects at all, and a `.git`
 //! that leads elsewhere is believed only where that place, which its writer
 //! does not write, names this folder back ([`find_repo`]). What is checked
 //! can still be changed before git reads it; its config alone cannot matter.
@@ -316,19 +316,21 @@ fn contained(repo: &Repo) -> Result<(), String> {
             }
         }
     }
-    // Objects borrowed from another repository are that one's.
-    let objects = repo.common_dir.join("objects");
-    for name in ["info/alternates", "info/http-alternates"] {
-        let alternates = objects.join(name);
+    // Objects borrowed from another repository are that one's. None may be
+    // borrowed from a folder of its own either: git goes on to what that one
+    // borrows, `git fetch` starts a git in it that reads its config, and
+    // which folder a line leads to is git's and the disk's to say, not ours.
+    // (A line is taken whole, a `\r` at its end too, as git takes it.)
+    let info = repo.common_dir.join("objects").join("info");
+    for name in ["alternates", "http-alternates"] {
+        let alternates = info.join(name);
         let borrowed = match small_file(&alternates, CONFIG_MOST) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => return Err(unread(&alternates, e)),
         };
-        for line in borrowed.split(|b| *b == b'\n').filter(|line| !line.is_empty() && line[0] != b'#') {
-            if line[0] == b'"' || !path_in(line, &objects).canonicalize().is_ok_and(|led| led.starts_with(&repo.common_dir)) {
-                return out(&alternates, "borrows the objects of another repository");
-            }
+        if borrowed.split(|b| *b == b'\n').any(|line| !line.is_empty() && !line.starts_with(b"#")) {
+            return out(&alternates, "borrows objects from another folder");
         }
     }
     Ok(())
