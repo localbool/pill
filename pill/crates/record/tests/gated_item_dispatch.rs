@@ -424,9 +424,26 @@ fn nothing_but_the_deciders_approval_of_that_gate_ungates() {
     assert_eq!(lab.gate(&words), vec![DEPLOY.to_owned()], "words");
     assert_eq!(dispatched(&applied, &words), None);
 
+    // An ask for the gate that no answer could lift it by is never raised.
     let chosen = lab.gated("A choice", &[DEPLOY], true, None);
-    let ask = lab.raise(&hive, &chosen, Some(DEPLOY), vec![choice("p1")]);
-    let applied = lab.w.ok(member.clone(), answer(&ask, "p1", AnswerValue::Chosen { options: vec!["a".into()] }, ""));
+    let text = || part("p1", serde_json::json!({ "kind": "text", "question": "When should it go out?" }));
+    let optional = || NewPart { required: false, ..approve("p2", DEPLOY) };
+    for (what, parts) in [
+        ("a choice alone", vec![choice("p1")]),
+        ("words alone", vec![text()]),
+        ("a choice and words", vec![choice("p1"), NewPart { id: Some("p2".into()), ..text() }]),
+        ("a choice and an approval that may be skipped", vec![choice("p1"), optional()]),
+        ("a choice and one asked later that may be skipped", vec![choice("p1"), on_a(optional())]),
+        // Answered by the first one's yes, with the other never answered.
+        ("an approval and another that may be skipped", vec![approve("p1", DEPLOY), optional()]),
+        ("an approval and another its yes asks that may be skipped", vec![approve("p1", DEPLOY), once_yes(optional())]),
+    ] {
+        raise_refused(&mut lab, &hive, &chosen, parts, what);
+    }
+    // A plain question about the item, for no gate, is; its answer lifts none.
+    let ask = lab.raise(&hive, &chosen, None, vec![choice("p1")]);
+    let applied = lab.w.ok(member.clone(), answer(&ask, "p1", pick("a"), ""));
+    assert_eq!(lab.w.ask(&ask).state, AskState::Answered);
     assert_eq!(lab.gate(&chosen), vec![DEPLOY.to_owned()], "a choice alone");
     assert_eq!(dispatched(&applied, &chosen), None);
 
@@ -472,6 +489,119 @@ fn nothing_but_the_deciders_approval_of_that_gate_ungates() {
     let turn = lab.thread_row(&answerer).turn;
     let ended = lab.w.hub(Command::HubTurnEnd(TurnEnd { thread: answerer, turn, how: HowEnded::Completed, reason: None })).unwrap();
     assert!(dispatched(&ended, &reviewed).is_some() || lab.claimer(&reviewed).is_some(), "the hub starts what it left");
+}
+
+/// `part`, asked only once `p1` chose `a`.
+fn on_a(mut part: NewPart) -> NewPart {
+    part.when = Some(pill_proto::when::When::Selected { part: "p1".into(), option: "a".into() });
+    part
+}
+
+fn pick(option: &str) -> AnswerValue {
+    AnswerValue::Chosen { options: vec![option.into()] }
+}
+
+/// `by`'s ask for `item`'s `deploy` gate is refused as one that could never
+/// lift it, and nothing is written.
+fn raise_refused(lab: &mut Lab, by: &ThreadId, item: &ItemId, parts: Vec<NewPart>, what: &str) {
+    let (before, asks, rev) = (snapshot(&lab.w.item(item)), lab.w.store.all::<Ask>().unwrap().len(), lab.w.store.revision());
+    let refused = lab.w.refused(World::agent(by), gate_ask(None, None, item, parts, Vec::new()));
+    assert!(matches!(refused, Rejected::Invalid { .. }), "{what}: {refused:?}");
+    let said = refused.to_string();
+    assert!(said.contains("`deploy` gate needs at least one required approval") && said.contains("no optional ones") && said.contains("omit `gate`"), "{what}: {said}");
+    assert_eq!(lab.w.store.all::<Ask>().unwrap().len(), asks, "{what}: no ask made");
+    assert_eq!(snapshot(&lab.w.item(item)), before, "{what}: the item is as it was");
+    assert_eq!(lab.w.store.revision(), rev, "{what}: nothing was written");
+}
+
+/// A choice with an approval asked only once it picks going ahead: putting
+/// it off ends the ask and leaves the item gated, never claimed or started;
+/// going ahead asks the approval, whose yes lifts the gate. The hub then
+/// starts the item, or leaves it to whoever claims it.
+#[test]
+fn a_choice_then_the_approval_it_asks_for_ungates_only_on_the_yes() {
+    for auto in [true, false] {
+        let mut lab = lab(any_member);
+        let project = lab.project.clone();
+        let workhorse = lab.workhorse.clone();
+        let hive = lab.hive();
+        let worker = lab.worker("Getting it ready");
+        let member = lab.w.member();
+        let item = lab.gated("Roll it out", &[DEPLOY], auto, None);
+        let parts = || vec![choice("p1"), on_a(approve("p2", DEPLOY))];
+
+        let put_off = lab.raise(&hive, &item, Some(DEPLOY), parts());
+        let applied = lab.w.ok(member.clone(), answer(&put_off, "p1", pick("b"), ""));
+        assert_eq!(lab.w.ask(&put_off).state, AskState::Answered, "put off: nothing more is asked");
+        assert_eq!(lab.gate(&item), vec![DEPLOY.to_owned()], "put off");
+        assert_eq!(dispatched(&applied, &item), None, "put off");
+        refused_cleanly(&mut lab, World::agent(&worker), claim_cmd(&item, None), &item, GATED, "a claim once put off");
+        refused_cleanly(&mut lab, World::agent(&hive), start_on(&project, &workhorse, &item, "Roll it out"), &item, GATED, "a start once put off");
+
+        let ahead = lab.raise(&hive, &item, Some(DEPLOY), parts());
+        let applied = lab.w.ok(member.clone(), answer(&ahead, "p1", pick("a"), ""));
+        assert_eq!(lab.w.ask(&ahead).state, AskState::Open, "the approval is asked now");
+        assert_eq!(lab.gate(&item), vec![DEPLOY.to_owned()], "chosen, not approved");
+        assert_eq!(dispatched(&applied, &item), None, "chosen, not approved");
+        let applied = lab.w.ok(member, answer(&ahead, "p2", AnswerValue::Yes, ""));
+        let ask = lab.w.ask(&ahead);
+        assert_eq!(ask.state, AskState::Answered);
+        assert!(used(&ask, "p2").is_some(), "the yes lifted the gate");
+        assert!(lab.gate(&item).is_empty(), "approved");
+        if auto {
+            let started = dispatched(&applied, &item).expect("the hub starts it in the same change");
+            assert_eq!(lab.claimer(&item), Some(started));
+        } else {
+            assert_eq!(dispatched(&applied, &item), None, "off: left to be claimed");
+            lab.w.ok(World::agent(&worker), claim_cmd(&item, None));
+            assert_eq!(lab.claimer(&item), Some(worker));
+        }
+    }
+}
+
+/// A choice and an approval asked side by side: the approval alone decides
+/// the gate, whatever was chosen.
+#[test]
+fn a_choice_beside_an_approval_ungates_on_the_approvals_yes_alone() {
+    let mut lab = lab(any_member);
+    let hive = lab.hive();
+    let member = lab.w.member();
+    for (value, lifts) in [(AnswerValue::Yes, true), (AnswerValue::No, false)] {
+        let item = lab.gated("Which build, and may it go", &[DEPLOY], true, None);
+        let ask = lab.raise(&hive, &item, Some(DEPLOY), vec![choice("p1"), approve("p2", DEPLOY)]);
+        let applied = lab.w.ok(member.clone(), answer(&ask, "p1", pick("a"), ""));
+        assert_eq!(lab.gate(&item), vec![DEPLOY.to_owned()], "chosen, not approved");
+        assert_eq!(dispatched(&applied, &item), None, "chosen, not approved");
+        let applied = lab.w.ok(member.clone(), answer(&ask, "p2", value, ""));
+        assert_eq!(lab.w.ask(&ask).state, AskState::Answered);
+        assert_eq!(lab.gate(&item).is_empty(), lifts, "lifted only by a yes");
+        assert_eq!(dispatched(&applied, &item).is_some(), lifts, "started only by a yes");
+    }
+}
+
+/// Across a sealed wall, an ask for a gated item's gate that could never
+/// lift it reads as one on no item at all: the refusal never says the item
+/// is there, or gated.
+#[test]
+fn a_sealed_items_gate_is_never_told_by_a_refused_ask() {
+    let mut lab = lab(any_member);
+    let project = lab.project.clone();
+    let member = lab.w.member();
+    let vault: CompartmentId = made(&lab.w.ok(member.clone(), Command::CompartmentCreate(CompartmentCreate { id: None, name: "Clients".into(), sealed: true })));
+    lab.w.ok(member, Command::ProjectSetCompartment(ProjectSetCompartment { project, compartment: Some(vault) }));
+    let sealed = lab.gated("Deploy the client's build", &[DEPLOY], false, None);
+    let ghost: ItemId = GHOST_ITEM.parse().unwrap();
+    let home = lab.w.thread(None, "Setting up");
+    let (asks, rev) = (lab.w.store.all::<Ask>().unwrap().len(), lab.w.store.revision());
+    let kept = lab.w.refused(World::agent(&home), gate_ask(None, None, &sealed, vec![choice("p1")], Vec::new()));
+    let missing = lab.w.refused(World::agent(&home), gate_ask(None, None, &ghost, vec![choice("p1")], Vec::new()));
+    assert!(matches!(&kept, Rejected::NotFound { row } if row.id == sealed.as_str()), "{kept:?}");
+    assert_eq!(
+        format!("{kept} | {kept:?}").replace(sealed.as_str(), "<id>"),
+        format!("{missing} | {missing:?}").replace(GHOST_ITEM, "<id>"),
+        "an ask on a sealed gated item and on a missing one read apart"
+    );
+    assert_eq!((lab.w.store.all::<Ask>().unwrap().len(), lab.w.store.revision()), (asks, rev), "nothing was written");
 }
 
 /// A gate one member decides is ungated only by that member's yes: never

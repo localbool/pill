@@ -575,6 +575,18 @@ fn raise_as(ctx: &mut Ctx, a: &AskRaise, from: AskFrom, raising: Raising, record
     // When each part is asked: conditions on other parts of the ask, with no
     // cycle, and a required part asked before anything is answered.
     check_branches(&parts)?;
+    // An ask for a gate its item carries can lift it: it has a part that
+    // acts, and each one must be answered. The gate waits for a yes on every
+    // one asked (`hub::ask_satisfies_gate`), so with none, or with one that
+    // may be skipped, the ask could be answered and the item stay gated.
+    if let (Some(gate), Some(item)) = (&a.gate, &item) {
+        let mut acting = parts.iter().filter(|p| p.spec.acts()).peekable();
+        if item.gate.iter().any(|g| g == gate) && (acting.peek().is_none() || acting.any(|p| !p.required)) {
+            return invalid(format!(
+                "an ask for an item's `{gate}` gate needs at least one required approval, draft or spend part, and no optional ones: the gate lifts only once each one asked is answered yes, never on a choice or words alone (make every such part required, alongside a choice or `when` its proceed option is chosen, or omit `gate` for a plain question)"
+            ));
+        }
+    }
     // What it gives to read: a brief within its bounds, and pages that are
     // there.
     if let Err(why) = a.brief.check() {

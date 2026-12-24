@@ -491,7 +491,7 @@ fn a_gated_item_with_an_open_ask_is_left_out() {
     assert!(summary_of(&lines).contains(&publish.to_string()), "{lines:?}");
     assert!(roles_of(&lines).starts_with("reviewer 0/2 (2 free), 1 ready"), "{lines:?}");
 
-    let mut part = PartKind::Text.example();
+    let mut part = PartKind::Approve.example();
     part["id"] = "p1".into();
     w.ok(
         World::agent(&hive),
