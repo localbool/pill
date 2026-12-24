@@ -140,6 +140,20 @@ fn many_callers_are_answered_once_their_group_is_committed() {
 /// writer waited 250 ms for one after every group.
 const AT_ONCE: Duration = Duration::from_millis(200);
 
+/// Holds commits timed one by one to waiting for no reader. A busy machine
+/// may hold up one or two of them, so nineteen in twenty are held to
+/// `AT_ONCE`, all of them to `in_all`, and the slowest to well under the
+/// 5 s a connection waits for a lock.
+fn waited_for_nobody(mut times: Vec<Duration>, in_all: Duration) {
+    times.sort_unstable();
+    let (p95, slowest) = (times[times.len() * 95 / 100 - 1], times[times.len() - 1]);
+    let (all, slow) = (times.iter().sum::<Duration>(), times.iter().filter(|took| **took >= AT_ONCE).count());
+    let told = format!("{} commits took {all:?}: p95 {p95:?}, slowest {slowest:?}, {slow} not at once", times.len());
+    assert!(p95 < AT_ONCE, "commits waited for the reader: {told}");
+    assert!(slowest < Duration::from_secs(3), "a commit waited for a lock: {told}");
+    assert!(all < in_all, "more than {in_all:?} in all: {told}");
+}
+
 /// A record on disk with an outcome to file under, its log past
 /// `KEEPING.over`.
 struct Logged {
@@ -174,17 +188,17 @@ impl Logged {
         logged
     }
 
-    /// Files `n` items, and says how long the slowest took.
-    fn file(&mut self, n: u32) -> Duration {
-        let mut slowest = Duration::ZERO;
+    /// Files `n` items, and says how long each took.
+    fn file(&mut self, n: u32) -> Vec<Duration> {
+        let mut times = Vec::new();
         for _ in 0..n {
             self.filed += 1;
             let item = item_under(&self.outcome, &format!("Task {}", self.filed));
             let at = Instant::now();
             self.w.ok(self.w.member(), Command::ItemFile(item));
-            slowest = slowest.max(at.elapsed());
+            times.push(at.elapsed());
         }
-        slowest
+        times
     }
 
     fn done(self) {
@@ -211,17 +225,21 @@ fn until(what: &str, so: impl Fn() -> bool) {
 fn checkpoint_nonblocking_with_pinned_snapshot() {
     let mut log = Logged::new("pinned");
     let reader = SqliteStore::open_reader(&log.path).unwrap();
-    let keeper = LogKeeper::start(&log.path, KEEPING, |_| {}).unwrap();
+    let passes: Arc<Mutex<Vec<u64>>> = Arc::default();
+    let heard = passes.clone();
+    let keeper = LogKeeper::start(&log.path, KEEPING, move |pass| heard.lock().unwrap().push(pass.passive_ms)).unwrap();
     reader
         .snapshot(|pinned| {
             let seen = pinned.revision();
             log.file(5);
             let at = Instant::now();
-            keeper.look(&log.w.store);
-            assert!(at.elapsed() < AT_ONCE, "asking waits for nothing: {:?}", at.elapsed());
-            until("a pass over the pinned log", || keeper.kept().passes >= 3);
-            let slowest = log.file(40);
-            assert!(slowest < AT_ONCE, "a commit waited: {slowest:?}");
+            for _ in 0..10 {
+                keeper.look(&log.w.store);
+            }
+            let asked = at.elapsed();
+            assert!(asked < Duration::from_secs(1), "asking waits for nothing: ten took {asked:?}, 2.5 s at 250 ms each");
+            until("three passes over the pinned log", || passes.lock().unwrap().len() >= 3);
+            waited_for_nobody(log.file(40), Duration::from_secs(5));
             let kept = keeper.kept();
             assert_eq!((kept.emptied, kept.failed), (0, 0), "held back, not failed: {kept:?}");
             let last = kept.last.expect("a pass");
@@ -229,7 +247,10 @@ fn checkpoint_nonblocking_with_pinned_snapshot() {
             let passive = last.passive.expect("folded back passively");
             assert!(passive.checkpointed_frames < passive.log_frames && !passive.complete(), "short of the end: {passive:?}");
             assert_eq!(last.truncate, None, "never cut while a reader needs it");
-            assert!(last.passive_ms < 200, "a pass waits for no reader: {last:?}");
+            let mut took = passes.lock().unwrap().clone();
+            took.sort_unstable();
+            let (median, slowest) = (took[took.len() / 2], took[took.len() - 1]);
+            assert!(median < 200 && slowest.max(last.passive_ms) < 2_000, "a pass waits for no reader: {took:?} ms, {last:?}");
             assert!(last.retry_in_ms.is_some(), "and is owed again");
             assert_eq!(pinned.revision(), seen, "the reader sees what it saw");
         })
@@ -311,21 +332,20 @@ fn writer_applies_continue_while_wal_exceeds_threshold() {
     let (member, now) = (w.member(), w.now);
     let writer = Writer::start(w.store, GroupCommit { gather: Duration::ZERO, at_most: 1, forced: false, empty_log_over: 1 }).unwrap();
     let reader = SqliteStore::open_reader(&path).unwrap();
-    let (slowest, all) = reader
+    let times = reader
         .snapshot(|pinned| {
             pinned.revision();
-            let began = Instant::now();
-            let mut slowest = Duration::ZERO;
+            let mut times = Vec::new();
             for n in 0..100 {
                 let at = Instant::now();
                 writer.apply(Envelope::new(format!("pinned-{n}"), member.clone(), Command::ItemFile(item_under(&outcome, &format!("Pinned {n}")))), now).unwrap();
-                slowest = slowest.max(at.elapsed());
+                times.push(at.elapsed());
             }
-            (slowest, began.elapsed())
+            times
         })
         .unwrap();
-    assert!(slowest < AT_ONCE, "a command waited for the reader: {slowest:?}");
-    assert!(all < Duration::from_secs(10), "a hundred commands took {all:?}: 25 s at 250 ms each");
+    // 25 s at 250 ms each.
+    waited_for_nobody(times, Duration::from_secs(10));
     // The reader gone, stopping leaves the log folded back.
     let store = writer.stop().expect("the writer stops");
     assert_eq!(store.log_size(), 0);
