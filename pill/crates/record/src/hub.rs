@@ -1251,7 +1251,8 @@ fn wait_resolved(ctx: &mut Ctx, event: &Event) -> R<()> {
     // could start it (auto-dispatchable, with a role): what it leaves the
     // hub starts as its turn ends (`slot_freed`), so it is not woken for it.
     // One the hub may not start (opted out, no role) wakes a check-in once
-    // the events rest, which is handed the reservation ([`wake_readied`]).
+    // the events rest, which is handed the reservation ([`wake_readied`]),
+    // or finds it let go ([`unblock_to_check_in`]).
     if hive_acting(ctx, &project)? {
         if auto_dispatchable(&row) && dispatch_role(ctx, &row)?.is_some() {
             return Ok(());
@@ -9072,7 +9073,10 @@ type Readied = Vec<(Item, Vec<(String, bool)>)>;
 /// grouped by the routine whose run readied or woke them (the item's own
 /// mark, else the change's), each group told on that run's behalf
 /// ([`with_acting_for`]), so a routine's line never folds into an
-/// unmarked tell or check-in, nor an unmarked line into a routine's.
+/// unmarked tell or check-in, nor an unmarked line into a routine's. A
+/// routine's run's readied items to dispatch reach no turn of that run's:
+/// their placement is delegated to the project's own check-in
+/// ([`unblock_to_check_in`]); only what was told is told as the run's.
 fn flush_unblock_wakes(ctx: &mut Ctx) -> R<()> {
     let pending = std::mem::take(&mut ctx.pending_unblock_wakes);
     if pending.is_empty() {
@@ -9160,42 +9164,123 @@ fn flush_unblock_group(ctx: &mut Ctx, project: &ProjectId, marked: bool, items: 
         let about = ctx::row_ref(item);
         let dispatched: Vec<&str> = lines.iter().filter(|(_, tell)| !tell).map(|(line, _)| line.as_str()).collect();
         if !dispatched.is_empty() {
-            wake_readied(ctx, project, about.clone(), &dispatched, &readied)?;
+            if marked {
+                // A routine's run's dispatch is never placed by a worker of
+                // that run's: its placement is delegated to the project's own
+                // check-in ([`unblock_to_check_in`]).
+                unblock_to_check_in(ctx, project, std::slice::from_ref(&item.id))?;
+            } else {
+                wake_readied(ctx, project, about.clone(), &dispatched, &readied)?;
+            }
         }
+        // Told and dispatched in one flush, a routine's run's item goes as
+        // told: its told lines stay that run's (invariant 9), and the item
+        // worker they open or reach reserves the item, so the check-in
+        // marked for it above finds it being placed, so none opens for it
+        // (`check_in_with_hives` clears the mark).
         for (line, _) in lines.iter().filter(|(_, tell)| *tell) {
             tell_hive(ctx, project, about.clone(), line)?;
         }
         return Ok(());
     }
-    let first = items[0].0.outcome.clone();
+    if marked {
+        // A routine's run's items, many: only what was told goes to a turn
+        // of that run's, told as Hive is told of what it woke; what was to
+        // be dispatched never reaches one (a turn of that run's would
+        // place it as the run's), and is delegated to the project's own
+        // check-in ([`unblock_to_check_in`]).
+        let mut delegated: Vec<ItemId> = items.iter().filter(|(_, lines)| lines.iter().any(|(_, tell)| !tell)).map(|(item, _)| item.id.clone()).collect();
+        let mut summed_up = false;
+        let told: Readied = items
+            .into_iter()
+            .filter_map(|(item, lines)| {
+                let lines: Vec<(String, bool)> = lines.into_iter().filter(|(_, tell)| *tell).collect();
+                (!lines.is_empty()).then_some((item, lines))
+            })
+            .collect();
+        if !told.is_empty() {
+            let about = readied_about(ctx, project, &told)?;
+            let woken: Vec<(ItemId, Vec<String>)> =
+                told.iter().map(|(item, lines)| (item.id.clone(), lines.iter().map(|(line, _)| line.clone()).collect())).collect();
+            let capped = told.iter().map(|(_, lines)| lines.len()).sum::<usize>() > MAX_FOLDED_LINES;
+            let lines = capped_lines(told);
+            let line_refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+            let (thread, left_out) = tell_hive_lines(ctx, project, about, &line_refs, None)?;
+            // That turn acts only on what it is told by name: what was summed
+            // up or left out for want of room is the project's own check-in's
+            // to place, at once, never at the next beat.
+            summed_up = capped || left_out;
+            if summed_up {
+                let mark = crate::reduce::routine::routine_mark(ctx, &ctx.actor.clone())?;
+                for (id, said) in woken {
+                    let mut heard = false;
+                    for line in &said {
+                        heard = heard || waits_to_be_told_for(ctx, &thread, line, mark.as_ref())?;
+                    }
+                    if !heard && !delegated.contains(&id) {
+                        delegated.push(id);
+                    }
+                }
+            }
+        }
+        if summed_up || !delegated.is_empty() {
+            unblock_to_check_in(ctx, project, &delegated)?;
+        }
+        return Ok(());
+    }
+    let about = readied_about(ctx, project, &items)?;
+    let lines = capped_lines(items);
+    let line_refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+    wake_readied(ctx, project, about, &line_refs, &readied)?;
+    Ok(())
+}
+
+/// What a wake of many readied items is about: the outcome they all share
+/// (in the project), else the project.
+fn readied_about(ctx: &Ctx, project: &ProjectId, items: &Readied) -> R<RowRef> {
+    let first = items.first().and_then(|(item, _)| item.outcome.clone());
     let shared = match &first {
         Some(outcome) if items.iter().all(|(item, _)| item.outcome.as_ref() == Some(outcome)) => {
             ctx.get::<Outcome>(outcome.as_str())?.filter(|o| &o.project == project)
         }
         _ => None,
     };
-    let about = match shared {
+    Ok(match shared {
         Some(outcome) => ctx::row_ref(&outcome),
-        None => whole,
-    };
-    let any_tell = items.iter().any(|(_, lines)| lines.iter().any(|(_, tell)| *tell));
-    let capped = items.iter().map(|(_, lines)| lines.len()).sum::<usize>() > MAX_FOLDED_LINES;
-    let lines = capped_lines(items);
-    let line_refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-    if marked && any_tell {
-        // A routine's run's wakes, many: told as Hive is told of what it
-        // woke, never dispatched (a routine's dispatch passes to the
-        // project's unmarked pending check-in, its mark dropped), so they
-        // land in a turn of that run's, all together.
-        let (_, left_out) = tell_hive_lines(ctx, project, about, &line_refs, None)?;
-        // That turn acts only on what it is told by name: what was summed
-        // up or left out for want of room is the project's own check-in's
-        // to place, at once, never at the next beat.
-        if capped || left_out {
-            mark_pending(ctx, project)?;
+        None => RowRef { kind: RowKind::Project, id: project.to_string() },
+    })
+}
+
+/// A routine's run's readied work, delegated to the project's own check-in
+/// (`itm_01MAES9JSKP4WTXRT9EZHCP7FQ`), as a routine's dispatch to the
+/// project's scope is ([`dispatch_with`]: `Passed("routine")`, "routine
+/// scoped room"): the project is marked, and the hub opens a check-in of
+/// its own as soon as it may (`check_in_with_hives`). That turn is
+/// nobody's run's, so Hive decides there how `items` are placed, and its
+/// hand-on (`item.hold`, `item.batch`) drops their routine mark. `items`
+/// count as news to it ([`shown_and_seen`]) even if the last check-in was
+/// shown them and left them, as a check-in hold that ends unshows its
+/// item ([`end_check_in_holds`]). One the Hive thread acting readied and
+/// so reserved ([`reserve_for_hive`]) is let go first ([`let_go`]): told
+/// to none, reserved for none, else that check-in would pass it by while
+/// that thread runs, and clear the mark. A project no check-in would open
+/// for (inactive, held, no Hive) is left unmarked, as [`dispatch_with`]
+/// passes it by, so the mark never lingers there.
+fn unblock_to_check_in(ctx: &mut Ctx, project: &ProjectId, items: &[ItemId]) -> R<()> {
+    if let Some(by) = hive_actor(ctx, project)? {
+        for id in items {
+            let_go(ctx, id, &by)?;
         }
-    } else {
-        wake_readied(ctx, project, about, &line_refs, &readied)?;
+    }
+    let mut row: Project = ctx.need(project.as_str())?;
+    if row.state != ProjectState::Active || held(&row) || may::project_role(ctx, project, ProjectRole::Hive)?.is_none() {
+        return Ok(());
+    }
+    let shown = row.check_in_shown.len();
+    row.check_in_shown.retain(|item| !items.contains(item));
+    if row.check_in_shown.len() != shown || !row.dispatch_pending {
+        row.dispatch_pending = true;
+        ctx.put(&mut row)?;
     }
     Ok(())
 }
@@ -9222,12 +9307,9 @@ fn wake_readied(ctx: &mut Ctx, project: &ProjectId, about: RowRef, lines: &[&str
     };
     let mut handed = Vec::new();
     for (id, said) in readied {
-        let Some(mut item) = ctx.get::<Item>(id.as_str())?.filter(|item| item.placing.as_ref() == Some(&by)) else {
-            continue;
-        };
-        item.placing = None;
-        ctx.put_item(&mut item)?;
-        handed.push((id, said));
+        if let_go(ctx, id, &by)? {
+            handed.push((id, said));
+        }
     }
     let before = ctx.events.len();
     let Some(told) = wake_dispatch_lines(ctx, project, about, lines, false)? else {
@@ -9260,6 +9342,17 @@ fn wake_readied(ctx: &mut Ctx, project: &ProjectId, about: RowRef, lines: &[&str
         mark_pending(ctx, project)?;
     }
     Ok(Some(told))
+}
+
+/// Ends `by`'s reservation of an item ([`Item::placing`]), if it is `by`'s:
+/// another thread's is left alone. Whether it was.
+fn let_go(ctx: &mut Ctx, id: &ItemId, by: &ThreadId) -> R<bool> {
+    let Some(mut item) = ctx.get::<Item>(id.as_str())?.filter(|item| item.placing.as_ref() == Some(by)) else {
+        return Ok(false);
+    };
+    item.placing = None;
+    ctx.put_item(&mut item)?;
+    Ok(true)
 }
 
 /// Whether `told`, just woken on behalf of routine `mark` (or of none), was
@@ -10088,7 +10181,7 @@ pub(crate) fn role_room(ctx: &Ctx, role: &Role) -> R<(bool, String)> {
 /// trailing edge, opened once, and only while an item is ready
 /// ([`ready_now`]) that the project's last check-in was not shown and left
 /// ([`shown_and_seen`]);
-/// else the mark is just cleared.
+/// else the mark is just cleared (`project.hive_checked_in`, `passed`).
 ///
 /// One tick weighs a few projects at most ([`CheckInSweep::most`]): the
 /// rest wait for the next, which goes on from there, so every project comes
@@ -10169,9 +10262,19 @@ fn check_in_with(ctx: &mut Ctx, mut project: Project, sweep: &mut CheckInSweep) 
                 wake_dispatch_lines_with(ctx, &project.id, ctx::row_ref(&project), &[PENDING_LINE], false, Some(ready))?;
             } else {
                 // Placed meanwhile, or all that is ready the last check-in
-                // took in and left: nothing to open one for.
+                // took in and left: nothing to open one for. Said, as a
+                // beat passed over is ([`periodic_beat`]): on a tick with no
+                // other event, the record would keep its revision while the
+                // project's row moved past it (a write takes a revision only
+                // with an event).
+                let about = ctx::row_ref(&project);
                 project.dispatch_pending = false;
                 ctx.put(&mut project)?;
+                ctx.emit(
+                    EventKind::ProjectHiveCheckedIn,
+                    about,
+                    json!({ "thread": null, "opened": false, "coalesced": null, "passed": "nothing new" }),
+                );
             }
         }
     }
@@ -10940,7 +11043,7 @@ fn is_hive_thread_of(ctx: &Ctx, thread: &ThreadId, project: &ProjectId, hive: &R
 /// an item a wait readied that the hub may not start itself wakes a
 /// check-in once the change's events rest ([`flush_unblock_wakes`]), and
 /// the reservation is handed to that check-in when it is told of the item,
-/// else cleared ([`wake_readied`]).
+/// else cleared ([`wake_readied`], [`unblock_to_check_in`]).
 pub(crate) fn reserve_for_hive(ctx: &mut Ctx, id: &str) -> R<()> {
     let Some(mut item) = ctx.get::<Item>(id)? else {
         return Ok(());
@@ -16949,9 +17052,25 @@ mod unblock_flush_tests {
             check_in_first: bool,
             wakes: Vec<PendingUnblockWake>,
         ) -> Flushed {
+            self.flush_marked_pending(actor, marked, check_in_first, wakes).0
+        }
+
+        /// [`Scene::flush_marked`], the project's pending mark cleared
+        /// first: what it brought, and whether the flush marked the project
+        /// for its own check-in.
+        fn flush_marked_pending(
+            &mut self,
+            actor: Actor,
+            marked: &[(&ItemId, &RoutineId)],
+            check_in_first: bool,
+            wakes: Vec<PendingUnblockWake>,
+        ) -> (Flushed, bool) {
             let project = self.project.clone();
             self.store
                 .with_ctx(actor, NOW + HOUR, |ctx| {
+                    let mut row: Project = ctx.need(project.as_str())?;
+                    row.dispatch_pending = false;
+                    ctx.put(&mut row)?;
                     for (item, routine) in marked {
                         let mut row: Item = ctx.need(item.as_str())?;
                         row.from_routine = Some((*routine).clone());
@@ -16982,7 +17101,8 @@ mod unblock_flush_tests {
                         let row: Thread = ctx.need(thread.as_str())?;
                         heard.push((thread, row.queued));
                     }
-                    Ok((events, heard, check_in))
+                    let pending = ctx.need::<Project>(project.as_str())?.dispatch_pending;
+                    Ok(((events, heard, check_in), pending))
                 })
                 .unwrap()
         }
@@ -17058,7 +17178,8 @@ mod unblock_flush_tests {
         enum Woken {
             /// A fresh worker of the outcome they share.
             Outcome,
-            /// As above, all of a routine's run.
+            /// As above, all of a routine's run: none is, the project's own
+            /// check-in is to follow.
             RoutinesOutcome,
             /// A fresh check-in of the project's: they share no outcome.
             CheckIn,
@@ -17083,7 +17204,7 @@ mod unblock_flush_tests {
         let elsewhere = file(&other, "Book the venue".into());
         for (case, of, reserved, marked) in [
             (Woken::Outcome, many.clone(), MOST - 1, false),
-            (Woken::RoutinesOutcome, many.clone(), MOST - 1, true),
+            (Woken::RoutinesOutcome, many.clone(), 0, true),
             (Woken::CheckIn, many.iter().chain([&elsewhere]).cloned().collect(), MOST - 1, false),
             (Woken::FullOutcome, many[..2].to_vec(), 0, true),
             (Woken::FullCheckIn, many[..2].to_vec(), 0, true),
@@ -17130,6 +17251,18 @@ mod unblock_flush_tests {
                     let before = ctx.events.len();
                     ctx.pending_unblock_wakes = wakes;
                     flush_unblock_wakes(ctx)?;
+                    if case == Woken::RoutinesOutcome {
+                        // Delegated: told to none, reserved for none, so all
+                        // read as ready though the closer still runs.
+                        assert!(told(&ctx.events[before..]).is_empty(), "{case:?}: {:?}", &ctx.events[before..]);
+                        assert_eq!(ctx.need::<Project>(project.as_str())?.dispatch_pending, marked, "{case:?}");
+                        let ready: Vec<ItemId> = super::ready_now(ctx, &project)?.into_iter().map(|item| item.id).collect();
+                        for item in &of {
+                            assert_eq!(ctx.need::<Item>(item.as_str())?.placing, None, "{case:?}");
+                            assert!(ready.contains(item), "{case:?}: ready while nobody places it");
+                        }
+                        return Ok(());
+                    }
                     let woken: ThreadId = match &there {
                         Some(there) => there.clone(),
                         None => told(&ctx.events[before..])[0].detail["thread"].as_str().unwrap().parse().unwrap(),
@@ -17172,7 +17305,10 @@ mod unblock_flush_tests {
     /// one flush, in the same project and outcome, are told apart: the
     /// routine's line in a message of that run's alone (its `hive.told`
     /// says so), the unmarked one in a message of nobody's, neither folded
-    /// into the other's, told or dispatched alike.
+    /// into the other's. Dispatched, the routine's one item is told to no
+    /// worker of its run's: it passes to the project's own check-in
+    /// (`itm_01MAES9JSKP4WTXRT9EZHCP7FQ`), and the unmarked one's message
+    /// still never carries it.
     #[test]
     fn a_routines_readied_item_and_an_unmarked_one_are_never_told_together() {
         let mut s = Scene::new();
@@ -17184,32 +17320,44 @@ mod unblock_flush_tests {
             let said = told(&events);
             let about = |item: &ItemId| said.iter().filter(|e| e.row.id == item.as_str()).copied().collect::<Vec<_>>();
             let (marked, unmarked) = (about(&theirs), about(&plain));
-            assert!(!marked.is_empty() && marked.iter().all(|e| e.detail["routine"] == json!(routine)), "tell {tell}: the routine's is told as its run's: {events:?}");
+            if tell {
+                assert!(!marked.is_empty() && marked.iter().all(|e| e.detail["routine"] == json!(routine)), "tell {tell}: the routine's is told as its run's: {events:?}");
+            } else {
+                assert!(marked.is_empty(), "dispatched: the routine's one item passes to the project's own check-in: {events:?}");
+            }
             assert!(!unmarked.is_empty() && unmarked.iter().all(|e| e.detail.get("routine").is_none()), "tell {tell}: the unmarked one as nobody's: {events:?}");
             let (of_theirs, of_plain) = (naming(&heard, &theirs), naming(&heard, &plain));
-            assert!(!of_theirs.is_empty() && of_theirs.iter().all(|m| m.from_routine.as_ref() == Some(&routine)), "tell {tell}: {of_theirs:?}");
+            assert_eq!(of_theirs.is_empty(), !tell, "tell {tell}: {of_theirs:?}");
+            assert!(of_theirs.iter().all(|m| m.from_routine.as_ref() == Some(&routine)), "tell {tell}: {of_theirs:?}");
             assert!(!of_plain.is_empty() && of_plain.iter().all(|m| m.from_routine.is_none()), "tell {tell}: {of_plain:?}");
+            assert!(of_plain.iter().all(|m| !m.text.contains(&Scene::line(&theirs))), "tell {tell}: the routine's line never folds into the unmarked one's");
             assert!(of_theirs.iter().all(|m| !m.text.contains(&Scene::line(&plain))), "tell {tell}: the unmarked line never folds into the routine's");
         }
     }
 
     /// R2-P2-1 (d): with the project's own check-in opened and told in
     /// this change (a micro check-in on a burst), the unmarked line folds
-    /// into it as before; the routine's run's line never does, told in a
-    /// worker of its own as that run's.
+    /// into it as before; the routine's run's line never does: told, in a
+    /// worker of its own as that run's; dispatched, to no worker of its
+    /// run's at all (`itm_01MAES9JSKP4WTXRT9EZHCP7FQ`: the project's own
+    /// check-in places it).
     #[test]
     fn a_routines_readied_item_never_folds_into_the_same_changes_check_in() {
         let mut s = Scene::new();
         let routine = s.routine();
         let theirs = s.ready("Print the invites");
         let plain = s.ready("Book the venue");
-        let (events, heard, check_in) = s.flush_marked(Actor::Hub, &[(&theirs, &routine)], true, vec![s.pending(&theirs), s.pending(&plain)]);
-        let check_in = check_in.unwrap();
-        let queued = &heard.iter().find(|(t, _)| *t == check_in).unwrap().1;
-        assert!(queued.iter().any(|m| m.text.contains(&Scene::line(&plain))), "the unmarked line folds into the check-in: {queued:?}");
-        assert!(queued.iter().all(|m| m.from_routine.is_none() && !m.text.contains(&Scene::line(&theirs))), "the check-in never carries the routine's: {queued:?}");
-        let of_theirs = naming(&heard, &theirs);
-        assert!(!of_theirs.is_empty() && of_theirs.iter().all(|m| m.from_routine.as_ref() == Some(&routine)), "told apart, as its run's: {of_theirs:?} {events:?}");
+        for tell in [false, true] {
+            let (events, heard, check_in) = s.flush_marked(Actor::Hub, &[(&theirs, &routine)], true, vec![s.wake(&theirs, tell), s.pending(&plain)]);
+            let check_in = check_in.unwrap();
+            let queued = &heard.iter().find(|(t, _)| *t == check_in).unwrap().1;
+            assert!(queued.iter().any(|m| m.text.contains(&Scene::line(&plain))), "tell {tell}: the unmarked line folds into the check-in: {queued:?}");
+            assert!(queued.iter().all(|m| m.from_routine.is_none() && !m.text.contains(&Scene::line(&theirs))), "tell {tell}: the check-in never carries the routine's: {queued:?}");
+            let of_theirs = naming(&heard, &theirs);
+            assert_eq!(of_theirs.is_empty(), !tell, "tell {tell}: {of_theirs:?} {events:?}");
+            assert!(of_theirs.iter().all(|m| m.from_routine.as_ref() == Some(&routine)), "tell {tell}: told apart, as its run's: {of_theirs:?} {events:?}");
+            assert!(told(&events).iter().all(|e| e.detail.get("routine").is_none() || tell), "tell {tell}: {events:?}");
+        }
     }
 
     /// R2-P2-1 (d): a routine's run's wakes on items across outcomes, in one
@@ -17248,10 +17396,13 @@ mod unblock_flush_tests {
     }
 
     /// Step 3 P2-1: two unmarked items and two of a routine's run, under
-    /// one outcome, flushed together (dispatched or told alike): one
-    /// outcome worker, two messages waiting in it, each of one mark, each
-    /// saying what to do with itself; the unmarked one never carries the
-    /// routine's lines (nor its mark), the routine's never the unmarked.
+    /// one outcome, flushed together: one outcome worker. Told, two
+    /// messages wait in it, each of one mark, each saying what to do with
+    /// itself; the unmarked one never carries the routine's lines (nor its
+    /// mark), the routine's never the unmarked. Dispatched, only the
+    /// unmarked message waits there: the routine's run's items reach no
+    /// turn of that run's, and the project is marked for its own check-in
+    /// to place them (`itm_01MAES9JSKP4WTXRT9EZHCP7FQ`).
     #[test]
     fn an_outcomes_worker_keeps_a_routines_items_apart_from_the_rest() {
         let mut s = Scene::new();
@@ -17262,9 +17413,23 @@ mod unblock_flush_tests {
         let d = s.ready("Hire the band");
         for tell in [false, true] {
             let wakes = vec![s.wake(&a, tell), s.wake(&b, tell), s.wake(&c, tell), s.wake(&d, tell)];
-            let (events, heard, _) = s.flush_marked(Actor::Hub, &[(&c, &routine), (&d, &routine)], false, wakes);
+            let ((events, heard, _), pending) = s.flush_marked_pending(Actor::Hub, &[(&c, &routine), (&d, &routine)], false, wakes);
             assert_eq!(heard.len(), 1, "tell {tell}: one outcome worker: {events:?}");
             let told: Vec<&QueuedMessage> = heard[0].1.iter().filter(|m| m.id.starts_with(super::TOLD)).collect();
+            if !tell {
+                assert_eq!(told.len(), 1, "dispatched: the unmarked message alone: {told:?}");
+                assert!(told[0].from_routine.is_none(), "{told:?}");
+                for item in [&a, &b] {
+                    assert!(told[0].text.contains(&Scene::line(item)), "dispatched: {item} told: {}", told[0].text);
+                }
+                for item in [&c, &d] {
+                    assert!(!told[0].text.contains(&Scene::line(item)), "dispatched: {item} in the unmarked message: {}", told[0].text);
+                }
+                assert!(events.iter().filter(|e| e.kind == EventKind::HiveTold).all(|e| e.detail.get("routine").is_none()), "dispatched: no turn of the run's: {events:?}");
+                assert!(pending, "dispatched: the project's own check-in places the routine's");
+                continue;
+            }
+            assert!(!pending, "told: nothing left out");
             assert_eq!(told.len(), 2, "tell {tell}: two messages, one a mark: {told:?}");
             let plain = told.iter().find(|m| m.from_routine.is_none()).expect("the unmarked one");
             let marked = told.iter().find(|m| m.from_routine.as_ref() == Some(&routine)).expect("the routine's");
@@ -17289,13 +17454,16 @@ mod unblock_flush_tests {
         }
     }
 
-    /// R3 m-b: an outcome's worker opened fresh for a routine's run's wakes,
-    /// dispatched ([`super::scoped_dispatch`]) or told
-    /// ([`super::tell_hive_lines`]) alike, ends with the routine's reaction
+    /// R3 m-b: an outcome's worker opened fresh for a routine's run's told
+    /// wakes ([`super::tell_hive_lines`]) ends with the routine's reaction
     /// line, never the project's standing lines. Nobody's ends as before.
     /// Step 3 P2-2: the run's opening never names the outcome's other ready
     /// work (a person's ready item beside them) nor its room; nobody's
-    /// still does.
+    /// still does. Dispatched, a routine's run's wakes open no worker at all
+    /// (`itm_01MAES9JSKP4WTXRT9EZHCP7FQ`): the project is marked for its own
+    /// check-in. [`super::scoped_dispatch`] still ends a routine's turn on
+    /// an outcome with [`super::ROUTINE_REACT_LINE`], for its other callers
+    /// and as a second guard.
     #[test]
     fn an_outcomes_worker_opened_for_a_routines_turn_says_act_on_what_it_names() {
         let mut s = Scene::new();
@@ -17306,8 +17474,15 @@ mod unblock_flush_tests {
         for tell in [false, true] {
             for marked in [true, false] {
                 let marks: Vec<(&ItemId, &RoutineId)> = if marked { vec![(&a, &routine), (&b, &routine)] } else { Vec::new() };
-                let (events, heard, _) = s.flush_marked(Actor::Hub, &marks, false, vec![s.wake(&a, tell), s.wake(&b, tell)]);
+                let ((events, heard, _), pending) = s.flush_marked_pending(Actor::Hub, &marks, false, vec![s.wake(&a, tell), s.wake(&b, tell)]);
                 let said = told(&events);
+                if marked && !tell {
+                    assert!(said.is_empty() && heard.is_empty(), "dispatched: no worker of the run's told: {events:?}");
+                    assert_eq!(made_threads(&events), 0, "dispatched: none opened: {events:?}");
+                    assert!(pending, "dispatched: the project's own check-in places them");
+                    continue;
+                }
+                assert!(!pending, "tell {tell}, marked {marked}: nothing passed on");
                 assert!(!said.is_empty(), "tell {tell}, marked {marked}: {events:?}");
                 assert!(said.iter().all(|e| e.detail["opened"] == json!(true)), "tell {tell}, marked {marked}: opened fresh: {said:?}");
                 assert!(
@@ -17519,7 +17694,9 @@ mod unblock_flush_tests {
     /// Step 3 m2: a routine's run's wakes past [`super::MAX_FOLDED_LINES`]
     /// are told by name as far as they go, the rest summed up, and the
     /// project marked for its own check-in to place what that turn (told
-    /// to act on what it names) leaves; within it, nothing is marked.
+    /// to act on what it names) leaves; within it, nothing is marked. What
+    /// was summed up is news to that check-in though the last one was shown
+    /// it; what was named is not.
     #[test]
     fn a_routines_wakes_past_the_cap_mark_the_project_for_its_own_check_in() {
         let mut s = Scene::new();
@@ -17529,9 +17706,12 @@ mod unblock_flush_tests {
         for (count, capped) in [(2, false), (many.len(), true)] {
             let items = &many[..count];
             let wakes: Vec<PendingUnblockWake> = items.iter().map(|item| s.wake(item, true)).collect();
-            let (pending, text) = s
+            let (pending, text, shown) = s
                 .store
                 .with_ctx(Actor::Hub, NOW + HOUR, |ctx| {
+                    let mut row: Project = ctx.need(project.as_str())?;
+                    row.check_in_shown = items.to_vec();
+                    ctx.put(&mut row)?;
                     for item in items {
                         let mut row: Item = ctx.need(item.as_str())?;
                         row.from_routine = Some(routine.clone());
@@ -17543,12 +17723,276 @@ mod unblock_flush_tests {
                     let row: Thread = ctx.need(&told)?;
                     let text = row.queued.iter().filter(|m| m.from_routine.as_ref() == Some(&routine)).map(|m| m.text.clone()).collect::<Vec<_>>().join("\n");
                     let project: Project = ctx.need(project.as_str())?;
-                    Ok((project.dispatch_pending, text))
+                    Ok((project.dispatch_pending, text, project.check_in_shown))
                 })
                 .unwrap();
             assert_eq!(pending, capped, "{count} wakes: {text}");
+            let named: Vec<ItemId> = items.iter().filter(|item| text.contains(&Scene::line(item))).cloned().collect();
+            assert_eq!(named.len(), if capped { super::MAX_FOLDED_LINES - 1 } else { count }, "{text}");
+            assert_eq!(shown, named, "{count} wakes: only what was summed up is news");
             assert_eq!(text.contains("more unblocked items ready"), capped, "{text}");
         }
+    }
+
+    /// How [`a_routines_readied_work_passes_to_the_projects_own_check_in`]
+    /// sets the project up before its flush.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Before {
+        /// No check-in of the project's.
+        Nothing,
+        /// Its last check-in completed, shown the item and left it (the
+        /// wait came after that turn ended).
+        ShownAndLeft,
+    }
+
+    /// `itm_01MAES9JSKP4WTXRT9EZHCP7FQ`: a routine's run's readied work to
+    /// be dispatched reaches no turn of that run's (what that turn started
+    /// would keep the run's mark, its worker the run's limits). Its
+    /// placement is delegated to the project's own check-in: the project is
+    /// marked, and the hub's trailing edge (never its schedule's beat)
+    /// opens that check-in as nobody's run's, told the pending line, what
+    /// is ready (the item) and to dispatch (its hand-on drops the item's
+    /// mark, as `item.hold` does). So too for an item the last check-in was
+    /// shown and left, and for an unmarked item a routine's run readies
+    /// (`Actor::Routine`, the change's mark). A project with no Hive is
+    /// never marked. Told (a wake fired for it), the item is still told as
+    /// that run's; nobody's item readied by nobody's doing still opens its
+    /// own worker, told to dispatch.
+    #[test]
+    fn a_routines_readied_work_passes_to_the_projects_own_check_in() {
+        let mut s = Scene::new();
+        let routine = s.routine();
+        let theirs = s.ready("Deploy the gateway");
+        let plain = s.ready("Book the venue");
+        let project = s.project.clone();
+        // In one change (each `with_ctx` is rolled back) as `actor`: the
+        // project set up `before` and its pending mark cleared, `marked`
+        // the routine's run's, `wake` flushed, then (as the hub, its
+        // schedule's beat not yet due) the hub's tick when `tick`. The
+        // events the flush brought, what the threads it told wait to hear,
+        // whether it marked the project, and the check-in the tick opened
+        // with what it waits to hear.
+        let run = |s: &mut Scene, actor: Actor, before: Before, marked: Option<&ItemId>, wake: PendingUnblockWake, tick: bool| {
+            let (project, routine) = (project.clone(), routine.clone());
+            let item = wake.item.clone();
+            s.store
+                .with_ctx(actor, NOW + HOUR, |ctx| {
+                    let mut row: Project = ctx.need(project.as_str())?;
+                    row.check_in = None;
+                    row.check_in_shown = Vec::new();
+                    row.dispatch_pending = false;
+                    row.hive_beat_at = Some(ctx.now);
+                    ctx.put(&mut row)?;
+                    if before == Before::ShownAndLeft {
+                        let opened = super::open_check_in(ctx, &row, &["Earlier work came"])?;
+                        let mut done: Thread = ctx.need(opened.as_str())?;
+                        done.queued.clear();
+                        done.state = ThreadState::Asleep;
+                        done.last_turn = Some(TurnOver { turn: "trn_01JD00000000000000000000ZZ".parse().unwrap(), how: HowEnded::Completed, reason: None, at: ctx.now - HOUR / 2 });
+                        done.last_at = Some(ctx.now - HOUR / 2);
+                        done.running_since = None;
+                        ctx.put(&mut done)?;
+                        let mut row: Project = ctx.need(project.as_str())?;
+                        row.check_in = Some(opened);
+                        row.check_in_shown = vec![item.clone()];
+                        row.dispatch_pending = false;
+                        ctx.put(&mut row)?;
+                        assert_eq!(super::shown_and_seen(ctx, &project)?, vec![item.clone()], "the premise: shown and left");
+                    }
+                    let last = ctx.need::<Project>(project.as_str())?.check_in;
+                    if let Some(item) = marked {
+                        let mut it: Item = ctx.need(item.as_str())?;
+                        it.from_routine = Some(routine.clone());
+                        ctx.put_item(&mut it)?;
+                    }
+                    let at = ctx.events.len();
+                    ctx.pending_unblock_wakes = vec![wake];
+                    flush_unblock_wakes(ctx)?;
+                    assert!(ctx.acting_for.is_none(), "put back after every group");
+                    let events: Vec<Event> = ctx.events[at..].to_vec();
+                    let mut heard: Vec<(ThreadId, Vec<QueuedMessage>)> = Vec::new();
+                    for event in events.iter().filter(|e| e.kind == EventKind::HiveTold) {
+                        let thread: ThreadId = event.detail["thread"].as_str().unwrap().parse().unwrap();
+                        if !heard.iter().any(|(t, _)| *t == thread) {
+                            let row: Thread = ctx.need(thread.as_str())?;
+                            heard.push((thread, row.queued));
+                        }
+                    }
+                    let pending = ctx.need::<Project>(project.as_str())?.dispatch_pending;
+                    let check_in = if tick {
+                        ctx.actor = Actor::Hub;
+                        super::check_in_with_hives(ctx, &mut super::CheckInSweep::default())?;
+                        let row: Project = ctx.need(project.as_str())?;
+                        let opened = row.check_in.filter(|t| Some(t) != last.as_ref()).expect("a check-in opened for the pending work");
+                        Some(ctx.need::<Thread>(opened.as_str())?.queued)
+                    } else {
+                        None
+                    };
+                    Ok((events, heard, pending, check_in))
+                })
+                .unwrap()
+        };
+        // The check-in the trailing edge opened for `item`: nobody's run's,
+        // told the pending line, what is ready (the item) and to dispatch.
+        let opened_for = |queued: &[QueuedMessage], item: &ItemId, why: &str| {
+            assert!(!queued.is_empty() && queued.iter().all(|m| m.from_routine.is_none()), "{why}: nobody's run's: {queued:?}");
+            let text = queued.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n");
+            for line in [super::PENDING_LINE, super::DISPATCH_LINE, item.as_str()] {
+                assert!(text.contains(line), "{why}: says {line}: {text}");
+            }
+            assert!(!text.contains(super::ROUTINE_REACT_LINE), "{why}: {text}");
+        };
+
+        // A routine's run's item, dispatched: nothing told, no thread, the
+        // project marked; the trailing edge opens its own check-in for it.
+        let wake = s.pending(&theirs);
+        let (events, _, pending, check_in) = run(&mut s, Actor::Hub, Before::Nothing, Some(&theirs), wake, true);
+        assert!(told(&events).is_empty(), "no worker of the run's told to dispatch it: {events:?}");
+        assert_eq!(made_threads(&events), 0, "{events:?}");
+        assert!(pending, "the project's own check-in takes it");
+        opened_for(&check_in.unwrap(), &theirs, "marked");
+
+        // M2: the last check-in was shown it and left it; delegated, it is
+        // news to the next one, which opens all the same.
+        let wake = s.pending(&theirs);
+        let (events, _, pending, check_in) = run(&mut s, Actor::Hub, Before::ShownAndLeft, Some(&theirs), wake, true);
+        assert!(told(&events).is_empty() && pending, "{events:?}");
+        opened_for(&check_in.unwrap(), &theirs, "shown and left");
+
+        // M5: nobody's item, readied by a routine's run (the change's mark):
+        // delegated the same, never placed by a turn of that run's.
+        let wake = s.pending(&plain);
+        let by_routine = Actor::Routine { routine: routine.clone() };
+        let (events, _, pending, check_in) = run(&mut s, by_routine, Before::Nothing, None, wake, true);
+        assert!(told(&events).is_empty(), "no turn of the run's: {events:?}");
+        assert_eq!(made_threads(&events), 0, "{events:?}");
+        assert!(pending, "the project's own check-in takes it");
+        opened_for(&check_in.unwrap(), &plain, "readied by a routine's run");
+
+        // Told: still the run's, in a worker of the item's own.
+        let wake = s.wake(&theirs, true);
+        let (events, heard, pending, _) = run(&mut s, Actor::Hub, Before::Nothing, Some(&theirs), wake, false);
+        let said = told(&events);
+        assert_eq!(said.len(), 1, "{events:?}");
+        assert_eq!(said[0].detail["routine"], json!(routine), "{events:?}");
+        let of_theirs = naming(&heard, &theirs);
+        assert!(!of_theirs.is_empty() && of_theirs.iter().all(|m| m.from_routine.as_ref() == Some(&routine)), "{of_theirs:?}");
+        assert!(!pending, "told: nothing passed on");
+
+        // Control: nobody's one item opens its own worker, told to dispatch.
+        let wake = s.pending(&plain);
+        let (events, heard, pending, _) = run(&mut s, Actor::Hub, Before::Nothing, None, wake, false);
+        let said = told(&events);
+        assert_eq!(said.len(), 1, "{events:?}");
+        assert_eq!(serde_json::from_value::<ReactionScope>(said[0].detail["scope"].clone()).unwrap(), ReactionScope::Item { item: plain.clone() });
+        let of_plain = naming(&heard, &plain);
+        assert!(!of_plain.is_empty() && of_plain.iter().all(|m| m.from_routine.is_none()), "{of_plain:?}");
+        assert!(heard.iter().flat_map(|(_, q)| q.iter()).any(|m| m.text.contains(super::DISPATCH_LINE)), "{heard:?}");
+        assert!(!pending, "nothing passed on");
+
+        // M4: a project with no Hive is never marked (no check-in would
+        // ever open to clear it).
+        let project = project.clone();
+        let pending = s
+            .store
+            .with_ctx(Actor::Hub, NOW + HOUR, |ctx| {
+                let mut row: Project = ctx.need(project.as_str())?;
+                row.dispatch_pending = false;
+                ctx.put(&mut row)?;
+                let hive = crate::may::project_role(ctx, &project, ProjectRole::Hive)?.expect("the premise: a Hive");
+                let mut gone: Role = ctx.need(hive.id.as_str())?;
+                gone.project_role = None;
+                ctx.put(&mut gone)?;
+                assert!(crate::may::project_role(ctx, &project, ProjectRole::Hive)?.is_none(), "the premise: no Hive now");
+                super::unblock_to_check_in(ctx, &project, std::slice::from_ref(&theirs))?;
+                Ok(ctx.need::<Project>(project.as_str())?.dispatch_pending)
+            })
+            .unwrap();
+        assert!(!pending, "no Hive: never marked");
+    }
+
+    /// Review 2 P2-1 (`#51499`): a Hive thread that is not the project's
+    /// check-in readies a routine's run's item mid-turn (a close on a merge
+    /// train), which reserves it for that thread. Delegated, it is reserved
+    /// for nobody, one item or many: the next tick's check-in names it while
+    /// that thread still runs, rather than passing it by and clearing the
+    /// mark. What another Hive thread reserved stays that thread's, and out
+    /// of that check-in.
+    #[test]
+    fn what_a_running_hive_thread_readied_for_a_routine_is_let_go_for_the_check_in() {
+        let mut s = Scene::new();
+        let routine = s.routine();
+        let (a, b, rivals) = (s.ready("Deploy the gateway"), s.ready("Print the invites"), s.ready("Hire the band"));
+        let rival: ThreadId = s.made(None, "thread.create", json!({ "project": s.project, "title": "Hive, too" })).parse().unwrap();
+        let (project, hive) = (s.project.clone(), s.hive.clone());
+        for of in [vec![&a], vec![&a, &b, &rivals]] {
+            let case = format!("{} readied", of.len());
+            let wakes: Vec<PendingUnblockWake> = of.iter().map(|item| s.pending(item)).collect();
+            s.store
+                .with_ctx(Actor::Thread { thread: hive.clone() }, NOW + HOUR, |ctx| {
+                    for thread in [&hive, &rival] {
+                        let mut row: Thread = ctx.need(thread.as_str())?;
+                        row.state = ThreadState::Running;
+                        ctx.put(&mut row)?;
+                    }
+                    // The schedule's beat is not due: only the mark opens one.
+                    let mut row: Project = ctx.need(project.as_str())?;
+                    row.dispatch_pending = false;
+                    row.hive_beat_at = Some(ctx.now);
+                    ctx.put(&mut row)?;
+                    // Nothing else is ready to open a check-in for.
+                    for item in [&a, &b, &rivals] {
+                        let mut row: Item = ctx.need(item.as_str())?;
+                        row.from_routine = Some(routine.clone());
+                        row.placing = Some(if of.contains(&item) && item != &rivals { hive.clone() } else { rival.clone() });
+                        ctx.put_item(&mut row)?;
+                    }
+                    assert!(super::ready_now(ctx, &project)?.is_empty(), "{case}: the premise: all reserved");
+                    let before = ctx.events.len();
+                    ctx.pending_unblock_wakes = wakes;
+                    flush_unblock_wakes(ctx)?;
+                    assert!(told(&ctx.events[before..]).is_empty(), "{case}: no turn of the run's: {:?}", &ctx.events[before..]);
+                    assert!(ctx.need::<Project>(project.as_str())?.dispatch_pending, "{case}: the project marked");
+                    for item in &of {
+                        let expected = (*item == &rivals).then(|| rival.clone());
+                        assert_eq!(ctx.need::<Item>(item.as_str())?.placing, expected, "{case}: {item}");
+                    }
+
+                    ctx.actor = Actor::Hub;
+                    super::check_in_with_hives(ctx, &mut super::CheckInSweep::default())?;
+                    assert_eq!(ctx.need::<Thread>(hive.as_str())?.state, ThreadState::Running, "{case}: the closer still runs");
+                    let opened = ctx.need::<Project>(project.as_str())?.check_in.expect("a check-in opened for the pending work");
+                    let queued = ctx.need::<Thread>(opened.as_str())?.queued;
+                    assert!(queued.iter().all(|m| m.from_routine.is_none()), "{case}: nobody's run's: {queued:?}");
+                    let text = queued.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n");
+                    assert!(text.contains(super::PENDING_LINE), "{case}: {text}");
+                    for item in [&a, &b, &rivals] {
+                        assert_eq!(text.contains(item.as_str()), of.contains(&item) && item != &rivals, "{case}: {item}: {text}");
+                    }
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+
+    /// Review 2 Minor 2 (`#51499`): of a routine's run's items under one
+    /// outcome, some told and some to be dispatched, the told line reaches
+    /// that run's turn, the dispatched one no turn at all, and the project
+    /// is marked for its own check-in to place that one.
+    #[test]
+    fn a_routines_told_and_dispatched_items_part_ways() {
+        let mut s = Scene::new();
+        let routine = s.routine();
+        let (woken, readied) = (s.ready("Print the invites"), s.ready("Book the venue"));
+        let wakes = vec![s.wake(&woken, true), s.wake(&readied, false)];
+        let ((events, heard, _), pending) = s.flush_marked_pending(Actor::Hub, &[(&woken, &routine), (&readied, &routine)], false, wakes);
+        let said = told(&events);
+        assert_eq!(said.len(), 1, "{events:?}");
+        assert_eq!(said[0].detail["routine"], json!(routine), "{events:?}");
+        let of_woken = naming(&heard, &woken);
+        assert!(!of_woken.is_empty() && of_woken.iter().all(|m| m.from_routine.as_ref() == Some(&routine)), "{of_woken:?}");
+        assert!(naming(&heard, &readied).is_empty(), "never told as the run's: {heard:?}");
+        assert!(pending, "the project's own check-in takes the dispatched one");
     }
 
     /// A savepoint undone takes back what was buffered and which project

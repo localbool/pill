@@ -16,7 +16,7 @@ mod common;
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
-use pill_record::{CHECK_IN, DISPATCH_COOLDOWN_MS, DISPATCH_LINE, TOLD};
+use pill_record::{RecordStore, CHECK_IN, DISPATCH_COOLDOWN_MS, DISPATCH_LINE, TOLD};
 
 fn project_row(w: &World, id: &ProjectId) -> Project {
     w.store.find::<Project>(id.as_str()).unwrap().unwrap()
@@ -254,10 +254,21 @@ fn a_freed_slot_wakes_hive_only_for_work_its_last_check_in_was_not_shown() {
     assert_eq!(events_of(&done.events, EventKind::ThreadArchived).len(), 1, "it left the notes and went");
     assert_eq!(project_row(&w, &launch).check_in_shown, vec![notes.clone()], "left ready with room");
 
-    // After it, past the cooldown: the mark is cleared, nothing opened.
+    // After it, past the cooldown: the mark is cleared, nothing opened. The
+    // tick says so, so the project's row is never ahead of the record.
     w.pass(DISPATCH_COOLDOWN_MS);
-    assert!(events_of(&w.tick(), EventKind::ThreadCreated).is_empty());
-    assert!(!project_row(&w, &launch).dispatch_pending, "the mark is cleared");
+    let before = w.store.revision();
+    let tick = w.tick();
+    assert!(events_of(&tick, EventKind::ThreadCreated).is_empty());
+    let row = project_row(&w, &launch);
+    assert!(!row.dispatch_pending, "the mark is cleared");
+    assert_eq!((row.rev, w.store.revision()), (before.next(), before.next()), "one revision, the record's: {tick:?}");
+    let said = events_of(&tick, EventKind::ProjectHiveCheckedIn);
+    assert_eq!(said.len(), 1, "{tick:?}");
+    assert_eq!((&said[0].detail["passed"], &said[0].detail["opened"]), (&serde_json::json!("nothing new"), &serde_json::json!(false)));
+    // Said once: the next tick writes nothing.
+    assert!(w.tick().is_empty());
+    assert_eq!(w.store.revision(), before.next());
     // Nor does a slot freed now wake anybody, nor a tick open one.
     assert_eq!(w.hub(wants(&worker)).unwrap().output, Output::Started);
     let ended = end(&mut w, &worker, HowEnded::Completed);

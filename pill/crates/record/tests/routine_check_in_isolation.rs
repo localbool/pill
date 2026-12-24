@@ -1088,3 +1088,72 @@ fn a_routines_question_on_a_check_in_stands_as_an_agent_call() {
     let entry = w.store.queue_order().unwrap().into_iter().find(|e| e.who.key() == key).expect("the check-in waits in the queue");
     assert_eq!(entry.priority, Some(AGENT_CALL), "a routine's agent calling on Hive: {}", row.queued[0].text);
 }
+
+// ------------------------------------------- readied by the hub's own tick
+
+/// A hold that ends on a tick readies what a routine's run filed: the
+/// project is marked for its own check-in, and neither its row nor an
+/// item's is ever ahead of the record, then or on the ticks that take the
+/// mark up.
+#[test]
+fn a_routines_items_readied_on_a_tick_keep_rows_within_the_record() {
+    for many in [false, true] {
+        let mut w = World::new();
+        let pill = launch(&mut w, "Pill");
+        no_heartbeat(&mut w, &pill.project);
+        let (routine, sweeper) = routine_in(&mut w, &pill.project, "Nightly sweep");
+        // Its worker files them: what its Hive thread files is that thread's
+        // to place.
+        let worker = w.thread_in(&pill.project, &pill.workhorse, "Marked worker");
+        on_a_routines_turn(&mut w, &sweeper, &routine, &worker);
+        let titles: &[&str] = if many { &["Deploy the gateway", "Print the invites"] } else { &["Deploy the gateway"] };
+        let mut items = Vec::new();
+        // A hold parks at least one item: the member's own, never Hive's to
+        // place.
+        let mut his = item_under(&pill.outcome, "Sign the lease");
+        his.holder = Some(Holder::Member { member: w.owner.clone() });
+        let his = w.file(w.member(), his).0;
+        let until = Releases::Time { at: w.now + HOUR };
+        let hold: HoldId = made(&w.ok(w.member(), Command::HoldSet(HoldSet { id: None, reason: "Not before noon.".into(), releases: until, items: vec![his], retention_sources: Vec::new() })));
+        for title in titles {
+            let mut file = for_nobody(&pill.outcome, title);
+            file.waits_on = vec![NewWait { on: WaitOn::Hold { hold: hold.clone() }, stuck_after: None, when: None, on_skip: OnSkip::default() }];
+            items.push(w.file(World::agent(&worker), file).0);
+        }
+        assert!(!project_row(&w, &pill.project).dispatch_pending, "many: {many}: the premise: nothing pending");
+        for item in &items {
+            let row = w.item(item);
+            assert!(row.from_routine.as_ref() == Some(&routine) && row.placing.is_none(), "many: {many}: the premise: the run's, and nobody placing it: {row:?}");
+        }
+        let within = |w: &World, what: &str| {
+            let record = w.store.revision();
+            assert!(project_row(w, &pill.project).rev <= record, "many: {many}: {what}: the project's row is ahead of the record");
+            for item in &items {
+                assert!(w.item(item).rev <= record, "many: {many}: {what}: {item} is ahead of the record");
+            }
+        };
+
+        w.pass(HOUR + MINUTE);
+        let readied = w.tick();
+        for item in &items {
+            assert!(events_of(&readied, EventKind::ItemWaitResolved).iter().any(|e| e.row.id == item.as_str() && e.detail["ready"] == true), "many: {many}: the premise: {item} readied by the tick: {readied:?}");
+        }
+        // Hive is told of the member's own item alone, on nobody's behalf.
+        for told in events_of(&readied, EventKind::HiveTold) {
+            assert!(told.detail.get("routine").is_none() && !items.iter().any(|item| told.row.id == item.as_str()), "many: {many}: no turn of the run's, none told of its items: {told:?}");
+        }
+        assert!(project_row(&w, &pill.project).dispatch_pending, "many: {many}: the project is marked for its own check-in");
+        within(&w, "readied");
+        for _ in 0..3 {
+            w.pass(10 * MINUTE);
+            w.tick();
+            within(&w, "a later tick");
+        }
+        let check_in = project_row(&w, &pill.project).check_in.expect("the hub's own check-in opened");
+        check_in_clean(&w, &pill.project, "the hub's check-in");
+        let text = told(&thread_row(&w, &check_in)).iter().map(|m| m.text.clone()).collect::<Vec<_>>().join("\n");
+        for item in &items {
+            assert!(text.contains(item.as_str()), "many: {many}: {item}: {text}");
+        }
+    }
+}

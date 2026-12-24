@@ -5704,6 +5704,18 @@ proptest! {
     }
 }
 
+/// A history the random ones found: a hold set and released, then a tick
+/// that only clears a project's `dispatch_pending`. The project's row moved
+/// past the record's revision, as nothing was said of it.
+#[test]
+fn a_tick_that_only_clears_a_projects_mark_takes_a_revision() {
+    run(&[
+        Op::HoldBack { item: 43, until: 0 },
+        Op::LetGo { hold: 0 },
+        Op::Tick,
+    ]);
+}
+
 /// One step of a pinned history, sent as the histories send it, with
 /// `check()` run after it. Only `check()`: none of what `run()` adds
 /// around it (the clients catching up, `a_report_reopens_only_what_was_proved_on_its_thing`,
