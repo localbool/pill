@@ -1,5 +1,5 @@
 // The setup guide in Windows' High Contrast (`forced-colors: active`), which paints every fill one colour: a choice made,
-// the step shown, a switch that is on, how far along the guide is and the edge of a button, a chip or a field were lost
+// the step shown, how far along the guide is and the edge of a button, a chip or a field were lost
 // (itm_01MAHZYGQ4GG15WCJYGVW7K3NA). There each control takes the system's own colours, as the kit's do
 // (high-contrast-forced-colors.test.mjs); what holds others keeps the browser's and takes a frame. Never by an outline
 // (no-focus-outline.css takes those off whatever has the focus), never outside the media query, nothing moved. Read from
@@ -198,9 +198,10 @@ const settled = async (app) => {
   throw new Error("the guide never settled");
 };
 
+// Its own limit: each walks every scene three times over in both modes, 5 to 7 minutes, past the 3 the suite gives a test.
 for (const v of VIEWS)
-  test(`in the app, ${v.view}: High Contrast tells every control's state in every step, at rest, focused and pointed at; without it nothing is drawn or moved`, { skip: !live && "CHROME is not set" }, async () => {
-    const app = await openGuide(v);
+  test(`in the app, ${v.view}: High Contrast tells every control's state in every step, at rest, focused and pointed at; without it nothing is drawn or moved`, { skip: !live && "CHROME is not set", timeout: 900_000 }, async (t) => {
+    const app = await openGuide(v, { signal: t.signal });
     try {
       await app.send("Emulation.setFocusEmulationEnabled", { enabled: true });
       const seen = new Set();

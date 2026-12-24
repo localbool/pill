@@ -163,9 +163,9 @@ export const SCENES = [
   },
 ];
 
-/** A fresh workspace with Codex and Claude Code added and none signed in. */
-export async function openGuide(v) {
-  const app = await openApp({ bare: true, width: v.width, height: v.height, hover: !v.finger });
+/** A fresh workspace with Codex and Claude Code added and none signed in. `signal`: a test's own, which stops it all. */
+export async function openGuide(v, { signal = null } = {}) {
+  const app = await openApp({ bare: true, width: v.width, height: v.height, hover: !v.finger, signal });
   try {
     for (const name of ["codex", "claude-code"]) if (!rows(app.hub, "harness").some((h) => h.name === name && h.state !== "available")) cmd(app.hub, "harness.add", { name, version: "1" });
     // The demo adds Antigravity and its account itself, once it is up: waited for, so no scene gains a row.
