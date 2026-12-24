@@ -28,7 +28,7 @@ use std::process::Command as Process;
 use std::time::Duration;
 
 use common::*;
-use pill_hub::runner::delegation::{action_changed_files, changed_files, exec_written_paths, git_facts, in_creating_turn, may_probe_folder, orphan_of, parse_status, patch_files, Knobs, Orphan, ORPHAN_CLAIM_GRACE, ORPHAN_CLAIM_RELEASE_GRACE};
+use pill_hub::runner::delegation::{action_changed_files, changed_files, exec_written_paths, git_facts, in_creating_turn, may_probe_folder, orphan_of, parse_status, patch_files, Knobs, Orphan, EXEC_COMMAND_MOST, ORPHAN_CLAIM_GRACE, ORPHAN_CLAIM_RELEASE_GRACE};
 use pill_proto::command::{ItemClaim, ItemFile, NewClaim, ThreadCreate, ThreadHoldsWork, TurnEnd, TurnWanted};
 use pill_proto::targets::ExecTarget;
 use pill_proto::transcript::{ActionCategory, ActionState, EntryBody, FileStatus, TurnFile};
@@ -988,11 +988,6 @@ fn a_shell_command_names_the_files_it_writes_and_a_read_names_none() {
     }
 }
 
-/// How long one read of a pathological command may take, in any build, by
-/// [`reading_clock`]: a read superlinear in the command's length takes
-/// seconds on one of 64 KiB.
-const READ_QUICKLY: Duration = Duration::from_millis(50);
-
 /// The CPU time this thread has used: what a read costs, whoever else runs.
 /// A read is the calling thread's work alone, so on a machine with more to
 /// run than CPUs the wall clock also counts the time it stood waiting for
@@ -1011,21 +1006,67 @@ fn reading_clock() -> Duration {
     BEGAN.get_or_init(std::time::Instant::now).elapsed()
 }
 
-/// The quickest of five reads of `command` by [`reading_clock`], and what
-/// it gave, as `transcripts`' own page timing takes its best of five: a read
-/// slowed once by its machine (cold caches, a CPU shared with another
-/// test's burst) is never taken for a slow reader, which is slow every
-/// time.
-fn quickest_read(command: &str) -> (Vec<String>, Duration) {
-    let mut best = Duration::MAX;
-    let mut paths = Vec::new();
-    for _ in 0..5 {
+/// `command` (`cd …`, `cp …`) with `ls` for its first word: as long, and
+/// read word for word alike, but it enters and copies into no folder, so
+/// there is none to hold. What a pathological one is timed beside.
+fn naming_no_folder(command: &str) -> String {
+    assert!(command.starts_with("cd ") || command.starts_with("cp "));
+    format!("ls{}", &command[2..])
+}
+
+/// The most any one read may take, whatever its plain one took: a reader
+/// slow for every command (its lexer going back over what it has read)
+/// slows both alike, and no ratio tells. Loose, so that load alone never
+/// reaches it: 34 ms is the most a sound read took on a loaded machine,
+/// and 389 ms the least that one such a lexer slowed took.
+const READ_MOST: Duration = Duration::from_millis(250);
+
+/// What `command` gives, its reads timed against those of `plain`, in turn,
+/// by [`reading_clock`]: never past what `most` allows for the time `plain`
+/// took, nor past [`READ_MOST`]. No close fixed time holds on every machine
+/// and build: a loaded one slows both reads alike.
+///
+/// The best of five rounds each, as `transcripts`' `shapes_timed` takes
+/// them; where the machine slowed all five of one read, rounds are added,
+/// up to `MOST_ROUNDS`, until the best of each keep the bound. Load only
+/// ever adds to a round, so a reader clearly slow by itself stays over the
+/// bound in all of them.
+#[track_caller]
+fn read_beside(command: &str, plain: &str, most: impl Fn(Duration) -> Duration) -> Vec<String> {
+    const ROUNDS: usize = 5;
+    const MOST_ROUNDS: usize = 25;
+    let most = |beside| most(beside).min(READ_MOST);
+    let (mut took, mut beside, mut paths) = (Duration::MAX, Duration::MAX, Vec::new());
+    let mut rounds = 0;
+    while rounds < ROUNDS || (rounds < MOST_ROUNDS && took > most(beside)) {
+        rounds += 1;
+        let began = reading_clock();
+        exec_written_paths(plain);
+        beside = beside.min(reading_clock() - began);
         let began = reading_clock();
         paths = exec_written_paths(command);
-        best = best.min(reading_clock() - began);
+        took = took.min(reading_clock() - began);
     }
-    eprintln!("quickest of five reads of {} bytes: {best:?}", command.len());
-    (paths, best)
+    let said = format!("{} bytes read in {took:?} of CPU, {} plain ones in {beside:?}, the best of {rounds} rounds", command.len(), plain.len());
+    eprintln!("{said}");
+    assert!(took <= most(beside), "too slow: {said}");
+    paths
+}
+
+/// The most a command that names a long folder may take beside
+/// [`naming_no_folder`]: up to 7.3 times as long seen, for the 64 paths
+/// it may give; with the folder held per subshell or per source, over 60 times.
+fn within_reason(plain: Duration) -> Duration {
+    plain * 12
+}
+
+/// The same, of a folder within the longest path entered by many subshells:
+/// 1.2 times at most seen. A copy of so short a folder per subshell costs
+/// little more than reading the subshell does (2 to 10 times in all, by the
+/// machine), so the bound is close; such a copy also needs the subshell cap
+/// gone, which the path the command gives tells whatever the time.
+fn hardly_more(plain: Duration) -> Duration {
+    plain * 8 / 5
 }
 
 /// Review 1 P1-1: a command or inline script far past what is read is
@@ -1036,9 +1077,8 @@ fn quickest_read(command: &str) -> (Vec<String>, Duration) {
 fn a_pathological_command_is_read_quickly() {
     let huge = format!("python3 - <<'EOF'\n{}\nEOF", "open(".repeat(53_000));
     assert!(huge.len() > 256 * 1024);
-    let (paths, took) = quickest_read(&huge);
-    assert!(paths.is_empty());
-    assert!(took < READ_QUICKLY, "{took:?}");
+    // Not read at all: a small part of the time its first 64 KiB take.
+    assert!(read_beside(&huge, &huge[..EXEC_COMMAND_MOST], |plain| plain / 10).is_empty());
 
     // Just within the cap: unclosed calls, write markers and all.
     let within = format!("python3 - <<'EOF'\nopen('/docs/w.md', 'w').write('x')\n{}\nEOF", "open(".repeat(12_000));
@@ -1063,9 +1103,7 @@ fn a_pathological_command_is_read_quickly() {
     let wide_t = format!("cp -t {long}/ {}", "a ".repeat(16_000));
     for command in [&deep, &wide, &wide_t] {
         assert!(command.len() <= 64 * 1024, "{}", command.len());
-        let (paths, took) = quickest_read(command);
-        assert!(paths.is_empty(), "past the longest path, nothing");
-        assert!(took < READ_QUICKLY, "{took:?}");
+        assert!(read_beside(command, &naming_no_folder(command), within_reason).is_empty(), "past the longest path, nothing");
     }
     // Review 3 M-R3-2: the same shapes under the longest path, so sharing
     // the folder, the subshell cap and the lazy copy cap are each held to
@@ -1073,11 +1111,10 @@ fn a_pathological_command_is_read_quickly() {
     let short = format!("/{}", "s".repeat(4_000));
     let deep_short = format!("cd {short} && {}echo x > a.md", "(".repeat(60_000));
     let wide_short = format!("cp {}{short}/", "a ".repeat(30_000));
-    for command in [&deep_short, &wide_short] {
+    for (command, most) in [(&deep_short, hardly_more as fn(Duration) -> Duration), (&wide_short, within_reason)] {
         assert!(command.len() <= 64 * 1024, "{}", command.len());
-        let (paths, took) = quickest_read(command);
+        let paths = read_beside(command, &naming_no_folder(command), most);
         assert!(paths.len() <= 64, "{}", paths.len());
-        assert!(took < READ_QUICKLY, "{took:?}");
     }
     assert_eq!(exec_written_paths(&deep_short), vec!["a.md".to_owned()], "past 64 subshells deep the folder is unknown");
     assert_eq!(exec_written_paths(&wide_short), vec![format!("{short}/a")], "one source name, once");

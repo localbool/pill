@@ -29,18 +29,6 @@ fn read(client: &mut Client, name: &str, args: Value) -> Result<Value, String> {
     }
 }
 
-/// Waits until the hub shows `node` connected. Its welcome is sent before
-/// the hub notes what it said it takes, so a read gated on that (its own
-/// skill folders) asked right after the welcome may be refused as if it ran
-/// an older pill.dev. What it takes is noted before it is shown connected.
-/// (`common::said_connected`, for a hub run as a process of its own.)
-fn shown_connected(client: &mut Client, node: &str) {
-    wait("the node, shown connected", SOON, || {
-        let nodes = client.get("nodes", json!({}));
-        nodes["nodes"].as_array()?.iter().any(|n| n["id"] == node && n["connected"] == true).then_some(())
-    });
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_turn_is_given_its_skills_and_only_its_node_reads_their_files() {
     let scratch = Scratch::new("hub-skills");

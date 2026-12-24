@@ -39,9 +39,8 @@ async fn a_machines_disk_is_reported_set_and_cleaned_through_the_hub() {
     }
     // Here, on a pill.dev from before: told to update it.
     let _old = welcomed(StandIn::hello_full(&hub.address(), &old_id, &old_key, None, false, &[]).await);
-    // The welcome is sent before the hub shows it connected: until then it is
-    // refused as away.
-    wait("the old Mac, connected", QUICK, || client.get("nodes", json!({}))["nodes"].as_array()?.iter().any(|n| n["id"] == old_id.as_str() && n["connected"] == true).then_some(()));
+    // Until it is shown connected, it is refused as away.
+    shown_connected(&mut client, &old_id);
     let refused = client.cmd("node.gc_run", json!({ "node": old_id })).unwrap_err();
     assert!(refused.to_string().contains("update it"), "{refused}");
 

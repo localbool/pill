@@ -60,13 +60,6 @@ fn sha256_hex(bytes: &[u8]) -> String {
     sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn connected(client: &mut Client, node: &str) {
-    wait("the node, welcomed", SOON, || {
-        let nodes = client.get("nodes", json!({}));
-        nodes["nodes"].as_array()?.iter().find(|row| row["id"] == node && row["connected"] == true).map(|_| ())
-    });
-}
-
 fn job_row(client: &mut Client, job: &str) -> Option<Value> {
     let rows = client.get("rows", json!({ "kind": "job" }));
     rows.as_array()?.iter().find(|row| row["row"]["id"] == job).map(|row| row["row"].clone())
@@ -89,7 +82,7 @@ fn two_sandbox_jobs_of_one_thread_pull_their_folders_at_once() {
     let mut client = hub.client();
     client.harness(STAND_IN);
     node.ready(0);
-    connected(&mut client, &id);
+    shown_connected(&mut client, &id);
 
     // The provider for heavy jobs: the plugin, on the hub's machine.
     let plugin_dir = scratch.dir.join("plugin");

@@ -1934,6 +1934,20 @@ pub async fn said_connected_when(hub: &pill_hub::Hub, node: &NodeId, what: &str,
     }
 }
 
+/// Waits until the hub shows `node` connected: [`said_connected`], for a
+/// hub run as a process of its own, asked as any client may.
+///
+/// A node's welcome is sent before the hub notes what it said it takes, so
+/// a call gated on that (its own skill folders, its storage) made right
+/// after the welcome may be refused as if it were away or ran an older
+/// pill.dev. What it takes is noted before it is shown connected.
+pub fn shown_connected(client: &mut Client, node: &str) {
+    wait(&format!("node {node}, shown connected"), SOON, || {
+        let nodes = client.get("nodes", json!({}));
+        nodes["nodes"].as_array()?.iter().any(|row| row["id"] == node && row["connected"] == true).then_some(())
+    });
+}
+
 /// Waits until the hub no longer says `node` is connected: the other way
 /// round from [`said_connected`], after its line is closed. As there, nodes
 /// only: a cloud sandbox's link is never listed, so it is gone at once.

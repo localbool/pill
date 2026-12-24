@@ -270,10 +270,7 @@ impl Real {
 
         let (id, node_key) = hub.pair("this machine");
         let node = NodeProcess::start_at_home(&scratch.dir, &hub.address(), &id, &node_key, &[]);
-        wait("the node, welcomed", SOON, || {
-            let nodes = client.get("nodes", json!({}));
-            nodes["nodes"].as_array()?.iter().find(|row| row["id"] == id.as_str() && row["connected"] == true).map(|_| ())
-        });
+        shown_connected(&mut client, &id);
         // A harness the node has not installed is ordered by the hub.
         for harness in &scenario.harnesses {
             let wanted = harness["name"].as_str().expect("a harness's name").to_owned();
