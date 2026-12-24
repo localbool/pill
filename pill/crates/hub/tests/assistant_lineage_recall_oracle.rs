@@ -80,6 +80,14 @@ async fn assistant_threads(hub: &Hub, owner: &MemberId) -> (ThreadId, ThreadId) 
     let me = Actor::Member { member: owner.clone() };
     let line = ChannelAdd { name: "imessage".into(), plugin: Some(SENDBLUE.into()), assistant: true, member_address: Some(at("phone", OWNER_PHONE)), ..ChannelAdd::default() };
     apply(hub, "line", me.clone(), Command::ChannelAdd(line)).await;
+    // The hub starts the line on its own a moment later, finds no package
+    // and writes that down: waited for, so no commit but the test's own
+    // lands between two answers held to be the same, revision and all.
+    let began = std::time::Instant::now();
+    while !hub.record.read(|store| Ok(store.all::<pill_proto::Health>()?.iter().any(|health| health.reason == "The channel's plugin could not be started."))).await.unwrap() {
+        assert!(began.elapsed() < std::time::Duration::from_secs(20), "the line's start is written down");
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
     let guests = PlaceAdd {
         region: None,
         reach: None,
