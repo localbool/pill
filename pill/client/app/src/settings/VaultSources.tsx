@@ -376,7 +376,7 @@ export function MoveSheet(props: { source: VaultSource | null; onClose: () => vo
     const where = to();
     if (!s || !where || busy() || !ready()) return;
     const nodes = where === "hub" ? [] : pool();
-    const at = paths();
+    const at = way() === "keepass_file" ? paths() : {};
     const wrong: Record<string, string> = {};
     if (where === "machine_pool") {
       if (!nodes.length) wrong.machine_pool = PROVIDER_INFO[s.provider].mac ? "Pick a Mac" : "Pick a machine";
@@ -390,7 +390,9 @@ export function MoveSheet(props: { source: VaultSource | null; onClose: () => vo
     setGoing({ title: title(), to: where, from: from(s) });
     setBusy(true);
     setWhy("");
-    const w = await editSource(() => keptSource(m, id), (now) => moveSource(now, where, nodes, way() === "keepass_file" ? at : {}), "Not moved");
+    // Everything the change needs is read before it: it is worked out inside the source this sheet is given (`sourceAhead`),
+    // so one that read `props.source` would make the source wait on itself, and the page with it.
+    const w = await editSource(() => keptSource(m, id), (now) => moveSource(now, where, nodes, at), "Not moved");
     if (w === true) toast({ text: where === "hub" ? "Moved to cloud" : nodes.length === 1 ? `Moved to ${nameOf(nodes[0])}` : `Moved to ${nodes.length} machines` });
     else if (mine !== session) toast({ text: `${s.label} not moved`, tone: "fault" });
     if (mine !== session) return;
