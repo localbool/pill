@@ -1822,6 +1822,8 @@ export const RUNTIME_READS = Object.freeze([
   ["pill/plugins/integrations/vdirsyncer/pill-plugin.json", ["pill/crates/hub/tests/integrations_proxy.rs"]],
   ["pill/plugins/integrations/wacli/", ["pill/crates/plugin/tests/tier_runtime.rs"]],
   ["pill/plugins/integrations/your-browser/pill-plugin.json", ["pill/crates/plugin/tests/a3b2_profiles.rs"]],
+  ["pill/plugins/integrations/zendesk/pill-plugin.json", ["pill/crates/hub/tests/oauth_pkce_cli.rs"]],
+  ["pill/plugins/integrations/zoho-cliq/pill-plugin.json", ["pill/crates/hub/tests/oauth_pkce_cli.rs"]],
   ["pill/plugins/linq/", ["pill/crates/plugin/src/bin/pill-linq.rs"]],
   ["pill/plugins/photon/", ["pill/crates/plugin/src/bin/pill-photon.rs"]],
   ["pill/plugins/sendblue/", ["pill/crates/hub/src/channels.rs", "pill/crates/hub/tests/replies.rs"]],

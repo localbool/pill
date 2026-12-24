@@ -63,12 +63,16 @@ const ENV: &str = "ZOHO_CLIQ_ACCESS_TOKEN";
 fn plugins() -> &'static PathBuf {
     static PLUGINS: OnceLock<PathBuf> = OnceLock::new();
     PLUGINS.get_or_init(|| {
-        let bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations");
         let root = std::env::temp_dir().join(format!("pill-oauth-pkce-plugins-{}", std::process::id()));
-        for name in ["zoho-cliq", "zendesk"] {
+        // Each path whole and literal: the merge train's drift guard reads
+        // them here, for RUNTIME_READS (pill-merge-train.mjs).
+        for (name, manifest) in [
+            ("zoho-cliq", Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/zoho-cliq/pill-plugin.json")),
+            ("zendesk", Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/zendesk/pill-plugin.json")),
+        ] {
             let to = root.join("integrations").join(name);
             std::fs::create_dir_all(&to).unwrap();
-            std::fs::copy(bundled.join(name).join("pill-plugin.json"), to.join("pill-plugin.json")).unwrap();
+            std::fs::copy(manifest, to.join("pill-plugin.json")).unwrap();
         }
         // SAFETY (edition 2021: safe): set once, before any hub of this
         // process reads its catalog; the test drives the refresher itself.
