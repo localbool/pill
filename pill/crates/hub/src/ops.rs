@@ -14,7 +14,9 @@
 //! refused both tools. Waiting never stops anything: when `wait_ms` runs
 //! out each operation still running is said as it stands
 //! (`still_running`), and a wait given up (its node cancels the call) only
-//! lets go. An operation that settles while waited on is answered to the
+//! lets go. A peer question its thread could not start on yet (its sandbox
+//! not reached, its turn refused) is still open and said so, with why
+//! ([`PeerTrouble`]). An operation that settles while waited on is answered to the
 //! wait and never said into the thread too; one settled before is answered
 //! with `already_delivered`. A job's end the wait answers is counted told
 //! (`hub.job_observed`) only as the wait answers, never as it settles, so a
@@ -36,7 +38,7 @@ use std::time::Duration;
 
 use pill_proto::transcript::{EntryBody, PeerAskState, PeerDirection};
 use pill_proto::wire::ToolSpec;
-use pill_proto::{Actor, Job, JobId, JobState, Output, Rejected, ThreadId};
+use pill_proto::{Actor, HowEnded, Job, JobId, JobState, Output, Rejected, Thread, ThreadId};
 use serde_json::{json, Value};
 use tokio::sync::watch;
 
@@ -306,6 +308,11 @@ pub const JOB_TAIL_MOST: usize = 4 * 1024;
 const JOB_STILL_RUNNING: &str = "Still running in background. Its end will auto-deliver, or call op_wait to wait longer / op_cancel to stop it.";
 const JOB_STILL_RUNNING_QUIET: &str = "Still running in background; its end is not told to this thread. Call op_wait to wait longer, job_output to read it, op_cancel to stop it.";
 const PEER_STILL_OPEN: &str = "Not answered yet. The answer will auto-deliver, or call op_wait to wait longer / op_cancel to withdraw the question.";
+/// The same, for a question whose thread's last turn ended without taking
+/// it ([`PeerTrouble`]): nothing promises that thread runs again.
+const PEER_NOT_STARTED: &str = "Not answered yet, and the thread asked has not started on it: see `why`. The question stays open and an answer will auto-deliver if it does; call op_wait to wait longer, or op_cancel to withdraw the question and go on another way.";
+/// The most characters of a turn's reason said to the asker.
+const PEER_WHY_MOST: usize = 400;
 /// Why a question no longer open, with nothing kept of how it came back
 /// (the hub restarted since, or it was let go long ago), is said so.
 const PEER_SETTLED_BEFORE: &str = "It is no longer open: it came back earlier, into this thread";
@@ -339,6 +346,38 @@ struct PeerOp {
     watch: PeerOpWatch,
     peer: Option<ThreadId>,
     asked_at: Option<pill_proto::Millis>,
+    /// What kept the asked thread from it, as last read ([`HubOps::refresh`]).
+    trouble: Option<PeerTrouble>,
+}
+
+/// Why a question still open has not been started on: the asked thread's
+/// last turn was interrupted or failed since it was asked (its sandbox not
+/// reached, its node refusing the turn), the question still waiting in its
+/// queue.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PeerTrouble {
+    /// The asked thread's state now: `running` while it is tried again.
+    state: &'static str,
+    why: String,
+}
+
+impl PeerTrouble {
+    /// What keeps `peer` from `question`, if anything. Nothing once a node
+    /// took the question (it leaves the queue then), nor for a turn that
+    /// ended before it was asked or ended well: none of those is about it.
+    fn of(peer: &Thread, question: &str) -> Option<PeerTrouble> {
+        let asked = peer.peer_questions.iter().find(|q| q.id == question)?;
+        if !peer.queued.iter().any(|message| message.id == question) {
+            return None;
+        }
+        let last = peer.last_turn.as_ref().filter(|last| last.how != HowEnded::Completed && last.at >= asked.at)?;
+        let mut why = format!("the asked thread's last turn {} before it took the question", if last.how == HowEnded::Failed { "failed" } else { "was interrupted" });
+        if let Some(reason) = last.reason.as_deref().map(|reason| crate::entity_detail::clip(reason, PEER_WHY_MOST)).filter(|reason| !reason.is_empty()) {
+            why.push_str(": ");
+            why.push_str(&reason);
+        }
+        Some(PeerTrouble { state: peer.state.as_str(), why })
+    }
 }
 
 /// One operation waited on.
@@ -677,9 +716,17 @@ impl HubOps {
     }
 
     /// Reads a job that runs again: once the hub heard it ended, or (with
-    /// `now`) before a wait answers, so how it stands is said as it is.
+    /// `now`) before a wait answers, so how it stands is said as it is. A
+    /// peer question still open is read only before a wait answers.
     async fn refresh(&self, thread: &ThreadId, handle: &mut Handle, now: bool) {
-        let Handle::Job(job) = handle else { return };
+        let job = match handle {
+            Handle::Job(job) => job,
+            Handle::Peer(peer) if now && !peer.watch.settled() => {
+                peer.trouble = self.peer_trouble(thread, peer).await;
+                return;
+            }
+            _ => return,
+        };
         if job.row.state.ended() || !(now || job.watch.as_ref().is_some_and(JobWatch::ended)) {
             return;
         }
@@ -827,7 +874,7 @@ impl HubOps {
     async fn attach_peer(&self, thread: &ThreadId, id: &str) -> Result<Handle, String> {
         let question = id.strip_prefix(PEER_PREFIX).filter(|q| !q.is_empty()).ok_or_else(|| no_such(id))?.to_owned();
         let watch = self.peer_waits.watch_op(thread, &question);
-        let live = |watch: PeerOpWatch, peer: Option<ThreadId>, asked_at: Option<pill_proto::Millis>| -> Result<Handle, String> { Ok(Handle::Peer(Box::new(PeerOp { question: question.clone(), watch, peer, asked_at }))) };
+        let live = |watch: PeerOpWatch, peer: Option<ThreadId>, asked_at: Option<pill_proto::Millis>| -> Result<Handle, String> { Ok(Handle::Peer(Box::new(PeerOp { question: question.clone(), watch, peer, asked_at, trouble: None }))) };
         if watch.settled() {
             return live(watch, None, None);
         }
@@ -896,8 +943,29 @@ impl HubOps {
         }
     }
 
+    /// What keeps the thread asked from `peer`'s question now
+    /// ([`PeerTrouble`]). None where the record could not be read, or
+    /// `thread` no longer sees the thread it asked (sealed off since): a
+    /// turn's reason is told only to one that may read it.
+    async fn peer_trouble(&self, thread: &ThreadId, peer: &PeerOp) -> Option<PeerTrouble> {
+        let (way, asked) = (self.way.as_ref()?, peer.peer.clone()?);
+        let (actor, question) = (Actor::Thread { thread: thread.clone() }, peer.question.clone());
+        way.record
+            .read(move |store| {
+                let Some(trouble) = store.find::<Thread>(asked.as_str())?.and_then(|row| PeerTrouble::of(&row, &question)) else { return Ok(None) };
+                let sees = store.sees_thread_ids(&actor, std::slice::from_ref(&asked)).is_ok_and(|seen| seen.contains(&asked));
+                Ok(sees.then_some(trouble))
+            })
+            .await
+            .ok()
+            .flatten()
+    }
+
+    /// How a question still open stands: the uniform `still_running`, and,
+    /// where the thread asked could not start on it, `why` and its
+    /// `peer_state`.
     fn peer_still_open(&self, peer: &PeerOp) -> Value {
-        json!({
+        let mut said = json!({
             "status": "still_running",
             "op": peer_handle(&peer.question),
             "question": peer.question,
@@ -907,8 +975,13 @@ impl HubOps {
             "auto_deliver": true,
             "can_wait": true,
             "can_cancel": true,
-            "note": PEER_STILL_OPEN,
-        })
+            "note": if peer.trouble.is_some() { PEER_NOT_STARTED } else { PEER_STILL_OPEN },
+        });
+        if let Some(trouble) = &peer.trouble {
+            said["peer_state"] = json!(trouble.state);
+            said["why"] = json!(trouble.why);
+        }
+        said
     }
 
     /// How a question settled, and whether its thread had it already.
@@ -1453,7 +1526,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(30)).await;
             assert!(settling.settle_op(&asker, "q1", PeerOutcome::Answered { by: "thr_peer".into(), text: "yes".into() }, Some(fallback)), "watched: taken");
         });
-        let handle = Handle::Peer(Box::new(PeerOp { question: "q1".into(), watch, peer: None, asked_at: None }));
+        let handle = Handle::Peer(Box::new(PeerOp { question: "q1".into(), watch, peer: None, asked_at: None, trouble: None }));
         let mut pending = handle.pending().expect("not settled yet");
         tokio::time::timeout(Duration::from_secs(5), &mut pending).await.expect("woken by the settling");
         assert!(handle.settled() && handle.undelivered());
@@ -1536,6 +1609,55 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// itm_01MAKYG3YXTHEA4PNWHCNDEAEQ: a question whose thread could not
+    /// start on it is still open, and says why; one that thread took, or
+    /// whose last turn is not about it, says nothing of it.
+    #[tokio::test]
+    async fn a_question_its_thread_could_not_start_on_says_why() {
+        const UNREACHED: &str = "the sandbox at sbx-1.boat.dev did not open its WebSocket: HTTP error: 502 Bad Gateway";
+        let (asker, id) = ("thr_01JD0000000000000000000041", "thr_01JD0000000000000000000042");
+        let peer = |state: &str, queued: bool, last: Value| -> Thread {
+            let waiting = if queued { json!([{ "id": "q1", "text": "Which port?", "by": { "kind": "thread", "thread": asker }, "at": 1_000 }]) } else { json!([]) };
+            serde_json::from_value(json!({
+                "id": id, "title": "Peer", "state": state, "origin": { "kind": "import", "from": "a test" }, "rev": 0, "created_rev": 0,
+                "peer_questions": [{ "id": "q1", "from": asker, "text": "Which port?", "at": 1_000, "blocking": true }],
+                "queued": waiting,
+                "last_turn": last,
+            }))
+            .unwrap()
+        };
+        let over = |how: &str, at: i64, reason: Option<&str>| json!({ "turn": "trn_01JD0000000000000000000001", "how": how, "reason": reason, "at": at });
+
+        let parked = PeerTrouble::of(&peer("warm", true, over("interrupted", 2_000, Some(UNREACHED))), "q1").expect("not started on");
+        assert_eq!(parked, PeerTrouble { state: "warm", why: format!("the asked thread's last turn was interrupted before it took the question: {UNREACHED}") });
+        let again = PeerTrouble::of(&peer("running", true, over("interrupted", 2_000, Some(UNREACHED))), "q1").expect("tried again, not taken yet");
+        assert_eq!(again.state, "running");
+        let failed = PeerTrouble::of(&peer("warm", true, over("failed", 1_000, None)), "q1").expect("failed");
+        assert_eq!(failed.why, "the asked thread's last turn failed before it took the question");
+        let long = PeerTrouble::of(&peer("warm", true, over("failed", 2_000, Some(&"x ".repeat(5_000)))), "q1").unwrap();
+        assert!(long.why.chars().count() <= PEER_WHY_MOST + 100, "cut short: {}", long.why.len());
+
+        for (what, row, question) in [
+            ("its node took it", peer("running", false, over("interrupted", 2_000, Some(UNREACHED))), "q1"),
+            ("ended before it was asked", peer("running", true, over("interrupted", 999, Some(UNREACHED))), "q1"),
+            ("ended well", peer("queued", true, over("completed", 2_000, None)), "q1"),
+            ("never ran", peer("running", true, Value::Null), "q1"),
+            ("another question", peer("warm", true, over("failed", 2_000, None)), "q2"),
+        ] {
+            assert_eq!(PeerTrouble::of(&row, question), None, "{what}");
+        }
+
+        let ops = HubOps::new(Arc::default());
+        let thread = ThreadId::parse(asker).unwrap();
+        let mut op = PeerOp { question: "q1".into(), watch: ops.peer_waits.watch_op(&thread, "q1"), peer: ThreadId::parse(id).ok(), asked_at: Some(1_000), trouble: Some(parked.clone()) };
+        let said = ops.peer_still_open(&op);
+        assert_eq!((said["status"].as_str(), said["can_cancel"].as_bool(), said["peer_state"].as_str()), (Some("still_running"), Some(true), Some("warm")), "open all the same: {said}");
+        assert_eq!((said["why"].as_str(), said["note"].as_str()), (Some(parked.why.as_str()), Some(PEER_NOT_STARTED)), "{said}");
+        op.trouble = None;
+        let said = ops.peer_still_open(&op);
+        assert_eq!((said.get("why"), said.get("peer_state"), said["note"].as_str()), (None, None, Some(PEER_STILL_OPEN)), "{said}");
+    }
+
     /// #25677 P2-1: a wait whose call was given up takes nothing: the
     /// peer's answer it held goes back to the runner as its watch goes.
     #[tokio::test]
@@ -1548,7 +1670,7 @@ mod tests {
         let watch = ops.peer_waits.watch_op(&thread, "q1");
         let fallback = crate::peer_waits::PeerFallback { asker: thread.clone(), question: "q1".into(), by: "thr_peer".into(), answered: true, text: "yes".into(), seq: 1, turn: None, routine: None };
         assert!(ops.peer_waits.settle_op(&thread, "q1", PeerOutcome::Answered { by: "thr_peer".into(), text: "yes".into() }, Some(fallback.clone())));
-        let mut handles = vec![Handle::Peer(Box::new(PeerOp { question: "q1".into(), watch, peer: None, asked_at: None }))];
+        let mut handles = vec![Handle::Peer(Box::new(PeerOp { question: "q1".into(), watch, peer: None, asked_at: None, trouble: None }))];
         ops.give_up(&thread, "c1");
         let said = ops.answers(&thread, &mut handles, &ops.held(&thread, "c1").await).await.remove(0);
         assert_eq!(said["status"], "still_running", "nothing taken: {said}");
@@ -1571,7 +1693,7 @@ mod tests {
         let watch = ops.peer_waits.watch_op(&thread, "q1");
         let fallback = crate::peer_waits::PeerFallback { asker: thread.clone(), question: "q1".into(), by: "thr_peer".into(), answered: true, text: "yes".into(), seq: 1, turn: None, routine: None };
         assert!(ops.peer_waits.settle_op(&thread, "q1", PeerOutcome::Answered { by: "thr_peer".into(), text: "yes".into() }, Some(fallback.clone())));
-        let handles = vec![Handle::Peer(Box::new(PeerOp { question: "q1".into(), watch, peer: None, asked_at: None }))];
+        let handles = vec![Handle::Peer(Box::new(PeerOp { question: "q1".into(), watch, peer: None, asked_at: None, trouble: None }))];
         let Handle::Peer(peer) = &handles[0] else { unreachable!() };
         let taken = peer.watch.take().expect("settled: taken");
         // As `observe_peer` says it with no record to tell: as taken.
@@ -1585,7 +1707,7 @@ mod tests {
         // another way, no fallback, as delivered already).
         let watch = ops.peer_waits.watch_op(&thread, "q2");
         assert!(!ops.peer_waits.settle_op(&thread, "q2", PeerOutcome::Answered { by: "thr_peer".into(), text: "no".into() }, None), "no fallback: nothing for a wait to take from the runner");
-        let handles = vec![Handle::Peer(Box::new(PeerOp { question: "q2".into(), watch, peer: None, asked_at: None }))];
+        let handles = vec![Handle::Peer(Box::new(PeerOp { question: "q2".into(), watch, peer: None, asked_at: None, trouble: None }))];
         let Handle::Peer(peer) = &handles[0] else { unreachable!() };
         let taken = peer.watch.take().expect("settled: taken");
         // As `observe_peer` says it with no record to tell: as taken.

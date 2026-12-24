@@ -36,6 +36,8 @@
 //! 13. `op_cancel` of such a queued answer says it as it ended, as nobody's
 //!     yet (`already_delivered: false`), and lets its queued message go the
 //!     same way; cancelled again, it is delivered already.
+//! 14. A question whose thread's turn could not start is still open to an
+//!     `op_wait`, which says why; once that thread takes it, no longer.
 //!
 //! Run with `cargo test -p pill-hub --test ops`.
 
@@ -46,7 +48,7 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use pill_hub::peer_entries::answer_key;
-use pill_proto::wire::{CancelToolCall, HubFrame, JobOut, JobOutKind, JobStream, NodeFrame, StartTurn, ToolCallFrame, ToolResult, TurnOutcome, THREAD_ENTRY_FEATURE};
+use pill_proto::wire::{Applied, CancelToolCall, HubFrame, JobOut, JobOutKind, JobStream, NodeFrame, StartTurn, ToolCallFrame, ToolResult, TurnOutcome, THREAD_ENTRY_FEATURE};
 use pill_proto::{JobId, ThreadId};
 use serde_json::{json, Value};
 
@@ -664,4 +666,42 @@ async fn op_cancel_of_a_queued_answer_lets_its_message_go() {
             _ => None,
         })
         .await;
+}
+
+/// 14. The thread asked is at rest, and the turn its question wakes it for
+/// cannot start: an `op_wait` says the question still open, and why
+/// (itm_01MAKYG3YXTHEA4PNWHCNDEAEQ), never a bare "not answered yet". Once
+/// a turn of that thread takes the question, nothing of it is said, and the
+/// answer comes as ever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_op_wait_says_why_the_thread_asked_could_not_start() {
+    const WHY: &str = "the harness could not be started here";
+    let mut o = Ops::open("ops-peer-not-started").await;
+    let (asker, peer) = (o.asker.clone(), o.peer.clone());
+    o.run(&asker, "Plan the release").await;
+    let (op, question) = o.ask("Which port does it use?").await;
+    let turn = o.node.turn_of(&peer).await;
+    o.node.stand.send(&NodeFrame::Applied(Applied { id: turn.id.clone(), ok: false, error: Some(WHY.into()), stopped: false, rotated: false })).await;
+    let row = wait("the peer's turn, failed", QUICK, || {
+        let (row, _) = o.client.thread(peer.as_str());
+        (row["last_turn"]["how"] == "failed").then_some(row)
+    });
+    assert_eq!(row["queued"][0]["id"], json!(question), "its question still waits: {row}");
+
+    let waiting = o.call(&asker, "op_wait", json!({ "id": op, "wait_ms": 5_000 })).await;
+    let said = o.answer_of(&waiting, SOON).await;
+    assert_eq!((said["status"].as_str(), said["peer"].as_str(), said["peer_state"].as_str()), (Some("still_running"), Some(peer.as_str()), Some("warm")), "{said}");
+    assert!(said["why"].as_str().is_some_and(|why| why.contains("failed before it took the question") && why.contains(WHY)), "{said}");
+    assert!(said["note"].as_str().is_some_and(|note| note.contains("op_cancel")), "{said}");
+
+    // Its thread runs again and takes the question: nothing is wrong now.
+    o.run(&peer, "Try again").await;
+    wait("the question, taken", QUICK, || o.client.thread(peer.as_str()).0["queued"].as_array().is_none_or(|queued| queued.iter().all(|m| m["id"] != json!(question))).then_some(()));
+    let waiting = o.call(&asker, "op_wait", json!({ "id": op, "wait_ms": 5_000 })).await;
+    let said = o.answer_of(&waiting, SOON).await;
+    assert_eq!((said["status"].as_str(), said.get("why"), said.get("peer_state")), (Some("still_running"), None, None), "{said}");
+    o.answer(&question, "8443").await;
+    let taking = o.call(&asker, "op_wait", json!({ "id": op })).await;
+    let said = o.answer_of(&taking, QUICK).await;
+    assert_eq!((said["status"].as_str(), said["answer"].as_str()), (Some("answered"), Some("8443")), "{said}");
 }
