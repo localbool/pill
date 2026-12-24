@@ -100,6 +100,12 @@ export class Body {
     this.roll.to = (Math.round(this.roll.x / TURN) + 1) * TURN;
     this.inked.to = words ? 1 : 0;
   }
+  /** At once as it would come to rest. */
+  rest(): void {
+    this.print(this.says);
+    this.roll.to = 0;
+    for (const s of [this.x, this.y, this.len, this.tilt, this.fade, this.roll, this.gap, this.inked]) s.set(s.to);
+  }
   /** What is, or is about to be, on it. */
   get says(): string {
     return this.next ?? this.words;
@@ -276,6 +282,13 @@ export class Take {
     for (const d of this.due.splice(0)) d.f();
     this.set();
   }
+  /** Drawn after all: each is where its flat one stood, its words on it, and goes on from there. */
+  drawn(): void {
+    if (!this.flat) return;
+    this.flat = false;
+    for (const b of [this.pill, this.twin, ...this.others]) b.rest();
+    this.set();
+  }
   /** The first screen, the first time: they come in along their own length, row by row. */
   private open(): void {
     this.others.forEach((b, i) => {
@@ -339,6 +352,8 @@ export class Take {
   /** What setup has come to: what changed is seen to. `turn`: a new name comes round, rather than being typed. */
   know(facts: Facts, turn = false): void {
     const was = this.facts;
+    // news of something else (a sync): nothing here moves, and nothing is drawn again
+    if ((Object.keys(facts) as (keyof Facts)[]).every((k) => facts[k] === was[k])) return;
     this.facts = facts;
     if (this.act !== "meet" && facts.name !== was.name) {
       if (turn) this.pill.say(facts.name);

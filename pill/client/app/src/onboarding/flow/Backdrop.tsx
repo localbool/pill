@@ -1,7 +1,7 @@
 // What the guide's take is drawn on: one canvas behind the words, from the first screen to the last. Where it cannot be
 // drawn (no graphics, or too slow for it) the same capsules stand in the same places as flat ones, their words on them.
 
-import { For, Show, createSignal, onCleanup, onSettled } from "solid-js";
+import { For, Show, createSignal, onCleanup, onSettled, untrack } from "solid-js";
 import type { Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Stage, gauge } from "../../craft/stage";
@@ -11,7 +11,8 @@ import type { Body, Take } from "./take";
 
 /** How long the drawing may take to be ready before the flat ones stand in. */
 const WAIT_MS = 3000;
-/** The most that measuring this device's drawing may hold the first of it up: the words are there meanwhile. */
+/** The most that measuring this device's drawing may hold the first of it up: the words are there meanwhile. One that
+ *  looks too slow is waited for: it is flat, or drawn, by what is found. */
 const GAUGE_MS = 300;
 
 export function Backdrop(props: { take: Take; page: Accessor<HTMLElement | undefined>; room: Accessor<HTMLElement | undefined>; wide: Accessor<boolean> }): JSX.Element {
@@ -40,6 +41,12 @@ export function Backdrop(props: { take: Take; page: Accessor<HTMLElement | undef
     const room = props.room();
     if (!page || !room || !cv) return;
     let gone = false;
+    let go: ReturnType<typeof setTimeout> | undefined;
+    const lost = () => {
+      stage?.dispose();
+      stage = null;
+      flat();
+    };
     take.onWake = () => stage?.wake();
     take.onSet = () => queueMicrotask(() => !gone && setTurn((n) => n + 1));
     const flat = () => {
@@ -50,26 +57,32 @@ export function Backdrop(props: { take: Take; page: Accessor<HTMLElement | undef
     const begin = () => {
       if (gone || stage || !cv) return;
       if (!canDraw()) return void flat();
+      // the flat ones are there already (it took long to be ready): drawn where they stand, in the frame they go in
+      const late = untrack(how) === "flat";
+      if (late) take.drawn();
       setHow("drawn");
       lay();
-      stage = new Stage(cv, page.clientWidth, page.clientHeight, take.play, { busy: true, climb: true, lost: () => ((stage = null), flat()) });
+      stage = new Stage(cv, page.clientWidth, page.clientHeight, take.play, { busy: true, climb: true, lost });
+      if (late) stage.now();
       void document.fonts?.ready.then(() => (reprint(), stage?.wake()));
     };
     lay();
     warm(() => {
       if (gone) return;
-      const go = setTimeout(begin, GAUGE_MS);
-      void gauge(() => !gone && !stage).then(() => (clearTimeout(go), begin()));
+      go = setTimeout(begin, GAUGE_MS);
+      void gauge(() => !gone && !stage, () => clearTimeout(go)).then(() => (clearTimeout(go), begin()));
     });
     if (cannotDraw()) flat();
     const late = setTimeout(flat, WAIT_MS);
     const ro = new ResizeObserver(lay);
     ro.observe(page);
     ro.observe(room);
-    hand(room, take);
+    const off = hand(room, take);
     return () => {
       gone = true;
       clearTimeout(late);
+      clearTimeout(go);
+      off();
       ro.disconnect();
       take.onWake = take.onSet = null;
       stage?.dispose();
@@ -97,38 +110,45 @@ export function Backdrop(props: { take: Take; page: Accessor<HTMLElement | undef
   );
 }
 
-/** The hand on them: pressed, one turns; held, it rolls under the finger; the pointer near, it leans that way. */
-function hand(room: HTMLElement, take: Take): void {
+/** The hand on them: pressed, one turns; held, it rolls under the finger; the pointer near, it leans that way. Gives
+ *  what takes it off again. */
+function hand(room: HTMLElement, take: Take): () => void {
+  const off = new AbortController();
+  const { signal } = off;
   let last: { x: number; y: number; t: number; far: number } | null = null;
   const at = (e: PointerEvent) => {
-    const p = room.offsetParent!.getBoundingClientRect();
-    return [e.clientX - p.left, e.clientY - p.top + (room.offsetParent as HTMLElement).scrollTop] as const;
+    // not laid out (the page going, or hidden): nowhere on it
+    const page = room.offsetParent;
+    if (!page) return null;
+    const p = page.getBoundingClientRect();
+    return [e.clientX - p.left, e.clientY - p.top + page.scrollTop] as const;
   };
   room.addEventListener("pointerdown", (e) => {
-    const [x, y] = at(e);
-    if (e.button !== 0 || !take.grab(x, y)) return;
+    const p = at(e);
+    if (!p || e.button !== 0 || !take.grab(...p)) return;
     room.setPointerCapture(e.pointerId);
     last = { x: e.clientX, y: e.clientY, t: e.timeStamp, far: 0 };
-  });
+  }, { signal });
   room.addEventListener("pointermove", (e) => {
-    const [x, y] = at(e);
     if (!last) {
-      if (e.pointerType !== "mouse") return;
-      room.style.cursor = take.over(x, y) ? "grab" : "";
-      return take.lean(x, y);
+      const p = e.pointerType === "mouse" ? at(e) : null;
+      if (!p) return;
+      room.style.cursor = take.over(...p) ? "grab" : "";
+      return take.lean(...p);
     }
     const [dx, dy] = [e.clientX - last.x, e.clientY - last.y];
     take.drag(dx, dy, (e.timeStamp - last.t) / 1000);
     last = { x: e.clientX, y: e.clientY, t: e.timeStamp, far: last.far + Math.hypot(dx, dy) };
-  });
+  }, { signal });
   const end = (tap: boolean) => {
     if (!last) return;
     take.free(tap && last.far < 4);
     last = null;
   };
-  room.addEventListener("pointerup", () => end(true));
-  room.addEventListener("pointercancel", () => end(false));
-  room.addEventListener("pointerleave", () => !last && take.lean(null));
+  room.addEventListener("pointerup", () => end(true), { signal });
+  room.addEventListener("pointercancel", () => end(false), { signal });
+  room.addEventListener("pointerleave", () => !last && take.lean(null), { signal });
+  return () => off.abort();
 }
 
 /** One of them, flat: the logo's own drawing, in its two colours, where the drawn one would come to rest. */

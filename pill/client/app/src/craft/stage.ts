@@ -62,45 +62,63 @@ export function prepare(): void {
 const AGAIN_MS = 5_000;
 let asked = 0;
 let slowBefore = false;
+const again = (): void => void setTimeout(() => void measure(), AGAIN_MS);
 async function measure(): Promise<void> {
   const got = await timed();
-  const again = () => void setTimeout(() => void measure(), AGAIN_MS);
   if (got === null) {
     if (++asked < 5) again();
     return;
   }
+  if (judged(got) === "unsure") again();
+}
+/** What was measured, taken as what drawing takes from now on, and what it says of this device. */
+function judged(got: number): "fine" | "unsure" | "slow" {
   cost = got;
   // a phone's ring at the last step is an eighth of a million looks: rougher than that, a picture is the better one
-  if (cost * 0.128 <= 14) return;
+  if (cost * 0.128 <= 14) return "fine";
   // only a device that is as slow a second time is one: the page's own work is in these times too
-  if (slowBefore) return tooSlow();
+  if (slowBefore) return tooSlow(), "slow";
   slowBefore = true;
-  again();
+  return "unsure";
 }
 /**
  * What drawing takes on this device, measured here and now if it is not known: for a large stage about to be drawn on
  * for the first time, which would else start on the safe side, and soft. The one who asks knows that nothing is drawn
- * meanwhile, and says so by `still`: once that is over, what was being measured is dropped.
+ * meanwhile, and says so by `still`: once that is over, what was being measured is dropped. One found slow is measured
+ * again a moment later, and is shown pictures if it is as slow then (`measure`): `doubt` is told as soon as it looks so,
+ * and whoever waits for this only so long waits for the answer.
  */
-export async function gauge(still: () => boolean): Promise<void> {
+export async function gauge(still: () => boolean, doubt: () => void = () => {}): Promise<void> {
   if (cost !== GUESS) return;
-  const got = await timed(still);
-  if (got !== null && still()) cost = got;
+  const got = await timed(still, doubt);
+  if (got === null || !still() || judged(got) !== "unsure") return;
+  doubt();
+  await new Promise<void>((r) => setTimeout(r, SOON_MS));
+  const next = still() ? await timed(still) : null;
+  // left meanwhile: asked again once the page is idle, as one found slow by `measure` is
+  if (next === null || !still()) return again();
+  judged(next);
 }
+/** The second look `gauge` takes is this much later: past what the page was busy with. */
+const SOON_MS = 200;
+/** One large picture under way for longer than this (ms) may be a slow device's (`judged`). */
+const LONG_MS = 65;
 /** What a million looks take (ms), the best of a few tries; null where it could not be told. */
-async function timed(alone: () => boolean = () => !running()): Promise<number | null> {
+async function timed(alone: () => boolean = () => !running(), long: () => void = () => {}): Promise<number | null> {
   const cv = document.createElement("canvas");
   const ring = new Ring();
   ring.rise.set(1);
   const { scene } = ring.play(1 / 60);
-  const best = async (w: number, h: number, tries: number): Promise<number | null> => {
+  const best = async (w: number, h: number, tries: number, over: () => void = () => {}): Promise<number | null> => {
     cv.width = w;
     cv.height = h;
     let ms = Infinity;
     for (let i = 0; i < tries; i++) {
       // one being drawn meanwhile would be counted with it
       if (!alone() || !draw(cv, scene, { ground: "#1d1e1c", dark: true }, 1)) return null;
+      const late = setTimeout(over, LONG_MS);
       ms = Math.min(ms, await drained());
+      clearTimeout(late);
     }
     return ms;
   };
@@ -109,7 +127,7 @@ async function timed(alone: () => boolean = () => !running()): Promise<number | 
   const small = await best(160, 100, 3);
   if (small === null) return null;
   if (small >= 60) return small / 0.016;
-  const large = await best(960, 600, 2);
+  const large = await best(960, 600, 2, long);
   return large === null ? null : Math.max(0.3, (large - small) / 0.56);
 }
 

@@ -137,6 +137,38 @@ test("at rest nothing asks to be drawn", () => {
   }
 });
 
+test("news that changes nothing of it asks for nothing to be drawn; news that does, does", () => {
+  const t = take(FLOORS.desktop, "power");
+  run(t, 3);
+  let woke = 0;
+  t.onWake = () => woke++;
+  t.know({ ...FACTS });
+  assert.equal(woke, 0, "the same, said again");
+  t.know({ ...FACTS, ready: true });
+  assert.ok(woke > 0);
+});
+
+test("drawn after the flat ones have stood in: each is where its flat one stood, its words on it, and none flies in again", () => {
+  for (const [name, floor] of Object.entries(FLOORS)) {
+    const t = take(floor);
+    // the drawing is late: nothing has stepped it, and the flat ones are put where each comes to rest
+    t.still();
+    t.tell("Prices include tax");
+    const stood = [t.pill, ...t.others].map((c) => [c.x.to, c.y.to]);
+    t.drawn();
+    [t.pill, ...t.others].forEach((c, i) => {
+      assert.deepEqual([c.x.x, c.y.x], stood[i], `${name}: ${c.finish.id}`);
+      assert.deepEqual([c.words, c.inked.x], ["Prices include tax", 1], `${name}: ${c.finish.id}`);
+    });
+    // and what comes next is stepped again, each at its own time
+    t.go("name");
+    t.play(1 / 60);
+    assert.ok(t.others.some((c, i) => c.x.to === stood[i + 1][0]), `${name}: not all of them sent on at once`);
+    run(t, 4);
+    for (const c of t.others) assert.ok(!seen(c, floor), `${name}: ${c.finish.id} is still there`);
+  }
+});
+
 test("a window made another size: everything is where it is to be at once", () => {
   const t = take(FLOORS.desktop, "name");
   run(t, 3);
