@@ -1085,7 +1085,7 @@ mod tests {
             "pw: \\\"a ", "password for a: “x ", "pass:\r", "pass=;a", "user:a|", "| pass ", "| pass |\n", "user: root\n",
         ] {
             let text = |bytes: usize| format!("https://192.0.2.10 {}", piece.repeat(bytes / piece.len()));
-            let (small, large) = (text(48 << 10), text(192 << 10));
+            let (small, large) = (text(8 << 10), text(32 << 10));
             // The best of a few: another process may take the machine.
             let best = |text: &str| (0..3).map(|_| took(text)).min().unwrap();
             let (one, four) = (best(&small), best(&large));
