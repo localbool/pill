@@ -17,19 +17,25 @@ const FIRST = "We ship Fridays";
 
 export function Meet(props: { take: Take; first: boolean }): JSX.Element {
   const [text, setText] = createSignal("", { ownedWrite: true });
+  /** What it shows by itself, the first time: over as soon as the member types or sends something of their own. */
+  let shown: (() => void)[] = [];
+  const mine = () => {
+    for (const f of shown.splice(0)) f();
+  };
   onSettled(() => {
     if (props.take.told) return;
     // The first time it is shown once: they come in, one is told, and all of them know.
     if (!props.first || less()) return void props.take.knew(FIRST);
-    const off = [after(900, () => props.take.type(FIRST)), after(1650, () => props.take.tell(FIRST))];
+    shown = [after(900, () => props.take.type(FIRST)), after(1650, () => props.take.tell(FIRST))];
     return () => {
-      for (const f of off) f();
+      mine();
       if (!props.take.told) props.take.told = FIRST;
     };
   });
   const tell = () => {
     const words = text().trim();
     if (!words) return;
+    mine();
     props.take.tell(words);
     hapticTick();
     announce(`All of them know: ${words}`);
@@ -78,6 +84,7 @@ export function Meet(props: { take: Take; first: boolean }): JSX.Element {
           spellcheck="false"
           enterkeyhint="send"
           onInput={(e) => {
+            mine();
             setText(e.currentTarget.value);
             props.take.type(e.currentTarget.value.trim());
           }}

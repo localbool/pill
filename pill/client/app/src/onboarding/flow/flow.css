@@ -59,6 +59,8 @@
 .ofl-name{height:64px;margin-top:36px;padding:0 12px}
 .ofl :is(.ofl-cp,.ofl-name)>input{flex:1;min-width:0;height:100%;padding:0;border:0;background:none;color:var(--u-text);font:500 17px/24px var(--u-sans);outline:0}
 .ofl .ofl-name>input{padding-inline:8px;font:600 22px/28px var(--u-sans);letter-spacing:-.015em}
+/* the keyboard came to it: a step up in tone, never a ring (no-focus-outline.css) */
+:root[data-kbd] .ofl :is(.ofl-cp,.ofl-name):has(>input:focus-visible){background:color-mix(in srgb,var(--u-text) 10%,var(--u-control-g))}
 .ofl .ofl-cp>input::placeholder{color:var(--u-text-2);opacity:1}
 .ofl .ofl-snd{display:grid;place-items:center;flex:none;width:44px;height:44px;padding:0;border:0;border-radius:999px;background:var(--u-button);color:var(--u-on-button);transition:background-color .14s linear,color .14s linear}
 .ofl .ofl-snd[aria-disabled=true]{background:var(--u-control);color:var(--u-text-2);cursor:default}
@@ -144,10 +146,10 @@
   :root:not([data-u-still]) .ofl-pane>.ofl-body>:nth-child(3){animation-delay:.09s}
   :root:not([data-u-still]) .ofl-pane>.ofl-body>:nth-child(n+4){animation-delay:.13s}
   @keyframes ofl-in{from{opacity:0;translate:0 14px}}
-  .ofl-seat{transition:opacity .3s linear .7s}
-  .ofl-seat[data-on]{transition:opacity .4s linear .35s}
-  .ofl-flat{transition:transform .8s cubic-bezier(.22,1,.36,1),width .8s cubic-bezier(.22,1,.36,1),height .8s cubic-bezier(.22,1,.36,1),opacity .3s linear}
-  .ofl-flat>i{transition:translate .5s cubic-bezier(.22,1,.36,1)}
+  :root:not([data-u-still]) .ofl-seat{transition:opacity .3s linear .7s}
+  :root:not([data-u-still]) .ofl-seat[data-on]{transition:opacity .4s linear .35s}
+  :root:not([data-u-still]) .ofl-flat{transition:transform .8s cubic-bezier(.22,1,.36,1),width .8s cubic-bezier(.22,1,.36,1),height .8s cubic-bezier(.22,1,.36,1),opacity .3s linear}
+  :root:not([data-u-still]) .ofl-flat>i{transition:translate .5s cubic-bezier(.22,1,.36,1)}
 }
 
 /* ---------- with nothing to draw them with: the same capsules, flat ---------- */
@@ -204,13 +206,14 @@
   .ofl .ofl-pair .pplk{width:100%}
   .ofl .ofl-kv{margin-top:24px}
 }
-/* a phone's keyboard is up: what is typed in is what is on screen, and nothing floats over it */
+/* the keys are up, on a phone or a tablet either way round: what is typed in is what is on screen, and nothing floats over it */
+html[data-u-kb] .ofl .ofl-acts{position:static}
 @media (max-width:999px){
   html[data-u-kb] .ofl-main[data-step]>.ofl-room{flex:none;height:104px;min-height:0}
   html[data-u-kb] .ofl-main[data-step=welcome]>.ofl-room{height:148px}
   html[data-u-kb] .ofl-main:not([data-step=welcome]) .ofl-lede{display:none}
   html[data-u-kb] .ofl :is(.ofl-name,.ofl-cp){margin-top:14px}
-  html[data-u-kb] .ofl .ofl-acts{position:static;margin-top:0;padding-top:20px}
+  html[data-u-kb] .ofl .ofl-acts{margin-top:0;padding-top:20px}
 }
 /* the smallest phones: every step done still leaves Back its whole width */
 @media (max-width:379px){.ofl-bar{padding-inline:8px;gap:2px}.ofl-st{gap:3px;padding:0 6px}.ofl-main:not([data-step=welcome])~.ofl-bar .ofl-later{padding:0 8px}}
@@ -239,6 +242,7 @@
   .ofl .ofl-st{forced-color-adjust:none;color:LinkText}
   .ofl .ofl-st[aria-current=step]{background:Highlight;color:HighlightText}
   .ofl :is(.ofl-cp,.ofl-name){border:1px solid ButtonBorder}
+  :root[data-kbd] .ofl :is(.ofl-cp,.ofl-name):has(>input:focus-visible){border-color:Highlight}
   .ofl .onb-hr>:is(.pg,.ic.pg){color:CanvasText}
   .ofl :is(.onb-hr,.ofl-kv>div,.ofl-pair,.ofl-prompt,.onb-relay),.ofl-seat{border:1px solid CanvasText}
   .ofl-tick{border:1px solid CanvasText}

@@ -33,7 +33,7 @@ export function Ready(props: { s: Setup; take: Take }): JSX.Element {
             Open Pill
           </button>
           <Show when={runs().length}>
-            <button type="button" class="onb-btn q" onClick={() => void arrive(props.take, home).then((ok) => ok && setTimeout(openNewProject, AFTER_MS))}>
+            <button type="button" class="onb-btn q" onClick={() => void arrive(props.take, home).then((how) => how && setTimeout(openNewProject, how === "comes" ? AFTER_MS : 0))}>
               Start a project
             </button>
           </Show>

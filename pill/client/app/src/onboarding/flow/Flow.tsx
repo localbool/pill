@@ -73,23 +73,30 @@ export function Flow(): JSX.Element {
   let moves = 0;
   createEffect(step, (st) => {
     if (moves++ > 0 && !wide()) announce(at() < 0 ? "" : `${STEPS[at()]!.label}, step ${at() + 1} of 3`);
+    let over = false;
     const toHeading = () => {
       const h = frame()?.querySelector<HTMLElement>("#onb-h");
       if (h && document.activeElement !== h) h.focus({ preventScroll: true });
     };
     requestAnimationFrame(() =>
       requestAnimationFrame(() => {
+        // on to another screen meanwhile: that one's heading, never this one's
+        if (over) return;
         frame()?.scrollTo({ top: 0 });
         frame()?.querySelector(".ofl-pane")?.scrollTo({ top: 0 });
         toHeading();
         requestAnimationFrame(() => {
+          if (over) return;
           const a = document.activeElement;
           if (!a || a === document.body || !frame()?.closest(".onb")?.contains(a)) toHeading();
         });
       }),
     );
     document.title = `${st === "welcome" ? "Welcome to Pill" : st === "agent" ? "Hand it to your agent" : st === "ready" ? "Ready" : STEPS.find((x) => x.id === st)!.h} - Set up Pill`;
-    return () => (document.title = "pill.dev");
+    return () => {
+      over = true;
+      document.title = "pill.dev";
+    };
   });
   const at = () => STEPS.findIndex((x) => x.id === step());
   const back = () => {
@@ -155,7 +162,7 @@ export function Flow(): JSX.Element {
         </Show>
         <span class="ofl-sp" />
         <Show when={step() === "welcome" || wide()}>
-          <button type="button" class="ofl-ib" aria-label={mode() === "paper" ? "Dark" : "Light"} onClick={() => setTheme(mode() === "paper" ? "dark" : "light")}>
+          <button type="button" class="ofl-ib" aria-label={mode() === "paper" ? "Switch to dark theme" : "Switch to light theme"} onClick={() => setTheme(mode() === "paper" ? "dark" : "light")}>
             <I i={mode() === "paper" ? "i-moon" : "i-sun"} />
           </button>
         </Show>

@@ -2,7 +2,7 @@
 // fifteen minutes, and Approve or Deny for a device that opened it. The other ways are folded under it. Once one is in,
 // a second capsule with the same name on it stands beside the first.
 
-import { For, Show, createMemo, createSignal, untrack } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/solid/collapsible";
@@ -19,6 +19,9 @@ import { DeviceIcon, PairRequests, RelayRow, useVia } from "../DevicesStep";
 import { PAIR_MOVE } from "../state";
 import { I, openOnboarding } from "../parts";
 import { Pane } from "./parts";
+
+/** A press this soon after the button came to say something else was meant for what it said before. */
+const SAME_PRESS_MS = 600;
 
 export function Phone(props: { s: Setup }): JSX.Element {
   const s = props.s;
@@ -44,7 +47,15 @@ export function Phone(props: { s: Setup }): JSX.Element {
     openOnboarding("ready");
   };
   // One button for the whole step, whatever it says: the hand and the keyboard stay on it as it changes.
-  const waits = () => !paired() && !w.canPair();
+  const waits = createMemo(() => !paired() && !w.canPair());
+  let turned = -Infinity;
+  createEffect(waits, (now, was) => {
+    if (was && !now) turned = performance.now();
+  });
+  const press = () => {
+    if (waits()) return doMove();
+    if (performance.now() - turned >= SAME_PRESS_MS) on();
+  };
   return (
     <Pane
       h="Add your phone"
@@ -55,8 +66,8 @@ export function Phone(props: { s: Setup }): JSX.Element {
             type="button"
             class={{ "onb-btn": true, pri: waits() || paired() }}
             aria-disabled={waits() && moveOff() ? "true" : undefined}
-            aria-describedby={waits() && keyless() ? "onb-relay-k" : undefined}
-            onClick={() => (waits() ? doMove() : on())}
+            aria-describedby={waits() && w.move() === "relay-on" && keyless() ? "onb-relay-k" : undefined}
+            onClick={press}
           >
             {waits() ? (turnOn.busy() ? "Turning on" : PAIR_MOVE[w.move()]) : paired() ? "Continue" : "Skip for now"}
           </button>

@@ -34,13 +34,19 @@ export function Connect(props: { s: Setup }): JSX.Element {
   });
   // One list in one order, whatever is added or answered later: a row that was here stays, never gone from under the hand.
   const here = new Set<string>();
-  const first = createMemo(() => {
+  // Added from under More: it stays there, though its row may be in before the hub's own answer is.
+  const under = new Set<string>();
+  const lists = createMemo(() => {
     const { mine, suggested, rest } = items();
-    for (const h of [...mine, ...suggested]) here.add(h.id);
-    if (late() && !s.detected()) for (const id of SUGGESTED) here.add(id);
-    return [...mine, ...suggested, ...rest.filter((h) => here.has(h.id))].sort((a, b) => rank(a.id) - rank(b.id));
+    const adding = s.busy();
+    if (adding && !here.has(adding) && rest.some((h) => h.id === adding)) under.add(adding);
+    for (const h of [...mine, ...suggested]) if (!under.has(h.id)) here.add(h.id);
+    if (late() && !s.detected()) for (const id of SUGGESTED) if (!under.has(id)) here.add(id);
+    const all = [...mine, ...suggested, ...rest].sort((a, b) => rank(a.id) - rank(b.id));
+    return { first: all.filter((h) => here.has(h.id)), others: all.filter((h) => !here.has(h.id)) };
   });
-  const others = createMemo(() => (first(), items().rest.filter((h) => !here.has(h.id))));
+  const first = () => lists().first;
+  const others = () => lists().others;
   // Signed in where it stands: its row folds to Ready, and a keyboard that was in it goes on to Continue.
   let was = { id: "", ready: false };
   createEffect(

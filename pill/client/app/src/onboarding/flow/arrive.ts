@@ -15,17 +15,18 @@ import type { Take } from "./take";
 const END_MS = 4000;
 const page = document.documentElement.dataset;
 
-/** Closes the guide for `to`: false where it was held open (a name the hub refused). */
-export async function arrive(take: Take, to: Place): Promise<boolean> {
+/** Closes the guide for `to`: false where it was held open (a name the hub refused); else whether the app `comes` in, or
+ *  is `there` at once (less motion asked, or nothing to draw the flight with). */
+export async function arrive(take: Take, to: Place): Promise<false | "comes" | "there"> {
   const cv = document.querySelector<HTMLCanvasElement>(".ofl-cv[data-on]")?.getBoundingClientRect();
   const from = take.where();
   if (!(await closeOnboarding(to))) return false;
   hapticNotify("success");
-  if (!cv || less() || !canDraw()) return true;
+  if (!cv || less() || !canDraw()) return "there";
   await new Promise<void>((r) => requestAnimationFrame(() => r()));
   enter();
   // with no logo on screen to go to, the app comes in, and that is all
-  if (!logo()) return true;
+  if (!logo()) return "comes";
   page.launch = "in";
   let late: ReturnType<typeof setTimeout> | undefined;
   const landed = () => {
@@ -34,5 +35,5 @@ export async function arrive(take: Take, to: Place): Promise<boolean> {
   };
   late = setTimeout(landed, END_MS);
   sendCapsule({ finish: LOGO, print: from.words, lean: from.q, rest: STAND, from: { x: cv.left + from.x, y: cv.top + from.y, len: from.len }, to: logo, secs: 1.05, landed });
-  return true;
+  return "comes";
 }
