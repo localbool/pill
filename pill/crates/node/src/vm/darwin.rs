@@ -105,7 +105,8 @@ impl MicroVmDriver for DarwinDriver {
         let socket = spec.instance.join("guest.sock");
         socket_fits(&socket)?;
         let params = vz_params(spec, &socket, INTEL_MAC, self.can_save()).map_err(anyhow::Error::msg)?;
-        helper::boot(&program, HELPER, &spec.instance, socket, spec.state.clone(), params, true, self.can_save()).await
+        // Its helper changes nothing on the machine: there is nothing to sweep.
+        helper::boot(&program, HELPER, &spec.instance, socket, spec.state.clone(), params, true, self.can_save(), false, &super::leftovers::Leftovers::new()).await
     }
 }
 

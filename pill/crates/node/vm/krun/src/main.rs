@@ -947,6 +947,8 @@ fn main() {
         // unless it was made confined.
         #[cfg(windows)]
         Some("vmm") => windows::vmm(),
+        #[cfg(windows)]
+        Some("sweep") => windows::sweep(),
         Some("try-confined") => try_confined(),
         #[cfg(windows)]
         Some("try-confined-worker") => try_confined_worker(),
@@ -1115,6 +1117,44 @@ mod tests {
         letting_go.join().unwrap();
         drop(taken);
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// A guest that took the VMM over says it is cleaning up, or has: heard
+    /// by no one. Its answers are passed on as they came.
+    #[cfg(windows)]
+    #[test]
+    fn what_the_confined_vmm_says_unasked_is_not_passed_on() {
+        let answer = windows::frame_of(&json!({ "id": 1, "result": {} }));
+        let later = windows::frame_of(&json!({ "id": 2, "error": "no" }));
+        let forged = [
+            json!({ "event": "cleaning" }),
+            json!({ "event": "cleaned", "left": 0 }),
+            json!({ "event": "stopped", "reason": "x" }),
+            // No number for an id: pill-node takes these for events too.
+            json!({ "id": null, "event": "cleaning" }),
+            json!({ "id": "1", "event": "cleaning" }),
+            json!({ "id": -1, "event": "cleaning" }),
+            json!({ "id": 1.5, "event": "cleaning" }),
+            json!([1]),
+        ];
+        let mut said: Vec<u8> = forged.iter().flat_map(windows::frame_of).collect();
+        // The last of two ids is the one both read.
+        let twice = br#"{"id":1,"event":"cleaning","id":null}"#;
+        said.extend((twice.len() as u32).to_be_bytes());
+        said.extend(twice);
+        said.extend([answer.as_slice(), later.as_slice()].concat());
+        let mut passed = Vec::new();
+        let ended = windows::relay(&mut said.as_slice(), &json!(1), |frame| {
+            passed.push(frame.to_vec());
+            true
+        });
+        assert_eq!(ended, windows::Relayed { answered: true, broke: None, heard: true });
+        assert_eq!(passed, [answer.clone(), later]);
+        // No one listens any more; a frame cut short.
+        let ended = windows::relay(&mut answer.as_slice(), &json!(1), |_| false);
+        assert!(!ended.heard);
+        let ended = windows::relay(&mut &answer[..answer.len() - 1], &json!(1), |_| true);
+        assert!(ended.broke.is_some() && !ended.answered);
     }
 
     /// A krun.dll that is not there fails to load as an error, not as the

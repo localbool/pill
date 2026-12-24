@@ -42,7 +42,7 @@ use windows_sys::Win32::Foundation::{CloseHandle, DUPLICATE_SAME_ACCESS, Duplica
 use windows_sys::Win32::Storage::FileSystem::{LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx};
 use windows_sys::Win32::System::IO::OVERLAPPED;
 use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle};
-use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject};
+use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_APPLICATION_DIR, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW, SetDefaultDllDirectories};
 use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree};
 use windows_sys::Win32::System::Pipes::PeekNamedPipe;
@@ -454,6 +454,14 @@ fn start_network(net: &Value) -> Result<String, String> {
     Ok(socket)
 }
 
+/// Ends pill-vm-net, if it was started.
+fn end_network() {
+    if let Some(job) = JOB.get() {
+        // SAFETY: the job this process made and never closes.
+        unsafe { TerminateJobObject(*job as HANDLE, 0) };
+    }
+}
+
 /// Pill's kernel command line as appended to libkrun's own (on Windows:
 /// `reboot=k panic=-1 panic_print=0 nomodule console=hvc0
 /// rootfstype=virtiofs rw quiet no_timer_check`), which v2.0.0's krunfw
@@ -754,12 +762,19 @@ enum Role {
 /// closed where that cannot run a VM); `probe` alone asks
 /// `confine::available()` (see `supervise`).
 pub fn serve() -> ! {
-    let input = take_frames();
-    // What supervisors that died left (their grants and profiles).
-    for note in confine::sweep_orphans() {
-        log(&note);
-    }
-    run(input, Role::Supervisor)
+    // What supervisors that died left is not swept here, where the VM would
+    // wait for it: pill-node runs `sweep` for that.
+    run(take_frames(), Role::Supervisor)
+}
+
+/// `pill-vm-krun sweep`: takes back what supervisors that died left (their
+/// grants, profiles and ledgers), and says what it did as one line of JSON.
+/// `left`: how many are to be tried again; `skipped`: how many were left alone,
+/// as their supervisor runs or may.
+pub fn sweep() -> ! {
+    let done = confine::sweep_orphans();
+    println!("{}", json!({ "swept": done.swept, "left": done.left, "skipped": done.skipped, "notes": done.notes }));
+    std::process::exit(0)
 }
 
 /// `pill-vm-krun vmm`: the confined worker `serve` makes. It refuses to run
@@ -994,6 +1009,46 @@ pub fn exit_meaning(code: u32) -> &'static str {
     }
 }
 
+/// How the worker's frames ended.
+#[derive(Debug, PartialEq)]
+pub struct Relayed {
+    /// `boot` was answered.
+    pub answered: bool,
+    /// Why, where it broke the protocol.
+    pub broke: Option<String>,
+    /// Whether pill-node still listens.
+    pub heard: bool,
+}
+
+/// Passes the confined worker's frames on with `to` (false: no one listens),
+/// to their end. Its answers alone, by what pill-node takes for one (a
+/// number for an `id`): what is said without being asked is this process's to
+/// say. pill-node lets a helper that says it is cleaning up run on past its
+/// time, which a guest that took the worker over would say to outlive a stop.
+pub fn relay(from: &mut impl Read, boot: &Value, mut to: impl FnMut(&[u8]) -> bool) -> Relayed {
+    let mut answered = false;
+    let mut told = false;
+    loop {
+        let (frame, said) = match read_raw_frame(from) {
+            Ok(Some(frame)) => frame,
+            Ok(None) => return Relayed { answered, broke: None, heard: true },
+            Err(why) => return Relayed { answered, broke: Some(why), heard: true },
+        };
+        if said["id"].as_u64().is_none() {
+            if !std::mem::replace(&mut told, true) {
+                log("the confined VMM said something it was not asked: not passed on");
+            }
+            continue;
+        }
+        if said["id"] == *boot && (said.get("result").is_some() || said.get("error").is_some()) {
+            answered = true;
+        }
+        if !to(&frame) {
+            return Relayed { answered, broke: None, heard: false };
+        }
+    }
+}
+
 /// The supervisor's `boot`: pill-vm-net here (it is the VM's way out, under
 /// its own policy, outside the confinement), the VMM in the confined worker,
 /// the boot request and every frame after it relayed to it, its frames
@@ -1014,13 +1069,35 @@ fn supervise(input: File, id: Value, mut params: Value) -> ! {
         STOPPING.store(true, Ordering::SeqCst);
         exit_now(1)
     }
+    /// Says `event` to pill-node, if it still listens: one that is gone does
+    /// not end the clean-up (as `write_frame` would).
+    fn say(event: &Value) {
+        if let Some(out) = OUT.get() {
+            let mut out = out.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _ = out.write_all(&frame_of(event)).and_then(|()| out.flush());
+        }
+    }
     /// Ends the worker if it still runs, cleans up after it, then ends
-    /// this process with `code`.
+    /// this process with `code`. The VM and its network are over before
+    /// `cleaning` is said: from then on pill-node may boot it again.
     fn finish(worker: &mut confine::Confined, code: i32) -> ! {
         STOPPING.store(true, Ordering::SeqCst);
-        for why in worker.end() {
+        let over = worker.end_process();
+        end_network();
+        if over {
+            say(&json!({ "event": "cleaning" }));
+        } else {
+            // Not said to be over: pill-node ends this process on time, and
+            // the worker's job with it.
+            log("the confined VMM did not end when told to");
+        }
+        let started = std::time::Instant::now();
+        let left = worker.end();
+        for why in &left {
             log(&format!("confinement cleanup: {why}"));
         }
+        log(&format!("confinement cleanup took {} ms", started.elapsed().as_millis()));
+        say(&json!({ "event": "cleaned", "left": left.len() }));
         exit_now(code)
     }
     let mut reach = reach(&params);
@@ -1049,24 +1126,15 @@ fn supervise(input: File, id: Value, mut params: Value) -> ! {
             let _ = std::io::copy(&mut input, &mut to_worker);
         })
         .expect("a thread");
-    let mut answered = false;
-    let broke = loop {
-        let (frame, said) = match read_raw_frame(&mut from_worker) {
-            Ok(Some(frame)) => frame,
-            Ok(None) => break None,
-            Err(why) => break Some(why),
-        };
-        if said["id"] == id && (said.get("result").is_some() || said.get("error").is_some()) {
-            answered = true;
-        }
-        let Some(out) = OUT.get() else { break None };
+    let Relayed { answered, broke, heard } = relay(&mut from_worker, &id, |frame| {
+        let Some(out) = OUT.get() else { return false };
         let mut out = out.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if out.write_all(&frame).and_then(|()| out.flush()).is_err() {
-            // pill-node is gone: so is the VM.
-            drop(out);
-            finish(&mut worker, 1);
-        }
-    };
+        out.write_all(frame).and_then(|()| out.flush()).is_ok()
+    });
+    if !heard {
+        // pill-node is gone: so is the VM.
+        finish(&mut worker, 1);
+    }
     // A worker that broke the protocol is ended at once; one whose frames
     // ended is given a moment to end itself, then ended.
     let code = match &broke {

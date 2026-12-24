@@ -59,6 +59,7 @@ pub mod image;
 pub mod intercept;
 pub mod krun;
 pub mod layer;
+pub mod leftovers;
 pub mod linux;
 // The guest agent it serves in process is Unix only (`pill-vm-guest`).
 #[cfg(unix)]
@@ -603,6 +604,13 @@ impl MicroVmDriver for Chain {
 
     fn net_program(&self) -> Option<PathBuf> {
         self.chosen().net_program()
+    }
+
+    fn tidy(&self) {
+        // Whichever is chosen now: another may have run the VM.
+        for driver in &self.drivers {
+            driver.tidy();
+        }
     }
 
     fn steer(&self, awake: bool, saved_by: Option<VmDriverKind>) {
@@ -2343,6 +2351,7 @@ impl VmManager {
             let mut looked = 0u64;
             loop {
                 every.tick().await;
+                manager.driver.tidy();
                 manager.tick().await;
                 // What the machine has is looked at again now and then: an
                 // image installed, a VMM put in place.

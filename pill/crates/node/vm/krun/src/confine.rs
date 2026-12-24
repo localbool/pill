@@ -777,23 +777,25 @@ pub(crate) fn whp_allowance_verdict(granted: Result<u32, DeviceError>) -> Result
 /// Every path whose DACL is changed is written to a ledger first; `end`
 /// takes each ACE away again (the per-VM SID's alone: inherited and other
 /// ACEs stay as they were) and deletes the profile. A supervisor that dies
-/// before that leaves its ledger, which `sweep_orphans` finishes at the next
-/// start once the process that wrote it (pid and start time) is gone.
+/// before that leaves its ledger, which `sweep_orphans` (`pill-vm-krun sweep`,
+/// run by pill-node) finishes once the process that wrote it (pid and start
+/// time) is gone.
 #[cfg(windows)]
 mod imp {
     use super::Reach;
     use std::ffi::{OsStr, OsString, c_void};
-    use std::fs::File;
+    use std::fs::{File, TryLockError};
     use std::io::Write;
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
-    use std::os::windows::io::FromRawHandle;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle};
     use std::path::{Path, PathBuf};
     use std::sync::OnceLock;
     use std::sync::atomic::{AtomicU32, Ordering};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use windows_sys::Win32::Foundation::{
-        CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_ACCESS_DENIED, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, FILETIME, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, LocalFree, SetHandleInformation,
+        CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, ERROR_SHARING_VIOLATION, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, FILETIME, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, LocalFree, SetHandleInformation,
     };
     use windows_sys::Win32::Security::Authorization::{
         ConvertStringSidToSidW, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetNamedSecurityInfoW, NO_MULTIPLE_TRUSTEE, REVOKE_ACCESS, SE_FILE_OBJECT, SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
@@ -803,7 +805,10 @@ mod imp {
         ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, CONTAINER_INHERIT_ACE, CreateRestrictedToken, DACL_SECURITY_INFORMATION, DISABLE_MAX_PRIVILEGE, DeriveCapabilitySidsFromName, EqualSid, FreeSid, GetAce, IsValidSid, GetSecurityDescriptorControl, GetSecurityDescriptorDacl, GetTokenInformation, NO_INHERITANCE, OBJECT_INHERIT_ACE, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
         SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES, TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_QUERY, TokenIsAppContainer, TokenIsRestricted, UNPROTECTED_DACL_SECURITY_INFORMATION,
     };
-    use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_DELETE_CHILD, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_DELETE_CHILD, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_READ, FILE_SHARE_WRITE, FileAttributeTagInfo,
+        GetFileInformationByHandleEx, GetFinalPathNameByHandleW, READ_CONTROL,
+    };
     use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE};
     use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
     use windows_sys::Win32::System::JobObjects::{
@@ -814,7 +819,7 @@ mod imp {
     use windows_sys::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, KEY_READ, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW};
     use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
     use windows_sys::Win32::System::Threading::{
-        CREATE_UNICODE_ENVIRONMENT, CreateMutexW, CreateProcessAsUserW, CreateProcessW, ReleaseMutex, DETACHED_PROCESS, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetCurrentProcessId, GetExitCodeProcess, GetProcessTimes, INFINITE, InitializeProcThreadAttributeList, OpenProcess,
+        CREATE_UNICODE_ENVIRONMENT, CreateMutexW, ReleaseMutex, CreateProcessAsUserW, CreateProcessW, DETACHED_PROCESS, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetCurrentProcessId, GetExitCodeProcess, GetProcessTimes, INFINITE, InitializeProcThreadAttributeList, OpenProcess,
         OpenProcessToken, PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY, PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW,
         UpdateProcThreadAttribute, WaitForSingleObject,
     };
@@ -1183,23 +1188,47 @@ mod imp {
         Some((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
     }
 
-    /// Whether the process that wrote a profile's name still runs.
-    fn owner_alive(pid: u32, at: u64) -> bool {
+    /// The process that wrote a profile's name.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum Owner {
+        Runs,
+        Gone,
+        /// Windows does not say: it may be the one, or another that has its
+        /// pid since.
+        Unknown,
+    }
+
+    /// What a process that runs, started at `started` where Windows says, is to
+    /// a name that says it started `at`.
+    pub(crate) fn owner_that_runs(started: Option<u64>, at: u64) -> Owner {
+        match started {
+            None => Owner::Unknown,
+            Some(started) if started == at => Owner::Runs,
+            Some(_) => Owner::Gone,
+        }
+    }
+
+    fn owner(pid: u32, at: u64) -> Owner {
         // SAFETY: a query-only handle, closed below.
         let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
         if process.is_null() {
-            // One this user may not ask about is not one of its own, but is
-            // left alone all the same.
+            // No process has that pid. Any other error (access denied) says
+            // nothing of whose it is.
             // SAFETY: the calling thread's last error, read at once.
-            return unsafe { GetLastError() } == ERROR_ACCESS_DENIED;
+            return if unsafe { GetLastError() } == ERROR_INVALID_PARAMETER { Owner::Gone } else { Owner::Unknown };
         }
         let mut code = 0u32;
         // SAFETY: the handle just opened.
-        let running = unsafe { GetExitCodeProcess(process, &mut code) } != 0 && code == 259;
-        let same = started(process) == Some(at);
+        let told = unsafe { GetExitCodeProcess(process, &mut code) } != 0;
+        let found = match (told, code) {
+            (false, _) => Owner::Unknown,
+            // STILL_ACTIVE.
+            (true, 259) => owner_that_runs(started(process), at),
+            (true, _) => Owner::Gone,
+        };
         // SAFETY: closing it.
         unsafe { CloseHandle(process) };
-        running && same
+        found
     }
 
     fn ledger_dir() -> Result<PathBuf, String> {
@@ -1248,9 +1277,11 @@ mod imp {
         Ok(Sid { sid, local: false })
     }
 
-    fn delete_profile(name: &str) {
+    /// Deletes the profile `name`: an error only where it is still there.
+    fn delete_profile(name: &str) -> Result<(), String> {
         // SAFETY: a NUL-terminated profile name.
-        unsafe { DeleteAppContainerProfile(wide(OsStr::new(name)).as_ptr()) };
+        let hr = unsafe { DeleteAppContainerProfile(wide(OsStr::new(name)).as_ptr()) };
+        if hr < 0 && monikers().iter().any(|there| there == name) { Err(hresult("DeleteAppContainerProfile", hr)) } else { Ok(()) }
     }
 
     /// One VM's AppContainer profile, its SID and its ledger.
@@ -1275,8 +1306,9 @@ mod imp {
             // SAFETY: NUL-terminated names, no capabilities; FreeSid'd by Sid.
             let mut hr = unsafe { CreateAppContainerProfile(w.as_ptr(), w.as_ptr(), w.as_ptr(), std::ptr::null(), 0, &mut sid) };
             if hr == 0x8007_00b7_u32 as i32 {
-                // ERROR_ALREADY_EXISTS: a stale one of this very name.
-                delete_profile(&name);
+                // ERROR_ALREADY_EXISTS: a stale one of this very name. Where it
+                // stays, the next line says so.
+                let _ = delete_profile(&name);
                 // SAFETY: as above.
                 hr = unsafe { CreateAppContainerProfile(w.as_ptr(), w.as_ptr(), w.as_ptr(), std::ptr::null(), 0, &mut sid) };
             }
@@ -1312,70 +1344,193 @@ mod imp {
         Some(PathBuf::from(OsString::from_wide(&units?)))
     }
 
-    // MARK: ACEs
+    /// The paths a ledger lists, and how many of its lines name none (it was
+    /// damaged). A last line with no line end is no path either, but nothing is
+    /// lost with it: each line is on the disk, whole, before what it names is
+    /// changed. Nor is it read: cut short, it may name a folder above.
+    pub(crate) fn ledger_paths(text: &str) -> (Vec<PathBuf>, usize) {
+        let whole = text.rfind('\n').map_or("", |end| &text[..end]);
+        let mut damaged = 0;
+        let mut paths = Vec::new();
+        for line in whole.lines().filter(|line| !line.is_empty()) {
+            match ledger_path(line).filter(|path| path.is_absolute()) {
+                Some(path) => paths.push(path),
+                None => damaged += 1,
+            }
+        }
+        (paths, damaged)
+    }
+
+    // MARK: locks
 
     /// The lock every DACL read-modify-write holds: VMs share the helper's
     /// binaries and usually the image, and a grant or revoke interleaved with
     /// another (or with a sweep) would write back a DACL without the other's
-    /// change. It is per logon session (`Local\`): a pill-node in another
-    /// session (one an SSH logon started beside the console's) holds its own,
-    /// so the two can still interleave; the sweep sets right what that leaves.
-    /// An owner that died holding it (WAIT_ABANDONED) may have left a folder's
-    /// inherited ACEs only partly spread down its tree (SetNamedSecurityInfoW
-    /// writes each object's DACL in one call, but a tree one object at a
-    /// time); it is taken all the same, as the next write of that DACL spreads
-    /// it again. A holder that does not let go within `DACL_LOCK_WAIT` fails
-    /// the change instead of blocking its caller (a VM's finish) for ever:
-    /// what it leaves is the sweep's.
-    struct DaclLock(HANDLE);
+    /// change, for good where that one's ledger is gone already.
+    ///
+    /// An owner that died holding it may have left a folder's inherited ACEs
+    /// only partly spread down its tree (SetNamedSecurityInfoW writes each
+    /// object's DACL in one call, but a tree one object at a time); it is taken
+    /// all the same, as the next write of that DACL spreads it again. A holder
+    /// that does not let go within `DACL_LOCK_WAIT` fails the change instead of
+    /// blocking its caller (a VM's finish) for ever: what it leaves is the
+    /// sweep's.
+    fn dacl_lock(wait: Duration) -> Result<DaclLock, (u32, String)> {
+        let until = Instant::now() + wait;
+        let older = OlderLock::take(wait)?;
+        let file = FileLock::take("dacl.lock", "DACL change", until.saturating_duration_since(Instant::now()))?;
+        Ok(DaclLock { _file: file, _older: older })
+    }
 
-    /// How long a DACL change waits for another to finish.
-    const DACL_LOCK_WAIT: Duration = Duration::from_secs(30);
+    /// Let go of in this order, the other way round than taken.
+    struct DaclLock {
+        _file: FileLock,
+        _older: OlderLock,
+    }
 
-    impl DaclLock {
-        fn take() -> Result<DaclLock, (u32, String)> {
-            DaclLock::take_within(DACL_LOCK_WAIT)
-        }
+    /// The mutex that alone was the DACLs' lock before `dacl.lock`, of one
+    /// logon session: a helper from before an update may still run beside this
+    /// one, and holds no other. Taken first, always.
+    struct OlderLock(HANDLE);
 
-        fn take_within(wait: Duration) -> Result<DaclLock, (u32, String)> {
+    impl OlderLock {
+        fn take(wait: Duration) -> Result<OlderLock, (u32, String)> {
             let name = wide(OsStr::new("Local\\pill-vm-krun-dacl"));
             // SAFETY: a named mutex, not owned at creation, closed by Drop.
             let mutex = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
             if mutex.is_null() {
                 // SAFETY: the calling thread's last error, read at once.
                 let code = unsafe { GetLastError() };
-                return Err((code, last_error("the DACL lock")));
+                return Err((code, os_error("the DACL mutex", code)));
             }
-            // SAFETY: waiting on the mutex just opened.
             let ms = u32::try_from(wait.as_millis()).unwrap_or(u32::MAX - 1);
-            match unsafe { WaitForSingleObject(mutex, ms) } {
-                WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(DaclLock(mutex)),
-                WAIT_TIMEOUT => {
-                    // SAFETY: closing the handle opened above.
-                    unsafe { CloseHandle(mutex) };
-                    Err((WAIT_TIMEOUT, format!("another DACL change held its lock for over {} s", wait.as_secs())))
-                }
-                _ => {
-                    // SAFETY: the calling thread's last error, read at once.
-                    let code = unsafe { GetLastError() };
-                    let why = last_error("waiting for the DACL lock");
-                    // SAFETY: closing the handle opened above.
-                    unsafe { CloseHandle(mutex) };
-                    Err((code, why))
-                }
+            // SAFETY: waiting on the mutex just opened; the calling thread's
+            // last error, read at once.
+            let (waited, code) = unsafe { (WaitForSingleObject(mutex, ms), GetLastError()) };
+            if matches!(waited, WAIT_OBJECT_0 | WAIT_ABANDONED) {
+                return Ok(OlderLock(mutex));
             }
+            // SAFETY: closing the handle opened above.
+            unsafe { CloseHandle(mutex) };
+            Err(if waited == WAIT_TIMEOUT { (WAIT_TIMEOUT, format!("another DACL change held its mutex for over {} s", wait.as_secs())) } else { (code, os_error("waiting for the DACL mutex", code)) })
         }
     }
 
-    impl Drop for DaclLock {
+    impl Drop for OlderLock {
         fn drop(&mut self) {
-            // SAFETY: the mutex this value owns and holds.
+            // SAFETY: the mutex this value owns, and this thread holds: a
+            // HANDLE is not Send, nor is what holds one.
             unsafe {
                 ReleaseMutex(self.0);
                 CloseHandle(self.0);
             }
         }
     }
+
+    /// How long a DACL change waits for another to finish.
+    const DACL_LOCK_WAIT: Duration = Duration::from_secs(30);
+
+    /// A lock on a file beside the ledgers, held until dropped; Windows lets
+    /// go of it for a process that dies. A file, not a `Local\` mutex: the
+    /// ledgers and the profiles are the user's in every session (one an SSH
+    /// logon started beside the console's), and so is this. A `Global\` one
+    /// could be made first by anyone.
+    ///
+    /// Two are never held but the sweep's, then the DACLs'.
+    struct FileLock {
+        _held: File,
+    }
+
+    impl FileLock {
+        /// How often one that is held is tried again.
+        const STEP: Duration = Duration::from_millis(10);
+
+        /// Takes the lock `name`, which one `what` at a time holds.
+        fn take(name: &str, what: &str, wait: Duration) -> Result<FileLock, (u32, String)> {
+            let failed = |e: std::io::Error| (e.raw_os_error().unwrap_or(0) as u32, format!("the {what} lock: {e}"));
+            let path = ledger_dir().map_err(|why| (0, why))?.join(name);
+            let file = File::options().read(true).write(true).create(true).truncate(false).open(&path).map_err(failed)?;
+            let until = Instant::now() + wait;
+            loop {
+                match file.try_lock() {
+                    Ok(()) => return Ok(FileLock { _held: file }),
+                    Err(TryLockError::Error(e)) => return Err(failed(e)),
+                    Err(TryLockError::WouldBlock) if Instant::now() >= until => return Err((WAIT_TIMEOUT, format!("another {what} held its lock for over {} s", wait.as_secs()))),
+                    Err(TryLockError::WouldBlock) => std::thread::sleep(Self::STEP),
+                }
+            }
+        }
+    }
+
+    // MARK: where a path leads
+
+    /// `path`, opened as what is there now and held there: while it is held,
+    /// neither it nor a folder above it can be moved or replaced, so what is
+    /// done by its name is done to it (`FILE_READ_DATA` is asked for because
+    /// Windows holds an opener to its share mode only with a right to data).
+    ///
+    /// Refused where it leads elsewhere than its name says: it is a link (a
+    /// symlink or a junction, `is_link`), or a folder above it has become one. A
+    /// share is the VM's to write, and a sweep comes long after: with a link in
+    /// its place the change would be made to wherever that leads, and all
+    /// that is in it.
+    fn hold(path: &Path) -> Result<File, (u32, String)> {
+        let failed = |e: std::io::Error| {
+            let code = e.raw_os_error().unwrap_or(0) as u32;
+            (code, os_error(&format!("opening {}", path.display()), code))
+        };
+        let until = Instant::now() + HOLD_WAIT;
+        let file = loop {
+            let opened = File::options().access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES | FILE_READ_DATA).share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE).custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).open(path);
+            match opened {
+                Ok(file) => break file,
+                // Being renamed or deleted by another, most often for a moment.
+                Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) && Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
+                Err(e) => return Err(failed(e)),
+            }
+        };
+        let mut info = FILE_ATTRIBUTE_TAG_INFO { FileAttributes: 0, ReparseTag: 0 };
+        // SAFETY: the handle just opened and a structure of the size given.
+        if unsafe { GetFileInformationByHandleEx(file.as_raw_handle() as HANDLE, FileAttributeTagInfo, (&raw mut info).cast(), std::mem::size_of_val(&info) as u32) } == 0 {
+            return Err(failed(std::io::Error::last_os_error()));
+        }
+        if info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 && is_link(info.ReparseTag) {
+            return Err((ERROR_ACCESS_DENIED, format!("{} is a link now: its access is left as it is", path.display())));
+        }
+        let leads = leads_to(&file).map_err(failed)?;
+        if !super::plain(&leads).as_os_str().eq_ignore_ascii_case(super::plain(path)) {
+            return Err((ERROR_ACCESS_DENIED, format!("{} leads elsewhere now, to {}: its access is left as it is", path.display(), leads.display())));
+        }
+        Ok(file)
+    }
+
+    /// How long what another is renaming or deleting is waited for.
+    const HOLD_WAIT: Duration = Duration::from_secs(2);
+
+    /// Whether a reparse point of `tag` stands for another name (Windows'
+    /// `IsReparseTagNameSurrogate`): symlinks and junctions do. An AF_UNIX
+    /// socket is itself, and so is a folder OneDrive keeps, which may be shared.
+    pub(crate) fn is_link(tag: u32) -> bool {
+        tag & 0x2000_0000 != 0
+    }
+
+    /// The path the system gives an open file, as `canonicalize` says it.
+    fn leads_to(file: &File) -> std::io::Result<PathBuf> {
+        let mut path = vec![0u16; 512];
+        loop {
+            // SAFETY: a buffer of the length given, for an open handle.
+            let len = unsafe { GetFinalPathNameByHandleW(file.as_raw_handle() as HANDLE, path.as_mut_ptr(), path.len() as u32, 0) } as usize;
+            if len == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if len < path.len() {
+                return Ok(PathBuf::from(OsString::from_wide(&path[..len])));
+            }
+            path.resize(len + 1, 0);
+        }
+    }
+
+    // MARK: DACLs
 
     const READ: u32 = FILE_GENERIC_READ;
     const READ_EXECUTE: u32 = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
@@ -1389,7 +1544,19 @@ mod imp {
     /// protection as they were. A folder's inheritable ACE reaches what is in
     /// it (SetNamedSecurityInfoW propagates it), and leaves it again.
     fn set_ace(path: &Path, sid: PSID, grant: bool, access: u32, inheritance: u32) -> Result<(), (u32, String)> {
-        let _held = DaclLock::take()?;
+        set_aces(path, &[sid], grant, access, inheritance)
+    }
+
+    /// `set_ace` for each of `sids`, in one write: a folder's takes as long as
+    /// there is much in it. To what is at `path` and nowhere a link there
+    /// leads (`hold`), so `path` is one the system gave (`canonicalize`d).
+    ///
+    /// By name, with the file held in place: SetNamedSecurityInfoW is what was
+    /// measured to take an ACE from all that is in a folder again after a
+    /// write cut short, which the sweep relies on.
+    fn set_aces(path: &Path, sids: &[PSID], grant: bool, access: u32, inheritance: u32) -> Result<(), (u32, String)> {
+        let _locked = dacl_lock(DACL_LOCK_WAIT)?;
+        let _there = hold(path)?;
         let w = wide(path.as_os_str());
         let mut dacl: *mut ACL = std::ptr::null_mut();
         let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
@@ -1409,15 +1576,18 @@ mod imp {
             unsafe { LocalFree(descriptor) };
             return Ok(());
         }
-        let entry = EXPLICIT_ACCESS_W {
-            grfAccessPermissions: access,
-            grfAccessMode: if grant { GRANT_ACCESS } else { REVOKE_ACCESS },
-            grfInheritance: inheritance,
-            Trustee: TRUSTEE_W { pMultipleTrustee: std::ptr::null_mut(), MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE, TrusteeForm: TRUSTEE_IS_SID, TrusteeType: TRUSTEE_IS_UNKNOWN, ptstrName: sid.cast() },
-        };
+        let entries: Vec<EXPLICIT_ACCESS_W> = sids
+            .iter()
+            .map(|sid| EXPLICIT_ACCESS_W {
+                grfAccessPermissions: access,
+                grfAccessMode: if grant { GRANT_ACCESS } else { REVOKE_ACCESS },
+                grfInheritance: inheritance,
+                Trustee: TRUSTEE_W { pMultipleTrustee: std::ptr::null_mut(), MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE, TrusteeForm: TRUSTEE_IS_SID, TrusteeType: TRUSTEE_IS_UNKNOWN, ptstrName: sid.cast() },
+            })
+            .collect();
         let mut new: *mut ACL = std::ptr::null_mut();
-        // SAFETY: one entry merged into the DACL read above; `new` is LocalFree'd.
-        let rc = unsafe { SetEntriesInAclW(1, &entry, dacl, &mut new) };
+        // SAFETY: the entries merged into the DACL read above; `new` is LocalFree'd.
+        let rc = unsafe { SetEntriesInAclW(entries.len() as u32, entries.as_ptr(), dacl, &mut new) };
         // SAFETY: freeing the descriptor (and the DACL in it), no longer read.
         unsafe { LocalFree(descriptor) };
         if rc != 0 {
@@ -1452,13 +1622,19 @@ mod imp {
         }
 
         /// Takes every ACE of `sid` away again. A path gone since holds
-        /// none: not an error.
+        /// none: not an error. Once the lock is not to be had the rest is left
+        /// too, rather than waited for path by path.
         fn revoke(&mut self, sid: PSID) -> Vec<String> {
             let mut errors = Vec::new();
             for path in self.done.drain(..).rev() {
                 match set_ace(&path, sid, false, 0, NO_INHERITANCE) {
                     Ok(()) | Err((ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND, _)) => {}
-                    Err((_, why)) => errors.push(why),
+                    Err((code, why)) => {
+                        errors.push(why);
+                        if code == WAIT_TIMEOUT {
+                            break;
+                        }
+                    }
                 }
             }
             errors
@@ -1528,14 +1704,10 @@ mod imp {
             Some(code)
         }
 
-        /// Ends the worker (if it runs), takes its ACEs away and deletes its
-        /// profile. What could not be undone is returned (and left in the
-        /// ledger for `sweep_orphans`).
-        pub fn end(&mut self) -> Vec<String> {
-            if self.ended {
-                return Vec::new();
-            }
-            self.ended = true;
+        /// Ends the worker, if it runs: the VM is over, whatever is still to
+        /// be taken back. Whether it has ended.
+        pub fn end_process(&mut self) -> bool {
+            let mut over = true;
             self.stdin = None;
             self.stdout = None;
             // SAFETY: the job and process this value owns (when spawn got
@@ -1545,16 +1717,31 @@ mod imp {
                     TerminateJobObject(self.job, 1);
                 }
                 if !self.process.is_null() {
-                    WaitForSingleObject(self.process, 5000);
+                    over = WaitForSingleObject(self.process, 5000) == WAIT_OBJECT_0;
                     CloseHandle(self.process);
                 }
                 if !self.job.is_null() {
                     CloseHandle(self.job);
                 }
             }
+            self.process = std::ptr::null_mut();
+            self.job = std::ptr::null_mut();
+            over
+        }
+
+        /// Ends the worker (if it runs), takes its ACEs away and deletes its
+        /// profile. What could not be undone is returned (and left in the
+        /// ledger for `sweep_orphans`). A folder's ACE leaves each file in it
+        /// one by one: on a large repository this takes a while.
+        pub fn end(&mut self) -> Vec<String> {
+            if self.ended {
+                return Vec::new();
+            }
+            self.ended = true;
+            self.end_process();
             let Some(profile) = self.profile.take() else { return Vec::new() };
-            let errors = self.grants.revoke(self.restricted.as_ref().map_or(profile.sid.sid, |sid| sid.sid));
-            delete_profile(&profile.name);
+            let mut errors = self.grants.revoke(self.restricted.as_ref().map_or(profile.sid.sid, |sid| sid.sid));
+            errors.extend(delete_profile(&profile.name).err());
             if errors.is_empty() {
                 let _ = std::fs::remove_file(&profile.ledger);
             }
@@ -1751,21 +1938,30 @@ mod imp {
         // The SID the ACEs name: the AppContainer's, or the restricted token's own.
         let sid = confined.restricted.as_ref().map_or(profile_sid, |sid| sid.sid);
         let grants = &mut confined.grants;
+        // Every path as the system names it (`set_aces`): `resolved` did the
+        // rest; these may be reached through a link of the person's own.
+        let real = |path: &Path| std::fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()));
         // The helper's own binaries, what loading them needs: read and run.
-        grants.grant(sid, &program, READ_EXECUTE, NO_INHERITANCE)?;
+        grants.grant(sid, &real(&program)?, READ_EXECUTE, NO_INHERITANCE)?;
         for name in ["krun.dll", "libkrunfw.dll"] {
             let path = program.with_file_name(name);
             if path.is_file() {
-                grants.grant(sid, &path, READ_EXECUTE, NO_INHERITANCE)?;
+                grants.grant(sid, &real(&path)?, READ_EXECUTE, NO_INHERITANCE)?;
             }
         }
+        // No path resolves through a socket: its folder's does.
+        let sockets = reach.sockets.iter().map(|socket| match (socket.parent(), socket.file_name()) {
+            (Some(folder), Some(name)) => Ok(real(folder)?.join(name)),
+            _ => Err(format!("{} is no socket's path", socket.display())),
+        });
+        let sockets = sockets.collect::<Result<Vec<PathBuf>, String>>()?;
         for path in &reach.read_files {
             grants.grant(sid, path, READ, NO_INHERITANCE)?;
         }
         for path in &reach.read_dirs {
             grants.grant(sid, path, READ_EXECUTE, INHERITED)?;
         }
-        for path in reach.write_files.iter().chain(&reach.sockets) {
+        for path in reach.write_files.iter().chain(&sockets) {
             grants.grant(sid, path, READ_WRITE, NO_INHERITANCE)?;
         }
         for path in &reach.write_dirs {
@@ -1940,61 +2136,132 @@ mod imp {
         found
     }
 
+    /// What `sweep_orphans` did.
+    #[derive(Debug, Default)]
+    pub struct Swept {
+        /// VMs of which nothing is left now.
+        pub swept: usize,
+        /// Those (or the whole sweep) to be tried again.
+        pub left: usize,
+        /// Those left alone: their supervisor runs, or may (`Owner::Unknown`).
+        pub skipped: usize,
+        /// Why some are left, for the log.
+        pub notes: Vec<String>,
+    }
+
+    impl Swept {
+        fn not(&mut self, why: String) {
+            self.left += 1;
+            self.notes.push(why);
+        }
+    }
+
     /// Finishes what supervisors that died left: for each ledger whose
     /// writer is gone, every ACE of its SID on the paths it lists, then its
     /// profile; then any `pill.vm.*` profile of a dead owner with no ledger.
-    /// Live VMs' are left alone. Returns what it did, for the log.
-    pub fn sweep_orphans() -> Vec<String> {
-        let mut notes = Vec::new();
-        let dir = match ledger_dir() {
-            Ok(dir) => dir,
+    /// Live VMs' are left alone. One sweep runs at a time.
+    ///
+    /// An ACE only partly gone (its supervisor was killed as it took it away,
+    /// the folder's own first) is taken from everything in the folder all the
+    /// same: writing the folder's DACL spreads it down again.
+    pub fn sweep_orphans() -> Swept {
+        let mut swept = Swept::default();
+        let started = FileLock::take("sweep.lock", "sweep", Duration::ZERO).map_err(|(_, why)| why).and_then(|lock| {
+            let dir = ledger_dir()?;
+            let entries = std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            Ok((lock, entries))
+        });
+        let (_one, entries) = match started {
+            Ok(started) => started,
             Err(why) => {
-                notes.push(format!("what ended VMs left was not swept: {why}"));
-                return notes;
+                swept.not(why);
+                return swept;
             }
         };
         let mut ledgered = Vec::new();
-        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let path = entry.path();
+        // Whether every ledger was looked at.
+        let mut all_read = true;
+        for entry in entries {
+            let path = match entry {
+                Ok(entry) => entry.path(),
+                Err(e) => {
+                    all_read = false;
+                    swept.not(format!("reading the ledgers' folder: {e}"));
+                    continue;
+                }
+            };
             let Some(name) = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".paths")).map(str::to_owned) else { continue };
             let Some((pid, at)) = profile_owner(&name) else { continue };
             ledgered.push(name.clone());
-            if owner_alive(pid, at) {
+            if owner(pid, at) != Owner::Gone {
+                swept.skipped += 1;
                 continue;
             }
-            let mut left = 0;
             // The ACEs name the AppContainer's SID, or a restricted run's own.
-            let sids: Vec<Sid> = [derived_sid(&name), restricted_sid(&name)].into_iter().flatten().collect();
-            for sid in &sids {
-                for line in std::fs::read_to_string(&path).unwrap_or_default().lines().filter_map(ledger_path) {
-                    match set_ace(&line, sid.sid, false, 0, NO_INHERITANCE) {
-                        // Gone since: nothing of the VM's is left on it.
-                        Ok(()) | Err((ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND, _)) => {}
-                        Err((_, why)) => {
-                            left += 1;
-                            notes.push(format!("orphan {name}: {why}"));
+            // Without both, or the ledger, what is on which path is not known:
+            // the ledger stays for the next sweep.
+            let known = derived_sid(&name).and_then(|own| Ok([own, restricted_sid(&name)?])).and_then(|sids| Ok((sids, std::fs::read_to_string(&path).map_err(|e| format!("its ledger: {e}"))?)));
+            let (sids, ledger) = match known {
+                Ok(known) => known,
+                Err(why) => {
+                    swept.not(format!("orphan {name}: {why}"));
+                    continue;
+                }
+            };
+            let sids = sids.each_ref().map(|sid| sid.sid);
+            // What a damaged line named is not known: the ledger stays.
+            let (paths, damaged) = ledger_paths(&ledger);
+            let mut left = damaged;
+            let mut busy = false;
+            if damaged > 0 {
+                swept.notes.push(format!("orphan {name}: {damaged} damaged lines in its ledger"));
+            }
+            for path in paths {
+                match set_aces(&path, &sids, false, 0, NO_INHERITANCE) {
+                    // Gone since: nothing of the VM's is left on it.
+                    Ok(()) | Err((ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND, _)) => {}
+                    Err((code, why)) => {
+                        left += 1;
+                        swept.notes.push(format!("orphan {name}: {why}"));
+                        if code == WAIT_TIMEOUT {
+                            busy = true;
+                            break;
                         }
                     }
                 }
             }
-            delete_profile(&name);
-            if left == 0 {
-                let _ = std::fs::remove_file(&path);
+            if let Err(why) = delete_profile(&name) {
+                left += 1;
+                swept.notes.push(format!("orphan {name}: {why}"));
             }
-            notes.push(format!("swept the orphaned profile {name}"));
+            if left == 0
+                && let Err(why) = std::fs::remove_file(&path)
+            {
+                left = 1;
+                swept.notes.push(format!("orphan {name}: its ledger: {why}"));
+            }
+            if left == 0 { swept.swept += 1 } else { swept.left += 1 }
+            if busy {
+                // The lock is not to be had: nor would it be for the others.
+                all_read = false;
+                break;
+            }
         }
         for name in monikers() {
-            if ledgered.contains(&name) {
+            // One whose ledger may be there, not looked at, is the next sweep's.
+            if ledgered.contains(&name) || !all_read {
                 continue;
             }
-            if let Some((pid, at)) = profile_owner(&name)
-                && !owner_alive(pid, at)
-            {
-                delete_profile(&name);
-                notes.push(format!("deleted the orphaned profile {name}"));
+            match profile_owner(&name).map(|(pid, at)| owner(pid, at)) {
+                Some(Owner::Gone) => match delete_profile(&name) {
+                    Ok(()) => swept.swept += 1,
+                    Err(why) => swept.not(format!("orphan {name}: {why}")),
+                },
+                Some(_) => swept.skipped += 1,
+                None => {}
             }
         }
-        notes
+        swept
     }
 
     #[cfg(test)]
@@ -2060,10 +2327,65 @@ mod imp {
         }
 
         #[test]
+        fn a_ledger_is_read_line_by_line_and_a_damaged_one_is_said_to_be() {
+            let (one, two) = (PathBuf::from(r"\\?\C:\work\share"), PathBuf::from(r"C:\Users\me\img"));
+            let whole = format!("{}\n{}\n", ledger_line(&one), ledger_line(&two));
+            assert_eq!(ledger_paths(&whole), (vec![one.clone(), two.clone()], 0));
+            assert_eq!(ledger_paths(""), (vec![], 0));
+            // A last line cut short as it was written: what it names was not
+            // changed yet, and what is there of it may name a folder above.
+            for cut in 1..=ledger_line(&two).len() {
+                assert_eq!(ledger_paths(&whole[..whole.len() - cut]), (vec![one.clone()], 0), "{cut}");
+            }
+            // Any other line that names no path is damage.
+            for bad in ["u16:12", "u16:zzzz", "u16:", "\0\0\0\0", "share", "u16:0043"] {
+                assert_eq!(ledger_paths(&format!("{bad}\n{whole}")), (vec![one.clone(), two.clone()], 1), "{bad:?}");
+            }
+        }
+
+        #[test]
+        fn a_supervisor_windows_says_nothing_of_is_not_taken_for_gone() {
+            assert_eq!(owner_that_runs(Some(7), 7), Owner::Runs);
+            assert_eq!(owner_that_runs(Some(8), 7), Owner::Gone, "another with its pid");
+            assert_eq!(owner_that_runs(None, 7), Owner::Unknown);
+            // SAFETY: plain queries of this process.
+            let (pid, at) = unsafe { (GetCurrentProcessId(), started(GetCurrentProcess()).unwrap()) };
+            assert_eq!((owner(pid, at), owner(pid, at + 1)), (Owner::Runs, Owner::Gone));
+        }
+
+        /// Windows' own process (pid 4) may not be asked about by a user: a
+        /// ledger that names it is left, and counted.
+        #[test]
+        fn a_ledger_whose_supervisor_may_run_is_left_and_counted() {
+            if owner(4, 1) != Owner::Unknown {
+                eprintln!("not tried: this user may ask about pid 4");
+                return;
+            }
+            let ledger = ledger_dir().unwrap().join(format!("{}.paths", profile_name(4, 1, 0)));
+            let _gone = Litter(vec![ledger.clone()], temp("pid-4"));
+            std::fs::write(&ledger, "").unwrap();
+            let swept = sweep_orphans();
+            let there = ledger.exists();
+            assert!(there && swept.skipped > 0, "{swept:?}");
+            eprintln!("a ledger of pid 4: left, and counted");
+        }
+
+        #[test]
+        fn links_are_told_from_other_reparse_points() {
+            // IO_REPARSE_TAG_SYMLINK, _MOUNT_POINT.
+            assert!(is_link(0xA000_000C) && is_link(0xA000_0003));
+            // _AF_UNIX, _CLOUD_1, _DEDUP.
+            assert!(!is_link(0x8000_0023) && !is_link(0x9000_101A) && !is_link(0x8000_0013));
+        }
+
+        fn dacl_lock_now() -> Result<DaclLock, String> {
+            dacl_lock(Duration::from_secs(10)).map_err(|(_, why)| why)
+        }
+
+        #[test]
         fn the_dacl_lock_is_taken_again_once_let_go() {
-            let first = DaclLock::take().map_err(|(_, why)| why).unwrap();
-            drop(first);
-            let second = std::thread::spawn(|| DaclLock::take().map(drop).map_err(|(_, why)| why)).join().unwrap();
+            drop(dacl_lock_now().unwrap());
+            let second = std::thread::spawn(|| dacl_lock_now().map(drop)).join().unwrap();
             assert!(second.is_ok(), "{second:?}");
         }
 
@@ -2071,19 +2393,195 @@ mod imp {
         fn a_dacl_lock_held_elsewhere_is_waited_for_a_bounded_time() {
             let (held, release) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
             let holder = std::thread::spawn(move || {
-                let lock = DaclLock::take().map_err(|(_, why)| why).unwrap();
+                let lock = dacl_lock_now().unwrap();
                 held.0.send(()).unwrap();
                 release.1.recv().unwrap();
                 drop(lock);
             });
             held.1.recv().unwrap();
-            let began = std::time::Instant::now();
-            let waited = DaclLock::take_within(Duration::from_millis(200)).map(drop);
+            let began = Instant::now();
+            let waited = dacl_lock(Duration::from_millis(200)).map(drop);
             assert!(matches!(waited, Err((WAIT_TIMEOUT, _))), "{waited:?}");
             assert!(began.elapsed() < Duration::from_secs(5), "waited {:?}", began.elapsed());
             release.0.send(()).unwrap();
             holder.join().unwrap();
-            assert!(DaclLock::take().is_ok(), "taken once let go");
+            assert!(dacl_lock_now().is_ok(), "taken once let go");
+        }
+
+        /// Run by the test below, which kills it.
+        #[test]
+        #[ignore = "a part of a_dacl_lock_is_let_go_of_for_a_process_that_dies"]
+        fn part_holds_the_dacl_lock() {
+            let Some(dir) = test_dir() else { return };
+            let _held = dacl_lock_now().unwrap();
+            std::fs::write(dir.join("held"), b"").unwrap();
+            std::thread::sleep(Duration::from_secs(120));
+        }
+
+        /// Across processes, by the user's own folder: no session's names are
+        /// in it.
+        #[test]
+        fn a_dacl_lock_is_let_go_of_for_a_process_that_dies() {
+            let dir = temp("lock");
+            let mut holder = again("part_holds_the_dacl_lock", &dir);
+            until_there(&dir.join("held"));
+            assert!(matches!(dacl_lock(Duration::from_millis(100)).map(drop), Err((WAIT_TIMEOUT, _))));
+            holder.kill().unwrap();
+            holder.wait().unwrap();
+            assert!(dacl_lock_now().is_ok());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// Each of the two is held to: the mutex, by a helper from before the
+        /// file (it takes no other), and the file, by one in another session.
+        #[test]
+        fn a_dacl_change_waits_for_a_helper_that_holds_either_lock() {
+            let blocked = || std::thread::spawn(|| matches!(dacl_lock(Duration::from_millis(100)).map(drop), Err((WAIT_TIMEOUT, _)))).join().unwrap();
+            let older = OlderLock::take(Duration::from_secs(10)).map_err(|(_, why)| why).unwrap();
+            assert!(blocked(), "the mutex");
+            drop(older);
+            let file = FileLock::take("dacl.lock", "test", Duration::from_secs(10)).map_err(|(_, why)| why).unwrap();
+            assert!(blocked(), "the file");
+            drop(file);
+            assert!(!blocked());
+        }
+
+        /// A junction inside a share, as pnpm makes: what it leads to is not
+        /// given with the share, nor changed as that is taken away.
+        #[test]
+        fn an_ace_does_not_reach_through_a_junction_inside() {
+            if guarded("inner") {
+                return;
+            }
+            let dir = temp("inner");
+            let _gone = Litter(vec![], dir.clone());
+            let (share, outside) = (dir.join("share"), dir.join("outside"));
+            for folder in [&share, &outside] {
+                std::fs::create_dir_all(folder).unwrap();
+                std::fs::write(folder.join("f"), b"x").unwrap();
+            }
+            junction(&share.join("link"), &outside);
+            let (sid, text) = (derived_sid(MEASURED).unwrap(), sid_text(MEASURED));
+            let of_outside = || (sddl(&outside), sddl(&outside.join("f")));
+            let before = of_outside();
+            set_ace(&share, sid.sid, true, FOLDER_WRITE, INHERITED).map_err(|(_, why)| why).unwrap();
+            assert!(sddl(&share.join("f")).contains(&text));
+            assert_eq!(of_outside(), before, "given through the junction");
+            // One it has of its own stays as the share's goes.
+            set_ace(&outside, sid.sid, true, FOLDER_WRITE, INHERITED).map_err(|(_, why)| why).unwrap();
+            let own = of_outside();
+            set_ace(&share, sid.sid, false, 0, NO_INHERITANCE).map_err(|(_, why)| why).unwrap();
+            assert!(!sddl(&share.join("f")).contains(&text));
+            assert_eq!(of_outside(), own, "taken away through the junction");
+            eprintln!("a junction inside a share: nothing done through it");
+        }
+
+        /// Files a test leaves outside its own folder, and that folder: gone
+        /// when it ends, however it ends (a ledger left behind is swept, and
+        /// kept, for ever by a sweep that will not follow its links).
+        struct Litter(Vec<PathBuf>, PathBuf);
+
+        impl Drop for Litter {
+            fn drop(&mut self) {
+                for file in &self.0 {
+                    let _ = std::fs::remove_file(file);
+                }
+                // What a junction in it leads to stays.
+                let _ = std::fs::remove_dir_all(&self.1);
+            }
+        }
+
+        /// Whether this process follows no junction an ordinary user made
+        /// (ERROR_UNTRUSTED_MOUNT_POINT): Windows' redirection guard, which
+        /// `sshd` turns on for all it starts. A test of what is done through
+        /// one proves nothing then.
+        fn guarded(test: &str) -> bool {
+            let dir = temp(&format!("guard-{test}"));
+            let _gone = Litter(vec![], dir.clone());
+            std::fs::create_dir_all(dir.join("to")).unwrap();
+            junction(&dir.join("link"), &dir.join("to"));
+            match std::fs::metadata(dir.join("link")) {
+                Ok(_) => false,
+                Err(e) if e.raw_os_error() == Some(448) => {
+                    eprintln!("SKIPPED {test}: this process follows no junction (error 448): run it from the desktop or a scheduled task, not over SSH");
+                    true
+                }
+                Err(e) => panic!("a junction could not be followed: {e}"),
+            }
+        }
+
+        fn junction(at: &Path, to: &Path) {
+            let plainly = |path: &Path| super::super::plain(path).to_owned();
+            let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(plainly(at)).arg(plainly(to)).output().unwrap();
+            assert!(made.status.success(), "mklink /J: {made:?}");
+        }
+
+        /// A share, then a folder above it, swapped for a junction since the
+        /// VM was given it: what the junction leads to keeps the very ACE the
+        /// sweep would take, and the ledger stays; put back, all is swept. Nor
+        /// is anything granted through one.
+        #[test]
+        fn a_sweep_does_not_follow_a_share_swapped_for_a_junction() {
+            if guarded("swapped") {
+                return;
+            }
+            for (n, swapped) in ["work/share", "work"].into_iter().enumerate() {
+                let dir = temp(&format!("swap-{n}"));
+                let (work, away) = (dir.join("work"), dir.join("away"));
+                let elsewhere = dir.join("elsewhere");
+                for share in [work.join("share"), elsewhere.join("share")] {
+                    std::fs::create_dir_all(&share).unwrap();
+                    std::fs::write(share.join("f"), b"x").unwrap();
+                }
+                // Of this very process, but one that started at another time: gone.
+                let name = profile_name(std::process::id(), 1, 900 + n as u32);
+                let (sid, text) = (derived_sid(&name).unwrap(), sid_text(&name));
+                let granted = |path: &Path| set_ace(path, sid.sid, true, FOLDER_WRITE, INHERITED).map_err(|(_, why)| why);
+                for share in [work.join("share"), elsewhere.join("share")] {
+                    granted(&share).unwrap();
+                }
+                let ledger = ledger_dir().unwrap().join(format!("{name}.paths"));
+                let _gone = Litter(vec![ledger.clone()], dir.clone());
+                std::fs::write(&ledger, format!("{}\n", ledger_line(&work.join("share")))).unwrap();
+
+                let at = dir.join(swapped);
+                std::fs::rename(&at, &away).unwrap();
+                junction(&at, &if n == 0 { elsewhere.join("share") } else { elsewhere.clone() });
+                assert!(work.join("share").join("f").exists(), "it leads elsewhere");
+                let swept = sweep_orphans();
+                let kept = ledger.exists();
+                let holding = |path: &Path| sddl(path).contains(&text);
+                let untouched = holding(&elsewhere.join("share")) && holding(&elsewhere.join("share").join("f"));
+                let given = granted(&work.join("share"));
+
+                // The junction alone goes, not what it leads to.
+                std::fs::remove_dir(&at).unwrap();
+                std::fs::rename(&away, &at).unwrap();
+                let after = sweep_orphans();
+                let gone = !ledger.exists() && !holding(&work.join("share")) && !holding(&work.join("share").join("f"));
+                assert!(untouched, "{swapped}: the sweep changed what the junction leads to");
+                assert!(kept && swept.left > 0, "{swapped}: {swept:?}");
+                assert!(given.is_err(), "{swapped}: granted through a junction");
+                assert!(gone, "{swapped}, put back: {after:?}");
+                eprintln!("{swapped}: not followed ({:?}), swept once put back", swept.notes);
+            }
+        }
+
+        /// What is held cannot be moved, nor can a folder above it.
+        #[test]
+        fn a_path_held_stays_where_it_is() {
+            let dir = temp("hold");
+            let share = dir.join("work").join("share");
+            std::fs::create_dir_all(&share).unwrap();
+            let held = hold(&share).map_err(|(_, why)| why).unwrap();
+            assert!(std::fs::rename(&share, dir.join("a")).is_err());
+            assert!(std::fs::rename(dir.join("work"), dir.join("b")).is_err());
+            // Two may hold one: VMs share the image, and folders.
+            assert!(hold(&share).is_ok());
+            drop(held);
+            std::fs::rename(dir.join("work"), dir.join("b")).unwrap();
+            assert!(matches!(hold(&share), Err((ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND, _))));
+            let _ = std::fs::remove_dir_all(&dir);
         }
 
         #[test]
@@ -2126,8 +2624,7 @@ mod imp {
         /// leaves the DACL as it was.
         #[test]
         fn an_ace_granted_is_taken_away_again_without_touching_the_rest() {
-            let dir = std::env::temp_dir().join(format!("pill-confine-ace-{}", std::process::id()));
-            std::fs::create_dir_all(&dir).unwrap();
+            let dir = temp("ace");
             std::fs::write(dir.join("f"), b"x").unwrap();
             let sid = derived_sid("pill.vm.1.1.0").unwrap();
             let before = sddl(&dir.join("f"));
@@ -2138,6 +2635,156 @@ mod imp {
             // The same ACEs as before; Windows may mark the DACL auto-inherited (`D:AI`).
             let aces = |sddl: &str| sddl[sddl.find('(').unwrap_or(sddl.len())..].to_owned();
             assert_eq!(aces(&sddl(&dir.join("f"))), aces(&before));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// A new folder, named as the system names it: `set_aces` takes no
+        /// other name (the temporary folder's may be a short one).
+        fn temp(name: &str) -> PathBuf {
+            let dir = std::env::temp_dir().join(format!("pill-confine-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::canonicalize(&dir).unwrap()
+        }
+
+        fn until_there(path: &Path) {
+            let until = Instant::now() + Duration::from_secs(60);
+            while !path.exists() {
+                assert!(Instant::now() < until, "{} never came", path.display());
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        /// This test program again, running the ignored test `name` alone.
+        fn again(name: &str, dir: &Path) -> std::process::Child {
+            std::process::Command::new(std::env::current_exe().unwrap()).args(["--ignored", "--exact", &format!("confine::imp::tests::{name}")]).env("PILL_CONFINE_TEST_DIR", dir).stdout(std::process::Stdio::null()).spawn().unwrap()
+        }
+
+        fn test_dir() -> Option<PathBuf> {
+            std::env::var_os("PILL_CONFINE_TEST_DIR").map(PathBuf::from)
+        }
+
+        fn sid_text(name: &str) -> String {
+            use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+            let sid = derived_sid(name).unwrap();
+            let mut text: *mut u16 = std::ptr::null_mut();
+            // SAFETY: a valid SID; the string is LocalFree'd.
+            unsafe {
+                assert_ne!(ConvertSidToStringSidW(sid.sid, &mut text), 0);
+                let len = (0..).take_while(|&i| *text.add(i) != 0).count();
+                let said = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
+                LocalFree(text.cast());
+                said
+            }
+        }
+
+        /// Run by the test below: a supervisor that dies with its VM's grants
+        /// in place.
+        #[test]
+        #[ignore = "a part of a_dead_supervisors_grants_profile_and_ledger_are_swept"]
+        fn part_grants_and_dies() {
+            let Some(dir) = test_dir() else { return };
+            let (profile, ledger) = Profile::create().unwrap();
+            let mut grants = Grants { ledger, done: Vec::new() };
+            grants.grant(profile.sid.sid, &dir.join("share"), FOLDER_WRITE, INHERITED).unwrap();
+            std::fs::write(dir.join("name.part"), &profile.name).unwrap();
+            std::fs::rename(dir.join("name.part"), dir.join("name")).unwrap();
+            // Until the test ends it.
+            std::thread::sleep(Duration::from_secs(120));
+        }
+
+        #[test]
+        fn a_dead_supervisors_grants_profile_and_ledger_are_swept() {
+            let dir = temp("sweep");
+            let file = dir.join("share").join("deep").join("f");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, b"x").unwrap();
+            let mut supervisor = again("part_grants_and_dies", &dir);
+            let until = std::time::Instant::now() + Duration::from_secs(60);
+            until_there(&dir.join("name"));
+            let name = std::fs::read_to_string(dir.join("name")).unwrap();
+            let (sid, ledger) = (sid_text(&name), ledger_dir().unwrap().join(format!("{name}.paths")));
+            // It lives: all of it stays.
+            let swept = sweep_orphans();
+            assert!(swept.skipped > 0, "{swept:?}");
+            assert!(sddl(&file).contains(&sid) && ledger.exists() && monikers().contains(&name));
+            supervisor.kill().unwrap();
+            supervisor.wait().unwrap();
+            // It is dead: none of it does. (Another test's sweep may hold the
+            // lock, or do it first.)
+            while ledger.exists() && std::time::Instant::now() < until {
+                sweep_orphans();
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(!ledger.exists(), "the ledger");
+            assert!(!sddl(&file).contains(&sid), "the ACE on what is in the share");
+            assert!(!monikers().contains(&name), "the profile");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// The name the measurement's ACEs are for: no process's.
+        const MEASURED: &str = "pill.vm.1.1.7";
+
+        /// Run by the test below, which kills it part way.
+        #[test]
+        #[ignore = "a part of a_folders_ace_cut_short_as_it_goes_is_gone_after_the_next_write"]
+        fn part_takes_the_ace_away() {
+            let Some(dir) = test_dir() else { return };
+            std::fs::write(dir.join("started"), b"").unwrap();
+            set_ace(&dir.join("share"), derived_sid(MEASURED).unwrap().sid, false, 0, NO_INHERITANCE).map_err(|(_, why)| why).unwrap();
+        }
+
+        /// How long the ACE of a share takes to come and go on a tree of
+        /// `PILL_CONFINE_FILES` files (20,000 when not said), and that one cut
+        /// short as it goes is taken from every file by the next write: what
+        /// `sweep_orphans` relies on.
+        #[test]
+        #[ignore = "slow: makes and walks a large tree"]
+        fn a_folders_ace_cut_short_as_it_goes_is_gone_after_the_next_write() {
+            let files: usize = std::env::var("PILL_CONFINE_FILES").ok().and_then(|n| n.parse().ok()).unwrap_or(20_000);
+            let dir = temp("large");
+            let share = dir.join("share");
+            // 20 files a folder, 20 folders a folder: a repository's shape.
+            let all: Vec<PathBuf> = (0..files).map(|n| share.join(format!("a{}", n / 400)).join(format!("b{}", n / 20 % 20)).join(format!("f{n}"))).collect();
+            for file in &all {
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, b"x").unwrap();
+            }
+            let (sid, text) = (derived_sid(MEASURED).unwrap(), sid_text(MEASURED));
+            let holding = || all.iter().filter(|file| sddl(file).contains(&text)).count();
+            let grant = || {
+                let began = std::time::Instant::now();
+                set_ace(&share, sid.sid, true, FOLDER_WRITE, INHERITED).map_err(|(_, why)| why).unwrap();
+                began.elapsed()
+            };
+            let revoke = || {
+                let began = std::time::Instant::now();
+                set_ace(&share, sid.sid, false, 0, NO_INHERITANCE).map_err(|(_, why)| why).unwrap();
+                began.elapsed()
+            };
+            let granted = grant();
+            assert_eq!(holding(), files);
+            let revoked = revoke();
+            assert_eq!(holding(), 0);
+            eprintln!("{files} files: granted in {} ms, taken away in {} ms", granted.as_millis(), revoked.as_millis());
+            let mut cut = false;
+            for part in [2, 3, 4, 6, 8] {
+                grant();
+                let _ = std::fs::remove_file(dir.join("started"));
+                let mut child = again("part_takes_the_ace_away", &dir);
+                while !dir.join("started").exists() {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                std::thread::sleep(revoked / part);
+                let _ = child.kill();
+                child.wait().unwrap();
+                let left = holding();
+                let folders_own = sddl(&share).contains(&text);
+                let swept = revoke();
+                eprintln!("killed after 1/{part}: {left} of {files} files still held it (the folder itself: {folders_own}); the next write took {} ms", swept.as_millis());
+                assert_eq!(holding(), 0, "the next write took it from every file");
+                cut |= left > 0 && left < files;
+            }
+            assert!(cut, "it was never cut short part way: more files are needed");
             let _ = std::fs::remove_dir_all(&dir);
         }
 

@@ -21,6 +21,7 @@ use serde_json::json;
 
 use super::driver::{BootSpec, Locate, MicroVmDriver, Probe, Running, find_program, socket_fits};
 use super::helper::{self, Probed};
+use super::leftovers::Leftovers;
 use super::linux::{NO_HARDWARE, NO_RUNTIME, NOT_ALLOWED};
 
 pub const HELPER: &str = "pill-vm-krun";
@@ -37,6 +38,8 @@ pub struct KrunDriver {
     net: Locate,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     kvm: PathBuf,
+    /// What its helpers left, on Windows.
+    leftovers: std::sync::Arc<Leftovers>,
 }
 
 impl Default for KrunDriver {
@@ -49,18 +52,18 @@ impl KrunDriver {
     /// The node's: its helpers looked for again on each probe and boot, so
     /// one installed while the node runs is found without a restart.
     pub fn new() -> Self {
-        Self { helper: Locate::search(|| find_program(HELPER, Some("PILL_VM_KRUN"))), net: Locate::search(super::driver::find_net_program), kvm: PathBuf::from("/dev/kvm") }
+        Self { helper: Locate::search(|| find_program(HELPER, Some("PILL_VM_KRUN"))), net: Locate::search(super::driver::find_net_program), kvm: PathBuf::from("/dev/kvm"), leftovers: Leftovers::new() }
     }
 
     /// For tests: this helper (or none) and this KVM device, never looked
     /// for on this machine.
     pub fn with(helper: Option<PathBuf>, kvm: PathBuf) -> Self {
-        Self { helper: Locate::Fixed(helper), net: Locate::Fixed(None), kvm }
+        Self { helper: Locate::Fixed(helper), net: Locate::Fixed(None), kvm, leftovers: Leftovers::new() }
     }
 
     /// For tests: the helper wherever `helper` finds it, each time.
     pub fn searching(helper: Locate, kvm: PathBuf) -> Self {
-        Self { helper, net: Locate::Fixed(None), kvm }
+        Self { helper, net: Locate::Fixed(None), kvm, leftovers: Leftovers::new() }
     }
 }
 
@@ -134,7 +137,17 @@ impl MicroVmDriver for KrunDriver {
         if let Some(format) = &spec.kernel_format {
             params["kernel_format"] = json!(format);
         }
-        helper::boot(&program, HELPER, &spec.instance, socket, spec.state.clone(), params, true, false).await
+        // Windows: the helper only supervises the VMM (`vm/krun/src/windows.rs`).
+        // Elsewhere it is the VMM.
+        helper::boot(&program, HELPER, &spec.instance, socket, spec.state.clone(), params, true, false, cfg!(windows), &self.leftovers).await
+    }
+
+    fn tidy(&self) {
+        // Elsewhere the helper is confined by itself: it changes nothing on
+        // the machine that outlives it.
+        if cfg!(windows) {
+            self.leftovers.sweep_if_due(|| self.helper.path());
+        }
     }
 }
 

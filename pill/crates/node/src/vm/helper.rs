@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
@@ -15,6 +15,7 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::oneshot;
 
 use super::driver::{GuestStream, Running};
+use super::leftovers::{AFTER_BOOT, CLEAN_WITHIN, Leftovers, SETTLE};
 
 /// What a helper said when asked whether this machine can run a VM.
 #[derive(Debug)]
@@ -49,17 +50,32 @@ pub async fn probe(helper: &Path, clear_env: bool) -> Probed {
 /// One helper process.
 pub struct Helper {
     name: &'static str,
-    stdin: tokio::sync::Mutex<ChildStdin>,
+    /// None once it is hung up on.
+    stdin: tokio::sync::Mutex<Option<ChildStdin>>,
     waiting: Mutex<HashMap<u64, oneshot::Sender<Value>>>,
     next: AtomicU64,
     gone: Mutex<Option<String>>,
+    /// Whether it cleans up after its VM and is believed when it says so: one
+    /// that is not the VMM itself (Windows' `pill-vm-krun`, whose VMM is a
+    /// confined process of its own, no event of which it passes on). Any
+    /// other is ended on time whatever it says.
+    cleans_up: bool,
+    /// It said its VM is over and it is only taking back what it gave the VM
+    /// (Windows: the ACEs on its folders).
+    cleaning: AtomicBool,
+    /// It took all of it back, by its own word. One that ended without
+    /// saying so may have left something.
+    cleaned: AtomicBool,
+    /// Reads what it says, to its end.
+    reader: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl Helper {
     /// Starts `<program> serve`, its errors to `log`. With `clear_env` it
     /// runs with no variables at all: nothing of the node's environment
     /// reaches the VMM, nor through it the guest.
-    pub fn spawn(program: &Path, name: &'static str, log: &Path, clear_env: bool) -> anyhow::Result<(Arc<Self>, Child)> {
+    /// `cleans_up`: see the field.
+    pub fn spawn(program: &Path, name: &'static str, log: &Path, clear_env: bool, cleans_up: bool) -> anyhow::Result<(Arc<Self>, Child)> {
         let stderr = std::fs::OpenOptions::new().create(true).append(true).open(log)?;
         let mut command = Command::new(program);
         command.arg("serve").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(stderr).kill_on_drop(true);
@@ -68,12 +84,16 @@ impl Helper {
         if clear_env {
             command.env_clear();
         }
+        Self::start(name, command, cleans_up)
+    }
+
+    fn start(name: &'static str, mut command: Command, cleans_up: bool) -> anyhow::Result<(Arc<Self>, Child)> {
         let mut child = crate::process::with_spawn_lock(|| command.spawn())?;
         let stdin = child.stdin.take().expect("piped");
         let mut stdout = child.stdout.take().expect("piped");
-        let helper = Arc::new(Self { name, stdin: tokio::sync::Mutex::new(stdin), waiting: Mutex::new(HashMap::new()), next: AtomicU64::new(1), gone: Mutex::new(None) });
+        let helper = Arc::new(Self { name, stdin: tokio::sync::Mutex::new(Some(stdin)), waiting: Mutex::new(HashMap::new()), next: AtomicU64::new(1), gone: Mutex::new(None), cleans_up, cleaning: AtomicBool::new(false), cleaned: AtomicBool::new(false), reader: Mutex::new(None) });
         let reader = helper.clone();
-        tokio::spawn(async move {
+        let reading = tokio::spawn(async move {
             loop {
                 let mut len = [0u8; 4];
                 if stdout.read_exact(&mut len).await.is_err() {
@@ -94,6 +114,12 @@ impl Helper {
                     }
                 } else if said["event"] == "stopped" {
                     *reader.gone.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(said["reason"].as_str().unwrap_or("the guest stopped").to_owned());
+                } else if cleans_up && said["event"] == "cleaning" {
+                    reader.cleaning.store(true, Ordering::SeqCst);
+                    // Its VM is over, asked to or not.
+                    reader.gone.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_with(|| "the guest stopped".into());
+                } else if cleans_up && said["event"] == "cleaned" {
+                    reader.cleaned.store(said["left"].as_u64() == Some(0), Ordering::SeqCst);
                 }
             }
             let mut gone = reader.gone.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -101,6 +127,7 @@ impl Helper {
             // Whoever waits for an answer hears none.
             reader.waiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
         });
+        *helper.reader.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(reading);
         Ok((helper, child))
     }
 
@@ -111,6 +138,7 @@ impl Helper {
         let body = serde_json::to_vec(&json!({ "id": id, "method": method, "params": params }))?;
         {
             let mut stdin = self.stdin.lock().await;
+            let stdin = stdin.as_mut().ok_or_else(|| anyhow::anyhow!("{} is being ended", self.name))?;
             stdin.write_all(&(body.len() as u32).to_be_bytes()).await?;
             stdin.write_all(&body).await?;
             stdin.flush().await?;
@@ -128,27 +156,118 @@ impl Helper {
     pub fn gone(&self) -> Option<String> {
         self.gone.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
+
+    /// Closes its input, which tells it to stop its VM. One being written to
+    /// is not waited for.
+    fn hang_up(&self) {
+        if let Ok(mut stdin) = self.stdin.try_lock() {
+            *stdin = None;
+        }
+    }
+
+    /// Whether the helper, which has ended, may have left something: all it
+    /// said is read first.
+    async fn left_something(&self) -> bool {
+        let reading = self.reader.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        if let Some(reading) = reading {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(1), reading).await;
+        }
+        self.cleans_up && !self.cleaned.load(Ordering::SeqCst)
+    }
+}
+
+/// How long a helper has to end once its VM was stopped, before it is asked
+/// what keeps it.
+const EXIT_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Sees a helper whose VM was stopped to its end. One that does not end
+/// `within` is killed, unless it said its VM is over and it is cleaning up:
+/// that goes on without the caller, who has the VM stopped either way, until
+/// it is done, another VM boots or it has taken [`CLEAN_WITHIN`]. A helper
+/// killed is said so, and a sweep is owed.
+///
+/// In a task of its own: a caller let go of part way ends nothing early.
+async fn end(helper: Arc<Helper>, mut child: Child, leftovers: Arc<Leftovers>, within: std::time::Duration) {
+    let ending = tokio::spawn(async move {
+        let name = helper.name;
+        let started = std::time::Instant::now();
+        if tokio::time::timeout(within, child.wait()).await.is_ok() {
+            if helper.left_something().await {
+                leftovers.owe(SETTLE);
+            }
+            return;
+        }
+        if !helper.cleaning.load(Ordering::SeqCst) {
+            tracing::warn!(after_ms = started.elapsed().as_millis() as u64, "{name} did not end once its VM was stopped: it is killed, and what it left is swept");
+            let _ = child.kill().await;
+            leftovers.owe(SETTLE);
+            return;
+        }
+        tracing::info!("{name}'s VM is stopped; it is still taking back the access the VM had to its folders");
+        tokio::spawn(async move {
+            let (why, after) = tokio::select! {
+                ended = tokio::time::timeout(CLEAN_WITHIN, child.wait()) => match ended {
+                    Ok(_) => {
+                        let took_ms = started.elapsed().as_millis() as u64;
+                        if helper.left_something().await {
+                            tracing::warn!(took_ms, "{name} did not take back all the access its VM had to its folders: what it left is swept");
+                            leftovers.owe(SETTLE);
+                        } else {
+                            tracing::info!(took_ms, "{name} took back the access its VM had to its folders");
+                        }
+                        return;
+                    }
+                    Err(_) => ("it took too long", SETTLE),
+                },
+                () = leftovers.a_boot() => ("another VM boots", AFTER_BOOT),
+            };
+            tracing::warn!(why, after_ms = started.elapsed().as_millis() as u64, "{name} is killed as it cleans up after its VM: what it left is swept later");
+            let _ = child.kill().await;
+            leftovers.owe(after);
+        });
+    });
+    let _ = ending.await;
+}
+
+/// Ends the helper of a VM that did not come up. One that cleans up has given
+/// the VM its folders by then, and is given the time to take them back.
+async fn give_up(helper: Arc<Helper>, mut child: Child, leftovers: &Arc<Leftovers>) {
+    if helper.cleans_up {
+        helper.hang_up();
+        end(helper, child, leftovers.clone(), EXIT_WITHIN).await;
+    } else {
+        let _ = child.kill().await;
+    }
 }
 
 /// Boots a VM through a helper: spawns it, asks it to `boot` with `params`
 /// (answered within a minute), waits until its guest agent runs a command,
-/// and keeps it. `can_save`: the helper can save this VM's state.
+/// and keeps it. `can_save`: the helper can save this VM's state. `cleans_up`:
+/// it takes back what it gave the VM, and is believed when it says so
+/// ([`Helper`]). What one that had to be killed left is `leftovers`' to sweep.
 #[allow(clippy::too_many_arguments)]
-pub async fn boot(program: &Path, name: &'static str, instance: &Path, socket: PathBuf, state: PathBuf, params: Value, clear_env: bool, can_save: bool) -> anyhow::Result<Box<dyn Running>> {
-    let (helper, mut child) = Helper::spawn(program, name, &instance.join("helper.log"), clear_env)?;
-    let answer = match helper.call("boot", params, std::time::Duration::from_secs(60)).await {
+pub async fn boot(program: &Path, name: &'static str, instance: &Path, socket: PathBuf, state: PathBuf, params: Value, clear_env: bool, can_save: bool, cleans_up: bool, leftovers: &Arc<Leftovers>) -> anyhow::Result<Box<dyn Running>> {
+    let mut booting = leftovers.booting();
+    let (helper, child) = Helper::spawn(program, name, &instance.join("helper.log"), clear_env, cleans_up)?;
+    let answer = helper.call("boot", params, std::time::Duration::from_secs(60)).await;
+    // It has its folders now, or never will.
+    booting.granted();
+    let answer = match answer {
         Ok(answer) => answer,
         Err(err) => {
-            let _ = child.kill().await;
+            booting.up();
+            give_up(helper, child, leftovers).await;
             return Err(err);
         }
     };
     if let Err(err) = guest_answers(&socket, GUEST_START).await {
         let _ = helper.call("stop", json!({}), std::time::Duration::from_secs(5)).await;
-        let _ = child.kill().await;
+        booting.up();
+        give_up(helper, child, leftovers).await;
         return Err(err);
     }
-    Ok(Box::new(HelperVm { helper, child: Mutex::new(Some(child)), socket, state, restored: answer["restored"] == true, can_save }))
+    booting.up();
+    Ok(Box::new(HelperVm { helper, child: Mutex::new(Some(child)), leftovers: leftovers.clone(), socket, state, restored: answer["restored"] == true, can_save }))
 }
 
 /// How long a booted guest has to start its agent.
@@ -182,6 +301,7 @@ async fn connect_socket(socket: &Path) -> std::io::Result<Box<dyn GuestStream>> 
 pub struct HelperVm {
     helper: Arc<Helper>,
     child: Mutex<Option<Child>>,
+    leftovers: Arc<Leftovers>,
     socket: PathBuf,
     state: PathBuf,
     restored: bool,
@@ -201,11 +321,28 @@ pub fn as_folder(path: &Path) -> String {
 impl HelperVm {
     async fn reap(&self) {
         let child = self.child.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
-        if let Some(mut child) = child
-            && tokio::time::timeout(std::time::Duration::from_secs(5), child.wait()).await.is_err()
-        {
-            let _ = child.kill().await;
+        if let Some(child) = child {
+            end(self.helper.clone(), child, self.leftovers.clone(), EXIT_WITHIN).await;
         }
+    }
+}
+
+impl Drop for HelperVm {
+    fn drop(&mut self) {
+        // Let go of with its helper not seen to its end: most often its VM
+        // stopped by itself, and it cleans up now.
+        let Some(mut child) = self.child.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).take() else { return };
+        if self.helper.cleans_up
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            runtime.spawn(end(self.helper.clone(), child, self.leftovers.clone(), EXIT_WITHIN));
+            return;
+        }
+        // Killed as `child` goes (`kill_on_drop`), if it still runs.
+        if matches!(child.try_wait(), Ok(None)) {
+            tracing::warn!("{} still ran as its VM was let go of: it is killed", self.helper.name);
+        }
+        self.leftovers.owe(SETTLE);
     }
 }
 
@@ -349,6 +486,196 @@ mod tests {
     }
 }
 
+/// How a helper is seen to its end, with stand-ins that say what
+/// `pill-vm-krun` says on Windows.
+#[cfg(all(test, unix))]
+mod end_tests {
+    use super::*;
+    use std::time::Duration;
+
+    const SOON: Duration = Duration::from_millis(300);
+
+    struct World {
+        dir: PathBuf,
+        leftovers: Arc<Leftovers>,
+    }
+
+    impl World {
+        fn new() -> Self {
+            let dir = std::env::temp_dir().join(format!("pill-helper-end-{}", uuid::Uuid::new_v4().simple()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let leftovers = Leftovers::new();
+            leftovers.owed(true);
+            Self { dir, leftovers }
+        }
+
+        /// A helper that says `events`, one after another each with what
+        /// it does after it, then ends.
+        fn helper(&self, steps: &[(&str, &str)]) -> (Arc<Helper>, Child) {
+            self.helper_that(true, steps)
+        }
+
+        fn helper_that(&self, cleans_up: bool, steps: &[(&str, &str)]) -> (Arc<Helper>, Child) {
+            let mut text = "#!/bin/sh\n".to_owned();
+            for (event, then) in steps {
+                if !event.is_empty() {
+                    text.push_str(&format!("printf '\\000\\000\\000\\{:03o}%s' '{event}'\n", event.len()));
+                }
+                text.push_str(&format!("{then}\n"));
+            }
+            let path = self.dir.join(format!("helper-{}", uuid::Uuid::new_v4().simple()));
+            std::fs::write(&path, text).unwrap();
+            // Run by the shell: the file itself is never "busy".
+            let mut command = Command::new("/bin/sh");
+            command.arg(&path).stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true);
+            Helper::start("stand-in", command, cleans_up).unwrap()
+        }
+
+        fn done(&self) -> PathBuf {
+            self.dir.join("done")
+        }
+    }
+
+    impl Drop for World {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    async fn until(what: impl Fn() -> bool) -> bool {
+        for _ in 0..500 {
+            if what() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        false
+    }
+
+    const CLEANING: &str = r#"{"event":"cleaning"}"#;
+
+    #[tokio::test]
+    async fn a_helper_still_cleaning_up_is_waited_for_by_no_one_and_not_killed() {
+        let w = World::new();
+        let done = format!("/bin/sleep 1; : > {}", w.done().display());
+        let (helper, child) = w.helper(&[(CLEANING, &done), (r#"{"event":"cleaned","left":0}"#, "")]);
+        let pid = child.id().unwrap() as i32;
+        let started = std::time::Instant::now();
+        end(helper, child, w.leftovers.clone(), SOON).await;
+        assert!(started.elapsed() < Duration::from_millis(900), "{:?}", started.elapsed());
+        assert!(!w.done().exists());
+        assert!(until(|| w.done().exists()).await, "it was let finish");
+        assert!(until(|| !crate::process::alive(pid)).await);
+        assert_eq!(w.leftovers.owed(false), None, "nothing is left to sweep");
+    }
+
+    #[tokio::test]
+    async fn a_helper_that_could_not_take_it_all_back_owes_a_sweep() {
+        let w = World::new();
+        let (helper, child) = w.helper(&[(CLEANING, ""), (r#"{"event":"cleaned","left":2}"#, "")]);
+        end(helper, child, w.leftovers.clone(), Duration::from_secs(10)).await;
+        assert!(w.leftovers.owed(false).is_some());
+        // One that ended before it was done, whatever ended it.
+        let w = World::new();
+        let (helper, child) = w.helper(&[(CLEANING, "exit 1")]);
+        end(helper, child, w.leftovers.clone(), Duration::from_secs(10)).await;
+        assert!(w.leftovers.owed(false).is_some());
+        // One that did owes none.
+        let w = World::new();
+        let (helper, child) = w.helper(&[(CLEANING, ""), (r#"{"event":"cleaned","left":0}"#, "")]);
+        end(helper, child, w.leftovers.clone(), Duration::from_secs(10)).await;
+        assert_eq!(w.leftovers.owed(false), None);
+    }
+
+    #[tokio::test]
+    async fn a_helper_that_hangs_is_killed_and_a_sweep_owed() {
+        let w = World::new();
+        let (helper, child) = w.helper(&[("", "exec /bin/sleep 60")]);
+        let pid = child.id().unwrap() as i32;
+        end(helper, child, w.leftovers.clone(), SOON).await;
+        assert!(!crate::process::alive(pid));
+        assert!(w.leftovers.owed(false).is_some_and(|after| after <= SETTLE));
+    }
+
+    fn vm(w: &World, (helper, child): (Arc<Helper>, Child)) -> HelperVm {
+        HelperVm { helper, child: Mutex::new(Some(child)), leftovers: w.leftovers.clone(), socket: w.dir.join("s"), state: w.dir.join("state"), restored: false, can_save: false }
+    }
+
+    #[tokio::test]
+    async fn a_vm_that_stops_by_itself_is_gone_at_once_and_its_helper_cleans_up_to_the_end() {
+        let w = World::new();
+        let done = format!("/bin/sleep 1; : > {}", w.done().display());
+        let vm = vm(&w, w.helper(&[(CLEANING, &done), (r#"{"event":"cleaned","left":0}"#, "")]));
+        assert!(until(|| vm.gone().is_some()).await);
+        assert!(!w.done().exists(), "not only once it is done");
+        // As the manager lets go of one that is gone.
+        drop(vm);
+        assert!(until(|| w.done().exists()).await, "it was let finish");
+        tokio::time::sleep(SOON).await;
+        assert_eq!(w.leftovers.owed(false), None, "nothing is left to sweep");
+    }
+
+    #[tokio::test]
+    async fn a_vm_let_go_of_takes_its_helper_with_it() {
+        let w = World::new();
+        let (helper, child) = w.helper_that(false, &[("", "exec /bin/sleep 60")]);
+        let pid = child.id().unwrap() as i32;
+        drop(vm(&w, (helper, child)));
+        assert!(until(|| !crate::process::alive(pid)).await);
+    }
+
+    #[tokio::test]
+    async fn a_helper_given_up_on_is_told_to_stop_and_let_clean_up() {
+        let w = World::new();
+        // Until its input ends.
+        let done = format!("/bin/cat > /dev/null; : > {}", w.done().display());
+        let (helper, child) = w.helper(&[("", &done), (CLEANING, ""), (r#"{"event":"cleaned","left":0}"#, "")]);
+        let started = std::time::Instant::now();
+        give_up(helper.clone(), child, &w.leftovers).await;
+        assert!(w.done().exists() && started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
+        assert_eq!(w.leftovers.owed(false), None);
+        assert!(helper.call("stop", json!({}), SOON).await.is_err(), "nothing more is asked of it");
+    }
+
+    /// Where the helper is the VMM itself, a guest that took it over says
+    /// what it likes: it is killed on time all the same.
+    #[tokio::test]
+    async fn a_helper_that_does_not_clean_up_is_killed_on_time_whatever_it_says() {
+        let w = World::new();
+        let (helper, child) = w.helper_that(false, &[(CLEANING, ""), (r#"{"event":"cleaned","left":0}"#, "exec /bin/sleep 60")]);
+        let pid = child.id().unwrap() as i32;
+        // It has said both by the time it is stopped.
+        tokio::time::sleep(SOON).await;
+        let started = std::time::Instant::now();
+        end(helper, child, w.leftovers.clone(), SOON).await;
+        assert!(!crate::process::alive(pid), "it lives on");
+        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+    }
+
+    #[tokio::test]
+    async fn cleaning_up_gives_way_to_a_vm_that_boots() {
+        let w = World::new();
+        let (helper, child) = w.helper(&[(CLEANING, "exec /bin/sleep 60")]);
+        let pid = child.id().unwrap() as i32;
+        end(helper, child, w.leftovers.clone(), SOON).await;
+        assert!(crate::process::alive(pid));
+        let boot = w.leftovers.booting();
+        assert!(until(|| !crate::process::alive(pid) && w.leftovers.owed(false).is_some()).await);
+        assert!(w.leftovers.owed(false).is_some_and(|after| after > SETTLE), "once the boot had its time");
+        boot.up();
+    }
+
+    #[tokio::test]
+    async fn a_caller_let_go_of_leaves_the_helper_its_time() {
+        let w = World::new();
+        let done = format!("/bin/sleep 1; : > {}", w.done().display());
+        let (helper, child) = w.helper(&[(CLEANING, &done)]);
+        let ending = end(helper, child, w.leftovers.clone(), Duration::from_secs(10));
+        assert!(tokio::time::timeout(Duration::from_millis(100), ending).await.is_err());
+        assert!(until(|| w.done().exists()).await, "it was let finish");
+    }
+}
+
 #[cfg(all(test, windows))]
 mod windows_tests {
     use super::*;
@@ -388,7 +715,7 @@ mod windows_tests {
         std::fs::create_dir_all(&dir).unwrap();
         // A program that reads its input until that closes.
         let program = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32").join("cmd.exe");
-        let (_helper, child) = Helper::spawn(&program, "cmd", &dir.join("helper.log"), false).unwrap();
+        let (_helper, child) = Helper::spawn(&program, "cmd", &dir.join("helper.log"), false, false).unwrap();
         let pid = child.id().unwrap() as i32;
         assert!(crate::process::alive(pid));
         drop(child);

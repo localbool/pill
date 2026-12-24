@@ -413,6 +413,9 @@ pub trait MicroVmDriver: Send + Sync {
     fn net_program(&self) -> Option<PathBuf> {
         None
     }
+    /// Takes back what VMs that ended left on the machine, if anything is
+    /// owed: asked every second, VMs on or off, and never waited for.
+    fn tidy(&self) {}
 }
 
 /// pill-vm-net, the per-VM network process (`crates/node/vm/net`).
