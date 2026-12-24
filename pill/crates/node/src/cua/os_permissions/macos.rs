@@ -257,47 +257,13 @@ pub fn open_settings(permission: &str) -> Result<(), String> {
     }
 }
 
-/// A value of an app's `Info.plist` (its XML form): the `<string>` right
-/// after `<key>{key}</key>`, nothing between.
-pub fn plist_string(text: &str, key: &str) -> Option<String> {
-    let tag = format!("<key>{key}</key>");
-    let at = text.find(&tag)?;
-    let rest = text[at + tag.len()..].trim_start().strip_prefix("<string>")?;
-    let value = rest[..rest.find("</string>")?].trim();
-    (!value.is_empty()).then(|| value.replace("&amp;", "&"))
-}
-
-/// The `.app` a program is inside, if any.
-pub fn app_of(exe: &Path) -> Option<PathBuf> {
-    exe.ancestors().find(|dir| dir.extension().is_some_and(|ext| ext == "app")).map(Path::to_path_buf)
-}
-
-/// The name System Settings lists the app `exe` runs in under: its
-/// `CFBundleName` (`Pill`, `Pill Node`), else its `CFBundleDisplayName`,
-/// else the app's own name. The display name comes second: `PillNode.app`'s
-/// is its file name, which macOS needs to show its localized one. None for a
-/// program in no app: the node names it by its terminal or itself
-/// (`host_name`).
-pub fn host_app_name(exe: &Path) -> Option<String> {
-    let app = app_of(exe)?;
-    let plist = std::fs::read_to_string(app.join("Contents").join("Info.plist")).unwrap_or_default();
-    plist_string(&plist, "CFBundleName")
-        .or_else(|| plist_string(&plist, "CFBundleDisplayName"))
-        .or_else(|| app.file_stem().map(|stem| stem.to_string_lossy().into_owned()).filter(|stem| !stem.is_empty()))
-}
+/// The app a program is in, and the name System Settings lists it under:
+/// plain file reads, shared with every system ([`crate::cua::discover`]).
+pub use crate::cua::discover::{app_of, host_app_name, plist_string};
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_plist_value_is_its_keys_own_string() {
-        let plist = "<dict><key>CFBundleName</key>\n  <string>Pill Node</string><key>CFBundleIdentifier</key><string>dev.pill.node</string></dict>";
-        assert_eq!(plist_string(plist, "CFBundleName").as_deref(), Some("Pill Node"));
-        assert_eq!(plist_string(plist, "CFBundleIdentifier").as_deref(), Some("dev.pill.node"));
-        assert_eq!(plist_string(plist, "CFBundleDisplayName"), None);
-        assert_eq!(plist_string("<key>CFBundleName</key><true/><string>x</string>", "CFBundleName"), None, "only the key's own value");
-    }
 
     #[test]
     fn an_app_is_named_as_system_settings_lists_it() {

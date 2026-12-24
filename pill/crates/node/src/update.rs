@@ -2991,6 +2991,11 @@ pub const POST_UPDATE_CUA_KEY: &str = "post_update_cua";
 /// The computer-use permissions required and not granted, as one alert
 /// (`post_update_cua`); none when every one is.
 pub fn cua_alert(permissions: &pill_proto::cua::CuaPermissions, at: i64) -> Option<OsPermissionAlert> {
+    cua_alert_for(crate::os_alerts::host_app(), permissions, at)
+}
+
+/// [`cua_alert`], macOS naming the node `host`.
+fn cua_alert_for(host: &str, permissions: &pill_proto::cua::CuaPermissions, at: i64) -> Option<OsPermissionAlert> {
     let lacking = crate::cua::lacking_permissions(permissions, "");
     if lacking.is_empty() {
         return None;
@@ -3000,10 +3005,10 @@ pub fn cua_alert(permissions: &pill_proto::cua::CuaPermissions, at: i64) -> Opti
         active: true,
         waiting: false,
         post_update: true,
-        reason: format!("since Pill Node updated, macOS no longer gives it {}: computer use cannot run until it is allowed again", lacking.join(", ")),
+        reason: format!("since {host} updated, macOS no longer gives it {}: computer use cannot run until it is allowed again", lacking.join(", ")),
         permissions: lacking,
         paths: Vec::new(),
-        host_app: Some(crate::os_alerts::HOST_APP.into()),
+        host_app: Some(host.to_owned()),
         at,
     })
 }
@@ -3046,17 +3051,22 @@ fn only_guarded(mut folders: Vec<PathBuf>, home: Option<&Path>) -> Vec<PathBuf> 
 /// wait (a prompt open), refused, or interrupted (`tccd` not answering);
 /// none when it was read, or is simply not there.
 pub fn folder_alert_after_update(folder: &Path, read: Result<std::io::Result<()>, crate::fs_probe::ProbeTimedOut>, at: i64) -> Option<OsPermissionAlert> {
+    folder_alert_after_update_for(crate::os_alerts::host_app(), folder, read, at)
+}
+
+/// [`folder_alert_after_update`], macOS naming the node `host`.
+fn folder_alert_after_update_for(host: &str, folder: &Path, read: Result<std::io::Result<()>, crate::fs_probe::ProbeTimedOut>, at: i64) -> Option<OsPermissionAlert> {
     let (waiting, reason) = match read {
         Ok(Ok(())) => return None,
         Ok(Err(err)) if err.kind() == std::io::ErrorKind::NotFound => return None,
         Ok(Err(err)) if err.kind() == std::io::ErrorKind::PermissionDenied || err.kind() == std::io::ErrorKind::Interrupted || err.raw_os_error() == Some(1) => {
-            (false, format!("since Pill Node updated, macOS refuses it the folder {} ({err})", folder.display()))
+            (false, format!("since {host} updated, macOS refuses it the folder {} ({err})", folder.display()))
         }
         Ok(Err(_)) => return None,
-        Err(held) if held.pending.is_some() => (true, format!("since Pill Node updated, reading the folder {} waits on a macOS privacy prompt on this machine", folder.display())),
+        Err(held) if held.pending.is_some() => (true, format!("since {host} updated, reading the folder {} waits on a macOS privacy prompt on this machine", folder.display())),
         Err(_) => return None,
     };
-    let mut alert = crate::os_alerts::folder_alert(folder, waiting, reason, at);
+    let mut alert = crate::os_alerts::folder_alert_for(host, folder, waiting, reason, at);
     alert.post_update = true;
     Some(alert)
 }
@@ -4056,6 +4066,12 @@ mod tests {
         assert_eq!(alert.permissions, ["accessibility"]);
         assert!(alert.active && alert.post_update && !alert.waiting && alert.at == 7);
         assert!(cua_alert(&checked(vec![required("accessibility", CuaPermissionState::Granted)]), 7).is_none());
+        assert_eq!(alert.host_app.as_deref(), Some("Pill Node"), "a test runs in no app");
+        for host in ["Pill", "Pill Node"] {
+            let named = cua_alert_for(host, &lost, 7).unwrap();
+            assert_eq!(named.host_app.as_deref(), Some(host));
+            assert_eq!(named.reason, format!("since {host} updated, macOS no longer gives it accessibility: computer use cannot run until it is allowed again"));
+        }
     }
 
     #[test]
@@ -4076,9 +4092,17 @@ mod tests {
             g.wait();
         })
         .map(|()| Ok(()));
-        let waiting = folder_alert_after_update(folder, held, 1).unwrap();
-        assert!(waiting.waiting && waiting.post_update);
+        let waiting = folder_alert_after_update_for("Pill", folder, held, 1).unwrap();
         gate.wait();
+        assert!(waiting.waiting && waiting.post_update);
+        assert_eq!(waiting.host_app.as_deref(), Some("Pill"));
+        assert_eq!(waiting.reason, "since Pill updated, reading the folder /Volumes/External/pill waits on a macOS privacy prompt on this machine");
+        assert!(refused.reason.starts_with("since Pill Node updated, macOS refuses it the folder ") && refused.host_app.as_deref() == Some("Pill Node"), "a test runs in no app: {}", refused.reason);
+        for host in ["Pill", "Pill Node"] {
+            let refused = folder_alert_after_update_for(host, folder, Ok(Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))), 1).unwrap();
+            assert_eq!(refused.host_app.as_deref(), Some(host));
+            assert!(refused.reason.starts_with(&format!("since {host} updated, macOS refuses it the folder /Volumes/External/pill (")), "{}", refused.reason);
+        }
     }
 
     #[test]
@@ -4108,15 +4132,41 @@ mod tests {
         assert_eq!(args, ["-f", "/Applications/PillNode.app"]);
     }
 
-    /// PillNode.app says why it asks for every folder macOS guards, so its
-    /// prompts name the reason and its grants are asked for by name.
+    /// Every purpose macOS wants an app a node runs in to give, or it refuses
+    /// the request without asking (`check-macos-app.sh` holds a built app to
+    /// the same list).
+    const PURPOSES: [&str; 12] = [
+        "NSAppleEventsUsageDescription",
+        "NSMicrophoneUsageDescription",
+        "NSCalendarsUsageDescription",
+        "NSCalendarsFullAccessUsageDescription",
+        "NSRemindersUsageDescription",
+        "NSRemindersFullAccessUsageDescription",
+        "NSContactsUsageDescription",
+        "NSDesktopFolderUsageDescription",
+        "NSDocumentsFolderUsageDescription",
+        "NSDownloadsFolderUsageDescription",
+        "NSRemovableVolumesUsageDescription",
+        "NSNetworkVolumesUsageDescription",
+    ];
+
+    /// PillNode.app and Pill.app each say why they ask for all a node in them
+    /// may need, in the same words (the microphone aside: each says its own
+    /// use), so either's prompts name the reason.
     #[test]
-    fn the_node_app_says_why_it_asks_for_every_guarded_folder() {
-        let plist = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging/macos-node/Info.plist")).unwrap();
-        for key in ["NSRemovableVolumesUsageDescription", "NSDocumentsFolderUsageDescription", "NSDesktopFolderUsageDescription", "NSDownloadsFolderUsageDescription", "NSNetworkVolumesUsageDescription"] {
-            let at = plist.find(&format!("<key>{key}</key>")).unwrap_or_else(|| panic!("{key} missing"));
-            let rest = plist[at..].split_once("<string>").unwrap().1;
-            assert!(rest.split_once("</string>").unwrap().0.len() > 20, "{key} says why");
+    fn each_app_a_node_runs_in_says_why_it_asks_for_everything() {
+        let node = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging/macos-node/Info.plist")).unwrap();
+        let desktop = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../desktop/Info.plist")).unwrap();
+        for key in PURPOSES {
+            let why = |file: &str, plist: &str| crate::cua::discover::plist_string(plist, key).unwrap_or_else(|| panic!("{file}: {key} missing"));
+            let (node, desktop) = (why("macos-node/Info.plist", &node), why("desktop/Info.plist", &desktop));
+            assert!(node.len() > 20 && desktop.len() > 20, "{key} says why: {node} / {desktop}");
+            if key != "NSMicrophoneUsageDescription" {
+                assert_eq!(node, desktop, "{key}");
+            }
+        }
+        for (file, plist) in [("macos-node/Info.plist", node), ("desktop/Info.plist", desktop)] {
+            assert_eq!(plist.matches("UsageDescription</key>").count(), PURPOSES.len(), "{file}: no other purpose");
         }
     }
 
@@ -4156,5 +4206,7 @@ mod tests {
     fn guidance_names_the_app_as_macos_shows_it() {
         let names = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging/macos-node/en.lproj/InfoPlist.strings")).unwrap();
         assert!(names.lines().any(|line| line == format!("CFBundleDisplayName = \"{}\";", crate::os_alerts::HOST_APP)), "{names}");
+        let plist = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging/macos-node/Info.plist")).unwrap();
+        assert_eq!(crate::cua::discover::plist_string(&plist, "CFBundleName").as_deref(), Some(crate::os_alerts::HOST_APP), "the name read from the app is the fallback's");
     }
 }

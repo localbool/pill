@@ -1500,9 +1500,14 @@ async fn folder_there(root: &Path) -> bool {
 
 /// Why a source's folder is not read yet: a read of it is held.
 fn waiting_reason(root: &Path, macos: bool) -> String {
+    waiting_reason_for(crate::os_alerts::host_app(), root, macos)
+}
+
+/// [`waiting_reason`], macOS naming the node `host`.
+fn waiting_reason_for(host: &str, root: &Path, macos: bool) -> String {
     let mut why = format!("reading the folder {} waits on this machine", root.display());
     if macos {
-        why.push_str(&format!(": a privacy prompt may be open, asking whether pill-node may read it. Allow it there. {}", macos_hint(root)));
+        why.push_str(&format!(": a privacy prompt may be open, asking whether {host} may read it. Allow it there. {}", macos_hint(host, root)));
     }
     why
 }
@@ -1531,7 +1536,7 @@ async fn can_open(node: &Arc<Node>, source: &str, root: &Path) -> Result<(), Uno
         Ok(Err(err)) => Err(Unopened { why: unreadable_reason(root, &err, cfg!(target_os = "macos")), pending: None }),
         Err(held) => {
             let why = waiting_reason(root, cfg!(target_os = "macos"));
-            tracing::warn!(source = %source, error = %held, "a source's folder does not open: macOS may be asking whether pill-node may read it");
+            tracing::warn!(source = %source, error = %held, app = crate::os_alerts::host_app(), "a source's folder does not open: macOS may be asking whether the app may read it");
             node.sessions.state_now(node, source, SourceState::Failed, Some(why.clone()));
             if held.is_held() {
                 node.link.permission_blocked(crate::os_alerts::folder_alert(root, true, why.clone(), crate::node::now_ms()));
@@ -2598,6 +2603,19 @@ pub async fn send_rows(node: Arc<Node>, mut sent: Sent, out: tokio::sync::mpsc::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A held source's reason names the app macOS asks about, twice over: in
+    /// its prompt and in System Settings; off macOS, neither.
+    #[test]
+    fn a_held_sources_reason_names_the_app_the_node_runs_in() {
+        let root = Path::new("/Users/me/.claude/projects");
+        for host in ["Pill", "Pill Node"] {
+            let why = waiting_reason_for(host, root, true);
+            assert!(why.contains(&format!("asking whether {host} may read it")) && why.contains(&format!("give {host} Full Disk Access")) && !why.contains("pill-node"), "{why}");
+        }
+        assert_eq!(waiting_reason(root, true), waiting_reason_for("Pill Node", root, true), "a test runs in no app");
+        assert_eq!(waiting_reason_for("Pill", root, false), "reading the folder /Users/me/.claude/projects waits on this machine");
+    }
 
     /// A source's folder macOS held is looked at again as soon as the held
     /// read returns (the person allowed it), not only after its whole wait;

@@ -6,6 +6,26 @@
 	<string>Pill's agents use Messages, Notes and other apps on this Mac when you ask them to.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Pill uses the microphone on this Mac for dictation.</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>Pill's agents read and add calendar events on this Mac when you ask them to.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Pill's agents read and add calendar events on this Mac when you ask them to.</string>
+	<key>NSRemindersUsageDescription</key>
+	<string>Pill's agents read and add reminders on this Mac when you ask them to.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>Pill's agents read and add reminders on this Mac when you ask them to.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>Pill's agents look up your contacts on this Mac when you ask them to.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Pill's agents read and change files in your Desktop folder on this Mac when a thread works there.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Pill's agents read and change files in your Documents folder on this Mac when a thread works there.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Pill's agents read and change files in your Downloads folder on this Mac when a thread works there.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>Pill's agents read and change files on external drives connected to this Mac when a thread works there.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>Pill's agents read and change files on network drives connected to this Mac when a thread works there.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>

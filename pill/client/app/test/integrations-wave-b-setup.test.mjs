@@ -467,7 +467,7 @@ test("#25712 M3: a check that never reached the machine leaves what was found as
 
 // ------------------------------------------------------------------ Wave 4C: macOS asked by Pill Node, its settings opened
 
-/** The node's own refusals (`guidance`, local_permission.rs), and what the row says to do about each. */
+/** The node's own refusals (`guidance_for`, local_permission.rs), and what the row says to do about each. */
 const SAID = {
   calendars: ["Pill Node needs full access to your calendars: open System Settings \u203a Privacy & Security \u203a Calendars, set Pill Node to Full Access (not Add Events Only), then check again", "Set Pill Node to Full Access"],
   reminders: ["Pill Node needs access to your reminders: open System Settings \u203a Privacy & Security \u203a Reminders, turn on Pill Node (Full Access), then check again", "Turn on Pill Node (Full Access)"],
@@ -476,6 +476,8 @@ const SAID = {
 };
 const PRIVACY = (pane) => `Pill Node needs access: open System Settings \u203a Privacy & Security \u203a ${pane}, turn on Pill Node, then check again`;
 const NOT_ASKED = "Pill Node has not asked for access to your calendars yet: check again from its setup, then choose Allow on this Mac's screen";
+/** The same words from a node inside Pill.app, which macOS lists as Pill (`os_alerts::host_app`). */
+const inPillApp = (words) => words.replaceAll("Pill Node", "Pill");
 const OPEN = "Open Privacy & Security";
 
 test("Wave 4C: the pane opened is the one the machine says was refused, else the first permission not allowed that has one", () => {
@@ -496,9 +498,12 @@ test("Wave 4C: the pane opened is the one the machine says was refused, else the
   for (const p of panes) assert.equal(K.deniedPane("", [p], {}), p, p);
   assert.deepEqual(panes.sort(), ["automation", "calendars", "full_disk_access", "reminders"]);
   // The node's own words for a question macOS has not put yet.
-  assert.equal(K.isNotAskedReason(NOT_ASKED), true);
-  assert.equal(K.isNotAskedReason(PRIVACY("Calendars")), false);
-  assert.match(readFileSync(resolve(SRC, "../../../crates/node/src/integrations/local_permission.rs"), "utf8"), /format!\("\{HOST\} \{LOCAL_PERMISSION_NOT_ASKED\} \{what\} yet: /);
+  for (const as of [(words) => words, inPillApp]) {
+    assert.equal(K.isNotAskedReason(as(NOT_ASKED)), true, as(NOT_ASKED));
+    assert.equal(K.isNotAskedReason(as(PRIVACY("Calendars"))), false);
+    assert.equal(K.deniedPane(as(PRIVACY("Calendars")), ["calendars"], {}), "calendars");
+  }
+  assert.match(readFileSync(resolve(SRC, "../../../crates/node/src/integrations/local_permission.rs"), "utf8"), /format!\("\{host\} \{LOCAL_PERMISSION_NOT_ASKED\} \{what\} yet: /);
   assert.match(rust, /pub const LOCAL_PERMISSION_NOT_ASKED: &str = "has not asked for";/);
 });
 
@@ -539,13 +544,18 @@ test("Wave 4C polish M1: each refusal is one step on its row, read from the mach
   for (const [pane, [said, step]] of Object.entries(SAID)) {
     assert.equal(K.refusalStep(said), step, pane);
     // The words are the node's: its tail after the pane, with its names put in.
-    const tail = said.slice(said.lastIndexOf("\u203a")).replace(/^\u203a [^,]+/, "{at}").replaceAll("Pill Node", "{HOST}").replaceAll("Notes", "{app}");
+    const tail = said.slice(said.lastIndexOf("\u203a")).replace(/^\u203a [^,]+/, "{at}").replaceAll("Pill Node", "{host}").replaceAll("Notes", "{app}");
     assert.ok(rust.includes(tail), `${pane}: ${tail}`);
-    await onRows([pane], async (r, rows) => {
-      r.probes[0].done({ ok: false, reason: said });
-      await r.settle();
-      assert.deepEqual(rows(), [[pane, "Needs access", step, true, false]], "needed, in the name's weight, never red");
-    });
+    // By either app a node runs in: PillNode.app is Pill Node, Pill.app Pill.
+    assert.equal(K.refusalStep(inPillApp(said)), inPillApp(step), `${pane}, in Pill.app`);
+    assert.ok(!inPillApp(step).includes("Pill Node") && inPillApp(step).includes("Pill"), inPillApp(step));
+    for (const [reason, line] of [[said, step], [inPillApp(said), inPillApp(step)]]) {
+      await onRows([pane], async (r, rows) => {
+        r.probes[0].done({ ok: false, reason });
+        await r.settle();
+        assert.deepEqual(rows(), [[pane, "Needs access", line, true, false]], "needed, in the name's weight, never red");
+      });
+    }
   }
   for (const none of ["Not authorized to send Apple events to Notes. (-1743)", "its test timed out after 30s", "macOS restricts access to calendars on this Mac (Screen Time or a device profile): lift the restriction, then check again", "", undefined])
     assert.equal(K.refusalStep(none), "", String(none));

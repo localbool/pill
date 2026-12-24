@@ -1978,7 +1978,7 @@ export const COMPILED_IN_DIRS = /(^|\/)(assets|fixtures|templates|migrations|sch
 /**
  * Files their own crate compiles in though their kind never is
  * (neverCompiledIn): Pill.app's entitlements, which a test in pill-desktop's
- * permissions.rs holds to the microphone alone.
+ * permissions.rs holds to the four it needs.
  */
 export const COMPILED_IN_FILES = Object.freeze(["pill/desktop/Pill.entitlements"]);
 

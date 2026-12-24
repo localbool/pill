@@ -1295,12 +1295,30 @@ jobs:
           [ ! -f "$app/Contents/Frameworks/libkrun.1.dylib" ] || sign "$app/Contents/Frameworks/libkrun.1.dylib"
           [ ! -f "$app/Contents/MacOS/pill-vm-krun" ] || sign --identifier dev.pill.vm-krun --entitlements pill/crates/node/vm/krun/pill-vm-krun.entitlements "$app/Contents/MacOS/pill-vm-krun"
           [ ! -f "$app/Contents/MacOS/pill-vm-darwin" ] || sign --identifier dev.pill.vm-darwin --entitlements pill/crates/node/vm/darwin/pill-vm-darwin.entitlements "$app/Contents/MacOS/pill-vm-darwin"
-          # The app itself: the microphone, for dictation. The hardened runtime
-          # refuses it, never asking, to an app signed without the entitlement.
+          # The app itself: the microphone, for dictation, and what its node's
+          # agents ask for as Pill (Apple Events, Calendars and Reminders,
+          # Contacts). The hardened runtime refuses each, never asking, to an
+          # app signed without its entitlement.
           sign --entitlements pill/desktop/Pill.entitlements "$app"
           codesign --verify --strict --deep --verbose=2 "$app"
-          entitled="$(codesign -d --entitlements - --xml "$app" 2>/dev/null || true)"
-          grep -qF "<key>com.apple.security.device.audio-input</key>" <<<"$entitled" || { echo "::error::Pill.app is signed without com.apple.security.device.audio-input: macOS would refuse it the microphone"; exit 1; }
+          # Read back: these four, each true, and nothing more
+          # (tests/installers.sh runs this as written, up to the team's check).
+          entitled="$(codesign -d --entitlements - --xml "$app")" || { echo "::error::codesign could not read Pill.app's entitlements back"; exit 1; }
+          python3 -I -c '
+          import plistlib, sys
+          want = {"com.apple.security." + k for k in ("automation.apple-events", "personal-information.calendars", "personal-information.addressbook", "device.audio-input")}
+          try:
+              got = plistlib.loads(sys.stdin.buffer.read().strip())
+              keys = set(got.keys())
+          except Exception as err:
+              print(f"::error::the entitlements read back from Pill.app are no plist of keys: {type(err).__name__}")
+              sys.exit(1)
+          wrong = [("missing", want - keys), ("not true", {k for k in want & keys if got[k] is not True}), ("unexpected", keys - want)]
+          said = "; ".join(f"{what}: " + ", ".join(sorted(names)) for what, names in wrong if names)
+          if said:
+              print(f"::error::Pill.app is not signed with exactly the entitlements it needs ({said})")
+              sys.exit(1)
+          ' <<<"$entitled" || exit 1
           # Signed by the team that notarizes, and never a personal one.
           team="$(codesign -dv "$app" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
           [ -n "$team" ] && [ "$team" != "$personal" ] || { echo "::error::Pill.app is not signed by the organization's team"; exit 1; }

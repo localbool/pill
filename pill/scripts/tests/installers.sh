@@ -336,6 +336,43 @@ else
   echo "skip linux packages: no cpio"
 fi
 
+# ------------------------------- release.yml's read-back of the entitlements
+# The lines as GitHub runs them, with a stand-in codesign that prints a plist
+# (or fails): Pill.app's four entitlements, each true, and nothing more.
+readback="$(awk '/^          entitled="\$\(codesign / { r = 1 } r && /# Signed by the team that notarizes/ { exit } r { sub(/^          /, ""); print }' "$pill/../.github/workflows/release.yml")"
+if [ -n "$readback" ] && command -v python3 >/dev/null 2>&1; then
+  eb="$tmp/readback"
+  mkdir -p "$eb/bin"
+  printf '#!/bin/sh\n[ -e "%s/refuses" ] && { echo "Pill.app: code object is not signed at all" >&2; exit 1; }\ncat "%s/signed"\n' "$eb" "$eb" >"$eb/bin/codesign"
+  chmod +x "$eb/bin/codesign"
+  read_back() { PATH="$eb/bin:$PATH" app=Pill.app "$bash_bin" --noprofile --norc -eo pipefail -c "$readback"; }
+  refused() { # <name> <text the error holds>
+    exits "release.yml: $1 is refused" 1 read_back
+    grep -q '^::error::' "$tmp/out" && grep -qF -- "$2" "$tmp/out" && ok "  ... saying so" || bad "  ... saying so: $(cat "$tmp/out" "$tmp/err")"
+  }
+  mic=com.apple.security.device.audio-input
+  cp "$pill/desktop/Pill.entitlements" "$eb/signed"
+  exits "release.yml: Pill.app's own entitlements read back" 0 read_back
+  awk -v k="<key>$mic</key>" '{ print } index($0, k) { getline; print "\t<false/>" }' "$pill/desktop/Pill.entitlements" >"$eb/signed"
+  refused "an entitlement that is false" "not true: $mic"
+  awk -v k="<key>$mic</key>" '{ print } index($0, k) { getline; print "\t<integer>1</integer>" }' "$pill/desktop/Pill.entitlements" >"$eb/signed"
+  refused "an entitlement that is 1, not true" "not true: $mic"
+  awk -v k="<key>$mic</key>" 'index($0, k) { getline; next } { print }' "$pill/desktop/Pill.entitlements" >"$eb/signed"
+  refused "a missing entitlement" "missing: $mic"
+  sed 's#^</dict>#<key>com.apple.security.cs.allow-jit</key><true/></dict>#' "$pill/desktop/Pill.entitlements" >"$eb/signed"
+  refused "an entitlement more" "unexpected: com.apple.security.cs.allow-jit"
+  : >"$eb/signed"
+  refused "an app signed with none" "no plist of keys"
+  head -n 6 "$pill/desktop/Pill.entitlements" >"$eb/signed"
+  refused "a plist cut short" "no plist of keys"
+  printf '<plist version="1.0"><array/></plist>' >"$eb/signed"
+  refused "a plist that is no dictionary" "no plist of keys"
+  cp "$pill/desktop/Pill.entitlements" "$eb/signed"; touch "$eb/refuses"
+  refused "an app codesign cannot read" "codesign could not read"
+else
+  bad "release.yml: no read-back of Pill.app's entitlements (or no python3 to run it)"
+fi
+
 # ---------------------------------------- release.yml's advisory Cua check
 # The step as GitHub runs it (bash --noprofile --norc -eo pipefail), with a
 # stand-in check exiting 0, 1 and 2: it warns on 1 and 2, and never fails.
@@ -367,17 +404,19 @@ printf '\317\372\355\376stand-in' >"$mapp/Contents/MacOS/Pill"; chmod +x "$mapp/
 cp "$pill/packaging/cua-driver.LICENSE" "$mapp/Contents/Resources/LICENSE-cua-driver"
 cp "$pill/packaging/cua-driver.THIRD_PARTY_NOTICES.md" "$mapp/Contents/Resources/THIRD_PARTY_NOTICES-cua-driver.md"
 # Tauri merges pill/desktop/Info.plist into the app's own: the stand-in's is
-# that file, so its Automation and microphone purposes are checked where they
-# are written.
+# that file, so its purposes are checked where they are written.
 cp "$pill/desktop/Info.plist" "$mapp/Contents/Info.plist"
 check "macos app: Helpers, Resources, nothing in MacOS" "$bash_bin" "$here/check-macos-app.sh" "$mapp"
-for key in NSAppleEventsUsageDescription NSMicrophoneUsageDescription; do
+for key in NSAppleEventsUsageDescription NSMicrophoneUsageDescription NSCalendarsUsageDescription NSCalendarsFullAccessUsageDescription NSRemindersUsageDescription NSRemindersFullAccessUsageDescription NSContactsUsageDescription NSDesktopFolderUsageDescription NSDocumentsFolderUsageDescription NSDownloadsFolderUsageDescription NSRemovableVolumesUsageDescription NSNetworkVolumesUsageDescription; do
   sed "s#<key>$key</key>#<key>Nothing</key>#" "$pill/desktop/Info.plist" >"$mapp/Contents/Info.plist"
   exits "macos app: no $key fails" 1 "$bash_bin" "$here/check-macos-app.sh" "$mapp"
   [ "$(grep -c '^FAIL ' "$tmp/err")" = 1 ] && grep -q "^FAIL Info.plist has no $key" "$tmp/err" && ok "  ... for that alone" || bad "  ... for that alone: $(cat "$tmp/err")"
 done
 sed '/<key>NSMicrophoneUsageDescription</{n;s#<string>.*</string>#<string></string>#;}' "$pill/desktop/Info.plist" >"$mapp/Contents/Info.plist"
 exits "macos app: an empty NSMicrophoneUsageDescription fails" 1 "$bash_bin" "$here/check-macos-app.sh" "$mapp"
+sed "s#<string>Pill's agents look up#<string>pill.dev's agents look up#" "$pill/desktop/Info.plist" >"$mapp/Contents/Info.plist"
+exits "macos app: a reason naming pill.dev fails" 1 "$bash_bin" "$here/check-macos-app.sh" "$mapp"
+[ "$(grep -c '^FAIL ' "$tmp/err")" = 1 ] && grep -q "^FAIL Info.plist's reasons name pill.dev, not Pill: NSContactsUsageDescription" "$tmp/err" && ok "  ... for that alone" || bad "  ... for that alone: $(cat "$tmp/err")"
 cp "$pill/desktop/Info.plist" "$mapp/Contents/Info.plist"
 printf 'text' >"$mapp/Contents/MacOS/README.txt"
 exits "macos app: a file in Contents/MacOS that is not code fails" 1 "$bash_bin" "$here/check-macos-app.sh" "$mapp"

@@ -85,8 +85,9 @@ has "  ... Pill Node" "$c/Info.plist" "<string>Pill Node</string>"
 cmp -s "$pill/packaging/macos-node/en.lproj/InfoPlist.strings" "$c/Resources/en.lproj/InfoPlist.strings" && ok "  ... the name macOS shows" || bad "  ... no en.lproj/InfoPlist.strings"
 cmp -s "$pill/desktop/icons/icon.icns" "$c/Resources/icon.icns" && ok "  ... Pill's icon" || bad "  ... no icon.icns"
 has "  ... the version set" "$c/Info.plist" "<string>0.1.1-redpill.3</string>"
-has "  ... Apple Events' purpose" "$c/Info.plist" "<key>NSAppleEventsUsageDescription</key>"
-for key in NSCalendarsUsageDescription NSCalendarsFullAccessUsageDescription NSContactsUsageDescription NSMicrophoneUsageDescription NSRemindersUsageDescription NSRemindersFullAccessUsageDescription; do
+# Every purpose a node's app gives (check-macos-app.sh's PURPOSES).
+purposes="NSAppleEventsUsageDescription NSMicrophoneUsageDescription NSCalendarsUsageDescription NSCalendarsFullAccessUsageDescription NSRemindersUsageDescription NSRemindersFullAccessUsageDescription NSContactsUsageDescription NSDesktopFolderUsageDescription NSDocumentsFolderUsageDescription NSDownloadsFolderUsageDescription NSRemovableVolumesUsageDescription NSNetworkVolumesUsageDescription"
+for key in $purposes; do
   has "  ... $key" "$c/Info.plist" "<key>$key</key>"
 done
 if grep -q '@VERSION@' "$c/Info.plist"; then bad "  ... a placeholder left"; else ok "  ... no placeholder left"; fi
@@ -102,7 +103,7 @@ cmp -s "$pill/packaging/cua-driver.LICENSE" "$c/Resources/LICENSE-cua-driver" &&
 [ -s "$c/Resources/THIRD_PARTY_NOTICES-cua-driver.md" ] && ok "  ... and its notices" || bad "  ... no notices"
 exits "check-macos-app passes it" 0 bash "$here/check-macos-app.sh" "$app"
 has "  ... as PillNode.app" "$tmp/out" "System Settings lists it as Pill Node"
-has "  ... with all seven purposes" "$tmp/out" "Info.plist says why it asks (NSRemindersFullAccessUsageDescription)"
+[ "$(grep -c '^ok   Info.plist says why it asks (' "$tmp/out")" = 12 ] && ok "  ... with all twelve purposes" || bad "  ... not all twelve purposes: $(grep 'says why' "$tmp/out")"
 
 # Made again: replaced whole, nothing left of the old one.
 printf 'stale' >"$c/MacOS/leftover"
@@ -139,21 +140,42 @@ exits "check: no icon fails" 1 bash "$here/check-macos-app.sh" "$broken"
 has "  ... naming it" "$tmp/err" "has no icon"
 mkapp; sed 's#<true/>#<false/>#' "$app/Contents/Info.plist" >"$broken/Contents/Info.plist"
 exits "check: not a UI element fails" 1 bash "$here/check-macos-app.sh" "$broken"
-mkapp; sed 's#<key>NSAppleEventsUsageDescription</key>#<key>Nothing</key>#' "$app/Contents/Info.plist" >"$broken/Contents/Info.plist"
-exits "check: no Apple Events purpose fails" 1 bash "$here/check-macos-app.sh" "$broken"
-# Each of the seven purposes, gone (its key renamed) or empty, fails alone.
-for key in NSAppleEventsUsageDescription NSCalendarsUsageDescription NSCalendarsFullAccessUsageDescription NSContactsUsageDescription NSMicrophoneUsageDescription NSRemindersUsageDescription NSRemindersFullAccessUsageDescription; do
+# Each of the twelve purposes, gone (its key renamed) or empty, fails alone.
+for key in $purposes; do
   mkapp; sed "s#<key>$key</key>#<key>Not$key</key>#" "$app/Contents/Info.plist" >"$broken/Contents/Info.plist"
   exits "check: no $key fails" 1 bash "$here/check-macos-app.sh" "$broken"
   has "  ... naming it" "$tmp/err" "$key"
 done
 mkapp; awk '/<key>NSRemindersUsageDescription<\/key>/ { print; getline; print "\t<string></string>"; next } { print }' "$app/Contents/Info.plist" >"$broken/Contents/Info.plist"
 exits "check: an empty Reminders purpose fails" 1 bash "$here/check-macos-app.sh" "$broken"
-# Pill.app is not asked for the node's purposes (it has its own Info.plist).
+mkapp; awk '/<key>NSRemindersUsageDescription<\/key>/ { print; getline; print "\t<string>  </string>"; next } { print }' "$app/Contents/Info.plist" >"$broken/Contents/Info.plist"
+exits "check: a blank Reminders purpose fails" 1 bash "$here/check-macos-app.sh" "$broken"
+# A reason that names pill.dev, in a purpose the check lists or any other.
+mkapp; sed "s#<string>Pill's agents look up your contacts#<string>pill.dev's agents look up your contacts#" "$app/Contents/Info.plist" >"$broken/Contents/Info.plist"
+exits "check: a reason naming pill.dev fails" 1 bash "$here/check-macos-app.sh" "$broken"
+has "  ... naming it" "$tmp/err" "name pill.dev, not Pill: NSContactsUsageDescription"
+mkapp; sed 's#<key>LSUIElement</key>#<key>NSCameraUsageDescription</key><string>pill.dev looks</string><key>LSUIElement</key>#' "$app/Contents/Info.plist" >"$broken/Contents/Info.plist"
+exits "check: any other reason naming pill.dev fails" 1 bash "$here/check-macos-app.sh" "$broken"
+has "  ... naming it" "$tmp/err" "name pill.dev, not Pill: NSCameraUsageDescription"
+# No Info.plist: every check still runs, to the closing line.
+mkapp; rm "$broken/Contents/Info.plist"
+exits "check: no Info.plist fails" 1 bash "$here/check-macos-app.sh" "$broken"
+has "  ... naming it" "$tmp/err" "FAIL Contents/Info.plist is missing or cannot be read"
+has "  ... checking on past it" "$tmp/err" "PillNode.app is not LSUIElement"
+has "  ... to the end" "$tmp/err" "check-macos-app: failed"
+# Windows line ends are only line ends.
+mkapp; awk '{ printf "%s\r\n", $0 }' "$app/Contents/Info.plist" >"$broken/Contents/Info.plist"
+exits "check: an Info.plist with CRLF line ends passes" 0 bash "$here/check-macos-app.sh" "$broken"
+# A node runs in Pill.app too: the same twelve purposes, by its own Info.plist.
 pillapp="$tmp/pill/Pill.app"
 mkdir -p "$tmp/pill"; cp -R "$app" "$pillapp"
-sed -e 's#dev.pill.node#dev.pill.app#' -e 's#<key>NSRemindersUsageDescription</key>#<key>Other</key>#' "$app/Contents/Info.plist" >"$pillapp/Contents/Info.plist"
-exits "check: Pill.app needs no Reminders purpose" 0 bash "$here/check-macos-app.sh" "$pillapp"
+cp "$pill/desktop/Info.plist" "$pillapp/Contents/Info.plist"
+exits "check: Pill.app passes with its own Info.plist" 0 bash "$here/check-macos-app.sh" "$pillapp"
+for key in $purposes; do
+  sed "s#<key>$key</key>#<key>Other</key>#" "$pill/desktop/Info.plist" >"$pillapp/Contents/Info.plist"
+  exits "check: Pill.app with no $key fails" 1 bash "$here/check-macos-app.sh" "$pillapp"
+  has "  ... naming it" "$tmp/err" "$key"
+done
 mkapp; sed 's#<string>pill-node</string>#<string>launcher</string>#' "$app/Contents/Info.plist" >"$broken/Contents/Info.plist"
 exits "check: an executable other than pill-node fails" 1 bash "$here/check-macos-app.sh" "$broken"
 mkapp; rm "$broken/Contents/MacOS/pill-node"

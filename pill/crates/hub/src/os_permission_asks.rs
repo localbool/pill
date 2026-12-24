@@ -435,6 +435,21 @@ mod tests {
         assert!(pill_proto::ask::check_parts(&folder.parts).is_empty());
         assert!(folder.brief.check().is_ok());
 
+        // A node inside Pill.app is Pill in every line, as macOS lists it.
+        let in_pill = OsPermissionAlert { host_app: Some("Pill".into()), ..alert("folder:/Volumes/External", true, &["removable_volumes"], &["/Volumes/External/pill"]) };
+        let pill = raise_of(&node(), "MacBook Pro", true, Some(&owner), &in_pill);
+        let PartSpec::Approve { action, does, undo, .. } = &pill.parts[0].spec else { panic!("{:?}", pill.parts[0].spec) };
+        assert_eq!((action.as_str(), undo.as_str()), ("Allow Pill to read /Volumes/External/pill", "Turn Pill off there again"));
+        assert_eq!(pill.title, "Allow Pill to read /Volumes/External/pill on MacBook Pro");
+        assert!(does.contains("turn Pill on for these folders") && pill.brief.context.starts_with("Pill on MacBook Pro cannot read "), "{does} / {}", pill.brief.context);
+        assert!(!format!("{pill:?}").contains("Pill Node"), "{pill:?}");
+        let lost = OsPermissionAlert { host_app: Some("Pill".into()), post_update: true, ..alert("post_update_cua", true, &["accessibility"], &[]) };
+        let pill = raise_of(&node(), "MacBook Pro", true, Some(&owner), &lost);
+        let PartSpec::ComputerUse { what, .. } = &pill.parts[0].spec else { panic!("{:?}", pill.parts[0].spec) };
+        assert_eq!(what, "Let Pill use Accessibility again on MacBook Pro");
+        assert_eq!(pill.title, "Pill on MacBook Pro needs Accessibility again");
+        assert!(pill.brief.context.contains("turn Pill on") && !format!("{pill:?}").contains("Pill Node"), "{pill:?}");
+
         let many = raise_of(&node(), "MacBook Pro", false, None, &alert("folder:/Volumes/X", true, &["folder_access"], &["/a", "/b", "/c", "/d", "/e"]));
         assert_eq!(many.title, "Allow Pill Node to read /a, /b, /c and 2 more on MacBook Pro");
     }

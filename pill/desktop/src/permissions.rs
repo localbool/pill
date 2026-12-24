@@ -183,14 +183,17 @@ mod tests {
     }
 
     /// macOS gives the page no microphone unless the app says why it asks and
-    /// is signed as one that may.
+    /// is signed as one that may; its node's agents, no other app, calendar,
+    /// reminder or contact. Nothing more is signed for.
     #[test]
     fn the_macos_app_may_ask_for_the_microphone() {
         assert!(include_str!("../Info.plist").contains("<key>NSMicrophoneUsageDescription</key>\n\t<string>Pill uses the microphone on this Mac for dictation.</string>"));
         let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.macos.conf.json")).unwrap();
         assert_eq!(conf["bundle"]["macOS"]["entitlements"], "Pill.entitlements");
         let entitlements = include_str!("../Pill.entitlements");
-        assert!(entitlements.contains("<key>com.apple.security.device.audio-input</key>\n\t<true/>"));
-        assert_eq!(entitlements.matches("<key>").count(), 1, "the microphone alone");
+        for key in ["automation.apple-events", "personal-information.calendars", "personal-information.addressbook", "device.audio-input"] {
+            assert!(entitlements.contains(&format!("<key>com.apple.security.{key}</key>\n\t<true/>")), "{key}");
+        }
+        assert_eq!(entitlements.matches("<key>").count(), 4, "these alone: no camera, location, JIT or library validation");
     }
 }

@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # Checks where a built Pill.app or PillNode.app keeps Cua Driver
-# (pill/packaging/cua-driver.json), and that macOS will ask for Automation
-# and the microphone in plain words:
+# (pill/packaging/cua-driver.json), and that macOS will ask for each thing a
+# node in it may need, in plain words:
 #
 #   Contents/Helpers/cua-driver, cua-cursor-theme      executable files
 #   Contents/Resources/LICENSE-cua-driver,             its MIT licence and the
 #     THIRD_PARTY_NOTICES-cua-driver.md                notices it carries
 #   Contents/MacOS                                     neither program, and
 #                                                      nothing but Mach-O code
-#   Contents/Info.plist                                NSAppleEventsUsageDescription,
-#                                                      NSMicrophoneUsageDescription
+#   Contents/Info.plist                                all twelve purposes
+#                                                      (PURPOSES below), none
+#                                                      naming pill.dev
 #
 # Why not Contents/MacOS: AppKit and LaunchServices take a process's bundle
 # from its executable's path, and cua-driver starts AppKit (its cursor
@@ -21,17 +22,16 @@
 # Without NSMicrophoneUsageDescription, WebKit gives the app's page no
 # navigator.mediaDevices at all, so dictation cannot record.
 #
+# A node runs in either app, and the app is the one macOS holds responsible:
+# asked on behalf of the node and every agent it starts. macOS refuses a
+# request with no purpose string outright, so both give every one: Automation,
+# the microphone, Calendars, Reminders, Contacts and the guarded folders.
+#
 # PillNode.app (its Info.plist names dev.pill.node; pill/packaging/macos-node)
 # is also checked for what makes it the node's own app: its executable is
 # Contents/MacOS/pill-node itself (no launcher in between), its name in macOS's
-# questions and System Settings is "Pill Node", it has Pill's icon, it is a UI
-# element (LSUIElement: no Dock icon), and
-# its Info.plist says why it asks for each thing pill-node.entitlements lets
-# it ask for (Automation, Calendars, Contacts, Reminders) and for the folders
-# macOS guards: NODE_PURPOSES below. (The microphone's is checked for both
-# apps, above.) As the responsible app it is asked on behalf of the node and
-# every agent it starts, and macOS refuses a request with no purpose string
-# outright.
+# questions and System Settings is "Pill Node", it has Pill's icon, and it is a
+# UI element (LSUIElement: no Dock icon).
 #
 #   pill/scripts/check-macos-app.sh <Pill.app | PillNode.app>
 #
@@ -77,18 +77,27 @@ fi
 if [ -z "$stray" ]; then pass "Contents/MacOS holds Mach-O programs alone"; else fail "Contents/MacOS holds what is not a Mach-O program:$stray (licences go in Contents/Resources)"; fi
 
 plist="$app/Contents/Info.plist"
+# Info.plist on one line (LF or CRLF); nothing for one missing or unreadable,
+# which fails here and by each check below, never ending the script.
+plist_text() { if [ -f "$plist" ] && [ -r "$plist" ]; then tr -d '\r\n\t' <"$plist"; fi; }
+if [ -f "$plist" ] && [ -r "$plist" ]; then pass "Contents/Info.plist can be read"; else fail "Contents/Info.plist is missing or cannot be read"; fi
 # A key's own <string> (the XML form), whitespace between them allowed.
-value_of() { { tr -d '\n\t' <"$plist"; } 2>/dev/null | sed -n "s:.*<key>$1</key> *<string>\([^<]*\)</string>.*:\1:p" | head -n 1; }
-if [ -n "$(value_of NSAppleEventsUsageDescription)" ]; then
-  pass "Info.plist says why it asks for Automation (NSAppleEventsUsageDescription)"
-else
-  fail "Info.plist has no NSAppleEventsUsageDescription: macOS refuses its Apple Events without asking"
-fi
-if [ -n "$(value_of NSMicrophoneUsageDescription)" ]; then
-  pass "Info.plist says why it asks for the microphone (NSMicrophoneUsageDescription)"
-else
-  fail "Info.plist has no NSMicrophoneUsageDescription: macOS refuses it the microphone without asking"
-fi
+value_of() { plist_text | sed -n "s:.*<key>$1</key> *<string>\([^<]*\)</string>.*:\1:p" | head -n 1; }
+# Every purpose a node in the app may need: Automation, the microphone,
+# Calendars and Reminders (one entitlement, personal-information.calendars:
+# EventKit; each its own question, and a full-access form since macOS 14),
+# Contacts, and the folders macOS guards (Desktop, Documents, Downloads,
+# external and network drives), asked about by name.
+PURPOSES="NSAppleEventsUsageDescription NSMicrophoneUsageDescription NSCalendarsUsageDescription NSCalendarsFullAccessUsageDescription NSRemindersUsageDescription NSRemindersFullAccessUsageDescription NSContactsUsageDescription NSDesktopFolderUsageDescription NSDocumentsFolderUsageDescription NSDownloadsFolderUsageDescription NSRemovableVolumesUsageDescription NSNetworkVolumesUsageDescription"
+for key in $PURPOSES; do
+  case "$(value_of "$key")" in
+    *[![:space:]]*) pass "Info.plist says why it asks ($key)" ;;
+    *) fail "Info.plist has no $key: macOS refuses that request without asking" ;;
+  esac
+done
+# The reasons call the product Pill, as the app does: pill.dev is its address.
+addressed="$(plist_text | { grep -o '<key>[^<]*UsageDescription</key> *<string>[^<]*</string>' || true; } | { grep -iF 'pill.dev' || true; } | sed 's:^<key>\([^<]*\)</key>.*:\1:' | tr '\n' ' ')"
+if [ -z "$addressed" ]; then pass "Info.plist's reasons say Pill, never pill.dev"; else fail "Info.plist's reasons name pill.dev, not Pill: $addressed"; fi
 
 if [ "$(value_of CFBundleIdentifier)" = dev.pill.node ] || [ "$(basename "$app")" = PillNode.app ]; then
   [ "$(value_of CFBundleIdentifier)" = dev.pill.node ] && pass "PillNode.app is dev.pill.node" || fail "PillNode.app's CFBundleIdentifier is not dev.pill.node"
@@ -100,22 +109,13 @@ if [ "$(value_of CFBundleIdentifier)" = dev.pill.node ] || [ "$(basename "$app")
   icon="$(value_of CFBundleIconFile)"
   if [ -n "$icon" ] && [ "$(head -c 4 "$app/Contents/Resources/${icon%.icns}.icns" 2>/dev/null)" = icns ]; then pass "its icon is Contents/Resources/${icon%.icns}.icns"; else fail "PillNode.app has no icon (CFBundleIconFile in Contents/Resources): macOS shows a generic one in its questions"; fi
   [ "$(value_of CFBundleExecutable)" = pill-node ] && pass "its executable is pill-node itself" || fail "PillNode.app's CFBundleExecutable is not pill-node"
-  if { tr -d '\n\t ' <"$plist"; } 2>/dev/null | grep -q '<key>LSUIElement</key><true/>'; then pass "a UI element: no Dock icon"; else fail "PillNode.app is not LSUIElement"; fi
+  if plist_text | tr -d ' ' | grep -q '<key>LSUIElement</key><true/>'; then pass "a UI element: no Dock icon"; else fail "PillNode.app is not LSUIElement"; fi
   p="$app/Contents/MacOS/pill-node"
   if [ -f "$p" ] && [ ! -L "$p" ] && [ -x "$p" ]; then pass "Contents/MacOS/pill-node is an executable file"; else fail "Contents/MacOS/pill-node is missing or not an executable file"; fi
   # Pill's own helpers an integration runs, found beside the node.
   for helper in pill-zoho-cliq pill-quickbooks; do
     p="$app/Contents/MacOS/$helper"
     if [ -f "$p" ] && [ ! -L "$p" ] && [ -x "$p" ]; then pass "Contents/MacOS/$helper is an executable file"; else fail "Contents/MacOS/$helper is missing or not an executable file"; fi
-  done
-  # The folders macOS guards (Desktop, Documents, Downloads, external and
-  # network drives) are asked about by name, with the reason the app gives.
-  # Calendars and Reminders are one entitlement (personal-information.calendars:
-  # EventKit), each with its own question, and a full-access form since macOS 14.
-  # The microphone's is every app's, checked above.
-  NODE_PURPOSES="NSAppleEventsUsageDescription NSCalendarsUsageDescription NSCalendarsFullAccessUsageDescription NSContactsUsageDescription NSRemindersUsageDescription NSRemindersFullAccessUsageDescription NSDesktopFolderUsageDescription NSDocumentsFolderUsageDescription NSDownloadsFolderUsageDescription NSRemovableVolumesUsageDescription NSNetworkVolumesUsageDescription"
-  for key in $NODE_PURPOSES; do
-    if [ -n "$(value_of "$key")" ]; then pass "Info.plist says why it asks ($key)"; else fail "PillNode.app's Info.plist has no $key: macOS refuses that request without asking"; fi
   done
 fi
 

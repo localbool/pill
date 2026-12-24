@@ -21,8 +21,29 @@ use std::time::Duration;
 
 use pill_proto::wire::{NodeFrame, OsPermissionAlert, OS_PERMISSION_ALERT_FEATURE};
 
-/// The app macOS names in its prompts.
+/// The app macOS names in its prompts, where the node runs in no app of its
+/// own to read a name from ([`host_app`]).
 pub const HOST_APP: &str = "Pill Node";
+
+/// The app macOS names in its prompts and lists in System Settings for a node
+/// whose program is `exe`: the app it is in (`Pill` in `Pill.app`, `Pill Node`
+/// in `PillNode.app`), else [`HOST_APP`], never the program's own name or a
+/// terminal's.
+pub fn host_app_for_exe(exe: &Path) -> String {
+    crate::cua::discover::host_app_name(exe).filter(|name| !name.trim().is_empty()).unwrap_or_else(|| HOST_APP.to_owned())
+}
+
+/// [`host_app_for_exe`] for this process, read once.
+pub fn host_app() -> &'static str {
+    static HOST: OnceLock<String> = OnceLock::new();
+    HOST.get_or_init(|| host_app_started_as(std::env::current_exe().ok()))
+}
+
+/// [`host_app_for_exe`] for a node started as `exe`: by its real program, a
+/// link to it resolved first, as computer use reads it.
+fn host_app_started_as(exe: Option<PathBuf>) -> String {
+    exe.map(|exe| exe.canonicalize().unwrap_or(exe)).map_or_else(|| HOST_APP.to_owned(), |exe| host_app_for_exe(&exe))
+}
 
 /// The file, in the node's folder, the alerts that stand are kept in.
 pub const ALERTS_FILE: &str = "os-alerts.json";
@@ -264,6 +285,11 @@ fn same_issue(a: &OsPermissionAlert, b: &OsPermissionAlert) -> bool {
 /// grant is for ([`crate::fs_probe::tcc_scope`]): one disk's many folders
 /// make one ask.
 pub fn folder_alert(path: &Path, waiting: bool, reason: String, at: i64) -> OsPermissionAlert {
+    folder_alert_for(host_app(), path, waiting, reason, at)
+}
+
+/// [`folder_alert`], macOS naming the node `host`.
+pub(crate) fn folder_alert_for(host: &str, path: &Path, waiting: bool, reason: String, at: i64) -> OsPermissionAlert {
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
     let (scope, permission) = crate::fs_probe::tcc_scope(path, home.as_deref()).unwrap_or_else(|| (crate::fs_probe::normalize(path), "folder_access"));
     OsPermissionAlert {
@@ -273,7 +299,7 @@ pub fn folder_alert(path: &Path, waiting: bool, reason: String, at: i64) -> OsPe
         post_update: false,
         permissions: vec![permission.to_owned()],
         paths: vec![path.display().to_string()],
-        host_app: Some(HOST_APP.to_owned()),
+        host_app: Some(host.to_owned()),
         reason,
         at,
     }
@@ -392,6 +418,51 @@ mod tests {
         let alert = folder_alert(Path::new("/Volumes/External/pill"), true, "held".into(), 1);
         assert_eq!(alert.permissions, ["removable_volumes"]);
         assert!(alert.active && alert.waiting);
-        assert_eq!(alert.host_app.as_deref(), Some(HOST_APP));
+        assert_eq!(alert.host_app.as_deref(), Some(HOST_APP), "a test runs in no app");
+        for host in ["Pill", "Pill Node"] {
+            let named = folder_alert_for(host, Path::new("/Volumes/External/pill"), true, "held".into(), 1);
+            assert_eq!(named, OsPermissionAlert { host_app: Some(host.into()), ..alert.clone() }, "{host}");
+        }
+    }
+
+    /// The app the node's program is in, by the name macOS lists it under;
+    /// in none, or in one that says no name, never the program's own.
+    #[test]
+    fn the_host_app_is_the_app_the_node_runs_in() {
+        let root = std::env::temp_dir().join(format!("os-alerts-host-{}-{}", std::process::id(), uuid::Uuid::new_v4()));
+        let program = |app: &str, plist: Option<&str>| {
+            let contents = root.join(app).join("Contents");
+            std::fs::create_dir_all(contents.join("MacOS")).unwrap();
+            if let Some(plist) = plist {
+                std::fs::write(contents.join("Info.plist"), plist).unwrap();
+            }
+            contents.join("MacOS/pill-node")
+        };
+        let named = |key: &str, name: &str| format!("<dict><key>{key}</key><string>{name}</string></dict>");
+        assert_eq!(host_app_for_exe(&program("Pill.app", Some(&named("CFBundleName", "Pill")))), "Pill");
+        let node = "<dict><key>CFBundleName</key>\n\t<string>Pill Node</string>\n\t<key>CFBundleDisplayName</key>\n\t<string>PillNode</string></dict>";
+        assert_eq!(host_app_for_exe(&program("PillNode.app", Some(node))), "Pill Node", "its bundle name before its display name");
+        assert_eq!(host_app_for_exe(&program("Display.app", Some(&named("CFBundleDisplayName", "Pill")))), "Pill");
+        let blank = "<dict><key>CFBundleName</key><string> </string><key>CFBundleDisplayName</key><string></string></dict>";
+        assert_eq!(host_app_for_exe(&program("Stem.app", Some(blank))), "Stem", "blank names are none");
+        assert_eq!(host_app_for_exe(&program("Bare.app", None)), "Bare", "no plist: the app's own name");
+        assert_eq!(host_app_for_exe(&program(" .app", None)), HOST_APP, "a blank one is none");
+        // Started through a link outside the app: the app it leads into.
+        #[cfg(unix)]
+        {
+            let real = root.join("Pill.app/Contents/MacOS/pill-node");
+            std::fs::write(&real, "").unwrap();
+            let link = root.join("pill-node");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            assert_eq!(host_app_for_exe(&link), HOST_APP, "the link's own path is in no app");
+            assert_eq!(host_app_started_as(Some(link)), "Pill");
+        }
+        assert_eq!(host_app_started_as(Some(root.join("gone/pill-node"))), HOST_APP, "a path that does not resolve is read as it is");
+        assert_eq!(host_app_started_as(None), HOST_APP);
+        let _ = std::fs::remove_dir_all(&root);
+        for outside in ["/Users/someone/.pill/bin/pill-node", "/w/target/debug/deps/pill_node-0123456789abcdef", "pill-node", ""] {
+            assert_eq!(host_app_for_exe(Path::new(outside)), HOST_APP, "{outside:?}");
+        }
+        assert_eq!(host_app(), HOST_APP, "a test's own program is in no app");
     }
 }

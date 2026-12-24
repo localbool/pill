@@ -1689,14 +1689,17 @@ mod tests {
     /// or permission its words name; one refused still is.
     #[test]
     fn a_permission_not_asked_for_yet_is_not_checked_never_revoked() {
-        for id in ["apple-calendar", "apple-reminders", "apple-notes"] {
-            for background in [true, false] {
-                for what in ["access to your calendars", "access to your reminders", "permission to control Notes", "access to your calendars yet (System Settings › Privacy & Security › Calendars)"] {
-                    let said = format!("Pill Node {} {what} yet: check again from its setup, then choose Allow on this Mac's screen", pill_proto::integrations_exec::LOCAL_PERMISSION_NOT_ASKED);
-                    assert_eq!(classify_reason(&entry(id), None, &said, background), (ProfileAuthState::Unchecked, false), "{id}: {said}");
+        // By either app a node runs in: Pill.app is Pill, PillNode.app Pill Node.
+        for app in ["Pill Node", "Pill"] {
+            for id in ["apple-calendar", "apple-reminders", "apple-notes"] {
+                for background in [true, false] {
+                    for what in ["access to your calendars", "access to your reminders", "permission to control Notes", "access to your calendars yet (System Settings › Privacy & Security › Calendars)"] {
+                        let said = format!("{app} {} {what} yet: check again from its setup, then choose Allow on this Mac's screen", pill_proto::integrations_exec::LOCAL_PERMISSION_NOT_ASKED);
+                        assert_eq!(classify_reason(&entry(id), None, &said, background), (ProfileAuthState::Unchecked, false), "{id}: {said}");
+                    }
+                    let refused = format!("{app} needs permission to control Notes: open System Settings › Privacy & Security › Automation, turn on Notes under {app}, then check again");
+                    assert_eq!(classify_reason(&entry(id), None, &refused, background), (ProfileAuthState::PermissionRevoked, false), "{id}: {refused}");
                 }
-                let refused = "Pill Node needs permission to control Notes: open System Settings › Privacy & Security › Automation, turn on Notes under Pill Node, then check again";
-                assert_eq!(classify_reason(&entry(id), None, refused, background), (ProfileAuthState::PermissionRevoked, false), "{id}");
             }
         }
         assert!(!ProfileAuthState::Unchecked.unhealthy() && !ProfileAuthState::Unchecked.usable(), "no incident, and used by nobody");

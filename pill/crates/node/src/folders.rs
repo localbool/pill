@@ -131,24 +131,32 @@ pub fn walk(root: &Path, lister: Lister) -> io::Result<Walked> {
 /// `/Volumes`), as "Operation not permitted"; when its privacy service
 /// `tccd` does not answer, the read is interrupted (EINTR).
 pub fn unreadable_reason(root: &Path, err: &io::Error, macos: bool) -> String {
+    unreadable_reason_for(crate::os_alerts::host_app(), root, err, macos)
+}
+
+/// [`unreadable_reason`], macOS naming the node `host`.
+fn unreadable_reason_for(host: &str, root: &Path, err: &io::Error, macos: bool) -> String {
     let mut why = format!("the folder {} could not be read: {err}", root.display());
     if macos && err.kind() != io::ErrorKind::NotFound {
-        why.push_str(&format!(". {}", macos_hint(root)));
+        why.push_str(&format!(". {}", macos_hint(host, root)));
     }
     if interrupted(err) {
-        why.push_str(if macos {
-            ". The read was interrupted (EINTR): macOS's privacy service, tccd, did not answer whether pill-node may read it. Check that tccd is running and not stuck (restarting it, or the Mac, clears it)"
+        if macos {
+            why.push_str(&format!(
+                ". The read was interrupted (EINTR): macOS's privacy service, tccd, did not answer whether {host} may read it. Check that tccd is running and not stuck (restarting it, or the Mac, clears it)"
+            ));
         } else {
-            ". The read was interrupted (EINTR), and again when tried once more"
-        });
+            why.push_str(". The read was interrupted (EINTR), and again when tried once more");
+        }
     }
     why
 }
 
-/// What lets pill-node read `root` on macOS.
-pub fn macos_hint(root: &Path) -> String {
+/// What lets the node read `root` on macOS, which lists it as `host`
+/// ([`crate::os_alerts::host_app`]).
+pub fn macos_hint(host: &str, root: &Path) -> String {
     let what = if on_a_volume(root) { "Removable Volumes (or Full Disk Access)" } else { "Full Disk Access" };
-    format!("On macOS, give pill-node {what} in System Settings → Privacy & Security, then read the folder again")
+    format!("On macOS, give {host} {what} in System Settings → Privacy & Security, then read the folder again")
 }
 
 /// Whether a folder is on a disk under `/Volumes`, as it resolves.
@@ -298,6 +306,10 @@ mod tests {
         assert!(!unreadable_reason(Path::new("/Users/me/x"), &io::Error::from(io::ErrorKind::NotFound), true).contains("Full Disk Access"));
         let elsewhere = unreadable_reason(Path::new("/home/me/sessions"), &interrupted, false);
         assert!(!elsewhere.contains("Full Disk Access") && elsewhere.contains("EINTR") && !elsewhere.contains("tccd"), "{elsewhere}");
+        for host in ["Pill", "Pill Node"] {
+            let why = unreadable_reason_for(host, volume, &interrupted, true);
+            assert!(why.contains(&format!("On macOS, give {host} Removable Volumes")) && why.contains(&format!("did not answer whether {host} may read it")) && !why.contains("pill-node"), "{why}");
+        }
         assert!(!on_a_volume(Path::new("/Volumes")) && !on_a_volume(Path::new("/Users/me")));
     }
 }

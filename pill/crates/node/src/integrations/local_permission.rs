@@ -1,6 +1,7 @@
 //! A macOS `local_permission` integration's check, in Pill's own words:
 //! what macOS keeps from Pill Node (Calendars, Reminders, Full Disk
-//! Access, Automation) said by the app that asks, Pill Node, and the exact
+//! Access, Automation) said by the app that asks (Pill Node, or Pill for a
+//! node inside `Pill.app`: [`crate::os_alerts::host_app`]), and the exact
 //! pane of System Settings › Privacy & Security, never a CLI's own advice
 //! (`allow Terminal`, `run remindctl authorize`). And, before the test
 //! runs, what macOS has already said: Calendars granted write-only (a
@@ -50,17 +51,20 @@ impl Pane {
     }
 }
 
-/// The app macOS lists as asking: the node's own.
-const HOST: &str = crate::os_alerts::HOST_APP;
-
-/// What to do, in Pill's words: the app that asks and the exact pane.
+/// What to do, in Pill's words: the app that asks
+/// ([`crate::os_alerts::host_app`]) and the exact pane.
 pub(super) fn guidance(pane: Pane) -> String {
+    guidance_for(crate::os_alerts::host_app(), pane)
+}
+
+/// [`guidance`], macOS listing the node as `host`.
+fn guidance_for(host: &str, pane: Pane) -> String {
     let at = format!("System Settings › Privacy & Security › {}", pane.name());
     match pane {
-        Pane::Calendars => format!("{HOST} needs full access to your calendars: open {at}, set {HOST} to Full Access (not Add Events Only), then check again"),
-        Pane::Reminders => format!("{HOST} needs access to your reminders: open {at}, turn on {HOST} (Full Access), then check again"),
-        Pane::FullDiskAccess => format!("{HOST} needs Full Disk Access to read your messages: open {at}, turn on {HOST}, then check again"),
-        Pane::Automation(app) => format!("{HOST} needs permission to control {app}: open {at}, turn on {app} under {HOST}, then check again"),
+        Pane::Calendars => format!("{host} needs full access to your calendars: open {at}, set {host} to Full Access (not Add Events Only), then check again"),
+        Pane::Reminders => format!("{host} needs access to your reminders: open {at}, turn on {host} (Full Access), then check again"),
+        Pane::FullDiskAccess => format!("{host} needs Full Disk Access to read your messages: open {at}, turn on {host}, then check again"),
+        Pane::Automation(app) => format!("{host} needs permission to control {app}: open {at}, turn on {app} under {host}, then check again"),
     }
 }
 
@@ -88,22 +92,32 @@ fn hub_asks(data: &Path) -> bool {
 /// Known by [`LOCAL_PERMISSION_NOT_ASKED`]. It names no pane: macOS lists
 /// Pill Node in none until it has asked, and one named reads as refused.
 pub(super) fn not_asked(pane: Pane) -> String {
+    not_asked_for(crate::os_alerts::host_app(), pane)
+}
+
+/// [`not_asked`], macOS naming the node `host`.
+fn not_asked_for(host: &str, pane: Pane) -> String {
     let what = match pane {
         Pane::Calendars => "access to your calendars".to_owned(),
         Pane::Reminders => "access to your reminders".to_owned(),
         Pane::FullDiskAccess => "Full Disk Access".to_owned(),
         Pane::Automation(app) => format!("permission to control {app}"),
     };
-    format!("{HOST} {LOCAL_PERMISSION_NOT_ASKED} {what} yet: check again from its setup, then choose Allow on this Mac's screen")
+    format!("{host} {LOCAL_PERMISSION_NOT_ASKED} {what} yet: check again from its setup, then choose Allow on this Mac's screen")
 }
 
 /// Where macOS did not say in time, or could not: nothing is known of the
 /// permission, and the test, which might raise macOS's question, is not
 /// run. Read as a passing failure (`timed out`), never as a refusal.
 fn unsaid(pane: Pane) -> String {
+    unsaid_for(crate::os_alerts::host_app(), pane)
+}
+
+/// [`unsaid`], macOS naming the node `host`.
+fn unsaid_for(host: &str, pane: Pane) -> String {
     match pane {
-        Pane::Automation(app) => format!("macOS timed out before saying whether {HOST} may control {app}: open {app} on this Mac, then check again"),
-        _ => format!("macOS timed out before saying whether {HOST} may use your {}: check again", pane.name().to_lowercase()),
+        Pane::Automation(app) => format!("macOS timed out before saying whether {host} may control {app}: open {app} on this Mac, then check again"),
+        _ => format!("macOS timed out before saying whether {host} may use your {}: check again", pane.name().to_lowercase()),
     }
 }
 
@@ -633,6 +647,24 @@ mod tests {
             assert_ne!(said, guidance(pane));
             let late = unsaid(pane);
             assert!(late.contains("timed out") && !late.contains("Privacy & Security") && !late.contains("has not asked"), "{late}");
+        }
+    }
+
+    /// Every word names the app macOS lists: Pill for a node inside
+    /// `Pill.app`, Pill Node for one in its own; the rest is the same.
+    #[test]
+    fn the_words_name_the_app_the_node_runs_in() {
+        assert_eq!(guidance_for("Pill", Pane::Calendars), "Pill needs full access to your calendars: open System Settings › Privacy & Security › Calendars, set Pill to Full Access (not Add Events Only), then check again");
+        assert_eq!(guidance_for("Pill", Pane::Automation("Notes")), "Pill needs permission to control Notes: open System Settings › Privacy & Security › Automation, turn on Notes under Pill, then check again");
+        assert_eq!(not_asked_for("Pill", Pane::Reminders), format!("Pill {LOCAL_PERMISSION_NOT_ASKED} access to your reminders yet: check again from its setup, then choose Allow on this Mac's screen"));
+        assert_eq!(unsaid_for("Pill", Pane::Automation("Notes")), "macOS timed out before saying whether Pill may control Notes: open Notes on this Mac, then check again");
+        for pane in [Pane::Calendars, Pane::Reminders, Pane::FullDiskAccess, Pane::Automation("Notes")] {
+            for (words, own) in [(guidance_for as fn(&str, Pane) -> String, guidance as fn(Pane) -> String), (not_asked_for, not_asked), (unsaid_for, unsaid)] {
+                let (pill, node) = (words("Pill", pane), words("Pill Node", pane));
+                assert!(!pill.contains("Pill Node") && node.contains("Pill Node"), "{pill} / {node}");
+                assert_eq!(node.replace("Pill Node", "Pill"), pill);
+                assert_eq!(own(pane), node, "a test runs in no app: the fallback");
+            }
         }
     }
 

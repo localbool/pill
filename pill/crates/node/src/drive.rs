@@ -4442,7 +4442,7 @@ pub const FOLDER_LOOK_WAIT: std::time::Duration = std::time::Duration::from_secs
 /// once the person allows it, the ask is taken back by itself.
 fn folder_held(node: &Node, folder: &std::path::Path, held: &crate::fs_probe::ProbeTimedOut) -> anyhow::Error {
     let why = folder_held_reason(folder);
-    tracing::warn!(folder = %folder.display(), error = %held, "a thread's folder does not answer: macOS may be asking whether Pill Node may read it");
+    tracing::warn!(folder = %folder.display(), error = %held, app = crate::os_alerts::host_app(), "a thread's folder does not answer: macOS may be asking whether the app may read it");
     if held.is_held() {
         let alert = crate::os_alerts::folder_alert(folder, true, why.clone(), now_ms());
         let key = alert.key.clone();
@@ -4454,8 +4454,13 @@ fn folder_held(node: &Node, folder: &std::path::Path, held: &crate::fs_probe::Pr
 
 /// Why a thread's folder is not used now: macOS holds its read.
 pub fn folder_held_reason(folder: &std::path::Path) -> String {
+    folder_held_reason_for(crate::os_alerts::host_app(), folder)
+}
+
+/// [`folder_held_reason`], macOS naming the node `host`.
+fn folder_held_reason_for(host: &str, folder: &std::path::Path) -> String {
     format!(
-        "the folder {} does not answer on this machine: macOS may be asking whether Pill Node may read it (a privacy prompt on its screen). Allow it there, or in System Settings › Privacy & Security › Files and Folders, then try again",
+        "the folder {} does not answer on this machine: macOS may be asking whether {host} may read it (a privacy prompt on its screen). Allow it there, or in System Settings › Privacy & Security › Files and Folders, then try again",
         folder.display()
     )
 }
@@ -8288,6 +8293,18 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.dir);
         }
+    }
+
+    /// A held folder's reason names the app macOS asks about: Pill for a
+    /// node inside `Pill.app`, Pill Node for one in its own (or in none).
+    #[test]
+    fn a_held_folders_reason_names_the_app_the_node_runs_in() {
+        let folder = std::path::Path::new("/Volumes/External/pill");
+        for host in ["Pill", "Pill Node"] {
+            let why = folder_held_reason_for(host, folder);
+            assert!(why.starts_with("the folder /Volumes/External/pill does not answer") && why.contains(&format!("macOS may be asking whether {host} may read it (")), "{why}");
+        }
+        assert_eq!(folder_held_reason(folder), folder_held_reason_for("Pill Node", folder), "a test runs in no app");
     }
 
     /// A thread whose worktree is made from a repository macOS holds (a
