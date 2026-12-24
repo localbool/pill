@@ -2450,6 +2450,8 @@ exec git "$@"
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
+        // Its `--version` is none of the counted commands: straight to git.
+        settle(&bin);
         FlakyGit { dir }
     }
 
@@ -4122,13 +4124,18 @@ fn a_detached_commits_bundle_runs_none_of_the_users_hooks() {
     let hooks = tmp.at("hooks");
     std::fs::create_dir_all(&hooks).unwrap();
     let ran = tmp.at("ran");
-    std::fs::write(hooks.join("reference-transaction"), format!("#!/bin/sh\necho ran >> '{}'\nexit 1\n", ran.display())).unwrap();
-    std::fs::set_permissions(hooks.join("reference-transaction"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let hook = hooks.join("reference-transaction");
+    // `settle`'s `--version` is not a run of the hook: it leaves no mark.
+    std::fs::write(&hook, format!("#!/bin/sh\n[ \"$1\" = --version ] && exit 0\necho ran >> '{}'\nexit 1\n", ran.display())).unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    settle(&hook);
+    assert!(!ran.exists(), "settling the hook is no run of it");
     // A git whose user's own config names those hooks.
     std::fs::write(tmp.at("gitconfig"), format!("[core]\n\thooksPath = {}\n", hooks.display())).unwrap();
     let bin = tmp.at("git");
     std::fs::write(&bin, format!("#!/bin/sh\nGIT_CONFIG_GLOBAL='{}' exec git \"$@\"\n", tmp.at("gitconfig").display())).unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    settle(&bin);
     assert!(!sh_ok(&repo, &["-c", &format!("core.hooksPath={}", hooks.display()), "update-ref", "refs/heads/refused", "HEAD"]) && ran.exists(), "the hook refuses a ref");
     std::fs::remove_file(&ran).unwrap();
     let git = Git::new(&bin);
