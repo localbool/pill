@@ -734,18 +734,98 @@ fn sweep_guest_homes(root: &Path) {
 /// folders, as the guest sees it (Windows): a folder to add, a file of
 /// settings laid out in the thread's folder.
 #[cfg(windows)]
-fn guest_paths_in(argv: &mut [String], shared: &[&Path]) {
-    let shared: Vec<std::path::PathBuf> = shared.iter().filter_map(|dir| super::paths::resolved_or_refused(dir).ok()).collect();
+fn guest_paths_in(argv: &mut [String], shared: &[std::path::PathBuf]) {
     for arg in argv.iter_mut() {
-        let path = Path::new(arg.as_str());
-        if path.is_absolute()
-            && let Ok(at) = super::paths::resolved_or_refused(path)
-            && shared.iter().any(|dir| at.starts_with(dir))
-            && let Ok(seen) = super::paths::host_to_guest_path(&at)
-        {
+        if let Some(seen) = guest_path_in(arg, shared) {
             *arg = seen;
         }
     }
+}
+
+/// `path` as the guest sees it, where it is a full path that leads into one of
+/// the machine's `shared` folders ([`resolved_shares`]): the guest has no other,
+/// and is told nothing of where another leads.
+#[cfg(windows)]
+fn guest_path_in(path: &str, shared: &[std::path::PathBuf]) -> Option<String> {
+    let path = Path::new(path);
+    let at = path.is_absolute().then(|| super::paths::resolved_or_refused(path).ok())??;
+    shared.iter().any(|dir| at.starts_with(dir)).then(|| super::paths::host_to_guest_path(&at).ok())?
+}
+
+/// The machine's `shared` folders where they really are, as [`guest_path_in`]
+/// compares with them.
+#[cfg(windows)]
+fn resolved_shares(shared: &[&Path]) -> Vec<std::path::PathBuf> {
+    shared.iter().filter_map(|dir| super::paths::resolved_or_refused(dir).ok()).collect()
+}
+
+/// Whether `argv` starts the harness `name` as Codex's `app-server`, whose driver
+/// speaks to it over its input: as the engine does, the first argument.
+#[cfg(any(windows, test))]
+fn is_codex_app_server(name: &str, argv: &[String]) -> bool {
+    super::egress::program_of(name) == "codex" && argv.get(1).is_some_and(|first| first == "app-server")
+}
+
+/// Whether `value` is a full path on a drive of a Windows machine (`C:\x`,
+/// `C:/x`, `\\?\C:\x`). One of the guest's own, which starts with `/`, is not.
+#[cfg(any(windows, test))]
+fn is_on_a_drive(value: &str) -> bool {
+    matches!(value.strip_prefix(r"\\?\").unwrap_or(value).as_bytes(), [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic())
+}
+
+/// `line`, one message of its driver's to Codex's `app-server`, with the paths of
+/// the machine's as `guest` has them: where a thread works, the folders it is
+/// given, its pictures and its skills. Codex in the guest takes `C:\x` for a name
+/// in its own folder, where no command starts. Every other line is as it was,
+/// byte for byte, and so is a path `guest` has none for, whose field is said on
+/// standard error; and what a prompt says is never changed.
+#[cfg(any(windows, test))]
+fn with_guest_paths(line: Vec<u8>, guest: impl Fn(&str) -> Option<String>) -> Vec<u8> {
+    use serde_json::Value;
+    // Looked for before it is read, as a prompt may be megabytes: a drive at the
+    // start of a text, or after `\\?\`. No address (`https://`) looks so.
+    if !line.windows(4).any(|at| matches!(at, [b'"' | b'\\', drive, b':', b'\\' | b'/'] if drive.is_ascii_alphabetic())) {
+        return line;
+    }
+    let Ok(mut message) = serde_json::from_slice::<Value>(&line) else { return line };
+    // A request: an answer to one of Codex's own holds the guest's paths.
+    if !message["method"].is_string() {
+        return line;
+    }
+    let mut paths: Vec<(&str, &mut Value)> = Vec::new();
+    for (name, value) in message.get_mut("params").and_then(Value::as_object_mut).into_iter().flatten() {
+        match (name.as_str(), value) {
+            ("cwd", value) => paths.push(("cwd", value)),
+            (name @ ("cwds" | "extraRoots" | "runtimeWorkspaceRoots"), Value::Array(all)) => paths.extend(all.iter_mut().map(|value| (name, value))),
+            ("input", Value::Array(items)) => paths.extend(items.iter_mut().filter_map(|item| {
+                // Not what another kind of item means by its `path`.
+                let kind = ["localImage", "skill"].into_iter().find(|kind| item["type"] == *kind)?;
+                Some((kind, item.get_mut("path")?))
+            })),
+            ("sandboxPolicy", policy) => paths.extend(policy.get_mut("writableRoots").and_then(Value::as_array_mut).into_iter().flatten().map(|value| ("writableRoots", value))),
+            _ => {}
+        }
+    }
+    let mut changed = false;
+    for (name, path) in paths {
+        let Some(named) = path.as_str().filter(|path| is_on_a_drive(path)) else { continue };
+        match guest(named) {
+            Some(seen) => {
+                *path = seen.into();
+                changed = true;
+            }
+            // Its field alone: where it leads is not the guest's to be told.
+            None => eprintln!("pill: Codex was told a path its Isolated VM does not have ({name})"),
+        }
+    }
+    if !changed {
+        return line;
+    }
+    let mut told = message.to_string().into_bytes();
+    if line.ends_with(b"\n") {
+        told.push(b'\n');
+    }
+    told
 }
 
 /// Where the guest's Codex gets its settings: a folder in the VM's scratch
@@ -1082,7 +1162,7 @@ fn harness(socket: &Path, vm: &str, args: HarnessArgs, argv: Vec<String>) -> i32
     let pty = terminal_size();
     let mut guest = guest_argv(&argv);
     #[cfg(windows)]
-    guest_paths_in(&mut guest, &shared);
+    guest_paths_in(&mut guest, &resolved_shares(&shared));
     let end = flags_end(&guest);
     drop(guest.splice(end..end, mcp_args));
     if super::egress::program_of(&name) == "claude" {
@@ -1115,8 +1195,17 @@ fn harness(socket: &Path, vm: &str, args: HarnessArgs, argv: Vec<String>) -> i32
     let outcome = {
         // Raw only while the harness runs.
         let _raw = pty.and_then(|_| RawTerminal::enter());
-        let opens = special.as_mut().and_then(|special| special.opens.take());
-        runtime.block_on(run_harness(socket, &launch, started, server, opens))
+        let tells = special.as_mut().and_then(|special| special.opens.take()).map(|opens| Box::new(move |line, port| opens.told(line, port)) as Tells);
+        // Codex is told of the machine's paths in what its driver says to it, which
+        // on Windows are not the guest's.
+        #[cfg(windows)]
+        let tells = tells.or_else(|| {
+            is_codex_app_server(&name, &argv).then(|| {
+                let shares = resolved_shares(&shared);
+                Box::new(move |line, _| with_guest_paths(line, |path| guest_path_in(path, &shares))) as Tells
+            })
+        });
+        runtime.block_on(run_harness(socket, &launch, started, server, tells))
     };
     for file in &plan.files {
         remove_guest_file_no_follow(Path::new(&tmp), &file.dir, &file.name);
@@ -1161,13 +1250,18 @@ fn not_in_the_vm(args: &HarnessArgs, name: &str, why: &str) -> i32 {
     127
 }
 
+/// One message of a harness's driver, a line, as the guest is to have it: with its
+/// tool servers ([`super::guest::Opens`]), or the paths it sees
+/// (`with_guest_paths`). With it, the guest's own port to the proxy, if any.
+type Tells = Box<dyn Fn(Vec<u8>, Option<u16>) -> Vec<u8> + Send>;
+
 /// Sends the launch and serves it: input, signals and the terminal's size
 /// to the guest, its output here, until its exit.
 ///
 /// `server`: a harness whose driver reaches it over the machine's loopback, let
-/// in from when it started ([`Server`]). `opens`: one told its tool servers in
-/// what its driver says to it ([`super::guest::Opens`]).
-async fn run_harness(socket: &Path, launch: &wire::LaunchVia, started: impl FnOnce(), mut server: Option<Server>, opens: Option<super::guest::Opens>) -> Result<Outcome, String> {
+/// in from when it started ([`Server`]). `tells`: one whose driver's messages are
+/// told it otherwise ([`Tells`]).
+async fn run_harness(socket: &Path, launch: &wire::LaunchVia, started: impl FnOnce(), mut server: Option<Server>, tells: Option<Tells>) -> Result<Outcome, String> {
     let stream = super::af_unix::connect(socket).await.map_err(|err| format!("pill: this thread's Isolated VM is not reachable ({}): {err}", socket.display()))?;
     let (mut from_vm, to_vm) = tokio::io::split(stream);
     let (tx, mut rx) = tokio::sync::mpsc::channel::<(u8, Vec<u8>)>(64);
@@ -1188,7 +1282,7 @@ async fn run_harness(socket: &Path, launch: &wire::LaunchVia, started: impl FnOn
             std::thread::spawn(move || {
                 let mut stdin = std::io::stdin();
                 // Told line by line, where one of them is to be told more.
-                if let Some(opens) = opens {
+                if let Some(tells) = tells {
                     let mut lines = std::io::BufReader::new(stdin);
                     loop {
                         let mut line = Vec::new();
@@ -1196,7 +1290,7 @@ async fn run_harness(socket: &Path, launch: &wire::LaunchVia, started: impl FnOn
                             Ok(0) | Err(_) => break,
                             Ok(_) => {
                                 // In parts a frame may hold.
-                                for part in opens.told(line, port).chunks(64 * 1024) {
+                                for part in tells(line, port).chunks(64 * 1024) {
                                     if tx.blocking_send((exec::STDIN, part.to_vec())).is_err() {
                                         return;
                                     }
@@ -2042,6 +2136,109 @@ mod tests {
                 .map(|(a, b)| (a.to_owned(), b.to_owned())),
         );
         assert_eq!(env.keys().map(String::as_str).collect::<Vec<_>>(), vec!["GIT_AUTHOR_NAME", "PILL_THREAD"]);
+    }
+
+    /// Where a Windows machine's `C:\x` is in the guest, on every system.
+    fn on_mnt(path: &str) -> Option<String> {
+        let plain = path.strip_prefix(r"\\?\").unwrap_or(path);
+        Some(format!("/mnt/{}{}", plain[..1].to_ascii_lowercase(), plain[2..].replace('\\', "/")))
+    }
+
+    fn told(message: &serde_json::Value) -> serde_json::Value {
+        let line = with_guest_paths(format!("{message}\n").into_bytes(), on_mnt);
+        assert_eq!(line.iter().filter(|byte| **byte == b'\n').count(), 1, "one line still");
+        assert_eq!(line.last(), Some(&b'\n'));
+        serde_json::from_slice(&line).unwrap()
+    }
+
+    #[test]
+    fn codex_in_the_guest_is_told_each_path_of_the_machines_as_it_sees_it() {
+        use serde_json::json;
+        let (here, there) = (r"C:\Users\ada\my work", "/mnt/c/Users/ada/my work");
+        for method in ["thread/start", "thread/resume", "thread/fork", "config/read"] {
+            let ask = |cwd: &str| json!({ "jsonrpc": "2.0", "id": 7, "method": method, "params": { "cwd": cwd, "threadId": "t", "config": { "a": 1.5 } } });
+            assert_eq!(told(&ask(here)), ask(there), "{method}");
+            assert_eq!(told(&ask(r"\\?\C:\Users\ada\my work")), ask(there), "{method}, as Windows resolves it");
+        }
+        let lists = |path: &str| json!({ "id": 1, "method": "skills/list", "params": { "cwds": [path, "/home/pill"], "extraRoots": [path], "runtimeWorkspaceRoots": [path] } });
+        assert_eq!(told(&lists("D:/x")), lists("/mnt/d/x"));
+        let turn = |picture: &str, skill: &str, root: &str| {
+            json!({ "id": 2, "method": "turn/start", "params": {
+                "input": [
+                    // What is said stays as it was said.
+                    { "type": "text", "text": r"read C:\Users\ada\notes.txt" },
+                    { "type": "localImage", "path": picture },
+                    { "type": "skill", "name": "review", "path": skill },
+                    { "type": "mention", "name": "x", "path": "app://x" }
+                ],
+                "sandboxPolicy": { "type": "workspaceWrite", "networkAccess": true, "writableRoots": [root] }
+            } })
+        };
+        assert_eq!(told(&turn(r"C:\a\p.png", r"C:\s\SKILL.md", r"C:\r")), turn("/mnt/c/a/p.png", "/mnt/c/s/SKILL.md", "/mnt/c/r"));
+        // The last line of its input may have no end.
+        assert!(!with_guest_paths(json!({ "method": "thread/start", "params": { "cwd": "C:/x" } }).to_string().into_bytes(), on_mnt).ends_with(b"\n"));
+    }
+
+    /// Byte for byte: spaces, the order of names and all.
+    #[test]
+    fn what_names_no_path_of_the_machines_reaches_codex_as_it_was() {
+        for line in [
+            "",
+            "\n",
+            "not json: C:\\x\n",
+            r#"{ "method":"turn/start", "id":3, "params":{ "input":[{"type":"text","text":"C:\\x and https://a.example/"}] } }"#,
+            // The guest's own, and an address.
+            r#"{ "method":"thread/start", "params":{ "cwd":"/mnt/c/x:/y", "b":1, "a":2 } }"#,
+            r#"{ "method":"turn/start", "params":{ "input":[{"type":"image","url":"https://a.example/c:/x"}] } }"#,
+            // An answer to what Codex asked, whatever it holds.
+            r#"{ "id":4, "result":{ "cwd":"C:\\x" } }"#,
+            r#"{ "id":4, "params":{ "cwd":"C:\\x" } }"#,
+            // None of a drive's: a name with a colon, a share, no path at all.
+            r#"{ "method":"thread/start", "params":{ "cwd":"ab:/x" } }"#,
+            r#"{ "method":"thread/start", "params":{ "cwd":"\\\\server\\share:\\x" } }"#,
+            r#"{ "method":"thread/start", "params":{ "cwd":null, "note":"C:\\x" } }"#,
+            r#"{ "method":"thread/start", "params":["C:\\x"] }"#,
+            // A kind of item whose `path` is not said to be a file's.
+            r#"{ "method":"turn/start", "params":{ "input":[{"type":"mention","path":"C:\\x"}] } }"#,
+        ] {
+            assert_eq!(String::from_utf8(with_guest_paths(line.as_bytes().to_vec(), on_mnt)).unwrap(), line);
+        }
+        let refused = r#"{ "method":"thread/start", "params":{ "cwd":"C:\\x" } }"#;
+        assert_eq!(with_guest_paths(refused.as_bytes().to_vec(), |_| None), refused.as_bytes(), "one the guest has no path for");
+    }
+
+    /// With the machine's own files: a folder the VM shares, and one it does not.
+    #[cfg(windows)]
+    #[test]
+    fn only_what_the_vm_shares_is_named_to_codex_as_the_guest_sees_it() {
+        use serde_json::json;
+        let top = std::env::temp_dir().join(format!("pex-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
+        let (work, beside) = (top.join("work"), top.join("work-beside"));
+        for dir in [&work, &beside] {
+            std::fs::create_dir_all(dir.join("Skill")).unwrap();
+            std::fs::write(dir.join("p.png"), b"x").unwrap();
+        }
+        let shares = resolved_shares(&[&work]);
+        let seen = super::super::paths::guest_cwd(&work).unwrap();
+        let turn = |picture: String, skill: String| json!({ "id": 1, "method": "turn/start", "params": { "input": [{ "type": "localImage", "path": picture }, { "type": "skill", "name": "s", "path": skill }] } });
+        let told = |message: &serde_json::Value| serde_json::from_slice::<serde_json::Value>(&with_guest_paths(message.to_string().into_bytes(), |path| guest_path_in(path, &shares))).unwrap();
+        let on = |dir: &Path, name: &str| dir.join(name).to_str().unwrap().to_owned();
+        // In the letter case the folder has, which is the guest's.
+        assert_eq!(told(&turn(on(&work, "p.png"), on(&work, "SKILL"))), turn(format!("{seen}/p.png"), format!("{seen}/Skill")));
+        // Beside it, or out of it by `..`: as it was, and not where it leads.
+        let out = turn(on(&beside, "p.png"), on(&work, r"..\work-beside\skill"));
+        assert_eq!(told(&out), out);
+        let _ = std::fs::remove_dir_all(&top);
+    }
+
+    #[test]
+    fn only_codexs_app_server_is_told_the_guests_paths() {
+        let argv = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+        assert!(is_codex_app_server("codex", &argv(&["codex", "app-server"])));
+        // What it is given to read is a prompt, which may well name a path.
+        assert!(!is_codex_app_server("codex", &argv(&["codex", "exec", "app-server"])));
+        assert!(!is_codex_app_server("codex", &argv(&["codex"])));
+        assert!(!is_codex_app_server("claude", &argv(&["claude", "app-server"])));
     }
 
     #[test]
