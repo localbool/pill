@@ -1194,6 +1194,32 @@ fn raw_tarball(top: &str, entries: &[(&str, tar::EntryType, &[u8])]) -> Vec<u8> 
     builder.into_inner().unwrap().finish().unwrap()
 }
 
+/// Blind audit: an archive of more entries than a release has is refused,
+/// whichever way it is unpacked, however small it is.
+#[test]
+fn an_archive_of_too_many_entries_is_refused() {
+    let scratch = Scratch::new("update-unpack-many");
+    let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
+    let mut header = tar::Header::new_gnu();
+    header.set_entry_type(tar::EntryType::Directory);
+    header.set_path("top/app/assets/").unwrap();
+    header.set_mode(0o755);
+    header.set_size(0);
+    header.set_cksum();
+    for _ in 0..=100_000 {
+        builder.append(&header, std::io::empty()).unwrap();
+    }
+    let tarball = scratch.dir.join("many.tar.gz");
+    std::fs::write(&tarball, builder.into_inner().unwrap().finish().unwrap()).unwrap();
+    let refused = update::unpack(&tarball, "top", &scratch.dir.join("bin")).unwrap_err();
+    assert!(format!("{refused:?}").contains("more than 100000 files"), "{refused:?}");
+    #[cfg(unix)]
+    {
+        let refused = update::unpack_app(&tarball, "top", "PillNode.app", &scratch.dir.join("app")).unwrap_err();
+        assert!(format!("{refused:?}").contains("more than 100000 files"), "{refused:?}");
+    }
+}
+
 #[tokio::test]
 async fn unpack_takes_the_runtimes_nested_files_alone_and_refuses_links_among_them() {
     use tar::EntryType::{Directory, Link, Regular, Symlink};

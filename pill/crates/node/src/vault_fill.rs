@@ -678,16 +678,25 @@ const CLEAR: &str = r#"function() { /*pill:clear*/
   return document.hasFocus() && active === el;
 }"#;
 
-/// Types `text` where [`CLEAR`] left the field focused, all in one turn of
-/// the document's own: it is still where `url` says (the same origin, or for
-/// one with none the same address), a secure context, and the field is what
-/// it has focused, or nothing is typed. `focus()` and `select()` run the
-/// page's own handlers, so the focus is looked at after them.
-const TYPE: &str = r#"function(text, url) { /*pill:type*/
-  const el = this;
+/// Whether a field's document is still the one that was checked, for the
+/// functions that put a value in it: `here()`, over their `el` and `url`. The
+/// field is in its document, which is where `url` says (the same origin, or
+/// for one with none the same address), and a secure context.
+macro_rules! here {
+    () => {
+        r#"
   const at = (u) => { try { const o = new URL(u).origin; return o === 'null' ? String(u) : o; } catch (e) { return String(u); } };
   const here = () => el.isConnected && el.ownerDocument === document && at(document.URL) === at(url) && window.isSecureContext;
-  if (!here()) return 'moved';
+"#
+    };
+}
+
+/// Types `text` where [`CLEAR`] left the field focused, all in one turn of
+/// the document's own: it is still the one checked ([`here`]), and the field
+/// is what it has focused, or nothing is typed. `focus()` and `select()` run the
+/// page's own handlers, so the focus is looked at after them.
+const TYPE: &str = concat!(r#"function(text, url) { /*pill:type*/
+  const el = this;"#, here!(), r#"  if (!here()) return 'moved';
   try { el.focus(); } catch (e) {}
   try { el.select(); } catch (e) {}
   let active = document.activeElement;
@@ -695,7 +704,7 @@ const TYPE: &str = r#"function(text, url) { /*pill:type*/
   if (active !== el) return 'unfocused';
   if (!here()) return 'moved';
   return document.execCommand('insertText', false, text) ? 'typed' : 'unfocused';
-}"#;
+}"#);
 
 const VERIFY: &str = r#"function(expected) { /*pill:verify*/
   const norm = (s) => String(s == null ? '' : s).toLowerCase().replace(/[\s\/.\-]/g, '');
@@ -704,19 +713,20 @@ const VERIFY: &str = r#"function(expected) { /*pill:verify*/
   return got === norm(expected) ? 'same' : 'other';
 }"#;
 
-/// Sets the field, its document still where `url` says as [`TYPE`] has it.
-const SET: &str = r#"function(text, url) { /*pill:set*/
-  const el = this;
-  const at = (u) => { try { const o = new URL(u).origin; return o === 'null' ? String(u) : o; } catch (e) { return String(u); } };
-  if (el.ownerDocument !== document || at(document.URL) !== at(url) || !window.isSecureContext) return false;
+/// Sets the field, its document still the one checked ([`here`]): looked at
+/// before its `focus()`, whose handlers are the page's own, and again right
+/// before the value goes in.
+const SET: &str = concat!(r#"function(text, url) { /*pill:set*/
+  const el = this;"#, here!(), r#"  if (!here()) return false;
   const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
   const set = Object.getOwnPropertyDescriptor(proto, 'value').set;
   try { el.focus(); } catch (e) {}
+  if (!here()) return false;
   set.call(el, text);
   el.dispatchEvent(new Event('input', { bubbles: true }));
   el.dispatchEvent(new Event('change', { bubbles: true }));
   return true;
-}"#;
+}"#);
 
 const CHANGE: &str = r#"function() { /*pill:change*/
   this.dispatchEvent(new Event('change', { bubbles: true }));

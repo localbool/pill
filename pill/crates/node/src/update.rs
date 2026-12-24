@@ -170,6 +170,9 @@ const FETCH_WAIT: Duration = Duration::from_secs(15 * 60);
 const STALL_WAIT: Duration = Duration::from_secs(60);
 /// The most an unpacked release may hold.
 const UNPACKED_MOST: u64 = 2 << 30;
+/// The most entries its archive may hold, as the hub's own
+/// (`crates/hub/src/release_unpack.rs`): each costs a look, if not a file.
+const ENTRIES_MOST: usize = 100_000;
 /// How often a long step (the fetch, the drain) says its state again, so
 /// the hub knows the node is still at it.
 pub const PROGRESS_EVERY: Duration = Duration::from_secs(30);
@@ -1073,7 +1076,10 @@ pub fn unpack(tarball: &Path, top: &str, out: &Path) -> Result<Vec<String>, Fail
     std::fs::create_dir_all(out).map_err(io)?;
     let mut names = Vec::new();
     let mut total = 0u64;
-    for entry in archive.entries().map_err(io)? {
+    for (nth, entry) in archive.entries().map_err(io)?.enumerate() {
+        if nth >= ENTRIES_MOST {
+            return Err(fail("unpack", format!("the release holds more than {ENTRIES_MOST} files")));
+        }
         let mut entry = entry.map_err(io)?;
         let path = entry.path().map_err(io)?.into_owned();
         if path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_))) {
@@ -1144,7 +1150,10 @@ pub fn unpack_app(tarball: &Path, top: &str, app: &str, out: &Path) -> Result<()
     std::fs::create_dir(out).map_err(|err| fail("unpack", format!("{}: {err}", out.display())))?;
     let mut total = 0u64;
     let mut links = Vec::new();
-    for entry in archive.entries().map_err(io)? {
+    for (nth, entry) in archive.entries().map_err(io)?.enumerate() {
+        if nth >= ENTRIES_MOST {
+            return Err(fail("unpack", format!("the release holds more than {ENTRIES_MOST} files")));
+        }
         let mut entry = entry.map_err(io)?;
         let path = entry.path().map_err(io)?.into_owned();
         if path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_))) {

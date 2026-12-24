@@ -1450,3 +1450,67 @@ async fn chrome_types_into_the_frames_own_field_whatever_the_page_focuses() {
     let _ = browser.kill().await;
     let _ = std::fs::remove_dir_all(&profile);
 }
+
+/// Blind audit P2-3 against Chrome itself: setting a field looks again after
+/// its `focus()`, whose handlers are the page's. One taken out of the page,
+/// or whose document is replaced, by its own focus is given nothing.
+#[tokio::test]
+#[ignore = "needs CHROME"]
+async fn chrome_sets_nothing_in_a_field_its_own_focus_takes_away() {
+    let page = page_at(
+        r#"<input id=plain><input id=leaves><input id=moves><iframe id=other></iframe><script>
+        window.leaves = document.getElementById('leaves');
+        window.moves = document.getElementById('moves');
+        leaves.addEventListener('focus', () => leaves.remove());
+        moves.addEventListener('focus', () => other.contentDocument.body.append(moves));</script>"#
+            .into(),
+    )
+    .await;
+    let url = format!("http://127.0.0.1:{page}/");
+    let profile = std::env::temp_dir().join(format!("pill-vault-chrome-set-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&profile);
+    std::fs::create_dir_all(&profile).unwrap();
+    let mut browser = tokio::process::Command::new(std::env::var("CHROME").expect("CHROME names the browser"))
+        .args(["--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run", "--remote-debugging-port=0"])
+        .arg(format!("--user-data-dir={}", profile.display()))
+        .arg(&url)
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    // The page's own line to the browser, once it says it is loaded.
+    let mut found = None;
+    for _ in 0..200 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let Some(port) = std::fs::read_to_string(profile.join("DevToolsActivePort")).ok().and_then(|said| said.lines().next().map(str::to_owned)) else { continue };
+        let Ok(mut cdp) = Cdp::open(&format!("http://127.0.0.1:{port}")).await else { continue };
+        let targets = cdp.call(None, "Target.getTargets", json!({})).await.unwrap();
+        let Some(target) = targets["targetInfos"].as_array().unwrap().iter().find(|info| info["type"] == "page" && info["url"] == url.as_str()).and_then(|info| info["targetId"].as_str().map(str::to_owned)) else { continue };
+        let tab = open_tab(&mut cdp, &target).await.unwrap();
+        if read(&mut cdp, &tab.session, "document.readyState === 'complete' && !!window.moves").await == true {
+            found = Some((cdp, tab));
+            break;
+        }
+    }
+    let (mut cdp, tab) = found.expect("the page is loaded");
+    let _ = cdp.call(Some(&tab.session), "Emulation.setFocusEmulationEnabled", json!({ "enabled": true })).await;
+    let frames = frames_of(&mut cdp, &tab.session, false).await.unwrap();
+    let top: Vec<&FrameAt> = frames.iter().filter(|frame| frame.top).collect();
+    for (selector, set) in [("#plain", true), ("#leaves", false), ("#moves", false)] {
+        let located = locate(&mut cdp, &top, Some(selector)).await.unwrap();
+        let said = on_field_with(&mut cdp, &located, SET, PAN, Some(&url)).await.unwrap();
+        assert_eq!(said.as_bool(), Some(set), "{selector}");
+        let held = on_field(&mut cdp, &located, "function() { return this.value; }", json!([])).await.unwrap();
+        assert_eq!(held, if set { PAN } else { "" }, "{selector}");
+    }
+    // Nor where the document is another than the one that was checked.
+    let located = locate(&mut cdp, &top, Some("#plain")).await.unwrap();
+    for elsewhere in ["https://shop.example/", "http://127.0.0.1:1/"] {
+        assert_eq!(on_field_with(&mut cdp, &located, SET, CVV, Some(elsewhere)).await.unwrap().as_bool(), Some(false));
+        assert_eq!(on_field_with(&mut cdp, &located, TYPE, CVV, Some(elsewhere)).await.unwrap().as_str(), Some("moved"));
+    }
+    assert_eq!(read(&mut cdp, &tab.session, "plain.value").await, PAN);
+    cdp.close().await;
+    let _ = browser.kill().await;
+    let _ = std::fs::remove_dir_all(&profile);
+}
