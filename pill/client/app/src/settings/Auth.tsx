@@ -1470,8 +1470,10 @@ export function AccountPanel(props: {
     if (link()) return e;
     return e && e.state !== "done" && (account()?.state === "sign_in" || tried()) ? e : undefined;
   };
+  // Direct, one on its way keeps the focus (K21) until what it opens is there to take it; `start` passes over a second press.
+  const held = () => (direct() && starting().busy ? "true" : undefined);
   const signInButton = (label: string, strong = false) => (
-    <Btn kind={strong ? "pri" : undefined} class="acx-go" aria-label={`${label}: ${props.label}`} disabled={starting().busy} onClick={() => void start()}>
+    <Btn kind={strong ? "pri" : undefined} class="acx-go" aria-label={`${label}: ${props.label}`} disabled={!direct() && starting().busy} aria-disabled={held()} onClick={() => void start()}>
       {label}
     </Btn>
   );
@@ -1528,7 +1530,7 @@ export function AccountPanel(props: {
           {said()}
         </p>
         <Show when={next() === "sign_in"}>
-          <Btn kind="pri" class="acx-go" disabled={starting().busy} onClick={() => void start()}>
+          <Btn kind="pri" class="acx-go" aria-disabled={held()} onClick={() => void start()}>
             {`Sign in with ${props.direct}`}
           </Btn>
         </Show>

@@ -5,7 +5,7 @@
 // connected. Every account harness (Muse Code and OpenCode too) signs in once, at the hub, as Settings, Harnesses has
 // it: never on each machine as well. Ready is what the hub says can run (`runnable`), never a guess.
 
-import { For, Show, createMemo, createSignal } from "solid-js";
+import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/solid/collapsible";
 import { Ic, Pg, harnessName, str } from "../ui";
@@ -14,7 +14,7 @@ import { Why, uid, useAct } from "../settings/Form";
 import { toast } from "../kit/Toast";
 import { AccountPanel, AddProviderFlow, ApiPicker, readAccounts } from "../settings/Auth";
 import { AddressProblem, useRouterConnect } from "../settings/PillRouter";
-import { accountCapable, apiProvidersFor, harnessRowWords, hasToggle, offWords, ownSignInOnly, pillRouterMeta, pillRouterRoutable, setAuthArgs } from "../settings/harnessAuth";
+import { accountCapable, apiProvidersFor, harnessRowWords, hasToggle, isCodexSecurity, isLeased, offWords, ownSignInOnly, pillRouterMeta, pillRouterRoutable, setAuthArgs, signInOf } from "../settings/harnessAuth";
 import { HARNESSES, shippedHarness } from "./data";
 import { squash } from "../home/installedHarnesses";
 import type { Setup } from "./live";
@@ -117,29 +117,61 @@ export function HarnessAuth(props: {
   ];
   // Direct: what a key pressed goes as its panel comes, so the keyboard goes on to the first thing in that panel, never
   // back to the top of the page. A finger or a pointer needs none of it (and a field would bring a phone's keys up).
+  // Nothing is asked again and again meanwhile: it is looked at only as this panel's own parts change, and for as long
+  // as the focus is on what was pressed.
+  let unfollow = () => {};
+  onCleanup(() => unfollow());
   const follow = (e: MouseEvent & { currentTarget: HTMLElement }) => {
     if (!props.direct || e.detail !== 0) return;
+    unfollow();
     const root = e.currentTarget;
-    const until = performance.now() + 4000;
+    // what the keyboard is on: the button pressed, or the field Enter was pressed in
+    const from = document.activeElement;
+    let on = from !== root && root.contains(from) ? (from as HTMLElement) : (e.target as Element).closest<HTMLElement>("a, button, input");
+    if (!on) return;
+    let had = from === on;
+    let held = false;
     const look = () => {
       const at = document.activeElement;
-      if (!root.isConnected || performance.now() > until || (at && at !== document.body && !root.contains(at))) return;
-      if (at && at !== document.body) return void requestAnimationFrame(look);
-      root.querySelector<HTMLElement>("a[href], button:not([disabled]), input")?.focus({ preventScroll: true });
+      const off = !!(on as HTMLButtonElement).disabled;
+      if (off) held = true;
+      if (at === on) return void (had = true);
+      // somewhere else by the member's own hand (not on nothing, nor on the frame the guide stands in, which takes a
+      // focus that was dropped)
+      if (at && !at.contains(root)) return unfollow();
+      if (on!.isConnected) {
+        // one that could not be pressed for a while has lost it, and has it back
+        if (!off && held) (on!.focus({ preventScroll: true }), unfollow());
+        else if (!off && had) unfollow();
+        return;
+      }
+      const next = root.querySelector<HTMLElement>("a[href], button:not([disabled]), input");
+      if (!next) return;
+      next.focus({ preventScroll: true });
+      // what is there first may be replaced in its turn (a sign-in's page, once its address is in)
+      on = next;
+      had = document.activeElement === next;
+      held = false;
     };
-    requestAnimationFrame(look);
+    const parts = new MutationObserver(look);
+    unfollow = () => parts.disconnect();
+    parts.observe(root, { childList: true, subtree: true, attributeFilter: ["disabled"] });
+    look();
   };
-  // Direct: the ways not shown, each a quiet button.
+  // Direct: the ways not shown, each a quiet button. One on its way keeps the focus (K21).
   const others = () => (
     <For each={props.direct ? ways().filter(([w]) => w !== shown()) : []} keyed={(w) => w[0]}>
       {(w) => (
-        <button type="button" class="onb-btn q sm onb-way" disabled={busy()} onClick={() => choose(w()[0])}>
+        <button type="button" class="onb-btn q sm onb-way" aria-disabled={busy() ? "true" : undefined} onClick={() => !busy() && choose(w()[0])}>
           {w()[0] === "account" ? `Use your ${accountName()} account` : w()[0] === "api" ? "Use an API key" : "Use pill-router"}
         </button>
       )}
     </For>
   );
-  const accountName = () => shippedHarness(name())?.account ?? props.label;
+  // Codex Security signs in with Codex's own account.
+  const accountName = () => shippedHarness(isCodexSecurity(name()) ? "codex" : name())?.account ?? props.label;
+  // Leased, its account is a row with nothing to sign in to (`AccountPanel`): the other ways in are under it.
+  const leased = () => isLeased(signInOf(name(), s.accounts()));
   const onRouter = () => {
     const args = setAuthArgs(name(), "pill_router");
     if (args) void act("harness.set_auth", args).then((ok) => (ok ? void readAccounts() : setSide(null)));
@@ -235,7 +267,7 @@ export function HarnessAuth(props: {
             <AccountPanel harness={name()} label={props.label} accounts={s.accounts()} direct={props.direct ? accountName() : undefined} beside={others()} />
           </div>
         </Show>
-        <Show when={props.direct && !adding() && !(shown() === "account" && account()) && ways().length > 1}>
+        <Show when={props.direct && !adding() && (!(shown() === "account" && account()) || leased()) && ways().length > 1}>
           <div class="onb-ways">{others()}</div>
         </Show>
         <Why why={why()} />
