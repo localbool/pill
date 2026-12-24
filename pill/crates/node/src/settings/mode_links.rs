@@ -31,6 +31,10 @@
 //!   the harness writes under the name is a file of its own, kept as any
 //!   other at the next run ([`super::adopt_account_token`]).
 //!
+//! A thread's own home over a mode's (`crate::harness_tools`' overlays) is
+//! linked to it the same way ([`link_apart`]), and what replaces or takes
+//! away a shared sign-in reaches those too.
+//!
 //! Everything here that links a sign-in runs under the grants' write lock.
 //! All but the junction itself is built and tested on every system.
 #![cfg_attr(not(windows), allow(dead_code))]
@@ -46,7 +50,7 @@ use pill_platform::storage::{OsStorage, PrivateStorage};
 /// each name (two while a link is pointed again: the old one's and the new
 /// one's). Its name starts with a `.`, which no mode's home links, moves or
 /// takes away.
-const NOTES: &str = ".pill-links.json";
+const NOTES: &str = super::LINK_NOTES;
 
 /// The files that hold a sign-in.
 const SIGN_INS: [&str; 2] = [super::CODEX_SIGN_IN[0], super::ANTIGRAVITY_TOKEN];
@@ -69,7 +73,7 @@ fn if_there<T>(done: std::io::Result<T>) -> std::io::Result<Option<T>> {
 }
 
 /// Whether `err` says another program has the file or folder open.
-pub(super) fn in_use(err: &std::io::Error) -> bool {
+pub(crate) fn in_use(err: &std::io::Error) -> bool {
     // ERROR_ACCESS_DENIED (a folder with an open file in it, moved),
     // ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION.
     cfg!(windows) && matches!(err.raw_os_error(), Some(5 | 32 | 33))
@@ -227,7 +231,7 @@ fn look(at: &Path, shared: &Path) -> Result<Here, String> {
 /// taken away, never given as the harness's: what it holds was taken away
 /// with it. So is an empty folder in the place of a shared one, which holds
 /// nothing to keep (a junction half made leaves one).
-pub(super) fn is_own(at: &Path, shared: &Path) -> Result<bool, String> {
+pub(crate) fn is_own(at: &Path, shared: &Path) -> Result<bool, String> {
     match look(at, shared)? {
         Here::Nothing | Here::Link | Here::Shared => Ok(false),
         Here::Old(_) => {
@@ -237,7 +241,7 @@ pub(super) fn is_own(at: &Path, shared: &Path) -> Result<bool, String> {
             }
             Ok(false)
         }
-        Here::Own => Ok(!(at.is_dir() && shared.is_dir() && std::fs::remove_dir(at).is_ok())),
+        Here::Own => Ok(!(std::fs::symlink_metadata(at).is_ok_and(|meta| meta.is_dir()) && shared.is_dir() && std::fs::remove_dir(at).is_ok())),
     }
 }
 
@@ -245,7 +249,7 @@ pub(super) fn is_own(at: &Path, shared: &Path) -> Result<bool, String> {
 /// Never over something of the harness's own (false: left as it is). Where
 /// `shared` is not there nothing is made, and an old link to it is taken
 /// away.
-pub(super) fn link_file(at: &Path, shared: &Path) -> Result<bool, String> {
+pub(crate) fn link_file(at: &Path, shared: &Path) -> Result<bool, String> {
     let here = look(at, shared)?;
     link_from(at, shared, here)
 }
@@ -325,19 +329,30 @@ fn place(at: &Path, shared: &Path, here: Here) -> Result<bool, String> {
 }
 
 /// Runs `replace`, which puts another file in the place of `shared`, then
-/// points `at` at the new one: a harness reading its mode's home while it
-/// runs finds what it would through a symbolic link. One of the harness's
-/// own at `at` is left for the next run to look at. Where `at` cannot be
-/// pointed again it is taken away: better no sign-in than the one before.
-/// Whatever comes of `at`, what `replace` gave is given: the shared file is
+/// points each of `links` at the new one: a harness reading its mode's home
+/// (or a thread's own over it) while it runs finds what it would through a
+/// symbolic link. One of the harness's own there is left for the next run to
+/// look at. Where one cannot be pointed again it is taken away: better no
+/// sign-in than the one before.
+/// Whatever comes of them, what `replace` gave is given: the shared file is
 /// the new one by then, and its caller must know it (a grant written and not
 /// noted could not be taken back). An old link left is known for one by the
 /// next run and by [`withdraw`].
-pub(super) fn replacing<T>(at: &Path, shared: &Path, replace: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+pub(super) fn replacing<T>(links: &[PathBuf], shared: &Path, replace: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     // The shared one by its identity: once replaced, nothing else says so.
-    let before = look(at, shared).and_then(|here| if here == Here::Shared { Ok(identity(at)?.map_or(here, Here::Old)) } else { Ok(here) });
-    let own = before == Ok(Here::Own);
+    let was = |at: &Path| look(at, shared).and_then(|here| if here == Here::Shared { Ok(identity(at)?.map_or(here, Here::Old)) } else { Ok(here) });
+    let before: Vec<_> = links.iter().map(|at| was(at)).collect();
     let done = replace()?;
+    for (at, before) in links.iter().zip(before) {
+        point_again(at, shared, before);
+    }
+    Ok(done)
+}
+
+/// `at`, where `before` was, pointed at `shared` once that is another file
+/// ([`replacing`]).
+fn point_again(at: &Path, shared: &Path, before: Result<Here, String>) {
+    let own = before == Ok(Here::Own);
     let linked = before.and_then(|before| {
         // One written over in place is still the shared one.
         let now = look(at, shared)?;
@@ -349,7 +364,6 @@ pub(super) fn replacing<T>(at: &Path, shared: &Path, replace: impl FnOnce() -> R
             tracing::warn!("nor could the old one be taken away: {why}");
         }
     }
-    Ok(done)
 }
 
 /// Takes the node's link to `shared` away from `at`, before `shared` itself
@@ -370,6 +384,35 @@ pub(super) fn withdraw(at: &Path, shared: &Path) -> Result<(), String> {
         }
     }
     left
+}
+
+/// What a node stopped part way left beside `at` ([`beside`]) taken away: a
+/// thread's own home read through the gateway keeps no name of a sign-in.
+#[cfg(windows)]
+pub(crate) fn clear_beside(at: &Path) -> Result<(), String> {
+    take_away(&beside(at)?)
+}
+
+/// Forgets what was linked at `at`, taken away since: nothing put there
+/// later is the node's link.
+#[cfg(windows)]
+pub(crate) fn forget(at: &Path) -> Result<(), String> {
+    note(at, &[])
+}
+
+/// Whether the node's link to `shared` is at `at`: the shared file itself,
+/// or one it was before. True too where that cannot be told, for what
+/// replaces or takes back the shared one then takes away what is there. Never
+/// where there is nothing, or something of the harness's own.
+pub(crate) fn is_linked(at: &Path, shared: &Path) -> bool {
+    matches!(look(at, shared), Ok(Here::Shared | Here::Old(_)) | Err(_))
+}
+
+/// Whether the node's link at `at` is to a file that is no longer `shared`,
+/// or that cannot be told.
+#[cfg(windows)]
+pub(super) fn is_old(at: &Path, shared: &Path) -> bool {
+    matches!(look(at, shared), Ok(Here::Old(_)) | Err(_))
 }
 
 // ---------------------------------------------------------------- folders
@@ -457,6 +500,21 @@ pub(super) fn link_to(at: &Path, target: &Path) -> Result<bool, String> {
         Ok(_) => link_file(at, &shared),
         Err(err) if err.kind() == ErrorKind::NotFound => link_file(at, &shared),
         Err(err) => Err(not_followed(&shared, &err)),
+    }
+}
+
+/// `at`, in a thread's own home, made a link to `to`, the same name in the
+/// home that one reads as (its mode's): a junction where `to` is a folder or
+/// the node's junction to one, a hard link where it is a file. As
+/// [`link_to`]: nothing is made where `to` is not there, and never over
+/// something of the harness's own (false).
+#[cfg(windows)]
+pub(super) fn link_apart(at: &Path, to: &Path) -> Result<bool, String> {
+    match std::fs::metadata(to) {
+        Ok(meta) if meta.is_dir() => link_folder(at, to),
+        Ok(_) => link_file(at, to),
+        Err(err) if err.kind() == ErrorKind::NotFound => link_file(at, to),
+        Err(err) => Err(not_followed(to, &err)),
     }
 }
 
@@ -697,7 +755,7 @@ mod tests {
     #[test]
     fn a_file_replaced_while_the_harness_runs_is_there_at_once() {
         let homes = Homes::linked("lease 1");
-        let given = replacing(&homes.at, &homes.shared, || {
+        let given = replacing(std::slice::from_ref(&homes.at), &homes.shared, || {
             // Last written before the old one was: it is by its identity
             // that the link is known, never by its time.
             replace(&homes.shared, "lease 2", 7200);
@@ -712,11 +770,37 @@ mod tests {
         assert!(homes.names().is_empty());
     }
 
+    /// A thread's own home is a second one with a link: each is pointed at
+    /// the new file, and one that has its own is left.
+    #[test]
+    fn a_file_replaced_is_there_in_every_home_that_links_it() {
+        let homes = Homes::linked("lease 1");
+        let apart = |thread: &str| {
+            let at = homes.dir.join(thread).join("auth.json");
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            assert!(link_file(&at, &homes.shared).unwrap());
+            at
+        };
+        let (linked, own) = (apart("thr_a"), apart("thr_b"));
+        replace(&own, "its own", 0);
+        let links = [homes.at.clone(), linked.clone(), own.clone()];
+        replacing(&links, &homes.shared, || {
+            replace(&homes.shared, "lease 2", 7200);
+            Ok(())
+        })
+        .unwrap();
+        assert!(homes.same());
+        assert_eq!([read(&homes.at), read(&linked), read(&own)], ["lease 2", "lease 2", "its own"]);
+        // Taken back: in none of them, but what the harness wrote itself.
+        links.iter().for_each(|at| withdraw(at, &homes.shared).unwrap());
+        assert_eq!([homes.at.exists(), linked.exists(), own.exists()], [false, false, true]);
+    }
+
     #[test]
     fn a_first_sign_in_reaches_a_mode_home_made_before_it() {
         let homes = homes(None);
         assert!(link_file(&homes.at, &homes.shared).unwrap());
-        replacing(&homes.at, &homes.shared, || {
+        replacing(std::slice::from_ref(&homes.at), &homes.shared, || {
             replace(&homes.shared, "granted", 0);
             Ok(())
         })
@@ -727,13 +811,13 @@ mod tests {
     #[test]
     fn replacing_leaves_the_harnesss_own_and_a_failed_write_changes_nothing() {
         let homes = Homes::linked("shared");
-        assert_eq!(replacing(&homes.at, &homes.shared, || Err::<(), _>("full".to_owned())), Err("full".to_owned()));
+        assert_eq!(replacing(std::slice::from_ref(&homes.at), &homes.shared, || Err::<(), _>("full".to_owned())), Err("full".to_owned()));
         assert!(homes.same());
         // Written over in place: still one file.
-        replacing(&homes.at, &homes.shared, || std::fs::write(&homes.shared, "in place").map_err(|err| err.to_string())).unwrap();
+        replacing(std::slice::from_ref(&homes.at), &homes.shared, || std::fs::write(&homes.shared, "in place").map_err(|err| err.to_string())).unwrap();
         assert!(homes.same());
         replace(&homes.at, "renewed", 0);
-        replacing(&homes.at, &homes.shared, || {
+        replacing(std::slice::from_ref(&homes.at), &homes.shared, || {
             replace(&homes.shared, "granted", 0);
             Ok(())
         })
@@ -794,7 +878,7 @@ mod tests {
         // Another file's note never takes their place.
         assert!(note(&homes.at.with_file_name("history.jsonl"), &[identity(&homes.shared).unwrap().unwrap()]).is_err());
         // A grant is written all the same, and said to be; the old one goes.
-        let given = replacing(&homes.at, &homes.shared, || {
+        let given = replacing(std::slice::from_ref(&homes.at), &homes.shared, || {
             replace(&homes.shared, "lease 3", 0);
             Ok(3)
         });

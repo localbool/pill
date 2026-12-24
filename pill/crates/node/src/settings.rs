@@ -69,6 +69,9 @@ use crate::harness_tools::{self, Paths, Target};
 #[cfg(any(windows, test))]
 pub(crate) mod mode_links;
 
+/// The node's notes of the hard links in a folder (`mode_links`, Windows).
+pub(crate) const LINK_NOTES: &str = ".pill-links.json";
+
 /// This node's MCP servers that are on, as the `mcpServers` object. A
 /// command line is split as a shell would; one that cannot be read is left
 /// out.
@@ -1444,7 +1447,7 @@ fn own_dir(dir: &std::path::Path) -> Result<(), String> {
 /// (`mode_links::is_own`), looked at under the grants' write lock, so no
 /// grant replaces or takes away the shared sign-in meanwhile (the lock taken
 /// after [`write_mode_home`]'s own, as [`adopt_account_token`] takes it).
-fn is_own(at: &std::path::Path, shared: &std::path::Path) -> Result<bool, String> {
+pub(crate) fn is_own(at: &std::path::Path, shared: &std::path::Path) -> Result<bool, String> {
     #[cfg(windows)]
     {
         crate::grants::with_write_lock(|| mode_links::is_own(at, shared))
@@ -1497,7 +1500,7 @@ fn names_in(dir: &std::path::Path) -> Result<Vec<String>, String> {
 ///
 /// On Windows a link to a folder is itself removed as a folder is: the link
 /// alone, never what it leads to (`remove_dir`, nothing in it looked at).
-fn remove_entry(at: &std::path::Path) -> Result<(), String> {
+pub(crate) fn remove_entry(at: &std::path::Path) -> Result<(), String> {
     #[cfg(windows)]
     let to_folder = {
         use std::os::windows::fs::MetadataExt;
@@ -1553,17 +1556,45 @@ fn link_to(at: &std::path::Path, target: &std::path::Path) -> Result<bool, Strin
     crate::grants::with_write_lock(|| mode_links::link_to(at, target))
 }
 
-/// Where the home of `home`'s runs on their own account has its link to the
-/// shared file `shared`, if that is a sign-in linked there and the home is
-/// made: its folders its own, never links.
+/// A link at `at`, in a thread's own home, to `to`, the same name in the
+/// home it reads as (`mode_links::link_apart`). Under the grants' write
+/// lock, as [`is_own`] is.
+#[cfg(windows)]
+pub(crate) fn link_apart(at: &std::path::Path, to: &std::path::Path) -> Result<bool, String> {
+    crate::grants::with_write_lock(|| mode_links::link_apart(at, to))
+}
+
+/// Every hard link the node made to the shared file `shared` of the
+/// harness's `home`, where that is a sign-in: its account's mode home's
+/// ([`account_link`]; Muse has none) and those of the threads' own homes over it
+/// ([`harness_tools::sign_in_links`]). With them, why any could not be
+/// looked for.
 #[cfg(any(windows, test))]
-fn account_link(home: &std::path::Path, shared: &std::path::Path) -> Option<PathBuf> {
+pub(crate) fn sign_in_links(paths: &Paths, home: &std::path::Path, shared: &std::path::Path) -> (Vec<PathBuf>, Vec<String>) {
+    let Some(sign_in) = sign_in_of(home, shared) else { return (Vec::new(), Vec::new()) };
+    let (mut links, failed) = harness_tools::sign_in_links(paths, home, shared, &sign_in);
+    links.extend(account_link(home, shared));
+    (links, failed)
+}
+
+/// Which sign-in of the harness's `home` the file `shared` is, by its path
+/// there; none where it is no sign-in.
+#[cfg(any(windows, test))]
+fn sign_in_of(home: &std::path::Path, shared: &std::path::Path) -> Option<PathBuf> {
     // In any letter case, the home's own path too (a grant's note keeps the
     // path it was written under): Windows opens the same file by each.
     let parts = |path: &std::path::Path| path.components().map(|part| part.as_os_str().to_ascii_lowercase()).collect::<Vec<_>>();
     let (within, shared) = (parts(home), parts(shared));
     let rel = shared.strip_prefix(within.as_slice())?;
-    let rel = [PathBuf::from(CODEX_SIGN_IN[0]), std::path::Path::new(ANTIGRAVITY_ACP).join(ANTIGRAVITY_TOKEN)].into_iter().find(|sign_in| parts(sign_in) == rel)?;
+    [PathBuf::from(CODEX_SIGN_IN[0]), std::path::Path::new(ANTIGRAVITY_ACP).join(ANTIGRAVITY_TOKEN), PathBuf::from(crate::grants::MUSE_AUTH)].into_iter().find(|sign_in| parts(sign_in) == rel)
+}
+
+/// Where the home of `home`'s runs on their own account has its link to the
+/// shared file `shared`, if that is a sign-in linked there and the home is
+/// made: its folders its own, never links.
+#[cfg(any(windows, test))]
+fn account_link(home: &std::path::Path, shared: &std::path::Path) -> Option<PathBuf> {
+    let rel = sign_in_of(home, shared)?;
     let at = home.join(MODE_HOMES).join(RunAuth::Account.as_str()).join(rel);
     let real = |dir: &std::path::Path| std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir() && !pill_platform::sealed_root::is_link(&meta));
     at.ancestors().skip(1).take_while(|dir| *dir != home).all(real).then_some(at)
@@ -1572,29 +1603,62 @@ fn account_link(home: &std::path::Path, shared: &std::path::Path) -> Option<Path
 /// Runs `replace`, which puts another file in the place of `shared`, a file
 /// of the harness's `home`. A mode's home reads a shared sign-in through a
 /// symbolic link, which leads to the new one at once; on Windows its hard
-/// link is pointed at the new one here (`mode_links::replacing`), so a
-/// harness already running never goes on with the one before. Under the
-/// grants' write lock where `shared` is a sign-in.
-pub(crate) fn replace_shared<T>(home: &std::path::Path, shared: &std::path::Path, replace: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+/// link, and that of each thread's own home, is pointed at the new one here
+/// (`mode_links::replacing`), so a harness already running never goes on
+/// with the one before. Under the grants' write lock where `shared` is a
+/// sign-in.
+pub(crate) fn replace_shared<T>(paths: &Paths, home: &std::path::Path, shared: &std::path::Path, replace: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     #[cfg(windows)]
-    if let Some(at) = account_link(home, shared) {
-        return mode_links::replacing(&at, shared, replace);
+    {
+        let (links, failed) = sign_in_links(paths, home, shared);
+        for why in failed {
+            tracing::warn!("a sign-in's links could not all be looked for: one from before may be left until its thread's next run: {why}");
+        }
+        mode_links::replacing(&links, shared, replace)
     }
-    let _ = (home, shared);
-    replace()
+    #[cfg(not(windows))]
+    {
+        let _ = (paths, home, shared);
+        replace()
+    }
 }
 
 /// Before `shared`, a file of the harness's `home`, is taken away: a mode's
 /// home's symbolic link to it then leads nowhere; on Windows its hard link,
-/// which would keep a sign-in that was taken back, is taken away here
-/// (`mode_links::withdraw`). Under the grants' write lock.
-pub(crate) fn unlink_shared(home: &std::path::Path, shared: &std::path::Path) -> Result<(), String> {
+/// and that of each thread's own home, which would keep a sign-in that was
+/// taken back, is taken away here (`mode_links::withdraw`): every one that
+/// can be, whatever comes of another. An error where one is left, or could
+/// not be looked for. Under the grants' write lock.
+pub(crate) fn unlink_shared(paths: &Paths, home: &std::path::Path, shared: &std::path::Path) -> Result<(), String> {
     #[cfg(windows)]
-    if let Some(at) = account_link(home, shared) {
-        return mode_links::withdraw(&at, shared);
+    {
+        let (links, mut failed) = sign_in_links(paths, home, shared);
+        failed.extend(links.iter().filter_map(|at| mode_links::withdraw(at, shared).err()));
+        if failed.is_empty() { Ok(()) } else { Err(failed.join("; ")) }
     }
-    let _ = (home, shared);
-    Ok(())
+    #[cfg(not(windows))]
+    {
+        let _ = (paths, home, shared);
+        Ok(())
+    }
+}
+
+/// Once a sign-in taken back is replaced by the one before it: an error
+/// where a link to the one taken back is left in a home ([`replace_shared`]
+/// only says so in the log), or could not be looked for, so the take-back
+/// is tried again. Windows' alone. Under the grants' write lock.
+pub(crate) fn none_left_of_before(paths: &Paths, home: &std::path::Path, shared: &std::path::Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let (links, mut failed) = sign_in_links(paths, home, shared);
+        failed.extend(links.iter().filter(|at| mode_links::is_old(at, shared)).map(|at| format!("{}: still the sign-in that was taken back", at.display())));
+        if failed.is_empty() { Ok(()) } else { Err(failed.join("; ")) }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (paths, home, shared);
+        Ok(())
+    }
 }
 
 /// A sign-in agy wrote of its own at `at` (a file, where a link to the
@@ -1659,7 +1723,8 @@ pub(crate) fn adopt_account_token(paths: &Paths, harness: &str, shared_rel: &str
         }
         OsStorage.make_file_private(at).map_err(|err| format!("{}: {err}", at.display()))?;
         private_dir(&shared_dir)?;
-        if std::fs::rename(at, &shared).is_err() {
+        // Every other home that links the one before is given this one.
+        if replace_shared(paths, &home, &shared, || std::fs::rename(at, &shared).map_err(|err| err.to_string())).is_err() {
             // Another disk: written beside the shared one and moved onto it.
             let body = std::fs::read_to_string(at).map_err(|err| format!("{}: {err}", at.display()))?;
             crate::grants::write_private(paths, &home, &shared, &body)?;

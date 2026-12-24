@@ -972,6 +972,10 @@ pub fn is_pill_top_file(name: &str) -> bool {
 /// sandboxes.
 const THREADS_FOLDERS: [&str; 2] = ["threads", pill_proto::sandbox_jobs::SANDBOX_PACKS_DIR];
 
+/// In a thread's own folder, the homes its harnesses run in, a sign-in among
+/// what is in them: walled from every agent, those that see the thread too.
+const THREAD_OVERLAYS: &str = pill_proto::node_files::THREAD_OVERLAYS;
+
 /// What a path is to an agent's read held to [`Walls`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Verdict {
@@ -992,7 +996,9 @@ enum Verdict {
 /// `~/.pill`, `PILL_HUB_DATA`...) is as if it were not there, but for the
 /// own folders of the threads it may see (`<data>/threads/<thread>`,
 /// `<data>/sandbox-packs/<thread>`), and a listing of those two folders,
-/// which leaves out every other thread's. Pill's record files are never
+/// which leaves out every other thread's. In a thread's own folder the homes
+/// of its harnesses ([`THREAD_OVERLAYS`]) are walled all the same: a sign-in
+/// is linked into them, on Windows by a hard link. Pill's record files are never
 /// read, wherever a link to one lies.
 ///
 /// Held twice over: by the path a read resolves to, as its parts are named
@@ -1401,7 +1407,8 @@ impl Walls {
         }
         for folder in &self.folders {
             if parts.len() > folder.len() && parts.starts_with(folder) {
-                return if self.allowed.contains(&parts[folder.len()]) { Verdict::Open } else { Verdict::Walled };
+                let overlays = parts.get(folder.len() + 1).is_some_and(|name| name == THREAD_OVERLAYS);
+                return if self.allowed.contains(&parts[folder.len()]) && !overlays { Verdict::Open } else { Verdict::Walled };
             }
             if parts == *folder {
                 return Verdict::ThreadsParent;
@@ -1473,9 +1480,23 @@ impl Walls {
                 state
             }
         };
+        // What a thread's harnesses' homes are, by whatever name they are
+        // reached: looked up in the thread's own folder as it is entered.
+        let overlays_in = |own: &OwnedFd| -> std::io::Result<Option<(u64, u64)>> {
+            let Ok(name) = CString::new(THREAD_OVERLAYS) else { return Ok(None) };
+            // SAFETY: a zeroed `stat` is a valid value to fill.
+            let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+            // SAFETY: an open folder's descriptor, a name in a live C string and a `stat` to fill.
+            if unsafe { libc::fstatat(own.as_raw_fd(), name.as_ptr(), &mut stat, libc::AT_SYMLINK_NOFOLLOW) } == 0 {
+                return Ok(Some((stat.st_dev as u64, stat.st_ino as u64)));
+            }
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::NotFound { Ok(None) } else { Err(err) }
+        };
         let Ok(top) = CString::new("/") else { return Ok(Verdict::Walled) };
         let mut folder = open_at(None, &top)?;
         let mut state = step(Verdict::Open, stat_of(&folder)?, std::ffi::OsStr::new("/"));
+        let mut overlays = None;
         let (dirs, last) = match (file, names.split_last()) {
             (true, Some((last, dirs))) => (dirs, Some(*last)),
             (true, None) => return Ok(Verdict::Walled),
@@ -1484,7 +1505,12 @@ impl Walls {
         for name in dirs {
             let Ok(named) = CString::new(name.as_bytes()) else { return Ok(Verdict::Walled) };
             let next = open_at(Some(&folder), &named)?;
-            state = step(state, stat_of(&next)?, name);
+            let (id, from) = (stat_of(&next)?, state);
+            if overlays == Some(id) {
+                return Ok(Verdict::Walled);
+            }
+            state = step(state, id, name);
+            overlays = if from == Verdict::ThreadsParent && state == Verdict::Open { overlays_in(&next)? } else { None };
             folder = next;
         }
         if let Some(last) = last {
@@ -1532,8 +1558,17 @@ impl Walls {
                 state
             }
         };
+        // As on Unix: what a thread's harnesses' homes are, by any name.
+        let overlays_in = |own: &at::Dir| -> std::io::Result<Option<WallId>> {
+            match at::stat(own, OsStr::new(THREAD_OVERLAYS)) {
+                Ok(now) => Ok(Some(now.identity)),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(err) => Err(err),
+            }
+        };
         let mut folder = at::open_drive_root(letter)?;
         let mut state = step(Verdict::Open, at::fstat(&folder)?.identity, "\\");
+        let mut overlays = None;
         let (dirs, last) = match (file, names.split_last()) {
             (true, Some((last, dirs))) => (dirs, Some(*last)),
             (true, None) => return Ok(Verdict::Walled),
@@ -1541,7 +1576,12 @@ impl Walls {
         };
         for name in dirs {
             let next = at::pass_dir(&folder, OsStr::new(name))?;
-            state = step(state, at::fstat(&next)?.identity, name);
+            let (id, from) = (at::fstat(&next)?.identity, state);
+            if overlays == Some(id) {
+                return Ok(Verdict::Walled);
+            }
+            state = step(state, id, name);
+            overlays = if from == Verdict::ThreadsParent && state == Verdict::Open { overlays_in(&next)? } else { None };
             folder = next;
         }
         if let Some(last) = last {

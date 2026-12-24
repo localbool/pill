@@ -924,9 +924,23 @@ impl CleanConfig {
                 skipped.push(*name);
                 continue;
             }
+            // `<data>/homes/<muse>/xdg/config`: on Windows the threads' own
+            // configuration folders link the login by hard links, which
+            // are pointed at the new one, or go with it.
+            let muse = self.real.ancestors().nth(2).unwrap_or(&self.real);
+            let paths = Paths::new(muse.ancestors().nth(2).unwrap_or(muse));
+            let said = |why: std::io::Error| why.to_string();
             let carried = match now {
-                Some(body) => make_private_dir(&self.real.join("muse")).and_then(|()| replace_private(&home, &body)),
-                None => std::fs::remove_file(&home).or_else(|why| if why.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(why) }),
+                Some(body) => make_private_dir(&self.real.join("muse")).map_err(said).and_then(|()| crate::settings::replace_shared(&paths, muse, &home, || replace_private(&home, &body).map_err(said))),
+                None => {
+                    // The login itself goes whatever comes of its links.
+                    let _ = crate::settings::unlink_shared(&paths, muse, &home);
+                    let gone = std::fs::remove_file(&home).or_else(|why| if why.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(why) }).map_err(said);
+                    // Again now it is gone: `pill-node sign-in` runs beside
+                    // the node, whose lock is its own, and a run it began in
+                    // between may have linked the login once more.
+                    gone.and(crate::settings::unlink_shared(&paths, muse, &home))
+                }
             };
             if let Err(why) = carried {
                 failed.push(format!("{name}: {why}"));

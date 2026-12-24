@@ -1993,8 +1993,9 @@ fn measure_dir(path: &Path) -> Measured {
 
 fn measure_walk(path: &Path, stop_at_git: bool) -> Measured {
     let mut measured = Measured { bytes: 0, newest: SystemTime::UNIX_EPOCH, linked: false, git: false };
-    let mut stack = vec![(path.to_path_buf(), 0usize)];
-    while let Some((at, depth)) = stack.pop() {
+    let mut stack = vec![(path.to_path_buf(), 0usize, false)];
+    while let Some((at, depth, in_overlay)) = stack.pop() {
+        let in_overlay = in_overlay || (depth == 1 && at.file_name().is_some_and(|name| name == crate::harness_tools::HUB_OVERLAYS));
         let Ok(meta) = at.symlink_metadata() else { continue };
         if depth > 0 {
             let name = at.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
@@ -2006,14 +2007,16 @@ fn measure_walk(path: &Path, stop_at_git: bool) -> Measured {
             }
         }
         // One that cannot say when it changed is taken as changed now.
-        measured.newest = measured.newest.max(meta.modified().unwrap_or_else(|_| SystemTime::now()));
+        if !(in_overlay && nodes_own_time(&at, &meta)) {
+            measured.newest = measured.newest.max(meta.modified().unwrap_or_else(|_| SystemTime::now()));
+        }
         if meta.file_type().is_symlink() {
             continue;
         }
         if meta.is_dir() {
             let Ok(entries) = std::fs::read_dir(&at) else { continue };
             for entry in entries.flatten() {
-                stack.push((entry.path(), depth + 1));
+                stack.push((entry.path(), depth + 1, in_overlay));
             }
         } else {
             measured.bytes += meta.len();
@@ -2093,6 +2096,57 @@ fn writable(dir: &Path) -> bool {
 #[cfg(not(unix))]
 fn writable(_: &Path) -> bool {
     true
+}
+
+/// Whether what `at` in a harness's home of a thread's own says of when it
+/// was written is the node's or the shared home's, never the thread's: on
+/// Windows a sign-in or settings are hard links there, with the shared
+/// file's own time, and each renewal of one writes the node's notes of them
+/// anew, and so the folder they are in. Else a home nobody uses would never
+/// look unused.
+fn nodes_own_time(at: &Path, meta: &std::fs::Metadata) -> bool {
+    if meta.is_dir() {
+        return at.join(crate::settings::LINK_NOTES).symlink_metadata().is_ok();
+    }
+    let linked = || {
+        #[cfg(windows)]
+        {
+            std::fs::File::open(at).and_then(|file| pill_platform::sealed_root::FileIdentity::links(&file)).is_ok_and(|links| links > 1)
+        }
+        #[cfg(not(windows))]
+        {
+            hard_linked(meta)
+        }
+    };
+    at.file_name().is_some_and(|name| name == crate::settings::LINK_NOTES) || (meta.is_file() && linked())
+}
+
+/// [`measure_at`] of a harness's home apart: its bytes, and the newest time
+/// that is the thread's ([`nodes_own_time`]).
+fn measure_overlay_at(dir: &crate::harness_tools::at::Dir, depth: usize) -> (u64, SystemTime) {
+    use crate::harness_tools::at;
+    let noted = std::ffi::OsStr::new(crate::settings::LINK_NOTES);
+    let own = if at::stat(dir, noted).is_ok() { None } else { at::fstat(dir).ok().and_then(|now| now.modified) };
+    let mut found = (0u64, own.unwrap_or(SystemTime::UNIX_EPOCH));
+    for name in at::names(dir).unwrap_or_default() {
+        let Ok(now) = at::stat(dir, &name) else { continue };
+        match now.kind {
+            at::Kind::File => {
+                found.0 += now.len;
+                if name != noted && now.links < 2 {
+                    found.1 = found.1.max(now.modified.unwrap_or(SystemTime::UNIX_EPOCH));
+                }
+            }
+            at::Kind::Dir if depth > 0 => {
+                if let Ok(inner) = at::open_dir(dir, &name) {
+                    let (bytes, newest) = measure_overlay_at(&inner, depth - 1);
+                    found = (found.0 + bytes, found.1.max(newest));
+                }
+            }
+            _ => {}
+        }
+    }
+    found
 }
 
 #[cfg(unix)]
@@ -2588,8 +2642,7 @@ fn sweep_overlays_apart(host: &impl Host, config: &Config, now: SystemTime, mode
         // Written lately: its own times, never through a link.
         let (bytes, newest) = if here.kind == at::Kind::Dir {
             let Ok(inside) = at::open_dir(&held, &name) else { continue };
-            let (bytes, newest, _) = measure_at(&inside, MEASURE_DEPTH);
-            (bytes, newest)
+            measure_overlay_at(&inside, MEASURE_DEPTH)
         } else {
             (here.len, here.modified.unwrap_or(SystemTime::UNIX_EPOCH))
         };

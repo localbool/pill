@@ -977,6 +977,61 @@ fn a_sealed_threads_folder_is_read_as_if_it_were_not_there() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A harness's home in a thread's own folder, a sign-in of the node's linked
+/// into it by a hard link as Windows has it: an agent that sees the thread
+/// never reads, lists, searches or writes there, by any name for it; the
+/// member does, and the rest of the folder is the agent's as before.
+#[test]
+fn a_sign_in_linked_into_a_threads_own_folder_is_walled_from_every_agent() {
+    let (data, root) = walled_state("walls-overlays");
+    let own = data.join("threads").join(WALL_OPEN);
+    let acp = own.join(".pill-overlays").join("gemini-home").join("antigravity-acp");
+    let shared = data.join("homes").join("antigravity").join("acp_token.json");
+    for dir in [acp.as_path(), shared.parent().unwrap()] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(&shared, "a made-up sign-in").unwrap();
+    let linked = acp.join("acp_token.json");
+    std::fs::hard_link(&shared, &linked).unwrap();
+    // One the harness wrote itself, as an old link is: a file of its own.
+    std::fs::write(acp.join("own.json"), "a made-up sign-in").unwrap();
+    let walls = Walls::of(&data, &[WALL_OPEN.to_owned()]);
+    let shouted = own.join(".PILL-Overlays").join("gemini-home").join("antigravity-acp").join("acp_token.json");
+    for path in [&shared, &linked, &acp.join("own.json"), &shouted] {
+        let piece = walled_read(path, Some(&walls));
+        assert_eq!((piece.error.unwrap(), piece.text), (missing_words(path), None), "{}", path.display());
+    }
+    assert_eq!(walled_read(&linked, None).text.as_deref(), Some("a made-up sign-in"), "the member's own read");
+    // By what the folder is, whatever it is named by.
+    #[cfg(any(unix, windows))]
+    {
+        for (path, file, said) in [(linked.clone(), true, Verdict::Walled), (own.join(".pill-overlays"), false, Verdict::Walled), (own.join("notes.txt"), true, Verdict::Open), (own.clone(), false, Verdict::Open)] {
+            assert_eq!(walls.by_identity(&std::fs::canonicalize(&path).unwrap(), file).unwrap(), said, "{}", path.display());
+        }
+    }
+    // Listed nowhere, at one level or several.
+    let names = |page: FolderPage| page.entries.into_iter().map(|entry| entry.name).collect::<Vec<_>>();
+    assert_eq!(names(walled_list(&own, None, None, Some(&walls))), ["notes.txt"]);
+    assert!(names(walled_list(&own, None, None, None)).contains(&".pill-overlays".to_owned()), "the member's own listing");
+    for folder in [own.join(".pill-overlays"), acp.clone()] {
+        assert_eq!(walled_list(&folder, None, None, Some(&walls)).error.unwrap(), missing_words(&folder));
+    }
+    assert_eq!(names(tree_list(&own, 5, |order| order.include_hidden = Some(true), Some(&walls))), ["notes.txt"]);
+    // Never searched, by contents or names, from its folder or in it.
+    for (what, query) in [(SearchWhat::Contents, "made-up"), (SearchWhat::Names, "json")] {
+        let (found, _) = unrestricted_search(&own, query, what, Some(&walls), |_| {});
+        assert!(found.is_empty(), "{found:?}");
+        let (found, end) = unrestricted_search(&acp, query, what, Some(&walls), |_| {});
+        assert!(found.is_empty() && end.error.is_some(), "{found:?} {end:?}");
+    }
+    // A read or a write held to the thread's own folder: the same.
+    let places = Places::in_state(&[], Some(&own), Some(&data.join("threads"))).unwrap();
+    assert!(places.inside(&text(&linked)).is_err() && places.inside(&text(&own.join("notes.txt"))).is_ok());
+    assert!(write::target_in(&places, &text(&linked)).is_err() && write::target_in(&places, &text(&acp.join("new.json"))).is_err());
+    assert!(write::target_in(&places, &text(&own.join("new.txt"))).is_ok());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// N1-A: the node's record and the files beside it are never read for an
 /// agent, whichever thread it may see; the member reads them.
 #[test]

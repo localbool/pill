@@ -61,11 +61,18 @@ pub const BROAD: &[&str] = &[
     "/sbin", "/opt", "/volumes", "/system/volumes", "/mnt", "/srv", "/applications",
 ];
 
+/// The folder in a thread's own folder where a node keeps the homes it makes
+/// for the thread's harnesses. A harness's sign-in is linked into them: on
+/// Windows by a hard link, which looks like any file of the thread's and
+/// leads nowhere to be told by, so the folder is held whole.
+pub const THREAD_OVERLAYS: &str = ".pill-overlays";
+
 /// Folders and files that hold secrets, by the names they go by inside
-/// any folder: keys, cloud logins, the harnesses' and Git's sign-ins,
+/// any folder: a thread's harnesses' homes, keys, cloud logins, the harnesses' and Git's sign-ins,
 /// keychains and Pill's own state. A path that reaches into one is never a
 /// task's, wherever it sits.
 pub const SECRET_FOLDERS: &[&[&str]] = &[
+    &[THREAD_OVERLAYS],
     &[".ssh"],
     &[".gnupg"],
     &[".aws"],
@@ -2124,8 +2131,12 @@ mod tests {
             assert!(path_is_secret(bad), "{bad:?} is not secret");
             assert!(task_paths_ok(&[bad.to_owned()]).is_err(), "{bad:?} was let through");
         }
+        // A thread's harnesses' homes, in any letters, by either slash.
+        for bad in [".pill-overlays", ".pill-overlays/gemini-home/antigravity-acp/acp_token.json", "x/.PILL-Overlays/xdg-config", ".pill-overlays\\xdg-config\\muse\\auth.json"] {
+            assert!(path_is_secret(bad), "{bad:?} is not secret");
+        }
         // Their neighbours are not.
-        for fine in ["/Users/ana/work/film/.git", "/Users/ana/work/film/.git/objects", "~/.config/systemd", "/Users/ana/work/hooks", "~/work/LaunchAgents"] {
+        for fine in [".pill-skills/a/SKILL.md", ".pill-overlays-notes/a.txt", "/Users/ana/work/film/.git", "/Users/ana/work/film/.git/objects", "~/.config/systemd", "/Users/ana/work/hooks", "~/work/LaunchAgents"] {
             assert!(!path_is_secret(fine), "{fine:?} is secret");
         }
     }

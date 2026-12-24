@@ -930,11 +930,11 @@ fn object_of(path: &Path, text: Option<&str>) -> Result<Map<String, Value>, Stri
 
 fn put_back(paths: &Paths, home: &Path, path: &Path, kept: &Kept) -> Result<(), String> {
     match kept {
-        Kept::File { body: Some(body) } => write_private(paths, home, path, body).map(|_| ()),
+        Kept::File { body: Some(body) } => write_private(paths, home, path, body).and_then(|_| crate::settings::none_left_of_before(paths, home, path)),
         Kept::File { body: None } => {
             // First, so nothing of it is left under another name; the file
             // itself goes whatever came of that.
-            let unlinked = crate::settings::unlink_shared(home, path);
+            let unlinked = crate::settings::unlink_shared(paths, home, path);
             match std::fs::remove_file(path) {
                 Ok(()) => unlinked,
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => unlinked,
@@ -952,7 +952,7 @@ fn put_back(paths: &Paths, home: &Path, path: &Path, kept: &Kept) -> Result<(), 
                 Some(value) => object.insert(key.clone(), value.clone()),
                 None => object.remove(key),
             };
-            write_private(paths, home, path, &format!("{:#}\n", Value::Object(object))).map(|_| ())
+            write_private(paths, home, path, &format!("{:#}\n", Value::Object(object))).and_then(|_| crate::settings::none_left_of_before(paths, home, path))
         }
     }
 }
@@ -968,7 +968,7 @@ pub(crate) fn write_private(paths: &Paths, root: &Path, path: &Path, body: &str)
     let dir = writable_dir(paths, root, path)?;
     if private_file(path) && std::fs::read(path).is_ok_and(|now| now == body.as_bytes()) {
         // Nothing to write, but a link to one before it is put right.
-        return crate::settings::replace_shared(root, path, || Ok(false));
+        return crate::settings::replace_shared(paths, root, path, || Ok(false));
     }
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let beside = dir.join(format!(".{name}.{}.{}.{}", std::process::id(), crate::node::now_ms(), BESIDE.fetch_add(1, Ordering::Relaxed)));
@@ -978,7 +978,7 @@ pub(crate) fn write_private(paths: &Paths, root: &Path, path: &Path, body: &str)
         drop(file);
         // Synced, then moved onto `path` in one step (its folder synced
         // after); a private file never takes a looser list on the way.
-        crate::settings::replace_shared(root, path, || OsStorage.replace_atomic(&beside, path).map_err(|err| format!("{}: {err}", path.display())))
+        crate::settings::replace_shared(paths, root, path, || OsStorage.replace_atomic(&beside, path).map_err(|err| format!("{}: {err}", path.display())))
     })();
     if written.is_err() {
         let _ = std::fs::remove_file(&beside);
@@ -1411,7 +1411,7 @@ pub fn active_turn_grant(chat: &str) -> Option<TurnGrant> {
 static MINTED_ON: Mutex<BTreeMap<String, TurnGrant>> = Mutex::new(BTreeMap::new());
 
 /// Where Muse Code keeps its stored key, in its home.
-const MUSE_AUTH: &str = "xdg/config/muse/auth.json";
+pub(crate) const MUSE_AUTH: &str = "xdg/config/muse/auth.json";
 
 /// Notes, as a turn of `chat` on `harness` is about to begin, the hub grant
 /// of a minted key it runs on (Muse Code's): the grant's account and the

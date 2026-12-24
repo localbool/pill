@@ -767,6 +767,32 @@ fn codex_homes_apart_of_threads_gone_are_swept_never_through_their_links() {
     assert!(sessions.join("2026/12/18/rollout.jsonl").is_file(), "never followed into the sessions");
 }
 
+/// A sign-in renewed just now in a home apart of a thread gone, a hard link
+/// as Windows has it, and the node's note of it, keep nothing.
+#[test]
+fn a_renewed_sign_in_keeps_no_home_apart_of_a_thread_gone() {
+    let mut ids = IdGen::new();
+    let fake = Fake::new("codex-overlays-linked");
+    fake.thread(&mut ids, "codex");
+    let shared = fake.data.join("homes/codex/auth.json");
+    write(&shared, 10);
+    let root = fake.data.join(crate::harness_tools::CODEX_OVERLAYS);
+    let now = SystemTime::now();
+    let (idle, used) = ("thr_01JD00000000000000000000ZY", "thr_01JD00000000000000000000ZZ");
+    for thread in [idle, used] {
+        let slot = root.join(thread).join("codex-account");
+        write(&slot.join("config.toml"), 10);
+        age_tree(&root.join(thread), now - 3 * DAY);
+        std::fs::hard_link(&shared, slot.join("auth.json")).unwrap();
+        write(&slot.join(crate::settings::LINK_NOTES), 10);
+    }
+    write(&root.join(used).join("codex-account/history.jsonl"), 10);
+    sweep(&fake, &config(), now);
+    assert!(root.join(idle).symlink_metadata().is_err(), "nothing of the thread's own is new");
+    assert!(root.join(used).join("codex-account/history.jsonl").is_file(), "Codex wrote in it just now");
+    assert!(shared.is_file());
+}
+
 /// A thread gone keeps its folder of Codex homes apart while anything in a
 /// `<thread>/<slot>` home was written within the grace, however old the
 /// folders above it; past the grace it goes, the link to its mode home's
@@ -3127,13 +3153,27 @@ fn an_idle_open_threads_folder_goes_only_with_nothing_but_what_the_node_makes_ag
     // Idle in the store, but written in lately.
     let written = open(&fake, &mut ids, 20 * DAY, &[".pill/x"]);
     write(&Path::new(&written.folder).join(".pill/new"), 10);
+    // A sign-in renewed just now, linked into a harness's home of an idle
+    // thread's as Windows links it, and noted: no use of the thread's. What
+    // its harness wrote there itself is.
+    let shared = fake.data.join("homes/shared-sign-in");
+    write(&shared, 10);
+    let linked = open(&fake, &mut ids, 20 * DAY, &[".pill-overlays/xdg-config/muse/settings.json"]);
+    let harness_wrote = open(&fake, &mut ids, 20 * DAY, &[".pill-overlays/xdg-config/muse/settings.json"]);
+    for row in [&linked, &harness_wrote] {
+        let muse = Path::new(&row.folder).join(".pill-overlays/xdg-config/muse");
+        std::fs::hard_link(&shared, muse.join("auth.json")).unwrap();
+        write(&muse.join(crate::settings::LINK_NOTES), 10);
+    }
+    write(&Path::new(&harness_wrote.folder).join(".pill-overlays/xdg-config/muse/state.json"), 10);
 
     let off = Config { open_empty_dir_keep: Duration::ZERO, ..config() };
     assert_eq!(sweep(&fake, &off, now).thread_dirs, 0);
     let swept = sweep(&fake, &config(), now);
-    assert_eq!((swept.thread_dirs, swept.errors), (1, 0), "{swept:?}");
+    assert_eq!((swept.thread_dirs, swept.errors), (2, 0), "{swept:?}");
     assert!(!Path::new(&dots.folder).exists(), "nothing but dot entries: taken");
-    for kept in [&mine, &deep, &repo, &lately, &followed, &busy, &draining, &written, &env_file, &github, &cache] {
+    assert!(!Path::new(&linked.folder).exists() && shared.is_file(), "a sign-in renewed in it is no use of it, and stays itself");
+    for kept in [&mine, &deep, &repo, &lately, &followed, &busy, &draining, &written, &harness_wrote, &env_file, &github, &cache] {
         assert!(Path::new(&kept.folder).exists(), "{} stays", kept.folder);
     }
     assert!(Path::new(&env_file.folder).join(".env").exists() && Path::new(&github.folder).join(".github/workflows/ci.yml").exists());

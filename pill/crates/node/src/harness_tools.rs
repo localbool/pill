@@ -3339,8 +3339,10 @@ pub const HUB_SKILLS_OWN: &str = ".pill-skills";
 /// Beside [`HUB_SKILLS_OWN`], the homes of a thread's own the node makes
 /// for a harness that reads its skills from its configuration (Antigravity,
 /// Muse: [`hub_skills_env`]), the skills in each: never given to Claude
-/// Code's `--add-dir`, never shared into an Isolated VM.
-pub const HUB_OVERLAYS: &str = ".pill-overlays";
+/// Code's `--add-dir`, never shared into an Isolated VM, and never read,
+/// listed, searched or written for an agent (`pill_files::Walls`): a
+/// harness's sign-in is linked into them.
+pub const HUB_OVERLAYS: &str = pill_proto::node_files::THREAD_OVERLAYS;
 
 /// Beside [`HUB_SKILLS_OWN`], what the node laid out of the hub's skills
 /// for the thread, and where ([`put_hub_skills`]): the thread's alone,
@@ -3473,72 +3475,142 @@ const XDG_LINKS: [(&str, Through); 4] = [("git", Through::Link), ("muse/auth.jso
 /// `own` folders (made, `0700`; a link in the place of one, taken away
 /// first, never followed), each of `links` a link to the same path in
 /// `shared` (that may not be there yet: the harness's sign-in written
-/// later is read through it). A link there that leads elsewhere is made
+/// later is read through it; on Windows, by the next run:
+/// `overlay_link`). A link there that leads elsewhere is made
 /// again; a file of the overlay's own in the place of a [`Through::File`]
 /// is moved into `shared` or let go, and the link made again; anything
 /// else in a link's place is left alone, warned of. Blocking.
-fn overlay(shared: &Path, overlay: &Path, own: &[&str], links: &[(&str, Through)]) -> Result<(), String> {
+fn overlay(paths: &Paths, shared: &Path, overlay: &Path, own: &[&str], links: &[(&str, Through)]) -> Result<(), String> {
     for dir in std::iter::once("").chain(own.iter().copied()) {
         let at = overlay.join(dir);
         if std::fs::symlink_metadata(&at).is_ok_and(|meta| meta.file_type().is_symlink()) {
-            std::fs::remove_file(&at).map_err(io(&at))?;
+            crate::settings::remove_entry(&at)?;
         }
         std::fs::create_dir_all(&at).map_err(io(&at))?;
         sealed_root::set_path_mode(&at, 0o700).map_err(io(&at))?;
     }
     for &(link, through) in links {
-        let (at, to) = (overlay.join(link), shared.join(link));
-        match std::fs::symlink_metadata(&at) {
-            Ok(meta) if meta.file_type().is_symlink() => {
-                if std::fs::read_link(&at).is_ok_and(|now| now == to) {
-                    continue;
-                }
-                std::fs::remove_file(&at).map_err(io(&at))?;
-            }
-            Ok(meta) if meta.is_file() && matches!(through, Through::File) => adopt(&at, &to, &meta)?,
-            Ok(_) => {
-                if warn_anew(&format!("overlay not a link:{}", at.display()), String::new()) {
-                    tracing::warn!(at = %at.display(), "not a link of the node's: left alone");
-                }
-                continue;
-            }
-            Err(_) => {}
-        }
-        sealed_root::make_link(&to, &at).map_err(io(&at))?;
+        overlay_link(paths, &overlay.join(link), &shared.join(link), through)?;
     }
     Ok(())
 }
 
-/// A file the harness wrote anew in an overlay (`at`, `meta`) where the
+/// One link of [`overlay`]'s: `at`, to `to` in the shared home. Blocking.
+#[cfg(not(windows))]
+fn overlay_link(paths: &Paths, at: &Path, to: &Path, through: Through) -> Result<(), String> {
+    match std::fs::symlink_metadata(at) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            if std::fs::read_link(at).is_ok_and(|now| now == to) {
+                return Ok(());
+            }
+            std::fs::remove_file(at).map_err(io(at))?;
+        }
+        Ok(meta) if meta.is_file() && matches!(through, Through::File) => adopt(paths, at, to)?,
+        Ok(_) => {
+            warn_not_a_link(at);
+            return Ok(());
+        }
+        Err(_) => {}
+    }
+    sealed_root::make_link(to, at).map_err(io(at))
+}
+
+/// One link of [`overlay`]'s on Windows, where an ordinary person may make
+/// no symbolic link: a junction to a folder, a hard link to a file
+/// (`crate::settings::link_apart`). A hard link looks like a file of the
+/// harness's own, so which it is is told by its identity
+/// ([`crate::settings::is_own`]). A file not in the shared home yet has no
+/// link until the run after it is written there. Blocking.
+#[cfg(windows)]
+fn overlay_link(paths: &Paths, at: &Path, to: &Path, through: Through) -> Result<(), String> {
+    if crate::settings::is_own(at, to)? {
+        match std::fs::symlink_metadata(at) {
+            Ok(meta) if meta.is_file() && matches!(through, Through::File) => adopt(paths, at, to)?,
+            Ok(_) => {
+                warn_not_a_link(at);
+                return Ok(());
+            }
+            Err(_) => {}
+        }
+    }
+    if !crate::settings::link_apart(at, to)? {
+        warn_not_a_link(at);
+    }
+    Ok(())
+}
+
+/// Something of the harness's own where an [`overlay`]'s link goes: left,
+/// and said once.
+fn warn_not_a_link(at: &Path) {
+    if warn_anew(&format!("overlay not a link:{}", at.display()), String::new()) {
+        tracing::warn!(at = %at.display(), "not a link of the node's: left alone");
+    }
+}
+
+/// The harness's home that `path` is in, as `path` spells it: Windows opens
+/// one folder by a name in any letters.
+fn home_above(paths: &Paths, path: &Path) -> Option<PathBuf> {
+    let homes = paths.homes();
+    let same = |dir: &Path| if cfg!(windows) { dir.as_os_str().eq_ignore_ascii_case(homes.as_os_str()) } else { dir == homes };
+    path.ancestors().find(|at| at.parent().is_some_and(same)).map(Path::to_path_buf)
+}
+
+/// A file the harness wrote anew in an overlay (`at`) where the
 /// node's link to `to` in the shared home was: moved onto `to` when newer
 /// than it (or `to` is not there), as written through the link it would
-/// have been; else let go. Blocking.
-fn adopt(at: &Path, to: &Path, meta: &std::fs::Metadata) -> Result<(), String> {
-    let theirs = std::fs::symlink_metadata(to).ok().and_then(|now| now.modified().ok());
-    let newer = match (meta.modified().ok(), theirs) {
-        (Some(mine), Some(theirs)) => mine > theirs,
-        (_, None) => true,
-        (None, Some(_)) => false,
-    };
-    if !newer {
-        tracing::info!(at = %at.display(), "a file written in a thread's own home, older than the shared home's: let go");
-        return std::fs::remove_file(at).map_err(io(at));
-    }
-    if let Some(up) = to.parent() {
-        std::fs::create_dir_all(up).map_err(io(up))?;
-    }
-    if std::fs::rename(at, to).is_err() {
-        // Another disk: copied beside it, then moved onto it.
-        let beside = to.with_file_name(format!(".{}.pill-new.{}", to.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(), std::process::id()));
-        let copied = std::fs::copy(at, &beside).map_err(io(&beside)).and_then(|_| std::fs::rename(&beside, to).map_err(io(to)));
-        if copied.is_err() {
-            let _ = std::fs::remove_file(&beside);
+/// have been; else let go. Under the grants' write lock, and a sign-in
+/// (Muse's) given to every other home that links it
+/// ([`crate::settings::replace_shared`]). Looked at again once the lock is
+/// held: nothing to do where it is no longer such a file. Blocking.
+fn adopt(paths: &Paths, at: &Path, to: &Path) -> Result<(), String> {
+    let home = home_above(paths, to).unwrap_or_else(|| paths.homes());
+    crate::grants::with_write_lock(|| {
+        #[cfg(windows)]
+        if !crate::settings::mode_links::is_own(at, to)? {
+            return Ok(());
         }
-        copied?;
-        std::fs::remove_file(at).map_err(io(at))?;
-    }
-    tracing::info!(at = %at.display(), to = %to.display(), "a file written in a thread's own home: moved into the shared home");
-    Ok(())
+        let meta = match std::fs::symlink_metadata(at) {
+            Ok(meta) if meta.is_file() => meta,
+            Ok(_) => return Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(format!("{}: {err}", at.display())),
+        };
+        let theirs = std::fs::symlink_metadata(to).ok().and_then(|now| now.modified().ok());
+        let newer = match (meta.modified().ok(), theirs) {
+            (Some(mine), Some(theirs)) => mine > theirs,
+            (_, None) => true,
+            (None, Some(_)) => false,
+        };
+        if !newer {
+            tracing::info!(at = %at.display(), "a file written in a thread's own home, older than the shared home's: let go");
+            return std::fs::remove_file(at).map_err(io(at));
+        }
+        if let Some(up) = to.parent() {
+            std::fs::create_dir_all(up).map_err(io(up))?;
+        }
+        let copied = crate::settings::replace_shared(paths, &home, to, || {
+            if std::fs::rename(at, to).is_ok() {
+                return Ok(false);
+            }
+            // Another disk: copied beside it, then moved onto it.
+            let beside = to.with_file_name(format!(".{}.pill-new.{}", to.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(), std::process::id()));
+            let copied = std::fs::copy(at, &beside).map_err(io(&beside)).and_then(|_| std::fs::rename(&beside, to).map_err(io(to)));
+            if copied.is_err() {
+                let _ = std::fs::remove_file(&beside);
+            }
+            copied.map(|()| true)
+        })?;
+        // The shared one is the new one by now, and every home told of it:
+        // on Windows one still open here is let go by a later run.
+        if copied {
+            match std::fs::remove_file(at) {
+                Err(err) if cfg!(windows) => tracing::info!(at = %at.display(), "a file moved into the shared home is still open in a thread's own: left there for now: {err}"),
+                removed => removed.map_err(io(at))?,
+            }
+        }
+        tracing::info!(at = %at.display(), to = %to.display(), "a file written in a thread's own home: moved into the shared home");
+        Ok(())
+    })
 }
 
 /// What a run of `harness` for a thread whose working folder is shared is
@@ -3586,7 +3658,7 @@ pub fn hub_skills_env(harness: &str, paths: &Paths, thread: &str, active: &Path,
         std::fs::create_dir_all(&overlays).map_err(io(&overlays))?;
         sealed_root::set_path_mode(&overlays, 0o700).map_err(io(&overlays))?;
         let at = overlays.join(name);
-        overlay(&shared(var)?, &at, own_dirs, links)?;
+        overlay(paths, &shared(var)?, &at, own_dirs, links)?;
         Ok(vec![(var.to_owned(), shown(&at))])
     };
     Ok(match pill_proto::api::harness_id(harness).as_str() {
@@ -3609,8 +3681,8 @@ pub fn hub_skills_env(harness: &str, paths: &Paths, thread: &str, active: &Path,
             // node's, written from the mode's own body before every run, so
             // one of the other mode's never lands on it (B126 P2-B). Taken
             // away here, so [`overlay`] links it again.
-            if own_folders {
-                drop_own_file(&overlays.join(GEMINI_OVERLAY).join(GEMINI_SETTINGS))?;
+            if own_folders && let Ok(home) = shared("GEMINI_HOME") {
+                drop_own_file(&overlays.join(GEMINI_OVERLAY).join(GEMINI_SETTINGS), &home.join(GEMINI_SETTINGS))?;
             }
             let links: Vec<(&str, Through)> = match mode {
                 crate::grants::RunAuth::Api => {
@@ -3620,7 +3692,9 @@ pub fn hub_skills_env(harness: &str, paths: &Paths, thread: &str, active: &Path,
                     GEMINI_LINKS.iter().copied().filter(|(link, _)| *link != GEMINI_TOKEN).collect()
                 }
                 crate::grants::RunAuth::Account => {
-                    if own_folders {
+                    // Never the node's own link: on Windows a file too, and
+                    // an old one may be of a sign-in taken back since.
+                    if own_folders && crate::settings::is_own(&token, &shared("GEMINI_HOME")?.join(GEMINI_TOKEN))? {
                         crate::settings::adopt_antigravity_token(paths, harness, &token)?;
                     }
                     // A file agy writes there after this is left for the next
@@ -3644,8 +3718,8 @@ pub fn hub_skills_env(harness: &str, paths: &Paths, thread: &str, active: &Path,
             // [`overlay`] links it again. Only in folders of the thread's
             // own: never through a link to the shared folder.
             let own_folders = [XDG_OVERLAY.to_owned(), format!("{XDG_OVERLAY}/muse")].iter().all(|dir| std::fs::symlink_metadata(overlays.join(dir)).ok().is_none_or(|meta| meta.is_dir() && !meta.file_type().is_symlink()));
-            if own_folders {
-                drop_own_file(&overlays.join(XDG_OVERLAY).join(MUSE_SETTINGS))?;
+            if own_folders && let Ok(home) = shared("XDG_CONFIG_HOME") {
+                drop_own_file(&overlays.join(XDG_OVERLAY).join(MUSE_SETTINGS), &home.join(MUSE_SETTINGS))?;
             }
             home(XDG_OVERLAY, "XDG_CONFIG_HOME", &XDG_OWN, &XDG_LINKS)?
         }
@@ -3742,11 +3816,9 @@ pub fn clear_muse_overlay(paths: &Paths, thread: &str, shared: Option<&Path>) ->
         let real = [&dir, &muse].iter().all(|folder| std::fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_dir() && !meta.file_type().is_symlink()));
         if real {
             for sign_in in ["auth.json", ".auth.json.lock"] {
-                let file = muse.join(sign_in);
-                if let Ok(meta) = std::fs::symlink_metadata(&file)
-                    && meta.is_file()
-                {
-                    adopt(&file, &shared.join("muse").join(sign_in), &meta)?;
+                let (file, to) = (muse.join(sign_in), shared.join("muse").join(sign_in));
+                if std::fs::symlink_metadata(&file).is_ok_and(|meta| meta.is_file()) {
+                    adopt(paths, &file, &to)?;
                 }
             }
         }
@@ -3824,7 +3896,7 @@ pub fn muse_settings_overlay(paths: &Paths, thread: &str, shared: &Path, given: 
         return Err(format!("{}: not a folder of the node's", root.display()));
     }
     let dir = muse_overlay_dir(paths, thread);
-    overlay(shared, &dir, &["muse"], &MUSE_APART_LINKS)?;
+    overlay(paths, shared, &dir, &["muse"], &MUSE_APART_LINKS)?;
     write_muse_settings(&root, Path::new(thread), &body)?;
     Ok(dir)
 }
@@ -3873,6 +3945,13 @@ fn own_dir_at(dir: &Dir, name: &OsStr, mode: u32) -> std::io::Result<Dir> {
     let held = at::open_dir(dir, name)?;
     at::chmod(&held, mode)?;
     Ok(held)
+}
+
+/// Whether `err`, of making something in a folder held open, may say that
+/// folder was taken away since: not found, or on Windows access denied,
+/// what it says of a folder that is going.
+fn taken_away(err: &std::io::Error) -> bool {
+    err.kind() == std::io::ErrorKind::NotFound || (cfg!(windows) && err.kind() == std::io::ErrorKind::PermissionDenied)
 }
 
 /// Takes away the folder `name` in `dir` only where it is empty: one with
@@ -4008,7 +4087,7 @@ pub fn codex_config_overlay(paths: &Paths, harness: &str, mode: crate::grants::R
         tries += 1;
         let made = own_dir_at(&held, OsStr::new(thread), 0o700).and_then(|parent| own_dir_at(&parent, OsStr::new(&slot), 0o700));
         match made {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound && tries < 3 => continue,
+            Err(err) if taken_away(&err) && tries < 3 => continue,
             made => break made.map_err(io(&dir))?,
         }
     };
@@ -4026,8 +4105,12 @@ pub fn codex_config_overlay(paths: &Paths, harness: &str, mode: crate::grants::R
 /// place is taken away). What Codex made in it of its own
 /// ([`codex_overlay_hand_back`]) is handed back first. Each name is looked
 /// at, linked, moved and taken away in `own` itself, never through `dir`
-/// again, so a folder put at `dir` since is never written. Blocking.
+/// again, so a folder put at `dir` since is never written (on Windows, where
+/// a link is made by its path, `dir` is kept from being put elsewhere
+/// meanwhile: [`held_in_place`]). Blocking.
 fn link_codex_overlay(paths: &Paths, harness: &str, home: &Path, own: &Dir, dir: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    let _held = held_in_place(own, dir)?;
     let config = OsStr::new(CODEX_CONFIG);
     if at::stat(own, config).is_ok_and(|now| now.kind != at::Kind::File) {
         at::remove_all(own, config, REMOVE_MAX_DEPTH).map_err(io(&dir.join(config)))?;
@@ -4039,9 +4122,12 @@ fn link_codex_overlay(paths: &Paths, harness: &str, home: &Path, own: &Dir, dir:
             continue;
         }
         match at::stat(own, &name) {
-            Ok(now) if now.kind == at::Kind::Link => {
-                if !(wanted.contains(&name) && at::read_link(own, &name).is_ok_and(|now| now == home.join(&name))) {
-                    at::remove_file(own, &name).map_err(io(&dir.join(&name)))?;
+            Ok(now) if !codexs_own(&now, &dir.join(&name), &home.join(&name))? => {
+                if !(wanted.contains(&name) && links_to(own, &name, &home.join(&name))) {
+                    match at::remove_file(own, &name) {
+                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                        done => done.map_err(io(&dir.join(&name)))?,
+                    }
                 }
             }
             Ok(_) => {
@@ -4055,12 +4141,122 @@ fn link_codex_overlay(paths: &Paths, harness: &str, home: &Path, own: &Dir, dir:
         }
     }
     for name in &wanted {
+        #[cfg(windows)]
+        if !crate::settings::link_apart(&dir.join(name), &home.join(name))? {
+            warn_not_a_link(&dir.join(name));
+        }
+        #[cfg(not(windows))]
         match at::symlink(&home.join(name), own, name) {
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
             made => made.map_err(io(&dir.join(name)))?,
         }
     }
     Ok(())
+}
+
+/// Whether what is at `at` in a home apart (`now`) is Codex's own, not the
+/// node's link to `to` in the mode's home. On Windows, where a file's link
+/// is a hard link, by its identity ([`crate::settings::is_own`]).
+fn codexs_own(now: &at::Stat, at: &Path, to: &Path) -> Result<bool, String> {
+    if now.kind == at::Kind::Link {
+        return Ok(false);
+    }
+    if cfg!(windows) { crate::settings::is_own(at, to) } else { Ok(true) }
+}
+
+/// Whether the link `name` in `own` leads to `to`. On Windows it is left to
+/// `crate::settings::link_apart`, which looks and points it again.
+fn links_to(own: &Dir, name: &OsStr, to: &Path) -> bool {
+    cfg!(windows) || at::read_link(own, name).is_ok_and(|now| now == to)
+}
+
+/// `dir` itself kept where it is while what this gives is held, once it is
+/// known to be the folder held open as `own`: Windows moves or takes away no
+/// folder that is open and not shared for it. It holds that folder alone,
+/// not those above it nor what it is made into while empty: against another
+/// run of the node's, or a slip, not a program of the same person's, which
+/// reads the sign-in anyway.
+#[cfg(windows)]
+fn held_in_place(own: &Dir, dir: &Path) -> Result<std::fs::File, String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    /// Of winnt.h and winbase.h: all but `FILE_SHARE_DELETE`; a folder
+    /// opened, and itself rather than where it leads.
+    const FILE_SHARE_READ_WRITE: u32 = 0x3;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    let held = std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ_WRITE).custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).open(dir).map_err(io(dir))?;
+    let (here, own) = (at::fstat(&held).map_err(io(dir))?, at::fstat(own).map_err(io(dir))?);
+    if here.kind != at::Kind::Dir || here.identity != own.identity {
+        return Err(format!("{}: another folder was put in its place", dir.display()));
+    }
+    Ok(held)
+}
+
+/// Every hard link to the shared sign-in `shared` of the harness's `home`
+/// in a thread's own home, on Windows: what replaces it or takes it back
+/// reaches those too ([`crate::settings::replace_shared`],
+/// [`crate::settings::unlink_shared`]). Under the grants' write lock.
+///
+/// `sign_in` is its path in `home`. Codex's in each home apart of an
+/// account's run ([`CODEX_OVERLAYS`]) and Muse's in each configuration
+/// folder ([`HUB_OVERLAYS`], [`MUSE_OVERLAYS`]), which links it in either
+/// mode, whether it has the link yet or not. Antigravity's
+/// ([`HUB_OVERLAYS`]) says nothing of the mode it was made for, and one of a
+/// gateway run must never be given a sign-in: only where the node's link
+/// is, an old one that could not be pointed again among them
+/// ([`crate::settings::mode_links::is_linked`]). Only in folders, never
+/// through a link but the node's own folder of them (which may lie on
+/// another disk). With them, why any that may be there could not be looked
+/// for: a take-back is not done while there is one.
+#[cfg(any(windows, test))]
+pub(crate) fn sign_in_links(paths: &Paths, home: &Path, shared: &Path, sign_in: &Path) -> (Vec<PathBuf>, Vec<String>) {
+    let real = |dir: &Path| match std::fs::symlink_metadata(dir) {
+        Ok(meta) => Ok(meta.is_dir() && !sealed_root::is_link(&meta)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(format!("{}: {err}", dir.display())),
+    };
+    // The link in `thread`, where every folder on the way is one.
+    let in_thread = |thread: PathBuf, link: &Path| -> Result<Option<PathBuf>, String> {
+        let mut at = thread;
+        for part in link.components() {
+            if !real(&at)? {
+                return Ok(None);
+            }
+            at.push(part);
+        }
+        Ok(Some(at))
+    };
+    // Where the threads' folders are, the link in each, and whether only one
+    // that is there now counts.
+    let threads = || paths.data.join(THREADS);
+    let places: Vec<(PathBuf, PathBuf, bool)> = if sign_in == Path::new(CODEX_AUTH) {
+        let slot = home.file_name().and_then(|harness| codex_overlay_slot(&harness.to_string_lossy(), crate::grants::RunAuth::Account));
+        slot.into_iter().map(|slot| (paths.data.join(CODEX_OVERLAYS), Path::new(&slot).join(CODEX_AUTH), false)).collect()
+    } else if sign_in == Path::new(crate::grants::MUSE_AUTH) {
+        let auth = Path::new("muse").join("auth.json");
+        vec![(threads(), Path::new(HUB_OVERLAYS).join(XDG_OVERLAY).join(&auth), false), (paths.data.join(MUSE_OVERLAYS), auth, false)]
+    } else {
+        vec![(threads(), Path::new(HUB_OVERLAYS).join(GEMINI_OVERLAY).join(GEMINI_TOKEN), true)]
+    };
+    let (mut links, mut failed) = (Vec::new(), Vec::new());
+    for (root, link, linked) in places {
+        let threads = match std::fs::read_dir(&root) {
+            Ok(threads) => threads,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => {
+                failed.push(format!("{}: {err}", root.display()));
+                continue;
+            }
+        };
+        for thread in threads {
+            match thread.map_err(|err| format!("{}: {err}", root.display())).and_then(|thread| in_thread(thread.path(), &link)) {
+                Ok(Some(at)) if !linked || crate::settings::mode_links::is_linked(&at, shared) => links.push(at),
+                Ok(_) => {}
+                Err(why) => failed.push(why),
+            }
+        }
+    }
+    (links, failed)
 }
 
 /// Something Codex made of its own (`name`, not a link) in a home apart
@@ -4081,17 +4277,34 @@ fn codex_overlay_hand_back(paths: &Paths, harness: &str, from: (&Dir, &Path), to
     let is_file = at::stat(own, name).is_ok_and(|now| now.kind == at::Kind::File);
     if is_file && (name == CODEX_AUTH || name == CODEX_AUTH_LOCK) {
         // Through the gateway the mode's home has no sign-in: none is read,
-        // none kept.
-        let signed_in = at::stat(home, name).is_ok();
+        // none kept. On Windows its account's has none either before the
+        // first one is written, which may be this one.
+        let account = Path::new(crate::settings::MODE_HOMES).join(crate::grants::RunAuth::Account.as_str());
+        let signed_in = at::stat(home, name).is_ok() || (cfg!(windows) && home_path.ends_with(account));
         if signed_in && name == CODEX_AUTH {
             crate::settings::adopt_account_token(paths, harness, CODEX_AUTH, &at_path)?;
         }
-        at::remove_all(own, name, REMOVE_MAX_DEPTH).map_err(io(&at_path))?;
+        match at::remove_all(own, name, REMOVE_MAX_DEPTH) {
+            // A lock another process of Codex's holds: its own until a run
+            // finds it let go, never a reason to refuse this one.
+            #[cfg(windows)]
+            Err(err) if name == CODEX_AUTH_LOCK && crate::settings::mode_links::in_use(&err) => return Ok(false),
+            removed => removed.map_err(io(&at_path))?,
+        }
         return Ok(signed_in);
     }
     match at::stat(home, name) {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            at::rename_between(own, name, home, name).map_err(io(&at_path))?;
+            match at::rename_between(own, name, home, name) {
+                // Windows moves nothing a program has open: left for a run
+                // that finds it closed.
+                #[cfg(windows)]
+                Err(err) if crate::settings::mode_links::in_use(&err) => {
+                    tracing::info!(at = %at_path.display(), "what Codex made in a thread's home apart is open: moved into its mode's home later");
+                    return Ok(false);
+                }
+                moved => moved.map_err(io(&at_path))?,
+            }
             tracing::info!(at = %at_path.display(), to = %to_path.display(), "what Codex made in a thread's home apart: moved into its mode's home and linked back");
             Ok(true)
         }
@@ -4142,11 +4355,17 @@ pub fn clear_codex_overlay(paths: &Paths, harness: &str, mode: crate::grants::Ru
         Ok(now) if now.kind == at::Kind::Dir => {
             if let Some(home) = home {
                 let own = at::open_dir(&parent, own_name).map_err(io(&dir))?;
-                let back: Vec<OsString> = at::names(&own)
-                    .map_err(io(&dir))?
-                    .into_iter()
-                    .filter(|entry| !codex_apart(&entry.to_string_lossy()) && at::stat(&own, entry).is_ok_and(|now| now.kind != at::Kind::Link))
-                    .collect();
+                #[cfg(windows)]
+                let _held = held_in_place(&own, &dir)?;
+                let mut back: Vec<OsString> = Vec::new();
+                for entry in at::names(&own).map_err(io(&dir))? {
+                    if !codex_apart(&entry.to_string_lossy())
+                        && let Ok(now) = at::stat(&own, &entry)
+                        && codexs_own(&now, &dir.join(&entry), &home.join(&entry))?
+                    {
+                        back.push(entry);
+                    }
+                }
                 if !back.is_empty() {
                     let held_home = at::open_path(home).map_err(io(home))?;
                     for entry in &back {
@@ -4167,27 +4386,39 @@ pub fn clear_codex_overlay(paths: &Paths, harness: &str, mode: crate::grants::Ru
 /// for a run through the gateway: never read, never moved anywhere. A
 /// folder in its place is left alone, warned of. Blocking.
 fn drop_sign_in(at: &Path) -> Result<(), String> {
-    match std::fs::symlink_metadata(at) {
-        Ok(meta) if meta.is_dir() => {
-            if warn_anew(&format!("overlay sign-in folder:{}", at.display()), String::new()) {
-                tracing::warn!(at = %at.display(), "a folder where a thread's own home's sign-in would be: left alone");
+    // Under the grants' lock: on Windows a grant written meanwhile would
+    // point the link it saw at the new sign-in, here again.
+    crate::grants::with_write_lock(|| {
+        #[cfg(windows)]
+        crate::settings::mode_links::clear_beside(at)?;
+        match std::fs::symlink_metadata(at) {
+            Ok(meta) if meta.is_dir() => {
+                if warn_anew(&format!("overlay sign-in folder:{}", at.display()), String::new()) {
+                    tracing::warn!(at = %at.display(), "a folder where a thread's own home's sign-in would be: left alone");
+                }
+                Ok(())
             }
-            Ok(())
+            Ok(_) => {
+                crate::settings::remove_entry(at)?;
+                // A note left of it does no harm.
+                #[cfg(windows)]
+                let _ = crate::settings::mode_links::forget(at);
+                Ok(())
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(format!("{}: {err}", at.display())),
         }
-        Ok(_) => std::fs::remove_file(at).map_err(io(at)),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(format!("{}: {err}", at.display())),
-    }
+    })
 }
 
 /// Takes away a file the harness wrote of its own (`at`) in a thread's own
-/// home where the node's [`Through::Link`] goes: never read, never moved
-/// anywhere, so [`overlay`] links it again. A link (the node's, or one
+/// home where the node's [`Through::Link`] to `to` goes: never read, never
+/// moved anywhere, so [`overlay`] links it again. A link (the node's, or one
 /// [`overlay`] makes again) is left to [`overlay`]; a folder is left alone,
 /// warned of by it. Blocking.
-fn drop_own_file(at: &Path) -> Result<(), String> {
+fn drop_own_file(at: &Path, to: &Path) -> Result<(), String> {
     match std::fs::symlink_metadata(at) {
-        Ok(meta) if meta.is_file() => {
+        Ok(meta) if meta.is_file() && crate::settings::is_own(at, to)? => {
             tracing::info!(at = %at.display(), "a file the harness wrote in a thread's own home where its mode's home's is linked: let go");
             std::fs::remove_file(at).map_err(io(at))
         }
@@ -9793,6 +10024,122 @@ model = "gpt-5.6-terra"
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn a_harnesss_home_is_found_above_what_is_in_it() {
+        let paths = Paths::with_home(Path::new("/data"), PathBuf::from("/home"));
+        let homes = paths.homes();
+        assert_eq!(home_above(&paths, &homes.join("muse").join("xdg").join("auth.json")), Some(homes.join("muse")));
+        assert_eq!(home_above(&paths, &homes.join("muse")), Some(homes.join("muse")));
+        assert_eq!(home_above(&paths, &homes), None);
+        assert_eq!(home_above(&paths, Path::new("/elsewhere/muse/auth.json")), None);
+        // In other letters: Windows' same folder, another one elsewhere.
+        let shouted = PathBuf::from(homes.to_string_lossy().to_ascii_uppercase()).join("muse");
+        assert_eq!(home_above(&paths, &shouted.join("auth.json")), cfg!(windows).then_some(shouted));
+    }
+
+    /// Windows' alone to use, and the same on every system: which threads'
+    /// own homes hold a link to a sign-in, so that one replaced or taken
+    /// back is in none of them. A gateway run's never counts, nor one behind
+    /// a link, nor another sign-in's.
+    #[cfg(unix)]
+    #[test]
+    fn a_sign_ins_links_are_found_in_threads_own_homes_and_never_a_gateways() {
+        let dir = scratch("sign-in-links");
+        let paths = Paths::with_home(&dir.join("data"), dir.join("home"));
+        let (codex, agy) = (paths.harness_home("codex").unwrap(), paths.harness_home("antigravity").unwrap().join(".gemini"));
+        let (auth, token) = (codex.join(CODEX_AUTH), agy.join(GEMINI_TOKEN));
+        for file in [&auth, &token] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "shared").unwrap();
+        }
+        let agy = paths.harness_home("antigravity").unwrap();
+        let muse = paths.harness_home("muse").unwrap();
+        let muse_auth = muse.join(crate::grants::MUSE_AUTH);
+        let found = |home: &Path, shared: &Path| {
+            let (mut found, failed) = crate::settings::sign_in_links(&paths, home, shared);
+            assert!(failed.is_empty(), "{failed:?}");
+            found.sort();
+            found
+        };
+        assert!(found(&codex, &auth).is_empty() && found(&agy, &token).is_empty() && found(&muse, &muse_auth).is_empty(), "no thread has a home of its own");
+        // Codex's: one for each account's run, linked yet or not.
+        let slot = |thread: &str, slot: &str| {
+            let at = paths.data.join(CODEX_OVERLAYS).join(thread).join(slot);
+            std::fs::create_dir_all(&at).unwrap();
+            at.join(CODEX_AUTH)
+        };
+        let codexs = [slot("thr_a", "codex-account"), slot("thr_b", "codex-account")];
+        std::fs::hard_link(&auth, &codexs[0]).unwrap();
+        slot("thr_a", "codex-api");
+        slot("thr_a", "codex-security-account");
+        std::fs::create_dir_all(dir.join("away/codex-account")).unwrap();
+        std::os::unix::fs::symlink(dir.join("away"), paths.data.join(CODEX_OVERLAYS).join("thr_link")).unwrap();
+        assert_eq!(found(&codex, &auth), codexs);
+        assert!(found(&codex, &codex.join("history.jsonl")).is_empty(), "no sign-in");
+        // Antigravity's: only where its link is.
+        let home = |thread: &str| {
+            let at = paths.data.join(THREADS).join(thread).join(HUB_OVERLAYS).join(GEMINI_OVERLAY).join(GEMINI_TOKEN);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            at
+        };
+        let linked = home("thr_a");
+        std::fs::hard_link(&token, &linked).unwrap();
+        home("thr_gateway");
+        std::fs::write(home("thr_own"), "written by agy").unwrap();
+        std::fs::create_dir_all(paths.data.join(THREADS).join("thr_plain")).unwrap();
+        assert_eq!(found(&agy, &token), [linked]);
+        // One the shared file was replaced under counts too, and whatever
+        // became of that since; not once the thread's is gone.
+        let old = home("thr_old");
+        assert!(crate::settings::mode_links::link_file(&old, &token).unwrap());
+        std::fs::remove_file(paths.data.join(THREADS).join("thr_a").join(HUB_OVERLAYS).join(GEMINI_OVERLAY).join(GEMINI_TOKEN)).unwrap();
+        std::fs::write(token.with_extension("new"), "replaced").unwrap();
+        std::fs::rename(token.with_extension("new"), &token).unwrap();
+        assert_eq!(found(&agy, &token), std::slice::from_ref(&old));
+        std::fs::remove_file(&token).unwrap();
+        assert_eq!(found(&agy, &token), std::slice::from_ref(&old));
+        std::fs::remove_file(&old).unwrap();
+        assert!(found(&agy, &token).is_empty());
+        // Folders that cannot be read are said, never passed over: a
+        // take-back would be thought done. (Root reads them all the same.)
+        use std::os::unix::fs::PermissionsExt;
+        for shut in [paths.data.join(THREADS), paths.data.join(CODEX_OVERLAYS).join("thr_a")] {
+            std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
+            if std::fs::read_dir(&shut).is_err() {
+                let (home, shared) = if shut.ends_with(THREADS) { (&muse, &muse_auth) } else { (&codex, &auth) };
+                let (_, failed) = crate::settings::sign_in_links(&paths, home, shared);
+                assert_eq!(failed.len(), 1, "{failed:?}");
+            }
+            std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        // Muse's: its thread's configuration folder of either kind.
+        let muses = [paths.data.join(MUSE_OVERLAYS).join("thr_b/muse"), paths.data.join(THREADS).join("thr_a").join(HUB_OVERLAYS).join(XDG_OVERLAY).join("muse")];
+        muses.iter().for_each(|dir| std::fs::create_dir_all(dir).unwrap());
+        assert_eq!(found(&muse, &muse_auth), muses.map(|dir| dir.join("auth.json")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A folder held in its place cannot be moved, and another put there is
+    /// known.
+    #[cfg(windows)]
+    #[test]
+    fn a_home_apart_stays_where_it_is_while_it_is_linked() {
+        let dir = scratch("held-in-place");
+        let (at, away) = (dir.join("own"), dir.join("away"));
+        std::fs::create_dir_all(&at).unwrap();
+        let own = at::open_path(&at).unwrap();
+        let held = held_in_place(&own, &at).unwrap();
+        assert!(std::fs::rename(&at, &away).is_err(), "moved while it was held");
+        std::fs::write(at.join("made"), "in it").unwrap();
+        std::fs::rename(at.join("made"), at.join("renamed")).unwrap();
+        drop(held);
+        std::fs::rename(&at, &away).unwrap();
+        std::fs::create_dir(&at).unwrap();
+        assert!(held_in_place(&own, &at).is_err());
+        drop(own);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A harness that is not one folder's name has no home apart, so no
     /// folder of one is named for it.
     #[test]
@@ -9805,16 +10152,17 @@ model = "gpt-5.6-terra"
 
     /// `<thread>` held open, then taken away (another harness's or mode's
     /// run clearing its own, emptied): its slot is never made elsewhere,
-    /// `NotFound` said, so [`codex_config_overlay`] makes `<thread>` again.
+    /// and what is said is known ([`taken_away`]), so
+    /// [`codex_config_overlay`] makes `<thread>` again.
     #[test]
-    fn own_dir_at_in_a_folder_taken_away_says_not_found() {
+    fn own_dir_at_in_a_folder_taken_away_says_so() {
         let dir = scratch("own-dir-at-gone");
         let thread = dir.join("thr_a");
         std::fs::create_dir(&thread).unwrap();
         let held = at::open_path(&thread).unwrap();
         std::fs::remove_dir(&thread).unwrap();
         let err = own_dir_at(&held, OsStr::new("codex-account"), 0o700).unwrap_err();
-        assert_eq!(err.kind(), std::io::ErrorKind::NotFound, "{err}");
+        assert!(taken_away(&err), "{err}");
         assert!(!thread.exists(), "nothing made again where it was");
         let _ = std::fs::remove_dir_all(&dir);
     }
