@@ -851,10 +851,7 @@ pub(crate) fn read(conn: &Connection, q: &BoardQuery) -> R<BoardView> {
                 if !seen.insert(root.id.clone()) || !matcher.matches(&root, None) {
                     continue;
                 }
-                let last = match root.last_reply_seq {
-                    Some(seq) => post_at(conn, &q.project, seq)?,
-                    None => None,
-                };
+                let last = summary_last(conn, &q.project, &root, q.after, q.before)?;
                 view.threads.push(ThreadSummary { replies: root.replies, last, root, moved: Some(msg.seq) });
                 if view.threads.len() >= limit {
                     // Read on from the message that filled the page, never
@@ -875,14 +872,20 @@ pub(crate) fn read(conn: &Connection, q: &BoardQuery) -> R<BoardView> {
             view.back = cursor.filter(|_| more);
         }
         for root in roots {
-            let last = match root.last_reply_seq {
-                Some(seq) => post_at(conn, &q.project, seq)?,
-                None => None,
-            };
+            let last = summary_last(conn, &q.project, &root, None, q.before)?;
             view.threads.push(ThreadSummary { replies: root.replies, last, root, moved: None });
         }
         view.more = more;
-        view.cursor = view.threads.iter().map(|t| t.root.seq.max(t.root.last_reply_seq.unwrap_or(0))).max().unwrap_or(cursor.unwrap_or(0)).max(q.after.unwrap_or(0));
+        // Read on from the newest message the page covers. Read back from a
+        // seq, that is below it: a reply at or past `before` was not given,
+        // so reading on from the cursor must still give it.
+        view.cursor = match q.before {
+            Some(before) => {
+                let tip = view.threads.iter().map(|t| t.root.seq.max(t.last.as_ref().map_or(0, |p| p.seq))).max();
+                tip.or(cursor).unwrap_or(0).min(before.saturating_sub(1))
+            }
+            None => view.threads.iter().map(|t| t.root.seq.max(t.root.last_reply_seq.unwrap_or(0))).max().or(cursor).unwrap_or(0),
+        };
         view.channel = Some(channel);
         return Ok(view);
     }
@@ -899,6 +902,33 @@ pub(crate) fn read(conn: &Connection, q: &BoardQuery) -> R<BoardView> {
     view.posts = posts;
     view.more = more;
     Ok(view)
+}
+
+/// The newest reply a channel's summary of a thread shows: strictly between
+/// `after` and `before` when they are given, none when no reply is. The
+/// thread's newest reply is read by its seq when it is within them; only
+/// one outside them is looked past, along the `parent, seq` index.
+fn summary_last(conn: &Connection, project: &ProjectId, root: &BoardPost, after: Option<u64>, before: Option<u64>) -> R<Option<BoardPost>> {
+    let Some(newest) = root.last_reply_seq else { return Ok(None) };
+    if after.is_none_or(|after| newest > after) && before.is_none_or(|before| newest < before) {
+        return post_at(conn, project, newest);
+    }
+    let mut cond = String::from("gone = 0 AND parent = ?");
+    let mut params = vec![Sql::Text(root.id.to_string())];
+    if let Some(after) = after {
+        cond.push_str(" AND seq > ?");
+        params.push(Sql::Integer(after as i64));
+    }
+    if let Some(before) = before {
+        cond.push_str(" AND seq < ?");
+        params.push(Sql::Integer(before as i64));
+    }
+    let sql = format!("SELECT body FROM {} WHERE {cond} ORDER BY seq DESC LIMIT 1", schema::table(RowKind::BoardPost));
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let mut rows = stmt.query(params_from_iter(params.iter()))?;
+    let Some(row) = rows.next()? else { return Ok(None) };
+    let body: String = row.get(0)?;
+    Ok(Some(serde_json::from_str(&body)?))
 }
 
 /// How many replies of a thread are past `after` (below `before`, when
@@ -1924,5 +1954,120 @@ mod tests {
         let page = threads(&b, &[near, deep]);
         assert_eq!(last(&page), vec![(near, Some(near_a)), (deep, Some(deep_a))]);
         assert!(page.deferred.is_empty() && !page.more);
+    }
+
+    /// A board whose roots say their newest reply, as the reducer keeps
+    /// them, read as the channel `dev/hub`.
+    impl Board {
+        fn channelled() -> Board {
+            let b = Board::new();
+            let channel: BoardChannel = serde_json::from_value(json!({
+                "id": b.channel,
+                "project": b.project,
+                "path": "dev/hub",
+                "name": "dev/hub",
+                "by": Actor::Hub,
+                "at": 0,
+                "rev": Revision::ZERO,
+                "created_rev": Revision::ZERO,
+            }))
+            .unwrap();
+            put(&b.conn, &channel);
+            b
+        }
+
+        /// A reply under `root`, which then says it is its newest.
+        fn reply(&mut self, root: u64) -> u64 {
+            let seq = self.post("b", Some(root), false);
+            let mut top = post_at(&self.conn, &self.project, root).unwrap().unwrap();
+            top.replies += 1;
+            top.last_reply_seq = Some(seq);
+            put(&self.conn, &top);
+            seq
+        }
+
+        fn channel_query(&self, after: Option<u64>, before: Option<u64>) -> BoardQuery {
+            BoardQuery { scope: BoardScope::Channel("dev/hub".into()), matcher: Matcher::everything(), ..self.query(after, before, 15) }
+        }
+
+        fn channel(&self, after: Option<u64>, before: Option<u64>) -> BoardView {
+            read(&self.conn, &self.channel_query(after, before)).unwrap()
+        }
+    }
+
+    /// Each summary's root and newest reply shown.
+    fn lasts(view: &BoardView) -> Vec<(u64, Option<u64>)> {
+        view.threads.iter().map(|t| (t.root.seq, t.last.as_ref().map(|p| p.seq))).collect()
+    }
+
+    #[test]
+    fn a_channel_read_between_two_seqs_shows_no_reply_outside_them() {
+        let mut b = Board::channelled();
+        let r = b.post("b", None, false);
+        let early = b.reply(r);
+        let a = b.reply(r);
+        let at = b.reply(r);
+        let past = b.reply(r);
+        let view = b.channel(Some(early), Some(at));
+        assert_eq!(lasts(&view), vec![(r, Some(a))]);
+        assert_eq!((view.threads[0].moved, view.cursor), (Some(a), a));
+        // Following the cursor gives what the bound held back.
+        assert_eq!(lasts(&b.channel(Some(view.cursor), None)), vec![(r, Some(past))]);
+        // `latest_only` of a channel names no thread: the same read.
+        let latest = read_thread_latest(&b.conn, &b.channel_query(Some(early), Some(at))).unwrap();
+        assert_eq!((lasts(&latest), latest.cursor), (vec![(r, Some(a))], a));
+    }
+
+    #[test]
+    fn a_root_between_two_seqs_whose_replies_are_past_them_shows_none() {
+        let mut b = Board::channelled();
+        let start = b.post("b", None, false);
+        let r = b.post("b", None, false);
+        let reply = b.reply(r);
+        let view = b.channel(Some(start), Some(reply));
+        assert_eq!((lasts(&view), view.cursor), (vec![(r, None)], r));
+    }
+
+    #[test]
+    fn a_channel_read_back_from_a_seq_shows_and_reaches_nothing_at_or_past_it() {
+        let mut b = Board::channelled();
+        b.seq = 10;
+        let first = b.post("b", None, false);
+        let second = b.post("b", None, false);
+        let quiet = b.post("b", None, false);
+        let below = b.reply(first);
+        let before = b.reply(first);
+        b.reply(second);
+        b.reply(first);
+        let view = b.channel(None, Some(before));
+        assert_eq!(lasts(&view), vec![(first, Some(below)), (second, None), (quiet, None)]);
+        assert_eq!(view.cursor, below);
+        // A root whose only replies are at or past `before`: its own seq.
+        let view = b.channel(None, Some(second + 1));
+        assert_eq!((lasts(&view), view.cursor), (vec![(first, None), (second, None)], second));
+        // Before the first root there is nothing, and nothing is passed.
+        for before in [0, 5, first] {
+            let view = b.channel(None, Some(before));
+            assert!(view.threads.is_empty() && !view.more);
+            assert_eq!(view.cursor, before.saturating_sub(1), "before {before}");
+        }
+    }
+
+    #[test]
+    fn a_channel_read_with_no_before_shows_each_threads_newest_reply() {
+        let mut b = Board::channelled();
+        let first = b.post("b", None, false);
+        let second = b.post("b", None, false);
+        let quiet = b.post("b", None, false);
+        let two = b.reply(second);
+        b.reply(first);
+        let one = b.reply(first);
+        let view = b.channel(None, None);
+        assert_eq!((lasts(&view), view.cursor), (vec![(first, Some(one)), (second, Some(two)), (quiet, None)], one));
+        let view = b.channel(Some(quiet), None);
+        assert_eq!((lasts(&view), view.cursor), (vec![(second, Some(two)), (first, Some(one))], one));
+        // A `before` past every reply shows them as no `before` does.
+        let view = b.channel(None, Some(one + 1));
+        assert_eq!((lasts(&view), view.cursor), (vec![(first, Some(one)), (second, Some(two)), (quiet, None)], one));
     }
 }

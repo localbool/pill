@@ -135,6 +135,16 @@ async fn a_thread_posts_claims_and_reads_its_own_projects_board_through_its_tool
     assert_eq!(posts_of(&between), vec![root]);
     let none = read_back(&answer(&mut node, call("c5b", &tid, "board_read", json!({ "all": true, "after": root, "before": root + 1 }))).await);
     assert!(posts_of(&none).is_empty(), "{none}");
+    // So are a channel's summaries: a reply at `before` is never the last
+    // one shown, with `after` or without.
+    for (at, bounds) in [json!({ "after": root - 1, "before": reply }), json!({ "before": reply })].into_iter().enumerate() {
+        let mut args = bounds.clone();
+        args["channel"] = json!("venue/handoffs");
+        let bounded = read_back(&answer(&mut node, call(&format!("c5f{at}"), &tid, "board_read", args)).await);
+        assert_eq!(bounded["threads"][0]["root"]["seq"], root, "{bounds}: {bounded}");
+        assert!(bounded["threads"][0]["last"].is_null() && !bounded.to_string().contains("Deposit paid."), "{bounds}: {bounded}");
+        assert_eq!(bounded["cursor"], root, "{bounds}: {bounded}");
+    }
     for (at, (after, before)) in [(root + 1, root), (root, root)].into_iter().enumerate() {
         let inverted = answer(&mut node, call(&format!("c5b{at}"), &tid, "board_read", json!({ "all": true, "after": after, "before": before }))).await;
         assert!(inverted.error.as_deref().is_some_and(|why| why.contains("must be below `before`")), "({after}, {before}): {inverted:?}");
