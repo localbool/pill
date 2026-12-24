@@ -53,7 +53,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 struct Shell {
     data: PathBuf,
@@ -728,6 +728,7 @@ fn main() {
                 }
             }
         }
+        RunEvent::WindowEvent { label, event: WindowEvent::Destroyed, .. } => downloads::window_closed(&label),
         // The Dock icon with the window hidden to the Menu Bar: the window comes back.
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { has_visible_windows: false, .. } => tray::show_main(app, None),
@@ -736,6 +737,7 @@ fn main() {
             if let Some(captures) = app.try_state::<oauth_capture::Captures>() {
                 captures.shutdown();
             }
+            downloads::quitting();
             if let Some(shell) = app.try_state::<Shell>() {
                 shell.quitting.store(true, Ordering::SeqCst);
                 // A copy opened while the hub drains waits for this one rather than bringing it forward.
@@ -992,6 +994,34 @@ mod windows_bundle_tests {
 
     fn strings(value: &Value) -> Vec<String> {
         value.as_array().expect("an array").iter().map(|v| v.as_str().expect("a string").to_owned()).collect()
+    }
+
+    /// tauri-build stops a check for a Mac on any `lib/` file that is not there: the placeholders script, run as for a
+    /// cross-check in a folder of its own, makes each one and leaves one already there as it is.
+    #[cfg(unix)]
+    #[test]
+    fn the_placeholders_for_a_mac_hold_every_lib_file_its_bundle_names() {
+        let mac = &read(include_str!("../tauri.macos.conf.json"))["bundle"]["macOS"];
+        let mut want = strings(&mac["frameworks"]);
+        want.extend(mac["files"].as_object().expect("files").values().map(|v| v.as_str().expect("a source").to_owned()));
+        want.retain(|f| f.starts_with("lib/"));
+        assert!(want.iter().any(|f| f == "lib/libkrun.1.dylib") && want.len() == 4, "{want:?}");
+        for triple in ["aarch64-apple-darwin", "x86_64-apple-darwin"] {
+            let dir = std::env::temp_dir().join(format!("pill-placeholders-{triple}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("scripts")).unwrap();
+            std::fs::create_dir_all(dir.join("lib")).unwrap();
+            std::fs::write(dir.join("scripts/placeholders.sh"), include_str!("../scripts/placeholders.sh")).unwrap();
+            std::fs::write(dir.join("lib/NOTICE-libkrun"), b"real").unwrap();
+            let done = std::process::Command::new("bash").arg(dir.join("scripts/placeholders.sh")).args(["--target", triple]).status().expect("bash");
+            assert!(done.success(), "{triple}");
+            for file in &want {
+                assert!(dir.join(file).is_file(), "{triple}: no placeholder for {file}");
+            }
+            assert_eq!(std::fs::read(dir.join("lib/NOTICE-libkrun")).unwrap(), b"real", "never written over");
+            assert!(!dir.join("lib/krun.dll").exists(), "Windows' alone");
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     #[test]

@@ -13,6 +13,8 @@
 # the Isolated VM's (pill-vm-krun, pill-vm-net) and Cua Driver's
 # (cua-driver, cua-cursor-theme) among them, and lib/krun.dll,
 # lib/libkrunfw.dll and their notices, which tauri.windows.conf.json takes.
+# For a Mac triple (`*-apple-darwin`): lib/libkrun.1.dylib and the same
+# notices, which tauri.macos.conf.json takes.
 set -euo pipefail
 target=""
 while [ $# -gt 0 ]; do
@@ -56,11 +58,14 @@ case "$system" in Darwin | Linux) cua_dir=cua ;; *) sidecars="$sidecars cua-driv
 for b in $sidecars; do
   [ -e "binaries/$b-$triple$exe" ] || { printf '#!/bin/sh\nexit 1\n' >"binaries/$b-$triple$exe"; chmod +x "binaries/$b-$triple$exe"; }
 done
-# Windows: libkrun's DLLs beside the program, and the notices that go with
-# them (tauri.windows.conf.json's resources).
-if [ -n "$exe" ]; then
+# libkrun beside the program, and the notices that go with it: its DLLs on
+# Windows (tauri.windows.conf.json's resources), its dylib on macOS
+# (tauri.macos.conf.json's frameworks and files).
+libs=""
+if [ -n "$exe" ]; then libs="krun.dll libkrunfw.dll"; elif [ "$system" = Darwin ]; then libs="libkrun.1.dylib"; fi
+if [ -n "$libs" ]; then
   mkdir -p lib
-  for f in krun.dll libkrunfw.dll LICENSE-libkrun NOTICE-libkrun LICENSES-pill-vm-net.txt; do
+  for f in $libs LICENSE-libkrun NOTICE-libkrun LICENSES-pill-vm-net.txt; do
     [ -e "lib/$f" ] || : >"lib/$f"
   done
 fi

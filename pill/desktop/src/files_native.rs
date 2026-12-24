@@ -209,16 +209,22 @@ pub fn resolve_local_path(raw: &str, require_regular_file: bool) -> Result<PathB
     if !expanded.is_absolute() {
         return Err("the path must be absolute".to_owned());
     }
-    let real = std::fs::canonicalize(&expanded).map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => "that path does not exist".to_owned(),
-        std::io::ErrorKind::PermissionDenied => "permission denied".to_owned(),
-        _ => "that path cannot be read".to_owned(),
-    })?;
+    let real = std::fs::canonicalize(&expanded).map_err(|e| unreadable(&e))?;
     let meta = std::fs::metadata(&real).map_err(|_| "that path cannot be read".to_owned())?;
     if require_regular_file && !meta.is_file() {
         return Err("that is not a regular file".to_owned());
     }
     Ok(real)
+}
+
+/// Why a path could not be read, in the words the page knows (`nativeSaid`, `desktopNative.ts`).
+fn unreadable(err: &std::io::Error) -> String {
+    match err.kind() {
+        std::io::ErrorKind::NotFound => "that path does not exist",
+        std::io::ErrorKind::PermissionDenied => "permission denied",
+        _ => "that path cannot be read",
+    }
+    .to_owned()
 }
 
 /// `scheme:` with a scheme of two letters or more (`file:`, `http:`, `smb:`):
@@ -250,19 +256,16 @@ const DOCUMENT_ENDINGS: &[&str] = &[
 ];
 
 /// Whether a file's first bytes are a program's: a script's `#!`, ELF, or
-/// Mach-O (either byte order, 32 or 64 bits, or universal). One that cannot be
-/// read is taken for one.
+/// Mach-O (either byte order, 32 or 64 bits, or universal).
 #[cfg(unix)]
-fn starts_as_program(file: &Path) -> bool {
+fn starts_as_program(file: &Path) -> std::io::Result<bool> {
     let mut head = Vec::with_capacity(4);
-    if std::fs::File::open(file).and_then(|f| f.take(4).read_to_end(&mut head)).is_err() {
-        return true;
-    }
-    head.starts_with(b"#!")
+    std::fs::File::open(file)?.take(4).read_to_end(&mut head)?;
+    Ok(head.starts_with(b"#!")
         || matches!(
             head[..],
             [0x7f, b'E', b'L', b'F'] | [0xfe, 0xed, 0xfa, 0xce | 0xcf] | [0xce | 0xcf, 0xfa, 0xed, 0xfe] | [0xca, 0xfe, 0xba, 0xbe | 0xbf] | [0xbe | 0xbf, 0xba, 0xfe, 0xca]
-        )
+        ))
 }
 
 /// Whether a file says which app opens it, or may (macOS): an opener of its own
@@ -288,15 +291,16 @@ fn names_its_opener(_file: &Path) -> bool {
 
 /// Refuses a program: a file of an ending the system runs, or (Unix) one
 /// marked executable, unless its ending and its first bytes are a document's
-/// and it names no opener of its own.
+/// and it names no opener of its own. A document so marked that cannot be read
+/// is refused too, and said to be that, not a program.
 pub fn refuse_programs(file: &Path) -> Result<(), String> {
     let ending = file.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
     let program = PROGRAM_ENDINGS.contains(&ending.as_str());
     #[cfg(unix)]
     let program = program || {
         use std::os::unix::fs::PermissionsExt;
-        let document = || DOCUMENT_ENDINGS.contains(&ending.as_str()) && !starts_as_program(file) && !names_its_opener(file);
-        std::fs::metadata(file).is_ok_and(|m| m.permissions().mode() & 0o111 != 0) && !document()
+        std::fs::metadata(file).is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+            && (!DOCUMENT_ENDINGS.contains(&ending.as_str()) || starts_as_program(file).map_err(|e| unreadable(&e))? || names_its_opener(file))
     };
     if program {
         return Err("that file is a program".to_owned());
@@ -480,6 +484,8 @@ pub fn is_hub_stream_url(raw: &str, port: u16) -> bool {
 /// Names Windows keeps for devices, whatever ending follows and in any case.
 const DEVICE_NAMES: &[&str] = &[
     "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+    // Windows reads a superscript 1, 2 or 3 as the digit.
+    "com¹", "com²", "com³", "lpt¹", "lpt²", "lpt³",
 ];
 
 /// A name a staged file or a download can have on any system: its last part
@@ -1167,6 +1173,16 @@ mod tests {
         for name in ["plain-name", "thing.xyz", "macro.docm", "tool.rb", "bundle.zip"] {
             assert!(marked(name, b"hello").is_err(), "{name}");
         }
+        // One that cannot be read is refused as that, never called a program. (Root reads any file.)
+        let locked = dir.join("locked.html");
+        std::fs::write(&locked, b"<html>").unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o111)).unwrap();
+        if std::fs::File::open(&locked).is_err() {
+            assert_eq!(refuse_programs(&locked).unwrap_err(), "permission denied");
+        }
+        assert_eq!(starts_as_program(&dir.join("gone.html")).map_err(|e| unreadable(&e)), Err("that path does not exist".to_owned()));
+        assert_eq!(unreadable(&std::io::ErrorKind::PermissionDenied.into()), "permission denied");
+        assert_eq!(unreadable(&std::io::ErrorKind::InvalidData.into()), "that path cannot be read");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1248,10 +1264,10 @@ mod tests {
         assert_eq!(sanitize_filename("?*."), "file");
         assert_eq!(sanitize_filename(" . "), "file");
         // A device's name, with an ending or none, in any case.
-        for (raw, want) in [("CON", "_CON"), ("con.txt", "_con.txt"), ("Aux.tar.gz", "_Aux.tar.gz"), ("nul .html", "_nul .html"), ("PRN.", "_PRN"), ("COM1.log", "_COM1.log"), ("lpt9", "_lpt9"), ("C?ON.txt", "_CON.txt")] {
+        for (raw, want) in [("CON", "_CON"), ("con.txt", "_con.txt"), ("Aux.tar.gz", "_Aux.tar.gz"), ("nul .html", "_nul .html"), ("PRN.", "_PRN"), ("COM1.log", "_COM1.log"), ("lpt9", "_lpt9"), ("C?ON.txt", "_CON.txt"), ("COM¹", "_COM¹"), ("com².txt", "_com².txt"), ("Com³ .log", "_Com³ .log"), ("LPT¹.tar.gz", "_LPT¹.tar.gz"), ("lpt²", "_lpt²"), ("LPT³", "_LPT³")] {
             assert_eq!(sanitize_filename(raw), want, "{raw}");
         }
-        for plain in ["console.txt", "COM0", "com10.txt", "lpt.txt", "my con.txt", "nul-report.pdf"] {
+        for plain in ["console.txt", "COM0", "com10.txt", "lpt.txt", "my con.txt", "nul-report.pdf", "COM⁴", "lpt¹⁰.txt", "m³.csv"] {
             assert_eq!(sanitize_filename(plain), plain);
         }
         let cut = sanitize_filename(&format!("{} {}", "x".repeat(MAX_NAME_BYTES - 1), "y".repeat(40)));

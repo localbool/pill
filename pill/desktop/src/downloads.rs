@@ -15,6 +15,15 @@
 //! still being saved (`report (1).html`), and is marked as one that came from
 //! elsewhere once it is whole (macOS; WebView2 marks its own).
 //!
+//! WebKit's network process has macOS quarantine what it writes, so a download
+//! is never without a mark there. Pill's own (`0081;…;Pill;`) goes over it: it
+//! says which app saved the file, and stands should WebKit's not be there. A
+//! window that closes takes its handler with it, and macOS may finish its
+//! downloads all the same, telling nobody. So what a closed window (or Pill,
+//! quitting) leaves on its way gets Pill's mark as soon as it is on disk
+//! (`window_closed`, `quitting`): WebKit writes a download in its own place
+//! from the start, so the mark stays on the whole file.
+//!
 //! Linux keeps wry's own. Its windows share one `WebKitWebContext`, where wry
 //! connects each window's handler and never takes it off again, and the first
 //! one connected answers for every window: that of a window since closed (which
@@ -24,7 +33,9 @@
 //! Nothing here logs a path, an address or a name.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use tauri::webview::DownloadEvent;
 use tauri::{Manager, Runtime, Url, WebviewWindowBuilder};
@@ -34,10 +45,32 @@ use crate::files_native::{is_hub_stream_url, quarantine, sanitize_filename};
 /// The most names tried (`name (1)` … ) before a download is refused.
 const MAX_TRIES: u32 = 10_000;
 
-/// The downloads on their way, in any window: the address and where it goes.
-/// A web view makes a file only a while after it is told where, and macOS says
-/// no path when it is done.
-static ACTIVE: Mutex<Vec<(String, PathBuf)>> = Mutex::new(Vec::new());
+/// How long a closed window's download may take to be on disk before it is let go of, and how often it is looked for.
+const LEFT_WAIT: Duration = Duration::from_secs(120);
+const LEFT_EVERY: Duration = Duration::from_millis(250);
+
+/// A download on its way.
+#[derive(Debug)]
+struct Download {
+    /// This one alone's: a name or an address may be another's by the time a disk answers.
+    id: u64,
+    /// The window's label, the address and where it goes.
+    window: String,
+    from: String,
+    to: PathBuf,
+    /// When its window closed: nothing says how it ends any more.
+    left: Option<Instant>,
+}
+
+/// The downloads on their way, in any window. A web view makes a file only a
+/// while after it is told where, and macOS says no path when it is done.
+static ACTIVE: Mutex<Vec<Download>> = Mutex::new(Vec::new());
+static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
+/// Whether a thread watches for what closed windows left (one at most), set and cleared with `ACTIVE` held; and
+/// whether Pill is quitting, when none is started any more.
+static WATCHING: AtomicBool = AtomicBool::new(false);
+static QUITTING: AtomicBool = AtomicBool::new(false);
 
 /// Holds what a window on the hub's page may save to this module's rules (not on Linux: the module's words).
 pub fn attach<'a, R: Runtime, M: Manager<R>>(builder: WebviewWindowBuilder<'a, R, M>, port: u16) -> WebviewWindowBuilder<'a, R, M> {
@@ -46,7 +79,7 @@ pub fn attach<'a, R: Runtime, M: Manager<R>>(builder: WebviewWindowBuilder<'a, R
     }
     builder.on_download(move |webview, event| match event {
         DownloadEvent::Requested { url, destination } => {
-            match webview.path().download_dir().ok().and_then(|dir| begin(&ACTIVE, &url, port, &dir, destination)) {
+            match webview.path().download_dir().ok().and_then(|dir| begin(&ACTIVE, webview.label(), &url, port, &dir, destination)) {
                 Some(path) => {
                     *destination = path;
                     true
@@ -78,6 +111,27 @@ pub fn refuse_all<'a, R: Runtime, M: Manager<R>>(builder: WebviewWindowBuilder<'
     builder.on_download(|_, _| false)
 }
 
+/// A window closed (every window, `main.rs`): what it left on its way is let go of and, on macOS, watched for until it
+/// is on disk and marked. Runs on the main thread, so the disk is never asked here. (Elsewhere `quarantine` marks
+/// nothing: there is nothing to watch for, and `begin` forgets what is past its time.)
+pub fn window_closed(label: &str) {
+    leave(&ACTIVE, Some(label), Instant::now());
+    if cfg!(target_os = "macos") && starts_watch(&ACTIVE, &WATCHING, &QUITTING) {
+        let watcher = std::thread::Builder::new().name("pill-downloads".to_owned()).spawn(|| watch(&ACTIVE, &WATCHING, LEFT_EVERY, quarantine));
+        if watcher.is_err() {
+            WATCHING.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Pill is quitting, its windows with it: what is on disk of every download on its way is marked, and no watch
+/// is started from now on (one that runs goes on until Pill has ended).
+pub fn quitting() {
+    QUITTING.store(true, Ordering::SeqCst);
+    leave(&ACTIVE, None, Instant::now());
+    settle(&ACTIVE, Instant::now(), quarantine);
+}
+
 /// Whether the page may save what is at `url`: the hub's own stream, or a `blob:` its page made.
 pub fn may_download(url: &Url, port: u16) -> bool {
     match url.scheme() {
@@ -90,28 +144,100 @@ pub fn may_download(url: &Url, port: u16) -> bool {
 /// Where a download goes, kept as on its way; None when it is refused. Of
 /// `suggested` (the web view's own choice) only the file's name is taken. An
 /// address already on its way is refused a second time: macOS tells the two
-/// apart by nothing once one of them ends (`end`).
-fn begin(active: &Mutex<Vec<(String, PathBuf)>>, url: &Url, port: u16, dir: &Path, suggested: &Path) -> Option<PathBuf> {
+/// apart by nothing once one of them ends (`end`). A name on its way is taken
+/// in any case (`Page.html`, `page.html`): macOS and Windows keep one file for
+/// both, and the first is not on disk yet to say so.
+fn begin(active: &Mutex<Vec<Download>>, window: &str, url: &Url, port: u16, dir: &Path, suggested: &Path) -> Option<PathBuf> {
     if !dir.is_absolute() || !may_download(url, port) {
         return None;
     }
     let name = sanitize_filename(&suggested.file_name().unwrap_or_default().to_string_lossy());
-    let mut active = active.lock().unwrap_or_else(|e| e.into_inner());
-    if active.iter().any(|(from, _)| from == url.as_str()) {
+    let mut active = held(active);
+    forget_late(&mut active, Instant::now());
+    if active.iter().any(|d| d.left.is_none() && d.from == url.as_str()) {
         return None;
     }
-    // `symlink_metadata`: a link to nothing is a name taken too.
-    let path = free_path(dir, &name, |p| active.iter().any(|(_, to)| to == p) || std::fs::symlink_metadata(p).is_ok())?;
-    active.push((url.to_string(), path.clone()));
+    let path = free_path(dir, &name, |p| active.iter().any(|d| caseless(&d.to) == caseless(p)) || on_disk(p))?;
+    active.push(Download { id: NEXT_ID.fetch_add(1, Ordering::Relaxed), window: window.to_owned(), from: url.to_string(), to: path.clone(), left: None });
     Some(path)
 }
 
+/// Whether there is anything at `path`: a link to nothing is a name taken too.
+fn on_disk(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+/// A path to compare whatever its case (`ß`, `ẞ` and `SS` alike: `ẞ` has to be made small first). One that only looks
+/// taken costs a number, no more.
+fn caseless(path: &Path) -> String {
+    path.to_string_lossy().to_lowercase().to_uppercase().to_lowercase()
+}
+
+fn held(active: &Mutex<Vec<Download>>) -> MutexGuard<'_, Vec<Download>> {
+    active.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Lets go of what the window (every window for None) has on its way: no window says how it ends now.
+fn leave(active: &Mutex<Vec<Download>>, window: Option<&str>, now: Instant) {
+    for d in held(active).iter_mut().filter(|d| d.left.is_none() && window.is_none_or(|w| w == d.window)) {
+        d.left = Some(now);
+    }
+}
+
+/// Forgets each download left `LEFT_WAIT` ago or more: it never came.
+fn forget_late(active: &mut Vec<Download>, now: Instant) {
+    active.retain(|d| d.left.is_none_or(|since| now.saturating_duration_since(since) < LEFT_WAIT));
+}
+
+/// Marks each download left that is on disk now and forgets it, and forgets the late ones. A slow disk (a Downloads
+/// folder in a cloud or on a server) holds up nobody else: it is asked, and the mark made, with `active` let go.
+fn settle(active: &Mutex<Vec<Download>>, now: Instant, mark: impl Fn(&Path)) {
+    let left: Vec<(u64, PathBuf)> = {
+        let mut active = held(active);
+        forget_late(&mut active, now);
+        active.iter().filter(|d| d.left.is_some()).map(|d| (d.id, d.to.clone())).collect()
+    };
+    let mut marked = Vec::new();
+    for (id, to) in left {
+        if on_disk(&to) {
+            mark(&to);
+            marked.push(id);
+        }
+    }
+    if !marked.is_empty() {
+        held(active).retain(|d| !marked.contains(&d.id));
+    }
+}
+
+/// Whether the caller is to start the one thread that watches (`watch`): something is left, nobody watches yet, and
+/// Pill is not quitting. Said once, until that thread ends.
+fn starts_watch(active: &Mutex<Vec<Download>>, watching: &AtomicBool, quitting: &AtomicBool) -> bool {
+    let active = held(active);
+    !quitting.load(Ordering::SeqCst) && active.iter().any(|d| d.left.is_some()) && !watching.swap(true, Ordering::SeqCst)
+}
+
+/// Settles what is left, again and again until nothing is. It says it has ended while it still holds the list it found
+/// empty: what a window leaves is seen here, or starts another thread.
+fn watch(active: &Mutex<Vec<Download>>, watching: &AtomicBool, every: Duration, mark: impl Fn(&Path)) {
+    loop {
+        settle(active, Instant::now(), &mark);
+        {
+            let active = held(active);
+            if active.iter().all(|d| d.left.is_none()) {
+                watching.store(false, Ordering::SeqCst);
+                return;
+            }
+        }
+        std::thread::sleep(every);
+    }
+}
+
 /// Where a download that ended went: the one at `path` when the web view says
-/// it (never on macOS), else the one from `url`.
-fn end(active: &Mutex<Vec<(String, PathBuf)>>, url: &Url, path: Option<&Path>) -> Option<PathBuf> {
-    let mut active = active.lock().unwrap_or_else(|e| e.into_inner());
-    let at = active.iter().position(|(_, to)| Some(to.as_path()) == path).or_else(|| active.iter().position(|(from, _)| from == url.as_str()))?;
-    Some(active.remove(at).1)
+/// it (never on macOS), else the one from `url` whose window is still open.
+fn end(active: &Mutex<Vec<Download>>, url: &Url, path: Option<&Path>) -> Option<PathBuf> {
+    let mut active = held(active);
+    let at = active.iter().position(|d| Some(d.to.as_path()) == path).or_else(|| active.iter().position(|d| d.left.is_none() && d.from == url.as_str()))?;
+    Some(active.remove(at).to)
 }
 
 /// `name` in `dir`, or the first of `name (1).ext`, `name (2).ext`… not taken.
@@ -191,14 +317,14 @@ mod tests {
             ("/", "file"),
         ] {
             let active = Mutex::new(Vec::new());
-            let to = begin(&active, &stream(), PORT, &dir, Path::new(suggested)).expect(suggested);
+            let to = begin(&active, "main", &stream(), PORT, &dir, Path::new(suggested)).expect(suggested);
             assert_eq!(to, dir.join(want), "{suggested:?}");
             assert_eq!(to.parent(), Some(dir.as_path()), "{suggested:?}");
         }
         // Refused: another address, or no real folder to save into. Nothing is kept as on its way.
         let active = Mutex::new(Vec::new());
-        assert_eq!(begin(&active, &url("https://evil.example/x.html"), PORT, &dir, Path::new("x.html")), None);
-        assert_eq!(begin(&active, &stream(), PORT, Path::new(""), Path::new("x.html")), None);
+        assert_eq!(begin(&active, "main", &url("https://evil.example/x.html"), PORT, &dir, Path::new("x.html")), None);
+        assert_eq!(begin(&active, "main", &stream(), PORT, Path::new(""), Path::new("x.html")), None);
         assert!(active.lock().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -209,16 +335,16 @@ mod tests {
         let active = Mutex::new(Vec::new());
         let (one, two) = (stream(), url("blob:http://127.0.0.1:7420/0f6a1c2e-1111-4a3b-9c2d-123456789abc"));
         std::fs::write(dir.join("page.html"), b"mine").unwrap();
-        assert_eq!(begin(&active, &one, PORT, &dir, Path::new("page.html")).unwrap(), dir.join("page (1).html"));
+        assert_eq!(begin(&active, "main", &one, PORT, &dir, Path::new("page.html")).unwrap(), dir.join("page (1).html"));
         // The first is not on disk yet: the second still goes beside it.
-        assert_eq!(begin(&active, &two, PORT, &dir, Path::new("page.html")).unwrap(), dir.join("page (2).html"));
+        assert_eq!(begin(&active, "main", &two, PORT, &dir, Path::new("page.html")).unwrap(), dir.join("page (2).html"));
         assert_eq!(end(&active, &one, None), Some(dir.join("page (1).html")));
         assert_eq!(end(&active, &one, None), None, "ended once");
         assert_eq!(end(&active, &two, None), Some(dir.join("page (2).html")));
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(dir.join("nowhere"), dir.join("link.txt")).unwrap();
-            assert_eq!(begin(&active, &one, PORT, &dir, Path::new("link.txt")).unwrap(), dir.join("link (1).txt"), "a link to nothing is taken");
+            assert_eq!(begin(&active, "main", &one, PORT, &dir, Path::new("link.txt")).unwrap(), dir.join("link (1).txt"), "a link to nothing is taken");
         }
         // The number goes before the last ending; a name with none has it last.
         let first = |name: &str| free_path(Path::new("/d"), name, |p| p == Path::new("/d").join(name)).unwrap();
@@ -234,16 +360,209 @@ mod tests {
         let dir = scratch("twice");
         let active = Mutex::new(Vec::new());
         let (one, two) = (stream(), url("blob:http://127.0.0.1:7420/0f6a1c2e-1111-4a3b-9c2d-123456789abc"));
-        let first = begin(&active, &one, PORT, &dir, Path::new("page.html")).unwrap();
-        assert_eq!(begin(&active, &one, PORT, &dir, Path::new("page.html")), None, "the second would be told apart by nothing on macOS");
+        let first = begin(&active, "main", &one, PORT, &dir, Path::new("page.html")).unwrap();
+        assert_eq!(begin(&active, "main", &one, PORT, &dir, Path::new("page.html")), None, "the second would be told apart by nothing on macOS");
         assert_eq!(active.lock().unwrap().len(), 1);
         // So the end of one always names the file that ended, with a path (Windows) or none (macOS).
         assert_eq!(end(&active, &one, None), Some(first.clone()));
-        assert_eq!(begin(&active, &one, PORT, &dir, Path::new("page.html")), Some(first.clone()), "again once it has ended");
-        let second = begin(&active, &two, PORT, &dir, Path::new("page.html")).unwrap();
+        assert_eq!(begin(&active, "main", &one, PORT, &dir, Path::new("page.html")), Some(first.clone()), "again once it has ended");
+        let second = begin(&active, "main", &two, PORT, &dir, Path::new("page.html")).unwrap();
         assert_eq!(end(&active, &one, Some(&second)), Some(second), "the path is believed over the address");
         assert_eq!(end(&active, &one, Some(Path::new("/written/another/way"))), Some(first), "a path not known: by its address");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn names_that_differ_in_case_alone_are_one_name() {
+        let dir = scratch("case");
+        let active = Mutex::new(Vec::new());
+        let blob = |n: u8| url(&format!("blob:http://127.0.0.1:7420/0f6a1c2e-1111-4a3b-9c2d-12345678900{n}"));
+        let to = |n: u8, name: &str| begin(&active, "main", &blob(n), PORT, &dir, Path::new(name)).unwrap();
+        // None is on disk: the names on their way alone say it.
+        assert_eq!(to(1, "Report.html"), dir.join("Report.html"));
+        assert_eq!(to(2, "report.HTML"), dir.join("report (1).HTML"));
+        assert_eq!(to(3, "REPORT.html"), dir.join("REPORT (2).html"));
+        assert_eq!(to(4, "É.txt"), dir.join("É.txt"));
+        assert_eq!(to(5, "é.txt"), dir.join("é (1).txt"));
+        assert_eq!(to(6, "straße.txt"), dir.join("straße.txt"));
+        assert_eq!(to(7, "STRASSE.txt"), dir.join("STRASSE (1).txt"));
+        assert_eq!(to(9, "STRAẞE.txt"), dir.join("STRAẞE (2).txt"), "the capital ß too");
+        assert_eq!(to(8, "reports.html"), dir.join("reports.html"), "another name");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn what_a_closed_window_leaves_on_its_way_is_marked_once_on_disk() {
+        let dir = scratch("closed");
+        let active = Mutex::new(Vec::new());
+        let marked = Mutex::new(Vec::new());
+        let mark = |p: &Path| marked.lock().unwrap().push(p.to_owned());
+        let blob = |n: u8| url(&format!("blob:http://127.0.0.1:7420/0f6a1c2e-1111-4a3b-9c2d-12345678900{n}"));
+        let start = |window: &str, n: u8, name: &str| begin(&active, window, &blob(n), PORT, &dir, Path::new(name));
+        let begun = start("popout-1", 1, "begun.html").unwrap();
+        let later = start("popout-1", 2, "later.html").unwrap();
+        let never = start("popout-1", 3, "never.html").unwrap();
+        let open = start("main", 4, "open.html").unwrap();
+        std::fs::write(&begun, b"<ht").unwrap();
+        std::fs::write(&open, b"<ht").unwrap();
+        let now = Instant::now();
+        let waiting = || held(&active).iter().filter(|d| d.left.is_some()).count();
+        settle(&active, now, mark);
+        assert_eq!(waiting(), 0, "no window has closed");
+        assert!(marked.lock().unwrap().is_empty());
+
+        leave(&active, Some("popout-1"), now);
+        settle(&active, now, mark);
+        assert_eq!(waiting(), 2, "two are not on disk yet");
+        assert_eq!(*marked.lock().unwrap(), std::slice::from_ref(&begun), "at once, though not whole; another window's is not touched");
+        // Its address is free again, its name is not; and no end is taken for the one left.
+        assert_eq!(end(&active, &blob(2), None), None);
+        assert_eq!(start("main", 2, "later.html").unwrap(), dir.join("later (1).html"));
+        assert_eq!(end(&active, &blob(2), None), Some(dir.join("later (1).html")));
+
+        std::fs::write(&later, b"x").unwrap();
+        settle(&active, now + LEFT_WAIT / 2, mark);
+        assert_eq!(waiting(), 1);
+        assert_eq!(*marked.lock().unwrap(), [begun.clone(), later.clone()], "each once");
+        settle(&active, now + LEFT_WAIT, mark);
+        assert_eq!(waiting(), 0, "one that never comes is let go of");
+        assert_eq!(start("main", 3, "never.html"), Some(never));
+
+        // Quitting: every window's, what is on disk of it.
+        leave(&active, None, now);
+        settle(&active, now, mark);
+        assert_eq!(*marked.lock().unwrap(), [begun, later, open]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Downloads begun in `window`, each to a file of its own that is not on disk.
+    fn begun(active: &Mutex<Vec<Download>>, window: &str, dir: &Path, numbers: std::ops::Range<u32>) -> Vec<PathBuf> {
+        numbers
+            .map(|n| {
+                let from = url(&format!("blob:http://127.0.0.1:7420/0f6a1c2e-1111-4a3b-9c2d-{n:012}"));
+                begin(active, window, &from, PORT, dir, Path::new(&format!("{n}.html"))).unwrap()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_disk_is_asked_and_the_mark_made_with_the_list_let_go() {
+        let dir = scratch("unheld");
+        let active = Mutex::new(Vec::new());
+        let to = begun(&active, "popout-1", &dir, 0..1).remove(0);
+        std::fs::write(&to, b"x").unwrap();
+        leave(&active, Some("popout-1"), Instant::now());
+        let asked = std::cell::Cell::new(0);
+        settle(&active, Instant::now(), |path| {
+            // Held here, this would be refused (and `lock` would never return).
+            let mut list = active.try_lock().expect("the list is let go while a file is marked");
+            assert_eq!(list.len(), 1, "forgotten once it is marked, not before");
+            // Meanwhile its own end is told, and another download takes its name and address: that one is not forgotten.
+            let old = list.remove(0);
+            list.push(Download { id: old.id + 1_000_000, window: "main".to_owned(), from: old.from, to: path.to_owned(), left: old.left });
+            asked.set(asked.get() + 1);
+        });
+        assert_eq!(asked.get(), 1);
+        assert_eq!(held(&active).iter().map(|d| d.window.as_str()).collect::<Vec<_>>(), ["main"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn one_thread_watches_however_many_windows_close_and_none_once_quitting() {
+        let dir = scratch("one-watch");
+        let active = Mutex::new(Vec::new());
+        let (watching, quitting) = (AtomicBool::new(false), AtomicBool::new(false));
+        let close = |window: &str| {
+            leave(&active, Some(window), Instant::now());
+            starts_watch(&active, &watching, &quitting)
+        };
+        assert!(!close("popout-1"), "nothing left, nothing to watch for");
+        let to = begun(&active, "popout-1", &dir, 0..1).remove(0);
+        begun(&active, "popout-2", &dir, 1..2);
+        assert!(close("popout-1"));
+        assert!(!close("popout-1") && !close("popout-2") && !close("popout-3"), "one watches already");
+        // It ends once nothing is left, and says so: the next window's starts another.
+        std::fs::write(&to, b"x").unwrap();
+        std::fs::write(dir.join("1.html"), b"x").unwrap();
+        watch(&active, &watching, Duration::ZERO, |_| {});
+        assert!(held(&active).is_empty() && !watching.load(Ordering::SeqCst));
+        begun(&active, "popout-4", &dir, 2..4);
+        assert!(close("popout-4"));
+        // Quitting: none is started, whatever is left and whoever watched.
+        watching.store(false, Ordering::SeqCst);
+        quitting.store(true, Ordering::SeqCst);
+        begun(&active, "popout-5", &dir, 4..5);
+        assert!(!close("popout-5") && !close("popout-4"));
+        assert!(!watching.load(Ordering::SeqCst));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Windows that close while the watch is ending: what each left is marked, by one watch at a time.
+    #[test]
+    fn nothing_left_is_missed_as_a_watch_ends() {
+        let dir = scratch("handover");
+        let active = Mutex::new(Vec::new());
+        let (watching, quitting) = (AtomicBool::new(false), AtomicBool::new(false));
+        let (now_watching, marked) = (AtomicU64::new(0), Mutex::new(Vec::new()));
+        std::thread::scope(|threads| {
+            let (active, watching, quitting, now_watching, marked, dir) = (&active, &watching, &quitting, &now_watching, &marked, &dir);
+            for w in 0..4u32 {
+                threads.spawn(move || {
+                    for n in 0..50 {
+                        let window = format!("popout-{w}-{n}");
+                        let n = w * 1000 + n;
+                        let to = begun(active, &window, dir, n..n + 1).remove(0);
+                        std::fs::write(&to, b"x").unwrap();
+                        leave(active, Some(&window), Instant::now());
+                        if starts_watch(active, watching, quitting) {
+                            threads.spawn(move || {
+                                watch(active, watching, Duration::ZERO, |path| {
+                                    assert_eq!(now_watching.fetch_add(1, Ordering::SeqCst), 0, "one watch at a time");
+                                    marked.lock().unwrap().push(path.to_owned());
+                                    now_watching.fetch_sub(1, Ordering::SeqCst);
+                                });
+                            });
+                        }
+                    }
+                });
+            }
+        });
+        assert!(held(&active).is_empty(), "nothing is left with nobody watching");
+        let mut marked = marked.into_inner().unwrap();
+        marked.sort();
+        marked.dedup();
+        assert_eq!(marked.len(), 200);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The real list and the real functions `main.rs` calls (the only test that does).
+    #[test]
+    fn a_window_that_closes_is_watched_for_on_macos_alone_and_quitting_settles_the_rest() {
+        let dir = scratch("real");
+        let to = begun(&ACTIVE, "popout-real", &dir, 0..2);
+        for _ in 0..3 {
+            window_closed("popout-real");
+        }
+        assert!(held(&ACTIVE).iter().all(|d| d.left.is_some()));
+        assert_eq!(WATCHING.load(Ordering::SeqCst), cfg!(target_os = "macos"));
+        std::fs::write(&to[0], b"x").unwrap();
+        quitting();
+        assert!(held(&ACTIVE).iter().all(|d| d.to != to[0]), "marked and forgotten");
+        assert!(QUITTING.load(Ordering::SeqCst));
+        assert!(!starts_watch(&ACTIVE, &AtomicBool::new(false), &QUITTING), "one is still left, and none is started");
+        // Where nobody watches, what never came is forgotten by the next download.
+        held(&ACTIVE).iter_mut().for_each(|d| d.left = d.left.and_then(|at| at.checked_sub(LEFT_WAIT)));
+        begun(&ACTIVE, "main", &dir, 2..3);
+        assert!(held(&ACTIVE).iter().all(|d| d.to != to[1]));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn every_window_that_closes_is_told_of_and_quitting_too() {
+        let main = include_str!("main.rs");
+        assert!(main.contains("RunEvent::WindowEvent { label, event: WindowEvent::Destroyed, .. } => downloads::window_closed(&label),"));
+        let exit = &main[main.find("RunEvent::Exit => {").unwrap()..];
+        assert!(exit.find("downloads::quitting();").unwrap() < exit.find("stop_hub(&shell);").unwrap(), "before the wait for the hub");
     }
 
     #[test]
