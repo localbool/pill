@@ -491,6 +491,40 @@ async fn reading_an_ended_job_never_waits_for_the_writer_and_notes_the_read_once
     w.hub.stop().await;
 }
 
+/// One item read by its `id` answers at once while every shared reader is
+/// held and more reads wait behind them (a burst's long ones), as
+/// `reply_formats` does, with its project named or not; a list of the same
+/// items waits its turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_item_by_its_id_never_waits_behind_the_shared_readers() {
+    let mut w = start("busy-item-by-id").await;
+    let thread = worker(&mut w, "Looks up").await;
+    let filed = w.member.done("item.file", json!({ "project": w.project, "title": "Reword the sign-in error", "auto_dispatch": false }));
+    let item = filed["output"]["item"].as_str().unwrap_or_else(|| panic!("no item in {filed}")).to_owned();
+    let waiting = w.member.done("item.file", json!({ "project": w.project, "title": "Ship the sign-in page", "auto_dispatch": false, "waits_on": [{ "on": { "kind": "item", "item": item } }] }));
+    assert!(waiting["output"]["item"].is_string(), "{waiting}");
+    let one = json!({ "collection": "items", "id": item, "project": w.project });
+    let before = call(&mut w, "i0", &thread, "record_rows", one.clone()).await.unwrap();
+    assert_eq!((&before["total"], &before["rows"][0]["id"], &before["rows"][0]["behind"]), (&json!(1), &json!(item), &json!(1)), "{before}");
+
+    w.hub.tools.set_read_deadline(Duration::from_millis(2_000));
+    let held = hold_readers(&w).await;
+    let list = json!({ "collection": "items", "project": w.project });
+    w.node.send(&frame("list", &thread, "record_rows", list)).await;
+    wait("the list, waiting for a reader", Duration::from_secs(10), || {
+        w.hub.tools.in_flight_times_for_tests(&thread, "list").filter(|times| times.phase == pill_hub::record::CallPhase::StoreReadWait).map(|_| ())
+    });
+    for (id, args) in [("i1", one.clone()), ("i2", json!({ "collection": "items", "id": item }))] {
+        let asked = Instant::now();
+        let told = call(&mut w, id, &thread, "record_rows", args).await.unwrap_or_else(|why| panic!("{id}: {why}"));
+        assert!(asked.elapsed() < Duration::from_millis(1_500), "{id}: {:?}", asked.elapsed());
+        assert_eq!(told["rows"], before["rows"], "{id}");
+    }
+    held.release().await;
+    w.node.close().await;
+    w.hub.stop().await;
+}
+
 /// A change asked for again under its idempotency key, by another call, is
 /// made once and says it was given back again; the same key for another
 /// change is refused and changes nothing; a key that is not one is refused.
