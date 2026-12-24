@@ -30,6 +30,14 @@
 //! ended, parked, held, refused or stopped, or a new turn opens; it is never
 //! remembered by the gateway, so it ends when the hub says it has.
 //!
+//! A thread idle while a command it left running goes on is closed too, and
+//! wakes by itself once that ends: its harness asks the model some 10 ms
+//! after it says so, often before its node's word that it woke has crossed
+//! to the hub. A model request refused there is waited for a moment
+//! ([`Tokens::whose_asks_wait`]), and served as soon as that word opens the
+//! thread. Only a thread its node says holds background work, and that
+//! may start new work, is waited for: every other is refused at once.
+//!
 //! A gateway holds what it was told of a token. So each time a thread's
 //! work begins or ends, [`Tokens::seat`] and the setters say that what a
 //! model request is answered has changed, and the hub tells the gateway to
@@ -42,7 +50,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
-use pill_gateway::hub::{Fut, Seat, Threads, Whose};
+use pill_gateway::hub::{Fut, Seat, Threads, Whose, WAKE_WAIT};
 use pill_proto::{wire, CompartmentId, IdGen, Millis, ProjectId, RoleId, Thread, ThreadId, ThreadState, TurnId};
 
 use crate::keys::{hex, random_hex, Keys};
@@ -105,8 +113,13 @@ struct Seats {
     /// Threads whose node says it runs a turn in them, or holds work of
     /// their harness in the background.
     holds_work: HashSet<ThreadId>,
-    /// Threads in `holds_work` whose node went and came back, waiting for it
-    /// to say again what they hold ([`Tokens::await_word`]): each with the
+    /// Threads whose node says their harness holds background work of any
+    /// kind (`StateFrame::holds_background`), a shell left running too. It
+    /// opens no seat: it only says a wake may come by itself, which a model
+    /// request is waited a moment for ([`Seats::may_wake`]).
+    holds_background: HashSet<ThreadId>,
+    /// Threads in `holds_work` or `holds_background` whose node went and
+    /// came back, waiting for it to say again what they hold ([`Tokens::await_word`]): each with the
     /// reconnection it waits on. What the node says of one takes it out.
     unconfirmed: HashMap<ThreadId, u64>,
     /// Threads whose turn on their node the hub refused or stopped (not
@@ -165,6 +178,17 @@ impl Seats {
             && self.rows.get(thread).is_some_and(|seat| !seat.ended && !seat.parked && !seat.held && !seat.running)
     }
 
+    /// Whether the thread, its token closed, may wake by itself at any
+    /// moment and be served: its node says it holds background work, the
+    /// thread may start new work, and no turn of it was refused, stopped or
+    /// cut since the record last opened one.
+    fn may_wake(&self, thread: &ThreadId) -> bool {
+        self.holds_background.contains(thread)
+            && !self.refused_running.contains_key(thread)
+            && !self.no_side_grace.contains(thread)
+            && self.rows.get(thread).is_some_and(|seat| !seat.ended && !seat.parked && !seat.held)
+    }
+
     /// Whether a model request with the thread's token is served now: the
     /// record's turn (a turn its node began by itself is the record's once
     /// let in, over room or not), or work its node says it holds while the
@@ -198,6 +222,9 @@ pub struct Tokens {
     by_token: RwLock<HashMap<String, ThreadId>>,
     by_thread: RwLock<HashMap<ThreadId, String>>,
     seats: RwLock<Seats>,
+    /// Told each time `seats` may have changed, once its lock is let go: a
+    /// request waiting for a wake looks again ([`Tokens::whose_asks_wait`]).
+    seats_changed: tokio::sync::Notify,
     /// The seats of system jobs asked of a harness through the gateway
     /// ([`Tokens::open_ephemeral_seat`]), by token: in memory alone, never in
     /// `keys.db`, and gone when the job is.
@@ -348,6 +375,7 @@ impl Tokens {
             by_token: RwLock::new(by_token),
             by_thread: RwLock::new(by_thread),
             seats: RwLock::new(Seats::default()),
+            seats_changed: tokio::sync::Notify::new(),
             ephemeral: RwLock::new(HashMap::new()),
             ended_ephemeral: RwLock::new((VecDeque::new(), HashSet::new())),
             leases: RwLock::new(Leases::default()),
@@ -796,6 +824,7 @@ impl Tokens {
         let (answer, archived) = Self::seat_in(&mut seats, row, reach);
         drop(seats);
         self.archived_now(&row.id, archived);
+        self.seats_changed.notify_waiters();
         answer
     }
 
@@ -827,6 +856,7 @@ impl Tokens {
         let (answer, archived) = Self::seat_in(&mut seats, row, reach);
         drop(seats);
         self.archived_now(&row.id, archived);
+        self.seats_changed.notify_waiters();
         Some(answer)
     }
 
@@ -869,6 +899,7 @@ impl Tokens {
         // (unarchived) starts with none: nothing said before opens it.
         if ended || was_ended {
             seats.holds_work.remove(&row.id);
+            seats.holds_background.remove(&row.id);
             seats.unconfirmed.remove(&row.id);
             seats.refused_running.remove(&row.id);
             seats.node_said.remove(&row.id);
@@ -886,12 +917,13 @@ impl Tokens {
         let mut seats = self.seats.write().unwrap_or_else(std::sync::PoisonError::into_inner);
         seats.seated(thread);
         seats.holds_work.remove(thread);
+        seats.holds_background.remove(thread);
         seats.unconfirmed.remove(thread);
         seats.refused_running.remove(thread);
         seats.node_said.remove(thread);
         seats.side_grace.remove(thread);
         seats.no_side_grace.remove(thread);
-        match seats.rows.get_mut(thread) {
+        let ended = match seats.rows.get_mut(thread) {
             Some(seat) if seat.ended => false,
             Some(seat) => {
                 seat.ended = true;
@@ -901,7 +933,10 @@ impl Tokens {
             }
             // Never seated: a token made for it is still nobody's now.
             None => false,
-        }
+        };
+        drop(seats);
+        self.seats_changed.notify_waiters();
+        ended
     }
 
     /// The thread's node says whether it runs a turn in the thread, or holds
@@ -921,9 +956,11 @@ impl Tokens {
     /// stopped that turn ([`Tokens::refuse_node_turn`]); warm, work it
     /// holds in the background does, and a refusal is over; asleep, nothing
     /// does, and a refusal is over. Its word is in, so it no longer waits
-    /// on a reconnection ([`Tokens::await_word`]). True when that changed
+    /// on a reconnection ([`Tokens::await_word`]). `holds_background`, work
+    /// of any kind, opens nothing by itself: it is kept for
+    /// [`Tokens::whose_asks_wait`]. True when that changed
     /// whether the token is served: the gateway is then told to ask again.
-    pub fn note_node_state(&self, thread: &ThreadId, state: wire::LiveState, holds_work: bool) -> bool {
+    pub fn note_node_state(&self, thread: &ThreadId, state: wire::LiveState, holds_work: bool, holds_background: bool) -> bool {
         let mut seats = self.seats.write().unwrap_or_else(std::sync::PoisonError::into_inner);
         // An ended thread keeps no word: one that comes back starts with none.
         if !seats.rows.get(thread).is_some_and(|seat| seat.ended) {
@@ -941,7 +978,11 @@ impl Tokens {
             }
         };
         seats.unconfirmed.remove(thread);
-        seats.mark(thread, works, |seats| &mut seats.holds_work)
+        seats.mark(thread, holds_background && state != wire::LiveState::Asleep, |seats| &mut seats.holds_background);
+        let changed = seats.mark(thread, works, |seats| &mut seats.holds_work);
+        drop(seats);
+        self.seats_changed.notify_waiters();
+        changed
     }
 
     /// The hub refused or stopped the turn the thread's node runs, begun at
@@ -969,14 +1010,17 @@ impl Tokens {
         // A turn refused or stopped leaves no grace behind it.
         seats.side_grace.remove(thread);
         let runs = seats.node_said.get(thread).is_none_or(|said| *said == wire::LiveState::Running);
-        if !runs {
-            return false;
-        }
-        if !ended {
-            seats.refused_running.insert(thread.clone(), started);
-        }
-        seats.unconfirmed.remove(thread);
-        seats.mark(thread, false, |seats| &mut seats.holds_work)
+        let changed = runs && {
+            if !ended {
+                seats.refused_running.insert(thread.clone(), started);
+            }
+            seats.unconfirmed.remove(thread);
+            seats.holds_background.remove(thread);
+            seats.mark(thread, false, |seats| &mut seats.holds_work)
+        };
+        drop(seats);
+        self.seats_changed.notify_waiters();
+        changed
     }
 
     /// The turn of the thread's node that ended at piece `ended` is over: a
@@ -1024,14 +1068,18 @@ impl Tokens {
     /// back, what the node says it runs opens nothing until it runs none.
     pub fn clear_holds_work_for<'a>(&self, threads: impl IntoIterator<Item = &'a ThreadId>) -> Vec<ThreadId> {
         let mut seats = self.seats.write().unwrap_or_else(std::sync::PoisonError::into_inner);
-        threads
+        let closed = threads
             .into_iter()
             .filter(|thread| {
                 seats.unconfirmed.remove(*thread);
+                seats.holds_background.remove(*thread);
                 seats.mark(thread, false, |seats| &mut seats.holds_work)
             })
             .cloned()
-            .collect()
+            .collect();
+        drop(seats);
+        self.seats_changed.notify_waiters();
+        closed
     }
 
     /// The node holding these threads came back (reconnection `epoch`): of
@@ -1045,7 +1093,7 @@ impl Tokens {
         let mut seats = self.seats.write().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut waiting = 0;
         for thread in threads {
-            if !seats.holds_work.contains(thread) {
+            if !seats.holds_work.contains(thread) && !seats.holds_background.contains(thread) {
                 continue;
             }
             match seats.unconfirmed.get_mut(thread) {
@@ -1071,13 +1119,17 @@ impl Tokens {
     pub fn clear_unconfirmed(&self, epoch: u64) -> Vec<ThreadId> {
         let mut seats = self.seats.write().unwrap_or_else(std::sync::PoisonError::into_inner);
         let silent: Vec<ThreadId> = seats.unconfirmed.iter().filter(|(_, at)| **at == epoch).map(|(thread, _)| thread.clone()).collect();
-        silent
+        let closed = silent
             .into_iter()
             .filter(|thread| {
                 seats.unconfirmed.remove(thread);
+                seats.holds_background.remove(thread);
                 seats.mark(thread, false, |seats| &mut seats.holds_work)
             })
-            .collect()
+            .collect();
+        drop(seats);
+        self.seats_changed.notify_waiters();
+        closed
     }
 
     /// Whether the node holding the thread came back and has not yet said
@@ -1122,6 +1174,50 @@ impl Tokens {
             Some(_) if !seats.open(&thread) => Whose::Closed(thread),
             Some(seat) => Whose::Thread(seat.seat(thread)),
         }
+    }
+
+    /// [`Tokens::whose_asks`] for a model request about to be refused: a
+    /// thread closed (in its post-turn grace or past it) that may wake by
+    /// itself at any moment ([`Tokens::may_wake`]) is waited for, up to
+    /// `wait`, and answered the moment its seat opens or it may wake no
+    /// longer. Every other token is answered at once.
+    pub async fn whose_asks_wait(&self, token: &str, wait: Duration) -> Whose {
+        let until = tokio::time::Instant::now() + wait;
+        loop {
+            // Listening before looking: a change in between wakes it still.
+            let changed = self.seats_changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            let whose = self.whose_asks(token);
+            if !matches!(whose, Whose::Closed(_) | Whose::SideGrace(_)) {
+                return whose;
+            }
+            // Asked again: the word that ended its background work may have
+            // opened its seat too, after the look above.
+            if !self.may_wake(token) || tokio::time::timeout_at(until, changed).await.is_err() {
+                return self.whose_asks(token);
+            }
+        }
+    }
+
+    /// Whether a closed token's thread may wake by itself at any moment
+    /// ([`Seats::may_wake`]). Of a slot's lease, only the foreground's while
+    /// it holds: a stale or lapsed one is never served again.
+    fn may_wake(&self, token: &str) -> bool {
+        let lease = {
+            let leases = self.leases.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+            leases.by_token.get(token).map(|lease| {
+                let fence = leases.fences.get(&lease.thread).copied().unwrap_or(0);
+                let holds = lease.role == LeaseRole::Foreground && lease.generation >= fence && lease.expires_at.is_none_or(|at| at > Instant::now());
+                (lease.thread.clone(), holds)
+            })
+        };
+        let thread = match lease {
+            Some((_, false)) => return false,
+            Some((thread, true)) => Some(thread),
+            None => self.thread_of(token),
+        };
+        thread.is_some_and(|thread| self.seats.read().unwrap_or_else(std::sync::PoisonError::into_inner).may_wake(&thread))
     }
 
     /// Ends the thread's post-turn grace as if its time were up.
@@ -1169,6 +1265,10 @@ fn derived_slot_token(base: &str, slot_id: &str, harness: &str) -> String {
 impl Threads for Tokens {
     fn whose<'a>(&'a self, token: &'a str) -> Fut<'a, Whose> {
         Box::pin(async move { self.whose_asks(token) })
+    }
+
+    fn woken<'a>(&'a self, token: &'a str, _said: Whose) -> Fut<'a, Whose> {
+        Box::pin(self.whose_asks_wait(token, WAKE_WAIT))
     }
 }
 
@@ -1456,32 +1556,32 @@ mod tests {
         let (tokens, dir) = tokens("state");
         let (thread, token) = seated(&tokens, ThreadState::Warm);
 
-        assert!(tokens.note_node_state(&thread, Running, false), "running: opened");
+        assert!(tokens.note_node_state(&thread, Running, false, false), "running: opened");
         assert!(tokens.holds_work(&thread));
         assert!(matches!(tokens.whose_asks(&token), Whose::Thread(_)));
-        assert!(!tokens.note_node_state(&thread, Running, false), "said again: nothing changes");
-        assert!(!tokens.note_node_state(&thread, Warm, true), "warm with work: still open");
-        assert!(tokens.note_node_state(&thread, Warm, false), "warm with none: closed");
+        assert!(!tokens.note_node_state(&thread, Running, false, false), "said again: nothing changes");
+        assert!(!tokens.note_node_state(&thread, Warm, true, false), "warm with work: still open");
+        assert!(tokens.note_node_state(&thread, Warm, false, false), "warm with none: closed");
         assert!(!tokens.holds_work(&thread));
         assert_eq!(tokens.whose_asks(&token), Whose::Closed(thread.clone()));
-        assert!(tokens.note_node_state(&thread, Warm, true), "warm with work: opened");
-        assert!(tokens.note_node_state(&thread, Asleep, true), "asleep: closed whatever it holds");
+        assert!(tokens.note_node_state(&thread, Warm, true, false), "warm with work: opened");
+        assert!(tokens.note_node_state(&thread, Asleep, true, false), "asleep: closed whatever it holds");
         assert!(!tokens.holds_work(&thread));
 
         // Its word takes it out of waiting on a reconnection, open or not.
-        tokens.note_node_state(&thread, Running, false);
+        tokens.note_node_state(&thread, Running, false, false);
         assert_eq!(tokens.await_word([&thread], 7), 1);
-        assert!(!tokens.note_node_state(&thread, Running, false));
+        assert!(!tokens.note_node_state(&thread, Running, false, false));
         assert!(!tokens.awaits_word(&thread));
         assert_eq!(tokens.await_word([&thread], 8), 1);
-        assert!(tokens.note_node_state(&thread, Warm, false));
+        assert!(tokens.note_node_state(&thread, Warm, false, false));
         assert!(!tokens.awaits_word(&thread));
         assert!(tokens.clear_unconfirmed(8).is_empty(), "nothing left to let go");
 
         // Held: its node's word is kept, never served.
         let held = SeatReach { held: true, ..SeatReach::default() };
         tokens.seat(&row(&thread, ThreadState::Warm), held.clone());
-        assert!(!tokens.note_node_state(&thread, Running, false), "held: opens nothing");
+        assert!(!tokens.note_node_state(&thread, Running, false, false), "held: opens nothing");
         assert!(tokens.holds_work(&thread));
         assert_eq!(tokens.whose_asks(&token), Whose::Closed(thread.clone()));
         assert!(tokens.seat(&row(&thread, ThreadState::Warm), SeatReach::default()), "freed: what it holds is served");
@@ -1489,12 +1589,12 @@ mod tests {
 
         // Parked: closed whatever its node says.
         assert!(tokens.seat(&row(&thread, ThreadState::Parked), SeatReach::default()));
-        assert!(!tokens.note_node_state(&thread, Warm, true));
+        assert!(!tokens.note_node_state(&thread, Warm, true, false));
         assert_eq!(tokens.whose_asks(&token), Whose::Closed(thread.clone()));
 
         // Ended: no mark taken at all.
         tokens.seat(&row(&thread, ThreadState::Archived), SeatReach::default());
-        assert!(!tokens.note_node_state(&thread, Running, false));
+        assert!(!tokens.note_node_state(&thread, Running, false, false));
         assert!(!tokens.holds_work(&thread));
         assert_eq!(tokens.whose_asks(&token), Whose::Ended(thread));
         let _ = std::fs::remove_dir_all(dir);
@@ -1511,31 +1611,31 @@ mod tests {
         let (tokens, dir) = tokens("refused");
         let (thread, token) = seated(&tokens, ThreadState::Warm);
 
-        tokens.note_node_state(&thread, Running, false);
+        tokens.note_node_state(&thread, Running, false, false);
         tokens.await_word([&thread], 3);
         assert!(tokens.refuse_node_turn(&thread, 1), "closed: the gateway is told to ask again");
         assert!(!tokens.holds_work(&thread) && !tokens.awaits_word(&thread) && tokens.is_refused_running(&thread));
         assert_eq!(tokens.whose_asks(&token), Whose::Closed(thread.clone()));
         assert!(!tokens.refuse_node_turn(&thread, 1), "refused again: nothing changes");
-        assert!(!tokens.note_node_state(&thread, Running, false), "still running: still refused");
+        assert!(!tokens.note_node_state(&thread, Running, false, false), "still running: still refused");
         assert!(!tokens.turn_open(&thread));
 
         // Warm with work: the refusal is over, and the work is served.
-        assert!(tokens.note_node_state(&thread, Warm, true));
+        assert!(tokens.note_node_state(&thread, Warm, true, false));
         assert!(!tokens.is_refused_running(&thread));
-        assert!(!tokens.note_node_state(&thread, Running, false), "running again: open");
+        assert!(!tokens.note_node_state(&thread, Running, false, false), "running again: open");
         assert!(tokens.turn_open(&thread));
 
         // Asleep: the refusal is over.
         tokens.refuse_node_turn(&thread, 1);
-        assert!(!tokens.note_node_state(&thread, Asleep, false));
+        assert!(!tokens.note_node_state(&thread, Asleep, false, false));
         assert!(!tokens.is_refused_running(&thread));
-        assert!(tokens.note_node_state(&thread, Running, false));
+        assert!(tokens.note_node_state(&thread, Running, false, false));
 
         // The record gives it a turn.
         tokens.refuse_node_turn(&thread, 1);
         tokens.clear_refused_running(&thread);
-        assert!(tokens.note_node_state(&thread, Running, false));
+        assert!(tokens.note_node_state(&thread, Running, false, false));
 
         // Its node gone for good: the refusal outlives it. Back, the turn it
         // still says it runs opens nothing; it says it runs none, and the
@@ -1543,11 +1643,11 @@ mod tests {
         tokens.refuse_node_turn(&thread, 1);
         assert!(tokens.clear_holds_work_for([&thread]).is_empty(), "already closed");
         assert!(tokens.is_refused_running(&thread), "a refusal survives its node going");
-        assert!(!tokens.note_node_state(&thread, Running, false), "back and still running: still refused");
+        assert!(!tokens.note_node_state(&thread, Running, false, false), "back and still running: still refused");
         assert!(!tokens.turn_open(&thread));
-        assert!(!tokens.note_node_state(&thread, Warm, false));
+        assert!(!tokens.note_node_state(&thread, Warm, false, false));
         assert!(!tokens.is_refused_running(&thread));
-        assert!(tokens.note_node_state(&thread, Running, false));
+        assert!(tokens.note_node_state(&thread, Running, false, false));
 
         // Archived, and back: nothing of before.
         tokens.refuse_node_turn(&thread, 1);
@@ -1556,7 +1656,7 @@ mod tests {
         assert!(!tokens.refuse_node_turn(&thread, 1), "an ended thread takes no mark");
         assert!(!tokens.is_refused_running(&thread));
         tokens.seat(&row(&thread, ThreadState::Warm), SeatReach::default());
-        assert!(tokens.note_node_state(&thread, Running, false), "unarchived: what it runs is served");
+        assert!(tokens.note_node_state(&thread, Running, false, false), "unarchived: what it runs is served");
 
         // Removed.
         tokens.refuse_node_turn(&thread, 1);
@@ -1578,7 +1678,7 @@ mod tests {
 
         // Warm, holding background agents: the stop closes none of them.
         let (thread, token) = seated(&tokens, ThreadState::Running);
-        assert!(!tokens.note_node_state(&thread, Warm, true), "the record's turn: served already");
+        assert!(!tokens.note_node_state(&thread, Warm, true, false), "the record's turn: served already");
         assert!(!tokens.refuse_node_turn(&thread, 1), "nothing it runs to refuse: nothing changes");
         assert!(!tokens.is_refused_running(&thread));
         assert!(tokens.holds_work(&thread), "its background work is kept");
@@ -1586,36 +1686,36 @@ mod tests {
         assert!(tokens.turn_open(&thread), "the turn over: its background work is served");
         assert!(matches!(tokens.whose_asks(&token), Whose::Thread(_)));
         // The wake it runs next is served.
-        assert!(!tokens.note_node_state(&thread, Running, false));
+        assert!(!tokens.note_node_state(&thread, Running, false, false));
         assert!(tokens.turn_open(&thread), "a wake after a stale stop is served");
 
         // Warm and idle: no grace, no latch; its wake is served.
         let (idle, idle_token) = seated(&tokens, ThreadState::Running);
-        tokens.note_node_state(&idle, Warm, false);
+        tokens.note_node_state(&idle, Warm, false, false);
         tokens.refuse_node_turn(&idle, 1);
         tokens.seat(&row(&idle, ThreadState::Warm), SeatReach::default());
         assert_eq!(tokens.whose_asks(&idle_token), Whose::Closed(idle.clone()), "a refused turn's end leaves no grace");
-        assert!(tokens.note_node_state(&idle, Running, false), "its wake is served");
+        assert!(tokens.note_node_state(&idle, Running, false, false), "its wake is served");
 
         // Asleep: the same.
         let (asleep, _) = seated(&tokens, ThreadState::Warm);
-        tokens.note_node_state(&asleep, Asleep, false);
+        tokens.note_node_state(&asleep, Asleep, false, false);
         tokens.refuse_node_turn(&asleep, 1);
         assert!(!tokens.is_refused_running(&asleep));
-        assert!(tokens.note_node_state(&asleep, Running, false), "woken: served");
+        assert!(tokens.note_node_state(&asleep, Running, false, false), "woken: served");
 
         // Running, or nothing said yet: latched as before.
         let (running, _) = seated(&tokens, ThreadState::Warm);
-        tokens.note_node_state(&running, Running, true);
+        tokens.note_node_state(&running, Running, true, false);
         assert!(tokens.refuse_node_turn(&running, 1));
         assert!(tokens.is_refused_running(&running));
         let (unsaid, _) = seated(&tokens, ThreadState::Warm);
         tokens.refuse_node_turn(&unsaid, 1);
         assert!(tokens.is_refused_running(&unsaid), "its word, to come, settles it");
-        assert!(!tokens.note_node_state(&unsaid, Running, true), "still refused");
+        assert!(!tokens.note_node_state(&unsaid, Running, true, false), "still refused");
 
         // Archived and back: what it said before decides nothing.
-        tokens.note_node_state(&running, Warm, false);
+        tokens.note_node_state(&running, Warm, false, false);
         tokens.seat(&row(&running, ThreadState::Archived), SeatReach::default());
         tokens.seat(&row(&running, ThreadState::Warm), SeatReach::default());
         tokens.refuse_node_turn(&running, 9);
@@ -1632,20 +1732,20 @@ mod tests {
         use wire::LiveState::Running;
         let (tokens, dir) = tokens("refused-lift");
         let (thread, token) = seated(&tokens, ThreadState::Running);
-        tokens.note_node_state(&thread, Running, false);
+        tokens.note_node_state(&thread, Running, false, false);
         assert!(!tokens.refuse_node_turn(&thread, 5), "the record's turn keeps the seat open: nothing closes yet");
         assert!(tokens.is_refused_running(&thread), "latched: its node said it runs the turn");
         assert!(!tokens.lift_refusal(&thread, 4), "an end before the turn began");
         assert!(!tokens.lift_refusal(&thread, 5), "its own start is no end");
         assert!(tokens.is_refused_running(&thread));
-        assert!(!tokens.note_node_state(&thread, Running, false), "still refused");
+        assert!(!tokens.note_node_state(&thread, Running, false, false), "still refused");
 
         assert!(tokens.lift_refusal(&thread, 6), "its own end");
         assert!(!tokens.is_refused_running(&thread));
         assert!(!tokens.lift_refusal(&thread, 6), "nothing left to lift");
         tokens.seat(&row(&thread, ThreadState::Warm), SeatReach::default());
         assert_eq!(tokens.whose_asks(&token), Whose::Closed(thread.clone()), "no grace after a refused turn, lifted or not");
-        assert!(tokens.note_node_state(&thread, Running, false), "the wake it runs next is served");
+        assert!(tokens.note_node_state(&thread, Running, false, false), "the wake it runs next is served");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1656,7 +1756,7 @@ mod tests {
     fn an_older_reconnection_never_downgrades_a_newer_ones_wait() {
         let (tokens, dir) = tokens("epochs");
         let (thread, token) = seated(&tokens, ThreadState::Warm);
-        tokens.note_node_state(&thread, wire::LiveState::Warm, true);
+        tokens.note_node_state(&thread, wire::LiveState::Warm, true, false);
 
         assert_eq!(tokens.await_word([&thread], 5), 1);
         assert_eq!(tokens.await_word([&thread], 4), 0, "older: left to the newer");
@@ -1669,9 +1769,9 @@ mod tests {
         assert_eq!(tokens.whose_asks(&token), Whose::Closed(thread.clone()));
 
         // Its word, once in, ends the wait: the settling closes nothing.
-        tokens.note_node_state(&thread, wire::LiveState::Warm, true);
+        tokens.note_node_state(&thread, wire::LiveState::Warm, true, false);
         assert_eq!(tokens.await_word([&thread], 9), 1);
-        tokens.note_node_state(&thread, wire::LiveState::Warm, true);
+        tokens.note_node_state(&thread, wire::LiveState::Warm, true, false);
         assert!(!tokens.awaits_word(&thread));
         assert!(tokens.clear_unconfirmed(9).is_empty());
         assert!(tokens.turn_open(&thread));
@@ -1781,12 +1881,12 @@ mod tests {
         let (tokens, dir) = tokens("no-side-grace");
         for (said, after) in [(Warm, ThreadState::Warm), (Asleep, ThreadState::Asleep)] {
             let (thread, token) = seated(&tokens, ThreadState::Running);
-            tokens.note_node_state(&thread, wire::LiveState::Running, false);
+            tokens.note_node_state(&thread, wire::LiveState::Running, false, false);
             // Stopped while the record's turn still runs: still served, as
             // the record's own turn is, until the record ends it.
             tokens.refuse_node_turn(&thread, 1);
             assert!(tokens.is_refused_running(&thread), "{said:?}: stopped");
-            assert!(!tokens.note_node_state(&thread, said, false), "{said:?}: runs none");
+            assert!(!tokens.note_node_state(&thread, said, false, false), "{said:?}: runs none");
             assert!(!tokens.is_refused_running(&thread), "{said:?}: the refusal is over");
             tokens.seat(&row(&thread, after), SeatReach::default());
             assert_eq!(tokens.whose_asks(&token), Whose::Closed(thread.clone()), "{said:?}: no grace after a stopped turn");
@@ -1801,7 +1901,7 @@ mod tests {
         // A row change while the stopped turn still runs keeps the mark.
         let (thread, token) = seated(&tokens, ThreadState::Running);
         tokens.refuse_node_turn(&thread, 1);
-        tokens.note_node_state(&thread, Warm, false);
+        tokens.note_node_state(&thread, Warm, false, false);
         tokens.seat(&row(&thread, ThreadState::Running), SeatReach { eligible: vec!["another-account".into()], ..SeatReach::default() });
         tokens.seat(&row(&thread, ThreadState::Warm), SeatReach::default());
         assert_eq!(tokens.whose_asks(&token), Whose::Closed(thread.clone()), "still the stopped turn");
@@ -2123,6 +2223,205 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let keys = Arc::new(Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap());
         (Arc::new(Tokens::load(keys).unwrap()), dir)
+    }
+
+    /// Asks as a model request about to be refused does, waiting up to
+    /// `wait`: what it is told, and after how long.
+    async fn asked(tokens: &Tokens, token: &str, wait: Duration) -> (Whose, Duration) {
+        let began = Instant::now();
+        let whose = tokens.whose_asks_wait(token, wait).await;
+        (whose, began.elapsed())
+    }
+
+    /// Asks as [`asked`] with a wait far past the test's own, does `then`
+    /// once it waits, and gives what it is told: at once, never at the
+    /// wait's end.
+    async fn asked_while(tokens: &Arc<Tokens>, token: &str, what: &str, then: impl FnOnce()) -> Whose {
+        let waiting = tokio::spawn({
+            let (tokens, token) = (tokens.clone(), token.to_owned());
+            async move { tokens.whose_asks_wait(&token, Duration::from_secs(60)).await }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!waiting.is_finished(), "{what}: waited for");
+        then();
+        tokio::time::timeout(Duration::from_secs(5), waiting).await.unwrap_or_else(|_| panic!("{what}: answered at once")).unwrap()
+    }
+
+    /// A thread whose last turn ended cleanly, idle while a shell it left
+    /// running goes on: in its post-turn grace, or past it.
+    fn waiting_on_a_shell(tokens: &Tokens, in_grace: bool) -> (ThreadId, String) {
+        let (thread, token) = seated(tokens, ThreadState::Running);
+        tokens.note_node_state(&thread, wire::LiveState::Running, false, true);
+        tokens.seat(&row(&thread, ThreadState::Warm), SeatReach::default());
+        tokens.note_node_state(&thread, wire::LiveState::Warm, false, true);
+        if !in_grace {
+            tokens.end_side_grace_now(&thread);
+        }
+        assert!(!tokens.turn_open(&thread), "a shell left running opens nothing");
+        assert_eq!(matches!(tokens.whose_asks(&token), Whose::SideGrace(_)), in_grace);
+        (thread, token)
+    }
+
+    /// A harness woken by its background work asks the model before its
+    /// node's word of it is in: waited for, in the post-turn grace and past
+    /// it, on the thread's token and its slot's lease, and served the moment
+    /// that word comes, even one that says the background work is over.
+    #[tokio::test]
+    async fn a_wakes_first_request_is_served_once_its_nodes_word_is_in() {
+        use wire::LiveState::{Running, Warm};
+        let (tokens, dir) = tokens("wake-wait");
+        for in_grace in [true, false] {
+            for (state, holds_work, holds_background) in [(Warm, true, true), (Running, true, true), (Running, false, false)] {
+                for leased in [false, true] {
+                    let what = format!("in grace {in_grace}, {state:?} {holds_work} {holds_background}, leased {leased}");
+                    let (thread, own) = waiting_on_a_shell(&tokens, in_grace);
+                    let token = if leased { tokens.foreground_lease(&thread, "fg:claude-code", None, "claude-code", 1_900_000_000_000).unwrap() } else { own };
+                    let whose = asked_while(&tokens, &token, &what, || {
+                        tokens.note_node_state(&thread, state, holds_work, holds_background);
+                    })
+                    .await;
+                    assert!(matches!(whose, Whose::Thread(seat) if seat.thread == thread), "{what}");
+                }
+            }
+            // The record's own turn opening serves it too.
+            let (thread, token) = waiting_on_a_shell(&tokens, in_grace);
+            let whose = asked_while(&tokens, &token, "the record's turn", || {
+                tokens.seat(&row(&thread, ThreadState::Running), SeatReach::default());
+            })
+            .await;
+            assert!(matches!(whose, Whose::Thread(_)));
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// No wake heard of in time: refused as it was, once the wait is over.
+    #[tokio::test]
+    async fn a_wake_never_heard_of_is_refused_after_the_wait() {
+        let (tokens, dir) = tokens("wake-none");
+        let wait = Duration::from_millis(120);
+        for in_grace in [true, false] {
+            let (thread, token) = waiting_on_a_shell(&tokens, in_grace);
+            // Other threads' changes meanwhile never end or lengthen it.
+            let busy = tokio::spawn({
+                let tokens = tokens.clone();
+                async move {
+                    loop {
+                        seated(&tokens, ThreadState::Running);
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                }
+            });
+            let (whose, after) = asked(&tokens, &token, wait).await;
+            busy.abort();
+            assert!(after >= wait && after < Duration::from_secs(5), "{after:?}");
+            match whose {
+                Whose::SideGrace(seat) if in_grace => assert_eq!(seat.thread, thread),
+                Whose::Closed(closed) if !in_grace => assert_eq!(closed, thread),
+                other => panic!("refused: {other:?}"),
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Only a thread that may wake by itself is waited for: one with no
+    /// background work, held, parked, refused, stopped or ended, or a
+    /// lease that no longer holds, is answered at once.
+    #[tokio::test]
+    async fn a_thread_that_may_not_wake_is_never_waited_for() {
+        use wire::LiveState::{Asleep, Running, Warm};
+        let (tokens, dir) = tokens("wake-refused");
+        let held = || SeatReach { held: true, ..SeatReach::default() };
+        let mut refused: Vec<(&str, String)> = Vec::new();
+        for in_grace in [true, false] {
+            let (thread, token) = waiting_on_a_shell(&tokens, in_grace);
+            tokens.note_node_state(&thread, Warm, false, false);
+            refused.push(("idle, nothing in the background", token));
+        }
+        let (thread, token) = waiting_on_a_shell(&tokens, true);
+        tokens.note_node_state(&thread, Asleep, false, true);
+        refused.push(("asleep", token));
+        let (thread, token) = waiting_on_a_shell(&tokens, true);
+        tokens.seat(&row(&thread, ThreadState::Parked), SeatReach::default());
+        refused.push(("parked", token));
+        let (thread, token) = waiting_on_a_shell(&tokens, true);
+        tokens.seat(&row(&thread, ThreadState::Warm), held());
+        refused.push(("held", token));
+        let (thread, token) = waiting_on_a_shell(&tokens, true);
+        tokens.refuse_node_turn(&thread, 1);
+        refused.push(("stopped, its node idle", token));
+        let (thread, token) = waiting_on_a_shell(&tokens, true);
+        tokens.note_node_state(&thread, Running, false, true);
+        tokens.refuse_node_turn(&thread, 1);
+        tokens.note_node_state(&thread, Running, false, true);
+        refused.push(("refused, its node still running it", token));
+        let (thread, token) = waiting_on_a_shell(&tokens, true);
+        tokens.seat(&row(&thread, ThreadState::Archived), SeatReach::default());
+        // Unarchived: nothing said before it was archived counts.
+        tokens.seat(&row(&thread, ThreadState::Warm), SeatReach::default());
+        refused.push(("archived and back", token));
+        let (thread, _) = waiting_on_a_shell(&tokens, true);
+        let lapsed = tokens.issue_lease(&thread, "fg:claude-code", 0, "claude-code", LeaseRole::Foreground, Some(Duration::ZERO)).unwrap();
+        refused.push(("a lapsed lease", lapsed));
+        let (thread, _) = waiting_on_a_shell(&tokens, true);
+        let stale = tokens.issue_lease(&thread, "fg:claude-code", 3, "claude-code", LeaseRole::Foreground, None).unwrap();
+        tokens.leases.write().unwrap().fences.insert(thread, 4);
+        refused.push(("a stale lease", stale));
+        for (what, token) in refused {
+            let (whose, after) = asked(&tokens, &token, Duration::from_secs(60)).await;
+            assert!(matches!(whose, Whose::Closed(_) | Whose::SideGrace(_)), "{what}: {whose:?}");
+            assert!(after < Duration::from_secs(1), "{what}: {after:?}");
+        }
+        let (thread, token) = waiting_on_a_shell(&tokens, true);
+        tokens.end(&thread);
+        assert_eq!(asked(&tokens, &token, Duration::from_secs(60)).await.0, Whose::Ended(thread));
+        assert_eq!(asked(&tokens, "nobody's", Duration::from_secs(60)).await.0, Whose::Unknown);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What ends a thread's leave to wake ends the wait at once, refused.
+    #[tokio::test]
+    async fn a_wait_ends_the_moment_its_thread_may_wake_no_longer() {
+        use wire::LiveState::{Asleep, Warm};
+        type Ends = fn(&Tokens, &ThreadId);
+        let ends: [(&str, Ends); 9] = [
+            ("asleep", |tokens, thread| {
+                let _ = tokens.note_node_state(thread, Asleep, false, false);
+            }),
+            ("its work over", |tokens, thread| {
+                let _ = tokens.note_node_state(thread, Warm, false, false);
+            }),
+            ("stopped", |tokens, thread| {
+                let _ = tokens.refuse_node_turn(thread, 1);
+            }),
+            ("parked", |tokens, thread| {
+                let _ = tokens.seat(&row(thread, ThreadState::Parked), SeatReach::default());
+            }),
+            ("held", |tokens, thread| {
+                let _ = tokens.seat(&row(thread, ThreadState::Warm), SeatReach { held: true, ..SeatReach::default() });
+            }),
+            ("its node gone", |tokens, thread| {
+                let _ = tokens.clear_holds_work_for([thread]);
+            }),
+            ("its node back, saying nothing of it", |tokens, thread| {
+                assert_eq!(tokens.await_word([thread], 1), 1);
+                assert!(tokens.clear_unconfirmed(1).is_empty(), "no seat was open");
+            }),
+            ("archived", |tokens, thread| {
+                let _ = tokens.seat(&row(thread, ThreadState::Archived), SeatReach::default());
+            }),
+            ("removed", |tokens, thread| {
+                let _ = tokens.end(thread);
+            }),
+        ];
+        let (tokens, dir) = tokens("wake-ends");
+        for in_grace in [true, false] {
+            for (what, end) in ends {
+                let (thread, token) = waiting_on_a_shell(&tokens, in_grace);
+                let whose = asked_while(&tokens, &token, what, || end(&tokens, &thread)).await;
+                assert!(!matches!(whose, Whose::Thread(_) | Whose::Unknown | Whose::Away), "{what}: {whose:?}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A system job's seat's id comes from the generator the tokens share

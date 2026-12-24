@@ -842,12 +842,20 @@ impl One {
             }
             // A question is answered on a task of its own: a hub that is
             // slow with one answer holds up nothing else on the link.
-            ToHub::Whose { id, token } => {
+            ToHub::Whose { id, token, wake } => {
                 served.asked.fetch_add(1, Ordering::Relaxed);
                 let (served, out) = (served.clone(), self.out.clone());
                 let closed = self.closed.load(Ordering::Relaxed);
                 let side_grace = self.side_grace.load(Ordering::Relaxed);
                 tokio::spawn(async move {
+                    // Waited for once, before the answer is worked out: the
+                    // loop below starts again at any thread's change, and
+                    // must never start the wait again with it.
+                    if wake {
+                        let threads = &served.hub.threads;
+                        let said = threads.whose(token.expose()).await;
+                        threads.woken(token.expose(), said).await;
+                    }
                     loop {
                         let before = served.changes.load(Ordering::SeqCst);
                         let told = served.told(token.expose(), closed, side_grace).await;

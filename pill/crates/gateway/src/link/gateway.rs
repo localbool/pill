@@ -33,11 +33,12 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::{
     kind_of, line_of, read_lines, write_line, Bound, Hidden, Note, ToGateway, ToHub, Told, Who,
-    WireCredential, WireError, BoundListeners, FEATURES, LISTENING, MIN_VERSION, VERSION,
+    WireCredential, WireError, BoundListeners, FEATURES, LISTENING, MIN_VERSION, VERSION, WAKE,
 };
 use crate::hub::{
     AccountView, Accounts, Arriving, Away, Binding, Credential, CredentialError, Credentials, Fut,
     Hub, Learned, ModelState, Reports, RequestRecord, Seat, Secret, Secrets, Threads, Usage, Whose,
+    WAKE_WAIT,
 };
 
 /// How the gateway's end of the link is set up.
@@ -464,6 +465,8 @@ struct State {
     listeners: Option<BoundListeners>,
     /// The hub connected now said [`LISTENING`] in its welcome.
     supports_listening: bool,
+    /// The hub connected now said [`WAKE`] in its welcome.
+    supports_wake: bool,
 }
 
 struct Shared {
@@ -539,6 +542,7 @@ impl GatewayLink {
                 spooled_bytes: 0,
                 listeners: None,
                 supports_listening: false,
+                supports_wake: false,
             }),
             spool,
             out,
@@ -702,18 +706,14 @@ impl Shared {
         Duration::from_millis(self.settings.ask_ms)
     }
 
-    /// Puts a question to the hub from a worker's loop. None: the link is
-    /// down, or no answer came in time.
-    async fn ask(&self, question: impl FnOnce(u64) -> ToHub) -> Option<Answer> {
-        self.ask_within_of(question, self.ask_within()).await
-    }
-
-    /// The same, waiting as long as a credential may take.
+    /// [`Shared::ask_within_of`], waiting as long as a credential may take.
     async fn ask_credential(&self, question: impl FnOnce(u64) -> ToHub) -> Option<Answer> {
         let within = Duration::from_millis(self.settings.credential_ms.max(self.settings.ask_ms));
         self.ask_within_of(question, within).await
     }
 
+    /// Puts a question to the hub from a worker's loop. None: the link is
+    /// down, or no answer came `within` that time.
     async fn ask_within_of(&self, question: impl FnOnce(u64) -> ToHub, within: Duration) -> Option<Answer> {
         if !self.is_up() {
             return None;
@@ -1135,6 +1135,7 @@ impl Shared {
         let mut guard = self.lock();
         let state = &mut *guard;
         state.supports_listening = features.iter().any(|feature| feature == LISTENING);
+        state.supports_wake = features.iter().any(|feature| feature == WAKE);
         // Where it listens, told again to every hub that welcomes it: a hub
         // that started again since knows nothing of it.
         let listening = match state.supports_listening {
@@ -1171,6 +1172,7 @@ impl Shared {
         self.up.store(false, Ordering::Relaxed);
         let mut state = self.lock();
         state.supports_listening = false;
+        state.supports_wake = false;
         let waiting: Vec<Waiter> = state.waiting.drain().map(|(_, w)| w).collect();
         drop(state);
         drop(waiting);
@@ -1479,19 +1481,35 @@ impl Threads for Asked {
         }
         // The first sight of it: one question, whose answer says the
         // thread's account too.
-        Box::pin(async move {
-            let question = |id| ToHub::Whose {
-                id,
-                token: Hidden::new(token),
-            };
-            match shared.ask(question).await {
-                Some(Answer::Told(told)) => {
-                    let mut state = shared.lock();
-                    shared.take_told(&mut state, token, told)
-                }
-                _ => Whose::Away,
+        Box::pin(self.asked(token, false, shared.ask_within()))
+    }
+
+    fn woken<'a>(&'a self, token: &'a str, said: Whose) -> Fut<'a, Whose> {
+        // A hub from before it would only say the same again.
+        if !self.0.lock().supports_wake {
+            return Box::pin(std::future::ready(said));
+        }
+        // The hub waits first, and has its usual time to answer after.
+        Box::pin(self.asked(token, true, self.0.ask_within() + WAKE_WAIT))
+    }
+}
+
+impl Asked {
+    /// The hub's word on a token, taken into what is held here.
+    async fn asked(&self, token: &str, wake: bool, within: Duration) -> Whose {
+        let shared = &self.0;
+        let question = |id| ToHub::Whose {
+            id,
+            token: Hidden::new(token),
+            wake,
+        };
+        match shared.ask_within_of(question, within).await {
+            Some(Answer::Told(told)) => {
+                let mut state = shared.lock();
+                shared.take_told(&mut state, token, told)
             }
-        })
+            _ => Whose::Away,
+        }
     }
 }
 

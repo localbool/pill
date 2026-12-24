@@ -105,12 +105,16 @@ pub const MIN_VERSION: u32 = 1;
 ///   (a thread just after its turn ended cleanly, [`Whose::SideGrace`]),
 ///   serving it a side request alone. A gateway without it is told the
 ///   thread is closed (or `unknown`, as [`CLOSED`] says), as before.
+/// - `wake`: the hub, asked `whose` with `wake`, waits a moment for a thread
+///   with background work going to wake ([`crate::hub::Threads::woken`]).
+///   Asked only of a hub that says it: an older one would answer the same
+///   word again at once.
 ///
 /// `drain` is said only where there is a [`DRAIN_SIGNAL`] to send: on Unix.
 #[cfg(unix)]
-pub const FEATURES: &[&str] = &["arriving", "closed", DRAIN, LISTENING, SIDE_GRACE];
+pub const FEATURES: &[&str] = &["arriving", "closed", DRAIN, LISTENING, SIDE_GRACE, WAKE];
 #[cfg(not(unix))]
-pub const FEATURES: &[&str] = &["arriving", "closed", LISTENING, SIDE_GRACE];
+pub const FEATURES: &[&str] = &["arriving", "closed", LISTENING, SIDE_GRACE, WAKE];
 
 /// The feature that lets the hub say a token's thread is between turns.
 pub(crate) const CLOSED: &str = "closed";
@@ -118,6 +122,9 @@ pub(crate) const CLOSED: &str = "closed";
 /// The feature that lets the hub say a token's thread is in its post-turn
 /// grace, served a side request alone.
 pub(crate) const SIDE_GRACE: &str = "side_grace";
+
+/// The feature of a hub that waits for a thread's wake when asked to.
+pub(crate) const WAKE: &str = "wake";
 
 /// The feature that has the gateway say where it listens.
 pub const LISTENING: &str = "listening";
@@ -232,6 +239,11 @@ pub(crate) enum ToHub {
     Whose {
         id: u64,
         token: Hidden,
+        /// The request was about to be refused as closed: a thread with
+        /// background work going is waited for ([`WAKE`]). Left out when
+        /// false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        wake: bool,
     },
     /// An account's credential. With `stale`, a newer one than that version.
     Credential {
@@ -763,7 +775,8 @@ mod tests {
                 "{:?}",
                 ToHub::Whose {
                     id: 1,
-                    token: hidden()
+                    token: hidden(),
+                    wake: false,
                 }
             ),
             format!(
@@ -796,6 +809,7 @@ mod tests {
         let line = line_of(&ToHub::Whose {
             id: 1,
             token: hidden(),
+            wake: false,
         });
         assert!(String::from_utf8(line).unwrap().contains(SECRET));
     }

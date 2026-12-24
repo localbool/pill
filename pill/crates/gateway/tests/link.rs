@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use common::*;
 use pill_gateway::hub::{
     AccountView, Binding, Credential, CredentialError, Credentials, Fut, Hub, RequestRecord,
-    Secret, Threads, Usage, Whose, Why,
+    Secret, Threads, Usage, Whose, Why, WAKE_WAIT,
 };
 use pill_gateway::link::{GatewayLink, HubLink, HubLinkView, LinkSettings, LinkView};
 use pill_gateway::memory::{MemoryHub, MemoryThreads, MemoryUsage};
@@ -370,6 +370,9 @@ struct Turns {
     /// Between turns, the hub says the thread is closed rather than that
     /// it knows no such token.
     closed: AtomicBool,
+    /// Asked of a thread that may be waking ([`Threads::woken`]), the hub
+    /// waits for its turn to begin.
+    wakes: AtomicBool,
 }
 
 impl Turns {
@@ -406,10 +409,29 @@ impl Threads for Turns {
             said
         })
     }
+
+    fn woken<'a>(&'a self, token: &'a str, said: Whose) -> Fut<'a, Whose> {
+        Box::pin(async move {
+            if !self.wakes.load(Ordering::SeqCst) {
+                return said;
+            }
+            let until = tokio::time::Instant::now() + WAKE_WAIT;
+            while self.between.lock().unwrap().contains(token) && tokio::time::Instant::now() < until {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+            self.whose(token).await
+        })
+    }
 }
 
 /// A world whose hub has turns.
 fn with_turns(name: &str, provider: SocketAddr) -> (Linked, Arc<Turns>) {
+    // A hub that is slow with an answer is waited for.
+    with_turns_asked(name, provider, 5_000)
+}
+
+/// [`with_turns`], a plain question given `ask_ms`.
+fn with_turns_asked(name: &str, provider: SocketAddr, ask_ms: u64) -> (Linked, Arc<Turns>) {
     let turns: Arc<Mutex<Option<Arc<Turns>>>> = Arc::default();
     let its = turns.clone();
     let world = Linked::build(
@@ -420,8 +442,7 @@ fn with_turns(name: &str, provider: SocketAddr) -> (Linked, Arc<Turns>) {
             // A token the hub does not know is not asked about again for
             // half a minute: longer than any wait here.
             link.unknown_ms = 30_000;
-            // And a hub that is slow with an answer is waited for.
-            link.ask_ms = 5_000;
+            link.ask_ms = ask_ms;
         },
         move |hub| {
             let threads = Arc::new(Turns {
@@ -430,6 +451,7 @@ fn with_turns(name: &str, provider: SocketAddr) -> (Linked, Arc<Turns>) {
                 slow: AtomicBool::new(false),
                 asked: AtomicUsize::new(0),
                 closed: AtomicBool::new(false),
+                wakes: AtomicBool::new(false),
             });
             *its.lock().unwrap() = Some(threads.clone());
             let mut wired = hub.hub();
@@ -1304,7 +1326,7 @@ fn a_thread_between_turns_is_refused_as_closed_and_served_as_its_turn_opens() {
         // Asked about again each time, never answered from memory.
         let asked = turns.asked();
         assert_eq!(ask_messages(world.addr, &one, true).await.status, 401);
-        assert_eq!(turns.asked(), asked + 1);
+        assert!(turns.asked() > asked);
 
         // Its turn opens a moment later, the gateway not told yet: the
         // very next request is served.
@@ -1316,6 +1338,43 @@ fn a_thread_between_turns_is_refused_as_closed_and_served_as_its_turn_opens() {
     let refused: Vec<&RequestRecord> = records.iter().filter(|record| record.status == 401).collect();
     assert_eq!(refused.len(), 2, "{records:?}");
     assert!(refused.iter().all(|record| record.thread == Some(thread_id(1))), "{refused:?}");
+}
+
+/// A thread that wakes by itself asks the model before the hub hears of it:
+/// over the link too the hub waits for its wake, past the time the gateway
+/// gives a plain question, and the request is served as its turn begins.
+/// Where none begins it is refused once that one wait is over, however
+/// often something else changes at the hub meanwhile.
+#[test]
+fn a_waking_threads_request_is_waited_for_over_the_link_once() {
+    let a = Standin::start(|_, _| messages_stream());
+    let (world, turns) = with_turns_asked("wakes", a.addr, 500);
+    turns.closed.store(true, Ordering::SeqCst);
+    turns.wakes.store(true, Ordering::SeqCst);
+    let one = world.thread(1);
+    run(async {
+        turns.end_turn(&one);
+        let (reply, ()) = tokio::join!(ask_messages(world.addr, &one, true), async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            turns.begin_turn(&one);
+        });
+        assert_eq!(reply.status, 200, "{}", reply.text());
+
+        turns.end_turn(&one);
+        world.served().ask_again(&thread_id(1));
+        let began = Instant::now();
+        let mut asking = std::pin::pin!(ask_messages(world.addr, &one, true));
+        let reply = loop {
+            tokio::select! {
+                reply = &mut asking => break reply,
+                _ = tokio::time::sleep(Duration::from_millis(20)) => world.served().ask_again(&thread_id(2)),
+            }
+        };
+        assert_eq!(reply.status, 401, "{}", reply.text());
+        assert_eq!(reply.json()["error"]["code"], "turn_closed");
+        let took = began.elapsed();
+        assert!(took >= WAKE_WAIT && took < WAKE_WAIT * 2, "{took:?}");
+    });
 }
 
 #[test]

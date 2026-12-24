@@ -124,9 +124,25 @@ pub enum Whose {
 pub struct Away;
 
 pub trait Threads: Send + Sync + 'static {
-    /// Which thread, role and project a token belongs to.
+    /// Which thread, role and project a token belongs to, as things are now:
+    /// never waits for its thread's work to begin.
     fn whose<'a>(&'a self, token: &'a str) -> Fut<'a, Whose>;
+
+    /// Asked once more for a request about to be refused as closed on `said`
+    /// ([`Whose::Closed`], or [`Whose::SideGrace`] for a model request). A
+    /// harness whose background work ended wakes by itself and asks the model
+    /// some 10 ms later, often before the hub hears that it woke: a thread
+    /// with such work going is waited for, up to [`WAKE_WAIT`]. Every other
+    /// one is answered at once. Left out: `said` stands.
+    fn woken<'a>(&'a self, token: &'a str, said: Whose) -> Fut<'a, Whose> {
+        let _ = token;
+        Box::pin(std::future::ready(said))
+    }
 }
+
+/// The longest a request waits for its thread's wake to be heard of
+/// ([`Threads::woken`]).
+pub const WAKE_WAIT: std::time::Duration = std::time::Duration::from_millis(1_500);
 
 // ----------------------------------------------------------------- accounts
 

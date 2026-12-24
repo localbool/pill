@@ -97,6 +97,41 @@ impl Threads for Between {
     }
 }
 
+/// A hub whose one thread is between turns, and never heard to wake.
+struct NeverWakes(ThreadId);
+
+impl Threads for NeverWakes {
+    fn whose<'a>(&'a self, _token: &'a str) -> Fut<'a, Whose> {
+        Box::pin(std::future::ready(Whose::Closed(self.0.clone())))
+    }
+
+    fn woken<'a>(&'a self, _token: &'a str, _said: Whose) -> Fut<'a, Whose> {
+        Box::pin(std::future::pending())
+    }
+}
+
+/// The hub waits for a thread to wake only where the gateway asks it to: a
+/// welcome naming many held tokens never does, nor does a plain question
+/// (all an older gateway sends).
+#[test]
+fn only_a_question_that_asks_for_it_waits_for_a_wake() {
+    let path = socket("wake");
+    let thread = ThreadId::parse(&format!("thr_{:0>26}", 9)).unwrap();
+    let mut hub = MemoryHub::default().hub();
+    hub.threads = Arc::new(NeverWakes(thread.clone()));
+    let served = HubLink::serve(&path, hub).unwrap();
+    let said = json!({"t": "hello", "v": VERSION, "features": ["closed", "wake"], "instance": "g", "tokens": ["one", "two", "three"]});
+    let (welcome, mut line) = hello(&path, said);
+    assert_eq!(welcome["t"], "welcome", "{welcome}");
+    assert_eq!(welcome["features"], json!(["closed", "wake"]));
+    assert_eq!(welcome["tokens"].as_array().map(Vec::len), Some(3), "{welcome}");
+    writeln!(line.get_mut(), "{}", json!({"t": "whose", "id": 1, "token": "one", "wake": true})).unwrap();
+    writeln!(line.get_mut(), "{}", json!({"t": "whose", "id": 2, "token": "one"})).unwrap();
+    let told = next_of(&mut line, "told");
+    assert_eq!((&told["id"], &told["told"]["whose"]["is"]), (&json!(2), &json!("closed")), "{told}");
+    served.stop();
+}
+
 /// The next frame of a kind, skipping any other the hub sends meanwhile.
 fn next_of(line: &mut BufReader<UnixStream>, kind: &str) -> Value {
     loop {

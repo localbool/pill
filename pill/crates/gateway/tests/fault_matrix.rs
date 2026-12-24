@@ -961,20 +961,34 @@ const BETWEEN: &str = "token-of-a-thread-between-turns";
 /// A token `grace:{token}` is `token`'s thread in its post-turn grace.
 const GRACE: &str = "grace:";
 
+/// A token `wakes:{token}` is closed, and `grace:wakes:{token}` in its
+/// post-turn grace, until it is asked for as one that may be waking
+/// ([`Threads::woken`]): then its thread's.
+const WAKES: &str = "wakes:";
+
 impl Threads for BetweenTurns {
     fn whose<'a>(&'a self, token: &'a str) -> Fut<'a, Whose> {
         Box::pin(async move {
             if token == BETWEEN {
                 Whose::Closed(thread_id(9))
             } else if let Some(token) = token.strip_prefix(GRACE) {
-                match self.inner.whose(token).await {
+                match self.inner.whose(token.strip_prefix(WAKES).unwrap_or(token)).await {
                     Whose::Thread(seat) => Whose::SideGrace(seat),
                     other => other,
                 }
+            } else if token.starts_with(WAKES) {
+                Whose::Closed(thread_id(1))
             } else {
                 self.inner.whose(token).await
             }
         })
+    }
+
+    fn woken<'a>(&'a self, token: &'a str, said: Whose) -> Fut<'a, Whose> {
+        match token.strip_prefix(GRACE).unwrap_or(token).strip_prefix(WAKES) {
+            Some(token) => self.inner.whose(token),
+            None => Box::pin(std::future::ready(said)),
+        }
     }
 }
 
@@ -1209,6 +1223,24 @@ fn a_thread_in_its_post_turn_grace_is_served_a_side_request_alone() {
     });
     let seen: Vec<String> = provider.seen().iter().map(|r| r.path.clone()).collect();
     assert_eq!(seen, ["/v1/messages/count_tokens"]);
+}
+
+/// A model request refused as closed, between turns or in the post-turn
+/// grace, is asked about once more as one whose thread may be waking, and
+/// served where that says so. A side request in the grace never is: it is
+/// served as it stands.
+#[test]
+fn a_model_request_of_a_waking_thread_is_served() {
+    let provider = Standin::start(|_, _| messages_stream());
+    let world = between_turns(provider.addr);
+    let one = world.thread(1);
+    run(async {
+        for token in [format!("{WAKES}{one}"), format!("{GRACE}{WAKES}{one}")] {
+            let reply = ask_messages(world.addr, &token, true).await;
+            assert_eq!(reply.status, 200, "{token}: {}", reply.text());
+        }
+    });
+    assert_eq!(provider.seen().len(), 2);
 }
 
 /// Faults that are not about the token say nothing of retrying either: no

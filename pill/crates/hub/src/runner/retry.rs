@@ -883,6 +883,11 @@ pub(crate) fn signin_refused(error: &str) -> bool {
         "codex’s credentials were rejected",
         "run codex login",
     ];
+    // Claude Code's own headline of a 401, its status in a second sentence:
+    // "Failed to authenticate. API Error: 401 …".
+    if headline.trim_start().strip_prefix("failed to authenticate. ").is_some_and(|rest| rest.starts_with("api error: 401")) {
+        return true;
+    }
     let first = error.split(['\n', '.']).next().unwrap_or_default();
     SAID.iter().any(|said| error.contains(said)) || STATUS.iter().chain(LEADING).any(|said| first.contains(said))
 }

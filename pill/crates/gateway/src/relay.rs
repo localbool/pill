@@ -880,11 +880,19 @@ async fn run(
     let Some(token) = token else {
         return Err(stop(Fault::NoToken, "the request carries no token"));
     };
-    let seat = match core.hub.threads.whose(token).await {
+    let side = matches!(routed, Some((_, Route::Side)));
+    let whose = match core.hub.threads.whose(token).await {
+        // About to be refused: its harness may have just woken by itself,
+        // the hub not having heard yet.
+        said @ Whose::Closed(_) => core.hub.threads.woken(token, said).await,
+        said @ Whose::SideGrace(_) if !side => core.hub.threads.woken(token, said).await,
+        said => said,
+    };
+    let seat = match whose {
         Whose::Thread(seat) => seat,
         // Just after a clean turn end: a request beside the turn (a
         // compaction, a count of tokens) alone, never a model request.
-        Whose::SideGrace(seat) if matches!(routed, Some((_, Route::Side))) => seat,
+        Whose::SideGrace(seat) if side => seat,
         Whose::SideGrace(seat) => {
             rec(flight).thread = Some(seat.thread);
             return Err(stop(Fault::TurnClosed, "the token's thread has no open turn"));

@@ -516,6 +516,70 @@ async fn the_hub_starts_the_gateway_answers_it_and_keeps_it_running() {
     node.close().await;
 }
 
+/// A harness whose background shell ended wakes by itself and asks the model
+/// some 10 ms later, before its node's word of it is at the hub: the request
+/// is held at the hub until that word comes, and served, through the real
+/// gateway. With no shell left running, a request between turns is refused
+/// at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs the gateway's program: PILL_GATEWAY_BIN, or `pill-gateway` built beside the hub's"]
+async fn a_wakes_first_request_sent_before_its_nodes_word_is_served() {
+    let scratch = Scratch::new("gateway-wake");
+    let provider = Provider::start().await;
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_GATEWAY", &gateway_program()), ("PILL_HUB_TICK_MS", "100"), ("PILL_HUB_HARNESS", "a-harness")]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let first = linked(&mut client, "the gateway, linked", |process| process["starts"] == 1);
+    let address = first["process"]["address"].as_str().expect("where model requests are taken").to_owned();
+    hub.cli_with(&["secret", "the-account-key"], KEY);
+    client.done("model.add", json!({ "name": "a-model" }));
+    client.done(
+        "account.add",
+        json!({
+            "name": "an-account", "provider": "a-provider", "kind": "key", "format": "messages",
+            "address": format!("http://{}", provider.addr), "credential": "the-account-key",
+            "models": { "a-model": "a-model-there" },
+        }),
+    );
+    client.done("harness.set_auth", json!({ "harness": "a-harness", "mode": "api", "provider": "an-account" }));
+    let (node_id, node_key) = hub.pair("a machine");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &node_key).await;
+    let thread = client.created("thread.create", json!({ "title": "Waits on a shell", "harness": "a-harness" }));
+    let id = thread_id(&thread);
+    client.done("thread.send", json!({ "thread": thread, "text": "Run it in the background" }));
+    let token = take_turn(&mut node).await.token;
+    piece(&mut node, mark_piece(&id, 1, started())).await;
+    ask_until(&address, &token, 200, "served in its turn").await;
+    piece(&mut node, mark_piece(&id, 2, ended(TurnOutcome::Completed))).await;
+    client.at_rest(&thread, 0, QUICK);
+    let state = |state, holds_work, holds_background| NodeFrame::State(StateFrame { thread: id.clone(), state, at: now_ms(), last_seq: 2, holds_work, holds_background });
+
+    // Nothing left running: refused, and not held for a wake.
+    node.send(&state(LiveState::Warm, false, false)).await;
+    let refused = ask_until(&address, &token, 401, "between turns").await;
+    assert!(refused.contains("turn_closed"), "{refused}");
+    let began = Instant::now();
+    assert_eq!(ask(&address, &token, false).await.0, 401);
+    assert!(began.elapsed() < Duration::from_millis(1_000), "refused at once: {:?}", began.elapsed());
+
+    // A shell left running: still closed, and its wake's first request,
+    // ahead of the node's word, is held.
+    node.send(&state(LiveState::Warm, false, true)).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(client.get("thread", json!({ "thread": thread }))["token_good"], false, "a shell opens nothing");
+    let asking = tokio::spawn({
+        let (address, token) = (address.clone(), token.clone());
+        async move { ask(&address, &token, false).await }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!asking.is_finished(), "held for its wake");
+    node.send(&state(LiveState::Warm, true, true)).await;
+    let (status, body) = asking.await.unwrap();
+    assert_eq!(status, 200, "{body}");
+    node.close().await;
+    hub.cli(&["gateway", "stop"]);
+}
+
 /// A node that takes the hub's handoffs and keeps slots draining (NH-3):
 /// every turn runs on its slot's own lease token. `live`: the turns it
 /// says it still runs.

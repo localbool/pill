@@ -1889,6 +1889,7 @@ fn a_refused_sign_in_is_told_from_other_failures() {
         // error.
         "Codex's credentials were rejected. Run codex login (or check the API key for your model provider), then send again.",
         "Codex: unauthorized, run codex login",
+        "Failed to authenticate. API Error: 401 invalid x-api-key",
     ] {
         assert!(signin_refused(said), "{said}");
         assert!(!retryable(said), "a refused sign-in is never waited out as a limit: {said}");
@@ -1917,6 +1918,11 @@ fn a_refused_sign_in_is_told_from_other_failures() {
         "Claude stopped: the model returned an error. I was fixing the authentication_error branch.",
         "Claude stopped: the model returned an error. The vercel CLI says: please run /login first.",
         "Claude stopped: the model returned an error. I told the user to run codex login on the laptop.",
+        // Claude Code's headline of a 401 only as it words it, on one line.
+        "Failed to authenticate. The GitHub API returned HTTP 401.",
+        "Failed to authenticate.\nAPI Error: 401 from the deploy script",
+        "Claude stopped: the model returned an error. Failed to authenticate. API Error: 401 from the deploy script",
+        "Failed to authenticate. API Error: 403 Request not allowed",
     ] {
         assert!(!signin_refused(said), "{said}");
     }
@@ -2331,6 +2337,9 @@ fn a_sign_in_refused_through_the_gateway_while_it_was_away_passes() {
         "API Error: 401",
         r#"API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"pill.dev gateway: the hub cannot be asked now","code":"hub_away"}}"#,
         r#"API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"pill.dev gateway: the token's thread has no open turn","code":"turn_closed"}}"#,
+        // Claude Code's headline of a 401, its status in a second sentence.
+        "Failed to authenticate. API Error: 401 pill.dev gateway: the token's thread has no open turn",
+        "Failed to authenticate. API Error: 401 pill.dev gateway: the token's thread has no open turn (turn_closed)",
     ] {
         assert!(signin_refused(passing), "{passing}");
         assert!(gateway_transient_auth_refusal(passing), "{passing}");
@@ -2350,6 +2359,12 @@ fn a_sign_in_refused_through_the_gateway_while_it_was_away_passes() {
         r#"API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"pill.dev gateway: the token's thread has ended","code":"thread_ended"}}"#,
         r#"API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"pill.dev gateway: the token belongs to no thread","code":"unknown_token"}}"#,
         "HTTP 401 — pill.dev gateway: the request carries no token",
+        "Failed to authenticate. API Error: 401 pill.dev gateway: the token's thread has ended",
+        "Failed to authenticate. API Error: 401 pill.dev gateway: the token belongs to no thread",
+        "Failed to authenticate. API Error: 401 pill.dev gateway: the request carries no token",
+        "Failed to authenticate. API Error: 401 refused (thread_ended)",
+        "Failed to authenticate. API Error: 401 refused (unknown_token)",
+        "Failed to authenticate. API Error: 401 refused (no_token)",
     ] {
         assert!(!gateway_transient_auth_refusal(not), "{not}");
     }

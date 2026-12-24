@@ -637,6 +637,10 @@ impl Threads for Feed {
     fn whose<'a>(&'a self, token: &'a str) -> Fut<'a, Whose> {
         Box::pin(std::future::ready(self.tokens.whose_asks(token)))
     }
+
+    fn woken<'a>(&'a self, token: &'a str, said: Whose) -> Fut<'a, Whose> {
+        self.tokens.woken(token, said)
+    }
 }
 
 impl Accounts for Feed {
