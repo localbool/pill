@@ -8,9 +8,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { dirname, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
 
@@ -70,6 +71,23 @@ async function fakeSendblue() {
   return { url: `http://127.0.0.1:${server.address().port}`, asked, close: () => new Promise((r) => (server.closeAllConnections?.(), server.close(r))) };
 }
 
+/**
+ * The built-in channel plugins, copied, with Sendblue's also let reach this machine: a plugin reaches only the hosts its
+ * manifest names (the hub's proxy answers 403 for any other), and the stand-in is on 127.0.0.1. The shipped manifest
+ * never names it.
+ */
+function pluginsReachingStandIn() {
+  const from = resolve(HERE, "../../../plugins");
+  const dir = mkdtempSync(join(tmpdir(), "pill-forms-plugins-"));
+  for (const p of ["linq", "photon", "sendblue", "telegram", "whatsapp"]) cpSync(join(from, p), join(dir, p), { recursive: true });
+  const at = join(dir, "sendblue/pill-plugin.json");
+  const manifest = JSON.parse(readFileSync(at, "utf8"));
+  assert.ok(!manifest.permissions.network.includes("127.0.0.1"), "the shipped Sendblue plugin may not reach this machine");
+  manifest.permissions.network.push("127.0.0.1");
+  writeFileSync(at, J(manifest));
+  return dir;
+}
+
 /** The Assistant's first visit on a hub with no channel: "Set up a channel" opens the wizard (7.7, 7.8). */
 async function openWizard(app) {
   await app.run(`__pill.go({ project: null, screen: { kind: "assistant", tab: "requests" } })`);
@@ -96,7 +114,8 @@ async function focusOn(app, field) {
 test("forms: one focus ring, fields fill their row, info tips by touch and keyboard, and Sendblue added with its two keys only", async (t) => {
   assert.ok(existsSync(SENDBLUE), `no release pill-sendblue beside pill-hub (npm -C ../sync run stand-in): ${SENDBLUE}`);
   // An iPad held upright, by touch: the owner's case, the wizard opened from the Assistant screen, outside Settings.
-  const app = await openApp({ bare: true, plugins: true, width: 820, height: 1180, signal: t.signal });
+  const plugins = pluginsReachingStandIn();
+  const app = await openApp({ bare: true, plugins, width: 820, height: 1180, signal: t.signal }).catch((e) => (rmSync(plugins, { recursive: true, force: true }), Promise.reject(e)));
   const sendblue = await fakeSendblue();
   try {
     await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
@@ -231,6 +250,7 @@ test("forms: one focus ring, fields fill their row, info tips by touch and keybo
   } finally {
     await app.close();
     await sendblue.close();
+    rmSync(plugins, { recursive: true, force: true });
   }
 });
 
