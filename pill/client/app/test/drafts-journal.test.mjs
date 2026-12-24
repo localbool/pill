@@ -2186,6 +2186,12 @@ test("the clock set back, then signed out on an older copy: a write heard of lat
   ]);
 });
 
+test("signed out, an older copy put back, the clock set back: words typed since are later than all another window says it heard of", async () => {
+  await played("typed where it was signed out", [
+    ["open", "none"], ["open", "none"], ["type", 0, THREAD, "signed out"], ["copy"], ["signOut", 0], ["open", "journal"], ["putBack"], ["clockBack"], ["awayAndBack", 1], ["type", 0, THREAD, "typed since"],
+  ]);
+});
+
 test("an older copy put back, then words typed in one window: another that hears of them takes them for later than its journal's", async () => {
   await played("signed out before", [
     ["open", "journal"], ["open", "journal"], ["copy"], ["signOut", 1], ["putBack"], ["type", 0, PROJECT, "typed since"],

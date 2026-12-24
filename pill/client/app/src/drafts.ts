@@ -736,7 +736,12 @@ if (typeof window !== "undefined") {
       behind.clear();
       return reread();
     }
-    if (e.key === UNREAD_KEY) return hearOut(parseUnread(e.newValue));
+    if (e.key === UNREAD_KEY) {
+      const said = parseUnread(e.newValue);
+      // What is written here from now on is later than all it says, though the clock was set back.
+      for (const at of said?.names.values() ?? []) memAt = Math.max(memAt, at);
+      return hearOut(said);
+    }
     if (e.key === AT_KEY) return hearAt(asCount(Number(e.newValue)));
     if (e.key === GEN_KEY) return hearGen(asCount(Number(e.newValue)));
     if (!isDraftName(e.key)) return;
