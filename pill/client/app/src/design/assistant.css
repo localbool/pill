@@ -56,6 +56,29 @@
 .ait{display:grid;grid-template-columns:auto minmax(0,1fr) auto;column-gap:10px;row-gap:2px;align-items:start;width:100%;padding:10px;border:0;border-radius:12px;background:none;color:var(--text);text-align:start;font:var(--t-ui);cursor:pointer}
 .ait:hover{background:color-mix(in srgb,var(--step) 60%,transparent)}
 .ait[aria-current]{background:var(--step)}
+/* Windows' High Contrast drops that step: there the row shown is the system's selection, its picture's ground with it. */
+@media (forced-colors: active) {
+  .ait[aria-current] {
+    --step: Highlight;
+    --ground: Highlight;
+    --control: Highlight;
+    --control-g: Highlight;
+    --pd-paper: Highlight;
+    --text: HighlightText;
+    --text-2: HighlightText;
+    --u-text: HighlightText;
+    --u-text-2: HighlightText;
+    --fault: HighlightText;
+    --u-fault: HighlightText;
+    forced-color-adjust: none;
+    /* Said, not left to the token: the frame's own `.scr button{color:inherit}` outweighs the row's ink. */
+    color: HighlightText;
+  }
+  /* No disc of its own under the picture's letter: some Chromium builds paint `Highlight` part clear, and it showed twice. */
+  .asx :is(.alp,.adp) .ait[aria-current]>.apic {
+    background: none;
+  }
+}
 .ait>.apic{grid-row:1/span 3;margin-top:-2px}
 .ait .al1{display:flex;align-items:center;gap:6px;min-width:0;font:var(--t-name)}
 .ait .anm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -475,6 +498,13 @@ html[data-u-at="phone"] .apd [data-f=line] .aseg>:is(button,[data-slot=segmented
 .asx .lnv>.u-btn.quiet{height:var(--u-tap,32px);padding:0 10px;border-radius:999px}
 .asx .lnv>.u-btn.quiet:not(.lnlink){background:var(--step)}
 .asx .lnv>.u-btn.quiet:hover{background:var(--u-hover)}
+/* Filled at rest, so in Windows' High Contrast it keeps the hairline every filled button has (unified.css); a link on has
+   none, as it has no fill. */
+@media (forced-colors: active) {
+  .asx .lnv>.u-btn.quiet:not(.lnlink) {
+    box-shadow: inset 0 0 0 1px var(--u-rule);
+  }
+}
 .asx .lnv>.u-btn.quiet:focus-visible{outline:2px solid var(--text);outline-offset:2px}
 /* A link out passes its own class, so OutLink's .olk (and its reset) is not on it: no browser underline. */
 .lnlink{gap:4px;text-decoration:none}

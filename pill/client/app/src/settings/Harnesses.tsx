@@ -194,7 +194,7 @@ export function HarnessPage(props: { harness: string; label: string; accounts: R
         <div class="hx-src-b">
           <Show when={segmented()}>
             <div class="u-set-mode">
-              <SegmentedControl class="seg u-seg hx-seg" aria-label={`How ${props.label} gets in`} value={side()} readOnly={busy()} onValueChange={(v: string | null) => v && choose(v as AuthMode)}>
+              <SegmentedControl class="u-seg hx-seg" aria-label={`How ${props.label} gets in`} value={side()} readOnly={busy()} onValueChange={(v: string | null) => v && choose(v as AuthMode)}>
                 <Show when={hasToggle(props.harness)}>
                   <SegmentedControlItem value="account">Account</SegmentedControlItem>
                 </Show>

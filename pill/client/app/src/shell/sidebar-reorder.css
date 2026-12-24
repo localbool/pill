@@ -124,6 +124,13 @@ li.trw.dpa::after,.rail>button.dpa::after{bottom:-1px}
   .bd .app.r27 .hh-e>.hgr:last-child .ic{margin-inline-end:11px}
   .bd .app.r27 .hh-e>.add{box-sizing:border-box;border:solid transparent;border-block-width:6px;border-inline-width:8px 4px;border-start-start-radius:24px 22px;border-end-start-radius:24px 22px;border-start-end-radius:20px 22px;border-end-end-radius:20px 22px;background-clip:padding-box}
 }
+/* Windows' High Contrast draws a clear border in the text's colour, a thick ring round the +: there it is the page's own. */
+@media (forced-colors: active) {
+  .bd .app.r27.phn .hh-e>.add,
+  .bd .app.r27 .hh-e>.add {
+    border-color: Canvas;
+  }
+}
 @media (prefers-reduced-motion:reduce){.cl-h .hf>.chv,.hgr,.cl-h.hh,.cl-h.hh.lift{transition:none}}
 /* A project's button, a discussion's row, an outcome's card: WebKit drags each as a whole (iPadOS starts no drag of a
    button or a list row by itself), and a finger's hold drags rather than opening the callout. A row being renamed is

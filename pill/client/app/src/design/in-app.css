@@ -1091,6 +1091,22 @@ html[data-u-kb] .phn .iac-foot {
 .ia-card[aria-current="true"] > .ia-chev {
   color: var(--u-text);
 }
+/* Windows' High Contrast drops the open card's tone: there it is the system's selection, as the open row under it is. */
+@media (forced-colors: active) {
+  .ia-card[aria-current="true"] {
+    --u-text: HighlightText;
+    --u-text-2: HighlightText;
+    --yours: HighlightText;
+    --on-yours: Highlight;
+    forced-color-adjust: none;
+    background: Highlight;
+    /* Said, not left to the token: the frame's own `.scr button{color:inherit}` outweighs the card's ink. */
+    color: HighlightText;
+  }
+  .ia-card[aria-current="true"] > .ia-mark {
+    background: none;
+  }
+}
 @media (hover: hover) {
   .ia-card:hover > .ia-chev {
     color: var(--u-text);

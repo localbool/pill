@@ -862,7 +862,7 @@ html:not([data-u-at]) .phn .u-seg > button {
   }
 }
 /* Windows' High Contrast paints the track and the choice made one colour: there the track has an edge and the choice made
-   is the system's selection. `!important`: the older `.seg` a screen may put beside it (a harness's Source) weighs more. */
+   is the system's selection. `!important`: a screen's own choice beside it (Vault's `.vt-seg.u-seg`) weighs more. */
 @media (forced-colors: active) {
   .u-seg {
     forced-color-adjust: none;
@@ -2059,6 +2059,30 @@ a.u-row {
     background: var(--u-step);
   }
 }
+/* Windows' High Contrast drops that step: there the row is the system's selection, and its words, icons and end read
+   the selection's ink from these tokens (a list's letters and chips stand on its ground, control or step). */
+@media (forced-colors: active) {
+  .u-row:is([aria-current="page"], [aria-current="true"]) {
+    --u-step: Highlight;
+    --u-hover: Highlight;
+    --u-control: Highlight;
+    --step: Highlight;
+    --control: Highlight;
+    --ground: Highlight;
+    --pd-paper: Highlight;
+    --u-text: HighlightText;
+    --u-text-2: HighlightText;
+    --text: HighlightText;
+    --text-2: HighlightText;
+    --u-fault: HighlightText;
+    --fault: HighlightText;
+    --yours: HighlightText;
+    --on-yours: Highlight;
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+}
 .u-row-c {
   flex: none;
   width: var(--u-ic-s);
@@ -2402,6 +2426,30 @@ html[data-u-at="phone"] .u-search:not(.fx-find, .mvt-find) {
 html[data-u-at="phone"] .u-search:not(.fx-find, .mvt-find) > .u-search-in {
   height: 44px;
   margin-block: -4px;
+}
+/* Windows' High Contrast drops a search's fill, and drew the clear 4px border of a finger's 36-in-44 as two thick arcs.
+   There it takes the system's field colours by its own tokens and one inset hairline, which hugs the painted 36 and moves
+   nothing, as a field's does (above). */
+@media (forced-colors: active) {
+  .u-search {
+    --u-step: Field;
+    --u-hover: Field;
+    --u-surf: Canvas;
+    --u-text: FieldText;
+    --u-text-2: FieldText;
+    forced-color-adjust: none;
+    box-shadow: inset 0 0 0 1px ButtonBorder;
+  }
+  .u-search > .u-search-in::placeholder {
+    color: GrayText;
+  }
+  /* A sheet's search paints its fill on its ::after, over its own shadow (settings2.css): the hairline goes there too. */
+  .u-sheet-b > .u-search {
+    box-shadow: none;
+  }
+  .u-sheet-b > .u-search::after {
+    box-shadow: inset 0 0 0 1px ButtonBorder;
+  }
 }
 
 /* K4, K19 (ruling 35; Direction A, the stacked deck): the toasts, in the window's top-right corner. Newest in front;
@@ -3159,6 +3207,21 @@ html[data-u-at="phone"] {
      keyboard's slide leaves it be (shell/viewport.ts). */
   .u-sheet.u-sheet-in[data-settled] {
     animation: none;
+  }
+}
+/* Windows' High Contrast drops the shadow, the Dark hairline and the scrim's tint, so a sheet ran into the page behind it:
+   there its edge is a border (a phone's stands on the foot: its top alone). Never `forced-color-adjust` on the sheet, which
+   everything in it would inherit; never an outline, which goes while the sheet itself has the focus as it opens. */
+@media (forced-colors: active) {
+  html:not([data-u-at="phone"]) .u-sheet-in {
+    border: 1px solid CanvasText;
+  }
+  html[data-u-at="phone"] .u-sheet-in {
+    border-top: 1px solid CanvasText;
+  }
+  html[data-u-at="phone"] .u-sheet-in > .u-grab {
+    forced-color-adjust: none;
+    background: CanvasText;
   }
 }
 @media (prefers-reduced-motion: no-preference) {

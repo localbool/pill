@@ -276,6 +276,76 @@ html:is([data-u-kb],[data-u-kb-bar]) [popover]:not([data-keyboard]):has(>.u-menu
 .bd .app.r27>.rail>button[aria-current]{color:var(--text);background:var(--control-g)}
 .bd .app.r27>.rail>button[aria-current]:not(.dpb)::before{content:"";position:absolute;top:50%;left:calc((100% - var(--u-rail,52px)) / 2);width:3px;height:20px;border-radius:0 3px 3px 0;background:var(--text);transform:translateY(-50%);pointer-events:none}
 .bd .app.r27.phn>.rail>button[aria-current]:not(.dpb)::before{top:auto;bottom:1px;left:50%;width:16px;height:3px;border-radius:3px;transform:translateX(-50%)}
+/* Windows' High Contrast paints every tone the page's colour, so the open tile and the open row looked like the rest: there
+   each is the system's selection, and all it holds reads its colours from these tokens. Never by an outline
+   (no-focus-outline.css takes those off whatever has the focus). */
+@media (forced-colors: active) {
+  .bd .app.r27>.rail>button[aria-current],
+  .bd .app.r27 .col .row[aria-current] {
+    --ground: Highlight;
+    --control: Highlight;
+    --control-g: Highlight;
+    --text: HighlightText;
+    --text-2: HighlightText;
+    --u-text: HighlightText;
+    --u-text-2: HighlightText;
+    --fault: HighlightText;
+    --u-fault: HighlightText;
+    --yours: HighlightText;
+    --on-yours: Highlight;
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+  /* The tile's fill says it alone: the bar beside it was a second mark in one colour. A drag's landing mark stays, on the page. */
+  .bd .app.r27>.rail>button[aria-current]:not(.dpb)::before {
+    content: none;
+  }
+  .bd .app.r27>.rail>button[aria-current].dpb::before,
+  .bd .app.r27>.rail>button[aria-current].dpa::after {
+    background: Highlight;
+  }
+  /* What stands on the open row beside its button, not in it: a discussion's time or wake time, an outcome's rank, grip or
+     "Later", its Copy ID. The rank comes before the row, so it is reached from the list item. */
+  .bd .app.r27 .col li.trw>.row[aria-current]~:is(.tr-at,.wk),
+  .bd .app.r27 .col li.og>.row[aria-current]~.og-tag,
+  .bd .app.r27 .col li.cpw>.row[aria-current]~.cpr,
+  .bd .app.r27 .col li.og:has(>.row[aria-current])>.ogh {
+    --control-g: Highlight;
+    --text: HighlightText;
+    --text-2: HighlightText;
+    forced-color-adjust: none;
+    color: HighlightText;
+  }
+  /* The open row's actions stand on its end in its own tone: the selection's over the page's, as the row's is, since some
+     Chromium builds paint `Highlight` part clear and it showed twice. Whole from its start: faded in (settle-touch.css), the
+     page's colour came through half way. Their glyphs are its ink, the one pointed at or open turned the other way round. The ink is said on each: the frame's own
+     `.scr button{color:inherit}` outweighs an icon button's. Not a swiped row's (`data-sw`): its tray draws pills of its own. */
+  .bd .app.r27 .col li.trw:not([data-sw])>.row[aria-current]~.ra {
+    --control: HighlightText;
+    --text: HighlightText;
+    --text-2: HighlightText;
+    forced-color-adjust: none;
+    border-start-start-radius: 0;
+    border-end-start-radius: 0;
+    background: linear-gradient(Highlight,Highlight) Canvas;
+    color: HighlightText;
+  }
+  /* An outcome's Copy ID, over the row's words, the same. (Twice the class: over sidebar-ux.css's own fill for a row's copy.) */
+  .bd .app.r27 .col li.cpw.cpw>.row.row[aria-current]~.cpr {
+    background: linear-gradient(Highlight,Highlight) Canvas;
+  }
+  .bd .app.r27 .col li.trw:not([data-sw])>.row[aria-current]~.ra>.ib {
+    color: HighlightText;
+  }
+  .bd .app.r27 .col li.trw:not([data-sw])>.row[aria-current]~.ra>.ib:is(:hover,:focus-visible,[aria-expanded=true]) {
+    color: Highlight;
+  }
+  /* Swept (sidebar-ux.css), a row takes a tint of its own: the open one keeps the fill its words are read on. */
+  .bd .app.r27 .col li.trw.swept>.row.row[aria-current] {
+    background: Highlight;
+  }
+}
 .bd .app.r27.phn>.col{padding-left:0}
 .app.r27.phn>.main,.app.r27.phn>.th{grid-column:1/-1;grid-row:1/-1;padding-left:0}
 /* Over the phone thread's own `display:flex` below (same weight, later): with the drawer open the thread is gone, never

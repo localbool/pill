@@ -131,6 +131,28 @@ html:is([data-u-kb], [data-u-kb-bar="native"]) .u-dock {
   background: var(--u-fault, var(--fault));
   color: var(--u-ground);
 }
+/* Windows' High Contrast gives every tab one ink: there the tab shown is the system's selection, 44px tall in the dock as a
+   hover fill is (the tab's own clip). Its count is a bare number, as every other tab's is there: a chip stood past the
+   fill's edge and cut a notch in it. Its dot has no ring, which would show past that edge too. */
+@media (forced-colors: active) {
+  .u-dock-b[aria-current="page"] {
+    --u-text: HighlightText;
+    --u-ground: Highlight;
+    --u-panel: Highlight;
+    --u-fault: HighlightText;
+    --fault: HighlightText;
+    forced-color-adjust: none;
+    background-color: Highlight;
+  }
+  .u-dock-b[aria-current="page"] > .u-dock-n {
+    background: none;
+    color: HighlightText;
+  }
+  .u-dock-b[aria-current="page"] > .u-dock-dot {
+    border-color: transparent;
+    background-clip: padding-box;
+  }
+}
 
 /* More: the kit's sheet from the foot, one 48px row a destination. */
 .u-more .u-more-l {

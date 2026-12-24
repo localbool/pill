@@ -42,6 +42,45 @@
   --fld-fill: var(--ctl);
 }
 
+/* Windows' High Contrast: the older field pills as the kit's fields are there (unified.css): the system's field colours by
+   the tokens each screen's fill reads, and one inset hairline on the pill, the field inside it bare. A diff's "Line"
+   (`.rbk-line`) is a label over a boxed field of its own, no pill; the cite box's comment (`.slr`) has a border already. */
+@media (forced-colors: active) {
+  :is(.fld, .srch):not(:where(.rbk-line > .fld)) {
+    --step: Field;
+    --ctl: Field;
+    --panel: Field;
+    --control: Field;
+    --control-g: Field;
+    --ground: Field;
+    --u-step: Field;
+    --u-control: Field;
+    --u-control-g: Field;
+    --text: FieldText;
+    --text-2: FieldText;
+    --u-text: FieldText;
+    --u-text-2: FieldText;
+    --line: ButtonBorder;
+    --u-rule: ButtonBorder;
+    forced-color-adjust: none;
+    box-shadow: inset 0 0 0 1px var(--u-rule);
+  }
+  .slr > .fld {
+    box-shadow: none;
+  }
+  :root :is(.fld, .srch) :is(input, textarea)::placeholder {
+    color: GrayText;
+  }
+  :is(.fld, .srch):has(> :is(input, textarea):disabled) {
+    --text: GrayText;
+    --text-2: GrayText;
+    --u-text: GrayText;
+    --u-text-2: GrayText;
+    --line: GrayText;
+    --u-rule: GrayText;
+  }
+}
+
 /* A field takes the room its row gives it. In a sheet row (`.stfr`: label, then what sets it) the value column
    flexes and a text field fills it, wherever the sheet is: Settings, a drawer opened from any screen, a modal.
    Number fields keep their own small width. */

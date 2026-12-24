@@ -1,9 +1,11 @@
 // Pictures of Windows' High Contrast (`forced-colors: active`) in the running app, for the UI quality gate's look by eye
-// (engineering/ui-quality-gate): a harness's page (the reported screen: its Source choice, Settings' list, its buttons),
-// a setup sheet (a choice, a primary and a second button side by side), a composer's chips and a View on the kit, at the
-// desktop (1440x900, a mouse), a tablet (834x1194, a finger) and a phone (390x844, a finger), in the dark and the light
-// High Contrast; all but the View also as they were (`-before`: this change's own rules taken out of the page), and the desktop with no forced
-// colors as the control. What it shares with high-contrast-forced-colors.test.mjs is exported. Not a test of the suite.
+// (engineering/ui-quality-gate): where one is (the open View's row and Home's tile, a project's tile, an open discussion
+// under a mouse and swiped by a finger, an open outcome, the phone's dock, the Assistant's rows and its filled buttons), the fields (Settings' search, a list's, a count, a role's sheet, a sealed
+// secret), a sheet's edge and a harness's Source choice, at the desktop (1440x900, a mouse), a tablet (834x1194, a finger)
+// and a phone (390x844, a finger), in the dark and the light High Contrast; each also as it was (`-before`: this change's
+// own rules taken out of the page, and the older class it dropped put back on the Source choice). The Source choice is
+// shown with no forced colors too, before and after; the rest so on the desktop alone, as the control. What it shares with
+// high-contrast-forced-colors.test.mjs is exported. Not a test of the suite.
 //
 //   CHROME=… node test/high-contrast-forced-colors-shots.mjs <folder>
 
@@ -12,6 +14,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
 import { cmd, rows } from "./deliverables-seed.mjs";
+import { ROUTES, opened, seed } from "./input-counter-sizing.mjs";
 
 const J = JSON.stringify;
 export const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -124,12 +127,88 @@ export async function openView(app, features) {
   return { run, hold };
 }
 
-/** The page as it was: this change's forced-colors rules taken out of its stylesheets; how many went. */
+/** A place in the app, by its own router: `ready` once it is drawn. */
+const go = (place) => `(__pill.go(${J(place)}), true)`;
+/** The same in a project, then a press on the first `selector` once the column is that project's. */
+const pick = (place, selector) => `${go(place)}; const press = () => { const e = document.querySelector('.rail > button[data-project="${place.project}"][aria-current]') && document.querySelector(${J(selector)}); e ? e.click() : setTimeout(press, 50); }; press()`;
+export const OPEN_DISCUSSION = ".col li.trw:has(> .row[aria-current])";
+const boxOf = (app, selector) => app.run(`(() => { const e = document.querySelector(${J(selector)}); e.scrollIntoView({ block: 'nearest' }); const r = e.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; })()`);
+export const mouse = (app, type, x, y, buttons = 0) => app.send("Input.dispatchMouseEvent", { type, x, y, buttons, ...(type === "mouseMoved" ? {} : { button: "left", clickCount: 1 }) });
+/** A mouse over the middle of the first `selector`; `away`: in the window's corner, over nothing. */
+export async function hover(app, selector) {
+  const b = await boxOf(app, selector);
+  await mouse(app, "mouseMoved", b.x + b.w / 2, b.y + b.h / 2);
+  await wait(300);
+  return b;
+}
+export const away = (app) => app.run(`[innerWidth, innerHeight]`).then(([w, h]) => mouse(app, "mouseMoved", w - 2, h - 2));
+/** A row swiped left by a finger until its tray stands open (again if a list still settling took the first one). */
+export async function swipeOpen(app, selector) {
+  const touch = (type, x, y) => app.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y, id: 1 }] });
+  for (let tries = 0; tries < 3; tries++) {
+    const b = await boxOf(app, selector);
+    const [x, y] = [b.x + b.w - 24, b.y + b.h / 2];
+    await touch("touchStart", x, y);
+    for (let i = 1; i <= 10; i++) {
+      await touch("touchMove", x - 15 * i, y);
+      await wait(16);
+    }
+    await touch("touchEnd");
+    if (await app.until(`document.querySelector(${J(selector)})?.dataset.sw === 'open'`, 3_000).then(() => true, () => false)) return wait(400);
+  }
+  throw new Error("the row never stood open");
+}
+/** What the scenes below read, on top of the demo's: a channel with settings and a key, and what input-counter-sizing's pages need. */
+export function seedScenes(app) {
+  seedView(app);
+  const added = cmd(app.hub, "channel.add", { name: "Telegram", plugin: "dev.pill.telegram", settings: { base_url: "http://127.0.0.1:9" }, secrets: [{ name: "bot_token", value: "1:tg-a" }], assistant: false });
+  if (added.ok === false) throw new Error(`Telegram not added: ${J(added)}`);
+  return seed(app);
+}
+/**
+ * The scenes of the main navigation, the fields, the sheets' edge and the Assistant's buttons: `open` what is opened once
+ * the page is drawn, `opened` what says it is.
+ */
+export function scenes(ids) {
+  const route = (name) => ROUTES(ids).find((r) => r.name === name);
+  const HOME = { hash: "", ready: `!!document.querySelector('.col, .main')` };
+  return {
+    // The open View's row beside Home's tile; a phone shows its list, Home's tile and the dock.
+    nav: (phone) => (phone ? { name: "nav", ...HOME, ready: `!!document.querySelector('.u-dock-b[aria-current="page"]') && !!document.querySelector('.rail > button[aria-current]')` } : { name: "nav", ...HOME, open: go({ project: null, screen: { kind: "view", slug: SLUG } }), opened: `!!document.querySelector('.col .row.vw-row[aria-current="page"]')`, view: true }),
+    project: (phone) => ({ name: "project", ...HOME, open: go({ project: ids.project, screen: { kind: phone ? "none" : "runs" } }), opened: `!!document.querySelector('.rail > button[data-project][aria-current]')${phone ? "" : ` && !!document.querySelector('.col .row[aria-current]')`}` }),
+    // An open discussion: under a mouse its actions, else its time at rest; and on a tablet swiped by a finger, its tray.
+    discussion: (phone) => (phone ? null : { name: "discussion", ...HOME, open: pick({ project: ids.project, screen: { kind: "runs" } }, ".col li.trw:has(> .tr-at) > .row"), opened: `!!document.querySelector('.col li.trw > .row[aria-current]')`, hover: OPEN_DISCUSSION }),
+    swiped: (phone, finger) => (phone || !finger ? null : { name: "discussion-swiped", ...HOME, open: pick({ project: ids.project, screen: { kind: "runs" } }, ".col li.trw:has(> .tr-at) > .row"), opened: `!!document.querySelector('.col li.trw > .row[aria-current]')`, act: (app) => swipeOpen(app, OPEN_DISCUSSION) }),
+    // An open outcome with its rank and grip, and one put off for later.
+    outcome: (phone) => (phone ? null : { name: "outcome", ...HOME, open: pick({ project: ids.project, screen: { kind: "runs" } }, ".col li.og:not(.og-later) > .row"), opened: `!!document.querySelector('.col li.og:not(.og-later) > .row[aria-current]')` }),
+    later: (phone) => (phone ? null : { name: "outcome-later", ...HOME, open: pick({ project: ids.project, screen: { kind: "runs" } }, ".col li.og-later > .row"), opened: `!!document.querySelector('.col li.og-later > .row[aria-current]')` }),
+    // The assistant's own card over Home's list, one message not read yet, on the app's stand-in conversation (`__pill.inApp`).
+    card: (phone) => ({ name: "card", ...HOME, open: `__pill.inApp.standIn({ feed: { rev: 1, thread: "thr_stand_in", typing: false, in_app_read_at: 1, messages: [{ message_id: "m1", side: "in", text: "Moved to Thursday, 15:00.", at: Date.now() - 60_000 }], reactions: {} } }).then(() => __pill.go({ project: null, screen: { kind: ${phone ? '"none"' : '"in-app"'} } }))`, opened: `!!document.querySelector(${phone ? "'.ia-card'" : `'.ia-card[aria-current="true"]'`})` }),
+    assistant: (phone) => ({ name: "assistant", ...HOME, open: go({ project: null, screen: { kind: "assistant", tab: "lines", sel: "line:Telegram" } }), opened: `!!document.querySelector('.asx .lnv > .u-btn.quiet:not(.lnlink)') && !!document.querySelector('.asx .lnnum')${phone ? "" : ` && !!document.querySelector('.asx .chrow[aria-current]')`}` }),
+    // A person open from the Approved list: the list's own row, beside them where there is room for both.
+    people: () => ({ name: "people", ...HOME, open: go({ project: null, screen: { kind: "assistant", tab: "approved" } }) + `; const pick = () => { const e = document.querySelector('.asx .ait[data-id^="ctc_"]'); e ? e.click() : setTimeout(pick, 50); }; pick()`, opened: `!!document.querySelector('.asx .ait[data-id^="ctc_"][aria-current], .asx.adet')` }),
+    // Once its data is in: until then "Days begin in" is disabled, and drawn in the disabled ink.
+    search: (phone) => ({ ...route("settings"), name: "search", open: "0", opened: `!!document.querySelector('.u-search')${phone ? "" : ` && !!document.querySelector('.us-page .us-long') && !document.querySelector('.us-page :is(.us-long, select):disabled')`}` }),
+    provider: () => ({ ...route("provider"), name: "provider" }),
+    list: () => ({ ...route("days-sheet"), name: "list-sheet" }),
+    role: () => ({ name: "role-sheet", hash: `#/p/${ids.project}/roles`, ready: `!!document.querySelector('.rlp .rl-add')`, open: `document.querySelector('.rlp .rl-add').click()`, opened: `!!document.querySelector('.rl-sh textarea.u-input') && !!document.querySelector('.rl-sh input.u-input')` }),
+    secret: () => ({ name: "secret-sheet", hash: "#/settings/integrations/exa", ready: `${PAGE} && !!document.querySelector('.us-page .u-btn.pri')`, open: `document.querySelector('.us-page .u-btn.pri').click()`, opened: `!!document.querySelector('.u-sheet .um-secret-box')` }),
+  };
+}
+/** The app at one of `scenes`, opened. */
+export async function atScene(app, o, scene) {
+  await at(app, { ...o, hash: scene.hash, ready: scene.ready });
+  await opened(app, scene);
+  if (scene.act) await scene.act(app);
+}
+
+/** The page as it was: this change's forced-colors rules taken out of its stylesheets, the older class back on the Source choice; how many went. */
 export const BEFORE = `(() => {
   let gone = 0;
-  const own = /\\.u-btn|\\.u-seg|\\.us-side-row|\\.ppi\\[aria-current/;
+  const own = /\\.rail\\b|\\.u-row\\b|\\.u-search\\b|\\.u-sheet-in\\b|\\.u-dock-b\\b|\\.ia-card\\b|\\.ait\\b|\\.lnv\\b|\\.fld\\b|\\.hh-e\\b/;
   const walk = (sheet) => { for (let i = sheet.cssRules.length - 1; i >= 0; i--) { const r = sheet.cssRules[i]; if (r instanceof CSSMediaRule && /forced-colors/.test(r.conditionText) && own.test(r.cssText)) { sheet.deleteRule(i); gone++; } } };
   for (const s of document.styleSheets) walk(s);
+  for (const e of document.querySelectorAll('.hx-seg')) e.classList.add('seg');
   return gone;
 })()`;
 
@@ -138,33 +217,39 @@ async function main() {
   mkdirSync(out, { recursive: true });
   const missed = [];
   let taken = 0;
-  for (const v of VIEWS) {
+  // Each size its own app, all three at once.
+  await Promise.all(VIEWS.map(async (v) => {
     const app = await openApp({ width: v.width, height: v.height, plugins: true, hover: !v.finger });
     try {
-      seedView(app);
+      const phone = v.view === "phone";
+      const all = scenes(seedScenes(app));
       for (const mode of MODES)
-        for (const forced of v.finger ? [true] : [true, false])
-          for (const scene of [HARNESS, SETUP, COMPOSER, VIEW]) {
+        for (const forced of [true, false])
+          for (const scene of [HARNESS, SETUP, ...Object.values(all).map((f) => f(phone, v.finger)).filter(Boolean)]) {
+            // With no forced colors only the Source choice changed: the others are a control, on the desktop.
+            if (!forced && scene !== HARNESS && v.finger) continue;
             const name = `${scene.name}-${v.view}-${forced ? "hc" : "normal"}-${mode === "ink" ? "dark" : "light"}`;
             const shoot = async (file) => (await wait(450), await app.shot(join(out, `${file}.png`)), taken++, console.log(`shot ${file}.png`));
             try {
-              await at(app, { ...v, mode, forced, ...scene });
+              await atScene(app, { ...v, mode, forced }, scene);
               if (scene === SETUP) await openSetup(app);
-              if (scene === COMPOSER) await openComposer(app);
-              if (scene === VIEW) await openView(app, media({ ...v, mode, forced }));
+              // A View's frame is told the same media, or it would be drawn with no forced colors beside a page with them.
+              if (scene.view) await openView(app, media({ ...v, mode, forced }));
+              if (scene.hover && !v.finger) await hover(app, scene.hover);
               await shoot(name);
-              if (forced && scene !== VIEW) {
+              if (forced || scene === HARNESS) {
                 if (!(await app.run(BEFORE))) throw new Error("no rule of this change in the page");
                 await shoot(`${name}-before`);
               }
             } catch (e) {
               missed.push(`${name}: ${String(e.message).slice(0, 300)}`);
             }
+            if (scene.hover && !v.finger) await away(app);
           }
     } finally {
       await app.close();
     }
-  }
+  }));
   console.log(`high contrast shots: ${taken} in ${out}, ${missed.length} missed`);
   for (const m of missed) console.log(`MISS ${m}`);
   process.exit(missed.length ? 1 : 0);
