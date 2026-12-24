@@ -126,6 +126,7 @@ test("where nothing can be drawn: the same capsules, flat, in the same places, w
 test("a phone's keyboard up: the field typed in is on screen, with nothing over it", async () => {
   const app = await open(NEW, { width: 390, height: 844 });
   try {
+    await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
     for (const [step, field] of [["welcome", ".ofl-cp input"], ["assistant", "#onb-name"]]) {
       await app.run(`__pill.onboarding.open(${J(step)})`);
       await at(app, step);
