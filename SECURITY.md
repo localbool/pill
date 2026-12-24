@@ -160,6 +160,17 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   redirects to the same form. With a relay of your own, links open that relay's `/secret/` page
   instead, or `PILL_LINK_SECRETS_URL` (an `https://` address) on the hub names a form host of your
   own; with the relay off, they open the hub's own `/secret` page.
+- **Download links (`dl.pillusercontent.com`).** Only while you keep the relay on, and only when you
+  or an agent makes one (the `files_download_link` tool), so that a program with no Pill (`curl`, a
+  cloud simulator, a CI job) can fetch one file of at most 2 GiB. The hub never connects to
+  `dl.pillusercontent.com` itself: it streams the file over its relay connection to whoever opens
+  the link. **A download is not end to end encrypted**: it is HTTPS to the relay, which passes the
+  file on and could read it. Anyone who has the link can use it until it is spent or runs out: after
+  one download unless it was made for more (5 at most), and after 5 minutes unless it asks for
+  longer (30 at most). The hub keeps links in memory alone, so none outlives a restart. The hosted
+  relay's links are on this domain of their own, so files never share one with `pill.link`. With a
+  relay of your own, links are on that relay's address, or on the origin
+  `PILL_LINK_DOWNLOADS_ORIGIN` on the hub names (an `https://` origin that reaches your relay).
 - **Agent CLIs.** Agents run the CLIs you pick (Claude Code, Codex and others), and those talk to
   their own providers. A node installs those CLIs when you ask, or when a thread needs one that is
   not there yet, from the npm registry (`registry.npmjs.org`), Meta (`lookaside.facebook.com`, for

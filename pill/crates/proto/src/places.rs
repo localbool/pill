@@ -192,6 +192,11 @@ pub fn tailscale_setup(port: u16) -> String {
 /// The relay a pairing link goes through when the owner names none.
 pub const DEFAULT_RELAY: &str = "https://pill.link";
 
+/// Where the hosted relay ([`DEFAULT_RELAY`]) serves download links
+/// (`files.download_link`): a domain of its own, so no file a hub hands
+/// out is ever on `pill.link`.
+pub const DEFAULT_DOWNLOADS_ORIGIN: &str = "https://dl.pillusercontent.com";
+
 /// The pill.link relay: the hub dials out to it, screens dial in, and
 /// everything between them is encrypted end to end with keys the relay
 /// never sees. Off unless the owner turns it on: off, the hub makes no

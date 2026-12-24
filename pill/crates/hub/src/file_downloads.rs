@@ -1,8 +1,10 @@
 //! Download links (`files.download_link`): one file, streamed to a program
 //! with no Pill and no cookies (`curl -O`, a cloud simulator pulling an
 //! `.ipa`, a CI job) through the hub's pill.link relay, at
-//! `https://<relay>/d/<hub_id>/<token>/<filename>` (pill-link's
-//! "Downloads", `docs/protocol.md`).
+//! `<origin>/d/<hub_id>/<token>/<filename>` (pill-link's "Downloads",
+//! `docs/protocol.md`). The origin is `https://dl.pillusercontent.com` for
+//! the hosted relay, else the relay's own, or the one the owner names
+//! ([`downloads_origin`]).
 //!
 //! A link is a grant held in memory alone: never written to disk or the
 //! record, never logged (neither its token nor its file's name). Its token
@@ -686,7 +688,7 @@ async fn link_through(record: &crate::record::Record, with: &crate::registry::Re
         None => checked_filename(&name).unwrap_or_else(|_| "download".to_owned()),
     };
     let minted = downloads.mint_since(DownloadSpec { source, size, media_type, filename: filename.clone(), etag, ttl: Duration::from_secs(u64::from(ttl)), max_downloads: uses }, generation)?;
-    let origin = public_origin(&origin);
+    let origin = downloads_origin(&origin, configured_downloads_origin().as_deref());
     let path = format!("/d/{hub_id}/{}/{}", minted.token, minted.url_filename);
     if pill_link_protocol::download::parse_download_path(&path).is_none() {
         return Err("the link could not be made for this hub".into());
@@ -713,6 +715,59 @@ fn public_origin(origin: &str) -> String {
     } else {
         origin.to_owned()
     }
+}
+
+/// The origin download links are on: `configured` when it is a good one
+/// ([`checked_downloads_origin`]); else, for the hosted relay, its downloads
+/// domain ([`pill_proto::places::DEFAULT_DOWNLOADS_ORIGIN`]); else the
+/// relay's own.
+fn downloads_origin(relay_origin: &str, configured: Option<&str>) -> String {
+    if let Some(origin) = configured.and_then(checked_downloads_origin) {
+        return origin;
+    }
+    let base = public_origin(relay_origin);
+    if pill_link_protocol::parse_origin(&base).is_ok_and(|origin| origin == pill_proto::places::DEFAULT_RELAY) {
+        return pill_proto::places::DEFAULT_DOWNLOADS_ORIGIN.to_owned();
+    }
+    base
+}
+
+/// The downloads origin the owner set (`PILL_LINK_DOWNLOADS_ORIGIN`), when
+/// it is one a link may be on. One that is not is said, without its value
+/// (it may hold a password), and left out.
+fn configured_downloads_origin() -> Option<String> {
+    let set = std::env::var("PILL_LINK_DOWNLOADS_ORIGIN").ok().filter(|set| !set.trim().is_empty())?;
+    let origin = checked_downloads_origin(&set);
+    if origin.is_none() {
+        eprintln!("pill-hub: PILL_LINK_DOWNLOADS_ORIGIN is not an https:// origin (a host and nothing after it): left out of download links");
+    }
+    origin
+}
+
+/// `set` as a canonical origin a link may be on: `https://` and a host (and
+/// a port), or `http://` on this machine alone, with no user, path, query or
+/// fragment. None for anything else.
+fn checked_downloads_origin(set: &str) -> Option<String> {
+    let set = set.trim().trim_end_matches('/');
+    let (scheme, _) = set.split_once("://")?;
+    // The relay's rule takes `wss://` for `https://`; a link's address is
+    // written as a browser takes it.
+    if !["https", "http"].iter().any(|ok| scheme.eq_ignore_ascii_case(ok)) {
+        return None;
+    }
+    let origin = pill_link_protocol::parse_origin(set).ok()?;
+    let (scheme, authority) = origin.split_once("://")?;
+    // The host without its port, which an IPv6 one's brackets hold apart.
+    let host = match authority.rfind(']') {
+        Some(end) => &authority[..=end],
+        None => authority.split(':').next()?,
+    };
+    let real = match host.strip_prefix('[').and_then(|host| host.strip_suffix(']')) {
+        Some(address) => address.parse::<std::net::Ipv6Addr>().is_ok(),
+        None => host.split('.').all(|label| !label.is_empty()),
+    };
+    let allowed = scheme == "https" || matches!(host, "localhost" | "127.0.0.1" | "[::1]");
+    (real && allowed).then_some(origin)
 }
 
 /// A kept file's link: only one the caller may read, as `attachment.file`
@@ -802,6 +857,87 @@ mod tests {
         assert_eq!(public_origin("https://pill.link/"), "https://pill.link");
         assert_eq!(public_origin("wss://relay.example"), "https://relay.example");
         assert_eq!(public_origin("ws://127.0.0.1:9"), "http://127.0.0.1:9");
+    }
+
+    #[test]
+    fn the_hosted_relays_links_are_on_its_downloads_domain() {
+        for hosted in ["https://pill.link", "wss://pill.link", "https://pill.link/", "wss://pill.link/", "https://pill.link:443", "wss://pill.link:443", "HTTPS://Pill.Link"] {
+            assert_eq!(downloads_origin(hosted, None), "https://dl.pillusercontent.com", "{hosted}");
+        }
+    }
+
+    #[test]
+    fn a_relay_of_the_owners_own_keeps_its_links() {
+        for (relay, wanted) in [
+            ("https://relay.example", "https://relay.example"),
+            ("wss://relay.example/", "https://relay.example"),
+            ("https://relay.example:8443", "https://relay.example:8443"),
+            ("ws://127.0.0.1:9", "http://127.0.0.1:9"),
+            // Like the hosted relay's address, and not it.
+            ("https://pill.link:8443", "https://pill.link:8443"),
+            ("http://pill.link", "http://pill.link"),
+            ("https://pill.link.example", "https://pill.link.example"),
+            ("https://relay.pill.link", "https://relay.pill.link"),
+        ] {
+            assert_eq!(downloads_origin(relay, None), wanted, "{relay}");
+        }
+    }
+
+    #[test]
+    fn the_owners_downloads_origin_comes_first() {
+        for (set, wanted) in [
+            ("https://dl.example.com/", "https://dl.example.com"),
+            ("  https://dl.example.com\n", "https://dl.example.com"),
+            ("HTTPS://DL.Example.COM:443/", "https://dl.example.com"),
+            ("https://dl.example.com:8443", "https://dl.example.com:8443"),
+            ("https://[2001:DB8::1]:8443", "https://[2001:db8::1]:8443"),
+            ("http://127.0.0.1:8080", "http://127.0.0.1:8080"),
+            ("http://localhost:80", "http://localhost"),
+            ("http://[::1]:8080/", "http://[::1]:8080"),
+        ] {
+            for relay in ["https://pill.link", "https://relay.example"] {
+                assert_eq!(downloads_origin(relay, Some(set)), wanted, "{set:?} with {relay}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_bad_downloads_origin_is_left_out() {
+        for set in [
+            "",
+            "  ",
+            "/",
+            "dl.example.com",
+            "https://",
+            "http://dl.example.com",
+            "http://127.0.0.1.example.com",
+            "http://localhost.example.com:8080",
+            "http://127.0.0.1@dl.example.com",
+            "https://u:p@dl.example.com",
+            "https://u@dl.example.com",
+            "https://dl.example.com/path",
+            "https://dl.example.com/path/",
+            "https://dl.example.com\\path",
+            "https://dl.example.com?q=1",
+            "https://dl.example.com/?",
+            "https://dl.example.com#f",
+            "https://dl.example.com:0",
+            "https://dl.example.com:port",
+            "https://dl.exa mple.com",
+            "https://dl.example\n.com",
+            "https://dl.example\u{7}.com",
+            "https://dl..example.com",
+            "https://...",
+            "https://[:::]",
+            "wss://dl.example.com",
+            "ws://127.0.0.1:9",
+            "ftp://dl.example.com",
+            "javascript:alert(1)",
+            "javascript://dl.example.com",
+        ] {
+            assert_eq!(downloads_origin("https://pill.link", Some(set)), "https://dl.pillusercontent.com", "{set:?}");
+            assert_eq!(downloads_origin("wss://relay.example", Some(set)), "https://relay.example", "{set:?}");
+        }
     }
 
     #[test]
@@ -988,7 +1124,8 @@ mod link_tests {
     //! `files.download_link` itself ([`link_through`]): its arguments
     //! checked first, then the relay (connected, and serving this hub's
     //! links), then the file as the caller's own read of it decides; the
-    //! link it gives is one the relay takes, on its `https://` origin.
+    //! link it gives is one the relay takes, on its `https://` origin (the
+    //! hosted relay's, on its downloads domain).
     use super::*;
     use pill_proto::{Actor, Command, Envelope, ProjectId, ThreadId};
     use serde_json::json;
@@ -1063,6 +1200,20 @@ mod link_tests {
         relay.set_downloads(w.hub.way.downloads.clone());
         assert!(w.link(Some(&*relay), &w.me, asked).await.is_ok());
         assert_eq!(w.hub.way.downloads.len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_link_through_the_hosted_relay_is_on_its_downloads_domain() {
+        let w = World::start("hosted").await;
+        let id = w.kept(b"bytes", "a.bin");
+        let relay = relay();
+        relay.connected_for_test("https://pill.link");
+        relay.set_downloads(w.hub.way.downloads.clone());
+        let got = w.link(Some(&*relay), &w.me, json!({ "attachment": id })).await.unwrap();
+        let url = got["url"].as_str().unwrap();
+        let path = url.strip_prefix("https://dl.pillusercontent.com").unwrap_or_else(|| panic!("not on the downloads domain: {url}"));
+        let parsed = pill_link_protocol::download::parse_download_path(path).unwrap_or_else(|| panic!("the relay refuses {path}"));
+        assert_eq!(parsed.hub_id, relay.status().hub_id.unwrap());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
