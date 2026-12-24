@@ -246,11 +246,18 @@ impl Matcher {
     /// Whether an action with `tool_id`, given `input`, is a call of it.
     /// `input` as a node keeps it, its engine's envelope
     /// ([`call_envelope`]), is read for the call it carries; any other is
-    /// the call's own arguments.
+    /// the call's own arguments. A node cuts a large envelope whole to words,
+    /// and keeps none for some steps: a step it names `server: tool` is then
+    /// told by that name.
     pub fn matches(&self, tool_id: &str, input: Option<&Value>) -> bool {
         let tool_id = tool_id.trim();
         if tool_id.starts_with("mcp:") || tool_id.starts_with("mcp__") {
             return server_called(tool_id).is_some_and(|server| self.server(server));
+        }
+        // A tool's name has no space: `<server>: <words>` is a title.
+        let named = || tool_id.split_once(": ").filter(|(_, tool)| !tool.is_empty() && !tool.contains(char::is_whitespace));
+        if input.is_none_or(Value::is_string) && named().is_some_and(|(server, _)| self.server(server)) {
+            return true;
         }
         if let Some(envelope) = input.and_then(call_envelope) {
             // A tool server's call, by the server it went to (a subagent's
@@ -258,14 +265,20 @@ impl Matcher {
             if envelope.server.is_some_and(|server| self.server(server)) {
                 return true;
             }
+            // What it was given left out or cut to words: by the server its
+            // name calls, else as a call's own arguments (which may have a
+            // `kind` of their own).
+            let Some(given) = envelope.input else {
+                return self.given_flat(envelope.name.trim(), None) || self.given_flat(tool_id, input);
+            };
             // Through `tool_run`: the tool it ran, given what it ran it with.
-            let run = pill_proto::tool_run::unwrap(envelope.name, envelope.input, &pill_proto::tool_run::served);
+            let run = pill_proto::tool_run::unwrap(envelope.name, given, &pill_proto::tool_run::served);
             if matches!(run.shape, pill_proto::tool_run::Shape::ToolRun { .. }) {
                 return run.tool != pill_proto::tool_run::TOOL_RUN && self.given(&run.tool, &run.arguments);
             }
             // As the action names it, or as its envelope does (a subagent's
             // step: its engine's name).
-            return self.given(tool_id, envelope.input) || (envelope.name != tool_id && self.given(envelope.name.trim(), envelope.input));
+            return self.given(tool_id, given) || (envelope.name != tool_id && self.given(envelope.name.trim(), given));
         }
         self.given_flat(tool_id, input)
     }
@@ -379,24 +392,26 @@ fn server_names(entry: &Entry, slug: Option<&str>, many: bool, key: Option<&str>
 
 /// A node's envelope of a call (`{kind: "mcp", server, tool, input}`,
 /// `{kind: "unknown", name, input}`), as its engine wrote it: the server
-/// (an MCP call's), the name it called and what it was given.
+/// (an MCP call's), the name it called (empty where an MCP call says none)
+/// and what it was given (none where that is no object: left out, or cut to
+/// words).
 struct CallEnvelope<'a> {
     server: Option<&'a str>,
     name: &'a str,
-    input: &'a Value,
+    input: Option<&'a Value>,
 }
 
 /// `input` read as a node's call envelope ([`CallEnvelope`]): none when it
-/// is no `mcp` or `unknown` call carrying an object (a call's own
-/// arguments, as the hub and an older node keep them).
+/// is no `mcp` or `unknown` call (a call's own arguments, as the hub and an
+/// older node keep them).
 fn call_envelope(input: &Value) -> Option<CallEnvelope<'_>> {
     let field = |key: &str| input.get(key).and_then(Value::as_str);
     let (server, name) = match field("kind")? {
-        "mcp" => (field("server"), field("tool")?),
+        "mcp" => (field("server"), field("tool").unwrap_or_default()),
         "unknown" => (None, field("name")?),
         _ => return None,
     };
-    let input = input.get("input").filter(|inner| inner.is_object())?;
+    let input = input.get("input").filter(|inner| inner.is_object());
     Some(CallEnvelope { server, name, input })
 }
 

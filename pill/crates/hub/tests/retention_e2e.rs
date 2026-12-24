@@ -923,8 +923,9 @@ async fn a_long_id_plugins_calls_go_by_the_profiles_the_record_holds() {
 /// A long id's profile removed, or given another slug, before its calls
 /// are past their days: nothing the record holds says the name they were
 /// made under, so the sweep takes them by the server's name kept with
-/// their thread's taint. One made before those were kept is left (its
-/// name is told by nothing), as is another integration's.
+/// their thread's taint. One made before those were kept is not redacted
+/// whole (its name is told by nothing), though its words go with its tainted
+/// window's; another integration's, in a thread that never called it, stays.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_sweep_takes_a_long_ids_calls_under_a_profile_removed_or_renamed_since() {
     let mut w = world("retention-e2e-long-id-gone").await;

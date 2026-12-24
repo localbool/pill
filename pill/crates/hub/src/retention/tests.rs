@@ -636,6 +636,62 @@ fn a_nodes_call_envelope_is_matched_by_the_call_it_carries() {
     assert!(whole.matches("integration_exec", Some(&json!({ "kind": "run", "integration": "gws" }))));
 }
 
+/// An MCP call's envelope with nothing readable in it (left out, null, or
+/// cut to words) is still matched by the server it went to, its tool named
+/// or not; an `unknown` one by the server its name calls. Another's never.
+#[test]
+fn a_nodes_call_envelope_with_no_readable_input_is_matched_by_its_server() {
+    let gws = entry("gws", &[], bound());
+    let whole = Matcher::new(&gws, None, true, &Catalog::of([gws.clone()]));
+    let given = |mut envelope: Value, input: Option<Value>| {
+        if let Some(input) = input {
+            envelope["input"] = input;
+        }
+        envelope
+    };
+    for input in [None, Some(Value::Null), Some(json!("{\"q\":\"gws integration_exec\u{2026}")), Some(json!({ "q": "x" }))] {
+        for (server, taken) in [("gws", true), ("gws_work", true), ("github", false), ("gwsx", false)] {
+            let step = format!("{server}: search");
+            for envelope in [json!({ "kind": "mcp", "server": server, "tool": "search" }), json!({ "kind": "mcp", "server": server })] {
+                let envelope = given(envelope, input.clone());
+                assert_eq!(whole.matches(&step, Some(&envelope)), taken, "{envelope}");
+            }
+            let envelope = given(json!({ "kind": "unknown", "name": format!("mcp__{server}__search") }), input.clone());
+            assert_eq!(whole.matches("unknown", Some(&envelope)), taken, "{envelope}");
+        }
+        // A run of an integration whose arguments cannot be read names none.
+        let run = given(json!({ "kind": "mcp", "server": "pill", "tool": "integration_exec" }), input);
+        assert!(!whole.matches("integration_exec", Some(&run)), "{run}");
+    }
+    // A call's own arguments that say a `kind` of their own are read as such.
+    for kind in ["mcp", "unknown"] {
+        assert!(whole.matches("integration_exec", Some(&json!({ "kind": kind, "name": "x", "integration": "gws" }))), "{kind}");
+        assert!(!whole.matches("integration_exec", Some(&json!({ "kind": kind, "name": "x", "integration": "github" }))), "{kind}");
+    }
+}
+
+/// A step named `server: tool` whose envelope was cut whole to words (as a
+/// node cuts a large one), scrubbed since, or never kept is matched by the
+/// server it names; another's never, nor a title that only begins like one,
+/// nor one whose envelope still reads as another server's.
+#[test]
+fn a_step_named_by_its_server_is_matched_without_its_envelope() {
+    let gws = entry("gws", &[], bound());
+    let whole = Matcher::new(&gws, None, true, &Catalog::of([gws.clone()]));
+    let clipped = json!("{\"kind\":\"mcp\",\"server\":\"gws\",\"tool\":\"search\",\"input\":{\"q\":\"x\u{2026}");
+    let scrubbed = json!(pill_proto::REDACTED_RECORD_TEXT);
+    for input in [None, Some(&clipped), Some(&scrubbed)] {
+        for step in ["gws: search", "gws_work: search", " gws: search "] {
+            assert!(whole.matches(step, input), "{step}: {input:?}");
+        }
+        for step in ["github: search", "gwsx: search", "gws: summarize the notes", "gws: ", "gws:", "gws", "notes gws: search"] {
+            assert!(!whole.matches(step, input), "{step}: {input:?}");
+        }
+    }
+    let github = json!({ "kind": "mcp", "server": "github", "tool": "search", "input": {} });
+    assert!(!whole.matches("gws: search", Some(&github)), "its envelope says whose it is");
+}
+
 fn job_owing(blobs: &[&str], files: &[&str]) -> RetentionJob {
     RetentionJob {
         id: "rtn_test".into(),
