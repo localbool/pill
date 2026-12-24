@@ -533,16 +533,24 @@ export function useRow(kind: string, key: () => string | null | undefined): Acce
   // sees it missing for a moment while the effect below has not run yet. A row nobody watches (a thread opened again
   // after another) is still `undefined` until the worker answers: callers that must not act on that beat say so
   // themselves (`pendingFor` keeps every steer while the row's state reads "").
-  const [value, setValue] = createSignal<Row | null | undefined>(untrack(() => rowNow(kind, k())), { ownedWrite: true });
+  const first = untrack(k);
+  const [value, setValue] = createSignal<Row | null | undefined>(untrack(() => rowNow(kind, first)), { ownedWrite: true });
+  // The key drawn from that first read, until the effect has watched one.
+  let drawn = first;
   createEffect(
     () => k(),
     (k) => {
+      const kept = k !== null && k === drawn;
+      drawn = null;
       if (!k) {
         setValue(undefined);
         return;
       }
       const p = the();
-      setValue(() => p.row(kind, k));
+      const now = p.row(kind, k);
+      // What else watched the row may have let go of it since it was drawn, in the same change (a thread that leaves
+      // one list as it comes into another): it stays as drawn until the worker answers, never blank in between.
+      if (now !== undefined || !kept) setValue(() => now);
       return p.watchRow(kind, k, (row) => setValue(() => row));
     },
   );

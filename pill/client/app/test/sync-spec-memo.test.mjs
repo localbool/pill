@@ -306,6 +306,41 @@ test("useRow: a key read off a row that changes but keeps it watches the row onc
   assert.equal(p.watched.size, 0);
 });
 
+test("useRow: a row drawn from another watch that lets go in the same change stays drawn until the worker answers", async () => {
+  const p = await fresh();
+  const roots = [];
+  const root = (fn) => createRoot((d) => (roots.push(d), fn()));
+  const other = p.watchRow("thread", "thr_1", () => {});
+  await settle();
+
+  // Drawn while the other watch holds the row; the other lets go before this one's effect has watched it.
+  const seen = [];
+  const [key, setKey] = createSignal("thr_1");
+  let value;
+  root(() => {
+    value = sync.useRow("thread", key);
+    solid.createEffect(value, (v) => void seen.push(v));
+  });
+  assert.deepEqual(value(), { id: "thr_1", kind: "thread" }, "read at once from the other's watch");
+  other();
+  assert.equal(p.row("thread", "thr_1"), undefined, "the copy no longer has it on hand");
+  flush();
+  assert.deepEqual(value(), { id: "thr_1", kind: "thread" }, "still drawn, the worker not having answered");
+  p.rows.set("thread:thr_1", { id: "thr_1", kind: "thread", title: "answered" });
+  await settle();
+  assert.deepEqual(value(), { id: "thr_1", kind: "thread", title: "answered" }, "then what the worker says");
+  assert.ok(seen.length > 0 && seen.every(Boolean), `never blank: ${JSON.stringify(seen)}`);
+
+  // Another key is another row: the one before is never shown for it.
+  setKey("thr_2");
+  flush();
+  assert.equal(value(), undefined, "another row waits for its own answer");
+  await settle();
+  assert.deepEqual(value(), { id: "thr_2", kind: "thread" });
+  for (const d of roots) d();
+  assert.equal(p.watched.size, 0);
+});
+
 test("useWholeThread: an id read off a row that changes but keeps it holds the thread whole once, and lets go on another or none", async () => {
   const p = await fresh();
   // Ids the hub parses: `useWholeThread` holds nothing for one it cannot read.

@@ -9,6 +9,9 @@
 // every row away and drew it anew. Two things keep it away now, each enough alone: the list hooks keep a subscription
 // while a new spec asks for the same list (`useSpec`, `sync.ts`; its unit test is `sync-spec-memo.test.mjs`), and the
 // column hands its lists a memo of the project (`projectId`, `Column`), so a switch makes no new spec at all.
+//
+// A row that comes into the list meanwhile is drawn once too: `useRow` (`sync.ts`) drew it from a watch elsewhere that
+// let go in the same change, then blank until the worker answered, then again (its unit test is beside `useSpec`'s).
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -205,6 +208,10 @@ test("switching between open threads keeps every Home thread row's <li> node", a
 test("switching between open discussions keeps every project Discussions row's <li> node", async (t) => {
   const app = await openApp({ width: 1440, height: 900, signal: t.signal });
   try {
+    // With a default model set, the composer reads no recent threads (`startModel.ts`): no watch of its own on every
+    // thread hides a row that lost its last one.
+    const set = cmd(app.hub, "workspace.set_default_model", { model: "Sonnet 5.5", harness: "claude-code", effort: "Medium" });
+    assert.ok(set.ok !== false, `the default model set: ${J(set).slice(0, 400)}`);
     const project = await app.until(`document.querySelector('.rail button[data-project]')?.dataset.project ?? null`, 20_000);
     await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "none" } })`);
     // The member's own threads in a project are discussions (with its Hive).

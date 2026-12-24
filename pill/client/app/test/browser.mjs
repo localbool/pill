@@ -832,6 +832,24 @@ export async function synced(app, id, { kind = "thread", ms = 15_000 } = {}) {
 }
 
 /**
+ * Waits for the demo to come to rest, for a test that measures a row and then acts on it: no thread working for two
+ * seconds running, so every first turn the seed queued has been told. A thread starting or ending a turn moves between
+ * its list and Working, and every row under it with it. Opened `quiet` only: the busy discussions never rest.
+ */
+export async function demoAtRest(app, { ms = 120_000 } = {}) {
+  const threads = () => JSON.parse(execFileSync(HUB_BIN, ["get", "rows", JSON.stringify({ kind: "thread" }), "--data", app.hub], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })).result.map((r) => r.row);
+  let still = 0;
+  let working = [];
+  for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 250))) {
+    working = threads().filter((t) => t.state === "running" || (!!t.turn && t.state !== "queued"));
+    still = working.length ? 0 : still + 1;
+    if (still >= 8) return;
+  }
+  // Which threads kept working, so a demo that never rests says why.
+  throw new Error(`the demo did not come to rest in ${ms} ms: ${JSON.stringify(working.map((t) => ({ title: t.title, state: t.state, turn: !!t.turn })))}`);
+}
+
+/**
  * A thread of work of the test's own, new, idle and open in the pane (outside projects, or in `project`). Never one the
  * demo seeds: Lisbon flights is a contact's conversation the demo writes into as the test runs (`noorWrites`), so what
  * it draws and sends there can change under the test; any seeded thread may still have its first turn queued, which a

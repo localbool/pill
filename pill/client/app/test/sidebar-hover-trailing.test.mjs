@@ -8,7 +8,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { openApp } from "./browser.mjs";
+import { demoAtRest, openApp } from "./browser.mjs";
 
 const J = JSON.stringify;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -55,6 +55,9 @@ const pick = (which) => `(() => {
 const MARK_AND_TIME = `[...document.querySelectorAll('.col li.trw[data-row-id]')].some((l) => l.getBoundingClientRect().height > 0 && !location.hash.includes(l.dataset.rowId) && !!l.querySelector(':scope>.row>.mk') && !!l.querySelector(':scope>.tr-at, :scope>.wk'))`;
 const centreOf = (sel) => `(() => { const e = document.querySelector(${J(sel)}); if (!e) return null; const b = e.getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; })()`;
 
+/** The mouse onto the marked row, where it stands now: a place read any earlier may be another row's by the time it is there. */
+const hoverRow = async (app) => mouse(app, "mouseMoved", await app.run(centreOf(".col li.trw[data-t]")));
+
 async function openThread(app) {
   const id = app.world.threads[0];
   await app.run(`(__pill.go({ project: __pill.the().row('thread', ${J(id)})?.project ?? null, screen: { kind: "thread", id: ${J(id)} } }), true)`);
@@ -70,16 +73,17 @@ const key = async (app, key, code, vk) => {
   await app.send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: vk });
 };
 
-test("with a mouse, no time, wake time or mark is drawn under a row's actions: hovered (`···` and Settle), or its menu open", { timeout: 180_000 }, async (t) => {
+test("with a mouse, no time, wake time or mark is drawn under a row's actions: hovered (`···` and Settle), or its menu open", { timeout: 240_000 }, async (t) => {
   const app = await openApp({ hover: true, quiet: true, signal: t.signal });
   try {
     assert.equal(await app.run(`matchMedia('(any-hover: hover)').matches`), true, "the page has a mouse");
     await openThread(app);
+    // The seed's first turns told: until then rows move under the mouse, and the thread on screen may be in Working.
+    await demoAtRest(app);
     await app.until(`!!document.querySelector('.col li.trw>.ra>.stl')`, 10_000).catch(() => {});
     await app.until(MARK_AND_TIME, 20_000).catch(() => {});
     const t = await app.run(pick("other"));
     assert.ok(t && t.mark && t.time, `a row with a mark beside its time, beside the thread on screen: ${J(t)}`);
-    const at = await app.run(centreOf(".col li.trw[data-t]"));
     // At rest its trailing pieces are drawn, the actions not.
     await mouse(app, "mouseMoved", [1200, 600]);
     await sleep(200);
@@ -88,7 +92,7 @@ test("with a mouse, no time, wake time or mark is drawn under a row's actions: h
     assert.ok(rest.parts.length && rest.parts.every((p) => p.shown), `drawn at rest: ${J(rest)}`);
 
     // Hovered: `···` and Settle; nothing of the trailing zone under them, and nothing of it drawn.
-    await mouse(app, "mouseMoved", at);
+    await hoverRow(app);
     await sleep(250);
     const hov = await app.run(MEASURE);
     assert.equal(hov.actions, true, `the actions show on hover: ${J(hov)}`);
@@ -121,7 +125,7 @@ test("with a mouse, no time, wake time or mark is drawn under a row's actions: h
     // The thread on screen's own row (unsettled): `[···][✓]` too, and its trailing zone gives way to it as well.
     const ownRow = await app.run(pick("current"));
     assert.ok(ownRow, "the thread on screen's own row in the column");
-    await mouse(app, "mouseMoved", await app.run(centreOf(".col li.trw[data-t]")));
+    await hoverRow(app);
     await sleep(250);
     const own = await app.run(MEASURE);
     assert.equal(own.actions, true, `\`···\` shows on the own row's hover: ${J(own)}`);
@@ -204,11 +208,13 @@ test("with no hover but a keyboard (an iPad's, landscape), a keyboard's focus on
   }
 });
 
-test("with a mouse, Draft gives way by opacity alone: out of sight on hover, still in the row's words for a screen reader", { timeout: 180_000 }, async (t) => {
+test("with a mouse, Draft gives way by opacity alone: out of sight on hover, still in the row's words for a screen reader", { timeout: 240_000 }, async (t) => {
   const app = await openApp({ hover: true, quiet: true, signal: t.signal });
   try {
     assert.equal(await app.run(`matchMedia('(any-hover: hover)').matches`), true, "the page has a mouse");
     await openThread(app);
+    // The seed's first turns told: until then rows move under the mouse, and the thread on screen may be in Working.
+    await demoAtRest(app);
     await app.until(MARK_AND_TIME, 20_000).catch(() => {});
     assert.ok(await app.run(pick("other")), "a row beside the thread on screen");
     // The seed keeps no draft: the row's Draft, drawn as Sidebar.tsx draws it, after the row's words.
@@ -219,7 +225,7 @@ test("with a mouse, Draft gives way by opacity alone: out of sight on hover, sti
       return { opacity: cs.opacity, visibility: cs.visibility };
     })()`);
     assert.deepEqual(drawn, { opacity: "1", visibility: "visible" }, "Draft drawn at rest");
-    await mouse(app, "mouseMoved", await app.run(centreOf(".col li.trw[data-t]")));
+    await hoverRow(app);
     await sleep(250);
     const hov = await app.run(`(() => { const cs = getComputedStyle(document.querySelector('.col li.trw[data-t]>.row>.dft')); return { opacity: cs.opacity, visibility: cs.visibility }; })()`);
     assert.deepEqual(hov, { opacity: "0", visibility: "visible" }, `Draft out of sight by opacity, not visibility, on hover: ${J(hov)}`);
