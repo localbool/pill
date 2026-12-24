@@ -183,12 +183,12 @@ function projectWiki({ cmd, project }) {
 }
 
 /**
- * One ask for a gate of each shape Always is offered on (Wave E follow-up 2): an approval of an outside action, and a
- * send to one contact from the project's threads. Both raised from the second thread's seat (an ask for a gate is a
- * thread's), beside `everyKind`'s: layout-lint's Desk walks only the first two threads (`deskViews`), so it draws both
- * lines under Always (`.ask-alw`), the send's two-line wrap at 390px too. After `chats`, which adds Jordan Lee.
+ * Two asks for a gate, which Always is offered on (Wave E follow-up 2): a post on a public page, and a text to one
+ * person. Both raised from the second thread's seat (an ask for a gate is a thread's), beside `everyKind`'s:
+ * layout-lint's Desk walks only the first two threads (`deskViews`), so it draws the line under Always (`.ask-alw`) on
+ * both. Each action is said in words: a send's own key (`channel.send:…`) is Pill's alone, and refused in a thread's ask.
  */
-function gatedAsks({ cmd, rows, project, threads }) {
+function gatedAsks({ cmd, project, threads }) {
   const [, perms] = threads;
   // An agent's ask needs its context, and an approval where it acts and how it is undone: refused without (said
   // aloud here, never quiet, so the lint never walks on without them).
@@ -199,14 +199,11 @@ function gatedAsks({ cmd, rows, project, threads }) {
       context: "Dev rebuilds tonight from 22:00 for about 30 minutes, and the team asked for a heads-up on the public status page first. Approve to post the note; decline and the rebuild goes ahead unannounced.",
       parts: [{ kind: "approve", action: "Post a note on the status page", does: "Says dev rebuilds tonight from 22:00, for about 30 minutes", where: "The public status page", undo: "Take the note down" }],
     }, false, perms);
-  }
-  const jordan = rows("contact").find((c) => c.name === "Jordan Lee")?.id;
-  if (perms && jordan) {
     cmd("ask.raise", {
       title: "Text Jordan the rollback window",
       gate: "outside",
       context: "Jordan runs support tonight and needs the rollback window before 21:00 to warn customers. Approve to text it; decline and they hear it in the morning stand-up.",
-      parts: [{ kind: "approve", action: `channel.send:iMessage:${jordan}:${project}`, does: "Sends “The rollback window is 22:00 to 22:30 tonight.”", where: "iMessage, to Jordan Lee", undo: "A sent message can't be taken back" }],
+      parts: [{ kind: "approve", action: "Text Jordan Lee on iMessage", does: "Sends “The rollback window is 22:00 to 22:30 tonight.”", where: "iMessage, to Jordan Lee", undo: "A sent message can't be taken back" }],
     }, false, perms);
   }
 }
@@ -500,7 +497,7 @@ export function seed({ cmd, made, rows, threads, long = 0, folders = [], channel
   // Hive runs on Sonnet 5.5 at medium in every project.
   for (const role of rows("role").filter((r) => r.name === "hive")) cmd("role.update", { role: role.id, model: "Sonnet 5.5", harness: "claude-code", effort: "Medium" }, true);
   chats({ cmd, made, rows, place, channel });
-  if (cobalt) gatedAsks({ cmd, rows, project: cobalt, threads: out.threads });
+  if (cobalt) gatedAsks({ cmd, project: cobalt, threads: out.threads });
   assistant({ cmd, rows });
   const outside = made(cmd("thread.create", { title: "Weekend plans", harness: "codex", model: "GPT-6 Sol", ...(place ? { place } : {}) }));
   if (outside) {
