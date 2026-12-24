@@ -42,6 +42,11 @@ const PREPARED_SHARED_AT_ONCE: usize = 2;
 /// reader is done with it, so a burst of slow ones never holds them all.
 const PULSES_AT_ONCE: usize = 2;
 
+/// How long an assistant thread's turn waits for what its other
+/// conversations just said to be written, before they are read
+/// ([`crate::assistant_pulse`]).
+const PULSE_FLUSH_MOST: Duration = Duration::from_millis(100);
+
 /// How long the record may take to give what a turn needs, once its read
 /// has its room: past it the turn is prepared again.
 const PREP_MOST: Duration = Duration::from_secs(30);
@@ -50,6 +55,10 @@ const PREP_MOST: Duration = Duration::from_secs(30);
 /// prepared from changed meanwhile: past them it goes with what was read
 /// last. One the record says anew what it runs on is always prepared again.
 pub(super) const PREP_AGAIN_MOST: u8 = 2;
+
+/// Why a turn whose walls moved is looked at again only in a moment
+/// ([`Runner::look_again`]).
+const WALLS_MOVED: &str = "whose words it may be told changed as it was made ready";
 
 /// How long until a turn waiting for somewhere to run is looked at again,
 /// where its time ran out as it was being prepared; and until one the record
@@ -117,6 +126,9 @@ pub(super) struct ContextRead {
     fresh: bool,
     last: Option<ProjectPulseSent>,
     last_cross: Option<CrossPulseSent>,
+    /// Whose words it could be told as this was read
+    /// ([`access_of`]): handed only while that is so.
+    access: Option<u64>,
     project: Option<ProjectPulseTurn>,
     cross: Option<pill_record::CrossProjectPulse>,
 }
@@ -150,12 +162,15 @@ async fn bounded_context_read<T: Send + 'static>(record: &Record, room: Arc<toki
 }
 
 /// Reads what `row`'s turn is told beside its message where it is told any:
-/// its project's pulse and relevance ([`project_turn_context`]), the
+/// its project's pulse and relevance, or an assistant thread's of its other
+/// conversations ([`project_turn_context`], [`crate::assistant_pulse`]), the
 /// owner's cross-project pulse ([`cross_project_pulse`]). Bounded, and never
 /// a reason the turn does not start.
 async fn read_context(record: Record, room: Arc<tokio::sync::Semaphore>, transcripts: Transcripts, row: Thread, on_assistant: bool, ask: ContextAsk) -> ContextRead {
     let ContextAsk { fresh, last, last_cross, at, asked } = ask;
     let theirs = is_contacts(&row, on_assistant);
+    // Before anything is read: what is walled off from here on shows.
+    let access = access_of(&record, &row).await;
     // An assistant thread outside projects (the owner's own, or a contact's
     // conversation) is read for its hive mind too (Assistant Hive Mind S2):
     // what its circle keeps that bears on the turn. Never the owner's
@@ -166,9 +181,15 @@ async fn read_context(record: Record, room: Arc<tokio::sync::Semaphore>, transcr
             return None;
         }
         let (of, last) = (row.clone(), last.clone());
+        // What its other conversations said a moment ago is on disk before
+        // it is read, so it is told however recent. Never waited for long.
+        if crate::assistant_pulse::may_be_told(&row, on_assistant) {
+            let _ = tokio::time::timeout(PULSE_FLUSH_MOST, transcripts.flush()).await;
+        }
         bounded_context_read(&record, room.clone(), &row.id, "its project pulse and relevance", move |store| {
             let current = |thread: &mut Thread| as_a_reader_sees(&transcripts, thread);
-            Ok(project_turn_context(store, &of, on_assistant, last.as_ref(), fresh, at, &current, asked.as_deref()))
+            let hive = crate::assistant_pulse::for_turn(store, &transcripts, &of, on_assistant, last.as_ref().and_then(|last| last.assistant.as_ref()), fresh, at);
+            Ok(project_turn_context(store, &of, on_assistant, last.as_ref(), fresh, at, &current, asked.as_deref(), hive))
         })
         .await
     };
@@ -188,7 +209,29 @@ async fn read_context(record: Record, room: Arc<tokio::sync::Semaphore>, transcr
         bounded_context_read(&record, room.clone(), &row.id, "its cross-project pulse", move |store| Ok(cross_project_pulse(store, &of, on_assistant, at))).await
     };
     let (project, cross) = tokio::join!(project, cross);
-    ContextRead { fresh, last, last_cross, project, cross }
+    ContextRead { fresh, last, last_cross, access, project, cross }
+}
+
+/// Whose words an assistant thread's turn may be told, as one number that
+/// changes with any contact's access, a compartment, or which thread is the
+/// owner's assistant (`SqliteStore::assistant_access_print`): zero for any
+/// other thread. None where it cannot be read, which stands for none.
+async fn access_of(record: &Record, row: &Thread) -> Option<u64> {
+    // A project's own work, on no line: no assistant's, with nothing read.
+    if row.project.is_some() && row.assistant.is_none() && !matches!(row.origin, pill_proto::ThreadOrigin::Channel { .. }) {
+        return Some(0);
+    }
+    let of = row.clone();
+    record.read_fast(move |store| store.assistant_access_print(&of)).await.ok()
+}
+
+/// Whether a turn prepared with `prepared` ([`prep_access`]) may still be
+/// told what was read for it, whose words it may be told being `now`
+/// ([`access_of`]). One that cannot be read is taken as changed, but for a
+/// thread that was no assistant's (zero): nothing of a contact's was read
+/// for it, so there is nothing to keep back.
+pub(super) fn access_held(prepared: u64, now: Option<u64>) -> bool {
+    now.map_or(prepared == 0, |now| now == prepared)
 }
 
 /// A turn there is something to send of ([`Runner::dispatch_due`]).
@@ -247,7 +290,11 @@ struct PrepAsk {
     held: Vec<HeldEvent>,
     /// Times it was prepared again for what changed under it.
     again: u8,
-    /// Times the record could not be read for it.
+    /// Times it was prepared again at once because whose words it may be
+    /// told changed under it ([`Runner::access_moved`]).
+    walled: u8,
+    /// Times it was looked at again in a moment: the record could not be
+    /// read for it, or its walls moved past [`PREP_AGAIN_MOST`].
     unread: u8,
     /// Asked for since with what the record said it runs on (`runs`): what
     /// was prepared before is of no use.
@@ -272,6 +319,9 @@ pub(crate) struct Prep {
 struct Prepared {
     /// What it was read from ([`prep_basis`]).
     basis: Vec<u64>,
+    /// Whose words it might be told as it was read
+    /// ([`access_of`]).
+    access: u64,
     /// None: the record has no such thread.
     ready: Option<Box<Ready>>,
     context: Option<ContextRead>,
@@ -2435,22 +2485,22 @@ impl Runner {
                         // Its room is its reader's: given back once the read
                         // is over, though nobody waits for it any more.
                         let _room = room;
-                        let read = (prep_basis(store, &fast_id)?, ready_bounded(store, &fast_id, fast_runs, now, &fast_offered, fast_harness.as_deref(), &fast_plugins)?);
+                        let read = (prep_access(store, &fast_id)?, prep_basis(store, &fast_id)?, ready_bounded(store, &fast_id, fast_runs, now, &fast_offered, fast_harness.as_deref(), &fast_plugins)?);
                         #[cfg(test)]
                         prep_gate::pass(&fast_id);
                         Ok(read)
                     })
                     .await
                     .map_err(|err| err.to_string())?;
-                let (basis, ready) = match read {
-                    (basis, BoundedReady::Ready(ready)) => (basis, Some(ready)),
-                    (basis, BoundedReady::NoThread) => (basis, None),
-                    (_, BoundedReady::NeedsShared) => {
+                let (access, basis, ready) = match read {
+                    (access, basis, BoundedReady::Ready(ready)) => (access, basis, Some(ready)),
+                    (access, basis, BoundedReady::NoThread) => (access, basis, None),
+                    (_, _, BoundedReady::NeedsShared) => {
                         let Ok(room) = shared_room.acquire_owned().await else { return Err("the hub is stopping".to_owned()) };
                         record
                             .read(move |store| {
                                 let _room = room;
-                                Ok((prep_basis(store, &id)?, ready(store, &id, runs, now, &offered, default_harness.as_deref(), &plugins)?.map(Box::new)))
+                                Ok((prep_access(store, &id)?, prep_basis(store, &id)?, ready(store, &id, runs, now, &offered, default_harness.as_deref(), &plugins)?.map(Box::new)))
                             })
                             .await
                             .map_err(|err| err.to_string())?
@@ -2460,7 +2510,7 @@ impl Runner {
                     Some(ready) => Some(read_context(record, pulse_room, transcripts, ready.row.clone(), ready.on_assistant, context).await),
                     None => None,
                 };
-                Ok(Prepared { basis, ready, context })
+                Ok(Prepared { basis, access, ready, context })
             };
             tokio::time::timeout(PREP_MOST, reads).await.unwrap_or_else(|_| Err(format!("the record did not answer within {}s", PREP_MOST.as_secs())))
         };
@@ -2488,11 +2538,11 @@ impl Runner {
     fn look_again(&mut self, thread: &ThreadId, key: Option<PrepKey>, resent: bool, mut ask: PrepAsk, why: &str) -> Result<(), Box<PrepAsk>> {
         ask.unread += 1;
         if ask.unread > UNREAD_MOST {
-            eprintln!("pill-hub: thread {thread}'s turn could not be read for {UNREAD_MOST} times ({why}); it is left to the next look at running turns");
+            eprintln!("pill-hub: thread {thread}'s turn could not be made ready {UNREAD_MOST} times ({why}); it is left to the next look at running turns");
             return Err(Box::new(ask));
         }
         let wait = unread_wait(ask.unread);
-        eprintln!("pill-hub: thread {thread}'s turn could not be read for ({why}); looked at again in {} ms", wait.as_millis());
+        eprintln!("pill-hub: thread {thread}'s turn could not be made ready ({why}); looked at again in {} ms", wait.as_millis());
         let preps = &mut self.chunked.preps;
         preps.generation += 1;
         let generation = preps.generation;
@@ -2566,7 +2616,7 @@ impl Runner {
             if key.is_some_and(|key| key.turn != now.turn) && !ask.reask {
                 ask.runs = None;
             }
-            ask.again = 0;
+            (ask.again, ask.walled) = (0, 0);
             self.prepare_dispatch(thread, due, ask);
             return After::Again;
         }
@@ -2580,6 +2630,20 @@ impl Runner {
             }
             Got::Failed(why) => return self.unread(thread, key, resent, ask, &why),
         };
+        // Whose words it may be told changed since (a contact narrowed,
+        // made private, read only or blocked, a project sealed): what was
+        // read for it, its opening's wikis as its recall and pulse, may be
+        // someone's now walled off. Never passed over, however often it was
+        // prepared again: at once the first times, then after a wait that
+        // grows, and past its looks it is left to the stale sweep.
+        if self.access_moved(thread, got.access).await {
+            if ask.walled >= PREP_AGAIN_MOST {
+                return self.unread(thread, key, resent, ask, WALLS_MOVED);
+            }
+            ask.walled += 1;
+            self.prepare_dispatch(thread, due, ask);
+            return After::Again;
+        }
         if ask.again < PREP_AGAIN_MOST && self.basis_moved(thread, &got.basis).await {
             ask.again += 1;
             self.prepare_dispatch(thread, due, ask);
@@ -2588,7 +2652,13 @@ impl Runner {
         let Some(ready) = got.ready else { return After::Tell(ask.held) };
         self.chunked.preps.hop(thread, Hop::Prepared);
         let handed = due.handed;
-        Box::pin(self.dispatch_prepared(thread, due, *ready, got.context)).await;
+        let mut walled = false;
+        Box::pin(self.dispatch_prepared(thread, due, *ready, got.context, got.access, &mut walled)).await;
+        // Its walls moved as it was placed: nothing of its turn was sent. It
+        // is prepared from the record as it is now, in a moment.
+        if walled {
+            return self.unread(thread, Some(now), handed, ask, WALLS_MOVED);
+        }
         if !ask.held.is_empty() && self.still_to_start(thread, now.turn.as_ref()).await {
             return keep_waiting(Some(now), handed, ask.held);
         }
@@ -2670,6 +2740,13 @@ impl Runner {
     async fn basis_moved(&self, thread: &ThreadId, basis: &[u64]) -> bool {
         let id = thread.clone();
         self.record.read_fast(move |store| prep_basis(store, &id)).await.is_ok_and(|now| now != basis)
+    }
+
+    /// Whether whose words `thread`'s turn may be told is no longer what it
+    /// was prepared with ([`prep_access`], [`access_held`]).
+    async fn access_moved(&self, thread: &ThreadId, access: u64) -> bool {
+        let id = thread.clone();
+        !access_held(access, self.record.read_fast(move |store| prep_access(store, &id)).await.ok())
     }
 
     /// Tells what was held for `thread`'s running turn as it was prepared,
@@ -2859,7 +2936,11 @@ impl Runner {
 
     /// Places and hands `thread`'s turn, which is still to be sent (`due`,
     /// read a moment ago), with what was prepared for it off this loop.
-    async fn dispatch_prepared(&mut self, thread: &ThreadId, due: Due, ready: Ready, told: Option<ContextRead>) {
+    /// `access`: whose words it might be told as it was prepared
+    /// ([`prep_access`]). Where that moved as it was placed, no turn is sent,
+    /// nor its opening noted, and `walled` says so: it is to be prepared
+    /// again.
+    async fn dispatch_prepared(&mut self, thread: &ThreadId, due: Due, ready: Ready, told: Option<ContextRead>, access: u64, walled: &mut bool) {
         let Due { row, view, message, handed } = due;
         // Its row is the one read last, never the one it was prepared from.
         let Ready { row: _, runs, opening, preamble, quiet_after_ms, place, ask_before, reads_only, place_node, place_flexible, fallback_places, withheld, placing, gate, machines, input, caller, share, recall_held, tools: exposed, on_assistant, queued_helpers, context: policy, no_ai_attribution } = ready;
@@ -3669,9 +3750,6 @@ impl Runner {
         }
         let had = if starts_fresh || rotated.is_some() || purge_owed { "" } else { view_now.opening.as_str() };
         let (opening, digest) = opening_to_send(opening, had, note);
-        if opening.is_some() {
-            self.openings.insert(message.id.clone(), (digest, view_now.last_seq));
-        }
         // The owner's cross-project pulse, read now for every turn of his
         // own thread outside projects, handed only when due
         // ([`cross_pulse_due`]) and noted as handed only once the turn is.
@@ -3699,11 +3777,35 @@ impl Runner {
         // turns out to start its harness afresh, or not, against what was
         // foreseen, or was told one since; never for longer than
         // [`TURN_CONTEXT_RUN_BUDGET`].
+        //
+        // Nor is it handed what was read before a contact was walled off
+        // from it: placing the turn takes a while, so whose words it may be
+        // told is looked at again here. Its opening holds their wikis as its
+        // pulse holds their words, so where that moved (or cannot be read)
+        // the turn is not sent at all: it is prepared again.
         let last = self.project_pulse_sent.get(thread).cloned();
-        let told = match told.filter(|told| told.fresh == fresh && told.last == last && told.last_cross == last_cross) {
-            Some(told) => told,
-            None => Box::pin(read_context(self.record.clone(), self.chunked.preps.pulse_room.clone(), self.transcripts.clone(), row.clone(), on_assistant, ContextAsk { fresh, last, last_cross, at: pulse_at, asked: relevance_query(&message) })).await,
+        let told = match access_held(access, access_of(&self.record, &row).await) {
+            false => None,
+            true => match told.filter(|told| told.fresh == fresh && told.last == last && told.last_cross == last_cross && access_held(access, told.access)) {
+                Some(told) => Some(told),
+                None => {
+                    let told = Box::pin(read_context(self.record.clone(), self.chunked.preps.pulse_room.clone(), self.transcripts.clone(), row.clone(), on_assistant, ContextAsk { fresh, last, last_cross, at: pulse_at, asked: relevance_query(&message) })).await;
+                    let held = access_held(access, told.access) && access_held(access, access_of(&self.record, &row).await);
+                    held.then_some(told)
+                }
+            },
         };
+        let Some(told) = told else {
+            // Not sent after all: it is no turn its node may have.
+            if !handed {
+                self.transcripts.set(thread, Meta::Sent(view.sent.clone()));
+            }
+            *walled = true;
+            return;
+        };
+        if opening.is_some() {
+            self.openings.insert(message.id.clone(), (digest, view_now.last_seq));
+        }
         let pulse = told.project;
         let (pulse, pulse_note, quiet_to, told_ids) = pulse.map_or((None, None, None, Default::default()), |told| (told.text, told.note, told.quiet_to, told.told_ids));
         if let Some(rev) = quiet_to {

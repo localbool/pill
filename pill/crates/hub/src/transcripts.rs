@@ -2078,7 +2078,7 @@ fn system_line(from: &MessageFrom) -> Option<String> {
 /// (`member_words`: `message_words`, `without_brief_context` and
 /// `strip_dictation_signature`), so no last line, Memory or Find reads a
 /// brief's agent-only context.
-fn said_of<'a>(text: &'a str, files: &[MessageFile]) -> std::borrow::Cow<'a, str> {
+pub(crate) fn said_of<'a>(text: &'a str, files: &[MessageFile]) -> std::borrow::Cow<'a, str> {
     // A dictated message's signature is for its agent (`DICTATION_SIGNATURE`): never its thread's last line, at
     // its end or, opened with a brief or about an ask, before that brief or context; nor a brief's unseen context.
     let words = pill_proto::attach::plain_words(&pill_proto::attach::unsigned_member_words(text));
@@ -3391,6 +3391,16 @@ impl Transcripts {
         self.inner.shared.retention().taints.get(thread).is_some_and(|taints| !taints.is_empty())
     }
 
+    /// Whether anything `thread` said since `since` may be of a
+    /// retention-bound integration: tainted now ([`Self::tainted`]), or by a
+    /// taint its session was cleared of since then, which is kept as history
+    /// until a purge takes its window. What a purge took already is told by
+    /// its markers ([`Self::holds_redactions`]).
+    pub fn tainted_since(&self, thread: &ThreadId, since: Millis) -> bool {
+        let retention = self.inner.shared.retention();
+        retention.taints.get(thread).is_some_and(|taints| !taints.is_empty()) || retention.history.get(thread).is_some_and(|cleared| cleared.iter().any(|t| t.last_at >= since))
+    }
+
     /// The retention-bound integrations `thread` called in its session, as
     /// the hub stamps them on its record writes: each with the time it was
     /// first called, which a rewrite never moves on.
@@ -4033,6 +4043,58 @@ impl Transcripts {
             let mut out = pieces_of(thread, rows)?;
             out.reverse();
             Ok(out)
+        })
+    }
+
+    /// What was said to a thread since `since`, and where each of its turns
+    /// ended, lowest first (`[Assistant pulse]`, Assistant Hive Mind S3):
+    /// its newest `limit` messages, turn ends and entries a retention
+    /// policy redacted, among its newest `scan_most` pieces, its actions
+    /// and its agent's words passed over in the read itself. With `words`,
+    /// the agent's words too, within the same `limit`. Without what actions
+    /// were given and returned. This reads the disk: call it off the async
+    /// threads.
+    pub fn said_since(&self, thread: &ThreadId, since: Millis, words: bool, limit: usize, scan_most: u64) -> Result<Vec<EntryFrame>, String> {
+        self.with_reader(|conn| {
+            let sql = "SELECT p.seq, p.at, p.block, p.open, p.body, NULL FROM piece p \
+                       WHERE p.t = (SELECT id FROM thread WHERE thread = ?1) \
+                       AND p.seq > (SELECT COALESCE(MAX(q.seq), 0) FROM piece q WHERE q.t = (SELECT id FROM thread WHERE thread = ?1)) - ?3 \
+                       AND p.at >= ?4 AND json_valid(p.body) \
+                       AND (json_extract(p.body, '$.entry.kind') = 'message' \
+                         OR json_extract(p.body, '$.turn') IS NOT NULL \
+                         OR (json_extract(p.body, '$.entry.kind') = 'text' AND (?5 OR json_extract(p.body, '$.entry.text') = ?6)) \
+                         OR (json_extract(p.body, '$.entry.kind') = 'action' AND json_extract(p.body, '$.entry.label') = ?7)) \
+                       ORDER BY p.seq DESC LIMIT ?2";
+            let mut stmt = conn.prepare_cached(sql).map_err(|err| err.to_string())?;
+            let scan = i64::try_from(scan_most).unwrap_or(i64::MAX);
+            let limit = limit.min(i64::MAX as usize) as i64;
+            let rows = stmt.query(params![thread.as_str(), limit, scan, since, words, REDACTED_RECORD_TEXT, REDACTED_ACTION_LABEL]).map_err(|err| err.to_string())?;
+            let mut out = pieces_of(thread, rows)?;
+            out.reverse();
+            Ok(out)
+        })
+    }
+
+    /// Whether a retention purge redacted anything the agent of `thread`
+    /// said, thought or did, however long ago and in whatever version of
+    /// it: the purge lets go of the thread's taint, and its marker is what
+    /// is left to tell. A message that quotes one is no marker. The whole
+    /// thread is read until one is found, each piece's text looked through
+    /// before any of it is parsed: ask it only where the answer matters.
+    /// This reads the disk: call it off the async threads.
+    pub fn holds_redactions(&self, thread: &ThreadId) -> Result<bool, String> {
+        self.with_reader(|conn| {
+            let sql = "SELECT EXISTS (SELECT 1 FROM piece p \
+                       WHERE p.t = (SELECT id FROM thread WHERE thread = ?1) \
+                       AND (instr(p.body, ?2) > 0 OR instr(p.body, ?3) > 0) AND json_valid(p.body) \
+                       AND CASE json_extract(p.body, '$.entry.kind') \
+                         WHEN 'text' THEN json_extract(p.body, '$.entry.text') = ?2 \
+                         WHEN 'thinking' THEN json_extract(p.body, '$.entry.text') = ?2 \
+                         WHEN 'action' THEN json_extract(p.body, '$.entry.label') = ?3 \
+                         WHEN 'compaction' THEN json_extract(p.body, '$.entry.summary') = ?2 \
+                         WHEN 'handoff' THEN 1 \
+                         ELSE 0 END)";
+            conn.prepare_cached(sql).and_then(|mut stmt| stmt.query_row(params![thread.as_str(), REDACTED_RECORD_TEXT, REDACTED_ACTION_LABEL], |row| row.get(0))).map_err(|err| err.to_string())
         })
     }
 

@@ -182,8 +182,8 @@ impl ContactWikiMode {
         match self {
             ContactWikiMode::Off => "Off",
             ContactWikiMode::Own => "Own wiki",
-            ContactWikiMode::AllReadOwnWrite => "Read all, write own",
-            ContactWikiMode::AllReadWrite => "Read and write all",
+            ContactWikiMode::AllReadOwnWrite => "Read trusted, edit own",
+            ContactWikiMode::AllReadWrite => "Read & edit trusted",
         }
     }
 

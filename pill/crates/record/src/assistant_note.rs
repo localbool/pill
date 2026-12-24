@@ -142,8 +142,27 @@ fn sees_contact(conn: &Connection, caller: &Caller, id: &ContactId) -> R<bool> {
     }
 }
 
+/// [`sees_contact`], each contact named read once a list.
+#[derive(Default)]
+struct Seen(std::collections::HashMap<ContactId, bool>);
+
+impl Seen {
+    fn contact(&mut self, conn: &Connection, caller: &Caller, id: &ContactId) -> R<bool> {
+        if let Some(sees) = self.0.get(id) {
+            return Ok(*sees);
+        }
+        let sees = sees_contact(conn, caller, id)?;
+        self.0.insert(id.clone(), sees);
+        Ok(sees)
+    }
+}
+
 /// Whether `caller` may read `note` (and so settle or supersede it).
 pub(crate) fn may_read(conn: &Connection, caller: &Caller, note: &AssistantNoteRow) -> R<bool> {
+    may_read_in(conn, caller, note, &mut Seen::default())
+}
+
+fn may_read_in(conn: &Connection, caller: &Caller, note: &AssistantNoteRow, seen: &mut Seen) -> R<bool> {
     if let Caller::Contact { me, mode, .. } = caller {
         let in_scope = match note.scope {
             AssistantNoteScope::OwnerOnly => false,
@@ -155,7 +174,7 @@ pub(crate) fn may_read(conn: &Connection, caller: &Caller, note: &AssistantNoteR
         }
     }
     for named in [note.contact_id.as_ref(), note.author_contact_id.as_ref()].into_iter().flatten() {
-        if !sees_contact(conn, caller, named)? {
+        if !seen.contact(conn, caller, named)? {
             return Ok(false);
         }
     }
@@ -176,32 +195,63 @@ pub(crate) fn may_mutate(caller: &Caller, note: &AssistantNoteRow) -> bool {
     }
 }
 
+/// How many notes a list reads at a time.
+const PAGE_FEWEST: usize = 64;
+
 /// The notes `caller` may read, by `args` (left without a status, the
 /// active ones), newest first, at most its limit (50; never more than
-/// 500).
+/// 500). Read newest first a page at a time, only until the limit is met:
+/// what a contact's conversation could never read (an owner-only note, one
+/// kept with another contact, a circle note where its mode is not the
+/// circle) is left out in SQL, before anything of it is read.
 pub(crate) fn list(conn: &Connection, caller: &Caller, args: &AssistantNoteListArgs) -> R<Vec<AssistantNoteRow>> {
-    let mut cond = vec!["status = ?".to_owned()];
+    let mut cond = vec!["gone = 0".to_owned(), "status = ?".to_owned()];
     let mut params = vec![Sql::Text(args.status.unwrap_or_default().as_str().to_owned())];
     if let Some(scope) = args.scope {
         cond.push("scope = ?".into());
         params.push(Sql::Text(scope.as_str().to_owned()));
     }
-    // A contact's conversation never reads an owner-only note: left out in
-    // SQL, before anything is read.
-    if matches!(caller, Caller::Contact { .. }) {
-        cond.push("scope != 'owner_only'".into());
+    if let Caller::Contact { me, mode, .. } = caller {
+        let circle = if *mode == AssistantHiveMindMode::TrustedCircle { "scope = 'trusted_circle' OR " } else { "" };
+        cond.push(format!("({circle}(scope = 'with_owner' AND contact_id = ?))"));
+        params.push(Sql::Text(me.id.to_string()));
     }
-    let mut found: Vec<AssistantNoteRow> = ctx::list(conn, &cond.join(" AND "), &params)?;
     if let Some(contact) = &args.contact_id {
-        found.retain(|n| n.contact_id.as_ref() == Some(contact) || n.author_contact_id.as_ref() == Some(contact));
+        cond.push("(contact_id = ? OR json_extract(body, '$.author_contact_id') = ?)".into());
+        params.extend([Sql::Text(contact.to_string()), Sql::Text(contact.to_string())]);
     }
-    let mut out = Vec::with_capacity(found.len());
-    for note in found {
-        if may_read(conn, caller, &note)? {
-            out.push(note);
+    let limit = args.limit.unwrap_or(50).clamp(1, 500) as usize;
+    let page = limit.max(PAGE_FEWEST);
+    let sql = |after: bool| {
+        let past = if after { " AND (at, id) < (?, ?)" } else { "" };
+        format!("SELECT body FROM {} WHERE {}{past} ORDER BY at DESC, id DESC LIMIT {page}", crate::schema::table(RowKind::AssistantNote), cond.join(" AND "))
+    };
+    let mut seen = Seen::default();
+    let mut out: Vec<AssistantNoteRow> = Vec::new();
+    let mut last: Option<(Millis, String)> = None;
+    loop {
+        let mut params = params.clone();
+        if let Some((at, id)) = &last {
+            params.extend([Sql::Integer(*at), Sql::Text(id.clone())]);
+        }
+        let bodies: Vec<String> = {
+            let mut stmt = conn.prepare_cached(&sql(last.is_some()))?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(params.iter()), |row| row.get(0))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let more = bodies.len() == page;
+        for body in bodies {
+            let note: AssistantNoteRow = serde_json::from_str(&body)?;
+            last = Some((note.at, note.id.to_string()));
+            if may_read_in(conn, caller, &note, &mut seen)? {
+                out.push(note);
+                if out.len() == limit {
+                    return Ok(out);
+                }
+            }
+        }
+        if !more {
+            return Ok(out);
         }
     }
-    out.sort_by(|a, b| (b.at, b.id.as_str()).cmp(&(a.at, a.id.as_str())));
-    out.truncate(args.limit.unwrap_or(50).clamp(1, 500) as usize);
-    Ok(out)
 }

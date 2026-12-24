@@ -641,3 +641,42 @@ fn a_groups_with_owner_note_is_not_its_members_one_to_one() {
     let none = s.w.refused(tara.clone(), settle(&no_note()));
     same_words(&theirs, with_group.as_str(), &none, NO_NOTE);
 }
+
+/// S1 review M1: a list reads newest first, a page at a time, only until
+/// its limit: the newest it may read whatever is written around them (many
+/// it may not read, many settled since), one written at the same moment as
+/// another neither lost nor said twice, and by contact as by scope.
+#[test]
+fn a_list_gives_the_newest_it_may_read_past_pages_it_may_not() {
+    let S { mut w, tara, rae, rory, .. } = setup();
+    let mine = owners_assistant(&w);
+    let taras = conversation(&w, &tara);
+    let mut readable = Vec::new();
+    // All at one moment, then a page and more on either side of them that
+    // she may not read or that are settled.
+    for n in 0..5 {
+        readable.push(note_of(&w.ok(mine.clone(), note(AssistantNoteScope::TrustedCircle, None, &format!("Old {n}"), "to read"))));
+    }
+    for n in 0..80 {
+        w.pass(1);
+        w.ok(mine.clone(), note(AssistantNoteScope::TrustedCircle, Some(&rory), &format!("Of Rory {n}"), "not hers"));
+        w.ok(mine.clone(), note(AssistantNoteScope::OwnerOnly, None, &format!("His {n}"), "not hers"));
+        let gone = note_of(&w.ok(mine.clone(), note(AssistantNoteScope::TrustedCircle, None, &format!("Gone {n}"), "settled")));
+        w.ok(mine.clone(), settle(&gone));
+    }
+    w.pass(1);
+    let about_rae = note_of(&w.ok(mine.clone(), note(AssistantNoteScope::TrustedCircle, Some(&rae), "Of Rae", "hers to read")));
+    let with_her = note_of(&w.ok(mine.clone(), note(AssistantNoteScope::WithOwner, Some(&tara), "With her", "hers alone")));
+    readable.extend([about_rae.clone(), with_her.clone()]);
+
+    let all = listed(&w, &taras, AssistantNoteListArgs::default()).unwrap();
+    assert_eq!(sorted(all.clone()), sorted(readable.clone()), "every one she may read, once");
+    assert_eq!(sorted(all[..2].to_vec()), sorted(vec![about_rae.clone(), with_her]), "newest first");
+    for limit in 1..=7 {
+        assert_eq!(listed(&w, &taras, AssistantNoteListArgs { limit: Some(limit), ..Default::default() }).unwrap(), all[..limit as usize], "the first {limit}");
+    }
+    assert_eq!(listed(&w, &taras, AssistantNoteListArgs { contact_id: Some(rae), ..Default::default() }).unwrap(), vec![about_rae]);
+    let settled = AssistantNoteListArgs { status: Some(AssistantNoteStatus::Settled), limit: Some(500), ..Default::default() };
+    assert_eq!(listed(&w, &taras, settled).unwrap().len(), 80);
+    assert_eq!(listed(&w, &mine, AssistantNoteListArgs { limit: Some(500), ..Default::default() }).unwrap().len(), 5 + 160 + 2);
+}

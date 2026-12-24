@@ -5350,6 +5350,199 @@ pub(crate) fn hive_peers_in(conn: &rusqlite::Connection, owners: &mut Owners<'_>
     Ok(sees_thread(&mine, &theirs) && sees_thread(&theirs, &mine))
 }
 
+/// Another conversation of the assistant's a turn may be told of live
+/// (`[Assistant pulse]`, Assistant Hive Mind S3).
+#[derive(Clone, Debug)]
+pub struct HiveSibling {
+    pub row: Thread,
+    /// The contact it is with, as they are now; none for the owner's side
+    /// (his assistant thread, or a conversation on one of his lines).
+    pub contact: Option<Contact>,
+    /// The line it is on, by its channel's name; empty for his assistant
+    /// thread, which is on none of its own.
+    pub line: String,
+}
+
+/// What an assistant thread's turn may be told of the assistant's other
+/// conversations, every contact read as it is now.
+#[derive(Clone, Debug)]
+pub struct HiveView {
+    /// The thread is the owner's side: told every contact not blocked nor
+    /// kept for a sealed project, the read-only and private ones too.
+    pub owners: bool,
+    pub siblings: Vec<HiveSibling>,
+    /// Every contact it may be told the words of, by id: for the owner's
+    /// side as above; for a contact's, itself and its circle
+    /// ([`circle_of`]), the owner's own contact among them.
+    pub contacts: std::collections::HashMap<ContactId, Contact>,
+    /// For a contact's turn, the conversations active lately that it may be
+    /// told nothing of: with a contact out of its view (read only, private,
+    /// blocked, sealed in, out of its circle), or sealed in themselves. The
+    /// owner's side is told most of them, so what his assistant answers him
+    /// soon after may repeat them. Never told of, nor that they are there.
+    /// Empty for the owner's side.
+    pub walled: Vec<Thread>,
+    /// The workspace's members, so whose words a member's are is told by
+    /// their role: the owner's, or another's by name.
+    pub members: std::collections::HashMap<MemberId, Member>,
+}
+
+/// What `me`'s turn may be told of the assistant's other live conversations
+/// (Assistant Hive Mind S3), of those `live` says were active lately (or
+/// that run a turn now), read without reading any other thread. `live` is
+/// asked of every one, the running too. None, at the cost of no contact
+/// read, for a thread that is told nothing: one of a project, a helper, a
+/// routine's run, a hidden or archived one, Home's, one sealed in, and a
+/// contact's whose hive mind is off, that is read only, blocked, kept for a
+/// sealed project, a walled group or whose memory does not read
+/// ([`shares_live`]).
+///
+/// - The owner's side ([`Owners::owners_line`]) is told his other lines and
+///   every contact's own conversation but a blocked or sealed one's.
+/// - A contact's conversation, exactly what it recalls ([`held_filter`]):
+///   its own contact's others, the owner's side where his contact is in its
+///   circle, and its circle's ([`circle_of`]). One kept private still reads
+///   its circle; no one reads it.
+///
+/// Never a thread of a project, a helper, a routine's run, or one sealed in.
+pub(crate) fn hive_view(conn: &rusqlite::Connection, me: &Thread, live: &dyn Fn(&ThreadId) -> bool) -> R<Option<HiveView>> {
+    let top = |row: &Thread| row.project.is_none() && row.parent.is_none() && !matches!(row.origin, ThreadOrigin::Routine { .. }) && !row.origin.is_hidden_hub() && row.state != ThreadState::Archived;
+    if !top(me) {
+        return Ok(None);
+    }
+    let mut owners = Owners::of(conn)?;
+    let mine = contact_of(&mut owners, me)?;
+    let owners_side = mine.is_none();
+    if owners_side && !(owners.whose(me)?.owners() && owners.owners_line(me)?) {
+        return Ok(None);
+    }
+    if !open_thread_on(conn, me)? {
+        return Ok(None);
+    }
+    let known: Vec<Contact> = match &mine {
+        None => {
+            let mut open = Vec::new();
+            for c in ctx::list::<Contact>(conn, "1", &[])? {
+                if c.tier() != Tier::Blocked && open_contact_on(conn, &c)? {
+                    open.push(c);
+                }
+            }
+            open
+        }
+        Some(id) => {
+            let Some(own) = shares_live(conn, id, me)? else { return Ok(None) };
+            let mut known = circle_of(conn, &own)?;
+            known.push(own);
+            known
+        }
+    };
+    let contacts: std::collections::HashMap<ContactId, Contact> = known.into_iter().map(|c| (c.id.clone(), c)).collect();
+    let told_owners = owners_side || contacts.values().any(|c| c.tier() == Tier::Owner);
+    let candidates: Vec<(String, String)> = {
+        let mut stmt = conn.prepare_cached("SELECT id, state FROM r_thread WHERE gone = 0 AND project IS NULL AND state != 'archived' ORDER BY id")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    let (mut siblings, mut walled) = (Vec::new(), Vec::new());
+    for (id, state) in candidates {
+        let Ok(id) = id.parse::<ThreadId>() else { continue };
+        if id == me.id {
+            continue;
+        }
+        // Asked of a running one too: when it last said something is what
+        // the caller orders them by.
+        let lately = live(&id);
+        if !lately && state != "running" {
+            continue;
+        }
+        let Some(row) = ctx::get::<Thread>(conn, id.as_str())? else { continue };
+        if !top(&row) {
+            continue;
+        }
+        let theirs = contact_of(&mut owners, &row)?;
+        let open = open_thread_on(conn, &row)?;
+        if !owners_side && theirs.as_ref().is_some_and(|theirs| !open || !contacts.contains_key(theirs)) {
+            walled.push(row);
+            continue;
+        }
+        if !open {
+            continue;
+        }
+        let line = match (&row.assistant, &row.origin) {
+            (_, ThreadOrigin::Channel { channel, .. }) => channel.clone(),
+            (Some(tag), _) => tag.line.clone(),
+            _ => String::new(),
+        };
+        match theirs {
+            Some(theirs) => {
+                if let Some(contact) = contacts.get(&theirs) {
+                    siblings.push(HiveSibling { contact: Some(contact.clone()), line, row });
+                }
+            }
+            None if told_owners && owners.whose(&row)?.owners() && owners.owners_line(&row)? => siblings.push(HiveSibling { row, contact: None, line }),
+            None => {}
+        }
+    }
+    let members = ctx::list::<Member>(conn, "1", &[])?.into_iter().map(|m| (m.id.clone(), m)).collect();
+    Ok(Some(HiveView { owners: owners_side, siblings, contacts, walled, members }))
+}
+
+/// What decides whose words an assistant thread may be told, as one number
+/// (Assistant Hive Mind S3): it changes with every contact written (its
+/// tier, hive mind, privacy, memory, wiki, addresses, people), with which
+/// thread is the owner's assistant, with which projects are in which
+/// compartment and which of those are sealed, with which threads are
+/// outside every project (a conversation moved into one, sealed or not,
+/// leaves the hive mind), and with whose each line is (its
+/// `member_address`, by which a group's people resolve to the owner). Never
+/// with a thread's words, turns or state. A turn prepared on another value
+/// is never handed what was read for it. Zero, at the cost of one row read,
+/// for a thread that is no assistant's (a project's own work; or no tag,
+/// opened by no channel, not the owner's assistant): nothing of a contact's
+/// is read for it.
+pub(crate) fn access_print(conn: &rusqlite::Connection, row: &Thread) -> R<u64> {
+    let theirs = row.assistant.is_some() || matches!(row.origin, ThreadOrigin::Channel { .. });
+    if row.project.is_some() && !theirs {
+        return Ok(0);
+    }
+    let current = ctx::get::<Workspace>(conn, WORKSPACE_KEY)?.and_then(|w| w.assistant_thread);
+    if !theirs && current.as_ref() != Some(&row.id) {
+        return Ok(0);
+    }
+    // Each the end of an index on `rev`, a removed row's kept: whatever was
+    // written last moved it.
+    let newest = |table: &str| -> R<i64> { Ok(conn.prepare_cached(&format!("SELECT COALESCE(MAX(rev), 0) FROM {table}"))?.query_row([], |row| row.get(0))?) };
+    let mut said = format!("{}|{}|{}", newest("r_contact")?, newest("r_compartment")?, current.as_ref().map_or("", |id| id.as_str()));
+    // A project's row moves for much that is no wall: only its compartment.
+    let mut stmt = conn.prepare_cached("SELECT id, json_extract(body, '$.compartment') FROM r_project WHERE gone = 0 ORDER BY id")?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let (id, compartment): (String, Option<String>) = (row.get(0)?, row.get(1)?);
+        if let Some(compartment) = compartment {
+            said.push_str(&format!("|{id}:{compartment}"));
+        }
+    }
+    // Read from the index on `project, state` alone, no row opened. A
+    // thread's own revision moves with every message, so it stands for
+    // nothing here; and the index gives them by state, which a turn's start
+    // moves: summed, so their order is nothing either.
+    let mut stmt = conn.prepare_cached("SELECT id FROM r_thread WHERE project IS NULL AND state != 'archived'")?;
+    let mut rows = stmt.query([])?;
+    let (mut outside, mut count) = (0u64, 0u64);
+    while let Some(row) = rows.next()? {
+        outside = outside.wrapping_add(fnv1a64(row.get::<_, String>(0)?.as_bytes()));
+        count += 1;
+    }
+    said.push_str(&format!("|{count}:{outside}"));
+    let mut stmt = conn.prepare_cached("SELECT id, json_extract(body, '$.member_address') FROM r_channel WHERE gone = 0 ORDER BY id")?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let (line, whose): (String, Option<String>) = (row.get(0)?, row.get(1)?);
+        said.push_str(&format!("|{line}:{}", whose.unwrap_or_default()));
+    }
+    Ok(fnv1a64(said.as_bytes()).max(1))
+}
+
 /// The threads a thread is not given when it reads the record's rows: the
 /// assistant's conversations, held from it as Memory and the threads index
 /// hold them ([`held_filter`], [`passes`]), whose they are told by

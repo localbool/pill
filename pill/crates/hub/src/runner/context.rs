@@ -190,7 +190,7 @@ pub(super) fn entry_via(by: &Actor, via: Option<&str>) -> Option<String> {
 /// reads it (`supports_system`, the `system_message` wire feature); a node
 /// from before is told them as from the thread itself, as it always was. Someone outside (a person on a
 /// line) is never the system: shown as the thread, as before.
-pub(super) fn from_of(by: &Actor, to: &ThreadId, text: &str, supports_system: bool) -> MessageFrom {
+pub(crate) fn from_of(by: &Actor, to: &ThreadId, text: &str, supports_system: bool) -> MessageFrom {
     match by {
         Actor::Member { member } => MessageFrom::Member { member: member.clone() },
         // What a thread sends itself is the system's on a node that reads
@@ -2264,6 +2264,12 @@ pub struct ProjectPulseSent {
     /// `ProjectPulseTurn::told_ids`), so a change to a document told on
     /// an earlier turn is still told.
     pub relevance: crate::recall::RelevanceTold,
+    /// What an assistant thread was last told of its other conversations
+    /// (`[Assistant pulse]`, Assistant Hive Mind S3). Kept here, never
+    /// apart, so every path that notes, drops or puts back this note does
+    /// so for both: its relevance block leaves out the notes this told, and
+    /// the two are told again together or not at all.
+    pub assistant: Option<crate::assistant_pulse::AssistantPulseSent>,
 }
 
 /// Whether a thread's turns are told its live project pulse at all (Wave
@@ -2320,11 +2326,11 @@ pub(super) fn full_project_pulse(store: &SqliteStore, row: &Thread, now: Millis,
 /// pulse or delta, any project thread's relevance block), and what is
 /// noted as handed once its node takes the turn ([`note_project_pulse`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct ProjectPulseTurn {
+pub(crate) struct ProjectPulseTurn {
     /// The pulse or delta it rides with, in its message's context.
-    pub(super) text: Option<String>,
+    pub(crate) text: Option<String>,
     /// What is noted once the node takes the turn.
-    pub(super) note: Option<ProjectPulseSent>,
+    pub(crate) note: Option<ProjectPulseSent>,
     /// Nothing is told, and nothing weighty changed up to this revision:
     /// the last one noted reads its next delta's weighty parts from here
     /// ([`advance_project_pulse`]), its time and digest kept.
@@ -2387,7 +2393,7 @@ pub(super) fn project_pulse_for_turn(store: &SqliteStore, row: &Thread, owners: 
             let rev = pill_record::RecordStore::revision(store);
             let text = full_project_pulse(store, row, now, current).ok()?;
             let digest = text.as_deref().map_or(0, |text| pill_proto::fnv1a64(text.as_bytes()));
-            return Some(ProjectPulseTurn { text, note: Some(ProjectPulseSent { digest, at: now, rev, project: Some(project), pulsed: true, relevance: Default::default() }), quiet_to: None, told_ids: Default::default() });
+            return Some(ProjectPulseTurn { text, note: Some(ProjectPulseSent { digest, at: now, rev, project: Some(project), pulsed: true, relevance: Default::default(), assistant: None }), quiet_to: None, told_ids: Default::default() });
         }
     };
     let read = match store.project_pulse_delta_read(&row.id, last.at, last.rev, now, PROJECT_PULSE_DELTA_BYTES, current) {
@@ -2407,7 +2413,7 @@ pub(super) fn project_pulse_for_turn(store: &SqliteStore, row: &Thread, owners: 
     }
     // Handed: what it told is told on this turn.
     let told_ids = delta.source_ids.into_iter().collect();
-    Some(ProjectPulseTurn { text: Some(delta.text), note: Some(ProjectPulseSent { digest, at: now, rev: delta.rev, project: Some(project), pulsed: true, relevance: Default::default() }), quiet_to: None, told_ids })
+    Some(ProjectPulseTurn { text: Some(delta.text), note: Some(ProjectPulseSent { digest, at: now, rev: delta.rev, project: Some(project), pulsed: true, relevance: Default::default(), assistant: None }), quiet_to: None, told_ids })
 }
 
 /// The words a turn's relevance block is looked up for (Wave HM-6): a
@@ -2484,14 +2490,17 @@ pub(super) fn dispatched_first_turn(row: &Thread, last: Option<&ProjectPulseSent
 /// (`crate::workflow_guides::reaches_home`), its told-set kept in the same
 /// note (its `project` none).
 #[allow(clippy::too_many_arguments)]
-pub(super) fn project_turn_context(store: &SqliteStore, row: &Thread, owners: bool, last: Option<&ProjectPulseSent>, fresh: bool, now: Millis, current: &dyn Fn(&mut Thread), asked: Option<&str>) -> Option<ProjectPulseTurn> {
-    project_turn_context_in(crate::workflow_guides::shipped(), store, row, owners, last, fresh, now, current, asked)
+pub(super) fn project_turn_context(store: &SqliteStore, row: &Thread, owners: bool, last: Option<&ProjectPulseSent>, fresh: bool, now: Millis, current: &dyn Fn(&mut Thread), asked: Option<&str>, hive: Option<crate::assistant_pulse::AssistantPulseTurn>) -> Option<ProjectPulseTurn> {
+    project_turn_context_in(crate::workflow_guides::shipped(), store, row, owners, last, fresh, now, current, asked, hive)
 }
 
 /// [`project_turn_context`], with `guides` as Pill's built-in workflow
-/// guides.
+/// guides, and `hive` what an assistant thread is told of its other
+/// conversations (`crate::assistant_pulse`), in a project pulse's place:
+/// no thread is told both. Its relevance block, after it, leaves out the
+/// shared notes the thread holds from it.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn project_turn_context_in(
+pub(crate) fn project_turn_context_in(
     guides: &[crate::workflow_guides::WorkflowGuide],
     store: &SqliteStore,
     row: &Thread,
@@ -2501,8 +2510,25 @@ pub(super) fn project_turn_context_in(
     now: Millis,
     current: &dyn Fn(&mut Thread),
     asked: Option<&str>,
+    hive: Option<crate::assistant_pulse::AssistantPulseTurn>,
 ) -> Option<ProjectPulseTurn> {
-    let pulse = project_pulse_for_turn(store, row, owners, last, fresh, now, current);
+    // The notes it holds, by id: what the relevance block reads beside the
+    // pulse's words, which name no id.
+    let mut held_notes = String::new();
+    let pulse = match hive {
+        Some(hive) => {
+            for note in &hive.told_notes {
+                held_notes.push('\n');
+                held_notes.push_str(note.as_str());
+            }
+            // Its relevance told-set goes on as it was: set below where any
+            // is looked up.
+            let relevance = last.filter(|last| !fresh && last.project.is_none()).map(|last| last.relevance.clone()).unwrap_or_default();
+            let note = ProjectPulseSent { digest: 0, at: now, rev: pill_proto::Revision(0), project: None, pulsed: false, relevance, assistant: Some(hive.note) };
+            Some(ProjectPulseTurn { text: hive.text, note: Some(note), quiet_to: None, told_ids: Default::default() })
+        }
+        None => project_pulse_for_turn(store, row, owners, last, fresh, now, current),
+    };
     // A Home thread reads nothing where no guide could be cued to it; an
     // assistant thread outside projects (the owner's own, or a contact's
     // conversation) is still read for its hive mind (Assistant Hive Mind
@@ -2524,7 +2550,11 @@ pub(super) fn project_turn_context_in(
         _ => crate::recall::RelevanceTold::default(),
     };
     let relevance = match asked {
-        Some(asked) if !is_contacts(row, owners) || assistant => crate::recall::relevance::build_turn_relevance_block_in(guides, store, row, asked, pulse.as_ref().and_then(|told| told.text.as_deref()), &before, now),
+        Some(asked) if !is_contacts(row, owners) || assistant => {
+            let told = pulse.as_ref().and_then(|told| told.text.as_deref());
+            let named = (!held_notes.is_empty()).then(|| format!("{}{held_notes}", told.unwrap_or_default()));
+            crate::recall::relevance::build_turn_relevance_block_in(guides, store, row, asked, named.as_deref().or(told), &before, now)
+        }
         _ => crate::recall::TurnRelevance { told: before, ..Default::default() },
     };
     // Nothing told now nor lately: as the pulse alone says.
@@ -2547,7 +2577,7 @@ pub(super) fn project_turn_context_in(
                 }
                 kept
             }
-            None => ProjectPulseSent { digest: 0, at: now, rev: pill_proto::Revision(0), project, pulsed: false, relevance: Default::default() },
+            None => ProjectPulseSent { digest: 0, at: now, rev: pill_proto::Revision(0), project, pulsed: false, relevance: Default::default(), assistant: None },
         },
     };
     note.relevance = relevance.told;
@@ -2816,6 +2846,16 @@ pub(super) fn assistant_rule(store: &SqliteStore, row: &Thread, owners: bool, to
     // rather than told to call a tool it does not have.
     let mut caps = caller.caps;
     caps.a2a_enabled &= tools.reaches("assistant_a2a_send");
+    // As the record holds its hive mind: a group with a walled person, and a
+    // conversation in a project, share none (`assistant::group_walled`,
+    // `held_filter`).
+    let walled = match &contact {
+        Some(contact) if contact.is_group() => store.assistant_group_walled(contact)?,
+        _ => false,
+    };
+    if walled || caller.in_project {
+        caps.hive_mind = Some(pill_proto::AssistantHiveMindMode::Off);
+    }
     // A trusted contact that runs tools, as it reads now, is told when it
     // may start a subagent or ask another model, where it may call both.
     let subagents = caller.trusted_subagents() && tools.reaches("thread_create") && tools.reaches("consult_model");
@@ -3371,6 +3411,17 @@ pub(super) fn prep_basis(store: &SqliteStore, thread: &ThreadId) -> Result<Vec<u
     tables.sort_unstable();
     basis.extend(tables);
     Ok(basis)
+}
+
+/// Whose words a thread's turn may be told as its preparation begins
+/// (`SqliteStore::assistant_access_print`), apart from [`prep_basis`]: a
+/// change of it is never passed over. By key and index alone; zero for a
+/// thread that is no assistant's, or none.
+pub(super) fn prep_access(store: &SqliteStore, thread: &ThreadId) -> Result<u64, StoreError> {
+    match store.find::<Thread>(thread.as_str())? {
+        Some(row) => store.assistant_access_print(&row),
+        None => Ok(0),
+    }
 }
 
 /// Whether a turn in `harness` runs in another harness than the thread's

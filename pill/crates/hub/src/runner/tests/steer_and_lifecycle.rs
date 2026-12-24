@@ -1899,7 +1899,7 @@ fn a_change_to_the_wiki_alone_sends_the_index_alone() {
 #[test]
 fn a_pulse_is_whole_when_fresh_or_never_handed_and_never_touches_the_digest() {
     let (here, there): (pill_proto::ProjectId, pill_proto::ProjectId) = (pill_proto::IdGen::new().id(1), pill_proto::IdGen::new().id(2));
-    let last = ProjectPulseSent { digest: 7, at: 1_000, rev: pill_proto::Revision(3), project: Some(here.clone()), pulsed: true, relevance: Default::default() };
+    let last = ProjectPulseSent { digest: 7, at: 1_000, rev: pill_proto::Revision(3), project: Some(here.clone()), pulsed: true, relevance: Default::default(), assistant: None };
     assert!(project_pulse_is_full(None, &here, true), "the node has nothing of it yet");
     assert!(project_pulse_is_full(None, &here, false), "never handed one, the harness warm");
     assert!(project_pulse_is_full(Some(&last), &here, true), "a compaction forgot the opening, or a fork or a version starts afresh");
@@ -1926,8 +1926,8 @@ fn a_project_pulse_is_noted_only_once_handed_and_forgotten_after_a_day() {
     let (old, thread) = (ThreadId::parse("thr_01M97WB894DPXTHJX8MZNCYCZY").unwrap(), ThreadId::parse("thr_01M97WB894DPXTHJX8MZNCYCZZ").unwrap());
     let (project, other): (pill_proto::ProjectId, pill_proto::ProjectId) = (pill_proto::IdGen::new().id(1), pill_proto::IdGen::new().id(2));
     let at = 1_800_000_000_000;
-    assert_eq!(note_project_pulse(&mut sent, &old, ProjectPulseSent { digest: 1, at, rev: pill_proto::Revision(1), project: Some(project.clone()), pulsed: true, relevance: Default::default() }), None);
-    let note = ProjectPulseSent { digest: 7, at: at + PROJECT_PULSE_FORGET_MS - 1, rev: pill_proto::Revision(9), project: Some(project.clone()), pulsed: true, relevance: Default::default() };
+    assert_eq!(note_project_pulse(&mut sent, &old, ProjectPulseSent { digest: 1, at, rev: pill_proto::Revision(1), project: Some(project.clone()), pulsed: true, relevance: Default::default(), assistant: None }), None);
+    let note = ProjectPulseSent { digest: 7, at: at + PROJECT_PULSE_FORGET_MS - 1, rev: pill_proto::Revision(9), project: Some(project.clone()), pulsed: true, relevance: Default::default(), assistant: None };
     assert_eq!(note_project_pulse(&mut sent, &thread, note.clone()), None);
     assert_eq!((sent.get(&thread), sent.len()), (Some(&note), 2));
     // A quiet read: the revision alone moves on, never back.
@@ -1936,7 +1936,18 @@ fn a_project_pulse_is_noted_only_once_handed_and_forgotten_after_a_day() {
     advance_project_pulse(&mut sent, &thread, Some(&other), pill_proto::Revision(99));
     let moved_on = ProjectPulseSent { rev: pill_proto::Revision(11), ..note.clone() };
     assert_eq!(sent.get(&thread), Some(&moved_on), "its time and digest kept");
-    let later = ProjectPulseSent { digest: 8, at: at + PROJECT_PULSE_FORGET_MS, rev: pill_proto::Revision(12), project: Some(project), pulsed: true, relevance: Default::default() };
+    // An assistant thread's note is given back whole, what it was told of
+    // the other chats with it: what a turn cut or failed unanswered puts
+    // back ([`Runner::unsee_project_pulse`]).
+    let mut chats = crate::assistant_pulse::AssistantPulseSent::default();
+    (chats.digest, chats.last_transcript_at) = (5, at);
+    let assistants = ProjectPulseSent { project: None, pulsed: false, assistant: Some(chats.clone()), ..note.clone() };
+    let mine = ThreadId::parse("thr_01M97WB894DPXTHJX8MZNCYCZX").unwrap();
+    assert_eq!(note_project_pulse(&mut sent, &mine, assistants.clone()), None);
+    chats.digest = 6;
+    assert_eq!(note_project_pulse(&mut sent, &mine, ProjectPulseSent { assistant: Some(chats), ..assistants.clone() }), Some(assistants));
+    sent.remove(&mine);
+    let later = ProjectPulseSent { digest: 8, at: at + PROJECT_PULSE_FORGET_MS, rev: pill_proto::Revision(12), project: Some(project), pulsed: true, relevance: Default::default(), assistant: None };
     assert_eq!(note_project_pulse(&mut sent, &thread, later.clone()), Some(moved_on), "what was noted before");
     assert_eq!(sent.get(&thread), Some(&later));
     assert!(!sent.contains_key(&old), "a day on: forgotten");

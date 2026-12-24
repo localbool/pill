@@ -2824,3 +2824,330 @@ async fn a_put_off_sending_goes_with_its_turn_and_a_running_ones_stop_still_ends
     hub.stop().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ------------------------- the assistant's live pulse (Assistant Hive Mind S3)
+
+/// The owner's iMessage line with Tara and Rae trusted on it, on a running
+/// hub: each one's conversation, and the owner's assistant thread.
+struct Talks {
+    tara: ThreadId,
+    rae: ThreadId,
+    mine: ThreadId,
+    raes: pill_proto::ContactId,
+}
+
+async fn applied_as(hub: &crate::Hub, id: &str, by: &Actor, command: Command) -> Output {
+    hub.record.apply(pill_proto::Envelope::new(id.to_owned(), by.clone(), command)).await.unwrap_or_else(|why| panic!("{id}: {why:?}")).output
+}
+
+fn line_phone(n: u32) -> pill_proto::ChannelAddress {
+    pill_proto::ChannelAddress { kind: "phone".into(), address: format!("+15550{n:03}") }
+}
+
+async fn texts(hub: &crate::Hub, id: &str, from: u32, text: &str) {
+    hub.record.hub(id.to_owned(), Command::HubChannelReceived(pill_proto::command::ChannelReceived::text("imessage", line_phone(from), text, 1))).await.unwrap();
+}
+
+async fn talks(hub: &crate::Hub, owner: &Actor, node: &NodeId) -> Talks {
+    use pill_proto::*;
+    let sendblue = "dev.pill.sendblue";
+    let plugin = command::PluginInstall {
+        id: sendblue.into(),
+        name: "iMessage".into(),
+        version: "1.0.0".into(),
+        kind: "channel".into(),
+        manifest_hash: "sha256:1".into(),
+        source: PluginSource::BuiltIn,
+        package: format!("/hub/plugins/{sendblue}"),
+        permissions: PluginPermissions::default(),
+        offers: PluginOffers { audience: Audience::Groups, addresses: vec!["phone".into()], voices: false, ..PluginOffers::default() },
+    };
+    hub.record.hub("plugin".to_owned(), Command::HubPluginBuiltIn(plugin)).await.unwrap();
+    applied_as(hub, "line", owner, Command::ChannelAdd(command::ChannelAdd { name: "imessage".into(), plugin: Some(sendblue.into()), assistant: true, member_address: Some(line_phone(100)), own_address: Some(line_phone(999)), ..Default::default() })).await;
+    let contacts = || async { hub.record.read(|store| store.all::<Contact>()).await.unwrap() };
+    if !contacts().await.iter().any(|c| c.tier() == Tier::Owner) {
+        applied_as(hub, "you", owner, Command::AssistantContactAddOwnerLine(OwnerLineAdd { line: "imessage".into(), handle: "+15550100".into() })).await;
+    }
+    let place = hub.record.read(|store| store.all::<Place>()).await.unwrap().into_iter().find(|p| p.node.as_ref() == Some(node)).expect("the machine's place").id;
+    let mut threads = Vec::new();
+    for (name, n) in [("Tara", 111), ("Rae", 133)] {
+        texts(hub, &format!("knock-{name}"), n, "hi").await;
+        let request = hub.record.read(|store| store.all::<AssistantRequest>()).await.unwrap().into_iter().find(|r| r.state == RequestState::Waiting).unwrap().id;
+        let approve = ContactApprove { request, access: AccessChoice::preset(Tier::Trusted), runs_at: Some(RunsAt::Place(place.clone())), name: Some(name.into()), contact: None, confirm_preapproval: false, change_access: false };
+        applied_as(hub, &format!("approve-{name}"), owner, Command::AssistantContactApprove(approve)).await;
+        let id = contacts().await.into_iter().find(|c| c.name == name).unwrap().id;
+        let row = hub.record.read(|store| store.all::<Thread>()).await.unwrap().into_iter().find(|t| t.assistant.as_ref().is_some_and(|tag| tag.contact_id == id)).unwrap();
+        threads.push((id, row.id));
+    }
+    let mine = hub.record.read(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.unwrap().unwrap().assistant_thread.unwrap();
+    let (raes, rae) = threads.pop().unwrap();
+    Talks { tara: threads.pop().unwrap().1, rae, mine, raes }
+}
+
+/// What `thread`'s node keeps of its turn: the message it came with, then
+/// the turn's end, told to the hub as a node's pieces are.
+async fn kept(hub: &crate::Hub, node: &StandIn, thread: &ThreadId, text: &str, from: Option<u32>) {
+    let seq = hub.transcripts.view(thread).map_or(0, |view| view.last_seq) + 1;
+    let by = from.map_or_else(owner, |_| Actor::Outside { name: "them".into() });
+    let entry = pill_proto::transcript::EntryBody::Message { from: from_of(&by, thread, text, true), text: text.into(), mentions: Vec::new(), files: Vec::new(), via: from.map(|_| "imessage".to_owned()), in_app: from.is_none(), via_from: from.map(line_phone), sender_name: None, attached: None };
+    let piece = wire::EntryFrame { thread: thread.clone(), seq, at: hub.record.now(), block: seq, open: false, entry: Some(entry), detail: None, turn: None, ask: None, retract: false };
+    assert!(matches!(hub.transcripts.take(&node.node, &piece), crate::transcripts::Taken::Next), "{thread} piece {seq}");
+    hub.transcripts.write(&node.node, piece).await;
+}
+
+/// On a running hub: a turn of one conversation is told, in its message's
+/// context and never in its opening, what another said a moment before; the
+/// next only what is new; a turn its node refused is told the same again;
+/// and Home's turn is told nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_assistants_turn_is_told_its_other_chats_and_again_when_its_node_refused_it() {
+    let (hub, owner, dir) = hub_that_runs("assistant-pulse").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    let talks = talks(&hub, &owner, &node.node).await;
+    hub.settle().await;
+    let context = |thread: &ThreadId| node.last_start(thread).expect("started").message.context.unwrap_or_default();
+    kept(&hub, &node, &talks.rae, "the ferry leaves at nine", Some(133)).await;
+
+    // The owner's turn, refused by its node, then taken.
+    let before = node.starts(&talks.mine).len();
+    say(&hub, &owner, &talks.mine, "when is the ferry?").await;
+    let start = node.started(&talks.mine, before + 1).await;
+    let told = context(&talks.mine);
+    assert!(told.contains(crate::assistant_pulse::PULSE_HEAD) && told.contains("Rae (untrusted): \"the ferry leaves at nine\""), "{told}");
+    let opening = node.last_start(&talks.mine).unwrap().opening.expect("its first turn opens");
+    let opened = serde_json::to_string(&opening).unwrap();
+    assert!(!opened.contains("[Assistant pulse") && !opened.contains("the ferry leaves at nine"), "never in the opening");
+    node.answers(&hub, &start, Some("not now"));
+    node.caught_up(&hub).await;
+    say(&hub, &owner, &talks.mine, "again: when?").await;
+    let start = node.started(&talks.mine, before + 2).await;
+    let told = context(&talks.mine);
+    assert!(told.contains(crate::assistant_pulse::PULSE_HEAD) && told.contains("the ferry leaves at nine"), "told the same again: {told}");
+
+    // Taken, and ended: its next turn is told only what came since.
+    node.answers(&hub, &start, None);
+    node.caught_up(&hub).await;
+    let turn = row_of(&hub, &talks.mine).await.turn;
+    hub.record.hub("end-1".to_owned(), Command::HubTurnEnd(TurnEnd { thread: talks.mine.clone(), turn, how: HowEnded::Completed, reason: None })).await.unwrap();
+    kept(&hub, &node, &talks.rae, "make it ten", Some(133)).await;
+    say(&hub, &owner, &talks.mine, "and now?").await;
+    node.started(&talks.mine, before + 3).await;
+    let told = context(&talks.mine);
+    assert!(told.contains(crate::assistant_pulse::DELTA_HEAD) && told.contains("make it ten"), "{told}");
+    assert!(!told.contains("leaves at nine"), "{told}");
+
+    // Home's thread, with all of it going on: nothing.
+    let home = resting_thread(&hub, &owner, "Home").await;
+    say(&hub, &owner, &home, "what is new?").await;
+    node.started(&home, 1).await;
+    assert!(!context(&home).contains("[Assistant pulse"), "{}", context(&home));
+    stopped(hub, dir).await;
+}
+
+/// S2 r10's gap: a contact walled off while another conversation's turn is
+/// being prepared from what was read before. However often its walls move
+/// (past `PREP_AGAIN_MOST` too), the turn is prepared again, and what it is
+/// handed holds nothing of theirs: not their words, nor their wiki in its
+/// opening.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_contact_walled_off_as_a_turn_is_prepared_is_in_nothing_it_is_handed() {
+    use pill_proto::*;
+    let (hub, owner, dir) = hub_that_runs("assistant-walls").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    let talks = talks(&hub, &owner, &node.node).await;
+    hub.settle().await;
+    let write = WikiWrite { contact: Some(talks.raes.clone()), slug: "canary-page".into(), title: Some("canary-page".into()), summary: Some("canary-wiki".into()), body: "canary-wiki".into(), ..Default::default() };
+    applied_as(&hub, "wiki", &owner, Command::WikiWrite(write)).await;
+    let note = AssistantNoteWrite { scope: AssistantNoteScope::TrustedCircle, title: "canary-note ferry".into(), body: "canary-note: the ferry leaves at nine".into(), ..Default::default() };
+    applied_as(&hub, "note", &Actor::Thread { thread: talks.rae.clone() }, Command::AssistantNoteWrite(note)).await;
+    kept(&hub, &node, &talks.rae, "canary-words", Some(133)).await;
+    // Whatever turn her knock began is over.
+    if let Some(turn) = row_of(&hub, &talks.tara).await.turn {
+        node.started(&talks.tara, 1).await;
+        hub.record.hub("end-knock".to_owned(), Command::HubTurnEnd(TurnEnd { thread: talks.tara.clone(), turn: Some(turn), how: HowEnded::Completed, reason: None })).await.unwrap();
+        hub.settle().await;
+    }
+    let before = node.starts(&talks.tara).len();
+
+    let gate = dispatch::prep_gate::hold_pulse(&talks.tara);
+    texts(&hub, "asks", 111, "when does the ferry leave?").await;
+    reading(&gate, 1).await;
+    let tune = |n: usize, private: bool| {
+        let caps = Capabilities { private_from_contacts: private, ..Capabilities::preset(Tier::Trusted).unwrap() };
+        let set = Command::AssistantContactSetTier(ContactSetTier { contact: talks.raes.clone(), access: AccessChoice { tier: Tier::Custom, caps: Some(caps), seed: None } });
+        let (record, owner) = (hub.record.clone(), owner.clone());
+        async move { record.apply(Envelope::new(format!("tune-{n}"), owner, set)).await.unwrap() }
+    };
+    // Moved more times than a turn is prepared again for anything else,
+    // each while what was read before still says otherwise.
+    for n in 1..=usize::from(PREP_AGAIN_MOST) + 3 {
+        tune(n, n % 2 == 1).await;
+        gate.let_one_by();
+        reading(&gate, n + 1).await;
+        assert_eq!(node.starts(&talks.tara).len(), before, "nothing handed on walls that moved ({n})");
+    }
+    tune(99, true).await;
+    gate.release();
+    node.started(&talks.tara, before + 1).await;
+    node.caught_up(&hub).await;
+    assert_eq!(node.starts(&talks.tara).len(), before + 1);
+    let start = node.last_start(&talks.tara).unwrap();
+    let handed = serde_json::to_string(&start).unwrap();
+    assert!(handed.contains("when does the ferry leave?") && !handed.contains("canary-"), "{handed}");
+    stopped(hub, dir).await;
+}
+
+/// A contact walled off once a turn was prepared, as it is placed: the turn
+/// is not sent with the opening or the context made before, which hold
+/// their wiki and their words; it is prepared again, and sent once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_contact_walled_off_as_a_turn_is_placed_is_in_nothing_it_is_handed() {
+    use pill_proto::*;
+    let (hub, owner, dir) = hub_that_runs("assistant-walls-placed").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    let talks = talks(&hub, &owner, &node.node).await;
+    hub.settle().await;
+    let write = WikiWrite { contact: Some(talks.raes.clone()), slug: "canary-page".into(), title: Some("canary-page".into()), summary: Some("canary-wiki".into()), body: "canary-wiki".into(), ..Default::default() };
+    applied_as(&hub, "wiki", &owner, Command::WikiWrite(write)).await;
+    kept(&hub, &node, &talks.rae, "canary-words", Some(133)).await;
+    let over = |id: &'static str| {
+        let (hub, thread) = (&hub, talks.tara.clone());
+        async move {
+            let turn = row_of(hub, &thread).await.turn;
+            hub.record.hub(id.to_owned(), Command::HubTurnEnd(TurnEnd { thread, turn, how: HowEnded::Completed, reason: None })).await.unwrap();
+            hub.settle().await;
+        }
+    };
+    if row_of(&hub, &talks.tara).await.turn.is_some() {
+        node.started(&talks.tara, 1).await;
+        over("end-knock").await;
+    }
+    // The premise: with no wall, both are in what a turn of hers is handed
+    // (its opening names whose wiki she may read, not its pages).
+    let before = node.starts(&talks.tara).len();
+    texts(&hub, "asks", 111, "when does the ferry leave?").await;
+    node.started(&talks.tara, before + 1).await;
+    let start = node.last_start(&talks.tara).unwrap();
+    assert!(serde_json::to_string(&start.opening).unwrap().contains(talks.raes.as_str()), "{:?}", start.opening);
+    assert!(start.message.context.as_deref().is_some_and(|context| context.contains("canary-words")), "{:?}", start.message.context);
+    over("end-asks").await;
+
+    let (reached, go) = hub.nodes.outbox().pause_at("dispatch:placed");
+    texts(&hub, "asks-again", 111, "and on Sunday?").await;
+    tokio::time::timeout(SOON, reached.notified()).await.expect("her turn is placed");
+    let caps = Capabilities { private_from_contacts: true, ..Capabilities::preset(Tier::Trusted).unwrap() };
+    applied_as(&hub, "tune", &owner, Command::AssistantContactSetTier(ContactSetTier { contact: talks.raes.clone(), access: AccessChoice { tier: Tier::Custom, caps: Some(caps), seed: None } })).await;
+    go.notify_one();
+    node.started(&talks.tara, before + 2).await;
+    node.caught_up(&hub).await;
+    assert_eq!(node.starts(&talks.tara).len(), before + 2, "sent once");
+    let start = node.last_start(&talks.tara).unwrap();
+    let handed = serde_json::to_string(&start).unwrap();
+    assert!(start.opening.is_some() && handed.contains("and on Sunday?") && !handed.contains("canary-") && !handed.contains(talks.raes.as_str()), "{handed}");
+    stopped(hub, dir).await;
+}
+
+/// What a turn was prepared on that cannot be read again is taken as
+/// changed, but for a thread that is no assistant's.
+#[test]
+fn walls_that_cannot_be_read_hold_only_for_a_thread_with_none() {
+    use super::dispatch::access_held;
+    assert!(access_held(7, Some(7)) && access_held(0, Some(0)));
+    assert!(!access_held(7, Some(8)) && !access_held(0, Some(8)) && !access_held(7, Some(0)));
+    assert!(access_held(0, None) && !access_held(7, None));
+}
+
+/// An assistant's turn that its node took, then lost before its harness
+/// wrote a word (cut, or failed), puts back what it was told of the other
+/// chats: the next turn is told the very same, and once one ran, no more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_assistants_turn_cut_or_failed_unwritten_is_told_its_other_chats_again() {
+    use pill_proto::wire::{TurnMark, TurnOutcome};
+    let (hub, owner, dir) = hub_that_runs("assistant-pulse-cut").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    let talks = talks(&hub, &owner, &node.node).await;
+    hub.settle().await;
+    let mine = &talks.mine;
+    let context = || node.last_start(mine).expect("started").message.context.unwrap_or_default();
+    let mark = |turn: TurnMark| {
+        let (hub, node) = (&hub, &node);
+        async move {
+            let seq = hub.transcripts.view(mine).map_or(0, |view| view.last_seq) + 1;
+            let piece = wire::EntryFrame { thread: mine.clone(), seq, at: hub.record.now(), block: 0, open: false, entry: None, detail: None, turn: Some(turn), ask: None, retract: false };
+            assert!(matches!(hub.transcripts.take(&node.node, &piece), crate::transcripts::Taken::Next));
+            hub.transcripts.write(&node.node, piece).await;
+            hub.transcripts.flush().await;
+        }
+    };
+    let started = || TurnMark::Started { harness: None, model: None, member: false, grant: None };
+    let ended = |outcome, how, error: Option<&str>| TurnMark::Ended { outcome, error: error.map(str::to_owned), how: Some(how), grant: None, prompt_persisted: false };
+
+    // Whether it rests, nothing waiting in its queue, rather than having
+    // gone on to another turn after its `n`th. A thread with a message
+    // waiting rests for a moment alone: never waited for.
+    let rests = |what: &'static str, n: usize| {
+        let (hub, node) = (&hub, &node);
+        async move {
+            let began = Instant::now();
+            loop {
+                let row = row_of(hub, mine).await;
+                if node.starts(mine).len() > n {
+                    return false;
+                }
+                if row.turn.is_none() && row.queued.is_empty() {
+                    return true;
+                }
+                assert!(began.elapsed() < SOON, "{what} is not over: {:?}, turn {:?}, last {:?}, queued {:?}, told {:?}", row.state, row.turn, row.last_turn, row.queued, node.told(mine));
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+    };
+
+    // Told the whole pulse, and noted. The hub's word of who knocked goes
+    // first: each turn is run to its end until nothing waits.
+    kept(&hub, &node, &talks.rae, "the ferry leaves at nine", Some(133)).await;
+    say(&hub, &owner, mine, "when is the ferry?").await;
+    let mut n = 0;
+    loop {
+        n += 1;
+        let start = node.started(mine, n).await;
+        if n == 1 {
+            assert!(context().contains(crate::assistant_pulse::PULSE_HEAD), "{}", context());
+            // Made there: else each turn would carry the conversation over,
+            // and be told everything whole.
+            let made = node.frames.lock().unwrap().iter().find_map(|frame| match frame {
+                HubFrame::CreateThread(create) if create.thread == *mine => Some(create.id.clone()),
+                _ => None,
+            });
+            node.answers(&hub, &made.expect("made on its node"), None);
+        }
+        node.answers(&hub, &start, None);
+        mark(started()).await;
+        mark(ended(TurnOutcome::Completed, wire::TurnEnd::Done, None)).await;
+        if rests("one that ran", n).await {
+            break;
+        }
+    }
+
+    // Cut, then failed, each before a word: its delta is told each time.
+    kept(&hub, &node, &talks.rae, "make it ten", Some(133)).await;
+    say(&hub, &owner, mine, "and now?").await;
+    for (outcome, how, why) in [(TurnOutcome::Interrupted, wire::TurnEnd::Cut, "Run interrupted by engine restart"), (TurnOutcome::Failed, wire::TurnEnd::Failed, "the model is not there"), (TurnOutcome::Completed, wire::TurnEnd::Done, "")] {
+        n += 1;
+        let start = node.started(mine, n).await;
+        let told = context();
+        assert!(told.contains(crate::assistant_pulse::DELTA_HEAD) && told.contains("make it ten") && !told.contains("leaves at nine"), "{why}: {told}");
+        node.answers(&hub, &start, None);
+        mark(started()).await;
+        mark(ended(outcome, how, Some(why).filter(|why| !why.is_empty()))).await;
+        if outcome == TurnOutcome::Failed {
+            assert!(rests("the failed", n).await, "a failed carry-on is not run again: {:?}", node.told(mine));
+            say(&hub, &owner, mine, "try once more").await;
+        }
+    }
+    assert!(rests("the last", n).await, "nothing waits: {:?}", node.told(mine));
+    say(&hub, &owner, mine, "thanks").await;
+    node.started(mine, n + 1).await;
+    assert!(!context().contains("make it ten"), "{}", context());
+    stopped(hub, dir).await;
+}

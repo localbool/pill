@@ -45,6 +45,7 @@
 pub mod asker;
 pub mod asks;
 pub mod assistant;
+pub mod assistant_pulse;
 pub mod attachments;
 pub mod calendar;
 pub mod jobs;

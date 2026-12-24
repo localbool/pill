@@ -2639,6 +2639,20 @@ impl SqliteStore {
         Ok(crate::reduce::assistant::group_walled(&self.conn, group)?)
     }
 
+    /// What a turn of `thread` may be told of the assistant's other live
+    /// conversations (`[Assistant pulse]`, Assistant Hive Mind S3), of those
+    /// `live` says were active lately or that run now. None for a thread
+    /// told nothing. It reads every contact: never on the short readers.
+    pub fn assistant_hive_view(&self, thread: &Thread, live: &dyn Fn(&ThreadId) -> bool) -> Result<Option<crate::HiveView>, StoreError> {
+        Ok(crate::reduce::assistant::hive_view(&self.conn, thread, live)?)
+    }
+
+    /// What decides whose words `thread` may be told, as one number: zero
+    /// for a thread that is no assistant's. By key and index alone.
+    pub fn assistant_access_print(&self, thread: &Thread) -> Result<u64, StoreError> {
+        Ok(crate::reduce::assistant::access_print(&self.conn, thread)?)
+    }
+
     /// The contacts whose wiki and shared notes the owner's own thread's
     /// curated recall leaves out: those kept for a project in a sealed
     /// compartment (S1 review M5).

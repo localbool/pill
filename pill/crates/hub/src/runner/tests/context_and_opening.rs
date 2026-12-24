@@ -841,7 +841,7 @@ fn an_opening_that_changes_has_another_digest() {
 fn a_delta_is_due_when_changed_at_once_if_weighty_else_after_its_cooldown() {
     assert_eq!((PULSE_BYTES, PROJECT_PULSE_DELTA_BYTES, PROJECT_PULSE_COOLDOWN_MS), (2800, 1800, 15_000));
     let at = 1_800_000_000_000;
-    let last = ProjectPulseSent { digest: 7, at, rev: pill_proto::Revision(3), project: Some(pill_proto::IdGen::new().id(1)), pulsed: true, relevance: Default::default() };
+    let last = ProjectPulseSent { digest: 7, at, rev: pill_proto::Revision(3), project: Some(pill_proto::IdGen::new().id(1)), pulsed: true, relevance: Default::default(), assistant: None };
     assert!(!project_delta_due(&last, 7, true, at + 60_000), "the same words: nothing, weighty or not");
     assert!(!project_delta_due(&last, 7, false, at + 60_000));
     assert!(!project_delta_due(&last, 8, false, at), "recency within the cooldown: nothing");
@@ -4246,23 +4246,23 @@ fn the_contact_wiki_words_stay_short_and_follow_the_mode() {
     let bare = tokens_of(&contact_rule_text(&tag, &all, false));
     for (mode, group) in [(M::Own, false), (M::AllReadOwnWrite, false), (M::AllReadWrite, false), (M::Own, true), (M::AllReadOwnWrite, true), (M::AllReadWrite, true)] {
         let said = contact_rule_text(&tag, &pill_proto::Capabilities { wiki: Some(mode), ..all }, group);
-        let words = prompt::contact_wiki_words(mode, group).expect("words");
+        let words = prompt::contact_wiki_words(mode, group, Default::default()).expect("words");
         assert!(said.ends_with(words), "{said}");
         assert!(tokens_of(&said) - bare <= 20, "{mode:?} {group}: {said}");
         assert!(!words.contains('`'), "a contact's wiki words name no tool: {words}");
     }
     for group in [false, true] {
-        assert_eq!(prompt::contact_wiki_words(M::Off, group), None);
+        assert_eq!(prompt::contact_wiki_words(M::Off, group, Default::default()), None);
         assert_eq!(contact_rule_text(&tag, &pill_proto::Capabilities { wiki: Some(M::Off), ..all }, group), contact_rule_text(&tag, &all, group));
     }
     // Read-only words never say a write.
-    assert!(!prompt::contact_wiki_words(M::Own, true).unwrap().contains("write"));
+    assert!(!prompt::contact_wiki_words(M::Own, true, Default::default()).unwrap().contains("write"));
     // The owner's assistant: whole with every tool, its wiki sentence left
     // out where `wiki_write` is not reachable.
     assert_eq!(fit_reachable(OWNER_ASSISTANT_RULE, &Exposed::of(catalog().clone())), OWNER_ASSISTANT_RULE);
     let no_wiki: std::collections::HashSet<String> = catalog().iter().filter(|name| !name.starts_with("wiki_")).cloned().collect();
     let held = fit_reachable(OWNER_ASSISTANT_RULE, &Exposed::of(no_wiki));
-    assert!(!held.contains("wiki_write") && held.contains("Never mix people's memories or wikis."), "{held}");
+    assert!(!held.contains("wiki_write") && held.contains("Never mix people's wikis or volunteer one's details to another"), "{held}");
 }
 
 fn w_home_row() -> Thread {
@@ -4491,7 +4491,7 @@ fn a_dispatched_workers_first_turn_is_looked_up_for_its_items_words() {
     let none = |_: &mut Thread| {};
     assert!(dispatched_first_turn(&row, None, true, &none));
     assert!(!dispatched_first_turn(&row, None, false, &none), "a harness holding its opening");
-    let told = ProjectPulseSent { digest: 0, at: w.now, rev: pill_proto::Revision(0), project: Some(project.clone()), pulsed: false, relevance: Default::default() };
+    let told = ProjectPulseSent { digest: 0, at: w.now, rev: pill_proto::Revision(0), project: Some(project.clone()), pulsed: false, relevance: Default::default(), assistant: None };
     assert!(!dispatched_first_turn(&row, Some(&told), true, &none), "told before");
     let ended = |seen: &mut Thread| seen.last_turn = Some(pill_proto::TurnOver { turn: pill_proto::IdGen::new().id(3), how: pill_proto::HowEnded::Completed, reason: None, at: 1 });
     assert!(!dispatched_first_turn(&row, None, true, &ended), "a carry-on or wake after its first turn");
@@ -4545,7 +4545,7 @@ fn a_dispatched_workers_first_turn_is_told_what_its_item_finds() {
     let worker = dispatched_worker(&mut w, &item, false);
     let row = w.row(&worker);
     let none = |_: &mut Thread| {};
-    let first = project_turn_context(&w.store, &row, false, None, true, w.now, &none, None).expect("its first turn is told");
+    let first = project_turn_context(&w.store, &row, false, None, true, w.now, &none, None, None).expect("its first turn is told");
     let text = first.text.clone().unwrap_or_default();
     assert!(text.contains(crate::recall::RELEVANCE_HEAD) && text.contains("- Wiki: User schema"), "{text}");
     assert!(first.told_ids.contains("wiki:architecture/user-schema"), "{:?}", first.told_ids);
@@ -4553,12 +4553,12 @@ fn a_dispatched_workers_first_turn_is_told_what_its_item_finds() {
     // After its first turn ended: a fresh turn with no words is told
     // nothing new.
     let ended = |seen: &mut Thread| seen.last_turn = Some(pill_proto::TurnOver { turn: pill_proto::IdGen::new().id(3), how: pill_proto::HowEnded::Completed, reason: None, at: 1 });
-    let later = project_turn_context(&w.store, &row, false, None, true, w.now, &ended, None);
+    let later = project_turn_context(&w.store, &row, false, None, true, w.now, &ended, None, None);
     assert!(later.and_then(|turn| turn.text).is_none_or(|text| !text.contains(crate::recall::RELEVANCE_HEAD)), "never past its first turn");
     // A thread a member or another thread started is never looked up
     // for anything but words said.
     let task = w.row(&w.task);
-    let other = project_turn_context(&w.store, &task, false, None, true, w.now, &none, None);
+    let other = project_turn_context(&w.store, &task, false, None, true, w.now, &none, None, None);
     assert!(other.and_then(|turn| turn.text).is_none_or(|text| !text.contains(crate::recall::RELEVANCE_HEAD)));
 }
 
@@ -5613,7 +5613,7 @@ fn a_fitting_workflow_guide_is_cued_once_to_home_and_a_young_project_until_compa
     let none = |_: &mut Thread| {};
     let trip = "Plan my trip to Lisbon: book a flight and a hotel";
     let landing = "Draft the landing page hero and the signup form";
-    let turn = |w: &HiveWorld, row: &Thread, last: Option<&ProjectPulseSent>, fresh: bool, now: Millis, asked: &str| project_turn_context_in(GUIDES, &w.store, row, false, last, fresh, now, &none, Some(asked));
+    let turn = |w: &HiveWorld, row: &Thread, last: Option<&ProjectPulseSent>, fresh: bool, now: Millis, asked: &str| project_turn_context_in(GUIDES, &w.store, row, false, last, fresh, now, &none, Some(asked), None);
     let cued = |told: &Option<ProjectPulseTurn>, id: &str| told.as_ref().and_then(|t| t.text.as_deref()).is_some_and(|text| (text.starts_with(crate::recall::RELEVANCE_HEAD) || text.starts_with(crate::recall::relevance::HOME_RELEVANCE_HEAD)) && text.contains("- Workflow guide: ") && text.contains(&format!("(load via workflow_guide id=\"{id}\")")));
     let silent = |told: &Option<ProjectPulseTurn>| told.as_ref().and_then(|t| t.text.as_deref()).is_none_or(|text| !text.contains("Workflow guide"));
 
@@ -5671,7 +5671,7 @@ fn a_fitting_workflow_guide_is_cued_once_to_home_and_a_young_project_until_compa
     // routine's run and a hidden check-in still read none, and everyday
     // Home words cue nothing.
     assert!(crate::workflow_guides::reaches_home(crate::workflow_guides::shipped()));
-    let shipped = |row: &Thread, asked: &str| project_turn_context(&w.store, row, false, None, true, w.now, &none, Some(asked));
+    let shipped = |row: &Thread, asked: &str| project_turn_context(&w.store, row, false, None, true, w.now, &none, Some(asked), None);
     assert!(cued(&shipped(&home, trip), "personal.travel"), "{:?}", shipped(&home, trip));
     for row in [&tagged_contact(&home), &archived, &routine, &hidden] {
         assert!(silent(&shipped(row, trip)), "{}", row.id);

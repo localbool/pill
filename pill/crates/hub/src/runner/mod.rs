@@ -109,6 +109,8 @@ pub use context::{
     CrossPulseSent,
     PathShare,
 };
+#[cfg(test)]
+pub(crate) use context::{from_of, project_turn_context_in};
 pub use dispatch::{LeaseHold, WantHold};
 pub(crate) use recovery::says_transient as sandbox_says_transient;
 pub use lifecycle::{
