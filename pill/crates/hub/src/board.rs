@@ -983,6 +983,13 @@ struct ThreadLive {
     seen: HashSet<ThreadId>,
 }
 
+/// Whether `provider` has no live list for the member: it lists nothing of
+/// its own, runs no thread, and holds no thread's sandbox (`bindings`) from
+/// when it did.
+fn lists_none(provider: &pill_proto::SandboxProvider, bindings: &crate::sandboxes::MemberBindings) -> bool {
+    !provider.fields.live_sandboxes && !provider.supports_threads() && bindings.threads.is_empty()
+}
+
 /// Reads [`ThreadLive`] of `provider` for `caller`, a thread of `project`.
 async fn thread_live(record: &Record, places: &crate::places::Places, provider: &pill_proto::SandboxProvider, caller: &ThreadId, project: &ProjectId, within: Option<std::time::Duration>) -> Result<ThreadLive, String> {
     let (items, capped) = provider_items(places, provider, within).await?;
@@ -1019,9 +1026,10 @@ async fn thread_live(record: &Record, places: &crate::places::Places, provider: 
 /// all of them asked at once, on one page
 /// ([`crate::sandboxes::page_of_several`]). None where that is not how it is
 /// answered: one provider or none in reach, none in reach that lists to this
-/// caller, or a caller that is neither the member nor a project's thread.
-/// Only providers in reach are ever asked or named, and each has only so
-/// long to answer ([`list_each_within`]).
+/// caller (for the member, nor holds a thread's sandbox), or a caller that is
+/// neither the member nor a project's thread. Only providers in reach are
+/// ever asked or named, and each has only so long to answer
+/// ([`list_each_within`]).
 async fn list_several(record: &Record, places: &crate::places::Places, actor: &Actor, scope: &ListScope, asked: &pill_proto::reads::SandboxesList) -> Option<Result<Value, String>> {
     let live = pill_proto::reads::SandboxList::Live;
     let reached: Vec<&pill_proto::SandboxProvider> = scope.ws.sandbox_providers.iter().filter(|p| pill_proto::targets::provider_covers(scope.reaching.as_ref(), p)).collect();
@@ -1032,16 +1040,21 @@ async fn list_several(record: &Record, places: &crate::places::Places, actor: &A
     let within = Some(list_each_within(&places.config));
     match (actor, &scope.own) {
         (Actor::Member { member }, None) => {
-            let lists = |p: &pill_proto::SandboxProvider| p.fields.live_sandboxes || p.supports_threads();
-            if !reached.iter().any(|p| lists(p)) {
+            // One that lists nothing now may still hold threads' sandboxes
+            // from when it ran them: shown, as when it is named.
+            let links = places.sandbox_links.get();
+            let holds = |p: &pill_proto::SandboxProvider| links.is_some_and(|links| !links.list_bindings(&p.id).is_empty());
+            if !reached.iter().any(|p| p.fields.live_sandboxes || p.supports_threads() || holds(p)) {
                 return None;
             }
             let parts = futures_util::future::join_all(reached.into_iter().map(|p| async move {
-                if !lists(p) {
-                    return (p, Err(format!("{} reports a count of its sandboxes, not a list", p.name)));
-                }
-                let got = member_live(record, places, member, p, within).await;
-                (p, got.map(|(items, capped, bindings)| (crate::sandboxes::merged(items, bindings, p.effective_capabilities().resume), capped)))
+                let got = member_live(record, places, member, p, within).await.and_then(|(items, capped, bindings)| {
+                    if lists_none(p, &bindings) {
+                        return Err(format!("{} reports a count of its sandboxes, not a list", p.name));
+                    }
+                    Ok((crate::sandboxes::merged(items, bindings, p.effective_capabilities().resume), capped))
+                });
+                (p, got)
             }))
             .await;
             Some(crate::sandboxes::page_of_several(parts, &asked, true))
@@ -2147,7 +2160,7 @@ async fn read_here(record: &Record, with: &crate::registry::ReadWith<'_>, actor:
                     let (items, capped, bindings) = member_live(record, places, member, provider, None).await?;
                     // A provider that lists nothing, runs no thread and holds
                     // none is refused as any list of it is.
-                    if !provider.fields.live_sandboxes && !provider.supports_threads() && bindings.threads.is_empty() {
+                    if lists_none(provider, &bindings) {
                         return places.sandboxes.list(provider, &asked).await;
                     }
                     return Ok(crate::sandboxes::member_page(items, capped, bindings, &asked, provider.effective_capabilities().resume));
@@ -2165,14 +2178,13 @@ async fn read_here(record: &Record, with: &crate::registry::ReadWith<'_>, actor:
                 return places.sandboxes.list(provider, &asked).await;
             }
             let ThreadLive { items, capped, jobs, seen } = thread_live(record, places, provider, caller, &project, None).await?;
-            let mut answer = Value::Null;
-            for label in [name, project.to_string()].into_iter().filter(|l| !l.is_empty()) {
-                asked.project = Some(label.clone());
-                answer = crate::sandboxes::thread_page(items.clone(), &jobs, &seen, &asked, capped);
-                answer["projects"] = json!([label]);
-                if answer["total"].as_u64().unwrap_or(0) > 0 {
-                    break;
-                }
+            // Its own project's alone, by whichever words the provider has
+            // for it: `projects` says those, or its id where there is none.
+            let items = crate::sandboxes::of_project(items, &[name, project.to_string()]);
+            asked.project = None;
+            let mut answer = crate::sandboxes::thread_page(items, &jobs, &seen, &asked, capped);
+            if answer["projects"].as_array().is_none_or(Vec::is_empty) {
+                answer["projects"] = json!([project]);
             }
             Ok(answer)
         }

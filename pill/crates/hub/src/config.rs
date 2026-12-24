@@ -107,6 +107,10 @@ pub struct Config {
     /// several at once (`board::LIST_EACH_WITHIN`, 20 s), kept under the
     /// hub's own deadline for a read whatever it is. Tests set it smaller.
     pub sandbox_list_each_ms: u64,
+    /// The most each provider has to be counted as one is added or changed
+    /// (`places::COUNT_WITHIN`, 10 s): the answer waits for no slower one,
+    /// which the next round counts. Tests set it smaller.
+    pub sandbox_count_within_ms: u64,
     /// Threads' sandboxes boot from a warm base the hub saves, where their
     /// provider keeps them (`PILL_HUB_SANDBOX_WARM_BASES`, on).
     pub sandbox_warm_bases: bool,
@@ -677,6 +681,7 @@ impl Config {
             sandbox_wake_retry_ms: 15_000,
             sandbox_revoke_ms: crate::sandbox_links::REVOKE_WITHIN.as_millis() as u64,
             sandbox_list_each_ms: crate::board::LIST_EACH_WITHIN.as_millis() as u64,
+            sandbox_count_within_ms: crate::places::COUNT_WITHIN.as_millis() as u64,
             sandbox_warm_bases: true,
             sandbox_warm_staging: None,
             sandbox_warm_backoff_ms: 15 * 60_000,

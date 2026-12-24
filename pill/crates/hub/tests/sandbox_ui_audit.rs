@@ -595,6 +595,73 @@ async fn thread_sandboxes_list_for_a_provider_with_no_list_and_a_wake_needs_resu
     assert!(hub.record.read(|s| s.all::<pill_proto::Node>()).await.unwrap().is_empty());
 }
 
+/// A provider that no longer lists its sandboxes nor runs threads, but still
+/// holds a thread's, shows the member that one when none is named as it does
+/// when it is, alone or beside one that lists; one that holds none says why
+/// it has no list. A project's thread is told no sandbox of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_provider_that_lists_no_more_still_shows_the_member_what_it_holds() {
+    let mut s = setup("sandbox-ui-held").await;
+    let project = s.member.created("project.create", json!({ "name": "Site" }));
+    let thread = s.member.created("thread.create", json!({ "title": "Held here", "harness": "a-harness", "project": project }));
+    let thread = ThreadId::parse(&thread).unwrap();
+    let (links, t, p) = (s.hub.sandbox_links.clone(), thread.clone(), s.provider.clone());
+    let made = tokio::spawn(async move { links.ensure_ready(&t, std::slice::from_ref(&p), EnsureOpts::default()).await });
+    let conn = next_conn(&mut s.conns).await;
+    made.await.unwrap().unwrap();
+
+    // Its plugin replaced by one that does neither, and another like it that
+    // never held one.
+    let write = |path: PathBuf, describe: &str, list: &str| {
+        let next = path.with_extension("next");
+        std::fs::write(&next, format!("#!/bin/sh\ncase \"$1\" in describe) echo '{describe}' ;; list) echo '{list}' ;; *) echo '{{\"error\":{{\"code\":\"unsupported\"}}}}'; exit 3 ;; esac\n")).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&next, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::rename(&next, &path).unwrap();
+        path.display().to_string()
+    };
+    write(s.here.join("pill-sandbox-mock"), r#"{"api":1,"name":"Mock Cloud","fields":{}}"#, "");
+    s.hub.places.refresh_described().await;
+    let jobs = write(s.here.join("pill-sandbox-jobs"), r#"{"api":1,"name":"Jobs Only","fields":{}}"#, "");
+    s.member.done("sandbox_provider.add", json!({ "kind": "custom", "plugin": jobs, "name": "Jobs Only" }));
+    let id_of = |ws: &Workspace, name: &str| ws.sandbox_providers.iter().find(|p| p.name == name).unwrap().id.clone();
+    let ws = s.hub.record.read(|s| s.find::<Workspace>(WORKSPACE_KEY)).await.unwrap().unwrap();
+    let (mock, jobs) = (id_of(&ws, "Mock Cloud"), id_of(&ws, "Jobs Only"));
+    let now = ws.sandbox_providers.iter().find(|p| p.id == mock).unwrap();
+    assert!(!now.fields.live_sandboxes && !now.supports_threads(), "{now:?}");
+
+    let list = |client: &mut Client, args: Value| client.get("read", json!({ "name": "sandboxes.list", "args": args }));
+    let why = "Jobs Only reports a count of its sandboxes, not a list";
+    let named = list(&mut s.member, json!({ "provider": mock }));
+    assert_eq!((named["total"].as_u64(), &named["items"][0]["id"], &named["items"][0]["thread"]), (Some(1), &json!(conn.sandbox), &json!(thread)), "{named}");
+
+    // None in reach lists: what is held is shown all the same.
+    let mut held = named["items"][0].clone();
+    held["provider"] = json!(mock);
+    let page = list(&mut s.member, json!({}));
+    assert_eq!(page["items"], json!([held]), "{page}");
+    assert_eq!(page["providers"], json!([{ "id": mock, "name": "Mock Cloud" }, { "id": jobs, "name": "Jobs Only", "error": why }]), "{page}");
+
+    // And beside one that lists.
+    let lister = write(s.here.join("pill-sandbox-lister"), r#"{"api":1,"name":"Lister","fields":{"live_sandboxes":true,"owning_thread":true}}"#, r#"{"sandboxes":[{"id":"sb-listed","project":"Site"}],"next":null}"#);
+    s.member.done("sandbox_provider.add", json!({ "kind": "custom", "plugin": lister, "name": "Lister" }));
+    let page = list(&mut s.member, json!({}));
+    let mut ids: Vec<&str> = page["items"].as_array().unwrap().iter().map(|i| i["id"].as_str().unwrap()).collect();
+    ids.sort_unstable();
+    let mut both = [conn.sandbox.as_str(), "sb-listed"];
+    both.sort_unstable();
+    assert_eq!(ids, both, "{page}");
+    let errors: Vec<&Value> = page["providers"].as_array().unwrap().iter().map(|p| &p["error"]).collect();
+    assert_eq!(errors, [&Value::Null, &json!(why), &Value::Null], "{page}");
+
+    // The thread it is held for: only what says whose it is, as before.
+    let mut agent = connect_thread(&s.hub, &thread, now_ms());
+    let page = list(&mut agent, json!({}));
+    assert_eq!((page["total"].as_u64(), &page["items"][0]["id"]), (Some(1), &json!("sb-listed")), "{page}");
+    assert!(!page.to_string().contains(&conn.sandbox), "{page}");
+    drop(conn);
+}
+
 /// A sandbox made open for the owner, woken and live, is never handed to a
 /// conversation with someone who is not: that one needs it isolated and
 /// closed, so it is let go and a closed one is made.

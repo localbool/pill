@@ -2604,12 +2604,12 @@ pub fn thread_page(items: Vec<Value>, jobs: &[BoundJob], seen: &std::collections
     paged(thread_items(items, jobs, seen), asked, capped)
 }
 
-/// Those of one project's, by the first of the `labels` the provider has any
-/// under (a provider keeps a project by its name or by its id).
-pub fn of_project(items: Vec<Value>, labels: &[String]) -> Vec<Value> {
-    let label = labels.iter().filter(|l| !l.is_empty()).find(|l| items.iter().any(|i| i["project"].as_str() == Some(l.as_str())));
-    let Some(label) = label else { return Vec::new() };
-    items.into_iter().filter(|i| i["project"].as_str() == Some(label.as_str())).collect()
+/// Those of one project's, under any of its `labels`: a provider keeps a
+/// project by its name or by its id, and may have some under each. A blank
+/// label is no project's.
+pub fn of_project(mut items: Vec<Value>, labels: &[String]) -> Vec<Value> {
+    items.retain(|i| i["project"].as_str().is_some_and(|p| !p.is_empty() && labels.iter().any(|l| l == p)));
+    items
 }
 
 /// The items of [`thread_page`], scrubbed and bound, before they are
@@ -2693,13 +2693,15 @@ mod page_of_tests {
     }
 
     /// A project's items are kept by its name or its id, whichever the
-    /// provider has them under; another project's are never among them.
+    /// provider has each under, once each and in its order; another
+    /// project's are never among them.
     #[test]
     fn a_projects_items_are_kept_by_its_name_or_its_id() {
         let labels = ["Engineering".to_owned(), "prj_1".to_owned()];
         let kept = |items: Value| of_project(items.as_array().unwrap().clone(), &labels).iter().map(|i| i["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
         assert_eq!(kept(json!([{ "id": "a", "project": "Engineering" }, { "id": "b", "project": "Other" }, { "id": "c" }])), ["a"]);
         assert_eq!(kept(json!([{ "id": "a", "project": "prj_1" }, { "id": "b", "project": "prj_2" }])), ["a"]);
+        assert_eq!(kept(json!([{ "id": "a", "project": "prj_1" }, { "id": "b", "project": "Other" }, { "id": "c", "project": "Engineering" }, { "id": "d", "project": "prj_1" }])), ["a", "c", "d"], "some under each");
         assert!(kept(json!([{ "id": "b", "project": "Other" }, { "id": "c" }])).is_empty());
         // A project with no name never keeps what has a blank one.
         assert!(of_project(vec![json!({ "id": "d", "project": "" })], &[String::new(), "prj_1".into()]).is_empty());

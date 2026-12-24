@@ -30,6 +30,19 @@ use crate::config::Config;
 use crate::keys::{digest, random_hex, Keys};
 use crate::record::Record;
 
+/// How many providers' plugins are asked at once, when all of them are.
+const PROVIDERS_AT_ONCE: usize = 8;
+
+/// How long each provider has to be counted as one is added or changed,
+/// unless set (`Config::sandbox_count_within_ms`). The rounds of
+/// [`Places::counting`] give each all the time its call may take.
+pub(crate) const COUNT_WITHIN: Duration = Duration::from_secs(10);
+
+/// Runs each to its end, [`PROVIDERS_AT_ONCE`] at a time.
+async fn a_few_at_once(each: Vec<impl std::future::Future<Output = ()>>) {
+    futures_util::StreamExt::for_each(futures_util::StreamExt::buffer_unordered(futures_util::stream::iter(each), PROVIDERS_AT_ONCE), |()| std::future::ready(())).await;
+}
+
 pub struct Places {
     pub(crate) config: Arc<Config>,
     pub(crate) record: Record,
@@ -574,8 +587,9 @@ impl Places {
             // An integrated provider's fields are pill.dev's until its
             // plugin says its own; a changed one is checked again; any
             // added takes the sizes its plugin says (v1.2 `resources`).
-            self.refresh_described().await;
-            self.count_now().await;
+            // On the heap: `after` is on every command's path.
+            Box::pin(self.refresh_described()).await;
+            Box::pin(self.count_now(Some(Duration::from_millis(self.config.sandbox_count_within_ms)))).await;
         }
         self.after_again(command, &applied);
         // A stop of a thread that drives a machine from elsewhere stops its
@@ -728,29 +742,40 @@ impl Places {
                 // kept from before it said more, then for one upgraded
                 // while the hub runs. Counted after, by what it says now.
                 places.refresh_described().await;
-                places.count_now().await;
+                places.count_now(None).await;
             }
         })
     }
 
-    /// One count of every provider that reports one or a list.
-    pub async fn count_now(&self) {
+    /// One count of every provider that reports one or a list, a few at
+    /// once, so one that hangs never holds up the others'. Given `within`,
+    /// one not counted by then keeps the count it had: its plugin is
+    /// stopped as the call is dropped.
+    pub async fn count_now(&self, within: Option<Duration>) {
         let Ok(ws) = self.workspace().await else { return };
         // A provider that lists its sandboxes and gives no count is counted
         // by its list.
-        for provider in ws.sandbox_providers.iter().filter(|p| p.fields.active_count || p.fields.live_sandboxes) {
-            let Ok(count) = self.sandboxes.count(provider).await else { continue };
+        let counted = ws.sandbox_providers.iter().filter(|p| p.fields.active_count || p.fields.live_sandboxes);
+        let each = counted.map(|provider| async move {
+            let count = self.sandboxes.count(provider);
+            let got = match within {
+                Some(within) => tokio::time::timeout(within, count).await.unwrap_or_else(|_| Err("not counted in time".into())),
+                None => count.await,
+            };
+            let Ok(count) = got else { return };
             if provider.count == Some(count) {
-                continue;
+                return;
             }
             let id = format!("sandbox-counted:{}:{}", provider.id, crate::now_ms());
             let _ = self.record.hub(id, Command::HubSandboxCounted(SandboxCounted { provider: provider.id.clone(), count })).await;
-        }
+        });
+        a_few_at_once(each.collect()).await;
     }
 
     /// What every provider's plugin says of itself now (`describe`): a
     /// provider whose fields or capabilities it says otherwise takes them
-    /// (`hub.sandbox_described`), and its lists are read again. One that
+    /// (`hub.sandbox_described`), and its lists are read again. A few are
+    /// asked at once, so one that hangs never holds up the others. One that
     /// cannot be run or does not describe itself (an integrated plugin not
     /// installed here) keeps what it has, quietly: this runs every minute.
     /// Once its plugin is installed, an integrated provider's row takes
@@ -760,17 +785,18 @@ impl Places {
     pub async fn refresh_described(&self) {
         static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let Ok(ws) = self.workspace().await else { return };
-        for provider in &ws.sandbox_providers {
-            let Ok(described) = self.sandboxes.describe_provider(provider).await else { continue };
+        let each = ws.sandbox_providers.iter().map(|provider| async move {
+            let Ok(described) = self.sandboxes.describe_provider(provider).await else { return };
             let resources = described.resources.clone().sanitized();
             if provider.fields == described.fields && provider.capabilities == described.capabilities && provider.resources == resources {
-                continue;
+                return;
             }
             self.sandboxes.forget_lists(provider);
             let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let id = format!("sandbox-described:{}:{}:{seq}", provider.id, crate::now_ms());
             let _ = self.record.hub(id, Command::HubSandboxDescribed(SandboxDescribed { provider: provider.id.clone(), fields: described.fields, capabilities: described.capabilities, resources })).await;
-        }
+        });
+        a_few_at_once(each.collect()).await;
     }
 
     async fn workspace(&self) -> Result<Workspace, Rejected> {

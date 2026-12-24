@@ -1574,7 +1574,8 @@ async fn a_list_of_no_provider_names_the_one_that_fails_beside_the_others() {
         ws["sandbox_providers"].as_array().unwrap().iter().find(|p| p["name"] == name).unwrap_or_else(|| panic!("{name}: {ws}"))["id"].as_str().unwrap().to_owned()
     };
     let echo = |items: String| format!("echo '{{\"sandboxes\":[{items}],\"next\":null}}'");
-    let by_name = add("ByName", echo(format!("{},{}", item("sb-name", "Engineering"), item("sb-other", "Elsewhere"))), json!({}));
+    // Some of the project's under its name, one under its id.
+    let by_name = add("ByName", echo(format!("{},{},{}", item("sb-name", "Engineering"), item("sb-other", "Elsewhere"), item("sb-both", &project))), json!({}));
     let leaky = add("Leaky", "echo \"{\\\"sandboxes\\\":[{\\\"id\\\":\\\"sb-leak\\\",\\\"image\\\":\\\"$PILL_SANDBOX_CREDENTIAL\\\"}],\\\"next\\\":null}\"".into(), json!({ "credential": "leaky-key", "use_for_heavy_jobs": true }));
     let by_id = add("ById", echo(item("sb-id", &project)), json!({}));
 
@@ -1597,8 +1598,8 @@ async fn a_list_of_no_provider_names_the_one_that_fails_beside_the_others() {
     let said = list(&mut agent, json!({}));
     assert_eq!(said["ok"], true, "{said}");
     assert_eq!(said["result"]["providers"], providers, "{said}");
-    assert_eq!(said["result"]["items"], json!([{ "id": "sb-name", "project": "Engineering", "provider": by_name }, { "id": "sb-id", "project": project, "provider": by_id }]), "{said}");
-    assert_eq!((said["result"]["total"].as_u64(), &said["result"]["projects"]), (Some(2), &json!([project])), "{said}");
+    assert_eq!(said["result"]["items"], json!([{ "id": "sb-name", "project": "Engineering", "provider": by_name }, { "id": "sb-both", "project": project, "provider": by_name }, { "id": "sb-id", "project": project, "provider": by_id }]), "{said}");
+    assert_eq!((said["result"]["total"].as_u64(), &said["result"]["projects"]), (Some(3), &json!([project])), "{said}");
     assert!(!said.to_string().contains(KEY) && !said.to_string().contains("Elsewhere") && !said.to_string().contains("sb-other"), "{said}");
     let found = list(&mut agent, json!({ "q": "sb-id" }));
     assert_eq!((found["result"]["total"].as_u64(), &found["result"]["items"][0]["provider"]), (Some(1), &json!(by_id)), "{found}");
@@ -1606,12 +1607,21 @@ async fn a_list_of_no_provider_names_the_one_that_fails_beside_the_others() {
     // The member: every one's.
     let all = list(&mut member, json!({}));
     assert_eq!(all["result"]["providers"], providers, "{all}");
-    assert_eq!((all["result"]["total"].as_u64(), all["result"]["running"].as_u64()), (Some(3), Some(3)), "{all}");
+    assert_eq!((all["result"]["total"].as_u64(), all["result"]["running"].as_u64()), (Some(4), Some(4)), "{all}");
     assert!(!all.to_string().contains(KEY), "{all}");
 
     // Named: one that answers is as ever, one that fails says whose it is.
     let one = list(&mut agent, json!({ "provider": by_id }));
     assert!(one["result"]["providers"].is_null() && one["result"]["items"][0]["provider"].is_null(), "{one}");
+    assert_eq!((&one["result"]["items"], &one["result"]["projects"]), (&json!([{ "id": "sb-id", "project": project }]), &json!([project])), "{one}");
+    // One with some under each word: both, once each, and never another's.
+    let both = list(&mut agent, json!({ "provider": by_name }));
+    assert_eq!((&both["result"]["items"], &both["result"]["projects"]), (&json!([{ "id": "sb-name", "project": "Engineering" }, { "id": "sb-both", "project": project }]), &json!(["Engineering", project])), "{both}");
+    for (q, total) in [("sb-name", 1), ("sb-both", 1), ("sb", 2), ("sb-other", 0)] {
+        let found = list(&mut agent, json!({ "provider": by_name, "q": q }));
+        assert_eq!(found["result"]["total"], total, "{q}: {found}");
+        assert!(!found.to_string().contains("Elsewhere"), "{q}: {found}");
+    }
     for client in [&mut agent, &mut member] {
         assert_eq!(refusal(&list(client, json!({ "provider": leaky }))), why);
     }
@@ -1701,6 +1711,68 @@ esac
         "{said}"
     );
     assert!(said["items"].as_array().unwrap().iter().any(|i| i["id"] == "sb-walled" && i["provider"] == json!(walled)), "{said}");
+    hub.stop().await;
+}
+
+/// Adding or changing a provider waits for every other to describe itself
+/// and be counted, a few at once and each only so long: with several that
+/// hang it takes as long as one does, the new one is counted all the same,
+/// and one that hangs keeps the count it had.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_provider_is_added_and_changed_without_waiting_for_each_that_hangs() {
+    let scratch = Scratch::new("places-count-hangs");
+    let data = scratch.dir.join("hub");
+    std::fs::create_dir_all(&data).unwrap();
+    let clock = std::sync::Arc::new(pill_hub::ManualClock::at(1_900_000_000_000));
+    let mut config = pill_hub::Config::at(&data);
+    // Long enough for a plugin that answers, however busy the machine is.
+    config.sandbox_count_within_ms = 3_000;
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+    let hub = pill_hub::Hub::start(config, clock.clone()).await.unwrap();
+    let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
+
+    // Once this is there, a Stuck neither describes itself nor counts.
+    let hang = scratch.dir.join("hang");
+    let write = |name: &str, active: u32| {
+        let text = r#"#!/bin/sh
+case "$0" in *stuck*) if [ -f 'HANG' ]; then exec sleep 60; fi ;; esac
+case "$1" in
+  describe) echo '{"api":1,"name":"NAME","fields":{"active_count":true},"secrets":[]}' ;;
+  count) echo '{"active":ACTIVE}' ;;
+  *) echo '{"error":{"code":"unsupported"}}'; exit 3 ;;
+esac
+"#;
+        let text = text.replace("NAME", name).replace("ACTIVE", &active.to_string()).replace("HANG", &hang.display().to_string());
+        script(&scratch.dir, &format!("pill-sandbox-{}", name.to_lowercase()), &text)
+    };
+    let stuck: Vec<String> = (0..4).map(|n| write(&format!("Stuck{n}"), 7)).collect();
+    for plugin in &stuck {
+        member.done("sandbox_provider.add", json!({ "kind": "custom", "plugin": plugin }));
+        assert_eq!(provider_of(&mut member, plugin)["count"], 7);
+    }
+    std::fs::write(&hang, "").unwrap();
+
+    // One that hangs holds it up 5 s as it is described and 3 s as it is
+    // counted: 8 s for all four at once, 32 s one after another.
+    let most = std::time::Duration::from_secs(20);
+    let prompt = write("Prompt", 2);
+    let asked = std::time::Instant::now();
+    member.done("sandbox_provider.add", json!({ "kind": "custom", "plugin": prompt }));
+    assert!(asked.elapsed() < most, "added without waiting for each: {:?}", asked.elapsed());
+    let added = provider_of(&mut member, &prompt);
+    assert_eq!(added["count"], 2, "counted as it was added: {added}");
+
+    write("Prompt", 3);
+    let asked = std::time::Instant::now();
+    member.done("sandbox_provider.update", json!({ "provider": added["id"], "name": "Prompter" }));
+    assert!(asked.elapsed() < most, "changed without waiting for each: {:?}", asked.elapsed());
+    let changed = provider_of(&mut member, &prompt);
+    assert_eq!((&changed["name"], &changed["count"]), (&json!("Prompter"), &json!(3)), "{changed}");
+    for plugin in &stuck {
+        let kept = provider_of(&mut member, plugin);
+        assert_eq!((&kept["count"], &kept["fields"]), (&json!(7), &json!({ "active_count": true })), "{kept}");
+    }
     hub.stop().await;
 }
 
