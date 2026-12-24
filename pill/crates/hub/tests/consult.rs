@@ -541,7 +541,7 @@ fn raw_said(answer: &Value) -> Option<&'static str> {
 }
 
 /// 2. An id or a time taken that holds "429" is no leak; the same in any
-/// other field is.
+///    other field is.
 #[test]
 fn a_raw_failure_is_found_in_any_field_but_the_ids_and_the_time_taken() {
     let plain = json!({ "status": "failed", "consult_id": "cst_7481a387ab604295", "op": "cst_7481a387ab604295", "duration_ms": 429, "error": "Usage limit reached" });
