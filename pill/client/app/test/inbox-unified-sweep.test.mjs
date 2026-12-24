@@ -141,18 +141,25 @@ const look = (app) =>
     const pill = document.querySelector('.swp-bar .swp-pill');
     return { swept: ids('swept'), passed: ids('pass'), selected: String(getSelection()), sweeping: document.documentElement.dataset.sweeping !== undefined, pill: pill ? pill.textContent.replace(/\\s+/g, ' ').trim() : null };
   })()`);
-/** How a lit row is drawn: one fill that is not the ground's, its button with none, its chip off it, its check seen. */
+/** How a lit row is drawn: one fill that is not the ground's, its button with none, its check seen; its chip and its
+ *  project's letter tile a step off that fill, by contrast, and never the ground's own colour (a hole cut in the row). */
 async function drawnLit(app, tag) {
   // The colours settle first: a tick's and a chip's own hover may ease.
   await sleep(250);
   const rows = await app.run(`(() => {
     const seen = (c) => c !== 'rgba(0, 0, 0, 0)' && c !== 'transparent';
     const bg = (e, p) => getComputedStyle(e, p).backgroundColor;
+    const cv = new OffscreenCanvas(1, 1).getContext('2d', { willReadFrequently: true });
+    const px = (c) => { cv.fillStyle = c; cv.fillRect(0, 0, 1, 1); return [...cv.getImageData(0, 0, 1, 1).data].slice(0, 3); };
+    const lum = (c) => { const [r, g, b] = c.map((v) => ((v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+    const off = (a, b) => { const [x, y] = [lum(px(a)), lum(px(b))].sort((m, n) => n - m); return Math.round(((x + 0.05) / (y + 0.05)) * 1000) / 1000; };
     let g = document.querySelector('.main.akn');
     while (g && !seen(bg(g))) g = g.parentElement;
     return [...document.querySelectorAll('.main.akn li.swept')].map((l) => {
       const phone = l.classList.contains('mbi-r'), tick = l.querySelector(':scope > :is(.apr, .mbi-tick)');
-      return { ground: bg(g), fill: phone ? bg(l, '::before') : bg(l), face: bg(l.querySelector(':scope > .ar')), chip: bg(l.querySelector('.rt')), disc: phone ? bg(tick, '::before') : bg(tick), check: getComputedStyle(tick).color, tile: l.querySelector('.pic.ltr') ? bg(l.querySelector('.pic.ltr')) : null, joined: !!l.previousElementSibling?.matches('li.swept'), round: phone ? getComputedStyle(l, '::before').borderTopLeftRadius : getComputedStyle(l).borderTopLeftRadius, line: phone ? getComputedStyle(l).borderTopColor : getComputedStyle(l, '::before').borderTopColor, ruled: !!l.previousElementSibling && (phone || getComputedStyle(l, '::before').display !== 'none') };
+      const ground = bg(g), fill = phone ? bg(l, '::before') : bg(l);
+      const stands = Object.fromEntries([['chip', '.rt'], ['tile', '.pic.ltr']].filter(([, c]) => l.querySelector(c)).map(([k, c]) => { const own = bg(l.querySelector(c)); return [k, { off: off(own, fill), hole: String(px(own)) === String(px(ground)) }]; }));
+      return { stands, ground, fill, face: bg(l.querySelector(':scope > .ar')), chip: bg(l.querySelector('.rt')), disc: phone ? bg(tick, '::before') : bg(tick), check: getComputedStyle(tick).color, tile: l.querySelector('.pic.ltr') ? bg(l.querySelector('.pic.ltr')) : null, joined: !!l.previousElementSibling?.matches('li.swept'), round: phone ? getComputedStyle(l, '::before').borderTopLeftRadius : getComputedStyle(l).borderTopLeftRadius, line: phone ? getComputedStyle(l).borderTopColor : getComputedStyle(l, '::before').borderTopColor, ruled: !!l.previousElementSibling && (phone || getComputedStyle(l, '::before').display !== 'none') };
     });
   })()`);
   const none = "rgba(0, 0, 0, 0)";
@@ -164,10 +171,13 @@ async function drawnLit(app, tag) {
     // One band: round at its two ends alone, its rows' own hairline kept between them and none left against it.
     if (r.ruled) assert.equal(r.line !== none, r.joined, `a hairline between two lit rows, none against the band ${why}`);
     assert.equal(r.round === "0px", r.joined, `round only where the band starts ${why}`);
-    if (r.tile) assert.notEqual(r.tile, r.fill, `the project's tile stands off the fill ${why}`);
-    assert.notEqual(r.chip, r.fill, `the answer stands off the fill ${why}`);
+    assert.ok(r.stands.chip, `the row has its answer ${why}`);
+    for (const [what, m] of Object.entries(r.stands)) assert.ok(m.off >= 1.12 && !m.hole, `its ${what} stands off the fill, and is no hole in it ${why}`);
     assert.ok(r.disc !== none && r.disc !== r.fill && r.check !== r.disc, `the check is seen on its disc ${why}`);
   }
+  const said = (k) => [...new Set(rows.flatMap((r) => (r.stands[k] ? [r.stands[k].off] : [])))].join(" ") || "none";
+  console.log(`lit rows ${tag}: chip ${said("chip")}, tile ${said("tile")}`);
+  return rows;
 }
 const litTo = (app, n) => app.until(`document.querySelectorAll('.main.akn li.swept').length === ${n}`, 5_000).catch(async (e) => { throw new Error(`${e.message}: ${n} rows lit, not ${J(await look(app))}, pressed on ${J(pressed)}`); });
 const quiet = async (app, tag) => {
@@ -530,7 +540,8 @@ test("the phone's access request row: who, when, why, the grant's chip and a tic
       await litTo(app, 1);
       await fingerTo(app, a, z);
       await litTo(app, 3);
-      await drawnLit(app, `phone ${mode}`);
+      const drawn = await drawnLit(app, `phone ${mode}`);
+      assert.ok(drawn.some((r) => r.stands.tile), `${mode}: the ask's project tile is among them: ${J(drawn)}`);
       const lit = await app.run(MEASURE);
       assert.deepEqual([lit.row, lit.chip, lit.tick], [rest.row, rest.chip, rest.tick], `${mode}: a sweep moves nothing`);
       assert.notEqual(lit.disc, rest.disc, `${mode}: its tick is filled`);

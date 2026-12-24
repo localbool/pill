@@ -81,18 +81,18 @@
 /* An ask's who and time (20px) stand on the middle of the 24px answer pill beside them (640 to 899px), and alone on
    their own line under 640px. A notice's keep the top of its words: a preview or a file grows its row from 900px. */
 .bd .akr>.ar.akr>:is(.l2,.akr-at){align-self:center}
-.bd .akr.cur>.ar .rt{background:var(--u-control)}
-/* On a swept row's fill, one step past any token in Ink (in Paper `--u-control` is the paper already, and stays it); the
-   project's letter tile with it, which is the fill's own colour at rest. */
-.bd .akr.swept>.ar :is(.rt,.pic.ltr){background:color-mix(in srgb,var(--u-paper) 6%,var(--u-control))}
+/* What stands on a lit row (its answer's pill, a notice's file, the letter of a project with no icon): a step of the
+   words' colour over the row's own fill, as far off it as the pill at rest is off the list: in Ink a shade lighter than
+   the row, in Paper a shade darker. Never --u-control, which in Paper is the page's own colour: the pill looked like a
+   hole cut in the row. A picked row's fill and a swept one's (below) are the same step. */
+.bd .akr:is(.cur,.swept)>.ar :is(.rt,.pic.ltr){background:color-mix(in srgb,var(--u-text) 6%,var(--u-control-g))}
 /* A row a sweep passes over: its answer's words quiet, as its tick is. */
 .bd .akr.pass>.ar .akr-a1>.rt{color:var(--u-text-2)}
 /* An answer's pill on the ground is the ground's control (--u-control-g), so it reads apart from the list in Ink and in
-   Paper alike; a picked, swept or hovered row's fill lifts it to the control's own surface. The lift follows the row
-   button's own hover (whose step fill it stands on), never the row's: a pointer on Snooze or the tick paints no fill, and
-   Paper's lifted pill would sink into the ground there. Only a real hover lifts a row's pills: a tap leaves no sticky
-   :hover behind it (owner, 20 Dec 2026). */
-@media (hover:hover){.bd .akr>.ar:hover .rt{background:var(--u-control)}}
+   Paper alike; a picked, swept or hovered row's fill lifts it a step off that fill. The lift follows the row button's own
+   hover (whose step fill it stands on), never the row's: a pointer on Snooze or the tick paints no fill to stand off.
+   Only a real hover lifts a row's pills: a tap leaves no sticky :hover behind it (owner, 20 Dec 2026). */
+@media (hover:hover){.bd .akr>.ar:hover .rt,.bd .akr>.ar:hover>.akr-pi .pic.ltr{background:color-mix(in srgb,var(--u-text) 6%,var(--u-control-g))}}
 /* Nothing in the list stays drawn as picked after a tap and Back: a touch screen's sticky :hover paints no row (the
    kit's `.ar:hover` step fill, board9c.css). Only the keys' cursor (J and K) fills a row there. */
 @media (hover:none){.bd .app ul.al.akrl>li.akr:not(.cur)>.ar:hover,.bd .app ul.al.akrl>li.akno>.ar:hover{background:none}}
@@ -263,9 +263,9 @@
 .bd .akno-w>.akno-t{position:relative;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;color:var(--u-text);font:var(--u-t-name);overflow-wrap:anywhere}
 .bd .akno-w>.akno-pv{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;color:var(--u-text-2);font:var(--u-t-ui);font-weight:400;overflow-wrap:anywhere}
 /* Its file: one line on the ground's control surface (as an answer's pill is), so it reads apart from the list in Ink
-   and in Paper alike, lifted to the control's own on a hover; the row's press opens it in Notice Focus. */
+   and in Paper alike, lifted a step off the row's fill on a hover; the row's press opens it in Notice Focus. */
 .bd .akno-w>.akno-att{display:inline-flex;align-items:center;gap:6px;justify-self:start;box-sizing:border-box;min-width:0;max-width:min(100%,480px);min-height:28px;margin-block:4px 2px;padding:4px 10px;border-radius:var(--u-r-panel);background:var(--u-control-g);color:var(--u-text);font:var(--u-t-ui)}
-@media (hover:hover){.bd .akno>.ar:hover .akno-att{background:var(--u-control)}}
+@media (hover:hover){.bd .akno>.ar:hover .akno-att{background:color-mix(in srgb,var(--u-text) 6%,var(--u-control-g))}}
 .bd .akno-att>:is(.akno-att-i,.akno-att-c){flex:none;color:var(--u-text-2)}
 .bd .akno-att>.akno-att-n{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:var(--u-t-name)}
 .bd .akno-att>.akno-att-s{flex:none;color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap}
@@ -280,8 +280,8 @@
    floor's 44, below), as the tick's is. */
 .bd .akno>.akno-x{grid-column:3;grid-row:1;justify-self:center;align-self:start;margin-top:calc(20px - var(--u-tap) / 2);box-sizing:border-box;width:var(--u-tap);height:var(--u-tap);padding:calc((var(--u-tap) - 32px) / 2);background-clip:content-box;color:var(--u-text-2);touch-action:pan-y}
 .bd .akno>.akno-x:is(:hover,:focus-visible){color:var(--u-text)}
-/* The kit's `.u-ib:hover` and `:active` (unified.css, 0,3,0) say `background`, whose shorthand puts the clip back to the
-   border box (as settings2.css's stepper finds): the clip is said again on those states, heavier (0,5,0). */
+/* The kit's `.u-ib:active` (unified.css, 0,3,0) says `background`, whose shorthand puts the clip back to the border box
+   (as settings2.css's stepper finds): the clip is said again on a press, a hover and a focus, heavier (0,5,0). */
 .bd .akno>.akno-x:is(:hover,:active,:focus-visible):not(:disabled){background-clip:content-box}
 /* To a finger (the phone, or a primary coarse pointer as on a tablet; a touch laptop's mouse keeps the desktop measure,
    as `--u-tap` does in unified.css) Dismiss is a full 44 target beside the row, never over its words: `--u-tap` is 44

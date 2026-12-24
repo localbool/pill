@@ -9,9 +9,9 @@
    overwrite), a shadow and a colour. Nothing grows or shifts its neighbours; no new colour (the step is the frame's own
    surface, read on the element itself so a panel's own step is the one it takes), no orange, no dot.
    What already has a hover fill of its own (the kit's icon buttons, a head's icon buttons, the session pill: each the
-   step of the surface it sits on, a Settings panel's included) keeps it; only the rail's tiles and the dock's tabs,
-   which have none, take one here, and an open task's Find, a kit icon button whose own fill waits for a primary pointer
-   that hovers (unified.css), which an iPad's trackpad is not.
+   step of the surface it sits on, a Settings panel's included) keeps it, under a trackpad beside a finger too
+   (unified.css); only the rail's tiles and the dock's tabs, which have none, take one here, and the few kit icon buttons
+   whose own sheet says their mouse's hover for a primary pointer alone, which an iPad's trackpad is not.
    A drag under way (`:root[data-dragging]`: a project along the rail, a reference on the pointer) lifts nothing, and
    leaves its drop marks their own.
    Reduced motion: the movement and its transition are never applied (they sit under `no-preference`), so the transform
@@ -31,10 +31,33 @@
   :root:not([data-dragging]) .bd :is(.rail > button, .u-dock-b:not(.u-dock-new)):hover:not(:disabled, [aria-disabled="true"], [aria-current], [aria-pressed="true"], [aria-expanded="true"], .drg, [data-dragging]) {
     background-color: var(--u-step, var(--step, var(--control-g)));
   }
-  /* An open task's Find, beside its Copy ID: the same fill. The colour alone, never the `background` shorthand, which
-     would undo the clip that keeps it to the 32px circle on an iPad (tablet-touch.css). */
-  :root:not([data-dragging]) .bd .tkd > .ih > .tf-open:hover:not(:disabled, [aria-disabled="true"]) {
-    background-color: var(--u-step, var(--step, var(--control-g)));
+  /* A trackpad beside a finger, where the primary pointer does not hover: the kit's icon buttons on a surface painted in
+     the kit's own step take the fill a mouse's hover takes there (each sheet's own rule, for `hover: hover`), or it would
+     not show. The colour alone: the clip that keeps each to its circle stays. */
+  @media (hover: none) {
+    /* Wrap and Copy on a code block (structured-content.css) and on Play's command block (canvas.css). */
+    .pz-w[data-markdown="root"] [data-markdown="code-header"] :is(button.u-wrap, button.u-copy):hover:not(:disabled),
+    .cbhd .u-ib:hover:not(:disabled) {
+      background-color: var(--step, var(--control));
+      color: var(--text);
+    }
+    /* A Wiki doc's, and a callout's in it (wiki.css). */
+    .wk .wk-md.pz-w [data-markdown="code-header"] :is(button.u-wrap, button.u-copy):hover:not(:disabled) {
+      background-color: var(--control);
+    }
+    .wk:not(.wk-ph) .wk-co .wk-md [data-markdown="code-header"] :is(button.u-wrap, button.u-copy):hover:not(:disabled) {
+      background-color: var(--u-surf);
+    }
+    /* An integration session ID's Copy: the sheet's own tone, a disc inside its pill (integrations.css). */
+    .um-int-session > .u-ib:hover:not(:disabled) {
+      background-color: var(--u-surf);
+      background-clip: content-box;
+    }
+    /* Inbox History's filters, against the page's edge under a finger: the ink alone answers, as a press does there
+       (inbox-history.css). */
+    .ih .ih-find > .ih-fb:hover:not(:disabled) {
+      background-color: transparent;
+    }
   }
 
   @media (prefers-reduced-motion: no-preference) {

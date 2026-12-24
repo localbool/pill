@@ -366,18 +366,19 @@
    finger's clear 6px edge. Both rules here outrank a finger's: Wrap on (0,6,1) over the coarse rule (0,5,1) in
    @media (pointer:coarse) below (an iPad), and the callout's (0,7,1) over the phone's (0,6,1).
    On, or hovered by a mouse, Wrap and Copy stand on the control step: a page's code block is the panel, and the root's
-   --u-step (--u-control-g) is the panel's own colour in Dark and Light, so a disc of it would not show (#46133). Said
+   --u-step (--u-control-g) is the panel's own colour in Dark and Light, so a disc of it would not show (#46133). The
+   raised control's tone, --control, as a thread's code has: in Light --u-control is the page's own colour, a hole. Said
    here, never by which sheet loads last (structured-content.css). */
 @media (hover:hover){
-  .wk .wk-md.pz-w [data-markdown=code-header] :is(button.u-wrap,button.u-copy):hover{background-color:var(--u-control)}
+  .wk .wk-md.pz-w [data-markdown=code-header] :is(button.u-wrap,button.u-copy):hover{background-color:var(--control)}
   .wk .wk-co .wk-md.pz-w [data-markdown=code-header] :is(button.u-wrap,button.u-copy):hover{background-color:var(--u-surf)}
-  .wk.wk-ph .wk-co .wk-md.pz-w [data-markdown=code-header] :is(button.u-wrap,button.u-copy):hover{background-color:var(--u-control)}
+  .wk.wk-ph .wk-co .wk-md.pz-w [data-markdown=code-header] :is(button.u-wrap,button.u-copy):hover{background-color:var(--control)}
 }
-.wk .wk-md.pz-w [data-markdown=code-header] button.u-wrap[data-on]{background-color:var(--u-control);color:var(--u-text)}
+.wk .wk-md.pz-w [data-markdown=code-header] button.u-wrap[data-on]{background-color:var(--control);color:var(--u-text)}
 /* a callout's code stands on the step itself: on there, Wrap takes the callout's own surface */
 .wk .wk-co .wk-md.pz-w [data-markdown=code-header] button.u-wrap[data-on]{background-color:var(--u-surf)}
 /* a phone's callout has no panel: its code is the panel again (as a page's), so on there Wrap takes the control step too */
-.wk.wk-ph .wk-co .wk-md.pz-w [data-markdown=code-header] button.u-wrap[data-on]{background-color:var(--u-control)}
+.wk.wk-ph .wk-co .wk-md.pz-w [data-markdown=code-header] button.u-wrap[data-on]{background-color:var(--control)}
 .wk .wk-md.pz-w [data-markdown=code-header] button.u-wrap:focus-visible{outline:2px solid var(--u-text);outline-offset:-2px}
 /* under a finger (a phone's frame, a tablet): Wrap and Copy keep their 44px target, their painted disc 32 inside a
    clear 6px edge */

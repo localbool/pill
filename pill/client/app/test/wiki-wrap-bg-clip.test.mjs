@@ -127,10 +127,10 @@ test("Wrap on fills with the control step (a page's code is the panel, the root'
   const on = all.find((r) => r.sel === ".wk .wk-md.pz-w [data-markdown=code-header] button.u-wrap[data-on]");
   const co = all.find((r) => r.sel === ".wk .wk-co .wk-md.pz-w [data-markdown=code-header] button.u-wrap[data-on]");
   const ph = all.find((r) => r.sel === ".wk.wk-ph .wk-co .wk-md.pz-w [data-markdown=code-header] button.u-wrap[data-on]");
-  assert.match(on.decls, /(^|;)background-color:var\(--u-control\)(;|$)/);
+  assert.match(on.decls, /(^|;)background-color:var\(--control\)(;|$)/);
   assert.match(co.decls, /(^|;)background-color:var\(--u-surf\)(;|$)/);
   assert.ok(ph, "a phone's callout says its own Wrap on");
-  assert.match(ph.decls, /(^|;)background-color:var\(--u-control\)(;|$)/);
+  assert.match(ph.decls, /(^|;)background-color:var\(--control\)(;|$)/);
   assert.ok(above(spec(ph.sel), spec(co.sel)), "the phone's callout outranks the callout's");
 });
 
@@ -192,10 +192,10 @@ function clipGaps(sheet, floor) {
 }
 
 test("a command block's Wrap and Copy keep their clip when pressed or hovered, above the kit's own .u-ib fills", () => {
-  // The kit's icon-button states (unified.css) fill with the background shorthand: whatever outranks them must say the
-  // clip again, or a finger's press paints the clear edge (#41957 Review 2 R1: Play's Wrap and Copy flashed 44px on an
-  // iPad while pressed).
-  const kitStates = rules(kit).flatMap((r) => splitTop(r.sel).map((sel) => ({ sel, decls: r.decls }))).filter((r) => /^\.u-ib:(hover|active)/.test(r.sel) && /(^|;)\s*background\s*:/.test(r.decls));
+  // The kit's icon-button states (unified.css): a press fills with the background shorthand, a hover with its colour alone.
+  // Whatever outranks them must say the clip again, or a finger's press paints the clear edge (#41957 Review 2 R1:
+  // Play's Wrap and Copy flashed 44px on an iPad while pressed).
+  const kitStates = rules(kit).flatMap((r) => splitTop(r.sel).map((sel) => ({ sel, decls: r.decls }))).filter((r) => /^\.u-ib:(hover|active)/.test(r.sel) && /(^|;)\s*background(-color)?\s*:/.test(r.decls));
   assert.ok(kitStates.length >= 2, `the kit's .u-ib hover and active fills are found: ${kitStates.map((r) => r.sel).join(", ")}`);
   const kitTop = kitStates.map((r) => spec(r.sel)).sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]).at(-1);
   assert.deepEqual(kitTop, [0, 3, 0], "the kit's state fills weigh (0,3,0)");

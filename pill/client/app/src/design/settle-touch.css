@@ -22,9 +22,10 @@
 /* The wide Inbox's rows keep a panel's 12px at rest (asks-focus.css, 0,4,3): lit, the same corners as every other row. */
 .bd .app ul.al.akrl>li.akr[data-sw]{border-radius:var(--u-r-window,16px)}
 /* The hairline between two rows (asks-focus.css) would follow those corners as part of an outline: none along a lit row,
-   its own over it or the next row's under it. The phone's square band keeps its own. */
+   its own over it or the next row's under it. It fades back as the row closes, unless the row on its other side is lit.
+   The phone's square band keeps its own. */
 .bd .app:not(.phn,.phn *) ul.al.akrl>li.akr[data-sw]::before,.bd .app:not(.phn,.phn *) ul.al.akrl>li.akr[data-sw]+li.akr::before{opacity:0}
-.bd .app:not(.phn,.phn *) ul.al.akrl>li.akr[data-sw=close]::before,.bd .app:not(.phn,.phn *) ul.al.akrl>li.akr[data-sw=close]+li.akr::before{opacity:1;transition:opacity .22s ease-out}
+.bd .app:not(.phn,.phn *) ul.al.akrl>li.akr[data-sw=close]::before,.bd .app:not(.phn,.phn *) ul.al.akrl>li.akr[data-sw=close]+li.akr:not([data-sw=move],[data-sw=open])::before{opacity:1;transition:opacity .22s ease-out}
 /* In the column the lit ground is as round as the row on it (`--row-r`, sidebar-ux.css), so neither shows a corner past
    the other. */
 .bd .app .col li.trw[data-sw]{border-radius:var(--row-r)}
@@ -191,7 +192,7 @@ html[data-u-at="phone"] .sw-sheet.u-sheet.u-sheet-in{max-height:min(75dvh,calc(v
 }
 
 @media (prefers-reduced-motion:reduce){
-  .bd li[data-sw],.bd li[data-sw]>:is(.row,.ar,.rtr,.htr),.bd li[data-sw]>.ra.ra.ra,.bd .app li[data-sw=close]>.ar.ar .rt.rt,.bd .app:not(.phn,.phn *) ul.al.akrl>li.akr[data-sw=close]::before,.bd .app:not(.phn,.phn *) ul.al.akrl>li.akr[data-sw=close]+li.akr::before{transition:none}
+  .bd li[data-sw],.bd li[data-sw]>:is(.row,.ar,.rtr,.htr),.bd li[data-sw]>.ra.ra.ra,.bd .app li[data-sw=close]>.ar.ar .rt.rt,.bd .app:not(.phn,.phn *) ul.al.akrl>li.akr[data-sw=close]::before,.bd .app:not(.phn,.phn *) ul.al.akrl>li.akr[data-sw=close]+li.akr:not([data-sw=move],[data-sw=open])::before{transition:none}
 }
 
 /* Wherever the pointer is a finger (an iPad's too): the rows and the swiped row's tiles are 44px targets. */

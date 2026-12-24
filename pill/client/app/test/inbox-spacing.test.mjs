@@ -451,15 +451,16 @@ test("N2: the 640 to 899px row keeps its tracks and stands from its top; the 900
   const wa = rules(wide.body).find(([s]) => splitList(s).includes(acts[0]) && splitList(s).includes(acts[1]));
   assert.ok(wa && declList(wa[1]).includes("align-self:center") && declList(wa[1]).includes("margin-top:0"), "900: Snooze and the tick on the row's middle");
   assert.ok(of(rule).includes("display:none"), "900: no hairline");
-  // An answer's pill (and a notice's file) on the ground is the ground's control, lifted to the control's own surface on
-  // a picked or hovered row, and a step past it on a swept row's fill (the project's letter tile with it).
+  // An answer's pill (and a notice's file) on the ground is the ground's control, lifted a step off the row's fill on a
+  // picked, swept or hovered row (the project's letter tile with it).
   assert.ok(has(focus, ".bd .akr .akr-a1>.rt", "background:var(--u-control-g)"), "the pill at rest");
+  // Never --u-control, in Paper the page's own colour, which looked like a hole in the row.
   // The hover lift follows the row button's own hover (its step fill), never the row's: a pointer on Snooze, the tick,
   // More or Dismiss paints no fill, so a lifted Paper pill would sink into the ground there.
-  for (const s of [".bd .akr.cur>.ar .rt", ".bd .akr>.ar:hover .rt"]) assert.ok(has(focus, s, "background:var(--u-control)"), s);
-  assert.ok(has(focus, ".bd .akr.swept>.ar :is(.rt,.pic.ltr)", "background:color-mix(in srgb,var(--u-paper) 6%,var(--u-control))"), "a swept row's pill and tile");
+  const LIT = "color-mix(in srgb,var(--u-text) 6%,var(--u-control-g))";
+  for (const s of [".bd .akr:is(.cur,.swept)>.ar :is(.rt,.pic.ltr)", ".bd .akr>.ar:hover .rt"]) assert.ok(has(focus, s, `background:${LIT}`), s);
   assert.ok(has(focus, ".bd .akno-w>.akno-att", "background:var(--u-control-g)"), "the file at rest");
-  assert.ok(has(focus, ".bd .akno>.ar:hover .akno-att", "background:var(--u-control)"), "the file lifts on the row button's hover");
+  assert.ok(has(focus, ".bd .akno>.ar:hover .akno-att", `background:${LIT}`), "the file lifts on the row button's hover");
   for (const s of [".bd .akr:hover>.ar .rt", ".bd .akno:hover>.ar .akno-att", ".bd .akno.cur>.ar .akno-att"]) assert.equal(declsOf(focus, s).length, 0, `${s}: no lift on the row's hover (or a notice's .cur, which it never gets)`);
   // An ask's who and time stand on the answer pill's middle (640 to 899px); a notice's keep the top of its words.
   assert.ok(topDecls(focus, ".bd .akr>.ar.akr>:is(.l2,.akr-at)").flatMap(declList).includes("align-self:center"), "who and the time on the answer's middle");

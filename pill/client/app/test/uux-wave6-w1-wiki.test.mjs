@@ -192,11 +192,11 @@ test("Wrap: a toggle beside Copy, pressed when on, its icon the sprite's; Copy c
   // wiki's own sheet (never by which sheet loads last), a colour alone; a callout's on its surface, a phone's callout
   // (no panel) on the control step again.
   const flatWiki = wikiCss.replace(/\/\*[\s\S]*?\*\//g, "");
-  assert.ok(flatWiki.includes("@media (hover:hover){\n  .wk .wk-md.pz-w [data-markdown=code-header] :is(button.u-wrap,button.u-copy):hover{background-color:var(--u-control)}"), "the wiki's own hover disc");
+  assert.ok(flatWiki.includes("@media (hover:hover){\n  .wk .wk-md.pz-w [data-markdown=code-header] :is(button.u-wrap,button.u-copy):hover{background-color:var(--control)}"), "the wiki's own hover disc");
   assert.ok(flatWiki.includes(".wk .wk-co .wk-md.pz-w [data-markdown=code-header] :is(button.u-wrap,button.u-copy):hover{background-color:var(--u-surf)}"));
-  assert.ok(flatWiki.includes(".wk.wk-ph .wk-co .wk-md.pz-w [data-markdown=code-header] :is(button.u-wrap,button.u-copy):hover{background-color:var(--u-control)}"));
-  has(rule(wikiCss, ".wk .wk-md.pz-w [data-markdown=code-header] button.u-wrap[data-on]"), "background-color", "var(--u-control)");
-  has(rule(wikiCss, ".wk.wk-ph .wk-co .wk-md.pz-w [data-markdown=code-header] button.u-wrap[data-on]"), "background-color", "var(--u-control)");
+  assert.ok(flatWiki.includes(".wk.wk-ph .wk-co .wk-md.pz-w [data-markdown=code-header] :is(button.u-wrap,button.u-copy):hover{background-color:var(--control)}"));
+  has(rule(wikiCss, ".wk .wk-md.pz-w [data-markdown=code-header] button.u-wrap[data-on]"), "background-color", "var(--control)");
+  has(rule(wikiCss, ".wk.wk-ph .wk-co .wk-md.pz-w [data-markdown=code-header] button.u-wrap[data-on]"), "background-color", "var(--control)");
   for (const [, sel, body] of flatWiki.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
     if (/button\.u-(?:wrap|copy)/.test(sel) && /:hover|\[data-on\]/.test(sel)) assert.doesNotMatch(body, /(^|;)\s*background\s*:/, `${sel.trim()}: a colour alone`);
   }

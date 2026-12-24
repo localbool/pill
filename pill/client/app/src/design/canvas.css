@@ -264,9 +264,9 @@
 .cbhd .u-ib .u-ic{width:16px;height:16px}
 /* the fills are colours alone: a `background` shorthand resets background-clip to border-box, and these states outrank
    the finger's rules below (0,3,0 over 0,2,0), so it would paint their clear 6px edge (a 44px disc beside Copy's 32 on
-   an iPad). The kit's own .u-ib:hover / .u-ib:active:not(:disabled) (unified.css, 0,3,0) do fill with the shorthand, so
-   the clip is said again above them (0,4,0): pressed or hovered under a finger, the disc stays 32. A mouse's has no
-   border, so the clip changes nothing there. */
+   an iPad). The kit's own .u-ib:active:not(:disabled) (unified.css, 0,3,0) does fill with the shorthand (its :hover with
+   the colour alone), so the clip is said again above it (0,4,0): pressed or hovered under a finger, the disc stays 32.
+   A mouse's has no border, so the clip changes nothing there. */
 @media (hover:hover){.cbhd .u-ib:hover{color:var(--text);background-color:var(--step)}}
 .cbhd .u-ib:active,.cbhd .u-ib[aria-pressed="true"]{color:var(--text);background-color:var(--step)}
 .cbhd .u-ib:is(:hover,:active,[aria-pressed="true"]):not(:disabled){background-clip:padding-box}

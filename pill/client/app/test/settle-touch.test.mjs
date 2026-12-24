@@ -7,9 +7,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp, openAppWithRoom } from "./browser.mjs";
+import { hubRead, registerKept } from "./deliverables-seed.mjs";
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
 const cmd = (hub, name, args) => JSON.parse(execFileSync(HUB, ["cmd", name, JSON.stringify(args), "--data", hub]).toString());
@@ -900,6 +902,7 @@ test("the phone Inbox, lit: Approve reads apart from the row, as Snooze does, in
       await swipeAt(app, li, 210, -150);
       const m = await app.run(chipTones(li));
       console.log(`tones phone ${mode} ${J(m)}`);
+      await picture(app, `6-phone-${mode}-inbox-open`);
       assertChip(m, `phone ${mode}`);
       await shutRow(app);
     }
@@ -947,6 +950,7 @@ test("the tablet Inbox: \"3 behind\" 8px after the title, at rest and swiped; a 
         await swipeAt(app, li, from, way * 110);
         const open = await app.run(gap(rtl)), is = await app.run(words(rtl)), r = await app.run(room(rtl));
         const m = await app.run(chipTones(li));
+        await picture(app, `6-tablet-${width}-${mode}-${dir}-inbox-open`);
         console.log(`tablet ${at} ${J({ rest, open, was, is, r, m })}`);
         for (const [when, g] of [["at rest", rest], ["swiped", open]]) assert.ok(g.words === "3 behind" && g.oneLine && Math.abs(g.gap - 8) <= 1, `${at}, ${when}: 8px after the title, on its line: ${J(g)}`);
         assert.ok(open.radius === "16px 16px" && open.clip === "hidden", `${at}: a swiped row's corners: ${J(open)}`);
@@ -1034,6 +1038,7 @@ for (const [what, width, height] of [["phone", 390, 844], ["iPad in portrait", 8
         await swipeAt(app, li, from(160), way * 150);
         const open = await app.run(now);
         console.log(`agents ${what} ${dir} ${J({ rest, open })}`);
+        await picture(app, `6-${what === "phone" ? "phone" : "tablet"}-ink-${dir}-agents-open`);
         assert.ok(rest.start >= 8 && Math.abs(open.start - rest.start) <= 1, `the title stayed where it stood: ${J({ rest, open })}`);
         assert.ok(open.w >= 120 && open.cut && open.how === "ellipsis" && open.clear >= 4, `its start legible, cut before the pills: ${J(open)}`);
         assert.ok(open.word && open.wordShown && open.wordClear >= 4, `the state word whole, clear of the pills: ${J(open)}`);
@@ -1445,6 +1450,425 @@ test("with a mouse a row's hover shows its `···` menu and Settle: no tray Mor
     assert.equal(await app.run(`!!${rowOf(ROW)}.querySelector('.ra .row-more')?.checkVisibility()`), true, "the row's menu on hover");
     assert.equal(await app.run(`getComputedStyle(${rowOf(ROW)}.querySelector('.ra .sw-more')).display`), "none", "no tray More on hover");
     assert.equal(await app.run(`document.querySelectorAll('li[data-sw]').length`), 0);
+  } finally {
+    await app.close();
+  }
+});
+
+// ---- The Inbox under a mouse and an iPad's trackpad, its lit rows, and Agent Activity in a narrow pane ----
+
+/** An iPad with a trackpad: its primary pointer, the finger, does not hover; the trackpad beside it does. */
+const TRACKPAD = ["--blink-settings=primaryHoverType=1,availableHoverTypes=3,primaryPointerType=2,availablePointerTypes=6"];
+/** Pictures of what is measured, into the folder `SETTLE_SHOTS` names (none without it); `clip` in the page's px. */
+async function picture(app, name, clip = null, scale = 1) {
+  const dir = process.env.SETTLE_SHOTS;
+  if (!dir) return;
+  mkdirSync(dir, { recursive: true });
+  const { data } = await app.send("Page.captureScreenshot", { format: "png", ...(clip ? { clip: { ...clip, scale } } : {}) });
+  writeFileSync(resolve(dir, `${name}.png`), Buffer.from(data, "base64"));
+}
+/** The box round an element, `by` px more on each side, for a picture close up. */
+const around = (el, by = 12) => `(() => { const r = (${el}).getBoundingClientRect(); return { x: Math.max(0, r.left - ${by}), y: Math.max(0, r.top - ${by}), width: r.width + ${2 * by}, height: r.height + ${2 * by} }; })()`;
+const pointAt = async (app, el, block = "nearest") => {
+  const at = await app.run(`(() => { const e = ${el}; e.scrollIntoView({ block: ${J(block)}, inline: 'nearest' }); const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...at });
+  await sleep(350);
+};
+const pointAway = async (app) => {
+  await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
+  await sleep(300);
+};
+/** An element's own fill as seen, against what it stands on: the contrast, its words', the page's ground, its shape. */
+const fillOf = (el) => `(() => {
+  const e = ${el}, cs = getComputedStyle(e), r = e.getBoundingClientRect();
+  const cv = new OffscreenCanvas(1, 1).getContext('2d', { willReadFrequently: true });
+  const seen = (all) => { cv.fillStyle = '#fff'; cv.fillRect(0, 0, 1, 1); for (const c of all) { cv.fillStyle = c; cv.fillRect(0, 0, 1, 1); } return [...cv.getImageData(0, 0, 1, 1).data].slice(0, 3); };
+  const under = (x) => { const all = []; for (; x; x = x.parentElement) all.unshift(getComputedStyle(x).backgroundColor); return all; };
+  const lum = (c) => { const [r, g, b] = c.map((v) => ((v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((m, n) => n - m); return Math.round(((x + 0.05) / (y + 0.05)) * 1000) / 1000; };
+  const px = (k) => parseFloat(cs[k]) || 0, clip = cs.backgroundClip;
+  const inset = (s) => (clip === 'border-box' ? 0 : px('border' + s + 'Width') + (clip === 'content-box' ? px('padding' + s) : 0));
+  const face = seen(under(e)), on = seen(under(e.parentElement)), probe = document.createElement('i');
+  probe.style.cssText = 'display:none;color:var(--u-text);background-color:var(--u-ground)';
+  e.parentElement.append(probe);
+  const ink = seen([getComputedStyle(probe).color]), ground = seen([getComputedStyle(probe).backgroundColor]);
+  probe.remove();
+  return { hover: e.matches(':hover'), face, on, ground, off: ratio(face, on), words: ratio(seen([...under(e), cs.color]), face), lit: String(seen([cs.color])) === String(ink), box: [r.width, r.height].map(Math.round), paint: [r.width - inset('Left') - inset('Right'), r.height - inset('Top') - inset('Bottom')].map(Math.round), capsule: px('borderTopLeftRadius') >= r.height / 2, border: px('borderTopWidth'), shadow: cs.boxShadow, bg: cs.backgroundColor };
+})()`;
+
+test("the desktop Inbox under a mouse and the keys: a lit row's Approve stands off it as at rest, never the page's own colour", async (t) => {
+  const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
+  try {
+    const ask = await waitedAsk(app);
+    const li = `document.querySelector('.main.akn ul.akrl > li.akr[data-ask-id="${ask.id}"]')`;
+    const chip = `${li}.querySelector(':scope > .ar .rt')`;
+    for (const mode of ["ink", "paper"]) {
+      await inMode(app, mode);
+      await app.run(`__pill.go({ project: ${J(ask.project)}, screen: { kind: "needs" } })`);
+      await app.until(`!!${li} && !!${chip}`, 20_000);
+      await sleep(600);
+      const rest = await app.run(fillOf(chip));
+      await pointAt(app, `${li}.querySelector(':scope > .ar')`);
+      const hovered = await app.run(fillOf(chip));
+      assert.ok(await app.run(`${li}.querySelector(':scope > .ar').matches(':hover')`), `${mode}: the pointer is on the row`);
+      await picture(app, `1-desktop-${mode}-inbox-hover`);
+      await picture(app, `1-zoom-${mode}-after`, await app.run(around(li, 8)));
+      if (process.env.SETTLE_SHOTS) {
+        // The same row as it was before: the pill in --u-control.
+        await app.run(`(() => { const s = document.createElement('style'); s.id = 'was'; s.textContent = '.bd .akr>.ar:hover .rt.rt{background:var(--u-control)}'; document.head.append(s); return true; })()`);
+        await picture(app, `1-zoom-${mode}-before`, await app.run(around(li, 8)));
+        console.log(`was ${mode} ${J(await app.run(fillOf(chip)))}`);
+        await app.run(`(document.getElementById('was').remove(), true)`);
+      }
+      await pointAway(app);
+      await app.run(`(document.activeElement?.blur?.(), true)`);
+      for (let i = 0; i < 12 && !(await app.run(`${li}.classList.contains('cur')`)); i++) {
+        await app.send("Input.dispatchKeyEvent", { type: "keyDown", key: "j", code: "KeyJ", windowsVirtualKeyCode: 74, text: "j" });
+        await app.send("Input.dispatchKeyEvent", { type: "keyUp", key: "j", code: "KeyJ", windowsVirtualKeyCode: 74 });
+        await sleep(80);
+      }
+      assert.ok(await app.run(`${li}.classList.contains('cur')`), "J reaches the row");
+      const picked = await app.run(fillOf(chip));
+      console.log(`lit pill ${mode} ${J({ rest, hovered, picked })}`);
+      for (const [what, m] of [["hovered", hovered], ["picked", picked]]) {
+        assert.ok(m.off >= 1.12 && m.off >= rest.off - 0.01, `${mode} ${what}: off its row as at rest: ${J({ rest, m })}`);
+        assert.notDeepEqual(m.face, m.ground, `${mode} ${what}: not the page's colour, a hole in the row: ${J(m)}`);
+        assert.ok(m.words >= 4.5 && m.capsule && !m.border && m.shadow === "none", `${mode} ${what}: a flat capsule, its word read: ${J(m)}`);
+      }
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+// What stands on a lit row keeps a fill of its own there: a notice's file, and the letter of a project with no icon, once
+// were the row's own colour (1.00:1), so the name and the letter floated with nothing round them.
+test("the desktop Inbox, a project with no icon: its letter's tile, an answer's pill and a notice's file stand off a hovered, picked, swept and open row", async (t) => {
+  const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
+  try {
+    const project = madeId(cmd(app.hub, "project.create", { name: "Fieldwork" }));
+    const thread = madeId(cmd(app.hub, "thread.create", { project, title: "Site visit", harness: "claude-code" }));
+    assert.ok(project && thread, J({ project, thread }));
+    const deliverable = registerKept(app.hub, { project, thread, name: "Site visit notes.md", mime: "text/markdown", bytes: Buffer.from("# Site visit notes\n\n- The north gate opens at 08:00\n- Two crates still to be signed for\n- The ramp needs a second coat before Friday\n") });
+    cmdAs(app.hub, "ask.raise", { title: "Book the second visit", context: "The crew is free on Friday morning, and the ramp has to be dry by then.", parts: [{ kind: "approve", action: "Book Friday 09:00", does: "Books the crew.", where: "The booking page", undo: "Cancel within a day." }] }, thread);
+    const posted = cmdAs(app.hub, "notice.post", { project, thread, text: "The site visit notes are ready\n\nThree things to settle before Friday.", key: "lit-file" }, thread);
+    const notice = J(posted).match(/"(ntc_[0-9A-HJKMNP-TV-Z]{26})"/)?.[1];
+    assert.ok(notice, `the notice: ${J(posted)}`);
+    const revision = hubRead(app.hub, "deliverables.get", { deliverable })?.deliverable?.head_revision;
+    cmd(app.hub, "deliverable.pin", { notice, deliverables: [{ deliverable, ...(revision ? { revision } : {}) }] });
+    const asked = `document.querySelector('.main.akn ul.akrl > li.akr[data-ask-id]')`;
+    const told = `document.querySelector('.main.akn li.akno[data-notice-id="${notice}"]')`;
+    const tile = (li) => `${li}.querySelector(':scope > .ar > .akr-pi .pic.ltr')`;
+    const chip = `${asked}.querySelector(':scope > .ar .rt')`, file = `${told}.querySelector('.akno-att')`;
+    const faults = [];
+    for (const mode of ["ink", "paper"]) {
+      await inMode(app, mode);
+      await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "needs" } })`);
+      await app.until(`!!${asked} && !!${chip} && !!${told} && !!${file} && !!${tile(asked)} && !!${tile(told)}`, 20_000);
+      await sleep(600);
+      await pointAway(app);
+      const at = { rest: { letter: await app.run(fillOf(tile(asked))), pill: await app.run(fillOf(chip)), file: await app.run(fillOf(file)) } };
+      await pointAt(app, `${asked}.querySelector(':scope > .ar')`);
+      at.hovered = { letter: await app.run(fillOf(tile(asked))), pill: await app.run(fillOf(chip)) };
+      await picture(app, `7-zoom-${mode}-letter-hovered`, await app.run(around(asked, 8)));
+      await pointAt(app, `${told}.querySelector(':scope > .ar')`);
+      at["notice hovered"] = { letter: await app.run(fillOf(tile(told))), file: await app.run(fillOf(file)) };
+      await pointAway(app);
+      // The keys' cursor, then a sweep's mark (the class alone, as a drag down the ticks gives it).
+      for (let i = 0; i < 6 && !(await app.run(`${asked}.classList.contains('cur')`)); i++) {
+        await app.send("Input.dispatchKeyEvent", { type: "keyDown", key: "j", code: "KeyJ", windowsVirtualKeyCode: 74, text: "j" });
+        await app.send("Input.dispatchKeyEvent", { type: "keyUp", key: "j", code: "KeyJ", windowsVirtualKeyCode: 74 });
+        await sleep(80);
+      }
+      assert.ok(await app.run(`${asked}.classList.contains('cur')`), "J reaches the row");
+      at.picked = { letter: await app.run(fillOf(tile(asked))), pill: await app.run(fillOf(chip)) };
+      await app.run(`(${asked}.classList.remove('cur'), ${asked}.classList.add('swept'), true)`);
+      await sleep(300);
+      at.swept = { letter: await app.run(fillOf(tile(asked))), pill: await app.run(fillOf(chip)) };
+      await app.run(`(${asked}.classList.remove('swept'), true)`);
+      // The notice opened beside the list, the pointer off its row.
+      await app.run(`(${told}.querySelector(':scope > .ar').click(), true)`);
+      await app.until(`!!document.querySelector('.app.ib-on > .main.akv') && ${told}?.classList.contains('akr-op') && !!${file}`, 15_000);
+      await pointAway(app);
+      await sleep(1500);
+      at.open = { letter: await app.run(fillOf(tile(told))), file: await app.run(fillOf(file)) };
+      const off = await app.run(`!${told}.matches(':hover')`);
+      console.log(`lit row ${mode} ${J(at)}`);
+      await picture(app, `7-split-notice-file-${mode}`);
+      await picture(app, `7-zoom-${mode}-notice-file-open`, await app.run(around(told, 8)));
+      if (!off) faults.push(`${mode}: the pointer is off the open row`);
+      for (const [when, parts] of Object.entries(at)) {
+        for (const [what, m] of Object.entries(parts)) {
+          if (!(m.off >= (when === "rest" ? 1.11 : 1.12) && m.words >= 4.5 && !m.border && m.shadow === "none")) faults.push(`${mode} ${when}, the ${what}: ${J(m)}`);
+        }
+      }
+      await app.run(`(document.querySelector('.main.akv .akv-x').click(), true)`);
+      await app.until(`!document.querySelector('.app.ib-on')`, 10_000);
+    }
+    assert.deepEqual(faults, []);
+  } finally {
+    await app.close();
+  }
+});
+
+// Every kit icon button under an iPad's trackpad: the fill a mouse's hover has, in the circle it paints, its icon bright.
+test("an iPad's trackpad over the kit's icon buttons: Find, Dismiss, Approve, Wrap and Copy fill to their own circle and brighten; under a finger alone nothing sticks", async (t) => {
+  const was = process.env.PILL_DEMO_HUB_ENV;
+  process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: "inbox_history" });
+  const app = await openAppWithRoom({ width: 834, height: 1194, chrome: TRACKPAD, signal: t.signal }).finally(() => {
+    if (was === undefined) delete process.env.PILL_DEMO_HUB_ENV;
+    else process.env.PILL_DEMO_HUB_ENV = was;
+  });
+  try {
+    await app.send("DOM.enable");
+    await app.send("CSS.enable");
+    const pointers = `['(hover: hover)', '(pointer: coarse)', '(any-hover: hover)', '(any-pointer: fine)'].map((q) => matchMedia(q).matches)`;
+    assert.deepEqual(await app.run(pointers), [false, true, true, true], "an iPad with a trackpad");
+    const ask = await waitedAsk(app);
+    const task = rows(app.hub, "item").find((i) => i.outcome && i.claim?.thread) ?? rows(app.hub, "item").find((i) => (i.past_claims ?? []).length);
+    assert.ok(task, "a task a thread has or had: its head has Find");
+    const WIKI = "runbooks/trackpad";
+    cmd(app.hub, "wiki.write", { project: ask.project, slug: WIKI, title: "Release config", summary: "Where the release reads its channel", body: "# Release config\n\n```ts\nexport const channel = \"redpill\";\n```\n", expected_version: 0, change_summary: "New doc" });
+    const thread = madeId(cmd(app.hub, "thread.create", { project: ask.project, title: "Trackpad", harness: "claude-code" }));
+    const say = async (text, drawn) => {
+      cmd(app.hub, "thread.send", { thread, text });
+      await app.until(drawn, 90_000);
+    };
+    await app.run(`__pill.go({ project: ${J(ask.project)}, screen: { kind: "thread", id: ${J(thread)} } })`);
+    await say("Show me the canvas", `!!document.querySelector('.th .cbhd .u-ib.u-copy')`);
+    await say("Where does the gateway log the caller's address?", `!!document.querySelector('.th [data-markdown="code-header"] button.u-copy')`);
+    const q = (sel) => `document.querySelector(${J(sel)})`;
+    const NOTICE = ".main.akn li.akno > .akno-x";
+    const SCREENS = [
+      { name: "task", go: { project: task.project, screen: { kind: "outcome", id: task.outcome, item: task.id } }, of: [["find", ".tkd > .ih > .tf-open", 32]] },
+      { name: "inbox", go: { project: ask.project, screen: { kind: "needs" } }, of: [["approve", `.main.akn li.akr[data-ask-id="${ask.id}"] > .apr`, 32], ["dismiss", NOTICE, 32]] },
+      { name: "wiki", go: { project: ask.project, screen: { kind: "wiki", slug: WIKI } }, of: [["wrap", '.wk-md [data-markdown="code-header"] button.u-wrap', 32], ["copy", '.wk-md [data-markdown="code-header"] button.u-copy', 32]] },
+      { name: "thread", go: { project: ask.project, screen: { kind: "thread", id: thread } }, of: [["wrap", ".th .cbhd .u-ib.u-wrap", 32], ["copy", ".th .cbhd .u-ib.u-copy", 32], ["reply-wrap", '.th [data-markdown="code-header"] button.u-wrap', 32], ["reply-copy", '.th [data-markdown="code-header"] button.u-copy', 32]] },
+    ];
+    // Every button is measured before any fault is said, so one never hides the rest.
+    const faults = [];
+    const hold = (ok, why) => void (ok || faults.push(why));
+    for (const mode of ["ink", "paper"]) {
+      await inMode(app, mode);
+      for (const s of SCREENS) {
+        await app.run(`__pill.go(${J(s.go)})`);
+        await app.until(s.of.map(([, sel]) => `!!${q(sel)}`).join(" && "), 30_000);
+        await sleep(600);
+        for (const [what, sel, disc] of s.of) {
+          await pointAway(app);
+          const rest = await app.run(fillOf(q(sel)));
+          // A thread's blocks to its middle: at its top edge one stands under the head that floats there.
+          await pointAt(app, q(sel), s.name === "thread" ? "center" : "nearest");
+          const m = await app.run(fillOf(q(sel)));
+          console.log(`trackpad ${mode} ${s.name} ${what} ${J({ rest, m })}`);
+          await picture(app, `2-zoom-${mode}-${s.name}-${what}`, await app.run(around(q(sel), 40)), 2);
+          hold(m.hover && m.off >= 1.08, `${mode} ${s.name} ${what}: its fill shows: ${J(m)}`);
+          hold(m.lit, `${mode} ${s.name} ${what}: its icon in the text's own colour: ${J(m)}`);
+          hold(J([m.box, m.paint]) === J([[44, 44], [disc, disc]]), `${mode} ${s.name} ${what}: a ${disc}px circle in a finger's 44: ${J(m)}`);
+          hold(m.shadow === "none", `${mode} ${s.name} ${what}: ${J(m)}`);
+          // On a code block the fill steps off the block, never to the page's own colour under it.
+          if (/wrap|copy/.test(what)) hold(J(m.face) !== J(m.ground), `${mode} ${s.name} ${what}: not a hole: ${J(m)}`);
+          if (s.name === "wiki") hold(J(m.face) === J(mode === "ink" ? [42, 43, 39] : [222, 222, 217]), `${mode} wiki ${what}: the tone a thread's code has: ${J(m)}`);
+          if (what === s.of[0][0]) await picture(app, `2-ipad-trackpad-${mode}-${s.name}-${what}`);
+        }
+      }
+      // A session ID's Copy takes the sheet's tone in its pill (a probe of its markup, on the page itself).
+      await app.run(`(() => { document.getElementById('sid')?.remove(); const d = document.createElement('div'); d.id = 'sid'; d.style.cssText = 'position:fixed;top:200px;left:300px;z-index:999'; d.innerHTML = '<div class="um-int-session"><code>ab12</code><button type="button" class="u-ib" aria-label="Copy session ID"></button></div>'; document.querySelector('.bd .app').append(d); return true; })()`);
+      await pointAt(app, q("#sid .u-ib"));
+      const sid = await app.run(fillOf(q("#sid .u-ib")));
+      console.log(`trackpad ${mode} session ${J(sid)}`);
+      hold(sid.off >= 1.08 && sid.paint[0] === 28 && sid.paint[1] === 28, `${mode} a session ID's Copy: a disc in its pill: ${J(sid)}`);
+      await app.run(`(document.getElementById('sid').remove(), true)`);
+      // History's filters, against the page's edge: the ink alone.
+      await app.run(`__pill.go(${J(SCREENS[1].go)})`);
+      await app.until(`!!${q(".main.akn .mh-hist")}`, 20_000);
+      await app.run(`(${q(".main.akn .mh-hist")}.click(), true)`);
+      await app.until(`!!${q(".main.ih .ih-find > .ih-fb")}`, 20_000);
+      await sleep(400);
+      await pointAt(app, q(".main.ih .ih-find > .ih-fb"));
+      const fb = await app.run(fillOf(q(".main.ih .ih-find > .ih-fb")));
+      console.log(`trackpad ${mode} history ${J(fb)}`);
+      hold(fb.hover && fb.off === 1 && fb.lit, `${mode} History's filters: ink, no fill at the page's edge: ${J(fb)}`);
+    }
+    assert.deepEqual(faults, []);
+    // A finger alone: a tap's `:hover` that stays behind paints nothing (Find's icon is in the text's own colour at rest).
+    await touchOnly(app);
+    await pointAway(app);
+    await app.run(`__pill.go(${J(SCREENS[0].go)})`);
+    await app.until(`!!${q(SCREENS[0].of[0][1])}`, 20_000);
+    const { root } = await app.send("DOM.getDocument", { depth: 0 });
+    const { nodeId } = await app.send("DOM.querySelector", { nodeId: root.nodeId, selector: SCREENS[0].of[0][1] });
+    await app.send("CSS.forcePseudoState", { nodeId, forcedPseudoClasses: ["hover"] });
+    await sleep(300);
+    const stuck = await app.run(fillOf(q(SCREENS[0].of[0][1])));
+    console.log(`finger alone ${J(stuck)}`);
+    assert.ok(stuck.hover && stuck.off === 1, `no fill stuck after a tap: ${J(stuck)}`);
+  } finally {
+    await app.close();
+  }
+});
+
+test("the tablet Inbox: a row swiped while its neighbour still closes shows no hairline between them, either way round; it fades back once both are shut", async (t) => {
+  const app = await openApp({ width: 834, height: 1194, signal: t.signal });
+  try {
+    await touchOnly(app);
+    const ask = await waitedAsk(app);
+    await app.run(`__pill.go({ project: ${J(ask.project)}, screen: { kind: "needs" } })`);
+    const pair = await app.until(`(() => { const l = [...document.querySelectorAll('.main.akn ul.akrl > li.akr[data-ask-id]:not(.akd-st)')]; const i = l.findIndex((x, n) => x.nextElementSibling === l[n + 1] && [x, l[n + 1]].every((y) => y?.querySelector(':scope > .ra') && getComputedStyle(l[n + 1], '::before').content === '""')); return i < 0 ? null : [l[i].dataset.askId, l[i + 1].dataset.askId]; })()`, 20_000);
+    await sleep(600);
+    const row = (id) => `document.querySelector('.main.akn li.akr[data-ask-id="${id}"]')`;
+    const [over, under] = pair.map(row);
+    const line = `getComputedStyle(${under}, '::before').opacity`;
+    assert.equal(await app.run(line), "1", "a hairline between them at rest");
+    for (const [what, first, then] of [["the one over it closing", over, under], ["the one under it closing", under, over]]) {
+      const b = await app.run(`(() => { const r = (${first}).getBoundingClientRect(); return { left: r.left }; })()`);
+      await swipeAt(app, first, b.left + 220, -110);
+      // The next row taken up at once, each frame read until the first has shut (.22s).
+      const frames = await app.run(`(async () => {
+        const a = ${first}, l = ${then}, r = l.getBoundingClientRect(), y = r.top + r.height / 2, x = r.left + 220, seen = [];
+        const at = (type, px) => l.querySelector(':scope > .ar').dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 77, pointerType: 'touch', isPrimary: true, clientX: px, clientY: y }));
+        at('pointerdown', x); at('pointermove', x - 14); at('pointermove', x - 40);
+        for (let i = 0; i < 40 && (i < 4 || a.dataset.sw); i++) { await new Promise((f) => requestAnimationFrame(f)); seen.push([a.dataset.sw ?? null, l.dataset.sw ?? null, ${line}]); }
+        window.__up = () => { at('pointermove', x - 4); at('pointerup', x - 4); return true; };
+        return seen;
+      })()`);
+      console.log(`hairline, ${what}: ${J(frames)}`);
+      if (what.startsWith("the one over")) await picture(app, "4-tablet-hairline-while-neighbour-closed", await app.run(around(then, 60)));
+      const both = frames.filter(([a, l]) => a === "close" && l === "move");
+      assert.ok(both.length >= 3, `${what}: read while one closes under the other's swipe: ${J(frames)}`);
+      assert.ok(frames.every(([, l, o]) => l !== "move" || o === "0"), `${what}: no hairline along the lit row: ${J(frames)}`);
+      await app.run(`window.__up()`);
+      await app.until(`!document.querySelector('li[data-sw]')`, 3000);
+      await app.until(`${line} === '1'`, 3000);
+      // Both let go, one just after the other: neither is lit, so the line comes back as they close, not after.
+      await swipeAt(app, first, b.left + 220, -110);
+      const closing = await app.run(`(async () => {
+        const a = ${first}, l = ${then}, r = l.getBoundingClientRect(), y = r.top + r.height / 2, x = r.left + 220, seen = [];
+        const at = (type, px) => l.querySelector(':scope > .ar').dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 78, pointerType: 'touch', isPrimary: true, clientX: px, clientY: y }));
+        at('pointerdown', x); at('pointermove', x - 14); at('pointermove', x - 40);
+        await new Promise((f) => requestAnimationFrame(f));
+        at('pointermove', x - 4); at('pointerup', x - 4);
+        for (let i = 0; i < 40 && l.dataset.sw; i++) { await new Promise((f) => requestAnimationFrame(f)); seen.push([a.dataset.sw ?? null, l.dataset.sw ?? null, ${line}]); }
+        return seen;
+      })()`);
+      console.log(`hairline, both closing, ${what}: ${J(closing)}`);
+      const shut = closing.filter(([a, l]) => a === "close" && l === "close");
+      assert.ok(shut.length >= 3 && Number(shut.at(-1)[2]) > 0, `${what}: the line fades back while both close: ${J(closing)}`);
+      await app.until(`!document.querySelector('li[data-sw]') && ${line} === '1'`, 3000);
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+/**
+ * `once` run on Agent Activity's list as it stands. The seed's own tasks end while a test runs: their rows settle, close
+ * and change places, so a finger lands on another row. When the list did change under it, it is run again (4 times at
+ * most), the finger lifted first; when it did not, what it said stands.
+ */
+async function whileListStands(app, what, once) {
+  const list = () => app.run(`JSON.stringify([...document.querySelectorAll('.main.ags li[data-id]')].map((l) => [l.dataset.id, l.querySelector('.ags-w')?.textContent.trim() ?? '']))`);
+  for (let i = 1; ; i++) {
+    const was = await list();
+    try {
+      return await once();
+    } catch (e) {
+      if (i >= 4 || (await list()) === was) throw e;
+      console.log(`step: (the list changed meanwhile; ${what} once more) ${String(e.message ?? e).slice(0, 120)}`);
+      await app.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] }).catch(() => {});
+      await shutRow(app);
+      // Until it has stood still for a second.
+      for (let last = "", n = 0; n < 10 && last !== (last = await list()); n++) await sleep(1000);
+    }
+  }
+}
+
+for (const [what, width, height] of [["phone", 390, 844], ["tablet", 834, 1194]]) {
+  test(`Agent Activity in Paper on a ${what}, a row swiped left: its title from the start edge, clear of the tray, the pills drawn on Paper's own ground`, async (t) => {
+    const app = await openAppWithRoom({ width, height, signal: t.signal });
+    try {
+      await touchOnly(app);
+      const project = app.world.projects[0];
+      const TITLE = "Quarterly review of the release checklist and the nightly rebuild";
+      await inMode(app, "paper");
+      await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "agent-discussions" } })`);
+      const id = await app.until(`[...document.querySelectorAll('.main.ags li.ags-r2')].find((l) => l.querySelector('.ra .stl') && l.querySelector('.ags-at'))?.dataset.id`, 40_000);
+      cmd(app.hub, "thread.rename", { thread: id, title: TITLE });
+      const li = `document.querySelector('.main.ags li.ags-r2[data-id="${id}"]')`;
+      await app.until(`${li}?.querySelector('.ags-t')?.textContent === ${J(TITLE)}`, 20_000);
+      await app.run(reveal(li));
+      await sleep(1200);
+      await whileListStands(app, `${what} paper`, async () => {
+        const now = activityNow(li, false);
+        const rest = await app.run(now);
+        const b = await app.run(`(() => { const r = (${li}).getBoundingClientRect(); return { right: r.right }; })()`);
+        await swipeAt(app, li, b.right - 160, -150);
+        const open = await app.run(now);
+        const { ground, on } = await app.run(fillOf(`${li}.querySelector('.ags-t')`));
+        console.log(`agents paper ${what} ${J({ rest, open, ground, on })}`);
+        await picture(app, `6-${what}-paper-ltr-agents-open`);
+        assert.deepEqual(ground, [244, 244, 241], "Paper's ground, the frame's own");
+        assert.ok(on.every((c) => c > 200), `the lit row is Paper's too: ${J(on)}`);
+        assert.ok(Math.abs(open.start - rest.start) <= 1 && open.w >= 120 && open.clear >= 4 && open.wordShown && open.wordClear >= 4 && open.h === rest.h, J({ rest, open }));
+      });
+    } finally {
+      await app.close();
+    }
+  });
+}
+
+// An iPad's Split View with the sidebar beside a list under 305px: the open tray left the title nothing, and Pin and the
+// state word stood under More. A wider window's pane keeps the word, Pin alone giving way; an iPad's in portrait both.
+test("Agent Activity in an iPad's Split View, a row swiped open: no Pin or word under More, its title read; Pin back once shut", async (t) => {
+  const app = await openAppWithRoom({ width: 601, height: 1194, signal: t.signal });
+  try {
+    await touchOnly(app);
+    const project = app.world.projects[0];
+    const TITLE = "Quarterly review of the release checklist and the nightly rebuild";
+    await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "agent-discussions" } })`);
+    const id = await app.until(`[...document.querySelectorAll('.main.ags li.ags-r2')].find((l) => l.querySelector('.ra .stl') && l.querySelector('.ags-at'))?.dataset.id`, 40_000);
+    cmd(app.hub, "thread.rename", { thread: id, title: TITLE });
+    const li = `document.querySelector('.main.ags li.ags-r2[data-id="${id}"]')`;
+    for (const [width, mode, dir] of [[601, "ink", "ltr"], [601, "paper", "ltr"], [601, "ink", "rtl"], [680, "ink", "ltr"]]) {
+      const rtl = dir === "rtl", way = rtl ? 1 : -1, at = `${width} ${mode} ${dir}`;
+      await step(at);
+      await app.send("Emulation.setDeviceMetricsOverride", { width, height: 1194, deviceScaleFactor: 0, mobile: false });
+      await inMode(app, mode);
+      await app.run(`(document.documentElement.dir = ${J(dir)}, true)`);
+      await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "agent-discussions" } })`);
+      await app.until(`${li}?.querySelector('.ags-t')?.textContent === ${J(TITLE)}`, 40_000);
+      await app.run(reveal(li));
+      await sleep(1200);
+      await whileListStands(app, at, async () => {
+        const now = activityNow(li, rtl);
+        const b = await app.run(`(() => { const r = (${li}).getBoundingClientRect(); return { left: r.left, right: r.right, width: r.width }; })()`);
+        const from = (px) => (rtl ? b.left + px : b.right - px);
+        const rest = await app.run(now);
+        await swipeAt(app, li, from(100), way * 110);
+        const open = await app.run(now);
+        const over = await app.run(`(() => { const l = ${li}, hit = (a, c) => a.left < c.right - 0.5 && c.left < a.right - 0.5; const pills = [...l.querySelectorAll(':scope > .ra button')].filter((e) => e.checkVisibility()).map((e) => e.getBoundingClientRect()); return [...l.querySelectorAll(':scope > .ags-pin, :scope > .ags-w, .ags-t')].filter((e) => e.checkVisibility() && pills.some((p) => hit(e.getBoundingClientRect(), p))).map((e) => e.className); })()`);
+        console.log(`split view ${at} ${J({ rest, open, over })}`);
+        await picture(app, `5-ipad-splitview-${width}-${mode}-${dir}-agents-open`);
+        if (width === 601) assert.ok(rest.list < 305, `a list under 305px: ${J(rest)}`);
+        assert.equal(rest.pin, true, `Pin at rest: ${J(rest)}`);
+        assert.deepEqual(over, [], `${at}: nothing under the pills`);
+        assert.ok(!open.pin && open.w >= 100 && open.clear >= 4, `${at}: the title read, clear of More: ${J(open)}`);
+        assert.equal(open.wordShown, width !== 601, `${at}: the state word: ${J(open)}`);
+        assert.ok(Math.abs(open.start - rest.start) <= 1 && open.h === rest.h && open.row === rest.row, `${at}: where it stood: ${J({ rest, open })}`);
+        await shutRow(app);
+        const finger = await swipeAt(app, li, from(6), way * Math.round(b.width - 10), { hold: true });
+        await app.until(`${li}?.dataset.swFull !== undefined`, 3000);
+        const full = await app.run(now);
+        await finger.back(way * 14);
+        await finger.lift();
+        await app.until(`!document.querySelector('li[data-sw]')`, 3000);
+        const back = await app.run(now);
+        console.log(`split view ${at} full ${J({ full, back })}`);
+        assert.ok(!full.pin && !full.wordShown && !full.at && full.row === rest.row, `${at}: held long, the title alone: ${J(full)}`);
+        // Its task may end meanwhile: another state's word ("Settled") leaves the title another width.
+        assert.ok(back.pin && back.wordShown && (back.word !== rest.word || back.w === rest.w), `${at}: shut, as it was: ${J({ rest, back })}`);
+      });
+    }
   } finally {
     await app.close();
   }

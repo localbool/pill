@@ -573,9 +573,9 @@ html[data-u-at="phone"] .us-row.us-press > .us-row-go:is([dir=rtl],[dir=rtl] *) 
     padding: 4px;
     background-clip: content-box;
   }
-  /* The kit's `.u-ib:active:not(:disabled)` and `:hover` (unified.css, 0,3,0) say `background`, whose shorthand puts
-     the clip back to the border box; which sheet comes later in the bundle is not this one's to count on, so the clip
-     is said again on those states, heavier (0,5,0). */
+  /* The kit's `.u-ib:active:not(:disabled)` (unified.css, 0,3,0) says `background`, whose shorthand puts the clip back
+     to the border box (its `:hover` says the colour alone); which sheet comes later in the bundle is not this one's to
+     count on, so the clip is said again on a press and a hover, heavier (0,5,0). */
   :root .us-step > .u-ib:is(:hover, :active):not(:disabled) {
     background-clip: content-box;
   }

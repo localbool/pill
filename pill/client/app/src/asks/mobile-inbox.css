@@ -494,7 +494,7 @@
 }
 /* The answer's chip and the project's letter tile lift off the fill, as on the desktop (asks-focus.css). */
 .bd .mbi .mbi-r.swept :is(.rt.mbi-chip, .pic.ltr) {
-  background: color-mix(in srgb, var(--u-paper) 6%, var(--u-control));
+  background: color-mix(in srgb, var(--u-text) 6%, var(--u-control-g));
 }
 .bd .mbi .mbi-r.pass .rt.mbi-chip {
   color: var(--u-text-2);

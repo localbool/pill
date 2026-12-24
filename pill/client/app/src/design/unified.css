@@ -703,8 +703,14 @@ html[data-u-at="phone"] {
     background: var(--u-step);
     opacity: 1;
   }
+}
+/* An icon button's hover: a mouse's, or a trackpad's beside a finger (an iPad's, whose primary pointer does not hover);
+   never a finger's alone, so a tap leaves none behind. The colour alone, never the `background` shorthand, which would
+   undo a clip that keeps the fill to a circle inside a finger's 44px box. Where the step is the surface's own tone, a
+   trackpad's is pointer-hover.css's. */
+@media (hover: hover), (any-hover: hover) and (any-pointer: fine) {
   .u-ib:hover:not(:disabled) {
-    background: var(--u-step);
+    background-color: var(--u-step);
     color: var(--u-text);
   }
 }

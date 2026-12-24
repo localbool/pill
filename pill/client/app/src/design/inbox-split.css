@@ -8,7 +8,8 @@
 .bd .app.r27.ib-on>.main.akv.akv{justify-self:end;box-sizing:border-box;width:calc(100% - var(--ib-l));padding-inline:16px}
 /* The row whose ask or notice is open: the step's ground, as a sidebar's open row has. */
 .bd .app.r27.ib-on>.main.akn .akr.akr-op{background:var(--u-step)}
-.bd .app.r27.ib-on>.main.akn .akr.akr-op>.ar .rt{background:var(--u-control)}
+/* A notice's file, and a project's letter, stand off it as they do off a hovered row (asks-focus.css). */
+.bd .app.r27.ib-on>.main.akn .akr.akr-op>.ar .akno-att,.bd .app.r27.ib-on>.main.akn .akr.akr-op>.ar>.akr-pi .pic.ltr{background:color-mix(in srgb,var(--u-text) 6%,var(--u-control-g))}
 /* Swiped, it keeps that ground, a step deeper than another row's lit one: in Light the trays' `--control` all but met it
    (1.09:1). Its pills take their step from the row they stand on, so they show as they do on any row, in either mode. */
 .bd .app.r27.ib-on>.main.akn .akr.akr-op[data-sw]>:is(.ra,.sw-lead){--control:color-mix(in srgb,var(--u-text) 8%,var(--u-step))}

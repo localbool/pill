@@ -117,10 +117,10 @@ test("the row's rules: the asks' columns, one line on the desktop, tokens only, 
   assert.match(css, /\.bd \.akno-w>\.akno-t\{[^}]*-webkit-line-clamp:2;[^}]*font:var\(--u-t-name\)/, "13px titles, two lines at most");
   assert.match(css, /\.bd \.akno-w>\.akno-pv\{[^}]*-webkit-line-clamp:2;[^}]*color:var\(--u-text-2\);font:var\(--u-t-ui\)/);
   assert.match(css, /\.bd \.akno-w>:is\(\.akno-t,\.akno-pv\)\{display:block;white-space:nowrap;text-overflow:ellipsis\}/, "one line each on the desktop");
-  // The file's line rests on the ground's control surface and lifts to the control's on a hover, as an ask row's answer
+  // The file's line rests on the ground's control surface and lifts a step off the row's fill on a hover, as an ask row's answer
   // chip (`.akr-a1>.rt`) does: apart from the card either way.
   assert.match(css, /\.bd \.akno-w>\.akno-att\{[^}]*background:var\(--u-control-g\)/, "the file's line on the control surface, apart from the card");
-  assert.ok(underHover(css, ".bd .akno>.ar:hover .akno-att", "background:var(--u-control)"), "lifted under a hover");
+  assert.ok(underHover(css, ".bd .akno>.ar:hover .akno-att", "background:color-mix(in srgb,var(--u-text) 6%,var(--u-control-g))"), "lifted under a hover");
   assert.match(css, /\.bd \.app ul\.al\.akrl>li\.akno\+li\.akno::before\{content:"";position:absolute;inset:0 8px auto;border-top:1px solid var\(--u-rule\);pointer-events:none\}/, "a hairline between notices, on the groups' rule");
   assert.ok(!/li\.akno\+li\.akno\{[^}]*border-radius:0/.test(css), "the row keeps its corners");
   assert.match(css, /\.bd \.akno-w>\.akno-att\{[^}]*margin-block:4px 2px;/, "room under the file's line");

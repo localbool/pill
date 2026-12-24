@@ -567,11 +567,20 @@ test("pointer-hover.css: a fine pointer alone; motion only without reduced motio
   const fillRule = fill.slice(fill.lastIndexOf("}") + 1);
   assert.match(fillRule, /:is\(\.rail > button, \.u-dock-b:not\(\.u-dock-new\)\)/);
   assert.doesNotMatch(fillRule, /\.u-ib|\.scp-b|\.ib\b/);
-  // And an open task's Find, whose kit fill an iPad's trackpad never gets: the colour alone (the shorthand would undo its
-  // 32px clip), after that rule and before the motion's block, so reduced motion keeps it.
-  const find = css.indexOf(".tkd > .ih > .tf-open:hover:not(");
-  assert.ok(find > css.indexOf("background-color: var(--u-step") && find < css.indexOf("@media (prefers-reduced-motion"), "Find's fill, outside the motion");
-  assert.match(css.slice(find), /^[^{]*\{\s*background-color: var\(--u-step, [^;]*;\s*\}/);
+  // The kit's icon buttons (an open task's Find among them) take their fill and their ink from the kit's own rule, under a
+  // trackpad beside a finger as under a mouse, never under a finger alone: the colour alone (the shorthand would undo a
+  // circle's clip), so Find needs no rule of its own here.
+  assert.doesNotMatch(css, /\.tf-open:hover:not\([^{]*\{\s*background/);
+  const kit = readFileSync(new URL("../design/unified.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  assert.match(kit, /@media \(hover: hover\), \(any-hover: hover\) and \(any-pointer: fine\) \{\s*\.u-ib:hover:not\(:disabled\) \{\s*background-color: var\(--u-step\);\s*color: var\(--u-text\);\s*\}\s*\}/);
+  assert.equal(kit.match(/\.u-ib:hover/g).length, 1, "the kit's one hover rule for an icon button");
+  // Where that step is the surface's own tone (a code block, Play's, a session ID's pill), or no fill is wanted (History's
+  // filters), a trackpad beside a finger takes what a mouse does there: colours alone, outside the motion's block.
+  const beside = css.indexOf("@media (hover: none) {");
+  assert.ok(beside > css.indexOf("background-color: var(--u-step") && beside < css.indexOf("@media (prefers-reduced-motion"), "the trackpad's own fills, outside the motion");
+  const fills = css.slice(beside, css.indexOf("@media (prefers-reduced-motion"));
+  assert.doesNotMatch(fills, /background:/);
+  for (const sel of ['[data-markdown="code-header"] :is(button.u-wrap, button.u-copy)', ".cbhd .u-ib", ".um-int-session > .u-ib", ".ih .ih-find > .ih-fb"]) assert.ok(fills.includes(sel), sel);
   // The kit's button keeps its own transition; the dock and the kit's button never take the extra scale.
   assert.match(css, /\.bd \.u-btn\.u-btn \{\s*transition:\s*transform 80ms var\(--u-ease-out\),\s*opacity 80ms linear,/);
   const scale = css.slice(0, css.indexOf("scale: 0.98"));

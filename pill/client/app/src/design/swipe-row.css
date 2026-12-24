@@ -25,6 +25,17 @@ html[data-u-at="phone"] .bd .app li.ags-r2[data-sw-dir=left]{--_ags-start:var(--
    second line ends in one ellipsis. */
 .bd .app li.ags-r2[data-sw-dir=left][data-sw-full]{grid-template-columns:minmax(0,1fr)}
 .bd .app li.ags-r2[data-sw-dir=left][data-sw-full]>:is(.ags-w,.ags-pin),.bd .app li.ags-r2[data-sw-dir=left][data-sw-full] .ags-at{display:none}
+/* A narrow pane (an iPad's Split View beside the sidebar) has no room for them beside the open tray either: Pin gives up
+   its column first (the tray's Pin is a swipe right away), then, narrower still, the state word, so the title keeps its
+   start and nothing stands under More. The pane's own width: the phone's rows have no Pin, and keep their word. */
+@container pane (max-width:432px){
+  .bd .app:not(.phn,.phn *) li.ags-r2[data-sw-dir=left]:not([data-sw-full]){grid-template-columns:minmax(0,1fr) max-content}
+  .bd .app:not(.phn,.phn *) li.ags-r2[data-sw-dir=left]>.ags-pin{display:none}
+}
+@container pane (max-width:352px){
+  .bd .app:not(.phn,.phn *) li.ags-r2[data-sw-dir=left]:not([data-sw-full]){grid-template-columns:minmax(0,1fr)}
+  .bd .app:not(.phn,.phn *) li.ags-r2[data-sw-dir=left]>.ags-w{display:none}
+}
 
 /* The leading tray: it slides out from behind the row's start, clipped by what is not yet shown, so nothing of it ever
    passes that edge. */

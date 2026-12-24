@@ -651,7 +651,7 @@ describe("DL-3B-UI #1, #2, #5: the boxes that drew nothing", () => {
     // The line stands inside the row's words (`.akno-w`), so it can never be auto-placed in the narrow tap column.
     assert.match(css, /\.bd \.akno-w\{position:relative;grid-area:body;[^}]*min-width:0\}/);
     assert.match(css, /\.bd \.akno-w>\.akno-att\{display:inline-flex;[^}]*justify-self:start;[^}]*max-width:min\(100%,480px\);[^}]*background:var\(--u-control-g\);/);
-    assert.ok(underHover(css, ".bd .akno>.ar:hover .akno-att", "background:var(--u-control)"), "lifted under a hover");
+    assert.ok(underHover(css, ".bd .akno>.ar:hover .akno-att", "background:color-mix(in srgb,var(--u-text) 6%,var(--u-control-g))"), "lifted under a hover");
     assert.match(css, /\.bd \.akno-att>\.akno-att-n\{[^}]*text-overflow:ellipsis;white-space:nowrap;/, "a long name is cut, never wrapped over the row");
     assert.doesNotMatch(css, /\.akn-card|\.dlc-crop/, "no file card in the Inbox's list");
     assert.doesNotMatch(code(read("asks/NeedsYou.tsx")), /<NoticeCard|dlc-crop/);
