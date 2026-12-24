@@ -13,8 +13,8 @@ import { CLUSTERS, hoverOverName, openGroupChat, openHeldPhoto, seedGroupChat } 
 const J = JSON.stringify;
 const asId = (prefix, n) => `${prefix}_01JDAS${String(n).padStart(20, "0")}`;
 
-test("a group's chat: 18px over each new speaker's name and the time on hover 4px clear of it, 14px to a finger, 2px within a cluster", async () => {
-  const app = await openApp({ hover: true });
+test("a group's chat: 18px over each new speaker's name and the time on hover 4px clear of it, 14px to a finger, 2px within a cluster", async (t) => {
+  const app = await openApp({ hover: true, signal: t.signal });
   try {
     await openGroupChat(app, await seedGroupChat(app));
     const at = await app.run(CLUSTERS);
@@ -60,8 +60,8 @@ const LEAST = 1.08;
 const lum = (c) => c.match(/[\d.]+/g).slice(0, 3).map((v) => ((v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
 const contrast = (a, b) => { const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x); return Math.round(((hi + 0.05) / (lo + 0.05)) * 100) / 100; };
 
-test("the Assistant's Requests and Approved: each side's bubble, Open thread, Show photo and the opened picture show on what they stand on, and the two sides differ", async () => {
-  const app = await openApp();
+test("the Assistant's Requests and Approved: each side's bubble, Open thread, Show photo and the opened picture show on what they stand on, and the two sides differ", async (t) => {
+  const app = await openApp({ signal: t.signal });
   try {
     for (const [frame, width, height] of [["desktop", 1440, 900], ["tablet", 834, 1194], ["phone", 390, 844]]) {
       const finger = frame !== "desktop";
