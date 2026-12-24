@@ -2897,6 +2897,15 @@ impl DocHost {
             let mut last_pass: Option<tokio::time::Instant> = None;
             let mut turn = 0u64;
             let mut disk_cursor = String::new();
+            // Something may be owed behind `disk_cursor`: the scan goes round
+            // once more from the top when it ends. A disk scan spans passes,
+            // so a chat it has gone by can lose its connection (its wake not
+            // yet durable), get a new wake or fail a store read before the
+            // scan's last page, and that page alone would leave nothing to
+            // start another scan. Set by events and failures, not by every
+            // scan that spans passes: rows that stay (a chat that can't be
+            // admitted) would keep an idle engine scanning for good.
+            let mut rescan = false;
             // (winner, fairness turn). Reserve a released slot until teardown
             // ends; a disk-page change must not steal it from the winner.
             let mut handoff: Option<(String, bool)> = None;
@@ -2911,12 +2920,12 @@ impl DocHost {
                 if let Some(last) = last_pass {
                     tokio::select! {
                         _ = tokio::time::sleep_until(last + SYNC_PASS_SPACING), if busy => {}
-                        _ = kick.notified() => {}
-                        Ok(()) = jobs.changed() => {}
-                        Ok(()) = outbox.changed() => {}
-                        Ok(()) = socket_contention.changed() => {}
-                        Some(Ok(())) = changed(&mut registry_chats) => {}
-                        Some(Ok(())) = changed(&mut registry_synced) => {}
+                        _ = kick.notified() => rescan = true,
+                        Ok(()) = jobs.changed() => rescan = true,
+                        Ok(()) = outbox.changed() => rescan = true,
+                        Ok(()) = socket_contention.changed() => rescan = true,
+                        Some(Ok(())) = changed(&mut registry_chats) => rescan = true,
+                        Some(Ok(())) = changed(&mut registry_synced) => rescan = true,
                         Some(result) = stopping.next(), if !stopping.is_empty() => {
                             match result {
                                 Ok(id) => { stopping_ids.remove(&id); }
@@ -2924,6 +2933,7 @@ impl DocHost {
                             }
                             // The pass after a teardown hands its slot over.
                             busy = true;
+                            rescan = true;
                             continue;
                         }
                     }
@@ -2931,10 +2941,11 @@ impl DocHost {
                     tokio::time::sleep_until(last + SYNC_PASS_SPACING).await;
                 }
                 last_pass = Some(tokio::time::Instant::now());
-                // Whatever changes from here on wakes the next pass.
-                jobs.borrow_and_update();
-                outbox.borrow_and_update();
-                socket_contention.borrow_and_update();
+                // Whatever changes from here on wakes the next pass. The timer
+                // may have won over a change that is taken in here.
+                rescan |= jobs.borrow_and_update().has_changed();
+                rescan |= outbox.borrow_and_update().has_changed();
+                rescan |= socket_contention.borrow_and_update().has_changed();
                 let Some(inner) = weak.upgrade() else { return };
                 let host = Self { inner };
                 #[cfg(test)]
@@ -2946,10 +2957,10 @@ impl DocHost {
                     registry_synced = Some(ws.watch_registry_synced());
                 }
                 for rx in [&mut registry_chats].into_iter().flatten() {
-                    rx.borrow_and_update();
+                    rescan |= rx.borrow_and_update().has_changed();
                 }
                 for rx in [&mut registry_synced].into_iter().flatten() {
-                    rx.borrow_and_update();
+                    rescan |= rx.borrow_and_update().has_changed();
                 }
                 busy = host.evict_over_budget_off_workers().await;
                 if host.inner.edge_disconnected.load(Ordering::Acquire) {
@@ -2996,6 +3007,10 @@ impl DocHost {
                     }
                 }
 
+                // A scan from the top sees everything up to now.
+                if disk_cursor.is_empty() {
+                    rescan = false;
+                }
                 let durable = match host.inner.store.pending_sync_docs(&disk_cursor, 4) {
                     Ok(page) => page,
                     Err(error) => {
@@ -3005,9 +3020,10 @@ impl DocHost {
                     }
                 };
                 // A full page may have more behind it: the scan goes on. A
-                // short one ends it, and the next scan starts from the top.
+                // short one ends it, and the next scan starts from the top:
+                // at once if this one may have left something behind.
                 let durable_more = durable.len() == 4;
-                busy |= durable_more;
+                busy |= durable_more || std::mem::take(&mut rescan);
                 if durable.is_empty() {
                     disk_cursor.clear();
                 }
@@ -3049,6 +3065,7 @@ impl DocHost {
                         Err(error) => {
                             tracing::warn!(chat = %id, %error, "sync admission deferred: wake read failed");
                             busy = true;
+                            rescan = true;
                             continue;
                         }
                     };
@@ -3062,6 +3079,7 @@ impl DocHost {
                         Err(error) => {
                             tracing::warn!(chat = %id, %error, "sync admission eligibility deferred");
                             busy = true;
+                            rescan = true;
                         }
                     }
                 }
@@ -3267,6 +3285,7 @@ impl DocHost {
                             Err(error) => {
                                 tracing::warn!(chat = %id, %error, "durable sync work deferred");
                                 busy = true;
+                                rescan = true;
                                 continue;
                             }
                         },
@@ -3279,6 +3298,7 @@ impl DocHost {
                         Err(error) => {
                             tracing::warn!(chat = %id, %error, "sync admission recheck failed");
                             busy = true;
+                            rescan = true;
                             continue;
                         }
                     };
