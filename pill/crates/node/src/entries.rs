@@ -6801,6 +6801,37 @@ mod tests {
         assert_eq!(merge.state().session_resets, 1);
     }
 
+    /// A fresh session's start held for its message, as at a restart with no
+    /// turn open: the `null` lands just before it among the events held, so
+    /// the compaction read before it is let go and the one the fresh session
+    /// said after it still waits on its own fall.
+    #[test]
+    fn a_null_is_placed_before_the_fresh_start_held_for_its_message() {
+        let (mut merge, who, _) = at_263k();
+        let mut replay = VecDeque::from([
+            (3, json!({ "type": "compacted", "beforeTokens": 261_000 })),
+            (4, json!({ "type": "done", "status": "completed" })),
+            (5, started("antigravity")),
+            (6, json!({ "type": "compacted", "beforeTokens": 250_000 })),
+        ]);
+        let mut unmerged = crate::threads::Unmerged::default();
+        let fresh = crate::engine::fresh_at(&replay, 2);
+        assert_eq!(fresh, Some(crate::engine::FreshAt::Before(5)));
+        unmerged.frame(&mut json!({ "contextUsage": null }), fresh);
+        for (seq, event) in replay.drain(..2) {
+            unmerged.event(&mut merge, seq, &event, 4, &who);
+        }
+        assert!(!merge.turn_open());
+        assert_eq!((merge.state().context_used, merge.state().session_resets), (Some(263_000), 0), "not dropped yet");
+        unmerged.events.append(&mut replay);
+        assert!(!unmerged.settle(&mut merge, true, true, 5, &who), "held");
+        assert!(unmerged.settle(&mut merge, true, false, 6, &who));
+        assert_eq!((merge.state().context_used, merge.state().session_resets), (None, 1), "dropped once");
+        assert_eq!(compactions_marked(&mut merge), ["compaction:261000>0", "compaction:250000>0"]);
+        merge.context_usage(&figure(24_000), 7);
+        assert_eq!(compactions_marked(&mut merge), ["compaction:250000>24000"], "the fresh session's own, not the one before it");
+    }
+
     /// Switched away and back, both harnesses having said a compaction with
     /// no figure and the one between reporting none: the first's next figure
     /// is the fall it said, never a second one guessed at. A harness that

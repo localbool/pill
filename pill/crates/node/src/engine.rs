@@ -1483,6 +1483,14 @@ pub(crate) fn caught_up(replay: &VecDeque<(u64, Value)>, last: u64) -> bool {
 /// Where in a journal still being read a fresh session began: the engine
 /// clears its context figure as a run with nothing to resume starts, before
 /// that run's `sessionStarted` is written.
+///
+/// The journal cannot say whether the last `sessionStarted` is that run's
+/// or an older one's, its own still to come: a run that ended with no
+/// figure reads the same either way. With an older one unread it is taken
+/// for the fresh session's, so a compaction the older run said with no
+/// after still waits, and may take the fresh session's first figure for it.
+/// Any `null` frame between that `sessionStarted` being read and the
+/// figure lets it go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FreshAt {
     /// Just before this event, the last unread `sessionStarted`.
