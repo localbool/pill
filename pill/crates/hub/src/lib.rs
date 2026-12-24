@@ -1226,6 +1226,7 @@ impl Hub {
             refused: HashMap::new(),
             placement_refused: HashMap::new(),
             sandbox_parked: HashMap::new(),
+            fenced_refused: HashMap::new(),
             again: HashMap::new(),
             kept,
             orders,

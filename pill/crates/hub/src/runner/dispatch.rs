@@ -1248,8 +1248,13 @@ impl Runner {
             // Nor one parked for its sandbox: woken for on its own backoff,
             // never cut short by a line queued behind it (#48008). Nor one
             // behind a cut turn still to be taken up: its carry-on goes
-            // first.
-            let lasting = self.placement_refused.get(thread) == Some(&first.id) || self.sandbox_parked.get(thread) == Some(&first.id) || self.awaits_cut_recovery(&row);
+            // first. Nor one its worker's fence left queued: the hub's own
+            // lines for it (its board watch, a job's end, a wake) wait
+            // behind that head until someone writes to it or its ask is
+            // answered. Its scope's lines never do: the record tells a
+            // hidden thread whose last turn failed nothing more of it (a
+            // fresh one opens).
+            let lasting = self.fence_holds(thread) || self.placement_refused.get(thread) == Some(&first.id) || self.sandbox_parked.get(thread) == Some(&first.id) || self.awaits_cut_recovery(&row);
             if !wedged_lift(&row, parked, lasting) {
                 self.want_held.remove(thread);
                 return false;
@@ -4736,12 +4741,13 @@ impl Runner {
     }
 
     /// Lets go of what `thread` was refused, and with it any mark that the
-    /// refusal was one for where its target says it runs: never left to
-    /// read a later refusal of the same head, for another reason, as one
-    /// that lasts (Review 1 M2).
+    /// refusal was one for where its target says it runs, or its fence's:
+    /// never left to read a later refusal of the same head, for another
+    /// reason, as one that lasts (Review 1 M2).
     pub(super) fn unrefuse(&mut self, thread: &ThreadId) -> Option<String> {
         self.placement_refused.remove(thread);
         self.sandbox_parked.remove(thread);
+        self.fenced_refused.remove(thread);
         self.refused.remove(thread)
     }
 

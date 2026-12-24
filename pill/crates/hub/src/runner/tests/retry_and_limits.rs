@@ -5399,15 +5399,16 @@ fn a_hidden_worker_is_superseded_by_a_newer_one_of_its_scope_alone() {
         // ran on the answer since.
         (ended_at(&older, after), false),
         (ended_at(&of_outcome, after), false),
-        // A project's check-in by any newer one, as ever.
-        (ended_at(&check_in, after), true),
+        // Nor is a project's check-in that did (#60194).
+        (ended_at(&check_in, after), false),
         // It never ran: nothing of it stopped.
         (w.row(&older), false),
+        (w.row(&check_in), false),
     ];
     for (row, superseded) in cases {
         assert_eq!(superseded_check_in(&row, &newest), superseded, "{:?}", row.origin);
-        let narrow = newest_check_ins_among([&row], |project, after| w.store.threads_of_after(project, after)).unwrap();
-        assert_eq!(superseded_check_in(&row, &narrow), superseded, "read from its project's newer threads alone: {:?}", row.origin);
+        let narrow = newest_check_ins_among([&row], |project, scope, after| w.store.threads_of_scope_after(project, scope, after)).unwrap();
+        assert_eq!(superseded_check_in(&row, &narrow), superseded, "read from its scope's newer threads alone: {:?}", row.origin);
         let drained = stopped_drain(Some(&row), false, &[], &[], &newest);
         assert_eq!(drained == StoppedDrain::Superseded, superseded, "{:?}", row.origin);
     }
@@ -5416,4 +5417,80 @@ fn a_hidden_worker_is_superseded_by_a_newer_one_of_its_scope_alone() {
     assert!(superseded_check_in(&row, &newest), "the hub's own message goes to the newer one");
     row.queued.push(queued("m1", Actor::Thread { thread: other }, None));
     assert!(!superseded_check_in(&row, &newest), "kept for a peer's message");
+}
+
+/// The failed message of a thread its watch let go of is settled by a claim
+/// that ended since its turn stopped, as a restart settles it: only at rest
+/// or waiting for room, stopped at a limit or an outage, its message put
+/// back at the head of its queue.
+#[test]
+fn a_let_go_workers_failed_message_is_settled_by_a_claim_ended_since_it_stopped() {
+    let w = HiveWorld::new();
+    let thread = ThreadId::parse("thr_01JD0000000000000000000001").unwrap();
+    let origin = || pill_proto::ThreadOrigin::Hub { why: "a test".into(), hidden: false, scope: None };
+    let mut row = fix4_row(&w, &thread, origin(), vec![queued("failed-m1", Actor::Hub, None)]);
+    row.last_turn = Some(fix4_last_turn("trn_01M97WB894DPXTHJX8MZNCYCZY"));
+    assert!(left_head(&row, 1_000) && left_head(&row, 2_000));
+    assert!(!left_head(&row, 999), "its claim ended while that turn ran");
+    for (state, settled) in [(ThreadState::Queued, true), (ThreadState::Asleep, true), (ThreadState::Running, false), (ThreadState::Archived, false)] {
+        assert_eq!(left_head(&Thread { state, ..row.clone() }, 2_000), settled, "{state:?}");
+    }
+    assert!(!left_head(&Thread { queued: vec![queued("m1", Actor::Hub, None)], ..row.clone() }, 2_000), "no failed turn's own message");
+    assert!(!left_head(&Thread { queued: Vec::new(), ..row.clone() }, 2_000));
+    let mut other = row.clone();
+    other.last_turn = Some(pill_proto::TurnOver { reason: Some("the harness is not signed in".into()), ..fix4_last_turn("trn_01M97WB894DPXTHJX8MZNCYCZY") });
+    assert!(!left_head(&other, 2_000), "it stopped at no limit");
+    other.last_turn = Some(pill_proto::TurnOver { how: HowEnded::Interrupted, ..fix4_last_turn("trn_01M97WB894DPXTHJX8MZNCYCZY") });
+    assert!(!left_head(&other, 2_000), "it did not fail");
+}
+
+/// Behind a fenced head, only a message someone sent the thread counts: the
+/// hub's own lines, and words of the turn that stopped, do not.
+#[test]
+fn only_someones_own_message_waits_behind_a_fenced_head() {
+    let w = HiveWorld::new();
+    let thread = ThreadId::parse("thr_01JD0000000000000000000001").unwrap();
+    let peer = || Actor::Thread { thread: ThreadId::parse("thr_01JD0000000000000000000002").unwrap() };
+    let origin = pill_proto::ThreadOrigin::Hub { why: "a test".into(), hidden: false, scope: None };
+    let behind = |message: QueuedMessage| fix4_row(&w, &thread, origin.clone(), vec![queued("failed-m1", peer(), None), message]);
+    assert!(!someone_behind(&fix4_row(&w, &thread, origin.clone(), vec![queued("failed-m1", peer(), None)])));
+    assert!(!someone_behind(&behind(queued("told:1", Actor::Hub, None))), "the hub's own line");
+    assert!(!someone_behind(&behind(queued("folded-1", peer(), None))), "a steer of the turn that stopped");
+    assert!(someone_behind(&behind(queued("m2", peer(), None))), "a peer's message");
+    let came_back = |answered: bool| QueuedMessage { text: pill_record::peer_answer_text("peer_1", "thr_01JD0000000000000000000002", answered, "It ended."), ..queued("peer-answer:peer_1:01JD0000000000000000000003", peer(), None) };
+    assert!(someone_behind(&behind(came_back(true))), "a peer's answer");
+    assert!(!someone_behind(&behind(came_back(false))), "no answer from a peer: nobody wrote it");
+    assert!(someone_behind(&behind(queued("m2", Actor::Hub, Some("a-line")))), "a contact's, come in on a channel");
+}
+
+/// Whose claims an item says ended at an event's time: every one noted
+/// then, none where that event ended no claim.
+#[test]
+fn an_item_says_whose_claim_ended_as_it_settled() {
+    let ours = ThreadId::parse("thr_01JD0000000000000000000001").unwrap();
+    let theirs = ThreadId::parse("thr_01JD0000000000000000000002").unwrap();
+    let past = |thread: &ThreadId, ended_at: Millis| pill_proto::PastClaim { thread: thread.clone(), role: String::new(), ended_how: pill_proto::ClaimEndReason::Finished, ended_at, round: 0 };
+    let mut item = fix4_item(1, "open", None);
+    item.past_claims = vec![past(&theirs, 10), past(&ours, 20)];
+    assert_eq!(claims_ended_on(&item, 20), std::slice::from_ref(&ours));
+    assert_eq!(claims_ended_on(&item, 10), std::slice::from_ref(&theirs));
+    assert!(claims_ended_on(&item, 30).is_empty(), "handed on with no claim to end");
+    item.past_claims = vec![past(&theirs, 20), past(&ours, 20)];
+    assert_eq!(claims_ended_on(&item, 20), [theirs, ours], "both ended in one moment");
+}
+
+/// Which events end a claim, and whose they say it was: a lapsed claim taken
+/// over by another thread before the hub's own sweep ended it says so in
+/// that thread's claim alone.
+#[test]
+fn a_claim_taken_over_ends_the_one_that_lapsed() {
+    let ours = ThreadId::parse("thr_01JD0000000000000000000001").unwrap();
+    let theirs = ThreadId::parse("thr_01JD0000000000000000000002").unwrap();
+    let event = |kind: EventKind, detail: serde_json::Value| Event { seq: 1, rev: pill_proto::Revision(1), at: 1_000, actor: Actor::Hub, cause: Cause::Tick, kind, row: pill_proto::RowRef::new(RowKind::Item, fix4_item_id(1).as_str()), detail };
+    let claimed = |took_over: serde_json::Value| event(EventKind::ItemClaimed, serde_json::json!({ "thread": theirs, "lease_until": 2_000, "took_over_from": took_over }));
+    assert_eq!(ends_claim(&claimed(serde_json::json!(ours))), Some(Some(ours.clone())), "the one taken over, never the claimer");
+    assert_eq!(ends_claim(&claimed(serde_json::Value::Null)), None, "a claim of a free item ends none");
+    assert_eq!(ends_claim(&event(EventKind::ItemReleased, serde_json::json!({ "thread": ours }))), Some(Some(ours)));
+    assert_eq!(ends_claim(&event(EventKind::ItemClosed, serde_json::json!({}))), Some(None), "the item says whose");
+    assert_eq!(ends_claim(&event(EventKind::ItemStuck, serde_json::json!({ "thread": theirs }))), None);
 }

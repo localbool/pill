@@ -390,6 +390,68 @@ pub(super) fn claim_settled(kind: EventKind) -> bool {
     matches!(kind, EventKind::ItemClaimReclaimed | EventKind::ItemLeaseLapsed | EventKind::ItemReleased | EventKind::ItemClosed | EventKind::ItemDropped | EventKind::ItemHeld | EventKind::ItemParked)
 }
 
+/// The threads whose claims on `item` ended at `at`, as the item notes them
+/// (`past_claims`, by the record's clock, as its event is): none where the
+/// event ended no claim.
+pub(super) fn claims_ended_on(item: &Item, at: Millis) -> Vec<ThreadId> {
+    item.past_claims.iter().filter(|past| past.ended_at == at).map(|past| past.thread.clone()).collect()
+}
+
+/// Whether `event` ends a claim, and whose where it says: one that settles
+/// or hands on its item ([`claim_settled`]), or a claim that took over
+/// another thread's lapsed one (`took_over_from`), which ends that one with
+/// no event of its own.
+pub(super) fn ends_claim(event: &Event) -> Option<Option<ThreadId>> {
+    let named = |key: &str| event.detail[key].as_str().and_then(|thread| ThreadId::parse(thread).ok());
+    match event.kind {
+        EventKind::ItemClaimed => named("took_over_from").map(Some),
+        kind if claim_settled(kind) => Some(named("thread")),
+        _ => None,
+    }
+}
+
+/// Whether a message someone sent `row`'s thread waits behind the head of
+/// its queue: never the hub's own line, nor what the hub folded into the
+/// queue or put back there (`folded-`, `failed-`: words of the turn that
+/// stopped), nor word that a peer's question got no answer
+/// ([`came_unanswered`]).
+pub(super) fn someone_behind(row: &Thread) -> bool {
+    let ours = |id: &str| id.starts_with(pill_record::FOLDED) || id.starts_with(pill_record::FAILED);
+    row.queued.iter().skip(1).any(|behind| !hub_line(Some(behind)) && !ours(&behind.id) && !came_unanswered(behind))
+}
+
+/// Whether `message` says a question its thread put to a peer came back with
+/// no answer: queued as the peer's, though nobody wrote it.
+fn came_unanswered(message: &QueuedMessage) -> bool {
+    let Some(question) = message.id.strip_prefix(pill_record::PEER_ANSWER_MSG).and_then(|rest| rest.rsplit_once(':')).map(|(question, _)| question) else { return false };
+    let Actor::Thread { thread: by } = &message.by else { return false };
+    !message.text.starts_with(&pill_record::peer_answer_text(question, by.as_str(), true, ""))
+}
+
+/// What settling a fenced worker's failed message did
+/// ([`Runner::settle_fenced_head`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FencedHead {
+    /// It had none.
+    None,
+    /// It left the queue for good, or is refused until someone acts.
+    Settled,
+    /// Someone's message waits behind it already, and lets go of it as one
+    /// that came later would: it runs, that message after it.
+    LetGo,
+}
+
+/// Whether `row` is a thread at rest, or waiting for room, whose last turn
+/// stopped at a limit or an outage and put its message back at the head of
+/// its queue, a claim of its ended (`ended`) since: what a restart settles
+/// too ([`Runner::rebuild_limit_watch`]). Never one that failed on anything
+/// else, whose message is the member's to send on once that is put right.
+pub(super) fn left_head(row: &Thread, ended: Millis) -> bool {
+    !matches!(row.state, ThreadState::Running | ThreadState::Archived)
+        && failed_head(row).is_some()
+        && row.last_turn.as_ref().is_some_and(|last| last.how == HowEnded::Failed && ended >= last.at && last.reason.as_deref().and_then(stop_kind_of).is_some())
+}
+
 /// Whether `by` is a person: a member, or someone outside.
 pub(super) fn is_person(by: &Actor) -> bool {
     matches!(by, Actor::Member { .. } | Actor::Outside { .. })
@@ -552,26 +614,26 @@ pub(super) fn pickup_fenceable(pending: &crate::transcripts::PendingRecovery) ->
 }
 
 /// Each scope's newest hidden thread ([`newest_check_ins`]), for the
-/// projects of the check-ins among `rows` alone: each such project's
-/// threads made from its oldest check-in among them on, read through its
-/// index (`after`, [`pill_record::SqliteStore::threads_of_after`]), never
-/// every thread of the workspace. Whether a check-in of `rows` is
-/// superseded ([`superseded_check_in`]) reads the same as from every
-/// thread: only a newer one of its own scope, in its own project, stands
-/// in for it.
-pub(super) fn newest_check_ins_among<'a, E>(rows: impl IntoIterator<Item = &'a Thread>, mut after: impl FnMut(&pill_proto::ProjectId, &ThreadId) -> Result<Vec<Thread>, E>) -> Result<HashMap<WorkerScope, ThreadId>, E> {
-    let mut oldest: std::collections::BTreeMap<pill_proto::ProjectId, ThreadId> = std::collections::BTreeMap::new();
+/// scopes of the check-ins and workers among `rows` alone: each such
+/// scope's threads made from its oldest one among them on, read through an
+/// index (`after`, [`pill_record::SqliteStore::threads_of_scope_after`]),
+/// never every thread of the workspace, nor of the project for an item's or
+/// an outcome's worker. Whether one of `rows` is superseded
+/// ([`superseded_check_in`]) reads the same as from every thread: only a
+/// newer one of its own scope, in its own project, stands in for it.
+pub(super) fn newest_check_ins_among<'a, E>(rows: impl IntoIterator<Item = &'a Thread>, mut after: impl FnMut(&pill_proto::ProjectId, &pill_proto::ReactionScope, &ThreadId) -> Result<Vec<Thread>, E>) -> Result<HashMap<WorkerScope, ThreadId>, E> {
+    let mut oldest: std::collections::BTreeMap<WorkerScope, ThreadId> = std::collections::BTreeMap::new();
     let mut found: Vec<Thread> = Vec::new();
     for row in rows {
-        let Some((project, _)) = worker_scope(row) else { continue };
-        let first = oldest.entry(project).or_insert_with(|| row.id.clone());
+        let Some(scope) = worker_scope(row) else { continue };
+        let first = oldest.entry(scope).or_insert_with(|| row.id.clone());
         if row.id.as_str() < first.as_str() {
             *first = row.id.clone();
         }
         found.push(row.clone());
     }
-    for (project, first) in &oldest {
-        found.extend(after(project, first)?);
+    for ((project, scope), first) in &oldest {
+        found.extend(after(project, scope, first)?);
     }
     Ok(newest_check_ins(&found))
 }
@@ -1397,26 +1459,33 @@ impl Runner {
             let node = self.transcripts.view(&row.id).and_then(|view| view.node);
             let claims = crate::limit_watch::open_claims(&items, &row.id);
             let mut stopped = crate::limit_watch::LimitStopped::of_kind(kind, last.at, reset_at, 0, row.model.clone(), node).with_claims(claims).with_turn(Some(last.turn.to_string()));
+            // A worker whose claim ended since its turn stopped, holding
+            // none now and no person's words waiting: what it was stopped
+            // on was settled meanwhile. Asked before its window is, as one
+            // past it is no less settled. Never watched again; its failed
+            // message leaves its queue for good where it is shown to be a
+            // pure run-again prompt (the notes of whose words are folded
+            // into it are gone with the restart), and is refused otherwise.
+            // Never one told an answer to its own ask since: only it can act
+            // on that ([`Runner::answer_waits`]).
+            if stopped.claims.is_empty() && !person_queued(row) && claims_ended.get(&row.id).is_some_and(|ended| *ended >= last.at) && !self.answer_waits(row).await {
+                eprintln!("pill-hub: thread {} is not watched again after the restart: {CLAIMS_SETTLED}", row.id);
+                // Let go of for a message behind it, it is left to the
+                // reconcile, which asks for its turn next.
+                self.settle_fenced_head(row).await;
+                continue;
+            }
             // Past its window already, the hub away as it ran out: never
             // watched again, and the claims it still holds said stuck below
             // (once per stop: one said before the restart is not said again).
-            // One whose failed message is queued still is not stuck: that
-            // message is not refused, so the reconcile next runs it.
+            // One whose failed message is queued still is not said stuck:
+            // nothing refuses that message here, so the reconcile asks for
+            // its turn next ([`Runner::want`]), unless a hold kept on disk
+            // (a member's stop, a cut turn still to be taken up) keeps it.
             if stopped.expires_at <= now {
                 if row.queued.is_empty() {
                     self.limit_watch.expired_unwatched(&harness, &row.id, &stopped);
                 }
-                continue;
-            }
-            // A worker whose claim ended since its turn stopped, holding
-            // none now and no person's words waiting: what it was stopped
-            // on was settled meanwhile. Never watched again; its failed
-            // message leaves its queue for good where it is shown to be a
-            // pure run-again prompt (the notes of whose words are folded
-            // into it are gone with the restart), and is refused otherwise.
-            if stopped.claims.is_empty() && !person_queued(row) && claims_ended.get(&row.id).is_some_and(|ended| *ended >= last.at) {
-                eprintln!("pill-hub: thread {} is not watched again after the restart: {CLAIMS_SETTLED}", row.id);
-                self.settle_fenced_head(row).await;
                 continue;
             }
             // A hidden hub thread with nothing queued is resumed only to
@@ -1464,13 +1533,14 @@ impl Runner {
     }
 
     /// What the record just took that bears on the watches: a person
-    /// acting on a watched thread lets it go; an account, model, routing or
+    /// acting on a watched thread lets it go; a claim ended fences its
+    /// worker, watched still or let go already
+    /// ([`Runner::settle_ended_claims`]); an account, model, routing or
     /// harness change has every watch look again at once.
     pub(super) async fn watch_events(&mut self, events: &[Event]) {
-        if self.limit_watch.is_empty() {
-            return;
-        }
-        for event in events {
+        // Read of the batch only while something waits on a watch.
+        let watching = !self.limit_watch.is_empty();
+        for event in events.iter().filter(|_| watching) {
             let Some(thread) = (event.row.kind == RowKind::Thread).then(|| ThreadId::parse(&event.row.id).ok()).flatten() else { continue };
             match watch_leave(event) {
                 Some(WatchLeave::Forget(why)) => self.watch_forget(&thread, why),
@@ -1478,31 +1548,10 @@ impl Runner {
                 None => {}
             }
         }
-        // A worker whose item's claim was taken back (reclaimed, its lease
-        // lapsed, released), or whose item settled or was handed on
-        // (closed, dropped, held), while it waits on a watch: the Hive
-        // places the item again, or nothing is left to do, so the watch
-        // lets it go rather than resume it beside that. Its failed message
-        // leaves its queue for good (no person's words in it), so nothing
-        // else runs it either, a restart included. An event that does not
-        // name the claim's thread (a close, a drop, a hold, a park) is
-        // matched to the stopped threads that held a claim on the item.
-        for event in events.iter().filter(|event| claim_settled(event.kind)) {
-            let mut threads: Vec<ThreadId> = event.detail["thread"].as_str().and_then(|thread| ThreadId::parse(thread).ok()).into_iter().collect();
-            if event.row.kind == RowKind::Item {
-                threads.extend(self.limit_watch.stopped_on_item(&event.row.id));
-            }
-            threads.sort_by(|a, b| a.as_str().cmp(b.as_str()));
-            threads.dedup();
-            for thread in threads {
-                if !(self.limit_watch.is_watching(&thread) || self.limit_watch.is_outage_parked(&thread)) {
-                    continue;
-                }
-                if let Some(row) = self.fenced_worker(&thread).await {
-                    self.watch_forget(&thread, "its item's claim was settled or taken back");
-                    self.settle_fenced_head(&row).await;
-                }
-            }
+        self.settle_ended_claims(events).await;
+        // Nothing waits on a watch: none to have look again.
+        if self.limit_watch.is_empty() {
+            return;
         }
         // What changed of the accounts and models a watch's threads run
         // on, by watch ([`watches_to_look`]).
@@ -1582,10 +1631,152 @@ impl Runner {
         }
     }
 
+    /// A worker whose item's claim was taken back (reclaimed, its lease
+    /// lapsed, released), or whose item settled or was handed on (closed,
+    /// dropped, held, parked), after its turn stopped at a limit or an
+    /// outage: the Hive places the item again, or nothing is left to do.
+    ///
+    /// Waiting on a watch, it is let go of rather than resumed beside that.
+    /// Let go of already (its window ran out, or its resumes were spent),
+    /// nothing watches it, but the message its turn put back
+    /// ([`left_head`]) would run by itself once its refusal is lifted. In
+    /// either case that message is settled ([`Runner::settle_fenced_head`]),
+    /// so nothing runs it, a restart included, unless someone's message
+    /// waits behind it ([`Runner::settle_fenced`]). Never one with another
+    /// open claim, a person's words waiting, or an answer to its own ask
+    /// told it since ([`Runner::fenced_worker`]).
+    async fn settle_ended_claims(&mut self, events: &[Event]) {
+        // Claimed for a thread again: what it was refused as fenced is held
+        // as any refusal is from now on.
+        for event in events.iter().filter(|event| event.kind == EventKind::ItemClaimed) {
+            if let Some(thread) = event.detail["thread"].as_str().and_then(|thread| ThreadId::parse(thread).ok()) {
+                self.fenced_refused.remove(&thread);
+            }
+        }
+        for (thread, ended) in self.claims_ended_by(events).await {
+            if self.limit_watch.is_watching(&thread) || self.limit_watch.is_outage_parked(&thread) {
+                if let Some(row) = self.fenced_worker(&thread).await {
+                    self.watch_forget(&thread, "its item's claim was settled or taken back");
+                    self.settle_fenced(&row).await;
+                }
+                continue;
+            }
+            if !self.thread(&thread).await.is_some_and(|row| left_head(&row, ended)) {
+                continue;
+            }
+            let Some(row) = self.fenced_worker(&thread).await.filter(|row| left_head(row, ended)) else { continue };
+            if self.settle_fenced(&row).await != FencedHead::Settled {
+                continue;
+            }
+            eprintln!("pill-hub: thread {thread}'s failed message no longer runs by itself: its item's claim was settled or taken back");
+            // Asked for already, waiting for room: it gives up its place,
+            // as its turn would run what was just settled.
+            if row.state == ThreadState::Queued {
+                if let Some(row) = self.thread(&thread).await {
+                    let refused = row.queued.first().is_some_and(|head| self.refused.get(&thread) == Some(&head.id));
+                    let why = format!("claim-ended:{}", self.record.revision());
+                    Box::pin(self.leave_queue_if_idle(&thread, &row, &why, refused)).await;
+                }
+            }
+        }
+    }
+
+    /// The threads whose claims `events` ended ([`ends_claim`]), each with
+    /// when (the last of them): the one the event names, those stopped on a
+    /// watch that held a claim on its item, and, where the event names none
+    /// (a close, a drop, a hold, a park), those whose claims the item itself
+    /// notes as ended then ([`claims_ended_on`]). Those items alone are
+    /// read, in one read.
+    async fn claims_ended_by(&self, events: &[Event]) -> std::collections::BTreeMap<ThreadId, Millis> {
+        let mut ended: std::collections::BTreeMap<ThreadId, Millis> = std::collections::BTreeMap::new();
+        let mut note = |thread: ThreadId, at: Millis| {
+            let last = ended.entry(thread).or_insert(at);
+            *last = (*last).max(at);
+        };
+        let mut unnamed: Vec<(String, Millis)> = Vec::new();
+        for (event, named) in events.iter().filter_map(|event| ends_claim(event).map(|named| (event, named))) {
+            if event.row.kind == RowKind::Item {
+                for thread in self.limit_watch.stopped_on_item(&event.row.id) {
+                    note(thread, event.at);
+                }
+                if named.is_none() {
+                    unnamed.push((event.row.id.clone(), event.at));
+                }
+            }
+            if let Some(thread) = named {
+                note(thread, event.at);
+            }
+        }
+        if !unnamed.is_empty() {
+            let read = self.record.read_fast(move |store| {
+                let mut found: Vec<(ThreadId, Millis)> = Vec::new();
+                for (id, at) in unnamed {
+                    if let Some(item) = store.find::<Item>(&id)? {
+                        found.extend(claims_ended_on(&item, at).into_iter().map(|thread| (thread, at)));
+                    }
+                }
+                Ok::<_, StoreError>(found)
+            });
+            match read.await {
+                Ok(found) => found.into_iter().for_each(|(thread, at)| note(thread, at)),
+                Err(why) => eprintln!("pill-hub: the items just settled were not read for whose claims ended: {why}"),
+            }
+        }
+        ended
+    }
+
+    /// Whether what `thread` is refused is a failed message its fence left
+    /// queued ([`Runner::settle_fenced_head`]): held until someone else
+    /// writes to it, its own ask is answered, or it is claimed for again.
+    pub(super) fn fence_holds(&self, thread: &ThreadId) -> bool {
+        self.refused.get(thread).is_some_and(|head| self.fenced_refused.get(thread) == Some(head))
+    }
+
+    /// Whether `row`'s thread was told an answer to an ask of its own since
+    /// its last turn ended: no turn of it has read that answer, and no other
+    /// thread is told it, so it is never fenced. Unread, it is taken to have
+    /// been (nothing is fenced on a guess).
+    pub(super) async fn answer_waits(&self, row: &Thread) -> bool {
+        let Some(since) = row.last_turn.as_ref().map(|last| last.at) else { return false };
+        let id = row.id.clone();
+        self.record.read_fast(move |store| store.answered_since(&id, since)).await.unwrap_or(true)
+    }
+
+    /// An answer to `ask`, or to a part of it: the thread that asked is told
+    /// it as the hub's own line, which alone never lets go of a failed
+    /// message its fence left queued. Its answer does: that thread's fence
+    /// goes and its turn is asked for, by the ask rather than by the line,
+    /// which may have joined one waiting already (no event says so) and may
+    /// share its revision with lines for other threads. Never where the
+    /// thread was told nothing of it, nor for an answer older than its last
+    /// turn.
+    pub(super) async fn answer_lifts_fence(&mut self, ask: &AskId) {
+        if self.fenced_refused.is_empty() {
+            return;
+        }
+        let id = ask.clone();
+        let (thread, at) = match self.record.read_fast(move |store| store.answer_told(&id)).await {
+            Ok(Some(told)) => told,
+            Ok(None) => return,
+            Err(why) => {
+                eprintln!("pill-hub: ask {ask} was not read for whose answer it is: {why}");
+                return;
+            }
+        };
+        if !self.fence_holds(&thread) || !self.thread(&thread).await.is_some_and(|row| row.last_turn.as_ref().is_some_and(|last| at >= last.at)) {
+            return;
+        }
+        eprintln!("pill-hub: thread {thread}'s failed message runs after all: its ask {ask} was answered");
+        self.swept_idle.remove(&thread);
+        self.unrefuse(&thread);
+        self.want(&thread).await;
+    }
+
     /// Whether `thread`, whose item's claim was taken back, is left with no
-    /// reason of its own to be resumed: it holds no other open item's claim
-    /// and has no message of a person's (a member's, or someone outside's)
-    /// waiting.
+    /// reason of its own to be resumed: it holds no other open item's claim,
+    /// has no message of a person's (a member's, or someone outside's)
+    /// waiting, and was told no answer to an ask of its own since its last
+    /// turn ended ([`Runner::answer_waits`]).
     ///
     /// Its row where it is fenced (none where it is not, or is gone: the
     /// watch lets a gone thread go on its own look).
@@ -1597,7 +1788,10 @@ impl Runner {
         let id = thread.clone();
         // By the claim's thread's index: no other item is read.
         let holds = self.record.read(move |store| Ok::<_, StoreError>(!store.open_items_claimed_by(&id)?.is_empty())).await.unwrap_or(true);
-        (!holds).then_some(row)
+        if holds || self.answer_waits(&row).await {
+            return None;
+        }
+        Some(row)
     }
 
     /// Whether a person's words wait on `thread` (its row `row`), wherever
@@ -1632,13 +1826,23 @@ impl Runner {
     /// refusal held in memory alone would let it run again by itself (a
     /// node welcomed, routing changed, a restart). Any other (a peer's
     /// message, a routine's, a handoff, or one a person's words may be
-    /// folded into) is refused, never deleted: what it says is kept.
-    pub(super) async fn settle_fenced_head(&mut self, row: &Thread) {
-        let Some(head) = row.queued.first().filter(|head| head.id.starts_with(pill_record::FAILED)) else { return };
+    /// folded into) is refused, never deleted: what it says is kept, and
+    /// refused through those lifts too (`fenced_refused`) until someone
+    /// writes to the thread or its own ask is answered. Where someone's
+    /// message waits behind it already ([`someone_behind`]), that has been
+    /// done: its refusal goes, and the caller has its turn asked for
+    /// ([`Runner::settle_fenced`]; at the hub's start, the reconcile).
+    pub(super) async fn settle_fenced_head(&mut self, row: &Thread) -> FencedHead {
+        let Some(head) = row.queued.first().filter(|head| head.id.starts_with(pill_record::FAILED)) else { return FencedHead::None };
         let thread = row.id.clone();
         if !self.is_pure_run_again(&thread, head) {
-            self.refused.insert(thread, head.id.clone());
-            return;
+            if someone_behind(row) {
+                self.unrefuse(&thread);
+                return FencedHead::LetGo;
+            }
+            self.refused.insert(thread.clone(), head.id.clone());
+            self.fenced_refused.insert(thread, head.id.clone());
+            return FencedHead::Settled;
         }
         let head = head.id.clone();
         self.requeue_tries.remove(&head);
@@ -1649,6 +1853,17 @@ impl Runner {
         let turn = row.turn.as_ref().map(ToString::to_string);
         let sent = Command::HubQueuedSent(QueuedOne { thread: thread.clone(), message: head.clone() });
         let _ = self.record.hub(queued_sent_id(&thread, turn.as_deref(), &head), sent).await;
+        FencedHead::Settled
+    }
+
+    /// [`Runner::settle_fenced_head`] while the hub runs: a head let go of
+    /// for someone's message behind it has its turn asked for at once.
+    pub(super) async fn settle_fenced(&mut self, row: &Thread) -> FencedHead {
+        let settled = self.settle_fenced_head(row).await;
+        if settled == FencedHead::LetGo {
+            Box::pin(self.want(&row.id)).await;
+        }
+        settled
     }
 
     /// The open item claims `thread` holds now, each with its epoch: none
@@ -2361,9 +2576,9 @@ impl Runner {
                 }
                 // The open claimed items alone, by the `claim_thread` index.
                 let items: Vec<Item> = store.claimed_open_items()?;
-                // Each check-in's project's newer check-ins alone, through
-                // that project's index: never every thread of the workspace.
-                let newest = newest_check_ins_among(rows.values(), |project, after| store.threads_of_after(project, after))?;
+                // Each check-in's or worker's scope's newer ones alone,
+                // through an index: never every thread of the workspace.
+                let newest = newest_check_ins_among(rows.values(), |project, scope, after| store.threads_of_scope_after(project, scope, after))?;
                 Ok::<_, StoreError>((rows, items, newest))
             })
             .await
@@ -2409,14 +2624,22 @@ impl Runner {
                 Some((rows, items, newest)) => {
                     let row = rows.get(&thread);
                     let person = row.is_some_and(|row| self.person_waits(&thread, row));
-                    match stopped_drain(row, person, &stopped.claims, items, newest) {
+                    let mut drain = stopped_drain(row, person, &stopped.claims, items, newest);
+                    // Told an answer to its own ask since it stopped: resumed
+                    // with it, whatever became of its claims.
+                    if let Some(row) = row.filter(|_| drain == StoppedDrain::Forget(CLAIMS_SETTLED)) {
+                        if self.answer_waits(row).await {
+                            drain = stopped_drain(Some(row), person, &[], items, newest);
+                        }
+                    }
+                    match drain {
                         StoppedDrain::Forget(why) => {
                             self.watch_forget(&thread, why);
                             // Its failed message leaves its queue for good:
                             // nothing runs it beside an item placed again.
                             if why == CLAIMS_SETTLED {
                                 if let Some(row) = row {
-                                    self.settle_fenced_head(row).await;
+                                    self.settle_fenced(row).await;
                                 }
                             }
                             continue;
@@ -2524,18 +2747,18 @@ impl Runner {
             self.watch_drop(thread, "it ran another turn since it was due to be resumed after its limit");
             return;
         }
-        if self.resume_fenced(&row, &epoch.claims).await {
+        if self.resume_fenced(&row, &epoch.claims).await && !self.answer_waits(&row).await {
             // Its failed message leaves its queue for good: nothing runs it
             // beside an item placed again, a restart included.
             self.watch_forget(thread, CLAIMS_SETTLED);
-            self.settle_fenced_head(&row).await;
+            self.settle_fenced(&row).await;
             return;
         }
-        if let Some((project, _)) = worker_scope(&row) {
-            // Only the project's threads made after it can stand in for it:
-            // read through the project's index, never every thread.
+        if let Some((project, scope)) = worker_scope(&row) {
+            // Only its scope's threads made after it can stand in for it:
+            // read through an index, never every thread.
             let id = row.id.clone();
-            let rows = self.record.read(move |store| store.threads_of_after(&project, &id)).await.unwrap_or_default();
+            let rows = self.record.read(move |store| store.threads_of_scope_after(&project, &scope, &id)).await.unwrap_or_default();
             if superseded_check_in(&row, &newest_check_ins(&rows)) {
                 // Its failed message stays refused until it is archived:
                 // never run beside the newer check-in.
@@ -2608,7 +2831,11 @@ impl Runner {
             let project = row.as_ref().and_then(|row| row.project.as_ref()).map(|p| p.as_str().to_owned());
             let role = row.as_ref().and_then(|row| row.role.as_ref()).map(|r| r.as_str().to_owned());
             let contact = row.as_ref().and_then(|row| row.assistant.as_ref()).map(|tag| tag.contact_id.as_str().to_owned());
-            if !lifts.iter().any(|lift| placement_lifts(lift, &thread, head.as_deref(), lasting, project.as_deref(), role.as_deref(), contact.as_deref())) {
+            // A failed message its fence left queued is let go only by what
+            // is done to its own thread, never by a change for many.
+            let fenced = refused_head.is_some() && self.fence_holds(&thread);
+            let lifts_it = |lift: &PlacementLift| (!fenced || matches!(lift, PlacementLift::Thread(_) | PlacementLift::Edited(..))) && placement_lifts(lift, &thread, head.as_deref(), lasting, project.as_deref(), role.as_deref(), contact.as_deref());
+            if !lifts.iter().any(lifts_it) {
                 continue;
             }
             let limit_held = self.limit_watch.is_watching(&thread) || self.limit_watch.is_outage_parked(&thread);

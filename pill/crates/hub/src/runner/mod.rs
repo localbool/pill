@@ -639,6 +639,15 @@ pub(crate) struct Runner {
     /// their wake (#48008). A machine's parked pickup, with no wake armed,
     /// is never one. Honoured only while `refused` names the same message.
     pub sandbox_parked: HashMap<ThreadId, String>,
+    /// Of `refused`, the failed messages a fence left queued: their
+    /// thread's claims all settled or were taken back since its turn
+    /// stopped, so the work is another's or done
+    /// ([`Runner::settle_fenced_head`]). Held through a node coming back, a
+    /// change of a model, an account or the routing, and a hub's own line;
+    /// let go by someone's message or an answer to its ask, a change to
+    /// the thread itself, or a claim it is given again. Honoured only while
+    /// `refused` names the same message.
+    pub fenced_refused: HashMap<ThreadId, String>,
     /// What a turn that was cut under its harness was told, read from its
     /// transcript, to be run again ahead of the thread's queue.
     pub again: HashMap<ThreadId, QueuedMessage>,
@@ -1282,18 +1291,16 @@ fn newest_check_ins(rows: &[Thread]) -> HashMap<WorkerScope, ThreadId> {
 
 /// Whether `row` is a hidden thread of the hub's that a newer one of its
 /// scope stands in for (`newest`, of [`newest_check_ins`]): it is never
-/// resumed nor watched again, so the two never work side by side. An item's
-/// or an outcome's worker is only by one opened since its last turn ended
-/// (both by the hub's clock): one opened while it was blocked on an ask took
-/// up what came meanwhile, never the answer it ran on since. Nor is it with
-/// a message waiting that the hub did not write: the record keeps it for
-/// that message, taking only the hub's own off it as the newer one opens
-/// (`check_ins::retire_failed`).
+/// resumed nor watched again, so the two never work side by side. Only by
+/// one opened since its last turn ended (both by the hub's clock), a
+/// project's check-in as an item's or an outcome's worker: one opened while
+/// it was blocked on an ask took up what came meanwhile, never the answer
+/// it ran on since. Nor is it with a message waiting that the hub did not
+/// write: the record keeps it for that message, taking only the hub's own
+/// off it as the newer one opens (`check_ins::retire_failed`).
 fn superseded_check_in(row: &Thread, newest: &HashMap<WorkerScope, ThreadId>) -> bool {
     let Some(newer) = worker_scope(row).and_then(|scope| newest.get(&scope)).filter(|newer| newer.as_str() > row.id.as_str()) else { return false };
-    is_project_check_in(row)
-        || (row.last_turn.as_ref().is_some_and(|last| newer.made_at() >= last.at)
-            && row.queued.iter().all(|queued| matches!(queued.by, Actor::Hub) && queued.attachments.is_empty()))
+    row.last_turn.as_ref().is_some_and(|last| newer.made_at() >= last.at) && row.queued.iter().all(|queued| matches!(queued.by, Actor::Hub) && queued.attachments.is_empty())
 }
 
 /// Whether a hidden thread's refused head (a failed check-in, say) is to
@@ -1838,13 +1845,17 @@ impl Runner {
                     let watch = &self.limit_watch;
                     let placed = &self.placement_refused;
                     let parked = &self.sandbox_parked;
+                    // Nor one its worker's fence left queued: no node coming
+                    // back gives it its claim again.
+                    let fenced = &self.fenced_refused;
                     let (transcripts, links) = (&self.transcripts, self.sandbox_links.as_deref());
                     self.refused.retain(|thread, head| {
-                        watch.is_watching(thread) || placed.get(thread) == Some(head) || ((parked.get(thread) == Some(head) || cut.contains(thread)) && !runs_thread(transcripts, links, thread, &node))
+                        watch.is_watching(thread) || placed.get(thread) == Some(head) || fenced.get(thread) == Some(head) || ((parked.get(thread) == Some(head) || cut.contains(thread)) && !runs_thread(transcripts, links, thread, &node))
                     });
                     let refused = &self.refused;
                     self.placement_refused.retain(|thread, head| refused.get(thread) == Some(head));
                     self.sandbox_parked.retain(|thread, head| refused.get(thread) == Some(head));
+                    self.fenced_refused.retain(|thread, head| refused.get(thread) == Some(head));
                     // Its threads are looked at now, settled and sent what
                     // was kept above first (Track C), a slice at a time
                     // ([`Runner::request_reconcile`]): only those still on
@@ -2568,14 +2579,20 @@ impl Runner {
             // just below ([`Runner::lift_placements`]) (#48008).
             // Nor one behind a cut turn still to be taken up: its carry-on
             // goes first, once its node or sandbox is back.
+            // Nor one its worker's fence left queued: its work is another's
+            // or done, whatever it could run on now.
             let cut = Box::pin(self.refused_for_cut_recovery()).await;
             let watch = &self.limit_watch;
             let placed = &self.placement_refused;
             let parked = &self.sandbox_parked;
-            self.refused.retain(|thread, head| (watch.is_outage_parked(thread) && !lifted.contains(thread)) || placed.get(thread) == Some(head) || parked.get(thread) == Some(head) || cut.contains(thread));
+            let fenced = &self.fenced_refused;
+            self.refused.retain(|thread, head| {
+                (watch.is_outage_parked(thread) && !lifted.contains(thread)) || placed.get(thread) == Some(head) || parked.get(thread) == Some(head) || fenced.get(thread) == Some(head) || cut.contains(thread)
+            });
             let refused = &self.refused;
             self.placement_refused.retain(|thread, head| refused.get(thread) == Some(head));
             self.sandbox_parked.retain(|thread, head| refused.get(thread) == Some(head));
+            self.fenced_refused.retain(|thread, head| refused.get(thread) == Some(head));
             // Every thread is looked at again, once the rest of the batch
             // is taken up: by the caller, at the depth a node coming back
             // looks at its own (#25070). The refusals go now, so what the
@@ -2779,8 +2796,10 @@ impl Runner {
                     // P2-A). So too a head parked for its sandbox: a
                     // hub's line never cuts its backoff short (#48008). And a
                     // head behind a cut turn still to be taken up: its
-                    // carry-on goes first.
-                    let lasting = self.refused.get(&thread).is_some_and(|head| self.placement_refused.get(&thread) == Some(head) || self.sandbox_parked.get(&thread) == Some(head));
+                    // carry-on goes first. And one its worker's fence left
+                    // queued: an answer to its own ask lets go of that, by
+                    // the ask ([`Runner::answer_lifts_fence`]).
+                    let lasting = self.fence_holds(&thread) || self.refused.get(&thread).is_some_and(|head| self.placement_refused.get(&thread) == Some(head) || self.sandbox_parked.get(&thread) == Some(head));
                     let cut = self.refused.contains_key(&thread) && has_unparked_cut_recovery(&self.transcripts, &thread);
                     let keeps = (lasting || cut) && {
                         let message = event.detail["message"].as_str().unwrap_or_default().to_owned();
@@ -2806,9 +2825,9 @@ impl Runner {
                 }
                 // Its harness's background work is done: a turn held for it
                 // (a handoff its node refused while that work ran) is tried
-                // again.
+                // again, never one its worker's fence left queued.
                 (EventKind::ThreadHoldsWorkSet, Some(thread)) if event.detail["holds_work"] == false => {
-                    if self.unrefuse(&thread).is_some() {
+                    if !self.fence_holds(&thread) && self.unrefuse(&thread).is_some() {
                         self.want(&thread).await;
                     }
                 }
@@ -3280,9 +3299,18 @@ impl Runner {
                         self.check_decisions(chosen.provider, Some(chosen.model), event.seq);
                     }
                 }
+                // An answer lets go of what its asker's fence left queued.
+                (EventKind::AskPartAnswered, None) if event.row.kind == RowKind::Ask => {
+                    if let Ok(ask) = AskId::parse(&event.row.id) {
+                        Box::pin(self.answer_lifts_fence(&ask)).await;
+                    }
+                }
                 // A sign-in a node's harness does itself: that node is ordered.
                 (EventKind::AskAnswered | EventKind::AskWithdrawn, None) if event.row.kind == RowKind::Ask => {
                     if let Ok(ask) = AskId::parse(&event.row.id) {
+                        if event.kind == EventKind::AskAnswered {
+                            Box::pin(self.answer_lifts_fence(&ask)).await;
+                        }
                         for thread in self.blocked.remove(&ask).unwrap_or_default() {
                             self.swept_idle.remove(&thread);
                             self.want(&thread).await;

@@ -5869,6 +5869,18 @@ pub(crate) fn asker_is_told(ctx: &Ctx, ask: &Ask) -> bool {
         .any(|(part, _)| part.answer.as_ref().is_some_and(|given| told_of(part, given, harness)))
 }
 
+/// When the thread that asked `ask` was last told an answer to it, by the
+/// ask alone: the latest answer it is told of ([`told_of`]) to a part it is
+/// asked, once the ask is answered. None while the ask is open (it is told
+/// nothing yet) or withdrawn, for an ask of no thread's, and for an answer
+/// the asker gave itself.
+pub(crate) fn answer_told_at(ask: &Ask) -> Option<Millis> {
+    let thread = ask.thread.as_ref().filter(|_| ask.state == AskState::Answered)?;
+    let harness = ask.from == AskFrom::Harness;
+    let given = ask.parts.iter().zip(ask.active()).filter(|(_, asked)| *asked).filter_map(|(part, _)| part.answer.as_ref().map(|given| (part, given)));
+    given.filter(|(part, given)| told_of(part, given, harness) && given.hive.as_ref() != Some(thread)).map(|(_, given)| given.at).max()
+}
+
 /// How a line for a hidden worker archived since it asked is said to the
 /// worker that takes it ([`hub::tell_ask_thread`]).
 const ANSWER_CAME: &str = "An answer came";

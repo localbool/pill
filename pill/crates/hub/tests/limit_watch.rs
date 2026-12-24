@@ -2639,6 +2639,438 @@ async fn a_claimed_workers_stop_past_its_watch_at_a_restart_runs_its_put_back_me
     assert_eq!(stuck_and_told(&mut client, &item), (0, 0), "never said stuck");
 }
 
+/// A peer of `worker` in `project`, in a turn of its own left running, sends
+/// it `text`: nobody's words but an agent's. The peer.
+async fn a_peer_sends(client: &mut Client, node: &mut StandIn, project: &str, worker: &str, text: &str) -> ThreadId {
+    let peer = client.created("thread.create", json!({ "title": "Peer", "project": project, "harness": "a-harness" }));
+    let peer_id = thread_id(&peer);
+    client.done("thread.send", json!({ "thread": peer, "text": "Hand the links over" }));
+    let turn = turn_of(node, &peer_id, QUICK).await;
+    node.applied(&turn.id).await;
+    node.send(&NodeFrame::Entry(mark_piece(&peer_id, 1, started()))).await;
+    node.until("the start, acknowledged", |frame| acked(frame, &peer_id, 1)).await;
+    node.send(&NodeFrame::ToolCall(ToolCallFrame { call: format!("c-{peer}"), thread: peer_id.clone(), tool: "thread_send".into(), arguments: json!({ "thread": worker, "text": text }), at: now_ms() })).await;
+    peer_id
+}
+
+/// `item` closed, or its claim taken back, by the owner.
+fn settled(client: &mut Client, item: &str, closed: bool) {
+    match closed {
+        true => client.done("item.close", json!({ "item": item, "proof": { "kind": "manual", "note": "Done elsewhere." } })),
+        false => client.done("item.release", json!({ "item": item })),
+    };
+}
+
+/// With the hub stopped, closes `item`, claimed by `thread`, in its record,
+/// its thread's queue left as it was: as a hub that settled nothing of a
+/// worker its watch had let go of left it.
+fn closed_behind_the_hub(hub: &HubProcess, item: &str, thread: &str) {
+    let past = json!([{ "thread": thread, "ended_how": "finished", "ended_at": now_ms() }]);
+    let db = rusqlite::Connection::open(hub.data.join("record.db")).unwrap();
+    let changed = db
+        .execute("UPDATE r_item SET state = 'closed', claim_thread = NULL, body = json_set(json_remove(body, '$.claim'), '$.state', 'closed', '$.past_claims', json(?1)) WHERE id = ?2", rusqlite::params![past.to_string(), item])
+        .unwrap();
+    assert_eq!(changed, 1, "{item}");
+}
+
+/// itm_01MAGP1J07F5ZHX54BNB7FRZY4: a worker's turn stops at a limit before
+/// its harness reads a peer's message, put back in its queue. Its item is
+/// settled meanwhile (`closed`, or its claim taken back), and the hub is
+/// away until its watch has run out. The restart never runs that message
+/// beside whoever has the item now: it stays queued, refused, through its
+/// node coming back and a harness added.
+async fn an_expired_settled_stop_never_runs_after_a_restart(name: &str, closed: bool) {
+    let scratch = Scratch::new(name);
+    let mut hub = HubProcess::start(&scratch.dir, NEVER_HELD);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (node_id, key) = hub.pair("the laptop");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
+    let project = client.created("project.create", json!({ "name": "Links" }));
+    let worker = client.created("thread.create", json!({ "title": "Worker", "project": project, "harness": "a-harness" }));
+    let tid = thread_id(&worker);
+    let item = claimed_by(&mut client, &worker, "Count the links");
+    a_peer_sends(&mut client, &mut node, &project, &worker, "Count the links").await;
+    let first = turn_of(&mut node, &tid, QUICK).await;
+    run(&mut node, &tid, &first, 1, failed(&quota("50 minutes"))).await;
+    let row = at_rest(&mut client, &worker);
+    assert!(row["queued"][0]["id"].as_str().is_some_and(|id| id.starts_with("failed-")), "put back: {row}");
+    settled(&mut client, &item, closed);
+    drop(node);
+    hub.stop();
+    ended_earlier(&hub, &worker, PAST_ITS_WATCH);
+    hub.start_again();
+    let mut client = hub.client();
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
+    no_turn_of(&mut node, &tid, Duration::from_millis(3_000)).await;
+    client.harness("b-harness");
+    no_turn_of(&mut node, &tid, Duration::from_millis(2_500)).await;
+    assert!(hub.log_text().contains(&format!("thread {worker} is not watched again after the restart: every claim it held settled")), "{}", hub.log_tail());
+    assert_eq!(queue_head(&mut client, &worker)["text"], "Count the links", "refused, never deleted: {}", client.thread(&worker).0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_expired_stop_whose_item_closed_never_runs_its_put_back_message_after_a_restart() {
+    an_expired_settled_stop_never_runs_after_a_restart("limit-watch-expired-closed", true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_expired_stop_whose_claim_was_taken_back_never_runs_its_put_back_message_after_a_restart() {
+    an_expired_settled_stop_never_runs_after_a_restart("limit-watch-expired-released", false).await;
+}
+
+/// The same for the hub's own run-again prompt, left queued by a hub that
+/// settled nothing as the item closed: it leaves the queue for good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_expired_stop_whose_item_closed_drops_its_run_again_prompt_after_a_restart() {
+    let scratch = Scratch::new("limit-watch-expired-closed-prompt");
+    let mut hub = HubProcess::start(&scratch.dir, HELD_ONCE);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (node_id, key) = hub.pair("the laptop");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
+    let worker = client.created("thread.create", json!({ "title": "Worker", "harness": "a-harness" }));
+    let item = claimed_by(&mut client, &worker, "Count the files");
+    stopped_with_a_prompt_unread(&mut client, &mut node, &worker).await;
+    drop(client);
+    drop(node);
+    hub.stop();
+    closed_behind_the_hub(&hub, &item, &worker);
+    ended_earlier(&hub, &worker, PAST_ITS_WATCH);
+    hub.start_again();
+    let mut client = hub.client();
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
+    assert!(no_turn(&mut node, Duration::from_millis(4_000)).await, "a settled worker ran after a restart");
+    assert!(queue_head(&mut client, &worker).is_null(), "{}", client.thread(&worker).0);
+}
+
+/// A person's words are run whatever became of the claim: a member's message
+/// put back by the same stop, its item closed and its watch run out, runs
+/// once the hub is started again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_expired_stop_whose_item_closed_still_runs_a_persons_message_after_a_restart() {
+    let scratch = Scratch::new("limit-watch-expired-closed-person");
+    let mut hub = HubProcess::start(&scratch.dir, NEVER_HELD);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (node_id, key) = hub.pair("the laptop");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
+    let worker = client.created("thread.create", json!({ "title": "Worker", "harness": "a-harness" }));
+    let tid = thread_id(&worker);
+    let item = claimed_by(&mut client, &worker, "Count the files");
+    client.done("thread.send", json!({ "thread": worker, "text": "Count the files" }));
+    let first = turn_of(&mut node, &tid, QUICK).await;
+    run(&mut node, &tid, &first, 1, failed(&quota("50 minutes"))).await;
+    at_rest(&mut client, &worker);
+    settled(&mut client, &item, true);
+    drop(node);
+    hub.stop();
+    ended_earlier(&hub, &worker, PAST_ITS_WATCH);
+    hub.start_again();
+    let mut client = hub.client();
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
+    let again = turn_of(&mut node, &tid, QUICK).await;
+    assert_eq!(again.message.text, "Count the files");
+    run(&mut node, &tid, &again, 3, ended(TurnOutcome::Completed)).await;
+    completed_with_nothing_queued(&mut client, &worker);
+}
+
+/// `worker`, sent [`a_peer_sends`]'s "Count the links", stops at a limit
+/// before reading it on its first run and on each of its three automatic
+/// resumes: no watch waits on it any more, and its `item` is said stuck.
+/// That message, put back at the head of its queue.
+async fn resumes_spent(client: &mut Client, node: &mut StandIn, worker: &str, item: &str) -> serde_json::Value {
+    let tid = thread_id(worker);
+    for n in 0..4 {
+        let turn = turn_of(node, &tid, Duration::from_secs(30)).await;
+        assert_eq!(turn.message.text, "Count the links", "run {n}");
+        run(node, &tid, &turn, 1 + 2 * n, failed(&quota("2 seconds"))).await;
+    }
+    wait("its item said stuck", QUICK, || (!item_row(client, item)["stuck"].is_null()).then_some(()));
+    let head = queue_head(client, worker);
+    assert!(head["id"].as_str().is_some_and(|id| id.starts_with("failed-")), "put back: {head}");
+    head
+}
+
+/// The same settled while the hub is up: a worker's automatic resumes are
+/// spent, so no watch waits on it and its item is said stuck, a peer's
+/// message put back in its queue. Its item is settled then. Nothing that
+/// lifts a refusal runs that message: a harness added, its node back, nor a
+/// line of the hub's own (its board watch) queued behind it. A peer's new
+/// message does, the one put back first.
+async fn a_let_go_worker_whose_item_settled_never_runs_by_itself(name: &str, closed: bool) {
+    let scratch = Scratch::new(name);
+    let hub = HubProcess::start(&scratch.dir, NEVER_HELD_SEATS);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (node_id, key) = hub.pair("the laptop");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
+    let project = client.created("project.create", json!({ "name": "Links" }));
+    let worker = client.created("thread.create", json!({ "title": "Worker", "project": project, "harness": "a-harness" }));
+    let tid = thread_id(&worker);
+    let item = claimed_by(&mut client, &worker, "Count the links");
+    let peer = a_peer_sends(&mut client, &mut node, &project, &worker, "Count the links").await;
+    let head = resumes_spent(&mut client, &mut node, &worker, &item).await;
+    settled(&mut client, &item, closed);
+    wait("its message settled", QUICK, || hub.log_text().contains(&format!("thread {worker}'s failed message no longer runs by itself")).then_some(()));
+
+    client.harness("b-harness");
+    no_turn_of(&mut node, &tid, Duration::from_millis(2_500)).await;
+    drop(node);
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
+    no_turn_of(&mut node, &tid, Duration::from_millis(3_000)).await;
+    let local = std::fs::read_to_string(hub.data.join("local.key")).expect("the hub's local key");
+    let seat = |thread: &str| Client::connect(&hub.socket(), json!({ "kind": "seat", "thread": thread, "key": local.trim() }));
+    seat(&worker).done("board.watch", json!({ "scope": "dev/" }));
+    seat(peer.as_str()).done("board.post", json!({ "channel": "dev/hub", "body": "The links moved" }));
+    let row = wait("its watch's line queued behind it", QUICK, || {
+        let (row, _) = client.thread(&worker);
+        (row["queued"].as_array().map_or(0, Vec::len) == 2).then_some(row)
+    });
+    assert_eq!(row["queued"][0]["id"], head["id"], "{row}");
+    no_turn_of(&mut node, &tid, Duration::from_millis(2_500)).await;
+
+    // Someone's message lets go of it.
+    a_peer_sends(&mut client, &mut node, &project, &worker, "Count them again").await;
+    let sent_on = turn_of(&mut node, &tid, QUICK).await;
+    assert_eq!(sent_on.message.text, "Count the links", "what it never read goes first");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_let_go_worker_whose_item_closed_never_runs_its_put_back_message_by_itself() {
+    a_let_go_worker_whose_item_settled_never_runs_by_itself("limit-watch-let-go-closed", true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_let_go_worker_whose_claim_was_taken_back_never_runs_its_put_back_message_by_itself() {
+    a_let_go_worker_whose_item_settled_never_runs_by_itself("limit-watch-let-go-released", false).await;
+}
+
+/// A hub, its node, and a project's worker claiming an item, sent "Count
+/// the links" by a peer whose own turn runs on.
+struct Counting {
+    hub: HubProcess,
+    client: Client,
+    node: StandIn,
+    node_id: String,
+    key: String,
+    project: String,
+    worker: String,
+    tid: ThreadId,
+    item: String,
+    peer: ThreadId,
+    /// Last: the hub stops before its folder goes.
+    _scratch: Scratch,
+}
+
+impl Counting {
+    async fn start(name: &str) -> Counting {
+        let scratch = Scratch::new(name);
+        let hub = HubProcess::start(&scratch.dir, NEVER_HELD_SEATS);
+        let mut client = hub.client();
+        client.harness("a-harness");
+        // Room for the peer's turn and one more.
+        client.done("place.add", json!({ "name": "the laptop", "where": "away", "at_once": 2, "when_full": { "then": "queue" } }));
+        let (node_id, key) = hub.pair("the laptop");
+        let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
+        let project = client.created("project.create", json!({ "name": "Links" }));
+        let worker = client.created("thread.create", json!({ "title": "Worker", "project": project, "harness": "a-harness" }));
+        let item = claimed_by(&mut client, &worker, "Count the links");
+        let peer = a_peer_sends(&mut client, &mut node, &project, &worker, "Count the links").await;
+        let tid = thread_id(&worker);
+        Counting { hub, client, node, node_id, key, project, worker, tid, item, peer, _scratch: scratch }
+    }
+
+    /// Its turn `turn` stops at a far-off limit, "Count the links" unread
+    /// and put back.
+    async fn stops(&mut self, turn: &StartTurn) {
+        assert_eq!(turn.message.text, "Count the links");
+        run(&mut self.node, &self.tid, turn, 1, failed(&quota("50 minutes"))).await;
+        let row = at_rest(&mut self.client, &self.worker);
+        assert!(row["queued"][0]["id"].as_str().is_some_and(|id| id.starts_with("failed-")), "put back: {row}");
+    }
+
+    /// Its watch lets it go, its claim settled.
+    fn let_go(&self) {
+        let said = format!("thread {} no longer waits on a-harness's usage limit: its item's claim was settled or taken back", self.worker);
+        wait("its watch let it go", QUICK, || self.hub.log_text().contains(&said).then_some(()));
+    }
+
+    /// What waits in its queue once `n` messages do.
+    fn queue_of(&mut self, n: usize) -> Vec<serde_json::Value> {
+        wait("its queue", QUICK, || self.client.thread(&self.worker).0["queued"].as_array().filter(|queued| queued.len() == n).cloned())
+    }
+
+    async fn turn(&mut self) -> StartTurn {
+        turn_of(&mut self.node, &self.tid, QUICK).await
+    }
+
+    async fn never_runs(&mut self) {
+        no_turn_of(&mut self.node, &self.tid, Duration::from_millis(2_500)).await;
+    }
+
+    /// The hub away until its stop is past its watch, and started again.
+    async fn restarted_past_its_watch(&mut self) {
+        self.hub.stop();
+        ended_earlier(&self.hub, &self.worker, PAST_ITS_WATCH);
+        self.hub.start_again();
+        self.client = self.hub.client();
+        self.node = StandIn::welcomed(&self.hub.address(), &self.node_id, &self.key).await.0;
+    }
+}
+
+/// #65385 P2-1: another thread's ask answered, a line of the hub's for a
+/// fenced worker at the same revision (its wake on that answer) lets go of
+/// nothing: its failed message stays held, the line behind it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn another_threads_answer_never_lets_go_of_a_fenced_workers_message() {
+    let mut w = Counting::start("limit-watch-answer-other").await;
+    let turn = w.turn().await;
+    w.stops(&turn).await;
+    let asker = w.client.created("thread.create", json!({ "title": "Asker", "project": w.project, "harness": "a-harness" }));
+    let ask = asks(&mut w.client, &asker, "Which branch stays?", false);
+    w.client.done("wake.set", json!({ "target": { "kind": "thread", "thread": w.worker }, "event": format!("ask.answered:{ask}") }));
+    settled(&mut w.client, &w.item, false);
+    w.let_go();
+    answers(&mut w.client, &ask);
+    let queued = w.queue_of(2);
+    let events = w.client.events();
+    let (answered, woken) = (events_of(&events, "ask.answered", &ask), events_of(&events, "thread.message_queued", &w.worker));
+    assert_eq!(answered[0]["rev"], woken.last().expect("its wake queued")["rev"], "in one revision");
+    assert_eq!(queued[0]["text"], "Count the links", "{queued:?}");
+    w.never_runs().await;
+}
+
+/// #65400 P2-1: a fenced worker's own ask answered, the answer joining the
+/// line that told it its claim was taken (no event of its own): its fence
+/// goes, and it runs, what it never read first, the answer after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_joining_a_waiting_line_lets_go_of_its_askers_message() {
+    let mut w = Counting::start("limit-watch-answer-joined").await;
+    let turn = w.turn().await;
+    let ask = asks(&mut w.client, &w.worker, "Which branch stays?", true);
+    w.stops(&turn).await;
+    w.client.done("item.hold", json!({ "item": w.item, "holder": { "kind": "agent" }, "note": "Placed again", "auto_dispatch": false }));
+    // The line telling it so, the owner's doing, let its watch go first.
+    wait("its message settled", QUICK, || w.hub.log_text().contains(&format!("thread {}'s failed message no longer runs by itself", w.worker)).then_some(()));
+    let queued = w.queue_of(2);
+    assert!(queued[1]["text"].as_str().is_some_and(|text| text.contains("Claim revoked")), "{queued:?}");
+    w.never_runs().await;
+    let told = |events: &[serde_json::Value], worker: &str| events_of(events, "thread.message_queued", worker).len();
+    let before = told(&w.client.events(), &w.worker);
+    answers(&mut w.client, &ask);
+    let again = w.turn().await;
+    assert_eq!(again.message.text, "Count the links", "what it never read goes first");
+    assert_eq!(told(&w.client.events(), &w.worker), before, "the answer joined the line that waited");
+    run(&mut w.node, &w.tid, &again, 3, ended(TurnOutcome::Completed)).await;
+    let next = w.turn().await;
+    assert!(next.message.text.contains("Claim revoked") && next.message.text.contains(ANSWER), "{:?}", next.message.text);
+}
+
+/// #65400 P2-1: a fenced worker told an answer to its own ask, another ask
+/// of its still blocking it as the hub restarts: the restart never fences it
+/// again, so it runs once nothing blocks it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restart_never_fences_a_worker_told_its_answer_before_it_ran() {
+    let mut w = Counting::start("limit-watch-answer-restart").await;
+    let turn = w.turn().await;
+    let (ask, other) = (asks(&mut w.client, &w.worker, "Which branch stays?", true), asks(&mut w.client, &w.worker, "Which tag stays?", true));
+    w.stops(&turn).await;
+    settled(&mut w.client, &w.item, false);
+    w.let_go();
+    answers(&mut w.client, &ask);
+    let queued = w.queue_of(2);
+    assert!(queued[1]["text"].as_str().is_some_and(|text| text.contains(ANSWER)), "{queued:?}");
+    w.never_runs().await;
+    w.restarted_past_its_watch().await;
+    w.never_runs().await;
+    assert!(!w.hub.log_text().contains(&format!("thread {} is not watched again after the restart", w.worker)), "{}", w.hub.log_tail());
+    w.client.done("ask.withdraw", json!({ "ask": other }));
+    assert_eq!(w.turn().await.message.text, "Count the links");
+}
+
+/// #65400 P2-1: a worker its watch let go of, told an answer to its own ask
+/// and waiting for room with it as its item's claim ends: it keeps its place
+/// and runs once there is room.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answered_worker_waiting_for_room_is_never_fenced_as_its_claim_ends() {
+    let mut w = Counting::start("limit-watch-answer-room").await;
+    resumes_spent(&mut w.client, &mut w.node, &w.worker, &w.item).await;
+    let ask = asks(&mut w.client, &w.worker, "Which branch stays?", false);
+    let holder = room_held(&mut w.client, &mut w.node).await;
+    answers(&mut w.client, &ask);
+    wait("it waits for room", QUICK, || (w.client.thread(&w.worker).0["state"] == "queued").then_some(()));
+    settled(&mut w.client, &w.item, false);
+    w.never_runs().await;
+    let (row, _) = w.client.thread(&w.worker);
+    assert_eq!(row["state"], "queued", "its place given up: {row}");
+    let handed = room_freed(&mut w.node, &holder).await;
+    let turn = match handed.into_iter().find(|turn| turn.thread == w.tid) {
+        Some(turn) => turn,
+        None => w.turn().await,
+    };
+    assert_eq!(turn.message.text, "Count the links");
+}
+
+/// #65400 P2-2: a peer's message sent while the worker's turn ran waits
+/// behind the one that turn never read, as its item settles. It lets go of
+/// that one as a message sent later would, at once and after a restart
+/// alike: the worker runs both, in order, never left with either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_peers_message_already_behind_a_fenced_workers_lets_go_of_it() {
+    for restart in [false, true] {
+        let mut w = Counting::start(if restart { "limit-watch-behind-restart" } else { "limit-watch-behind" }).await;
+        let turn = w.turn().await;
+        let local = std::fs::read_to_string(w.hub.data.join("local.key")).expect("the hub's local key");
+        let mut seat = Client::connect(&w.hub.socket(), json!({ "kind": "seat", "thread": w.peer, "key": local.trim() }));
+        seat.done("thread.send", json!({ "thread": w.worker, "text": "Count them again" }));
+        w.stops(&turn).await;
+        let queued = w.queue_of(2);
+        assert_eq!(queued[1]["text"], "Count them again", "{queued:?}");
+        w.never_runs().await;
+        if restart {
+            w.hub.stop();
+            closed_behind_the_hub(&w.hub, &w.item, &w.worker);
+            w.hub.start_again();
+            w.client = w.hub.client();
+            w.node = StandIn::welcomed(&w.hub.address(), &w.node_id, &w.key).await.0;
+        } else {
+            settled(&mut w.client, &w.item, true);
+        }
+        let first = w.turn().await;
+        assert_eq!(first.message.text, "Count the links", "restart: {restart}");
+        run(&mut w.node, &w.tid, &first, 3, ended(TurnOutcome::Completed)).await;
+        assert_eq!(w.turn().await.message.text, "Count them again", "restart: {restart}");
+    }
+}
+
+/// #65400 Minor 1: a question a fenced worker put to a peer comes back with
+/// no answer as the peer's turn ends. Nobody wrote to the worker: its failed
+/// message stays held, a restart included.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_question_come_back_unanswered_never_lets_go_of_a_fenced_workers_message() {
+    let mut w = Counting::start("limit-watch-unanswered").await;
+    let turn = w.turn().await;
+    w.node.send(&NodeFrame::ToolCall(ToolCallFrame { call: "q-1".into(), thread: w.tid.clone(), tool: "thread_ask_peer".into(), arguments: json!({ "thread": w.peer, "text": "Which links?" }), at: now_ms() })).await;
+    let result = w.node.until("the question put", |frame| match frame {
+        HubFrame::ToolResult(result) if result.call == "q-1" => Some(result.clone()),
+        _ => None,
+    });
+    let result = result.await;
+    assert_eq!(result.error, None, "{result:?}");
+    w.stops(&turn).await;
+    settled(&mut w.client, &w.item, false);
+    w.let_go();
+    let peer = w.peer.clone();
+    w.node.send(&NodeFrame::Entry(mark_piece(&peer, 2, ended(TurnOutcome::Completed)))).await;
+    let queued = w.queue_of(2);
+    assert!(queued[1]["text"].as_str().is_some_and(|text| text.contains("No answer from")), "{queued:?}");
+    w.never_runs().await;
+    w.restarted_past_its_watch().await;
+    w.never_runs().await;
+    assert_eq!(w.queue_of(2)[0]["text"], "Count the links");
+}
+
 /// The hub of the hidden-thread tests: a limit that names its reset always
 /// ends past what a turn may be held for, so its first stop fails for good,
 /// as one resetting days away does.
@@ -2921,8 +3353,9 @@ fn said_not_watched_again(hub: &HubProcess, thread: &str) -> bool {
 /// The hidden worker the hub opens for an item filed in a project watches
 /// the board until that item closes, and stops at a limit that resets in
 /// 8 s with its prompt in its session. The item said stuck then opens a
-/// fresh worker for it, the first kept, at rest, by its watch. The first.
-async fn replaced_worker(hub: &HubProcess, client: &mut Client, node: &mut StandIn) -> ThreadId {
+/// fresh worker for it, the first kept, at rest, by its watch. The first,
+/// and the fresh one, its turn running on.
+async fn replaced_worker(hub: &HubProcess, client: &mut Client, node: &mut StandIn) -> (ThreadId, ThreadId) {
     let (project, _) = client.project_with("Links", json!({ "harness": "a-harness", "asks_first": "nothing", "at_once": 8 }));
     let item = client.done("item.file", json!({ "project": project, "title": "Rebase the branch" }))["output"]["item"].as_str().expect("the item's id").to_owned();
     let turn = a_turn(node, QUICK).await;
@@ -2945,7 +3378,7 @@ async fn replaced_worker(hub: &HubProcess, client: &mut Client, node: &mut Stand
     node.until("the start, acknowledged", |frame| acked(frame, &fresh.thread, 1)).await;
     let (row, _) = client.thread(older.as_str());
     assert!(row["state"] != "archived" && row["origin"]["hidden"] == json!(true), "kept, hidden, by its watch: {row}");
-    older
+    (older, fresh.thread)
 }
 
 /// [`NEVER_HELD`], with threads' seats taken by the test.
@@ -2961,7 +3394,7 @@ async fn a_hidden_worker_replaced_on_its_item_is_never_resumed_beside_the_fresh_
     client.harness("a-harness");
     let (node_id, key) = hub.pair("the laptop");
     let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
-    let older = replaced_worker(&hub, &mut client, &mut node).await;
+    let (older, _) = replaced_worker(&hub, &mut client, &mut node).await;
     no_turn_of(&mut node, &older, Duration::from_millis(12_000)).await;
     assert!(hub.log_text().contains(&format!("thread {older} no longer waits on a-harness's usage limit: a newer check-in stands in for it")), "{}", hub.log_tail());
 }
@@ -2975,10 +3408,46 @@ async fn a_hidden_worker_replaced_on_its_item_is_never_resumed_after_a_restart()
     client.harness("a-harness");
     let (node_id, key) = hub.pair("the laptop");
     let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
-    let older = replaced_worker(&hub, &mut client, &mut node).await;
+    let (older, _) = replaced_worker(&hub, &mut client, &mut node).await;
     let (_client, mut node) = restarted(&mut hub, node, &node_id, &key).await;
     no_turn_of(&mut node, &older, Duration::from_millis(12_000)).await;
     assert!(!hub.log_text().contains("stopped at a limit before the restart are watched again"), "{}", hub.log_tail());
+}
+
+/// #60194: a worker replaced on its item, kept by its board watch, is woken
+/// by a post it watches for once its watch let it go, and stops at a limit
+/// on that wake. The fresh one was opened before that turn, and never had
+/// the wake: the older one is resumed with it, once, as the limit is over,
+/// the fresh one's turn running on untouched.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_replaced_worker_woken_by_its_board_watch_is_resumed_once_after_a_limit() {
+    const WAKE: &str = "Your board watch";
+    let scratch = Scratch::new("limit-watch-hidden-replaced-woken");
+    let hub = HubProcess::start(&scratch.dir, NEVER_HELD_SEATS);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (node_id, key) = hub.pair("the laptop");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
+    let (older, fresh) = replaced_worker(&hub, &mut client, &mut node).await;
+    let fresh_turn = client.thread(fresh.as_str()).0["turn"].clone();
+    assert!(fresh_turn.is_string(), "the fresh one runs");
+    wait("the older one let go", QUICK, || hub.log_text().contains(&format!("thread {older} no longer waits on a-harness's usage limit: a newer check-in stands in for it")).then_some(()));
+    let local = std::fs::read_to_string(hub.data.join("local.key")).expect("the hub's local key");
+    let mut seat = Client::connect(&hub.socket(), json!({ "kind": "seat", "thread": fresh, "key": local.trim() }));
+    seat.done("board.post", json!({ "channel": "dev/hub", "body": "The branch is rebased" }));
+    let woken = turn_of(&mut node, &older, QUICK).await;
+    assert!(woken.message.text.contains(WAKE), "{:?}", woken.message.text);
+    run(&mut node, &older, &woken, 3, failed(&quota("3 seconds"))).await;
+    // Only the older one is handed anything from here on.
+    let resumed = a_turn(&mut node, Duration::from_secs(20)).await;
+    assert_eq!(resumed.thread, older, "another thread was started");
+    assert!(resumed.message.text.contains(WAKE), "{:?}", resumed.message.text);
+    run(&mut node, &older, &resumed, 5, ended(TurnOutcome::Completed)).await;
+    completed_with_nothing_queued(&mut client, older.as_str());
+    assert!(no_turn(&mut node, Duration::from_millis(3_000)).await, "resumed twice, or another thread started");
+    assert_eq!(hub.log_text().matches(&format!("resuming thread {older} after its limit")).count(), 1, "{}", hub.log_tail());
+    let (row, _) = client.thread(fresh.as_str());
+    assert_eq!((&row["state"], &row["turn"]), (&json!("running"), &fresh_turn), "the fresh one's turn runs on: {row}");
 }
 
 /// Review 2 P2-1b: the hidden worker the hub opened for an item asks a
@@ -2989,8 +3458,6 @@ async fn a_hidden_worker_replaced_on_its_item_is_never_resumed_after_a_restart()
 /// first is resumed, with the answer where its harness never read it, else
 /// told to carry on; the hub restarted meanwhile (`restart`) or not.
 async fn resumed_on_its_answer(name: &str, end: TurnMark, restart: bool) {
-    const ANSWER: &str = "Keep both branches";
-    let persisted = matches!(end, TurnMark::Ended { prompt_persisted: true, .. });
     let scratch = Scratch::new(name);
     let mut hub = HubProcess::start(&scratch.dir, NEVER_HELD);
     let mut client = hub.client();
@@ -3001,39 +3468,69 @@ async fn resumed_on_its_answer(name: &str, end: TurnMark, restart: bool) {
     let item = client.done("item.file", json!({ "project": project, "title": "Rebase the branch" }))["output"]["item"].as_str().expect("the item's id").to_owned();
     let turn = a_turn(&mut node, QUICK).await;
     let older = turn.thread.clone();
-    let part = json!({ "id": "keep", "kind": "choice", "question": "Which to keep?", "required": true, "options": [{ "id": "a", "label": ANSWER, "consequence": "Both stay." }, { "id": "b", "label": "Drop the old one", "consequence": "It goes." }] });
-    let raised = client.done("ask.raise", json!({ "thread": older, "title": "Which branch stays?", "blocking": true, "parts": [part] }));
-    let ask = raised["output"]["ask"]["id"].as_str().expect("the ask's id").to_owned();
-    run(&mut node, &older, &turn, 1, ended(TurnOutcome::Completed)).await;
-    let asked = at_rest(&mut client, older.as_str());
+    let (ask, asked) = asks_and_rests(&mut client, &mut node, &turn).await;
     assert_eq!((&asked["origin"]["hidden"], &asked["origin"]["scope"]["item"]), (&json!(true), &json!(item)), "{asked}");
-    assert!(asked["state"] != "archived" && asked["last_turn"]["how"] == "completed", "kept by its ask: {asked}");
     client.done("item.stuck", json!({ "item": item, "reason": "The branch has conflicts" }));
     let fresh = a_turn(&mut node, QUICK).await;
     assert_ne!(fresh.thread, older, "a fresh worker");
     run(&mut node, &fresh.thread, &fresh, 1, ended(TurnOutcome::Completed)).await;
     let done = at_rest(&mut client, fresh.thread.as_str());
     assert_eq!((&done["origin"]["scope"], &done["state"]), (&asked["origin"]["scope"], &json!("archived")), "of the same item, and finished: {done}");
+    answered_stopped_and_resumed(&mut hub, client, node, (&node_id, &key), &older, &ask, end, restart).await;
+}
+
+/// The label of the answer [`asks_and_rests`]'s question is given.
+const ANSWER: &str = "Keep both branches";
+
+/// `thread` asks which to keep, as `title`, blocking it or not: the ask.
+fn asks(client: &mut Client, thread: &str, title: &str, blocking: bool) -> String {
+    let part = json!({ "id": "keep", "kind": "choice", "question": "Which to keep?", "required": true, "options": [{ "id": "a", "label": ANSWER, "consequence": "Both stay." }, { "id": "b", "label": "Drop the old one", "consequence": "It goes." }] });
+    let raised = client.done("ask.raise", json!({ "thread": thread, "title": title, "blocking": blocking, "parts": [part] }));
+    raised["output"]["ask"]["id"].as_str().expect("the ask's id").to_owned()
+}
+
+/// The owner answers `ask` with [`ANSWER`].
+fn answers(client: &mut Client, ask: &str) {
     client.done("ask.answer", json!({ "ask": ask, "part": "keep", "value": { "kind": "chosen", "options": ["a"] }, "through": "the app" }));
-    let told = turn_of(&mut node, &older, QUICK).await;
+}
+
+/// In `turn`, its first, a hidden thread asks a blocking question and rests,
+/// kept by it: the ask, and its row.
+async fn asks_and_rests(client: &mut Client, node: &mut StandIn, turn: &StartTurn) -> (String, serde_json::Value) {
+    let ask = asks(client, turn.thread.as_str(), "Which branch stays?", true);
+    run(node, &turn.thread, turn, 1, ended(TurnOutcome::Completed)).await;
+    let asked = at_rest(client, turn.thread.as_str());
+    assert!(asked["state"] != "archived" && asked["last_turn"]["how"] == "completed", "kept by its ask: {asked}");
+    (ask, asked)
+}
+
+/// `ask` of `older` answered, `older` runs on the answer and stops at a
+/// limit with `end`; it is resumed with it, or told to carry on where its
+/// session has it, by its watch, once, the hub restarted meanwhile
+/// (`restart`) or not.
+#[allow(clippy::too_many_arguments)]
+async fn answered_stopped_and_resumed(hub: &mut HubProcess, mut client: Client, mut node: StandIn, (node_id, key): (&str, &str), older: &ThreadId, ask: &str, end: TurnMark, restart: bool) {
+    let persisted = matches!(end, TurnMark::Ended { prompt_persisted: true, .. });
+    answers(&mut client, ask);
+    let told = turn_of(&mut node, older, QUICK).await;
     assert!(told.message.text.contains(ANSWER), "{:?}", told.message.text);
-    run(&mut node, &older, &told, 3, end).await;
+    run(&mut node, older, &told, 3, end).await;
     let row = at_rest(&mut client, older.as_str());
     assert!(row["last_turn"]["how"] == "failed" && nothing_queued(&row) == persisted, "{row}");
     if restart {
         drop(client);
-        (client, node) = restarted(&mut hub, node, &node_id, &key).await;
+        (client, node) = restarted(hub, node, node_id, key).await;
     }
-    let resumed = turn_of(&mut node, &older, Duration::from_secs(20)).await;
+    let resumed = turn_of(&mut node, older, Duration::from_secs(20)).await;
     assert_eq!((resumed.message.text.contains(ANSWER), resumed.message.text.contains(CARRY_ON)), (!persisted, persisted), "{:?}", resumed.message.text);
     // Resumed by its watch. One not watched again is let run as soon as its
     // node is back, into the limit it stopped at.
     let resumes = format!("resuming thread {older} after its limit");
     assert!(hub.log_text().contains(&resumes), "{}", hub.log_tail());
     assert_eq!(hub.log_text().contains("1 threads stopped at a limit before the restart are watched again"), restart, "{}", hub.log_tail());
-    run(&mut node, &older, &resumed, 5, ended(TurnOutcome::Completed)).await;
+    run(&mut node, older, &resumed, 5, ended(TurnOutcome::Completed)).await;
     completed_with_nothing_queued(&mut client, older.as_str());
-    no_turn_of(&mut node, &older, Duration::from_millis(2_500)).await;
+    no_turn_of(&mut node, older, Duration::from_millis(2_500)).await;
 }
 
 /// [`resumed_on_its_answer`], the answer never read: put back in its queue.
@@ -3058,6 +3555,54 @@ async fn a_restart_resumes_a_hidden_worker_with_its_unread_answer() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_restart_resumes_a_hidden_worker_with_its_answer_persisted() {
     resumed_on_its_answer("limit-watch-hidden-answer-persisted-restart", failed_persisted(&quota("8 seconds")), true).await;
+}
+
+/// #60194: a project's check-in asks a blocking question and rests, and a
+/// newer check-in opens meanwhile. The question answered since, the first
+/// runs on the answer and stops at a limit with `end`: the newer one never
+/// had that answer, so the first is resumed, as an item's worker is
+/// ([`resumed_on_its_answer`]). One whose last turn ended before the newer
+/// one opened is still superseded
+/// ([`a_superseded_check_in_whose_prompt_was_persisted_is_never_resumed`]).
+async fn check_in_resumed_on_its_answer(name: &str, end: TurnMark, restart: bool) {
+    let scratch = Scratch::new(name);
+    let mut hub = HubProcess::start(&scratch.dir, NEVER_HELD);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (node_id, key) = hub.pair("the laptop");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
+    let (project, _) = client.project_with("Links", json!({ "harness": "a-harness", "asks_first": "nothing", "at_once": 8 }));
+    let older = client.created("thread.create", json!({ "title": "Check-in", "project": project, "harness": "a-harness" }));
+    hidden(&hub, &older, None);
+    let older = thread_id(&older);
+    client.done("thread.send", json!({ "thread": older, "text": ASKED }));
+    let turn = turn_of(&mut node, &older, QUICK).await;
+    let (ask, asked) = asks_and_rests(&mut client, &mut node, &turn).await;
+    assert_eq!(asked["origin"]["hidden"], json!(true), "{asked}");
+    let newer = client.created("thread.create", json!({ "title": "Check-in", "project": project, "harness": "a-harness" }));
+    hidden(&hub, &newer, None);
+    assert!(newer.as_str() > older.as_str());
+    answered_stopped_and_resumed(&mut hub, client, node, (&node_id, &key), &older, &ask, end, restart).await;
+    assert!(!hub.log_text().contains("a newer check-in stands in for it"), "{}", hub.log_tail());
+}
+
+/// [`check_in_resumed_on_its_answer`], the answer never read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_check_in_stopped_on_an_unread_answer_is_resumed_with_it() {
+    check_in_resumed_on_its_answer("limit-watch-check-in-answer-unread", failed(&quota("8 seconds")), false).await;
+}
+
+/// [`check_in_resumed_on_its_answer`], the answer in its session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_check_in_stopped_with_its_answer_persisted_is_resumed() {
+    check_in_resumed_on_its_answer("limit-watch-check-in-answer-persisted", failed_persisted(&quota("8 seconds")), false).await;
+}
+
+/// [`check_in_resumed_on_its_answer`], the answer never read, the hub
+/// restarted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restart_resumes_a_check_in_with_its_unread_answer() {
+    check_in_resumed_on_its_answer("limit-watch-check-in-answer-unread-restart", failed(&quota("8 seconds")), true).await;
 }
 
 /// Review 1 P2-2: a hidden thread's turn writes, then its provider faults,

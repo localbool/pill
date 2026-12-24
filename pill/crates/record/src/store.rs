@@ -1882,6 +1882,26 @@ impl SqliteStore {
         Ok(ctx::list::<Thread>(&self.conn, "project = ? AND id > ?", &[Sql::Text(project.to_string()), Sql::Text(thread.to_string())])?)
     }
 
+    /// The threads of `scope` in `project` made after `thread`, archived ones
+    /// too (a newer worker that ran and was archived stands in for an older
+    /// one all the same): an item's or an outcome's read through the index on
+    /// the scope they name, never the project's other threads. The project's
+    /// own check-ins name no item nor outcome (nor any scope, opened before
+    /// scopes): read with its other threads made after
+    /// ([`SqliteStore::threads_of_after`]).
+    pub fn threads_of_scope_after(&self, project: &ProjectId, scope: &ReactionScope, thread: &ThreadId) -> Result<Vec<Thread>, StoreError> {
+        let named = match scope {
+            ReactionScope::Item { item } => item.to_string(),
+            ReactionScope::Outcome { outcome } => outcome.to_string(),
+            ReactionScope::Project { .. } => return self.threads_of_after(project, thread),
+        };
+        Ok(ctx::list::<Thread>(
+            &self.conn,
+            &format!("{} = ? AND project = ? AND id > ?", schema::THREAD_SCOPE_ID),
+            &[Sql::Text(named), Sql::Text(project.to_string()), Sql::Text(thread.to_string())],
+        )?)
+    }
+
     /// A routine's newest run, missed ones too: whether a slot it could not
     /// run is already said missed, for the same reason.
     pub fn newest_run_of(&self, routine: &RoutineId) -> Result<Option<Run>, StoreError> {
@@ -1929,6 +1949,22 @@ impl SqliteStore {
     /// A thread's asks, open, answered or withdrawn.
     pub fn all_asks_of_thread(&self, thread: &ThreadId) -> Result<Vec<Ask>, StoreError> {
         Ok(ctx::list::<Ask>(&self.conn, "thread = ?", &[Sql::Text(thread.to_string())])?)
+    }
+
+    /// The thread that asked `ask` and when it was last told an answer to
+    /// it: none where it was told none (still open, withdrawn, an answer its
+    /// own node hands it), or the ask is no thread's.
+    pub fn answer_told(&self, ask: &AskId) -> Result<Option<(ThreadId, Millis)>, StoreError> {
+        let Some(ask) = self.find::<Ask>(ask.as_str())? else { return Ok(None) };
+        let at = reduce::ask::answer_told_at(&ask);
+        Ok(ask.thread.zip(at))
+    }
+
+    /// Whether `thread` was told an answer to an ask of its own at or after
+    /// `since`.
+    pub fn answered_since(&self, thread: &ThreadId, since: Millis) -> Result<bool, StoreError> {
+        let asks = ctx::list::<Ask>(&self.conn, schema::ASKS_OF_THREAD_ANSWERED_SINCE, &[Sql::Text(thread.to_string()), Sql::Integer(since)])?;
+        Ok(asks.iter().filter_map(reduce::ask::answer_told_at).any(|at| at >= since))
     }
 
     /// The notes on a page, on any version, oldest first.

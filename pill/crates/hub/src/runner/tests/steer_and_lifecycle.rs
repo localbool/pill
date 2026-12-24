@@ -697,6 +697,8 @@ fn the_stale_sweep_takes_only_a_stranded_thread_whose_last_change_it_has_heard_o
     // line queued behind it.
     let sandbox_parked = IdleHolds { refused: Some("ci-1"), sandbox_parked: Some("ci-1"), ..IdleHolds::default() };
     assert_eq!(classify(&check_in, &sandbox_parked), IdleSweep::Skip, "a check-in parked for its sandbox is never lifted as wedging");
+    let fenced = IdleHolds { refused: Some("ci-1"), fenced_refused: Some("ci-1"), ..IdleHolds::default() };
+    assert_eq!(classify(&check_in, &fenced), IdleSweep::Skip, "its worker's fence left it queued");
     let stale_park = IdleHolds { refused: Some("ci-1"), sandbox_parked: Some("ci-0"), ..IdleHolds::default() };
     assert_eq!(classify(&check_in, &stale_park), rescue("ci-1", now - 60_000), "only the park of the head it refused counts");
     // Nor one behind a cut turn still to be taken up, in a sandbox or on a
@@ -1962,10 +1964,19 @@ fn a_discussion_taken_after_its_first_turn_is_told_the_whole_pulse_next() {
     assert!(delta.starts_with("[Project pulse delta] ") && delta.contains(&rule), "{delta}");
 }
 
-/// A project check-in that a newer one stands in for is never resumed
-/// nor watched again after a limit or an outage, even once the newer
-/// ran and was archived (Slice 1's held, failed check-ins); the newest
-/// is. Other threads are never superseded.
+/// `row`, its last turn stopped at a limit at `at`.
+fn stopped_at(mut row: Thread, at: Millis) -> Thread {
+    let turn = pill_proto::TurnId::parse("trn_01M97WB894DPXTHJX8MZNCYCZY").unwrap();
+    row.last_turn = Some(pill_proto::TurnOver { turn, how: HowEnded::Failed, reason: Some("429 Too Many Requests".into()), at });
+    row
+}
+
+/// A project check-in that a newer one opened since its last turn ended
+/// stands in for is never resumed nor watched again after a limit or an
+/// outage, even once the newer ran and was archived (Slice 1's held, failed
+/// check-ins); the newest is. Nor is one superseded that ran since the newer
+/// one opened, on an answer it was blocked on: that answer is its alone
+/// (#60194). Other threads are never superseded.
 #[test]
 fn an_older_check_in_a_newer_one_stands_in_for_is_superseded() {
     let mut w = HiveWorld::new();
@@ -1974,12 +1985,25 @@ fn an_older_check_in_a_newer_one_stands_in_for_is_superseded() {
     let newer = hive_role_thread(&mut w, pill_proto::HIVE_CHECK_IN, origin(), None);
     assert!(newer.as_str() > older.as_str());
     let rows = |w: &HiveWorld| w.store.all::<Thread>().unwrap();
-    let row = |rows: &[Thread], id: &ThreadId| rows.iter().find(|row| &row.id == id).cloned().unwrap();
+    // Each stopped as the newer one opened, or before.
+    let row = |rows: &[Thread], id: &ThreadId| stopped_at(rows.iter().find(|row| &row.id == id).cloned().unwrap(), newer.made_at());
     let all = rows(&w);
     let newest = newest_check_ins(&all);
     assert!(superseded_check_in(&row(&all, &older), &newest));
     assert!(!superseded_check_in(&row(&all, &newer), &newest));
     assert!(!superseded_check_in(&row(&all, &w.talk), &newest), "a Discussion is no check-in");
+    // Blocked on an ask as the newer one opened, it ran on the answer since:
+    // unread, put back in its queue, or in its session, nothing queued.
+    let mut answered = stopped_at(row(&all, &older), newer.made_at() + 1);
+    assert!(!superseded_check_in(&answered, &newest), "its answer in its session");
+    answered.queued = vec![queued("failed-told:1", Actor::Hub, None)];
+    assert!(!superseded_check_in(&answered, &newest), "its answer unread");
+    // A message someone sent it is no newer check-in's to take.
+    let mut asked = row(&all, &older);
+    asked.queued = vec![queued("told:1", Actor::Hub, None)];
+    assert!(superseded_check_in(&asked, &newest), "the hub's own message goes to the newer one");
+    asked.queued.push(queued("m1", Actor::Thread { thread: w.talk.clone() }, None));
+    assert!(!superseded_check_in(&asked, &newest), "kept for a peer's message");
     w.send(w.me.clone(), Command::ThreadArchive(serde_json::from_value(serde_json::json!({ "thread": newer })).unwrap())).unwrap();
     let all = rows(&w);
     assert!(superseded_check_in(&row(&all, &older), &newest_check_ins(&all)), "a newer one that ran and was archived stands in for it all the same");
@@ -3017,10 +3041,11 @@ fn a_check_ins_supersession_reads_only_its_projects_newer_threads() {
     let older = hive_role_thread(&mut w, pill_proto::HIVE_CHECK_IN, origin(), None);
     let newer = hive_role_thread(&mut w, pill_proto::HIVE_CHECK_IN, origin(), None);
     let narrow = |store: &SqliteStore, row: &Thread| {
-        let after = row.project.as_ref().map(|project| store.threads_of_after(project, &row.id).unwrap()).unwrap_or_default();
+        let after = worker_scope(row).map(|(project, scope)| store.threads_of_scope_after(&project, &scope, &row.id).unwrap()).unwrap_or_default();
         superseded_check_in(row, &newest_check_ins(&after))
     };
-    let all = w.store.all::<Thread>().unwrap();
+    let every = |store: &SqliteStore| -> Vec<Thread> { store.all::<Thread>().unwrap().into_iter().map(|row| stopped_at(row, newer.made_at())).collect() };
+    let all = every(&w.store);
     for row in &all {
         assert_eq!(narrow(&w.store, row), superseded_check_in(row, &newest_check_ins(&all)), "{}", row.id);
     }
@@ -3028,7 +3053,7 @@ fn a_check_ins_supersession_reads_only_its_projects_newer_threads() {
     assert!(narrow(&w.store, &find(&older)));
     assert!(!narrow(&w.store, &find(&newer)));
     w.send(w.me.clone(), Command::ThreadArchive(serde_json::from_value(serde_json::json!({ "thread": newer })).unwrap())).unwrap();
-    let all = w.store.all::<Thread>().unwrap();
+    let all = every(&w.store);
     for row in &all {
         assert_eq!(narrow(&w.store, row), superseded_check_in(row, &newest_check_ins(&all)), "{} once the newer is archived", row.id);
     }

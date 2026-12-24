@@ -722,7 +722,11 @@ impl Runner {
         let back = crate::peer_entries::CameBack { asker: &thread, question: &question, by: &by, answered, text: &text, queued, delivered: delivered || self_cancelled, waited, at };
         self.tools.peer_entries().came_back(back).await;
         if queued {
-            self.unrefuse(&thread);
+            // No answer came: nobody wrote to it, so a failed message its
+            // fence left queued stays held.
+            if answered || !self.fence_holds(&thread) {
+                self.unrefuse(&thread);
+            }
             self.want(&thread).await;
             return;
         }

@@ -154,12 +154,12 @@ fn a_step_moves_at_least_one_and_stops_at_its_most_or_its_budget() {
     assert_eq!(line, format!("pill-hub: slow reconcile step: thread={id} elapsed_ms={}", SLOW_DISPATCH_MS + 1));
 }
 
-/// A limit watch's drain learns whether a check-in it wakes is superseded
-/// from that check-in's own project alone, read from its oldest check-in
-/// on: the same answer as a read of every thread, never a read of any
-/// other project, and no read at all where it wakes no check-in.
+/// A limit watch's drain learns whether a check-in or a worker it wakes is
+/// superseded from its own scope alone, read from the oldest it wakes on:
+/// the same answer as a read of every thread, never a read of any other
+/// scope or project, and no read at all where it wakes no such thread.
 #[test]
-fn a_drain_reads_only_the_projects_of_the_check_ins_it_wakes() {
+fn a_drain_reads_only_the_scopes_of_the_check_ins_it_wakes() {
     use pill_proto::command::ProjectCreate;
     let mut w = HiveWorld::new();
     let hidden = || pill_proto::ThreadOrigin::Hub { why: pill_proto::HIVE_CHECK_IN.into(), hidden: true, scope: None };
@@ -172,41 +172,69 @@ fn a_drain_reads_only_the_projects_of_the_check_ins_it_wakes() {
     let older = plain_thread(&mut w, Some(p.clone()), "Check-in", Some(hidden()));
     let newer = plain_thread(&mut w, Some(p.clone()), "Check-in", Some(hidden()));
     let worker = plain_thread(&mut w, Some(p.clone()), "Worker", None);
+    // Hidden workers of two items: two woken of the first, one of the other.
+    let item = |n: u32| pill_proto::ReactionScope::Item { item: pill_proto::ItemId::parse(&format!("itm_01JD000000000000000000{n:04}")).unwrap() };
+    let on = |scope: pill_proto::ReactionScope| pill_proto::ThreadOrigin::Hub { why: pill_proto::HIVE_CHECK_IN.into(), hidden: true, scope: Some(scope) };
+    let first_of_item = plain_thread(&mut w, Some(p.clone()), "Worker", Some(on(item(1))));
+    let second_of_item = plain_thread(&mut w, Some(p.clone()), "Worker", Some(on(item(1))));
+    let of_other = plain_thread(&mut w, Some(p.clone()), "Worker", Some(on(item(2))));
+    let fresh_of_item = plain_thread(&mut w, Some(p.clone()), "Worker", Some(on(item(1))));
     let lone = plain_thread(&mut w, Some(ops.clone()), "Check-in", Some(hidden()));
     // Another project's check-ins, none of them woken: never read.
     plain_thread(&mut w, Some(quiet.clone()), "Check-in", Some(hidden()));
     plain_thread(&mut w, Some(quiet.clone()), "Check-in", Some(hidden()));
-    // The newer check-in ran and was archived: it stands in all the same.
-    let me = w.me.clone();
-    w.send(me, Command::ThreadArchive(serde_json::from_value(serde_json::json!({ "thread": newer })).unwrap())).unwrap();
-    assert_eq!(w.row(&newer).state, ThreadState::Archived);
+    // The newer check-in and the item's fresh worker ran and were archived:
+    // they stand in all the same.
+    for gone in [&newer, &fresh_of_item] {
+        let me = w.me.clone();
+        w.send(me, Command::ThreadArchive(serde_json::from_value(serde_json::json!({ "thread": gone })).unwrap())).unwrap();
+        assert_eq!(w.row(gone).state, ThreadState::Archived);
+    }
 
     let every = w.store.all::<Thread>().unwrap();
     let full = newest_check_ins(&every);
-    let woken = [w.row(&older), w.row(&worker), w.row(&lone)];
-    let mut read: Vec<pill_proto::ProjectId> = Vec::new();
-    let newest = newest_check_ins_among(woken.iter(), |project, after| {
-        read.push(project.clone());
-        w.store.threads_of_after(project, after)
+    // Each stopped before any newer one of its scope was opened.
+    let woken = [&older, &worker, &lone, &second_of_item, &first_of_item, &of_other].map(|id| {
+        let mut row = w.row(id);
+        let turn = pill_proto::TurnId::parse("trn_01M97WB894DPXTHJX8MZNCYCZY").unwrap();
+        row.last_turn = Some(pill_proto::TurnOver { turn, how: HowEnded::Failed, reason: Some("429 Too Many Requests".into()), at: id.made_at() });
+        row
+    });
+    let mut read: Vec<(WorkerScope, ThreadId)> = Vec::new();
+    let mut found: Vec<ThreadId> = Vec::new();
+    let newest = newest_check_ins_among(woken.iter(), |project, scope, after| {
+        read.push(((project.clone(), scope.clone()), after.clone()));
+        let rows = w.store.threads_of_scope_after(project, scope, after)?;
+        if !matches!(scope, pill_proto::ReactionScope::Project { .. }) {
+            found.extend(rows.iter().map(|row| row.id.clone()));
+        }
+        Ok::<_, StoreError>(rows)
     })
     .unwrap();
     read.sort();
-    let mut wanted = vec![p.clone(), ops.clone()];
+    let whole = |project: &pill_proto::ProjectId| (project.clone(), pill_proto::ReactionScope::Project { project: project.clone() });
+    let mut wanted = vec![(whole(&p), older.clone()), (whole(&ops), lone.clone()), ((p.clone(), item(1)), first_of_item.clone()), ((p.clone(), item(2)), of_other.clone())];
     wanted.sort();
-    assert_eq!(read, wanted, "each woken check-in's project once, never another's");
-    assert!(!read.contains(&quiet));
+    assert_eq!(read, wanted, "each woken scope once, from its oldest woken, never another's");
+    assert!(!read.iter().any(|((project, _), _)| project == &quiet));
+    found.sort();
+    let mut after_first = vec![second_of_item.clone(), fresh_of_item.clone()];
+    after_first.sort();
+    assert_eq!(found, after_first, "an item's own workers alone, none of the project's other threads");
     for row in &woken {
         assert_eq!(superseded_check_in(row, &newest), superseded_check_in(row, &full), "{} reads as a read of every thread does", row.id);
     }
     let of = |id: &ThreadId| worker_scope(&w.row(id)).expect("a check-in");
     assert_eq!(newest.get(&of(&older)), full.get(&of(&older)));
     assert_eq!(newest.get(&of(&lone)), Some(&lone));
-    assert!(!superseded_check_in(&w.row(&lone), &newest), "the only check-in of its project");
-    assert_eq!(superseded_check_in(&w.row(&older), &newest), newer.as_str() > older.as_str());
+    assert!(!superseded_check_in(&woken[2], &newest), "the only check-in of its project");
+    assert!(newer > older && superseded_check_in(&woken[0], &newest));
+    assert!(superseded_check_in(&woken[3], &newest) && superseded_check_in(&woken[4], &newest), "the fresh one of their item stands in for both");
+    assert!(!superseded_check_in(&woken[5], &newest), "the only worker of its item");
 
     // Nothing a check-in: nothing read.
     let mut asked = 0;
-    let none = newest_check_ins_among([w.row(&worker)].iter(), |_, _| {
+    let none = newest_check_ins_among([w.row(&worker)].iter(), |_, _, _| {
         asked += 1;
         Ok::<_, StoreError>(Vec::new())
     })

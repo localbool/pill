@@ -288,6 +288,13 @@ pub(crate) const ASK_PROJECT_STATE_REV: &str = "json_extract(body, '$.project'),
 /// or dropped, the answers that reach it).
 pub(crate) const OPEN_ASKS_OF_ITEM: &str = "item = ? AND +state = 'open'";
 
+/// A thread's answered asks with a part answered at or after a time, read
+/// through the asks' index on their thread and state
+/// (`store::answered_since`): only those are decoded, however many it had
+/// answered before.
+pub(crate) const ASKS_OF_THREAD_ANSWERED_SINCE: &str =
+    "thread = ? AND state = 'answered' AND EXISTS (SELECT 1 FROM json_each(body, '$.parts') WHERE json_extract(value, '$.answer.at') >= ?)";
+
 /// How many messages wait in a thread's queue (0 with none: `queued` is
 /// always written), indexed: the threads whose queue may carry a board
 /// message's wake (`board::QUEUE_CARRIES_POST`, read on every edit or
@@ -1672,6 +1679,11 @@ mod tests {
         let about = format!("SELECT body FROM {name} WHERE gone = 0 AND ({OPEN_ASKS_OF_ITEM})");
         let read = plan(&conn, &about);
         assert!(read.contains(&format!("USING INDEX {name}_i{n} (item=?)")), "{about}: {read}");
+        // A thread's asks answered since its last turn (`answered_since`).
+        let n = indexes(RowKind::Ask).iter().position(|i| *i == "thread, state").expect("an index on the ask's thread, then its state");
+        let since = format!("SELECT body FROM {name} WHERE gone = 0 AND ({ASKS_OF_THREAD_ANSWERED_SINCE})");
+        let read = plan(&conn, &since);
+        assert!(read.contains(&format!("USING INDEX {name}_i{n} (thread=? AND state=?)")), "{since}: {read}");
         // `check_in::answered_rev`, with its parameters written in.
         let last = format!(
             "SELECT MAX(rev) FROM events WHERE row_kind = '{}' AND row_id = 'ask_x' AND kind = '{}'",
@@ -1734,6 +1746,23 @@ mod tests {
         let sql = format!("SELECT body FROM {name} WHERE gone = 0 AND (project = 'p' AND id > 'thr_')");
         let read = plan(&conn, &sql);
         assert!(read.contains(&format!("USING INDEX {name}_i{n}")), "{sql}: {read}");
+        assert!(full_scans(&conn, &sql).is_empty(), "{sql}: {read}");
+    }
+
+    /// An item's or an outcome's hidden workers made after one, archived or
+    /// not (`threads_of_scope_after`, read when one stopped at a limit is due
+    /// to be resumed), are found through the index on the scope they name,
+    /// never by reading every thread, nor every thread of the project.
+    #[test]
+    fn a_scopes_threads_after_one_are_found_through_the_scope_index() {
+        let conn = Connection::open_in_memory().unwrap();
+        create(&conn).unwrap();
+        let name = table(RowKind::Thread);
+        // The same text `ctx::list` makes.
+        let sql = format!("SELECT body FROM {name} WHERE gone = 0 AND ({THREAD_SCOPE_ID} = 'itm_x' AND project = 'prj_x' AND id > 'thr_')");
+        let read = plan(&conn, &sql);
+        assert_eq!(name, "r_thread");
+        assert!(read.contains("USING INDEX r_thread_j0"), "{sql}: {read}");
         assert!(full_scans(&conn, &sql).is_empty(), "{sql}: {read}");
     }
 
