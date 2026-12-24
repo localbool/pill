@@ -240,7 +240,8 @@ pub async fn find_async(setup: &HarnessSetup) -> Option<PathBuf> {
 
 /// Variables every version command runs with: asking a harness its version
 /// never has it update itself (Muse's launcher checks for an update when
-/// it runs; others look on start). Its home and the rest are the node's own.
+/// it runs; others look on start). Its XDG folders are throwaway ones
+/// ([`ProbeFolders`]); its home and the rest are the node's own.
 pub(crate) const PROBE_NO_AUTO_UPDATE_ENV: &[(&str, &str)] = &[
     ("MUSE_NO_AUTO_UPDATE", "1"),
     ("OPENCODE_DISABLE_AUTOUPDATE", "1"),
@@ -248,6 +249,99 @@ pub(crate) const PROBE_NO_AUTO_UPDATE_ENV: &[(&str, &str)] = &[
     ("DISABLE_AUTOUPDATER", "1"),
     ("DO_NOT_TRACK", "1"),
 ];
+
+/// The person's folders a version command is given stand-ins for
+/// ([`ProbeFolders`]), each with its name there.
+const PROBE_XDG: [(&str, &str); 4] = [("XDG_CONFIG_HOME", "config"), ("XDG_CACHE_HOME", "cache"), ("XDG_DATA_HOME", "data"), ("XDG_STATE_HOME", "state")];
+
+/// Throwaway XDG folders a version command runs with, removed once this is
+/// dropped: some harnesses make their folders whatever they are asked
+/// (OpenCode 2 makes its config, cache, data and state folders, and a log, on
+/// `--version`), and asking a version leaves nothing in the person's own.
+///
+/// `HOME` stays the person's: on macOS their Keychain is found through it,
+/// and version managers (Volta, asdf) find what a shim of theirs runs there.
+/// Others (mise, aqua, proto, DotSlash) find it in their XDG folders, so they
+/// are told where those are ([`manager_folders`]). Not for a sign-in check ([`signed_in`]), which reads
+/// what the harness keeps.
+pub(crate) struct ProbeFolders {
+    env: Vec<(&'static str, PathBuf)>,
+    _made: Option<crate::harness_install::TmpGuard>,
+}
+
+impl ProbeFolders {
+    /// Made in the system's temporary folder. Where they cannot be, the
+    /// command runs with the folders it has: a harness that is installed is
+    /// never said not to be for want of them.
+    pub(crate) fn new() -> ProbeFolders {
+        let root = std::env::temp_dir().join(format!("pill-version-{}-{}", std::process::id(), uuid::Uuid::new_v4().simple()));
+        ProbeFolders::at(root)
+    }
+
+    /// [`ProbeFolders::new`], in the new folder `root`.
+    fn at(root: PathBuf) -> ProbeFolders {
+        if let Err(err) = own_folder(&root) {
+            tracing::warn!(folder = %root.display(), error = %err, "no throwaway folders for a version command: it runs with the person's");
+            return ProbeFolders { env: Vec::new(), _made: None };
+        }
+        let made = crate::harness_install::TmpGuard::new(root.clone());
+        let mut env = manager_folders(&|name| std::env::var_os(name), std::env::home_dir());
+        // aqua's variable goes before a root its own settings name: told one
+        // that is not there, it would install the harness again in it.
+        env.retain(|(name, folder)| *name != "AQUA_ROOT_DIR" || folder.is_dir());
+        for (name, under) in PROBE_XDG {
+            let folder = root.join(under);
+            if let Err(err) = std::fs::create_dir(&folder) {
+                tracing::warn!(folder = %folder.display(), error = %err, "no throwaway folders for a version command: it runs with the person's");
+                return ProbeFolders { env: Vec::new(), _made: Some(made) };
+            }
+            env.push((name, folder));
+        }
+        ProbeFolders { env, _made: Some(made) }
+    }
+
+    /// The variables the command is given.
+    pub(crate) fn env(&self) -> impl Iterator<Item = (&'static str, &Path)> {
+        self.env.iter().map(|(name, folder)| (*name, folder.as_path()))
+    }
+}
+
+/// A new folder no other user of the machine reads or writes.
+fn own_folder(at: &Path) -> std::io::Result<()> {
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut folder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700);
+    folder.create(at)
+}
+
+/// Where the version managers that look in XDG folders keep what a shim of
+/// theirs runs, for one run with other XDG folders: it says the harness is not
+/// installed otherwise (mise), or downloads it again each time (aqua,
+/// DotSlash). One its own variable names already is left to it. mise's cache
+/// is not named: it makes another. A root only aqua's `config.yaml` names has
+/// no variable, so a harness in one is still downloaded again.
+fn manager_folders(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, home: Option<PathBuf>) -> Vec<(&'static str, PathBuf)> {
+    let set = |name: &str| var(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+    let under_home = |at: &str| home.as_ref().map(|home| home.join(at));
+    let usual_data = || if cfg!(windows) { set("LOCALAPPDATA").or_else(|| under_home("AppData/Local")) } else { under_home(".local/share") };
+    let data = set("XDG_DATA_HOME").or_else(usual_data);
+    // DotSlash's cache follows XDG on Linux and the BSDs alone.
+    let cache = if cfg!(any(windows, target_os = "macos")) { None } else { set("XDG_CACHE_HOME").or_else(|| under_home(".cache")) };
+    let within = |folder: Option<PathBuf>, name: &str| folder.map(|folder| folder.join(name));
+    [
+        ("MISE_DATA_DIR", within(data.clone(), "mise")),
+        ("MISE_CONFIG_DIR", within(set("XDG_CONFIG_HOME").or_else(|| under_home(".config")), "mise")),
+        ("MISE_STATE_DIR", within(set("XDG_STATE_HOME").or_else(|| under_home(".local/state")), "mise")),
+        ("AQUA_ROOT_DIR", within(data, "aquaproj-aqua")),
+        ("PROTO_HOME", within(set("XDG_DATA_HOME"), "proto").or_else(|| under_home(".proto"))),
+        ("DOTSLASH_CACHE", within(cache, "dotslash")),
+    ]
+    .into_iter()
+    .filter(|(name, _)| set(name).is_none())
+    .filter_map(|(name, folder)| Some((name, folder?)))
+    .collect()
+}
 
 /// How long what a harness said its version is ([`probe_version`]) is kept
 /// while its file is the same. A launcher (Muse's, a Volta shim) stays the
@@ -306,7 +400,9 @@ fn said_version_within(path: &Path, setup: &HarnessSetup, wait: Duration) -> Opt
     if let Some((_, known)) = said.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key) {
         return known.clone();
     }
-    let spec = LaunchSpec::new(path).args(&setup.version).envs(PROBE_NO_AUTO_UPDATE_ENV.iter().copied()).stdin(StdioSpec::Null).stdout(StdioSpec::Piped).stderr(StdioSpec::Piped);
+    // Before the tree, so dropped after it: nothing runs in them by then.
+    let folders = ProbeFolders::new();
+    let spec = LaunchSpec::new(path).args(&setup.version).envs(PROBE_NO_AUTO_UPDATE_ENV.iter().copied()).envs(folders.env()).stdin(StdioSpec::Null).stdout(StdioSpec::Piped).stderr(StdioSpec::Piped);
     // A tree of its own, as [`asked`] runs one: what a launcher starts (an
     // install on its first `--version`) ends with it.
     let mut tree = crate::process::spawn_tree(spec).ok()?;
@@ -426,7 +522,8 @@ async fn version_of(path: &Path, setup: &HarnessSetup) -> Result<String, String>
 
 /// [`version_of`], waited for at most `wait`.
 async fn version_within(path: &Path, setup: &HarnessSetup, wait: Duration) -> Result<String, String> {
-    let command = LaunchSpec::new(path).args(&setup.version).envs(PROBE_NO_AUTO_UPDATE_ENV.iter().copied());
+    let folders = ProbeFolders::new();
+    let command = LaunchSpec::new(path).args(&setup.version).envs(PROBE_NO_AUTO_UPDATE_ENV.iter().copied()).envs(folders.env());
     let output = match asked(command, wait).await {
         Ok(output) => output,
         Err(Unsaid::Failed(err)) => return Err(format!("{}: {err}", path.display())),
@@ -1104,6 +1201,71 @@ mod tests {
         assert_eq!(probe_version(&setup, SAYS_WITHIN).await.as_deref(), Some("v1 1 1 true 1 1"));
         assert_eq!(said_version(Path::new(&setup.command), &setup).as_deref(), Some("v1 1 1 true 1 1"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A version is asked with throwaway XDG folders, gone after, and the
+    /// person's own `HOME`; a sign-in check with the folders it has.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_version_is_asked_with_throwaway_xdg_folders_and_the_persons_home() {
+        let xdg = "$XDG_CONFIG_HOME|$XDG_CACHE_HOME|$XDG_DATA_HOME|$XDG_STATE_HOME";
+        let (dir, setup) = launcher("folders", &format!("for at in \"$XDG_CONFIG_HOME\" \"$XDG_CACHE_HOME\" \"$XDG_DATA_HOME\" \"$XDG_STATE_HOME\"; do mkdir \"$at/made\" || exit 1; done\necho \"$HOME|{xdg}\""));
+        let path = Path::new(&setup.command);
+        let home = std::env::var("HOME").unwrap_or_default();
+        for said in [version_within(path, &setup, SAYS_WITHIN).await.unwrap(), said_version(path, &setup).unwrap()] {
+            let said: Vec<&str> = said.split('|').collect();
+            assert_eq!(said[0], home, "never another home");
+            assert_eq!(said.len(), 5, "{said:?}");
+            for folder in &said[1..] {
+                assert!(Path::new(folder).starts_with(std::env::temp_dir()), "{folder}");
+                assert!(!Path::new(folder).parent().unwrap().exists(), "{folder} is left");
+            }
+        }
+        let own = PROBE_XDG.map(|(name, _)| std::env::var(name).unwrap_or_default()).join("|");
+        let _ = std::fs::remove_dir_all(&dir);
+        let (dir, setup) = launcher("signed-in-folders", &format!("echo \"in {xdg}\""));
+        let check = SignedInCheck { args: vec!["status".into()], when: format!("in {own}") };
+        assert_eq!(signed_in(Path::new(&setup.command), &check, &Default::default()).await, Some(true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Where the throwaway folders cannot be made, the version is asked
+    /// with the folders the node has.
+    #[test]
+    fn no_throwaway_folders_name_none() {
+        let missing = std::env::temp_dir().join(format!("pill-no-such-{}", uuid::Uuid::new_v4())).join("deeper");
+        assert_eq!(ProbeFolders::at(missing.clone()).env().count(), 0);
+        assert!(!missing.exists());
+    }
+
+    /// A version manager's shim is told where it keeps its things: by default,
+    /// where the person's XDG folders say, and never over its own variables.
+    #[test]
+    fn a_version_managers_shim_still_finds_its_tools() {
+        let told = |vars: &[(&str, &str)]| {
+            let var = |name: &str| vars.iter().find(|(at, _)| *at == name).map(|(_, value)| std::ffi::OsString::from(value));
+            manager_folders(&var, Some(PathBuf::from("/home/someone")))
+        };
+        let at = |folder: &str, name: &str| PathBuf::from(folder).join(name);
+        let xdg_cache = cfg!(not(any(windows, target_os = "macos")));
+        let data = if cfg!(windows) { "/home/someone/AppData/Local" } else { "/home/someone/.local/share" };
+        let mut usual = vec![
+            ("MISE_DATA_DIR", at(data, "mise")),
+            ("MISE_CONFIG_DIR", at("/home/someone/.config", "mise")),
+            ("MISE_STATE_DIR", at("/home/someone/.local/state", "mise")),
+            ("AQUA_ROOT_DIR", at(data, "aquaproj-aqua")),
+            ("PROTO_HOME", at("/home/someone", ".proto")),
+        ];
+        let mut moved = vec![("MISE_DATA_DIR", at("/moved", "mise")), ("MISE_STATE_DIR", at("/home/someone/.local/state", "mise")), ("AQUA_ROOT_DIR", at("/moved", "aquaproj-aqua")), ("PROTO_HOME", at("/moved", "proto"))];
+        if xdg_cache {
+            usual.push(("DOTSLASH_CACHE", at("/home/someone/.cache", "dotslash")));
+            moved.push(("DOTSLASH_CACHE", at("/cached", "dotslash")));
+        }
+        assert_eq!(told(&[]), usual);
+        assert_eq!(told(&[("XDG_DATA_HOME", ""), ("PROTO_HOME", "")]), usual, "an empty one is none");
+        assert_eq!(told(&[("XDG_DATA_HOME", "/moved"), ("XDG_CACHE_HOME", "/cached"), ("MISE_CONFIG_DIR", "/theirs")]), moved);
+        let theirs = ["MISE_DATA_DIR", "MISE_CONFIG_DIR", "MISE_STATE_DIR", "AQUA_ROOT_DIR", "PROTO_HOME", "DOTSLASH_CACHE"].map(|name| (name, "/theirs"));
+        assert_eq!(told(&theirs), [], "each its own");
     }
 
     /// A launcher that, asked its version, starts a child of its own (as

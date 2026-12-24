@@ -20,6 +20,10 @@
 //! log in the person's data folder. The stand-in does the same, and that one
 //! log is the only change allowed in `R`.
 //!
+//! Asked its version, a harness is given throwaway folders in the system's
+//! temporary one for its XDG folders, gone once it has answered: tested on
+//! its own, with a stand-in that makes its folders as OpenCode 2 does.
+//!
 //! On Linux with `bwrap`, the same is driven again with `R` mounted read-only:
 //! any write there fails at once.
 
@@ -1195,6 +1199,60 @@ fn nothing_the_node_does_lands_outside_its_own_folder() {
     let before = snapshot(&fixture.root);
     drive(&fixture);
     assert_untouched(&fixture, &before);
+    let _ = std::fs::remove_dir_all(&fixture.root);
+}
+
+/// OpenCode 2 asked its version: it makes its folders wherever its XDG
+/// variables, or else its home, say. It notes them, its home, where mise is
+/// told its tools are, and aqua its root.
+const MAKES_ITS_FOLDERS: &str = r#"#!/bin/sh
+for at in "${XDG_CACHE_HOME:-$HOME/.cache}" "${XDG_CONFIG_HOME:-$HOME/.config}" "${XDG_DATA_HOME:-$HOME/.local/share}" "${XDG_STATE_HOME:-$HOME/.local/state}"; do
+    mkdir -p "$at/opencode/made" && echo "$at" >> "$PILL_TEST_SHIM_OUT/folders"
+done
+echo "$HOME $MISE_DATA_DIR ${AQUA_ROOT_DIR:-none}" >> "$PILL_TEST_SHIM_OUT/homes"
+echo "opencode v2.6.0"
+"#;
+
+/// Asked its version, a harness that makes its folders whatever it is asked
+/// makes none in the person's home: as its command is looked for among
+/// several, and as its version is read for what the node carries.
+#[test]
+fn a_harness_asked_its_version_makes_nothing_in_the_persons_home() {
+    let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let fixture = Fixture::new("version");
+    fixture.enter();
+    // SAFETY: as in `Fixture::enter`.
+    unsafe {
+        std::env::remove_var("MISE_DATA_DIR");
+        std::env::remove_var("AQUA_ROOT_DIR");
+    }
+    // A name nothing on this machine has, installed twice: each is asked.
+    let mut setup = shipped().into_iter().find(|table| table.harness == "opencode").and_then(|table| table.setup).expect("OpenCode ships");
+    setup.command = "opencode-that-makes-its-folders".into();
+    for dir in [&fixture.bin, &fixture.installed] {
+        write_executable(&dir.join(&setup.command), MAKES_ITS_FOLDERS);
+    }
+    let before = snapshot(&fixture.root);
+    assert_eq!(pill_node::setup::find(&setup), Some(fixture.bin.join(&setup.command)));
+    assert_untouched(&fixture, &before);
+    // aqua's usual root, there from now on: it is told of it only then.
+    let aqua = fixture.real.join(".local/share/aquaproj-aqua");
+    std::fs::create_dir_all(&aqua).unwrap();
+    let before = snapshot(&fixture.root);
+    let asked = |file: &str| std::fs::read_to_string(fixture.out.join(file)).unwrap().lines().map(str::to_owned).collect::<Vec<_>>();
+    assert_eq!(asked("homes").len(), 2, "each install found is asked");
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let version = runtime.block_on(pill_node::setup::probe_version(&setup, Duration::from_secs(30)));
+    assert_eq!(version.as_deref(), Some("opencode v2.6.0"));
+    assert_untouched(&fixture, &before);
+    let (homes, folders) = (asked("homes"), asked("folders"));
+    assert_eq!((homes.len(), folders.len()), (3, 12), "asked again for its version: {homes:?} {folders:?}");
+    let told = format!("{} {}", fixture.real.display(), fixture.real.join(".local/share/mise").display());
+    let (without, with) = (format!("{told} none"), format!("{told} {}", aqua.display()));
+    assert_eq!(homes, [without.clone(), without, with], "the person's home, mise's tools in it, and aqua's root once it is there");
+    for folder in folders {
+        assert!(!Path::new(&folder).exists(), "{folder} is left behind");
+    }
     let _ = std::fs::remove_dir_all(&fixture.root);
 }
 

@@ -2187,10 +2187,12 @@ pub(crate) mod opencode {
     }
 
     /// What `exe --version` says (its version alone), asked with every
-    /// harness's auto-update off and bounded; none where it says none.
+    /// harness's auto-update off, in throwaway folders and bounded; none
+    /// where it says none.
     fn version_of(exe: &Path) -> Option<String> {
+        let folders = crate::setup::ProbeFolders::new();
         let mut child = crate::process::with_spawn_lock(|| {
-            Command::new(exe).arg("--version").envs(crate::setup::PROBE_NO_AUTO_UPDATE_ENV.iter().copied()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
+            Command::new(exe).arg("--version").envs(crate::setup::PROBE_NO_AUTO_UPDATE_ENV.iter().copied()).envs(folders.env()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
         })
         .ok()?;
         let until = Instant::now() + VERSION_WITHIN;
