@@ -2390,16 +2390,21 @@ impl Runner {
             self.attach_standalone_compaction(thread, &row, &message.id);
             return Look::Nothing;
         }
-        // Its node took this turn's own message and wrote the turn's end, and
-        // the record is still to be told of it (its mark waits behind what
-        // the loop takes now): this is another message, the next turn's.
-        // Handed for the turn that is over, it would run in one the record
-        // does not hold running, a steer or a stop for it refused. That end,
-        // told by its mark or found by the stale sweep, asks for its turn.
-        // A compaction's end is the hub's own, never the turn's.
+        // Its node took this turn's own message, or was seen to begin the
+        // turn (one it began by itself was handed nothing: `sent` still
+        // names an earlier turn's), and wrote the turn's end, and the record
+        // is still to be told of it (its mark waits behind what the loop
+        // takes now, or for its probe): this is another message, the next
+        // turn's. Handed for the turn that is over, it would run in one the
+        // record does not hold running, a steer or a stop for it refused.
+        // That end, told by its mark or found by the stale sweep, asks for
+        // its turn. The same message handed again is this turn's own, and a
+        // compaction's end is the hub's own: neither waits here.
         let running = row.turn.as_ref().map(ToString::to_string);
-        let own_taken = taken_for(&view.sent, running.as_deref(), Some(&message.id)).is_some_and(|sent| !sent.starts_with(COMPACT_MESSAGE));
-        if own_taken && self.untold_end(&row, &view) {
+        let compacted = sent_parts(&view.sent).1.starts_with(COMPACT_MESSAGE);
+        let own_taken = taken_for(&view.sent, running.as_deref(), Some(&message.id)).is_some();
+        let begun = !handed && self.started_turn.get(thread).is_some_and(|(turn, at, _)| Some(turn) == row.turn.as_ref() && view.ended_seq > *at);
+        if (own_taken || begun) && !compacted && self.untold_end(&row, &view) {
             return Look::Nothing;
         }
         // The hub's carry-on parked in its queue for its node or sandbox

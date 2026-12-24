@@ -120,25 +120,26 @@ impl World {
     /// The thread's first turn, begun on `line` and still running there.
     async fn running(&self, line: &mut Dialled) -> StartTurn {
         self.send().await;
-        // Made there, and given its tools, as a node says of each: a thread
-        // its node never said it made is one it lost.
-        let heard = line.until_its_turn().await;
-        for frame in &heard {
-            match frame {
-                HubFrame::CreateThread(create) => line.applied(&create.id).await,
-                HubFrame::Tools(tools) => line.applied(&tools.id).await,
-                _ => {}
-            }
-        }
-        let turn = turn_in(&heard).clone();
+        let turn = line.made_and_handed().await;
         line.begin(&turn, 1).await;
-        let until = tokio::time::Instant::now() + SOON;
-        while !self.hub.transcripts.view(&self.thread).is_some_and(|view| view.turn_open) {
-            assert!(tokio::time::Instant::now() < until, "its turn is open");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        self.shows_open(true).await;
         self.hub.settle().await;
         turn
+    }
+
+    /// Waits until the thread's node shows a turn open, or none (`open`).
+    async fn shows_open(&self, open: bool) {
+        let until = tokio::time::Instant::now() + SOON;
+        while self.hub.transcripts.view(&self.thread).is_some_and(|view| view.turn_open) != open {
+            assert!(tokio::time::Instant::now() < until, "its turn is open: {open}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Tells the hub's runner `msg`, and waits until it is done with it.
+    async fn tell(&self, msg: Msg) {
+        self.hub.runner.send(msg).unwrap_or_else(|_| panic!("the runner takes messages"));
+        self.hub.settle().await;
     }
 
     /// The thread's first turn, run to its end on `line`.
@@ -261,6 +262,21 @@ impl Dialled {
             }
         }
         panic!("no turn came: {heard:?}");
+    }
+
+    /// The thread's next turn, all before it answered as a node does: made
+    /// there, and given its tools. A thread its node never said it made is
+    /// one it lost.
+    async fn made_and_handed(&mut self) -> StartTurn {
+        let heard = self.until_its_turn().await;
+        for frame in &heard {
+            match frame {
+                HubFrame::CreateThread(create) => self.applied(&create.id).await,
+                HubFrame::Tools(tools) => self.applied(&tools.id).await,
+                _ => {}
+            }
+        }
+        turn_in(&heard).clone()
     }
 
     /// Nothing at all of the thread's comes on this line for a while.
@@ -622,43 +638,129 @@ async fn a_turn_handed_before_the_node_up_is_steered_and_stopped_at_once() {
     world.end().await;
 }
 
+/// A turn handed again on the new line before its `NodeUp` is taken, a steer
+/// kept from before it was, and a stop kept behind that steer; the node
+/// begins the turn before the runner takes the `NodeUp`, whose hello could
+/// not name it. Both go to it then, in order: the stop is never dropped with
+/// the turn left running.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_kept_for_a_turn_begun_as_its_node_up_waits_is_never_dropped() {
+    let world = World::start("stop-for-begun").await;
+    let (mut old, go) = world.dial_into_the_window(READS).await;
+    world.up(&go).await;
+    world.send().await;
+    let first = old.turn().await;
+    let (mut line, go) = world.dial_into_the_window(READS).await;
+    world.command("steer", "thread.steer", world.tagged("Also the folders")).await;
+    world.hub.settle().await;
+    line.hears_nothing("handed on the line before: kept").await;
+    // Anything that has the thread's turn looked at.
+    world.tell(Msg::SandboxReady { thread: world.thread.clone() }).await;
+    let turn = line.made_and_handed().await;
+    assert_eq!(turn.id, first.id, "handed again, never answered");
+    world.command("stop", "thread.interrupt", json!({ "thread": world.thread })).await;
+    world.hub.settle().await;
+    line.hears_nothing("behind the steer kept before it").await;
+    // Its frames are read once its `NodeUp` is said to the runner, which
+    // takes it only after the turn shows open.
+    let held = world.hub.pause_runner().await;
+    go.notify_one();
+    line.begin(&turn, 1).await;
+    world.shows_open(true).await;
+    drop(held);
+    assert_eq!(line.steer().await.message.text, "Also the folders");
+    assert!(matches!(line.any(SOON).await, Some(HubFrame::Interrupt(_))), "then the stop");
+    line.hears_nothing("each sent once").await;
+    world.end().await;
+}
+
+/// A steer answered on the line before once the new one is put, its `NodeUp`
+/// still to come, and another kept behind it: that answer never lets the
+/// second out on the new line ahead of its `NodeUp`. The turn live there, it
+/// goes to it then, once; gone, into the thread's next message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_late_answer_lets_nothing_out_ahead_of_the_node_up() {
+    for (name, live) in [("late-answer-live", true), ("late-answer-gone", false)] {
+        let world = World::start(name).await;
+        let (mut old, go) = world.dial_into_the_window(READS).await;
+        world.up(&go).await;
+        world.running(&mut old).await;
+        world.command("steer", "thread.steer", world.tagged("Also the folders")).await;
+        let given = old.steer().await;
+        let still: &[ThreadId] = if live { std::slice::from_ref(&world.thread) } else { &[] };
+        let (mut line, go) = world.dial_running_into_the_window(READS, still).await;
+        world.command("steer-more", "thread.steer", world.tagged("Not the hidden ones")).await;
+        world.hub.settle().await;
+        world.tell(Msg::Applied { node: world.node.clone(), applied: Applied { id: given.id, ok: true, error: None, stopped: false, rotated: false } }).await;
+        line.hears_nothing("what this line has live is not known yet").await;
+        world.up(&go).await;
+        if live {
+            assert_eq!(line.steer().await.message.text, "Not the hidden ones", "{name}");
+            line.hears_nothing("sent once").await;
+        } else {
+            let heard = line.until_its_turn().await;
+            assert!(!heard.iter().any(|frame| matches!(frame, HubFrame::Steer(_))), "{name}: never steered into a turn that is gone: {heard:?}");
+            let text = &turn_in(&heard).message.text;
+            assert!(text.contains("Not the hidden ones"), "{name}: in the next message, never lost: {text}");
+        }
+        world.end().await;
+    }
+}
+
 /// A turn's end its node wrote, the runner still to be told of it, and the
 /// thread looked at meanwhile: the message that waits is never handed for
-/// the turn that is over, but for the one that end asks for.
+/// the turn that is over, but for the one that end asks for. So for a turn
+/// the hub handed and for one its node began by itself, and whether the
+/// end's mark comes late or never, the stale sweep finding that end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_message_waiting_is_never_handed_for_a_turn_whose_end_is_untold() {
-    let world = World::start("end-untold").await;
-    let dropped = world.dir.join("dropped-ends");
-    std::fs::create_dir_all(&dropped).unwrap();
-    std::fs::write(dropped.join(world.thread.as_str()), b"").unwrap();
-    // Names this thread's alone: no other test's end is kept from it.
-    std::env::set_var("PILL_HUB_TEST_DROP_END_MARKS", &dropped);
-    let (mut line, go) = world.dial_into_the_window(READS).await;
-    world.up(&go).await;
-    let first = world.running(&mut line).await;
-    world.command("next", "thread.send", world.tagged("And now?")).await;
-    let ended = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false };
-    line.piece(2, None, Some(ended.clone())).await;
-    let until = tokio::time::Instant::now() + SOON;
-    while world.hub.transcripts.view(&world.thread).is_some_and(|view| view.turn_open) {
-        assert!(tokio::time::Instant::now() < until, "its end is written");
-        tokio::time::sleep(Duration::from_millis(10)).await;
+    for (name, by_itself, told) in [
+        ("end-untold", false, true),
+        ("end-untold-begun", true, true),
+        ("end-lost", false, false),
+        ("end-lost-begun", true, false),
+    ] {
+        let world = World::start(name).await;
+        let (mut line, go) = world.dial_into_the_window(READS).await;
+        world.up(&go).await;
+        // Its last piece so far.
+        let begun = if by_itself {
+            world.ran(&mut line).await;
+            line.piece(4, None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None })).await;
+            world.row_is("the turn its node began is let in", |row| row.state == ThreadState::Running && row.turn.is_some()).await;
+            world.hub.settle().await;
+            4
+        } else {
+            world.running(&mut line).await;
+            1
+        };
+        let over = world.row().await.turn.expect("its turn runs").to_string();
+        world.command("next", "thread.send", world.tagged("And now?")).await;
+        world.hub.nodes.outbox().drop_ends_of(&world.thread, true);
+        let ended = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false };
+        line.piece(begun + 1, None, Some(ended.clone())).await;
+        world.shows_open(false).await;
+        world.hub.settle().await;
+        // Anything that has the thread's turn looked at.
+        world.tell(Msg::SandboxReady { thread: world.thread.clone() }).await;
+        line.hears_no_more().await;
+        assert_eq!(world.row().await.turn.map(|turn| turn.to_string()).as_deref(), Some(over.as_str()), "{name}: the record is still to be told");
+        world.hub.nodes.outbox().drop_ends_of(&world.thread, false);
+        if told {
+            world.tell(Msg::Mark { thread: world.thread.clone(), seq: begun + 1, mark: ended }).await;
+        } else {
+            // Seen by one sweep, settled by the next.
+            world.tell(Msg::StaleSweep).await;
+            world.tell(Msg::StaleSweep).await;
+        }
+        let next = line.turn().await;
+        assert!(!next.id.contains(&over), "{name}: for a turn of its own, not {over}: {}", next.id);
+        assert_eq!(next.message.text, "And now?", "{name}");
+        line.begin(&next, begun + 2).await;
+        world.command("steer", "thread.steer", world.tagged("Twice")).await;
+        assert_eq!(line.steer().await.message.text, "Twice", "{name}: steered as any turn");
+        world.end().await;
     }
-    world.hub.settle().await;
-    // Anything that has the thread's turn looked at.
-    world.hub.runner.send(Msg::SandboxReady { thread: world.thread.clone() }).unwrap_or_else(|_| panic!("the runner takes messages"));
-    world.hub.settle().await;
-    line.hears_no_more().await;
-    let over = world.row().await.turn.expect("the record is still to be told").to_string();
-    std::fs::remove_file(dropped.join(world.thread.as_str())).unwrap();
-    world.hub.runner.send(Msg::Mark { thread: world.thread.clone(), seq: 2, mark: ended }).unwrap_or_else(|_| panic!("the runner takes messages"));
-    let next = line.turn().await;
-    assert!(first.id.contains(&over) && !next.id.contains(&over), "for a turn of its own: {} then {}", first.id, next.id);
-    assert_eq!(next.message.text, "And now?");
-    line.begin(&next, 3).await;
-    world.command("steer", "thread.steer", world.tagged("Twice")).await;
-    assert_eq!(line.steer().await.message.text, "Twice", "steered as any turn");
-    world.end().await;
 }
 
 /// A compaction handed on a line that was replaced, every thread looked at

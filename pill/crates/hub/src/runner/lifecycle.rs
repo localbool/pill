@@ -188,7 +188,9 @@ pub(super) async fn paused_for_test(var: &str) {
 
 /// Tests only (builds with debug assertions): whether an end mark of
 /// `thread` never reaches [`Runner::on_mark`], while a file named by its
-/// id is in the folder the variable `PILL_HUB_TEST_DROP_END_MARKS` names.
+/// id is in the folder the variable `PILL_HUB_TEST_DROP_END_MARKS` names,
+/// or, in this crate's own tests, its hub was told to
+/// ([`crate::outbox::Outbox::drop_ends_of`]).
 /// Its end is then read first by a reconcile or the stale sweep
 /// ([`Runner::settle_untold_end`]), as one its node sent as it was
 /// welcomed again (Track C). Never set, nothing is dropped; release
@@ -197,7 +199,11 @@ pub(super) async fn paused_for_test(var: &str) {
 /// compaction's end is never dropped; and by [`Runner::on_mark`], so a
 /// dropped end weighs nothing of the queue either.
 #[cfg(debug_assertions)]
-fn end_mark_dropped_for_test(thread: &ThreadId) -> bool {
+fn end_mark_dropped_for_test(#[cfg_attr(not(test), allow(unused_variables))] outbox: &crate::outbox::Outbox, thread: &ThreadId) -> bool {
+    #[cfg(test)]
+    if outbox.drops_ends_of(thread) {
+        return true;
+    }
     std::env::var_os("PILL_HUB_TEST_DROP_END_MARKS").is_some_and(|folder| std::path::Path::new(&folder).join(thread.as_str()).exists())
 }
 
@@ -696,7 +702,7 @@ impl Runner {
     pub(super) async fn on_mark(&mut self, thread: ThreadId, seq: u64, mark: TurnMark) {
         let ended = matches!(mark, TurnMark::Ended { .. });
         #[cfg(debug_assertions)]
-        let ended = ended && !end_mark_dropped_for_test(&thread);
+        let ended = ended && !end_mark_dropped_for_test(&self.outbox, &thread);
         Box::pin(self.take_mark(thread.clone(), seq, mark)).await;
         if ended {
             Box::pin(self.refused_turn_ended(&thread, seq)).await;
@@ -985,7 +991,7 @@ impl Runner {
             }
             TurnMark::Ended { outcome, error, how, grant, prompt_persisted } => {
                 #[cfg(debug_assertions)]
-                if end_mark_dropped_for_test(&thread) {
+                if end_mark_dropped_for_test(&self.outbox, &thread) {
                     return;
                 }
                 // A refusal of this turn (stopped, over or not admitted)

@@ -1101,7 +1101,8 @@ impl Runner {
     /// `only_running`, marked so (it is sent before any turn is sent again,
     /// so it can only reach a turn the node still has).
     ///
-    /// Of its connection `conn` alone, whose word `live` is: once that is
+    /// Of its connection `conn` alone, whose word `live` is (a turn handed
+    /// on it since, and begun, runs there too): once that is
     /// the node's no longer, what is left stays kept as it is for the
     /// `NodeUp` of the one after it.
     pub(super) async fn send_kept(&mut self, node: &NodeId, conn: u64, live: &[ThreadId]) {
@@ -1131,6 +1132,14 @@ impl Runner {
                 (Some(row), Some(turn)) if !live.contains(&thread) => self.handed_unanswered(row, turn),
                 _ => None,
             };
+            // Nor could `live` name a turn handed on this very connection
+            // since ([`cut_on_settle`]): begun there by now, it runs there
+            // all the same, and what was kept for it (behind something kept
+            // before it) goes to it, a stop above all. Looked at after
+            // `unanswered`, so one begun between the two is never neither.
+            let begun_here = unanswered.is_none()
+                && self.handed.get(&thread).is_some_and(|(to, on, _, turn)| to == node && *on == conn && handed_for(turn.as_deref(), running.as_deref()))
+                && self.transcripts.view(&thread).is_some_and(|view| view.turn_open);
             let mut stopped_here = false;
             let mut late = Vec::new();
             // What stays kept, in the order it came: `Some(only_running)`
@@ -1178,7 +1187,9 @@ impl Runner {
                     stopped_here = true;
                     continue;
                 }
-                let live = live.contains(&thread) && running.is_some() && (kept.turn.is_none() || kept.turn == running);
+                // A compaction handed there takes a stop, never a steer.
+                let begun_here = begun_here && (matches!(kept.order, Order::Interrupt { .. }) || !self.compacting.contains_key(&thread));
+                let live = (live.contains(&thread) || begun_here) && running.is_some() && (kept.turn.is_none() || kept.turn == running);
                 if live && takes_steer(&speaks, &kept.order) {
                     behind_resent |= is_durable_steer(&kept.order);
                     again.push((kept, Some(false)));

@@ -323,6 +323,10 @@ pub struct Outbox {
     /// ([`Outbox::pause_at`]).
     #[cfg(test)]
     pauses: Arc<Mutex<HashMap<&'static str, Pause>>>,
+    /// Tests only: the threads whose turns' ends never reach the runner
+    /// ([`Outbox::drop_ends_of`]).
+    #[cfg(test)]
+    ends_dropped: Arc<Mutex<std::collections::HashSet<ThreadId>>>,
 }
 
 /// Tests only: signalled as a pause is reached, and what it waits for.
@@ -338,7 +342,7 @@ impl Default for Outbox {
 impl Outbox {
     /// An outbox whose connections each hold at most `bound` frames.
     pub fn with_bound(bound: usize) -> Outbox {
-        Outbox { conns: Arc::default(), sandboxes: Arc::default(), bound: bound.max(1), overflows: Arc::default(), ended: Arc::default(), arrived: Arc::default(), #[cfg(test)] pauses: Arc::default() }
+        Outbox { conns: Arc::default(), sandboxes: Arc::default(), bound: bound.max(1), overflows: Arc::default(), ended: Arc::default(), arrived: Arc::default(), #[cfg(test)] pauses: Arc::default(), #[cfg(test)] ends_dropped: Arc::default() }
     }
 
     /// Tests only: the runner stops the next time it comes to `point`
@@ -360,6 +364,24 @@ impl Outbox {
             reached.notify_one();
             go.notified().await;
         }
+    }
+
+    /// Tests only: from now on (`drop`), or no longer, this hub's runner
+    /// never hears of an end of `thread`'s turns by its mark: of this hub
+    /// alone, where `PILL_HUB_TEST_DROP_END_MARKS` is its whole process's.
+    #[cfg(test)]
+    pub(crate) fn drop_ends_of(&self, thread: &ThreadId, drop: bool) {
+        let mut dropped = self.ends_dropped.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match drop {
+            true => dropped.insert(thread.clone()),
+            false => dropped.remove(thread),
+        };
+    }
+
+    /// Tests only: whether `thread`'s ends are dropped ([`Outbox::drop_ends_of`]).
+    #[cfg(test)]
+    pub(crate) fn drops_ends_of(&self, thread: &ThreadId) -> bool {
+        self.ends_dropped.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(thread)
     }
 
     fn sandboxes(&self) -> std::sync::MutexGuard<'_, HashMap<NodeId, LinkKind>> {
