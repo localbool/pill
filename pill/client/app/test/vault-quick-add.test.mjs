@@ -339,8 +339,8 @@ test("in the app: /vault attaches an entry, its Add row and the palette's save o
     const draft = `${attached}now `;
     assert.equal(await app.run(value), draft, "typing goes on after the chip");
 
-    step("the sidebar's Search pressed from the words counts as from them, though the press took the focus");
-    const at0 = await app.run(`(() => { const r = [...document.querySelectorAll('.col button[aria-label="Search"]')].find((b) => b.getClientRects().length).getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+    step("the head's Search pressed from the words counts as from them, though the press took the focus");
+    const at0 = await app.run(`(() => { const r = [...document.querySelectorAll('button[aria-label="Search"][aria-haspopup="dialog"]')].find((b) => b.getClientRects().length).getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
     for (const type of ["mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, ...at0, button: "left", clickCount: 1 });
     await until(`document.activeElement?.matches('.srw .pcm input')`, "the palette");
     await insert(app, "vault");
