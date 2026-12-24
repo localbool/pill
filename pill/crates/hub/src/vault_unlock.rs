@@ -995,7 +995,7 @@ impl WayIn {
     /// him ([`Keys::vault_notices_owed`]): one he did not make is seen. Each
     /// is tried [`NOTE_TRIES`] times now, and again as the hub starts and by
     /// each minute's tick until the record has it. Told twice, the record
-    /// keeps one.
+    /// keeps one. One it does not take holds up none of the others.
     pub(crate) async fn vault_notices_told(&self) {
         let owed = match self.keys.vault_notices_owed() {
             Ok(owed) => owed,
@@ -1003,20 +1003,36 @@ impl WayIn {
         };
         for (key, text) in owed {
             if !self.vault_notice_told(&key, &text).await {
-                return;
+                continue;
             }
-            if let Err(why) = self.keys.vault_notice_kept(&key) {
+            if let Err(why) = self.keys.vault_notice_settled(&key) {
                 eprintln!("pill-hub: a notice of the Vault password was told and is still marked owed: {why}");
             }
         }
     }
 
-    /// One of them told: whether the record has it.
+    /// One of them told: whether nothing more of it is owed, as the record
+    /// has it, or refuses what it says and always will (said in the log).
+    ///
+    /// Each time under a command id of its own: one that could be told
+    /// beforehand could be taken beforehand, by a device that means to
+    /// change the password unseen. The record tells a repeat by its key.
     async fn vault_notice_told(&self, key: &str, text: &str) -> bool {
         for tried in 1..=NOTE_TRIES {
             let notice = Command::NoticePost(pill_proto::command::NoticePost { deliverables: Vec::new(), links: Vec::new(), id: None, text: text.to_owned(), key: Some(key.to_owned()), project: None, thread: None, supersedes: Vec::new() });
-            match Box::pin(self.record.hub(format!("notice:{key}"), notice)).await {
+            let id = match crate::keys::random_hex(8) {
+                Ok(random) => format!("notice:{key}:{random}"),
+                Err(why) => {
+                    eprintln!("pill-hub: a notice of the Vault password could not be written: {why}");
+                    return false;
+                }
+            };
+            match Box::pin(self.record.hub(id, notice)).await {
                 Ok(_) => return true,
+                Err(err @ (Rejected::Invalid { .. } | Rejected::NotFound { .. })) => {
+                    eprintln!("pill-hub: a notice of the Vault password is refused for good, and is let go ({key}): {err}");
+                    return true;
+                }
                 Err(err) => eprintln!("pill-hub: a notice of the Vault password could not be written (try {tried} of {NOTE_TRIES}): {err}"),
             }
             if tried < NOTE_TRIES {
@@ -1767,13 +1783,14 @@ mod tests {
             hub.way.vault_unlock_tick().await;
         }
         let on = told(&hub).await;
-        assert_eq!(on.iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>(), ["The Vault password was set on a link"]);
+        assert_eq!(on.iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>(), ["The Vault password was set on a link (17 March 2030, 17:46 UTC). If you were not shown a recovery key, make a new one in Settings → Vault."]);
         assert!(hub.keys.vault_notices_owed().unwrap().is_empty());
 
-        // The hub stopped right after the next one.
+        // The hub stopped right after the next one, and started a day later.
         let row = hub.keys.vault_lock_row().unwrap().unwrap();
         hub.keys.vault_lock_disable(&row, &key, NOW + 1).unwrap();
         hub.stop().await;
+        clock.advance(24 * 60 * 60 * 1000);
         let hub = crate::Hub::start(config, clock).await.unwrap();
         for _ in 0..400 {
             if hub.keys.vault_notices_owed().unwrap().is_empty() {
@@ -1782,7 +1799,7 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
         let texts: Vec<String> = told(&hub).await.into_iter().map(|(text, _)| text).collect();
-        assert_eq!(texts, ["The Vault password was set on a link", "The Vault password was turned off in the app"]);
+        assert_eq!(texts, ["The Vault password was set on a link (17 March 2030, 17:46 UTC). If you were not shown a recovery key, make a new one in Settings → Vault.", "The Vault password was turned off in the app (17 March 2030, 17:46 UTC)"], "each says when it was done");
 
         // The same number again, as a copy from before it gives.
         hub.keys.forget_vault_generations();
@@ -1790,8 +1807,27 @@ mod tests {
         assert_eq!(hub.keys.vault_lock_enable(&again, &Default::default(), TypedIn::App).unwrap().lock_gen, row.lock_gen);
         hub.way.vault_notices_told().await;
         let all = told(&hub).await;
-        assert_eq!((all.len(), all[2].0.as_str()), (3, "The Vault password was set in the app"));
+        assert_eq!((all.len(), all[2].0.as_str()), (3, "The Vault password was set in the app (17 March 2030, 17:46 UTC). If you were not shown a recovery key, make a new one in Settings → Vault."));
         assert!(all[2].1 != on[0].1 && all.iter().all(|(_, key)| key.starts_with(pill_proto::VAULT_PASSWORD_NOTICE)), "{all:?}");
+
+        // One the record will never take is let go of and holds up no later
+        // one. One whose command id was taken beforehand is told all the same.
+        for (key, text) in [("vault-password:on:9:1", ""), ("vault-password:off:9:2", "The Vault password was turned off later")] {
+            hub.keys.owe_vault_notice(key, text);
+        }
+        let taken = Command::NoticePost(serde_json::from_value(serde_json::json!({ "text": "Another" })).unwrap());
+        hub.record.hub("notice:vault-password:off:9:2", taken).await.unwrap();
+        hub.way.vault_notices_told().await;
+        assert_eq!(told(&hub).await.len(), 4, "the later one is told");
+        assert!(hub.keys.vault_notices_owed().unwrap().is_empty(), "nor is the other tried for good");
+        // One it cannot take now is owed until it can.
+        hub.keys.owe_vault_notice("vault-password:on:10:3", "The Vault password was set later still");
+        hub.record.freeze(true).await;
+        hub.way.vault_notices_told().await;
+        assert_eq!(hub.keys.vault_notices_owed().unwrap().len(), 1);
+        hub.record.freeze(false).await;
+        hub.way.vault_unlock_tick().await;
+        assert!(told(&hub).await.len() == 5 && hub.keys.vault_notices_owed().unwrap().is_empty());
         hub.stop().await;
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -619,6 +619,24 @@ impl SecretIntake {
     }
 }
 
+/// A form's frame whose payload (what was typed) is written over in memory
+/// as it goes, whichever way it does.
+pub struct WipedIntake(pub SecretIntake);
+
+impl WipedIntake {
+    fn wipe(&mut self) {
+        if let SecretIntake::Submit { payload, .. } = &mut self.0 {
+            wipe_json(payload);
+        }
+    }
+}
+
+impl Drop for WipedIntake {
+    fn drop(&mut self) {
+        self.wipe();
+    }
+}
+
 /// Never the token or the payload: a frame printed is a frame logged.
 impl std::fmt::Debug for SecretIntake {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -817,6 +835,69 @@ impl Drop for OneTimeSecret {
 impl std::fmt::Debug for OneTimeSecret {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("OneTimeSecret(..)")
+    }
+}
+
+/// Whether a command's arguments may hold a Vault password, a recovery key,
+/// Settings' token or a kept item's value: every one of the vault's, and an
+/// answer in Inbox (one gives a secret an ask is for). Its arguments are
+/// never kept nor hashed as they came, only as the command is written (which
+/// leaves each of those out), and wiped once it is read.
+pub fn guarded_command(name: &str) -> bool {
+    name.starts_with("vault.") || name.starts_with("secret.") || matches!(name, "ask.answer" | "ask.answer_many")
+}
+
+/// Whether a read's arguments may hold Settings' token.
+pub fn guarded_read(name: &str) -> bool {
+    name == "secrets.list"
+}
+
+/// Whether the answer to a command may hold what is told once (a recovery
+/// key, Settings' token, a link's token, a code), or it was given the Vault
+/// password: kept for a repeat of its id only a short while, and wiped then.
+pub fn told_once_command(name: &str) -> bool {
+    name.starts_with("vault.password_") || matches!(name, "vault.settings_unlock" | "vault.unlock_for_ask" | "secret.intake_link" | "secret.totp_code")
+}
+
+/// Bytes that hold a secret, written over in memory once they go.
+pub struct WipedBytes(pub Vec<u8>);
+
+impl WipedBytes {
+    fn wipe(&mut self) {
+        wipe_bytes(&mut self.0);
+    }
+}
+
+impl AsRef<[u8]> for WipedBytes {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl Drop for WipedBytes {
+    fn drop(&mut self) {
+        self.wipe();
+    }
+}
+
+impl std::fmt::Debug for WipedBytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "WipedBytes({} bytes)", self.0.len())
+    }
+}
+
+/// Writes over bytes that held a secret.
+pub fn wipe_bytes(bytes: &mut [u8]) {
+    zeroize::Zeroize::zeroize(bytes);
+}
+
+/// Writes over every string in a JSON tree before it goes.
+pub fn wipe_json(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::String(text) => zeroize::Zeroize::zeroize(text),
+        serde_json::Value::Array(items) => items.iter_mut().for_each(wipe_json),
+        serde_json::Value::Object(map) => map.values_mut().for_each(wipe_json),
+        _ => {}
     }
 }
 
@@ -1952,6 +2033,23 @@ mod tests {
         let once = OneTimeSecret("PRK1-TOLD".into());
         assert_eq!(serde_json::to_value(&once).unwrap(), "PRK1-TOLD");
         assert_eq!(format!("{once:?}"), "OneTimeSecret(..)");
+    }
+
+    #[test]
+    fn what_held_a_secret_is_written_over() {
+        let mut held = WipedBytes(b"PRK1-TOLD".to_vec());
+        assert_eq!(format!("{held:?}"), "WipedBytes(9 bytes)");
+        held.wipe();
+        assert_eq!(held.as_ref(), [0u8; 9]);
+        let mut args = serde_json::json!({ "password": "typed", "deep": [{ "value": "typed" }, 7, null] });
+        wipe_json(&mut args);
+        assert_eq!(args, serde_json::json!({ "password": "", "deep": [{ "value": "" }, 7, null] }));
+        for typed in [serde_json::json!("typed"), serde_json::json!({ "number": "typed" })] {
+            let mut form = WipedIntake(SecretIntake::Submit { token: "sit_a".into(), hub_key: None, label: None, payload: typed, deny: false, use_recovery_key: false });
+            form.wipe();
+            let SecretIntake::Submit { payload, .. } = &form.0 else { unreachable!() };
+            assert!(!payload.to_string().contains("typed"), "{payload}");
+        }
     }
 
     /// Off is what a workspace from before reads as, and is written as

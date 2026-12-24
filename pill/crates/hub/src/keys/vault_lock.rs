@@ -484,10 +484,20 @@ fn generation_of(conn: &Connection) -> Result<Option<i64>, String> {
 /// same write as that: posted and let go after ([`Keys::vault_notices_owed`]),
 /// however soon the one who asked, or the hub, is gone. Its key has the
 /// time in it beside the lock's generation, which counts on from an older
-/// one where `keys.db` was put back from a copy.
-fn owe_notice(conn: &Connection, how: &str, lock_gen: i64, now: Millis, text: &str) -> Result<(), String> {
+/// one where `keys.db` was put back from a copy. Its words say when too, as
+/// it may be told long after, and `then` after that.
+fn owe_notice(conn: &Connection, how: &str, lock_gen: i64, now: Millis, text: &str, then: &str) -> Result<(), String> {
     let key = format!("{}{how}:{lock_gen}:{now}", pill_proto::VAULT_PASSWORD_NOTICE);
-    conn.execute("INSERT OR REPLACE INTO vault_notice_owed (key, text) VALUES (?1, ?2)", [key.as_str(), text]).map(|_| ()).map_err(|err| format!("keys.db: {err}"))
+    conn.execute("INSERT OR REPLACE INTO vault_notice_owed (key, text) VALUES (?1, ?2)", [key, format!("{text}{}{then}", said_at(now))]).map(|_| ()).map_err(|err| format!("keys.db: {err}"))
+}
+
+/// What a notice that a recovery key was made ends with: a line that dropped
+/// for good, a form closed or a hub started again may have shown it to nobody.
+const NOT_SHOWN: &str = ". If you were not shown a recovery key, make a new one in Settings → Vault.";
+
+/// When something was done, as a notice says it after its words.
+fn said_at(at: Millis) -> String {
+    chrono::DateTime::from_timestamp_millis(at).map(|at| at.format(" (%-d %B %Y, %H:%M UTC)").to_string()).unwrap_or_default()
 }
 
 /// Spends every open link that sets a first password: the lock it was made
@@ -657,7 +667,7 @@ impl Keys {
         let (names, exempt) = self.lock_rows(&tx, &lock.vpk, infra, None)?;
         let lock_gen = lock.write(&tx)?;
         burn_setup_links(&tx)?;
-        owe_notice(&tx, "on", lock_gen, lock.enabled_at, &format!("The Vault password was set {}", from.said()))?;
+        owe_notice(&tx, "on", lock_gen, lock.enabled_at, &format!("The Vault password was set {}", from.said()), NOT_SHOWN)?;
         tx.commit().map_err(|err| format!("keys.db: {err}"))?;
         self.unlocks.clear();
         scrub(&conn);
@@ -749,8 +759,8 @@ impl Keys {
         }
         let lock_gen = next.write(&tx)?;
         burn_setup_links(&tx)?;
-        let what = if was.rk_wrapped == next.rk_wrapped { "The Vault password was" } else { "The Vault password and its recovery key were" };
-        owe_notice(&tx, "changed", lock_gen, next.rotated_at, &format!("{what} changed {}", TypedIn::App.said()))?;
+        let (what, then) = if was.rk_wrapped == next.rk_wrapped { ("The Vault password was", "") } else { ("The Vault password and its recovery key were", NOT_SHOWN) };
+        owe_notice(&tx, "changed", lock_gen, next.rotated_at, &format!("{what} changed {}", TypedIn::App.said()), then)?;
         tx.commit().map_err(|err| format!("keys.db: {err}"))?;
         self.unlocks.clear();
         // The wrap before, which the old password still opens, goes too.
@@ -791,7 +801,7 @@ impl Keys {
         }
         tx.execute("DELETE FROM vault_lock", []).map_err(|err| format!("keys.db: {err}"))?;
         burn_setup_links(&tx)?;
-        owe_notice(&tx, "off", was.lock_gen, now, &format!("The Vault password was turned off {}", TypedIn::App.said()))?;
+        owe_notice(&tx, "off", was.lock_gen, now, &format!("The Vault password was turned off {}", TypedIn::App.said()), "")?;
         tx.commit().map_err(|err| format!("keys.db: {err}"))?;
         self.unlocks.clear();
         scrub(&conn);
@@ -811,9 +821,16 @@ impl Keys {
         rows.collect::<Result<_, _>>().map_err(|err| format!("keys.db: {err}"))
     }
 
-    /// The notice owed under `key` is the record's now.
-    pub(crate) fn vault_notice_kept(&self, key: &str) -> Result<(), String> {
+    /// The notice owed under `key` is owed no more: the record has it, or
+    /// never will.
+    pub(crate) fn vault_notice_settled(&self, key: &str) -> Result<(), String> {
         self.conn().execute("DELETE FROM vault_notice_owed WHERE key = ?1", [key]).map(|_| ()).map_err(|err| format!("keys.db: {err}"))
+    }
+
+    /// A notice owed under `key`, as a change owes one.
+    #[cfg(test)]
+    pub(crate) fn owe_vault_notice(&self, key: &str, text: &str) {
+        self.conn().execute("INSERT INTO vault_notice_owed (key, text) VALUES (?1, ?2)", [key, text]).unwrap();
     }
 
     /// The next lock numbered from the first again, as in a `keys.db` put

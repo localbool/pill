@@ -755,8 +755,21 @@ Unlocking **Settings → Vault** is separate. It lets that one screen show and c
 minutes pass unused, and never unlocks anything for a thread.
 
 The hub wipes passwords, recovery keys, the vault's secret key and unlocked values from memory when
-it is done with them. The copy it hands to a job as a variable is ordinary memory, freed but not
-wiped. None of them is ever written to the record, a transcript or a log.
+it is done with them, except for these copies:
+- **Some answers, for five minutes.** These can hold a new recovery key (setting or changing the
+  password), the token that keeps **Settings → Vault** open, a secret form's link or a one-time code.
+  The hub keeps each so that a screen whose connection dropped can ask again and still be shown it.
+  It wipes it within about ten seconds of the five minutes ending, counting only the time its
+  machine is awake. Until then, another of your screens that knew the command's random id would be
+  told the same answer without the password. To recognise the command later, the hub keeps a hash
+  made without any password, recovery key, token or item value.
+- **Copies made while a message travels.** The code that reads and writes network connections has
+  buffers of its own. They are freed or reused, not wiped.
+- **A card or login field being typed.** The copy sent to the machine that types it into the page is
+  ordinary memory in the hub, freed but not wiped.
+- **A job's variable.** The copy handed to a job is ordinary memory, freed but not wiped.
+
+None of these values is ever written to the record, a transcript or a log.
 
 **Links.** A thread can make an unlock link (`secrets.pill.link`) for its own ask. Your assistant can
 make one for another thread's ask, and one that sets the password up. What you type is encrypted end
@@ -781,9 +794,10 @@ If another program is reading `keys.db` at that moment, the clean-up finishes la
 it.
 
 **You are told.** Inbox gets a notice each time the password is set, changed or turned off, saying
-whether that was in the app or on a link. The hub notes it in `keys.db` in the same write as the
+whether that was in the app or on a link, and when. The hub notes it in `keys.db` in the same write as the
 change itself, and keeps trying, across restarts, until the notice is posted. Only a member can
-dismiss it: no agent can, your assistant included.
+dismiss it: no agent can, your assistant included. If a recovery key was made and you were not shown
+it (the hub restarted, or a link's page closed first), make a new one in **Settings → Vault**.
 
 **What it does not protect against:**
 - Someone who controls the running hub, or the device or page you type the password on. They can read

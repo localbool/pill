@@ -7,8 +7,9 @@ use bytes::Bytes;
 use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
 use flate2::Compression;
-use pill_proto::client::{binary_message, header, split, split_binary, ClientFrame, HeaderError, RawBytes, HEADER_LEN};
+use pill_proto::client::{binary_message, header, split, split_binary, ClientFrame, HeaderError, RawBytes, Wanted, HEADER_LEN};
 use pill_proto::event::CommandId;
+use pill_proto::vault::{guarded_command, guarded_read, wipe_bytes, wipe_json, WipedBytes};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
@@ -69,6 +70,36 @@ pub fn encode<T: Serialize>(frame: &T, packing: Packing) -> Bytes {
     pack(&json, packing)
 }
 
+/// Counts what is written to it, and keeps none of it.
+struct Length(usize);
+
+impl Write for Length {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 += bytes.len();
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A message from a frame that may hold what is told once: written over in
+/// memory when its last holder lets it go. Never deflated, and measured
+/// first, so making it leaves no other copy (a buffer outgrown, the
+/// deflater's own).
+pub fn encode_wiped<T: Serialize>(frame: &T) -> Bytes {
+    let mut length = Length(0);
+    let _ = serde_json::to_writer(&mut length, frame);
+    let mut out = WipedBytes(Vec::with_capacity(HEADER_LEN + length.0.max(2)));
+    out.0.extend_from_slice(&header(false));
+    // A frame is plain data: it always has a JSON form.
+    if serde_json::to_writer(&mut out.0, frame).is_err() {
+        out.0.truncate(HEADER_LEN);
+        out.0.extend_from_slice(b"{}");
+    }
+    Bytes::from_owner(out)
+}
+
 /// A message's JSON. `most` bounds what a deflated body may grow to.
 pub fn unpack(message: &[u8], most: usize) -> Result<Vec<u8>, CodecError> {
     let (deflated, body) = split(message)?;
@@ -90,6 +121,36 @@ pub fn unpack(message: &[u8], most: usize) -> Result<Vec<u8>, CodecError> {
 /// A frame from a message.
 pub fn decode<T: DeserializeOwned>(message: &[u8], most: usize) -> Result<T, CodecError> {
     Ok(serde_json::from_slice(&unpack(message, most)?)?)
+}
+
+/// [`decode`] for a message that may hold a secret: its JSON is written over
+/// once read. The message is its caller's to wipe.
+pub fn decode_wiped<T: DeserializeOwned>(message: &[u8], most: usize) -> Result<T, CodecError> {
+    let json = WipedBytes(unpack(message, most)?);
+    Ok(serde_json::from_slice(json.as_ref())?)
+}
+
+/// Whether what a message was read as may hold a secret, so its bytes are
+/// written over once it is read: a command or a read that may carry one
+/// ([`guarded_command`], [`guarded_read`]), a secret form's frame, or one
+/// that did not read (whatever it was).
+pub(crate) fn holds_secrets(read: &Result<ClientFrame, Unread>) -> bool {
+    match read {
+        Ok(ClientFrame::Cmd(command)) => guarded_command(&command.name),
+        Ok(ClientFrame::Get(get)) => matches!(&get.what, Wanted::Read { name, .. } if guarded_read(name)),
+        Ok(ClientFrame::SecretIntake(_)) | Err(_) => true,
+        Ok(_) => false,
+    }
+}
+
+/// A frame from a message's JSON, which is written over once read when it
+/// may hold a secret ([`holds_secrets`]).
+fn read_json(mut json: Vec<u8>) -> Result<ClientFrame, Unread> {
+    let read = serde_json::from_slice(&json).map_err(|why| unread(&json, why, false));
+    if holds_secrets(&read) {
+        wipe_bytes(&mut json);
+    }
+    read
 }
 
 /// A client's frame from a message. `binary`: the line said
@@ -156,13 +217,11 @@ fn bounded(text: &str, most: usize) -> String {
 /// ([`Unread`]). As [`decode_client`] otherwise.
 pub fn read_client(message: &[u8], most: usize, binary: bool) -> Result<ClientFrame, Unread> {
     if !binary {
-        let json = unpack(message, most).map_err(Unread::Close)?;
-        return serde_json::from_slice(&json).map_err(|why| unread(&json, why, false));
+        return read_json(unpack(message, most).map_err(Unread::Close)?);
     }
     let parts = split_binary(message).map_err(|why| Unread::Close(why.into()))?;
     let Some(raw) = parts.raw else {
-        let json = unpack(message, most).map_err(Unread::Close)?;
-        return serde_json::from_slice(&json).map_err(|why| unread(&json, why, false));
+        return read_json(unpack(message, most).map_err(Unread::Close)?);
     };
     if parts.json.len() > most {
         return Err(Unread::Close(CodecError::TooLarge(most)));
@@ -183,9 +242,17 @@ fn unread(json: &[u8], why: serde_json::Error, bytes: bool) -> Unread {
     if !why.is_data() {
         return Unread::Close(why.into());
     }
-    let Ok(serde_json::Value::Object(frame)) = serde_json::from_slice::<serde_json::Value>(json) else {
+    let Ok(mut frame) = serde_json::from_slice::<serde_json::Value>(json) else {
         return Unread::Close(why.into());
     };
+    let unread = unread_as(&frame, why, bytes);
+    // A second copy of whatever it held.
+    wipe_json(&mut frame);
+    unread
+}
+
+/// [`unread`], by what the JSON says it is.
+fn unread_as(frame: &serde_json::Value, why: serde_json::Error, bytes: bool) -> Unread {
     let Some(t) = frame.get("t").and_then(|t| t.as_str()) else {
         return Unread::Close(why.into());
     };
@@ -214,6 +281,42 @@ fn unread(json: &[u8], why: serde_json::Error, bytes: bool) -> Unread {
 pub fn encode_binary<T: Serialize>(frame: &T, raw: &[u8]) -> Bytes {
     let json = serde_json::to_vec(frame).unwrap_or_else(|_| b"{}".to_vec());
     Bytes::from(binary_message(&json, raw))
+}
+
+#[cfg(test)]
+mod wiped_tests {
+    use super::*;
+
+    #[test]
+    fn a_frame_told_once_is_written_as_any_and_never_deflated() {
+        for text in ["PRK1-TOLD".to_owned(), "PRK1-TOLD ".repeat(1_000)] {
+            let frame = serde_json::json!({ "t": "done", "recovery_key": text });
+            let bytes = encode_wiped(&frame);
+            assert_eq!(bytes[..HEADER_LEN], header(false));
+            assert_eq!(decode::<serde_json::Value>(&bytes, usize::MAX).unwrap(), frame);
+            assert_eq!(decode_wiped::<serde_json::Value>(&bytes, usize::MAX).unwrap(), frame);
+        }
+    }
+
+    #[test]
+    fn only_what_may_hold_a_secret_is_written_over() {
+        let read = |frame: serde_json::Value| read_client(&encode(&frame, Packing::default()), usize::MAX, false);
+        let command = |name: &str| serde_json::json!({ "t": "cmd", "id": "c", "name": name, "args": {} });
+        for name in ["vault.password_enable", "vault.source_add", "secret.save"] {
+            assert!(holds_secrets(&read(command(name))), "{name}");
+        }
+        assert!(!holds_secrets(&read(command("thread.send"))));
+        for name in ["ask.answer", "ask.answer_many"] {
+            assert!(holds_secrets(&read(command(name))), "{name}");
+        }
+        let get = |name: &str| serde_json::json!({ "t": "get", "req": 1, "what": "read", "name": name, "args": { "settings_token": "vsu_a" } });
+        for (name, holds) in [("secrets.list", true), ("settings.list", false)] {
+            let read = read(get(name));
+            assert!(matches!(&read, Ok(ClientFrame::Get(_))), "{name}: {read:?}");
+            assert_eq!(holds_secrets(&read), holds, "{name}");
+        }
+        assert!(holds_secrets(&read(serde_json::json!({ "t": "cmd", "id": "c", "name": 7 }))), "one that did not read");
+    }
 }
 
 #[cfg(test)]

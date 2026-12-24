@@ -15,6 +15,7 @@ use pill_proto::client::{
     GetRequest, Got, Have, Health, HealthFrame, Hello, PageRead, PageRequest, PictureRead, Part, Piece, Pieces as PiecesFrame, Refused, Wanted, Warm, Welcome,
     CLIENT_FEATURES, CLIENT_MIN_VERSION, CLIENT_VERSION, FEED_VERSION, WORKING_SET_FEATURE,
 };
+use pill_proto::vault::{guarded_command, told_once_command, wipe_bytes, wipe_json, WipedIntake};
 use pill_proto::version::{intersect_features, negotiate, Range};
 use pill_proto::{
     Actor, AnyRow, BoardChannelId, BoardPost, BoardPostKind, BoardScope, Caller, Change, Command, Envelope, MemberId, ProjectId, Rejected, Revision, RowRef, SyncCollection, ThreadId,
@@ -27,7 +28,7 @@ use tokio_tungstenite::tungstenite::protocol::{CloseFrame, WebSocketConfig};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
 
-use crate::codec::{decode, encode, encode_binary, pack, read_client, Packing, Unread};
+use crate::codec::{decode_wiped, encode, encode_binary, encode_wiped, holds_secrets, pack, read_client, CodecError, Packing, Unread};
 use crate::conn::{BoardSub, Conn, Counts, Cursor, Entry, Kind, Limits};
 use crate::mirror::{
     change_json, collection_of, index, notice_listed, rows_json_counted, Cut, Fact, Mirror, PageKey, PageOrder, PageOut, SnapKey, Snapshot, Snapshots,
@@ -98,6 +99,11 @@ pub struct Config {
     /// How many answers to commands are remembered, so a repeat of an id
     /// gets the first answer.
     pub answers_kept: usize,
+    /// How long an answer that may hold what is told once (the Vault's
+    /// recovery key, [`told_once_command`]) is kept for that: long enough
+    /// for a client whose line dropped to ask again. It is wiped then, and
+    /// a later repeat is refused, never applied again.
+    pub told_once_kept: Duration,
     /// A thread's last screenful: at most this many stored pieces, and at
     /// most this many bytes of them.
     pub screen_pieces: usize,
@@ -166,6 +172,7 @@ impl Default for Config {
             hello_most: 1 << 20,
             commands_waiting: 256,
             answers_kept: 8_192,
+            told_once_kept: Duration::from_secs(5 * 60),
             screen_pieces: 400,
             screen_bytes: 64 * 1024,
             page_most: 1_000,
@@ -254,16 +261,122 @@ const READ_WITHIN: Duration = Duration::from_secs(30);
 /// An answer already given to a command id.
 struct Answered {
     /// What the command was, so the same id with other contents is told
-    /// apart.
+    /// apart. Never made from a secret ([`fingerprint`]).
     hash: u64,
-    bytes: Bytes,
+    /// None once it was wiped: the command is known still, never applied
+    /// again.
+    bytes: Option<Bytes>,
+    /// When it is wiped, for one that may hold what is told once.
+    until: Option<Instant>,
 }
+
+/// Whose command, and its id.
+type AnswerKey = (MemberId, String);
 
 #[derive(Default)]
 struct Answers {
-    by_id: HashMap<(MemberId, String), Answered>,
-    order: VecDeque<(MemberId, String)>,
+    by_id: HashMap<AnswerKey, Answered>,
+    order: VecDeque<AnswerKey>,
+    /// Those to be wiped, the first due first, in the order of `order`.
+    brief: VecDeque<(Instant, AnswerKey)>,
+    /// The commands told once that run now ([`answer_once`]).
+    running: HashMap<AnswerKey, Running>,
+    /// The feed stops: nothing told once is kept any more.
+    stopped: bool,
 }
+
+/// A command that runs, for a repeat of its id to wait on.
+struct Running {
+    hash: u64,
+    /// Its answer, once there is one. Let go of with none, it failed.
+    finished: watch::Receiver<Option<Bytes>>,
+}
+
+/// Takes a command's note off [`Answers::running`] as it goes, however its
+/// run ended.
+struct RunningNote {
+    inner: Arc<Inner>,
+    key: AnswerKey,
+}
+
+impl Drop for RunningNote {
+    fn drop(&mut self) {
+        locked(&self.inner.answers).running.remove(&self.key);
+    }
+}
+
+impl Answers {
+    /// The first answer to a command, if it was given one.
+    fn first(&mut self, key: &AnswerKey, now: Instant) -> Option<&Answered> {
+        self.lapse(now);
+        self.by_id.get(key)
+    }
+
+    /// Keeps the first answer to a command, among the last `most`. One told
+    /// once is known, and not kept, once the feed stops.
+    fn keep(&mut self, key: AnswerKey, mut answered: Answered, most: usize) {
+        if self.by_id.contains_key(&key) {
+            return;
+        }
+        match answered.until {
+            Some(_) if self.stopped => answered.bytes = None,
+            Some(until) => self.brief.push_back((until, key.clone())),
+            None => {}
+        }
+        self.by_id.insert(key.clone(), answered);
+        self.order.push_back(key);
+        while self.order.len() > most.max(1) {
+            if let Some(oldest) = self.order.pop_front() {
+                self.by_id.remove(&oldest);
+                // Both are in the order they were kept.
+                if self.brief.front().is_some_and(|(_, key)| *key == oldest) {
+                    self.brief.pop_front();
+                }
+            }
+        }
+    }
+
+    /// Lets go of the answers past their time: each is written over as its
+    /// last holder (a line still sending it) goes.
+    fn lapse(&mut self, now: Instant) {
+        while self.brief.front().is_some_and(|(until, _)| *until <= now) {
+            let Some((until, key)) = self.brief.pop_front() else { return };
+            if let Some(kept) = self.by_id.get_mut(&key).filter(|kept| kept.until == Some(until)) {
+                kept.bytes = None;
+            }
+        }
+    }
+
+    /// [`Answers::lapse`] for every one of them, whatever its time, as the
+    /// feed stops.
+    fn lapse_all(&mut self) {
+        self.stopped = true;
+        for (_, key) in std::mem::take(&mut self.brief) {
+            if let Some(kept) = self.by_id.get_mut(&key) {
+                kept.bytes = None;
+            }
+        }
+    }
+}
+
+/// How often answers past their time are looked for, at most: with no
+/// command asked meanwhile, one is wiped no later than this after it.
+const LAPSE_EVERY: Duration = Duration::from_secs(10);
+
+/// Wipes each answer that may hold what is told once as its time passes, and
+/// all of them as the feed stops.
+async fn lapse_answers(inner: Arc<Inner>, mut stopping: watch::Receiver<bool>) {
+    let every = (inner.config.told_once_kept / 10).clamp(Duration::from_millis(10), LAPSE_EVERY);
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep(every) => locked(&inner.answers).lapse(Instant::now()),
+            _ = stopping.changed() => return locked(&inner.answers).lapse_all(),
+        }
+    }
+}
+
+/// What a repeat of a command is told once its answer was wiped.
+const ANSWER_GONE: &str = "this was answered already, and its answer is no longer kept: see how the Vault stands now, and ask anew if it is still needed";
 
 struct Inner {
     config: Config,
@@ -358,6 +471,7 @@ impl Feed {
         tokio::spawn(pump(inner.clone()));
         tokio::spawn(board_frames(inner.clone()));
         tokio::spawn(send_health(inner.clone()));
+        tokio::spawn(lapse_answers(inner.clone(), inner.stopping.subscribe()));
         Ok(Feed { inner })
     }
 
@@ -1811,6 +1925,14 @@ pub const SECRET_INTAKE_IDLE: Duration = Duration::from_secs(120);
 /// frame around it.
 pub const SECRET_INTAKE_FRAME_MOST: usize = 128 << 10;
 
+/// A client's frame from a message that may hold a secret, written over once
+/// it is read.
+fn read_once(message: &mut [u8], most: usize) -> Result<ClientFrame, CodecError> {
+    let read = decode_wiped(message, most);
+    wipe_bytes(message);
+    read
+}
+
 /// A `secrets.pill.link` form's line (VC-1): at most one `get_spec`, then at
 /// most one `submit`, each answered with a `secret_intake_reply`; a refusal
 /// closes it at once, as a submit's answer does. It is never a device's:
@@ -1822,6 +1944,7 @@ where
 {
     use pill_proto::vault::SecretIntake;
     let Ok(_slot) = inner.intake_lines.clone().try_acquire_owned() else {
+        drop(WipedIntake(first));
         return refuse(inner, &mut socket, ByeWhy::Other, "too many secret forms at once: try again in a moment").await;
     };
     let mut frame = first;
@@ -1830,7 +1953,8 @@ where
         let submit = matches!(frame, SecretIntake::Submit { .. });
         let reply = inner.needs.devices.secret_intake(frame).await;
         let ok = reply.ok;
-        let bytes = inner.frame(&FeedFrame::SecretIntakeReply(reply));
+        // A password set up on a link tells its recovery key here, once.
+        let bytes = encode_wiped(&FeedFrame::SecretIntakeReply(reply));
         if socket.send(Message::Binary(bytes.to_vec())).await.is_err() {
             return;
         }
@@ -1849,15 +1973,18 @@ where
             }
         })
         .await;
-        let message = match next {
+        let mut message = match next {
             Ok(Some(message)) if message.len() <= SECRET_INTAKE_FRAME_MOST => message,
-            Ok(Some(_)) => return refuse(inner, &mut socket, ByeWhy::Protocol, "a secret is at most 64 KiB").await,
+            Ok(Some(mut message)) => {
+                wipe_bytes(&mut message);
+                return refuse(inner, &mut socket, ByeWhy::Protocol, "a secret is at most 64 KiB").await;
+            }
             _ => {
                 let _ = socket.close(Some(CloseFrame { code: CloseCode::Normal, reason: "no secret came in time".into() })).await;
                 return;
             }
         };
-        frame = match decode::<ClientFrame>(&message, inflate_most.min(SECRET_INTAKE_FRAME_MOST * 2)) {
+        frame = match read_once(&mut message, inflate_most.min(SECRET_INTAKE_FRAME_MOST * 2)) {
             Ok(ClientFrame::SecretIntake(next @ SecretIntake::Submit { .. })) => next,
             Ok(_) => return refuse(inner, &mut socket, ByeWhy::Protocol, "a form sends its secret next, once").await,
             Err(why) => return refuse(inner, &mut socket, ByeWhy::Protocol, &why.to_string()).await,
@@ -1892,14 +2019,16 @@ where
         Ok(Some(message)) if message.len() > config.hello_most => {
             return refuse(&inner, &mut socket, ByeWhy::Hello, "a hello is small").await;
         }
-        Ok(Some(message)) => match decode::<ClientFrame>(&message, hello_inflate) {
+        // It may be a secret form's, sending what was typed at once.
+        Ok(Some(mut message)) => match read_once(&mut message, hello_inflate) {
             Ok(ClientFrame::Hello(hello)) => hello,
             // A screen with a pairing link: paired, given its token, and
             // the line closes. It says hello again with the token.
             Ok(ClientFrame::Pair(pair)) => return pair_line(&inner, socket, pair).await,
             // A secret form (`secrets.pill.link`): its spec, or the secret
             // typed in, on a line of its own that is never a device's.
-            Ok(ClientFrame::SecretIntake(_)) if message.len() > SECRET_INTAKE_FRAME_MOST => {
+            Ok(ClientFrame::SecretIntake(intake)) if message.len() > SECRET_INTAKE_FRAME_MOST => {
+                drop(WipedIntake(intake));
                 return refuse(&inner, &mut socket, ByeWhy::Protocol, "a secret is at most 64 KiB").await;
             }
             Ok(ClientFrame::SecretIntake(intake)) => return secret_intake_line(&inner, socket, intake, hello_inflate.min(SECRET_INTAKE_FRAME_MOST * 2)).await,
@@ -1978,9 +2107,9 @@ where
     let (sink, mut stream) = socket.split();
     let mut tasks: JoinSet<()> = JoinSet::new();
     tasks.spawn(write(inner.clone(), conn.clone(), sink));
-    let (ordered, waiting) = mpsc::channel::<CommandFrame>(config.commands_waiting.max(1));
+    let (ordered, waiting) = mpsc::channel::<Waiting>(config.commands_waiting.max(1));
     tasks.spawn(answer_commands(inner.clone(), conn.clone(), waiting));
-    let (held, waiting_held) = mpsc::channel::<CommandFrame>(config.commands_waiting.max(1));
+    let (held, waiting_held) = mpsc::channel::<Waiting>(config.commands_waiting.max(1));
     tasks.spawn(answer_commands(inner.clone(), conn.clone(), waiting_held));
     let commands = Lanes { ordered, held, setup: Arc::new(Semaphore::new(SETUP_AT_ONCE)), setup_queued: Arc::new(Semaphore::new(SETUP_QUEUED_MOST)) };
     let parts = hello.parts.then(|| hello.project.clone());
@@ -2009,18 +2138,24 @@ where
             message = stream.next() => {
                 heard = Instant::now();
                 match message {
-                    Some(Ok(Message::Binary(message))) => match read_client(&message, inflate_most, binary) {
-                        Ok(frame) => {
-                            if !handle(&inner, &conn, &mut session, &commands, &mut tasks, frame).await {
+                    Some(Ok(Message::Binary(mut message))) => {
+                        let read = read_client(&message, inflate_most, binary);
+                        if holds_secrets(&read) {
+                            wipe_bytes(&mut message);
+                        }
+                        match read {
+                            Ok(frame) => {
+                                if !handle(&inner, &conn, &mut session, &commands, &mut tasks, frame).await {
+                                    break;
+                                }
+                            }
+                            Err(Unread::Close(why)) => {
+                                bye = Some((ByeWhy::Protocol, why.to_string()));
                                 break;
                             }
+                            Err(unread) => answer_unread(&inner, &conn, unread),
                         }
-                        Err(Unread::Close(why)) => {
-                            bye = Some((ByeWhy::Protocol, why.to_string()));
-                            break;
-                        }
-                        Err(unread) => answer_unread(&inner, &conn, unread),
-                    },
+                    }
                     Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => {}
                     Some(Ok(Message::Text(_))) => {
                         bye = Some((ByeWhy::Protocol, "every message is binary".into()));
@@ -2387,7 +2522,7 @@ async fn handle(
             // Waits when too many wait already, which holds up only this
             // client's own line.
             let lane = if held_lane(&command.name) { &commands.held } else { &commands.ordered };
-            if lane.send(command).await.is_err() {
+            if lane.send(Waiting(command)).await.is_err() {
                 return false;
             }
         }
@@ -2949,12 +3084,34 @@ fn picture_frame(req: u64, at: String, picture: crate::needs::PictureData) -> By
 /// answer may be held a while ([`held_aside`]), `ordered` for every other.
 /// One held never stands in front of the commands sent after it.
 struct Lanes {
-    ordered: mpsc::Sender<CommandFrame>,
-    held: mpsc::Sender<CommandFrame>,
+    ordered: mpsc::Sender<Waiting>,
+    held: mpsc::Sender<Waiting>,
     /// An integration's setup steps going at once ([`SETUP_AT_ONCE`]).
     setup: Arc<Semaphore>,
     /// Those going or waiting their turn ([`SETUP_QUEUED_MOST`]).
     setup_queued: Arc<Semaphore>,
+}
+
+/// A command waiting its turn. One of the vault's that never gets it (its
+/// line ended first) has its arguments written over as it goes.
+struct Waiting(CommandFrame);
+
+impl Waiting {
+    fn take(&mut self) -> CommandFrame {
+        let CommandFrame { id, name, args, expect, raw } = &mut self.0;
+        CommandFrame { id: std::mem::take(id), name: std::mem::take(name), args: args.take(), expect: std::mem::take(expect), raw: raw.take() }
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        if guarded_command(&self.0.name) {
+            wipe_json(&mut self.0.args);
+            if let Some(raw) = &mut self.0.raw {
+                wipe_bytes(&mut raw.0);
+            }
+        }
+    }
 }
 
 /// How many of a connection's integration setup steps are answered at once
@@ -3035,48 +3192,160 @@ fn kept_for_replay(name: &str, output: &pill_proto::Output) -> bool {
 
 /// Applies a lane's commands one at a time, in the order they came, and
 /// answers each.
-async fn answer_commands(inner: Arc<Inner>, conn: Arc<Conn>, mut waiting: mpsc::Receiver<CommandFrame>) {
-    while let Some(frame) = waiting.recv().await {
+async fn answer_commands(inner: Arc<Inner>, conn: Arc<Conn>, mut waiting: mpsc::Receiver<Waiting>) {
+    while let Some(mut next) = waiting.recv().await {
         // A device whose access was taken away has nothing more applied.
         if conn.is_cut() || conn.is_closed() {
             return;
         }
-        let bytes = answer(&inner, &conn.member, frame).await;
+        let bytes = answer(&inner, &conn.member, next.take()).await;
         if !conn.push_wait(bytes).await {
             return;
         }
     }
 }
 
-async fn answer(inner: &Inner, member: &MemberId, mut frame: CommandFrame) -> Bytes {
+/// A command of the vault's read from its frame, whose arguments are written
+/// over whether they read or not. Read from a borrowed tree, so each secret
+/// in them is copied once, into the command, which wipes it as it goes.
+fn read_guarded(frame: &mut CommandFrame) -> Result<Command, serde_json::Error> {
+    use serde::Deserialize;
+    let mut tagged = serde_json::Map::new();
+    tagged.insert("name".into(), serde_json::Value::String(frame.name.clone()));
+    tagged.insert("args".into(), frame.args.take());
+    let mut tagged = serde_json::Value::Object(tagged);
+    let read = Command::deserialize(&tagged);
+    wipe_json(&mut tagged);
+    read
+}
+
+/// What a command is told apart by from another sent under its id. One of
+/// the vault's (`guarded`, as it was read) is told by how the command is
+/// written, which leaves out every password, recovery key, token and value:
+/// this fast hash is kept, and would give them away far sooner than the
+/// password's own. So the same id with another password is the same command.
+/// Bytes sent with one, which none takes, are told by their being there.
+fn fingerprint(frame: &CommandFrame, guarded: Option<&Result<Command, serde_json::Error>>, raw: Option<&Vec<u8>>) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    frame.name.hash(&mut hasher);
+    match guarded {
+        Some(Ok(command)) => serde_json::to_string(command).unwrap_or_default().hash(&mut hasher),
+        Some(Err(_)) => {}
+        None => frame.args.to_string().hash(&mut hasher),
+    }
+    serde_json::to_string(&frame.expect).unwrap_or_default().hash(&mut hasher);
+    match raw {
+        Some(_) if guarded.is_some() => true.hash(&mut hasher),
+        Some(raw) => raw.hash(&mut hasher),
+        None => {}
+    }
+    hasher.finish()
+}
+
+/// A refusal of the command `id`.
+fn refusal(id: &str, rejected: Rejected) -> FeedFrame {
+    FeedFrame::Refused(Refused { id: id.to_owned(), reason: rejected.to_string(), rejected })
+}
+
+/// What a command sent under an id answered already is told: its first
+/// answer, whatever has changed since, or that the id is another command's.
+fn repeated(inner: &Inner, answers: &mut Answers, key: &AnswerKey, hash: u64) -> Option<Bytes> {
+    let first = answers.first(key, Instant::now())?;
+    Counts::add(&inner.counts.repeats, 1);
+    if first.hash != hash {
+        return Some(inner.frame(&refusal(&key.1, Rejected::IdReused { id: key.1.clone() })));
+    }
+    Some(first.bytes.clone().unwrap_or_else(|| inner.frame(&refusal(&key.1, Rejected::conflict(ANSWER_GONE)))))
+}
+
+/// What is told of a command whose run ended with no answer.
+const NOT_FINISHED: &str = "the hub could not finish this, and it may have been done: see how the Vault stands now";
+
+/// Answers a command whose answer may hold what is told once
+/// ([`told_once_command`]). It runs in a task of its own, which keeps its
+/// answer: a line that ends meanwhile never loses it (the password is set by
+/// then, and nothing else says its recovery key). A repeat of its id sent
+/// while it runs, on whichever line, waits for that same answer: it is never
+/// applied twice.
+async fn answer_once(inner: &Arc<Inner>, key: AnswerKey, hash: u64, frame: CommandFrame, guarded: Option<Result<Command, serde_json::Error>>, raw: Option<Vec<u8>>) -> Bytes {
+    let (tell, mut finished) = {
+        let mut answers = locked(&inner.answers);
+        if let Some(bytes) = repeated(inner, &mut answers, &key, hash) {
+            return bytes;
+        }
+        match answers.running.get(&key) {
+            Some(running) => {
+                Counts::add(&inner.counts.repeats, 1);
+                if running.hash != hash {
+                    return inner.frame(&refusal(&key.1, Rejected::IdReused { id: key.1.clone() }));
+                }
+                (None, running.finished.clone())
+            }
+            None => {
+                let (tell, finished) = watch::channel(None);
+                answers.running.insert(key.clone(), Running { hash, finished: finished.clone() });
+                (Some(tell), finished)
+            }
+        }
+    };
+    // Outside the lock, which the note takes as it goes (at once, on a
+    // runtime that is stopping).
+    if let Some(tell) = tell {
+        let note = RunningNote { inner: inner.clone(), key: key.clone() };
+        tokio::spawn(async move {
+            let (inner, key) = (&note.inner, &note.key);
+            let (answer, _) = carried_out(inner, &key.0, &frame, guarded, raw).await;
+            let bytes = encode_wiped(&answer);
+            drop(answer);
+            {
+                let mut answers = locked(&inner.answers);
+                let until = Some(Instant::now() + inner.config.told_once_kept);
+                answers.keep(key.clone(), Answered { hash, bytes: Some(bytes.clone()), until }, inner.config.answers_kept);
+            }
+            // Its answer is kept first, so a repeat always finds one or the
+            // other.
+            drop(note);
+            tell.send_replace(Some(bytes));
+        });
+    }
+    let told = finished.wait_for(Option::is_some).await.ok().and_then(|bytes| bytes.clone());
+    told.unwrap_or_else(|| inner.frame(&refusal(&key.1, Rejected::Failed { error: NOT_FINISHED.into() })))
+}
+
+async fn answer(inner: &Arc<Inner>, member: &MemberId, mut frame: CommandFrame) -> Bytes {
     Counts::add(&inner.counts.commands, 1);
+    // Before anything is waited for, so its arguments are never left behind.
+    let guarded = guarded_command(&frame.name).then(|| read_guarded(&mut frame));
     let key = (member.clone(), frame.id.clone());
     // An upload is told by its bytes, never by how they came: a piece sent
     // as its own bytes (`raw`) and sent again in base64 after a line drop
     // (the engine resends what is unanswered with its hello, before it
     // knows the line takes bytes) is the same command.
-    let raw = canonical_upload(&mut frame).await;
-    let hash = {
-        let mut hasher = DefaultHasher::new();
-        frame.name.hash(&mut hasher);
-        frame.args.to_string().hash(&mut hasher);
-        serde_json::to_string(&frame.expect).unwrap_or_default().hash(&mut hasher);
-        if let Some(raw) = &raw {
-            raw.hash(&mut hasher);
-        }
-        hasher.finish()
-    };
-    let refused = |rejected: Rejected| {
-        FeedFrame::Refused(Refused { id: frame.id.clone(), reason: rejected.to_string(), rejected })
-    };
-    // The same id again gets the first answer, whatever has changed since.
-    if let Some(first) = locked(&inner.answers).by_id.get(&key) {
-        Counts::add(&inner.counts.repeats, 1);
-        if first.hash == hash {
-            return first.bytes.clone();
-        }
-        return inner.frame(&refused(Rejected::IdReused { id: frame.id.clone() }));
+    let mut raw = canonical_upload(&mut frame).await;
+    let hash = fingerprint(&frame, guarded.as_ref(), raw.as_ref());
+    if let (Some(raw), true) = (&mut raw, guarded.is_some()) {
+        wipe_bytes(raw);
     }
+    if told_once_command(&frame.name) {
+        return answer_once(inner, key, hash, frame, guarded, raw).await;
+    }
+    // The same id again gets the first answer, whatever has changed since.
+    if let Some(bytes) = repeated(inner, &mut locked(&inner.answers), &key, hash) {
+        return bytes;
+    }
+    let (answer, keep) = carried_out(inner, member, &frame, guarded, raw).await;
+    let bytes = inner.frame(&answer);
+    if keep {
+        locked(&inner.answers).keep(key, Answered { hash, bytes: Some(bytes.clone()), until: None }, inner.config.answers_kept);
+    }
+    bytes
+}
+
+/// A command carried out: what it is told, and whether that is kept for a
+/// repeat of its id.
+async fn carried_out(inner: &Inner, member: &MemberId, frame: &CommandFrame, guarded: Option<Result<Command, serde_json::Error>>, raw: Option<Vec<u8>>) -> (FeedFrame, bool) {
+    let refused = |rejected: Rejected| refusal(&frame.id, rejected);
+    let held_a_secret = guarded.is_some();
     // A command the hub takes itself, never written to the record, is
     // answered there first; anything else is read as a record command.
     // Only the held-aside commands may be one (`held_aside`): any other is
@@ -3098,7 +3367,9 @@ async fn answer(inner: &Inner, member: &MemberId, mut frame: CommandFrame) -> By
             keep = !UNRECORDED_SETUP.contains(&frame.name.as_str());
             refused(rejected)
         }
-        None => match serde_json::from_value::<Command>(serde_json::json!({ "name": frame.name, "args": frame.args })) {
+        None => match guarded.unwrap_or_else(|| serde_json::from_value(serde_json::json!({ "name": frame.name, "args": frame.args }))) {
+        // Why may quote what was in them.
+        Err(_) if held_a_secret => refused(Rejected::invalid(format!("`{}`: its arguments do not read (why is not shown, as they may hold a secret)", frame.name))),
         Err(why) => refused(Rejected::invalid(format!("`{}`: {why}", frame.name))),
         // What the hub records of its own doing is not a client's to send.
         Ok(command) if command.caller() == Caller::Hub => {
@@ -3131,21 +3402,7 @@ async fn answer(inner: &Inner, member: &MemberId, mut frame: CommandFrame) -> By
         }
         },
     };
-    let bytes = inner.frame(&answer);
-    if !keep {
-        return bytes;
-    }
-    let mut answers = locked(&inner.answers);
-    if !answers.by_id.contains_key(&key) {
-        answers.by_id.insert(key.clone(), Answered { hash, bytes: bytes.clone() });
-        answers.order.push_back(key);
-        while answers.order.len() > inner.config.answers_kept.max(1) {
-            if let Some(oldest) = answers.order.pop_front() {
-                answers.by_id.remove(&oldest);
-            }
-        }
-    }
-    bytes
+    (answer, keep)
 }
 
 /// The most base64 the feed decodes to tell an upload by its bytes: past
@@ -3251,6 +3508,129 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Metered<S> {
 mod held_aside_tests {
     use super::*;
 
+    /// Says it is dropped, as the bytes a wiped answer holds are.
+    struct Dropped(Arc<std::sync::atomic::AtomicBool>);
+    impl AsRef<[u8]> for Dropped {
+        fn as_ref(&self) -> &[u8] {
+            b"PRK1-TOLD"
+        }
+    }
+    impl Drop for Dropped {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// R3-1: an answer that may hold what is told once goes, whichever way
+    /// it does: its time past, as the feed stops, among too many, or with
+    /// the answers themselves. Past its time the command is known still.
+    #[test]
+    fn an_answer_told_once_is_let_go_of_whichever_way_it_goes() {
+        let now = Instant::now();
+        let minute = Duration::from_secs(60);
+        let key = |id: &str| (MemberId::parse("mem_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap(), id.to_owned());
+        let told = |answers: &mut Answers, id: &str, until: Option<Instant>| {
+            let gone = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            answers.keep(key(id), Answered { hash: 7, bytes: Some(Bytes::from_owner(Dropped(gone.clone()))), until }, 2);
+            move || gone.load(Ordering::SeqCst)
+        };
+        let mut answers = Answers::default();
+        let (brief, long) = (told(&mut answers, "brief", Some(now + minute)), told(&mut answers, "long", None));
+        answers.lapse(now + minute - Duration::from_millis(1));
+        assert!(!brief() && answers.first(&key("brief"), now).is_some_and(|kept| kept.bytes.is_some()));
+        answers.lapse(now + minute);
+        assert!(brief() && !long(), "its time past");
+        assert!(answers.first(&key("brief"), now).is_some_and(|kept| kept.bytes.is_none() && kept.hash == 7), "known still");
+        let many = told(&mut answers, "many", Some(now + minute));
+        for id in ["one", "two"] {
+            let _ = told(&mut answers, id, None);
+        }
+        assert!(many() && long() && answers.by_id.len() == 2, "among too many");
+        assert!(answers.brief.is_empty(), "nor is it listed to be wiped");
+        for n in 0..10 {
+            let _ = told(&mut answers, &format!("burst-{n}"), Some(now + minute));
+        }
+        assert_eq!((answers.brief.len(), answers.by_id.len()), (2, 2), "however many come at once");
+        let stopped = told(&mut answers, "stopped", Some(now + minute));
+        assert!(!stopped());
+        answers.lapse_all();
+        assert!(stopped(), "as the feed stops");
+        let after = told(&mut answers, "after", Some(now + minute));
+        assert!(after() && answers.by_id.contains_key(&key("after")), "none is kept from then on, and it is known");
+        let mut answers = Answers::default();
+        let last = told(&mut answers, "last", Some(now + minute));
+        drop(answers);
+        assert!(last(), "with the answers themselves");
+    }
+
+    /// R3-1: no secret in a vault command's arguments is in what it is told
+    /// apart by, and each is written over once read; anything else in them
+    /// still tells two commands apart.
+    #[test]
+    fn a_vault_commands_secrets_are_never_in_what_it_is_told_apart_by() {
+        use serde_json::json;
+        let read = |name: &str, args: serde_json::Value| {
+            let mut frame = CommandFrame { id: "c".into(), name: name.into(), args, expect: Vec::new(), raw: None };
+            assert!(guarded_command(name), "{name}");
+            let command = read_guarded(&mut frame);
+            assert!(frame.args.is_null(), "{name}: nothing of them is left");
+            (fingerprint(&frame, Some(&command), None), command)
+        };
+        let ask = "ask_01JD0000000000000000000001";
+        for (name, plain, secrets) in [
+            ("vault.lock_status", json!({}), &["settings_token"][..]),
+            ("vault.password_enable", json!({}), &["password"]),
+            ("vault.password_change", json!({ "rotate_recovery_key": true }), &["current_password", "recovery_key", "new_password"]),
+            ("vault.password_disable", json!({}), &["password", "recovery_key"]),
+            ("vault.password_set_options", json!({ "channels_may_unlock": false }), &["settings_token"]),
+            ("vault.settings_unlock", json!({}), &["password", "recovery_key"]),
+            ("vault.settings_lock", json!({}), &["settings_token"]),
+            ("vault.unlock_for_ask", json!({ "ask": ask, "part": "p1" }), &["password", "recovery_key"]),
+            ("vault.source_add", json!({ "provider": "onepassword", "label": "A" }), &["credential", "settings_token"]),
+            ("vault.source_update", json!({ "id": "vs_a" }), &["credential", "settings_token"]),
+            ("vault.source_delete", json!({ "id": "vs_a" }), &["settings_token"]),
+            ("vault.source_sync", json!({ "id": "vs_a" }), &["settings_token"]),
+            ("vault.conflict_resolve", json!({ "name": "1p/a", "resolution": "keep_upstream" }), &["settings_token"]),
+            ("secret.save", json!({ "name": "A" }), &["value", "settings_token"]),
+            ("secret.delete", json!({ "name": "A" }), &["settings_token"]),
+            ("secret.set_policy", json!({ "secret": "A" }), &["settings_token"]),
+        ] {
+            let bare = read(name, plain.clone()).0;
+            for typed in ["one password", "another password"] {
+                let mut args = plain.clone();
+                for field in secrets {
+                    args[*field] = json!(typed);
+                }
+                let (hash, command) = read(name, args);
+                let command = command.unwrap_or_else(|why| panic!("{name}: {why}"));
+                assert_eq!(hash, bare, "{name}: told apart by what was typed");
+                assert!(!serde_json::to_string(&command).unwrap().contains(typed), "{name}");
+            }
+        }
+        let options = |on: bool| read("vault.password_set_options", json!({ "channels_may_unlock": on })).0;
+        assert_ne!(options(true), options(false));
+        // A secret given to an ask, one or among several.
+        let given = |secret: &str| json!({ "ask": ask, "part": "k", "value": { "kind": "given", "secret": secret } });
+        assert_eq!(read("ask.answer", given("one")).0, read("ask.answer", given("another")).0);
+        assert_eq!(read("ask.answer_many", json!({ "answers": [given("one")] })).0, read("ask.answer_many", json!({ "answers": [given("another")] })).0);
+        let said = |kind: &str| read("ask.answer", json!({ "ask": ask, "part": "k", "value": { "kind": kind } })).0;
+        assert_ne!(said("yes"), said("no"));
+        // Nor are bytes sent with one, which none takes.
+        let mut frame = CommandFrame { id: "c".into(), name: "vault.password_enable".into(), args: json!({}), expect: Vec::new(), raw: None };
+        let command = read_guarded(&mut frame);
+        let with = |raw: Option<Vec<u8>>| fingerprint(&frame, Some(&command), raw.as_ref());
+        assert!(with(Some(b"one".to_vec())) == with(Some(b"another".to_vec())) && with(None) != with(Some(Vec::new())));
+        // One that does not read is told by its name alone.
+        assert_eq!(read("vault.password_enable", json!({ "password": 1234 })).0, read("vault.password_enable", json!({ "password": [5678] })).0);
+        // None goes to the hub's own lane, which is given the arguments.
+        for name in pill_proto::command::COMMAND_NAMES.iter().filter(|name| guarded_command(name)) {
+            assert!(!held_aside(name), "{name}");
+        }
+        for name in pill_proto::command::COMMAND_NAMES.iter().filter(|name| told_once_command(name)) {
+            assert!(guarded_command(name), "{name}");
+        }
+    }
+
     /// A3b-1 Review 2 Minors 3 and 5: only the held-aside commands are
     /// offered to the hub's own lane, and a pairing link is never kept for
     /// a replay.
@@ -3340,6 +3720,7 @@ mod held_aside_tests {
 #[cfg(test)]
 mod picture_tests {
     use super::*;
+    use crate::codec::decode;
     use pill_proto::client::{split, FLAG_DEFLATE};
 
     #[test]
@@ -3502,6 +3883,199 @@ mod picture_tests {
                 FeedFrame::ReadGot(got) => assert_eq!((got.req, got.answer["name"].as_str(), got.answer["bytes_b64"] == data), (req, Some(name), true)),
                 other => panic!("not a read: {other:?}"),
             }
+        }
+        feed.stop();
+    }
+
+    /// R3-1: a recovery key is told again to a client that asks again in
+    /// time (its line dropped), whatever password that repeat holds. Past
+    /// that, its answer is wiped with nothing asked meanwhile, and a repeat
+    /// is refused: the command is never applied twice.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_recovery_key_is_told_again_for_a_while_and_then_no_more() {
+        struct Sets(AtomicU64);
+        impl crate::needs::Commands for Sets {
+            fn apply(&self, envelope: Envelope) -> crate::needs::Fut<'_, Result<pill_proto::Applied, Rejected>> {
+                let n = self.0.fetch_add(1, Ordering::SeqCst) + 1;
+                Box::pin(async move {
+                    let Command::VaultPasswordEnable(enable) = envelope.command else { return Err(Rejected::invalid("not it")) };
+                    assert_eq!(enable.password.expect("given whole").into_inner(), "a long vault password");
+                    let output = serde_json::json!({ "kind": "vault_password_enabled", "ok": true, "recovery_key": format!("PRK1-TOLD-{n}"), "migrated": 1, "exempt_count": 0, "settings_token": "vsu_told", "settings_expires_at": 1 });
+                    Ok(pill_proto::Applied { revision: Revision(n), events: Vec::new(), output: serde_json::from_value(output).unwrap(), replayed: false })
+                })
+            }
+        }
+        let start = |kept: Duration| async move {
+            let nothing = Arc::new(Nothing);
+            let sets = Arc::new(Sets(AtomicU64::new(0)));
+            let rows = Arc::new(OnePicture { rev: watch::channel(Revision::ZERO).0, data: String::new() });
+            let needs = Needs { rows, pieces: nothing.clone(), devices: nothing, commands: sets.clone() };
+            (Feed::start(Config { told_once_kept: kept, ..Config::default() }, needs).await.unwrap(), sets)
+        };
+        let member = MemberId::parse("mem_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+        let enable = |password: &str| CommandFrame { id: "c1".into(), name: "vault.password_enable".into(), args: serde_json::json!({ "password": password }), expect: Vec::new(), raw: None };
+        assert_eq!(Config::default().told_once_kept, Duration::from_secs(300));
+
+        let (feed, sets) = start(Duration::from_secs(3_600)).await;
+        let first = answer(&feed.inner, &member, enable("a long vault password")).await;
+        assert!(String::from_utf8_lossy(&first).contains("PRK1-TOLD-1"));
+        for password in ["a long vault password", "another"] {
+            assert_eq!(answer(&feed.inner, &member, enable(password)).await, first, "told again");
+        }
+        feed.stop();
+
+        // Wiped on its own: nothing is asked while it is waited for.
+        let (feed, _) = start(Duration::from_millis(20)).await;
+        answer(&feed.inner, &member, enable("a long vault password")).await;
+        let kept = || locked(&feed.inner.answers).by_id.values().filter(|kept| kept.bytes.is_some()).count();
+        for _ in 0..400 {
+            if kept() == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!((kept(), locked(&feed.inner.answers).by_id.len()), (0, 1), "wiped, and known still");
+        let late = answer(&feed.inner, &member, enable("a long vault password")).await;
+        assert!(!String::from_utf8_lossy(&late).contains("PRK1"));
+        let late = decode::<FeedFrame>(&late, 1 << 20).unwrap();
+        assert!(matches!(&late, FeedFrame::Refused(Refused { rejected: Rejected::Conflict { reason }, .. }) if reason == ANSWER_GONE), "{late:?}");
+        assert_eq!(sets.0.load(Ordering::SeqCst), 1, "each feed's is applied once");
+        feed.stop();
+    }
+
+    /// Sets a password when it is let go on, telling a key of its own each
+    /// time; or fails.
+    struct SetsSlowly {
+        begun: Semaphore,
+        go: Semaphore,
+        applied: AtomicU64,
+        fails: std::sync::atomic::AtomicBool,
+    }
+    impl crate::needs::Commands for SetsSlowly {
+        fn apply(&self, _: Envelope) -> crate::needs::Fut<'_, Result<pill_proto::Applied, Rejected>> {
+            Box::pin(async move {
+                let n = self.applied.fetch_add(1, Ordering::SeqCst) + 1;
+                self.begun.add_permits(1);
+                self.go.acquire().await.unwrap().forget();
+                assert!(!self.fails.load(Ordering::SeqCst), "a run that fails");
+                let output = serde_json::json!({ "kind": "vault_password_changed", "ok": true, "recovery_key": format!("PRK1-TOLD-{n}") });
+                Ok(pill_proto::Applied { revision: Revision(n), events: Vec::new(), output: serde_json::from_value(output).unwrap(), replayed: false })
+            })
+        }
+    }
+
+    impl SetsSlowly {
+        async fn feed() -> (Feed, Arc<SetsSlowly>) {
+            let nothing = Arc::new(Nothing);
+            let sets = Arc::new(SetsSlowly { begun: Semaphore::new(0), go: Semaphore::new(0), applied: AtomicU64::new(0), fails: Default::default() });
+            let rows = Arc::new(OnePicture { rev: watch::channel(Revision::ZERO).0, data: String::new() });
+            let needs = Needs { rows, pieces: nothing.clone(), devices: nothing, commands: sets.clone() };
+            (Feed::start(Config::default(), needs).await.unwrap(), sets)
+        }
+
+        /// The command sent on a line of its own.
+        fn sent(feed: &Feed, args: serde_json::Value) -> tokio::task::JoinHandle<Bytes> {
+            let inner = feed.inner.clone();
+            tokio::spawn(async move {
+                let member = MemberId::parse("mem_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+                answer(&inner, &member, CommandFrame { id: "c1".into(), name: "vault.password_change".into(), args, expect: Vec::new(), raw: None }).await
+            })
+        }
+
+        async fn begun(&self) {
+            tokio::time::timeout(Duration::from_secs(20), self.begun.acquire()).await.expect("it is applied").unwrap().forget();
+        }
+    }
+
+    /// Waits for `n` repeats to have come.
+    async fn repeats(feed: &Feed, n: u64) {
+        for _ in 0..800 {
+            if feed.stats().repeats >= n {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("{n} repeats never came");
+    }
+
+    /// P2-1: the line that asked ends while the command runs: it is finished
+    /// all the same, and its answer kept for the resend. One sent on another
+    /// line meanwhile waits for the same answer; it is applied once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_answer_told_once_outlives_its_line_and_is_the_same_on_every_line() {
+        let (feed, sets) = SetsSlowly::feed().await;
+        let args = |password: &str| serde_json::json!({ "new_password": password, "rotate_recovery_key": true });
+        let first = SetsSlowly::sent(&feed, args("one"));
+        sets.begun().await;
+        first.abort();
+        assert!(first.await.is_err_and(|err| err.is_cancelled()), "its line ended");
+        let (second, third) = (SetsSlowly::sent(&feed, args("one")), SetsSlowly::sent(&feed, args("one")));
+        repeats(&feed, 2).await;
+        let other = SetsSlowly::sent(&feed, serde_json::json!({ "new_password": "one" })).await.unwrap();
+        assert!(matches!(decode::<FeedFrame>(&other, 1 << 20).unwrap(), FeedFrame::Refused(Refused { rejected: Rejected::IdReused { .. }, .. })), "another command under its id");
+        assert!(!second.is_finished() && !third.is_finished(), "they wait");
+        sets.go.add_permits(5);
+        let told = second.await.unwrap();
+        assert!(String::from_utf8_lossy(&told).contains("PRK1-TOLD-1"));
+        assert_eq!(third.await.unwrap(), told, "the same on both");
+        assert_eq!(SetsSlowly::sent(&feed, args("one")).await.unwrap(), told, "and to one that asks later");
+        assert_eq!(sets.applied.load(Ordering::SeqCst), 1, "applied once");
+        assert!(locked(&feed.inner.answers).running.is_empty());
+        feed.stop();
+    }
+
+    /// P2-1: a run that fails answers those who wait with a refusal, and is
+    /// noted as running no more. One that ends after the feed stopped is told
+    /// to who waits, and not kept.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_run_that_fails_or_ends_too_late_leaves_no_answer_kept() {
+        let (feed, sets) = SetsSlowly::feed().await;
+        sets.fails.store(true, Ordering::SeqCst);
+        let (one, two) = (SetsSlowly::sent(&feed, serde_json::json!({})), SetsSlowly::sent(&feed, serde_json::json!({})));
+        sets.begun().await;
+        repeats(&feed, 1).await;
+        sets.go.add_permits(1);
+        for told in [one.await.unwrap(), two.await.unwrap()] {
+            let told = decode::<FeedFrame>(&told, 1 << 20).unwrap();
+            assert!(matches!(&told, FeedFrame::Refused(Refused { rejected: Rejected::Failed { error }, .. }) if error == NOT_FINISHED), "{told:?}");
+        }
+        let left = || {
+            let answers = locked(&feed.inner.answers);
+            (answers.running.len(), answers.by_id.len())
+        };
+        for _ in 0..800 {
+            if left() == (0, 0) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(left(), (0, 0));
+
+        sets.fails.store(false, Ordering::SeqCst);
+        let late = SetsSlowly::sent(&feed, serde_json::json!({}));
+        sets.begun().await;
+        feed.stop();
+        for _ in 0..800 {
+            if locked(&feed.inner.answers).stopped {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        sets.go.add_permits(1);
+        assert!(String::from_utf8_lossy(&late.await.unwrap()).contains("PRK1-TOLD-2"));
+        let answers = locked(&feed.inner.answers);
+        assert!(answers.by_id.len() == 1 && answers.by_id.values().all(|kept| kept.bytes.is_none()), "known, and not kept");
+    }
+
+    /// Why a command that may hold a secret does not read is not quoted.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn arguments_that_do_not_read_are_never_quoted_back() {
+        let (feed, _) = SetsSlowly::feed().await;
+        let member = MemberId::parse("mem_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+        for (name, args) in [("vault.password_change", serde_json::json!({ "rotate_recovery_key": "typed-in-the-wrong-place" })), ("secret.save", serde_json::json!({ "name": "A", "kind": "typed-in-the-wrong-place" })), ("ask.answer", serde_json::json!({ "ask": "typed-in-the-wrong-place" }))] {
+            let told = answer(&feed.inner, &member, CommandFrame { id: name.into(), name: name.into(), args, expect: Vec::new(), raw: None }).await;
+            let told = format!("{:?}", decode::<FeedFrame>(&told, 1 << 20).unwrap());
+            assert!(told.contains("do not read") && !told.contains("typed-in"), "{name}: {told}");
         }
         feed.stop();
     }

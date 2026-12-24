@@ -995,27 +995,82 @@ async fn inbox_is_told_of_every_change_to_the_password() {
     let h = start_hub("vp-notices").await;
     let assistant = assistant_thread(&h);
     let (recovery, _) = h.enable().await;
-    let on = "The Vault password was set in the app";
+    let on = "The Vault password was set in the app (17 March 2030, 17:46 UTC). If you were not shown a recovery key, make a new one in Settings → Vault.";
     assert_eq!(h.told().await, [on]);
     h.refused("vault.password_change", json!({ "current_password": "a wrong password", "new_password": "a second password" })).await;
     h.refused("vault.password_disable", json!({ "password": "a wrong password" })).await;
     assert_eq!(h.told().await, [on]);
     h.output("vault.password_change", json!({ "current_password": PASSWORD, "new_password": "a second password" })).await;
-    let changed = "The Vault password was changed in the app";
+    let changed = "The Vault password was changed in the app (17 March 2030, 17:46 UTC)";
     assert_eq!(h.told().await, [on, changed]);
     let rotated = h.output("vault.password_change", json!({ "recovery_key": recovery, "new_password": "a third password", "rotate_recovery_key": true })).await;
-    let both = "The Vault password and its recovery key were changed in the app";
+    let both = "The Vault password and its recovery key were changed in the app (17 March 2030, 17:46 UTC). If you were not shown a recovery key, make a new one in Settings → Vault.";
     assert_eq!(h.told().await, [on, changed, both]);
     h.output("vault.password_disable", json!({ "password": "a third password" })).await;
-    let off = "The Vault password was turned off in the app";
+    let off = "The Vault password was turned off in the app (17 March 2030, 17:46 UTC)";
     assert_eq!(h.told().await, [on, changed, both, off]);
     // Set again, on a link this time: another lock, told of anew.
     let link = h.thread(&assistant).cmd("secret.intake_link", json!({ "mode": "vault_password_setup" })).expect("a link");
     assert!(h.answer(submit(&token_of(link["output"]["url"].as_str().unwrap()), PASSWORD)).await.ok);
     let told = h.told().await;
-    assert_eq!(told, [on, changed, both, off, "The Vault password was set on a link"]);
+    assert_eq!(told, [on, changed, both, off, "The Vault password was set on a link (17 March 2030, 17:46 UTC). If you were not shown a recovery key, make a new one in Settings → Vault."]);
     let next = rotated["recovery_key"].as_str().unwrap();
     assert!(told.iter().all(|text| ![recovery.as_str(), next, PASSWORD, "a third password"].iter().any(|secret| text.contains(secret))));
+    h.hub.stop().await;
+}
+
+/// P2-1, on real lines: a password is set, and its line drops before it is
+/// answered. The same command sent again, while the first still runs and
+/// after, tells the one recovery key there is, and that key opens the vault.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_recovery_key_outlives_the_line_that_asked_for_it() {
+    use futures_util::{SinkExt, StreamExt};
+    use pill_proto::client::{ClientFrame, FeedFrame};
+    use pill_sync::codec::{decode, encode, Packing};
+    use tokio_tungstenite::tungstenite::Message;
+    let mut h = start_hub("vp-dropped").await;
+    h.config.clients = Some("127.0.0.1:0".into());
+    let h = h.again().await;
+    let token = "a-phones-own-token-0123456789";
+    h.client().created("device.pair", json!({ "name": "A phone", "public_key": pill_hub::keys::digest(token) }));
+    let address = h.hub.clients.as_ref().expect("listening for clients").address();
+    let enable = || async move {
+        let (mut line, _) = tokio_tungstenite::connect_async(format!("ws://{address}")).await.expect("the clients' address");
+        for frame in [json!({ "t": "hello", "token": token }), json!({ "t": "cmd", "id": "enable-1", "name": "vault.password_enable", "args": { "password": PASSWORD } })] {
+            let frame: ClientFrame = serde_json::from_value(frame).unwrap();
+            line.send(Message::Binary(encode(&frame, Packing::default()).to_vec())).await.unwrap();
+        }
+        line
+    };
+    // Its notice waits on a record that takes nothing, so the command is
+    // still running once the password is set.
+    h.hub.record.freeze(true).await;
+    let first = enable().await;
+    let set = tokio::time::Instant::now() + SOON;
+    while !h.hub.keys.vault_lock_on() {
+        assert!(tokio::time::Instant::now() < set, "the password is set");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    drop(first);
+    let mut keys = Vec::new();
+    for _ in 0..2 {
+        let mut line = enable().await;
+        let told = async {
+            loop {
+                let Some(Ok(message)) = line.next().await else { panic!("the line closed") };
+                let Message::Binary(bytes) = message else { continue };
+                match decode::<FeedFrame>(&bytes, 64 << 20).unwrap() {
+                    FeedFrame::Done(done) => return serde_json::to_value(done.output).unwrap()["recovery_key"].as_str().expect("a recovery key").to_owned(),
+                    FeedFrame::Refused(refused) => panic!("{refused:?}"),
+                    _ => {}
+                }
+            }
+        };
+        keys.push(tokio::time::timeout(SOON, told).await.expect("answered in time"));
+        h.hub.record.freeze(false).await;
+    }
+    assert_eq!(keys[0], keys[1]);
+    h.output("vault.settings_unlock", json!({ "recovery_key": keys[0] })).await;
     h.hub.stop().await;
 }
 

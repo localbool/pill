@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 use pill_proto::vault::{SecretIntake, SecretIntakeKept, SecretIntakeMode, SecretIntakeReply, SecretIntakeSpec, INTAKE_TOKEN_PREFIX, VAULT_UNLOCK_TRIES_MOST};
 use pill_proto::{Actor, Command, Envelope, Member, MemberRole};
 use serde_json::{json, Value};
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 use crate::keys::vault_lock::Proof;
 use crate::vault::Ticket;
@@ -109,6 +109,10 @@ impl Intake {
     /// A form's frame, answered. Its token is looked up by digest alone.
     /// `peer` is the screen's address, none for a stream through the relay.
     pub async fn answer(&self, frame: SecretIntake, peer: Option<String>) -> SecretIntakeReply {
+        // What was typed is wiped whichever way this ends, a link refused
+        // before anything of it is read too.
+        let mut typed = pill_proto::vault::WipedIntake(frame);
+        let frame = &mut typed.0;
         let now = Instant::now();
         let peer = peer.unwrap_or_else(|| "relay".to_owned());
         if self.shut(&peer, now) {
@@ -139,12 +143,12 @@ impl Intake {
             // nothing of the ask it was for.
             SecretIntake::GetSpec { .. } if ticket.mode == SecretIntakeMode::VaultUnlock && self.way.channels_may_unlock().await.is_err() => SecretIntakeReply::refused(IN_THE_APP_ALONE),
             SecretIntake::GetSpec { .. } => SecretIntakeReply { ok: true, spec: Some(self.spec(&ticket, &digest, expires_at)), kept: None, error: None },
-            SecretIntake::Submit { mut payload, deny, use_recovery_key, .. } if ticket.mode != SecretIntakeMode::Intake => {
+            SecretIntake::Submit { payload, deny, use_recovery_key, .. } if ticket.mode != SecretIntakeMode::Intake => {
                 let raw = Zeroizing::new(payload.as_str().unwrap_or_default().to_owned());
-                wipe(&mut payload);
+                wipe(payload);
                 let done = match ticket.mode {
                     SecretIntakeMode::VaultPasswordSetup => self.set_up(&digest, raw).await,
-                    _ => self.unlock(&ticket, &digest, deny, use_recovery_key, raw).await,
+                    _ => self.unlock(&ticket, &digest, *deny, *use_recovery_key, raw).await,
                 };
                 match done {
                     Ok(kept) => SecretIntakeReply { ok: true, spec: None, kept: Some(kept), error: None },
@@ -159,13 +163,13 @@ impl Intake {
                     }
                 }
             }
-            SecretIntake::Submit { label, mut payload, .. } => {
-                let raw = Zeroizing::new(match &payload {
+            SecretIntake::Submit { label, payload, .. } => {
+                let raw = Zeroizing::new(match &*payload {
                     Value::String(text) => text.clone(),
                     other => other.to_string(),
                 });
-                wipe(&mut payload);
-                match self.submit(&ticket, &digest, label, raw).await {
+                wipe(payload);
+                match self.submit(&ticket, &digest, label.take(), raw).await {
                     Ok(kept) => SecretIntakeReply { ok: true, spec: None, kept: Some(kept), error: None },
                     Err(why) => SecretIntakeReply::refused(why),
                 }
@@ -358,11 +362,4 @@ pub(crate) fn said(rejected: &pill_proto::Rejected) -> String {
 }
 
 /// Writes over every string in a JSON tree before it goes.
-pub(crate) fn wipe(value: &mut Value) {
-    match value {
-        Value::String(text) => text.zeroize(),
-        Value::Array(items) => items.iter_mut().for_each(wipe),
-        Value::Object(map) => map.values_mut().for_each(wipe),
-        _ => {}
-    }
-}
+pub(crate) use pill_proto::vault::wipe_json as wipe;
