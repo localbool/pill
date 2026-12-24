@@ -22,7 +22,11 @@
 // (`chunkKey`). A client from before chunks would find such a kind missing
 // and its revisions covering it, so while any base is in chunks the
 // revisions are kept under a name of their own (`CHUNKED_HAVE`): that client
-// finds none, and takes everything afresh.
+// finds none, and takes everything afresh. It also takes every chunk off the
+// device at its first save, as a kind it does not know, which may say no
+// revisions (nothing heard from a hub yet): so the revisions say how many
+// chunks each kind is in, and with one missing none of them is trusted
+// (`vouched`).
 //
 // Starting from the device is two reads, and neither reads a record twice.
 // The first takes what a first screen draws (`FIRST`: projects, the thread
@@ -245,9 +249,10 @@ export interface Delta {
   /** Kept with `have`: the mode the copy was saved in (`First.workingSet`, `First.partial`). */
   workingSet?: boolean;
   partial?: boolean;
-  wsSeedThreads?: number;
+  /** Null: no longer known (a whole catch-up began), taken off the device. */
+  wsSeedThreads?: number | null;
   wsJobsBounded?: boolean;
-  wsSeedJobs?: number;
+  wsSeedJobs?: number | null;
   jobsKept?: number;
   /**
    * With a whole save: the commands waiting, written in place of those on the device, in the same transaction. A
@@ -331,8 +336,8 @@ const HELD: Record<Collection, string> = Object.fromEntries(COLLECTIONS.map((c) 
  */
 const BEFORE_HELD: Record<Collection, string> = { ...HELD, core: KINDS.core.filter((k) => k !== "plugin").join(",") };
 
-/** The `have` record as saved: the revisions, and the kinds they cover. */
-export type HaveSaved = Have & { held?: Partial<Record<Collection, string>> };
+/** The `have` record as saved: the revisions, the kinds they cover, and (`CHUNKED_HAVE`) how many chunks each kind's base is in. */
+export type HaveSaved = Have & { held?: Partial<Record<Collection, string>>; chunks?: Record<string, number> };
 
 /** The revisions of a saved `have`, each collection whose kinds changed since it was saved from nothing. */
 export function caughtUpFor(saved: HaveSaved): Have {
@@ -505,6 +510,28 @@ function baseOf(bases: Bases, kind: string, stale: boolean): Row[] | undefined {
 /** Revisions kept under `CHUNKED_HAVE` beside the older names: an older client took the copy afresh since, and wrote it over. */
 function chunksStale(chunked: unknown, have: unknown, wsHave: unknown): boolean {
   return chunked !== undefined && (have !== undefined || wsHave !== undefined);
+}
+
+/** How many chunks each kind's base is in, by the keys of the bases store. */
+function chunkCounts(keys: Iterable<string>): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const key of keys) {
+    const sep = key.indexOf(SEP);
+    if (sep >= 0) out[key.slice(0, sep)] = (out[key.slice(0, sep)] ?? 0) + 1;
+  }
+  return out;
+}
+
+/**
+ * Revisions kept over bases in chunks, as far as the chunks there now (`keys`, of the bases store) bear them out. One
+ * missing: an older client saved since, and said no revisions. It takes every chunk away in that save, and may have
+ * written the first rows of any collection over what was there: so no collection's revision stands, not only that of
+ * the kinds in chunks, and everything is taken afresh. What rows are left are drawn until then.
+ */
+function vouched(have: HaveSaved, keys: readonly string[]): HaveSaved {
+  const there = new Set(keys);
+  const whole = have.chunks !== undefined && Object.entries(have.chunks).every(([kind, count]) => Array.from({ length: count }, (_, n) => chunkKey(kind, n)).every((key) => there.has(key)));
+  return whole ? have : { ...have, core: 0, open: 0, threads: 0 };
 }
 
 /** The key ranges outside the closed intervals `held` (none of which overlap). */
@@ -717,7 +744,8 @@ export class IdbDisk implements Disk {
       const meta = tx.objectStore("meta");
       // Only the `FIRST` kinds' deltas, by key range: the other kinds' are the second read's, and read only there.
       const bases: Bases = new Map();
-      const [chunkedHave, fullHave, member, tails, slim, route, workingSet, partialKept, wsHave, wsSeedThreads, wsJobsBounded, wsSeedJobs, jobsKept, outbox, anyDelta, ...read] = (await readAll(tx, [
+      const [baseKeys, chunkedKept, fullHave, member, tails, slim, route, workingSet, partialKept, wsHave, wsSeedThreads, wsJobsBounded, wsSeedJobs, jobsKept, outbox, anyDelta, ...read] = (await readAll(tx, [
+        done(base.getAllKeys()),
         done(meta.get(CHUNKED_HAVE)),
         done(meta.get("have")),
         done(meta.get("member")),
@@ -735,7 +763,8 @@ export class IdbDisk implements Disk {
         done(deltaStore.getAllKeys(null, 1)),
         ...FIRST.flatMap((kind) => [done(deltaStore.getAllKeys(range(kind))), done(deltaStore.getAll(range(kind)))]),
         ...FIRST.map((kind) => readBases(base, baseRange(kind), bases)),
-      ])) as [HaveSaved | undefined, HaveSaved | undefined, string | undefined, Record<string, number> | undefined, string[] | undefined, LastRoute | undefined, boolean | undefined, boolean | undefined, HaveSaved | undefined, number | undefined, boolean | undefined, number | undefined, number | undefined, Waiting[], string[], ...unknown[]];
+      ])) as [string[], HaveSaved | undefined, HaveSaved | undefined, string | undefined, Record<string, number> | undefined, string[] | undefined, LastRoute | undefined, boolean | undefined, boolean | undefined, HaveSaved | undefined, number | undefined, boolean | undefined, number | undefined, number | undefined, Waiting[], string[], ...unknown[]];
+      const chunkedHave = chunkedKept && vouched(chunkedKept, baseKeys);
       const stale = chunksStale(chunkedHave, fullHave, wsHave);
       // A working set's revisions are kept apart (`wsHave`): a client from before working sets finds none, and takes
       // everything afresh rather than build on a copy that is not every row. Both kept: such a client wrote `have`
@@ -850,13 +879,15 @@ export class IdbDisk implements Disk {
     const base = tx.objectStore("base");
     const rows = tx.objectStore("rows");
     const meta = tx.objectStore("meta");
-    const [baseKeys, chunkedHave, fullHave, wsHave] = (await Promise.all([
+    const [baseKeys, chunkedKept, fullHave, wsHave] = (await Promise.all([
       done(base.getAllKeys()),
       done(meta.get(CHUNKED_HAVE)),
       done(meta.get("have")),
       done(meta.get("wsHave")),
-    ])) as [IDBValidKey[], HaveSaved | undefined, HaveSaved | undefined, HaveSaved | undefined];
-    const chunked = new Set(baseKeys.map(String).filter((key) => key.includes(SEP)));
+    ])) as [string[], HaveSaved | undefined, HaveSaved | undefined, HaveSaved | undefined];
+    // As the launch read them: counts written below over chunks gone missing must not make the old revisions whole again.
+    const chunkedHave = chunkedKept && vouched(chunkedKept, baseKeys);
+    const chunked = new Set(baseKeys.filter((key) => key.includes(SEP)));
     const stale = chunksStale(chunkedHave, fullHave, wsHave);
     if (stale) {
       for (const key of chunked) base.delete(key);
@@ -899,20 +930,30 @@ export class IdbDisk implements Disk {
       }
     }
     for (const [place, row] of delta.rows) rows.put(row ?? null, place);
-    // The revisions, under the name that says how the bases are kept: written as they change, and moved when that does.
+    // The revisions, under the name that says how the bases are kept, with how many chunks each is in: written as they
+    // change, and as that does.
     const inChunks = chunked.size > 0;
-    if (delta.have || stale || inChunks !== (chunkedHave !== undefined)) {
+    const chunks = chunkCounts(chunked);
+    const was = chunkedKept?.chunks ?? {};
+    const moved = Object.keys({ ...was, ...chunks }).some((kind) => was[kind] !== chunks[kind]);
+    if (delta.have || stale || moved || inChunks !== (chunkedHave !== undefined)) {
       const older = delta.partial === true ? (wsHave ?? fullHave) : fullHave;
       const have = delta.have ? ({ ...delta.have, held: HELD } satisfies HaveSaved) : ((stale ? undefined : chunkedHave) ?? older);
       const kept = inChunks ? CHUNKED_HAVE : delta.partial === true ? "wsHave" : "have";
-      if (have) meta.put(have, kept);
+      if (have) {
+        const { chunks: _old, ...rest } = have as HaveSaved;
+        meta.put(inChunks ? { ...rest, chunks } : rest, kept);
+      }
       for (const name of [CHUNKED_HAVE, "have", "wsHave"]) if (name !== kept) meta.delete(name);
     }
     if (delta.member) meta.put(delta.member, "member");
     if (delta.tails) meta.put(delta.tails, "tails");
     if (delta.slim) meta.put(delta.slim, "slim");
+    // What was said of the copy an older client has since written over is not of that client's.
+    if (stale) for (const name of ["wsJobsBounded", "wsSeedJobs", "jobsKept"]) meta.delete(name);
     for (const name of ["workingSet", "partial", "wsSeedThreads", "wsJobsBounded", "wsSeedJobs", "jobsKept"] as const) {
-      if (delta[name] !== undefined) meta.put(delta[name], name);
+      if (delta[name] === null) meta.delete(name);
+      else if (delta[name] !== undefined) meta.put(delta[name], name);
     }
     const runs = tx.objectStore("runs");
     for (const run of delta.runs) runs.put(run, run.thread);

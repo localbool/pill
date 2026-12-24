@@ -972,3 +972,172 @@ test("a working set whose jobs grew past their bound is taken afresh at the star
   const worker = (state: string) => threadRow(1, 1, { state, origin: { kind: "thread", thread: threadRow(2).id! } });
   assert.deepEqual(["running", "queued", "warm", "asleep"].map((state) => fillsWhenIdle(worker(state))), [true, true, false, false]);
 });
+
+/** Told a hub's frame at once, past the line. */
+const tell = (engine: Engine, frame: object) => (engine as unknown as { frame(f: object, size: object): void }).frame(frame, { wire: 0, json: 0, heard: 0, readMs: 0 });
+const baseKeys = async (name: string): Promise<string[]> => {
+  let keys: string[] = [];
+  await onDevice(name, (tx) => {
+    const r = tx.objectStore("base").getAllKeys();
+    r.onsuccess = () => (keys = r.result.map(String));
+  });
+  return keys;
+};
+
+test("rolled back to a client from before chunks and forward again, a device takes its rows afresh rather than lack them for good", async () => {
+  const name = "ws-chunks-rollback";
+  const jobs = Array.from({ length: 200 }, (_, n) => jobRow(n, n % 3));
+  const threads = [0, 1, 2].map((n) => threadRow(n));
+  const chunked = () => new IdbDisk(name, indexedDB, { chunkChars: 2_000 });
+  const on = (socket: typeof WebSocket) => new Engine({ url: "wss://hub.example.com/", token: "t", disk: chunked(), socket, post: () => {}, workingSet: true, ...quick });
+  const first = playedHub(() => [welcomeJobs(500), ...whole(500, threads, jobs)]);
+  const a = on(first.socket);
+  await a.start();
+  await caughtUp(a);
+  a.stop();
+  await a.saveNow();
+  const chunks = (await baseKeys(name)).filter((key) => key.includes("\u0001"));
+  assert.ok(chunks.length > 3);
+  // The older client, started with no network: it takes away every kind it does not know, and says no revisions.
+  await onDevice(name, (tx) => void chunks.forEach((key) => tx.objectStore("base").delete(key)));
+  const again = playedHub((_, hello) => [welcomeJobs(500), ...(hello.have!.open === 0 ? whole(500, threads, jobs) : nothing(500))]);
+  const b = on(again.socket);
+  await b.start();
+  await caughtUp(b);
+  assert.deepEqual(again.played.hellos.map((h) => h.have), [{ core: 0, open: 0, threads: 0 }]);
+  assert.equal(b.copy.kind("job").size, 200, "no job is missing");
+  b.stop();
+  await b.saveNow();
+});
+
+test("a thread opened between the hello and the welcome has its jobs asked for once caught up, by what this line's hub says", async () => {
+  const thread = threadRow(1).id as string;
+  for (const back of [false, true]) {
+    const answer = (get: Extract<ClientFrame, { t: "get" }>) => (get.what === "thread_jobs" ? [{ t: "got", req: get.req, rev: 600, rows: [{ kind: "job", row: jobRow(1, 1) }] }] : [{ t: "failed", req: get.req, reason: "not played" }]);
+    const hub = playedHub((n) => (n === 0 ? [welcomeJobs(600), ...whole(600, [threadRow(1)])] : []), answer);
+    const engine = engineOn(hub.socket, `ws-jobs-hello-${back}`, true);
+    const asked = () => hub.played.gets.filter((g) => g.what === "thread_jobs").length;
+    await engine.start();
+    await caughtUp(engine);
+    engine.line.restart("a new line");
+    await until(() => hub.played.hellos.length === 2, 5_000, "the second hello");
+    assert.ok(engine.caughtUp, "still drawn as caught up");
+    engine.handle({ op: "sub", sub: 1, what: { thread } });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(asked(), 0, "not asked before the hub says what it can");
+    // Welcomed: by the same hub, or one gone back to a version that knows no such read.
+    for (const frame of [back ? welcome(600, true) : welcomeJobs(600), ...nothing(600)]) tell(engine, frame);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(asked(), back ? 0 : 1);
+    assert.equal(engine.copy.kind("job").size, back ? 0 : 1);
+    engine.stop();
+    await engine.saveNow();
+  }
+});
+
+test("a thread's jobs answered but not taken are asked for again as it is opened again", async () => {
+  const thread = threadRow(1).id as string;
+  // Read at a revision before the copy's: none of it is taken.
+  let rev = 500;
+  const hub = playedHub(() => [welcomeJobs(600), ...whole(600, [threadRow(1)])], (get) => (get.what === "thread_jobs" ? [{ t: "got", req: get.req, rev, rows: [{ kind: "job", row: jobRow(1, 1) }] }] : []));
+  const engine = engineOn(hub.socket, "ws-jobs-untaken", true);
+  await engine.start();
+  await caughtUp(engine);
+  engine.handle({ op: "sub", sub: 1, what: { thread } });
+  await until(() => hub.played.gets.some((g) => g.what === "thread_jobs"), 5_000, "asked");
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(engine.copy.kind("job").size, 0);
+  rev = 600;
+  engine.handle({ op: "unsub", sub: 1 });
+  engine.handle({ op: "sub", sub: 1, what: { thread } });
+  await until(() => engine.copy.kind("job").size === 1, 5_000, "asked again, and taken");
+  engine.stop();
+  await engine.saveNow();
+});
+
+test("a copy grown past its bound, started with no network, keeps its first screen, and the device all it held", async () => {
+  const name = "ws-grown-offline";
+  const jobs = Array.from({ length: JOBS_KEPT_MOST + 1 }, (_, n) => jobRow(n, 1, 501));
+  const grown = playedHub(() => [welcomeJobs(500), ...whole(500, [threadRow(1), threadRow(2)], [jobs[0]!]), { t: "rows", from: 500, to: 501, changes: jobs.map((row) => ({ change: "put", row: { kind: "job", row } })) }]);
+  const a = engineOn(grown.socket, name, true);
+  await a.start();
+  await caughtUp(a);
+  await until(() => a.copy.have.open === 501, 5_000, "the batch");
+  a.stop();
+  await a.saveNow();
+  const before = await metaOf(name);
+  assert.deepEqual([before.wsSeedJobs, before.jobsKept], [1, JOBS_KEPT_MOST + 1]);
+
+  for (let launch = 0; launch < 2; launch++) {
+    const posted: ToPage[] = [];
+    const away = new Engine({ url: "wss://hub.example.com/", token: "t", disk: new IdbDisk(name), socket: grown.socket, post: (m) => posted.push(m), workingSet: true, ...quick, offline: true });
+    await away.start();
+    assert.equal(away.copy.kind("thread").size, 2, "its first screen is drawn");
+    const last = posted.filter((m) => m.op === "status").at(-1);
+    assert.equal(last?.op === "status" && last.status.sync?.initial, false, "never said as a first sync");
+    // Whatever is saved meanwhile, a tab taking over (which writes all it holds) too.
+    if (launch) (away as unknown as { saveWhole: boolean }).saveWhole = true;
+    (away as unknown as { memberDirty: boolean }).memberDirty = true;
+    away.stop();
+    await away.saveNow();
+    const read = new IdbDisk(name);
+    await read.loadFirst();
+    assert.equal((await read.loadRest()).rows.filter(([kind]) => kind === "job").length, jobs.length, "no job is taken off the device");
+    read.close();
+    assert.equal((await metaOf(name)).jobsKept, jobs.length);
+  }
+
+  // The hub answers: taken afresh, in place, and bounded again.
+  const again = playedHub(() => [welcomeJobs(600), ...whole(600, [threadRow(1)], [jobRow(0, 1)])]);
+  const b = engineOn(again.socket, name, true);
+  await b.start();
+  assert.ok(b.copy.kind("thread").size > 0, "drawn until then");
+  await caughtUp(b);
+  assert.deepEqual(again.played.hellos.map((h) => h.have), [{ core: 0, open: 0, threads: 0 }]);
+  b.stop();
+  await b.saveNow();
+  const c = new IdbDisk(name);
+  assert.equal((await c.loadFirst())!.have.open, 600);
+  assert.equal((await c.loadRest()).rows.filter(([kind]) => kind === "job").length, 1);
+  c.close();
+});
+
+test("a first catch-up of many jobs and threads cut short on a slow line goes on where it got to, never from nothing", async () => {
+  const name = "ws-cut-short";
+  const threads = Array.from({ length: 1_600 }, (_, n) => threadRow(n));
+  const jobs = Array.from({ length: JOBS_KEPT_MOST + 100 }, (_, n) => jobRow(n, n % 50));
+  // All but the end of it comes, then the line goes.
+  const slow = playedHub(() => [welcomeJobs(600), ...whole(600, threads, jobs).slice(0, -1)]);
+  const a = engineOn(slow.socket, name, true);
+  await a.start();
+  await until(() => a.copy.have.threads === 600, 5_000, "the thread index");
+  a.stop();
+  await a.saveNow();
+  const meta = await metaOf(name);
+  assert.deepEqual([meta.wsSeedThreads, meta.wsSeedJobs, meta.jobsKept], [1_600, undefined, jobs.length], "the index is whole; the jobs are not said to be");
+  const rest = playedHub((_, hello) => [welcomeJobs(600), ...(hello.have!.threads === 600 ? [{ t: "rows", reset: ["open"], changes: jobs.map((row) => ({ change: "put", row: { kind: "job", row } })) }, ...nothing(600)] : whole(600, threads, jobs))]);
+  const b = engineOn(rest.socket, name, true);
+  await b.start();
+  assert.equal(b.counts.modeReset, 0);
+  await caughtUp(b);
+  assert.deepEqual(rest.played.hellos.map((h) => h.have), [{ core: 600, open: 0, threads: 600 }]);
+  assert.equal(b.copy.kind("job").size, jobs.length);
+  b.stop();
+  await b.saveNow();
+  assert.equal((await metaOf(name)).wsSeedJobs, jobs.length);
+});
+
+test("a copy let go to be bounded forgets how large it was, though the line goes before the next is whole", async () => {
+  const name = "ws-seed-shrunk";
+  await keptBefore(name, 1_600, 10);
+  assert.equal((await metaOf(name)).wsSeedThreads, 1_600);
+  // Let go at the first welcome; the second line brings core alone, then goes.
+  const hub = playedHub((n) => [welcomeJobs(600), ...(n === 0 ? [] : whole(600, [threadRow(1)]).slice(0, 2))]);
+  const engine = engineOn(hub.socket, name, true);
+  await engine.start();
+  await until(() => hub.played.hellos.length === 2 && engine.copy.have.core === 600, 5_000, "core");
+  engine.stop();
+  await engine.saveNow();
+  const meta = await metaOf(name);
+  assert.deepEqual([meta.wsJobsBounded, meta.wsSeedThreads, meta.wsSeedJobs], [true, undefined, undefined]);
+});

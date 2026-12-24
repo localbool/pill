@@ -213,6 +213,9 @@ export class Copy {
           if (collectionOf(splitPlace(place)[0]) === c) this.dirty.delete(place);
         }
         this.setHave(c, 0);
+        // Said at the next save though it was zero already: the device may hold a later one (a copy loaded without
+        // trusting it), over the rows this empties.
+        this.haveDirty = true;
       }
       for (const change of frame.changes) this.change(change, out, frame.slim === true);
       return out;

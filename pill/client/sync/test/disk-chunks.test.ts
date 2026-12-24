@@ -262,3 +262,49 @@ test("a large save hands the database about one chunk of text at a time", async 
   assert.ok(most > 0 && most <= 2 * SMALL + 4, `${most} characters waited at once`);
   disk.close();
 });
+
+/** What a client from before chunks does at its first save after a start with no network: every chunk goes, as a kind it does not know, and no revisions are said. */
+const olderSave = (name: string, more: (tx: IDBTransaction) => void = () => {}) =>
+  raw(name, async (tx) => {
+    for (const key of (await asked(tx.objectStore("base").getAllKeys())).map(String)) if (key.includes("\u0001")) tx.objectStore("base").delete(key);
+    more(tx);
+  });
+
+test("chunks an older client took away without a word of the revisions: none stands, read or saved over", async () => {
+  const name = "chunks-taken";
+  const disk = small(name);
+  await disk.putCommand(command(1));
+  await disk.save(saveOf({ wholes: [["project", rowsFor(2, "prj")], ["thread", rowsFor(3, "thr")], ["job", rowsFor(60, "job")], ["wiki_page", rowsFor(60, "wik")]], partial: true }));
+  assert.deepEqual((await read(name)).first!.have, HAVE, "every chunk there: as they were");
+  // It also wrote the first rows of a catch-up cut short over a kind that is in no chunks, and said nothing of that either.
+  await olderSave(name, (tx) => void tx.objectStore("base").put(JSON.stringify(rowsFor(1, "prj")), "project"));
+  const nothing = { core: 0, open: 0, threads: 0 };
+  let back = await read(name);
+  assert.deepEqual(back.first!.have, nothing, "no collection's revision stands over rows the device may lack");
+  assert.equal(back.first!.partial, true);
+  assert.equal(back.rows.thread!.length, 3, "what is left is drawn until the hub answers");
+  assert.deepEqual(back.first!.outbox, [command(1)]);
+  // A save that says no revisions, before the hub answers: the old ones never come back, whatever it writes.
+  await disk.save(saveOf({ have: null, partial: true, rows: new Map([["thread\u0001thr_0001", { id: "thr_0001", title: "New", rev: 9 }]]) }));
+  assert.deepEqual((await read(name)).first!.have, nothing);
+  await disk.save(saveOf({ have: null, partial: true, wholes: [["job", rowsFor(50, "job")]] }));
+  assert.deepEqual((await read(name)).first!.have, nothing, "nor with new chunks in");
+  // Taken afresh: whole again.
+  await disk.save(saveOf({ wholes: [["job", rowsFor(60, "job")]], partial: true, have: { core: 9, open: 9, threads: 9 } }));
+  back = await read(name);
+  assert.deepEqual([back.first!.have.open, back.rows.job!.length], [9, 60]);
+  disk.close();
+});
+
+test("one chunk missing is enough, and a base written again in fewer or more is whole", async () => {
+  const name = "chunks-counted";
+  const disk = small(name);
+  for (const n of [60, 20, 90]) {
+    await disk.save(saveOf({ wholes: [["job", rowsFor(n, "job")]], have: n === 60 ? HAVE : null, partial: true }));
+    const back = await read(name);
+    assert.deepEqual([back.first!.have, back.rows.job!.length], [HAVE, n], "the counts move with the chunks, though the revisions did not");
+  }
+  await raw(name, (tx) => void tx.objectStore("base").delete(chunkKey("job", 1)));
+  assert.deepEqual((await read(name)).first!.have, { core: 0, open: 0, threads: 0 });
+  disk.close();
+});
