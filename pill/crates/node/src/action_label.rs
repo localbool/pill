@@ -2096,18 +2096,23 @@ fn one_of_many(word: &str) -> Option<&str> {
 }
 
 /// Flags that name a target past a subcommand's end, beside [`VALUE_FLAGS`].
-const TARGET_FLAGS: &[&str] = &["--service", "-s"];
+const TARGET_FLAGS: &[&str] = &["--service", "-s", "--name", "--container", "--image", "--tag", "--deployment"];
 
 /// Whether the word at `at`, past a subcommand's end, is the name its flag
 /// is given (`--app resend-api`) and so no verb. Only a flag known to take a
 /// word is given one: any other may be a switch, and the word after it the
 /// verb (`--wait publish-app`), as a whole verb after any flag may be
-/// (`--app delete`).
-fn is_flags_name(rest: &[String], at: usize) -> bool {
+/// (`--app delete`). A short flag may be a switch too (`-a` is all, `-f` is
+/// force), so it is given one only where the verb was read already (`acts`:
+/// `logs -a send-worker`, never `apps -f publish-app`).
+fn is_flags_name(rest: &[String], at: usize, acts: bool) -> bool {
     let word = rest[at].as_str();
     let Some(flag) = at.checked_sub(1).map(|before| rest[before].as_str()).filter(|flag| flag.starts_with('-')) else {
         return false;
     };
+    if !acts && !flag.starts_with("--") {
+        return false;
+    }
     let takes = VALUE_FLAGS.contains(&flag);
     !word.starts_with('-') && !word.contains(':') && (((takes || TARGET_FLAGS.contains(&flag)) && is_target_name(word)) || (takes && flag.starts_with("--") && word.contains(['-', '_'])))
 }
@@ -2174,12 +2179,34 @@ fn later_verb(word: &str) -> Option<String> {
     })
 }
 
+/// Kinds of thing that start as a verb does, each as one: many of them
+/// (`pull-requests`), or of what they have (`pull-request-comments`), are
+/// things, where many of any other may be what is done (`run-tests`,
+/// `import-contacts`).
+#[rustfmt::skip]
+const VERB_THINGS: &[&str] = &[
+    "build-artifact", "build-config", "build-environment", "build-job", "build-log", "build-result", "build-run", "build-step", "build-target", "build-trigger", "build-variable", "change-event",
+    "change-request", "comment-thread", "deploy-config", "deploy-environment", "deploy-event", "deploy-hook", "deploy-key", "deploy-log", "deploy-request", "deploy-target", "deploy-token",
+    "export-job", "export-task", "import-error", "import-job", "import-task", "invite-code", "invite-link", "label-group", "label-value", "pull-request",
+    "release-asset", "release-branch", "release-channel", "release-note", "release-tag", "request-log", "run-artifact", "run-log", "run-result", "tag-key", "tag-value", "test-environment",
+    "test-plan", "test-result", "test-run", "transfer-config", "transfer-job", "transfer-request", "trigger-rule",
+];
+
 /// Whether a kind of thing put together of two may be something done to one
-/// instead (`import-app`, `refund-order`). Many of a kind (`pull-requests`),
-/// what is only ever looked at (`deploy-history`) and one whose verb only
-/// looks (`check-run`) are things.
+/// instead (`import-app`, `refund-order`), or to many (`refund-orders`).
+/// Many of a known thing ([`VERB_THINGS`]) or that are only filtered, what is
+/// only ever looked at (`deploy-history`) and one whose verb only looks
+/// (`check-run`) are no change.
 fn may_act(kind: &str) -> bool {
-    !is_plain_kind(kind) && !is_checked(kind) && later_verb(kind).is_some_and(|verb| !only_reads(&verb))
+    if !kind.contains(['-', '_']) || later_verb(kind).is_none_or(|verb| only_reads(&verb)) {
+        return false;
+    }
+    let name = kind.replace('_', "-");
+    let of_a_thing = |thing: &&str| name.strip_prefix(*thing).is_some_and(|end| matches!(end, "s" | "es") || end.starts_with('-'));
+    let known = name.ends_with('s') && (name.starts_with("filter-") || VERB_THINGS.iter().any(of_a_thing));
+    // Logs, metrics and events may be sent somewhere too (`export-logs`).
+    let looked_at = is_checked(kind) && !["logs", "metrics", "events"].iter().any(|many| name.ends_with(many));
+    !known && !looked_at
 }
 
 /// A command line's subcommand. Words of its own (a target's name, an id,
@@ -2245,7 +2272,7 @@ fn subcommand(id: &str, argv: &[String]) -> Option<Subcommand> {
         // A tagged name right after a look is given to it (`logs web:test`).
         let tagged = |word: &str| word.contains(':') && !word.starts_with('-');
         let given = |at: usize, word: &str| (!looks && (word == "--set" || word.starts_with("--set="))) || ((!looks || at == 0) && tagged(word));
-        if acts && rest.iter().enumerate().filter(|(at, word)| !given(*at, word) && !is_flags_name(rest, *at)).filter_map(|(_, word)| later_verb(word)).any(|verb| !looks || !only_reads(&verb)) {
+        if acts && rest.iter().enumerate().filter(|(at, word)| !given(*at, word) && !is_flags_name(rest, *at, true)).filter_map(|(_, word)| later_verb(word)).any(|verb| !looks || !only_reads(&verb)) {
             return None;
         }
     }
@@ -2296,7 +2323,7 @@ fn subcommand(id: &str, argv: &[String]) -> Option<Subcommand> {
     }
     // No verb was read. An AWS service alone does nothing, and one further
     // on may do anything.
-    let unread = rest.iter().enumerate().filter(|(at, _)| !is_flags_name(rest, *at)).map(|(_, word)| word);
+    let unread = rest.iter().enumerate().filter(|(at, _)| !is_flags_name(rest, *at, false)).map(|(_, word)| word);
     if id == "aws" || words[end..].iter().chain(unread).any(|word| later_verb(word).is_some()) {
         return None;
     }
@@ -4665,6 +4692,27 @@ mod tests {
             ("kubectl", "logs --follow send-worker", "Using Kubernetes", "Used Kubernetes"),
             ("railway", "logs -s resend-worker", "Reading logs on Railway", "Read logs on Railway"),
             ("railway", "logs --service delete-volume", "Using Railway", "Used Railway"),
+            // What names a target is given its name, whatever is done.
+            ("cloudflare", "deploy --name send-email-worker", "Deploying on Cloudflare", "Deployed on Cloudflare"),
+            ("docker", "build --tag send-worker .", "Building on Docker", "Built on Docker"),
+            ("kubectl", "logs --container send-worker web", "Reading logs on Kubernetes", "Read logs on Kubernetes"),
+            ("kubectl", "logs --deployment send-worker", "Reading logs on Kubernetes", "Read logs on Kubernetes"),
+            ("flyctl", "deploy --image batch-import-worker", "Deploying on Fly.io", "Deployed on Fly.io"),
+            ("com.example.desk", "apps --name publish-app", "Checking apps on Desk", "Checked apps on Desk"),
+            ("cloudflare", "deploy --name send-email-worker delete", "Using Cloudflare", "Used Cloudflare"),
+            ("kubectl", "logs --container delete-volume", "Using Kubernetes", "Used Kubernetes"),
+            // A short flag may be a switch: only past a verb is it given one.
+            ("com.example.desk", "apps -f bulk-publish-app", "Using Desk", "Used Desk"),
+            ("com.example.desk", "jobs -a bulk-send-job", "Using Desk", "Used Desk"),
+            ("com.example.desk", "jobs -n batch-import-job", "Using Desk", "Used Desk"),
+            ("com.example.desk", "jobs -s bulk-send-job", "Using Desk", "Used Desk"),
+            ("com.example.desk", "apps -f publish-app", "Using Desk", "Used Desk"),
+            ("com.example.desk", "apps --app bulk-publish-app", "Checking apps on Desk", "Checked apps on Desk"),
+            ("com.example.desk", "apps -a acme", "Checking apps on Desk", "Checked apps on Desk"),
+            ("com.example.desk", "apps list -a send-worker", "Listing apps on Desk", "Listed apps on Desk"),
+            ("kubectl", "logs -n send-worker web", "Reading logs on Kubernetes", "Read logs on Kubernetes"),
+            ("flyctl", "status -a send-worker", "Checking status on Fly.io", "Checked status on Fly.io"),
+            ("flyctl", "deploy -a send-worker", "Deploying on Fly.io", "Deployed on Fly.io"),
             // `bulk-` or `batch-` before a target's name leaves it one.
             ("railway", "service batch-import-worker", "Using Railway", "Used Railway"),
             ("railway", "service bulk-send-worker", "Using Railway", "Used Railway"),
@@ -4684,7 +4732,26 @@ mod tests {
             ("playwright", "run-server", "Using Playwright", "Used Playwright"),
             ("railway", "service deploy-api", "Using Railway", "Used Railway"),
             ("railway", "service build-worker", "Using Railway", "Used Railway"),
-            // Many of a kind, one only looked at and one with its verb are things.
+            // So may many of a kind be what it is done to.
+            ("elevenlabs", "agents run_tests", "Using ElevenLabs", "Used ElevenLabs"),
+            ("com.example.desk", "contacts import-contacts", "Using Desk", "Used Desk"),
+            ("com.example.desk", "orders refund-orders", "Using Desk", "Used Desk"),
+            ("com.example.desk", "refund-orders --id 5", "Using Desk", "Used Desk"),
+            ("com.example.desk", "contacts export-contacts --json", "Using Desk", "Used Desk"),
+            ("com.example.desk", "projects export-logs", "Using Desk", "Used Desk"),
+            ("docker", "images pull-images", "Using Docker", "Used Docker"),
+            ("com.example.desk", "files request_access", "Using Desk", "Used Desk"),
+            // Many of a known thing, one only looked at and one with its verb are things.
+            ("vercel", "project deploy-hooks", "Checking project deploy hooks on Vercel", "Checked project deploy hooks on Vercel"),
+            ("vercel", "deploy-hooks list", "Listing deploy hooks on Vercel", "Listed deploy hooks on Vercel"),
+            ("com.example.desk", "repo pull_requests", "Checking repo pull requests on Desk", "Checked repo pull requests on Desk"),
+            ("com.example.desk", "repo pull-request-comments", "Checking repo pull request comments on Desk", "Checked repo pull request comments on Desk"),
+            ("com.example.desk", "repo release-branches", "Checking repo release branches on Desk", "Checked repo release branches on Desk"),
+            ("com.example.desk", "projects build-logs", "Checking projects build logs on Desk", "Checked projects build logs on Desk"),
+            ("com.example.desk", "contacts import-jobs", "Checking contacts import jobs on Desk", "Checked contacts import jobs on Desk"),
+            ("com.example.desk", "contacts imports", "Checking contacts imports on Desk", "Checked contacts imports on Desk"),
+            ("com.example.desk", "projects deploy-status", "Checking projects deploy status on Desk", "Checked projects deploy status on Desk"),
+            ("ashby", "filter_records", "Checking filter records on Ashby", "Checked filter records on Ashby"),
             ("com.example.desk", "repo pull-requests", "Checking repo pull requests on Desk", "Checked repo pull requests on Desk"),
             ("com.example.desk", "projects deploy-history", "Checking projects on Desk", "Checked projects on Desk"),
             ("com.example.desk", "commits check-run", "Checking commits on Desk", "Checked commits on Desk"),
