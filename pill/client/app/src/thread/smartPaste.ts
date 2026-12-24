@@ -5,7 +5,7 @@
 // message goes (`expandInlinePastes`). A reload, a moved draft and a refused send all keep them.
 
 import { createSignal, runWithOwner } from "solid-js";
-import { keepPart, partOf } from "../drafts";
+import { keepPart, onDraftsWiped, partOf } from "../drafts";
 import { setPasteLabel } from "../attach/userText";
 import { pasteChip, tokensIn } from "./composerModel";
 import type { Chip } from "./composerModel";
@@ -211,6 +211,34 @@ export function pastesIn(key: string, words: string): SmartPaste[] {
   return held.length ? [...now, ...held] : now;
 }
 
+/** A draft the device keeps nothing of: its words as typed (a paste in them by its chip), and whether they were spoken. */
+export interface HeldDraft {
+  words: string;
+  dictated: boolean;
+}
+
+/**
+ * The drafts whose words look like a secret while one is asked for in their thread, by draft key. In this page's memory
+ * alone, never written to a store or the drafts' journal: leaving the thread and coming back gives them back, a reload
+ * does not, nor signing out in any tab.
+ */
+const heldDrafts = new Map<string, HeldDraft>();
+
+// This device signed out, here or in another tab: nothing of any draft stays in this page's memory either.
+onDraftsWiped(() => {
+  heldDrafts.clear();
+  cache.clear();
+  setTick((n) => n + 1);
+});
+
+export const heldDraft = (key: string): HeldDraft | null => heldDrafts.get(key) ?? null;
+
+/** Holds a draft's words in this page's memory; blank ones let go of what was held (sent, moved, or kept as any draft). */
+export function holdDraft(key: string, words: string, dictated = false): void {
+  if (words.trim()) heldDrafts.set(key, { words, dictated });
+  else heldDrafts.delete(key);
+}
+
 /** A paste kept with the draft under `key`, after any there; the paste made. */
 export function addPaste(key: string, text: string): SmartPaste {
   const p: SmartPaste = { id: pasteId(), text: normalizeLines(text), at: Date.now() };
@@ -251,9 +279,11 @@ export function clearPastes(key: string, opts: { forget?: boolean } = {}): void 
   if (opts.forget) forget(now);
 }
 
-/** This page's copy of pastes no draft holds any more, let go (`clearPastes`, `pruneOrphanPastes`). */
+/** This page's copy of pastes no draft holds any more, let go (`clearPastes`, `pruneOrphanPastes`): never one a held draft
+ *  names (its chip copied into the words sent), which has no other. */
 function forget(pastes: readonly SmartPaste[]): void {
-  for (const p of pastes) cache.delete(p.id);
+  const held = new Set([...heldDrafts.values()].flatMap((d) => pasteIdsIn(d.words)));
+  for (const p of pastes) if (!held.has(p.id)) cache.delete(p.id);
   setTick((n) => n + 1);
 }
 

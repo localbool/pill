@@ -533,6 +533,15 @@ function knowOut(at: number, gen: number): void {
 }
 knowOut(out.at, out.gen);
 
+const wipedFns = new Set<() => void>();
+/** `fn` is called each time every draft is thrown away (this device signed out), here or in another tab: for what a page
+ *  holds of drafts in its own memory. The returned call lets it go. */
+export function onDraftsWiped(fn: () => void): () => void {
+  wipedFns.add(fn);
+  return () => void wipedFns.delete(fn);
+}
+const tellWiped = () => wipedFns.forEach((fn) => fn());
+
 /** Makes `value` what is held under `name`: in the store, or on this page alone where the store will not have it.
  *  `at`: when it was written, said too where there is no journal to say it. */
 function putRight(name: string, value: string | null, at?: number): void {
@@ -622,6 +631,8 @@ async function reconcile(): Promise<void> {
   const later = (theirs: Written, r: Written) => (apart && r.at ? theirs.at > r.at : theirs.gen > r.gen);
   if (got) {
     wipedGen = Math.max(got.clearedAllGen, unread?.wipedGen ?? 0);
+    // Not heard of as it was done (this page frozen, say).
+    if (wiped && got.clearedAllAt > out.at) tellWiped();
     knowOut(got.clearedAllAt, got.clearedAllGen);
     if (unread) knowOut(unread.wiped, unread.wipedGen);
     early.clear();
@@ -711,6 +722,7 @@ function hearOut(said: Unread | null): void {
     cache.delete(name);
     bump(name);
   }
+  tellWiped();
 }
 
 /** The names just heard of from another tab, when they were written and their number still to come: it says those after the
@@ -1035,6 +1047,7 @@ export function clearAllDrafts(): void {
     cache.set(name, null);
     if (values.some((v) => v != null)) bump(name);
   }
+  tellWiped();
   // The prompt snippets kept on this device go with them (`thread/slash/snippets.ts`).
   clearAllSnippets();
 }

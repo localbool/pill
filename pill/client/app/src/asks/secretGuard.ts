@@ -2,8 +2,12 @@
 // answer bar and for the thread's composer while a secret ask is open there. A guess by shape, never a block: the guard
 // it raises always leaves "Send as words". It lets through what a member writes about a secret without writing one: a
 // saved secret's name (`npm-publish-token`), an environment name, a branch's name, a file's path, an address, a short
-// hash and one of Pill's own ids. Known and accepted: a full commit hash and a path in mixed case with a digit are held;
-// a short password and a seed of 16 characters pass (Open point 12).
+// hash, one of Pill's own ids, and the request ids and commit hashes of a pasted log (`withoutLogIds`). Known and
+// accepted: a full commit hash anywhere else and a path in mixed case with a digit are held; a short password and a seed
+// of 16 characters pass (Open point 12). Accepted for logs too: a secret that is a bare UUID or 40 hex digits passes on a
+// log's own line where nothing on it or the line before says so (`INFO using <40 hex>`), for it reads
+// as a request id or a commit does; so does one a log names by a word `SAYS_SECRET` lacks. In doubt a word is added there:
+// an id held for nothing costs a press of "Send as words", a secret passed is kept on the device.
 
 /** Shapes that are a secret wherever they stand in the words. */
 const SHAPE: readonly RegExp[] = [
@@ -33,14 +37,49 @@ const hex = (w: string): boolean => (w.match(/[0-9a-fA-F]{32,}/g) ?? []).some((x
 /** Letters and digits in one case alone (a seed, a token in base 36), random when the two change places four times or more. */
 const oneCase = (w: string): boolean => /^(?:[a-z0-9]{24,}|[A-Z0-9]{24,})$/.test(w) && (w.match(/\d(?=\D)|\D(?=\d)/g) ?? []).length >= 4;
 
+/** A log's own line: a date and a time, a time, or a level first. */
+const LOG_LINE = /^\s*\[?(?:\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}|\d{2}:\d{2}:\d{2}|(?:TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL)\b)/;
+/** This many such lines are a log, not a line or two copied with a secret in them. */
+const LOG_LINES = 20;
+/** Words that say what stands on their line may be a secret: anywhere in a word, then the short ones as a word or a part of
+ *  a name (`x_sig`, never `design`), then a name and its password (`curl -u admin:…`, `://user:…`). */
+const SAYS_SECRET = new RegExp(
+  [
+    "key|token|secret|pass|pwd|auth|bearer|cred|cookie|sess|signature|private|seed|hmac|csrf|xsrf|nonce|salt|totp|licen[cs]e|hook|api[_-]?id|heroku_api|_api\\s*=",
+    "(?<![a-z])(?:sig|signing|pat|otp|sid|jwt|tok)(?![a-z])",
+    "\\s(?:-u|--user)(?:\\s+|=)?\\S+:|://[^\\s/@:]*:(?!\\d{1,5}\\b)[^\\s/]",
+  ].join("|"),
+  "i",
+);
+/** A UUID or a full commit hash standing by itself: never a part of more (`x.<hex>`, `<hex>.sig`, `sha256:<hex>`,
+ *  `<hex>@host`), though a sentence may end on it. */
+const LOG_ID = /(?<![A-Za-z0-9_+:-]|[A-Za-z0-9_]\.)(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{40})(?![A-Za-z0-9_+=@-]|[.:][A-Za-z0-9_])/g;
+
+/**
+ * The words with an ordinary log's ids left out: a UUID or a full commit hash, on a log's own line that says nothing of a
+ * secret, nor follows one that does (`"api_key":` or `the token is`, the value on the next), among `LOG_LINES` such lines
+ * or more. Any other shape on those lines, and an id on any other line, stays.
+ */
+function withoutLogIds(t: string): string {
+  const lines = t.split(/\r\n?|\n/);
+  if (lines.length < LOG_LINES || lines.filter((l) => LOG_LINE.test(l)).length < LOG_LINES) return t;
+  const says = lines.map((l) => SAYS_SECRET.test(l));
+  const plain = (l: string, i: number) => LOG_LINE.test(l) && !says[i] && !says[i - 1];
+  return lines.map((l, i) => (plain(l, i) ? l.replace(LOG_ID, "") : l)).join("\n");
+}
+
+/** An address, passed over whole; not one with a name and its password in it (`https://user:…@host`). */
+const ADDRESS = /^https?:(?!\/\/[^/?#@:]*:(?!\d{1,5}(?:[/?#]|$)))/i;
+
 /** Whether words look like they hold a secret. */
 export function looksSecret(s: unknown): boolean {
-  const t = typeof s === "string" ? s : s === null || s === undefined ? "" : String(s);
-  if (!t) return false;
+  const said = typeof s === "string" ? s : s === null || s === undefined ? "" : String(s);
+  if (!said) return false;
+  const t = withoutLogIds(said);
   if (SHAPE.some((re) => re.test(t))) return true;
   for (const m of t.matchAll(START)) if (/[A-Z0-9]/.test(m[1] ?? "")) return true;
   // A run is what stands between spaces; a piece of it is what a secret is written in. An address is passed over.
   return t
     .split(/\s+/)
-    .some((run) => !/^https?:/i.test(run) && run.split(/[^A-Za-z0-9+/=_-]+/).some((w) => !OWN_ID.test(w) && (mixed(w) || hex(w) || oneCase(w))));
+    .some((run) => !ADDRESS.test(run) && run.split(/[^A-Za-z0-9+/=_-]+/).some((w) => !OWN_ID.test(w) && (mixed(w) || hex(w) || oneCase(w))));
 }

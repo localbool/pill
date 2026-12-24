@@ -2147,6 +2147,49 @@ test("a draft thrown away on an older copy without it, the journal gone meanwhil
   ]);
 });
 
+test("signed out in one tab: every tab hears of it once, as it is done or as one that missed it is shown again, and none for a draft thrown away", async () => {
+  const b = new Browser();
+  const tabs = [await b.tab(), await b.tab(), await b.tab()];
+  const heard = tabs.map(() => 0);
+  tabs.forEach((t, i) => t.D.onDraftsWiped(() => heard[i]++));
+  const [one, , missed] = tabs;
+  one.D.keepDraft(THREAD, "words");
+  await b.later();
+  one.D.clearDraft(THREAD);
+  await b.later();
+  assert.deepEqual(heard, [0, 0, 0]);
+  one.D.clearAllDrafts();
+  missed.queue.length = 0;
+  await b.later();
+  assert.deepEqual(heard, [1, 1, 0]);
+  for (let i = 0; i < 2; i++)
+    for (const t of tabs) {
+      await b.hide(t);
+      await b.show(t);
+    }
+  assert.deepEqual(heard, [1, 1, 1], "once each");
+  // A tab opened after hears nothing of it, and one that stopped listening nothing more.
+  const next = await b.tab();
+  const off = next.D.onDraftsWiped(() => assert.fail("heard after"));
+  await b.hide(next);
+  await b.show(next);
+  off();
+  one.D.clearAllDrafts();
+  await b.later();
+  assert.deepEqual(heard, [2, 2, 2]);
+});
+
+test("signing out leaves nothing of a held draft or a paste in the page's memory", async () => {
+  const { D, P } = await page(device(), { pastes: true });
+  const p = P.addPaste(THREAD, "a long paste");
+  P.clearPastes(THREAD);
+  P.holdDraft(THREAD, `x [[pill:paste:${p.id}]]`);
+  assert.ok(P.heldDraft(THREAD) && P.pasteOf(p.id));
+  D.clearAllDrafts();
+  assert.equal(P.heldDraft(THREAD), null);
+  assert.equal(P.pasteOf(p.id), null);
+});
+
 test("signed out in one window, an older copy put back: a tab with no journal does not bring back what it knew", async () => {
   await played("the other window signed out", [
     ["open", "none"], ["open", "journal"], ["type", 0, HOME, "signed out"], ["copy"], ["signOut", 1], ["type", 0, PROJECT, "typed since"], ["open", "none"], ["putBack"], ["show", 2], ["type", 0, THREAD, "typed last"],

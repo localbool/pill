@@ -133,7 +133,7 @@ import { linesWord, snippetScope, snippetsOf } from "./slash/snippets";
 import type { Snippet } from "./slash/snippets";
 import { SnippetModal } from "./slash/SnippetModal";
 import type { SnippetStart } from "./slash/SnippetModal";
-import { addPaste, changePaste, clearPastes, ensurePastesInDraft, expandInlinePastes, forgetPastes, isSmartPaste, normalizeLines, pasteChipFor, pasteMetrics, pasteOf, pastesFor, pastesIn, pruneOrphanPastes, restorePastes, takePastes } from "./smartPaste";
+import { addPaste, changePaste, clearPastes, ensurePastesInDraft, expandInlinePastes, forgetPastes, heldDraft, holdDraft, isSmartPaste, normalizeLines, pasteChipFor, pasteMetrics, pasteOf, pastesFor, pastesIn, pruneOrphanPastes, restorePastes, takePastes } from "./smartPaste";
 import type { SmartPaste } from "./smartPaste";
 import { PasteModal } from "./PasteModal";
 import "../design/composer-superpowers.css";
@@ -1385,11 +1385,19 @@ export function Composer(props: {
   const wordsExpanded = (words: string, key = draftKey()) => (words.includes("[[pill:paste:") ? expandInlinePastes(words, pastesIn(key, words)).text : words);
   const keepTyped = (words: string) => {
     const held = secretLooking(words);
+    const wasHeld = heldDraft(shownKey);
+    const spoken = wasHeld?.dictated ?? untrack(() => dictatedOf(shownKey));
     // Any paste its chips name that the draft lacks (copied in, back by an undo) is kept first, so another tab never reads
     // the words before the pastes they name. Held, its pastes go with the words: this page alone has them (`pastesIn`).
     if (!held && words.includes("[[pill:paste:")) ensurePastesInDraft(shownKey, words);
     keepDraft(shownKey, held ? "" : words);
     if (held) clearPastes(shownKey);
+    // A paste whose chip was just taken out may be what made the words look like the secret asked for: off the device at
+    // once, not when the draft is next opened. This page's copy stays, so Undo brings its chip back whole.
+    else if (openSecretAsk()) pruneOrphanPastes(shownKey, words);
+    // Held words are this page's alone, so opening another thread and coming back gives them back (`givenWords`).
+    holdDraft(shownKey, held ? words : "", spoken);
+    if (!held && wasHeld?.dictated && words.trim()) keepDictated(shownKey, true);
     noteStored();
     lastKept = words;
     // Emptied: the words are gone, and the mark that they were spoken with them (`keepDraft` drops it as kept).
@@ -1398,7 +1406,26 @@ export function Composer(props: {
   /** The words are marked as spoken, or the mark taken off: kept with the draft unless a queued message is edited. */
   const setDictated = (on: boolean) => {
     setDictatedSig(on);
-    if (!editing()) keepDictated(shownKey, on);
+    if (editing()) return;
+    // A held draft's mark is held with its words: on the device it would say one was there, and outlive a reload.
+    const held = heldDraft(shownKey);
+    if (held) holdDraft(shownKey, held.words, on);
+    if (!held || !on) keepDictated(shownKey, on);
+  };
+  /** The words a draft is given back with: those this page holds off the device, before any the store was given since
+   *  (another tab's); else the store's. */
+  const givenWords = (key: string) => {
+    const held = heldDraft(key)?.words;
+    const stored = draftOf(key);
+    if (!held) return stored;
+    return stored.trim() ? `${held.trimEnd()}\n\n${stored}` : held;
+  };
+  const givenDictated = (key: string) => !!heldDraft(key)?.dictated || dictatedOf(key);
+  /** Notes the shown draft as given back with `words`; held words joined with the store's are kept as one again. */
+  const noteGiven = (words: string) => {
+    lastKept = words;
+    noteStored();
+    if (heldDraft(shownKey) && lastStored.trim()) untrack(() => keepTyped(words));
   };
   // Whether this hub offers the `/` list and Smart Paste (`feat:composer_superpowers`), followed as each welcome says it.
   // It gates the two ways in alone: the `/` trigger and a long paste made a chip. A chip already in the words is still
@@ -1721,14 +1748,14 @@ export function Composer(props: {
     histGen++;
     shownKey = key;
     movesAt = draftMoves(key);
-    const words = draftOf(key);
+    const words = givenWords(key);
     // Its pastes read before its words are drawn (each chip drawn as one), and those no chip names let go.
     pastesFor(key);
     pruneOrphanPastes(key, words);
-    lastKept = lastStored = words;
+    setDictatedSig(untrack(() => givenDictated(key)));
+    noteGiven(words);
     setText(words);
     setEditing(null);
-    setDictatedSig(untrack(() => dictatedOf(key)));
     field?.load(words);
   });
   // The draft's pastes changed in the store (here, in another tab, or an older copy put right): their chips follow.
@@ -1850,11 +1877,11 @@ export function Composer(props: {
     histGen++;
     if (editing()) {
       // A queued message's edit done or let go: the draft it stood in for comes back, as kept.
-      const words = draftOf(shownKey);
-      lastKept = lastStored = words;
+      const words = givenWords(shownKey);
+      setDictatedSig(givenDictated(shownKey));
+      noteGiven(words);
       setEditing(null);
       setText(words);
-      setDictatedSig(dictatedOf(shownKey));
       setTagPicks(draftTags);
       draftTags = [];
       field?.load(words);
@@ -1862,6 +1889,8 @@ export function Composer(props: {
     }
     clearCites(draftKey());
     clearAttached(draftKey());
+    // Let go first, or its own words would keep this page's copy of the pastes sent with them (`forget`).
+    holdDraft(draftKey(), "");
     // A send waiting on its files keeps this page's copy of its pastes: an Edit back brings their chips back with them.
     clearPastes(draftKey(), { forget: !keepPasteCopies });
     if (!keepPasteCopies) forgetPastes(was);
@@ -2211,6 +2240,7 @@ export function Composer(props: {
       // A past message shown was never the draft: the draft stashed under it is kept as it was (`keepTyped` holds back
       // one that looks like a secret itself), so Escape or Down, a reload or a close, give it back.
       if (browsing(hist)) keepTyped(hist.stash?.text ?? "");
+      else holdDraft(shownKey, field?.value ?? text(), dictated());
       return;
     }
     // What the words carry in place (entities, uploads, files on a node): sent beside them, each once.
@@ -3096,14 +3126,14 @@ export function Composer(props: {
             messageable={!!props.thread}
             /* Kept for a reload (`drafts.ts`), unless it is a queued message being edited. */
             kept={!editing()}
-            initial={untrack(() => draftOf(draftKey()))}
+            initial={untrack(() => givenWords(draftKey()))}
             placeholder={carried() ? "Add extra instructions, or press Start" : `Message ${props.name}`}
             api={(a) => {
               field = a;
               // Quotes waiting go in once the field is on the page (its editor made).
               queueMicrotask(() => setFieldOn(true));
-              const words = draftOf(untrack(draftKey));
-              lastKept = lastStored = words;
+              const words = untrack(() => givenWords(draftKey()));
+              noteGiven(words);
               if (words) setText(words);
             }}
             onChange={(words) => {

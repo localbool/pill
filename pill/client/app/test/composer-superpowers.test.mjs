@@ -23,10 +23,11 @@ const step = (what) => console.log(`step: ${what}`);
 
 const R = await load("thread/slash/registry");
 const S = await load("thread/slash/snippets");
+const G = await load("asks/secretGuard");
 // The draft store stood in by a map: the paste helpers' own logic, with no page; the token model and the plain-words
 // reader compiled with them (one copy of each, so the paste label the helpers register is the reader's).
 const [P, CM, UT] = await loadMany(["thread/smartPaste", "thread/composerModel", "attach/userText"], {
-  "../drafts": "const __parts = new Map(); const partOf = (part, key) => __parts.get(part + ':' + key) ?? []; const keepPart = (part, key, items) => void (items.length ? __parts.set(part + ':' + key, items) : __parts.delete(part + ':' + key));",
+  "../drafts": "const onDraftsWiped = (fn) => void (globalThis.__wiped = fn); const __parts = new Map(); const partOf = (part, key) => __parts.get(part + ':' + key) ?? []; const keepPart = (part, key, items) => void (items.length ? __parts.set(part + ':' + key, items) : __parts.delete(part + ':' + key));",
 });
 
 const ctx = (over = {}) => ({ thread: "thr_1", project: "prj_1", inProject: true, pinned: false, settled: false, draft: "", ...over });
@@ -345,6 +346,110 @@ test("smart paste: more than 40 lines, its kind and facts, kept with the draft a
   assert.equal(UT.plainOf(`Look: [[pill:paste:${held.id}]] ok`), "Look: Log · 84 lines ok");
   assert.equal(UT.plainOf("Look: [[pill:paste:sp_nothere]]"), "Look: Pasted text");
   assert.equal(UT.gistOf(`[[pill:paste:${held.id}]] then words`).words, "Log · 84 lines then words");
+});
+
+test("held drafts: in this page's memory alone, by draft, until let go", () => {
+  assert.equal(P.heldDraft("thr_held"), null);
+  P.holdDraft("thr_held", "a secret [[pill:paste:sp_a]]", true);
+  P.holdDraft("thr_other_held", "another");
+  assert.deepEqual(P.heldDraft("thr_held"), { words: "a secret [[pill:paste:sp_a]]", dictated: true });
+  assert.deepEqual(P.heldDraft("thr_other_held"), { words: "another", dictated: false });
+  assert.deepEqual(P.pastesFor("thr_held"), [], "nothing kept with the draft");
+  P.holdDraft("thr_held", "  \n");
+  assert.equal(P.heldDraft("thr_held"), null, "blank words let go of it");
+  assert.ok(P.heldDraft("thr_other_held"), "and of no other");
+  P.holdDraft("thr_other_held", "");
+});
+
+test("held drafts: a paste one names outlives a send of its chip copied elsewhere, and everything goes as the device signs out", () => {
+  const p = P.addPaste("thr_from", "a secret");
+  const chip = `[[pill:paste:${p.id}]]`;
+  P.clearPastes("thr_from");
+  P.holdDraft("thr_from", `x ${chip}`);
+  // Copied into another draft and sent there, each way a send lets go of its pastes.
+  P.ensurePastesInDraft("thr_to", chip);
+  P.clearPastes("thr_to", { forget: true });
+  P.forgetPastes(chip);
+  P.ensurePastesInDraft("thr_to", chip);
+  P.pruneOrphanPastes("thr_to", "", { forget: true });
+  assert.equal(P.pasteOf(p.id)?.text, "a secret", "still the held draft's");
+  assert.equal(P.expandInlinePastes(`x ${chip}`, P.pastesIn("thr_from", `x ${chip}`)).text, "x\n\na secret");
+  // Its own send: the draft let go first, then its paste with it.
+  P.holdDraft("thr_from", "");
+  P.forgetPastes(chip);
+  assert.equal(P.pasteOf(p.id), null);
+
+  const q = P.addPaste("thr_from", "another");
+  P.clearPastes("thr_from");
+  P.holdDraft("thr_from", `y [[pill:paste:${q.id}]]`, true);
+  globalThis.__wiped();
+  assert.equal(P.heldDraft("thr_from"), null);
+  assert.equal(P.pasteOf(q.id), null);
+});
+
+test("looksSecret passes an ordinary log's request ids and commit hashes, and holds a secret in one", () => {
+  // Made here, so no scanner takes one for real.
+  const UUID = ["123e4567", "e89b", "12d3", "a456", "426614174000"].join("-");
+  const SHA = "3f4692721bca0397" + "35dfa38ac758fca8be7ad260";
+  const TOKEN = ["ghp", "LOG", "not", "a", "real", "token", "42"].join("_");
+  const log = (last, n = 50) => [...Array.from({ length: n }, (_, i) => `2026-12-21T10:00:${String(i % 60).padStart(2, "0")}Z INFO hub: sync tick ${i}`), last].join("\n");
+  const line = (says) => `2026-12-21T10:01:00Z INFO hub: ${says}`;
+  for (const [what, words] of [
+    ["plain", log(line("done"))],
+    ["a request id", log(line(`request ${UUID} took 41 ms`))],
+    ["a request id after its name", log(line(`request_id=${UUID} status=200`))],
+    ["an id in a path", log(line(`GET /orders/${UUID} 200`))],
+    ["a commit", log(line(`deployed ${SHA}`))],
+    ["both, on CRLF lines", log(line(`request ${UUID} at ${SHA}`)).replaceAll("\n", "\r\n")],
+    ["with words before it", `What went wrong here?\n\n${log(line(`request ${UUID} failed`))}`],
+    ["a level first", Array.from({ length: 45 }, (_, i) => `[ERROR] request ${UUID} failed ${i}`).join("\n")],
+  ]) assert.equal(G.looksSecret(words), false, `passed: ${what}`);
+  for (const [what, words] of [
+    ["a token", log(line(`using ${TOKEN}`))],
+    ["a UUID named a key", log(line(`HEROKU_API_KEY=${UUID}`))],
+    ["a hash named a token", log(line(`token ${SHA}`))],
+    ["a UUID sent as Bearer", log(line(`Authorization: Bearer ${UUID}`))],
+    ["a UUID named a password", log(line(`db password ${UUID}`))],
+    ["a UUID on a line of its own", log(UUID)],
+    ["a hash on a line of its own", log(SHA)],
+    ["a UUID in words before the log", `It is ${UUID}\n${log(line("done"))}`],
+    ["a hash joined to more", log(line(`using sk-${SHA}`))],
+    ["64 hex digits", log(line(`using ${SHA}${SHA.slice(0, 24)}`))],
+    ["32 hex digits", log(line(`using ${SHA.slice(0, 32)}`))],
+    ["a mixed-case run", log(line("using aB3dE5fG7hI9jK1lM3nO5pQ7"))],
+    ["one log line alone", line(`request ${UUID}`)],
+    ["a few log lines", log(line(`request ${UUID}`), 10)],
+    ["many lines, none a log's", Array.from({ length: 50 }, (_, i) => `row ${i}: ${UUID}`).join("\n")],
+  ]) assert.equal(G.looksSecret(words), true, `held: ${what}`);
+
+  // Labels, each beside either id.
+  for (const says of [
+    "LICENSE=", "licence: ", "HEROKU_API=", "MY_API = ", "otp ", "user_otp=", "totp=", "jwt ", "sig=", "x_sig=", "signing ", "hmac=", "csrf=", "xsrf=", "nonce=", "salt=", "pat=", "sid=", "connect_sid=", "sess=",
+    "tok=", "api_id=", "webhook ", "webhook https://example.com/", "https://hooks.example.com/services/", "https://example.com/in?sig=", "curl -u admin:", "curl -u 'admin:", "curl --user=admin:", "postgres://user:", "https://user:",
+  ]) for (const [id, v] of [["UUID", UUID], ["hash", SHA]]) {
+    // An address is passed over for its hash, as it always was, but for one with a password in it.
+    if (id === "hash" && /https:(?!\/\/user:)/.test(says)) continue;
+    assert.equal(G.looksSecret(log(line(`${says}${v}`))), true, `held: ${says}<${id}>`);
+  }
+  // Named on the line before, however it is written; and no further back.
+  const after = (label, next = line(SHA)) => log(`${line(label)}\n${next}`);
+  for (const label of ['{"api_key":', "api_key:", "api_key: ", "client_secret: |", "TOKEN=", 'password: "', '"secrets": [', "auth: {", "the api token is", "here is the webhook", "token refreshed"]) {
+    assert.equal(G.looksSecret(after(label)), true, `held after: ${label}`);
+    assert.equal(G.looksSecret(after(label, line(`"${UUID}"`))), true, `held after: ${label} (UUID)`);
+    assert.equal(G.looksSecret(after(label).replaceAll("\n", "\r\n")), true, `held after: ${label} (CRLF)`);
+  }
+  for (const label of ["request is", '{"request_id":', `token refreshed\n${line("done")}`]) assert.equal(G.looksSecret(after(label)), false, `passed after: ${label}`);
+  // A part of more is no id; one a sentence, a range or a list ends on is.
+  for (const v of [`x.${SHA}`, `${SHA}.sig`, `sha256:${SHA}`, `user:${SHA}`, `${SHA}:x`, `v1.${UUID}`, `${SHA}@example.com`]) assert.equal(G.looksSecret(log(line(`using ${v}`))), true, `held: ${v}`);
+  for (const v of [`at ${SHA}.`, `${SHA}: ok`, `${SHA}..${SHA}`, `(${UUID})`, `"request_id":"${UUID}",`, `https://example.com:8080/orders/${UUID}`, `design ${SHA}`, `inside ${UUID}`, `assigning ${UUID}`, `spat ${UUID}`])
+    assert.equal(G.looksSecret(log(line(v))), false, `passed: ${v}`);
+  // 20 of a log's lines are a log, 19 are not, whatever else is there.
+  assert.equal(G.looksSecret(log(line(`request ${UUID}`), 19)), false, "the 20th line");
+  assert.equal(G.looksSecret(log(line(`request ${UUID}`), 18)), true, "19 lines");
+  assert.equal(G.looksSecret(`${log(line(`request ${UUID}`), 18)}\nand words\nafter them`), true, "19 lines and others");
+  // Outside a log: an address is passed over as before, but not one with a password in it.
+  assert.equal(G.looksSecret(`https://example.com:8080/commit/${SHA}`), false);
+  assert.equal(G.looksSecret(`https://user:${SHA}@example.com/`), true);
 });
 
 test("composer wiring: the secret guard reads each paste in place, a paste open holds the send, pastes go with every send", () => {
@@ -715,7 +820,7 @@ const ctrlSpace = async (app) => {
 };
 
 test("on a hub that does not offer it: / is a character, a long paste is words, and a draft's chip from before still opens and goes with its words", async (t) => {
-  // The hub as it starts by default: the part is unfinished there, so not said.
+  // The hub as it starts by default: a Stable one: the part is lived with on Redpill alone, so not said.
   const app = await openApp({ signal: t.signal });
   const fail = async (e, what) => {
     throw new Error(`${e.message}: ${J(await app.run(`({ value: ${value}.slice(0, 300), open: ${listOpen}, chips: ${chipCount} })`))} ${what ?? ""}`);
@@ -920,19 +1025,12 @@ test("a composer left open follows the hub's word: / and Smart Paste come with a
   }
 });
 
-test("a long paste with a secret in it, while a secret is asked for in its thread: held at its send, back by Edit, and never on the device", { timeout: 300_000 }, async (t) => {
-  const app = await appOn(t, OFFERED);
-  // Made here, so no scanner takes it for a real one.
-  const SECRET = ["ghp", "PASTE", "not", "a", "real", "token", "42"].join("_");
-  const WITH = `${LOG}\n2026-12-21T10:01:24Z INFO hub: token ${SECRET}`;
+/** What the tests of a secret in a long paste do by hand: a thread opened, a secret asked for in it, a paste's words written
+ *  over in its editor, and the device looked through for the secret. */
+function secretHands(app, SECRET, fail) {
   const chip = `document.querySelector('.rte .ich[data-type="paste"]')`;
   const label = `${chip}?.querySelector('.icht')?.textContent`;
   const editor = `document.querySelector('.pm-sheet .pm-t')`;
-  const bubble = `document.querySelector('.th .msgs article.me-up.me-up-dic')`;
-  const guard = `document.querySelector('.um-secret-cg')`;
-  const fail = async (e, what) => {
-    throw new Error(`${e.message}: ${J(await app.run(`({ value: ${value}?.slice(0, 300), label: ${label}, editor: !!${editor}, guard: !!${guard}, bubble: ${bubble}?.innerText, place: location.hash, wrote: window.__wrote, store: Object.keys(localStorage).filter((k) => /^pill:(draft|pastes):/.test(k)) })`))} ${what ?? ""}`);
-  };
   const press = (sel) => app.run(`(document.querySelector(${J(sel)}).click(), true)`);
   /** The words in the paste's editor, all of them written over, then saved; the focus back in the message. */
   const rewrite = async (words, says) => {
@@ -961,19 +1059,38 @@ test("a long paste with a secret in it, while a secret is asked for in its threa
     await app.until(`!!__pill.the().row('ask', ${J(ask)})`, 15_000);
     await pause(300);
   };
-  const [draftOf, pastesOf] = ["draft", "pastes"].map((part) => (id) => `localStorage.getItem(${J(`pill:${part}:`)} + ${J(id)})`);
+  const [draftOf, pastesOf, dictatedOf] = ["draft", "pastes", "dictated"].map((part) => (id) => `localStorage.getItem(${J(`pill:${part}:`)} + ${J(id)})`);
   /** Nothing of the secret in the device's stores or the drafts' journal, nor written to a store even for a moment. */
   const clean = async (id, what) => {
-    assert.deepEqual(await app.run(`[${draftOf(id)}, ${pastesOf(id)}]`), [null, null], `no draft kept: ${what}`);
+    assert.deepEqual(await app.run(`[${draftOf(id)}, ${pastesOf(id)}, ${dictatedOf(id)}]`), [null, null, null], `no draft kept: ${what}`);
     assert.deepEqual(await app.run("window.__wrote"), [], `never written: ${what}`);
     assert.equal(await app.run(`JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage)]).includes(${J(SECRET)})`), false, `not in a store: ${what}`);
-    await app.until(`${journaled}.then((r) => !JSON.stringify(r).includes(${J(SECRET)}))`, 5_000).catch((e) => fail(e, `the journal: ${what}`));
+    await app.until(`${journaled}.then((r) => !JSON.stringify(r).includes(${J(SECRET)}) && !r[${J(`pill:dictated:${id}`)}])`, 5_000).catch((e) => fail(e, `the journal: ${what}`));
   };
+  /** Every write of the secret to a store of the device from here on, by its name. */
+  const watchWrites = () =>
+    app.run(`(() => { window.__wrote = []; const set = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) { if (String(v).includes(${J(SECRET)})) window.__wrote.push(k); return set.call(this, k, v); }; return true; })()`);
+  return { press, rewrite, open, askSecret, draftOf, pastesOf, clean, watchWrites };
+}
+
+test("a long paste with a secret in it, while a secret is asked for in its thread: held at its send, back by Edit, and never on the device", { timeout: 300_000 }, async (t) => {
+  const app = await appOn(t, OFFERED);
+  // Made here, so no scanner takes it for a real one.
+  const SECRET = ["ghp", "PASTE", "not", "a", "real", "token", "42"].join("_");
+  const WITH = `${LOG}\n2026-12-21T10:01:24Z INFO hub: token ${SECRET}`;
+  const chip = `document.querySelector('.rte .ich[data-type="paste"]')`;
+  const label = `${chip}?.querySelector('.icht')?.textContent`;
+  const editor = `document.querySelector('.pm-sheet .pm-t')`;
+  const bubble = `document.querySelector('.th .msgs article.me-up.me-up-dic')`;
+  const guard = `document.querySelector('.um-secret-cg')`;
+  const fail = async (e, what) => {
+    throw new Error(`${e.message}: ${J(await app.run(`({ value: ${value}?.slice(0, 300), label: ${label}, editor: !!${editor}, guard: !!${guard}, bubble: ${bubble}?.innerText, place: location.hash, wrote: window.__wrote, store: Object.keys(localStorage).filter((k) => /^pill:(draft|pastes):/.test(k)) })`))} ${what ?? ""}`);
+  };
+  const { press, rewrite, open, askSecret, draftOf, pastesOf, clean, watchWrites } = secretHands(app, SECRET, fail);
   try {
     await app.until(offeredNow, 30_000);
     await app.run(spy);
-    // Every write of the secret to a store of the device from here on, by its name.
-    await app.run(`(() => { window.__wrote = []; const set = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) { if (String(v).includes(${J(SECRET)})) window.__wrote.push(k); return set.call(this, k, v); }; return true; })()`);
+    await watchWrites();
 
     step("a dictated send with a paste: the composer empties, the bubble names the paste");
     const T = await open("Paste and speak");
@@ -1205,6 +1322,344 @@ test("a paste's chip follows its draft: changed or thrown away in another tab, a
     await startOn(was);
     await app.until(`${words} === null && ${kept} === null`).catch((e) => fail(e, "put right"));
     await app.until(`!${chip} && ${value} === ''`).catch((e) => fail(e, "nothing in the field"));
+  } finally {
+    await app.close();
+  }
+});
+
+/** The parts every test below shares: a paste with a secret in it, and what is on screen when a wait fails. */
+function secretPaste(app) {
+  const SECRET = ["ghp", "HELD", "not", "a", "real", "token", "42"].join("_");
+  const WITH = `${LOG}\n2026-12-21T10:01:24Z INFO hub: token ${SECRET}`;
+  const chip = `document.querySelector('.rte .ich[data-type="paste"]')`;
+  const label = `${chip}?.querySelector('.icht')?.textContent`;
+  const editor = `document.querySelector('.pm-sheet .pm-t')`;
+  const guard = `document.querySelector('.um-secret-cg')`;
+  const messages = `window.__sent.filter(([n]) => /^thread\\.(send|steer|send_attached)$/.test(n))`;
+  const fail = async (e, what) => {
+    throw new Error(`${e.message}: ${J(await app.run(`({ value: ${value}?.slice(0, 300), label: ${label}, editor: !!${editor}, guard: !!${guard}, place: location.hash, wrote: window.__wrote, sent: ${messages}.length, store: Object.keys(localStorage).filter((k) => /^pill:(draft|pastes):/.test(k)) })`))} ${what ?? ""}`);
+  };
+  const undo = `([...document.querySelectorAll('button')].filter((b) => b.textContent.trim() === 'Undo').pop()?.click(), true)`;
+  const goTo = async (id) => {
+    await app.run(`__pill.go({ project: null, screen: { kind: "thread", id: ${J(id)} } })`);
+    await app.until(`__pillRoute.place().screen?.id === ${J(id)} && !!document.querySelector('form.comp [data-mic]')`, 20_000).catch((e) => fail(e, "the thread's composer"));
+    await pause(300);
+  };
+  /** A paste with the secret, in words of its own, kept with `id`'s draft as no secret is asked for yet. */
+  const kept = async (hands, id) => {
+    await typed(app, "See ");
+    await app.run(paste(WITH));
+    await app.until(`${label} === 'Log · 85 lines' && ${hands.pastesOf(id)}?.includes(${J(SECRET)}) && ${hands.draftOf(id)}?.includes('[[pill:paste:')`).catch((e) => fail(e, "kept with the draft"));
+  };
+  return { SECRET, WITH, chip, label, editor, guard, messages, fail, undo, goTo, kept, hands: secretHands(app, SECRET, fail) };
+}
+
+test("while a secret is asked for: a paste's chip taken out takes its words off the device at once, Undo brings them back; Expand inline keeps nothing", { timeout: 300_000 }, async (t) => {
+  const app = await appOn(t, OFFERED);
+  const { SECRET, chip, label, editor, fail, undo, kept, hands } = secretPaste(app);
+  const { press, open, askSecret, pastesOf, draftOf, clean, watchWrites } = hands;
+  /** Off the device, the words left kept as any draft. */
+  const gone = async (id, what) => {
+    await app.until(`!${chip} && ${pastesOf(id)} === null && ${draftOf(id)} !== null && !${draftOf(id)}.includes('[[pill:paste:')`, 5_000).catch((e) => fail(e, what));
+    assert.equal(await app.run(`JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage)]).includes(${J(SECRET)})`), false, `not in a store: ${what}`);
+    await app.until(`${journaled}.then((r) => !JSON.stringify(r).includes(${J(SECRET)}))`, 5_000).catch((e) => fail(e, `the journal: ${what}`));
+    assert.deepEqual(await app.run("window.__wrote"), [], `never written: ${what}`);
+  };
+  const back = async (id, what) => {
+    await app.until(`${label} === 'Log · 85 lines' && ${value}.includes('[[pill:paste:')`, 5_000).catch((e) => fail(e, what));
+    await clean(id, what);
+    await app.run(`(${chip}.click(), true)`);
+    await app.until(`${editor}?.value.includes(${J(SECRET)})`, 5_000).catch((e) => fail(e, `${what}, whole`));
+    await press(".pm-sheet .pm-no");
+    await app.until(`!${editor} && document.activeElement === document.querySelector('#msg')`, 5_000).catch((e) => fail(e, "the editor let go"));
+  };
+  try {
+    await app.until(offeredNow, 30_000);
+    await app.run(spy);
+    await watchWrites();
+
+    step("Remove in its editor");
+    const T1 = await open("Removed in the editor");
+    await kept(hands, T1);
+    await askSecret(T1, "chip-editor-token");
+    assert.ok((await app.run(pastesOf(T1)))?.includes(SECRET), "on the device until something is changed");
+    await app.run("(window.__wrote = [], true)");
+    await app.run(`(${chip}.click(), true)`);
+    await app.until(`!!${editor}`).catch((e) => fail(e, "the editor"));
+    await press(".pm-sheet .pm-rm");
+    await gone(T1, "removed in the editor");
+    await app.run(undo);
+    await back(T1, "back by the toast's Undo");
+
+    step("its x, and Cmd/Ctrl+Z");
+    const T2 = await open("Taken off by its x");
+    await kept(hands, T2);
+    await askSecret(T2, "chip-x-token");
+    await app.run("(window.__wrote = [], true)");
+    await app.run(`(${chip}.querySelector('.icx').click(), true)`);
+    await gone(T2, "taken off by its x");
+    for (const type of ["rawKeyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "z", code: "KeyZ", modifiers: 2, windowsVirtualKeyCode: 90, nativeVirtualKeyCode: 90 });
+    await back(T2, "back by undo");
+
+    step("Backspace");
+    const T3 = await open("Backspaced");
+    await kept(hands, T3);
+    await askSecret(T3, "chip-backspace-token");
+    await app.run("(window.__wrote = [], document.querySelector('#msg').focus(), true)");
+    // The first may take the space after the chip, or pick the chip: pressed until it is gone, never past the words.
+    for (let i = 0; i < 3 && (await app.run(`!!${chip}`)); i++) {
+      for (const type of ["rawKeyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8, nativeVirtualKeyCode: 8 });
+      await pause();
+    }
+    await gone(T3, "backspaced");
+
+    step("Expand inline: the words in place, none of them kept; Undo the chip back, nor then");
+    const T4 = await open("Expanded");
+    await kept(hands, T4);
+    await askSecret(T4, "chip-expand-token");
+    await app.run("(window.__wrote = [], true)");
+    await app.run(`(${chip}.click(), true)`);
+    await app.until(`!!document.querySelector('.pm-sheet .pm-inl')`).catch((e) => fail(e, "the editor"));
+    await press(".pm-sheet .pm-inl");
+    await app.until(`!${chip} && ${value}.includes('sync tick 83') && ${value}.includes(${J(SECRET)})`, 5_000).catch((e) => fail(e, "expanded in place"));
+    await clean(T4, "expanded");
+    await app.run(undo);
+    await back(T4, "the chip back after Expand");
+  } finally {
+    await app.close();
+  }
+});
+
+test("a draft held off the device while a secret is asked for: there again on coming back to its thread, gone once sent, moved or the page loaded again", { timeout: 300_000 }, async (t) => {
+  const app = await appOn(t, OFFERED);
+  const { SECRET, label, guard, messages, fail, goTo, kept, hands } = secretPaste(app);
+  const { press, open, askSecret, draftOf, clean, watchWrites } = hands;
+  const held = async (id, words, what) => {
+    await app.until(`${label} === 'Log · 85 lines' && ${words.map((w) => `${value}.includes(${J(w)})`).join(" && ")}`, 10_000).catch((e) => fail(e, what));
+    await clean(id, what);
+  };
+  const empty = async (what) => {
+    await app.until(`${value} === ''`, 10_000).catch((e) => fail(e, what));
+    assert.equal(await app.run(chipCount), 0, what);
+  };
+  try {
+    await app.until(offeredNow, 30_000);
+    await app.run(spy);
+    await watchWrites();
+    const AWAY = await open("Elsewhere");
+    const T = await open("Held here");
+    await kept(hands, T);
+    await askSecret(T, "held-draft-token");
+    await app.run("(window.__wrote = [], document.querySelector('#msg').focus(), true)");
+
+    step("typed on, then another thread and back: the words and the chip, whole, and nothing on the device");
+    await more(app, " typed on");
+    await held(T, ["See ", "typed on"], "typed on");
+    await goTo(AWAY);
+    assert.equal(await app.run(value), "", "the other thread's own draft");
+    await clean(T, "away");
+    await goTo(T);
+    await held(T, ["See ", "typed on"], "back");
+
+    step("by a screen with no composer, and typed on again there");
+    await app.run(`__pill.go({ project: null, screen: { kind: "settings" } })`);
+    await app.until(`!document.querySelector('.th #msg')`, 15_000).catch((e) => fail(e, "away from the thread"));
+    await goTo(T);
+    await held(T, ["See ", "typed on"], "back from settings");
+    await app.run(`(document.querySelector('#msg').focus(), true)`);
+    await more(app, " and more");
+    await held(T, ["and more"], "typed on after");
+
+    step("words the store was given meanwhile come after the held ones, all of them held");
+    await goTo(AWAY);
+    const tab = await sameDevice(app);
+    try {
+      await tab.run(`__pill.go({ project: null, screen: { kind: "thread", id: ${J(T)} } })`);
+      await tab.until(`__pillRoute.place().screen?.id === ${J(T)} && !!document.querySelector('.th .comp #msg')`, 20_000);
+      assert.equal(await tab.run(value), "", "held by the page that has it alone");
+      await tab.run(`(() => { const t = document.querySelector('#msg'); t.focus(); t.value = "from another tab"; t.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`);
+      await app.until(`${draftOf(T)} === 'from another tab'`).catch((e) => fail(e, "the other tab's words"));
+    } finally {
+      await tab.close();
+    }
+    await goTo(T);
+    await held(T, ["and more", "from another tab"], "joined");
+    assert.ok((await app.run(value)).endsWith("\n\nfrom another tab"));
+
+    step("held by the guard, away and back: the words, and no stale guard; Send as words lets go of them");
+    await key(app, "Enter");
+    await app.until(`!!${guard}`, 5_000).catch((e) => fail(e, "the guard"));
+    await goTo(AWAY);
+    await goTo(T);
+    await held(T, ["See ", "from another tab"], "after the guard");
+    assert.equal(await app.run(`!!${guard}`), false, "no stale guard");
+    await app.run(`(document.querySelector('#msg').focus(), true)`);
+    await key(app, "Enter");
+    await app.until(`!!${guard}`, 5_000).catch((e) => fail(e, "the guard again"));
+    await press(".um-secret-cg .um-secret-acts .u-btn:not(.pri)");
+    await app.until(`${messages}.length === 1`, 15_000).catch((e) => fail(e, "the send"));
+    const sent = await app.run(`${messages}[0][1].text`);
+    assert.ok(sent.includes(SECRET) && sent.includes("from another tab") && !sent.includes("[[pill:paste:"), J(sent.slice(-300)));
+    await empty("sent");
+    await goTo(AWAY);
+    await goTo(T);
+    await empty("nothing back once sent");
+
+    step("held by the guard as its words stood on the device before, away and back, then moved: nothing back");
+    const M = await open("Moved from here");
+    await kept(hands, M);
+    await askSecret(M, "moved-draft-token");
+    await app.run("(window.__wrote = [], document.querySelector('#msg').focus(), true)");
+    await key(app, "Enter");
+    await app.until(`!!${guard}`, 5_000).catch((e) => fail(e, "the guard"));
+    await goTo(AWAY);
+    await goTo(M);
+    await held(M, ["See "], "held by the guard alone");
+    await app.run(`(document.querySelector('#msg').focus(), true)`);
+    await key(app, "Enter");
+    await app.until(`!!${guard}`, 5_000).catch((e) => fail(e, "the guard on coming back"));
+    await press(".um-secret-cg .um-secret-acts .u-btn.pri");
+    await empty("moved");
+    await goTo(AWAY);
+    await goTo(M);
+    await empty("nothing back once moved");
+
+    step("the page loaded again: nothing is left of it");
+    const L = await open("Loaded again");
+    await kept(hands, L);
+    await askSecret(L, "reloaded-draft-token");
+    await app.run("(window.__wrote = [], document.querySelector('#msg').focus(), true)");
+    await more(app, " typed on");
+    await held(L, ["typed on"], "held before the page goes");
+    await app.send("Page.reload", {});
+    await app.until("typeof __pill !== 'undefined' && !!document.querySelector('.col') && __pill.the().status.caughtUp === true", 30_000);
+    await goTo(L);
+    await empty("nothing back after a reload");
+    assert.equal(await app.run(`JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage)]).includes(${J(SECRET)})`), false);
+  } finally {
+    await app.close();
+  }
+});
+
+/** The next message to a thread refused by "the hub" (never sent), counted with the rest in `window.__sent`. */
+const refuseNext = `(() => { const p = __pill.the(); window.__refuse = 1; if (p.__refusing) return true; const o = p.send.bind(p); p.__refusing = true; p.send = (n, a, x) => { if (/^thread\\.(send|steer|send_attached)$/.test(n) && window.__refuse > 0) { window.__refuse--; window.__sent.push([n, a]); return { id: p.newId('cmd_'), answer: Promise.resolve({ ok: false, reason: 'refused for the test' }) }; } return o(n, a, x); }; return true; })()`;
+
+test("a refused send gives its paste's chip back, whole: kept with the draft, or by the page alone while a secret is asked for", { timeout: 300_000 }, async (t) => {
+  const app = await appOn(t, OFFERED);
+  const { SECRET, chip, label, editor, guard, messages, fail, kept, hands } = secretPaste(app);
+  const { press, open, askSecret, draftOf, pastesOf, clean, watchWrites } = hands;
+  const refusedWith = async (n, name) => {
+    await app.until(`${messages}.length === ${n} && window.__refuse === 0`, 15_000).catch((e) => fail(e, "the refused send"));
+    const [sentAs, args] = await app.run(`${messages}[${n - 1}]`);
+    assert.equal(sentAs, name);
+    assert.ok(args.text.includes(SECRET) && !args.text.includes("[[pill:paste:"), "every word of the paste went");
+    await app.until(`/refused for the test/i.test(document.querySelector('.cmp .cmpw[data-refused]')?.textContent ?? '')`, 10_000).catch((e) => fail(e, "why it was refused"));
+    await app.until(`${label} === 'Log · 85 lines' && ${value}.startsWith('See') && ${value}.includes('[[pill:paste:')`, 5_000).catch((e) => fail(e, "the words and the chip back"));
+  };
+  const whole = async () => {
+    await app.run(`(${chip}.click(), true)`);
+    await app.until(`${editor}?.value.includes(${J(SECRET)}) && ${editor}.value.includes('sync tick 83')`, 5_000).catch((e) => fail(e, "the paste, whole"));
+    await press(".pm-sheet .pm-no");
+    await app.until(`!${editor} && document.activeElement === document.querySelector('#msg')`, 5_000).catch((e) => fail(e, "the editor let go"));
+  };
+  try {
+    await app.until(offeredNow, 30_000);
+    await app.run(spy);
+    await watchWrites();
+    let n = 0;
+    const OTHER = await open("Referred to");
+    for (const [title, name, before] of [
+      ["Refused, words alone", "thread.send", async () => {}],
+      ["Refused, with a reference", "thread.send_attached", (id) => app.run(`(__pill.canvas.addRef(${J(id)}, { kind: 'thread', id: ${J(OTHER)}, title: 'Referred to' }), true)`)],
+    ]) {
+      step(`${name}: back in the composer and kept with the draft`);
+      const T = await open(title);
+      await kept(hands, T);
+      await before(T);
+      await pause(300);
+      await app.run(refuseNext);
+      await key(app, "Enter");
+      await refusedWith(++n, name);
+      await app.until(`${draftOf(T)}?.includes('[[pill:paste:') && ${pastesOf(T)}?.includes(${J(SECRET)})`, 5_000).catch((e) => fail(e, "kept with the draft again"));
+      await whole();
+
+      step(`${name}, past the guard while a secret is asked for: back in the composer, none of it on the device`);
+      await askSecret(T, `refused-${n}-token`);
+      await key(app, "Enter");
+      await app.until(`!!${guard}`, 5_000).catch((e) => fail(e, "the guard"));
+      await app.run("(window.__wrote = [], true)");
+      await app.run(refuseNext);
+      await press(".um-secret-cg .um-secret-acts .u-btn:not(.pri)");
+      await refusedWith(++n, name);
+      await clean(T, `refused, ${name}`);
+      await whole();
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+test("a held draft's dictated mark: with it across threads and a refused send, never on the device, and gone once taken off", { timeout: 300_000 }, async (t) => {
+  const app = await appOn(t, OFFERED);
+  const { SECRET, label, guard, messages, fail, goTo, kept, hands } = secretPaste(app);
+  const { press, open, askSecret, clean, watchWrites } = hands;
+  const pill = `!!document.querySelector('form.comp .vcd-pill')`;
+  const marked = async (id, what) => {
+    await app.until(`${label} === 'Log · 85 lines' && ${value}.includes('spoken here') && ${pill}`, 10_000).catch((e) => fail(e, what));
+    await clean(id, what);
+    assert.deepEqual(await app.run("window.__marks"), [], `the mark never written: ${what}`);
+  };
+  try {
+    await app.until(offeredNow, 30_000);
+    await app.run(spy);
+    await watchWrites();
+    await app.run(`(() => { window.__marks = []; const set = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) { if (String(k).startsWith('pill:dictated:')) window.__marks.push(k); return set.call(this, k, v); }; return true; })()`);
+    const AWAY = await open("Elsewhere");
+    let n = 0;
+    for (const [title, name, before] of [
+      ["Spoken, words alone", "thread.send", async () => {}],
+      ["Spoken, with a reference", "thread.send_attached", (id) => app.run(`(__pill.canvas.addRef(${J(id)}, { kind: 'thread', id: ${J(AWAY)}, title: 'Elsewhere' }), true)`)],
+    ]) {
+      step(`${name}: spoken into a held draft, then another thread and back`);
+      const T = await open(title);
+      await kept(hands, T);
+      await askSecret(T, `spoken-${name.replaceAll(/\W|_/g, "-")}-token`);
+      await app.run("(window.__wrote = [], window.__marks = [], document.querySelector('#msg').focus(), true)");
+      await more(app, " typed on");
+      await app.run(`__pill.dictation.stage("recording")`);
+      await app.run(`__pill.dictation.stage(null, { text: "spoken here" })`);
+      await marked(T, "spoken");
+      await goTo(AWAY);
+      assert.equal(await app.run(pill), false, "the other thread's own draft");
+      await goTo(T);
+      await marked(T, "back");
+
+      step(`${name}: refused past the guard, the words and the mark back`);
+      await before(T);
+      await pause(300);
+      await app.run(`(document.querySelector('#msg').focus(), true)`);
+      await key(app, "Enter");
+      await app.until(`!!${guard}`, 5_000).catch((e) => fail(e, "the guard"));
+      await app.run(refuseNext);
+      await press(".um-secret-cg .um-secret-acts .u-btn:not(.pri)");
+      await app.until(`${messages}.length === ${++n} && /refused for the test/i.test(document.querySelector('.cmp .cmpw[data-refused]')?.textContent ?? '')`, 15_000).catch((e) => fail(e, "refused"));
+      const [sentAs, args] = await app.run(`${messages}[${n - 1}]`);
+      assert.equal(sentAs, name);
+      assert.ok(args.text.includes(SECRET) && args.text.includes("[Sent with dictation"), J(args.text.slice(-300)));
+      await marked(T, "refused");
+      await goTo(AWAY);
+      await goTo(T);
+      await marked(T, "refused, away and back");
+
+      step(`${name}: the mark taken off stays off`);
+      await press("form.comp .vcd-pill .vcd-x");
+      await app.until(`!${pill}`, 5_000).catch((e) => fail(e, "taken off"));
+      await goTo(AWAY);
+      await goTo(T);
+      await app.until(`${label} === 'Log · 85 lines' && ${value}.includes('spoken here')`, 10_000).catch((e) => fail(e, "the words, unmarked"));
+      assert.equal(await app.run(pill), false, "still off");
+      await clean(T, "unmarked");
+    }
   } finally {
     await app.close();
   }

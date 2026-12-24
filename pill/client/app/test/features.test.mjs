@@ -31,7 +31,7 @@ test("the ids are the hub's own, one for one and in its order", () => {
   assert.equal(F.FEATURE_PREFIX, /pub const FEATURE_PREFIX: &str = "([^"]+)";/.exec(FEATURES_RS)?.[1]);
 });
 
-test("Inbox History, Background auto-compact (on by default there, so its off switch must be), a View's Data sources, capsules, a project's folders by machine, a Mac's permissions, sign-in with a pasted code, Telegram's sign-in in the app and media renders are on every hub; every other part is unfinished", () => {
+test("Inbox History, Background auto-compact (on by default there, so its off switch must be), a View's Data sources, capsules, a project's folders by machine, a Mac's permissions, sign-in with a pasted code, Telegram's sign-in in the app and media renders are on every hub; the composer's superpowers are lived with on Redpill; every other part is unfinished", () => {
   const table = hubTable();
   assert.deepEqual(table.filter((f) => f.stage !== "Hidden"), [
     { id: "inbox_history", stage: "Stable" },
@@ -43,8 +43,9 @@ test("Inbox History, Background auto-compact (on by default there, so its off sw
     { id: "integration_code_sign_in", stage: "Stable" },
     { id: "telegram_in_app_login", stage: "Stable" },
     { id: "media_renders", stage: "Stable" },
+    { id: "composer_superpowers", stage: "Redpill" },
   ]);
-  for (const id of ["terminal", "web_deploy_release", "composer_superpowers", "answered_ask_parts"]) assert.ok(table.some((f) => f.id === id), id);
+  for (const id of ["terminal", "web_deploy_release", "answered_ask_parts"]) assert.ok(table.some((f) => f.id === id), id);
 });
 
 test("a part is on only where the hub said it: never before a welcome, on an older hub, or for another's name", () => {

@@ -94,9 +94,6 @@ const fn hidden(id: &'static str, summary: &'static str) -> ProductFeature {
     ProductFeature { id, stage: FeatureStage::Hidden, summary }
 }
 
-/// Unused while nothing is being lived with on Redpill: the next part to
-/// leave [`hidden`] goes through it.
-#[allow(dead_code)]
 const fn redpill(id: &'static str, summary: &'static str) -> ProductFeature {
     ProductFeature { id, stage: FeatureStage::Redpill, summary }
 }
@@ -151,7 +148,7 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // `media_render_*` and a `working_asset` commit (`WayIn::offers_feature`).
     stable("media_renders", "Metered media and 3D renders, followed as they run (NI-W7)"),
     hidden("web_deploy_release", "A web deploy's release card: staging to production, and rollback (NI-W1)"),
-    hidden("composer_superpowers", "The composer's `/` popover, prompt snippets and smart paste (N14)"),
+    redpill("composer_superpowers", "The composer's `/` popover, prompt snippets and smart paste (N14)"),
     // The hub takes both whatever is said here (`ask.edit` of an outward
     // draft, `integration.secret_lease_unlock`); one from before refuses
     // them once the ask is answered, so the app offers them only where said.
