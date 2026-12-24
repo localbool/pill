@@ -1285,7 +1285,7 @@ async function againSheet(setup, fields, provider) {
     "solid-js": { For, createSignal: signal, createMemo: (f) => f, createEffect: () => {}, onSettled: (f) => void f(), onCleanup: (f) => void ends.push(f) },
     "./launch": { setupRequest: () => request, closeSetup: () => {} },
     "./api": {
-      useCatalog: () => () => [entry],
+      useCatalog: () => Object.assign(() => [entry], { loaded: () => true, failed: () => false, reload: () => {} }),
       integrationRows: () => ({ connections: () => [{ id: "con_1", integration_id: entry.id }], profiles: () => [row], profilesLoaded: () => true }),
       connectionOf: (all) => all[0],
       profilesOf: (all) => all,

@@ -422,6 +422,10 @@ const RETRIES = 3;
  */
 const catalogState = shared(() => {
   const [answer, setAnswer] = createSignal<CatalogAnswer | null>(null);
+  /** A whole answer has been shown: from then on what is drawn is a hub's own word, never the bundled roster alone. */
+  const [whole, setWhole] = createSignal(false, { ownedWrite: true });
+  /** The newest whole read failed: said only until a whole answer is shown, and not while another is out. */
+  const [fullFailed, setFullFailed] = createSignal(false, { ownedWrite: true });
   /** Some screen has asked for the catalog: only then does a line or a machine coming back read it again. */
   let wanted = false;
   let inFlight = false;
@@ -454,9 +458,14 @@ const catalogState = shared(() => {
     inFlight = true;
     pending = "";
     const mine = ++seq;
-    if (full) fullSent = mine;
+    if (full) {
+      fullSent = mine;
+      setFullFailed(false);
+    }
     // The latest read failed: what it was sent to learn is not known, so each machine may be asked about again.
     const failedRead = (): void => {
+      // One passed by a newer whole read says nothing of that one.
+      if (full && mine === fullSent) setFullFailed(true);
       if (mine !== seq || retried >= RETRIES) return;
       retried++;
       askedOnLine.clear();
@@ -465,8 +474,7 @@ const catalogState = shared(() => {
       try {
         if (!a.ok) return failedRead();
         const got = readCatalogAnswer(a.output);
-        const whole = full || wholeCatalog(a.output);
-        const newerFull = whole && mine > shownFull;
+        const newerFull = (full || wholeCatalog(a.output)) && mine > shownFull;
         const newerCaps = mine > shownCaps;
         if (!newerFull && !newerCaps) return;
         const prev = answer();
@@ -477,6 +485,7 @@ const catalogState = shared(() => {
         if (newerCaps) shownCaps = mine;
         const base = newerFull || !prev ? got : prev;
         setAnswer({ ...base, capabilities: newerCaps ? got.capabilities : (prev?.capabilities ?? got.capabilities) });
+        if (newerFull) setWhole(true);
       } catch {
         // An answer that cannot be read is no answer: never kept, as a read that failed.
         failedRead();
@@ -504,6 +513,14 @@ const catalogState = shared(() => {
   const reload = (): void => {
     wanted = true;
     fetchNow();
+  };
+  /**
+   * A member's "Try again". Before a whole answer is shown it goes past a read still out: one the hub never answers has
+   * no end of its own, and a read queued behind it would never be sent. Whichever answers first is shown.
+   */
+  const retry = (): void => {
+    wanted = true;
+    fetchNow(!shownFull);
   };
 
   // Read again, with no screen asking, once some screen has: when the hub's line opens again (what it said of each
@@ -555,18 +572,27 @@ const catalogState = shared(() => {
   const takesCodes = createMemo(() => hubTakesSignInCodes());
   // Built again only when the manifests change, or either word: a machine's word alone leaves the catalog as it is.
   let last: { from: RawManifest[] | null; login: boolean; codes: boolean; entries: Entry[] } | null = null;
-  const entries = () => {
+  const list = () => {
     const m = answer()?.manifests ?? null;
     const login = !!m?.length && inAppLogin();
     const codes = takesCodes();
     if (!last || last.from !== m || last.login !== login || last.codes !== codes) last = { from: m, login, codes, entries: catalogOf(BUNDLED_MANIFESTS, m, login, codes) };
     return last.entries;
   };
+  const entries: CatalogList = Object.assign(list, { loaded: whole, failed: () => fullFailed() && !whole(), reload: retry });
   return { entries, answer, load, reload };
 });
 
+/**
+ * The catalog's entries, and how its reading stands. `loaded`: a hub's whole answer is shown (never a machine's word
+ * alone), so what an entry lacks the hub lacks; before then the list is the bundled one, which says less than a hub may.
+ * `failed`: nothing whole is shown and the newest whole read failed; false again as another goes out. `reload`: reads
+ * the whole catalog again.
+ */
+export type CatalogList = (() => Entry[]) & { loaded: () => boolean; failed: () => boolean; reload: () => void };
+
 /** The catalog, in the roster's order, the held-back entries left out. The hub's answer replaces the bundled one. */
-export function useCatalog(): () => Entry[] {
+export function useCatalog(): CatalogList {
   const c = catalogState();
   c.load();
   return c.entries;

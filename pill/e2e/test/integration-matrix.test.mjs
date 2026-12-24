@@ -7,7 +7,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, 
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { PILL_ROOT } from "../lib/hub.mjs";
-import { describe, heldBack, loadCatalog, offeredAuth, planFor, staticAudit, trackOf } from "../lib/integration-matrix/catalog.mjs";
+import { TRACKS, describe, heldBack, loadCatalog, offeredAuth, planFor, staticAudit, trackFeatures, trackOf } from "../lib/integration-matrix/catalog.mjs";
 import { builtInHelpers, errorJargon, execRootCause, fakeField, fakeSecret, installRootCause, literalPrefix, moreBin, nodePath, runnable, versionProbe } from "../lib/integration-matrix/probes.mjs";
 import { gateBreaches, secretEchoes, verdict } from "../lib/integration-matrix/verdict.mjs";
 import { profileState, stateOf } from "../integration-connect-matrix.mjs";
@@ -40,6 +40,57 @@ test("the built-ins the hub holds back are read from its source, each a shipped 
   assert.throws(() => heldBack("pub const RENAMED: &[&str] = &[];"), /no HIDDEN_BUILT_IN_INTEGRATIONS/);
   const [one] = held;
   if (one) await assert.rejects(main(["--static-only", "--only", one]), /held back, not offered to connect/);
+});
+
+const FEATURES_RS = readFileSync(join(PILL_ROOT, "crates/proto/src/features.rs"), "utf8");
+const table = (...entries) => `pub const PRODUCT_FEATURES: &[ProductFeature] = &[\n${entries.join("\n")}\n];\n`;
+
+test("each track offers what the hub's own table of features says it does", () => {
+  // Read another way than `trackFeatures` does: each entry's first line, by the call it is.
+  const lines = [...FEATURES_RS.matchAll(/^    (hidden|redpill|stable)\("([a-z0-9_]+)"/gm)].map(([, stage, id]) => ({ stage, id }));
+  assert.ok(lines.length > 5 && lines.some((f) => f.stage === "hidden"));
+  const at = (...stages) => lines.filter((f) => stages.includes(f.stage)).map((f) => f.id);
+  assert.deepEqual(TRACKS.redpill.features, at("redpill", "stable"));
+  assert.deepEqual(TRACKS.stable.features, at("stable"));
+  assert.ok(TRACKS.redpill.features.includes("telegram_in_app_login"), "on Redpill, or Stable since");
+  assert.deepEqual([TRACKS.redpill.env, TRACKS.stable.env], [{ PILL_HUB_REDPILL: "1" }, {}]);
+});
+
+test("the table is read in either way of writing an entry, its comments never", () => {
+  const read = trackFeatures(
+    table(
+      '    // redpill("commented_out", "No"),',
+      '    hidden("a", "A, (hidden)"),',
+      '    /* stable("blocked_out", "No"), */ redpill("b", "B // \\"not\\" a comment"), // stable("after", "No"),',
+      '    stable(\n        "c",\n        // Why.\n        "C",\n    ),',
+      '    ProductFeature { id: "d", stage: FeatureStage::Stable, summary: "FeatureStage::Hidden" },',
+      '    ProductFeature {\n        id: "e",\n        stage: FeatureStage::Redpill, // soaking\n        summary: "E",\n    },',
+      '    ProductFeature { id: "f", stage: FeatureStage::Hidden, summary: "F" }',
+    ),
+  );
+  assert.deepEqual(read, { redpill: ["b", "c", "d", "e"], stable: ["c", "d"] });
+  assert.deepEqual(trackFeatures(table()), { redpill: [], stable: [] });
+});
+
+test("a table renamed, or an entry written in a way not known, is an error, never a feature left out", () => {
+  assert.throws(() => trackFeatures(FEATURES_RS.replace("pub const PRODUCT_FEATURES", "pub const GATED")), /no PRODUCT_FEATURES/);
+  assert.throws(() => trackFeatures(`// ${table('    stable("a", "A"),')}`), /no PRODUCT_FEATURES/);
+  for (const odd of ['beta("x", "X"),', "stable(X_ID, \"X\"),", 'ProductFeature { id: "x", stage: FeatureStage::Beta, summary: "X" },', 'ProductFeature { id: "x", stage: STAGE, summary: "X" },', "..MORE,"]) {
+    assert.throws(() => trackFeatures(table('    stable("a", "A"),', `    ${odd}`, '    redpill("b", "B"),')), /is not read: /, odd);
+    assert.throws(() => trackFeatures(table('    // stable("a", "A"),', `    ${odd}`)), /is not read: /, `${odd} after a comment`);
+  }
+  assert.throws(() => trackFeatures(table('    stable("a", "A")', '    stable("b", "B"),')), /is not read: /, "no comma between");
+});
+
+test("Telegram's sign-in made Stable is tried on the Stable track, with nothing changed here", () => {
+  // A table of the test's own, so it holds whichever stage the hub's has reached.
+  const at = (stage) => trackFeatures(table('    stable("other", "Other"),', `    ${stage}("telegram_in_app_login", "Telegram"),`));
+  const [before, after] = [at("redpill"), at("stable")];
+  assert.deepEqual([before.stable, after.stable], [["other"], ["other", "telegram_in_app_login"]]);
+  assert.deepEqual(after.redpill, before.redpill, "Redpill offers what it did");
+  const raw = JSON.parse(readFileSync(join(PILL_ROOT, "plugins/integrations/telegram/pill-plugin.json"), "utf8"));
+  assert.equal(describe("telegram", raw, before.stable).provider, null);
+  assert.equal(describe("telegram", raw, after.stable).provider, "telegram_login");
 });
 
 test("flags", () => {
@@ -440,7 +491,7 @@ test("Tier 1 timeouts: headroom for a full sweep under load, still bounded; --in
   assert.equal(parseArgs(["--install-timeout", "90"]).installTimeout, 90);
 });
 
-test("Telegram is tried as a release's hub offers it: its sign-in in the app on either track, a pasted session where it is left out", () => {
+test("Telegram is tried as a hub offers it: its sign-in in the app where the hub has it, else a pasted session", () => {
   const manifest = (id) => JSON.parse(readFileSync(join(PILL_ROOT, "plugins/integrations", id, "pill-plugin.json"), "utf8"));
   const raw = manifest("telegram");
   const on = describe("telegram", raw);
@@ -454,9 +505,9 @@ test("Telegram is tried as a release's hub offers it: its sign-in in the app on 
   assert.deepEqual([trackOf().env, trackOf("stable").env], [{ PILL_HUB_REDPILL: "1" }, {}]);
   assert.deepEqual([parseArgs([]).track, parseArgs(["--track", "stable"]).track], ["redpill", "stable"]);
   assert.throws(() => trackOf("beta"), /redpill or stable/);
-  // Each track's list is the hub's own table's, where it bears on a sign-in here.
-  const bears = (...stages) => saidAt(...stages).map((f) => f.slice("feat:".length)).filter((id) => id === "telegram_in_app_login");
-  assert.deepEqual([trackOf("redpill").features, trackOf("stable").features], [bears("Redpill", "Stable"), bears("Stable")]);
+  // Each track's list is the hub's own table's, whole, as the app's tests read it.
+  const ids = (...stages) => saidAt(...stages).map((f) => f.slice("feat:".length));
+  assert.deepEqual([trackOf("redpill").features, trackOf("stable").features], [ids("Redpill", "Stable"), ids("Stable")]);
   // No other integration's ways are touched.
   const aws = manifest("aws");
   assert.equal(offeredAuth(aws.auth), aws.auth);

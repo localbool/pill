@@ -1012,7 +1012,7 @@ test("secrets go through the sealed field only: read at the press by name, sent 
 test("the frame's parts, title and words", () => {
   for (const c of ["um-int-setup", "um-int-setup-top", "um-int-setup-main", "um-int-setup-on", "um-int-setup-last"]) assert.ok(SHEET.includes(`"${c}"`), c);
   // Its own frame class beside the shared one (Review 4 P2-E): the sign-in sheet's 440 frame touches no other sheet.
-  assert.ok(SHEET.includes('class="um-int-sheet um-int-setup-sheet"'), "um-int-sheet um-int-setup-sheet");
+  assert.ok(SHEET.includes('"um-int-sheet um-int-setup-sheet"'), "um-int-sheet um-int-setup-sheet");
   assert.equal(S.titleOf({ name: "GitHub", kind: "device_code", more: false }), "Connect GitHub");
   assert.equal(S.titleOf({ name: "GitHub", kind: "device_code", more: true }), "New GitHub profile");
   assert.equal(S.titleOf({ name: "Web Browser", kind: "none", more: false }), "Add Web Browser");

@@ -20,8 +20,9 @@
 
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { Btn, Confirm, Field, Live, Note, Seg, Select, Sheet as KitSheet, Toggle, phone, toast } from "../../kit";
+import { Btn, Confirm, Field, Live, Note, Seg, Select, Sheet as KitSheet, Skeleton, Toggle, phone, toast } from "../../kit";
 import { go, hashOf, place, settingsAt } from "../../route";
+import { clearLeaving } from "../../kit/motion";
 import { useModel } from "../../model";
 import { Ic, str } from "../../ui";
 import { FaultNote, IntegrationIcon, Scopes, scopesFor } from "./parts";
@@ -73,7 +74,7 @@ import { madeRows } from "./madeRows";
 import { goneAlready, mendMade, providerSwitchForbidden, sameValues, swapsAccount, valuesSent, writeAgain } from "./profileWrites";
 import type { ProfileWrites, Written } from "./profileWrites";
 import { accountWords, againWays, importRefusal, importsLocally, wayForMachine, waysByMachine } from "./localImport";
-import type { Answer, HostBlocked, OwnerStepRun, PromptKind, StepFound, TelegramMode } from "./api";
+import type { Answer, CatalogList, HostBlocked, OwnerStepRun, PromptKind, StepFound, TelegramMode } from "./api";
 import type { AuthKind, ConnectionRow, Entry, Level, Machine, ProfileRow, RawWay, Stage } from "./types";
 
 // ------------------------------------------------------------------ what a kind and the frame say to each other
@@ -377,41 +378,133 @@ function SetupSheet(props: { request: SetupRequest }): JSX.Element {
   } catch {
     model = null;
   }
-  const entry = entryOf(catalog(), req.integration);
+  const entry = () => entryOf(catalog(), req.integration);
   const [open, setOpen] = createSignal(true, { ownedWrite: true });
   // The frame reads the rows once, as it opens (is it the first sign-in, which profile signs in again): it waits for
   // them, and for no more than a moment where the hub is slow to say there are none.
   const [waited, setWaited] = createSignal(false, { ownedWrite: true });
   const wait = setTimeout(() => setWaited(true), 1500);
   onCleanup(() => clearTimeout(wait));
-  // Once the frame is drawn it stays: a list that reloads as the sign-in makes its rows must never take the frame down,
-  // which would take back what it made.
-  let drawn = false;
-  const ready = () => drawn || ((rows.profilesLoaded() || waited()) && (drawn = true));
+  const rowsIn = () => rows.profilesLoaded() || waited();
+  /** The wait's sheet is on its way up (`--_sheet-t` on a phone): it comes to rest before the frame takes its place. */
+  const [rising, setRising] = createSignal(false, { ownedWrite: true });
+  /** The wait was drawn, so the frame's sheet opens where one already stands. */
+  let stood = false;
+  const rise = (is: boolean) => {
+    stood = true;
+    setRising(is);
+  };
+  /**
+   * The profile signed in again, while its way in is not known yet: it signed in one of several ways, the entry does not
+   * list that one among several, and no hub's catalog has come (the bundled one draws Telegram with its one way from
+   * before). The frame reads the ways once too: drawn now, it would say this Pill no longer offers that way, or ask for
+   * what the way never took.
+   */
+  const waiting = (): ProfileRow | undefined => {
+    const e = entry();
+    if (!req.again || !e || !rowsIn()) return undefined;
+    const p = profilesOf(rows.profiles(), e.id).find((x) => x.id === req.again || x.slug === req.again);
+    const ways = e.setup.providers ?? [];
+    const known = catalog.loaded() || (ways.length > 1 && ways.some((w) => w.id === p?.provider));
+    return p?.provider && (rising() || !known) ? p : undefined;
+  };
+  // Once the frame is drawn it stays, on the entry it was drawn with: a list that reloads as the sign-in makes its rows,
+  // or a catalog read again, must never take the frame down, which would take back what it made.
+  let drawn: Entry[] = [];
+  const framed = createMemo((): Entry[] => {
+    const e = entry();
+    if (!drawn.length && e && rowsIn() && !waiting()) drawn = [e];
+    return drawn;
+  });
+  /** What stands in the frame's stead: the wait for the catalog, or nothing by that name in it. */
+  const instead = createMemo(() => (framed().length ? "" : !entry() ? "none" : waiting() ? "wait" : ""));
 
-  if (!entry) {
-    const close = () => {
-      setOpen(false);
-      queueMicrotask(() => setupRequest() === req && closeSetup());
-      req.onCancel?.();
-    };
-    return (
-      <SheetShell open={open()} title="Connect" onClose={close} foot={<Btn onClick={close}>Close</Btn>}>
-        <Note fault>That integration is not in the catalog.</Note>
-      </SheetShell>
-    );
-  }
+  let ended = false;
+  const close = () => {
+    if (ended) return;
+    ended = true;
+    setOpen(false);
+    queueMicrotask(() => setupRequest() === req && closeSetup());
+    req.onCancel?.();
+  };
+  // The wait gives way to the frame, or goes with the screen that drew it: then it ends as a close would, as the frame does.
+  // The frame's sheet stands where the wait's did, so the picture of the wait leaving (kit/leaving.ts) is not shown.
+  const gone = () => (drawn.length ? queueMicrotask(clearLeaving) : close());
   return (
-    <Show when={ready()}>
-      <Frame request={req} entry={entry} catalog={catalog} rows={rows} machines={machines} model={model} open={open} setOpen={setOpen} />
-    </Show>
+    <>
+      <Show when={instead() === "none"}>
+        <SheetShell open={open()} title="Connect" onClose={close} foot={<Btn onClick={close}>Close</Btn>}>
+          <Note fault>That integration is not in the catalog.</Note>
+        </SheetShell>
+      </Show>
+      <Show when={instead() === "wait" && waiting()}>{(p) => <AgainWait entry={entry()!} again={p()} catalog={catalog} open={open()} onClose={close} onRise={rise} onGone={gone} />}</Show>
+      <For each={framed()}>{(e) => <Frame request={req} entry={e} catalog={catalog} rows={rows} machines={machines} model={model} open={open} setOpen={setOpen} inPlace={stood} />}</For>
+    </>
+  );
+}
+
+/** How long "Sign in again" waits on the catalog before it offers to try again: a read the hub never answers has no end. */
+const CATALOG_WAIT_MS = 8000;
+
+/** "Sign in again" until the hub's catalog says which ways in there are: the wait, or that it did not come. */
+function AgainWait(props: { entry: Entry; again: ProfileRow; catalog: CatalogList; open: boolean; onClose: () => void; onRise: (rising: boolean) => void; onGone: () => void }): JSX.Element {
+  const [late, setLate] = createSignal(false, { ownedWrite: true });
+  const stuck = createMemo(() => late() || props.catalog.failed());
+  // Once offered, Try again stays: busy, with the focus it had (K21), while the catalog is read anew, pressed or not.
+  const offered = createMemo((was?: boolean): boolean => !!was || stuck());
+  createEffect(stuck, (is) => {
+    if (is) return;
+    const t = setTimeout(() => setLate(true), CATALOG_WAIT_MS);
+    return () => clearTimeout(t);
+  });
+  props.onRise(true);
+  const up = setTimeout(() => props.onRise(false), phone() ? 320 : 160);
+  onCleanup(() => clearTimeout(up));
+  onCleanup(() => props.onGone());
+  const lost = "Sign-in options did not load.";
+  const again = () => {
+    if (!stuck()) return;
+    setLate(false);
+    props.catalog.reload();
+  };
+  return (
+    <SheetShell
+      open={props.open}
+      title={
+        <span class="um-int-sheet-t">
+          <IntegrationIcon id={props.entry.id} size={26} />
+          <span>{titleOf({ name: props.entry.name, kind: kindOf(props.entry.setup), again: props.again, more: false })}</span>
+        </span>
+      }
+      onClose={props.onClose}
+      foot={
+        <>
+          <Btn onClick={props.onClose}>Cancel</Btn>
+          <Show when={offered()}>
+            <Btn kind="pri" aria-busy={stuck() ? undefined : "true"} aria-disabled={stuck() ? undefined : "true"} onClick={again}>
+              Try again
+            </Btn>
+          </Show>
+        </>
+      }
+    >
+      <div class="um-int-setup">
+        <div class="um-int-setup-main">
+          {/* Read anew, one bar: as tall as the note it stands in for, so the sheet keeps its height. */}
+          <Show when={stuck()} fallback={<Skeleton lines={offered() ? 1 : 3} />}>
+            <Note fault>{lost}</Note>
+          </Show>
+        </div>
+        <Live text={stuck() ? lost : "Loading sign-in options…"} />
+      </div>
+    </SheetShell>
   );
 }
 
 /** The kit's sheet, marked as this pass's. */
-function SheetShell(props: { open: boolean; title: JSX.Element; onClose: () => void; foot: JSX.Element; children: JSX.Element }): JSX.Element {
+function SheetShell(props: { open: boolean; title: JSX.Element; onClose: () => void; foot: JSX.Element; inPlace?: boolean; children: JSX.Element }): JSX.Element {
   return (
-    <KitSheet open={props.open} title={props.title} onClose={props.onClose} class="um-int-sheet um-int-setup-sheet" foot={props.foot}>
+    <KitSheet open={props.open} title={props.title} onClose={props.onClose} class={props.inPlace ? "um-int-sheet um-int-setup-sheet um-int-in-place" : "um-int-sheet um-int-setup-sheet"} foot={props.foot}>
       {props.children}
     </KitSheet>
   );
@@ -427,6 +520,8 @@ interface FrameProps {
   model: ReturnType<typeof useModel> | null;
   open: () => boolean;
   setOpen: (v: boolean) => void;
+  /** Its sheet takes the place of the wait's, already up. */
+  inPlace?: boolean;
 }
 
 /**
@@ -1622,6 +1717,7 @@ function Frame(props: FrameProps): JSX.Element {
   return (
     <SheetShell
       open={props.open()}
+      inPlace={props.inPlace}
       title={
         <span class="um-int-sheet-t">
           <IntegrationIcon id={e.id} size={26} />

@@ -610,6 +610,10 @@ html[data-mode="paper"] .um-int-qr {
   grid-template-columns: minmax(0, 1fr);
   gap: 16px;
 }
+/* The wait for the ways in: its bars start on the column's own edge, as the words that take their place do. */
+.um-int-setup-main > .u-sk {
+  padding: 4px 0;
+}
 /* The live region (`<Live>`, the only child with `aria-live`) stays drawn while it says nothing, so a screen reader hears
    what is said next: one shown and filled in the same step is often missed. */
 .um-int-setup > :empty:not([aria-live]) {
@@ -1188,6 +1192,11 @@ html[data-u-at="phone"][data-u-kb] .um-int-setup-sheet.u-sheet-in > .u-sheet-b {
 }
 html[data-u-at="phone"] .um-int-setup-sheet > .u-sheet-f {
   padding: 12px 16px 4px;
+}
+/* The frame's sheet where the wait's already stood (SetupSheet `inPlace`): one sheet to the eye, so no second way in. */
+html[data-u-at] .um-int-setup-sheet.um-int-in-place.u-sheet.u-sheet-in,
+.u-scrim.u-scrim:has(+ .um-int-in-place) {
+  animation: none;
 }
 /* The title: the integration's mark, then its words, cut short with an ellipsis rather than wrapped. */
 .um-int-sheet-t {

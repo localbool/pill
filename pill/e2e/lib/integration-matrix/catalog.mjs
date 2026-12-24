@@ -32,6 +32,49 @@ export function heldBack(source = readFileSync(HUB_SOURCE, "utf8")) {
   return new Set([...body.replace(/\/\/.*/g, "").matchAll(/"([^"]+)"/g)].map((m) => m[1]));
 }
 
+/** The hub's table of the gated parts of the app, each with the stage it has reached. */
+const FEATURES_SOURCE = fileURLToPath(new URL("../../../crates/proto/src/features.rs", import.meta.url));
+
+/**
+ * The table's Rust, read by sticky match: an entry in either way of writing one, and the table's end. Between any two
+ * tokens, blanks and comments (`GAP`): each comment whole, so nothing inside one is ever read as an entry.
+ */
+const GAP = String.raw`(?:\s|//[^\n]*\n|/\*(?:[^*]|\*(?!/))*\*/)*`;
+const TEXT = String.raw`"(?:[^"\\]|\\[\s\S])*"`;
+const rust = (...parts) => new RegExp(parts.join(GAP), "y");
+const SHORT_ENTRY = rust("", "(?<stage>hidden|redpill|stable)", String.raw`\(`, '"(?<id>[a-z0-9_]+)"', ",", TEXT, ",?", String.raw`\)`, "(?<more>,?)");
+const FULL_ENTRY = rust("", "ProductFeature", String.raw`\{`, "id", ":", '"(?<id>[a-z0-9_]+)"', ",", "stage", ":", "FeatureStage::(?<stage>Hidden|Redpill|Stable)", `(?:,${GAP}summary${GAP}:${GAP}${TEXT})?`, ",?", String.raw`\}`, "(?<more>,?)");
+const TABLE_END = rust("", String.raw`\]`, ";");
+
+/**
+ * What a hub on each release track offers with nothing told, by feature id in the table's order: `stable` the Stable
+ * ones, `redpill` those and the Redpill ones, neither the Hidden ones (`ReleaseChannel::offers`). Read from
+ * `PRODUCT_FEATURES` in the hub's own source, so a feature that moves on is tried on its new track with no change here;
+ * throws where the table, or any entry of it, cannot be read, so a rename or a new way of writing one never quietly
+ * leaves a feature out.
+ */
+export function trackFeatures(source = readFileSync(FEATURES_SOURCE, "utf8")) {
+  const head = /^pub const PRODUCT_FEATURES: &\[ProductFeature\] = &\[/m.exec(source);
+  if (!head) throw new Error("no PRODUCT_FEATURES in crates/proto/src/features.rs");
+  const out = { redpill: [], stable: [] };
+  let at = head.index + head[0].length;
+  const take = (re) => {
+    re.lastIndex = at;
+    const m = re.exec(source);
+    if (m) at = re.lastIndex;
+    return m;
+  };
+  for (let more = true; !take(TABLE_END); ) {
+    const entry = more ? (take(SHORT_ENTRY) ?? take(FULL_ENTRY))?.groups : null;
+    if (!entry) throw new Error(`an entry of PRODUCT_FEATURES in crates/proto/src/features.rs is not read: ${source.slice(at, at + 160).trim()}`);
+    more = entry.more === ",";
+    const stage = entry.stage.toLowerCase();
+    if (stage !== "hidden") out.redpill.push(entry.id);
+    if (stage === "stable") out.stable.push(entry.id);
+  }
+  return out;
+}
+
 /** Loads every manifest under `dir`, sorted by id, as a hub that offers `features` offers it. */
 export function loadCatalog(dir, features = trackOf().features) {
   const out = [];
@@ -45,12 +88,13 @@ export function loadCatalog(dir, features = trackOf().features) {
 }
 
 /**
- * What of a sign-in a hub on each release track offers with nothing told (`crates/proto/src/features.rs`), and what puts a hub made here
- * on that track. A release goes out on Redpill first, so that is what the matrix tries unless told `--track stable`.
+ * What a hub on each release track offers with nothing told (`trackFeatures`), and what puts a hub made here on that
+ * track. A release goes out on Redpill first, so that is what the matrix tries unless told `--track stable`.
  */
+const OFFERED = trackFeatures();
 export const TRACKS = {
-  redpill: { features: ["telegram_in_app_login"], env: { PILL_HUB_REDPILL: "1" } },
-  stable: { features: ["telegram_in_app_login"], env: {} },
+  redpill: { features: OFFERED.redpill, env: { PILL_HUB_REDPILL: "1" } },
+  stable: { features: OFFERED.stable, env: {} },
 };
 export const DEFAULT_TRACK = "redpill";
 

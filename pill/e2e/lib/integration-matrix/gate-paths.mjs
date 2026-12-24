@@ -42,6 +42,8 @@ export const TRIGGER_PATHS = Object.freeze([
   // The integrations wire model: the commands Tier 1 drives, the rows both tiers read.
   "pill/crates/proto/src/integrations.rs",
   "pill/crates/proto/src/integrations_exec.rs",
+  // What each release track offers: a sign-in moved to another track is tried there (`trackFeatures`).
+  "pill/crates/proto/src/features.rs",
   // A hosted server's sign-in from Settings → Integrations, and each check's result.
   "pill/crates/hub/src/remote_mcp_oauth.rs",
   // Every `.um-int-*` element Tier 2 measures.

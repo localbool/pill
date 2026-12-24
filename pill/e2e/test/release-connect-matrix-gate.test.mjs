@@ -47,6 +47,7 @@ const TRIGGERED = [
   "pill/client/app/src/settings/Integrations.tsx",
   "pill/crates/proto/src/integrations.rs",
   "pill/crates/proto/src/integrations_exec.rs",
+  "pill/crates/proto/src/features.rs",
   "pill/crates/hub/src/remote_mcp_oauth.rs",
   "pill/client/app/src/design/integrations.css",
   "pill/e2e/integration-connect-matrix.mjs",

@@ -1,13 +1,16 @@
 // Telegram's sign-in in the app is drawn only on a hub that says it offers it (`#54672`): never on an older hub, which
 // refuses both of its ways' ids, nor on a newer one told to leave it out, nor before a hub has said anything. There
 // Telegram has the one way in from before, and no way's id is sent. And what the sheet writes when the way is changed
-// after a failed try, or an update is refused, against a hub that keeps the real one's rules. No page.
+// after a failed try, or an update is refused, against a hub that keeps the real one's rules. And "Sign in again" opened
+// before the hub's catalog has come: the wait, the try again, and only then the form or the word that it is gone. No page.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import ts from "typescript";
 import { saidAt } from "./product-features.mjs";
 import { load, loadMany } from "./ts.mjs";
 
@@ -226,4 +229,297 @@ test("the password's field keeps its spaces, no other does, and nothing opens a 
   assert.match(FIELD, /let t = props\.preserveWhitespace \? clean\(raw\) : normalizeBreaks\(raw\);/);
   assert.doesNotMatch(KINDS, /Open in Telegram|or open it in|telegramLogin|tg:/);
   assert.doesNotMatch(readFileSync(resolve(here, "../../../desktop/src/main.rs"), "utf8"), /telegram|"tg"/i);
+});
+
+// ------------------------------------------------------------------ "Sign in again" before the catalog has come
+
+// The browser's Solid, so effects run (Node's export is the server build).
+const SOLID_AT = import.meta.resolve("solid-js").replace(/server(\.dev)?\.js$/, "solid.js");
+const SOLID = await import(SOLID_AT);
+const settle = async () => {
+  for (let i = 0; i < 8; i++) {
+    SOLID.flush();
+    await new Promise((r) => setImmediate(r));
+  }
+  SOLID.flush();
+};
+
+/** A fresh `api.ts` on a line and a welcome of the test's own, each catalog read held until the test answers it. */
+async function heldCatalog(features = [OFFERED]) {
+  const [link, setLink] = SOLID.createSignal(0, { ownedWrite: true });
+  const [status, setStatus] = SOLID.createSignal({ features }, { ownedWrite: true });
+  const reads = [];
+  globalThis.__tgHeld = { link, status, read: (args) => new Promise((ok, no) => reads.push({ whole: !args.only, ok, no: () => no(new Error("the line dropped")) })) };
+  const [api] = await loadMany(["settings/integrations/api"], {
+    ...STUBS,
+    "../../sync": `const { link, status } = globalThis.__tgHeld; const held = globalThis.__tgHeld; const hubTakesSignInCodes = () => true; const send = () => ({ answer: Promise.resolve({ ok: true, output: {} }) }); const read = (name, args) => (name === "integration.catalog" ? held.read(args) : Promise.resolve({}));
+const useHealth = () => () => null; const useRow = () => () => null; const useRows = () => () => []; const useRowsLoaded = () => () => true;`,
+    "./sync": "const { status } = globalThis.__tgHeld;",
+    "solid-js": `import { createEffect, createMemo, createSignal } from ${JSON.stringify(SOLID_AT)};`,
+    "../areaPage": `import { createRoot } from ${JSON.stringify(SOLID_AT)}; const shared = (f) => { let v; let made = false; return () => (made ? v : ((made = true), (v = createRoot(() => f())))); };`,
+  });
+  const catalog = api.useCatalog();
+  await settle();
+  const answer = { entries: [wire(NEW)], node_capabilities: {} };
+  return { api, catalog, reads, answer, relink: () => setLink((n) => n + 1), says: () => [catalog.loaded(), catalog.failed()], setStatus };
+}
+
+test("the catalog says whether a whole answer has come, and whether the newest read of it failed", async () => {
+  const c = await heldCatalog();
+  assert.deepEqual(c.says(), [false, false], "on its way");
+  assert.ok(c.catalog().length > 200, "still the list itself, the bundled one meanwhile");
+  c.reads[0].no();
+  await settle();
+  assert.deepEqual(c.says(), [false, true]);
+  c.catalog.reload();
+  await settle();
+  assert.deepEqual([c.reads.length, c.reads[1].whole, ...c.says()], [2, true, false, false], "another is out: no longer failed");
+  // One that cannot be read is no answer.
+  c.reads[1].ok({ get entries() { throw new Error("not a catalog"); } });
+  await settle();
+  assert.deepEqual(c.says(), [false, true]);
+  c.catalog.reload();
+  await settle();
+  c.reads[2].ok(c.answer);
+  await settle();
+  assert.deepEqual(c.says(), [true, false]);
+  assert.equal(telegram(c.catalog()).setup.providers.length, 2);
+  // Whole once, it stays so: a later read that fails takes nothing back, and a machine's word alone is no whole read.
+  c.relink();
+  await settle();
+  assert.equal(c.reads[3].whole, false);
+  c.reads[3].no();
+  c.catalog.reload();
+  await settle();
+  c.reads.at(-1).no();
+  await settle();
+  assert.deepEqual(c.says(), [true, false]);
+});
+
+test("a line that drops: failed until the next one asks again, and the old line's read says nothing of the new", async () => {
+  const c = await heldCatalog();
+  c.reads[0].no();
+  await settle();
+  assert.deepEqual(c.says(), [false, true]);
+  c.relink();
+  await settle();
+  assert.deepEqual([c.reads.length, c.reads[1].whole, ...c.says()], [2, true, false, false], "a new line reads the whole catalog, with nobody pressing");
+  // Another line before that one answered: its failure comes late, while the newest is out.
+  c.relink();
+  await settle();
+  c.reads[1].no();
+  await settle();
+  assert.deepEqual([c.reads.length, ...c.says()], [3, false, false]);
+  c.reads[2].no();
+  await settle();
+  assert.deepEqual(c.says(), [false, true], "the newest failed too");
+  c.catalog.reload();
+  await settle();
+  c.reads[3].ok(c.answer);
+  await settle();
+  assert.deepEqual(c.says(), [true, false]);
+});
+
+test("try again goes past a read the hub never answers; once a whole answer is shown it waits its turn", async () => {
+  const c = await heldCatalog();
+  c.catalog.reload();
+  await settle();
+  assert.equal(c.reads.length, 2, "sent, with the first still out");
+  // The first answers after all: shown, whichever it is.
+  c.reads[0].ok(c.answer);
+  await settle();
+  assert.deepEqual(c.says(), [true, false]);
+  c.reads[1].ok(c.answer);
+  await settle();
+  c.catalog.reload();
+  c.catalog.reload();
+  await settle();
+  assert.equal(c.reads.length, 3, "one out at a time from then on");
+  c.reads[2].ok(c.answer);
+  await settle();
+  assert.equal(c.reads.length, 4);
+});
+
+/**
+ * The sheet's own wrapper and its wait, on Solid's real core with the catalog above: its JSX draws nothing, so what
+ * stands is read from the sheet itself (`instead`, `framed`, and the wait's `stuck`, its words and its Try again).
+ */
+async function sheetModule() {
+  const anything = new Proxy(function () {}, { get: (_, k) => (k === Symbol.toPrimitive ? () => "" : anything), apply: () => anything });
+  let text = source("settings/integrations/SetupSheet.tsx");
+  const hook = (before, code) => {
+    assert.equal(text.split(before).length, 2, `the rig reads the sheet at: ${before.trim()}`);
+    text = text.replace(before, `${code}${before}`);
+  };
+  hook('\n  return (\n    <>\n      <Show when={instead() === "none"}>', "\n  globalThis.__tgSheet = { instead, framed, waiting, close, gone, rise, open };");
+  hook("\n  return (\n    <SheetShell\n      open={props.open}\n", "\n  globalThis.__tgWait = { stuck, offered, again, lost };");
+  const js = ts.transpileModule(text, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.React, jsxFactory: "__h", jsxFragmentFactory: "__F" } }).outputText;
+  const body = js.replace(/^import\s+\{([^}]*)\}\s+from\s+["']([^"']+)["'];?\s*$/gm, (_, names, spec) => {
+    const list = names.split(",").map((n) => n.trim()).filter(Boolean).map((n) => n.replace(/\s+as\s+/, ": "));
+    return `const { ${list.join(", ")} } = new Proxy(globalThis.__tgDeps[${JSON.stringify(spec)}] ?? {}, { get: (t, k) => (k in t ? t[k] : globalThis.__tgAny) });`;
+  });
+  assert.doesNotMatch(body, /^import\s/m);
+  globalThis.__tgAny = anything;
+  const at = join(mkdtempSync(join(tmpdir(), "pill-tg-sheet-")), "SetupSheet.mjs");
+  writeFileSync(at, `const __h = () => null; const __F = null;\n${body}\nexport { SetupSheet as __Sheet, AgainWait as __Wait };`);
+  return (deps) => ((globalThis.__tgDeps = deps), import(`${pathToFileURL(at).href}?${Math.random()}`));
+}
+const sheetWith = await sheetModule();
+const LOGIN = { id: "ipf_1", slug: "personal", integration_id: "telegram", name: "Personal", provider: "telegram_login" };
+
+async function againSheet({ features, profile = LOGIN, request = { integration: "telegram", again: "ipf_1" }, came = false, rowsIn = true } = {}) {
+  const c = await heldCatalog(features);
+  if (came) {
+    c.reads[0].ok(c.answer);
+    await settle();
+  }
+  const [loaded, setLoaded] = SOLID.createSignal(rowsIn, { ownedWrite: true });
+  const said = { cancelled: 0, closed: 0 };
+  const req = { ...request, onCancel: () => said.cancelled++ };
+  const S = await sheetWith({
+    "solid-js": SOLID,
+    "./catalog": C,
+    "./types": await load("settings/integrations/types"),
+    "./launch": { setupRequest: () => req, closeSetup: () => said.closed++ },
+    "./api": { ...c.api, useCatalog: () => c.catalog, integrationRows: () => ({ profiles: () => (loaded() ? [profile] : []), profilesLoaded: loaded }), useMachines: () => () => [] },
+  });
+  const r = { ...c, said, setLoaded };
+  SOLID.createRoot((dispose) => {
+    r.dispose = dispose;
+    S.__Sheet({ request: req });
+  });
+  await settle();
+  r.sheet = globalThis.__tgSheet;
+  /** What stands: the frame (by the ways its entry has), the wait ("loading", "retry"), or nothing yet. */
+  r.stands = () => (r.sheet.framed().length ? `frame:${(r.sheet.framed()[0].setup.providers ?? []).map((w) => w.id).join() || "one way"}` : r.sheet.instead() === "wait" ? (r.wait.stuck() ? "retry" : "loading") : r.sheet.instead());
+  if (r.sheet.instead() === "wait") {
+    SOLID.createRoot((dispose) => {
+      r.unwait = dispose;
+      S.__Wait({ entry: telegram(c.catalog()), again: profile, catalog: c.catalog, open: true, onClose: r.sheet.close, onRise: r.sheet.rise, onGone: r.sheet.gone });
+    });
+    await settle();
+    r.wait = globalThis.__tgWait;
+  }
+  return r;
+}
+
+test("sign in again before the catalog: the wait, never the frame; then the ways the hub offers", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const r = await againSheet();
+  t.after(() => r.dispose());
+  assert.equal(r.stands(), "loading", "neither the pasted session's form nor \"does not offer now\"");
+  // The catalog comes while the wait's sheet is still on its way up: it comes to rest first.
+  r.reads[0].ok(r.answer);
+  await settle();
+  assert.equal(r.stands(), "loading");
+  t.mock.timers.tick(320);
+  await settle();
+  assert.equal(r.stands(), "frame:telegram_login,session_string");
+  // Drawn, it stays on the entry it was drawn with, whatever the catalog says next.
+  const [entry] = r.sheet.framed();
+  r.setStatus({ features: [] });
+  await settle();
+  assert.equal(telegram(r.catalog()).setup.providers, undefined);
+  assert.equal(r.sheet.framed()[0], entry);
+  // The wait went for the frame: nothing is closed nor called off.
+  r.unwait();
+  await settle();
+  assert.deepEqual(r.said, { cancelled: 0, closed: 0 });
+});
+
+test("a hub that does not offer the way is said so only once its catalog has come", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const r = await againSheet({ features: ["app_version"] });
+  t.after(() => r.dispose());
+  assert.equal(r.stands(), "loading");
+  t.mock.timers.tick(320);
+  r.reads[0].ok(r.answer);
+  await settle();
+  assert.equal(r.stands(), "frame:one way", "the frame says the way is gone (`wayGone`)");
+  assert.match(source("settings/integrations/SetupSheet.tsx"), /const wayGone = again\?\.provider && !ways \? /);
+});
+
+test("a catalog that fails, or never answers, is said, and Try again waits anew", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const r = await againSheet();
+  t.after(() => r.dispose());
+  r.reads[0].no();
+  await settle();
+  assert.equal(r.stands(), "retry");
+  assert.equal(r.wait.lost, "Sign-in options did not load.");
+  r.wait.again();
+  await settle();
+  assert.deepEqual([r.stands(), r.reads.length], ["loading", 2]);
+  // Never answered: eight seconds from the press, not from the sheet's opening.
+  t.mock.timers.tick(7_999);
+  await settle();
+  assert.equal(r.stands(), "loading");
+  t.mock.timers.tick(1);
+  await settle();
+  assert.equal(r.stands(), "retry");
+  r.wait.again();
+  await settle();
+  assert.deepEqual([r.stands(), r.reads.length], ["loading", 3], "sent past the one never answered");
+  r.reads[2].ok(r.answer);
+  await settle();
+  assert.equal(r.stands(), "frame:telegram_login,session_string");
+});
+
+test("Try again, once offered, stays through a new read, pressed or not, and a press meanwhile sends nothing", async (t) => {
+  const r = await againSheet();
+  t.after(() => r.dispose());
+  assert.deepEqual([r.stands(), r.wait.offered()], ["loading", false], "none on the first wait");
+  r.reads[0].no();
+  await settle();
+  assert.deepEqual([r.stands(), r.wait.offered()], ["retry", true]);
+  r.relink();
+  await settle();
+  assert.deepEqual([r.stands(), r.wait.offered(), r.reads.length], ["loading", true, 2]);
+  r.wait.again();
+  await settle();
+  assert.equal(r.reads.length, 2, "busy: the read already out is the answer to it");
+});
+
+const AWS_WAY = R.BUNDLED_MANIFESTS.find((m) => m.folder === "aws").auth.providers[0].id;
+
+test("a way the bundled list does not have, among several it has, is waited for too", async (t) => {
+  // An app from before the way was added: drawn at once, the sheet would start on another way, or on none.
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const r = await againSheet({ profile: { ...LOGIN, integration_id: "aws", provider: "a_newer_way" }, request: { integration: "aws", again: "ipf_1" } });
+  t.after(() => r.dispose());
+  assert.equal(r.stands(), "loading");
+  t.mock.timers.tick(320);
+  r.reads[0].ok(r.answer);
+  await settle();
+  assert.match(r.stands(), /^frame:.+,/, "the hub's word is in: drawn, whatever it lists");
+});
+
+test("the wait is only for a sign-in again whose way is not known: every other sheet opens as it did", async () => {
+  for (const [what, o, stands] of [
+    ["the catalog is in", { came: true }, "frame:telegram_login,session_string"],
+    ["a new profile", { request: { integration: "telegram" } }, "frame:one way"],
+    ["a profile from before the ways", { profile: { ...LOGIN, provider: undefined } }, "frame:one way"],
+    ["an entry the bundled list has whole", { profile: { ...LOGIN, integration_id: "aws", provider: AWS_WAY }, request: { integration: "aws", again: "ipf_1" } }, /^frame:.+,/],
+    ["the rows are not in", { rowsIn: false }, ""],
+    ["no such integration", { request: { integration: "nothing-by-this-name" } }, "none"],
+  ]) {
+    const r = await againSheet(o);
+    if (typeof stands === "string") assert.equal(r.stands(), stands, what);
+    else assert.match(r.stands(), stands, what);
+    r.dispose();
+  }
+});
+
+test("the wait closed, or gone with its screen, ends the request once", async () => {
+  const r = await againSheet();
+  r.sheet.close();
+  r.unwait();
+  await settle();
+  assert.deepEqual([r.said.cancelled, r.said.closed, r.sheet.open()], [1, 1, false]);
+  r.dispose();
+  const gone = await againSheet();
+  gone.unwait();
+  await settle();
+  assert.deepEqual([gone.said.cancelled, gone.said.closed], [1, 1], "no old sheet is drawn by the next screen");
+  gone.dispose();
 });
