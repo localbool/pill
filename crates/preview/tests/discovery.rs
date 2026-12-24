@@ -436,3 +436,45 @@ async fn backgrounded_scrubbed_terminal_and_out_of_tree_servers_stay_attributed(
     }
     service.shutdown().await;
 }
+
+/// With no run or terminal live, only an agent kept warm between turns, a
+/// scan that could find nothing new is passed over. A server that comes long
+/// after, and its end, are still seen at the next cadence (2 s).
+#[tokio::test]
+async fn a_server_that_comes_long_after_a_run_ended_is_listed_at_once() {
+    let _serial = SERIAL.lock().await;
+    let chat = unique("chat");
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app");
+    std::fs::create_dir(&app).unwrap();
+    let _warm = Child(
+        std::process::Command::new("sleep")
+            .arg("120")
+            .env(ORIGIN_ENV, chat_origin(&chat))
+            .spawn()
+            .unwrap(),
+    );
+    let service = PreviewService::new(
+        temp.path().join("names.json"),
+        "local".into(),
+        "Laptop".into(),
+    )
+    .unwrap();
+    let roots = scope(&[(chat.as_str(), &app)]);
+    service.start(Arc::new(move || roots.clone()), None).await;
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    wait(&service, None).await;
+    let within = Duration::from_secs(5);
+    let server = launch(&app, true, Some(chat.as_str()));
+    tokio::time::timeout(within, wait(&service, Some(server.0.id())))
+        .await
+        .expect("a server that came late was not listed at the next cadence");
+    // It stays listed through scans passed over.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(service.catalog().snapshot().services.len(), 1);
+    drop(server);
+    tokio::time::timeout(within, wait(&service, None))
+        .await
+        .expect("a server that ended was still listed");
+    service.shutdown().await;
+}

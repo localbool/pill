@@ -7,7 +7,7 @@ use crate::{
     peer::Peers,
     proxy, signaling,
 };
-use futures::{StreamExt, stream};
+use futures::{FutureExt, StreamExt, stream};
 use std::{
     collections::{HashMap, HashSet},
     net::SocketAddr,
@@ -41,6 +41,10 @@ const NOT_HTTP_INITIAL_BACKOFF: Duration = Duration::from_secs(4);
 /// How often discovery scans while something Zeron started is alive.
 const SCAN_CADENCE: Duration = Duration::from_secs(2);
 const NOT_HTTP_MAX_BACKOFF: Duration = Duration::from_secs(60);
+/// How long, with no run or terminal live, a scan may be passed over while
+/// the sockets listening have not changed ([`Quiet`]). Only the end of the
+/// last process Zeron started waits on it, to park.
+const QUIET_MOST: Duration = Duration::from_secs(30);
 
 /// (servers already confirmed HTTP, listeners to probe this cycle)
 type Planned<T> = (Vec<(T, discovery::Listener)>, Vec<(T, discovery::Listener)>);
@@ -72,6 +76,12 @@ impl ProbeMemory {
         }
         (known, probe)
     }
+    /// Whether a listener that did not answer HTTP is due to be asked again.
+    pub(crate) fn retry_due(&self, now: Instant) -> bool {
+        self.verdicts
+            .values()
+            .any(|verdict| matches!(verdict, Verdict::NotHttp { retry_at, .. } if *retry_at <= now))
+    }
     pub(crate) fn record(&mut self, listener: &discovery::Listener, http: bool, now: Instant) {
         let key = probe_key(listener);
         let verdict = if http {
@@ -89,6 +99,48 @@ impl ProbeMemory {
         self.verdicts.insert(key, verdict);
     }
 }
+
+/// What the last scan was made of, to pass over those that could find
+/// nothing it did not: no run or terminal is live, only what they left
+/// running is (an agent kept warm between turns, a server started in the
+/// background), and neither the scope nor the sockets listening changed. A
+/// scan reads several files of every process on the machine; what listens
+/// takes two. Where that is not to be had ([`discovery::listening`]), and
+/// while anything is live, no scan is passed over.
+#[derive(Default)]
+struct Quiet {
+    last: Option<(Scope, Vec<String>, Instant)>,
+}
+impl Quiet {
+    /// A scan of `scope` began at `now`, with these sockets listening.
+    fn after(scope: &Scope, listening: Option<Vec<String>>, now: Instant) -> Quiet {
+        Quiet {
+            last: listening
+                .filter(|_| !scope.live)
+                .map(|listening| (scope.clone(), listening, now)),
+        }
+    }
+    /// Whether the scan due `now` may be passed over.
+    fn holds(&self, scope: &Scope, listening: Option<&Vec<String>>, now: Instant) -> bool {
+        self.last.as_ref().is_some_and(|(was, then, at)| {
+            listening == Some(then)
+                && scope == was
+                && now.saturating_duration_since(*at) < QUIET_MOST
+        })
+    }
+}
+
+/// What one turn of the scanner came to.
+enum Scanned {
+    /// Each candidate with its checkout, and whether anything is alive
+    /// ([`candidates`]).
+    Found(Vec<(PathBuf, discovery::Listener)>, bool),
+    /// Nothing could have changed ([`Quiet`]).
+    PassedOver,
+    /// The process table could not be read.
+    Unread,
+}
+
 #[derive(Clone)]
 pub struct PreviewService(Arc<Inner>);
 struct Inner {
@@ -114,7 +166,7 @@ struct Inner {
 type StreamServices = Arc<Mutex<Vec<(String, Arc<dyn Connector>)>>>;
 
 /// What discovery serves, re-read every scan.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub struct Scope {
     /// Every chat this device hosts, with its checkout. A listener counts only
     /// when one of these chats' agents or terminals started it; it is listed
@@ -425,40 +477,63 @@ impl PreviewService {
         let wake = self.0.scan_wake.clone();
         // Every 2 s while anything Zeron started here is alive (a run, a
         // terminal, or a process either left running): a server one starts
-        // is listed within one cadence, as before. With none alive no
-        // listener could be listed, so the scan parks until a run or
-        // terminal changes state, or an open preview loses its process.
+        // is listed within one cadence, as before. With no run or terminal
+        // live, a scan that could find nothing new is passed over
+        // ([`Quiet`]). With nothing alive no listener could be listed, so
+        // the scan parks until a run or terminal changes state, or an open
+        // preview loses its process.
         let scanner = tokio::spawn(async move {
             let mut memory = ProbeMemory::default();
             let mut origins = discovery::Origins::default();
             let mut canonical = Canonical::default();
+            let mut quiet = Quiet::default();
             loop {
                 let memory = &mut memory;
                 let origins = &mut origins;
                 let canonical = &mut canonical;
+                let quiet = &mut quiet;
                 let scan = async {
                     let projects = projects.clone();
-                    let taken = (std::mem::take(origins), std::mem::take(canonical));
+                    let taken = (std::mem::take(origins), std::mem::take(canonical), std::mem::take(quiet));
+                    let retry = memory.retry_due(Instant::now());
                     let scanned = tokio::task::spawn_blocking(move || {
-                        let (mut origins, mut canonical) = taken;
-                        (candidates(projects(), &mut origins, &mut canonical), origins, canonical)
+                        let (mut origins, mut canonical, quiet) = taken;
+                        let scope = projects();
+                        // Read before the scan: a server that comes during
+                        // it is seen to have come at the next.
+                        let (listening, now) = (discovery::listening(), Instant::now());
+                        if !retry && quiet.holds(&scope, listening.as_ref(), now) {
+                            return (Scanned::PassedOver, origins, canonical, quiet);
+                        }
+                        let next = Quiet::after(&scope, listening, now);
+                        match candidates(scope, &mut origins, &mut canonical) {
+                            Some((found, active)) => {
+                                let quiet = if origins.settled() { next } else { Quiet::default() };
+                                (Scanned::Found(found, active), origins, canonical, quiet)
+                            }
+                            None => (Scanned::Unread, origins, canonical, Quiet::default()),
+                        }
                     })
                     .await;
                     let (candidates, active) = match scanned {
-                        Ok((Some(scanned), kept, resolved)) => {
+                        Ok((scanned, kept, resolved, last)) => {
                             *origins = kept;
                             *canonical = resolved;
-                            scanned
-                        }
-                        // A failed enumeration says nothing about what runs:
-                        // keep the services already listed, and look again.
-                        Ok((None, kept, resolved)) => {
-                            *origins = kept;
-                            *canonical = resolved;
-                            tracing::debug!(
-                                "preview scan could not read processes; keeping the last result"
-                            );
-                            return true;
+                            *quiet = last;
+                            match scanned {
+                                Scanned::Found(found, active) => (found, active),
+                                // What is listed stands.
+                                Scanned::PassedOver => return true,
+                                // A failed enumeration says nothing about what
+                                // runs: keep the services already listed, and
+                                // look again.
+                                Scanned::Unread => {
+                                    tracing::debug!(
+                                        "preview scan could not read processes; keeping the last result"
+                                    );
+                                    return true;
+                                }
+                            }
                         }
                         Err(error) => {
                             tracing::warn!(%error, "preview scan failed; keeping the last result");
@@ -488,9 +563,14 @@ impl PreviewService {
                 };
                 let active = tokio::select! { _ = stop.cancelled() => break, active = scan => active };
                 if active {
-                    // (A wake meanwhile is served by this cadence.)
+                    // (A wake meanwhile is served by this cadence, whose
+                    // scan is then not passed over.)
                     tokio::select! { _ = stop.cancelled() => break, _ = tokio::time::sleep(SCAN_CADENCE) => {} }
+                    if wake.notified().now_or_never().is_some() {
+                        *quiet = Quiet::default();
+                    }
                 } else {
+                    *quiet = Quiet::default();
                     tokio::select! { _ = stop.cancelled() => break, _ = wake.notified() => {} }
                 }
             }
@@ -740,6 +820,47 @@ mod tests {
         assert_eq!(canonical.resolve(&later, t0), Some(later.canonicalize().unwrap()), "found once made");
         canonical.keep_only([&later]);
         assert_eq!(canonical.seen.keys().collect::<Vec<_>>(), vec![&later]);
+    }
+    #[test]
+    fn a_scan_is_passed_over_only_while_nothing_it_could_find_changed() {
+        let scope = |chat: &str, live| Scope {
+            chats: vec![(chat.into(), "/work/app".into())],
+            live,
+            ..Scope::default()
+        };
+        let listens = |at: &str| Some(vec![at.to_owned()]);
+        let (idle, one) = (scope("a", false), listens("0100007F:1F90 77"));
+        let t0 = Instant::now();
+        let soon = t0 + SCAN_CADENCE;
+        assert!(!Quiet::default().holds(&idle, one.as_ref(), t0), "the first is made");
+        let quiet = Quiet::after(&idle, one.clone(), t0);
+        assert!(quiet.holds(&idle, one.as_ref(), soon));
+        // A server came, went, or was started again on its port.
+        for now in [listens("0100007F:1F90 78"), Some(Vec::new()), None] {
+            assert!(!quiet.holds(&idle, now.as_ref(), soon), "{now:?}");
+        }
+        // Another chat, a port kept for an agent, a run gone live.
+        let mut reserved = idle.clone();
+        reserved.reserved_ports.insert(8080);
+        for now in [scope("b", false), reserved, scope("a", true)] {
+            assert!(!quiet.holds(&now, one.as_ref(), soon));
+        }
+        assert!(!quiet.holds(&idle, one.as_ref(), t0 + QUIET_MOST), "made again now and then whatever");
+        // While a run is live, and where what listens is not known, every
+        // scan is made.
+        let live = scope("a", true);
+        assert!(!Quiet::after(&live, one.clone(), t0).holds(&live, one.as_ref(), soon));
+        assert!(!Quiet::after(&idle, None, t0).holds(&idle, None, soon));
+    }
+    #[test]
+    fn a_listener_that_did_not_answer_is_due_again_after_its_backoff() {
+        let mut memory = ProbeMemory::default();
+        let t0 = Instant::now();
+        memory.record(&listener(7, 8081), true, t0);
+        assert!(!memory.retry_due(t0 + NOT_HTTP_MAX_BACKOFF), "one that did is not asked again");
+        memory.record(&listener(8, 8082), false, t0);
+        assert!(!memory.retry_due(t0 + Duration::from_secs(2)));
+        assert!(memory.retry_due(t0 + NOT_HTTP_INITIAL_BACKOFF));
     }
     #[test]
     fn backoff_is_capped() {

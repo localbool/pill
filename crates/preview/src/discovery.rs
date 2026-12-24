@@ -204,6 +204,11 @@ impl Owned {
 }
 
 impl Origins {
+    /// Whether the last scan read all it could of each process: none is
+    /// still to be read again (see `unreadable`).
+    pub(crate) fn settled(&self) -> bool {
+        self.unreadable.values().all(|tries| *tries >= UNREADABLE_TRIES)
+    }
     /// What started `pid`: its own marker, else the nearest
     /// ancestor's, so a server whose launcher scrubbed its environment still
     /// counts while that launcher lives. The walk stops at this engine: an
@@ -456,6 +461,43 @@ pub fn owned_listeners(origins: &mut Origins, owned: &Owned) -> Option<Vec<Liste
         return Some(Vec::new());
     }
     linux_listeners(origins, Some(&owned.pids))
+}
+
+/// The sockets listening now, by address and inode, sorted: a listener that
+/// comes or goes changes it. Two files read, whatever runs here, where a
+/// scan reads several for every process. `None` where that is not to be had.
+#[cfg(target_os = "linux")]
+pub(crate) fn listening() -> Option<Vec<String>> {
+    // Only what could be listed: this user's own.
+    let uid = unsafe { libc::geteuid() }.to_string();
+    let mut tables = 0;
+    let mut found = Vec::new();
+    for file in ["/proc/net/tcp", "/proc/net/tcp6"] {
+        let Ok(text) = std::fs::read_to_string(file) else {
+            continue;
+        };
+        tables += 1;
+        for line in text.lines().skip(1) {
+            let mut fields = line.split_whitespace().skip(1);
+            let (Some(address), Some("0A")) = (fields.next(), fields.nth(1)) else {
+                continue;
+            };
+            // Then its queues, timer and retransmits; its owner, a timeout
+            // and its inode.
+            let (Some(owner), Some(inode)) = (fields.nth(3), fields.nth(1)) else {
+                continue;
+            };
+            if owner == uid {
+                found.push(format!("{address} {inode}"));
+            }
+        }
+    }
+    found.sort_unstable();
+    (tables > 0).then_some(found)
+}
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn listening() -> Option<Vec<String>> {
+    None
 }
 
 #[cfg(target_os = "linux")]
@@ -1414,6 +1456,7 @@ mod tests {
         assert!(!reads.borrow().contains(&engine));
         // The next sweep reads nothing new: every verdict is kept for the
         // process's lifetime, and an unreadable one is retried, not forever.
+        assert!(!origins.settled(), "500 is to be read again");
         for _ in 0..UNREADABLE_TRIES + 2 {
             reads.borrow_mut().clear();
             let again = origins.owned(processes.clone(), &mine, &accept, read);
@@ -1483,6 +1526,33 @@ mod tests {
         );
         assert!(proc_address("0101A8C0:1435", false).is_none());
         assert!(proc_address("malformed:00", true).is_none());
+    }
+    /// A listener that opens or closes changes what is listening; one that
+    /// stays, or a connection made to it, does not.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn what_is_listening_changes_with_each_listener_and_nothing_else() {
+        let of = |port: u16| {
+            let port = format!(":{port:04X} ");
+            listening().unwrap().into_iter().filter(|at| at.contains(&port)).collect::<Vec<_>>()
+        };
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = server.local_addr().unwrap();
+        let there = of(address.port());
+        assert_eq!(there.len(), 1, "{there:?}");
+        let _caller = std::net::TcpStream::connect(address).unwrap();
+        let _served = server.accept().unwrap();
+        assert_eq!(of(address.port()), there, "a connection is no listener");
+        let v6 = std::net::TcpListener::bind("[::1]:0").ok();
+        if let Some(v6) = &v6 {
+            assert_eq!(of(v6.local_addr().unwrap().port()).len(), 1);
+        }
+        drop((_caller, _served, server));
+        assert!(of(address.port()).is_empty());
+        // The same port taken again is another listener.
+        if let Ok(_again) = std::net::TcpListener::bind(address) {
+            assert_ne!(of(address.port()), there);
+        }
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
