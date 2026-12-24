@@ -178,10 +178,10 @@ export function PdfFormFieldSheet(props: { ctl: PdfEditController }) {
         {(_shown) => {
           const f = untrack(field)!;
           const refusal = () => c.refusals().get(f.name);
-          // What it refused last, to put right, else its value.
+          // What it refused last, to put right, else its value: the one on its way to the engine, if there is one.
           const start = untrack(() => {
-            const r = refusal();
-            return r ? String(r.value) : valueOf(f);
+            const r = refusal()?.value ?? c.filling(f.name);
+            return r === undefined ? valueOf(f) : String(r);
           });
           const id = `pdfe-fsheet-${f.name.replace(/[^\w-]/g, "_")}`;
           const choices = f.choices?.length ? f.choices : (f.options ?? []).map((o) => ({ export: o, display: o }));
@@ -220,7 +220,7 @@ export function PdfFormFieldSheet(props: { ctl: PdfEditController }) {
               mine.discard();
               el.value = untrack(() => valueOf(f));
             };
-            c.setDraft(el, { stage: mine.commit, drop, field: f.name });
+            c.setDraft(el, { stage: mine.commit, drop, op: () => ({ op: "set_field", name: f.name, value: el.value }), field: f.name });
           };
           // The field's own value back in place of what was refused and typed over it (Revert, Undo, Discard).
           createEffect(

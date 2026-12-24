@@ -114,6 +114,8 @@ export interface PdfTyping {
 export interface PdfDraft {
   stage: () => unknown;
   drop: () => void;
+  /** What staging it would stage: for a copy of the file made while nothing can be staged (a conflict). */
+  op?: () => PdfStagedOp | null | undefined;
   /** The form field the box fills, by its whole name. */
   field?: string;
 }
@@ -320,7 +322,7 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
     const n = said();
     if (n === null || typeof n === "string") return n;
     const r = refusals().get(n.field);
-    return r ? `${PDF_EDIT_WORDS.fieldRefused(fieldLabel(n.field))} ${r.why}` : null;
+    return r ? refusedWords(n.field, r.why) : null;
   };
   const [conflict, setConflict] = createSignal(false, { ownedWrite: true });
   /** A save is landing in the background: editing goes on meanwhile. */
@@ -754,14 +756,14 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
 
   // ------------------------------------------------------------------------------------------------ staging
 
-  const stage = async (op: PdfStagedOp | PdfStagedOp[], label?: string, merge?: string, refused: (why: string) => void = setNotice): Promise<boolean> => {
+  const stage = async (op: PdfStagedOp | PdfStagedOp[], label?: string, merge?: string, refused: (why: string) => void = setNotice, wanted?: () => boolean): Promise<boolean> => {
     const s = live;
     const list = Array.isArray(op) ? op : [op];
     if (!s || !untrack(canEdit) || list.length === 0) return false;
     const first = list[0]!;
     setInFlight((n) => n + 1);
     try {
-      const r = await s.stage({ label: label ?? (first.op === "drop" ? "Delete" : stepLabel(first)), ops: list, ...(merge ? { merge } : {}) });
+      const r = await s.stage({ label: label ?? (first.op === "drop" ? "Delete" : stepLabel(first)), ops: list, ...(merge ? { merge } : {}) }, wanted);
       if (!r.ok) refused(r.message);
       else if (untrack(notice) === PDF_SESSION_WORDS.restored) setNotice(null);
       if (r.ok && !s.state.kept && untrack(notice) !== PDF_SESSION_WORDS.notKept) setNotice(PDF_SESSION_WORDS.notKept);
@@ -771,6 +773,12 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
     }
   };
 
+  /** Why a field's value was refused, the field named in place of "That edit": the engine's own reason follows its name. */
+  const whyOf = (message: string) => {
+    const general = `${PDF_SESSION_WORDS.refused} `;
+    return message.startsWith(general) ? message.slice(general.length) : message;
+  };
+  const refusedWords = (name: string, why: string) => `${PDF_EDIT_WORDS.fieldRefused(fieldLabel(name))} ${why}`;
   /** Refused fields given another value the engine hasn't answered yet: what they refused before is no longer said. */
   const retrying = new Set<string>();
   /** A notice naming one of `names` goes: the latest other field still refused is named instead, if there is one. */
@@ -820,26 +828,41 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
    */
   const revertField = (name: string): boolean => {
     if (!refused.has(name) || retrying.has(name)) return false;
-    // An answer still on its way (the same words, submitted again as the field was left) says nothing now.
-    fills.set(name, (fills.get(name) ?? 0) + 1);
+    // The same words submitted again (as the field was left, or by a save) and still on their way: not staged now, even if
+    // the engine takes them this time, and their answer says nothing.
+    const fill = fills.get(name) ?? 0;
+    withdrawn.set(name, fill);
+    fills.set(name, fill + 1);
+    coming.delete(name);
     putBack([name]);
     return true;
   };
   /** Every field's value as the staged edits leave it (a refused one is never among them). */
-  const fieldNow = () => fieldValues(untrack(inspection)?.form_fields ?? [], live?.stagedOps ?? []);
+  const fieldNow = () => fieldValues(live?.inspection.form_fields ?? [], live?.stagedOps ?? []);
   /** Whether `value` is what the field holds staged now. */
   const isStaged = (name: string, value: PdfFieldValue) => {
     const held = fieldNow().get(name);
     const now = Array.isArray(held) && !Array.isArray(value) ? (held[0] ?? "") : held;
     return JSON.stringify(now) === JSON.stringify(value);
   };
-  /**
-   * Whether a box holding `value` has something to submit: measured against the field's staged value, never against one it
-   * refused, and always while it has refused one (typed back to the staged value, that is what clears the refusal).
-   */
-  const unstaged = (name: string, value: PdfFieldValue) => refused.has(name) || !isStaged(name, value);
   /** Each field's last fill: an earlier one's answer, landing late, says nothing about the field now. */
   const fills = new Map<string, number>();
+  /** Each field's last fill a Revert took back: it and those before it stage nothing, wherever they are on their way. */
+  const withdrawn = new Map<string, number>();
+  /** Each field's newest value on its way to the engine: what the field is about to hold, whatever is staged now. */
+  const coming = new Map<string, { readonly value: PdfFieldValue }>();
+  /** The newest value a field was given that the engine hasn't answered, if there is one. */
+  const filling = (name: string): PdfFieldValue | undefined => coming.get(name)?.value;
+  /**
+   * Whether a box holding `value` has something to submit: measured against the value on its way to the engine if there is
+   * one, else the field's staged value, never against one it refused, and always while it has refused one (typed back to
+   * the staged value, that is what clears the refusal).
+   */
+  const unstaged = (name: string, value: PdfFieldValue) => {
+    if (refused.has(name)) return true;
+    const next = filling(name);
+    return next === undefined ? !isStaged(name, value) : JSON.stringify(next) !== JSON.stringify(value);
+  };
   /**
    * Fills a form field, from the page or from the foot's sheet. A value the engine refuses stages nothing, but is never
    * dropped: the field goes on showing it, marked, and the notice names the field. The answer says where the value went.
@@ -847,7 +870,8 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
   const fillField = async (name: string, value: PdfFieldValue): Promise<PdfFill> => {
     const fill = (fills.get(name) ?? 0) + 1;
     fills.set(name, fill);
-    if (isStaged(name, value)) {
+    // Its own value already, with no other on its way to replace it.
+    if (!coming.has(name) && isStaged(name, value)) {
       retrying.delete(name);
       clearRefusals([name]);
       return "staged";
@@ -855,6 +879,11 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
     // Another value than the refused one: the old notice goes now, not when the engine answers (a new refusal says so).
     const was = refused.get(name);
     let kept = false;
+    const taken = () => fill <= (withdrawn.get(name) ?? 0);
+    // Whether it changes anything is known as its turn comes: the fills before it have landed, or been refused, by then.
+    const wanted = () => !taken() && !isStaged(name, value);
+    const mine = { value };
+    if (live && untrack(canEdit)) coming.set(name, mine);
     if (was && live && untrack(canEdit) && JSON.stringify(was.value) !== JSON.stringify(value)) {
       retrying.add(name);
       passNotice([name]);
@@ -862,9 +891,7 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
     const ok = await stage({ op: "set_field", name, value }, undefined, undefined, (message) => {
       if (fills.get(name) !== fill) return;
       kept = true;
-      // The field is named instead of "That edit": the engine's own reason follows it.
-      const general = `${PDF_SESSION_WORDS.refused} `;
-      const why = message.startsWith(general) ? message.slice(general.length) : message;
+      const why = whyOf(message);
       // The same value for the same reason, the field only passed through: nothing new to say, so a notice dismissed
       // stays so, and one still up is still the one a press on it began on.
       const last = refused.get(name);
@@ -873,7 +900,9 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
       // Filed last: the latest refused is the one named.
       fileRefusals(new Map([...refused].filter(([n]) => n !== name)).set(name, { value, why, ...(dismissed ? { dismissed } : {}) }));
       if (!dismissed) setSaid((now) => (again && refusedField(now) === name ? now : { field: name }));
-    }).catch(() => false);
+    }, wanted).catch(() => false);
+    if (coming.get(name) === mine) coming.delete(name);
+    if (taken()) return "held";
     if (fills.get(name) === fill) {
       retrying.delete(name);
       if (ok) clearRefusals([name]);
@@ -1111,14 +1140,30 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
 
   /**
    * After a conflict: the edited PDF downloaded, so nothing is lost. Built from the base with every applied op,
-   * redactions included (the view leaves them out); when it can't be built, nothing is downloaded.
+   * redactions included (the view leaves them out); when it can't be built, nothing is downloaded. Nothing can be staged
+   * now, so the words in open boxes and the values refused before go into the copy alone; one the engine refuses there is
+   * said, before Discard edits drops it.
    */
   const downloadMine = async () => {
     const s = live;
     if (!s || typeof document === "undefined") return;
+    const open = [...drafts.values()];
+    const more: { op: PdfStagedOp; field?: string }[] = [];
+    for (const [name, r] of refused) if (!open.some((d) => d.field === name)) more.push({ op: { op: "set_field", name, value: r.value }, field: name });
+    for (const d of open) {
+      const op = d.op?.();
+      if (op) more.push({ op, field: d.field });
+    }
     let bytes: Uint8Array;
     try {
-      bytes = await s.exportBytes();
+      const made = await s.exportWith(more.map((m) => [m.op]));
+      bytes = made.bytes;
+      const left = made.left.map(({ at, message }) => {
+        const field = more[at]!.field;
+        return field === undefined ? message : refusedWords(field, whyOf(message));
+      });
+      if (left.length > 0) setNotice(left.join(" "));
+      else if (untrack(conflict)) setNotice(PDF_SESSION_WORDS.conflict);
     } catch (e) {
       setNotice(`${PDF_EDIT_WORDS.keepCopyFailed} ${pdfFailureWords(e)}`);
       return;
@@ -1183,19 +1228,28 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
     const s = live;
     if (!s) return null;
     await settle(s);
+    // Words that can't be staged are in no save: not sent without them, as Done and a close stop for them.
+    if (unstagedWords() && !untrack(conflict)) {
+      sayRefused();
+      const name = refusedField(untrack(said)) ?? [...refused.keys()].at(-1);
+      const r = name === undefined ? undefined : refused.get(name);
+      return r ? refusedWords(name!, r.why) : PDF_EDIT_WORDS.sendBlocked;
+    }
     if (!(await settleRedactions())) return PDF_EDIT_WORDS.redactPending;
     if (await saveAll()) return null;
     return untrack(conflict) ? PDF_SESSION_WORDS.conflict : (untrack(saveError) ?? PDF_EDIT_WORDS.sendBlocked);
   });
   onCleanup(() => unflush?.());
-  // Leaving the page (a tab hidden, the page let go): what waits is saved at once, as far as it gets.
+  // Leaving the page (a tab hidden, the page let go): what waits is saved at once, as far as it gets, the words in open
+  // boxes with it (a tab the browser drops in the background says no `blur`).
   if (typeof window !== "undefined" && typeof document !== "undefined") {
     const away = () => {
       if (document.visibilityState === "hidden" || !document.visibilityState) flushHidden();
     };
     const flushHidden = () => {
-      const s = live;
-      if (s && s.dirty && !untrack(conflict) && !untrack(saveError)) void save();
+      const store = () => void (live?.dirty && !untrack(conflict) && !untrack(saveError) && save());
+      if (!live || untrack(conflict) || drafts.size === 0) return store();
+      void stageDrafts().then(store);
     };
     document.addEventListener("visibilitychange", away);
     window.addEventListener("pagehide", flushHidden);
@@ -1399,6 +1453,7 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
     refusals,
     fillField,
     unstaged,
+    filling,
     notice,
     shownNotice,
     setNotice,

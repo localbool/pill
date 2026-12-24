@@ -401,11 +401,12 @@ export class PdfEditSession {
   /**
    * Stages one step: the view is made again with it; a refusal stages nothing and says why. A crash is tried once more.
    * A step whose `merge` key is the last step's (with nothing to redo) is folded into that step instead. Steps undone
-   * are dropped (a new edit after Undo, as every editor has it).
+   * are dropped (a new edit after Undo, as every editor has it). `wanted` is asked as the step's turn comes (every change
+   * asked before it has run) and again before it stands: a step no longer wanted changes nothing.
    */
-  stage(step: PdfStep): Promise<PdfStageResult> {
+  stage(step: PdfStep, wanted: () => boolean = () => true): Promise<PdfStageResult> {
     return this.serial(async () => {
-      if (step.ops.length === 0) return { ok: true } as PdfStageResult;
+      if (step.ops.length === 0 || !wanted()) return { ok: true } as PdfStageResult;
       if (!this.editable) return { ok: false, message: this.baseInspection.capabilities.reason ?? PDF_SESSION_WORDS.readonly };
       if (this.held) return { ok: false, message: PDF_SESSION_WORDS.held };
       const applied = this.steps;
@@ -428,6 +429,7 @@ export class PdfEditSession {
       }
       const refused = await this.refusal(made, view);
       if (refused) return { ok: false, message: refused } as PdfStageResult;
+      if (!wanted()) return { ok: true } as PdfStageResult;
       this.view = view;
       this.history = next;
       this.cursor = next.length;
@@ -559,8 +561,36 @@ export class PdfEditSession {
   }
 
   /** The bytes a download of this version takes: every applied op, redactions included. Throws if it can't be made. */
-  exportBytes(): Promise<Uint8Array> {
-    return this.serial(async () => (await this.written(this.steps, true)).bytes);
+  async exportBytes(): Promise<Uint8Array> {
+    return (await this.exportWith([])).bytes;
+  }
+
+  /**
+   * The same, with `more` over the applied steps: edits not staged, each taken if the engine takes it. Those it refuses
+   * are `left` out, by their place in `more`, with why. Nothing is staged by it.
+   */
+  exportWith(more: readonly (readonly PdfStagedOp[])[]): Promise<{ bytes: Uint8Array; left: { at: number; message: string }[] }> {
+    return this.serial(async () => {
+      let steps = this.steps;
+      let made: PdfView | null = null;
+      const left: { at: number; message: string }[] = [];
+      for (const [at, ops] of more.entries()) {
+        const known = ops.map((o) => (o.op === "drop" ? null : liveRefusal(o))).find((why) => why !== null);
+        if (known) {
+          left.push({ at, message: known });
+          continue;
+        }
+        const next = [...steps, { label: "", ops: [...ops] }];
+        try {
+          made = await this.written(next, true);
+          steps = next;
+        } catch (e) {
+          if (!isPdfRefusal(e)) throw e;
+          left.push({ at, message: pdfFailureWords(e) });
+        }
+      }
+      return { bytes: (made ?? (await this.written(steps, true))).bytes, left };
+    });
   }
 
   /**

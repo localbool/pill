@@ -19,7 +19,7 @@ import { PdfIcon } from "./pdfIcons";
 import { PDF_COLORS, addInkPoint, boxStyle, cssOf, fieldLabel, fieldValues, fillable, fillsInSheet, inkPath, marksAfter, movable, rectBetween, redactionPreview, selectionRects, shifted, toPoint, tooSmall } from "./pdfEditModel";
 import { FSHEET_INPUT } from "./PdfFormFieldSheet";
 import { NOTE_SIZE, PDF_OBJECT_WORDS, TEXT_LEADING, TEXT_PAD, boxOf, canMove, handlesOf, hasWords, objectWord, resized, shownHandles, stampMetrics, translated, typedWords, unsupportedChar, type PdfHandle, type PdfObject } from "./pdfObjects";
-import type { PdfFieldWidget, PdfFormField, PdfLiveOp, Point, Rect, Rgb } from "./pdfTypes";
+import type { PdfFieldWidget, PdfFormField, PdfLiveOp, PdfOp, PdfStagedOp, Point, Rect, Rgb } from "./pdfTypes";
 
 type Draft =
   | { kind: "ink"; points: Point[] }
@@ -523,7 +523,6 @@ export function PdfPageOverlay(props: { ctl: PdfEditController; pageSize: { widt
    */
   const commitTyping = (el: HTMLTextAreaElement, t: PdfTyping): false | Promise<unknown> | undefined => {
     const words = boxWords(el);
-    const tall = Math.ceil(el.scrollHeight / (c.scale() || 1));
     // Words the engine can't set in a text box: said at once, and the box stays open with what was typed.
     const ch = t.kind === "text" ? unsupportedChar(words) : null;
     if (ch) {
@@ -532,30 +531,35 @@ export function PdfPageOverlay(props: { ctl: PdfEditController; pageSize: { widt
     }
     // Nothing can be staged now (a conflict to settle, redactions being applied): the words are never let go for it.
     if (words !== t.text && !untrack(c.canEdit)) return false;
+    const step = typedStep(el, t);
     // Another box opened since is not this one's to put down.
     if (untrack(c.typing) === t) c.setTyping(null);
+    return step?.run();
+  };
+  /** What putting a box's words down stages, and how; null when they change nothing. */
+  const typedStep = (el: HTMLTextAreaElement, t: PdfTyping): { op: PdfStagedOp; run: () => Promise<unknown> } | null => {
+    const words = boxWords(el);
+    const tall = Math.ceil(el.scrollHeight / (c.scale() || 1));
     const empty = !words.trim();
-    if (t.markId) {
-      if (words !== t.text) return c.stage({ op: "edit_note", page: t.page, id: t.markId, contents: words, oid: `note:${t.markId}` } as PdfLiveOp, "Edit note");
-      return;
-    }
+    const staged = (op: PdfStagedOp, label: string) => ({ op, run: () => c.stage(op, label) });
+    const changed = (oid: string, next: PdfLiveOp, label: string) => ({ op: { ...next, oid } as PdfLiveOp, run: () => c.changeObject(oid, next, label) });
+    const placed = (op: PdfOp) => ({ op, run: () => c.place(op) });
+    if (t.markId) return words === t.text ? null : staged({ op: "edit_note", page: t.page, id: t.markId, contents: words, oid: `note:${t.markId}` } as PdfLiveOp, "Edit note");
     const o = t.oid ? untrack(c.objects).find((x) => x.oid === t.oid) : undefined;
     if (t.kind === "note") {
-      if (o?.op.op === "note") {
-        if (empty) return c.stage({ op: "drop", oid: o.oid }, "Delete note");
-        if (words !== o.op.contents) return c.changeObject(o.oid, { ...o.op, contents: words }, "Edit note");
-      } else if (!empty) return c.place({ op: "note", page: t.page, at: t.at, contents: words, color: c.color() });
-      return;
+      if (o?.op.op !== "note") return empty ? null : placed({ op: "note", page: t.page, at: t.at, contents: words, color: c.color() });
+      if (empty) return staged({ op: "drop", oid: o.oid }, "Delete note");
+      return words === o.op.contents ? null : changed(o.oid, { ...o.op, contents: words }, "Edit note");
     }
     // A text box grows to hold every line typed (the engine clips what runs past its box).
     const rect: Rect = [t.rect[0], t.rect[1], t.rect[2], Math.min(size().height, Math.max(t.rect[3], t.rect[1] + tall))];
-    if (o?.op.op === "text_box") {
-      if (empty) return c.stage({ op: "drop", oid: o.oid }, "Delete text box");
-      if (words !== o.op.text || rect[3] !== o.op.rect[3]) return c.changeObject(o.oid, { ...o.op, text: words, rect }, "Edit text");
-    } else if (!empty) {
+    if (o?.op.op !== "text_box") {
+      if (empty) return null;
       const s = c.style();
-      return c.place({ op: "text_box", page: t.page, rect, text: words, size: s.size, color: s.color, align: s.align });
+      return placed({ op: "text_box", page: t.page, rect, text: words, size: s.size, color: s.color, align: s.align });
     }
+    if (empty) return staged({ op: "drop", oid: o.oid }, "Delete text box");
+    return words === o.op.text && rect[3] === o.op.rect[3] ? null : changed(o.oid, { ...o.op, text: words, rect }, "Edit text");
   };
   const fitHeight = (el: HTMLTextAreaElement) => {
     el.style.height = "auto";
@@ -953,13 +957,15 @@ export function PdfPageOverlay(props: { ctl: PdfEditController; pageSize: { widt
                 type Box = HTMLInputElement | HTMLTextAreaElement;
                 /** The value on its way to the engine: the same one submitted again meanwhile waits for that answer. */
                 let sending: { value: string; done: Promise<void> } | null = null;
-                const draftOf = (el: Box) => ({ stage: () => stageText(el), drop: () => void (el.value = untrack(text)), field: f.name });
+                const draftOf = (el: Box) => ({ stage: () => stageText(el), drop: () => void (el.value = untrack(text)), op: () => ({ op: "set_field" as const, name: f.name, value: el.value }), field: f.name });
                 const typedIn = (el: Box) => c.setDraft(el, sending || c.unstaged(f.name, el.value) ? draftOf(el) : null);
                 /** Submits what the field holds: its draft until the engine answers, and after only when nothing kept it. */
                 const stageText = (el: Box): Promise<void> | undefined => {
                   const value = el.value;
                   if (sending?.value === value) return sending.done;
-                  if (!sending && !c.unstaged(f.name, value)) return void c.setDraft(el, null);
+                  // Only passed through while another value of the field is on its way: what it shows is the old one, not an entry.
+                  const passed = !c.hasDraft(el) && c.filling(f.name) !== undefined;
+                  if (!sending && (passed || !c.unstaged(f.name, value))) return void c.setDraft(el, null);
                   c.setDraft(el, draftOf(el));
                   const mine: { value: string; done: Promise<void> } = {
                     value,
@@ -1056,7 +1062,7 @@ export function PdfPageOverlay(props: { ctl: PdfEditController; pageSize: { widt
             // Unsaved until the engine took them, so a close in between still waits for them.
             return (done = staged.finally(() => c.setDraft(el, null)));
           };
-          const typedIn = (el: HTMLTextAreaElement) => c.setDraft(el, boxWords(el) !== t.text ? { stage: () => finish(el, true), drop: () => void (done = true) } : null);
+          const typedIn = (el: HTMLTextAreaElement) => c.setDraft(el, boxWords(el) !== t.text ? { stage: () => finish(el, true), drop: () => void (done = true), op: () => typedStep(el, t)?.op } : null);
           // Another page, tool or box: its words are staged as it goes, `blur` or none; ones that can't be are let go.
           onCleanup(() => {
             const el = box;

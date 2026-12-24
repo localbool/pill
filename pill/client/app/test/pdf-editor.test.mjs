@@ -2229,18 +2229,36 @@ describe("a form value the engine refuses: one record of it, unsaved while it st
   const WHY = "A form field can't hold “東”.";
   const city = { name: "city", type: "text", value: "Tallinn", read_only: false, widgets: [{ page: 0, rect: [0, 0, 100, 50] }] };
   const name = { ...city, name: "name", value: "" };
+  const agree = { ...city, name: "agree", type: "checkbox", value: "Off" };
   const refuseHan = (ops) => (ops.some((o) => o.op === "set_field" && String(o.value).includes("東")) ? { code: "op_failed", message: WHY } : null);
 
-  /** The editor opened on a form: what it tells the surface (`last`), what it asks, and its close as the surface runs it. */
+  /**
+   * The editor opened on a form: what it tells the surface (`last`), what it asks, and its close and its Send as the
+   * surface runs them. The engine's bytes name each value they were given (`city=Tartu`); `hold()` keeps its answers until
+   * the function it gives is called.
+   */
   async function form({ refuse = refuseHan, save = sink() } = {}) {
     const engine = fakeEngine({ refuse });
     const inspect = engine.inspect;
-    engine.inspect = async (bytes) => ({ ...(await inspect(bytes)), form_fields: [city, name] });
+    engine.inspect = async (bytes) => ({ ...(await inspect(bytes)), form_fields: [city, name, agree] });
+    let gate = Promise.resolve();
+    const hold = () => {
+      let release;
+      gate = new Promise((r) => (release = r));
+      return release;
+    };
+    const apply = engine.apply;
+    engine.apply = async (bytes, ops, date) => {
+      await gate;
+      const out = await apply(bytes, ops, date);
+      return { ...out, bytes: enc([...dec(bytes), ...ops.map((o) => (o.op === "set_field" ? `${o.name}=${o.value}` : o.op === "text_box" ? `text=${o.text}` : o.op))]) };
+    };
     const told = [];
     const asked = [];
     const answers = [];
     let close;
-    globalThis[RELAY_HOST] = { saveSink: save, toolsMount: () => null, guardClose: (fn) => ((close = fn), () => {}), confirm: async (w) => (asked.push(w), answers.shift() ?? false) };
+    let send;
+    globalThis[RELAY_HOST] = { saveSink: save, toolsMount: () => null, guardClose: (fn) => ((close = fn), () => {}), flushEdits: (fn) => ((send = fn), () => {}), confirm: async (w) => (asked.push(w), answers.shift() ?? false) };
     const view = {
       props: { deliverable: { id: "del_form", name: "form.pdf", media_type: "application/pdf" }, revision: { id: "rev_2", sha256: null }, fileUrl: "/files/stream/tkt_form", placement: "full", readOnly: false, onSaveStateChange: (s, d) => told.push([s, d]) },
       page: () => 0,
@@ -2266,12 +2284,20 @@ describe("a form value the engine refuses: one record of it, unsaved while it st
     const typed = (field, value) => {
       const box = { value };
       const drops = [];
-      ctl.setDraft(box, { field, stage: async () => { if ((await ctl.fillField(field, box.value)) !== "held") ctl.setDraft(box, null); }, drop: () => drops.push(field) });
+      ctl.setDraft(box, { field, op: () => ({ op: "set_field", name: field, value: box.value }), stage: async () => { if ((await ctl.fillField(field, box.value)) !== "held") ctl.setDraft(box, null); }, drop: () => drops.push(field) });
       return { box, drops };
     };
     const now = (fn) => (relaySolid.flush(), fn());
-    return { ctl, engine, asked, answers, last, typed, now, close: () => close(), dispose };
+    /** What the field holds as the staged edits leave it: the last value staged, null when none is. */
+    const holds = (field) => ctl.ops().filter((o) => o.op === "set_field" && o.name === field).at(-1)?.value ?? null;
+    return { ctl, engine, asked, answers, last, typed, now, hold, holds, close: () => close(), send: () => send(), dispose };
   }
+  /** The value a stored file holds for a field: the last one written in it. */
+  const inFile = (file, field) => file?.list.filter((x) => x.startsWith(`${field}=`)).at(-1)?.slice(field.length + 1) ?? null;
+  const turns = async (n = 20) => {
+    for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 0));
+    relaySolid.flush();
+  };
   const SAVED = { state: "saved", open: false };
   const UNSAVED = { state: "unsaved", open: true };
 
@@ -2392,5 +2418,254 @@ describe("a form value the engine refuses: one record of it, unsaved while it st
     } finally {
       h.dispose();
     }
+  });
+
+  // ------------------------------------------------------------------ a value entered while another is on its way
+
+  test("the field's own value typed back before the engine answered the one it replaces: that is what is saved", async () => {
+    const save = sink();
+    const h = await form({ save });
+    try {
+      const release = h.hold();
+      const first = h.ctl.fillField("city", "Mistyped");
+      assert.equal(h.ctl.filling("city"), "Mistyped");
+      assert.equal(h.ctl.unstaged("city", "Tallinn"), true, "its own value is something to submit: another is about to land");
+      assert.equal(h.ctl.unstaged("city", "Mistyped"), false, "the one on its way is not");
+      const { box } = h.typed("city", "Tallinn");
+      const second = h.ctl.stageDrafts();
+      assert.equal(h.ctl.filling("city"), "Tallinn", "the newest");
+      release();
+      assert.equal(await first, "staged");
+      await second;
+      assert.equal(h.ctl.filling("city"), undefined);
+      assert.equal(h.ctl.hasDraft(box), false);
+      assert.equal(h.holds("city"), "Tallinn");
+      assert.equal(await h.ctl.save(), true);
+      assert.equal(inFile(save.saved.at(-1), "city"), "Tallinn");
+      assert.deepEqual(h.last(), SAVED);
+    } finally {
+      h.dispose();
+    }
+  });
+
+  test("a checkbox ticked and unticked before the engine answered ends unticked; three presses end ticked", async () => {
+    for (const presses of [[true, false], [true, false, true]]) {
+      const save = sink();
+      const h = await form({ save });
+      try {
+        const release = h.hold();
+        const answers = presses.map((on) => h.ctl.fillField("agree", on));
+        release();
+        assert.deepEqual(await Promise.all(answers), presses.map(() => "staged"));
+        await h.ctl.save();
+        assert.equal(h.holds("agree"), presses.at(-1));
+        assert.equal(inFile(save.saved.at(-1), "agree"), String(presses.at(-1)));
+      } finally {
+        h.dispose();
+      }
+    }
+  });
+
+  test("typed back before the engine refused the one it replaces: nothing staged, nothing to undo, nothing said", async () => {
+    const h = await form();
+    try {
+      const release = h.hold();
+      const first = h.ctl.fillField("city", "東京");
+      const second = h.ctl.fillField("city", "Tallinn");
+      release();
+      await first;
+      assert.equal(await second, "staged");
+      assert.equal(h.now(() => h.ctl.refusals().size), 0);
+      assert.equal(h.ctl.notice(), null);
+      assert.equal(h.ctl.state().staged, 0);
+      assert.deepEqual(h.last(), SAVED);
+    } finally {
+      h.dispose();
+    }
+  });
+
+  test("Revert while a save submits the refused value again, taken this time: the field's own value is what is saved", async () => {
+    let full = true;
+    const save = sink();
+    const h = await form({ save, refuse: (ops) => (full && ops.some((o) => o.op === "set_field") ? { code: "op_failed", message: "no room" } : null) });
+    try {
+      assert.equal(await h.ctl.fillField("city", "Tartu"), "refused");
+      full = false;
+      const release = h.hold();
+      const saved = h.ctl.save();
+      await turns();
+      assert.equal(h.ctl.filling("city"), "Tartu", "on its way again");
+      assert.equal(h.ctl.revertField("city"), true);
+      release();
+      assert.equal(await saved, true);
+      assert.equal(h.holds("city"), null, "never staged");
+      assert.equal(h.ctl.state().staged, 0, "nothing to undo");
+      assert.equal(save.saved.length, 0);
+      assert.deepEqual(h.last(), SAVED);
+      // The same value again, meant this time, is taken.
+      assert.equal(await h.ctl.fillField("city", "Tartu"), "staged");
+      assert.equal(h.holds("city"), "Tartu");
+    } finally {
+      h.dispose();
+    }
+  });
+
+  test("a Redo that gives the field another value clears its refusal and the draft over it", async () => {
+    const h = await form();
+    try {
+      await h.ctl.fillField("name", "Ada");
+      await h.ctl.fillField("city", "Tartu");
+      await h.ctl.undo();
+      await h.ctl.undo();
+      assert.equal(await h.ctl.fillField("city", "東京"), "refused");
+      const { box } = h.typed("city", "東京!");
+      await h.ctl.redo();
+      assert.equal(h.holds("name"), "Ada");
+      assert.equal(h.now(() => h.ctl.refusals().has("city")), true, "the name's Redo");
+      assert.equal(h.ctl.hasDraft(box), true);
+      await h.ctl.redo();
+      assert.equal(h.now(() => h.ctl.refusals().has("city")), false);
+      assert.equal(h.ctl.hasDraft(box), false);
+      assert.deepEqual(h.ctl.reverted(), { names: ["city"] });
+      assert.equal(h.holds("city"), "Tartu");
+      assert.equal(await h.close(), true);
+      assert.deepEqual(h.asked, []);
+    } finally {
+      h.dispose();
+    }
+  });
+
+  // ------------------------------------------------------------------ what is in no save, as the file is sent, hidden or copied
+
+  test("Send stops for a refused value, naming its field; reverted, it goes", async () => {
+    const h = await form();
+    try {
+      await h.ctl.fillField("city", "東京");
+      relaySolid.flush();
+      h.ctl.dismissNotice();
+      assert.equal(await h.send(), `City not saved. ${WHY}`);
+      assert.equal(h.now(() => h.ctl.notice()), `City not saved. ${WHY}`, "said in the bar again");
+      assert.deepEqual(h.asked, []);
+      h.ctl.revertField("city");
+      assert.equal(await h.send(), null);
+      // Words typed and not left yet go with it.
+      h.typed("name", "Ada");
+      assert.equal(await h.send(), null);
+      assert.equal(h.holds("name"), "Ada");
+    } finally {
+      h.dispose();
+    }
+  });
+
+  test("Send in a conflict says the conflict, not the words it holds up", async () => {
+    const h = await form({ save: sink("conflict") });
+    try {
+      await h.ctl.fillField("city", "Tartu");
+      await h.ctl.save();
+      h.typed("name", "Ada");
+      assert.equal(await h.send(), RS.PDF_SESSION_WORDS.conflict);
+    } finally {
+      h.dispose();
+    }
+  });
+
+  /** `body` with a page of its own round it: `window`, `document` and the bytes a download was given. */
+  async function onAPage(body) {
+    const had = ["window", "document", "setTimeout"].map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]);
+    const urls = [URL.createObjectURL, URL.revokeObjectURL];
+    const { setTimeout: later } = globalThis;
+    const page = { window: new EventTarget(), document: Object.assign(new EventTarget(), { visibilityState: "visible", createElement: () => ({ click() {} }) }), downloads: [] };
+    for (const k of ["window", "document"]) Object.defineProperty(globalThis, k, { value: page[k], configurable: true, writable: true });
+    URL.createObjectURL = (blob) => (page.downloads.push(blob), "blob:mine");
+    URL.revokeObjectURL = () => {};
+    // The download's address is let go a minute later: not waited for here.
+    globalThis.setTimeout = (fn, ms, ...rest) => (ms >= 60_000 ? 0 : later(fn, ms, ...rest));
+    try {
+      await body(page);
+    } finally {
+      [URL.createObjectURL, URL.revokeObjectURL] = urls;
+      for (const [k, d] of had) d ? Object.defineProperty(globalThis, k, d) : delete globalThis[k];
+    }
+  }
+
+  test("the page hidden or let go: the words in an open box are saved with the edits that wait", async () => {
+    for (const how of ["visibilitychange", "pagehide"])
+      await onAPage(async (page) => {
+        const save = sink();
+        const h = await form({ save });
+        try {
+          await h.ctl.fillField("city", "Tartu");
+          const { box } = h.typed("name", "Ada");
+          page.document.visibilityState = "hidden";
+          (how === "pagehide" ? page.window : page.document).dispatchEvent(new Event(how));
+          await turns();
+          assert.equal(save.saved.length, 1, `${how}: one save`);
+          assert.equal(inFile(save.saved[0], "name"), "Ada", how);
+          assert.equal(inFile(save.saved[0], "city"), "Tartu", how);
+          assert.equal(h.ctl.hasDraft(box), false);
+          assert.deepEqual(h.last(), SAVED);
+        } finally {
+          h.dispose();
+        }
+      });
+  });
+
+  test("the page only shown again stages nothing", () =>
+    onAPage(async (page) => {
+      const h = await form();
+      try {
+        const { box } = h.typed("name", "Ada");
+        page.document.dispatchEvent(new Event("visibilitychange"));
+        await turns();
+        assert.equal(h.ctl.hasDraft(box), true);
+        assert.equal(h.holds("name"), null);
+      } finally {
+        h.dispose();
+      }
+    }));
+
+  test("a conflict's Download has the words in open boxes; a value the engine refuses there is said", () =>
+    onAPage(async (page) => {
+      const h = await form({ save: sink("conflict") });
+      const copy = async () => dec(new Uint8Array(await page.downloads.at(-1).arrayBuffer()));
+      try {
+        await h.ctl.fillField("agree", true);
+        await h.ctl.fillField("city", "東京");
+        await h.ctl.save();
+        assert.equal(h.now(() => h.ctl.conflict()), true);
+        const { box, drops } = h.typed("name", "Ada");
+        const text = { value: "Typed" };
+        h.ctl.setDraft(text, { stage: async () => {}, drop: () => {}, op: () => ({ op: "text_box", page: 0, rect: [0, 0, 90, 20], text: text.value }) });
+        await h.ctl.downloadMine();
+        assert.deepEqual((await copy()).filter((x) => x.includes("=")), ["agree=true", "name=Ada", "text=Typed"]);
+        assert.equal(h.now(() => h.ctl.notice()), `City not saved. ${WHY}`, "what the copy is without");
+        assert.equal(h.ctl.hasDraft(box), true, "nothing staged by it");
+        assert.equal(h.holds("name"), null);
+
+        // Typed over with one it can hold: that one is in it, and the conflict is said again.
+        h.typed("city", "Tartu");
+        await h.ctl.downloadMine();
+        assert.deepEqual((await copy()).filter((x) => x.startsWith("city=")), ["city=Tartu"]);
+        assert.equal(h.now(() => h.ctl.notice()), RS.PDF_SESSION_WORDS.conflict);
+
+        h.answers.push(true);
+        await h.ctl.discard();
+        assert.deepEqual(drops, ["name"]);
+        assert.equal(h.ctl.hasDraft(box), false);
+      } finally {
+        h.dispose();
+      }
+    }));
+
+  test("exportWith: each edit the engine takes is in the copy, those it refuses are left out by place, none is staged", async () => {
+    const { session } = await open(fakeEngine({ refuse: (ops) => (ops.some((o) => o.name === "bad") ? { code: "op_failed", message: "no" } : null) }));
+    await session.stage({ label: "Box", ops: [{ op: "rect", page: 0, rect: [0, 0, 9, 9] }] });
+    const field = (n) => [{ op: "set_field", name: n, value: "x" }];
+    const out = await session.exportWith([field("a"), field("bad"), [{ op: "text_box", page: 0, rect: [0, 0, 9, 9], text: "東" }], field("b")]);
+    assert.deepEqual(dec(out.bytes), ["rect", "set_field", "set_field"]);
+    assert.deepEqual(out.left.map((l) => l.at), [1, 2]);
+    assert.match(out.left[1].message, /東/);
+    assert.equal(session.state.staged, 1);
+    assert.deepEqual(dec(await session.exportBytes()), ["rect"]);
   });
 });

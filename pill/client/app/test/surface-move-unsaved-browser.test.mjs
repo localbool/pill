@@ -12,7 +12,9 @@
 //     its words and what is said of it move with the file, and leaving the file still asks;
 //   - a PDF's text box and form field, whose words are staged only as they are left, never lose them to a move that
 //     took the focus with no `blur`: another edit saved meanwhile does not call the file saved, leaving it saves them,
-//     and where they can't be saved it asks; a mark drawn on it, its save failed, is asked about too;
+//     and where they can't be saved it asks; a mark drawn on it, its save failed, is asked about too; the page hidden
+//     saves them, and in a conflict the download has them;
+//   - a form field's own value typed back while the engine still has the one it replaces is what is saved;
 //   - a form value the engine refuses is in no save: Done stays and leaving asks while its field keeps it, typed over and
 //     back to the same words too, in the page or in the sheet under a finger; Revert, focus or none, leaves nothing to ask.
 //
@@ -24,7 +26,7 @@ import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BROWSER, launchBrowser } from "./playwright-launch.mjs";
@@ -55,6 +57,17 @@ const HOLD = `(() => {
   s.release = () => { s.mode = ""; for (const go of s.held.splice(0)) go(); return true; };
   return true;
 })()`;
+
+/** In the page, before anything runs: the PDF engine's edits held on their way to it while `__engine.hold`. */
+const HOLD_ENGINE = `(() => {
+  const e = (globalThis.__engine = { hold: false, held: [] });
+  const post = Worker.prototype.postMessage;
+  Worker.prototype.postMessage = function (m, ...rest) {
+    if (e.hold && m?.method === "apply_pdf_ops") return void e.held.push(() => post.call(this, m, ...rest));
+    return post.call(this, m, ...rest);
+  };
+  e.release = () => { e.hold = false; for (const go of e.held.splice(0)) go(); return true; };
+})();`;
 
 /** Presses the PDF's tool named `label` where the file is Expanded, once it is there. */
 async function press(p, label) {
@@ -87,8 +100,10 @@ async function fillField(p, name, words) {
   await p.page.click(`${FULL} .pdfe-overlay [data-field=${name}]`);
   await p.until(`document.activeElement?.matches("input[data-field=${name}]")`);
   await p.page.keyboard.press(p.all);
-  await p.page.keyboard.type(words);
+  await over(p, words);
 }
+/** Types `words` over what is chosen; none: clears it. */
+const over = (p, words) => (words ? p.page.keyboard.type(words) : p.page.keyboard.press("Backspace"));
 
 /**
  * One editor's edit: `open` types `words` in its box (`box`) and leaves it open, `held` says the pause saves them by
@@ -258,9 +273,9 @@ describe(`unsaved edits cross between Expanded and the Side Panel in ${BROWSER}`
     assert.notEqual(headOf(key), was, why);
   };
   /** The file changed by someone else: a revision of its own from the file's thread. */
-  const changedMeanwhile = (key, mime, text) => {
+  const changedMeanwhile = (key, mime, content) => {
     const hub = join(dir, "hub");
-    const bytes = Buffer.from(text, "utf8");
+    const bytes = Buffer.from(content);
     const attachment = uploadKept(hub, w.files[key].name, mime, bytes);
     cmd(hub, "deliverable.commit_revision", { deliverable: w.files[key].deliverable, content_ref: { kind: "attachment", attachment }, sha256: createHash("sha256").update(bytes).digest("hex"), byte_size: bytes.length, summary: "Changed meanwhile", expect_head: headOf(key) }, w.thread);
   };
@@ -269,7 +284,7 @@ describe(`unsaved edits cross between Expanded and the Side Panel in ${BROWSER}`
   async function opened({ ipad, plain }) {
     // An iPad's screen, a finger on it; opened wide, where the bar has Show beside the thread, then stood upright.
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1, ...(ipad ? { screen: { width: 834, height: 1194 }, hasTouch: true } : {}) });
-    await ctx.addInitScript(`globalThis.__PILL_TEST__ = true; ${plain ? "delete Element.prototype.moveBefore;" : ""}`);
+    await ctx.addInitScript(`globalThis.__PILL_TEST__ = true; ${HOLD_ENGINE} ${plain ? "delete Element.prototype.moveBefore;" : ""}`);
     const page = await ctx.newPage();
     const asked = [];
     page.on("dialog", (d) => (asked.push(d.message()), d.dismiss().catch(() => {})));
@@ -454,6 +469,67 @@ describe(`unsaved edits cross between Expanded and the Side Panel in ${BROWSER}`
           assert.equal(await same(p, PANEL), true, "a no keeps the file");
         }));
 
+        /** The file opened afresh from the hub, by a page that never held the edit, and edited: its box has `words`. */
+        const reopened = async (e, words) => {
+          const fresh = await opened({ ...at, plain });
+          try {
+            await fresh.run(`__pill.go({ project: ${J(w.project)}, screen: { kind: "deliverable", id: ${J(w.files[e.key].deliverable)} } })`);
+            await fresh.until(`!!document.querySelector(${J(`${FULL} ${e.ready}`)})`, 45_000);
+            await editPdf(fresh);
+            await e.kept(fresh, words);
+          } finally {
+            await fresh.ctx.close();
+          }
+        };
+
+        test("a PDF save refused as the file changed meanwhile: the move keeps its open words and the conflict; the download has them", { timeout: 180_000 }, (t) => onPage(t, async (p) => {
+          const e = { ...PDF_BOXES.find((x) => x.key === "pdf"), key: "form" };
+          const words = `Conflict ${mine(e)}`.trim();
+          const said = `(document.querySelector('${LIVE}')?.textContent ?? "").includes("This PDF changed since you opened it")`;
+          await expanded(p, e);
+          await editPdf(p);
+          await p.run(`((__saves.mode = "hold"), true)`);
+          await e.first(p);
+          await p.until(`__saves.held.length > 0`, 20_000);
+          await e.open(p, words);
+          changedMeanwhile(e.key, "application/pdf", Buffer.concat([Buffer.from(formPdf()), Buffer.from(`% ${words}\n`)]));
+          const theirs = headOf(e.key);
+          await p.run(`__saves.release()`);
+          await p.until(said, 20_000);
+          for (const [way, sel] of [["back", PANEL], ["forward", FULL]]) {
+            await step(p, way, sel);
+            assert.equal(await same(p, sel), true, `${way}: the same mount`);
+            assert.equal(await boxed(p, e), words, `${way}: the words still in their box`);
+            assert.equal(await p.run(said), true, `${way}: the conflict still said`);
+          }
+          assert.deepEqual(p.asked, [], "nothing asked");
+
+          const [file] = await Promise.all([p.page.waitForEvent("download"), press(p, "Download my version")]);
+          const g = await import(new URL("../src/deliverables/pdf/wasm/pill_pdf_wasm.js", import.meta.url).href);
+          g.initSync({ module: readFileSync(new URL("../src/deliverables/pdf/wasm/pill_pdf_wasm_bg.wasm", import.meta.url)) });
+          const marks = g.inspect_pdf(new Uint8Array(readFileSync(await file.path()))).annotations;
+          assert.ok(marks.some((m) => (m.contents ?? "").includes(words)), `the copy has the words typed: ${J(marks.map((m) => [m.subtype, m.contents]))}`);
+          assert.equal(await boxed(p, e), words, "still in their box");
+
+          await leave(p);
+          await asked(p, 1, "another screen: asked, once");
+          assert.equal(await same(p, FULL), true, "a no keeps the file");
+          assert.equal(await boxed(p, e), words, "and its words");
+          assert.equal(headOf(e.key), theirs, "nothing written over the newer version");
+        }));
+
+        for (const e of PDF_BOXES)
+          test(`${e.name}: typed, then the page hidden: saved with no blur`, { timeout: 120_000 }, (t) => onPage(t, async (p) => {
+            const words = `Hidden ${mine(e)}typed`;
+            await expanded(p, e);
+            await editPdf(p);
+            await e.open(p, words);
+            const was = headOf(e.key);
+            await p.run(`(Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true }), document.dispatchEvent(new Event("visibilitychange")), true)`);
+            await savedAfter(e.key, was, "saved as it was hidden");
+            await reopened(e, words);
+          }));
+
         // What the form's font can't hold: the engine refuses it, and the field keeps it, marked.
         const HAN = "東京";
         const FORM = PDF_BOXES.find((x) => x.key === "form");
@@ -499,8 +575,12 @@ describe(`unsaved edits cross between Expanded and the Side Panel in ${BROWSER}`
           await p.page.keyboard.type("!");
           await step(p, "back", PANEL);
           await step(p, "forward", FULL);
+          // The press on Revert submits nothing on its way: with the engine held, a value sent now would keep Revert out.
+          await p.run(`((__engine.hold = true), true)`);
           await p.page.click(`${FULL} .pdfe-said [data-revert]`);
           await p.until(`!${COMPANY}.hasAttribute("data-refused") && ${COMPANY}.value === ${J(own)} && !document.querySelector('${FULL} .pdfe-said')`);
+          assert.equal(await p.run(`__engine.held.length`), 0, "nothing sent to the engine");
+          await p.run(`__engine.release()`);
           await leave(p);
           await gone(p);
           assert.deepEqual(p.asked, [], "nothing asked");
@@ -520,6 +600,56 @@ describe(`unsaved edits cross between Expanded and the Side Panel in ${BROWSER}`
           assert.equal(await same(p, FULL), true, "a no keeps the file");
           assert.equal(await p.run(marked), true, "and the value");
         }));
+
+        test("a PDF field's own value typed back before the engine answered: that is what is saved", { timeout: 120_000 }, (t) => onPage(t, async (p) => {
+          await expanded(p, FORM);
+          await editPdf(p);
+          await press(p, "Fill form");
+          const own = await p.run(`${COMPANY}.value`);
+          await p.run(`((__engine.hold = true), true)`);
+          await fillField(p, "company", "Mistyped Co");
+          await p.page.keyboard.press("Enter");
+          await p.until(`__engine.held.length > 0`);
+          await fillField(p, "company", own);
+          await p.page.keyboard.press("Enter");
+          await p.run(`__engine.release()`);
+          await leave(p);
+          await gone(p);
+          assert.deepEqual(p.asked, [], "nothing asked");
+          await reopened(FORM, own);
+        }));
+
+        /** The form beside its thread, a step smaller: its company's field opens the sheet, which `words` go through. */
+        const sheeted = async (p) => {
+          await step(p, "back", PANEL);
+          await p.page.click(`${PANEL} button[aria-label="Zoom out"]`);
+          await p.until(`${COMPANY}?.matches("button")`);
+        };
+        const throughSheet = async (p, words) => {
+          await p.run(`(${COMPANY}.click(), true)`);
+          await p.until(`document.activeElement?.matches("[data-fsheet-input]")`);
+          await p.page.keyboard.press(p.all);
+          await over(p, words);
+          await p.page.click(`${PANEL} .pdfe-fsheet-done`);
+          await p.until(`!document.querySelector(".pdfe-fsheet")`);
+        };
+        if (at.ipad)
+          test("a PDF field's own value typed back in the sheet before the engine answered: that is what is saved", { timeout: 120_000 }, (t) => onPage(t, async (p) => {
+            await expanded(p, FORM);
+            await editPdf(p);
+            await press(p, "Fill form");
+            await sheeted(p);
+            const own = await p.run(`${COMPANY}.textContent`);
+            await p.run(`((__engine.hold = true), true)`);
+            await throughSheet(p, "Mistyped Co");
+            await p.until(`__engine.held.length > 0`);
+            await throughSheet(p, own);
+            await p.run(`__engine.release()`);
+            await leave(p);
+            await gone(p);
+            assert.deepEqual(p.asked, [], "nothing asked");
+            await reopened(FORM, own);
+          }));
 
         if (at.ipad)
           test("a PDF form value refused from the sheet under a finger: the sheet goes, Done stays, leaving asks", { timeout: 120_000 }, (t) => onPage(t, async (p) => {
@@ -561,17 +691,6 @@ describe(`unsaved edits cross between Expanded and the Side Panel in ${BROWSER}`
           }));
 
         for (const e of PDF_BOXES) {
-          const reopened = async (words) => {
-            const fresh = await opened({ ...at, plain });
-            try {
-              await fresh.run(`__pill.go({ project: ${J(w.project)}, screen: { kind: "deliverable", id: ${J(w.files[e.key].deliverable)} } })`);
-              await fresh.until(`!!document.querySelector(${J(`${FULL} ${e.ready}`)})`, 45_000);
-              await editPdf(fresh);
-              await e.kept(fresh, words);
-            } finally {
-              await fresh.ctx.close();
-            }
-          };
           // Beside its thread on an iPad the field is too small to type in: its words show in a button, staged as it went.
           const stays = boxStays && !(e.key === "form" && at.ipad);
 
@@ -602,7 +721,7 @@ describe(`unsaved edits cross between Expanded and the Side Panel in ${BROWSER}`
             await leave(p);
             await gone(p);
             assert.deepEqual(p.asked, [], "nothing asked: they were saved");
-            await reopened(words);
+            await reopened(e, words);
           }));
 
           test(`${e.name}: typed alone, moved, and not saved as the file is left: asked about, and kept`, { timeout: 180_000 }, (t) => onPage(t, async (p) => {
@@ -622,7 +741,7 @@ describe(`unsaved edits cross between Expanded and the Side Panel in ${BROWSER}`
             await leave(p);
             await gone(p);
             assert.equal(p.asked.length, 1, "saved this time: nothing more asked");
-            await reopened(words);
+            await reopened(e, words);
           }));
         }
       });
