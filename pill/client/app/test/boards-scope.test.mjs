@@ -118,7 +118,7 @@ test("the sheets are as tools/boards.py holds a rule to its screen, and writing 
       assert.equal(readFileSync(copy, "utf8"), readFileSync(sheet, "utf8"), relative(APP, sheet));
     }
     // The check itself: the old form, a rule held to nothing, and a place left out are each refused.
-    for (const bad of [".l1:where(.s10e, .s10e *){top:0}", ".l1{top:0}", ":where(.s10e) .l1{top:0}", ":where(.s10e) .a .b,.a .b:where(.s10e){top:0}"]) {
+    for (const bad of [".l1:where(.s10e, .s10e *){top:0}", ".l1{top:0}", ":where(.s10e) .l1{top:0}", ":where(.s10e) .a .b,.a .b:where(.s10e){top:0}", ":where(.s10e) .a>i:has(.b),.a:where(.s10e)>i:has(.b){top:0}"]) {
       const probe = join(dir, "probe.css");
       writeFileSync(probe, `@scope (.bd) {\n${bad}\n}\n`);
       assert.equal(run("--check", probe).status, 1, bad);
@@ -142,6 +142,7 @@ const SHAPES = [
   ".a .b", ".a>.b", ".a+.b", ".a~.b", ".a i", ".a>*", ".a+*", "i .a", "[x]>.a", ".a .b .c", ".a .b>.c", ".a>.b .c", ".a>.b>.c", ".a .b+.c", ".a+.b .c", ".a .b .c>i",
   ".a:hover .b", ".a:has(>.b) .c", ".a .b:has(.c)>i", ".a :is(.b,.c)", ".a :is(i,[x=k])", ".a :is(i,[x=k]):hover", ".a i:not([x])", ".a .b :first-child", ".a .b :where(i,.c)", ".a .b [x]", ".a .b div", ".a:not(.phn *) .b .c",
   ".scr .a", ".phn .a .b", ".phn .a .b .c", ".scr.phn .a>.b", ".phn>.a", ".phn>.a .b", ".phn>.a .b .c", ":where(.scr) i", ":where(.scr) :where(i,div)", ":is(.phn,.a) .b", ":is(.phn,.a) .b .c", ".scr:not(.phn) .a.s10e:has(.b) .c", ".scr:is(.phn,.b) .a+.b", ".scr *", "article", "article .b", "article>.b .c", "div.a .b .c",
+  ".a i:has(.b)", ".a>i:has(.b)", ".a i:not(:has(.b,.c))", ".a>:not(:has(.b))", ":is(.c,.a>div:has(>.b))", ".a>div:has(.b) .c", ".a .b>div:has(.c)", ":is(.a,.b)>i:has(.c)", ".phn .a>div:has(.b)",
 ].filter((s) => s !== "S");
 
 test("a rule held as hold() writes it weighs the same and matches the same elements as `S:where(R, R *)`", () => {
@@ -179,6 +180,19 @@ test("a rule held as hold() writes it weighs the same and matches the same eleme
       }
     }
     assert.ok(met > 5000, `the trees meet the rules: ${met}`);
+  }
+});
+
+test("no `:has()` is asked of an element before its parent is", () => {
+  assert.deepEqual(rescoped([".stk>:not(:has(.phn)):where(.s10e, .s10e *)", ":is(.acts,.mtp>div:has(>.btn)):where(.s10e, .s10e *)", ".go li:has(.seg):where(.s10e, .s10e *)", ".ask:has(.btn):where(.s10e, .s10e *)"]), [
+    [":where(.s10e) .stk>:where(.stk>*):not(:has(.phn))", ".stk:where(.s10e)>:where(.stk>*):not(:has(.phn))", ".stk>:where(.stk>*):not(:has(.phn)):where(.s10e)"],
+    [":where(.s10e) :is(.acts,.mtp>div:where(.mtp>*):has(>.btn))", ":is(.acts,.mtp>div:where(.mtp>*):has(>.btn)):where(.s10e)"],
+    [":where(.s10e) .go li:where(.go *):has(.seg)", ".go:where(.s10e) li:where(.go *):has(.seg)", ".go :where(.s10e) li:where(.go *):has(.seg)"],
+    [":where(.s10e) .ask:has(.btn)", ".ask:has(.btn):where(.s10e)"],
+  ]);
+  for (const sheet of SHEETS) {
+    const css = bare(readFileSync(sheet, "utf8"));
+    assert.deepEqual(css.match(/[ >](?:[a-z][a-z0-9]*)?(?::not\()?:has\([^{]*/g) ?? [], [], relative(APP, sheet));
   }
 });
 

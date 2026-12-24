@@ -197,10 +197,36 @@ def closing(text: str) -> int:
     raise AssertionError(f"never closed: {text}")
 
 
+def guard(sel: str) -> str:
+    """`sel` with no `:has()` asked of an element before its parent is: `.x>div:has(.y)` is `.x>div:where(.x>*):has(.y)`.
+
+    A browser reads a compound left to right and keeps note of each element it asked a `:has()` of, to restyle it when
+    something under it changes. A `div:has()` first is asked of every div in the app, whatever stands before the `>`."""
+    parts, combs = chain(sel)
+    out_ = ""
+    for i, part in enumerate(parts):
+        done, k = "", 0
+        while m := re.compile(r":(is|where|not|has)\(").search(part, k):
+            end = m.end() - 1 + closing(part[m.end() - 1 :])
+            inner = part[m.end() : end]
+            done += part[k : m.start()]
+            if ":has(" not in m.group(0) + inner:
+                done += part[m.start() : end + 1]
+            elif m.group(1) in ("is", "where"):
+                done += f":{m.group(1)}({','.join(guard(x.strip()) for x in split(inner))})"
+            else:
+                if i and combs[i - 1] in " >" and not re.search(r"[.#\[]", done) and (up := key(parts[i - 1])) != "*":
+                    done += f":where({up if ',' in up else up[7:-1]}{combs[i - 1]}*)"
+                done += part[m.start() : end + 1]
+            k = end + 1
+        out_ += done + part[k:] + (combs[i] if i < len(combs) else "")
+    return out_
+
+
 def hold(sel: str, root: str, pseudo: str = "") -> list[str]:
     """`sel` (its pseudo-element apart) held to `root` and what is in it: the selectors that say so, each of its weight."""
     r = f":where({root})"
-    parts, combs = chain(sel)
+    parts, combs = chain(guard(sel))
     parts[-1] = parts[-1] or "*"
     n = len(parts)
 
@@ -227,7 +253,10 @@ def hold(sel: str, root: str, pseudo: str = "") -> list[str]:
     # keeps a change up the chain (a hover, `aria-expanded`) restyling the subjects alone, not all that is under it.
     # Never with a `:has()` in the chain: those are written out, as test/css-has-perf.test.mjs reads them.
     above = join(first, n - 1) + combs[n - 2] if first < n - 1 else ""
-    if len(under) > 2 and ":has(" not in above and (first == 0 or combs[first - 1] == " "):
+    # Nor when the subject is a bare tag's `:has()`, which would then be asked before the chain is (`guard`).
+    named = re.search(r"[.#\[]", re.split(r":(?:where|not|has)\(", parts[-1])[0])
+    plain = ":has(" not in above and (named or ":has(" not in parts[-1])
+    if len(under) > 2 and plain and (first == 0 or combs[first - 1] == " "):
         subject = "" if parts[-1] == "*" else parts[-1]
         under = [f"{lead}{r} {subject}:is({above}{key(parts[-1])})"]
     return [one + pseudo for one in under + on]

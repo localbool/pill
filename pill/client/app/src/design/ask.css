@@ -336,8 +336,8 @@
 .scr :where(.th .ask) .wr[aria-pressed=true],.scr .wr[aria-pressed=true]:where(.th .ask){color:var(--u-text);font:var(--u-t-name)}
 
 :where(.th .ask) li:is(.go :where(li)){display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0 12px;min-height:32px}
-:where(.th .ask) li:has(.seg):is(.go :where(li)){flex-wrap:nowrap}
-:where(.th .ask) li:not(:has(.seg,.add)):is(.go :where(li)){padding:6px 0}
+:where(.th .ask) .go li:where(.go *):has(.seg),.go:where(.th .ask) li:where(.go *):has(.seg),.go :where(.th .ask) li:where(.go *):has(.seg){flex-wrap:nowrap}
+:where(.th .ask) .go li:where(.go *):not(:has(.seg,.add)),.go:where(.th .ask) li:where(.go *):not(:has(.seg,.add)),.go :where(.th .ask) li:where(.go *):not(:has(.seg,.add)){padding:6px 0}
 :where(.th .ask) span:first-child:is(.go li>:where(span)){min-width:0;text-wrap:balance}
 :where(.th .ask) .add:is(.go :where(.add)),.go .add:where(.th .ask){margin-left:-8px}
 
@@ -465,7 +465,7 @@
 
 :where(.th .ask) .ft,.ft:where(.th .ask){display:flex;align-items:center;min-height:48px;margin:0}
 
-:where(.th .ask) .tb>li:has(>.tr[aria-expanded=true]),.tb:where(.th .ask)>li:has(>.tr[aria-expanded=true]),:where(.th .ask) .tb>.nw,.tb:where(.th .ask)>.nw,.tb>.nw:where(.th .ask){margin:4px 0;padding:6px 0;border-radius:var(--u-r-panel);background:var(--u-control);--step:var(--u-panel);--surf:var(--u-control)}
+:where(.th .ask) .tb>li:where(.tb>*):has(>.tr[aria-expanded=true]),.tb:where(.th .ask)>li:where(.tb>*):has(>.tr[aria-expanded=true]),:where(.th .ask) .tb>.nw,.tb:where(.th .ask)>.nw,.tb>.nw:where(.th .ask){margin:4px 0;padding:6px 0;border-radius:var(--u-r-panel);background:var(--u-control);--step:var(--u-panel);--surf:var(--u-control)}
 :where(.th .ask) .ov,.ov:where(.th .ask){padding:0 8px 6px}
 :where(.th .ask) .nw>.ov,.nw:where(.th .ask)>.ov,.nw>.ov:where(.th .ask){padding-top:6px}
 
@@ -509,7 +509,7 @@
 .scr :where(.th .ask) .inf:focus-visible,.scr .inf:focus-visible:where(.th .ask){outline-offset:-7px}
 .scr.phn :where(.th .ask) .inf,.scr.phn .inf:where(.th .ask){width:44px;height:44px;margin:-15px -15px -15px -9px}
 .scr.phn :where(.th .ask) .inf:focus-visible,.scr.phn .inf:focus-visible:where(.th .ask){outline-offset:-13px}
-:where(.th .ask) .fd:has(.inf),.fd:has(.inf):where(.th .ask),:where(.th .ask) li:has(.inf):is(.jl :where(li)){position:relative}
+:where(.th .ask) .fd:has(.inf),.fd:has(.inf):where(.th .ask),:where(.th .ask) .jl li:where(.jl *):has(.inf),.jl:where(.th .ask) li:where(.jl *):has(.inf),.jl :where(.th .ask) li:where(.jl *):has(.inf){position:relative}
 :where(.th .ask) .tip,.tip:where(.th .ask){display:none;position:absolute;z-index:4;top:calc(100% - 4px);left:0;width:max-content;max-width:min(280px,100%);padding:8px 12px;border-radius:var(--u-r-panel);background:var(--u-control);color:var(--u-text);font:var(--u-t-ui);white-space:normal;text-wrap:pretty;box-shadow:0 1px 2px var(--u-shade),0 8px 16px -8px var(--u-shade)}
 :where(.th .ask) .tip:is(.rr :where(.tip)),.rr .tip:where(.th .ask){top:calc(100% - 2px);left:8px;max-width:min(280px,calc(100% - 16px))}
 :where(.th .ask) .ilb:has(.inf:hover)>.tip,.ilb:has(.inf:hover):where(.th .ask)>.tip,.ilb:has(.inf:hover)>.tip:where(.th .ask),:where(.th .ask) .ilb:has(.inf:focus)>.tip,.ilb:has(.inf:focus):where(.th .ask)>.tip,.ilb:has(.inf:focus)>.tip:where(.th .ask),:where(.th .ask) .ilb:has(.inf[data-open])>.tip,.ilb:has(.inf[data-open]):where(.th .ask)>.tip,.ilb:has(.inf[data-open])>.tip:where(.th .ask){display:block}
@@ -890,7 +890,7 @@
 .phn :where(.th .ask) .chip.chip,.phn .chip.chip:where(.th .ask){margin-inline:-6px}
 :where(.th .ask) select:is(.sel :where(select)){max-width:100%;margin-inline:0}
 .phn :where(.th .ask) select:is(.sel :where(select)){max-width:calc(100% + 12px);margin-inline:-6px}
-:where(.th .ask) :is(.acts,.hb-a,.acts2,.fls,.mtp>div:has(>.btn)),:is(.acts,.hb-a,.acts2,.fls,.mtp>div:has(>.btn)):where(.th .ask){margin-left:0}
+:where(.th .ask) :is(.acts,.hb-a,.acts2,.fls,.mtp>div:where(.mtp>*):has(>.btn)),:is(.acts,.hb-a,.acts2,.fls,.mtp>div:where(.mtp>*):has(>.btn)):where(.th .ask){margin-left:0}
 :where(.th .ask) .mc>.chip:first-child,.mc:where(.th .ask)>.chip:first-child,.mc>.chip:first-child:where(.th .ask),:where(.th .ask) .chip:first-child:is(.me>div>:where(.chip)),.me>div>.chip:first-child:where(.th .ask),:where(.th .ask) .chip:is(.mc>:is(ui-popover,[data-slot="popover"]):first-child>:is(ui-popover-trigger,[data-slot="popover-trigger"])>:where(.chip)),.mc>:is(ui-popover,[data-slot="popover"]):first-child>:is(ui-popover-trigger,[data-slot="popover-trigger"])>.chip:where(.th .ask){margin-left:0}
 .phn :where(.th .ask) .mc>.chip:first-child,.phn .mc:where(.th .ask)>.chip:first-child,.phn .mc>.chip:first-child:where(.th .ask),.phn :where(.th .ask) .chip:is(.mc>:is(ui-popover,[data-slot="popover"]):first-child>:is(ui-popover-trigger,[data-slot="popover-trigger"])>:where(.chip)),.phn .mc>:is(ui-popover,[data-slot="popover"]):first-child>:is(ui-popover-trigger,[data-slot="popover-trigger"])>.chip:where(.th .ask){margin-left:-6px}
 :where(.th .ask) .opts,.opts:where(.th .ask){margin-inline:0}
