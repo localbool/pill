@@ -963,11 +963,11 @@ export const startLevel = (e: Pick<Entry, "levels">, asked: Level | undefined): 
  * A kept profile's values, as a sheet that signs it in again starts from them. A vendor's own server is given only what
  * its manifest still asks for: a profile from before its manifest moved on (Sentry's CLI kept an organization slug) never
  * sends back a value no field on the sheet shows, which the hub would refuse. A machine's program keeps all of them, what
- * the profile is bound to among them.
+ * the profile is bound to among them. `way`: what that one way in asks for alone, once one is chosen.
  */
-export function keptValues(e: Pick<Entry, "tier" | "setup">, fields: Readonly<Record<string, string>> | undefined): Record<string, string> {
+export function keptValues(e: Pick<Entry, "tier" | "setup">, fields: Readonly<Record<string, string>> | undefined, way?: RawWay): Record<string, string> {
   if (e.tier !== "remote") return { ...(fields ?? {}) };
-  const asked = new Set([e.setup, ...(e.setup.providers ?? [])].flatMap((w) => (w.fields ?? []).flatMap((f) => [f.name, ...(f.port ? [f.port.name] : [])])));
+  const asked = new Set((way ? [way] : [e.setup, ...(e.setup.providers ?? [])]).flatMap((w) => (w.fields ?? []).flatMap((f) => [f.name, ...(f.port ? [f.port.name] : [])])));
   return Object.fromEntries(Object.entries(fields ?? {}).filter(([name]) => asked.has(name)));
 }
 

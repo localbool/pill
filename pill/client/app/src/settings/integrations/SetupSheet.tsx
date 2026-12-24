@@ -499,6 +499,8 @@ function Frame(props: FrameProps): JSX.Element {
   // A kept profile without a level reads as the hub's serde default (`standard`, as `Profile.tsx` reads it), never raised.
   const [level, setLevel] = createSignal<Level | undefined>(startLevel(e, req.level ?? (again ? (again.capability_tier ?? "standard") : undefined)), { ownedWrite: true });
   const [values, setValues] = createSignal<Record<string, string>>(keptValues(e, again?.fields), { ownedWrite: true });
+  /** Those the way in chosen now asks for: what a vendor's own server is sent, and all its kind is given. */
+  const askedNow = (all: Readonly<Record<string, string>> = values()) => keptValues(e, all, wayOf(provider()));
   const [picked, setPicked] = createSignal("", { ownedWrite: true });
   // Other machines and sandboxes: the connection's own word (on by default; one its owner turned off stays off) until
   // the owner flips the switch here. Only a flip is written, at the end (`finish`).
@@ -776,7 +778,7 @@ function Frame(props: FrameProps): JSX.Element {
     forget: (id) => (handed ? profileSecretClear({ integration: e.id, profile: id, node: host() }) : Promise.resolve({ ok: true, output: {} })),
   };
   const profile = async (o: { name?: string; account?: string; node?: string; fields?: Record<string, string> } = {}): Promise<{ id: string } | { reason: string }> => {
-    const fields = o.fields ?? valuesNow();
+    const fields = o.fields ?? askedNow(valuesNow());
     // A kind that says which values it uses (`o.fields`) may leave out one the profile kept: that one goes.
     const write = Object.keys(fields).length > 0 || (!!o.fields && !!again && !sameValues(fields, again.fields ?? {}));
     // A profile from before its ways in were given takes the one it signs in with now, with its values.
@@ -1185,7 +1187,7 @@ function Frame(props: FrameProps): JSX.Element {
       here: isHere,
       remote: e.tier === "remote" || k === "remote_mcp_oauth",
       vendor: vendorOf(e),
-      values,
+      values: () => askedNow(),
       setValue: (name, v) => setValues((o) => ({ ...o, [name]: v })),
       now,
       say,

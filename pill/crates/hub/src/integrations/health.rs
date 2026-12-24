@@ -2317,4 +2317,30 @@ mod tests {
         let by_member = w.record.read(|store| remote_test_row(store, "notion", "work", None)).await.unwrap();
         assert_eq!(by_member.map(|row| row.id), Some(work));
     }
+
+    /// A profile made before its integration moved to a hosted sign-in
+    /// keeps the values its API key asked for. With no sign-in kept, its
+    /// check finds it signed out, never nothing to say (which left it
+    /// reading as Connected).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_profile_from_before_its_hosted_sign_in_is_found_signed_out() {
+        let dir = std::env::temp_dir().join(format!("pill-health-stale-fields-{}-{}", std::process::id(), crate::now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(crate::clock::ManualClock::at(1_900_000_000_000));
+        let config = crate::Config::at(&dir);
+        let member = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        // Straight to the record: the hub refuses these values today.
+        let add = json!({ "name": "integration.profile_add", "args": { "integration_id": "notion", "name": "Work", "slug": "work", "capability_tier": "standard", "fields": { "site": "acme.example.com", "email": "sam@example.com", "board": "OPS" } } });
+        for (id, command) in [("connect", json!({ "name": "integration.connect", "args": { "integration_id": "notion" } })), ("add", add)] {
+            hub.record.apply(Envelope::new(id, Actor::Member { member: member.clone() }, serde_json::from_value::<Command>(command).unwrap())).await.unwrap_or_else(|why| panic!("{id}: {why:?}"));
+        }
+        let row = hub.record.read(|store| store.all::<IntegrationProfileRow>()).await.unwrap().into_iter().find(|row| row.integration_id == "notion").unwrap();
+        assert_eq!((row.fields.len(), row.auth_state), (3, ProfileAuthState::Ok), "the premise");
+        for background in [true, false] {
+            let found = remote_check(&hub.way, &entry("notion"), &row, background).await;
+            assert_eq!(found, Found::Broken { state: ProfileAuthState::Expired, transient: false, reason: NOT_SIGNED_IN.into() }, "background: {background}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

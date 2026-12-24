@@ -136,6 +136,8 @@ struct Flow {
     profile_id: Option<String>,
     profile_slug: Option<String>,
     provider: Option<String>,
+    /// The non-secret values it signs in with, checked at its start.
+    fields: BTreeMap<String, String>,
     tier: CapabilityTier,
     mode: CallbackMode,
     mcp_url: String,
@@ -762,14 +764,18 @@ fn failed(why: impl AsRef<str>, secrets: &[String]) -> Rejected {
     Rejected::invalid(scrub_text(why.as_ref(), secrets))
 }
 
-/// The level a sign-in is at: as asked, else the profile's, held to what
-/// the integration offers now (one its manifest no longer offers: the
-/// nearest it offers under it, else its lowest; none offered: kept as it
-/// is), else the most the integration offers (none offered: `standard`).
+/// The level a sign-in is at: as asked, else the profile's (never raised,
+/// and held down to what the integration offers now: a profile kept at
+/// `admin` from an earlier manifest signs in at `standard` where that is the
+/// most), else the most the integration offers (none offered: `standard`).
+/// One asked outright is never held down: a level not offered is refused
+/// with its scopes
+/// ([`pill_plugin::integration::IntegrationManifest::remote_mcp_oauth_scopes`]),
+/// as is a profile's below every level offered.
 fn sign_in_tier(asked: Option<&Value>, kept: Option<CapabilityTier>, offered: &[CapabilityTier]) -> Result<CapabilityTier, Rejected> {
     match asked {
         None | Some(Value::Null) => Ok(match kept {
-            Some(tier) => pill_proto::clamp_to_offered(offered, tier).unwrap_or_else(|| pill_proto::lowest_offered_tier(offered)),
+            Some(tier) => pill_proto::clamp_to_offered(offered, tier).unwrap_or(tier),
             None => pill_proto::highest_offered_tier(offered),
         }),
         Some(value) => serde_json::from_value::<CapabilityTier>(value.clone()).map_err(|_| Rejected::invalid("`tier` is read_only, standard or admin")),
@@ -929,6 +935,7 @@ async fn start(way: &WayIn, member: &MemberId, args: &Value) -> Result<Output, R
         profile_id: row.as_ref().map(|p| p.id.as_str().to_owned()),
         profile_slug: row.as_ref().map(|p| p.slug.clone()),
         provider,
+        fields,
         tier,
         mode,
         mcp_url,
@@ -1233,7 +1240,8 @@ async fn keep(way: &WayIn, id: &str, flow: &Flow, traded: Traded) -> Result<u64,
         return Err(Rejected::invalid("that sign-in was stopped"));
     }
     // The profile's level first: a lower one wipes what was kept for it
-    // ([`narrowing`]), so the sign-in is kept only after.
+    // ([`narrowing`]), so the sign-in is kept only after. With it, in the
+    // same change, the values an earlier manifest left on the profile go.
     let row = match &flow.profile_id {
         Some(profile) => {
             let wanted = profile.clone();
@@ -1245,10 +1253,24 @@ async fn keep(way: &WayIn, id: &str, flow: &Flow, traded: Traded) -> Result<u64,
         return Err(Rejected::invalid("that profile was removed while it signed in"));
     }
     if let Some(row) = &row {
+        let mut update = serde_json::Map::new();
         if row.capability_tier != flow.tier {
-            let update = json!({ "profile": row.id.as_str(), "capability_tier": flow.tier.as_str() });
-            let sent: Step<'_> = Box::pin(way.send_now(Actor::Member { member: flow.member.clone() }, None, "integration.profile_update", update, Vec::new()));
-            sent.await.map_err(|why| failed(format!("the profile's level could not be changed: {why}"), &hidden))?;
+            update.insert("capability_tier".into(), json!(flow.tier.as_str()));
+        }
+        let migrated = way.custom_plugins.for_owner().get(&flow.integration_id).and_then(|entry| migrated_fields(entry, flow, row));
+        match migrated {
+            Some(fields) if fields.is_empty() => {
+                update.insert("clear".into(), json!(["fields"]));
+            }
+            Some(fields) => {
+                update.insert("fields".into(), json!(fields));
+            }
+            None => {}
+        }
+        if !update.is_empty() {
+            update.insert("profile".into(), json!(row.id.as_str()));
+            let sent: Step<'_> = Box::pin(way.send_now(Actor::Member { member: flow.member.clone() }, None, "integration.profile_update", Value::Object(update), Vec::new()));
+            sent.await.map_err(|why| failed(format!("the profile could not be updated: {why}"), &hidden))?;
         }
     }
     let key = crate::remote_mcp::token_key(&flow.integration_id, flow.profile_id.as_deref());
@@ -1316,6 +1338,30 @@ async fn wipe_machine(way: &WayIn, profile: &pill_proto::IntegrationProfileId) {
         Ok(target) => crate::integrations::spawn_wipe_profiles(way, target.into_iter().collect()),
         Err(err) => eprintln!("pill-hub: profile {profile}'s machine could not be read, so it was not wiped: {err}"),
     }
+}
+
+/// What a profile's values become as its sign-in is kept, where an earlier
+/// manifest left it names its way in no longer declares
+/// ([`pill_plugin::integration::IntegrationManifest::declared_profile_fields`]):
+/// those it still declares and, where they alone would not do (a field asked
+/// for since), what this sign-in was given for the ones missing. None where
+/// it holds no such name (its values are its own to change, never this
+/// sign-in's), nor where what is left would still be refused: the names left
+/// over are passed over wherever the profile is read, so a sign-in the
+/// server took is never lost to them.
+fn migrated_fields(entry: &Entry, flow: &Flow, row: &IntegrationProfileRow) -> Option<BTreeMap<String, String>> {
+    let provider = flow.provider.as_deref();
+    let mut fields = entry.manifest.declared_profile_fields(provider, &row.fields);
+    if fields == row.fields {
+        return None;
+    }
+    if entry.manifest.check_profile_fields(provider, &fields).is_err() {
+        for (name, value) in &flow.fields {
+            fields.entry(name.clone()).or_insert_with(|| value.clone());
+        }
+    }
+    // Checked as the update itself will be, by the way in the profile keeps.
+    crate::integrations::check_profile_values_of(entry, row.provider.as_deref(), &fields).ok().map(|()| fields)
 }
 
 /// How a profile stood once its sign-in was kept.
@@ -1743,6 +1789,7 @@ mod tests {
             profile_id: None,
             profile_slug: None,
             provider: None,
+            fields: BTreeMap::new(),
             tier: CapabilityTier::ReadOnly,
             mode: CallbackMode::Hub,
             mcp_url: "https://mcp.example.com/mcp".into(),
@@ -2210,10 +2257,11 @@ mod tests {
 
     /// A profile kept at a level its integration's manifest has since
     /// dropped (an `admin` one of a CLI that is a hosted server now) signs in
-    /// at one it offers, as the Connect sheet does (`clampLevel`), so its
-    /// level can be kept (`integration.profile_update` refuses any other).
+    /// at the nearest it offers under it, never above it: one below every
+    /// level offered stays as it is, and is refused with its scopes until a
+    /// level is asked for outright.
     #[test]
-    fn a_kept_level_no_longer_offered_signs_in_at_the_nearest_offered() {
+    fn a_kept_level_no_longer_offered_signs_in_at_the_nearest_under_it_and_is_never_raised() {
         use CapabilityTier::{Admin, ReadOnly, Standard};
         for unsaid in [None, Some(&Value::Null)] {
             let at = |kept, offered: &[CapabilityTier]| sign_in_tier(unsaid, Some(kept), offered).unwrap();
@@ -2223,16 +2271,21 @@ mod tests {
             assert_eq!(at(Admin, &[Standard]), Standard);
             assert_eq!(at(Standard, &[ReadOnly]), ReadOnly);
             assert_eq!(at(Standard, &[ReadOnly, Admin]), ReadOnly, "never raised where a lower one is offered");
-            // None at or under it: the lowest.
-            assert_eq!(at(ReadOnly, &[Standard]), Standard);
-            assert_eq!(at(ReadOnly, &[Standard, Admin]), Standard);
+            // None at or under it: never raised.
+            assert_eq!(at(ReadOnly, &[Standard]), ReadOnly);
+            assert_eq!(at(ReadOnly, &[Standard, Admin]), ReadOnly);
             // No levels offered: kept as it is.
             for kept in [ReadOnly, Standard, Admin] {
                 assert_eq!(at(kept, &[]), kept);
             }
         }
+        // Which is refused, never signed in at more: PostHog offers
+        // `standard` alone.
+        let posthog = crate::integrations::catalog().get("posthog").expect("posthog is built in").clone();
+        let tier = sign_in_tier(None, Some(ReadOnly), &posthog.offered_tiers()).unwrap();
+        assert_eq!(posthog.remote_mcp_scopes(None, tier).unwrap_err(), "read_only is not a level this integration offers");
         // Asked outright: as asked, never held to what is offered here
-        // (the profile's change refuses one that is not).
+        // (its scopes refuse one that is not).
         assert_eq!(sign_in_tier(Some(&json!("admin")), Some(Standard), &[ReadOnly, Standard]).unwrap(), Admin);
         assert_eq!(sign_in_tier(Some(&json!("read_only")), Some(Admin), &[ReadOnly, Standard]).unwrap(), ReadOnly);
     }

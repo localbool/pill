@@ -8630,6 +8630,27 @@ fn a_kept_profiles_values_are_read_as_its_manifest_declares_them_now() {
     assert_eq!(sentry.declared_profile_fields(Some("nope"), &legacy), legacy);
 }
 
+/// A kept profile's ports are read as its fields are, and a secret's name
+/// never as one, nor let through where a caller gives it.
+#[test]
+fn a_kept_profiles_ports_stay_and_a_secrets_name_never_does() {
+    let all: BTreeMap<String, IntegrationManifest> = shipped().into_iter().collect();
+    let values = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect::<BTreeMap<String, String>>();
+    let emails = &all["emails"];
+    let declared = [("email", "me@example.com"), ("imap_host", "imap.example.com"), ("imap_port", "993"), ("smtp_port", "587")];
+    let kept = values(&[&declared[..], &[("password", "never-a-field"), ("site", "acme.example.com")]].concat());
+    assert_eq!(emails.declared_profile_fields(Some("custom"), &kept), values(&declared));
+    let pagerduty = &all["pagerduty"];
+    let secret = values(&[("client_secret", "never-a-field")]);
+    assert!(pagerduty.declared_profile_fields(None, &secret).is_empty());
+    assert!(pagerduty.check_profile_fields(None, &secret).unwrap_err().contains("is a secret"));
+    // Given to a sign-in outright, neither is let through.
+    for (given, said) in [(secret, "is a secret"), (values(&[("site", "acme.example.com")]), "site is not a field of this way in")] {
+        let why = pagerduty.resolve_remote_mcp_oauth_client(None, &given, &BTreeMap::new(), 1).unwrap_err();
+        assert!(why.contains(said), "{why}");
+    }
+}
+
 /// Personal accounts, money and vaults: they act as the owner, or hold the
 /// owner's mail, messages, health, rides, payments or secrets, so
 /// other machines reach them only by the owner's switch. (Google Places

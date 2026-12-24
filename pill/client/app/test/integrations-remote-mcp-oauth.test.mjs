@@ -1239,3 +1239,115 @@ test("the paste always says where its address is found, the page is a plain pres
   assert.match(btn, /aria-disabled=\{a\.busy \? "true" : undefined\}/);
   assert.match(btn, /if \(a\.busy\) return;\s+a\.on\(\);/);
 });
+
+// ------------------------------------------------------------------ a profile made before its hosted sign-in
+
+/** What an API key's manifest asked for, kept by a profile from before its integration moved to a hosted sign-in. */
+const STALE = { site: "acme.example.com", email: "sam@example.com", board: "OPS" };
+
+test("a hosted server is sent only what the chosen way asks for, its ports too; a program keeps every value", () => {
+  const way = { flow: "remote_mcp_oauth", fields: [{ name: "region", type: "select" }, { name: "host", type: "host", port: { name: "port", default: 443 } }], secrets: [{ name: "client_secret" }] };
+  const other = { id: "key", flow: "api_key_guided", fields: [{ name: "site" }] };
+  const hosted = { tier: "remote", setup: { providers: [way, other] } };
+  const kept = { ...STALE, region: "eu", host: "mcp.example.com", port: "8443", client_secret: "never-a-field" };
+  assert.deepEqual(C.keptValues(hosted, kept, way), { region: "eu", host: "mcp.example.com", port: "8443" });
+  assert.deepEqual(C.keptValues(hosted, kept, other), { site: STALE.site });
+  assert.deepEqual(C.keptValues(hosted, kept), { site: STALE.site, region: "eu", host: "mcp.example.com", port: "8443" }, "none chosen: any way's");
+  assert.deepEqual(C.keptValues(hosted, kept, { flow: "remote_mcp_oauth" }), {}, "a way that asks for nothing");
+  assert.deepEqual(C.keptValues({ ...hosted, tier: "open_source_cli" }, kept, way), kept);
+});
+
+/**
+ * The real sheet (`SetupHost` down to its `Frame`) over one profile signed in again: `x`, what it hands the kind, and
+ * `updates`, each `profile_update` it sends. Only its own components are drawn; `close` ends its timers.
+ */
+async function againSheet(setup, fields, provider) {
+  const [writes] = await loadMany(["settings/integrations/profileWrites"]);
+  const updates = [];
+  const ends = [];
+  let x;
+  const row = { id: "ipr_again", slug: "work", name: "Work", integration_id: "dev.pill.example", auth_state: "expired", fields, ...(provider ? { provider } : {}) };
+  const entry = { id: "dev.pill.example", name: "Example", tier: "remote", runs: {}, setup, levels: ["read_only", "standard"] };
+  const request = { integration: entry.id, again: row.id };
+  const signal = (v) => {
+    let s = v;
+    return [() => s, (n) => (s = typeof n === "function" ? n(s) : n)];
+  };
+  const For = () => null;
+  const KindBody = () => null;
+  const own = new Set(["SetupSheet", "Frame"]);
+  const h = (type, props, ...children) => {
+    if (type === For) return Array.isArray(props.each) ? props.each.map((one) => children[0](one)) : null;
+    if (type === KindBody) return void (x = props.x);
+    return typeof type === "function" && own.has(type.name) ? type({ ...props, children }) : null;
+  };
+  const S = await loadTsx("settings/integrations/SetupSheet", {
+    "solid-js": { For, createSignal: signal, createMemo: (f) => f, createEffect: () => {}, onSettled: (f) => void f(), onCleanup: (f) => void ends.push(f) },
+    "./launch": { setupRequest: () => request, closeSetup: () => {} },
+    "./api": {
+      useCatalog: () => () => [entry],
+      integrationRows: () => ({ connections: () => [{ id: "con_1", integration_id: entry.id }], profiles: () => [row], profilesLoaded: () => true }),
+      connectionOf: (all) => all[0],
+      profilesOf: (all) => all,
+      profileUpdate: async (args) => (updates.push(args), { ok: true, output: {} }),
+    },
+    "./catalog": { entryOf: (all) => all[0], startLevel: (_, asked) => asked, keptValues: C.keptValues },
+    "./SetupFields": { waysMode: () => "seg", quietWay: () => undefined },
+    "./stripeLink": { isLinkScoped: () => false },
+    "./localImport": { againWays: (ways) => ways, waysByMachine: () => false },
+    "./types": { AUTH_KINDS: ["remote_mcp_oauth", "api_key_guided"] },
+    "./profileWrites": writes,
+    "./SetupKinds": { KindBody },
+  }, h);
+  S.SetupHost();
+  assert.ok(x, "the kind was drawn");
+  return { x, updates, close: () => ends.forEach((end) => end()) };
+}
+
+test("signed in again on a way that asks for nothing, the sheet hands on and sends none of what the profile kept", async () => {
+  const sheet = await againSheet({ flow: "remote_mcp_oauth" }, { ...STALE });
+  try {
+    assert.equal(sheet.x.again.id, "ipr_again");
+    assert.deepEqual(sheet.x.values(), {}, "nothing to say, so `remoteMcpOauthStart` leaves `fields` out");
+    assert.deepEqual(await sheet.x.profile(), { id: "ipr_again" });
+    assert.deepEqual(sheet.updates, [], "nothing to write: the hub clears them once it has signed in");
+  } finally {
+    sheet.close();
+  }
+});
+
+test("signed in again on a way that still asks for some, the sheet sends those alone, as kept or as typed", async () => {
+  const setup = { flow: "remote_mcp_oauth", fields: [{ name: "region", type: "select" }, { name: "host", type: "host", port: { name: "port" } }] };
+  const sheet = await againSheet(setup, { ...STALE, region: "eu", host: "mcp.example.com", port: "8443" });
+  try {
+    const kept = { region: "eu", host: "mcp.example.com", port: "8443" };
+    assert.deepEqual(sheet.x.values(), kept);
+    await sheet.x.profile();
+    sheet.x.setValue("region", "us");
+    assert.deepEqual(sheet.x.values(), { ...kept, region: "us" });
+    await sheet.x.profile();
+    assert.deepEqual(sheet.updates, [{ profile: "ipr_again", fields: kept }, { profile: "ipr_again", fields: { ...kept, region: "us" } }]);
+  } finally {
+    sheet.close();
+  }
+});
+
+test("another way chosen, the sheet sends only what that way declares, and what was typed for the first is there on the way back", async () => {
+  const providers = [
+    { id: "key", flow: "api_key_guided", fields: [{ name: "site" }] },
+    { id: "hosted", flow: "remote_mcp_oauth", fields: [{ name: "region" }] },
+  ];
+  const sheet = await againSheet({ flow: "api_key_guided", providers }, { ...STALE }, "key");
+  try {
+    assert.deepEqual(sheet.x.values(), { site: STALE.site });
+    globalThis.requestAnimationFrame ??= () => 0;
+    sheet.x.pick("hosted");
+    assert.deepEqual(sheet.x.values(), {});
+    sheet.x.setValue("region", "eu");
+    assert.deepEqual(sheet.x.values(), { region: "eu" });
+    sheet.x.pick("key");
+    assert.deepEqual(sheet.x.values(), { site: STALE.site });
+  } finally {
+    sheet.close();
+  }
+});

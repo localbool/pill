@@ -573,6 +573,7 @@ async fn a_profile_kept_from_sentrys_cli_is_checked_and_signs_in_again() {
     assert_eq!((done["state"].as_str(), done["tool_count"].as_u64()), (Some("done"), Some(2)), "{done}");
     let row = wait_row(&hub, &work, |row| row.auth_state == ProfileAuthState::Ok).await;
     assert_eq!(row.capability_tier, CapabilityTier::Standard, "at the highest level its server offers");
+    assert!(row.fields.is_empty(), "what the CLI kept goes from the profile too: {:?}", row.fields);
     assert!(kept(&hub, &token_key("sentry", Some(&work))).is_some());
 
     // The key the CLI kept is wiped off its machine, once. The sign-in was
@@ -790,6 +791,11 @@ impl Transport for CimdVendor {
 /// Metadata Document (`registration: cimd`), kept as approved in
 /// `<data>/integrations/custom_plugins.json` before the hub starts.
 fn keep_cimd_plugin(data: &std::path::Path) {
+    keep_cimd_plugin_asking(data, json!([]));
+}
+
+/// [`keep_cimd_plugin`], its way in asking for `fields`.
+fn keep_cimd_plugin_asking(data: &std::path::Path, fields: Value) {
     let manifest = json!({
         "spec": 1,
         "id": CIMD_PLUGIN,
@@ -805,7 +811,7 @@ fn keep_cimd_plugin(data: &std::path::Path) {
         "license": "MIT",
         "runtime": { "mode": "remote_mcp", "remote_mcp_url": CIMD_MCP, "os_support": ["macos", "linux", "windows"], "execution_locality": "hub_direct", "capability_tiers": ["read_only", "standard"] },
         "profiles": { "multi_profile": true, "isolation": "oauth_token_set", "default_profile": "default" },
-        "auth": { "flow": "remote_mcp_oauth", "remote_mcp_oauth": { "registration": "cimd", "cimd_url": CIMD_DOC } },
+        "auth": { "flow": "remote_mcp_oauth", "fields": fields, "remote_mcp_oauth": { "registration": "cimd", "cimd_url": CIMD_DOC } },
         "agent_hints": { "summary_line": "Cimd Example: search and query." },
         "permissions": { "network": ["mcp.cimd.example", "auth.cimd.example", "clients.cimd.example"] }
     })
@@ -1058,4 +1064,141 @@ async fn dropbox_signs_in_offline_at_its_pinned_address_and_holds_read_only_to_i
 
     // The parameter is the browser address's alone.
     assert!(!vendor.seen().iter().any(|r| r.url.contains("token_access_type") || String::from_utf8_lossy(&r.body).contains("token_access_type")), "sent to the browser's address only");
+}
+
+/// A hub holding the CIMD plugin asking for `fields`, its vendor listing the
+/// pasted loopback address, and the integration connected as an earlier
+/// manifest left it (no levels said).
+struct Before {
+    hub: pill_hub::Hub,
+    member: Client,
+    owner: pill_proto::Actor,
+    n: u32,
+    _scratch: Scratch,
+}
+
+impl Before {
+    async fn new(name: &str, fields: Value) -> Before {
+        use pill_hub::{Config, Hub, ManualClock};
+        let scratch = Scratch::new(name);
+        let data = scratch.dir.join("hub");
+        std::fs::create_dir_all(&data).unwrap();
+        keep_cimd_plugin_asking(&data, fields);
+        let clock = Arc::new(ManualClock::at(now_ms()));
+        let mut config = Config::at(&data);
+        config.tick_ms = 50;
+        let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = Hub::start(config, clock).await.unwrap();
+        hub.way.remote_mcp_oauth_flows().set_transport(Arc::new(CimdVendor::listing(&[PASTE])));
+        let member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner.to_string(), "key": hub.keys.local_key() }));
+        let mut before = Before { hub, member, owner: pill_proto::Actor::Member { member: owner }, n: 0, _scratch: scratch };
+        before.recorded("integration.connect", json!({ "integration_id": CIMD_PLUGIN })).await;
+        before
+    }
+
+    /// Straight to the record, past the manifest's checks: a row as an
+    /// earlier manifest let it be made.
+    async fn recorded(&mut self, name: &str, args: Value) -> String {
+        self.n += 1;
+        let command: pill_proto::Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
+        let applied = self.hub.record.apply(pill_proto::Envelope::new(format!("before-{}", self.n), self.owner.clone(), command)).await.unwrap_or_else(|why| panic!("{name}: {why:?}"));
+        match applied.output {
+            pill_proto::Output::Created { row } => row.id,
+            other => panic!("{name} made nothing: {other:?}"),
+        }
+    }
+
+    async fn profile(&mut self, slug: &str, tier: &str, fields: Value) -> String {
+        self.recorded("integration.profile_add", json!({ "integration_id": CIMD_PLUGIN, "name": slug, "slug": slug, "capability_tier": tier, "fields": fields })).await
+    }
+
+    /// `profile` signed in again with `more` said at its start, through to
+    /// done: its row after.
+    async fn signed_in(&mut self, profile: &str, more: Value) -> IntegrationProfileRow {
+        let mut args = json!({ "integration_id": CIMD_PLUGIN, "profile_id": profile, "callback_origin": ORIGIN });
+        args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        let started = self.member.done("integration.remote_mcp_oauth_start", args)["output"].clone();
+        let returned = format!("{PASTE}?code=code-again&state={}", param(started["authorize_url"].as_str().unwrap(), "state"));
+        let done = self.member.done("integration.remote_mcp_oauth_finish", json!({ "flow_id": started["flow_id"], "returned_url": returned }))["output"].clone();
+        assert_eq!(done["state"], "done", "{done}");
+        assert!(kept(&self.hub, &token_key(CIMD_PLUGIN, Some(profile))).is_some(), "its sign-in is kept, never wiped by the change before it");
+        wait_row(&self.hub, profile, |row| row.auth_state == ProfileAuthState::Ok).await
+    }
+
+    fn refused(&mut self, profile: &str, more: Value) -> String {
+        let mut args = json!({ "integration_id": CIMD_PLUGIN, "profile_id": profile, "callback_origin": ORIGIN });
+        args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        self.member.cmd("integration.remote_mcp_oauth_start", args).unwrap_err().to_string()
+    }
+}
+
+fn values(row: &IntegrationProfileRow) -> Value {
+    json!(row.fields)
+}
+
+/// A profile from before its hosted sign-in, which asks for nothing and
+/// offers no `admin`: signed in again with neither its values nor its level
+/// said, it is done, and keeps neither. Said outright, both are refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_profile_from_an_earlier_manifest_signs_in_again_and_loses_what_it_no_longer_offers() {
+    use pill_proto::CapabilityTier;
+    let stale = json!({ "site": "acme.example.com", "email": "sam@example.com", "board": "OPS" });
+    let mut before = Before::new("bridge2-stale-fields", json!([])).await;
+    let work = before.profile("work", "admin", stale.clone()).await;
+
+    // Said outright, never let through or held down; nothing is kept of it.
+    let refused = before.refused(&work, json!({ "fields": stale.clone() }));
+    assert!(refused.contains("is not a field of this way in"), "{refused}");
+    let refused = before.refused(&work, json!({ "tier": "admin" }));
+    assert!(refused.contains("admin is not a level this integration offers"), "{refused}");
+    assert_eq!(before.hub.way.remote_mcp_oauth_flows().len(), 0);
+    let row = profile(&before.hub, &work).await.unwrap();
+    assert_eq!((values(&row), row.capability_tier), (stale.clone(), CapabilityTier::Admin), "as it was");
+
+    let row = before.signed_in(&work, json!({})).await;
+    assert_eq!((values(&row), row.capability_tier), (json!({}), CapabilityTier::Standard));
+
+    // The sheet names its level, and leaves `fields` out where it has none
+    // to say; a caller that sends none at all (`{}`) is taken the same way.
+    let sheet = before.profile("sheet", "admin", stale.clone()).await;
+    let row = before.signed_in(&sheet, json!({ "fields": {}, "tier": "standard" })).await;
+    assert_eq!((values(&row), row.capability_tier), (json!({}), CapabilityTier::Standard));
+
+    // A Read-only one is never raised.
+    let reads = before.profile("reads", "read_only", stale).await;
+    let row = before.signed_in(&reads, json!({})).await;
+    assert_eq!((values(&row), row.capability_tier), (json!({}), CapabilityTier::ReadOnly));
+}
+
+/// A way in that still asks for some values: a profile's own of those are
+/// kept, one asked for since is filled from what the sign-in was given, and
+/// a profile with nothing left over is never written to.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sign_in_again_keeps_what_is_still_declared_and_never_writes_over_a_profile_of_today() {
+    let asks = json!([
+        { "name": "region", "label": "Region", "type": "select", "default": "us", "options": [{ "value": "us", "label": "US" }, { "value": "eu", "label": "EU" }] },
+        { "name": "workspace", "label": "Workspace" }
+    ]);
+    let mut before = Before::new("bridge2-stale-mixed", asks).await;
+
+    let mixed = before.profile("mixed", "standard", json!({ "site": "acme.example.com", "region": "eu", "workspace": "acme" })).await;
+    let row = before.signed_in(&mixed, json!({})).await;
+    assert_eq!(values(&row), json!({ "region": "eu", "workspace": "acme" }), "only the name left over goes");
+
+    // Its required `workspace` was never kept: what the start was given
+    // fills it in, and what it kept of its own stands.
+    let since = before.profile("since", "standard", json!({ "site": "acme.example.com", "region": "eu" })).await;
+    let row = before.signed_in(&since, json!({ "fields": { "region": "us", "workspace": "acme" } })).await;
+    assert_eq!(values(&row), json!({ "region": "eu", "workspace": "acme" }));
+
+    // Never given: the sign-in the server took is kept, and the profile is
+    // left as it was rather than losing it to a change that is refused.
+    let missing = before.profile("missing", "standard", json!({ "site": "acme.example.com", "region": "eu" })).await;
+    let row = before.signed_in(&missing, json!({})).await;
+    assert_eq!(values(&row), json!({ "site": "acme.example.com", "region": "eu" }));
+
+    // Nothing left over: its values are its own, whatever a start says.
+    let today = before.profile("today", "standard", json!({ "region": "eu", "workspace": "acme" })).await;
+    let row = before.signed_in(&today, json!({ "fields": { "region": "us", "workspace": "other" } })).await;
+    assert_eq!(values(&row), json!({ "region": "eu", "workspace": "acme" }));
 }

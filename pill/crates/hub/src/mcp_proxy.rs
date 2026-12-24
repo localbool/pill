@@ -7084,6 +7084,57 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A profile made before its integration moved to a hosted sign-in
+    /// keeps the values its API key asked for: its server is worked out all
+    /// the same ([`bridged`]), signed out until it signs in (given to no
+    /// turn, never passed over unsaid), and given once it is signed in.
+    #[tokio::test]
+    async fn a_profile_from_before_its_hosted_sign_in_is_signed_out_then_given_never_dropped() {
+        use pill_proto::{Actor, Command, Envelope, Output};
+        const NOTION: &str = "notion";
+        let dir = crate::nodes::door_tests::scratch("mcp-proxy-stale-fields");
+        let (record, owner, node, transcripts) = crate::nodes::door_tests::with_a_node(&dir).await;
+        let keys = Arc::new(Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap());
+        let hub = McpHub::new(record.clone(), keys.clone(), Outbox::default(), transcripts);
+        let me = Actor::Member { member: owner };
+        let apply = |id: &str, command: serde_json::Value| {
+            let (record, me, id) = (record.clone(), me.clone(), id.to_owned());
+            async move {
+                let command: Command = serde_json::from_value(command).unwrap();
+                match record.apply(Envelope::new(id, me, command)).await.unwrap().output {
+                    Output::Created { row } => row.id,
+                    _ => String::new(),
+                }
+            }
+        };
+        let project = apply("p-1", serde_json::json!({ "name": "project.create", "args": { "name": "Ops" } })).await;
+        let thread = apply("t-1", serde_json::json!({ "name": "thread.create", "args": { "title": "notes", "project": project } })).await;
+        apply("c-1", serde_json::json!({ "name": "integration.connect", "args": { "integration_id": NOTION } })).await;
+        let stale = serde_json::json!({ "site": "acme.example.com", "email": "sam@example.com", "board": "OPS" });
+        let profile = apply("pa-1", serde_json::json!({ "name": "integration.profile_add", "args": { "integration_id": NOTION, "name": "Work", "slug": "work", "fields": stale } })).await;
+        apply("a-1", serde_json::json!({ "name": "integration.set_access", "args": { "place": { "kind": "project", "project": project }, "integration_id": NOTION, "all_profiles": true, "max_capability_tier": "standard" } })).await;
+        let row = record.read(move |store| store.find::<Thread>(&thread)).await.unwrap().unwrap();
+        // Every server worked out, then those a turn is given.
+        let servers = || {
+            let (record, bridge, row, runtime) = (record.clone(), hub.bridge(), row.clone(), EffectiveRuntime::Node { node: node.clone() });
+            async move { record.read(move |store| Ok((bridged(store, &bridge, &row, &runtime, None, false, true)?, bridged_for(store, &bridge, &row, &runtime, None, false)?))).await.unwrap() }
+        };
+
+        let (all, given) = servers().await;
+        assert_eq!(all.iter().map(|server| (server.source.0.as_str(), server.signed_in)).collect::<Vec<_>>(), [(NOTION, false)], "worked out, and signed out");
+        assert!(given.is_empty(), "given to no turn until it signs in");
+
+        let url = "https://mcp.notion.com/mcp";
+        let kept = RemoteMcpTokens { resource: url.into(), ..signed_in("at-1") };
+        RemoteMcpTokenStore::new(keys).save(&crate::remote_mcp::token_key(NOTION, Some(&profile)), &kept, now_ms()).unwrap();
+        let (_, given) = servers().await;
+        assert_eq!(given.len(), 1, "given once it is signed in");
+        assert!(given[0].signed_in && given[0].name == NOTION);
+        let Reach::Remote(plan) = &given[0].reach else { panic!("hosted") };
+        assert_eq!((plan.url.as_str(), plan.tier), (url, CapabilityTier::Standard));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Step 4 M1/M7: a Run Cloud call made by its alias (`shutdown_simulator`
     /// on a server named at its most, 40 characters) is checked and sent
     /// under its own name, and the metered sessions' ledger is told of it
