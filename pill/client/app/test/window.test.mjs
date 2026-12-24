@@ -298,12 +298,13 @@ const HELPERS = `window.__w = {
     s.dispatchEvent(new Event('scroll'));
     return s.scrollTop;
   },
-  // The scroll at which the list's first rows are in view: 0 where they are already, more where what stands above the
+  // The scroll at which the list's first rows are in view: 0 where the first one (44 at its tallest on one line) is
+  // already, however low, so a blank left there at rest is seen, not scrolled away; more where what stands above the
   // list (a phone's Outcomes) fills the view.
   start: (list) => {
     const s = __w.scroller(list);
     const top = list.getBoundingClientRect().top - s.getBoundingClientRect().top + s.scrollTop;
-    return Math.max(0, Math.round(top - s.clientHeight / 2));
+    return top + 44 <= s.clientHeight ? 0 : Math.round(top - s.clientHeight / 2);
   },
   // Every point down the part of the list in view that is the list's holds a drawn row, never a blank spacer
   // (what lies over it, a bar or a header, is not the list's and is passed by).
@@ -320,9 +321,26 @@ const HELPERS = `window.__w = {
     }
     return rows > 0;
   },
+  frames: (n = 3) => new Promise((r) => { const f = () => (n-- <= 0 ? setTimeout(r, 20) : requestAnimationFrame(f)); f(); }),
+  // Scrolls to \`frac\` of the list and, a few frames on, says what is drawn there. Never waited for: the demo's agents
+  // work on, and a list that grows or shrinks is drawn anew, so a window deaf to scrolls is put right within seconds.
+  drawnAt: async (list, frac) => {
+    __w.to(list, frac);
+    await __w.frames(6);
+    const rows = __w.rows(list), last = rows[rows.length - 1];
+    return { filled: __w.filled(list), top: __w.scroller(list).scrollTop, first: __w.pos(rows[0]), last: __w.pos(last), size: Number(last.getAttribute('aria-setsize')) };
+  },
   pos: (li) => Number(li.getAttribute('aria-posinset')),
   aria: (list) => __w.rows(list).every((li, i, all) => li.getAttribute('aria-setsize') && __w.pos(li) >= 1 && (i === 0 || __w.pos(li) > __w.pos(all[i - 1]))),
 };`;
+
+/** Scrolled to its middle, then its end, a windowed list draws the rows there by itself, within a few frames: never blank. */
+async function drawsWhereScrolled(app, list) {
+  const mid = await app.run(`__w.drawnAt(${list}, 0.5)`);
+  assert.ok(mid.filled && mid.first > 1, `scrolled to the middle, its rows are drawn and the first ones gone: ${J(mid)}`);
+  const end = await app.run(`__w.drawnAt(${list}, 1)`);
+  assert.ok(end.filled && end.last === end.size, `scrolled to the end, the last rows are drawn: ${J(end)}`);
+}
 
 const DISCUSSIONS = "document.querySelector('.col section[aria-label=Discussions] > ul')";
 /**
@@ -364,10 +382,7 @@ async function sidebarWindowed(t, width, height) {
     assert.ok(await app.until(`__w.filled(${DISCUSSIONS})`), "the rows in view are drawn");
 
     // Scrolled through: the middle and the end are drawn, never blank; the first rows leave the page.
-    await app.run(`__w.to(${DISCUSSIONS}, 0.5)`);
-    await app.until(`__w.filled(${DISCUSSIONS}) && __w.pos(__w.rows(${DISCUSSIONS})[0]) > 1`, 10_000);
-    await app.run(`__w.to(${DISCUSSIONS}, 1)`);
-    await app.until(`__w.rows(${DISCUSSIONS}).some((li) => __w.pos(li) === ${total}) && __w.filled(${DISCUSSIONS})`, 10_000);
+    await drawsWhereScrolled(app, DISCUSSIONS);
     assert.ok(await app.run(`__w.rows(${DISCUSSIONS}).length < ${total}`));
 
     // A row holding focus stays drawn, and focused, when it is scrolled far out of the window.
@@ -468,7 +483,7 @@ const STEPS = `window.__ws = {
     return li && { id: li.dataset.threadId, pos: __w.pos(li), y: li.getBoundingClientRect().top };
   },
   at: (id) => { const li = __ws.list().querySelector('li[data-thread-id="' + id + '"]'); return li ? li.getBoundingClientRect().top : null; },
-  frames: (n = 3) => new Promise((r) => { const f = () => (n-- <= 0 ? setTimeout(r, 20) : requestAnimationFrame(f)); f(); }),
+  frames: __w.frames,
 };
 (function tick() { if (__ws.on) __ws.log.push(Math.round(__ws.s().scrollTop * 10) / 10); requestAnimationFrame(tick); })();
 true`;
@@ -588,11 +603,14 @@ for (const [width, height] of [
 
       // Down from the top in steps.
       await app.run(`(__ws.s().scrollTop = __ws.start(), __ws.frames(4))`);
+      let downs = 0;
       for (let i = 0; i < 400; i++) {
         const r = await step(90);
         if (r === null) break;
+        downs++;
         if (r.moved === null || Math.abs(r.moved + 90) > 1.5) jumps.push({ down: true, ...r });
       }
+      assert.ok(downs > 10, `${downs} steps down`);
       assert.deepEqual(jumps, [], `down from the top, the row read moved by the step alone: ${J(jumps.slice(0, 12))}`);
 
       // Left alone partway down (where long and short rows meet), nothing moves: no frame-after-frame correction.
