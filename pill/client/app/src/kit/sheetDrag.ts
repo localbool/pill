@@ -50,6 +50,11 @@ const SCRIM_OF = ':scope > [data-driver="scroll-snap"]';
 
 /** How far a finger may wander on the scrim and still be a tap: ui-sdk's own for a touch's outside press. */
 export const TAP_SLOP = 10;
+/**
+ * How long a sheet a tap frees (`sheetDrag`: one left where a lost finger had it) stands still after the lift, for the
+ * tap's click to land on what was pressed: a browser finds what a click is on where things are once the finger is up.
+ */
+export const CLICK_MS = 60;
 
 type ScrimPoint = { identifier: number; clientX: number; clientY: number };
 /** The touch event a scrim hears (a `TouchEvent`, as much of it as is read). */
@@ -254,6 +259,12 @@ export function sheetDrag(el: SheetEl, o: SheetDragOptions): SheetDrag {
   let off = 0;
   /** The finger that started it: a second one never moves it, and its lifting alone never ends it. */
   let finger: number | undefined;
+  /**
+   * Left part-way by a finger whose lift never came (what it pressed was taken out of the page mid-drag, as a note's
+   * card is once the note is resolved: the browser sends the rest of a touch where it began). Known at the next lone
+   * finger down, and until it is taken by one or has sprung back. It never moves under that finger until it drags.
+   */
+  let stuck = false;
   const timers = new Set<unknown>();
   const later = (fn: () => void, ms: number) => {
     const h = timer(() => {
@@ -299,6 +310,7 @@ export function sheetDrag(el: SheetEl, o: SheetDragOptions): SheetDrag {
     clearTimers();
     state = "idle";
     leaving = false;
+    stuck = false;
     finger = undefined;
     const ms = reduced() ? 1 : BACK_MS;
     if (way === "up") {
@@ -319,6 +331,7 @@ export function sheetDrag(el: SheetEl, o: SheetDragOptions): SheetDrag {
     clearTimers();
     state = "idle";
     leaving = false;
+    stuck = false;
     finger = undefined;
     clean(false);
   };
@@ -361,12 +374,10 @@ export function sheetDrag(el: SheetEl, o: SheetDragOptions): SheetDrag {
   const start = (e: TouchEventLike) => {
     if (state === "drag") {
       if (e.touches.length !== 1) return;
-      // One finger on the screen, just landed: the one that held the sheet is gone, and its lift never came here. (What
-      // it pressed was taken out of the page mid-drag, as a note card is once its note is resolved: the browser sends the
-      // rest of a touch where it began.) The sheet springs back, and this finger may take it on its way as any other.
-      // Never `reset`: that lets its way in run again, under the finger.
-      back();
+      stuck = true;
     }
+    // Still where it was left, whatever this finger presses: only its drag moves the sheet, or its lift (`free`).
+    if (stuck) clearTimers();
     if (leaving || e.touches.length !== 1) return void (state = "idle");
     if (el.closest?.(LIBRARY_DRIVEN) || ignore(e.target) || selecting() || !canDismiss()) return void (state = "idle");
     const t = e.touches[0]!;
@@ -376,7 +387,8 @@ export function sheetDrag(el: SheetEl, o: SheetDragOptions): SheetDrag {
     x0 = t.clientX;
     y0 = t.clientY;
     height = box.height;
-    way = "down";
+    // The way a sheet left part-way went is how it springs back.
+    if (!stuck) way = "down";
     const stops = o.stops?.() ?? null;
     room = { taller: Math.max(0, stops?.taller ?? 0), shorter: Math.max(0, stops?.shorter ?? 0) };
     byTop = t.clientY - box.top <= (o.topOnly ?? LIFT_PX);
@@ -408,12 +420,17 @@ export function sheetDrag(el: SheetEl, o: SheetDragOptions): SheetDrag {
       // Its way in is over: it stays where the finger puts it, and never runs again under it.
       el.style.setProperty("animation", "none");
       el.style.setProperty("transition", "none");
+      // What an earlier drag left on it is off too, or it would stand, for the measure below, where that drag had it.
+      el.style.removeProperty("translate");
+      el.style.removeProperty("--u-lift");
       // Taken while still on its way (rising, eased by a press on its grab, springing back): that motion ends here, and
       // the sheet is where it stands, at the height it has there. The drag starts as far from there as the sheet was,
-      // so it stays under the finger. Over where it stands is a height only a lift can show (`bothWays`): any other
-      // sheet is simply where it stands.
+      // so it stays under the finger. Over where it stands is a height only a lift can show (`bothWays`, or one left
+      // lifted, wherever it is pressed): any other sheet is simply where it stands.
       const rest = el.getBoundingClientRect();
       const gap = was - rest.top;
+      if (stuck && gap < 0) bothWays = room.taller > 0;
+      stuck = false;
       off = Math.abs(gap) < 1 || (gap < 0 && !bothWays) ? 0 : gap;
       height = rest.height;
       from = dy;
@@ -446,10 +463,20 @@ export function sheetDrag(el: SheetEl, o: SheetDragOptions): SheetDrag {
     moves.push([at, t.clientY]);
     while (moves.length > 2 && at - moves[0]![0] > SPEED_MS) moves.shift();
   };
+  /**
+   * A finger that landed on a sheet left part-way is up, and did not take it: the sheet springs back, once that tap's
+   * click has landed. A cancelled touch sends none. With another finger still down it waits for the last.
+   */
+  const free = (e: TouchEventLike) => {
+    if (!stuck || e.touches.length > 0) return;
+    if (e.type === "touchcancel") return back();
+    clearTimers();
+    later(back, CLICK_MS);
+  };
   const end = (e: TouchEventLike) => {
     if (state !== "drag") {
       if (state !== "gone") state = "idle";
-      return;
+      return free(e);
     }
     // Another finger lifted: the one that holds it still does.
     const t = mine(e.changedTouches) ?? (finger === undefined ? e.changedTouches?.[0] : undefined);

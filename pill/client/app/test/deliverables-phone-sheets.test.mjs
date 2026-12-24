@@ -10,7 +10,8 @@
 //     whole again under a finger.
 //   - A note that comes in while a finger holds it (the record read again under it) never takes it from that finger.
 //   - A note resolved while a finger pulls the sheet by its card takes the card, and that finger's lift, from the page: the
-//     next finger springs the sheet back to its height, or takes it on.
+//     next finger's tap presses what it was aimed at (the grab, a note's Resolve or Reply; less motion asked for, too), the
+//     sheet still under it, and springs the sheet back to its height; its pull takes the sheet on from where it was left.
 //   - Taken while it is still on its way (a press on its grab still easing it up, a short lift still springing back),
 //     it stays where it is under the finger, and its other height is counted from where it rests: mid-press it goes on
 //     down to half, exactly; mid-spring-back, pulled down, it is put away (Review 1 #30808 P2-2). With less motion
@@ -64,10 +65,10 @@ async function draw(app, x, from, to, { steps = 12, ms = 30 } = {}) {
     await sleep(ms);
   }
 }
-/** A press and its lift at one place: a tap. */
-async function tap(app, x, y, id = 1) {
+/** A press and its lift `hold` ms later at one place: a tap. `id`: the finger's own. */
+async function tap(app, x, y, { id = 1, hold = 40 } = {}) {
   await app.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y, id }] });
-  await sleep(40);
+  await sleep(hold);
   await lift(app);
 }
 /** Neither sheet is still moving by itself (its way in, its way to another height, the spring back). */
@@ -459,31 +460,38 @@ test("a note that comes in while a finger holds the phone's Notes sheet leaves i
 
 // The browser sends the rest of a touch where it began: to a card no longer in the page, never to the sheet. The next
 // finger has an identifier of its own, as each touch has on iOS: with the last one's it would pass for the finger lost.
-test("a note resolved while a finger pulls the phone's Notes sheet by its card: the next finger springs the sheet back, or takes it on", { timeout: 300_000 }, async (t) => {
+test("a note resolved while a finger pulls the phone's Notes sheet by its card: the next finger's tap presses what it is on and springs the sheet back, its pull takes it on", { timeout: 300_000 }, async (t) => {
   const app = await openApp({ width: 1440, height: 900, signal: t.signal });
   try {
     const w = await seedShowcase(app.hub, { log: () => {} });
+    // Each round below takes a note or two.
+    for (let i = 1; i <= 7; i++) cmd(app.hub, "deliverable.note_add", { deliverable: w.files.xlsx.deliverable, revision: w.files.xlsx.head, selector: { kind: "whole" }, body: `Note ${i} to resolve.`, send: true }, w.thread);
     await sleep(600);
     await phone(app);
     await open(app, w.project, w.files.xlsx.deliverable, ".dlv-grid td");
     await openNotes(app);
     await rested(app);
+    await app.until(`document.querySelectorAll(${J(`${NOTES} li.dlv-note[data-note]`)}).length === 8`, 15_000);
 
-    await app.run(`(window.__ids = [], addEventListener("touchstart", (e) => window.__ids.push(e.changedTouches[0].identifier), { capture: true, passive: true }), true)`);
+    await app.run(`(() => {
+      window.__ids = [];
+      addEventListener("touchstart", (e) => window.__ids.push(e.changedTouches[0].identifier), { capture: true, passive: true });
+      addEventListener("click", (e) => window.__clicks?.push(e.target), { capture: true });
+      return true;
+    })()`);
     /** The finger that came last is another than the one before it, as the page was told. */
     const another = async (what) => {
       const ids = await app.run(`window.__ids.slice(-2)`);
       assert.ok(ids.length === 2 && ids[0] !== ids[1], `${what}: a new finger to the page (${J(ids)})`);
     };
-    /** Pulls the sheet by its one open note's card, resolves that note under the finger, and lifts it. */
+    /** Pulls the sheet 150px by its first open note's card, resolves that note under the finger, and lifts it. */
     const lose = async (what) => {
-      const card = await app.until(
-        `(() => { const n = document.querySelector(${J(`${NOTES} li.dlv-note[data-note]`)}); if (!n) return null; window.__card = n; const r = n.getBoundingClientRect(); return { id: n.dataset.note, x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`,
-        15_000,
+      const card = await app.run(
+        `(() => { const n = (window.__card = document.querySelector(${J(`${NOTES} li.dlv-note[data-note]`)})); const r = n.getBoundingClientRect(); return { id: n.dataset.note, x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`,
       );
-      await finger(app, card.x, card.y, 60, { steps: 12, ms: 30, held: true });
+      await finger(app, card.x, card.y, 150, { steps: 15, ms: 30, held: true });
       const held = await app.run(SHEET);
-      assert.ok(held.settled && followed(held.pulled, 60), `${what}: pulled by the card (${J(held)})`);
+      assert.ok(held.settled && held.pulled >= 120 && held.pulled <= 150, `${what}: pulled by the card (${J(held)})`);
       cmd(app.hub, "deliverable.note_update", { note: card.id, status: "resolved" });
       await app.until(`!window.__card.isConnected`, 15_000);
       await lift(app);
@@ -493,20 +501,55 @@ test("a note resolved while a finger pulls the phone's Notes sheet by its card: 
       assert.ok(left.settled && left.pulled === held.pulled, `${what}: the lift never came to the sheet (${J({ held, left })})`);
       return left;
     };
+    /** Loses a finger, then taps `find` (an element) for 100ms with the next one: that is what is clicked, and the sheet is back at half. */
+    const press = async (what, find) => {
+      await lose(what);
+      const at = await app.run(`(() => {
+        const b = (window.__aim = ${find});
+        if (!b) return null;
+        const r = b.getBoundingClientRect();
+        const at = { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2), note: b.closest("[data-note]")?.dataset.note ?? null };
+        window.__clicks = [];
+        return { ...at, met: b.contains(document.elementFromPoint(at.x, at.y)) };
+      })()`);
+      assert.ok(at?.met, `${what}: it is there to be pressed (${J(at)})`);
+      await tap(app, at.x, at.y, { id: 2, hold: 100 });
+      await another(what);
+      await app.until(`window.__clicks.length > 0`, 3_000);
+      const hit = await app.run(`window.__clicks.map((c) => ({ aim: window.__aim.contains(c), on: String(c.className || c.tagName), words: (c.textContent ?? "").trim().slice(0, 40), note: c.closest?.("[data-note]")?.dataset.note ?? null }))`);
+      step(`${what}: pressed ${J(at)}, clicked ${J(hit)}`);
+      assert.deepEqual(hit.map((h) => h.aim), [true], `${what}: the click is on what was pressed, and nothing else (${J({ at, hit })})`);
+      await rested(app);
+      assertAt(await app.run(SHEET), "half", `${what}: sprung back`);
+      return at;
+    };
+    const act = (words) => `[...document.querySelectorAll(${J(`${NOTES} li.dlv-note[data-note] .dlv-note-acts button`)})].find((b) => b.textContent.trim() === ${J(words)})`;
+    const listed = (id) => `!!document.querySelector(${J(NOTES)}).querySelector('li.dlv-note[data-note="${id}"]')`;
 
-    let s = await lose("tapped");
-    await tap(app, s.grab.x, s.grab.y, 2);
-    await another("tapped");
-    await rested(app);
-    assertAt(await app.run(SHEET), "half", "tapped: sprung back");
+    await press("the grab", `document.querySelector(${J(`${NOTES} .dlv-sheet-handle`)})`);
     assert.equal(await app.run(`document.querySelector(${J(NOTES)}).style.animationName`), "none", "its way in is not run again");
+    let on = await press("Resolve", act("Resolve"));
+    await app.until(`!${listed(on.note)}`, 15_000);
+    // Less motion asked for: the sheet is back in a frame, once the click has landed.
+    await app.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+    on = await press("Resolve, less motion", act("Resolve"));
+    await app.until(`!${listed(on.note)}`, 15_000);
+    await app.send("Emulation.setEmulatedMedia", { features: [] });
+    assert.equal(await app.run(`document.querySelectorAll(${J(`${NOTES} li.dlv-note[data-note]`)}).length`), 3, "the notes resolved are the three pulled by and the two pressed");
 
-    cmd(app.hub, "deliverable.note_add", { deliverable: w.files.xlsx.deliverable, revision: w.files.xlsx.head, selector: { kind: "whole" }, body: "One more to resolve.", send: true }, w.thread);
-    s = await lose("pulled");
-    await finger(app, s.grab.x, s.grab.y, 240, { id: 2 });
+    const s = await lose("pulled");
+    await app.run(WATCH);
+    await finger(app, s.grab.x, s.grab.y, 200, { id: 2 });
     await another("pulled");
+    const took = await app.run(`window.__moves.find((m) => m.mine) ?? null`);
+    assert.ok(took && took.before.pulled === s.pulled && near(took.after.top, took.before.top, 1.5), `pulled: taken from where it was left, with no jump (${J({ s, took })})`);
     await app.until(`!document.querySelector(${J(NOTES)})`, 3_000);
     assert.equal((await app.run(SHEET)).notes, "closed", "pulled on down by the next finger: away");
+
+    await openNotes(app);
+    await rested(app);
+    on = await press("Reply", act("Reply"));
+    assert.deepEqual(await app.run(`[...document.querySelectorAll(${J(`${NOTES} .dlv-reply-compose`)})].map((f) => f.closest("li.dlv-note")?.dataset.note ?? null)`), [on.note], "the reply field open is that note's own");
   } catch (e) {
     throw await traced(app, e);
   } finally {
