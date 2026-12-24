@@ -373,8 +373,8 @@ export function NoticeView(props: { id: string }): JSX.Element {
   /** What Back says: the place it lands ("Back to Inbox", "Back to <thread>"). */
   const backName = () => backLabelFor(previousPlace() ?? inbox(), liveNames);
   /**
-   * The project the notice came from, as the Inbox files it (`noticeProject` in NeedsYou.tsx): the one it names, else
-   * that of the thread that posted it. Null for a notice of Home.
+   * The project the notice came from, as the Inbox files it (`noticeProjectOf`, noticeProject.ts): the one it names, else
+   * that of its thread (who posted it, else the one it is about). Null for a notice of Home.
    */
   const originProject = () => str(notice()?.project) || str(thread()?.project) || null;
   /** Its project's row, read at Home alone: in the project's own Inbox its name is on the screen already. */

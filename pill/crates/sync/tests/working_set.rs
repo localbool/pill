@@ -196,8 +196,9 @@ fn small() -> Small {
         }
     }
     // Archived or hidden, but named: by an ask, a claimed item, an open
-    // request for an integration, a recent notice's poster. All held.
-    let named: Vec<ThreadId> = (0..4)
+    // request for an integration, a recent notice's poster, or no thread's
+    // notice about it. All held.
+    let named: Vec<ThreadId> = (0..5)
         .map(|_| {
             let k = next();
             rows.push(thread(k, Some(&other), "archived", Opener::CheckIn, false, START, &member));
@@ -229,11 +230,17 @@ fn small() -> Small {
     // 150 notices, each put later dated earlier (as notices of past events
     // that came in late): the newest 100 by date are the first 100 put; the
     // member has not seen the last 30 put (by revision), the last posted by
-    // `named[3]`. Held: the newest 100, and the 30 not seen.
+    // `named[3]`, and the one before by a member about `named[4]`. Held: the
+    // newest 100, and the 30 not seen.
     let mut notices = HashSet::new();
     for k in 0..150u64 {
         let poster = if k == 149 { &named[3] } else { &running };
-        synth.put(notice(k, Some(&other), poster, START + (149 - k as i64) * 1000));
+        let mut row = notice(k, Some(&other), poster, START + (149 - k as i64) * 1000);
+        if k == 148 {
+            row["from"] = json!({"kind": "member", "member": member});
+            row["thread"] = json!(named[4]);
+        }
+        synth.put(row);
         if !(100..120).contains(&k) {
             notices.insert(notice_id(k));
         }
@@ -615,19 +622,26 @@ async fn threads_and_notices_are_read_a_page_at_a_time() {
 
     // Notices: newest first, with the poster of each, once. A notice of no
     // project posted by a thread of one is that project's, as the Inbox
-    // places it, and not Home's.
+    // places it, and not Home's; so is a member's about a thread of one.
     world.synth.put(notice(500, None, &world.running, START - 5_000_000));
+    let mut about = notice(501, None, &world.running, START - 6_000_000);
+    about["from"] = json!({"kind": "member", "member": world.member});
+    about["thread"] = json!(world.running);
+    world.synth.put(about);
     hub.level().await;
     let got = page_of(get(&mut client, 900, Wanted::NoticesPage { project: Some(world.other.clone()), home_only: false, after: None, limit: Some(60) }).await);
-    assert_eq!(got.total, 151);
+    assert_eq!(got.total, 152);
     let ats: Vec<i64> = got.rows.iter().filter_map(|r| if let AnyRow::Notice(n) = r { Some(n.at) } else { None }).collect();
     assert_eq!(ats.len(), 60);
     assert!(ats.windows(2).all(|w| w[0] >= w[1]), "newest first");
-    assert_eq!(got.rows.iter().filter(|r| r.kind() == RowKind::Thread).count(), 1, "each poster once");
+    assert_eq!(got.rows.iter().filter(|r| r.kind() == RowKind::Thread).count(), 1, "each thread once");
     let rest = page_of(get(&mut client, 901, Wanted::NoticesPage { project: Some(world.other.clone()), home_only: false, after: got.next_cursor.clone(), limit: Some(200) }).await);
-    assert_eq!(rest.rows.iter().filter(|r| r.kind() == RowKind::Notice).count(), 91);
-    assert!(rest.rows.iter().any(|r| matches!(r, AnyRow::Notice(n) if n.id == notice_id(500))));
-    assert_eq!(rest.rows.iter().filter(|r| r.kind() == RowKind::Thread).count(), 2);
+    assert_eq!(rest.rows.iter().filter(|r| r.kind() == RowKind::Notice).count(), 92);
+    for k in [500, 501] {
+        assert!(rest.rows.iter().any(|r| matches!(r, AnyRow::Notice(n) if n.id == notice_id(k))), "notice {k}");
+    }
+    // `running`, `named[3]`, and `named[4]`, which a member's notice is about.
+    assert_eq!(rest.rows.iter().filter(|r| r.kind() == RowKind::Thread).count(), 3);
     assert!(!rest.has_more);
     let home = page_of(get(&mut client, 902, Wanted::NoticesPage { project: None, home_only: true, after: None, limit: None }).await);
     assert_eq!(home.total, 0);

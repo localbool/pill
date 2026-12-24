@@ -187,7 +187,7 @@ export interface ItemsPageQuery {
   after?: string;
   limit?: number;
 }
-/** A page read: its rows (and those that go with them: a thread's `seen`, a notice's poster), how many match in all, and the next page's cursor. */
+/** A page read: its rows (and those that go with them: a thread's `seen`, a notice's thread), how many match in all, and the next page's cursor. */
 export interface PageResult {
   rev: number;
   rows: AnyRow[];

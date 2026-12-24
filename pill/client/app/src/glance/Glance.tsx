@@ -257,7 +257,7 @@ function NoticeLine(props: { notice: Row; project: string; everywhere: boolean }
 /** What was told and asks nothing, newest first: the Inbox's notices. */
 export function Notices(props: { project: string | null; most?: number }): JSX.Element {
   const rows = useRows("notice", () => ({ kind: "notice", order: [{ field: "at", desc: true }] }));
-  // Each notice's project as the Inbox files it: the one it names, else its posting thread's (`noticeProject.ts`).
+  // Each notice's project as the Inbox files it: the one it names, else its thread's (`noticeProject.ts`).
   const { projectOf } = useNoticeProject(rows);
   const told = createMemo(() => rows().filter((n) => listedNotice(n) && !heldNotices().has(str(n.id)) && (!props.project || projectOf(n) === props.project)));
   return (

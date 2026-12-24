@@ -419,9 +419,9 @@ pub(crate) struct NoticeFacts {
     pub at: Millis,
     pub rev: Revision,
     pub created: Revision,
-    /// The thread that posted it, when a thread did: a list of notices
-    /// names its project through it.
-    pub poster: Option<ThreadId>,
+    /// The thread that posted it, else (the hub's, a member's) the one it
+    /// is about: a list of notices names its project through it.
+    pub thread: Option<ThreadId>,
     /// The Inbox lists it ([`notice_listed`]): a working set and a page of
     /// notices hold only these.
     pub listed: bool,
@@ -778,10 +778,6 @@ impl Mirror {
                 Some(Fact::SeenList(seen.member.clone()))
             }
             AnyRow::Notice(notice) => {
-                let poster = match &notice.from {
-                    Actor::Thread { thread } => Some(thread.clone()),
-                    _ => None,
-                };
                 self.notices.insert(
                     notice.id.clone(),
                     NoticeFacts {
@@ -789,7 +785,7 @@ impl Mirror {
                         at: notice.at,
                         rev: notice.rev,
                         created: notice.created_rev,
-                        poster,
+                        thread: notice.from.thread().or(notice.thread.as_ref()).cloned(),
                         listed: notice_listed(notice),
                     },
                 );
@@ -1166,7 +1162,7 @@ impl Mirror {
     /// waits on its helpers and is not archived, every one pinned,
     /// every one an ask, a claimed item, an open request for an integration,
     /// a job under way (its own thread, and the one its end wakes) or one
-    /// of `notices` (as its poster) names; and of the listed
+    /// of `notices` (as its thread) names; and of the listed
     /// discussions not archived the first of each place as a list orders
     /// them: [`WORKING_SET_ACTIVE_PLACE_MOST`] of the place on screen,
     /// [`WORKING_SET_HOME_MOST`] of Home and [`WORKING_SET_OTHER_PLACE_MOST`]
@@ -1196,7 +1192,7 @@ impl Mirror {
         out.extend(self.items.values().filter_map(|item| item.claim.clone()));
         out.extend(self.access_request_threads.values().cloned());
         out.extend(self.jobs.values().filter(|job| job.live()).flat_map(JobFacts::threads).cloned());
-        out.extend(notices.iter().filter_map(|notice| self.notices.get(notice)?.poster.clone()));
+        out.extend(notices.iter().filter_map(|notice| self.notices.get(notice)?.thread.clone()));
         let order = |a: &(&ThreadId, &ThreadFacts)| (Reverse(a.1.pinned), a.1.rank.clone(), Reverse(a.1.created), a.0.clone());
         for (place, mut listed) in places {
             let most = match place {
@@ -1414,15 +1410,16 @@ impl Mirror {
     }
 
     /// The project a notice is shown under, as the Inbox places it: its
-    /// own, else that of the thread that posted it.
+    /// own, else that of its thread ([`NoticeFacts::thread`]). The app's
+    /// rule (`noticeProject.ts`), so its lists and this page agree.
     fn notice_project<'a>(&'a self, facts: &'a NoticeFacts) -> Option<&'a ProjectId> {
-        facts.project.as_ref().or_else(|| facts.poster.as_ref().and_then(|thread| self.threads.get(thread)?.project.as_ref()))
+        facts.project.as_ref().or_else(|| facts.thread.as_ref().and_then(|thread| self.threads.get(thread)?.project.as_ref()))
     }
 
     /// One page of notices, newest first
     /// ([`pill_proto::client::Wanted::NoticesPage`]), of a project as the
     /// Inbox places them ([`Mirror::notice_project`]), with the rows (cut)
-    /// of the threads that posted them, each once. Only the notices the
+    /// of their threads ([`NoticeFacts::thread`]), each once. Only the notices the
     /// Inbox lists ([`notice_listed`]) are paged or counted in `total`: the
     /// hub's own alerts never make a page the Inbox shows empty.
     pub(crate) fn notices_page(&self, project: Option<&ProjectId>, home_only: bool, after: Option<&PageKey>, limit: Option<u32>) -> Result<PageOut, String> {
@@ -1443,19 +1440,19 @@ impl Mirror {
         let total = u32::try_from(keyed.len()).unwrap_or(u32::MAX);
         let (page, has_more) = page_of(keyed, after, page_limit(limit));
         let mut rows = Vec::with_capacity(page.len() + 8);
-        let mut posters: Vec<&ThreadId> = Vec::new();
+        let mut threads: Vec<&ThreadId> = Vec::new();
         for (_, (notice, facts)) in &page {
             if let Some(json) = self.row_json(&RowRef::new(RowKind::Notice, notice.to_string()), false) {
                 rows.push(json);
             }
-            if let Some(poster) = &facts.poster {
-                if !posters.contains(&poster) {
-                    posters.push(poster);
+            if let Some(thread) = &facts.thread {
+                if !threads.contains(&thread) {
+                    threads.push(thread);
                 }
             }
         }
-        for poster in posters {
-            if let Some(json) = self.row_json(&RowRef::new(RowKind::Thread, poster.to_string()), true) {
+        for thread in threads {
+            if let Some(json) = self.row_json(&RowRef::new(RowKind::Thread, thread.to_string()), true) {
                 rows.push(json);
             }
         }

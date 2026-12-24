@@ -621,7 +621,7 @@ export interface DetailReply { t: "detail"; req: number; thread: string; seq: nu
 export interface Got { t: "got"; req: number; rev: Rev; rows: AnyRow[] }
 /**
  * A page of rows a working set does not hold: the page's rows and those that go with them (a thread's `seen`, a
- * notice's poster thread, cut), `total` matched across every page, and the cursor of the next while `has_more`.
+ * notice's thread, cut), `total` matched across every page, and the cursor of the next while `has_more`.
  */
 export interface PageGot { t: "threads_page" | "notices_page" | "items_page"; req: number; rev: Rev; rows: AnyRow[]; total: number; has_more: boolean; next_cursor?: string }
 /** A folder's page (`page`) or a file's piece (`piece`), as the place's node read it. */

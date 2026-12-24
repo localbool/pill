@@ -461,7 +461,10 @@ fn answers_said(ask: &Ask) -> String {
 }
 
 fn notice_entry(names: &mut Names, sight: &Sight, notice: &Notice) -> Result<Found, StoreError> {
-    let poster = notice.from.thread().cloned();
+    // Its project as the Inbox files it (the app's `noticeProject.ts`): the
+    // one it names, else that of who posted it, else (the hub's, a
+    // member's) of the thread it is about.
+    let poster = notice.from.thread().or(notice.thread.as_ref()).cloned();
     let (poster_title, poster_project) = thread_facts(names, sight, poster.as_ref())?;
     let thread = notice.thread.clone().or(poster.clone()).filter(|t| sight.sees_thread_id(t));
     let thread_title = match (&notice.thread, &poster) {

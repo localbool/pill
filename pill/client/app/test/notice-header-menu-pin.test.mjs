@@ -43,9 +43,10 @@ describe("Notice Focus's head (source)", () => {
 
   test("pinned to the notice's own project first (as the Inbox files it), the file's next, else Home", () => {
     // NeedsYou.tsx's `noticeProject` (shared with an overview's Notices, `noticeProject.ts`): the project the notice
-    // names, else its posting thread's.
+    // names, else its thread's: who posted it, else the one it is about, as `fromThread` reads it here.
     assert.match(code(read("asks/NeedsYou.tsx")), /const \{ projectOf: noticeProject, postersIn: postersHeld \} = useNoticeProject\(noticeRows\);/);
-    assert.match(code(read("asks/noticeProject.ts")), /return text\(n\.project\) \|\| threadProject\.get\(posterOf\(n\)\) \|\| "";/);
+    assert.match(code(read("asks/noticeProject.ts")), /return text\(n\.project\) \|\| threadProject\.get\(noticeThreadOf\(n\)\) \|\| "";/);
+    assert.match(code(read("asks/noticeProject.ts")), /return text\(\(n\.from as Row \| undefined\)\?\.thread\) \|\| text\(n\.thread\);/);
     assert.match(view, /const thread = useRow\("thread", fromThread\);/);
     assert.match(view, /const fromThread = \(\) => str\(\(notice\(\)\?\.from as \{ thread\?: unknown \} \| undefined\)\?\.thread\) \|\|/);
     assert.match(view, /const originProject = \(\) => str\(notice\(\)\?\.project\) \|\| str\(thread\(\)\?\.project\) \|\| null;/);
@@ -178,6 +179,12 @@ test("Notice Focus's More pins to the notice's own project from Home's Inbox, Ex
       await app.until(`${LINES}.length > 0`, 10_000);
       await sleep(250);
     };
+    /** Opens the More and waits for its lines to read so: a pin the hub took reaches the menu when it syncs. */
+    const menuReads = async (want, what) => {
+      await openMenu();
+      await app.until(`JSON.stringify(${LABELS}) === ${J(J(want))}`, 10_000).catch(() => {});
+      assert.deepEqual(await app.run(LABELS), want, what);
+    };
     const closeMenu = async () => {
       for (const type of ["keyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
       await app.until(`${LINES}.length === 0`, 5_000).catch(() => {});
@@ -224,9 +231,7 @@ test("Notice Focus's More pins to the notice's own project from Home's Inbox, Ex
     await app.until(`!![...document.querySelectorAll('.u-toast-item')].find((t) => t.textContent.includes('Pinned to sidebar'))`, 10_000);
 
     // 3. The menu reads Unpin from sidebar now.
-    await app.until(`(document.querySelector(${J(TRIGGER)}), true)`, 2_000);
-    await openMenu();
-    assert.deepEqual(await app.run(LABELS), ["Open thread", "Unpin from sidebar"]);
+    await menuReads(["Open thread", "Unpin from sidebar"]);
     await shot("desktop-dark-pinned-menu");
 
     // 4. Open thread goes into the notice's project.
@@ -260,24 +265,33 @@ test("Notice Focus's More pins to the notice's own project from Home's Inbox, Ex
     // 6. A notice posted naming no project, opened from Home's Inbox: pinned to its thread's project, never Home's;
     //    Unpin from sidebar then; Open thread goes into that project.
     await device({ width: 1440, height: 900, touch: false }, "dark");
+    // The Inbox files each as its Notice Focus does: under the project's name in Home's list, and in the project's own.
+    const projectName = rows(app.hub, "project").find((p) => p.id === project).name;
+    for (const { by, id } of unnamed) {
+      const row = `document.querySelector('.main.akn [data-notice-id="${id}"]')`;
+      await app.run(`__pill.go({ project: null, screen: { kind: "needs" } })`);
+      await app.until(`${row}?.querySelector('.akr-who')?.textContent.includes(${J(projectName)})`, 15_000).catch(() => {});
+      assert.ok((await app.run(`${row}?.querySelector('.akr-who')?.textContent ?? ""`)).includes(projectName), `by ${by}: under its project's name in Home's Inbox`);
+      await shot(`desktop-dark-inbox-home-${by.replace("the ", "")}`);
+      await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "needs" } })`);
+      await app.until(`location.hash.includes(${J(encodeURIComponent(project))}) && !!${row}`, 15_000).catch(() => {});
+      assert.ok(await app.run(`!!${row}`), `by ${by}: listed in its project's own Inbox`);
+      await shot(`desktop-dark-inbox-project-${by.replace("the ", "")}`);
+    }
     for (const { by, id, file } of unnamed) {
       const filePins = () => pinsOf(file);
       await openNotice(id, null);
-      await openMenu();
-      assert.deepEqual(await app.run(LABELS), ["Open thread", "Pin to sidebar"], `by ${by}`);
+      await menuReads(["Open thread", "Pin to sidebar"], `by ${by}`);
       assert.ok(await app.run(pickLine("Pin to sidebar")));
       await untilHub(() => filePins().some((r) => r.status === "pinned"), `the file pinned from the notice by ${by}`, 20_000, filePins);
       assert.deepEqual(filePins().map((r) => r.project ?? null), [project], `by ${by}: on its thread's project, not Home: ${J(filePins())}`);
-      await app.until(`(() => { const b = document.querySelector(${J(TRIGGER)}); return !!b; })()`, 5_000);
-      await sleep(400);
-      await openMenu();
-      assert.deepEqual(await app.run(LABELS), ["Open thread", "Unpin from sidebar"], `by ${by}`);
+      await menuReads(["Open thread", "Unpin from sidebar"], `by ${by}`);
       assert.ok(await app.run(pickLine("Open thread")));
       await app.until(`location.hash.includes(${J(world.thread)})`, 10_000);
       assert.ok(await app.run(`location.hash.includes(${J(encodeURIComponent(project))})`), `by ${by}: Open thread in its thread's project: ${await app.run("location.hash")}`);
       // Unpinned again from the head, so the sidebar is as it was.
       await openNotice(id, null);
-      await openMenu();
+      await menuReads(["Open thread", "Unpin from sidebar"], `by ${by}`);
       assert.ok(await app.run(pickLine("Unpin from sidebar")));
       await untilHub(() => filePins().every((r) => r.status !== "pinned"), `unpinned from the notice by ${by}`, 20_000, filePins);
     }
@@ -291,6 +305,14 @@ test("Notice Focus's More pins to the notice's own project from Home's Inbox, Ex
     for (const theme of ["dark", "light"]) {
       for (const d of DEVICES) {
         await device(d, theme);
+        // Home's Inbox at this size (the phone's under its Notices tab): the member's notice under its thread's project.
+        const about = `document.querySelector('.main.akn [data-notice-id="${unnamed[1].id}"]')`;
+        await app.run(`__pill.go({ project: null, screen: { kind: "needs" } })`);
+        await app.until(`!!document.querySelector('#mbi-tab-notices') || !!${about}`, 15_000).catch(() => {});
+        await app.run(`(document.querySelector('#mbi-tab-notices')?.click(), true)`);
+        await app.until(`${about}?.textContent.includes(${J(projectName)})`, 15_000).catch(() => {});
+        assert.ok((await app.run(`${about}?.textContent ?? ""`)).includes(projectName), `${d.name} ${theme}: the member's notice under its project's name`);
+        await shot(`${d.name}-${theme}-inbox-home`);
         for (const [tag, id] of [["", world.notice], ["-long", longNotice]]) {
           if (!id) continue;
           await openNotice(id, null);

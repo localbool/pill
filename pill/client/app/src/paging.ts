@@ -41,7 +41,7 @@ export const QUERY_ENTRIES_MOST = 32;
 export type PageKind = "threads" | "notices" | "items";
 export type PageQuery = ThreadsPageQuery | NoticesPageQuery | ItemsPageQuery;
 
-/** The row kind a page is of: its other rows (a thread's `seen`, a notice's poster, an item's links) go with them. */
+/** The row kind a page is of: its other rows (a thread's `seen`, a notice's thread, an item's links) go with them. */
 export const PAGE_ROW: Record<PageKind, string> = { threads: "thread", notices: "notice", items: "item" };
 
 /** Where one list's pages stand. */

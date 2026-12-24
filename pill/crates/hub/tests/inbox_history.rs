@@ -176,6 +176,34 @@ async fn the_member_reads_every_ask_and_notice_newest_first_but_the_hubs_alerts(
     assert_eq!(ids(&read(&mut w.member, json!({ "query": "venue_api_key" }))), [w.secret.clone()], "its name is searched");
 }
 
+/// A notice no thread posted (a member's, one of the hub's for the member)
+/// that names no project is that of the thread it is about, as the Inbox
+/// files it, with that thread's title.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_notice_no_thread_posted_is_its_threads_projects() {
+    let mut w = world("inbox-history-about").await;
+    w.clock_at(T0 + 9_000);
+    let about = |thread: &str, key: Option<&str>, text: &str| NoticePost { deliverables: Vec::new(), id: None, text: text.into(), key: key.map(str::to_owned), project: None, thread: Some(ThreadId::parse(thread).unwrap()), supersedes: Vec::new(), links: Vec::new() };
+    let post = about(&w.launch_thread, Some("setting-lost:ask:p1"), "The venue setting was not saved");
+    let hubs = made(&w.hub.record.apply(Envelope::new("about-hub", Actor::Hub, Command::NoticePost(post))).await.expect("the hub posts its notice"));
+    let done = w.member.done("notice.post", json!({ "text": "Ring the venue back", "thread": w.launch_thread }));
+    let members = done["output"]["row"]["id"].as_str().unwrap_or_else(|| panic!("no notice: {done}")).to_owned();
+    let home_thread = w.member.created("thread.create", json!({ "title": "Errands", "harness": "a-harness" }));
+    let post = about(&home_thread, Some("setting-lost:ask:p2"), "The errand setting was not saved");
+    let homes = made(&w.hub.record.apply(Envelope::new("about-home", Actor::Hub, Command::NoticePost(post))).await.expect("the hub posts its notice"));
+
+    let all = read(&mut w.member, json!({ "kind": "notices" }));
+    for id in [&hubs, &members] {
+        let row = entry(&all, id);
+        assert_eq!((row["project"].as_str(), row["project_name"].as_str()), (Some(w.launch.as_str()), Some("Spring launch")), "{row}");
+        assert_eq!(row["thread_title"], "Venue planning", "{row}");
+    }
+    assert!(entry(&all, &homes)["project"].is_null(), "about a Home thread: Home's");
+    let launch = ids(&read(&mut w.member, json!({ "kind": "notices", "project": w.launch })));
+    assert!(launch.contains(&hubs) && launch.contains(&members), "{launch:?}");
+    assert_eq!(ids(&read(&mut w.member, json!({ "kind": "notices", "home_only": true }))), [homes]);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn filters_search_and_the_cursor_read_as_the_page_asks() {
     let mut w = world("inbox-history-filters").await;

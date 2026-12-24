@@ -964,8 +964,8 @@ pub enum Wanted {
     },
     /// One page of the notices, newest first, as [`Wanted::ThreadsPage`]:
     /// of `project`, Home's alone with `home_only`, or all. Answered by
-    /// [`FeedFrame::NoticesPage`], with the rows (cut) of the threads that
-    /// posted them.
+    /// [`FeedFrame::NoticesPage`], with the rows (cut) of their threads:
+    /// who posted each, else the one it is about.
     NoticesPage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project: Option<ProjectId>,
@@ -2096,7 +2096,7 @@ pub type ItemsPageGot = PageGot;
 
 /// A page of rows a client does not hold ([`Wanted::ThreadsPage`],
 /// [`Wanted::NoticesPage`]). `rows` holds the page's rows and the rows that
-/// go with them (a thread's `seen`, a notice's poster thread); `total`
+/// go with them (a thread's `seen`, a notice's thread); `total`
 /// counts the rows matched, across every page. `next_cursor` is what the
 /// next page is asked `after`, while `has_more`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

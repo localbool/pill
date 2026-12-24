@@ -754,8 +754,8 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
   // (`listedNoticesHeld`: never the hub's own alerts nor one past; one dismissed here and held back until the hub says
   // so, included): the hub's alerts left in the copy never make a phantom "Load more", nor hide one that loads real notices.
   const noticesPage = usePage("notices", () => (where ? { project: where } : {}), { held: () => listedNoticesHeld(noticeRows(), where, noticeProject) });
-  // A notice's project: the one it names, else that of the thread that posted it. One rule for its mark and a project's
-  // own Inbox.
+  // A notice's project: the one it names, else that of its thread (who posted it, else the one it is about). One rule
+  // for its mark and a project's own Inbox.
   // The same rule as an overview's Notices (`noticeProject.ts`).
   const { projectOf: noticeProject, postersIn: postersHeld } = useNoticeProject(noticeRows);
   // A notice dismissed here says its title and where it lives in its toast (Option C, #19748).
