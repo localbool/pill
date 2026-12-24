@@ -71,12 +71,43 @@ const CODE_BODY = [
   "Ask @sam_example or call +14155550100 if it fails.",
 ].join("\n");
 
-/** The app, seeded at production density, plus the code page. `signal`: a test's own (`openApp`'s). */
+/** Nothing read yet on this device (src/seen.ts): a fresh profile otherwise takes all that is older than its first load
+ * as read, so the sidebar's unread count was drawn only when a seeded thread happened to be told after it. */
+const UNREAD = `try { localStorage.setItem('pill.seen.threads', '{"base":0,"at":{}}'); } catch {}`;
+
+/** Waits for the seed to come to rest: every realistic thread's first turn told, and `thread`'s own (a lean one, which
+ * that line does not count). Until then rows sit under Working, and a thread may hold no changes yet. */
+async function settled(app, thread, { ms = 240_000, signal = null } = {}) {
+  const end = Date.now() + ms;
+  const told = () => {
+    const t = rows(app.hub, "thread").find((x) => x.id === thread);
+    return !!t?.last_turn && !t.turn;
+  };
+  while (!(app.demoLog().includes("realistic: settled") && told())) {
+    signal?.throwIfAborted();
+    if (Date.now() > end) throw new Error(`the seed did not settle in ${ms / 1000} s: ${app.demoLog().slice(-1500)}`);
+    await wait(500);
+  }
+}
+
+/** The app, seeded at production density and at rest, every thread unread, plus the code page. `signal`: a test's own
+ * (`openApp`'s). */
 export async function openSeeded({ signal = null } = {}) {
   const app = await openApp({ realistic: true, signal });
   const project = app.world.projects[0];
   // The lean seed's first thread: a turn's changes, three files (gateway/gateway.yaml among them).
   const thread = app.world.threads[0];
+  try {
+    await settled(app, thread, { signal });
+    // A new document: an address that differs by its hash alone (`at`) loads none, and the marks are read as one starts.
+    await app.send("Page.addScriptToEvaluateOnNewDocument", { source: UNREAD });
+    await app.run("window.__before = true");
+    await app.send("Page.reload");
+    await app.until(`!window.__before && typeof __pill !== 'undefined' && !!document.querySelector('.col')`, 30_000);
+  } catch (e) {
+    await app.close?.();
+    throw e;
+  }
   try {
     cmd(app.hub, "wiki.write", { project, slug: CODE_SLUG, title: "Code and words", summary: "Rolling back in 3 steps.", body: CODE_BODY, expected_version: 0, change_summary: "New doc" });
   } catch (e) {
@@ -113,11 +144,26 @@ export async function at(app, view, mode, hash) {
 
 export const setDir = (app, rtl) => app.run(`(${rtl ? "document.documentElement.dir = 'rtl'" : "document.documentElement.removeAttribute('dir')"}, true)`);
 
+/** What the thread's page holds instead of its changes, and what its machine answers when asked for them now. */
+const changesNow = (app, thread) =>
+  app
+    .run(`(async () => {
+      const t = __pill.the().row('thread', ${J(thread)});
+      const c = document.querySelector('.th .chg');
+      const asked = await Promise.race([
+        __pill.the().changes(${J(thread)}).then((g) => g.files.length + ' files', (e) => String(e?.message ?? e)),
+        new Promise((r) => setTimeout(() => r('no answer in 5 s'), 5000)),
+      ]);
+      return { turn: !!t?.turn, told: !!t?.last_turn, card: c?.querySelector('.chh')?.textContent ?? null, files: c?.querySelectorAll('.pzfl > .pz-d').length ?? 0, asked };
+    })()`)
+    .catch((e) => String(e?.message ?? e));
 /** A turn's changes with a review note on a changed line: its first file opened to its patch in diffs' shadow root. */
 const NOTE = "Check this range against the edge before 14 shards move.";
 async function openChanges(app, project, thread) {
   await app.run(`(__pill.drafts.note(${J(thread)}, ${J(NOTE)}, { path: "gateway/gateway.yaml", line: 4 }), __pill.go({ project: ${J(project)}, screen: { kind: "thread", id: ${J(thread)} } }), true)`);
-  await app.until(`document.querySelectorAll('.th .chg .pzfl > .pz-d').length === 3`, 20_000);
+  await app.until(`document.querySelectorAll('.th .chg .pzfl > .pz-d').length === 3`, 20_000).catch(async (e) => {
+    throw new Error(`${J(await changesNow(app, thread))} ${e.message}`);
+  });
   const row = `document.querySelector('.th .chg .pzfl > .pz-d:first-child')`;
   await app.run(`(() => { const b = ${row}.querySelector('.cfx'); if (b.getAttribute('aria-expanded') !== 'true') b.click(); return true; })()`);
   await app.until(`!!${row}.querySelector('diffs-container [data-annotation-slot] .pzn') && !!${row}.querySelector('diffs-container')?.shadowRoot?.querySelector('pre [data-code], pre[data-overflow] [data-line]')`, 20_000);
@@ -361,8 +407,7 @@ export async function runProbes({ only = null, signal = null } = {}) {
           await app.until(`!!document.querySelector(${J(s.ready)})`, 20_000).catch(() => said(`note: ${where}: ${s.ready} not seen`));
           if (s.open) await s.open(app);
           await wait(400);
-          // What it must read, waited for: the seed's threads are still being told as the first page opens, so their unread
-          // count comes later; the page is opened again between tries.
+          // What it must read, waited for: the seed is at rest and unread (`openSeeded`), so once drawn it stays.
           for (const m of s.must?.(view) ?? [])
             for (let i = 0; i < 5 && !(await app.until(`!!document.querySelector(${J(m)})`, 15_000).then(() => true, () => false)); i++) {
               await at(app, view, "ink", s.hash);

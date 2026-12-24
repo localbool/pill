@@ -210,6 +210,10 @@ test("--realistic goes in whole against a real hub, at production density, and s
     // Threads: sixty and more.
     const threads = rows(hub, "thread");
     assert.ok(threads.length >= 60, `threads: ${threads.length}`);
+    // No turn went to the Linux build box, whose place is off: nothing there tells one, so it would run for ever.
+    const box = rows(hub, "node").find((n) => n.name === "Linux build box")?.id;
+    assert.ok(box, "the Linux build box is paired");
+    assert.deepEqual(threads.filter((t) => t.node === box).map((t) => t.title), [], "threads on the Linux build box");
     const isOpen = (t) => t.state !== "archived";
     const top = (t) => !t.parent;
     // Home: past the fold, two pinned, one snoozed, three settled.

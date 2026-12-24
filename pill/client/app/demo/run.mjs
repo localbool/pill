@@ -998,6 +998,17 @@ if (world.rich || world.realistic) {
   const boxPlace = rows("place").find((p) => p.name === "Linux build box");
   if (boxPlace && boxPlace.state !== "off") cmd("place.update", { place: boxPlace.id, state: "off" }, true);
   const box = pairOnce("build-node.json", "Linux build box");
+  // Paired first, dialled in only once each turn being handed out has its machine: one the hub was already placing
+  // knows no box to keep off, and given to it (the idlest there) would run for ever with nothing told, as with the Home
+  // server above. A turn placed from here on knows its place is off.
+  const placing = new Set(rows("thread").filter((t) => t.state === "running" && !t.node).map((t) => t.id));
+  for (const end = Date.now() + 30_000; placing.size; await new Promise((r) => setTimeout(r, 100))) {
+    for (const t of rows("thread")) if (t.node || t.state !== "running") placing.delete(t.id);
+    if (placing.size && Date.now() > end) {
+      console.error(`node: ${placing.size} turn(s) had no machine 30 s after the Linux build box was paired; starting it anyway`);
+      break;
+    }
+  }
   // stdin stays an open pipe: the stand-in node leaves the hub when its stdin closes, as the Home server does above.
   const build = spawn(NODE, ["--hub", addr("nodes.addr"), "--node", box.node, "--key", box.key, "--carries", JSON.stringify({ harnesses: [{ name: "claude-code", installed: true, version: "1" }, { name: "codex", installed: true, version: "1" }] }), "--os", "Ubuntu 24.04", "--microvm", JSON.stringify(NO_KVM)], { stdio: ["pipe", "ignore", "ignore"] });
   build.on("exit", (code, signal) => !stopping && console.error(`node: Linux build box stopped (${signal ?? code})`));
