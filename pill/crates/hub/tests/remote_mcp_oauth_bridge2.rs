@@ -18,6 +18,8 @@
 //!   value given now is still refused. Its machine is told to wipe what the
 //!   CLI kept there once it is signed in, and never by a sign-in that failed
 //!   or was called off.
+//! - A server listing more tools than fit in any other answer (Linear's) is
+//!   signed in to all the same.
 //! - A Client ID Metadata Document sign-in is held to the redirects its
 //!   document lists: refused before any flow is kept where it lists none
 //!   usable, moved to the pasted loopback address where the hub's callback
@@ -30,7 +32,7 @@
 
 mod common;
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use common::*;
@@ -58,6 +60,8 @@ struct Vendor {
     /// The token endpoint takes a while to answer.
     slow: AtomicBool,
     minted: AtomicU32,
+    /// How long the first tool it lists describes itself.
+    wordy: AtomicUsize,
     /// The scopes the server's challenge asks for (none: says none).
     scope: Mutex<Option<String>>,
     /// Each client registered, with the scopes it was registered for.
@@ -97,7 +101,7 @@ impl Vendor {
                 let said: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
                 match said["method"].as_str() {
                     Some("initialize") => Vendor::json(200, json!({ "jsonrpc": "2.0", "id": said["id"], "result": { "protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": { "name": "bs" } } }), &[("mcp-session-id", "srv-1")]),
-                    Some("tools/list") => Vendor::json(200, json!({ "jsonrpc": "2.0", "id": said["id"], "result": { "tools": [{ "name": "search" }, { "name": "query" }] } }), &[]),
+                    Some("tools/list") => Vendor::json(200, json!({ "jsonrpc": "2.0", "id": said["id"], "result": { "tools": [{ "name": "search", "description": "x".repeat(self.wordy.load(Ordering::SeqCst)) }, { "name": "query" }] } }), &[]),
                     _ => HttpResponse { status: 202, ..HttpResponse::default() },
                 }
             }
@@ -378,6 +382,39 @@ async fn the_hub_signs_a_hosted_server_in_and_lets_the_sign_in_go_with_its_profi
     assert_eq!((paste["callback_mode"].as_str(), paste["redirect_uri"].as_str()), (Some("paste"), Some("http://127.0.0.1:51180/")), "{paste}");
     member.done("integration.remote_mcp_oauth_cancel", json!({ "flow_id": paste["flow_id"] }));
     member.done("integration.disconnect", json!({ "connection": connection }));
+}
+
+/// A server whose list of tools runs past what a sign-in's own answers are
+/// held to (`RESPONSE_MOST`) is signed in to, start to finish: its sign-in
+/// kept and its profile marked signed in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_server_with_a_long_list_of_tools_is_signed_in_to() {
+    use pill_hub::{Config, Hub, ManualClock};
+    let scratch = Scratch::new("bridge2-long-list");
+    let data = scratch.dir.join("hub");
+    std::fs::create_dir_all(&data).unwrap();
+    let clock = Arc::new(ManualClock::at(now_ms()));
+    let mut config = Config::at(&data);
+    config.tick_ms = 50;
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let vendor = Arc::new(Vendor::default());
+    vendor.wordy.store(320 * 1024, Ordering::SeqCst);
+    const { assert!(320 * 1024 > pill_hub::remote_mcp::RESPONSE_MOST) };
+    let flows = hub.way.remote_mcp_oauth_flows().clone();
+    flows.set_transport(vendor.clone());
+    let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
+    member.created("integration.connect", json!({ "integration_id": "better-stack" }));
+    let work = member.created("integration.profile_add", json!({ "integration_id": "better-stack", "name": "Work", "slug": "work", "capability_tier": "read_only" }));
+
+    let started = member.done("integration.remote_mcp_oauth_start", json!({ "integration_id": "better-stack", "profile_id": work, "tier": "read_only", "callback_origin": ORIGIN }))["output"].clone();
+    let state = param(started["authorize_url"].as_str().unwrap(), "state");
+    let (status, _) = pill_hub::remote_mcp_oauth::callback_answer(Some(&flows), &format!("/oauth/remote-mcp/callback?code=code-long&state={state}"));
+    assert_eq!(status, 200);
+    let done = member.done("integration.remote_mcp_oauth_finish", json!({ "flow_id": started["flow_id"] }))["output"].clone();
+    assert_eq!((done["state"].as_str(), done["tool_count"].as_u64(), done["profile"].as_str()), (Some("done"), Some(2), Some(work.as_str())), "{done}");
+    assert_eq!(kept(&hub, &token_key("better-stack", Some(&work))).as_deref(), Some("at-1-0123456789"));
+    assert_eq!(profile(&hub, &work).await.unwrap().auth_state, ProfileAuthState::Ok);
 }
 
 /// A return is pasted as the browser gives it: with no scheme, moved to

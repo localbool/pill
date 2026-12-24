@@ -13,12 +13,13 @@
 //!   words or the server out of reach say nothing sure of the key: it is
 //!   kept and the profile is never signed out.
 //! - Cleared, the key is gone.
+//! - A server listing more tools than fit in any other answer passes too.
 //!
 //! Run with `cargo test -p pill-hub --test remote_mcp_api_key`.
 
 mod common;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -39,11 +40,13 @@ const TOOLS: [&str; 7] = ["run_session", "send_task", "get_session", "get_sessio
 /// its tools for anyone, and takes a key only on a call (`401` without the
 /// one it knows). `down`: every request answered `503`. `call`: how a call
 /// with the key it knows is answered. `on_refusal`: run once as it refuses
-/// a key, before it answers (another key kept meanwhile).
+/// a key, before it answers (another key kept meanwhile). `wordy`: how long
+/// each tool it lists describes itself.
 #[derive(Default)]
 struct Server {
     seen: Mutex<Vec<HttpRequest>>,
     down: AtomicBool,
+    wordy: AtomicUsize,
     call: Mutex<Call>,
     on_refusal: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
@@ -76,7 +79,7 @@ impl Server {
         let result = match message["method"].as_str() {
             Some("initialize") => json!({ "protocolVersion": "2024-11-05", "capabilities": { "tools": {} }, "serverInfo": { "name": "browser-use-v3-agent", "version": "3.0.0" } }),
             Some("tools/list") => {
-                let tools: Vec<Value> = TOOLS.iter().map(|name| json!({ "name": name, "inputSchema": { "type": "object" } })).collect();
+                let tools: Vec<Value> = TOOLS.iter().map(|name| json!({ "name": name, "description": "x".repeat(self.wordy.load(Ordering::SeqCst)), "inputSchema": { "type": "object" } })).collect();
                 json!({ "tools": tools })
             }
             Some("tools/call") if request.header("authorization") != Some(&format!("Bearer {GOOD}")) => {
@@ -253,4 +256,32 @@ async fn a_hosted_servers_api_key_is_kept_and_tested_by_the_hub_and_never_sent_t
     let refused = member.cmd("integration.profile_secret_set", json!({ "integration_id": "browser-use-cloud", "profile_id": work, "secrets": { "api_key": GOOD } })).unwrap_err();
     assert!(refused.to_string().contains("no profile"), "{refused}");
     assert!(server.seen.lock().unwrap().iter().all(|request| request.header("x-browser-use-api-key").is_none()), "in its one header alone");
+}
+
+/// A key's test passes against a server whose list of tools runs past what
+/// a sign-in's own answers are held to (`RESPONSE_MOST`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_key_is_tested_against_a_server_with_a_long_list_of_tools() {
+    use pill_hub::{Config, Hub, ManualClock};
+    let scratch = Scratch::new("remote-mcp-api-key-long");
+    let data = scratch.dir.join("hub");
+    std::fs::create_dir_all(&data).unwrap();
+    let clock = Arc::new(ManualClock::at(now_ms()));
+    let mut config = Config::at(&data);
+    config.tick_ms = 50;
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let server = Arc::new(Server::default());
+    server.wordy.store(48 * 1024, Ordering::SeqCst);
+    const { assert!(TOOLS.len() * 48 * 1024 > pill_hub::remote_mcp::RESPONSE_MOST) };
+    hub.way.remote_mcp_oauth_flows().set_transport(server.clone());
+    let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
+    member.done("integration.connect", json!({ "integration_id": "browser-use-cloud" }));
+    let work = member.created("integration.profile_add", json!({ "integration_id": "browser-use-cloud", "name": "Work", "slug": "work", "capability_tier": "read_only" }));
+    member.done("integration.profile_secret_set", json!({ "integration_id": "browser-use-cloud", "profile_id": work, "secrets": { "api_key": GOOD } }));
+    let tested = member.done("integration.profile_test", json!({ "integration_id": "browser-use-cloud", "profile_id": work }));
+    assert_eq!((tested["output"]["ok"].as_bool(), tested["output"]["summary"].as_str()), (Some(true), Some("Browser Use Cloud took the key and listed 7 tools")), "{tested}");
+    assert_eq!(server.calls(), vec!["list_browser_profiles".to_owned()], "proved by its one read-only check");
+    assert_eq!(kept(&hub, &token_key("browser-use-cloud", Some(&work))).as_deref(), Some(GOOD));
+    assert_eq!(profile(&hub, &work).await.auth_state, ProfileAuthState::Ok);
 }

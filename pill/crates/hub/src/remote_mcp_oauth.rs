@@ -74,7 +74,7 @@ use serde_json::{json, Value};
 use crate::integrations::{Entry, RemoteMcpAuth};
 use crate::remote_mcp::{
     discover, exchange_code, mcp_delete, mcp_post, percent_decode, plan_client, register_client, scopes_to_request, scrub_text, start_authorization_with_params, verify_token_audience, AuthorizationStart, ClientPlan, GrantedScope, HyperTransport, KeptGrant, McpAuth,
-    RemoteMcpTokenStore, RemoteMcpTokens, SharedTransport, TokenClient, Tokens, Transport, CLIENT_NAME, PROBE_PROTOCOL_VERSION, RESPONSE_MOST,
+    RemoteMcpTokenStore, RemoteMcpTokens, SharedTransport, TokenClient, Tokens, Transport, CLIENT_NAME, PROBE_PROTOCOL_VERSION,
 };
 use crate::way_in::WayIn;
 
@@ -95,8 +95,10 @@ const RETURNED_MOST: usize = 16 * 1024;
 const VALUE_MOST: usize = 8 * 1024;
 /// The most pages of tools the sign-in's check reads.
 const PROBE_PAGES_MOST: usize = 8;
-/// What the sign-in's check reads of one answer at most.
-const PROBE_MOST: usize = RESPONSE_MOST;
+/// What the sign-in's check reads of one answer at most: as much as a
+/// proxied call's, so a server whose tools can be called can be signed in to
+/// (a long list of them runs past [`crate::remote_mcp::RESPONSE_MOST`]).
+const PROBE_MOST: usize = pill_proto::MCP_PROXY_REPLY_MOST;
 /// The longest a finish may take, from the trade to the profile marked:
 /// past it the flow is let go, whatever its task is doing.
 pub const FINISH_WITHIN: Duration = Duration::from_secs(120);
@@ -236,6 +238,9 @@ pub struct RemoteMcpOauthRegistry {
     /// The same, for a call that may take its server longer
     /// ([`crate::integrations::oauth_broker::BROKER_WITHIN`]).
     patient: OnceLock<SharedTransport>,
+    /// The same, for a server's own answers as a sign-in's check reads them
+    /// (up to [`PROBE_MOST`]).
+    probe: OnceLock<SharedTransport>,
     /// A program's own sign-ins the hub runs (`oauth_pkce` with a
     /// `token_env`): their flows, through these same commands and callback
     /// ([`crate::integrations::oauth_pkce`]).
@@ -256,7 +261,16 @@ impl RemoteMcpOauthRegistry {
     /// How hosted servers are reached (tests): the first set stays.
     pub fn set_transport(&self, transport: Arc<dyn crate::remote_mcp::DynTransport>) {
         let _ = self.patient.set(SharedTransport(transport.clone()));
+        let _ = self.probe.set(SharedTransport(transport.clone()));
         let _ = self.transport.set(SharedTransport(transport));
+    }
+
+    /// [`Self::set_transport`], what a check calls a server through
+    /// ([`Self::probe_transport`]) told apart from the rest.
+    #[cfg(test)]
+    pub(crate) fn set_transports_apart(&self, transport: Arc<dyn crate::remote_mcp::DynTransport>, probe: Arc<dyn crate::remote_mcp::DynTransport>) {
+        let _ = self.probe.set(SharedTransport(probe));
+        self.set_transport(transport);
     }
 
     /// [`Self::transport`], waiting as long as a sign-in broker may take.
@@ -267,6 +281,18 @@ impl RemoteMcpOauthRegistry {
         let made = HyperTransport::public(trusted)?.with_within(crate::integrations::oauth_broker::BROKER_WITHIN);
         let _ = self.patient.set(SharedTransport(Arc::new(made)));
         self.patient.get().cloned().ok_or_else(|| "no HTTPS client for the sign-in broker".to_owned())
+    }
+
+    /// [`Self::transport`], reading answers of up to [`PROBE_MOST`]: what a
+    /// check calls an MCP server through ([`probe_session`]), never a
+    /// sign-in's metadata or tokens.
+    pub(crate) fn probe_transport(&self, trusted: &[PathBuf]) -> Result<SharedTransport, String> {
+        if let Some(transport) = self.probe.get() {
+            return Ok(transport.clone());
+        }
+        let made = HyperTransport::public(trusted)?.with_response_most(PROBE_MOST);
+        let _ = self.probe.set(SharedTransport(Arc::new(made)));
+        self.probe.get().cloned().ok_or_else(|| "no HTTPS client for hosted MCP servers".to_owned())
     }
 
     pub(crate) fn transport(&self, trusted: &[PathBuf]) -> Result<SharedTransport, String> {
@@ -1193,7 +1219,10 @@ async fn trade(way: &WayIn, flow: &Flow, returned: &str) -> Result<Traded, Rejec
     let mut hidden: Vec<String> = flow.token_client.client_secret.iter().cloned().collect();
     let code = crate::remote_mcp::code_from_redirect(returned, &flow.start, &flow.issuer).map_err(|why| failed(why, &hidden))?;
     hidden.push(code.clone());
+    // Both made before the code is traded: a code is good once, so nothing
+    // that can fail here may come after it.
     let transport = way.remote_mcp_oauth.transport(&way.trusted).map_err(|why| Rejected::Failed { error: why })?;
+    let probe_transport = way.remote_mcp_oauth.probe_transport(&way.trusted).map_err(|why| Rejected::Failed { error: why })?;
     let tokens: Tokens = exchange_code(&transport, &flow.token_client, &code, &flow.start.verifier, &flow.start.redirect_uri, &flow.start.resource).await.map_err(|why| failed(why, &hidden))?;
     hidden.extend([Some(tokens.access_token.clone()), tokens.refresh_token.clone()].into_iter().flatten());
     verify_token_audience(&tokens.access_token, &flow.start.resource, &flow.issuer, &flow.token_client.token_audiences).map_err(|why| failed(why, &hidden))?;
@@ -1220,12 +1249,12 @@ async fn trade(way: &WayIn, flow: &Flow, returned: &str) -> Result<Traded, Rejec
     };
     // The server called with the new sign-in before anything is kept: one
     // it will not take is never kept, and one kept before is left as it is.
-    let mut tool_count = probe_tools(&transport, &flow.mcp_url, &kept.access_token).await.map_err(|why| failed(format!("{} did not take the new sign-in: {why}", flow.integration_id), &hidden))?;
+    let mut tool_count = probe_tools(&probe_transport, &flow.mcp_url, &kept.access_token).await.map_err(|why| failed(format!("{} did not take the new sign-in: {why}", flow.integration_id), &hidden))?;
     // A bundle's other servers counted where they answer, all at once and
     // each within its own bound: one the account has not turned on (an API
     // not enabled), or one that stalls, leaves the rest usable and never
     // holds the sign-in past FINISH_WITHIN.
-    tool_count = tool_count.saturating_add(probe_bundle(&transport, &flow.bundle_urls, &kept.access_token, BUNDLE_PROBE_WITHIN).await);
+    tool_count = tool_count.saturating_add(probe_bundle(&probe_transport, &flow.bundle_urls, &kept.access_token, BUNDLE_PROBE_WITHIN).await);
     Ok(Traded { kept, tool_count, hidden })
 }
 
@@ -1664,9 +1693,9 @@ pub(crate) fn waiting_for_tests(state: &str) -> RemoteMcpOauthRegistry {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use crate::remote_mcp::{start_authorization, AuthorizationServer};
+    use crate::remote_mcp::{start_authorization, AuthorizationServer, RESPONSE_MOST};
 
     pub(super) const OWNER: &str = "mem_01ARZ3NDEKTSV4RRFFQ69G5F01";
     const OTHER: &str = "mem_01ARZ3NDEKTSV4RRFFQ69G5F02";
@@ -1762,6 +1791,153 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(2), "the stalled ones waited on together, not one after another: {:?}", started.elapsed());
         assert_eq!(probe_bundle(&BundleServers, &[], "at-1", Duration::from_millis(300)).await, 0);
         assert!(BUNDLE_PROBE_WITHIN.saturating_mul(2) < FINISH_WITHIN);
+    }
+
+    /// A hosted server and its token endpoint, its answers held to `most`
+    /// bytes as [`HyperTransport`] holds them: a list of tools `list` bytes
+    /// long (at least), as JSON or as an event stream. What each request
+    /// was for is kept.
+    pub(crate) struct Listing {
+        most: usize,
+        list: usize,
+        stream: bool,
+        seen: Mutex<Vec<String>>,
+    }
+
+    impl Listing {
+        pub(crate) fn new(most: usize, list: usize, stream: bool) -> Arc<Listing> {
+            Arc::new(Listing { most, list, stream, seen: Mutex::default() })
+        }
+
+        pub(crate) fn seen(&self) -> Vec<String> {
+            self.seen.lock().unwrap().clone()
+        }
+    }
+
+    impl crate::remote_mcp::Transport for Listing {
+        async fn send(&self, request: crate::remote_mcp::HttpRequest) -> Result<crate::remote_mcp::HttpResponse, String> {
+            let message: Value = serde_json::from_slice(&request.body).unwrap_or_default();
+            let token = request.url.ends_with("/token");
+            self.seen.lock().unwrap().push(if token { "token".to_owned() } else { message["method"].as_str().unwrap_or(request.method).to_owned() });
+            let result = match message["method"].as_str() {
+                Some("initialize") => json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": { "name": "long" } }),
+                Some("tools/list") => json!({ "tools": [{ "name": "a", "description": "x".repeat(self.list) }, { "name": "b" }] }),
+                _ if token => Value::Null,
+                _ => return Ok(crate::remote_mcp::HttpResponse { status: 202, ..Default::default() }),
+            };
+            let said = if token { json!({ "access_token": "at-1", "token_type": "Bearer", "scope": "read" }) } else { json!({ "jsonrpc": "2.0", "id": message["id"], "result": result }) };
+            let (kind, body) = if self.stream && !token { ("text/event-stream", format!("event: message\ndata: {said}\n\n")) } else { ("application/json", said.to_string()) };
+            if body.len() > self.most {
+                return Err(crate::remote_mcp::failure::too_long(&request.url, self.most));
+            }
+            Ok(crate::remote_mcp::HttpResponse { status: 200, headers: vec![("content-type".into(), kind.into())], body: body.into_bytes() })
+        }
+    }
+
+    /// A list of tools past what any other answer is read to.
+    pub(crate) const LONG_LIST: usize = 300 * 1024;
+
+    /// The hub's own clients: a check reads as much as a proxied call does,
+    /// a sign-in's metadata and tokens no more than they ever did.
+    #[test]
+    fn a_check_reads_as_much_as_a_proxied_call_and_a_sign_in_no_more_than_before() {
+        let registry = RemoteMcpOauthRegistry::default();
+        // Twice: as made, and as kept.
+        for _ in 0..2 {
+            assert_eq!(registry.probe_transport(&[]).unwrap().response_most(), Some(pill_proto::MCP_PROXY_REPLY_MOST));
+            assert_eq!(registry.transport(&[]).unwrap().response_most(), Some(RESPONSE_MOST));
+            assert_eq!(registry.patient_transport(&[]).unwrap().response_most(), Some(RESPONSE_MOST));
+        }
+        assert_eq!((PROBE_MOST, RESPONSE_MOST), (8 * 1024 * 1024, 256 * 1024));
+    }
+
+    /// A server listing more than [`RESPONSE_MOST`] of tools (Linear's) is
+    /// checked, answering in JSON or as an event stream; one past a proxied
+    /// call's bound is refused as too long, by the check itself where its
+    /// transport reads more.
+    #[tokio::test]
+    async fn a_check_takes_a_long_list_of_tools_and_refuses_one_past_its_bound() {
+        use crate::remote_mcp::{failure, PostFailure};
+        let url = "https://mcp.example.com/mcp";
+        const { assert!(LONG_LIST > RESPONSE_MOST) };
+        for stream in [false, true] {
+            assert_eq!(probe_tools(&*Listing::new(usize::MAX, LONG_LIST, stream), url, "at-1").await, Ok(2), "stream: {stream}");
+            let tools = probe_session(&*Listing::new(usize::MAX, LONG_LIST, stream), url, None, None).await.unwrap();
+            assert_eq!(tools[0]["description"].as_str().map(str::len), Some(LONG_LIST), "read whole, stream: {stream}");
+            let why = probe_session(&*Listing::new(usize::MAX, PROBE_MOST, stream), url, None, None).await.unwrap_err();
+            assert_eq!(why, failure::too_long(url, pill_proto::MCP_PROXY_REPLY_MOST), "stream: {stream}");
+            assert_eq!(PostFailure::of(&why), PostFailure::Body);
+        }
+        // To the byte: a body of the bound is read, one more is refused.
+        for (len, taken) in [(PROBE_MOST, true), (PROBE_MOST + 1, false)] {
+            let posted = mcp_post(&Padded(len), url, None, None, None, &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), PROBE_MOST).await;
+            assert_eq!(posted.is_ok(), taken, "{len} bytes: {:?}", posted.err());
+        }
+    }
+
+    /// Answers with a JSON body of exactly this many bytes.
+    struct Padded(usize);
+
+    impl crate::remote_mcp::Transport for Padded {
+        async fn send(&self, _request: crate::remote_mcp::HttpRequest) -> Result<crate::remote_mcp::HttpResponse, String> {
+            let mut body = json!({ "jsonrpc": "2.0", "id": 1, "result": {} }).to_string().into_bytes();
+            body.resize(self.0, b' ');
+            Ok(crate::remote_mcp::HttpResponse { status: 200, headers: vec![("content-type".into(), "application/json".into())], body })
+        }
+    }
+
+    /// A hub of its own, its gateway's settings (where any) `settings`.
+    pub(crate) async fn a_hub(name: &str, settings: Option<Value>) -> (PathBuf, crate::Hub, Actor) {
+        let dir = crate::nodes::door_tests::scratch(name);
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let mut config = crate::Config::at(&dir);
+        if let Some(settings) = settings {
+            let path = dir.join("gateway-settings.json");
+            std::fs::write(&path, settings.to_string()).unwrap();
+            config.gateway_settings = Some(path);
+        }
+        let member = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        (dir, crate::Hub::start(config, clock).await.unwrap(), Actor::Member { member })
+    }
+
+    fn returned(flow: &Flow) -> String {
+        format!("{}?code=code-1&state={}", flow.start.redirect_uri, flow.start.state)
+    }
+
+    /// A finish trades its code through the client held to
+    /// [`RESPONSE_MOST`], and calls the server and its bundle's others
+    /// through the one that reads their long lists.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_finish_trades_through_one_client_and_checks_through_the_other() {
+        let (dir, hub, _) = a_hub("mcp-trade-clients", None).await;
+        let (tokens, probe) = (Listing::new(RESPONSE_MOST, LONG_LIST, false), Listing::new(PROBE_MOST, LONG_LIST, false));
+        hub.way.remote_mcp_oauth.set_transports_apart(tokens.clone(), probe.clone());
+        let mut flow = flow(OWNER, "state-trade-0123456789");
+        flow.bundle_urls = vec!["https://drive.example.com/mcp".into()];
+        let traded = trade(&hub.way, &flow, &returned(&flow)).await.map_err(|why| why.to_string()).unwrap();
+        assert_eq!(traded.tool_count, 4, "two of the server's, two of its bundle's other");
+        assert_eq!(traded.kept.access_token, "at-1");
+        assert_eq!(tokens.seen(), ["token"], "the trade alone");
+        let probed = probe.seen();
+        assert_eq!(probed.iter().filter(|what| *what == "tools/list").count(), 2, "{probed:?}");
+        assert!(!probed.iter().any(|what| what == "token"), "{probed:?}");
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Where no client can be made to check the server with, the finish
+    /// fails before its code (good once) is traded.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_code_is_never_traded_where_the_server_cannot_be_checked() {
+        let (dir, hub, _) = a_hub("mcp-trade-no-client", Some(json!({ "trusted_certificates": ["/no/such/certificates.pem"] }))).await;
+        let tokens = Listing::new(RESPONSE_MOST, 0, false);
+        let _ = hub.way.remote_mcp_oauth.transport.set(SharedTransport(tokens.clone()));
+        let flow = flow(OWNER, "state-spare-0123456789");
+        let Err(why) = trade(&hub.way, &flow, &returned(&flow)).await else { panic!("finished with no client to check with") };
+        assert!(why.to_string().contains("cannot read the certificates"), "{why}");
+        assert!(tokens.seen().is_empty(), "the code was traded: {:?}", tokens.seen());
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn server() -> AuthorizationServer {

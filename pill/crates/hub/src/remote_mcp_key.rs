@@ -316,7 +316,7 @@ async fn tested(way: &WayIn, target: &KeyTarget) -> Tested {
     if !kept.signed_in_for(&url) {
         return Tested::NotKept(KEPT_ELSEWHERE.into());
     }
-    let transport = match way.remote_mcp_oauth.transport(&way.trusted) {
+    let transport = match way.remote_mcp_oauth.probe_transport(&way.trusted) {
         Ok(transport) => transport,
         Err(why) => return Tested::Unreachable(why),
     };
@@ -399,6 +399,30 @@ mod tests {
         for other in [crate::remote_mcp::failure::answered(at, 404), crate::remote_mcp::failure::answered(at, 503), format!("{at} answered 4013"), format!("{at} answered 401 later"), "it did not open a session".to_owned()] {
             assert!(!judge(&other) && !forbidden(&other), "{other}");
         }
+    }
+
+    /// A key's test calls its server through the client that reads a long
+    /// list of tools, never the one held to a sign-in's short answers.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_keys_test_reads_a_long_list_of_tools() {
+        use crate::remote_mcp::RESPONSE_MOST;
+        use crate::remote_mcp_oauth::tests::{a_hub, Listing, LONG_LIST};
+        let (dir, hub, owner) = a_hub("mcp-key-client", None).await;
+        let (tokens, probe) = (Listing::new(RESPONSE_MOST, LONG_LIST, false), Listing::new(pill_proto::MCP_PROXY_REPLY_MOST, LONG_LIST, false));
+        hub.way.remote_mcp_oauth.set_transports_apart(tokens.clone(), probe.clone());
+        let send = |name: &'static str, args: Value| hub.way.send(owner.clone(), None, name, args, vec![]);
+        send("integration.connect", json!({ "integration_id": "browser-use-cloud" })).await.expect("connected");
+        send("integration.profile_add", json!({ "integration_id": "browser-use-cloud", "name": "Work", "slug": "work", "capability_tier": "read_only" })).await.expect("added");
+        let named = json!({ "integration_id": "browser-use-cloud", "profile_id": "work", "secrets": { "api_key": "bu_0123456789abcdef" } });
+        setup(&hub.way, &owner, SECRET_SET_COMMAND, &named).await.expect("kept").expect("the hub's own");
+        let mut target = key_target(&hub.way, &named).await.unwrap().expect("a hosted server's key");
+        // Its list alone: the check's one call is proved elsewhere.
+        target.key.test_tool = None;
+        assert_eq!(tested(&hub.way, &target).await, Tested::Passed(2));
+        assert!(tokens.seen().is_empty(), "{:?}", tokens.seen());
+        assert!(probe.seen().iter().any(|what| what == "tools/list"), "{:?}", probe.seen());
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

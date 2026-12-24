@@ -54,7 +54,8 @@
 //!
 //! No redirect is ever followed (a 3xx is an error: a token or code never
 //! crosses to another origin), every answer is read to at most
-//! [`RESPONSE_MOST`] bytes, and no error repeats a secret, a code, a
+//! [`RESPONSE_MOST`] bytes (an MCP message's to what its caller allows:
+//! [`pill_proto::MCP_PROXY_REPLY_MOST`]), and no error repeats a secret, a code, a
 //! verifier or a token.
 //!
 //! **Tools.** What a server lists is never trusted as is:
@@ -181,6 +182,12 @@ pub trait Transport {
             Ok((response, whole_as_chunks(body)))
         }
     }
+
+    /// The most bytes of an answer it reads, where it holds one to any.
+    #[cfg(test)]
+    fn response_most(&self) -> Option<usize> {
+        None
+    }
 }
 
 /// An answer's body as it comes, piece by piece; an error ends it (broken
@@ -265,8 +272,8 @@ impl HyperTransport {
     }
 
     /// The same, reading answers of up to `most` bytes (a document's
-    /// export, `crate::deliverable_providers::google_workspace`) rather than
-    /// [`RESPONSE_MOST`].
+    /// export, `crate::deliverable_providers::google_workspace`; an MCP
+    /// server's tools) rather than [`RESPONSE_MOST`].
     pub fn with_response_most(mut self, most: usize) -> HyperTransport {
         self.most = most;
         self
@@ -461,7 +468,14 @@ where
     let response = send_on(io, request, host, path, at).await?;
     let status = response.status().as_u16();
     let headers = response.headers().iter().filter_map(|(name, value)| value.to_str().ok().map(|value| (name.as_str().to_owned(), value.to_owned()))).collect();
-    let body = Limited::new(response.into_body(), most).collect().await.map_err(|_| format!("{}, or it was longer than {most} bytes", failure::broke_off(at)))?.to_bytes().to_vec();
+    // Too long is the server's answer, the same if asked again; broken off is
+    // the connection's, and may be asked once more ([`PostFailure`]).
+    let body = Limited::new(response.into_body(), most)
+        .collect()
+        .await
+        .map_err(|err| if err.is::<http_body_util::LengthLimitError>() { failure::too_long(at, most) } else { failure::broke_off(at) })?
+        .to_bytes()
+        .to_vec();
     Ok(HttpResponse { status, headers, body })
 }
 
@@ -549,6 +563,11 @@ impl Transport for HyperTransport {
             exchange_open(tls, request, &authority, &path, self.most, &at, deadline).await
         };
         tokio::time::timeout_at(deadline, opened).await.map_err(|_| failure::not_answered_within(&at, self.within))?
+    }
+
+    #[cfg(test)]
+    fn response_most(&self) -> Option<usize> {
+        Some(self.most)
     }
 }
 
@@ -2225,6 +2244,8 @@ pub type TransportFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>>
 pub trait DynTransport: Send + Sync {
     fn send_boxed(&self, request: HttpRequest) -> TransportFuture<'_, HttpResponse>;
     fn open_boxed(&self, request: HttpRequest) -> TransportFuture<'_, (HttpResponse, BodyChunks)>;
+    #[cfg(test)]
+    fn response_most_boxed(&self) -> Option<usize>;
 }
 
 impl<T: Transport + Send + Sync> DynTransport for T {
@@ -2234,6 +2255,11 @@ impl<T: Transport + Send + Sync> DynTransport for T {
 
     fn open_boxed(&self, request: HttpRequest) -> TransportFuture<'_, (HttpResponse, BodyChunks)> {
         Box::pin(self.open(request))
+    }
+
+    #[cfg(test)]
+    fn response_most_boxed(&self) -> Option<usize> {
+        self.response_most()
     }
 }
 
@@ -2252,6 +2278,11 @@ impl Transport for SharedTransport {
         Self: Sync,
     {
         self.0.open_boxed(request)
+    }
+
+    #[cfg(test)]
+    fn response_most(&self) -> Option<usize> {
+        self.0.response_most_boxed()
     }
 }
 
@@ -4249,7 +4280,6 @@ mod tests {
             (failure::too_long(at, 1024), PostFailure::Body),
             (failure::not_json(at), PostFailure::Body),
             (failure::broke_off(at), PostFailure::Transport),
-            (format!("{}, or it was longer than 1024 bytes", failure::broke_off(at)), PostFailure::Transport),
         ];
         for (why, class) in written {
             assert_eq!(PostFailure::of(&why), class, "{why}");
@@ -4322,10 +4352,67 @@ mod tests {
         assert!(no_redirect(&moved, "x").is_err());
         let tcp = tokio::net::TcpStream::connect(local).await.unwrap();
         let big = exchange(tcp, HttpRequest::get("https://mcp.example.com/big"), "mcp.example.com", "/big", RESPONSE_MOST, "x").await;
-        assert!(big.unwrap_err().contains("longer than"));
+        let why = big.unwrap_err();
+        assert_eq!(why, failure::too_long("x", RESPONSE_MOST));
+        assert!(why.contains(failure::TOO_LONG) && !why.contains(failure::BROKE_OFF), "{why}");
+        assert_eq!(PostFailure::of(&why), PostFailure::Body);
+        assert!(!PostFailure::of(&why).retryable(), "as long if asked again");
         let heads = served.await.unwrap();
         assert!(heads[0].starts_with("GET /meta?x=1 HTTP/1.1\r\n"), "{}", heads[0]);
         assert!(heads[0].to_ascii_lowercase().contains("host: mcp.example.com\r\n"), "{}", heads[0]);
+    }
+
+    /// One exchange, answers held to `most`, with a local server that says
+    /// `reply` and closes.
+    async fn exchanged(reply: String, most: usize) -> Result<HttpResponse, String> {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let local = listener.local_addr().unwrap();
+        let served = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            // The request read whole first: closing with any of it unread
+            // would reset the connection under the answer.
+            read_http(&mut socket).await;
+            // The client stops reading past its cap: a broken pipe here is expected.
+            let _ = socket.write_all(reply.as_bytes()).await;
+            let _ = socket.shutdown().await;
+        });
+        let tcp = tokio::net::TcpStream::connect(local).await.unwrap();
+        let answer = exchange(tcp, HttpRequest::get("https://mcp.example.com/mcp"), "mcp.example.com", "/mcp", most, "x").await;
+        served.await.unwrap();
+        answer
+    }
+
+    /// An answer past [`RESPONSE_MOST`] is read whole where its caller allows
+    /// a proxied frame's size, and where not is refused as too long, never
+    /// as a connection that broke off: whether its length is said first or
+    /// it comes in chunks.
+    #[tokio::test]
+    async fn an_exchange_reads_as_much_as_its_caller_allows() {
+        let long = "x".repeat(300 * 1024);
+        assert!(long.len() > RESPONSE_MOST && long.len() < pill_proto::MCP_PROXY_REPLY_MOST);
+        for reply in [
+            format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{long}", long.len()),
+            format!("HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n{:x}\r\n{long}\r\n0\r\n\r\n", long.len()),
+        ] {
+            let read = exchanged(reply.clone(), pill_proto::MCP_PROXY_REPLY_MOST).await.unwrap();
+            assert_eq!((read.status, read.body.len()), (200, long.len()));
+            let why = exchanged(reply, RESPONSE_MOST).await.unwrap_err();
+            assert_eq!(why, failure::too_long("x", RESPONSE_MOST));
+            assert_eq!(PostFailure::of(&why), PostFailure::Body);
+            assert!(!PostFailure::of(&why).retryable());
+        }
+    }
+
+    /// A connection that goes away mid-answer is said to have broken off,
+    /// never to be too long: a list that met it is asked for once more.
+    #[tokio::test]
+    async fn an_exchange_broken_off_is_never_called_too_long() {
+        let why = exchanged("HTTP/1.1 200 OK\r\ncontent-length: 1024\r\n\r\n{\"jsonrpc\":".to_owned(), RESPONSE_MOST).await.unwrap_err();
+        assert_eq!(why, failure::broke_off("x"));
+        assert!(!why.contains(failure::TOO_LONG) && !why.contains("longer than"), "{why}");
+        assert_eq!(PostFailure::of(&why), PostFailure::Transport);
+        assert!(PostFailure::of(&why).retryable());
     }
 
     #[test]
