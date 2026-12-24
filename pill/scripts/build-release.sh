@@ -621,7 +621,12 @@ for t in "${targets[@]}"; do
       exit 1
     fi
   done
-  (cd "$pill" && cargo build --release --locked --target "$t" --workspace --bins --manifest-path "$src/pill/Cargo.toml")
+  # Build all non-hub workspace binaries and pill-hub library dependencies first
+  # in parallel, then compile pill-hub alone (-j 1) so its single-CGU release
+  # build never competes with pill-coalition for 16 GB Linux runner RAM.
+  (cd "$pill" && cargo build --release --locked --target "$t" --workspace --exclude pill-hub --bins --manifest-path "$src/pill/Cargo.toml")
+  (cd "$pill" && cargo build --release --locked --target "$t" -p pill-record -p pill-sync -p pill-files -p pill-git-handoff -p pill-office --lib --manifest-path "$src/pill/Cargo.toml")
+  (cd "$pill" && CARGO_BUILD_JOBS=1 cargo build --release --locked --target "$t" -p pill-hub --bins -j 1 --manifest-path "$src/pill/Cargo.toml")
   if ! (cd "$pill" && ${node_cargo_env[@]+"${node_cargo_env[@]}"} cargo build --release --locked --target "$nt" --bins --manifest-path "$src/pill/crates/node/Cargo.toml"); then
     # A dry run packs what builds; a release needs every program.
     [ "${PILL_PACKAGE_ALLOW_MISSING:-0}" = 1 ] || exit 1
