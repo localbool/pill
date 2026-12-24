@@ -96,7 +96,10 @@ keeps its own license. pill/docs/licenses.md has the full inventory. In short:
   under MIT) and Darkline's patched hayro crates (The Hayro Authors,
   MIT OR Apache-2.0) and zune-jpeg (MIT OR Apache-2.0 OR Zlib). It carries
   PDFium's Foxit standard fonts and Adobe's CMap resources, both BSD-3-Clause;
-  their texts are in THIRD_PARTY_NOTICES.md. It links jpeg-encoder
+  their texts are in THIRD_PARTY_NOTICES.md. It also carries, for form fields,
+  Liberation Sans 2.1.5 and Vazirmatn 33.003, unmodified, both under the SIL
+  Open Font License 1.1; their texts are in pill/crates/pdf-wasm/assets/
+  (LICENSE-Liberation.txt, LICENSE-Vazirmatn.txt). It links jpeg-encoder
   ((MIT OR Apache-2.0) AND IJG): this software is based in part on the work
   of the Independent JPEG Group.
 - The web client ships libheif-js 1.23.7
@@ -220,8 +223,8 @@ adapted file says so and what it changed. Every module linked into it, with
 its license text, is listed in LICENSES-pill-vm-net.txt, shipped beside it.
 
 The Isolated VM's guest image is a separate program the VMs run, never linked
-into pill: a Linux kernel (GPL-2.0-only) and Alpine Linux packages, each under
-its own license. Every release publishes, beside each image, where their
-sources are (pill-vm-source-v<version>-linux-<arch>.json); the kernel's config
-and the image's build are in pill/crates/node/vm/image/. libkrunfw is not
-shipped: pill boots its own kernel.
+into pill: a Linux kernel (GPL-2.0-only), Debian packages (each under its own
+license) and Node.js (MIT). Every release publishes, beside each image, where
+their sources are (pill-vm-source-v<version>-linux-<arch>.json); the kernel's
+config and the image's build are in pill/crates/node/vm/image/. libkrunfw is
+not shipped: pill boots its own kernel.

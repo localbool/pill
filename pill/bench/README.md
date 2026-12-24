@@ -17,7 +17,8 @@ and real models working in a throwaway Pill workspace. Grading is programmatic. 
   recommendation and a context that reads cold, keeps the thread reply a brief pointer instead of a loose-text option
   menu, and asks nothing when the answer belongs inline, across 14 scenarios (A01–A14), and what that costs in tokens.
 
-PillBench is MIT-licensed ([LICENSE](LICENSE)). Results are published in [results/LEADERBOARD.md](results/LEADERBOARD.md), CheckInBench's in
+PillBench is MIT-licensed ([LICENSE](LICENSE)). Results are published in [results/LEADERBOARD.md](results/LEADERBOARD.md), WikiBench's in
+[results/wiki/LEADERBOARD.md](results/wiki/LEADERBOARD.md) and CheckInBench's in
 [results/check-in/LEADERBOARD.md](results/check-in/LEADERBOARD.md).
 
 ## Quickstart
