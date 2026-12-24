@@ -1,0 +1,971 @@
+//! What the hub keeps of its hidden Hive workers as they age: one idle past
+//! its grace, its last turn over, is archived and what it was told goes on
+//! to the project's Hive; an archived one past its retention is removed, the
+//! newest of each project kept. Neither touches a worker anything could still
+//! come back to (a helper at work, a live routine, a peer question and the
+//! rest), nor any thread that is not a hidden hub worker.
+//!
+//! Run with `cargo test -p pill-record --test check_in check_in_retention::`.
+
+use crate::common;
+
+use common::*;
+use pill_proto::command::*;
+use pill_proto::reads::ThreadsIndexArgs;
+use pill_proto::*;
+use pill_record::{CheckInRetention, SqliteStore, CHECK_INS_KEPT_FOR, CHECK_IN_IDLE_GRACE, CHECK_IN_LINE, TOLD};
+
+/// A world whose tick sweeps the hub's hidden workers every time, kept as
+/// `keep` says.
+fn world(keep: CheckInRetention) -> World {
+    World::with(SqliteStore::in_memory().expect("an in-memory store opens").with_check_in_sweep_ms(0).with_check_in_retention(keep))
+}
+
+/// From now on, the tick sweeps every `every`.
+fn sweep_every(w: &mut World, every: Millis) {
+    let store = std::mem::replace(&mut w.store, SqliteStore::in_memory().expect("an in-memory store opens"));
+    w.store = store.with_check_in_sweep_ms(every);
+}
+
+/// Never in a test's time: the tick does not sweep.
+const NEVER: Millis = 100 * 365 * DAY;
+
+fn thread_row(w: &World, id: &ThreadId) -> Option<Thread> {
+    w.store.find::<Thread>(id.as_str()).unwrap()
+}
+
+fn state(w: &World, id: &ThreadId) -> ThreadState {
+    thread_row(w, id).expect("the thread is there").state
+}
+
+/// The project's hidden workers still in the record, oldest first.
+fn workers(w: &World, project: &ProjectId) -> Vec<Thread> {
+    let mut all: Vec<Thread> = w
+        .store
+        .all::<Thread>()
+        .unwrap()
+        .into_iter()
+        .filter(|t| t.project.as_ref() == Some(project) && t.origin.is_hidden_hub())
+        .collect();
+    all.sort_by_key(|t| t.created_rev);
+    all
+}
+
+/// The newest hidden worker of a project that is not archived.
+fn live_worker(w: &World, project: &ProjectId) -> Option<Thread> {
+    workers(w, project).into_iter().rev().find(|t| t.state != ThreadState::Archived)
+}
+
+fn told_lines(thread: &Thread) -> Vec<String> {
+    thread
+        .queued
+        .iter()
+        .filter(|m| m.id.starts_with(TOLD) && matches!(m.by, Actor::Hub))
+        .flat_map(|m| m.text.lines().filter_map(|l| l.strip_prefix("- ")).map(str::to_owned).collect::<Vec<_>>())
+        .collect()
+}
+
+fn set_check_in(project: &ProjectId, minutes: Option<u32>) -> Command {
+    Command::ProjectSetHiveHeartbeat(ProjectSetHiveHeartbeat { project: project.clone(), minutes, skip_when_inactive: None })
+}
+
+fn run(w: &mut World, thread: &ThreadId) {
+    let started = w
+        .hub(Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false }))
+        .unwrap();
+    assert_eq!(started.output, Output::Started, "{:?}", started.output);
+    for message in thread_row(w, thread).unwrap().queued {
+        w.hub(Command::HubQueuedSent(QueuedOne { thread: thread.clone(), message: message.id })).unwrap();
+    }
+}
+
+fn end(w: &mut World, thread: &ThreadId, how: HowEnded) -> Applied {
+    let turn = thread_row(w, thread).unwrap().turn;
+    w.hub(Command::HubTurnEnd(TurnEnd {
+        thread: thread.clone(),
+        turn,
+        how,
+        reason: (how != HowEnded::Completed).then(|| "it went wrong".to_owned()),
+    }))
+    .unwrap()
+}
+
+/// What the hub puts back in a thread whose turn failed before its harness
+/// could answer it, as the runner does.
+fn put_back(w: &mut World, thread: &ThreadId, text: &str) {
+    w.hub(Command::HubSteerFolded(SteerFolded { front: true, failed: true, ..SteerFolded::plain(thread.clone(), text.into(), Actor::Hub, Vec::new(), None) }))
+        .unwrap();
+}
+
+/// Every message waiting in the project's threads taken, as a turn would.
+fn drain(w: &mut World, project: &ProjectId) {
+    let threads: Vec<Thread> = w.store.all::<Thread>().unwrap().into_iter().filter(|t| t.project.as_ref() == Some(project)).collect();
+    for thread in threads {
+        for message in &thread.queued {
+            w.ok(w.member(), Command::ThreadQueuedCancel(QueuedOne { thread: thread.id.clone(), message: message.id.clone() }));
+        }
+    }
+}
+
+/// A project with an outcome and one item held for its workhorse, filed by
+/// its Hive (so nothing is woken for it), nothing waiting to be told.
+fn busy(w: &mut World, name: &str) -> (ProjectId, OutcomeId) {
+    let project = w.project(name);
+    let outcome = w.outcome(&project, "The press kit");
+    let workhorse = w.project_role(&project, ProjectRole::Workhorse);
+    let hive = w.hive(&project);
+    let mut file = item_under(&outcome, "Draft the release notes");
+    file.holder = Some(Holder::Agent { role: Some(workhorse) });
+    // Hive places it: these tests are of the check-ins' sweep, which
+    // hub-direct dispatch (HM-3, `tests/hive/auto_dispatch.rs`) would cross.
+    file.auto_dispatch = Some(false);
+    w.file(World::agent(&hive), file);
+    drain(w, &project);
+    (project, outcome)
+}
+
+/// The next scheduled check-in: ten minutes on, opened by the tick.
+fn next_check_in(w: &mut World, project: &ProjectId) -> ThreadId {
+    w.pass(10 * MINUTE);
+    w.tick();
+    live_worker(w, project).expect("a check-in is opened").id
+}
+
+/// A check-in whose turn runs and ends cleanly with nothing in it: archived.
+fn done_check_in(w: &mut World, project: &ProjectId) -> ThreadId {
+    let id = next_check_in(w, project);
+    run(w, &id);
+    end(w, &id, HowEnded::Completed);
+    assert_eq!(state(w, &id), ThreadState::Archived);
+    id
+}
+
+fn raise(w: &mut World, by: &ThreadId, title: &str) -> AskId {
+    let mut part = PartKind::Approve.example();
+    part["id"] = "p1".into();
+    made(&w.ok(
+        World::agent(by),
+        Command::AskRaise(AskRaise {
+            deliverables: Vec::new(),
+            retention_sources: Default::default(),
+            kept_media: Vec::new(),
+            project: None,
+            id: None,
+            item: None,
+            thread: Some(by.clone()),
+            to: None,
+            title: title.into(),
+            attachments: Vec::new(),
+            blocking: false,
+            gate: None,
+            parts: vec![serde_json::from_value(part).unwrap()],
+            together: false,
+            brief: pill_proto::Brief { context: "A thread asks so its work can go on: this ask is a test fixture.".into(), ..Default::default() },
+            blocks: Vec::new(),
+        }),
+    ))
+}
+
+fn yes(ask: &AskId) -> Command {
+    Command::AskAnswer(AskAnswer { retention_sources: Default::default(), note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), ask: ask.clone(), part: "p1".into(), value: AnswerValue::Yes, through: "the app".into(), note: String::new(), expect_rev: None })
+}
+
+fn archived_why(events: &[Event], thread: &ThreadId) -> Option<String> {
+    events_of(events, EventKind::ThreadArchived)
+        .into_iter()
+        .find(|e| e.row.id == thread.as_str())
+        .map(|e| e.detail["reason"].as_str().unwrap_or_default().to_owned())
+}
+
+fn removed(events: &[Event]) -> Vec<String> {
+    events_of(events, EventKind::ThreadRemoved).into_iter().map(|e| e.row.id.clone()).collect()
+}
+
+fn archived(events: &[Event]) -> Vec<String> {
+    events_of(events, EventKind::ThreadArchived).into_iter().map(|e| e.row.id.clone()).collect()
+}
+
+/// A check-in whose turn was cut short, with nothing put back in it: idle
+/// as a failed one is, but never superseded (retired) as the next check-in
+/// opens, so several stand side by side for a sweep.
+fn interrupted_check_in(w: &mut World, project: &ProjectId) -> ThreadId {
+    let id = next_check_in(w, project);
+    run(w, &id);
+    end(w, &id, HowEnded::Interrupted);
+    id
+}
+
+/// A check-in whose turn failed, with nothing put back in it.
+fn failed_check_in(w: &mut World, project: &ProjectId) -> ThreadId {
+    let id = next_check_in(w, project);
+    run(w, &id);
+    end(w, &id, HowEnded::Failed);
+    id
+}
+
+/// The workspace's sandbox for heavy jobs.
+fn heavy_provider(w: &mut World) {
+    w.ok(w.member(), Command::SandboxProviderAdd(SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("boat-api-key".into()), fields: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: true, capabilities: None }));
+}
+
+/// A check-in starts a job of its own in a sandbox, as an agent does.
+fn starts_job(w: &mut World, thread: &ThreadId, notify_on_end: Option<bool>) -> JobId {
+    let start = Command::JobStart(JobStart { secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test --locked".into(), place: None, sandbox: Some(JobSandbox::default()), notify_on_end, node: None, folder: None });
+    made(&w.ok(World::agent(thread), start))
+}
+
+fn job_is(w: &mut World, job: &JobId, state: JobState) {
+    let exit_code = (state == JobState::Done).then_some(0);
+    w.hub(Command::HubJobState(JobStateSet { job: job.clone(), state, exit_code, reason: None, placement: None, output_bytes: 0, output_tail: None, sandbox_id: None, sandbox_destroyed: false })).unwrap();
+}
+
+/// What the hub puts back in a failed check-in, as lines it was told.
+fn put_back_lines(w: &mut World, thread: &ThreadId, lines: &[&str]) {
+    let text: String = lines.iter().map(|l| format!("\n- {l}")).collect();
+    put_back(w, thread, &format!("What happened:{text}"));
+}
+
+/// (a) A check-in whose turn failed and that did nothing since is archived
+/// once its grace is past, not before; what the hub told it and no turn
+/// took is told on to a fresh check-in, without the standing lines a fresh
+/// one is told anyway. Interrupted, and ended holding a claim that has since
+/// lapsed, it goes the same way.
+#[test]
+fn an_idle_check_in_is_archived_past_its_grace_and_what_it_was_told_goes_on() {
+    let mut w = world(CheckInRetention::default());
+    let (launch, outcome) = busy(&mut w, "Spring launch");
+    let failed = next_check_in(&mut w, &launch);
+    // No more scheduled check-ins: only the sweep acts from here.
+    w.ok(w.member(), set_check_in(&launch, Some(0)));
+    run(&mut w, &failed);
+    end(&mut w, &failed, HowEnded::Failed);
+    put_back(&mut w, &failed, &format!("What happened:\n- The venue cancelled the launch night\n- {CHECK_IN_LINE}"));
+    assert_eq!(state(&w, &failed), ThreadState::Warm);
+
+    w.pass(CHECK_IN_IDLE_GRACE - MINUTE);
+    let events = w.tick();
+    assert!(archived_why(&events, &failed).is_none(), "not before its grace");
+    assert_eq!(state(&w, &failed), ThreadState::Warm);
+
+    w.pass(MINUTE);
+    let events = w.tick();
+    let why = archived_why(&events, &failed).expect("archived once its grace is past");
+    assert!(why.contains("idle") && why.contains("failed"), "{why}");
+    let row = thread_row(&w, &failed).unwrap();
+    assert_eq!(row.state, ThreadState::Archived);
+    assert!(row.queued.is_empty(), "what waited went on: {:?}", row.queued);
+    let fresh = live_worker(&w, &launch).expect("a fresh check-in is told what waited");
+    assert_ne!(fresh.id, failed);
+    let lines = told_lines(&fresh);
+    let carried: Vec<&String> = lines.iter().filter(|l| l.contains(failed.as_str())).collect();
+    assert_eq!(carried.len(), 1, "{lines:?}");
+    assert!(carried[0].contains("The venue cancelled the launch night"), "{lines:?}");
+    assert!(!carried[0].contains(CHECK_IN_LINE), "a standing line is not carried: {lines:?}");
+    assert!(!events_of(&events, EventKind::HiveTold).is_empty());
+
+    // Swept again, nothing more happens to either.
+    w.pass(CHECK_IN_IDLE_GRACE);
+    let events = w.tick();
+    assert!(archived_why(&events, &failed).is_none());
+    assert!(removed(&events).is_empty());
+
+    // Interrupted with nothing waiting: archived past its grace too, and
+    // nothing is told on.
+    let fresh = fresh.id;
+    run(&mut w, &fresh);
+    end(&mut w, &fresh, HowEnded::Interrupted);
+    assert_eq!(state(&w, &fresh), ThreadState::Warm);
+    w.pass(CHECK_IN_IDLE_GRACE);
+    let events = w.tick();
+    assert!(archived_why(&events, &fresh).is_some_and(|why| why.contains("interrupted")), "{events:?}");
+    assert!(events_of(&events, EventKind::ThreadCreated).is_empty(), "nothing waited, nothing is told");
+
+    // Ended cleanly holding a claim: kept while it holds it, archived past
+    // its grace once the claim lapsed.
+    w.ok(w.member(), set_check_in(&launch, None));
+    let holding = next_check_in(&mut w, &launch);
+    w.ok(w.member(), set_check_in(&launch, Some(0)));
+    run(&mut w, &holding);
+    let (item, _) = w.file(World::agent(&holding), item_under(&outcome, "Shoot the photos"));
+    w.claim(&holding, &item, HOUR).unwrap();
+    end(&mut w, &holding, HowEnded::Completed);
+    assert_eq!(state(&w, &holding), ThreadState::Warm, "it holds a claim");
+    w.pass(2 * HOUR);
+    w.tick();
+    assert_eq!(state(&w, &holding), ThreadState::Warm, "let go of, but not yet idle past its grace");
+    assert!(w.item(&item).claim.is_none(), "the claim lapsed");
+    w.pass(CHECK_IN_IDLE_GRACE);
+    let events = w.tick();
+    assert!(archived_why(&events, &holding).is_some_and(|why| why.contains("completed")), "{events:?}");
+}
+
+/// (b) A check-in anything could still come back to is never archived nor
+/// removed, however long it waits: an open ask of its own, an item it
+/// claimed, a board watch, a pending wake, a job of its own still queued, a
+/// member's message. Neither is any thread that is not hidden. Once what
+/// held it is settled, it goes.
+#[test]
+fn a_check_in_that_holds_anything_is_never_archived_or_removed() {
+    let mut w = world(CheckInRetention::default());
+    heavy_provider(&mut w);
+    let (launch, outcome) = busy(&mut w, "Spring launch");
+
+    let asked = next_check_in(&mut w, &launch);
+    run(&mut w, &asked);
+    let ask = raise(&mut w, &asked, "Book the bigger venue?");
+    end(&mut w, &asked, HowEnded::Interrupted);
+
+    let holding = next_check_in(&mut w, &launch);
+    run(&mut w, &holding);
+    let (item, _) = w.file(World::agent(&holding), item_under(&outcome, "Shoot the photos"));
+    w.claim(&holding, &item, 7 * DAY).unwrap();
+    end(&mut w, &holding, HowEnded::Failed);
+
+    let watching = next_check_in(&mut w, &launch);
+    run(&mut w, &watching);
+    w.ok(World::agent(&watching), Command::BoardWatch(BoardWatchArgs { scope: Some("*".into()), on: vec![WatchOn::Post], ..BoardWatchArgs::default() }));
+    end(&mut w, &watching, HowEnded::Interrupted);
+
+    let waking = next_check_in(&mut w, &launch);
+    run(&mut w, &waking);
+    w.ok(
+        World::agent(&waking),
+        Command::WakeSet(WakeSet { id: None, target: WakeTarget::Thread { thread: waking.clone() }, due_at: Some(w.now + 30 * DAY), event: None }),
+    );
+    end(&mut w, &waking, HowEnded::Failed);
+
+    // Its turn failed just after it started a job, still queued: whose end
+    // wakes nothing, so only the sweep can let it go once the job ends.
+    let jobbing = next_check_in(&mut w, &launch);
+    run(&mut w, &jobbing);
+    let job = starts_job(&mut w, &jobbing, Some(false));
+    end(&mut w, &jobbing, HowEnded::Failed);
+
+    let written = next_check_in(&mut w, &launch);
+    run(&mut w, &written);
+    end(&mut w, &written, HowEnded::Failed);
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: written.clone(), text: "Why did this stop?".into(), mentions: Vec::new(), execution_target: None }));
+
+    // A member's thread in the project, failed and idle, is no hidden worker.
+    let discussion = w.discussion(&launch, "Launch plans");
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: discussion.clone(), text: "Plan the launch.".into(), mentions: Vec::new(), execution_target: None }));
+    w.hub(Command::HubTurnWanted(TurnWanted { thread: discussion.clone(), person_waiting: true, move_up_only_if_queued: false })).unwrap();
+    if state(&w, &discussion) == ThreadState::Running {
+        end(&mut w, &discussion, HowEnded::Failed);
+    }
+
+    // The member archives the one that asked: archived, its ask still open.
+    w.ok(w.member(), Command::ThreadArchive(OnThread { thread: asked.clone() }));
+
+    w.ok(w.member(), set_check_in(&launch, Some(0)));
+    // A lease lasts at most `MAX_ITEM_LEASE_MS` (72 hours): the claim
+    // lives on renewals, here the hub's (no activity on it).
+    w.pass(2 * DAY);
+    w.ok(Actor::Hub, Command::ItemRenew(ItemClaim { item: item.clone(), thread: Some(holding.clone()), lease: MAX_ITEM_LEASE_MS }));
+    w.pass(DAY);
+    let events = w.tick();
+    assert!(removed(&events).is_empty(), "{events:?}");
+    for kept in [&holding, &watching, &waking, &jobbing, &written, &discussion] {
+        assert!(archived_why(&events, kept).is_none(), "{kept} is kept");
+        assert_ne!(state(&w, kept), ThreadState::Archived, "{kept} is kept");
+    }
+    assert!(w.item(&item).claim.is_some());
+    assert_eq!(state(&w, &asked), ThreadState::Archived, "still there: its ask is open");
+    assert_eq!(w.ask(&ask).state, AskState::Open);
+
+    // The ask answered (a fresh check-in takes the answer), the one that
+    // asked has nothing left: it is removed, archived past its retention.
+    w.ok(w.member(), yes(&ask));
+    let events = w.tick();
+    assert_eq!(removed(&events), vec![asked.to_string()]);
+    assert!(thread_row(&w, &asked).is_none());
+    assert!(w.store.all::<Thread>().unwrap().iter().all(|t| t.id != asked));
+
+    // The job ends: nothing comes back to the one that started it, and it
+    // is archived once idle past its grace; the others still hold.
+    let row = w.store.find::<Job>(job.as_str()).unwrap().unwrap();
+    assert_eq!(row.state, JobState::Queued, "still queued three days on");
+    job_is(&mut w, &job, JobState::Done);
+    assert!(thread_row(&w, &jobbing).unwrap().queued.is_empty(), "told nothing");
+    w.pass(CHECK_IN_IDLE_GRACE);
+    let events = w.tick();
+    assert!(archived_why(&events, &jobbing).is_some_and(|why| why.contains("idle") && why.contains("failed")), "{events:?}");
+    assert_eq!(state(&w, &jobbing), ThreadState::Archived);
+    for kept in [&holding, &watching, &waking, &written] {
+        assert_ne!(state(&w, kept), ThreadState::Archived, "{kept} is kept");
+    }
+}
+
+/// (c) Archived hidden workers past the newest `kept_most` of their project,
+/// or older than `kept_for`, are removed, the oldest first and at most
+/// `at_most` a sweep; the newest stay to be looked into. A member's archived
+/// thread, and every other project's newest, are never touched. A removed
+/// one's registration goes with it.
+#[test]
+fn archived_check_ins_past_their_retention_are_removed_and_the_newest_kept() {
+    let keep = CheckInRetention { kept_most: Some(3), at_most: 2, ..CheckInRetention::default() };
+    let mut w = world(keep);
+    // Not swept while they are made.
+    sweep_every(&mut w, NEVER);
+    let (launch, _) = busy(&mut w, "Spring launch");
+    let (fair, _) = busy(&mut w, "Book fair");
+    // Old enough to go, were it a check-in: a member's thread archived.
+    let notes = w.discussion(&launch, "Old notes");
+    w.ok(w.member(), Command::ThreadArchive(OnThread { thread: notes.clone() }));
+    let first_fair = done_check_in(&mut w, &fair);
+
+    // The first one registers itself as it runs, as a thread does.
+    let registered = next_check_in(&mut w, &launch);
+    run(&mut w, &registered);
+    w.ok(
+        World::agent(&registered),
+        Command::ThreadRegister(ThreadRegister { thread: None, title: "Placing ready work".into(), short_desc: "A check-in placing the ready work.".into(), focus_paths: Some(Vec::new()), lineage_note: None, reason: None, expect_revision: None }),
+    );
+    end(&mut w, &registered, HowEnded::Completed);
+    assert_eq!(state(&w, &registered), ThreadState::Archived);
+    let mut done = vec![registered];
+    for _ in 0..5 {
+        done.push(done_check_in(&mut w, &launch));
+    }
+    sweep_every(&mut w, 0);
+    let member = w.member();
+    let index = |w: &World| -> Vec<ThreadId> {
+        w.store.threads_index(&member, &ThreadsIndexArgs { all_projects: true, limit: 200, ..ThreadsIndexArgs::default() }, w.now).unwrap().threads.into_iter().map(|e| e.thread).collect()
+    };
+    assert!(index(&w).contains(&done[0]));
+
+    // Each sweep takes at most two, the oldest first, until three are left.
+    let events = w.tick();
+    assert_eq!(removed(&events), vec![done[0].to_string(), done[1].to_string()]);
+    for event in events_of(&events, EventKind::ThreadRemoved) {
+        assert_eq!(event.detail["why"], "an archived hidden check-in aged out");
+        // So the hub drops its transcript and what Memory indexed of it.
+        assert_eq!(event.detail["hidden"], true);
+    }
+    let events = w.tick();
+    assert_eq!(removed(&events), vec![done[2].to_string()]);
+    assert!(removed(&w.tick()).is_empty());
+    let kept: Vec<ThreadId> = workers(&w, &launch).into_iter().map(|t| t.id).collect();
+    assert_eq!(kept, done[3..].to_vec(), "the newest three stay");
+    assert!(!index(&w).contains(&done[0]), "its registration went with it");
+    assert!(thread_row(&w, &first_fair).is_some(), "another project's newest stay");
+
+    // Two days on, every archived check-in is older than its retention.
+    w.ok(w.member(), set_check_in(&launch, Some(0)));
+    w.ok(w.member(), set_check_in(&fair, Some(0)));
+    w.pass(CHECK_INS_KEPT_FOR);
+    let mut gone = removed(&w.tick());
+    gone.extend(removed(&w.tick()));
+    gone.sort();
+    let mut aged: Vec<String> = done[3..].iter().chain([&first_fair]).map(ToString::to_string).collect();
+    aged.sort();
+    assert_eq!(gone, aged);
+    for project in [&launch, &fair] {
+        assert!(workers(&w, project).iter().all(|t| t.state != ThreadState::Archived), "no archived check-in is left");
+    }
+    assert_eq!(state(&w, &notes), ThreadState::Archived, "a member's thread is never touched");
+
+    // A hub that was not there to hear it finds every one it removed; a
+    // member's thread removed is none of them, and keeps its transcript.
+    let removed_by_member = w.ok(w.member(), Command::ThreadRemove(OnThread { thread: notes.clone() }.into()));
+    let event = events_of(&removed_by_member.events, EventKind::ThreadRemoved)[0];
+    assert!(event.detail.get("hidden").is_none(), "{}", event.detail);
+    let mut hidden: Vec<String> = w.store.removed_hidden_workers().unwrap().iter().map(ToString::to_string).collect();
+    hidden.sort();
+    let mut all: Vec<String> = done.iter().chain([&first_fair]).map(ToString::to_string).collect();
+    all.sort();
+    assert_eq!(hidden, all);
+}
+
+/// (d) However many check-ins a busy project goes through, what every read
+/// of all threads holds of them stays bounded: the newest `kept_most`
+/// archived, and the one under way.
+#[test]
+fn the_check_ins_every_read_holds_stay_bounded() {
+    let keep = CheckInRetention { kept_most: Some(5), ..CheckInRetention::default() };
+    let mut w = world(keep);
+    let (launch, _) = busy(&mut w, "Spring launch");
+    for _ in 0..40 {
+        done_check_in(&mut w, &launch);
+        let held = workers(&w, &launch);
+        assert!(held.len() <= 6, "{} kept", held.len());
+    }
+    // Swept once more, the last one archived counts too.
+    w.tick();
+    assert_eq!(workers(&w, &launch).iter().filter(|t| t.state == ThreadState::Archived).count(), 5);
+    let all = w.store.all::<Thread>().unwrap();
+    assert!(all.iter().filter(|t| t.origin.is_hidden_hub()).count() <= 6, "{} threads", all.len());
+}
+
+/// A sweep switched off does nothing, however old what it would take.
+#[test]
+fn a_switched_off_sweep_keeps_everything() {
+    let keep = CheckInRetention { idle_grace: None, kept_for: None, kept_most: None, ..CheckInRetention::default() };
+    let mut w = world(keep);
+    let (launch, _) = busy(&mut w, "Spring launch");
+    let archived = done_check_in(&mut w, &launch);
+    let failed = next_check_in(&mut w, &launch);
+    run(&mut w, &failed);
+    end(&mut w, &failed, HowEnded::Failed);
+    w.ok(w.member(), set_check_in(&launch, Some(0)));
+    w.pass(30 * DAY);
+    let events = w.tick();
+    assert!(removed(&events).is_empty() && archived_why(&events, &failed).is_none());
+    assert_eq!(state(&w, &archived), ThreadState::Archived);
+    assert_eq!(state(&w, &failed), ThreadState::Warm);
+}
+
+/// P1-1: two idle check-ins archived in one sweep, the older one's lines
+/// told on to the project's check-in (the newer one, until it is archived
+/// too): neither's lines are lost, both reach one fresh check-in. Told on
+/// again, a line is never wrapped twice.
+#[test]
+fn two_idle_check_ins_in_one_sweep_lose_nothing_they_were_told() {
+    let mut w = world(CheckInRetention::default());
+    let (launch, _) = busy(&mut w, "Spring launch");
+    // A failed one is retired as the next opens: the older is cut short.
+    let older = interrupted_check_in(&mut w, &launch);
+    let newer = failed_check_in(&mut w, &launch);
+    w.ok(w.member(), set_check_in(&launch, Some(0)));
+    put_back_lines(&mut w, &older, &["The venue cancelled the launch night"]);
+    put_back_lines(&mut w, &newer, &["The caterer wants a deposit"]);
+
+    w.pass(CHECK_IN_IDLE_GRACE);
+    let events = w.tick();
+    let mut both = archived(&events);
+    both.sort();
+    let mut want = vec![older.to_string(), newer.to_string()];
+    want.sort();
+    assert_eq!(both, want, "{events:?}");
+    let fresh = live_worker(&w, &launch).expect("a fresh check-in is told what both waited with");
+    assert!(fresh.id != older && fresh.id != newer);
+    let lines = told_lines(&fresh);
+    let from_older: Vec<&String> = lines.iter().filter(|l| l.contains(older.as_str())).collect();
+    let from_newer: Vec<&String> = lines.iter().filter(|l| l.contains(newer.as_str())).collect();
+    assert_eq!(from_older.len(), 1, "{lines:?}");
+    assert_eq!(from_newer.len(), 1, "{lines:?}");
+    assert!(from_older[0].contains("The venue cancelled the launch night"), "{lines:?}");
+    assert!(from_newer[0].contains("The caterer wants a deposit"), "{lines:?}");
+    for told in events_of(&events, EventKind::HiveTold) {
+        assert_eq!(told.detail["thread"], fresh.id.to_string(), "every line went to the one that is live");
+    }
+
+    // The fresh one fails in turn: what it was told goes on once more,
+    // unwrapped, never nested in the earlier line.
+    let carried: Vec<String> = lines.iter().filter(|l| l.starts_with("Told to an earlier check-in")).cloned().collect();
+    run(&mut w, &fresh.id);
+    end(&mut w, &fresh.id, HowEnded::Failed);
+    put_back_lines(&mut w, &fresh.id, &carried.iter().map(String::as_str).collect::<Vec<_>>());
+    w.pass(CHECK_IN_IDLE_GRACE);
+    w.tick();
+    assert_eq!(state(&w, &fresh.id), ThreadState::Archived);
+    let next = live_worker(&w, &launch).expect("told on once more");
+    let lines = told_lines(&next);
+    let again: Vec<&String> = lines.iter().filter(|l| l.contains(fresh.id.as_str())).collect();
+    assert_eq!(again.len(), 1, "{lines:?}");
+    assert_eq!(again[0].matches("Told to an earlier check-in").count(), 1, "never nested: {}", again[0]);
+    assert!(again[0].contains("The venue cancelled the launch night") && again[0].contains("The caterer wants a deposit"), "{}", again[0]);
+    assert!(!again[0].contains(older.as_str()), "{}", again[0]);
+}
+
+/// P2-1, P2-2: a helper a check-in started keeps it only while the helper
+/// is at work (here, a message waiting for it). Once the helper is at
+/// rest, the check-in is archived and, aged out, removed; the helper, not
+/// hidden, is never touched: not removed, its parent still naming the
+/// check-in.
+#[test]
+fn a_helper_keeps_its_check_in_only_while_at_work_and_never_goes_with_it() {
+    let mut w = world(CheckInRetention::default());
+    let (launch, _) = busy(&mut w, "Spring launch");
+    let check_in = next_check_in(&mut w, &launch);
+    w.ok(w.member(), set_check_in(&launch, Some(0)));
+    run(&mut w, &check_in);
+    let workhorse = w.project_role(&launch, ProjectRole::Workhorse);
+    let mut start = new_thread(Some(&launch), "The photographs");
+    start.role = Some(workhorse);
+    start.parent = Some(ThreadParent { thread: check_in.clone(), parent_as: ParentAs::Helper });
+    let helper: ThreadId = made(&w.ok(World::agent(&check_in), Command::ThreadCreate(start)));
+    end(&mut w, &check_in, HowEnded::Failed);
+    assert!(!thread_row(&w, &helper).unwrap().origin.is_hidden_hub());
+
+    // At work: a member's message waits for it.
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: helper.clone(), text: "Shoot the venue too.".into(), mentions: Vec::new(), execution_target: None }));
+    w.pass(CHECK_IN_IDLE_GRACE);
+    let events = w.tick();
+    assert!(archived_why(&events, &check_in).is_none(), "its helper is at work");
+    assert_eq!(state(&w, &check_in), ThreadState::Warm);
+
+    // At rest: the check-in is archived; the helper stays as it was.
+    let before = thread_row(&w, &helper).unwrap();
+    drain(&mut w, &launch);
+    assert!(thread_row(&w, &helper).unwrap().queued.is_empty());
+    let events = w.tick();
+    assert!(archived_why(&events, &check_in).is_some(), "{events:?}");
+    assert!(archived_why(&events, &helper).is_none());
+
+    // Aged out, the check-in is removed and the helper is not.
+    w.pass(CHECK_INS_KEPT_FOR);
+    let events = w.tick();
+    assert_eq!(removed(&events), vec![check_in.to_string()]);
+    let after = thread_row(&w, &helper).expect("a helper that is not hidden is never removed with it");
+    assert_eq!(after.state, before.state);
+    assert_eq!(after.parent, Some(ThreadParent { thread: check_in.clone(), parent_as: ParentAs::Helper }));
+}
+
+/// A check-in a live routine turns in, an agent's ask raised to it
+/// (`for_hive`), a live board schedule of its own or a question it put to
+/// a peer keeps it, however long it is idle. Each in its own project, so
+/// what one is told never reaches another.
+#[test]
+fn a_routine_an_ask_for_it_a_schedule_or_a_peer_question_keeps_a_check_in() {
+    let mut w = world(CheckInRetention::default());
+
+    let (nightly, _) = busy(&mut w, "Nightly look");
+    let routined = failed_check_in(&mut w, &nightly);
+    w.ok(w.member(), set_check_in(&nightly, Some(0)));
+    w.ok(
+        w.member(),
+        Command::RoutineCreate(RoutineCreate {
+            id: None,
+            scope: Scope::Project { project: nightly.clone() },
+            name: "Look over the night".into(),
+            note: String::new(),
+            reads: None,
+            when: RoutineWhen::Manual,
+            does: RoutineDoes::Turn { text: "Look over the night.".into(), thread: None, role: None, to: RoutineTarget::Thread { thread: routined.clone() }, model: None, harness: None, effort: None, speed: None },
+            settings: RoutineSettings::default(),
+            gate: None,
+        }),
+    );
+
+    let (photos, _) = busy(&mut w, "Photo shoot");
+    w.ok(w.member(), set_check_in(&photos, Some(0)));
+    let worker = w.thread(Some(&photos), "The photographs");
+    let ask = raise(&mut w, &worker, "Use the studio?");
+    let asked = w.ask(&ask).for_hive.expect("the ask goes to Hive");
+    assert!(thread_row(&w, &asked).unwrap().origin.is_hidden_hub(), "to a check-in");
+    run(&mut w, &asked);
+    end(&mut w, &asked, HowEnded::Failed);
+
+    let (posts, _) = busy(&mut w, "Weekly posts");
+    let scheduling = next_check_in(&mut w, &posts);
+    w.ok(w.member(), set_check_in(&posts, Some(0)));
+    run(&mut w, &scheduling);
+    w.ok(World::agent(&scheduling), Command::BoardSchedule(BoardScheduleArgs { channel: Some("dev/hub".into()), body: "Post the weekly note".into(), in_secs: Some(30 * 24 * 3600), ..BoardScheduleArgs::default() }));
+    end(&mut w, &scheduling, HowEnded::Failed);
+
+    let (fair, _) = busy(&mut w, "Book fair");
+    let asking = next_check_in(&mut w, &fair);
+    w.ok(w.member(), set_check_in(&fair, Some(0)));
+    let peer = w.thread(Some(&fair), "The stand");
+    run(&mut w, &asking);
+    w.ok(World::agent(&asking), Command::ThreadAskPeer(ThreadAskPeer { thread: peer.clone(), text: "Which stand did you book?".into(), blocking: false, wait: None }));
+    end(&mut w, &asking, HowEnded::Failed);
+
+    w.pass(3 * DAY);
+    let events = w.tick();
+    for kept in [&routined, &asked, &scheduling, &asking] {
+        assert!(archived_why(&events, kept).is_none(), "{kept} is kept: {events:?}");
+        assert_ne!(state(&w, kept), ThreadState::Archived, "{kept} is kept");
+    }
+    assert!(removed(&events).is_empty());
+}
+
+/// P2-4, M2: lines a check-in was told long ago are news no more: archived
+/// idle past `kept_for`, it is not told on, and no fresh check-in opens for
+/// it. Archived in that sweep it is not removed in it; its retention counts
+/// from when it was archived. Brought back by the member, it has a fresh
+/// grace.
+#[test]
+fn stale_lines_are_not_told_on_and_retention_counts_from_the_archiving() {
+    let mut w = world(CheckInRetention::default());
+    sweep_every(&mut w, NEVER);
+    let (launch, _) = busy(&mut w, "Spring launch");
+    let failed = failed_check_in(&mut w, &launch);
+    w.ok(w.member(), set_check_in(&launch, Some(0)));
+    put_back_lines(&mut w, &failed, &["The venue cancelled the launch night"]);
+
+    // First swept three days on, as after an outage or on first deploy.
+    w.pass(3 * DAY);
+    sweep_every(&mut w, 0);
+    let events = w.tick();
+    let why = archived_why(&events, &failed).expect("archived");
+    assert!(why.contains("not told on"), "{why}");
+    assert!(events_of(&events, EventKind::HiveTold).is_empty(), "nothing told on: {events:?}");
+    assert!(live_worker(&w, &launch).is_none(), "no fresh check-in for stale news");
+    assert!(removed(&events).is_empty(), "never archived and removed in one sweep");
+    assert_eq!(state(&w, &failed), ThreadState::Archived);
+
+    // Kept for two days from its archiving, not from its last turn.
+    w.pass(CHECK_INS_KEPT_FOR - MINUTE);
+    assert!(removed(&w.tick()).is_empty());
+
+    // Brought back, it has a fresh grace before it is archived again.
+    w.ok(w.member(), Command::ThreadUnarchive(OnThread { thread: failed.clone() }));
+    assert!(archived_why(&w.tick(), &failed).is_none(), "brought back, not archived at once");
+    w.pass(CHECK_IN_IDLE_GRACE - MINUTE);
+    assert!(archived_why(&w.tick(), &failed).is_none());
+    w.pass(MINUTE);
+    assert!(archived_why(&w.tick(), &failed).is_some());
+    w.pass(CHECK_INS_KEPT_FOR);
+    assert_eq!(removed(&w.tick()), vec![failed.to_string()]);
+}
+
+/// `kept_for` alone (no `kept_most`): archived check-ins go as they age
+/// past it, the oldest first, the younger kept.
+#[test]
+fn kept_for_alone_removes_archived_check_ins_as_they_age() {
+    let keep = CheckInRetention { idle_grace: None, kept_most: None, ..CheckInRetention::default() };
+    let mut w = world(keep);
+    let (launch, _) = busy(&mut w, "Spring launch");
+    let done: Vec<ThreadId> = (0..3).map(|_| done_check_in(&mut w, &launch)).collect();
+    w.ok(w.member(), set_check_in(&launch, Some(0)));
+    // The last one archived a minute short of its retention.
+    w.pass(CHECK_INS_KEPT_FOR - MINUTE);
+    let events = w.tick();
+    assert_eq!(removed(&events), vec![done[0].to_string(), done[1].to_string()]);
+    assert_eq!(state(&w, &done[2]), ThreadState::Archived);
+    w.pass(MINUTE);
+    assert_eq!(removed(&w.tick()), vec![done[2].to_string()]);
+}
+
+/// The archive side's `at_most`: a sweep archives at most that many idle
+/// check-ins, the longest idle first; the next sweep goes on.
+#[test]
+fn a_sweep_archives_at_most_its_share_the_longest_idle_first() {
+    let keep = CheckInRetention { at_most: 2, kept_for: None, kept_most: None, ..CheckInRetention::default() };
+    let mut w = world(keep);
+    let (launch, _) = busy(&mut w, "Spring launch");
+    // Cut short, all but the last: a failed one is retired as the next opens.
+    let mut failed: Vec<ThreadId> = (0..2).map(|_| interrupted_check_in(&mut w, &launch)).collect();
+    failed.push(failed_check_in(&mut w, &launch));
+    w.ok(w.member(), set_check_in(&launch, Some(0)));
+    w.pass(CHECK_IN_IDLE_GRACE);
+    assert_eq!(archived(&w.tick()), vec![failed[0].to_string(), failed[1].to_string()]);
+    assert_eq!(state(&w, &failed[2]), ThreadState::Warm);
+    assert_eq!(archived(&w.tick()), vec![failed[2].to_string()]);
+}
+
+/// A check-in waiting in the queue for its Hive role's room is never
+/// archived, however long it waits.
+#[test]
+fn a_check_in_waiting_in_the_queue_is_kept() {
+    let mut w = world(CheckInRetention::default());
+    let (launch, _) = busy(&mut w, "Spring launch");
+    // Cut short: a failed one is retired as the next opens.
+    let waiting = interrupted_check_in(&mut w, &launch);
+    let running = next_check_in(&mut w, &launch);
+    w.ok(w.member(), set_check_in(&launch, Some(0)));
+    run(&mut w, &running);
+    let hive_role = w.project_role(&launch, ProjectRole::Hive);
+    w.ok(
+        w.member(),
+        Command::RoleUpdate(RoleUpdate {
+            stuck_if_silent: None,
+            role: hive_role,
+            name: None,
+            model: None,
+            harness: None,
+            effort: None,
+            fallbacks: None,
+            picks_up: None,
+            may_decide: None,
+            may_use: None,
+            drafts_outward: None,
+            asks_first: None,
+            at_once: Some(1),
+            compact: None,
+            text: None,
+            clear: Vec::new(),
+            reads_only: None,
+            auto_dispatch: None,
+            target: None,
+            context_window: None,
+            auto_compact_cold_over: None,
+            prompt_cache_ttl: None,
+            speed: None,
+            source: None,
+        }),
+    );
+    let wanted = w.hub(Command::HubTurnWanted(TurnWanted { thread: waiting.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
+    assert!(matches!(wanted.output, Output::Queued { .. }), "{:?}", wanted.output);
+    assert!(w.store.find::<QueueEntry>(&Runner::Thread { thread: waiting.clone() }.key()).unwrap().is_some());
+    w.pass(CHECK_IN_IDLE_GRACE);
+    let events = w.tick();
+    assert!(archived_why(&events, &waiting).is_none(), "{events:?}");
+    assert_ne!(state(&w, &waiting), ThreadState::Archived);
+}
+
+/// A check-in with lines to tell on is kept while its project is paused,
+/// so the worker its lines open can run; resumed, it goes and they are
+/// told on.
+#[test]
+fn a_check_in_with_lines_waits_for_its_project_to_be_active() {
+    let mut w = world(CheckInRetention::default());
+    let (launch, _) = busy(&mut w, "Spring launch");
+    let failed = failed_check_in(&mut w, &launch);
+    w.ok(w.member(), set_check_in(&launch, Some(0)));
+    put_back_lines(&mut w, &failed, &["The venue cancelled the launch night"]);
+    w.ok(w.member(), Command::ProjectPause(ProjectPause { project: launch.clone(), reason: "Waiting on the launch date".into(), keep: Keep::default() }));
+    w.pass(CHECK_IN_IDLE_GRACE);
+    let events = w.tick();
+    assert!(archived_why(&events, &failed).is_none(), "{events:?}");
+    assert_ne!(state(&w, &failed), ThreadState::Archived);
+
+    w.ok(w.member(), Command::ProjectResume(OnProject { project: launch.clone() }));
+    let events = w.tick();
+    assert!(archived_why(&events, &failed).is_some(), "{events:?}");
+    let fresh = live_worker(&w, &launch).expect("told on once the project is active");
+    assert!(told_lines(&fresh).iter().any(|l| l.contains("The venue cancelled the launch night")));
+}
+
+/// A check-in with files waiting in its queue (an ask answered with files,
+/// put back when its turn failed) is never archived idle: only the words
+/// would be told on, and the files would go with the archived queue.
+#[test]
+fn a_check_in_with_files_waiting_is_kept() {
+    let mut w = world(CheckInRetention::default());
+    let (launch, _) = busy(&mut w, "Spring launch");
+    let failed = failed_check_in(&mut w, &launch);
+    w.ok(w.member(), set_check_in(&launch, Some(0)));
+    let file = AttachmentMeta { pages: None, encrypted: false,
+        id: "att_01ARZ3NDEKTSV4RRFFQ69G5FAW".parse().unwrap(),
+        sha256: "00".into(),
+        size: 10,
+        mime: "image/jpeg".into(),
+        declared_mime: None,
+        name: "floor-plan.jpg".into(),
+        class: AttachmentClass::Image,
+        dims: None,
+        runs_at: None,
+        path: "uploads/floor-plan.jpg".into(),
+        derivatives: Vec::new(),
+    };
+    w.hub(Command::HubSteerFolded(SteerFolded {
+        front: true,
+        failed: true,
+        attachments: vec![file.clone()],
+        ..SteerFolded::plain(failed.clone(), "What happened:\n- The owner answered with the floor plan".into(), Actor::Hub, Vec::new(), None)
+    }))
+    .unwrap();
+    assert_eq!(thread_row(&w, &failed).unwrap().queued[0].attachments, vec![file.clone()]);
+
+    w.pass(3 * DAY);
+    let events = w.tick();
+    assert!(archived_why(&events, &failed).is_none(), "{events:?}");
+    assert!(events_of(&events, EventKind::HiveTold).is_empty());
+    let row = thread_row(&w, &failed).unwrap();
+    assert_ne!(row.state, ThreadState::Archived);
+    assert_eq!(row.queued[0].attachments, vec![file], "the files wait where they were");
+}
+
+/// `#12307` N3: a hidden check-in of a sealed project, swept once it ages
+/// out, keeps its helper outside projects alive, `parent` still naming the
+/// removed row. That helper is read through the removed row (lineage kept
+/// whole), so it stays its sealed project's work: `always` on its ask is
+/// the sealed project's, that project's standing approval covers it, and it
+/// is never Home's work (a Home thread's approval of the workspace does not
+/// reach it as Home's would, nor does an open project's). An open project's
+/// swept check-in's helper stays that project's the same way.
+#[test]
+fn a_helper_of_a_swept_check_in_is_still_its_projects_work() {
+    use pill_record::RecordStore;
+    const GATE: &str = "outside";
+    let mut w = world(CheckInRetention::default());
+    let (client_a, _) = busy(&mut w, "Client A");
+    let (launch, _) = busy(&mut w, "Spring launch");
+
+    // Each project's check-in starts a helper outside projects, and fails.
+    let mut swept = Vec::new();
+    for project in [&client_a, &launch] {
+        let check_in = next_check_in(&mut w, project);
+        w.ok(w.member(), set_check_in(project, Some(0)));
+        run(&mut w, &check_in);
+        let mut start = new_thread(None, "Errands for the check-in");
+        start.parent = Some(ThreadParent { thread: check_in.clone(), parent_as: ParentAs::Helper });
+        let helper: ThreadId = made(&w.ok(w.member(), Command::ThreadCreate(start)));
+        end(&mut w, &check_in, HowEnded::Failed);
+        swept.push((project.clone(), check_in, helper));
+    }
+    // Client A goes behind a sealed wall (after its check-in ran: no place
+    // here reaches a sealed compartment).
+    let vault: CompartmentId = made(&w.ok(w.member(), Command::CompartmentCreate(CompartmentCreate { id: None, name: "Clients".into(), sealed: true })));
+    w.ok(w.member(), Command::ProjectSetCompartment(ProjectSetCompartment { project: client_a.clone(), compartment: Some(vault) }));
+    for (project, ..) in &swept {
+        drain(&mut w, project);
+    }
+    for (_, _, helper) in &swept {
+        for message in thread_row(&w, helper).unwrap().queued {
+            w.ok(w.member(), Command::ThreadQueuedCancel(QueuedOne { thread: helper.clone(), message: message.id }));
+        }
+    }
+
+    // Archived past their grace, then removed past their retention.
+    w.pass(CHECK_IN_IDLE_GRACE);
+    let mut archived_now = Vec::new();
+    for _ in 0..3 {
+        archived_now.extend(archived(&w.tick()));
+    }
+    w.pass(CHECK_INS_KEPT_FOR);
+    let mut gone = Vec::new();
+    for _ in 0..3 {
+        gone.extend(removed(&w.tick()));
+    }
+    for (_, check_in, helper) in &swept {
+        assert!(archived_now.contains(&check_in.to_string()), "{check_in} archived: {archived_now:?}");
+        assert!(gone.contains(&check_in.to_string()), "{check_in} removed: {gone:?}");
+        assert!(thread_row(&w, check_in).is_none());
+        assert!(w.store.find_any_thread(check_in.as_str()).unwrap().is_some(), "its row is kept, gone");
+        let row = thread_row(&w, helper).expect("a helper that is not hidden outlives its check-in");
+        assert_eq!(row.project, None);
+        assert_eq!(row.parent, Some(ThreadParent { thread: check_in.clone(), parent_as: ParentAs::Helper }));
+    }
+
+    // Asked on a gate, `always` would be its check-in's project's.
+    let gated = |w: &mut World, thread: &ThreadId| -> AskId {
+        let mut part = PartKind::Approve.example();
+        part["id"] = "p1".into();
+        made(&w.ok(
+            World::agent(thread),
+            Command::AskRaise(AskRaise {
+                deliverables: Vec::new(),
+                retention_sources: Default::default(),
+                kept_media: Vec::new(),
+                project: None,
+                id: None,
+                item: None,
+                thread: Some(thread.clone()),
+                to: None,
+                title: "Post the roster?".into(),
+                attachments: Vec::new(),
+                blocking: false,
+                gate: Some(GATE.into()),
+                parts: vec![serde_json::from_value(part).unwrap()],
+                together: false,
+                brief: pill_proto::Brief { context: "A thread asks so its work can go on: this ask is a test fixture.".into(), ..Default::default() },
+                blocks: Vec::new(),
+            }),
+        ))
+    };
+    let always = |ask: &AskId| Command::AskAnswer(AskAnswer { retention_sources: Default::default(), note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), ask: ask.clone(), part: "p1".into(), value: AnswerValue::Always { limits: Limits::default() }, through: "the app".into(), note: String::new(), expect_rev: None });
+    let covering = |w: &World, thread: &ThreadId| -> Vec<Scope> { w.store.standing_for(thread, GATE, None, w.now).unwrap().into_iter().map(|c| c.rule.scope).collect() };
+    let (sealed_helper, open_helper) = (&swept[0].2, &swept[1].2);
+    let sealed_ask = gated(&mut w, sealed_helper);
+    assert_eq!(w.ask(&sealed_ask).always_scope, Some(AlwaysScope::Project { project: client_a.clone() }), "never the workspace's");
+    let open_ask = gated(&mut w, open_helper);
+    assert_eq!(w.ask(&open_ask).always_scope, Some(AlwaysScope::Project { project: launch.clone() }));
+
+    // A standing approval of the launch covers its helper, not the sealed one.
+    w.ok(w.member(), always(&open_ask));
+    assert_eq!(covering(&w, open_helper), vec![Scope::Project { project: launch.clone() }]);
+    assert!(covering(&w, sealed_helper).is_empty(), "the launch's approval never reaches behind the wall");
+    assert_eq!(w.ask(&sealed_ask).state, AskState::Open);
+    // Its own `always` is the sealed project's, and covers it and the
+    // project's own thread, never the launch's helper.
+    w.ok(w.member(), always(&sealed_ask));
+    let sealed_scope = Scope::Project { project: client_a.clone() };
+    assert_eq!(covering(&w, sealed_helper), vec![sealed_scope.clone()]);
+    let peer = w.thread(Some(&client_a), "Clause redlines");
+    assert_eq!(covering(&w, &peer), vec![sealed_scope.clone()]);
+    assert_eq!(covering(&w, open_helper), vec![Scope::Project { project: launch.clone() }]);
+}

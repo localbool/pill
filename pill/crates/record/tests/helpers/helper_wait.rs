@@ -1,0 +1,2644 @@
+//! How a parent waits on its helpers (`itm_01M98045TV9FYK56RZMQFP1FAQ`).
+//!
+//! - As each ends (the default, `each`): a parent at rest is woken by the
+//!   first helper that finishes or fails, told which, how and how many
+//!   still run; one that ends while the woken turn runs is told to the
+//!   next turn, never dropped; two that end while it waits for room are
+//!   told in one message; a helper started and ended within a turn that
+//!   never parked tells it nothing; a parent waiting for a resource takes
+//!   the first answer once it has it, while others still run.
+//! - Once all have (`all`, by `thread.wait_helpers` or `hub.helper_wanted`'s
+//!   `wait_mode`): only the last wakes it, told of every answer; cancelling
+//!   the last wakes it with the answers that waited.
+//! - With no end (`indefinite`): the parked parent is never auto-settled nor
+//!   archived as an idle or done check-in, however long it waits, and any
+//!   helper of its own that ends wakes it, waited on by name or not;
+//!   cleared, it is settled and archived as any thread is.
+//! - `thread.wait_helpers` is held to the rules of any command that changes
+//!   a thread; a helper it names that the caller may not see reads as no
+//!   thread, one that is no helper of it is refused.
+//!
+//! Run with `cargo test -p pill-record --test helpers helper_wait::`.
+
+use crate::common;
+
+use common::*;
+use pill_proto::command::*;
+use pill_proto::*;
+use pill_record::{SqliteStore, CHECK_IN_IDLE_GRACE};
+use serde_json::{json, Value};
+
+fn wants(thread: &ThreadId) -> Command {
+    Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false })
+}
+
+fn ended(w: &mut World, thread: &ThreadId) -> Applied {
+    w.hub(Command::HubTurnEnded(OnThread { thread: thread.clone() })).unwrap()
+}
+
+fn failed(w: &mut World, thread: &ThreadId, why: &str) -> Applied {
+    let turn = row(w, thread).turn;
+    w.hub(Command::HubTurnEnd(TurnEnd { thread: thread.clone(), turn, how: HowEnded::Failed, reason: Some(why.into()) })).unwrap()
+}
+
+fn helper(parent: &ThreadId, role: &RoleId, title: &str, wait_mode: Option<HelperWaitMode>) -> Command {
+    Command::HubHelperWanted(HelperWanted {
+        id: None,
+        parent: parent.clone(),
+        title: title.into(),
+        role: Some(role.clone()),
+        role_name: None,
+        harness: None,
+        model: None,
+        item: None,
+        no_queue: false,
+        wait_mode,
+    })
+}
+
+fn command(name: &str, args: Value) -> Command {
+    serde_json::from_value(json!({ "name": name, "args": args })).unwrap_or_else(|err| panic!("{name}: {err}"))
+}
+
+fn wait_helpers(args: Value) -> Command {
+    command("thread.wait_helpers", args)
+}
+
+fn row(w: &World, id: &ThreadId) -> Thread {
+    w.store.find::<Thread>(id.as_str()).unwrap().unwrap()
+}
+
+/// The hub's told messages waiting in a thread's queue.
+fn told(w: &World, of: &ThreadId) -> Vec<QueuedMessage> {
+    row(w, of).queued.into_iter().filter(|m| m.id.starts_with("told:") && matches!(m.by, Actor::Hub)).collect()
+}
+
+/// The hub hands the running turn its message, as the runner does.
+fn delivered(w: &mut World, thread: &ThreadId) {
+    let took = row(w, thread).queued.first().expect("a message for the turn").id.clone();
+    w.hub(Command::HubQueuedSent(QueuedOne { thread: thread.clone(), message: took })).unwrap();
+}
+
+fn queue_entry(w: &World, thread: &ThreadId) -> Option<QueueEntry> {
+    w.store.find::<QueueEntry>(&Runner::Thread { thread: thread.clone() }.key()).unwrap()
+}
+
+struct Shop {
+    w: World,
+    /// A role with room for three helpers at once.
+    scouts: RoleId,
+    first: ThreadId,
+    second: ThreadId,
+}
+
+/// One workhorse at a time, three scouts at a time, on a machine with room
+/// for all.
+fn shop() -> Shop {
+    let mut w = World::new();
+    w.place("The office machine", 8);
+    let launch = w.project("Spring launch");
+    let workhorse = w.role("workhorse", |role| role.at_once = Some(1));
+    let scouts = w.role("scout", |role| role.at_once = Some(3));
+    let first = w.thread_in(&launch, &workhorse, "The login fix");
+    let second = w.thread_in(&launch, &workhorse, "The signup fix");
+    Shop { w, scouts, first, second }
+}
+
+/// The login fix runs, ends its turn and hands work to two scouts, woken as
+/// `mode` says (left out: as each ends).
+fn parked_on_two(s: &mut Shop, mode: Option<HelperWaitMode>) -> (ThreadId, ThreadId) {
+    assert_eq!(s.w.hub(wants(&s.first)).unwrap().output, Output::Started);
+    ended(&mut s.w, &s.first);
+    let one: ThreadId = made(&s.w.hub(helper(&s.first, &s.scouts, "The audit", mode)).unwrap());
+    let two: ThreadId = made(&s.w.hub(helper(&s.first, &s.scouts, "The benchmark", None)).unwrap());
+    let parent = row(&s.w, &s.first);
+    assert_eq!(parent.waits_on_helpers, vec![one.clone(), two.clone()]);
+    assert!(parent.helper_wait_armed, "handed over at rest, it awaits them");
+    assert_eq!(parent.state, ThreadState::Warm);
+    (one, two)
+}
+
+// ------------------------------------------------------------------- each
+
+/// The first helper to finish wakes the parent at once, told how many still
+/// run; the second, ending while the woken turn runs, is queued for the
+/// next turn, never dropped.
+#[test]
+fn each_helper_wakes_its_parent_as_it_ends_and_none_is_dropped_mid_turn() {
+    let mut s = shop();
+    let (one, two) = parked_on_two(&mut s, None);
+    s.w.pass(MINUTE);
+
+    let a = ended(&mut s.w, &one);
+    let over = events_of(&a.events, EventKind::ThreadHelperEnded);
+    assert_eq!(over.len(), 1);
+    assert_eq!(over[0].detail["remaining"], 1);
+    assert_eq!(over[0].detail["how"], "completed");
+    let resumed = events_of(&a.events, EventKind::ThreadResumeQueued);
+    assert_eq!(resumed.len(), 1, "woken by the first, not the last");
+    assert_eq!(resumed[0].detail["from"], one.as_str());
+    assert_eq!(resumed[0].detail["remaining"], 1);
+    assert_eq!(resumed[0].detail["started"], true);
+    let parent = row(&s.w, &s.first);
+    assert_eq!(parent.state, ThreadState::Running);
+    assert_eq!(parent.waits_on_helpers, vec![two.clone()]);
+    assert!(parent.helper_wait_armed);
+    // Its turn has something to run: the answer, as its message.
+    let said = told(&s.w, &s.first);
+    assert_eq!(said.len(), 1);
+    assert_eq!(parent.queued[0].id, said[0].id, "the turn takes it");
+    assert!(said[0].text.contains(one.as_str()) && said[0].text.contains("\u{201c}The audit\u{201d}"), "{}", said[0].text);
+    assert!(said[0].text.contains("finished (1 helper still running)"), "{}", said[0].text);
+
+    // The node has the message; the benchmark ends while the turn runs.
+    delivered(&mut s.w, &s.first);
+    s.w.pass(MINUTE);
+    let b = ended(&mut s.w, &two);
+    assert_eq!(events_of(&b.events, EventKind::ThreadHelperEnded).len(), 1);
+    assert!(events_of(&b.events, EventKind::ThreadResumeQueued).is_empty(), "it runs: no second resume");
+    let parent = row(&s.w, &s.first);
+    assert_eq!(parent.state, ThreadState::Running);
+    assert!(parent.waits_on_helpers.is_empty());
+    let said = told(&s.w, &s.first);
+    assert_eq!(said.len(), 1, "queued for its next turn: {:?}", parent.queued);
+    assert!(said[0].text.contains(two.as_str()) && said[0].text.contains("\u{201c}The benchmark\u{201d} ({}) finished.".replace("{}", two.as_str()).as_str()), "{}", said[0].text);
+    assert!(!said[0].text.contains("still running"), "{}", said[0].text);
+
+    // Its turn ends with nothing left to wait on: it awaits no more, and
+    // the answer still waits for its next turn.
+    ended(&mut s.w, &s.first);
+    let parent = row(&s.w, &s.first);
+    assert!(!parent.helper_wait_armed);
+    assert_eq!(told(&s.w, &s.first).len(), 1);
+}
+
+/// Two helpers that end while their parent waits for its role's room are
+/// told in one message, taken by one turn.
+#[test]
+fn answers_that_come_while_the_parent_waits_for_room_are_told_together() {
+    let mut s = shop();
+    let (one, two) = parked_on_two(&mut s, None);
+    // The workhorse's one slot is taken.
+    assert_eq!(s.w.hub(wants(&s.second)).unwrap().output, Output::Started);
+    s.w.pass(MINUTE);
+
+    let a = ended(&mut s.w, &one);
+    let resumed = events_of(&a.events, EventKind::ThreadResumeQueued);
+    assert_eq!(resumed.len(), 1);
+    assert_eq!(resumed[0].detail["started"], false);
+    assert_eq!(row(&s.w, &s.first).state, ThreadState::Queued);
+    assert!(queue_entry(&s.w, &s.first).unwrap().resuming, "ahead of new work");
+
+    s.w.pass(MINUTE);
+    let b = ended(&mut s.w, &two);
+    assert_eq!(events_of(&b.events, EventKind::ThreadResumeQueued).len(), 1);
+    assert_eq!(row(&s.w, &s.first).state, ThreadState::Queued);
+    let said = told(&s.w, &s.first);
+    assert_eq!(said.len(), 1, "one message: {said:?}");
+    assert!(said[0].text.contains(one.as_str()) && said[0].text.contains(two.as_str()), "{}", said[0].text);
+    assert_eq!(said[0].text.lines().filter(|line| line.starts_with("- ")).count(), 2, "{}", said[0].text);
+
+    // The slot frees: one turn takes both.
+    ended(&mut s.w, &s.second);
+    let parent = row(&s.w, &s.first);
+    assert_eq!(parent.state, ThreadState::Running);
+    assert_eq!(parent.queued.len(), 1);
+    assert_eq!(parent.queued[0].id, said[0].id);
+}
+
+/// A helper that fails wakes its parent at once, saying it failed and why.
+#[test]
+fn a_failed_helper_wakes_its_parent_with_why() {
+    let mut s = shop();
+    let (one, two) = parked_on_two(&mut s, None);
+    s.w.hub(wants(&one)).unwrap();
+    s.w.pass(MINUTE);
+
+    let a = failed(&mut s.w, &one, "the model refused:\n  quota spent");
+    let over = events_of(&a.events, EventKind::ThreadHelperEnded);
+    assert_eq!(over[0].detail["how"], "failed");
+    let resumed = events_of(&a.events, EventKind::ThreadResumeQueued);
+    assert_eq!(resumed.len(), 1);
+    assert_eq!(resumed[0].detail["how"], "failed");
+    let said = told(&s.w, &s.first);
+    let text = &said[0].text;
+    assert!(text.contains(&format!("\u{201c}The audit\u{201d} ({one}) failed: the model refused: quota spent (1 helper still running). Check its thread")), "{text}");
+    assert_eq!(text.lines().count(), 2, "one line for it, whatever its reason held: {text}");
+    assert_eq!(row(&s.w, &s.first).waits_on_helpers, vec![two]);
+}
+
+/// A helper started and ended within a turn that never parked tells its
+/// parent nothing: no resume, nothing queued.
+#[test]
+fn a_helper_within_a_running_turn_tells_its_parent_nothing() {
+    let mut s = shop();
+    s.w.hub(wants(&s.first)).unwrap();
+    let quick: ThreadId = made(&s.w.hub(helper(&s.first, &s.scouts, "A quick look", None)).unwrap());
+    assert!(!row(&s.w, &s.first).helper_wait_armed);
+    let done = ended(&mut s.w, &quick);
+    assert!(events_of(&done.events, EventKind::ThreadResumeQueued).is_empty());
+    let parent = row(&s.w, &s.first);
+    assert_eq!(parent.state, ThreadState::Running);
+    assert!(parent.waits_on_helpers.is_empty());
+    assert!(parent.queued.is_empty(), "{:?}", parent.queued);
+    ended(&mut s.w, &s.first);
+    assert!(!row(&s.w, &s.first).helper_wait_armed);
+}
+
+/// A parent at rest woken by something else (a member's message) while its
+/// helpers work still hears of each: it awaits them across its turns.
+#[test]
+fn a_parent_running_for_another_reason_still_hears_of_its_helpers() {
+    let mut s = shop();
+    let (one, _two) = parked_on_two(&mut s, None);
+    s.w.ok(s.w.member(), Command::ThreadSend(ThreadText { thread: s.first.clone(), text: "How is it going?".into(), mentions: Vec::new(), execution_target: None }));
+    s.w.hub(wants(&s.first)).unwrap();
+    assert_eq!(row(&s.w, &s.first).state, ThreadState::Running);
+    delivered(&mut s.w, &s.first);
+    ended(&mut s.w, &one);
+    let said = told(&s.w, &s.first);
+    assert_eq!(said.len(), 1);
+    assert!(said[0].text.contains(one.as_str()));
+}
+
+fn resource_take(w: &mut World, thread: &ThreadId, resource: &ResourceId) -> Applied {
+    w.ok(World::agent(thread), Command::ResourceTake(ResourceTake { resource: resource.clone(), by: None, lease: None, amount: None }))
+}
+
+fn give_back(w: &mut World, thread: &ThreadId, resource: &ResourceId) -> Applied {
+    w.ok(World::agent(thread), Command::ResourceGiveBack(ResourceGiveBack { resource: resource.clone(), by: None }))
+}
+
+/// The login fix waits in the queue for the printer the signup fix holds,
+/// with two scouts at work for it.
+fn waiting_for_the_printer(s: &mut Shop, mode: Option<HelperWaitMode>) -> (ResourceId, ThreadId, ThreadId) {
+    let printer = s.w.resource("The printer", 1);
+    let other = s.w.thread_in(&row(&s.w, &s.first).project.unwrap(), &s.scouts, "Holds the printer");
+    s.w.hub(wants(&other)).unwrap();
+    assert_eq!(resource_take(&mut s.w, &other, &printer).output, Output::Started);
+    s.w.hub(wants(&s.first)).unwrap();
+    assert!(matches!(resource_take(&mut s.w, &s.first, &printer).output, Output::Queued { .. }));
+    ended(&mut s.w, &s.first);
+    let one: ThreadId = made(&s.w.hub(helper(&s.first, &s.scouts, "The audit", mode)).unwrap());
+    let two: ThreadId = made(&s.w.hub(helper(&s.first, &s.scouts, "The benchmark", None)).unwrap());
+    s.second = other;
+    (printer, one, two)
+}
+
+/// Waiting for a resource as each helper ends: the first answer waits for
+/// the resource, and the parent takes it once it has it, while the other
+/// helper still runs.
+#[test]
+fn a_parent_waiting_for_a_resource_takes_the_first_answer_once_it_has_it() {
+    let mut s = shop();
+    let (printer, one, two) = waiting_for_the_printer(&mut s, None);
+    s.w.pass(MINUTE);
+    let a = ended(&mut s.w, &one);
+    assert!(events_of(&a.events, EventKind::ThreadResumeQueued).is_empty(), "it waits for the printer");
+    let said = told(&s.w, &s.first);
+    assert!(said[0].text.contains("finished while you waited for \u{201c}The printer\u{201d} (1 helper still running)"), "{}", said[0].text);
+
+    let holder = s.second.clone();
+    let back = give_back(&mut s.w, &holder, &printer);
+    let resumed = events_of(&back.events, EventKind::ThreadResumeQueued);
+    assert_eq!(resumed.len(), 1, "resumed while the benchmark still runs");
+    assert_eq!(resumed[0].detail["resource"], printer.as_str());
+    assert!(queue_entry(&s.w, &s.first).is_none());
+    let parent = row(&s.w, &s.first);
+    assert_eq!(parent.state, ThreadState::Running);
+    assert_eq!(parent.waits_on_helpers, vec![two]);
+}
+
+/// Waiting for all of them, a parent given its resource while a helper
+/// still runs stays at rest.
+#[test]
+fn a_parent_waiting_for_all_and_a_resource_stays_at_rest_while_one_runs() {
+    let mut s = shop();
+    let (printer, one, two) = waiting_for_the_printer(&mut s, Some(HelperWaitMode::All));
+    s.w.pass(MINUTE);
+    ended(&mut s.w, &one);
+    let holder = s.second.clone();
+    let back = give_back(&mut s.w, &holder, &printer);
+    assert!(events_of(&back.events, EventKind::ThreadResumeQueued).is_empty());
+    assert_eq!(row(&s.w, &s.first).state, ThreadState::Warm);
+    assert_eq!(row(&s.w, &s.first).waits_on_helpers, vec![two]);
+}
+
+// -------------------------------------------------------------------- all
+
+/// Waiting for all, set by `thread.wait_helpers`: the first answer wakes
+/// nothing, the last wakes the parent, told of both.
+#[test]
+fn waiting_for_all_only_the_last_wakes_the_parent_told_of_every_answer() {
+    let mut s = shop();
+    let (one, two) = parked_on_two(&mut s, None);
+    let set = s.w.ok(World::agent(&s.first), wait_helpers(json!({ "mode": "all" })));
+    let said = events_of(&set.events, EventKind::ThreadHelperWaitSet);
+    assert_eq!(said.len(), 1);
+    assert_eq!(said[0].detail["mode"], "all");
+    assert_eq!(said[0].detail["helpers_count"], 2);
+    s.w.pass(MINUTE);
+
+    let a = ended(&mut s.w, &one);
+    assert_eq!(events_of(&a.events, EventKind::ThreadHelperEnded).len(), 1);
+    assert!(events_of(&a.events, EventKind::ThreadResumeQueued).is_empty());
+    assert!(told(&s.w, &s.first).is_empty());
+    assert_eq!(row(&s.w, &s.first).state, ThreadState::Warm);
+
+    s.w.pass(MINUTE);
+    let b = ended(&mut s.w, &two);
+    let resumed = events_of(&b.events, EventKind::ThreadResumeQueued);
+    assert_eq!(resumed.len(), 1);
+    assert_eq!(resumed[0].detail["remaining"], 0);
+    let said = told(&s.w, &s.first);
+    assert_eq!(said.len(), 1);
+    assert!(said[0].text.contains(one.as_str()) && said[0].text.contains(two.as_str()), "{}", said[0].text);
+    assert_eq!(row(&s.w, &s.first).state, ThreadState::Running);
+}
+
+/// Waiting for all, set as the helper was asked for: cancelling the last
+/// one waited on wakes the parent with the answer that waited.
+#[test]
+fn waiting_for_all_cancelling_the_last_wakes_the_parent_with_the_answer() {
+    let mut s = shop();
+    let launch = row(&s.w, &s.first).project.unwrap();
+    let auditor = s.w.role("auditor", |role| role.at_once = Some(1));
+    let busy = s.w.thread_in(&launch, &auditor, "The audit that runs");
+    s.w.hub(wants(&busy)).unwrap();
+    s.w.hub(wants(&s.first)).unwrap();
+    ended(&mut s.w, &s.first);
+    let one: ThreadId = made(&s.w.hub(helper(&s.first, &s.scouts, "The audit", Some(HelperWaitMode::All))).unwrap());
+    let queued = s.w.hub(helper(&s.first, &auditor, "The second audit", None)).unwrap();
+    let Output::Queued { who: Runner::Thread { thread: two }, .. } = queued.output.clone() else { panic!("{:?}", queued.output) };
+    assert_eq!(row(&s.w, &s.first).helper_wait_mode, HelperWaitMode::All);
+    s.w.pass(MINUTE);
+    let a = ended(&mut s.w, &one);
+    assert!(events_of(&a.events, EventKind::ThreadResumeQueued).is_empty());
+
+    let cancelled = s.w.hub(Command::QueueCancel(OnQueued { who: Runner::Thread { thread: two.clone() } })).unwrap();
+    let resumed = events_of(&cancelled.events, EventKind::ThreadResumeQueued);
+    assert_eq!(resumed.len(), 1);
+    assert_eq!(resumed[0].detail["from"], one.as_str());
+    assert_eq!(resumed[0].detail["cancelled"], two.as_str());
+    let said = told(&s.w, &s.first);
+    assert!(said[0].text.contains(one.as_str()), "{}", said[0].text);
+    assert_ne!(row(&s.w, &s.first).state, ThreadState::Warm);
+}
+
+/// The same while the parent waits for a resource: the cancel tells it the
+/// answer, which it takes once it has the resource.
+#[test]
+fn waiting_for_all_and_a_resource_a_cancel_tells_the_answer_for_later() {
+    let mut s = shop();
+    let launch = row(&s.w, &s.first).project.unwrap();
+    let auditor = s.w.role("auditor", |role| role.at_once = Some(1));
+    let busy = s.w.thread_in(&launch, &auditor, "The audit that runs");
+    s.w.hub(wants(&busy)).unwrap();
+    let printer = s.w.resource("The printer", 1);
+    let holder = s.w.thread_in(&launch, &s.scouts, "Holds the printer");
+    s.w.hub(wants(&holder)).unwrap();
+    resource_take(&mut s.w, &holder, &printer);
+    s.w.hub(wants(&s.first)).unwrap();
+    resource_take(&mut s.w, &s.first, &printer);
+    ended(&mut s.w, &s.first);
+    let one: ThreadId = made(&s.w.hub(helper(&s.first, &s.scouts, "The audit", Some(HelperWaitMode::All))).unwrap());
+    let queued = s.w.hub(helper(&s.first, &auditor, "The second audit", None)).unwrap();
+    let Output::Queued { who: Runner::Thread { thread: two }, .. } = queued.output.clone() else { panic!("{:?}", queued.output) };
+    s.w.pass(MINUTE);
+    ended(&mut s.w, &one);
+    assert!(told(&s.w, &s.first).is_empty(), "waiting for all, nothing yet");
+
+    let cancelled = s.w.hub(Command::QueueCancel(OnQueued { who: Runner::Thread { thread: two } })).unwrap();
+    assert!(events_of(&cancelled.events, EventKind::ThreadResumeQueued).is_empty(), "it waits for the printer");
+    let said = told(&s.w, &s.first);
+    assert!(said[0].text.contains(one.as_str()) && said[0].text.contains("The printer"), "{}", said[0].text);
+
+    let back = give_back(&mut s.w, &holder, &printer);
+    assert_eq!(events_of(&back.events, EventKind::ThreadResumeQueued).len(), 1);
+    assert_eq!(row(&s.w, &s.first).state, ThreadState::Running);
+}
+
+// ------------------------------------------------------------- indefinite
+
+/// Waiting with no end, a parent is woken by a helper of its own it never
+/// named, one made with `thread.create`; the wait outlasts the turn.
+#[test]
+fn waiting_indefinitely_any_helper_of_its_own_wakes_the_parent() {
+    let mut s = shop();
+    s.w.hub(wants(&s.first)).unwrap();
+    let set = s.w.ok(World::agent(&s.first), wait_helpers(json!({ "indefinite": true })));
+    assert_eq!(set.output, Output::Done);
+    let parent = row(&s.w, &s.first);
+    assert!(parent.helper_wait_indefinite && parent.helper_wait_armed);
+    ended(&mut s.w, &s.first);
+    assert!(row(&s.w, &s.first).helper_wait_armed, "the wait outlasts the turn");
+
+    let mut create = new_thread(None, "A side errand");
+    create.parent = Some(ThreadParent { thread: s.first.clone(), parent_as: ParentAs::Helper });
+    create.role = Some(s.scouts.clone());
+    let errand: ThreadId = made(&s.w.ok(World::agent(&s.first), Command::ThreadCreate(create)));
+    assert!(row(&s.w, &s.first).waits_on_helpers.is_empty(), "never named");
+    s.w.hub(wants(&errand)).unwrap();
+    s.w.pass(MINUTE);
+    let done = ended(&mut s.w, &errand);
+    let resumed = events_of(&done.events, EventKind::ThreadResumeQueued);
+    assert_eq!(resumed.len(), 1, "{:?}", done.events);
+    assert_eq!(resumed[0].detail["from"], errand.as_str());
+    let parent = row(&s.w, &s.first);
+    assert_eq!(parent.state, ThreadState::Running);
+    assert!(parent.helper_wait_indefinite, "still waiting with no end");
+    assert!(told(&s.w, &s.first)[0].text.contains(errand.as_str()));
+
+    // A failed one wakes it too, mid-turn as for its next turn.
+    delivered(&mut s.w, &s.first);
+    let mut create = new_thread(None, "Another errand");
+    create.parent = Some(ThreadParent { thread: s.first.clone(), parent_as: ParentAs::Helper });
+    create.role = Some(s.scouts.clone());
+    let another: ThreadId = made(&s.w.ok(World::agent(&s.first), Command::ThreadCreate(create)));
+    s.w.hub(wants(&another)).unwrap();
+    failed(&mut s.w, &another, "it crashed");
+    let said = told(&s.w, &s.first);
+    assert!(said.iter().any(|m| m.text.contains(another.as_str()) && m.text.contains("failed: it crashed")), "{said:?}");
+
+    // Settled, it waits no more.
+    s.w.ok(s.w.member(), command("thread.archive", json!({ "thread": s.first })));
+    let parent = row(&s.w, &s.first);
+    assert!(!parent.helper_wait_indefinite && !parent.helper_wait_armed && parent.waits_on_helpers.is_empty());
+}
+
+/// A Home thread waiting with no end is never auto-settled, however long
+/// it waits; cleared, it settles once quiet for the whole inactivity.
+#[test]
+fn waiting_indefinitely_keeps_a_thread_from_auto_settling_until_cleared() {
+    let mut w = World::new();
+    w.ok(w.member(), Command::WorkspaceSetAutoSettle(SetAutoSettle { after_ms: Some(HOUR) }));
+    let waiting = w.thread(None, "Waits on its helpers");
+    let control = w.thread(None, "Waits on nothing");
+    w.ok(World::agent(&waiting), wait_helpers(json!({ "indefinite": true })));
+    assert!(row(&w, &waiting).waits_on_helpers.is_empty());
+
+    w.pass(7 * DAY);
+    w.tick();
+    assert_eq!(row(&w, &control).state, ThreadState::Archived, "the control settles");
+    assert_ne!(row(&w, &waiting).state, ThreadState::Archived, "never settled while it waits");
+
+    let cleared = w.ok(World::agent(&waiting), wait_helpers(json!({ "clear": true })));
+    assert_eq!(events_of(&cleared.events, EventKind::ThreadHelperWaitSet)[0].detail["cleared"], true);
+    let parent = row(&w, &waiting);
+    assert!(!parent.helper_wait_indefinite && !parent.helper_wait_armed);
+    assert_eq!(parent.helper_wait_mode, HelperWaitMode::Each);
+    w.pass(HOUR - MINUTE);
+    w.tick();
+    assert_ne!(row(&w, &waiting).state, ThreadState::Archived, "a whole window from the clear");
+    w.pass(2 * MINUTE);
+    w.tick();
+    assert_eq!(row(&w, &waiting).state, ThreadState::Archived);
+
+    // `indefinite: false` ends it as `clear` does.
+    let again = w.thread(None, "Waits again");
+    w.ok(World::agent(&again), wait_helpers(json!({ "indefinite": true, "mode": "all" })));
+    w.pass(3 * DAY);
+    w.tick();
+    assert_ne!(row(&w, &again).state, ThreadState::Archived);
+    w.ok(World::agent(&again), wait_helpers(json!({ "indefinite": false })));
+    assert_eq!(row(&w, &again).helper_wait_mode, HelperWaitMode::All, "the mode stays as it was");
+    w.pass(HOUR + MINUTE);
+    w.tick();
+    assert_eq!(row(&w, &again).state, ThreadState::Archived);
+}
+
+fn check_ins() -> World {
+    World::with(SqliteStore::in_memory().unwrap().with_check_in_sweep_ms(0))
+}
+
+/// The project's newest hidden check-in, opened by its schedule.
+fn check_in(w: &mut World, project: &ProjectId) -> ThreadId {
+    w.pass(10 * MINUTE);
+    w.tick();
+    w.store
+        .all::<Thread>()
+        .unwrap()
+        .into_iter()
+        .filter(|t| t.project.as_ref() == Some(project) && t.origin.is_hidden_hub() && t.state != ThreadState::Archived)
+        .max_by_key(|t| t.created_rev)
+        .expect("a check-in is opened")
+        .id
+}
+
+fn run_check_in(w: &mut World, id: &ThreadId) {
+    assert_eq!(w.hub(wants(id)).unwrap().output, Output::Started);
+    for message in row(w, id).queued {
+        w.hub(Command::HubQueuedSent(QueuedOne { thread: id.clone(), message: message.id })).unwrap();
+    }
+}
+
+fn busy_project(w: &mut World) -> ProjectId {
+    let project = w.project("Spring launch");
+    let outcome = w.outcome(&project, "The press kit");
+    let workhorse = w.project_role(&project, ProjectRole::Workhorse);
+    let hive = w.hive(&project);
+    let mut file = item_under(&outcome, "Draft the release notes");
+    file.holder = Some(Holder::Agent { role: Some(workhorse) });
+    file.auto_dispatch = Some(false);
+    w.file(World::agent(&hive), file);
+    project
+}
+
+/// A hidden check-in waiting with no end is archived neither when its turn
+/// ends cleanly nor once idle past its grace; cleared, it is.
+#[test]
+fn waiting_indefinitely_keeps_a_check_in_from_being_archived() {
+    let mut w = check_ins();
+    let launch = busy_project(&mut w);
+    let id = check_in(&mut w, &launch);
+    w.ok(w.member(), Command::ProjectSetHiveHeartbeat(ProjectSetHiveHeartbeat { project: launch.clone(), minutes: Some(0), skip_when_inactive: None }));
+    run_check_in(&mut w, &id);
+    w.ok(World::agent(&id), wait_helpers(json!({ "indefinite": true })));
+    let turn = row(&w, &id).turn;
+    w.hub(Command::HubTurnEnd(TurnEnd { thread: id.clone(), turn, how: HowEnded::Completed, reason: None })).unwrap();
+    assert_eq!(row(&w, &id).state, ThreadState::Warm, "a done check-in waiting with no end stays");
+
+    w.pass(7 * DAY);
+    w.tick();
+    assert_eq!(row(&w, &id).state, ThreadState::Warm, "idle past its grace, it still waits");
+    assert!(row(&w, &id).helper_wait_indefinite);
+
+    w.ok(World::agent(&id), wait_helpers(json!({ "clear": true })));
+    w.pass(CHECK_IN_IDLE_GRACE + MINUTE);
+    w.tick();
+    assert_eq!(row(&w, &id).state, ThreadState::Archived, "cleared, its grace past");
+}
+
+// ----------------------------------------------------------- the command
+
+/// `thread.wait_helpers` names a thread's live helpers to wait on, once
+/// each; a thread leaving out `thread` sets its own.
+#[test]
+fn naming_helpers_adds_them_once() {
+    let mut s = shop();
+    s.w.hub(wants(&s.first)).unwrap();
+    let mut create = new_thread(None, "An errand");
+    create.parent = Some(ThreadParent { thread: s.first.clone(), parent_as: ParentAs::Helper });
+    create.role = Some(s.scouts.clone());
+    let errand: ThreadId = made(&s.w.ok(World::agent(&s.first), Command::ThreadCreate(create)));
+    s.w.hub(wants(&errand)).unwrap();
+    let set = s.w.ok(World::agent(&s.first), wait_helpers(json!({ "helpers": [errand, errand] })));
+    assert_eq!(events_of(&set.events, EventKind::ThreadHelperWaitSet)[0].detail["helpers_count"], 1);
+    s.w.ok(s.w.member(), wait_helpers(json!({ "thread": s.first, "helpers": [errand] })));
+    let parent = row(&s.w, &s.first);
+    assert_eq!(parent.waits_on_helpers, vec![errand.clone()]);
+    assert!(parent.helper_wait_armed);
+
+    // Parked on it, its end wakes the parent.
+    ended(&mut s.w, &s.first);
+    let done = ended(&mut s.w, &errand);
+    assert_eq!(events_of(&done.events, EventKind::ThreadResumeQueued).len(), 1);
+}
+
+/// What `thread.wait_helpers` refuses: nothing to say, `clear` with more,
+/// a thread that is not a helper of the target, an archived helper, an
+/// archived target, a caller that names no thread.
+#[test]
+fn the_command_refuses_what_makes_no_sense() {
+    let mut s = shop();
+    s.w.hub(wants(&s.first)).unwrap();
+    let mut create = new_thread(None, "An errand");
+    create.parent = Some(ThreadParent { thread: s.first.clone(), parent_as: ParentAs::Helper });
+    create.role = Some(s.scouts.clone());
+    let errand: ThreadId = made(&s.w.ok(World::agent(&s.first), Command::ThreadCreate(create)));
+    let me = World::agent(&s.first);
+    let before = serde_json::to_value(row(&s.w, &s.first)).unwrap();
+    for (what, args) in [
+        ("nothing", json!({})),
+        ("clear and indefinite", json!({ "clear": true, "indefinite": true })),
+        ("clear and helpers", json!({ "clear": true, "helpers": [errand] })),
+        ("not its helper", json!({ "helpers": [s.second] })),
+    ] {
+        let refused = s.w.refused(me.clone(), wait_helpers(args));
+        assert!(matches!(refused, Rejected::Invalid { .. }), "{what}: {refused:?}");
+    }
+    assert!(matches!(s.w.refused(s.w.member(), wait_helpers(json!({ "indefinite": true }))), Rejected::Invalid { .. }), "the member names the thread");
+    let ghost: ThreadId = "thr_01JD0000000000000000000000".parse().unwrap();
+    let gone = s.w.refused(me.clone(), wait_helpers(json!({ "helpers": [ghost] })));
+    assert!(matches!(&gone, Rejected::NotFound { row } if row.kind == RowKind::Thread), "{gone:?}");
+    assert_eq!(serde_json::to_value(row(&s.w, &s.first)).unwrap(), before, "nothing changed");
+
+    s.w.ok(me.clone(), command("thread.archive", json!({ "thread": errand })));
+    let refused = s.w.refused(me.clone(), wait_helpers(json!({ "helpers": [errand] })));
+    assert!(matches!(refused, Rejected::Conflict { .. }), "{refused:?}");
+    s.w.ok(s.w.member(), command("thread.archive", json!({ "thread": s.second })));
+    let refused = s.w.refused(s.w.member(), wait_helpers(json!({ "thread": s.second, "indefinite": true })));
+    assert!(matches!(refused, Rejected::Conflict { .. }), "{refused:?}");
+    let refused = s.w.refused(Actor::Outside { name: "Zapier".into() }, wait_helpers(json!({ "thread": s.first, "indefinite": true })));
+    assert!(matches!(refused, Rejected::NotAllowed { .. }), "{refused:?}");
+}
+
+/// A sibling may not set how a thread waits; a helper of a sealed thread,
+/// named from outside its compartment, reads as no thread, word for word
+/// as an id that names none.
+#[test]
+fn the_command_is_held_to_who_manages_and_who_sees() {
+    let mut w = World::new();
+    let sealed_compartment: CompartmentId = made(&w.ok(w.member(), command("compartment.create", json!({ "name": "A", "sealed": true }))));
+    let client = w.project("Client A");
+    w.ok(w.member(), command("project.set_compartment", json!({ "project": client, "compartment": sealed_compartment })));
+    let launch = w.project("Spring launch");
+    let mine = w.thread(Some(&launch), "Print quotes");
+    let sibling = w.thread(Some(&launch), "Book the venue");
+    let sealed = w.thread(Some(&client), "Client A plans");
+    let mut create = new_thread(Some(&client), "Client A, the numbers");
+    create.parent = Some(ThreadParent { thread: sealed.clone(), parent_as: ParentAs::Helper });
+    let sealed_helper: ThreadId = made(&w.ok(w.member(), Command::ThreadCreate(create)));
+    w.hub(wants(&sealed_helper)).unwrap();
+
+    let refused = w.refused(World::agent(&sibling), wait_helpers(json!({ "thread": mine, "indefinite": true })));
+    assert!(matches!(refused, Rejected::NotAllowed { .. }), "{refused:?}");
+    let refused = w.refused(World::agent(&mine), wait_helpers(json!({ "thread": sealed, "indefinite": true })));
+    let gone = w.refused(World::agent(&mine), wait_helpers(json!({ "thread": "thr_01JD0000000000000000000000", "indefinite": true })));
+    assert_eq!(format!("{refused:?}").replace(sealed.as_str(), "<id>"), format!("{gone:?}").replace("thr_01JD0000000000000000000000", "<id>"));
+    assert!(matches!(refused, Rejected::NotFound { .. }), "{refused:?}");
+
+    let hidden = w.refused(World::agent(&mine), wait_helpers(json!({ "helpers": [sealed_helper] })));
+    let gone = w.refused(World::agent(&mine), wait_helpers(json!({ "helpers": ["thr_01JD0000000000000000000000"] })));
+    assert!(matches!(hidden, Rejected::NotFound { .. }), "{hidden:?}");
+    assert_eq!(format!("{hidden} | {hidden:?}").replace(sealed_helper.as_str(), "<id>"), format!("{gone} | {gone:?}").replace("thr_01JD0000000000000000000000", "<id>"));
+    assert!(!row(&w, &mine).helper_wait_indefinite && row(&w, &mine).waits_on_helpers.is_empty());
+    assert!(!row(&w, &sealed).helper_wait_indefinite);
+
+    // Its own Hive and the sealed thread itself set it.
+    let hive = w.hive(&launch);
+    w.ok(World::agent(&hive), wait_helpers(json!({ "thread": mine, "mode": "all" })));
+    assert_eq!(row(&w, &mine).helper_wait_mode, HelperWaitMode::All);
+    w.ok(World::agent(&sealed), wait_helpers(json!({ "helpers": [sealed_helper] })));
+    assert_eq!(row(&w, &sealed).waits_on_helpers, vec![sealed_helper]);
+}
+
+/// A row written before these fields read as the defaults, and the
+/// defaults are never written.
+#[test]
+fn old_rows_read_as_waiting_on_each_with_no_end() {
+    let mut w = World::new();
+    let t = w.thread(None, "Old");
+    let body = serde_json::to_value(row(&w, &t)).unwrap();
+    for field in ["helper_wait_mode", "helper_wait_indefinite", "helper_wait_armed", "helper_answers_pending", "helper_of_turn"] {
+        assert!(body.get(field).is_none(), "{field} written at its default: {body}");
+    }
+    let back: Thread = serde_json::from_value(body).unwrap();
+    assert_eq!(back.helper_wait_mode, HelperWaitMode::Each);
+    assert!(!back.helper_wait_indefinite && !back.helper_wait_armed);
+    assert!(back.helper_answers_pending.is_empty() && back.helper_of_turn.is_none());
+    w.ok(World::agent(&t), wait_helpers(json!({ "mode": "all", "indefinite": true })));
+    let body = serde_json::to_value(row(&w, &t)).unwrap();
+    assert_eq!(body["helper_wait_mode"], "all");
+    assert_eq!(body["helper_wait_indefinite"], true);
+    assert_eq!(body["helper_wait_armed"], true);
+}
+
+// ------------------------------------------- Step 4: audited regressions
+
+/// A later task for the helper `id` of `parent`, woken as `wait_mode` says.
+fn again(parent: &ThreadId, id: &ThreadId, wait_mode: Option<HelperWaitMode>) -> Command {
+    Command::HubHelperWanted(HelperWanted {
+        id: Some(id.clone()),
+        parent: parent.clone(),
+        title: "Again".into(),
+        role: None,
+        role_name: None,
+        harness: None,
+        model: None,
+        item: None,
+        no_queue: false,
+        wait_mode,
+    })
+}
+
+/// A member's message wakes the parent, whose turn takes it.
+fn member_wakes(s: &mut Shop) {
+    s.w.ok(s.w.member(), Command::ThreadSend(ThreadText { thread: s.first.clone(), text: "How is it going?".into(), mentions: Vec::new(), execution_target: None }));
+    s.w.hub(wants(&s.first)).unwrap();
+    assert_eq!(row(&s.w, &s.first).state, ThreadState::Running);
+    delivered(&mut s.w, &s.first);
+}
+
+/// Whether any told message names every one of `ids` (joined or apart).
+fn told_of(w: &World, of: &ThreadId, ids: &[&ThreadId]) -> bool {
+    let said: String = told(w, of).into_iter().map(|m| m.text).collect::<Vec<_>>().join("\n");
+    ids.iter().all(|id| said.contains(id.as_str()))
+}
+
+/// A helper made by `thread.create` under the parent, running.
+fn errand(s: &mut Shop, title: &str) -> ThreadId {
+    let mut create = new_thread(None, title);
+    create.parent = Some(ThreadParent { thread: s.first.clone(), parent_as: ParentAs::Helper });
+    create.role = Some(s.scouts.clone());
+    let id: ThreadId = made(&s.w.ok(World::agent(&s.first), Command::ThreadCreate(create)));
+    s.w.hub(wants(&id)).unwrap();
+    id
+}
+
+/// P2-1 A: waiting for all, the first answer is kept across a turn a
+/// member's message woke; the last, ending mid-turn, is told with it.
+#[test]
+fn waiting_for_all_an_answer_outlasts_a_member_turn_and_is_told_with_the_last_mid_turn() {
+    let mut s = shop();
+    let (one, two) = parked_on_two(&mut s, Some(HelperWaitMode::All));
+    ended(&mut s.w, &one);
+    assert_eq!(row(&s.w, &s.first).helper_answers_pending, vec![one.clone()]);
+    member_wakes(&mut s);
+    assert!(told(&s.w, &s.first).is_empty());
+    ended(&mut s.w, &two);
+    assert!(told_of(&s.w, &s.first, &[&one, &two]), "{:?}", told(&s.w, &s.first));
+    assert!(row(&s.w, &s.first).helper_answers_pending.is_empty());
+}
+
+/// P2-1 B: the same, with the member's turn over before the last ends: the
+/// last wakes it, told of both.
+#[test]
+fn waiting_for_all_an_answer_outlasts_a_member_turn_and_wakes_with_the_last() {
+    let mut s = shop();
+    let (one, two) = parked_on_two(&mut s, Some(HelperWaitMode::All));
+    ended(&mut s.w, &one);
+    member_wakes(&mut s);
+    ended(&mut s.w, &s.first);
+    assert_eq!(row(&s.w, &s.first).helper_answers_pending, vec![one.clone()]);
+    let done = ended(&mut s.w, &two);
+    assert_eq!(events_of(&done.events, EventKind::ThreadResumeQueued).len(), 1);
+    assert!(told_of(&s.w, &s.first, &[&one, &two]), "{:?}", told(&s.w, &s.first));
+    let parent = row(&s.w, &s.first);
+    assert_eq!(parent.state, ThreadState::Running);
+    assert!(parent.helper_answers_pending.is_empty());
+}
+
+/// P2-1: switching from `all` to `each` tells the kept answer at once,
+/// never stranding it behind the helper still at work.
+#[test]
+fn switching_from_all_to_each_tells_the_kept_answer_at_once() {
+    let mut s = shop();
+    let (one, two) = parked_on_two(&mut s, Some(HelperWaitMode::All));
+    ended(&mut s.w, &one);
+    let set = s.w.ok(s.w.member(), wait_helpers(json!({ "thread": s.first, "mode": "each" })));
+    let resumed = events_of(&set.events, EventKind::ThreadResumeQueued);
+    assert_eq!(resumed.len(), 1, "{:?}", set.events);
+    assert_eq!(resumed[0].detail["from"], one.as_str());
+    assert_eq!(resumed[0].detail["remaining"], 1);
+    assert!(told_of(&s.w, &s.first, &[&one]));
+    assert!(!told_of(&s.w, &s.first, &[&two]));
+    let parent = row(&s.w, &s.first);
+    assert_eq!(parent.state, ThreadState::Running);
+    assert!(parent.helper_answers_pending.is_empty());
+
+    // Mid-turn, a switch queues it for the next turn instead.
+    let mut s = shop();
+    let (one, _two) = parked_on_two(&mut s, Some(HelperWaitMode::All));
+    ended(&mut s.w, &one);
+    member_wakes(&mut s);
+    s.w.ok(World::agent(&s.first), wait_helpers(json!({ "mode": "each" })));
+    assert!(told_of(&s.w, &s.first, &[&one]));
+    assert!(row(&s.w, &s.first).helper_answers_pending.is_empty());
+}
+
+/// P2-1: cancelling the last helper waited on, after a turn in between,
+/// still tells the kept answer.
+#[test]
+fn waiting_for_all_a_cancel_after_a_turn_in_between_tells_the_kept_answer() {
+    let mut s = shop();
+    let launch = row(&s.w, &s.first).project.unwrap();
+    let auditor = s.w.role("auditor", |role| role.at_once = Some(1));
+    let busy = s.w.thread_in(&launch, &auditor, "The audit that runs");
+    s.w.hub(wants(&busy)).unwrap();
+    s.w.hub(wants(&s.first)).unwrap();
+    ended(&mut s.w, &s.first);
+    let one: ThreadId = made(&s.w.hub(helper(&s.first, &s.scouts, "The audit", Some(HelperWaitMode::All))).unwrap());
+    let queued = s.w.hub(helper(&s.first, &auditor, "The second audit", None)).unwrap();
+    let Output::Queued { who: Runner::Thread { thread: two }, .. } = queued.output.clone() else { panic!("{:?}", queued.output) };
+    ended(&mut s.w, &one);
+    member_wakes(&mut s);
+    ended(&mut s.w, &s.first);
+    assert_eq!(row(&s.w, &s.first).helper_answers_pending, vec![one.clone()]);
+
+    let cancelled = s.w.hub(Command::QueueCancel(OnQueued { who: Runner::Thread { thread: two.clone() } })).unwrap();
+    let resumed = events_of(&cancelled.events, EventKind::ThreadResumeQueued);
+    assert_eq!(resumed.len(), 1, "{:?}", cancelled.events);
+    assert_eq!(resumed[0].detail["from"], one.as_str());
+    assert_eq!(resumed[0].detail["cancelled"], two.as_str());
+    assert!(told_of(&s.w, &s.first, &[&one]));
+    assert!(row(&s.w, &s.first).helper_answers_pending.is_empty());
+}
+
+/// P2-1: the same cancel while a turn runs queues the kept answer for the
+/// next turn.
+#[test]
+fn waiting_for_all_a_cancel_mid_turn_queues_the_kept_answer() {
+    let mut s = shop();
+    let launch = row(&s.w, &s.first).project.unwrap();
+    let auditor = s.w.role("auditor", |role| role.at_once = Some(1));
+    let busy = s.w.thread_in(&launch, &auditor, "The audit that runs");
+    s.w.hub(wants(&busy)).unwrap();
+    s.w.hub(wants(&s.first)).unwrap();
+    ended(&mut s.w, &s.first);
+    let one: ThreadId = made(&s.w.hub(helper(&s.first, &s.scouts, "The audit", Some(HelperWaitMode::All))).unwrap());
+    let queued = s.w.hub(helper(&s.first, &auditor, "The second audit", None)).unwrap();
+    let Output::Queued { who: Runner::Thread { thread: two }, .. } = queued.output.clone() else { panic!("{:?}", queued.output) };
+    ended(&mut s.w, &one);
+    member_wakes(&mut s);
+    s.w.hub(Command::QueueCancel(OnQueued { who: Runner::Thread { thread: two } })).unwrap();
+    assert!(told_of(&s.w, &s.first, &[&one]));
+    assert!(row(&s.w, &s.first).helper_answers_pending.is_empty());
+}
+
+/// P2-2: only a helper at work is waited on by name: one that never
+/// started is refused, one whose turn is over is reported at once; `clear` lets go of those no longer
+/// at work.
+#[test]
+fn naming_a_helper_not_at_work_is_refused() {
+    let mut s = shop();
+    s.w.hub(wants(&s.first)).unwrap();
+    let mut create = new_thread(None, "Not yet started");
+    create.parent = Some(ThreadParent { thread: s.first.clone(), parent_as: ParentAs::Helper });
+    create.role = Some(s.scouts.clone());
+    let idle: ThreadId = made(&s.w.ok(World::agent(&s.first), Command::ThreadCreate(create)));
+    let refused = s.w.refused(World::agent(&s.first), wait_helpers(json!({ "helpers": [idle] })));
+    assert!(matches!(&refused, Rejected::Conflict { .. }), "{refused:?}");
+    assert!(format!("{refused}").contains("not running or queued"), "{refused}");
+
+    // One that already finished is no conflict (HC-O1): it ended before
+    // the wait was set, and is reported at once.
+    let done = errand(&mut s, "Done already");
+    ended(&mut s.w, &done);
+    s.w.ok(World::agent(&s.first), wait_helpers(json!({ "helpers": [done] })));
+    assert!(row(&s.w, &s.first).waits_on_helpers.is_empty());
+    assert!(told_of(&s.w, &s.first, &[&done]), "{:?}", told(&s.w, &s.first));
+}
+
+/// P2-2 and M1: `clear` lets go of helpers no longer at work, and while one
+/// it waits on still runs it stays armed: that one's end mid-turn is told.
+#[test]
+fn clear_lets_go_of_idle_helpers_and_stays_armed_for_one_at_work() {
+    let mut s = shop();
+    s.w.hub(wants(&s.first)).unwrap();
+    let live = errand(&mut s, "Still at work");
+    let gone = errand(&mut s, "Settled meanwhile");
+    s.w.ok(World::agent(&s.first), wait_helpers(json!({ "helpers": [live, gone], "indefinite": true })));
+    // Its turn stopped, it is at work no more, and still named.
+    let turn = row(&s.w, &gone).turn;
+    s.w.hub(Command::HubTurnEnd(TurnEnd { thread: gone.clone(), turn, how: HowEnded::Interrupted, reason: Some("stopped".into()) })).unwrap();
+    assert_eq!(row(&s.w, &s.first).waits_on_helpers, vec![live.clone(), gone.clone()]);
+
+    s.w.ok(World::agent(&s.first), wait_helpers(json!({ "clear": true })));
+    let parent = row(&s.w, &s.first);
+    assert_eq!(parent.waits_on_helpers, vec![live.clone()]);
+    assert!(!parent.helper_wait_indefinite);
+    assert!(parent.helper_wait_armed, "a helper it waits on still runs");
+
+    ended(&mut s.w, &live);
+    assert!(told_of(&s.w, &s.first, &[&live]), "{:?}", told(&s.w, &s.first));
+    let parent = row(&s.w, &s.first);
+    assert!(parent.waits_on_helpers.is_empty());
+
+    // With nothing left at work, `clear` disarms it.
+    s.w.ok(World::agent(&s.first), wait_helpers(json!({ "clear": true })));
+    assert!(!row(&s.w, &s.first).helper_wait_armed);
+}
+
+/// P2-3: in a turn a helper woke while another still runs, a helper asked
+/// for and ended within that turn (a synchronous subagent) tells it
+/// nothing; the one still at work is told as before.
+#[test]
+fn a_subagent_within_an_armed_turn_tells_its_parent_nothing() {
+    let mut s = shop();
+    let (one, two) = parked_on_two(&mut s, None);
+    ended(&mut s.w, &one);
+    assert_eq!(row(&s.w, &s.first).state, ThreadState::Running);
+    delivered(&mut s.w, &s.first);
+    assert!(row(&s.w, &s.first).helper_wait_armed);
+    let sub: ThreadId = made(&s.w.hub(helper(&s.first, &s.scouts, "A quick look", None)).unwrap());
+    assert_eq!(row(&s.w, &sub).helper_of_turn, row(&s.w, &s.first).turn);
+    let done = ended(&mut s.w, &sub);
+    assert!(events_of(&done.events, EventKind::ThreadResumeQueued).is_empty());
+    assert!(told(&s.w, &s.first).is_empty(), "{:?}", told(&s.w, &s.first));
+    assert!(row(&s.w, &sub).helper_of_turn.is_none(), "cleared as its turn ended");
+
+    ended(&mut s.w, &two);
+    assert!(told_of(&s.w, &s.first, &[&two]));
+}
+
+/// P2-3: waiting with no end, a subagent asked for in the running turn
+/// (new, or again) and ended within it tells the parent nothing.
+#[test]
+fn a_subagent_within_an_indefinite_turn_tells_its_parent_nothing() {
+    let mut s = shop();
+    s.w.hub(wants(&s.first)).unwrap();
+    s.w.ok(World::agent(&s.first), wait_helpers(json!({ "indefinite": true })));
+    let sub: ThreadId = made(&s.w.hub(helper(&s.first, &s.scouts, "A quick look", None)).unwrap());
+    let done = ended(&mut s.w, &sub);
+    assert!(events_of(&done.events, EventKind::ThreadResumeQueued).is_empty());
+    assert!(told(&s.w, &s.first).is_empty(), "{:?}", told(&s.w, &s.first));
+
+    // Asked again in the same turn, the same.
+    s.w.hub(again(&s.first, &sub, None)).unwrap();
+    assert_eq!(row(&s.w, &sub).state, ThreadState::Running);
+    assert_eq!(row(&s.w, &sub).helper_of_turn, row(&s.w, &s.first).turn);
+    ended(&mut s.w, &sub);
+    assert!(told(&s.w, &s.first).is_empty(), "{:?}", told(&s.w, &s.first));
+}
+
+/// P2-3: a helper asked for in a turn that ends after it is told, at rest
+/// and in the next turn alike.
+#[test]
+fn a_helper_that_outlives_the_turn_it_was_asked_in_is_told() {
+    // At rest: it wakes the parent.
+    let mut s = shop();
+    s.w.hub(wants(&s.first)).unwrap();
+    s.w.ok(World::agent(&s.first), wait_helpers(json!({ "indefinite": true })));
+    let sub: ThreadId = made(&s.w.hub(helper(&s.first, &s.scouts, "A long look", None)).unwrap());
+    ended(&mut s.w, &s.first);
+    let done = ended(&mut s.w, &sub);
+    assert_eq!(events_of(&done.events, EventKind::ThreadResumeQueued).len(), 1);
+    assert!(told_of(&s.w, &s.first, &[&sub]));
+
+    // Asked again in that woken turn, it ends during the turn after.
+    delivered(&mut s.w, &s.first);
+    s.w.hub(again(&s.first, &sub, None)).unwrap();
+    ended(&mut s.w, &s.first);
+    member_wakes(&mut s);
+    ended(&mut s.w, &sub);
+    assert!(told_of(&s.w, &s.first, &[&sub]), "{:?}", told(&s.w, &s.first));
+
+    // A new one, not waiting with no end: parked on it, its turn T+1.
+    let mut s = shop();
+    s.w.hub(wants(&s.first)).unwrap();
+    let sub: ThreadId = made(&s.w.hub(helper(&s.first, &s.scouts, "A long look", None)).unwrap());
+    ended(&mut s.w, &s.first);
+    assert!(row(&s.w, &s.first).helper_wait_armed);
+    member_wakes(&mut s);
+    ended(&mut s.w, &sub);
+    assert!(told_of(&s.w, &s.first, &[&sub]), "{:?}", told(&s.w, &s.first));
+}
+
+/// P2-3: a subagent the parent names in `thread.wait_helpers` is told even
+/// when it ends within the turn it was asked for in.
+#[test]
+fn a_subagent_named_to_wait_on_is_told_within_its_turn() {
+    let mut s = shop();
+    s.w.hub(wants(&s.first)).unwrap();
+    let sub: ThreadId = made(&s.w.hub(helper(&s.first, &s.scouts, "A named look", None)).unwrap());
+    assert!(row(&s.w, &sub).helper_of_turn.is_some());
+    s.w.ok(World::agent(&s.first), wait_helpers(json!({ "helpers": [sub] })));
+    assert!(row(&s.w, &sub).helper_of_turn.is_none());
+    ended(&mut s.w, &sub);
+    assert!(told_of(&s.w, &s.first, &[&sub]), "{:?}", told(&s.w, &s.first));
+}
+
+/// `wait_mode` given with a later task sets how the parent is woken.
+#[test]
+fn wait_mode_applies_on_a_later_task() {
+    let mut s = shop();
+    let (one, _two) = parked_on_two(&mut s, None);
+    ended(&mut s.w, &one);
+    delivered(&mut s.w, &s.first);
+    assert_eq!(row(&s.w, &s.first).helper_wait_mode, HelperWaitMode::Each);
+    s.w.hub(again(&s.first, &one, Some(HelperWaitMode::All))).unwrap();
+    assert_eq!(row(&s.w, &s.first).helper_wait_mode, HelperWaitMode::All);
+}
+
+/// Waiting for all, a helper that failed is told with why, beside the one
+/// that finished last.
+#[test]
+fn waiting_for_all_a_failed_helper_is_told_with_the_rest() {
+    let mut s = shop();
+    let (one, two) = parked_on_two(&mut s, Some(HelperWaitMode::All));
+    failed(&mut s.w, &one, "it crashed");
+    assert!(told(&s.w, &s.first).is_empty());
+    ended(&mut s.w, &two);
+    let said: String = told(&s.w, &s.first).into_iter().map(|m| m.text).collect::<Vec<_>>().join("\n");
+    assert!(said.contains(one.as_str()) && said.contains("failed: it crashed"), "{said}");
+    assert!(said.contains(two.as_str()) && said.contains("finished"), "{said}");
+}
+
+// ------------------------------------------ Extra Round 1: re-asked helpers
+
+/// P2-1 (each): a helper asked again in the turn it woke, whose second task
+/// outlives that turn, is waited on as a new one: the parent is held from
+/// settling while it runs and woken as it ends. Asked again while the
+/// parent is at rest, it is parked on it at once.
+#[test]
+fn waiting_on_each_a_helper_asked_again_wakes_the_parent_as_it_ends() {
+    let mut s = shop();
+    s.w.hub(wants(&s.first)).unwrap();
+    let sub: ThreadId = made(&s.w.hub(helper(&s.first, &s.scouts, "A long look", None)).unwrap());
+    ended(&mut s.w, &s.first);
+    ended(&mut s.w, &sub);
+    assert!(told_of(&s.w, &s.first, &[&sub]));
+    assert_eq!(row(&s.w, &s.first).state, ThreadState::Running);
+    delivered(&mut s.w, &s.first);
+    assert!(row(&s.w, &s.first).waits_on_helpers.is_empty());
+
+    // Asked again within the woken turn; the turn ends before it does.
+    s.w.hub(again(&s.first, &sub, None)).unwrap();
+    assert_eq!(row(&s.w, &sub).state, ThreadState::Running);
+    assert_eq!(row(&s.w, &s.first).waits_on_helpers, vec![sub.clone()], "waited on again");
+    ended(&mut s.w, &s.first);
+    let parent = row(&s.w, &s.first);
+    assert_eq!(parent.state, ThreadState::Warm);
+    assert!(parent.helper_wait_armed, "parked on it across the turn");
+    assert_eq!(parent.waits_on_helpers, vec![sub.clone()], "held from settling while it runs");
+
+    s.w.pass(MINUTE);
+    let done = ended(&mut s.w, &sub);
+    let resumed = events_of(&done.events, EventKind::ThreadResumeQueued);
+    assert_eq!(resumed.len(), 1, "{:?}", done.events);
+    assert_eq!(resumed[0].detail["from"], sub.as_str());
+    assert!(told_of(&s.w, &s.first, &[&sub]), "{:?}", told(&s.w, &s.first));
+    let parent = row(&s.w, &s.first);
+    assert_eq!(parent.state, ThreadState::Running);
+    assert!(parent.waits_on_helpers.is_empty());
+
+    // Its turn over with nothing left, it awaits nothing; asked again at
+    // rest, it is parked on the helper at once.
+    delivered(&mut s.w, &s.first);
+    ended(&mut s.w, &s.first);
+    assert!(!row(&s.w, &s.first).helper_wait_armed);
+    s.w.hub(again(&s.first, &sub, None)).unwrap();
+    let parent = row(&s.w, &s.first);
+    assert!(parent.helper_wait_armed, "parked on it at rest");
+    assert_eq!(parent.waits_on_helpers, vec![sub.clone()]);
+    let done = ended(&mut s.w, &sub);
+    assert_eq!(events_of(&done.events, EventKind::ThreadResumeQueued).len(), 1, "{:?}", done.events);
+}
+
+/// P2-1 (all): waiting on two, the first's answer is kept; the parent,
+/// woken by a member, asks it again and the task outlives its turn. The
+/// second ending meanwhile wakes nothing; the first's new end wakes it,
+/// told of both answers.
+#[test]
+fn waiting_for_all_a_helper_asked_again_is_waited_on_with_the_rest() {
+    let mut s = shop();
+    let (one, two) = parked_on_two(&mut s, Some(HelperWaitMode::All));
+    ended(&mut s.w, &one);
+    assert_eq!(row(&s.w, &s.first).helper_answers_pending, vec![one.clone()]);
+
+    member_wakes(&mut s);
+    s.w.hub(again(&s.first, &one, None)).unwrap();
+    let parent = row(&s.w, &s.first);
+    assert!(parent.helper_answers_pending.is_empty(), "overtaken by the new task's answer");
+    assert_eq!(parent.waits_on_helpers, vec![two.clone(), one.clone()]);
+    ended(&mut s.w, &s.first);
+    assert!(row(&s.w, &s.first).helper_wait_armed);
+
+    s.w.pass(MINUTE);
+    let b = ended(&mut s.w, &two);
+    assert!(events_of(&b.events, EventKind::ThreadResumeQueued).is_empty(), "the first still runs");
+    assert!(told(&s.w, &s.first).is_empty(), "{:?}", told(&s.w, &s.first));
+    let parent = row(&s.w, &s.first);
+    assert_eq!(parent.state, ThreadState::Warm);
+    assert_eq!(parent.waits_on_helpers, vec![one.clone()]);
+    assert_eq!(parent.helper_answers_pending, vec![two.clone()]);
+
+    s.w.pass(MINUTE);
+    let a = ended(&mut s.w, &one);
+    let resumed = events_of(&a.events, EventKind::ThreadResumeQueued);
+    assert_eq!(resumed.len(), 1, "{:?}", a.events);
+    assert_eq!(resumed[0].detail["remaining"], 0);
+    assert!(told_of(&s.w, &s.first, &[&one, &two]), "{:?}", told(&s.w, &s.first));
+    let parent = row(&s.w, &s.first);
+    assert_eq!(parent.state, ThreadState::Running);
+    assert!(parent.helper_answers_pending.is_empty() && parent.waits_on_helpers.is_empty());
+}
+
+// ------------------------------- Sealed wall (Review 1 `#15164` residual)
+
+const VAULT_TITLE: &str = "Vault ledger";
+
+/// A thread under the open parent `s.first` (`parent_as`: its helper, or
+/// one handed off from it) that the member made in a sealed project,
+/// running on a place of the vault's own.
+fn sealed_under(s: &mut Shop, parent_as: ParentAs) -> ThreadId {
+    let compartment: CompartmentId = made(&s.w.ok(s.w.member(), command("compartment.create", json!({ "name": "Vault's", "sealed": true }))));
+    let vault = s.w.project("Vault");
+    s.w.ok(s.w.member(), command("project.set_compartment", json!({ "project": vault, "compartment": compartment })));
+    let mut create = new_thread(Some(&vault), VAULT_TITLE);
+    create.parent = Some(ThreadParent { thread: s.first.clone(), parent_as });
+    if parent_as != ParentAs::Helper {
+        create.origin = Some(ThreadOrigin::Thread { thread: s.first.clone() });
+    }
+    let sealed: ThreadId = made(&s.w.ok(s.w.member(), Command::ThreadCreate(create)));
+    // A place that names both sides it straddles (a place's default reach
+    // is never sealed, and a straddler's every side must be covered).
+    let launch = row(&s.w, &s.first).project.expect("the parent's project");
+    let place = s.w.place("The vault machine", 2);
+    s.w.ok(
+        s.w.member(),
+        Command::ReachSet(ReachSet {
+            target: ReachTarget::Place { place },
+            reach: Some(Reach { projects: ProjectReach::Only { projects: vec![vault.clone(), launch] }, ..Reach::nowhere() }),
+            force: true,
+            inherit: false,
+        }),
+    );
+    assert_eq!(s.w.hub(wants(&sealed)).unwrap().output, Output::Started, "the premise: it runs");
+    sealed
+}
+
+/// A straddler: a helper of the open parent `s.first` that the member
+/// made in a sealed project ([`sealed_under`]), and named in the parent's
+/// wait by the member (`args`: how, and any more of its own to wait on).
+fn straddler(s: &mut Shop, args: Value) -> ThreadId {
+    let sealed = sealed_under(s, ParentAs::Helper);
+    let mut args = args;
+    args["thread"] = json!(s.first);
+    args["helpers"].as_array_mut().expect("helpers").push(json!(sealed));
+    s.w.ok(s.w.member(), wait_helpers(args));
+    assert!(row(&s.w, &s.first).waits_on_helpers.contains(&sealed), "the premise: it is waited on");
+    sealed
+}
+
+/// Nothing told to the parent names the sealed helper: not its id, nor
+/// its title.
+fn never_named(w: &World, parent: &ThreadId, sealed: &ThreadId) {
+    for message in row(w, parent).queued {
+        assert!(!message.text.contains(sealed.as_str()) && !message.text.contains(VAULT_TITLE), "{}", message.text);
+    }
+}
+
+/// As each ends: the sealed helper's end is never told to its open parent
+/// nor wakes it; its wait on it still ends. An open helper's end still
+/// wakes it, told of that one alone.
+#[test]
+fn a_sealed_helper_that_ends_is_never_named_to_its_open_parent() {
+    let mut s = shop();
+    let (one, two) = parked_on_two(&mut s, None);
+    let sealed = straddler(&mut s, json!({ "helpers": [] }));
+    s.w.pass(MINUTE);
+
+    let a = failed(&mut s.w, &sealed, "the vault key is wrong");
+    assert!(events_of(&a.events, EventKind::ThreadResumeQueued).is_empty(), "{:?}", a.events);
+    assert!(told(&s.w, &s.first).is_empty(), "{:?}", told(&s.w, &s.first));
+    let parent = row(&s.w, &s.first);
+    assert_eq!(parent.state, ThreadState::Warm);
+    assert_eq!(parent.waits_on_helpers, vec![one.clone(), two.clone()], "its wait on it is over");
+    assert!(parent.helper_wait_armed, "it still awaits its own");
+
+    let b = ended(&mut s.w, &one);
+    assert_eq!(events_of(&b.events, EventKind::ThreadResumeQueued).len(), 1);
+    assert!(told_of(&s.w, &s.first, &[&one]), "{:?}", told(&s.w, &s.first));
+    never_named(&s.w, &s.first, &sealed);
+}
+
+/// Waiting for all: the sealed answer kept for the last is dropped from
+/// what the parent is told, the open answers are not.
+#[test]
+fn waiting_for_all_a_sealed_answer_is_never_told_with_the_last() {
+    let mut s = shop();
+    let (one, two) = parked_on_two(&mut s, Some(HelperWaitMode::All));
+    let sealed = straddler(&mut s, json!({ "helpers": [] }));
+    s.w.pass(MINUTE);
+
+    ended(&mut s.w, &sealed);
+    assert_eq!(row(&s.w, &s.first).helper_answers_pending, vec![sealed.clone()], "the premise: kept for the last");
+    ended(&mut s.w, &one);
+    assert!(told(&s.w, &s.first).is_empty());
+    let c = ended(&mut s.w, &two);
+    assert_eq!(events_of(&c.events, EventKind::ThreadResumeQueued).len(), 1);
+    assert!(told_of(&s.w, &s.first, &[&one, &two]), "{:?}", told(&s.w, &s.first));
+    never_named(&s.w, &s.first, &sealed);
+    assert!(row(&s.w, &s.first).helper_answers_pending.is_empty());
+}
+
+/// The last it waits on, a sealed helper's end leaves its parent at rest,
+/// told nothing and awaiting nothing more.
+#[test]
+fn a_sealed_last_helper_leaves_its_parent_at_rest_awaiting_nothing() {
+    let mut s = shop();
+    assert_eq!(s.w.hub(wants(&s.first)).unwrap().output, Output::Started);
+    ended(&mut s.w, &s.first);
+    let sealed = straddler(&mut s, json!({ "helpers": [] }));
+    assert!(row(&s.w, &s.first).helper_wait_armed, "the premise: it awaits it");
+
+    let a = ended(&mut s.w, &sealed);
+    assert!(events_of(&a.events, EventKind::ThreadResumeQueued).is_empty(), "{:?}", a.events);
+    let parent = row(&s.w, &s.first);
+    assert_eq!(parent.state, ThreadState::Warm);
+    assert!(parent.queued.is_empty(), "{:?}", parent.queued);
+    assert!(parent.waits_on_helpers.is_empty());
+    assert!(!parent.helper_wait_armed, "it awaits nothing more");
+}
+
+/// Under `wake_on_blocked` and `timeout_ms`: a sealed helper's block wakes
+/// nothing, as no parent waiting does; the timed-out status names only the
+/// open helpers still at work.
+#[test]
+fn a_sealed_helper_is_never_named_by_a_block_or_a_timed_out_wait() {
+    let mut s = shop();
+    let (one, _two) = parked_on_two(&mut s, None);
+    let sealed = straddler(&mut s, json!({ "helpers": [one], "wake_on_blocked": true, "timeout_ms": 60_000 }));
+
+    let note = DelegationNote::Blocked { thread: sealed.clone(), why: "it raised an ask".into() };
+    let blocked = s.w.hub(Command::HubDelegation(Delegation { note })).unwrap();
+    assert!(matches!(blocked.output, Output::Skipped { .. }), "{:?}", blocked.output);
+    assert!(told(&s.w, &s.first).is_empty(), "{:?}", told(&s.w, &s.first));
+    // An open one's block is still told.
+    let note = DelegationNote::Blocked { thread: one.clone(), why: "it raised an ask".into() };
+    assert_eq!(s.w.hub(Command::HubDelegation(Delegation { note })).unwrap().output, Output::Done);
+    assert!(told_of(&s.w, &s.first, &[&one]), "{:?}", told(&s.w, &s.first));
+    never_named(&s.w, &s.first, &sealed);
+
+    s.w.pass(61_000);
+    let due = s.w.hub(Command::HubDelegation(Delegation { note: DelegationNote::WaitTimedOut { thread: s.first.clone() } })).unwrap();
+    assert_eq!(due.output, Output::Done);
+    let said: String = row(&s.w, &s.first).queued.into_iter().map(|m| m.text).collect::<Vec<_>>().join("\n");
+    assert!(said.contains("timed out") && said.contains(one.as_str()), "{said}");
+    never_named(&s.w, &s.first, &sealed);
+    assert!(row(&s.w, &s.first).waits_on_helpers.contains(&sealed), "still waited on");
+}
+
+// ------------------------- Sealed wall (Step 3 audit `#35458`, Step 4 fixes)
+
+/// Its pending wake set, for an hour from now: work still out.
+fn wakes_later(w: &mut World, thread: &ThreadId) {
+    let due = w.now + HOUR;
+    w.ok(World::agent(thread), Command::WakeSet(WakeSet { id: None, target: WakeTarget::Thread { thread: thread.clone() }, due_at: Some(due), event: None }));
+}
+
+/// Its pending wake is cancelled, by the member: no turn comes of it.
+fn wake_cancelled(w: &mut World) {
+    let wake = w.store.all::<Wake>().unwrap().into_iter().find(|wake| wake.state == WakeState::Pending).expect("a pending wake").id;
+    let me = w.member();
+    w.ok(me, Command::WakeCancel(OnWake { wake }));
+}
+
+/// `thread` raises a blocking ask; its id.
+fn blocking_ask(w: &mut World, thread: &ThreadId) -> AskId {
+    w.ok(
+        World::agent(thread),
+        command(
+            "ask.raise",
+            json!({
+                "title": "Which branch to build",
+                "context": "The build can run on either branch and the choice decides which fix ships first.",
+                "blocking": true,
+                "parts": [{ "kind": "choice", "question": "Which?", "options": [
+                    { "id": "a", "label": "A", "consequence": "Builds A." },
+                    { "id": "b", "label": "B", "consequence": "Builds B." }
+                ] }]
+            }),
+        ),
+    );
+    w.store.all::<Ask>().unwrap().into_iter().find(|ask| ask.thread.as_ref() == Some(thread) && ask.state == AskState::Open).expect("its ask").id
+}
+
+/// The hub's told messages waiting in a thread's queue, joined.
+fn said(w: &World, of: &ThreadId) -> String {
+    told(w, of).into_iter().map(|m| m.text).collect::<Vec<_>>().join("\n")
+}
+
+/// Review 1 P1: waiting for any one, a sealed helper ending first is no
+/// first to settle: the wait on the open ones, its time out and its
+/// options all stand, and the first open one to end still wakes it,
+/// counting only the open ones it lets go.
+#[test]
+fn waiting_for_any_a_sealed_helper_ending_first_strands_no_open_helper() {
+    let mut s = shop();
+    let (one, two) = parked_on_two(&mut s, None);
+    let sealed = straddler(&mut s, json!({ "helpers": [], "mode": "any", "timeout_ms": 600_000, "wake_on_blocked": true }));
+    s.w.pass(MINUTE);
+
+    let a = ended(&mut s.w, &sealed);
+    assert!(events_of(&a.events, EventKind::ThreadResumeQueued).is_empty(), "{:?}", a.events);
+    assert!(told(&s.w, &s.first).is_empty(), "{:?}", told(&s.w, &s.first));
+    let parent = row(&s.w, &s.first);
+    assert_eq!(parent.state, ThreadState::Warm);
+    assert_eq!(parent.waits_on_helpers, vec![one.clone(), two.clone()], "the open ones are still waited on");
+    assert!(parent.helper_wait_armed);
+    assert!(parent.helper_wait_until.is_some(), "its time out stands");
+    assert!(parent.helper_wake_on_blocked, "its options stand");
+
+    let b = ended(&mut s.w, &one);
+    assert_eq!(events_of(&b.events, EventKind::ThreadResumeQueued).len(), 1, "{:?}", b.events);
+    assert!(told_of(&s.w, &s.first, &[&one]), "{:?}", told(&s.w, &s.first));
+    let text = said(&s.w, &s.first);
+    assert!(text.contains("(1 other still runs, no longer waited on)"), "{text}");
+    never_named(&s.w, &s.first, &sealed);
+    assert!(row(&s.w, &s.first).waits_on_helpers.is_empty());
+}
+
+/// Minor #1: waiting for any one, an open helper's end lets go of the rest
+/// and counts only those the parent may be told of: a sealed one still at
+/// work is no phantom count.
+#[test]
+fn waiting_for_any_the_others_let_go_count_no_sealed_helper() {
+    let mut s = shop();
+    let (one, _two) = parked_on_two(&mut s, None);
+    let sealed = straddler(&mut s, json!({ "helpers": [], "mode": "any" }));
+    s.w.pass(MINUTE);
+
+    ended(&mut s.w, &one);
+    let text = said(&s.w, &s.first);
+    assert!(text.contains(one.as_str()) && text.contains("(1 other still runs, no longer waited on)"), "{text}");
+    never_named(&s.w, &s.first, &sealed);
+}
+
+/// Review 1 P1: naming, waiting for any one, a sealed helper that already
+/// settled beside an open one still at work: the sealed one is no first to
+/// settle, so the open one stays waited on, and its end wakes the parent.
+#[test]
+fn waiting_for_any_naming_a_settled_sealed_helper_keeps_the_open_one_joined() {
+    let mut s = shop();
+    let (one, two) = parked_on_two(&mut s, None);
+    let sealed = sealed_under(&mut s, ParentAs::Helper);
+    s.w.pass(MINUTE);
+    ended(&mut s.w, &sealed);
+    let last = row(&s.w, &sealed).last_turn.expect("it ran").turn;
+    assert!(!row(&s.w, &s.first).helper_turns_told.contains(&last), "the premise: its end was never told");
+
+    let set = s.w.ok(s.w.member(), wait_helpers(json!({ "thread": s.first, "mode": "any", "helpers": [one, sealed] })));
+    assert!(events_of(&set.events, EventKind::ThreadResumeQueued).is_empty(), "{:?}", set.events);
+    assert!(told(&s.w, &s.first).is_empty(), "{:?}", told(&s.w, &s.first));
+    let parent = row(&s.w, &s.first);
+    assert_eq!(parent.waits_on_helpers, vec![one.clone(), two.clone()], "the open one stays joined");
+    assert!(parent.helper_wait_armed);
+    assert_eq!(parent.state, ThreadState::Warm);
+
+    let b = ended(&mut s.w, &one);
+    assert_eq!(events_of(&b.events, EventKind::ThreadResumeQueued).len(), 1, "{:?}", b.events);
+    assert!(told_of(&s.w, &s.first, &[&one]), "{:?}", told(&s.w, &s.first));
+    never_named(&s.w, &s.first, &sealed);
+}
+
+/// Naming, under `wake_on_blocked`, a sealed helper already blocked beside
+/// an open one also blocked: only the open one's block is told, and only
+/// its block is kept as told.
+#[test]
+fn naming_an_already_blocked_sealed_helper_tells_and_keeps_no_block() {
+    let mut s = shop();
+    let (one, _two) = parked_on_two(&mut s, None);
+    let sealed = sealed_under(&mut s, ParentAs::Helper);
+    let hidden = blocking_ask(&mut s.w, &sealed);
+    let open = blocking_ask(&mut s.w, &one);
+
+    s.w.ok(s.w.member(), wait_helpers(json!({ "thread": s.first, "helpers": [sealed, one], "wake_on_blocked": true })));
+    let text = said(&s.w, &s.first);
+    assert_eq!(text.matches("is blocked").count(), 1, "{text}");
+    assert!(text.contains(one.as_str()) && text.contains(open.as_str()), "{text}");
+    assert!(!text.contains(hidden.as_str()), "{text}");
+    never_named(&s.w, &s.first, &sealed);
+    assert_eq!(row(&s.w, &s.first).helper_blocks_told, vec![format!("ask:{open}")]);
+}
+
+/// A sealed helper ending while its parent's turn runs queues nothing of
+/// it; answers that waited for it as the last of all are still told.
+#[test]
+fn a_sealed_helper_ending_mid_turn_queues_only_the_open_answers() {
+    // As each ends: nothing at all.
+    let mut s = shop();
+    parked_on_two(&mut s, None);
+    let sealed = straddler(&mut s, json!({ "helpers": [] }));
+    member_wakes(&mut s);
+    let a = ended(&mut s.w, &sealed);
+    assert!(events_of(&a.events, EventKind::ThreadResumeQueued).is_empty(), "{:?}", a.events);
+    assert!(told(&s.w, &s.first).is_empty(), "{:?}", told(&s.w, &s.first));
+
+    // Waiting for all, the last: the open answers kept for it are told.
+    let mut s = shop();
+    let (one, two) = parked_on_two(&mut s, Some(HelperWaitMode::All));
+    let sealed = straddler(&mut s, json!({ "helpers": [] }));
+    ended(&mut s.w, &one);
+    ended(&mut s.w, &two);
+    assert_eq!(row(&s.w, &s.first).helper_answers_pending, vec![one.clone(), two.clone()], "the premise: kept for the last");
+    member_wakes(&mut s);
+    let a = ended(&mut s.w, &sealed);
+    assert!(events_of(&a.events, EventKind::ThreadResumeQueued).is_empty(), "it runs: {:?}", a.events);
+    assert!(told_of(&s.w, &s.first, &[&one, &two]), "{:?}", told(&s.w, &s.first));
+    never_named(&s.w, &s.first, &sealed);
+    assert!(row(&s.w, &s.first).helper_answers_pending.is_empty());
+}
+
+/// Cancelling the last helper waited on tells the answers that waited for
+/// it, the sealed one's left out.
+#[test]
+fn a_cancel_tells_the_open_answer_kept_and_never_the_sealed_one() {
+    let mut s = shop();
+    let launch = row(&s.w, &s.first).project.unwrap();
+    let auditor = s.w.role("auditor", |role| role.at_once = Some(1));
+    let busy = s.w.thread_in(&launch, &auditor, "The audit that runs");
+    s.w.hub(wants(&busy)).unwrap();
+    s.w.hub(wants(&s.first)).unwrap();
+    ended(&mut s.w, &s.first);
+    let one: ThreadId = made(&s.w.hub(helper(&s.first, &s.scouts, "The audit", Some(HelperWaitMode::All))).unwrap());
+    let queued = s.w.hub(helper(&s.first, &auditor, "The second audit", None)).unwrap();
+    let Output::Queued { who: Runner::Thread { thread: two }, .. } = queued.output.clone() else { panic!("{:?}", queued.output) };
+    let sealed = straddler(&mut s, json!({ "helpers": [] }));
+    s.w.pass(MINUTE);
+    ended(&mut s.w, &sealed);
+    ended(&mut s.w, &one);
+    assert_eq!(row(&s.w, &s.first).helper_answers_pending, vec![sealed.clone(), one.clone()], "the premise: both kept");
+
+    let cancelled = s.w.hub(Command::QueueCancel(OnQueued { who: Runner::Thread { thread: two.clone() } })).unwrap();
+    let resumed = events_of(&cancelled.events, EventKind::ThreadResumeQueued);
+    assert_eq!(resumed.len(), 1, "{:?}", cancelled.events);
+    assert_eq!(resumed[0].detail["from"], one.as_str());
+    assert!(told_of(&s.w, &s.first, &[&one]), "{:?}", told(&s.w, &s.first));
+    never_named(&s.w, &s.first, &sealed);
+    assert!(row(&s.w, &s.first).helper_answers_pending.is_empty());
+}
+
+/// A sealed thread handed off from the open parent, ending a turn blocked
+/// on its ask with work still out under `wake_on_blocked`, stays joined:
+/// its parent is neither woken nor told, and keeps no block as told. An
+/// open one, the same, is told.
+#[test]
+fn a_sealed_delegated_thread_still_joined_and_blocked_tells_nothing() {
+    let mut s = shop();
+    assert_eq!(s.w.hub(wants(&s.first)).unwrap().output, Output::Started);
+    ended(&mut s.w, &s.first);
+    let sealed = sealed_under(&mut s, ParentAs::Handoff);
+    s.w.ok(s.w.member(), wait_helpers(json!({ "thread": s.first, "helpers": [sealed], "wake_on_blocked": true })));
+    assert!(row(&s.w, &s.first).waits_on_helpers.contains(&sealed), "the premise: it is waited on");
+    blocking_ask(&mut s.w, &sealed);
+
+    let a = ended(&mut s.w, &sealed);
+    assert!(events_of(&a.events, EventKind::ThreadResumeQueued).is_empty(), "{:?}", a.events);
+    assert!(told(&s.w, &s.first).is_empty(), "{:?}", told(&s.w, &s.first));
+    let parent = row(&s.w, &s.first);
+    assert!(parent.waits_on_helpers.contains(&sealed), "work still out: joined");
+    assert!(parent.helper_blocks_told.is_empty(), "{:?}", parent.helper_blocks_told);
+    assert_eq!(parent.state, ThreadState::Warm);
+    never_named(&s.w, &s.first, &sealed);
+}
+
+/// A timed-out wait: a sealed helper archived meanwhile is let go without
+/// a word (at once, as any archived helper is since #35201 P2-1), the open
+/// ones still at work named.
+#[test]
+fn a_timed_out_wait_lets_go_of_an_archived_sealed_helper_unnamed() {
+    let mut s = shop();
+    let (one, two) = parked_on_two(&mut s, None);
+    let sealed = straddler(&mut s, json!({ "helpers": [], "timeout_ms": 60_000 }));
+    let archived = s.w.ok(s.w.member(), command("thread.archive", json!({ "thread": sealed })));
+    assert!(events_of(&archived.events, EventKind::ThreadResumeQueued).is_empty(), "its going wakes nothing");
+    assert!(!row(&s.w, &s.first).waits_on_helpers.contains(&sealed), "let go at once");
+    never_named(&s.w, &s.first, &sealed);
+
+    s.w.pass(61_000);
+    let due = s.w.hub(Command::HubDelegation(Delegation { note: DelegationNote::WaitTimedOut { thread: s.first.clone() } })).unwrap();
+    assert_eq!(due.output, Output::Done);
+    let text = said(&s.w, &s.first);
+    assert!(!text.contains("was archived"), "{text}");
+    assert!(text.contains("timed out with 2 still not settled") && text.contains(one.as_str()) && text.contains(two.as_str()), "{text}");
+    never_named(&s.w, &s.first, &sealed);
+    assert_eq!(row(&s.w, &s.first).waits_on_helpers, vec![one, two], "it is let go");
+}
+
+/// A timed-out wait for any one: a sealed thread that settled quietly is
+/// let go untold, and is no first to settle: the open ones stay waited on.
+#[test]
+fn a_timed_out_wait_for_any_a_quietly_settled_sealed_thread_ends_nothing() {
+    let mut s = shop();
+    let (one, two) = parked_on_two(&mut s, None);
+    let sealed = sealed_under(&mut s, ParentAs::Handoff);
+    s.w.ok(s.w.member(), wait_helpers(json!({ "thread": s.first, "mode": "any", "helpers": [sealed], "timeout_ms": 60_000 })));
+    wakes_later(&mut s.w, &sealed);
+    ended(&mut s.w, &sealed);
+    assert!(row(&s.w, &s.first).waits_on_helpers.contains(&sealed), "the premise: work still out, joined");
+    wake_cancelled(&mut s.w);
+
+    s.w.pass(61_000);
+    let due = s.w.hub(Command::HubDelegation(Delegation { note: DelegationNote::WaitTimedOut { thread: s.first.clone() } })).unwrap();
+    assert_eq!(due.output, Output::Done);
+    let text = said(&s.w, &s.first);
+    assert!(!text.contains("finished"), "{text}");
+    assert!(text.contains("timed out with 2 still not settled"), "{text}");
+    never_named(&s.w, &s.first, &sealed);
+    let parent = row(&s.w, &s.first);
+    assert_eq!(parent.waits_on_helpers, vec![one, two], "the open ones still waited on");
+    assert!(parent.helper_wait_armed);
+}
+
+/// A timed-out wait for all, a sealed helper still at work beside an open
+/// one: the kept open answer and the status count only the open one.
+#[test]
+fn a_timed_out_wait_counts_no_sealed_helper_still_at_work() {
+    let mut s = shop();
+    let (one, two) = parked_on_two(&mut s, Some(HelperWaitMode::All));
+    let sealed = straddler(&mut s, json!({ "helpers": [], "timeout_ms": 60_000 }));
+    ended(&mut s.w, &one);
+    assert_eq!(row(&s.w, &s.first).helper_answers_pending, vec![one.clone()], "the premise: kept for the last");
+
+    s.w.pass(61_000);
+    let due = s.w.hub(Command::HubDelegation(Delegation { note: DelegationNote::WaitTimedOut { thread: s.first.clone() } })).unwrap();
+    assert_eq!(due.output, Output::Done);
+    let text = said(&s.w, &s.first);
+    assert!(text.contains(one.as_str()) && text.contains("finished (1 helper still running)"), "{text}");
+    assert!(text.contains("timed out with 1 still not settled") && text.contains(two.as_str()), "{text}");
+    assert!(!text.contains("2 helpers still running"), "{text}");
+    never_named(&s.w, &s.first, &sealed);
+    assert_eq!(row(&s.w, &s.first).waits_on_helpers, vec![two, sealed], "both still waited on");
+}
+
+// ------------------------------ Started by its parent: waited on at once
+
+/// A helper `thread.create` makes under the running parent, with its task
+/// (`first_message`): it starts at once, and its parent waits on it.
+fn started_errand(s: &mut Shop, title: &str) -> ThreadId {
+    let mut create = new_thread(None, title);
+    create.parent = Some(ThreadParent { thread: s.first.clone(), parent_as: ParentAs::Helper });
+    create.role = Some(s.scouts.clone());
+    create.first_message = Some(format!("Do {title}"));
+    let id: ThreadId = made(&s.w.ok(World::agent(&s.first), Command::ThreadCreate(create)));
+    assert_eq!(row(&s.w, &id).state, ThreadState::Running, "it runs on its task at once");
+    delivered(&mut s.w, &id);
+    id
+}
+
+/// The parent sends its own helper a task (`thread.send`).
+fn tasks(s: &mut Shop, helper: &ThreadId, text: &str) -> Applied {
+    s.w.ok(World::agent(&s.first), command("thread.send", json!({ "thread": helper, "text": text })))
+}
+
+/// The bug of `itm_01MA94V0ETHEN53YDCD8T5CVR3`: a helper its parent made
+/// with `first_message` finished after the parent's turn ended, and the
+/// parent was never told. Now it is waited on at once, and wakes it.
+#[test]
+fn a_helper_started_with_its_first_message_wakes_its_parent_when_it_ends() {
+    let mut s = shop();
+    assert_eq!(s.w.hub(wants(&s.first)).unwrap().output, Output::Started);
+    let errand = started_errand(&mut s, "The audit");
+    let parent = row(&s.w, &s.first);
+    assert_eq!(parent.waits_on_helpers, vec![errand.clone()]);
+    assert!(parent.helper_wait_armed, "awaited while its turn still runs");
+    assert_eq!(parent.helper_wait_mode, HelperWaitMode::Each, "how it waits is left as it was");
+    assert!(!parent.helper_wait_indefinite && !parent.helper_wake_on_blocked && parent.helper_wait_until.is_none());
+    assert!(row(&s.w, &errand).helper_of_turn.is_none(), "it runs on its own, not within the parent's turn");
+
+    ended(&mut s.w, &s.first);
+    let parent = row(&s.w, &s.first);
+    assert_eq!(parent.state, ThreadState::Warm);
+    assert!(parent.helper_wait_armed, "parked on it");
+    assert!(told(&s.w, &s.first).is_empty());
+
+    s.w.pass(MINUTE);
+    let done = ended(&mut s.w, &errand);
+    assert_eq!(events_of(&done.events, EventKind::ThreadHelperEnded).len(), 1);
+    let resumed = events_of(&done.events, EventKind::ThreadResumeQueued);
+    assert_eq!(resumed.len(), 1, "{:?}", done.events);
+    assert_eq!(resumed[0].detail["from"], errand.as_str());
+    assert_eq!(resumed[0].detail["remaining"], 0);
+    assert_eq!(resumed[0].detail["started"], true);
+    let parent = row(&s.w, &s.first);
+    assert_eq!(parent.state, ThreadState::Running);
+    assert!(parent.waits_on_helpers.is_empty());
+    let said = told(&s.w, &s.first);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].text.contains(errand.as_str()) && said[0].text.contains("\u{201c}The audit\u{201d}"), "{}", said[0].text);
+}
+
+/// A fast helper that ends while its parent's turn still runs is told to
+/// the parent's next turn, never dropped.
+#[test]
+fn a_helper_started_with_its_first_message_that_ends_mid_turn_is_told_never_dropped() {
+    let mut s = shop();
+    s.w.hub(wants(&s.first)).unwrap();
+    let errand = started_errand(&mut s, "The quick lookup");
+    s.w.pass(MINUTE);
+    let done = ended(&mut s.w, &errand);
+    assert_eq!(events_of(&done.events, EventKind::ThreadHelperEnded).len(), 1);
+    assert!(events_of(&done.events, EventKind::ThreadResumeQueued).is_empty(), "its turn runs: no resume");
+    let parent = row(&s.w, &s.first);
+    assert_eq!(parent.state, ThreadState::Running);
+    assert!(parent.waits_on_helpers.is_empty());
+    let said = told(&s.w, &s.first);
+    assert_eq!(said.len(), 1, "queued for its next turn: {:?}", parent.queued);
+    assert!(said[0].text.contains(errand.as_str()), "{}", said[0].text);
+
+    // Its turn ends with nothing left to wait on; the answer still waits.
+    ended(&mut s.w, &s.first);
+    assert!(!row(&s.w, &s.first).helper_wait_armed);
+    assert!(told(&s.w, &s.first).iter().any(|m| m.text.contains(errand.as_str())));
+}
+
+/// Made with no task, a helper is not waited on (nothing would start it);
+/// the parent's `thread.send` that starts it is when it is waited on.
+#[test]
+fn a_helper_made_without_a_task_is_waited_on_once_its_parent_sends_one() {
+    let mut s = shop();
+    s.w.hub(wants(&s.first)).unwrap();
+    let mut create = new_thread(None, "The benchmark");
+    create.parent = Some(ThreadParent { thread: s.first.clone(), parent_as: ParentAs::Helper });
+    create.role = Some(s.scouts.clone());
+    let errand: ThreadId = made(&s.w.ok(World::agent(&s.first), Command::ThreadCreate(create)));
+    let parent = row(&s.w, &s.first);
+    assert!(parent.waits_on_helpers.is_empty(), "not started: not waited on");
+    assert!(!parent.helper_wait_armed);
+
+    tasks(&mut s, &errand, "Run the benchmark");
+    let parent = row(&s.w, &s.first);
+    assert_eq!(parent.waits_on_helpers, vec![errand.clone()]);
+    assert!(parent.helper_wait_armed);
+    s.w.hub(wants(&errand)).unwrap();
+    delivered(&mut s.w, &errand);
+
+    ended(&mut s.w, &s.first);
+    s.w.pass(MINUTE);
+    let done = ended(&mut s.w, &errand);
+    let resumed = events_of(&done.events, EventKind::ThreadResumeQueued);
+    assert_eq!(resumed.len(), 1, "{:?}", done.events);
+    assert_eq!(resumed[0].detail["from"], errand.as_str());
+    assert_eq!(row(&s.w, &s.first).state, ThreadState::Running);
+    assert!(told_of(&s.w, &s.first, &[&errand]));
+}
+
+/// Re-tasked by its parent after it ended, a helper is waited on again and
+/// wakes the parent again with its new answer.
+#[test]
+fn a_helper_its_parent_re_tasks_wakes_it_again() {
+    let mut s = shop();
+    s.w.hub(wants(&s.first)).unwrap();
+    let errand = started_errand(&mut s, "The audit");
+    ended(&mut s.w, &s.first);
+    s.w.pass(MINUTE);
+    let first = ended(&mut s.w, &errand);
+    assert_eq!(events_of(&first.events, EventKind::ThreadResumeQueued).len(), 1);
+    delivered(&mut s.w, &s.first);
+    assert!(row(&s.w, &s.first).waits_on_helpers.is_empty());
+
+    // The woken turn hands it more.
+    tasks(&mut s, &errand, "Audit the second module too");
+    let parent = row(&s.w, &s.first);
+    assert_eq!(parent.waits_on_helpers, vec![errand.clone()]);
+    assert!(parent.helper_wait_armed);
+    s.w.hub(wants(&errand)).unwrap();
+    delivered(&mut s.w, &errand);
+    ended(&mut s.w, &s.first);
+    assert!(told(&s.w, &s.first).is_empty());
+
+    s.w.pass(MINUTE);
+    let second = ended(&mut s.w, &errand);
+    let resumed = events_of(&second.events, EventKind::ThreadResumeQueued);
+    assert_eq!(resumed.len(), 1, "{:?}", second.events);
+    assert_eq!(resumed[0].detail["from"], errand.as_str());
+    let parent = row(&s.w, &s.first);
+    assert_eq!(parent.state, ThreadState::Running);
+    assert!(parent.waits_on_helpers.is_empty());
+    assert!(told_of(&s.w, &s.first, &[&errand]));
+}
+
+/// Waiting for all of two it started, then naming them: each is waited on
+/// once, and only the last wakes it, told of both. An answer that waited
+/// for the other is overtaken when the parent re-tasks that helper.
+#[test]
+fn helpers_started_with_their_first_message_join_a_wait_for_all_once() {
+    let mut s = shop();
+    s.w.hub(wants(&s.first)).unwrap();
+    let one = started_errand(&mut s, "The audit");
+    let two = started_errand(&mut s, "The benchmark");
+    assert_eq!(row(&s.w, &s.first).waits_on_helpers, vec![one.clone(), two.clone()]);
+    let set = s.w.ok(World::agent(&s.first), wait_helpers(json!({ "mode": "all", "helpers": [one, two] })));
+    let detail = &events_of(&set.events, EventKind::ThreadHelperWaitSet)[0].detail;
+    assert_eq!(detail["helpers_count"], 2, "{detail}");
+    assert_eq!(detail["mode"], "all");
+    let parent = row(&s.w, &s.first);
+    assert_eq!(parent.waits_on_helpers, vec![one.clone(), two.clone()]);
+    assert!(parent.helper_wait_armed);
+    ended(&mut s.w, &s.first);
+
+    s.w.pass(MINUTE);
+    let a = ended(&mut s.w, &one);
+    assert!(events_of(&a.events, EventKind::ThreadResumeQueued).is_empty(), "the other still runs");
+    assert_eq!(row(&s.w, &s.first).helper_answers_pending, vec![one.clone()]);
+
+    // The parent, woken by the member, re-tasks the first: its kept
+    // answer is overtaken by the new task's.
+    member_wakes(&mut s);
+    tasks(&mut s, &one, "Audit the second module too");
+    let parent = row(&s.w, &s.first);
+    assert!(parent.helper_answers_pending.is_empty(), "overtaken by the new task's answer");
+    assert_eq!(parent.waits_on_helpers, vec![two.clone(), one.clone()]);
+    assert_eq!(parent.helper_wait_mode, HelperWaitMode::All, "the mode stays");
+    s.w.hub(wants(&one)).unwrap();
+    delivered(&mut s.w, &one);
+    ended(&mut s.w, &s.first);
+
+    s.w.pass(MINUTE);
+    let b = ended(&mut s.w, &two);
+    assert!(events_of(&b.events, EventKind::ThreadResumeQueued).is_empty(), "the first runs again");
+    assert_eq!(row(&s.w, &s.first).helper_answers_pending, vec![two.clone()]);
+
+    s.w.pass(MINUTE);
+    let c = ended(&mut s.w, &one);
+    let resumed = events_of(&c.events, EventKind::ThreadResumeQueued);
+    assert_eq!(resumed.len(), 1, "{:?}", c.events);
+    assert_eq!(resumed[0].detail["remaining"], 0);
+    assert!(told_of(&s.w, &s.first, &[&one, &two]), "{:?}", told(&s.w, &s.first));
+    let parent = row(&s.w, &s.first);
+    assert_eq!(parent.state, ThreadState::Running);
+    assert!(parent.helper_answers_pending.is_empty() && parent.waits_on_helpers.is_empty());
+}
+
+/// Only the parent's own message starts the wait: the member writing to
+/// its helper leaves the parent as it was.
+#[test]
+fn a_message_from_anyone_but_the_parent_starts_no_wait() {
+    let mut s = shop();
+    s.w.hub(wants(&s.first)).unwrap();
+    let mut create = new_thread(None, "The benchmark");
+    create.parent = Some(ThreadParent { thread: s.first.clone(), parent_as: ParentAs::Helper });
+    create.role = Some(s.scouts.clone());
+    let errand: ThreadId = made(&s.w.ok(World::agent(&s.first), Command::ThreadCreate(create)));
+    s.w.ok(s.w.member(), command("thread.send", json!({ "thread": errand, "text": "Run it on the big box" })));
+    let parent = row(&s.w, &s.first);
+    assert!(parent.waits_on_helpers.is_empty() && !parent.helper_wait_armed);
+}
+
+// -------------------- Step 4: a helper that runs on its own, and its going
+
+/// A helper the running parent makes with `thread.create`, with its task,
+/// in `role`: queued when that role has no room.
+fn made_with_task(s: &mut Shop, title: &str, parent_as: ParentAs) -> ThreadId {
+    let mut create = new_thread(None, title);
+    create.parent = Some(ThreadParent { thread: s.first.clone(), parent_as });
+    create.role = Some(s.scouts.clone());
+    create.first_message = Some(format!("Do {title}"));
+    made(&s.w.ok(World::agent(&s.first), Command::ThreadCreate(create)))
+}
+
+/// Runs a thread's next turn, its queued messages handed over, if it is
+/// not running already.
+fn runs_on(w: &mut World, thread: &ThreadId) {
+    if row(w, thread).state != ThreadState::Running {
+        assert_eq!(w.hub(wants(thread)).unwrap().output, Output::Started);
+    }
+    for message in row(w, thread).queued {
+        w.hub(Command::HubQueuedSent(QueuedOne { thread: thread.clone(), message: message.id })).unwrap();
+    }
+}
+
+fn pending_wake(w: &World, thread: &ThreadId) -> WakeId {
+    w.store
+        .all::<Wake>()
+        .unwrap()
+        .into_iter()
+        .find(|wake| wake.state == WakeState::Pending && wake.target == WakeTarget::Thread { thread: thread.clone() })
+        .expect("its pending wake")
+        .id
+}
+
+/// P1-1: a helper its parent started that ends its turn with work still
+/// out (a wake) is not done: the parent is not woken, it is still waited
+/// on, and that turn is not marked told. Since R2 of
+/// `itm_01MA9EFKDDQANQZVBTVP4HY2J5`, its wake let go with no turn of its
+/// own settles it: the parent is woken at once, told once.
+#[test]
+fn a_helper_its_parent_started_that_ends_with_work_out_stays_joined_until_it_settles() {
+    let mut s = shop();
+    s.w.hub(wants(&s.first)).unwrap();
+    let errand = started_errand(&mut s, "The build");
+    ended(&mut s.w, &s.first);
+    let due = s.w.now + HOUR;
+    s.w.ok(World::agent(&errand), Command::WakeSet(WakeSet { id: None, target: WakeTarget::Thread { thread: errand.clone() }, due_at: Some(due), event: None }));
+    s.w.pass(MINUTE);
+    let first = ended(&mut s.w, &errand);
+    assert!(events_of(&first.events, EventKind::ThreadResumeQueued).is_empty(), "woken while its helper still waits: {:?}", first.events);
+    assert!(told(&s.w, &s.first).is_empty(), "{:?}", told(&s.w, &s.first));
+    let parent = row(&s.w, &s.first);
+    assert_eq!(parent.waits_on_helpers, vec![errand.clone()], "still joined");
+    let turn = row(&s.w, &errand).last_turn.expect("it ran").turn;
+    assert!(!parent.helper_turns_told.contains(&turn), "its unsettled turn is not marked told");
+
+    // Its wake let go, it has settled with nothing left out.
+    let wake = pending_wake(&s.w, &errand);
+    let cancelled = s.w.ok(World::agent(&errand), Command::WakeCancel(OnWake { wake }));
+    assert_eq!(events_of(&cancelled.events, EventKind::ThreadResumeQueued).len(), 1, "{:?}", cancelled.events);
+    assert!(row(&s.w, &s.first).helper_turns_told.contains(&turn), "its settled turn is told");
+    let said: String = told(&s.w, &s.first).into_iter().map(|m| m.text).collect();
+    assert_eq!(said.matches(errand.as_str()).count(), 1, "told once: {said}");
+    assert!(said.contains("finished"), "{said}");
+    assert!(row(&s.w, &s.first).waits_on_helpers.is_empty());
+}
+
+/// P1-1: re-tasked while it runs, a helper's current turn ends with the
+/// follow-up queued: it stays joined, and only the follow-up's turn wakes
+/// the parent.
+#[test]
+fn a_helper_re_tasked_while_it_runs_wakes_its_parent_after_the_follow_up() {
+    let mut s = shop();
+    s.w.hub(wants(&s.first)).unwrap();
+    let errand = started_errand(&mut s, "The audit");
+    tasks(&mut s, &errand, "Audit the second module too");
+    assert_eq!(row(&s.w, &s.first).waits_on_helpers, vec![errand.clone()], "once");
+    ended(&mut s.w, &s.first);
+    s.w.pass(MINUTE);
+    let first = ended(&mut s.w, &errand);
+    assert!(events_of(&first.events, EventKind::ThreadResumeQueued).is_empty(), "the follow-up waits: {:?}", first.events);
+    assert!(told(&s.w, &s.first).is_empty());
+    assert_eq!(row(&s.w, &s.first).waits_on_helpers, vec![errand.clone()]);
+
+    runs_on(&mut s.w, &errand);
+    s.w.pass(MINUTE);
+    let second = ended(&mut s.w, &errand);
+    assert_eq!(events_of(&second.events, EventKind::ThreadResumeQueued).len(), 1, "{:?}", second.events);
+    assert!(told_of(&s.w, &s.first, &[&errand]));
+    assert!(row(&s.w, &s.first).waits_on_helpers.is_empty());
+}
+
+/// P1-1: a helper that started a helper of its own stays joined while
+/// that one runs; once its own wakes it and it settles, its parent is
+/// woken once.
+#[test]
+fn a_helper_waiting_on_its_own_helper_stays_joined_until_it_settles() {
+    let mut s = shop();
+    s.w.hub(wants(&s.first)).unwrap();
+    let middle = started_errand(&mut s, "The survey");
+    let mut create = new_thread(None, "The deep dive");
+    create.parent = Some(ThreadParent { thread: middle.clone(), parent_as: ParentAs::Helper });
+    create.role = Some(s.scouts.clone());
+    create.first_message = Some("Dig into the slow query".into());
+    let deep: ThreadId = made(&s.w.ok(World::agent(&middle), Command::ThreadCreate(create)));
+    assert_eq!(row(&s.w, &middle).waits_on_helpers, vec![deep.clone()]);
+    runs_on(&mut s.w, &deep);
+    ended(&mut s.w, &s.first);
+
+    s.w.pass(MINUTE);
+    let first = ended(&mut s.w, &middle);
+    assert!(events_of(&first.events, EventKind::ThreadResumeQueued).is_empty(), "its own helper still runs: {:?}", first.events);
+    assert_eq!(row(&s.w, &s.first).waits_on_helpers, vec![middle.clone()]);
+
+    s.w.pass(MINUTE);
+    let below = ended(&mut s.w, &deep);
+    let woke: Vec<&Event> = events_of(&below.events, EventKind::ThreadResumeQueued);
+    assert_eq!(woke.len(), 1, "only the middle helper is woken: {:?}", below.events);
+    assert_eq!(woke[0].row.id, middle.as_str());
+    assert!(told(&s.w, &s.first).is_empty());
+
+    runs_on(&mut s.w, &middle);
+    s.w.pass(MINUTE);
+    let settled = ended(&mut s.w, &middle);
+    let woke = events_of(&settled.events, EventKind::ThreadResumeQueued);
+    assert_eq!(woke.len(), 1, "{:?}", settled.events);
+    assert_eq!(woke[0].row.id, s.first.as_str());
+    let said: String = told(&s.w, &s.first).into_iter().map(|m| m.text).collect();
+    assert_eq!(said.matches(middle.as_str()).count(), 1, "{said}");
+}
+
+/// P2-1: a helper its parent waits on that is archived, removed, or
+/// stopped before its turn starts is waited on no more. Since R1/R3 of
+/// `itm_01MA9EFKDDQANQZVBTVP4HY2J5`: the stopped one's task goes with its
+/// turn (silently: its parent stopped it), and one archived or removed by
+/// the member is told gone to the parent, which it wakes.
+#[test]
+fn a_helper_archived_removed_or_stopped_while_queued_is_waited_on_no_more() {
+    let mut s = shop();
+    s.w.hub(wants(&s.first)).unwrap();
+    let archived = started_errand(&mut s, "The audit");
+    let removed = started_errand(&mut s, "The benchmark");
+    let third = started_errand(&mut s, "The survey");
+    // The scouts are full: the fourth waits in the queue.
+    let queued = made_with_task(&mut s, "The lookup", ParentAs::Helper);
+    assert_eq!(row(&s.w, &queued).state, ThreadState::Queued);
+    assert_eq!(row(&s.w, &s.first).waits_on_helpers, vec![archived.clone(), removed.clone(), third.clone(), queued.clone()]);
+    ended(&mut s.w, &s.first);
+
+    // Stopped before it starts (before a slot frees for it), by its parent.
+    let stopped = s.w.ok(World::agent(&s.first), command("thread.interrupt", json!({ "thread": queued })));
+    assert!(events_of(&stopped.events, EventKind::ThreadResumeQueued).is_empty(), "its parent stopped it: {:?}", stopped.events);
+    assert_eq!(events_of(&stopped.events, EventKind::ThreadQueuedCancelled).len(), 1, "its task goes with its turn");
+    let gone = row(&s.w, &queued);
+    assert_ne!(gone.state, ThreadState::Queued);
+    assert!(gone.queued.is_empty(), "nothing left for the hub to take up: {:?}", gone.queued);
+    assert_eq!(row(&s.w, &s.first).waits_on_helpers, vec![archived.clone(), removed.clone(), third.clone()], "stopped before it started");
+
+    // Archived by the member: the parent at rest is woken, told so.
+    let me = s.w.member();
+    let woke = s.w.ok(me.clone(), command("thread.archive", json!({ "thread": archived })));
+    assert_eq!(events_of(&woke.events, EventKind::ThreadResumeQueued).len(), 1, "{:?}", woke.events);
+    assert_eq!(row(&s.w, &s.first).waits_on_helpers, vec![removed.clone(), third.clone()], "archived");
+    let text = said(&s.w, &s.first);
+    assert!(text.contains(&format!("\u{201c}The audit\u{201d} ({archived}) was archived; no longer waited on (2 still waited on).")), "{text}");
+
+    // Removed by the member while the woken turn runs: told for it.
+    delivered(&mut s.w, &s.first);
+    s.w.ok(me, command("thread.remove", json!({ "thread": removed })));
+    let parent = row(&s.w, &s.first);
+    assert_eq!(parent.waits_on_helpers, vec![third.clone()], "removed");
+    assert!(parent.helper_wait_armed, "it still awaits the one at work");
+    let text = said(&s.w, &s.first);
+    assert!(text.contains(&format!("\u{201c}The benchmark\u{201d} ({removed}) was removed; no longer waited on (1 still waited on).")), "{text}");
+    assert!(!text.contains(queued.as_str()), "the one its parent stopped is not told: {text}");
+
+    // The last one's end is told to the running turn too.
+    ended(&mut s.w, &third);
+    assert!(told_of(&s.w, &s.first, &[&third]));
+    assert!(row(&s.w, &s.first).waits_on_helpers.is_empty());
+}
+
+/// P2-1: a parent removed with its helpers, one answer of theirs waiting
+/// for the other, is never woken by their going.
+#[test]
+fn removing_a_parent_waiting_for_all_wakes_nothing() {
+    let mut s = shop();
+    s.w.hub(wants(&s.first)).unwrap();
+    let one = started_errand(&mut s, "The audit");
+    let two = started_errand(&mut s, "The benchmark");
+    s.w.ok(World::agent(&s.first), wait_helpers(json!({ "mode": "all" })));
+    ended(&mut s.w, &s.first);
+    ended(&mut s.w, &one);
+    assert_eq!(row(&s.w, &s.first).helper_answers_pending, vec![one.clone()]);
+
+    let gone = s.w.ok(s.w.member(), command("thread.remove", json!({ "thread": s.first })));
+    assert!(events_of(&gone.events, EventKind::ThreadResumeQueued).is_empty(), "{:?}", gone.events);
+    for id in [&s.first, &one, &two] {
+        assert!(s.w.store.find::<Thread>(id.as_str()).unwrap().is_none(), "{id} is removed");
+    }
+}
+
+/// M3: a thread handed off with a first message is the parent's own no
+/// more: it is not waited on.
+#[test]
+fn a_handoff_with_its_first_message_is_not_waited_on() {
+    let mut s = shop();
+    s.w.hub(wants(&s.first)).unwrap();
+    made_with_task(&mut s, "The follow-up", ParentAs::Handoff);
+    let parent = row(&s.w, &s.first);
+    assert!(parent.waits_on_helpers.is_empty() && !parent.helper_wait_armed, "{:?}", parent.waits_on_helpers);
+}
+
+/// M3: a task sent with `thread.send_attached` starts the wait as
+/// `thread.send` does.
+#[test]
+fn a_task_sent_attached_starts_the_wait() {
+    let mut s = shop();
+    s.w.hub(wants(&s.first)).unwrap();
+    let mut create = new_thread(None, "The benchmark");
+    create.parent = Some(ThreadParent { thread: s.first.clone(), parent_as: ParentAs::Helper });
+    create.role = Some(s.scouts.clone());
+    let errand: ThreadId = made(&s.w.ok(World::agent(&s.first), Command::ThreadCreate(create)));
+    assert!(row(&s.w, &s.first).waits_on_helpers.is_empty());
+    let attached = Command::ThreadSendAttached(pill_proto::attach::SendAttached {
+        thread: errand.clone(),
+        text: "Run the benchmark".into(),
+        notes: Vec::new(),
+        refs: Vec::new(),
+        events: Vec::new(),
+        steer: false,
+        mentions: Vec::new(),
+        attachments: Vec::new(),
+        files: Vec::new(),
+        stored: Vec::new(),
+        promoted_files: Vec::new(),
+        execution_target: None,
+    });
+    s.w.ok(World::agent(&s.first), attached);
+    let parent = row(&s.w, &s.first);
+    assert_eq!(parent.waits_on_helpers, vec![errand.clone()]);
+    assert!(parent.helper_wait_armed);
+}
+
+/// A helper a hidden check-in starts with its task, in its project.
+fn check_in_helper(w: &mut World, check_in: &ThreadId, project: &ProjectId) -> ThreadId {
+    let mut create = new_thread(Some(project), "Draft the release notes");
+    create.parent = Some(ThreadParent { thread: check_in.clone(), parent_as: ParentAs::Helper });
+    create.role = Some(w.project_role(project, ProjectRole::Workhorse));
+    create.first_message = Some("Draft the release notes".into());
+    let helper: ThreadId = made(&w.ok(World::agent(check_in), Command::ThreadCreate(create)));
+    assert_eq!(row(w, check_in).waits_on_helpers, vec![helper.clone()]);
+    helper
+}
+
+fn check_in_completes(w: &mut World, id: &ThreadId) {
+    let turn = row(w, id).turn;
+    w.hub(Command::HubTurnEnd(TurnEnd { thread: id.clone(), turn, how: HowEnded::Completed, reason: None })).unwrap();
+}
+
+/// M3: a hidden check-in that started a helper with its task is woken by
+/// its end; P2-1: one whose helper is archived mid-run is archived itself,
+/// waiting on nothing.
+#[test]
+fn a_hidden_check_in_is_woken_by_its_helper_and_let_go_when_it_is_archived() {
+    let mut w = check_ins();
+    let launch = busy_project(&mut w);
+    let id = check_in(&mut w, &launch);
+    w.ok(w.member(), Command::ProjectSetHiveHeartbeat(ProjectSetHiveHeartbeat { project: launch.clone(), minutes: Some(0), skip_when_inactive: None }));
+    run_check_in(&mut w, &id);
+    let helper = check_in_helper(&mut w, &id, &launch);
+    check_in_completes(&mut w, &id);
+    assert_ne!(row(&w, &id).state, ThreadState::Archived, "it waits on its helper");
+    runs_on(&mut w, &helper);
+    w.pass(MINUTE);
+    let done = ended(&mut w, &helper);
+    let woke = events_of(&done.events, EventKind::ThreadResumeQueued);
+    assert_eq!(woke.len(), 1, "{:?}", done.events);
+    assert_eq!(woke[0].row.id, id.as_str());
+    assert!(told_of(&w, &id, &[&helper]));
+
+    // Its next helper archived mid-run lets it go.
+    runs_on(&mut w, &id);
+    let second = check_in_helper(&mut w, &id, &launch);
+    check_in_completes(&mut w, &id);
+    assert_ne!(row(&w, &id).state, ThreadState::Archived, "it waits on its helper");
+    w.ok(w.member(), command("thread.archive", json!({ "thread": second })));
+    let check_in = row(&w, &id);
+    assert!(check_in.waits_on_helpers.is_empty(), "{:?}", check_in.waits_on_helpers);
+    assert_eq!(check_in.state, ThreadState::Archived, "a done check-in waiting on nothing is archived");
+    // R3: a hidden check-in is never told its helper went.
+    assert!(!check_in.queued.iter().any(|m| m.text.contains("was archived")), "{:?}", check_in.queued);
+}
+
+// ------------- itm_01MA9EFKDDQANQZVBTVP4HY2J5: R1 queued stop, R2 nested, R3 gone
+
+/// Three scouts at work under the running parent, the fourth waiting in
+/// the queue for room with its task; the parent's turn ended.
+fn queued_behind_three(s: &mut Shop) -> (ThreadId, ThreadId) {
+    s.w.hub(wants(&s.first)).unwrap();
+    let busy = started_errand(s, "The audit");
+    started_errand(s, "The benchmark");
+    started_errand(s, "The survey");
+    let queued = made_with_task(s, "The lookup", ParentAs::Helper);
+    assert_eq!(row(&s.w, &queued).state, ThreadState::Queued);
+    ended(&mut s.w, &s.first);
+    (busy, queued)
+}
+
+/// R1: a queued helper with its one task, stopped before it starts: the
+/// task goes with the turn, its parent waits on it no more, and a slot
+/// freeing later starts nothing for it.
+#[test]
+fn a_queued_helper_stopped_drops_its_task_and_stays_stopped() {
+    let mut s = shop();
+    let (busy, queued) = queued_behind_three(&mut s);
+    let task = row(&s.w, &queued).queued[0].id.clone();
+    let stopped = s.w.ok(s.w.member(), command("thread.interrupt", json!({ "thread": queued })));
+    let cancelled = events_of(&stopped.events, EventKind::ThreadQueuedCancelled);
+    assert_eq!(cancelled.len(), 1, "{:?}", stopped.events);
+    assert_eq!(cancelled[0].detail["message"], json!(task));
+    let gone = row(&s.w, &queued);
+    assert!(gone.queued.is_empty() && gone.turn.is_none() && gone.state == ThreadState::Warm, "{gone:?}");
+    assert!(queue_entry(&s.w, &queued).is_none());
+    assert!(!row(&s.w, &s.first).waits_on_helpers.contains(&queued), "its parent waits on it no more");
+
+    // A slot frees: nothing starts it.
+    ended(&mut s.w, &busy);
+    assert_ne!(row(&s.w, &queued).state, ThreadState::Running);
+    assert!(row(&s.w, &queued).queued.is_empty());
+}
+
+/// R1: a queued helper with two tasks, stopped before it starts: only the
+/// first goes; its parent still waits on it, and the second's turn, run
+/// once there is room, is what wakes the parent.
+#[test]
+fn a_queued_helper_with_a_second_task_stopped_runs_the_second_and_wakes_its_parent() {
+    let mut s = shop();
+    s.w.hub(wants(&s.first)).unwrap();
+    let busy = started_errand(&mut s, "The audit");
+    started_errand(&mut s, "The benchmark");
+    started_errand(&mut s, "The survey");
+    let queued = made_with_task(&mut s, "The lookup", ParentAs::Helper);
+    tasks(&mut s, &queued, "Then look up the second one");
+    assert_eq!(row(&s.w, &queued).queued.len(), 2);
+    ended(&mut s.w, &s.first);
+
+    let first_task = row(&s.w, &queued).queued[0].id.clone();
+    let stopped = s.w.ok(s.w.member(), command("thread.interrupt", json!({ "thread": queued })));
+    assert_eq!(events_of(&stopped.events, EventKind::ThreadQueuedCancelled)[0].detail["message"], json!(first_task));
+    let left = row(&s.w, &queued);
+    assert_eq!(left.queued.len(), 1, "the second task stays");
+    assert!(left.queued[0].text.contains("second one"), "{:?}", left.queued);
+    assert!(row(&s.w, &s.first).waits_on_helpers.contains(&queued), "still joined: its second task runs");
+
+    // The hub takes the second up: it waits for room, and runs once a
+    // slot frees.
+    assert!(matches!(s.w.hub(wants(&queued)).unwrap().output, Output::Queued { .. }));
+    ended(&mut s.w, &busy);
+    assert_eq!(row(&s.w, &queued).state, ThreadState::Running, "admitted once there is room");
+    delivered(&mut s.w, &queued);
+    ended(&mut s.w, &queued);
+    assert!(told_of(&s.w, &s.first, &[&queued]), "{}", said(&s.w, &s.first));
+    assert!(!row(&s.w, &s.first).waits_on_helpers.contains(&queued));
+}
+
+/// R1: a stopped turn whose head the hub put back (a failed start) or
+/// folded back keeps it, for the hub's recovery to unwrap; once the hub
+/// takes it out, or the parent cancels it, with nothing left to run, the
+/// parent waits on it no more.
+#[test]
+fn a_stopped_turn_keeps_a_put_back_head_for_recovery_and_lets_go_once_it_leaves() {
+    for failed in [true, false] {
+        for by_hub in [true, false] {
+            let mut s = shop();
+            let (_, queued) = queued_behind_three(&mut s);
+            let task = row(&s.w, &queued).queued[0].id.clone();
+            s.w.hub(Command::HubSteerFolded(SteerFolded { front: true, failed, ..SteerFolded::plain(queued.clone(), "What happened: it failed to start".into(), Actor::Hub, Vec::new(), None) })).unwrap();
+            // Only the put-back head is left.
+            s.w.ok(World::agent(&s.first), command("thread.queued_cancel", json!({ "thread": queued, "message": task })));
+            let head = row(&s.w, &queued).queued[0].id.clone();
+            assert!(head.starts_with(if failed { "failed-" } else { "folded-" }), "{head}");
+
+            let stopped = s.w.ok(s.w.member(), command("thread.interrupt", json!({ "thread": queued })));
+            assert!(events_of(&stopped.events, EventKind::ThreadQueuedCancelled).is_empty(), "failed={failed}: the hub's own is kept");
+            let kept = row(&s.w, &queued);
+            assert_eq!(kept.queued.len(), 1, "failed={failed}");
+            assert_eq!(kept.state, ThreadState::Warm);
+            assert!(row(&s.w, &s.first).waits_on_helpers.contains(&queued), "failed={failed}: still to run");
+
+            if by_hub {
+                s.w.hub(Command::HubQueuedSent(QueuedOne { thread: queued.clone(), message: head })).unwrap();
+            } else {
+                s.w.ok(World::agent(&s.first), command("thread.queued_cancel", json!({ "thread": queued, "message": head })));
+            }
+            assert!(row(&s.w, &queued).queued.is_empty());
+            assert!(!row(&s.w, &s.first).waits_on_helpers.contains(&queued), "failed={failed} by_hub={by_hub}: nothing left to run it");
+        }
+    }
+}
+
+/// R2: a helper waiting on its own helper, which is stopped before it
+/// starts, has nothing left out: it has settled, and its parent is woken.
+#[test]
+fn a_helper_whose_own_helper_is_stopped_settles_and_wakes_its_parent() {
+    let mut s = shop();
+    s.w.hub(wants(&s.first)).unwrap();
+    // The middle helper runs in a role of its own: its turn ending frees
+    // no scout's room for the one under it.
+    let surveyors = s.w.role("surveyor", |role| role.at_once = Some(1));
+    let mut create = new_thread(None, "The survey");
+    create.parent = Some(ThreadParent { thread: s.first.clone(), parent_as: ParentAs::Helper });
+    create.role = Some(surveyors);
+    create.first_message = Some("Do the survey".into());
+    let middle: ThreadId = made(&s.w.ok(World::agent(&s.first), Command::ThreadCreate(create)));
+    assert_eq!(row(&s.w, &middle).state, ThreadState::Running);
+    delivered(&mut s.w, &middle);
+    started_errand(&mut s, "The audit");
+    started_errand(&mut s, "The benchmark");
+    started_errand(&mut s, "The lookup");
+    let mut create = new_thread(None, "The deep dive");
+    create.parent = Some(ThreadParent { thread: middle.clone(), parent_as: ParentAs::Helper });
+    create.role = Some(s.scouts.clone());
+    create.first_message = Some("Dig into the slow query".into());
+    let deep: ThreadId = made(&s.w.ok(World::agent(&middle), Command::ThreadCreate(create)));
+    assert_eq!(row(&s.w, &deep).state, ThreadState::Queued, "the scouts are full");
+    assert_eq!(row(&s.w, &middle).waits_on_helpers, vec![deep.clone()]);
+    ended(&mut s.w, &s.first);
+    s.w.pass(MINUTE);
+    let first = ended(&mut s.w, &middle);
+    assert!(events_of(&first.events, EventKind::ThreadResumeQueued).is_empty(), "its own helper is still out");
+
+    let stopped = s.w.ok(World::agent(&middle), command("thread.interrupt", json!({ "thread": deep })));
+    let woke = events_of(&stopped.events, EventKind::ThreadResumeQueued);
+    assert_eq!(woke.len(), 1, "{:?}", stopped.events);
+    assert_eq!(woke[0].row.id, s.first.as_str());
+    let text = said(&s.w, &s.first);
+    assert_eq!(text.matches(middle.as_str()).count(), 1, "{text}");
+    assert!(!text.contains(deep.as_str()), "{text}");
+    assert!(!row(&s.w, &s.first).waits_on_helpers.contains(&middle));
+}
+
+/// R3: a helper that archives itself wakes its parent, told so; one its
+/// parent archives tells it nothing.
+#[test]
+fn a_helper_archived_by_itself_is_told_and_one_its_parent_archives_is_not() {
+    let mut s = shop();
+    let (_, two) = parked_on_two(&mut s, None);
+    let own = s.w.ok(World::agent(&two), command("thread.archive", json!({ "thread": two })));
+    assert_eq!(events_of(&own.events, EventKind::ThreadResumeQueued).len(), 1, "{:?}", own.events);
+    let text = said(&s.w, &s.first);
+    assert!(text.contains(&format!("\u{201c}The benchmark\u{201d} ({two}) archived itself; no longer waited on (1 still waited on).")), "{text}");
+
+    let mut s = shop();
+    let (one2, _) = parked_on_two(&mut s, None);
+    let by_parent = s.w.ok(World::agent(&s.first), command("thread.archive", json!({ "thread": one2 })));
+    assert!(events_of(&by_parent.events, EventKind::ThreadResumeQueued).is_empty(), "{:?}", by_parent.events);
+    assert!(told(&s.w, &s.first).is_empty());
+    assert!(!row(&s.w, &s.first).waits_on_helpers.contains(&one2));
+}
+
+/// R3: waiting for all, one archived while another is still waited on
+/// wakes nothing; the last archived wakes it, told so.
+#[test]
+fn waiting_for_all_an_archived_helper_wakes_only_as_the_last() {
+    let mut s = shop();
+    let (one, two) = parked_on_two(&mut s, Some(HelperWaitMode::All));
+    let me = s.w.member();
+    let early = s.w.ok(me.clone(), command("thread.archive", json!({ "thread": one })));
+    assert!(events_of(&early.events, EventKind::ThreadResumeQueued).is_empty(), "{:?}", early.events);
+    assert!(told(&s.w, &s.first).is_empty());
+    let last = s.w.ok(me, command("thread.archive", json!({ "thread": two })));
+    assert_eq!(events_of(&last.events, EventKind::ThreadResumeQueued).len(), 1, "{:?}", last.events);
+    let text = said(&s.w, &s.first);
+    assert!(text.contains(&format!("({two}) was archived; no longer waited on.")), "{text}");
+    let parent = row(&s.w, &s.first);
+    assert!(parent.waits_on_helpers.is_empty() && !parent.helper_wait_armed, "{parent:?}");
+}
+
+/// R3: a sealed helper archived or removed is let go untold: its open
+/// parent is neither woken nor named it.
+#[test]
+fn a_sealed_helper_archived_or_removed_is_never_named() {
+    for remove in [false, true] {
+        let mut s = shop();
+        parked_on_two(&mut s, None);
+        let sealed = straddler(&mut s, json!({ "helpers": [] }));
+        let name = if remove { "thread.remove" } else { "thread.archive" };
+        let gone = s.w.ok(s.w.member(), command(name, json!({ "thread": sealed })));
+        assert!(events_of(&gone.events, EventKind::ThreadResumeQueued).is_empty(), "{name}: {:?}", gone.events);
+        assert!(!row(&s.w, &s.first).waits_on_helpers.contains(&sealed), "{name}");
+        never_named(&s.w, &s.first, &sealed);
+    }
+}
+
+// ------------- itm_01MA9EFKDDQANQZVBTVP4HY2J5 Step 4: P2-1, P2-2(b), M4
+
+/// The thread's turn ended before it started, as the stop's events say.
+fn stop_end<'a>(applied: &'a Applied, thread: &ThreadId) -> &'a Event {
+    events_of(&applied.events, EventKind::TurnEnded).into_iter().find(|e| e.row.id == thread.as_str()).expect("its turn's end")
+}
+
+/// P2-1: a turn waiting for room for a helper's answer told to its parent
+/// (`told:`), stopped: the answer stays at the head of its queue, never
+/// lost, and the turn's end names it for the hub to hold.
+#[test]
+fn a_stopped_queued_turn_keeps_a_told_answer_at_its_head() {
+    let mut s = shop();
+    let (one, _two) = parked_on_two(&mut s, None);
+    // The workhorse's one room taken: the parent, woken, waits for it.
+    assert_eq!(s.w.hub(wants(&s.second)).unwrap().output, Output::Started);
+    ended(&mut s.w, &one);
+    let waiting = row(&s.w, &s.first);
+    assert_eq!(waiting.state, ThreadState::Queued);
+    let head = waiting.queued[0].id.clone();
+    assert!(head.starts_with("told:"), "{head}");
+
+    let stopped = s.w.ok(s.w.member(), command("thread.interrupt", json!({ "thread": s.first })));
+    assert!(events_of(&stopped.events, EventKind::ThreadQueuedCancelled).is_empty(), "{:?}", stopped.events);
+    assert_eq!(stop_end(&stopped, &s.first).detail["kept_notice"], json!(head));
+    let after = row(&s.w, &s.first);
+    assert_ne!(after.state, ThreadState::Queued);
+    assert_eq!(after.queued[0].id, head, "kept");
+    assert!(told_of(&s.w, &s.first, &[&one]));
+}
+
+/// P2-1 and P2-2(b): a helper whose job's end (`job-ended:`) waits for room
+/// at the head of its queue, stopped: the notice stays (its end still waits
+/// to be told), the turn's end names it, and its parent waits on it no
+/// more: the hub holds the notice, so no turn of it comes by itself.
+#[test]
+fn a_stopped_helper_keeps_its_job_end_and_lets_its_parent_go() {
+    let mut s = shop();
+    s.w.ok(
+        s.w.member(),
+        Command::SandboxProviderAdd(SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("boat-api-key".into()), fields: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: true, capabilities: Default::default() }),
+    );
+    s.w.hub(wants(&s.first)).unwrap();
+    let build = started_errand(&mut s, "The build");
+    started_errand(&mut s, "The audit");
+    started_errand(&mut s, "The survey");
+    let job: JobId = made(&s.w.ok(World::agent(&build), Command::JobStart(JobStart { secrets: Default::default(), id: None, thread: build.clone(), command: "make test".into(), place: None, sandbox: Some(JobSandbox::default()), notify_on_end: None, node: None, folder: None })));
+    ended(&mut s.w, &s.first);
+    s.w.pass(MINUTE);
+    ended(&mut s.w, &build);
+    assert!(row(&s.w, &s.first).waits_on_helpers.contains(&build), "its job is out: joined");
+    // Its room taken by another scout.
+    let lookup = made_with_task(&mut s, "The lookup", ParentAs::Helper);
+    assert_eq!(row(&s.w, &lookup).state, ThreadState::Running);
+
+    s.w.hub(Command::HubJobState(JobStateSet { job: job.clone(), state: JobState::Done, exit_code: Some(0), reason: None, placement: None, output_bytes: 0, output_tail: None, sandbox_id: None, sandbox_destroyed: false })).unwrap();
+    // The hub asks a turn for what was queued: no room for it.
+    assert!(matches!(s.w.hub(wants(&build)).unwrap().output, Output::Queued { .. }), "the scouts are full");
+    let waiting = row(&s.w, &build);
+    assert_eq!(waiting.state, ThreadState::Queued, "its job's end waits for room");
+    let head = waiting.queued[0].id.clone();
+    assert!(head.starts_with("job-ended:"), "{head}");
+    let ended_job = s.w.store.find::<Job>(job.as_str()).unwrap().unwrap();
+
+    let stopped = s.w.ok(s.w.member(), command("thread.interrupt", json!({ "thread": build })));
+    assert!(events_of(&stopped.events, EventKind::ThreadQueuedCancelled).is_empty(), "{:?}", stopped.events);
+    assert_eq!(stop_end(&stopped, &build).detail["kept_notice"], json!(head));
+    assert_eq!(row(&s.w, &build).queued[0].id, head, "kept");
+    assert!(s.w.store.job_end_waits(&ended_job, &build).unwrap(), "its end still waits to be told");
+    assert!(!row(&s.w, &s.first).waits_on_helpers.contains(&build), "its parent waits on it no more");
+}
+
+/// P2-1: a worker the hub started on an item, waiting for room with its
+/// first message (`dispatch:`), stopped: that message is a task, and goes.
+#[test]
+fn a_stopped_queued_turn_drops_a_dispatched_task() {
+    let mut w = World::new();
+    let project = w.project("Spring launch");
+    let outcome = w.outcome(&project, "The press kit");
+    let workhorse = w.project_role(&project, ProjectRole::Workhorse);
+    let me = w.member();
+    let update = |w: &mut World, at_once: u32| {
+        w.ok(me.clone(), command("role.update", json!({ "role": workhorse, "at_once": at_once })));
+    };
+    update(&mut w, 2);
+    let busy = w.thread_in(&project, &workhorse, "Busy");
+    assert_eq!(w.hub(wants(&busy)).unwrap().output, Output::Started);
+    let mut file = item_under(&outcome, "Write the press release");
+    file.holder = Some(Holder::Agent { role: Some(workhorse.clone()) });
+    let (item, _) = w.file(w.member(), file);
+    let worker = w.item(&item).claim.expect("dispatched").thread;
+    let head = row(&w, &worker).queued.first().map(|m| m.id.clone()).expect("its first message");
+    assert!(head.starts_with("dispatch:"), "{head}");
+    update(&mut w, 1);
+    assert!(matches!(w.hub(wants(&worker)).unwrap().output, Output::Queued { .. }), "the role is full");
+
+    let stopped = w.ok(w.member(), command("thread.interrupt", json!({ "thread": worker })));
+    let dropped = events_of(&stopped.events, EventKind::ThreadQueuedCancelled);
+    assert_eq!(dropped.len(), 1, "{:?}", stopped.events);
+    assert_eq!(dropped[0].detail["message"], json!(head));
+    assert!(stop_end(&stopped, &worker).detail.get("kept_notice").is_none());
+    assert!(row(&w, &worker).queued.is_empty());
+}
+
+// ------------- itm_01MAAYBQVMADX7RQZ35X49AHTK: R1-R3 residuals
+
+/// A Hive discussion running a Wiki review, waiting for room with its
+/// prompt (`wiki-review:`), stopped: that prompt is a task the hub set, as
+/// a dispatch is, and goes; it is never kept as a notice of the hub's.
+#[test]
+fn a_stopped_queued_turn_drops_a_wiki_review_prompt() {
+    let mut w = World::new();
+    // One machine with room for one thread, taken by a workhorse's turn.
+    w.place("The office machine", 1);
+    let project = w.project("Spring launch");
+    let workhorse = w.project_role(&project, ProjectRole::Workhorse);
+    let busy = w.thread_in(&project, &workhorse, "Busy");
+    assert_eq!(w.hub(wants(&busy)).unwrap().output, Output::Started);
+    let review = match w.ok(w.member(), Command::WikiReviewStart(WikiReviewStart { project: Some(project.clone()), note: None })).output {
+        Output::WikiReview { thread, .. } => thread,
+        other => panic!("{other:?}"),
+    };
+    let head = row(&w, &review).queued.first().map(|m| m.id.clone()).expect("its prompt");
+    assert!(head.starts_with("wiki-review:"), "{head}");
+    assert!(matches!(row(&w, &review).queued[0].by, Actor::Hub), "the hub's");
+    if row(&w, &review).state != ThreadState::Queued {
+        let asked = w.hub(wants(&review)).unwrap().output;
+        assert!(matches!(asked, Output::Queued { .. }), "the machine is full: {asked:?}");
+    }
+    assert_eq!(row(&w, &review).state, ThreadState::Queued);
+
+    let stopped = w.ok(w.member(), command("thread.interrupt", json!({ "thread": review })));
+    let dropped = events_of(&stopped.events, EventKind::ThreadQueuedCancelled);
+    assert_eq!(dropped.len(), 1, "{:?}", stopped.events);
+    assert_eq!(dropped[0].detail["message"], json!(head));
+    assert!(stop_end(&stopped, &review).detail.get("kept_notice").is_none());
+    assert!(row(&w, &review).queued.is_empty());
+}
+
+/// A helper's words queued again at the head of its queue by the hub, as
+/// it does a let-go pickup's (a failed put-back, at the front), on `id`.
+fn requeued_as(s: &mut Shop, helper: &ThreadId, id: String) -> Applied {
+    let folded = Command::HubSteerFolded(SteerFolded { front: true, failed: true, ..SteerFolded::plain(helper.clone(), "Then look up the second one".into(), Actor::Hub, Vec::new(), None) });
+    let envelope = Envelope::new(id, Actor::Hub, folded);
+    pill_record::RecordStore::apply(&mut s.w.store, &envelope, s.w.now).expect("queued again")
+}
+
+/// R2: words a stop kept, queued again under the record's own
+/// `STOP_KEPT` (a durable hold keeps them from running by themselves), let
+/// the parent waiting on the helper go; the same words a parked pickup's
+/// expiry queued again with no hold (`expiry-kept:`) still run by
+/// themselves once there is room, so the parent waits on.
+#[test]
+fn only_words_a_stop_kept_let_a_waiting_parent_go() {
+    assert!(pill_record::STOP_KEPT.starts_with("requeue-failed:"), "a put-back of the hub's");
+    for (prefix, lets_go) in [(pill_record::STOP_KEPT, true), ("requeue-failed:expiry-kept:", false)] {
+        let mut s = shop();
+        let (_, queued) = queued_behind_three(&mut s);
+        tasks(&mut s, &queued, "Then look up the second one");
+        // Stopped: its first task goes, the second waits at rest, and its
+        // parent still waits on it.
+        s.w.ok(s.w.member(), command("thread.interrupt", json!({ "thread": queued })));
+        let at_rest = row(&s.w, &queued);
+        assert_eq!(at_rest.queued.len(), 1, "{prefix}: the second task stays");
+        assert!(!matches!(at_rest.state, ThreadState::Running | ThreadState::Queued), "{prefix}: {at_rest:?}");
+        assert!(row(&s.w, &s.first).waits_on_helpers.contains(&queued), "{prefix}: joined");
+
+        requeued_as(&mut s, &queued, format!("{prefix}{queued}:again:7"));
+        let requeued = row(&s.w, &queued);
+        assert_eq!(requeued.queued.len(), 2, "{prefix}: queued again");
+        assert!(requeued.queued[0].id.starts_with("failed-"), "{prefix}: at the head: {:?}", requeued.queued);
+        assert_eq!(!row(&s.w, &s.first).waits_on_helpers.contains(&queued), lets_go, "{prefix}");
+    }
+}
+
+/// M4: a helper archived beside a sealed one still at work: the count of
+/// those still waited on leaves the sealed one out.
+#[test]
+fn the_count_still_waited_on_leaves_out_a_sealed_helper() {
+    let mut s = shop();
+    let (one, _two) = parked_on_two(&mut s, None);
+    let sealed = straddler(&mut s, json!({ "helpers": [] }));
+    assert_eq!(row(&s.w, &s.first).waits_on_helpers.len(), 3, "two open, one sealed");
+    s.w.ok(s.w.member(), command("thread.archive", json!({ "thread": one })));
+    let text = said(&s.w, &s.first);
+    assert!(text.contains(&format!("({one}) was archived; no longer waited on (1 still waited on).")), "{text}");
+    never_named(&s.w, &s.first, &sealed);
+}
+
+// ------------- Sealed wall (follow-up `itm_01MA9JW4H917CDXAENY0NG44ZV`)
+
+/// Waiting for all, a parent at rest whose last helper to end is sealed is
+/// woken by the open answers that waited for it: from the last open one,
+/// never from the sealed one.
+#[test]
+fn waiting_for_all_a_sealed_last_ender_wakes_its_parent_from_the_last_open_one() {
+    let mut s = shop();
+    let (one, two) = parked_on_two(&mut s, Some(HelperWaitMode::All));
+    let sealed = straddler(&mut s, json!({ "helpers": [] }));
+    s.w.pass(MINUTE);
+    ended(&mut s.w, &one);
+    ended(&mut s.w, &two);
+    assert_eq!(row(&s.w, &s.first).helper_answers_pending, vec![one.clone(), two.clone()], "the premise: kept for the last");
+    assert_eq!(row(&s.w, &s.first).state, ThreadState::Warm, "the premise: at rest");
+
+    let c = ended(&mut s.w, &sealed);
+    let resumed = events_of(&c.events, EventKind::ThreadResumeQueued);
+    assert_eq!(resumed.len(), 1, "{:?}", c.events);
+    assert_eq!(resumed[0].detail["from"], two.as_str(), "{:?}", resumed[0].detail);
+    assert!(told_of(&s.w, &s.first, &[&one, &two]), "{:?}", told(&s.w, &s.first));
+    never_named(&s.w, &s.first, &sealed);
+    assert!(row(&s.w, &s.first).helper_answers_pending.is_empty());
+}
+
+/// The timed-out wait as `thread`'s.
+fn wait_times_out(w: &mut World, thread: &ThreadId) -> Applied {
+    w.pass(61_000);
+    w.hub(Command::HubDelegation(Delegation { note: DelegationNote::WaitTimedOut { thread: thread.clone() } })).unwrap()
+}
+
+/// M3 on `thread.remove`'s own path (`helper_cancelled`, `CancelNotice::Removed`):
+/// a waited sealed helper removed is let go at once, untold (not even its
+/// id) and waking nothing. Alone, the wait it armed is disarmed with no
+/// time out left standing; beside an open one, the time out still stands
+/// for that one alone and, when it comes, never names the sealed one. (An
+/// open one removed is named: `a_helper_archived_removed_or_stopped_while_queued_is_waited_on_no_more`.)
+#[test]
+fn removing_a_waited_sealed_helper_lets_go_of_it_untold_and_leaves_no_time_out_of_its_own() {
+    // Beside open ones still at work.
+    let mut s = shop();
+    let (one, two) = parked_on_two(&mut s, None);
+    let sealed = straddler(&mut s, json!({ "helpers": [], "timeout_ms": 60_000 }));
+    let parent = row(&s.w, &s.first);
+    assert!(parent.helper_wait_armed && parent.helper_wait_until.is_some(), "the premise: armed, with a time out: {parent:?}");
+    let gone = s.w.ok(s.w.member(), command("thread.remove", json!({ "thread": sealed })));
+    assert!(events_of(&gone.events, EventKind::ThreadResumeQueued).is_empty(), "{:?}", gone.events);
+    assert!(s.w.store.find::<Thread>(sealed.as_str()).unwrap().is_none(), "the premise: removed");
+    let parent = row(&s.w, &s.first);
+    assert_eq!(parent.waits_on_helpers, vec![one.clone(), two.clone()], "let go at once");
+    assert!(parent.helper_wait_armed && parent.helper_wait_until.is_some(), "still awaiting the open ones");
+    assert!(parent.queued.is_empty(), "{:?}", parent.queued);
+    let due = wait_times_out(&mut s.w, &s.first);
+    assert_eq!(due.output, Output::Done);
+    let text = said(&s.w, &s.first);
+    assert!(!text.contains("no longer exists"), "{text}");
+    assert!(text.contains("timed out with 2 still not settled") && text.contains(one.as_str()) && text.contains(two.as_str()), "{text}");
+    never_named(&s.w, &s.first, &sealed);
+    assert_eq!(row(&s.w, &s.first).waits_on_helpers, vec![one, two]);
+
+    // The only one waited on: nothing told, nothing woken, the wait over.
+    let mut s = shop();
+    assert_eq!(s.w.hub(wants(&s.first)).unwrap().output, Output::Started);
+    ended(&mut s.w, &s.first);
+    let sealed = straddler(&mut s, json!({ "helpers": [], "timeout_ms": 60_000 }));
+    let parent = row(&s.w, &s.first);
+    assert!(parent.helper_wait_armed && parent.helper_wait_until.is_some(), "the premise: armed, with a time out: {parent:?}");
+    let gone = s.w.ok(s.w.member(), command("thread.remove", json!({ "thread": sealed })));
+    assert!(events_of(&gone.events, EventKind::ThreadResumeQueued).is_empty(), "{:?}", gone.events);
+    let parent = row(&s.w, &s.first);
+    assert!(parent.waits_on_helpers.is_empty(), "let go at once");
+    assert!(!parent.helper_wait_armed, "it awaits nothing more");
+    assert!(parent.helper_wait_until.is_none(), "no time out stands");
+    assert!(parent.queued.is_empty(), "{:?}", parent.queued);
+    assert_eq!(parent.state, ThreadState::Warm);
+    let due = wait_times_out(&mut s.w, &s.first);
+    assert!(matches!(due.output, Output::Skipped { .. }), "{:?}", due.output);
+    assert!(events_of(&due.events, EventKind::ThreadResumeQueued).is_empty(), "{:?}", due.events);
+    assert!(row(&s.w, &s.first).queued.is_empty());
+}
+
+// ------------------------------------------- a helper parked, then given up
+
+/// Ends `thread`'s running turn for now (interrupted), as the hub does for
+/// one whose message parks for its cloud sandbox: the turn.
+fn parked_for_its_sandbox(w: &mut World, thread: &ThreadId) -> TurnId {
+    let turn = row(w, thread).turn.expect("a running turn");
+    w.hub(Command::HubTurnEnd(TurnEnd { thread: thread.clone(), turn: Some(turn.clone()), how: HowEnded::Interrupted, reason: Some("the sandbox said no hello in time".into()) })).unwrap();
+    turn
+}
+
+fn given_up(w: &mut World, thread: &ThreadId, turn: &TurnId) -> Applied {
+    w.hub(Command::HubTurnAbandoned(TurnAbandoned { thread: thread.clone(), turn: turn.clone(), reason: "its sandbox stayed away too long".into() })).unwrap()
+}
+
+fn skipped(applied: &Applied) -> bool {
+    matches!(applied.output, Output::Skipped { .. })
+}
+
+/// #44807 P1-1: a helper whose turn ended for now, parked for its sandbox,
+/// keeps its parent waiting, told nothing; given up past its time to live
+/// (`hub.turn_abandoned`), it fails to its parent at once, with why. A
+/// word for another turn, for one running, or told again changes nothing.
+#[test]
+fn a_helper_parked_for_its_sandbox_keeps_its_parent_until_it_is_given_up_as_failed() {
+    let mut s = shop();
+    let (one, two) = parked_on_two(&mut s, None);
+    s.w.hub(wants(&one)).unwrap();
+    // Running: never given up under it.
+    let running = row(&s.w, &one).turn.expect("its turn");
+    assert!(skipped(&given_up(&mut s.w, &one, &running)), "a running turn is never given up");
+    s.w.pass(MINUTE);
+
+    let cut = parked_for_its_sandbox(&mut s.w, &one);
+    assert_eq!(cut, running);
+    let parent = row(&s.w, &s.first);
+    assert_eq!(parent.waits_on_helpers, vec![one.clone(), two.clone()], "still joined");
+    assert!(told(&s.w, &s.first).is_empty(), "told nothing yet");
+    assert_eq!(parent.state, ThreadState::Warm);
+
+    // A word for another turn is skipped.
+    let other: TurnId = IdGen::new().id(7);
+    assert!(skipped(&given_up(&mut s.w, &one, &other)), "another turn");
+    assert_eq!(row(&s.w, &one).last_turn.as_ref().map(|t| t.how), Some(HowEnded::Interrupted));
+
+    s.w.pass(MINUTE);
+    let a = given_up(&mut s.w, &one, &cut);
+    assert_eq!(a.output, Output::Done);
+    let ended = events_of(&a.events, EventKind::TurnEnded);
+    assert_eq!(ended.len(), 1);
+    assert_eq!(ended[0].detail["how"], "failed");
+    assert_eq!(ended[0].detail["turn"], cut.as_str());
+    let over = events_of(&a.events, EventKind::ThreadHelperEnded);
+    assert_eq!(over.len(), 1);
+    assert_eq!(over[0].detail["how"], "failed");
+    assert_eq!(events_of(&a.events, EventKind::ThreadResumeQueued).len(), 1, "its parent is woken");
+    let last = row(&s.w, &one).last_turn.expect("its last turn");
+    assert_eq!((last.turn.clone(), last.how, last.reason.as_deref()), (cut.clone(), HowEnded::Failed, Some("its sandbox stayed away too long")));
+    assert_eq!(row(&s.w, &s.first).waits_on_helpers, vec![two]);
+    let said = told(&s.w, &s.first);
+    assert_eq!(said.len(), 1);
+    assert!(said[0].text.contains(&format!("({one}) failed: its sandbox stayed away too long")), "{}", said[0].text);
+
+    // Told again: already failed, nothing more.
+    let again = given_up(&mut s.w, &one, &cut);
+    assert!(skipped(&again), "already failed");
+    assert!(again.events.is_empty(), "{:?}", again.events);
+}
+
+/// Waiting for all: a helper parked for its sandbox holds the others'
+/// answers back as any still running does; given up, it is the last, and
+/// the parent is woken told of every answer.
+#[test]
+fn waiting_for_all_a_parked_helper_given_up_lets_the_answers_go() {
+    let mut s = shop();
+    let (one, two) = parked_on_two(&mut s, Some(HelperWaitMode::All));
+    s.w.hub(wants(&one)).unwrap();
+    s.w.pass(MINUTE);
+    let cut = parked_for_its_sandbox(&mut s.w, &one);
+    let b = ended(&mut s.w, &two);
+    assert!(events_of(&b.events, EventKind::ThreadResumeQueued).is_empty(), "the parked one is still waited on");
+    assert!(told(&s.w, &s.first).is_empty());
+    assert_eq!(row(&s.w, &s.first).waits_on_helpers, vec![one.clone()]);
+
+    let a = given_up(&mut s.w, &one, &cut);
+    assert_eq!(a.output, Output::Done);
+    let resumed = events_of(&a.events, EventKind::ThreadResumeQueued);
+    assert_eq!(resumed.len(), 1);
+    assert_eq!(resumed[0].detail["remaining"], 0);
+    let said = told(&s.w, &s.first);
+    assert_eq!(said.len(), 1);
+    assert!(said[0].text.contains(one.as_str()) && said[0].text.contains(two.as_str()), "{}", said[0].text);
+    assert!(row(&s.w, &s.first).waits_on_helpers.is_empty());
+}
+
+/// Given up is only ever a turn ended for now of a thread at rest: one
+/// that completed, a thread waiting in the queue (a message come since the
+/// hub read it), or one archived since, is skipped.
+#[test]
+fn only_a_turn_ended_for_now_of_a_thread_at_rest_is_given_up() {
+    let mut s = shop();
+    let (one, two) = parked_on_two(&mut s, None);
+    s.w.hub(wants(&one)).unwrap();
+    let done = row(&s.w, &one).turn.expect("its turn");
+    ended(&mut s.w, &one);
+    assert!(skipped(&given_up(&mut s.w, &one, &done)), "completed");
+    assert_eq!(row(&s.w, &one).last_turn.map(|t| t.how), Some(HowEnded::Completed));
+
+    s.w.hub(wants(&two)).unwrap();
+    let cut = parked_for_its_sandbox(&mut s.w, &two);
+    s.w.ok(s.w.member(), Command::ThreadArchive(OnThread { thread: two.clone() }));
+    assert!(skipped(&given_up(&mut s.w, &two, &cut)), "archived");
+    assert_eq!(row(&s.w, &two).last_turn.map(|t| t.how), Some(HowEnded::Interrupted));
+    // An empty reason is refused.
+    let refused = s.w.hub(Command::HubTurnAbandoned(TurnAbandoned { thread: two.clone(), turn: cut, reason: "  ".into() }));
+    assert!(refused.is_err(), "{refused:?}");
+
+    // Waiting in the queue: the login fix's turn ends for now, the signup
+    // fix takes the one workhorse slot, and the login fix asking again
+    // waits for it.
+    let mut q = shop();
+    q.w.hub(wants(&q.first)).unwrap();
+    let first = q.first.clone();
+    let waiting = parked_for_its_sandbox(&mut q.w, &first);
+    assert_eq!(q.w.hub(wants(&q.second)).unwrap().output, Output::Started);
+    q.w.hub(wants(&first)).unwrap();
+    assert_eq!(row(&q.w, &first).state, ThreadState::Queued, "the premise: waits in the queue");
+    let queued = given_up(&mut q.w, &first, &waiting);
+    assert!(skipped(&queued) && events_of(&queued.events, EventKind::TurnEnded).is_empty(), "queued: {queued:?}");
+    assert_eq!(row(&q.w, &first).last_turn.map(|t| t.how), Some(HowEnded::Interrupted));
+}

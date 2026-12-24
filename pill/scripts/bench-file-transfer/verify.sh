@@ -54,7 +54,7 @@ dev "cargo test: pill-hub tests/relay.rs" cargo test --locked -p pill-hub --test
 dev "cargo test: pill-hub tests/e2e.rs" cargo test --locked -p pill-hub --test e2e
 dev "cargo test: binary line frames (pill-proto client::, pill-sync codec:: raw:: feed::)" \
   cargo test --locked -p pill-proto -p pill-sync --lib -- client:: codec:: raw:: feed::
-dev "cargo test: pill-record tests/inline_chips.rs" cargo test --locked -p pill-record --test inline_chips
+dev "cargo test: pill-record tests/deliverables/inline_chips.rs" cargo test --locked -p pill-record --test deliverables inline_chips::
 dev "cargo test: pill-sync tests/commands.rs + held_commands.rs" cargo test --locked -p pill-sync --test commands --test held_commands
 
 step "@pill/sync stand-ins (release) and the tunnel / pacer / relay-line tests"

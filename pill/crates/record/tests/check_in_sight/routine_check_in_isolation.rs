@@ -1,0 +1,1159 @@
+//! A routine's run never taints a project's own Hive check-in.
+//!
+//! The project's check-in (its hidden worker whose scope is the whole
+//! project) carries the project's unrelated work: its schedule's digest,
+//! what is ready, a merge's drain, stalled claims. A turn of it that took a
+//! routine's message is that routine's run (invariant 9), and so is every
+//! thread it starts (`Thread::from_routine_turn`), which then may only push
+//! `wip/` branches. So a routine's word never joins nor opens the
+//! project's check-in:
+//!
+//! 1. A routine's event that finds no room for an item's own worker
+//!    (`scoped_dispatch`) marks the project for a check-in of the hub's own
+//!    instead of falling back to the project's check-in; that check-in, and
+//!    every thread its turn starts, is no routine's.
+//! 2. A routine's line told into a waiting check-in waits in a message of
+//!    its own, with its own standing line, never joined into the clean one
+//!    (nor a clean line into it): each turn runs as what it carries.
+//! 3. A routine's word on an item (`tell_hive`, a message to an archived
+//!    item worker) keeps the item's scope with no room for one more worker.
+//! 4. A routine's close burst (`micro_dispatch`) marks the project and
+//!    opens no micro check-in of the routine's.
+//! 5. Invariant 9 still holds where it should: a routine's direct message
+//!    makes the turn it starts, and what that turn starts, the routine's;
+//!    and with room, a routine's event still opens an item's own worker
+//!    marked as the routine's.
+//!
+//! Run with `cargo test -p pill-record --test check_in_sight routine_check_in_isolation::`.
+
+use crate::common;
+
+use common::*;
+use pill_proto::command::*;
+use pill_proto::*;
+use pill_record::{RecordStore, SqliteStore, CHECK_IN_IDLE_GRACE, DISPATCH_LINE, REACT_LINE, ROUTINE_REACT_LINE, ROUTINE_SCOPED_OVERFLOW, SCOPED_FANOUT, TOLD};
+
+// ------------------------------------------------------------- reading
+
+fn thread_row(w: &World, id: &ThreadId) -> Thread {
+    w.store.find::<Thread>(id.as_str()).unwrap().unwrap()
+}
+
+fn project_row(w: &World, id: &ProjectId) -> Project {
+    w.store.find::<Project>(id.as_str()).unwrap().unwrap()
+}
+
+/// The project's live hidden workers, oldest first.
+fn workers(w: &World, project: &ProjectId) -> Vec<Thread> {
+    let mut all: Vec<Thread> = w
+        .store
+        .all::<Thread>()
+        .unwrap()
+        .into_iter()
+        .filter(|t| t.project.as_ref() == Some(project) && t.origin.is_hidden_hub() && t.state != ThreadState::Archived)
+        .collect();
+    all.sort_by_key(|t| t.created_rev);
+    all
+}
+
+/// The hub's told messages waiting in a thread's queue, in order.
+fn told(thread: &Thread) -> Vec<&QueuedMessage> {
+    thread.queued.iter().filter(|m| m.id.starts_with(TOLD) && matches!(m.by, Actor::Hub)).collect()
+}
+
+fn lines_of(message: &QueuedMessage) -> Vec<&str> {
+    message.text.lines().filter_map(|l| l.strip_prefix("- ")).collect()
+}
+
+/// No message waiting in any of the project's hidden workers of the
+/// project's own scope is a routine's run's.
+fn check_in_clean(w: &World, project: &ProjectId, what: &str) {
+    for worker in workers(w, project) {
+        if matches!(worker.origin.hub_scope(), Some(ReactionScope::Project { .. }) | None) {
+            for m in &worker.queued {
+                assert!(m.from_routine.is_none(), "{what}: the project's check-in {} carries a routine's message: {:?}", worker.id, worker.queued);
+            }
+            assert!(worker.turn_routine.is_none(), "{what}: the project's check-in {} runs a routine's turn", worker.id);
+        }
+    }
+}
+
+fn item_scope(item: &ItemId) -> ReactionScope {
+    ReactionScope::Item { item: item.clone() }
+}
+
+/// The live hidden worker for one item, if any.
+fn item_worker(w: &World, project: &ProjectId, item: &ItemId) -> Option<Thread> {
+    workers(w, project).into_iter().find(|t| t.origin.hub_scope() == Some(&item_scope(item)))
+}
+
+// ------------------------------------------------------------- doing
+
+fn wants(thread: &ThreadId) -> Command {
+    Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false })
+}
+
+/// Starts a thread's turn on the message at the head of its queue alone,
+/// its node handed that one: the turn as it stands.
+fn start(w: &mut World, thread: &ThreadId) -> Thread {
+    let started = w.hub(wants(thread)).unwrap();
+    assert_eq!(started.output, Output::Started, "{thread}: {:?}", started.output);
+    if let Some(took) = thread_row(w, thread).may_take().map(str::to_owned) {
+        w.hub(Command::HubQueuedSent(QueuedOne { thread: thread.clone(), message: took })).unwrap();
+    }
+    thread_row(w, thread)
+}
+
+/// Starts a thread's turn and hands it everything waiting.
+fn run_all(w: &mut World, thread: &ThreadId) {
+    let started = w.hub(wants(thread)).unwrap();
+    assert_eq!(started.output, Output::Started, "{thread}: {:?}", started.output);
+    for message in thread_row(w, thread).queued {
+        w.hub(Command::HubQueuedSent(QueuedOne { thread: thread.clone(), message: message.id })).unwrap();
+    }
+}
+
+fn end(w: &mut World, thread: &ThreadId) -> Applied {
+    let turn = thread_row(w, thread).turn;
+    w.hub(Command::HubTurnEnd(TurnEnd { thread: thread.clone(), turn, how: HowEnded::Completed, reason: None })).unwrap()
+}
+
+fn held_for(outcome: &OutcomeId, title: &str, role: &RoleId) -> ItemFile {
+    let mut file = item_under(outcome, title);
+    file.holder = Some(Holder::Agent { role: Some(role.clone()) });
+    // Hive places it: these are tests of Hive's dispatch.
+    file.auto_dispatch = Some(false);
+    file
+}
+
+/// An item nobody holds, for Hive to place.
+fn for_nobody(outcome: &OutcomeId, title: &str) -> ItemFile {
+    let mut file = item_under(outcome, title);
+    file.auto_dispatch = Some(false);
+    file
+}
+
+fn filed(applied: &Applied) -> ItemId {
+    match &applied.output {
+        Output::Filed { item, .. } => item.clone(),
+        other => panic!("filing gave {other:?}"),
+    }
+}
+
+/// The member fills the Hive's room for workers side by side: one item
+/// each, each its own worker, none of them taken up.
+fn fill_the_room(w: &mut World, project: &ProjectId, outcome: &OutcomeId, workhorse: &RoleId) -> Vec<ItemId> {
+    let items: Vec<ItemId> = (1..=SCOPED_FANOUT)
+        .map(|n| filed(&w.ok(w.member(), Command::ItemFile(held_for(outcome, &format!("Busy {n}"), workhorse)))))
+        .collect();
+    for item in &items {
+        assert!(item_worker(w, project, item).is_some(), "the premise: {item} has its own worker");
+    }
+    items
+}
+
+/// A routine of `project` that turns in a thread of its own, run once:
+/// the routine and its thread.
+fn routine_in(w: &mut World, project: &ProjectId, name: &str) -> (RoutineId, ThreadId) {
+    let create = RoutineCreate {
+        id: None,
+        scope: Scope::Project { project: project.clone() },
+        name: name.into(),
+        note: String::new(),
+        reads: None,
+        when: RoutineWhen::Manual,
+        does: RoutineDoes::Turn { text: "Sweep.".into(), thread: None, role: None, to: RoutineTarget::SameThread, model: None, harness: None, effort: None, speed: None },
+        settings: RoutineSettings::default(),
+        gate: None,
+    };
+    let routine: RoutineId = made(&w.ok(w.member(), Command::RoutineCreate(create)));
+    w.ok(w.member(), Command::RoutineRunNow(OnRoutine { routine: routine.clone() }));
+    let thread = w
+        .store
+        .all::<Thread>()
+        .unwrap()
+        .into_iter()
+        .find(|t| matches!(&t.origin, ThreadOrigin::Routine { routine: r, .. } if r == &routine))
+        .expect("its thread")
+        .id;
+    (routine, thread)
+}
+
+/// `worker` on the turn a routine's thread's question to it started: what
+/// it does now is the routine's run's.
+fn on_a_routines_turn(w: &mut World, routine_thread: &ThreadId, routine: &RoutineId, worker: &ThreadId) {
+    let ask = ThreadAskPeer { thread: worker.clone(), text: "Can you take a look?".into(), blocking: false, wait: None };
+    w.ok(World::agent(routine_thread), Command::ThreadAskPeer(ask));
+    let row = start(w, worker);
+    assert_eq!(row.turn_routine.as_ref(), Some(routine), "the premise: the turn the routine's question started is its run's");
+}
+
+/// A thread its parent starts, in the workhorse role.
+fn spawns(w: &mut World, parent: &ThreadId, project: &ProjectId, workhorse: &RoleId, title: &str) -> Thread {
+    let mut create = new_thread(Some(project), title);
+    create.role = Some(workhorse.clone());
+    let child: ThreadId = made(&w.ok(World::agent(parent), Command::ThreadCreate(create)));
+    thread_row(w, &child)
+}
+
+fn question(thread: &ThreadId, title: &str) -> Command {
+    let mut part = PartKind::Text.example();
+    part["id"] = "p1".into();
+    Command::AskRaise(AskRaise {
+        deliverables: Vec::new(),
+        retention_sources: Default::default(),
+        id: None,
+        item: None,
+        thread: Some(thread.clone()),
+        to: None,
+        title: title.into(),
+        attachments: Vec::new(),
+        kept_media: Vec::new(),
+        project: None,
+        blocking: false,
+        gate: None,
+        parts: vec![serde_json::from_value(part).unwrap()],
+        together: false,
+        brief: pill_proto::Brief { context: "A thread asks so its work can go on: this ask is a test fixture.".into(), ..Default::default() },
+        blocks: Vec::new(),
+    })
+}
+
+fn close(item: &ItemId) -> Command {
+    Command::ItemClose(ItemClose { retention_sources: Default::default(), item: item.clone(), proof: ProofOf::Manual { note: "done".into() }, version: None, epoch: None, result: None, tags: Vec::new() })
+}
+
+/// A project with an outcome, its workhorse and its Hive discussion.
+struct Launch {
+    project: ProjectId,
+    outcome: OutcomeId,
+    workhorse: RoleId,
+}
+
+fn launch(w: &mut World, name: &str) -> Launch {
+    let project = w.project(name);
+    let outcome = w.outcome(&project, "The release");
+    let workhorse = w.project_role(&project, ProjectRole::Workhorse);
+    w.hive(&project);
+    Launch { project, outcome, workhorse }
+}
+
+// ------------------------------------------------- 1. the live incident
+
+/// Another project's routine files an item into a project whose Hive has
+/// no room for one more worker side by side: the item never goes to the
+/// project's check-in as the routine's. The project is marked, the hub's
+/// own check-in opens for it, its turn is no routine's, and a coordinator
+/// it starts is no routine's either (it may push anywhere).
+#[test]
+fn another_projects_routine_filing_with_no_room_leaves_the_check_in_clean() {
+    let mut w = World::new();
+    let pill = launch(&mut w, "Pill");
+    let other = launch(&mut w, "Other");
+    fill_the_room(&mut w, &pill.project, &pill.outcome, &pill.workhorse);
+    assert!(project_row(&w, &pill.project).check_in.is_none(), "the premise: no check-in yet");
+    let (_, sweeper) = routine_in(&mut w, &other.project, "Nightly sweep");
+
+    let applied = w.ok(World::agent(&sweeper), Command::ItemFile(for_nobody(&pill.outcome, "A bug the sweep found")));
+    let bug = filed(&applied);
+    assert_eq!(w.item(&bug).project.as_ref(), Some(&pill.project), "the premise: filed into the other project");
+    assert!(events_of(&applied.events, EventKind::ThreadCreated).is_empty(), "no worker opens for it: {:?}", applied.events);
+    assert!(events_of(&applied.events, EventKind::HiveTold).is_empty(), "no Hive thread is told it as the routine's: {:?}", applied.events);
+    let row = project_row(&w, &pill.project);
+    assert!(row.check_in.is_none(), "the project's check-in is not opened for the routine");
+    assert!(row.dispatch_pending, "the project is marked: a check-in of the hub's own follows");
+    check_in_clean(&w, &pill.project, "after the routine filed");
+
+    // The hub's sweep opens the project's check-in, no routine's.
+    w.pass(10 * MINUTE);
+    w.tick();
+    let check_in = project_row(&w, &pill.project).check_in.expect("the hub opened the project's check-in");
+    let row = thread_row(&w, &check_in);
+    assert_eq!(row.origin.hub_scope(), Some(&ReactionScope::Project { project: pill.project.clone() }));
+    assert!(!told(&row).is_empty(), "it was told something: {:?}", row.queued);
+    check_in_clean(&w, &pill.project, "the hub's check-in");
+    assert!(!project_row(&w, &pill.project).dispatch_pending, "the mark is taken up");
+
+    // Its turn is no routine's, nor is what it starts.
+    let running = start(&mut w, &check_in);
+    assert!(running.turn_routine.is_none(), "the check-in's turn is no routine's run: {running:?}");
+    let coordinator = spawns(&mut w, &check_in, &pill.project, &pill.workhorse, "Coordinator");
+    assert!(coordinator.from_routine_turn.is_none(), "a coordinator the check-in starts is no routine's: {coordinator:?}");
+    assert!(coordinator.turn_routine.is_none(), "{coordinator:?}");
+}
+
+// --------------------------------- 2. a waiting check-in keeps its own mark
+
+/// A routine's run raises a question for Hive while the project's check-in
+/// waits, told by the schedule: the question waits in a message of its own,
+/// marked the routine's and told what to do with it, behind the clean one,
+/// which stays clean. A clean question still joins the clean one. Each
+/// turn runs as what it took: the first no routine's, the second the
+/// routine's (invariant 9), and what each starts is so too.
+#[test]
+fn a_routines_line_never_taints_a_waiting_check_in() {
+    let mut w = World::new();
+    let pill = launch(&mut w, "Pill");
+    let (routine, sweeper) = routine_in(&mut w, &pill.project, "Nightly sweep");
+    let marked = w.thread_in(&pill.project, &pill.workhorse, "Marked worker");
+    let plain = w.thread_in(&pill.project, &pill.workhorse, "Plain worker");
+    w.file(w.member(), held_for(&pill.outcome, "Draft the notes", &pill.workhorse));
+    w.pass(10 * MINUTE);
+    w.tick();
+    let check_in = project_row(&w, &pill.project).check_in.expect("the schedule opened a check-in");
+    let row = thread_row(&w, &check_in);
+    assert_eq!(told(&row).len(), 1, "the premise: one told message waits: {:?}", row.queued);
+    assert!(told(&row)[0].from_routine.is_none(), "the premise: it is clean");
+    check_in_clean(&w, &pill.project, "the schedule's");
+
+    // A routine's run raises a question for Hive.
+    on_a_routines_turn(&mut w, &sweeper, &routine, &marked);
+    let ask = w.ok(World::agent(&marked), question(&marked, "Which vendor?"));
+    let ask = match &ask.output {
+        Output::Raised { ask } => (**ask).clone(),
+        other => panic!("raising gave {other:?}"),
+    };
+    assert_eq!(ask.for_hive.as_ref(), Some(&check_in), "the premise: the project's check-in hears it");
+    let row = thread_row(&w, &check_in);
+    let waiting = told(&row);
+    assert_eq!(waiting.len(), 2, "the routine's question waits apart: {:?}", row.queued);
+    assert!(waiting[0].from_routine.is_none(), "the clean message stays clean: {:?}", waiting[0]);
+    assert!(!waiting[0].text.contains("Marked worker"), "nothing of the routine's joins the clean one: {}", waiting[0].text);
+    assert_eq!(waiting[1].from_routine.as_ref(), Some(&routine), "the routine's question is its run's");
+    assert!(waiting[1].text.contains("Marked worker"), "{}", waiting[1].text);
+    assert!(lines_of(waiting[1]).contains(&ROUTINE_REACT_LINE), "it says what to do with itself, as a routine's turn: {}", waiting[1].text);
+    assert!(!lines_of(waiting[1]).contains(&REACT_LINE) && !lines_of(waiting[1]).contains(&DISPATCH_LINE), "never told to place the project's work: {}", waiting[1].text);
+
+    // A clean question joins the clean message, and is no routine's.
+    w.ok(World::agent(&plain), question(&plain, "Matte or gloss?"));
+    let row = thread_row(&w, &check_in);
+    let waiting = told(&row);
+    assert_eq!(waiting.len(), 2, "{:?}", row.queued);
+    assert!(waiting[0].from_routine.is_none(), "{:?}", waiting[0]);
+    assert!(waiting[0].text.contains("Plain worker"), "the clean question joins the clean message: {}", waiting[0].text);
+    assert!(!waiting[1].text.contains("Plain worker"), "never the routine's: {}", waiting[1].text);
+    assert!(!lines_of(waiting[0]).contains(&REACT_LINE) || waiting[0].text.matches(REACT_LINE).count() == 1, "said once at most: {}", waiting[0].text);
+
+    // The first turn is no routine's, nor what it starts.
+    let first = start(&mut w, &check_in);
+    assert!(first.turn_routine.is_none(), "the clean turn is no routine's run: {first:?}");
+    let coordinator = spawns(&mut w, &check_in, &pill.project, &pill.workhorse, "Coordinator");
+    assert!(coordinator.from_routine_turn.is_none(), "{coordinator:?}");
+    end(&mut w, &check_in);
+
+    // The second is the routine's, and so is what it starts.
+    let second = start(&mut w, &check_in);
+    assert_eq!(second.turn_routine.as_ref(), Some(&routine), "the routine's turn stays its run's: {second:?}");
+    let helper = spawns(&mut w, &check_in, &pill.project, &pill.workhorse, "Helper");
+    assert_eq!(helper.from_routine_turn.as_ref(), Some(&routine), "invariant 9: what a routine's turn starts is its run's");
+}
+
+// ------------------------------------------ 3. an item's word keeps its scope
+
+/// With no room for one more worker side by side, a routine's run saying
+/// an item is stuck, or writing to that item's archived worker, keeps the
+/// item's scope: a worker of the item's own opens, marked the routine's,
+/// and the project's check-in (clean, waiting) is never told it.
+#[test]
+fn a_routines_word_on_an_item_keeps_its_scope_with_no_room() {
+    let mut w = World::new();
+    let pill = launch(&mut w, "Pill");
+    let (routine, sweeper) = routine_in(&mut w, &pill.project, "Nightly sweep");
+    let marked = w.thread_in(&pill.project, &pill.workhorse, "Marked worker");
+
+    // An item's worker, done and archived.
+    let (old, _) = w.file(w.member(), held_for(&pill.outcome, "The old one", &pill.workhorse));
+    let archived = item_worker(&w, &pill.project, &old).expect("its own worker").id;
+    run_all(&mut w, &archived);
+    end(&mut w, &archived);
+    assert_eq!(thread_row(&w, &archived).state, ThreadState::Archived, "the premise: archived");
+
+    // The room filled; one more item goes to the project's check-in.
+    fill_the_room(&mut w, &pill.project, &pill.outcome, &pill.workhorse);
+    let (stuck, _) = w.file(w.member(), held_for(&pill.outcome, "The stuck one", &pill.workhorse));
+    let check_in = project_row(&w, &pill.project).check_in.expect("the premise: no room, the project's check-in took it");
+    assert!(item_worker(&w, &pill.project, &stuck).is_none(), "the premise: no worker of its own");
+    check_in_clean(&w, &pill.project, "the member's");
+
+    // A routine's run says it is stuck.
+    w.claim(&marked, &stuck, HOUR).unwrap();
+    on_a_routines_turn(&mut w, &sweeper, &routine, &marked);
+    let said = w.ok(World::agent(&marked), Command::ItemStuck(ItemStuck { retention_sources: Default::default(), item: stuck.clone(), reason: "The vendor is silent".into(), epoch: None }));
+    let worker = item_worker(&w, &pill.project, &stuck).expect("the item's own worker opened");
+    assert!(events_of(&said.events, EventKind::HiveTold).iter().any(|e| e.detail["thread"] == serde_json::json!(worker.id.to_string())), "{:?}", said.events);
+    let waiting = told(&worker);
+    assert!(!waiting.is_empty() && waiting.iter().all(|m| m.from_routine.as_ref() == Some(&routine)), "the item's worker carries the routine's mark: {:?}", worker.queued);
+    assert!(waiting.iter().any(|m| m.text.contains("Stuck: The stuck one")), "{:?}", worker.queued);
+    assert_eq!(project_row(&w, &pill.project).check_in, Some(check_in.clone()), "the project's check-in is still its own");
+    assert!(!told(&thread_row(&w, &check_in)).iter().any(|m| m.text.contains("Stuck: The stuck one")), "never told to the project's check-in");
+    check_in_clean(&w, &pill.project, "after the routine's stuck");
+
+    // A routine's message to the old item's archived worker keeps that
+    // item's scope too.
+    w.ok(World::agent(&sweeper), Command::ThreadSend(ThreadText { thread: archived.clone(), text: "One more thing on the old one".into(), mentions: Vec::new(), execution_target: None }));
+    let fresh = item_worker(&w, &pill.project, &old).expect("a worker of the old item's own opened for it");
+    assert_ne!(fresh.id, archived);
+    assert!(fresh.queued.iter().any(|m| m.text.contains("One more thing on the old one") && m.from_routine.as_ref() == Some(&routine)), "{:?}", fresh.queued);
+    assert!(!thread_row(&w, &check_in).queued.iter().any(|m| m.text.contains("One more thing")), "never the project's check-in");
+    check_in_clean(&w, &pill.project, "after the routine's message");
+}
+
+// ------------------------------------------------ 4. a routine's close burst
+
+/// A routine's run closing a burst of items opens no micro check-in of its
+/// own: the project is marked, and the check-in the hub opens later is no
+/// routine's.
+#[test]
+fn a_routines_close_burst_defers_to_the_hubs_own_check_in() {
+    let mut w = World::new();
+    let pill = launch(&mut w, "Pill");
+    let (routine, sweeper) = routine_in(&mut w, &pill.project, "Nightly sweep");
+    let marked = w.thread_in(&pill.project, &pill.workhorse, "Marked worker");
+    let closing: Vec<ItemId> = (0..3).map(|n| w.file(w.member(), held_for(&pill.outcome, &format!("Step {n}"), &pill.workhorse)).0).collect();
+    let mut after = held_for(&pill.outcome, "Launch the site", &pill.workhorse);
+    after.waits_on = vec![waits_on_item(&closing[2])];
+    w.file(w.member(), after);
+    for item in &closing {
+        w.claim(&marked, item, 2 * HOUR).unwrap();
+    }
+    w.pass(HOUR);
+    on_a_routines_turn(&mut w, &sweeper, &routine, &marked);
+    let before = project_row(&w, &pill.project).check_in;
+
+    for (n, item) in closing.iter().enumerate() {
+        let closed = w.ok(World::agent(&marked), close(item));
+        assert!(events_of(&closed.events, EventKind::ProjectMicroCheckIn).is_empty(), "close {n}: no micro check-in of the routine's: {:?}", closed.events);
+        w.pass(MINUTE);
+    }
+    let row = project_row(&w, &pill.project);
+    assert_eq!(row.check_in, before, "no check-in opened for the routine's burst");
+    assert!(row.dispatch_pending, "the project is marked for the hub's own check-in");
+    check_in_clean(&w, &pill.project, "after the routine's burst");
+
+    w.pass(10 * MINUTE);
+    w.tick();
+    let check_in = project_row(&w, &pill.project).check_in.expect("the hub opened the project's check-in");
+    assert_ne!(Some(check_in.clone()), before);
+    check_in_clean(&w, &pill.project, "the hub's check-in");
+    let running = start(&mut w, &check_in);
+    assert!(running.turn_routine.is_none(), "{running:?}");
+}
+
+// ---------------------------------------------------- 5. invariant 9 stands
+
+/// A routine's direct message makes the turn it starts the routine's run,
+/// and what that turn starts is the run's too (its pushes stay `wip/`).
+#[test]
+fn a_routines_direct_message_still_marks_its_turn_and_what_it_starts() {
+    let mut w = World::new();
+    let pill = launch(&mut w, "Pill");
+    let (routine, sweeper) = routine_in(&mut w, &pill.project, "Nightly sweep");
+    let worker = w.thread_in(&pill.project, &pill.workhorse, "Worker");
+    w.ok(World::agent(&sweeper), Command::ThreadSend(ThreadText { thread: worker.clone(), text: "Merge it".into(), mentions: Vec::new(), execution_target: None }));
+    let row = thread_row(&w, &worker);
+    assert!(row.queued.iter().any(|m| m.from_routine.as_ref() == Some(&routine)), "{:?}", row.queued);
+    let running = start(&mut w, &worker);
+    assert_eq!(running.turn_routine.as_ref(), Some(&routine));
+    let helper = spawns(&mut w, &worker, &pill.project, &pill.workhorse, "Helper");
+    assert_eq!(helper.from_routine_turn.as_ref(), Some(&routine), "what a routine's turn starts is its run's");
+}
+
+/// With room, a routine's run filing an item still opens the item's own
+/// worker, marked the routine's; the project's check-in is left alone and
+/// the project is not marked.
+#[test]
+fn with_room_a_routines_filing_still_opens_a_marked_item_worker() {
+    let mut w = World::new();
+    let pill = launch(&mut w, "Pill");
+    let (routine, sweeper) = routine_in(&mut w, &pill.project, "Nightly sweep");
+    let marked = w.thread_in(&pill.project, &pill.workhorse, "Marked worker");
+    on_a_routines_turn(&mut w, &sweeper, &routine, &marked);
+    let applied = w.ok(World::agent(&marked), Command::ItemFile(for_nobody(&pill.outcome, "A bug the sweep found")));
+    let bug = filed(&applied);
+    let worker = item_worker(&w, &pill.project, &bug).expect("the item's own worker");
+    let waiting = told(&worker);
+    assert!(!waiting.is_empty() && waiting.iter().all(|m| m.from_routine.as_ref() == Some(&routine)), "{:?}", worker.queued);
+    let row = project_row(&w, &pill.project);
+    assert!(row.check_in.is_none(), "the project's check-in is left alone");
+    assert!(!row.dispatch_pending, "nothing waits for it");
+    let running = start(&mut w, &worker.id);
+    assert_eq!(running.turn_routine.as_ref(), Some(&routine), "invariant 9: the item worker's turn is the routine's run");
+}
+
+// ------------------------------------------------------- Step 4 helpers
+
+/// What the hub's answer to an ask says: the member's words.
+fn answer(ask: &AskId, words: &str) -> Command {
+    Command::AskAnswer(AskAnswer {
+        retention_sources: Default::default(),
+        note_files: Vec::new(),
+        note_stored: Vec::new(),
+        note_refs: Vec::new(),
+        kept_files: Vec::new(),
+        ask: ask.clone(),
+        part: "p1".into(),
+        value: AnswerValue::Text { text: words.into() },
+        through: "the thread".into(),
+        note: String::new(),
+        expect_rev: None,
+    })
+}
+
+fn raised(applied: &Applied) -> Ask {
+    match &applied.output {
+        Output::Raised { ask } => (**ask).clone(),
+        other => panic!("raising gave {other:?}"),
+    }
+}
+
+/// A thread's turn on the message at the head of its queue fails, and the
+/// runner puts that message back at the head, as it does.
+fn fails_and_is_put_back(w: &mut World, thread: &ThreadId) -> Thread {
+    let took = thread_row(w, thread).queued.first().expect("something to take").text.clone();
+    start(w, thread);
+    let turn = thread_row(w, thread).turn;
+    w.hub(Command::HubTurnEnd(TurnEnd { thread: thread.clone(), turn, how: HowEnded::Failed, reason: Some("the provider is down".into()) })).unwrap();
+    w.hub(Command::HubSteerFolded(SteerFolded { front: true, failed: true, ..SteerFolded::plain(thread.clone(), took, Actor::Hub, Vec::new(), None) })).unwrap();
+    let row = thread_row(w, thread);
+    assert_eq!(row.last_turn.as_ref().map(|t| t.how), Some(HowEnded::Failed), "the premise: its turn failed");
+    row
+}
+
+/// The project's check-in now.
+fn check_in_of(w: &World, project: &ProjectId) -> ThreadId {
+    project_row(w, project).check_in.expect("the project has a check-in")
+}
+
+/// The told message marked `mark` in a thread's queue: there is one.
+fn marked<'a>(thread: &'a Thread, mark: Option<&RoutineId>) -> &'a QueuedMessage {
+    let found: Vec<&QueuedMessage> = told(thread).into_iter().filter(|m| m.from_routine.as_ref() == mark).collect();
+    assert_eq!(found.len(), 1, "one told message marked {mark:?}: {:?}", thread.queued);
+    found[0]
+}
+
+/// A routine's turn told on the project's check-in: its own standing
+/// line, never one that places the project's work.
+fn a_routines_turn_line(message: &QueuedMessage) {
+    let lines = lines_of(message);
+    assert!(lines.contains(&ROUTINE_REACT_LINE), "{}", message.text);
+    assert!(!lines.contains(&REACT_LINE) && !lines.contains(&DISPATCH_LINE), "{}", message.text);
+}
+
+/// The turns a thread runs next, one message each: whose run each is.
+fn next_turns(w: &mut World, thread: &ThreadId, turns: usize) -> Vec<Option<RoutineId>> {
+    let mut whose = Vec::new();
+    for n in 0..turns {
+        let row = start(w, thread);
+        whose.push(row.turn_routine.clone());
+        if n + 1 < turns {
+            end(w, thread);
+        }
+    }
+    whose
+}
+
+fn no_heartbeat(w: &mut World, project: &ProjectId) {
+    w.ok(w.member(), Command::ProjectSetHiveHeartbeat(ProjectSetHiveHeartbeat { project: project.clone(), minutes: Some(0), skip_when_inactive: None }));
+}
+
+// ------------------------------------- P1-1: what a retired worker carried
+
+/// (a) The project's check-in failed holding clean work; a routine's run's
+/// question opens the next one and retires it. What it carried waits in a
+/// message of no routine's, with its own standing line, apart from the
+/// routine's: the routine's turn runs as its run, the carried one as none.
+#[test]
+fn a_routines_opener_never_takes_a_failed_check_ins_clean_work() {
+    let mut w = World::new();
+    let pill = launch(&mut w, "Pill");
+    let (routine, sweeper) = routine_in(&mut w, &pill.project, "Nightly sweep");
+    let marked_worker = w.thread_in(&pill.project, &pill.workhorse, "Marked worker");
+    let plain = w.thread_in(&pill.project, &pill.workhorse, "Plain worker");
+    w.file(w.member(), held_for(&pill.outcome, "Draft the notes", &pill.workhorse));
+    w.pass(10 * MINUTE);
+    w.tick();
+    let failed = check_in_of(&w, &pill.project);
+    // Clean work of its own, past its standing lines: a clean question.
+    w.ok(World::agent(&plain), question(&plain, "Matte or gloss?"));
+    let row = fails_and_is_put_back(&mut w, &failed);
+    assert!(row.queued.iter().all(|m| m.from_routine.is_none()), "the premise: what failed is clean: {:?}", row.queued);
+    assert!(row.queued.iter().any(|m| m.text.contains("Plain worker")), "the premise: {:?}", row.queued);
+
+    on_a_routines_turn(&mut w, &sweeper, &routine, &marked_worker);
+    w.ok(World::agent(&marked_worker), question(&marked_worker, "Which vendor?"));
+    let fresh = check_in_of(&w, &pill.project);
+    assert_ne!(fresh, failed, "a fresh check-in opened");
+    let row = thread_row(&w, &fresh);
+    let theirs = marked(&row, Some(&routine));
+    assert!(theirs.text.contains("Marked worker") && !theirs.text.contains(failed.as_str()), "the routine's holds its own alone: {}", theirs.text);
+    a_routines_turn_line(theirs);
+    let carried = marked(&row, None);
+    assert!(carried.text.contains(failed.as_str()) && carried.text.contains("Plain worker"), "what the failed one was told is carried as no routine's: {}", carried.text);
+    assert!(lines_of(carried).contains(&REACT_LINE), "with its own standing line: {}", carried.text);
+    assert_eq!(next_turns(&mut w, &fresh, 2), vec![Some(routine.clone()), None], "each turn runs as what it carries");
+}
+
+/// (b) A routine's turn of the project's check-in failed; a clean opener
+/// retires it. What it carried stays the routine's run's, in a message of
+/// its own told as a routine's turn: never run as no routine's.
+#[test]
+fn a_clean_opener_keeps_a_failed_routine_turns_mark() {
+    let mut w = World::new();
+    let pill = launch(&mut w, "Pill");
+    let (routine, sweeper) = routine_in(&mut w, &pill.project, "Nightly sweep");
+    let marked_worker = w.thread_in(&pill.project, &pill.workhorse, "Marked worker");
+    let plain = w.thread_in(&pill.project, &pill.workhorse, "Plain worker");
+    on_a_routines_turn(&mut w, &sweeper, &routine, &marked_worker);
+    w.ok(World::agent(&marked_worker), question(&marked_worker, "Which vendor?"));
+    let failed = check_in_of(&w, &pill.project);
+    let row = fails_and_is_put_back(&mut w, &failed);
+    assert!(row.queued.iter().any(|m| m.from_routine.as_ref() == Some(&routine)), "the premise: what failed is the routine's: {:?}", row.queued);
+
+    w.ok(World::agent(&plain), question(&plain, "Matte or gloss?"));
+    let fresh = check_in_of(&w, &pill.project);
+    assert_ne!(fresh, failed);
+    let row = thread_row(&w, &fresh);
+    let clean = marked(&row, None);
+    assert!(clean.text.contains("Plain worker") && !clean.text.contains(failed.as_str()), "{}", clean.text);
+    let carried = marked(&row, Some(&routine));
+    assert!(carried.text.contains(failed.as_str()), "what the failed routine's turn held is carried as its run's: {}", carried.text);
+    a_routines_turn_line(carried);
+    assert_eq!(next_turns(&mut w, &fresh, 2), vec![None, Some(routine.clone())]);
+}
+
+/// (c) An idle check-in whose routine's turn failed is archived by the
+/// sweep: what it was told goes on as that routine's run, never into a
+/// turn of no routine's.
+#[test]
+fn the_idle_sweep_carries_a_routines_lines_as_its_run() {
+    let mut w = World::with(SqliteStore::in_memory().expect("an in-memory store opens").with_check_in_sweep_ms(0));
+    let pill = launch(&mut w, "Pill");
+    let hive = w.hive(&pill.project);
+    no_heartbeat(&mut w, &pill.project);
+    let (routine, sweeper) = routine_in(&mut w, &pill.project, "Nightly sweep");
+    let marked_worker = w.thread_in(&pill.project, &pill.workhorse, "Marked worker");
+    on_a_routines_turn(&mut w, &sweeper, &routine, &marked_worker);
+    let ask = raised(&w.ok(World::agent(&marked_worker), question(&marked_worker, "Which vendor?")));
+    let idle = check_in_of(&w, &pill.project);
+    let row = fails_and_is_put_back(&mut w, &idle);
+    assert!(row.queued.iter().any(|m| m.from_routine.as_ref() == Some(&routine)), "the premise: {:?}", row.queued);
+    // Another Hive thread answers its ask: nothing holds it now.
+    w.ok(World::agent(&hive), answer(&ask.id, "Acme"));
+
+    w.pass(CHECK_IN_IDLE_GRACE + MINUTE);
+    w.tick();
+    assert_eq!(thread_row(&w, &idle).state, ThreadState::Archived, "the sweep archived it");
+    let fresh = workers(&w, &pill.project)
+        .into_iter()
+        .find(|t| t.id != idle && matches!(t.origin.hub_scope(), Some(ReactionScope::Project { .. }) | None))
+        .expect("what it was told went on to a fresh check-in");
+    let waiting = told(&fresh);
+    assert!(!waiting.is_empty() && waiting.iter().all(|m| m.from_routine.as_ref() == Some(&routine)), "carried as the routine's run: {:?}", fresh.queued);
+    assert!(waiting.iter().any(|m| m.text.contains(idle.as_str())), "{:?}", fresh.queued);
+    a_routines_turn_line(waiting[0]);
+}
+
+// ------------------------- P2-1: a clean dispatch never waits bare or marked
+
+/// The project's check-in waits with a routine's message alone; a clean
+/// event that would coalesce into it marks the project instead: no bare
+/// message of no routine's waits in it, and the hub's own check-in follows.
+#[test]
+fn a_clean_dispatch_never_joins_a_routines_only_check_in() {
+    let mut w = World::new();
+    let pill = launch(&mut w, "Pill");
+    let (routine, sweeper) = routine_in(&mut w, &pill.project, "Nightly sweep");
+    let marked_worker = w.thread_in(&pill.project, &pill.workhorse, "Marked worker");
+    fill_the_room(&mut w, &pill.project, &pill.outcome, &pill.workhorse);
+    on_a_routines_turn(&mut w, &sweeper, &routine, &marked_worker);
+    w.ok(World::agent(&marked_worker), question(&marked_worker, "Which vendor?"));
+    let check_in = check_in_of(&w, &pill.project);
+    assert!(told(&thread_row(&w, &check_in)).iter().all(|m| m.from_routine.as_ref() == Some(&routine)), "the premise: the routine's alone");
+    assert!(!project_row(&w, &pill.project).dispatch_pending, "the premise: nothing pending");
+
+    let applied = w.ok(w.member(), Command::ItemFile(for_nobody(&pill.outcome, "A bug the member found")));
+    filed(&applied);
+    assert!(events_of(&applied.events, EventKind::ThreadCreated).is_empty(), "{:?}", applied.events);
+    let row = thread_row(&w, &check_in);
+    assert!(told(&row).iter().all(|m| m.from_routine.as_ref() == Some(&routine)), "no bare clean message waits in it: {:?}", row.queued);
+    assert!(!row.queued.iter().any(|m| m.text.contains("A bug the member found")), "{:?}", row.queued);
+    assert!(project_row(&w, &pill.project).dispatch_pending, "the project is marked for its own check-in");
+}
+
+// ----------------------------- P2-2: a routine's turn is told its own line
+
+/// A routine's run's question opens the project's check-in: told to act on
+/// what it names alone, never to place the project's ready work; a second
+/// question of the same run joins it without another standing line.
+#[test]
+fn a_routines_check_in_turn_is_told_to_act_on_its_own_alone() {
+    let mut w = World::new();
+    let pill = launch(&mut w, "Pill");
+    let (routine, sweeper) = routine_in(&mut w, &pill.project, "Nightly sweep");
+    let marked_worker = w.thread_in(&pill.project, &pill.workhorse, "Marked worker");
+    on_a_routines_turn(&mut w, &sweeper, &routine, &marked_worker);
+    w.ok(World::agent(&marked_worker), question(&marked_worker, "Which vendor?"));
+    w.ok(World::agent(&marked_worker), question(&marked_worker, "Which date?"));
+    let check_in = check_in_of(&w, &pill.project);
+    let row = thread_row(&w, &check_in);
+    let theirs = marked(&row, Some(&routine));
+    a_routines_turn_line(theirs);
+    assert_eq!(theirs.text.matches(ROUTINE_REACT_LINE).count(), 1, "said once: {}", theirs.text);
+}
+
+// ------------------------- P2-3: a routine's overflow past the room is bounded
+
+/// With the Hive's room full, a routine's run saying items are stuck opens
+/// at most [`ROUTINE_SCOPED_OVERFLOW`] more workers of their own; past
+/// that, the project's check-in hears the rest in a turn of the run's
+/// apart, told its own standing line, never in the clean one.
+#[test]
+fn a_routines_overflow_past_the_room_is_bounded() {
+    let mut w = World::new();
+    let pill = launch(&mut w, "Pill");
+    let (routine, sweeper) = routine_in(&mut w, &pill.project, "Nightly sweep");
+    let marked_worker = w.thread_in(&pill.project, &pill.workhorse, "Marked worker");
+    fill_the_room(&mut w, &pill.project, &pill.outcome, &pill.workhorse);
+    let extra = ROUTINE_SCOPED_OVERFLOW as usize + 3;
+    let stuck: Vec<ItemId> = (1..=extra).map(|n| w.file(w.member(), held_for(&pill.outcome, &format!("Stuck {n}"), &pill.workhorse)).0).collect();
+    let check_in = check_in_of(&w, &pill.project);
+    check_in_clean(&w, &pill.project, "the member's");
+    for item in &stuck {
+        assert!(item_worker(&w, &pill.project, item).is_none(), "the premise: no room for {item}");
+        w.claim(&marked_worker, item, 2 * HOUR).unwrap();
+    }
+    on_a_routines_turn(&mut w, &sweeper, &routine, &marked_worker);
+    for item in &stuck {
+        w.ok(World::agent(&marked_worker), Command::ItemStuck(ItemStuck { retention_sources: Default::default(), item: item.clone(), reason: "The vendor is silent".into(), epoch: None }));
+    }
+    let own: Vec<&ItemId> = stuck.iter().filter(|item| item_worker(&w, &pill.project, item).is_some()).collect();
+    assert_eq!(own.len(), ROUTINE_SCOPED_OVERFLOW as usize, "bounded: {own:?}");
+    for item in &own {
+        let worker = item_worker(&w, &pill.project, item).unwrap();
+        assert!(told(&worker).iter().all(|m| m.from_routine.as_ref() == Some(&routine)), "{:?}", worker.queued);
+    }
+    assert_eq!(project_row(&w, &pill.project).check_in, Some(check_in.clone()), "the project's check-in is still its own");
+    let row = thread_row(&w, &check_in);
+    let clean = marked(&row, None);
+    let theirs = marked(&row, Some(&routine));
+    a_routines_turn_line(theirs);
+    for n in ROUTINE_SCOPED_OVERFLOW as usize + 1..=extra {
+        let said = format!("Stuck: Stuck {n}");
+        assert!(theirs.text.contains(&said), "{said}: {}", theirs.text);
+        assert!(!clean.text.contains(&said), "never the clean turn's: {}", clean.text);
+    }
+}
+
+// ------------------------------------------------------------- M2: reach
+
+/// (a) A routine's run archiving a helper frees a slot with ready work
+/// (`slot_freed`): the project-wide wake it brings marks the project and
+/// opens no check-in as the routine's.
+#[test]
+fn a_routines_freed_slot_marks_the_project_and_opens_no_check_in() {
+    let mut w = World::new();
+    let pill = launch(&mut w, "Pill");
+    let hive = w.hive(&pill.project);
+    let (routine, sweeper) = routine_in(&mut w, &pill.project, "Nightly sweep");
+    let marked_worker = w.thread_in(&pill.project, &pill.workhorse, "Marked worker");
+    w.file(World::agent(&hive), held_for(&pill.outcome, "Shoot the photos", &pill.workhorse));
+    assert!(project_row(&w, &pill.project).check_in.is_none(), "the premise: Hive's own filing woke nobody");
+    on_a_routines_turn(&mut w, &sweeper, &routine, &marked_worker);
+    let helper = spawns(&mut w, &marked_worker, &pill.project, &pill.workhorse, "Helper");
+    assert_eq!(helper.from_routine_turn.as_ref(), Some(&routine), "the premise");
+
+    let archived = w.ok(World::agent(&marked_worker), Command::ThreadArchive(OnThread { thread: helper.id.clone() }));
+    assert_eq!(thread_row(&w, &helper.id).state, ThreadState::Archived, "the premise: archived");
+    assert!(events_of(&archived.events, EventKind::HiveTold).is_empty(), "no Hive thread told as the routine's: {:?}", archived.events);
+    let row = project_row(&w, &pill.project);
+    assert!(row.check_in.is_none(), "no check-in opened for the routine's run");
+    assert!(row.dispatch_pending, "the project is marked for its own check-in");
+    check_in_clean(&w, &pill.project, "after the routine's freed slot");
+}
+
+/// (b) An answer given on a routine's turn (the owner's assistant
+/// answering for him) for an archived project check-in opens a fresh one
+/// as that run's turn, told its own standing line, never to place work.
+#[test]
+fn a_routines_answer_for_an_archived_check_in_is_a_turn_of_its_own() {
+    let mut w = World::new();
+    let pill = launch(&mut w, "Pill");
+    w.file(w.member(), held_for(&pill.outcome, "Draft the notes", &pill.workhorse));
+    w.pass(10 * MINUTE);
+    w.tick();
+    no_heartbeat(&mut w, &pill.project);
+    let asked_by = check_in_of(&w, &pill.project);
+    start(&mut w, &asked_by);
+    let ask = raised(&w.ok(World::agent(&asked_by), question(&asked_by, "Which venue?")));
+    end(&mut w, &asked_by);
+    w.ok(w.member(), Command::ThreadArchive(OnThread { thread: asked_by.clone() }));
+    assert_eq!(thread_row(&w, &asked_by).state, ThreadState::Archived, "the premise");
+
+    let mine = his_assistant(&mut w);
+    let brief = brief_into(&mut w, &mine);
+    on_the_briefs_turn(&mut w, &brief, &mine);
+    w.ok(World::agent(&mine), answer(&ask.id, "The town hall"));
+    let fresh = workers(&w, &pill.project)
+        .into_iter()
+        .find(|t| matches!(t.origin.hub_scope(), Some(ReactionScope::Project { .. }) | None) && told(t).iter().any(|m| m.text.contains("The town hall")))
+        .expect("the answer went on to a fresh check-in");
+    let theirs: Vec<&QueuedMessage> = told(&fresh).into_iter().filter(|m| m.text.contains("The town hall")).collect();
+    assert_eq!(theirs.len(), 1, "{:?}", fresh.queued);
+    assert_eq!(theirs[0].from_routine.as_ref(), Some(&brief), "the routine's run's: {:?}", theirs[0]);
+    a_routines_turn_line(theirs[0]);
+}
+
+/// (c) Two routines' runs tell one waiting check-in: each waits in a
+/// message of its own, beside the clean one, and each turn runs as its run.
+#[test]
+fn two_routines_tell_one_check_in_each_apart() {
+    let mut w = World::new();
+    let pill = launch(&mut w, "Pill");
+    let (first, first_sweeper) = routine_in(&mut w, &pill.project, "First sweep");
+    let (second, second_sweeper) = routine_in(&mut w, &pill.project, "Second sweep");
+    let one = w.thread_in(&pill.project, &pill.workhorse, "Worker one");
+    let two = w.thread_in(&pill.project, &pill.workhorse, "Worker two");
+    w.file(w.member(), held_for(&pill.outcome, "Draft the notes", &pill.workhorse));
+    w.pass(10 * MINUTE);
+    w.tick();
+    let check_in = check_in_of(&w, &pill.project);
+    on_a_routines_turn(&mut w, &first_sweeper, &first, &one);
+    on_a_routines_turn(&mut w, &second_sweeper, &second, &two);
+    w.ok(World::agent(&one), question(&one, "Which vendor?"));
+    w.ok(World::agent(&two), question(&two, "Which date?"));
+    w.ok(World::agent(&one), question(&one, "Which colour?"));
+    let row = thread_row(&w, &check_in);
+    assert_eq!(told(&row).len(), 3, "{:?}", row.queued);
+    let clean = marked(&row, None);
+    let firsts = marked(&row, Some(&first));
+    let seconds = marked(&row, Some(&second));
+    assert!(!clean.text.contains("Worker one") && !clean.text.contains("Worker two"), "{}", clean.text);
+    assert!(firsts.text.contains("Worker one") && !firsts.text.contains("Worker two"), "{}", firsts.text);
+    assert!(seconds.text.contains("Worker two") && !seconds.text.contains("Worker one"), "{}", seconds.text);
+    a_routines_turn_line(firsts);
+    a_routines_turn_line(seconds);
+    assert_eq!(next_turns(&mut w, &check_in, 3), vec![None, Some(first.clone()), Some(second.clone())]);
+}
+
+// ---------------------------------- the owner's assistant thread, for M2b
+
+const SENDBLUE: &str = "dev.pill.sendblue";
+const OWNER_PHONE: &str = "+1 555 0100";
+
+/// The member's iMessage line, his assistant's.
+fn imessage(w: &mut World) {
+    let at = ChannelAddress { kind: "phone".into(), address: OWNER_PHONE.into() };
+    w.hub(Command::HubPluginBuiltIn(PluginInstall {
+        id: SENDBLUE.into(),
+        name: "iMessage".into(),
+        version: "1.0.0".into(),
+        kind: "channel".into(),
+        manifest_hash: format!("sha256:{}", SENDBLUE.len()),
+        source: PluginSource::BuiltIn,
+        package: format!("/hub/plugins/{SENDBLUE}"),
+        permissions: PluginPermissions { network: vec!["api.imessage.example".into()], public_webhook: true, files: Vec::new() },
+        offers: PluginOffers { audience: Audience::Contacts, addresses: vec!["phone".into(), "email".into()], voices: false, ..PluginOffers::default() },
+    }))
+    .unwrap();
+    w.ok(
+        w.member(),
+        Command::ChannelAdd(ChannelAdd {
+            name: "iMessage".into(),
+            plugin: Some(SENDBLUE.into()),
+            assistant: true,
+            member_address: Some(at),
+            secrets: vec![
+                SecretName { name: "api_key_id".into(), secret_ref: "sendblue/key-id".into(), value: None },
+                SecretName { name: "api_secret".into(), secret_ref: "sendblue/secret".into(), value: None },
+            ],
+            ..ChannelAdd::default()
+        }),
+    );
+}
+
+/// The member writes on his line: to his assistant thread.
+fn he_writes(w: &mut World, text: &str) -> ThreadId {
+    let at = ChannelAddress { kind: "phone".into(), address: OWNER_PHONE.into() };
+    w.hub(Command::HubChannelReceived(ChannelReceived::text("iMessage", at, text, 1))).unwrap();
+    w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().assistant_thread.expect("his assistant")
+}
+
+/// A turn of `thread` that takes everything waiting for it.
+fn takes_all(w: &mut World, thread: &ThreadId) -> Thread {
+    w.hub(wants(thread)).unwrap();
+    let row = thread_row(w, thread);
+    assert_eq!(row.state, ThreadState::Running, "{thread} runs: {row:?}");
+    for message in &row.queued {
+        w.hub(Command::HubQueuedSent(QueuedOne { thread: thread.clone(), message: message.id.clone() })).unwrap();
+    }
+    row
+}
+
+/// His assistant thread, after a first turn of his own.
+fn his_assistant(w: &mut World) -> ThreadId {
+    imessage(w);
+    let mine = he_writes(w, "hi");
+    takes_all(w, &mine);
+    w.hub(Command::HubTurnEnded(OnThread { thread: mine.clone() })).unwrap();
+    mine
+}
+
+/// A routine of the workspace that turns in the owner's assistant thread.
+fn brief_into(w: &mut World, assistant: &ThreadId) -> RoutineId {
+    let create = RoutineCreate {
+        id: None,
+        scope: Scope::Workspace,
+        name: "Morning brief".into(),
+        note: String::new(),
+        reads: None,
+        when: RoutineWhen::Manual,
+        does: RoutineDoes::Turn { text: "Look over what came in overnight".into(), thread: None, role: None, to: RoutineTarget::Thread { thread: assistant.clone() }, model: None, harness: None, effort: None, speed: None },
+        settings: RoutineSettings::default(),
+        gate: None,
+    };
+    made(&w.ok(w.member(), Command::RoutineCreate(create)))
+}
+
+/// The owner's assistant thread, on a turn the brief's run started.
+fn on_the_briefs_turn(w: &mut World, brief: &RoutineId, assistant: &ThreadId) {
+    w.pass(61_000);
+    w.ok(w.member(), Command::RoutineRunNow(OnRoutine { routine: brief.clone() }));
+    assert_eq!(takes_all(w, assistant).turn_routine.as_ref(), Some(brief), "the premise: the routine's turn of his assistant thread");
+}
+
+// ------------------- Review 2 residuals: a routine's check-in leaves ready work
+
+/// A routine's run's question opens the project's check-in, which waits
+/// with that run's message alone, so its turn leaves ready work alone
+/// (`ROUTINE_REACT_LINE`): the premise of the P2-A tests below. The
+/// routine and the check-in.
+fn a_routines_only_check_in(w: &mut World, pill: &Launch) -> (RoutineId, ThreadId) {
+    let (routine, sweeper) = routine_in(w, &pill.project, "Nightly sweep");
+    let marked_worker = w.thread_in(&pill.project, &pill.workhorse, "Marked worker");
+    on_a_routines_turn(w, &sweeper, &routine, &marked_worker);
+    w.ok(World::agent(&marked_worker), question(&marked_worker, "Which vendor?"));
+    let check_in = check_in_of(w, &pill.project);
+    let row = thread_row(w, &check_in);
+    assert!(row.state != ThreadState::Running, "the premise: not taken up yet");
+    assert!(!told(&row).is_empty() && told(&row).iter().all(|m| m.from_routine.as_ref() == Some(&routine)), "the premise: the routine's alone: {:?}", row.queued);
+    a_routines_turn_line(marked(&row, Some(&routine)));
+    (routine, check_in)
+}
+
+/// P2-A: a clean worker frees a slot with an item ready that only Hive
+/// places, while the project's check-in waits with a routine's message
+/// alone. That check-in will not place it, so the freed slot marks the
+/// project for a check-in of its own, rather than leave the item for the
+/// next beat.
+#[test]
+fn a_freed_slot_marks_the_project_past_a_routines_only_check_in() {
+    let mut w = World::new();
+    let pill = launch(&mut w, "Pill");
+    let hive = w.hive(&pill.project);
+    no_heartbeat(&mut w, &pill.project);
+    let plain = w.thread_in(&pill.project, &pill.workhorse, "Plain worker");
+    w.file(World::agent(&hive), held_for(&pill.outcome, "Shoot the photos", &pill.workhorse));
+    let (routine, check_in) = a_routines_only_check_in(&mut w, &pill);
+    assert!(!project_row(&w, &pill.project).dispatch_pending, "the premise: nothing pending");
+
+    w.ok(w.member(), Command::ThreadArchive(OnThread { thread: plain.clone() }));
+    assert_eq!(thread_row(&w, &plain).state, ThreadState::Archived, "the premise: the slot is freed");
+    assert!(project_row(&w, &pill.project).dispatch_pending, "the project is marked for a check-in that places the item");
+    let row = thread_row(&w, &check_in);
+    assert!(told(&row).iter().all(|m| m.from_routine.as_ref() == Some(&routine)), "nothing clean joins the routine's turn: {:?}", row.queued);
+    assert!(!row.queued.iter().any(|m| m.text.contains("Room in")), "{:?}", row.queued);
+}
+
+/// P2-A, no routine in it: the project's check-in waits with only a
+/// message an agent sent to an archived one, rerouted to it, and was told
+/// nothing. Its turn is that message, so a freed slot marks the project
+/// here too, and adds nothing to what waits.
+#[test]
+fn a_freed_slot_marks_the_project_past_a_rerouted_only_check_in() {
+    let mut w = World::new();
+    let pill = launch(&mut w, "Pill");
+    let hive = w.hive(&pill.project);
+    let plain = w.thread_in(&pill.project, &pill.workhorse, "Plain worker");
+    let reporter = w.thread_in(&pill.project, &pill.workhorse, "Reporter");
+    let photos = w.file(World::agent(&hive), held_for(&pill.outcome, "Shoot the photos", &pill.workhorse)).0;
+    w.pass(10 * MINUTE);
+    w.tick();
+    no_heartbeat(&mut w, &pill.project);
+    let prior = check_in_of(&w, &pill.project);
+    run_all(&mut w, &prior);
+    end(&mut w, &prior);
+    assert_eq!(thread_row(&w, &prior).state, ThreadState::Archived, "the premise: its turn done, the last check-in is archived");
+
+    let report = ThreadText { thread: prior.clone(), text: "Notes drafted.".into(), mentions: Vec::new(), execution_target: None };
+    let sent = w.ok(World::agent(&reporter), Command::ThreadSend(report));
+    let queued = events_of(&sent.events, EventKind::ThreadMessageQueued);
+    assert_eq!(queued.len(), 1, "{:?}", sent.events);
+    assert_eq!(queued[0].detail["rerouted_from"], serde_json::json!(prior.to_string()), "the premise: rerouted");
+    let fresh: ThreadId = queued[0].row.id.parse().unwrap();
+    assert_ne!(fresh, prior);
+    assert_eq!(check_in_of(&w, &pill.project), fresh, "the premise: the project's check-in now");
+    let row = thread_row(&w, &fresh);
+    assert!(row.state != ThreadState::Running, "the premise: not taken up yet");
+    assert!(told(&row).is_empty(), "the premise: told nothing: {:?}", row.queued);
+    assert_eq!(row.queued.len(), 1, "the premise: the rerouted message alone: {:?}", row.queued);
+    let message = row.queued[0].id.clone();
+    let item = w.item(&photos);
+    assert!(item.state == ItemState::Open && item.claim.is_none(), "the premise: still to place: {item:?}");
+    assert!(!project_row(&w, &pill.project).dispatch_pending, "the premise: nothing pending");
+
+    w.ok(w.member(), Command::ThreadArchive(OnThread { thread: plain.clone() }));
+    assert_eq!(thread_row(&w, &plain).state, ThreadState::Archived, "the premise: the slot is freed");
+    assert!(project_row(&w, &pill.project).dispatch_pending, "the project is marked for a check-in that places the item");
+    assert_eq!(check_in_of(&w, &pill.project), fresh, "no other check-in opens beside it");
+    let row = thread_row(&w, &fresh);
+    assert!(told(&row).is_empty(), "nothing told joins the rerouted message: {:?}", row.queued);
+    assert_eq!(row.queued.iter().map(|m| &m.id).collect::<Vec<_>>(), vec![&message], "it waits alone still: {:?}", row.queued);
+}
+
+/// P2-A, a Hive turn's end: a clean Hive turn leaves an item it filed
+/// unplaced while the project's check-in waits with a routine's message
+/// alone. That check-in will not place it: the project is marked.
+#[test]
+fn a_hive_turns_unplaced_item_marks_the_project_past_a_routines_only_check_in() {
+    let mut w = World::new();
+    let pill = launch(&mut w, "Pill");
+    let hive = w.hive(&pill.project);
+    no_heartbeat(&mut w, &pill.project);
+    let (routine, check_in) = a_routines_only_check_in(&mut w, &pill);
+    assert!(!project_row(&w, &pill.project).dispatch_pending, "the premise: nothing pending");
+
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: hive.clone(), text: "File the shoot.".into(), mentions: Vec::new(), execution_target: None }));
+    let row = start(&mut w, &hive);
+    assert!(row.turn_routine.is_none(), "the premise: Hive's turn is no routine's");
+    w.file(World::agent(&hive), held_for(&pill.outcome, "Shoot the photos", &pill.workhorse));
+    end(&mut w, &hive);
+    assert!(project_row(&w, &pill.project).dispatch_pending, "the project is marked for a check-in that places the item");
+    let row = thread_row(&w, &check_in);
+    assert!(told(&row).iter().all(|m| m.from_routine.as_ref() == Some(&routine)), "nothing clean joins the routine's turn: {:?}", row.queued);
+}
+
+/// A Hive turn for another agent calling on it, as the queue stands it.
+const AGENT_CALL: u8 = 2;
+
+/// P2-B: a routine's run's agent asking Hive opens the project's check-in
+/// told its own standing line; waiting for Hive's room, that turn stands
+/// as an agent calling on Hive, never as maintenance.
+#[test]
+fn a_routines_question_on_a_check_in_stands_as_an_agent_call() {
+    let mut w = World::new();
+    let pill = launch(&mut w, "Pill");
+    let (routine, sweeper) = routine_in(&mut w, &pill.project, "Nightly sweep");
+    let marked_worker = w.thread_in(&pill.project, &pill.workhorse, "Marked worker");
+    on_a_routines_turn(&mut w, &sweeper, &routine, &marked_worker);
+    let hive_role = w.project_role(&pill.project, ProjectRole::Hive);
+    w.ok(
+        w.member(),
+        Command::RoleUpdate(RoleUpdate {
+            stuck_if_silent: None,
+            role: hive_role,
+            name: None,
+            model: None,
+            harness: None,
+            source: None,
+            effort: None,
+            fallbacks: None,
+            picks_up: None,
+            may_decide: None,
+            may_use: None,
+            drafts_outward: None,
+            asks_first: None,
+            at_once: Some(1),
+            compact: None,
+            text: None,
+            clear: Vec::new(),
+            auto_dispatch: None,
+            reads_only: None,
+            target: None,
+            context_window: None,
+            auto_compact_cold_over: None,
+            prompt_cache_ttl: None,
+            speed: None,
+        }),
+    );
+    let busy = w.discussion(&pill.project, "Weekly tidy");
+    assert_eq!(w.hub(wants(&busy)).unwrap().output, Output::Started, "another discussion takes Hive's one room");
+
+    w.ok(World::agent(&marked_worker), question(&marked_worker, "Which vendor?"));
+    let check_in = check_in_of(&w, &pill.project);
+    let row = thread_row(&w, &check_in);
+    a_routines_turn_line(marked(&row, Some(&routine)));
+    let wanted = w.hub(wants(&check_in)).unwrap();
+    assert!(matches!(wanted.output, Output::Queued { .. }), "it waits for Hive's room: {:?}", wanted.output);
+    let key = Runner::Thread { thread: check_in.clone() }.key();
+    let entry = w.store.queue_order().unwrap().into_iter().find(|e| e.who.key() == key).expect("the check-in waits in the queue");
+    assert_eq!(entry.priority, Some(AGENT_CALL), "a routine's agent calling on Hive: {}", row.queued[0].text);
+}
+
+// ------------------------------------------- readied by the hub's own tick
+
+/// A hold that ends on a tick readies what a routine's run filed: the
+/// project is marked for its own check-in, and neither its row nor an
+/// item's is ever ahead of the record, then or on the ticks that take the
+/// mark up.
+#[test]
+fn a_routines_items_readied_on_a_tick_keep_rows_within_the_record() {
+    for many in [false, true] {
+        let mut w = World::new();
+        let pill = launch(&mut w, "Pill");
+        no_heartbeat(&mut w, &pill.project);
+        let (routine, sweeper) = routine_in(&mut w, &pill.project, "Nightly sweep");
+        // Its worker files them: what its Hive thread files is that thread's
+        // to place.
+        let worker = w.thread_in(&pill.project, &pill.workhorse, "Marked worker");
+        on_a_routines_turn(&mut w, &sweeper, &routine, &worker);
+        let titles: &[&str] = if many { &["Deploy the gateway", "Print the invites"] } else { &["Deploy the gateway"] };
+        let mut items = Vec::new();
+        // A hold parks at least one item: the member's own, never Hive's to
+        // place.
+        let mut his = item_under(&pill.outcome, "Sign the lease");
+        his.holder = Some(Holder::Member { member: w.owner.clone() });
+        let his = w.file(w.member(), his).0;
+        let until = Releases::Time { at: w.now + HOUR };
+        let hold: HoldId = made(&w.ok(w.member(), Command::HoldSet(HoldSet { id: None, reason: "Not before noon.".into(), releases: until, items: vec![his], retention_sources: Vec::new() })));
+        for title in titles {
+            let mut file = for_nobody(&pill.outcome, title);
+            file.waits_on = vec![NewWait { on: WaitOn::Hold { hold: hold.clone() }, stuck_after: None, when: None, on_skip: OnSkip::default() }];
+            items.push(w.file(World::agent(&worker), file).0);
+        }
+        assert!(!project_row(&w, &pill.project).dispatch_pending, "many: {many}: the premise: nothing pending");
+        for item in &items {
+            let row = w.item(item);
+            assert!(row.from_routine.as_ref() == Some(&routine) && row.placing.is_none(), "many: {many}: the premise: the run's, and nobody placing it: {row:?}");
+        }
+        let within = |w: &World, what: &str| {
+            let record = w.store.revision();
+            assert!(project_row(w, &pill.project).rev <= record, "many: {many}: {what}: the project's row is ahead of the record");
+            for item in &items {
+                assert!(w.item(item).rev <= record, "many: {many}: {what}: {item} is ahead of the record");
+            }
+        };
+
+        w.pass(HOUR + MINUTE);
+        let readied = w.tick();
+        for item in &items {
+            assert!(events_of(&readied, EventKind::ItemWaitResolved).iter().any(|e| e.row.id == item.as_str() && e.detail["ready"] == true), "many: {many}: the premise: {item} readied by the tick: {readied:?}");
+        }
+        // Hive is told of the member's own item alone, on nobody's behalf.
+        for told in events_of(&readied, EventKind::HiveTold) {
+            assert!(told.detail.get("routine").is_none() && !items.iter().any(|item| told.row.id == item.as_str()), "many: {many}: no turn of the run's, none told of its items: {told:?}");
+        }
+        assert!(project_row(&w, &pill.project).dispatch_pending, "many: {many}: the project is marked for its own check-in");
+        within(&w, "readied");
+        for _ in 0..3 {
+            w.pass(10 * MINUTE);
+            w.tick();
+            within(&w, "a later tick");
+        }
+        let check_in = project_row(&w, &pill.project).check_in.expect("the hub's own check-in opened");
+        check_in_clean(&w, &pill.project, "the hub's check-in");
+        let text = told(&thread_row(&w, &check_in)).iter().map(|m| m.text.clone()).collect::<Vec<_>>().join("\n");
+        for item in &items {
+            assert!(text.contains(item.as_str()), "many: {many}: {item}: {text}");
+        }
+    }
+}
