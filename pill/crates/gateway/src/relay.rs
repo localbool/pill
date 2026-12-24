@@ -883,9 +883,11 @@ async fn run(
     let side = matches!(routed, Some((_, Route::Side)));
     let whose = match core.hub.threads.whose(token).await {
         // About to be refused: its harness may have just woken by itself,
-        // the hub not having heard yet.
-        said @ Whose::Closed(_) => core.hub.threads.woken(token, said).await,
-        said @ Whose::SideGrace(_) if !side => core.hub.threads.woken(token, said).await,
+        // the hub not having heard yet. Only for what a harness asks a
+        // model: a path of no format (the model list, or one not known) is
+        // refused at once.
+        said @ Whose::Closed(_) if routed.is_some() => core.hub.threads.woken(token, said).await,
+        said @ Whose::SideGrace(_) if routed.is_some() && !side => core.hub.threads.woken(token, said).await,
         said => said,
     };
     let seat = match whose {

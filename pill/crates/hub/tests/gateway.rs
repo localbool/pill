@@ -211,12 +211,23 @@ async fn ask(address: &str, token: &str, stream: bool) -> (u16, String) {
 
 /// [`ask`], for the model named.
 async fn ask_for(address: &str, token: &str, model: &str, stream: bool) -> (u16, String) {
-    let Ok(mut line) = TcpStream::connect(address).await else { return (0, String::new()) };
     let body = format!(
         r#"{{"model":"{model}","max_tokens":64,"stream":{stream},"messages":[{{"role":"user","content":"a question that is nobody's business"}}]}}"#
     );
+    ask_at(address, token, "POST /v1/messages", &body).await
+}
+
+/// A request beside a turn (a count of tokens), which a thread's post-turn
+/// grace alone still serves once its turn is over.
+async fn ask_beside(address: &str, token: &str) -> (u16, String) {
+    ask_at(address, token, "POST /v1/messages/count_tokens", r#"{"model":"a-model","messages":[{"role":"user","content":"a question that is nobody's business"}]}"#).await
+}
+
+/// One request with a thread's token, `to` its method and path.
+async fn ask_at(address: &str, token: &str, to: &str, body: &str) -> (u16, String) {
+    let Ok(mut line) = TcpStream::connect(address).await else { return (0, String::new()) };
     let request = format!(
-        "POST /v1/messages HTTP/1.1\r\nhost: models.test\r\nauthorization: Bearer {token}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+        "{to} HTTP/1.1\r\nhost: models.test\r\nauthorization: Bearer {token}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
         body.len()
     );
     if line.write_all(request.as_bytes()).await.is_err() {
@@ -516,6 +527,91 @@ async fn the_hub_starts_the_gateway_answers_it_and_keeps_it_running() {
     node.close().await;
 }
 
+/// A thread in its first turn, served through the real gateway, its node a
+/// stand-in: what the wakes below begin from.
+struct InTurn {
+    client: Client,
+    node: StandIn,
+    address: String,
+    token: String,
+    thread: String,
+    id: ThreadId,
+    hub: HubProcess,
+    _provider: Provider,
+    _scratch: Scratch,
+}
+
+impl InTurn {
+    async fn start(name: &str) -> InTurn {
+        let scratch = Scratch::new(name);
+        let provider = Provider::start().await;
+        let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_GATEWAY", &gateway_program()), ("PILL_HUB_TICK_MS", "100"), ("PILL_HUB_HARNESS", "a-harness")]);
+        let mut client = hub.client();
+        client.harness("a-harness");
+        let first = linked(&mut client, "the gateway, linked", |process| process["starts"] == 1);
+        let address = first["process"]["address"].as_str().expect("where model requests are taken").to_owned();
+        hub.cli_with(&["secret", "the-account-key"], KEY);
+        client.done("model.add", json!({ "name": "a-model" }));
+        client.done(
+            "account.add",
+            json!({
+                "name": "an-account", "provider": "a-provider", "kind": "key", "format": "messages",
+                "address": format!("http://{}", provider.addr), "credential": "the-account-key",
+                "models": { "a-model": "a-model-there" },
+            }),
+        );
+        client.done("harness.set_auth", json!({ "harness": "a-harness", "mode": "api", "provider": "an-account" }));
+        let (node_id, node_key) = hub.pair("a machine");
+        let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &node_key).await;
+        let thread = client.created("thread.create", json!({ "title": "Waits on a shell", "harness": "a-harness" }));
+        let id = thread_id(&thread);
+        client.done("thread.send", json!({ "thread": thread, "text": "Run it in the background" }));
+        let token = take_turn(&mut node).await.token;
+        piece(&mut node, mark_piece(&id, 1, started())).await;
+        ask_until(&address, &token, 200, "served in its turn").await;
+        InTurn { client, node, address, token, thread, id, hub, _provider: provider, _scratch: scratch }
+    }
+
+    /// Its node says what the thread is doing there.
+    async fn says(&mut self, state: LiveState, holds_work: bool, holds_background: bool) {
+        self.node.send(&NodeFrame::State(StateFrame { thread: self.id.clone(), state, at: now_ms(), last_seq: 2, holds_work, holds_background })).await;
+    }
+
+    /// Its turn over on its node, as `outcome`, and in the record.
+    async fn ends(&mut self, outcome: TurnOutcome) {
+        piece(&mut self.node, mark_piece(&self.id, 2, ended(outcome))).await;
+        self.client.at_rest(&self.thread, 0, QUICK);
+    }
+
+    /// Asks the model as its harness just woken does, ahead of its node's
+    /// word: held, and served once its node says `state`.
+    async fn wakes(&mut self, state: LiveState, holds_work: bool, holds_background: bool) {
+        let asking = tokio::spawn({
+            let (address, token) = (self.address.clone(), self.token.clone());
+            async move { ask(&address, &token, false).await }
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!asking.is_finished(), "held for its wake");
+        self.says(state, holds_work, holds_background).await;
+        let (status, body) = asking.await.unwrap();
+        assert_eq!(status, 200, "{body}");
+    }
+
+    /// Refused as closed, and not held for a wake.
+    async fn refused_at_once(&self, to: &str, body: &str) {
+        let began = Instant::now();
+        let (status, said) = ask_at(&self.address, &self.token, to, body).await;
+        assert_eq!(status, 401, "{to}: {said}");
+        assert!(said.contains("turn_closed"), "{to}: {said}");
+        assert!(began.elapsed() < Duration::from_millis(1_000), "{to}: refused at once: {:?}", began.elapsed());
+    }
+
+    async fn close(self) {
+        self.node.close().await;
+        self.hub.cli(&["gateway", "stop"]);
+    }
+}
+
 /// A harness whose background shell ended wakes by itself and asks the model
 /// some 10 ms later, before its node's word of it is at the hub: the request
 /// is held at the hub until that word comes, and served, through the real
@@ -524,60 +620,86 @@ async fn the_hub_starts_the_gateway_answers_it_and_keeps_it_running() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs the gateway's program: PILL_GATEWAY_BIN, or `pill-gateway` built beside the hub's"]
 async fn a_wakes_first_request_sent_before_its_nodes_word_is_served() {
-    let scratch = Scratch::new("gateway-wake");
-    let provider = Provider::start().await;
-    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_GATEWAY", &gateway_program()), ("PILL_HUB_TICK_MS", "100"), ("PILL_HUB_HARNESS", "a-harness")]);
-    let mut client = hub.client();
-    client.harness("a-harness");
-    let first = linked(&mut client, "the gateway, linked", |process| process["starts"] == 1);
-    let address = first["process"]["address"].as_str().expect("where model requests are taken").to_owned();
-    hub.cli_with(&["secret", "the-account-key"], KEY);
-    client.done("model.add", json!({ "name": "a-model" }));
-    client.done(
-        "account.add",
-        json!({
-            "name": "an-account", "provider": "a-provider", "kind": "key", "format": "messages",
-            "address": format!("http://{}", provider.addr), "credential": "the-account-key",
-            "models": { "a-model": "a-model-there" },
-        }),
-    );
-    client.done("harness.set_auth", json!({ "harness": "a-harness", "mode": "api", "provider": "an-account" }));
-    let (node_id, node_key) = hub.pair("a machine");
-    let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &node_key).await;
-    let thread = client.created("thread.create", json!({ "title": "Waits on a shell", "harness": "a-harness" }));
-    let id = thread_id(&thread);
-    client.done("thread.send", json!({ "thread": thread, "text": "Run it in the background" }));
-    let token = take_turn(&mut node).await.token;
-    piece(&mut node, mark_piece(&id, 1, started())).await;
-    ask_until(&address, &token, 200, "served in its turn").await;
-    piece(&mut node, mark_piece(&id, 2, ended(TurnOutcome::Completed))).await;
-    client.at_rest(&thread, 0, QUICK);
-    let state = |state, holds_work, holds_background| NodeFrame::State(StateFrame { thread: id.clone(), state, at: now_ms(), last_seq: 2, holds_work, holds_background });
+    let mut w = InTurn::start("gateway-wake-shell").await;
+    w.ends(TurnOutcome::Completed).await;
 
     // Nothing left running: refused, and not held for a wake.
-    node.send(&state(LiveState::Warm, false, false)).await;
-    let refused = ask_until(&address, &token, 401, "between turns").await;
+    w.says(LiveState::Warm, false, false).await;
+    let refused = ask_until(&w.address, &w.token, 401, "between turns").await;
     assert!(refused.contains("turn_closed"), "{refused}");
     let began = Instant::now();
-    assert_eq!(ask(&address, &token, false).await.0, 401);
+    assert_eq!(ask(&w.address, &w.token, false).await.0, 401);
     assert!(began.elapsed() < Duration::from_millis(1_000), "refused at once: {:?}", began.elapsed());
 
     // A shell left running: still closed, and its wake's first request,
     // ahead of the node's word, is held.
-    node.send(&state(LiveState::Warm, false, true)).await;
+    w.says(LiveState::Warm, false, true).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(client.get("thread", json!({ "thread": thread }))["token_good"], false, "a shell opens nothing");
-    let asking = tokio::spawn({
-        let (address, token) = (address.clone(), token.clone());
-        async move { ask(&address, &token, false).await }
-    });
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(!asking.is_finished(), "held for its wake");
-    node.send(&state(LiveState::Warm, true, true)).await;
-    let (status, body) = asking.await.unwrap();
-    assert_eq!(status, 200, "{body}");
-    node.close().await;
-    hub.cli(&["gateway", "stop"]);
+    assert_eq!(w.client.get("thread", json!({ "thread": w.thread }))["token_good"], false, "a shell opens nothing");
+    w.wakes(LiveState::Warm, true, true).await;
+    w.close().await;
+}
+
+/// The same once the turn's grace is over: a shell that runs on past
+/// `POST_TURN_SIDE_GRACE_MS` leaves its thread closed to a request beside
+/// the turn too, and its wake's first request is held and served all the
+/// same. The model list, which no wake asks for, is refused at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "waits out the post-turn grace (60 s); needs the gateway's program: PILL_GATEWAY_BIN, or `pill-gateway` built beside the hub's"]
+async fn a_wakes_first_request_past_the_post_turn_grace_is_served() {
+    let grace = Duration::from_millis(pill_hub::tokens::POST_TURN_SIDE_GRACE_MS);
+    let mut w = InTurn::start("gateway-wake-late").await;
+    let over = Instant::now();
+    w.ends(TurnOutcome::Completed).await;
+    w.says(LiveState::Warm, false, true).await;
+
+    // In its grace a request beside the turn is served; once that is
+    // refused, the grace is over and the thread is closed to everything.
+    let (status, body) = ask_beside(&w.address, &w.token).await;
+    assert_eq!(status, 200, "in its grace: {body}");
+    let refused = loop {
+        let (status, body) = ask_beside(&w.address, &w.token).await;
+        if status != 200 {
+            assert_eq!(status, 401, "{body}");
+            break body;
+        }
+        assert!(over.elapsed() < grace + Duration::from_secs(30), "its grace never ended");
+        // Its line is read meanwhile, as a node's is.
+        let _ = w.node.next(Duration::from_secs(1)).await;
+    };
+    assert!(refused.contains("turn_closed"), "{refused}");
+    assert!(over.elapsed() >= grace, "its grace ended early: {:?}", over.elapsed());
+
+    w.refused_at_once("GET /v1/models", "").await;
+    w.wakes(LiveState::Running, false, false).await;
+    w.close().await;
+}
+
+/// A turn the member stops leaves no grace, and a shell it began may run on
+/// all the same: that shell's wake is held for and served as any other's.
+/// With none left running, a request is refused at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs the gateway's program: PILL_GATEWAY_BIN, or `pill-gateway` built beside the hub's"]
+async fn a_shell_that_outlives_a_stop_wakes_its_thread() {
+    let mut w = InTurn::start("gateway-wake-stopped").await;
+    w.says(LiveState::Running, false, true).await;
+    w.client.done("thread.interrupt", json!({ "thread": w.thread }));
+    let id = w.id.clone();
+    w.node.until("the stop", |frame| matches!(frame, HubFrame::Interrupt(order) if order.thread == id).then_some(())).await;
+    w.ends(TurnOutcome::Interrupted).await;
+
+    // Its shells gone with it: nothing to wait for.
+    w.says(LiveState::Warm, false, false).await;
+    let refused = ask_until(&w.address, &w.token, 401, "stopped").await;
+    assert!(refused.contains("turn_closed"), "{refused}");
+    w.refused_at_once("POST /v1/messages/count_tokens", r#"{"model":"a-model","messages":[]}"#).await;
+
+    // One left running: closed, and its wake is held for.
+    w.says(LiveState::Warm, false, true).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(w.client.get("thread", json!({ "thread": w.thread }))["token_good"], false, "a shell opens nothing");
+    w.wakes(LiveState::Running, false, false).await;
+    w.close().await;
 }
 
 /// A node that takes the hub's handoffs and keeps slots draining (NH-3):

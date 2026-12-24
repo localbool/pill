@@ -863,7 +863,7 @@ pub(crate) fn signin_refused(error: &str) -> bool {
     // What a harness says of its own sign-in, wherever it stands: words no
     // agent or tool writes of anything else.
     const SAID: &[&str] = &["authentication failed — sign in to claude again", "oauth token has expired", "invalid api key · fix external api key"];
-    // A 401 only as a harness writes a status.
+    // A 401 only as a harness writes a status, and whole ([`status_said`]).
     const STATUS: &[&str] = &["api error: 401", "status 401", "status: 401", "status=401", "http 401", "(401)"];
     // Words an agent or a tool may write too (a GitHub 401, a branch named
     // for an error, a CLI's own login): only in the error's first
@@ -885,11 +885,22 @@ pub(crate) fn signin_refused(error: &str) -> bool {
     ];
     // Claude Code's own headline of a 401, its status in a second sentence:
     // "Failed to authenticate. API Error: 401 …".
-    if headline.trim_start().strip_prefix("failed to authenticate. ").is_some_and(|rest| rest.starts_with("api error: 401")) {
+    if headline.trim_start().strip_prefix("failed to authenticate. ").and_then(|rest| rest.strip_prefix("api error: 401")).is_some_and(status_whole) {
         return true;
     }
     let first = error.split(['\n', '.']).next().unwrap_or_default();
-    SAID.iter().any(|said| error.contains(said)) || STATUS.iter().chain(LEADING).any(|said| first.contains(said))
+    SAID.iter().any(|said| error.contains(said)) || STATUS.iter().any(|said| status_said(first, said)) || LEADING.iter().any(|said| first.contains(said))
+}
+
+/// Whether `text` says the status `said` ends in, whole ([`status_whole`]).
+fn status_said(text: &str, said: &str) -> bool {
+    text.match_indices(said).any(|(at, _)| status_whole(&text[at + said.len()..]))
+}
+
+/// Whether a status read just before `after` ends there: no digit goes on
+/// with it (`api error: 4010` says no 401).
+fn status_whole(after: &str) -> bool {
+    !after.starts_with(|next: char| next.is_ascii_digit())
 }
 
 /// Whether a turn of `harness` signs in through Pill's own gateway (the
@@ -3430,6 +3441,41 @@ impl Runner {
 pub(super) fn parked_unbegun(sent: &str, turn_open: bool, last: Option<&str>, head: Option<&str>) -> bool {
     let (turn, message) = sent_parts(sent);
     !turn_open && !message.is_empty() && turn.is_some() && turn == last && head == Some(message)
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::*;
+
+    /// A 401 is read whole: a longer number that begins with it is no
+    /// sign-in refused, in Claude Code's own headline or as any status.
+    #[test]
+    fn a_longer_number_is_no_401() {
+        for said in [
+            "Failed to authenticate. API Error: 401",
+            "Failed to authenticate. API Error: 401 invalid x-api-key",
+            "Failed to authenticate. API Error: 401: invalid x-api-key",
+            "API Error: 401",
+            "API Error: 401 {\"type\":\"error\"}",
+            "HTTP 4010, then HTTP 401",
+            "upstream answered status 401",
+            "upstream answered (401)",
+        ] {
+            assert!(signin_refused(said), "{said}");
+        }
+        for said in [
+            "Failed to authenticate. API Error: 4010",
+            "Failed to authenticate. API Error: 4010 closed by the relay",
+            "Failed to authenticate. API Error: 4010, once API Error: 401",
+            "API Error: 4010 closed by the relay",
+            "upstream answered status 4011",
+            "upstream answered status: 40100",
+            "upstream answered status=4012",
+            "HTTP 4013 from the relay",
+        ] {
+            assert!(!signin_refused(said), "{said}");
+        }
+    }
 }
 
 #[cfg(test)]

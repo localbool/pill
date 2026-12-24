@@ -854,7 +854,11 @@ impl One {
                     if wake {
                         let threads = &served.hub.threads;
                         let said = threads.whose(token.expose()).await;
-                        threads.woken(token.expose(), said).await;
+                        // Only a refusal as closed may be a wake not heard
+                        // of yet ([`Threads::woken`]).
+                        if matches!(said, Whose::Closed(_) | Whose::SideGrace(_)) {
+                            threads.woken(token.expose(), said).await;
+                        }
                     }
                     loop {
                         let before = served.changes.load(Ordering::SeqCst);
