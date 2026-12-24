@@ -28,12 +28,19 @@
 //!   the very `git` of the command, as the run would start it
 //!   ([`RunContext`]).
 //!
+//! In a worktree vouched for, a `git` read reaches the whole repository, as
+//! in an ordinary checkout of it: every branch (other worktrees' among them),
+//! the stashes, and the remotes with whatever their addresses hold.
+//!
 //! What is checked can change before the command runs. An edit any Codex
 //! session of this process makes is held apart from `git`, wherever it is
 //! ([`EditFence`]). One by another harness, another process or the person is
-//! not. Nor is a login shell's profile read: one may still change `PATH`. And `git status`, `diff` and `describe` may refresh the
-//! file times kept in `.git/index`: Codex runs the command as asked, without
-//! `GIT_OPTIONAL_LOCKS=0`. No hook runs for it, and nothing else is written.
+//! not; a git folder vouched for has more such writers, as the repository's
+//! other checkouts and the host write to it too. Nor is a login shell's
+//! profile read: one may still change `PATH`. And `git status`, `diff` and
+//! `describe` may refresh the file times kept in `.git/index`: Codex runs the
+//! command as asked, without `GIT_OPTIONAL_LOCKS=0`. No hook runs for it, and
+//! nothing else is written.
 
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::{OsStr, OsString};
@@ -136,13 +143,8 @@ impl RunContext {
             return false;
         }
         let record = git_dir.join("gitdir");
-        let is_small_file = fs::symlink_metadata(&record)
-            .await
-            .is_ok_and(|file| file.is_file() && file.len() <= RECORD_BYTES);
-        if !is_small_file {
-            return false;
-        }
-        let Ok(named) = fs::read_to_string(&record).await else {
+        let read = tokio::task::spawn_blocking(move || read_record(&record));
+        let Ok(Ok(named)) = read.await else {
             return false;
         };
         // From the folder it is in, where it is not whole.
@@ -1475,32 +1477,33 @@ impl GitRead {
             return false;
         };
         let dirs: Vec<&str> = said.lines().collect();
-        let [_, git_dir, common_dir] = dirs.as_slice() else {
-            return false;
-        };
         let mut real = Vec::new();
-        for dir in &dirs {
+        for dir in dirs {
             let Ok(dir) = fs::canonicalize(dir).await else {
                 return false;
             };
             real.push(dir);
         }
-        let is_inside = |dir: &PathBuf| dir.starts_with(&workspace.root);
-        let is_confined = is_inside(&real[0])
-            && (real[1..].iter().all(is_inside)
-                || run.run.vouches_for(&real[0], &real[1], &real[2]).await);
+        // From here on, the folders as they were found and no name `git` gave.
+        let [top, git_dir, common_dir] = real.as_slice() else {
+            return false;
+        };
+        let is_inside = |dir: &Path| dir.starts_with(&workspace.root);
+        let is_confined = is_inside(top)
+            && ((is_inside(git_dir) && is_inside(common_dir))
+                || run.run.vouches_for(top, git_dir, common_dir).await);
         if !is_confined {
             return false;
         }
-        let mut metadata = vec![PathBuf::from(git_dir)];
+        let mut metadata = vec![git_dir.clone()];
         if common_dir != git_dir {
-            metadata.push(PathBuf::from(common_dir));
+            metadata.push(common_dir.clone());
         }
         if !have_no_links(metadata).await {
             return false;
         }
         // Objects borrowed from another clone.
-        is_absent(&Path::new(common_dir).join("objects/info/alternates")).await
+        is_absent(&common_dir.join("objects/info/alternates")).await
     }
 
     /// Whether the command runs no program but `git`: the repository's own
@@ -1600,6 +1603,32 @@ impl GitRead {
             .success()
             .then(|| String::from_utf8(output.stdout).ok())?
     }
+}
+
+/// The text of a worktree's record at `path`, if it is a plain file of at most
+/// [`RECORD_BYTES`]. Others write beside it, so what is looked at is the file
+/// opened, never the name again: a link there is not followed (as
+/// [`crate::bounded_file`] would), and a pipe is not waited on.
+fn read_record(path: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::other("not a plain file"));
+    }
+    let mut text = String::new();
+    // One byte more than it may hold: it may grow while it is read.
+    file.take(RECORD_BYTES + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > RECORD_BYTES {
+        return Err(std::io::Error::other("too large"));
+    }
+    Ok(text)
 }
 
 async fn is_absent(path: &Path) -> bool {
@@ -2947,6 +2976,54 @@ git remote -n"##;
         std::fs::remove_file(tree.join(".git")).unwrap();
         symlink(beside.join(".git"), tree.join(".git")).unwrap();
         assert!(!passes_in(&tree, &common, "git log").await);
+    }
+
+    /// A worktree's record is read only from a plain file of a size it could
+    /// have, by the file opened: a link is not followed, a pipe not waited on.
+    #[tokio::test]
+    async fn a_worktrees_record_is_read_from_a_small_plain_file_alone() {
+        let space = Space::new();
+        let (tree, common) = (tree_of(&space, "tree"), space.work().join(".git"));
+        let real = |dir: &Path| std::fs::canonicalize(dir).unwrap();
+        let (top, common) = (real(&tree), real(&common));
+        let git_dir = common.join("worktrees/tree");
+        let record = git_dir.join("gitdir");
+        let named = std::fs::read_to_string(&record).unwrap();
+        let run = here(&[(VOUCHED_GIT_DIR_ENV, common.to_str().unwrap())]);
+        let most = usize::try_from(RECORD_BYTES).unwrap();
+        // The ends of its line are not part of the name: padded so, it says
+        // the same at any size.
+        let padded = |size: usize| format!("{named}{}", "\n".repeat(size - named.len()));
+
+        std::fs::write(&record, padded(most)).unwrap();
+        assert_eq!(read_record(&record).unwrap().len(), most);
+        assert!(run.vouches_for(&top, &git_dir, &common).await);
+        std::fs::write(&record, padded(most + 1)).unwrap();
+        assert!(read_record(&record).is_err(), "too large");
+        assert!(!run.vouches_for(&top, &git_dir, &common).await);
+
+        // A link to a record that is right.
+        let away = space.0.path().join("record");
+        std::fs::write(&away, &named).unwrap();
+        std::fs::remove_file(&record).unwrap();
+        symlink(&away, &record).unwrap();
+        assert!(read_record(&record).is_err(), "a link");
+        assert!(!run.vouches_for(&top, &git_dir, &common).await);
+
+        // A pipe nobody writes to: a plain open would wait for ever.
+        std::fs::remove_file(&record).unwrap();
+        let made = std::process::Command::new("mkfifo").arg(&record).status();
+        assert!(made.unwrap().success());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let pipe = record.clone();
+        std::thread::spawn(move || tx.send(read_record(&pipe).is_err()));
+        assert_eq!(rx.recv_timeout(CHECK), Ok(true), "a pipe");
+        assert!(!run.vouches_for(&top, &git_dir, &common).await);
+
+        std::fs::remove_file(&record).unwrap();
+        assert!(!run.vouches_for(&top, &git_dir, &common).await, "none");
+        std::fs::write(&record, &named).unwrap();
+        assert!(run.vouches_for(&top, &git_dir, &common).await);
     }
 
     /// The repository vouched for is held to all that one in the workspace is.
