@@ -2565,6 +2565,10 @@ test("the same message in the composer's words and in the hub's: chips by what t
   assert.notEqual(carriedKey(WORDS), carriedKey(WORDS.replace(ATT, "att_01M9G78RXTJ85ZRKCV6SQNH5RM")), "another upload");
   assert.notEqual(carriedKey(WORDS), carriedKey(WORDS.replace("second", "third")), "other words");
   assert.notEqual(carriedKey(WORDS), carriedKey(WORDS.replace("- second bullet", "  - second bullet")), "formatting kept");
+  // An entry of the vault: the composer's token and the link it is sent as name the same one, whatever it is called there.
+  assert.equal(carriedKey("pay with [[pill:vault:TRAVEL_CARD:Travel card]] now"), carriedKey("pay with [vault: Travel card (TRAVEL_CARD)](pill-vault://TRAVEL_CARD) now"));
+  assert.equal(carriedKey("pay with [[pill:vault:TRAVEL_CARD]] now"), carriedKey("pay with [vault: Travel card (TRAVEL_CARD)](pill-vault://TRAVEL_CARD) now"), "by its name");
+  assert.notEqual(carriedKey("pay with [vault: Travel card (TRAVEL_CARD)](pill-vault://TRAVEL_CARD) now"), carriedKey("pay with [vault: Team card (TEAM_CARD)](pill-vault://TEAM_CARD) now"), "another entry");
 });
 
 test("a delayed send with a PNG in place is drawn as sent at once, once, until its copy comes (#24966)", async () => {

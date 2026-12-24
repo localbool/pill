@@ -346,6 +346,8 @@ export function carriedKey(text: string): string {
       else if (p.t === "code") out += `\u0001code:${p.s}\u0001`;
       // The hub's link reads its path back from after the machine's name (`pill-file://node/path`): no leading `/`.
       else if (p.t === "file") out += `\u0001file:${p.node}:${p.path.replace(/^\/+/, "")}\u0001`;
+      // An entry of the vault by its name, which the token and the link both carry; what it is called may differ.
+      else if (p.t === "vault") out += `\u0001vault:${p.name}\u0001`;
       else out += `\u0001${p.t}:${p.id}\u0001`;
     }
   }
