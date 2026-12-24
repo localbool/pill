@@ -21,10 +21,14 @@ const contrast = (a, b) => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a),
 
 describe("Updates: Update is the page's primary action", { concurrency: false }, () => {
   let app;
+  const stop = new AbortController();
   before(async () => {
-    app = await openWorld();
+    app = await openWorld({ signal: stop.signal });
   });
-  after(() => app?.close());
+  after(async () => {
+    await app?.close();
+    stop.abort();
+  });
 
   for (const view of Object.keys(VIEWS))
     for (const [mode, data] of Object.entries(MODES))
