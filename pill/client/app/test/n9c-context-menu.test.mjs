@@ -101,6 +101,21 @@ test("a menu a finger's long press sent, however long the hold; never a mouse's,
   assert.equal(from({ x: 0, y: 300 }), true, "a finger at the screen's edge");
 });
 
+test("a menu that says a pen or a mouse sent it is never a finger's, a palm just down or not; only one that does not say asks the last press", () => {
+  const palm = { button: 0, x: 120, y: 300, lastTouch: true, sinceTouch: 100 };
+  // As the host asks it, of the event itself.
+  const sent = (e, o) => M.menuFromTouch({ touch: M.saysTouch(e), pointerType: e.pointerType, ...palm, ...o });
+  const fires = { firesTouchEvents: true };
+  for (const pointerType of ["pen", "mouse"]) {
+    for (const o of [{}, { sinceTouch: 5000 }, { button: 2 }]) assert.equal(sent({ pointerType, sourceCapabilities: fires }, o), false, J({ pointerType, ...o }));
+  }
+  assert.equal(sent({ pointerType: "touch" }), true, "a finger's own");
+  for (const e of [{}, { pointerType: "" }, { pointerType: "", sourceCapabilities: { firesTouchEvents: false } }]) {
+    assert.equal(sent(e), true, `the last press decides: ${J(e)}`);
+    assert.equal(sent(e, { lastTouch: false }), false, `no finger before it: ${J(e)}`);
+  }
+});
+
 test("a menu at a point: beside the pointer on the reading side, flipped at the edge, 8px inside every edge", () => {
   const vw = 1440, vh = 900, width = 220, height = 300;
   assert.deepEqual(M.placeAtPoint({ x: 100, y: 100, width, height, vw, vh }), { left: 100, top: 100 });
@@ -1422,24 +1437,28 @@ test("right after a finger: the real menu keys open the app's menu, the browser'
 
     // A long press as Chromium sends it, by a pen (its pointer type says so) or by an event with no pointer type: both
     // with capabilities that fire touch events.
-    const longPress = (p, pen) => app.run(`(() => {
+    const longPress = (p, pen, palm = false) => app.run(`(() => {
       const t = document.elementFromPoint(${p.x}, ${p.y});
       const o = { bubbles: true, cancelable: true, composed: true, clientX: ${p.x}, clientY: ${p.y}, button: 0, sourceCapabilities: new InputDeviceCapabilities({ firesTouchEvents: true }) };
       const by = { ...o, pointerId: 9, pointerType: ${J(pen ? "pen" : "mouse")}, isPrimary: true };
       t.dispatchEvent(new PointerEvent('pointerdown', { ...by, buttons: 1 }));
+      if (${palm}) document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 11, pointerType: 'touch', isPrimary: true, clientX: 2, clientY: 2 }));
       const e = ${pen} ? new PointerEvent('contextmenu', by) : new MouseEvent('contextmenu', o);
       t.dispatchEvent(e);
       t.dispatchEvent(new PointerEvent('pointerup', by));
       return { fires: e.sourceCapabilities?.firesTouchEvents, prevented: e.defaultPrevented };
     })()`);
     const penOn = async (target, kind) => {
-      await finger();
-      const at = await centre(app, target);
-      assert.deepEqual(await longPress(at, true), { fires: true, prevented: true }, `a pen on a ${kind}: ${await why()}`);
-      const s = await state(app);
-      assert.equal(s?.target.kind, kind, J(s));
-      assert.equal(s.touch, false, "at the pen's point, as a right click's");
-      await app.run(`__pillContextMenu.close()`);
+      for (const palm of [false, true]) {
+        await finger();
+        const at = await centre(app, target);
+        const sent = await longPress(at, true, palm);
+        assert.deepEqual(sent, { fires: true, prevented: true }, `a pen on a ${kind}${palm ? ", a palm down while it is held" : ""}: ${await why()}`);
+        const s = await state(app);
+        assert.equal(s?.target.kind, kind, J(s));
+        assert.equal(s.touch, false, "at the pen's point, as a right click's");
+        await app.run(`__pillContextMenu.close()`);
+      }
     };
     await penOn(ROW, "thread");
     await penOn(`document.querySelector('.rail button[data-project]')`, "project");

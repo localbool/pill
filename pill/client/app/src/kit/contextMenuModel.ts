@@ -82,6 +82,8 @@ export function saysTouch(e: { pointerType?: string; sourceCapabilities?: { fire
 export interface MenuFrom {
   /** The event itself says a finger sent it (`saysTouch`). */
   touch: boolean;
+  /** The event's own pointer type; "" or none where it does not say. */
+  pointerType?: string;
   button: number;
   x: number;
   y: number;
@@ -92,7 +94,8 @@ export interface MenuFrom {
 
 /**
  * Whether a finger's long press sent this menu, however long it was held. Where the event does not say, the last press
- * does: a finger's a moment ago, or a finger's at all when the menu is no right button's. A mouse or a trackpad presses
+ * does: a finger's a moment ago, or a finger's at all when the menu is no right button's. One that says a pen or a mouse
+ * is never a finger's, whatever was pressed last (a palm set down while a pen is held). A mouse or a trackpad presses
  * first, so the last press is then its own. A menu at no point (0, 0), as a script's is, is never a finger's.
  *
  * The keyboard's cannot be told here: Chromium sends it at the middle of what has the focus, a point like any finger's.
@@ -100,7 +103,7 @@ export interface MenuFrom {
  */
 export function menuFromTouch(f: MenuFrom): boolean {
   if (f.touch) return true;
-  if (!f.lastTouch) return false;
+  if (f.pointerType || !f.lastTouch) return false;
   if (f.button !== 2 && f.x === 0 && f.y === 0) return false;
   return f.sinceTouch < 2000 || f.button !== 2;
 }

@@ -621,7 +621,7 @@ export function ContextMenuHost(): JSX.Element {
     // A finger's long press (Android and Chrome send it as a menu): the hold's own to open, never the OS's callout. Where
     // no hold is armed on this target (a message's words, a field, code, a link, a row's controls), the device's own menu
     // (its selection and Paste) stands, however long the finger was held.
-    if (menuFromTouch({ touch: saysTouch(e as PointerEvent), button: e.button, x: e.clientX, y: e.clientY, lastTouch: lastPointer === "touch", sinceTouch: Date.now() - lastTouchDown })) {
+    if (menuFromTouch({ touch: saysTouch(e as PointerEvent), pointerType: (e as PointerEvent).pointerType, button: e.button, x: e.clientX, y: e.clientY, lastTouch: lastPointer === "touch", sinceTouch: Date.now() - lastTouchDown })) {
       if (!hit || press?.hit.el !== hit.el) return said(() => "touch, the device's");
       e.preventDefault();
       if (!contextMenuState()) commit();
