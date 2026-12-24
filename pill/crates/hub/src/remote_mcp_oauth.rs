@@ -797,8 +797,10 @@ fn failed(why: impl AsRef<str>, secrets: &[String]) -> Rejected {
 /// One asked outright is never held down: a level not offered is refused
 /// with its scopes
 /// ([`pill_plugin::integration::IntegrationManifest::remote_mcp_oauth_scopes`]),
-/// as is a profile's below every level offered.
-fn sign_in_tier(asked: Option<&Value>, kept: Option<CapabilityTier>, offered: &[CapabilityTier]) -> Result<CapabilityTier, Rejected> {
+/// as is a profile's below every level offered. A program's own sign-in
+/// ([`crate::integrations::oauth_pkce`]) reads its level here too, and
+/// refuses both itself.
+pub(crate) fn sign_in_tier(asked: Option<&Value>, kept: Option<CapabilityTier>, offered: &[CapabilityTier]) -> Result<CapabilityTier, Rejected> {
     match asked {
         None | Some(Value::Null) => Ok(match kept {
             Some(tier) => pill_proto::clamp_to_offered(offered, tier).unwrap_or(tier),

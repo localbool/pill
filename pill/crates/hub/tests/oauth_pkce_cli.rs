@@ -33,6 +33,9 @@
 //!   code and for each renewal, and a grant (or a renewal) past them, or one
 //!   the answer does not say, is refused at Standard as at Read-only. Zoho
 //!   Cliq's token requests name none, as before.
+//! - A profile kept at a level its manifest has since dropped signs in at
+//!   the nearest offered under it, as a hosted server's does; that level
+//!   asked for outright is refused.
 //!
 //! Every name, address and secret here is synthetic.
 //!
@@ -839,4 +842,40 @@ async fn zendesk_is_asked_for_a_levels_own_scopes_and_held_to_them_at_every_leve
             *desk.says.lock().unwrap() = None;
         }
     }
+}
+
+/// A profile an earlier manifest let be made at `admin`, which Zendesk's
+/// does not offer: signed in again with no level said, it is asked for
+/// `standard`'s scopes and kept there; `admin` said outright is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_program_profile_at_a_level_no_longer_offered_signs_in_at_the_nearest_under_it() {
+    use pill_proto::CapabilityTier;
+    let mut w = World::open_on("oauth-pkce-stale-level", Arc::default(), Arc::new(Zendesk::default())).await;
+    // Straight to the record, past the manifest's checks.
+    let owner = pill_proto::Actor::Member { member: w.who["member"].as_str().unwrap().parse().unwrap() };
+    let mut made = Vec::new();
+    for (name, args) in [
+        ("integration.connect", json!({ "integration_id": "zendesk", "default_node": STUDIO })),
+        ("integration.profile_add", json!({ "integration_id": "zendesk", "name": "Desk", "slug": "desk", "capability_tier": "admin", "fields": { "subdomain": "acme", "client_id": "pill" } })),
+    ] {
+        let command: pill_proto::Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
+        let applied = w.hub.record.apply(pill_proto::Envelope::new(format!("before-{name}"), owner.clone(), command)).await.unwrap_or_else(|why| panic!("{name}: {why:?}"));
+        let pill_proto::Output::Created { row } = applied.output else { panic!("{name} made nothing: {:?}", applied.output) };
+        made.push(row.id);
+    }
+    w.work = made.pop().unwrap();
+    assert_eq!(w.profile().await.capability_tier, CapabilityTier::Admin);
+
+    let refused = w.member.cmd("integration.remote_mcp_oauth_start", json!({ "integration_id": "zendesk", "profile_id": w.work, "tier": "admin" })).unwrap_err().to_string();
+    assert!(refused.contains("offers no admin level"), "{refused}");
+    assert_eq!(w.profile().await.capability_tier, CapabilityTier::Admin, "as it was");
+
+    let started = w.member.done("integration.remote_mcp_oauth_start", json!({ "integration_id": "zendesk", "profile_id": w.work }))["output"].clone();
+    let authorize = started["authorize_url"].as_str().unwrap().to_owned();
+    assert_eq!(param(&authorize, "scope"), "read tickets:write users:write organizations:write", "standard's scopes: {authorize}");
+    let done = w.later("integration.remote_mcp_oauth_finish", json!({ "flow_id": started["flow_id"], "returned_url": format!("{PASTE}?state={}&code=c0de", param(&authorize, "state")) }));
+    let order = w.answers(IntegrationResult::SecretsSaved { saved: vec![DESK_ENV.into()] }).await;
+    assert!(matches!(&order.op, IntegrationOp::ProfileSecretSet { .. }), "{:?}", order.op);
+    assert_eq!(done.await.unwrap().unwrap()["output"]["state"], "done");
+    assert_eq!(w.profile().await.capability_tier, CapabilityTier::Standard, "kept at the level it signed in at");
 }

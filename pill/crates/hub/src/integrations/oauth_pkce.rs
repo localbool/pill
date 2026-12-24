@@ -716,11 +716,11 @@ pub(crate) async fn start(way: &WayIn, member: &MemberId, args: &Value) -> Resul
     }
     let oauth = auth_way.oauth.ok_or_else(|| Rejected::invalid("auth.oauth is missing"))?;
     let token_env = oauth.token_env.clone().ok_or_else(|| Rejected::invalid("auth.oauth.token_env is missing"))?;
-    let tier = match args.get("tier") {
-        None | Some(Value::Null) => row.capability_tier,
-        Some(value) => serde_json::from_value::<CapabilityTier>(value.clone()).map_err(|_| Rejected::invalid("`tier` is read_only, standard or admin"))?,
-    };
-    if !entry.offered_tiers().contains(&tier) {
+    // As a hosted server's: a profile's own level is held down to what is
+    // offered now; one asked outright, or below them all, is refused here.
+    let offered = entry.offered_tiers();
+    let tier = crate::remote_mcp_oauth::sign_in_tier(args.get("tier"), Some(row.capability_tier), &offered)?;
+    if !offered.contains(&tier) {
         return Err(Rejected::invalid(format!("{} offers no {} level", entry.name(), tier.as_str())));
     }
     let given = texts(args, "fields")?;
