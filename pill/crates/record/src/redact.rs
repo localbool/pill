@@ -969,6 +969,24 @@ mod tests {
             ("rootpass: Kestrel77!", "Kestrel77!"),
             ("dbpass=Kestrel77!", "Kestrel77!"),
             ("(root:Kestrel77@192.0.2.10)", "Kestrel77"),
+            // A marked label after a user name, on its line: the label is no
+            // password, and what follows it is.
+            ("**URL:** https://192.0.2.10:8006 **User:** root@pam **Password:** Kestrel77!", "Kestrel77!"),
+            ("https://192.0.2.10:8006 root@pam **Password:** Kestrel77!", "Kestrel77!"),
+            ("user: root **password: Kestrel77**", "Kestrel77"),
+            ("user: root *api_key: Kestrel77a1*", "Kestrel77a1"),
+            ("user: root #password: Kestrel77!", "Kestrel77!"),
+            ("user: root ~password: Kestrel77!", "Kestrel77!"),
+            ("user: root &password: Kestrel77!", "Kestrel77!"),
+            ("login: root / *password: Kestrel77*", "Kestrel77"),
+            ("login: root / **password** = Kestrel77!", "Kestrel77!"),
+            ("**User:** root - **Password:** Kestrel77!", "Kestrel77!"),
+            ("**User:** root, **Password**: `Kestrel77!`", "Kestrel77!"),
+            ("user: root **password** is Kestrel77!", "Kestrel77!"),
+            ("**User:** root | **Pass:** dragonfly", "dragonfly"),
+            // A label at the end of what is after the name.
+            ("https://192.0.2.10 root db2/password: Kestrel77!", "Kestrel77!"),
+            ("user: root **db/password:** Kestrel77!", "Kestrel77!"),
             // Over lines.
             ("host: 192.0.2.10\nuser: root\nKestrel77!", "Kestrel77!"),
             ("https://192.0.2.10:8006\nroot / Kestrel77!", "Kestrel77!"),
@@ -1091,6 +1109,16 @@ mod tests {
             let (one, four) = (best(&small), best(&large));
             assert!(four < one * 9 + std::time::Duration::from_millis(30), "{piece:?}: {one:?}, then {four:?} for four times the text");
         }
+    }
+
+    /// A table of very many password columns is read once too.
+    #[test]
+    fn a_very_wide_table_is_read_once() {
+        let table = |columns: usize| format!("{}|\n{}|\n{}|\n", "| pass ".repeat(columns), "|---".repeat(columns), "| Heron77 ".repeat(columns));
+        let took = |text: &str| (0..3).map(|_| { let started = std::time::Instant::now(); let _ = logins::logins(text); started.elapsed() }).min().unwrap();
+        let (one, four) = (took(&table(10_000)), took(&table(40_000)));
+        assert!(four < one * 8 + std::time::Duration::from_millis(30), "{one:?}, then {four:?} for four times the columns");
+        assert!(!secrets(&table(50)).contains("Heron77"));
     }
 
     /// A value longer than is looked at to tell what it is goes whole.
@@ -1487,7 +1515,7 @@ mod tests {
         /// most the marks around it stay. One that starts with a quote and
         /// holds it again may read as a quoted value, and is left out.
         #[test]
-        fn any_generated_password_goes_whole(password in "[!-~]{16}", way in 0usize..5) {
+        fn any_generated_password_goes_whole(password in "[!-~]{16}", way in 0usize..12) {
             let bare = password.trim_start_matches(['*', '_']);
             let quoted = ["\"", "'", "`", "\\\"", "\\'"].iter().any(|quote| bare.strip_prefix(quote).is_some_and(|rest| rest.contains(quote)));
             prop_assume!(!quoted);
@@ -1497,6 +1525,13 @@ mod tests {
                 ("host: 192.0.2.10\nuser: root\npass: ", "\nrack 4"),
                 ("root password: ", " ok"),
                 ("**Password:** ", ""),
+                ("**URL:** https://192.0.2.10:8006 **User:** root@pam **Password:** ", " heron rack"),
+                ("user: root **password: ", " **"),
+                ("user: root #password: ", ""),
+                ("user: root ~password: ", ""),
+                ("login: root / *password: ", " *"),
+                ("**User:** root - **Password:** ", ""),
+                ("https://192.0.2.10 root db2/password: ", " ok"),
             ][way];
             let out = secrets(&format!("{before}{password}{after}")).into_owned();
             let left = out.strip_prefix(before).and_then(|rest| rest.strip_suffix(after)).unwrap_or(&out).replacen(VALUE, "", 1);

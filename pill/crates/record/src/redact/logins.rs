@@ -660,12 +660,33 @@ impl<'a> Scan<'a> {
         }
         let value = if below { self.next_line(from)? } else { self.value(from, By::Space)? };
         let said = self.of(&value);
-        let word = self.word(value.from);
-        let label = names_secret(word).is_some() || names_password(word).is_some() || USERS.contains(&word) || NO_VALUE.contains(&word);
-        if label || said.starts_with("[redacted") || said.chars().count() < 3 || said.contains(char::is_whitespace) || placeholder(said) || code(said) || identifier(said) {
+        if self.labelled(&value) || said.starts_with("[redacted") || said.chars().count() < 3 || said.contains(char::is_whitespace) || placeholder(said) || code(said) || identifier(said) {
             return None;
         }
         Some(Beside { tight, slashed, below, value })
+    }
+
+    /// Whether the word after a user name is the next label, not a password:
+    /// `password`; one with a mark before it that a `:` or `=` follows, or
+    /// only its emphasis closes (`**Password:**`, `#password =`,
+    /// `**password** is`); or a run that ends in one (`db2/password:`).
+    fn labelled(&self, value: &Value) -> bool {
+        let said = self.of(value);
+        let label = |at: usize| {
+            let word = self.word(at);
+            let name = word.trim_matches(['_', '-']);
+            (names_secret(name).is_some() || names_password(name).is_some() || USERS.contains(&name) || NO_VALUE.contains(&name)).then_some(at + word.len())
+        };
+        let given = |end: usize| matches!(self.byte(self.wrapping(end)), Some(b':' | b'='));
+        let first = said.find(super::name_char).unwrap_or(0);
+        if let Some(end) = label(value.from + first) {
+            let emphasis = |text: &str| text.bytes().all(|b| matches!(b, b'*' | b'~' | b'`'));
+            if first == 0 || given(end) || (end <= value.to && emphasis(&said[..first]) && emphasis(&self.text[end..value.to])) {
+                return true;
+            }
+        }
+        let last = said.rfind(|c: char| !super::name_char(c)).map_or(0, |n| n + said[n..].chars().next().map_or(1, char::len_utf8));
+        last > first && label(value.from + last).is_some_and(given)
     }
 
     /// The password right after an account's name (`root …`, `root@pam …`)
@@ -772,7 +793,8 @@ fn tables(text: &str) -> Vec<(usize, usize)> {
             continue;
         }
         for (n, (at, cell)) in cells().enumerate() {
-            if columns.contains(&n) && !cell.starts_with("[redacted") && !cell.contains(char::is_whitespace) && !placeholder(cell) && !count(cell) && loose(cell) {
+            // In order, as they were read.
+            if columns.binary_search(&n).is_ok() && !cell.starts_with("[redacted") && !cell.contains(char::is_whitespace) && !placeholder(cell) && !count(cell) && loose(cell) {
                 spans.push((at, at + cell.len()));
             }
         }
