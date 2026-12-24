@@ -697,9 +697,12 @@ pub(crate) fn recall_held(conn: &Connection, actor: &Actor, filter: &RecallFilte
     crate::reduce::assistant::held_filter(conn, actor, filter)
 }
 
+/// The most revisions of a thread its work history gives, the newest.
+const HISTORY_MOST: u32 = 1_000;
+
 fn history_from(conn: &Connection, reg: &ThreadRegistration, since: Millis) -> R<WorkHistory> {
     let history: Vec<IndexRevision> =
-        revisions(conn, reg.thread.as_str(), None, 1_000)?.iter().filter(|r| r.at >= since).map(revision).collect();
+        revisions(conn, reg.thread.as_str(), None, HISTORY_MOST)?.iter().filter(|r| r.at >= since).map(revision).collect();
     Ok(WorkHistory {
         current: WorkNow {
             title: reg.current_title.clone(),
@@ -780,6 +783,52 @@ pub(crate) fn sees_thread_ids(conn: &Connection, actor: &Actor, ids: &[ThreadId]
     Ok(seen)
 }
 
+/// When a thread's revisions went on, as [`search`] holds each to a range:
+/// their numbers and times alone, never their words.
+struct Spans {
+    /// From when the thread is remembered ([`remembered_from`]).
+    since: Millis,
+    /// Each revision [`history_from`] gives, oldest first: its number and
+    /// when it was written.
+    revisions: Vec<(i64, Millis)>,
+    /// When the last of them was last known current.
+    last: Millis,
+}
+
+impl Spans {
+    /// The spans of a thread [`search`] found a revision of: none where no
+    /// revision of it is ever found for this caller (it is gone or outside
+    /// `scope`, its project's memory is off, the caller may not see it, or
+    /// it has no registration).
+    fn of(conn: &Connection, viewer: &mut Viewer, scope: &ProjectScope, id: &str) -> R<Option<Spans>> {
+        let Some(row) = ctx::get::<Thread>(conn, id)? else { return Ok(None) };
+        if !scope.passes(row.project.as_ref()) {
+            return Ok(None);
+        }
+        let Some(since) = remembered_from(conn, &row)? else { return Ok(None) };
+        if !viewer.sees(conn, &row)? {
+            return Ok(None);
+        }
+        let Some(reg) = load(conn, id)? else { return Ok(None) };
+        let mut stmt = conn.prepare_cached("SELECT seq, at FROM thread_registry_history WHERE thread_id = ?1 ORDER BY seq DESC LIMIT ?2")?;
+        let mut revisions: Vec<(i64, Millis)> = stmt.query_map(rusqlite::params![id, HISTORY_MOST], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<Result<_, _>>()?;
+        revisions.retain(|(_, at)| *at >= since);
+        revisions.reverse();
+        Ok(Some(Spans { since, revisions, last: reg.last_fresh_at().max(reg.finished_at.unwrap_or(0)) }))
+    }
+
+    /// Whether the revision `seq` went on in `range`: from when it was
+    /// written to when the next took its place, the last to when the
+    /// registration was last known current. Never one from before its
+    /// project's memory came on.
+    fn within(&self, seq: i64, range: &TimeRange) -> bool {
+        let Ok(at) = self.revisions.binary_search_by_key(&seq, |(seq, _)| *seq) else { return false };
+        let from = self.revisions[at].1;
+        let until = self.revisions.get(at + 1).map_or(self.last, |(_, next)| *next);
+        range.overlaps(from, until.max(from))
+    }
+}
+
 /// Memory's search of every revision of every registration, best first,
 /// one hit a thread (its best revision that went on in `range`: from when
 /// it was written to when the next took its place, the last to when the
@@ -804,35 +853,36 @@ pub(crate) fn search(conn: &Connection, actor: &Actor, words: &str, filter: &Rec
     )?;
     let mut rows = stmt.query([query])?;
     let mut hits: Vec<RegistryHit> = Vec::new();
+    // The threads with nothing more to give: found already, or never
+    // found by any of their revisions.
     let mut done: BTreeSet<String> = BTreeSet::new();
+    // Each thread that may still be found, looked at once however many of
+    // its revisions match: a range leaves out many of a busy thread's, each
+    // a match of its own, so its history is read only once one is in it.
+    let mut spans: HashMap<String, Spans> = HashMap::new();
     while let Some(found) = rows.next()? {
         let id: String = found.get(0)?;
         if done.contains(&id) {
             continue;
         }
-        let seq: i64 = found.get(1)?;
-        let snippet: String = found.get(2)?;
-        let Some(row) = ctx::get::<Thread>(conn, &id)? else { continue };
-        if !scope.passes(row.project.as_ref()) {
-            continue;
+        if !spans.contains_key(&id) {
+            let Some(span) = Spans::of(conn, &mut viewer, &scope, &id)? else {
+                done.insert(id);
+                continue;
+            };
+            spans.insert(id.clone(), span);
         }
-        let Some(since) = remembered_from(conn, &row)? else { continue };
-        let Some(reg) = load(conn, &id)? else { continue };
-        let history = history_from(conn, &reg, since)?;
-        let Some(at) = history.history.iter().position(|r| i64::from(r.seq) == seq) else {
+        let seq: i64 = found.get(1)?;
+        // Another revision of the thread may still match.
+        let Some(since) = spans.get(&id).filter(|span| span.within(seq, range)).map(|span| span.since) else {
             continue;
         };
-        let matched = history.history[at].clone();
-        // Current until the next revision, the last until it was last
-        // known current; another revision of the thread may still match.
-        let until = history.history.get(at + 1).map(|next| next.at).unwrap_or_else(|| reg.last_fresh_at().max(reg.finished_at.unwrap_or(0)));
-        if !range.overlaps(matched.at, until.max(matched.at)) {
+        let (Some(row), Some(reg)) = (ctx::get::<Thread>(conn, &id)?, load(conn, &id)?) else { continue };
+        let mut history = history_from(conn, &reg, since)?;
+        let Some(matched) = history.history.iter().find(|r| i64::from(r.seq) == seq).cloned() else {
             continue;
-        }
-        if !viewer.sees(conn, &row)? {
-            continue;
-        }
-        let mut history = history;
+        };
+        let snippet: String = found.get(2)?;
         history.lineage = viewer.lineage(conn, &history.lineage, &row.id)?;
         done.insert(id);
         if !owners.passes(filter, &row)? {
@@ -856,6 +906,16 @@ pub(crate) fn search(conn: &Connection, actor: &Actor, words: &str, filter: &Rec
     Ok(hits)
 }
 
+/// The threads that went on from past sessions ([`from_sessions`]; one
+/// parameter: their origins, a JSON list): each session looked up on
+/// `schema::THREAD_IMPORTED_FROM`, written exactly so, then that thread's
+/// registration by its key. `CROSS JOIN` holds SQLite to that order: on a
+/// record without statistics (every live one) it may otherwise start from
+/// every registration there is.
+pub(crate) const FROM_SESSIONS: &str = "SELECT t.body FROM (SELECT DISTINCT value FROM json_each(?)) o CROSS JOIN r_thread t CROSS JOIN thread_registry g \
+     WHERE CASE WHEN json_extract(t.body, '$.origin.kind') = 'import' THEN json_extract(t.body, '$.origin.from') END = o.value \
+     AND t.gone = 0 AND g.thread_id = t.id";
+
 /// The threads that went on from these past sessions (by their origin,
 /// `pill_hub::past::origin_of`), each with its work history, for the
 /// member, who sees every thread: their lineage is whole. Every live
@@ -868,11 +928,7 @@ pub(crate) fn from_sessions(conn: &Connection, origins: &[String]) -> R<Vec<(Str
         return Ok(Vec::new());
     }
     let wanted = serde_json::to_string(origins)?;
-    let mut stmt = conn.prepare_cached(
-        "SELECT t.body FROM thread_registry g JOIN r_thread t ON t.id = g.thread_id \
-         WHERE t.gone = 0 AND json_extract(t.body, '$.origin.kind') = 'import' \
-         AND json_extract(t.body, '$.origin.from') IN (SELECT value FROM json_each(?))",
-    )?;
+    let mut stmt = conn.prepare_cached(FROM_SESSIONS)?;
     let bodies: Vec<String> = stmt.query_map([wanted], |row| row.get(0))?.collect::<Result<_, _>>()?;
     let mut out = Vec::new();
     for body in bodies {

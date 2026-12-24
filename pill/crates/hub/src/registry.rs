@@ -2547,6 +2547,13 @@ async fn folder_projects(record: &Record, found: &[Held]) -> Result<Vec<Option<P
 /// The most past sessions a search of memory reads to fill its limit when
 /// some are left out by project.
 const PAST_SESSIONS_READ_MOST: u32 = 2_000;
+/// The most past sessions sifted at once ([`Sifting`]).
+const SIFT_MOST: usize = 400;
+/// How many times as many are sifted at once after each batch: each batch
+/// reads the record a few times however small it is, so a small limit whose
+/// matches are nearly all another project's takes a handful of them, never
+/// over a hundred.
+const SIFT_GROWS: usize = 4;
 
 /// Memory's search: live transcripts, the registry, what assistant
 /// sessions stored, and imported past sessions for whoever may read them
@@ -2715,7 +2722,7 @@ async fn past_sessions(
     };
     let mut relevant = hits.clone();
     relevant.sort_by(crate::past::by_relevance);
-    let mut sifting = Sifting { record, actor, scope, lenient, past, verdicts: HashMap::new(), read: 0, chunk: (limit * 4).clamp(16, 400) };
+    let mut sifting = Sifting { record, actor, scope, lenient, past, verdicts: HashMap::new(), read: 0, chunk: (limit * 4).clamp(16, SIFT_MOST) };
     let mut taken: Vec<i64> = Vec::new();
     if hits.len() <= limit {
         taken = sifting.take(&relevant, limit, &taken).await?;
@@ -2780,7 +2787,8 @@ struct Sifting<'a> {
     verdicts: HashMap<i64, Option<Passed>>,
     /// How many were sifted.
     read: usize,
-    /// How many are sifted at once.
+    /// How many are sifted at once next: more each time
+    /// ([`SIFT_GROWS`]), up to [`SIFT_MOST`].
     chunk: usize,
 }
 
@@ -2806,6 +2814,7 @@ impl Sifting<'_> {
                     order[at..].iter().filter(|h| !taken.contains(&h.n) && !self.verdicts.contains_key(&h.n)).take(room).copied().collect();
                 self.read += batch.len();
                 self.sift(batch).await?;
+                self.chunk = (self.chunk * SIFT_GROWS).min(SIFT_MOST);
             }
             if matches!(self.verdicts.get(&hit.n), Some(Some(_))) {
                 out.push(hit.n);

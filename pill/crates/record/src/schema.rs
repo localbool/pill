@@ -384,6 +384,15 @@ pub(crate) const NOTICE_HUB_AGE: &str = "past, json_extract(body, '$.from.kind')
 /// names no model and none was picked. A query writes it exactly so.
 pub(crate) const THREAD_LAST_MEMBER_AT: &str = "json_extract(body, '$.last_member_at')";
 
+/// The past session a thread went on from (`ThreadOrigin::Import`'s
+/// `from`, `pill_hub::past::origin_of`; NULL for every other thread),
+/// indexed: the threads that went on from a search's past sessions
+/// (`registry::FROM_SESSIONS`, read for each batch of them Memory looks
+/// through) are found by those sessions, never by reading every thread. A
+/// query writes it exactly so. Made on an existing record as it is
+/// opened: no new version.
+pub(crate) const THREAD_IMPORTED_FROM: &str = "CASE WHEN json_extract(body, '$.origin.kind') = 'import' THEN json_extract(body, '$.origin.from') END";
+
 /// The indexes a kind needs on what is inside its JSON, as expressions.
 /// Made on an existing record too, when it is opened.
 fn json_indexes(kind: RowKind) -> &'static [&'static str] {
@@ -392,7 +401,7 @@ fn json_indexes(kind: RowKind) -> &'static [&'static str] {
         // Appended only: an index is known by its place (`_j{n}`), so one
         // put before another would leave a record's own on the wrong
         // expression, refused by `verify` as it opens.
-        RowKind::Thread => &[THREAD_SCOPE_ID, THREAD_SCOPE_KIND_PROJECT_STATE, THREAD_PEER_QUESTIONS, THREAD_PARENT, THREAD_HIDDEN_STATE, THREAD_QUEUED, THREAD_STARTER_STATE, THREAD_LAST_MEMBER_AT],
+        RowKind::Thread => &[THREAD_SCOPE_ID, THREAD_SCOPE_KIND_PROJECT_STATE, THREAD_PEER_QUESTIONS, THREAD_PARENT, THREAD_HIDDEN_STATE, THREAD_QUEUED, THREAD_STARTER_STATE, THREAD_LAST_MEMBER_AT, THREAD_IMPORTED_FROM],
         RowKind::Item => &[ITEM_OVERLAPS, ITEM_WAITS, ITEM_OPEN_LIVE],
         RowKind::BoardPost => &[BOARD_TASK_FOR_THREAD],
         RowKind::Run => &[RUN_ROUTINE_STARTED],
@@ -2498,6 +2507,52 @@ mod tests {
         let cond = crate::reduce::setup::LAST_WRITTEN_IN.replace('?', "64");
         let steps = plan(&conn, &format!("SELECT body FROM {name} WHERE gone = 0 AND ({cond})"));
         assert!(steps.contains(&format!("USING INDEX {name}_j{n}")) && !steps.contains("ORDER BY"), "{steps}");
+    }
+
+    /// The threads that went on from past sessions (`registry::from_sessions`)
+    /// are found by those sessions, through the index alone: never a read of
+    /// every thread or registration. A record from before the index gains it
+    /// as it is opened, and finds the same threads through it.
+    #[test]
+    fn the_threads_that_went_on_from_past_sessions_are_found_by_their_index() {
+        let conn = Connection::open_in_memory().unwrap();
+        create(&conn).unwrap();
+        let name = table(RowKind::Thread);
+        let n = json_indexes(RowKind::Thread).iter().position(|e| *e == THREAD_IMPORTED_FROM).expect("an index on what it went on from");
+        conn.execute_batch(&format!("DROP INDEX {name}_j{n};")).unwrap();
+        for (id, gone, origin) in [
+            ("went-on", 0, r#"{"kind":"import","from":"past:a"}"#),
+            ("removed", 1, r#"{"kind":"import","from":"past:a"}"#),
+            ("elsewhere", 0, r#"{"kind":"import","from":"past:b"}"#),
+            ("no-import", 0, r#"{"kind":"hub","from":"past:a"}"#),
+            ("unregistered", 0, r#"{"kind":"import","from":"past:a"}"#),
+        ] {
+            conn.execute(
+                &format!("INSERT INTO {name} (id, rev, created_rev, gone, body, state) VALUES (?1, 1, 1, ?2, json_object('id', ?1, 'origin', json(?3)), 'warm')"),
+                rusqlite::params![id, gone, origin],
+            )
+            .unwrap();
+            if id != "unregistered" {
+                conn.execute(
+                    "INSERT INTO thread_registry (thread_id, root_thread, state, current_title, current_desc, lineage_json, registered_at, updated_at, verified_at) \
+                     VALUES (?1, ?1, 'warm', 't', 'd', '{}', 1, 1, 1)",
+                    [id],
+                )
+                .unwrap();
+            }
+        }
+        let found = |conn: &Connection| -> Vec<String> {
+            let mut stmt = conn.prepare(crate::registry::FROM_SESSIONS).unwrap();
+            let bodies: Vec<String> = stmt.query_map([r#"["past:a","past:none"]"#], |row| row.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+            bodies.iter().map(|body| serde_json::from_str::<serde_json::Value>(body).unwrap()["id"].as_str().unwrap().to_owned()).collect()
+        };
+        assert_eq!(found(&conn), ["went-on"], "before the index");
+        create(&conn).unwrap();
+        verify(&conn).unwrap();
+        let steps = plan(&conn, &crate::registry::FROM_SESSIONS.replace('?', "'[\"past:a\"]'"));
+        assert!(steps.contains(&format!("USING INDEX {name}_j{n} (<expr>=?)")), "{steps}");
+        assert!(!steps.contains("SCAN t") && !steps.contains("SCAN g"), "{steps}");
+        assert_eq!(found(&conn), ["went-on"], "through the index");
     }
 
     /// LAT-C2: what a board message's place says in a watch's wake, and its

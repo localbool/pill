@@ -1549,3 +1549,33 @@ fn the_hourly_check_in_names_the_registered_paths_and_that_leaving_them_out_keep
         "Hourly check-in: your thread registration is over an hour old (`Gateway pick` — `Choosing the gateway.`). Call `thread_register` to update it if your focus shifted, or re-confirm it with the same fields if it is still current."
     );
 }
+
+/// Memory's search held to a range finds a thread by its one revision in
+/// it, however many of its others say the words outside it; a range none
+/// of them went on in finds nothing.
+#[test]
+fn a_range_finds_a_busy_thread_by_its_one_revision_in_it() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let busy = registered(&mut w, new_thread(Some(&launch), "Giraffe census"), "Counting the giraffe herd.");
+    let first = reg(&w, &busy).registered_at;
+    for n in 0..30 {
+        w.pass(HOUR);
+        w.ok(w.member(), register(&busy, &format!("Giraffe count {n}"), "Counting the giraffe herd again.", &[]));
+    }
+    let search = |after: Option<Millis>, before: Option<Millis>| {
+        let range = TimeRange { after, before };
+        w.store.registry_search_in(&w.member(), "giraffe", &RecallFilter::default(), &range, 5).unwrap()
+    };
+    let early = search(None, Some(first + 1));
+    assert_eq!(early.len(), 1);
+    assert_eq!((early[0].thread.clone(), early[0].matched.title.as_str()), (busy.clone(), "Giraffe census"));
+    assert_eq!(early[0].timeline.len(), 31, "its whole timeline comes with it");
+    // The revision under way in a range, though written before it.
+    let tenth = history(&w, &busy)[10].at;
+    let during = search(Some(tenth + 1), Some(tenth + 2));
+    assert_eq!(during.len(), 1);
+    assert_eq!(during[0].matched.title, "Giraffe count 9");
+    assert!(search(None, Some(first)).is_empty(), "before it was registered");
+    assert_eq!(search(None, None).len(), 1, "once, with no range");
+}
