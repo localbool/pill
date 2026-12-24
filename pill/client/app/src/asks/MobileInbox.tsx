@@ -1,5 +1,5 @@
 // The Inbox on a phone (16 Dec 2026): its own screen, not the desktop's table
-// pressed into a card. A root screen's bar (Back at Home only with a screen behind it this session; always in a project's own Inbox),
+// pressed into a card. A root screen's bar (no Back, at Home and in a project),
 // two tabs under it, Asks and Notices, each with its exact count (Asks is the Dock's), and a flat list of rows on the
 // ground, one hairline between them. Every row reads the same three lines on one 13px scale: who and when, the title (two
 // lines at most), then the answer its tick would send or why none (an ask), or the rest of its words (a notice).
@@ -18,8 +18,7 @@ import { gistOf, titleOf } from "./gist";
 import { spendAmount } from "./Questions";
 import { useRow } from "../sync";
 import type { PageHandle } from "../sync";
-import { canGoBackHistory, go, goBack, previousPlace } from "../route";
-import { liveNames, placeLabel } from "../shell/backLabel";
+import { go } from "../route";
 import { Btn } from "../kit/Button";
 import { Page } from "../kit/Page";
 import { folded as foldOf } from "../kit/say";
@@ -177,15 +176,9 @@ export function MobileInbox(props: MobileInboxProps): JSX.Element {
   // there, on both tabs and with nothing in the Inbox. A tab's own action is at the end of the tabs.
   const tools = () => <HistoryLink where={props.where ?? null} class="mbi-hist" iconOnly />;
 
-  /**
-   * A project's Inbox is under the project: Back returns to where it was opened from, else the project's page. Home's
-   * Inbox (a root the Dock opens) has Back only with a screen behind it in this session, and says which.
-   */
-  const projectHome = () => ({ project: props.where ?? null, screen: { kind: "none" as const } });
-  const hasBack = () => !!props.where || canGoBackHistory();
   return (
     <div class="main akn mbi">
-      <Page title="Inbox" back={hasBack() ? () => void goBack(props.where ? projectHome() : undefined) : undefined} backLabel={hasBack() ? placeLabel(previousPlace() ?? projectHome(), liveNames) : undefined} titleEnd={<InboxScopePicker project={props.where} />} tools={tools()} layout="full" class="mbi-page">
+      <Page title="Inbox" titleEnd={<InboxScopePicker project={props.where} />} tools={tools()} layout="full" class="mbi-page">
         {/* The tabs stand still under the bar; only the list under them scrolls (the kit's `.u-body`, on its column). The
             picked tab's own action is at their end: beside the tab list, never in it (a tab list holds tabs alone). */}
         <div class="mbi-body">

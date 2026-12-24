@@ -1229,7 +1229,7 @@ test("phone: a sheet opened right after Back stays open as the history lands; a 
   }
 });
 
-test("phone: under the browser's own Forward the list keeps its own Back (Minor 2); the row under a finger and the one come back from are lit (M5)", { skip }, async (t) => {
+test("phone: under the browser's own Forward the list, a root, shows no Back (Minor 2, #62368); the row under a finger and the one come back from are lit (M5)", { skip }, async (t) => {
   const { openApp } = await import("./browser.mjs");
   const { cmd } = await import("./deliverables-seed.mjs");
   const app = await phoneApp(t, openApp);
@@ -1271,7 +1271,7 @@ test("phone: under the browser's own Forward the list keeps its own Back (Minor 
     // Whichever way it is pushed over: the list under the pane has no Back, as it had none before (#53300).
     for (const [how, act] of [["the browser's Forward", "history.forward()"], ["a press", `__pill.go(${J({ project, screen: { kind: "thread", id: ids[1] } })})`]]) {
       await app.until(`!location.hash.includes(${J(ids[1])}) && __pillRoute.canGoForwardHistory()`, 3000);
-      assert.equal(await app.run(`__pillRoute.canGoBackHistory()`), true, "with a screen behind it");
+      assert.equal(await app.run(`__pillRoute.canGoBackHistory()`), false, "a root: nothing behind it (#62368)");
       const [was, ...frames] = await app.run(FRAMES(act, 900));
       const moving = frames.filter((f) => f.pane === "th" && Math.abs(f.left) > 1);
       assert.ok(moving.length > 0, `${how}: ${J(frames.slice(0, 5))}`);

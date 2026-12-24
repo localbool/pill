@@ -1542,8 +1542,8 @@ test("on a phone under a finger: a row swiped right shows Pin and Unread; Unread
     await app.until(`!location.hash.includes(${J(`/t/${tid}`)})`, 3000);
     // Opened (and gone back from): read, and the unread mark let go.
     assert.notEqual(await app.run(`JSON.parse(localStorage.getItem('pill.seen.threads')).at[${J(tid)}]?.unread ?? false`), true);
-    // The phone's list, with a screen behind it this session: no Back left of the lockup (#53300); it goes back by the swipe.
-    assert.deepEqual(await app.run(`({ back: document.querySelectorAll('.app.r27 > .sh > .sh-back').length, behind: __pillRoute.canGoBackHistory() })`), { back: 0, behind: true });
+    // The phone's list, a root: no Back left of the lockup (#53300), and nothing behind it, though Home was open before (#62368).
+    assert.deepEqual(await app.run(`({ back: document.querySelectorAll('.app.r27 > .sh > .sh-back').length, behind: __pillRoute.canGoBackHistory() })`), { back: 0, behind: false });
 
     // Thread A, then thread B: a swipe back never shows the list under it (Back goes to thread A, not the list): the
     // pane stays, the edge's pill says "‹ <thread A>", and let go, thread A at once.

@@ -1,0 +1,221 @@
+// A phone's Back is bounded by its roots (waves/active #62368), in a real browser on the demo: no root draws a Back or
+// takes an edge swipe whatever was opened before it, the browser's own history has nothing of the app behind one, a
+// screen pushed from a root goes back the way it came and stops there, and a desktop and an iPad keep their sidebar's
+// Back through every screen. `phone-root-back.test.mjs` holds the stack itself. Each test opens a demo of its own, so
+// they run side by side.
+//
+//   CHROME=… node --test test/phone-root-back-browser.test.mjs      (needs target/release/pill-hub)
+
+import { describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
+const skip = !(existsSync(HUB) && process.env.CHROME) && "no release pill-hub or CHROME";
+const J = JSON.stringify;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const rows = (hub, kind) => JSON.parse(execFileSync(HUB, ["get", "rows", J({ kind }), "--data", hub]).toString()).result.map((r) => r.row);
+const P = (project, screen) => ({ project, screen });
+
+/** The demo in a window under a finger (or a mouse), loaded at `hash`, with what the tests press and read. */
+async function opened({ width = 390, height = 844, finger = true, hash = "#/" } = {}) {
+  const { openApp } = await import("./browser.mjs");
+  const app = await openApp({ width, height, hover: !finger });
+  if (finger) {
+    await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+    await app.send("Emulation.setEmulatedMedia", { features: [["hover", "none"], ["pointer", "coarse"], ["any-hover", "none"], ["any-pointer", "coarse"]].map(([name, value]) => ({ name, value })) });
+  }
+  const project = app.world.projects[0];
+  const threads = rows(app.hub, "thread").filter((t) => t.title && !t.parent && t.state !== "archived");
+  const mine = threads.filter((t) => t.project === project);
+  const other = threads.find((t) => t.project && t.project !== project);
+  assert.ok(mine.length > 1 && other, "two threads of the project's and one of another's");
+  const load = async (at) => {
+    // The query is another each time, so the address is loaded, never only its hash changed.
+    await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?at=${Date.now()}${at}` });
+    await app.until(`typeof __pill !== 'undefined' && !!document.querySelector('.app.r27 > :is(.col, .main, .th)') && __pill.the().status.caughtUp`, 30_000);
+    if (finger) await app.until(`matchMedia('(pointer: coarse)').matches`, 5000);
+  };
+  await load(hash);
+  const at = () => app.run(`location.hash`);
+  const hashOf = (p) => app.run(`__pillRoute.hashOf(${J(p)})`);
+  /** Goes to `p` and waits for its address, any step through the history landed, and its first drawing. */
+  const go = async (p) => {
+    const want = await hashOf(p);
+    await app.run(`(__pill.go(${J(p)}), true)`);
+    await app.until(`location.hash === ${J(want)}`, 10_000);
+    await sleep(250);
+  };
+  const touch = (type, x, y) => app.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y, id: 1 }] });
+  const swipe = async () => {
+    await touch("touchStart", 6, 420);
+    for (let i = 1; i <= 10; i++) {
+      await touch("touchMove", 6 + 20 * i, 420);
+      await sleep(16);
+    }
+    await touch("touchEnd");
+  };
+  /** The Backs on screen, by name. */
+  const backs = () => app.run(`[...document.querySelectorAll('.app.r27 :is(button, a)[aria-label^="Back"]')].filter((b) => b.checkVisibility()).map((b) => b.getAttribute('aria-label'))`);
+  /** Where the browser itself stands in the tab's history. */
+  const index = async () => (await app.send("Page.getNavigationHistory", {})).currentIndex;
+  const wait = (want, why) => app.until(`location.hash === ${J(want)}`, 5000).catch(async () => assert.fail(`${why}: at ${await at()}, not ${want}`));
+  return { app, project, A: P(project, { kind: "thread", id: mine[0].id }), B: P(project, { kind: "thread", id: mine[1].id }), X: P(other.project, { kind: "thread", id: other.id }), load, at, hashOf, go, swipe, backs, index, wait };
+}
+
+const roots = (project) => ({
+  "Home": P(null, { kind: "none" }),
+  "a project's list": P(project, { kind: "none" }),
+  "the Inbox": P(null, { kind: "needs" }),
+  "a project's Inbox": P(project, { kind: "needs" }),
+  "Home's Overview": P(null, { kind: "overview" }),
+  "the Assistant": P(null, { kind: "assistant" }),
+  "Home's Routines": P(null, { kind: "runs" }),
+  "Files": P(null, { kind: "files" }),
+  "Usage": P(null, { kind: "usage" }),
+  "Home's Views": P(null, { kind: "views" }),
+  "Settings": P(null, { kind: "settings-page" }),
+});
+
+describe("a phone's roots", { concurrency: 3 }, () => {
+  test("each root, opened from two threads deep: no Back, an edge swipe stays, nothing of the app behind it in the browser", { skip }, async () => {
+    const { app, project, A, X, go, swipe, backs, index, at, hashOf } = await opened();
+    try {
+      const first = await index();
+      for (const [name, root] of Object.entries(roots(project))) {
+        await go(A);
+        await go(X);
+        assert.equal(await index(), first + 2, `${name}: two screens on`);
+        await go(root);
+        assert.equal(await index(), first, `${name}: the browser is back on the stack's first entry`);
+        assert.deepEqual(await backs(), [], `${name}: no Back`);
+        await swipe();
+        await sleep(350);
+        assert.equal(await at(), await hashOf(root), `${name}: an edge swipe stays`);
+        assert.equal(await app.run(`!!document.querySelector('.u-swb:not([data-out]), .app.r27[data-swb-active]')`), false, `${name}: nor shows itself`);
+        assert.equal(await app.run(`__pill.nav.back()`), false, `${name}: Android's Back is the device's`);
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  test("the dock and More, pressed: every switch writes over the one entry; every root's title stands on the 16px edge", { skip }, async () => {
+    const { app, index, wait } = await opened();
+    try {
+      const first = await index();
+      const title = `(() => { const h = [...document.querySelectorAll('.app.r27 > .main h1')].find((e) => e.checkVisibility()); const r = document.createRange(); r.selectNodeContents(h); const b = r.getBoundingClientRect(); return { text: h.textContent.trim(), left: Math.round(b.left), mid: Math.round((b.top + b.bottom) / 2), size: getComputedStyle(h).fontSize }; })()`;
+      const tab = (name) => app.run(`(document.querySelector('.u-dock-b[data-tab=${name}]').click(), true)`);
+      const seen = [];
+      for (const [row, hash] of [["Overview", "#/overview"], ["Usage", "#/usage"], ["Routines", "#/runs"], ["Views", "#/views"], ["Settings", "#/settings"]]) {
+        await tab("needs");
+        await wait("#/inbox", "the dock's Inbox");
+        await tab("more");
+        const ROW = `[...document.querySelectorAll('.u-more .u-more-b')].find((b) => b.innerText.trim().split('\\n')[0] === ${J(row)})`;
+        await app.until(`!!(${ROW})`, 5000);
+        await sleep(300);
+        await app.run(`((${ROW}).click(), true)`);
+        await wait(hash, `More's ${row}`);
+        await app.until(`!document.querySelector('.u-more .u-more-b') && !!document.querySelector('.app.r27 > .main h1')`, 5000);
+        await sleep(300);
+        seen.push({ row, ...(await app.run(title)) });
+        assert.equal(await index(), first, `${row}: no entry of its own`);
+      }
+      assert.ok(seen.every((s) => s.left === 16), J(seen));
+      const usage = seen.find((s) => s.row === "Usage");
+      const overview = seen.find((s) => s.row === "Overview");
+      assert.ok(Math.abs(overview.mid - usage.mid) <= 3 && overview.size === usage.size, `Overview's title as the other roots': ${J(seen)}`);
+      await tab("home");
+      await wait("#/", "the dock's Home");
+      assert.equal(await index(), first);
+    } finally {
+      await app.close();
+    }
+  });
+
+  test("Inbox, an ask, its thread: Back, Back, and stop; Home, a thread found elsewhere: Back, and stop", { skip }, async () => {
+    const { app, A, X, go, swipe, backs, wait, at } = await opened();
+    try {
+      const ask = rows(app.hub, "ask").find((a) => a.state === "open" || a.state === "waiting") ?? rows(app.hub, "ask")[0];
+      assert.ok(ask, "an ask in the demo");
+      const INBOX = P(null, { kind: "needs" });
+      const ASK = P(null, { kind: "needs", ask: ask.id });
+      await go(INBOX);
+      await go(ASK);
+      const askAt = await at();
+      await go(A);
+      assert.match((await backs())[0] ?? "", /^Back to /, "the thread's own Back");
+      await app.run(`(document.querySelector('.th .thh .bk').click(), true)`);
+      await wait(askAt, "Back from the thread");
+      await sleep(400);
+      await swipe();
+      await wait("#/inbox", "a swipe back from the ask");
+      await sleep(400);
+      assert.deepEqual(await backs(), []);
+      await swipe();
+      await sleep(400);
+      assert.equal(await at(), "#/inbox", "and stop");
+
+      await go(P(null, { kind: "none" }));
+      await app.run(`(__pill.go(${J(X)}, { via: "jump" }), true)`);
+      await app.until(`location.hash.includes(${J(X.screen.id)}) && !!document.querySelector('.th .thh .bk')`, 10_000);
+      await sleep(400);
+      await swipe();
+      await wait("#/", "a swipe back from the thread");
+      await sleep(400);
+      await swipe();
+      await sleep(400);
+      assert.equal(await at(), "#/", "and stop");
+    } finally {
+      await app.close();
+    }
+  });
+
+  test("a project's own screens are pushed from its list, each with a Back; opened cold, Back climbs to the list and stops", { skip }, async () => {
+    const { app, project, A, load, go, backs, wait, hashOf, at } = await opened();
+    try {
+      const list = await hashOf(P(project, { kind: "none" }));
+      for (const kind of ["overview", "runs", "wiki", "views", "roles"]) {
+        await go(P(project, { kind: "none" }));
+        await go(P(project, { kind }));
+        assert.equal((await backs()).length, 1, `${kind}: one Back, ${J(await backs())}`);
+        assert.equal(await app.run(`__pill.nav.back()`), true);
+        await wait(list, `Back from the project's ${kind}`);
+      }
+      await load(await hashOf(A));
+      assert.equal(await app.run(`__pill.nav.back()`), true, "a notification's thread");
+      await wait(list, "up to its project");
+      await sleep(300);
+      assert.deepEqual([await backs(), await app.run(`__pill.nav.back()`), await at()], [[], false, list]);
+    } finally {
+      await app.close();
+    }
+  });
+
+  for (const [name, width, height, finger] of [["an iPad", 834, 1194, true], ["a desktop", 1440, 900, false]]) {
+    test(`${name}: the sidebar's Back takes every screen in turn, roots too, and Forward goes on again`, { skip }, async () => {
+      const { app, project, A, go, index, wait, hashOf } = await opened({ width, height, finger });
+      try {
+        const walk = [P(project, { kind: "none" }), A, P(null, { kind: "needs" }), P(null, { kind: "usage" }), P(project, { kind: "wiki" }), P(null, { kind: "views" })];
+        const first = await index();
+        for (const p of walk) await go(p);
+        assert.equal(await index(), first + walk.length, "an entry each");
+        const BACK = `document.querySelector('.app.r27:not(.phn) > .sh > .sh-back')`;
+        for (const p of [P(null, { kind: "none" }), ...walk].reverse().slice(1)) {
+          assert.match(await app.run(`${BACK}?.checkVisibility() ? ${BACK}.getAttribute('aria-label') : ''`), /^Back to /);
+          await app.run(`(${BACK}.click(), true)`);
+          await wait(await hashOf(p), "the sidebar's Back");
+          await sleep(250);
+        }
+        assert.equal(await app.run(`!!${BACK}`), false, "gone at the session's first screen");
+        await app.run(`(history.forward(), true)`);
+        await wait(await hashOf(walk[0]), "Forward");
+      } finally {
+        await app.close();
+      }
+    });
+  }
+});

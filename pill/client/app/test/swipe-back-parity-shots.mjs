@@ -2,11 +2,11 @@
 // and Back parity), on the demo's stand-in hub, each in Ink (dark) and Paper (light):
 // - phone 390x844 (a finger): a swipe back held part of the way to the project's list (the list peeks under the pane,
 //   where it was scrolled, no mark over the pane); held to another thread (the pane stays, the edge's pill says the
-//   thread's name); the project's list with no Back in its head (#53300); Home's Inbox and the Settings list with Back;
+//   thread's name); the project's list, Home's Inbox and the Settings list opened from a thread: roots, no Back (#62368);
 // - tablet 834x1194 (a finger): a swipe back held part of the way (never the list peeked: the pill alone);
 // - desktop 1440x900 (a mouse): the sidebar's Back beside Search and New thread, unchanged;
-// - phones 375x812, 430x932 and on their side 844x390 (a finger; Review 2 N5): the list's head, the lockup
-//   first and no Back left of it, inside the window.
+// - phones 375x812, 430x932 and on their side 844x390 (a finger): the list's head, the lockup leading it, no Back, inside
+//   the window.
 // What each picture measured is written to notes.txt beside it; a check that fails is said there and the script exits 1.
 //
 //   CHROME=… DEVICES=phone,tablet,desktop node test/swipe-back-parity-shots.mjs <folder>
@@ -63,7 +63,7 @@ const MEASURE = `(() => {
 /** The list's head on a phone: the lockup first, no Back left of it (#53300), all of it inside the window. */
 const headPlain = (w) => (m) => {
   const row = m.row ?? [];
-  if (m.head || row.some((c) => c.k === "back")) return `a Back in the list's head: ${m.head}`;
+  if (m.back.length || row.some((c) => c.k === "back")) return `a Back in the list's head: ${JSON.stringify(m.back)}`;
   if (row[0]?.k !== "lockup") return `the lockup does not lead the head: ${row[0]?.k}`;
   if (row.some((c) => c.box[0] < 0 || c.box[0] + c.box[2] > w)) return "the head runs out of the window";
   return null;
@@ -185,20 +185,20 @@ for (const key of DEVICES) {
       });
 
       if (v.device === "phone") {
-        await section("list-back", async () => {
+        await section("list-root", async () => {
           await go(thread(a), threadUp);
           await go(list, `!!document.querySelector('.app.r27.side > .col')`);
-          await picture(app, `${base}-list-back`, headPlain(v.w));
+          await picture(app, `${base}-list-root`, headPlain(v.w));
         });
-        await section("inbox-back", async () => {
+        await section("inbox-root", async () => {
           await go(thread(a), threadUp);
           await go({ project: null, screen: { kind: "needs" } }, `!!document.querySelector('.main.mbi h1')`);
-          await picture(app, `${base}-inbox-back`, (m) => (m.back.length ? null : "no Back on Home's Inbox with a screen behind it"));
+          await picture(app, `${base}-inbox-root`, (m) => (m.back.length ? "a Back on Home's Inbox, a root" : null));
         });
-        await section("settings-back", async () => {
+        await section("settings-root", async () => {
           await go(thread(a), threadUp);
           await go({ project: null, screen: { kind: "settings-page" } }, `!!document.querySelector('.us-root')`);
-          await picture(app, `${base}-settings-back`, (m) => (m.back.length ? null : "no Back on the Settings list with a screen behind it"));
+          await picture(app, `${base}-settings-root`, (m) => (m.back.length ? "a Back on the Settings list, a root" : null));
         });
       }
     }

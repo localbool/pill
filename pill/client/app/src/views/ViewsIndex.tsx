@@ -118,8 +118,9 @@ export function ViewsIndex(props: { project: string | null }): JSX.Element {
       class="vw-index"
       layout="wide"
       title="Views"
-      back={() => back()}
-      // A list of its own: Back on a phone; on a desktop or an iPad only with the sidebar folded.
+      // On a phone Home's is a root (More opens it), a project's is pushed from its list. On a desktop or an iPad Back
+      // shows only with the sidebar folded.
+      back={phone() && !props.project ? undefined : () => back()}
       deskBack={listBack()}
       backLabel={placeLabel(backTarget() ?? { project: null, screen: { kind: "none" } }, liveNames)}
       // With no View yet the empty state holds New view: one way in, never two.

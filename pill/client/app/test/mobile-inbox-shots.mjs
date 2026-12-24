@@ -198,7 +198,7 @@ try {
         await asks();
         if (s.project) {
           await go(s.project);
-          await tryStep(`${tag} project`, () => app.until(`!!document.querySelector('.main.mbi .u-bar-back')`, 10_000));
+          await tryStep(`${tag} project`, () => app.until(`/\\/p\\/[^/]+\\/inbox/.test(location.hash) && !!document.querySelector('.main.mbi h1')`, 10_000));
           await scrollTop();
           await shot(`${tag}-4-project-inbox`);
         }

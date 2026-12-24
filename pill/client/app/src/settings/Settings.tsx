@@ -1120,7 +1120,7 @@ export function SettingsAreaList(props: { at: string[]; go: GoTo; leave: () => v
     <Show
       when={!phone()}
       fallback={
-        <Page title="Settings" layout="reading" class="us-page us-root" back={shownPreviousPlace() ? () => void goBack() : undefined} backLabel={shownPreviousPlace() ? placeLabel(shownPreviousPlace()!, liveNames) : undefined}>
+        <Page title="Settings" layout="reading" class="us-page us-root">
           {search}
           <Show when={!q().trim()} fallback={found()}>
             <For each={["Workspace", "System"] as const}>

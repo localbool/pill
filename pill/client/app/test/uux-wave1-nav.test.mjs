@@ -204,7 +204,10 @@ test("S3: the dock stays under a pushed screen and steps aside for a focused flo
   assert.equal(isRoot(P(null, { kind: "none" })), true);
   assert.equal(isRoot(P(null, { kind: "needs" })), true);
   assert.equal(isRoot(P(null, { kind: "needs", ask: "a" })), false);
+  assert.equal(isRoot(P(null, { kind: "needs", notice: "n" })), false, "a notice is pushed from the Inbox, as an ask is");
   assert.equal(isRoot(P("prj_a", { kind: "agent-discussions" })), false, "a pushed step: Back returns to the project");
+  // What More opens is a root; the same screen of a project's is a row of its list, pushed from it (#62368).
+  for (const kind of ["overview", "runs", "views"]) assert.deepEqual([isRoot(P(null, { kind })), isRoot(P("prj_a", { kind }))], [true, false], kind);
   assert.deepEqual(homeOf(P("prj_a", { kind: "outcome", id: "o" })), P("prj_a", { kind: "none" }), "Home from inside a project goes up to its list");
   assert.equal(dockShown(P("prj_a", { kind: "outcome", id: "other" })), true, "Other keeps the dock, as an outcome does");
   assert.equal(isRoot(P("prj_a", { kind: "outcome", id: "other" })), false, "Other is a pushed step of its project");

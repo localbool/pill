@@ -82,18 +82,21 @@ export function dockState(p: Place, drawer: boolean): { shown: boolean; tab: Doc
   return { shown: dockShown(p), tab: dockTab(p) };
 }
 
-/** A root: a screen whose name stands on the page's edge in the bar, with no Back (Home, a project, and the lists the dock and More open). */
+/**
+ * A root of the phone: a screen whose name stands on the page's edge in the bar, with no Back and nothing behind it
+ * (`route.ts`): Home, a project's list, the Inbox (Home's or a project's), and what the More sheet opens. A project's
+ * own overview, routines, wiki and views are pushed from its list: each has Back.
+ */
 export function isRoot(p: Place): boolean {
   const s = p.screen;
   if (s.kind === "none") return true;
-  // An ask, and Inbox History, are pushed from the Inbox: each has Back.
-  if (s.kind === "needs") return !s.ask && !inboxHistoryActive(s);
-  if (s.kind === "runs") return !s.id;
-  if (s.kind === "files") return !s.path;
+  // An ask, a notice, and Inbox History, are pushed from the Inbox: each has Back.
+  if (s.kind === "needs") return !s.ask && !s.notice && !inboxHistoryActive(s);
+  if (s.kind === "runs") return !p.project && !s.id;
+  if (s.kind === "files") return !s.path && !s.view && !s.note;
+  if (s.kind === "overview" || s.kind === "views") return !p.project;
   // The Terminal is one workspace whatever session it shows: its sessions are tabs, never pushed screens.
   if (s.kind === "terminal") return true;
-  // A contact's wiki is opened from the contact's page: never a root, it has Back.
-  if (s.kind === "wiki") return !s.contact && !s.slug && s.folder === undefined;
   // A plugin's page, Attach, Create and a channel's wizard are pages under Channels (`sel`), never a root; an older
   // plugin address is moved onto them before it is shown.
   if (s.kind === "assistant") return !s.sel && !s.add && !s.plugins;

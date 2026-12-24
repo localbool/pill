@@ -683,11 +683,21 @@ export function canGoForwardHistory(): boolean {
   return entryAt(cursor + 1) !== undefined;
 }
 /**
+ * Whether the screen shown is a root of the phone (`isRoot`: Home, a project's list, the Inbox, what More opens): no Back
+ * leaves it, whatever the stack holds (one built on a desktop's window since narrowed), nor while a step to it is still
+ * landing. Read from the address last put up (`shown`): a place set a moment ago may not be read back yet.
+ */
+function atPhoneRoot(): boolean {
+  place();
+  return phone() && isRoot(parse(shown));
+}
+/**
  * Back to the screen this one was opened from (the browser's own Back), or, with none behind it in this session (an
  * address opened from outside, a notification, a reload), up to `fallback` or the screen above (`parentOf`), written over
- * this screen's entry so the two never loop. False when there is neither.
+ * this screen's entry so the two never loop. False when there is neither, and on a phone's root.
  */
 export function goBack(fallback?: Place | null): boolean {
+  if (atPhoneRoot()) return false;
   // A step already on its way: the entry read now is the one it leaves, so a second step would go twice back.
   if (stepping) return true;
   if (cursor > base) return step(-1), true;
@@ -713,8 +723,11 @@ export function closeTo(target: Place, owns: (p: Place) => boolean): void {
   if (overFlow(k, next)) return guarded(next, shownPlace(), () => closeOverFlow(target, owns));
   goUp(target, Math.max(k, 1));
 }
-/** Whether a close steps back over a flow of `k` entries onto its first, `target` written over it (`closeOverFlow`). */
-const overFlow = (k: number, next: Place): boolean => k >= 2 && entryAt(cursor - k) !== write(next);
+/**
+ * Whether a close steps back over a flow of `k` entries onto its first, `target` written over it (`closeOverFlow`). Never
+ * to a phone's root, which goes back to the stack's first (`toRoot`).
+ */
+const overFlow = (k: number, next: Place): boolean => k >= 2 && !(phone() && isRoot(next)) && entryAt(cursor - k) !== write(next);
 /**
  * `closeTo` over a flow, once the screen shown may be left: back to the flow's first entry in one step and `target`
  * written over it, so none of the flow stays behind to reopen. The place goes straight to `target` (the screens stepped
@@ -902,14 +915,15 @@ export function upOf(p: Place): Place | null {
 }
 
 /**
- * What the app's one Back does from here, not yet done; null when there is nowhere to go back to (the phone's root list
- * on screen, Home, a root the dock opens). In order: a step already on its way takes it (none is asked twice);
+ * What the app's one Back does from here, not yet done; null when there is nowhere to go back to (Home; on a phone, any
+ * root the dock or More opens, whatever is behind it). In order: a step already on its way takes it (none is asked twice);
  * nothing with the phone's drawer on screen (a root: never the hidden history behind it);
  * back to the screen this one was opened from in this session (the browser's own entry); up to the screen above
  * (`parentOf`, written over the screen's own entry so the two never loop); on a phone, out of a screen no list holds to
  * its project's or Home's list, written over too.
  */
 function backMove(): (() => void) | null {
+  if (atPhoneRoot()) return null;
   if (stepping) return () => {};
   if (phone() && drawer()) return null;
   if (cursor > base) return () => step(-1);
@@ -922,11 +936,12 @@ function backMove(): (() => void) | null {
 
 /**
  * Where the app's one Back (`back`) lands from here, not yet gone to: the screen behind in this session, else the one
- * above, else (on a phone) the project's or Home's list. Null when Back goes to no screen: the
- * phone's drawer is on screen, a step is already on its way, or there is nowhere to go.
+ * above, else (on a phone) the project's or Home's list. Null when Back goes to no screen: a phone's root or its
+ * drawer is on screen, a step is already on its way, or there is nowhere to go.
  */
 export function backTarget(): Place | null {
   navTick();
+  if (atPhoneRoot()) return null;
   if (stepping) return null;
   if (phone() && drawer()) return null;
   if (cursor > base) return previousPlace();
@@ -1053,7 +1068,8 @@ function navigated(from: Place, to: Place, { at = cursor, ...how }: { step?: num
 /** `then`: the address written over the entry the step lands on (`closeTo` stepping back over a flow onto its first). */
 /** `kept`: `then` is that same entry's own address said better (`replacePlace`): a jump's entry stays one. */
 /** `on`: the absolute index of the entry it lands on. */
-let stepping: { to: string; timer: ReturnType<typeof setTimeout>; left: boolean; then?: string; kept?: boolean; by?: number; on?: number } | null = null;
+/** `reset`: a phone's root on its way to the stack's first entry (`toRoot`): `then` is the whole stack once it lands. */
+let stepping: { to: string; timer: ReturnType<typeof setTimeout>; left: boolean; then?: string; kept?: boolean; by?: number; on?: number; reset?: boolean } | null = null;
 let waiting: Array<[Place, GoOpts | undefined]> = [];
 /** Whether a step through the history is on its way: the address (never the place) still reads as it was. */
 export function stepInFlight(): boolean {
@@ -1076,13 +1092,17 @@ function landed(): void {
   }
   if (!stepping) return;
   clearTimeout(stepping.timer);
-  const { to, then, kept, left } = stepping;
+  const { to, then, kept, left, reset } = stepping;
   stepping = null;
-  // Landed on the flow's first entry: it becomes the screen already shown, written over where it stands.
   if (then !== undefined && norm(location.hash) === to) {
-    entries[cursor - base] = then;
-    if (!kept) jumped.delete(cursor);
-    history.replaceState(stamp(then), "", then);
+    // On the stack's first entry: a phone's root is written over it, and is all the stack holds.
+    if (reset) onlyEntry(then);
+    else {
+      // Landed on the flow's first entry: it becomes the screen already shown, written over where it stands.
+      entries[cursor - base] = then;
+      if (!kept) jumped.delete(cursor);
+      history.replaceState(stamp(then), "", then);
+    }
   }
   // Its screen was up before it landed (`shownEntry`): what is behind it is read from the cursor again.
   if (left) told();
@@ -1133,12 +1153,42 @@ function stepBy(by: number, left = false): void {
  * leaves the history where it stood, so the cursor goes back there too: the next move is made from the entry it is on.
  */
 function lapsed(): void {
+  if (stepping?.reset) {
+    // A root is all there is wherever the history stands. Landing after all, it is told by the entry it lands on (`late`).
+    late = stepping.on!;
+    freshStack(stepping.then!);
+    return landed();
+  }
   const s = ours();
   if (s && s.pillIdx !== cursor && s.pillIdx >= base && s.pillIdx < base + entries.length) {
     cursor = s.pillIdx;
     told();
   }
   landed();
+}
+/** The entry a root's step (`toRoot`) taken as dropped was going to: the screen shown is written over it, should it land yet. */
+let late: number | null = null;
+/** The stack made of `at` alone, written over its first entry, which the browser stands on. */
+function onlyEntry(at: string): void {
+  entries = [at];
+  jumped.clear();
+  history.replaceState(stamp(at), "", at);
+}
+/**
+ * A phone's root is all its stack holds: `at`, put up already, is written over the shown entry when that is the stack's
+ * first, else over the first once the browser is back on it, so nothing is left behind a root, for the app's Back or the
+ * browser's own (Safari's edge swipe in a tab). A move asked before it lands waits for it (`goNow`).
+ */
+function toRoot(at: string): void {
+  if (cursor === base) {
+    onlyEntry(at);
+    return told();
+  }
+  const by = base - cursor;
+  stepping = { to: entryAt(base)!, timer: setTimeout(lapsed, 1500), left: true, then: at, by, on: base, reset: true };
+  cursor = base;
+  told();
+  history.go(by);
 }
 /**
  * Where the cursor stood before the browser's own traversal (its Back or Forward, an edge swipe, Android's Back, an
@@ -1264,6 +1314,12 @@ function applyLocation(pop: boolean, e?: Event): void {
   let was: number;
   let appStep: boolean;
   const before = cursor;
+  if (pop && late !== null && !stepping && !restoring && ours()?.pillIdx === late) {
+    // A root's step taken as dropped (`lapsed`) lands after all, on a screen left long since: the one shown is kept.
+    late = null;
+    freshStack(shown);
+    return told();
+  }
   if (pop) {
     // Stamped before anything is put up: a screen drawn by this step (Usage) reads it as it mounts.
     traversedAt = Date.now();
@@ -1295,6 +1351,13 @@ function applyLocation(pop: boolean, e?: Event): void {
   }
   const next = parse(location.hash);
   synced();
+  if (stepping?.reset) {
+    // On its way to a phone's root, up already: only the stack's first entry ends it. A traversal of the browser's own
+    // that lands first is gone past.
+    uaTransition = false;
+    if (cursor === base && norm(location.hash) === stepping.to) landed();
+    return;
+  }
   if (restoring) {
     if (entryAt(restoring.home) !== shown) {
       // The stack was let go (an address typed): there is no entry to go back to.
@@ -1714,6 +1777,8 @@ function leaving(next: Place, moved: boolean, from = cursor, onto: number | null
  * place (the next ask, another Assistant tab) or a choice that only narrows what one screen shows (a range). A
  * `replace` onto the very screen behind (a close back to where it was opened from) steps back to it instead, so the
  * stack never holds the same screen twice in a row. A screen's own Back goes through `goBack`, never `go` to its parent.
+ * On a phone a root (`isRoot`: what the dock, the rail and More open) starts the stack again: the screens opened from it
+ * go back to it, and there Back stops (`toRoot`).
  */
 export type GoOpts = {
   replace?: boolean;
@@ -1753,7 +1818,7 @@ function goNow(to: Place, opts?: GoOpts, behind = 1): void {
     // A step is in flight: to where it goes, the place alone (the step writes the address); anywhere else, once it
     // lands, from the entry it lands on.
     const next = moved(to);
-    if (write(next) === stepping.to) {
+    if (write(next) === stepping.to && !stepping.reset) {
       // The step's own hashchange will find the place already there and do nothing: what a move puts away, now.
       // Left once for where the step goes: by the move that started it, else now (its hashchange finds it there).
       const first = !stepping.left;
@@ -1774,8 +1839,10 @@ function goNow(to: Place, opts?: GoOpts, behind = 1): void {
   // settles a set later), and the address is what the history entry holds.
   const from = write(parse(location.hash));
   const at = write(next);
+  // A root of the phone has nothing behind it: opened from anywhere, it is all the stack holds (`toRoot`).
+  const root = phone() && isRoot(next);
   // A replace onto the screen `behind` entries back (the one behind, or past a flow `closeTo` closes) steps back to it.
-  const onto = at !== from && !!opts?.replace && cursor - behind >= base && entryAt(cursor - behind) === at;
+  const onto = at !== from && !!opts?.replace && cursor - behind >= base && entryAt(cursor - behind) === at && (!root || cursor - behind === base);
   leaving(next, at !== from, cursor, onto ? cursor - behind : null);
   if (next.screen.kind === "thread") {
     marks.asked = performance.now();
@@ -1790,6 +1857,7 @@ function goNow(to: Place, opts?: GoOpts, behind = 1): void {
   }
   show(next);
   if (onto) return void stepBy(-behind, true);
+  if (root) return toRoot(at);
   if (at !== from && !opts?.replace) pushed(at, opts?.via === "jump");
   else {
     // The same address again, or a screen that becomes another in place: the entry is written over, where it stands.
@@ -1839,6 +1907,7 @@ export function replacePlace(to: Place): void {
     stepping.then = at;
     return void told();
   }
+  if (phone() && isRoot(next)) return toRoot(at);
   entries[cursor - base] = at;
   history.replaceState(stamp(at), "", at);
   told();

@@ -121,6 +121,8 @@
 /* On a phone the page itself scrolls, up and down alone. Everything in it fits (overview-overflow.test.mjs measures it
    unclipped); this keeps a finger from ever dragging it sideways. */
 .bd .app.r27.phn>.main.pjo{overflow-x:hidden}
+/* Home's overview is a root of the phone, with no Back: its name starts on the page's edge, as every root's does. */
+.bd .app.r27.phn>.main.pjo>.pgh.wrh>h1.tt.who:first-child{margin-inline-start:var(--phx)}
 
 /* Home: the same parts over the threads, in the one scroller, on the threads' own column. */
 .ht-gl{margin-block-end:12px}

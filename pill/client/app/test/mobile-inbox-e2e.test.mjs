@@ -100,15 +100,14 @@ test("the phone's Inbox: the pane on the screen's gutters, times on one edge, ta
 
     step("at Home, a root screen: the bar's title and the Dock where Usage (another root screen) has them");
     const rootBox = `(() => { const main = document.querySelector('.main'), dock = document.querySelector('.u-dock'), r = (e) => e.getBoundingClientRect(); return { title: Math.round(r(main.querySelector('h1')).left), gap: dock ? Math.round(r(dock).top - r(main).bottom) : null }; })()`;
-    // Opened from outside (an address of its own: a stack of one), Home's Inbox has no Back; with a screen behind it this
-    // session it says where Back goes (#45371).
+    // A root (#62368): no Back, opened from outside (an address of its own) or with screens opened before it this session.
     await app.run(`(location.hash = "#/inbox", true)`);
     await app.until(`!!document.querySelector('.main.mbi h1') && !document.querySelector('.main.mbi .u-bar-back')`, 10_000);
     const inbox = await app.run(rootBox);
     await go(app, p, { kind: "none" });
     await go(app, null);
-    await app.until(`!!document.querySelector('.main.mbi .u-bar-back')`, 10_000);
-    assert.match(await app.run(`document.querySelector('.main.mbi .u-bar-back').getAttribute('aria-label')`), /^Back to /);
+    await app.until(`location.hash === '#/inbox' && !!document.querySelector('.main.mbi h1')`, 10_000);
+    assert.equal(await app.run(`!!document.querySelector('.main.mbi .u-bar-back')`), false);
     await go(app, null, { kind: "usage" });
     await app.until(`!!document.querySelector('.main.uu-host h1')`, 10_000);
     const usage = await app.run(rootBox);
@@ -117,7 +116,7 @@ test("the phone's Inbox: the pane on the screen's gutters, times on one edge, ta
     await go(app, p);
     await app.until(`!!document.querySelector('.main.mbi #mbi-tab-notices')`, 10_000);
 
-    step("pushed: the name and its scope from the start, History's clock alone at the end; the tab's own action on the tabs' line");
+    step("in a project, a root too: the name and its scope from the start, History's clock alone at the end; the tab's own action on the tabs' line");
     const HEAD = `(() => {
       const main = document.querySelector('.main.mbi'), r = (e) => { const b = e.getBoundingClientRect(); return { l: b.left, r: b.right, t: b.top, b: b.bottom, w: b.width, h: b.height }; };
       const h1 = main.querySelector('h1'), range = document.createRange(); range.selectNodeContents(h1);
@@ -146,11 +145,11 @@ test("the phone's Inbox: the pane on the screen's gutters, times on one edge, ta
     await app.send("Emulation.setDeviceMetricsOverride", PHONE);
     await app.run(`(document.querySelector('#mbi-tab-asks').click(), true)`);
 
-    step("with no History press (a hub that does not offer it), the bar stands as it did: its height, Back and the name");
+    step("with no History press (a hub that does not offer it), the bar stands as it did: its height and the name");
     // Taken out and put back in one go, so the page never draws without it.
     const bars = await app.run(`(() => {
       const bar = document.querySelector('.main.mbi .u-bar'), clock = bar.querySelector('.mbi-hist'), at = clock.parentNode, next = clock.nextSibling;
-      const now = () => { const g = document.createRange(); g.selectNodeContents(bar.querySelector('h1')); const n = g.getBoundingClientRect(), k = bar.querySelector('.u-bar-back').getBoundingClientRect(); return [bar.getBoundingClientRect().height, n.left, n.right, n.top, k.left, k.top].map(Math.round); };
+      const now = () => { const g = document.createRange(); g.selectNodeContents(bar.querySelector('h1')); const n = g.getBoundingClientRect(); return [bar.getBoundingClientRect().height, n.left, n.right, n.top].map(Math.round); };
       const withIt = now(); clock.remove(); const without = now(); at.insertBefore(clock, next);
       return { withIt, without, back: bar.contains(clock) };
     })()`);

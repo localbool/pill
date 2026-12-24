@@ -290,7 +290,7 @@ test("a contact's wiki is the Assistant's: More in the dock, Assistant in the si
   assert.equal(D.dockTab(contactWiki), "more");
   assert.equal(D.isRoot(contactWiki), false, "it has Back, to the contact's page");
   assert.equal(D.dockTab({ project: "prj_a", screen: { kind: "wiki" } }), "home", "a project's wiki is its project's");
-  assert.equal(D.isRoot({ project: "prj_a", screen: { kind: "wiki" } }), true);
+  assert.equal(D.isRoot({ project: "prj_a", screen: { kind: "wiki" } }), false, "pushed from its project's list: it has Back (#62368)");
   const side = source("shell/Sidebar.tsx");
   assert.match(side, /name="Assistant"[^\n]*place\(\)\.screen\.kind === "wiki" && !!\(place\(\)\.screen as \{ contact\?: string \}\)\.contact/);
   assert.match(side, /name="Wiki"[^\n]*current=\{place\(\)\.screen\.kind === "wiki" && !\(place\(\)\.screen as \{ contact\?: string \}\)\.contact(?: && !openWikiPin\([^\n]*?\))?\}/);

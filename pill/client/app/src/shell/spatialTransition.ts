@@ -553,6 +553,8 @@ export function playPhoneTransition(dir: NavDir, app: HTMLElement | null | undef
   // The screen left, read before the move draws the next one. A move cut short is let go of first, once it has said how
   // far over the window its sheet stood (1 where nothing moved): everything is then read, and pictured, at rest.
   const leaving = visibleKids(app, PANE_SEL)[0] ?? null;
+  // A pop slides a pane away: the phone's list is no pane, and nothing is under it.
+  if (dir === "pop" && !leaving) return cancelPhoneTransition();
   const p = running && dir === "pop" ? Math.max(0, Math.min(1, 1 - (sign * shiftOf(leaving)) / vw)) : 1;
   cancelPhoneTransition();
   const left = leaving ? [leaving] : app.classList.contains("side") ? visibleKids(app, LIST_SEL) : [];

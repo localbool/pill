@@ -526,14 +526,13 @@ test("the phone mounts MobileInbox; the desktop and the tablet keep the list as 
   assert.ok(!needs.includes('<header class="pgh">'), "no phone head in NeedsYou");
 });
 
-test("the phone's Inbox: a root bar at Home, Back in a project, two tabs, and no card, combined count or file preview", () => {
+test("the phone's Inbox: a root bar with no Back, at Home and in a project, two tabs, and no card, combined count or file preview", () => {
   // Its plain notice's sheet is the shared one (`NoticeDetailSheet`), the desktop's and the tablet's too.
   const src = code(read("asks/MobileInbox.tsx")) + code(read("asks/NoticeDetailSheet.tsx"));
   assert.match(code(read("asks/MobileInbox.tsx")), /import \{ Mark, NoticeDetailSheet, useNoticeFrom, useNoticePins \} from "\.\/NoticeDetailSheet";/);
-  // The kit's page: Back in a project's own Inbox or at Home when this session has history behind it, through the app's
-  // one Back (origin first, else the project when in one), never out to a drawer over a ghost address.
-  assert.match(src, /const hasBack = \(\) => !!props\.where \|\| canGoBackHistory\(\);/);
-  assert.match(src, /<Page title="Inbox" back=\{hasBack\(\) \? \(\) => void goBack\(props\.where \? projectHome\(\) : undefined\) : undefined\}/);
+  // The kit's page, a root the dock opens (#62368): no Back, never out to a drawer over a ghost address.
+  assert.match(src, /<Page title="Inbox" titleEnd=/);
+  assert.doesNotMatch(src, /goBack|backLabel/);
   assert.doesNotMatch(src, /setDrawer/);
   assert.ok(!/class="np/.test(src), "no combined count beside the title");
   // Owner (20 Dec 2026): a request row that gives no reason says no word, never "In the background" nor "Waiting on you".

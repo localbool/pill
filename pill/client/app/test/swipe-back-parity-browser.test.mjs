@@ -2,8 +2,8 @@
 // - P1-2: an edge swipe begun on a Pierre code view (its `[data-code]` scroller in an open shadow root, under a
 //   `data-scroll-x` host) is the view's own sideways scroll while scrolled away from its start, and Back at its start;
 // - P2-1: Usage keeps its grouping on a step back (the router stamps the step before it puts Usage up);
-// - gate item 3: the phone's root screens' Back (Home's Inbox, the Settings list) pressed, and an edge swipe from the
-//   phone's list, go back to the thread they were opened from.
+// - gate item 3, as #62368 has it: the phone's root screens (Home's Inbox, the Settings list, a project's list) opened
+//   from a thread have no Back, and an edge swipe on one goes nowhere (phone-root-back-browser.test.mjs has every root).
 //
 //   CHROME=… node --test test/swipe-back-parity-browser.test.mjs      (needs target/release/pill-hub)
 
@@ -119,37 +119,29 @@ test("P2-1: Usage keeps its grouping on a step back (Usage → Role → another 
   }
 });
 
-test("gate item 3: the phone's Home Inbox and Settings list Back, pressed, and an edge swipe from its list, go back to the thread", { skip }, async (t) => {
-  const { app, swipe, go } = await phoneApp(t);
+test("gate item 3: the phone's Home Inbox, Settings list and project's list, opened from a thread, have no Back, and an edge swipe stays", { skip }, async (ctx) => {
+  const { app, swipe, go } = await phoneApp(ctx);
   try {
     const project = app.world.projects[0];
     const t = rows(app.hub, "thread").find((x) => x.project === project && x.title && !x.parent && x.state !== "archived");
     assert.ok(t, "a thread of the project's");
     const thread = { project, screen: { kind: "thread", id: t.id } };
     const onThread = `location.hash.includes(${J(`/t/${t.id}`)}) && !!document.querySelector('.app.r27.phn:not(.side) > .th')`;
-    const back = (scope) => `[...document.querySelectorAll(${J(`${scope} .u-bar-back`)})].find((b) => b.checkVisibility())`;
-
-    // Home's Inbox, opened from the thread: its Back says the thread and goes back to it.
-    await go(thread, onThread);
-    await go({ project: null, screen: { kind: "needs" } }, `!!document.querySelector('.main.mbi h1') && !!(${back(".main.mbi")})`);
-    assert.match(await app.run(`(${back(".main.mbi")}).getAttribute('aria-label')`), /^Back to /);
-    await app.run(`(${back(".main.mbi")}).click()`);
-    await app.until(onThread, 5000);
-
-    // The Settings list, opened from the thread: the same.
-    await go({ project: null, screen: { kind: "settings-page" } }, `!!document.querySelector('.us-root') && !!(${back(".us-root")})`);
-    assert.match(await app.run(`(${back(".us-root")}).getAttribute('aria-label')`), /^Back to /);
-    await app.run(`(${back(".us-root")}).click()`);
-    await app.until(onThread, 5000);
-
-    // The project's list, opened from the thread: an edge swipe goes back to the thread, the pill saying it, and the
-    // list never drawn under a pane (it is the screen already).
-    await go({ project, screen: { kind: "none" } }, `!!document.querySelector('.app.r27.side > .col')`);
-    assert.equal(await app.run(`document.querySelectorAll('.app.r27 > .sh > .sh-back').length`), 0, "no Back left of the lockup (#53300): the swipe is the list's");
-    await swipe(6, 420, 200);
-    await app.until(onThread, 5000).catch(async (e) => {
-      throw new Error(`${e.message}: ${await app.run(`({ hash: location.hash, peek: document.querySelector('.app.r27')?.dataset.swbPeek ?? null })`)}`);
-    });
+    for (const [name, place, ready] of [
+      ["Home's Inbox", { project: null, screen: { kind: "needs" } }, `!!document.querySelector('.main.mbi h1')`],
+      ["the Settings list", { project: null, screen: { kind: "settings-page" } }, `!!document.querySelector('.us-root')`],
+      ["the project's list", { project, screen: { kind: "none" } }, `!!document.querySelector('.app.r27.side > .col')`],
+    ]) {
+      await go(thread, onThread);
+      await go(place, ready);
+      const hash = await app.run(`location.hash`);
+      const backs = await app.run(`[...document.querySelectorAll('.app.r27 [aria-label^="Back"]')].filter((b) => b.checkVisibility()).map((b) => b.getAttribute('aria-label'))`);
+      assert.deepEqual(backs, [], `${name}: no Back`);
+      await swipe(6, 420, 200);
+      await sleep(600);
+      const after = await app.run(`({ hash: location.hash, mark: !!document.querySelector('.u-swb:not([data-out])'), swb: document.querySelector('.app.r27')?.dataset.swbActive ?? null })`);
+      assert.deepEqual(after, { hash, mark: false, swb: null }, `${name}: an edge swipe stays`);
+    }
   } finally {
     await app.close();
   }

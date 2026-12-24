@@ -2,8 +2,8 @@
 // #55982), for looking at by eye (UI Quality Gate L2/L3), with the drawn state checked as each is taken:
 //   home[-in-app][-pinned]  Home's column: no built-in row, the pins alone when there are any; what stands under Home.
 //   more                    The More sheet: Overview first, seven rows of 44px or more, the whole sheet on the screen.
-//   overview                `#/overview` opened from that row, titled Overview: the dock marks More; its Back then returns to
-//                           Home, or to the project when More was opened inside one.
+//   overview                `#/overview` opened from that row, titled Overview: the dock marks More; a root, so no
+//                           Back (#62368), and the dock's Home goes to Home, whichever list More was opened over.
 //   project                 A project's own list: Overview is still its first row.
 //   project-overview        Opened from it: the dock marks Home.
 // Phone 390x844 and tablet 834x1194 (a finger), desktop 1440x900 (a mouse), Ink (dark) and Paper (light); the tablet and
@@ -94,13 +94,12 @@ for (const [device, width, height] of [["phone", 390, 844], ["tablet", 834, 1194
           await app.until(`location.hash === '#/overview' && !document.querySelector('.u-more .u-more-b')`, 5_000);
           check("overview: the dock marks More", (await app.run(TAB)) === "more", await app.run(TAB));
           await shot("overview");
-          const back = ".main .pgh button.ib";
-          const says = await app.run(`document.querySelector(${J(back)}).getAttribute('aria-label')`);
-          check("overview: Back says Home", says === "Back to Home", says);
+          const bar = await app.run(`(() => { const h = document.querySelector('.main .pgh'), r = document.createRange(); r.selectNodeContents(h.querySelector('#ho-t')); return { back: !!h.querySelector('button.ib'), left: Math.round(r.getBoundingClientRect().left) }; })()`);
+          check("overview: no Back, its title on the page's edge", !bar.back && bar.left === 16, bar);
           const title = await app.run(`document.querySelector('#ho-t').textContent.trim()`);
           check("overview: titled as its row", title === "Overview", title);
-          await click(back);
-          check("overview: Back returns to Home's list", (await app.run(`location.hash.replace(/^#\\/?$/, '') === '' && !!document.querySelector('.col .pjn')`)) && (await app.run(TAB)) === "home", await app.run(`[location.hash, ${TAB}]`));
+          await click(".u-dock-b[data-tab=home]");
+          check("overview: the dock's Home goes to Home's list", (await app.run(`location.hash.replace(/^#\\/?$/, '') === '' && !!document.querySelector('.col .pjn')`)) && (await app.run(TAB)) === "home", await app.run(`[location.hash, ${TAB}]`));
         }
         await go({ project, screen: { kind: "none" } });
         const p = await app.run(COLUMN);
@@ -112,18 +111,17 @@ for (const [device, width, height] of [["phone", 390, 844], ["tablet", 834, 1194
           check("project: 25px from the title to the next words", Math.abs(p.words[1] - 25) <= 1, p.words);
           check("project-overview: the dock marks Home", (await app.run(TAB)) === "home" && (await app.run(`location.hash.endsWith('/overview')`)), await app.run(`[location.hash, ${TAB}]`));
           await shot("project-overview");
-          // More opened inside a project: its Overview is Home's, and Back returns to that project.
+          // More opened inside a project: its Overview is Home's, a root there too.
           await go({ project, screen: { kind: "none" } });
           await click(MORE);
           await app.until(`!!document.querySelector('.u-more .u-more-health')`, 5_000);
           await click(".u-more .u-more-b");
           await app.until(`location.hash === '#/overview' && !document.querySelector('.u-more .u-more-b')`, 5_000);
-          const name = p.title;
-          const from = await app.run(`document.querySelector('.main .pgh button.ib').getAttribute('aria-label')`);
-          check("overview from a project: Back says the project", from === `Back to ${name}`, from);
-          await click(".main .pgh button.ib");
+          const from = await app.run(`!!document.querySelector('.main .pgh button.ib')`);
+          check("overview from a project: no Back", !from, from);
+          await click(".u-dock-b[data-tab=home]");
           const landed = await app.run(`[location.hash, document.querySelector('.col .pjn')?.textContent.trim() ?? null, ${TAB}]`);
-          check("overview from a project: Back returns to it", landed[0] === `#/p/${project}/` && landed[1] === name && landed[2] === "home", landed);
+          check("overview from a project: the dock's Home goes to Home", landed[0] === "#/" && landed[1] === "Home" && landed[2] === "home", landed);
         }
       }
     }

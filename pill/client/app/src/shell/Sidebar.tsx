@@ -145,7 +145,7 @@ export function Header(): JSX.Element {
       {/* The phone's drawer says the sync across from the lockup; offline, a row of its own under it (#19262). */}
       <SyncChromeStatus at="side" />
       {/* Back through this session's screens, on a desktop and an iPad: drawn only with somewhere to go, and saying where.
-          Forward is the keyboard's and the browser's. Never on a phone (#53300): its list goes back by the edge swipe. */}
+          Forward is the keyboard's and the browser's. Never on a phone (#53300): its list is a root (`route.ts`). */}
       <Show when={!phone() && canGoBackHistory()}>
         <SidebarBack focusTo={focusTo} />
       </Show>

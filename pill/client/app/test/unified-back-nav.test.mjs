@@ -777,15 +777,9 @@ test("#45371 + #53300: a peek says only whether the list is drawn under the pane
   for (const f of ["shell/swipePeek.ts", "route.ts"]) assert.doesNotMatch(source(f), /peekBehind|placeBehindBack/, f);
 });
 
-test("#45371: the phone's root screens have Back with a screen behind them: Home's Inbox, Settings; the list none (#53300)", () => {
-  const inbox = source("asks/MobileInbox.tsx");
-  assert.match(inbox, /const hasBack = \(\) => !!props\.where \|\| canGoBackHistory\(\);/);
-  assert.match(inbox, /<Page title="Inbox" back=\{hasBack\(\) \? \(\) => void goBack\(props\.where \? projectHome\(\) : undefined\) : undefined\} backLabel=\{hasBack\(\) \? placeLabel\(previousPlace\(\) \?\? projectHome\(\), liveNames\) : undefined\}/);
-  const settings = source("settings/Settings.tsx");
-  assert.match(settings, /<Page title="Settings" layout="reading" class="us-page us-root" back=\{shownPreviousPlace\(\) \? \(\) => void goBack\(\) : undefined\} backLabel=\{shownPreviousPlace\(\) \? placeLabel\(shownPreviousPlace\(\)!, liveNames\) : undefined\}>/);
+test("#62368: the phone's root screens draw no Back (phone-root-back.test.mjs); a pushed page's is drawn on a phone always", () => {
   assert.match(source("kit/Page.tsx"), /const showBack = \(\) => props\.back !== undefined && \(phone\(\) \|\| !!props\.deskBack\);/, "the phone draws a page's Back; a desktop only its deskBack");
-  const css = source("design/sidebar-ux.css");
-  assert.match(css, /\.bd \.app\.r27\.phn\.dock>\.sh>\.tn\{display:none\}/, "the dock hides Search and New");
+  assert.match(source("design/sidebar-ux.css"), /\.bd \.app\.r27\.phn\.dock>\.sh>\.tn\{display:none\}/, "the dock hides Search and New");
 });
 
 // ------------------------------------------------------------------ 8. Step 4 (Review 1 P2-1 … P2-6, M1, M4–M6)
@@ -1586,15 +1580,21 @@ test("each move says the entry behind the screen left, the browser's own Forward
   R.go(list);
   assert.deepEqual(said(), [[home, null]]);
   R.go(TA);
-  assert.deepEqual(said(), [[l, home]], "a press");
+  assert.deepEqual(said(), [[l, null]], "a press: the list is a root, nothing behind it");
   R.back();
   assert.deepEqual(said(), [[a, l]], "the app's Back");
   R.goForward();
-  assert.deepEqual(said(), [[l, home]], "the app's Forward");
+  assert.deepEqual(said(), [[l, null]], "the app's Forward");
   history.go(-1);
   assert.deepEqual(said(), [[a, l]], "the browser's Back");
   history.go(1);
-  assert.deepEqual(said(), [[l, home]], "the browser's Forward: never the list itself");
+  assert.deepEqual(said(), [[l, null]], "the browser's Forward: never the list itself");
+  // Off a phone the list keeps the entry it was opened from.
+  const desk = await at_("#/");
+  desk.R.onNavTransition((_dir, from, _to, behind) => heard.push([desk.R.hashOf(from), behind && desk.R.hashOf(behind)]));
+  desk.R.go(list);
+  desk.R.go(TA);
+  assert.deepEqual(said(), [[home, null], [l, home]]);
 });
 
 test("RC3: the browser's Back, then the app's before that one's hashchange: the late event neither pulls the screen back nor ends the step", async () => {
