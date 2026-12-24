@@ -1924,15 +1924,31 @@ async fn utf16_text_is_inspected_and_diffed_as_text() {
         assert_eq!((&seen["kind"], &seen["encoding"]), (&json!("text"), &json!(encoding)), "{seen}");
         assert_eq!(seen["summary"], json!({ "line_count": 2, "lines": [{ "line": 1, "text": "started" }, { "line": 2, "text": "é 🎬" }], "truncated": false }));
         assert_eq!((&seen["byte_size"], &seen["sha256"]), (&json!(v1.len()), &json!(pill_proto::sha256_hex(&v1))));
+        // Sent back as `text` it would be saved as UTF-8: said, with the ways to keep it.
+        let warning = seen["warning"].as_str().unwrap_or_default();
+        assert!([encoding, "`text` as utf-8", "`file_path`", "`bytes_base64`"].iter().all(|said| warning.contains(said)), "{seen}");
 
         let r2 = w.commit_as_member(&log, &v2, &format!("{encoding}-v2"), Some(&r1), None).await;
         let diff = w.call(&writer, "deliverable_diff", json!({ "deliverable": log, "from_revision": r1, "to_revision": r2 })).await.unwrap();
         assert_eq!((&diff["kind"], &diff["lines"]["removed"], &diff["lines"]["added"]), (&json!("text"), &json!([{ "line": 2, "text": "é 🎬" }]), &json!([{ "line": 2, "text": "done" }])), "{diff}");
+
+        // Two that differ in a stray last byte alone read the same, and are not.
+        let [v3, v4] = (*b"ab").map(|stray| [&v2[..], &[stray]].concat());
+        let r3 = w.commit_as_member(&log, &v3, &format!("{encoding}-v3"), Some(&r2), None).await;
+        let r4 = w.commit_as_member(&log, &v4, &format!("{encoding}-v4"), Some(&r3), None).await;
+        let diff = w.call(&writer, "deliverable_diff", json!({ "deliverable": log, "from_revision": r3, "to_revision": r4 })).await.unwrap();
+        assert_eq!((&diff["summary"], &diff["from_size"], &diff["to_size"]), (&json!("No line changes; the bytes differ"), &json!(v3.len()), &json!(v4.len())), "{diff}");
+
+        // Saved again as UTF-8, as a commit of its `text` does.
+        let r5 = w.commit_as_member(&log, b"started\r\ndone\r\n", &format!("{encoding}-v5"), Some(&r4), None).await;
+        let diff = w.call(&writer, "deliverable_diff", json!({ "deliverable": log, "from_revision": r2, "to_revision": r5 })).await.unwrap();
+        assert_eq!((&diff["summary"], &diff["from_encoding"], &diff["to_encoding"]), (&json!(format!("No line changes; encoding changed from {encoding} to utf-8")), &json!(encoding), &json!("utf-8")), "{diff}");
     }
-    // UTF-8 says no encoding, as ever.
+    // UTF-8 says no encoding and warns of none, as ever: only that this
+    // thread cannot write the file.
     let (notes, _) = w.register("n.md", "text/markdown", "/work/n.md", Some(&writer), b"# Notes\n".to_vec()).await;
     let seen = w.call(&writer, "deliverable_inspect", json!({ "deliverable": notes })).await.unwrap();
-    assert!(seen["kind"] == "text" && seen.get("encoding").is_none(), "{seen}");
+    assert!(seen["kind"] == "text" && seen.get("encoding").is_none() && seen["warning"].is_string() && seen["warning"] == seen["write_note"], "{seen}");
     w.hub.stop().await;
 }
 

@@ -356,6 +356,13 @@ fn is_utf16_text(h: &[u8]) -> bool {
     controls * 100 <= chars
 }
 
+/// Whether a file starts with a UTF-16 byte order mark: all it takes to know
+/// that [`utf16_text`] reads nothing in one without. A mark alone does not
+/// make it text.
+pub fn has_utf16_mark(bytes: &[u8]) -> bool {
+    matches!(bytes, [0xFF, 0xFE, ..] | [0xFE, 0xFF, ..])
+}
+
 /// A whole file's text and its encoding (`utf-16le` or `utf-16be`), where
 /// [`sniff`] takes all of it for UTF-16 text: the byte order mark dropped, and
 /// a character cut off at its end read as U+FFFD. `None` for anything else,
@@ -985,6 +992,10 @@ mod tests {
                 assert_eq!(utf16_text(&bytes[..bytes.len() - cut]).unwrap().0, read, "{cut} cut off");
             }
             assert_eq!(utf16_text(&utf16("a\0b", unit)), None);
+            assert!([&bytes[..], &bytes[..2], &utf16("a\0b", unit)].iter().all(|marked| has_utf16_mark(marked)));
+        }
+        for unmarked in [&b""[..], b"\xFF", b"\xFE", b"\xFF\xFB\x90\x00", b"%PDF-1.7\n\xFF\xFE", b"\xEF\xBB\xBFmarked", b"a\0b\0"] {
+            assert!(!has_utf16_mark(unmarked) && utf16_text(unmarked).is_none(), "{unmarked:02x?}");
         }
         for bytes in [&b"plain"[..], b"\xEF\xBB\xBFmarked", b"", b"\xFF", &[0xFF, 0xFE, 0, 0, b'h', 0, 0, 0]] {
             assert_eq!(utf16_text(bytes), None, "{bytes:02x?}");

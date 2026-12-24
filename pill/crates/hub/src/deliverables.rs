@@ -2510,6 +2510,17 @@ impl Deliverables {
         heavy_on(&self.heavy, work).await
     }
 
+    /// A file's text and its encoding, as [`text_of`] tells them. Only one
+    /// with a UTF-16 mark waits for a permit, decoded on a blocking thread as
+    /// it may be up to [`BYTES_MOST`]: any other is known at once.
+    async fn read_text(&self, bytes: Vec<u8>) -> Result<Option<(String, &'static str)>, ToolError> {
+        match String::from_utf8(bytes) {
+            Ok(text) => Ok(Some((text, UTF_8))),
+            Err(not_utf8) if pill_files::sniff::has_utf16_mark(not_utf8.as_bytes()) => self.heavy(move || pill_files::sniff::utf16_text(not_utf8.as_bytes())).await,
+            Err(_) => Ok(None),
+        }
+    }
+
     /// One call of a tool by a thread: its answer as JSON text, or its
     /// refusal (as JSON text) and whether that is about its arguments.
     pub async fn call(&self, way: &WayIn, thread: &ThreadId, call: &str, tool: &str, args: Value) -> (String, Option<String>, bool) {
@@ -2927,18 +2938,14 @@ impl Deliverables {
                 warnings.push(format!("the image is {} bytes, over the {INLINE_IMAGE_BYTES_MOST} shown here: {smaller}save it to your folder with `deliverable_save`", shown.len()));
             }
         } else {
-            let read = match String::from_utf8(bytes) {
-                Ok(text) => Some((text, UTF_8)),
-                // Decoded on a blocking thread: it may be up to `BYTES_MOST`.
-                Err(not_utf8) => self.heavy(move || pill_files::sniff::utf16_text(not_utf8.as_bytes())).await?,
-            };
-            match read {
+            match self.read_text(bytes).await? {
                 Some((text, encoding)) => {
                     let lines: Vec<&str> = text.lines().collect();
                     answer["kind"] = json!("text");
                     // Said, as the file is not saved in what is shown here.
                     if encoding != UTF_8 {
                         answer["encoding"] = json!(encoding);
+                        warnings.push(format!("this file is saved in {encoding}, and `deliverable_commit` saves `text` as {UTF_8}: to keep its encoding, commit it by `file_path` or `bytes_base64`"));
                     }
                     answer["summary"] = json!({ "line_count": lines.len(), "lines": lines.iter().take(most).enumerate().map(|(i, line)| json!({ "line": i + 1, "text": line })).collect::<Vec<_>>(), "truncated": lines.len() > most });
                 }
@@ -4866,7 +4873,15 @@ fn compare(before: &[u8], after: &[u8], most: usize) -> Result<Value, ToolError>
     Ok(match (text_of(before), text_of(after)) {
         (Some((a, from)), Some((b, to))) if from == to => {
             let lines = line_diff(&a, &b, most);
-            json!({ "kind": "text", "summary": lines["summary"].clone(), "lines": lines })
+            let same_lines = ["removed", "added"].iter().all(|side| lines[side].as_array().is_some_and(Vec::is_empty));
+            // Bytes that decode to the same lines (a stray last byte reads as
+            // U+FFFD whatever it is): said, never "nothing changed".
+            if from != UTF_8 && same_lines && before != after {
+                let summary = format!("{}; the bytes differ", lines["summary"].as_str().unwrap_or_default());
+                json!({ "kind": "text", "summary": summary, "from_size": before.len(), "to_size": after.len(), "lines": lines })
+            } else {
+                json!({ "kind": "text", "summary": lines["summary"].clone(), "lines": lines })
+            }
         }
         // Saved in another encoding: said, as the lines alone may all be the
         // same. A UTF-8 mark is no line's change here.
@@ -6089,6 +6104,70 @@ mod tests {
             }
             // A mark alone makes no text of what follows it.
             assert_eq!(compare(&marked("a\0b", unit), &marked(a, unit), 50).unwrap()["kind"], "binary");
+        }
+    }
+
+    #[test]
+    fn a_change_of_encoding_is_said_whichever_way_it_goes() {
+        let marked = |text: &str, unit: fn(u16) -> [u8; 2]| -> Vec<u8> { std::iter::once(0xFEFF).chain(text.encode_utf16()).flat_map(unit).collect() };
+        let saved = |text: &str| [(text.as_bytes().to_vec(), "utf-8"), (marked(text, u16::to_le_bytes), "utf-16le"), (marked(text, u16::to_be_bytes), "utf-16be")];
+        let (a, b) = ("one\r\ndeux é\r\n三 🎬\r\n", "one\r\ntwo\r\n三 🎬\r\n");
+        for (before, from) in saved(a) {
+            for ((same, to), (edited, _)) in saved(a).into_iter().zip(saved(b)) {
+                if from == to {
+                    continue;
+                }
+                let diff = compare(&before, &same, 50).unwrap();
+                assert_eq!(diff["summary"], format!("No line changes; encoding changed from {from} to {to}"));
+                assert_eq!((&diff["kind"], &diff["from_encoding"], &diff["to_encoding"], &diff["lines"]["removed"], &diff["lines"]["added"]), (&json!("text"), &json!(from), &json!(to), &json!([]), &json!([])));
+                // With a line edited too: that line alone, and the encoding.
+                let diff = compare(&before, &edited, 50).unwrap();
+                assert_eq!(diff["summary"], format!("Lines changed from line 2: +1 −1; encoding changed from {from} to {to}"));
+                assert_eq!((&diff["from_encoding"], &diff["to_encoding"]), (&json!(from), &json!(to)));
+                assert_eq!((&diff["lines"]["removed"], &diff["lines"]["added"]), (&json!([{ "line": 2, "text": "deux é" }]), &json!([{ "line": 2, "text": "two" }])));
+            }
+        }
+    }
+
+    #[test]
+    fn utf16_bytes_that_differ_are_never_said_unchanged() {
+        for unit in [u16::to_le_bytes as fn(u16) -> [u8; 2], u16::to_be_bytes] {
+            let marked = |text: &str, stray: &[u8]| -> Vec<u8> { std::iter::once(0xFEFF).chain(text.encode_utf16()).flat_map(unit).chain(stray.iter().copied()).collect() };
+            // A stray last byte reads as U+FFFD, whichever it is; the ends of
+            // lines are no line's text.
+            for (before, after) in [(marked("one\ntwo", b"a"), marked("one\ntwo", b"b")), (marked("one\ntwo", b"a"), marked("one\ntwo\u{FFFD}", b"")), (marked("one\r\ntwo\r\n", b""), marked("one\ntwo\n", b""))] {
+                let diff = compare(&before, &after, 50).unwrap();
+                assert_eq!((&diff["kind"], &diff["summary"]), (&json!("text"), &json!("No line changes; the bytes differ")), "{diff}");
+                assert_eq!((&diff["from_size"], &diff["to_size"], &diff["lines"]["removed"], &diff["lines"]["added"]), (&json!(before.len()), &json!(after.len()), &json!([]), &json!([])));
+            }
+            // The same bytes, and a line that changed, are said as ever.
+            let same = marked("one\ntwo", b"a");
+            let diff = compare(&same, &same, 50).unwrap();
+            assert!(diff["summary"] == "No line changes" && diff.get("from_size").is_none(), "{diff}");
+            let diff = compare(&same, &marked("one\nthree", b"b"), 50).unwrap();
+            assert!(diff["summary"] == "Lines changed from line 2: +1 −1" && diff.get("from_size").is_none(), "{diff}");
+        }
+        // UTF-8 is as it was.
+        assert_eq!(compare(b"one\r\n", b"one\n", 50).unwrap()["summary"], "No line changes");
+    }
+
+    /// With every permit held, only a file with a UTF-16 mark waits for one.
+    #[tokio::test(start_paused = true)]
+    async fn only_a_utf16_mark_waits_for_a_heavy_permit() {
+        let engine = Deliverables::new(MemoryByteSource::new(), MemoryLeases::new());
+        let held = engine.heavy.clone().acquire_many_owned(HEAVY_MOST as u32).await.unwrap();
+        let soon = std::time::Duration::from_secs(5);
+        for binary in [&b"%PDF-1.7\n\xE2\xE3\xCF\xD3"[..], b"\xFF\xFB\x90\x00", b"\xFF", b"\xDE\xAD\xBE\xEF"] {
+            assert_eq!(tokio::time::timeout(soon, engine.read_text(binary.to_vec())).await.expect("no permit is waited for").unwrap(), None, "{binary:02x?}");
+        }
+        assert_eq!(tokio::time::timeout(soon, engine.read_text(b"text".to_vec())).await.expect("no permit is waited for").unwrap(), Some(("text".to_owned(), UTF_8)));
+        let marked = [&b"\xFF\xFEh\0i\0"[..], b"\xFE\xFF\0h\0i"];
+        for bytes in marked {
+            assert!(tokio::time::timeout(soon, engine.read_text(bytes.to_vec())).await.is_err(), "decoded without a permit: {bytes:02x?}");
+        }
+        drop(held);
+        for (bytes, encoding) in marked.into_iter().zip(["utf-16le", "utf-16be"]) {
+            assert_eq!(engine.read_text(bytes.to_vec()).await.unwrap(), Some(("hi".to_owned(), encoding)));
         }
     }
 
