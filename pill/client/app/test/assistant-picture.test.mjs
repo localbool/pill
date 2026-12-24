@@ -14,7 +14,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
-import { openApp } from "./browser.mjs";
+import { openAppWithRoom as openApp } from "./browser.mjs";
 import { IN_APP_CARD, J, choose, hubRows, photo, pictureFiles, wait, workspaceOf } from "./assistant-picture-lab.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");

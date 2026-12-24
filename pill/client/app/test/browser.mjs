@@ -767,6 +767,8 @@ export async function openApp({ quiet = false, long = 0, entries = 0, threads = 
       const untilOn = async (expression, ms = 10_000) => {
         const end = Date.now() + ms;
         for (;;) {
+          // As `until`'s: the browser went with the test.
+          signal?.throwIfAborted();
           const v = await runOn(expression).catch(() => null);
           if (v) return v;
           if (Date.now() > end) throw new Error(`not in time: ${expression}`);

@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { openApp } from "./browser.mjs";
+import { openAppWithRoom as openApp } from "./browser.mjs";
 import { parseHeaders, servedHeaders } from "../demo/pagesHeaders.mjs";
 import { cmd, rows } from "./deliverables-seed.mjs";
 

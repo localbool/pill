@@ -387,6 +387,24 @@ test("a real Chrome: the test's signal aborted while the page is waited for: ope
   await nothingLeft();
 });
 
+test("a real Chrome: the test's signal aborted while another page() waits: its until rejects then, not at the end of its 30 s", { skip: realChrome ? false : "CHROME is not set (sh pill/client/sync/bench/chrome.sh)", timeout: 60_000 }, async () => {
+  reset();
+  process.env.CHROME = realChrome;
+  process.env.LAUNCH_DEMO_SERVE = "1";
+  const ac = new AbortController();
+  const app = await openApp({ demoScript, signal: ac.signal });
+  const page = await app.page(`http://127.0.0.1:${app.port}/`);
+  assert.equal(await page.until("1 + 1"), 2);
+  const waits = assert.rejects(page.until("false", 30_000), /timed out as page\(\) waited/);
+  await new Promise((r) => setTimeout(r, 300));
+  const t0 = Date.now();
+  ac.abort(new Error("timed out as page() waited"));
+  await waits;
+  assert.ok(Date.now() - t0 < 10_000, `took ${Date.now() - t0} ms`);
+  await app.close();
+  await nothingLeft();
+});
+
 test("a real Chrome: the test's signal aborted at any point of the launch leaves nothing behind", { skip: realChrome ? false : "CHROME is not set (sh pill/client/sync/bench/chrome.sh)", timeout: 120_000 }, async () => {
   process.env.CHROME = realChrome;
   process.env.LAUNCH_DEMO_SERVE = "1";

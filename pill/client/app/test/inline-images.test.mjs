@@ -10,7 +10,7 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { load } from "./ts.mjs";
-import { openApp } from "./browser.mjs";
+import { openAppWithRoom as openApp } from "./browser.mjs";
 import { cmd, rows, seedTextDeliverable, uploadKept } from "./deliverables-seed.mjs";
 
 const R = await load("md/imageRef");

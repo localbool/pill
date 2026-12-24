@@ -7,7 +7,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { openApp } from "./browser.mjs";
+import { openAppWithRoom as openApp } from "./browser.mjs";
 import { pageDrawn } from "./pdf-page-drawn.mjs";
 
 const lastAgent = `[...document.querySelectorAll('.th .ag')].at(-1)`;

@@ -26,7 +26,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { openApp } from "./browser.mjs";
+import { openAppWithRoom as openApp } from "./browser.mjs";
 import { STUB, recordOf } from "./integrations-stand-in.mjs";
 import { signInSeeded } from "./integrations-signed-in.mjs";
 
