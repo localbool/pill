@@ -1473,6 +1473,9 @@ async function sharedSurfaceModule({ render = false } = {}) {
   stub(/import type \{ JSX \} from "@solidjs\/web";/, "");
   stub(/import \{ DeliverableView[^;]*;/, `const DeliverableView = ${render ? "(p) => ((globalThis.__surfaceView = p), null)" : "() => null"}; const targetKey = (t) => JSON.stringify(t);`);
   stub(/import \{[^}]*\} from "\.\.\/shell\/spatialTransition";/, "const ORIGIN_TTL_MS = 400; const collapseGhost = () => {}; const differs = () => false; const expandFrom = () => {}; const peekOriginElement = () => null; const shrinkTarget = () => null; const takeOriginEntry = () => null;");
+  // No file is carried here by a view transition or a finger (Wave N9e).
+  stub(/import \{ morphing \} from "\.\.\/shell\/morph";/, "const morphing = () => false;");
+  stub(/import \{ justLanded \} from "\.\.\/shell\/behind";/, "const justLanded = () => false;");
   stub(/import "\.\/sharedSurface\.css";/, "");
   // Each plain re-insert counted (`surfaceMoves.ts`), as the test reads it.
   stub(/import \{ noteSurfaceReparented \} from "\.\/surfaceMoves";/, "const noteSurfaceReparented = () => void (globalThis.__surfaceReparented = (globalThis.__surfaceReparented ?? 0) + 1);");

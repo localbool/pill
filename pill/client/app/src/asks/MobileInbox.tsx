@@ -36,8 +36,10 @@ import { CONNECT_ROW, SECRET_ROW, SHARE_ROW } from "./rowAnswer";
 import type { RowAnswer } from "./rowAnswer";
 import { noticeLead } from "./rowAnswer";
 import { SHOWN, clickStart, isFolded, pressCounts, queueIds, setFold, showWhole, shownWhole } from "./focusQueue";
-import { clearReviewQueue, isReviewQueueCompleted, reviewQueue, startReviewQueue } from "./reviewQueue";
+import { clearReviewQueue, isQueueActedOn, isReviewQueueCompleted, reviewQueue, startReviewQueue } from "./reviewQueue";
 import { ReviewQueueComplete } from "./ReviewQueueBar";
+import { AllClear } from "./AllClear";
+import { wasLast } from "./cleared";
 import { HistoryLink } from "./HistoryLink";
 import type { Group } from "./focusQueue";
 import { openAsk } from "./openAsk";
@@ -88,13 +90,17 @@ export interface MobileInboxProps {
   noticesBefore: number;
   /** Whether the notices have loaded: the first tab is picked only once they have. */
   noticesLoaded: boolean;
+  /** The last ask that waited here has just gone by the member's hand: All clear is said (`cleared.ts`). */
+  clear: boolean;
   /** The list's element, for the tick's 400ms guard (rows measured as they move). */
   listRef?: (el: HTMLDivElement) => void;
 }
 
 export function MobileInbox(props: MobileInboxProps): JSX.Element {
-  const askCount = () => props.groups.reduce((n, g) => n + g.asks.length, 0);
-  const counts = createMemo(() => tabCounts({ asks: askCount(), requests: props.requests.length, notices: props.notices.length }));
+  /** The asks that wait: one just answered in a Quick review may be listed for a moment more, and is counted nowhere. */
+  const waitIds = () => queueIds(props.groups).filter((id) => !isQueueActedOn(id));
+  const waits = () => waitIds().length;
+  const counts = createMemo(() => tabCounts({ asks: waits(), requests: props.requests.length, notices: props.notices.length }));
   // The tab it lands on: the member's pick in this scope; else, once the notices have loaded, Notices when no ask waits
   // and a notice does (kept, so Back from a notice comes back to it), and Asks otherwise. Picked once: a row answered
   // later never throws the member onto the other tab.
@@ -103,9 +109,12 @@ export function MobileInbox(props: MobileInboxProps): JSX.Element {
     const q = reviewQueue();
     return isReviewQueueCompleted() && q && q.project === (props.where ?? null) ? q : null;
   };
-  // Back from a cleared queue: the Asks tab, where its panel is, never moved to Notices by the landing below.
-  const [tab, setTab] = createSignal<InboxTab>(untrack(() => (cleared() ? "asks" : (pickedTab(props.where) ?? "asks"))), { ownedWrite: true });
-  let landed = untrack(() => pickedTab(props.where) !== null || !!cleared());
+  /** Nothing else on the Asks tab, nor a notice to look at: All clear has it to itself. */
+  const bare = () => waits() + props.requests.length + props.notices.length + props.snoozed.length + props.settled.length === 0;
+  // Back from a cleared queue, or from the last ask that waited: the Asks tab, where that is said, never moved to
+  // Notices by the landing below.
+  const [tab, setTab] = createSignal<InboxTab>(untrack(() => (cleared() || wasLast(props.where) ? "asks" : (pickedTab(props.where) ?? "asks"))), { ownedWrite: true });
+  let landed = untrack(() => pickedTab(props.where) !== null || !!cleared() || wasLast(props.where));
   createEffect(
     () => (props.noticesLoaded ? counts() : null),
     (c) => {
@@ -170,7 +179,7 @@ export function MobileInbox(props: MobileInboxProps): JSX.Element {
   const empty = () => (tab() === "asks" ? counts().asks === 0 && props.snoozed.length + props.settled.length === 0 : props.notices.length === 0);
 
   // ---- Review queue (`reviewQueue.ts`): the asks that wait, one at a time, from the Asks tab's head ----
-  const startQueue = () => void startReviewQueue(props.where, queueIds(props.groups));
+  const startQueue = () => void startReviewQueue(props.where, waitIds());
 
   // The bar holds what is the screen's alone: its name and its scope, and History's clock, a 44px press at the end. Always
   // there, on both tabs and with nothing in the Inbox. A tab's own action is at the end of the tabs.
@@ -204,7 +213,7 @@ export function MobileInbox(props: MobileInboxProps): JSX.Element {
               )}
             </For>
           </div>
-          <Show when={tab() === "asks" && askCount() > 0}>
+          <Show when={tab() === "asks" && waits() > 0}>
             <Btn kind="quiet" class="mbi-rq" onClick={startQueue}>
               Quick review
             </Btn>
@@ -233,8 +242,10 @@ export function MobileInbox(props: MobileInboxProps): JSX.Element {
                   answered={q().answered.length}
                   snoozed={q().snoozed.length}
                   dismissed={q().dismissed.length}
-                  waiting={askCount()}
+                  waiting={waits()}
                   notices={props.notices.length}
+                  remote={q().remote}
+                  alone={bare()}
                   onReview={startQueue}
                   onNotices={() => {
                     clearReviewQueue();
@@ -244,7 +255,10 @@ export function MobileInbox(props: MobileInboxProps): JSX.Element {
                 />
               )}
             </Show>
-            <Show when={counts().asks > 0} fallback={<Show when={!cleared()}><p class="mbi-nil">{emptyWords("asks", counts())}</p></Show>}>
+            <Show when={props.clear && !cleared()}>
+              <AllClear alone={bare()} />
+            </Show>
+            <Show when={waits() + props.requests.length > 0} fallback={<Show when={!cleared() && !props.clear}><p class="mbi-nil">{emptyWords("asks", counts())}</p></Show>}>
               <Show when={props.requests.length > 0}>
                 <section class="gp mbi-g" data-group="access" aria-labelledby="mbi-g-access">
                   <h2 class="mbi-h" id="mbi-g-access">

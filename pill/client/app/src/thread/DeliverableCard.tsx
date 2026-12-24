@@ -6,6 +6,7 @@
 // product in the head (`Google Sheets`), never over the crop; one never pulled into Pill has nothing to crop, so its
 // card is the head alone, one row that opens it.
 
+import { keepBehind } from "../shell/behind";
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import type { Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
@@ -139,6 +140,7 @@ const READ_MOST = 50;
 export function openDeliverable(thread: string, id: string, host?: () => number, compare = false, rev?: string): void {
   const roomy = !phone() && (host?.() ?? 1200) >= 900;
   if (roomy && !compare) return void openBeside(thread, { target: { kind: "deliverable", id }, ...(rev ? { rev } : {}) });
+  keepBehind(id);
   go({ project: place().project, screen: { kind: "deliverable", id, ...(compare ? { view: "compare" as const } : {}), ...(rev ? { rev } : {}) } });
 }
 

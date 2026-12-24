@@ -728,8 +728,8 @@ html[data-u-at="phone"] .uw-quiet {
 }
 .uw-done-h {
   display: flex;
-  align-items: flex-start;
-  gap: 12px;
+  align-items: center;
+  gap: 16px;
 }
 .uw-done-w {
   display: grid;

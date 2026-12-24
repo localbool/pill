@@ -72,6 +72,9 @@ import { KEEP_LIVE } from "./PinFrame";
 import { AskMoreMenu, Dismissed, isDismissingAsk, stateWord } from "./DismissAsk";
 import { askPopoutTarget, isPopoutWindow, offersPopout, openInNewWindow } from "../shell/popout";
 import { SnoozeMenu, snoozedUntil } from "../shell/settle";
+import { arriveFrom, handOff, handingOver } from "../kit/handoff";
+import { byHand } from "./byHand";
+import { leftAsk } from "./cleared";
 import { backToList, openAsk } from "./openAsk";
 import { clickStart, groupsOf, moved, nextAfter, openedFromList, pressCounts, pressTime, queueIds, rememberQueue, showToast, toastText } from "./focusQueue";
 import { aboutAsk } from "./askToast";
@@ -433,12 +436,15 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     // that waits, so the member is never stranded on it.
     const next = i < 0 ? (rqOn() && d > 0 ? nextReviewAsk(lastOrder, props.id, o) : null) : o[i + d];
     // A sibling stepped to in place: Back from it returns to the list, never through the asks stepped past.
-    if (next) return void openAsk(next, { replace: true });
+    if (next) {
+      handOff(rootEl, d > 0 ? "next" : "previous", { sideways: rqOn() });
+      return void openAsk(next, { replace: true });
+    }
     // Counted already, and kept on screen for the project its yes makes (`landIn`): the last one, Next ends the queue at
     // once, as it goes on to another from any other. Left, the project is no longer gone to (`setupPush.ts`).
     if (done) {
       completeReviewQueue();
-      backToList();
+      leaveLast("answered");
     }
   };
   const needs = () => ({ project: place().project, screen: { kind: "needs" as const } });
@@ -679,6 +685,17 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     return target();
   });
 
+  // The ask before it leaves as this one is first drawn, before it is painted (`kit/handoff.ts`).
+  let drawnOnce = false;
+  createEffect(
+    () => !!ask(),
+    (has) => {
+      if (!has || drawnOnce) return;
+      drawnOnce = true;
+      if (handingOver()) queueMicrotask(() => !gone && arriveFrom(rootEl));
+    },
+  );
+
   const hid = `akv-${props.id}-h`;
   // Opened, the ask's title takes the focus (once), with no ring: Tab starts inside the ask.
   let focused = false;
@@ -808,6 +825,17 @@ function AskOfRecord(props: { id: string }): JSX.Element {
   };
 
   /**
+   * No ask comes after this one: back to the list. Where it was the last that waited, the list says All clear
+   * (`cleared.ts`). A phone's own slide back shows the ask leaving; elsewhere it leaves by what was done to it.
+   */
+  // `gone`: asks that leave with it (the others of a thread just snoozed): they wait no more, though listed for a moment.
+  const leaveLast = (verb: QueueAction, gone: ReadonlySet<string> = new Set()) => {
+    leftAsk(where, order().filter((id) => id !== props.id && !gone.has(id) && !isQueueActedOn(id)).length);
+    if (!phone()) handOff(rootEl, verb);
+    backToList();
+  };
+
+  /**
    * After an answer taken whole, or sent at once and drawn ahead of the hub: the toast, and from the list's order the
    * next ask, or the list after the last. A part answered by its own controls (a secret saved) says so in the toast and
    * moves nothing (`stay`). Says what the toast was about and where the screen went: the next ask, the list (`null`),
@@ -854,8 +882,9 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     if (next) {
       // The ask that opens by itself waits before a press counts: it came under the pointer, not by the member's hand.
       moved([`ask:${next}`]);
+      handOff(rootEl, "answered");
       openAsk(next, { replace: true });
-    } else backToList();
+    } else leaveLast("answered");
     return { ...said, went: next ?? null };
   };
 
@@ -867,7 +896,8 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     if (!push || (await push.land()) || !onThisAsk()) return;
     if (rqSessionId === null || !isReviewQueueActive() || reviewQueue()?.id !== rqSessionId) return;
     rqAdvanced = false;
-    rqMoveOn(null);
+    // Counted as it was answered; it is that answer it leaves by.
+    rqMoveOn(null, undefined, "answered");
   };
 
   /**
@@ -905,8 +935,10 @@ function AskOfRecord(props: { id: string }): JSX.Element {
    * other asks of a thread just snoozed). Says where it went.
    */
   // `kind` null: the ask left with nothing done here to count (withdrawn by its asker, its thread snoozed elsewhere):
-  // the queue moves on all the same. Once per view: an ask never advances the queue or counts twice.
-  const rqMoveOn = (kind: QueueAction | null, gone: ReadonlySet<string> = new Set()): string | null => {
+  // the queue moves on all the same. Once per view: an ask never advances the queue or counts twice. `hand`: what the
+  // member did to it here; null when it left by itself, or by another's hand: nothing is shown leaving, and nothing was
+  // cleared (Quick review complete, never All clear).
+  const rqMoveOn = (kind: QueueAction | null, gone: ReadonlySet<string> = new Set(), hand: QueueAction | null = kind): string | null => {
     if (rqAdvanced) return null;
     rqAdvanced = true;
     if (kind) recordQueueAction(kind, props.id);
@@ -914,10 +946,12 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     if (next) {
       // It comes under the keys, not by the member's hand: a press waits a moment before it counts there.
       moved([`ask:${next}`]);
+      if (hand) handOff(rootEl, hand);
       openAsk(next, { replace: true });
     } else {
-      completeReviewQueue();
-      backToList();
+      completeReviewQueue({ remote: !hand });
+      if (hand) leaveLast(hand, gone);
+      else backToList();
     }
     return next;
   };
@@ -958,7 +992,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       if (isOpen && listed) return;
       const kind: QueueAction | null = st === "answered" ? "answered" : stateWord(untrack(ask)) === "Dismissed" ? "dismissed" : null;
       queueMicrotask(() => {
-        if (untrack(rqOn) && onThisAsk()) rqMoveOn(kind);
+        if (untrack(rqOn) && onThisAsk()) rqMoveOn(kind, undefined, byHand([props.id, untrack(threadId)]) ? kind : null);
       });
     },
   );
@@ -970,8 +1004,9 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     const next = nextAfter(lastOrder, props.id, new Set(order()));
     if (next) {
       moved([`ask:${next}`]);
+      handOff(rootEl, "dismissed");
       openAsk(next, { replace: true });
-    } else backToList();
+    } else leaveLast("dismissed");
   };
 
   /** Brings the first question missing an answer into view, its field or options focused, and says what is missing. */

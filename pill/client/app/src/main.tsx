@@ -103,6 +103,8 @@ import "./design/popout.css";
 import "./design/rtl-chevrons.css";
 // Capsules (src/craft), where the hub offers them.
 import "./design/craft.css";
+// The second wave of motion (N9e): an ask handed over, what locks in, a file carried or pulled away.
+import "./design/polish.css";
 // The app's small motion (Wave N9d, kit/motion.ts): after every sheet whose controls it moves.
 import "./design/motion.css";
 // Last: no focus outlines anywhere (it wins by `!important`, so later component sheets cannot bring one back).

@@ -1026,6 +1026,21 @@ export function liveWork(text, member) {
   ];
 }
 
+/** What the agent says in the review's two threads (demo/polish-review.mjs), by how the message to it begins. */
+const REVIEW_SAID = [
+  ["set the spring launch poster", [["Read brand-type.md", "read_file"], ["Read print-spec.md", "read_file"]], "Three sails over a low sun, with one line under them. It is set in our own type, so nothing else on the sheet has to say who it is from.\n\nThere are two prints: one at night, and one by day on paper white. I'd print the day one: it holds up from across a street. The launch brief goes with it."],
+  ["plan the spring launch", [["Read last-spring.md", "read_file"], ["Read partners.md", "read_file"]], "The launch comes in three steps:\n\n1. The early list hears the evening before\n2. The poster, the site and the store go up together at 09:00\n3. The two partners announce an hour later\n\nThree things in it are yours to decide, so I've asked."],
+];
+export function reviewSaid(text, member) {
+  const said = REVIEW_SAID.find(([start]) => String(text ?? "").trim().toLowerCase().startsWith(start));
+  if (!said) return null;
+  return [
+    { block: "m", entry: { kind: "message", from: { kind: "member", member }, text: String(text) } },
+    ...said[1].map(([label, tool_id], i) => ({ block: `r${i}`, wait_ms: 100, entry: { kind: "action", label, state: "done", category: "read", tool_id } })),
+    { block: "w", wait_ms: 100, entry: { kind: "text", text: said[2] } },
+  ];
+}
+
 /** The message that asks for a turn told in the action language (AN-3), word for word (`actionLanguageWork`). */
 export const ACTION_LANGUAGE_ASK = "show me the action language";
 

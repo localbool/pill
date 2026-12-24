@@ -7,6 +7,7 @@ import { createEffect } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { TOAST_HOST } from "../kit/Toast";
 import { composing } from "../shell/inlineRename";
+import { pullAway } from "../kit/pullAway";
 
 /**
  * What stays live beside a modal, as `Sheet` keeps it (`persistentElements`): the toasts, the app's announcer (with the
@@ -39,7 +40,8 @@ export function inertAround(el: HTMLElement): () => void {
   };
 }
 
-export function PinFrame(props: { placement: string; onEscape: () => void; children: JSX.Element }): JSX.Element {
+/** `unsaved` and `steps`: the file's unsaved work and its close steps, for a file a finger pulls away (`onEscape` runs them itself). */
+export function PinFrame(props: { placement: string; onEscape: () => void; unsaved?: () => boolean; steps?: () => Promise<boolean>; children: JSX.Element }): JSX.Element {
   let box: HTMLDivElement | undefined;
   const over = () => props.placement !== "panel" && props.placement !== "inline";
   createEffect(over, (on) => {
@@ -68,6 +70,27 @@ export function PinFrame(props: { placement: string; onEscape: () => void; child
       document.removeEventListener("keydown", onKey);
       undo();
     };
+  });
+  // Over the window in place (a file an ask or a notice brings; the Deliverable Overlay has its own): a finger pulls it
+  // away as Escape puts it back, the ask or the notice under it seen as it goes.
+  createEffect(over, (on) => {
+    const frame = box;
+    if (!on || !frame || frame.closest(".dlo")) return;
+    return pullAway(frame, {
+      held: () => frame.querySelector<HTMLElement>("section.dlv"),
+      unsaved: () => !!props.unsaved?.(),
+      steps: async () => (await props.steps?.()) ?? true,
+      leave: async () => {
+        props.onEscape();
+        // Gone once the frame is back in its column, or off the page: its close steps, run already, take no time again.
+        const until = performance.now() + 100;
+        while (performance.now() < until) {
+          if (!frame.isConnected || !over()) return true;
+          await new Promise((r) => setTimeout(r, 16));
+        }
+        return false;
+      },
+    });
   });
   return (
     <div class="akp-file" data-placement={props.placement} ref={(el) => (box = el)}>

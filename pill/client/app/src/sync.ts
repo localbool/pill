@@ -18,6 +18,7 @@ import type { PageKind, PageQuery, PageState } from "./paging";
 import { isThreadId, isTypedId } from "./ids";
 import { learnKeys, migrate, racesWays, routesFor } from "./hubConfig";
 import type { HubConfig } from "./hubConfig";
+import { sentByHand } from "./asks/byHand";
 import { HUB_KEY, holdHub, keepHub, unsealed } from "./shell/link";
 
 let pill: Pill | null = null;
@@ -1077,7 +1078,10 @@ export function cancelWarmIntent(thread: string): void {
 }
 
 export function send(name: string, args: Record<string, unknown>, opts?: { expect?: Expect[] }) {
-  return the().send(name, args as never, opts);
+  const sent = the().send(name, args as never, opts);
+  // An ask that leaves the Inbox now is known to be the member's doing (`asks/cleared.ts`).
+  sentByHand(name, args, sent?.answer);
+  return sent;
 }
 
 /** A read of the hub's (`places.list`, `sandboxes.list`, `hub.move_preflight`): its JSON answer, or a rejection with the hub's reason. */

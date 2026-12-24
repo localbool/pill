@@ -85,6 +85,7 @@ import { officeKindOf, deliverableExt } from "./office/officeFormats";
 import { resolveDeliverableAdapter } from "./registry";
 import { isReleaseDeliverable } from "./release/releaseTypes";
 import { Ic, ago } from "../ui";
+import { morph, type FilePlace } from "../shell/morph";
 import { popoutMenu } from "../shell/popoutDesktop";
 import { WorkingAssetBanner, WorkingAssetsStrip, useDeliverableName, useMediaRenders, useWorkingAssets } from "./WorkingAssets";
 import { saveDirectUrl } from "../files/download";
@@ -402,6 +403,9 @@ export function revisionRowWords(r: DeliverableRevisionRecord, head?: string, re
 /** A deliverable the hub keeps, by its id (a file that is none is `file:`, `att:`, `local:` or `page:`). */
 const HUB_DELIVERABLE = /^del_[0-9A-HJKMNP-TV-Z]{26}$/;
 
+/** The places a file is carried between as one move (`shell/morph.ts`): a phone's Full screen slides, a card is no place. */
+const carried = (p: DeliverablePlacement): p is FilePlace => p === "panel" || p === "fullpage" || p === "compare";
+
 export function DeliverableSurface(props: DeliverableSurfaceProps) {
   const [selection, setSelection] = createSignal<DeliverableSelector | null>(null, { ownedWrite: true });
   const [selectedNote, setSelectedNote] = createSignal<string | null>(untrack(() => props.note ?? null), { ownedWrite: true });
@@ -670,7 +674,11 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
   const movePlacement = async (p: DeliverablePlacement) => {
     if (p === props.placement) return;
     if (placementCloses(props.placement, p) && !(await closeSteps())) return;
-    props.onPlacementChange?.(p);
+    const from = props.placement;
+    const go = () => props.onPlacementChange?.(p);
+    // Between the Side Panel, Expanded and Compare the file is carried there (`shell/morph.ts`); a phone's slides.
+    if (carried(from) && carried(p)) morph(from, p, go, sectionEl());
+    else go();
   };
   /**
    * Where the adapter's tools go: the center slot, the tool row under 880px of surface, or a phone's bottom bar. A tool

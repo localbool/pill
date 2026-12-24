@@ -57,11 +57,11 @@ function overlayBox(): DOMRect | null {
   return el ? el.getBoundingClientRect() : null;
 }
 
-function show(next: OverlayOpen | null): void {
+function show(next: OverlayOpen | null, landed = false): void {
   const was = current;
   // Closed (not one opened in its place): a silhouette shrinks from where it stood back onto what opened it, as it is
   // taken off at once (Wave N9b). Nothing waits on it: focus goes back as it always did.
-  if (was && !next) {
+  if (was && !next && !landed) {
     try {
       // The opener stands under the closing overlay's own `inert` (its `PinFrame`) in this moment: drawn is enough.
       collapseGhost(overlayBox(), shrinkTarget(was.shrinkEl?.deref()) ?? shrinkTarget(was.opener));
@@ -110,10 +110,13 @@ export function openDeliverableOverlay(req: OverlayRequest): OverlayOpen {
  */
 export const overlaysOpened = (): number => seq;
 
-/** Closes the overlay: the one named only while it is the one open (a slow close never closes a newer one). */
-export function closeDeliverableOverlay(which?: OverlayOpen | null): void {
+/**
+ * Closes the overlay: the one named only while it is the one open (a slow close never closes a newer one). `landed`: a
+ * finger has carried it back to what opened it already, so no silhouette shows it going there again.
+ */
+export function closeDeliverableOverlay(which?: OverlayOpen | null, how: { landed?: boolean } = {}): void {
   if (which && current !== which) return;
-  show(null);
+  show(null, how.landed);
 }
 
 /** The file the overlay shows now. */

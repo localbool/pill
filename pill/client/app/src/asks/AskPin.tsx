@@ -743,7 +743,7 @@ function PinnedFile(props: {
   const compareBefore = () => (proposed() ? (props.pin.compare_from ?? props.head ?? props.pin.head_revision ?? null) : (props.pin.revision ?? null));
   const compareAfter = () => (proposed() ? (props.pin.revision ?? null) : (props.head ?? props.pin.head_revision ?? null));
   return (
-    <PinFrame placement={props.open} onEscape={() => void escape()}>
+    <PinFrame placement={props.open} onEscape={() => void escape()} unsaved={() => !!save && save() !== null} steps={async () => !check || (await check())}>
       <Show when={`${props.pin.deliverable}#${mount()}`} keyed>
         {(_key) => {
           const saveCheck = saveCheckOf();

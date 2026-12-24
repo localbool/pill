@@ -1,0 +1,197 @@
+// Wave N9e, the second wave of motion, without a page: which way an ask leaves and the next comes (kit/handoff.ts), when a
+// pull takes a file away and where it lands (kit/pullAway.ts), and the stylesheet read as source (design/polish.css). In
+// the real app: n9e-polish-browser.test.mjs.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { load } from "./ts.mjs";
+
+const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
+const src = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const css = src("design/polish.css").replace(/\/\*[\s\S]*?\*\//g, "");
+const H = await load("kit/handoff");
+const P = await load("kit/pullAway");
+const K = await load("kit/pieces");
+
+test("an ask leaves by what was done to it, and Undo is the same way back", () => {
+  const { out, from } = H.paths("answered");
+  assert.ok(out.y < 0 && out.x === 0, "sent: up");
+  assert.ok(from.y > 0, "the next from below");
+  assert.ok(H.paths("dismissed").out.scale < out.scale, "let go: it sinks back further than one sent");
+  assert.ok(H.paths("snoozed").out.x > 0 && H.paths("snoozed", true).out.x < 0, "for later: toward the end of the line, whichever way the page reads");
+  const undo = H.paths("undone");
+  assert.ok(undo.out.y > 0 && undo.from.y < 0, "undone: the one on screen back down, the other down from above");
+  for (const v of ["next", "previous"]) assert.equal(H.paths(v).out, null, "a step does nothing to an ask, so none leaves");
+  assert.equal(Math.sign(H.paths("next", false, true).from.x), -Math.sign(H.paths("previous", false, true).from.x));
+});
+
+test("what comes in holds where it starts by its own frames, and ends at rest", () => {
+  const f = H.inFrames({ x: 0, y: 32, scale: 1 }, H.AFTER_MS);
+  assert.equal(f.ms, H.IN_MS + H.AFTER_MS);
+  assert.equal(f.move[0].translate, f.move[1].translate);
+  assert.equal(f.move.at(-1).translate, "0px 0px");
+  assert.equal(f.fade[0].opacity, 0);
+  assert.equal(f.fade.at(-1).opacity, 1);
+  // The one leaving can no longer be read as the one coming begins: two texts never smear.
+  assert.ok(H.AFTER_MS >= H.GONE_MS - 10 && H.GONE_MS < H.OUT_MS);
+});
+
+test("a file goes with a pull far enough, or a flick, and never with one pushed back", () => {
+  const h = 844;
+  assert.equal(P.goesAway(40, 0, h), false);
+  assert.equal(P.goesAway(140, 0, h), true);
+  assert.equal(P.goesAway(30, 0.6, h), true, "flicked");
+  assert.equal(P.goesAway(12, 2, h), false, "a tap that slipped is no flick");
+  assert.equal(P.goesAway(300, -0.5, h), false, "pushed back up as it was let go");
+  assert.equal(P.goesAway(-80, 1, h), false);
+});
+
+test("it follows the finger down one to one, grows smaller to a point, and gives little upward", () => {
+  assert.equal(P.pulled(0, 100, 844).y, 100);
+  assert.equal(P.pulled(30, 100, 844).x, 30);
+  assert.ok(P.pulled(0, 200, 844).scale < P.pulled(0, 100, 844).scale);
+  assert.equal(P.pulled(0, 5000, 844).scale, P.LEAST);
+  assert.equal(P.pulled(0, 5000, 844).cover, 0);
+  const up = P.pulled(0, -300, 844);
+  assert.ok(up.y > -110 && up.y < -40 && up.scale === 1 && up.cover === 1, String(up.y));
+});
+
+test("it lands with its picture over the card's, and only the card's part of it seen", () => {
+  const shown = { left: 20, top: 100, width: 350, height: 437.5 };
+  const card = { left: 16, top: 300, width: 200, height: 120 };
+  const to = P.landing(shown, card);
+  const at = (x, y) => [to.x + x * to.scale, to.y + y * to.scale];
+  const [cx, cy] = at(shown.left + shown.width / 2, shown.top + shown.height / 2);
+  assert.ok(Math.abs(cx - 116) < 0.01 && Math.abs(cy - 360) < 0.01, "centred on it");
+  assert.ok(shown.width * to.scale >= card.width - 0.01 && shown.height * to.scale >= card.height - 0.01, "covers it");
+  const [t, r, b, l] = to.inset;
+  const [x0, y0] = at(l, t);
+  const [x1, y1] = at(r, b);
+  assert.deepEqual([x0, y0, x1, y1].map((n) => Math.round(n)), [16, 300, 216, 420]);
+  assert.equal(Math.round(P.landing(shown, card, true).y + shown.top * P.landing(shown, card, true).scale), 300, "a page lands by its head");
+});
+
+test("a build anyone uses plays the pieces", () => {
+  assert.equal(K.REVIEW, false);
+  for (const p of ["handoff", "seal", "files"]) {
+    K.setPlays(p, false);
+    assert.equal(K.plays(p), true, "no switch turns one off there");
+    K.setPlays(p, true);
+  }
+});
+
+test("the stylesheet: tokens for colour, nothing that runs at rest, no :has()", () => {
+  assert.doesNotMatch(css, /:has\(/);
+  assert.doesNotMatch(css, /#[0-9a-f]{3,8}\b|rgba?\(/i);
+  assert.doesNotMatch(css, /infinite/);
+  // Drawn for a moment alone: at rest neither is seen.
+  assert.match(css, /\.aclr-ln\{[^}]*opacity:0/);
+  assert.match(css, /\.seal-r\{[^}]*opacity:0/);
+});
+
+const B = await load("asks/byHand");
+const settled = () => new Promise((r) => setTimeout(r, 0));
+
+test("an ask is let go of by the member's own command alone, for as long as it is on its way and a moment after", async () => {
+  assert.deepEqual(B.letGoBy("ask.answer", { ask: "a" }), ["a"]);
+  assert.deepEqual(B.letGoBy("ask.answer_many", { answers: [{ ask: "a", part: "1" }, { ask: "a", part: "2" }, { ask: "b" }] }), ["a", "b"]);
+  assert.deepEqual(B.letGoBy("ask.withdraw", { ask: "a", note: "" }), ["a"]);
+  assert.deepEqual(B.letGoBy("thread.snooze", { thread: "t", until: 9 }), ["t"]);
+  assert.deepEqual(B.letGoBy("thread.snooze", { thread: "t", until: null }), [], "woken, nothing leaves");
+  assert.deepEqual(B.letGoBy("thread.rename", { thread: "t" }), []);
+
+  let at = 1000;
+  const now = () => at;
+  assert.equal(B.byHand(["remote", "its-thread"], at), false, "taken back by its asker: nobody here did it");
+  let took;
+  B.sentByHand("ask.answer", { ask: "a1" }, new Promise((r) => (took = r)), now);
+  at += 60_000;
+  assert.equal(B.byHand(["a1"], at), true, "a slow hub: still on its way");
+  took({ ok: true });
+  await settled();
+  assert.equal(B.byHand(["a1"], at + B.HAND_MS), true);
+  assert.equal(B.byHand(["a1"], at + B.HAND_MS + 1), false, "answered in part, and taken back long after: not this member's doing");
+
+  B.sentByHand("ask.withdraw", { ask: "a2" }, Promise.resolve({ ok: false }), now);
+  await settled();
+  assert.equal(B.byHand(["a2"], at), false, "refused");
+  B.sentByHand("ask.answer", { ask: "a3" }, Promise.reject(new Error("the line dropped")), now);
+  await settled();
+  assert.equal(B.byHand(["a3"], at), false, "never sent");
+  B.sentByHand("thread.snooze", { thread: "t1", until: 9 }, Promise.resolve({ ok: true }), now);
+  await settled();
+  assert.equal(B.byHand(["any ask of it", "t1"], at), true, "gone with its thread");
+  B.sentByHand("ask.answer", { ask: "a4" }, Promise.resolve({ ok: true }), now);
+  await settled();
+  B.sentByHand("ask.take_back", { ask: "a4", part: "1" }, Promise.resolve({ ok: true }), now);
+  assert.equal(B.byHand(["a4"], at), false, "taken back, it waits again");
+});
+
+test("All clear and the hand-over are the member's own: a review whose last ask left by itself is only complete", () => {
+  const cleared = src("asks/cleared.ts");
+  assert.doesNotMatch(cleared, /handled\(/, "never any press at all, as an answer");
+  assert.match(cleared, /was\.length > 0 && was\.every\(/);
+  assert.match(cleared, /on\(\) \|\| \(REVIEW && sample\(\)\)/);
+  const view = src("asks/AskView.tsx");
+  assert.match(view, /if \(hand\) handOff\(rootEl, hand\);/);
+  assert.match(view, /completeReviewQueue\(\{ remote: !hand \}\);\s*if \(hand\) leaveLast\(hand, gone\);\s*else backToList\(\);/);
+  assert.match(view, /rqMoveOn\(kind, undefined, byHand\(\[props\.id, untrack\(threadId\)\]\) \? kind : null\)/);
+  assert.match(src("asks/ReviewQueueBar.tsx"), /when=\{props\.waiting > 0 \|\| props\.remote \|\| !plays\("handoff"\)\}/);
+  assert.match(src("asks/NeedsYou.tsx"), /announce\("All clear"\)/, "heard as well as seen");
+});
+
+test("a finger's drag that is a surface's own is never a pull; a picture's frame, which always says so, still is", () => {
+  const list = P.KEEPS.split(", ").map((s) => s.trim());
+  assert.ok(list.includes("[data-no-swipe-back]:not(.dla-viewport)"), "a model, a slide's shape, a page's picture, a PDF being edited");
+  assert.ok(!list.includes("[data-no-swipe-back]"));
+  for (const own of [".dla-3d-host", ".pdfe-overlay[data-drawing]", ".dlv-fill-handle", ".dlv-row-rs", ".dlv-col-rs", "[data-annotating]", ".dla-viewport:not([data-fitted])", "[data-no-pull]"]) assert.ok(list.includes(own), own);
+  // The markers it reads are the ones those surfaces draw.
+  const adapters = "deliverables/adapters/";
+  assert.match(src(`${adapters}ImageAdapter.tsx`), /class="dla-viewport"[\s\S]{0,700}?data-no-swipe-back=/);
+  assert.match(src(`${adapters}Model3dAdapter.tsx`), /class="dla-3d-host" data-no-swipe-back=/);
+  assert.match(src(`${adapters}PdfAdapter.tsx`), /data-no-swipe-back=\{edit\.active\(\) \? "" : undefined\}/);
+  assert.match(src("deliverables/pdf/PdfPageOverlay.tsx"), /data-drawing=\{drawing\(\)/);
+  for (const c of ["dlv-fill-handle", "dlv-row-rs", "dlv-col-rs"]) assert.ok(src("deliverables/office/SpreadsheetEditor.tsx").includes(`class="${c}"`), c);
+});
+
+test("its bars are all there at rest, and gone once it has come away", () => {
+  assert.equal(P.barsAt(1), 1);
+  assert.equal(P.barsAt(0.9), 0);
+  assert.ok(P.barsAt(0.98) > 0.5, "a flick lets go with them still in sight");
+});
+
+test("what a pull is told by its hosts: what is unsaved, its close steps, and only then the way out", () => {
+  const page = src("deliverables/DeliverablePage.tsx");
+  assert.match(page, /unsaved: \(\) => !!save && save\(\) !== null,\s*steps: async \(\) => !check \|\| \(await check\(\)\),/);
+  // Only a picture that holds the file's card stands in for the screen, and only as that screen is truly left.
+  assert.match(page, /onLeave\(\(\) => \{[\s\S]{0,420}?if \(seen && cardIn\(seen\.el, props\.id\)\) coverUntilDrawn\([\s\S]{0,140}?markSwipeBackCommitted\(\);\s*landed\(\);\s*\}\);/);
+  assert.match(src("deliverables/DeliverableOverlay.tsx"), /unsaved: [^\n]+\n\s*steps: [^\n]+\n\s*leave: \(landed\) => \{\s*closeDeliverableOverlay\(o, \{ landed \}\);/);
+  for (const host of ["asks/AskPin.tsx", "asks/NoticeView.tsx"]) assert.match(src(host), /<PinFrame [^\n]*unsaved=\{[^\n]*steps=\{/, host);
+});
+
+test("the stylesheet: a pull lifts the page's pane alone, Compare turns round, its curve is the token", () => {
+  assert.match(css, /\.app\.r27>\.main\[data-pull\]\{position:relative;z-index:1\}/);
+  assert.doesNotMatch(css, /\.app\.r27>\[data-pull\]/, "never the Deliverable Overlay, which is fixed over the window");
+  assert.match(css, /html\[data-morph\]\[dir="rtl"\]\{--mf-start:100%;--mf-out:-48px\}/);
+  assert.match(css, /old\(dlv-before\):only-child\{animation:mf-beside 260ms var\(--u-ease-nav\) reverse both,mf-out 90ms linear both\}/, "read no more before the next bar is");
+  assert.doesNotMatch(css, /cubic-bezier\(0\.32, ?0\.72, ?0, ?1\)|font:600 /);
+  for (const f of ["kit/lockIn.ts", "kit/pullAway.ts"]) assert.doesNotMatch(src(f), /linear\(0, 0\.07/, `${f}: the one spring is spatialTransition.ts's`);
+});
+
+test("one move at a time, of the file it is, and each milestone once", () => {
+  const morph = src("shell/morph.ts");
+  assert.match(morph, /for \(;;\) \{\s*(\/\/[^\n]*\s*)?if \(now !== vt\) return;\s*const at = surface\(\);\s*if \(at\?\.dataset\.placement === to\) return wear\(at\);/);
+  assert.match(src("deliverables/DeliverableSurface.tsx"), /morph\(from, p, go, sectionEl\(\)\)/);
+  assert.match(src("thread/ThreadLayout.tsx"), /if \(!from \|\| morphing\(\)\) return;/);
+  assert.match(src("onboarding/steps.tsx"), /const still = sealedBefore\(\);/);
+  assert.match(src("onboarding/host.ts"), /export function forgetVisit\(\): void \{\s*sealed = false;/);
+  const devices = src("settings/Devices.tsx");
+  assert.match(devices, /str\(d\.member\) === me/, "another member's device is not this code's");
+  assert.match(devices, /when=\{!stale\(\) \|\| joined\.device\(\)\}/, "the next link running out does not take Paired away");
+  const lock = src("kit/lockIn.ts");
+  assert.match(lock, /if \(reducedMotion\(\)\) return void hapticDetent\(\);/);
+  assert.equal([...lock.matchAll(/return felt\(/g)].length, 2, "a tap still to come goes with what it belongs to");
+});

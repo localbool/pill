@@ -13,6 +13,7 @@ import { harnessOfAccount, runnable } from "../settings/harnessAuth";
 import { useAuthOf } from "../settings/Auth";
 import { connectionOf, relayWord, selfDevice, useRelayStatus } from "../settings/Devices";
 import { useSecond } from "../settings/Overlay";
+import { REVIEW, samplePaired } from "../kit/pieces";
 import { PROGRESS, freshProgress, readProgress } from "./state";
 import type { Done, Progress } from "./state";
 import { setCarried } from "./name";
@@ -165,6 +166,8 @@ export function useSetup(): Setup {
   const self = createMemo(selfDevice);
   const devices = createMemo(() => {
     const shown = deviceRows().filter((d) => !d.revoked);
+    // A review build's sample phone counts as the real one would: Continue opens, the preview shows it.
+    if (REVIEW && samplePaired()) shown.push({ ...samplePaired()! } as unknown as Row);
     return [...shown.filter((d) => d.id === self()), ...shown.filter((d) => d.id !== self())];
   });
   const others = createMemo(() => devices().filter((d) => d.id !== self()));

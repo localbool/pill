@@ -352,7 +352,7 @@ describe("in the source (#19158)", () => {
     assert.match(n, /edits: unsaved \? null : \(l\?\.edits \?\? null\),/);
     // Each file's save state, by deliverable, from its newest mount (`newest`), gone with its surface.
     assert.match(n, /saveCheck=\{\(c\) => void \(c \? saves\.set\(id, c\) : saves\.delete\(id\)\)\}/);
-    assert.match(n, /const saveOf = newest<DeliverableSaveCheck>\(\(c\) => props\.saveCheck\(c\)\);/);
+    assert.match(n, /const saveOf = newest<DeliverableSaveCheck>\(\(c\) => \{\s*save = c;\s*props\.saveCheck\(c\);\s*\}\);/);
     assert.match(code(read("deliverables/DeliverableView.tsx")), /saveCheck=\{props\.saveCheck\}/);
     const s = code(read("deliverables/DeliverableSurface.tsx"));
     // Handed as the same synchronous, non-flushing read, with `settle` (the flush, bounded whole) beside it.

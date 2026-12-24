@@ -57,6 +57,10 @@ export const ANIM_ID = "n9b";
 export const EASE_NAV = "cubic-bezier(0.32, 0.72, 0, 1)";
 export const EASE_ARRIVE = "cubic-bezier(0.16, 1, 0.3, 1)";
 export const EASE_LEAVE = "cubic-bezier(0.2, 0.8, 0.2, 1)";
+/** The second wave's one spring (N9e: a file going home, a seal giving, All clear's tick): past its rest by a hundredth, once. */
+const EASE_SPRING = "linear(0, 0.0756, 0.2384, 0.4225, 0.5921, 0.7316, 0.8372, 0.9118, 0.9607, 0.9903, 1.0064, 1.0135, 1.0152, 1.014, 1.0115, 1.0087, 1.0061, 1.004, 1.0024, 1.0013, 1)";
+/** It, or `plain` where the browser knows no `linear()`. */
+export const springEase = (plain: string): string => (typeof CSS !== "undefined" && CSS.supports?.("transition-timing-function", "linear(0, 1)") ? EASE_SPRING : plain);
 
 /** The pane in front (as `swipeBack.ts` follows it) and the phone's list beside it. */
 export const PANE_SEL = ":scope > :is(.main, .th)";

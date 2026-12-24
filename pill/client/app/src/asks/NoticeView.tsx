@@ -860,7 +860,11 @@ function NoticeFile(props: {
     check = c;
     props.closeCheck(c);
   });
-  const saveOf = newest<DeliverableSaveCheck>((c) => props.saveCheck(c));
+  let save: DeliverableSaveCheck | null = null;
+  const saveOf = newest<DeliverableSaveCheck>((c) => {
+    save = c;
+    props.saveCheck(c);
+  });
   const sendBackRow = useRow("thread", () => props.sendBack);
   /** What a send says: the thread by name when it is not the one this page names. */
   const sentWords = () => {
@@ -904,11 +908,11 @@ function NoticeFile(props: {
           </div>
         }
       >
-        <PinFrame placement={props.placement} onEscape={() => void escape()}>
+        <PinFrame placement={props.placement} onEscape={() => void escape()} unsaved={() => !!save && save() !== null} steps={async () => !check || (await check())}>
           <Show when={`${props.pin.deliverable}#${mount()}`} keyed>
             {(_key) => {
               const close = closeOf();
-              const save = saveOf();
+              const saveHere = saveOf();
               return (
                 <DeliverableView
                   target={{ kind: "deliverable", id: props.pin.deliverable, compare: props.placement === "compare" ? (props.pin.revision ?? null) : null }}
@@ -931,7 +935,7 @@ function NoticeFile(props: {
                   // The surface ran its close steps already (Back): back in the column, mounted again.
                   onClose={props.placement !== "panel" ? back : undefined}
                   closeCheck={close}
-                  saveCheck={save}
+                  saveCheck={saveHere}
                   backLabel="Back to the notice"
                   onOpenThread={props.onOpenThread}
                   onOpenInFiles={props.onOpenInFiles}

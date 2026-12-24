@@ -15,6 +15,8 @@ import type { JSX } from "@solidjs/web";
 import { DeliverableView, targetKey, type DeliverableLoaded, type DeliverableTarget, type DeliverableViewProps, type DlvViewPhase } from "./DeliverableView";
 import type { DeliverableSaveCheck } from "./DeliverableSurface";
 import { ORIGIN_TTL_MS, collapseGhost, differs, expandFrom, peekOriginElement, shrinkTarget, takeOriginEntry, type Rect } from "../shell/spatialTransition";
+import { morphing } from "../shell/morph";
+import { justLanded } from "../shell/behind";
 import { beforeLeave, phone, type Place } from "../route";
 import { besideOf, sameTarget, type Beside } from "../thread/besideStore";
 import "./sharedSurface.css";
@@ -78,7 +80,8 @@ function surfaceRect(): Rect | null {
  * on the surface is scaled or left on it.
  */
 function spatialFrom(from: Rect | null, slot: HTMLElement): void {
-  if (!from || typeof requestAnimationFrame !== "function") return;
+  // Carried there already, by the view transition (`shell/morph.ts`) or by a finger: one move is shown once.
+  if (!from || morphing() || justLanded() || typeof requestAnimationFrame !== "function") return;
   requestAnimationFrame(() => {
     if (box?.parentElement !== slot) return;
     // The host's own box (the Side Panel, Full screen's pane): the slot and the surface's box draw none, and the file

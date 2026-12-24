@@ -26,6 +26,8 @@ export type ReviewQueue = {
   answered: readonly string[];
   snoozed: readonly string[];
   dismissed: readonly string[];
+  /** Completed by an ask that left with no move of the member's (its asker took it back): nothing was cleared by hand. */
+  remote?: true;
   /** Answers counted here that never landed (refused, or undone on their way): opened again, the session runs on from one. */
   unlanded: readonly string[];
 };
@@ -114,9 +116,13 @@ export function unrecordQueueAction(askId: string): boolean {
   return true;
 }
 
-/** The last waiting ask has left: the Inbox shows the cleared panel. */
-export function completeReviewQueue(): void {
-  setSession((q) => (q ? { ...q, status: "completed" } : q));
+/** The last waiting ask has left: the Inbox shows the cleared panel. `remote`: by no move of the member's. */
+export function completeReviewQueue(how: { remote?: boolean } = {}): void {
+  setSession((q) => (q ? { ...reopened(q), status: "completed", ...(how.remote ? { remote: true as const } : {}) } : q));
+}
+/** The session with no word of how it once ended: it runs again, or ends anew. */
+function reopened({ remote: _, ...q }: ReviewQueue): ReviewQueue {
+  return q;
 }
 
 /** Leaves the session (Escape, Back, the list shown again): nothing more is counted. */
@@ -137,7 +143,7 @@ export function resumeReviewQueueOnReopen(askId: string): boolean {
   const q = session();
   if (!q || (!actedOn(q).has(askId) && !q.unlanded.includes(askId))) return false;
   const without = (l: readonly string[]) => l.filter((x) => x !== askId);
-  setSession({ ...q, status: "active", answered: without(q.answered), snoozed: without(q.snoozed), dismissed: without(q.dismissed), unlanded: without(q.unlanded) });
+  setSession({ ...reopened(q), status: "active", answered: without(q.answered), snoozed: without(q.snoozed), dismissed: without(q.dismissed), unlanded: without(q.unlanded) });
   return true;
 }
 

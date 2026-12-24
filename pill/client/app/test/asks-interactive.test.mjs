@@ -624,7 +624,7 @@ test("every surface that says yes arms the push before it sends, and lands once 
   assert.equal((view.match(/const push = armSetup\(/g) ?? []).length, 2, "one question by its verdict, and every other way");
   assert.match(view, /if \(s\.ok\) return void landIn\(push, rqSessionId\);/, "sent at once: once it settles");
   // Nowhere to go: the Quick review moves on, counted once already (`null`), never stranded on an ask that is done.
-  assert.match(view, /if \(!push \|\| \(await push\.land\(\)\) \|\| !onThisAsk\(\)\) return;[\s\S]{0,200}rqAdvanced = false;\s*rqMoveOn\(null\);/);
+  assert.match(view, /if \(!push \|\| \(await push\.land\(\)\) \|\| !onThisAsk\(\)\) return;[\s\S]{0,200}rqAdvanced = false;\s*(?:\/\/[^\n]*\s*)?rqMoveOn\(null, undefined, "answered"\);/);
   assert.equal((view.match(/\bafter\([\s\S]{0,260}?rqSessionId,? ?\n? *push,?\s*\)/g) ?? []).length, 6, "every way the answer goes waits here for it");
   // Every answer to another ask, in words, by option or by file, goes out by here.
   assert.match(card, /export function answerStart\([\s\S]{0,700}?\n  otherAnswer\(ask\);[\s\S]{0,300}?if \(noteGoing\(heldNow\(ask, part\)\)\) \{/);

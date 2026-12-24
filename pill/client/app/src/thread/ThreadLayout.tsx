@@ -19,6 +19,7 @@ import { Show, createEffect, createMemo, createSignal, onCleanup, onSettled, unt
 import type { Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { collapseGhost, expandFrom, type Rect } from "../shell/spatialTransition";
+import { morphing } from "../shell/morph";
 import { shieldHolder } from "../shell/dragShield";
 import { BESIDE, PANEL_KEY, PANEL_WIDTH, panelMode, pressPanel } from "./lineage";
 import type { PanelMode } from "./lineage";
@@ -406,7 +407,8 @@ export function FileFrame(props: {
       if (!(to.width > 0 && to.height > 0)) return;
       // Where it stands now is where the next toggle starts, whether or not an observer has seen it since.
       lastBox = to;
-      if (!from) return;
+      // Carried there already, as one move with its picture (`shell/morph.ts`): never shown twice.
+      if (!from || morphing()) return;
       if (expanded) expandFrom(dlp, from, { defer: false });
       else collapseGhost(from, to);
     },

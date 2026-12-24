@@ -253,7 +253,7 @@ for (const f of FRAMES) {
       await app.until(`!!document.querySelector('.rq-done')`, 15_000);
       // The toasts gone, so the panel is seen as it stays.
       await app.until(`![...document.querySelectorAll('.u-toast-item')].some((t) => t.getClientRects().length > 0)`, 15_000).catch(() => null);
-      await shot("queue-cleared", f, theme, { words: ["Quick review complete", "2 answered", "1 snoozed", "View 1 notice", "Done"] });
+      await shot("queue-cleared", f, theme, { words: ["All clear", "2 answered", "1 snoozed", "View 1 notice", "Done"] });
     } catch (e) {
       manifest.failures.push(`${tag}: ${e.message.slice(0, 400)}`);
       console.log(`FAIL ${tag}: ${e.message.slice(0, 400)}`);

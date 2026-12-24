@@ -1,7 +1,7 @@
 // The small pieces every screen of the setup guide shares: icons, the lanes mark, the pane a step stands in, and the
 // way the guide moves between its screens.
 
-import { For, Show, createSignal } from "solid-js";
+import { For, Show, createSignal, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/solid/segmented-control";
 import { Ic } from "../ui";
@@ -24,9 +24,9 @@ export function I(props: { i: string; s?: boolean }): JSX.Element {
 }
 
 /** The one icon the app's sprite does not have: a phone, drawn in the sprite's own line. */
-export function PhoneIcon(props: { s?: boolean }): JSX.Element {
+export function PhoneIcon(props: { s?: boolean; /** Outside the guide: the sprite's own class. */ class?: string }): JSX.Element {
   return (
-    <svg class={props.s ? "onb-ic s" : "onb-ic"} viewBox="0 0 24 24" aria-hidden="true">
+    <svg class={props.class ?? (props.s ? "onb-ic s" : "onb-ic")} viewBox="0 0 24 24" aria-hidden="true">
       <rect x="7" y="3.5" width="10" height="17" rx="2.5" />
       <path d="M11 17.5h2" />
     </svg>
@@ -90,11 +90,12 @@ export function Seg(props: { label: string; value: string; options: ReadonlyArra
  * The pane a step stands in: what sits above the heading (`band`), the heading and its lede, what there is to do, the
  * step's actions and one quiet line under them (`after`). The heading is the guide's one `h1`, focused on each move.
  */
-export function Pane(props: { h: string; lede: string; band?: JSX.Element; acts: JSX.Element; after?: JSX.Element; children?: JSX.Element; label?: string }): JSX.Element {
+export function Pane(props: { h: string; lede: string; /** Over the heading: what the last step has just finished. */ seal?: () => JSX.Element; band?: JSX.Element; acts: JSX.Element; after?: JSX.Element; children?: JSX.Element; label?: string }): JSX.Element {
   return (
     <section class="onb-pane" aria-labelledby="onb-h">
       <div class="onb-band">{props.band}</div>
       <div class="onb-body">
+        <Show when={props.seal}>{(seal) => <div class="onb-seal">{untrack(seal)()}</div>}</Show>
         <h1 class="onb-h" id="onb-h" tabindex="-1">
           {props.h}
         </h1>

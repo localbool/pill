@@ -1,6 +1,7 @@
 // A thread, as board 9a draws it: its header, the turns, the live end, the
 // queued strip joined to the composer, and the composer.
 
+import { keepBehind } from "../shell/behind";
 import { SetupTop } from "../craft/SetupHead";
 import { crafted } from "../craft/which";
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, flush, onCleanup, onSettled, untrack } from "solid-js";
@@ -4170,10 +4171,19 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     const box = el.getBoundingClientRect();
     for (const n of el.querySelectorAll<HTMLElement>("[data-k]:not([aria-hidden])")) {
       const r = n.getBoundingClientRect();
-      if (r.bottom > box.top + 1) return { key: n.dataset.k!, offset: Math.min(0, r.top - box.top), top: el.scrollTop, at: Date.now() };
+      if (r.bottom > box.top + 1) return { key: n.dataset.k!, offset: r.top - box.top, top: el.scrollTop, at: Date.now() };
     }
     return null;
   };
+  // A file opened Full screen from its card, or from anywhere else in the thread, comes back to that card (Wave N9e): the
+  // place is kept as it is for one Expanded from beside the thread, which says so itself.
+  onSettled(() =>
+    onLeave((next) => {
+      const sc = next.screen;
+      if (secondPane() || sc.kind !== "deliverable") return;
+      keepForBack(props.id, readingNow(), (s) => s.kind === "deliverable" && s.id === sc.id);
+    }),
+  );
   /**
    * The thread mounted again where the reader left it, its end already let go of (`onSettled`): its turns read in, the
    * list walked to the turn that was at the top, and that turn put back where it was. A turn no longer in the
@@ -5769,6 +5779,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
             // Expanding from beside the thread pushes an entry: Back returns here, with the file still beside. A
             // deliverable (or a page) Expanded is the same shared surface at its own address (2.2, 2.3): no close steps,
             // nothing mounted again, the sheet, scroll, zoom, selection, draft and Notes as they were.
+            if (t.kind === "deliverable") keepBehind(t.id);
             // The thread goes from the screen: where the reader was is kept, so Back lands there (`#31183`).
             if (t.kind !== "node") keepForBack(props.id, readingNow(), (sc) => sc.kind === "deliverable" && sc.id === (t.kind === "deliverable" ? t.id : (t as { page: string }).page));
             if (t.kind === "deliverable") go({ project: routeProject(), screen: { kind: "deliverable", id: t.id, ...(b().rev ? { rev: b().rev! } : {}), ...(p === "compare" ? { view: "compare" as const } : {}) } });

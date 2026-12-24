@@ -223,7 +223,7 @@ test("AskView: the queue's keys run only in a session, after every guard the ask
   assert.match(v, /setRqSnooze\(true\);\s*void snoozeMenu\.open\(\{ focus: "first" \}\);/);
   assert.match(v, /if \(rqAdvanced\) return null;\s*rqAdvanced = true;\s*if \(kind\) recordQueueAction\(kind, props\.id\);/);
   assert.match(v, /if \(\(!fromList && !sameRqSession\) \|\| \(stay && !isReviewQueueActive\(\)\)\) return said;/, "a secret saved moves the queue on");
-  assert.match(v, /rqMoveOn\(kind\)/, "an ask gone with no move here moves the queue on");
+  assert.match(v, /rqMoveOn\(kind, undefined, byHand\(/, "an ask gone with no move here moves the queue on");
   assert.ok(at('if (t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName))) return;') < guard);
   assert.ok(at("if (inPath(e, KEEP_LIVE)) return;") < guard);
   assert.ok(at("if (modalOver()) return;") < guard);
@@ -278,18 +278,20 @@ test("AskView: the queue's keys run only in a session, after every guard the ask
   assert.match(v, /rqMoveOn\("snoozed", /);
   const move = v.slice(at("const rqMoveOn ="), at("const rqSnoozed ="));
   inOrder(move, "recordQueueAction(kind, props.id)", "nextReviewAsk(", "counted, then moved on");
-  assert.match(move, /moved\(\[`ask:\$\{next\}`\]\);\s*openAsk\(next, \{ replace: true \}\);/, "the next ask waits 400ms before a press counts");
-  assert.match(move, /completeReviewQueue\(\);\s*backToList\(\);/);
+  assert.match(move, /moved\(\[`ask:\$\{next\}`\]\);\s*if \(hand\) handOff\(rootEl, hand\);\s*openAsk\(next, \{ replace: true \}\);/, "the next ask waits 400ms before a press counts");
+  assert.match(move, /completeReviewQueue\(\{ remote: !hand \}\);\s*if \(hand\) leaveLast\(hand, gone\);\s*else backToList\(\);/);
+  // The last one left: pictured as it goes, then the list, always (Wave N9e).
+  assert.match(v, /const leaveLast = \(verb: QueueAction, gone: ReadonlySet<string> = new Set\(\)\) => \{[\s\S]{0,260}?backToList\(\);\s*\};/);
 });
 
 test("the Inbox, the phone's Inbox, Undo and the question: the way in, the cleared panel, the resume, the keys' mark", () => {
   const needs = code(read("asks/NeedsYou.tsx"));
-  assert.match(needs, /<Show when=\{order\(\)\.length > 0\}>\s*<button type="button" class="btn rq-go" onClick=\{startQueue\}>\s*Quick review\s*<span class="num rq-cnt">\{order\(\)\.length\}<\/span>/);
+  assert.match(needs, /<Show when=\{waits\(\) > 0\}>\s*<button type="button" class="btn rq-go" onClick=\{startQueue\}>\s*Quick review\s*<span class="num rq-cnt">\{waits\(\)\}<\/span>/);
   assert.match(needs, /if \(untrack\(isReviewQueueActive\) && !untrack\(openBeside\)\) exitReviewQueue\(\);/, "the list shown again, with nothing open beside it, ends a running session");
   assert.match(needs, /registerReviewQueueSource\(/);
   assert.match(needs, /<ReviewQueueComplete/);
   const mobile = code(read("asks/MobileInbox.tsx"));
-  assert.match(mobile, /<Show when=\{tab\(\) === "asks" && askCount\(\) > 0\}>\s*<Btn kind="quiet" class="mbi-rq" onClick=\{startQueue\}>\s*Quick review/);
+  assert.match(mobile, /<Show when=\{tab\(\) === "asks" && waits\(\) > 0\}>\s*<Btn kind="quiet" class="mbi-rq" onClick=\{startQueue\}>\s*Quick review/);
   assert.match(mobile, /<ReviewQueueComplete/);
   const open = code(read("asks/openAsk.ts"));
   assert.match(open, /if \(fromList && !opts\?\.replace\) for \(const fn of \[\.\.\.fromListHooks\]\) fn\(id\);/);
@@ -1038,7 +1040,7 @@ for (const at of [
   });
 }
 
-test("Queue cleared: the counts as tokens, then Undo on the last answer resumes the session on it; Done forgets it", async (t) => {
+test("Queue cleared: the counts as tokens, then Undo on the last answer resumes the session on it; leaving forgets it", async (t) => {
   const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
   await app.listen();
   try {
@@ -1058,9 +1060,10 @@ test("Queue cleared: the counts as tokens, then Undo on the last answer resumes 
     await app.until(`!!document.querySelector('.main.akn .rq-done')`, 15_000);
     const done = await app.run(`(() => { const p = document.querySelector('.main.akn .rq-done'); return { h: p.querySelector('.rq-done-h').textContent.trim(), t: [...p.querySelectorAll('.rq-done-t > li')].map((l) => l.textContent.trim()), acts: [...p.querySelectorAll('button')].map((b) => b.textContent.trim()), text: p.textContent, nil: !!document.querySelector('.main.akn p.nil'), go: !!document.querySelector('.main.akn .rq-go') }; })()`);
     step(`panel: ${J(done)}`);
-    assert.equal(done.h, "Quick review complete");
+    assert.equal(done.h, "All clear");
     assert.deepEqual(done.t, ["2 answered"]);
-    assert.deepEqual(done.acts, ["Done"]);
+    // Alone in the Inbox, there is nothing under it to go back to: no button (Wave N9e).
+    assert.deepEqual(done.acts, []);
     assert.ok(!done.text.includes("·"));
     assert.equal(done.nil, false, "never Nothing in your Inbox under it");
     assert.equal(done.go, false, "no Review queue with nothing waiting");
@@ -1079,14 +1082,14 @@ test("Queue cleared: the counts as tokens, then Undo on the last answer resumes 
     assert.equal(await app.run(POS), "2 / 2");
     assert.equal(await app.run(`__pillReviewQueue.isReviewQueueActive()`), true);
 
-    step("answered again: cleared again; Done forgets it");
+    step("answered again: cleared again; leaving the Inbox forgets it");
     await settled(app, x);
     await blur(app);
     await press(app, "Enter");
     await app.until(`!!document.querySelector('.main.akn .rq-done')`, 15_000);
     assert.deepEqual(await app.run(`__rqPosSeen`), ["2 / 2"], "the counter never dropped, from Undo through the row's return to the second answer");
-    await app.run(`[...document.querySelectorAll('.main.akn .rq-done button')].find((b) => b.textContent.trim() === 'Done').click()`);
-    await app.until(`!document.querySelector('.main.akn .rq-done')`, 5000);
+    await app.run(`__pill.go({ project: null, screen: { kind: "none" } })`);
+    await app.until(`!document.querySelector('.main.akn')`, 5000);
     assert.equal(await app.run(`__pillReviewQueue.reviewQueue()`), null);
     assert.deepEqual(errorsOf(app), [], "no errors on the console");
   } finally {

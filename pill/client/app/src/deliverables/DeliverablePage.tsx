@@ -6,19 +6,24 @@
 // toggle; Back, or leaving any other way, lets go and the sidebar is as the member kept it.
 
 import type { JSX } from "@solidjs/web";
-import { createEffect, createMemo, createSignal, onCleanup } from "solid-js";
-import { go, goBack, parentOf, phone, place, previousPlace, replacePlace, setUpPlace, type Place } from "../route";
+import { createEffect, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
+import { go, goBack, leaveCheckInFlight, onLeave, parentOf, phone, place, previousPlace, replacePlace, setUpPlace, stepInFlight, type Place } from "../route";
 import { backLabelFor, liveNames } from "../shell/backLabel";
 import { shownPlace } from "../shell/shownPlace";
 import { toast } from "../kit/Toast";
 import { copyText } from "../clipboard";
-import { openBeside } from "../thread/besideStore";
+import { besideOf, openBeside, sameTarget } from "../thread/besideStore";
+import { morph, type FilePlace } from "../shell/morph";
+import { behind, cardIn, coverUntilDrawn, dropBehind, landed } from "../shell/behind";
+import { pullAway, type Puller } from "../kit/pullAway";
+import { markSwipeBackCommitted } from "../shell/spatialTransition";
 import { ReaderTrouble } from "../files/ReaderTrouble";
 import { deliverableReason } from "./hubBridge";
 import type { DeliverablePlacement } from "./adapterContract";
 import type { DeliverableTarget, DlvViewPhase } from "./DeliverableView";
 import { holdDlvEdge, type DlvEdgeKind } from "./dlvEdgeRoot";
 import { SharedSurface } from "./sharedSurface";
+import type { DeliverableSaveCheck } from "./DeliverableSurface";
 import type { DeliverableRecord } from "./types";
 import { useViews } from "../views/data";
 import { deliverablePinState, pinOf } from "../views/model";
@@ -26,10 +31,17 @@ import { toggleDeliverablePin, unpinRow } from "../views/pins";
 import { holdSidebarFocus, sidebarOff, toggleSidebar } from "../shell/SidebarResize";
 import { isPopoutWindow } from "../shell/popout";
 
+/** How long a landed file waits, out of sight, for the screen to say it may be left: past it, it is seen again while it asks. */
+const LEAVE_MS = 60;
+
 export function DeliverablePage(props: { id: string; page?: boolean; rev?: string; compare?: string; view?: "compare"; note?: string }): JSX.Element {
   // A pop-out window (Wave N3) is this file alone: no Back out of it, no thread beside it, no screen above it.
   const pop = isPopoutWindow();
   const [record, setRecord] = createSignal<DeliverableRecord | null>(null, { ownedWrite: true });
+  /** The surface's close steps, for a file pulled away: its own Close and Back run them themselves. */
+  let check: (() => Promise<boolean>) | null = null;
+  /** Its save state: null when nothing in it is unsaved. */
+  let save: DeliverableSaveCheck | null = null;
   // Canvas first: the sidebar folds while the file is Expanded, back as it was once it is left (a phone keeps its drawer).
   onCleanup(holdSidebarFocus());
   // Where the file is (sharedSurface.tsx says it again as it is handed here already drawn), and with it the window's
@@ -59,8 +71,18 @@ export function DeliverablePage(props: { id: string; page?: boolean; rev?: strin
     const t = thread();
     return t ? { project: shownPlace().project, screen: { kind: "thread", id: t } } : parentOf(shownPlace());
   };
+  let pull: Puller | null = null;
+  const stepBack = () => void goBack(up());
   /** Back goes where it was opened from (a thread, Files, a notice, an ask), else up. */
-  const back = () => void goBack(up());
+  const back = () => {
+    const to = previousPlace() ?? up();
+    // Back to the thread that has it beside: the file goes back into its panel, as one move (`shell/morph.ts`).
+    const from = placement();
+    const t = to?.screen.kind === "thread" ? to.screen.id : null;
+    if (t && from !== "mobile" && sameTarget(besideOf(t)?.target, target())) morph(from as FilePlace, "panel", stepBack, page?.querySelector<HTMLElement>("section.dlv"));
+    // An iPad has no room for it beside: it goes back into its card there, as a finger takes it (a phone's Back slides).
+    else if (!(t && from === "fullpage" && behind(props.id) && pull?.land())) stepBack();
+  };
   // Every Back with nothing behind it (the header's, a swipe, Android's, the keys) climbs to the same thread.
   createEffect(
     () => ({ up: up(), at: shownPlace() }),
@@ -84,8 +106,46 @@ export function DeliverablePage(props: { id: string; page?: boolean; rev?: strin
       void openBeside(t, { target: target(), rev: props.rev ?? null }).then((ok) => ok && go({ project: place().project, screen: { kind: "thread", id: t } }, { replace: true }));
     }
   };
+  // A finger can pull it away, on a phone and an iPad, back to where it stood on the screen it was opened from, which is
+  // seen behind it as it goes (`shell/behind.ts`). Back is then played by the finger already.
+  let page: HTMLElement | undefined;
+  onSettled(() => {
+    if (!page || pop) return;
+    const el = page;
+    const stop = (pull = pullAway(el, {
+      held: () => el.querySelector<HTMLElement>("section.dlv"),
+      under: () => behind(props.id),
+      home: () => cardIn(behind(props.id)?.el, props.id),
+      unsaved: () => !!save && save() !== null,
+      steps: async () => !check || (await check()),
+      leave: async (carried) => {
+        // Left another way while its close steps ran: that move is the one made.
+        if (!el.isConnected) return true;
+        // What shows it landed is put up as the screen is truly left, never before a guard of its own has let it go.
+        let left = false;
+        const off = onLeave(() => {
+          left = true;
+          if (!carried) return;
+          const seen = behind(props.id);
+          // The picture stays over the frame until the file's card in it has been drawn again: with none in it (a file
+          // opened from a menu, the drawer or Search) there is nothing to wait for.
+          if (seen && cardIn(seen.el, props.id)) coverUntilDrawn(seen, el.closest(".bd") ?? document.body, props.id);
+          if (phone()) markSwipeBackCommitted();
+          landed();
+        });
+        try {
+          stepBack();
+          for (const until = performance.now() + LEAVE_MS; !left && leaveCheckInFlight() && performance.now() < until; ) await new Promise((r) => setTimeout(r, 8));
+        } finally {
+          off();
+        }
+        return left || stepInFlight();
+      },
+    }));
+    return () => (stop(), (pull = null), dropBehind(props.id));
+  });
   return (
-    <section class="main dlv-page" aria-label={record()?.name ?? "Deliverable"}>
+    <section class="main dlv-page" aria-label={record()?.name ?? "Deliverable"} ref={(el: HTMLElement) => (page = el)}>
       {/* The app's one shared surface (sharedSurface.tsx): from beside the thread, and back, it is the same mount. */}
       <SharedSurface
         target={target()}
@@ -93,6 +153,8 @@ export function DeliverablePage(props: { id: string; page?: boolean; rev?: strin
         onPlacementChange={onPlacement}
         // Back runs the surface's close steps first (unsaved Office edits saved): the thread's panel takes the file.
         onClose={pop ? undefined : back}
+        closeCheck={(c) => (check = c)}
+        saveCheck={(c) => (save = c)}
         backLabel={backLabel()}
         context="page"
         note={props.note ?? null}

@@ -30,6 +30,8 @@ export interface SetupRequest {
   node?: string;
   /** Start straight at the live setup (`working`), as "Pair another browser" does. */
   stage?: "idle" | "working";
+  /** A review build only (`kit/pieces.ts`): shown as connected by this account, a moment after it opens. Nothing is made. */
+  sample?: string;
   /** Said once the sheet is done: the connection's and the profile's ids, and the account that answered. */
   onDone?: (made: { connection?: string; profile?: string; account?: string; name: string }) => void;
   /** Said when the member closed it without finishing. */

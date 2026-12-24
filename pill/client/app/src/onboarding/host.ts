@@ -14,8 +14,17 @@ export { openOnboarding };
 /** The guide is on screen. */
 export const isOnboardingOpen = (): boolean => place().screen.kind === "onboarding";
 
-/** What the guide held for this visit only (a typed name, a picked way): forgotten once it closes. */
+let sealed = false;
+/** Whether "You're set" has locked in already, this visit: come back to from one of its rows, it is there as it stands. */
+export function sealedBefore(): boolean {
+  const was = sealed;
+  sealed = true;
+  return was;
+}
+
+/** What the guide held for this visit only (a typed name, a picked way, its end shown): forgotten once it closes. */
 export function forgetVisit(): void {
+  sealed = false;
   resetName();
   setViaPick(null);
 }

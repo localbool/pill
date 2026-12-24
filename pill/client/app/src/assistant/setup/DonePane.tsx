@@ -10,6 +10,9 @@ import { Btn } from "../../kit/Button";
 import { Seg } from "../../kit/Field";
 import { phone } from "../../kit/frame";
 import type { UnknownMode } from "../logic";
+import { Seal } from "../../kit/Seal";
+import { plays } from "../../kit/pieces";
+import { Pic } from "./ChooseStep";
 import { Tips } from "./HowTo";
 import { Acts } from "./Step";
 import { NEW_SENDER_RULES, WORDS, doneHeading, doneLine, planLines } from "./setupWords";
@@ -26,6 +29,7 @@ export function DonePane(props: {
   onDone: () => void;
   onAnother: () => void;
 }): JSX.Element {
+  let wordsEl: HTMLDivElement | undefined;
   const self = () => props.entry.audience === "self_only";
   const plan = () => planLines(props.checked ?? { ok: true });
   const sub = () => NEW_SENDER_RULES.find((r) => r.mode === props.rule)?.sub ?? "";
@@ -34,13 +38,22 @@ export function DonePane(props: {
   return (
     <section class="uw-done" aria-label={doneHeading(props.channel)}>
       <div class="uw-done-h">
-        <span class="uw-mark" aria-hidden="true">
-          <svg viewBox="0 0 48 48">
-            <circle cx="24" cy="24" r="21" />
-            <path d="M15 24.5l6.2 6.2L33.5 18" />
-          </svg>
-        </span>
-        <div class="uw-done-w">
+        <Show
+          when={plays("seal")}
+          fallback={
+            <span class="uw-mark" aria-hidden="true">
+              <svg viewBox="0 0 48 48">
+                <circle cx="24" cy="24" r="21" />
+                <path d="M15 24.5l6.2 6.2L33.5 18" />
+              </svg>
+            </span>
+          }
+        >
+          <Seal words={() => [...(wordsEl?.children ?? [])]}>
+            <Pic entry={props.entry} />
+          </Seal>
+        </Show>
+        <div class="uw-done-w" ref={(el: HTMLDivElement) => (wordsEl = el)}>
           <Show when={!phone()}>
             <h2 tabindex={-1} data-uw-focus="done">
               {doneHeading(props.channel)}

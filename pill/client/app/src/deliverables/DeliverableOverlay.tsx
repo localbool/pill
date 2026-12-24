@@ -16,9 +16,11 @@ import { PinFrame } from "../asks/PinFrame";
 import { allowZoom } from "../shell/viewport";
 import { DeliverableView } from "./DeliverableView";
 import type { DeliverablePlacement } from "./adapterContract";
+import type { DeliverableSaveCheck } from "./DeliverableSurface";
 import { noteCount } from "./noteSinkBridge";
 import { closeDeliverableOverlay, overlayOpen, overlayShown, type OverlayOpen } from "./overlayStore";
-import { expandFrom, takeOrigin } from "../shell/spatialTransition";
+import { expandFrom, shrinkTarget, takeOrigin } from "../shell/spatialTransition";
+import { pullAway } from "../kit/pullAway";
 import "./DeliverableOverlay.css";
 
 export { openDeliverableOverlay, closeDeliverableOverlay } from "./overlayStore";
@@ -57,6 +59,8 @@ function OverlayFrame(props: { open: OverlayOpen }): JSX.Element {
   const nav = o.nav && o.nav.of > 1 ? o.nav : null;
   /** The file's close steps (an Office save): run before Escape or Done go back. */
   let check: (() => Promise<boolean>) | null = null;
+  /** Its save state: null when nothing in it is unsaved. */
+  let save: DeliverableSaveCheck | null = null;
   let leaving = false;
   const leave = async (done: boolean) => {
     if (leaving) return;
@@ -101,6 +105,20 @@ function OverlayFrame(props: { open: OverlayOpen }): JSX.Element {
   const from = takeOrigin();
   onSettled(() => {
     if (root && from) expandFrom(root, from, { radius: 12 });
+  });
+  // Under a finger it can be pulled away, back into what it was opened from (`kit/pullAway.ts`).
+  onSettled(() => {
+    if (!root) return;
+    return pullAway(root, {
+      held: () => root?.querySelector<HTMLElement>("section.dlv") ?? null,
+      home: () => shrinkTarget(o.shrinkEl?.deref()) ?? shrinkTarget(o.opener),
+      unsaved: () => !!save && save() !== null,
+      steps: async () => !check || (await check()),
+      leave: (landed) => {
+        closeDeliverableOverlay(o, { landed });
+        return true;
+      },
+    });
   });
   // A picture or a page can be pinched closer while it is open.
   onSettled(() => {
@@ -190,6 +208,7 @@ function OverlayFrame(props: { open: OverlayOpen }): JSX.Element {
           backLabel={o.backLabel ?? "Back"}
           onClose={back}
           closeCheck={(c) => (check = c)}
+          saveCheck={(c) => (save = c)}
           noteSink={sink}
           titleOverride={o.title ?? null}
           mimeOverride={o.mime ?? null}

@@ -122,6 +122,10 @@ html[data-capsule]:not([data-u-at=phone]){
 .cft-bar-c>span{color:var(--u-text-2)}
 .cft-bar-c[aria-pressed=true]{background:color-mix(in srgb,var(--u-text) 9%,transparent)}
 .cft-bar-p{display:flex;flex-wrap:wrap;gap:6px;padding:8px 4px 4px}
+.cft-bar-p>b{flex:1 0 100%;padding:6px 8px 0;color:var(--u-text-2);font-weight:500}
+.cft-bar-s{display:grid;grid-auto-columns:1fr;grid-auto-flow:column;gap:2px;margin:4px;padding:2px;border-radius:999px;background:color-mix(in srgb,var(--u-text) 9%,transparent)}
+.cft-bar-s>button{height:32px;border-radius:999px;background:none}
+.cft-bar-s>button[aria-checked=true]{background:var(--u-text);color:var(--u-ground)}
 .cft-bar-p>button{height:32px;padding:0 14px;border-radius:999px;background:color-mix(in srgb,var(--u-text) 9%,transparent)}
 .phn~.cft-top .cft-bar{top:auto;bottom:calc(84px + var(--u-safe-b,0px));justify-items:center}
 .phn~.cft-top .cft-bar-m{order:-1}

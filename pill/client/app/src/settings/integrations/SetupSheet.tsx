@@ -18,6 +18,8 @@
 // takes back what it made: its secrets forgotten on the machine, then its rows, even those a call still in flight
 // makes after the close.
 
+import { REVIEW, plays } from "../../kit/pieces";
+import { Seal } from "../../kit/Seal";
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Btn, Confirm, Field, Live, Note, Seg, Select, Sheet as KitSheet, Skeleton, Toggle, phone, toast } from "../../kit";
@@ -1132,6 +1134,14 @@ function Frame(props: FrameProps): JSX.Element {
   };
 
   const live = (g: number) => !ends.closed && g === gen;
+  // A review build's sample: the last step as a sign-in that answered leaves it, with nothing signed in and nothing made.
+  if (REVIEW && req.sample) {
+    const t = setTimeout(() => {
+      setMade({ account: req.sample!, given: e.name });
+      to("done");
+    }, 900);
+    onCleanup(() => clearTimeout(t));
+  }
 
   // ---------------------------------------------------------------- closing
   /**
@@ -1541,23 +1551,39 @@ function Frame(props: FrameProps): JSX.Element {
       if (access) openIntegrations(e.id, own?.slug || m.profile || slug(said));
     };
     let input: HTMLInputElement | HTMLTextAreaElement | undefined;
+    let saidEl: HTMLParagraphElement | undefined;
     namedSave = save;
     return (
       <>
-        {/* No account named: a state, not a sentence, its tick where the wait's spinner was. */}
+        {/* Connected, and as whom: its own icon seated beside it as the check that proved it comes back (`kit/lockIn.ts`). */}
         <Show
-          when={how.who}
+          when={plays("seal")}
           fallback={
-            <p class="um-int-wait">
-              <Ic i="i-check" class="u-ic s" />
-              <span>{how.lead}</span>
-            </p>
+            <Show
+              when={how.who}
+              fallback={
+                <p class="um-int-wait">
+                  <Ic i="i-check" class="u-ic s" />
+                  <span>{how.lead}</span>
+                </p>
+              }
+            >
+              <p class="um-int-say">
+                {how.lead}
+                <strong>{how.who}</strong>.
+              </p>
+            </Show>
           }
         >
-          <p class="um-int-say">
-            {how.lead}
-            <strong>{how.who}</strong>.
-          </p>
+          <div class="seal-row">
+            <Seal words={() => [saidEl]}>
+              <IntegrationIcon id={e.id} size={32} />
+            </Seal>
+            <p class="seal-say" ref={(el: HTMLParagraphElement) => (saidEl = el)}>
+              <b>{how.who || e.name}</b>
+              <span>Connected</span>
+            </p>
+          </div>
         </Show>
         <Show when={!m.given}>
           <Field

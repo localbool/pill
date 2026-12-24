@@ -303,7 +303,7 @@ test("deliverables: a card says where it opens from; the overlay grows on a fres
   assert.match(card, /captureOrigin\(card\);\s*\/\/ Compare and Review/);
   const store = source("deliverables/overlayStore.ts");
   assert.match(store, /if \(current\) \{\s*dropOrigin\(\);\s*open\.shrinkEl = current\.shrinkEl \?\? null;\s*\} else \{\s*captureOrigin\(open\.opener, \{ keep: true \}\);\s*open\.shrinkEl = weakly\(peekOriginElement\(\) \?\? open\.opener\);/);
-  assert.match(store, /if \(was && !next\) \{[\s\S]*collapseGhost\(overlayBox\(\), shrinkTarget\(was\.shrinkEl\?\.deref\(\)\) \?\? shrinkTarget\(was\.opener\)\);/, "P2-2: the opener under the overlay's own inert is still its target");
+  assert.match(store, /if \(was && !next && !landed\) \{[\s\S]*collapseGhost\(overlayBox\(\), shrinkTarget\(was\.shrinkEl\?\.deref\(\)\) \?\? shrinkTarget\(was\.opener\)\);/, "P2-2: the opener under the overlay's own inert is still its target");
   assert.doesNotMatch(store, /originElement|clearOriginElement/, "follow-up 1: the overlay keeps its own close target, never the page's");
   assert.ok(store.indexOf("collapseGhost(overlayBox()") < store.indexOf("setShown(next);"), "the box read before it unmounts (at once)");
   const dlo = source("deliverables/DeliverableOverlay.tsx");
@@ -681,7 +681,7 @@ test("follow-up 2 and 4: the Side Panel's box follows what moves it without resi
   assert.match(tl, /const read = \(\) => \{\s*const r = laidOut\(el\);/, "a size seen mid-move is read without the move's own nudge");
   assert.match(tl, /const from = lastBox;\s*const to = laidOut\(dlp\);/);
   assert.match(tl, /ro\?\.disconnect\(\);\s*window\.removeEventListener\("resize", read\);/, "both let go");
-  assert.match(tl, /lastBox = to;\s*if \(!from\) return;\s*if \(expanded\) expandFrom\(dlp, from, \{ defer: false \}\);/, "a toggle's end is the next one's start");
+  assert.match(tl, /lastBox = to;\s*(?:\/\/[^\n]*\s*)?if \(!from \|\| morphing\(\)\) return;\s*if \(expanded\) expandFrom\(dlp, from, \{ defer: false \}\);/, "a toggle's end is the next one's start");
   assert.doesNotMatch(source("route.ts"), /depthOf/);
 });
 

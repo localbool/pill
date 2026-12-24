@@ -10,6 +10,8 @@ import { Ic, now } from "../ui";
 import { presets, snoozeSaid, wakeLabel } from "../shell/settle";
 import "./review-queue.css";
 import { rqEnterHint, rqMatters } from "./reviewQueue";
+import { AllClear } from "./AllClear";
+import { plays } from "../kit/pieces";
 
 // Kept beside the queue's other selectors (`reviewQueue.ts`, pure, so its tests need no page); said here too.
 export { RQ_KEYS_IGNORED, rqMatters } from "./reviewQueue";
@@ -191,8 +193,9 @@ export function ReviewQueueKeys(props: { root: () => HTMLElement | undefined; an
 }
 
 /**
- * The session's end, in the Inbox: a check, Queue cleared, what was done as counts (only those that happened), and what
- * is next: Review the asks that arrived since, View the notices that wait, or Done.
+ * The session's end, in the Inbox: All clear (`AllClear.tsx`), what was done as counts (only those that happened), and
+ * what is next: View the notices that wait, or Done. Where asks arrived since, or the last one was taken back by its
+ * asker, it is not clear: a check, Quick review complete, and Review what waits.
  */
 export function ReviewQueueComplete(props: {
   answered: number;
@@ -201,28 +204,60 @@ export function ReviewQueueComplete(props: {
   /** Asks that wait now: arrived since the queue was cleared. */
   waiting: number;
   notices: number;
+  /** The last ask left with no move of the member's (its asker took it back): the review is complete, nothing was cleared. */
+  remote?: boolean;
+  /** Nothing else is in the Inbox: All clear stands alone in it. */
+  alone?: boolean;
   onReview: () => void;
   onNotices: () => void;
   onDone: () => void;
 }): JSX.Element {
-  let heading: HTMLHeadingElement | undefined;
   const tokens = createMemo(() => [
     ...(props.answered > 0 ? [`${props.answered} answered`] : []),
     ...(props.snoozed > 0 ? [`${props.snoozed} snoozed`] : []),
     ...(props.dismissed > 0 ? [`${props.dismissed} dismissed`] : []),
   ]);
-  // The heading takes the focus once the Inbox has placed its own (two frames on), so the end is read out.
-  onSettled(() => {
-    let frame = requestAnimationFrame(() => (frame = requestAnimationFrame(() => heading?.focus({ preventScroll: true }))));
-    return () => cancelAnimationFrame(frame);
-  });
+  // The heading takes the focus once the Inbox has placed its own (two frames on), so the end is read out: whichever one
+  // is drawn (an ask that comes meanwhile turns All clear into what is left to review).
+  let frame = 0;
+  const said = (el: HTMLHeadingElement) => {
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(() => (frame = requestAnimationFrame(() => el.isConnected && el.focus({ preventScroll: true }))));
+  };
+  onCleanup(() => cancelAnimationFrame(frame));
+  const acts = () => (
+    <>
+      <Show when={props.waiting > 0}>
+        <button type="button" class="btn pri" onClick={() => props.onReview()}>
+          Review {props.waiting} new
+        </button>
+      </Show>
+      <Show when={props.notices > 0}>
+        <button type="button" class="btn" onClick={() => props.onNotices()}>
+          {props.notices === 1 ? "View 1 notice" : `View ${props.notices} notices`}
+        </button>
+      </Show>
+      <button type="button" class="btn" onClick={() => props.onDone()}>
+        Done
+      </button>
+    </>
+  );
   return (
+    <Show
+      when={props.waiting > 0 || props.remote || !plays("handoff")}
+      fallback={
+        <AllClear tokens={tokens()} alone={props.alone ?? false} heading={said}>
+          {/* Nothing under it to go back to: nothing to press, either. */}
+          {props.alone ? undefined : acts()}
+        </AllClear>
+      }
+    >
     <section class="rq-done" aria-labelledby="rq-done-h">
       <span class="rq-done-mk" aria-hidden="true">
         <Ic i="i-check" class="ic" />
       </span>
       <div class="rq-done-b">
-        <h2 class="rq-done-h" id="rq-done-h" tabindex="-1" ref={(el: HTMLHeadingElement) => (heading = el)}>
+        <h2 class="rq-done-h" id="rq-done-h" tabindex="-1" ref={said}>
           Quick review complete
         </h2>
         <Show when={tokens().length > 0}>
@@ -231,21 +266,8 @@ export function ReviewQueueComplete(props: {
           </ul>
         </Show>
       </div>
-      <div class="rq-done-acts">
-        <Show when={props.waiting > 0}>
-          <button type="button" class="btn pri" onClick={() => props.onReview()}>
-            Review {props.waiting} new
-          </button>
-        </Show>
-        <Show when={props.notices > 0}>
-          <button type="button" class="btn" onClick={() => props.onNotices()}>
-            {props.notices === 1 ? "View 1 notice" : `View ${props.notices} notices`}
-          </button>
-        </Show>
-        <button type="button" class="btn" onClick={() => props.onDone()}>
-          Done
-        </button>
-      </div>
+      <div class="rq-done-acts">{acts()}</div>
     </section>
+    </Show>
   );
 }

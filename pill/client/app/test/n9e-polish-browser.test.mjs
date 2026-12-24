@@ -1,0 +1,564 @@
+// Wave N9e in a real Chrome on a real hub: whatever is seen moving, the page under it is right and live at once, and
+// nothing of a motion is left behind.
+//
+//   1. An ask answered: the next is open, whole and under the keys while the last one's picture still leaves; then no
+//      picture, no animation. Undo opens it again.
+//   2. The last one: All clear, alone in the Inbox. With less motion the same, and nothing moved.
+//   3. A full-screen picture under a finger: a short pull springs back with nothing left on it; a long one closes it.
+//      A picture zoomed in, and a pull that starts sideways, are not taken.
+//      Drawn over an ask in the Deliverable Overlay the same, and the app behind it never moves.
+//   4. A finger's drag that is a file's own (a model turned, a sheet filled down) pulls nothing.
+//   5. A file with unsaved edits comes home, whole and in sight, before anything is asked of it; it goes once they are saved.
+//   6. Caught as it springs back, it goes on from where it stands. Left another way part way through, nothing plays on.
+//   7. An Inbox its askers emptied never says All clear, however lately a key was pressed; nor does a Quick review.
+//   8. A file from the Side Panel to Expanded, to Compare and back: the same mount all the way, nothing named or marked
+//      after; so too where the browser has no view transitions.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { showcaseFiles } from "../demo/deliverables-showcase.mjs";
+import { openApp } from "./browser.mjs";
+import { cmd, registerKept, rows, uploadKept } from "./deliverables-seed.mjs";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const J = JSON.stringify;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const MOTION = `globalThis.__PILL_MOTION__ = true;`;
+
+async function opened({ width = 1440, height = 900, finger = false, less = false, also = "", webgl = false } = {}) {
+  const app = await openApp({ width, height, hover: !finger, quiet: true, webgl });
+  try {
+    return await ready(app, { finger, less, also });
+  } catch (e) {
+    await app.close();
+    throw e;
+  }
+}
+async function ready(app, { finger, less, also }) {
+  if (finger) {
+    await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+    const m = (name, value) => ({ name, value });
+    await app.send("Emulation.setEmulatedMedia", { features: [m("hover", "none"), m("pointer", "coarse"), m("any-hover", "none"), m("any-pointer", "coarse")] });
+  } else if (less) await app.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+  const seeded = JSON.parse(execFileSync(process.execPath, [join(here, "../demo/polish-review.mjs"), "--dir", dirname(app.hub)]).toString().trim().split("\n").at(-1));
+  await app.send("Page.addScriptToEvaluateOnNewDocument", { source: MOTION + also });
+  await app.send("Page.reload");
+  await sleep(500);
+  await app.until(`typeof __pill !== 'undefined' && !!document.querySelector('.app.r27')`, 30_000);
+  return Object.assign(app, { seeded });
+}
+const LEFT = `(() => ({ pictures: document.querySelectorAll('[data-u-leave]').length, running: document.getAnimations().filter((a) => a.id === 'n9e' && a.playState === 'running').length }))()`;
+const SHOWN = `(document.querySelector('.main.akv[data-ask]')?.dataset.ask ?? null)`;
+const PRIMARY = `document.querySelector('.main.akv .akb .btn.pri')`;
+const press = async (app, sel) => {
+  const b = await app.run(`(() => { const r = ${sel}.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, ...b, button: type === "mouseMoved" ? "none" : "left", clickCount: type === "mouseMoved" ? 0 : 1 });
+};
+const review = async (app) => {
+  await app.run(`__pill.go({ project: ${J(app.seeded.project)}, screen: { kind: "needs" } })`);
+  await app.until(`!!document.querySelector('.main.akn .rq-go')`, 20_000);
+  await app.run(`document.querySelector('.rq-go').click()`);
+  await app.until(`!!${PRIMARY}`, 20_000);
+  await sleep(700);
+};
+
+test("an ask answered hands over to the next, the last to All clear, and nothing is left behind", { timeout: 240_000 }, async (t) => {
+  for (const less of [false, true]) {
+    await t.test(less ? "with less motion" : "as it is", async () => {
+      const app = await opened({ less });
+      try {
+        await review(app);
+        const first = await app.run(SHOWN);
+        await press(app, PRIMARY);
+        await app.until(`${SHOWN} !== ${J(first)} && !!${PRIMARY}`, 10_000);
+        // Its title has the keys, and it is where it will rest, though its picture may still be coming up.
+        await app.until(`document.activeElement?.closest('.main.akv')?.dataset.ask === ${SHOWN}`, 3000);
+        await app.until(`(() => { const l = ${LEFT}; return !l.pictures && !l.running; })()`, 4000);
+        assert.ok(await app.run(`(() => { const a = document.querySelector('.akv-a > .akv-b'); const s = getComputedStyle(a); return s.translate === 'none' && s.opacity === '1' && !a.getAttribute('style'); })()`), "at rest, untouched");
+        assert.equal(await app.run(`document.querySelectorAll('.main.akv').length`), 1);
+
+        await app.run(`[...document.querySelectorAll('.u-toast-item:not([data-leaving]) button')].find((b) => /^Undo/.test(b.textContent.trim())).click()`);
+        await app.until(`${SHOWN} === ${J(first)} && !!${PRIMARY}`, 15_000);
+
+        await app.run(`(() => { window.__rows = 0; const look = () => { if (document.querySelector('.aclr, .main.akn') && document.querySelectorAll('.main.akn li[data-ask-id]').length) window.__rows++; requestAnimationFrame(look); }; look(); })()`);
+        for (let i = 0; i < 4; i++) {
+          const at = await app.run(SHOWN);
+          await app.until(`!!${PRIMARY} && !${PRIMARY}.disabled`, 10_000);
+          await sleep(600);
+          await press(app, PRIMARY);
+          await app.until(`${SHOWN} !== ${J(at)}`, 10_000);
+        }
+        await app.until(`document.querySelector('.main.akn .aclr .rq-done-h')?.textContent.trim() === 'All clear'`, 10_000);
+        assert.deepEqual(await app.run(`[...document.querySelectorAll('.aclr .rq-done-t > li')].map((l) => l.textContent.trim())`), ["4 answered"]);
+        await sleep(1700);
+        assert.equal(await app.run(`window.__rows`), 0, "the ask just answered is never seen listed under All clear");
+        assert.deepEqual(await app.run(LEFT), { pictures: 0, running: 0 });
+        assert.equal(await app.run(`getComputedStyle(document.querySelector('.aclr-ln')).opacity`), "0", "the line is only on its way");
+        assert.equal(await app.run(`[...document.querySelectorAll('.main.akn p.nil')].length`), 0);
+      } finally {
+        await app.close();
+      }
+    });
+  }
+});
+
+const POSTER = `[...document.querySelectorAll('[data-deliverable]')].find((c) => c.querySelector('img'))`;
+const thread = async (app) => {
+  await app.run(`__pill.go({ project: ${J(app.seeded.project)}, screen: { kind: "thread", id: ${J(app.seeded.poster)} } })`);
+  await app.until(`${POSTER}?.querySelector('img')?.naturalWidth > 0`, 30_000);
+  // At rest, all its agent says said: nothing moves in over the card meanwhile.
+  await app.until(`/holds up from across a street/.test(document.querySelector('.th .msgs')?.innerText ?? '') && !document.querySelector('.th .live :is(.tk, .arun)')`, 120_000);
+  await sleep(900);
+};
+const drag = async (app, points, ms = 260) => {
+  const touch = (type, p) => app.send("Input.dispatchTouchEvent", { type, touchPoints: p ? [{ x: p[0], y: p[1], id: 1 }] : [] });
+  await touch("touchStart", points[0]);
+  for (const p of points.slice(1)) await sleep(ms / points.length), await touch("touchMove", p);
+  await sleep(90);
+  await touch("touchEnd");
+};
+const line = (x, y, dx, dy, n = 14) => Array.from({ length: n + 1 }, (_, i) => [x + (dx * i) / n, y + (dy * i) / n]);
+
+test("a full-screen picture follows a finger, springs back from a short pull and goes with a long one", { timeout: 300_000 }, async (t) => {
+  for (const [device, width, height, placed] of [["a phone", 390, 844, "mobile"], ["an iPad upright", 834, 1194, "fullpage"]]) await t.test(device, async () => {
+  const app = await opened({ width, height, finger: true });
+  try {
+    await thread(app);
+    // The icons of the screen as it is: what is seen behind the file has them no larger.
+    const icons = (root) => `[...(${root}?.querySelectorAll('svg') ?? [])].filter((s) => s.getClientRects().length && !s.closest('.wmk, [data-deliverable]')).map((s) => [Math.round(s.getBoundingClientRect().width), s.closest('[class]:not(svg)')?.className ?? '']).sort((a, b) => b[0] - a[0])`;
+    const own = await app.run(icons("document.querySelector('.app.r27')"));
+    // Scrolled up from the end, to the very top where the thread is short: it is found there again.
+    await app.run(`${POSTER}.scrollIntoView({ block: 'center' })`);
+    await sleep(700);
+    const cardTop = () => app.run(`Math.round([...document.querySelectorAll('.app.r27:not(.pull-cover) > .th [data-deliverable]')].find((c) => c.querySelector('img')).getBoundingClientRect().top)`);
+    const top = await cardTop();
+    await app.run(`${POSTER}.querySelector('img').click()`);
+    const OPEN = `!!document.querySelector('.dlv[data-placement=${placed}] .dla-stage:not([data-wait]) .dla-img')`;
+    await app.until(OPEN, 20_000);
+    await sleep(700);
+    const styled = `(() => { const d = document.querySelector('.dlv[data-placement=${placed}]'); return { translate: d.style.translate, scale: d.style.scale, clip: d.style.clipPath, pull: !!document.querySelector('[data-pull]'), room: !!document.querySelector('.pull-room') }; })()`;
+    const bare = { translate: "", scale: "", clip: "", pull: false, room: false };
+
+    await drag(app, line(200, 360, 0, 70));
+    await sleep(900);
+    assert.ok(await app.run(OPEN), "still open");
+    assert.deepEqual(await app.run(styled), bare);
+    // The finger moved the file, never the picture inside it as well: it is fitted still, and can be pulled again.
+    assert.equal(await app.run(`!!document.querySelector('.dla-viewport[data-fitted]')`), true);
+
+    await drag(app, line(120, 360, 120, 40));
+    await sleep(500);
+    assert.ok(await app.run(OPEN), "sideways is not a pull");
+    assert.deepEqual(await app.run(styled), bare);
+
+    // Part way: what is seen behind it is the thread as it is drawn, its styles with it, and the picture comes alone.
+    const touch = (type, p) => app.send("Input.dispatchTouchEvent", { type, touchPoints: p ? [{ x: p[0], y: p[1], id: 1 }] : [] });
+    await touch("touchStart", [200, 320]);
+    for (const p of line(200, 320, 0, 160).slice(1)) await touch("touchMove", p);
+    await sleep(120);
+    const under = await app.run(`(() => { const u = document.querySelector('.pull-under'); const big = ${icons("u")}; const card = u?.querySelector('[data-deliverable] img')?.getBoundingClientRect(); return { there: !!u, inPane: !!u?.closest('.main'), icons: big.length, biggest: big[0] ?? [0], card: !!card && card.width > 20, bars: getComputedStyle(document.querySelector('.dla-tools')).opacity }; })()`);
+    assert.ok(under.there && !under.inPane && under.card, J(under));
+    assert.ok(under.icons > 3 && under.biggest[0] <= own[0][0] + 1 && own[0][0] < 60, `its icons at their own size: ${J({ under, own: own.slice(0, 3) })}`);
+    assert.equal(under.bars, "0", "the picture's tools stay behind");
+    await touch("touchMove", [200, 322]);
+    await sleep(120);
+    await touch("touchEnd");
+    await sleep(700);
+    assert.ok(await app.run(OPEN), "pushed back: still open");
+
+    await drag(app, line(200, 320, -20, 300));
+    await app.until(`!!document.querySelector('.app.r27 > .th') && !document.querySelector('.dlv[data-placement=${placed}]')`, 5000);
+    await sleep(900);
+    assert.equal(await app.run(`document.querySelectorAll('.pull-under, .pull-cover, .pull-room, [data-pull]').length`), 0);
+    assert.equal(await app.run(`location.hash.includes('/t/')`), true, "back on its thread");
+
+    assert.ok(Math.abs((await cardTop()) - top) <= 2, `the card where it was: ${J({ top, now: await cardTop() })}`);
+
+    // An iPad's Back takes it into the same card; a phone's slides, as ever.
+    if (placed === "fullpage") {
+      await app.run(`${POSTER}.querySelector('img').click()`);
+      await app.until(OPEN, 20_000);
+      await sleep(700);
+      await app.run(`(() => { window.__landed = 0; new MutationObserver(() => { if (document.querySelector('.dlv-page[data-pull]')) window.__landed++; }).observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ['data-pull'] }); [...document.querySelectorAll('section.dlv .dlv-bar button')].find((b) => /^Back/.test(b.getAttribute('aria-label') ?? b.title ?? '')).click(); })()`);
+      await app.until(`!!document.querySelector('.app.r27 > .th') && !document.querySelector('.dlv[data-placement=${placed}]')`, 5000);
+      await sleep(900);
+      assert.ok(await app.run(`window.__landed > 0`), "Back lands it in its card");
+      assert.equal(await app.run(`document.querySelectorAll('.pull-under, .pull-cover, .pull-room, [data-pull]').length`), 0);
+      assert.ok(Math.abs((await cardTop()) - top) <= 2, `the card where it was, after Back: ${J({ top, now: await cardTop() })}`);
+
+      // Back again while it is still on its way, by its own button and then by the browser's: one screen back, never two.
+      for (const again of [`[...document.querySelectorAll('section.dlv .dlv-bar button')].find((b) => /^Back/.test(b.getAttribute('aria-label') ?? b.title ?? ''))?.click()`, `history.back()`]) {
+        await app.run(`${POSTER}.querySelector('img').click()`);
+        await app.until(OPEN, 20_000);
+        await sleep(700);
+        // Both in the page, the second on the very frame the first is seen going: a slow machine never comes too late.
+        const midway = await app.run(`(async () => { [...document.querySelectorAll('section.dlv .dlv-bar button')].find((b) => /^Back/.test(b.getAttribute('aria-label') ?? b.title ?? '')).click(); for (let i = 0; i < 120; i++) { if (document.querySelector('.dlv-page[data-pull]')) { ${again}; return true; } await new Promise((r) => requestAnimationFrame(r)); } return false; })()`);
+        assert.equal(midway, true, "pressed again on its way");
+        await sleep(1800);
+        assert.equal(await app.run(`location.hash.includes(${J(app.seeded.poster)}) && !!document.querySelector('.app.r27 > .th')`), true, `one screen back, not two: ${await app.run(`location.hash`)}`);
+        assert.equal(await app.run(`document.querySelectorAll('.pull-under, .pull-cover, .pull-room, [data-pull]').length`), 0);
+      }
+    }
+  } finally {
+    await app.close();
+  }
+  });
+});
+
+test("a file goes between the Side Panel, Expanded and Compare as one mount, with nothing left named", { timeout: 300_000 }, async (t) => {
+  for (const [how, also] of [["with view transitions", ""], ["without them", "delete Document.prototype.startViewTransition;"]]) {
+    await t.test(how, async () => {
+      const app = await opened({ also });
+      try {
+        assert.equal(await app.run(`typeof document.startViewTransition`), also ? "undefined" : "function");
+        await thread(app);
+        await app.run(`${POSTER}.querySelector('img').click()`);
+        const at = (p) => `!!document.querySelector('section.dlv[data-placement=${p}] .dla-stage:not([data-wait])')`;
+        await app.until(at("panel"), 20_000);
+        await sleep(500);
+        await app.run(`(document.querySelector('section.dlv[data-placement=panel]').__same = true)`);
+        const button = (re) => `[...document.querySelectorAll('section.dlv .dlv-bar button')].find((b) => ${re}.test(b.getAttribute('aria-label') ?? b.title ?? ''))`;
+        const step = async (re, to) => {
+          await app.run(`${button(re)}.click()`);
+          await app.until(at(to), 10_000);
+          // Over: its length is a moment's, but a machine with no graphics chip draws it slowly.
+          await app.until(`!document.documentElement.hasAttribute('data-morph')`, 10_000);
+          await sleep(500);
+          assert.equal(await app.run(`document.querySelector('section.dlv[data-placement=${to}]').__same`), true, `${to}: the same mount`);
+          assert.deepEqual(await app.run(`({ marked: document.documentElement.hasAttribute('data-morph'), named: [...document.querySelectorAll('*')].filter((e) => e.style?.viewTransitionName).length })`), { marked: false, named: 0 }, to);
+        };
+        await step(/^Expand/, "fullpage");
+        await step(/^Compare/, "compare");
+        await step(/^Compare/, "fullpage");
+        await step(/^Back/, "panel");
+      } finally {
+        await app.close();
+      }
+    });
+  }
+});
+
+// ------------------------------------------------------------------------------------------------ whose hand it was
+
+const REVIEW = join(here, "../demo/polish-review.mjs");
+const openAsks = (app) => rows(app.hub, "ask").filter((a) => a.state === "open" && a.project === app.seeded.project);
+/** Taken back by whoever asked: nothing the member did. */
+const takenBack = (app, a) => cmd(app.hub, "ask.withdraw", { ask: a.id, note: "" }, a.thread);
+const listed = (app, n) => app.until(`document.querySelectorAll('.main.akn .akrl > li[data-ask-id]').length === ${n}`, 15_000);
+const inbox = (app) => app.run(`__pill.go({ project: ${J(app.seeded.project)}, screen: { kind: "needs" } })`);
+/** Whether All clear, or an ask's picture leaving, was drawn at any moment from here on. */
+const WATCH = `(() => { window.__cleared = 0; window.__leaving = 0; const look = () => { if (document.querySelector('.aclr')) window.__cleared++; if (document.querySelector('[data-u-leave=handoff]')) window.__leaving++; requestAnimationFrame(look); }; look(); return true; })()`;
+
+test("an Inbox emptied by its askers never says All clear; the last ask answered on its row does", { timeout: 240_000 }, async () => {
+  const app = await opened();
+  try {
+    await inbox(app);
+    await listed(app, 4);
+    const asks = openAsks(app);
+    for (const a of asks.slice(1)) takenBack(app, a);
+    await listed(app, 1);
+    await app.run(WATCH);
+    // A press of the member's, on nothing, just before the last one goes.
+    await press(app, `document.querySelector('.main.akn h1')`);
+    takenBack(app, asks[0]);
+    await app.until(`document.querySelector('.main.akn p.nil')?.textContent.trim() === 'Nothing in your Inbox'`, 10_000);
+    await sleep(1200);
+    assert.equal(await app.run(`window.__cleared`), 0, "nothing was cleared here");
+    assert.equal(await app.run(`!!document.querySelector('.rq-go')`), false);
+
+    execFileSync(process.execPath, [REVIEW, "--dir", dirname(app.hub), "--asks"], { stdio: "ignore" });
+    await listed(app, 4);
+    for (const a of openAsks(app).slice(1)) takenBack(app, a);
+    await listed(app, 1);
+    const TICK = `document.querySelector('.main.akn .akrl > li[data-ask-id] > .apr')`;
+    await app.until(`!!${TICK}`, 10_000);
+    await sleep(700);
+    await press(app, TICK);
+    await app.until(`document.querySelector('.main.akn .aclr .rq-done-h')?.textContent.trim() === 'All clear'`, 10_000);
+    assert.equal(await app.run(`!!document.querySelector('.rq-go')`), false, "no Quick review beside All clear");
+    await app.until(`/All clear/.test(document.querySelector('[data-announcer=polite]')?.textContent ?? '')`, 3000);
+  } finally {
+    await app.close();
+  }
+});
+
+test("a Quick review whose last ask is taken back is complete, and says no All clear", { timeout: 240_000 }, async () => {
+  const app = await opened();
+  try {
+    await inbox(app);
+    await listed(app, 4);
+    for (const a of openAsks(app).slice(1)) takenBack(app, a);
+    await listed(app, 1);
+    await app.run(`document.querySelector('.rq-go').click()`);
+    await app.until(`!!${PRIMARY}`, 20_000);
+    await sleep(700);
+    await app.run(WATCH);
+    await press(app, `document.querySelector('.main.akv .akv-b')`);
+    takenBack(app, openAsks(app)[0]);
+    await app.until(`document.querySelector('.main.akn .rq-done .rq-done-h')?.textContent.trim() === 'Quick review complete'`, 15_000);
+    await sleep(900);
+    assert.deepEqual(await app.run(`({ cleared: window.__cleared, leaving: window.__leaving })`), { cleared: 0, leaving: 0 });
+  } finally {
+    await app.close();
+  }
+});
+
+// ------------------------------------------------------------------------------------------------ whose drag it is
+
+const touchTo = (app, type, p) => app.send("Input.dispatchTouchEvent", { type, touchPoints: p ? [{ x: p[0], y: p[1], id: 1 }] : [] });
+/** Counts the times a pull began, from here on. */
+const COUNT = `(() => { window.__pulls = 0; new MutationObserver((l) => { for (const m of l) if (m.target.hasAttribute('data-pull')) window.__pulls++; }).observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ['data-pull'] }); return true; })()`;
+const mid = (app, sel) => app.run(`(() => { const r = ${sel}.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
+const MAIN = `section.dlv:not([data-placement=inline])`;
+const fileOf = async (app, key) => {
+  const f = (await showcaseFiles()).find((x) => x.key === key);
+  const id = registerKept(app.hub, { project: app.seeded.project, thread: app.seeded.poster, name: f.name, mime: f.mime, bytes: f.revisions[0].bytes });
+  await sleep(500);
+  await app.run(`__pill.go({ project: ${J(app.seeded.project)}, screen: { kind: "deliverable", id: ${J(id)} } })`);
+  return id;
+};
+const DEVICES = [["a phone", 390, 844], ["an iPad upright", 834, 1194]];
+
+test("a finger turning a model, or filling a sheet down, never pulls the file away", { timeout: 300_000 }, async (t) => {
+  for (const [device, width, height] of DEVICES) await t.test(`a model on ${device}`, async () => {
+    const app = await opened({ width, height, finger: true, webgl: true });
+    try {
+      await fileOf(app, "glb");
+      const HOST = `document.querySelector('${MAIN} .dla-3d-host')`;
+      await app.until(`!!${HOST}?.querySelector('canvas') && !${HOST}.querySelector('.dla-wait')`, 40_000);
+      await sleep(600);
+      await app.run(COUNT);
+      const [x, y] = await mid(app, HOST);
+      await drag(app, line(x, y - 100, 0, 320));
+      await sleep(700);
+      assert.equal(await app.run(`window.__pulls`), 0);
+      assert.equal(await app.run(`!!${HOST}`), true, "still open");
+    } finally {
+      await app.close();
+    }
+  });
+  await t.test("a sheet's fill handle on an iPad", async () => {
+    const app = await opened({ width: 834, height: 1194, finger: true });
+    try {
+      await fileOf(app, "xlsx");
+      const CELL = `document.querySelector('${MAIN} td[data-cell="2:2"]')`;
+      await app.until(`!!${CELL}`, 40_000);
+      await sleep(900);
+      const at = await mid(app, CELL);
+      await touchTo(app, "touchStart", at);
+      await touchTo(app, "touchEnd");
+      const HANDLE = `document.querySelector('${MAIN} .dlv-fill-handle')`;
+      await app.until(`!!${HANDLE}`, 10_000);
+      await sleep(300);
+      await app.run(COUNT);
+      const [x, y] = await mid(app, HANDLE);
+      await touchTo(app, "touchStart", [x, y]);
+      for (const p of line(x, y, 0, 220).slice(1)) await sleep(16), await touchTo(app, "touchMove", p);
+      await sleep(150);
+      assert.ok(await app.run(`document.querySelectorAll('${MAIN} td.is-fill-preview').length`) > 1, "the drag is the sheet's");
+      await touchTo(app, "touchEnd");
+      await sleep(500);
+      assert.equal(await app.run(`window.__pulls`), 0);
+      assert.equal(await app.run(`!!${CELL}`), true, "still open");
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+test("a file over an ask is pulled away in its overlay, and the app behind it never moves", { timeout: 300_000 }, async (t) => {
+  for (const [device, width, height] of DEVICES) await t.test(device, async () => {
+    const app = await opened({ width, height, finger: true });
+    try {
+      const NAME = "release-notes.md";
+      const TITLE = "Approve the release notes";
+      const att = uploadKept(app.hub, NAME, "text/markdown", Buffer.from("# Release notes\n\nShips Friday at ten.\n", "utf8"));
+      cmd(app.hub, "ask.raise", { title: TITLE, blocking: false, context: "The notes go out with the release on Friday.", attachments: [{ kind: "file", at: `pill-att://${att}`, title: NAME, media_type: "text/markdown" }], parts: [{ kind: "approve", action: "Publish the notes", does: "Publishes them.", where: "the site", undo: "Take them down" }] }, app.seeded.plan);
+      const ask = rows(app.hub, "ask").find((a) => a.title === TITLE).id;
+      await app.run(`__pill.go({ project: ${J(app.seeded.project)}, screen: { kind: "needs", ask: ${J(ask)} } })`);
+      const FILE = `[...document.querySelectorAll('.main.akv .lge li button.ln')].find((b) => b.textContent.trim() === ${J(NAME)})`;
+      await app.until(`!!${FILE}`, 20_000);
+      await sleep(700);
+      const boxes = `(() => { const b = (e) => { if (!e) return null; const r = e.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map(Math.round); }; const o = document.querySelector('.dlo'); return { pane: b(document.querySelector('.main.akv')), ask: b(document.querySelector('.akv-a')), dlo: b(o), how: o && getComputedStyle(o).position, z: o && getComputedStyle(o).zIndex }; })()`;
+      const OPEN = `/Ships Friday/.test(document.querySelector('.dlo')?.textContent ?? '')`;
+      await app.run(`${FILE}.click()`);
+      await app.until(OPEN, 20_000);
+      await sleep(700);
+      const rest = await app.run(boxes);
+      assert.equal(rest.how, "fixed");
+      const [x, y] = [width / 2, height * 0.45];
+      await touchTo(app, "touchStart", [x, y]);
+      for (const p of line(x, y, 0, 100).slice(1)) await sleep(12), await touchTo(app, "touchMove", p);
+      await sleep(150);
+      assert.equal(await app.run(`!!document.querySelector('.dlo[data-pull]')`), true, "in the hand");
+      assert.deepEqual(await app.run(boxes), rest, "the overlay stands where it stood, and so does what is behind it");
+      assert.ok(await app.run(`document.querySelector('.dlo section.dlv').getBoundingClientRect().top`) > 40, "the file alone has come with the finger");
+      await sleep(120);
+      await touchTo(app, "touchEnd");
+      await sleep(900);
+      assert.equal(await app.run(OPEN), true, "a short pull springs back");
+      assert.deepEqual(await app.run(boxes), rest);
+      await drag(app, line(x, y, 0, 300));
+      await app.until(`!document.querySelector('.dlo')`, 5000);
+      await sleep(500);
+      assert.deepEqual(await app.run(`({ left: document.querySelectorAll('[data-pull], .pull-room, [inert].main').length, ask: document.querySelector('.main.akv[data-ask]')?.dataset.ask })`), { left: 0, ask });
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+// ------------------------------------------------------------------------------------------------ what it is asked, and when
+
+/** Every upload the page sends from here on is refused by the hub, until `__refuse` is off. */
+const REFUSE = `(() => {
+  window.__refuse = true;
+  const P = Worker.prototype;
+  const post = P.postMessage;
+  const walk = (o, seen, d) => {
+    if (!o || typeof o !== "object" || d > 8 || seen.has(o) || ArrayBuffer.isView(o) || o instanceof ArrayBuffer || o instanceof Blob) return;
+    seen.add(o);
+    for (const k of Object.keys(o)) o[k] === "attachment.upload" ? (o[k] = "attachment.upload_refused") : walk(o[k], seen, d + 1);
+  };
+  P.postMessage = function (m, ...rest) {
+    if (window.__refuse) walk(m, new WeakSet(), 0);
+    return post.call(this, m, ...rest);
+  };
+  window.__asked = [];
+  window.confirm = (words) => {
+    const d = document.querySelector('${MAIN}');
+    const r = d.getBoundingClientRect();
+    window.__asked.push({ words, top: Math.round(r.top), opacity: getComputedStyle(d).opacity, pull: !!document.querySelector('[data-pull], .pull-room, .pull-under, .pull-cover') });
+    return false;
+  };
+  return true;
+})()`;
+
+test("a file with unsaved edits is home, whole and in sight, before it is asked about; saved, it goes", { timeout: 300_000 }, async (t) => {
+  for (const [device, width, height] of DEVICES) await t.test(device, async () => {
+    const app = await opened({ width, height, finger: true });
+    try {
+      await thread(app);
+      const BRIEF = `[...document.querySelectorAll('.th [data-deliverable]')].find((c) => /Launch brief/.test(c.textContent) || /Launch brief/.test(c.getAttribute('aria-label') ?? ''))`;
+      const id = await app.run(`${BRIEF}.dataset.deliverable`);
+      await app.run(`__pill.go({ project: ${J(app.seeded.project)}, screen: { kind: "deliverable", id: ${J(id)} } })`);
+      const EDIT = `[...document.querySelectorAll('${MAIN} button')].find((b) => (b.getAttribute('aria-label') || b.textContent.trim()) === 'Edit' && !b.disabled)`;
+      await app.until(`!!${EDIT}`, 30_000);
+      await sleep(700);
+      await app.run(REFUSE);
+      await app.run(`${EDIT}.click()`);
+      const FIELD = `document.querySelector('${MAIN} .dla-ed-text')`;
+      await app.until(`!!${FIELD}`, 10_000);
+      await app.run(`(() => { const f = ${FIELD}; f.focus(); f.setSelectionRange(0, 0); return true; })()`);
+      await app.send("Input.insertText", { text: "Kept words. " });
+      await app.until(`!!document.querySelector('${MAIN} .dlv-save.is-error')`, 15_000);
+      await app.run(`(document.activeElement.blur(), getSelection().removeAllRanges(), true)`);
+      const top = await app.run(`Math.round(document.querySelector('${MAIN}').getBoundingClientRect().top)`);
+      const [x, y] = await mid(app, `document.querySelector('${MAIN} > .dlv-bar')`);
+      await drag(app, line(x, y, 0, 320));
+      await app.until(`window.__asked.length > 0`, 8000);
+      await sleep(800);
+      const asked = await app.run(`window.__asked`);
+      assert.equal(asked.length, 1, J(asked));
+      assert.deepEqual({ top: asked[0].top, opacity: asked[0].opacity, pull: asked[0].pull }, { top, opacity: "1", pull: false }, "asked of a file in sight, at rest");
+      assert.ok(await app.run(`${FIELD}?.value.startsWith('Kept words. ')`), "kept open, its words in it");
+      assert.equal(await app.run(`document.querySelectorAll('[data-pull], .pull-room, .pull-under, .pull-cover').length`), 0);
+
+      // The hub takes it now: the same pull saves it, asks nothing, and goes.
+      await app.run(`(window.__refuse = false, true)`);
+      await drag(app, line(x, y, 0, 320));
+      await app.until(`!!document.querySelector('.app.r27 > .th') && !document.querySelector('.dlv-page')`, 15_000);
+      assert.equal(await app.run(`window.__asked.length`), 1, "asked no more");
+      await sleep(1600);
+      assert.equal(await app.run(`document.querySelectorAll('[data-pull], .pull-room, .pull-under, .pull-cover').length`), 0);
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+test("caught as it springs back it goes on from there; left another way part way through, nothing plays on", { timeout: 300_000 }, async () => {
+  const app = await opened({ width: 834, height: 1194, finger: true });
+  try {
+    await thread(app);
+    await app.run(`${POSTER}.scrollIntoView({ block: 'center' })`);
+    await sleep(700);
+    const OPEN = `!!document.querySelector('.dlv[data-placement=fullpage] .dla-stage:not([data-wait]) .dla-img')`;
+    const open = async () => {
+      await app.run(`${POSTER}.querySelector('img').click()`);
+      await app.until(OPEN, 20_000);
+      await sleep(700);
+    };
+    await open();
+    await app.send("Animation.enable");
+    const rate = (r) => app.send("Animation.setPlaybackRate", { playbackRate: r });
+    const Y = `parseFloat((getComputedStyle(document.querySelector('.dlv[data-placement=fullpage]')).translate.split(' ')[1] ?? '0'))`;
+    const RUNS = `document.getAnimations().filter((a) => a.id === 'n9e').length`;
+
+    // A short pull, let go; its way home slowed down so a machine of any speed catches it there.
+    await touchTo(app, "touchStart", [400, 400]);
+    for (const p of line(400, 400, 0, 118).slice(1)) await sleep(12), await touchTo(app, "touchMove", p);
+    // The card it came from is empty while it is in the hand.
+    assert.equal(await app.run(`getComputedStyle(document.querySelector('.pull-under [data-deliverable] img')).opacity`), "0");
+    await sleep(120);
+    await rate(0.02);
+    await touchTo(app, "touchEnd");
+    await app.until(`${RUNS} > 0`, 3000);
+    await sleep(400);
+    const before = await app.run(Y);
+    assert.ok(before > 20 && before < 140, `on its way: ${before}`);
+    await touchTo(app, "touchStart", [420, 500]);
+    await app.until(`${RUNS} === 0`, 3000);
+    const at = await app.run(Y);
+    assert.ok(Math.abs(at - before) < 8, `it stops where it is: ${J({ before, at })}`);
+    await rate(1);
+    await touchTo(app, "touchMove", [420, 503]);
+    await sleep(120);
+    assert.ok(Math.abs((await app.run(Y)) - at - 3) < 4, `and goes on from there: ${J({ at, now: await app.run(Y) })}`);
+    for (const p of line(420, 503, 0, 180).slice(1)) await sleep(12), await touchTo(app, "touchMove", p);
+    await sleep(90);
+    await touchTo(app, "touchEnd");
+    await app.until(`!!document.querySelector('.app.r27 > .th') && !document.querySelector('.dlv-page')`, 5000);
+    await sleep(1600);
+    assert.equal(await app.run(`document.querySelectorAll('.pull-under, .pull-cover, .pull-room, [data-pull]').length`), 0);
+
+    // Landing, slowed; the browser's Back meanwhile: its moves end with it, whatever holds the file next.
+    await open();
+    await rate(0.02);
+    await app.run(`[...document.querySelectorAll('section.dlv .dlv-bar button')].find((b) => /^Back/.test(b.getAttribute('aria-label') ?? b.title ?? '')).click()`);
+    await app.until(`${RUNS} > 0`, 3000);
+    await app.run(`history.back()`);
+    await app.until(`!!document.querySelector('.app.r27 > .th') && !document.querySelector('.dlv-page')`, 5000);
+    assert.equal(await app.run(RUNS), 0, "nothing plays on");
+    await rate(1);
+  } finally {
+    await app.close();
+  }
+});
+
+test("of two files pinned to an ask, the one expanded is the one carried", { timeout: 240_000 }, async () => {
+  const app = await opened();
+  try {
+    const TITLE = "Sign off the poster and the brief";
+    cmd(app.hub, "ask.raise", { title: TITLE, blocking: false, context: "Both go to the printer and the team once they are final.", parts: [{ kind: "approve", action: "Sign off both", does: "Marks both final.", where: "Northwind", undo: "Reopen them" }] }, app.seeded.poster);
+    const ask = rows(app.hub, "ask").find((a) => a.title === TITLE).id;
+    const files = rows(app.hub, "deliverable").filter((d) => /^(Northwind poster|Launch brief)/.test(d.name));
+    assert.equal(files.length, 2);
+    cmd(app.hub, "deliverable.pin", { ask, deliverables: files.map((d) => ({ deliverable: d.id, revision: d.head_revision })) });
+    await app.run(`__pill.go({ project: ${J(app.seeded.project)}, screen: { kind: "needs", ask: ${J(ask)} } })`);
+    const FRAMES = `[...document.querySelectorAll('.main.akv .akp-file')]`;
+    const EXPAND = `[...(${FRAMES}[1]?.querySelectorAll('.dlv-bar button') ?? [])].find((b) => /^Expand/.test(b.getAttribute('aria-label') ?? b.title ?? ''))`;
+    await app.until(`${FRAMES}.length === 2 && !!${EXPAND}`, 30_000);
+    await sleep(900);
+    const named = await app.run(`(async () => { ${EXPAND}.click(); for (let i = 0; i < 400; i++) { const at = ${FRAMES}.findIndex((f) => f.querySelector('section.dlv')?.style.viewTransitionName === 'dlv-file'); if (at >= 0) return at; await new Promise((r) => setTimeout(r, 2)); } return -1; })()`);
+    assert.equal(named, 1);
+    await app.until(`!document.documentElement.hasAttribute('data-morph')`, 10_000);
+    assert.equal(await app.run(`${FRAMES}[1].dataset.placement`), "fullpage");
+    assert.equal(await app.run(`[...document.querySelectorAll('*')].filter((e) => e.style?.viewTransitionName).length`), 0);
+  } finally {
+    await app.close();
+  }
+});

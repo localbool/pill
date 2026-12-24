@@ -23,6 +23,7 @@ import type { Taken, Toast } from "./focusQueue";
 import { planAskToast, recallableTaken } from "./askToast";
 import type { About, Here, PlannedAct } from "./askToast";
 import { openAsk } from "./openAsk";
+import { handOff } from "../kit/handoff";
 import { answerInFlight, markUndone } from "./sendRow";
 
 /** The toast whose Undo is on its way now, if any: never drawn again as one that can still be undone. */
@@ -172,6 +173,8 @@ export function UndoToast(): JSX.Element {
     // Over the ask stepped to after it, in place, as a sibling: one Back still returns to the list.
     if (t.reopen && back) {
       const here = place().screen;
+      // The film run backwards: the ask on screen goes back down, the one taken back comes down from where it went.
+      handOff(document.querySelector<HTMLElement>(".main.akv[data-ask]"), "undone");
       openAsk(t.reopen, { replace: here.kind === "needs" && !!here.ask });
     }
   };

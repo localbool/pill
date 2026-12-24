@@ -627,7 +627,7 @@ if (!rows("account").some((a) => a.provider === "google-antigravity")) {
 // Every turn the hub starts is told entry by entry. Two discussions are
 // told slowly and asked again a little after each turn ends, so the
 // project always has work running while someone looks.
-const { reply, filesReply, FILES_ASK, madeReply, setupReply, timesReply, TIMES_ASK, longRun, LONG_RUN_ASK, longStream, STREAM_ASK, liveWork, LIVE_ASK, liveAgent, LIVE_AGENT_ASK, LIVE_HOLD_MS, backgroundWait, BACKGROUND_WAIT_ASK, BACKGROUND_WAIT_RUN_MS, actionLanguageWork, ACTION_LANGUAGE_ASK, integrationIconsWork, INTEGRATION_ICONS_ASK, integrationIconsLive, INTEGRATION_ICONS_LIVE_ASK, INTEGRATION_ICONS_HOLD_MS, fileOpenWork, FILE_OPEN_ASK, discussionLineWork, DISCUSSION_LINE_ASK, runTimesWork, RUN_TIMES_ASK, plumbingAtWork, PLUMBING_ASK, growingRun, GROWING_ASK, compactionWork, COMPACTION_ASK, chatReply, chatNote, CHAT_ANSWER, NOOR, NOOR_BRIEF, BUSY: LEAN_BUSY } = await import("./seed.mjs");
+const { reply, filesReply, FILES_ASK, madeReply, setupReply, timesReply, TIMES_ASK, longRun, LONG_RUN_ASK, longStream, STREAM_ASK, liveWork, LIVE_ASK, liveAgent, LIVE_AGENT_ASK, LIVE_HOLD_MS, backgroundWait, BACKGROUND_WAIT_ASK, BACKGROUND_WAIT_RUN_MS, reviewSaid, actionLanguageWork, ACTION_LANGUAGE_ASK, integrationIconsWork, INTEGRATION_ICONS_ASK, integrationIconsLive, INTEGRATION_ICONS_LIVE_ASK, INTEGRATION_ICONS_HOLD_MS, fileOpenWork, FILE_OPEN_ASK, discussionLineWork, DISCUSSION_LINE_ASK, runTimesWork, RUN_TIMES_ASK, plumbingAtWork, PLUMBING_ASK, growingRun, GROWING_ASK, compactionWork, COMPACTION_ASK, chatReply, chatNote, CHAT_ANSWER, NOOR, NOOR_BRIEF, BUSY: LEAN_BUSY } = await import("./seed.mjs");
 const { richTurn, swarm, RICH_BUSY, RICH_SCRIPTS } = await import("./rich.mjs");
 // The rich workspace's threads say their own script's first turn; it keeps three more of them working.
 const richSeeded = () => !!world.rich;
@@ -708,6 +708,12 @@ async function tell(t, roles) {
       const steps = asked.includes(LIVE_AGENT_ASK) ? liveAgent(turn.text, OWNER, from) : liveWork(turn.text, OWNER);
       // Each holds itself open, its subagent's call closed by its last step just before its turn ends (`liveAgent`).
       await ask("play", { thread: t.id, steps, hold_ms: 0 });
+      return;
+    }
+    // The review's own threads, about its own work (demo/polish-review.mjs).
+    const review = t.origin?.kind === "channel" ? null : reviewSaid(turn.text, OWNER);
+    if (review) {
+      await ask("play", { thread: t.id, steps: review, hold_ms: 0 });
       return;
     }
     // A turn that waits on its background group, then runs on beside it, then ends with it still alive.

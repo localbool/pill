@@ -14,9 +14,11 @@ import { act, sending } from "./tour";
 import { Go, I, Lab, Lanes, Pane, Seg, narrow, openOnboarding, upTo } from "./parts";
 import { ModeBand } from "./ModeBand";
 import { resetTour } from "./tour";
-import { closeOnboarding } from "./host";
+import { closeOnboarding, sealedBefore } from "./host";
 import { draft, nameState, nameWhy, saveName, setDraft, setNameState } from "./name";
 import { AssistantAvatar, AssistantPicturePlaceholder, useAssistantPictureEdit } from "../assistant/AssistantAvatar";
+import { Seal } from "../kit/Seal";
+import { REVIEW, plays, sampleReady } from "../kit/pieces";
 import { useSettings } from "../settings/Settings";
 import { generalDrawn } from "../settings/find";
 
@@ -341,10 +343,18 @@ function AssistantPicturePick(props: { s: Setup }): JSX.Element {
 
 export function ReadyStep(props: { s: Setup }): JSX.Element {
   const s = props.s;
+  const seal = () => {
+    const still = sealedBefore();
+    return (
+      <Seal class="lg" still={still} words={() => [...document.querySelectorAll(".onb-pane :is(.onb-h, .onb-lede, .onb-try)")]}>
+        <img class="wmk-cap" src="/favicon.svg" alt="" width="34" height="34" />
+      </Seal>
+    );
+  };
   const named = () => s.named();
   const harnesses = () => s.ready().map((h) => harnessName(str(h.name)));
   const others = () => s.others().map((d) => str(d.name) || "A device");
-  const all = () => named() && harnesses().length > 0 && others().length > 0;
+  const all = () => (REVIEW && sampleReady()) || (named() && harnesses().length > 0 && others().length > 0);
   const relayOn = () => s.conn().relayOn;
   const Row = (r: { k: string; v: string; to: "assistant" | "harnesses" | "devices"; text: string; aria: string }) => (
     <div>
@@ -359,6 +369,7 @@ export function ReadyStep(props: { s: Setup }): JSX.Element {
   );
   return (
     <Pane
+      seal={all() && plays("seal") ? seal : undefined}
       h={all() ? "You're set" : "Ready when you are"}
       lede={all() ? "Start a thread whenever you like." : "Finish the rest now, or later from Settings."}
       acts={

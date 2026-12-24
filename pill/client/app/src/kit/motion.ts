@@ -573,7 +573,8 @@ export function clearLeaving(): void {
   for (const p of l.parts) p.remove();
 }
 
-function picture(el: HTMLElement, box: DOMRect): { pic: HTMLElement; scrolled: Array<[Element, number, number]> } {
+/** A picture of `el` as it stands in `box`: a copy that loads nothing, runs nothing, says nothing and carries no secret. */
+export function picture(el: HTMLElement, box: DOMRect): { pic: HTMLElement; scrolled: Array<[Element, number, number]> } {
   const all = el.getElementsByTagName("*");
   const whole = all.length <= pictureMax();
   const cs = getComputedStyle(el);

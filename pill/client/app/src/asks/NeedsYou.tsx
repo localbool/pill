@@ -40,8 +40,12 @@ import { ProjectTag } from "./Provenance";
 import { fromChannel } from "./AskOrigin";
 import { listedNotice, listedNoticesHeld, noticeLead } from "./rowAnswer";
 import { openAsk, switchesBeside } from "./openAsk";
-import { clearReviewQueue, exitReviewQueue, isReviewQueueActive, isReviewQueueCompleted, registerReviewQueueSource, reviewQueue, startReviewQueue } from "./reviewQueue";
+import { clearReviewQueue, exitReviewQueue, isQueueActedOn, isReviewQueueActive, isReviewQueueCompleted, registerReviewQueueSource, reviewQueue, startReviewQueue } from "./reviewQueue";
 import { ReviewQueueComplete } from "./ReviewQueueBar";
+import { AllClear } from "./AllClear";
+import { useAllClear } from "./cleared";
+import { announce } from "../shell/Announcer";
+import { arriveFrom, handingOver } from "../kit/handoff";
 import { noticePinModel, noticePinsKey, pinsComing } from "./askPin";
 import { EMPTY_SETTLE_MS, noticePreviewParts, noticesCounted } from "./mobileInbox";
 import { NoticeDetailSheet, useNoticeFrom, useNoticePins } from "./NoticeDetailSheet";
@@ -855,12 +859,28 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
   });
   // Where a session started with no asks given (the command bar, while this Inbox is drawn) reads them: this list's.
   onSettled(() => registerReviewQueueSource((p) => (p === undefined || (p ?? null) === where ? untrack(order) : [])));
-  const startQueue = () => void startReviewQueue(where, untrack(order));
+  /** The asks that wait: one just answered in a Quick review may still be listed for a moment, and waits for nobody. */
+  const waitIds = () => order().filter((id) => !isQueueActedOn(id));
+  const waits = () => waitIds().length;
+  const startQueue = () => void startReviewQueue(where, untrack(waitIds));
   /** The cleared panel, for a session of this Inbox. */
   const cleared = () => {
     const q = reviewQueue();
     return isReviewQueueCompleted() && q && q.project === where ? q : null;
   };
+  /** The last ask that waited here has just gone by the member's hand (`cleared.ts`). */
+  const clear = useAllClear(where, () => [
+    ...groups().flatMap((g) => g.asks.filter((a) => !isQueueActedOn(str(a.id))).map((a) => ({ id: str(a.id), thread: str(a.thread) || null }))),
+    ...requests().map((r) => ({ id: r.id })),
+  ]);
+  // Heard as well as seen. A Quick review's own end takes the focus instead (`ReviewQueueComplete`).
+  createEffect(() => clear() && !cleared(), (on, was) => {
+    if (on && !was) announce("All clear");
+  });
+  /** Nothing else is listed: All clear has the pane to itself. */
+  const bare = () => waits() + notices().length + requests().length + snoozed().length + settled().length === 0;
+  // The ask just answered leaves over the list as it comes (`kit/handoff.ts`).
+  onSettled(() => void (handingOver() && !phone() && arriveFrom(document.querySelector<HTMLElement>(".app.r27 > .main.akn"))));
 
   // The row cursor: J and K move it, Enter opens its ask, A presses its tick and steps on. Nothing is picked until a key
   // picks it (owner, 20 Dec 2026: "No need for anything to be selected here at all"): the list opens, and comes back
@@ -1095,6 +1115,7 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
           before={before}
           noticesBefore={noticesBefore}
           noticesLoaded={noticesReady()}
+          clear={clear()}
           listRef={(el: HTMLDivElement) => setListEl(el)}
         />
       }
@@ -1111,10 +1132,10 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
           </div>
           <SyncChromeStatus />
           <HistoryLink where={where} class="mh-hist" />
-          <Show when={order().length > 0}>
+          <Show when={waits() > 0}>
             <button type="button" class="btn rq-go" onClick={startQueue}>
               Quick review
-              <span class="num rq-cnt">{order().length}</span>
+              <span class="num rq-cnt">{waits()}</span>
             </button>
           </Show>
         </div>
@@ -1126,8 +1147,10 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
               answered={q().answered.length}
               snoozed={q().snoozed.length}
               dismissed={q().dismissed.length}
-              waiting={order().length}
+              waiting={waits()}
               notices={notices().length}
+              remote={q().remote}
+              alone={bare()}
               onReview={startQueue}
               onNotices={() => {
                 clearReviewQueue();
@@ -1142,14 +1165,17 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
             />
           )}
         </Show>
+        <Show when={clear() && !cleared()}>
+          <AllClear alone={bare()} />
+        </Show>
         <div class="akn-l" ref={(el: HTMLDivElement) => setListEl(el)}>
-          <Show when={order().length + notices().length + requests().length > 0} fallback={<Show when={!cleared()}><p class="nil">Nothing in your Inbox</p></Show>}>
+          <Show when={waits() + notices().length + requests().length > 0} fallback={<Show when={!cleared() && !clear()}><p class="nil">Nothing in your Inbox</p></Show>}>
             <div class="ng">
               <Show when={notices().length > 0}>
                 <NoticeGroup where={where} notices={notices()} before={noticesBefore} showProject={!where} projectOf={noticeProject} page={noticesPage} onRead={setReading} />
               </Show>
               <AccessRequestGroup where={where} showProject={!where} />
-              <For each={groups()} keyed={(g) => g.k}>
+              <For each={waits() > 0 ? groups() : []} keyed={(g) => g.k}>
                 {(g) => <GroupList where={where} group={g()} open={g().k === "blocking" || groups().length === 1} before={before} showProject={!where} cursor={cursor()} />}
               </For>
             </div>

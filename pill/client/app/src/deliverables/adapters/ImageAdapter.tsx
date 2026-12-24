@@ -37,6 +37,7 @@ import { emitIfValid, geometrySelector } from "./selectors";
 import { Notice, Tool, ToolGroup, ToolSep, fractionIn, isControl, notesOfKind, sizeWords, useBytes, useReread, useViewerSaveState } from "./shared";
 import { fileUrl } from "../../md/imageRef";
 import { typingIn } from "../../shell/typing";
+import { pulls } from "../../kit/pullAway";
 import { FIT_NEAR, FIT_PAD, POINT_MOST, backToFit, clampPan, fitZoomFor, marksOnPress, stageTransform, zoomPanFor, zoomStep } from "./imageFit";
 import { attachPinch, pinchWheelFactor, type Pinch } from "../pinch";
 import { useDeliverableHost } from "../hostContext";
@@ -433,6 +434,8 @@ function ImageView(props: DeliverableAdapterProps): JSX.Element {
     // still pinch it (above); zoomed in, marking, Expanded or Compare, a finger pans it as ever.
     // Only a pin's frame (`.akp-file`): the panel beside a thread keeps its finger pan.
     if (e.pointerType === "touch" && fingers.size === 1 && props.placement === "panel" && fitted() && !annotating() && (e.currentTarget as Element).closest('.akp-file[data-placement="panel"]')) return;
+    // Full screen and fitted, a finger pulls the whole file away (`kit/pullAway.ts`): the picture stays where it is in it.
+    if (e.pointerType === "touch" && fingers.size === 1 && (props.placement === "mobile" || props.placement === "fullpage") && fitted() && !annotating() && pulls()) return;
     // One pointer marks or pans; another one held with it (a second mouse button, a pen's) never marks.
     if (!e.isPrimary) return;
     // The main button marks while annotating (Space held pans); the middle button always pans.

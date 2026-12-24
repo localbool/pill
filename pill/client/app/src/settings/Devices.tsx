@@ -4,7 +4,10 @@
 // here as a QR code (src/qr.ts, no fetch) and as the link itself. A screen
 // that opens it waits here, named, until a member approves or denies it.
 
-import { For, Show, createEffect, createMemo, createRoot, runWithOwner, createSignal, onCleanup, onSettled } from "solid-js";
+import { REVIEW, plays, samplePaired } from "../kit/pieces";
+import { Seal } from "../kit/Seal";
+import { PhoneIcon } from "../onboarding/parts";
+import { For, Show, createEffect, createMemo, createRoot, runWithOwner, createSignal, onCleanup, onSettled, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/solid/segmented-control";
@@ -284,6 +287,7 @@ function usePairLink(via: () => Via | null) {
  */
 export function PairBox(props: { via: Via }): JSX.Element {
   const m = useModel();
+  const joined = useJoined();
   const maker = useMaker();
   // Over a tailnet that does not serve the hub yet, no link works: the line that serves it, in its place.
   const setup = () => {
@@ -306,7 +310,8 @@ export function PairBox(props: { via: Via }): JSX.Element {
       </Show>
       <Show when={!setup()} fallback={<TailscaleSetup line={setup()} />}>
       <Show
-        when={!stale()}
+        // The next link may run out behind a device just paired: what is said is still that device.
+        when={!stale() || joined.device()}
         fallback={
           <div class="pwt" data-stale={stale()}>
             <span>{stale() === "revoked" ? "Link replaced" : "Link expired"}</span>
@@ -316,6 +321,12 @@ export function PairBox(props: { via: Via }): JSX.Element {
           </div>
         }
       >
+        <Show when={joined.device()} keyed>
+          {(d) => <Joined device={d} onAnother={() => (joined.clear(), stale() && void mint(props.via))} />}
+        </Show>
+        <Show
+          when={!joined.device()}
+        >
         <Show
           when={url() || p.loading()}
           fallback={
@@ -341,8 +352,62 @@ export function PairBox(props: { via: Via }): JSX.Element {
           </Show>
         </div>
         </Show>
+        </Show>
       </Show>
       </Show>
+    </div>
+  );
+}
+
+/**
+ * The device that signed in while its pairing code was on screen: the code's place is its own until another is asked for.
+ * One signed in before the box was opened is no news, nor is another member's: a link lets a screen in as whoever made
+ * it, so only this member's can have used the one shown here. The next link is made meanwhile, as ever, so Pair another is at once.
+ */
+function useJoined() {
+  const { rows: devices, loaded } = useRowsLoaded("device", () => ({ kind: "device" }));
+  const live = () => devices().filter((d) => !d.revoked);
+  const [device, setDevice] = createSignal<Row | null>(null, { ownedWrite: true });
+  let known: Set<string> | null = null;
+  createEffect(
+    () => (loaded() ? live().map((d) => str(d.id)) : null),
+    (ids) => {
+      if (!ids) return;
+      const fresh = known ? ids.filter((id) => !known!.has(id)) : [];
+      known = new Set(ids);
+      const me = str(untrack(status)?.member);
+      const mine = fresh.length && me ? untrack(live).filter((d) => fresh.includes(str(d.id)) && str(d.member) === me).at(-1) : undefined;
+      if (mine && plays("seal")) setDevice(mine);
+      // Signed out again while it is shown: it is no longer there to say so.
+      else if (untrack(device) && !REVIEW && !ids.includes(str(untrack(device)!.id))) setDevice(null);
+    },
+  );
+  createEffect(samplePaired, (d) => {
+    if (REVIEW && d) setDevice({ ...d } as unknown as Row);
+  });
+  return { device, clear: () => setDevice(null) };
+}
+
+/** Paired: the device seated where its code stood, its name and what it is, and the way to the next one. */
+function Joined(props: { device: Row; onAnother: () => void }): JSX.Element {
+  let words: HTMLDivElement | undefined;
+  const phoneLike = /ios|ipados|android|iphone|ipad/i.test(str(props.device.os));
+  return (
+    <div class="ppr ppj">
+      <div class="ppj-c">
+        <Seal class="lg" words={() => [...(words?.children ?? [])]}>
+          <Show when={phoneLike} fallback={<Ic i="i-laptop" class="ic" />}>
+            <PhoneIcon class="ic" />
+          </Show>
+        </Seal>
+      </div>
+      <div class="ppj-w" role="status" ref={(el: HTMLDivElement) => (words = el)}>
+        <b>{str(props.device.name) || "A device"}</b>
+        <span class="q">{["Paired", str(props.device.os)].filter(Boolean).join(" · ")}</span>
+        <button type="button" class="btn" onClick={() => props.onAnother()}>
+          Pair another
+        </button>
+      </div>
     </div>
   );
 }

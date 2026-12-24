@@ -64,7 +64,9 @@ export function dockShown(p: Place): boolean {
   // The In-app chat is a conversation with its own composer at the foot (and Back to Home in its bar), as a thread is.
   if (s.kind === "in-app") return false;
   // A View or a pinned Deliverable is a pushed screen of its own, its frame to the foot (Sidebar Pages S4).
-  if (s.kind === "view") return false;
+  // So is a file's Full screen, over all of the window: pulled away by a finger, what is under it is what it was opened
+  // from, with that screen's own dock or none (`shell/behind.ts`).
+  if (s.kind === "view" || s.kind === "deliverable") return false;
   // The Terminal's touch keys (Esc, Tab, Ctrl, the arrows) own the foot, docked over the keyboard.
   if (s.kind === "terminal") return terminalAway(s);
   if (s.kind === "needs" && s.ask) return false;

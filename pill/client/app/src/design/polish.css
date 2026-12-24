@@ -1,0 +1,125 @@
+/* Wave N9e: an ask handed over to the next, All clear, what locks in, and a file carried between its places or pulled
+   away by a finger. The resting looks, and what a stylesheet alone can do: the moves
+   themselves are kit/handoff.ts, kit/lockIn.ts, kit/pullAway.ts and shell/morph.ts. Tokens only. Before motion.css. */
+
+/* ── An ask, handed over (kit/handoff.ts) ─────────────────────────────────────────────────────────────────────────── */
+/* It comes in as the one before it leaves: the queue's own small arrival is for the first one of a session. */
+.bd .main.akv[data-review-queue][data-handed]>.akv-a{animation:none}
+
+/* ── All clear (asks/AllClear.tsx) ────────────────────────────────────────────────────────────────────────────────── */
+.bd .rq-done.aclr{display:grid;justify-items:center;align-content:center;gap:0;margin:0;padding:48px 16px 40px;border:0;border-radius:0;background:none;text-align:center;animation:none}
+.bd .rq-done.aclr[data-alone]{min-height:min(64vh,560px)}
+.aclr-mk{position:relative;display:grid;place-items:center;width:44px;height:44px}
+.aclr-mk>*{grid-area:1/1}
+/* Drawn only while it draws in: at rest there is the tick alone. */
+.aclr-ln{position:absolute;top:calc(50% - 1px);left:calc(50% - 50px);width:100px;height:2px;border-radius:1px;background:var(--u-text);opacity:0}
+.aclr-d{display:grid;place-items:center;width:44px;height:44px;border-radius:var(--u-r-pill);background:var(--u-text);color:var(--u-ground)}
+.aclr-d>.ic{width:20px;height:20px}
+.bd .aclr>.rq-done-h{margin-top:20px;font:var(--u-t-title)}
+.bd .aclr>.rq-done-t{justify-content:center;gap:0 16px;margin-top:4px}
+.bd .aclr>.rq-done-t>li{padding:0;border:0;border-radius:0;color:var(--u-text-2);font:var(--u-t-ui)}
+.bd .aclr>.rq-done-acts{justify-content:center;margin:20px 0 0}
+.bd .phn .rq-done.aclr{margin:0;padding:40px 16px 32px}
+.bd .phn .aclr>.rq-done-acts{width:auto}
+.bd .phn .aclr>.rq-done-acts .btn{flex:none;padding-inline:20px}
+
+/* ── What locks in (kit/Seal.tsx) ─────────────────────────────────────────────────────────────────────────────────── */
+.seal{--_seal:52px;position:relative;display:inline-grid;place-items:center;flex:none;width:var(--_seal);height:var(--_seal);color:var(--u-text)}
+.seal.lg{--_seal:72px}
+.seal>*{grid-area:1/1}
+.seal-w{width:100%;height:100%;border-radius:var(--u-r-pill);background:var(--u-step,var(--u-control-g))}
+/* The ring that closes round it: there for that moment alone. */
+.seal-r{width:100%;height:100%;border-radius:var(--u-r-pill);box-shadow:0 0 0 2px var(--u-text);opacity:0;pointer-events:none}
+.seal-i{display:grid;place-items:center}
+.seal-i :is(.ic,.u-ic,.onb-ic):not(.um-int-ic *){width:24px;height:24px}
+.seal.lg .seal-i :is(.ic,.u-ic,.onb-ic):not(.um-int-ic *){width:32px;height:32px}
+/* An integration's icon has a tile of its own: here the round is its tile. */
+.seal .um-int-ic{background:none;box-shadow:none}
+.seal .um-int-ic>*{width:24px;height:24px}
+.seal-k{position:absolute;inset-inline-end:-3px;bottom:-3px;display:grid;place-items:center;width:20px;height:20px;border-radius:var(--u-r-pill);background:var(--u-text);color:var(--u-ground);box-shadow:0 0 0 3px var(--_seal-on,var(--u-surf,var(--u-ground)))}
+.seal.lg .seal-k{inset-inline-end:0;bottom:0;width:24px;height:24px}
+.seal-k>.ic{width:12px;height:12px;stroke-width:2.5}
+.seal.lg .seal-k>.ic{width:14px;height:14px}
+.seal-row{display:flex;align-items:center;gap:16px;min-width:0}
+.seal-say{display:grid;gap:2px;min-width:0;margin:0;font:var(--u-t-ui);color:var(--u-text-2)}
+.seal-say>b{overflow:hidden;color:var(--u-text);font-weight:600;text-overflow:ellipsis}
+
+/* Paired: where the code stood, and as tall, so nothing under it moves. */
+.bd .ppr.ppj,.onb .onb-pairw .ppr.ppj{align-items:center;min-height:148px}
+.onb .onb-pairw .ppr.ppj{min-height:132px}
+.ppj-c{display:grid;place-items:center;height:100%}
+.ppj-w{display:grid;justify-items:start;gap:2px;min-width:0}
+.ppj-w>b{max-width:100%;overflow:hidden;color:var(--u-text);font:var(--u-t-read);font-weight:600;text-overflow:ellipsis}
+.ppj-w>.q{font:var(--u-t-ui)}
+.ppj-w>.btn{margin-top:12px}
+/* On a panel: its round and its button a tone up from it. */
+.ppj .seal{--_seal-on:var(--u-panel)}
+.ppj :is(.seal-w,.btn){background:var(--u-control)}
+html[data-u-at="phone"] :is(.ppr.ppj,.onb .onb-pairw .ppr.ppj){grid-template-columns:auto minmax(0,1fr);justify-items:start;column-gap:20px}
+
+/* The setup finished: over its heading. */
+.onb-seal{margin-bottom:20px}
+.onb-seal .seal{--_seal-on:var(--ground)}
+.onb-seal .wmk-cap{display:block;width:34px;height:34px}
+
+/* ── A file carried between its places (shell/morph.ts) ───────────────────────────────────────────────────────────── */
+/* The pictures of the page a transition holds: never in the way of a press on the page itself. */
+html[data-morph]::view-transition{pointer-events:none}
+/* The side a row starts at, and the way out from behind what follows it. */
+html[data-morph]{--mf-start:0%;--mf-out:48px}
+html[data-morph][dir="rtl"]{--mf-start:100%;--mf-out:-48px}
+html[data-morph]::view-transition-group(*){animation-duration:360ms;animation-timing-function:var(--u-ease-nav)}
+html[data-morph]::view-transition-image-pair(*){isolation:auto}
+html[data-morph]::view-transition-old(*),html[data-morph]::view-transition-new(*){mix-blend-mode:normal;animation-duration:360ms}
+/* The page around it. Growing, the screen beside it stays until the file has covered it; going back, that screen is
+   there at once, under the file as it leaves. */
+html[data-morph]::view-transition-old(root),html[data-morph]::view-transition-new(root){animation:none}
+html[data-morph^="panel-"]::view-transition-new(root){animation:mf-late 360ms linear both}
+html[data-morph$="-panel"]::view-transition-old(root){opacity:0}
+html[data-morph="fullpage-compare"]::view-transition-old(root),html[data-morph="compare-fullpage"]::view-transition-old(root){opacity:0}
+@keyframes mf-late{0%,72%{opacity:0}100%{opacity:1}}
+/* Its box: the ground it stands on, cut to where it is. Nothing in it is stretched. */
+html[data-morph]::view-transition-group(dlv-file){overflow:clip;background:var(--u-ground)}
+html[data-morph]::view-transition-old(dlv-file),html[data-morph]::view-transition-new(dlv-file){width:auto;height:auto;object-fit:none;object-position:var(--mf-start) 0}
+html[data-morph]::view-transition-old(dlv-file){animation:mf-out 90ms linear both}
+html[data-morph]::view-transition-new(dlv-file){animation:mf-in 160ms linear 80ms both}
+/* Its bar: the buttons of the place left go, those of the place gone to come, each at its own size. */
+html[data-morph]::view-transition-group(dlv-bar){overflow:clip}
+html[data-morph]::view-transition-old(dlv-bar),html[data-morph]::view-transition-new(dlv-bar){width:auto;height:100%;object-fit:none;object-position:var(--mf-start) 50%}
+html[data-morph]::view-transition-old(dlv-bar){animation:mf-out 90ms linear both}
+html[data-morph]::view-transition-new(dlv-bar){animation:mf-in 160ms linear 100ms both}
+/* A page's words keep their size: the column goes over, and is laid out anew under a short fade. */
+html[data-morph]::view-transition-group(dlv-page){overflow:clip}
+html[data-morph]::view-transition-old(dlv-page),html[data-morph]::view-transition-new(dlv-page){width:100%;height:auto;object-fit:none;object-position:50% 0}
+html[data-morph]::view-transition-old(dlv-page){animation:mf-out 110ms linear both}
+html[data-morph]::view-transition-new(dlv-page){animation:mf-in 180ms linear 90ms both}
+/* A picture is one picture all the way: the one it was goes with it, and the sharper one is over it at once. */
+html[data-morph]::view-transition-old(dlv-picture),html[data-morph]::view-transition-new(dlv-picture){width:100%;height:100%}
+html[data-morph]::view-transition-old(dlv-picture){animation:none}
+html[data-morph]::view-transition-new(dlv-picture){animation:mf-in 120ms linear both}
+/* Compare: the revision before comes out from behind the one on screen, and goes back behind it. Going, it is read no
+   more before the bar of the place gone to can be: its own row of tools is in it. */
+html[data-morph]::view-transition-new(dlv-before):only-child{animation:mf-beside 360ms var(--u-ease-nav) both,mf-in 360ms var(--u-ease-nav) both}
+html[data-morph]::view-transition-old(dlv-before):only-child{animation:mf-beside 260ms var(--u-ease-nav) reverse both,mf-out 90ms linear both}
+@keyframes mf-in{from{opacity:0}}
+@keyframes mf-out{to{opacity:0}}
+@keyframes mf-beside{from{translate:var(--mf-out) 0}}
+
+/* ── A file under a finger (kit/pullAway.ts) ──────────────────────────────────────────────────────────────────────── */
+/* The room it covered: all of the page's ground, cleared as it is pulled. Under the file, over what it was opened over. */
+.pull-room{position:fixed;inset:0;z-index:0;background:var(--u-ground);pointer-events:none}
+.dlo>.pull-room{position:absolute}
+.pull-under{position:fixed !important;inset:0;z-index:0;pointer-events:none;background:var(--ground)}
+/* The pane it is pulled out of stands over that picture, which is beside it in the frame. A pane alone: the Deliverable
+   Overlay stands in the frame too, over the window in a place of its own (`.dlo`). */
+.app.r27>.main[data-pull]{position:relative;z-index:1}
+/* An iPad's whole frame, its sidebar with it, laid out as it was. */
+.bd .app.r27.u-tx-frame:is(.pull-under,.pull-cover){box-sizing:border-box;width:100%;height:100%;max-width:none;margin:0}
+/* Over everything until the screen it is of is drawn again. */
+.u-tx-frame.pull-cover{position:fixed !important;inset:0 !important;z-index:62;pointer-events:none;background:var(--ground)}
+[data-pull]{background:none !important}
+[data-pull]>.akp-file{background:none !important}
+[data-pull] section.dlv{z-index:41;will-change:translate,scale}
+/* A page comes away as a sheet does, its corners its own; a picture comes away alone. */
+[data-pull="page"] section.dlv{overflow:clip;border-radius:var(--_sheet-r,20px);box-shadow:var(--u-shadow-window)}
+[data-pull="alone"] :is(section.dlv,.dlv-body,.dlv-main,.dlv-side,.dlv-canvas,.dla-image,.dla-viewport,.dla-media){background:none !important}

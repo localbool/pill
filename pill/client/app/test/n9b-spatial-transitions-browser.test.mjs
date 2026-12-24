@@ -619,7 +619,9 @@ test("follow-up 2: the Side Panel moved without being resized (the window narrow
     assert.ok(Math.abs(moved.left - before.left) >= 40, `the panel moved: ${J({ before, moved })}`);
     assert.ok(Math.abs(moved.width - before.width) <= 1 && Math.abs(moved.height - before.height) <= 1, `and was not resized: ${J({ before, moved })}`);
 
-    // Expanded in place: grows from the box it stands in now, never the one it stood in before the move.
+    // Expanded in place: grows from the box it stands in now, never the one it stood in before the move. In a browser with
+    // no view transitions: where there are, they carry it (Wave N9e, the test below).
+    await app.run(`delete Document.prototype.startViewTransition`);
     await app.run(RECORD);
     await app.run(`${DLP}.querySelector('.dlv .dlv-expand').click()`);
     await app.until(`${DLP}?.dataset.mode === 'expanded'`, 10_000);
@@ -658,6 +660,39 @@ test("follow-up 2: the Side Panel moved without being resized (the window narrow
     const land = { top: full.top + et, left: full.left + el, right: full.right - er, bottom: full.bottom - eb };
     assert.ok(near(land.left, back.left) && near(land.right, back.right) && near(land.top, back.top) && near(land.bottom, back.bottom), `it lands on the Side Panel: ${J({ land, back })}`);
     await app.until(`${CLEAN}.ok`, 3000).catch(async (e) => assert.fail(`${e.message}: ${J(await app.run(CLEAN))}`));
+  } finally {
+    await app.close();
+  }
+});
+
+test("Wave N9e: with view transitions, the Side Panel Expanded in place and back is carried once: no growth and no silhouette of its own beside it", { skip }, async (t) => {
+  const { openApp } = await import("./browser.mjs");
+  const { rows } = await import("./deliverables-seed.mjs");
+  const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
+  try {
+    await app.until(`!!globalThis.__pill?.split && !!__pill.nav`, 30_000);
+    const project = app.world.projects[0];
+    const tid = rows(app.hub, "thread").find((t) => t.project === project)?.id;
+    await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "thread", id: ${J(tid)} } })`);
+    await app.until(`!!document.querySelector('.app.r27 > .th .thh')`, 20_000);
+    assert.equal(await app.run(`__pill.split.beside(${J(tid)}, 'n9e-notes.txt', 'Notes kept beside the thread.')`), true);
+    const DLP = `document.querySelector('.th > .dlp')`;
+    await app.until(`!!${DLP}?.querySelector('.dlv .dlv-expand') && ${DLP}.dataset.mode !== 'expanded'`, 20_000);
+    await app.until(`${CLEAN}.ok`, 5000);
+    await sleep(400);
+    // The transition's own moves, seen as they run: the file's box among them.
+    await app.run(`(() => { window.__carried = 0; const look = () => { if (document.getAnimations().some((a) => a.effect?.pseudoElement === '::view-transition-group(dlv-file)')) window.__carried++; requestAnimationFrame(look); }; look(); return true; })()`);
+    for (const [button, there] of [[`${DLP}.querySelector('.dlv .dlv-expand')`, `${DLP}?.dataset.mode === 'expanded'`], [`(${DLP}.querySelector('.dlv .dlv-beside') ?? ${DLP}.querySelector('.dlv .dlv-back'))`, `${DLP}?.dataset.mode !== 'expanded'`]]) {
+      await app.run(`(window.__carried = 0, true)`);
+      await app.run(RECORD);
+      await app.run(`${button}.click()`);
+      await app.until(there, 10_000);
+      await app.until(`window.__carried > 0 && !document.documentElement.hasAttribute('data-morph')`, 10_000);
+      const seen = await app.run(SEEN);
+      assert.deepEqual(seen.anims.filter((a) => /\bdlp\b|u-tx-ghost/.test(a.on)), [], "shown once");
+      assert.ok(!seen.layers.some((x) => /u-tx-ghost/.test(x.cls)), J(seen.layers));
+      await sleep(400);
+    }
   } finally {
     await app.close();
   }

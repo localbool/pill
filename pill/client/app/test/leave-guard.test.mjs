@@ -1800,7 +1800,12 @@ test("DeliverablePage's Backs, read as source: every one goes through the route'
   assert.match(shBack, /onClick=\{\(\) => void goBack\(\)\}/, "the sidebar's Back is the route's goBack");
   assert.match(sidebar, /import \{[^}]*\bgoBack\b[^}]*\} from "\.\.\/route";/);
   const page = strip(source("deliverables/DeliverablePage.tsx"));
-  assert.match(page, /const back = \(\) => void goBack\(up\(\)\);/, "the page's own Back is the route's goBack");
+  assert.match(page, /const stepBack = \(\) => void goBack\(up\(\)\);/, "the page's own Back is the route's goBack");
+  // Shown as a move into the panel, or into the file's card (Wave N9e), or not at all: each is that same goBack, and the
+  // one a finger or an iPad's Back makes asks the surface's close steps first, since neither went through its Close.
+  assert.match(page, /morph\(from as FilePlace, "panel", stepBack, [^\n]*\);\s*else if \(!\([^\n]*pull\?\.land\(\)\)\) stepBack\(\);/, "every way Back is shown ends in it");
+  assert.match(page, /steps: async \(\) => !check \|\| \(await check\(\)\),\s*leave: async \(carried\) => \{[\s\S]{0,900}?stepBack\(\);[\s\S]{0,260}?return left \|\| stepInFlight\(\);/, "a file pulled away: its close steps, then that Back");
+  assert.deepEqual([...page.matchAll(/\bgoBack\([^\n;]*/g)].map((m) => m[0]), ["goBack(up())"], "and nothing else steps back");
   assert.match(page, /onClose=\{pop \? undefined : back\}/, "`.dlv-back` runs the close steps (requestClose), then that Back");
   const surface = strip(source("deliverables/DeliverableSurface.tsx"));
   const dlvBack = surface.split("\n").find((l) => l.includes('class="dlv-icon-btn dlv-back"')) ?? "";
