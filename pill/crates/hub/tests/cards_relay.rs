@@ -36,6 +36,8 @@ async fn relay() -> RunningRelay {
         rate_status: Rate::UNLIMITED,
         rate_stream_open: Rate::UNLIMITED,
         rate_card: Rate::UNLIMITED,
+        // Off by default: a relay serves no cards until it is told where.
+        cards_allow_relay_origin: true,
         ..Config::default()
     };
     RunningRelay::start(config).await.expect("the relay starts")
@@ -145,9 +147,9 @@ async fn http(addr: SocketAddr, method: &str, path: &str, headers: &[(&str, &str
 
 /// The CSP the relay puts on a hub's answer for the card at `base`: its
 /// scripts may connect to that card's own URL (`<origin><base>/`), `data:`
-/// and `blob:`, and nowhere else.
+/// and `blob:`, its forms go to that URL, and neither anywhere else.
 fn csp(relay: &RunningRelay, base: &str) -> String {
-    format!("sandbox allow-scripts allow-forms; default-src 'self' 'unsafe-inline' data: blob:; connect-src {}{base}/ data: blob:; frame-ancestors 'self'; base-uri 'none'", relay.url())
+    format!("sandbox allow-scripts allow-forms; default-src 'self' 'unsafe-inline' data: blob:; connect-src {0}{base}/ data: blob:; form-action {0}{base} {0}{base}/; frame-ancestors 'self'; base-uri 'none'", relay.url())
 }
 
 /// A `GET` once the relay passes card requests to the hub (its first

@@ -489,19 +489,21 @@ counts as `fail`.
 The relay passes on the hub's status and only these headers (any case):
 `content-type`, `content-length` (a plain number), `content-range`,
 `accept-ranges`, `content-language`, `content-disposition`, `cache-control`, `etag`, `last-modified`,
-`expires`, `vary`, `location`, `link`, and `set-cookie` as rewritten
+`expires`, `vary`, and `location` and `set-cookie` as rewritten
 below. Everything else is dropped, `x-pill-card-auth` and
 `x-pill-card-private` included once read. An allowlist, not a denylist:
 every hub's cards share one origin, and headers such as `NEL`,
 `Report-To`, `Reporting-Endpoints`, `Clear-Site-Data`, `Set-Login`,
 `Service-Worker-Allowed`, `Origin-Agent-Cluster`, `Accept-CH` or
-`Critical-CH` would reach every other card on it. `content-encoding` is
+`Critical-CH` would reach every other card on it. `link` is not passed: a
+preload or preconnect in it is fetched outside what the card's own CSP
+allows its scripts. `content-encoding` is
 not passed either: callers' `accept-encoding` never reaches the hub, so a
 hub sends bodies unencoded and the relay (or Cloudflare's edge) encodes
 them for the caller. Every card answer, the relay's own included, carries:
 
 ```text
-Content-Security-Policy: sandbox allow-scripts allow-forms; default-src 'self' 'unsafe-inline' data: blob:; connect-src <scope> data: blob:; frame-ancestors 'self' https://app.pill.link; base-uri 'none'
+Content-Security-Policy: sandbox allow-scripts allow-forms; default-src 'self' 'unsafe-inline' data: blob:; connect-src <scope> data: blob:; form-action <card> <scope>; frame-ancestors 'self' https://app.pill.link; base-uri 'none'
 Referrer-Policy: no-referrer
 X-Robots-Tag: noindex, nofollow
 X-Content-Type-Options: nosniff
@@ -530,9 +532,17 @@ The trailing `/` keeps a card's direct fetches to this card (`/action`,
 `/action?…`, `/unlock`, `/assets/…`): a card's scripts cannot `fetch`
 another card's URLs on a shared cards origin. It constrains direct
 fetches only. CSP ignores a source's path once a request has been
-redirected, and `allow-forms` with no `form-action` still lets a card's
-forms navigate anywhere, `POST` included. The path is defence in depth,
-not a boundary between cards.
+redirected, but a card can only redirect within itself (below).
+
+`form-action` bounds a card's forms the same way: `<card>` is `<scope>`
+without its trailing `/`, as a card may be opened at either, and a form
+with no `action` goes back to the page's own URL. A card's form reaches
+this card (`POST <scope>unlock`), never another card, the relay or another
+site. It is not `'self'`, which would allow every other card on a shared
+cards origin. A hub's forms must therefore name the origin the hub was
+sent (`origin`, above) or be relative. A card's links and scripts may still
+navigate it anywhere by `GET`: the path is defence in depth, not a boundary
+between cards.
 
 The origin is never read from the request's headers (`Host`, `Forwarded`,
 `X-Forwarded-*`, `Origin`). Both the origin (`http(s)://host[:port]`:
@@ -540,7 +550,8 @@ lowercase, no path, no whitespace, `;`, `'`, `*` or control characters)
 and the path are checked against their grammar before they reach the
 header. The relay's own card pages (404, 405, the offline, busy and
 too-many-attempts pages; they carry no scripts), and any answer without a
-well-formed origin and path, carry `connect-src 'none'` instead.
+well-formed origin and path, carry `connect-src 'none'` and `form-action
+'none'` instead.
 `scripts/card-csp-browser.sh` checks this in real Chromium and WebKit.
 
 `frame-ancestors` names the origin of the relay's Pill app URL
@@ -556,6 +567,18 @@ is for `/unlock`, or carries a cookie; when the hub's head had
 protected, expired or revoked card's answers with the latter); and on any
 status of 400 or more. Otherwise the hub's `Cache-Control`, if any, passes
 on.
+
+**Redirects.** A card may only redirect within itself. With `base` =
+`/c/<hub_id>/<token>` (as in the request path), a hub's `location` is
+trimmed of spaces and tabs, and passes when it is `base`, or one of the
+card's subpaths above, with any query or fragment. It may be written as an
+absolute path, or as a full URL on exactly the origin the card is served at
+(the request head's `origin`); either way the caller gets the path alone, so
+`https://cards.pill.link/c/<hub_id>/<token>/` becomes
+`/c/<hub_id>/<token>/`. Anything else is dropped and the rest of the answer
+passes: another card, hub, route or site, a path relative to the page
+(`assets/x`, `./`), a dot segment, a backslash, anything but visible ASCII.
+Of several, the first that passes is the only one kept.
 
 **Cookies.** Every hub's cards share one origin, so a hub may only set
 cookies for its own card. With `base` = `/c/<hub_id>/<token>` (as in the
@@ -594,22 +617,23 @@ same path and query on the cards origin, without waking the hub, and the
 cards origin answers nothing but `/c/…` and `/healthz` (404); it may not
 be the relay's own origin or the app's. Card pages then never share an
 origin or storage with the relay or the app.
-Unset, cards are served on the relay's own origin, still sandboxed.
 
-**A hosted relay should not serve cards without a cards origin.** Unset,
-any hub's pages and forms appear at `https://<relay>/c/…`, the domain
+**Unset, cards are off,** on both relays: `/c/…` answers 404, without
+spending a rate or asking any hub, unless the relay opts in to serving them
+on its own origin, still sandboxed, with
+`PILL_LINK_CARDS_ALLOW_RELAY_ORIGIN=1` (or `true`).
+
+**A hosted relay should not serve cards without a cards origin.** On its
+own origin, any hub's pages and forms appear at `https://<relay>/c/…`, the domain
 every pairing link uses. A subdomain (`cards.pill.link`) is still
 same-site with the relay and the app, so prefer an origin on a separate
 registrable domain. pill.link turns cards on only once one is set (an
 owner decision at deploy).
 
-**On Cloudflare this is enforced:** `/c/…` answers 404, without waking any
-hub's object, unless `PILL_LINK_CARDS_ORIGIN` is set, or a self-hosted
-relay opts in to cards on its own origin with
-`PILL_LINK_CARDS_ALLOW_RELAY_ORIGIN=1` (or `true`). The cards origin is
-compared only against the configured `PILL_LINK_PUBLIC_URL` and
-`PILL_LINK_APP_URL`, never the request's own origin. The Rust relay, run
-by its own operator, serves cards on its own origin when none is set.
+The cards origin is compared only against the configured
+`PILL_LINK_PUBLIC_URL` and `PILL_LINK_APP_URL`, never the request's own
+origin. One that is either's is a configuration error: the Cloudflare relay
+takes it for unset, and the Rust relay refuses to start.
 
 ### Brute-force protection
 
@@ -672,7 +696,7 @@ relay), before its hub id is even read: 429.
 ## Downloads (`/d/{hub_id}/{token}[/{filename}]`)
 
 A hub can hand out a **one-shot download link** for a file it holds, so a
-program or a browser with no cookies and no Pill (`curl -O`, `wget`, a
+program or a browser with no cookies and no Pill (`curl -fLO`, `wget`, a
 cloud simulator fetching an `.ipa`) can fetch it:
 
 ```text
@@ -680,7 +704,11 @@ https://<relay>/d/<hub_id>/<token>
 https://<relay>/d/<hub_id>/<token>/<filename>
 ```
 
-The optional last segment only names the file (so `curl -O` and browsers
+`<relay>` is the relay's [downloads origin](#downloads-origin) when it has
+one, else its own. Follow redirects (`curl -fLO`): a link made before the
+relay had a downloads origin may answer with one.
+
+The optional last segment only names the file (so `curl -fLO` and browsers
 save `app.ipa`, `build.zip`, `clip.mp4`); the token alone is the
 capability, and the hub decides what it serves, when the link expires and
 whether it is spent. Like cards, **downloads are not end to end
@@ -705,10 +733,40 @@ not connected, or did not opt in, gets `503` (`text/plain`,
 | Query | at most 2,048 bytes (else `414`), then ignored: never passed on (`query` is `""`), so a link's secret never rides in a query and a cache-buster never changes what is served |
 | Headers passed on | `range` and `if-range` only (each at most 4,096 bytes; repeated lines joined with `, `), in that order. Never `cookie`, `authorization`, `referer`, `origin` or any other |
 | Body | none |
-| Origin | the relay's own origin only (`https://pill.link`), always on: never gated on `PILL_LINK_CARDS_ORIGIN` or `PILL_LINK_CARDS_ALLOW_RELAY_ORIGIN`, never redirected to the cards origin. The cards origin's host answers `404` to `/d` and `/d/…`, with the download headers below |
+| Origin | the [downloads origin](#downloads-origin) when one is set, else the relay's own; whatever the cards settings. The cards origin's host answers `404` to `/d` and `/d/…`, with the download headers below |
 | Rate | the card allowance (`CARD_LIMITER` on Cloudflare, `PILL_LINK_RATE_CARD` on the Rust relay), counted before the hub id is read: `429`, `Retry-After: 60` |
 
-The order: the rate first, then the method, the path, the query, the hub.
+The order: the rate first, then the method, the path, the query, the
+origin, the hub.
+
+### Downloads origin
+
+A download is any file a hub cares to share. Served from the relay's own
+domain, one flagged file can put that domain, which every pairing link
+uses, on a malware or Safe Browsing blocklist. So a relay can serve them on
+an origin of their own, best on a separate registrable domain (pill.link
+uses `https://dl.pillusercontent.com`).
+
+With `PILL_LINK_DOWNLOADS_ORIGIN` set:
+
+- that host answers nothing but `/d/…` and `/healthz` (`404` otherwise,
+  waking no hub), on every port unless the origin names one. The request head's `origin` is the downloads origin;
+- **no other host serves a byte of a download.** `/d/…` on the relay's own
+  host is checked as above (`429`, `405`, `404`, `414`), and is then a
+  `404`. With `PILL_LINK_DOWNLOADS_REDIRECT_RELAY_ORIGIN=1` (or `true`) it
+  is a `307` instead, for links handed out before the downloads origin was
+  set: `Location` is the configured origin and the request's raw path
+  (percent-encoding kept, query dropped), never anything from its `Host` or
+  other headers, with the download headers below and no body. Neither asks
+  the hub, so a one-shot link is not spent on the way;
+- it must be a plain `http(s)` origin with no trailing dot, on another
+  hostname (whatever the scheme or port) than `PILL_LINK_PUBLIC_URL`,
+  `PILL_LINK_APP_URL`, `PILL_LINK_CARDS_ORIGIN` and `PILL_LINK_SECRETS_URL`.
+  The Rust relay refuses to start otherwise. The Cloudflare relay fails
+  closed: every `/d/…` is a `404` until it is fixed.
+
+Unset, downloads are served on the relay's own origin, on both relays, and
+the redirect setting does nothing.
 
 ### On the wire
 
@@ -838,7 +896,7 @@ https://<relay>/pair/<hub_id>#k=<hub_key>&t=<token>
 | `GET /pair/{hub_id}` | redirect or page, as above |
 | `GET /secret/{hub_id}` | redirect or script-free page, as above; `no-store`, `Content-Security-Policy: default-src 'none'; …`, rate-limited per address |
 | `GET`/`HEAD`/`POST /c/{hub_id}/{token}[/…]` | a card, answered by the hub ([above](#cards-chub_idtoken)); rate-limited per address |
-| `GET`/`HEAD /d/{hub_id}/{token}[/{filename}]` | a one-shot download, streamed from the hub as a non-executable attachment ([above](#downloads-dhub_idtokenfilename)); on the relay's own origin only; rate-limited per address with cards |
+| `GET`/`HEAD /d/{hub_id}/{token}[/{filename}]` | a one-shot download, streamed from the hub as a non-executable attachment ([above](#downloads-dhub_idtokenfilename)); on the downloads origin when one is set, else the relay's own; rate-limited per address with cards |
 | `GET /metrics` | Prometheus text, only with `Authorization: Bearer $PILL_LINK_METRICS_TOKEN`; 404 when no token is configured |
 
 Every answer carries `X-Content-Type-Options: nosniff`,

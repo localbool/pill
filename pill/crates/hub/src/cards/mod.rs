@@ -5,9 +5,23 @@
 //! card (the six `qcard` templates), an interactive HTML mini-app, or a
 //! preview of a website, video, picture, report, deliverable or data. It
 //! shows in the app's In-App chat by its id ([`pill_proto::cards::CardRef`]),
-//! and when it is a public link, at `https://pill.link/c/{hub_id}/{token}`,
+//! and when it is a public link, at `{cards origin}/c/{hub_id}/{token}`,
 //! which the hub answers through its outbound relay connection
 //! ([`http`]): never an open port.
+//!
+//! **Where links go** is the operator's to say, on the hub as on the relay.
+//! A relay answers `/c/…` with a 404 until it is told where cards are
+//! served, and the hub cannot see which it was told, so it gives no link
+//! until it is told the same:
+//!
+//! | On the relay | On the hub | A card's link |
+//! | --- | --- | --- |
+//! | `PILL_LINK_CARDS_ORIGIN=https://cards.example.com` | the same | `https://cards.example.com/c/…` |
+//! | `PILL_LINK_CARDS_ALLOW_RELAY_ORIGIN=1` (the owner's own relay, whose hubs are all his) | the same | `https://<relay>/c/…` |
+//! | neither | neither | none: the card shows in Pill alone |
+//!
+//! A cards origin comes first where both are set. The hosted relay serves
+//! cards on a cards origin alone (`https://cards.pill.link`).
 //!
 //! - **Kept by the hub alone** ([`store`]): its token and its password's
 //!   Argon2id hash never become a record row, so no client's change feed
@@ -233,9 +247,13 @@ pub struct Cards {
     limiter: http::ActionLimiter,
     cookie: Option<secret::CookieKey>,
     hub_id: Option<String>,
-    /// Where public cards are served when it is not the relay's own origin
-    /// (`PILL_LINK_CARDS_ORIGIN`, e.g. `https://cards.pill.link`).
+    /// Where public cards are served (`PILL_LINK_CARDS_ORIGIN`, e.g.
+    /// `https://cards.pill.link`).
     cards_origin: Option<String>,
+    /// With no cards origin, the owner's own relay serves cards on its own
+    /// origin (`PILL_LINK_CARDS_ALLOW_RELAY_ORIGIN`): off unless said, as at
+    /// the relay, where `/c/…` is otherwise a 404.
+    cards_on_relay: bool,
     clock: Arc<dyn Clock>,
     actions: mpsc::Sender<CardAction>,
     waiting: Mutex<Option<mpsc::Receiver<CardAction>>>,
@@ -271,6 +289,7 @@ impl Cards {
             cookie: seed.map(secret::CookieKey::derive),
             hub_id,
             cards_origin: None,
+            cards_on_relay: false,
             clock,
             actions,
             waiting: Mutex::new(Some(waiting)),
@@ -285,10 +304,16 @@ impl Cards {
         })
     }
 
-    /// Serves public cards at `origin` (`PILL_LINK_CARDS_ORIGIN`) rather
-    /// than the relay's own.
+    /// Public cards are served at `origin` (`PILL_LINK_CARDS_ORIGIN`).
     pub fn with_cards_origin(mut self, origin: Option<String>) -> Cards {
         self.cards_origin = origin.map(|o| o.trim().trim_end_matches('/').to_owned()).filter(|o| o.starts_with("https://") || o.starts_with("http://"));
+        self
+    }
+
+    /// Whether the owner's own relay serves cards on its own origin
+    /// (`PILL_LINK_CARDS_ALLOW_RELAY_ORIGIN`), where no cards origin is set.
+    pub fn with_cards_on_relay(mut self, on: bool) -> Cards {
+        self.cards_on_relay = on;
         self
     }
 
@@ -548,8 +573,9 @@ impl WayIn {
         let seed = self.keys.relay_identity_seed()?;
         let hub_id = pill_link_client::HubIdentity::from_secret_bytes(&seed).hub_id().to_string();
         let origin = std::env::var("PILL_LINK_CARDS_ORIGIN").ok().filter(|o| !o.trim().is_empty());
+        let on_relay = cards_on_relay_of(std::env::var("PILL_LINK_CARDS_ALLOW_RELAY_ORIGIN").ok().as_deref());
         let blobs_most = blobs_most_of(std::env::var("PILL_CARDS_BLOBS_MIB").ok().as_deref());
-        let cards = Arc::new(Cards::open(&self.data.join("cards"), Some(&*seed), Some(hub_id), self.clock.clone())?.with_cards_origin(origin).with_blobs_most(blobs_most).turned(enabled()));
+        let cards = Arc::new(Cards::open(&self.data.join("cards"), Some(&*seed), Some(hub_id), self.clock.clone())?.with_cards_origin(origin).with_cards_on_relay(on_relay).with_blobs_most(blobs_most).turned(enabled()));
         let kept = self.cards.get_or_init(|| cards).clone();
         if let (Some(actions), Some(me), Ok(runtime)) = (kept.take_actions(), self.me.get().cloned(), tokio::runtime::Handle::try_current()) {
             runtime.spawn(deliver_actions(actions, move |thread, text| {
@@ -582,12 +608,14 @@ impl WayIn {
 
     /// The base of a public card's link, `{origin}/c/{hub_id}`: only while
     /// the relay is on and this hub may reach one (`relay.available`, known
-    /// at start: not whether it answers now), and only where cards are served — a
-    /// cards origin configured (`PILL_LINK_CARDS_ORIGIN`), or the owner's
-    /// own relay. On the hosted relay with no cards origin yet, none.
+    /// at start: not whether it answers now), and only where cards are served:
+    /// a cards origin configured (`PILL_LINK_CARDS_ORIGIN`), or the owner's
+    /// own relay once he says it serves them on its own origin
+    /// (`PILL_LINK_CARDS_ALLOW_RELAY_ORIGIN=1`). With neither, none: a relay
+    /// answers `/c/…` with a 404 unless one of the same two is set there.
     pub(crate) async fn card_base(&self, cards: &Cards) -> Option<String> {
         let ws = self.record.read(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.ok().flatten()?;
-        card_base_of(&ws.connection.relay, cards.cards_origin.as_deref(), &cards.hub_id()?)
+        card_base_of(&ws.connection.relay, cards.cards_origin.as_deref(), cards.cards_on_relay, &cards.hub_id()?)
     }
 
     /// Where a card's link is, or was while pill.link was on: what a native
@@ -606,16 +634,21 @@ fn blobs_most_of(mib: Option<&str>) -> Option<u64> {
     mib.checked_mul(1 << 20)
 }
 
-/// [`WayIn::card_base`], from the relay's settings.
-fn card_base_of(relay: &pill_proto::Relay, cards_origin: Option<&str>, hub_id: &str) -> Option<String> {
+/// Whether `PILL_LINK_CARDS_ALLOW_RELAY_ORIGIN` turns it on: `1` or `true`,
+/// as at the relay. Anything else is off.
+fn cards_on_relay_of(value: Option<&str>) -> bool {
+    value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true"))
+}
+
+/// [`WayIn::card_base`], from the relay's settings. `on_relay` is of the
+/// owner's own relay alone: the hosted one never serves cards on its origin.
+fn card_base_of(relay: &pill_proto::Relay, cards_origin: Option<&str>, on_relay: bool, hub_id: &str) -> Option<String> {
     if !(relay.on && relay.available) {
         return None;
     }
-    match (cards_origin, &relay.url) {
-        (Some(origin), _) => Some(format!("{origin}/c/{hub_id}")),
-        (None, Some(_)) => Some(format!("{}/c/{hub_id}", relay.origin().trim_end_matches('/'))),
-        (None, None) => None,
-    }
+    let relays_own = relay.origin().trim_end_matches('/');
+    let origin = cards_origin.or_else(|| (on_relay && relays_own != pill_proto::DEFAULT_RELAY).then_some(relays_own))?;
+    Some(format!("{origin}/c/{hub_id}"))
 }
 
 /// A card a send puts in the In-app chat (`channel.send` naming its
@@ -1956,7 +1989,7 @@ fn asked_answer(ask: &AskId, tool: &str) -> String {
     .to_string()
 }
 
-const NO_ORIGIN_NOTE: &str = "The card is kept and shows in Pill, but its public link does not answer yet: pill.link is off, or this hub's card origin is not enabled.";
+const NO_ORIGIN_NOTE: &str = "The card is kept and shows in Pill, but its public link does not answer yet: pill.link is off, or this hub has no cards origin set (`PILL_LINK_CARDS_ORIGIN`).";
 /// Said beside a card whose password the member set when approving it: the
 /// agent is given it nowhere, so it never makes one up for whoever it sends
 /// the link to.

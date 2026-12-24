@@ -30,7 +30,10 @@
 //!   alone (`pill.push.v1`, [`crate::push_crypto`]) and sent through the
 //!   pill.link relay the owner keeps on (`POST /v1/push/send`, signed with
 //!   the hub's relay key). The relay, Apple and Google see an opaque
-//!   envelope. A token the relay says is dead is let go.
+//!   envelope. A token the relay says is dead is let go. A push the relay
+//!   is too busy for (429, 503) is tried again, [`PUSH_TRIES`] times in
+//!   all, no sooner than its `Retry-After` asks ([`push_retry_in`]), and
+//!   only while it is still wanted ([`Notifications::push_again`]).
 //! - **Plain words.** A notification's title and body are read as plain
 //!   words before they are cut ([`plain`]): a lock screen, a banner and a
 //!   toast draw text as it is, so no `**`, code tick or link target of an
@@ -101,6 +104,17 @@ pub const FOCUS_HELD: Millis = 30 * 60 * 1000;
 pub const RELAY_WITHIN: Duration = Duration::from_secs(10);
 /// How many pushes are on their way at once.
 pub const PUSHES_AT_ONCE: usize = 16;
+/// How many times one push is posted at most: the first, and again while
+/// the relay is too busy for it ([`RelayAnswer::busy`]).
+pub const PUSH_TRIES: u32 = 3;
+/// How long before a refused push goes again where the relay names no wait:
+/// this after the first try, doubled after each.
+pub const PUSH_RETRY_FIRST: Duration = Duration::from_secs(2);
+/// The shortest wait before a push goes again, whatever the relay asks.
+pub const PUSH_RETRY_LEAST: Duration = Duration::from_secs(1);
+/// The longest wait a relay's `Retry-After` is taken for (its limits are a
+/// minute's): a notification much later than that is worth little.
+pub const PUSH_RETRY_MOST: Duration = Duration::from_secs(60);
 /// The relay's push path.
 pub const PUSH_PATH: &str = "/v1/push/send";
 /// The collapse ids of notifications pushed to one member that the hub
@@ -459,11 +473,46 @@ pub fn spec() -> ToolSpec {
 // ---------------------------------------------------------------------------
 
 /// What the relay answered a push.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RelayAnswer {
     pub status: u16,
     /// The device's token is dead: forget it.
     pub drop_token: bool,
+    /// The relay has no credentials for the device's push service
+    /// (`push_not_configured`, a 503): no later try would do better.
+    pub not_configured: bool,
+    /// How long its `Retry-After` asks to wait, as it was said.
+    pub retry_after: Option<Duration>,
+}
+
+impl RelayAnswer {
+    /// Whether the same push may go through a little later: a limit reached
+    /// (429), or the relay unable to take it now (503).
+    pub fn busy(&self) -> bool {
+        !self.drop_token && (self.status == 429 || (self.status == 503 && !self.not_configured))
+    }
+}
+
+/// How long a `Retry-After` header asks to wait, from `now`: whole seconds,
+/// or an HTTP date (one already past: no wait). None for anything else.
+fn retry_after(value: &str, now: Millis) -> Option<Duration> {
+    let value = value.trim();
+    if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) {
+        // More digits than a number holds is still a very long wait.
+        return Some(Duration::from_secs(value.parse().unwrap_or(u64::MAX)));
+    }
+    let at = chrono::DateTime::parse_from_rfc2822(value).ok()?.timestamp_millis();
+    Some(Duration::from_millis(at.saturating_sub(now).max(0) as u64))
+}
+
+/// How long to wait before a push the relay was too busy for goes again,
+/// after its `tries`th try: what the relay asked ([`PUSH_RETRY_LEAST`] to
+/// [`PUSH_RETRY_MOST`]), else [`PUSH_RETRY_FIRST`] doubled each time; and
+/// up to a quarter more, by `seed`, so pushes refused together do not all
+/// come back together. Never sooner than asked, unless that is past the most.
+fn push_retry_in(tries: u32, asked: Option<Duration>, seed: &str) -> Duration {
+    let wait = asked.unwrap_or_else(|| PUSH_RETRY_FIRST.saturating_mul(1 << tries.saturating_sub(1).min(16))).clamp(PUSH_RETRY_LEAST, PUSH_RETRY_MOST);
+    wait + crate::runner::spread(seed, tries, wait.as_millis() as u64 / 4)
 }
 
 /// Where pushes are posted: the relay over HTTPS, or a test's.
@@ -471,6 +520,12 @@ pub trait PushRelay: Send + Sync + 'static {
     /// Posts a signed push request (it holds a device's token: never logged)
     /// to `url`. Why not, in words that never carry the body.
     fn post<'a>(&'a self, url: &'a str, body: Zeroizing<String>) -> Pin<Box<dyn Future<Output = Result<RelayAnswer, String>> + Send + 'a>>;
+
+    /// Waits `how_long` before a refused push is posted again: a test's
+    /// notes it rather than sleeping.
+    fn pause(&self, how_long: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(tokio::time::sleep(how_long))
+    }
 }
 
 /// The relay over HTTPS: the gateway's TLS settings, [`RELAY_WITHIN`] in all.
@@ -504,7 +559,7 @@ impl PushRelay for HttpsRelay {
     fn post<'a>(&'a self, url: &'a str, body: Zeroizing<String>) -> Pin<Box<dyn Future<Output = Result<RelayAnswer, String>> + Send + 'a>> {
         Box::pin(async move {
             use http_body_util::{BodyExt, Full, Limited};
-            use hyper::header::{HeaderValue, CONTENT_TYPE, USER_AGENT};
+            use hyper::header::{HeaderValue, CONTENT_TYPE, RETRY_AFTER, USER_AGENT};
             let client = self.client()?;
             let mut request = hyper::Request::post(url).header(CONTENT_TYPE, HeaderValue::from_static("application/json"));
             // What `releases.pill.dev` is told: `pill-hub/<version>`, the
@@ -518,9 +573,10 @@ impl PushRelay for HttpsRelay {
             tokio::time::timeout(RELAY_WITHIN, async {
                 let response = client.request(request).await.map_err(|err| if err.is_connect() { "the relay could not be reached".to_owned() } else { "the relay's answer could not be read".to_owned() })?;
                 let status = response.status().as_u16();
+                let asked = response.headers().get(RETRY_AFTER).and_then(|v| v.to_str().ok()).and_then(|v| retry_after(v, crate::clock::SystemClock.now()));
                 let body = Limited::new(response.into_body(), 16 * 1024).collect().await.map(|b| b.to_bytes()).unwrap_or_default();
-                let drop_token = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v.get("drop_token").and_then(Value::as_bool)).unwrap_or(false);
-                Ok(RelayAnswer { status, drop_token })
+                let said = serde_json::from_slice::<Value>(&body).unwrap_or_default();
+                Ok(RelayAnswer { status, drop_token: said["drop_token"] == true, not_configured: said["error"] == "push_not_configured", retry_after: asked })
             })
             .await
             .map_err(|_| "the relay did not answer in time".to_owned())?
@@ -566,6 +622,71 @@ struct Seen {
 /// and what they said is on screen.
 type FocusHeld = HashMap<(DeviceId, u64), (MemberId, Millis, Option<String>)>;
 
+/// Which push is the newest on its way to each device under each collapse
+/// id, by its number.
+type Newest = Arc<Mutex<HashMap<(DeviceId, String), u64>>>;
+
+/// A push's place among those of its device and collapse id: a later one (a
+/// dismissal, or the same thing said anew) takes it, and the earlier is
+/// never sent again after it. Let go once the push is done with.
+struct PushTurn {
+    newest: Newest,
+    /// None: it collapses onto nothing, and nothing takes its place.
+    key: Option<(DeviceId, String)>,
+    n: u64,
+}
+
+impl PushTurn {
+    fn take(newest: &Newest, device: &DeviceId, collapse_id: Option<&str>) -> PushTurn {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let key = collapse_id.map(|id| (device.clone(), id.to_owned()));
+        if let Some(key) = &key {
+            newest.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key.clone(), n);
+        }
+        PushTurn { newest: newest.clone(), key, n }
+    }
+
+    /// Whether no later push took its place (one done with since has too:
+    /// it left no number of this one's).
+    fn holds(&self) -> bool {
+        self.key.as_ref().is_none_or(|key| self.newest.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(key) == Some(&self.n))
+    }
+}
+
+impl Drop for PushTurn {
+    fn drop(&mut self) {
+        let Some(key) = &self.key else { return };
+        let mut newest = self.newest.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if newest.get(key) == Some(&self.n) {
+            newest.remove(key);
+        }
+    }
+}
+
+/// One push on its way to one device: what it takes to seal it again.
+struct Sending {
+    /// The relay's origin, canonical: a push goes to no other than the one
+    /// it was first sent through.
+    origin: String,
+    member: MemberId,
+    device: DeviceId,
+    notification: ClientNotification,
+    priority: PushPriority,
+    ttl_secs: u32,
+    turn: PushTurn,
+}
+
+/// What became of one post of a push.
+enum Posted {
+    /// The relay took it.
+    Taken,
+    /// It did not, and never will.
+    Refused,
+    /// The relay is too busy for it now; how long it asks to wait.
+    Busy(Option<Duration>),
+}
+
 /// The notifications of one hub.
 pub struct Notifications {
     record: Record,
@@ -577,6 +698,8 @@ pub struct Notifications {
     identity: Option<Arc<pill_link_client::HubIdentity>>,
     relay: Arc<dyn PushRelay>,
     pushes: Arc<Semaphore>,
+    /// The pushes on their way, or waiting to go again ([`PushTurn`]).
+    newest: Newest,
     /// The lines that said they are in use, by device and line: their
     /// member, when, and what they said is on screen. A device is in use
     /// while any of its lines is.
@@ -636,6 +759,7 @@ impl Notifications {
             identity,
             relay,
             pushes: Arc::new(Semaphore::new(PUSHES_AT_ONCE)),
+            newest: Newest::default(),
             focus: Mutex::new(HashMap::new()),
             pushed: Mutex::new(HashMap::new()),
             limiter: Mutex::new(Limiter::default()),
@@ -1366,14 +1490,32 @@ impl Notifications {
         delivery
     }
 
-    /// Seals one push here, then sends it on a task of its own: a slot of
-    /// [`PUSHES_AT_ONCE`] first, then signed (so its clock is the moment it
-    /// goes), then posted. Whether the relay took it, from the task; none
-    /// when nothing can go (no relay, no key, nothing sealed).
+    /// Seals one push here, then sends it on a task of its own. Whether the
+    /// relay took it, from the task; none when nothing can go (no relay, no
+    /// key, nothing sealed). One the relay is too busy for is not taken yet:
+    /// it goes again on another task ([`Notifications::push_later`]), which
+    /// nobody waits on.
     fn send_push(self: &Arc<Self>, seen: &Seen, push: crate::keys::DevicePush, notification: &ClientNotification, priority: PushPriority, ttl_secs: u32) -> Option<tokio::task::JoinHandle<bool>> {
-        let (Some(origin), Some(identity)) = (seen.relay.as_deref(), self.identity.clone()) else { return None };
-        let origin = pill_link_protocol::canonical_origin(origin).ok()?;
-        let hub_id = identity.hub_id().to_string();
+        let origin = pill_link_protocol::canonical_origin(seen.relay.as_deref()?).ok()?;
+        let params = self.sealed(&push, notification, priority, ttl_secs)?;
+        let turn = PushTurn::take(&self.newest, &push.device, notification.collapse_id.as_deref());
+        let sending = Sending { origin, member: push.member.clone(), device: push.device.clone(), notification: notification.clone(), priority, ttl_secs, turn };
+        let me = self.clone();
+        Some(tokio::spawn(async move {
+            match me.post_push(&sending, push.updated_at, &params).await {
+                Posted::Taken => true,
+                Posted::Refused => false,
+                Posted::Busy(asked) => {
+                    tokio::spawn(async move { me.push_later(sending, asked).await });
+                    false
+                }
+            }
+        }))
+    }
+
+    /// `notification`, sealed for the device `push` registers.
+    fn sealed(&self, push: &crate::keys::DevicePush, notification: &ClientNotification, priority: PushPriority, ttl_secs: u32) -> Option<PushParams> {
+        let hub_id = self.identity.as_ref()?.hub_id().to_string();
         let envelope = match push_crypto::seal_notification(&push.public_key, &hub_id, push.device.as_str(), notification) {
             Ok(envelope) => envelope,
             Err(why) => {
@@ -1387,42 +1529,87 @@ impl Notifications {
             PushProvider::Apns => push.topic.clone(),
             PushProvider::Fcm => None,
         };
-        let params = PushParams { provider: push.provider, environment: push.environment, priority, ttl_secs, device_token: push.token.clone(), ciphertext: envelope, collapse_id, topic };
-        let (device, kept_at) = (push.device.clone(), push.updated_at);
-        let me = self.clone();
-        Some(tokio::spawn(async move {
-            let Ok(slot) = me.pushes.clone().acquire_owned().await else { return false };
-            let mut nonce = [0u8; 16];
-            if getrandom::fill(&mut nonce).is_err() {
-                return false;
+        Some(PushParams { provider: push.provider, environment: push.environment, priority, ttl_secs, device_token: push.token.clone(), ciphertext: envelope, collapse_id, topic })
+    }
+
+    /// Posts a push once: a slot of [`PUSHES_AT_ONCE`] first, then signed
+    /// (so its clock is the moment it goes, and its nonce its own), then
+    /// posted. `kept_at`: when the registration it is for was kept.
+    async fn post_push(&self, sending: &Sending, kept_at: Millis, params: &PushParams) -> Posted {
+        let Some(identity) = &self.identity else { return Posted::Refused };
+        let Ok(slot) = self.pushes.clone().acquire_owned().await else { return Posted::Refused };
+        let mut nonce = [0u8; 16];
+        if getrandom::fill(&mut nonce).is_err() {
+            return Posted::Refused;
+        }
+        let body = push_crypto::signed_request(identity.signing_key(), &sending.origin, self.now().max(0) as u64, &nonce, params);
+        let url = format!("{}{PUSH_PATH}", sending.origin);
+        let answer = self.relay.post(&url, body).await;
+        // The slot is for the post alone: never held while waiting on the
+        // registrations' lock below, or to go again.
+        drop(slot);
+        match answer {
+            Ok(answer) if (200..300).contains(&answer.status) => Posted::Taken,
+            Ok(answer) if answer.status == 410 || answer.drop_token => {
+                // Only the registration this push was for: one made
+                // since is kept.
+                let _held = self.reg_lock.lock().await;
+                if self.keys.remove_device_push_if(&sending.device, kept_at).unwrap_or(false) {
+                    self.clear_record(&sending.device).await;
+                }
+                Posted::Refused
             }
-            let body = push_crypto::signed_request(identity.signing_key(), &origin, me.now().max(0) as u64, &nonce, &params);
-            let url = format!("{origin}{PUSH_PATH}");
-            let answer = me.relay.post(&url, body).await;
-            // The slot is for the post alone: never held while waiting on
-            // the registrations' lock below.
-            drop(slot);
-            match answer {
-                Ok(answer) if (200..300).contains(&answer.status) => true,
-                Ok(answer) if answer.status == 410 || answer.drop_token => {
-                    // Only the registration this push was for: one made
-                    // since is kept.
-                    let _held = me.reg_lock.lock().await;
-                    if me.keys.remove_device_push_if(&device, kept_at).unwrap_or(false) {
-                        me.clear_record(&device).await;
-                    }
-                    false
-                }
-                Ok(answer) => {
-                    eprintln!("pill-hub: the relay refused a push ({})", answer.status);
-                    false
-                }
-                Err(why) => {
-                    eprintln!("pill-hub: a push was not sent: {why}");
-                    false
-                }
+            Ok(answer) => {
+                eprintln!("pill-hub: the relay refused a push ({})", answer.status);
+                if answer.busy() { Posted::Busy(answer.retry_after) } else { Posted::Refused }
             }
-        }))
+            Err(why) => {
+                eprintln!("pill-hub: a push was not sent: {why}");
+                Posted::Refused
+            }
+        }
+    }
+
+    /// Sends a push the relay was too busy for again, up to [`PUSH_TRIES`]
+    /// in all, waiting before each ([`push_retry_in`]; `asked`: what the
+    /// relay asked the first time).
+    async fn push_later(&self, sending: Sending, mut asked: Option<Duration>) {
+        let seed = format!("{}:{}", sending.device, sending.turn.n);
+        for tries in 1..PUSH_TRIES {
+            self.relay.pause(push_retry_in(tries, asked, &seed)).await;
+            let Some((kept_at, params)) = self.push_again(&sending).await else { return };
+            match self.post_push(&sending, kept_at, &params).await {
+                Posted::Taken | Posted::Refused => return,
+                Posted::Busy(again) => asked = again,
+            }
+        }
+        eprintln!("pill-hub: a push was given up after {PUSH_TRIES} tries: the relay is too busy");
+    }
+
+    /// A push that waited, sealed anew for the device's registration as it
+    /// is now, with when that was kept; none when it is no longer wanted:
+    /// the relay turned off or changed, the device unpaired or its pushes
+    /// off, or a later push (a dismissal among them) took its place. Its
+    /// badge, where it sets one, is counted again: a push that went ahead
+    /// of it may have set a newer one.
+    async fn push_again(&self, sending: &Sending) -> Option<(Millis, PushParams)> {
+        let seen = self.seen(&sending.member, None).await?;
+        if pill_link_protocol::canonical_origin(seen.relay.as_deref()?).ok()? != sending.origin {
+            return None;
+        }
+        let push = self.keys.get_member_push_devices(&sending.member).ok()?.into_iter().find(|push| push.device == sending.device)?;
+        if !push_eligible(seen.devices.get(&push.device)?, &push) {
+            return None;
+        }
+        let mut notification = sending.notification.clone();
+        if notification.badge.is_some() {
+            let counts = self.counts(&sending.member).await;
+            notification.badge = Some(seen.prefs.badge_source_for(Some(&push.device)).badge(counts.open_asks, counts.unread));
+        }
+        let params = self.sealed(&push, &notification, sending.priority, sending.ttl_secs)?;
+        // Last, once everything is read: nothing waits between it and the post
+        // but a slot.
+        sending.turn.holds().then_some((push.updated_at, params))
     }
 
     // ------------------------------------------------------------ agents

@@ -698,12 +698,35 @@ async fn a_burst_of_actions_is_one_telling_and_tellings_are_spaced() {
 #[test]
 fn a_card_link_is_given_only_where_cards_are_served() {
     let mut relay = pill_proto::Relay { on: true, available: true, ..pill_proto::Relay::default() };
-    assert_eq!(card_base_of(&relay, None, "hub1"), None, "the hosted relay, no cards origin yet");
-    assert_eq!(card_base_of(&relay, Some("https://cards.pill.link"), "hub1").as_deref(), Some("https://cards.pill.link/c/hub1"));
+    let hosted = Some("https://cards.pill.link");
+    let own = Some("https://cards.example.com");
+    assert_eq!(card_base_of(&relay, None, false, "hub1"), None, "the hosted relay, no cards origin");
+    assert_eq!(card_base_of(&relay, None, true, "hub1"), None, "which never serves them on its own");
+    assert_eq!(card_base_of(&relay, hosted, false, "hub1").as_deref(), Some("https://cards.pill.link/c/hub1"));
+    // The hosted relay named by hand is still the hosted relay.
+    for url in ["https://pill.link", "https://pill.link/"] {
+        relay.url = Some(url.into());
+        assert_eq!(card_base_of(&relay, None, true, "hub1"), None, "{url}");
+    }
+    // The owner's own: `/c/…` is a 404 there unless it is told to serve
+    // cards, so the hub gives no link unless it is told so too.
     relay.url = Some("https://relay.example.com".into());
-    assert_eq!(card_base_of(&relay, None, "hub1").as_deref(), Some("https://relay.example.com/c/hub1"));
+    assert_eq!(card_base_of(&relay, None, false, "hub1"), None, "his own relay, no cards origin");
+    assert_eq!(card_base_of(&relay, own, false, "hub1").as_deref(), Some("https://cards.example.com/c/hub1"));
+    assert_eq!(card_base_of(&relay, None, true, "hub1").as_deref(), Some("https://relay.example.com/c/hub1"), "said to serve them itself");
+    assert_eq!(card_base_of(&relay, own, true, "hub1").as_deref(), Some("https://cards.example.com/c/hub1"), "a cards origin comes first");
     relay.available = false;
-    assert_eq!(card_base_of(&relay, Some("https://cards.pill.link"), "hub1"), None, "not answering");
+    assert_eq!(card_base_of(&relay, own, true, "hub1"), None, "not answering");
+}
+
+#[test]
+fn a_relay_serves_cards_on_its_own_origin_only_when_plainly_said() {
+    for on in ["1", "true", "TRUE", " 1 "] {
+        assert!(cards_on_relay_of(Some(on)), "{on:?}");
+    }
+    for off in [None, Some(""), Some("0"), Some("false"), Some("yes"), Some("on")] {
+        assert!(!cards_on_relay_of(off), "{off:?}");
+    }
 }
 
 #[test]

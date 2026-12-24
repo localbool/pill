@@ -145,7 +145,7 @@ and license text, and releases ship that file beside the binary.
 | Instrument Sans, JetBrains Mono | `pill/client/app/public/fonts/` | SIL Open Font License 1.1, texts beside them |
 | Inter 4.001 Regular and SemiBold (the hub's `render_image` pictures, embedded in `pill-hub`) | `pill/crates/hub/assets/fonts/` | SIL Open Font License 1.1, `OFL.txt` beside them and in `THIRD_PARTY_NOTICES.md` |
 | Liberation Sans 2.1.5 and Vazirmatn 33.003 Regular (form fields' words, embedded in `pill-pdf-wasm`) | `pill/crates/pdf-wasm/assets/` | SIL Open Font License 1.1, `LICENSE-Liberation.txt` and `LICENSE-Vazirmatn.txt` beside them |
-| pill.link relay crates | `pill/vendor/pill-link/` (pinned at `7bc0476`, see its `README.md`) | MIT, pill.dev's own |
+| pill.link relay crates | `pill/vendor/pill-link/` (pinned at `c04d06e`, see its `README.md`) | MIT, pill.dev's own |
 | Most built-in integration icons (rescaled and recoloured from Simple Icons `16.41.0`); the rest, among them every icon Simple Icons licenses separately, are pill.dev's own | `pill/plugins/integrations/*/icon.svg` | CC0 1.0 Universal for the Simple Icons ones, MIT (pill.dev's own) for the rest; see `THIRD_PARTY_NOTICES.md` |
 | Theme palettes and other engine data | `crates/` | See `THIRD_PARTY_NOTICES.md` |
 | libkrun (modified) | built by `pill/crates/node/vm/krun/libkrun.sh` | Apache-2.0, shipped with `LICENSE-libkrun` and `NOTICE-libkrun` |

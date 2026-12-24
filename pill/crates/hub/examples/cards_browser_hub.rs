@@ -138,7 +138,8 @@ async fn put(cards: &Cards, mut card: Card, guarded: bool) -> Card {
 }
 
 /// A relay on `listener`: generous limits (one run asks for a few dozen
-/// card URLs from one address), and the cards origin when one is given.
+/// card URLs from one address), and the cards origin when one is given,
+/// else cards on its own.
 fn relay(listener: TcpListener, cards_origin: Option<String>) -> RunningRelay {
     let addr = listener.local_addr().expect("an address");
     let config = Config {
@@ -153,6 +154,7 @@ fn relay(listener: TcpListener, cards_origin: Option<String>) -> RunningRelay {
         rate_card: Rate::UNLIMITED,
         app_url: Some("https://app.pill.link".into()),
         public_url: Some(format!("http://{addr}")),
+        cards_allow_relay_origin: cards_origin.is_none(),
         cards_origin,
         ..Config::default()
     };

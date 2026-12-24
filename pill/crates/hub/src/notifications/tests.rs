@@ -367,21 +367,38 @@ fn a_push_registration_is_sealed_bound_to_its_device_and_let_go() {
 struct Relay {
     posts: Mutex<Vec<(String, Value)>>,
     answer: Mutex<Option<RelayAnswer>>,
+    /// What it answers the next posts, in order, before `answer`.
+    answers: Mutex<VecDeque<RelayAnswer>>,
     /// How long it takes to answer: a slow relay.
     slow: Mutex<Option<Duration>>,
+    /// How long each refused push was to wait before it went again.
+    pauses: Mutex<Vec<Duration>>,
+    /// Holds each such wait until a permit is given; none: no wait at all.
+    gate: Mutex<Option<Arc<Semaphore>>>,
 }
 
 impl PushRelay for Relay {
     fn post<'a>(&'a self, url: &'a str, body: Zeroizing<String>) -> Pin<Box<dyn Future<Output = Result<RelayAnswer, String>> + Send + 'a>> {
         let body: Value = serde_json::from_str(&body).unwrap();
         self.posts.lock().unwrap().push((url.to_owned(), body));
-        let answer = self.answer.lock().unwrap().unwrap_or(RelayAnswer { status: 200, drop_token: false });
+        let next = self.answers.lock().unwrap().pop_front();
+        let answer = next.or(*self.answer.lock().unwrap()).unwrap_or(RelayAnswer { status: 200, ..Default::default() });
         let slow = *self.slow.lock().unwrap();
         Box::pin(async move {
             if let Some(slow) = slow {
                 tokio::time::sleep(slow).await;
             }
             Ok(answer)
+        })
+    }
+
+    fn pause(&self, how_long: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        self.pauses.lock().unwrap().push(how_long);
+        let gate = self.gate.lock().unwrap().clone();
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.acquire().await.unwrap().forget();
+            }
         })
     }
 }
@@ -559,7 +576,7 @@ async fn a_registered_device_is_sent_a_signed_sealed_push_and_a_dead_token_is_le
     assert!(body.to_string().find("The build is green").is_none(), "the relay sees no words");
 
     // The relay says the token is dead: it is let go, kept and shown.
-    *w.relay.answer.lock().unwrap() = Some(RelayAnswer { status: 410, drop_token: true });
+    *w.relay.answer.lock().unwrap() = Some(RelayAnswer { status: 410, drop_token: true, ..Default::default() });
     w.agent_notice(json!({ "text": "Another one." })).await;
     w.posts(2).await;
     for _ in 0..200 {
@@ -1652,7 +1669,7 @@ async fn a_push_to_the_relay_sends_the_release_user_agent() {
     let relay = HttpsRelay::default();
     let url = format!("http://127.0.0.1:{port}{PUSH_PATH}");
     let answer = relay.post(&url, Zeroizing::new("{}".to_owned())).await.unwrap();
-    assert_eq!(answer, RelayAnswer { status: 200, drop_token: false });
+    assert_eq!(answer, RelayAnswer { status: 200, ..Default::default() });
     let head = server.await.unwrap();
     assert!(head.starts_with(&format!("POST {PUSH_PATH} ")), "{head}");
     let agents: Vec<&str> = head
@@ -1662,6 +1679,257 @@ async fn a_push_to_the_relay_sends_the_release_user_agent() {
         .map(|(_, value)| value.trim())
         .collect();
     assert_eq!(agents, [push_user_agent().as_str()], "{head}");
+}
+
+// ------------------------------------------- a relay too busy for a push
+
+fn busy(status: u16, asked: Option<u64>) -> RelayAnswer {
+    RelayAnswer { status, retry_after: asked.map(Duration::from_secs), ..Default::default() }
+}
+
+#[test]
+fn a_retry_after_is_seconds_or_an_http_date() {
+    let now = chrono::DateTime::parse_from_rfc3339("2026-12-24T12:00:00Z").unwrap().timestamp_millis();
+    for (said, secs) in [("0", 0), ("60", 60), (" 7 ", 7), ("Thu, 24 Dec 2026 12:00:30 GMT", 30), ("Thu, 24 Dec 2026 11:59:00 GMT", 0), ("99999999999999999999999", u64::MAX)] {
+        assert_eq!(retry_after(said, now), Some(Duration::from_secs(secs)), "{said:?}");
+    }
+    for said in ["", "-1", "1.5", "+3", "soon", "60s", "Thu, 24 Dec"] {
+        assert_eq!(retry_after(said, now), None, "{said:?}");
+    }
+}
+
+#[test]
+fn a_push_waits_as_the_relay_asks_within_bounds_and_spread() {
+    let within = |wait: Duration, least: Duration| wait >= least && wait <= least + least / 4;
+    for seed in ["a", "b", "c", "d"] {
+        for (tries, asked, least) in [
+            (1, Some(Duration::from_secs(7)), Duration::from_secs(7)),
+            (2, Some(Duration::from_secs(7)), Duration::from_secs(7)),
+            (1, Some(Duration::ZERO), PUSH_RETRY_LEAST),
+            (1, Some(Duration::from_secs(u64::MAX)), PUSH_RETRY_MOST),
+            (1, None, PUSH_RETRY_FIRST),
+            (2, None, PUSH_RETRY_FIRST * 2),
+            (u32::MAX, None, PUSH_RETRY_MOST),
+        ] {
+            let wait = push_retry_in(tries, asked, seed);
+            assert!(within(wait, least), "{tries} {asked:?} {seed}: {wait:?}");
+        }
+    }
+    let spread: HashSet<Duration> = (0..20).map(|n| push_retry_in(1, Some(Duration::from_secs(60)), &format!("{DEV}:{n}"))).collect();
+    assert!(spread.len() > 10, "pushes refused together come back apart: {spread:?}");
+}
+
+#[test]
+fn only_a_busy_relay_is_asked_again() {
+    assert!(busy(429, None).busy() && busy(503, Some(5)).busy());
+    for status in [200, 400, 401, 403, 408, 410, 413, 500, 502] {
+        assert!(!busy(status, Some(5)).busy(), "{status}");
+    }
+    assert!(!RelayAnswer { not_configured: true, ..busy(503, None) }.busy(), "no credentials for that push service");
+    assert!(!RelayAnswer { drop_token: true, ..busy(429, None) }.busy(), "a dead token");
+}
+
+impl World {
+    /// A registered device, watched, whose relay answers `answers` first.
+    async fn refused(name: &str, answers: &[RelayAnswer]) -> World {
+        let w = World::new(name).await;
+        w.register().await;
+        w.relay.answers.lock().unwrap().extend(answers);
+        w.notifications.start();
+        w
+    }
+
+    /// As [`World::refused`], each wait held until the semaphore lets it go.
+    async fn held(name: &str, answers: &[RelayAnswer]) -> (World, Arc<Semaphore>) {
+        let w = World::refused(name, answers).await;
+        let gate = Arc::new(Semaphore::new(0));
+        *w.relay.gate.lock().unwrap() = Some(gate.clone());
+        (w, gate)
+    }
+
+    fn pauses(&self) -> Vec<Duration> {
+        self.relay.pauses.lock().unwrap().clone()
+    }
+
+    /// Waits until `n` refused pushes wait, or waited, to go again.
+    async fn paused(&self, n: usize) {
+        for _ in 0..500 {
+            if self.pauses().len() >= n {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{:?}: not {n} waits", self.pauses());
+    }
+
+    /// Waits until no push is on its way or waiting (each here has a
+    /// collapse id), then answers what was posted.
+    async fn settled(&self) -> Vec<(String, Value)> {
+        for _ in 0..500 {
+            if self.notifications.newest.lock().unwrap().is_empty() {
+                return self.relay.posts();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("a push is still on its way");
+    }
+
+    /// Raises a blocking ask from a thread of its own; answers its id.
+    async fn raise_from(&self, thread: &str) -> AskId {
+        let asker = ThreadId::parse(thread).unwrap();
+        self.member("thread.create", json!({ "id": asker, "title": "Release" })).await;
+        let part = json!({ "id": "p1", "kind": "approve", "action": "Publish the build", "does": "Puts it on the internal track.", "where": "releases", "undo": "Pull the release." });
+        let raised = self
+            .as_thread(&asker, "ask.raise", json!({ "title": "Publish the build?", "context": "The build passed every check; publishing puts it on the internal track, and pulling it undoes that.", "blocking": true, "parts": [part] }))
+            .await;
+        raised_ask(&raised).id
+    }
+}
+
+#[tokio::test]
+async fn a_push_refused_429_goes_again_after_what_the_relay_asks() {
+    let w = World::refused("busy-429", &[busy(429, Some(7))]).await;
+    w.agent_notice(json!({ "text": "The build is green." })).await;
+    w.posts(2).await;
+    let posts = w.settled().await;
+    assert_eq!(posts.len(), 2, "refused once, then taken");
+    let waits = w.pauses();
+    assert_eq!(waits.len(), 1);
+    assert!(waits[0] >= Duration::from_secs(7) && waits[0] <= Duration::from_millis(8_750), "{waits:?}");
+    // The same notification, signed anew: the relay takes a nonce once.
+    assert_eq!(opened(&posts[0].1, &w.hub_id()), opened(&posts[1].1, &w.hub_id()));
+    assert_ne!(posts[0].1["nonce"], posts[1].1["nonce"]);
+    assert_eq!(posts[0].1["collapse_id"], posts[1].1["collapse_id"]);
+}
+
+#[tokio::test]
+async fn a_push_refused_503_backs_off_and_is_given_up_after_the_last_try() {
+    let w = World::refused("busy-503", &[busy(503, None); 10]).await;
+    w.agent_notice(json!({ "text": "The build is green." })).await;
+    w.posts(PUSH_TRIES as usize).await;
+    assert_eq!(w.settled().await.len(), PUSH_TRIES as usize, "no more than that");
+    let waits = w.pauses();
+    assert_eq!(waits.len(), PUSH_TRIES as usize - 1);
+    assert!(waits[0] >= PUSH_RETRY_FIRST && waits[1] >= PUSH_RETRY_FIRST * 2, "{waits:?}");
+    assert!(w.device().await.push.is_some(), "the registration is kept");
+}
+
+#[tokio::test]
+async fn a_push_refused_for_good_is_posted_once() {
+    let refusals = [busy(400, None), busy(401, Some(5)), busy(403, None), busy(413, None), busy(502, Some(5)), RelayAnswer { not_configured: true, ..busy(503, None) }];
+    let w = World::refused("refused", &refusals).await;
+    for n in 1..=refusals.len() {
+        w.agent_notice(json!({ "text": format!("Notice {n}.") })).await;
+        w.posts(n).await;
+        assert_eq!(w.settled().await.len(), n);
+    }
+    assert!(w.pauses().is_empty());
+    // A token found dead on a later try is let go as on the first.
+    w.relay.answers.lock().unwrap().extend([busy(429, None), RelayAnswer { status: 410, drop_token: true, ..Default::default() }]);
+    w.agent_notice(json!({ "text": "One more." })).await;
+    w.posts(refusals.len() + 2).await;
+    w.settled().await;
+    assert!(w.device().await.push.is_none());
+}
+
+/// An ask answered while its push waits is dismissed, never shown after.
+#[tokio::test]
+async fn a_push_taken_over_while_it_waits_never_goes() {
+    let (w, gate) = World::held("busy-dismissed", &[busy(429, Some(60))]).await;
+    let ask = w.raise_from("thr_01JD0000000000000000000008").await;
+    w.paused(1).await;
+    w.member("ask.answer", json!({ "ask": ask, "part": "p1", "value": { "kind": "yes" } })).await;
+    assert_eq!(w.posts(2).await.len(), 2);
+    gate.add_permits(1);
+    // Its wait over, it finds its place taken: nothing more is posted.
+    for _ in 0..500 {
+        if gate.available_permits() == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let kinds: Vec<String> = w.settled().await.iter().map(|(_, body)| opened(body, &w.hub_id()).kind).collect();
+    assert_eq!(kinds, ["inbox_ask_blocking", DISMISS_KIND]);
+}
+
+/// A later push's badge is not undone by an earlier one that waited.
+#[tokio::test]
+async fn a_push_that_waited_sets_the_badge_as_it_is_now() {
+    let (w, gate) = World::held("busy-badge", &[busy(429, Some(60))]).await;
+    w.raise_from("thr_01JD0000000000000000000008").await;
+    w.paused(1).await;
+    w.raise_from("thr_01JD0000000000000000000009").await;
+    w.posts(2).await;
+    gate.add_permits(1);
+    w.posts(3).await;
+    let badges: Vec<Option<u32>> = w.settled().await.iter().map(|(_, body)| opened(body, &w.hub_id()).badge).collect();
+    assert_eq!(badges, [Some(1), Some(2), Some(2)]);
+}
+
+/// Turning the relay off, or the device's notifications, stops a push that
+/// waits: no post is made after it.
+#[tokio::test]
+async fn a_push_that_waits_stops_with_the_relay_or_the_registration() {
+    for off in ["relay", "registration"] {
+        let (w, gate) = World::held(&format!("busy-off-{off}"), &[busy(503, Some(60))]).await;
+        w.agent_notice(json!({ "text": "The build is green." })).await;
+        w.paused(1).await;
+        if off == "relay" {
+            w.member("workspace.set_connection", json!({ "relay": false })).await;
+        } else {
+            w.notifications.device_notice(w.owner.clone(), Some(DEV.into()), 1, pill_sync::DeviceNotice::UnregisterPush).await;
+        }
+        gate.add_permits(1);
+        assert_eq!(w.settled().await.len(), 1, "{off} off");
+    }
+}
+
+/// An agent waiting on its ping hears after the first try, not the last.
+#[tokio::test]
+async fn an_agents_ping_does_not_wait_out_the_retries() {
+    let (w, gate) = World::held("busy-ping", &[busy(429, Some(60))]).await;
+    let thread = ThreadId::parse("thr_01JD0000000000000000000008").unwrap();
+    w.member("thread.create", json!({ "id": thread, "title": "Release" })).await;
+    let answered = tokio::time::timeout(Duration::from_secs(10), w.notifications.notify_user(&thread, &json!({ "title": "Look", "dedupe_key": "look" }))).await.expect("not held by the wait");
+    assert_eq!(answered.1, None);
+    w.paused(1).await;
+    assert_eq!(w.relay.posts().len(), 1);
+    gate.add_permits(1);
+    w.posts(2).await;
+    assert_eq!(w.settled().await.len(), 2, "and it still goes");
+}
+
+#[tokio::test]
+async fn the_relays_answer_is_read_with_its_retry_after() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let cases = [
+        ("429 Too Many Requests", "retry-after: 60\r\n", r#"{"ok":false,"error":"rate_limited"}"#, busy(429, Some(60))),
+        ("503 Service Unavailable", "Retry-After: Thu, 01 Jan 2015 00:00:00 GMT\r\n", r#"{"ok":false,"error":"limiter_unavailable"}"#, busy(503, Some(0))),
+        ("503 Service Unavailable", "", r#"{"ok":false,"error":"push_not_configured"}"#, RelayAnswer { not_configured: true, ..busy(503, None) }),
+        ("429 Too Many Requests", "retry-after: soon\r\n", "not json", busy(429, None)),
+        ("410 Gone", "", r#"{"ok":false,"error":"invalid_token","drop_token":true}"#, RelayAnswer { status: 410, drop_token: true, ..Default::default() }),
+    ];
+    for (status, header, body, want) in cases {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut got = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !got.ends_with(b"\r\n\r\n{}") {
+                match socket.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => got.extend_from_slice(&buf[..n]),
+                }
+            }
+            let answer = format!("HTTP/1.1 {status}\r\n{header}content-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+            let _ = socket.write_all(answer.as_bytes()).await;
+        });
+        let answer = HttpsRelay::default().post(&format!("http://127.0.0.1:{port}{PUSH_PATH}"), Zeroizing::new("{}".to_owned())).await.unwrap();
+        assert_eq!(answer, want, "{status} {header:?}");
+        server.await.unwrap();
+    }
 }
 
 // ------------------------------------------- the In-app chat (IM-1)

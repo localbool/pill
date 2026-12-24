@@ -2,9 +2,10 @@
 //! its relay connection (`docs/protocol.md`, "Cards"). Plain HTTP, not
 //! end-to-end encrypted: cards are for whoever holds the link.
 //!
-//! The order matters: the per-address card rate first (before the hub id is
-//! even read), the cards origin, the request's shape, the hub, then for an
-//! unlock the brute-force guard, and only then a stream to the hub.
+//! The order matters: whether this relay serves cards at all, the
+//! per-address card rate (before the hub id is even read), the cards
+//! origin, the request's shape, the hub, then for an unlock the brute-force
+//! guard, and only then a stream to the hub.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -20,11 +21,14 @@ use pill_link_protocol::card::{
     BUSY_PAGE, CacheFacts, CardAuth, CardRequestHead, CardResponseHead, CardScope, CardSubpath, LOCKED_PAGE,
     MAX_CARD_BODY, MAX_CARD_HEAD, MAX_CARD_HEADER_VALUE, MAX_CARD_QUERY, MAX_CARD_RESPONSE, MAX_SET_COOKIES,
     OFFLINE_PAGE, allow_header, card_auth, card_csp, card_path, is_plain_length, is_private, method_allowed,
-    must_not_store, parse_card_path, request_header_forwarded, response_header_allowed, rewrite_set_cookie,
+    must_not_store, parse_card_path, request_header_forwarded, response_header_allowed, rewrite_location,
+    rewrite_set_cookie,
 };
+use pill_link_protocol::download::is_download_route;
 use pill_link_protocol::frame::data_cost;
 use pill_link_protocol::{Frame, HubId, close};
 
+use crate::config::{hostname, split_authority};
 use crate::http::client_ip;
 use crate::limit::{UnlockAttempt, UnlockOutcome};
 use crate::metrics::Metrics;
@@ -32,7 +36,7 @@ use crate::relay::{DeviceOut, Grant, HubHandle, OpenError, Relay, StreamParts};
 
 /// The card CSP if the real one could not be a header value: nothing runs,
 /// loads or connects.
-const FALLBACK_CSP: &str = "sandbox; default-src 'none'; connect-src 'none'; base-uri 'none'";
+const FALLBACK_CSP: &str = "sandbox; default-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'";
 
 /// The card security headers, on every card answer (the relay's own too).
 /// `scope` is the card a hub's answer is for, where its scripts may connect
@@ -79,35 +83,57 @@ fn busy(relay: &Relay) -> Response {
     with_retry_after(own(relay, StatusCode::SERVICE_UNAVAILABLE, BUSY_PAGE, true), 30)
 }
 
-/// The authority (`host[:port]`) of a canonical origin.
-fn authority(origin: &str) -> &str {
-    origin.split_once("://").map_or(origin, |(_, rest)| rest)
-}
-
-/// Whether a request's `Host` names the canonical `origin`.
-fn host_is(origin: &str, headers: &HeaderMap) -> bool {
+/// Whether a request's `Host` is on the host of the canonical `origin`, a
+/// user-content origin that must never answer the relay's own routes
+/// ([`user_content_hosts_only`]). The fully qualified form (`host.`) is the
+/// same host. An origin with no port of its own has its hostname on every
+/// port. One that names a port, or shares its hostname with the relay's own
+/// origin (`relay`; then only the port tells them apart), is matched with its
+/// port.
+pub(crate) fn host_is(origin: &str, relay: &str, headers: &HeaderMap) -> bool {
     let Some(host) = headers.get(header::HOST).and_then(|h| h.to_str().ok()) else {
         return false;
     };
     let host = host.trim().to_ascii_lowercase();
-    let want = authority(origin);
-    let default_port = if origin.starts_with("https://") { ":443" } else { ":80" };
-    host == want || host.strip_suffix(default_port) == Some(want)
+    let (name, port) = split_authority(&host);
+    let name = name.strip_suffix('.').unwrap_or(name);
+    let Some((scheme, authority)) = origin.split_once("://") else {
+        return false;
+    };
+    let (want, want_port) = split_authority(authority);
+    if name != want {
+        return false;
+    }
+    if want_port.is_none() && hostname(relay).as_deref() != Some(want) {
+        return true;
+    }
+    let default_port = if scheme == "https" { "443" } else { "80" };
+    port.unwrap_or(default_port) == want_port.unwrap_or(default_port)
 }
 
-/// With a cards origin set, that host answers nothing but cards and
-/// `/healthz`: card pages never share an origin with the relay's own pages.
-pub(crate) async fn cards_host_only(State(relay): State<Arc<Relay>>, request: Request, next: Next) -> Response {
-    if let Some(origin) = relay.config.cards_origin() {
-        let path = request.uri().path();
-        if host_is(&origin, request.headers()) && !path.starts_with("/c/") && path != "/healthz" {
-            // Downloads live on the relay's own origin only; their 404 here
-            // still carries their headers.
-            if pill_link_protocol::download::is_download_route(path) {
-                return crate::download::not_found(&relay);
-            }
-            return (StatusCode::NOT_FOUND, "not found\n").into_response();
+/// Whether a request for `path` is for a user-content host that does not
+/// answer it. With a cards origin set, that host answers nothing but cards
+/// and `/healthz`; with a downloads origin set, that one nothing but
+/// downloads and `/healthz`.
+fn refused_on_its_host(relay: &Relay, headers: &HeaderMap, path: &str) -> bool {
+    let on = |origin: Option<String>| origin.is_some_and(|origin| host_is(&origin, relay.origin(), headers));
+    let on_cards = on(relay.config.cards_origin());
+    let on_downloads = on(relay.config.downloads_origin());
+    let answers =
+        (on_cards && path.starts_with("/c/")) || (on_downloads && is_download_route(path)) || path == "/healthz";
+    (on_cards || on_downloads) && !answers
+}
+
+/// Keeps the cards and downloads origins to what hubs serve, which never
+/// shares an origin with the relay's own pages.
+pub(crate) async fn user_content_hosts_only(State(relay): State<Arc<Relay>>, request: Request, next: Next) -> Response {
+    let path = request.uri().path();
+    if refused_on_its_host(&relay, request.headers(), path) {
+        // A download's 404 still carries the download headers.
+        if is_download_route(path) {
+            return crate::download::not_found(&relay);
         }
+        return (StatusCode::NOT_FOUND, "not found\n").into_response();
     }
     next.run(request).await
 }
@@ -139,6 +165,12 @@ pub(crate) async fn card(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     request: Request,
 ) -> Response {
+    // Cards are off unless this relay has a cards origin or opted in to
+    // serving them on its own: nothing is read, limited or asked of a hub
+    // for them then.
+    if !relay.config.cards_enabled() {
+        return own(&relay, StatusCode::NOT_FOUND, "not found\n", false);
+    }
     let ip = client_ip(&relay.config, request.headers(), peer);
     if !relay.rate_card.check(&ip) {
         Metrics::inc(&relay.metrics.rate_limited_total);
@@ -157,7 +189,7 @@ pub(crate) async fn card(
     };
     let query = parts.uri.query().unwrap_or("");
     let served_at = match relay.config.cards_origin() {
-        Some(cards) if !host_is(&cards, &parts.headers) => {
+        Some(cards) if !host_is(&cards, relay.origin(), &parts.headers) => {
             let to = if query.is_empty() {
                 format!("{cards}{path}")
             } else {
@@ -310,6 +342,7 @@ pub(crate) async fn card(
     let base = card_path(&hub_id, card.token);
     let out = response.headers_mut();
     let mut cookies = 0;
+    let mut located = false;
     for (name, value) in &answer.headers {
         if !response_header_allowed(name) {
             continue;
@@ -327,6 +360,13 @@ pub(crate) async fn card(
                 continue;
             };
             cookie
+        } else if name.eq_ignore_ascii_case("location") {
+            // Only within this card, and only one (docs/protocol.md,
+            // "Redirects").
+            let to = rewrite_location(value, &served_at, &base).filter(|_| !located);
+            let Some(to) = to else { continue };
+            located = true;
+            to
         } else {
             value.clone()
         };
@@ -394,11 +434,10 @@ fn forwarded_headers(headers: &HeaderMap) -> Vec<(String, String)> {
 pub(crate) struct CardSlot(Arc<HubHandle>);
 
 impl CardSlot {
+    // `fetch_update` is deprecated for `try_update`, which Rust 1.85 (`rust-version`) lacks.
+    #[allow(deprecated)]
     pub(crate) fn take(hub: &Arc<HubHandle>, max: usize) -> Option<Self> {
         let open: &AtomicUsize = &hub.cards_open;
-        // `fetch_update` is `try_update` on newer toolchains; kept for the
-        // relay's own, older one.
-        #[allow(deprecated)]
         open.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| (n < max).then_some(n + 1))
             .ok()
             .map(|_| CardSlot(hub.clone()))
@@ -731,7 +770,9 @@ mod tests {
         let text = value.to_str().unwrap();
         assert!(text.starts_with("sandbox;"), "{text}");
         assert!(
-            text.contains("default-src 'none'") && text.contains("connect-src 'none'"),
+            text.contains("default-src 'none'")
+                && text.contains("connect-src 'none'")
+                && text.contains("form-action 'none'"),
             "{text}"
         );
         assert!(!text.contains("allow-"), "{text}");
@@ -739,17 +780,56 @@ mod tests {
 
     #[test]
     fn hosts_match_their_origin() {
-        let mut headers = HeaderMap::new();
-        headers.insert(header::HOST, HeaderValue::from_static("Cards.Pill.Link"));
-        assert!(host_is("https://cards.pill.link", &headers));
-        headers.insert(header::HOST, HeaderValue::from_static("cards.pill.link:443"));
-        assert!(host_is("https://cards.pill.link", &headers));
-        headers.insert(header::HOST, HeaderValue::from_static("cards.pill.link:8443"));
-        assert!(!host_is("https://cards.pill.link", &headers));
-        headers.insert(header::HOST, HeaderValue::from_static("pill.link"));
-        assert!(!host_is("https://cards.pill.link", &headers));
-        headers.insert(header::HOST, HeaderValue::from_static("127.0.0.1:9000"));
-        assert!(host_is("http://127.0.0.1:9000", &headers));
-        assert!(!host_is("https://cards.pill.link", &HeaderMap::new()));
+        let on = |origin: &str, relay: &str, host: &'static str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::HOST, HeaderValue::from_static(host));
+            host_is(origin, relay, &headers)
+        };
+        // An origin with no port: its hostname, fully qualified or not, on
+        // any port; a longer name never is.
+        for (host, same) in [
+            ("Cards.Pill.Link", true),
+            ("cards.pill.link:443", true),
+            ("cards.pill.link:8443", true),
+            ("cards.pill.link:", true),
+            ("cards.pill.link.", true),
+            ("cards.pill.link.:443", true),
+            ("cards.pill.link.:8443", true),
+            ("pill.link", false),
+            ("x.cards.pill.link", false),
+            ("cards.pill.link.evil.example", false),
+            ("[::1]", false),
+        ] {
+            assert_eq!(on("https://cards.pill.link", "https://pill.link", host), same, "{host}");
+        }
+        // One with a port: that port alone.
+        for (host, same) in [
+            ("localhost:9000", true),
+            ("localhost.:9000", true),
+            ("localhost:9001", false),
+            ("localhost", false),
+        ] {
+            assert_eq!(
+                on("http://localhost:9000", "http://127.0.0.1:9000", host),
+                same,
+                "{host}"
+            );
+        }
+        // One that shares the relay's hostname: only the port tells them apart.
+        for (host, same) in [
+            ("pill.link", true),
+            ("pill.link:443", true),
+            ("pill.link:8443", false),
+            ("pill.link:80", false),
+        ] {
+            assert_eq!(on("https://pill.link", "https://pill.link:8443", host), same, "{host}");
+        }
+        assert!(on("http://[::1]", "http://127.0.0.1:1", "[::1]:9000"));
+        assert!(!on("http://[::1]:9000", "http://127.0.0.1:1", "[::1]:9001"));
+        assert!(!host_is(
+            "https://cards.pill.link",
+            "https://pill.link",
+            &HeaderMap::new()
+        ));
     }
 }

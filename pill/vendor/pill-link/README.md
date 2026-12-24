@@ -127,10 +127,35 @@ changes since the earlier copy:
 - Not copied, as before: upstream's Cloudflare relay (`cf/`), whose
   `download.ts` follows the same rules.
 
+## Since then: cards off by default, pushes held tighter (pill-link `c04d06e`)
+
+`crates/protocol`, `crates/crypto`, `crates/client`, `crates/server` and
+`docs/protocol.md` are pill-link's `main` at
+[`c04d06e`](https://github.com/pill-tech/pill-link/commit/c04d06e4ffa2cbe90fe90150ff5faa443805a735),
+but for `crates/client`'s own changes (see "What changed in the copy"
+below) and each `Cargo.toml` (adapted as before; upstream changed none).
+Upstream changed nothing in `crates/crypto`, nor in `crates/client` but its
+example, not copied. Its changes since the earlier copy:
+
+- Cards are off (`/c/…` is a 404) until the relay is told where to serve
+  them: `Config::cards_origin` (`PILL_LINK_CARDS_ORIGIN`), or
+  `Config::cards_allow_relay_origin` (`PILL_LINK_CARDS_ALLOW_RELAY_ORIGIN=1`)
+  for its own origin. The hub gives a card's link only once it is told the
+  same (`crates/hub/src/cards/mod.rs`, "Where links go").
+- A card redirects only within itself (`rewrite_location`), its forms go
+  only to its own URL (`form-action`), and its `link` header is dropped.
+- Pushes from hubs not connected to the relay share one small allowance an
+  address (`Config::rate_push_unconnected`). The hub tries a push refused
+  429 or 503 again (`crates/hub/src/notifications.rs`).
+- Downloads can have an origin of their own (`Config::downloads_origin`,
+  `PILL_LINK_DOWNLOADS_ORIGIN`), the relay's own then answering 404, or a
+  307 there (`PILL_LINK_DOWNLOADS_REDIRECT_RELAY_ORIGIN=1`).
+- `CardSlot::take` allows the deprecated `fetch_update` upstream too, so
+  `crates/server` has no change of this copy's own any more.
+
 ## What changed in the copy
 
-The sources are unchanged but for `crates/client` and one line of
-`crates/server` (below). `crates/client` gained the hub's
+The sources are unchanged but for `crates/client`, which gained the hub's
 end of a stream a device opens straight to it with no relay (the hub's
 `/e2e`), and an accept loop of the hub's own that takes cards too:
 
@@ -154,11 +179,6 @@ end of a stream a device opens straight to it with no relay (the hub's
 - `crates/client/src/lib.rs`: `mod direct`, `pub use direct::{DirectOptions,
   accept_direct}`, `Accepted` among `hub`'s exports, and a line on
   `accept_direct` in the crate's docs.
-
-- `crates/server/src/card.rs`: `#[allow(deprecated)]` on `CardSlot::take`.
-  Its `AtomicUsize::fetch_update` is deprecated (renamed `try_update`) on
-  the toolchain Pill builds with, and the relay's own toolchain predates
-  the new name. Drop it once upstream moves to `try_update`.
 
 The TypeScript copy in `pill/client/sync/src/pill_link/` has its own
 changes, listed in its `README.md`.
