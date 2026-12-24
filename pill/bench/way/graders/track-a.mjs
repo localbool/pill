@@ -1562,6 +1562,7 @@ export const READER_DENIED = Object.freeze({
   files: Object.freeze([
     "attachment_save",
     "files_save_from_node",
+    "wiki_asset_save",
     "deliverable_save",
     "files_download_link",
     "files_write_on_node",

@@ -2,8 +2,9 @@
 //! `wiki.read`, `wiki.search`, `wiki.history` and `wiki.asset_list`,
 //! answered for a thread's tools, a client's `get` and the local socket
 //! alike, and `wiki.asset_read`, a kept picture's bytes for the member's
-//! app. The record decides who reads what: a thread its own project's wiki
-//! alone, the member and the hub any project's.
+//! app and for a thread to look at. The record decides who reads what: a
+//! thread its own project's wiki alone, the member and the hub any
+//! project's.
 
 use pill_proto::reads::ReadView;
 use pill_proto::{Actor, Millis, WikiAssetListArgs, WikiAssetReadArgs, WikiHistoryArgs, WikiIndexArgs, WikiReadArgs, WikiSearchArgs};
@@ -11,6 +12,7 @@ use pill_record::RecordStore;
 use serde_json::{json, Value};
 
 use crate::record::Record;
+use crate::visual_render::{thumbnail, THUMB_PX_LEAST, THUMB_PX_MOST};
 
 /// One of the wiki's reads, for a caller.
 pub async fn read(record: &Record, actor: &Actor, name: &str, args: Value, now: Millis) -> Result<Value, String> {
@@ -254,10 +256,16 @@ pub const WIKI_BRIEF_KEYS: &[&str] = &["slug", "title", "summary", "version", "f
 
 /// `wiki.asset_read`: a picture a project's wiki keeps, whole, in base64,
 /// with the type its bytes say it is, for the member's app to draw it in a
-/// page. Read only through an asset the record says the caller may see
-/// (with `project`, one of that project alone), so another project's, or
-/// none, is refused alike. The member's: never a thread's tool, as a
-/// message's pictures are not (`attachment.picture`).
+/// page and for a thread to look at (a raster goes to it as an image,
+/// `crate::tools::IMAGE_RESULT_TOOLS`). Read only through an asset the
+/// record says the caller may see (with `project`, one of that project
+/// alone), so another project's, or none, is refused alike.
+///
+/// With `max_px`, a PNG larger than that is answered as a thumbnail
+/// ([`crate::visual_render::thumbnail`], as `attachment.picture` makes one):
+/// `thumbnail: true`, the `size`, `width` and `height` of the PNG sent, and
+/// neither `sha256` nor `immutable`, which are the kept file's. Anything
+/// else is answered as kept.
 ///
 /// An asset never changes: its id names the same bytes for good, so an app
 /// may keep what it read for as long as it likes. It is drawn from a
@@ -272,21 +280,52 @@ pub async fn asset_read(way: Option<&crate::way_in::WayIn>, record: &Record, act
     }
     let asked: WikiAssetReadArgs = crate::tool_args::from_args(if args.is_null() { json!({}) } else { args }).map_err(|err| format!("the arguments of `wiki.asset_read`: {err}"))?;
     let who = actor.clone();
+    let max_px = asked.max_px.map(|px| px.clamp(THUMB_PX_LEAST, THUMB_PX_MOST));
+    let fit = asked.fit.unwrap_or_default();
     let asset = record.read(move |store| store.wiki_asset(&who, &asked)).await.map_err(|err| err.to_string())?;
     let way = way.ok_or("a wiki's pictures are read on the hub")?;
-    let (store, at) = (way.wiki_assets.clone(), asset.at.clone());
-    let kept = tokio::task::spawn_blocking(move || store.get(&at)).await.map_err(|err| err.to_string())?;
-    // Its bytes gone from the disk, or no longer what was kept: as good as
-    // none, and never sent as something else.
-    let kept = kept.filter(|kept| kept.media_type == asset.media_type).ok_or_else(|| format!("the picture of `{}` is no longer kept", asset.id))?;
+    let (store, at, media_type) = (way.wiki_assets.clone(), asset.at.clone(), asset.media_type.clone());
+    let kept = tokio::task::spawn_blocking(move || {
+        // Its bytes gone from the disk, or no longer what was kept: as good
+        // as none, and never sent as something else.
+        let kept = store.get(&at).filter(|kept| kept.media_type == media_type)?;
+        let small = max_px.filter(|_| kept.media_type == "image/png").and_then(|px| thumbnail(&kept.bytes, px, fit));
+        Some((kept, small))
+    })
+    .await
+    .map_err(|err| err.to_string())?;
+    let (kept, small) = kept.ok_or_else(|| no_longer_kept(&asset))?;
     let mut answer = asset.listed();
     answer["project"] = json!(asset.project);
     if asset.contact.is_some() {
         answer["contact"] = json!(asset.contact);
     }
-    answer["bytes_b64"] = json!(crate::pictures::base64_encode(&kept.bytes));
-    answer["immutable"] = json!(true);
+    match small {
+        Some((png, width, height)) => {
+            // Not the kept file's bytes: nothing said of those stands for
+            // these.
+            if let Some(answer) = answer.as_object_mut() {
+                answer.remove("sha256");
+            }
+            answer["thumbnail"] = json!(true);
+            answer["size"] = json!(png.len());
+            answer["width"] = json!(width);
+            answer["height"] = json!(height);
+            answer["bytes_b64"] = json!(crate::pictures::base64_encode(&png));
+        }
+        None => {
+            answer["bytes_b64"] = json!(crate::pictures::base64_encode(&kept.bytes));
+            answer["immutable"] = json!(true);
+        }
+    }
     Ok(answer)
+}
+
+/// Why an asset the record holds is not read or saved: its bytes are gone
+/// from the hub's disk, or are no longer those that were kept
+/// ([`crate::wiki_assets::WikiAssets::get`]).
+pub(crate) fn no_longer_kept(asset: &pill_proto::WikiAsset) -> String {
+    format!("the picture of `{}` is no longer kept", asset.id)
 }
 
 #[cfg(test)]

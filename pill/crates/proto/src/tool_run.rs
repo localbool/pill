@@ -74,6 +74,7 @@ pub const HUB_OWN_TOOLS: &[&str] = &[
     "deliverable_save",
     "attachment_save",
     "files_save_from_node",
+    "wiki_asset_save",
     "integration_plugin_check",
     "integration_profile_test",
     "integration_owner_step",
@@ -586,7 +587,7 @@ mod tests {
 
     #[test]
     fn served_names_the_records_tools_and_the_hubs_own() {
-        for name in ["board_read", "board_post", "wiki_read", "item_file", "consult_model", "integration_exec", "deliverable_patch", "harness_sign_in", "harness_updates", "sidebar_page_auth", "branch_delete", "git_remote_refs", "git_fetch", "git_tag", TOOL_RUN, TOOL_FIND] {
+        for name in ["board_read", "board_post", "wiki_read", "item_file", "consult_model", "integration_exec", "deliverable_patch", "harness_sign_in", "harness_updates", "sidebar_page_auth", "branch_delete", "git_remote_refs", "git_fetch", "git_tag", "attachment_save", "wiki_asset_read", "wiki_asset_save", TOOL_RUN, TOOL_FIND] {
             assert!(served(name), "{name}");
         }
         for name in ["board.read", "no_such_tool", "mcp__pill__board_read", ""] {

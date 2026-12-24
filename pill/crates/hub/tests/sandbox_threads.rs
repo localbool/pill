@@ -6275,8 +6275,8 @@ fn file_order_of(frame: &HubFrame) -> Option<String> {
 }
 
 /// A thread in a cloud sandbox saves nothing while its sandbox is not
-/// there to save into, by any of the three saves (`deliverable_save`,
-/// `attachment_save`, `files_save_from_node`): before its sandbox is made,
+/// there to save into, by any of the four saves (`deliverable_save`,
+/// `attachment_save`, `files_save_from_node`, `wiki_asset_save`): before its sandbox is made,
 /// refused as one not running (and none is made for it); once made and
 /// its link dropped, refused as one not connected. Refused at once, before
 /// anything of the file is read: no file order sent anywhere, never to the
@@ -6302,7 +6302,11 @@ async fn a_sandbox_thread_saves_nothing_while_its_sandbox_is_gone_or_away() {
     let made = s.member.done("deliverable.register", json!({ "project": project, "name": "take.bin", "media_type": "application/octet-stream", "source": { "kind": "artifact", "attachment": kept } }));
     let deliverable = made["output"]["deliverable"]["deliverable"].as_str().unwrap().to_owned();
 
-    async fn refused_by_all_three(hub: &Hub, thread: &ThreadId, saves: [(&str, serde_json::Value); 3], said: &str) {
+    let picture = pill_hub::pictures::base64_encode(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
+    let made = s.member.done("wiki.asset_upload", json!({ "project": project, "data_base64": picture, "filename": "logo.svg" }));
+    let logo = made["output"]["id"].as_str().unwrap().to_owned();
+
+    async fn refused_by_every_save(hub: &Hub, thread: &ThreadId, saves: [(&str, serde_json::Value); 4], said: &str) {
         for (tool, args) in saves {
             let (_, why) = Box::pin(hub.tools.call_as_thread(thread, &format!("save-away-{tool}-{}", now_ms()), tool, args)).await;
             let why = why.unwrap_or_else(|| panic!("{tool}: saved"));
@@ -6314,11 +6318,12 @@ async fn a_sandbox_thread_saves_nothing_while_its_sandbox_is_gone_or_away() {
             ("deliverable_save", json!({ "deliverable": deliverable, "to": "take.bin" })),
             ("attachment_save", json!({ "attachment": kept, "to": "take.bin" })),
             ("files_save_from_node", json!({ "node": mac_id, "path": "/Users/me/take.bin", "to": "take.bin" })),
+            ("wiki_asset_save", json!({ "asset": logo, "to": "logo.svg" })),
         ]
     };
 
     // Not made yet: refused as not running, and none made for it.
-    refused_by_all_three(&s.hub, &thread, saves(), SANDBOX_GONE).await;
+    refused_by_every_save(&s.hub, &thread, saves(), SANDBOX_GONE).await;
     assert!(s.hub.sandbox_links.binding(&thread).is_none(), "a save makes no sandbox");
     assert!(tokio::time::timeout(Duration::from_millis(300), s.sandboxd.next()).await.is_err(), "a save dials no sandbox");
 
@@ -6334,7 +6339,7 @@ async fn a_sandbox_thread_saves_nothing_while_its_sandbox_is_gone_or_away() {
     drop(conn);
     wait_for("the dropped link to be seen", || links.live(&thread).is_none() && !s.hub.nodes.outbox().connected(&link)).await;
     assert!(links.thread_link(&thread).is_some(), "its sandbox still there, its link away");
-    refused_by_all_three(&s.hub, &thread, saves(), SANDBOX_AWAY).await;
+    refused_by_every_save(&s.hub, &thread, saves(), SANDBOX_AWAY).await;
     assert!(tokio::time::timeout(Duration::from_millis(400), mac.until("no file order on the Mac", file_order_of)).await.is_err(), "the Mac was sent a file order");
 }
 

@@ -2444,6 +2444,10 @@ pub const WORKER_TOOLS: &[&str] = &[
     "wiki_check_watch_paths",
     "wiki_asset_upload",
     "wiki_asset_list",
+    // A wiki picture seen, one of a wiki it may read alone (a reader's and
+    // an Isolated VM's too): never core. Saved into its folder with
+    // `wiki_asset_save` below.
+    "wiki_asset_read",
     // Outward actions it took (a charge, an email, a booking), with the
     // ids a reply may carry, and those it may see.
     "outward_record",
@@ -2678,6 +2682,7 @@ pub const WORKER_TOOLS: &[&str] = &[
     // deliverable's is (`crate::file_save`): never into its context.
     crate::file_save::ATTACHMENT_SAVE,
     crate::file_save::FILES_SAVE_FROM_NODE,
+    crate::file_save::WIKI_ASSET_SAVE,
     crate::deliverables::SAVE,
     // Reads beside, and a picture drawn for a reply or a page.
     "reply_formats",
@@ -2811,16 +2816,14 @@ pub const HIVE_TOOLS: &[&str] = &[
 ];
 
 /// Under the Hive's prefixes, and still the owner's: which compartment a
-/// project is in, and the usage settings. And, until the Hive's caller-tier
-/// parity (TP-4) weighs it against its budget, the read once the
-/// member's alone that falls under its prefixes (TP-2): a wiki picture's
-/// bytes. The member's past messages in a thread it sees are the Hive's
+/// project is in, and the usage settings. A wiki picture's bytes are the
+/// Hive's and a worker's (`wiki_asset_read`: the read keeps each to the
+/// wikis it may read). The member's past messages in a thread it sees are the Hive's
 /// (`thread_member_messages`: the read keeps a thread's sight, its sealed
 /// walls, a contact's conversation out and Memory's floor).
 pub const HIVE_EXCLUDED: &[&str] = &[
     "project_set_compartment",
     "usage_set_settings",
-    "wiki_asset_read",
     // TP-3: the member's own marks, order and notifications, under the
     // Hive's prefixes; a project's Hive is given them, if at all, with the
     // rest of its lazy tools in Wave 4 (TP-4), never by a prefix's chance.
@@ -2911,6 +2914,7 @@ pub const READS_ONLY_HELD: &[&str] = &[
     // it too.
     crate::file_save::ATTACHMENT_SAVE,
     crate::file_save::FILES_SAVE_FROM_NODE,
+    crate::file_save::WIKI_ASSET_SAVE,
     crate::deliverables::SAVE,
     // Nor mints a public download link to a file (`files.download_link`,
     // which `board::read` refuses it too, `Held::Writes`).
@@ -2955,6 +2959,7 @@ pub const VM_HELD: &[&str] = &[
     // Saved into a thread's folder on its machine (`crate::file_save`).
     crate::file_save::ATTACHMENT_SAVE,
     crate::file_save::FILES_SAVE_FROM_NODE,
+    crate::file_save::WIKI_ASSET_SAVE,
     crate::deliverables::SAVE,
     // The machine's own git, run in the thread's folder.
     crate::git_handoff::PUBLISH,
@@ -3107,10 +3112,10 @@ pub const READS_ONLY_DISCUSSION_REFUSED: &str = r#"{"code":"read_only","message"
 /// Why a thread that only reads is refused `node_remote_commands_configure`.
 pub const REMOTE_COMMANDS_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"this thread only reads: it runs no remote command and asks for none on a machine; flag what it needs to your own Hive (ask_raise or board_post)"}"#;
 
-/// Why a thread that only reads is refused `attachment_save` and
-/// `files_save_from_node` (`crate::file_save`): it writes into no folder,
+/// Why a thread that only reads is refused `attachment_save`,
+/// `files_save_from_node` and `wiki_asset_save` (`crate::file_save`): it writes into no folder,
 /// and reads the file where it is.
-pub const SAVE_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"this thread only reads: it saves no file into a folder; read the file where it is (`attachment_file`, `files_read_from_node`), or flag what it needs to your own Hive (ask_raise or board_post)"}"#;
+pub const SAVE_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"this thread only reads: it saves no file into a folder; read the file where it is (`attachment_file`, `files_read_from_node`, `wiki_asset_read`), or flag what it needs to your own Hive (ask_raise or board_post)"}"#;
 
 /// Why a thread that only reads is refused `files_download_link`: a link
 /// is a live public capability, never a reader's to mint.
@@ -5374,7 +5379,7 @@ fn waits_long(tool: &str, args: &Value) -> bool {
     let blocking = args.get("blocking").and_then(Value::as_bool);
     match tool {
         "recall_ask" | CHANNEL_SEND | "integration_exec" | crate::integrations::appdrop::PUBLISH_TOOL => true,
-        crate::file_save::ATTACHMENT_SAVE | crate::file_save::FILES_SAVE_FROM_NODE | crate::deliverables::SAVE => true,
+        crate::file_save::ATTACHMENT_SAVE | crate::file_save::FILES_SAVE_FROM_NODE | crate::file_save::WIKI_ASSET_SAVE | crate::deliverables::SAVE => true,
         "consult_model" => blocking != Some(false),
         crate::ops::WAIT => true,
         "job_start" => job_waits(args),
@@ -5614,7 +5619,7 @@ pub fn long_poll(tool: &str, arguments: &Value) -> bool {
         crate::integrations::appdrop::PUBLISH_TOOL => true,
         // A file of up to 64 MiB carried into the thread's folder a chunk
         // at a time (`crate::file_save`) may take minutes.
-        crate::file_save::ATTACHMENT_SAVE | crate::file_save::FILES_SAVE_FROM_NODE | crate::deliverables::SAVE => true,
+        crate::file_save::ATTACHMENT_SAVE | crate::file_save::FILES_SAVE_FROM_NODE | crate::file_save::WIKI_ASSET_SAVE | crate::deliverables::SAVE => true,
         // A branch bundled, carried and fetched (a bridge built first, a
         // first fetch of origin into the hub's cache) may take minutes.
         crate::git_handoff::PUBLISH | crate::git_handoff::FETCH | crate::git_handoff::PUSH | crate::git_handoff::DELETE | crate::git_handoff::REMOTE_REFS | crate::git_handoff::GIT_FETCH | crate::git_handoff::GIT_TAG => true,
@@ -8306,8 +8311,8 @@ fn bounded_result(frame: &ToolCallFrame, content: String, error: Option<String>,
 /// id and call, which the node can match to nothing but never drops its
 /// link for.
 fn bounded_result_with_id(frame: &ToolCallFrame, id: String, content: String, error: Option<String>, images: Vec<ToolResultImage>) -> (String, String, Option<String>, Vec<ToolResultImage>) {
-    let pictured = !images.is_empty();
-    let png = images.iter().any(|image| image.media_type == "image/png");
+    let mut pictured = !images.is_empty();
+    let mut png = images.iter().any(|image| image.media_type == "image/png");
     let whole = HubFrame::ToolResult(ToolResult { id: id.clone(), call: frame.call.clone(), thread: frame.thread.clone(), content, error, images });
     let size = match serde_json::to_string(&whole) {
         Ok(text) if text.len() <= MAX_TOOL_RESULT_FRAME_BYTES => {
@@ -8317,6 +8322,15 @@ fn bounded_result_with_id(frame: &ToolCallFrame, id: String, content: String, er
         Ok(text) => text.len(),
         Err(_) => 0,
     };
+    // A wiki's picture whose bytes stay in the text (an AVIF or an SVG, or
+    // any to a node from before image blocks) is a picture too large all the
+    // same, whose way on is the picture's, never a narrower query.
+    if let HubFrame::ToolResult(ToolResult { content, error: None, .. }) = &whole {
+        if !pictured && frame.tool == "wiki_asset_read" {
+            pictured = true;
+            png = content.contains(r#""media_type":"image/png""#);
+        }
+    }
     drop(whole);
     let (tool, _) = crate::projection::truncate_utf8_chars(&frame.tool, GUARD_TOOL_CHARS);
     let (call, _) = crate::projection::truncate_utf8_chars(&frame.call, GUARD_TOOL_CHARS);
@@ -8344,19 +8358,20 @@ fn bounded_result_with_id(frame: &ToolCallFrame, id: String, content: String, er
 
 /// What a result whose picture is over [`MAX_TOOL_RESULT_FRAME_BYTES`]
 /// says instead, by the tool that gave it (`said` its name as told): for
-/// `attachment_picture` and `deliverable_inspect`, the way to a smaller one
-/// (`max_px`, a PNG's alone) and to the file itself (`attachment_save`,
-/// `deliverable_save`); for any other, the limit alone, never a way it does
-/// not have.
+/// `attachment_picture`, `wiki_asset_read` and `deliverable_inspect`, the
+/// way to a smaller one (`max_px`, a PNG's alone) and to the file itself
+/// (`attachment_save`, `wiki_asset_save`, `deliverable_save`); for any
+/// other, the limit alone, never a way it does not have.
 fn picture_over_cap(called: &str, said: &str, size: usize, png: bool) -> String {
-    let most = MAX_TOOL_RESULT_FRAME_BYTES >> 20;
-    match called {
-        "attachment_picture" if png => format!("tool `{said}` returned a picture of {size} bytes, exceeding the {most} MiB transport limit; ask a smaller one with `max_px`, or save it to your folder with `attachment_save`"),
-        "attachment_picture" => format!("tool `{said}` returned a picture of {size} bytes, exceeding the {most} MiB transport limit; save it to your folder with `attachment_save`"),
-        crate::deliverables::INSPECT if png => format!("tool `{said}` returned a picture of {size} bytes, exceeding the {most} MiB transport limit; ask a smaller one with `max_px`, or save it to your folder with `deliverable_save`"),
-        crate::deliverables::INSPECT => format!("tool `{said}` returned a picture of {size} bytes, exceeding the {most} MiB transport limit; save it to your folder with `deliverable_save`"),
-        _ => format!("tool `{said}` returned a picture of {size} bytes, exceeding the {most} MiB transport limit"),
-    }
+    let over = format!("tool `{said}` returned a picture of {size} bytes, exceeding the {} MiB transport limit", MAX_TOOL_RESULT_FRAME_BYTES >> 20);
+    let save = match called {
+        "attachment_picture" => crate::file_save::ATTACHMENT_SAVE,
+        "wiki_asset_read" => crate::file_save::WIKI_ASSET_SAVE,
+        crate::deliverables::INSPECT => crate::deliverables::SAVE,
+        _ => return over,
+    };
+    let smaller = if png { "ask a smaller one with `max_px`, or " } else { "" };
+    format!("{over}; {smaller}save it to your folder with `{save}`")
 }
 
 /// A call's answer as kept, to answer the same call again: its content,
@@ -8680,9 +8695,9 @@ mod tests {
     /// The 8 MiB cap holds a result whole, its pictures included: one over
     /// it goes as a small error, its pictures dropped, naming for
     /// `attachment_picture` `max_px` (a PNG's alone) and `attachment_save`,
-    /// for `deliverable_inspect` `max_px` (the same) and `deliverable_save`,
-    /// and for `wiki_asset_read` and `assistant_request_attachment` the
-    /// limit alone; one under it keeps them.
+    /// for `wiki_asset_read` and `deliverable_inspect` `max_px` (the same)
+    /// and their own saves, and for `assistant_request_attachment` the limit
+    /// alone; one under it keeps them.
     #[test]
     fn the_frame_cap_counts_a_results_pictures() {
         let call = result_call("attachment_picture");
@@ -8702,25 +8717,42 @@ mod tests {
         let jpeg = vec![ToolResultImage { media_type: "image/jpeg".into(), data: "A".repeat(MAX_TOOL_RESULT_FRAME_BYTES) }];
         let said = bounded_result(&call, "{}".into(), None, jpeg.clone()).2.unwrap();
         assert!(!said.contains("max_px") && said.contains("attachment_save") && said.contains("transport limit"), "{said}");
-        // An inspected deliverable: `max_px` for a PNG alone, and its own save.
-        let inspect = result_call(crate::deliverables::INSPECT);
+        // A wiki's picture and an inspected deliverable: `max_px` for a PNG
+        // alone, and each its own save.
         let png = vec![ToolResultImage { media_type: "image/png".into(), data: "A".repeat(MAX_TOOL_RESULT_FRAME_BYTES) }];
-        for (image, scales) in [(png, true), (jpeg, false)] {
-            let (text, kept, said, images) = bounded_result(&inspect, "{}".into(), None, image);
-            assert!(text.len() < 2048 && kept.is_empty() && images.is_empty(), "{} B", text.len());
-            let said = said.unwrap();
-            assert_eq!(said.contains("max_px"), scales, "{said}");
-            assert!(said.contains("deliverable_save") && !said.contains("attachment_save") && said.contains("transport limit"), "{said}");
+        for (tool, save) in [("wiki_asset_read", "wiki_asset_save"), (crate::deliverables::INSPECT, "deliverable_save")] {
+            for (image, scales) in [(png.clone(), true), (jpeg.clone(), false)] {
+                let (text, kept, said, images) = bounded_result(&result_call(tool), "{}".into(), None, image);
+                assert!(text.len() < 2048 && kept.is_empty() && images.is_empty(), "{tool}: {} B", text.len());
+                let said = said.unwrap();
+                assert_eq!(said.contains("max_px"), scales, "{said}");
+                assert!(said.contains(&format!("`{save}`")) && !said.contains("attachment_save") && said.contains("transport limit"), "{said}");
+            }
         }
+        // A wiki's picture whose bytes stay in its text (an AVIF or an SVG
+        // to any node, a PNG to one from before image blocks): the same
+        // ways, never a narrower query. An error of its own is no picture.
+        let read = result_call("wiki_asset_read");
+        for (media, scales) in [("image/avif", false), ("image/svg+xml", false), ("image/png", true)] {
+            let mut content = json!({ "id": "was_1", "media_type": media, "bytes_b64": "A".repeat(MAX_TOOL_RESULT_FRAME_BYTES) }).to_string();
+            if !scales {
+                assert!(split_images("wiki_asset_read", &mut content).is_empty(), "{media} is no image block");
+            }
+            let (text, kept, said, _) = bounded_result(&read, content, None, Vec::new());
+            assert!(text.len() < 2048 && kept.is_empty(), "{media}: {} B", text.len());
+            let said = said.unwrap();
+            assert_eq!(said.contains("max_px"), scales, "{media}: {said}");
+            assert!(said.contains("`wiki_asset_save`") && said.contains("transport limit") && !said.contains("narrow your query"), "{media}: {said}");
+        }
+        let said = bounded_result(&read, String::new(), Some("e".repeat(MAX_TOOL_RESULT_FRAME_BYTES)), Vec::new()).2.unwrap();
+        assert!(said.contains("narrow your query") && !said.contains("wiki_asset_save"), "{said}");
         // Another picture tool: the limit alone, never a way it lacks.
-        for tool in ["wiki_asset_read", "assistant_request_attachment"] {
-            let huge = vec![ToolResultImage { media_type: "image/png".into(), data: "A".repeat(MAX_TOOL_RESULT_FRAME_BYTES) }];
-            let (text, kept, said, images) = bounded_result(&result_call(tool), "{}".into(), None, huge);
-            assert!(text.len() < 2048 && kept.is_empty() && images.is_empty(), "{tool}: {} B", text.len());
-            let said = said.unwrap();
-            assert!(said.contains("transport limit") && said.contains(tool), "{said}");
-            assert!(!said.contains("max_px") && !said.contains("attachment_save"), "{tool}: {said}");
-        }
+        let tool = "assistant_request_attachment";
+        let (text, kept, said, images) = bounded_result(&result_call(tool), "{}".into(), None, png);
+        assert!(text.len() < 2048 && kept.is_empty() && images.is_empty(), "{tool}: {} B", text.len());
+        let said = said.unwrap();
+        assert!(said.contains("transport limit") && said.contains(tool), "{said}");
+        assert!(!said.contains("max_px") && !said.contains("_save"), "{tool}: {said}");
     }
 
     /// The replacement error is bounded however the call came: a tool name
@@ -10584,9 +10616,10 @@ mod tests {
         let only = ["wiki.*".to_owned()];
         assert_eq!(offered(Some(&only)).len(), 12);
         assert_eq!(read_tools(Some(&only)).len(), 6);
-        // A worker uploads and lists its project's pictures, as its Hive does.
+        // A worker uploads, lists and sees its project's pictures, as its
+        // Hive does.
         for caller in [AssistantCaller::Worker { drafts_outward: false }, AssistantCaller::Hive] {
-            for tool in ["wiki_asset_upload", "wiki_asset_list"] {
+            for tool in ["wiki_asset_upload", "wiki_asset_list", "wiki_asset_read"] {
                 assert!(allowed(tool, &caller), "{tool} {caller:?}");
             }
         }
@@ -11587,6 +11620,41 @@ mod tests {
         }
         for name in HIVE_EXCLUDED {
             assert!(!allowed(name, &AssistantCaller::Hive) && !allowed(name, &WORKER), "{name}");
+        }
+    }
+
+    /// A wiki's picture is seen (`wiki_asset_read`) by every tier but a
+    /// contact's, a thread that only reads and one in an Isolated VM with
+    /// them, and saved into a folder (`wiki_asset_save`) by the same tiers
+    /// less those two; both deferred, in no core list, and found with
+    /// `tool_find`.
+    #[test]
+    fn a_wiki_picture_is_seen_by_every_thread_of_work_and_saved_by_one_that_writes() {
+        const READ: &str = "wiki_asset_read";
+        const SAVE: &str = crate::file_save::WIKI_ASSET_SAVE;
+        let every = pill_proto::Capabilities { auto_reply: true, public_lookups: true, memory: pill_proto::MemoryMode::ReadStore, run_tools: true, a2a_enabled: true, wiki: Some(pill_proto::ContactWikiMode::AllReadWrite), hive_mind: None, private_from_contacts: false };
+        let contacts = [AssistantCaller::Contact(every.into()), AssistantCaller::Contact(pill_proto::Capabilities::preset(pill_proto::Tier::Trusted).unwrap().into())];
+        for name in [READ, SAVE] {
+            assert!(WORKER_TOOLS.contains(&name) && !HIVE_EXCLUDED.contains(&name) && !HIVE_ONLY_TOOLS.contains(&name) && !OWNER_ONLY_TOOLS.contains(&name), "{name}");
+            for caller in [WORKER, AssistantCaller::Worker { drafts_outward: true }, AssistantCaller::Hive, AssistantCaller::Work, AssistantCaller::Owner] {
+                assert!(allowed(name, &caller) && !listed(name, &caller), "`{name}` is deferred for {caller:?}");
+            }
+            for contact in &contacts {
+                assert!(!allowed(name, contact) && !listed(name, contact), "`{name}`: a contact");
+            }
+        }
+        assert_eq!(pill_proto::reads::read_core("wiki.asset_read"), None);
+        assert!(!READS_ONLY_HELD.contains(&READ) && !VM_HELD.contains(&READ), "a reader and a VM's thread see it");
+        assert!(READS_ONLY_HELD.contains(&SAVE) && VM_HELD.contains(&SAVE), "and neither saves it");
+        assert_eq!(reads_only_refused(SAVE), SAVE_READS_ONLY_REFUSED);
+        assert!(SAVE_READS_ONLY_REFUSED.contains("`wiki_asset_read`"));
+        assert!(IMAGE_RESULT_TOOLS.contains(&READ) && !IMAGE_RESULT_TOOLS.contains(&SAVE));
+        assert!(waits_long(SAVE, &json!({})) && long_poll(SAVE, &json!({})) && !waits_long(READ, &json!({})));
+        let (listed_now, unlisted) = split(held_to(all_registered(), &WORKER), &WORKER);
+        for (query, name) in [("see a wiki picture", READ), ("save a wiki picture to folder", SAVE)] {
+            let answer = find(&unlisted, &listed_now, query, None);
+            let names: Vec<&str> = answer["matches"].as_array().unwrap().iter().filter_map(|one| one["name"].as_str()).collect();
+            assert!(names.contains(&name), "`{query}` finds {names:?}");
         }
     }
 

@@ -149,7 +149,7 @@ const GIT_REMOTE_REFS_WAIT: Duration = Duration::from_secs(60);
 /// The saves into a thread's own folder (the hub's `file_save`): waited
 /// for at least [`SAVE_TO_FOLDER_WAIT`], for up to 64 MiB goes through the
 /// hub a chunk at a time.
-const SAVES_TO_FOLDER: &[&str] = &["deliverable_save", "attachment_save", "files_save_from_node"];
+const SAVES_TO_FOLDER: &[&str] = &["deliverable_save", "attachment_save", "files_save_from_node", "wiki_asset_save"];
 const SAVE_TO_FOLDER_WAIT: Duration = Duration::from_secs(600);
 /// The git tools the hub long-polls (its `long_poll`): each may run git for
 /// up to [`GIT_HANDOFF_WAIT`] in the hub. `git_remote_refs` has a wait of
@@ -1425,8 +1425,9 @@ pub(crate) enum CallKind {
 /// check out), so it is listed here to be told it may still run.
 /// `branch_list` and `git_remote_refs` only read ([`GIT_READS`]). A save
 /// into the thread's folder (`deliverable_save`, `attachment_save`,
-/// `files_save_from_node`) writes a file there: told it may have landed.
-const MAY_RUN: &[&str] = &["consult_model", "render_image", "branch_publish", "branch_fetch", "branch_push", "branch_delete", "git_fetch", "git_tag", "deliverable_save", "attachment_save", "files_save_from_node"];
+/// `files_save_from_node`, `wiki_asset_save`) writes a file there: told it
+/// may have landed.
+const MAY_RUN: &[&str] = &["consult_model", "render_image", "branch_publish", "branch_fetch", "branch_push", "branch_delete", "git_fetch", "git_tag", "deliverable_save", "attachment_save", "files_save_from_node", "wiki_asset_save"];
 
 /// The record's reads and commands by the tool names the hub offers them
 /// under (`board.read` as `board_read`): reads that write anything
@@ -2950,7 +2951,8 @@ mod tests {
     #[test]
     fn a_late_save_to_folder_may_still_run() {
         let tiered = [ToolSpec { name: TOOL_RUN.into(), ..ToolSpec::default() }];
-        for tool in ["deliverable_save", "attachment_save", "files_save_from_node"] {
+        assert_eq!(SAVES_TO_FOLDER, ["deliverable_save", "attachment_save", "files_save_from_node", "wiki_asset_save"]);
+        for tool in SAVES_TO_FOLDER.iter().copied() {
             assert!(MAY_RUN.contains(&tool), "{tool}");
             assert_eq!(call_kind(&tiered, tool, &json!({})), CallKind::MayRun, "{tool} unlisted, by its own name");
             assert_eq!(call_kind(&tiered, TOOL_RUN, &json!({ "name": tool, "args": {} })), CallKind::MayRun, "{tool} through tool_run");

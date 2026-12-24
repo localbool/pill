@@ -815,6 +815,16 @@ pub(crate) async fn held_from_vm(record: &Record, actor: &Actor, read: &str) -> 
     Ok(())
 }
 
+/// Whether a thread is a contact's own conversation: one the Assistant
+/// holds with them, or one a channel opened for them that carries no
+/// assistant tag. The record takes both as the contact's
+/// (`reduce::assistant::Owners`), so neither is taken here for a thread of
+/// work. The owner's own, tagged with his tier, is not one, whatever
+/// opened it.
+pub(crate) fn a_contacts_conversation(row: &Thread) -> bool {
+    row.contact_conversation() || (row.assistant.is_none() && matches!(row.origin, pill_proto::ThreadOrigin::Channel { .. }))
+}
+
 /// Why a caller is refused one of the reads once the member's alone, held
 /// as `held` says ([`Held`]); `Ok` for the member and the hub. Anyone else
 /// (a routine, a page, someone outside) is refused, as is a thread the
@@ -831,7 +841,7 @@ pub(crate) async fn held_from_thread(record: &Record, actor: &Actor, read: &str,
     let why = record
         .read_fast(move |store| {
             let Some(row) = store.find::<Thread>(thread.as_str())? else { return Ok(Some("a thread the record does not hold")) };
-            if row.contact_conversation() {
+            if a_contacts_conversation(&row) {
                 return Ok(Some("a contact's conversation"));
             }
             if held == Held::Contacts {
@@ -7793,6 +7803,27 @@ mod held_from_threads {
             let routine: pill_proto::RoutineId = "rtn_01JD0000000000000000000000".parse().unwrap();
             for actor in [Actor::Routine { routine }, Actor::Outside { name: "someone".into() }] {
                 assert_eq!(held_from_thread(&record, &actor, "git.detect", held).await, Err("`git.detect` is a member's or a thread's".into()), "{actor:?}");
+            }
+        }
+        // A thread a contact's channel opened is their conversation, tagged
+        // with their tier or not at all; one of the owner's own line, tagged
+        // with his, is not.
+        let contact: pill_proto::ContactId = make(Command::ContactAdd(serde_json::from_value(json!({ "name": "Noor" })).unwrap())).await.parse().unwrap();
+        for (tier, theirs) in [(None, true), (Some("trusted"), true), (Some("owner"), false)] {
+            let title = format!("On the line, {tier:?}");
+            let id = make(Command::ThreadCreate(serde_json::from_value(json!({ "project": open, "title": title })).unwrap())).await;
+            let key = id.clone();
+            let mut row = record.read(move |store| store.find::<Thread>(&key)).await.unwrap().unwrap();
+            row.origin = pill_proto::ThreadOrigin::Channel { channel: "WhatsApp".into(), contact: contact.clone() };
+            row.assistant = tier.map(|tier| serde_json::from_value(json!({ "session_context": "message_assistant", "contact_id": contact, "contact_name": "Noor", "contact_tier": tier, "line": "WhatsApp" })).unwrap());
+            assert_eq!(a_contacts_conversation(&row), theirs, "{tier:?}");
+            let raw = rusqlite::Connection::open(&path).unwrap();
+            raw.busy_timeout(Duration::from_secs(10)).unwrap();
+            raw.execute("UPDATE r_thread SET body = ?2 WHERE id = ?1", rusqlite::params![id, serde_json::to_string(&row).unwrap()]).unwrap();
+            let actor = Actor::Thread { thread: id.parse().unwrap() };
+            for held in [Held::Contacts, Held::Sealed, Held::Writes] {
+                let expected = if theirs { Err("`git.detect` is refused to a contact's conversation".to_owned()) } else { Ok(()) };
+                assert_eq!(held_from_thread(&record, &actor, "git.detect", held).await, expected, "{tier:?} {held:?}");
             }
         }
         // Through the reads themselves: a sealed thread is refused a look at

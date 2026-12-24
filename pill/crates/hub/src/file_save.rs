@@ -1,6 +1,7 @@
 //! Files saved into a thread's own folder, never through its context:
 //! `attachment_save` (a file the hub keeps), `files_save_from_node` (a file
-//! on a connected machine, or among the hub's kept files) and, through
+//! on a connected machine, or among the hub's kept files),
+//! `wiki_asset_save` (a picture a wiki keeps) and, through
 //! `crate::deliverables`, `deliverable_save` (a deliverable's file, live or
 //! at a revision). The bytes go from where they are to the thread's folder
 //! as the hub's `file.stat`, `file.stage` (at most
@@ -17,20 +18,21 @@
 //! - **What:** read as the read the tool stands for reads it, held to the
 //!   same walls: `attachment.file`'s (a file the thread may send),
 //!   `files.read_from_node`'s (every piece through
-//!   [`crate::files::Files::agent_read`]), a deliverable's own
+//!   [`crate::files::Files::agent_read`]), `wiki.asset_read`'s (a picture
+//!   of a wiki the thread may read), a deliverable's own
 //!   (`deliverables.get`). At most [`SAVE_FILE_MOST`].
 //! - **How:** a stage on the folder's machine, fed a chunk at a time while
 //!   its hash is worked out, never the whole file held at once (a kept
 //!   file, a deliverable's kept file or revision included: only a revision
-//!   replayed from inline patches, or one a byte source gives whole alone,
-//!   is), that hash held to the record's where it names one
-//!   ([`SaveError::Mismatch`]), the stage dropped on any failure
+//!   replayed from inline patches, one a byte source gives whole alone, or
+//!   a wiki's picture, at most 8 MiB, is), that hash held to the record's
+//!   where it names one ([`SaveError::Mismatch`]), the stage dropped on any failure
 //!   ([`pill_proto::wire::FileAbortStages`]). A file held whole is held by
 //!   at most [`WHOLE_SAVES_MOST`] saves at once ([`WholeSaves`]).
 
 use pill_proto::node_files::{FileCommitOutcome, STAGE_CHUNK_MOST};
 use pill_proto::wire::{write_path_refused, FilePiece, ToolSpec, WriteAuthority};
-use pill_proto::{Actor, AttachmentId, NodeId, PlaceId, Thread, ThreadId, ThreadState};
+use pill_proto::{Actor, AttachmentId, ContactId, NodeId, PlaceId, ProjectId, Thread, ThreadId, ThreadState, WikiAssetReadArgs};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -51,9 +53,10 @@ const PATH_CHARS_MOST: usize = 4_096;
 
 pub const ATTACHMENT_SAVE: &str = "attachment_save";
 pub const FILES_SAVE_FROM_NODE: &str = "files_save_from_node";
+pub const WIKI_ASSET_SAVE: &str = "wiki_asset_save";
 
-/// The two done here; `deliverable_save` is `crate::deliverables`' own.
-pub const TOOLS: [&str; 2] = [ATTACHMENT_SAVE, FILES_SAVE_FROM_NODE];
+/// The three done here; `deliverable_save` is `crate::deliverables`' own.
+pub const TOOLS: [&str; 3] = [ATTACHMENT_SAVE, FILES_SAVE_FROM_NODE, WIKI_ASSET_SAVE];
 
 pub fn is_tool(name: &str) -> bool {
     TOOLS.contains(&name)
@@ -68,7 +71,7 @@ fn to_field() -> Value {
     json!({ "type": "string", "description": "Where in your folder: a path inside it (relative to it), or a full path within it. Its folder must be there." })
 }
 
-/// The two, as `tool_find` gives them: none core.
+/// The three, as `tool_find` gives them: none core.
 pub fn specs() -> Vec<ToolSpec> {
     let compact = crate::tools::compact_schema;
     vec![
@@ -105,6 +108,22 @@ pub fn specs() -> Vec<ToolSpec> {
             label: Some("Save a machine's file to the folder".to_owned()),
             reads: false,
         },
+        ToolSpec {
+            name: WIKI_ASSET_SAVE.to_owned(),
+            description: "Save a picture a wiki keeps (`was_...`, any kind, SVG too) into your folder, whole and never into your context: answers its path, size and SHA-256. Only one `wiki_asset_read` shows you; at most 8 MiB.".to_owned(),
+            input: compact(json!({
+                "type": "object",
+                "properties": {
+                    "asset": { "type": "string", "description": "Its id or `pill-wiki-asset://` link." },
+                    "to": to_field(),
+                    "project": { "type": "string", "pattern": "^prj_[0-9A-HJKMNP-TV-Z]{26}$", "description": "The project whose wiki keeps it. Left out: your own." },
+                    "contact": { "type": "string", "pattern": "^ctc_[0-9A-HJKMNP-TV-Z]{26}$" },
+                },
+                "required": ["asset", "to"],
+            })),
+            label: Some("Save a wiki picture to the folder".to_owned()),
+            reads: false,
+        },
     ]
 }
 
@@ -126,6 +145,18 @@ struct NodeSaveArgs {
     place: Option<PlaceId>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WikiAssetSaveArgs {
+    asset: String,
+    to: String,
+    #[serde(default)]
+    project: Option<ProjectId>,
+    // A contact's wiki instead of a project's, as `wiki.asset_read` takes it.
+    #[serde(default)]
+    contact: Option<ContactId>,
+}
+
 /// One call of [`TOOLS`] by `thread`: its answer or error, and whether the
 /// error is its arguments' shape.
 pub async fn call(way: &WayIn, thread: &ThreadId, tool: &str, args: &Value) -> (String, Option<String>, bool) {
@@ -137,6 +168,10 @@ pub async fn call(way: &WayIn, thread: &ThreadId, tool: &str, args: &Value) -> (
         },
         FILES_SAVE_FROM_NODE => match serde_json::from_value::<NodeSaveArgs>(args) {
             Ok(asked) => Box::pin(files_save_from_node(way, thread, asked)).await,
+            Err(err) => return (String::new(), Some(format!("the arguments of `{tool}`: {err}")), true),
+        },
+        WIKI_ASSET_SAVE => match serde_json::from_value::<WikiAssetSaveArgs>(args) {
+            Ok(asked) => Box::pin(wiki_asset_save(way, thread, asked)).await,
             Err(err) => return (String::new(), Some(format!("the arguments of `{tool}`: {err}")), true),
         },
         other => Err(format!("`{other}` is not a save to a thread's folder")),
@@ -198,7 +233,7 @@ impl Dest {
             .record
             .read(move |store| {
                 let Some(row) = store.find::<Thread>(id.as_str())? else { return Ok(Runs::Refused("a thread the record does not hold saves no files")) };
-                if row.contact_conversation() {
+                if crate::reads::a_contacts_conversation(&row) {
                     return Ok(Runs::Refused("this conversation saves no files"));
                 }
                 if row.state == ThreadState::Archived {
@@ -299,9 +334,9 @@ pub(crate) enum Source<'a> {
     Kept { file: Option<std::fs::File>, read: u64 },
     /// Bytes read whole already: a deliverable's revision not kept as a
     /// file (an inline patch replayed, a machine's file standing in for its
-    /// snapshot), or one its byte source gives whole alone. Made by
-    /// [`Source::whole`] alone, holding one of [`WholeSaves`]' permits
-    /// for as long as it holds the bytes.
+    /// snapshot), one its byte source gives whole alone, or a wiki's
+    /// picture. Made by [`Source::whole`] alone, holding one of
+    /// [`WholeSaves`]' permits for as long as it holds the bytes.
     Bytes { bytes: Vec<u8>, at: usize, _held: WholePermit },
     /// A file on a machine, or among the hub's kept files, read a piece at
     /// a time as `files.read_from_node` reads it.
@@ -711,6 +746,42 @@ async fn files_save_from_node(way: &WayIn, thread: &ThreadId, asked: NodeSaveArg
     Ok(json!({
         "source_node": source_node,
         "source_path": source_path,
+        "path": saved.path,
+        "bytes": saved.bytes,
+        "sha256": saved.sha256,
+    }))
+}
+
+/// `wiki_asset_save`: a picture a wiki keeps, only one `wiki.asset_read`
+/// answers the thread (its own project's, or one of a wiki it may read;
+/// another's refused in the same words as none), its bytes held to the hash
+/// the record names as they are read ([`crate::wiki_assets::WikiAssets::get`])
+/// and again just before they are committed.
+async fn wiki_asset_save(way: &WayIn, thread: &ThreadId, asked: WikiAssetSaveArgs) -> Result<Value, String> {
+    let actor = Actor::Thread { thread: thread.clone() };
+    crate::reads::held_from_thread(&way.record, &actor, "wiki.asset_save", crate::reads::Held::Contacts).await?;
+    let files = way.files.get().ok_or("this hub saves no files yet")?;
+    let deliverables = way.deliverables.get().ok_or("this hub saves no files yet")?;
+    let WikiAssetSaveArgs { asset, to, project, contact } = asked;
+    let read = WikiAssetReadArgs { project, contact, asset, ..WikiAssetReadArgs::default() };
+    let asset = way.record.read(move |store| store.wiki_asset(&actor, &read)).await.map_err(|err| err.to_string())?;
+    if asset.size > SAVE_FILE_MOST {
+        return Err(too_large(asset.size));
+    }
+    let (dest, lease) = prepare(way, files, thread, &to).await?;
+    // Read whole, as its kind is found from its bytes: once one of the few
+    // saves held whole at once may.
+    let held = deliverables.whole_save().await?;
+    let (store, at) = (way.wiki_assets.clone(), asset.at.clone());
+    let kept = tokio::task::spawn_blocking(move || store.get(&at)).await.map_err(|err| err.to_string())?;
+    let kept = kept.filter(|kept| kept.media_type == asset.media_type).ok_or_else(|| crate::wiki::no_longer_kept(&asset))?;
+    let mut source = Source::whole(kept.bytes, held);
+    let saved = save(way, files, thread, &dest, &lease, &mut source, Some(asset.sha256())).await.map_err(|err| err.to_string())?;
+    Ok(json!({
+        "asset": asset.id,
+        "uri": asset.uri(),
+        "filename": asset.filename,
+        "media_type": asset.media_type,
         "path": saved.path,
         "bytes": saved.bytes,
         "sha256": saved.sha256,

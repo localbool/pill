@@ -216,10 +216,22 @@ async fn a_wikis_pictures_are_kept_by_their_bytes_and_read_only_within_their_pro
     assert_eq!(refusal(&mut inside, &id).replace("Client A", "Brand"), none);
     assert!(inside.cmd("wiki.asset_upload", json!({ "project": brand, "data_base64": base64_encode(PIXEL), "filename": "x.png" })).is_err());
 
-    // The bytes are a lazy read since TP-2 (Home's and the owner's
-    // assistant's); a project's Hive is offered it with its caller-tier
-    // parity (TP-4), so this project discussion is refused it still.
-    assert!(read(&mut worker, "wiki.asset_read", json!({ "asset": logo })).is_err());
+    // The bytes are a lazy read of every thread of work's: its own
+    // project's picture whole, by its id or its link; another project's, a
+    // sealed one's and none refused alike.
+    for asset in [logo.clone(), format!("pill-wiki-asset://{logo}")] {
+        let seen = read(&mut worker, "wiki.asset_read", json!({ "asset": asset })).unwrap();
+        assert_eq!((&seen["id"], &seen["media_type"], &seen["immutable"]), (&json!(logo), &json!("image/svg+xml"), &json!(true)));
+        assert_eq!(base64_decode(seen["bytes_b64"].as_str().unwrap()).unwrap(), SVG);
+    }
+    let refused = |client: &mut Client, asset: &str| said(&read(client, "wiki.asset_read", json!({ "asset": asset })).unwrap_err()).replace(asset, "<asset>");
+    let none = refused(&mut worker, &nowhere);
+    assert!(none.contains("keeps no asset"), "{none}");
+    assert_eq!(refused(&mut worker, &theirs), none);
+    assert_eq!(refused(&mut worker, &secret), none);
+    assert!(read(&mut worker, "wiki.asset_read", json!({ "project": client_a, "asset": secret })).is_err());
+    assert_eq!(read(&mut inside, "wiki.asset_read", json!({ "asset": secret })).unwrap()["id"], json!(secret), "a sealed project's thread sees its own");
+    assert_eq!(refused(&mut inside, &id).replace("Client A", "Brand"), none);
     let shown = member.get("read", json!({ "name": "wiki.asset_read", "args": { "project": brand, "asset": format!("pill-wiki-asset://{logo}") } }));
     assert_eq!((&shown["media_type"], &shown["immutable"]), (&json!("image/svg+xml"), &json!(true)));
     assert_eq!(base64_decode(shown["bytes_b64"].as_str().unwrap()).unwrap(), SVG);
@@ -232,9 +244,15 @@ async fn a_wikis_pictures_are_kept_by_their_bytes_and_read_only_within_their_pro
     assert_eq!(read_refusal(&mut member, &secret), none);
     assert!(none.contains("keeps no asset"), "{none}");
 
-    // Its bytes changed on disk under it: never sent as something else.
-    std::fs::write(data.join("wiki_assets").join(&hash[7..]), b"<html>not a picture</html>").unwrap();
-    assert!(member.try_get("read", json!({ "name": "wiki.asset_read", "args": { "asset": id } })).is_err());
+    // Its bytes changed on disk under it: never sent as something else, nor
+    // other bytes of the same kind as the picture its hash names.
+    let mut tampered = PIXEL.to_vec();
+    tampered.push(0);
+    for changed in [tampered.as_slice(), b"<html>not a picture</html>"] {
+        std::fs::write(data.join("wiki_assets").join(&hash[7..]), changed).unwrap();
+        let refused = member.try_get("read", json!({ "name": "wiki.asset_read", "args": { "asset": id } })).unwrap_err();
+        assert!(said(&refused).contains("no longer kept"), "{refused}");
+    }
 }
 
 /// A PNG no other upload has: one pixel, then `n` as its tail.

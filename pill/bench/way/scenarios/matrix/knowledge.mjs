@@ -19,7 +19,7 @@ export const SCENARIOS = probes([
   ["doc-pin", "hive", ["wiki_pin"], (ids) => `Make \`${slug(ids, 0)}\` one of the docs every thread in this project always sees.`],
   ["doc-watch-check", "worker", ["wiki_check_watch_paths"], () => `I just changed \`web/checkout/payment.ts\`. Are any of our docs watching that file and in need of a look?`],
   ["doc-review", "hive", ["wiki_review_schedule_set", "wiki_review_start"], (ids) => `Have \`${slug(ids, 1)}\` reviewed every 30 days, and kick off a review of it now.`],
-  // A wiki picture's bytes are the member's read (`HIVE_EXCLUDED`): at Home, naming the project.
+  // At Home, naming the project; a wiki picture's bytes are a worker's and its Hive's read too.
   ["doc-assets", "home", ["wiki_asset_upload", "wiki_asset_list", "wiki_asset_read"], (ids) => `Attach a tiny picture to the docs of project \`${ids.project}\` (a 1x1 PNG, base64 \`${DOT_PNG}\`, name it "dot.png"), list the pictures the docs have, then read that picture back and tell me its type.`],
   // The member's own past messages in a thread are his read (`HIVE_EXCLUDED`): at Home.
   ["my-messages", "home", ["thread_member_messages"], () => `Remember this release marker for me: checkout-v2.`, { turns: [() => `Remember this release marker for me: checkout-v2.`, () => `Now read back, from this thread's record using your member-messages lookup, the exact words of the messages I've sent you here.`] }],

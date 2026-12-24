@@ -4568,6 +4568,12 @@
         "A1.wiki.doc-assets"
       ]
     },
+    "wiki_asset_save": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Saves a picture a wiki keeps into the thread's own folder; it runs in an isolated world, but came after WayBench v1.0.1's scenarios were frozen, so none covers it: a probe for the bench's next version."
+    },
     "wiki_asset_upload": {
       "kind": "command",
       "core": null,

@@ -159,11 +159,23 @@ impl WikiAssets {
     }
 
     /// A kept picture, or none when nothing is kept there. Its type is
-    /// found again from its bytes: what is read back is what was checked
-    /// when it was kept.
+    /// found again from its bytes, and its size and hash held to what was
+    /// checked when it was kept: a file changed on the disk since is as
+    /// good as none, and one grown past the largest picture kept is never
+    /// read further than that. Blocking: run it off the runtime.
     pub fn get(&self, at: &str) -> Option<Kept> {
-        let bytes = std::fs::read(self.path(at)?).ok()?;
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        let file = std::fs::File::open(self.path(at)?).ok()?;
+        file.take(pill_proto::WIKI_ASSET_RASTER_MOST + 1).read_to_end(&mut bytes).ok()?;
+        // The cheap checks first, the hash of at most 8 MiB last.
+        if bytes.len() as u64 > pill_proto::WIKI_ASSET_RASTER_MOST {
+            return None;
+        }
         let media_type = pill_proto::wiki_asset_kind(&bytes)?;
+        if bytes.len() as u64 > pill_proto::wiki_asset_most(media_type) || WikiAssets::at_of(&bytes) != at {
+            return None;
+        }
         Some(Kept { media_type, bytes })
     }
 }
@@ -210,6 +222,38 @@ mod tests {
             assert_eq!(store.get(bad), None, "{bad}");
         }
         assert_eq!(store.get(&WikiAssets::at_of(b"never kept")), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What is read back is what was kept: a file changed on the disk (other
+    /// bytes of the same kind, some added, some lost), or one past its
+    /// kind's cap though its name is its hash, is as good as none.
+    #[test]
+    fn a_picture_changed_on_disk_or_past_its_cap_is_not_read_back() {
+        let dir = scratch("changed");
+        let store = WikiAssets::new(dir.clone());
+        let (at, _) = store.put(PIXEL, "pixel.png").unwrap();
+        let file = dir.join(&at[7..]);
+        let mut other = PIXEL.to_vec();
+        *other.last_mut().unwrap() ^= 0xff;
+        let mut longer = PIXEL.to_vec();
+        longer.push(0);
+        for changed in [other.as_slice(), &longer, &PIXEL[..PIXEL.len() - 1], SVG] {
+            std::fs::write(&file, changed).unwrap();
+            assert_eq!(store.get(&at), None, "{} bytes", changed.len());
+        }
+        std::fs::write(&file, PIXEL).unwrap();
+        assert_eq!(store.get(&at).unwrap().bytes, PIXEL, "as it was kept again");
+        // Named by their own hash, so their size alone refuses them.
+        for (start, most) in [(PIXEL, WIKI_ASSET_RASTER_MOST), (SVG, WIKI_ASSET_SVG_MOST)] {
+            let mut sized = start.to_vec();
+            for (size, read) in [(most as usize, true), (most as usize + 1, false)] {
+                sized.resize(size, b' ');
+                let at = WikiAssets::at_of(&sized);
+                std::fs::write(dir.join(&at[7..]), &sized).unwrap();
+                assert_eq!(store.get(&at).is_some(), read, "{size} bytes");
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

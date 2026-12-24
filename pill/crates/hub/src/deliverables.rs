@@ -2608,6 +2608,13 @@ impl Deliverables {
 
     // --------------------------------------------------------------- save
 
+    /// One of the few saves that hold a file whole at once, for a save not
+    /// a deliverable's (`crate::file_save`'s `wiki_asset_save`): the same
+    /// permits, so together they hold no more.
+    pub(crate) async fn whole_save(&self) -> Result<crate::file_save::WholePermit, String> {
+        self.whole_saves.permit().await
+    }
+
     /// `deliverable_save`: the deliverable's file, read as the thread
     /// reads it (one it may not see is not there), saved into its own
     /// folder (`crate::file_save`): a revision named (one of this

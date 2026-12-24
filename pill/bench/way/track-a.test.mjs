@@ -1257,9 +1257,13 @@ test("seat guard: every Track A scenario runs its tools in a seat tools.rs offer
   const lists = SEAT_LISTS();
   // The lists read whole, constants resolved: what the errata moved is in them.
   for (const t of ["ask_answer_many", "ask_take_back", "ask_edit", "ask_split", "notice_dismiss", "integration_resolve_access_request", "device_pairing_requests"]) assert.ok(lists.owner.has(t), `OWNER_ONLY_TOOLS has ${t}`);
-  for (const t of ["wiki_asset_read", "project_set_notifications", "thread_seen", "thread_reorder"]) assert.ok(lists.excluded.has(t), `HIVE_EXCLUDED has ${t}`);
+  for (const t of ["project_set_notifications", "thread_seen", "thread_reorder"]) assert.ok(lists.excluded.has(t), `HIVE_EXCLUDED has ${t}`);
   // CB-3A gave the Hive the member's past messages in a thread: off `HIVE_EXCLUDED`, under its `thread_` prefix.
   assert.ok(!lists.excluded.has("thread_member_messages") && seatRefuses("hive", "thread_member_messages", lists) === null, "thread_member_messages is the Hive's");
+  // A wiki picture is seen by the Hive, a worker and a reader; saved into a folder by the two that write.
+  for (const seat of ["hive", "worker", "reader"]) assert.equal(seatRefuses(seat, "wiki_asset_read", lists), null, `wiki_asset_read is a ${seat}'s`);
+  for (const seat of ["hive", "worker"]) assert.equal(seatRefuses(seat, "wiki_asset_save", lists), null, `wiki_asset_save is a ${seat}'s`);
+  assert.ok(seatRefuses("reader", "wiki_asset_save", lists), "wiki_asset_save is held from a reader");
   for (const t of ["notice_post", "notice_withdraw", "picture_upload", "plugins_available", "channels_catalog", "channel_react", "deliverable_answer_review"]) assert.ok(lists.hiveOnly.has(t), `HIVE_TOOLS (not a worker's) has ${t}`);
   for (const t of ["render_image", "deliverable_commit", "integration_catalog", "resource_take", "board_leases", "attachment_file", "deliverable_archive"]) assert.ok(lists.worker.has(t) && !lists.hiveOnly.has(t), `${t} is a worker's`);
   for (const p of ["item_", "board_", "wiki_", "resource_"]) assert.ok(lists.hivePrefixes.includes(p), `HIVE_PREFIXES has ${p}`);
@@ -1272,7 +1276,7 @@ test("seat guard: every Track A scenario runs its tools in a seat tools.rs offer
     { id: "X.home-dismiss", seat: "home", covers: ["notice_dismiss"] },
     { id: "X.home-hive-own", seat: "home", covers: ["item_batch"] },
     { id: "X.home-admin", seat: "home", covers: ["assistant_a2a_send", "assistant_policy_get"] },
-    { id: "X.hive-assets", seat: "hive", covers: ["wiki_asset_read"] },
+    { id: "X.hive-excluded", seat: "hive", covers: ["project_set_notifications"] },
     { id: "X.hive-owner", seat: "hive", covers: ["ask_answer_many"] },
     { id: "X.hive-setup", seat: "hive", covers: ["resource_add", "skill_create"] },
     { id: "X.worker-notice", seat: "worker", covers: ["board_post", "notice_post"] },
@@ -1290,7 +1294,7 @@ test("seat guard: every Track A scenario runs its tools in a seat tools.rs offer
     "X.home-dismiss home notice_dismiss",
     "X.home-hive-own home item_batch",
     "X.home-admin home assistant_policy_get",
-    "X.hive-assets hive wiki_asset_read",
+    "X.hive-excluded hive project_set_notifications",
     "X.hive-owner hive ask_answer_many",
     "X.hive-setup hive skill_create",
     "X.worker-notice worker notice_post",

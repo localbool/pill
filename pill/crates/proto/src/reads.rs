@@ -2606,7 +2606,7 @@ pub fn reads() -> Vec<ReadSpec> {
         },
         ReadSpec {
             name: "wiki.asset_read",
-            description: "A picture a project's wiki keeps, by its id or `pill-wiki-asset://` link, as base64 with the type its bytes say it is, for the app to draw it in a page; with `project`, only one of that project. A thread reads only a wiki it may read.",
+            description: "See a picture your project's wiki keeps, by its id (`was_...`) or `pill-wiki-asset://` link: as an image where your tools show one, else base64 with its type (an SVG or AVIF always). With `max_px`, a PNG larger than that as a thumbnail. To keep the file: `wiki_asset_save`. A thread reads only a wiki it may read.",
             args: schema_of::<WikiAssetReadArgs>(),
         },
         ReadSpec {

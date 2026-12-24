@@ -1,11 +1,11 @@
 //! Files saved into a thread's own folder (`attachment_save`,
-//! `files_save_from_node`, `deliverable_save`): the bytes go from the hub or
-//! a machine to the thread's folder as `file.stat`, `file.stage` (at most
+//! `files_save_from_node`, `wiki_asset_save`, `deliverable_save`): the bytes
+//! go from the hub or a machine to the thread's folder as `file.stat`, `file.stage` (at most
 //! 1 MiB a chunk) and `file.commit`, the thread answered with the path,
 //! size and SHA-256 alone; a save refused is refused before anything of the
 //! file is read, and one given up part way is dropped. And native MCP
-//! pictures: `attachment_picture`, and `deliverable_inspect` of a picture,
-//! give a node that says `tool_result_images` its bytes beside the text,
+//! pictures: `attachment_picture`, `wiki_asset_read`, and
+//! `deliverable_inspect` of a picture, give a node that says `tool_result_images` its bytes beside the text,
 //! never in it.
 //!
 //! Run with `cargo test -p pill-hub --test file_save`.
@@ -153,6 +153,28 @@ struct World {
     calls: u64,
 }
 
+/// A picture kept in `project`'s wiki, uploaded by the member: its id.
+fn asset_in(member: &mut Client, project: &str, bytes: &[u8], filename: &str) -> String {
+    let made = member.done("wiki.asset_upload", json!({ "project": project, "data_base64": pill_hub::pictures::base64_encode(bytes), "filename": filename }));
+    made["output"]["id"].as_str().unwrap().to_owned()
+}
+
+/// A real PNG of noise (it hardly compresses), `width` by `height`.
+fn noise_png(width: u32, height: u32) -> Vec<u8> {
+    let mut state = 0x2545_F491_u32;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height).unwrap();
+    for pixel in pixmap.data_mut().as_chunks_mut::<4>().0 {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        let [r, g, b, _] = state.to_le_bytes();
+        *pixel = [r, g, b, 255];
+    }
+    pixmap.encode_png().unwrap()
+}
+
+const SVG: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1 1\"><rect width=\"1\" height=\"1\"/></svg>";
+
 /// `node`'s place, once it said hello.
 fn place_of(member: &mut Client, node: &NodeId) -> Value {
     let places = member.get("rows", json!({ "kind": "place" }));
@@ -226,6 +248,16 @@ impl World {
     fn artifact(&mut self, kept: &pill_proto::AttachmentId, name: &str) -> String {
         let made = self.member.done("deliverable.register", json!({ "project": self.docs, "name": name, "media_type": "application/octet-stream", "source": { "kind": "artifact", "attachment": kept } }));
         made["output"]["deliverable"]["deliverable"].as_str().unwrap().to_owned()
+    }
+
+    /// A picture kept in `project`'s wiki, uploaded by the member: its id.
+    fn asset(&mut self, project: &str, bytes: &[u8], filename: &str) -> String {
+        asset_in(&mut self.member, project, bytes, filename)
+    }
+
+    /// Where the hub keeps a wiki picture of these bytes.
+    fn asset_file(&self, bytes: &[u8]) -> std::path::PathBuf {
+        self.hub.config.data.join("wiki_assets").join(sha(bytes))
     }
 
     /// The suite's place.
@@ -440,18 +472,19 @@ async fn a_deliverables_file_is_saved_live_or_at_a_revision() {
     w.hub.stop().await;
 }
 
-/// Every save a thread may not make, by each of the three tools, refused
+/// Every save a thread may not make, by each of the four tools, refused
 /// before anything is asked of any machine: no file read, no version
 /// asked, nothing staged, committed or dropped. Each refused in its own
-/// words (`said`: `deliverable_save`'s, `attachment_save`'s and
-/// `files_save_from_node`'s).
-async fn refused_by_all_three(w: &mut World, thread: &ThreadId, deliverable: &str, kept: &pill_proto::AttachmentId, said: [&str; 3]) {
+/// words (`said`: `deliverable_save`'s, `attachment_save`'s,
+/// `files_save_from_node`'s and `wiki_asset_save`'s).
+async fn refused_by_every_save(w: &mut World, thread: &ThreadId, deliverable: &str, kept: &pill_proto::AttachmentId, asset: &str, said: [&str; 4]) {
     let node = w.node.clone();
     let before = (w.orders(), w.aborts());
     for ((tool, args), said) in [
         ("deliverable_save", json!({ "deliverable": deliverable, "to": "plan.bin" })),
         ("attachment_save", json!({ "attachment": kept, "to": "take.bin" })),
         ("files_save_from_node", json!({ "node": node, "path": SOURCE, "to": "take-1.bin" })),
+        ("wiki_asset_save", json!({ "asset": asset, "to": "logo.svg" })),
     ]
     .into_iter()
     .zip(said)
@@ -463,7 +496,7 @@ async fn refused_by_all_three(w: &mut World, thread: &ThreadId, deliverable: &st
 }
 
 /// A thread whose role only reads, and one in an Isolated VM, save
-/// nothing by any of the three tools: refused before any byte is read,
+/// nothing by any of the four tools: refused before any byte is read,
 /// each in its own words (a reader by the tools it is never let call, a
 /// thread in an Isolated VM by where it runs, a deliverable of its own
 /// project's included).
@@ -477,10 +510,15 @@ async fn a_reader_or_a_thread_in_an_isolated_vm_saves_nothing() {
     w.machine.lock().unwrap().source = binary(4000);
     let kept = w.keep(&binary(3000), "take.bin", "application/octet-stream");
     let deliverable = w.artifact(&kept, "plan.bin");
+    let docs = w.docs.clone();
+    let logo = w.asset(&docs, SVG, "logo.svg");
 
     // Its role only reads: on the suite, in the folder, all the same.
     let (_, reader) = w.in_role("Reader", true).await;
-    refused_by_all_three(&mut w, &reader, &deliverable, &kept, [READS_ONLY_REFUSED, SAVE_READS_ONLY_REFUSED, SAVE_READS_ONLY_REFUSED]).await;
+    refused_by_every_save(&mut w, &reader, &deliverable, &kept, &logo, [READS_ONLY_REFUSED, SAVE_READS_ONLY_REFUSED, SAVE_READS_ONLY_REFUSED, SAVE_READS_ONLY_REFUSED]).await;
+    // It sees the picture it may not save.
+    let seen = w.call(&reader, "wiki_asset_read", json!({ "asset": logo })).await.unwrap();
+    assert_eq!((&seen["id"], &seen["media_type"]), (&json!(logo), &json!("image/svg+xml")), "{seen}");
 
     // In an Isolated VM on a machine that runs them: its project's runs go
     // there.
@@ -510,7 +548,12 @@ async fn a_reader_or_a_thread_in_an_isolated_vm_saves_nothing() {
     let made = w.member.done("deliverable.register", json!({ "project": isolated, "name": "cut.bin", "media_type": "application/octet-stream", "source": { "kind": "artifact", "attachment": kept } }));
     let its_own = made["output"]["deliverable"]["deliverable"].as_str().unwrap().to_owned();
     // Its own, which it may see: refused all the same.
-    refused_by_all_three(&mut w, &in_vm, &its_own, &kept, [IN_VM, IN_VM, IN_VM]).await;
+    let its_logo = w.asset(&isolated, SVG, "cut.svg");
+    refused_by_every_save(&mut w, &in_vm, &its_own, &kept, &its_logo, [IN_VM, IN_VM, IN_VM, IN_VM]).await;
+    // Its project's picture it sees all the same: the hub's to give, no
+    // machine's.
+    let seen = w.call(&in_vm, "wiki_asset_read", json!({ "asset": its_logo })).await.unwrap();
+    assert_eq!(seen["id"], json!(its_logo), "{seen}");
     // Another project's deliverable: the same words, so nothing says
     // whether it exists.
     let why = w.call(&in_vm, "deliverable_save", json!({ "deliverable": deliverable, "to": "plan.bin" })).await.unwrap_err();
@@ -525,7 +568,7 @@ async fn a_reader_or_a_thread_in_an_isolated_vm_saves_nothing() {
 }
 
 /// A thread on a machine whose pill.dev is from before saving files (no
-/// `file_write`) saves nothing there by any of the three tools: refused
+/// `file_write`) saves nothing there by any of the four tools: refused
 /// before anything is asked of it, or of the machine the file is on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_thread_on_a_machine_from_before_saving_files_saves_nothing() {
@@ -533,6 +576,8 @@ async fn a_thread_on_a_machine_from_before_saving_files_saves_nothing() {
     w.machine.lock().unwrap().source = binary(4000);
     let kept = w.keep(&binary(3000), "take.bin", "application/octet-stream");
     let deliverable = w.artifact(&kept, "plan.bin");
+    let docs = w.docs.clone();
+    let logo = w.asset(&docs, SVG, "logo.svg");
     let old: NodeId = IdGen::new().id(T0 + 1);
     w.member.done("node.pair", json!({ "id": old, "name": "the old one", "public_key": pill_hub::keys::digest("old-key") }));
     let address = format!("ws://{}", w.hub.node_address());
@@ -548,7 +593,7 @@ async fn a_thread_on_a_machine_from_before_saving_files_saves_nothing() {
     let place = place_of(&mut w.member, &old);
     let on_old = ThreadId::parse(&w.member.created("thread.create", json!({ "project": w.docs, "title": "Gather on the old one", "folder": FOLDER, "place": place }))).unwrap();
     let old = "this thread's machine runs a pill.dev from before saving files";
-    refused_by_all_three(&mut w, &on_old, &deliverable, &kept, [old, old, old]).await;
+    refused_by_every_save(&mut w, &on_old, &deliverable, &kept, &logo, [old, old, old, old]).await;
     {
         let held = old_machine.lock().unwrap();
         assert_eq!((held.reads.len(), held.stats.len(), held.stages.len(), held.commits.len(), held.aborts), (0, 0, 0, 0, 0), "nothing asked of the old one");
@@ -583,6 +628,175 @@ async fn a_save_that_fails_after_it_is_staged_is_dropped_never_committed() {
     assert_eq!(stages - before.2, 3, "staged a chunk at a time, never held whole");
     assert_eq!((w.aborts(), commits - before.3), (1, 0), "dropped once, never committed");
     assert_eq!(w.saved(&format!("{FOLDER}/plan.bin")), None);
+    w.hub.stop().await;
+}
+
+/// `wiki_asset_save`: a picture its project's wiki keeps, by its id or its
+/// link, a PNG and an SVG alike, saved whole into the thread's folder, the
+/// thread answered with what it is and where, never its bytes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wiki_picture_is_saved_into_the_threads_folder() {
+    let mut w = world("save-wiki-asset").await;
+    let (agent, docs) = (w.agent.clone(), w.docs.clone());
+    let png = noise_png(700, 700);
+    let shot = w.asset(&docs, &png, "shot.png");
+    let saved = w.call(&agent, "wiki_asset_save", json!({ "asset": shot, "to": "shots/shot.png" })).await.unwrap();
+    let path = format!("{FOLDER}/shots/shot.png");
+    assert_eq!(saved, json!({ "asset": shot, "uri": format!("pill-wiki-asset://{shot}"), "filename": "shot.png", "media_type": "image/png", "path": path, "bytes": png.len(), "sha256": sha(&png) }));
+    assert_eq!(w.saved(&path).as_deref(), Some(png.as_slice()));
+    {
+        let held = w.machine.lock().unwrap();
+        assert_eq!(held.stages.len(), png.len().div_ceil(pill_proto::node_files::STAGE_CHUNK_MOST as usize), "at most 1 MiB a chunk");
+        assert!(held.stages.len() > 1 && held.reads.is_empty());
+        match &held.commits.last().unwrap().authority {
+            WriteAuthority::Scoped { roots, thread } => assert_eq!((roots.as_slice(), thread.as_ref()), ([FOLDER.to_owned()].as_slice(), Some(&agent))),
+            other => panic!("the thread's own authority: {other:?}"),
+        }
+    }
+    // An SVG by its link, its project named; by a worker of a role too.
+    let logo = w.asset(&docs, SVG, "logo.svg");
+    let (_, worker) = w.in_role("Designer", false).await;
+    let saved = w.call(&worker, "wiki_asset_save", json!({ "asset": format!("pill-wiki-asset://{logo}"), "project": docs, "to": "logo.svg" })).await.unwrap();
+    assert_eq!((&saved["asset"], &saved["media_type"], &saved["sha256"]), (&json!(logo), &json!("image/svg+xml"), &json!(sha(SVG))), "{saved}");
+    assert_eq!(w.saved(&format!("{FOLDER}/logo.svg")).as_deref(), Some(SVG));
+    // An argument it does not take is its shape's error.
+    let why = w.call(&agent, "wiki_asset_save", json!({ "asset": logo, "to": "x.svg", "max_px": 64 })).await.unwrap_err();
+    assert!(why.contains("max_px"), "{why}");
+    w.hub.stop().await;
+}
+
+/// What a thread may not read of a wiki it may not save, refused before
+/// anything is asked of its machine: another project's picture and a
+/// sealed one's in the very words of one that is not there, their projects
+/// named or not; a contact's wiki; and, for a contact's conversation, any
+/// picture at all, by its tools and past them. `wiki_asset_read` holds each
+/// the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wiki_picture_out_of_reach_is_neither_seen_nor_saved() {
+    let mut w = world("save-wiki-walls").await;
+    let (agent, docs) = (w.agent.clone(), w.docs.clone());
+    let logo = w.asset(&docs, SVG, "logo.svg");
+    let other = w.member.created("project.create", json!({ "name": "Other" }));
+    let client_a = w.member.created("project.create", json!({ "name": "Client A" }));
+    let sealed = w.member.created("compartment.create", json!({ "name": "A", "sealed": true }));
+    w.member.done("project.set_compartment", json!({ "project": client_a, "compartment": sealed }));
+    // The very bytes its own wiki keeps, in each: still not its to read.
+    let theirs = w.asset(&other, SVG, "theirs.svg");
+    let secret = w.asset(&client_a, SVG, "secret.svg");
+    let customer = w.member.created("contact.add", json!({ "name": "A customer" }));
+    let nowhere = format!("was_{}", "0".repeat(26));
+    let (before, aborts) = (w.orders(), w.aborts());
+    for tool in ["wiki_asset_read", "wiki_asset_save"] {
+        let args = |asset: &str, named: Option<(&str, &str)>| {
+            let mut args = json!({ "asset": asset });
+            if tool == "wiki_asset_save" {
+                args["to"] = json!("out.svg");
+            }
+            if let Some((key, id)) = named {
+                args[key] = json!(id);
+            }
+            args
+        };
+        let none = w.call(&agent, tool, args(&nowhere, None)).await.unwrap_err().replace(&nowhere, "<asset>");
+        assert!(none.contains("keeps no asset"), "{tool}: {none}");
+        for asset in [&theirs, &secret] {
+            let why = w.call(&agent, tool, args(asset, None)).await.unwrap_err();
+            assert_eq!(why.replace(asset.as_str(), "<asset>"), none, "{tool}: as one not there");
+        }
+        for (asset, project) in [(&theirs, &other), (&secret, &client_a)] {
+            assert!(w.call(&agent, tool, args(asset, Some(("project", project.as_str())))).await.is_err(), "{tool}: another project's wiki named");
+        }
+        assert!(w.call(&agent, tool, args(&logo, Some(("contact", customer.as_str())))).await.is_err(), "{tool}: a contact's wiki named");
+    }
+
+    // A contact's conversation in the project, held by the Assistant (tagged)
+    // or only opened by their channel (untagged): refused as one by its
+    // tools, and past their list by what each does itself, its project's
+    // picture and the contact's own alike.
+    let made = w.member.done("wiki.asset_upload", json!({ "contact": customer, "data_base64": pill_hub::pictures::base64_encode(SVG), "filename": "hers.svg" }));
+    let hers = made["output"]["id"].as_str().unwrap().to_owned();
+    let suite = w.suite();
+    for tagged in [true, false] {
+        let chat = w.member.created("thread.create", json!({ "project": docs, "title": "Customer chat", "folder": FOLDER, "place": suite }));
+        let key = chat.clone();
+        let mut row = w.hub.record.read(move |store| store.find::<pill_proto::Thread>(&key)).await.unwrap().unwrap();
+        row.origin = pill_proto::ThreadOrigin::Channel { channel: "WhatsApp".into(), contact: customer.parse().unwrap() };
+        if tagged {
+            row.assistant = Some(serde_json::from_value(json!({ "session_context": "message_assistant", "contact_id": customer, "contact_name": "A customer", "contact_tier": "trusted", "line": "WhatsApp" })).unwrap());
+        }
+        let raw = rusqlite::Connection::open(w.hub.config.record_path()).unwrap();
+        raw.busy_timeout(Duration::from_secs(10)).unwrap();
+        raw.execute("UPDATE r_thread SET body = ?2 WHERE id = ?1", rusqlite::params![chat, serde_json::to_string(&row).unwrap()]).unwrap();
+        let chat = ThreadId::parse(&chat).unwrap();
+        let actor = pill_proto::Actor::Thread { thread: chat.clone() };
+        // The record itself would give it the contact's picture: only the
+        // check of whose conversation it is stands between.
+        let (who, asked) = (actor.clone(), pill_proto::WikiAssetReadArgs { asset: hers.clone(), ..Default::default() });
+        let given = w.hub.record.read(move |store| store.wiki_asset(&who, &asked)).await.expect("the contact's own picture, by the record alone");
+        assert_eq!(given.id.as_str(), hers);
+        for (asset, named) in [(&hers, None), (&hers, Some(("contact", &customer))), (&logo, None), (&logo, Some(("project", &docs)))] {
+            let mut read = json!({ "asset": asset });
+            if let Some((key, id)) = named {
+                read[key] = json!(id);
+            }
+            let mut save = read.clone();
+            save["to"] = json!("out.svg");
+            assert!(w.call(&chat, "wiki_asset_read", read.clone()).await.is_err(), "tagged {tagged}: {read}");
+            assert!(w.call(&chat, "wiki_asset_save", save.clone()).await.is_err(), "tagged {tagged}: {save}");
+            let (_, why, _) = Box::pin(pill_hub::file_save::call(&w.hub.way, &chat, "wiki_asset_save", &save)).await;
+            assert_eq!(why.as_deref(), Some("`wiki.asset_save` is refused to a contact's conversation"), "tagged {tagged}: {save}");
+            let with = pill_hub::registry::ReadWith { now: T0, transcripts: None, past: None, places: None, way: Some(w.hub.way.as_ref()), stores: None, decider: None, outbox: None };
+            let why = Box::pin(pill_hub::board::read(&w.hub.record, &with, &actor, "wiki.asset_read", read.clone())).await.unwrap_err();
+            assert_eq!(why, "`wiki.asset_read` is refused to a contact's conversation", "tagged {tagged}: {read}");
+        }
+        // Nor any other save into its folder: a machine's file, which no
+        // such check comes before, is refused by where it would land.
+        let node = w.node.clone();
+        let (_, why, _) = Box::pin(pill_hub::file_save::call(&w.hub.way, &chat, "files_save_from_node", &json!({ "node": node, "path": SOURCE, "to": "take.bin" }))).await;
+        assert_eq!(why.as_deref(), Some("this conversation saves no files"), "tagged {tagged}");
+    }
+    assert_eq!((w.orders(), w.aborts()), (before, aborts), "nothing read, asked, staged, committed or dropped");
+    w.hub.stop().await;
+}
+
+/// A wiki's picture whose file changed on the hub's disk is no longer
+/// kept: other bytes of the same kind, one grown past the largest picture
+/// kept, another kind's or none are neither shown (never as the picture the
+/// record names) nor saved, and nothing is staged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wiki_picture_changed_on_disk_is_neither_shown_nor_saved() {
+    let mut w = world("save-wiki-corrupt").await;
+    let (agent, docs) = (w.agent.clone(), w.docs.clone());
+    let png = noise_png(700, 700);
+    let shot = w.asset(&docs, &png, "shot.png");
+    let file = w.asset_file(&png);
+    let mut other = png.clone();
+    let last = other.len() - 20;
+    other[last] ^= 0xff;
+    let mut grown = png.clone();
+    grown.resize(pill_proto::WIKI_ASSET_RASTER_MOST as usize + 1, 0);
+    let (before, aborts) = (w.orders(), w.aborts());
+    let not_kept = format!("the picture of `{shot}` is no longer kept");
+    for changed in [Some(other.as_slice()), Some(&grown), Some(b"<html>not a picture</html>"), None] {
+        match changed {
+            Some(bytes) => std::fs::write(&file, bytes).unwrap(),
+            None => std::fs::remove_file(&file).unwrap(),
+        }
+        let size = changed.map(<[u8]>::len);
+        for (tool, args) in [
+            ("wiki_asset_save", json!({ "asset": shot, "to": "shot.png" })),
+            ("wiki_asset_read", json!({ "asset": shot })),
+            ("wiki_asset_read", json!({ "asset": shot, "max_px": 64 })),
+        ] {
+            assert_eq!(w.call(&agent, tool, args).await.unwrap_err(), not_kept, "{tool}, {size:?} bytes");
+        }
+    }
+    let after = w.orders();
+    assert_eq!((after.0, after.2, after.3, w.aborts()), (before.0, before.2, before.3, aborts), "nothing read, staged, committed or dropped");
+    assert_eq!(w.saved(&format!("{FOLDER}/shot.png")), None);
+    // As it was kept: saved again.
+    std::fs::write(&file, &png).unwrap();
+    assert_eq!(w.call(&agent, "wiki_asset_save", json!({ "asset": shot, "to": "shot.png" })).await.unwrap()["sha256"], json!(sha(&png)));
     w.hub.stop().await;
 }
 
@@ -785,6 +999,69 @@ async fn pictures_beside_the_text(name: &str, full: bool) {
     assert!(got.images.is_empty(), "a node from before: {got:?}");
     let text: Value = serde_json::from_str(&got.content).unwrap();
     assert_eq!((&text["bytes_b64"], &text["kind"]), (&json!(b64), &json!("image")), "{text}");
+
+    // Its project's wiki's pictures, seen by a thread that only reads too.
+    let png = noise_png(300, 200);
+    let shot = asset_in(&mut member, &project, &png, "shot.png");
+    let run = |args: Value| if full { ("wiki_asset_read", args) } else { ("tool_run", json!({ "name": "wiki_asset_read", "args": args })) };
+    let sent = |got: &ToolResult| -> (Value, Vec<u8>) {
+        assert_eq!(got.error, None, "{got:?}");
+        assert_eq!(got.images.len(), 1, "{}", got.content);
+        let text: Value = serde_json::from_str(&got.content).unwrap();
+        assert!(text.get("bytes_b64").is_none(), "{text}");
+        assert_eq!(text["media_type"], got.images[0].media_type.as_str());
+        (text, pill_hub::pictures::base64_decode(&got.images[0].data).unwrap())
+    };
+    for (n, thread) in [("w1", &on_new), ("w2", &reader)] {
+        // Whole, as kept; and the same with a `max_px` it is within.
+        for (k, args) in [json!({ "asset": shot }), json!({ "asset": format!("pill-wiki-asset://{shot}"), "max_px": 300 })].into_iter().enumerate() {
+            let (tool, args) = run(args);
+            let (text, bytes) = sent(&tool_call(&mut new_node, &format!("{n}-whole-{k}"), thread, tool, args).await);
+            assert_eq!(bytes, png);
+            assert_eq!((&text["id"], &text["size"], &text["sha256"], &text["immutable"]), (&json!(shot), &json!(png.len()), &json!(sha(&png)), &json!(true)), "{text}");
+            assert!(text.get("thumbnail").is_none() && text.get("width").is_none(), "{text}");
+        }
+        // Made smaller: whole by default, or a square cut from its middle;
+        // a size out of bounds held to them. Nothing said of the kept
+        // file's bytes.
+        for (k, (asked, size)) in [
+            (json!({ "max_px": 64 }), (64, 43)),
+            (json!({ "max_px": 64, "fit": "contain" }), (64, 43)),
+            (json!({ "max_px": 64, "fit": "cover" }), (64, 64)),
+            (json!({ "max_px": 1 }), (16, 11)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut args = asked.clone();
+            args["asset"] = json!(shot);
+            let (tool, args) = run(args);
+            let (text, bytes) = sent(&tool_call(&mut new_node, &format!("{n}-small-{k}"), thread, tool, args).await);
+            let small = resvg::tiny_skia::Pixmap::decode_png(&bytes).unwrap();
+            assert_eq!((small.width(), small.height()), size, "{asked}");
+            assert_eq!((&text["thumbnail"], &text["size"], &text["width"], &text["height"]), (&json!(true), &json!(bytes.len()), &json!(size.0), &json!(size.1)), "{asked}: {text}");
+            assert!(text.get("immutable").is_none() && text.get("sha256").is_none(), "{asked}: {text}");
+        }
+    }
+    // One not a PNG is as kept whatever `max_px`; an SVG is never an image
+    // block, its bytes in the text.
+    let jpeg = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00 a jpeg";
+    let photo = asset_in(&mut member, &project, jpeg, "photo.jpg");
+    let (tool, args) = run(json!({ "asset": photo, "max_px": 16 }));
+    let (text, bytes) = sent(&tool_call(&mut new_node, "w3", &reader, tool, args).await);
+    assert_eq!((bytes.as_slice(), &text["immutable"]), (jpeg.as_slice(), &json!(true)), "{text}");
+    let logo = asset_in(&mut member, &project, SVG, "logo.svg");
+    let (tool, args) = run(json!({ "asset": logo, "max_px": 16 }));
+    let got = tool_call(&mut new_node, "w4", &reader, tool, args).await;
+    assert!(got.error.is_none() && got.images.is_empty(), "{got:?}");
+    let text: Value = serde_json::from_str(&got.content).unwrap();
+    assert_eq!((&text["media_type"], &text["bytes_b64"], &text["immutable"]), (&json!("image/svg+xml"), &json!(pill_hub::pictures::base64_encode(SVG)), &json!(true)), "{text}");
+    // A node from before: the bytes in the text as ever.
+    let (tool, args) = run(json!({ "asset": shot }));
+    let got = tool_call(&mut old_node, "w5", &on_old, tool, args).await;
+    assert!(got.error.is_none() && got.images.is_empty(), "{got:?}");
+    let text: Value = serde_json::from_str(&got.content).unwrap();
+    assert_eq!(text["bytes_b64"], json!(pill_hub::pictures::base64_encode(&png)));
     hub.stop().await;
 }
 

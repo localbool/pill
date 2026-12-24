@@ -805,6 +805,9 @@ fn a_worker_is_offered_its_tier_within_its_budget() {
     // 214 since Track 1A's `thread_rewind_preview` (what rewinding a thread
     // would do, changing nothing, beside `thread_changes`; deferred, never
     // core) is a worker's too.
+    // Measured 212 once Integration Routing's two left; 214 again since a
+    // wiki picture is seen and saved (`wiki_asset_read`, `wiki_asset_save`;
+    // deferred, never core, the save held from a reader).
     assert!(worker.len() <= 214, "{} worker tools", worker.len());
     assert!(WORKER_TOOLS.contains(&"project_check_in_state") && worker_names_of(&worker).contains("project_check_in_state"));
     for caller in [AssistantCaller::Worker { drafts_outward: false }, AssistantCaller::Worker { drafts_outward: true }] {
@@ -1304,8 +1307,17 @@ mod ceilings {
     // `WORKER_TOOLS` and `thread_rewind` to the Hive, home and owner
     // (deferred, never core): worker 212, writer 219, Hive 342, home 541,
     // owner 584. No byte ceiling is raised for them.
+    // A wiki picture seen and saved (itm_01MAMHCKM533JTZDH0MY091267):
+    // `wiki_asset_read` joins the worker, writer and Hive through
+    // `WORKER_TOOLS` (off `HIVE_EXCLUDED`; home and owner had it), and
+    // `wiki_asset_save` every tier (both deferred, never core): +2 worker
+    // (214), writer (221) and Hive, +1 home and owner. Measured as sent,
+    // over main `5061e0b8`: worker 223_284 B, writer 230_133, Hive 380_540,
+    // home 548_975, owner 593_116 (they add about 2.1 KB to a worker, a
+    // writer and the Hive, 1.4 KB to home and owner). No byte ceiling is
+    // raised.
     pub const WORKER_BYTES: usize = 226_500;
-    pub const WRITER_TOOLS: usize = 219;
+    pub const WRITER_TOOLS: usize = 221;
     pub const WRITER_BYTES: usize = 233_500;
     // `thread_set_auto_settle` (+1 through the Hive's `thread_` prefix; never
     // a worker's or a writer's; deferred, never core, under 1 KB as sent).
@@ -1350,7 +1362,8 @@ mod ceilings {
     // With Track 1A's two (see the worker's note): Hive 342.
     // `thread_set_prompt_cache_ttl` (+1 through the Hive's `thread_`
     // prefix; deferred, never core): Hive 343, within main's byte ceiling.
-    pub const HIVE_TOOLS: usize = 343;
+    // With a wiki picture seen and saved (+2, see the worker's note): Hive 345.
+    pub const HIVE_TOOLS: usize = 345;
     pub const HIVE_BYTES: usize = 383_500;
     // Deliverable Layer DL-1C (+15 to home and owner), Wave A3 (+4 to every
     // tier), DL-3A (+4 to home and owner), Sidebar Pages S2 (+1 to every
@@ -1488,9 +1501,10 @@ mod ceilings {
     // `thread_set_prompt_cache_ttl` and `workspace_set_idle_compact` (+2,
     // opt-in 1h prompt cache and pre-expiry idle compaction; deferred):
     // home 543, owner 586, within main's byte ceilings.
-    pub const HOME_TOOLS: usize = 543;
+    // + `wiki_asset_save` (+1, see the worker's note): home 544, owner 587.
+    pub const HOME_TOOLS: usize = 544;
     pub const HOME_BYTES: usize = 553_000;
-    pub const OWNER_TOOLS: usize = 586;
+    pub const OWNER_TOOLS: usize = 587;
     pub const OWNER_BYTES: usize = 598_000;
 }
 

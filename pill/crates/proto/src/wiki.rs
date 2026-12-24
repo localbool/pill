@@ -2326,6 +2326,14 @@ pub struct WikiAssetReadArgs {
     pub contact: Option<ContactId>,
     /// Its id or `pill-wiki-asset://` link.
     pub asset: String,
+    /// A PNG thumbnail at most this many pixels a side (16 to 2048), for a
+    /// larger PNG; anything else as kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_px: Option<u32>,
+    /// How a thumbnail fits `max_px`: `contain` (default) whole, `cover` a
+    /// square cut from its middle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fit: Option<crate::visual::PictureFit>,
 }
 
 fn yes() -> bool {
@@ -4033,6 +4041,26 @@ After the fence [[old/slug]].";
         assert_eq!(wiki_relink(&hostile, &moved), None);
         let took = started.elapsed();
         assert!(took < LINEAR_SCAN_BUDGET, "relinking took {took:?}, over {LINEAR_SCAN_BUDGET:?}");
+    }
+
+    /// `wiki.asset_read` asks for a picture as kept unless `max_px` is
+    /// said: left out, neither it nor `fit` is sent, so an app and a hub
+    /// from before read each other as ever; `fit` is `attachment.picture`'s.
+    #[test]
+    fn a_wiki_asset_read_asks_for_a_thumbnail_only_when_told_to() {
+        use crate::visual::PictureFit;
+        let plain: WikiAssetReadArgs = serde_json::from_value(serde_json::json!({ "asset": "was_1" })).unwrap();
+        assert_eq!((plain.max_px, plain.fit), (None, None));
+        assert_eq!(serde_json::to_value(&plain).unwrap(), serde_json::json!({ "asset": "was_1" }));
+        for (said, fit) in [("contain", PictureFit::Contain), ("cover", PictureFit::Cover)] {
+            let args = serde_json::json!({ "asset": "was_1", "max_px": 96, "fit": said });
+            let small: WikiAssetReadArgs = serde_json::from_value(args.clone()).unwrap();
+            assert_eq!((small.max_px, small.fit), (Some(96), Some(fit)));
+            assert_eq!(serde_json::to_value(&small).unwrap(), args);
+        }
+        for bad in [serde_json::json!({ "asset": "was_1", "max_px": -1 }), serde_json::json!({ "asset": "was_1", "fit": "stretch" }), serde_json::json!({ "max_px": 96 })] {
+            assert!(serde_json::from_value::<WikiAssetReadArgs>(bad.clone()).is_err(), "{bad}");
+        }
     }
 
     #[test]

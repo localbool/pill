@@ -44,7 +44,7 @@ fn listed(w: &World, who: &Actor, project: Option<&ProjectId>) -> Result<Vec<Str
 }
 
 fn meta(w: &World, who: &Actor, project: Option<&ProjectId>, asset: &str) -> Result<WikiAsset, String> {
-    w.store.wiki_asset(who, &WikiAssetReadArgs { contact: None, project: project.cloned(), asset: asset.into() }).map_err(|e| e.to_string())
+    w.store.wiki_asset(who, &WikiAssetReadArgs { project: project.cloned(), asset: asset.into(), ..Default::default() }).map_err(|e| e.to_string())
 }
 
 #[test]
