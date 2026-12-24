@@ -123,8 +123,8 @@ test("the Connected table: one table of built-ins, plugins and custom connection
   // Built-ins, the member's plugins and the custom connections from before, in one list, faults first.
   // The Git accounts from before Wave B that no profile took over follow them, every forge's (P2-7): a failing one is
   // shown, so the sidebar's count of it has a row here.
-  // One whose integration has left the catalog comes after them all.
-  assert.match(area, /\[\.\.\.built, \.\.\.own, \.\.\.legacy, \.\.\.accounts, \.\.\.removed\]/);
+  // One held back from the catalog, then one whose integration has left it, come after them all.
+  assert.match(area, /\[\.\.\.built, \.\.\.own, \.\.\.legacy, \.\.\.accounts, \.\.\.unlisted, \.\.\.removed\]/);
   assert.ok(area.includes('path: ["git", str(g.id)]'), "a Git account's row opens its page");
   // No way to add a Git account here: the built-in GitHub and GitLab integrations are in the catalog.
   assert.ok(!area.includes('open(["git", "add"])') && !area.includes("Add a Git account"), "no Add a Git account");
@@ -669,13 +669,80 @@ test("what stops with a retired integration is found by its ids, never its name:
   const Access = await loadTsx("settings/integrations/AccessSheet", { "./catalog": C, "../../ui": { str } });
   const Detail = await loadTsx("settings/integrations/Detail", { "./catalog": C, "../../ui": { str }, "./AccessSheet": Access });
   const Area = await loadTsx("settings/integrations/Area", { "./catalog": C, "../../ui": { str }, "./AccessSheet": Access, "./Detail": Detail });
-  const routine = (name, event) => ({ id: name, name, when: { kind: "on", event }, scope: { kind: "workspace" } });
-  const routines = [routine("File signed contracts", "integration.docusign.envelope.completed"), routine("Balance the budget", "integration.dev.pill.actual-budget.sync.finished"), routine("Review PRs", "integration.github.prs.opened")];
+  const routine = (name, integration_id, trigger_id) => ({ id: name, name, when: { kind: "integration_trigger", integration_id, profile_id: "work", trigger_id }, scope: { kind: "workspace" } });
+  const routines = [
+    routine("File signed contracts", "docusign", "envelope.completed"),
+    routine("Balance the budget", "dev.pill.actual-budget", "sync.finished"),
+    routine("Review PRs", "github", "prs.opened"),
+    routine("Triage new issues", "linear", "issues.created"),
+    // The form no hub takes (`integration.<id>.<trigger>` is no event the record keeps): nothing it could set off.
+    { id: "old", name: "Never made", when: { kind: "on", event: "integration.docusign.envelope.completed" }, scope: { kind: "workspace" } },
+  ];
   const stops = (integration_id) => Area.removedStops({ id: "k", integration_id }, [], [], [], routines).find((g) => g.name === "Routines").items;
   assert.deepEqual(stops("docusign"), ["File signed contracts"]);
   assert.deepEqual(stops("dev.pill.docusign"), ["File signed contracts"]);
   assert.deepEqual(stops("dev.pill.actual-budget"), ["Balance the budget"]);
+  assert.deepEqual(stops("actual-budget"), ["Balance the budget"], "either id names it");
+  // One held back is asked about by the same confirm.
+  assert.deepEqual([stops("linear"), stops("dev.pill.linear")], [["Triage new issues"], ["Triage new issues"]]);
   assert.match(area, /groups: removedStops\(k, ps, places\(\), rows\.policies\(\), props\.routines\)/);
+});
+
+test("a connection made before its built-in was held back is listed Unlisted, by its own name and icon, with its Disconnect; none is without one", () => {
+  const conns = [
+    { id: "k1", integration_id: "github", default_node_id: "nod_a" },
+    { id: "k2", integration_id: "linear", default_node_id: "nod_a" },
+    { id: "k3", integration_id: "dev.pill.google-search-console" },
+    // Retired, a plugin's, and a custom one that only shares a held-back id.
+    { id: "k4", integration_id: "docusign" },
+    { id: "k5", integration_id: "com.example.weather", tier: "custom" },
+    { id: "k6", integration_id: "supabase", tier: "custom" },
+  ];
+  assert.deepEqual(C.unlistedOf([]), [], "nothing connected, nothing listed");
+  assert.deepEqual(C.unlistedOf(conns).map(({ k, e }) => [k.id, e.id]), [["k2", "linear"], ["k3", "google-search-console"]]);
+  // Never two rows for one connection: not a built-in's, and not a retired one's.
+  assert.deepEqual(AREA.builtInStates(CAT, conns, [], studio, 0).map((x) => x.k.id), ["k1"]);
+  assert.deepEqual(C.removedOf(conns, C.shippedIds(BUNDLED_MANIFESTS)).map((k) => k.id), ["k4"]);
+
+  const profiles = [{ id: "p1", integration_id: "linear", name: "Work", slug: "work", auth_state: "expired" }, { id: "p2", integration_id: "github", name: "Home", slug: "home", auth_state: "ok" }];
+  const routine = (id, trigger_id) => ({ id, name: id, when: { kind: "integration_trigger", integration_id: "linear", profile_id: "work", trigger_id }, scope: { kind: "workspace" } });
+  const [linear, gsc] = C.unlistedOf(conns);
+  const state = { word: "Unlisted", fault: false, why: "", notYet: true };
+  // It still runs, so where it does is said; no page, whatever its sign-in's state no fault.
+  assert.deepEqual(AREA.unlistedRow(linear, profiles, studio, [routine("r1", "issues.created"), routine("r2", "issues.created")]), { key: "gone:k2", name: "Linear", icon: { id: "linear" }, profiles: "Work", on: "Mac Studio", triggers: linear.e.triggers[0].name, state, path: [], removed: conns[1] });
+  assert.deepEqual([C.settingsPathOf(linear.e), AREA.unlistedRow(gsc, profiles, studio, []).name], [[], "Google Search Console"]);
+  // Listed, never counted as connected, and nothing that waits.
+  assert.deepEqual(IR.integrationsWaiting([], [], [...builtIns(true).filter(C.readyHealth), state]), { waits: 0, says: "1 of 2 connected" });
+  assert.match(area, /\.\.\.unlistedOf\(r\.connections\(\)\)\.map\(\(\) => UNLISTED\)/);
+  // Its icon is drawn from its id wherever its row is: the table, a search's result, the phone.
+  assert.equal((area.match(/<IntegrationIcon id=\{(?:r\(\)|props\.row)\.icon\.id\}/g) ?? []).length, 4);
+  // Its confirm asks by the same name, and says neither that it is retired nor that it left the catalog.
+  assert.deepEqual(["linear", "dev.pill.google-search-console", "docusign", "papis"].map(C.pagelessName), ["Linear", "Google Search Console", "Docusign", "papis"]);
+  assert.match(area, /name: pagelessName\(k\.integration_id\), lead: removedLead\(ps, machines\(\)\)/);
+  assert.equal(C.removedLead([profiles[0]], studio), "The Work sign-in is removed.");
+});
+
+test("the triggers a connection's routines use, each once, by either id", () => {
+  const github = C.entryOf(CAT, "github");
+  const on = (integration_id, trigger_id) => ({ when: { kind: "integration_trigger", integration_id, profile_id: "work", trigger_id } });
+  assert.deepEqual(AREA.triggersUsed([on("github", "prs.opened"), on("dev.pill.github", "issues.created"), on("github", "prs.opened"), on("gitlab", "prs.opened")], github), ["prs.opened", "issues.created"]);
+  // Two routines on one trigger are one trigger, said by its name.
+  assert.equal(C.triggersSay(github, AREA.triggersUsed([on("github", "prs.opened"), on("github", "prs.opened")], github)), "Pull request opened");
+  // Nothing else is one: another kind, a row with no `when`, one half read.
+  for (const r of [{}, { when: null }, { when: { kind: "every", interval: 1 } }, { when: { kind: "on", event: "integration.github.prs.opened" } }, { when: { kind: "integration_trigger", integration_id: "github" } }]) assert.equal(C.triggerIn(r, github), undefined, JSON.stringify(r));
+  // A plugin goes by its whole id.
+  assert.equal(C.triggerIn(on("com.example.desk", "deploys.failed"), { id: "com.example.desk", manifestId: "com.example.desk" }), "deploys.failed");
+});
+
+test("the search finds a held-back connection by its name, its other names and its id, once it is connected", () => {
+  const linear = C.findableRemoved("gone:k2", { integration_id: "linear" });
+  const found = (items, q) => C.search(items, q).map((f) => f.key);
+  for (const q of ["Linear", "linear", "lin"]) {
+    assert.ok(found([...CAT.map(C.findableEntry), linear], q).includes("gone:k2"), q);
+    assert.ok(!found(CAT.map(C.findableEntry), q).some((k) => k === "linear" || k.startsWith("gone:")), q);
+  }
+  assert.equal(C.findableRemoved("g", { integration_id: "dev.pill.google-search-console" }).name, "Google Search Console");
+  assert.match(area, /\.\.\.removed\(\)\.map\(\(r\) => findableRemoved\(r\.key, r\.removed!\)\)/, "only what has a connection's row");
 });
 
 test("the search finds a retired connection by its name and by the id it is kept under", () => {

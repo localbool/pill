@@ -34,7 +34,7 @@ import { gitLabel, gitRows } from "../Git";
 import { plainWords } from "../../shell/refusals";
 import { browserIdOf, browserOnline, connectionOf, disconnectAll, hostBlocked, hostConnected, integrationRows, lastTested, leftSays, nodeCapabilities, noteTested, pairPoll, pairStep, profilesOf, sandboxesIntegrations, secretLeaseLock, setAutoReauth, testProfiles, triggerRuntime, updateConnection, useCatalog, useMachines, useRules } from "./api";
 import type { HostBlocked } from "./api";
-import { AUTH_STATE_WORD, EACH_MACHINE as EACH, VAULT_LOCKED, VAULT_OPEN, isGitForge, isLeaseVault, vaultAtRest, accessSays, authStateOf, authTone, autoReauthEligible, autoReauthState, cap, checkedAt, checkedSays, count, eachMachine, eligible, entryOf, failingProfile, health, healthError, healthErrorDetails, howSays, hubIn, hubName, levelWord, licenseSays, machineIn, machineName, needs, policyFor, profileMachine, profilesSay, said, serverHost, signsInWith, vaultOpenUntil, vendorOf, versionSays } from "./catalog";
+import { AUTH_STATE_WORD, EACH_MACHINE as EACH, VAULT_LOCKED, VAULT_OPEN, isGitForge, isLeaseVault, vaultAtRest, accessSays, authStateOf, authTone, autoReauthEligible, autoReauthState, cap, checkedAt, checkedSays, count, eachMachine, eligible, entryOf, failingProfile, health, healthError, healthErrorDetails, howSays, hubIn, hubName, levelWord, licenseSays, machineIn, machineName, needs, policyFor, profileMachine, profilesSay, said, serverHost, signsInWith, triggerIn, vaultOpenUntil, vendorOf, versionSays } from "./catalog";
 import type { ConnectionRow, Entry, Health, Machine, ProfileRow, Trigger } from "./types";
 import { openSetup } from "./launch";
 import { Apart, ErrorDetailsRow, IntegrationIcon, ToolSays } from "./parts";
@@ -305,19 +305,14 @@ export function StopsRows(props: { groups: ReadonlyArray<{ name: string; items: 
 
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 
-/** The routines one of its triggers wakes, read off the routine rows (`when: { kind: "on", event: "integration.<id>.<trigger>" }`). */
+/** The routines one of its triggers wakes (`triggerIn`), each with that trigger and its place. */
 export function wakesOf(routines: readonly Row[], e: Pick<Entry, "id" | "manifestId" | "triggers">): Array<{ routine: Row; trigger: Trigger | undefined; place: string }> {
-  const heads = [`integration.${e.id}.`, `integration.${e.manifestId}.`];
-  const out: Array<{ routine: Row; trigger: Trigger | undefined; place: string }> = [];
-  for (const r of routines) {
-    const w = obj(r.when);
-    const ev = str(w.event);
-    const head = w.kind === "on" ? heads.find((h) => ev.startsWith(h)) : undefined;
-    if (!head) continue;
+  return routines.flatMap((r) => {
+    const id = triggerIn(r, e);
+    if (id === undefined) return [];
     const scope = obj(r.scope);
-    out.push({ routine: r, trigger: e.triggers.find((t) => t.id === ev.slice(head.length)), place: scope.kind === "project" ? str(scope.project) : "home" });
-  }
-  return out;
+    return [{ routine: r, trigger: e.triggers.find((t) => t.id === id), place: scope.kind === "project" ? str(scope.project) : "home" }];
+  });
 }
 
 /** The routines that read one integration, kept current. */
@@ -563,7 +558,8 @@ function Connected(props: { entry: Entry; k: ConnectionRow; go: GoTo }): JSX.Ele
               )}
             </For>
           </LRows>
-          <Show when={!triggerRuntime()}>
+          {/* Never beside a routine one of them already wakes (What they wake, just below): an agent can make one. */}
+          <Show when={!triggerRuntime() && !wakes().length}>
             <p class="um-int-say um-int-after">{`Pill cannot start routines from ${e().name}'s triggers yet.`}</p>
           </Show>
         </LSection>

@@ -267,6 +267,17 @@ export function namedEntry(cat: readonly Entry[], id: string | undefined): Entry
   }
   return heldBack.get(id);
 }
+/**
+ * The state of a connection whose built-in is held back from the catalog (`hidden`), made before it was: it still runs,
+ * with nothing to fix here, and is never counted as connected.
+ */
+export const UNLISTED: Health = { word: "Unlisted", fault: false, why: "", notYet: true };
+/** The connections made before their built-in was held back, each with its entry: it has no page, so its row disconnects it. */
+export const unlistedOf = (connections: readonly ConnectionRow[]): Array<{ k: ConnectionRow; e: Entry }> =>
+  connections.flatMap((k) => {
+    const e = k.tier !== "custom" && hidden(k.integration_id) ? namedEntry([], k.integration_id) : undefined;
+    return e ? [{ k, e }] : [];
+  });
 /** Every id the manifests of these lists go by: each one's catalog id and its own. */
 export const shippedIds = (...lists: ReadonlyArray<ReadonlyArray<Pick<RawManifest, "id" | "folder">>>): ReadonlySet<string> => new Set(lists.flatMap((l) => l.flatMap((m) => [m.id, catalogId(m)])));
 /** The state of a connection whose integration no catalog ships any more: nothing to fix, and never counted as connected. */
@@ -278,6 +289,8 @@ export const retiredName = (integration: string): string => {
   const id = catalogId({ id: integration });
   return RETIRED_NAMES.get(id) ?? id.split(/[-_]+/).filter(Boolean).map(cap).join(" ");
 };
+/** The name of a connection with no page: its entry's where it is only held back, else its retired one's. */
+export const pagelessName = (integration: string): string => namedEntry([], integration)?.name ?? retiredName(integration);
 /**
  * The connections whose built-in integration is gone from the catalog (`shipped`: the ids of every manifest the app
  * and the hub have; undefined until the hub has said, when none is called gone). Not one that ships and is only not
@@ -422,10 +435,11 @@ export const findableEntry = (e: Entry): Findable => ({
   others: others(e),
 });
 
-/** A retired connection, by its name and the id the record keeps it under. */
+/** A connection with no page (retired, or held back), by its name, its other names and the id the record keeps it under. */
 export const findableRemoved = (key: string, k: Pick<ConnectionRow, "integration_id">): Findable => {
-  const name = retiredName(k.integration_id);
-  return { key, name, line: "", home: "", near: "", others: [k.integration_id].filter((n) => n.toLowerCase() !== name.toLowerCase()) };
+  const e = namedEntry([], k.integration_id);
+  const name = pagelessName(k.integration_id);
+  return { key, name, line: "", home: "", near: "", others: [...new Set([...(e ? others(e) : []), k.integration_id])].filter((n) => n.toLowerCase() !== name.toLowerCase()) };
 };
 
 export const findablePlugin = (p: PluginRow): Findable => ({
@@ -930,6 +944,18 @@ export const profilesSay = (profiles: readonly ProfileRow[]): string => said(pro
 
 /** How a trigger is watched: "Live", or "Checked every 30 seconds". Never an inbound address. */
 export const howSays = (t: Trigger): string => (t.how === "stream" ? "Live" : `Checked every ${t.every ?? 30} seconds`);
+
+/**
+ * The trigger of `e` that sets a routine off, by its id: the routine's `when`, as the record keeps it (`{ kind:
+ * "integration_trigger", integration_id, profile_id, trigger_id }`). It names an integration by its catalog id or its
+ * manifest's. Undefined for any other routine.
+ */
+export function triggerIn(routine: { when?: unknown }, e: Pick<Entry, "id" | "manifestId">): string | undefined {
+  const w = (routine.when ?? {}) as { kind?: unknown; integration_id?: unknown; trigger_id?: unknown };
+  if (w.kind !== "integration_trigger" || typeof w.integration_id !== "string" || typeof w.trigger_id !== "string") return undefined;
+  const id = catalogId({ id: w.integration_id });
+  return id === e.id || id === catalogId({ id: e.manifestId }) ? w.trigger_id : undefined;
+}
 
 /** The triggers in use, as a table's cell says them: the one's name, or how many. */
 export function triggersSay(e: Entry, used: readonly string[]): string {

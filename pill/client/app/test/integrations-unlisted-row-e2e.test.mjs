@@ -1,0 +1,97 @@
+// Settings → Integrations on a real hub: a connection made before its built-in was held back from the catalog. It still
+// runs, so the Connected tab lists it Unlisted, by its own name and icon, and disconnects it from its row; nothing
+// offers it anywhere else, before or after. And each confirm, its own and a shipped built-in's, names the routines the
+// integration's triggers set off, as the hub keeps them (`when: { kind: "integration_trigger" }`).
+//
+//   CHROME=… node --test test/integrations-unlisted-row-e2e.test.mjs    (needs pill/target/release/pill-hub and the stand-ins)
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { openApp } from "./browser.mjs";
+import { HUB, WOKEN, offerSentry, rows, seedUnlisted } from "./integrations-unlisted-seed.mjs";
+
+const STAND_IN = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/examples/stand_in_node");
+const J = JSON.stringify;
+const why = !process.env.CHROME ? "CHROME is not set" : !existsSync(HUB) || !existsSync(STAND_IN) ? "no release pill-hub and stand-in node (npm -C ../sync run stand-in)" : "";
+
+const LIST = `[...document.querySelectorAll('.um-int-conn tbody tr, .um-int-conn-rows > li')]`;
+const BTN = `document.querySelector('button[aria-label="Disconnect Sentry"]')`;
+const ROW = `${BTN}?.closest('tr, li')`;
+const DIALOG = `document.querySelector('[role="alertdialog"]')`;
+const inDialog = (word) => `[...${DIALOG}.querySelectorAll('button')].find((b) => b.textContent.trim() === ${J(word)})`;
+/** The names under one kind of what stops, and how many it says there are. */
+const stops = (kind) => `(() => { const r = [...${DIALOG}.querySelectorAll('.us-stops li')].find((x) => x.querySelector('.us-row-n').textContent === ${J(kind)}); return r && [r.querySelector('.us-row-s').textContent, r.querySelector('.us-row-v').textContent]; })()`;
+const goTo = (path) => `(__pill.go({ project: null, screen: ${J({ kind: "settings-page", area: "integrations", ...(path ? { path } : {}) })} }), true)`;
+const type = (q) => `(() => { const i = document.querySelector('.um-int-top input'); i.value = ${J(q)}; i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`;
+
+for (const [view, width, height] of [["desktop", 1440, 900], ["phone", 390, 844]])
+  test(`a held-back built-in connected before is Unlisted and disconnected from its row; confirms name the routines triggers set off (${view})`, { skip: why || false }, async () => {
+    offerSentry();
+    const app = await openApp({ width, height, plugins: true });
+    try {
+      const { project } = seedUnlisted(app.hub);
+      const of = (kind, id) => rows(app.hub, kind).filter((r) => r.integration_id === id);
+      await app.run(goTo());
+      await app.until(`!!${BTN}`, 15_000);
+
+      // One row, its state in words, its own icon, and no way to a page it does not have.
+      const row = await app.run(`(() => { const r = ${ROW}; return { words: r.innerText, buttons: r.querySelectorAll('button').length, fault: !!r.querySelector('.fault'), icon: r.querySelector('.um-int-ic').dataset.kind ?? "", blank: !!r.querySelector('.um-int-ic rect[x="4"][rx="3"]') }; })()`);
+      assert.match(row.words, /Unlisted/);
+      assert.doesNotMatch(row.words, /Retired/);
+      assert.deepEqual([row.buttons, row.fault, row.icon, row.blank], [1, false, "", false], J(row));
+      if (view === "desktop") for (const w of [/Product/, /Studio server/, /New error/]) assert.match(row.words, w);
+      assert.equal(await app.run(`${LIST}.filter((r) => /Unlisted/.test(r.textContent)).length`), 1);
+      assert.equal(await app.run(`${LIST}.filter((r) => /Docusign/.test(r.textContent) && /Retired/.test(r.textContent)).length`), 1, "a retired one is still that");
+      assert.ok(await app.run("document.scrollingElement.scrollWidth <= innerWidth"), "nothing scrolls sideways");
+
+      // Found by the search as that row, and by no other.
+      await app.run(type("sentry"));
+      await app.until(`/Sentry\\s+Unlisted/.test(document.querySelector('.um-int-found .us-rows')?.innerText ?? "")`, 5_000);
+      assert.equal(await app.run(`[...document.querySelectorAll('.um-int-found .um-int-name')].filter((n) => n.textContent.trim() === 'Sentry').length`), 1);
+      await app.run(type(""));
+
+      // Its confirm: what goes and what stops, never that it left the catalog.
+      await app.until(`!!${ROW}`, 5_000);
+      await app.run(`(${BTN}.focus(), ${BTN}.click(), true)`);
+      await app.until(`!!${DIALOG}`, 10_000);
+      const says = await app.run(`${DIALOG}.innerText`);
+      assert.match(says, /Disconnect Sentry\?/);
+      assert.match(says, /The Product sign-in is removed\./);
+      assert.doesNotMatch(says, /retired|catalog|unlisted/i);
+      assert.deepEqual(await app.run(stops("Routines")), [WOKEN.sentry[0], "1"]);
+      assert.deepEqual(await app.run(stops("Places")), [project.name, "1"]);
+      await app.run(`(${inDialog("Cancel")}.click(), true)`);
+      await app.until(`!${DIALOG} && document.activeElement === ${BTN}`, 10_000);
+      assert.equal(of("integration_connection", "sentry").length, 1);
+
+      // Then it goes, with its profile and its access, and nothing here offers it again.
+      await app.run(`(${BTN}.click(), true)`);
+      await app.until(`!!${DIALOG}`, 10_000);
+      await app.run(`(${inDialog("Disconnect")}.click(), true)`);
+      await app.until(`!${DIALOG} && !(${ROW}) && document.body.innerText.includes('Sentry disconnected')`, 15_000);
+      assert.deepEqual(["integration_connection", "integration_profile", "integration_access"].map((k) => of(k, "sentry").length), [0, 0, 0]);
+      await app.run(type("sentry"));
+      await app.until(`document.querySelector('.um-int-top input').value === 'sentry' && !document.querySelector('.um-int-browse')`, 5_000);
+      assert.equal(await app.run(`[...document.querySelectorAll('.um-int-found .um-int-name')].filter((n) => n.textContent.trim() === 'Sentry').length`), 0, "gone, it is not offered");
+      await app.run(type(""));
+
+      // A shipped built-in's own page: its confirm names its routines too.
+      await app.run(goTo(["github"]));
+      const leave = `[...document.querySelectorAll('.us-danger button')].find((b) => b.textContent.trim() === 'Disconnect GitHub')`;
+      await app.until(`!!${leave}`, 15_000);
+      await app.run(`(${leave}.click(), true)`);
+      await app.until(`!!${DIALOG}`, 10_000);
+      const [names, n] = await app.run(stops("Routines"));
+      for (const w of WOKEN.github) assert.ok(names.includes(w), names);
+      assert.equal(n, "2");
+      // Its page lists them under What they wake, and never says beside them that Pill cannot start any.
+      const page = await app.run(`document.querySelector('.us-col').innerText`);
+      for (const w of WOKEN.github) assert.ok(page.includes(w), w);
+      assert.doesNotMatch(page, /cannot start routines/);
+    } finally {
+      await app.close();
+    }
+  });

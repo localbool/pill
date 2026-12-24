@@ -4,10 +4,10 @@
 // phone however much is connected; then one row of tabs: Connected first while anything is (and not there at all
 // while nothing is), then the eight categories. Under them the one panel: what is connected and whether it is working,
 // in one table of built-ins, the member's plugins and the custom connections made before Wave B, what needs the member
-// first (and a connection whose integration has left the catalog, with its Disconnect: it has no page to do it from);
-// or a category's shelf, its groups under hairline heads in two balanced columns. What is typed puts the tabs and the
-// panel away and lists what it finds; emptying it brings them back as they were. The search and the chosen tab outlive
-// the page, so a member who opens an integration and comes back finds both as they left them.
+// first (and a connection whose integration has left the catalog or is held back from it, with its Disconnect: it has
+// no page to do it from); or a category's shelf, its groups under hairline heads in two balanced columns. What is typed
+// puts the tabs and the panel away and lists what it finds; emptying it brings them back as they were. The search and
+// the chosen tab outlive the page, so a member who opens an integration and comes back finds both as they left them.
 
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
@@ -24,7 +24,7 @@ import type { GoTo } from "../areaPage";
 import { placesUsing, usePlaces } from "./AccessSheet";
 import type { PlaceRef } from "./AccessSheet";
 import { browserOnline, disconnect, integrationRows, useCatalog, useListsPlugins, useMachines, usePlugins, useShipped } from "./api";
-import { CATEGORIES, FIRST_CATEGORY, REMOVED, cap, catalogId, categoryOf, count, entryOf, findableEntry, findablePlugin, findableRemoved, health, inCategory, machineName, pluginHealth, profilesSay, removedHosts, removedLead, removedLeft, removedOf, resultsSay, retiredName, said, runsOn, search, triggersSay } from "./catalog";
+import { CATEGORIES, FIRST_CATEGORY, REMOVED, UNLISTED, cap, catalogId, categoryOf, count, entryOf, findableEntry, findablePlugin, findableRemoved, health, inCategory, machineName, pagelessName, pluginHealth, profilesSay, removedHosts, removedLead, removedLeft, removedOf, resultsSay, retiredName, runsOn, said, search, triggerIn, triggersSay, unlistedOf } from "./catalog";
 import { StopsRows, wakesOf } from "./Detail";
 import { CatRow, IntegrationIcon, RowTitle } from "./parts";
 import type { IconKind } from "./parts";
@@ -103,7 +103,7 @@ export interface ConnectedRow {
   state: Health;
   /** Its page, under `…/integrations`. */
   path: string[];
-  /** Its connection, where its integration has left the catalog: no page to open, so its row disconnects it. */
+  /** Its connection, where its integration has left the catalog or is held back from it: no page to open, so its row disconnects it. */
   removed?: ConnectionRow;
 }
 
@@ -122,13 +122,13 @@ export function builtInStates(catalog: readonly Entry[], connections: readonly C
 
 /**
  * The states the Settings sidebar counts (2): every built-in connection's, one whose integration has left the catalog
- * among them, and every plugin's. The custom connections from before Wave B are counted by `integrationsWaiting` as
- * they always were.
+ * or is held back from it among them, and every plugin's. The custom connections from before Wave B are counted by
+ * `integrationsWaiting` as they always were.
  */
 export function waveStates(): Health[] {
   const r = integrationRows();
   const m = useMachines()();
-  return [...builtInStates(useCatalog()(), r.connections(), r.profiles(), m).map((x) => x.state), ...usePlugins()().map((p) => pluginHealth(p, m)), ...removedOf(r.connections(), useShipped()()).map(() => REMOVED)];
+  return [...builtInStates(useCatalog()(), r.connections(), r.profiles(), m).map((x) => x.state), ...usePlugins()().map((p) => pluginHealth(p, m)), ...unlistedOf(r.connections()).map(() => UNLISTED), ...removedOf(r.connections(), useShipped()()).map(() => REMOVED)];
 }
 
 /** The row of a connection whose integration has left the catalog. */
@@ -138,16 +138,17 @@ export function removedRow(k: ConnectionRow, all: readonly ProfileRow[], machine
   return { key: `gone:${k.id}`, name: retiredName(k.integration_id), icon: { kind: "retired" }, profiles: ps.length ? profilesSay(ps) : "", on, triggers: "", state: REMOVED, path: [], removed: k };
 }
 
-/** The triggers a connection's routines use, by trigger id: read off each routine's `when` (`integration.<id>.<trigger>`). */
-function triggersUsed(routines: readonly Row[], e: Entry): string[] {
-  const ids = new Set([e.id, e.manifestId]);
-  return routines.flatMap((r) => {
-    const w = (r.when ?? {}) as Row;
-    const ev = w.kind === "on" ? str(w.event) : "";
-    const m = /^integration\.(.+)\.([^.]+)$/.exec(ev);
-    return m && ids.has(m[1]!) ? [m[2]!] : [];
-  });
+/**
+ * The row of a connection made before its built-in was held back (`unlistedOf`): its own name and icon, and where it
+ * runs, since it still does.
+ */
+export function unlistedRow({ k, e }: { k: ConnectionRow; e: Entry }, all: readonly ProfileRow[], machines: readonly Machine[], routines: readonly Row[]): ConnectedRow {
+  const ps = all.filter((p) => p.integration_id === k.integration_id);
+  return { key: `gone:${k.id}`, name: e.name, icon: { id: e.id }, profiles: ps.length ? profilesSay(ps) : "", on: runsOn(e, k, ps, machines), triggers: triggersSay(e, triggersUsed(routines, e)), state: UNLISTED, path: [], removed: k };
 }
+
+/** The triggers of `e` its routines use, by trigger id, each once however many routines it sets off. */
+export const triggersUsed = (routines: readonly Row[], e: Pick<Entry, "id" | "manifestId">): string[] => [...new Set(routines.flatMap((r) => triggerIn(r, e) ?? []))];
 
 function useConnected() {
   const catalog = useCatalog();
@@ -170,9 +171,10 @@ function useConnected() {
       return { key: `con:${str(c.id)}`, name: str(c.name), tier: "plugin", icon: { kind: "legacy" }, profiles: "", on: runsOnLabel(c, nodes()), triggers: "", state: { word: l.word, fault: !!l.bad, why: l.line, ...(l.notYet ? { notYet: true } : {}) }, path: [str(c.id)] };
     });
     const accounts = gitLeft(git.accounts(), r.profiles(), catalog()).map((g): ConnectedRow => ({ key: `git:${str(g.id)}`, name: gitLabel(g), icon: { kind: "git" }, profiles: "Git account", on: "", triggers: "", state: gitState(g), path: ["git", str(g.id)] }));
+    const unlisted = unlistedOf(r.connections()).map((x) => unlistedRow(x, r.profiles(), m, routines()));
     const removed = removedOf(r.connections(), shipped()).map((k) => removedRow(k, r.profiles(), m));
     // What needs the member comes first; otherwise the order they were read in.
-    return [...built, ...own, ...legacy, ...accounts, ...removed].map((x, i) => ({ x, i })).sort((a, b) => Number(b.x.state.fault) - Number(a.x.state.fault) || a.i - b.i).map(({ x }) => x);
+    return [...built, ...own, ...legacy, ...accounts, ...unlisted, ...removed].map((x, i) => ({ x, i })).sort((a, b) => Number(b.x.state.fault) - Number(a.x.state.fault) || a.i - b.i).map(({ x }) => x);
   });
   /** Each built-in's state on its catalog row, by catalog id. */
   const states = createMemo(() => new Map(builtInStates(catalog(), r.connections(), r.profiles(), machines()).map((x) => [x.e.id, x.state] as const)));
@@ -193,7 +195,7 @@ export function connectedSecond(r: Pick<ConnectedRow, "profiles" | "on">): strin
   return profiles ? [profiles, where].filter(Boolean).join(", ") : cap(where);
 }
 
-/** The Disconnect a row whose integration has left the catalog ends with. */
+/** The Disconnect a row with no page to open ends with. */
 function LeaveBtn(props: { row: ConnectedRow; leave: (k: ConnectionRow) => void }): JSX.Element {
   return (
     <Btn aria-label={`Disconnect ${props.row.name}`} aria-haspopup="dialog" onClick={() => props.leave(props.row.removed!)}>
@@ -204,13 +206,13 @@ function LeaveBtn(props: { row: ConnectedRow; leave: (k: ConnectionRow) => void 
 
 /** Such a row among what a search finds: its state under its name, and its Disconnect. */
 function RemovedLine(props: { row: ConnectedRow; leave: (k: ConnectionRow) => void }): JSX.Element {
-  return <LRow class="um-int-row" lead={<IntegrationIcon kind={props.row.icon.kind} />} name={<RowTitle name={props.row.name} />} line={props.row.state.word} end={<LeaveBtn row={props.row} leave={props.leave} />} detailKey={props.row.key} />;
+  return <LRow class="um-int-row" lead={<IntegrationIcon id={props.row.icon.id} kind={props.row.icon.kind} />} name={<RowTitle name={props.row.name} />} line={props.row.state.word} end={<LeaveBtn row={props.row} leave={props.leave} />} detailKey={props.row.key} />;
 }
 
 /**
  * The Connected table: each row's icon, its name with its tier chip, its profiles, where it runs, its triggers (a
  * column only while any row has one) and its state; fewer columns in a narrow column (integrations.css), never the
- * chip. The kit's rows on a phone, each with its icon and its chip. A row whose integration has left the catalog opens
+ * chip. The kit's rows on a phone, each with its icon and its chip. A row with no page (`ConnectedRow.removed`) opens
  * nothing: it ends with its Disconnect (on a phone its state is its second line, which leaves the button its room).
  */
 function ConnectedTable(props: { rows: ConnectedRow[]; open: (path: string[]) => void; leave: (k: ConnectionRow) => void }): JSX.Element {
@@ -271,7 +273,7 @@ function ConnectedTable(props: { rows: ConnectedRow[]; open: (path: string[]) =>
                       when={!r().removed}
                       fallback={
                         <span class="um-int-still">
-                          <IntegrationIcon kind={r().icon.kind} size={26} />
+                          <IntegrationIcon id={r().icon.id} kind={r().icon.kind} size={26} />
                           <RowTitle name={r().name} />
                         </span>
                       }
@@ -527,7 +529,7 @@ function Browse(props: { catalog: readonly Entry[]; plugins: readonly PluginRow[
   );
 }
 
-// ------------------------------------------------------------------ one whose integration has left the catalog
+// ------------------------------------------------------------------ one with no page: its integration left the catalog, or is held back
 
 /** What its confirm says, read once each time it opens: the record lets go of all of it while the confirm still closes. */
 interface Leaving {
@@ -548,9 +550,10 @@ export function removedStops(k: ConnectionRow, profiles: readonly ProfileRow[], 
 }
 
 /**
- * The confirm before a connection whose integration has left the catalog goes: what stops, as an integration's own page
- * says it. `integration.disconnect` alone: the hub wipes each profile off its machine and lets go of the sign-ins it
- * keeps from the record, while a profile's secrets are cleared by name only for an integration the catalog has.
+ * The confirm before a connection with no page goes (its integration left the catalog, or is held back from it): what
+ * stops, as an integration's own page says it. `integration.disconnect` alone: the hub wipes each profile off its
+ * machine and lets go of the sign-ins it keeps from the record, while a profile's secrets are cleared by name only for
+ * an integration the catalog has.
  *
  * One confirm serves every such row, and Cancel works while a disconnect is out (offline it waits for the line). So what
  * is out is kept by connection, and an answer closes the confirm or says why in it only while it asks of that one.
@@ -567,7 +570,7 @@ function LeaveRemoved(props: { k: ConnectionRow | null; routines: readonly Row[]
   let gone = false;
   const leavingOf = (k: ConnectionRow): Leaving => {
     const ps = rows.profiles().filter((p) => p.integration_id === k.integration_id);
-    return { k, name: retiredName(k.integration_id), lead: removedLead(ps, machines()), hosts: removedHosts(k, ps).maybe, groups: removedStops(k, ps, places(), rows.policies(), props.routines) };
+    return { k, name: pagelessName(k.integration_id), lead: removedLead(ps, machines()), hosts: removedHosts(k, ps).maybe, groups: removedStops(k, ps, places(), rows.policies(), props.routines) };
   };
   const about = createMemo((was?: Leaving) => {
     const k = props.k;

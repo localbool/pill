@@ -501,14 +501,24 @@ test("what runs, the tier, and the other browser named under the line", () => {
 test("What they wake is read off the routines a trigger sets off", () => {
   const gh = byId("github");
   const routines = [
-    { id: "r1", name: "Review PRs", when: { kind: "on", event: "integration.github.prs.opened" }, scope: { kind: "project", project: "atlas" } },
-    { id: "r2", name: "Other", when: { kind: "on", event: "integration.gitlab.prs.opened" }, scope: { kind: "workspace" } },
+    { id: "r1", name: "Review PRs", when: { kind: "integration_trigger", integration_id: "github", profile_id: "work", trigger_id: "prs.opened" }, scope: { kind: "project", project: "atlas" } },
+    { id: "r2", name: "Other", when: { kind: "integration_trigger", integration_id: "gitlab", profile_id: "work", trigger_id: "prs.opened" }, scope: { kind: "workspace" } },
     { id: "r3", name: "Daily", when: { kind: "every", interval: 1000 }, scope: { kind: "workspace" } },
   ];
   const w = D.wakesOf(routines, gh);
   assert.equal(w.length, 1);
   assert.equal(w[0].trigger.name, "Pull request opened");
   assert.equal(w[0].place, "atlas");
+  // By its manifest's id too, at home; a trigger its manifest no longer lists still wakes it. Never the event no hub keeps.
+  const more = D.wakesOf([
+    { id: "r4", name: "Triage", when: { kind: "integration_trigger", integration_id: "dev.pill.github", profile_id: "work", trigger_id: "gone.trigger" }, scope: { kind: "workspace" } },
+    { id: "r5", name: "Never made", when: { kind: "on", event: "integration.github.prs.opened" }, scope: { kind: "workspace" } },
+  ], gh);
+  assert.deepEqual(more.map((x) => [x.routine.name, x.trigger, x.place]), [["Triage", undefined, "home"]]);
+  // The page never says Pill cannot start routines from its triggers above a list of those they wake.
+  assert.match(detail, /<Show when=\{!triggerRuntime\(\) && !wakes\(\)\.length\}>\s*<p class="um-int-say um-int-after">\{`Pill cannot start routines/);
+  // The built-in's own confirm lists them by name.
+  assert.match(detail, /<Leave [^\n]*wakes=\{wakes\(\)\.map\(\(w\) => str\(w\.routine\.name\)\)\.filter\(Boolean\)\}/);
 });
 
 // ------------------------------------------------------------------ a profile's page

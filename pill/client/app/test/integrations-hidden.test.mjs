@@ -154,6 +154,17 @@ test("one held back has no page in Settings, so its card links to none; one offe
   assert.deepEqual([C.settingsPathOf(C.namedEntry(CAT, "jira"), { id: "ipf_1", slug: "work" }), C.settingsPathOf(C.namedEntry(CAT, "github"), { id: "ipf_1", slug: "work" }), C.settingsPathOf(undefined)], [[], ["github", "work"], []]);
 });
 
+test("one held back is listed as connected only where a connection of it is kept, and stays out of the catalog then too", () => {
+  assert.deepEqual(C.unlistedOf([]), []);
+  assert.deepEqual(C.unlistedOf(CAT.map((e) => ({ id: e.id, integration_id: e.id }))), [], "nothing offered is Unlisted");
+  for (const id of HELD) {
+    for (const by of [id, `dev.pill.${id}`]) assert.deepEqual(C.unlistedOf([{ id: "k", integration_id: by }]).map((x) => x.e.id), [id], by);
+    assert.equal(C.entryOf(CAT, id), undefined);
+    assert.ok(!items.some((f) => f.key === id), id);
+    assert.deepEqual(C.settingsPathOf(C.namedEntry(CAT, id)), [], `${id} has no page`);
+  }
+});
+
 test("namedEntry: either id, the same entry each time, and nothing for what never shipped", () => {
   for (const id of HELD) {
     const e = C.namedEntry(CAT, id);
