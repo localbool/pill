@@ -6160,7 +6160,10 @@ pub struct Thread {
     /// the thread was moved, or set to run, where that word would do more
     /// than it did. The rest of that turn changes no setting as him, though
     /// [`Thread::turn_by`] still says it is his, and cut short it goes on as
-    /// the hub's; any other turn is another, so this says nothing of it.
+    /// the hub's; so does the message it took, put back unread, and the turn
+    /// that goes on from it let go too. His own word to it since
+    /// ([`Thread::directed_by`]) counts again. Any other turn is another, so
+    /// this says nothing of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub let_go_turn: Option<TurnId>,
     /// The assistant's conversations the member let this thread read by

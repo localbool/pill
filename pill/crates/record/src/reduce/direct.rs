@@ -284,6 +284,54 @@ pub(crate) fn moved(ctx: &mut Ctx, was: Held, row: &mut Thread) -> R<bool> {
     Ok(true)
 }
 
+/// Whether the turn `row` runs or waits with let go of the member's word
+/// ([`Thread::let_go_turn`]) and he has not said it again since: his own
+/// word on a turn that let go came after ([`moved`] cleared what it had), by
+/// his steer, his yes or a message of his it took. One passed down to it by
+/// a parent, a level deeper, is not his own.
+pub(crate) fn let_go(row: &Thread) -> bool {
+    row.let_go_turn.is_some() && row.let_go_turn == row.turn && !own_word(row)
+}
+
+/// Whether what `row`'s turn carries is the member's own word to it.
+fn own_word(row: &Thread) -> bool {
+    row.directed_by.as_ref().is_some_and(|auth| auth.depth == 0)
+}
+
+/// Whether the turn that took the message the hub puts back on `row` now
+/// (`failed` and `front` on `hub.steer_folded`) had let go of his word: the
+/// one running, or the last one where it has ended already.
+pub(crate) fn put_back_let_go(row: &Thread) -> bool {
+    if row.state == ThreadState::Running {
+        return let_go(row);
+    }
+    row.let_go_turn.is_some() && row.let_go_turn.as_ref() == row.last_turn.as_ref().map(|over| &over.turn)
+}
+
+/// Whether `message`, a member's, was put back from a turn that had let go
+/// of his word ([`put_back_let_go`]): put back so, it carries none, as any
+/// other of his on a thread that may carry one does. The turn that takes it
+/// is the hub's, as a cut turn's that let go is.
+pub(crate) fn taken_let_go(row: &Thread, message: &QueuedMessage) -> bool {
+    message.id.starts_with(super::run::FAILED) && message.directed_by.is_none() && message.from_routine.is_none() && of_message(row, &message.by).is_some()
+}
+
+/// A turn of `row` starting with the message at the head of its queue: one
+/// of the member's that is not his to act on ([`taken_let_go`], or a cut
+/// turn's that waited as the thread was moved) is a turn that let go, so
+/// the message put back from it too is none of his; one that brings his own
+/// word says it anew, though the thread was moved while the turn waited.
+pub(crate) fn starts_with_head(row: &mut Thread) {
+    if !row.queued.first().is_some_and(|m| matches!(m.by, Actor::Member { .. })) {
+        return;
+    }
+    if !matches!(row.turn_by, Some(Actor::Member { .. })) {
+        row.let_go_turn = row.turn.clone();
+    } else if own_word(row) && row.let_go_turn == row.turn {
+        row.let_go_turn = None;
+    }
+}
+
 /// How each thread in `role` holds the member's word, and where its next
 /// turn runs, before the role's target is changed ([`role_moved`]).
 pub(crate) fn held_in_role(ctx: &Ctx, role: &RoleId) -> R<Vec<(ThreadId, Held, Option<super::containment::Kept>)>> {

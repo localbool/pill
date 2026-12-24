@@ -3909,7 +3909,9 @@ pub(crate) fn steer_folded(ctx: &mut Ctx, a: &SteerFolded) -> R<Output> {
         via_reply_to_text: via_reply_to.as_ref().and(a.via_reply_to_text.as_deref()).and_then(pill_proto::preview_of),
         via_reply_to,
         via_parts: Vec::new(),
-        directed_by: if folded_mark.is_none() { super::direct::of_message(&row, &a.by) } else { None },
+        // One put back from a turn that let go of his word brings none back:
+        // that turn had taken it ([`head_turn`]).
+        directed_by: if folded_mark.is_none() && !(a.failed && a.front && super::direct::put_back_let_go(&row)) { super::direct::of_message(&row, &a.by) } else { None },
         from_routine: folded_mark,
         via_from_name: a.via_from_name.as_deref().map(|n| untrusted(n, GROUP_MEMBER_NAME_MOST)).filter(|n| !n.is_empty()),
         job_ended: Vec::new(),
@@ -6139,6 +6141,10 @@ fn want_turn_in(ctx: &mut Ctx, a: &TurnWanted, resuming: bool, carried: Option<C
     let prev_turn_by = row.turn_by.clone();
     let is_carried = carried.is_some();
     if let Some((by, granted_models, routine_run, directed)) = carried {
+        // What goes on from a turn that let go of the member's word has too.
+        if row.let_go_turn.is_some() && row.let_go_turn.as_ref() == row.last_turn.as_ref().map(|over| &over.turn) {
+            row.let_go_turn = Some(turn.clone());
+        }
         row.turn_by = by;
         row.granted_models = granted_models;
         row.turn_routine_run = routine_run;
@@ -6333,13 +6339,15 @@ impl HeadTurn {
 /// turn kept stays while its carry-on waits further back (another message
 /// moved ahead of it), and is dropped once none waits (taken off the
 /// queue, or never come), so no other turn runs as his; it is used up only
-/// when the turn that takes the carry-on starts ([`on_turn_starting`]).
+/// when the turn that takes the carry-on starts ([`on_turn_starting`]). A
+/// member's message put back from a turn that let go of his word is taken by
+/// a turn of the hub's (`direct::taken_let_go`), though he waits on it.
 ///
 /// [`routine::on_turn_ended`]: super::routine::on_turn_ended
 fn head_turn(row: &Thread) -> HeadTurn {
     let head = row.queued.first();
     let mut turn = HeadTurn {
-        by: head.map(|m| m.by.clone()),
+        by: head.map(|m| if super::direct::taken_let_go(row, m) { Actor::Hub } else { m.by.clone() }),
         // What the message carries of a member's word: never a routine's
         // run's (nor a contact's: `direct::of_message` stamps none there).
         // With nothing queued (a helper's first turn), what the row was
@@ -6568,14 +6576,16 @@ pub(crate) fn turn_routine_of(ctx: &Ctx, row: &Thread, turn: &TurnId) -> R<Optio
 
 /// A turn starting now (not `carried`, it takes what heads the queue): a
 /// member's cut turn's carry-on is used up, a watch's wake that waited
-/// hours for it says it is stale ([`mark_stale_wake`]), and the thread's
-/// workspace routine hold follows the turn that takes it
-/// ([`keep_routine_hold`]).
+/// hours for it says it is stale ([`mark_stale_wake`]), whether it lets go
+/// of the member's word is said by what it takes
+/// (`direct::starts_with_head`), and the thread's workspace routine hold
+/// follows the turn that takes it ([`keep_routine_hold`]).
 ///
 /// [`keep_routine_hold`]: super::assistant::keep_routine_hold
 /// [`mark_stale_wake`]: super::board::mark_stale_wake
 pub(crate) fn on_turn_starting(ctx: &Ctx, row: &mut Thread, carried: bool) -> R<()> {
     if !carried {
+        super::direct::starts_with_head(row);
         consume_cut_carried_on(row);
         super::board::mark_stale_wake(ctx, row)?;
     }
@@ -9692,20 +9702,22 @@ pub(crate) fn thread_handoff(ctx: &mut Ctx, a: &ThreadHandoff) -> R<Output> {
     }
     let mut held = None;
     if let Some(place) = &a.place {
-        held = Some(super::direct::held(ctx, &row)?);
+        let holds = super::direct::held(ctx, &row)?;
         place_there(ctx, place)?;
         may::place(ctx, row.role.as_ref(), place)?;
         super::reach::used_by(ctx, &ReachTarget::Place { place: place.clone() }, &row)?;
         if row.pinned_place.as_ref() != Some(place) {
             row.pinned_place = Some(place.clone());
-            changed = true;
+            held = Some(holds);
         }
         // Handed to a place it would run past (a cloud sandbox of its own,
         // another machine): it goes on on the place's machine, even when
         // the pin was there already.
         if super::targets::follow_pin(ctx, &mut row, place)?.is_some() {
-            changed = true;
+            held = Some(holds);
         }
+        // Left where it was, it lets go of nothing, whatever else changes.
+        changed |= held.is_some();
         placed_by_caller(ctx, &mut row);
         // Onto another machine: held to the gate every such move meets.
         super::remote::check_move(ctx, Some(&was), &row)?;

@@ -458,7 +458,10 @@ carries it: such a turn asks. A thread in an Isolated VM or a cloud sandbox pass
 thread kept at least as strictly as itself. Moved to where approvals ask less, or set to run where it
 is less strictly kept (its own or its role's target, its pinned place, a handoff or a task's place), a
 thread lets go of it at once, until you write to it again: the rest of its running turn, and a turn
-that goes on from it after a crash, included.
+that goes on from it after a crash, included, also when that one first waits for a resource or takes the
+same message again. A message of yours no turn has taken yet counts as writing to it again, even one you
+sent before the move: the turn that takes it acts on your word where the thread runs by then. Cancel a
+waiting message you don't mean for there.
 
 **2. The approvals setting.** Each role's own, else the workspace's (**System → Approvals**). Your
 direct word applies a setting only under *Accept everything*. Under any stricter level, each of
