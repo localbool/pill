@@ -54,7 +54,7 @@ import { CUA_WORDS, PLACE_WORDS, leadLine, placeSays } from "../kit/permission";
 import type { Machine, Place } from "../kit/permission";
 import { accessLead, kitState, permissionRow } from "../cua/access";
 import type { PermissionRowSays } from "../cua/access";
-import { OUTSIDE, approvalOptions, approvalRule, remoteCommandsFacts, remoteCommandsOn, remoteCommandsSummary, remotePlaceName, remoteRules, ruleUse } from "./remoteCommands";
+import { OUTSIDE, approvalOptions, approvalRule, remoteCommandsFacts, remoteCommandsOn, remoteCommandsSummary, remotePlaceName, remoteRules, remoteThreads, remoteWhat, ruleUse } from "./remoteCommands";
 import type { RemoteRule } from "./remoteCommands";
 import "../design/r5b-ops.css";
 import "../design/places2.css";
@@ -1546,7 +1546,7 @@ export const placesArea: AreaDef = {
     { words: "move hub machine", name: "Move hub", path: ["move"] },
     { words: "screen permissions accessibility recording preview cursor", name: "Computer use", path: ["computer-use"] },
     { words: "drives folders permissions disk volumes", name: "File access", path: ["file-access"] },
-    { words: "remote commands shell job machine always approval standing", name: "Remote commands", path: ["remote-commands"] },
+    { words: `${remoteWhat()} shell job machine cloud sandbox always approval standing`, name: "Remote commands", path: ["remote-commands"] },
     { words: "where new runs start default place", name: "Where new runs start", path: [] },
     ...sandboxesIndex().map((e) => ({ ...e, path: ["sandboxes", ...e.path.filter((x) => x !== "sandboxes")] })),
   ],
@@ -2008,10 +2008,12 @@ function FileAccessMachine(props: { n: Row; name?: string; online: () => boolean
 }
 
 /**
- * A machine's remote commands (RC-2): whether threads at other places may run commands on it, and the standing
- * approvals that let them run there unasked, each with how much it was used and its Revoke. The switch works while the
- * machine is offline (the hub keeps the setting and sends it once it is back); approvals stay listed after Off so they
- * can still be revoked. A new approval holds for one project or for threads outside a project.
+ * A machine's remote commands (RC-2): whether threads at other places may run commands on it, start there or move there
+ * (one switch, `remoteWhat`), and the standing approvals that let their commands run there unasked, each with how much it
+ * was used and its Revoke. The switch works while the machine is offline (the hub keeps the setting and sends it once it
+ * is back, as Status's note says; the switch's own line stays what it covers); approvals stay listed after Off so they
+ * can still be revoked, and say they are for commands only where the switch covers threads too. A new approval holds for
+ * one project or for threads outside a project.
  */
 function RemoteCommandsMachine(props: { n: Row; name?: string; online: () => boolean; rules: () => RemoteRule[] }): JSX.Element {
   const m = useModel();
@@ -2083,21 +2085,22 @@ function RemoteCommandsMachine(props: { n: Row; name?: string; online: () => boo
           <span class="prc-id-c">{props.online() ? "Online" : "Offline"}</span>
         </span>
       </div>
-      <LSection name="Status" id={`${sw}-s`}>
+      <LSection name="Status" id={`${sw}-s`} note={props.online() ? undefined : "Takes effect on reconnect"}>
         <LRows>
           <LSwitch
-            name="Allow remote commands"
-            line={props.online() ? undefined : "Takes effect on reconnect"}
+            name={`Allow ${remoteWhat()}`}
+            line={remoteThreads() ? "From cloud sandboxes and other machines" : undefined}
+            describedBy={props.online() ? undefined : `${sw}-s-n`}
             checked={on()}
             disabled={own.busy()}
-            label={`Allow remote commands on ${name()}`}
+            label={`Allow ${remoteWhat()} on ${name()}`}
             onChange={(v) => (void own.act("node.remote_commands_configure", { node: id(), enabled: v }), true)}
           />
         </LRows>
         <Why why={own.why()} />
       </LSection>
       <Show when={on() || props.rules().length > 0}>
-        <LSection name="Standing approvals" id={`${sw}-a`}>
+        <LSection name="Standing approvals" id={`${sw}-a`} note={remoteThreads() ? "Commands only" : undefined}>
           <Show when={props.rules().length} fallback={<p class="us-none">None yet</p>}>
             <LRows label={`Standing approvals on ${name()}`}>
               <For each={props.rules()} keyed={(r) => r.id}>

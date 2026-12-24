@@ -1517,7 +1517,9 @@ export function remoteCommands({ cmd, rows, studio, home }) {
   const cobalt = project("Cobalt");
   const harbor = project("Harbor launch");
   const rule = (place, text) => ({ scope: place === "-" ? { kind: "workspace" } : { kind: "project", project: place }, text, kind: { kind: "standing", standing: { gate: `job.remote:${home}:${place}` } } });
+  // A machine takes them unless turned off: the Studio server is, by the member.
   cmd("node.remote_commands_configure", { node: home, enabled: true }, true);
+  cmd("node.remote_commands_configure", { node: studio, enabled: false }, true);
   const kept = rows("rule").filter((r) => r.state === "active" && String(r.kind?.standing?.gate ?? "").startsWith(`job.remote:${home}:`));
   if (cobalt && !kept.some((r) => r.kind.standing.gate.endsWith(`:${cobalt}`))) cmd("rule.add", rule(cobalt, "Run remote commands on Home server without asking"), true);
   if (!kept.some((r) => r.kind.standing.gate.endsWith(":-"))) cmd("rule.add", rule("-", "Run remote commands on Home server from threads outside a project without asking"), true);

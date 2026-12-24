@@ -481,16 +481,16 @@ html[data-u-at="phone"] .plc2 .prl-p{display:inline}
 .plc2 .u-btn.quiet.prc-rv{color:var(--u-text-2)}
 @media (hover:hover){.plc2 .u-btn.quiet.prc-rv:hover:not(:disabled){background:color-mix(in srgb,var(--u-fault) 10%,transparent);color:var(--u-fault)}}
 .plc2 .u-btn.quiet.prc-rv:focus-visible{background:color-mix(in srgb,var(--u-fault) 10%,transparent);color:var(--u-fault)}
-/* Add approval: a row of its own under the approvals, apart from them by space on the desktop and by a hairline on the
-   phone; its picker, then Allow, the section's one primary action, quiet until a place is picked. */
+/* Add approval: a row of its own under the approvals, apart from them by space (on the phone, a surface of its own just
+   under theirs); its picker, then Allow, the section's one primary action, quiet until a place is picked. */
 .plc2 .prc-add{margin-top:16px}
-/* The phone's Settings rows are parted by the kit's hairline (settings2.css); this carries that same line across the
-   gap between the approvals and the add row, so the last approval is parted as the rest. */
-html[data-u-at="phone"] .plc2 .prc-add{margin-top:0;border-top:1px solid var(--u-rule)} /* taste-skill-ignore */
+html[data-u-at="phone"] .plc2 .prc-add{margin-top:8px}
 .plc2 .prc-add .us-row-e{max-width:70%}
 .plc2 .prc-add .us-row-e>.sel{min-width:0;flex:0 1 auto}
 .plc2 .prc-add .us-row-e>.u-btn{flex:none}
-.plc2 .prc-add .u-btn.pri:disabled{opacity:1;background:var(--u-step);color:var(--u-text-2)}
+/* The colour alone: the `background` shorthand would reset the clip that paints a finger's button 36 in its 44
+   (settings2.css), and Allow would stand taller than the picker beside it until a place is picked. */
+.plc2 .prc-add .u-btn.pri:disabled{opacity:1;background-color:var(--u-step);color:var(--u-text-2)}
 html[data-u-at="phone"] .plc2 .prc-add .us-row{flex-wrap:wrap;row-gap:8px}
 html[data-u-at="phone"] .plc2 .prc-add .us-row-e{flex:1 1 100%;max-width:100%;justify-content:stretch}
 html[data-u-at="phone"] .plc2 .prc-add .us-row-e>.sel{flex:1 1 auto}

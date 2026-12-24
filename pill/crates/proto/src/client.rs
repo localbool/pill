@@ -114,7 +114,9 @@ pub const CLIENT_VERSION: u32 = FEED_VERSION as u32;
 /// sign-in page shows (`integration.owner_step_input`, and `owner_step`'s
 /// `login_complete`). A client offers a way in that needs one only on a hub
 /// that said so: an older one knows neither the command nor the way.
-pub const CLIENT_FEATURES: &[&str] = &["catch_up_parts", "app_version", crate::notifications::NOTIFICATIONS_FEATURE, PAGE_WINDOW_FEATURE, SIDEBAR_PAGE_MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, PIPELINED_UPLOAD_FEATURE, BINARY_BYTES_FEATURE, BINARY_FILES_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, crate::terminal::TERMINAL_PTY_CLIENT_FEATURE, PROJECT_PROPOSE_TEAM_FEATURE, crate::integrations_exec::INTEGRATION_OWNER_STEP_INPUT_FEATURE];
+///
+/// `remote_commands_threads`: see [`REMOTE_COMMANDS_THREADS_FEATURE`].
+pub const CLIENT_FEATURES: &[&str] = &["catch_up_parts", "app_version", crate::notifications::NOTIFICATIONS_FEATURE, PAGE_WINDOW_FEATURE, SIDEBAR_PAGE_MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, PIPELINED_UPLOAD_FEATURE, BINARY_BYTES_FEATURE, BINARY_FILES_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, crate::terminal::TERMINAL_PTY_CLIENT_FEATURE, PROJECT_PROPOSE_TEAM_FEATURE, crate::integrations_exec::INTEGRATION_OWNER_STEP_INPUT_FEATURE, REMOTE_COMMANDS_THREADS_FEATURE];
 
 /// The feature that says a client holds a bounded working set
 /// ([`CLIENT_FEATURES`]).
@@ -176,6 +178,14 @@ pub const BINARY_FILES_FEATURE: &str = "binary_files";
 /// and the team, shows those as the hub drew them and never confirms them
 /// from a row, unless the hub said this.
 pub const PROJECT_PROPOSE_TEAM_FEATURE: &str = "project_propose_team";
+
+/// The feature a hub says when a machine's remote commands
+/// ([`crate::Node::remote_commands`]) turned off keep threads at other
+/// places from starting on it or moving onto it too. A hub from before it
+/// holds back their commands alone (`job.start` with `node`): a client says
+/// the switch, and the ask for it, covers threads only on a hub that said
+/// this.
+pub const REMOTE_COMMANDS_THREADS_FEATURE: &str = "remote_commands_threads";
 
 /// The feature that says a hub answers [`PageRequest::after`] and
 /// [`PageRequest::around`].
@@ -3536,6 +3546,7 @@ mod tests {
         assert!(CLIENT_FEATURES.contains(&BINARY_BYTES_FEATURE));
         assert!(CLIENT_FEATURES.contains(&BINARY_FILES_FEATURE));
         assert!(CLIENT_FEATURES.contains(&PROJECT_PROPOSE_TEAM_FEATURE));
+        assert!(CLIENT_FEATURES.contains(&REMOTE_COMMANDS_THREADS_FEATURE));
         assert_eq!(format!("{:?}", RawBytes(raw)), "RawBytes(70000 bytes)", "never printed whole");
     }
 }

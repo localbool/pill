@@ -7,6 +7,7 @@
 
 import { historyOfferedBy } from "./asks/historyOffered";
 import { capsulesSaidBy } from "./craft/which";
+import { REMOTE_THREADS_FEATURE, remoteThreadsSaidBy } from "./settings/remoteCommands";
 import { status } from "./sync";
 import { terminalOfferedBy } from "./terminal/offered";
 
@@ -56,5 +57,7 @@ export const hasFeature = (id: ProductFeatureId): boolean => hasFeatureIn(status
 historyOfferedBy(() => hasFeature("inbox_history"));
 // So does what draws a project's icon: null until the hub has said what it offers.
 capsulesSaidBy(() => (status()?.features ? hasFeature("capsules") : null));
+// And what says what a machine's Remote commands switch covers (no gated part: every hub that holds threads back says it).
+remoteThreadsSaidBy(() => status()?.features?.includes(REMOTE_THREADS_FEATURE) === true);
 // And those that tell the Terminal's screen from a thread's Terminal drawer.
 terminalOfferedBy(() => hasFeature("terminal"));

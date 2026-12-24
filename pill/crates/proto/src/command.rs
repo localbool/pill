@@ -6669,9 +6669,10 @@ impl NodeCuaConfigure {
 }
 
 /// Turns a machine's remote commands on or off: whether threads at other
-/// places (a cloud sandbox, another machine) may run commands on it
-/// (`job.start` with `node`). Each such command is still asked of the
-/// member unless a standing approval covers it.
+/// places (a cloud sandbox, another machine) may work on it, by running
+/// commands there (`job.start` with `node`, each still asked of the member
+/// unless a standing approval covers it), starting threads there or moving
+/// threads onto it. On for a paired machine until the member turns it off.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct NodeRemoteCommandsConfigure {
     pub node: NodeId,
@@ -7995,7 +7996,7 @@ commands! {
     "node.vm_configure" => NodeVmConfigure(NodeVmConfigure), Member, None, "Set a node's Isolated VM: on or off, `idle_sleep_ms` before an idle VM sleeps (1 to 60 minutes), the `memory_mb` one VM may grow to, and `network` (`on`, `lan`, `tailnet`; never host loopback or cloud metadata) unless a project or thread narrows it. Turned off, its VMs stop; targets naming it are kept, failing loudly. The node is sent the settings at once.\n\nSet a node's Isolated VM: on or off, how long a VM with nothing to do waits before it sleeps (`idle_sleep_ms`, 1 to 60 minutes; asleep it holds no CPU and no memory), the memory one VM may grow to (`memory_mb`; what it does not use goes back to the machine), and how its VMs reach the network unless a project or thread narrows it (`network`: `on`, `lan`, `tailnet`; host loopback and cloud metadata never). Turned off, the VMs it runs stop, and every target that names it is kept as it is: what would run there is refused with the reason, never moved elsewhere, until it is turned on again or another is chosen. The node is sent the settings at once.";
     "node.vm_stop" => NodeVmStop(NodeVmStop), Member, None, "Stop one VM a node runs, by its id in `places.list` (`microvm.active_vms`). Its thread's next command starts it again.";
     "node.cua_configure" => NodeCuaConfigure(NodeCuaConfigure), Member, None, "Set a node's computer use: on or off, live frames (`pip_enabled`, `pip_fps` 1-5), the agent's cursor (`cursor_highlight`), folding frames when idle (`auto_minimize_pip_on_idle`).";
-    "node.remote_commands_configure" => NodeRemoteCommandsConfigure(NodeRemoteCommandsConfigure), Member, None, "Allow or block remote commands on a machine: threads at other places running `job_start` with `node` there, each still asked unless a standing approval covers it. Off by default.";
+    "node.remote_commands_configure" => NodeRemoteCommandsConfigure(NodeRemoteCommandsConfigure), Member, None, "Allow or block remote commands and threads on a paired machine: threads at other places running `job_start` with `node` there (each still asked unless a standing approval covers it), starting threads there or moving threads onto it. On by default.";
     "node.cua_restart" => NodeCuaRestart(OnNode), Member, None, "Restart a node's computer-use driver, so OS permissions granted since apply.";
     "node.cua_release_lease" => NodeCuaReleaseLease(OnNode), Member, None, "Let a node's desktop go, whoever holds it: its call in flight is refused; the next waiting thread takes it.";
     "node.cua_refresh" => NodeCuaRefresh(OnNode), Member, None, "Ask a node for a fresh report of its OS permissions.";

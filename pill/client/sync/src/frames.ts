@@ -72,7 +72,13 @@ export const PROJECT_PROPOSE_TEAM = "project_propose_team";
  * `integration.owner_step`'s `login_complete`). A way in that needs one is offered only on a hub that said so.
  */
 export const SIGN_IN_CODES = "integration_owner_step_input";
-export const FEATURES: readonly string[] = ["catch_up_parts", "app_version", "notifications_v1", PAGE_WINDOW, MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, PIPELINED_UPLOAD, BINARY_BYTES, BINARY_FILES, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, TERMINAL_PTY, PROJECT_PROPOSE_TEAM, SIGN_IN_CODES];
+/**
+ * The feature a hub says when a machine's remote commands turned off keep threads at other places from starting on it or
+ * moving onto it too. A hub from before it holds back their commands alone: a screen says the switch covers threads only
+ * on a hub that said this.
+ */
+export const REMOTE_COMMANDS_THREADS = "remote_commands_threads";
+export const FEATURES: readonly string[] = ["catch_up_parts", "app_version", "notifications_v1", PAGE_WINDOW, MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, PIPELINED_UPLOAD, BINARY_BYTES, BINARY_FILES, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, TERMINAL_PTY, PROJECT_PROPOSE_TEAM, SIGN_IN_CODES, REMOTE_COMMANDS_THREADS];
 /**
  * The feature a client says when it holds a bounded working set (`WORKING_SET_FEATURE`): a catch-up sends the threads
  * that matter now, their `seen` rows and the latest notices; the rest is read a page at a time (`threads_page`,

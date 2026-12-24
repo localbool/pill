@@ -284,7 +284,7 @@ fn turning_remote_commands_on_is_always_asked_and_a_yes_turns_them_on() {
     his_turn(&mut w, &cloud, "Turn on remote commands on my Mac");
     let ask = raised(&w.ok(World::agent(&cloud), configure(&mac, true)));
     assert!(!node(&w, &mac).remote_commands, "never applied on his word");
-    assert_eq!(ask.title, "Allow remote commands on MacBook Pro");
+    assert_eq!(ask.title, "Allow remote commands and threads on MacBook Pro");
     assert!(ask.for_hive.is_none(), "the member's alone");
     let PartSpec::Change { before, after, .. } = &ask.parts[0].spec else { panic!("{:?}", ask.parts[0].spec) };
     assert_eq!((before.as_str(), after.as_str()), ("Off", "On"));
@@ -302,7 +302,7 @@ fn turning_remote_commands_on_is_always_asked_and_a_yes_turns_them_on() {
     // Turning them off is asked of him too.
     on(&mut w, &mac);
     let ask = raised(&w.ok(World::agent(&cloud), configure(&mac, false)));
-    assert_eq!(ask.title, "Turn off remote commands on MacBook Pro");
+    assert_eq!(ask.title, "Turn off remote commands and threads on MacBook Pro");
 }
 
 /// A machine the thread does not reach (behind a sealed wall), one revoked,
@@ -775,7 +775,7 @@ fn a_cloud_sandbox_thread_asks_for_remote_commands_and_runs_one() {
     w.ok(w.member(), Command::ThreadSetTarget(ThreadSetTarget { thread: cloud.clone(), target: Some(ExecTarget::SandboxAuto), continue_with: None }));
     w.ok(w.member(), configure(&mac, false));
     let ask = raised(&w.ok(World::agent(&cloud), configure(&mac, true)));
-    assert_eq!(ask.title, "Allow remote commands on MacBook Pro");
+    assert_eq!(ask.title, "Allow remote commands and threads on MacBook Pro");
     w.ok(w.member(), answer(&ask, AnswerValue::Yes));
     let ask = raised(&w.ok(World::agent(&cloud), start(remote(&cloud, &mac, "uptime"))));
     assert_eq!(ask.title, "Run a command on MacBook Pro for In the cloud");

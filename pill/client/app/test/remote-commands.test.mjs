@@ -12,7 +12,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
-import { load } from "./ts.mjs";
+import { load, loadMany } from "./ts.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(here, "../src");
@@ -20,9 +20,9 @@ const source = (path) => readFileSync(resolve(SRC, path), "utf8");
 const HUB = resolve(here, "../../../target/release/pill-hub");
 const J = JSON.stringify;
 
-const rc = await load("settings/remoteCommands");
+// One copy of the module that keeps the hub's word on threads, as the app has.
+const [rc, native] = await loadMany(["settings/remoteCommands", "asks/native"]);
 const refusal = await load("asks/refusal");
-const native = await load("asks/native");
 const toast = await load("asks/askToast");
 
 const NODE = "nod_01JD0000000000000000000001";
@@ -31,18 +31,22 @@ const rule = (gate, more = {}) => ({ id: `rul_${gate.length}${Object.keys(more).
 
 test("Places' words: the summary, a machine's one token, and a standing approval read from its rule", () => {
   assert.equal(rc.remoteCommandsSummary([]), "Off");
-  assert.equal(rc.remoteCommandsSummary([{ remote_commands: false }, {}]), "Off", "a row from before reads as off");
+  assert.equal(rc.remoteCommandsSummary([{ remote_commands: false }]), "Off");
+  assert.equal(rc.remoteCommandsSummary([{ remote_commands: false }, {}]), "Off", "a row that says nothing is an older hub's Off");
+  assert.deepEqual([{}, { remote_commands: true }, { remote_commands: false }, null, undefined].map(rc.remoteCommandsOn), [false, true, false, false, false], "on only where the row says so: a hub with it on by default always does");
   assert.equal(rc.remoteCommandsSummary([{ remote_commands: true }, { remote_commands: false }]), "On 1 machine");
   assert.equal(rc.remoteCommandsSummary([{ remote_commands: true }, { remote_commands: true }]), "On 2 machines");
 
   // A machine's remote commands as separate facts (columns on the list, lines on a phone), never one joined string.
   const on = { remote_commands: true };
+  const off = { remote_commands: false };
   const facts = (n, online, count) => { const f = rc.remoteCommandsFacts(n, online, count); return [f.remote, f.approvals, f.approvalWords, f.connection, f.on, f.online]; };
   assert.deepEqual(facts(on, true, 0), ["On", 0, "No approvals", "Online", true, true]);
   assert.deepEqual(facts(on, true, 1), ["On", 1, "1 approval", "Online", true, true]);
   assert.deepEqual(facts(on, false, 2), ["On", 2, "2 approvals", "Offline", true, false]);
-  assert.deepEqual(facts({}, true, 3), ["Off", 3, "3 approvals", "Online", false, true], "approvals outlive Off");
-  assert.deepEqual(facts({}, false, 0), ["Off", 0, "No approvals", "Offline", false, false]);
+  assert.deepEqual(facts(off, true, 3), ["Off", 3, "3 approvals", "Online", false, true], "approvals outlive Off");
+  assert.deepEqual(facts(off, false, 0), ["Off", 0, "No approvals", "Offline", false, false]);
+  assert.deepEqual(facts({}, true, 0), ["Off", 0, "No approvals", "Online", false, true], "an older hub's Off");
   for (const v of Object.values(rc.remoteCommandsFacts(on, false, 2))) assert.doesNotMatch(String(v), /·/, "no mid-dot");
 
   assert.deepEqual(rc.parseRemoteGate(`job.remote:${NODE}:${PRJ}`), { node: NODE, place: PRJ });
@@ -73,6 +77,27 @@ test("Places' words: the summary, a machine's one token, and a standing approval
   assert.deepEqual(rc.approvalOptions(projects, rc.remoteRules(rules, NODE)).map((o) => o.name), ["Harbor launch"]);
   assert.deepEqual(rc.approvalRule(NODE, "Studio", PRJ), { scope: { kind: "project", project: PRJ }, text: "Run remote commands on Studio without asking", kind: { kind: "standing", standing: { gate: `job.remote:${NODE}:${PRJ}` } } });
   assert.deepEqual(rc.approvalRule(NODE, "Studio", "-"), { scope: { kind: "workspace" }, text: "Run remote commands on Studio from threads outside a project without asking", kind: { kind: "standing", standing: { gate: `job.remote:${NODE}:-` } } });
+});
+
+/** What is read on a hub that says its switch holds threads back too (`true`), or one from before that. */
+const onHub = (threads, read) => {
+  rc.remoteThreadsSaidBy(() => threads);
+  try {
+    read();
+  } finally {
+    rc.remoteThreadsSaidBy(() => false);
+  }
+};
+
+test("The switch covers threads only on a hub that says so in its welcome", () => {
+  assert.deepEqual([rc.remoteThreads(), rc.remoteWhat()], [false, "remote commands"], "not said yet");
+  onHub(true, () => assert.deepEqual([rc.remoteThreads(), rc.remoteWhat()], [true, "remote commands and threads"]));
+  onHub(false, () => assert.deepEqual([rc.remoteThreads(), rc.remoteWhat()], [false, "remote commands"]));
+  // One word on both sides, said in the welcome by every hub that has it (no `feat:` part).
+  const word = rc.REMOTE_THREADS_FEATURE;
+  assert.ok(readFileSync(resolve(here, "../../sync/src/frames.ts"), "utf8").includes(`REMOTE_COMMANDS_THREADS = "${word}"`));
+  assert.ok(readFileSync(resolve(here, "../../../crates/proto/src/client.rs"), "utf8").includes(`REMOTE_COMMANDS_THREADS_FEATURE: &str = "${word}"`));
+  assert.match(source("features.ts"), /remoteThreadsSaidBy\(\(\) => status\(\)\?\.features\?\.includes\(REMOTE_THREADS_FEATURE\) === true\);/);
 });
 
 const jobPart = (command = "npm run build") => ({ id: "p1", spec: { kind: "change", of: { kind: "setting", command: { name: "job.start", args: { node: NODE, folder: "~/code", command } } } } });
@@ -183,8 +208,12 @@ test("Find: a remote command's standing approval in plain words, never its key o
 
 test("A machine's remote commands asked of the member: what a yes does, and a quiet Machine", () => {
   const configure = (enabled) => ({ id: "p1", spec: { kind: "change", of: { kind: "setting", command: { name: "node.remote_commands_configure", args: { node: NODE, enabled } } } } });
-  assert.equal(native.primaryLabel(configure(true), "Make it"), "Allow remote commands");
-  assert.equal(native.primaryLabel(configure(false), "Make it"), "Turn off remote commands");
+  // The verb alone, on any hub: the title and the question above it say what, and the row keeps one line on a phone.
+  for (const threads of [true, false])
+    onHub(threads, () => {
+      assert.equal(native.primaryLabel(configure(true), "Make it"), "Allow");
+      assert.equal(native.primaryLabel(configure(false), "Make it"), "Turn off");
+    });
   assert.equal(native.categoryOf({ record_raised: true, parts: [configure(true)] }), "Machine");
   assert.equal(native.primaryLabel(jobPart(), "Make it"), "Run command");
   assert.equal(native.categoryOf({ record_raised: true, parts: [jobPart()] }), "Command");
@@ -193,8 +222,14 @@ test("A machine's remote commands asked of the member: what a yes does, and a qu
 test("Inbox: a remote command and a machine's remote commands ask their own question; the whole words come under the blocks", () => {
   const configure = (enabled) => ({ id: "p1", spec: { kind: "change", of: { kind: "setting", command: { name: "node.remote_commands_configure", args: { node: NODE, enabled } } } } });
   assert.equal(native.changeQuestion(jobPart()), "Run this command?");
-  assert.equal(native.changeQuestion(configure(true)), "Allow remote commands?");
-  assert.equal(native.changeQuestion(configure(false)), "Turn off remote commands?");
+  onHub(true, () => {
+    assert.equal(native.changeQuestion(configure(true)), "Allow remote commands and threads?");
+    assert.equal(native.changeQuestion(configure(false)), "Turn off remote commands and threads?");
+  });
+  onHub(false, () => {
+    assert.equal(native.changeQuestion(configure(true)), "Allow remote commands?");
+    assert.equal(native.changeQuestion(configure(false)), "Turn off remote commands?");
+  });
   assert.equal(native.changeQuestion({ id: "p1", spec: { kind: "change", of: { kind: "setting", command: { name: "wiki.write", args: {} } } } }), null);
   const q = source("asks/Questions.tsx");
   assert.match(q, /isProjectSetup\(p\) \? "Create this project\?" : \(changeQuestion\(p\) \?\? "Make this change\?"\)/);
@@ -211,8 +246,9 @@ test("The screens are wired to the record's commands, and Always on a change onl
   assert.match(places, /"remote-commands": "Remote commands"/);
   assert.match(places, /name: "Remote commands", path: \["remote-commands"\]/);
   // The switch stays usable offline: only a write out disables it.
-  const sw = places.slice(places.indexOf('name="Allow remote commands"'));
+  const sw = places.slice(places.indexOf("name={`Allow ${remoteWhat()}`}"));
   assert.match(sw.slice(0, sw.indexOf("/>")), /disabled=\{own\.busy\(\)\}/);
+  assert.match(sw.slice(0, sw.indexOf("/>")), /label=\{`Allow \$\{remoteWhat\(\)\} on \$\{name\(\)\}`\}/);
   const card = source("asks/AskCard.tsx");
   assert.match(card, /kind\(\) === "change" \? changeYes\(\) : "Approve", kind\(\) === "change"\)/);
   assert.match(card, /props\.always && \(kind\(\) === "approve" \|\| kind\(\) === "change"\)/);
@@ -234,6 +270,8 @@ const PAGE = `(document.querySelector('.us-page')?.textContent ?? '')`;
 const row = (name) => `[...document.querySelectorAll('.us-page .us-rows > li')].find((li) => li.querySelector('.us-row-n')?.textContent.trim() === ${J(name)})`;
 const rowValue = (name) => `(${row(name)}?.querySelector('.us-row-v')?.textContent ?? '')`;
 const named = (name) => `document.querySelector(${J(`.us-page section[data-sec-name="${name}"]`)})`;
+/** The quiet note beside a section's name, or null. */
+const note = (name) => `(${named(name)}?.querySelector('.us-sec-note')?.textContent.trim() ?? null)`;
 const press = (name) => `(${row(name)}.querySelector('button.us-row').click(), true)`;
 /** A value said as separate facts (`.rcf`): each fact's words, in order. */
 const parts = (name) => `JSON.stringify([...(${row(name)}?.querySelectorAll('.us-row-v .rcf > span') ?? [])].map((x) => x.textContent.trim()))`;
@@ -254,7 +292,7 @@ test("Remote commands, walked: Places, a machine's approvals added and revoked, 
     assert.ok(seeded?.home && seeded?.studio, J(seeded));
     const node = (id) => rows(app.hub, "node").find((n) => n.id === id);
     assert.equal(node(seeded.home).remote_commands, true, "the Home server takes remote commands");
-    assert.notEqual(node(seeded.studio).remote_commands, true, "the Studio server does not");
+    assert.equal(node(seeded.studio).remote_commands, false, "the Studio server does not");
 
     step("Places: Screen and files says on how many machines they are on, and opens the list");
     await openSettings(app, "places");
@@ -274,8 +312,13 @@ test("Remote commands, walked: Places, a machine's approvals added and revoked, 
     assert.equal(await app.run(`location.hash`), `#/settings/places/${seeded.home}/remote-commands`);
     await app.until(`!!${named("Standing approvals")} && document.querySelector('.us-page .prc-id-n')?.textContent === "Home server" && document.querySelector('.us-page .prc-id-c')?.textContent === "Offline"`, 15_000);
     assert.equal(await app.run(`!!${row("State")}`), false, "no State row: Offline is said once, at the top");
-    assert.equal(await app.run(`document.querySelector('.us-page .us-tog .us-row-n')?.textContent.trim()`), "Allow remote commands");
+    assert.equal(await app.run(`document.querySelector('.us-page .us-tog .us-row-n')?.textContent.trim()`), "Allow remote commands and threads");
+    // Offline, the switch still says what it covers; that a change waits is Status's note, read with the switch.
+    assert.equal(await app.run(`document.querySelector('.us-page .us-tog .us-row-s')?.textContent.trim()`), "From cloud sandboxes and other machines");
+    assert.equal(await app.run(note("Status")), "Takes effect on reconnect");
+    assert.equal(await app.run(note("Standing approvals")), "Commands only");
     const sw = `document.querySelector('.us-page [role=switch]')`;
+    assert.equal(await app.run(`(${sw}.getAttribute('aria-describedby') ?? '').split(' ').map((id) => document.getElementById(id)?.textContent.trim()).join(', ')`), "From cloud sandboxes and other machines, Takes effect on reconnect");
     assert.equal(await app.run(`${sw}.getAttribute('aria-checked')`), "true");
     assert.equal(await app.run(`${sw}.disabled || ${sw}.getAttribute('aria-disabled') === 'true'`), false, "usable while offline");
     await app.until(`!!${row("Cobalt")} && !!${row("Outside projects")}`, 15_000);
@@ -297,6 +340,8 @@ test("Remote commands, walked: Places, a machine's approvals added and revoked, 
     await titled(app, "Remote commands");
     await app.until(`!!document.querySelector('.us-page [role=switch]')`, 15_000);
     assert.equal(await app.run(`!!${named("Standing approvals")}`), false, "nothing to list while off");
+    assert.equal(await app.run(`document.querySelector('.us-page .us-tog .us-row-s')?.textContent.trim()`), "From cloud sandboxes and other machines");
+    assert.equal(await app.run(note("Status")), null, "online, a change waits on nothing");
     await app.run(`${sw}.click()`);
     assert.ok(await settle(() => node(seeded.studio)?.remote_commands === true), "node.remote_commands_configure took");
     await app.until(`!!${named("Standing approvals")} && ${named("Standing approvals")}.textContent.includes("None yet")`, 15_000);
@@ -402,8 +447,9 @@ test("Remote commands, walked: Places, a machine's approvals added and revoked, 
     step("the Inbox: a machine's remote commands asked, with what a yes does and Machine");
     assert.ok(seeded.asks?.configure, "the seeded configure ask");
     await app.run(`__pill.go({ project: null, screen: { kind: "needs", ask: ${J(seeded.asks.configure)} } })`);
-    await app.until(`${buttons}.includes("Allow remote commands")`, 20_000);
+    await app.until(`${buttons}.includes("Allow")`, 20_000);
     await app.until(`[...document.querySelectorAll('.ntc')].some((e) => e.textContent.trim() === "Machine")`, 15_000);
+    await app.until(`document.body.innerText.includes("Allow remote commands and threads?") && document.body.innerText.includes("Allow remote commands and threads on Studio server")`, 15_000);
     await noIds(app, "the configure ask");
 
     step("a remote job's sheet: its machine and folder above its command");
@@ -423,11 +469,110 @@ test("Remote commands, walked: Places, a machine's approvals added and revoked, 
   }
 });
 
+/**
+ * The hub's word on threads held back from the page until `__offer(true)`: the engine's own status message (the
+ * welcome's `features`) with the word left out, as from a hub from before it. All else is as the engine said.
+ */
+const HOLD_WORD = `(() => {
+  const F = ${J(rc.REMOTE_THREADS_FEATURE)};
+  const Real = globalThis.Worker;
+  const told = new Map();
+  let offered = false;
+  const as = (d) => (offered ? d : { ...d, status: { ...d.status, features: d.status.features?.filter((f) => f !== F) } });
+  const tell = (fn, d) => fn(new MessageEvent("message", { data: as(d) }));
+  globalThis.Worker = class extends Real {
+    addEventListener(type, fn, o) {
+      if (type !== "message" || typeof fn !== "function") return super.addEventListener(type, fn, o);
+      super.addEventListener(type, (e) => {
+        if (e.data?.op !== "status") return fn(e);
+        told.set(fn, e.data);
+        tell(fn, e.data);
+      }, o);
+    }
+  };
+  globalThis.__heard = () => [...told.values()].some((d) => d.status.features?.includes(F));
+  globalThis.__offer = (on) => { offered = on; for (const [fn, d] of told) tell(fn, d); return true; };
+})()`;
+
+test("On a hub from before threads were held back, the switch and its ask say commands alone; the hub's next welcome changes both", { timeout: 240_000 }, async (t) => {
+  const app = await openApp({ remoteCommands: true, signal: t.signal });
+  try {
+    const seeded = app.world.remote;
+    await app.send("Page.addScriptToEvaluateOnNewDocument", { source: HOLD_WORD });
+    await app.send("Page.reload", {});
+    await app.until(`typeof __pill !== 'undefined' && !!document.querySelector('.col') && typeof __offer === 'function'`, 30_000);
+    await app.until(`__heard()`, 30_000);
+    const words = `JSON.stringify([document.querySelector('.us-page .us-tog .us-row-n')?.textContent.trim() ?? null, document.querySelector('.us-page .us-tog .us-row-s')?.textContent.trim() ?? null, document.querySelector('.us-page [role=switch]')?.getAttribute('aria-label') ?? null])`;
+    const older = J(["Allow remote commands", null, "Allow remote commands on Studio server"]);
+    const now = J(["Allow remote commands and threads", "From cloud sandboxes and other machines", "Allow remote commands and threads on Studio server"]);
+
+    step("Places, the Studio server: commands alone, then threads too once the hub says so, and back");
+    await openSettings(app, "places", seeded.studio, "remote-commands");
+    await titled(app, "Remote commands");
+    await app.until(`${words} === ${J(older)}`, 15_000);
+    await app.run(`__offer(true)`);
+    await app.until(`${words} === ${J(now)}`, 15_000);
+    await app.run(`__offer(false)`);
+    await app.until(`${words} === ${J(older)}`, 15_000);
+
+    step("the Home server's approvals: for commands only, said only where the switch covers threads too");
+    await openSettings(app, "places", seeded.home, "remote-commands");
+    await app.until(`!!${named("Standing approvals")} && ${note("Standing approvals")} === null`, 15_000);
+    await app.run(`__offer(true)`);
+    await app.until(`${note("Standing approvals")} === "Commands only"`, 15_000);
+    await app.run(`__offer(false)`);
+    await app.until(`${note("Standing approvals")} === null`, 15_000);
+
+    step("the Inbox: the ask's question the same, its button the verb alone on both");
+    await app.run(`__pill.go({ project: null, screen: { kind: "needs", ask: ${J(seeded.asks.configure)} } })`);
+    const buttons = `[...document.querySelectorAll('button')].filter((b) => b.getClientRects().length).map((b) => b.textContent.trim())`;
+    await app.until(`${buttons}.includes("Allow") && document.body.innerText.includes("Allow remote commands?")`, 20_000);
+    await app.run(`__offer(true)`);
+    await app.until(`${buttons}.includes("Allow") && document.body.innerText.includes("Allow remote commands and threads?")`, 15_000);
+  } finally {
+    await app.close();
+  }
+});
+
 /** A finger: touch on, nothing that hovers. */
 async function coarse(app) {
   await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
   await app.send("Emulation.setEmulatedMedia", { features: [{ name: "hover", value: "none" }, { name: "pointer", value: "coarse" }, { name: "any-hover", value: "none" }, { name: "any-pointer", value: "coarse" }] });
 }
+
+test("On the phone, a machine's remote commands ask is answered on one line: Allow, then Not now", { timeout: 240_000 }, async (t) => {
+  const app = await openApp({ remoteCommands: true, width: 390, height: 844, signal: t.signal });
+  try {
+    await coarse(app);
+    await app.run(`__pill.go({ project: null, screen: { kind: "needs", ask: ${J(app.world.remote.asks.configure)} } })`);
+    const bar = `[...document.querySelectorAll('.akb .akb-acts > button')].filter((b) => b.getClientRects().length).map((b) => ({ t: b.textContent.trim(), r: b.getBoundingClientRect() }))`;
+    await app.until(`${bar}.some((b) => b.t === "Allow")`, 20_000);
+    const [yes, no] = JSON.parse(await app.run(`JSON.stringify(["Allow", "Not now"].map((t) => { const r = ${bar}.find((b) => b.t === t)?.r; return r && { top: Math.round(r.top), left: Math.round(r.left), right: Math.round(r.right), h: Math.round(r.height) }; }))`));
+    assert.ok(yes && no, "both answers are on show");
+    assert.equal(yes.top, no.top, "on one line");
+    assert.ok(yes.right < no.left && no.right <= 390, J([yes, no]));
+    assert.ok(yes.h >= 44 && no.h >= 44, "a finger's height each");
+  } finally {
+    await app.close();
+  }
+});
+
+test("On the phone, Add approval is a surface of its own, its Allow painted as tall as the picker beside it", { timeout: 240_000 }, async (t) => {
+  const app = await openApp({ remoteCommands: true, width: 390, height: 844, signal: t.signal });
+  try {
+    await coarse(app);
+    await openSettings(app, "places", app.world.remote.home, "remote-commands");
+    await app.until(`!!${row("Cobalt")} && !!document.querySelector('.us-page .prc-add .u-btn.pri:disabled')`, 20_000);
+    const got = JSON.parse(await app.run(`JSON.stringify((() => {
+      const add = document.querySelector('.us-page .prc-add');
+      const painted = (e) => { const s = getComputedStyle(e); const h = e.getBoundingClientRect().height; return [Math.round(h), Math.round(s.backgroundClip === 'padding-box' ? h - parseFloat(s.borderTopWidth) - parseFloat(s.borderBottomWidth) : h)]; };
+      return { line: getComputedStyle(add).borderTopWidth, gap: Math.round(add.getBoundingClientRect().top - add.previousElementSibling.getBoundingClientRect().bottom), allow: painted(add.querySelector('.u-btn.pri')), pick: painted(add.querySelector('select')) };
+    })())`));
+    assert.deepEqual(got, { line: "0px", gap: 8, allow: [44, 36], pick: [44, 36] }, "each [the finger's box, what it paints]");
+  } finally {
+    await app.close();
+  }
+});
 
 test("On the phone, a remote job opened from Lineage: its sheet opens once Lineage has stepped back, and stays (P1-1)", { timeout: 240_000 }, async (t) => {
   const app = await openApp({ remoteCommands: true, width: 390, height: 844, signal: t.signal });

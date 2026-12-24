@@ -1,7 +1,8 @@
-// Remote commands, as Places draws them (RC-2): whether threads at other places may run commands on a machine
-// (`Node.remote_commands`, `node.remote_commands_configure`), and the standing approvals that let them run there
-// unasked: a rule whose gate is `job.remote:<node>:<project id | ->` (`-`: threads outside a project). A key a sealed
-// thread made (`sealed`) is never one a member keeps or adds here. Pure: no page, no sync.
+// Remote commands, as Places draws them (RC-2): whether threads at other places may work on a machine, by running
+// commands on it, starting threads there or moving threads onto it (`Node.remote_commands`,
+// `node.remote_commands_configure`), and the standing approvals that let their commands run there unasked:
+// a rule whose gate is `job.remote:<node>:<project id | ->` (`-`: threads outside a project). A key a sealed thread
+// made (`sealed`) is never one a member keeps or adds here. Pure: no page, no sync.
 
 import type { Row } from "@pill/sync";
 
@@ -84,13 +85,28 @@ export function remoteRules(rules: readonly Row[], node?: string): RemoteRule[] 
   return out;
 }
 
-/** Whether a machine takes remote commands: off unless the member turned them on (a row from before reads as off). */
+/** The welcome's word for a hub whose switch holds threads back too, not commands alone (`@pill/sync` `REMOTE_COMMANDS_THREADS`). */
+export const REMOTE_THREADS_FEATURE = "remote_commands_threads";
+let threadsToo: () => boolean = () => false;
+/** Says how to ask whether the hub said so (`features.ts`, which holds its word); until it is said, it did not. */
+export function remoteThreadsSaidBy(ask: () => boolean): void {
+  threadsToo = ask;
+}
+/** Whether a machine's switch covers threads as well as commands on this hub. */
+export const remoteThreads = (): boolean => threadsToo();
+/** What a machine's switch, and the ask for it, allows or turns off: never threads on a hub that would not hold them back. */
+export const remoteWhat = (): string => (threadsToo() ? "remote commands and threads" : "remote commands");
+
+/**
+ * Whether a machine takes remote commands (and threads, `remoteThreads`), as its row says. One that says nothing is off:
+ * a hub that has them on by default always says so, and one from before left the field out to say off.
+ */
 export const remoteCommandsOn = (n: Row | null | undefined): boolean => n?.remote_commands === true;
 
 /** A machine's remote commands as separate facts, each drawn in a column or on a line of its own (never joined into one string). */
 export interface RemoteFacts {
   on: boolean;
-  /** Whether threads at other places may run commands there: On or Off. */
+  /** Whether threads at other places may work there: On or Off. */
   remote: "On" | "Off";
   /** How many standing approvals it keeps (approvals outlive Off, so they stay countable and revocable). */
   approvals: number;

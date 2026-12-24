@@ -784,12 +784,13 @@ pub(crate) fn configure_seen(ctx: &Ctx, row: &Thread, a: &NodeRemoteCommandsConf
 }
 
 /// The ask for a machine's remote commands, in plain words: its title,
-/// and what it is now and would be.
+/// which names the threads it lets start there or move there too, and what
+/// it is now and would be.
 pub(crate) fn configure_words(ctx: &Ctx, a: &NodeRemoteCommandsConfigure) -> R<(String, String, String)> {
     let row = ctx.get::<Node>(a.node.as_str())?;
     let name = row.as_ref().map(|n| n.name.clone()).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| "a machine".into());
     let had = row.is_some_and(|n| n.remote_commands);
-    let title = if a.enabled { format!("Allow remote commands on {name}") } else { format!("Turn off remote commands on {name}") };
+    let title = if a.enabled { format!("Allow remote commands and threads on {name}") } else { format!("Turn off remote commands and threads on {name}") };
     let words = |on: bool| if on { "On".to_owned() } else { "Off".to_owned() };
     Ok((title, words(had), words(a.enabled)))
 }

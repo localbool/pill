@@ -2,11 +2,12 @@
 // true })`): Places (Screen and files), the Remote commands list, a machine's page, a machine's Remote commands on with
 // approvals while offline (Home server), off (Studio server) and on with an approval and the New approval row (Studio
 // server, turned on here through the hub), the Inbox with the remote command's ask and the machine's ask, each ask's
-// own page, a remote job's sheet (from the thread's activity, and on the phone from the Lineage screen), and Find
-// with a standing approval worded as an Always makes it. Desktop 1440x900 with a mouse, iPad 834x1194 and 1194x834 by touch, phone
-// 390x844 by touch; Ink (dark) and Paper (light). Each picture is the whole window, a PNG at 1x; what each measured
-// (the smallest tap target on show under a finger, sideways overflow, raw ids on show) is written to notes.txt. Not a test.
-// CHROME=… [SHOT_MODES=ink|paper] node test/rc2-remote-commands-shots.mjs <folder> [desktop-1440 ipad-834 ipad-1194 phone-390 ...]
+// own page, the machine's ask as its thread's card, a remote job's sheet (from the thread's activity, and on the phone
+// from the Lineage screen), and Find with a standing approval worded as an Always makes it. Desktop 1440x900 with a
+// mouse, iPad 834x1194 and 1194x834 by touch, phone 390x844 by touch; Ink (dark) and Paper (light). Each picture is the
+// whole window, a PNG at 1x (SHOT_SCALE=2 for 2x); what each measured (the smallest tap target on show under a finger,
+// sideways overflow, raw ids on show) is written to notes.txt. Not a test.
+// CHROME=… [SHOT_MODES=ink|paper] [SHOT_SCALE=2] node test/rc2-remote-commands-shots.mjs <folder> [desktop-1440 ipad-834 ipad-1194 phone-390 ...]
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -94,7 +95,15 @@ const STEPS = {
   },
   "ask-configure": async (app, s) => {
     await app.run(`__pill.go({ project: null, screen: { kind: "needs", ask: ${J(s.asks.configure)} } })`);
-    await app.until(`[...document.querySelectorAll('button')].some((b) => b.getClientRects().length && b.textContent.trim() === "Allow remote commands")`, 20_000);
+    await app.until(`[...document.querySelectorAll('button')].some((b) => b.getClientRects().length && b.textContent.trim() === "Allow")`, 20_000);
+  },
+  "ask-configure-card": async (app, s) => {
+    const ask = rows(app.hub, "ask").find((a) => a.id === s.asks.configure);
+    const project = rows(app.hub, "thread").find((t) => t.id === ask.thread)?.project ?? null;
+    await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "thread", id: ${J(ask.thread)} } })`);
+    const allow = `[...document.querySelectorAll('.acts > button')].find((b) => b.getClientRects().length && b.textContent.trim() === "Allow")`;
+    await app.until(`!!${allow}`, 20_000);
+    await app.run(`(${allow}.scrollIntoView({ block: 'center' }), true)`);
   },
   "job-sheet": async (app, s) => {
     const job = rows(app.hub, "job").find((j) => j.node === s.home && j.folder);
@@ -137,10 +146,11 @@ async function search(app, s, q) {
   await app.send("Input.insertText", { text: q });
   await app.until(`[...document.querySelectorAll('.srw [role=option]')].some((o) => o.textContent.trim().startsWith("Remote commands on Home server"))`, 15_000);
 }
-const ORDER = ["places-root", "remote-list", "machine-page", "machine-on-offline", "machine-off", "inbox", "ask-remote-job", "ask-configure", "job-sheet", "lineage-job-sheet", "machine-on-online"];
+const ORDER = ["places-root", "remote-list", "machine-page", "machine-on-offline", "machine-off", "inbox", "ask-remote-job", "ask-configure", "ask-configure-card", "job-sheet", "lineage-job-sheet", "machine-on-online"];
 // Find's pictures last, in both modes: the approval they add covers the remote command's ask, which the hub then
 // answers, so the ask's own pictures come first.
 const FIND = ["search-remote", "search-home-server"];
+const SCALE = Number(process.env.SHOT_SCALE ?? 1);
 const MODES = (process.env.SHOT_MODES ?? "ink,paper").split(",");
 const PASSES = [...MODES.map((m) => [m, ORDER]), ...MODES.map((m) => [m, FIND])];
 
@@ -151,7 +161,7 @@ for (const [device, width, height, touch] of [
   ["phone", 390, 844, true],
 ]) {
   if (only.length && !only.includes(`${device}-${width}`)) continue;
-  const app = await openApp({ width, height, hover: !touch, scale: 1, remoteCommands: true });
+  const app = await openApp({ width, height, hover: !touch, scale: SCALE, remoteCommands: true });
   try {
     const s = app.world.remote;
     // What the seed made on the hub: the remote jobs (state, folder) and each approval's use.
