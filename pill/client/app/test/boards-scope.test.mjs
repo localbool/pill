@@ -10,7 +10,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -209,6 +209,34 @@ test("a pseudo-element stays last, and a rule nested in a held one is held by it
     writeFileSync(file, nested);
     assert.equal(run("--rescope", file).status, 0);
     assert.equal(readFileSync(file, "utf8"), ":where(.th .ask) .pz-d [data-gutter]{top:0;& i{top:1px}&:before{top:2px}}");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a pull of the boards writes held rules the same way, and no `::selection` for every element", () => {
+  const dir = mkdtempSync(join(tmpdir(), "boards-pull-"));
+  try {
+    // The tool writes beside itself (../src/design): a copy of it, and boards made up for it.
+    const boards = join(dir, "publish");
+    for (const d of [boards, join(dir, "tools")]) mkdirSync(d);
+    copyFileSync(TOOL, join(dir, "tools/boards.py"));
+    const css = ":root{--text:#111}\n.scr{--tap:32px}\n.scr ::selection{background:var(--text)}\n.bd .l1{top:0}\n.go li:has(.seg){top:1px}\n@media (pointer:coarse){.a .b::before{top:2px}}\n/* ================= round 21 (brief-r21-picker.md) */\n.pk{top:3px}\n/* round 27 on board 9c */\n";
+    for (const n of ["9a", "9b", "9c", "10e", "10f", "10g", "10h", "14a", "16a"]) writeFileSync(join(boards, `board${n}.built.html`), `<style>${css}</style><svg width="0" height="0"><symbol id="i-${n}"></symbol></svg>`);
+    const got = spawnSync("python3", ["-I", join(dir, "tools/boards.py"), boards], { encoding: "utf8" });
+    assert.equal(got.status, 0, got.stderr);
+    const out = (n) => readFileSync(join(dir, "src/design", n), "utf8");
+    for (const n of ["board9a.css", "board9c.css"]) {
+      assert.doesNotMatch(out(n), /::selection/, n);
+      assert.match(out(n), /\n\.l1\{top:0\}\n/, `${n} keeps the rest`);
+    }
+    for (const [n, root] of [["ask.css", ".th .ask"], ["screens.css", ".s10e"]]) {
+      const s = out(n);
+      assert.match(s, /^[^\n]*\n@scope \(\.bd\) \{\n/, `${n}: in the scope its rules win by`);
+      for (const rule of [`.scr :where(${root}) *::selection,.scr :where(${root})::selection{`, `:where(${root}) .l1,.l1:where(${root}){top:0}`, `:where(${root}) .go li:where(.go *):has(.seg),`, `@media (pointer:coarse){:where(${root}) .b:is(.a :where(.b))::before,.a .b:where(${root})::before{top:2px}}`]) assert.ok(s.includes(rule), `${n}: ${rule}`);
+    }
+    const check = run("--check", join(dir, "src/design/ask.css"), join(dir, "src/design/screens.css"));
+    assert.equal(check.status, 0, check.stderr);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

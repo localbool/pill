@@ -382,6 +382,13 @@ if sys.argv[1] in ("--rescope", "--check"):
     sys.exit(1 if failed else 0)
 
 
+def no_selection(css: str) -> str:
+    """9c's and 9a's sheets without the boards' `.scr ::selection`: it gives every element in the app a selection style
+    of its own to work out. The app's own sheets say that
+    colour (waves/active #66581). The screens keep theirs, which reach only what is in them."""
+    return re.sub(r"(?m)^\.scr ::selection\{[^}]*\}\n?", "", css)
+
+
 b9c, b9a = read("board9c"), read("board9a")
 head = "/* Pulled from the boards by tools/boards.py. Do not edit: change the board, then pull again. */\n"
 # 9c everywhere but inside a thread; 9a inside a thread alone. The two
@@ -427,10 +434,10 @@ a_rules = re.sub(r"(?m)^(\.app|\.scr|\.scr\[data-mode=paper\])\{[^}]*\}\n?", "",
 # so none of 9c's names (`.rw` is a search result on 10h and a row on 9c)
 # reaches into another board's screen.
 SCREEN_ROOTS = ".s10h, .s9b, .s10e, .s10f, .s10g"
-(out / "board9c.css").write_text(head + root + "\n" + c_frames + f"\n@scope (.bd) to (.th, {SCREEN_ROOTS}) {{\n" + c_rules + "\n}\n", encoding="utf-8")
+(out / "board9c.css").write_text(head + root + "\n" + c_frames + f"\n@scope (.bd) to (.th, {SCREEN_ROOTS}) {{\n" + no_selection(c_rules) + "\n}\n", encoding="utf-8")
 # 9a stops at the phone's sheets too (they are 9c's),
 # and at an ask card.
-(out / "board9a.css").write_text(head + a_frames + f"\n@scope (.bd) to (.sh, .rail, .col, .sft, .main, .sheet, .ask, {SCREEN_ROOTS}) {{\n" + a_rules + "\n}\n", encoding="utf-8")
+(out / "board9a.css").write_text(head + a_frames + f"\n@scope (.bd) to (.sh, .rail, .col, .sft, .main, .sheet, .ask, {SCREEN_ROOTS}) {{\n" + no_selection(a_rules) + "\n}\n", encoding="utf-8")
 # The ask card is one shared part (16a's, carried by 9c) wherever it is
 # drawn, so in a thread it takes 9c's rules alone. 9a holds an older card,
 # and its `.comp` is the thread's composer: mixed in, the field of an answer
