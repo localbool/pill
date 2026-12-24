@@ -51,4 +51,33 @@ CONFIG_LOCK_DOWN_KERNEL_FORCE_CONFIDENTIALITY=y
 CONFIG_SECURITY_YAMA=y
 CONFIG_LSM="landlock,lockdown,yama"
 # CONFIG_VSOCKETS_LOOPBACK is not set
+
+# A user may make a namespace here (an agent's own sandbox needs one), and is
+# root in it: what only root could ask of the kernel, any command can. So
+# what nothing in the guest uses is not there to be asked. Netfilter: no
+# command has the VM's own network to filter, and nf_tables is all that would
+# drive it here. io_uring: the harnesses, Node.js and Bun do without it, as they
+# do in a container; its switch is one of EXPERT's. BPF is for the VM's own
+# root alone, which no command is.
+# CONFIG_NETFILTER is not set
+CONFIG_EXPERT=y
+# CONFIG_IO_URING is not set
+CONFIG_BPF_UNPRIV_DEFAULT_OFF=y
+# Nor are the sockets any command may open, namespace or not, that nothing
+# here opens (the kernel's ciphers, KCM), tunnels over UDP, and what is for
+# whoever debugs a kernel. libkrunfw has these in its arm64 config alone.
+# CONFIG_CRYPTO_USER is not set
+# CONFIG_CRYPTO_USER_API_HASH is not set
+# CONFIG_CRYPTO_USER_API_SKCIPHER is not set
+# CONFIG_CRYPTO_USER_API_RNG is not set
+# CONFIG_CRYPTO_USER_API_AEAD is not set
+# CONFIG_AF_KCM is not set
+# CONFIG_NET_FOU is not set
+# CONFIG_DEBUG_FS is not set
+# CONFIG_MAGIC_SYSRQ is not set
+# The kernel stops at a write past the end of a buffer it can tell. libkrunfw
+# has these in its x86_64 config alone.
+CONFIG_STACKPROTECTOR=y
+CONFIG_STACKPROTECTOR_STRONG=y
+CONFIG_FORTIFY_SOURCE=y
 # CONFIG_LOCALVERSION_AUTO is not set

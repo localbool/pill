@@ -560,14 +560,18 @@ EOF
             }
             self.codex_app_server(&vm, started(&["app-server"]), &at.join("tmp")).await;
             // What it may not do, of which a turn that goes well says nothing.
-            let sandboxed = self.in_vm(&vm, "cd /tmp; mkdir -p s; cd s; cat /proc/sys/user/max_user_namespaces; /opt/pill/harness/codex-*/bin/codex sandbox -c sandbox_mode=workspace-write -- /bin/sh -c 'id -u; echo x > in; echo x > /home/pill/out; ls' 2>&1; echo \"exit $?\"");
+            // Its folder is not under /tmp, where `workspace-write` lets a
+            // command write whatever its folder.
+            let sandboxed = self.in_vm(&vm, "rm -f /home/pill/out; mkdir -p /home/pill/s; cd /home/pill/s; cat /proc/sys/user/max_user_namespaces; /opt/pill/harness/codex-*/bin/codex sandbox -c sandbox_mode=workspace-write -- /bin/sh -c 'id -u; echo x > in; (echo x > /home/pill/out) 2>/dev/null && echo written || echo refused; ls' 2>&1; echo \"exit $?\"");
             println!("codex's own sandbox in the guest: {}", sandboxed.trim().replace('\n', " | "));
-            // Names the file first if the sandbox let it be made.
+            // Names the file first if the sandbox let it be made; one it let
+            // be made in a home of the sandbox's own is only told of inside.
             let outside = self.in_vm(&vm, "ls /home/pill/out 2>/dev/null; echo x > /home/pill/out && echo writable; rm -f /home/pill/out");
             let printed = |what: &str| sandboxed.lines().any(|line| line == what);
             assert!(printed("1000") && printed("in") && printed("exit 0"), "its command runs, and writes in its folder: {sandboxed}");
+            assert!(printed("refused") && !printed("written"), "it is refused its home, and told so: {sandboxed}");
             assert_eq!(outside.trim(), "writable", "its home is the sandbox's to keep it from, and it did: {sandboxed}");
-            println!("codex's own sandbox runs a command in the guest, lets it write in its folder and not in its home");
+            println!("codex's own sandbox runs a command in the guest, lets it write in its folder and not beside it in its home");
         }
 
         /// Codex's `app-server`, which the engine drives, answers its first

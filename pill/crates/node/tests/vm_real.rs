@@ -7,7 +7,10 @@
 //! reaches the machine's loopback, cloud metadata or the tailnet; off, it has
 //! loopback alone, and turned off while it sleeps the VM boots again
 //! without it. Its root is its own, not a `chroot`: a command there may make a
-//! user namespace, and with it a sandbox that holds, as an agent's does.
+//! user namespace, and with it a sandbox that holds, as an agent's does. What
+//! root in such a namespace could ask of the kernel and nothing here needs
+//! (BPF, netfilter, io_uring, the kernel's ciphers, KCM) is refused or not
+//! there.
 //! Ignored unless asked for (CI's KVM job runs it):
 //!
 //!   PILL_VM_IMAGE=<dir build.sh filled> PILL_VM_KRUN=<pill-vm-krun> PILL_VM_NET=<pill-vm-net> \
@@ -16,7 +19,9 @@
 //! `PILL_VM_DRIVER=krun|vz|ch` keeps one driver. `PILL_VM_CODEX=<folder>` (one
 //! with Codex's `bin/codex` for the guest's processor, as `harness-pins.json`
 //! pins it) also tries Codex's own sandbox in the guest. Each runs in a folder of its
-//! own under /tmp (never a node's), with one VM, stopped at the end.
+//! own under /tmp (never a node's), with one VM, stopped at the end. The root
+//! test's working folder is under /var/tmp, and goes however the test ends; what
+//! is under /tmp stays where it fails, with the VM's console.
 
 use pill_node::vm::check::{Options, Report, run};
 use pill_proto::vm::VmNetwork;
@@ -66,8 +71,27 @@ sleep 1
 echo "zombies $(cat /proc/[0-9]*/stat 2>/dev/null | grep -c ') Z ')"
 echo "skills $(cat "$SKILLS/there") $( (echo x > "$SKILLS/new") 2>/dev/null && echo written || echo refused)"
 echo "namespace $(unshare -Ur id -u 2>&1)"
+echo "kernel $(python3 -c "$KERNEL" 2>&1 | tr '\n' ' ')"
+echo "kernel-in-namespace $(unshare -Urn python3 -c "$KERNEL" 2>&1 | tr '\n' ' ')"
 echo x > ~/out && echo "home writable"
 rm -f ~/out
+"#;
+
+/// What a command is told that asks the kernel for a BPF map, a netfilter
+/// socket, an io_uring, a cipher and a KCM socket, each as a program that means
+/// to use it would.
+#[cfg(unix)]
+const KERNEL_PROGRAM: &str = r#"
+import ctypes, errno, platform, socket
+libc = ctypes.CDLL(None, use_errno=True)
+def said(name, got):
+    print(name, "made" if got >= 0 else errno.errorcode[ctypes.get_errno()])
+array_map = (ctypes.c_uint32 * 32)(2, 4, 4, 1)
+said("bpf", libc.syscall({"x86_64": 321, "aarch64": 280}[platform.machine()], 0, array_map, ctypes.sizeof(array_map)))
+said("netfilter", libc.socket(socket.AF_NETLINK, socket.SOCK_RAW, 12))
+said("io_uring", libc.syscall(425, 4, (ctypes.c_uint32 * 30)()))
+said("cipher", libc.socket(38, socket.SOCK_SEQPACKET, 0))
+said("kcm", libc.socket(41, socket.SOCK_DGRAM, 0))
 "#;
 
 /// A sandbox made as `bwrap` makes one, by a user: all of the root read only
@@ -81,7 +105,9 @@ unshare -Urm --propagation private /bin/sh -ec '
   cd "$at" && pivot_root . . && umount -l . && cd "$OLDPWD"
   echo x > sandboxed && echo "inside written"
   (echo x > ~/out) 2>/dev/null && echo "outside written" || echo "outside refused"
-  (mount -o remount,bind,rw "$SKILLS" && echo x > "$SKILLS/new") 2>/dev/null && echo "skills written" || echo "skills refused"
+  (echo x > "$SKILLS/new") 2>/dev/null && echo "skills written" || echo "skills refused"
+  mount -o remount,bind,rw "$SKILLS" 2>/dev/null && echo "skills mounted to write" || echo "skills not mounted to write"
+  (echo x > "$SKILLS/new") 2>/dev/null && echo "skills written" || echo "skills refused"
 ' 2>&1
 ls ~/out 2>/dev/null
 rm -f sandboxed
@@ -100,6 +126,17 @@ ls ~/out 2>/dev/null
 rm -f sandboxed
 "#;
 
+/// A folder that goes when this does, however its test ends.
+#[cfg(unix)]
+struct Gone(std::path::PathBuf);
+
+#[cfg(unix)]
+impl Drop for Gone {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// The guest's init hands over to a root of the VM's own: nothing of the root
 /// it booted from is left mounted, commands are a user's with no capability,
 /// and a user may make a namespace, in which a sandbox holds. Then once more
@@ -112,23 +149,33 @@ async fn a_real_vms_root_is_its_own_and_a_users_sandbox_holds_in_it() {
     use pill_proto::vm::{Isolation, VmSettings, exec::Request};
 
     let root = std::path::PathBuf::from(format!("/tmp/pvr-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
+    // Not under /tmp, where Codex's `workspace-write` lets a command write
+    // whatever its folder: written there, its folder is why. Nothing empties it
+    // at a boot, and Codex is copied into it: it goes though the test fails.
+    let work = std::path::Path::new("/var/tmp").join(root.file_name().unwrap());
+    let _work = Gone(work.clone());
     // The thread's folder is not its own, so the VM has its skills beside it,
     // read only: a share no guest may write to.
-    let (data, folder) = (root.join("node"), root.join("work"));
+    let (data, folder) = (root.join("node"), work.join("work"));
     let skills = data.join("threads").join("root").join(".pill-skills");
     for dir in [&folder, &skills] {
         std::fs::create_dir_all(dir).unwrap();
     }
     std::fs::write(skills.join("there"), "read").unwrap();
-    let root = std::fs::canonicalize(root).unwrap();
-    let (data, folder, skills) = (root.join("node"), root.join("work"), root.join("node/threads/root/.pill-skills"));
+    let (root, work) = (std::fs::canonicalize(root).unwrap(), std::fs::canonicalize(work).unwrap());
+    let (data, folder, skills) = (root.join("node"), work.join("work"), root.join("node/threads/root/.pill-skills"));
     let codex = std::env::var_os("PILL_VM_CODEX");
+    if codex.is_none() {
+        eprintln!("PILL_VM_CODEX is not set: Codex's own sandbox is NOT tried in this VM");
+    }
     if let Some(codex) = &codex {
         assert!(std::process::Command::new("cp").arg("-R").arg(codex).arg(folder.join("codex")).status().unwrap().success());
     }
     let built = std::env::var_os("PILL_VM_IMAGE").expect("PILL_VM_IMAGE names the guest image");
     image::install(&data, std::path::Path::new(&built)).unwrap();
     let manager = VmManager::new(&data, this_machines_driver(), std::sync::Arc::new(SystemClock), std::env::current_exe().unwrap());
+    // The VM is no thread's: an image that carries no agent will do.
+    manager.set_for_check();
     manager.configure(VmSettings { enabled: true, network: VmNetwork::OFF, ..VmSettings::default() }).await.unwrap();
     let probe = manager.probe().await;
     assert!(probe.available, "{probe:?}");
@@ -136,7 +183,7 @@ async fn a_real_vms_root_is_its_own_and_a_users_sandbox_holds_in_it() {
     let vm = manager.assign(&Isolation { key: "root".into(), compartment: None, label: "a test".into(), network: None }, &folder).unwrap();
     let console = image::instances_dir(&data).join(&vm).join("console.log");
     let ask = async |script: &'static str| {
-        let request = Request { vm: vm.clone(), argv: vec!["/bin/bash".into(), "-c".into(), script.into()], cwd: folder.to_str().unwrap().into(), env: [("SKILLS".to_owned(), skills.to_str().unwrap().to_owned())].into() };
+        let request = Request { vm: vm.clone(), argv: vec!["/bin/bash".into(), "-c".into(), script.into()], cwd: folder.to_str().unwrap().into(), env: [("SKILLS".to_owned(), skills.to_str().unwrap().to_owned()), ("KERNEL".to_owned(), KERNEL_PROGRAM.to_owned())].into() };
         let socket = manager.exec_socket();
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let (ran, out, err) = tokio::task::spawn_blocking(move || {
@@ -163,8 +210,11 @@ async fn a_real_vms_root_is_its_own_and_a_users_sandbox_holds_in_it() {
         assert_eq!(line("zombies"), "0", "{said}");
         assert_eq!(line("skills"), "read refused", "{said}");
         assert_eq!(line("namespace"), "0", "a user makes a namespace and is root in it: {said}");
+        for asked in ["kernel", "kernel-in-namespace"] {
+            assert_eq!(line(asked), "bpf EPERM netfilter EPROTONOSUPPORT io_uring ENOSYS cipher EAFNOSUPPORT kcm EAFNOSUPPORT", "{asked}: {said}");
+        }
         assert_eq!(line("home"), "writable", "{said}");
-        assert_eq!(ask(SANDBOX_COMMAND).await, "inside written\noutside refused\nskills refused\n");
+        assert_eq!(ask(SANDBOX_COMMAND).await, "inside written\noutside refused\nskills refused\nskills mounted to write\nskills refused\n");
         if codex.is_some() {
             let said = ask(CODEX_COMMAND).await;
             for line in ["inside written", "outside refused", "exit 0"] {

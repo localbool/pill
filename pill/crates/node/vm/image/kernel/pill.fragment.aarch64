@@ -2,3 +2,8 @@
 # bridge of a device tree, which Virtualization.framework and cloud-hypervisor
 # describe. x86 finds PCI by itself.
 CONFIG_PCI_HOST_GENERIC=y
+# What EXPERT (pill.fragment) turns on by itself where libkrunfw's config for
+# arm64, made without it, says nothing.
+# CONFIG_KCMP is not set
+# CONFIG_DEBUG_MISC is not set
+# CONFIG_RCU_TRACE is not set

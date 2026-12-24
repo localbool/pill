@@ -923,9 +923,9 @@ impl VmManager {
         manager
     }
 
-    /// This manager is `vm check`'s: its one VM is the check's own, never a
-    /// thread's, so it runs where threads are given none.
-    pub(crate) fn set_for_check(&self) {
+    /// This manager is `vm check`'s, or a test's of the VM itself: its one VM is
+    /// the check's own, never a thread's, so it runs where threads are given none.
+    pub fn set_for_check(&self) {
         self.for_check.store(true, Ordering::SeqCst);
     }
 
