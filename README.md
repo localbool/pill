@@ -405,9 +405,11 @@ More detail lives in [`pill/docs/`](pill/docs): [architecture](pill/docs/archite
 A workspace that remembers everything about your projects has to be one you control, so Pill is
 built to run on your machines and to answer only to you:
 
-- **No telemetry.** No analytics, no crash reporting, nothing sent home. Every outbound connection
-  Pill can make belongs to something you set up, and each one is listed in
-  [`SECURITY.md`](SECURITY.md). A call that isn't on that list is a bug.
+- **No telemetry.** No analytics, no crash reporting. By default Pill checks for updates to itself
+  and to the agent CLIs you have installed, and downloads the runtimes it needs: the Isolated VM
+  image, the agent CLIs that run in it, and `pill-node` for a cloud sandbox that lacks it. Every
+  other outbound connection belongs to something you set up. All of them are listed in
+  [`SECURITY.md`](SECURITY.md), and a call that isn't on that list is a bug.
 - **Self-hosted state.** Your record, transcripts and imported sessions stay on your hub.
   Credentials are sealed in `keys.db` with a master key from the environment, a key file or the
   OS key store (macOS Keychain, the Linux Secret Service, Windows Credential Manager), and are
@@ -587,7 +589,9 @@ follows. The short version:
 
 - Pill is a general product. Nothing is built for one person's setup; that belongs in their own
   rules, roles, routines and integrations.
-- No telemetry, and no network call the person running Pill didn't set up.
+- No telemetry, and no undocumented network calls. Apart from the default update checks and runtime
+  downloads listed in [`SECURITY.md`](SECURITY.md), Pill connects only to what the person running it
+  set up.
 - Never commit secrets or real personal data. Fixtures use made-up names, `example.com` addresses
   and `555-01xx` phone numbers.
 - Conventional Commits, one change per pull request, with the tests that prove it.

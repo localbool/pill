@@ -1139,9 +1139,10 @@ no second tool.
 - Agents cannot open the hub's own files. Everything they read comes through commands and
   queries. When work truly needs the stored data itself, a member answers an ask and the hub
   hands over a read-only copy.
-- No telemetry and no network call the owner did not configure. The engine has no telemetry,
-  analytics or crash reporting. It does make four kinds of call nobody asked for, and the node
-  deals with each:
+- No telemetry and no undocumented network calls. Pill's own default update checks and runtime
+  downloads are listed in [`SECURITY.md`](../../SECURITY.md); every other call is one the owner
+  configured. The engine has no telemetry, analytics or crash reporting. It does make four kinds of
+  call nobody asked for, and the node deals with each:
 
   | Call | When | What the node does |
   | --- | --- | --- |

@@ -88,8 +88,10 @@ These are not preferences. A change that breaks one is wrong, however useful it 
 3. **Nothing is built into the app for moving in from another tool.** A move is work like any
    other, so agents do it through the same commands.
 
-4. **No network call the owner did not configure, and no telemetry.** No inbound webhooks either:
-   integrations and channels connect outward and backfill by polling.
+4. **No undocumented network calls, and no telemetry.** Apart from the default update checks and
+   runtime downloads listed in [`SECURITY.md`](../SECURITY.md), Pill makes only the outbound
+   connections the owner configured. No inbound webhooks either: integrations and channels connect
+   outward and backfill by polling.
 
 5. **One web client in thin shells over the system's own web view.** No bundled browser.
 

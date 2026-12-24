@@ -85,8 +85,9 @@ pass while it checks less. Set it.
   `docs`, `refactor`, `test`, `chore`, `build`, `ci`, `perf`, `style`.
 - `cargo fmt` and `cargo clippy` should be clean for the crates you touched, and
   `npm run typecheck` for the client.
-- No telemetry and no network call the person running pill.dev didn't set up. A new outbound call
-  must be opt-in, and listed in `SECURITY.md`.
+- No telemetry and no undocumented network calls. Every outbound call, including the default update
+  checks and runtime downloads, is listed in [`SECURITY.md`](SECURITY.md). A new one must be opt-in,
+  and added there.
 - Never commit secrets, keys, tokens or real personal data. Tests and fixtures use made-up names,
   `example.com` addresses and `555-01xx` phone numbers.
 - New dependencies need a reason. Pin exact versions and commit the lock file.
