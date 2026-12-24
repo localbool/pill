@@ -997,19 +997,24 @@ mod tests {
             assert_eq!(sniff(&frames, None), "audio/mpeg", "{third:02x}");
             // Cut before the second header is whole.
             assert_eq!(sniff(&frames[..len + 2], None), OCTET, "{third:02x} cut");
-            // No sync word there, one a slot late, or another sample rate.
+            // No sync word there, one a slot late, another sample rate, or
+            // the bit rate no frame has.
             let mut other = frames.clone();
             other[len + 1] = 0x55;
             assert_eq!(sniff(&other, None), OCTET, "{third:02x} no sync");
             let mut other = frames.clone();
             other.splice(len..len, [0x55; 4]);
             assert_eq!(sniff(&other, None), OCTET, "{third:02x} late");
-            let mut other = frames;
+            let mut other = frames.clone();
             other[len + 2] = if third & 0x0C == 0 { 0x94 } else { 0x90 };
             assert_eq!(sniff(&other, None), OCTET, "{third:02x} rate");
+            let mut other = frames;
+            other[len + 2] = 0xF0 | (third & 0x0C);
+            assert_eq!(sniff(&other, None), OCTET, "{third:02x} bit rate");
         }
         // Free-format, and the bit rate and sample rate no frame has.
         for third in [0x00, 0xF0, 0x9C] {
+            assert_eq!(layer1_frame_len(&[0xFF, 0xFE, third]), None, "{third:02x}");
             let mut frames = layer1_frames(third, 312);
             frames[4..6].copy_from_slice(&[0, 0]);
             assert_eq!(sniff(&frames, None), OCTET, "{third:02x}");
