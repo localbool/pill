@@ -111,12 +111,20 @@ async function escape(app) {
   await app.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
 }
 
-/** The hub's feed (`GET /whats-new.json`) stood in by `feed`, or by a 404 with none; what the page reads, counted. */
-const standIn = (feed) => `(() => {
+/** The app's own Stable notes, as the build bundles them (`whats-new-stable.json`): what the sheet says of the newest. */
+const STABLE = JSON.parse(readFileSync(new URL("../../../changelog/stable.json", import.meta.url), "utf8"));
+const STABLE_SUMMARY = STABLE.releases[0]?.summary ?? "No release notes yet for this track.";
+
+/**
+ * The hub's feed (`GET /whats-new.json`) stood in by `feed`, or by a 404 with none; what the page reads, counted. With
+ * `own`, the app's own Stable notes are stood in too, so what they hold is the test's, not the last release's.
+ */
+const standIn = (feed, own) => `(() => {
   const f = window.__fetchReal ?? window.fetch;
   window.__fetchReal = f;
   window.__feedAsked = 0;
-  window.fetch = (u, o) => String(u?.url ?? u).endsWith('/whats-new.json')
+  window.__ownAsked = 0;
+  window.fetch = (u, o) => ${own ? `String(u?.url ?? u).endsWith('/whats-new-stable.json') ? (window.__ownAsked++, Promise.resolve(Response.json(${JSON.stringify(own)}))) : ` : ""}String(u?.url ?? u).endsWith('/whats-new.json')
     ? (window.__feedAsked++, Promise.resolve(${feed ? `new Response(${JSON.stringify(JSON.stringify(feed))}, { status: 200, headers: { 'content-type': 'application/json' } })` : "new Response('', { status: 404 })"}))
     : f(u, o);
   return true;
@@ -463,13 +471,13 @@ test("Settings > Updates: What's new opens its page, the sheet opened by hand cl
     await app.run(`(location.hash = '#/settings/updates', true)`);
     await app.until(`!!${ROW}`, 15_000);
 
-    // A hub with no feed (one from before it: a 404, stood in here): the page says the app's own notes for Stable,
-    // empty so far, plainly.
-    await app.run(standIn(null));
+    // A hub with no feed (one from before it: a 404, stood in here): the page reads the app's own notes for Stable, and
+    // with none in them (stood in empty: the real ones grow with each release) says so plainly.
+    await app.run(standIn(null, { schema: 1, channel: "stable", releases: [] }));
     await app.run(`${ROW}.focus(); ${ROW}.click(); true`);
     await app.until(`location.hash === ${JSON.stringify(PAGE)} && (${pageView})?.none === 'No release notes yet for this track.'`, 10_000);
     assert.equal(await app.run(`window.__feedAsked`), 1, "the hub's feed was not asked for");
-    assert.ok(await app.run(`performance.getEntriesByType('resource').some((e) => e.name.endsWith('/whats-new-stable.json'))`), "the app's own Stable notes were not read");
+    assert.equal(await app.run(`window.__ownAsked`), 1, "the app's own Stable notes were not read");
     await app.run(realFetch);
     assert.equal((await app.run(pageView)).title, "What's new");
     assert.equal(await app.run(shown), false, "the row opened the sheet, not the page");
@@ -585,7 +593,7 @@ test("through a pill.link relay, the feed is the line's release.whats_new read, 
       await app.until(shown, 10_000);
       assert.deepEqual(await app.run(releaseReads), ["release.whats_new"]);
       assert.ok((await app.run(`window.__fetched`)).some((u) => /whats-new-stable\.json$/.test(u)), "the app's own notes were not read");
-      assert.equal((await app.run(view)).summary, "No release notes yet for this track.");
+      assert.equal((await app.run(view)).summary, STABLE_SUMMARY);
       await app.run(`document.querySelector('${SHEET} .wnx-ok').click()`);
       await app.until(gone);
     } finally {
