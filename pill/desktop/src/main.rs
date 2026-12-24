@@ -278,7 +278,7 @@ fn boot_in_background(app: AppHandle, finish: FinishBoot) {
                 }
             }
             Err(err) => {
-                eprintln!("pill-desktop: {err}");
+                hub::say(&shell.data, &err);
                 if shell.quitting.load(Ordering::SeqCst) {
                     return;
                 }
@@ -314,11 +314,11 @@ fn settle_after_probation(app: AppHandle, target: PathBuf) {
             return;
         }
         if !alive() {
-            eprintln!("pill-desktop: the hub of this new version did not stay up");
+            hub::say(&shell.data, "the hub of this new version did not stay up");
             put_back(&app, &target, None);
         } else if !pending.exists() {
             if let Err(err) = update::settle(&target, true) {
-                eprintln!("pill-desktop: dropping the old app: {err}");
+                hub::say(&shell.data, &format!("dropping the old app: {err}"));
             }
             update::check_in_background(shell.data.clone());
         }
@@ -345,11 +345,11 @@ fn put_back(app: &AppHandle, target: &std::path::Path, finish: Option<FinishBoot
         Ok(()) => {
             tray::quitting(app);
             shell.quitting.store(true, Ordering::SeqCst);
-            eprintln!("pill-desktop: the previous version is back");
+            hub::say(&shell.data, "the previous version is back");
             app.exit(0);
         }
         Err(err) => {
-            eprintln!("pill-desktop: putting the previous version back: {err}");
+            hub::say(&shell.data, &format!("putting the previous version back: {err}"));
             // The lock was let go before the relaunch: taken again, never with
             // `shell.instance` held while `acquire` waits.
             let need_reacquire = shell.instance.lock().unwrap_or_else(|e| e.into_inner()).is_none();
@@ -367,13 +367,13 @@ fn put_back(app: &AppHandle, target: &std::path::Path, finish: Option<FinishBoot
                     }
                     single_instance::Outcome::Secondary { activated: true } => {
                         // Another copy started meanwhile and was brought forward: it is the one copy now.
-                        eprintln!("pill-desktop: another copy of Pill started meanwhile; this one ends");
+                        hub::say(&shell.data, "another copy of Pill started meanwhile; this one ends");
                         tray::quitting(app);
                         shell.quitting.store(true, Ordering::SeqCst);
                         app.exit(0);
                         return;
                     }
-                    single_instance::Outcome::Secondary { activated: false } => eprintln!("pill-desktop: another copy of Pill holds the single-instance lock but did not answer"),
+                    single_instance::Outcome::Secondary { activated: false } => hub::say(&shell.data, "another copy of Pill holds the single-instance lock but did not answer"),
                     single_instance::Outcome::Unavailable => {}
                 }
             }
@@ -484,21 +484,22 @@ fn show_app(app: &AppHandle, port: u16, token: &str, here_machine: Option<&str>)
         show_failure(app);
         return;
     };
+    let shell = app.state::<Shell>();
     if let Err(err) = notify::allow_ipc(app, port) {
         // The app still runs; it shows no native notifications.
-        eprintln!("pill-desktop: {err}");
+        hub::say(&shell.data, &err);
     }
     if let Err(err) = media_proxy::allow_ipc(app, port) {
         // The app still runs; media over the relay is read whole instead.
-        eprintln!("pill-desktop: {err}");
+        hub::say(&shell.data, &err);
     }
     if let Err(err) = files_native::allow_ipc(app, port) {
         // The app still runs; files are shown through the hub and not dragged out.
-        eprintln!("pill-desktop: {err}");
+        hub::say(&shell.data, &err);
     }
     if let Err(err) = windows::allow_ipc(app, port) {
         // The app still runs; nothing opens in a window of its own.
-        eprintln!("pill-desktop: {err}");
+        hub::say(&shell.data, &err);
     }
     if let Err(err) = oauth_capture::allow_ipc(app, port) {
         // The app still runs; a sign-in's address is pasted instead.
@@ -511,7 +512,7 @@ fn show_app(app: &AppHandle, port: u16, token: &str, here_machine: Option<&str>)
         Ok(()) => true,
         Err(err) => {
             // The app still runs; steps that need this machine's screen say so.
-            hub::say(&app.state::<Shell>().data, &err);
+            hub::say(&shell.data, &err);
             false
         }
     });
@@ -541,7 +542,7 @@ fn show_app(app: &AppHandle, port: u16, token: &str, here_machine: Option<&str>)
             close_failure(app);
         }
         Err(err) => {
-            eprintln!("pill-desktop: the window: {err}");
+            hub::say(&shell.data, &format!("the window: {err}"));
             show_failure(app);
         }
     }
@@ -600,7 +601,7 @@ fn show_failure(app: &AppHandle) {
     let failure = WebviewWindowBuilder::new(app, "failure", WebviewUrl::App("index.html".into())).title("Pill").inner_size(480.0, 320.0).resizable(false);
     let failure = permissions::refuse_all(failure);
     if let Err(err) = downloads::refuse_all(failure).build() {
-        eprintln!("pill-desktop: the window: {err}");
+        hub::say(&app.state::<Shell>().data, &format!("the window: {err}"));
     }
 }
 
@@ -686,12 +687,14 @@ fn main() {
     // One copy at a time, decided before anything starts (no tray, shortcut,
     // notifications or hub): another copy already running is brought
     // forward and this one ends, its event loop never run.
-    let outcome = match app.path().app_data_dir() {
-        Ok(data) => match std::fs::create_dir_all(&data) {
+    let data = app.path().app_data_dir();
+    let outcome = match &data {
+        Ok(data) => match std::fs::create_dir_all(data) {
             Ok(()) => {
                 let handle = app.handle().clone();
-                single_instance::acquire(&data, move || activate_existing(&handle))
+                single_instance::acquire(data, move || activate_existing(&handle))
             }
+            // Stderr alone, here and below: with no data folder there is no log to keep it in.
             Err(err) => {
                 eprintln!("pill-desktop: {}: {err}", data.display());
                 single_instance::Outcome::Unavailable
@@ -704,8 +707,8 @@ fn main() {
     };
     match outcome {
         single_instance::Outcome::Secondary { activated } => {
-            if activated {
-                eprintln!("pill-desktop: Pill is already running; its window was brought forward");
+            if let (true, Ok(data)) = (activated, &data) {
+                hub::say(data, "Pill is already running; its window was brought forward");
             }
             return;
         }

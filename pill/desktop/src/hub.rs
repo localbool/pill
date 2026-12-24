@@ -233,11 +233,12 @@ fn log_file(data: &Path) -> Result<std::fs::File, String> {
 /// Says a line of the app's, `pill-desktop: ` before it, on stderr and in
 /// `logs/hub.log` beside the hub's own lines: a Finder or Dock launch on
 /// macOS drops stderr, so only the log keeps it. Never a value: no key,
-/// proof, token or body is ever in `line`.
+/// proof, token or body is ever in `line`. Its text and line end go in one
+/// append, as the hub and the watchdog write to the same file meanwhile.
 pub fn say(data: &Path, line: &str) {
     eprintln!("pill-desktop: {line}");
     if let Ok(mut file) = log_file(data) {
-        let _ = writeln!(file, "pill-desktop: {line}");
+        let _ = file.write_all(format!("pill-desktop: {line}\n").as_bytes());
     }
 }
 
@@ -637,6 +638,27 @@ mod tests {
         std::fs::write(&log, "pill-hub: healthy\n").unwrap();
         say(&dir, "a second line");
         assert_eq!(std::fs::read_to_string(&log).unwrap(), "pill-hub: healthy\npill-desktop: a second line\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Each line is one append: lines said at once through files opened
+    /// apart, as the app's and the hub's are, never land inside one another.
+    #[test]
+    fn lines_said_at_once_are_each_kept_whole() {
+        let dir = std::env::temp_dir().join(format!("pill-desktop-say-at-once-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::thread::scope(|scope| {
+            for who in 0..8 {
+                let dir = &dir;
+                scope.spawn(move || (0..100).for_each(|n| say(dir, &format!("line {n} of {who}"))));
+            }
+        });
+        let log = std::fs::read_to_string(dir.join("logs").join("hub.log")).unwrap();
+        let mut kept: Vec<&str> = log.lines().collect();
+        kept.sort_unstable();
+        let mut said: Vec<String> = (0..8).flat_map(|who| (0..100).map(move |n| format!("pill-desktop: line {n} of {who}"))).collect();
+        said.sort_unstable();
+        assert_eq!(kept, said);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

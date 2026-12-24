@@ -611,9 +611,10 @@ fn still_runs(pid: &Path) -> bool {
 }
 
 /// With a node program configured, `/healthz` says `local_node: false`
-/// for the whole start before `binding:local_node` (held finding Tailscale
-/// here), not only as its first value, and `true` once the node is started
-/// and the hub healthy.
+/// while the hub is still booting, before `binding:local_node`: looked at
+/// twice, 300 ms apart, with the start held in `places` (finding Tailscale),
+/// and not in the parts after it, which pass too fast to be sure of a look
+/// in each. It says `true` once the hub is healthy, its node started.
 #[test]
 fn local_node_is_false_while_booting_even_with_a_node_program() {
     let _one = one_at_a_time();
@@ -637,7 +638,7 @@ fn local_node_is_false_while_booting_even_with_a_node_program() {
     assert!(held.elapsed() < Duration::from_millis(2500), "looked too late to know the hub was still held: {:?}", held.elapsed());
     assert!(!said.has("binding:local_node"), "{:?}", said.phases());
     assert_eq!((code, booting["part"].as_str(), &booting["local_node"]), (503, Some("places"), &json!(false)), "a node program, but none started yet: {booting}");
-    assert_eq!((later["part"].as_str(), &later["local_node"]), (Some("places"), &json!(false)), "still none while the start goes on: {later}");
+    assert_eq!((later["part"].as_str(), &later["local_node"]), (Some("places"), &json!(false)), "still none while the hub is held there: {later}");
 
     wait("the hub to say it is healthy", SOON, || said.has("healthy").then_some(()));
     let (code, up) = healthz(&address);

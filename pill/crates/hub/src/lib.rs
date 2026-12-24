@@ -2097,10 +2097,11 @@ impl Hub {
         // and the store above cleared the flag before it was set, so it is
         // read again now: a revoke in the record by then is seen here, and
         // one after it clears the flag itself (`NodeRevoke`). A failed read
-        // fails closed, as the revoke's does.
+        // fails closed, as the revoke's does. On the point look-up readers,
+        // as `node_in_record`: the start never waits behind a long read.
         if let Some(local) = &local {
             let id = local.id.clone();
-            let gone = record.read(move |store| store.find::<pill_proto::Node>(id.as_str())).await.map_or(true, |row| row.is_none_or(|node| node.revoked));
+            let gone = record.read_fast(move |store| store.find::<pill_proto::Node>(id.as_str())).await.map_or(true, |row| row.is_none_or(|node| node.revoked));
             if gone {
                 local_node_on.store(false, std::sync::atomic::Ordering::Relaxed);
             }
