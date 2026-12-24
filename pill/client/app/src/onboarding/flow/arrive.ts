@@ -24,7 +24,7 @@ export async function arrive(take: Take, to: Place): Promise<boolean> {
   if (!cv || less() || !canDraw()) return true;
   await new Promise<void>((r) => requestAnimationFrame(() => r()));
   enter();
-  // a phone's Home has no logo to go to: there the app comes in, and that is all
+  // with no logo on screen to go to, the app comes in, and that is all
   if (!logo()) return true;
   page.launch = "in";
   let late: ReturnType<typeof setTimeout> | undefined;

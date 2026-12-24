@@ -149,7 +149,7 @@
   .ofl-main{display:flex;flex-direction:column;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none}
   .ofl-main::-webkit-scrollbar{display:none}
   .ofl-main>.ofl-room{order:-1;flex:none;width:100%;height:36vh;margin:var(--ofl-bar) 0 0;touch-action:pan-y}
-  .ofl-main[data-step=welcome]>.ofl-room{flex:1 1 0;min-height:300px;margin-top:0}
+  .ofl-main[data-step=welcome]>.ofl-room{flex:1 1 0;min-height:min(300px,40vh);margin-top:0}
   /* what is only read or named stands at the foot, and the capsule has all that is left over it */
   .ofl-main:is([data-step=assistant],[data-step=ready])>.ofl-room{flex:1 1 0;height:auto;min-height:30vh}
   .ofl-main:is([data-step=assistant],[data-step=ready])>.ofl-pane{flex:none}
@@ -200,6 +200,24 @@
   .ofl .ofl-ideas>.onb-chip,.ofl :is(.onb-hr,.ofl-kv) .onb-btn.sm{height:44px}
   .ofl-pic{width:44px;height:44px}
   .ofl-quiet{height:44px}
+}
+
+/* a short window: the words start higher, so what is under them is on it */
+@media (min-width:1000px) and (max-height:800px){.ofl-body{padding-top:max(96px,14vh)}.ofl .ofl-acts{padding-block:28px}}
+
+/* ---------- High Contrast: the system's own colours, and every edge and choice a line or a fill of them ---------- */
+@media (forced-colors:active){
+  .ofl :is(.ofl-ib,.ofl-later,.onb-btn,.onb-chip,.ofl-pic,.ofl-snd){forced-color-adjust:none;background:ButtonFace;color:ButtonText;box-shadow:inset 0 0 0 1px ButtonBorder}
+  .ofl :is(.onb-btn.pri,.onb-chip[aria-pressed=true],.ofl-snd){background:Highlight;color:HighlightText;box-shadow:none}
+  .ofl :is(.onb-btn,.ofl-snd)[aria-disabled=true]{background:ButtonFace;color:GrayText;box-shadow:inset 0 0 0 1px GrayText}
+  .ofl .ofl-st{forced-color-adjust:none;color:LinkText}
+  .ofl .ofl-st[aria-current=step]{background:Highlight;color:HighlightText}
+  .ofl :is(.ofl-cp,.ofl-name){background:Field;box-shadow:inset 0 0 0 1px ButtonBorder}
+  .ofl :is(.onb-hr,.ofl-kv>div,.ofl-pair,.ofl-prompt,.onb-relay),.ofl-seat{border:1px solid CanvasText}
+  .ofl-tick{border:1px solid CanvasText}
+  .ofl .ofl-ck li.on>.ofl-tick{forced-color-adjust:none;border-color:Highlight;background:Highlight}
+  .ofl .ofl-ck li.on>.ofl-tick .onb-ic{color:HighlightText}
+  .ofl .ofl-acts{background:Canvas}
 }
 
 /* ---------- the review's own controls (never shipped) ---------- */

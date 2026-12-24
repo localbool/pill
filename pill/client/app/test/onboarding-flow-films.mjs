@@ -58,6 +58,9 @@ async function film(device, theme) {
     }
   };
   const hold = (ms) => frame(ms / 1000);
+  /** A move to be looked at closely: from now, so long. */
+  const marks = [];
+  const mark = (what, ms) => marks.push([what, list.reduce((t, [, x]) => t + x, 0), ms / 1000]);
   let at = d.finger ? null : [d.width * 0.62, d.height * 0.86];
   const box = (sel) => app.run(`(() => { const e = ${sel}; if (!e) return null; e.scrollIntoView({ block: 'nearest' }); const r = e.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
   /** The pointer goes to it and presses it; a finger is simply there. */
@@ -104,6 +107,7 @@ async function film(device, theme) {
     await app.run(`window.__wall = 40`);
     if (at) await app.run(`__dot(${at[0]}, ${at[1]}, false, false)`);
     // They come in; one is told, and all of them know.
+    mark("in", 1600);
     await roll(4200);
     await hold(500);
     await press(`document.querySelector('.ofl-cp input')`, 250);
@@ -112,8 +116,11 @@ async function film(device, theme) {
     await press(`document.querySelector('.ofl-snd')`, 1900);
     await hold(700);
     // Named.
+    mark("name", 2000);
     await press(PRI, 1500);
+    mark("otto", 1800);
     await press(`[...document.querySelectorAll('.ofl-ideas button')].find((b) => b.textContent.trim() === 'Otto')`, 1300);
+    if ((await app.run(`document.querySelector('.ofl-name input').value`)) !== "Otto") throw new Error("the name picked is not the one it has");
     await hold(400);
     // Signed in: the cap goes on.
     await press(PRI, 1500);
@@ -121,6 +128,7 @@ async function film(device, theme) {
     await until(`!!document.querySelector('.onb-hr.open .acx-go')`);
     await roll(700);
     await hold(500);
+    mark("cap", 1000);
     await app.run(`__film.sampleSignIn('claude-code')`);
     await wait(120);
     await roll(1500);
@@ -132,6 +140,7 @@ async function film(device, theme) {
     await until(`!!document.querySelector('.onb .pqr svg')`);
     await roll(1100);
     await hold(700);
+    mark("paired", 1400);
     await app.run(`__film.setSamplePaired({ id: 'sample', name: "Maya's iPhone", os: 'iOS 27' })`);
     await wait(120);
     await roll(2000);
@@ -139,6 +148,7 @@ async function film(device, theme) {
     await press(PRI, 1600);
     await hold(700);
     // And in.
+    mark("arrive", 2600);
     await press(`document.querySelector('.onb-start')`, 2400);
     await app.run(`__dot(null)`);
     await roll(200);
@@ -156,6 +166,7 @@ async function film(device, theme) {
   // The whole of it as one sheet, two looks a second, to read without playing it.
   const secs = list.reduce((t, [, x]) => t + x, 0);
   execFileSync("ffmpeg", ["-y", "-loglevel", "error", "-i", mp4, "-vf", `fps=2,scale=${d.width > 900 ? 360 : 180}:-2,tile=${d.width > 900 ? "6x14" : "12x7"}`, "-frames:v", "1", "-q:v", "4", join(out, `${name}-sheet.jpg`)]);
+  for (const [what, from, long] of marks) execFileSync("ffmpeg", ["-y", "-loglevel", "error", "-ss", from.toFixed(3), "-t", long.toFixed(3), "-i", mp4, "-vf", `fps=${(12 / long).toFixed(4)},scale=${d.width > 900 ? 640 : 300}:-2,tile=${d.width > 900 ? "4x3" : "6x2"}`, "-frames:v", "1", "-q:v", "3", join(out, `${name}-${what}.jpg`)]);
   console.log(`film ${name}: ${list.length} frames, ${secs.toFixed(1)}s`);
   rmSync(dir, { recursive: true, force: true });
 }

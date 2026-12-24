@@ -36,6 +36,8 @@ export async function studio(device, { scale } = {}) {
     const m = (name, value) => ({ name, value });
     await app.send("Emulation.setEmulatedMedia", { features: [m("hover", "none"), m("pointer", "coarse"), m("any-hover", "none"), m("any-pointer", "coarse")] });
   }
+  // SHOT_FORCED=1: as Windows' High Contrast draws it
+  if (process.env.SHOT_FORCED) await app.send("Emulation.setEmulatedMedia", { features: [{ name: "forced-colors", value: "active" }, { name: "prefers-color-scheme", value: "dark" }] });
   await app.send("Page.addScriptToEvaluateOnNewDocument", { source: "globalThis.__PILL_MOTION__ = true" });
   const load = async (theme, hash = "#/onboarding") => {
     await app.send("Page.navigate", { url: "about:blank" });

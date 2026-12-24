@@ -44,7 +44,7 @@ export function Meet(props: { take: Take; first: boolean }): JSX.Element {
           Tell one. <span>They all know.</span>
         </>
       }
-      lede="Pill runs all your agents as one mind, on your own machine."
+      lede="Every agent in a project shares one mind, on your own machine."
       acts={
         <>
           <span class="ofl-act" onClick={met}>

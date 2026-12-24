@@ -1,7 +1,7 @@
 // Naming the assistant: the workspace's real name for it (`workspace.name_assistant`), printed on Pill's own capsule as
 // it is typed, and its picture where the hub keeps one. Continue keeps the name on show; there is nothing to skip.
 
-import { For, Show, createEffect } from "solid-js";
+import { For, Show, createEffect, flush } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { ASSISTANT_NAME } from "../../ui";
 import { AssistantAvatar } from "../../assistant/AssistantAvatar";
@@ -100,6 +100,8 @@ export function Name(props: { s: Setup; onTurn: () => void }): JSX.Element {
                 hapticTick();
                 props.onTurn();
                 edit(n);
+                // the name is read back as it is saved: it has to be there by then
+                flush();
                 void saveName();
               }}
             >

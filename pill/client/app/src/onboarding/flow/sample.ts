@@ -11,6 +11,8 @@ import { str } from "../../ui";
 const [signedIn, setSignedIn] = createSignal<readonly string[]>([], { ownedWrite: true });
 const [relay, setRelay] = createSignal(false, { ownedWrite: true });
 export const sampleSignIn = (harness: string): void => void setSignedIn((x) => (x.includes(harness) ? x : [...x, harness]));
+/** A review build's sample sign-in is done: Home goes by it too. */
+export const sampledReady = (): boolean => REVIEW && signedIn().length > 0;
 export const sampleRelay = (on: boolean): void => void setRelay(on);
 export function clearSamples(): void {
   setSignedIn([]);

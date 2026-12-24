@@ -20,6 +20,8 @@ import { useAuthOf } from "../settings/Auth";
 import type { OnboardingStep } from "../onboarding/data";
 import { openOnboarding } from "../onboarding/parts";
 import { progress } from "../onboarding/live";
+import { flowOn } from "../onboarding/flow/on";
+import { sampledReady } from "../onboarding/flow/sample";
 
 /** Set once the setup guide has been closed on this device: it is not opened again by itself (`onboarding/state.ts`). */
 export const WELCOME_SEEN = "pill.welcome-seen";
@@ -154,6 +156,16 @@ export function GettingStarted(props: { compact?: boolean } = {}): JSX.Element {
 
 function GettingStartedCard(props: { compact?: boolean }): JSX.Element {
   const s = useSteps();
+  // With the rebuilt guide the card is for what is left to do: once something can run, Home is Home.
+  return (
+    <Show when={!flowOn() || !(s.ready().length || sampledReady())}>
+      <GettingStartedSteps s={s} compact={props.compact} />
+    </Show>
+  );
+}
+
+function GettingStartedSteps(props: { s: Steps; compact?: boolean }): JSX.Element {
+  const s = props.s;
   const m = useModel();
   // Named here, or anywhere else (an agent, Settings, another device): the guide resumes past it.
   const named = () => progress().nameDone || (!!str(m.workspace()?.assistant_name).trim() && str(m.workspace()?.assistant_name).trim() !== ASSISTANT_NAME);

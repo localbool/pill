@@ -1,0 +1,140 @@
+// The rebuilt setup guide on a real hub with nothing in it, used as a person uses it: only where the hub offers it, each
+// step really done at the hub, and closed into the app. A normal build: nothing of the review's own is in it.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { openApp } from "./browser.mjs";
+import { cmd, rows } from "./deliverables-seed.mjs";
+
+const J = JSON.stringify;
+/** The app on a hub that offers exactly these parts, nothing added and no account. */
+async function open(features, more = {}) {
+  const had = process.env.PILL_DEMO_HUB_ENV;
+  process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: features });
+  try {
+    const app = await openApp({ bare: true, webgl: false, ...more });
+    for (const a of rows(app.hub, "account")) cmd(app.hub, "account.remove", { account: a.name });
+    for (const h of rows(app.hub, "harness").filter((x) => x.state !== "available")) cmd(app.hub, "harness.remove", { harness: h.name });
+    return app;
+  } finally {
+    if (had === undefined) delete process.env.PILL_DEMO_HUB_ENV;
+    else process.env.PILL_DEMO_HUB_ENV = had;
+  }
+}
+const NEW = "none,capsules,onboarding_flow";
+const button = (words) => `[...document.querySelectorAll('.ofl button, .ofl a')].find((b) => (b.getAttribute('aria-label') ?? b.textContent).trim() === ${J(words)})`;
+const press = async (app, words) => {
+  await app.until(`!!${button(words)}`, 10_000);
+  await app.run(`${button(words)}.click()`);
+};
+const at = (app, step) => app.until(`document.querySelector('.ofl-main')?.dataset.step === ${J(step)}`, 10_000);
+const workspace = (app) => rows(app.hub, "workspace")[0];
+const type = (app, sel, words) => app.run(`(() => { const e = document.querySelector(${J(sel)}); e.focus(); e.value = ${J(words)}; e.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`);
+/** Waits for the hub itself to say so. */
+const hubSays = async (what, look) => {
+  for (let i = 0; i < 100; i++) {
+    if (look()) return;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.fail(`the hub never had it: ${what}`);
+};
+
+test("a hub that does not offer it: the guide is as it was", async () => {
+  const app = await open("none,capsules");
+  try {
+    await app.run(`__pill.onboarding.open('welcome')`);
+    await app.until(`document.querySelector('.onb #onb-h')?.textContent.trim() === 'Welcome to Pill'`, 20_000);
+    assert.equal(await app.run(`!!document.querySelector('.ofl')`), false);
+  } finally {
+    await app.close();
+  }
+});
+
+test("offered: told, named, connected later, pill.link on, and into Pill; each at the hub", async () => {
+  const app = await open(NEW, { listen: true });
+  try {
+    await app.run(`__pill.onboarding.open('welcome')`);
+    await at(app, "welcome");
+    assert.equal(await app.run(`!!document.querySelector('.ofl-rv, .cft-bar')`), false, "nothing of the review's own");
+
+    // Told: printed as it is typed, and the field is ready for the next.
+    await type(app, ".ofl-cp input", "Prices include tax");
+    await app.until(`!${button("Tell them")}.hasAttribute('aria-disabled')`);
+    await press(app, "Tell them");
+    await app.until(`document.querySelector('.ofl-cp input').value === ''`);
+
+    // Named, by one of the names offered: at once in the field, and at the hub.
+    await press(app, "Set up Pill");
+    await at(app, "assistant");
+    await app.until(`document.activeElement?.id === 'onb-h'`, 5_000);
+    await press(app, "Otto");
+    await app.until(`document.querySelector('.ofl-name input').value === 'Otto'`);
+    await hubSays("Otto", () => workspace(app).assistant_name === "Otto");
+    assert.equal(await app.run(`document.querySelector('.ofl-name input').value`), "Otto", "and it stays");
+    // Typed over it.
+    await type(app, ".ofl-name input", "Ada Two");
+    await press(app, "Continue");
+    await at(app, "harnesses");
+    await hubSays("Ada Two", () => workspace(app).assistant_name === "Ada Two");
+
+    // Added, open on its way in; nothing can run yet, so Continue waits and Skip does not.
+    await press(app, "Add Claude Code");
+    await app.until(`!!document.querySelector('.ofl .onb-hr[data-harness="claude-code"].open .acx-go')`, 20_000);
+    await hubSays("Claude Code", () => rows(app.hub, "harness").some((h) => h.name === "claude-code" && h.state !== "available"));
+    assert.equal(await app.run(`${button("Continue")}.getAttribute('aria-disabled')`), "true");
+    await press(app, "Continue");
+    assert.equal(await app.run(`document.querySelector('.ofl-main').dataset.step`), "harnesses");
+    await press(app, "Skip for now");
+    await at(app, "devices");
+
+    // pill.link, turned on.
+    await press(app, "Turn on pill.link");
+    await hubSays("pill.link", () => workspace(app).connection?.relay?.on === true);
+    await press(app, "Skip for now");
+    await at(app, "ready");
+    assert.equal(await app.run(`document.querySelector('#onb-h').textContent.trim()`), "Almost there");
+
+    await press(app, "Open Pill");
+    await app.until(`!document.querySelector('.onb')`, 10_000);
+    assert.equal(await app.run(`localStorage.getItem('pill.welcome-seen')`), "1");
+    assert.equal(await app.run(`document.documentElement.dataset.launch ?? ''`), "", "nothing left on its way");
+    assert.deepEqual(app.said.filter((x) => x.level === "error" && !/WebGL|favicon|Failed to load resource/.test(x.text)).map((x) => x.text.slice(0, 300)), []);
+  } finally {
+    await app.close();
+  }
+});
+
+test("where nothing can be drawn: the same capsules, flat, in the same places, with what was told on them", async () => {
+  const app = await open(NEW);
+  try {
+    await app.run(`__pill.onboarding.open('welcome')`);
+    await app.until(`document.querySelectorAll('.ofl-flat').length === 10`, 20_000);
+    await app.until(`[...document.querySelectorAll('.ofl-flat')].filter((x) => x.textContent.trim() === 'We ship Fridays').length >= 9`, 10_000);
+    await press(app, "Set up Pill");
+    await at(app, "assistant");
+    await app.until(`[...document.querySelectorAll('.ofl-flat')].some((x) => x.textContent.trim() === 'Pill-E')`);
+  } finally {
+    await app.close();
+  }
+});
+
+for (const [name, width, height] of [["phone", 390, 844], ["smallest phone", 360, 640], ["tablet", 834, 1194], ["laptop", 1280, 720]])
+  test(`${name}: nothing goes past the side, every control can be reached, and the page's own button is on screen`, async () => {
+    const app = await open(NEW, { width, height });
+    try {
+      for (const step of ["welcome", "assistant", "harnesses", "devices", "agent", "ready"]) {
+        await app.run(`__pill.onboarding.open(${J(step)})`);
+        await at(app, step);
+        await new Promise((r) => setTimeout(r, 900));
+        const seen = await app.run(`(() => {
+          const past = [...document.querySelectorAll('.ofl-pane *, .ofl-bar *')].filter((e) => { const r = e.getBoundingClientRect(); return r.width > 1 && !e.closest('pre, .onb-vh, svg') && (r.left < -1 || r.right > innerWidth + 1); }).map((e) => e.className || e.tagName);
+          const pri = document.querySelector('.ofl-acts .onb-btn').getBoundingClientRect();
+          return { past: past.slice(0, 5), pri: [pri.top, pri.bottom], h: innerHeight };
+        })()`);
+        assert.deepEqual(seen.past, [], step);
+        assert.ok(seen.pri[0] >= 0 && seen.pri[1] <= seen.h + 1, `${step}: ${J(seen)}`);
+      }
+    } finally {
+      await app.close();
+    }
+  });

@@ -1,0 +1,131 @@
+// The rebuilt setup guide's take (src/onboarding/flow/take.ts), stepped with no page: at every shape of screen no
+// capsule goes through another on its way in or out of the first screen, what is there at the end is what the scene
+// says, and what setup has come to is what the capsule shows.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { load } from "./ts.mjs";
+
+const { Take, LONG } = await load("onboarding/flow/take");
+const FLOORS = {
+  desktop: { w: 1440, h: 900, room: { x: 659, y: 0, w: 781, h: 900 }, wide: true },
+  desk: { w: 1920, h: 1080, room: { x: 920, y: 0, w: 1000, h: 1080 }, wide: true },
+  laptop: { w: 1280, h: 720, room: { x: 590, y: 0, w: 690, h: 720 }, wide: true },
+  tablet: { w: 834, h: 1194, room: { x: 0, y: 0, w: 834, h: 800 }, wide: false },
+  phone: { w: 390, h: 844, room: { x: 0, y: 0, w: 390, h: 462 }, wide: false },
+  small: { w: 360, h: 640, room: { x: 0, y: 0, w: 360, h: 300 }, wide: false },
+};
+const FACTS = { name: "Pill-E", ready: false, paired: false, inviting: false, agent: 0 };
+const take = (floor, act = "meet", facts = FACTS) => {
+  const t = new Take();
+  t.act = act;
+  t.know(facts);
+  t.lay(floor);
+  return t;
+};
+/** On by `secs`, each step looked at. */
+const run = (t, secs, each = () => {}) => {
+  for (let i = 0; i < secs * 60; i++) (t.play(1 / 60), each(i / 60));
+};
+/** How far apart two lie, side to side; under 0, one is in the other. */
+const between = (a, b) => {
+  const ends = (c) => {
+    const r = c.len.x / LONG / 2;
+    const [x, y] = [Math.cos(c.tilt.x) * (c.len.x / 2 - r), -Math.sin(c.tilt.x) * (c.len.x / 2 - r)];
+    return { r, p: Array.from({ length: 25 }, (_, i) => [c.x.x + x * (i / 12 - 1), c.y.x + y * (i / 12 - 1)]) };
+  };
+  const [A, B] = [ends(a), ends(b)];
+  let d = Infinity;
+  for (const p of A.p) for (const q of B.p) d = Math.min(d, Math.hypot(p[0] - q[0], p[1] - q[1]));
+  return d - A.r - B.r;
+};
+const seen = (c, f) => c.fade.x > 0.01 && Math.abs(c.x.x - f.w / 2) < f.w / 2 + c.len.x / 2 && Math.abs(c.y.x - f.h / 2) < f.h / 2 + c.len.x / 2;
+
+test("the way in: no capsule goes through another, on any screen", () => {
+  for (const [name, floor] of Object.entries(FLOORS)) {
+    const t = take(floor);
+    run(t, 4, (at) => {
+      const all = [t.pill, ...t.others].filter((c) => seen(c, floor));
+      for (let i = 0; i < all.length; i++) for (let j = 0; j < i; j++) assert.ok(between(all[i], all[j]) > -1, `${name}, ${at.toFixed(2)}s: ${all[i].finish.id} in ${all[j].finish.id} by ${(-between(all[i], all[j])).toFixed(0)}px`);
+    });
+    assert.ok(t.others.filter((c) => seen(c, floor)).length >= 5, `${name}: there are several`);
+  }
+});
+
+test("told: every one of them has it, the nearest first", () => {
+  const t = take(FLOORS.desktop);
+  run(t, 4);
+  t.tell("Prices include tax");
+  assert.equal(t.pill.words, "Prices include tax", "the one told has it at once");
+  const when = new Map();
+  run(t, 4, (at) => {
+    for (const c of t.others) if (c.words === "Prices include tax" && !when.has(c)) when.set(c, at);
+  });
+  assert.equal(when.size, t.others.length);
+  const far = (c) => Math.hypot(c.x.x - t.pill.x.x, c.y.x - t.pill.y.x);
+  const [first, last] = [[...t.others].sort((a, b) => far(a) - far(b))[0], [...t.others].sort((a, b) => far(b) - far(a))[0]];
+  assert.ok(when.get(first) < when.get(last));
+});
+
+test("on from the first screen: the others are off the page, and come back to where they were", () => {
+  for (const [name, floor] of Object.entries(FLOORS)) {
+    const t = take(floor);
+    run(t, 4);
+    const were = t.others.map((c) => [c.x.x, c.y.x]);
+    t.go("name");
+    run(t, 4);
+    for (const c of t.others) assert.ok(!seen(c, floor), `${name}: ${c.finish.id} is still there`);
+    assert.equal(t.pill.words, "Pill-E");
+    t.go("meet");
+    run(t, 4);
+    t.others.forEach((c, i) => assert.ok(Math.hypot(c.x.x - were[i][0], c.y.x - were[i][1]) < 1, `${name}: ${c.finish.id}`));
+  }
+});
+
+test("the cap is off until something can run, and is heard to go on once", () => {
+  const t = take(FLOORS.desktop, "power");
+  run(t, 3);
+  assert.ok(t.pill.gap.x > 0.3, "off");
+  let shut = 0;
+  t.pill.onShut = () => shut++;
+  t.know({ ...FACTS, ready: true });
+  run(t, 3);
+  assert.equal(t.pill.gap.x, 0);
+  assert.equal(shut, 1);
+});
+
+test("a place is made for the second one while a device can come in; it lands there, on the page and clear of the first", () => {
+  for (const [name, floor] of Object.entries(FLOORS)) {
+    const t = take(floor, "phone", { ...FACTS, ready: true });
+    assert.equal(t.vacant, false, "none yet");
+    t.know({ ...FACTS, ready: true, inviting: true });
+    run(t, 3);
+    assert.equal(t.vacant, true);
+    const seat = t.seat();
+    t.know({ ...FACTS, ready: true, inviting: true, paired: true });
+    run(t, 4);
+    assert.equal(t.vacant, false);
+    assert.ok(Math.hypot(t.twin.x.x - seat.x, t.twin.y.x - seat.y) < 1, `${name}: where its place was`);
+    assert.ok(t.twin.fade.x > 0.99);
+    assert.equal(t.twin.words, "Pill-E");
+    assert.ok(between(t.pill, t.twin) > 0, `${name}: clear of the first`);
+    assert.ok(t.twin.x.x + t.twin.len.x / 2 < floor.w, `${name}: whole`);
+  }
+});
+
+test("at rest nothing asks to be drawn", () => {
+  for (const act of ["meet", "name", "power", "phone", "agent", "ready"]) {
+    const t = take(FLOORS.phone, act);
+    run(t, 8);
+    assert.equal(t.play(1 / 60).moving, false, act);
+  }
+});
+
+test("a window made another size: everything is where it is to be at once", () => {
+  const t = take(FLOORS.desktop, "name");
+  run(t, 3);
+  t.lay(FLOORS.phone);
+  t.play(0);
+  const fresh = take(FLOORS.phone, "name");
+  assert.ok(Math.abs(t.pill.x.x - fresh.pill.x.x) < 1 && Math.abs(t.pill.len.x - fresh.pill.len.x) < 1);
+});
