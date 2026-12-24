@@ -355,6 +355,7 @@ test("a source kept where its manager does not run says where it does, and one p
   // Bitwarden runs on the hub alone: from its page.
   await open({ src: "vs_bw01", mis: "vs_bw01", delay: LATE });
   assert.equal(await words(".vt-health"), "Only syncs in the cloud");
+  assert.equal(await words(".vt-head-s > span"), "Set to MacBook Pro", "the Mac is where it is kept, never what only syncs in the cloud");
   assert.ok(!(await has(".vt-sync-b")) && !(await has('[data-vault="source-pool"]')), "no sync, and no order of machines, that could not help");
   await click(".vt-more-b");
   assert.ok(await until(`!!document.querySelector('[role="menu"]')`));
@@ -362,6 +363,7 @@ test("a source kept where its manager does not run says where it does, and one p
   await key("Escape");
   await click(".vt-move-b");
   assert.ok(await until(`!!document.querySelector('.vt-move [data-vault="move-hub"]')`));
+  assert.equal(await words(".vt-move .vt-whose-s"), "From MacBook Pro");
   assert.ok(await pressWords(".vt-move", "Move"));
   assert.ok(await gone(".vt-move [data-to]"));
   assert.deepEqual(await sent("vault.source_update"), [{ id: "vs_bw01", locality: "hub" }]);
@@ -402,6 +404,25 @@ test("a source kept where its manager does not run says where it does, and one p
   assert.ok(await gone(".vt-move [data-to]"));
   const moves = await sent("vault.source_update");
   assert.deepEqual(moves[1].node_settings, { [moves[1].machine_pool[0]]: { database_path: "~/Archive.kdbx" } });
+
+  // With no Mac to move it to, pairing one is the sheet's main button: no Move that cannot be pressed.
+  await open({ src: "vs_apw01", mis: "vs_apw01", nomac: "1" });
+  await click(".vt-move-b");
+  assert.ok(await until(`!!document.querySelector('.vt-move [data-vault="no-machine"]')`));
+  assert.deepEqual(await run(`[...document.querySelectorAll(".vt-move .u-sheet-f button, .vt-move .vt-pick button")].map((b) => b.textContent.trim())`), ["Cancel", "Pair a Mac"]);
+  assert.ok(await pressWords(".vt-move", "Pair a Mac"));
+  assert.ok(await gone(".vt-move [data-to]"));
+  assert.match(await run("JSON.stringify(globalThis.__vault.went)"), /"places"/);
+  assert.deepEqual(await sent("vault.source_update"), []);
+});
+
+test("where a source syncs from is said once in its row, however wide the list", async () => {
+  for (const width of [1440, 1000, 834, 700, 610]) {
+    await open({ tab: "sources" }, width, 900);
+    const said = await run(`[...document.querySelectorAll(".vt-table-src tbody tr")].map((r) => [...r.querySelectorAll(".vt-name-s, .vt-c-from")].filter((x) => x.getClientRects().length).length)`);
+    assert.ok(said.length > 1, `${width}: the sources are listed`);
+    assert.deepEqual([...new Set(said)], [1], `at ${width}`);
+  }
 });
 
 test("P1-3: a login kept after its source went is not edited here while a change would drop its code or notes", async () => {

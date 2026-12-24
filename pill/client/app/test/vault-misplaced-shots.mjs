@@ -5,12 +5,14 @@
 //
 //   list         Vault: its strip says where Apple Passwords syncs, and Move.
 //   list-sheet   The strip's Move: the Mac it goes to, picked already.
+//   no-mac       The same sheet while no Mac is paired: Pair a Mac.
 //   mac          Apple Passwords' own page: Move to a Mac.
 //   mac-moved    The same page once moved.
 //   sources      The Sources tab with Bitwarden kept on a machine.
 //   cloud        Bitwarden's page: Move to cloud.
 //   cloud-sheet  Its sheet.
 //   cloud-moved  The same page once moved.
+//   file         KeePassXC's sheet: the machine picked, and its database there.
 //
 // After each Move the hub's own row is read: it must stand where its manager runs, its hold lifted. Anything found is in
 // notes-<device>.json and the script exits 1. Needs the release `pill-hub` and stand-in node, and the built app.
@@ -43,6 +45,8 @@ const LOGINS = [
   ["FIGMA_LOGIN", "Figma", "sam@northfield.example", "https://www.figma.com"],
   ["HETZNER_LOGIN", "Hetzner", "ops@northfield.example", "https://accounts.hetzner.com"],
 ];
+
+const SCENES = 10;
 
 const inRecord = (hub, change) => {
   const db = new DatabaseSync(join(hub, "record.db"));
@@ -115,10 +119,13 @@ for (const d of DEVICES) {
       return s;
     };
 
-    // One of the demo's machines is a Mac.
+    // One of the demo's machines is a Mac (its new name is what sends its row, and its system with it, to the app).
     const studio = rows(hub, "node").find((n) => !n.revoked && /studio/i.test(n.name));
-    inRecord(hub, (db) => db.prepare("UPDATE r_node SET body = json_set(body, '$.os', 'macOS 26.2') WHERE id = ?").run(studio.id));
-    cmd(hub, "node.rename", { node: studio.id, name: "MacBook Pro" });
+    const studioIs = (os, name) => {
+      inRecord(hub, (db) => db.prepare("UPDATE r_node SET body = json_set(body, '$.os', ?) WHERE id = ?").run(os, studio.id));
+      cmd(hub, "node.rename", { node: studio.id, name });
+    };
+    studioIs("macOS 26.2", "MacBook Pro");
     for (const [name, label, username, url] of LOGINS) cmd(hub, "secret.save", { name, kind: "password", label, value: J({ v: 2, kind: "password", username, password: "not-a-real-one", urls: [url] }) });
 
     const apple = misplaced(
@@ -131,7 +138,12 @@ for (const d of DEVICES) {
     await press('[data-vault="attention"] .vt-strip-b');
     await shot("list-sheet", ".vt-move", "MacBook Pro");
     await press(".vt-move .u-sheet-f .u-btn:not(.pri)");
+    studioIs("Ubuntu 24.04", "Studio");
     await go("sources", apple);
+    await press(".vt-move-b");
+    await shot("no-mac", ".vt-move", "No Mac paired yet");
+    await press(".vt-move .u-sheet-f .u-btn:not(.pri)");
+    studioIs("macOS 26.2", "MacBook Pro");
     await shot("mac", ".vt-head", "Move to a Mac");
     await press(".vt-move-b");
     await move("Apple Passwords");
@@ -156,13 +168,27 @@ for (const d of DEVICES) {
     await stands(bitwarden, "hub");
     await wait(4500);
     await shot("cloud-moved", ".vt-head", "Cloud 24/7");
+
+    const keepass = misplaced(
+      hub,
+      { provider: "keepassxc", label: "Archive.kdbx", locality: "machine_pool", machine_pool: [studio.id], direction: "pull_only", schedule: { every: "daily" }, credential: "not-a-real-one" },
+      { locality: "hub", machine_pool: [], node_settings: {} },
+    );
+    await go("sources", keepass);
+    await press(".vt-move-b");
+    await shot("file", ".vt-move", "Database on");
+    const path = "~/Documents/Archive.kdbx";
+    await app.run(`(() => { for (const f of document.querySelectorAll(".vt-move .vf-in")) { f.value = ${J(path)}; f.dispatchEvent(new InputEvent("input", { bubbles: true })); } return true; })()`);
+    await move("KeePassXC");
+    const filed = await stands(keepass, "machine_pool");
+    if (!filed.machine_pool.length || filed.machine_pool.some((n) => filed.node_settings?.[n]?.database_path !== path)) notes.push(`KeePassXC moved to ${J({ pool: filed.machine_pool, settings: filed.node_settings })}`);
   } catch (e) {
     notes.push(String(e?.stack ?? e).slice(0, 1500));
     await app.shot(join(out, `error-${d.name}.png`)).catch(() => {});
   } finally {
     await app.close();
   }
-  if (screens.length !== 8 * MODES.length) notes.push(`${screens.length} pictures, not ${8 * MODES.length}`);
+  if (screens.length !== SCENES * MODES.length) notes.push(`${screens.length} pictures, not ${SCENES * MODES.length}`);
   writeFileSync(join(out, `notes-${d.name}.json`), J({ notes, screens }, null, 2));
   console.log(notes.length ? `NOTES ${d.name} ${J(notes, null, 2)}` : `${d.name}: ${screens.length} pictures, nothing found`);
   failed ||= notes.length > 0;

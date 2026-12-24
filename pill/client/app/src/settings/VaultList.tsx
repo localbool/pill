@@ -561,7 +561,10 @@ function SourceLedger(props: { sources: VaultSource[]; needs: SourceNeed[]; now:
                       <ManagerMark provider={s().provider} size={28} />
                       <span class="vt-name-t">
                         <span class="vt-name-n">{s().label}</span>
-                        <span class="vt-name-s">{whereWords(s(), nameOf)}</span>
+                        {/* Under the name only where its own column has gone, never beside it. */}
+                        <span class="vt-name-s" data-alone="">
+                          {whereWords(s(), nameOf)}
+                        </span>
                       </span>
                     </button>
                   </th>

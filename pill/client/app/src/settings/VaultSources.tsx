@@ -101,6 +101,9 @@ export function whereWords(s: VaultSource, nameOf: (id: string | undefined) => s
   const first = nameOf(s.machine_pool[0]);
   return s.machine_pool.length > 1 ? `${first} +${s.machine_pool.length - 1}` : first || "No machine";
 }
+/** Where a misplaced source is kept, never read as where it syncs: `Set to cloud`, `From MacBook Pro`. */
+const keptWords = (lead: "Set to" | "From", s: VaultSource, nameOf: (id: string | undefined) => string): string =>
+  s.locality === "hub" ? `${lead} cloud` : s.machine_pool.length ? `${lead} ${whereWords(s, nameOf)}` : "No machine";
 
 // ---- One source's page ----
 
@@ -277,7 +280,8 @@ export function MachinePicks(props: {
   /** By `path:<node>`. */
   problems: Readonly<Record<string, string>>;
   says?: (n: Row) => string | undefined;
-  onPair: () => void;
+  /** Left out where the sheet's own main button pairs one. */
+  onPair?: () => void;
 }): JSX.Element {
   const { machines, online, isMac } = useOwnerMachines();
   const macOnly = () => !machineTakes(props.way, false);
@@ -292,7 +296,9 @@ export function MachinePicks(props: {
             <span class="vt-pick-n">{macOnly() ? "No Mac paired yet" : "No machine paired yet"}</span>
             <span class="vt-pick-l">{macOnly() ? "Pair the Mac you use Passwords on" : "Pair the one your file is on"}</span>
           </span>
-          <Btn onClick={() => props.onPair()}>{macOnly() ? "Pair a Mac" : "Pair"}</Btn>
+          <Show when={props.onPair}>
+            <Btn onClick={() => props.onPair?.()}>{macOnly() ? "Pair a Mac" : "Pair"}</Btn>
+          </Show>
         </div>
       }
     >
@@ -342,7 +348,7 @@ export function MoveSheet(props: { source: VaultSource | null; onClose: () => vo
   const [going, setGoing] = createSignal<{ title: string; to: "hub" | "machine_pool"; from: string } | null>(null);
   const to = () => going()?.to ?? (props.source ? misplacedTo(props.source) : null);
   const title = () => going()?.title ?? (props.source ? moveWords(props.source) : "Move");
-  const from = (s: VaultSource) => going()?.from ?? whereWords(s, nameOf);
+  const from = (s: VaultSource) => going()?.from ?? keptWords("From", s, nameOf);
   const way = () => (props.source ? wayOfSource(props.source) : "keepass_file");
   const takes = createMemo(() => machines().filter((n) => machineTakes(way(), isMac(n))));
   /** Until the owner picks: the machines it named before, else the first that takes it, one online before one not. */
@@ -370,7 +376,7 @@ export function MoveSheet(props: { source: VaultSource | null; onClose: () => vo
     setGoing(null);
     props.onClose();
   };
-  const ready = () => to() === "hub" || takes().length > 0;
+  const ready = () => to() !== "machine_pool" || takes().length > 0;
   const move = async () => {
     const s = props.source;
     const where = to();
@@ -410,9 +416,19 @@ export function MoveSheet(props: { source: VaultSource | null; onClose: () => vo
       foot={
         <>
           <Btn onClick={close}>Cancel</Btn>
-          <Btn kind="pri" aria-disabled={busy() || !ready() ? "true" : undefined} aria-busy={busy() ? "true" : undefined} onClick={() => void move()}>
-            {busy() ? "Moving" : "Move"}
-          </Btn>
+          {/* With nowhere to move it to yet, pairing one is the one thing to press. */}
+          <Show
+            when={ready()}
+            fallback={
+              <Btn kind="pri" class="vt-move-pair" onClick={() => (close(), props.go("places"))}>
+                {machineTakes(way(), false) ? "Pair a machine" : "Pair a Mac"}
+              </Btn>
+            }
+          >
+            <Btn kind="pri" aria-disabled={busy() ? "true" : undefined} aria-busy={busy() ? "true" : undefined} onClick={() => void move()}>
+              {busy() ? "Moving" : "Move"}
+            </Btn>
+          </Show>
         </>
       }
     >
@@ -430,7 +446,8 @@ export function MoveSheet(props: { source: VaultSource | null; onClose: () => vo
           when={to() === "hub"}
           fallback={
             <div class="vt-wz-f vt-wz-pool" data-state={problems().machine_pool ? "error" : undefined}>
-              <span class="vt-wz-l" id="vt-mv-pool-l">
+              {/* Seen over a choice of several; one alone needs no heading under a title that names it. */}
+              <span class={takes().length > 1 ? "vt-wz-l" : "sr"} id="vt-mv-pool-l">
                 {machineTakes(way(), false) ? "Machine" : "Mac"}
               </span>
               <MachinePicks
@@ -441,7 +458,6 @@ export function MoveSheet(props: { source: VaultSource | null; onClose: () => vo
                 paths={paths()}
                 onPath={(n, v) => (setTyped((x) => ({ ...x, [n]: v })), setProblems((x) => ({ ...x, [`path:${n}`]: "" })))}
                 problems={problems()}
-                onPair={() => (close(), props.go("places"))}
               />
               <FieldWhy id="vt-mv-pool-h" why={problems().machine_pool} />
             </div>
@@ -450,8 +466,8 @@ export function MoveSheet(props: { source: VaultSource | null; onClose: () => vo
           <div class="vt-pick vt-pick-said" data-vault="move-hub">
             <Ic i="i-cloud" class="u-ic" />
             <span class="vt-pick-t">
-              <span class="vt-pick-n">Your hub</span>
-              <span class="vt-pick-l">Syncs 24/7, no machine needed</span>
+              <span class="vt-pick-n">Cloud 24/7</span>
+              <span class="vt-pick-l">Your hub</span>
             </span>
           </div>
         </Show>
@@ -680,6 +696,8 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
   const stale = () => back() && ["machine_away", "machine_went_away"].includes(source()!.status.last_error_code ?? "");
   const bad = () => HEALTH_BAD.has(health()) && !stale();
   const words = () => (health() === "conflicts" || !bad() ? "" : sourceErrorWords(source()!)) || sourceNeed(source()!, now())?.words || HEALTH_WORDS[health()];
+  // A misplaced one is only set to its place: `MacBook Pro`, `Only syncs in the cloud` would read as said of the Mac.
+  const place = () => (misplacedTo(source()!) ? keptWords("Set to", source()!, nameOf) : whereWords(source()!, nameOf));
   // The one thing to press: a sign-in refused is fixed by its credential, a paused source by Resume, one kept where it cannot sync moved, any other synced.
   const lead = (): "credential" | "resume" | "move" | "sync" => (source()!.paused ? "resume" : misplacedTo(source()!) ? "move" : source()!.status.halted && credentialFixes(source()!) ? "credential" : "sync");
   const owed = () => source()!.status.pending_writebacks + source()!.status.failed_writebacks;
@@ -709,10 +727,10 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
                 <ManagerMark provider={s().provider} size={44} />
                 <div class="vt-head-t">
                   {/* The page's title is its name; one named as its manager is leads with where it syncs from instead. */}
-                  <h2 class="vt-head-n">{named() ? info().name : whereWords(s(), nameOf)}</h2>
+                  <h2 class="vt-head-n">{named() ? info().name : place()}</h2>
                   <p class="vt-head-s">
                     <Show when={named()}>
-                      <span>{whereWords(s(), nameOf)}</span>
+                      <span>{place()}</span>
                     </Show>
                     <span class={bad() ? "vt-health fault" : "vt-health"} data-health={health()}>
                       {words()}
