@@ -2014,6 +2014,37 @@ fn every_kind_of_thread_is_told_only_tools_it_is_offered() {
     assert!(hive.contains("never run or start untracked ad-hoc project work") && hive.contains("`item_file`") && !hive.contains("`playbook_file`"), "{hive}");
 }
 
+/// Every kind of thread, placed in an Isolated VM: its whole prompt, under
+/// either surface, names no tool held from it (`tools::VM_HELD`), Home's
+/// and the owner's assistant's above all, the only ones that have the
+/// integration setup tools and a harness's sign-in and updates.
+#[test]
+fn a_vm_threads_whole_prompt_names_no_held_tool() {
+    use crate::config::{ToolSurface, ToolSurfaces};
+    let mut w = HiveWorld::new();
+    let kinds = every_kind(&mut w);
+    let node: pill_proto::NodeId = pill_proto::IdGen::new().id(9);
+    for surface in [ToolSurface::Full, ToolSurface::Tiered] {
+        let offered = prompt::Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: true, vault_password: true };
+        for (kind, row) in &kinds {
+            // A contact's conversation is placed by its contact's pin alone.
+            let mut row = row.clone();
+            match *kind {
+                "contact" => row.runs_at = Some(pill_proto::RunsAt::Vm(node.clone())),
+                _ => row.target = Some(pill_proto::targets::ExecTarget::Vm { node: node.clone() }),
+            }
+            assert!(crate::file_write::runs_in_vm(&w.store, &row).unwrap(), "{kind}: the premise");
+            let held = held_as_row(&w.store, &offered, &row).unwrap();
+            let prompt = prompt_of(&w, &row, &offered);
+            assert!(!prompt.trim().is_empty(), "{surface:?} {kind}");
+            for tool in crate::tools::VM_HELD {
+                assert!(!held.offers(tool) && !held.reaches(tool), "{surface:?} {kind} has `{tool}`");
+                assert!(!prompt.contains(&format!("`{tool}`")), "{surface:?} {kind} is told of `{tool}`: {prompt}");
+            }
+        }
+    }
+}
+
 /// A Trusted contact's access reaches the owner's agent. On a hub that
 /// offers `assistant_a2a_send` it is told to hand over what it cannot do
 /// with it; on one that does not, it is told it cannot reach the owner's

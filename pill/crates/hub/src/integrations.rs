@@ -3645,10 +3645,14 @@ fn blocked_by(states: &[pill_proto::ProfileAuthState]) -> &'static str {
 }
 
 /// What a suggestion says to do next: an MCP server it may use, through
-/// its MCP tools; any other, through `integration_exec`.
-fn next_step(entry: &Entry, one: &Value) -> &'static str {
+/// its MCP tools; any other, through `integration_exec`. A thread in an
+/// Isolated VM (`in_vm`) is named no test: it is refused one
+/// (`tools::VM_HELD`).
+fn next_step(entry: &Entry, one: &Value, in_vm: bool) -> &'static str {
     if one["usable"].as_array().is_some_and(|u| !u.is_empty()) {
         if is_mcp(entry) { "use it through its MCP tools" } else { "use it: `integration_exec`" }
+    } else if one["state"] == "not_checked" && in_vm {
+        "it is connected but not checked yet: suggest the owner run Test connection in Settings, in plain words"
     } else if one["state"] == "not_checked" {
         "it is connected but not checked yet: `integration_profile_test`, or suggest the owner run Test connection in Settings, in plain words"
     } else if one["state"] == "not_ready" {
@@ -3682,6 +3686,7 @@ async fn suggest(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, 
         .read(move |store| {
             let Some(row) = store.find::<Thread>(id.as_str())? else { return Ok(None) };
             let runtime = crate::access_policy::runtime_of(store, &row)?;
+            let in_vm = crate::file_write::runs_in_vm(store, &row)?;
             let connections = store.all::<IntegrationConnectionRow>()?;
             let profiles = store.all::<IntegrationProfileRow>()?;
             let mut out = Vec::new();
@@ -3689,7 +3694,7 @@ async fn suggest(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, 
                 let mut one = described(store, entry, &id, runtime.as_ref(), &connections, &profiles, now)?;
                 // A thread on the machine that keeps it may still ask.
                 let on_host = matches!(runtime.as_ref(), Some(EffectiveRuntime::Node { node }) if hosts_of(&connections, &profiles, &entry.id, None).contains(node));
-                let next = if on_host && one["connected"] == true && one["usable"].as_array().is_some_and(Vec::is_empty) { "ask for it: `integration_request_access`" } else { next_step(entry, &one) };
+                let next = if on_host && one["connected"] == true && one["usable"].as_array().is_some_and(Vec::is_empty) { "ask for it: `integration_request_access`" } else { next_step(entry, &one, in_vm) };
                 one["next"] = json!(next);
                 if let Some(fields) = one.as_object_mut() {
                     fields.extend(guidance(entry));
@@ -7866,17 +7871,21 @@ mod tests {
         let unchecked = told(&[profile(1, "unchecked"), profile(2, "expired")]);
         assert_eq!((unchecked["connected"].clone(), unchecked["state"].clone(), unchecked["usable"].clone()), (json!(false), json!("not_checked"), json!([])), "{unchecked}");
         assert_eq!(catalog_rank(&unchecked), 1, "listed with the connected");
-        assert!(next_step(&github, &unchecked).contains("not checked yet"), "{}", next_step(&github, &unchecked));
+        for in_vm in [false, true] {
+            let next = next_step(&github, &unchecked, in_vm);
+            assert!(next.contains("not checked yet") && next.contains("Test connection in Settings"), "{next}");
+            assert_eq!(next.contains(PROFILE_TEST_TOOL), !in_vm, "a thread in an Isolated VM is refused the test: {next}");
+        }
         let signed_out = told(&[profile(1, "expired"), profile(2, "missing_binary")]);
         assert_eq!((signed_out["connected"].clone(), signed_out["state"].clone()), (json!(false), json!("not_ready")), "{signed_out}");
-        assert!(next_step(&github, &signed_out).contains("signed in"), "{}", next_step(&github, &signed_out));
+        assert!(next_step(&github, &signed_out, false).contains("signed in"), "{}", next_step(&github, &signed_out, false));
         assert_eq!(signed_out["blocked"], json!("signed_out"), "a sign-in that ended is fixed first");
         // Each other hold is worded as itself, never as a sign-in (Review 1 M3).
         for (state, blocked, words) in [("permission_revoked", "permission", "allow it again"), ("missing_binary", "not_installed", "install it again"), ("locked", "locked", "unlock it")] {
             let held = told(&[profile(1, state)]);
             assert_eq!((held["state"].clone(), held["blocked"].clone()), (json!("not_ready"), json!(blocked)), "{held}");
-            assert!(next_step(&github, &held).contains(words), "{state}: {}", next_step(&github, &held));
-            assert!(!next_step(&github, &held).contains("sign one in"), "{state}");
+            assert!(next_step(&github, &held, false).contains(words), "{state}: {}", next_step(&github, &held, false));
+            assert!(!next_step(&github, &held, false).contains("sign one in"), "{state}");
         }
         assert!(unchecked.get("blocked").is_none(), "not checked yet is its own state");
 

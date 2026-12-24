@@ -4,8 +4,9 @@
 //! would. It still reads the uploads the hub keeps that it may use
 //! (`node: "hub"`), and nothing else of the hub's machine. A file it sends
 //! by its path is read inside its own folder alone. Its tool list and its
-//! prompt say so. Nor does it do any step of the owner's integration setup.
-//! Any other thread reads, and sets one up, as before.
+//! prompt say so. Nor does it do any step of the owner's integration setup,
+//! or read, look up or change a harness's sign-in or updates on a machine.
+//! Any other thread does each as before.
 //!
 //! Run with `cargo test -p pill-hub --test vm_files_confinement`.
 
@@ -21,7 +22,7 @@ use pill_proto::integrations_exec::{
     INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_SANDBOX_FEATURE,
 };
 use pill_proto::vm::{VmDriverKind, VmReport, VmSettings};
-use pill_proto::wire::{FilePiece, FoundFrame, HubFrame, NodeFrame, ReadFile, FILES_AGENT_READS_FEATURE, FILES_REVEAL_FEATURE, FILES_V2_FEATURE};
+use pill_proto::wire::{FilePiece, FoundFrame, HarnessSignInAction, HarnessSignInStateFrame, HarnessUpdatesAction, HarnessUpdatesState, HubFrame, NodeFrame, ReadFile, FILES_AGENT_READS_FEATURE, FILES_REVEAL_FEATURE, FILES_V2_FEATURE, HARNESS_SIGN_IN_FEATURE, HARNESS_UPDATES_FEATURE};
 use pill_proto::{Actor, Command, Envelope, IdGen, NodeId, ThreadId};
 use serde_json::{json, Value};
 
@@ -59,7 +60,8 @@ async fn world(name: &str) -> World {
     let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner.to_string(), "key": hub.keys.local_key() }));
     let node_id: NodeId = IdGen::new().id(1);
     member.done("node.pair", json!({ "id": node_id, "name": "studio", "public_key": pill_hub::keys::digest(KEY) }));
-    // It runs integrations too, so an order for one would be sent to it.
+    // It runs integrations, signs harnesses in and updates them too, so an
+    // order for one would be sent to it.
     let features = [
         "durable_steer",
         "microvm",
@@ -74,6 +76,8 @@ async fn world(name: &str) -> World {
         INTEGRATION_CUSTOM_PLUGINS_FEATURE,
         INTEGRATION_OWNER_STEP_STREAM_FEATURE,
         INTEGRATION_OWNER_STEP_INPUT_FEATURE,
+        HARNESS_SIGN_IN_FEATURE,
+        HARNESS_UPDATES_FEATURE,
     ];
     let node = match StandIn::hello_full(&format!("ws://{}", hub.node_address()), node_id.as_str(), KEY, None, false, &features).await {
         Greeted::Welcomed(node, _) => node,
@@ -115,7 +119,7 @@ async fn read_past_tools(w: &World, thread: &ThreadId, name: &str, args: Value) 
 }
 
 /// Whether a frame has a machine look at, search or show files, run git, or
-/// do anything of an integration's.
+/// do anything of an integration's or of a harness's sign-in or updates.
 fn of_files(frame: &HubFrame) -> bool {
     matches!(
         frame,
@@ -138,6 +142,8 @@ fn of_files(frame: &HubFrame) -> bool {
             | HubFrame::VaultCardFill(_)
             | HubFrame::VaultLoginFill(_)
             | HubFrame::Integration(_)
+            | HubFrame::HarnessSignIn(_)
+            | HubFrame::HarnessUpdates(_)
     )
 }
 
@@ -511,7 +517,9 @@ async fn a_thread_in_a_vm_sets_no_integration_up() {
                 assert!(*thread == contact || refused.to_string().contains(SETUP_VM_REFUSED), "{tool} {args}: {refused}");
             } else {
                 let past = read_past_tools(&w, thread, pill_hub::integrations::SECRETS_STATUS_READ, args.clone()).await.expect_err(tool);
-                assert!(past.contains("is refused to a thread in an isolated VM"), "{tool} {args}: {past}");
+                // The read's own guard, by its name: the setup's refusal
+                // below it says "isolated VM" too.
+                assert!(past.starts_with("`integration.profile_secrets_status` is refused to a thread in an isolated VM"), "{tool} {args}: {past}");
                 assert_eq!(pill_hub::integrations::secrets_status_for_thread(&w.hub.way, thread, args).await, Err(SETUP_VM_REFUSED.to_owned()), "{args}");
             }
         }
@@ -555,4 +563,107 @@ async fn a_thread_in_a_vm_sets_no_integration_up() {
     w.node.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id, result: IntegrationResult::Probed { found: true, ok: true, reason: None } })).await;
     let (content, error) = tested.await.unwrap();
     assert!(error.is_none() && content.contains("integration_tested"), "{content} {error:?}");
+}
+
+/// A harness's sign-in and its CLI's updates are held from a thread in an
+/// Isolated VM at each of three layers, a read of how they stand and a look
+/// for a release as much as a change: not offered; refused before its
+/// arguments are read; and, past that, refused where it is done, before any
+/// machine is asked or the member is. A contact pinned to the VM too. The
+/// owner's sign-ins for Views, which the hub alone keeps, are still read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_in_a_vm_reaches_no_harness_sign_in_or_update() {
+    use pill_hub::sign_in_tools::{self, HARNESS_SIGN_IN, HARNESS_UPDATES, SIDEBAR_PAGE_AUTH};
+    let mut w = world("vm-harness-sign-in").await;
+    let machine = format!("node:{}", w.node_id);
+    let vm = format!("vm:{}", w.node_id);
+    let owners = ThreadId::parse(&w.member.created("thread.create", json!({ "title": "His assistant", "target": vm }))).unwrap();
+    talks_with(&w.hub, &owners, "owner", None);
+    let contact = ThreadId::parse(&w.member.created("thread.create", json!({ "title": "Eve", "target": machine }))).unwrap();
+    talks_with(&w.hub, &contact, "trusted", Some(vm));
+
+    let on = |action: &str, harness: &str| json!({ "action": action, "harness": harness, "node": w.node_id });
+    // Each with the command its change is sent as, past the tools.
+    let calls: Vec<(&str, Value, Option<&str>)> = vec![
+        (HARNESS_SIGN_IN, json!({ "action": "status", "harness": "muse" }), None),
+        (HARNESS_SIGN_IN, on("status", "muse"), None),
+        (HARNESS_SIGN_IN, on("start", "muse"), Some("harness.sign_in")),
+        (HARNESS_SIGN_IN, on("cancel", "muse"), Some("harness.sign_in")),
+        (HARNESS_SIGN_IN, on("logout", "muse"), Some("harness.sign_in")),
+        (HARNESS_UPDATES, json!({ "action": "status", "harness": "codex" }), None),
+        (HARNESS_UPDATES, json!({ "action": "check", "harness": "codex" }), None),
+        (HARNESS_UPDATES, on("check", "codex"), None),
+        (HARNESS_UPDATES, on("apply", "codex"), Some("harness.update")),
+        (HARNESS_UPDATES, on("cancel", "codex"), Some("harness.update")),
+    ];
+    let before = asks(&w.hub).await;
+    let tools = &w.hub.tools;
+    for thread in [&w.home, &owners, &w.inside, &w.inherits, &contact] {
+        let (_, list) = tools.list_for(thread).await;
+        for tool in [HARNESS_SIGN_IN, HARNESS_UPDATES] {
+            assert!(!list.iter().any(|spec| spec.name == tool), "{tool} is listed");
+            if *thread != contact {
+                let (content, error) = tools.call_as_thread(thread, &format!("find-{tool}"), "tool_find", json!({ "query": tool })).await;
+                assert!(error.is_none() && !content.contains(&format!("\"name\":\"{tool}\"")), "{tool} is found: {content} {error:?}");
+            }
+        }
+        // The tiers that have them at all.
+        let has_them = *thread == w.home || *thread == owners;
+        for (at, (tool, args, command)) in calls.iter().enumerate() {
+            // By its name, through `tool_run`, and naming nothing: one answer.
+            for (how, name, args) in [("named", *tool, args.clone()), ("run", "tool_run", json!({ "name": tool, "args": args })), ("bare", *tool, json!({}))] {
+                let (content, error) = tools.call_as_thread(thread, &format!("{how}-{at}"), name, args).await;
+                let why = error.unwrap_or_default();
+                assert!(content.is_empty() && !why.is_empty(), "{tool} {how}: {content}");
+                assert!(!has_them || why.contains(&format!("`{tool}` is refused to a thread in an isolated VM")), "{tool} {how}: {why}");
+            }
+            // Past the tools, where each is done, whatever its arguments.
+            for args in [args.clone(), json!({})] {
+                let (content, error) = sign_in_tools::call(&w.hub.way, thread, &format!("past-{at}"), tool, &args).await;
+                let why = error.unwrap_or_default();
+                assert!(content.is_empty() && why.starts_with(&format!("`{tool}` is refused to a thread in an isolated VM")), "{tool} {args}: {content} {why}");
+            }
+            // And its change, sent as a command.
+            if let Some(name) = command {
+                let refused = w.hub.way.send(Actor::Thread { thread: thread.clone() }, None, name, args.clone(), vec![]).await.expect_err(name);
+                assert!(*thread == contact || refused.to_string().contains(&format!("`{name}` is refused to a thread in an isolated VM")), "{name} {args}: {refused}");
+            }
+        }
+    }
+    // One the record does not hold is let through by neither.
+    let nobody = ThreadId::parse("thr_01JD0000000000000000000099").unwrap();
+    for (tool, args, _) in &calls {
+        let (content, error) = sign_in_tools::call(&w.hub.way, &nobody, "nobody", tool, args).await;
+        assert!(content.is_empty() && error.is_some(), "{tool} {args}: {content}");
+    }
+    // What the hub alone keeps is still read, and asks no machine.
+    for thread in [&w.home, &owners] {
+        let (content, error) = tools.call_as_thread(thread, "views", SIDEBAR_PAGE_AUTH, json!({ "action": "status", "scope": "workspace", "provider": "github" })).await;
+        assert!(error.is_none() && content.contains("\"status\""), "{content} {error:?}");
+    }
+    nothing_asked(&mut w.node).await;
+    assert_eq!(asks(&w.hub).await, before, "the member was asked nothing");
+
+    // Home's thread, out of the VM, does each as before: what was not seen
+    // above would have been.
+    w.member.done("thread.set_target", json!({ "thread": w.home, "target": machine }));
+    let call = |id: &'static str, tool: &'static str, args: Value| {
+        let (hub_tools, home) = (w.hub.tools.clone(), w.home.clone());
+        tokio::spawn(async move { hub_tools.call_as_thread(&home, id, tool, args).await })
+    };
+    let looked = call("out-status", HARNESS_SIGN_IN, json!({ "action": "status", "harness": "muse" }));
+    let order = w.node.until("the sign-in's look", |frame| if let HubFrame::HarnessSignIn(order) = frame { Some(order.clone()) } else { None }).await;
+    assert_eq!(order.action, HarnessSignInAction::Status);
+    w.node.send(&NodeFrame::HarnessSignInState(HarnessSignInStateFrame { id: order.id, harness: order.harness, state: "signed_out".into(), ..HarnessSignInStateFrame::default() })).await;
+    let (content, error) = looked.await.unwrap();
+    assert!(error.is_none() && content.contains("signed_out"), "{content} {error:?}");
+    let checked = call("out-check", HARNESS_UPDATES, json!({ "action": "check", "harness": "codex" }));
+    let order = w.node.until("the update's look", |frame| if let HubFrame::HarnessUpdates(order) = frame { Some(order.clone()) } else { None }).await;
+    assert_eq!(order.action, HarnessUpdatesAction::Check);
+    w.node.send(&NodeFrame::HarnessUpdatesState(HarnessUpdatesState { id: order.id, harness: order.harness, state: "current".into(), ..HarnessUpdatesState::default() })).await;
+    let (content, error) = checked.await.unwrap();
+    assert!(error.is_none() && content.contains("current"), "{content} {error:?}");
+    let (_, error) = call("out-apply", HARNESS_UPDATES, json!({ "action": "apply", "harness": "codex", "node": w.node_id })).await.unwrap();
+    assert_eq!(error, None);
+    assert_eq!(asks(&w.hub).await, before + 1, "out of the VM, the member is asked");
 }

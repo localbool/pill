@@ -894,14 +894,16 @@ fn health_found(row: &IntegrationProfileRow, found: ProfileAuthState, transient:
 pub const TRANSIENT_FAILURES_UNREACHABLE: u32 = 2;
 
 /// Why a profile is used by nobody now, said as it stands: never "signed
-/// out" for a program not installed or a machine's permission.
-fn unusable_words(row: &IntegrationProfileRow) -> String {
+/// out" for a program not installed or a machine's permission. A thread in
+/// an Isolated VM (`in_vm`) is named no test: it is refused one.
+fn unusable_words(row: &IntegrationProfileRow, in_vm: bool) -> String {
     match row.auth_state {
         ProfileAuthState::MissingBinary => format!("{} is not installed on its machine: the member installs it in Settings", row.name),
         ProfileAuthState::PermissionRevoked => format!("{} is missing a permission on its machine: the member allows it again in Settings", row.name),
         ProfileAuthState::Locked => format!("{} is locked: the member unlocks it in Inbox", row.name),
         // A new profile that signs in starts here until a check of it passes
         // (`itm_01MA7KBN3MNKNZXSTJW38FBPSA`): one test is all it needs.
+        ProfileAuthState::Unchecked if in_vm => format!("{} is not checked yet: the member runs Test connection in Settings", row.name),
         ProfileAuthState::Unchecked => format!("{} is not checked yet: run Test connection in Settings, or `integration_profile_test`", row.name),
         state => format!("{} is not signed in ({}): the member signs it in again in Settings", row.name, state.as_str()),
     }
@@ -1359,7 +1361,7 @@ pub(crate) fn request_access(ctx: &mut Ctx, a: &IntegrationRequestAccess) -> R<O
         (Some(id), false) => {
             let row = profile_of(ctx, &integration_id, id)?;
             if !row.auth_state.usable() {
-                return invalid(unusable_words(&row));
+                return invalid(unusable_words(&row, super::targets::in_isolated_vm(ctx, &thread)?));
             }
             // Never past the profile's own: held to it before it is asked.
             (Some(id.clone()), false, requested.min(row.capability_tier))

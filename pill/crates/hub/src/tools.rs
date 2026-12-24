@@ -2996,6 +2996,11 @@ pub const VM_HELD: &[&str] = &[
     "integration_plugin_add",
     "integration_plugin_approve",
     "integration_plugin_remove",
+    // A harness's sign-in and its CLI's updates, read, looked up or changed
+    // on the owner's machines. His sign-ins for Views (`sidebar_page_auth`)
+    // stay: the hub alone keeps them, and no machine is asked.
+    crate::sign_in_tools::HARNESS_SIGN_IN,
+    crate::sign_in_tools::HARNESS_UPDATES,
 ];
 
 /// Why a thread in an Isolated VM is refused a tool of [`VM_HELD`], however
@@ -9870,6 +9875,19 @@ mod tests {
         for tool in [crate::integrations::CATALOG_TOOL, crate::integrations::EXEC_TOOL, crate::integrations::SUGGEST_TOOL, crate::integrations::REQUEST_ACCESS_TOOL] {
             assert!(!VM_HELD.contains(&tool) && kept.iter().any(|spec| spec.name == tool), "{tool} stays");
         }
+    }
+
+    /// A harness's sign-in and updates, done on the owner's machines, are
+    /// held from a thread in an Isolated VM; his sign-ins for Views, which
+    /// the hub alone keeps, stay. One added to `sign_in_tools::TOOLS` is
+    /// put on one side or the other here.
+    #[test]
+    fn a_harnesss_sign_in_and_updates_are_held_from_a_vm_thread() {
+        let kept = held_to_vm(all_registered());
+        let (stay, held): (Vec<&str>, Vec<&str>) = crate::sign_in_tools::TOOLS.into_iter().partition(|name| kept.iter().any(|tool| tool.name == *name));
+        assert_eq!(held, ["harness_sign_in", "harness_updates"]);
+        assert_eq!(stay, ["sidebar_page_auth"]);
+        assert!(held.iter().all(|name| VM_HELD.contains(name)));
     }
 
     /// `files_grep` is held as `files_read_from_node` is: every tier's,

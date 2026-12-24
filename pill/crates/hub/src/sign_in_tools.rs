@@ -23,7 +23,10 @@
 //! - **Walls.** The owner's assistant and Home's threads alone
 //!   (`tools::allowed`), never a contact's conversation, never a thread with
 //!   a side in a sealed compartment, and a change never from a thread that
-//!   only reads ([`caller`]); a View the thread does not see is refused as
+//!   only reads ([`caller`]); a harness's sign-in and updates, read or
+//!   changed, never from a thread in an Isolated VM, since each has a
+//!   machine outside it asked (`tools::VM_HELD`, [`reads::held_from_vm`]),
+//!   while a View's sign-ins, which the hub alone keeps, stay; a View the thread does not see is refused as
 //!   not there, and a machine it is not told of
 //!   (`crate::files::nodes_seen`) as not paired, its row left out of a
 //!   read. A thread acts for the member whose own turn it runs, else the
@@ -38,6 +41,7 @@ use pill_record::{SqliteStore, StoreError};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::reads;
 use crate::record::Record;
 use crate::way_in::WayIn;
 
@@ -209,6 +213,7 @@ pub async fn call(way: &WayIn, thread: &ThreadId, call: &str, tool: &str, args: 
 }
 
 async fn harness_sign_in(way: &WayIn, thread: &ThreadId, call: &str, args: Value) -> Result<Value, String> {
+    reads::held_from_vm(&way.record, &Actor::Thread { thread: thread.clone() }, HARNESS_SIGN_IN).await?;
     let asked: SignInArgs = serde_json::from_value(args).map_err(shaped(HARNESS_SIGN_IN))?;
     let step = match asked.action {
         SignInAsked::Status => None,
@@ -240,6 +245,7 @@ async fn harness_sign_in(way: &WayIn, thread: &ThreadId, call: &str, args: Value
 }
 
 async fn harness_updates(way: &WayIn, thread: &ThreadId, call: &str, args: Value) -> Result<Value, String> {
+    reads::held_from_vm(&way.record, &Actor::Thread { thread: thread.clone() }, HARNESS_UPDATES).await?;
     let asked: UpdatesArgs = serde_json::from_value(args).map_err(shaped(HARNESS_UPDATES))?;
     let step = match asked.action {
         UpdatesAsked::Status | UpdatesAsked::Check => None,
@@ -416,7 +422,8 @@ pub(crate) fn ours(command: &Command) -> bool {
 /// Before the record takes one of these settings, or asks the member about
 /// it (`WayIn::apply_now`): what the hub would refuse is refused now, so no
 /// ask is raised for what a yes could not do. A thread's is held to
-/// [`caller`]; a harness's sign-in to one that signs in on a machine, while
+/// [`caller`], and a harness's never taken from one in an Isolated VM; a
+/// harness's sign-in to one that signs in on a machine, while
 /// the hub holds none of its accounts; a machine to one still paired (and,
 /// for a thread, one it is told of); a
 /// harness's update, sent by a member, to the workspace's owner; a View's
@@ -425,6 +432,12 @@ pub(crate) fn ours(command: &Command) -> bool {
 pub(crate) async fn check(way: &WayIn, actor: &Actor, command: &Command) -> Result<(), Rejected> {
     if !ours(command) {
         return Ok(());
+    }
+    // A machine outside its VM would do either: refused before any ask.
+    match command {
+        Command::HarnessSignIn(_) => reads::held_from_vm(&way.record, actor, "harness.sign_in").await.map_err(Rejected::not_allowed)?,
+        Command::HarnessUpdate(_) => reads::held_from_vm(&way.record, actor, "harness.update").await.map_err(Rejected::not_allowed)?,
+        _ => {}
     }
     if let Actor::Thread { thread } = actor {
         caller(&way.record, thread, true).await.map_err(Rejected::not_allowed)?;

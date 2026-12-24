@@ -211,6 +211,35 @@ fn a_vm_thread_makes_changes_and_tests_no_connection() {
     assert_eq!(lab.w.store.all::<Ask>().unwrap().len(), asks, "the member is not asked");
 }
 
+/// A profile not checked yet is refused with what comes next: a thread in a
+/// VM, which is refused a test of it, is told the member runs one and named
+/// no tool; any other is named the test.
+#[test]
+fn a_vm_thread_is_named_no_test_of_an_unchecked_profile() {
+    let mut lab = Lab::new();
+    let outside = lab.w.thread(Some(&lab.launch), "On the machine");
+    let command = |name: &str, args: serde_json::Value| -> Command { serde_json::from_value(serde_json::json!({ "name": name, "args": args })).unwrap() };
+    lab.w.ok(lab.w.member(), command("integration.connect", serde_json::json!({ "integration_id": "aws", "default_node": lab.mac })));
+    let work: IntegrationProfileId = made(&lab.w.ok(lab.w.member(), command("integration.profile_add", serde_json::json!({ "integration_id": "aws", "name": "Work", "capability_tier": "standard" }))));
+    lab.w.hub(Command::HubIntegrationProfileChecked(IntegrationProfileChecked::found(work.clone(), ProfileAuthState::Unchecked, None))).unwrap();
+    let mut refused = |thread: &ThreadId| {
+        let ask = IntegrationRequestAccess {
+            thread: thread.clone(),
+            integration_id: "aws".into(),
+            profile: Some(work.clone()),
+            all_profiles: false,
+            requested_tier: CapabilityTier::ReadOnly,
+            reason: "The bill is the member's own.".into(),
+            blocking: true,
+        };
+        lab.w.hub(Command::HubIntegrationRequestAccess(ask)).unwrap_err().to_string()
+    };
+    let inside = refused(&lab.inside);
+    assert!(inside.contains("Work is not checked yet: the member runs Test connection in Settings") && !inside.contains("integration_profile_test"), "{inside}");
+    let outside = refused(&outside);
+    assert!(outside.contains("Work is not checked yet") && outside.contains("`integration_profile_test`"), "{outside}");
+}
+
 /// A deliverable's file on a machine is not named from a VM: the same
 /// refusal whether one is registered there or not, so it tells neither.
 #[test]
