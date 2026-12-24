@@ -505,13 +505,16 @@ pub(super) fn link_to(at: &Path, target: &Path) -> Result<bool, String> {
 
 /// `at`, in a thread's own home, made a link to `to`, the same name in the
 /// home that one reads as (its mode's): a junction where `to` is a folder or
-/// the node's junction to one, a hard link where it is a file. As
-/// [`link_to`]: nothing is made where `to` is not there, and never over
-/// something of the harness's own (false).
+/// the node's junction to one (its folder there or not), a hard link where it
+/// is a file. As [`link_to`]: nothing is made where `to` is not there, and
+/// never over something of the harness's own (false).
 #[cfg(windows)]
 pub(super) fn link_apart(at: &Path, to: &Path) -> Result<bool, String> {
+    use std::os::windows::fs::FileTypeExt;
     match std::fs::metadata(to) {
         Ok(meta) if meta.is_dir() => link_folder(at, to),
+        // A junction whose folder is gone, no file that is not there yet.
+        Err(err) if err.kind() == ErrorKind::NotFound && std::fs::symlink_metadata(to).is_ok_and(|meta| meta.file_type().is_symlink_dir()) => link_folder(at, to),
         Ok(_) => link_file(at, to),
         Err(err) if err.kind() == ErrorKind::NotFound => link_file(at, to),
         Err(err) => Err(not_followed(to, &err)),
@@ -1008,5 +1011,36 @@ mod tests {
         let why = not_followed(Path::new("sessions"), &std::io::Error::from_raw_os_error(UNTRUSTED));
         assert!(why.contains("SSH session") && why.contains("Start menu") && why.contains("448"), "{why}");
         assert!(!not_followed(Path::new("sessions"), &std::io::Error::from_raw_os_error(5)).contains("Start menu"));
+    }
+
+    /// A thread's own home over a mode's whose junction leads to a folder
+    /// that is gone: linked all the same, as with a symbolic link, never
+    /// taken for something of the harness's own.
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_whose_folder_is_gone_is_linked_on_all_the_same() {
+        let homes = homes(None);
+        let (gone, to, at) = (homes.dir.join("codex/sessions"), homes.at.with_file_name("sessions"), homes.dir.join("own"));
+        std::fs::create_dir(&gone).unwrap();
+        junction(&gone, &to).unwrap();
+        std::fs::remove_dir(&gone).unwrap();
+        for again in [false, true] {
+            assert!(link_apart(&at, &to).unwrap(), "again: {again}");
+            assert!(sealed_root::is_link(&std::fs::symlink_metadata(&at).unwrap()));
+        }
+        // The folder there again: what is in it is read through both.
+        std::fs::create_dir(&gone).unwrap();
+        std::fs::write(gone.join("kept"), "one").unwrap();
+        assert_eq!(read(&at.join("kept")), "one");
+        // The harness's own is never linked over.
+        std::fs::remove_file(gone.join("kept")).unwrap();
+        std::fs::remove_dir(&gone).unwrap();
+        let own = homes.dir.join("own-file");
+        std::fs::write(&own, "the harness's").unwrap();
+        assert!(!link_apart(&own, &to).unwrap());
+        assert_eq!(read(&own), "the harness's");
+        // A file not there yet has no link.
+        assert!(link_apart(&homes.dir.join("none"), &homes.at).unwrap());
+        assert!(std::fs::symlink_metadata(homes.dir.join("none")).is_err());
     }
 }

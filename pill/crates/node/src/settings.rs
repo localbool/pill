@@ -1572,8 +1572,11 @@ pub(crate) fn link_apart(at: &std::path::Path, to: &std::path::Path) -> Result<b
 #[cfg(any(windows, test))]
 pub(crate) fn sign_in_links(paths: &Paths, home: &std::path::Path, shared: &std::path::Path) -> (Vec<PathBuf>, Vec<String>) {
     let Some(sign_in) = sign_in_of(home, shared) else { return (Vec::new(), Vec::new()) };
-    let (mut links, failed) = harness_tools::sign_in_links(paths, home, shared, &sign_in);
-    links.extend(account_link(home, shared));
+    let (mut links, mut failed) = harness_tools::sign_in_links(paths, home, shared, &sign_in);
+    match account_link(home, &sign_in) {
+        Ok(at) => links.extend(at),
+        Err(why) => failed.push(why),
+    }
     (links, failed)
 }
 
@@ -1581,23 +1584,25 @@ pub(crate) fn sign_in_links(paths: &Paths, home: &std::path::Path, shared: &std:
 /// there; none where it is no sign-in.
 #[cfg(any(windows, test))]
 fn sign_in_of(home: &std::path::Path, shared: &std::path::Path) -> Option<PathBuf> {
-    // In any letter case, the home's own path too (a grant's note keeps the
-    // path it was written under): Windows opens the same file by each.
-    let parts = |path: &std::path::Path| path.components().map(|part| part.as_os_str().to_ascii_lowercase()).collect::<Vec<_>>();
-    let (within, shared) = (parts(home), parts(shared));
+    // The home's own path too: a grant's note keeps the path it was written
+    // under.
+    let (within, shared) = (any_case_parts(home), any_case_parts(shared));
     let rel = shared.strip_prefix(within.as_slice())?;
-    [PathBuf::from(CODEX_SIGN_IN[0]), std::path::Path::new(ANTIGRAVITY_ACP).join(ANTIGRAVITY_TOKEN), PathBuf::from(crate::grants::MUSE_AUTH)].into_iter().find(|sign_in| parts(sign_in) == rel)
+    [PathBuf::from(CODEX_SIGN_IN[0]), std::path::Path::new(ANTIGRAVITY_ACP).join(ANTIGRAVITY_TOKEN), PathBuf::from(crate::grants::MUSE_AUTH)].into_iter().find(|sign_in| any_case_parts(sign_in) == rel)
+}
+
+/// `path` a part at a time, in lower case: Windows opens one file by a name
+/// in any letters, its folders apart by `\` or `/`.
+pub(crate) fn any_case_parts(path: &std::path::Path) -> Vec<std::ffi::OsString> {
+    path.components().map(|part| part.as_os_str().to_ascii_lowercase()).collect()
 }
 
 /// Where the home of `home`'s runs on their own account has its link to the
-/// shared file `shared`, if that is a sign-in linked there and the home is
-/// made: its folders its own, never links.
+/// shared sign-in `sign_in` (its path in `home`), if that home is made: its
+/// folders its own, never links. An error where that could not be looked at.
 #[cfg(any(windows, test))]
-fn account_link(home: &std::path::Path, shared: &std::path::Path) -> Option<PathBuf> {
-    let rel = sign_in_of(home, shared)?;
-    let at = home.join(MODE_HOMES).join(RunAuth::Account.as_str()).join(rel);
-    let real = |dir: &std::path::Path| std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir() && !pill_platform::sealed_root::is_link(&meta));
-    at.ancestors().skip(1).take_while(|dir| *dir != home).all(real).then_some(at)
+fn account_link(home: &std::path::Path, sign_in: &std::path::Path) -> Result<Option<PathBuf>, String> {
+    harness_tools::in_real_folders(home.join(MODE_HOMES), &std::path::Path::new(RunAuth::Account.as_str()).join(sign_in))
 }
 
 /// Runs `replace`, which puts another file in the place of `shared`, a file
@@ -1677,7 +1682,8 @@ pub(crate) fn adopt_antigravity_token(paths: &Paths, harness: &str, at: &std::pa
 /// Codex might in place of its `auth.json` link. Moved onto the shared one
 /// (0600) where it is the newer (or there is none) and no lease of the
 /// hub's is held ([`crate::grants::holds_leased_grant`]: a lease is the
-/// hub's to renew, never the harness's); else let go. Under the grants'
+/// hub's to renew, never the harness's) and no copy of one taken back may
+/// be left ([`crate::grants::copies_left`]); else let go. Under the grants'
 /// write lock, so no grant lands between the look and the move: taken
 /// after [`write_mode_home`]'s own, never the other way round. Nothing to
 /// do where `at` is not a file, or is in the shared one's own folder. Gives whether
@@ -1716,8 +1722,8 @@ pub(crate) fn adopt_account_token(paths: &Paths, harness: &str, shared_rel: &str
             (_, None) => true,
             (None, Some(_)) => false,
         };
-        if !newer || crate::grants::holds_leased_grant(paths, harness) {
-            tracing::info!(at = %at.display(), "a sign-in the harness wrote of its own over its link, older than the shared one or under a lease of the hub's: let go");
+        if !newer || crate::grants::holds_leased_grant(paths, harness) || crate::grants::copies_left(paths, harness) {
+            tracing::info!(at = %at.display(), "a sign-in the harness wrote of its own over its link, older than the shared one, under a lease of the hub's or maybe one taken back: let go");
             remove_entry(at)?;
             return Ok(false);
         }
@@ -4667,6 +4673,7 @@ mod tests {
         let dir = scratch("account-link");
         let home = dir.join("homes/codex");
         let acp = home.join(".modes/account").join(ANTIGRAVITY_ACP);
+        let account_link = |home: &Path, shared: &Path| sign_in_of(home, shared).and_then(|sign_in| account_link(home, &sign_in).unwrap());
         assert_eq!(account_link(&home, &home.join("auth.json")), None, "no home of its account made");
         std::fs::create_dir_all(&acp).unwrap();
         let named = |path: &Path| PathBuf::from(path.to_string_lossy().to_ascii_uppercase());
@@ -4677,6 +4684,39 @@ mod tests {
         for other in [home.join("auth.lock"), home.join("config.toml"), home.join("x/auth.json"), dir.join("homes/other/auth.json"), home.clone()] {
             assert_eq!(account_link(&home, &other), None, "{}", other.display());
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A mode's home that cannot be looked at is said, never taken for one
+    /// with no link: a take-back would be thought done.
+    #[cfg(unix)]
+    #[test]
+    fn an_accounts_home_that_cannot_be_read_is_said() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("account-link-shut");
+        let paths = paths(&dir);
+        let home = paths.harness_home("antigravity").unwrap();
+        let shared = home.join(ANTIGRAVITY_ACP).join(ANTIGRAVITY_TOKEN);
+        let account = home.join(".modes/account");
+        std::fs::create_dir_all(account.join(ANTIGRAVITY_ACP)).unwrap();
+        let linked = account.join(ANTIGRAVITY_ACP).join(ANTIGRAVITY_TOKEN);
+        assert_eq!(sign_in_links(&paths, &home, &shared), (vec![linked], Vec::new()));
+        std::fs::set_permissions(&account, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // Root looks at it all the same.
+        let shut = std::fs::symlink_metadata(account.join(ANTIGRAVITY_ACP)).is_err();
+        let (links, failed) = sign_in_links(&paths, &home, &shared);
+        std::fs::set_permissions(&account, std::fs::Permissions::from_mode(0o700)).unwrap();
+        if shut {
+            assert!(links.is_empty() && failed.len() == 1 && failed[0].contains("account"), "{links:?} {failed:?}");
+        }
+        // A link, or a file, on the way is no home of its account's.
+        std::fs::remove_dir_all(&account).unwrap();
+        std::fs::write(&account, "").unwrap();
+        assert_eq!(sign_in_links(&paths, &home, &shared), (Vec::new(), Vec::new()));
+        std::fs::remove_file(&account).unwrap();
+        std::fs::create_dir_all(dir.join("away").join(ANTIGRAVITY_ACP)).unwrap();
+        std::os::unix::fs::symlink(dir.join("away"), &account).unwrap();
+        assert_eq!(sign_in_links(&paths, &home, &shared), (Vec::new(), Vec::new()));
         let _ = std::fs::remove_dir_all(dir);
     }
 

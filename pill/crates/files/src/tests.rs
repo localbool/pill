@@ -1005,9 +1005,21 @@ fn a_sign_in_linked_into_a_threads_own_folder_is_walled_from_every_agent() {
     // By what the folder is, whatever it is named by.
     #[cfg(any(unix, windows))]
     {
-        for (path, file, said) in [(linked.clone(), true, Verdict::Walled), (own.join(".pill-overlays"), false, Verdict::Walled), (own.join("notes.txt"), true, Verdict::Open), (own.clone(), false, Verdict::Open)] {
+        for (path, file, said) in [(linked.clone(), true, Verdict::Walled), (own.join(".pill-overlays"), false, Verdict::Walled), (own.join(".pill-overlays"), true, Verdict::Walled), (own.join("notes.txt"), true, Verdict::Open), (own.clone(), false, Verdict::Open)] {
             assert_eq!(walls.by_identity(&std::fs::canonicalize(&path).unwrap(), file).unwrap(), said, "{}", path.display());
         }
+    }
+    // An entry too, where its thread's folder is reached by another name; a
+    // folder of that name that is no thread's is anyone's.
+    #[cfg(unix)]
+    {
+        let alias = root.join("alias");
+        std::os::unix::fs::symlink(&data, &alias).unwrap();
+        let aliased = alias.join("threads").join(WALL_OPEN);
+        assert!(walls.hides_open_entry(&aliased.join(".pill-overlays")) && !walls.hides_open_entry(&aliased.join("notes.txt")));
+        let elsewhere = root.join("elsewhere").join(".pill-overlays");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        assert!(!walls.hides_open_entry(&elsewhere));
     }
     // Listed nowhere, at one level or several.
     let names = |page: FolderPage| page.entries.into_iter().map(|entry| entry.name).collect::<Vec<_>>();

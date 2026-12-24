@@ -184,14 +184,70 @@ fn a_junction_case_change_or_short_name_for_the_data_folder_is_walled() {
     for path in [dir.join("j").join("node.sqlite3"), PathBuf::from(plain(&data).to_uppercase()).join("NODE.SQLITE3"), data.join("threads").join("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV").join("notes.txt"), dir.join("j").join("threads").join("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV").join("notes.txt")] {
         assert!(refused(&read_unrestricted_walled(&order(&text(&path)), Some(&walls))), "{}", path.display());
     }
-    // The 8.3 name of the data folder, where the drive keeps them.
-    let short = Command::new("cmd").args(["/C", &format!("for %I in (\"{}\") do @echo %~sI", plain(&data))]).output().unwrap();
-    let short = String::from_utf8_lossy(&short.stdout).trim().to_owned();
-    if short.is_empty() || short.eq_ignore_ascii_case(&plain(&data)) {
-        eprintln!("SKIPPED (no 8.3 names on this drive): short-name alias");
-    } else {
-        let path = PathBuf::from(&short).join("node.sqlite3");
-        assert!(refused(&read_unrestricted_walled(&order(&text(&path)), Some(&walls))), "{}", path.display());
+    // The 8.3 name of the folder it lies in, where the drive keeps them.
+    match short_name(&dir) {
+        None => eprintln!("SKIPPED (no 8.3 names on this drive): short-name alias"),
+        Some(short) => {
+            let path = short.join("data").join("node.sqlite3");
+            assert!(refused(&read_unrestricted_walled(&order(&text(&path)), Some(&walls))), "{}", path.display());
+        }
+    }
+}
+
+/// `path` with its last part's 8.3 name, where the drive keeps them and the
+/// name is not one already.
+fn short_name(path: &Path) -> Option<PathBuf> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetShortPathNameW(long: *const u16, short: *mut u16, room: u32) -> u32;
+    }
+    let long: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut short = vec![0u16; 1024];
+    // SAFETY: a NUL-ended path, and a buffer of the length said.
+    let len = unsafe { GetShortPathNameW(long.as_ptr(), short.as_mut_ptr(), short.len() as u32) } as usize;
+    assert!(len > 0 && len < short.len(), "{}: {}", path.display(), std::io::Error::last_os_error());
+    let short = PathBuf::from(std::ffi::OsString::from_wide(&short[..len]));
+    let name = short.file_name().unwrap();
+    (!name.eq_ignore_ascii_case(path.file_name().unwrap())).then(|| path.with_file_name(name))
+}
+
+/// A thread's harnesses' homes by their 8.3 name (`PILL-O~1`): never read,
+/// listed or searched for an agent that sees the thread, and a listing of
+/// its folder names them by neither name.
+#[test]
+fn a_short_name_for_a_threads_harnesses_homes_is_walled_and_never_listed() {
+    const THREAD: &str = "thr_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    let dir = scratch("overlays-short");
+    let (data, _) = data_with_record(&dir);
+    let walls = Walls::of(&data, &[THREAD.to_owned()]);
+    let own = data.join("threads").join(THREAD);
+    let overlays = own.join(".pill-overlays");
+    std::fs::create_dir_all(overlays.join("gemini-home")).unwrap();
+    std::fs::write(overlays.join("gemini-home").join("acp_token.json"), b"SIGN-IN").unwrap();
+    let list = |folder: &Path, depth: Option<u32>, walls: Option<&Walls>| {
+        let page = list_unrestricted_walled(&ListFolder { id: "l".into(), path: text(folder), unrestricted: true, depth, include_hidden: Some(true), ..ListFolder::default() }, walls);
+        (page.entries.into_iter().map(|entry| entry.name).collect::<Vec<_>>(), page.error)
+    };
+    for depth in [None, Some(3)] {
+        assert_eq!(list(&own, depth, Some(&walls)), (vec!["notes.txt".to_owned()], None), "{depth:?}");
+    }
+    assert!(list(&own, None, None).0.contains(&".pill-overlays".to_owned()), "the member's own listing");
+    let Some(short) = short_name(&overlays) else {
+        eprintln!("SKIPPED (no 8.3 names on this drive): a thread's harnesses' homes by their short name");
+        return;
+    };
+    eprintln!("the short name: {}", short.display());
+    assert!(walls.hides_open_entry(&short));
+    for file in [false, true] {
+        assert_eq!(walls.by_identity(&short, file).unwrap(), Verdict::Walled, "file: {file}");
+    }
+    let token = short.join("gemini-home").join("acp_token.json");
+    assert!(refused(&read_unrestricted_walled(&order(&text(&token)), Some(&walls))));
+    assert_eq!(read_unrestricted_walled(&order(&text(&token)), None).text.as_deref(), Some("SIGN-IN"), "the member's own read");
+    for folder in [short.clone(), short.join("gemini-home")] {
+        let (names, error) = list(&folder, None, Some(&walls));
+        assert!(names.is_empty() && error.is_some(), "{}: {names:?}", folder.display());
     }
 }
 

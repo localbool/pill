@@ -193,7 +193,15 @@ pub fn fence_sandbox_sleep(paths: &Paths, settings: &Settings) -> SleepFenced {
         // Antigravity's proxy sends nothing on from now, whatever is held.
         antigravity_ccpa_proxy::revoke(paths);
         let mut failed = Vec::new();
-        for harness in held_harnesses(paths) {
+        let held_now = held_harnesses(paths);
+        // Every Antigravity home the node has.
+        let homes = std::fs::read_dir(paths.homes())
+            .map(|entries| entries.filter_map(Result::ok).filter_map(|entry| entry.file_name().to_str().map(str::to_owned)).collect::<Vec<_>>())
+            .unwrap_or_default();
+        let mut agy: Vec<String> = held_now.iter().cloned().chain(settings.harnesses.iter().map(|table| table.harness.clone())).chain(homes).filter(|harness| is_antigravity(harness)).collect();
+        agy.sort();
+        agy.dedup();
+        for harness in held_now {
             let held = match read_held(paths, &harness) {
                 Ok(Some(held)) => held,
                 Ok(None) => continue,
@@ -214,7 +222,7 @@ pub fn fence_sandbox_sleep(paths: &Paths, settings: &Settings) -> SleepFenced {
             fenced(paths, |fence| {
                 fence.revoked_at.insert(pill_proto::api::harness_id(&harness), at);
             });
-            match put_back_held(paths, &harness, &held) {
+            match put_back_held(paths, &harness, &held, &agy) {
                 Ok(()) => swept.push(harness.clone()),
                 Err(why) => failed.push(format!("{harness}: {why}")),
             }
@@ -227,14 +235,9 @@ pub fn fence_sandbox_sleep(paths: &Paths, settings: &Settings) -> SleepFenced {
             tracing::info!(harnesses = ?swept, "the sandbox goes to sleep: grants written since the hub's take-backs were taken back");
         }
         // Every copy of Antigravity's sign-in left in a mode's or a
-        // thread's home, of any Antigravity home the node has: one that
-        // cannot be taken away fails the barrier as a note left does.
-        let homes = std::fs::read_dir(paths.homes())
-            .map(|entries| entries.filter_map(Result::ok).filter_map(|entry| entry.file_name().to_str().map(str::to_owned)).collect::<Vec<_>>())
-            .unwrap_or_default();
-        let mut agy: Vec<String> = swept.iter().cloned().chain(settings.harnesses.iter().map(|table| table.harness.clone())).chain(homes).filter(|harness| is_antigravity(harness)).collect();
-        agy.sort();
-        agy.dedup();
+        // thread's home, of any Antigravity home the node has, held or not:
+        // one that cannot be taken away fails the barrier as a note left
+        // does.
         if let Err(why) = sweep_antigravity_copies(paths, &agy) {
             failed.push(format!("copies of Antigravity's sign-in: {why}"));
         }
@@ -325,6 +328,13 @@ struct Held {
     /// other grant, and in a note an earlier node wrote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     expires_at: Option<i64>,
+    /// A copy of Antigravity's sign-in that was taken back may be left in a
+    /// mode's or a thread's home ([`sweep_antigravity_copies`]): looked for
+    /// again at the next take-back, grant or sleep, and none is taken for a
+    /// sign-in of the harness's own till then ([`copies_left`]). With no
+    /// `account`, that is all there is left to take back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unswept: bool,
 }
 
 /// The harness's name on this node: the settings' own name for it, else the
@@ -465,10 +475,7 @@ fn write_locked(paths: &Paths, settings: &Settings, grant: &HarnessGrant, enqueu
             // Its proxy refuses every token of the account from now.
             demote_proxied_account(&held.account);
         }
-        put_back_held(paths, &harness, &held)?;
-        if agy {
-            sweep_antigravity_token_copies(paths, &harness)?;
-        }
+        put_back_held(paths, &harness, &held, std::slice::from_ref(&harness))?;
         tracing::info!(harness = %harness, account = %grant.account, "a grant was taken back; the harness's own sign-in, if it had one, is back");
         return Ok(true);
     }
@@ -503,6 +510,14 @@ fn write_locked(paths: &Paths, settings: &Settings, grant: &HarnessGrant, enqueu
         }
     }
     let mut held = before.clone().unwrap_or_default();
+    // Copies a take-back left: this grant is written whatever comes of them,
+    // and none is taken for its harness's own while the note says so.
+    if held.unswept {
+        match sweep_antigravity_token_copies(paths, &harness) {
+            Ok(()) => held.unswept = false,
+            Err(why) => tracing::warn!(harness = %harness, "copies of a sign-in taken back are still left: {why}"),
+        }
+    }
     if agy {
         held.expires_at = proxied.as_ref().map(|lease| lease.expires_at_ms);
     }
@@ -585,21 +600,45 @@ fn write_locked(paths: &Paths, settings: &Settings, grant: &HarnessGrant, enqueu
 }
 
 /// Puts back what `harness`'s grants wrote over (`held`, its note under
-/// that very name) and lets the note go: the grant is no longer held. Under
-/// [`WRITING`].
-fn put_back_held(paths: &Paths, harness: &str, held: &Held) -> Result<(), String> {
+/// that very name), takes away every copy of Antigravity's sign-in where
+/// `harness` is one (in the homes of each of `agy`), and lets the note go:
+/// the grant is no longer held. Each step is done whatever came of another,
+/// and everything that failed is said; the note is then kept for the next
+/// try, with what is left to do alone: a file put back is the person's own
+/// again, never written over by that try. Under [`WRITING`].
+fn put_back_held(paths: &Paths, harness: &str, held: &Held, agy: &[String]) -> Result<(), String> {
     let home = paths.harness_home(harness)?;
-    for (path, kept) in &held.kept {
-        put_back(paths, &home, Path::new(path), kept)?;
+    let mut failed = Vec::new();
+    let mut kept = BTreeMap::new();
+    for (path, before) in &held.kept {
+        if let Err(why) = put_back(paths, &home, Path::new(path), before) {
+            failed.push(why);
+            kept.insert(path.clone(), before.clone());
+        }
     }
     // OpenCode's staging file is the hub's alone, whatever was there
     // before it: gone, so nothing of it is handed to OpenCode again.
     if opencode::is_opencode(harness) {
-        opencode::remove_staging(paths, harness)?;
+        failed.extend(opencode::remove_staging(paths, harness).err());
     }
+    // Nothing of the grant is where its harness reads it: only copies of it
+    // may be left, and the harness runs on its own sign-in.
+    let put_back = failed.is_empty();
+    // After the files: the shared sign-in, by then the person's own, is told
+    // from a copy by what it is.
+    let swept = if is_antigravity(harness) { sweep_antigravity_copies(paths, agy) } else { Ok(()) };
+    let unswept = swept.is_err();
+    failed.extend(swept.err());
     let at = held_path(paths, harness)?;
-    let _ = std::fs::remove_file(&at);
-    Ok(())
+    if failed.is_empty() {
+        let _ = std::fs::remove_file(&at);
+        return Ok(());
+    }
+    let was = if put_back { Held::default() } else { held.clone() };
+    let left = Held { kept, unswept, ..was };
+    let noted = serde_json::to_value(&left).map_err(|err| err.to_string()).and_then(|note| write_private(paths, &grants_dir(paths), &at, &format!("{note:#}\n")));
+    failed.extend(noted.err());
+    Err(failed.join("; "))
 }
 
 /// Whether `harness` (any name of it) is Antigravity.
@@ -691,42 +730,49 @@ fn sweep_antigravity_token_copies(paths: &Paths, harness: &str) -> Result<(), St
 fn sweep_antigravity_copies(paths: &Paths, harnesses: &[String]) -> Result<(), String> {
     let mut failed = Vec::new();
     let mut dirs = Vec::new();
-    // Folders alone, never a link: one could lead anywhere.
-    let real_dir = |dir: &Path| std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir() && !pill_platform::sealed_root::is_link(&meta));
+    // Folders alone, never a link: one could lead anywhere. One that cannot
+    // be looked at may hold a copy, and is said.
+    use crate::harness_tools::{in_real_folders, is_real_folder};
     let each = |dir: &Path, failed: &mut Vec<String>| -> Vec<PathBuf> {
-        if !real_dir(dir) {
-            return Vec::new();
-        }
-        match std::fs::read_dir(dir) {
-            Ok(entries) => entries.filter_map(Result::ok).map(|entry| entry.path()).collect(),
-            Err(err) => {
-                failed.push(format!("{}: {err}", dir.display()));
+        let listed = is_real_folder(dir).and_then(|real| {
+            let said = |err: std::io::Error| format!("{}: {err}", dir.display());
+            if real { std::fs::read_dir(dir).and_then(Iterator::collect::<std::io::Result<Vec<_>>>).map_err(said) } else { Ok(Vec::new()) }
+        });
+        match listed {
+            Ok(entries) => entries.into_iter().map(|entry| entry.path()).collect(),
+            Err(why) => {
+                failed.push(why);
                 Vec::new()
             }
+        }
+    };
+    // The folder of the sign-in at `token` in `home`, where there is one.
+    let holding = |home: PathBuf, token: &Path, failed: &mut Vec<String>| match in_real_folders(home, token) {
+        Ok(at) => at.and_then(|at| at.parent().map(Path::to_path_buf)),
+        Err(why) => {
+            failed.push(why);
+            None
         }
     };
     let mut shared = Vec::new();
     for harness in harnesses {
         let Ok(home) = paths.harness_home(harness) else { continue };
-        if !real_dir(&home) {
-            continue;
+        match is_real_folder(&home) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(why) => {
+                failed.push(why);
+                continue;
+            }
         }
         shared.push(home.join(ANTIGRAVITY_SIGN_IN));
         for mode in each(&home.join(crate::settings::MODE_HOMES), &mut failed) {
-            let gemini = mode.join(".gemini");
-            let acp = gemini.join("antigravity-acp");
-            if real_dir(&mode) && real_dir(&gemini) && real_dir(&acp) {
-                dirs.push(acp);
-            }
+            dirs.extend(holding(mode, Path::new(ANTIGRAVITY_SIGN_IN), &mut failed));
         }
     }
+    let overlaid = Path::new(crate::harness_tools::HUB_OVERLAYS).join(GEMINI_OVERLAY).join("antigravity-acp").join(ANTIGRAVITY_TOKEN);
     for thread in each(&paths.data.join(crate::harness_tools::THREADS), &mut failed) {
-        let overlays = thread.join(crate::harness_tools::HUB_OVERLAYS);
-        let gemini = overlays.join(GEMINI_OVERLAY);
-        let acp = gemini.join("antigravity-acp");
-        if real_dir(&thread) && real_dir(&overlays) && real_dir(&gemini) && real_dir(&acp) {
-            dirs.push(acp);
-        }
+        dirs.extend(holding(thread, &overlaid, &mut failed));
     }
     dirs.sort();
     dirs.dedup();
@@ -735,7 +781,14 @@ fn sweep_antigravity_copies(paths: &Paths, harnesses: &[String]) -> Result<(), S
             failed.push(format!("{}: could not be read", dir.display()));
             continue;
         };
-        for entry in entries.filter_map(Result::ok) {
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(err) => {
+                    failed.push(format!("{}: {err}", dir.display()));
+                    continue;
+                }
+            };
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
             // Windows opens one file by a name in any letters.
@@ -1211,6 +1264,14 @@ fn held_sign_in(paths: &Paths, name: &str, file: &SignInFile) -> SignedIn {
 /// [`with_write_lock`] by whoever acts on it, so no grant lands between.
 pub(crate) fn holds_leased_grant(paths: &Paths, harness: &str) -> bool {
     sign_in_file(harness).is_some_and(|file| matches!(held_sign_in(paths, harness, &file), SignedIn::Leased { .. }))
+}
+
+/// Whether a copy of a sign-in of `harness`'s that was taken back may still
+/// be in a mode's or a thread's home ([`Held::unswept`]): one found there is
+/// never the harness's own to keep. So too where the note cannot be read.
+/// Antigravity's alone.
+pub(crate) fn copies_left(paths: &Paths, harness: &str) -> bool {
+    is_antigravity(harness) && read_held(paths, harness).map_or(true, |held| held.is_some_and(|held| held.unswept))
 }
 
 /// The digest [`SignedIn::Leased`] names an access token by: the same the
@@ -5260,6 +5321,176 @@ mod proxied_tests {
         assert!(copies.iter().all(|copy| !exists(copy)));
         assert!(kept.iter().all(|at| exists(at)));
         begin_session(&paths);
+    }
+
+    /// A take-back that cannot put the sign-in's own file back fails, its
+    /// note kept for the next try, and still leaves no copy of the lease in
+    /// a mode's or a thread's home.
+    #[test]
+    fn a_take_back_that_fails_still_takes_every_copy_away() {
+        let (_dir, paths) = scratch();
+        let settings = Settings::default();
+        let _proxy = proxied(&paths);
+        let ag = account();
+        apply(&paths, &settings, &lease(1, &ag, "tok-1", Some(EXPIRY_MS))).unwrap();
+        // A folder where its file was: no file to take away.
+        let own = sign_in(&paths);
+        std::fs::remove_file(&own).unwrap();
+        std::fs::create_dir(&own).unwrap();
+        let copies = plant_copies(&paths);
+        let why = apply(&paths, &settings, &taken_back(&ag)).unwrap_err();
+        assert!(why.contains("acp_token.json"), "{why}");
+        for copy in &copies {
+            assert!(!exists(copy), "{} taken away", copy.display());
+        }
+        assert_eq!(held_harnesses(&paths), ["antigravity"], "still held: tried again");
+        std::fs::remove_dir(&own).unwrap();
+        assert_eq!(apply(&paths, &settings, &taken_back(&ag)), Ok(true));
+        assert!(held_harnesses(&paths).is_empty());
+    }
+
+    /// Every file a grant wrote is put back whatever came of another, and
+    /// every one that could not be is said.
+    #[test]
+    fn each_file_is_put_back_whatever_came_of_another() {
+        let (_dir, paths) = scratch();
+        let home = paths.harness_home("codex").unwrap();
+        let [a, b, c] = ["a.json", "b.json", "c.json"].map(|name| home.join(name));
+        for stuck in [&a, &b] {
+            std::fs::create_dir_all(stuck).unwrap();
+        }
+        std::fs::write(&c, "the grant's").unwrap();
+        let gone = || Kept::File { body: None };
+        let kept = [(&a, gone()), (&b, gone()), (&c, Kept::File { body: Some("its own".into()) })].map(|(path, kept)| (path.to_string_lossy().into_owned(), kept));
+        let held = Held { account: "Codex".into(), version: 3, kept: kept.into(), ..Held::default() };
+        let why = put_back_held(&paths, "codex", &held, &[]).unwrap_err();
+        assert!(why.contains("a.json") && why.contains("b.json") && !why.contains("c.json"), "{why}");
+        assert_eq!(std::fs::read_to_string(&c).unwrap(), "its own");
+        // Only what is left to put back is noted: the next try never writes
+        // over what the person did with the rest since.
+        std::fs::write(&c, "renewed since").unwrap();
+        std::fs::remove_dir(&a).unwrap();
+        let held = read_held(&paths, "codex").unwrap().unwrap();
+        assert_eq!((held.account.as_str(), held.version, held.kept.len()), ("Codex", 3, 2));
+        assert!(put_back_held(&paths, "codex", &held, &[]).unwrap_err().contains("b.json"));
+        std::fs::remove_dir(&b).unwrap();
+        let held = read_held(&paths, "codex").unwrap().unwrap();
+        assert_eq!(held.kept.keys().collect::<Vec<_>>(), [&b.to_string_lossy().into_owned()]);
+        assert_eq!(put_back_held(&paths, "codex", &held, &[]), Ok(()));
+        assert_eq!(std::fs::read_to_string(&c).unwrap(), "renewed since");
+        assert_eq!(read_held(&paths, "codex"), Ok(None));
+    }
+
+    /// `dir` with `mode` while `f` runs. None where that keeps nothing out
+    /// (root): nothing to see there.
+    #[cfg(unix)]
+    fn shut<T>(dir: &Path, mode: u32, f: impl FnOnce() -> T) -> Option<T> {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        let probe = dir.join(".probe");
+        let open = std::fs::write(&probe, "").is_ok();
+        let done = (!open).then(f);
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let _ = std::fs::remove_file(&probe);
+        done
+    }
+
+    /// Every file put back but a copy that cannot be taken away: the
+    /// take-back fails, and is tried again until none is left. Meanwhile the
+    /// harness runs on its own sign-in, which no later try writes over.
+    #[cfg(unix)]
+    #[test]
+    fn a_take_back_whose_copies_are_left_is_tried_again() {
+        let (_dir, paths) = scratch();
+        let settings = Settings::default();
+        let _proxy = proxied(&paths);
+        let ag = account();
+        std::fs::create_dir_all(sign_in(&paths).parent().unwrap()).unwrap();
+        std::fs::write(sign_in(&paths), "{\"token\":\"own\",\"refresh_token\":\"1//own\"}").unwrap();
+        apply(&paths, &settings, &lease(1, &ag, "tok-1", Some(EXPIRY_MS))).unwrap();
+        let copies = plant_copies(&paths);
+        let renewed = "{\"token\":\"renewed\",\"refresh_token\":\"1//own\"}";
+        let stuck = shut(copies[0].parent().unwrap(), 0o500, || {
+            let why = apply(&paths, &settings, &taken_back(&ag)).unwrap_err();
+            assert!(why.contains("acp_token.json"), "{why}");
+            assert!(std::fs::read_to_string(sign_in(&paths)).unwrap().contains("\"own\""), "its own is back");
+            assert_eq!(read_held(&paths, "antigravity"), Ok(Some(Held { unswept: true, ..Held::default() })), "only the copies are left to do");
+            assert_eq!(account_name(&paths, "antigravity"), None, "on its own sign-in");
+            assert!(copies_left(&paths, "antigravity") && !holds_leased_grant(&paths, "antigravity"));
+            std::fs::write(sign_in(&paths), renewed).unwrap();
+            assert!(apply(&paths, &settings, &taken_back(&ag)).is_err(), "tried again");
+            // A sleep tries too, and fails with it.
+            let why = fence_sandbox_sleep(&paths, &settings).outcome.unwrap_err();
+            assert!(why.contains("still held: antigravity"), "{why}");
+            begin_session(&paths);
+        });
+        if stuck.is_none() {
+            return;
+        }
+        assert_eq!(apply(&paths, &settings, &taken_back(&ag)), Ok(true));
+        assert!(copies.iter().all(|copy| !exists(copy)));
+        assert_eq!(read_held(&paths, "antigravity"), Ok(None));
+        assert!(!copies_left(&paths, "antigravity"));
+        assert_eq!(std::fs::read_to_string(sign_in(&paths)).unwrap(), renewed, "never written over");
+        assert_eq!(apply(&paths, &settings, &taken_back(&ag)), Ok(false));
+    }
+
+    /// While a copy of a sign-in taken back may be left, one found in a
+    /// thread's home is let go, never kept as the shared one, which would
+    /// bring back what was taken back; and a new grant is written all the
+    /// same, the copies looked for again with it.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_left_by_a_take_back_is_never_kept_as_the_sign_in() {
+        let (_dir, paths) = scratch();
+        let settings = Settings::default();
+        apply(&paths, &settings, &renewable(1, "Antigravity", "ya29.hub")).unwrap();
+        let copies = plant_copies(&paths);
+        let copy = &copies[3];
+        assert!(copy.starts_with(paths.data.join("threads")) && copy.ends_with(ANTIGRAVITY_TOKEN));
+        let plant = || std::fs::write(copy, "{\"token\":\"ya29.hub\",\"refresh_token\":\"1//hub\"}").unwrap();
+        let keep = || crate::settings::adopt_antigravity_token(&paths, "antigravity", copy);
+        let stuck = shut(copies[0].parent().unwrap(), 0o500, || {
+            apply(&paths, &settings, &taken_back("Antigravity")).unwrap_err();
+            assert!(!exists(&sign_in(&paths)), "taken back");
+            plant();
+            assert_eq!(keep(), Ok(false));
+            assert!(!exists(copy) && !exists(&sign_in(&paths)), "let go, not brought back");
+            assert_eq!(apply(&paths, &settings, &renewable(2, "Antigravity", "ya29.next")), Ok(true));
+            assert_eq!(account_name(&paths, "antigravity").as_deref(), Some("Antigravity"));
+            assert!(copies_left(&paths, "antigravity"), "still noted");
+        });
+        if stuck.is_none() {
+            return;
+        }
+        apply(&paths, &settings, &renewable(2, "Antigravity", "ya29.next")).unwrap();
+        assert!(!copies_left(&paths, "antigravity") && copies.iter().all(|copy| !exists(copy)), "gone with the same grant sent again");
+        // Taken back whole: what the harness writes from now is its own.
+        assert_eq!(apply(&paths, &settings, &taken_back("Antigravity")), Ok(true));
+        plant();
+        assert_eq!(keep(), Ok(true));
+    }
+
+    /// A home that cannot be looked at may hold a copy: the take-back is not
+    /// said done.
+    #[cfg(unix)]
+    #[test]
+    fn a_home_that_cannot_be_looked_at_fails_the_take_back() {
+        let (_dir, paths) = scratch();
+        let settings = Settings::default();
+        apply(&paths, &settings, &renewable(1, "Antigravity", "ya29.hub")).unwrap();
+        let copies = plant_copies(&paths);
+        std::fs::write(paths.data.join("threads/a-file"), "no thread's folder").unwrap();
+        let stuck = shut(&paths.data.join("threads/thr_a/.pill-overlays"), 0o000, || {
+            let why = apply(&paths, &settings, &taken_back("Antigravity")).unwrap_err();
+            assert!(why.contains("thr_a"), "{why}");
+            assert!(!exists(&copies[0]), "the others are gone");
+        });
+        if stuck.is_some() {
+            assert!(exists(&copies[3]));
+            assert_eq!(apply(&paths, &settings, &taken_back("Antigravity")), Ok(true));
+            assert!(copies.iter().all(|copy| !exists(copy)));
+        }
     }
 
     /// The sleep barrier fails where a copy cannot be taken away.

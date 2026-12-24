@@ -1066,6 +1066,75 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The homes a node keeps for a thread's harnesses in its own folder
+    /// (`.pill-overlays`, a sign-in linked in them) are never moved or
+    /// deleted by an agent that sees the thread, whole or in part, nor
+    /// written into, by any name for them: another case, or on Windows the
+    /// 8.3 one (`PILL-O~1`).
+    #[test]
+    fn a_threads_harnesses_homes_are_never_moved_or_deleted_by_an_agent() {
+        use pill_proto::node_files::{FileDeleteArgs, FileMoveArgs};
+        let dir = scratch("overlays-orders");
+        let data = dir.join("node");
+        let own = data.join("threads").join(THREAD);
+        let overlays = own.join(crate::harness_tools::HUB_OVERLAYS);
+        let token = Path::new("gemini-home").join("acp_token.json");
+        std::fs::create_dir_all(overlays.join("gemini-home")).unwrap();
+        std::fs::create_dir_all(overlays.join("empty")).unwrap();
+        std::fs::write(overlays.join(&token), "a made-up sign-in").unwrap();
+        std::fs::write(own.join("notes.md"), "notes").unwrap();
+        let state = FileWriteState::with_budget(&data, 1 << 20).unwrap();
+        let agent = WriteAuthority::Agent { allowed_threads: vec![THREAD.to_owned()] };
+        let moved = |from: &Path, to: &Path| state.move_entry(&FileMoveOrder { id: "v".into(), actor: "thread:t".into(), authority: agent.clone(), args: FileMoveArgs { from: text(from), to: text(to), ..FileMoveArgs::default() } });
+        let deleted = |path: &Path| state.delete(&FileDeleteOrder { id: "d".into(), actor: "thread:t".into(), authority: agent.clone(), args: FileDeleteArgs { path: text(path), ..FileDeleteArgs::default() } });
+        let short = short_name(&overlays);
+        if cfg!(windows) && short.is_none() {
+            eprintln!("SKIPPED (no 8.3 names on this drive): {}", overlays.display());
+        }
+        // Another case is another folder, not there, where names keep theirs.
+        let shouted = Some(own.join(".PILL-Overlays")).filter(|shouted| shouted.exists());
+        for homes in [Some(overlays.clone()), shouted, short].into_iter().flatten() {
+            for (from, to) in [(homes.clone(), own.join("mine")), (homes.join(&token), own.join("mine.json")), (homes.join("empty"), own.join("mine")), (own.join("notes.md"), homes.join("notes.md"))] {
+                let error = moved(&from, &to).error.unwrap_or_else(|| panic!("moved {} to {}", from.display(), to.display()));
+                assert!(error.kind == FileWriteErrorKind::Refused && error.message.contains("keys or logins"), "{}: {}", from.display(), error.message);
+            }
+            for path in [homes.clone(), homes.join(&token), homes.join("empty")] {
+                let error = deleted(&path).error.unwrap_or_else(|| panic!("deleted {}", path.display()));
+                assert!(error.kind == FileWriteErrorKind::Refused && error.message.contains("keys or logins"), "{}: {}", path.display(), error.message);
+            }
+        }
+        assert_eq!(std::fs::read_to_string(overlays.join(&token)).unwrap(), "a made-up sign-in");
+        assert!(overlays.join("empty").is_dir() && !own.join("mine").exists() && !own.join("mine.json").exists() && !overlays.join("notes.md").exists());
+        // The rest of the thread's folder is the agent's as before.
+        assert!(moved(&own.join("notes.md"), &own.join("renamed.md")).reply.is_some());
+        assert!(deleted(&own.join("renamed.md")).reply.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `path` with its last part's 8.3 name, where the drive keeps them:
+    /// Windows' alone.
+    #[cfg(not(windows))]
+    fn short_name(_path: &Path) -> Option<PathBuf> {
+        None
+    }
+
+    #[cfg(windows)]
+    fn short_name(path: &Path) -> Option<PathBuf> {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetShortPathNameW(long: *const u16, short: *mut u16, room: u32) -> u32;
+        }
+        let long: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let mut short = vec![0u16; 1024];
+        // SAFETY: a NUL-ended path, and a buffer of the length said.
+        let len = unsafe { GetShortPathNameW(long.as_ptr(), short.as_mut_ptr(), short.len() as u32) } as usize;
+        assert!(len > 0 && len < short.len(), "{}: {}", path.display(), std::io::Error::last_os_error());
+        let short = PathBuf::from(std::ffi::OsString::from_wide(&short[..len]));
+        let name = short.file_name().unwrap();
+        (!name.eq_ignore_ascii_case(path.file_name().unwrap())).then(|| path.with_file_name(name))
+    }
+
     /// Edit, mkdir, move and delete answer under their ids, held to the
     /// agent's authority alone: an order naming any other writes nothing.
     #[test]

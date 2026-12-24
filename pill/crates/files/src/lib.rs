@@ -1522,7 +1522,7 @@ impl Walls {
                 return Err(std::io::Error::last_os_error());
             }
             let id = (stat.st_dev as u64, stat.st_ino as u64);
-            if self.ids.records.contains(&id) {
+            if self.ids.records.contains(&id) || overlays == Some(id) {
                 return Ok(Verdict::Walled);
             }
             // A file is never a threads folder: one straight inside one is
@@ -1586,7 +1586,7 @@ impl Walls {
         }
         if let Some(last) = last {
             let id = at::stat(&folder, OsStr::new(last))?.identity;
-            if self.ids.records.contains(&id) {
+            if self.ids.records.contains(&id) || overlays == Some(id) {
                 return Ok(Verdict::Walled);
             }
             state = match step(state, id, last) {
@@ -1686,13 +1686,38 @@ impl Walls {
         }
     }
 
+    /// Whether the entry `path` is, by what it really is, the harnesses'
+    /// homes ([`THREAD_OVERLAYS`]) in a thread's own folder: under another
+    /// name (Windows' 8.3 one), or where `path` reaches the thread's folder
+    /// by another name (a bind mount). One that cannot be looked at is left
+    /// to its name.
+    fn is_overlays_identity(&self, path: &Path) -> bool {
+        #[cfg(any(unix, windows))]
+        {
+            #[cfg(unix)]
+            let id = |path: &Path| path.symlink_metadata().ok().filter(|meta| meta.is_dir()).map(|meta| identity(&meta));
+            #[cfg(windows)]
+            let id = |path: &Path| pill_platform::sealed_root::FileIdentity::of_path_unless_link(path).ok().flatten();
+            let Some(own) = path.parent() else { return false };
+            // Almost no folder has one: nothing more is looked at there.
+            let Some(overlays) = id(&own.join(THREAD_OVERLAYS)) else { return false };
+            id(path) == Some(overlays) && own.parent().is_some_and(|threads| self.folders.contains(&folded_parts(threads)) || id(threads).is_some_and(|id| self.ids.folders.contains(&id)))
+        }
+        // Nowhere else can an entry be told apart from Pill's own: hidden.
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = path;
+            true
+        }
+    }
+
     /// Whether a listing of a folder open to the read (no `threads` folder)
     /// leaves out its entry `path`: Pill's own data by its name (`~/.pill`
     /// in the home folder, a node's state, a hub's) or by what it really is
-    /// ([`Walls::is_walled_identity`]), and the machine's keys and logins
-    /// ([`Walls::hides_host_entry`]).
+    /// ([`Walls::is_walled_identity`], [`Walls::is_overlays_identity`]), and
+    /// the machine's keys and logins ([`Walls::hides_host_entry`]).
     pub fn hides_open_entry(&self, path: &Path) -> bool {
-        self.by_name(path) == Verdict::Walled || self.is_walled_identity(path) || self.hides_host_entry(path)
+        self.by_name(path) == Verdict::Walled || self.is_walled_identity(path) || self.is_overlays_identity(path) || self.hides_host_entry(path)
     }
 
     /// What a refused path is said as: the words of one not there

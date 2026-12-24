@@ -3584,7 +3584,8 @@ fn warn_not_a_link(at: &Path) {
 /// one folder by a name in any letters.
 fn home_above(paths: &Paths, path: &Path) -> Option<PathBuf> {
     let homes = paths.homes();
-    let same = |dir: &Path| if cfg!(windows) { dir.as_os_str().eq_ignore_ascii_case(homes.as_os_str()) } else { dir == homes };
+    let parts = crate::settings::any_case_parts;
+    let same = |dir: &Path| if cfg!(windows) { parts(dir) == parts(&homes) } else { dir == homes };
     path.ancestors().find(|at| at.parent().is_some_and(same)).map(Path::to_path_buf)
 }
 
@@ -3596,6 +3597,7 @@ fn home_above(paths: &Paths, path: &Path) -> Option<PathBuf> {
 /// ([`crate::settings::replace_shared`]). Looked at again once the lock is
 /// held: nothing to do where it is no longer such a file. Blocking.
 fn adopt(paths: &Paths, at: &Path, to: &Path) -> Result<(), String> {
+    use pill_platform::storage::{OsStorage, PrivateStorage};
     let home = home_above(paths, to).unwrap_or_else(|| paths.homes());
     crate::grants::with_write_lock(|| {
         #[cfg(windows)]
@@ -3618,6 +3620,8 @@ fn adopt(paths: &Paths, at: &Path, to: &Path) -> Result<(), String> {
             tracing::info!(at = %at.display(), "a file written in a thread's own home, older than the shared home's: let go");
             return std::fs::remove_file(at).map_err(io(at));
         }
+        // This person's alone, whatever the harness made it.
+        OsStorage.make_file_private(at).map_err(io(at))?;
         if let Some(up) = to.parent() {
             std::fs::create_dir_all(up).map_err(io(up))?;
         }
@@ -3627,7 +3631,7 @@ fn adopt(paths: &Paths, at: &Path, to: &Path) -> Result<(), String> {
             }
             // Another disk: copied beside it, then moved onto it.
             let beside = to.with_file_name(format!(".{}.pill-new.{}", to.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(), std::process::id()));
-            let copied = std::fs::copy(at, &beside).map_err(io(&beside)).and_then(|_| std::fs::rename(&beside, to).map_err(io(to)));
+            let copied = copy_private(at, &beside).map_err(io(&beside)).and_then(|()| std::fs::rename(&beside, to).map_err(io(to)));
             if copied.is_err() {
                 let _ = std::fs::remove_file(&beside);
             }
@@ -3644,6 +3648,17 @@ fn adopt(paths: &Paths, at: &Path, to: &Path) -> Result<(), String> {
         tracing::info!(at = %at.display(), to = %to.display(), "a file written in a thread's own home: moved into the shared home");
         Ok(())
     })
+}
+
+/// `from` copied to `to`, for this person alone whatever `from` allows: a
+/// sign-in may be in it. One left at `to` by a node stopped part way goes.
+fn copy_private(from: &Path, to: &Path) -> std::io::Result<()> {
+    use pill_platform::storage::{OsStorage, PrivateStorage};
+    match std::fs::remove_file(to) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err),
+        _ => {}
+    }
+    std::io::copy(&mut std::fs::File::open(from)?, &mut OsStorage.create_file_private(to)?).map(drop)
 }
 
 /// What a run of `harness` for a thread whose working folder is shared is
@@ -4225,6 +4240,30 @@ fn held_in_place(own: &Dir, dir: &Path) -> Result<std::fs::File, String> {
     Ok(held)
 }
 
+/// Whether `dir` is there and a folder of its own, never a link. An error
+/// where it could not be looked at.
+pub(crate) fn is_real_folder(dir: &Path) -> Result<bool, String> {
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) => Ok(meta.is_dir() && !sealed_root::is_link(&meta)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(format!("{}: {err}", dir.display())),
+    }
+}
+
+/// `link` in `folder`, where `folder` and every folder on the way to it is
+/// there and a folder of its own, never a link; none where one is not. An
+/// error where one could not be looked at.
+pub(crate) fn in_real_folders(folder: PathBuf, link: &Path) -> Result<Option<PathBuf>, String> {
+    let mut at = folder;
+    for part in link.components() {
+        if !is_real_folder(&at)? {
+            return Ok(None);
+        }
+        at.push(part);
+    }
+    Ok(Some(at))
+}
+
 /// Every hard link to the shared sign-in `shared` of the harness's `home`
 /// in a thread's own home, on Windows: what replaces it or takes it back
 /// reaches those too ([`crate::settings::replace_shared`],
@@ -4243,22 +4282,6 @@ fn held_in_place(own: &Dir, dir: &Path) -> Result<std::fs::File, String> {
 /// for: a take-back is not done while there is one.
 #[cfg(any(windows, test))]
 pub(crate) fn sign_in_links(paths: &Paths, home: &Path, shared: &Path, sign_in: &Path) -> (Vec<PathBuf>, Vec<String>) {
-    let real = |dir: &Path| match std::fs::symlink_metadata(dir) {
-        Ok(meta) => Ok(meta.is_dir() && !sealed_root::is_link(&meta)),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(err) => Err(format!("{}: {err}", dir.display())),
-    };
-    // The link in `thread`, where every folder on the way is one.
-    let in_thread = |thread: PathBuf, link: &Path| -> Result<Option<PathBuf>, String> {
-        let mut at = thread;
-        for part in link.components() {
-            if !real(&at)? {
-                return Ok(None);
-            }
-            at.push(part);
-        }
-        Ok(Some(at))
-    };
     // Where the threads' folders are, the link in each, and whether only one
     // that is there now counts.
     let threads = || paths.data.join(THREADS);
@@ -4282,7 +4305,7 @@ pub(crate) fn sign_in_links(paths: &Paths, home: &Path, shared: &Path, sign_in: 
             }
         };
         for thread in threads {
-            match thread.map_err(|err| format!("{}: {err}", root.display())).and_then(|thread| in_thread(thread.path(), &link)) {
+            match thread.map_err(|err| format!("{}: {err}", root.display())).and_then(|thread| in_real_folders(thread.path(), &link)) {
                 Ok(Some(at)) if !linked || crate::settings::mode_links::is_linked(&at, shared) => links.push(at),
                 Ok(_) => {}
                 Err(why) => failed.push(why),
@@ -10094,6 +10117,46 @@ model = "gpt-5.6-terra"
         // In other letters: Windows' same folder, another one elsewhere.
         let shouted = PathBuf::from(homes.to_string_lossy().to_ascii_uppercase()).join("muse");
         assert_eq!(home_above(&paths, &shouted.join("auth.json")), cfg!(windows).then_some(shouted));
+        // By its parts, however they are set apart.
+        let apart = PathBuf::from(format!("{}//muse/auth.json", homes.to_string_lossy().replace('\\', "/")));
+        assert_eq!(home_above(&paths, &apart), Some(homes.join("muse")));
+    }
+
+    /// A file a harness wrote in a thread's own home for others to read is
+    /// this person's alone once it is moved into the shared home.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_moved_into_the_shared_home_is_private() {
+        use pill_platform::storage::{OsStorage, PrivateStorage};
+        let dir = scratch("adopt-private");
+        let paths = Paths::with_home(&dir.join("data"), dir.join("home"));
+        let (at, to) = (dir.join("data/own/auth.json"), paths.harness_home("muse").unwrap().join(crate::grants::MUSE_AUTH));
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(&at, "a made-up key").unwrap();
+        std::fs::set_permissions(&at, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
+        adopt(&paths, &at, &to).unwrap();
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "a made-up key");
+        OsStorage.check_private(&to).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file moved into the shared home from another disk is this person's
+    /// alone, whatever the harness made it, over one left half copied.
+    #[test]
+    fn a_file_copied_into_the_shared_home_is_private() {
+        use pill_platform::storage::{OsStorage, PrivateStorage};
+        let dir = scratch("copy-private");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (from, to) = (dir.join("from"), dir.join("to"));
+        std::fs::write(&from, "a made-up key").unwrap();
+        std::fs::write(&to, "left half copied, and longer than it").unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&from, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
+        copy_private(&from, &to).unwrap();
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "a made-up key");
+        OsStorage.check_private(&to).unwrap();
+        assert!(copy_private(&dir.join("gone"), &to).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Windows' alone to use, and the same on every system: which threads'
