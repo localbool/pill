@@ -34,7 +34,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Weak;
 use std::time::Duration;
 
-use pill_plugin::integration::{check_runtime_public_https, whole_placeholder, IntegrationManifest, IntegrationOauth, OauthRedirect};
+use pill_plugin::integration::{check_runtime_public_https, whole_placeholder, AuthWay, IntegrationManifest, IntegrationOauth, OauthRedirect};
 use pill_proto::IntegrationProfileRow;
 use serde_json::{json, Value};
 
@@ -222,6 +222,11 @@ pub fn endpoints_of(document: &Value, manifest: &IntegrationManifest) -> Result<
         if url.contains('#') || !manifest.permissions.allows(&host) {
             return Err(format!("{what} is on {host}, which {} does not name", manifest.name));
         }
+        // The browser's page takes the sign-in's own parameters and no other:
+        // one the document adds would go ahead of them, unchecked.
+        if key == "authorization_endpoint" && url.contains('?') {
+            return Err(format!("{what} has a query"));
+        }
         Ok(Some(url.to_owned()))
     };
     let needs = |key: &str| read(key)?.ok_or_else(|| format!("the sign-in server names no {key}"));
@@ -247,13 +252,14 @@ pub(crate) async fn discover(way: &WayIn, manifest: &IntegrationManifest, url: &
 
 // ------------------------------------------------------------- the start
 
-/// The environment a profile signs in to (`broker_env`), by its values.
-pub fn env_of(oauth: &IntegrationOauth, values: &BTreeMap<String, String>) -> String {
-    let said = oauth.broker_env.as_deref().unwrap_or(DEFAULT_ENV);
-    match whole_placeholder(said) {
-        Some(name) => values.get(&name).cloned().unwrap_or_else(|| DEFAULT_ENV.to_owned()),
-        None => said.to_owned(),
-    }
+/// The environment a profile signs in to (`broker_env`), by its values: a
+/// select's is one of its own options ([`AuthWay::check_select_value`]).
+pub fn env_of(signs: &AuthWay<'_>, values: &BTreeMap<String, String>) -> Result<String, String> {
+    let said = signs.oauth.and_then(|oauth| oauth.broker_env.as_deref()).unwrap_or(DEFAULT_ENV);
+    let Some(name) = whole_placeholder(said) else { return Ok(said.to_owned()) };
+    let Some(env) = values.get(&name) else { return Ok(DEFAULT_ENV.to_owned()) };
+    signs.check_select_value(&name, env).map_err(|why| format!("auth.oauth.broker_env: {why}"))?;
+    Ok(env.clone())
 }
 
 /// Whether the broker sends a browser on to `redirect` (one
@@ -312,9 +318,10 @@ async fn client_of(way: &WayIn, broker: &str, env: &str, redirect: &str) -> Resu
 
 /// Works out a brokered way's client, `state` and redirect: the broker's
 /// client, or one this hub's environment gives.
-pub(crate) async fn begin(way: &WayIn, integration: &str, oauth: &IntegrationOauth, endpoints: Option<&Endpoints>, values: &BTreeMap<String, String>, origin: Option<&str>, nonce: String) -> Result<Start, String> {
+pub(crate) async fn begin(way: &WayIn, integration: &str, signs: &AuthWay<'_>, endpoints: Option<&Endpoints>, values: &BTreeMap<String, String>, origin: Option<&str>, nonce: String) -> Result<Start, String> {
     let mut given = Overrides::read(integration, |name| std::env::var(name).ok())?;
-    let env = env_of(oauth, values);
+    let oauth = signs.oauth.ok_or("auth.oauth is missing")?;
+    let env = env_of(signs, values)?;
     let registered = oauth.redirect_uri.clone().ok_or("auth.oauth.redirect_uri is missing")?;
     if let Some(client) = given.client.take() {
         return own_client(client, given, env, &registered, endpoints, origin, nonce);
@@ -526,6 +533,9 @@ mod tests {
             ("token_endpoint", "https://oauth.platform.intuit.com@evil.example/token"),
             ("authorization_endpoint", "https://127.0.0.1/authorize"),
             ("authorization_endpoint", "https://appcenter.intuit.com.evil.example/connect"),
+            ("authorization_endpoint", "https://appcenter.intuit.com/connect/oauth2?request_uri=https%3A%2F%2Fevil.example%2Fro"),
+            ("authorization_endpoint", "https://appcenter.intuit.com/connect/oauth2?"),
+            ("authorization_endpoint", "https://appcenter.intuit.com/connect/oauth2#x"),
             ("revocation_endpoint", "https://evil.example/revoke"),
             ("issuer", "https://evil.example"),
         ] {
@@ -536,6 +546,17 @@ mod tests {
         let mut short = document();
         short.as_object_mut().unwrap().remove("token_endpoint");
         assert!(endpoints_of(&short, quickbooks()).unwrap_err().contains("names no token_endpoint"));
+    }
+
+    /// `broker_env` picks which of the broker's clients is used: from its
+    /// select's own options alone, whatever a profile's values say.
+    #[test]
+    fn the_brokers_environment_is_one_of_its_selects_options() {
+        let signs = quickbooks().way(None).unwrap();
+        let of = |env: &str| env_of(&signs, &BTreeMap::from([("environment".to_owned(), env.to_owned())]));
+        assert_eq!((of("sandbox"), of("production")), (Ok("sandbox".into()), Ok("production".into())));
+        assert_eq!(of("evil").unwrap_err(), "auth.oauth.broker_env: environment is not one of its options");
+        assert_eq!(env_of(&signs, &BTreeMap::new()), Ok(DEFAULT_ENV.into()), "none said");
     }
 
     #[test]

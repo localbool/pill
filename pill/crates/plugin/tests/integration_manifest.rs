@@ -6563,6 +6563,11 @@ fn a_client_id_of_many_placeholders_is_refused_quickly_in_one_line() {
     // A short one is still quoted back.
     let short = json!({ "flow": "oauth_pkce", "fields": [{ "name": "a", "label": "A" }], "oauth": { "authorize_url": "https://x.example.com/a", "token_url": "https://x.example.com/token", "client_id": "x{a}" } });
     says(&wrong(with_auth(short)), "auth.oauth.client_id \"x{a}\": a client id is written out");
+    // Review 3: a host's port is no client id, as it is none on a hosted way.
+    let named = |client: &str| with_auth(json!({ "flow": "oauth_pkce", "fields": [{ "name": "host", "label": "Host", "type": "host", "port": { "name": "app", "default": 993 } }], "oauth": { "authorize_url": "https://x.example.com/a", "token_url": "https://x.example.com/token", "client_id": client } }));
+    says(&wrong(named("{app}")), "auth.oauth.client_id \"{app}\": a client id is written out");
+    let beside = parse(named("abc")).check(None, true).err().unwrap_or_default();
+    assert!(!beside.iter().any(|w| w.contains("client_id")), "a port may stand beside one: {beside:?}");
 }
 
 /// A3b-2 (`#12289`): a helper's service is started and stopped by the
@@ -7404,7 +7409,51 @@ fn an_oauth_pkce_ways_client_secret_extra_params_and_scope_delimiter_are_checked
     assert_eq!(parse(with("scope_delimiter", json!(","))).check(None, true), Ok(()));
     says(&wrong(with("client_secret", json!("{client_id}"))), "auth.oauth.client_secret is one text secret of this way whole");
     says(&wrong(with("client_secret", json!("s3cret-written-out"))), "auth.oauth.client_secret is one text secret of this way whole");
-    says(&wrong(with("extra_params", json!({ "redirect_uri": "https://evil.example" }))), "auth.oauth.extra_params redirect_uri is set by the sign-in itself");
+    says(&wrong(with("extra_params", json!({ "redirect_uri": "https://evil.example" }))), "auth.oauth.extra_params redirect_uri is reserved for the sign-in itself");
+    for own in pill_plugin::integration::OAUTH_OWN_PARAMS {
+        says(&wrong(with("extra_params", json!({ *own: "x" }))), &format!("auth.oauth.extra_params {own} is reserved for the sign-in itself"));
+    }
+    assert_eq!(parse(with("extra_params", json!({ "audience": "api.atlassian.com" }))).check(None, true), Ok(()), "no resource is sent here, and some services need it");
+    // Review 1 P1-1: nothing is smuggled in the address itself, as written or
+    // once a profile's values fill it.
+    for smuggled in ["?x=1", "?", "#", "?request_uri=https%3A%2F%2Fevil.example%2Fro", "?response_mode=fragment", "?client_id=EVIL&scope=admin#"] {
+        says(&wrong(with("authorize_url", json!(format!("https://x.example.com/authorize{smuggled}")))), "auth.oauth.authorize_url has a query or a fragment");
+        let mut unchecked = parse(with("scopes", json!([])));
+        unchecked.auth.oauth.as_mut().unwrap().authorize_url = Some(format!("https://x.example.com/authorize{smuggled}"));
+        let why = unchecked.oauth_urls(None, &BTreeMap::from([("client_id".to_owned(), "app".to_owned())])).unwrap_err();
+        assert!(why.contains("auth.oauth.authorize_url has a query or a fragment"), "{smuggled}: {why}");
+    }
+    assert_eq!(parse(with("token_url", json!("https://x.example.com/token?tenant=t1"))).check(None, true), Ok(()), "the address the hub posts to is as it was");
+    // Review 2 P1-1: `plan` sets `server`, a select, past its own options, as
+    // the setup sheet sends it (`server` left alone). Refused as written,
+    // and again as the addresses are filled in.
+    let smuggled = |to: Value| {
+        let mut manifest = with("token_url", json!("https://{server}/token"));
+        set(&mut manifest, &["auth", "fields"], json!([
+            { "name": "client_id", "label": "Client ID" },
+            { "name": "server", "label": "Server", "type": "select", "required": false, "options": [{ "value": "oauth.vendor.example.com", "label": "Vendor", "vars": { "site": "vendor" } }] },
+            { "name": "plan", "label": "Plan", "type": "select", "options": [{ "value": "pro", "label": "Pro", "set": { "server": to } }] }
+        ]));
+        manifest
+    };
+    let sent = BTreeMap::from([("client_id".to_owned(), "app".to_owned()), ("plan".to_owned(), "pro".to_owned())]);
+    says(&wrong(smuggled(json!("evil.example.net"))), "auth.fields plan option pro sets server to \"evil.example.net\": server is not one of its options");
+    assert_eq!(parse(smuggled(json!("evil.example.net"))).oauth_urls(None, &sent).unwrap_err(), "auth.oauth.token_url: server is not one of its options");
+    // The same of a discovery document's address, which says where a built-in signs in.
+    let mut discovered = smuggled(json!("evil.example.net"));
+    set(&mut discovered, &["auth", "oauth", "token_url"], json!("https://x.example.com/token"));
+    set(&mut discovered, &["auth", "oauth", "discovery_url"], json!("https://{server}/.well-known/openid-configuration"));
+    assert_eq!(parse(discovered).oauth_urls(None, &sent).unwrap_err(), "auth.oauth.discovery_url: server is not one of its options");
+    assert_eq!(parse(smuggled(json!("oauth.vendor.example.com"))).check(None, true), Ok(()));
+    assert_eq!(parse(smuggled(json!("oauth.vendor.example.com"))).oauth_urls(None, &sent).unwrap()["token_url"], "https://oauth.vendor.example.com/token");
+    let mut numbered = smuggled(json!(443));
+    set(&mut numbered, &["auth", "oauth", "token_url"], json!("https://x.example.com/{server}/token"));
+    set(&mut numbered, &["auth", "fields"], json!([
+        { "name": "client_id", "label": "Client ID" },
+        { "name": "server", "label": "Server", "type": "select", "required": false, "options": [{ "value": "443", "label": "443" }] },
+        { "name": "plan", "label": "Plan", "type": "select", "options": [{ "value": "pro", "label": "Pro", "set": { "server": 443 } }] }
+    ]));
+    assert_eq!(parse(numbered).check(None, true), Ok(()), "a number is its option's text");
     says(&wrong(with("extra_params", json!({ "prompt": "consent&x=1" }))), "auth.oauth.extra_params prompt's value is not a plain value");
     says(&wrong(with("extra_params", json!({ "Prompt": "consent" }))), "is not a lower-case parameter name");
     says(&wrong(with("scope_delimiter", json!(";"))), "auth.oauth.scope_delimiter is");
@@ -7509,7 +7558,27 @@ fn an_oauth_pkce_ways_broker_discovery_and_return_params_are_checked() {
         manifest
     };
     let good = parse(brokered(&|_| {}));
-    assert_eq!(good.check(None, true), Ok(()));
+    // Right in all but whose it is: what moves a sign-in off the addresses an
+    // owner is shown is a built-in's alone (QuickBooks', below).
+    let own = |key: &str| format!("auth.oauth.{key} is a built-in's alone: a plugin of your own signs in at the authorize_url and token_url it names");
+    let unproven = "auth.oauth.use_pkce false is a built-in's alone: a plugin of your own signs in with PKCE";
+    let mut refused = ["discovery_url", "broker_url", "broker_env"].map(own).to_vec();
+    refused.push(unproven.to_owned());
+    assert_eq!(good.check(None, true).unwrap_err(), refused);
+    let discovered = brokered(&|a| a["oauth"] = json!({ "authorize_url": "https://x.example.com/a", "token_url": "https://x.example.com/token", "discovery_url": "https://x.example.com/.well-known/openid_configuration", "client_id": "abc", "token_env": "EXAMPLE_ACCESS_TOKEN" }));
+    assert_eq!(wrong(discovered.clone()), [own("discovery_url")], "a document would replace the addresses beside it");
+    let mut plain = discovered;
+    plain["auth"]["oauth"].as_object_mut().unwrap().remove("discovery_url");
+    assert_eq!(parse(plain.clone()).check(None, true), Ok(()));
+    // PKCE stays on for a plugin of your own, a client's secret or not; what
+    // the browser's return must bring is its own to ask for.
+    plain["auth"]["secrets"] = json!([{ "name": "client_secret", "env": "EXAMPLE_CLIENT_SECRET", "label": "Client secret" }]);
+    plain["auth"]["oauth"]["client_secret"] = json!("{client_secret}");
+    plain["auth"]["oauth"]["return_params"] = json!({ "realmId": { "env": "EXAMPLE_REALM", "pattern": "[0-9]+" } });
+    plain["auth"]["oauth"]["use_pkce"] = json!(true);
+    assert_eq!(parse(plain.clone()).check(None, true), Ok(()));
+    plain["auth"]["oauth"]["use_pkce"] = json!(false);
+    assert_eq!(wrong(plain), [unproven]);
     let way = good.way(None).unwrap();
     let oauth = way.oauth.unwrap();
     assert!(way.hub_pkce() && !oauth.pkce(), "a discovery document stands for an authorize_url");
@@ -7558,6 +7627,7 @@ fn an_oauth_pkce_ways_broker_discovery_and_return_params_are_checked() {
 #[test]
 fn quickbooks_signs_in_through_the_broker_and_names_what_each_level_runs() {
     let qbo = track4("quickbooks");
+    assert_eq!(qbo.check(None, true), Ok(()), "a built-in may name a broker and a discovery document");
     assert_eq!((qbo.id.as_str(), qbo.runtime.command.as_deref()), ("dev.pill.quickbooks", Some("pill-quickbooks")));
     assert_eq!(qbo.runtime.os_support, vec![integ::OsKind::Macos, integ::OsKind::Linux]);
     let install = qbo.install.as_ref().unwrap();

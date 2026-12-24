@@ -2316,6 +2316,75 @@ async fn a_failed_approve_stays_in_test_and_a_broken_plugin_is_shown_and_removed
     assert_eq!(file["plugins"], json!([]), "gone from what the hub keeps");
 }
 
+/// Review 1 Minor 3 (itm_01MAHF0EWYR3QZ1P1AVE5V7A02): a plugin approved
+/// before a sign-in parameter was reserved, or before an authorization
+/// address could carry no query, is no longer used once the hub is updated.
+/// The hub starts, the owner sees it as an error that says why, no agent
+/// finds or runs it, and it is removed with its connection and added again
+/// once its file is put right.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_plugin_approved_before_its_sign_in_was_refused_is_an_error_until_it_is_added_again() {
+    const QUERIED: &str = "com.example.queried";
+    let signs_in = |id: &str, authorize_url: &str, params: Value| {
+        let mut manifest = own_plugin(id);
+        manifest["auth"] = json!({
+            "flow": "oauth_pkce",
+            "oauth": { "authorize_url": authorize_url, "token_url": "https://api.example.com/token", "client_id": "app", "token_env": "EXAMPLE_TOKEN", "extra_params": params },
+            "test_args": ["auth", "status", "--json"]
+        });
+        manifest
+    };
+    let at = "https://api.example.com/authorize";
+    let kept = |manifest: &Value, studio: &str| {
+        let text = manifest.to_string();
+        json!({ "id": manifest["id"], "node": studio, "file": PLUGIN_FILE, "state": "ok", "from": "file", "manifest_sha256": pill_hub::custom_plugins::sha256_of(&text), "manifest_json": text, "added_at": 1, "approved_at": 2 })
+    };
+    let before = |hub: &mut HubProcess, _: &Path, studio: &str| {
+        // As the hub before this one left it: approved, and connected.
+        hub.client().done("integration.connect", json!({ "integration_id": WEATHERDESK, "default_node": studio }));
+        hub.stop();
+        let folder = hub.data.join("integrations");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut queried = signs_in(QUERIED, &format!("{at}?audience=x"), json!({}));
+        queried["binary_name"] = json!("queried");
+        queried["runtime"]["command"] = json!("queried");
+        let plugins = [kept(&signs_in(WEATHERDESK, at, json!({ "response_mode": "fragment" })), studio), kept(&queried, studio)];
+        std::fs::write(folder.join(pill_hub::custom_plugins::FILE), json!({ "version": 1, "plugins": plugins }).to_string()).unwrap();
+        hub.start_again();
+    };
+    let mut w = World::open_with("integrations-own-plugins-reserved", &[INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_CUSTOM_PLUGINS_FEATURE], Runs::Laptop, before).await;
+    let studio = w.studio_id.clone();
+    let plugins = |w: &World| w.hub.client().get("read", json!({ "name": "integration.catalog", "args": {} }))["plugins"].clone();
+    let row = |listed: &Value, id: &str| listed.as_array().unwrap().iter().find(|row| row["id"] == id).cloned().unwrap_or_else(|| panic!("{id} is not listed: {listed}"));
+
+    let listed = plugins(&w);
+    for (id, why) in [(WEATHERDESK, "extra_params response_mode is reserved for the sign-in itself"), (QUERIED, "auth.oauth.authorize_url has a query or a fragment")] {
+        let row = row(&listed, id);
+        assert_eq!(row["state"], "error", "{row}");
+        assert!(row["error"].as_str().is_some_and(|said| said.contains(why)), "{row}");
+        assert!(refusal(w.client.cmd("integration.plugin_approve", json!({ "plugin": id })).unwrap_err()).contains("no longer passes its checks"));
+        w.refused(EXEC_TOOL, json!({ "integration": id, "args": ["deploys", "list"] })).await;
+    }
+    let call = w.call("integration_catalog", json!({ "query": "weatherdesk" })).await;
+    assert!(!w.result(&call).await.content.contains(WEATHERDESK), "no agent finds it");
+
+    // Removed, its connection with it.
+    w.client.done("integration.plugin_remove", json!({ "plugin": WEATHERDESK }));
+    w.client.done("integration.plugin_remove", json!({ "plugin": QUERIED }));
+    assert_eq!(plugins(&w), json!([]));
+    assert!(!w.client.get("rows", json!({ "kind": "integration_connection" })).to_string().contains(WEATHERDESK));
+
+    // Added again with its file put right.
+    let mut client = w.hub.client();
+    let file = json!({ "file": PLUGIN_FILE, "node": studio });
+    let asked = tokio::task::spawn_blocking(move || client.cmd("integration.plugin_add", file));
+    w.studio_answers(read_as(&signs_in(WEATHERDESK, at, json!({ "prompt": "consent" })))).await;
+    asked.await.unwrap().unwrap();
+    w.client.done("integration.plugin_approve", json!({ "plugin": WEATHERDESK }));
+    let row = row(&plugins(&w), WEATHERDESK);
+    assert_eq!((row["state"].as_str(), &row["execution"]["sign_ins"][0]["extra_params"]), (Some("ok"), &json!({ "prompt": "consent" })), "{row}");
+}
+
 /// `itm_01M9WFBJET4S81Z8PMY4NYWDV1` (spec `waves/active` #17560): Stripe
 /// Link through the hub. A machine from before the third runtime wave is
 /// sent nothing of it; on one that runs it, a read-only grant retrieves a

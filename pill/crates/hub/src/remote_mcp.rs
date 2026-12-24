@@ -84,7 +84,7 @@ use std::time::Duration;
 
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Bytes;
-use pill_plugin::integration::{check_cimd_url, check_oauth_extra_params, check_remote_mcp_redirect_uri, check_runtime_public_https, check_token_audience, remote_mcp_api_key_header, ReadOnlyEnforcement, RemoteMcpClientRegistration, RemoteMcpOauthClient, TokenEndpointAuthMethod};
+use pill_plugin::integration::{check_cimd_url, check_oauth_extra_params, check_remote_mcp_redirect_uri, check_runtime_public_https, check_token_audience, remote_mcp_api_key_header, ReadOnlyEnforcement, RemoteMcpClientRegistration, RemoteMcpOauthClient, TokenEndpointAuthMethod, REMOTE_MCP_OAUTH_OWN_PARAMS};
 use pill_proto::integrations_exec::ip_is_public;
 use pill_proto::CapabilityTier;
 use serde_json::{json, Map, Value};
@@ -1517,7 +1517,7 @@ pub fn start_authorization(server: &AuthorizationServer, client_id: &str, redire
 ///
 /// They were checked when the manifest was read, and are held to the same
 /// rule again here ([`check_oauth_extra_params`]): one that is not plain, or
-/// that names a parameter the sign-in sets itself, stops it, never dropped
+/// that names one reserved for the sign-in itself, stops it, never dropped
 /// and never sent twice. So does one the server's own authorization address
 /// already carries, which no manifest check can see: compared as the most
 /// lenient server might read it (decoded, trimmed, whatever its case, `;`
@@ -1525,7 +1525,7 @@ pub fn start_authorization(server: &AuthorizationServer, client_id: &str, redire
 /// everything added after its `#` would never reach the server.
 pub fn start_authorization_with_params(server: &AuthorizationServer, client_id: &str, redirect_uri: &str, scopes: &[String], resource: &str, extra_params: &BTreeMap<String, String>) -> Result<AuthorizationStart, String> {
     check_remote_mcp_redirect_uri("redirect_uri", redirect_uri)?;
-    if let Some(why) = check_oauth_extra_params("extra_params", extra_params).into_iter().next() {
+    if let Some(why) = check_oauth_extra_params("extra_params", extra_params, REMOTE_MCP_OAUTH_OWN_PARAMS).into_iter().next() {
         return Err(why);
     }
     if server.authorization_endpoint.contains('#') {
@@ -3643,9 +3643,9 @@ mod tests {
             start_authorization_with_params(&server, "app", "http://127.0.0.1:51136/callback", &[], "https://mcp.example.com/mcp", extra)
         };
         let at = "https://auth.example.com/authorize";
-        for own in pill_plugin::integration::OAUTH_OWN_PARAMS {
+        for own in REMOTE_MCP_OAUTH_OWN_PARAMS {
             let why = begin(at, &params(&[(own, "x")])).unwrap_err();
-            assert_eq!(why, format!("extra_params {own} is set by the sign-in itself"));
+            assert_eq!(why, format!("extra_params {own} is reserved for the sign-in itself"));
         }
         for key in ["", "State", "1a", "_a", "a-b", "a b", "a&state", "a=b", "a%5f", "é", &"a".repeat(33)] {
             assert!(begin(at, &params(&[(key, "x")])).unwrap_err().contains("is not a lower-case parameter name"), "{key:?}");

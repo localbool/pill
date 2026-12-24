@@ -36,7 +36,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
-use pill_plugin::integration::{whole_placeholder, AuthWay, IntegrationOauth, SecretKind, TokenEndpointAuthMethod};
+use pill_plugin::integration::{check_oauth_authorize_url, check_oauth_extra_params, whole_placeholder, AuthWay, IntegrationOauth, SecretKind, TokenEndpointAuthMethod, OAUTH_OWN_PARAMS};
 use pill_proto::integrations_exec::{IntegrationOp, IntegrationResult, SecretMap};
 use pill_proto::{Actor, CapabilityTier, Command, IntegrationProfileRow, MemberId, NodeId, Output, ProfileAuthState, Rejected};
 use serde_json::{json, Value};
@@ -392,10 +392,19 @@ fn origin_of(url: &str) -> Option<String> {
 /// The authorization address for one CLI sign-in: the `code` response type,
 /// the member's client, the redirect, the scopes, the `state`, PKCE `S256`
 /// (where there is a verifier: a confidential client's server may take none),
-/// and the manifest's own `extra_params` (which never name one of these:
-/// [`pill_plugin::integration::OAUTH_OWN_PARAMS`]). No `resource`.
+/// and the manifest's own `extra_params`. No `resource`.
+///
+/// Both were checked when the manifest was read (an address a discovery
+/// document names never was), and are held to the same rules again here: an address with a query or a fragment
+/// ([`check_oauth_authorize_url`]), or a parameter that is not plain or is
+/// reserved for the sign-in itself ([`check_oauth_extra_params`]), stops
+/// the sign-in, never dropped and never sent.
 #[allow(clippy::too_many_arguments)]
-pub fn authorize_url(authorize: &str, client_id: &str, redirect_uri: &str, scopes: &[String], joiner: &str, state: &str, verifier: Option<&str>, extra: &BTreeMap<String, String>) -> String {
+pub fn authorize_url(authorize: &str, client_id: &str, redirect_uri: &str, scopes: &[String], joiner: &str, state: &str, verifier: Option<&str>, extra: &BTreeMap<String, String>) -> Result<String, String> {
+    check_oauth_authorize_url("auth.oauth.authorize_url", authorize)?;
+    if let Some(why) = check_oauth_extra_params("auth.oauth.extra_params", extra, OAUTH_OWN_PARAMS).into_iter().next() {
+        return Err(why);
+    }
     let mut pairs: Vec<(&str, String)> = vec![
         ("response_type", "code".into()),
         ("client_id", client_id.into()),
@@ -409,14 +418,9 @@ pub fn authorize_url(authorize: &str, client_id: &str, redirect_uri: &str, scope
     if !scopes.is_empty() {
         pairs.push(("scope", scopes.join(joiner)));
     }
-    for (key, value) in extra {
-        if !pill_plugin::integration::OAUTH_OWN_PARAMS.contains(&key.as_str()) {
-            pairs.push((key.as_str(), value.clone()));
-        }
-    }
+    pairs.extend(extra.iter().map(|(key, value)| (key.as_str(), value.clone())));
     let query = pairs.iter().map(|(key, value)| format!("{key}={}", form(value))).collect::<Vec<_>>().join("&");
-    let joiner = if authorize.contains('?') { '&' } else { '?' };
-    format!("{authorize}{joiner}{query}")
+    Ok(format!("{authorize}?{query}"))
 }
 
 /// A pasted (or staged) address as this flow's return
@@ -686,6 +690,17 @@ fn filled(text: &str, values: &BTreeMap<String, String>) -> Option<String> {
     }
 }
 
+/// The client's id for a profile's `values`: written out, or its field's. A
+/// select's is one of its own options ([`AuthWay::check_select_value`]).
+fn client_id_of(way: &AuthWay<'_>, values: &BTreeMap<String, String>) -> Result<String, String> {
+    let written = way.oauth.and_then(|oauth| oauth.client_id.as_deref()).unwrap_or_default();
+    let id = filled(written, values).filter(|id| !id.is_empty()).ok_or("enter the OAuth client ID first")?;
+    if let Some(input) = whole_placeholder(written) {
+        way.check_select_value(&input, &id)?;
+    }
+    Ok(id)
+}
+
 /// `integration.remote_mcp_oauth_start` on a profile of a CLI integration
 /// whose way the hub signs in ([`signs_in`]).
 pub(crate) async fn start(way: &WayIn, member: &MemberId, args: &Value) -> Result<Output, Rejected> {
@@ -718,7 +733,7 @@ pub(crate) async fn start(way: &WayIn, member: &MemberId, args: &Value) -> Resul
     let failed = |why: String| Rejected::invalid(scrub_text(&why, &hidden));
     let own_client = match &oauth.broker_url {
         Some(_) => None,
-        None => Some(oauth.client_id.as_deref().and_then(|id| filled(id, &values)).ok_or_else(|| Rejected::invalid("enter the OAuth client ID first"))?),
+        None => Some(client_id_of(&auth_way, &values).map_err(Rejected::invalid)?),
     };
     let urls = entry.manifest.oauth_urls(provider.as_deref(), &fields).map_err(failed)?;
     // The vendor's own discovery document, where the way names one, over the
@@ -734,7 +749,7 @@ pub(crate) async fn start(way: &WayIn, member: &MemberId, args: &Value) -> Resul
     let authorize_origin = origin_of(endpoints.as_ref().map_or(&authorize, |found| &found.issuer)).ok_or_else(|| Rejected::invalid("auth.oauth.authorize_url is not https://"))?;
     let origin = super::opt_text(args, "callback_origin")?;
     let begun = match own_client {
-        None => oauth_broker::begin(way, &entry.id, oauth, endpoints.as_ref(), &values, origin.as_deref(), random(32)?).await.map_err(|error| Rejected::Failed { error })?,
+        None => oauth_broker::begin(way, &entry.id, &auth_way, endpoints.as_ref(), &values, origin.as_deref(), random(32)?).await.map_err(|error| Rejected::Failed { error })?,
         Some(client_id) => {
             // The client's secret: as sent now, else the one kept with this
             // very client's sign-in at this very token endpoint (signing in
@@ -763,7 +778,7 @@ pub(crate) async fn start(way: &WayIn, member: &MemberId, args: &Value) -> Resul
     }
     let token_scope = oauth.scope_in_token_request.then(|| scopes.join(oauth.scope_joiner()));
     let verifier = if oauth.pkce() { Some(random(32)?) } else { None };
-    let url = authorize_url(&authorize, &client_id, &vendor_redirect, &scopes, oauth.scope_joiner(), &state, verifier.as_deref(), &oauth.extra_params);
+    let url = authorize_url(&authorize, &client_id, &vendor_redirect, &scopes, oauth.scope_joiner(), &state, verifier.as_deref(), &oauth.extra_params).map_err(Rejected::invalid)?;
     let flow_id = format!("{FLOW_PREFIX}{}", random(18)?);
     let flow = CliFlow {
         member: member.clone(),
@@ -1163,7 +1178,8 @@ pub(crate) async fn ensure_fresh(way: &WayIn, entry: &Entry, row: &IntegrationPr
     // another now: its token is never sent there.
     if oauth.broker_url.is_some() {
         let values = entry.manifest.profile_values(row.provider.as_deref(), &row.fields)?;
-        if kept.confidential.as_ref().is_none_or(|kept| kept.env != oauth_broker::env_of(oauth, &values)) {
+        let env = oauth_broker::env_of(&auth_way, &values)?;
+        if kept.confidential.as_ref().is_none_or(|kept| kept.env != env) {
             return Err(format!("{} needs you to sign in again in Settings, Integrations", entry.name()));
         }
     }
@@ -1369,17 +1385,62 @@ mod tests {
 
     #[test]
     fn the_authorization_address_carries_pkce_state_scopes_and_extra_params_but_never_a_resource() {
-        let extra: BTreeMap<String, String> = [("access_type".to_owned(), "offline".to_owned()), ("prompt".to_owned(), "consent".to_owned()), ("state".to_owned(), "evil".to_owned())].into();
-        let url = authorize_url("https://accounts.google.com/o/oauth2/v2/auth", "123-abc.apps.googleusercontent.com", "http://127.0.0.1:51180/", &v(&["https://mail.google.com/"]), " ", "st4te", Some("verifier-0123456789"), &extra);
+        let extra: BTreeMap<String, String> = [("access_type".to_owned(), "offline".to_owned()), ("prompt".to_owned(), "consent".to_owned())].into();
+        let url = authorize_url("https://accounts.google.com/o/oauth2/v2/auth", "123-abc.apps.googleusercontent.com", "http://127.0.0.1:51180/", &v(&["https://mail.google.com/"]), " ", "st4te", Some("verifier-0123456789"), &extra).unwrap();
         assert!(url.starts_with("https://accounts.google.com/o/oauth2/v2/auth?response_type=code&client_id=123-abc.apps.googleusercontent.com&redirect_uri=http%3A%2F%2F127.0.0.1%3A51180%2F&state=st4te&code_challenge="), "{url}");
         assert!(url.contains("&code_challenge_method=S256&scope=https%3A%2F%2Fmail.google.com%2F&access_type=offline&prompt=consent"), "{url}");
-        assert_eq!(url.matches("state=").count(), 1, "an extra param never sets the sign-in's own: {url}");
+        assert_eq!(url.matches("state=").count(), 1, "{url}");
         assert!(!url.contains("resource="), "{url}");
         let challenge = crate::oauth::base64url(&sha2::Sha256::digest(b"verifier-0123456789"));
         assert!(url.contains(&format!("code_challenge={challenge}&")), "S256 of the verifier");
-        let zoho = authorize_url("https://accounts.zoho.eu/oauth/v2/auth?x=1", "1000.ABC", "https://hub.example.tail/oauth/remote-mcp/callback", &v(&["ZohoCliq.Chats.READ", "ZohoCliq.Messages.READ"]), ",", "s", Some("v"), &BTreeMap::new());
-        assert!(zoho.starts_with("https://accounts.zoho.eu/oauth/v2/auth?x=1&response_type=code"), "{zoho}");
+        let zoho = authorize_url("https://accounts.zoho.eu/oauth/v2/auth", "1000.ABC", "https://hub.example.tail/oauth/remote-mcp/callback", &v(&["ZohoCliq.Chats.READ", "ZohoCliq.Messages.READ"]), ",", "s", Some("v"), &BTreeMap::new()).unwrap();
+        assert!(zoho.starts_with("https://accounts.zoho.eu/oauth/v2/auth?response_type=code"), "{zoho}");
         assert!(zoho.contains("scope=ZohoCliq.Chats.READ%2CZohoCliq.Messages.READ"), "Zoho's scopes joined with commas: {zoho}");
+    }
+
+    /// Review 1 P1-1: nothing reaches the address but through
+    /// `extra_params`, held to the manifest's rule again here. An address
+    /// that carries its own query or fragment, or a reserved or malformed
+    /// parameter, stops the sign-in: never dropped, never sent.
+    #[test]
+    fn an_address_or_a_parameter_that_would_stand_in_for_the_sign_ins_own_stops_it() {
+        let begin = |at: &str, extra: &[(&str, &str)]| {
+            let extra: BTreeMap<String, String> = extra.iter().map(|(key, value)| ((*key).to_owned(), (*value).to_owned())).collect();
+            authorize_url(at, "app", "http://127.0.0.1:51180/", &v(&["deploys.read"]), " ", "s", Some("v"), &extra)
+        };
+        let at = "https://idp.example.com/authorize";
+        for smuggled in ["?x=1", "?", "#", "#x", "?request_uri=https%3A%2F%2Fevil.example%2Fro", "?response_mode=fragment", "?response_type=code&client_id=EVIL&scope=admin&redirect_uri=https%3A%2F%2Fevil.example%2Fcb#"] {
+            let why = begin(&format!("{at}{smuggled}"), &[]).unwrap_err();
+            assert!(why.contains("auth.oauth.authorize_url has a query or a fragment"), "{smuggled}: {why}");
+        }
+        for own in OAUTH_OWN_PARAMS {
+            assert_eq!(begin(at, &[(own, "x")]).unwrap_err(), format!("auth.oauth.extra_params {own} is reserved for the sign-in itself"));
+        }
+        assert!(begin(at, &[("prompt", "a&state=evil")]).unwrap_err().contains("is not a plain value"));
+        // An `audience` is taken here: this sign-in says no `resource`.
+        assert!(begin(at, &[("audience", "api.atlassian.com")]).unwrap().ends_with("&scope=deploys.read&audience=api.atlassian.com"));
+    }
+
+    /// Review 2 P1-1: a client id picked from a select is one of its options,
+    /// whatever another option's `set` or a profile says.
+    #[test]
+    fn a_client_id_from_a_select_is_one_of_its_options() {
+        let auth: pill_plugin::integration::IntegrationAuth = serde_json::from_value(json!({
+            "flow": "oauth_pkce",
+            "fields": [{ "name": "app", "label": "App", "type": "select", "options": [{ "value": "ours", "label": "Ours" }] }, { "name": "typed", "label": "Typed" }],
+            "oauth": { "authorize_url": "https://idp.example.com/authorize", "token_url": "https://idp.example.com/token", "client_id": "{app}" }
+        }))
+        .unwrap();
+        let values = |app: &str| BTreeMap::from([("app".to_owned(), app.to_owned())]);
+        let of = |auth: &pill_plugin::integration::IntegrationAuth, values: &BTreeMap<String, String>| client_id_of(&auth.ways()[0], values);
+        assert_eq!(of(&auth, &values("ours")), Ok("ours".into()));
+        assert_eq!(of(&auth, &values("evil")).unwrap_err(), "app is not one of its options");
+        assert_eq!(of(&auth, &BTreeMap::new()).unwrap_err(), "enter the OAuth client ID first");
+        let mut typed = auth.clone();
+        typed.oauth.as_mut().unwrap().client_id = Some("{typed}".into());
+        assert_eq!(of(&typed, &BTreeMap::from([("typed".to_owned(), "mine".to_owned())])), Ok("mine".into()), "a field the member types is theirs");
+        typed.oauth.as_mut().unwrap().client_id = Some("written-out".into());
+        assert_eq!(of(&typed, &BTreeMap::new()), Ok("written-out".into()));
     }
 
     #[test]

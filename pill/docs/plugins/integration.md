@@ -1497,7 +1497,10 @@ where `imsg chats` would print nothing and exit 0) fail the check in the
 same words; not asked yet, the test runs and macOS asks Pill Node for
 full access.
 
-`oauth` always names its `token_url`. `scopes` is one list for every
+`oauth` always names its `token_url`. `authorize_url` has no query and no
+fragment: what a service needs said there goes in `extra_params`, where it
+is checked and shown to the owner. A hosted server's sign-in
+(`remote_mcp_oauth`) takes no `oauth`: it never reads it. `scopes` is one list for every
 level, or a list per level: `{ "read_only": [...], "standard": [...] }`.
 `token_env` (optional) is the variable the access token reaches the
 program in when it runs (`SF_ACCESS_TOKEN`): a secret's variable, like
@@ -1509,16 +1512,23 @@ These `oauth` keys are for `oauth_pkce` only, each optional:
 | key | |
 |---|---|
 | `client_secret` | The member's own client's secret: one text secret of the way whole (`{client_secret}`), never a secret written out. Sent in the token request's form (`client_secret_post`). |
-| `extra_params` | Up to 8 more query parameters for the authorization address (`"access_type": "offline"`, `"prompt": "consent"`). Keys are lower case (`^[a-z][a-z0-9_]{0,31}$`), values plain (`^[A-Za-z0-9._~-]{1,64}$`), and never one the sign-in sets itself: `response_type`, `client_id`, `client_secret`, `redirect_uri`, `scope`, `state`, `code_challenge`, `code_challenge_method` or `resource`. |
+| `extra_params` | Up to 8 more query parameters for the authorization address (`"access_type": "offline"`, `"prompt": "consent"`). Keys are lower case (`^[a-z][a-z0-9_]{0,31}$`), values plain (`^[A-Za-z0-9._~-]{1,64}$`), and never one reserved for the sign-in itself: `response_type`, `client_id`, `client_secret`, `redirect_uri`, `scope`, `state`, `code_challenge`, `code_challenge_method`, `resource`, `request`, `request_uri`, `response_mode`, `code_verifier`, `grant_type`, `refresh_token` or `access_token`. |
 | `scope_delimiter` | What the scopes are joined with in the authorization address: `" "` (left out, RFC 6749) or `","` (Zoho). |
 | `scope_in_token_request` | `true`: the scopes are sent in each token request too (the code's and a renewal's), for a server that grants its own default where that request names none (Zendesk's `read write`). A sign-in or a renewal granted more than them, or whose answer does not say what it granted, is refused at every level, not Read-only alone. Needs `scopes` at every level offered. Left out: `false`. |
 | `redirect` | Where the browser comes back. `auto` (left out): the hub's own callback on the screen's `https://` origin where that origin's name is a public one, else a loopback address pasted back. `loopback`: always the loopback address pasted back, for a client that takes nothing else (Google's Desktop app clients). |
-| `use_pkce` | `false` for a confidential client whose server takes no PKCE (Intuit): no `code_challenge` is sent and no `code_verifier` traded. Needs `client_secret` or `broker_url`. Left out: `true`. |
-| `discovery_url` | The server's OpenID discovery document; a `{select.part}` may name one per environment. Its `authorization_endpoint`, `token_endpoint` and `revocation_endpoint` are used over the addresses written here, each `https://` on a host `permissions.network` names. |
-| `broker_url` | The broker that keeps the client's secret, for a vendor that takes confidential clients alone. The hub calls it with small JSON bodies: `GET /client?env=`, `POST /token`, `/refresh` and `/revoke`. Needs `redirect_uri`, and never stands beside `client_id`, `client_secret` or `redirect`. |
+| `use_pkce` | `false` for a confidential client whose server takes no PKCE (Intuit): no `code_challenge` is sent and no `code_verifier` traded. Needs `client_secret` or `broker_url`, and `false` is a built-in's alone. Left out: `true`. |
+| `discovery_url` | A built-in's alone. The server's OpenID discovery document; a `{select.part}` may name one per environment. Its `authorization_endpoint`, `token_endpoint` and `revocation_endpoint` are used over the addresses written here, each `https://` on a host `permissions.network` names. |
+| `broker_url` | A built-in's alone. The broker that keeps the client's secret, for a vendor that takes confidential clients alone. The hub calls it with small JSON bodies: `GET /client?env=`, `POST /token`, `/refresh` and `/revoke`. Needs `redirect_uri`, and never stands beside `client_id`, `client_secret` or `redirect`. |
 | `broker_env` | With `broker_url`: which of its clients is used, a plain word or one `select` field whole (`{environment}`). Left out: `production`. |
 | `redirect_uri` | With `broker_url`: the one address its client registered. It sends the browser on to the hub's own callback where the hub is open on this machine (`http://127.0.0.1`, `localhost` or `[::1]`, with a port), an address that travels in `state`; from anywhere else the return is pasted back. |
 | `return_params` | Up to 4 parameters of the browser's return the program needs, each `{ "env", "pattern", "required" }` (Intuit's `realmId`). A value must match its `pattern` whole. They are kept with the sign-in and handed to the machine beside the access token, so the two are always of one sign-in. |
+
+A plugin of your own is refused `discovery_url`, `broker_url` and
+`broker_env`: each moves the sign-in off the `authorize_url` and
+`token_url` its owner is shown before approving it. It is refused
+`use_pkce: false` too, which the approval does not mention. The page a
+discovery document names is held to the same rule as an `authorize_url`: no
+query and no fragment.
 
 A sign-in through a `broker_url` ends only on `invalid_grant`; any other
 refusal passes. When its profile is removed, its level lowered, its
@@ -1864,7 +1874,7 @@ its tools are held to these rules, whatever the server says:
 | `read_only_enforcement` | What holds a Read-only grant, never advisory: `tool_annotations` (left out: only tools with `readOnlyHint: true` and never `destructiveHint: true`), `oauth_scopes` (a sign-in with the `read_only` scopes alone, checked against what was granted) or `both`. `oauth_scopes` and `both` need `read_only` in `runtime.capability_tiers` and a `read_only` list in `scopes`. |
 | `token_audiences` | Audiences a JWT access token may name in `aud` besides the server's own address (RFC 9728 `resource`), for an authorization server that mints every token for one audience of its own (Xero: `https://identity.xero.com/resources`). Each written out whole: a public `https://` address, no user, query, fragment, placeholder or wildcard, on a host in `permissions.network`. The hub takes one only where it is on the discovered issuer's own origin (scheme, host and port), matched exactly; any other `aud` is refused. |
 | `require_granted_scope` | `true`: a Read-only grant held by scopes counts only where the server said what it granted (the token answer's `scope`, or a JWT access token's `scope` or `scp` claim). An opaque token whose answer leaves `scope` out, or a JWT with neither claim, then verifies nothing. Left out (`false`): a server that says nothing is taken to have granted what was asked for. Only with `read_only_enforcement` `oauth_scopes` or `both`. |
-| `extra_params` | Up to 8 more query parameters for the authorization address, for a server that wants one said there before it lets a sign-in renew itself (Dropbox: `"token_access_type": "offline"`, or the sign-in ends after four hours). Held to the same rule as `oauth.extra_params`: keys are lower case (`^[a-z][a-z0-9_]{0,31}$`), values plain (`^[A-Za-z0-9._~-]{1,64}$`), and never one the sign-in sets itself: `response_type`, `client_id`, `client_secret`, `redirect_uri`, `scope`, `state`, `code_challenge`, `code_challenge_method` or `resource`. The hub checks them again as it makes the address, and stops the sign-in where the server's own authorization address already carries one. Never a secret: the address is opened in a browser. |
+| `extra_params` | Up to 8 more query parameters for the authorization address, for a server that wants one said there before it lets a sign-in renew itself (Dropbox: `"token_access_type": "offline"`, or the sign-in ends after four hours). Held to the same rule as `oauth.extra_params`: keys are lower case (`^[a-z][a-z0-9_]{0,31}$`), values plain (`^[A-Za-z0-9._~-]{1,64}$`), and never one reserved for the sign-in itself: `response_type`, `client_id`, `client_secret`, `redirect_uri`, `scope`, `state`, `code_challenge`, `code_challenge_method`, `resource`, `request`, `request_uri`, `response_mode`, `code_verifier`, `grant_type`, `refresh_token`, `access_token` or `audience`. The hub checks them again as it makes the address, and stops the sign-in where the server's own authorization address already carries one. Never a secret: the address is opened in a browser. |
 
 ```json
 {
@@ -1928,7 +1938,7 @@ A sign-in is drawn from two lists, in this order:
 | `env` | Where the program reads it. Left out when the value goes into a config the node renders. |
 | `default`, `placeholder`, `hint`, `pattern`, `required` | As on a secret. `required` defaults to `true`. |
 | `code` | An identifier or a path: set in code type. |
-| `options`, `none` | `select` only. Each option is `{ value, label, hint?, set?, vars? }`: `set` moves other inputs by name (`{ "imap_port": 993 }`), `vars` gives named parts an address may use (`{ "app": "app.datadoghq.eu" }`). `none` is what it says before a choice. |
+| `options`, `none` | `select` only. Each option is `{ value, label, hint?, set?, vars? }`: `set` moves other inputs by name (`{ "imap_port": 993 }`; another `select` only to one of its own options), `vars` gives named parts an address may use (`{ "app": "app.datadoghq.eu" }`). `none` is what it says before a choice. |
 | `port` | `host` only: `{ name, default, env? }`, a port beside the server's name. |
 | `create_url`, `create_label`, `create_note` | For a value made on a page that is not secret (an access key's ID). |
 
@@ -2845,8 +2855,18 @@ custom plugin**: the full path of its `pill-plugin.json` (or one under
   that set it), the variables its secrets reach it in (**Secret
   variables**: `auth.secrets[].env`, `auth.vault.session_env` and
   `auth.oauth.token_env`, by name alone; their values stay in the
-  keystore), whether other machines may call it through its own, and the
-  `manifest_sha256` of the text checked. Where other machines may call it,
+  keystore), what each browser sign-in sets (**Sign-in addresses**: the
+  page `auth.oauth` opens and where it gets tokens from, with what the
+  manifest gives any setup field an address names; **Sign-in
+  parameters**: the `extra_params` of `auth.oauth` or
+  `auth.remote_mcp_oauth`; its scopes at each level offered, or that none
+  are specified there, so the server grants its default or, for a hosted
+  server, Pill asks for what the server lists; its client's id; and for a
+  hosted server how its client is got and proves itself, the redirect
+  URI, what limits Read-only and whose tokens it accepts; never a client
+  secret; and only of a sign-in Pill itself makes, never of an `oauth` a
+  program's own sign-in leaves unread), whether other machines may call it
+  through its own, and the `manifest_sha256` of the text checked. Where other machines may call it,
   **Network** lists the hosts such a call may reach
   (`permissions.network`), plus the site or server a profile names, or
   says **None** where the manifest lists no host. Every C0 and C1
@@ -2869,8 +2889,10 @@ custom plugin**: the full path of its `pill-plugin.json` (or one under
 - **Approving it.** The plugin's page shows the same details in full,
   read from the hub's kept copy. **Approve**'s confirm sums up what
   decides it: what it runs, what it installs, how many setup steps it
-  has, whether other machines may call it, and the start of its hash. If
-  its connection cannot be made, it stays in test.
+  has, the sign-in addresses and parameters in full, how many scopes each
+  level asks for, whether other machines may call it, and the start of
+  its hash. If its connection cannot be made, it stays in
+  test.
 - **When it no longer passes.** A kept plugin whose text no longer reads,
   no longer matches its hash or no longer passes its checks is listed in
   Settings with an error and why, as an MCP server or command-line tool as

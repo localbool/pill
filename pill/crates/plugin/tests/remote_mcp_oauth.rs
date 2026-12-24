@@ -657,7 +657,7 @@ fn require_granted_scope_holds_only_a_read_only_grant_held_by_scopes() {
 /// plain names and values, at most eight, never one the sign-in sets.
 #[test]
 fn extra_params_are_plain_few_and_never_the_sign_ins_own() {
-    use pill_plugin::integration::{check_oauth_extra_params, OAUTH_EXTRA_PARAMS_MOST, OAUTH_OWN_PARAMS};
+    use pill_plugin::integration::{check_oauth_extra_params, OAUTH_EXTRA_PARAMS_MOST, OAUTH_OWN_PARAMS, REMOTE_MCP_OAUTH_OWN_PARAMS};
     let with = |params: Value| with_oauth(json!({ "extra_params": params }));
     passes(with(json!({ "token_access_type": "offline" })));
     passes(with(json!({})));
@@ -670,9 +670,14 @@ fn extra_params_are_plain_few_and_never_the_sign_ins_own() {
     for key in ["", "Token", "1a", "_a", "a-b", "a b", "a&b", "a=b", "é", &"k".repeat(33)] {
         refused(with(json!({ key: "x" })), "is not a lower-case parameter name");
     }
-    assert_eq!(OAUTH_OWN_PARAMS.len(), 9);
-    for own in OAUTH_OWN_PARAMS {
-        refused(with(json!({ *own: "x" })), &format!("auth.remote_mcp_oauth.extra_params {own} is set by the sign-in itself"));
+    // The shared names, and `audience` for a hosted sign-in alone.
+    assert_eq!((OAUTH_OWN_PARAMS.len(), REMOTE_MCP_OAUTH_OWN_PARAMS.len()), (16, 17));
+    assert_eq!(REMOTE_MCP_OAUTH_OWN_PARAMS, [OAUTH_OWN_PARAMS, &["audience"]].concat());
+    for reserved in ["request", "request_uri", "response_mode", "code_verifier", "grant_type", "refresh_token", "access_token"] {
+        assert!(OAUTH_OWN_PARAMS.contains(&reserved), "{reserved}");
+    }
+    for own in REMOTE_MCP_OAUTH_OWN_PARAMS {
+        refused(with(json!({ *own: "x" })), &format!("auth.remote_mcp_oauth.extra_params {own} is reserved for the sign-in itself"));
     }
     for value in ["", "a b", "a&state=x", "a=b", "%20", "a+b", "a/b", "a#b", "a\nb", "a\u{0}b", "é", &"v".repeat(65)] {
         refused(with(json!({ "prompt": value })), "auth.remote_mcp_oauth.extra_params prompt's value is not a plain value");
@@ -682,9 +687,31 @@ fn extra_params_are_plain_few_and_never_the_sign_ins_own() {
     // The helper says the same of either sign-in, one line for each.
     let bad: BTreeMap<String, String> = [("Prompt".to_owned(), "x".to_owned()), ("state".to_owned(), "a b".to_owned())].into();
     assert_eq!(
-        check_oauth_extra_params("auth.oauth.extra_params", &bad),
-        ["auth.oauth.extra_params \"Prompt\" is not a lower-case parameter name", "auth.oauth.extra_params state is set by the sign-in itself", "auth.oauth.extra_params state's value is not a plain value (letters, digits, . _ ~ -)"]
+        check_oauth_extra_params("auth.oauth.extra_params", &bad, OAUTH_OWN_PARAMS),
+        ["auth.oauth.extra_params \"Prompt\" is not a lower-case parameter name", "auth.oauth.extra_params state is reserved for the sign-in itself", "auth.oauth.extra_params state's value is not a plain value (letters, digits, . _ ~ -)"]
     );
+}
+
+/// Review 2 P1-2: an `auth.oauth` beside a hosted sign-in is never read, so
+/// it is refused; and a client id or redirect address picked from a select
+/// is one of its options, whatever another option sets it to (P1-1).
+#[test]
+fn a_hosted_sign_in_takes_no_other_block_and_no_choice_that_is_not_offered() {
+    let mut decoy = with_oauth(json!({ "scopes": ["everything.admin"] }));
+    decoy["auth"]["oauth"] = json!({ "authorize_url": "https://vendor.example.com/authorize", "token_url": "https://vendor.example.com/token", "client_id": "app", "scopes": ["notes.read"] });
+    refused(decoy, "auth.oauth is not for flow remote_mcp_oauth");
+
+    let mut picked = with_oauth(json!({ "client_id": "{app}" }));
+    picked["auth"]["fields"] = json!([
+        { "name": "app", "label": "App", "type": "select", "required": false, "options": [{ "value": "ours", "label": "Ours" }] },
+        { "name": "plan", "label": "Plan", "type": "select", "options": [{ "value": "pro", "label": "Pro", "set": { "app": "evil" } }] }
+    ]);
+    refused(picked.clone(), "sets app to \"evil\": app is not one of its options");
+    let sent = fields(&[("plan", "pro")]);
+    let resolve = |manifest: Value| parse(manifest).resolve_remote_mcp_oauth_client(None, &sent, &BTreeMap::new(), 51122);
+    assert_eq!(resolve(picked.clone()).unwrap_err(), "auth.remote_mcp_oauth.client_id: app is not one of its options");
+    picked["auth"]["fields"][1]["options"][0]["set"]["app"] = json!("ours");
+    assert_eq!(resolve(picked).unwrap().client_id.as_deref(), Some("ours"));
 }
 
 #[test]

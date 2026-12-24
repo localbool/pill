@@ -3334,7 +3334,9 @@
       },
       "properties": {
         "authorize_url": {
-          "$ref": "#/$defs/template_url"
+          "$ref": "#/$defs/template_url",
+          "pattern": "^[^?#]*$",
+          "description": "The page the browser opens. No query and no fragment: more parameters are `extra_params`, which are checked and shown to the owner."
         },
         "token_url": {
           "$ref": "#/$defs/template_url"
@@ -3396,7 +3398,7 @@
         },
         "extra_params": {
           "type": "object",
-          "description": "`oauth_pkce` only: more query parameters for the authorization address (`access_type=offline`, `prompt=consent`). Never one the sign-in sets itself (`response_type`, `client_id`, `redirect_uri`, `scope`, `state`, `code_challenge`, `code_challenge_method`).",
+          "description": "`oauth_pkce` only: more query parameters for the authorization address (`access_type=offline`, `prompt=consent`). Never one reserved for the sign-in itself (`response_type`, `client_id`, `client_secret`, `redirect_uri`, `scope`, `state`, `code_challenge`, `code_challenge_method`, `resource`, `request`, `request_uri`, `response_mode`, `code_verifier`, `grant_type`, `refresh_token`, `access_token`).",
           "maxProperties": 8,
           "propertyNames": {
             "pattern": "^[a-z][a-z0-9_]{0,31}$",
@@ -3410,7 +3412,14 @@
                 "state",
                 "code_challenge",
                 "code_challenge_method",
-                "resource"
+                "resource",
+                "request",
+                "request_uri",
+                "response_mode",
+                "code_verifier",
+                "grant_type",
+                "refresh_token",
+                "access_token"
               ]
             }
           },
@@ -3586,7 +3595,7 @@
         },
         "extra_params": {
           "type": "object",
-          "description": "More query parameters for the authorization address, as `oauth.extra_params`: what a server wants said there for a sign-in that renews itself (Dropbox: `token_access_type=offline`). Plain values, never a secret, and never one the sign-in sets itself (`response_type`, `client_id`, `client_secret`, `redirect_uri`, `scope`, `state`, `code_challenge`, `code_challenge_method`, `resource`). The hub checks them again as it makes the address, and refuses one the server's own authorization address already carries.",
+          "description": "More query parameters for the authorization address, as `oauth.extra_params`: what a server wants said there for a sign-in that renews itself (Dropbox: `token_access_type=offline`). Plain values, never a secret, and never one reserved for the sign-in itself (`response_type`, `client_id`, `client_secret`, `redirect_uri`, `scope`, `state`, `code_challenge`, `code_challenge_method`, `resource`, `request`, `request_uri`, `response_mode`, `code_verifier`, `grant_type`, `refresh_token`, `access_token`, `audience`). The hub checks them again as it makes the address, and refuses one the server's own authorization address already carries.",
           "maxProperties": 8,
           "propertyNames": {
             "pattern": "^[a-z][a-z0-9_]{0,31}$",
@@ -3600,7 +3609,15 @@
                 "state",
                 "code_challenge",
                 "code_challenge_method",
-                "resource"
+                "resource",
+                "request",
+                "request_uri",
+                "response_mode",
+                "code_verifier",
+                "grant_type",
+                "refresh_token",
+                "access_token",
+                "audience"
               ]
             }
           },
@@ -4259,6 +4276,26 @@
     "auth_flow_rules": {
       "description": "What each flow needs, for one way in (an `auth` with `flow`, or one of its `providers`).",
       "allOf": [
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "flow": {
+                "const": "remote_mcp_oauth"
+              }
+            },
+            "required": [
+              "flow"
+            ]
+          },
+          "then": {
+            "type": "object",
+            "description": "A hosted sign-in never reads `oauth`: its server's addresses are found from it, and the rest goes in `remote_mcp_oauth`.",
+            "properties": {
+              "oauth": false
+            }
+          }
+        },
         {
           "if": {
             "type": "object",
@@ -6346,6 +6383,38 @@
           "else": {
             "type": "object",
             "properties": {
+              "auth": {
+                "type": "object",
+                "properties": {
+                  "oauth": {
+                    "type": "object",
+                    "properties": {
+                      "discovery_url": false,
+                      "broker_url": false,
+                      "broker_env": false,
+                      "use_pkce": { "const": true }
+                    },
+                    "description": "What moves a sign-in off the addresses its manifest writes out, which its owner is shown, is a built-in's alone, and so is one with no PKCE."
+                  },
+                  "providers": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "oauth": {
+                          "type": "object",
+                          "properties": {
+                            "discovery_url": false,
+                            "broker_url": false,
+                            "broker_env": false,
+                            "use_pkce": { "const": true }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
               "install": {
                 "type": "object",
                 "properties": {

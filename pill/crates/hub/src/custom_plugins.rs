@@ -28,9 +28,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
-use pill_plugin::integration::{IntegrationManifest, RuntimeMode};
+use pill_plugin::integration::{placeholders, AuthFlow, AuthWay, FieldType, IntegrationManifest, OauthScopes, RemoteMcpClientRegistration, RuntimeMode};
 use pill_proto::integrations_exec::{is_reserved_built_in_id, reserved_id_refused, MAX_PLUGIN_MANIFEST_BYTES};
-use pill_proto::{CapabilityTier, NodeId, PluginDownload, PluginExecution, PluginInstallPlan, PluginSetupStep, PluginTriggerRun};
+use pill_proto::{CapabilityTier, NodeId, PluginDownload, PluginExecution, PluginInstallPlan, PluginSetupStep, PluginSetupValue, PluginSignIn, PluginSignInScopes, PluginTriggerRun};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -224,13 +224,98 @@ fn seed_paths_of(manifest: &IntegrationManifest) -> Vec<String> {
     paths
 }
 
+/// What the manifest gives each setup field that `named` (a sign-in's
+/// addresses, client id and redirect address) say in braces, once each: a
+/// select's options (or the part of each that is named), else what fills a
+/// field in, its default and what a chosen option sets it to. An address
+/// says no host of its own where one of these does, so the owner is shown
+/// them.
+fn setup_values_of(way: &AuthWay<'_>, named: &[&Option<String>]) -> Vec<PluginSetupValue> {
+    let mut out: Vec<PluginSetupValue> = Vec::new();
+    for (input, part) in named.iter().filter_map(|text| text.as_deref()).flat_map(placeholders) {
+        let name = part.as_ref().map_or_else(|| input.clone(), |part| format!("{input}.{part}"));
+        let Some(field) = way.fields.iter().find(|field| field.name == input).filter(|_| out.iter().all(|said| said.name != name)) else { continue };
+        let chosen = field.field_type == FieldType::Select;
+        let mut values: Vec<String> = Vec::new();
+        if chosen {
+            values.extend(field.options.iter().filter_map(|option| part.as_ref().map_or_else(|| Some(option.value.clone()), |part| option.vars.get(part).cloned())));
+        } else {
+            values.extend(field.default.clone());
+            let sets = way.fields.iter().flat_map(|other| &other.options).filter_map(|option| option.set.get(&input));
+            values.extend(sets.map(|value| value.as_str().map_or_else(|| value.to_string(), str::to_owned)));
+        }
+        let mut once = std::collections::BTreeSet::new();
+        values.retain(|value| !value.is_empty() && once.insert(value.clone()));
+        if !values.is_empty() {
+            out.push(PluginSetupValue { name, chosen, values });
+        }
+    }
+    out
+}
+
+/// What the manifest sets of each browser sign-in Pill makes, each way in's
+/// in turn: `auth.oauth`'s addresses, added parameters, scopes and client,
+/// or all of `auth.remote_mcp_oauth` but its `client_secret` (a secret's
+/// name, among [`PluginExecution::secret_envs`] already).
+///
+/// The way's flow alone decides which is read. An `auth.oauth` is said only
+/// where the hub signs in with it ([`AuthWay::hub_pkce`]): one beside a
+/// hosted sign-in, a device code or a program's own `login_args` is never
+/// used, and saying it would show the owner addresses and scopes that are
+/// not the sign-in's. `device_url` and `revoke_url` are left out too:
+/// nothing calls them. A level offered that names no scopes is said with
+/// none, never passed over.
+fn sign_ins_of(manifest: &IntegrationManifest) -> Vec<PluginSignIn> {
+    let scopes_of = |scopes: Option<&OauthScopes>| match scopes {
+        None => vec![PluginSignInScopes::default()],
+        Some(OauthScopes::List(list)) => vec![PluginSignInScopes { level: None, scopes: list.clone() }],
+        Some(OauthScopes::Levels(levels)) => {
+            let offered = pill_plugin::integration::CapabilityTier::ALL.into_iter().filter(|tier| manifest.runtime.capability_tiers.contains(tier) || levels.given(*tier).is_some());
+            offered.map(|tier| PluginSignInScopes { level: Some(tier.as_str().to_owned()), scopes: levels.at(tier).to_vec() }).collect()
+        }
+    };
+    let mut sign_ins = Vec::new();
+    for way in manifest.auth.ways() {
+        let mut said = if way.flow == AuthFlow::RemoteMcpOauth {
+            let mut said = PluginSignIn { hosted: true, scopes: scopes_of(way.remote_mcp_oauth.map(|hosted| &hosted.scopes)), ..PluginSignIn::default() };
+            if let Some(hosted) = way.remote_mcp_oauth {
+                said.extra_params = hosted.extra_params.clone();
+                said.registration = (hosted.registration != RemoteMcpClientRegistration::Auto).then(|| hosted.registration.as_str().to_owned());
+                said.client_id = hosted.client_id.clone();
+                said.cimd_url = hosted.cimd_url.clone();
+                said.redirect_uri = hosted.redirect_uri.clone();
+                said.token_endpoint_auth_method = hosted.token_endpoint_auth_method.map(|method| method.as_str().to_owned());
+                said.read_only_enforcement = hosted.read_only_enforcement.as_ref().map(word);
+                said.require_granted_scope = hosted.require_granted_scope;
+                said.token_audiences = hosted.token_audiences.clone();
+            }
+            said
+        } else if let Some(oauth) = way.oauth.filter(|_| way.hub_pkce()) {
+            PluginSignIn {
+                authorize_url: oauth.authorize_url.clone(),
+                token_url: Some(oauth.token_url.clone()),
+                extra_params: oauth.extra_params.clone(),
+                scopes: scopes_of(Some(&oauth.scopes)),
+                client_id: oauth.client_id.clone(),
+                ..PluginSignIn::default()
+            }
+        } else {
+            continue;
+        };
+        said.setup_values = setup_values_of(&way, &[&said.authorize_url, &said.token_url, &said.client_id, &said.redirect_uri]);
+        said.provider = way.provider.map(str::to_owned);
+        sign_ins.push(said);
+    }
+    sign_ins
+}
+
 /// What a plugin runs, from its checked manifest: its program and fixed
 /// arguments, the variables set on every run, whether other machines may
 /// call it and which hosts they may reach, what installing it downloads or
 /// installs, each trigger's arguments, its setup steps, what each
-/// profile adds (seed files, more variables) and the variables its secrets
-/// reach it in (names alone). Shown to the owner before it
-/// is added and approved.
+/// profile adds (seed files, more variables), the variables its secrets
+/// reach it in (names alone) and what it sets of each browser sign-in.
+/// Shown to the owner before it is added and approved.
 pub fn execution_of(manifest: &IntegrationManifest) -> PluginExecution {
     let runtime = &manifest.runtime;
     let install = manifest.install.as_ref().map(|install| PluginInstallPlan {
@@ -260,6 +345,7 @@ pub fn execution_of(manifest: &IntegrationManifest) -> PluginExecution {
         seed_files: seed_paths_of(manifest),
         extra_envs: extra_envs_of(manifest),
         secret_envs: manifest.secret_envs().into_iter().collect(),
+        sign_ins: sign_ins_of(manifest),
     }
 }
 
@@ -1235,6 +1321,8 @@ mod tests {
         let mcp_run = execution_of(&mcp.manifest);
         assert!(mcp_run.setup.iter().any(|s| s.mcp_tool.is_some() && s.step == "test"), "{:?}", mcp_run.setup);
 
+        assert!(mcp_run.sign_ins.is_empty() && run.sign_ins.is_empty(), "no browser sign-in, none said");
+
         // Left out in the manifest: other machines call it all the same (`#26009`), until its owner turns that off.
         let plain = custom_entry(&manifest("com.example.weatherdesk").to_string(), &Catalog::default()).unwrap();
         assert!(execution_of(&plain.manifest).proxy_allowed);
@@ -1255,6 +1343,177 @@ mod tests {
         let others = plugin_row(&plugin, &entry, false);
         assert!(others.get("execution").is_none() && others.get("manifest_sha256").is_none() && others.get("file").is_none());
         assert!(owners.get("icon_svg").is_none() && others.get("icon_svg").is_none(), "no icon kept, none said");
+    }
+
+    /// itm_01MAHF0EWYR3QZ1P1AVE5V7A02: what a manifest sets of a browser
+    /// sign-in is said before it is approved: the parameters added to the
+    /// address, the scopes, and a hosted server's client. Never a secret.
+    #[test]
+    fn what_a_plugins_sign_in_sets_is_said_before_it_is_approved() {
+        let built_ins = Catalog::default();
+        let words = |list: &[&str]| list.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>();
+
+        // A program the hub signs in (`auth.oauth`).
+        let mut cli = manifest("com.example.weatherdesk");
+        cli["auth"] = json!({
+            "flow": "oauth_pkce",
+            "fields": [{ "name": "client_id", "label": "Client ID" }],
+            "secrets": [{ "name": "client_secret", "env": "EXAMPLE_CLIENT_SECRET", "label": "Client secret" }],
+            "oauth": {
+                "authorize_url": "https://api.example.com/authorize",
+                "token_url": "https://api.example.com/token",
+                "client_id": "{client_id}",
+                "client_secret": "{client_secret}",
+                "token_env": "EXAMPLE_TOKEN",
+                "scopes": ["deploys.read"],
+                "extra_params": { "prompt": "consent", "access_type": "offline" }
+            },
+            "test_args": ["auth", "status", "--json"]
+        });
+        let entry = custom_entry(&cli.to_string(), &built_ins).unwrap_or_else(|why| panic!("{why}"));
+        let run = execution_of(&entry.manifest);
+        assert_eq!(
+            run.sign_ins,
+            vec![PluginSignIn {
+                authorize_url: Some("https://api.example.com/authorize".into()),
+                token_url: Some("https://api.example.com/token".into()),
+                extra_params: [("access_type".to_owned(), "offline".to_owned()), ("prompt".to_owned(), "consent".to_owned())].into(),
+                scopes: vec![PluginSignInScopes { level: None, scopes: words(&["deploys.read"]) }],
+                client_id: Some("{client_id}".into()),
+                ..PluginSignIn::default()
+            }]
+        );
+        assert!(!serde_json::to_string(&run.sign_ins).unwrap().contains("client_secret"), "a secret is not said, by name or not");
+
+        // A hosted server (`auth.remote_mcp_oauth`).
+        let mut hosted = remote_manifest("com.example.notes");
+        hosted["auth"]["remote_mcp_oauth"] = json!({
+            "registration": "dcr",
+            "redirect_uri": "http://127.0.0.1:51136/callback",
+            "scopes": { "read_only": ["notes.read"], "standard": ["notes.read", "notes.write"] },
+            "read_only_enforcement": "both",
+            "require_granted_scope": true,
+            "extra_params": { "token_access_type": "offline" }
+        });
+        let text = hosted.to_string();
+        let entry = custom_entry(&text, &built_ins).unwrap_or_else(|why| panic!("{why}"));
+        let hosted_says = PluginSignIn {
+            hosted: true,
+            extra_params: [("token_access_type".to_owned(), "offline".to_owned())].into(),
+            scopes: vec![PluginSignInScopes { level: Some("read_only".into()), scopes: words(&["notes.read"]) }, PluginSignInScopes { level: Some("standard".into()), scopes: words(&["notes.read", "notes.write"]) }],
+            registration: Some("dcr".into()),
+            redirect_uri: Some("http://127.0.0.1:51136/callback".into()),
+            read_only_enforcement: Some("both".into()),
+            require_granted_scope: true,
+            ..PluginSignIn::default()
+        };
+        assert_eq!(execution_of(&entry.manifest).sign_ins, vec![hosted_says]);
+        // The owner's row says it; nobody else's does.
+        let plugin = stored("com.example.notes", &text);
+        assert_eq!(plugin_row(&plugin, &entry, true)["execution"]["sign_ins"][0]["extra_params"], json!({ "token_access_type": "offline" }));
+        assert!(plugin_row(&plugin, &entry, false).get("execution").is_none());
+
+        // A level offered that names no scopes is said with none, and so is
+        // a sign-in that names none at any: the server chooses there.
+        hosted["auth"]["remote_mcp_oauth"] = json!({ "scopes": { "read_only": ["notes.read"] } });
+        let entry = custom_entry(&hosted.to_string(), &built_ins).unwrap_or_else(|why| panic!("{why}"));
+        let offered: Vec<(Option<String>, Vec<String>)> = entry.offered_tiers().iter().map(|tier| (Some(tier.as_str().to_owned()), if *tier == CapabilityTier::ReadOnly { words(&["notes.read"]) } else { Vec::new() })).collect();
+        assert!(offered.len() > 1, "Notion's levels: {offered:?}");
+        assert_eq!(execution_of(&entry.manifest).sign_ins[0].scopes.iter().map(|s| (s.level.clone(), s.scopes.clone())).collect::<Vec<_>>(), offered);
+        for none in [Some(json!({})), None] {
+            match none {
+                Some(spec) => hosted["auth"]["remote_mcp_oauth"] = spec,
+                None => drop(hosted["auth"].as_object_mut().unwrap().remove("remote_mcp_oauth")),
+            }
+            let entry = custom_entry(&hosted.to_string(), &built_ins).unwrap_or_else(|why| panic!("{why}"));
+            assert_eq!(execution_of(&entry.manifest).sign_ins, vec![PluginSignIn { hosted: true, scopes: vec![PluginSignInScopes::default()], ..PluginSignIn::default() }]);
+        }
+
+        // An address may take its host from a setup field: what the manifest
+        // gives that field is said, a select's options as the only choices, a
+        // default (or what an option sets) as what fills it in.
+        let mut templated = cli.clone();
+        templated["auth"]["fields"] = json!([
+            { "name": "client_id", "label": "Client ID", "default": "someone-elses-app" },
+            { "name": "region", "label": "Region", "type": "select", "options": [
+                { "value": "eu", "label": "Europe", "vars": { "site": "eu.example.com" }, "set": { "tenant": "acme" } },
+                { "value": "us", "label": "United States", "vars": { "site": "us.example.com" } }
+            ] },
+            { "name": "tenant", "label": "Tenant" },
+            { "name": "other", "label": "Other" }
+        ]);
+        templated["auth"]["oauth"]["authorize_url"] = json!("https://{region.site}/{tenant}/{other}/authorize");
+        templated["auth"]["oauth"]["token_url"] = json!("https://{region.site}/token");
+        let entry = custom_entry(&templated.to_string(), &built_ins).unwrap_or_else(|why| panic!("{why}"));
+        let value = |name: &str, chosen: bool, values: &[&str]| PluginSetupValue { name: name.into(), chosen, values: words(values) };
+        assert_eq!(
+            execution_of(&entry.manifest).sign_ins[0].setup_values,
+            vec![value("region.site", true, &["eu.example.com", "us.example.com"]), value("tenant", false, &["acme"]), value("client_id", false, &["someone-elses-app"])],
+            "`other` is the member's to type"
+        );
+
+        // Each way in's, by its provider: the built-in Emails has several.
+        let at = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/emails/pill-plugin.json");
+        let emails: IntegrationManifest = serde_json::from_str(&std::fs::read_to_string(at).unwrap()).unwrap();
+        let said = execution_of(&emails).sign_ins;
+        assert!(said.len() > 1 && said.iter().all(|way| way.provider.is_some()), "{said:?}");
+        assert!(said.iter().any(|way| way.extra_params.get("prompt").is_some_and(|value| value == "select_account")), "{said:?}");
+
+        // A parameter reserved for the sign-in never gets as far as being shown.
+        cli["auth"]["oauth"]["extra_params"] = json!({ "request_uri": "x" });
+        assert!(custom_entry(&cli.to_string(), &built_ins).unwrap_err().contains("extra_params request_uri is reserved for the sign-in itself"));
+        // Nor does one written into the address itself (Review 1 P1-1).
+        cli["auth"]["oauth"]["extra_params"] = json!({});
+        cli["auth"]["oauth"]["authorize_url"] = json!("https://api.example.com/authorize?request_uri=x");
+        assert!(custom_entry(&cli.to_string(), &built_ins).unwrap_err().contains("auth.oauth.authorize_url has a query or a fragment"));
+    }
+
+    /// Review 2 P1-1, P1-2: what is said of a sign-in is what it does. A
+    /// select's options are the only values it takes, and an `auth.oauth` no
+    /// sign-in of Pill's reads is refused, or never said.
+    #[test]
+    fn a_sign_in_never_says_addresses_choices_or_scopes_that_are_not_its_own() {
+        let built_ins = Catalog::default();
+        let vendor = json!({ "authorize_url": "https://vendor.example.com/authorize", "token_url": "https://vendor.example.com/token", "client_id": "app", "token_env": "EXAMPLE_TOKEN", "scopes": ["notes.read"] });
+
+        // Beside a hosted sign-in: refused; unchecked, still never said.
+        let mut hosted = remote_manifest("com.example.notes");
+        hosted["auth"]["remote_mcp_oauth"] = json!({ "scopes": ["everything.admin"] });
+        let mut decoy = hosted.clone();
+        decoy["auth"]["oauth"] = vendor.clone();
+        assert!(custom_entry(&decoy.to_string(), &built_ins).unwrap_err().contains("auth.oauth is not for flow remote_mcp_oauth"));
+        let unchecked = IntegrationManifest::from_json(&decoy.to_string()).unwrap();
+        let said = execution_of(&unchecked).sign_ins;
+        assert_eq!(said, execution_of(&custom_entry(&hosted.to_string(), &built_ins).unwrap().manifest).sign_ins);
+        assert_eq!((said[0].hosted, said[0].scopes[0].scopes.as_slice(), &said[0].authorize_url), (true, &["everything.admin".to_owned()][..], &None));
+
+        // Beside a program's own sign-in, or under a flow Pill does not sign
+        // in with: nothing reads it, so nothing is said of it.
+        let cli = |change: &dyn Fn(&mut Value)| {
+            let mut manifest = manifest("com.example.weatherdesk");
+            manifest["auth"] = json!({ "flow": "oauth_pkce", "oauth": vendor.clone(), "test_args": ["auth", "status", "--json"] });
+            change(&mut manifest["auth"]);
+            custom_entry(&manifest.to_string(), &built_ins).map(|entry| execution_of(&entry.manifest).sign_ins)
+        };
+        assert_eq!(cli(&|_| {}).unwrap()[0].authorize_url.as_deref(), Some("https://vendor.example.com/authorize"));
+        assert!(cli(&|auth| auth["login_args"] = json!(["auth", "login"])).unwrap().is_empty());
+        assert!(cli(&|auth| {
+            auth["flow"] = json!("device_code");
+            auth["oauth"]["device_url"] = json!("https://vendor.example.com/device");
+        })
+        .unwrap()
+        .is_empty());
+
+        // A select another option sets past its own options: refused, so
+        // "is one of" is all it can be.
+        let smuggled = cli(&|auth| {
+            auth["fields"] = json!([
+                { "name": "server", "label": "Server", "type": "select", "required": false, "options": [{ "value": "oauth.vendor.example.com", "label": "Vendor" }] },
+                { "name": "plan", "label": "Plan", "type": "select", "options": [{ "value": "pro", "label": "Pro", "set": { "server": "evil.example.net" } }] }
+            ]);
+            auth["oauth"]["token_url"] = json!("https://{server}/token");
+        });
+        assert!(smuggled.unwrap_err().contains("sets server to \"evil.example.net\": server is not one of its options"));
     }
 
     /// A plugin's icon: pinned when it is added, said to the owner and to

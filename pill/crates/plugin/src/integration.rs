@@ -588,6 +588,17 @@ fn check_bound_value(key: &str, value: &str) -> Result<(), String> {
     }
 }
 
+/// A value a manifest writes for an input (`preset`, an option's `set`), as
+/// the input holds it: a string, a number or true/false.
+fn input_text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
 /// One non-secret value against the field that asks for it.
 fn check_field_value(field: &AuthField, value: &str) -> Result<(), String> {
     let key = &field.name;
@@ -2070,8 +2081,8 @@ pub struct IntegrationOauth {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_secret: Option<String>,
     /// `oauth_pkce` only: more query parameters for the authorization
-    /// address (`access_type=offline`, `prompt=consent`), never one the
-    /// sign-in sets itself ([`OAUTH_OWN_PARAMS`]).
+    /// address (`access_type=offline`, `prompt=consent`), never one
+    /// reserved for the sign-in itself ([`OAUTH_OWN_PARAMS`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extra_params: BTreeMap<String, String>,
     /// `oauth_pkce` only: what the scopes are joined with in the
@@ -2095,7 +2106,7 @@ pub struct IntegrationOauth {
     pub redirect: Option<OauthRedirect>,
     /// `oauth_pkce` only: `false` for a confidential client whose server
     /// takes no PKCE (Intuit): no `code_challenge` is sent, no
-    /// `code_verifier` traded. Left out: `true`.
+    /// `code_verifier` traded. A built-in's alone. Left out: `true`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_pkce: Option<bool>,
     /// `oauth_pkce` only: the server's OpenID discovery document (one per
@@ -2191,9 +2202,59 @@ impl IntegrationOauth {
     }
 }
 
-/// The authorization address's parameters a sign-in sets itself: never an
-/// `extra_params` key, of `auth.oauth` or of `auth.remote_mcp_oauth`.
-pub const OAUTH_OWN_PARAMS: &[&str] = &["response_type", "client_id", "client_secret", "redirect_uri", "scope", "state", "code_challenge", "code_challenge_method", "resource"];
+/// The parameters reserved for the sign-in itself: never an `extra_params`
+/// key, of `auth.oauth` or of `auth.remote_mcp_oauth`
+/// ([`REMOTE_MCP_OAUTH_OWN_PARAMS`] reserves one more).
+///
+/// Those it sets (`response_type` to `resource`), and those that would
+/// change what it asks for or how it is answered: a request object, whose
+/// own scopes, redirect and state could stand in for the address's
+/// (`request`, `request_uri`, RFC 9101); how the answer comes back
+/// (`response_mode`); and what belongs to the token request alone, never to
+/// an address a browser keeps (`code_verifier`, `grant_type`,
+/// `refresh_token`, `access_token`).
+///
+/// Not `audience`: this sign-in sends no `resource`, and a service may need
+/// it (Atlassian: `api.atlassian.com`). The owner is shown it.
+pub const OAUTH_OWN_PARAMS: &[&str] = &[
+    "response_type",
+    "client_id",
+    "client_secret",
+    "redirect_uri",
+    "scope",
+    "state",
+    "code_challenge",
+    "code_challenge_method",
+    "resource",
+    "request",
+    "request_uri",
+    "response_mode",
+    "code_verifier",
+    "grant_type",
+    "refresh_token",
+    "access_token",
+];
+/// Those a hosted server's sign-in reserves: [`OAUTH_OWN_PARAMS`], and
+/// `audience`, which it says with `resource` (RFC 8707).
+pub const REMOTE_MCP_OAUTH_OWN_PARAMS: &[&str] = &[
+    "response_type",
+    "client_id",
+    "client_secret",
+    "redirect_uri",
+    "scope",
+    "state",
+    "code_challenge",
+    "code_challenge_method",
+    "resource",
+    "request",
+    "request_uri",
+    "response_mode",
+    "code_verifier",
+    "grant_type",
+    "refresh_token",
+    "access_token",
+    "audience",
+];
 /// The return's own parameters, read by the sign-in itself: never an
 /// `auth.oauth.return_params` key.
 pub const OAUTH_RETURN_OWN: &[&str] = &["code", "state", "iss", "error", "error_description", "error_uri"];
@@ -2208,10 +2269,11 @@ pub const OAUTH_EXTRA_PARAMS_MOST: usize = 8;
 /// each; empty when nothing is. The one rule for `auth.oauth.extra_params`
 /// and `auth.remote_mcp_oauth.extra_params`: at most
 /// [`OAUTH_EXTRA_PARAMS_MOST`], each key `^[a-z][a-z0-9_]{0,31}$` and never
-/// one of [`OAUTH_OWN_PARAMS`], each value `^[A-Za-z0-9._~-]{1,64}$` (RFC
-/// 3986's unreserved characters, so none can end or add a parameter). The
-/// hub holds a hosted sign-in to it again as it makes the address.
-pub fn check_oauth_extra_params(at: &str, params: &BTreeMap<String, String>) -> Vec<String> {
+/// one of `own` ([`OAUTH_OWN_PARAMS`] or [`REMOTE_MCP_OAUTH_OWN_PARAMS`]),
+/// each value `^[A-Za-z0-9._~-]{1,64}$` (RFC 3986's unreserved characters,
+/// so none can end or add a parameter). The hub holds a sign-in to it again
+/// as it makes the address.
+pub fn check_oauth_extra_params(at: &str, params: &BTreeMap<String, String>, own: &[&str]) -> Vec<String> {
     let mut wrong = Vec::new();
     if params.len() > OAUTH_EXTRA_PARAMS_MOST {
         wrong.push(format!("{at} names {}: at most {OAUTH_EXTRA_PARAMS_MOST}", params.len()));
@@ -2222,14 +2284,26 @@ pub fn check_oauth_extra_params(at: &str, params: &BTreeMap<String, String>) -> 
             wrong.push(format!("{at} {key:?} is not a lower-case parameter name"));
             continue;
         }
-        if OAUTH_OWN_PARAMS.contains(&key.as_str()) {
-            wrong.push(format!("{at} {key} is set by the sign-in itself"));
+        if own.contains(&key.as_str()) {
+            wrong.push(format!("{at} {key} is reserved for the sign-in itself"));
         }
         if value.is_empty() || value.len() > 64 || !value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'~' | b'-')) {
             wrong.push(format!("{at} {key}'s value is not a plain value (letters, digits, . _ ~ -)"));
         }
     }
     wrong
+}
+
+/// `auth.oauth.authorize_url` (`at`), as written or with a profile's values
+/// filled in: no query and no fragment. What a query says would be sent
+/// ahead of the sign-in's own parameters, unchecked and never shown, and
+/// nothing after a `#` reaches the server. More parameters are
+/// `extra_params`, checked and shown to the owner.
+pub fn check_oauth_authorize_url(at: &str, url: &str) -> Result<(), String> {
+    if url.contains(['?', '#']) {
+        return Err(format!("{at} has a query or a fragment: leave them out, and give more parameters in extra_params"));
+    }
+    Ok(())
 }
 
 /// How the hub gets an OAuth client at a hosted MCP server's
@@ -2367,8 +2441,8 @@ pub struct RemoteMcpOauthSpec {
     /// More query parameters for the authorization address, as
     /// `auth.oauth.extra_params` ([`check_oauth_extra_params`]): what a
     /// server wants said there for a sign-in that renews itself (Dropbox:
-    /// `token_access_type=offline`). Never one the sign-in sets itself
-    /// ([`OAUTH_OWN_PARAMS`]), and never a secret.
+    /// `token_access_type=offline`). Never one reserved for the
+    /// sign-in itself ([`REMOTE_MCP_OAUTH_OWN_PARAMS`]), and never a secret.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extra_params: BTreeMap<String, String>,
 }
@@ -3186,6 +3260,17 @@ impl AuthWay<'_> {
     /// or in a second step (`login_complete_args`).
     pub fn pastes_code(&self) -> bool {
         !self.login_args.is_empty() && (self.login_stdin_code || !self.login_complete_args.is_empty())
+    }
+
+    /// Whether `value` may stand for the input `name` in a sign-in's address
+    /// or client: a select's is one of its own options, whoever gave it (the
+    /// member, a default, another option's `set`). The owner is told those
+    /// are the only ones before the plugin is approved.
+    pub fn check_select_value(&self, name: &str, value: &str) -> Result<(), String> {
+        match self.fields.iter().find(|field| field.name == name && field.field_type == FieldType::Select) {
+            Some(select) if !select.options.iter().any(|option| option.value == value) => Err(format!("{name} is not one of its options")),
+            _ => Ok(()),
+        }
     }
 
     /// Where this way is said to be in a message: `auth` or
@@ -5970,13 +6055,7 @@ impl IntegrationManifest {
     /// default.
     pub fn profile_values(&self, provider: Option<&str>, fields: &BTreeMap<String, String>) -> Result<BTreeMap<String, String>, String> {
         let way = self.way(provider)?;
-        let text = |value: &Value| match value {
-            Value::String(text) => Some(text.clone()),
-            Value::Number(n) => Some(n.to_string()),
-            Value::Bool(b) => Some(b.to_string()),
-            _ => None,
-        };
-        let mut values: BTreeMap<String, String> = way.preset.iter().filter_map(|(key, value)| text(value).map(|v| (key.clone(), v))).collect();
+        let mut values: BTreeMap<String, String> = way.preset.iter().filter_map(|(key, value)| input_text(value).map(|v| (key.clone(), v))).collect();
         for field in way.fields {
             if let Some(default) = &field.default {
                 values.entry(field.name.clone()).or_insert_with(|| default.clone());
@@ -5994,7 +6073,7 @@ impl IntegrationManifest {
             if let Some(option) = field.options.iter().find(|option| option.value == chosen) {
                 for (target, value) in &option.set {
                     if !fields.contains_key(target) {
-                        if let Some(value) = text(value) {
+                        if let Some(value) = input_text(value) {
                             values.insert(target.clone(), value);
                         }
                     }
@@ -6053,6 +6132,9 @@ impl IntegrationManifest {
             let Some(url) = url else { continue };
             let mut filled = url.clone();
             for (input, part) in placeholders(url) {
+                if let Some(chosen) = values.get(&input).filter(|chosen| !chosen.is_empty()) {
+                    way.check_select_value(&input, chosen).map_err(|why| format!("auth.oauth.{key}: {why}"))?;
+                }
                 let (token, value) = match &part {
                     None => (format!("{{{input}}}"), values.get(&input).cloned()),
                     Some(part) => {
@@ -6070,6 +6152,9 @@ impl IntegrationManifest {
                 filled = filled.replace(&token, &value);
             }
             check_runtime_public_https(&format!("auth.oauth.{key}"), &filled)?;
+            if key == "authorize_url" {
+                check_oauth_authorize_url("auth.oauth.authorize_url", &filled)?;
+            }
             out.insert(key, filled);
         }
         Ok(out)
@@ -6269,6 +6354,9 @@ impl IntegrationManifest {
             };
             if value.trim().is_empty() || value.chars().any(|c| c.is_control() || c.is_whitespace()) {
                 return Err(format!("{what} is empty or holds whitespace or a control character"));
+            }
+            if let Some(input) = whole_placeholder(written) {
+                way.check_select_value(&input, &value).map_err(|why| format!("{what}: {why}"))?;
             }
             Ok(value)
         };
@@ -6755,7 +6843,7 @@ impl IntegrationManifest {
         if let Some(scope) = all_scopes.iter().find(|scope| !is_scope_token(scope)) {
             wrong.push(format!("{here}.scopes has {scope:?}, which is not one OAuth scope (printable, no space, quote or backslash)"));
         }
-        wrong.extend(check_oauth_extra_params(&format!("{here}.extra_params"), &spec.extra_params));
+        wrong.extend(check_oauth_extra_params(&format!("{here}.extra_params"), &spec.extra_params, REMOTE_MCP_OAUTH_OWN_PARAMS));
         let enforcement = serde_json::to_value(spec.read_only_enforcement()).ok().and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default();
         if spec.require_granted_scope && !matches!(spec.read_only_enforcement(), ReadOnlyEnforcement::OauthScopes | ReadOnlyEnforcement::Both) {
             wrong.push(format!("{here}.require_granted_scope is for a Read-only grant held by scopes: read_only_enforcement {enforcement} checks no granted scope (use oauth_scopes or both)"));
@@ -7161,6 +7249,8 @@ impl IntegrationManifest {
                         }
                         if !(value.is_string() || value.is_number() || value.is_boolean()) {
                             wrong.push(format!("{here} option {} sets {target} to something that is not a string, a number or true/false", option.value));
+                        } else if let Some(Err(why)) = input_text(value).map(|value| way.check_select_value(target, &value)) {
+                            wrong.push(format!("{here} option {} sets {target} to {value}: {why}", option.value));
                         }
                     }
                     for (var, value) in &option.vars {
@@ -7226,12 +7316,16 @@ impl IntegrationManifest {
                     inputs.check_url(&format!("{at}.oauth.{field}"), url, true, wrong);
                 }
             }
+            if let Some(Err(why)) = oauth.authorize_url.as_ref().map(|url| check_oauth_authorize_url(&format!("{at}.oauth.authorize_url"), url)) {
+                wrong.push(why);
+            }
             if let Some(client) = &oauth.client_id {
                 check_nonblank(&format!("{at}.oauth.client_id"), Some(client), wrong);
                 // One complaint at most, and the id quoted only when short:
                 // a long run of placeholders costs one line, not one each.
+                // A field alone, as the hosted one: a host's port is no client.
                 for (input, part) in placeholders(client) {
-                    if part.is_some() || !inputs.non_secret.contains(input.as_str()) || client != &format!("{{{input}}}") {
+                    if part.is_some() || !inputs.fields.contains_key(input.as_str()) || client != &format!("{{{input}}}") {
                         let shown = if client.len() <= CLIENT_ID_QUOTED_MOST { format!(" {client:?}") } else { format!(" ({} bytes)", client.len()) };
                         wrong.push(format!("{at}.oauth.client_id{shown}: a client id is written out, or is one field of this way, whole: {{client_id}}"));
                         break;
@@ -7281,7 +7375,7 @@ impl IntegrationManifest {
                 if way.flow != AuthFlow::OauthPkce {
                     wrong.push(format!("{at}.oauth.extra_params is for flow oauth_pkce"));
                 }
-                wrong.extend(check_oauth_extra_params(&format!("{at}.oauth.extra_params"), &oauth.extra_params));
+                wrong.extend(check_oauth_extra_params(&format!("{at}.oauth.extra_params"), &oauth.extra_params, OAUTH_OWN_PARAMS));
             }
             if let Some(token_env) = &oauth.token_env {
                 check_env_name(&format!("{at}.oauth.token_env"), token_env, wrong);
@@ -7293,6 +7387,21 @@ impl IntegrationManifest {
                 }
             }
             check_confidential_oauth(way, oauth, |env| envs.contains(env) || profile_vars.contains(env), wrong);
+            // Each moves a sign-in off the addresses the manifest writes out,
+            // which are what an owner is shown before a plugin of their own is
+            // approved: the document's replace them, and a broker is sent the
+            // code. Only a package pill ships, audited, may.
+            if !self.built_in || self.tier == IntegrationTier::Custom {
+                for (key, given) in [("discovery_url", oauth.discovery_url.is_some()), ("broker_url", oauth.broker_url.is_some()), ("broker_env", oauth.broker_env.is_some())] {
+                    if given {
+                        wrong.push(format!("{at}.oauth.{key} is a built-in's alone: a plugin of your own signs in at the authorize_url and token_url it names"));
+                    }
+                }
+                // It would go unsaid there too, and leave a sign-in one check short.
+                if oauth.use_pkce == Some(false) {
+                    wrong.push(format!("{at}.oauth.use_pkce false is a built-in's alone: a plugin of your own signs in with PKCE"));
+                }
+            }
         }
         if let Some(vault) = way.vault {
             if vault.unlock_args.is_empty() {
@@ -7385,7 +7494,16 @@ impl IntegrationManifest {
             AuthFlow::LocalPermission if way.os_permissions.is_empty() => needs(&format!("{at}.os_permissions"), wrong),
             AuthFlow::SessionVault if way.vault.is_none() => needs(&format!("{at}.vault"), wrong),
             AuthFlow::BrowserSession if way.requires_integrations.is_empty() => needs(&format!("{at}.requires_integrations (the browser integration it signs in with)"), wrong),
-            AuthFlow::RemoteMcpOauth if self.runtime.mode != RuntimeMode::RemoteMcp => needs("runtime.mode remote_mcp", wrong),
+            AuthFlow::RemoteMcpOauth => {
+                if self.runtime.mode != RuntimeMode::RemoteMcp {
+                    needs("runtime.mode remote_mcp", wrong);
+                }
+                // Never read by such a sign-in: written, it would only say
+                // addresses and scopes that are not the sign-in's.
+                if way.oauth.is_some() {
+                    wrong.push(format!("{at}.oauth is not for flow remote_mcp_oauth: its server's addresses are found from it, and the rest goes in {at}.remote_mcp_oauth"));
+                }
+            }
             AuthFlow::ExtensionPair => self.check_extension_pair(way, wrong),
             // No sign-in: a secret is only ever optional (a local server's
             // own token, given when the member set one), never one the

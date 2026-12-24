@@ -392,11 +392,53 @@ html[data-u-at="phone"] .um-int-add-out > .us-sec + .us-sec {
   overflow-wrap: anywhere;
   word-break: break-all;
 }
+/* Scopes are words: each whole, a clear gap between them. */
+.um-int-runs-w {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 12px;
+}
+/* An address or a scope breaks after a slash (its <wbr>s), inside a piece only where that is wider than the column. */
+:is(.um-int-runs-sec, .um-int-runs-cf) .um-int-runs-u {
+  word-break: normal;
+}
+/* What the lines under it belong to: closer to them than to the lines before. */
+.um-int-runs-k {
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+}
+.um-int-runs-l:not(:first-child):has(> .um-int-runs-k) {
+  margin-top: 8px;
+}
 .um-int-runs-cf {
   margin-top: 12px;
 }
 .um-int-runs-cf .u-facts {
   --u-facts-k: 120px;
+}
+/* Approve's confirm can be taller than its window: what is still below fades out above the buttons, so a list cut
+   between two lines never reads as all of it. Over the last 32px of the way the fade shrinks with what is left, so one
+   that is at its end, fits, or is a few pixels too long keeps its last line sharp: the fade is then shorter than the
+   room under it, as it is with no scroll timelines or no motion. */
+@property --um-cf-more {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 24px;
+}
+@keyframes um-cf-more {
+  0% {
+    --um-cf-more: 56px;
+  }
+  100% {
+    --um-cf-more: 24px;
+  }
+}
+.u-confirm.u-sheet-in > .u-sheet-b:has(> .um-int-runs-cf) {
+  padding-bottom: 32px;
+  mask-image: linear-gradient(to bottom, black calc(100% - var(--um-cf-more)), transparent);
+  animation: um-cf-more linear both;
+  animation-timeline: scroll(self block);
+  animation-range: calc(100% - 32px) 100%;
 }
 
 /* ── a code the member carries to another screen ──────────────────────────────────────────────────────────── */

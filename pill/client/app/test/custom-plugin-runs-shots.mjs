@@ -5,7 +5,8 @@
 // off as its owner turns it, Allow's confirm to turn it on again, on while its machine cannot hold a call from elsewhere
 // (g-host-on-shut-cannot: the caption says why, the switch can still be turned off), and off with the gate shut either
 // way. Then a plugin kept to its machine (an MCP server, `local_host_only`: on, its "not sandboxed" fact, and its
-// machine gone, m4) and a hosted one (`remote_mcp`: "Hosted server, all machines", no switch, r1). For the UI quality
+// machine gone, m4), plugins in test whose browser sign-ins are the ones to look at (`i-`: hosted, two ways in, an address
+// with a setup choice in it, the longest a manifest may write), each page and Approve's confirm, and a hosted one (`remote_mcp`: "Hosted server, all machines", no switch, r1). For the UI quality
 // gate's screenshot pack: desktop (1440x900, a mouse), tablet (834x1194, a finger) and phone (390x844, a finger), in
 // Ink and Paper, each `plugin-<state>-<viewport>-<theme>.png` in one folder (by default test/shots-out/26009, beside
 // integrations-proxy-default-shots.mjs's). Not a test: it says what it could not reach and goes on.
@@ -61,6 +62,15 @@ const EXECUTION = {
   seed_files: ["config/settings.json"],
   extra_envs: ["EXAMPLE_CACHE_DIR", "EXAMPLE_CONFIG_DIR"],
   secret_envs: ["EXAMPLE_TOKEN"],
+  sign_ins: [
+    {
+      authorize_url: "https://accounts.example.com/oauth2/authorize",
+      token_url: "https://api.example.com/oauth2/token",
+      extra_params: { access_type: "offline", prompt: "consent" },
+      scopes: [{ level: "read_only", scopes: ["deploys.read"] }, { level: "standard", scopes: ["deploys.read", "deploys.write"] }, { level: "admin", scopes: [] }],
+      client_id: "{client_id}",
+    },
+  ],
 };
 
 /** The approved plugin: open to other machines by default (#26009), so the switch starts on. */
@@ -73,7 +83,80 @@ const GONEDESK = "com.example.gonedesk";
 const RELAYDOCS = "com.example.relaydocs";
 const GONE_NODE = "nod_01GONE0000000000000000000";
 const LOCAL_MCP = { mode: "stdio_mcp", command: "dia-tools-mcp", args: ["serve"], env_overrides: {}, proxy_allowed: true, local_host_only: true, network_hosts: [], install: { strategy: "system_binary", downloads: [], constraints: [] }, triggers: [], setup: [], seed_files: [], extra_envs: [], secret_envs: [] };
-const HOSTED_MCP = { mode: "remote_mcp", remote_mcp_url: "https://mcp.relaydocs.example/mcp", args: [], env_overrides: {}, proxy_allowed: true, local_host_only: false, network_hosts: [], install: { strategy: "remote_mcp", downloads: [], constraints: [] }, triggers: [], setup: [], seed_files: [], extra_envs: [], secret_envs: [] };
+const HOSTED_MCP = { mode: "remote_mcp", remote_mcp_url: "https://mcp.relaydocs.example/mcp", args: [], env_overrides: {}, proxy_allowed: true, local_host_only: false, network_hosts: [], install: { strategy: "remote_mcp", downloads: [], constraints: [] }, triggers: [], setup: [], seed_files: [], extra_envs: [], secret_envs: [], sign_ins: [{ hosted: true, extra_params: { token_access_type: "offline" }, scopes: [{ level: "read_only", scopes: ["account_info.read", "file_requests.read", "files.content.read", "files.metadata.read", "sharing.read"] }, { level: "standard", scopes: ["account_info.read", "file_requests.read", "file_requests.write", "files.content.read", "files.content.write", "files.metadata.read", "files.metadata.write", "sharing.read", "sharing.write"] }], registration: "dcr", redirect_uri: "http://127.0.0.1:51136/callback", read_only_enforcement: "both", require_granted_scope: true, token_audiences: ["https://identity.relaydocs.example/resources"] }] };
+
+/**
+ * Plugins in test whose sign-ins are the ones to look at before Approve (waves/active #59788, M4): a hosted server's, two
+ * ways in (shaped as the built-in Emails' are), an address whose host is a setup choice, and the longest a manifest may
+ * be: 8 parameters of 32-character names and 64-character values.
+ */
+const RELAYNOTES = "com.example.relaynotes";
+const MAILROOM = "com.example.mailroom";
+const REGIONDESK = "com.example.regiondesk";
+const LONGFORM = "com.example.longform";
+const graph = (...names) => names.map((n) => (n === "offline_access" ? n : `https://graph.microsoft.com/${n}`));
+const cliWith = (command, sign_ins) => ({ ...EXECUTION, command, setup: [{ step: "test", args: ["auth", "status", "--json"] }], triggers: [], seed_files: [], extra_envs: ["EXAMPLE_CONFIG_DIR"], sign_ins });
+const IN_TEST = [
+  [RELAYNOTES, "Relay Notes", "Team notes, for agents.", "mcp", { ...HOSTED_MCP, remote_mcp_url: "https://mcp.relaynotes.example/mcp", sign_ins: [{ ...HOSTED_MCP.sign_ins[0], scopes: [...HOSTED_MCP.sign_ins[0].scopes, { level: "admin", scopes: [] }] }] }],
+  [
+    MAILROOM,
+    "Mailroom",
+    "Mail in Gmail and Outlook, for agents.",
+    "cli",
+    cliWith("mailroom", [
+      {
+        provider: "google_oauth",
+        authorize_url: "https://accounts.google.com/o/oauth2/v2/auth",
+        token_url: "https://oauth2.googleapis.com/token",
+        extra_params: { access_type: "offline", prompt: "consent" },
+        scopes: [{ level: "read_only", scopes: ["https://www.googleapis.com/auth/gmail.readonly"] }, { level: "standard", scopes: ["https://www.googleapis.com/auth/gmail.modify", "https://www.googleapis.com/auth/gmail.send"] }],
+        client_id: "{client_id}",
+      },
+      {
+        provider: "outlook_oauth",
+        authorize_url: "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+        token_url: "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+        extra_params: { prompt: "select_account" },
+        scopes: [{ level: "read_only", scopes: graph("Mail.Read", "offline_access") }, { level: "standard", scopes: graph("Mail.ReadWrite", "Mail.Send", "offline_access") }],
+        client_id: "{client_id}",
+      },
+    ]),
+  ],
+  [
+    REGIONDESK,
+    "Regiondesk",
+    "Chats in your region, for agents.",
+    "cli",
+    cliWith("regiondesk", [
+      {
+        authorize_url: "https://accounts.{region.domain}/oauth/v2/auth",
+        token_url: "https://accounts.{region.domain}/oauth/v2/token",
+        setup_values: [
+          { name: "region.domain", chosen: true, values: ["regiondesk.example", "regiondesk.eu.example", "regiondesk.in.example", "regiondesk.au.example"] },
+          { name: "client_id", chosen: false, values: ["1000.REGIONDESK"] },
+        ],
+        extra_params: { access_type: "offline" },
+        scopes: [{ scopes: ["chats.read", "messages.read"] }],
+        client_id: "{client_id}",
+      },
+    ]),
+  ],
+  [
+    LONGFORM,
+    "Longform",
+    "The longest sign-in a manifest may write.",
+    "cli",
+    cliWith("longform", [
+      {
+        authorize_url: `https://accounts.longform.example/${"tenant-".repeat(12)}/oauth2/authorize`,
+        token_url: `https://tokens.longform.example/${"tenant-".repeat(12)}/oauth2/token`,
+        extra_params: Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`p${i}_${"parameter_name_".repeat(3)}`.slice(0, 32), `${i}${"Value-0123456789.".repeat(4)}`.slice(0, 64)])),
+        scopes: [{ level: "read_only", scopes: ["read"] }, { level: "standard", scopes: ["read", "write"] }, { level: "admin", scopes: [] }],
+        client_id: "{client_id}",
+      },
+    ]),
+  ],
+];
 
 const STUB = (node) => `(() => {
   const node = ${J(node)};
@@ -88,6 +171,7 @@ const STUB = (node) => `(() => {
     { id: ${J(DIATOOLS)}, name: "Dia Tools", line: "Tabs and pages in Dia, for agents.", cat: "web_media_design", group: "web", aliases: [], type: "mcp", program: "dia-tools-mcp", file: "/Users/sam/dia-tools/pill-plugin.json", node, state: "ok", from: "file", levels: ["read_only", "standard"], level: "standard", manifest_sha256: ${J(HASH)}, execution: localMcp },
     { id: ${J(GONEDESK)}, name: "Gonedesk", line: "Desk notes, for agents.", cat: "web_media_design", group: "web", aliases: [], type: "mcp", program: "gonedesk-mcp", file: "/Users/sam/gonedesk/pill-plugin.json", node: ${J(GONE_NODE)}, state: "ok", from: "file", levels: ["read_only", "standard"], level: "standard", manifest_sha256: ${J(HASH)}, execution: { ...localMcp, command: "gonedesk-mcp" } },
     { id: ${J(RELAYDOCS)}, name: "Relay Docs", line: "Team docs, for agents.", cat: "files_documents", group: "docs_knowledge", aliases: [], type: "mcp", file: "/Users/sam/relay-docs/pill-plugin.json", node, state: "ok", from: "file", levels: ["read_only", "standard"], level: "read_only", manifest_sha256: ${J(HASH)}, execution: hostedMcp },
+    ...${J(IN_TEST)}.map(([id, name, line, type, execution]) => ({ id, name, line, cat: "software_cloud", group: "app_hosting", aliases: [], type, ...(type === "cli" ? { program: execution.command } : {}), file: "/Users/sam/" + (execution.command || "relay-notes") + "/pill-plugin.json", node, state: "test", from: "file", levels: ["read_only", "standard"], level: "standard", manifest_sha256: ${J(HASH)}, execution })),
     { id: "com.example.lost", name: "com.example.lost", line: "", aliases: [], type: "cli", state: "error", error: "no plugin of this id is kept by the hub, only its connection (a plugins file lost or unreadable leaves one): remove it, then add the plugin again", from: "file", levels: [], node },
   ];
   const answers = {
@@ -281,8 +365,55 @@ async function kinds(app, tag, made) {
     // A hosted server has no Runs on section and no switch: the hub calls it for every machine.
     await shot(app, "h-remote-mcp", `!document.querySelector('#plg-host') && !document.querySelector('${HOST}') && !${SWITCH} && ${runs}.includes('Hosted server, all machines')`, tag);
     await scrollTo(app, "#plg-runs");
-    await shot(app, "h-remote-mcp-runs", `${runs}.includes('Hosted server, all machines')`, tag);
+    await shot(app, "h-remote-mcp-runs", `${runs}.includes('Hosted server, all machines') && ${runs}.includes('token_access_type=offline')`, tag);
+    // Its end: past the phone's dock, whose tokens it accepts.
+    if (!(await factAt(app, "Accepts tokens for"))) missed.push(`h-remote-mcp-runs-end-${tag}: no Accepts tokens for`);
+    await shot(app, "h-remote-mcp-runs-end", null, tag);
   } else missed.push(`h-remote-mcp-${tag}: no connection`);
+}
+
+/** The end of a page: the fact named `k` brought to the middle of the screen, clear of the phone's dock. */
+const factAt = (app, k) => app.run(`(() => { const e = [...document.querySelectorAll('.um-int-runs-sec dt')].find((d) => d.textContent === ${J(k)}); e?.scrollIntoView({ block: 'center' }); return !!e; })()`);
+
+/** Each plugin in test, its page's What it runs and Approve's confirm; a long confirm scrolled to its end, its buttons where they were. */
+async function signIns(app, tag) {
+  for (const [id, name, , , execution] of IN_TEST) {
+    const slug = name.toLowerCase().replace(" ", "-");
+    await settings(app, "integrations", "plugins", id);
+    await app.until(`!!document.querySelector('#plg-runs') && document.querySelector('.us-page #us-t')?.textContent.includes(${J(name)})`, 12_000).catch(() => {});
+    if (!(await factAt(app, execution.mode === "remote_mcp" ? "Sign-in parameters" : "Sign-in addresses"))) missed.push(`i-${slug}-${tag}: no sign-in facts`);
+    await scrollTo(app, "#plg-runs");
+    await shot(app, `i-${slug}-runs`, null, tag);
+    await factAt(app, "Scopes");
+    await shot(app, `i-${slug}-scopes`, null, tag);
+    await app.run(`window.scrollTo(0, 0)`);
+    if (!(await press(app, ".us-page", "Approve"))) {
+      missed.push(`i-${slug}-approve-${tag}: no Approve`);
+      continue;
+    }
+    await shot(app, `i-${slug}-approve`, `!!document.querySelector('.u-sheet .um-int-runs-cf')`, tag);
+    // What is still below fades out (--um-cf-more): 56px, shrinking over the last 32px of the way to 24px, where the last
+    // line is sharp.
+    const fade = `(() => { const e = document.querySelector('.u-confirm > .u-sheet-b'); return e ? [getComputedStyle(e).getPropertyValue('--um-cf-more').trim(), e.scrollHeight - e.scrollTop - e.clientHeight] : null; })()`;
+    const faded = async (where) => {
+      const [px, left] = (await app.run(fade)) ?? [];
+      if (!(Math.abs(parseFloat(px) - (24 + Math.min(32, Math.max(0, left)))) <= 1.5)) missed.push(`i-${slug}-${where}-${tag}: the fade is ${px} with ${left}px still below`);
+    };
+    await faded("approve");
+    // Longer than the screen: the body scrolls under buttons that stay where they are.
+    const at = `(() => { const b = [...document.querySelectorAll('.u-sheet button')].find((b) => b.textContent.trim() === 'Approve')?.getBoundingClientRect(); return b ? [Math.round(b.top), b.bottom <= innerHeight] : null; })()`;
+    const before = await app.run(at);
+    const scrolls = await app.run(`(() => { const b = [...document.querySelectorAll('.u-sheet, .u-sheet *')].find((e) => e.scrollHeight > e.clientHeight + 8 && /auto|scroll/.test(getComputedStyle(e).overflowY)); if (!b) return false; b.scrollTop = b.scrollHeight; return true; })()`);
+    if (scrolls) {
+      await shot(app, `i-${slug}-approve-end`, null, tag);
+      await faded("approve-end");
+    }
+    const after = await app.run(at);
+    if (!before?.[1] || J(before) !== J(after)) missed.push(`i-${slug}-approve-${tag}: the buttons moved or are off the screen (${J(before)} then ${J(after)})`);
+    if (id === LONGFORM && tag.startsWith("phone") && !scrolls) missed.push(`i-${slug}-approve-${tag}: the longest confirm does not scroll`);
+    await press(app, ".u-sheet", "Cancel");
+    await app.until(`!document.querySelector('.u-sheet')`, 5000).catch(() => {});
+  }
 }
 
 const VIEWS = [
@@ -324,6 +455,7 @@ for (const [view, width, height, finger] of VIEWS) {
       await walk(app, `${view}-${mode === "ink" ? "dark" : "light"}`);
       if (conn) await host(app, `${view}-${mode === "ink" ? "dark" : "light"}`, mode, conn).catch((e) => missed.push(`g-host-${view}-${mode}: ${String(e.message ?? e).slice(0, 300)}`));
       else missed.push(`g-host-${view}-${mode}: no connection`);
+      await signIns(app, `${view}-${mode === "ink" ? "dark" : "light"}`).catch((e) => missed.push(`i-${view}-${mode}: ${String(e.message ?? e).slice(0, 300)}`));
       await kinds(app, `${view}-${mode === "ink" ? "dark" : "light"}`, made).catch((e) => missed.push(`h-${view}-${mode}: ${String(e.message ?? e).slice(0, 300)}`));
     }
   } catch (e) {

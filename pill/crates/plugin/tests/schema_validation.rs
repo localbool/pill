@@ -1130,11 +1130,63 @@ fn a_hosted_sign_ins_extra_params_are_plain_and_never_its_own() {
     cases.valid("eight", remote(), with(some(8)));
     cases.refused("nine", remote(), with(some(9)), at, "maxProperties");
     cases.refused("a name in capitals", remote(), with(json!({ "Prompt": "x" })), &format!("{at}/Prompt"), "propertyNames");
-    for own in pill_plugin::integration::OAUTH_OWN_PARAMS {
+    for own in pill_plugin::integration::REMOTE_MCP_OAUTH_OWN_PARAMS {
         cases.refused(own, remote(), with(json!({ *own: "x" })), &format!("{at}/{own}"), "propertyNames");
     }
     cases.refused("a value that adds a parameter", remote(), with(json!({ "prompt": "a&state=x" })), &format!("{at}/prompt"), "pattern");
     cases.refused("a value that is not text", remote(), with(json!({ "prompt": true })), &format!("{at}/prompt"), "type");
+}
+
+/// Each `extra_params` of the schema reserves exactly the names its check
+/// does, and its description says every one of them; so do the guide's.
+#[test]
+fn the_schema_reserves_the_sign_ins_own_parameters_by_name_and_in_words() {
+    use pill_plugin::integration::{OAUTH_OWN_PARAMS, REMOTE_MCP_OAUTH_OWN_PARAMS};
+    let schema = schema();
+    let guide = std::fs::read_to_string(pill_dir().join(GUIDES[0])).unwrap();
+    let rows: Vec<&str> = guide.lines().filter(|line| line.starts_with("| `extra_params` |")).collect();
+    assert_eq!(rows.len(), 2, "one for each sign-in");
+    for (def, own, row) in [("integration_oauth", OAUTH_OWN_PARAMS, rows[0]), ("remote_mcp_oauth_spec", REMOTE_MCP_OAUTH_OWN_PARAMS, rows[1])] {
+        let params = &schema["$defs"][def]["properties"]["extra_params"];
+        let reserved: Vec<&str> = params["propertyNames"]["not"]["enum"].as_array().unwrap().iter().map(|name| name.as_str().unwrap()).collect();
+        assert_eq!(reserved, own, "{def}");
+        let said = params["description"].as_str().unwrap();
+        for name in own {
+            assert!(said.contains(&format!("`{name}`")) && row.contains(&format!("`{name}`")), "{def} does not say {name}");
+        }
+    }
+}
+
+/// A hosted sign-in never reads `auth.oauth`, so it takes none.
+#[test]
+fn a_hosted_sign_in_takes_no_oauth_block() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    let block = json!({ "authorize_url": "https://vendor.example.com/authorize", "token_url": "https://vendor.example.com/token", "client_id": "app" });
+    cases.refused("an oauth block beside a hosted sign-in", remote(), |m| m["auth"]["oauth"] = block.clone(), "/auth/oauth", "false");
+}
+
+/// `auth.oauth.authorize_url` takes no query and no fragment, and
+/// `audience` is a parameter of that sign-in's; the other addresses, and
+/// every other templated link, are as they were.
+#[test]
+fn a_sign_in_address_has_no_query_and_no_fragment() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    let with = |key: &'static str, value: Value| {
+        move |m: &mut Value| {
+            m["auth"] = json!({ "flow": "oauth_pkce", "oauth": { "authorize_url": "https://example.com/authorize", "token_url": "https://example.com/token", "client_id": "pill" } });
+            m["auth"]["oauth"][key] = value.clone();
+        }
+    };
+    for smuggled in ["?x=1", "?", "#", "?request_uri=https%3A%2F%2Fevil.example%2Fro", "?response_mode=fragment", "?client_id=EVIL#"] {
+        cases.refused(smuggled, template(), with("authorize_url", json!(format!("https://example.com/authorize{smuggled}"))), "/auth/oauth/authorize_url", "pattern");
+    }
+    cases.valid("a token address with a query", template(), with("token_url", json!("https://example.com/token?tenant=t1")));
+    cases.valid("an audience", template(), with("extra_params", json!({ "audience": "api.atlassian.com" })));
+    for own in pill_plugin::integration::OAUTH_OWN_PARAMS {
+        cases.refused(own, template(), with("extra_params", json!({ *own: "x" })), &format!("/auth/oauth/extra_params/{own}"), "propertyNames");
+    }
 }
 
 #[test]
@@ -1462,16 +1514,40 @@ fn setup_flows_say_what_they_need() {
     let pkce = json!({ "authorize_url": "https://example.com/authorize", "token_url": "https://example.com/token", "client_id": "pill" });
     cases.valid("OAuth with PKCE", template(), |m| m["auth"] = oauth("oauth_pkce", pkce.clone()));
     cases.refused("PKCE with no client id", template(), |m| m["auth"] = oauth("oauth_pkce", json!({ "authorize_url": "https://example.com/authorize", "token_url": "https://example.com/token" })), "/auth/oauth", "required");
-    // Its client kept by a broker, its addresses in a discovery document.
-    let brokered = json!({ "discovery_url": "https://example.com/.well-known/openid_configuration", "token_url": "https://example.com/token", "broker_url": "https://broker.example.com/x", "redirect_uri": "https://broker.example.com/x/back", "use_pkce": false, "token_env": "EXAMPLE_ACCESS_TOKEN", "return_params": { "realmId": { "env": "EXAMPLE_REALM", "pattern": "[0-9]+" } } });
-    let without = |key: &str| {
-        let mut oauth = brokered.clone();
-        oauth.as_object_mut().unwrap().remove(key);
+    // Its client kept by a broker, its addresses in a discovery document: a
+    // built-in's alone.
+    let shipped = read_json(&pill_dir().join("plugins/integrations/quickbooks/pill-plugin.json"));
+    cases.valid("a client kept by a broker", shipped.clone(), |_| {});
+    cases.refused("a broker with no redirect of its own", shipped.clone(), |m| remove_at(m, "/auth/oauth/redirect_uri"), "/auth/oauth", "required");
+    cases.refused(
+        "a broker with nowhere to send the browser",
+        shipped,
+        |m| {
+            remove_at(m, "/auth/oauth/discovery_url");
+            remove_at(m, "/auth/oauth/authorize_url");
+        },
+        "/auth/oauth",
+        "required",
+    );
+    let own = |key: &'static str, value: &'static str| {
+        let mut oauth = pkce.clone();
+        oauth[key] = json!(value);
         oauth
     };
-    cases.valid("a client kept by a broker", template(), |m| m["auth"] = oauth("oauth_pkce", brokered.clone()));
-    cases.refused("a broker with no redirect of its own", template(), |m| m["auth"] = oauth("oauth_pkce", without("redirect_uri")), "/auth/oauth", "required");
-    cases.refused("a broker with nowhere to send the browser", template(), |m| m["auth"] = oauth("oauth_pkce", without("discovery_url")), "/auth/oauth", "required");
+    cases.refused("a discovery document of an owner's plugin", template(), |m| m["auth"] = oauth("oauth_pkce", own("discovery_url", "https://example.com/.well-known/openid_configuration")), "/auth/oauth/discovery_url", "false");
+    cases.refused("one in a way of several", template(), |m| m["auth"] = json!({ "providers": [{ "id": "browser", "name": "Browser", "flow": "oauth_pkce", "oauth": own("discovery_url", "https://example.com/.well-known/openid_configuration") }, { "id": "device", "name": "Device", "flow": "device_code", "login_args": ["auth", "login"] }] }), "/auth/providers/0/oauth/discovery_url", "false");
+    cases.refused(
+        "a broker of an owner's plugin",
+        template(),
+        |m| m["auth"] = oauth("oauth_pkce", json!({ "authorize_url": "https://example.com/authorize", "token_url": "https://example.com/token", "broker_url": "https://broker.example.com/x", "redirect_uri": "https://broker.example.com/x/back" })),
+        "/auth/oauth/broker_url",
+        "false",
+    );
+    let pkce_said = |used: bool| {
+        move |m: &mut Value| m["auth"] = json!({ "flow": "oauth_pkce", "secrets": [{ "name": "client_secret", "env": "EXAMPLE_CLIENT_SECRET", "label": "Client secret" }], "oauth": { "authorize_url": "https://example.com/authorize", "token_url": "https://example.com/token", "client_id": "pill", "client_secret": "{client_secret}", "token_env": "EXAMPLE_ACCESS_TOKEN", "use_pkce": used }, "test_args": ["whoami"] })
+    };
+    cases.refused("an owner's plugin that signs in without PKCE", template(), pkce_said(false), "/auth/oauth/use_pkce", "const");
+    cases.valid("one that says it uses it", template(), pkce_said(true));
     cases.refused("OAuth with no token address", template(), |m| m["auth"] = oauth("oauth_pkce", json!({ "authorize_url": "https://example.com/authorize", "client_id": "pill" })), "/auth/oauth", "required");
     cases.refused("a device code with no device address", template(), |m| m["auth"] = oauth("device_code", json!({ "token_url": "https://example.com/token" })), "/auth/oauth", "required");
     cases.valid("a device code by OAuth", template(), |m| m["auth"] = oauth("device_code", json!({ "token_url": "https://example.com/token", "device_url": "https://example.com/device" })));

@@ -436,6 +436,38 @@ export interface PluginRuns {
   extra_envs: string[];
   /** The variables its secrets reach a run in, by name alone (their values never leave the keystore). */
   secret_envs: string[];
+  /** What the manifest sets of each browser sign-in; none from a hub that does not say it. */
+  sign_ins?: PluginSignIn[];
+}
+
+/** What a plugin's manifest sets of one browser sign-in, as written (never a secret); each left out where it is. */
+export interface PluginSignIn {
+  /** The way in it belongs to, where there are several. */
+  provider?: string;
+  /** It signs in to a hosted MCP server, whose addresses are found from it; else at the addresses here. */
+  hosted: boolean;
+  /** The page the browser opens; may name setup fields in braces (`setup_values`). None for a hosted server. */
+  authorize_url?: string;
+  /** Where the code, and the client's secret where it has one, are sent for the tokens. */
+  token_url?: string;
+  /** What the manifest gives each setup field named above: the only choices (`chosen`), or what fills it in. */
+  setup_values: { name: string; chosen: boolean; values: string[] }[];
+  /** Added to the address the sign-in opens. */
+  extra_params: Record<string, string>;
+  /** The scopes asked for: one entry for every level (no `level`), or one a level; of none, the server's default, or whatever a hosted one lists. */
+  scopes: { level?: string; scopes: string[] }[];
+  /** How a hosted server's client is got: `dcr`, `cimd` or `byo_client`; none: found automatically. */
+  registration?: string;
+  client_id?: string;
+  cimd_url?: string;
+  redirect_uri?: string;
+  /** `none`, `client_secret_post` or `client_secret_basic`. */
+  token_endpoint_auth_method?: string;
+  /** `tool_annotations`, `oauth_scopes` or `both`. */
+  read_only_enforcement?: string;
+  /** Read-only is refused where the server does not say what it granted. */
+  require_granted_scope: boolean;
+  token_audiences: string[];
 }
 
 /** A member's own plugin, as the area lists it. */

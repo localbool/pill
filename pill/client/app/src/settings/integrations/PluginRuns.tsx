@@ -1,8 +1,9 @@
 // Settings → Integrations: what one of the member's own plugins runs (INTEGRATIONS_UNIFIED_SPEC 5.3, 7.3), read from
 // the manifest the hub checked or keeps. In full under Add custom plugin's check and on the plugin's page: its command
-// line, variables, install, triggers, its sign-in and check steps (run outside the limits agents are held to), what
-// each profile adds, the variables its secrets reach it in (names alone), whether other machines may call it and the
-// hosts they reach, and its manifest's hash. Approve's confirm keeps what decides it.
+// line, variables, install, triggers, its sign-in and check steps (run outside the limits agents are held to), what its
+// browser sign-ins set (their addresses, the parameters added, scopes, a hosted server's client), what each profile adds,
+// the variables its secrets reach it in (names alone), whether other machines may call it and the hosts they reach, and
+// its manifest's hash. Approve's confirm keeps what decides it.
 //
 // The words are pure (`runLine`, `installSays`, `everySays`, `setupSays`, `otherMachinesSays`, `runsFacts`) so the
 // tests read them without a page; `PluginRunsSection` lays them out as Facts, each value that is code on a line of its
@@ -14,7 +15,8 @@ import type { JSX } from "@solidjs/web";
 import { Facts } from "../../kit";
 import type { Fact } from "../../kit";
 import { LSection } from "../DetailParts";
-import type { PluginRuns } from "./types";
+import { LEVEL_WORD } from "./catalog";
+import type { PluginRuns, PluginSignIn } from "./types";
 
 /**
  * Text with every C0 or C1 control, every format character (bidi marks, zero-width ones), the line and paragraph
@@ -145,11 +147,124 @@ export const SECRETS_HELP = "Names only. Values stay in the keystore.";
 /** What the hosts' fact says under them. */
 export const NETWORK_HELP = "What a call from another machine may reach, plus the site or server a profile names.";
 
+/** What the sign-in parameters' fact says under them. */
+export const PARAMS_HELP = "Added to the address the sign-in opens.";
+
+/** What the accepted tokens' fact says under them. */
+export const TOKENS_HELP = "Besides the server's own address.";
+
+/** Whether a manifest's value is a setup field (`{client_id}`), whole. */
+const fromField = (v: string): boolean => /^\{[^{}]+\}$/.test(v);
+
+/** A word of the manifest's as a member reads it; one with no words here, as it is written. */
+function wordOf<T>(words: Readonly<Record<string, T>>, k: string): T | string {
+  return Object.hasOwn(words, k) ? words[k]! : visible(k);
+}
+
+/** How a hosted server's client is got, as a member reads it. */
+export const CLIENT_WORDS: Readonly<Record<string, string>> = { dcr: "Registered by Pill with the server", cimd: "Described by a public document", byo_client: "Registered beforehand" };
+
+/** What limits a Read-only grant, as a member reads it, a line each. */
+export const HOLDS_WORDS: Readonly<Record<string, readonly string[]>> = {
+  tool_annotations: ["Only tools the server marks read-only"],
+  oauth_scopes: ["Only the Read-only scopes"],
+  both: ["Only the Read-only scopes", "Only tools the server marks read-only"],
+};
+
+/** How a client proves itself, as a member reads it. */
+export const CLIENT_PROOF_WORDS: Readonly<Record<string, string>> = { none: "No client secret", client_secret_post: "Client secret in the request form", client_secret_basic: "Client secret in the request header" };
+
+/** What is asked for where the manifest names no scopes: a hosted server is asked for those it lists. */
+const unnamed = (hosted: boolean): string => (hosted ? "whatever the server lists" : "server default");
+
+/** How many scopes a sign-in asks for at a level, as the confirm says it: `Read-only 5`, `Standard: server default`. */
+export function scopeCount(x: PluginSignIn["scopes"][number], hosted = false): string {
+  const level = x.level ? wordOf(LEVEL_WORD, x.level) : "";
+  const none = unnamed(hosted);
+  if (!x.scopes.length) return level ? `${level}: ${none}` : `${none[0]!.toUpperCase()}${none.slice(1)}`;
+  return level ? `${level} ${x.scopes.length}` : String(x.scopes.length);
+}
+
+type Line = JSX.Element | string;
+
+/** What the lines under it belong to: a level, a way in, or both. */
+const named = (...of: (string | undefined)[]): Line[] => {
+  const words = of.filter(Boolean).join(", ");
+  return words ? [<span class="um-int-runs-k">{words}</span>] : [];
+};
+
+/** Its way in, where there are several. */
+const way = (s: PluginSignIn): string | undefined => (s.provider ? visible(s.provider) : undefined);
+
+/** Every level's count on one line, which breaks between levels alone: a list cut short never reads as its first level. */
+export const scopeCounts = (s: Pick<PluginSignIn, "scopes" | "hosted">): string => s.scopes.map((x) => scopeCount(x, s.hosted).replaceAll(" ", "\u00a0")).join(", ");
+
+/** The facts of its browser sign-ins, those the manifest sets: each group of lines under its way in where there are several. */
+function signInFacts(signIns: readonly PluginSignIn[], brief?: boolean): Fact[] {
+  const code = (s: string) => <code>{visible(s)}</code>;
+  // An address or a scope: broken after a slash where it does not fit, so its host and its last word stay whole.
+  const slashed = (s: string) => (
+    <code class="um-int-runs-u">
+      <For each={visible(s).split(/(?<=\/)(?!\/)/)}>{(p) => <>{p}<wbr /></>}</For>
+    </code>
+  );
+  const words = (list: readonly string[]) => (
+    <span class="um-int-runs-w">
+      <For each={list}>{(w) => <>{slashed(w)}{" "}</>}</For>
+    </span>
+  );
+  const facts: Fact[] = [];
+  const put = (k: string, lines: Line[], more: Partial<Fact> = {}) => {
+    if (lines.length) facts.push({ k, v: <Lines lines={lines} />, long: true, ...more });
+  };
+  const add = (k: string, of: (s: PluginSignIn) => Line[], more: Partial<Fact> = {}) =>
+    put(
+      k,
+      signIns.flatMap((s) => {
+        const own = of(s);
+        return own.length ? [...named(way(s)), ...own] : [];
+      }),
+      more,
+    );
+  // What the manifest gives a setup field an address names in braces: the address says no host of its own there.
+  const fills = (s: PluginSignIn, ...urls: (string | undefined)[]): Line[] =>
+    s.setup_values.filter((f) => urls.some((u) => u?.includes(`{${f.name}}`))).flatMap((f) => [...named(`{${visible(f.name)}} ${f.chosen ? "is one of" : "starts as"}`, way(s)), words(f.values)]);
+  const at = (s: PluginSignIn, k: string, url: string | undefined): Line[] => (url ? [...named(k, way(s)), slashed(url)] : []);
+  put(
+    "Sign-in addresses",
+    signIns.flatMap((s) => [...at(s, "Opens", s.authorize_url), ...at(s, "Gets tokens from", s.token_url), ...fills(s, s.authorize_url, s.token_url)]),
+  );
+  add("Sign-in parameters", (s) => Object.entries(s.extra_params).map(([k, v]) => code(`${k}=${v}`)), brief ? {} : { help: PARAMS_HELP });
+  if (brief) {
+    add("Scopes", (s) => (s.scopes.length ? [scopeCounts(s)] : []), { long: signIns.some((s) => !!s.provider) });
+    return facts;
+  }
+  put(
+    "Scopes",
+    signIns.flatMap((s) => s.scopes.flatMap((x) => [...named(x.level ? wordOf(LEVEL_WORD, x.level) : undefined, way(s)), x.scopes.length ? words(x.scopes) : `None specified (${unnamed(s.hosted)})`])),
+  );
+  add("Sign-in client", (s) => [
+    ...(s.registration ? [wordOf(CLIENT_WORDS, s.registration)] : []),
+    ...(s.cimd_url ? [slashed(s.cimd_url)] : []),
+    ...(s.client_id ? (fromField(s.client_id) ? ["Client ID from setup", ...fills(s, s.client_id)] : [code(s.client_id)]) : []),
+    ...(s.token_endpoint_auth_method ? [wordOf(CLIENT_PROOF_WORDS, s.token_endpoint_auth_method)] : []),
+  ]);
+  add("Redirect URI", (s) => (s.redirect_uri ? (fromField(s.redirect_uri) ? ["Address from setup", ...fills(s, s.redirect_uri)] : [slashed(s.redirect_uri)]) : []));
+  add("Read-only limits", (s) => [
+    ...(s.read_only_enforcement ? [wordOf(HOLDS_WORDS, s.read_only_enforcement)].flat() : []),
+    ...(s.require_granted_scope ? ["Server must confirm the scopes it granted"] : []),
+  ]);
+  add("Accepts tokens for", (s) => s.token_audiences.map(slashed), { help: TOKENS_HELP });
+  return facts;
+}
+
 /**
- * The facts: Runs, Variables, Installs, Triggers, Sign-in and checks, Profile files, More variables, Secret variables,
- * Other machines, Network and Manifest. `brief` (Approve's confirm) keeps what decides it: Runs, Installs, how many setup steps, Other
- * machines and the hash's first 12 characters; the page and the check show it all. `proxyAllowed`: what holds on its
- * page (the owner's switch, where its machine lets a call in), over the hub's default on.
+ * The facts: Runs, Variables, Installs, Triggers, Sign-in and checks, what its browser sign-ins set (Sign-in addresses,
+ * Sign-in parameters, Scopes, Sign-in client, Redirect URI, Read-only limits, Accepts tokens for), Profile files, More
+ * variables, Secret variables, Other machines, Network and Manifest. `brief` (Approve's confirm) keeps what decides it:
+ * Runs, Installs, how many setup steps, the sign-in addresses and parameters in full, how many scopes each level asks
+ * for, Other machines and the hash's first 12 characters; the page and the check show it all. `proxyAllowed`: what holds on its page (the owner's switch, where its machine lets a call in), over the
+ * hub's default on.
  */
 export function runsFacts(r: PluginRuns, opts: { machine: string; hash?: string; brief?: boolean; hashHelp?: string; proxyAllowed?: boolean }): Fact[] {
   const code = (s: string) => <code>{visible(s)}</code>;
@@ -172,6 +287,7 @@ export function runsFacts(r: PluginRuns, opts: { machine: string; hash?: string;
   if (r.setup.length && !opts.brief) {
     facts.push({ k: "Sign-in and checks", v: <Lines lines={r.setup.flatMap((x) => [setupSays(x), <code>{setupLine(r, x)}</code>])} />, long: true, help: SETUP_HELP });
   }
+  facts.push(...signInFacts(r.sign_ins ?? [], opts.brief));
   if (r.seed_files.length && !opts.brief) facts.push({ k: "Profile files", v: <Lines lines={r.seed_files.map(code)} />, long: true });
   if (r.extra_envs.length && !opts.brief) facts.push({ k: "More variables", v: <Lines lines={r.extra_envs.map(code)} />, long: true });
   if (r.secret_envs.length && !opts.brief) facts.push({ k: "Secret variables", v: <Lines lines={r.secret_envs.map(code)} />, long: true, help: SECRETS_HELP });

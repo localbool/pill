@@ -1036,6 +1036,101 @@ pub struct PluginExecution {
     /// their values stay in the keystore and are never said here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secret_envs: Vec<String>,
+    /// What its manifest sets of each browser sign-in Pill makes for it
+    /// (`auth.oauth`, `auth.remote_mcp_oauth`): what is added to the address
+    /// opened, the scopes asked for and a hosted server's client. Left out for a way in
+    /// that sets none of it, and by a hub from before it was said.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sign_ins: Vec<PluginSignIn>,
+}
+
+/// What a plugin's manifest sets of one browser sign-in, as written. Its
+/// client secret is never said, not even by name. Each is left out where
+/// the manifest leaves it out.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PluginSignIn {
+    /// The way in it belongs to, where there are several
+    /// (`auth.providers[]`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// It signs in to a hosted MCP server (`remote_mcp_oauth`), whose
+    /// addresses are found from it as it signs in; else at the addresses
+    /// written here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hosted: bool,
+    /// The page the browser opens (`auth.oauth.authorize_url`), which may
+    /// name setup fields in braces ([`Self::setup_values`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorize_url: Option<String>,
+    /// Where the sign-in's code, and the client's secret where it has one,
+    /// are sent for the tokens (`auth.oauth.token_url`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_url: Option<String>,
+    /// What the manifest gives each setup field the values here name in
+    /// braces. A field it gives nothing is left out: the member's to type.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub setup_values: Vec<PluginSetupValue>,
+    /// The query parameters added to the authorization address
+    /// (`extra_params`).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub extra_params: std::collections::BTreeMap<String, String>,
+    /// The scopes it asks for: one entry for every level, or one a level
+    /// offered. An entry of none: the manifest names none there, so the
+    /// server grants its default or, for a hosted server, Pill asks for
+    /// those the server's challenge names, else every one it lists.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scopes: Vec<PluginSignInScopes>,
+    /// How a hosted server's client is got (`registration`): `dcr`, `cimd`
+    /// or `byo_client`; none: found automatically.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registration: Option<String>,
+    /// The client's id, or the field that gives it (`{client_id}`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+    /// The Client ID Metadata Document's address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cimd_url: Option<String>,
+    /// Where the browser is sent back, or the field that gives it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redirect_uri: Option<String>,
+    /// How the client proves itself (`none`, `client_secret_post`,
+    /// `client_secret_basic`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_endpoint_auth_method: Option<String>,
+    /// What holds a Read-only grant (`tool_annotations`, `oauth_scopes`,
+    /// `both`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_only_enforcement: Option<String>,
+    /// A Read-only grant is refused where the server does not say what it
+    /// granted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub require_granted_scope: bool,
+    /// The audiences a token may name besides the server's own address.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub token_audiences: Vec<String>,
+}
+
+/// What a manifest gives one setup field that a sign-in's address or client
+/// names in braces.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PluginSetupValue {
+    /// As it is named in the braces: `host`, or `region.domain` for a part
+    /// of the option chosen.
+    pub name: String,
+    /// The member picks one of `values` and no other; else `values` only
+    /// fill the field in, and the member may type over them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub chosen: bool,
+    pub values: Vec<String>,
+}
+
+/// The scopes one sign-in asks for at a level.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PluginSignInScopes {
+    /// `read_only`, `standard` or `admin`; none: every level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<String>,
+    pub scopes: Vec<String>,
 }
 
 /// One of a plugin's setup steps and what it runs.
@@ -2400,6 +2495,7 @@ mod tests {
         assert!(said.get("subcategory").is_none() && said.get("summary").is_none());
         assert_eq!((said["manifest_sha256"].as_str(), said["execution"]["proxy_allowed"].as_bool()), (Some("sha256:ab"), Some(false)));
         assert_eq!(said["execution"]["install"], serde_json::json!({ "strategy": "npm", "version": "1.0.0", "package": "weatherdesk-mcp" }));
+        assert!(said["execution"].get("sign_ins").is_none(), "left out where no sign-in is set");
         assert!(said["execution"].get("remote_mcp_url").is_none() && said["execution"]["install"].get("downloads").is_none());
         assert_eq!(serde_json::from_value::<Output>(said).unwrap(), checked);
         // A hub from before the pin said neither: still read.

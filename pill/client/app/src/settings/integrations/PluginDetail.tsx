@@ -62,7 +62,12 @@ const refusedSays = (reason: string, fallback: string): string =>
   reason === PLUGINS_NOT_HERE ? "This hub cannot change your own plugins yet. Update Pill on it, then try again." : plainWords(reason, fallback) || fallback;
 
 /** The two confirms: approving it, and removing it. */
-export const approveSays = (name: string, machine: string) => ({ title: `Approve ${name}?`, lead: `Agents can use it wherever you give it access. It runs on ${machine}.`, ok: "Approve" });
+export const approveSays = (name: string, machine: string, hosted = false) => ({
+  title: `Approve ${name}?`,
+  // A hosted server runs on no machine of the member's.
+  lead: hosted ? "Agents can use it wherever you give it access." : `Agents can use it wherever you give it access. It runs on ${machine}.`,
+  ok: "Approve",
+});
 export const removePluginSays = (name: string, machine: string) => ({ title: `Remove ${name}?`, lead: `Agents can no longer use it. Its files stay on ${machine}.`, ok: "Remove" });
 
 /**
@@ -301,7 +306,7 @@ function Page(props: { p: PluginRow; go: GoTo }): JSX.Element {
           setRemoving(true);
         }}
       />
-      <Confirm open={approving()} title={approveSays(p().name, hereIn()).title} lead={approveSays(p().name, hereIn()).lead} ok="Approve" busy={busy()} why={why()} onOk={() => void approve()} onCancel={() => setApproving(false)}>
+      <Confirm open={approving()} title={approveSays(p().name, hereIn()).title} lead={approveSays(p().name, hereIn(), p().runs?.mode === "remote_mcp").lead} ok="Approve" busy={busy()} why={why()} onOk={() => void approve()} onCancel={() => setApproving(false)}>
         {/* What it will run, as the hub keeps it: what the member approves. */}
         <Show when={p().runs}>
           {(r) => (

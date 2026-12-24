@@ -712,6 +712,7 @@ test("a plugin's page: Custom, Approve while in test, Remove", () => {
   assert.equal(G.pluginKind({ type: "cli" }), "Command-line tool");
   assert.equal(G.listedUnder({ cat: "software_cloud", group: "code" }), "Software & Cloud, Code");
   assert.deepEqual(G.approveSays("Parcelpost", "Sam's MacBook Pro"), { title: "Approve Parcelpost?", lead: "Agents can use it wherever you give it access. It runs on Sam's MacBook Pro.", ok: "Approve" });
+  assert.equal(G.approveSays("Relay Docs", "Sam's MacBook Pro", true).lead, "Agents can use it wherever you give it access.", "a hosted server runs on no machine of the member's");
   assert.deepEqual(G.removePluginSays("Forgejo", "Mac mini"), { title: "Remove Forgejo?", lead: "Agents can no longer use it. Its files stay on Mac mini.", ok: "Remove" });
   assert.equal(C.pluginHealth({ id: "x", name: "X", line: "", type: "cli", state: "test" }, []).why, "Agents cannot use it until you approve it.");
   // Custom stands beside the page's title, in its bar (Integrations.tsx titleEnd), never a line of its own.
@@ -835,7 +836,7 @@ test("the surface's own rules: one door to the hub, no mid-dot, no secret field,
 const W2src = () => source("settings/integrations/PluginRuns.tsx");
 
 test("N1: what a plugin runs, on its page and in Approve's confirm, read from the hub's kept manifest", async () => {
-  const W = await loadTsx("settings/integrations/PluginRuns");
+  const W = await loadTsx("settings/integrations/PluginRuns", { "./catalog": C });
   const runs = {
     mode: "cli",
     command: "example",
@@ -908,6 +909,46 @@ test("N1: what a plugin runs, on its page and in Approve's confirm, read from th
   // No variables, no triggers, no steps, no hash: those facts are left out; a hosted server is its Server.
   const hosted = W.runsFacts({ mode: "remote_mcp", args: [], remote_mcp_url: "https://mcp.example.com", env_overrides: {}, proxy_allowed: false, network_hosts: [], triggers: [], setup: [], seed_files: [], extra_envs: [], secret_envs: [] }, { machine: "Mac mini" });
   assert.deepEqual(hosted.map((f) => f.k), ["Server", "Installs", "Other machines"]);
+  // What its browser sign-ins set: the parameters in full and in the confirm, the rest on the page and the check alone.
+  const signIn = { hosted: false, setup_values: [], extra_params: {}, scopes: [], require_granted_scope: false, token_audiences: [] };
+  const signs = (sign_ins, brief) => W.runsFacts({ ...runs, sign_ins }, { machine: "Mac mini", brief });
+  const drop = {
+    ...signIn,
+    hosted: true,
+    extra_params: { prompt: "consent", token_access_type: "offline" },
+    scopes: [{ level: "read_only", scopes: ["files.read"] }, { level: "standard", scopes: ["files.read", "files.write"] }],
+    registration: "dcr",
+    redirect_uri: "http://127.0.0.1:51136/callback",
+    read_only_enforcement: "both",
+    require_granted_scope: true,
+    token_audiences: ["https://id.example.com/resources"],
+  };
+  const SIGN_KEYS = ["Sign-in addresses", "Sign-in parameters", "Scopes", "Sign-in client", "Redirect URI", "Read-only limits", "Accepts tokens for"];
+  const keys = (facts) => facts.map((f) => f.k).filter((k) => SIGN_KEYS.includes(k));
+  assert.deepEqual(keys(signs([drop])), SIGN_KEYS.slice(1), "a hosted server's addresses are its own to say");
+  const cli = { ...signIn, authorize_url: "https://{region.site}/authorize", token_url: "https://{region.site}/token", setup_values: [{ name: "region.site", chosen: true, values: ["eu.example.com", "us.example.com"] }], extra_params: { prompt: "consent" }, scopes: [{ scopes: ["deploys.read"] }], client_id: "{client_id}" };
+  assert.deepEqual(keys(signs([cli])), ["Sign-in addresses", "Sign-in parameters", "Scopes", "Sign-in client"], "the addresses first");
+  assert.equal(signs([drop]).find((f) => f.k === "Accepts tokens for").help, W.TOKENS_HELP);
+  assert.equal(signs([drop]).find((f) => f.k === "Sign-in parameters").help, W.PARAMS_HELP);
+  // The confirm: the addresses and parameters in full, stacked on a phone as Runs is, and how many scopes each level asks for.
+  const confirm = signs([cli], true);
+  assert.deepEqual(keys(confirm), ["Sign-in addresses", "Sign-in parameters", "Scopes"]);
+  assert.deepEqual(confirm.filter((f) => SIGN_KEYS.includes(f.k)).map((f) => [f.long, f.help]), [[true, undefined], [true, undefined], [false, undefined]]);
+  assert.equal(signs([{ ...cli, provider: "google" }], true).find((f) => f.k === "Scopes").long, true, "several ways in: stacked under each");
+  assert.deepEqual([{ level: "read_only", scopes: ["a", "b"] }, { level: "standard", scopes: [] }, { scopes: ["a"] }, { scopes: [] }, { level: "constructor", scopes: ["a"] }].map((x) => W.scopeCount(x)), ["Read-only 2", "Standard: server default", "1", "Server default", "constructor 1"]);
+  // A hosted server is asked for what it lists where the manifest names none: never called its default.
+  assert.deepEqual([W.scopeCount({ level: "standard", scopes: [] }, true), W.scopeCount({ scopes: [] }, true)], ["Standard: whatever the server lists", "Whatever the server lists"]);
+  // Every level on one line, broken between levels alone.
+  assert.equal(W.scopeCounts({ hosted: false, scopes: [{ level: "read_only", scopes: ["a"] }, { level: "admin", scopes: [] }] }), "Read-only\u00a01, Admin:\u00a0server\u00a0default");
+  assert.deepEqual(keys(signs([{ ...signIn, client_id: "{client_id}" }])), ["Sign-in client"]);
+  assert.deepEqual(keys(signs([signIn])), [], "nothing set, nothing said");
+  assert.deepEqual(keys(signs(undefined)), [], "a hub that does not say it");
+  assert.deepEqual(keys(signs([{ ...signIn, scopes: [{ scopes: [] }] }])), ["Scopes"], "none specified is said, never passed over");
+  const src = W2src();
+  assert.ok(src.includes("visible(s).split(/(?<=\\/)(?!\\/)/)"), "an address is escaped before it is broken");
+  assert.deepEqual(W.HOLDS_WORDS.both, [...W.HOLDS_WORDS.oauth_scopes, ...W.HOLDS_WORDS.tool_annotations]);
+  assert.ok(src.includes("Object.entries(s.extra_params).map(([k, v]) => code(`${k}=${v}`))"), "drawn through visible()");
+  assert.ok(src.includes("(url ? [...named(k, way(s)), slashed(url)] : [])") && src.includes('["Client ID from setup", ...fills(s, s.client_id)]'), "addresses through visible(), a setup field never called the member's own");
   // The page and the confirm read it; the old Program row only for a hub that says nothing of what it runs.
   assert.ok(plugin.includes('<PluginRunsSection runs={p().runs} machine={here()} hash={p().manifest_sha256} proxyAllowed={usable() && pluginHosted(p()) && proxyOn() && gate().open} id="plg-runs" />'));
   assert.ok(plugin.includes("runsFacts(r(), { machine: here(), hash: p().manifest_sha256, brief: true })"));
@@ -1042,7 +1083,7 @@ test("a hub's own plugins: listed even when there are none, each with its kind a
   assert.equal(a.ok, true);
   assert.equal(a.output.plugin_kind, "mcp", "the answer's own kind is its tag");
   // N1: what it runs, read from the owner's row; nothing said, nothing read.
-  const execution = { mode: "stdio_mcp", command: "askdesk-mcp", args: ["serve"], env_overrides: { DO_NOT_TRACK: 1 }, proxy_allowed: true, install: { strategy: "npm", version: "1.0.0", package: "askdesk-mcp", downloads: [{ platform: "x" }] }, triggers: [{ id: "a.b", kind: "poll", args: ["x"], every_secs: 60 }, { name: "no id" }], setup: [{ step: "test", mcp_tool: "ask" }, { args: ["no step"] }], seed_files: ["c/s.json"], extra_envs: ["A_DIR", ""], secret_envs: ["A_TOKEN", ""] };
+  const execution = { mode: "stdio_mcp", command: "askdesk-mcp", args: ["serve"], env_overrides: { DO_NOT_TRACK: 1 }, proxy_allowed: true, install: { strategy: "npm", version: "1.0.0", package: "askdesk-mcp", downloads: [{ platform: "x" }] }, triggers: [{ id: "a.b", kind: "poll", args: ["x"], every_secs: 60 }, { name: "no id" }], setup: [{ step: "test", mcp_tool: "ask" }, { args: ["no step"] }], seed_files: ["c/s.json"], extra_envs: ["A_DIR", ""], secret_envs: ["A_TOKEN", ""], sign_ins: [{ provider: "work", hosted: "yes", authorize_url: "https://{r.s}/a", token_url: "https://{r.s}/t", setup_values: [{ name: "r.s", chosen: true, values: ["x.example", ""] }, { name: "", values: ["y"] }, { name: "z", values: [] }], extra_params: { prompt: "consent" }, scopes: [{ level: "read_only", scopes: ["a.read", ""] }, { level: "standard", scopes: [] }], registration: "dcr", require_granted_scope: true }, {}] };
   const own = API.readCatalogAnswer({ plugins: [{ id: "x.y", name: "Y", state: "test", manifest_sha256: "sha256:ab", execution }] }).plugins[0];
   assert.equal(own.manifest_sha256, "sha256:ab");
   assert.deepEqual(own.runs, {
@@ -1059,7 +1100,12 @@ test("a hub's own plugins: listed even when there are none, each with its kind a
     seed_files: ["c/s.json"],
     extra_envs: ["A_DIR"],
     secret_envs: ["A_TOKEN"],
+    sign_ins: [
+      { provider: "work", hosted: false, authorize_url: "https://{r.s}/a", token_url: "https://{r.s}/t", setup_values: [{ name: "r.s", chosen: true, values: ["x.example"] }], extra_params: { prompt: "consent" }, scopes: [{ level: "read_only", scopes: ["a.read"] }, { level: "standard", scopes: [] }], registration: "dcr", require_granted_scope: true, token_audiences: [] },
+      { hosted: false, setup_values: [], extra_params: {}, scopes: [], require_granted_scope: false, token_audiences: [] },
+    ],
   });
+  assert.equal(API.readRuns({}).sign_ins, undefined, "a hub from before it says none");
   const bare = API.readCatalogAnswer({ plugins: [{ id: "x.y", name: "Y", state: "ok" }] }).plugins[0];
   assert.deepEqual([bare.runs, bare.manifest_sha256], [undefined, undefined]);
   assert.equal(API.readRuns(null), undefined);

@@ -33,7 +33,7 @@ import { autoReauthAdd, autoReauthRules, autoReauthState, buildCatalog, hostedBy
 import { LEVELS } from "./types";
 import { LINK_ID, readMethod, readWallet } from "./stripeLink";
 import type { PaymentMethod, WalletProfile } from "./stripeLink";
-import type { AccessDecision, AccessPolicyRow, ConnectionRow, Entry, Level, Machine, PairStatus, PairStep, Place, PluginRow, PluginRuns, ProfileRow, RawManifest, ThreadGrantRow, AccessRequestRow, GitProfileConfig } from "./types";
+import type { AccessDecision, AccessPolicyRow, ConnectionRow, Entry, Level, Machine, PairStatus, PairStep, Place, PluginRow, PluginRuns, PluginSignIn, ProfileRow, RawManifest, ThreadGrantRow, AccessRequestRow, GitProfileConfig } from "./types";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
@@ -287,6 +287,35 @@ export function readRuns(raw: unknown): PluginRuns | undefined {
     seed_files: words(o.seed_files),
     extra_envs: words(o.extra_envs),
     secret_envs: words(o.secret_envs),
+    ...(Array.isArray(o.sign_ins) ? { sign_ins: o.sign_ins.map(obj).map(readSignIn) } : {}),
+  };
+}
+
+/** One browser sign-in's settings, as the hub says them (`PluginSignIn`). */
+function readSignIn(s: Record<string, unknown>): PluginSignIn {
+  const words = (v: unknown) => arr(v).map(str).filter(Boolean);
+  const text = <K extends string>(k: K) => (str(s[k]) ? ({ [k]: str(s[k]) } as Record<K, string>) : {});
+  return {
+    ...text("provider"),
+    hosted: s.hosted === true,
+    ...text("authorize_url"),
+    ...text("token_url"),
+    setup_values: arr(s.setup_values)
+      .map(obj)
+      .map((x) => ({ name: str(x.name), chosen: x.chosen === true, values: words(x.values) }))
+      .filter((x) => x.name && x.values.length > 0),
+    extra_params: Object.fromEntries(Object.entries(obj(s.extra_params)).filter(([k]) => k).map(([k, v]) => [k, str(v)])),
+    scopes: arr(s.scopes)
+      .map(obj)
+      .map((x) => ({ ...(str(x.level) ? { level: str(x.level) } : {}), scopes: words(x.scopes) })),
+    ...text("registration"),
+    ...text("client_id"),
+    ...text("cimd_url"),
+    ...text("redirect_uri"),
+    ...text("token_endpoint_auth_method"),
+    ...text("read_only_enforcement"),
+    require_granted_scope: s.require_granted_scope === true,
+    token_audiences: words(s.token_audiences),
   };
 }
 
