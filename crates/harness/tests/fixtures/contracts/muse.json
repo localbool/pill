@@ -1,9 +1,9 @@
 {
   "harness": "muse",
-  "version": "1.5.4-R11531.1",
+  "version": "1.5.5-R11585.1",
   "wire": "native",
   "mode": "handshake-contract",
-  "source": "captured live from the pinned binary on boat.dev (linux-x86_64, job_01MAKEDKB9VCC0RTT05WJ5S4JN), isolated home; `muse acp` (its ACP server) handshake without a Meta login; `muse schema` for the MSP wire Pill drives (MSP schema: muse schema generate-json-schema, job_01MAKEDKB9VCC0RTT05WJ5S4JN). compatibilityEpoch 2, as 1.5.1-R11278.1: the full 1.5.1 -> 1.5.4 schema diff (job_01MAKBET7W21KAKVK2W9GHK95T) is additive (an optional totalTokens beside a subagent's usage; the rest is descriptions), methods and notifications unchanged; `muse serve` initialize still answers schema.version 1 (the driver's SCHEMA_VERSION), fingerprint sha256:2d615f67fd3e1a6f809d70d6943e761a0cb8c39b54315ee7be869c13c6dc9529",
+  "source": "captured live from the pinned binary in a cloud sandbox (linux-x86_64, job_01MAMWYY25EYZSMYM2459XZW3T), isolated home; `muse acp` (its ACP server) handshake without a Meta login; `muse schema generate-json-schema` for the MSP wire Pill drives. compatibilityEpoch 2, methods and notifications unchanged from 1.5.4; the full 1.5.4 -> 1.5.5 schema diff (same job) is additive: an optional localTrim on a completed compaction item, and descriptions (session/tokenUsage now also reports a failed call that used tokens, with no finishReason); `muse serve` initialize still answers schema.version 1 (the driver's SCHEMA_VERSION), fingerprint sha256:3021e84b1e324a9e5b68e24ad3434460aaee7c2c767f0bfe8fc862901f4b54d1",
   "initialize": {
     "protocolVersion": 1,
     "agentCapabilities": [
@@ -39,7 +39,7 @@
     },
     "agentInfo": {
       "name": "muse",
-      "version": "1.5.4"
+      "version": "1.5.5"
     },
     "authMethods": [
       {

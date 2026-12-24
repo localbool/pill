@@ -109,7 +109,7 @@ async fn call(client: &crate::decisions::Https, method: hyper::Method, url: &str
 
 /// The Claude Code version Claude calls name in their user agent
 /// ([`claude_headers`]): the pinned one (`pill/packaging/harness-pins.json`).
-pub(crate) const CLAUDE_CLIENT_VERSION: &str = "2.1.357";
+pub(crate) const CLAUDE_CLIENT_VERSION: &str = "2.1.358";
 
 /// The headers of a Claude call.
 pub fn claude_headers(access: &str) -> Vec<(&'static str, String)> {
@@ -382,8 +382,8 @@ mod tests {
     fn claude_calls_name_the_pinned_claude_code() {
         let headers = claude_headers("token");
         let agent = headers.iter().find(|(name, _)| *name == "user-agent").map(|(_, v)| v.as_str());
-        assert_eq!(agent, Some("claude-cli/2.1.357 (external, cli)"));
-        assert_eq!(CLAUDE_CLIENT_VERSION, "2.1.357");
+        assert_eq!(agent, Some("claude-cli/2.1.358 (external, cli)"));
+        assert_eq!(CLAUDE_CLIENT_VERSION, "2.1.358");
         let pins: serde_json::Value = serde_json::from_str(crate::sandbox_warm::HARNESS_PINS_JSON).unwrap();
         assert_eq!(pins["harnesses"]["claude-code"]["version"].as_str(), Some(CLAUDE_CLIENT_VERSION), "the user agent follows the claude-code pin");
         assert!(headers.contains(&("authorization", "Bearer token".to_owned())));

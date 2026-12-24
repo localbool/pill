@@ -1,9 +1,9 @@
 {
   "harness": "claude-code",
-  "version": "2.1.357",
+  "version": "2.1.358",
   "wire": "native",
   "mode": "live-openrouter",
-  "source": "captured live from the pinned binary on boat.dev (linux-x86_64, job_01MA7WF31VAJHQ7HK4MZCNTXPG; re-verified on 2.1.354: job_01MAD32NV3J5VNR5B2PAACY2T8, job_01MAD38ESBW7TDJV1FE3X2Y3YT; re-verified on 2.1.355, snapshot, every effort on the wire and resume: job_01MAFPTGSKRAE8MSCQYRJWX63R; re-verified on 2.1.357, the same: job_01MAKEDKB9VCC0RTT05WJ5S4JN, its --help identical to 2.1.355's: job_01MAKBET7W21KAKVK2W9GHK95T), isolated home; driven through zeron-harness on OpenRouter behind the recording proxy",
+  "source": "captured live from the pinned binary on boat.dev (linux-x86_64, job_01MA7WF31VAJHQ7HK4MZCNTXPG; re-verified on 2.1.354: job_01MAD32NV3J5VNR5B2PAACY2T8, job_01MAD38ESBW7TDJV1FE3X2Y3YT; re-verified on 2.1.355, snapshot, every effort on the wire and resume: job_01MAFPTGSKRAE8MSCQYRJWX63R; re-verified on 2.1.357, the same: job_01MAKEDKB9VCC0RTT05WJ5S4JN, its --help identical to 2.1.355's: job_01MAKBET7W21KAKVK2W9GHK95T; re-verified on 2.1.358, snapshot, every effort on the wire, resume and an identical --help: job_01MAMWYY25EYZSMYM2459XZW3T), isolated home; driven through zeron-harness on OpenRouter behind the recording proxy",
   "native": {
     "reasoning_levels": [
       "low",

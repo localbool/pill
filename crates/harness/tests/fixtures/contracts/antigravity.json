@@ -251,8 +251,8 @@
   },
   "companions": {
     "antigravity-cli": {
-      "version": "1.6.3",
-      "source": "captured live from the pinned binary on boat.dev (linux-x86_64, job_01MAKEDKB9VCC0RTT05WJ5S4JN), isolated home; antigravity acp 1.6.3 (--disable-telemetry, also initialized standalone with AGY_CLI_DISABLE_AUTO_UPDATE=true and no provider, asking for no host: job_01MAKBET7W21KAKVK2W9GHK95T), gateway wire openai; initialize and session/new identical to 1.6.2 (job_01MAFPTGSKRAE8MSCQYRJWX63R), 1.6.1 (job_01MA7WF31VAJHQ7HK4MZCNTXPG) and 1.5.32 (job_01MA2F9QWMCYQZ38KXXQR8V2C1) but for agentInfo.version",
+      "version": "1.6.4",
+      "source": "captured live from the pinned binary in a cloud sandbox (linux-x86_64, job_01MAMWYY25EYZSMYM2459XZW3T), isolated home; antigravity acp 1.6.4 (--disable-telemetry; also started standalone with AGY_CLI_DISABLE_AUTO_UPDATE=true and no provider, making no internet connection), gateway wire openai; initialize and session/new identical to 1.6.3's, captured beside it, but for agentInfo.version. Modes as captured where unprivileged user namespaces are off (job_01MAMY7NVT7X8M1PZF97BESHB8), the same as 1.6.3 gave on the release smoke's ubuntu-24.04 runner (GitHub run 51634555276): where they are on, 1.6.3 and 1.6.4 alike also offer `auto`, which needs the CLI's terminal sandbox",
       "initialize": {
         "protocolVersion": 1,
         "agentCapabilities": [
@@ -331,7 +331,7 @@
         },
         "agentInfo": {
           "name": "Antigravity ACP Server",
-          "version": "1.6.3"
+          "version": "1.6.4"
         },
         "authMethods": [
           {

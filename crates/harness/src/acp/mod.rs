@@ -2748,46 +2748,46 @@ pub fn managed_antigravity_versions() -> (Option<String>, Option<&'static str>) 
 fn antigravity_cli_archive() -> Option<crate::archive_install::ArchivePin> {
     let (url, entry, sha512) = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         (
-            "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.3-6235377506320384/darwin-arm/cli_mac_arm64.tar.gz",
+            "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.4-4620199824064512/darwin-arm/cli_mac_arm64.tar.gz",
             "antigravity",
-            "da0256e9df0ec5d484493540b2f313d3cda159f31e659b8b59775ee8c4036870d4360bcbc07a0e8a2b9dcf0b027f8c0c497a2f2058ae15a8333a7fd7ee4132d6",
+            "e250fdfbb7203499e66f1516668378a42695ce4500808cfc2bed571579c0f567d66fd7918c60782021685642cf4ac1ccb371f8785e5b3c69b6ea97b6b43c31e9",
         )
     } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
         (
-            "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.3-6235377506320384/darwin-x64/cli_mac_x64.tar.gz",
+            "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.4-4620199824064512/darwin-x64/cli_mac_x64.tar.gz",
             "antigravity",
-            "457f2b35acba92ff620c584216f596bd5c11d93afd46a85c3ea29b9808db53248acff4d1a54269d83cd50992c0c61b0391c1c22b415f71f18579e283589700a0",
+            "722eef2cb110c311eda0ea161cc87234d87591f52c3af3c87f4f1c64071fd4cbcf273ac4f4670f06d2f17dfc2dfaa493c0eccf3b672d58e97453da4eddc68d3e",
         )
     } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         (
-            "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.3-6235377506320384/linux-x64/cli_linux_x64.tar.gz",
+            "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.4-4620199824064512/linux-x64/cli_linux_x64.tar.gz",
             "antigravity",
-            "8c7b8a46dd81cb66d1beae07705694959ca64646193e2fe55669fd754d761f93877745b91fe68ba2274d6bf4d2af12ad9d02ebf3771bdf75b7c610a3f20126e7",
+            "ec5844c3130cd78b9ccdb10ec9bf6f6ec960933b4cc3efe7c23c6a80b4635591d2a4b3cc9d8e25c5afe0b60adddca3452cbea67112bade42f09240ad5e1d3272",
         )
     } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
         (
-            "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.3-6235377506320384/linux-arm/cli_linux_arm64.tar.gz",
+            "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.4-4620199824064512/linux-arm/cli_linux_arm64.tar.gz",
             "antigravity",
-            "7e5f3e918a84dd8fcc8ee1b9fc9014f90ffc858ebccb6034a3f1ade6be83e8f2d3af2a3139c7838c2c318b6aca9b1c0bbbcc9720f0fa8e268965e063c5fa59bf",
+            "4ccca64dd7eb8aafcc0513350f4d7f3b46c71c2a71751eca329a0c492b4c59fe627d9e741786dcba0fb02c70143747392eb1380573ce0629690868afee409265",
         )
     } else if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
         (
-            "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.3-6235377506320384/windows-x64/cli_windows_x64.exe",
+            "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.4-4620199824064512/windows-x64/cli_windows_x64.exe",
             "agy.exe",
-            "5e59186e5157cc003fb01b35de08595c4d6a111f5158524994135daf5dcf08d7d538efda19401b80a1afdc0d508da2709d8ce0723edf2dedf62b3442d388955e",
+            "23a63ac81eac53b55b62f41638b684a38c80a961a875999e71a14279e6e338582264a270c1fa09871006522839c3af8dd1e22a980f14e6e6728c90fced14bb2c",
         )
     } else if cfg!(all(target_os = "windows", target_arch = "aarch64")) {
         (
-            "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.3-6235377506320384/windows-arm/cli_windows_arm64.exe",
+            "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.4-4620199824064512/windows-arm/cli_windows_arm64.exe",
             "agy.exe",
-            "174d02b8902758493b8bd670b280d02b4137a84b855fe79190d073a90b42acc6b588cdd2b34d53e6ec0a4d72652bfbc020fbbd9481dd6d80df210c799b592a19",
+            "341f64047dc01d631ff023af9f739989812cd476f9d5137e1e986a286154308f57fdf298b05fe659db6fb5d92cc0cde8ef722db683bce0fc1a2c5f8f05a6ab2d",
         )
     } else {
         return None;
     };
     Some(crate::archive_install::ArchivePin {
         name: "antigravity-cli",
-        version: "1.6.3",
+        version: "1.6.4",
         url,
         entry,
         sha512,
@@ -19160,12 +19160,12 @@ mod mcp_injection_tests {
     #[test]
     fn antigravity_cli_is_pinned_from_googles_manifest() {
         let Some(pin) = antigravity_cli_archive() else { return };
-        assert_eq!((pin.name, pin.version), ("antigravity-cli", "1.6.3"));
-        assert!(pin.url.starts_with("https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.3-"), "{}", pin.url);
+        assert_eq!((pin.name, pin.version), ("antigravity-cli", "1.6.4"));
+        assert!(pin.url.starts_with("https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.4-"), "{}", pin.url);
         assert_eq!(pin.sha512.len(), 128);
         assert!(pin.sha512.bytes().all(|b| b.is_ascii_hexdigit()));
         assert_eq!(pin.entry, if cfg!(windows) { "agy.exe" } else { "antigravity" });
-        assert_eq!(pinned_antigravity_cli_version(), Some("1.6.3"));
+        assert_eq!(pinned_antigravity_cli_version(), Some("1.6.4"));
     }
 
     /// runs in a child process, since installs resolve through the
