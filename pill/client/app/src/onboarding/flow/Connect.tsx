@@ -56,7 +56,7 @@ export function Connect(props: { s: Setup }): JSX.Element {
   );
   const Rows = (p: { of: RowItem[]; folded?: boolean }) => (
     <For each={p.of} keyed={(h) => h.id}>
-      {(h) => <HarnessRow h={h()} s={s} open={open() === h().id} onToggle={() => toggle(h().id)} onAdded={(id) => added(id, !!p.folded)} />}
+      {(h) => <HarnessRow h={h()} s={s} direct open={open() === h().id} onToggle={() => toggle(h().id)} onAdded={(id) => added(id, !!p.folded)} />}
     </For>
   );
   return (

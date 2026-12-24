@@ -1359,6 +1359,12 @@ export function AccountPanel(props: {
   account?: string;
   /** Opens the account's own page (its models, usage and resets): a harness's page passes it; the account's page and onboarding do not. */
   onManageAccount?: (accountName: string) => void;
+  /**
+   * Its one account drawn as one button, never as a row of a list of one (the rebuilt setup guide): what it signs in
+   * with, as a member knows it (`ChatGPT`). `beside`: the other way in, next to it.
+   */
+  direct?: string;
+  beside?: JSX.Element;
 }): JSX.Element {
   const named = () => (props.account !== undefined ? (props.accounts.find((a) => str(a.name) === props.account) ?? null) : null);
   const provider = () => (props.account !== undefined ? (named() ? providerOf(named()!) : "") : (accountProviderOf(props.harness) ?? ""));
@@ -1491,6 +1497,22 @@ export function AccountPanel(props: {
     if (a.state === "off") return { line: "Off" };
     return { line: "Signed in" };
   };
+  // Drawn as one button: a leased account is not signed in to here, so it keeps its row and its switch.
+  const direct = () => !!props.direct && !(account() && isLeased(account()!));
+  // While the sign-in waits on the member its own panel says what to do.
+  const open = () => account() && waiting()?.state === "waiting";
+  // The button says that nothing is signed in; only what went wrong, or how it stands, is said over it.
+  const said = () => {
+    const l = line();
+    if (open() || (!account() && !l.bad) || l.line === "Not signed in") return "";
+    return l.line === "Signed in" && str(account()?.plan) ? `${l.line}, ${str(account()!.plan)}` : l.line;
+  };
+  // The one thing to press now, held as what it is, so its button stays the same one while a press is on its way.
+  const next = createMemo((): "" | "sign_in" | "again" => {
+    if (!direct() || open()) return "";
+    const l = line();
+    return !l.act ? "" : waiting()?.state === "checking" && !l.bad ? "again" : "sign_in";
+  });
   const manage = (label: string) => (
     <Btn class="acx-manage" aria-label={`Manage account: ${label}`} onClick={() => props.onManageAccount?.(name())}>
       Manage account
@@ -1500,27 +1522,40 @@ export function AccountPanel(props: {
   // how it stands at the row's end with the one thing to press now, the sign-in waiting on the member under it, then
   // Manage account, Sign in again and Sign out under them. Nothing is boxed.
   return (
-    <div class="acx-panel acx-acct" role="group" aria-label={sub()?.name ?? props.label}>
-      <ul class="u-list acx-rows">
-        <Fact
-          class="acx-state"
-          name={sub()?.name ?? props.label}
-          second={str(account()?.plan) || undefined}
-          trail={
-            <span class="u-set-acts">
-              <Show when={line().line}>
-                <span class={line().bad ? "u-set-v fault" : "u-set-v"} role="status">
-                  {line().line}
-                </span>
-              </Show>
-              {line().act}
-            </span>
-          }
-        />
-        <Show when={account() && isLeased(account()!) ? account() : undefined}>
-          {(a) => <Fact name="On" trail={<RowSwitch checked={a().state !== "off"} label={`${props.label} on`} disabled={onOff.busy()} onCheckedChange={(on: boolean) => switchTo(on)} />} />}
+    <div class={{ "acx-panel": true, "acx-acct": true, "acx-one": direct() }} role="group" aria-label={sub()?.name ?? props.label}>
+      <Show when={direct()}>
+        <p class={line().bad ? "acx-said fault" : "acx-said"} role="status">
+          {said()}
+        </p>
+        <Show when={next() === "sign_in"}>
+          <Btn kind="pri" class="acx-go" disabled={starting().busy} onClick={() => void start()}>
+            {`Sign in with ${props.direct}`}
+          </Btn>
         </Show>
-      </ul>
+        <Show when={next() === "again"}>{signInButton("Try again")}</Show>
+      </Show>
+      <Show when={!direct()}>
+        <ul class="u-list acx-rows">
+          <Fact
+            class="acx-state"
+            name={sub()?.name ?? props.label}
+            second={str(account()?.plan) || undefined}
+            trail={
+              <span class="u-set-acts">
+                <Show when={line().line}>
+                  <span class={line().bad ? "u-set-v fault" : "u-set-v"} role="status">
+                    {line().line}
+                  </span>
+                </Show>
+                {line().act}
+              </span>
+            }
+          />
+          <Show when={account() && isLeased(account()!) ? account() : undefined}>
+            {(a) => <Fact name="On" trail={<RowSwitch checked={a().state !== "off"} label={`${props.label} on`} disabled={onOff.busy()} onCheckedChange={(on: boolean) => switchTo(on)} />} />}
+          </Show>
+        </ul>
+      </Show>
       <Show when={account() && waiting()?.state === "waiting" ? waiting() : undefined}>
         {(w) => <SignInPanel account={account()!} sub={sub()} row={w()} />}
       </Show>
@@ -1554,13 +1589,15 @@ export function AccountPanel(props: {
               </div>
             </Show>
             {/* A first sign-in that ended (failed, lapsed, called off) leaves nothing to sign out of: Remove takes the row. */}
-            <Show when={!isLeased(a()) && !hadSignIn(a()) && !waiting() && !starting().busy}>
-              <div class="u-set-foot acx-acts">
-                <Btn aria-label={`Remove sign-in: ${props.label}`} disabled={rm.busy()} onClick={() => void removeFirst()}>
-                  Remove sign-in
-                </Btn>
-              </div>
-              <Why why={rm.why()} />
+            <Show when={!direct()}>
+              <Show when={!isLeased(a()) && !hadSignIn(a()) && !waiting() && !starting().busy}>
+                <div class="u-set-foot acx-acts">
+                  <Btn aria-label={`Remove sign-in: ${props.label}`} disabled={rm.busy()} onClick={() => void removeFirst()}>
+                    Remove sign-in
+                  </Btn>
+                </div>
+                <Why why={rm.why()} />
+              </Show>
             </Show>
             <Confirm
               open={asking()}
@@ -1586,6 +1623,7 @@ export function AccountPanel(props: {
           </>
         )}
       </Show>
+      <Show when={direct() && !open()}>{props.beside}</Show>
     </div>
   );
 }

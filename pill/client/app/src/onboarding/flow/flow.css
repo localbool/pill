@@ -88,6 +88,18 @@
 .ofl .ofl-more>.onb-lk{justify-self:start;font:500 14px/20px var(--u-sans)}
 .ofl .ofl-more [data-slot=collapsible-panel],.ofl .ofl-more>div{display:grid;gap:6px}
 
+/* its one account: a button that says what it signs in with, and the other way in quiet beside it, on one line */
+.ofl .onb-hr.open:has(.acx-one) .onb-hx{margin-top:14px}
+.ofl .acx .acx-one{display:flex;flex-wrap:wrap;align-items:center;gap:8px 4px}
+.ofl .acx-one>.acx-said{flex:1 1 100%;margin:0 0 4px;font:500 14px/20px var(--u-sans);color:var(--u-text-2);text-wrap:pretty}
+.ofl .acx-one>.acx-said.fault{color:var(--fault)}
+.ofl .acx-one>.acx-said:empty{position:absolute;width:1px;height:1px;margin:0;overflow:hidden;clip-path:inset(50%)}
+.ofl .acx-one>:is(.stf,.acx-dev,.why){flex:1 1 100%}
+.ofl .acx .acx-one>.u-set-foot{display:contents}
+.ofl .acx .acx-one :is(.u-btn,.btn.acx-go){height:40px;padding:0 20px;font:600 14px/20px var(--u-sans)}
+.ofl .onb-hx .onb-btn.q.onb-way{height:40px;padding:0 14px;font:500 14px/20px var(--u-sans)}
+.ofl .onb-ways{display:flex;flex-wrap:wrap;gap:4px;margin:-6px 0 0 -14px}
+
 /* ---------- the pairing code ---------- */
 .ofl .ofl-pair{margin-top:28px;padding:18px;border-radius:24px;background:var(--u-panel)}
 .ofl .ofl-pair .ppr{grid-template-columns:184px minmax(0,1fr);column-gap:20px;align-items:center}
@@ -206,7 +218,7 @@
 @media (pointer:coarse){
   .ofl :is(.ofl-st,.ofl-ib,.ofl-later){height:44px}
   .ofl .ofl-ib{width:44px}
-  .ofl .ofl-ideas>.onb-chip,.ofl :is(.onb-hr,.ofl-kv) .onb-btn.sm{height:44px}
+  .ofl .ofl-ideas>.onb-chip,.ofl :is(.onb-hr,.ofl-kv) .onb-btn.sm,.ofl .onb-hx .onb-btn.q.onb-way,.ofl .acx .acx-one :is(.u-btn,.btn.acx-go){height:44px}
   .ofl .ofl-pic{width:44px;height:44px}
   .ofl .ofl-quiet{height:44px}
 }

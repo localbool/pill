@@ -79,6 +79,32 @@ if (process.argv[1]?.endsWith("onboarding-flow-shots.mjs")) {
         await app.until(`!!document.querySelector('.onb-hr.open .acx-go')`, 15_000).catch((e) => console.error(String(e)));
         await pass(900);
         await picture(`3-connect-open-${at}`);
+        // SHOT_SIGN_IN=1: the sign-in under way, and an API key instead, each called off again
+        if (process.env.SHOT_SIGN_IN) {
+          const say = (words) => app.run(`[...document.querySelectorAll('.onb-hr.open .onb-hx button')].find((b) => b.textContent.trim() === ${JSON.stringify(words)})?.click()`);
+          for (const [words, there, what] of [["Sign in with Claude", ".acx-one :is(.stf, .acx-dev)", "signing"], ["Use an API key", ".acx-preset", "key"]]) {
+            await say(words);
+            await app.until(`!!document.querySelector('.onb-hr.open ${there}')`, 15_000).catch((e) => console.error(String(e)));
+            await pass(900);
+            await picture(`3-connect-${what}-${at}`);
+            await say("Cancel");
+            await app.until(`!!document.querySelector('.onb-hr.open .acx-one > .acx-go')`, 15_000).catch((e) => console.error(String(e)));
+            await pass(300);
+          }
+          await app.run(`document.querySelector('.onb-hr[data-harness=codex] .onb-add')?.click()`);
+          await app.until(`!!document.querySelector('.onb-hr[data-harness=codex].open .acx-go')`, 15_000).catch((e) => console.error(String(e)));
+          await pass(900);
+          await picture(`3-connect-codex-${at}`);
+          // the same one button where an agent does the rest
+          await to("agent");
+          await app.until(`!!document.querySelector('.ofl-ck .acx-one > .acx-go')`, 10_000).catch((e) => console.error(String(e)));
+          await pass(300);
+          await picture(`6-agent-sign-in-${at}`);
+          await to("harnesses");
+          await app.run(`document.querySelector('.onb-hr[data-harness="claude-code"]:not(.open) .onb-hb')?.click()`);
+          await app.until(`!!document.querySelector('.onb-hr[data-harness="claude-code"].open .acx-go')`, 15_000).catch((e) => console.error(String(e)));
+          await pass(500);
+        }
         await app.run(`__film.sampleSignIn('claude-code')`);
         await wait(200);
         await pass(1800);

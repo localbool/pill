@@ -86,6 +86,23 @@ test("offered: told, named, connected later, pill.link on, and into Pill; each a
     await press(app, "Add Claude Code");
     await app.until(`!!document.querySelector('.ofl .onb-hr[data-harness="claude-code"].open .acx-go')`, 20_000);
     await hubSays("Claude Code", () => rows(app.hub, "harness").some((h) => h.name === "claude-code" && h.state !== "available"));
+    // Its one account is one button, never a tab and a list of one; an API key is beside it, and Cancel is back here.
+    const panel = () => app.run(`(() => { const r = document.querySelector('.ofl .onb-hr[data-harness="claude-code"]'); return { tabs: r.querySelectorAll('[data-slot=segmented-control]').length, rows: r.querySelectorAll('.acx-acct li').length, buttons: [...r.querySelectorAll('.onb-hx button')].map((b) => b.textContent.trim()) }; })()`);
+    const ONE = { tabs: 0, rows: 0, buttons: ["Sign in with Claude", "Use an API key"] };
+    assert.deepEqual(await panel(), ONE);
+    // (by a key: the keyboard goes on into what it opened)
+    await app.run(`(${button("Use an API key")}.focus(), ${button("Use an API key")}.click())`);
+    await app.until(`document.querySelectorAll('.ofl .onb-hr.open .acx-preset').length > 1`, 10_000);
+    await app.until(`!!document.activeElement?.closest('.ofl .onb-hr.open .acx-add')`, 5_000);
+    await press(app, "Cancel");
+    await app.until(`!!document.querySelector('.ofl .onb-hr.open .acx-one')`, 10_000);
+    assert.deepEqual(await panel(), ONE);
+    // Pressed: the sign-in's own page, and calling it off is back at the one button.
+    await press(app, "Sign in with Claude");
+    await app.until(`!!document.querySelector('.ofl .onb-hr.open .acx-one :is(.stf, .acx-dev)')`, 20_000);
+    assert.equal(await app.run(`[...document.querySelectorAll('.ofl .onb-hr.open .onb-hx button')].some((b) => b.textContent.trim() === 'Sign in with Claude')`), false);
+    await press(app, "Cancel");
+    await app.until(`[...document.querySelectorAll('.ofl .onb-hr.open .onb-hx button')].some((b) => b.textContent.trim() === 'Sign in with Claude')`, 20_000);
     assert.equal(await app.run(`${button("Continue")}.getAttribute('aria-disabled')`), "true");
     await press(app, "Continue");
     assert.equal(await app.run(`document.querySelector('.ofl-main').dataset.step`), "harnesses");
@@ -164,7 +181,12 @@ test("High Contrast: whatever Pill's theme and the contrast theme's ground, ever
         for (const step of ["welcome", "assistant", "harnesses"]) {
           await app.run(`__pill.onboarding.open(${J(step)})`);
           await at(app, step);
-          if (step === "harnesses") await app.until(`!!document.querySelector('.ofl .onb-hr .pg')`, 10_000);
+          if (step === "harnesses") {
+            await app.until(`!!document.querySelector('.ofl .onb-hr .pg')`, 10_000);
+            // open on its sign-in, as it is on arriving once it is added, or by its own button
+            await app.run(`document.querySelector('.ofl .onb-hr[data-harness="claude-code"]:not(.open) > .onb-btn')?.click()`);
+            await app.until(`!!document.querySelector('.ofl .onb-hr.open .acx-one > .acx-go')`, 20_000);
+          }
           await new Promise((r) => setTimeout(r, 900));
           const seen = await app.run(`(() => {
             const probe = document.body.appendChild(document.createElement('i')); probe.style.cssText = 'forced-color-adjust:none;color:Canvas';

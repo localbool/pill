@@ -123,7 +123,7 @@ test("one sign-in at the hub for every account harness: Muse Code and OpenCode i
     assert.ok(!/\bhubAccount\b|\bnodePanel\b|\bhubHolds\b/.test(src), `${where} keeps no node-panel predicate`);
   }
   assert.match(page, /when=\{!ownOnly\(\) && side\(\) === "account" && accountCapable\(props\.harness\)\}[\s\S]*?>\s*\{\/\*[^*]*\*\/\}\s*<AccountPanel harness=\{props\.harness\} label=\{props\.label\} accounts=\{props\.accounts\} onManageAccount=\{manageAccount\} \/>\s*<\/Show>/);
-  assert.match(step, /when=\{shown\(\) === "account" && account\(\)\}[\s\S]*?<div class="stk s10g acx">\s*\{\/\*[^*]*\*\/\}\s*<AccountPanel harness=\{name\(\)\} label=\{props\.label\} accounts=\{s\.accounts\(\)\} \/>\s*<\/div>/);
+  assert.match(step, /when=\{shown\(\) === "account" && account\(\)\}[\s\S]*?<div class="stk s10g acx">\s*\{\/\*[^*]*\*\/\}\s*<AccountPanel harness=\{name\(\)\} label=\{props\.label\} accounts=\{s\.accounts\(\)\} direct=\{props\.direct \? accountName\(\) : undefined\} beside=\{others\(\)\} \/>\s*<\/div>/);
   // The Harnesses list's row says what the hub says, never a node's own sign-in.
   assert.match(page, /return harnessRowWords\(d\.authOf\(h\), pr\(\), null, \{ harness: h, accounts: d\.accounts\(\) \}\);/);
 });

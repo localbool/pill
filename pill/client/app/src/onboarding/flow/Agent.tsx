@@ -97,7 +97,7 @@ export function Agent(props: { s: Setup }): JSX.Element {
               </Show>
               <Show when={r().need === "sign-in" && waits()}>
                 <div class="sub onb-hx">
-                  <HarnessAuth harness={waits()} label={shippedHarness(waits())?.label ?? harnessName(waits())} s={s} />
+                  <HarnessAuth harness={waits()} label={shippedHarness(waits())?.label ?? harnessName(waits())} s={s} direct />
                 </div>
               </Show>
               <Show when={r().need === "approve"}>

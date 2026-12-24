@@ -81,7 +81,13 @@ const labelOf = (h: string) => shippedHarness(h)?.label ?? harnessName(h);
 const routerOffered = (s: Setup, name: string) => !!s.pillRouter() || s.authOf(name).mode === "pill_router";
 
 /** A harness's way in, once it is added: the app's own sign-in, an API provider, or pill-router where it is connected. */
-export function HarnessAuth(props: { harness: string; label: string; s: Setup }): JSX.Element {
+export function HarnessAuth(props: {
+  harness: string;
+  label: string;
+  s: Setup;
+  /** One way in at a time, its one button first and the others quiet beside it, never a choice of tabs over a list of one (the rebuilt guide). */
+  direct?: boolean;
+}): JSX.Element {
   const s = props.s;
   const name = () => str(s.rowOf(props.harness)?.name) || props.harness;
   const auth = () => s.authOf(name());
@@ -98,7 +104,10 @@ export function HarnessAuth(props: { harness: string; label: string; s: Setup })
     return mode === "api" || !account() ? "api" : "account";
   };
   // The side pressed, while it is still offered: pill-router disconnected meanwhile takes its side with it.
-  const shown = () => (side() === "pill_router" && !router() ? runsOn() : (side() ?? runsOn()));
+  const picked = () => (side() === "pill_router" && !router() ? runsOn() : (side() ?? runsOn()));
+  const providers = () => apiProvidersFor(name(), s.accounts());
+  // Direct: Cancel, with no API provider there, is back at its account.
+  const shown = () => (props.direct && picked() === "api" && account() && !adding() && auth().mode !== "api" && !providers().length ? "account" : picked());
   // Each way it can take: Account and API provider for a harness with an account, API provider alone for one without
   // (Pi, no control to draw); pill-router between them only where it is offered.
   const ways = (): Array<readonly [Way, string]> => [
@@ -106,6 +115,31 @@ export function HarnessAuth(props: { harness: string; label: string; s: Setup })
     ...(router() ? [["pill_router", "pill-router"] as const] : []),
     ["api", "API provider"] as const,
   ];
+  // Direct: what a key pressed goes as its panel comes, so the keyboard goes on to the first thing in that panel, never
+  // back to the top of the page. A finger or a pointer needs none of it (and a field would bring a phone's keys up).
+  const follow = (e: MouseEvent & { currentTarget: HTMLElement }) => {
+    if (!props.direct || e.detail !== 0) return;
+    const root = e.currentTarget;
+    const until = performance.now() + 4000;
+    const look = () => {
+      const at = document.activeElement;
+      if (!root.isConnected || performance.now() > until || (at && at !== document.body && !root.contains(at))) return;
+      if (at && at !== document.body) return void requestAnimationFrame(look);
+      root.querySelector<HTMLElement>("a[href], button:not([disabled]), input")?.focus({ preventScroll: true });
+    };
+    requestAnimationFrame(look);
+  };
+  // Direct: the ways not shown, each a quiet button.
+  const others = () => (
+    <For each={props.direct ? ways().filter(([w]) => w !== shown()) : []} keyed={(w) => w[0]}>
+      {(w) => (
+        <button type="button" class="onb-btn q sm onb-way" disabled={busy()} onClick={() => choose(w()[0])}>
+          {w()[0] === "account" ? `Use your ${accountName()} account` : w()[0] === "api" ? "Use an API key" : "Use pill-router"}
+        </button>
+      )}
+    </For>
+  );
+  const accountName = () => shippedHarness(name())?.account ?? props.label;
   const onRouter = () => {
     const args = setAuthArgs(name(), "pill_router");
     if (args) void act("harness.set_auth", args).then((ok) => (ok ? void readAccounts() : setSide(null)));
@@ -113,7 +147,8 @@ export function HarnessAuth(props: { harness: string; label: string; s: Setup })
   const choose = (v: string) => {
     const mode: Way = v === "api" ? "api" : v === "pill_router" ? "pill_router" : "account";
     setSide(mode);
-    setAdding(false);
+    // An API key with no provider yet: the providers at once, not an empty choice of them.
+    setAdding(!!props.direct && mode === "api" && !providers().length);
     // To pill-router: told at once while it is connected; else its connect form, which puts this harness on it.
     if (mode === "pill_router" && s.pillRouter() && auth().mode !== "pill_router") return onRouter();
     // Back to its account from an API provider or pill-router: the hub is told. To an API provider: the picker tells it.
@@ -141,7 +176,7 @@ export function HarnessAuth(props: { harness: string; label: string; s: Setup })
     return a.mode === "api" && a.provider?.state === "off" ? offWords(name(), props.label, a, s.pillRouter(), s.rowOf(props.harness)?.settings, s.accounts()) : "";
   };
   return (
-    <div class="onb-real">
+    <div class="onb-real" onClick={follow}>
       <Show
         when={!own()}
         fallback={
@@ -160,7 +195,7 @@ export function HarnessAuth(props: { harness: string; label: string; s: Setup })
           </Show>
         }
       >
-        <Show when={ways().length > 1}>
+        <Show when={!props.direct && ways().length > 1}>
           <Seg label={`How ${props.label} gets in`} value={shown()} options={ways()} disabled={busy()} onPick={choose} />
         </Show>
         <Show when={shown() === "pill_router" && router()}>
@@ -190,15 +225,18 @@ export function HarnessAuth(props: { harness: string; label: string; s: Setup })
               </p>
             </Show>
             <div class="stk s10g acx">
-              <ApiPicker harness={name()} label={props.label} options={apiProvidersFor(name(), s.accounts())} current={(() => { const a = auth(); return a.mode === "api" ? a.name : ""; })()} onPick={pick} onAdd={() => setAdding(true)} />
+              <ApiPicker harness={name()} label={props.label} options={providers()} current={(() => { const a = auth(); return a.mode === "api" ? a.name : ""; })()} onPick={pick} onAdd={() => setAdding(true)} />
             </div>
           </Show>
         </Show>
         <Show when={shown() === "account" && account()}>
           <div class="stk s10g acx">
             {/* Every account harness (Muse Code and OpenCode too): the hub's one sign-in, never a second on each machine. */}
-            <AccountPanel harness={name()} label={props.label} accounts={s.accounts()} />
+            <AccountPanel harness={name()} label={props.label} accounts={s.accounts()} direct={props.direct ? accountName() : undefined} beside={others()} />
           </div>
+        </Show>
+        <Show when={props.direct && !adding() && !(shown() === "account" && account()) && ways().length > 1}>
+          <div class="onb-ways">{others()}</div>
         </Show>
         <Why why={why()} />
       </Show>
@@ -317,7 +355,7 @@ export interface RowItem {
   signedInHere: boolean;
 }
 
-export function HarnessRow(props: { h: RowItem; s: Setup; open: boolean; onToggle: () => void; onAdded: (id: string) => void }): JSX.Element {
+export function HarnessRow(props: { h: RowItem; s: Setup; open: boolean; onToggle: () => void; onAdded: (id: string) => void; direct?: boolean }): JSX.Element {
   const s = props.s;
   const h = () => props.h;
   const added = () => !!s.rowOf(h().id);
@@ -377,7 +415,7 @@ export function HarnessRow(props: { h: RowItem; s: Setup; open: boolean; onToggl
       </Show>
       <Show when={props.open && added()}>
         <div class="onb-hx">
-          <HarnessAuth harness={h().id} label={h().label} s={s} />
+          <HarnessAuth harness={h().id} label={h().label} s={s} direct={props.direct} />
         </div>
       </Show>
       <Show when={props.open && !added()}>
