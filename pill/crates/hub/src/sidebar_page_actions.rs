@@ -2410,22 +2410,29 @@ mod tests {
         Keys::open(&s.dir.join("keys.db"), &s.dir.join("local.key")).unwrap().put_secret("wide", "wide_value_never_said", 1).unwrap();
         let agent = thread_in(&s, &ours).await;
         let action = |secret: &str| SidebarPageAction { name: "prs".into(), script: Some(SCRIPT.into()), target_node: Some(s.node.clone()), dataset: Some("prs".into()), secret_refs: [("K".to_owned(), secret.to_owned())].into(), ..Default::default() };
-        // A thread of one project naming a sealed one, or a page of another:
-        // nothing is checked ahead (no secret's reach told, nothing sent to
-        // a machine), and the record refuses it as not there.
-        for (up, kind) in [
-            (SidebarPageUpsert { project: Some(sealed.clone()), slug: Some("books".into()), title: Some("Books".into()), html: Some(READY.into()), actions: Some(vec![action("wide")]), ..Default::default() }, pill_proto::RowKind::Project),
-            (SidebarPageUpsert { page: Some(theirs.clone()), actions: Some(vec![action("not-kept")]), ..Default::default() }, pill_proto::RowKind::SidebarPage),
+        // A thread of one project naming a sealed one, an open one or one
+        // not there, or a page of another: nothing is checked ahead (no
+        // secret's reach told, nothing sent to a machine), and the record
+        // refuses it: any other project in the same words, so none tells
+        // which it is, and the page as not there.
+        let missing: ProjectId = "prj_01M9A5T4XQ0S44Q5BAK8ENDVZC".parse().unwrap();
+        let to = |project: &ProjectId| SidebarPageUpsert { project: Some(project.clone()), slug: Some("books".into()), title: Some("Books".into()), html: Some(READY.into()), actions: Some(vec![action("wide")]), ..Default::default() };
+        let mut said = Vec::new();
+        for (key, up) in [
+            ("walled-sealed", to(&sealed)),
+            ("walled-open", to(&other)),
+            ("walled-missing", to(&missing)),
+            ("walled-page", SidebarPageUpsert { page: Some(theirs.clone()), actions: Some(vec![action("not-kept")]), ..Default::default() }),
         ] {
             let mut up = Command::SidebarPageUpsert(up);
             let staged = crate::sidebar_pages::prepare(&pages, &agent, &HashSet::new(), &mut up).unwrap();
             before_publish(Some(&s.actions), &s.record, &agent, &up, &staged).await.unwrap();
-            assert_eq!(s.link.calls(), 0, "{kind:?}: nothing reached a machine");
-            match s.record.apply(Envelope::new("walled", agent.clone(), up)).await {
-                Err(pill_proto::Rejected::NotFound { row }) => assert_eq!(row.kind, kind),
-                other => panic!("{kind:?}: {other:?}"),
-            }
+            assert_eq!(s.link.calls(), 0, "{key}: nothing reached a machine");
+            said.push(s.record.apply(Envelope::new(key, agent.clone(), up)).await.map(|_| ()).unwrap_err());
         }
+        assert!(matches!(said[0], pill_proto::Rejected::NotAllowed { .. }), "{said:?}");
+        assert!(said[0] == said[1] && said[0] == said[2], "sealed, open and missing are told alike: {said:?}");
+        assert!(matches!(&said[3], pill_proto::Rejected::NotFound { row } if row.kind == pill_proto::RowKind::SidebarPage), "{said:?}");
         // A thread's chosen id, on a new slug: checked no further either (no
         // secret's name told back, nothing sent to a machine), and the
         // record refuses the id itself.

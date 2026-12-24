@@ -1056,7 +1056,7 @@ pub struct SidebarPageGuideArgs {}
 /// `sidebar_page.list`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SidebarPageListArgs {
-    /// One project's pages; left out by a project's thread, its own.
+    /// One project's pages. A project's thread leaves it out: its own alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<ProjectId>,
     /// Home's pages.

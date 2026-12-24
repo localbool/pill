@@ -51,6 +51,12 @@ fn not_found(rejected: &Rejected, kind: RowKind) -> bool {
     matches!(rejected, Rejected::NotFound { row } if row.kind == kind)
 }
 
+/// The refusal of a project's thread naming another project, word for word:
+/// the same whether that project is open, sealed or not there.
+fn other_project(rejected: &Rejected) -> bool {
+    matches!(rejected, Rejected::NotAllowed { reason } if reason == "a project's thread reaches the Views of its own project and Home alone, never another project's: leave out `project`, or name `home`")
+}
+
 fn listed(w: &World, actor: &Actor, args: SidebarPageListArgs) -> Vec<String> {
     let answer = w.store.sidebar_page_list(actor, &args).unwrap();
     answer["pages"].as_array().unwrap().iter().map(|p| p["slug"].as_str().unwrap().to_owned()).collect()
@@ -248,8 +254,17 @@ fn pages_are_fenced_as_their_sidebars_are() {
     assert_eq!(listed(&w, &here, SidebarPageListArgs::default()), vec!["release-board"]);
     // Every sidebar it sees: Home's (`home` sorts first), then its own.
     assert_eq!(listed(&w, &here, SidebarPageListArgs { all: true, ..Default::default() }), vec!["portfolio", "release-board"]);
-    let elsewhere = w.store.sidebar_page_list(&here, &SidebarPageListArgs { project: Some(other.clone()), ..Default::default() });
-    assert!(elsewhere.is_err(), "another project's sidebar is not its to list");
+    // Another project named, open, sealed or missing: the same words for
+    // each, which say what the thread reaches and never that an open project
+    // "does not exist".
+    let elsewhere = [other.clone(), vaulted.clone(), "prj_01M9A5T4XQ0S44Q5BAK8ENDVZC".parse().unwrap()];
+    for project in &elsewhere {
+        let list = w.store.sidebar_page_list(&here, &SidebarPageListArgs { project: Some(project.clone()), ..Default::default() }).map(|_| ());
+        let read = w.store.sidebar_page_read(&here, &SidebarPageReadArgs { slug: Some("release-board".into()), project: Some(project.clone()), ..Default::default() }, 0).map(|_| ());
+        for refused in [list, read] {
+            assert!(matches!(refused, Err(pill_record::StoreError::Refused(ref r)) if other_project(r)), "{project}: {refused:?}");
+        }
+    }
     for page in [&other_page, &sealed_page] {
         let read = w.store.sidebar_page_read(&here, &SidebarPageReadArgs { page: Some(page.clone()), ..Default::default() }, 0);
         assert!(matches!(read, Err(pill_record::StoreError::Refused(ref r)) if not_found(r, RowKind::SidebarPage)), "{page}: {read:?}");
@@ -258,10 +273,18 @@ fn pages_are_fenced_as_their_sidebars_are() {
         let gone = w.refused(here.clone(), Command::SidebarPageArchive(SidebarPageOn { page: page.clone() }));
         assert!(not_found(&gone, RowKind::SidebarPage), "{gone:?}");
     }
-    // Publishing to another project, sealed or open or missing, reads as no such project.
-    for project in [other.clone(), vaulted.clone(), "prj_01M9A5T4XQ0S44Q5BAK8ENDVZC".parse().unwrap()] {
-        let refused = w.refused(here.clone(), Command::SidebarPageUpsert(publish(Some(&project), "x", 9)));
-        assert!(not_found(&refused, RowKind::Project), "{project}: {refused:?}");
+    // Publishing or moving a page to another project: the same words again.
+    for project in &elsewhere {
+        let publishing = w.refused(here.clone(), Command::SidebarPageUpsert(publish(Some(project), "x", 9)));
+        let moving = w.refused(here.clone(), Command::SidebarPageUpdateMeta(SidebarPageUpdateMeta { project: Some(project.clone()), ..meta(&open_page) }));
+        assert!(other_project(&publishing) && other_project(&moving), "{project}: {publishing:?} {moving:?}");
+    }
+    // A thread outside projects may name any project it sees: a sealed one
+    // still reads as one not there, exactly as a missing one does.
+    assert_eq!(listed(&w, &home, SidebarPageListArgs { project: Some(other.clone()), ..Default::default() }), vec!["release-board"]);
+    for project in &elsewhere[1..] {
+        let refused = w.store.sidebar_page_list(&home, &SidebarPageListArgs { project: Some(project.clone()), ..Default::default() });
+        assert!(matches!(refused, Err(pill_record::StoreError::Refused(ref r)) if not_found(r, RowKind::Project)), "{project}: {refused:?}");
     }
     // Home's page: seen and written from an open project, never from a sealed one.
     assert!(w.store.sidebar_page_read(&here, &SidebarPageReadArgs { page: Some(home_page.clone()), ..Default::default() }, 0).is_ok());
@@ -279,7 +302,6 @@ fn pages_are_fenced_as_their_sidebars_are() {
     assert!(sealed_read.is_err(), "{sealed_read:?}");
     // The member sees every page.
     assert_eq!(listed(&w, &member, SidebarPageListArgs::default()).len(), 4);
-    let _ = open_page;
 }
 
 #[test]

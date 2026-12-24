@@ -6,7 +6,8 @@
 //!   sees its project (a straddler, or a thread under a sealed parent,
 //!   sees none), and Home's while its reach sees work outside projects.
 //!   Another project's page, sealed or open or not there, reads as not
-//!   there.
+//!   there; another project named is never looked up, and refused in the
+//!   same words whatever it is ([`OTHER_PROJECT`]).
 //! - A thread outside projects: the pages of each project its whole reach
 //!   sees (not archived), and Home's where its reach sees work outside
 //!   projects. A sealed compartment's page is never seen from outside it.
@@ -47,6 +48,11 @@ pub(crate) enum Caller {
 
 /// The words every refusal to a contact's conversation says.
 const CONTACTS_NONE: &str = "a contact's conversation makes and reads no sidebar pages";
+
+/// The words a project's thread naming another project hears, the same
+/// whether that one is open, sealed or not there: it is never looked up, so
+/// they say whose Views the thread reaches and nothing of the one named.
+const OTHER_PROJECT: &str = "a project's thread reaches the Views of its own project and Home alone, never another project's: leave out `project`, or name `home`";
 
 /// The caller, or why it may not touch sidebar pages at all.
 pub(crate) fn caller_of(conn: &Connection, actor: &Actor) -> R<Caller> {
@@ -132,8 +138,10 @@ pub(crate) fn page_for(conn: &Connection, caller: &Caller, page: &SidebarPageId)
 }
 
 /// The sidebar a caller names (`project`, or `home`), or its own project's
-/// when it names neither: checked as one it may see, a project it may not
-/// refused as not there. A member or a thread outside projects names one.
+/// when it names neither: checked as one it may see. A project's thread
+/// naming another is told whose it reaches ([`OTHER_PROJECT`]); any other
+/// project the caller may not see is refused as not there. A member or a
+/// thread outside projects names one.
 pub(crate) fn scope_for(conn: &Connection, caller: &Caller, project: Option<&ProjectId>, home: bool) -> R<Option<ProjectId>> {
     match (project, home) {
         (Some(_), true) => invalid("name a `project` or `home`, not both"),
@@ -145,10 +153,9 @@ pub(crate) fn scope_for(conn: &Connection, caller: &Caller, project: Option<&Pro
         }
         (Some(named), false) => {
             let fine = match caller {
+                // Never looked up, whatever it is: the same words for all.
+                Caller::Project { own, .. } if named != own => return not_allowed(OTHER_PROJECT),
                 Caller::Member => matches!(ctx::get::<Project>(conn, named.as_str())?, Some(found) if found.state != ProjectState::Archived),
-                // Never looked up for a project's thread naming another:
-                // refused as not there, whatever it is.
-                Caller::Project { own, .. } if named != own => false,
                 _ => sees(conn, caller, Some(named))?,
             };
             if !fine {
