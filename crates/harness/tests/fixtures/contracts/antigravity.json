@@ -367,7 +367,6 @@
             "values": [
               "default",
               "accept-edits",
-              "auto",
               "plan"
             ]
           },
@@ -418,11 +417,6 @@
                 "value": "accept-edits"
               },
               {
-                "description": "Approve edits and safe commands; ask before irreversible actions.",
-                "name": "Auto",
-                "value": "auto"
-              },
-              {
                 "description": "Plan carefully before executing a task.",
                 "name": "Plan",
                 "value": "plan"
@@ -455,11 +449,6 @@
               "description": "Approve file edits in the workspace without asking.",
               "id": "accept-edits",
               "name": "Accept edits"
-            },
-            {
-              "description": "Approve edits and safe commands; ask before irreversible actions.",
-              "id": "auto",
-              "name": "Auto"
             },
             {
               "description": "Plan carefully before executing a task.",
