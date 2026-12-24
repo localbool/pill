@@ -1,11 +1,13 @@
 #!/usr/bin/env node
-// Runs the web app's test files (test/*.test.mjs) in two passes: those that
+// Runs the web app's test files (test/*.test.mjs) in three passes: those that
 // drive no browser and start no hub (tools/list-unit-tests.mjs picks them)
-// side by side, then the rest, which share Chrome and a hub's memory, one at
-// a time as ever. The second pass runs whatever the first did, so one run
-// says everything that is red; either red fails it. Nothing is retried.
+// side by side; then, one at a time, those of them that read the clock, whose
+// budgets (`assert.ok(ms < 50)`) a busy machine would fail; then the rest,
+// which share Chrome and a hub's memory, one at a time as ever. Each pass runs
+// whatever the ones before it did, so one run says everything that is red; any
+// red fails it. Nothing is retried.
 //
-//   node tools/run-tests.mjs [unit|browser]   one pass (default: both)
+//   node tools/run-tests.mjs [unit|browser]   the first two, or the last (default: all)
 //
 // It tests the dist/ that is there: `npm test` builds one first, `npm run
 // test:built` only when the one there is not of these sources (built-dist.mjs).
@@ -15,7 +17,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { availableParallelism, tmpdir, totalmem } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { classify } from "./list-unit-tests.mjs";
+import { classify, lex } from "./list-unit-tests.mjs";
 
 const SELF = fileURLToPath(import.meta.url);
 const APP = resolve(dirname(SELF), "..");
@@ -37,13 +39,18 @@ function memoryLimit() {
   return held > 0 ? Math.min(held, totalmem()) : totalmem();
 }
 
-/** The passes to run: every test file in exactly one of the two. */
-export function passes(which, { unit, excluded }, concurrency) {
+/** Whether a test's code (not its comments or strings) reads the real clock, so may hold what it tests to a time. */
+export const readsClock = (src) => /\b(?:performance\s*\.\s*now|Date\s*\.\s*now|process\s*\.\s*(?:hrtime|cpuUsage))\b/.test(lex(src).code);
+
+/** The passes to run: every test file in exactly one of the three. */
+export function passes(which, { unit, excluded }, concurrency, timed = (file) => readsClock(readFileSync(join(APP, file), "utf8"))) {
+  const clocked = new Set(unit.filter(timed));
   const all = [
-    { name: "unit", files: unit, concurrency },
-    { name: "browser", files: excluded.map((e) => e.file), concurrency: 1 },
+    { name: "unit", of: "unit", files: unit.filter((f) => !clocked.has(f)), concurrency },
+    { name: "unit (timed)", of: "unit", files: [...clocked], concurrency: 1 },
+    { name: "browser", of: "browser", files: excluded.map((e) => e.file), concurrency: 1 },
   ];
-  return which ? all.filter((p) => p.name === which) : all;
+  return which ? all.filter((p) => p.of === which) : all;
 }
 
 /** As a node:test reporter: a line for each test that failed itself (not for a test one inside it failed), with its file. */
@@ -86,7 +93,7 @@ if (process.argv[1] && resolve(process.argv[1]) === SELF) {
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
-  // Last, so the end of a long log names what failed in either pass.
+  // Last, so the end of a long log names what failed in any pass.
   for (const r of results) {
     for (const n of r.names.slice(0, 40)) console.log(`run-tests: FAILED ${n}`);
     if (r.names.length > 40) console.log(`run-tests: and ${r.names.length - 40} more failed`);

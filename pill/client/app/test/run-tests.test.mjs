@@ -1,5 +1,5 @@
-// tools/run-tests.mjs runs every test file in exactly one of its two passes, the browser one a file at a time, and
-// names what failed; tools/built-dist.mjs takes dist/ as built only while the sources, the version and dist/ itself
+// tools/run-tests.mjs runs every test file in exactly one of its three passes, the ones that read the clock and the
+// browser ones a file at a time, and names what failed; tools/built-dist.mjs takes dist/ as built only while the sources, the version and dist/ itself
 // are those the last whole build left, so `test:built` never tests an old build.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -10,7 +10,7 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { INPUTS, begin, end, stale } from "../tools/built-dist.mjs";
 import { classify } from "../tools/list-unit-tests.mjs";
-import { passes, unitConcurrency } from "../tools/run-tests.mjs";
+import { passes, readsClock, unitConcurrency } from "../tools/run-tests.mjs";
 
 const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const RUNNER = join(APP, "tools/run-tests.mjs");
@@ -18,14 +18,21 @@ const GiB = 1024 ** 3;
 const scratch = mkdtempSync(join(tmpdir(), "pill-run-tests-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
 
-test("both passes together run every test file once, the browser pass one at a time", () => {
+test("the passes together run every test file once; those that read the clock, and the browser's, one at a time", () => {
   const picked = classify();
-  const both = passes(undefined, picked, 4);
-  assert.deepEqual(both.map((p) => [p.name, p.concurrency]), [["unit", 4], ["browser", 1]]);
-  const ran = both.flatMap((p) => p.files).sort();
+  const all = passes(undefined, picked, 4);
+  assert.deepEqual(all.map((p) => [p.name, p.concurrency]), [["unit", 4], ["unit (timed)", 1], ["browser", 1]]);
+  const ran = all.flatMap((p) => p.files).sort();
   assert.deepEqual(ran, readdirSync(join(APP, "test")).filter((f) => f.endsWith(".test.mjs")).map((f) => `test/${f}`).sort());
-  assert.deepEqual(passes("unit", picked, 4), [both[0]]);
-  assert.deepEqual(passes("browser", picked, 4), [both[1]]);
+  assert.deepEqual(passes("unit", picked, 4), all.slice(0, 2));
+  assert.deepEqual(passes("browser", picked, 4), all.slice(2));
+  // Budgets of 5 to 2000 ms, some of which failed with other files beside them.
+  for (const f of ["list-unit-tests", "model-picker-cutover", "docs-parity", "sidebar-pages-charts"]) assert.ok(all[1].files.includes(`test/${f}.test.mjs`), f);
+});
+
+test("a test reads the clock by its code, never by a comment or a string", () => {
+  for (const src of ["const t = performance.now();", "assert.ok(Date.now() - t < 50);", "process.hrtime.bigint()", "const c = process.cpuUsage();", "`${Date.now()}`"]) assert.ok(readsClock(src), src);
+  for (const src of ["// performance.now()", 'const s = "Date.now()";', "new Date(0)", "clock.now()", "/Date.now/.test(s)"]) assert.ok(!readsClock(src), src);
 });
 
 test("unit files at once: held to the CPUs and the memory, at least one; PILL_APP_UNIT_CONCURRENCY is taken as asked", () => {
