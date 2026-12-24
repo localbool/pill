@@ -2566,11 +2566,6 @@ impl Drop for GatewayBegun {
     }
 }
 
-/// Gives each harness in `defaults` a row where it has none, from its
-/// default file, added as the workspace's first member. A row that is there
-/// keeps what a member changed: only settings it lacks, or that are still
-/// exactly what an earlier hub shipped, are brought up to its defaults now
-/// ([`settings::harness_upgrades`]).
 /// The command id `hub.legacy_asks_first` is always sent under. The record
 /// keeps a mark of its own (`Workspace::roles_asks_first_settled`), so it is
 /// done once even after the command log forgets this id.
@@ -2740,6 +2735,12 @@ fn antigravity_base_models(listed: &std::collections::BTreeMap<String, String>) 
     (models, efforts)
 }
 
+/// Gives each harness in `defaults` a row where it has none, from its
+/// default file, added as the workspace's first member. A row that is there
+/// keeps what a member changed: only settings it lacks, or that are still
+/// exactly what an earlier hub shipped, are brought up to its defaults now,
+/// and a Codex config of theirs that says nothing of its remote feature
+/// gates has them switched off ([`settings::harness_upgrades`]).
 async fn seed_harnesses(record: &Record, defaults: &config::HarnessDefaults) {
     let files = match defaults.files() {
         Ok(files) => files,
@@ -2778,8 +2779,10 @@ async fn seed_harnesses(record: &Record, defaults: &config::HarnessDefaults) {
             }
             let keys: Vec<&str> = changes.keys().map(String::as_str).collect();
             let said = keys.join(", ");
-            // One id per change: the same change told again is the same
-            // command, and a later one is another.
+            // One id per change to the row at its revision. With the change
+            // alone, a member who puts back what an upgrade changed would
+            // have the next one taken for the first told again, which the
+            // record answers without doing anything.
             let digest = {
                 use sha2::Digest;
                 let digest = sha2::Sha256::digest(serde_json::to_string(&changes).unwrap_or_default().as_bytes());
@@ -2787,7 +2790,8 @@ async fn seed_harnesses(record: &Record, defaults: &config::HarnessDefaults) {
             };
             let set = pill_proto::Command::HarnessSet(pill_proto::command::HarnessSet { harness: name.clone(), settings: changes });
             let actor = pill_proto::Actor::Member { member: member.clone() };
-            match record.apply(pill_proto::Envelope::new(format!("harness:{name}:upgrade:{digest}"), actor, set)).await {
+            match record.apply(pill_proto::Envelope::new(format!("harness:{name}:upgrade:{}:{digest}", row.rev), actor, set)).await {
+                Ok(applied) if applied.replayed || matches!(applied.output, pill_proto::Output::Skipped { .. }) => {}
                 Ok(_) => eprintln!("pill-hub: harness {name}'s shipped defaults refreshed ({said})"),
                 Err(err) => eprintln!("pill-hub: harness {name}'s shipped defaults could not be refreshed: {err}"),
             }

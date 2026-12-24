@@ -4,7 +4,8 @@
 //! feature gates off, Antigravity is given
 //! the thread's model and its API route, Muse installs with bash, and OpenCode installs and
 //! reads its sessions as 2.x (the only OpenCode pill runs). What a member
-//! changed stays as it is. A Gemini CLI (`acp.gemini`) table an earlier hub shipped
+//! changed stays as it is, but for Codex's remote feature gates, switched
+//! off where their config says nothing of them. A Gemini CLI (`acp.gemini`) table an earlier hub shipped
 //! is no longer taken: pill no longer runs it.
 //!
 //! Run with `cargo test -p pill-hub --test harness_upgrade`.
@@ -70,6 +71,19 @@ fn without_gates_off(body: &str) -> String {
     let kept: Vec<&str> = body.lines().filter(|line| !line.ends_with("_gates = false")).collect();
     assert_eq!(kept.len() + 1, body.lines().count(), "one line switches the gates off: {body}");
     format!("{}\n", kept.join("\n"))
+}
+
+/// The line that switches Codex's remote feature gates off, as shipped.
+fn gates_off_line() -> String {
+    let today = shipped(CODEX);
+    let body = today["files"][0]["body"].as_str().unwrap();
+    format!("{}\n", body.lines().find(|line| line.ends_with("_gates = false")).unwrap())
+}
+
+/// The `config.toml` a Codex row's account holds.
+fn account_config(codex: &serde_json::Map<String, Value>) -> String {
+    let account: Value = serde_json::from_str(codex["account"].as_str().unwrap()).unwrap();
+    account["files"][0]["body"].as_str().unwrap().to_owned()
 }
 
 /// Codex's defaults as they shipped before its remote feature gates were
@@ -375,10 +389,17 @@ fn what_a_member_changed_in_those_rows_stays() {
     hub.start_again();
     let mut client = hub.client();
     let codex = settings_of(&mut client, "codex");
-    assert_eq!(codex, codex_before);
-    assert_eq!(codex[CONFIG].as_str(), Some(mine.as_str()));
+    // Codex: the member's config and account stay, but for its remote
+    // feature gates, of which they say nothing: switched off.
+    let gates_off = gates_off_line();
+    assert_eq!(codex[CONFIG].as_str(), Some(format!("{mine}\n[features]\n{gates_off}").as_str()));
     assert!(!codex.contains_key("model_in_run"));
-    assert_eq!(codex["account"].as_str(), Some(custom_codex_account));
+    assert_eq!(account_config(&codex), format!("model = \"o9\"\n\n[features]\n{gates_off}"));
+    let mut others = codex.clone();
+    for key in [CONFIG, "account"] {
+        others.insert(key.to_owned(), codex_before[key].clone());
+    }
+    assert_eq!(others, codex_before, "nothing else changes");
     // Antigravity: the member's `model_in_run` stays; its account was still the empty one shipped
     // before, so its API route is added; its home gets agy's own skills
     // folder; and nothing else changes.
@@ -478,15 +499,18 @@ fn a_codex_row_seeded_at_low_effort_loses_it_and_a_members_own_stays() {
     hub.start_again();
     let mut client = hub.client();
     let codex = settings_of(&mut client, "codex");
-    assert_eq!(codex, before);
-    assert_eq!(codex[CONFIG].as_str(), Some(mine.as_str()));
-    assert_eq!(codex["account"].as_str(), Some(my_account));
+    // Their effort stays, and with it only the gates are switched off.
+    let gates_off = gates_off_line();
+    assert_eq!(codex[CONFIG].as_str(), Some(mine.replacen("tool_suggest = false\n", &format!("tool_suggest = false\n{gates_off}"), 1).as_str()));
+    assert_eq!(account_config(&codex), format!("model_reasoning_effort = \"xhigh\"\n\n[features]\n{gates_off}"));
+    assert_eq!(codex.keys().collect::<Vec<_>>(), before.keys().collect::<Vec<_>>());
 }
 
 /// A hub that seeded Codex before its remote feature gates were switched
 /// off (on by default from Codex 0.180.0), started on today's: its config
 /// and its account's switch them off; once. A member's own `[features]`
-/// stays.
+/// stays, with the gates switched off where it says nothing of them; one
+/// that turns them on stays as it is.
 #[test]
 fn a_codex_row_seeded_with_its_remote_feature_gates_on_switches_them_off_and_a_members_own_stays() {
     let before = codex_gates_on();
@@ -534,9 +558,67 @@ fn a_codex_row_seeded_with_its_remote_feature_gates_on_switches_them_off_and_a_m
     hub.start_again();
     let mut client = hub.client();
     let codex = settings_of(&mut client, "codex");
-    assert_eq!(codex, mine_before);
+    let gates_off = gates_off_line();
+    assert_eq!(codex[CONFIG].as_str(), Some(mine.replacen("fast_mode = true\n", &format!("fast_mode = true\n{gates_off}"), 1).as_str()));
+    assert_eq!(account_config(&codex), format!("[features]\nfast_mode = true\n{gates_off}"));
+    assert_eq!(codex.keys().collect::<Vec<_>>(), mine_before.keys().collect::<Vec<_>>());
+    // Turned on by their own hand, they stay on.
+    let on = gates_off.replace("= false", "= true");
+    let mine = mine.replacen("fast_mode = true\n", &format!("fast_mode = true\n{on}"), 1);
+    let my_account = json!({ "files": [{ "path": "{home}/config.toml", "body": format!("[features]\n{on}") }] }).to_string();
+    client.done("harness.set", json!({ "harness": "codex", "settings": { CONFIG: mine, "account": my_account } }));
+    drop(client);
+    hub.stop();
+    hub.start_again();
+    let mut client = hub.client();
+    let codex = settings_of(&mut client, "codex");
     assert_eq!(codex[CONFIG].as_str(), Some(mine.as_str()));
-    assert_eq!(codex["account"].as_str(), Some(my_account));
+    assert_eq!(codex["account"].as_str(), Some(my_account.as_str()));
+}
+
+/// A member's config and account that say nothing of Codex's remote feature
+/// gates have them switched off at every start that finds them so, not the
+/// first alone: the very same text saved again (or the line taken out) is
+/// the same change to make, and is made again. The log says so each time it
+/// was done, and only then.
+#[test]
+fn a_codex_config_saved_again_without_its_gates_has_them_switched_off_again() {
+    let refreshed = |hub: &HubProcess| hub.log_text().matches("harness codex's shipped defaults refreshed").count();
+    let gates_off = gates_off_line();
+    let scratch = Scratch::new("harness-upgrade-gates-again");
+    let folder = scratch.dir.join("defaults");
+    write_all(&folder, CODEX, ANTIGRAVITY, MUSE);
+    let mut hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_HARNESSES", folder.to_str().unwrap())]);
+    let silent = "[features]\nfast_mode = true\n";
+    let silent_account = json!({ "files": [{ "path": "{home}/config.toml", "body": silent }] }).to_string();
+    let switched_off = format!("{silent}{gates_off}");
+    // Config and account together, then each alone.
+    let saves = [
+        json!({ CONFIG: silent, "account": silent_account }),
+        json!({ CONFIG: silent, "account": silent_account }),
+        json!({ CONFIG: silent }),
+        json!({ CONFIG: silent }),
+        json!({ "account": silent_account }),
+        json!({ "account": silent_account }),
+    ];
+    let before = refreshed(&hub);
+    for (n, settings) in saves.iter().enumerate() {
+        let mut client = hub.client();
+        client.done("harness.set", json!({ "harness": "codex", "settings": settings }));
+        drop(client);
+        hub.stop();
+        hub.start_again();
+        let codex = settings_of(&mut hub.client(), "codex");
+        assert_eq!(codex[CONFIG].as_str(), Some(switched_off.as_str()), "the config, start {}", n + 1);
+        assert_eq!(account_config(&codex), switched_off, "the account, start {}", n + 1);
+        assert_eq!(refreshed(&hub), before + n + 1, "said once per start that did it: {}", hub.log_tail());
+    }
+    // Nothing left to do: nothing done, and nothing said.
+    let codex = settings_of(&mut hub.client(), "codex");
+    hub.stop();
+    hub.start_again();
+    assert_eq!(settings_of(&mut hub.client(), "codex"), codex);
+    assert_eq!(refreshed(&hub), before + saves.len(), "{}", hub.log_tail());
 }
 
 /// A shipped harness's settings as a row holds them: what the hub's own
@@ -736,7 +818,8 @@ fn codex_and_opencode_rows_seeded_before_their_hardening_are_brought_up_to_it() 
 
 /// What a member changed in those rows stays: a Codex config and account of
 /// their own (here, a pet turned back on), OpenCode's `CLAUDE.md` isolation
-/// turned off, and versions of their own passed over.
+/// turned off, and versions of their own passed over. Codex's remote feature
+/// gates alone are switched off where theirs says nothing of them.
 #[test]
 fn a_members_own_codex_and_opencode_hardening_stays() {
     let scratch = Scratch::new("harness-upgrade-pets-mine");
@@ -762,9 +845,13 @@ fn a_members_own_codex_and_opencode_hardening_stays() {
     hub.start_again();
     let mut client = hub.client();
     let codex = settings_of(&mut client, "codex");
-    assert_eq!(codex, codex_before);
+    // The config, whose remote feature gates are off already, stays whole;
+    // the account, which says nothing of them, has them switched off.
     assert_eq!(codex[CONFIG].as_str(), Some(mine.as_str()));
-    assert_eq!(codex["account"].as_str(), Some(my_account));
+    assert_eq!(account_config(&codex), format!("[features]\npets = true\n{}", gates_off_line()));
+    let mut others = codex.clone();
+    others.insert("account".to_owned(), codex_before["account"].clone());
+    assert_eq!(others, codex_before, "nothing else changes");
     let opencode = settings_of(&mut client, "opencode");
     assert_eq!(opencode["env.OPENCODE_DISABLE_CLAUDE_CODE"].as_str(), Some("0"), "their own word stays");
     assert_eq!(opencode["setup"].as_str(), Some(my_setup.as_str()), "their own versions passed over stay");

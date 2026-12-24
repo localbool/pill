@@ -66,6 +66,9 @@ jsonschema = { version = "=0.66.1", default-features = false }
 # the lock through axum.
 serde_path_to_error = "0.1.20"
 thiserror.workspace = true
+# One switch added to a Codex `config.toml` a member wrote, the rest kept as
+# they wrote it (`settings::harness_upgrades`).
+toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
 # `job.output`'s `grep`: a line filter, linear in what it reads; already in
 # the lock through pill-files and pill-plugin.
 regex = "1"
