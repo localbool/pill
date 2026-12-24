@@ -1,15 +1,16 @@
-// Pictures of a group's messages for the UI Quality Gate (P4b follow-up): the channel chat of a group (names 14px under
-// the cluster over them; on the desktop also with a real mouse on a bubble, its time clear of the next name) and
-// Assistant, Approved, Chat (incoming bubbles, Open thread), and a request's held messages and picture. Desktop
+// Pictures of a group's messages for the UI Quality Gate (P4b follow-up): the channel chat of a group (names 18px under
+// the cluster over them to a mouse, 14px to a finger; on the desktop also with a real mouse on a bubble, its time clear
+// of the next name) and Assistant, Approved, Chat (both sides' bubbles, Open thread), and a request's held messages and
+// picture, opened (with a stand-in photo) on the phone. Desktop
 // 1440x900 with a mouse, Tablet 834x1194 and Phone 390x844 with a finger, Ink (dark) and Paper (light). The desktop's
-// hover is measured a second time with the run's old `margin:0` put back (`-hover-before`), for what it looked like.
+// hover is measured a second time with the old 0px put back (`-hover-before`), for what it looked like.
 // Not a test: what was measured is printed and kept in notes.json; anything wrong is under `found` and exits 1.
 // CHROME=… node test/group-chat-visuals-shots.mjs <folder>
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { openApp } from "./browser.mjs";
-import { CLUSTERS, hoverOverName, openGroupChat, seedGroupChat } from "./group-chat-seed.mjs";
+import { CLUSTERS, hoverOverName, openGroupChat, openHeldPhoto, seedGroupChat } from "./group-chat-seed.mjs";
 
 const J = JSON.stringify;
 const out = resolve(process.argv[2] ?? "shots/group-chat-visuals");
@@ -44,12 +45,12 @@ try {
       if (!d.finger) await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 2 });
       await shot(`${at}-channel-chat`);
       measured[`${at}-clusters`] = await app.run(CLUSTERS);
-      for (const c of measured[`${at}-clusters`]) if (c.gap !== (c.cont ? 2 : 14)) found.push(`${at}: ${c.gap}px over ${c.name ?? "a run"}`);
+      for (const c of measured[`${at}-clusters`]) if (c.gap !== (c.cont ? 2 : d.finger ? 14 : 18)) found.push(`${at}: ${c.gap}px over ${c.name ?? "a run"}`);
       if (!d.finger) {
         const h = (measured[`${at}-hover`] = await hoverOverName(app, 0));
-        if (!h || h.clear < 0) found.push(`${at}: the time on hover meets the next name: ${J(h)}`);
+        if (!h || h.clear < 4) found.push(`${at}: the time on hover under 4px from the next name: ${J(h)}`);
         await shot(`${at}-channel-chat-hover`);
-        await app.run(`(() => { const s = document.createElement('style'); s.id = 'before'; s.textContent = '.s10k .rn{margin:0}'; document.head.append(s); })()`);
+        await app.run(`(() => { const s = document.createElement('style'); s.id = 'before'; s.textContent = '.s10k .cccol>.rn+.rn:not([data-cont]):not(#x){margin-top:0}'; document.head.append(s); })()`);
         measured[`${at}-hover-before`] = await hoverOverName(app, 0);
         await shot(`${at}-channel-chat-hover-before`);
         await app.run(`document.getElementById('before').remove()`);
@@ -74,6 +75,11 @@ try {
       await app.run(`document.querySelector('.asx .abub.aatt').scrollIntoView({ block: 'center' })`);
       await shot(`${at}-requests`);
       measured[`${at}-request-fills`] = await app.run(`(() => { const f = (s) => { const e = document.querySelector(s); return e && getComputedStyle(e).backgroundColor; }; return { bubble: f('.asx .amsgs .abub:not(.aatt)'), held: f('.asx .amsgs .abub.aatt'), showPhoto: f('.asx .abub.aatt .btn'), page: f('.asx .adp'), body: f('body') }; })()`);
+      if (d.name === "phone") {
+        const photo = (measured[`${at}-held-photo`] = await openHeldPhoto(app));
+        if (!photo.clear) found.push(`${at}: the opened picture's name is covered or cut: ${J(photo)}`);
+        await shot(`${at}-held-photo-open`);
+      }
     }
   }
 } catch (e) {

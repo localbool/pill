@@ -282,6 +282,8 @@
 .atmh b.own{font-weight:700}
 .atmh b.prov{color:var(--text-2)}
 .atm .abub.amine{background:var(--step)}
+/* Ink's --step is the incoming bubble's own tone on the panel: there the outgoing one takes the ground, a step the other way. */
+.scr[data-mode=ink] .asx:not(.aphn) .atm .abub.amine{background:var(--ground)}
 .athr .abub{white-space:pre-wrap}
 .atm .abub.afile{display:inline-flex;align-items:center;gap:6px}
 .atm .abub.afile .ic{width:16px;height:16px;flex:none}
@@ -435,10 +437,13 @@ html[data-u-at="phone"] .apd [data-f=line] .aseg>:is(button,[data-slot=segmented
 .asx.aphn .adp{margin:0 calc(var(--phx,16px) * -1);background:none;border-radius:0}
 /* On the phone the list and the page sit on the ground: every control, kit or legacy, steps off the ground in one tone. */
 .asx.aphn :is(.alp,.adp){--step:var(--control-g);--surf:var(--ground);--u-surf:var(--u-ground);--u-step:var(--control-g);--u-hover:color-mix(in srgb,var(--control-g) 60%,transparent)}
-/* So does a message as it came: Paper's bubble is the ground's own colour, seen only on the panel a phone has not. What
-   stands on one held with a file (its button, the opened picture) then takes the ground, no longer the bubble's tone. */
-.scr[data-mode=paper] .asx.aphn{--bub-in:var(--pd-paper-2)}
+/* So does a message as it came: Paper's bubble is the ground's own colour, seen only on the panel a phone has not. It is a
+   step past the outgoing one (--step here), so the two sides differ. What stands on one held with a file (its button, the
+   opened picture) takes the ground. */
+.scr[data-mode=paper] .asx.aphn{--bub-in:var(--control)}
 .scr[data-mode=paper] .asx.aphn .abub.aatt :is(.btn,.aph){background:var(--surf)}
+/* Ink's ground is too near its card for Open thread to read as a button: raised off the card instead. */
+.scr[data-mode=ink] .asx.aphn .athc>.btn{background:var(--control)}
 .asx.aphn .ait{min-height:44px;padding:12px 10px}
 .asx.aphn .adh{grid-template-columns:auto minmax(0,1fr);row-gap:12px;padding:4px 16px 12px}
 .asx.aphn .adh>.aseg{grid-column:1/-1;justify-self:start}

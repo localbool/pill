@@ -163,3 +163,5 @@ html[data-u-at="phone"] .s10k .ccfoot>p,.phn .s10k .ccfoot>p{font:var(--u-t-smal
 .s10k .rn>.chts{padding-inline:14px}
 @media (any-hover:hover){.s10k .rn>.chts{position:absolute;inset-block-start:calc(100% + 1px);inset-inline-start:0;font-size:11px;line-height:13px}.s10k .rn[data-side=out]>.chts{inset-inline-start:auto;inset-inline-end:0}.s10k .rn:is(:hover,:focus-within)>.chts{opacity:1}}
 @media (any-hover:none){.s10k .chts{opacity:1}.s10k .rn>.chts{margin-top:2px}}
+/* That time takes the 14px under its cluster whole: where a name comes next, 4px more, so the two lines stand apart. */
+@media (any-hover:hover){.s10k .cccol>.rn+.rn:not([data-cont]):has(>.by){margin-top:18px}}

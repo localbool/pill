@@ -1,5 +1,5 @@
 // A group's chat on iMessage in the demo hub, for the browser runs that look at who wrote what in it
-// (group-chat-visuals.test.mjs, group-chat-visuals-shots.mjs): a group of Noor, Jordan and the owner, and a thread of
+// (group-chat-visuals.test.mjs, group-chat-visuals-shots.mjs), and a request's held picture opened. The chat: a group of Noor, Jordan and the owner, and a thread of
 // theirs whose messages the demo's node writes into its transcript (`POST /__demo/say`), each with who sent it, as a
 // node writes what comes in on a line. No turn is woken: nothing waits for a slot, and nothing answers in between.
 
@@ -85,4 +85,38 @@ export async function hoverOverName(app, which = 0) {
     return { time: over.querySelector(':scope>.chts').textContent.trim(), bubbleBottom: over.getBoundingClientRect().bottom, timeTop: t.top, timeBottom: t.bottom, nameTop: n.top, clear: Math.round((n.top - t.bottom) * 10) / 10 };
   })()`);
   return { ...at, ...seen };
+}
+
+/**
+ * Presses Show photo on the request on screen and stands a real-sized picture in for the stand-in's own (one pixel),
+ * then scrolls until its name is clear of the phone's foot. Answers its name, whether that is in full view, and its size.
+ */
+export async function openHeldPhoto(app) {
+  await app.run(`document.querySelector('.asx .abub.aatt .btn').click()`);
+  await app.until(`!!document.querySelector('.asx .abub.aatt .aph img')`, 10_000);
+  await app.run(`(async () => {
+    const c = document.createElement('canvas'); c.width = 1200; c.height = 800;
+    const g = c.getContext('2d');
+    const box = (x, y, w, h, fill, r = 0) => { g.fillStyle = fill; g.beginPath(); g.roundRect(x, y, w, h, r); g.fill(); };
+    const sky = g.createLinearGradient(0, 0, 0, 800); sky.addColorStop(0, '#8fb4cf'); sky.addColorStop(1, '#d9cdb8');
+    g.fillStyle = sky; g.fillRect(0, 0, 1200, 800);
+    box(0, 560, 1200, 240, '#6d6a66'); box(90, 200, 300, 380, '#a7775c'); box(420, 120, 360, 460, '#8c8f94');
+    for (let i = 0; i < 12; i++) box(455 + (i % 3) * 105, 160 + Math.floor(i / 3) * 95, 70, 60, '#c9d8e2', 6);
+    box(700, 430, 400, 270, '#f3efe4', 18); box(700, 430, 400, 64, '#2f5d8a', 18);
+    g.fillStyle = '#fff'; g.font = '600 34px sans-serif'; g.fillText('PARKING PERMIT', 740, 474);
+    g.fillStyle = '#26241f'; g.font = '700 74px sans-serif'; g.fillText('B-14', 740, 600); g.font = '400 30px sans-serif'; g.fillText('Valid to 31 Dec', 740, 656);
+    const img = document.querySelector('.asx .abub.aatt .aph img');
+    img.src = c.toDataURL('image/png');
+    await img.decode();
+  })()`);
+  return app.run(`(() => {
+    const cap = document.querySelector('.asx .abub.aatt .aph figcaption');
+    const pane = document.querySelector('.asx .adp');
+    // Every corner of the name, and 8px under it, is the name's own bubble: nothing covers or cuts it.
+    const clear = () => { const r = cap.getBoundingClientRect(); const own = cap.closest('.abub'); return [[r.left + 2, r.top + 2], [r.right - 2, r.top + 2], [r.left + 2, r.bottom + 7], [r.right - 2, r.bottom + 7]].every(([x, y]) => own.contains(document.elementFromPoint(x, y))); };
+    cap.scrollIntoView({ block: 'end' });
+    for (let i = 0; i < 40 && !clear(); i++) pane.scrollTop += 12;
+    const img = document.querySelector('.asx .abub.aatt .aph img').getBoundingClientRect();
+    return { name: cap.textContent.trim(), clear: clear(), width: Math.round(img.width), height: Math.round(img.height) };
+  })()`);
 }

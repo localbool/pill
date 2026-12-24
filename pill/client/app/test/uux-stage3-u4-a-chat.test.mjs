@@ -196,6 +196,7 @@ test("R4 the transcript: one log named Messages, opening at its foot, in one 760
   assert.match(CSS, /\.s10k \.cccol>\*\+\*\{margin-top:14px\}/, "14px between one speaker's cluster and the next");
   assert.match(CSS, /\.s10k \.cccol>\.rn\[data-cont\]\{margin-top:2px\}/, "2px between the runs of one cluster");
   assert.match(CSS, /\.s10k \.rn\{[^}]*gap:2px/, "2px between the bubbles of one run");
+  assert.match(CSS, /@media \(any-hover:hover\)\{\.s10k \.cccol>\.rn\+\.rn:not\(\[data-cont\]\):has\(>\.by\)\{margin-top:18px\}\}/, "4px more over a name where the time comes up on hover");
   assert.doesNotMatch(CSS, /\.s10k \.rn\{[^}]*margin/, "a run sets no margin: written after the column's 14px, it would win over it");
   assert.match(CSS, /\.s10k \.dy,\.s10k \.tm\{margin:14px 0 4px;/, "a day or a pause said with air round it");
   assert.match(CSS, /\.s10k \.trx\{[^}]*overflow-y:auto/, "the transcript is the scroller");
