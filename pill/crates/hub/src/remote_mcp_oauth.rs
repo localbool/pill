@@ -2279,11 +2279,11 @@ mod tests {
                 assert_eq!(at(kept, &[]), kept);
             }
         }
-        // Which is refused, never signed in at more: PostHog offers
+        // Which is refused, never signed in at more: Rippling offers
         // `standard` alone.
-        let posthog = crate::integrations::catalog().get("posthog").expect("posthog is built in").clone();
-        let tier = sign_in_tier(None, Some(ReadOnly), &posthog.offered_tiers()).unwrap();
-        assert_eq!(posthog.remote_mcp_scopes(None, tier).unwrap_err(), "read_only is not a level this integration offers");
+        let rippling = crate::integrations::catalog().get("rippling").expect("rippling is built in").clone();
+        let tier = sign_in_tier(None, Some(ReadOnly), &rippling.offered_tiers()).unwrap();
+        assert_eq!(rippling.remote_mcp_scopes(None, tier).unwrap_err(), "read_only is not a level this integration offers");
         // Asked outright: as asked, never held to what is offered here
         // (its scopes refuse one that is not).
         assert_eq!(sign_in_tier(Some(&json!("admin")), Some(Standard), &[ReadOnly, Standard]).unwrap(), Admin);
