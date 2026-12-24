@@ -10,6 +10,7 @@
 
 use super::permission::{lazy_mcp_server, lazy_mcp_title};
 use serde_json::Value;
+use std::collections::HashMap;
 use zeron_proto::{AgentEvent, SlashCommand, TodoItem, TodoStatus, ToolCall, ToolDiff};
 
 /// Byte cap applied to tool output text at the harness boundary. The doc-side
@@ -189,6 +190,110 @@ fn take_slices_within_budget(slices: &[&str], budget: usize) -> String {
     out
 }
 
+/// Most lines found on both sides, counted over both, that are diffed with no
+/// time limit. A worst-case diff of this many (every line moved) takes under
+/// 100 ms in release.
+const UNTIMED_DIFF_LINES: usize = 8192;
+
+/// Time limit for a line diff past [`UNTIMED_DIFF_LINES`].
+const LARGE_DIFF_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Minimal line diff of `old` and `new`, as `similar` ops over both slices.
+///
+/// `similar`'s time limit is wall-clock: once it passes, everything not yet
+/// matched is reported deleted and inserted, so on a busy machine even a small
+/// edit showed unchanged lines as deleted. A line found on one side only can
+/// match nothing, so those are left out first, which loses no match and leaves
+/// little to diff for a real edit. Only what is still past
+/// [`UNTIMED_DIFF_LINES`] is held to `large_timeout`.
+fn line_diff_ops(
+    old: &[&str],
+    new: &[&str],
+    large_timeout: std::time::Duration,
+) -> Vec<similar::DiffOp> {
+    use similar::algorithms::{Capture, Compact, DiffHook, Replace};
+
+    // Number the lines, equal lines alike: ids under `old_distinct` are in `old`.
+    let mut ids: HashMap<&str, usize> = HashMap::new();
+    let mut number = |line| {
+        let next = ids.len();
+        *ids.entry(line).or_insert(next)
+    };
+    let old_ids: Vec<usize> = old.iter().map(|line| number(*line)).collect();
+    let old_distinct = old_ids.iter().max().map_or(0, |max| max + 1);
+    let new_ids: Vec<usize> = new.iter().map(|line| number(*line)).collect();
+    let mut in_new = vec![false; old_distinct];
+    for &id in new_ids.iter().filter(|&&id| id < old_distinct) {
+        in_new[id] = true;
+    }
+
+    // The lines found on both sides: where each is, and its id.
+    let (old_at, old_shared): (Vec<usize>, Vec<usize>) = old_ids
+        .iter()
+        .copied()
+        .enumerate()
+        .filter(|&(_, id)| in_new[id])
+        .unzip();
+    let (new_at, new_shared): (Vec<usize>, Vec<usize>) = new_ids
+        .iter()
+        .copied()
+        .enumerate()
+        .filter(|&(_, id)| id < old_distinct)
+        .unzip();
+    let deadline = (old_shared.len() + new_shared.len() > UNTIMED_DIFF_LINES)
+        .then(|| std::time::Instant::now() + large_timeout);
+    let shared_ops = similar::capture_diff_slices_deadline(
+        similar::Algorithm::Myers,
+        &old_shared,
+        &new_shared,
+        deadline,
+    );
+
+    // Matched runs `(old start, new start, len)` in the full slices, closed by
+    // an empty one at their ends.
+    let mut runs: Vec<(usize, usize, usize)> = Vec::new();
+    for op in shared_ops {
+        if op.tag() != similar::DiffTag::Equal {
+            continue;
+        }
+        for (o, n) in op.old_range().zip(op.new_range()) {
+            let (o, n) = (old_at[o], new_at[n]);
+            match runs.last_mut() {
+                Some((old_start, new_start, len))
+                    if *old_start + *len == o && *new_start + *len == n =>
+                {
+                    *len += 1;
+                }
+                _ => runs.push((o, n, 1)),
+            }
+        }
+    }
+    runs.push((old.len(), new.len(), 0));
+
+    // Everything between two runs is a change; `similar`'s own hooks then shape
+    // the ops as they do for a `TextDiff`.
+    let mut hook = Compact::new(
+        Replace::new(Capture::new()),
+        old_ids.as_slice(),
+        new_ids.as_slice(),
+    );
+    let (mut old_pos, mut new_pos) = (0, 0);
+    for (old_start, new_start, len) in runs {
+        if old_start > old_pos {
+            let Ok(()) = hook.delete(old_pos, old_start - old_pos, new_pos);
+        }
+        if new_start > new_pos {
+            let Ok(()) = hook.insert(old_pos, new_pos, new_start - new_pos);
+        }
+        if len > 0 {
+            let Ok(()) = hook.equal(old_start, new_start, len);
+        }
+        (old_pos, new_pos) = (old_start + len, new_start + len);
+    }
+    let Ok(()) = hook.finish();
+    hook.into_inner().into_inner().into_ops()
+}
+
 fn cap_diff_window(
     old_win: &str,
     new_win: &str,
@@ -196,26 +301,21 @@ fn cap_diff_window(
     if old_win.len() <= DIFF_TEXT_CAP && new_win.len() <= DIFF_TEXT_CAP {
         return (old_win.to_owned(), new_win.to_owned(), false, None, None);
     }
-    let text_diff = similar::TextDiff::configure()
-        .timeout(std::time::Duration::from_millis(100))
-        .diff_lines(old_win, new_win);
+    // `similar`'s own line slices: it ends a line on a bare `\r` too.
+    let old_slices = similar::DiffableStr::tokenize_lines(old_win);
+    let new_slices = similar::DiffableStr::tokenize_lines(new_win);
+    let ops = line_diff_ops(&old_slices, &new_slices, LARGE_DIFF_TIMEOUT);
     let mut total_additions = 0u64;
     let mut total_deletions = 0u64;
-    for change in text_diff.iter_all_changes() {
-        match change.tag() {
-            similar::ChangeTag::Insert => total_additions += 1,
-            similar::ChangeTag::Delete => total_deletions += 1,
-            similar::ChangeTag::Equal => {}
-        }
+    for op in ops.iter().filter(|op| op.tag() != similar::DiffTag::Equal) {
+        total_additions += op.new_range().len() as u64;
+        total_deletions += op.old_range().len() as u64;
     }
-    // Use similar's own line slices so op ranges stay 1-to-1 even on bare `\r` line endings.
-    let old_slices = text_diff.old_slices();
-    let new_slices = text_diff.new_slices();
     let mut fit_old_bytes = 0usize;
     let mut fit_new_bytes = 0usize;
     let mut kept_change = false;
     let mut oversized_op: Option<similar::DiffOp> = None;
-    for op in text_diff.ops() {
+    for op in &ops {
         let old_range = op.old_range();
         let new_range = op.new_range();
         let op_old_bytes: usize = old_slices[old_range.clone()].iter().map(|l| l.len()).sum();
@@ -2970,6 +3070,93 @@ mod large_diff_tests {
             0
         );
         assert_eq!(zeron_doc::diff_stat(&marked).deletions, 0);
+    }
+
+    fn lines(text: &str) -> Vec<&str> {
+        similar::DiffableStr::tokenize_lines(text)
+    }
+
+    /// `(additions, deletions)`, after checking the ops cover both sides in
+    /// order and call only equal lines equal.
+    fn checked_totals(old: &[&str], new: &[&str], ops: &[similar::DiffOp]) -> (usize, usize) {
+        let (mut old_pos, mut new_pos, mut additions, mut deletions) = (0, 0, 0, 0);
+        for op in ops {
+            let (old_range, new_range) = (op.old_range(), op.new_range());
+            // `similar` can leave a stale start on the side an op does not touch.
+            assert!(old_range.is_empty() || old_range.start == old_pos);
+            assert!(new_range.is_empty() || new_range.start == new_pos);
+            old_pos += old_range.len();
+            new_pos += new_range.len();
+            if op.tag() == similar::DiffTag::Equal {
+                assert_eq!(old[old_range], new[new_range]);
+            } else {
+                additions += new_range.len();
+                deletions += old_range.len();
+            }
+        }
+        assert_eq!((old_pos, new_pos), (old.len(), new.len()));
+        (additions, deletions)
+    }
+
+    #[test]
+    fn an_edit_is_diffed_exactly_however_little_time_there_is() {
+        let no_time = std::time::Duration::ZERO;
+        let mut inserted = String::new();
+        for i in 0..2000 {
+            inserted.push_str(&format!("// inserted line {i:04}\n"));
+        }
+        // Neither the first nor the last line matches, so trimming the edges
+        // would leave all of it. `keep` is unchanged.
+        let old = "keep\nbefore\n";
+        let new = format!("{inserted}keep\nafter\n");
+        let (old, new) = (lines(old), lines(&new));
+        let ops = line_diff_ops(&old, &new, no_time);
+        assert_eq!(checked_totals(&old, &new, &ops), (2001, 1));
+
+        // Two edits far apart, with bare `\r` line endings and repeated lines.
+        let middle = "{\rsame\r}\r".repeat(1000);
+        let old = format!("first = 1\r{middle}last = 2\r");
+        let new = format!("first = 10\r{middle}last = 20\rextra\r");
+        let (old, new) = (lines(&old), lines(&new));
+        let ops = line_diff_ops(&old, &new, no_time);
+        assert_eq!(checked_totals(&old, &new, &ops), (3, 2));
+    }
+
+    #[test]
+    fn a_huge_diff_out_of_time_still_covers_both_sides() {
+        let owned: Vec<String> = (0..UNTIMED_DIFF_LINES).map(|i| format!("{i}\n")).collect();
+        let old: Vec<&str> = owned.iter().map(String::as_str).collect();
+        let mut new = old.clone();
+        new.rotate_left(old.len() / 2);
+        let ops = line_diff_ops(&old, &new, std::time::Duration::ZERO);
+        let (additions, deletions) = checked_totals(&old, &new, &ops);
+        assert_eq!(additions, deletions);
+        // The time limit still holds past the bound: no time, no match.
+        assert_eq!(additions, old.len());
+    }
+
+    #[test]
+    fn line_diff_ops_are_as_short_as_similars_untimed_diff() {
+        let words = ["a\n", "b\n", "c\n", "d\n", "e\n", "f\n", "g\n", "h\n"];
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut below = |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n as u64) as usize
+        };
+        for _ in 0..500 {
+            // Overlapping vocabularies, so each side has lines of its own.
+            let old: Vec<&str> = (0..below(24)).map(|_| words[below(6)]).collect();
+            let new: Vec<&str> = (0..below(24)).map(|_| words[2 + below(6)]).collect();
+            let ops = line_diff_ops(&old, &new, std::time::Duration::ZERO);
+            let untimed = similar::capture_diff_slices(similar::Algorithm::Myers, &old, &new);
+            assert_eq!(
+                checked_totals(&old, &new, &ops),
+                checked_totals(&old, &new, &untimed),
+                "{old:?} -> {new:?}"
+            );
+        }
     }
 
     #[test]
