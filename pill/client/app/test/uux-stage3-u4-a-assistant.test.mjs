@@ -461,3 +461,12 @@ test("Assistant 3: lists and pages name a group as one, never by a member's numb
   assert.match(APPROVED, /groupLine\(ctx\.label/);
   assert.match(REQUESTS, /const who = \(r: Row\) => nameShown\(/);
 });
+
+test("P4b follow-up: on a phone, Paper's incoming bubble steps off the ground, and what stands on a card or a bubble steps off it", () => {
+  // The phone's page is the ground itself (no panel under it), Paper's --bub-in elsewhere.
+  assert.match(ACSS, /^\.scr\[data-mode=paper\] \.asx\{--bub-in:var\(--pd-paper\)\}$/m, "on the desktop's panel");
+  assert.match(ACSS, /^\.scr\[data-mode=paper\] \.asx\.aphn\{--bub-in:var\(--pd-paper-2\)\}$/m, "on the phone's ground");
+  assert.match(ACSS, /^\.scr\[data-mode=paper\] \.asx\.aphn \.abub\.aatt :is\(\.btn,\.aph\)\{background:var\(--surf\)\}$/m, "Show photo and the picture on that bubble");
+  // --surf is the panel on the desktop and the ground on the phone: the button steps off its card on both.
+  assert.match(ACSS, /^\.athc>\.btn\{[^}]*background:var\(--surf\)\}$/m);
+});

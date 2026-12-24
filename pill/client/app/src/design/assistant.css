@@ -292,7 +292,7 @@
 
 /* a contact's threads: the current one, which opens live, then the earlier ones */
 .athc{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:12px;row-gap:2px;align-items:center;padding:10px 12px;border-radius:12px;background:var(--step)}
-.athc>.btn{grid-column:2;grid-row:1/span 2;background:var(--panel)}
+.athc>.btn{grid-column:2;grid-row:1/span 2;background:var(--surf)}
 .athc+.athc{margin-top:8px}
 .atht{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .athc .atht{font:var(--t-name)}
@@ -435,6 +435,10 @@ html[data-u-at="phone"] .apd [data-f=line] .aseg>:is(button,[data-slot=segmented
 .asx.aphn .adp{margin:0 calc(var(--phx,16px) * -1);background:none;border-radius:0}
 /* On the phone the list and the page sit on the ground: every control, kit or legacy, steps off the ground in one tone. */
 .asx.aphn :is(.alp,.adp){--step:var(--control-g);--surf:var(--ground);--u-surf:var(--u-ground);--u-step:var(--control-g);--u-hover:color-mix(in srgb,var(--control-g) 60%,transparent)}
+/* So does a message as it came: Paper's bubble is the ground's own colour, seen only on the panel a phone has not. What
+   stands on one held with a file (its button, the opened picture) then takes the ground, no longer the bubble's tone. */
+.scr[data-mode=paper] .asx.aphn{--bub-in:var(--pd-paper-2)}
+.scr[data-mode=paper] .asx.aphn .abub.aatt :is(.btn,.aph){background:var(--surf)}
 .asx.aphn .ait{min-height:44px;padding:12px 10px}
 .asx.aphn .adh{grid-template-columns:auto minmax(0,1fr);row-gap:12px;padding:4px 16px 12px}
 .asx.aphn .adh>.aseg{grid-column:1/-1;justify-self:start}

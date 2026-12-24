@@ -72,8 +72,9 @@
    (white words at 4.8:1 or more: #006ee6 on Ink, #0068db on Paper), the other side in the quiet in-tone; solid, no line. */
 .s10k{--cc-out:#006ee6;--cc-on-out:#ffffff;--cc-in:#232421;--cc-on-in:var(--u-text)}
 html[data-mode="paper"] .s10k{--cc-out:#0068db;--cc-in:#e5e5e0}
-/* a run: one sender's messages without a break; 2px between its bubbles */
-.s10k .rn{position:relative;display:grid;grid-template-columns:minmax(0,1fr);justify-items:start;gap:2px;min-width:0;margin:0}
+/* a run: one sender's messages without a break; 2px between its bubbles. No margin here: the column gives it (above),
+   and one written here would win over that 14px and set each name on the time over it. */
+.s10k .rn{position:relative;display:grid;grid-template-columns:minmax(0,1fr);justify-items:start;gap:2px;min-width:0}
 /* the reader's side (`data-side`): the end side is what the reader's side sent, as on a phone */
 .s10k .rn[data-side=out]{justify-items:end}
 .s10k .bu{position:relative;max-width:min(72%,520px);margin:0;padding:8px 14px;border-radius:18px;background:var(--cc-in);color:var(--cc-on-in);font:var(--u-t-read);overflow-wrap:anywhere;word-break:break-word;white-space:pre-wrap}
