@@ -243,6 +243,31 @@ export async function show(app, name) {
 }
 export const leave = async (app, name) => void (await SCREENS[name].after?.(app));
 
+/** Updates while an update stands stopped and a newer release is on offer: "Update" waits on Resume or Cancel, all three in view.
+ *  Put up straight over "updates-offer", never after its `leave`: the hub's own answer, asked for once the stand-in is gone, can land over this one's machines. `leave` it as "updates-offer". */
+export async function showStopped(app) {
+  await app.run(`__pill.fleet.fixture({ state: "halted", newer: true, nodes: 3 }).then(() => true)`);
+  await go(app, "updates");
+  await app.until(`${acts(".upv", "Update")} && ${section(".upv")}.querySelector('.us-sec-a').disabled && ${section(".upv")}.querySelector('[data-scope]')?.textContent === 'Hub and 3 machines' && document.querySelectorAll('.us-page .upb > .u-btn').length === 2`, 15_000).catch(async (e) => {
+    throw new Error(`updates stopped: ${e.message}: ${await app.run(`(document.querySelector('.us-page')?.textContent ?? 'no page').slice(0, 600)`)}`);
+  });
+  await app.run(`document.fonts.ready.then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))))`);
+  // From Update to Resume and Cancel, centred: the page moves only where it is taller than its frame.
+  await app.run(`(() => {
+    const top = ${section(".upv")}.querySelector('.us-sec-a').getBoundingClientRect().top, bottom = document.querySelector('.us-page .upb').getBoundingClientRect().bottom;
+    let e = ${section(".upv")};
+    while (e && !(e.scrollHeight > e.clientHeight && /auto|scroll/.test(getComputedStyle(e).overflowY))) e = e.parentElement;
+    e?.scrollBy(0, (top + bottom) / 2 - innerHeight / 2);
+    return true;
+  })()`);
+  await new Promise((r) => setTimeout(r, 350));
+}
+/** That screen's three buttons as drawn: whether each can be pressed, stands where a pointer meets it, and its look. */
+export const STOPPED = `[${section(".upv")}.querySelector('.us-sec-a'), ...document.querySelectorAll('.us-page .upb > .u-btn')].map((b) => {
+  const r = b.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2), c = getComputedStyle(b);
+  return { words: b.textContent.trim(), disabled: b.disabled || b.getAttribute('aria-disabled') === 'true', seen: !!hit && b.contains(hit), fill: c.backgroundColor, opacity: c.opacity };
+})`;
+
 /** What a section's head, action and foot row are as drawn. Distances are in px, along the reading direction. */
 export const probe = (name) => `(() => {
   const s = ${section(name)}, h = s.querySelector(':scope > .us-sec-h'), h2 = h.querySelector(':scope > h2'), note = h.querySelector(':scope > .us-sec-note');

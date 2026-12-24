@@ -33,6 +33,8 @@ export interface FixtureOptions {
    * release that says nothing is read), or the hub alone (`hub`): no machine is planned or told, threads keep running.
    */
   scope?: Scope;
+  /** The release offered is a newer one than the live rollout (`rolling`, `paused`, `halted`) takes: it came out since. */
+  newer?: boolean;
   /**
    * What `fleet.status` says taking the release does now, refreshed against the machines connected (a machine back
    * behind, or the node on the hub's own machine): over the workspace row's for the same version. Unset: the same.
@@ -142,6 +144,8 @@ const FROM = "0.2.4";
 const TO = "0.3.0";
 /** The hub's own release in a catch-up, offered to the machines behind the build it names (`TO`). */
 const HUB_AHEAD = "0.3.1";
+/** A release out since a rollout started (`newer`). */
+const NEWER = "0.4.0";
 const NAMES = ["Studio", "Build box", "Home Offbox", "Mac mini", "Render farm", "Gateway", "Archive", "Laptop"];
 const pad = (n: number) => String(n).padStart(3, "0");
 const nodeId = (n: number) => `nod_01JDFLT${String(n).padStart(19, "0")}`;
@@ -155,7 +159,7 @@ export function install(opts: FixtureOptions = {}): void {
     opts.state === "none"
       ? undefined
       : {
-          version: opts.scope === "catchup" ? HUB_AHEAD : TO,
+          version: opts.newer ? NEWER : opts.scope === "catchup" ? HUB_AHEAD : TO,
           manifest_seq: 42,
           published_at: Math.floor((now - 3 * 3_600_000) / 1000),
           notes: opts.notes === "plain" ? NOTES_PLAIN : opts.notes === undefined || opts.notes === "markdown" ? NOTES_MARKDOWN : opts.notes,

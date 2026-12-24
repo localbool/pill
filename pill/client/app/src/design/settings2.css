@@ -245,6 +245,12 @@ button.us-row:is(:disabled, [aria-disabled="true"]),
   opacity: var(--u-dim);
   cursor: default;
 }
+/* A primary that cannot be pressed is the plain grey, never its bright fill dimmed: under a stopped update that outweighed Resume and Cancel, which can. */
+.us-sec-a.pri:disabled {
+  background-color: var(--u-step);
+  color: var(--u-text-2);
+  opacity: 1;
+}
 .us-row-l {
   display: inline-flex;
   flex: none;
