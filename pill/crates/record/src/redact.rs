@@ -636,7 +636,7 @@ fn assignments(text: &str) -> String {
         // Prose only after a short name (`Token: the budget`), never after
         // a password's or a key's (`password: changeme`).
         let words = !long && colon && spaced && prose(value);
-        if value.chars().count() >= 3 && !value.starts_with("[redacted") && !words {
+        if value.chars().count() >= 3 && !value.starts_with("[redacted") && !words && !variable(value) {
             out.push_str(&text[last..value_start]);
             out.push_str(VALUE);
             last = value_start + value.len();
@@ -645,6 +645,11 @@ fn assignments(text: &str) -> String {
     }
     out.push_str(&text[last..]);
     out
+}
+
+/// Whether a value only names where a secret is kept: `${DB_PASSWORD}`.
+fn variable(value: &str) -> bool {
+    value.strip_prefix("${").and_then(|rest| rest.strip_suffix('}')).is_some_and(|name| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
 }
 
 // ----------------------------------------------------------------- cards
@@ -937,6 +942,41 @@ mod tests {
             ("redis://:kestrel@localhost:6379", "kestrel"),
             ("https://a1b2c3d4e5f6a7@git.example.com/a.git", "a1b2c3d4e5f6a7"),
             ("root:Kestrel77@192.0.2.10", "Kestrel77"),
+            // Marks that open a call, a tag, a path or a list in code.
+            ("Proxmox: https://192.0.2.10:8006 - user: root@pam - pass: aB3(xY9!z - set up", "aB3(xY9!z"),
+            ("user: root, pass: (kestrel", "(kestrel"),
+            ("user: root, pass: [Kes<trel>77", "[Kes<trel>77"),
+            ("user: root, pass: ~/Kes`trel", "~/Kes`trel"),
+            ("pass: \"Kes(trel77\"", "Kes(trel77"),
+            ("{\"user\":\"root\",\"pass\":\"Kes(trel77\"}", "Kes(trel77"),
+            ("login: root / Kes(trel)77!", "Kes(trel)77!"),
+            ("https://192.0.2.10:8006 root Kes(trel)77!", "Kes(trel)77!"),
+            ("https://192.0.2.10:8006 root ~Kes(trel)77!", "~Kes(trel)77!"),
+            ("root password is Kes(trel77!", "Kes(trel77!"),
+            ("user=root pass=Kes;tr&el,77 next", "Kes;tr&el,77"),
+            ("pass: 'Kes'trel77! ok", "'Kes'trel77!"),
+            // Accounts beside a host with no scheme.
+            ("host: 192.0.2.10 pi Kestrel77", "Kestrel77"),
+            ("server: localhost sa K3strel!", "K3strel!"),
+            ("ip: 192.0.2.10 pi raspberry99", "raspberry99"),
+            ("192.0.2.10 | pi | Kestrel77", "Kestrel77"),
+            ("pve.example.com root Kestrel77!", "Kestrel77!"),
+            ("pve.example.com pi Kestrel77!", "Kestrel77!"),
+            // Labels joined to a name, or right after an account.
+            ("ssh root@192.0.2.10 pass Kestrel77!", "Kestrel77!"),
+            ("root pass Kestrel77!", "Kestrel77!"),
+            ("pass is Kestrel77!", "Kestrel77!"),
+            ("rootpass: Kestrel77!", "Kestrel77!"),
+            ("dbpass=Kestrel77!", "Kestrel77!"),
+            ("(root:Kestrel77@192.0.2.10)", "Kestrel77"),
+            // Over lines.
+            ("host: 192.0.2.10\nuser: root\nKestrel77!", "Kestrel77!"),
+            ("https://192.0.2.10:8006\nroot / Kestrel77!", "Kestrel77!"),
+            ("192.0.2.10\r\nroot\r\nKestrel77!\r\nrack 4", "Kestrel77!"),
+            ("Username\nroot\nPassword\nKestrel77!", "Kestrel77!"),
+            ("user: root@pam\npass: dragonfly", "dragonfly"),
+            ("| User | Password |\n| root | Kestrel77! |", "Kestrel77!"),
+            ("| Host | Root password | Rack |\n|---|:---:|---|\n| pve | `Kestrel77!` | r4 |", "Kestrel77!"),
             // Commands.
             ("Password:\u{a0}kestrel", "\u{a0}kestrel"),
             ("password for a\u{a0}host is Kestrel77", "Kestrel77"),
@@ -976,6 +1016,26 @@ mod tests {
             "all checks pass on main 3f9c2ab",
             "we pass abc12345 to the hook",
             "let pass = compute(a1);",
+            "let pass = compute(a1, b2);",
+            "let mut last_pass: Option<tokio::time::Instant> = None;",
+            "pass=\"$pass --service-user x\"",
+            "pw=\"$(cd \"$pw\" && pwd)\"",
+            "db.example.com for Postgres (docs/setup2.md#L3-L8) and more",
+            "pass = (count2 + 1) / 2",
+            "pass=12/14 fail=2/14",
+            "pass=98.5% of runs",
+            "render pass: gbuffer2",
+            "the second pass is gbuffer2x",
+            "PASS - login2fa works",
+            "password: ${DB_PASSWORD}",
+            "user: root, pass: ${DB_PASSWORD}",
+            "user: root, pass: <password>",
+            "bypass: route2x and compass: north2x",
+            "| Test | Pass |\n|---|---|\n| login2fa | 12/14 |",
+            "| Setting | Password |\n|---|---|\n| needed | required |",
+            "Password\nRequired",
+            "192.0.2.10 is the gateway\nroot cause: build2026x failed",
+            "https://192.0.2.10:8006\nthe admin dashboard2x is up",
             "All pass: `app-v0.1.9.tar.gz` and `run_args2`",
             "Must still pass: `run_args2`",
             "x.pass ? \"PASS\" : \"FAIL\"",
@@ -1012,13 +1072,33 @@ mod tests {
         }
     }
 
+    /// Four times the text takes some four times as long, never sixteen.
     #[test]
     fn many_logins_read_the_text_once() {
-        for piece in ["root ", "root@pam ", "password for a ", "password (", "pass `", "://", "://a:b", "a@", "user: \"", "curl -u ", "é password "] {
-            let text = format!("https://192.0.2.10 {}", piece.repeat(500_000 / piece.len()));
+        let took = |text: &str| {
             let started = std::time::Instant::now();
-            let _ = secrets(&text);
-            assert!(started.elapsed() < std::time::Duration::from_secs(5), "{piece}: {:?}", started.elapsed());
+            let _ = secrets(text);
+            started.elapsed()
+        };
+        for piece in [
+            "root ", "root@pam ", "password for a ", "password (", "pass `", "://", "://a:b", "a@", "user: \"", "curl -u ", "é password ", "user:a(", "root:(", "key:(", "pass: “a ", "pw: “a ", "pw: ‘a ", "pw: \"a ", "pw: 'a ",
+            "pw: \\\"a ", "password for a: “x ", "pass:\r", "pass=;a", "user:a|", "| pass ", "| pass |\n", "user: root\n",
+        ] {
+            let text = |bytes: usize| format!("https://192.0.2.10 {}", piece.repeat(bytes / piece.len()));
+            let (small, large) = (text(48 << 10), text(192 << 10));
+            // The best of a few: another process may take the machine.
+            let best = |text: &str| (0..3).map(|_| took(text)).min().unwrap();
+            let (one, four) = (best(&small), best(&large));
+            assert!(four < one * 9 + std::time::Duration::from_millis(30), "{piece:?}: {one:?}, then {four:?} for four times the text");
+        }
+    }
+
+    /// A value longer than is looked at to tell what it is goes whole.
+    #[test]
+    fn a_very_long_password_leaves_no_tail() {
+        let long = "Kestrel77".repeat(200);
+        for before in ["password: ", "password=", "user: root, pass: ", "pass=", "https://192.0.2.10 root "] {
+            assert_eq!(secrets(&format!("{before}{long} next")), format!("{before}{VALUE} next"), "{before}");
         }
     }
 
@@ -1400,6 +1480,27 @@ mod tests {
         fn a_labelled_password_goes_whatever_is_around_it(before in loginish(), after in loginish(), label in prop::sample::select(vec!["Password: ", "**Password:** ", "pass=", "root password is ", "`password`: "])) {
             let out = secrets(&format!("{before}\n{label}Heron-4417x\n{after}")).into_owned();
             prop_assert!(!out.contains("Heron-4417x"), "{}", out);
+        }
+
+        /// Any password of printable ASCII goes whole in the title of a
+        /// session opened with a pasted login, and in the ways like it: at
+        /// most the marks around it stay. One that starts with a quote and
+        /// holds it again may read as a quoted value, and is left out.
+        #[test]
+        fn any_generated_password_goes_whole(password in "[!-~]{16}", way in 0usize..5) {
+            let bare = password.trim_start_matches(['*', '_']);
+            let quoted = ["\"", "'", "`", "\\\"", "\\'"].iter().any(|quote| bare.strip_prefix(quote).is_some_and(|rest| rest.contains(quote)));
+            prop_assume!(!quoted);
+            let (before, after) = [
+                ("Proxmox: https://192.0.2.10:8006 - user: root@pam - pass: ", " - set up a VM"),
+                ("Proxmox https://192.0.2.10:8006 user: root@pam pass: ", " heron rack"),
+                ("host: 192.0.2.10\nuser: root\npass: ", "\nrack 4"),
+                ("root password: ", " ok"),
+                ("**Password:** ", ""),
+            ][way];
+            let out = secrets(&format!("{before}{password}{after}")).into_owned();
+            let left = out.strip_prefix(before).and_then(|rest| rest.strip_suffix(after)).unwrap_or(&out).replacen(VALUE, "", 1);
+            prop_assert!(!left.contains(char::is_alphanumeric), "{} -> {}", password, out);
         }
 
         /// So is every name told apart as it was.

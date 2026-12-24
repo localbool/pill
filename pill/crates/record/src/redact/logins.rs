@@ -8,7 +8,18 @@
 //! Only the password goes: the label, the user name and the host stay.
 //! What is only a word about passwords (`the password is required`,
 //! `pass: 128, fail: 0`) stays too: the looser the way a value is given,
-//! the more it must itself read as a password ([`loose`], [`strict`]).
+//! the more it must itself read as a password ([`loose`], [`strict`]). A
+//! call, a path or a placeholder (`compute(a1)`, `/etc/x2`, `${NAME}`) is
+//! none, except where a login's own words say it is: a password may hold
+//! any mark.
+//!
+//! Kept on purpose, since each reads as prose: a plain word with no label
+//! (`root dragonfly`), or after `pass:` with no user, host or quote
+//! (`pass: dragonfly`, as `pass: the salt`); a word that reads as a whole
+//! call after a label alone (`pass: Kes(trel77)`); a value set in columns
+//! with no `|` (CSV, tabs).
+//!
+//! Every look ahead is bounded, so a text takes time as it is long.
 
 use super::names_secret;
 
@@ -20,6 +31,16 @@ const FOR_MOST: usize = 60;
 const HOST_WITHIN: usize = 200;
 /// The most bytes of an address's login.
 const USERINFO_MOST: usize = 512;
+/// The most bytes of a value looked at to tell what it is. One that goes
+/// on past them goes whole all the same ([`Scan::whole`]).
+const TOKEN_MOST: usize = 512;
+/// The most bytes of a value with no space before it that holds a `,`, `;`
+/// or `&` of its own: longer, it is code with no spaces.
+const JOINED_MOST: usize = 64;
+/// The most bytes a call's `)` is looked for in, after its first word.
+const CALL_MOST: usize = 80;
+/// How many lines before an account its host may be on.
+const HOST_LINES: usize = 3;
 
 /// Accounts a password is written beside with no label.
 const ACCOUNTS: &[&str] = &["root", "admin", "administrator", "ubuntu", "postgres", "sa", "pi"];
@@ -30,6 +51,20 @@ const NO_VALUE: &[&str] = &["and", "or", "user", "username", "login", "host", "h
 /// Words before `pass:` that make it a verb (`all pass: …`, `must still
 /// pass: …`).
 const PASSES: &[&str] = &["all", "still", "must", "should", "to", "not", "can", "will", "may", "now", "both", "they", "it", "tests", "checks", "that", "which"];
+/// Words before `pass` that make it a turn at something, not a password.
+const TURNS: &[&str] = &[
+    "render", "depth", "shadow", "lighting", "geometry", "compute", "compiler", "optimization", "optimizer", "analysis", "lint", "codegen", "lowering", "polish", "review", "first", "second", "third", "next", "last", "final",
+    "single", "each", "every", "this", "one", "two", "per", "boarding", "bus", "ski", "hall",
+];
+/// What is joined before `pass`, `pw` or `pwd` to name whose it is
+/// (`rootpass`), never a word of its own (`bypass`, `compass`).
+const WHOSE: &[&str] = &[
+    "root", "admin", "user", "db", "sql", "mysql", "pg", "postgres", "redis", "mongo", "ssh", "sudo", "su", "ftp", "sftp", "smtp", "imap", "mail", "email", "ldap", "vpn", "wifi", "login", "app", "api", "web", "http", "proxy",
+    "my", "key", "store", "keystore", "vnc", "rdp", "ipmi", "bmc", "pve", "proxmox",
+];
+/// The last part of a host's name with no scheme before it: common ones
+/// alone, since a file's name has the same shape (`main.rs`, `notes.md`).
+const HOST_ENDS: &[&str] = &["com", "net", "org", "io", "dev", "local", "lan", "internal", "home", "intranet", "corp", "cloud", "app", "me", "co", "ai", "tech", "xyz", "info", "biz", "arpa", "eu", "uk", "de", "fr", "nl", "ee", "ae", "us"];
 /// Names of ciphers, encodings and the like, which mix letters and digits
 /// as a password does.
 const TECH: &[&str] = &[
@@ -41,7 +76,10 @@ const NO_USER: &[&str] = &["mailto", "cc", "bcc", "to", "from", "email", "mail",
 
 /// Whether `lower` (a text in lower case) may hold a login.
 pub(super) fn could_hold(lower: &str) -> bool {
-    ["pass", "pw", "token", "secret", "key", "creds", "login", "user", "://", "root", "admin", "ubuntu", "postgres", "curl"].iter().any(|word| lower.contains(word)) || lower.contains('@')
+    // An account of two letters only as a word of its own (`pi`, in `api`).
+    ["pass", "pw", "token", "secret", "key", "creds", "login", "user", "://", "root", "admin", "ubuntu", "postgres", "curl"].iter().any(|word| lower.contains(word))
+        || lower.contains('@')
+        || lower.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| ACCOUNTS.contains(&word))
 }
 
 /// `text` with the passwords of the logins it holds redacted.
@@ -52,6 +90,7 @@ pub(super) fn logins(text: &str) -> String {
     }
     let addresses = Scan { text, lower: &lower, spans: Vec::new() }.addresses();
     let text = with_values(text, addresses);
+    let text = with_values(&text, tables(&text));
     let lower = text.to_ascii_lowercase();
     let labelled = Scan { text: &text, lower: &lower, spans: Vec::new() }.labels();
     with_values(&text, labelled)
@@ -75,19 +114,33 @@ fn with_values(text: &str, spans: Vec<(usize, usize)>) -> String {
 enum By {
     /// `:` or `=`; whether space follows it.
     Mark { spaced: bool },
-    /// `is`, `was`, a dash, an arrow or a table's `|`.
+    /// `is` or `was`.
+    Is,
+    /// A dash, an arrow, a table's `|`, or a line's end after a mark.
     Said,
     /// Only space.
     Space,
 }
 
-/// A value: where it is, whether it was in quotes, and where it was looked
-/// for from there on.
+/// A value: where it is, whether it was in quotes, and whether it goes on
+/// past what was looked at ([`TOKEN_MOST`]).
 #[derive(Clone, Copy)]
 struct Value {
     from: usize,
     to: usize,
     quoted: bool,
+    cut: bool,
+}
+
+/// The word right after a user name.
+struct Beside {
+    /// No space between.
+    tight: bool,
+    /// A `/`, `:` or `|` between.
+    slashed: bool,
+    /// Alone on the line after.
+    below: bool,
+    value: Value,
 }
 
 struct Scan<'a> {
@@ -107,9 +160,64 @@ impl<'a> Scan<'a> {
         self.text[at..].find(|c: char| !blank(c)).map_or(self.text.len(), |n| at + n)
     }
 
-    /// Past the token at `at`: up to white space, or to one of `stops`.
+    /// `at` and `most` bytes on, back to where a character starts.
+    fn within(&self, at: usize, most: usize) -> usize {
+        let mut to = at.saturating_add(most).min(self.text.len());
+        while !self.text.is_char_boundary(to) {
+            to -= 1;
+        }
+        to
+    }
+
+    /// Past the token at `at`: up to white space, to one of `stops`, or
+    /// [`TOKEN_MOST`] bytes on.
     fn token(&self, at: usize, stops: &[char]) -> usize {
-        self.text[at..].find(|c: char| c.is_whitespace() || stops.contains(&c)).map_or(self.text.len(), |n| at + n)
+        let to = self.within(at, TOKEN_MOST);
+        self.text[at..to].find(|c: char| c.is_whitespace() || stops.contains(&c)).map_or(to, |n| at + n)
+    }
+
+    /// Past the value at `at`, at most `most` bytes on: up to white space
+    /// or, in JSON, to the next field; and where nothing but its mark is
+    /// before it (`tight`), to what ends it there.
+    fn run(&self, at: usize, tight: bool, most: usize) -> usize {
+        let end = self.within(at, most);
+        let run = &self.text[at..end];
+        let run = &run[..run.find(char::is_whitespace).unwrap_or(run.len())];
+        if !tight {
+            // Only what JSON writes with no quotes has a field after it.
+            let bare = run.find(',').filter(|&n| matches!(&run[..n], "null" | "true" | "false") || (n > 0 && run[..n].bytes().all(|b| b.is_ascii_digit())));
+            return at + bare.filter(|&n| run[n + 1..].starts_with(['"', '\'']) && self.field(at + n + 2, true)).unwrap_or(run.len());
+        }
+        let hard = run.find(['`', '"', '\'', ',', ';', '&']).unwrap_or(run.len());
+        // Its own marks: what follows them neither closes the value nor
+        // gives the next one.
+        let ends = |n: usize, c: char| {
+            let rest = &self.text[at + n + 1..];
+            match c {
+                '`' | '"' | '\'' => rest.is_empty() || rest.starts_with(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | ')' | ']' | '}' | '>')),
+                _ => rest.is_empty() || rest.starts_with(|c: char| c.is_whitespace() || c == '&') || self.field(at + n + 1, false),
+            }
+        };
+        let own = run.char_indices().filter(|&(_, c)| matches!(c, '`' | '"' | '\'' | ',' | ';' | '&')).find(|&(n, c)| n > JOINED_MOST || ends(n, c)).map_or(run.len(), |(n, _)| n);
+        at + if own <= JOINED_MOST { own } else { hard }
+    }
+
+    /// Whether a field's name and its `:` or `=` are at `at`; in JSON
+    /// (`json`), its closing quote and its `:`.
+    fn field(&self, at: usize, json: bool) -> bool {
+        let rest = &self.lower.as_bytes()[at..];
+        let name = rest.iter().take(PAREN_MOST).take_while(|&&b| super::name_char(b as char)).count();
+        let quoted = matches!(rest.get(name), Some(b'"' | b'\''));
+        name > 0 && if json { quoted && rest.get(name + 1) == Some(&b':') } else { matches!(rest.get(name + usize::from(quoted)), Some(b'=' | b':')) }
+    }
+
+    /// `value` to its end, where it goes on past what was looked at.
+    fn whole(&self, value: Value, tight: bool) -> Value {
+        if value.cut {
+            Value { to: self.run(value.from, tight, usize::MAX).max(value.to), ..value }
+        } else {
+            value
+        }
     }
 
     /// The word (letters, digits, `_`, `-`) at `at`, in lower case.
@@ -140,6 +248,7 @@ impl<'a> Scan<'a> {
 
     /// The passwords of the addresses in one run with no white space.
     fn address(&mut self, from: usize, to: usize) {
+        let from = to - self.text[from..to].trim_start_matches(['(', '[', '{']).len();
         let mut at = from;
         let mut schemes = false;
         while let Some(login) = self.text[at..to].find("://").map(|n| at + n + 3) {
@@ -203,15 +312,17 @@ impl<'a> Scan<'a> {
             let raw = self.word(at);
             let end = at + raw.len();
             let name = raw.trim_matches(['_', '-']);
-            let paired = user_end.is_some_and(|to| to <= at && at - to <= 8 && self.text[to..at].chars().all(|c| matches!(c, ' ' | '\t' | ',' | ';' | '/' | '|' | '-' | '*' | '`' | '"' | '\'')));
-            let value = if let Some(named) = names_password(name) {
-                let verb = name == "pass" && !paired && PASSES.contains(&self.word_before(at));
-                (!verb).then(|| self.password(end, named, paired)).flatten()
+            let paired = user_end.is_some_and(|to| to <= at && at - to <= 8 && self.text[to..at].chars().all(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | ',' | ';' | '/' | '|' | '-' | '*' | '`' | '"' | '\'' | '\\')));
+            let value = if name == "sshpass" {
+                self.flag(end, "-p")
+            } else if let Some(named) = names_password(name) {
+                let before = self.word_before(at);
+                let paired = paired || ACCOUNTS.contains(&before);
+                let verb = name == "pass" && !paired && (PASSES.contains(&before) || TURNS.contains(&before));
+                (!verb).then(|| self.password(at, end, named, paired)).flatten()
             } else if matches!(name, "token" | "secret" | "key") || name.ends_with("_token") || name.ends_with("_key") || name.ends_with("_secret") {
                 // Only as `assignments` cannot read it, and only random.
-                self.given(end).filter(|(by, value)| *by != By::Space && self.random(value)).map(|(_, value)| value)
-            } else if name == "sshpass" {
-                self.flag(end, "-p")
+                self.given(at, end).filter(|(by, value)| *by != By::Space && self.random(value)).map(|(_, value)| value)
             } else if raw == "-u" || raw == "--user" {
                 self.curl_user(at, end)
             } else {
@@ -219,7 +330,7 @@ impl<'a> Scan<'a> {
             };
             let value = value.or_else(|| {
                 if USERS.contains(&name) {
-                    let (user, password) = self.user(name, end)?;
+                    let (user, password) = self.user(name, at, end)?;
                     user_end = Some(user);
                     return password;
                 }
@@ -227,6 +338,7 @@ impl<'a> Scan<'a> {
             });
             at = match value {
                 Some(value) => {
+                    let value = self.whole(value, matches!(self.byte(value.from - 1), Some(b'=' | b':')));
                     self.spans.push((value.from, value.to));
                     value.to.max(end)
                 }
@@ -259,18 +371,32 @@ impl<'a> Scan<'a> {
         !self.text[..at].ends_with(|c: char| matches!(c, '/' | '.' | '@' | '\\' | '#' | '$') || c.is_alphanumeric())
     }
 
-    /// The value after a label that ends at `end`, and how it is given.
-    fn given(&self, end: usize) -> Option<(By, Value)> {
+    /// Whether nothing but a list's or a quote's mark is before `at` on its
+    /// line.
+    fn begins(&self, at: usize) -> bool {
+        let before = self.text[..at].trim_end_matches(|c: char| blank(c) || matches!(c, '*' | '`' | '#' | '>' | '-' | '"'));
+        before.is_empty() || before.ends_with(['\n', '\r'])
+    }
+
+    /// The value after a label from `at` to `end`, and how it is given.
+    fn given(&self, at: usize, end: usize) -> Option<(By, Value)> {
         // What may stand between a label and its mark: Markdown, quotes
         // (escaped or not), `(root)`.
         let mut p = self.wrapping(end);
+        if matches!(self.byte(p), Some(b'\n' | b'\r')) {
+            // A form copied from a page: a label alone, its value below.
+            return self.begins(at).then(|| self.next_line(p)).flatten().map(|value| (By::Space, value));
+        }
         if self.byte(p) == Some(b'(') {
             let most = (p + PAREN_MOST).min(self.text.len());
-            let close = self.text.as_bytes()[p..most].iter().position(|&b| b == b')' || b == b'\n').map(|n| p + n)?;
-            if self.byte(close) != Some(b')') {
-                return None;
+            let close = self.text.as_bytes()[p..most].iter().position(|&b| b == b')' || b == b'\n').map(|n| p + n);
+            if let Some(close) = close.filter(|&close| self.byte(close) == Some(b')')) {
+                let after = self.wrapping(close + 1);
+                // Else the bracket is the value's own.
+                if matches!(self.byte(after), Some(b':' | b'=' | b'|' | b'-')) || matches!(self.word(after), "is" | "was") {
+                    p = after;
+                }
             }
-            p = self.wrapping(close + 1);
         }
         let rest = &self.text[p..];
         let (by, mut from) = if rest.starts_with([':', '=']) {
@@ -302,7 +428,7 @@ impl<'a> Scan<'a> {
             if self.byte(self.blanks(after)) == Some(b':') {
                 after = self.blanks(after) + 1;
             }
-            (By::Said, after)
+            (By::Is, after)
         } else if p > end && matches!(self.word(p), "for" | "of" | "on") {
             return self.given_for(p);
         } else if p > end {
@@ -350,7 +476,7 @@ impl<'a> Scan<'a> {
             let mark = self.text[..p].trim_end().ends_with(':');
             if mark || matches!(word, "is" | "was") {
                 let after = if mark { p } else { self.blanks(p + word.len()) };
-                return self.value(after, By::Said).map(|value| (By::Said, value));
+                return self.value(after, By::Is).map(|value| (By::Is, value));
             }
             if self.text[..p].trim_end().ends_with(['.', ',', ';', '?', '!']) || matches!(self.byte(p), Some(b'\n' | b'\r')) {
                 return None;
@@ -361,10 +487,11 @@ impl<'a> Scan<'a> {
 
     /// A value alone on the line after its label's.
     fn next_line(&self, at: usize) -> Option<Value> {
-        let from = at + self.text[at..].find('\n')? + 1;
-        let from = self.blanks(from);
-        let value = self.value(from, By::Mark { spaced: true })?;
+        let rest = &self.text[at..];
+        let from = at + if rest.starts_with("\r\n") { 2 } else { rest.starts_with('\n').then_some(1)? };
+        let value = self.value(self.blanks(from), By::Mark { spaced: true })?;
         let to = self.wrapping(value.to);
+        let to = self.blanks(self.token(to, &[]));
         matches!(self.byte(to), None | Some(b'\n' | b'\r')).then_some(value)
     }
 
@@ -378,66 +505,111 @@ impl<'a> Scan<'a> {
                 // It closes what was before (`` `token=` and … ``).
                 return None;
             }
-            let line = &inside[..inside.find('\n').unwrap_or(inside.len())];
-            if let Some(len) = line.find(close).filter(|&len| len <= QUOTED_MOST) {
+            let from = from + open.len();
+            let line = &self.text[from..self.within(from, QUOTED_MOST + close.len())];
+            let line = &line[..line.find('\n').unwrap_or(line.len())];
+            // Its closing quote, unless the word goes on past it: then the
+            // quotes are the value's own.
+            if let Some(len) = line.find(close).filter(|len| !line[len + close.len()..].starts_with(|c: char| c.is_alphanumeric() || matches!(c, '^' | '%' | '#' | '@' | '~'))) {
                 // Typographic quotes go with it: `assignments`, after, knows
                 // no such mark and would take them for the value.
-                let kept = if open.len() == '“'.len_utf8() { 0 } else { open.len() };
-                let to = from + open.len() + len + if kept == 0 { close.len() } else { 0 };
-                return (len > 0).then_some(Value { from: from + kept, to, quoted: true });
+                let (from, to) = if open.starts_with(['“', '‘']) { (from - open.len(), from + len + close.len()) } else { (from, from + len) };
+                return (len > 0).then_some(Value { from, to, quoted: true, cut: false });
             }
         }
-        let stops: &[char] = match by {
-            // As a sheet has it, up to the space: a password holds `;`,
-            // `,` and `&` too.
-            By::Mark { spaced: true } | By::Said | By::Space => &['`'],
-            By::Mark { spaced: false } => &['`', '"', '\'', ',', ';', '&'],
-        };
-        let to = self.token(from, stops);
+        // As a sheet has it, up to the space: a password holds `;`, `,` and
+        // `&` too.
+        let tight = by == By::Mark { spaced: false };
+        let to = self.run(from, tight, TOKEN_MOST);
+        let cut = to == self.within(from, TOKEN_MOST) && to < self.text.len();
         let mut token = &self.text[from..to];
-        for tag in ["</", "<br"] {
-            token = &token[..token.find(tag).unwrap_or(token.len())];
+        // An HTML tag after it.
+        if let Some(tag) = token.match_indices('<').map(|(n, _)| n).find(|&n| closes_tag(&token[n..])) {
+            token = &token[..tag];
         }
-        let token = token.trim_end_matches(['.', ',', ';', ':', '"', '\'', '\\', '*', '|', ')', ']', '}']);
-        (!token.is_empty()).then_some(Value { from, to: from + token.len(), quoted: false })
+        if let Some(open) = token.rfind("[redacted").filter(|&open| open > 0 && !token[open..].contains(']')) {
+            // A mark with a space in it (`[redacted token]`) goes whole.
+            let mark = &self.text[from + open..self.within(from + open, PAREN_MOST)];
+            let to = from + open + mark.find(']').map_or(token.len() - open, |n| n + 1);
+            return Some(Value { from, to, quoted: false, cut: false });
+        }
+        let token = trimmed(token);
+        (!token.is_empty()).then_some(Value { from, to: from + token.len(), quoted: false, cut })
     }
 
-    /// The value of a password's label: always where a mark gives it to a
-    /// name that is a password's alone, else only where it reads as one.
-    fn password(&self, end: usize, named: Named, paired: bool) -> Option<Value> {
-        let (by, value) = self.given(end)?;
+    /// The value of a password's label from `at` to `end`: always where a
+    /// mark gives it to a name that is a password's alone, else only where
+    /// it reads as one.
+    fn password(&self, at: usize, end: usize, named: Named, paired: bool) -> Option<Value> {
+        let (by, value) = self.given(at, end)?;
         let said = self.of(&value);
-        if said.contains("[redacted") || said.chars().count() < 3 {
+        if said.starts_with("[redacted") || said.chars().count() < 3 || placeholder(said) {
             return None;
         }
         if named == Named::Password && matches!(by, By::Mark { .. }) {
             return Some(value);
         }
-        // Never a count, a call, a path or a variable.
-        let small = said.len() <= 5 && said.bytes().all(|b| b.is_ascii_digit());
-        if NO_VALUE.contains(&said.to_ascii_lowercase().as_str()) || said.contains(['(', ')']) || said.contains("?.") || path_like(said) {
+        if NO_VALUE.contains(&said.to_ascii_lowercase().as_str()) {
             return None;
         }
+        // `user root, pass dragonfly`.
+        if paired && matches!(by, By::Mark { .. }) {
+            return Some(value);
+        }
         let word = value.quoted && !said.contains(char::is_whitespace);
+        // `pass="--data <folder>"`, `pass="$pass --user x"`: a command's words.
+        let command = value.quoted && !word && (said.starts_with(['-', '$']) || said.contains(" --"));
+        // Said to be a login's by the words around it.
+        let login = paired || self.near_host(at, value.from, if self.begins(at) { HOST_LINES } else { 0 });
+        if !login && !word && (command || self.call(&value) || path_like(said) || said.contains("?.") || count(said)) {
+            return None;
+        }
         let taken = match (by, named) {
-            // `user root, pass dragonfly`.
-            (By::Mark { .. }, _) if paired => true,
             (By::Mark { .. }, Named::Key) => !said.starts_with('&') && loose(said),
-            (By::Mark { spaced }, _) => !small && (word || !spaced || loose(said)),
-            (By::Said, Named::Password) => (word && !super::prose(said)) || loose(said),
-            (By::Said, _) => paired && loose(said),
+            (By::Mark { spaced }, _) => word || !spaced || loose(said),
+            (By::Is | By::Said, Named::Password) => (word && !super::prose(said)) || loose(said),
+            (By::Is, Named::Maybe) => if login { loose(said) } else { strict(said) },
+            (By::Is | By::Said, _) => paired && loose(said),
             (By::Space, Named::Password) => strict(said),
-            (By::Space, _) => paired && strict(said),
+            (By::Space, _) => login && strict(said),
         };
         taken.then_some(value)
     }
 
-    /// Who signs in, after a label that ends at `end`: where the name
-    /// ends, and the password right after it, if it is one.
-    fn user(&self, label: &str, end: usize) -> Option<(usize, Option<Value>)> {
-        let (by, user) = self.given(end)?;
+    /// Whether a value is a call, or in brackets of its own: `compute(a1)`,
+    /// `compute(a1` where its `)` comes soon after on the line. A password
+    /// that only holds a bracket is neither (`Kes(trel77`, `Kes(trel)77`).
+    fn call(&self, value: &Value) -> bool {
+        let said = self.of(value).trim_end_matches('?');
+        let Some(open) = said.find('(') else { return false };
+        let mut name = said[..open].trim_start_matches(['&', '*', '!']).chars();
+        if !name.next().is_none_or(|c| c.is_ascii_alphabetic() || c == '_') || !name.all(|c| super::name_char(c) || matches!(c, '.' | ':')) {
+            return false;
+        }
+        let mut depth = 0i32;
+        let near = &self.text[value.from + open..self.within(value.to, CALL_MOST)];
+        for (n, c) in near.char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                '\n' => return false,
+                _ => {}
+            }
+            if depth == 0 {
+                // What comes right after a call: nothing, or a method.
+                let to = value.from + open + n + 1;
+                return !self.text[to..].starts_with(|c: char| c.is_alphanumeric() || symbol_char(c));
+            }
+        }
+        false
+    }
+
+    /// Who signs in, after a label from `at` to `end`: where the name ends,
+    /// and the password right after it, if it is one.
+    fn user(&self, label: &str, at: usize, end: usize) -> Option<(usize, Option<Value>)> {
+        let (by, user) = self.given(at, end)?;
         let marked = matches!(by, By::Mark { .. });
-        if by == By::Said {
+        if matches!(by, By::Is | By::Said) {
             return None;
         }
         // Cut before its password: `root:…`, `root/…`.
@@ -450,73 +622,90 @@ impl<'a> Scan<'a> {
         let named = marked || account;
         let creds = matches!(label, "creds" | "credentials");
         let after = if user.quoted { self.wrapping(user.to) } else { to };
-        let password = self.beside(after).filter(|(tight, slashed, value)| {
-            let said = self.of(value);
-            match (*tight, *slashed) {
+        let password = self.beside(after).filter(|beside| {
+            let said = self.of(&beside.value);
+            if beside.below {
+                return strict(said) && !self.call(&beside.value) && (account || (marked && self.near_host(at, to, HOST_LINES)));
+            }
+            match (beside.tight, beside.slashed) {
                 // `creds: root/…` gives a login and nothing else.
-                (_, true) | (true, _) if creds && marked => !path_like(said),
+                (_, true) if creds && marked => !path_like(said),
                 // `user: src/x2y.rs` and `user:a:b` are no logins.
                 (true, slashed) => (account || !slashed) && strict(said),
                 (false, true) => named && loose(said),
                 // `User: deploy 3f9c…` is someone speaking.
-                (false, false) => (account || (marked && label != "user")) && strict(said),
+                (false, false) => (account || (marked && label != "user")) && strict(said) && !self.call(&beside.value),
             }
         });
-        Some((to, password.map(|(_, _, value)| value))).filter(|(_, password)| named || password.is_some())
+        Some((to, password.map(|beside| beside.value))).filter(|(_, password)| named || password.is_some())
     }
 
-    /// The word right after a user name that ends at `end`: whether no
-    /// space is between, whether a `/`, `:` or `|` is, and the word.
-    fn beside(&self, end: usize) -> Option<(bool, bool, Value)> {
+    /// The word right after a user name that ends at `end`, on its line or
+    /// alone on the next.
+    fn beside(&self, end: usize) -> Option<Beside> {
         let mut p = self.blanks(end);
+        let below = matches!(self.byte(p), Some(b'\n' | b'\r'));
         let mut slashed = false;
         if matches!(self.byte(p), Some(b':' | b'/' | b'|' | b',' | b';')) {
             slashed = matches!(self.byte(p), Some(b':' | b'/' | b'|'));
             p += 1;
+        } else if let Some(dash) = ["- ", "– ", "— "].iter().find(|dash| p > end && self.text[p..].starts_with(**dash)) {
+            p += dash.len();
         }
         let tight = p == end + 1 && slashed && !self.text[p..].starts_with(blank);
         let from = self.blanks(p);
-        if from == end || matches!(self.byte(from), Some(b':' | b'=')) {
+        let given = matches!(self.byte(from), Some(b':' | b'=')) && self.text[from + 1..].starts_with(|c: char| c.is_whitespace() || matches!(c, '=' | '>'));
+        if (from == end && !below) || given {
             return None;
         }
-        let value = self.value(from, By::Space)?;
+        let value = if below { self.next_line(from)? } else { self.value(from, By::Space)? };
         let said = self.of(&value);
-        let word = self.word(from);
-        let label = names_secret(word).is_some() || names_password(word).is_some() || NO_VALUE.contains(&word);
-        if label || said.starts_with(['[', '&', '{', '-', '|']) || said.chars().count() < 3 || said.contains(char::is_whitespace) || said.contains(['(', ')']) || identifier(said) {
+        let word = self.word(value.from);
+        let label = names_secret(word).is_some() || names_password(word).is_some() || USERS.contains(&word) || NO_VALUE.contains(&word);
+        if label || said.starts_with("[redacted") || said.chars().count() < 3 || said.contains(char::is_whitespace) || placeholder(said) || code(said) || identifier(said) {
             return None;
         }
-        Some((tight, slashed, value))
+        Some(Beside { tight, slashed, below, value })
     }
 
     /// The password right after an account's name (`root …`, `root@pam …`)
-    /// on a line that names a host.
+    /// where a host is named: on its line, or on one before where the
+    /// account begins its own or a mark sets the two apart.
     fn account(&self, at: usize, end: usize) -> Option<Value> {
         let mut to = end;
         if self.byte(to) == Some(b'@') {
             to = self.token(to, &[':', '/', ',', ';', '|', '"', '\'', '`']);
         }
-        let (_, slashed, value) = self.beside(to)?;
-        if !strict(self.of(&value)) || !self.near_host(at, value.from) {
+        let Beside { slashed, below, value, .. } = self.beside(to)?;
+        // `Postgres (docs/setup2.md, …`: an aside.
+        let aside = self.of(&value).strip_prefix('(').is_some_and(|said| said.contains('/') && said.chars().all(|c| c.is_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | '#' | ')')));
+        if !strict(self.of(&value)) || aside {
             return None;
         }
         // `ssh root@host deploy2prod`: a command.
-        let ssh = self.lower[..at].trim_end().ends_with("ssh");
-        (slashed || !ssh).then_some(value)
+        if !slashed && self.lower[..at].trim_end_matches(blank).ends_with("ssh") {
+            return None;
+        }
+        let begins = self.begins(at);
+        if below && !begins {
+            return None;
+        }
+        self.near_host(at, value.from, if begins || slashed { HOST_LINES } else { 0 }).then_some(value)
     }
 
-    /// Whether an address, an IP or a labelled host is on the same line
-    /// close to `from..to`.
-    fn near_host(&self, from: usize, to: usize) -> bool {
+    /// Whether an address, an IP, a host's name or a labelled host is close
+    /// to `from..to`: on the same line, or on one of the `lines` before it
+    /// or, with any, the line after.
+    fn near_host(&self, from: usize, to: usize, lines: usize) -> bool {
         let bytes = self.lower.as_bytes();
-        let start = (from.saturating_sub(HOST_WITHIN)..from).rev().find(|&n| bytes[n] == b'\n').map_or(from.saturating_sub(HOST_WITHIN), |n| n + 1);
+        let first = from.saturating_sub(HOST_WITHIN);
+        let start = (first..from).rev().filter(|&n| bytes[n] == b'\n').nth(lines).map_or(first, |n| n + 1);
         let most = (to + HOST_WITHIN).min(bytes.len());
-        let stop = (to..most).find(|&n| bytes[n] == b'\n').unwrap_or(most);
+        let stop = (to..most).filter(|&n| bytes[n] == b'\n').nth(lines.min(1)).unwrap_or(most);
         // Cut anywhere: only ASCII is looked for.
         let near = &bytes[start..stop];
         let holds = |what: &str| near.windows(what.len()).any(|w| w == what.as_bytes());
-        ["://", "@pam", "@pve", "localhost", "host:", "ip:", "server:"].into_iter().any(holds)
-            || near.split(|b| !(b.is_ascii_digit() || *b == b'.')).any(ipv4)
+        near.split(|b| !(b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))).any(|run| ipv4(run) || host_name(run)) || ["://", "@pam", "@pve", "localhost", "host:", "ip:", "server:"].into_iter().any(holds)
     }
 
     /// The value of a command's flag right after its name: `sshpass -p …`.
@@ -539,8 +728,82 @@ impl<'a> Scan<'a> {
         }
         let login = self.value(self.blanks(if self.byte(end) == Some(b'=') { end + 1 } else { end }), By::Space)?;
         let from = login.from + self.of(&login).find(':')? + 1;
-        (from < login.to && !self.text[from..].starts_with("[redacted")).then_some(Value { from, ..login })
+        (from < login.to && !self.text[from..].starts_with("[redacted") && !placeholder(&self.text[from..login.to])).then_some(Value { from, ..login })
     }
+}
+
+/// The passwords in Markdown tables that have a column of them: a header
+/// row that names one beside a user or a host, or with a `|---|` row under
+/// it, then the rows after, until a line that is no row.
+fn tables(text: &str) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    let mut columns: Vec<usize> = Vec::new();
+    // Whether the rows read are a table's for certain.
+    let mut sure = false;
+    let mut from = 0usize;
+    for line in text.split_inclusive('\n') {
+        let start = from;
+        from += line.len();
+        if !line.trim_start().starts_with('|') {
+            columns.clear();
+            continue;
+        }
+        let cells = || {
+            line.match_indices('|').map(|(n, _)| n + 1).map(|at| {
+                let cell = &line[at..];
+                let cell = &cell[..cell.find('|').unwrap_or(cell.len())];
+                let wrap = |c: char| c.is_whitespace() || matches!(c, '`' | '*');
+                let inside = cell.trim_start_matches(wrap);
+                (start + at + cell.len() - inside.len(), inside.trim_end_matches(wrap))
+            })
+        };
+        if columns.is_empty() {
+            let last = |cell: &str| cell.rsplit(char::is_whitespace).next().unwrap_or_default().to_ascii_lowercase();
+            columns = cells().enumerate().filter(|(_, (_, cell))| matches!(names_password(&last(cell)), Some(Named::Password | Named::Maybe))).map(|(n, _)| n).collect();
+            sure = cells().any(|(_, cell)| USERS.contains(&last(cell).as_str()) || matches!(last(cell).as_str(), "host" | "server" | "address" | "account" | "ip"));
+            continue;
+        }
+        if line.trim().bytes().all(|b| matches!(b, b'|' | b'-' | b':' | b' ')) {
+            sure = true;
+            continue;
+        }
+        if !sure {
+            columns.clear();
+            continue;
+        }
+        for (n, (at, cell)) in cells().enumerate() {
+            if columns.contains(&n) && !cell.starts_with("[redacted") && !cell.contains(char::is_whitespace) && !placeholder(cell) && !count(cell) && loose(cell) {
+                spans.push((at, at + cell.len()));
+            }
+        }
+    }
+    spans
+}
+
+/// Whether `text`, the end of a word, starts with an HTML tag that closes
+/// what is before it, and only tags follow.
+fn closes_tag(text: &str) -> bool {
+    const TAGS: &[&str] = &["</td>", "</th>", "</tr>", "</li>", "</p>", "</b>", "</i>", "</em>", "</strong>", "</code>", "</pre>", "</span>", "</div>", "</a>", "<br>", "<br/>"];
+    TAGS.iter().filter_map(|tag| text.strip_prefix(tag)).any(|rest| rest.is_empty() || rest.starts_with('<') || rest.bytes().all(|b| b.is_ascii_punctuation() && b != b'<'))
+}
+
+/// A value without the marks that end a sentence, a list or a quote after
+/// it: a closing bracket only where the value opens none.
+fn trimmed(mut value: &str) -> &str {
+    while let Some(last) = value.chars().next_back() {
+        let open = match last {
+            '.' | ',' | ';' | ':' | '"' | '\'' | '`' | '\\' | '*' | '|' => None,
+            ')' => Some('('),
+            ']' => Some('['),
+            '}' => Some('{'),
+            _ => break,
+        };
+        if open.is_some_and(|open| value.contains(open)) {
+            break;
+        }
+        value = &value[..value.len() - last.len_utf8()];
+    }
+    value
 }
 
 /// White space on a line.
@@ -575,7 +838,15 @@ fn names_password(name: &str) -> Option<Named> {
         // `user` reads those, `assignments` what is left.
         return (!name.ends_with("credentials")).then_some(Named::Key);
     }
-    ["pass", "pw", "pwd"].iter().any(|short| name.strip_suffix(short).is_some_and(|before| before.is_empty() || before.ends_with(['_', '-']))).then_some(Named::Maybe)
+    let before = ["pass", "pw", "pwd"].iter().find_map(|short| name.strip_suffix(short))?;
+    let whose = before.trim_end_matches(['_', '-']).rsplit(['_', '-']).next().unwrap_or_default();
+    if WHOSE.contains(&whose) {
+        return Some(Named::Password);
+    }
+    if TURNS.contains(&whose) {
+        return None;
+    }
+    (before.is_empty() || before.ends_with(['_', '-'])).then_some(Named::Maybe)
 }
 
 /// Four numbers of a host's address.
@@ -588,6 +859,14 @@ fn ipv4(run: &[u8]) -> bool {
     }) && parts == 4
 }
 
+/// Whether a run of letters, digits, `.` and `-` (lower case) is a host's
+/// name with a domain ([`HOST_ENDS`]).
+fn host_name(run: &[u8]) -> bool {
+    let run = run.strip_suffix(b".").unwrap_or(run);
+    let Some(dot) = run.iter().rposition(|&b| b == b'.') else { return false };
+    dot > 0 && HOST_ENDS.iter().any(|end| end.as_bytes() == &run[dot + 1..])
+}
+
 /// Whether what follows an `@` is a host: an address, a name with a
 /// domain, `localhost`; never a version (`react@18.2.0`).
 fn host_like(host: &str) -> bool {
@@ -596,14 +875,52 @@ fn host_like(host: &str) -> bool {
     name == "localhost" || ipv4(name.as_bytes()) || name.rsplit_once('.').is_some_and(|(before, top)| !before.is_empty() && top.len() >= 2 && top.bytes().all(|b| b.is_ascii_alphabetic()))
 }
 
-/// Whether a value reads as a path, an address, a variable or a
-/// placeholder, never as a password.
-fn path_like(value: &str) -> bool {
-    let variable = value.strip_prefix('$').is_some_and(|name| {
+/// Whether a value stands for one to fill in: `${NAME}`, `$NAME`, `$(cat`,
+/// `{{ name }}`, `<password>`.
+fn placeholder(value: &str) -> bool {
+    let name = |text: &str| !text.is_empty() && text.bytes().all(|b| super::name_char(b as char) || b == b'.');
+    if let Some(rest) = value.strip_prefix("${") {
+        let end = rest.find(|c: char| !super::name_char(c)).unwrap_or(rest.len());
+        return end > 0 && (rest[end..].starts_with(":+") || rest[end..].starts_with(":-") || &rest[end..] == "}");
+    }
+    if let Some(rest) = value.strip_prefix("$(") {
+        return rest.bytes().all(|b| b.is_ascii_lowercase() || matches!(b, b' ' | b'/' | b'.' | b'_' | b'-' | b')'));
+    }
+    if let Some(name) = value.strip_prefix('$') {
         let plain = !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_');
-        name.starts_with(['{', '(']) || (plain && (name.contains('_') || !name.bytes().any(|b| b.is_ascii_lowercase()) || names_password(&name.to_ascii_lowercase()).is_some()))
-    });
-    variable || value.starts_with(['/', '~', '<', '[']) || value.starts_with("./") || value.starts_with("../") || value.starts_with("{{") || value.contains("://")
+        let (upper, lower) = (name.bytes().any(|b| b.is_ascii_uppercase()), name.bytes().any(|b| b.is_ascii_lowercase()));
+        // `$DB_PASS`, `$db_pass`, `$dbPassword`; never `$oowflaTub_x`.
+        return plain && (!lower || (!upper && name.contains('_')) || names_password(&name.to_ascii_lowercase()).is_some());
+    }
+    if let Some(rest) = value.strip_prefix("{{") {
+        return rest.is_empty() || rest.strip_suffix("}}").is_some_and(name);
+    }
+    if let Some(rest) = value.strip_prefix('<') {
+        let inside = rest.strip_suffix('>').unwrap_or(rest);
+        return !inside.is_empty() && (inside.bytes().all(|b| b.is_ascii_lowercase() || matches!(b, b'-' | b'_' | b' ')) || inside.bytes().all(|b| b.is_ascii_digit()));
+    }
+    false
+}
+
+/// Whether a value starts as code or a command's flag does: `&[…`, `["…`,
+/// `&&`, `-p2222`.
+fn code(value: &str) -> bool {
+    let flag = value.strip_prefix('-').is_some_and(|rest| rest.starts_with(|c: char| c == '-' || c.is_ascii_alphabetic()) && !rest.bytes().any(symbol));
+    flag || ["&[", "&&", "&{", "&\"", "||", "[\"", "['", "[[", "[{", "{\"", "{'"].iter().any(|start| value.starts_with(start)) || (value.starts_with('[') && value.ends_with(']')) || (value.starts_with('<') && value.ends_with('>'))
+}
+
+/// Whether a value counts something: `12/14`, `98.5%`, `128`.
+fn count(value: &str) -> bool {
+    let digits = value.bytes().filter(u8::is_ascii_digit).count();
+    let counted = value.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'/' | b'.' | b'%' | b','));
+    counted && digits > 0 && (digits < value.len() || value.len() <= 5)
+}
+
+/// Whether a value reads as a path or an address, never as a password.
+fn path_like(value: &str) -> bool {
+    let path = ["/", "~/", "./", "../"].iter().any(|start| value.starts_with(start)) || value == "~";
+    let plain = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | '~' | '+' | '@' | ':' | ',' | '%' | '*');
+    (path && value.chars().all(plain)) || value.contains("://")
 }
 
 /// Whether a value is an id or a commit, which people write beside names:
@@ -627,13 +944,26 @@ fn symbol(b: u8) -> bool {
     matches!(b, b'!' | b'@' | b'#' | b'$' | b'%' | b'^' | b'&' | b'*' | b'+' | b'=' | b'?' | b'~' | b'|')
 }
 
+/// The same, and the brackets one may hold.
+fn symbol_char(c: char) -> bool {
+    u8::try_from(c).is_ok_and(symbol) || matches!(c, '(' | '[' | '{' | '<')
+}
+
+/// Whether a value has a mark a word has not: a [`symbol`], or a bracket
+/// between two of its letters or digits (`Kes(trel`, never `(optional`).
+fn marked(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    let inside = bytes.windows(3).any(|w| matches!(w[1], b'(' | b')' | b'[' | b']' | b'{' | b'}' | b'<' | b'>' | b'\\') && w[0].is_ascii_alphanumeric() && w[2].is_ascii_alphanumeric());
+    inside || bytes.iter().copied().any(symbol)
+}
+
 /// Whether a value after `password is` and the like reads as a password:
 /// letters with digits or symbols among them, or four digits or more;
 /// never a word (`required`, `case-sensitive`), a length (`16-character`),
 /// a cipher or a path.
 fn loose(value: &str) -> bool {
     let value = value.trim_end_matches(['!', '?']);
-    if value.len() < 4 || path_like(value) || technical(value) {
+    if value.len() < 4 || placeholder(value) || path_like(value) || technical(value) {
         return false;
     }
     let digits = value.bytes().filter(u8::is_ascii_digit).count();
@@ -642,7 +972,7 @@ fn loose(value: &str) -> bool {
     }
     let counted = value.split_once('-').is_some_and(|(count, unit)| count.bytes().all(|b| b.is_ascii_digit()) && unit.bytes().all(|b| b.is_ascii_alphabetic() || b == b'-'));
     let letters = value.chars().any(char::is_alphabetic);
-    !counted && letters && (digits > 0 || value.bytes().any(symbol))
+    !counted && letters && (digits > 0 || marked(value) || (super::random_body(value) && !super::joined_words(value.as_bytes())))
 }
 
 /// Whether a value with no mark before it reads as a password: six
@@ -653,7 +983,7 @@ fn strict(value: &str) -> bool {
         return false;
     }
     let mixed = value.split(|c: char| !c.is_alphanumeric()).any(|part| part.chars().any(char::is_alphabetic) && part.bytes().any(|b| b.is_ascii_digit()));
-    let marked = value.trim_end_matches(['!', '?']).bytes().any(symbol);
+    let marked = marked(value.trim_end_matches(['!', '?']));
     let email = value.split_once('@').is_some_and(|(who, host)| !who.is_empty() && host_like(host));
     (mixed || marked) && !email
 }
