@@ -555,6 +555,11 @@ test("P2-4: the routine's Threads block is drawn on the tokens, with a 44px targ
   assert.match(CSS, /\.rt-threads \.rtr > \.one \{[^}]*text-overflow: ellipsis;/);
   assert.match(CSS, /html\[data-u-at="phone"\] \.rt-threads \.rtr \{\s*min-height: 44px;/);
   assert.match(CSS, /html\[data-u-at="phone"\] \.rt-threads \.rmo \{\s*min-height: 44px;/);
+  // The list runs past the column, never a row's button alone: a swiped row is lit and clipped as its `li`.
+  assert.match(CSS, /html\[data-u-at="desk"\] \.rt-threads \.rtu \{\s*margin-inline: -12px;/);
+  assert.match(CSS, /html\[data-u-at="phone"\] \.rt-threads \.rtu \{\s*margin-inline: calc\(var\(--u-gutter\) \* -1\);/);
+  assert.doesNotMatch(CSS, /\.rt-threads \.rtr \{[^}]*margin-inline:/);
+  assert.match(CSS, /\.rth li:not\(\[data-sw\]\):is\(:hover, :focus-within, [^{]*\) > \.rtr > \.q \{\s*visibility: hidden;/, "its actions never stand over part of its time");
   assert.match(RUNS, /<RunThreads routine=\{id\(\)\} owns=\{ownsThreads\(props\.r\)\} class="rt-threads" heading \/>/);
 });
 

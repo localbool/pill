@@ -551,8 +551,9 @@ html[data-u-at="desk"] .rt-led > li + li {
 .rt-threads .rtr:active {
   background: var(--u-step);
 }
-html[data-u-at="desk"] .rt-threads .rtr {
-  width: calc(100% + 24px);
+/* The list runs the 12 outside the column, not each row's button: a swiped row is lit and clipped as its `li`
+   (settle-touch.css), so its words stand 12 inside what is lit. */
+html[data-u-at="desk"] .rt-threads .rtu {
   margin-inline: -12px;
 }
 html[data-u-at="desk"] .rt-threads .rmo {
@@ -570,6 +571,18 @@ html[data-u-at="desk"] .rt-threads .rmo {
   color: var(--u-text-2);
   font: var(--u-t-small);
   font-variant-numeric: tabular-nums;
+}
+/* Its actions stand over its time or state word (settle-touch.css): that gives them its place, as a sidebar row's time
+   does (sidebar-ux.css), so no part of a word shows beside them. The Assistant's routine page (`.rth`) too. */
+@media (any-hover: hover) {
+  .rth li:not([data-sw]):is(:hover, :focus-within, :has(> .ra [aria-expanded="true"])) > .rtr > .q {
+    visibility: hidden;
+  }
+}
+@media (any-hover: none) {
+  .rth li:not([data-sw]):has(> .ra :focus-visible) > .rtr > .q {
+    visibility: hidden;
+  }
 }
 .rt-threads .rmo {
   position: relative;
@@ -592,10 +605,26 @@ html[data-u-at="desk"] .rt-threads .rmo {
     color: var(--u-text);
   }
 }
-/* The phone: each a row of 44, its words on the gutter. */
+/* The phone: each a row of 44 from edge to edge, its words on the gutter, as the kit's lists. Swiped, it is lit to both
+   edges with no corners, and its pills end on the gutter, as the Inbox's do (over settle-touch.css's tray, 0,8,1). */
+html[data-u-at="phone"] .rt-threads .rtu {
+  margin-inline: calc(var(--u-gutter) * -1);
+}
 html[data-u-at="phone"] .rt-threads .rtr {
   min-height: 44px;
-  padding-inline: 0;
+  padding-inline: var(--u-gutter);
+  border-radius: 0;
+  outline-offset: -2px;
+}
+html[data-u-at="phone"] .rt-threads li[data-sw] {
+  border-radius: 0;
+}
+html[data-u-at="phone"] .rt-threads li[data-sw] > .ra.ra.ra.ra.ra.ra {
+  padding-inline-end: var(--u-gutter);
+}
+/* Swiped there, its time or state word gives its room to the title. */
+html[data-u-at="phone"] .rt-threads li[data-sw] > .rtr > .q {
+  display: none;
 }
 html[data-u-at="phone"] .rt-threads .rmo {
   min-height: 44px;

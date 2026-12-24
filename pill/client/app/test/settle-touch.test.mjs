@@ -1288,6 +1288,18 @@ for (const [width, height] of [[390, 844], [834, 1194]])
         return finger;
       };
 
+      await step("swiped, it is lit past its words: to the screen's edges on a phone, 12px outside them on a tablet; the title stays put");
+      const wordsAt = `${li(first)}.querySelector('.one').getBoundingClientRect().left`;
+      const restAt = await app.run(wordsAt);
+      await swipe(first);
+      const lit = await app.run(geometry(li(first)));
+      const inside = { words: Math.round(lit.one.left - lit.li.left), pills: Math.round(lit.li.right - Math.max(...lit.pills.map((p) => p.right))), moved: Math.round(lit.one.left - restAt) };
+      assert.ok(lit.lit, J(lit));
+      assert.deepEqual(inside, width === 390 ? { words: 16, pills: 16, moved: 0 } : { words: 12, pills: 8, moved: 0 }, J(lit));
+      if (width === 390) assert.deepEqual(lit.li, { left: 0, right: width }, "edge to edge");
+      await app.run(`document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' }))`);
+      await shut(first, "a touch elsewhere");
+
       // Latest's row and one of History's: the same row drawn in two lists.
       for (const [id, where] of [[first, "Latest"], [older, "History"]]) {
         await step(`${where}, open on Settle: settled elsewhere, it closes; open on Restore: back elsewhere, it closes`);
@@ -1355,9 +1367,19 @@ test("with a mouse a row's hover shows its `···` menu and Settle: no tray Mor
     await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "none" } })`);
     const list = await app.until(`(() => { const l = (${names}); return l.length >= 3 && l; })()`, 20_000);
     const ROW = list[0];
-    const b = await app.run(`(() => { const r = ${rowOf(ROW)}.querySelector('.row').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
-    await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: b.x, y: b.y });
-    await app.until(`getComputedStyle(${rowOf(ROW)}.querySelector(':scope > .ra')).display !== 'none'`, 5000);
+    // Aimed once the row has stood still for 200ms, and again only if it moved from under the mouse all the same: the
+    // sidebar may still be filling in above the list as it is read (a section's 46px). A row that stood still and shows
+    // nothing fails.
+    const middle = `(() => { const r = ${rowOf(ROW)}?.querySelector('.row')?.getBoundingClientRect(); return r ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null; })()`;
+    for (let aim = 1; ; aim++) {
+      const b = await app.until(`(() => { const g = ${middle}; const k = JSON.stringify(g); const w = (window.__aim ??= { k: null, t: 0 }); if (w.k !== k) { w.k = k; w.t = performance.now(); } return !!g && performance.now() - w.t >= 200 && g; })()`, 10_000);
+      await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: b.x, y: b.y });
+      const seen = await app.until(`getComputedStyle(${rowOf(ROW)}.querySelector(':scope > .ra')).display !== 'none'`, 5000).then(() => true, () => false);
+      if (seen) break;
+      const at = await app.run(middle);
+      assert.ok(aim < 4 && J(at) !== J(b), `the row under the mouse shows its actions (aim ${aim}): ${J({ aimed: b, now: at })}`);
+      console.log(`step: the row moved from under the mouse, aimed again: ${J({ aimed: b, now: at })}`);
+    }
     const tiles = await app.run(shown(rowOf(ROW)));
     assert.deepEqual(tiles.map((t) => t.label), [`More actions for ${ROW}`, `Settle ${ROW}`], J(tiles));
     assert.equal(await app.run(`!!${rowOf(ROW)}.querySelector('.ra .row-more')?.checkVisibility()`), true, "the row's menu on hover");
