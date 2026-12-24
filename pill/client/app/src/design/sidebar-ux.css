@@ -406,10 +406,11 @@ html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th:has(>.term)>.cmp
 .bd .app.r27>.col{text-align:start}
 .bd .app.r27:not(.phn)>.col>.pj,
 .bd .app.r27:not(.phn)>.col>section:not(.tfl)>:is(h3.cl,.cl-h){padding-inline-start:var(--side-in)}
-/* With a mouse a head's buttons draw their glyphs 12px inside their own boxes: the rest of the way to the end edge is the
-   head's. A finger's 44px boxes draw them 16 in already (sidebar-reorder.css), on that edge, and reach the column's end. */
-.bd .app.r27:not(.phn)>.col>.pj{padding-inline-end:calc(var(--side-in) - 12px)}
+/* With a mouse a head's buttons (a project's menu, a half's tools) draw their glyphs 12px inside their own boxes: the rest
+   of the way to the end edge is the head's. A finger's 44px boxes draw them 16 in already (sidebar-reorder.css), on that
+   edge, and reach the column's end. */
 @media not all and (pointer:coarse){
+  .bd .app.r27:not(.phn)>.col>.pj{padding-inline-end:calc(var(--side-in) - 12px)}
   .bd .app.r27:not(.phn)>.col .hh-e{margin-inline-end:calc(var(--side-in) - 12px)}
 }
 
@@ -422,6 +423,8 @@ html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th:has(>.term)>.cmp
    which WebKit clips with no "…" once it may not wrap. */
 .bd .app .col li>.row.sb-more>.one{display:block;flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;color:var(--text-2)}
 .bd .app .col li>.row.sb-more:hover>.one{color:var(--text)}
+/* On the names of the folds under it, by the same measure as theirs (`.fh-lbl` below; 0 on the phone). */
+.bd .app.r27>.col li>.row.sb-more>.one{margin-inline-start:calc(var(--fold-gap) + var(--fold-in) - 12px)}
 .bd .app .col li>.row.sb-more>.sb-unread{flex:none;font:600 12px/1 var(--pd-sans);color:var(--text);font-variant-numeric:tabular-nums}
 /* "Showing all M" and "24 left" take only the room the words leave (no width of their own to claim, `0` basis), ending
    on the end edge: in a narrow column they give way first and whole, so "Show less" never loses a letter beside them.
@@ -712,6 +715,18 @@ html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th:has(>.term)>.cmp
 /* On the phone, reached by Select in a row's sheet (#20442): the bar stands where the rows do, inset as their faces and
    as round, its count where their names start; never past the screen's edges. */
 .bd .app.r27.phn>.col .bulk-bar{box-sizing:border-box;width:auto;max-width:calc(100% - 16px);min-width:0;margin:4px 8px 6px;padding:0 4px 0 8px;min-height:44px;border-radius:22px}
+/* On the desktop and an iPad, a row's shape and a row's edges: its count on the titles, Clear's glyph on the times' edge
+   (5px inside its 24px button, 15 inside a finger's 44). */
+.bd .app.r27:not(.phn)>.col .bulk-bar{padding-inline:var(--side-in) calc(var(--side-in) - 5px);border-radius:var(--u-r-pill,999px)}
+@media (any-pointer:coarse){
+  /* The count's room gives way before the three 44px buttons do, so Clear never slides under the resize strip in a column
+     at its narrowest (145: the buttons, their gaps, the count's gap and the end's 1px). */
+  .bd .app.r27:not(.phn)>.col .bulk-bar{min-height:44px;padding-block:0;padding-inline:min(var(--side-in),calc(100% - 145px)) calc(var(--side-in) - 15px)}
+  /* Stuck, rows pass behind it: a square of the ground under the pill, so none shows past its round ends. The pill is
+     drawn by its `::before`, over that ground and under its words. */
+  .bd .app.r27:not(.phn)>.col>section>.bulk-bar{border-radius:0;background:var(--ground)}
+  .bd .app.r27:not(.phn)>.col>section>.bulk-bar::before{content:"";position:absolute;inset:0;z-index:-1;border-radius:var(--u-r-pill,999px);background:var(--control-g)}
+}
 
 /* What letting a sweep go does (`SweepPill`, settle.tsx): one compact count over the top of the list being swept, centred
    on it and clear of the finger; it takes no press. Drawn on the page's body, so in the unified tokens. */

@@ -68,8 +68,9 @@ li.trw.dpa::after,.rail>button.dpa::after{bottom:-1px}
 .cl-h .hf[aria-expanded=true]>.chv:is([dir=rtl],[dir=rtl] *){transform:rotate(-90deg) scaleX(-1)}
 /* The grip comes before the head's tools: Discussions' + ends the row, flush right, at rest and on hover alike. On the
    desktop the grip takes no room at rest (nothing pushes the + inwards) and opens to 24px, left of the +, on hover,
-   keyboard focus or a lift. The head keeps no end inset of its own: its tools end on the column's end edge, as the
-   rows' counts and times do, and stand side by side with no gap. */
+   keyboard focus or a lift. The head keeps no end inset of its own: its tools stand side by side with no gap, a finger's
+   ending on the column's end; with a mouse sidebar-ux.css ends them 4px before it. Either way the +'s glyph ends 16px in,
+   on the edge of the rows' counts and times. */
 .hh-e{display:inline-flex;align-items:center;gap:0;flex:0 0 auto}
 /* "Less" in a half's head while its list is drawn in full (`HalfHead`, Sidebar.tsx), before the grip and the +: a quiet
    24px pill with a mouse, the finger's 44 by touch. Not drawn at rest, so the head at rest keeps its own geometry. */
@@ -84,10 +85,11 @@ li.trw.dpa::after,.rail>button.dpa::after{bottom:-1px}
 .hgr:hover,.cl-h.hh.lift .hgr{color:var(--text)}
 .hgr:active{cursor:grabbing}
 /* Discussions' grip draws its dots at the end of its box, up against the +; Outcomes' grip, last (alone, or after its
-   head's Less), opens 4px in from the end, so its dots stand on the same middle as the + (16px in). */
+   head's Less), opens 4px in from its tools' end, so its dots stand on the same middle as the + (16px from that end, 20 from the
+   column's). */
 .hh-e>.hgr:not(:last-child){justify-items:end}
 .hh-e>.hgr:last-child{margin-inline-end:4px}
-/* They end on the column's edge, so they sit above the resize strip, as the header's New thread does: where the column
+/* They end on the column's edge or 4px before it, so they sit above the resize strip, as the header's New thread does: where the column
    keeps no end padding (a mouse at 768-1199) the strip takes its last 6px, and those stay the +'s and the grip's. A
    lifted head (4) stays over them. */
 .bd .app.r27:not(.phn) .hh-e>:is(.add,.hgr){position:relative;z-index:3}

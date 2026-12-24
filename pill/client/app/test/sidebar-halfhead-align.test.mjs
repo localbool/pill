@@ -49,8 +49,9 @@ const GEOM = `(() => {
   const end = (x) => x == null ? null : +(edge - x).toFixed(2);
   const box = (el) => { if (!el) return null; const r = el.getBoundingClientRect(); return r.width || r.height ? { left: +r.left.toFixed(2), right: +r.right.toFixed(2), top: +r.top.toFixed(2), bottom: +r.bottom.toFixed(2), width: +r.width.toFixed(2), height: +r.height.toFixed(2) } : null; };
   // A mark's ink, from its drawing in its 24-unit view (the view fills the svg's box): the grip's dots (x 9 and 15,
-  // round, 2.2 across) and the +'s bar (5.5 to 18.5, round ends, 2 across). Any other mark: its svg's box.
-  const INK = { 'i-grip': [7.9, 16.1], 'i-plus': [4.5, 19.5] };
+  // round, 2.2 across), the +'s bar (5.5 to 18.5, round ends, 2 across) and the project menu's three dots (x 6 to 18,
+  // round, 2.4 across). Any other mark: its svg's box.
+  const INK = { 'i-grip': [7.9, 16.1], 'i-plus': [4.5, 19.5], 'i-more': [4.8, 19.2] };
   const ink = (svg) => {
     if (!svg) return null;
     const use = svg.querySelector('use'), r = svg.getBoundingClientRect();
@@ -134,6 +135,8 @@ function fingerHolds(name, g, { home = false } = {}) {
   // The + ends about 16px in from the column's end, on the times' edge (its 32px circle 4px in from the end).
   check(d.plus.inkEnd >= 14.5 && d.plus.inkEnd <= 17, `${name}: the + ends about 16px in from the column's end: ${d.plus.inkEnd}`);
   check(d.plus.box.right >= g.edge - 0.5, `${name}: the +'s target reaches the column's end: ${d.plus.box.right} vs ${g.edge}`);
+  // The project's menu ends there too (the phone's own head keeps its 4px).
+  if (!g.phone) check(Math.abs(g.rhythm.projectMenu - 16) <= 2, `${name}: the project's menu ends about 16px in, on the same edge: ${g.rhythm.projectMenu}`);
   // The +'s circle, 32px, round the + itself.
   check(Math.abs(d.plus.circle.width - 32) <= 0.5 && Math.abs(d.plus.circle.height - 32) <= 0.5, `${name}: the +'s circle is 32px: ${J(d.plus.circle)}`);
   check(Math.abs(d.plus.circle.mid - d.plus.ink.mid) <= 0.75, `${name}: the +'s circle is round the +: ${d.plus.circle.mid} vs ${d.plus.ink.mid}`);
@@ -190,6 +193,7 @@ for (const mode of MODES) {
       check(d0.padRight === 0 && d0.gap === 0, `no end inset and no gap of the head's own: ${J({ padRight: d0.padRight, gap: d0.gap })}`);
       check(Math.abs(rest.edge - d0.plus.box.right - 4) <= 0.5, `the +'s 32px box ends 4px in from the column's end: ${d0.plus.box.right} vs ${rest.edge}`);
       check(d0.plus.inkEnd >= 14.5 && d0.plus.inkEnd <= 17, `the + ends about 16px in, on the counts' and times' edge: ${d0.plus.inkEnd}`);
+      check(Math.abs(rest.rhythm.projectMenu - 16) <= 2, `the project's menu ends about 16px in, on the same edge: ${rest.rhythm.projectMenu}`);
       for (const c of rest.rhythm.counts) check(Math.abs(c - d0.plus.inkEnd) <= 1, `the + on the counts' end edge: ${d0.plus.inkEnd} vs ${c}`);
 
       for (const h of ["discussions", "outcomes"]) {

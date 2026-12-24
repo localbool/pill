@@ -34,6 +34,8 @@ const VIEWS = [
 
 const LONG = "Keep the reading column steady when the side panel opens";
 const SHORT = "Voice notes";
+/** Past two lines on every screen, the phone's 390 too: cut at the second. */
+const LONGEST = "Compare every onboarding draft with the support team's notes, then fold the answers back into the guide before the next review";
 const PINNED = "Release checklist";
 const SETTLED = "Fix Composer Left Padding Under Capsules (desk-in)";
 const SNOOZED = "Compare the two onboarding drafts with the support team's notes";
@@ -60,8 +62,8 @@ function seed(app) {
     return id;
   };
   const ids = {};
-  // Newest first: the last made stands on top. Past the first page, so Show N more is drawn.
-  for (const t of ["Trim the release notes", "Rework the invite mail", "Plan the docs sweep", "Search ranking notes", "Old icon set", SETTLED, SNOOZED, SHORT, LONG, PINNED]) ids[t] = talk(t, "Look into it.");
+  // Newest first: the last made stands on top. Seven stay in the list unpinned, one past its six, so Show 1 more is drawn.
+  for (const t of ["Trim the release notes", "Rework the invite mail", "Plan the docs sweep", "Search ranking notes", "Old icon set", SETTLED, SNOOZED, LONGEST, SHORT, LONG, PINNED]) ids[t] = talk(t, "Look into it.");
   const wait = async () => {
     const end = Date.now() + 120_000;
     for (;;) {
@@ -172,7 +174,10 @@ const REST = `(() => { ${TOOLS}
   });
   const shapes = [...col.querySelectorAll('li > .row, .tfl > .cl > .fh')].filter(seen).map((r) => ({ what: r.textContent.trim().slice(0, 24), h: r1(box(r).height), r: css(r, 'borderTopLeftRadius'), all: new Set(['TopLeft', 'TopRight', 'BottomLeft', 'BottomRight'].map((k) => css(r, 'border' + k + 'Radius'))).size, lines: r.querySelector('.one') ? text(r.querySelector('.one')).lines : 1 }));
   const long = text((${LI(LONG)}).querySelector('.one'));
-  return { rtl, pad: [css(col, 'paddingInlineStart'), css(col, 'paddingInlineEnd')], start, end, folds, shapes, over: col.scrollWidth - col.clientWidth, plusEnd: plus ? to(box(plus.querySelector('svg'))) : null, wrap: getComputedStyle((${LI(LONG)}).querySelector('.one')).textWrapStyle, long };
+  const mores = [...col.querySelectorAll('li > .row.sb-more')].filter((r) => seen(r) && !r.closest('.tfl-body')).map((r) => ({ words: r.querySelector('.one').textContent.trim(), at: from(text(r.querySelector('.one'))) }));
+  const cut = (${LI(LONGEST)}).querySelector('.one'), cs = getComputedStyle(cut);
+  const longest = { h: r1(box(cut.parentElement).height), words: cut.clientHeight, all: cut.scrollHeight, clamp: cs.webkitLineClamp, wrap: cs.textWrapStyle };
+  return { rtl, pad: [css(col, 'paddingInlineStart'), css(col, 'paddingInlineEnd')], start, end, folds, shapes, over: col.scrollWidth - col.clientWidth, plusEnd: plus ? to(box(plus.querySelector('svg'))) : null, wrap: getComputedStyle((${LI(LONG)}).querySelector('.one')).textWrapStyle, long, mores, longest };
 })()`;
 
 const spread = (list) => Math.max(...list.map(([, x]) => x)) - Math.min(...list.map(([, x]) => x));
@@ -198,6 +203,14 @@ function holdsAtRest(v, m, tag) {
   assert.ok(m.shapes.some((s) => s.lines === 2) && m.shapes.some((s) => s.lines === 1), `${tag}: both kinds of row drawn`);
   assert.equal(m.wrap, "balance", `${tag}: a wrapped title breaks evenly`);
   if (m.long.lines === 2) assert.ok(m.long.last >= m.long.first * 0.5, `${tag}: no word alone on the second line: ${J(m.long)}`);
+  // Past two lines: cut at the second, in even lines all the same, the row no taller than any two-line one.
+  assert.deepEqual([m.longest.clamp, m.longest.wrap, m.longest.words, m.longest.h], ["2", "balance", 40, 2 * v.r + 20], `${tag}: a title past two lines keeps to two: ${J(m.longest)}`);
+  assert.ok(m.longest.all > m.longest.words + 2, `${tag}: and is really longer: ${J(m.longest)}`);
+  // Show N more is an icon and a name, as the folds under it are: one column for both.
+  assert.ok(m.mores.some((x) => /^Show \d+ more$/.test(x.words)), `${tag}: Show N more is drawn: ${J(m.mores)}`);
+  for (const x of m.mores) for (const f of m.folds) assert.ok(Math.abs(x.at - f.label) <= 0.5, `${tag}: "${x.words}" on ${f.name}'s name: ${J([x, f.label])}`);
+  // The + is drawn 3px inside its 14px glyph's box, so that box ends 13 in for the + to end on 16.
+  assert.ok(m.plusEnd !== null && Math.abs(m.plusEnd - padEnd - 13) <= 1, `${tag}: the + on the times' edge: ${m.plusEnd - padEnd}`);
   assert.ok(m.over <= 0, `${tag}: nothing past the column's end: ${m.over}`);
 }
 
@@ -276,10 +289,64 @@ async function holdsDraft(app, v, tag) {
     const li = document.querySelector('${COL} li.ndr'), row = li.querySelector('.row'), x = li.querySelector('.ndx .ib'), d = row.querySelector('.dft'), rb = box(row);
     return { shown: seen(x), glyph: to(box(x.querySelector('svg')), rb), mid: r1(box(x).top + box(x).height / 2 - rb.top), h: r1(rb.height), clear: r1(to(text(d), rb) - to(box(x), rb) - box(x).width), draft: getComputedStyle(d).opacity, plate: getComputedStyle(li.querySelector('.ndx')).backgroundColor };
   })()`);
-  assert.ok(m.shown && Math.abs(m.glyph - (v.phone ? 8 : 16)) <= 7, `${tag}: Discard by the end edge: ${J(m)}`);
+  // The phone's is a 44px button at its row's end, 8 inside the screen's: its glyph stands 15 in, clear of the edge.
+  assert.ok(m.shown && Math.abs(m.glyph - (v.phone ? 15 : 16)) <= 2, `${tag}: Discard on the end edge: ${J(m)}`);
   assert.ok(Math.abs(m.mid - m.h / 2) <= 0.5, `${tag}: Discard on the row's line: ${J(m)}`);
   if (v.hovers) assert.ok(m.draft === "0" && m.plate === "rgba(0, 0, 0, 0)", `${tag}: Draft gives way whole, no plate cutting it: ${J(m)}`);
   else assert.ok(m.clear >= 0 && m.draft === "1", `${tag}: Draft clear of Discard: ${J(m)}`);
+}
+
+/** The selection bar, its two rows picked: a row's shape, its count on the titles, Clear's glyph on the times' edge. */
+const BAR = `document.querySelector('${COL} .bulk-bar')`;
+const BAR_NOW = `(() => { ${TOOLS}
+  const bar = ${BAR}, b = box(bar), clear = bar.querySelector('[aria-label="Clear selection"]'), before = parseFloat(getComputedStyle(bar, '::before').borderTopLeftRadius) || 0;
+  const probe = document.createElement('i');
+  probe.style.background = 'var(--ground)';
+  col.append(probe);
+  const ground = getComputedStyle(probe).backgroundColor;
+  probe.remove();
+  return { pad: [css(col, 'paddingInlineStart'), css(col, 'paddingInlineEnd')], h: r1(b.height), top: r1(b.top - cb.top), start: from(b), end: to(b), count: from(text(bar.querySelector('.bulk-n')) ?? b), clear: to(box(clear.querySelector('svg'))), past: r1(to(b) - to(box(clear))), radius: Math.max(css(bar, 'borderTopLeftRadius'), before), solid: getComputedStyle(bar).backgroundColor === ground, stuck: getComputedStyle(bar).position === 'sticky' };
+})()`;
+
+async function holdsPicked(app, v, tag, shoot) {
+  for (const t of [LONG, SHORT]) await app.run(`((${LI(t)}).querySelector(':scope > .row').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true })), true)`);
+  await app.until(`${BAR}?.querySelector('.bulk-n')?.textContent === '2 selected'`, 5_000);
+  await away(app, v, await app.run(`document.documentElement.dir`));
+  await app.run(reveal(BAR));
+  await sleep(250);
+  const holds = (m, what) => {
+    assert.ok(m.h === 2 * v.r && m.radius >= v.r, `${tag}${what}: a one-line row's pill: ${J(m)}`);
+    assert.ok(Math.abs(m.start - m.pad[0]) <= 0.5 && Math.abs(m.end - m.pad[1]) <= 0.5, `${tag}${what}: the rows' width: ${J(m)}`);
+    assert.ok(Math.abs(m.count - m.pad[0] - 16) <= 0.5 && Math.abs(m.clear - m.pad[1] - 16) <= 0.5, `${tag}${what}: its count and Clear on the two edges: ${J(m)}`);
+  };
+  if (!v.phone) holds(await app.run(BAR_NOW), "");
+  await shoot("picked", BAR);
+  if (!v.phone) {
+    // At its narrowest the count gives way, never Clear.
+    await app.run(`(document.querySelector('.app.r27').style.setProperty('--col-w', '180px'), true)`);
+    await sleep(300);
+    const m = await app.run(BAR_NOW);
+    assert.ok(m.past <= 0.5 && m.h === 2 * v.r, `${tag}, at its narrowest: Clear inside the bar: ${J(m)}`);
+    await app.run(`(document.querySelector('.app.r27').style.removeProperty('--col-w'), true)`);
+    await sleep(300);
+  }
+  if (!v.phone && v.r === 22) {
+    // Where a finger picks it sticks: Discussions first, so the list is tall enough to scroll under it, a picked row half past.
+    const order = (o) => app.run(`__pill.the().setMemberUiPrefs({ sidebar_order: ${J(o)} }).answer.then((a) => a.ok)`);
+    assert.equal(await order(["discussions", "outcomes"]), true);
+    await app.until(`(() => { const [d, o] = ['discussions', 'outcomes'].map((h) => document.querySelector('${COL} .cl-h[data-half=' + h + ']')?.getBoundingClientRect().top); return d < o; })()`, 5_000);
+    await app.run(`(() => { const c = document.querySelector('${COL}'); c.scrollTop += (${LI(LONG)}).getBoundingClientRect().top - c.getBoundingClientRect().top - 2; return true; })()`);
+    await sleep(300);
+    const stuck = await app.run(BAR_NOW);
+    assert.ok(stuck.stuck && Math.abs(stuck.top - 8) <= 0.5, `${tag}, scrolled: stuck 8px under the column's top: ${J(stuck)}`);
+    holds(stuck, ", scrolled");
+    assert.ok(stuck.solid, `${tag}, scrolled: solid ground to its corners, no row showing past its round ends: ${J(stuck)}`);
+    await shoot("picked-stuck", BAR);
+    assert.equal(await order(["outcomes", "discussions"]), true);
+    await app.until(`(() => { const [d, o] = ['discussions', 'outcomes'].map((h) => document.querySelector('${COL} .cl-h[data-half=' + h + ']')?.getBoundingClientRect().top); return o < d; })()`, 5_000);
+  }
+  await app.run(`(${BAR}.querySelector('[aria-label="Clear selection"]').click(), true)`);
+  await app.until(`!${BAR}`, 5_000);
 }
 
 const still = (app) => app.run(`document.fonts.ready.then(() => new Promise((r) => setTimeout(() => r(true), 250)))`);
@@ -295,8 +362,8 @@ const camera = (app, v, mode, dir) => async (name, el = null) => {
 const away = (app, v, dir) => (v.hovers ? app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: dir === "rtl" ? 200 : v.width - 200, y: 60, button: "none" }) : null);
 
 for (const v of VIEWS) {
-  test(`${v.view} ${v.width}x${v.height}: rows keep their corner, their 16px and one edge at each end, in every state, both directions`, { timeout: 600_000 }, async () => {
-    const app = await openAppWithRoom({ width: v.width, height: v.height, hover: !!v.hovers && !v.trackpad, quiet: true, ...(v.trackpad ? { chrome: [TRACKPAD] } : {}) });
+  test(`${v.view} ${v.width}x${v.height}: rows keep their corner, their 16px and one edge at each end, in every state, both directions`, { timeout: 600_000 }, async (t) => {
+    const app = await openAppWithRoom({ width: v.width, height: v.height, hover: !!v.hovers && !v.trackpad, quiet: true, signal: t.signal, ...(v.trackpad ? { chrome: [TRACKPAD] } : {}) });
     let s = null;
     try {
       if (v.trackpad) assert.ok(await app.run(`matchMedia('(pointer: coarse) and (any-hover: hover)').matches`), "an iPad with a trackpad");
@@ -330,6 +397,9 @@ for (const v of VIEWS) {
           await holdsDraft(app, v, tag("a draft"));
           await shot("draft", `document.querySelector('${COL} li.ndr')`);
           await away(app, v, dir);
+          await holdsPicked(app, v, tag("two rows picked"), shot);
+          await app.run(reveal(`document.querySelector('${COL} li > .row.sb-more')`));
+          await shot("show-more", `document.querySelector('${COL} li > .row.sb-more')`);
           if (!v.phone) {
             // Dragged to its narrowest: nothing past the column's end.
             await app.run(`(document.querySelector('.app.r27').style.setProperty('--col-w', '180px'), true)`);

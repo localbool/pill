@@ -9,7 +9,7 @@
 // What it holds to, in every state drawn (within 1px; Outcomes' pagination within 0.5px), measured from the column's
 // start edge in the words' direction: one start edge E for the project's name, the halves' heads, every row's words
 // outside a fold, Show N more's arrow, each fold head's mark and the hairline's start; an open fold's rows' words on its
-// head's name, its rail on the mark's middle; Outcomes' Show K more / Show less on Settled's mark, and Settled
+// head's name, its rail on the mark's middle; Outcomes' Show K more / Show less on Settled's mark and name, and Settled
 // Outcomes' own pager on its rows' words; the gap down to the first fold the same under both halves; Show N more's words
 // never bold; the head's Less only while its list is drawn in full; and under a finger or a trackpad, every one of these
 // controls 44px tall. What each picture measured is written to notes.json, a contact sheet per view and theme (both
@@ -164,13 +164,13 @@ function faults(m, v, state) {
     for (const r of f.rows) if (Math.abs(r - f.label) > 1) out.push(`${f.name}: a row's words at ${r}, its name at ${f.label}`);
     if (f.rail !== null && Math.abs(f.rail - f.markMid) > 1) out.push(`${f.name}: rail at ${f.rail}, its mark's middle at ${f.markMid}`);
   }
-  // Outcomes' pager (Show K more mid-page, Show less all drawn) on Settled's mark, its words 20 past it, within half a pixel;
+  // Outcomes' pager (Show K more mid-page, Show less all drawn) on Settled's mark and name, within half a pixel;
   // Settled Outcomes' own pager, inside its rail, on its rows' words (Settled's name).
   const settled = m.folds.find((f) => f.name === "Settled" && f.half === "outcomes");
   if (settled) {
     for (const p of m.mores.filter((x) => x.in === "outcomes")) {
       if (Math.abs(p.icon - settled.mark) > 0.5) out.push(`Outcomes' "${p.words}" arrow at ${p.icon}, Settled's mark at ${settled.mark}`);
-      if (Math.abs(p.text - settled.mark - 20) > 0.5) out.push(`Outcomes' "${p.words}" words at ${p.text}, Settled's mark at ${settled.mark} (want 20 past)`);
+      if (Math.abs(p.text - settled.label) > 0.5) out.push(`Outcomes' "${p.words}" words at ${p.text}, Settled's name at ${settled.label}`);
     }
     for (const p of m.mores.filter((x) => x.in === "settled-outcomes")) {
       if (Math.abs(p.icon - settled.label) > 0.5) out.push(`Settled Outcomes' "${p.words}" arrow at ${p.icon}, its rows' words at ${settled.label}`);
