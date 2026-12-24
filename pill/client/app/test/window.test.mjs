@@ -453,10 +453,7 @@ test("Home's threads growing past sixty as they arrive: windowed, and drawn thro
     await app.until(`${HOME}.querySelectorAll(':scope > [data-spacer]:not([data-gap="0"])').length > 0 && __w.filled(${HOME})`, 10_000);
     assert.ok(await app.run(`__w.rows(${HOME}).length < ${total}`), "windowed once past sixty");
     assert.ok(await app.run(`__w.aria(${HOME})`));
-    await app.run(`__w.to(${HOME}, 0.5)`);
-    await app.until(`__w.filled(${HOME}) && __w.pos(__w.rows(${HOME})[0]) > 1`, 10_000);
-    await app.run(`__w.to(${HOME}, 1)`);
-    await app.until(`__w.rows(${HOME}).some((li) => __w.pos(li) === ${total}) && __w.filled(${HOME})`, 10_000);
+    await drawsWhereScrolled(app, HOME);
   } finally {
     await app.close();
   }
