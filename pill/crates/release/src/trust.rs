@@ -370,10 +370,10 @@ pub fn verify_bytes(bytes: &[u8], artifact: &Artifact) -> Result<(), Error> {
     Ok(())
 }
 
-/// The file, checked whole against the artifact's digest and size.
+/// The file, checked whole against the artifact's digest and size: both of
+/// the bytes read, in one pass over one open file.
 pub fn verify_file(path: &Path, artifact: &Artifact) -> Result<(), Error> {
-    let got = sha256_file(path)?;
-    let size = std::fs::metadata(path).map_err(|err| Error::Io(format!("{}: {err}", path.display())))?.len();
+    let (got, size) = digest_file(path)?;
     if size != artifact.size {
         return Err(Error::SizeMismatch { name: artifact.name.clone(), got: size, want: artifact.size });
     }
@@ -385,24 +385,32 @@ pub fn verify_file(path: &Path, artifact: &Artifact) -> Result<(), Error> {
 
 /// A file's SHA-256, in lowercase hex.
 pub fn sha256_file(path: &Path) -> Result<String, Error> {
+    digest_file(path).map(|(digest, _)| digest)
+}
+
+/// A file's SHA-256, in lowercase hex, and how many bytes it is of.
+fn digest_file(path: &Path) -> Result<(String, u64), Error> {
     let mut file = std::fs::File::open(path).map_err(|err| Error::Io(format!("{}: {err}", path.display())))?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 1 << 16];
+    let mut size = 0u64;
     loop {
         let n = file.read(&mut buf).map_err(|err| Error::Io(format!("{}: {err}", path.display())))?;
         if n == 0 {
             break;
         }
         hasher.update(&buf[..n]);
+        size += n as u64;
     }
-    Ok(hex(&hasher.finalize()))
+    Ok((hex(&hasher.finalize()), size))
 }
 
 pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Writes a file whole or not at all: a temporary beside it, synced, then
+/// Writes a file whole or not at all: a new temporary beside it, of a name
+/// no one can tell beforehand and never one already there, synced, then
 /// renamed over it, and the folder synced so the rename survives a crash.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
     use std::io::Write;
@@ -410,13 +418,13 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(io)?;
     }
-    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
-    {
-        let mut file = std::fs::File::create(&tmp).map_err(io)?;
-        file.write_all(bytes).map_err(io)?;
-        file.sync_all().map_err(io)?;
-    }
-    if let Err(err) = std::fs::rename(&tmp, path) {
+    let mut random = [0u8; 8];
+    getrandom::fill(&mut random).map_err(|err| Error::Io(format!("{}: no random bytes: {err}", path.display())))?;
+    let tmp = path.with_extension(format!("tmp.{}", hex(&random)));
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(io)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(err) = written.and_then(|()| std::fs::rename(&tmp, path)) {
         let _ = std::fs::remove_file(&tmp);
         return Err(io(err));
     }

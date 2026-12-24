@@ -172,7 +172,11 @@ impl SshSig {
         }
         let key = PublicKey::from_blob(r.string()?)?;
         let namespace = String::from_utf8(r.string()?.to_vec()).map_err(|_| Error::Malformed("a namespace that is not text".into()))?;
-        let _reserved = r.string()?;
+        // Signed over as empty ([`signed_data`]): anything here is outside
+        // the signature.
+        if !r.string()?.is_empty() {
+            return Err(Error::Malformed("an SSH signature with its reserved field filled".into()));
+        }
         let hash = match r.string()? {
             b"sha256" => HashAlg::Sha256,
             b"sha512" => HashAlg::Sha512,
@@ -351,6 +355,27 @@ mod tests {
         sig.verify(b"hello", "pill-release", false).unwrap();
         assert!(sig.verify(b"hellp", "pill-release", false).is_err());
         assert!(sig.verify(b"hello", "pill-root", false).is_err());
+    }
+
+    /// L-6: the reserved field is signed over as empty, so one with words in
+    /// it carries what nobody signed.
+    #[test]
+    fn a_signature_with_its_reserved_field_filled_is_refused() {
+        let k = key("a");
+        let blob = |reserved: &[u8]| {
+            let sig = k.sign(&signed_data("pill-release", HashAlg::Sha512, b"hello"));
+            let mut inner = Vec::new();
+            put_string(&mut inner, ED25519.as_bytes());
+            put_string(&mut inner, &sig.to_bytes());
+            let mut blob = MAGIC.to_vec();
+            blob.extend_from_slice(&1u32.to_be_bytes());
+            for part in [PublicKey::Ed25519(k.verifying_key().to_bytes()).blob().as_slice(), b"pill-release", reserved, b"sha512", &inner] {
+                put_string(&mut blob, part);
+            }
+            armor(&blob)
+        };
+        SshSig::parse_armored(&blob(b"")).unwrap().verify(b"hello", "pill-release", false).unwrap();
+        assert!(SshSig::parse_armored(&blob(b"x")).unwrap_err().to_string().contains("reserved"));
     }
 
     #[test]

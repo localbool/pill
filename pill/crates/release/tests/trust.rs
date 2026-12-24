@@ -4,7 +4,7 @@ use pill_release::keys::test;
 use pill_release::manifest::{tarball_name, Artifact, Manifest, ProtocolRange};
 use pill_release::root::{Root, RootKey, ROOT_NAMESPACE};
 use pill_release::sshsig::{sign_ed25519, sign_sk_for_tests, PublicKey, FLAG_USER_PRESENT, FLAG_USER_VERIFIED};
-use pill_release::trust::{hex, verify_bytes, Check, TrustState};
+use pill_release::trust::{hex, verify_bytes, verify_file, write_atomic, Check, TrustState};
 use pill_release::{Error, MANIFEST_NAMESPACE};
 use sha2::{Digest, Sha256};
 
@@ -504,4 +504,35 @@ fn no_trust_file_is_the_pinned_root() {
     let path = std::env::temp_dir().join(format!("pill-release-none-{}/release-trust.json", std::process::id()));
     assert_eq!(TrustState::load_with(&path, &real_root(4)).unwrap().root, real_root(4));
     assert_eq!(TrustState::load(&path).unwrap().root, pill_release::keys::pinned_root());
+}
+
+/// L-6: a file is checked against its size by the bytes hashed, and written
+/// through a temporary nobody could have put a file or a link at first.
+#[test]
+fn a_file_is_checked_and_written_whole() {
+    let dir = std::env::temp_dir().join(format!("pill-release-files-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let artifact = manifest("0.2.0", 1).artifacts.remove(0);
+    let path = dir.join("release.json");
+    // What the temporary was once named, a link to someone's file.
+    let theirs = dir.join("theirs");
+    std::fs::write(&theirs, "theirs").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&theirs, path.with_extension(format!("tmp.{}", std::process::id()))).unwrap();
+    write_atomic(&path, BODY).unwrap();
+    verify_file(&path, &artifact).unwrap();
+    assert_eq!(std::fs::read(&theirs).unwrap(), b"theirs");
+    write_atomic(&path, &BODY[1..]).unwrap();
+    assert!(matches!(verify_file(&path, &artifact), Err(Error::SizeMismatch { got, .. }) if got == BODY.len() as u64 - 1));
+    let mut other = BODY.to_vec();
+    other[0] ^= 1;
+    write_atomic(&path, &other).unwrap();
+    assert!(matches!(verify_file(&path, &artifact), Err(Error::HashMismatch { .. })));
+    // One that cannot take its place leaves nothing beside it.
+    std::fs::create_dir(dir.join("folder")).unwrap();
+    assert!(write_atomic(&dir.join("folder"), BODY).is_err());
+    let left: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).filter(|name| name.contains("tmp.") && !name.ends_with(&std::process::id().to_string())).collect();
+    assert!(left.is_empty(), "{left:?}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
