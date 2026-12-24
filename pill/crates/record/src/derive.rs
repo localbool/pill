@@ -917,14 +917,14 @@ pub(crate) fn settled_under(conn: &Connection, outcome: &OutcomeId) -> R<(usize,
     Ok((closed.max(0) as usize, dropped.max(0) as usize, newest))
 }
 
-/// The settled items under an outcome, at any depth, that a thread owes, by
-/// id. None but in a record from before: an item filed under an outcome is
+/// The settled items under an outcome, at any depth, that a thread owes, in
+/// no order. None but in a record from before: an item filed under an outcome is
 /// its project's own, owed by no thread. What a digest weighs by sight
 /// before it counts what [`settled_under`] counts.
 pub(crate) fn settled_owed_under(conn: &Connection, outcome: &OutcomeId) -> R<Vec<String>> {
     column(
         conn,
-        &format!("{SUBTREE} SELECT i.id FROM r_item i JOIN sub ON i.outcome = sub.id WHERE i.gone = 0 AND i.state IN ('closed', 'dropped') AND i.thread IS NOT NULL ORDER BY i.id"),
+        &format!("{SUBTREE} SELECT i.id FROM r_item i JOIN sub ON i.outcome = sub.id WHERE i.gone = 0 AND i.state IN ('closed', 'dropped') AND i.thread IS NOT NULL"),
         outcome.as_str(),
     )
 }

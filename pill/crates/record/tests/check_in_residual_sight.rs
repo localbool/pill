@@ -7,11 +7,15 @@
 //!   `conflict`, the counts it goes into, each role's placeable work and
 //!   the lanes' loads are backed only by work under way the caller sees
 //!   too (`hub::Busy::seen_by`). What the hub starts is weighed by the
-//!   project's work's sight alone, whoever reads.
+//!   project's work's sight alone, whoever reads. A claimed item the
+//!   caller sees, held by a thread it does not, reads the same whatever
+//!   that thread is doing.
 //! - A routine is named only where the project's work sees it (none of the
 //!   assistant's, none whose last run went to, that was proposed in, or
 //!   whose task is owed by a thread held from it or across a sealed wall)
 //!   and, read for a caller, where the caller sees those threads too.
+//! - An overdue board schedule is due only in a channel the reader's gate
+//!   allows, set by a thread the digest sees.
 //! - A failed turn is counted only of a thread the digest sees.
 //! - An outcome is ready to close by the settled items the digest sees,
 //!   and never while anything, seen or not, is owed under it. A role's
@@ -39,6 +43,8 @@ const SECRET_TOUCH: &str = "work/crates/shared/mods/v2/secret_vault/mod.rs";
 const SECRET_FOCUS: &str = "work/crates/shared/mods/focus/nightjar_focus.rs";
 
 type Caller<'a> = Option<&'a dyn Fn(&ThreadId) -> bool>;
+/// Whether a read of routines tells the caller of one.
+type Tells<'a> = &'a dyn Fn(&Routine) -> bool;
 
 // ----------------------------------------------------------------- setup
 
@@ -281,30 +287,130 @@ fn a_conflict_with_work_the_caller_sees_is_still_said() {
     assert_eq!(placeable(&digest, &d.role), (6, 5), "{text}");
 }
 
-/// A claimed item the caller sees, held by a thread it does not, holds work
-/// back by its own scope, never by that thread's focus paths.
-#[test]
-fn an_unseen_claim_threads_focus_backs_no_conflict() {
-    let mut d = desk("claim-focus");
+/// What the thread holding a claimed item is, as its row says it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Holding {
+    Idle,
+    Running,
+    Archived,
+    Gone,
+    ReadsOnly,
+    Exempt,
+}
+
+const HOLDINGS: [Holding; 6] = [Holding::Idle, Holding::Running, Holding::Archived, Holding::Gone, Holding::ReadsOnly, Holding::Exempt];
+
+/// The project's own item, owed by no thread, claimed by `hidden`; and a
+/// ready item meeting its touch, one meeting `hidden`'s focus path and one
+/// in its lane.
+struct Shared {
+    d: Desk,
+    hidden: ThreadId,
+    probes: [(ItemId, String); 3],
+}
+
+fn shared(holding: Holding) -> Shared {
+    let mut d = desk("claim-thread");
+    let scope = Scope::Project { project: d.launch.clone() };
+    let docs = d.w.role("Docs", |r| r.scope = scope.clone());
+    let reader = d.w.role("Reader", |r| {
+        r.scope = scope;
+        r.reads_only = true;
+    });
+    d.w.ok(d.w.member(), command("project.set_check_in_policy", json!({ "project": d.launch, "lane_limits": { HOT: 1 }, "path_conflict_exempt_roles": [docs] })));
     let hidden = d.w.discussion(&d.launch, "Nightjar desk");
-    let shared = d.ready("Set the type", |file| {
+    let item = d.ready("Set the type", |file| {
         file.holder = Some(Holder::Agent { role: None });
         file.touches = vec!["work/crates/shared/mods/type/mod.rs".into()];
+        file.lanes = vec![HOT.into()];
     });
-    d.claim(&hidden, &shared);
+    d.claim(&hidden, &item);
     let register = json!({ "title": "At work", "short_desc": "Working on what its paths say.", "focus_paths": [SECRET_FOCUS] });
     d.w.ok(World::agent(&hidden), command("thread.register", register));
-    let by_focus = d.ready("Meets its focus", |file| file.touches = vec!["work/crates/shared/mods/focus".into()]);
     let by_scope = d.ready("Meets its touch", |file| file.touches = vec!["work/crates/shared/mods/type".into()]);
-    let probes = [(by_focus, String::new()), (by_scope, String::new())];
+    let by_focus = d.ready("Meets its focus", |file| file.touches = vec!["work/crates/shared/mods/focus".into()]);
+    let by_lane = d.ready("Shares its lane", |file| file.lanes = vec![HOT.into()]);
+    match holding {
+        Holding::Idle => {}
+        Holding::Running => d.start(&hidden),
+        Holding::Archived => d.set("r_thread", hidden.as_str(), "state", json!("archived")),
+        Holding::Gone => d.raw("DELETE FROM r_thread WHERE id = ?1", &[hidden.as_str()]),
+        Holding::ReadsOnly => d.set("r_thread", hidden.as_str(), "role", json!(reader)),
+        Holding::Exempt => d.set("r_thread", hidden.as_str(), "role", json!(docs)),
+    }
+    assert_eq!(d.w.item(&item).claim.map(|c| c.thread), Some(hidden.clone()), "the premise: claimed still");
+    let none = String::new();
+    Shared { d, hidden, probes: [(by_scope, none.clone()), (by_focus, none.clone()), (by_lane, none)] }
+}
 
-    let scope = Some("touches `work/crates/shared/mods/type/mod.rs` under way".to_owned());
-    let (digest, text) = d.read(None);
-    assert_eq!(conflicts(&digest, &probes, &text), vec![Some(format!("touches `{SECRET_FOCUS}` under way")), scope.clone()], "{text}");
-    let blind = |t: &ThreadId| *t != hidden;
-    let (digest, text) = d.read(Some(&blind));
-    assert_eq!(conflicts(&digest, &probes, &text), vec![None, scope], "{text}");
-    assert!(!said(&digest, &text).contains(SECRET_FOCUS), "{text}");
+/// A claimed item the caller sees, held by a thread it does not, is told
+/// one way whatever that thread is (idle, running, archived, gone, reading
+/// only or in an exempt role): it holds nothing back by its scope or that
+/// thread's focus, and fills its lane still. The project's work, which
+/// sees the thread, is told what that thread holds back.
+#[test]
+fn an_unseen_claim_threads_state_backs_no_conflict() {
+    let lane = Some(format!("lane `{HOT}` full 1/1"));
+    for holding in HOLDINGS {
+        let Shared { d, hidden, probes } = shared(holding);
+        let writing = matches!(holding, Holding::Idle | Holding::Running);
+        let works = if writing {
+            vec![Some("touches `work/crates/shared/mods/type/mod.rs` under way".to_owned()), Some(format!("touches `{SECRET_FOCUS}` under way")), lane.clone()]
+        } else {
+            vec![None, None, lane.clone()]
+        };
+        for (caller, who) in [(None, "the work"), (Some(&everyone as &dyn Fn(&ThreadId) -> bool), "a caller seeing every thread")] {
+            let (digest, text) = d.read(caller);
+            assert_eq!(conflicts(&digest, &probes, &text), works, "{holding:?}, {who}: {text}");
+        }
+
+        let blind = |t: &ThreadId| *t != hidden;
+        let (digest, text) = d.read(Some(&blind));
+        assert_eq!(conflicts(&digest, &probes, &text), vec![None, None, lane.clone()], "{holding:?}: {text}");
+        assert_eq!((digest.ready_count, digest.ready_conflicted_count, digest.ready_actionable_count), (3, 1, 2), "{holding:?}: {text}");
+        assert_eq!((placeable(&digest, &d.role), hot(&digest)), ((3, 2), (1, 1)), "{holding:?}: {text}");
+        let all = said(&digest, &text);
+        assert!(!all.contains(SECRET_FOCUS) && !all.contains(hidden.as_str()), "{holding:?}: {all}");
+    }
+}
+
+/// An exempt lead's claim, the lead seen, holds work back while a writing
+/// helper is at work under it that the caller sees: one it does not see
+/// holds nothing back for it, and is not told of.
+#[test]
+fn an_exempt_leads_claim_is_backed_only_by_a_writing_helper_the_caller_sees() {
+    let mut d = desk("exempt-lead");
+    let scope = Scope::Project { project: d.launch.clone() };
+    let docs = d.w.role("Docs", |r| r.scope = scope);
+    d.w.ok(d.w.member(), command("project.set_check_in_policy", json!({ "project": d.launch, "path_conflict_exempt_roles": [docs] })));
+    let lead = d.w.thread_in(&d.launch, &docs, "Docs lead");
+    let item = d.ready("Set the type", |file| {
+        file.holder = Some(Holder::Agent { role: Some(docs.clone()) });
+        file.touches = vec!["work/crates/shared/mods/type/mod.rs".into()];
+    });
+    d.claim(&lead, &item);
+    let mut create = new_thread(Some(&d.launch), "Nightjar helper");
+    create.parent = Some(ThreadParent { thread: lead.clone(), parent_as: ParentAs::Helper });
+    let helper: ThreadId = made(&d.w.ok(d.w.member(), Command::ThreadCreate(create)));
+    let beside = d.ready("Meets its touch", |file| file.touches = vec!["work/crates/shared/mods/type".into()]);
+    let probes = [(beside, String::new())];
+    let blind = |t: &ThreadId| *t != helper;
+    let callers: [(Caller<'_>, &str); 3] = [(None, "the work"), (Some(&everyone), "a caller seeing every thread"), (Some(&blind), "a caller not seeing the helper")];
+    for (caller, who) in callers {
+        let (digest, text) = d.read(caller);
+        assert_eq!(conflicts(&digest, &probes, &text), vec![None], "{who}: the premise: its helper idle: {text}");
+    }
+
+    d.start(&helper);
+    let held = Some("touches `work/crates/shared/mods/type/mod.rs` under way".to_owned());
+    for ((caller, who), want) in callers.into_iter().zip([held.clone(), held, None]) {
+        let (digest, text) = d.read(caller);
+        assert_eq!(conflicts(&digest, &probes, &text), vec![want.clone()], "{who}: {text}");
+        if want.is_none() {
+            let all = said(&digest, &text);
+            assert!(!all.contains(helper.as_str()) && !all.contains("Nightjar"), "{who}: {all}");
+        }
+    }
 }
 
 /// The hub's own starts weigh what the project's work sees, whoever read
@@ -435,6 +541,77 @@ fn a_routine_naming_what_is_gone_is_told_as_a_read_of_routines_tells_it() {
     let all = [("Last ran nowhere", last_ran), ("Last filed nothing", last_filed), ("Turns nowhere", turned)];
     for (caller, who) in [(None, "the work"), (Some(&everyone as &dyn Fn(&ThreadId) -> bool), "a caller seeing every thread")] {
         routines_told(&d, caller, &all, &["Last ran nowhere", "Last filed nothing"], who);
+    }
+}
+
+/// Read for a caller, a routine a read of routines does not tell it
+/// (`sees_routine`) is neither due nor failing, though the project's work
+/// and every thread and task it names are seen.
+#[test]
+fn a_routine_the_callers_own_read_leaves_out_is_not_told() {
+    let mut d = desk("routine-read");
+    let told = routine(&mut d, "Plain sweep", RoutineTarget::NewThread);
+    let kept = routine(&mut d, "Quiet sweep", RoutineTarget::NewThread);
+    let tells = |r: &Routine| r.id != kept;
+    let everything = |_: &Routine| true;
+    let checks: [(Tells<'_>, usize); 2] = [(&everything, 2), (&tells, 1)];
+    for (sees_routine, count) in checks {
+        let (digest, text) = d
+            .w
+            .store
+            .check_in_digest_filtered(&d.launch, d.w.now, Some(&everyone), Some(&pill_record::ReadGate::open()), None, Some(sees_routine), &Default::default(), true)
+            .unwrap();
+        assert_eq!((digest.due_count, digest.failed_routines_count), (count, count), "{text}");
+        let all = said(&digest, &text);
+        assert!(all.contains(told.as_str()), "{all}");
+        assert_eq!(all.contains(kept.as_str()) || all.contains("Quiet sweep"), count == 2, "{all}");
+    }
+}
+
+// ------------------------------------------------- overdue board schedules
+
+/// An overdue board schedule is due only in a channel the reader's gate
+/// lets it read (none, with no gate) and only where the thread that set it
+/// is seen: by the project's work, and by the caller, as a read of
+/// schedules tells it.
+#[test]
+fn an_overdue_board_schedule_is_due_only_where_its_channel_and_author_are_seen() {
+    let mut d = desk("schedules");
+    let ours = d.w.discussion(&d.launch, "Print run");
+    let hidden = d.w.discussion(&d.launch, "Side desk");
+    let walled = d.w.discussion(&d.launch, "Client brief");
+    let reader = d.w.discussion(&d.launch, "Reader");
+    let set = |d: &mut Desk, by: &ThreadId, channel: &str| {
+        d.w.ok(World::agent(by), Command::BoardSchedule(BoardScheduleArgs { channel: Some(channel.into()), body: "Post the weekly note".into(), in_secs: Some(60), ..BoardScheduleArgs::default() }));
+    };
+    let channels = ["ops/open", "ops/closed", "ops/side", "ops/client"];
+    for (by, channel) in [&ours, &ours, &hidden, &walled].into_iter().zip(channels) {
+        set(&mut d, by, channel);
+    }
+    d.w.ok(d.w.member(), Command::BoardGrantSet(BoardGrantSet { project: d.launch.clone(), principal: GrantPrincipal::Threads, pattern: "ops/closed".into(), perms: vec![BoardPerm::Post], remove: false }));
+    let vault = d.vault.clone();
+    d.move_to(&walled, &vault);
+    d.w.pass(10 * MINUTE);
+
+    let open = pill_record::ReadGate::open();
+    let readers = d.w.store.board_read_gate(&d.launch, &World::agent(&reader)).unwrap();
+    assert!(readers.allows("ops/open") && !readers.allows("ops/closed"), "the premise: one channel closed to it");
+    let blind = |t: &ThreadId| *t != hidden;
+    let cases: [(Caller<'_>, Option<&pill_record::ReadGate>, &[&str], &str); 5] = [
+        (None, Some(&open), &["ops/open", "ops/closed", "ops/side"], "the work, reading the whole board"),
+        (Some(&everyone), Some(&readers), &["ops/open", "ops/side"], "a caller with a channel closed to it"),
+        (Some(&blind), Some(&readers), &["ops/open"], "and not seeing the side desk"),
+        (Some(&everyone), None, &[], "a caller refused the board"),
+        (None, None, &[], "no gate"),
+    ];
+    for (caller, gate, want, who) in cases {
+        let (digest, text) = d.w.store.check_in_digest(&d.launch, d.w.now, caller, gate).unwrap();
+        assert_eq!(digest.due_count, want.len(), "{who}: {:?}", digest.due);
+        let all = said(&digest, &text);
+        for channel in channels {
+            assert_eq!(digest.due.iter().any(|line| line.contains(&format!("`{channel}`"))), want.contains(&channel), "{who}: {channel}: {:?}", digest.due);
+            assert_eq!(all.contains(channel), want.contains(&channel), "{who}: {channel}: {all}");
+        }
     }
 }
 

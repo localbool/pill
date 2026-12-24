@@ -402,3 +402,55 @@ async fn a_routine_whose_task_the_work_does_not_see_is_not_due() {
     }
     hub.stop().await;
 }
+
+/// 6. A caller is told of a routine only where its own read of routines
+/// tells it, though nothing else holds the routine: a contact's
+/// conversation is held from the project's threads, one removed since
+/// too, so a routine whose last run went to a removed thread of work is
+/// not due to it, while the member and the Hive are told it is; one naming
+/// no thread is due to all three.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_routine_only_the_callers_own_read_holds_is_not_due_to_it() {
+    let Desk { _scratch, hub, mut member, launch, hive, .. } = desk("ledger-routine-caller").await;
+    let made: Vec<String> = ["Morning sweep", "Evening sweep"]
+        .into_iter()
+        .map(|name| {
+            let does = json!({ "kind": "turn", "text": "Look it over" });
+            member.created("routine.create", json!({ "scope": { "kind": "project", "project": launch }, "name": name, "when": { "kind": "every", "interval": 1_800_000 }, "does": does }))
+        })
+        .collect();
+    let old = member.created("thread.create", json!({ "project": launch, "title": "Old desk" }));
+    member.done("thread.remove", json!({ "thread": old }));
+    {
+        // As its last run left it, the thread removed since.
+        let raw = rusqlite::Connection::open(hub.config.record_path()).unwrap();
+        raw.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
+        assert_eq!(raw.execute("UPDATE r_routine SET body = json_set(body, '$.last_thread', ?1) WHERE id = ?2", [&old, &made[1]]).unwrap(), 1);
+    }
+    member.created("contact.add", json!({ "name": "Maya", "addresses": [{ "channel": "imessage", "address": "+15550111", "kind": "phone" }] }));
+    let from = ChannelAddress { kind: "phone".into(), address: "+15550111".into() };
+    apply(&hub, "maya", Actor::Hub, Command::HubChannelReceived(ChannelReceived::text("imessage", from, "hi", 1))).await;
+    let maya = hub
+        .record
+        .read(|store| Ok(store.all::<Thread>()?.into_iter().find(|t| t.contact_conversation()).map(|t| t.id)))
+        .await
+        .unwrap()
+        .expect("Maya's conversation");
+
+    let owner = hub.record.read(|store| Ok(store.all::<Member>()?.into_iter().find(|m| m.role == MemberRole::Owner).map(|m| m.id))).await.unwrap().expect("the owner");
+    let with = pill_hub::registry::ReadWith { now: T0, transcripts: None, past: None, places: None, way: Some(&hub.way), stores: None, decider: None, outbox: None };
+    let callers = [
+        (Actor::Member { member: owner }, "the member", 2),
+        (Actor::Thread { thread: ThreadId::parse(&hive).unwrap() }, "the Hive", 2),
+        (Actor::Thread { thread: maya }, "a contact's conversation", 1),
+    ];
+    for (actor, who, count) in callers {
+        let state = Box::pin(pill_hub::reads::read(&hub.record, &with, &actor, "project.check_in_state", json!({ "project": launch }))).await.unwrap_or_else(|why| panic!("{who}: {why}"));
+        let due = state["digest"]["due"].to_string();
+        assert!(due.contains(made[0].as_str()), "{who}: {state}");
+        assert_eq!(due.contains(made[1].as_str()), count == 2, "{who}: {due}");
+        assert_eq!(state["digest"]["due_count"], json!(count), "{who}: {due}");
+        assert_eq!(state.to_string().contains("Evening sweep"), count == 2, "{who}: {state}");
+    }
+    hub.stop().await;
+}

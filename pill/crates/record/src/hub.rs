@@ -12478,7 +12478,9 @@ pub(crate) struct Busy {
     /// a thread that is gone, archived or exempt ([`Busy::exempt_thread`]),
     /// by a policy-exempt lead with no writing helper the project's work
     /// sees at work under it ([`Busy::has_visible_writing_helper`]), or
-    /// held for an exempt role. Still named, and still counted in lanes.
+    /// held for an exempt role; and, read for a digest's caller, any
+    /// claimed by a thread the caller does not see ([`Busy::seen_by`]).
+    /// Still named, and still counted in lanes.
     path_exempt: BTreeSet<ItemId>,
 }
 
@@ -12908,8 +12910,10 @@ impl Busy {
     /// `check_in::BehindSight`: their overlaps, paths, touches and lanes),
     /// and the focus paths and writing helpers of threads it sees too
     /// (`threads`, `check_in::AskSight`). So no conflict, count or lane the
-    /// digest says is backed by work the caller does not see. For what is
-    /// said alone: never for what is started.
+    /// digest says is backed by work the caller does not see. A claimed item
+    /// it sees held by a thread it does not is weighed one way whatever that
+    /// thread is doing: by name and lane alone, never by its scope. For what
+    /// is said alone: never for what is started.
     pub(crate) fn seen_by(ctx: &Ctx, project: &ProjectId, threads: &mut crate::check_in::AskSight<'_>, items: &mut crate::check_in::BehindSight<'_>) -> R<Busy> {
         Busy::weighed(ctx, project, Some((threads, items)))
     }
@@ -13004,6 +13008,18 @@ impl Busy {
         let mut reads = ResumeReads::default();
         for item in &claimed {
             let Some(claim) = &item.claim else { continue };
+            // Told to a caller that does not see the thread holding it, a
+            // claim holds nothing back by its scope or that thread's paths,
+            // whatever the thread is: whether it is there, archived, only
+            // reads, is in an exempt role or has a helper at work is never
+            // read, so no conflict coming or going tells of it. The item,
+            // seen, is still named as overlapping and counted in its lanes.
+            if let Some(threads) = threads.as_deref_mut() {
+                if !threads.thread_seen(ctx, &claim.thread)? {
+                    busy.path_exempt.insert(item.id.clone());
+                    continue;
+                }
+            }
             let thread = match ctx.get::<Thread>(claim.thread.as_str())? {
                 Some(thread) if thread.state != ThreadState::Archived => thread,
                 _ => {

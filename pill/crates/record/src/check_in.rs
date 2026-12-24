@@ -1727,16 +1727,29 @@ fn routine_seen(ctx: &Ctx, routine: &Routine, seen: &mut AskSight<'_>, behind_se
     Ok(true)
 }
 
-/// What is due: the project's overdue board schedules, its routines due
-/// within the hour that the digest sees ([`routine_seen`]), and overdue
-/// wakes on what the digest sees: an item
+/// What is due: the project's overdue board schedules in a channel `board`
+/// lets its reader read (none with no gate: nothing of the board is said),
+/// set by a thread the digest sees, as a read of schedules tells them; its
+/// routines due within the hour that the digest sees ([`routine_seen`]);
+/// and overdue wakes on what the digest sees: an item
 /// only when `behind_seen` sees it, a thread only when `seen` does (there,
 /// none of the assistant's conversations, across no sealed wall, and seen
 /// by the caller); a wake on one gone is never said.
-fn due(ctx: &Ctx, project: &ProjectId, seen: &mut AskSight<'_>, behind_seen: &mut BehindSight<'_>, sees_routine: Option<&dyn Fn(&Routine) -> bool>) -> R<Vec<String>> {
+fn due(
+    ctx: &Ctx,
+    project: &ProjectId,
+    board: Option<&crate::board::ReadGate>,
+    seen: &mut AskSight<'_>,
+    behind_seen: &mut BehindSight<'_>,
+    sees_routine: Option<&dyn Fn(&Routine) -> bool>,
+) -> R<Vec<String>> {
     let mut due: Vec<(Millis, String)> = Vec::new();
-    for schedule in ctx.list::<BoardSchedule>("project = ? AND state = 'live' AND next_at <= ?", &[Sql::Text(project.to_string()), Sql::Integer(ctx.now)])? {
-        due.push((schedule.next_at, format!("board schedule in `{}` {} overdue", flat(&schedule.path), span(ctx.now - schedule.next_at))));
+    if let Some(gate) = board {
+        for schedule in ctx.list::<BoardSchedule>("project = ? AND state = 'live' AND next_at <= ?", &[Sql::Text(project.to_string()), Sql::Integer(ctx.now)])? {
+            if gate.allows(&schedule.path) && seen.thread_seen(ctx, &schedule.by)? {
+                due.push((schedule.next_at, format!("board schedule in `{}` {} overdue", flat(&schedule.path), span(ctx.now - schedule.next_at))));
+            }
+        }
     }
     // The project's routines that run now or within the hour.
     for routine in ctx.list::<Routine>(
@@ -1952,17 +1965,32 @@ pub(crate) fn ready_outcomes(ctx: &Ctx, project: &ProjectId, since_rev: Option<R
     Ok(top)
 }
 
+/// What was read, or none where the row's body does not read as one (a
+/// damaged row, or one from a build this one does not know). Any other
+/// error, the store's own, is the read's still.
+fn readable<T>(read: R<T>) -> R<Option<T>> {
+    match read {
+        Ok(read) => Ok(Some(read)),
+        Err(ctx::Stop::Json(_)) => Ok(None),
+        Err(stop) => Err(stop),
+    }
+}
+
 /// The settled items under an outcome that the digest sees, as
 /// `derive::settled_under` counts them all: how many closed, how many
 /// dropped, and the newest revision any of them was written at. They are
 /// read one by one only where one a thread owes is not seen (a record from
 /// before keeps such an item): else the columns' count is the whole of it.
+/// One whose row does not read cannot be told whose it is: it is not seen,
+/// and never holds up the tick that asks this of every idle project.
 fn seen_settled_under(ctx: &Ctx, outcome: &OutcomeId, behind_seen: &mut BehindSight<'_>) -> R<(usize, usize, Option<Revision>)> {
     let mut hidden = false;
     for id in crate::derive::settled_owed_under(ctx.conn, outcome)? {
-        if let Some(item) = ctx.get::<Item>(&id)? {
-            hidden |= !behind_seen.sees(ctx, &item)?;
-        }
+        hidden |= match readable(ctx.get::<Item>(&id))? {
+            Some(Some(item)) => !behind_seen.sees(ctx, &item)?,
+            Some(None) => false,
+            None => true,
+        };
     }
     if !hidden {
         return crate::derive::settled_under(ctx.conn, outcome);
@@ -1971,7 +1999,7 @@ fn seen_settled_under(ctx: &Ctx, outcome: &OutcomeId, behind_seen: &mut BehindSi
     let mut counted = |state: ItemState| -> R<usize> {
         let mut n = 0;
         for id in crate::derive::items_under(ctx.conn, outcome, state)? {
-            if let Some(item) = ctx.get::<Item>(&id)? {
+            if let Some(item) = readable(ctx.get::<Item>(&id))?.flatten() {
                 if behind_seen.sees(ctx, &item)? {
                     n += 1;
                     newest = newest.max(Some(item.rev));
@@ -2530,8 +2558,9 @@ fn handed_back_by(ctx: &Ctx, seen: &mut AskSight<'_>, back: &hub::HandedBack) ->
 /// ([`ready_outcomes`]); and, for a caller, what is under way that a ready
 /// item conflicts with and that fills a lane (`hub::Busy::seen_by`). Told
 /// whole, seen or not, as bare numbers and never a name: each role's
-/// active threads and free slots ([`role_rooms`]). What it says of the board (its queues, threads
-/// marked ready, recent posts) is held to `board`, the reader's read gate
+/// active threads and free slots ([`role_rooms`]). What it says of the
+/// board (its queues, threads marked ready, recent posts, overdue
+/// schedules) is held to `board`, the reader's read gate
 /// (`board::read_gate`, or the Hive seat's for the periodic check-in): only
 /// channels it allows are counted, and with none nothing of the board is.
 pub(crate) fn digest(
@@ -2749,7 +2778,7 @@ fn digest_inner(
     let stuck = stuck(ctx, id, &mut seen, &mut behind_seen)?;
     let (needs_recovery, needs_recovery_count) = needs_recovery(ctx, id, &ledger, &mut seen, &mut behind_seen)?;
     laps.end("recovery");
-    let due = due(ctx, id, &mut seen, &mut behind_seen, sees_routine)?;
+    let due = due(ctx, id, board, &mut seen, &mut behind_seen, sees_routine)?;
     let stale_days = project.check_in_policy.stale_days();
     let stale = stale(ctx, id, stale_days, &mut behind_seen)?;
     laps.end("due");
@@ -5991,6 +6020,34 @@ mod ready_order_tests {
                     assert_eq!((room.ready, room.actionable as usize), (1, counts.0), "{tag} {note:?}");
                     assert_eq!(super::render(&digest).contains("(noted: "), counts.1 > 0, "{tag} {note:?}");
                 }
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// A settled item a thread owes whose row does not read is not seen:
+    /// it is not counted under its outcome, and stops neither the digest's
+    /// read of what is ready to close nor the tick's
+    /// (`hub::outcome_ready_since`, asked of every idle project).
+    #[test]
+    fn a_settled_item_that_does_not_read_holds_up_no_outcome() {
+        let (mut store, project, _, items) = scene(&["Print the kit", "Damaged"]);
+        store
+            .with_ctx(Actor::Hub, 3_000, |ctx| {
+                for (at, id) in items.iter().enumerate() {
+                    let mut item: Item = ctx.need(id.as_str())?;
+                    item.state = pill_proto::ItemState::Closed;
+                    item.thread = (at == 1).then(|| "thr_01JD0000000000000000000009".parse().unwrap());
+                    ctx.put(&mut item)?;
+                }
+                let ready = |ctx: &crate::ctx::Ctx| -> crate::ctx::R<Vec<usize>> {
+                    Ok(super::ready_outcomes(ctx, &project, None, &mut super::BehindSight::new(&project, None))?.iter().map(|o| o.closed_items).collect())
+                };
+                assert_eq!(ready(ctx)?, [2], "the premise: both read");
+                assert_eq!(ctx.conn.execute("UPDATE r_item SET body = '{}' WHERE id = ?1", [items[1].as_str()])?, 1);
+                assert!(ctx.get::<Item>(items[1].as_str()).is_err(), "the premise: it does not read");
+                assert_eq!(ready(ctx)?, [1], "only the one that reads counts");
+                assert!(crate::hub::outcome_ready_since(ctx, &project, None)?, "the tick goes on, the outcome ready");
                 Ok(())
             })
             .unwrap();
