@@ -190,6 +190,10 @@ pub struct Keys {
     /// written ([`Keys::on_page_auth_change`]), by the name each was kept
     /// under. Never a value.
     page_auth_watchers: Mutex<Vec<(&'static str, PageAuthWatcher)>>,
+    /// Held to write while the vault's key is changed or let go, and to read
+    /// from reading a locked item's row to putting it back: a row held over a
+    /// new key opens nothing, and the item in it would be lost.
+    pub(crate) vault_rekey: tokio::sync::RwLock<()>,
     /// What the Vault password has unlocked now (VP-1): one item for one
     /// use by one thread, and Settings while it is open. In memory alone.
     pub(crate) unlocks: crate::vault_unlock::Unlocks,
@@ -606,6 +610,7 @@ impl Keys {
             kek,
             secret_watchers: Mutex::new(Vec::new()),
             page_auth_watchers: Mutex::new(Vec::new()),
+            vault_rekey: tokio::sync::RwLock::default(),
             unlocks: crate::vault_unlock::Unlocks::default(),
         })
     }

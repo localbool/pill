@@ -586,6 +586,9 @@ pub(crate) struct SealedRow {
     version: i64,
     set_at: Millis,
     vault_sealed: bool,
+    /// The vault's public key as the row was read: a locked one opens with
+    /// that vault key alone.
+    vpk: Option<Vec<u8>>,
 }
 
 impl Keys {
@@ -663,6 +666,9 @@ impl Keys {
             Some(vpk) if !hub_keeps_in(conn, name, value)? => {
                 let kept: Option<i64> = conn.query_row("SELECT vault_sealed FROM secret WHERE name = ?1", [name], |row| row.get(0)).optional().map_err(|err| format!("keys.db: {err}"))?;
                 let outside = kept == Some(0) && infra.is_none_or(|infra| infra.contains(name));
+                if kept == Some(0) && !outside {
+                    backups_behind(conn)?;
+                }
                 (!outside).then_some(vpk)
             }
             _ => None,
@@ -676,14 +682,21 @@ impl Keys {
 
     /// A vault item opened with the vault's key, whatever it is sealed
     /// under: for one unlock, and Settings while it is unlocked. None when
-    /// none is kept.
+    /// none is kept. Locked to `vsk` ([`vault_locked_err`]) where the vault
+    /// has another key now: one changed while its holder waited opens nothing
+    /// any more, and is never taken for an item that is damaged or gone.
     pub(crate) fn open_vault_secret(&self, name: &str, vsk: &VaultSecretKey) -> Result<Option<(Zeroizing<String>, u64)>, String> {
         let row = self
             .conn()
-            .query_row("SELECT value, version, vault_sealed FROM secret WHERE name = ?1", [name], |row| Ok((sealed_of(row.get_ref(0)?, &format!("secret `{name}`")), row.get::<_, i64>(1)? as u64, row.get::<_, i64>(2)? != 0)))
+            .query_row("SELECT value, version, vault_sealed, (SELECT vpk FROM vault_lock WHERE id = 1) FROM secret WHERE name = ?1", [name], |row| {
+                Ok((sealed_of(row.get_ref(0)?, &format!("secret `{name}`")), row.get::<_, i64>(1)? as u64, row.get::<_, i64>(2)? != 0, row.get::<_, Option<Vec<u8>>>(3)?))
+            })
             .optional()
             .map_err(|err| format!("keys.db: {err}"))?;
-        let Some((sealed, version, locked)) = row else { return Ok(None) };
+        let Some((sealed, version, locked, vpk)) = row else { return Ok(None) };
+        if locked && vpk.is_some_and(|vpk| vpk != vsk.public()) {
+            return Err(vault_locked_err(name));
+        }
         let sealed = sealed.map_err(|err| format!("keys.db: {err}"))?;
         self.opened(&sealed, name, version, locked.then_some(vsk)).map(|value| Some((value, version)))
     }
@@ -757,6 +770,12 @@ impl Keys {
             if crate::way_in::hub_reserved_name(&name) {
                 continue;
             }
+            // Each minute's look for strays opens none of those still signed
+            // in with. (As the password is set each is opened: one that holds
+            // a sign-in is not counted as left out.)
+            if before.is_some() && infra.contains(name.as_str()) {
+                continue;
+            }
             let value = self.opened(&sealed.map_err(|err| format!("keys.db: {err}"))?, &name, version, None)?;
             if hub_keeps_in(tx, &name, &value)? {
                 continue;
@@ -787,6 +806,9 @@ impl Keys {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|err| format!("keys.db: {err}"))?;
         let Some(vpk) = vpk_of(&tx)? else { return Ok(0) };
         let (names, _) = self.lock_rows(&tx, &vpk, infra, Some(before))?;
+        if !names.is_empty() {
+            backups_behind(&tx)?;
+        }
         tx.commit().map_err(|err| format!("keys.db: {err}"))?;
         if !names.is_empty() {
             scrub(&conn);
@@ -859,6 +881,7 @@ impl Keys {
         }
         tx.execute("DELETE FROM vault_lock", []).map_err(|err| format!("keys.db: {err}"))?;
         burn_setup_links(&tx)?;
+        sweep_fresh(&tx);
         owe_notice(&tx, "off", was.lock_gen, now, &format!("The Vault password was turned off {}", TypedIn::App.said()), "")?;
         tx.commit().map_err(|err| format!("keys.db: {err}"))?;
         self.unlocks.clear();
@@ -918,21 +941,33 @@ impl Keys {
     /// The row under `name` as it is kept, sealed. None when none is.
     pub(crate) fn sealed_row(&self, name: &str) -> Result<Option<SealedRow>, String> {
         self.conn()
-            .query_row("SELECT value, version, set_at, vault_sealed FROM secret WHERE name = ?1", [name], |row| Ok(SealedRow { value: row.get(0)?, version: row.get(1)?, set_at: row.get(2)?, vault_sealed: row.get::<_, i64>(3)? != 0 }))
+            .query_row("SELECT value, version, set_at, vault_sealed, (SELECT vpk FROM vault_lock WHERE id = 1) FROM secret WHERE name = ?1", [name], |row| {
+                Ok(SealedRow { value: row.get(0)?, version: row.get(1)?, set_at: row.get(2)?, vault_sealed: row.get::<_, i64>(3)? != 0, vpk: row.get(4)? })
+            })
             .optional()
             .map_err(|err| format!("keys.db: {err}"))
     }
 
     /// Puts a row back as it was. Its version is its own, which its seal is
-    /// bound to: the next one kept is still newer than any before.
+    /// bound to: the next one kept is still newer than any before. Refused,
+    /// what is kept now left as it is, where the vault's key is no longer the
+    /// one it was locked to: nothing would ever open it, nor could the
+    /// password be turned off over it. ([`Keys::vault_rekey`] keeps that from
+    /// coming to pass.)
     pub(crate) fn put_sealed_row_back(&self, name: &str, row: &SealedRow) -> Result<(), String> {
-        self.conn()
-            .execute(
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|err| format!("keys.db: {err}"))?;
+        if row.vault_sealed && vpk_of(&tx)?.map(|vpk| vpk.to_vec()) != row.vpk {
+            return Err(LOCK_CHANGED.into());
+        }
+        tx.execute(
                 "INSERT INTO secret (name, value, version, set_at, vault_sealed) VALUES (?1, ?2, ?3, ?4, ?5) \
                  ON CONFLICT(name) DO UPDATE SET value = excluded.value, version = excluded.version, set_at = excluded.set_at, vault_sealed = excluded.vault_sealed",
                 params![name, row.value, row.version, row.set_at, i64::from(row.vault_sealed)],
             )
             .map_err(|err| format!("keys.db: {err}"))?;
+        tx.commit().map_err(|err| format!("keys.db: {err}"))?;
+        drop(conn);
         self.secret_changed(name);
         Ok(())
     }
@@ -1037,11 +1072,36 @@ fn sealed_rows(conn: &Connection) -> Result<Vec<(String, Vec<u8>, u64)>, String>
     .collect()
 }
 
+/// Notes that `backups/` holds an item as it was before it was locked, so
+/// the next look ([`refresh_backups`]) brings it up to the lock again.
+fn backups_behind(conn: &Connection) -> Result<(), String> {
+    conn.execute("DELETE FROM meta WHERE name = ?1", [BACKUPS]).map(|_| ()).map_err(|err| format!("keys.db: {err}"))
+}
+
+/// The folder `keys.db` is in.
+fn folder_of(conn: &Connection) -> Option<&std::path::Path> {
+    conn.path().map(std::path::Path::new).and_then(std::path::Path::parent)
+}
+
+/// What the whole copy [`refresh_backups`] makes is named, before random hex.
+const FRESH: &str = ".keys.db.fresh-";
+
+/// Deletes the copies a hub stopped in the middle of [`refresh_backups`]
+/// left. The caller holds the file, so none is being made.
+fn sweep_fresh(conn: &Connection) {
+    let Some(entries) = folder_of(conn).and_then(|data| std::fs::read_dir(data).ok()) else { return };
+    for entry in entries.flatten().filter(|entry| entry.file_name().to_str().is_some_and(|name| name.starts_with(FRESH))) {
+        if let Err(err) = std::fs::remove_file(entry.path()) {
+            eprintln!("pill-hub: {} could not be deleted: {err}", entry.path().display());
+        }
+    }
+}
+
 /// [`refresh_backups`] right after the lock was written: the change stands
-/// whatever becomes of it, and each minute's tick tries it again.
+/// whatever becomes of it, and the tick tries it again.
 fn refresh_backups_or_say(conn: &Connection) {
     if let Err(why) = refresh_backups(conn) {
-        eprintln!("pill-hub: the backups made before the Vault password was set or changed still hold what it replaced; tried again within a minute: {why}");
+        eprintln!("pill-hub: the backups made before the Vault password was set or changed still hold what it replaced; it is tried again: {why}");
     }
 }
 
@@ -1052,15 +1112,16 @@ fn refresh_backups_or_say(conn: &Connection) {
 fn refresh_backups(conn: &Connection) -> Result<bool, String> {
     let failed = |err: rusqlite::Error| format!("keys.db: {err}");
     let Some(lock_gen) = generation_of(conn)? else { return Ok(false) };
+    sweep_fresh(conn);
     let done: Option<i64> = conn.query_row("SELECT value FROM meta WHERE name = ?1", [BACKUPS], |row| row.get(0)).optional().map_err(failed)?;
     if done == Some(lock_gen) {
         return Ok(false);
     }
-    let Some(data) = conn.path().map(std::path::Path::new).and_then(std::path::Path::parent) else { return Ok(false) };
+    let Some(data) = folder_of(conn) else { return Ok(false) };
     if data.join("backups").is_dir() {
         // One whole file, with no log: made private before SQLite writes it,
         // which it does into an empty one that is there.
-        let fresh = data.join(format!(".keys.db.fresh-{}", super::random_hex(8)?));
+        let fresh = data.join(format!("{FRESH}{}", super::random_hex(8)?));
         let copied = super::private_file(&fresh)
             // Let go first: on Windows it is shared with nobody while open.
             .map(drop)
@@ -1407,6 +1468,79 @@ mod tests {
         assert_eq!(keys.secret("GIT_KEY").unwrap().0, "git-1");
         keys.put_typed_secret("C", "value-c", 30, None, &typed(SecretKind::ApiKey), true).unwrap();
         assert_eq!(keys.open_vault_secret("C", &now).unwrap().unwrap().0.as_str(), "value-c");
+    }
+
+    /// Review 1 P2-1: a key the vault had before opens nothing and says so as
+    /// locked, never as damaged; and a row read under it is not put back over
+    /// what is kept now, where nothing would ever open it.
+    #[test]
+    fn a_key_or_a_row_from_before_a_new_vault_key_is_locked_and_refused() {
+        let dir = scratch("rekey-held");
+        let keys = opened(&dir);
+        keys.put_typed_secret("A", "one", 1, None, &typed(SecretKind::ApiKey), false).unwrap();
+        let (row, old, ..) = lock(&keys, &[]);
+        let held = keys.sealed_row("A").unwrap().unwrap();
+        // The password alone changed: the vault's key is the same one.
+        let (next, _) = row.rewrap(&old, "another password", false, 20).unwrap();
+        keys.vault_lock_change(&row, &next, &old).unwrap();
+        keys.put_typed_secret("A", "two", 21, None, &typed(SecretKind::ApiKey), false).unwrap();
+        keys.put_sealed_row_back("A", &held).unwrap();
+        assert_eq!(keys.secret_for_upkeep("A", Some(&old)).unwrap().unwrap().as_str(), "one");
+
+        // A new recovery key: another one.
+        let row = keys.vault_lock_row().unwrap().unwrap();
+        let (next, _) = row.rewrap(&old, "a third password", true, 30).unwrap();
+        keys.vault_lock_change(&row, &next, &old).unwrap();
+        for why in [keys.open_vault_secret("A", &old).unwrap_err(), keys.secret_for_upkeep("A", Some(&old)).unwrap_err()] {
+            assert!(is_vault_locked_err(&why), "{why}");
+        }
+        keys.put_typed_secret("A", "three", 31, None, &typed(SecretKind::ApiKey), false).unwrap();
+        assert_eq!(keys.put_sealed_row_back("A", &held).unwrap_err(), LOCK_CHANGED);
+        let now = keys.vault_lock_row().unwrap().unwrap();
+        let vsk = now.open(&pw("a third password")).unwrap();
+        assert_eq!(keys.secret_for_upkeep("A", Some(&vsk)).unwrap().unwrap().as_str(), "three", "what is kept stands");
+        // Turned off, it is refused too, and the lock can be let go.
+        let held = keys.sealed_row("A").unwrap().unwrap();
+        keys.vault_lock_disable(&now, &vsk, 40).unwrap();
+        assert_eq!(keys.put_sealed_row_back("A", &held).unwrap_err(), LOCK_CHANGED);
+        assert_eq!(keys.secret("A").unwrap().0, "three");
+        // One read while there is no lock is no locked row: put back as ever.
+        let held = keys.sealed_row("A").unwrap().unwrap();
+        keys.put_typed_secret("A", "four", 41, None, &typed(SecretKind::ApiKey), false).unwrap();
+        keys.put_sealed_row_back("A", &held).unwrap();
+        assert_eq!(keys.secret("A").unwrap().0, "three");
+    }
+
+    /// Review 1 Minors 1 to 3: an item locked after the backups were brought
+    /// up to the lock, as a stray or by a save over it, goes from them too;
+    /// one still signed in with is not opened to be told so; and a copy left
+    /// by a hub stopped in the middle is swept.
+    #[test]
+    fn what_is_locked_later_goes_from_the_backups_too() {
+        let dir = scratch("backups-later");
+        let keys = opened(&dir);
+        for name in ["STRAY", "SAVED", "GIT_KEY"] {
+            keys.put_secret(name, &format!("{name}-{}", "x".repeat(200)), 1).unwrap();
+        }
+        let snap = pill_watchdog::snapshot(&dir, "0.2.0").unwrap();
+        lock(&keys, &["STRAY", "SAVED", "GIT_KEY"]);
+        let sealed = |name: &str| keys.sealed_row(name).unwrap().unwrap().value;
+        let (stray, saved, git) = (sealed("STRAY"), sealed("SAVED"), sealed("GIT_KEY"));
+        let holds = |what: &[u8]| std::fs::read(snap.join("keys.db")).unwrap().windows(48).any(|w| w == &what[..48]);
+        assert!(!keys.vault_backups_refreshed().unwrap() && holds(&stray) && holds(&saved) && holds(&git), "the premise");
+
+        assert_eq!(keys.vault_lock_strays(&["SAVED".to_owned(), "GIT_KEY".to_owned()].into(), 5).unwrap(), 1);
+        assert!(keys.vault_backups_refreshed().unwrap() && !holds(&stray) && holds(&saved));
+        assert!(!keys.vault_backups_refreshed().unwrap(), "once");
+        keys.put_typed_secret_as("SAVED", "new", 6, None, &typed(SecretKind::ApiKey), false, Some(&["GIT_KEY".to_owned()].into())).unwrap();
+        std::fs::write(dir.join(".keys.db.fresh-0123"), "half a copy").unwrap();
+        assert!(keys.vault_backups_refreshed().unwrap() && !holds(&saved) && holds(&git));
+        assert!(!dir.join(".keys.db.fresh-0123").exists() && dir.join("keys.db").exists());
+
+        // One that would not open is not looked into while it is signed in with.
+        keys.conn().execute("UPDATE secret SET value = x'00' WHERE name = 'GIT_KEY'", []).unwrap();
+        assert_eq!(keys.vault_lock_strays(&["GIT_KEY".to_owned()].into(), 9).unwrap(), 0);
+        assert!(keys.vault_lock_strays(&HashSet::new(), 9).is_err());
     }
 
     /// M-7: no backup keeps an item as it was before the password, nor the

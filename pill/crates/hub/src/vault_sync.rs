@@ -864,12 +864,17 @@ impl WayIn {
         // Never beside a run of it: one in flight would put its items back.
         let _held = Running::wait(&source.id).await?;
         // Which items keep a value here is told by opening each: one still
-        // locked (the password set since this began) lets nothing go.
+        // locked (the password set, or its vault's key changed, since this
+        // began) lets nothing go. Told once, before any goes: a key changed
+        // in the middle is never taken for an item with a value of its own.
+        let mut kept = Vec::new();
         if delete.keep_items {
             for (name, _) in self.keys.synced_items(&source.id) {
-                if self.keys.secret_for_upkeep(&name, key).is_err_and(|why| is_vault_locked_err(&why)) {
+                let found = self.keys.secret_for_upkeep(&name, key);
+                if found.as_ref().is_err_and(|why| is_vault_locked_err(why)) {
                     return Err(Rejected::not_allowed(crate::vault_unlock::SETTINGS_LOCKED));
                 }
+                kept.push((name, found.ok().flatten().is_some_and(|text| crate::vault::is_jit(&text))));
             }
         }
         let mut dropped = 0u32;
@@ -884,8 +889,7 @@ impl WayIn {
             // Kept, they are the owner's own now: no source, never synced,
             // read only no more. An item whose value was never kept here (a
             // live-fetch source's) has nothing to keep and goes.
-            for (name, _) in self.keys.synced_items(&source.id) {
-                let jit = self.keys.secret_for_upkeep(&name, key).ok().flatten().is_some_and(|text| crate::vault::is_jit(&text));
+            for (name, jit) in kept {
                 if jit {
                     if self.keys.drop_secret(&name).unwrap_or(false) {
                         dropped += 1;

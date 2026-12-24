@@ -909,6 +909,9 @@ impl WayIn {
             _ => None,
         };
         drop(ask);
+        // Until this is settled the vault's key stays the one a locked item
+        // is put back under, should the record refuse the answer.
+        let _same_key = self.keys.vault_rekey.read().await;
         // One kept that does not open is never written over, nor handed on.
         // One the Vault password locks is no sign-in (none is ever locked):
         // it is picked by its name, or written over, with nothing opened.

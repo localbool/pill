@@ -151,6 +151,35 @@ struct BundledFeed {
     feed: Option<WhatsNewFeed>,
 }
 
+/// The file `path` of a mirror on disk, whole. Refused: one that is not in
+/// any of `roots` once every link and `..` on the way to it is followed, one
+/// that is no regular file (a device or a pipe would never end), and one of
+/// more than `most` bytes, of which no more than that is ever read.
+fn read_in_mirror(roots: &[PathBuf], path: &Path, most: u64) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let at = path.canonicalize().map_err(|err| err.to_string())?;
+    if !roots.iter().filter_map(|root| root.canonicalize().ok()).any(|root| at.starts_with(root)) {
+        return Err("outside the mirror `PILL_RELEASE_URL` names".into());
+    }
+    // Before it is opened: opening a pipe waits for its other end.
+    if !std::fs::symlink_metadata(&at).map_err(|err| err.to_string())?.is_file() {
+        return Err("not a file".into());
+    }
+    let file = std::fs::File::open(&at).map_err(|err| err.to_string())?;
+    let size = file.metadata().map_err(|err| err.to_string())?.len();
+    let too_large = || format!("larger than {most} bytes");
+    if size > most {
+        return Err(too_large());
+    }
+    let mut read = Vec::with_capacity(size as usize);
+    // One that grows meanwhile is no larger for it.
+    file.take(most.saturating_add(1)).read_to_end(&mut read).map_err(|err| err.to_string())?;
+    if read.len() as u64 > most {
+        return Err(too_large());
+    }
+    Ok(read)
+}
+
 /// What hears a fetch's bytes: how many came, of how many when known.
 type OnBytes<'a> = dyn Fn(u64, Option<u64>) + Sync + 'a;
 
@@ -233,9 +262,9 @@ impl Releases {
         self.data.join("releases").join(format!("v{}", version.trim_start_matches('v')))
     }
 
-    /// Fetches one URL: `https://`, `file://` only of the mirror on disk this
-    /// hub was given for a base (for a machine with no way out: a manifest
-    /// from anywhere else never names a file here), or `http://` only when
+    /// Fetches one URL: `https://`, `file://` only inside the mirror on disk
+    /// this hub was given for a base ([`read_in_mirror`]; for a machine with
+    /// no way out: a manifest from anywhere else never names a file here), or `http://` only when
     /// `PILL_RELEASE_ALLOW_HTTP=1` (a mirror on the local network). The
     /// signature makes the bytes trustworthy, not the transport.
     async fn fetch(&self, url: &str, most: u64, within: Duration) -> Result<Vec<u8>, String> {
@@ -258,10 +287,11 @@ impl Releases {
             if !self.base.starts_with("file://") {
                 return Err(format!("{url}: a release is read from this machine's disk only where `PILL_RELEASE_URL` is a `file://` mirror"));
             }
-            let read = tokio::fs::read(path).await.map_err(|err| format!("{url}: {err}"))?;
-            if read.len() as u64 > most {
-                return Err(format!("{url}: larger than {most} bytes"));
-            }
+            // Both are the owner's to name: the mirror, and what stands in
+            // for GitHub beside it.
+            let roots: Vec<PathBuf> = std::iter::once(self.base.as_str()).chain(self.github.as_deref()).filter_map(|root| root.strip_prefix("file://")).map(PathBuf::from).collect();
+            let path = PathBuf::from(path);
+            let read = tokio::task::spawn_blocking(move || read_in_mirror(&roots, &path, most)).await.map_err(|err| err.to_string()).and_then(|read| read).map_err(|err| format!("{url}: {err}"))?;
             say(read.len() as u64, Some(read.len() as u64));
             return Ok(read);
         }
@@ -1703,6 +1733,55 @@ mod tests {
         }
         releases.on_mirror(format!("file://{}", data.display()));
         assert_eq!(releases.fetch(&url, SMALL_MOST, WITHIN).await.unwrap(), b"the real release");
+    }
+
+    /// Blind audit P2-4: of a mirror on disk, only a regular file really
+    /// inside it is read, and no more of one than was asked for.
+    #[tokio::test]
+    async fn a_mirror_on_disk_is_read_no_further_than_its_folder_and_the_size_asked() {
+        let data = scratch("mirror-bounds");
+        let mirror = data.join("mirror");
+        std::fs::create_dir_all(mirror.join("channels")).unwrap();
+        std::fs::write(mirror.join("channels/stable.json"), b"12345").unwrap();
+        std::fs::write(data.join("theirs"), b"theirs").unwrap();
+        // One whose name only begins as the mirror's does.
+        std::fs::create_dir_all(data.join("mirror-other")).unwrap();
+        std::fs::write(data.join("mirror-other/x"), b"other").unwrap();
+        let mut releases = Releases::new(&data, "0.1.0");
+        releases.on_mirror(format!("file://{}", mirror.display()));
+        let url = |path: &str| format!("file://{}/{path}", mirror.display());
+        let fetch = |url: String, most: u64| {
+            let releases = &releases;
+            async move { releases.fetch(&url, most, WITHIN).await }
+        };
+        assert_eq!(fetch(url("channels/stable.json"), 5).await.unwrap(), b"12345", "just the size asked");
+        assert_eq!(fetch(url("channels/../channels/stable.json"), 5).await.unwrap(), b"12345");
+        assert!(fetch(url("channels/stable.json"), 4).await.unwrap_err().contains("larger than 4 bytes"));
+        for outside in [url("../theirs"), url("channels/../../theirs"), format!("file://{}", data.join("theirs").display()), format!("file://{}", data.join("mirror-other/x").display())] {
+            assert!(fetch(outside.clone(), 100).await.unwrap_err().contains("outside the mirror"), "{outside}");
+        }
+        assert!(fetch(url("channels"), 100).await.unwrap_err().contains("not a file"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(data.join("theirs"), mirror.join("out")).unwrap();
+            symlink(&data, mirror.join("up")).unwrap();
+            symlink("channels/stable.json", mirror.join("in")).unwrap();
+            for outside in ["out", "up/theirs"] {
+                assert!(fetch(url(outside), 100).await.unwrap_err().contains("outside the mirror"), "{outside}");
+            }
+            assert_eq!(fetch(url("in"), 5).await.unwrap(), b"12345", "a link that stays inside");
+            // The mirror itself named through a link.
+            symlink(&mirror, data.join("linked")).unwrap();
+            let mut linked = Releases::new(&data, "0.1.0");
+            linked.on_mirror(format!("file://{}", data.join("linked").display()));
+            assert_eq!(linked.fetch(&format!("file://{}/channels/stable.json", data.join("linked").display()), 5, WITHIN).await.unwrap(), b"12345");
+            // What would never end is not opened.
+            assert!(std::process::Command::new("mkfifo").arg(mirror.join("pipe")).status().unwrap().success());
+            let pipe = tokio::time::timeout(Duration::from_secs(10), fetch(url("pipe"), 100)).await.expect("not waited on");
+            assert!(pipe.unwrap_err().contains("not a file"));
+        }
+        let _ = std::fs::remove_dir_all(&data);
     }
 
     /// The hub's own fetch says why it failed, so its rollout tries again

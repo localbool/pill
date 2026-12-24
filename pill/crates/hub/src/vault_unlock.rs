@@ -60,6 +60,8 @@ const LEASES_MOST: usize = 256;
 /// for one nothing signs in with: an account being added keeps its key
 /// first and its row after.
 const STRAY_AFTER_MS: Millis = 10 * 60 * 1000;
+/// The longest a look at the backups is put off after ones that failed.
+const BACKUPS_AGAIN_MOST_MS: Millis = 60 * 60 * 1000;
 /// How often the record is told how the lock stands before it is left to
 /// the next minute's tick, and how long between.
 const NOTE_TRIES: u32 = 3;
@@ -259,6 +261,8 @@ pub(crate) struct Unlocks {
     trying: Arc<tokio::sync::Mutex<()>>,
     hashing: Arc<tokio::sync::Semaphore>,
     turns: Mutex<Turns>,
+    /// How many looks at the backups in a row failed, and when the next is.
+    backups: Mutex<(u32, Millis)>,
     /// Held while the record is told how the lock stands, so an older word
     /// is never written after a newer one.
     noting: tokio::sync::Mutex<()>,
@@ -268,7 +272,7 @@ pub(crate) struct Unlocks {
 
 impl Default for Unlocks {
     fn default() -> Unlocks {
-        Unlocks { state: Mutex::default(), trying: Arc::default(), hashing: Arc::new(tokio::sync::Semaphore::new(HASHING_AT_ONCE)), turns: Mutex::default(), noting: tokio::sync::Mutex::default(), clock: OnceLock::new() }
+        Unlocks { state: Mutex::default(), trying: Arc::default(), hashing: Arc::new(tokio::sync::Semaphore::new(HASHING_AT_ONCE)), turns: Mutex::default(), backups: Mutex::default(), noting: tokio::sync::Mutex::default(), clock: OnceLock::new() }
     }
 }
 
@@ -315,6 +319,24 @@ impl Unlocks {
             }
         };
         turn.lock_owned().await
+    }
+
+    /// Whether the backups are looked at now ([`Keys::vault_backups_refreshed`]):
+    /// not while a look that failed is backed off from. A clock set back
+    /// never puts it off for longer than [`BACKUPS_AGAIN_MOST_MS`].
+    fn backups_due(&self, now: Millis) -> bool {
+        let (_, next) = *self.backups.lock().unwrap_or_else(PoisonError::into_inner);
+        next <= now || next - now > BACKUPS_AGAIN_MOST_MS
+    }
+
+    /// Notes how a look went: in how long the next is, twice as long after
+    /// each that fails.
+    fn backups_looked_at(&self, went: bool, now: Millis) -> Millis {
+        let mut backups = self.backups.lock().unwrap_or_else(PoisonError::into_inner);
+        let failed = if went { 0 } else { backups.0.saturating_add(1) };
+        let wait = if went { 0 } else { (60_000 << failed.min(10)).min(BACKUPS_AGAIN_MOST_MS) };
+        *backups = (failed, now + wait);
+        wait
     }
 
     /// Ends every unlock, each value and key wiped as it goes.
@@ -619,7 +641,8 @@ impl Keys {
     /// An item's value for the hub's own upkeep (a password manager's
     /// sync): as it is kept, or, locked, with the vault's key of the very
     /// screen that asked (`key`). Never another screen's, nor for a
-    /// thread's use. Refused as locked otherwise.
+    /// thread's use. Refused as locked otherwise, a key the vault had before
+    /// it was changed included: what waited on it is still owed.
     pub(crate) fn secret_for_upkeep(&self, name: &str, key: Option<&VaultSecretKey>) -> Result<Option<Zeroizing<String>>, String> {
         match (self.try_secret_raw(name), key) {
             (Ok(found), _) => Ok(found.map(|(text, _)| Zeroizing::new(text))),
@@ -900,7 +923,10 @@ impl WayIn {
                     .await
                     .and_then(|made| made)
                     .map_err(failed)?;
-                self.keys.vault_lock_change(&was, &next, &key).map_err(lock_refused)?;
+                {
+                    let _rekeying = self.keys.vault_rekey.write().await;
+                    self.keys.vault_lock_change(&was, &next, &key).map_err(lock_refused)?;
+                }
                 drop(key);
                 self.vault_notices_told().await;
                 eprintln!("pill-hub: the owner changed the Vault password{}", if rotate { " and its recovery key" } else { "" });
@@ -908,7 +934,10 @@ impl WayIn {
             }
             Command::VaultPasswordDisable(disable) => {
                 let Opened { lock, key } = self.keys.vault_open(proof_of(disable.password, disable.recovery_key)?, now).await?;
-                let migrated = self.keys.vault_lock_disable(&lock, &key, now).map_err(lock_refused)?;
+                let migrated = {
+                    let _rekeying = self.keys.vault_rekey.write().await;
+                    self.keys.vault_lock_disable(&lock, &key, now).map_err(lock_refused)?
+                };
                 drop(key);
                 self.vault_notices_told().await;
                 let record_behind = !self.vault_lock_noted().await;
@@ -1140,12 +1169,16 @@ impl WayIn {
             return;
         }
         self.vault_strays_locked(now).await;
+        if !self.keys.unlocks.backups_due(now) {
+            return;
+        }
         let keys = self.keys.clone();
-        match tokio::task::spawn_blocking(move || keys.vault_backups_refreshed()).await {
-            Ok(Ok(false)) => {}
-            Ok(Ok(true)) => eprintln!("pill-hub: the backups were brought up to the Vault password there is"),
-            Ok(Err(why)) => eprintln!("pill-hub: the backups made before the Vault password was set or changed still hold what it replaced; tried again within a minute: {why}"),
-            Err(why) => eprintln!("pill-hub: the backups were not looked at: {why}"),
+        let refreshed = tokio::task::spawn_blocking(move || keys.vault_backups_refreshed()).await.unwrap_or_else(|err| Err(err.to_string()));
+        let again = self.keys.unlocks.backups_looked_at(refreshed.is_ok(), now);
+        match refreshed {
+            Ok(false) => {}
+            Ok(true) => eprintln!("pill-hub: the backups were brought up to the Vault password there is"),
+            Err(why) => eprintln!("pill-hub: the backups made before the Vault password was set or changed still hold what it replaced; tried again in {} min: {why}", again / 60_000),
         }
     }
 
@@ -1298,7 +1331,8 @@ impl WayIn {
         let Opened { lock, key } = opened;
         let found = self.keys.open_vault_secret(&target.secret, &key);
         drop(key);
-        let (value, version) = found.map_err(failed)?.ok_or_else(|| Rejected::invalid(format!("nothing is kept under `{}` any more", target.secret)))?;
+        let found = found.map_err(|why| if is_vault_locked_err(&why) { Rejected::conflict(LOCK_CHANGED) } else { failed(why) })?;
+        let (value, version) = found.ok_or_else(|| Rejected::invalid(format!("nothing is kept under `{}` any more", target.secret)))?;
         let jit = self.keys.provenance(&target.secret).is_some_and(|prov| !prov.source_id.is_empty()) && crate::vault::is_jit(&value);
         let now = self.clock.now();
         let expires_at = now + VAULT_UNLOCK_TTL_MS;
@@ -2009,6 +2043,59 @@ mod tests {
         clock.set(NOW + STRAY_AFTER_MS + 1);
         hub.way.vault_unlock_tick().await;
         assert!(hub.keys.vault_sealed("GIT_KEY"));
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Review 1 Minor 4: a look at the backups that fails is put off longer
+    /// each time, to an hour, and one that goes starts it over.
+    #[test]
+    fn a_look_at_the_backups_that_fails_is_put_off_longer_each_time() {
+        let unlocks = Unlocks::default();
+        let mut now = NOW;
+        assert!(unlocks.backups_due(now));
+        for minutes in [2, 4, 8, 16, 32, 60, 60] {
+            let wait = unlocks.backups_looked_at(false, now);
+            assert_eq!(wait, minutes * 60_000);
+            assert!(!unlocks.backups_due(now + wait - 1) && unlocks.backups_due(now + wait));
+            now += wait;
+        }
+        unlocks.backups_looked_at(false, now);
+        assert!(unlocks.backups_due(now - 86_400_000), "a clock put back a day never puts it off a day");
+        assert_eq!(unlocks.backups_looked_at(true, now), 0);
+        assert!(unlocks.backups_due(now));
+        assert_eq!(unlocks.backups_looked_at(false, now), 120_000);
+    }
+
+    /// Review 1 P2-1: the vault's key is not changed, nor let go, while an
+    /// answer may still put a locked item's row back; it is right after.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_vaults_key_waits_for_an_answer_that_may_put_a_row_back() {
+        let dir = scratch("rekey-waits");
+        let clock = Arc::new(crate::ManualClock::at(NOW));
+        let config = crate::Config::at(&dir);
+        let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        hub.keys.put_typed_secret("ITEM", "value", NOW, None, &Default::default(), false).unwrap();
+        let (lock, ..) = LockRow::make("a vault password", NOW).unwrap();
+        hub.keys.vault_lock_enable(&lock, &Default::default(), TypedIn::App).unwrap();
+        for (command, args) in [
+            ("vault.password_change", serde_json::json!({ "current_password": "a vault password", "new_password": "another password", "rotate_recovery_key": true })),
+            ("vault.password_disable", serde_json::json!({ "password": "another password" })),
+        ] {
+            let was = hub.keys.vault_lock_row().unwrap().unwrap().lock_gen;
+            let answering = hub.keys.vault_rekey.read().await;
+            let held = hub.keys.sealed_row("ITEM").unwrap().unwrap();
+            let (way, by) = (hub.way.clone(), Actor::Member { member: owner.clone() });
+            let asked = tokio::spawn(async move { way.send(by, None, command, args, vec![]).await });
+            // Its password is checked by then; the change is what waits.
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            assert!(!asked.is_finished() && hub.keys.vault_lock_row().unwrap().is_some_and(|row| row.lock_gen == was), "{command}");
+            hub.keys.put_sealed_row_back("ITEM", &held).expect("the record refused the answer");
+            drop(answering);
+            asked.await.unwrap().unwrap_or_else(|err| panic!("{command}: {err:?}"));
+        }
+        assert_eq!(hub.keys.secret("ITEM").unwrap().0, "value", "the item put back came through both");
         hub.stop().await;
         let _ = std::fs::remove_dir_all(dir);
     }

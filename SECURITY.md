@@ -746,7 +746,8 @@ sets it up does not.
 - An item is padded before it is sealed: to 256 bytes, then to the next power of two up to 4 KiB, then
   to the next multiple of 4 KiB. The file shows that size, not the item's own. Items sealed by an
   earlier hub (`PVE1`) are not padded; they still open, and are padded when they are next saved. A
-  secret under the master key alone is not padded either.
+  secret under the master key alone is not padded either. A hub from before padding cannot open a
+  `PVE2` item: put back to such a version, it runs, but those items open only once it is updated again.
 - That sealed value is sealed again under the hub's master key (`PAE1`), as every secret is. Opening
   an item takes both the master key and the vault's secret key.
 - The vault's secret key is stored only wrapped, twice: under a key made from your password with
@@ -814,8 +815,9 @@ later, and the hub logs it.
 
 Setting or changing the password also cleans the copies the hub's own updates keep in
 `<data>/backups`. A snapshot an update can be rolled back to gets the present `keys.db` and key files
-in place of its own; every other folder there loses them. What cannot be done then is tried again each
-minute. A hub that locked its vault before it did this does it once, soon after it starts.
+in place of its own; every other folder there loses them. What cannot be done then is tried again,
+within minutes at first and then up to an hour apart. The same is done when an item is locked later. A
+hub that locked its vault before it did this does it once, soon after it starts.
 
 Copies made outside that folder (your own backups, disk snapshots, a hub you moved) and blocks an SSD
 keeps after a rewrite still hold what they held: items under the master key alone, or a vault key

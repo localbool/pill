@@ -882,3 +882,51 @@ async fn a_login_deleted_upstream_while_edited_is_used_by_no_one() {
     assert!(h.hub.way.keys.try_secret_raw("1p/bank").unwrap().unwrap().0.contains("local-edit"), "its value kept");
     assert!(h.hub.way.keys.writeback_of(&id, "1p/bank").is_some(), "its edit still owed");
 }
+
+/// Review 1 P2-1: a run or a disconnect that holds the vault's key as the
+/// password is changed with a new recovery key: what it owes upstream stays
+/// owed and goes with the new key, and `keep_items` lets nothing go, rather
+/// than keep a live-fetch marker as if it were an item.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_vault_key_changed_under_a_run_drops_nothing_it_owes() {
+    use crate::keys::vault_lock::{LockRow, Proof};
+    let onepassword = adapters().onepassword.clone();
+    let h = Hub::start("rekey-under-run").await;
+    let keys = &h.hub.way.keys;
+    let added = h.owner("vault.source_add", json!({ "provider": "onepassword", "label": "1Password", "locality": "hub", "direction": "two_way", "schedule": { "every": "manual" } })).await.unwrap();
+    let Output::VaultSourceKept { id } = added.output else { panic!() };
+    let opened = open_source(keys, &id).unwrap();
+    onepassword.put_upstream(&opened.salt, login("r1", "Rekeyed", "upstream"));
+    h.owner("vault.source_sync", json!({ "id": id, "mode": "pull" })).await.unwrap();
+    let name = keys.synced_name_of(&id, "r1").unwrap();
+    let local = json!({ "username": "alice@example.com", "password": "local-edit", "urls": ["https://rekeyed.com/login"] }).to_string();
+    h.owner("secret.save", json!({ "name": name, "kind": "password", "value": local, "replace": true })).await.unwrap();
+    assert!(keys.writeback_of(&id, &name).is_some(), "the premise: owed");
+
+    // Each run below was given `old` as it began; the lock is another by the
+    // time it opens anything.
+    let (lock, old, _) = LockRow::make("a vault password", 1).unwrap();
+    keys.vault_lock_enable(&lock, &Default::default(), crate::vault_unlock::TypedIn::App).unwrap();
+    let was = keys.vault_lock_row().unwrap().unwrap();
+    let (next, _) = was.rewrap(&old, "another password", true, 2).unwrap();
+    keys.vault_lock_change(&was, &next, &old).unwrap();
+    let new = keys.vault_lock_row().unwrap().unwrap().open(&Proof::Password(Zeroizing::new("another password".into()))).unwrap();
+
+    let source = h.hub.way.vault_source(&id).await.unwrap();
+    let report = h.hub.way.run_source(&source, v::SyncRunMode::Push, Asked::Owner { allow_mass: false }, Some(&old)).await;
+    assert_eq!((report.pushed, report.failed), (0, 0));
+    let owed = keys.writeback_of(&id, &name).expect("still owed");
+    assert_eq!((owed.attempts, keys.provenance(&name).unwrap().sync_state), (0, SyncState::Pending), "and no try of it spent");
+
+    let delete = || v::VaultSourceDelete { id: id.clone(), keep_items: true, ..serde_json::from_value(json!({ "id": id })).unwrap() };
+    let gone = |n: u8| Envelope::new(format!("rekey-delete-{n}"), h.member.clone(), Command::VaultSourceDelete(delete()));
+    let refused = h.hub.way.vault_source_delete(gone(1), delete(), Some(&old)).await.expect_err("the vault is locked to it");
+    assert_eq!(refused, Rejected::not_allowed(crate::vault_unlock::SETTINGS_LOCKED));
+    assert!(keys.provenance(&name).is_some() && keys.writeback_of(&id, &name).is_some(), "nothing let go");
+
+    let report = h.hub.way.run_source(&source, v::SyncRunMode::Push, Asked::Owner { allow_mass: false }, Some(&new)).await;
+    assert_eq!((report.pushed, report.failed), (1, 0), "{:?}", report.error);
+    assert!(keys.writeback_of(&id, &name).is_none());
+    h.hub.way.vault_source_delete(gone(2), delete(), Some(&new)).await.expect("unlocked");
+    assert!(keys.provenance(&name).is_none() && keys.secret_for_upkeep(&name, Some(&new)).unwrap().unwrap().contains("local-edit"));
+}
