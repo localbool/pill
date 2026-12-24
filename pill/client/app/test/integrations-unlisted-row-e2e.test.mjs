@@ -30,9 +30,9 @@ const goTo = (path) => `(__pill.go({ project: null, screen: ${J({ kind: "setting
 const type = (q) => `(() => { const i = document.querySelector('.um-int-top input'); i.value = ${J(q)}; i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`;
 
 for (const [view, width, height] of [["desktop", 1440, 900], ["phone", 390, 844]])
-  test(`a held-back built-in connected before is Unlisted and disconnected from its row; confirms name the routines triggers set off (${view})`, { skip: why || false }, async () => {
+  test(`a held-back built-in connected before is Unlisted and disconnected from its row; confirms name the routines triggers set off (${view})`, { skip: why || false }, async (t) => {
     offerJira();
-    const app = await openApp({ width, height, plugins: true });
+    const app = await openApp({ width, height, plugins: true, signal: t.signal });
     try {
       const { project } = seedUnlisted(app.hub);
       const of = (kind, id) => rows(app.hub, kind).filter((r) => r.integration_id === id);
@@ -99,9 +99,9 @@ for (const [view, width, height] of [["desktop", 1440, 900], ["phone", 390, 844]
     }
   });
 
-test("a profile's Remove names the routines that watch it alone, a routine that is off none, and a custom plugin's Remove its own", { skip: why || false }, async () => {
+test("a profile's Remove names the routines that watch it alone, a routine that is off none, and a custom plugin's Remove its own", { skip: why || false }, async (t) => {
   offerJira();
-  const app = await openApp({ width: 1440, height: 900, plugins: true, restartable: true });
+  const app = await openApp({ width: 1440, height: 900, plugins: true, restartable: true, signal: t.signal });
   try {
     const { node, project } = seedUnlisted(app.hub);
     // GitHub's second profile, watched by its id; the first is watched by its slug, and once by a routine since turned off.
