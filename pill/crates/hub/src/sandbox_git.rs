@@ -320,8 +320,10 @@ pub fn is_transient_git_error(said: &str) -> bool {
 pub const PIECE: usize = 2 * 1024 * 1024;
 
 /// How many pieces of one clone are on their way to the sandbox at once: no
-/// more of it than that is ever in the hub's memory.
-pub const SEND_CONCURRENCY: usize = 8;
+/// more of it than that is ever in the hub's memory. Each is a process of
+/// the provider's plugin too, so with [`SEED_CONCURRENCY`] one sandbox's
+/// seeding runs 16 at most.
+pub const SEND_CONCURRENCY: usize = 4;
 
 /// Makes the workspace (`$1`), or the user's own where that cannot be
 /// made, and says where it is.
@@ -3516,7 +3518,7 @@ pub(crate) mod tests {
     fn seeding_has_room_for_many_repositories_a_few_at_once() {
         let limits = SeedLimits::default();
         assert_eq!((limits.total, limits.clone, limits.most_bytes), (Duration::from_secs(300), Duration::from_secs(180), 1 << 30));
-        assert_eq!((SEED_CONCURRENCY, SEND_CONCURRENCY, MAX_GIT_ATTEMPTS), (4, 8, 3));
+        assert_eq!((SEED_CONCURRENCY, SEND_CONCURRENCY, MAX_GIT_ATTEMPTS), (4, 4, 3));
         assert_eq!(Retry::PROD.backoffs, &[Duration::from_secs(1), Duration::from_secs(3)]);
         assert_eq!((LS_REMOTE_CAP, LS_REMOTE_STALE_BUDGET), (Duration::from_secs(10), Duration::from_secs(20)));
         assert_eq!((VERIFIED_COALESCE_WINDOW, Retry::PROD.verified_window), (Duration::from_secs(2), Duration::from_secs(2)));

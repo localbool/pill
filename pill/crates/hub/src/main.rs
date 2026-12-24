@@ -45,6 +45,38 @@ use std::time::Duration;
 
 mod board_cli;
 
+/// Rust's own allocations on Linux: glibc keeps up to eight arenas a core,
+/// each pinned by whatever small thing still lives in it, so a burst over
+/// many threads left the hub gigabytes that [`housekeeping`]'s trim could
+/// not give back. The bundled SQLite's go to the C library all the same
+/// ([`cap_c_arenas`]).
+#[cfg(target_os = "linux")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+#[cfg(target_os = "linux")]
+extern "C" {
+    /// Sets an option of mimalloc's unless its environment variable did.
+    fn mi_option_set_default(option: libc::c_int, value: libc::c_long);
+}
+
+/// mimalloc's `mi_option_purge_delay`, which its crate does not name: how
+/// long, in milliseconds, it holds freed pages before the system has them.
+#[cfg(target_os = "linux")]
+const PURGE_DELAY: libc::c_int = 15;
+
+/// Has mimalloc give freed pages back at once, not a second later and only
+/// if something is allocated then, unless `MIMALLOC_PURGE_DELAY` says
+/// otherwise. Called before a second thread is started.
+#[cfg(target_os = "linux")]
+fn purge_at_once() {
+    // SAFETY: it only sets a number of the allocator's own; no other thread
+    // is running yet to read it.
+    unsafe { mi_option_set_default(PURGE_DELAY, 0) };
+}
+#[cfg(not(target_os = "linux"))]
+fn purge_at_once() {}
+
 use pill_hub::clock::SystemClock;
 use pill_hub::config::Config;
 use pill_hub::{gateway, keys, record, Hub};
@@ -263,10 +295,15 @@ fn raise_open_files() -> (u64, u64) {
 #[cfg(debug_assertions)]
 const DEBUG_WORKER_STACK_SIZE: usize = 8 * 1024 * 1024;
 
+/// The most threads the runtime keeps for blocking work (tokio's default is
+/// 512): what comes past them waits its turn. Downloads of public cards hold
+/// one each while they are read, up to 64 (`pill_hub::relay::CARD_TASKS_MOST`).
+const MAX_BLOCKING_THREADS: usize = 128;
+
 /// The hub's multi-threaded runtime.
 fn hub_runtime() -> Result<tokio::runtime::Runtime, String> {
     let mut builder = tokio::runtime::Builder::new_multi_thread();
-    builder.enable_all();
+    builder.enable_all().max_blocking_threads(MAX_BLOCKING_THREADS);
     #[cfg(debug_assertions)]
     builder.thread_stack_size(DEBUG_WORKER_STACK_SIZE);
     builder.build().map_err(|err| err.to_string())
@@ -282,7 +319,7 @@ fn run(args: &Args) -> Result<ExitCode, String> {
     // The status pipe and the clients' socket of the watchdog that started
     // it, if one did: out of the environment before a second thread.
     pill_hub::phase::init_from_env();
-    trim_now_and_then(config.trim_ms);
+    housekeeping(config.trim_ms)?;
     let runtime = hub_runtime()?;
     runtime.block_on(async move {
         // SIGHUP's handler goes in before the hub starts: it says `healthy`
@@ -941,25 +978,312 @@ impl NoRestart {
     }
 }
 
-/// Hands back to the system, every `every`, the memory the program has
-/// freed and the allocator still holds. After a burst of pieces that is
-/// most of what the hub is resident with.
+/// The arenas glibc's `malloc` may make: eight a core by default.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
-fn trim_now_and_then(every: u64) {
-    if every == 0 {
-        return;
+const C_ARENAS: libc::c_int = 4;
+
+/// Holds glibc's `malloc`, which the bundled SQLite allocates with, to
+/// [`C_ARENAS`] arenas, unless `MALLOC_ARENA_MAX` says how many. Called
+/// before a second thread is started: an arena once made is never let go.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn cap_c_arenas() {
+    if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
+        // SAFETY: mallopt only sets a limit of the allocator's own; no other
+        // thread is running yet.
+        unsafe { libc::mallopt(libc::M_ARENA_MAX, C_ARENAS) };
     }
-    std::thread::spawn(move || loop {
-        std::thread::sleep(std::time::Duration::from_millis(every));
-        // SAFETY: malloc_trim only gives back free memory; it is safe to call
-        // from any thread at any time.
-        unsafe { libc::malloc_trim(0) };
-    });
 }
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-fn trim_now_and_then(_every: u64) {}
+fn cap_c_arenas() {}
+
+/// Hands back to the system what glibc's `malloc` has free.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn trim_c_heap() {
+    // SAFETY: malloc_trim only gives back free memory; it is safe to call
+    // from any thread at any time.
+    unsafe { libc::malloc_trim(0) };
+}
+#[cfg(all(target_os = "linux", not(target_env = "gnu")))]
+fn trim_c_heap() {}
+
+/// Starts the thread that, every `trim_ms` (0: never), hands back to the
+/// system the memory the C library has freed and still holds (SQLite's:
+/// Rust's own goes back by itself), and every [`memory::EVERY`] says so
+/// when the hub holds more than `PILL_HUB_RSS_WARN_MIB` (0: never).
+#[cfg(target_os = "linux")]
+fn housekeeping(trim_ms: u64) -> Result<(), String> {
+    use std::time::Instant;
+    let warn_mib = memory::warn_mib(std::env::var("PILL_HUB_RSS_WARN_MIB").ok().as_deref())?;
+    let trim_every = (cfg!(target_env = "gnu") && trim_ms > 0).then(|| Duration::from_millis(trim_ms));
+    let watch_every = (warn_mib > 0).then_some(memory::EVERY);
+    let Some(tick) = trim_every.into_iter().chain(watch_every).min() else { return Ok(()) };
+    std::thread::spawn(move || {
+        let mut high = memory::HighWater::new(warn_mib);
+        let (mut trimmed, mut watched) = (Instant::now(), Instant::now());
+        loop {
+            std::thread::sleep(tick);
+            if trim_every.is_some_and(|every| trimmed.elapsed() >= every) {
+                trim_c_heap();
+                trimmed = Instant::now();
+            }
+            if watch_every.is_some_and(|every| watched.elapsed() >= every) {
+                watched = Instant::now();
+                memory::look(&mut high, watched);
+            }
+        }
+    });
+    Ok(())
+}
+#[cfg(not(target_os = "linux"))]
+fn housekeeping(_trim_ms: u64) -> Result<(), String> {
+    Ok(())
+}
+
+/// What the hub holds in memory, said in its log while it is much.
+#[cfg(target_os = "linux")]
+mod memory {
+    use std::io::BufRead;
+    use std::time::{Duration, Instant};
+
+    /// How often it is looked at.
+    pub const EVERY: Duration = Duration::from_secs(60);
+
+    /// What is much, unless `PILL_HUB_RSS_WARN_MIB` says.
+    const WARN_MIB: u64 = 2048;
+
+    /// How far past what was last said is said at once.
+    const STEP_MIB: u64 = 512;
+
+    /// How often it is said again while it stays much.
+    const SAY_EVERY: Duration = Duration::from_secs(5 * 60);
+
+    /// How far under the threshold it falls before it is no longer much, so
+    /// that going back and forth over it is not said each time.
+    const SLACK_MIB: u64 = 128;
+
+    /// An anonymous mapping with this much in memory or swap is a big one.
+    const BIG_KIB: u64 = 10 * 1024;
+
+    /// `PILL_HUB_RSS_WARN_MIB` as `given`.
+    pub fn warn_mib(given: Option<&str>) -> Result<u64, String> {
+        match given.map(str::trim) {
+            None | Some("") => Ok(WARN_MIB),
+            Some(text) => text.parse().map_err(|_| format!("PILL_HUB_RSS_WARN_MIB is a number of MiB, 0 for never: `{text}` is not one")),
+        }
+    }
+
+    /// `/proc/self/status`, what is said of it, in KiB.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Status {
+        pub anon: u64,
+        pub file: u64,
+        pub swap: u64,
+        pub vm_peak: u64,
+        pub threads: u64,
+    }
+
+    impl Status {
+        /// What the system does not say is 0.
+        pub fn parse(text: &str) -> Status {
+            let mut status = Status::default();
+            for line in text.lines() {
+                let Some((name, value)) = line.split_once(':') else { continue };
+                let field = match name {
+                    "RssAnon" => &mut status.anon,
+                    "RssFile" => &mut status.file,
+                    "VmSwap" => &mut status.swap,
+                    "VmPeak" => &mut status.vm_peak,
+                    "Threads" => &mut status.threads,
+                    _ => continue,
+                };
+                *field = number(value);
+            }
+            status
+        }
+
+        /// The hub's own memory, in RAM or swapped out: what grows until the
+        /// system is out of it.
+        pub fn held_mib(&self) -> u64 {
+            self.anon.saturating_add(self.swap) / 1024
+        }
+    }
+
+    /// `  123 kB`: 123.
+    fn number(value: &str) -> u64 {
+        value.split_whitespace().next().and_then(|n| n.parse().ok()).unwrap_or(0)
+    }
+
+    /// How many anonymous mappings in `/proc/self/smaps` hold [`BIG_KIB`] or
+    /// more in memory or swap; address space only set aside is not counted.
+    pub fn big_mappings(smaps: impl BufRead) -> std::io::Result<usize> {
+        let (mut big, mut anonymous, mut held) = (0, false, 0);
+        for line in smaps.split(b'\n') {
+            let line = line?;
+            let line = String::from_utf8_lossy(&line);
+            let mut words = line.split_whitespace();
+            match words.next() {
+                Some("Anonymous:" | "Swap:") => held = u64::saturating_add(held, words.next().and_then(|n| n.parse().ok()).unwrap_or(0)),
+                // A field of the mapping named last.
+                Some(word) if word.ends_with(':') => {}
+                // The next mapping: `<from>-<to> <perms> <offset> <dev>
+                // <inode> [<name>]`, an anonymous one of inode 0.
+                Some(_) => {
+                    big += usize::from(anonymous && held >= BIG_KIB);
+                    (anonymous, held) = (words.nth(3) == Some("0"), 0);
+                }
+                None => {}
+            }
+        }
+        Ok(big + usize::from(anonymous && held >= BIG_KIB))
+    }
+
+    /// When what is held is said: at once when it is first much and each
+    /// [`STEP_MIB`] past what was last said, else every [`SAY_EVERY`].
+    pub struct HighWater {
+        threshold: u64,
+        /// The most said since it was last not much, and when it was said.
+        said: Option<(u64, Instant)>,
+    }
+
+    impl HighWater {
+        pub fn new(threshold: u64) -> HighWater {
+            HighWater { threshold, said: None }
+        }
+
+        /// Whether `held` MiB, as of `now`, is to be said.
+        pub fn is_said(&mut self, held: u64, now: Instant) -> bool {
+            // A small threshold is given less slack, so it is ever got under.
+            if held < self.threshold - SLACK_MIB.min(self.threshold / 2) {
+                self.said = None;
+            }
+            if held < self.threshold {
+                return false;
+            }
+            if let Some((high, at)) = self.said {
+                if held < high.saturating_add(STEP_MIB) && now.saturating_duration_since(at) < SAY_EVERY {
+                    return false;
+                }
+            }
+            self.said = Some((self.said.map_or(held, |(high, _)| high.max(held)), now));
+            true
+        }
+    }
+
+    /// The line said of it.
+    pub fn line(status: &Status, big: Option<usize>) -> String {
+        let big = big.map_or("unread".to_owned(), |n| n.to_string());
+        format!(
+            "pill-hub: memory high: rss_anon_mib={} rss_file_mib={} swap_mib={} vm_peak_mib={} threads={} anon_ge10m={big}",
+            status.anon / 1024,
+            status.file / 1024,
+            status.swap / 1024,
+            status.vm_peak / 1024,
+            status.threads
+        )
+    }
+
+    /// Looks at what the hub holds, and says it when it is to be said. Its
+    /// mappings, slow to read, are read only then.
+    pub fn look(high: &mut HighWater, now: Instant) {
+        let Ok(text) = std::fs::read_to_string("/proc/self/status") else { return };
+        let status = Status::parse(&text);
+        if high.is_said(status.held_mib(), now) {
+            let big = std::fs::File::open("/proc/self/smaps").and_then(|file| big_mappings(std::io::BufReader::new(file))).ok();
+            eprintln!("{}", line(&status, big));
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn the_threshold_is_a_number_of_mib_and_2048_unless_said() {
+            assert_eq!(warn_mib(None), Ok(2048));
+            assert_eq!(warn_mib(Some(" ")), Ok(2048));
+            assert_eq!(warn_mib(Some("0")), Ok(0));
+            assert_eq!(warn_mib(Some("512\n")), Ok(512));
+            assert!(warn_mib(Some("2GiB")).unwrap_err().contains("`2GiB`"));
+        }
+
+        #[test]
+        fn a_status_is_read_by_its_fields_and_said_in_one_line() {
+            let text = "Name:\tpill-hub\nVmPeak:\t13002752 kB\nVmRSS:\t 2100000 kB\nRssAnon:\t 2048000 kB\nRssFile:\t   51200 kB\nRssShmem:\t       0 kB\nVmSwap:\t  102400 kB\nThreads:\t74\nSigQ:\t0/1\n";
+            let status = Status::parse(text);
+            assert_eq!(status, Status { anon: 2_048_000, file: 51_200, swap: 102_400, vm_peak: 13_002_752, threads: 74 });
+            assert_eq!(status.held_mib(), 2_100);
+            assert_eq!(line(&status, Some(3)), "pill-hub: memory high: rss_anon_mib=2000 rss_file_mib=50 swap_mib=100 vm_peak_mib=12698 threads=74 anon_ge10m=3");
+            assert!(line(&status, None).ends_with("anon_ge10m=unread"));
+            assert_eq!(Status::parse("RssAnon:\tmuch\nnothing\n"), Status::default());
+        }
+
+        #[test]
+        fn only_anonymous_mappings_holding_ten_mib_are_big_ones() {
+            let mapping = |head: &str, anonymous: u64, swap: u64| format!("{head}\nSize: 65536 kB\nRss: 99999 kB\nAnonymous: {anonymous} kB\nAnonHugePages: 99999 kB\nSwap: {swap} kB\nSwapPss: 99999 kB\nVmFlags: rd wr mr\n");
+            let anon = "7f0000000000-7f0004000000 rw-p 00000000 00:00 0 ";
+            let all = [
+                mapping(anon, 10_240, 0),
+                mapping(anon, 10_239, 0),
+                mapping(anon, 6_000, 6_000),
+                mapping("55d000000000-55d010000000 rw-p 00000000 00:00 0                          [heap]", 400_000, 0),
+                mapping("7f1000000000-7f1010000000 rw-p 00000000 08:01 1234                       /usr/lib/a b.so", 50_000, 0),
+                mapping("7f2000000000-7f2040000000 ---p 00000000 00:00 0 ", 0, 0),
+                mapping(anon, 50_132, 0),
+            ]
+            .concat();
+            assert_eq!(big_mappings(all.as_bytes()).unwrap(), 4);
+            assert_eq!(big_mappings(&b""[..]).unwrap(), 0);
+        }
+
+        /// This process's own, as the system writes it.
+        #[test]
+        fn this_processs_own_status_and_mappings_are_read() {
+            let block = std::hint::black_box(vec![1u8; 32 << 20]);
+            let status = Status::parse(&std::fs::read_to_string("/proc/self/status").unwrap());
+            assert!(status.held_mib() >= 32 && status.vm_peak > 0 && status.threads >= 1, "{status:?}");
+            let smaps = std::fs::File::open("/proc/self/smaps").unwrap();
+            assert!(big_mappings(std::io::BufReader::new(smaps)).unwrap() >= 1);
+            assert_eq!(block[block.len() - 1], 1);
+        }
+
+        #[test]
+        fn it_is_said_when_first_much_each_step_past_and_every_five_minutes() {
+            let start = Instant::now();
+            let at = |minutes: u64| start + Duration::from_secs(60 * minutes);
+            let mut high = HighWater::new(2048);
+            assert!(!high.is_said(2047, at(0)));
+            assert!(high.is_said(2048, at(1)), "first much");
+            assert!(!high.is_said(2559, at(2)), "under a step past it");
+            assert!(high.is_said(2560, at(3)), "a step past");
+            assert!(!high.is_said(3071, at(4)), "steps are from what was last said");
+            assert!(!high.is_said(2100, at(7)));
+            assert!(high.is_said(2100, at(8)), "still much five minutes on");
+            assert!(!high.is_said(2700, at(9)), "less than the most said before");
+            assert!(high.is_said(3072, at(10)), "a step past the most said");
+
+            // A little under and back is the same stretch; well under ends it.
+            assert!(!high.is_said(1920, at(11)));
+            assert!(!high.is_said(2048, at(12)));
+            assert!(!high.is_said(1919, at(13)));
+            assert!(high.is_said(2048, at(14)), "much anew");
+        }
+
+        #[test]
+        fn a_small_threshold_is_got_under_too() {
+            let now = Instant::now();
+            for threshold in [1, 100, 200] {
+                let mut high = HighWater::new(threshold);
+                assert!(high.is_said(threshold, now) && !high.is_said(threshold, now));
+                assert!(!high.is_said(0, now));
+                assert!(high.is_said(threshold, now), "{threshold}: much anew");
+            }
+        }
+    }
+}
 
 fn main() -> ExitCode {
+    cap_c_arenas();
+    purge_at_once();
     // Parakeet's resident worker, started by the hub itself: handled before
     // anything else, opening no socket, record or folder of the hub's.
     if std::env::args().nth(1).as_deref() == Some(pill_hub::dictation_worker::SUBCOMMAND) {
@@ -1014,6 +1338,23 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::{live_go, verdict, Args};
+
+    /// The option [`super::purge_at_once`] sets is the purge delay: of
+    /// mimalloc's options, it alone is 1000 until set.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_option_set_is_mimallocs_purge_delay() {
+        extern "C" {
+            fn mi_option_get(option: libc::c_int) -> libc::c_long;
+        }
+        // SAFETY: both only read or set a number of the allocator's own.
+        let get = |option| unsafe { mi_option_get(option) };
+        if std::env::var_os("MIMALLOC_PURGE_DELAY").is_none() {
+            assert_eq!((0..47).filter(|option| get(*option) == 1000).collect::<Vec<_>>(), [super::PURGE_DELAY]);
+            super::purge_at_once();
+            assert_eq!(get(super::PURGE_DELAY), 0);
+        }
+    }
 
     /// A SIGHUP and a hub-only swap leave this machine's node running; a
     /// swap that updates the node, and every stop, stop it.

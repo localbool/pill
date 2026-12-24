@@ -122,6 +122,14 @@ base64 = "0.22"
 # constant-time check). Their sanitiser's patterns use `regex` (above).
 argon2 = { version = "0.5", default-features = false, features = ["alloc", "password-hash"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# The hub's own allocator (`main.rs`), so a burst's memory goes back to the
+# system instead of staying in glibc's arenas, one or more per thread. The
+# bundled SQLite still allocates with the C library's.
+# `no_thp`: it never asks for huge pages, which kept whole 2 MiB pages for
+# whatever small thing still lived in one.
+mimalloc = { version = "0.1", default-features = false, features = ["no_thp"] }
+
 [target.'cfg(windows)'.dependencies]
 pill-platform = { path = "../platform" }  # owner-only access lists on key files (keys/os_store.rs)
 # The master key in the Credential Manager (keys/os_store.rs; its key files'

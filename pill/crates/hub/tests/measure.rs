@@ -14,6 +14,7 @@
 mod common;
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -362,26 +363,56 @@ async fn the_hub_at_the_size_it_is_meant_for() {
     let _ = IdGen::new();
 }
 
+/// A field of a process's `/proc/<pid>/status` said in kilobytes.
+fn status_kb(pid: u32, name: &str) -> Option<u64> {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    status.lines().find_map(|line| line.strip_prefix(name))?.split_whitespace().next()?.parse().ok()
+}
+
 /// The hub's memory as the system counts it: resident in all, what of it
 /// is the hub's own (anonymous), and the most it ever held.
 fn memory(pid: u32) -> String {
-    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
-    let field = |name: &str| {
-        status
-            .lines()
-            .find_map(|line| line.strip_prefix(name))
-            .and_then(|rest| rest.split_whitespace().next()?.parse::<u64>().ok())
-            .map(|kb| format!("{:.0} MB", kb as f64 / 1024.0))
-            .unwrap_or_else(|| "?".into())
-    };
+    let field = |name: &str| status_kb(pid, name).map_or_else(|| "?".into(), |kb| format!("{:.0} MB", kb as f64 / 1024.0));
     format!(
         "resident {}, of it anonymous {} and files {}; at most {}; {} threads",
         field("VmRSS:"),
         field("RssAnon:"),
         field("RssFile:"),
         field("VmHWM:"),
-        status.lines().find_map(|line| line.strip_prefix("Threads:")).map(str::trim).unwrap_or("?")
+        status_kb(pid, "Threads:").map_or_else(|| "?".into(), |n| n.to_string())
     )
+}
+
+/// The most a process held while it was looked at, every 5 ms: of its own
+/// (anonymous), and resident in all, in kilobytes.
+struct Most {
+    seen: Arc<[AtomicU64; 2]>,
+    done: Arc<AtomicBool>,
+    looking: std::thread::JoinHandle<()>,
+}
+
+impl Most {
+    /// Looks at `pid` until told to end, or it is gone.
+    fn of(pid: u32) -> Most {
+        let (seen, done) = (Arc::new([AtomicU64::new(0), AtomicU64::new(0)]), Arc::new(AtomicBool::new(false)));
+        let looking = std::thread::spawn({
+            let (seen, done) = (seen.clone(), done.clone());
+            move || {
+                while let (false, Some(anon), Some(rss)) = (done.load(Ordering::Relaxed), status_kb(pid, "RssAnon:"), status_kb(pid, "VmRSS:")) {
+                    seen[0].fetch_max(anon, Ordering::Relaxed);
+                    seen[1].fetch_max(rss, Ordering::Relaxed);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+        });
+        Most { seen, done, looking }
+    }
+
+    fn end(self) -> [u64; 2] {
+        self.done.store(true, Ordering::Relaxed);
+        self.looking.join().unwrap();
+        [self.seen[0].load(Ordering::Relaxed), self.seen[1].load(Ordering::Relaxed)]
+    }
 }
 
 /// What the hub keeps after a flood, and for how long. The hub can be
@@ -408,5 +439,174 @@ async fn what_the_hub_keeps_after_a_flood() {
     for after in [0u64, 5, 20] {
         tokio::time::sleep(Duration::from_secs(after.saturating_sub(if after == 20 { 5 } else { 0 }))).await;
         println!("  {after} s after the {kind}: {}", memory(hub.pid()));
+    }
+}
+
+const PROVIDERS: usize = 4;
+const STARTS: usize = 64;
+const PROGRAM_MIB: usize = 122;
+
+/// A stand-in provider whose sandboxes have no `pill-node`: the hub sends
+/// each its own. Of what is sent, only how much came is kept, and a push
+/// whose parts are not the size said is noted in `lost`. One given its
+/// `pill-node` never comes up while this is measured.
+const BARE: &str = r##"#!/bin/sh
+here=${0%/*}; c="$1"; shift
+case "$c" in
+describe) echo '{"api":1,"name":"Bare","create":["project","ttl","inbound","isolated"],"fields":{"live_sandboxes":true,"stop_action":true},"capabilities":{"endpoint":true,"resume":true}}' ;;
+create) id="sb-$$"; mkdir "$here/$id"; echo "{\"id\":\"$id\",\"state\":\"running\"}" ;;
+status) echo "{\"id\":\"$2\",\"state\":\"running\"}" ;;
+exec) box="$here/$2"; shift 2
+  case "$3" in
+  *sandbox-secret*) cat > /dev/null
+    if [ -f "$box/pushed" ]; then exec sleep 50; fi
+    echo "pill-node is not installed in this sandbox" >&2; exit 127 ;;
+  *"uname -s"*) printf 'os=Linux\narch=x86_64\ngzip=1\nbase64=1\n' ;;
+  *sha256sum*) size=0; n=0
+    while [ "$n" -lt "$8" ]; do size=$((size + $(cat "$box/$n"))); n=$((n + 1)); done
+    if [ "$size" -ne "$7" ]; then echo "$box: $size of $7" >> "$here/lost"; exit 3; fi
+    : > "$box/pushed"; echo "$7" >> "$here/pushes" ;;
+  *"base64 -d"*) base64 -d | wc -c > "$box/$5"; sleep 0.05 ;;
+  *) cat > /dev/null ;;
+  esac ;;
+list) echo '{"sandboxes":[],"next":null}' ;;
+stop|destroy) echo "{\"id\":\"$2\",\"state\":\"stopped\"}" ;;
+*) echo '{"error":{"code":"unsupported","message":"no"}}'; exit 3 ;;
+esac
+"##;
+
+/// A stand-in `pill-node` of [`PROGRAM_MIB`], compressing to about two
+/// fifths of that, as the real one does.
+fn program() -> Vec<u8> {
+    let mut bytes = b"#!/bin/sh\nexit 0\n".to_vec();
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    while bytes.len() < PROGRAM_MIB << 20 {
+        for word in 0..1024 {
+            if word < 410 {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+            }
+            bytes.extend_from_slice(&seed.to_le_bytes());
+        }
+    }
+    bytes
+}
+
+/// What the hub holds while many sandboxes with no `pill-node` start at
+/// once, each sent one: [`STARTS`] over [`PROVIDERS`] providers, as many
+/// pushes at once as the hub allows. `MEASURE_PUSH_GROWTH_MOST_MB` fails it
+/// when the hub's own memory grew by more.
+#[test]
+#[ignore = "a measurement: run it by name, in a release build"]
+fn what_the_hub_holds_while_it_sends_pill_node_to_many_sandboxes() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("pushes");
+    let bin = scratch.dir.join("pill-node-to-send");
+    std::fs::write(&bin, program()).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_SANDBOX_NODE_BIN", bin.to_str().unwrap()), ("PILL_HUB_SANDBOX_WARM_BASES", "0")]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let heres: Vec<std::path::PathBuf> = (0..PROVIDERS).map(|n| scratch.dir.join(format!("provider-{n}"))).collect();
+    for (n, here) in heres.iter().enumerate() {
+        std::fs::create_dir_all(here).unwrap();
+        let plugin = here.join("pill-sandbox-bare");
+        std::fs::write(&plugin, BARE).unwrap();
+        std::fs::set_permissions(&plugin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        client.done("sandbox_provider.add", json!({ "kind": "custom", "plugin": plugin.display().to_string(), "name": format!("Bare {n}") }));
+    }
+    let workspace = client.get("rows", json!({ "kind": "workspace" }));
+    let providers: Vec<String> = workspace[0]["row"]["sandbox_providers"].as_array().expect("its providers").iter().map(|p| p["id"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(providers.len(), PROVIDERS);
+    let threads: Vec<String> = (0..STARTS)
+        .map(|n| {
+            let thread = client.created("thread.create", json!({ "title": format!("Start {n}"), "harness": "a-harness" }));
+            client.done("thread.set_target", json!({ "thread": thread, "target": format!("sandbox:{}", providers[n % PROVIDERS]) }));
+            thread
+        })
+        .collect();
+    std::thread::sleep(Duration::from_secs(12));
+
+    let pid = hub.pid();
+    let before = status_kb(pid, "RssAnon:").unwrap();
+    println!("=== {STARTS} sandboxes started at once over {PROVIDERS} providers, each sent {PROGRAM_MIB} MiB ===");
+    println!("  before: {}", memory(pid));
+    let most = Most::of(pid);
+    let began = Instant::now();
+    for thread in &threads {
+        client.done("thread.send", json!({ "thread": thread, "text": "Start" }));
+    }
+    let noted = |name: &str| -> Vec<String> { heres.iter().flat_map(|here| std::fs::read_to_string(here.join(name)).unwrap_or_default().lines().map(str::to_owned).collect::<Vec<_>>()).collect() };
+    let pushes = wait("every sandbox to have its pill-node", Duration::from_secs(600), || Some(noted("pushes")).filter(|pushes| pushes.len() >= STARTS));
+    let took = began.elapsed();
+    let [anon, rss] = most.end();
+    assert_eq!(noted("lost"), Vec::<String>::new(), "every push came whole");
+    println!("  {} pushes of {:.1} MB in {took:.1?}", pushes.len(), pushes[0].parse::<f64>().unwrap() / 1_048_576.0);
+    println!(
+        "  at most, while it sent them: anonymous {:.0} MB ({:.0} MB more than before), resident {:.0} MB",
+        anon as f64 / 1024.0,
+        anon.saturating_sub(before) as f64 / 1024.0,
+        rss as f64 / 1024.0
+    );
+    for after in [0u64, 15] {
+        std::thread::sleep(Duration::from_secs(after));
+        println!("  {after} s after: {}", memory(pid));
+    }
+    if let Some(limit) = std::env::var("MEASURE_PUSH_GROWTH_MOST_MB").ok().and_then(|mb| mb.parse::<u64>().ok()) {
+        assert!(anon.saturating_sub(before) <= limit * 1024, "it grew by more than {limit} MB");
+    }
+}
+
+const READING: usize = 128;
+const READ_FROM: usize = 1_000;
+
+/// What the hub keeps after [`READING`] clients read threads' transcripts
+/// and rows at once for half a minute: many threads of the hub's each
+/// making large answers of many small pieces.
+#[test]
+#[ignore = "a measurement: run it by name, in a release build"]
+fn what_the_hub_keeps_after_many_reads_at_once() {
+    let scratch = Scratch::new("reads");
+    let mut hub = HubProcess::start(&scratch.dir, &[]);
+    let (holder, _) = hub.pair("holds them");
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let threads: Vec<String> = (0..READ_FROM).map(|n| client.created("thread.create", json!({ "title": format!("Thread {n}"), "harness": "a-harness" }))).collect();
+    drop(client);
+    hub.stop();
+    let ids: Vec<ThreadId> = threads.iter().map(|id| thread_id(id)).collect();
+    let filled = pill_hub::transcripts::seed(&hub.data.join("transcripts.db"), &NodeId::parse(&holder).unwrap(), &ids, PIECES_EACH, now_ms()).unwrap();
+    hub.start_again();
+    std::thread::sleep(Duration::from_secs(12));
+
+    let pid = hub.pid();
+    println!("=== {READING} clients reading {READ_FROM} threads of {filled} pieces at once ===");
+    println!("  before: {}", memory(pid));
+    let most = Most::of(pid);
+    let (read, until) = (AtomicU64::new(0), Instant::now() + Duration::from_secs(30));
+    std::thread::scope(|scope| {
+        for at in 0..READING {
+            let (hub, threads, read) = (&hub, &threads, &read);
+            scope.spawn(move || {
+                let mut client = hub.client();
+                let mut n = at * 7;
+                while Instant::now() < until {
+                    if n % 8 == 0 {
+                        assert!(client.get("rows", json!({ "kind": "thread" })).as_array().is_some_and(|rows| rows.len() >= READ_FROM));
+                    } else {
+                        assert_eq!(client.list(&threads[n % READ_FROM]).len() as u64, PIECES_EACH);
+                    }
+                    n += 1;
+                    read.fetch_add(1, Ordering::Relaxed);
+                }
+            });
+        }
+    });
+    let [anon, rss] = most.end();
+    println!("  {} reads; at most, during them: anonymous {:.0} MB, resident {:.0} MB", read.load(Ordering::Relaxed), anon as f64 / 1024.0, rss as f64 / 1024.0);
+    for after in [0u64, 15, 30] {
+        std::thread::sleep(Duration::from_secs(after));
+        println!("  {after} s on: {}", memory(pid));
     }
 }

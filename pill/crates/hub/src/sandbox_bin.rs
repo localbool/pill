@@ -30,7 +30,8 @@
 //! - **Sent over `exec`'s stdin.** Compressed where the sandbox can
 //!   unpack it (kept compressed on the hub, so sent again without work),
 //!   in parts of [`CHUNK_BYTES`] as base64, so a sandbox with no way out
-//!   to the network gets it too. Checked by its SHA-256 where the sandbox
+//!   to the network gets it too. Read from the disk a part at a time: the
+//!   whole program is never in the hub's memory, however many are sent. Checked by its SHA-256 where the sandbox
 //!   has `sha256sum`, unpacked, run once (`--version`), and only then put
 //!   in place, in one step: `$PILL_SANDBOX_HOME/bin/pill-node` (else
 //!   `~/.pill/bin/pill-node`), which the bootstrap and the warm base's
@@ -39,13 +40,13 @@
 //!   file's, whatever it is given as its arguments; what the sandbox says
 //!   back is redacted before it is shown.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use pill_proto::{SandboxProvider, SandboxProviderId};
 use sha2::{Digest, Sha256};
@@ -427,21 +428,23 @@ fn temp_beside(dest: &Path) -> PathBuf {
     dest.with_file_name(format!(".{name}.{}-{}.part", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)))
 }
 
-/// Writes `bytes` to `dest` in one step, with `mode`.
-fn write_atomic(dest: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
-    let dir = dest.parent().ok_or("no folder to write in")?;
-    std::fs::create_dir_all(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+/// Writes `dest` in one step, with `mode`: what `fill` writes, whole or
+/// not at all. What `fill` answered.
+fn write_atomic<T, E: From<std::io::Error>>(dest: &Path, mode: u32, fill: impl FnOnce(&mut std::fs::File) -> Result<T, E>) -> Result<T, E> {
+    if let Some(dir) = dest.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
     let tmp = temp_beside(dest);
-    let written = (|| {
+    let written = (|| -> Result<T, E> {
         let mut file = std::fs::File::create(&tmp)?;
-        file.write_all(bytes)?;
+        let filled = fill(&mut file)?;
         file.sync_all()?;
         set_mode(&tmp, mode)?;
-        std::fs::rename(&tmp, dest)
+        std::fs::rename(&tmp, dest)?;
+        Ok(filled)
     })();
-    written.map_err(|err| {
+    written.inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
-        format!("{}: {err}", dest.display())
     })
 }
 
@@ -706,15 +709,20 @@ impl FollowMarks {
 }
 
 /// What is sent: the program, compressed where the sandbox can unpack it.
+/// Never held in memory: read from its file a part at a time ([`upload_from`]).
 #[derive(Clone, Debug)]
 pub struct Payload {
-    pub bytes: Vec<u8>,
+    /// The file sent: the program kept compressed, or for `raw` the program
+    /// itself.
+    pub gz_path: PathBuf,
+    /// Its size, as it was when `sha256` was taken.
+    pub gz_len: u64,
     /// `gz` or `raw`, as [`FINISH`] takes it.
     pub kind: &'static str,
-    /// Of `bytes`, lowercase hex.
+    /// Of the file sent, lowercase hex.
     pub sha256: String,
-    /// Where it is kept compressed: let go if the sandbox cannot unpack it.
-    pub cached: Option<PathBuf>,
+    /// Of the program itself, before it was compressed.
+    pub bin_sha256: String,
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -724,36 +732,269 @@ fn hex(bytes: &[u8]) -> String {
 /// How many compressed programs are kept, the newest.
 const GZ_KEPT: usize = 4;
 
+/// How much of a program is read at once to hash or compress it.
+const READ_BYTES: usize = 64 * 1024;
+
+/// How many programs' digests are kept ([`Digests`]).
+const DIGESTS_KEPT: usize = 16;
+
+/// A program as its digests were taken: another size, or changed since,
+/// and it is another. The change time tells one put in its place with the
+/// same size and modified time (a reproducible build's are fixed).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct BinKey {
+    bin: PathBuf,
+    /// Where its compressed copy is kept.
+    dir: PathBuf,
+    len: u64,
+    modified: SystemTime,
+    changed: (i64, i64),
+}
+
+impl BinKey {
+    fn of(bin: &Path, dir: &Path, meta: &std::fs::Metadata) -> std::io::Result<BinKey> {
+        #[cfg(unix)]
+        let changed = {
+            use std::os::unix::fs::MetadataExt;
+            (meta.ctime(), meta.ctime_nsec())
+        };
+        #[cfg(not(unix))]
+        let changed = (0, 0);
+        Ok(BinKey { bin: bin.to_path_buf(), dir: dir.to_path_buf(), len: meta.len(), modified: meta.modified()?, changed })
+    }
+}
+
+/// A file, its size and its SHA-256 when it was read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Digested {
+    path: PathBuf,
+    len: u64,
+    sha256: String,
+}
+
+/// The digests of the programs sent last, the latest first, so a program
+/// sent again (to every sandbox a hub starts) is not read whole again.
+#[derive(Default)]
+struct Digests {
+    kept: VecDeque<(BinKey, String, Option<Digested>)>,
+}
+
+impl Digests {
+    /// The program's SHA-256, and its compressed copy where it has one.
+    fn get(&mut self, key: &BinKey) -> Option<(String, Option<Digested>)> {
+        let at = self.kept.iter().position(|(k, ..)| k == key)?;
+        let found = self.kept.remove(at)?;
+        self.kept.push_front(found.clone());
+        Some((found.1, found.2))
+    }
+
+    /// Keeps them in place of any said of that program before.
+    fn keep(&mut self, key: BinKey, bin_sha256: String, gz: Option<Digested>) {
+        self.kept.retain(|(k, ..)| (&k.bin, &k.dir) != (&key.bin, &key.dir));
+        self.kept.push_front((key, bin_sha256, gz));
+        self.kept.truncate(DIGESTS_KEPT);
+    }
+
+    /// Lets go what is said of a program, by its SHA-256.
+    fn forget(&mut self, bin_sha256: &str) {
+        self.kept.retain(|(_, sha256, _)| sha256 != bin_sha256);
+    }
+}
+
+static DIGESTS: Mutex<Digests> = Mutex::new(Digests { kept: VecDeque::new() });
+
+fn locked(digests: &Mutex<Digests>) -> std::sync::MutexGuard<'_, Digests> {
+    digests.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Why a program could not be hashed or compressed.
+#[derive(Debug)]
+enum CompressError {
+    /// It is not what it was when it was looked at, or hashed: another was
+    /// put in its place meanwhile.
+    SourceChanged,
+    /// It could not be read, or is none that is sent.
+    SourceRead(std::io::Error),
+    /// Its compressed copy could not be written (a full disk, a folder
+    /// refused): it can still be sent as it is.
+    CacheWrite(std::io::Error),
+}
+
+/// What [`write_atomic`] itself could not do.
+impl From<std::io::Error> for CompressError {
+    fn from(err: std::io::Error) -> CompressError {
+        CompressError::CacheWrite(err)
+    }
+}
+
+impl std::fmt::Display for CompressError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CompressError::SourceChanged => f.write_str("it changed while it was read"),
+            CompressError::SourceRead(err) | CompressError::CacheWrite(err) => err.fmt(f),
+        }
+    }
+}
+
+/// Reads `file`, `len` bytes, to its end, [`READ_BYTES`] at a time, each
+/// given to `each`: its SHA-256. One of another size has changed.
+fn digest(file: std::fs::File, len: u64, mut each: impl FnMut(&[u8]) -> std::io::Result<()>) -> Result<String, CompressError> {
+    // One byte past `len` tells a file that grew; no more of it is read.
+    let mut reader = BufReader::with_capacity(READ_BYTES, file.take(len.saturating_add(1)));
+    let (mut sha, mut read) = (Sha256::new(), 0u64);
+    loop {
+        let got = match reader.fill_buf() {
+            Ok([]) => break,
+            Ok(bytes) => {
+                sha.update(bytes);
+                each(bytes)?;
+                bytes.len()
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(CompressError::SourceRead(err)),
+        };
+        reader.consume(got);
+        read += got as u64;
+    }
+    if read != len {
+        return Err(CompressError::SourceChanged);
+    }
+    Ok(hex(&sha.finalize()))
+}
+
+/// Passes on what is written, its size and SHA-256 taken on the way.
+struct HashingWriter<W> {
+    inner: W,
+    sha: Sha256,
+    len: u64,
+}
+
+impl<W: Write> Write for HashingWriter<W> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let wrote = self.inner.write(bytes)?;
+        self.sha.update(&bytes[..wrote]);
+        self.len += wrote as u64;
+        Ok(wrote)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// Compresses the program at `bin` (`len` bytes, of `bin_sha256`) into
+/// `kept`, in one step.
+fn compress(bin: &Path, len: u64, bin_sha256: &str, kept: &Path) -> Result<Digested, CompressError> {
+    let (gz_len, sha256) = write_atomic(kept, 0o600, |tmp| {
+        let out = HashingWriter { inner: BufWriter::with_capacity(READ_BYTES, tmp), sha: Sha256::new(), len: 0 };
+        let mut encoder = flate2::write::GzEncoder::new(out, flate2::Compression::default());
+        // Kept under the program's own SHA-256: never another's bytes, had
+        // it changed since that was taken.
+        let source = std::fs::File::open(bin).map_err(CompressError::SourceRead)?;
+        if digest(source, len, |bytes| encoder.write_all(bytes))? != bin_sha256 {
+            return Err(CompressError::SourceChanged);
+        }
+        let mut out = encoder.finish()?;
+        out.flush()?;
+        Ok::<_, CompressError>((out.len, hex(&out.sha.finalize())))
+    })?;
+    Ok(Digested { path: kept.to_path_buf(), len: gz_len, sha256 })
+}
+
+/// The size of the file at `path`, unless it is empty or not there.
+fn kept_len(path: &Path) -> Option<u64> {
+    std::fs::metadata(path).ok().filter(|meta| meta.is_file()).map(|meta| meta.len()).filter(|len| *len > 0)
+}
+
 /// The program at `bin` as it is sent: compressed when `gzip` (kept so,
 /// by its own SHA-256, under `<data>/sandbox-bins/gz/`, compressed well
 /// once so every send after has fewer parts, and taken from there next
-/// time), else as it is.
+/// time), else as it is. Its digests are kept too ([`Digests`]), so one
+/// sent before and not changed since is not read again.
 pub fn payload(data: &Path, bin: &Path, gzip: bool) -> Result<Payload, String> {
-    let raw = std::fs::read(bin).map_err(|err| format!("{}: {err}", bin.display()))?;
-    if raw.is_empty() || raw.len() as u64 > MAX_BIN_BYTES {
-        return Err(format!("{} is empty or larger than {MAX_BIN_BYTES} bytes", bin.display()));
-    }
-    if !gzip {
-        let sha256 = hex(&Sha256::digest(&raw));
-        return Ok(Payload { bytes: raw, kind: "raw", sha256, cached: None });
+    payload_of(&DIGESTS, data, bin, gzip)
+}
+
+/// [`payload`], its digests kept in `digests`.
+fn payload_of(digests: &Mutex<Digests>, data: &Path, bin: &Path, gzip: bool) -> Result<Payload, String> {
+    payload_or_again(digests, data, bin, gzip, || ())
+}
+
+/// [`payload_of`]: a program replaced while it is read is read again, once,
+/// as it is then. `hashed` is called once it is hashed, before it is
+/// compressed (a test replaces it there).
+fn payload_or_again(digests: &Mutex<Digests>, data: &Path, bin: &Path, gzip: bool, mut hashed: impl FnMut()) -> Result<Payload, String> {
+    let made = match payload_once(digests, data, bin, gzip, &mut hashed) {
+        Err(CompressError::SourceChanged) => payload_once(digests, data, bin, gzip, &mut hashed),
+        made => made,
+    };
+    made.map_err(|why| format!("{}: {why}", bin.display()))
+}
+
+fn payload_once(digests: &Mutex<Digests>, data: &Path, bin: &Path, gzip: bool, hashed: &mut impl FnMut()) -> Result<Payload, CompressError> {
+    let file = std::fs::File::open(bin).map_err(CompressError::SourceRead)?;
+    let meta = file.metadata().map_err(CompressError::SourceRead)?;
+    let len = meta.len();
+    if len == 0 || len > MAX_BIN_BYTES {
+        return Err(CompressError::SourceRead(std::io::Error::other(format!("it is empty or larger than {MAX_BIN_BYTES} bytes"))));
     }
     let dir = bins_dir(data).join("gz");
-    let kept = dir.join(format!("{}.gz", hex(&Sha256::digest(&raw))));
-    let bytes = match std::fs::read(&kept) {
-        Ok(bytes) if !bytes.is_empty() => bytes,
-        _ => {
-            let mut encoder = flate2::write::GzEncoder::new(Vec::with_capacity(raw.len() / 3), flate2::Compression::default());
-            encoder.write_all(&raw).map_err(|err| err.to_string())?;
-            let bytes = encoder.finish().map_err(|err| err.to_string())?;
-            // Kept if it can be; sent all the same if not.
-            if write_atomic(&kept, &bytes, 0o600).is_ok() {
-                prune_gz(&dir);
+    let key = BinKey::of(bin, &dir, &meta).map_err(CompressError::SourceRead)?;
+    let known = locked(digests).get(&key);
+    let (bin_sha256, had) = match known {
+        Some(known) => known,
+        None => (digest(file, len, |_| Ok(()))?, None),
+    };
+    // Let go, or another size than it was made: never sent, made again.
+    let spoilt = had.as_ref().is_some_and(|gz| kept_len(&gz.path) != Some(gz.len));
+    let gz = had.filter(|_| !spoilt);
+    let raw = |bin_sha256: String| Payload { gz_path: bin.to_path_buf(), gz_len: len, kind: "raw", sha256: bin_sha256.clone(), bin_sha256 };
+    if !gzip {
+        locked(digests).keep(key, bin_sha256.clone(), gz);
+        return Ok(raw(bin_sha256));
+    }
+    let gz = match gz {
+        Some(gz) => gz,
+        None => {
+            let kept = dir.join(format!("{bin_sha256}.gz"));
+            let before = kept_len(&kept).filter(|_| !spoilt).and_then(|len| {
+                let sha256 = digest(std::fs::File::open(&kept).ok()?, len, |_| Ok(())).ok()?;
+                Some(Digested { path: kept.clone(), len, sha256 })
+            });
+            match before {
+                Some(before) => before,
+                None => {
+                    hashed();
+                    match compress(bin, len, &bin_sha256, &kept) {
+                        Ok(made) => {
+                            prune_gz(&dir);
+                            made
+                        }
+                        // Kept compressed if it can be; sent all the same, as
+                        // it is, if not. What is known of it is kept, so the
+                        // next send only tries to compress it again.
+                        Err(CompressError::CacheWrite(why)) => {
+                            let now = std::fs::metadata(bin).and_then(|meta| BinKey::of(bin, &dir, &meta)).map_err(CompressError::SourceRead)?;
+                            if now != key {
+                                locked(digests).forget(&bin_sha256);
+                                return Err(CompressError::SourceChanged);
+                            }
+                            eprintln!("pill-hub: pill-node could not be kept compressed at {}, so it is sent as it is: {why}", kept.display());
+                            locked(digests).keep(key, bin_sha256.clone(), None);
+                            return Ok(raw(bin_sha256));
+                        }
+                        // Not what was hashed: never sent as that.
+                        Err(why) => {
+                            locked(digests).forget(&bin_sha256);
+                            return Err(why);
+                        }
+                    }
+                }
             }
-            bytes
         }
     };
-    let sha256 = hex(&Sha256::digest(&bytes));
-    Ok(Payload { bytes, kind: "gz", sha256, cached: Some(kept) })
+    locked(digests).keep(key, bin_sha256.clone(), Some(gz.clone()));
+    Ok(Payload { gz_path: gz.path, gz_len: gz.len, kind: "gz", sha256: gz.sha256, bin_sha256 })
 }
 
 /// Only the newest [`GZ_KEPT`] compressed programs are kept.
@@ -1337,28 +1578,58 @@ fn base64_lines(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Sends `payload` in parts of `chunk` bytes ([`STAGE_PART`]), and puts
-/// it in place ([`FINISH`]): each step tried again after each of `backoff`
-/// while it fails on the way. What was kept compressed is let go only
-/// when the sandbox could not unpack it, never for a failure on the way.
-async fn upload(exec: &impl Exec, payload: &Payload, chunk: usize, backoff: &[Duration]) -> Result<(), EnsureError> {
-    if payload.bytes.is_empty() {
+/// The hub's own copy could not be read as it was hashed: what is said of
+/// it is let go, so it is read whole again next time.
+fn unread(payload: &Payload, why: &str) -> EnsureError {
+    locked(&DIGESTS).forget(&payload.bin_sha256);
+    EnsureError::unavailable(format!("{}: {why}", payload.gz_path.display()))
+}
+
+/// Sends `payload`, read from `file` (its own, opened), in parts of `chunk`
+/// bytes ([`STAGE_PART`]), and puts it in place ([`FINISH`]): each step
+/// tried again after each of `backoff` while it fails on the way. One part
+/// is in memory at a time, in one buffer. A file that is not the size it
+/// was hashed at (cut short, or grown) is never put in place. What was kept
+/// compressed is let go only when the sandbox could not unpack it, never
+/// for a failure on the way.
+async fn upload_from(exec: &impl Exec, payload: &Payload, mut file: tokio::fs::File, chunk: usize, backoff: &[Duration]) -> Result<(), EnsureError> {
+    use tokio::io::AsyncReadExt;
+    let size = payload.gz_len;
+    if size == 0 {
         return Err(EnsureError::unavailable("nothing to send".into()));
     }
-    let chunk = chunk.max(1);
-    let parts = payload.bytes.len().div_ceil(chunk);
-    for (at, part) in payload.bytes.chunks(chunk).enumerate() {
+    let chunk = chunk.max(1) as u64;
+    let parts = size.div_ceil(chunk);
+    let mut part = vec![0u8; chunk.min(size) as usize];
+    let mut sent = 0u64;
+    for at in 0..parts {
+        let part = &mut part[..chunk.min(size - sent) as usize];
+        let mut filled = 0;
+        while filled < part.len() {
+            match file.read(&mut part[filled..]).await.map_err(|err| unread(payload, &err.to_string()))? {
+                0 => return Err(unread(payload, &format!("it was cut short while it was sent ({} bytes of {size})", sent + filled as u64))),
+                read => filled += read,
+            }
+        }
+        sent += filled as u64;
         let (number, lines) = (at.to_string(), base64_lines(part));
         run_step(exec, Step::Stage, STAGE_PART, &[&number], Some(&lines), STEP_WITHIN, backoff).await.map_err(|(error, _)| error.context(|why| format!("part {} of {parts} could not be sent: {why}", at + 1)))?;
     }
-    let (size, count) = (payload.bytes.len().to_string(), parts.to_string());
+    if file.read(&mut [0u8; 1]).await.map_err(|err| unread(payload, &err.to_string()))? != 0 {
+        return Err(unread(payload, &format!("it grew while it was sent (past {size} bytes)")));
+    }
+    let (size, count) = (size.to_string(), parts.to_string());
     match run_step(exec, Step::Finish, FINISH, &[&payload.sha256, payload.kind, &size, &count], None, STEP_WITHIN, backoff).await {
         Ok(_) => Ok(()),
         Err((error, exit)) => {
-            // What was kept compressed would not unpack: made again next time.
-            if exit == Some(4) && error.kind == EnsureErrorKind::Guest {
-                if let Some(kept) = &payload.cached {
-                    let _ = std::fs::remove_file(kept);
+            if error.kind == EnsureErrorKind::Guest && matches!(exit, Some(3 | 4)) {
+                // Not what was hashed (3), or would not unpack (4): read
+                // whole again next time.
+                locked(&DIGESTS).forget(&payload.bin_sha256);
+                // What was kept compressed would not unpack: made again
+                // next time. Never the program itself.
+                if exit == Some(4) && payload.kind == "gz" {
+                    let _ = std::fs::remove_file(&payload.gz_path);
                 }
             }
             Err(error)
@@ -1369,13 +1640,24 @@ async fn upload(exec: &impl Exec, payload: &Payload, chunk: usize, backoff: &[Du
 /// Sends the program at `bin` to a sandbox that said it is `guest`.
 async fn send(exec: &impl Exec, data: &Path, bin: &Path, guest: Guest, backoff: &[Duration]) -> Result<usize, EnsureError> {
     let lock = key_lock(&format!("gz:{}", bin.display()));
-    let made = {
+    let make = || async {
         let _held = lock.lock().await;
         let (data, bin, gzip) = (data.to_path_buf(), bin.to_path_buf(), guest.gzip);
-        tokio::task::spawn_blocking(move || payload(&data, &bin, gzip)).await.map_err(|err| EnsureError::unavailable(err.to_string()))?.map_err(EnsureError::unavailable)?
+        tokio::task::spawn_blocking(move || payload(&data, &bin, gzip)).await.map_err(|err| EnsureError::unavailable(err.to_string()))?.map_err(EnsureError::unavailable)
     };
-    upload(exec, &made, CHUNK_BYTES, backoff).await?;
-    Ok(made.bytes.len())
+    let mut made = make().await?;
+    let file = match tokio::fs::File::open(&made.gz_path).await {
+        Ok(file) => file,
+        // Let go between the two (`prune_gz`, or another push whose sandbox
+        // could not unpack it): made again, once. Once open, it is read to
+        // its end whatever becomes of its name.
+        Err(_) => {
+            made = make().await?;
+            tokio::fs::File::open(&made.gz_path).await.map_err(|err| unread(&made, &err.to_string()))?
+        }
+    };
+    upload_from(exec, &made, file, CHUNK_BYTES, backoff).await?;
+    Ok(made.gz_len as usize)
 }
 
 /// No program to fall back on ([`push_or_fall_back`]).
@@ -1536,6 +1818,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// [`upload_from`], from the payload's own file.
+    async fn upload(exec: &impl Exec, payload: &Payload, chunk: usize, backoff: &[Duration]) -> Result<(), EnsureError> {
+        let file = tokio::fs::File::open(&payload.gz_path).await.unwrap();
+        upload_from(exec, payload, file, chunk, backoff).await
+    }
+
+    /// The bytes a payload sends.
+    fn sent(payload: &Payload) -> Vec<u8> {
+        std::fs::read(&payload.gz_path).unwrap()
+    }
+
+    /// `bytes` at `path`, sent as the compressed program they are not.
+    fn not_gzip(path: &Path, bytes: &[u8]) -> Payload {
+        std::fs::write(path, bytes).unwrap();
+        let sha256 = hex(&Sha256::digest(bytes));
+        Payload { gz_path: path.to_path_buf(), gz_len: bytes.len() as u64, kind: "gz", bin_sha256: sha256.clone(), sha256 }
     }
 
     fn elf(machine: u16) -> Vec<u8> {
@@ -1758,9 +2058,9 @@ mod tests {
             let made = payload(&data, &bin, gzip).unwrap();
             assert_eq!(made.kind, if gzip { "gz" } else { "raw" });
             if gzip {
-                assert!(made.bytes.len() < body.len(), "compressed");
+                assert!(made.gz_len < body.len() as u64, "compressed");
                 assert!(data.join("sandbox-bins/gz").join(format!("{}.gz", hex(&Sha256::digest(&body)))).is_file(), "kept compressed");
-                assert_eq!(payload(&data, &bin, true).unwrap().bytes, made.bytes, "taken from what was kept");
+                assert_eq!(payload(&data, &bin, true).unwrap().sha256, made.sha256, "taken from what was kept");
             }
             upload(&local, &made, chunk, NO_WAIT).await.unwrap_or_else(|why| panic!("gzip {gzip}, parts of {chunk}: {why}"));
             assert_eq!(std::fs::read(home.join("bin/pill-node")).unwrap(), body, "whole, gzip {gzip}");
@@ -1797,6 +2097,271 @@ mod tests {
         assert_eq!((why.kind, why.transient), (EnsureErrorKind::Guest, false), "{why}");
         assert_eq!(std::fs::read(home.join("bin/pill-node")).unwrap(), kept, "the one it had is kept");
         assert!(!home.join("bin/.pill-node.tmp").exists() && !home.join("bin/.pill-node.parts").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A program's digests are kept while it and its compressed copy are as
+    /// they were: neither is read again. Changed, let go or another size
+    /// on disk, or forgotten, they are taken anew.
+    #[test]
+    fn a_programs_digests_are_kept_until_it_or_its_compressed_copy_changes() {
+        let dir = scratch("digests");
+        let (data, bin) = (dir.join("hub"), dir.join("pill-node-src"));
+        let body = fake_node(&bin, true, 200_000);
+        let digests = Mutex::new(Digests::default());
+        let made = payload_of(&digests, &data, &bin, true).unwrap();
+        let whole = sent(&made);
+        assert_eq!((made.gz_len, &made.sha256), (whole.len() as u64, &hex(&Sha256::digest(&whole))), "of the file sent");
+        assert_eq!(made.bin_sha256, hex(&Sha256::digest(&body)));
+        let mut unpacked = Vec::new();
+        flate2::read::GzDecoder::new(&whole[..]).read_to_end(&mut unpacked).unwrap();
+        assert_eq!(unpacked, body, "compressed whole");
+        assert_eq!(std::fs::read_dir(made.gz_path.parent().unwrap()).unwrap().count(), 1, "no part left beside it");
+
+        // Kept: the compressed copy is not read again (other bytes of its
+        // size are not told apart), nor the program for one sent as it is.
+        std::fs::write(&made.gz_path, vec![7u8; whole.len()]).unwrap();
+        assert_eq!(payload_of(&digests, &data, &bin, true).unwrap().sha256, made.sha256);
+        let raw = payload_of(&digests, &data, &bin, false).unwrap();
+        assert_eq!((raw.kind, &raw.gz_path, raw.gz_len, &raw.sha256), ("raw", &bin, body.len() as u64, &made.bin_sha256));
+        assert_eq!(payload_of(&digests, &data, &bin, true).unwrap().sha256, made.sha256, "still kept after one sent as it is");
+
+        // Forgotten: read again, as it is on disk.
+        locked(&digests).forget(&made.bin_sha256);
+        assert_eq!(payload_of(&digests, &data, &bin, true).unwrap().sha256, hex(&Sha256::digest(vec![7u8; whole.len()])));
+
+        // Another size on disk, or gone: made again, whole.
+        std::fs::write(&made.gz_path, &whole[..100]).unwrap();
+        assert_eq!(sent(&payload_of(&digests, &data, &bin, true).unwrap()), whole);
+        std::fs::remove_file(&made.gz_path).unwrap();
+        assert_eq!(sent(&payload_of(&digests, &data, &bin, true).unwrap()), whole);
+
+        // The program changed in place, its size the same.
+        let mut other = body.clone();
+        *other.last_mut().unwrap() = b' ';
+        std::fs::write(&bin, &other).unwrap();
+        std::fs::File::options().write(true).open(&bin).unwrap().set_modified(SystemTime::now() + Duration::from_secs(5)).unwrap();
+        let changed = payload_of(&digests, &data, &bin, true).unwrap();
+        assert_eq!(changed.bin_sha256, hex(&Sha256::digest(&other)));
+        assert_ne!(changed.gz_path, made.gz_path);
+        assert_eq!(locked(&digests).kept.len(), 1, "in place of the one before");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The digests kept are bounded: those used last.
+    #[test]
+    fn only_the_programs_sent_last_keep_their_digests() {
+        let key = |n: usize| BinKey { bin: PathBuf::from(format!("/bin/{n}")), dir: PathBuf::from("/gz"), len: 1, modified: SystemTime::UNIX_EPOCH, changed: (0, 0) };
+        let mut digests = Digests::default();
+        for n in 0..DIGESTS_KEPT {
+            digests.keep(key(n), n.to_string(), None);
+        }
+        assert!(digests.get(&key(0)).is_some(), "used again: the latest");
+        digests.keep(key(DIGESTS_KEPT), "new".into(), None);
+        assert_eq!(digests.kept.len(), DIGESTS_KEPT);
+        assert!(digests.get(&key(0)).is_some() && digests.get(&key(1)).is_none(), "the one unused longest let go");
+        // The same program, changed: one entry, its own.
+        digests.keep(BinKey { len: 2, ..key(0) }, "changed".into(), None);
+        assert_eq!(digests.kept.len(), DIGESTS_KEPT);
+        assert!(digests.get(&key(0)).is_none());
+        digests.forget("changed");
+        assert_eq!(digests.kept.len(), DIGESTS_KEPT - 1);
+    }
+
+    /// A folder that cannot be written keeps no compressed copy: the
+    /// program is sent as it is, what is known of it kept, and compressed
+    /// once the folder can be written.
+    #[test]
+    fn a_program_that_cannot_be_kept_compressed_is_sent_as_it_is() {
+        let dir = scratch("unkept");
+        let (data, bin) = (dir.join("hub"), dir.join("pill-node-src"));
+        fake_node(&bin, true, 20_000);
+        std::fs::write(&data, b"in the way").unwrap();
+        let digests = Mutex::new(Digests::default());
+        for _ in 0..2 {
+            let made = payload_of(&digests, &data, &bin, true).unwrap();
+            assert_eq!((made.kind, &made.gz_path, &made.sha256), ("raw", &bin, &made.bin_sha256));
+            let kept: Vec<_> = locked(&digests).kept.iter().map(|(_, sha256, gz)| (sha256.clone(), gz.is_none())).collect();
+            assert_eq!(kept, [(made.bin_sha256, true)], "its hash kept, with no compressed copy");
+        }
+        // Replaced meanwhile: sent as it is now, never by its old hash.
+        let (mut hashed, mut new) = (0, Vec::new());
+        let made = payload_or_again(&digests, &data, &bin, true, || {
+            hashed += 1;
+            if hashed == 1 {
+                std::fs::remove_file(&bin).unwrap();
+                new = fake_node(&bin, true, 30_000);
+            }
+        })
+        .unwrap();
+        assert_eq!((hashed, made.kind, made.gz_len, made.sha256), (2, "raw", new.len() as u64, hex(&Sha256::digest(&new))));
+        std::fs::remove_file(&data).unwrap();
+        assert_eq!(payload_of(&digests, &data, &bin, true).unwrap().kind, "gz", "tried again each time");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A program replaced between being hashed and compressed is never sent
+    /// as what it was: hashed and compressed again, once, as it is now;
+    /// replaced again, or gone, it is refused, and nothing is kept of it.
+    #[test]
+    fn a_program_replaced_between_its_hash_and_its_compression_is_never_sent_as_the_old_one() {
+        let dir = scratch("replaced");
+        let (data, bin) = (dir.join("hub"), dir.join("pill-node-src"));
+        let old = fake_node(&bin, true, 40_000);
+        // In its place, as an update puts one: of the same size, and not.
+        let put = |body: &[u8]| {
+            let beside = dir.join("beside");
+            std::fs::write(&beside, body).unwrap();
+            std::fs::rename(&beside, &bin).unwrap();
+        };
+        let mut same_size = old.clone();
+        *same_size.last_mut().unwrap() = b' ';
+        let mut longer = old.clone();
+        longer.extend_from_slice(b"# more\n");
+        for new in [&same_size, &longer] {
+            put(&old);
+            let digests = Mutex::new(Digests::default());
+            let mut hashed = 0;
+            let made = payload_or_again(&digests, &data, &bin, true, || {
+                hashed += 1;
+                if hashed == 1 {
+                    put(new);
+                }
+            })
+            .unwrap();
+            assert_eq!((hashed, made.kind), (2, "gz"), "read again once");
+            assert_eq!(made.bin_sha256, hex(&Sha256::digest(new)));
+            let whole = sent(&made);
+            assert_eq!((made.gz_len, &made.sha256), (whole.len() as u64, &hex(&Sha256::digest(&whole))));
+            let mut unpacked = Vec::new();
+            flate2::read::GzDecoder::new(&whole[..]).read_to_end(&mut unpacked).unwrap();
+            assert!(&unpacked == new, "the new one, whole");
+            assert_eq!(locked(&digests).kept.len(), 1, "nothing kept of the old one");
+            std::fs::remove_dir_all(&data).unwrap();
+        }
+
+        // Replaced each time it is hashed: refused after the second.
+        let digests = Mutex::new(Digests::default());
+        let mut hashed = 0;
+        let why = payload_or_again(&digests, &data, &bin, true, || {
+            hashed += 1;
+            put(format!("#!/bin/sh\n# {hashed}\n").as_bytes());
+        })
+        .unwrap_err();
+        assert!(why.contains("it changed while it was read"), "{why}");
+        assert_eq!(hashed, 2);
+        assert!(locked(&digests).kept.is_empty());
+
+        // Gone: refused as that, not tried again nor sent as it is.
+        let mut hashed = 0;
+        let why = payload_or_again(&digests, &data, &bin, true, || {
+            hashed += 1;
+            std::fs::remove_file(&bin).unwrap();
+        })
+        .unwrap_err();
+        assert!(why.contains("pill-node-src: ") && !why.contains("changed"), "{why}");
+        assert_eq!(hashed, 1);
+        assert!(locked(&digests).kept.is_empty());
+        assert_eq!(std::fs::read_dir(data.join("sandbox-bins/gz")).unwrap().count(), 0, "nothing half-made left");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A sandbox that takes everything, its parts put together; after its
+    /// first part, `then` is done to the file sent.
+    struct Taking<F: Fn()> {
+        parts: Mutex<Vec<Vec<u8>>>,
+        finished: AtomicUsize,
+        then: F,
+    }
+
+    impl<F: Fn()> Taking<F> {
+        fn new(then: F) -> Taking<F> {
+            Taking { parts: Mutex::default(), finished: AtomicUsize::new(0), then }
+        }
+    }
+
+    impl<F: Fn()> Exec for Taking<F> {
+        async fn run(&self, script: &str, args: &[&str], stdin: Option<Vec<u8>>, _: Duration) -> Result<(Option<i32>, String, String), String> {
+            use base64::Engine;
+            if script == FINISH {
+                self.finished.fetch_add(1, Ordering::SeqCst);
+            } else {
+                let text: Vec<u8> = stdin.unwrap().into_iter().filter(|b| *b != b'\n').collect();
+                let mut parts = self.parts.lock().unwrap();
+                assert_eq!(args[0], parts.len().to_string(), "in order");
+                parts.push(base64::engine::general_purpose::STANDARD.decode(text).unwrap());
+                if parts.len() == 1 {
+                    (self.then)();
+                }
+            }
+            Ok((Some(0), String::new(), String::new()))
+        }
+    }
+
+    /// The parts are the file's own bytes, each of the size asked but the
+    /// last; a file cut short or grown, before or while it is sent, fails
+    /// the push as the hub's own and is never put in place.
+    #[tokio::test]
+    async fn a_file_is_sent_whole_in_parts_and_never_put_in_place_cut_short_or_grown() {
+        let dir = scratch("streamed");
+        let bin = dir.join("pill-node-src");
+        let data = dir.join("hub");
+        for size in [30_000usize, 30_001] {
+            let mut body = fake_node(&bin, true, 40_000);
+            body.truncate(size);
+            std::fs::write(&bin, &body).unwrap();
+            let made = payload(&data, &bin, false).unwrap();
+            let taking = Taking::new(|| ());
+            upload(&taking, &made, 10_000, NO_WAIT).await.unwrap();
+            let parts = taking.parts.into_inner().unwrap();
+            assert_eq!(parts.iter().map(Vec::len).collect::<Vec<_>>(), if size == 30_000 { vec![10_000; 3] } else { vec![10_000, 10_000, 10_000, 1] });
+            assert_eq!(parts.concat(), body);
+            assert_eq!(taking.finished.into_inner(), 1);
+        }
+
+        let resize = |to: u64| std::fs::File::options().write(true).open(&bin).unwrap().set_len(to).unwrap();
+        for (case, before, during, says, parts) in [
+            ("short before", Some(15_000), None, "cut short", 1),
+            ("short on the way", None, Some(15_000), "cut short", 1),
+            ("grown on the way", None, Some(40_000), "grew", 4),
+            ("grown before", Some(40_000), None, "grew", 4),
+        ] {
+            resize(30_001);
+            let made = payload(&data, &bin, false).unwrap();
+            if let Some(to) = before {
+                resize(to);
+            }
+            let taking = Taking::new(|| during.into_iter().for_each(resize));
+            let why = upload(&taking, &made, 10_000, NO_WAIT).await.unwrap_err();
+            assert!(why.message.contains(says), "{case}: {why}");
+            assert_eq!((why.kind, why.transient), (EnsureErrorKind::BinaryUnavailable, false), "{case}");
+            assert_eq!(taking.parts.into_inner().unwrap().len(), parts, "{case}");
+            assert_eq!(taking.finished.into_inner(), 0, "{case}: never put in place");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A compressed copy spoilt on the hub, its size the same: refused as
+    /// not whole, then as one that will not unpack, then made again.
+    #[tokio::test]
+    async fn a_compressed_copy_spoilt_on_the_hub_is_made_again() {
+        if !tools_present(&["base64", "gzip", "sha256sum"]) {
+            eprintln!("skipped: this machine has no base64, gzip or sha256sum");
+            return;
+        }
+        let dir = scratch("spoilt-kept");
+        let (data, bin, home) = (dir.join("hub"), dir.join("pill-node-src"), dir.join("sandbox"));
+        let body = fake_node(&bin, true, 20_000);
+        let made = payload(&data, &bin, true).unwrap();
+        std::fs::write(&made.gz_path, vec![7u8; made.gz_len as usize]).unwrap();
+        let local = Local { home: home.clone(), path: None };
+        let guest = parse_probe("os=Linux\narch=x86_64\ngzip=1\nbase64=1\n").unwrap();
+        let why = upload(&local, &made, CHUNK_BYTES, NO_WAIT).await.unwrap_err();
+        assert!(why.message.contains("did not arrive whole"), "{why}");
+        let why = send(&local, &data, &bin, guest, NO_WAIT).await.unwrap_err();
+        assert!(why.message.contains("could not be unpacked"), "hashed again: {why}");
+        send(&local, &data, &bin, guest, NO_WAIT).await.unwrap();
+        assert_eq!(std::fs::read(home.join("bin/pill-node")).unwrap(), body);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1841,9 +2406,9 @@ mod tests {
         assert_eq!(std::fs::read(home.join("bin/pill-node")).unwrap(), body);
 
         // Cut short on the way (its size said is not what arrived): refused.
-        let (code, _, _) = local.run(STAGE_FIRST, &[], Some(base64_lines(&made.bytes[..1_000])), STEP_WITHIN).await.unwrap();
+        let (code, _, _) = local.run(STAGE_FIRST, &[], Some(base64_lines(&sent(&made)[..1_000])), STEP_WITHIN).await.unwrap();
         assert_eq!(code, Some(0));
-        let (code, _, err) = local.run(FINISH, &[&made.sha256, "raw", &made.bytes.len().to_string()], None, STEP_WITHIN).await.unwrap();
+        let (code, _, err) = local.run(FINISH, &[&made.sha256, "raw", &made.gz_len.to_string()], None, STEP_WITHIN).await.unwrap();
         assert_eq!(code, Some(3), "{err}");
         assert!(err.contains("1000 bytes of"), "{err}");
         assert!(!home.join("bin/.pill-node.stage").exists());
@@ -1851,8 +2416,7 @@ mod tests {
 
         // A cached compressed program that will not unpack: let go.
         let cached = dir.join("broken.gz");
-        std::fs::write(&cached, b"not gzip at all").unwrap();
-        let broken = Payload { bytes: b"not gzip at all".to_vec(), kind: "gz", sha256: hex(&Sha256::digest(b"not gzip at all")), cached: Some(cached.clone()) };
+        let broken = not_gzip(&cached, b"not gzip at all");
         let why = upload(&local, &broken, CHUNK_BYTES, NO_WAIT).await.unwrap_err();
         assert!(why.message.contains("could not be unpacked"), "{why}");
         assert_eq!(why.kind, EnsureErrorKind::Guest, "{why}");
@@ -1964,7 +2528,7 @@ mod tests {
         releases.on_mirror(format!("file://{}", mirror.display()));
         // A program of an older release for the same machine, let go.
         let old = bins_dir(&data).join("pill-node-0.2.0-redpill.3-linux-x86_64");
-        write_atomic(&old, &x86, 0o755).unwrap();
+        write_atomic(&old, 0o755, |file| file.write_all(&x86)).unwrap();
 
         // Many sandboxes at once: taken out once, each the right machine's.
         let (a, b, c) = tokio::join!(
@@ -2327,7 +2891,7 @@ mod tests {
         let bin = dir.join("pill-node-src");
         fake_node(&bin, true, 20_000);
         let made = payload(&data, &bin, true).unwrap();
-        let cached = made.cached.clone().unwrap();
+        let cached = made.gz_path.clone();
         assert!(cached.is_file());
 
         // The plugin's transient error on an exit of 4: the cache kept.
@@ -2351,9 +2915,9 @@ mod tests {
         // A part missing (3): its own.
         let home = dir.join("part-missing");
         let flaky = Flaky::new(&home, &[]);
-        let (code, _, err) = flaky.run(STAGE_PART, &["0"], Some(base64_lines(&made.bytes)), STEP_WITHIN).await.unwrap();
+        let (code, _, err) = flaky.run(STAGE_PART, &["0"], Some(base64_lines(&sent(&made))), STEP_WITHIN).await.unwrap();
         assert_eq!(code, Some(0), "{err}");
-        let size = made.bytes.len().to_string();
+        let size = made.gz_len.to_string();
         let (code, out, err) = flaky.run(FINISH, &[&made.sha256, "gz", &size, "2"], None, STEP_WITHIN).await.unwrap();
         assert_eq!(code, Some(3), "{err}");
         assert!(err.contains("part 2 of 2 is missing"), "{err}");
@@ -2363,8 +2927,7 @@ mod tests {
         // Would not unpack (4): its own, once, and the cache let go.
         let home = dir.join("no-unpack");
         let flaky = Flaky::new(&home, &[]);
-        let junk = b"not gzip at all".to_vec();
-        let broken = Payload { sha256: hex(&Sha256::digest(&junk)), bytes: junk, kind: "gz", cached: Some(cached.clone()) };
+        let broken = not_gzip(&cached, b"not gzip at all");
         let why = upload(&flaky, &broken, CHUNK_BYTES, NO_WAIT).await.unwrap_err();
         assert_eq!((why.kind, why.transient), (EnsureErrorKind::Guest, false), "{why}");
         assert_eq!(flaky.runs("finish"), 1);
@@ -2381,6 +2944,8 @@ mod tests {
         assert_eq!(flaky.runs("finish"), 1);
 
         // Not found (127): its own, once.
+        let made = payload(&data, &bin, true).unwrap();
+        assert!(cached.is_file(), "made again");
         let home = dir.join("bare");
         let bare = Local { home: home.clone(), path: Some(dir.join("nowhere")) };
         let why = upload(&bare, &made, CHUNK_BYTES, NO_WAIT).await.unwrap_err();
@@ -2529,7 +3094,7 @@ mod tests {
         let bin = dir.join("pill-node-src");
         let body = fake_node(&bin, true, 20_000);
         let made = payload(&data, &bin, true).unwrap();
-        let (size, count) = (made.bytes.len().to_string(), made.bytes.len().div_ceil(7_000).to_string());
+        let (size, count) = (made.gz_len.to_string(), made.gz_len.div_ceil(7_000).to_string());
         let args: [&str; 4] = [&made.sha256, made.kind, &size, &count];
 
         let home = dir.join("with-wc");
@@ -2576,14 +3141,14 @@ mod tests {
         let bin = dir.join("pill-node-src");
         fake_node(&bin, true, 20_000);
         let made = payload(&data, &bin, true).unwrap();
-        let size = made.bytes.len().to_string();
+        let size = made.gz_len.to_string();
         async fn stage(local: &Local, bytes: &[u8]) -> (Option<i32>, String, String) {
             local.run(STAGE_PART, &["0"], Some(base64_lines(bytes)), STEP_WITHIN).await.unwrap()
         }
 
         let home = dir.join("unforeseen");
         let local = Local { home: home.clone(), path: None };
-        assert_eq!(stage(&local, &made.bytes).await.0, Some(0));
+        assert_eq!(stage(&local, &sent(&made)).await.0, Some(0));
         std::fs::create_dir_all(home.join("bin/.pill-node.tmp/in-the-way")).unwrap();
         let (code, _, err) = local.run(FINISH, &[&made.sha256, "gz", &size, "1"], None, STEP_WITHIN).await.unwrap();
         assert!(code.is_some_and(|c| c != 0 && !(3..=5).contains(&c)), "{code:?}: {err}");
@@ -2600,7 +3165,7 @@ mod tests {
             set_mode(&gzip, 0o755).unwrap();
             let home = dir.join("cut");
             let cut = Local { home: home.clone(), path: Some(tools) };
-            assert_eq!(stage(&cut, &made.bytes).await.0, Some(0));
+            assert_eq!(stage(&cut, &sent(&made)).await.0, Some(0));
             let (code, _, err) = cut.run(FINISH, &[&made.sha256, "gz", &size, "1"], None, STEP_WITHIN).await.unwrap();
             assert_eq!(code, None, "ended by its signal: {err}");
             assert!(home.join("bin/.pill-node.parts/0").is_file(), "its parts kept for a try again");
@@ -2993,7 +3558,7 @@ mod tests {
             let home = case.join("sandbox");
             let local = Local { home: home.clone(), path: Some(tools) };
             let made = payload(&data, &bin, gzip).unwrap();
-            let count = made.bytes.len().div_ceil(7_000);
+            let count = made.gz_len.div_ceil(7_000);
             upload(&local, &made, 7_000, NO_WAIT).await.unwrap_or_else(|why| panic!("sha {sha}, gzip {gzip}: {why}"));
             assert_eq!(std::fs::read(home.join("bin/pill-node")).unwrap(), body);
             let read = std::fs::read_to_string(&log).unwrap();
@@ -3007,11 +3572,11 @@ mod tests {
             if gzip {
                 continue;
             }
-            for (n, chunk) in made.bytes.chunks(7_000).enumerate() {
+            for (n, chunk) in sent(&made).chunks(7_000).enumerate() {
                 let (code, _, err) = local.run(STAGE_PART, &[&n.to_string()], Some(base64_lines(chunk)), STEP_WITHIN).await.unwrap();
                 assert_eq!(code, Some(0), "{err}");
             }
-            let (want, size) = if sha { ("0".repeat(64), made.bytes.len().to_string()) } else { (made.sha256.clone(), "7".to_owned()) };
+            let (want, size) = if sha { ("0".repeat(64), made.gz_len.to_string()) } else { (made.sha256.clone(), "7".to_owned()) };
             let (code, _, err) = local.run(FINISH, &[&want, "raw", &size, &count.to_string()], None, STEP_WITHIN).await.unwrap();
             assert_eq!(code, Some(3), "sha {sha}: {err}");
             assert!(err.contains("did not arrive whole") && err.contains(if sha { "SHA-256 differs" } else { "bytes of 7" }), "{err}");
@@ -3055,7 +3620,8 @@ mod tests {
                     let home = case.join("sandbox");
                     let local = Local { home: home.clone(), path: Some(tools.clone()) };
                     let made = payload(&data, &bin, gzip).unwrap();
-                    let chunks: Vec<&[u8]> = made.bytes.chunks(7_000).collect();
+                    let bytes = sent(&made);
+                    let chunks: Vec<&[u8]> = bytes.chunks(7_000).collect();
                     for (i, chunk) in chunks.iter().enumerate() {
                         let (code, _, err) = local.run(STAGE_PART, &[&i.to_string()], Some(base64_lines(chunk)), STEP_WITHIN).await.unwrap();
                         assert_eq!(code, Some(0), "{err}");
@@ -3066,7 +3632,7 @@ mod tests {
                             .arg("-c")
                             .arg(FINISH)
                             .arg("pill")
-                            .args([made.sha256.as_str(), made.kind, &made.bytes.len().to_string(), &chunks.len().to_string()])
+                            .args([made.sha256.as_str(), made.kind, &made.gz_len.to_string(), &chunks.len().to_string()])
                             .env("PATH", &tools)
                             .env("PILL_SANDBOX_HOME", &home)
                             .env("PILL_SANDBOX_NO_LINK", "1")

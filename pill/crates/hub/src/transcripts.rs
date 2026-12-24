@@ -38,7 +38,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use pill_proto::transcript::{ActionCategory, EntryBody, MessageFile, MessageFrom, Progress};
@@ -1332,7 +1332,7 @@ struct Inner {
     /// How many more pieces may wait to be written. Only pieces wait for
     /// room: what the hub itself has to say is never held up behind them.
     room: Arc<Semaphore>,
-    readers: Mutex<Vec<Connection>>,
+    readers: Readers,
     /// Until when (ms) a piece of a thread the hub holds nothing of makes
     /// it its node's even out of order ([`Transcripts::restored`]): 0, the
     /// hub was not put back to an earlier copy, and such a piece is a gap
@@ -2264,6 +2264,87 @@ pub const WAL_SIZE_LIMIT: i64 = 64 * 1024 * 1024;
 /// The most readers kept open between reads ([`Transcripts::with_reader`]).
 pub const READERS_KEPT: usize = 8;
 
+/// The most readers open at once, reading or kept: a read past them waits
+/// for one to end. Each holds up to [`READER_CACHE_KIB`] and its files, so
+/// a burst of reads never opens one more apiece.
+pub const READERS_MAX: usize = 16;
+
+/// The store's readers ([`Transcripts::with_reader`]).
+#[derive(Default)]
+struct Readers {
+    pool: Mutex<ReaderPool>,
+    /// Told once each time a reader is given back or closed.
+    freed: Condvar,
+}
+
+#[derive(Default)]
+struct ReaderPool {
+    /// Open and not reading: [`READERS_KEPT`] at most.
+    idle: Vec<Connection>,
+    /// How many are reading (or being opened to): with `idle`,
+    /// [`READERS_MAX`] at most.
+    active: usize,
+}
+
+impl Readers {
+    fn pool(&self) -> std::sync::MutexGuard<'_, ReaderPool> {
+        self.pool.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Reads with a kept reader, else one `open` opens, waiting while
+    /// [`READERS_MAX`] are open. Its place is given back however the read
+    /// ends, a panic too.
+    fn with<T>(&self, open: impl FnOnce() -> Result<Connection, String>, read: impl FnOnce(&Connection) -> Result<T, String>) -> Result<T, String> {
+        let mut reader = {
+            let mut pool = self.freed.wait_while(self.pool(), |pool| pool.idle.is_empty() && pool.active >= READERS_MAX).unwrap_or_else(std::sync::PoisonError::into_inner);
+            pool.active += 1;
+            Reader { readers: self, conn: pool.idle.pop(), whole: false }
+        };
+        let conn = match reader.conn.take() {
+            Some(conn) => conn,
+            None => open()?,
+        };
+        let result = read(reader.conn.insert(conn));
+        reader.whole = true;
+        result
+    }
+}
+
+/// A reader's place while it reads, given back when dropped.
+struct Reader<'a> {
+    readers: &'a Readers,
+    conn: Option<Connection>,
+    /// The read ended, well or not, without a panic.
+    whole: bool,
+}
+
+impl Drop for Reader<'_> {
+    fn drop(&mut self) {
+        // One a panic went through, or left inside a transaction (it would
+        // read that old snapshot on and hold the log from being folded
+        // back), is closed rather than kept.
+        let whole = self.whole;
+        let conn = self.conn.take().filter(|conn| whole && conn.is_autocommit());
+        let mut pool = self.readers.pool();
+        let over = match conn {
+            Some(conn) if pool.idle.len() < READERS_KEPT => {
+                pool.idle.push(conn);
+                None
+            }
+            over => over,
+        };
+        if over.is_some() {
+            // Closed before its place is another's, and not under the lock.
+            drop(pool);
+            drop(over);
+            pool = self.readers.pool();
+        }
+        pool.active -= 1;
+        drop(pool);
+        self.readers.freed.notify_one();
+    }
+}
+
 /// Each reader's page cache, in KiB as `PRAGMA cache_size` takes it
 /// negative: 4 MiB. A read walks one thread's pieces once, in order, so
 /// what a reader keeps is seldom read again by it; kept readers sit idle
@@ -2658,7 +2739,7 @@ impl Transcripts {
                 let _ = tx.send(Write::Forget(thread));
             }
         }
-        Ok(Transcripts { inner: Arc::new(Inner { path: path.to_path_buf(), shared, tx, room, readers: Mutex::new(Vec::new()), reclaim_until: AtomicI64::new(0), restore: Mutex::new(None) }) })
+        Ok(Transcripts { inner: Arc::new(Inner { path: path.to_path_buf(), shared, tx, room, readers: Readers::default(), reclaim_until: AtomicI64::new(0), restore: Mutex::new(None) }) })
     }
 
     /// The hub's watchdog put its databases back to the copy made before an
@@ -3597,18 +3678,13 @@ impl Transcripts {
         }
     }
 
+    /// Reads the store with one of its readers ([`Readers`]), waiting while
+    /// [`READERS_MAX`] are open. `read` never calls this again, itself or
+    /// through another of the store's reads: each reader held would wait
+    /// for one more, and enough of them at once would wait for ever. What
+    /// `read` is given is all it needs: every read inside one takes `conn`.
     fn with_reader<T>(&self, read: impl FnOnce(&Connection) -> Result<T, String>) -> Result<T, String> {
-        let kept = self.inner.readers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).pop();
-        let conn = match kept {
-            Some(conn) => conn,
-            None => open_for_reading(&self.inner.path)?,
-        };
-        let result = read(&conn);
-        let mut readers = self.inner.readers.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if readers.len() < READERS_KEPT {
-            readers.push(conn);
-        }
-        result
+        self.inner.readers.with(|| open_for_reading(&self.inner.path), read)
     }
 
     /// Which of `among` any transcript names, in a piece or in what an
@@ -9299,6 +9375,110 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// Reads at once past [`READERS_MAX`] wait for one to end, and every
+    /// one is had; only [`READERS_KEPT`] readers stay open after.
+    #[test]
+    fn readers_open_at_once_are_bounded_and_the_rest_wait() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize};
+        let readers = Readers::default();
+        let (opened, reading, most, go) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicBool::new(false));
+        let open = || {
+            opened.fetch_add(1, Ordering::SeqCst);
+            Connection::open_in_memory().map_err(|err| err.to_string())
+        };
+        let until = |what: &str, done: &dyn Fn() -> bool| {
+            let end = Instant::now() + Duration::from_secs(20);
+            while !done() {
+                assert!(Instant::now() < end, "{what}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        std::thread::scope(|scope| {
+            let all: Vec<_> = (0..READERS_MAX * 3)
+                .map(|n| {
+                    let (readers, reading, most, go, open) = (&readers, &reading, &most, &go, &open);
+                    scope.spawn(move || {
+                        readers.with(open, |conn| {
+                            most.fetch_max(reading.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                            while !go.load(Ordering::SeqCst) {
+                                std::thread::sleep(Duration::from_millis(1));
+                            }
+                            let got = conn.query_row("SELECT ?1", [n as i64], |row| row.get::<_, i64>(0)).map_err(|err| err.to_string());
+                            reading.fetch_sub(1, Ordering::SeqCst);
+                            got
+                        })
+                    })
+                })
+                .collect();
+            until("every place taken", &|| reading.load(Ordering::SeqCst) == READERS_MAX);
+            // Time for one more to come in, were it let.
+            std::thread::sleep(Duration::from_millis(50));
+            assert_eq!((reading.load(Ordering::SeqCst), opened.load(Ordering::SeqCst)), (READERS_MAX, READERS_MAX), "the rest wait, and open none");
+            go.store(true, Ordering::SeqCst);
+            for (n, one) in all.into_iter().enumerate() {
+                assert_eq!(one.join().unwrap(), Ok(n as i64));
+            }
+        });
+        assert_eq!(most.load(Ordering::SeqCst), READERS_MAX);
+        let pool = readers.pool();
+        assert_eq!(pool.active, 0);
+        assert!((1..=READERS_KEPT).contains(&pool.idle.len()), "{} kept", pool.idle.len());
+    }
+
+    /// A read's place is given back however it ends: an error (its reader
+    /// kept), one that could not be opened, one left in a transaction and
+    /// a panic (its reader closed), more times than there are places.
+    #[test]
+    fn a_readers_place_is_given_back_after_an_error_or_a_panic() {
+        let readers = Readers::default();
+        let open = || Connection::open_in_memory().map_err(|err| err.to_string());
+        let state = || {
+            let pool = readers.pool();
+            (pool.active, pool.idle.len())
+        };
+        for _ in 0..READERS_MAX + 1 {
+            assert_eq!(readers.with(open, |_| Err::<(), _>("no such row".to_owned())), Err("no such row".to_owned()));
+            assert_eq!(state(), (0, 1), "a reader is kept after an error");
+        }
+        for _ in 0..READERS_MAX + 1 {
+            let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| readers.with(open, |_| -> Result<(), String> { std::panic::resume_unwind(Box::new("a read's")) })));
+            assert!(panicked.is_err());
+            assert_eq!(state(), (0, 0), "never kept after a panic");
+        }
+        for _ in 0..READERS_MAX + 1 {
+            assert_eq!(readers.with(|| Err("no such file".to_owned()), |_| Ok(())), Err("no such file".to_owned()));
+            readers.with(open, |conn| conn.execute_batch("BEGIN").map_err(|err| err.to_string())).unwrap();
+            assert_eq!(state(), (0, 0), "never kept inside a transaction");
+        }
+
+        // One that waits is let in by a panic.
+        let hold = std::sync::Barrier::new(READERS_MAX + 1);
+        std::thread::scope(|scope| {
+            let held: Vec<_> = (0..READERS_MAX)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            readers.with(open, |_| -> Result<(), String> {
+                                hold.wait();
+                                hold.wait();
+                                std::panic::resume_unwind(Box::new("a read's"))
+                            })
+                        }));
+                    })
+                })
+                .collect();
+            hold.wait();
+            assert_eq!(state(), (READERS_MAX, 0));
+            let waiting = scope.spawn(|| readers.with(open, |conn| conn.query_row("SELECT 7", [], |row| row.get::<_, i64>(0)).map_err(|err| err.to_string())));
+            std::thread::sleep(Duration::from_millis(20));
+            assert!(!waiting.is_finished());
+            hold.wait();
+            assert_eq!(waiting.join().unwrap(), Ok(7));
+            held.into_iter().for_each(|one| one.join().unwrap());
+        });
+        assert_eq!(state(), (0, 1));
     }
 
     /// The store's connections keep bounded page caches and log: the
