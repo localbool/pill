@@ -634,14 +634,24 @@ test("a retired integration's name is its id's words, but for one kept as it wro
   assert.deepEqual(["papis", "dev.pill.papis", "docusign", "actual-budget", "dev.pill.actual-budget", "microsoft-365", "acme_crm"].map(C.retiredName), ["papis", "papis", "Docusign", "Actual Budget", "Actual Budget", "Microsoft 365", "Acme Crm"]);
 });
 
-test("where a retired connection's sign-ins are: a machine is said only where a profile names it, and a sign-in that may stay behind is only ever a maybe", () => {
+/** Area with the parts of Detail it reads given for real. */
+const areaWithDetail = async () => {
+  const Access = await loadTsx("settings/integrations/AccessSheet", { "./catalog": C, "../../ui": { str } });
+  const Detail = await loadTsx("settings/integrations/Detail", { "./catalog": C, "../../ui": { str }, "./AccessSheet": Access });
+  return loadTsx("settings/integrations/Area", { "./catalog": C, "../../ui": { str }, "./AccessSheet": Access, "./Detail": Detail });
+};
+/** The places a routine is live in: home, and one project that is not archived. */
+const LIVE_IN = [{ place: { kind: "home" }, key: "home", name: "Personal & Home" }, { place: { kind: "project", project: "prj_a" }, key: "prj_a", name: "Atlas" }];
+
+test("where a retired connection's sign-ins are: a machine is said only where a profile names it, and a sign-in that may stay behind is only ever a maybe", async () => {
+  const Area = await areaWithDetail();
   const on = (id, name, over = {}) => ({ id, name, os: "Linux", connected: true, hub: false, sandboxes: false, screen: true, ...over });
   const machines = [on("nod_a", "Studio server"), on("nod_b", "Home server", { connected: false }), on("nod_c", "Attic", { connected: false, heard: false })];
   const profile = (name, node_id) => ({ id: `p_${name}`, integration_id: "docusign", name, slug: name.toLowerCase(), ...(node_id ? { node_id } : {}) });
   /** The row's machine, the confirm's lead and what the toast adds. */
   const says = (default_node_id, profiles, loaded = true) => {
     const k = { id: "k1", integration_id: "docusign", ...(default_node_id ? { default_node_id } : {}) };
-    return [AREA.removedRow(k, profiles, machines).on, C.removedLead(profiles, machines), C.removedLeft(C.removedHosts(k, profiles).maybe, machines, loaded)];
+    return [AREA.removedRow(k, profiles, machines).on, Area.leavingLead(k, profiles, machines), C.removedLeft(C.removedHosts(k, profiles).maybe, machines, loaded)];
   };
   // Hosted, as setup writes it: a default machine, no tier, no machine on the profile. Pill kept that sign-in, or the
   // machine did; nothing says which, so no machine is named until one that may keep it cannot be reached.
@@ -666,25 +676,31 @@ test("where a retired connection's sign-ins are: a machine is said only where a 
 });
 
 test("what stops with a retired integration is found by its ids, never its name: a routine it wakes is in the confirm", async () => {
-  const Access = await loadTsx("settings/integrations/AccessSheet", { "./catalog": C, "../../ui": { str } });
-  const Detail = await loadTsx("settings/integrations/Detail", { "./catalog": C, "../../ui": { str }, "./AccessSheet": Access });
-  const Area = await loadTsx("settings/integrations/Area", { "./catalog": C, "../../ui": { str }, "./AccessSheet": Access, "./Detail": Detail });
-  const routine = (name, integration_id, trigger_id) => ({ id: name, name, when: { kind: "integration_trigger", integration_id, profile_id: "work", trigger_id }, scope: { kind: "workspace" } });
+  const Area = await areaWithDetail();
+  const routine = (name, integration_id, trigger_id) => ({ id: name, name, state: "on", when: { kind: "integration_trigger", integration_id, profile_id: "work", trigger_id }, scope: { kind: "workspace" } });
   const routines = [
     routine("File signed contracts", "docusign", "envelope.completed"),
     routine("Balance the budget", "dev.pill.actual-budget", "sync.finished"),
     routine("Review PRs", "github", "prs.opened"),
     routine("Triage new issues", "linear", "issues.created"),
     // The form no hub takes (`integration.<id>.<trigger>` is no event the record keeps): nothing it could set off.
-    { id: "old", name: "Never made", when: { kind: "on", event: "integration.docusign.envelope.completed" }, scope: { kind: "workspace" } },
+    { id: "old", name: "Never made", state: "on", when: { kind: "on", event: "integration.docusign.envelope.completed" }, scope: { kind: "workspace" } },
+    // Off: it stops nothing.
+    { ...routine("Off already", "docusign", "envelope.completed"), state: "off" },
   ];
-  const stops = (integration_id) => Area.removedStops({ id: "k", integration_id }, [], [], [], routines).find((g) => g.name === "Routines").items;
+  const stops = (integration_id) => Area.removedStops({ id: "k", integration_id }, [], LIVE_IN, [], routines).find((g) => g.name === "Routines").items;
   assert.deepEqual(stops("docusign"), ["File signed contracts"]);
   assert.deepEqual(stops("dev.pill.docusign"), ["File signed contracts"]);
   assert.deepEqual(stops("dev.pill.actual-budget"), ["Balance the budget"]);
   assert.deepEqual(stops("actual-budget"), ["Balance the budget"], "either id names it");
   // One held back is asked about by the same confirm.
   assert.deepEqual([stops("linear"), stops("dev.pill.linear")], [["Triage new issues"], ["Triage new issues"]]);
+  // What becomes of each kind is said, so a routine is never read as deleted.
+  const all = [{ place: LIVE_IN[1].place, integration_id: "docusign", all_profiles: true }];
+  assert.deepEqual(Area.removedStops({ id: "k", integration_id: "docusign" }, [], LIVE_IN, all, routines), [
+    { name: "Places", items: ["Atlas"], note: "Access removed" },
+    { name: "Routines", items: ["File signed contracts"], note: "Won't run" },
+  ]);
   assert.match(area, /groups: removedStops\(k, ps, places\(\), rows\.policies\(\), props\.routines\)/);
 });
 
@@ -705,12 +721,12 @@ test("a connection made before its built-in was held back is listed Unlisted, by
   assert.deepEqual(C.removedOf(conns, C.shippedIds(BUNDLED_MANIFESTS)).map((k) => k.id), ["k4"]);
 
   const profiles = [{ id: "p1", integration_id: "linear", name: "Work", slug: "work", auth_state: "expired" }, { id: "p2", integration_id: "github", name: "Home", slug: "home", auth_state: "ok" }];
-  const routine = (id, trigger_id) => ({ id, name: id, when: { kind: "integration_trigger", integration_id: "linear", profile_id: "work", trigger_id }, scope: { kind: "workspace" } });
+  const routine = (id, trigger_id, state = "on") => ({ id, name: id, state, when: { kind: "integration_trigger", integration_id: "linear", profile_id: "work", trigger_id }, scope: { kind: "workspace" } });
   const [linear, gsc] = C.unlistedOf(conns);
   const state = { word: "Unlisted", fault: false, why: "", notYet: true };
   // It still runs, so where it does is said; no page, whatever its sign-in's state no fault.
-  assert.deepEqual(AREA.unlistedRow(linear, profiles, studio, [routine("r1", "issues.created"), routine("r2", "issues.created")]), { key: "gone:k2", name: "Linear", icon: { id: "linear" }, profiles: "Work", on: "Mac Studio", triggers: linear.e.triggers[0].name, state, path: [], removed: conns[1] });
-  assert.deepEqual([C.settingsPathOf(linear.e), AREA.unlistedRow(gsc, profiles, studio, []).name], [[], "Google Search Console"]);
+  assert.deepEqual(AREA.unlistedRow(linear, profiles, studio, [routine("r1", "issues.created"), routine("r2", "issues.created")], LIVE_IN), { key: "gone:k2", name: "Linear", icon: { id: "linear" }, profiles: "Work", on: "Mac Studio", triggers: linear.e.triggers[0].name, state, path: [], removed: conns[1] });
+  assert.deepEqual([C.settingsPathOf(linear.e), AREA.unlistedRow(gsc, profiles, studio, [], LIVE_IN).name], [[], "Google Search Console"]);
   // Listed, never counted as connected, and nothing that waits.
   assert.deepEqual(IR.integrationsWaiting([], [], [...builtIns(true).filter(C.readyHealth), state]), { waits: 0, says: "1 of 2 connected" });
   assert.match(area, /\.\.\.unlistedOf\(r\.connections\(\)\)\.map\(\(\) => UNLISTED\)/);
@@ -718,16 +734,51 @@ test("a connection made before its built-in was held back is listed Unlisted, by
   assert.equal((area.match(/<IntegrationIcon id=\{(?:r\(\)|props\.row)\.icon\.id\}/g) ?? []).length, 4);
   // Its confirm asks by the same name, and says neither that it is retired nor that it left the catalog.
   assert.deepEqual(["linear", "dev.pill.google-search-console", "docusign", "papis"].map(C.pagelessName), ["Linear", "Google Search Console", "Docusign", "papis"]);
-  assert.match(area, /name: pagelessName\(k\.integration_id\), lead: removedLead\(ps, machines\(\)\)/);
-  assert.equal(C.removedLead([profiles[0]], studio), "The Work sign-in is removed.");
+  assert.match(area, /name: pagelessName\(k\.integration_id\), lead: leavingLead\(k, ps, machines\(\)\)/);
+  assert.equal(AREA.unlistedRow(linear, profiles, studio, [routine("r1", "issues.created", "off")], LIVE_IN).triggers, "", "an Off routine uses no trigger");
+});
+
+test("an Unlisted connection's confirm names the machine its row does; a retired one's still never says its default", async () => {
+  const Area = await areaWithDetail();
+  const machines = [...studio, { ...studio[0], id: "nod_b", name: "Home server" }];
+  const sign = (integration_id, name, node_id) => ({ id: `p_${name}`, integration_id, name, slug: name.toLowerCase(), ...(node_id ? { node_id } : {}) });
+  const lead = (integration_id, default_node_id, ...ps) => Area.leavingLead({ id: "k", integration_id, ...(default_node_id ? { default_node_id } : {}) }, ps, machines);
+  // Its profile names no machine: the connection's default is where its sign-in is, as its row says.
+  assert.equal(lead("linear", "nod_a", sign("linear", "Work")), "The Work sign-in is removed from Mac Studio.");
+  assert.equal(lead("dev.pill.linear", "nod_a", sign("dev.pill.linear", "Work")), "The Work sign-in is removed from Mac Studio.");
+  // Several on one machine; one that is gone, or none, is not named.
+  assert.equal(lead("linear", "nod_a", sign("linear", "Work"), sign("linear", "Home")), "The Work and Home sign-ins are removed from Mac Studio.");
+  assert.equal(lead("linear", "nod_x", sign("linear", "Work")), "The Work sign-in is removed.");
+  assert.equal(lead("linear", "", sign("linear", "Work")), "The Work sign-in is removed.");
+  assert.equal(lead("linear", "nod_a"), "", "nothing was signed in");
+  // Retired: only what its lone profile names.
+  assert.equal(lead("docusign", "nod_a", sign("docusign", "Legal")), "The Legal sign-in is removed.");
+  assert.equal(lead("docusign", "nod_a", sign("docusign", "Legal", "nod_b")), "The Legal sign-in is removed from Home server.");
+  assert.equal(lead("docusign", "nod_a", sign("docusign", "Legal", "nod_b"), sign("docusign", "Tax", "nod_b")), "The Legal and Tax sign-ins are removed.");
+  // Every held-back built-in runs on a machine: none is a vendor's own server.
+  for (const id of C.HIDDEN_CATALOG_IDS) assert.notEqual(C.namedEntry(CAT, id).tier, "remote", id);
+});
+
+test("a routine counts only while its trigger is watched: on, and in a place that is not archived", () => {
+  const github = C.entryOf(CAT, "github");
+  const r = (state, scope) => ({ state, scope, when: { kind: "integration_trigger", integration_id: "github", profile_id: "work", trigger_id: "prs.opened" } });
+  const project = (id) => ({ kind: "project", project: id });
+  const used = (...rs) => AREA.triggersUsed(rs, github, LIVE_IN);
+  assert.deepEqual([used(r("on", { kind: "workspace" })), used(r("on", project("prj_a")))], [["prs.opened"], ["prs.opened"]]);
+  for (const state of ["off", "test", "proposed", undefined]) assert.deepEqual(used(r(state, project("prj_a"))), [], String(state));
+  // `usePlaces` lists no archived project, nor one that is gone.
+  assert.deepEqual(used(r("on", project("prj_archived"))), []);
+  assert.match(source("settings/integrations/AccessSheet.tsx"), /\.filter\(\(p\) => !p\.archived && str\(p\.state\) !== "archived" && str\(p\.id\)\)/);
+  assert.match(area, /triggersUsed\(routines\(\), e, places\(\)\)/);
+  assert.match(area, /unlistedRow\(x, r\.profiles\(\), m, routines\(\), places\(\)\)/);
 });
 
 test("the triggers a connection's routines use, each once, by either id", () => {
   const github = C.entryOf(CAT, "github");
-  const on = (integration_id, trigger_id) => ({ when: { kind: "integration_trigger", integration_id, profile_id: "work", trigger_id } });
-  assert.deepEqual(AREA.triggersUsed([on("github", "prs.opened"), on("dev.pill.github", "issues.created"), on("github", "prs.opened"), on("gitlab", "prs.opened")], github), ["prs.opened", "issues.created"]);
+  const on = (integration_id, trigger_id) => ({ state: "on", scope: { kind: "workspace" }, when: { kind: "integration_trigger", integration_id, profile_id: "work", trigger_id } });
+  assert.deepEqual(AREA.triggersUsed([on("github", "prs.opened"), on("dev.pill.github", "issues.created"), on("github", "prs.opened"), on("gitlab", "prs.opened")], github, LIVE_IN), ["prs.opened", "issues.created"]);
   // Two routines on one trigger are one trigger, said by its name.
-  assert.equal(C.triggersSay(github, AREA.triggersUsed([on("github", "prs.opened"), on("github", "prs.opened")], github)), "Pull request opened");
+  assert.equal(C.triggersSay(github, AREA.triggersUsed([on("github", "prs.opened"), on("github", "prs.opened")], github, LIVE_IN)), "Pull request opened");
   // Nothing else is one: another kind, a row with no `when`, one half read.
   for (const r of [{}, { when: null }, { when: { kind: "every", interval: 1 } }, { when: { kind: "on", event: "integration.github.prs.opened" } }, { when: { kind: "integration_trigger", integration_id: "github" } }]) assert.equal(C.triggerIn(r, github), undefined, JSON.stringify(r));
   // A plugin goes by its whole id.

@@ -28,13 +28,15 @@ import { hasFeature } from "../../features";
 import { countdown } from "../../asks/spendApproval";
 import { LChoice, LSwitch } from "../Form";
 import type { LOption } from "../Form";
+import { stopLine } from "../Overlay";
+import type { Stop } from "../Overlay";
 import { LActs, LDanger, LEmpty, LPage, LRow, LRows, LSection } from "../DetailParts";
 import type { GoTo } from "../areaPage";
 import { gitLabel, gitRows } from "../Git";
 import { plainWords } from "../../shell/refusals";
 import { browserIdOf, browserOnline, connectionOf, disconnectAll, hostBlocked, hostConnected, integrationRows, lastTested, leftSays, nodeCapabilities, noteTested, pairPoll, pairStep, profilesOf, sandboxesIntegrations, secretLeaseLock, setAutoReauth, testProfiles, triggerRuntime, updateConnection, useCatalog, useMachines, useRules } from "./api";
 import type { HostBlocked } from "./api";
-import { AUTH_STATE_WORD, EACH_MACHINE as EACH, VAULT_LOCKED, VAULT_OPEN, isGitForge, isLeaseVault, vaultAtRest, accessSays, authStateOf, authTone, autoReauthEligible, autoReauthState, cap, checkedAt, checkedSays, count, eachMachine, eligible, entryOf, failingProfile, health, healthError, healthErrorDetails, howSays, hubIn, hubName, levelWord, licenseSays, machineIn, machineName, needs, policyFor, profileMachine, profilesSay, said, serverHost, signsInWith, triggerIn, vaultOpenUntil, vendorOf, versionSays } from "./catalog";
+import { AUTH_STATE_WORD, EACH_MACHINE as EACH, VAULT_LOCKED, VAULT_OPEN, isGitForge, isLeaseVault, vaultAtRest, accessSays, authStateOf, authTone, autoReauthEligible, autoReauthState, cap, checkedAt, checkedSays, count, eachMachine, eligible, entryOf, failingProfile, health, healthError, healthErrorDetails, howSays, hubIn, hubName, levelWord, licenseSays, liveRoutine, machineIn, machineName, needs, policyFor, profileMachine, profilesSay, routinePlace, said, serverHost, signsInWith, triggerIn, vaultOpenUntil, vendorOf, versionSays } from "./catalog";
 import type { ConnectionRow, Entry, Health, Machine, ProfileRow, Trigger } from "./types";
 import { openSetup } from "./launch";
 import { Apart, ErrorDetailsRow, IntegrationIcon, ToolSays } from "./parts";
@@ -277,8 +279,20 @@ export { signsInWith };
 
 // ------------------------------------------------------------------ parts shared with a profile's and a plugin's page
 
-/** What stops when something goes: one row for each kind, the names under it, how many at its end. */
-export function StopsRows(props: { groups: ReadonlyArray<{ name: string; items: readonly string[] }> }): JSX.Element {
+/** One kind of what stops, each by name; `note`: what becomes of them ("Won't run"). */
+export type StopGroup = Stop & { items: string[] };
+
+/** The places that lose it and the routines that stop with it, as every confirm here says them. */
+export const stopsWith = (places: string[], routines: string[]): StopGroup[] => [
+  { name: "Places", items: places, note: "Access removed" },
+  { name: "Routines", items: routines, note: "Won't run" },
+];
+
+/** The names of the routines `wakesOf` found. */
+export const wokenNames = (wakes: ReadonlyArray<{ routine: Row }>): string[] => wakes.map((w) => str(w.routine.name)).filter(Boolean);
+
+/** What stops when something goes: one row for each kind, what becomes of them and their names under it, how many at its end. */
+export function StopsRows(props: { groups: readonly StopGroup[] }): JSX.Element {
   const shown = () => props.groups.filter((g) => g.items.length);
   return (
     <Show when={shown().length} fallback={<p class="us-none">Nothing uses it now.</p>}>
@@ -289,7 +303,7 @@ export function StopsRows(props: { groups: ReadonlyArray<{ name: string; items: 
               <div class="us-row">
                 <span class="us-row-t">
                   <span class="us-row-n">{g.name}</span>
-                  <span class="us-row-s">{said(g.items)}</span>
+                  <span class="us-row-s">{stopLine(g)}</span>
                 </span>
                 <span class="us-row-e">
                   <span class="us-row-v num">{String(g.items.length)}</span>
@@ -303,22 +317,19 @@ export function StopsRows(props: { groups: ReadonlyArray<{ name: string; items: 
   );
 }
 
-const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
-
-/** The routines one of its triggers wakes (`triggerIn`), each with that trigger and its place. */
-export function wakesOf(routines: readonly Row[], e: Pick<Entry, "id" | "manifestId" | "triggers">): Array<{ routine: Row; trigger: Trigger | undefined; place: string }> {
+/** The live routines (`liveRoutine`, in `places`) one of its triggers wakes (`triggerIn`), each with that trigger and its place. */
+export function wakesOf(routines: readonly Row[], e: Pick<Entry, "id" | "manifestId" | "triggers">, places: ReadonlyArray<Pick<PlaceRef, "key">>): Array<{ routine: Row; trigger: Trigger | undefined; place: string }> {
   return routines.flatMap((r) => {
     const id = triggerIn(r, e);
-    if (id === undefined) return [];
-    const scope = obj(r.scope);
-    return [{ routine: r, trigger: e.triggers.find((t) => t.id === id), place: scope.kind === "project" ? str(scope.project) : "home" }];
+    return id === undefined || !liveRoutine(r, places) ? [] : [{ routine: r, trigger: e.triggers.find((t) => t.id === id), place: routinePlace(r) }];
   });
 }
 
 /** The routines that read one integration, kept current. */
 export function useWakes(e: () => Pick<Entry, "id" | "manifestId" | "triggers">) {
   const routines = useRows("routine", () => ({ kind: "routine", order: [{ field: "name" }] }));
-  return createMemo(() => wakesOf(routines(), e()));
+  const places = usePlaces();
+  return createMemo(() => wakesOf(routines(), e(), places()));
 }
 
 /** A section of rows of a plain fact each: "What runs". */
@@ -580,7 +591,7 @@ function Connected(props: { entry: Entry; k: ConnectionRow; go: GoTo }): JSX.Ele
         </LSection>
       </Show>
       <WhatRuns entry={e()} go={props.go} />
-      <Leave entry={e()} k={props.k} profiles={profiles()} along={along()} wakes={wakes().map((w) => str(w.routine.name)).filter(Boolean)} go={props.go} />
+      <Leave entry={e()} k={props.k} profiles={profiles()} along={along()} wakes={wokenNames(wakes())} go={props.go} />
       <Show when={place()}>
         {(pl) => <AccessSheet open={placeOpen()} onClose={() => setPlaceOpen(false)} integration={e().id} name={e().name} levels={e().levels} profiles={profiles()} place={pl()} />}
       </Show>
@@ -1067,8 +1078,7 @@ function Leave(props: { entry: Entry; k: ConnectionRow; profiles: readonly Profi
   const says = () => leaveSays(props.entry, props.profiles.length, host());
   const groups = () => [
     { name: "Integrations", items: props.along.map((x) => x.name) },
-    { name: "Places", items: placesUsing(places(), rows.policies(), props.entry.id, props.profiles).map((pl) => pl.name) },
-    { name: "Routines", items: [...props.wakes] },
+    ...stopsWith(placesUsing(places(), rows.policies(), props.entry.id, props.profiles).map((pl) => pl.name), [...props.wakes]),
   ];
   const go = async () => {
     const signed = props.profiles.length > 0;

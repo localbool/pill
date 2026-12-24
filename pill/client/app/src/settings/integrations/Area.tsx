@@ -24,8 +24,9 @@ import type { GoTo } from "../areaPage";
 import { placesUsing, usePlaces } from "./AccessSheet";
 import type { PlaceRef } from "./AccessSheet";
 import { browserOnline, disconnect, integrationRows, useCatalog, useListsPlugins, useMachines, usePlugins, useShipped } from "./api";
-import { CATEGORIES, FIRST_CATEGORY, REMOVED, UNLISTED, cap, catalogId, categoryOf, count, entryOf, findableEntry, findablePlugin, findableRemoved, health, inCategory, machineName, pagelessName, pluginHealth, profilesSay, removedHosts, removedLead, removedLeft, removedOf, resultsSay, retiredName, runsOn, said, search, triggerIn, triggersSay, unlistedOf } from "./catalog";
-import { StopsRows, wakesOf } from "./Detail";
+import { CATEGORIES, FIRST_CATEGORY, REMOVED, UNLISTED, cap, catalogId, categoryOf, count, entryOf, findableEntry, findablePlugin, findableRemoved, health, inCategory, liveRoutine, machineName, pagelessName, pluginHealth, profilesSay, removedHosts, removedLead, removedLeft, removedOf, resultsSay, retiredName, runsOn, said, search, triggerIn, triggersSay, unlistedOf } from "./catalog";
+import { StopsRows, hostsOf, stopsWith, wakesOf, wokenNames } from "./Detail";
+import type { StopGroup } from "./Detail";
 import { CatRow, IntegrationIcon, RowTitle } from "./parts";
 import type { IconKind } from "./parts";
 import type { AccessPolicyRow, CategoryId, ConnectionRow, Entry, Health, Machine, PluginRow, ProfileRow, Tier } from "./types";
@@ -142,19 +143,22 @@ export function removedRow(k: ConnectionRow, all: readonly ProfileRow[], machine
  * The row of a connection made before its built-in was held back (`unlistedOf`): its own name and icon, and where it
  * runs, since it still does.
  */
-export function unlistedRow({ k, e }: { k: ConnectionRow; e: Entry }, all: readonly ProfileRow[], machines: readonly Machine[], routines: readonly Row[]): ConnectedRow {
+export function unlistedRow({ k, e }: { k: ConnectionRow; e: Entry }, all: readonly ProfileRow[], machines: readonly Machine[], routines: readonly Row[], places: readonly PlaceRef[]): ConnectedRow {
   const ps = all.filter((p) => p.integration_id === k.integration_id);
-  return { key: `gone:${k.id}`, name: e.name, icon: { id: e.id }, profiles: ps.length ? profilesSay(ps) : "", on: runsOn(e, k, ps, machines), triggers: triggersSay(e, triggersUsed(routines, e)), state: UNLISTED, path: [], removed: k };
+  return { key: `gone:${k.id}`, name: e.name, icon: { id: e.id }, profiles: ps.length ? profilesSay(ps) : "", on: runsOn(e, k, ps, machines), triggers: triggersSay(e, triggersUsed(routines, e, places)), state: UNLISTED, path: [], removed: k };
 }
 
-/** The triggers of `e` its routines use, by trigger id, each once however many routines it sets off. */
-export const triggersUsed = (routines: readonly Row[], e: Pick<Entry, "id" | "manifestId">): string[] => [...new Set(routines.flatMap((r) => triggerIn(r, e) ?? []))];
+/** The triggers of `e` its live routines (`liveRoutine`, in `places`) use, by trigger id, each once however many it sets off. */
+export const triggersUsed = (routines: readonly Row[], e: Pick<Entry, "id" | "manifestId">, places: ReadonlyArray<Pick<PlaceRef, "key">>): string[] => [
+  ...new Set(routines.filter((r) => liveRoutine(r, places)).flatMap((r) => triggerIn(r, e) ?? [])),
+];
 
 function useConnected() {
   const catalog = useCatalog();
   const plugins = usePlugins();
   const machines = useMachines();
   const shipped = useShipped();
+  const places = usePlaces();
   const r = integrationRows();
   const routines = useRows("routine", () => ({ kind: "routine", order: [{ field: "name" }] }));
   const nodes = useRows("node", () => ({ kind: "node" }));
@@ -162,7 +166,7 @@ function useConnected() {
   const rows = createMemo((): ConnectedRow[] => {
     const m = machines();
     const built = builtInStates(catalog(), r.connections(), r.profiles(), m).map(
-      ({ e, k, ps, state }): ConnectedRow => ({ key: `int:${e.id}`, name: e.name, tier: e.tier, icon: { id: e.id }, profiles: ps.length ? profilesSay(ps) : "", on: runsOn(e, k, ps, m), triggers: triggersSay(e, triggersUsed(routines(), e)), state, path: [e.id] }),
+      ({ e, k, ps, state }): ConnectedRow => ({ key: `int:${e.id}`, name: e.name, tier: e.tier, icon: { id: e.id }, profiles: ps.length ? profilesSay(ps) : "", on: runsOn(e, k, ps, m), triggers: triggersSay(e, triggersUsed(routines(), e, places())), state, path: [e.id] }),
     );
     const own = plugins().map((p): ConnectedRow => ({ key: `plugin:${p.id}`, name: p.name, tier: "plugin", icon: { kind: "plugin", ...(p.iconSvg ? { svg: p.iconSvg } : {}) }, profiles: "", on: p.node ? machineName(m, p.node) : "", triggers: "", state: pluginHealth(p, m), path: ["plugins", p.id] }));
     const legacy = r.legacy().map((c): ConnectedRow => {
@@ -171,7 +175,7 @@ function useConnected() {
       return { key: `con:${str(c.id)}`, name: str(c.name), tier: "plugin", icon: { kind: "legacy" }, profiles: "", on: runsOnLabel(c, nodes()), triggers: "", state: { word: l.word, fault: !!l.bad, why: l.line, ...(l.notYet ? { notYet: true } : {}) }, path: [str(c.id)] };
     });
     const accounts = gitLeft(git.accounts(), r.profiles(), catalog()).map((g): ConnectedRow => ({ key: `git:${str(g.id)}`, name: gitLabel(g), icon: { kind: "git" }, profiles: "Git account", on: "", triggers: "", state: gitState(g), path: ["git", str(g.id)] }));
-    const unlisted = unlistedOf(r.connections()).map((x) => unlistedRow(x, r.profiles(), m, routines()));
+    const unlisted = unlistedOf(r.connections()).map((x) => unlistedRow(x, r.profiles(), m, routines(), places()));
     const removed = removedOf(r.connections(), shipped()).map((k) => removedRow(k, r.profiles(), m));
     // What needs the member comes first; otherwise the order they were read in.
     return [...built, ...own, ...legacy, ...accounts, ...unlisted, ...removed].map((x, i) => ({ x, i })).sort((a, b) => Number(b.x.state.fault) - Number(a.x.state.fault) || a.i - b.i).map(({ x }) => x);
@@ -538,15 +542,23 @@ interface Leaving {
   lead: string;
   /** The machines that may keep a sign-in (`removedHosts`). */
   hosts: string[];
-  groups: Array<{ name: string; items: string[] }>;
+  groups: StopGroup[];
 }
 
 /** What stops with it: the places that use it and the routines it wakes, found by its ids, never by its name. */
 export function removedStops(k: ConnectionRow, profiles: readonly ProfileRow[], places: readonly PlaceRef[], policies: readonly AccessPolicyRow[], routines: readonly Row[]): Leaving["groups"] {
-  return [
-    { name: "Places", items: placesUsing(places, policies, k.integration_id, profiles).map((pl) => pl.name) },
-    { name: "Routines", items: wakesOf(routines, { id: catalogId({ id: k.integration_id }), manifestId: k.integration_id, triggers: [] }).map((w) => str(w.routine.name)).filter(Boolean) },
-  ];
+  const e = { id: catalogId({ id: k.integration_id }), manifestId: k.integration_id, triggers: [] };
+  return stopsWith(placesUsing(places, policies, k.integration_id, profiles).map((pl) => pl.name), wokenNames(wakesOf(routines, e, places)));
+}
+
+/**
+ * What its confirm says goes (`removedLead`). One held back still ships, so its manifest says where its sign-ins are, as
+ * its own page would (`hostsOf`); of a retired one only what its lone profile names is known.
+ */
+export function leavingLead(k: ConnectionRow, profiles: readonly ProfileRow[], machines: readonly Machine[]): string {
+  const e = unlistedOf([k])[0]?.e;
+  const on = e && e.tier !== "remote" ? hostsOf(e, k, profiles) : profiles.length === 1 ? removedHosts(k, profiles).on : [];
+  return removedLead(profiles, on, machines);
 }
 
 /**
@@ -570,7 +582,7 @@ function LeaveRemoved(props: { k: ConnectionRow | null; routines: readonly Row[]
   let gone = false;
   const leavingOf = (k: ConnectionRow): Leaving => {
     const ps = rows.profiles().filter((p) => p.integration_id === k.integration_id);
-    return { k, name: pagelessName(k.integration_id), lead: removedLead(ps, machines()), hosts: removedHosts(k, ps).maybe, groups: removedStops(k, ps, places(), rows.policies(), props.routines) };
+    return { k, name: pagelessName(k.integration_id), lead: leavingLead(k, ps, machines()), hosts: removedHosts(k, ps).maybe, groups: removedStops(k, ps, places(), rows.policies(), props.routines) };
   };
   const about = createMemo((was?: Leaving) => {
     const k = props.k;

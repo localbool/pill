@@ -308,11 +308,11 @@ export function removedHosts(k: ConnectionRow, profiles: readonly ProfileRow[]):
   const each = (of: (p: ProfileRow) => string | undefined) => [...new Set(profiles.map(of).filter((id): id is string => !!id))];
   return { on: each((p) => p.node_id), maybe: each((p) => profileMachine(k, p)) };
 }
-/** What its confirm says goes: each sign-in by name, and the machine where the one there is names a machine still listed. */
-export function removedLead(profiles: readonly ProfileRow[], machines: readonly Machine[]): string {
+/** What its confirm says goes: each sign-in by name, and the machine they are on (`on`) where it is one still listed. */
+export function removedLead(profiles: readonly ProfileRow[], on: readonly string[], machines: readonly Machine[]): string {
   if (!profiles.length) return "";
   const one = profiles.length === 1;
-  const at = one ? machines.find((m) => m.id === profiles[0]!.node_id)?.name : undefined;
+  const at = on.length === 1 ? machines.find((m) => m.id === on[0])?.name : undefined;
   return `The ${said(profiles.map((p) => p.name))} ${one ? "sign-in is" : "sign-ins are"} removed${at ? ` from ${at}` : ""}.`;
 }
 /**
@@ -956,6 +956,28 @@ export function triggerIn(routine: { when?: unknown }, e: Pick<Entry, "id" | "ma
   const id = catalogId({ id: w.integration_id });
   return id === e.id || id === catalogId({ id: e.manifestId }) ? w.trigger_id : undefined;
 }
+
+/** Whether a trigger's routine watches one profile: it names it by its id or its slug. */
+export function watchesProfile(routine: { when?: unknown }, p: Pick<ProfileRow, "id" | "slug">): boolean {
+  const named = ((routine.when ?? {}) as { profile_id?: unknown }).profile_id;
+  return typeof named === "string" && !!named && (named === p.id || named === p.slug);
+}
+
+/** A routine's place, by its key (`placeKey`): its project, or home. */
+export function routinePlace(routine: { scope?: unknown }): string {
+  const s = (routine.scope ?? {}) as { kind?: unknown; project?: unknown };
+  return s.kind === "project" ? String(s.project ?? "") : "home";
+}
+
+/**
+ * Whether a routine's trigger is watched, so that a disconnect stops it: it is on (never Off, in test or only proposed),
+ * in one of the member's `places` (`usePlaces`: no archived project, nor one that is gone). A paused project's still
+ * counts: it goes on when the project does.
+ */
+export const liveRoutine = (routine: { state?: unknown; scope?: unknown }, places: ReadonlyArray<{ key: string }>): boolean => {
+  const at = routinePlace(routine);
+  return routine.state === "on" && places.some((pl) => pl.key === at);
+};
 
 /** The triggers in use, as a table's cell says them: the one's name, or how many. */
 export function triggersSay(e: Entry, used: readonly string[]): string {

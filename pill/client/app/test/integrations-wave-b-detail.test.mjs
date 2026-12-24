@@ -476,7 +476,7 @@ test("Disconnect is last, and its confirm lists what stops", () => {
   assert.equal(D.leaveSays(byId("your-browser"), 2, "Sam's MacBook Pro").lead, "Its 2 pairings are revoked, and work agents have open there stops. The extension stays in each browser until you remove it there.");
   assert.match(detail, /<StopsRows groups=\{groups\(\)\} \/>/);
   assert.match(detail, /\{ name: "Integrations", items: props\.along\.map\(\(x\) => x\.name\) \}/);
-  assert.match(detail, /\{ name: "Routines", items: \[\.\.\.props\.wakes\] \}/);
+  assert.match(detail, /\.\.\.stopsWith\(placesUsing\(places\(\), rows\.policies\(\), props\.entry\.id, props\.profiles\)\.map\(\(pl\) => pl\.name\), \[\.\.\.props\.wakes\]\)/);
   assert.match(detail, /<p class="us-none">Nothing uses it now\.<\/p>/);
   // Each profile's secrets forgotten (and each browser revoked) before the connection goes (P1-2).
   assert.match(detail, /const a = await disconnectAll\(props\.entry\.id, props\.k\.id, props\.profiles, /);
@@ -498,27 +498,79 @@ test("what runs, the tier, and the other browser named under the line", () => {
   assert.equal(D.sentence("Repositories, pull requests, issues and checks"), "Repositories, pull requests, issues and checks.");
 });
 
+/** The places a routine is live in: home, and one project that is not archived. */
+const LIVE_IN = [{ key: "atlas" }, { key: "home" }];
+
 test("What they wake is read off the routines a trigger sets off", () => {
   const gh = byId("github");
   const routines = [
-    { id: "r1", name: "Review PRs", when: { kind: "integration_trigger", integration_id: "github", profile_id: "work", trigger_id: "prs.opened" }, scope: { kind: "project", project: "atlas" } },
-    { id: "r2", name: "Other", when: { kind: "integration_trigger", integration_id: "gitlab", profile_id: "work", trigger_id: "prs.opened" }, scope: { kind: "workspace" } },
-    { id: "r3", name: "Daily", when: { kind: "every", interval: 1000 }, scope: { kind: "workspace" } },
+    { id: "r1", name: "Review PRs", state: "on", when: { kind: "integration_trigger", integration_id: "github", profile_id: "work", trigger_id: "prs.opened" }, scope: { kind: "project", project: "atlas" } },
+    { id: "r2", name: "Other", state: "on", when: { kind: "integration_trigger", integration_id: "gitlab", profile_id: "work", trigger_id: "prs.opened" }, scope: { kind: "workspace" } },
+    { id: "r3", name: "Daily", state: "on", when: { kind: "every", interval: 1000 }, scope: { kind: "workspace" } },
   ];
-  const w = D.wakesOf(routines, gh);
+  const w = D.wakesOf(routines, gh, LIVE_IN);
   assert.equal(w.length, 1);
   assert.equal(w[0].trigger.name, "Pull request opened");
   assert.equal(w[0].place, "atlas");
   // By its manifest's id too, at home; a trigger its manifest no longer lists still wakes it. Never the event no hub keeps.
   const more = D.wakesOf([
-    { id: "r4", name: "Triage", when: { kind: "integration_trigger", integration_id: "dev.pill.github", profile_id: "work", trigger_id: "gone.trigger" }, scope: { kind: "workspace" } },
-    { id: "r5", name: "Never made", when: { kind: "on", event: "integration.github.prs.opened" }, scope: { kind: "workspace" } },
-  ], gh);
+    { id: "r4", name: "Triage", state: "on", when: { kind: "integration_trigger", integration_id: "dev.pill.github", profile_id: "work", trigger_id: "gone.trigger" }, scope: { kind: "workspace" } },
+    { id: "r5", name: "Never made", state: "on", when: { kind: "on", event: "integration.github.prs.opened" }, scope: { kind: "workspace" } },
+  ], gh, LIVE_IN);
   assert.deepEqual(more.map((x) => [x.routine.name, x.trigger, x.place]), [["Triage", undefined, "home"]]);
   // The page never says Pill cannot start routines from its triggers above a list of those they wake.
   assert.match(detail, /<Show when=\{!triggerRuntime\(\) && !wakes\(\)\.length\}>\s*<p class="um-int-say um-int-after">\{`Pill cannot start routines/);
   // The built-in's own confirm lists them by name.
-  assert.match(detail, /<Leave [^\n]*wakes=\{wakes\(\)\.map\(\(w\) => str\(w\.routine\.name\)\)\.filter\(Boolean\)\}/);
+  assert.match(detail, /<Leave [^\n]*wakes=\{wokenNames\(wakes\(\)\)\}/);
+  // Off, in test, only proposed, or in a project archived or gone: it wakes nothing, so it stops with nothing and never
+  // puts the note away.
+  const dead = [["off", "atlas"], ["test", "atlas"], ["proposed", "atlas"], ["on", "archived"]].map(([state, project]) => ({ ...routines[0], state, scope: { kind: "project", project } }));
+  assert.deepEqual(D.wakesOf(dead, gh, LIVE_IN), []);
+  assert.match(detail, /const places = usePlaces\(\);\s*return createMemo\(\(\) => wakesOf\(routines\(\), e\(\), places\(\)\)\);/);
+});
+
+/** `Overlay`'s own `stopLine`, the words of a stop's row. */
+const { stopLine } = await loadTsx("settings/Overlay");
+
+test("what stops is said with what becomes of it: access removed, routines that won't run", async () => {
+  // The rows as text, in order: `For` and `Show` for real, an element its words.
+  const list = (x) => (Array.isArray(x) ? x : [x]);
+  const Drawn = await loadTsx(
+    "settings/integrations/Detail",
+    { "./catalog": C, "../../ui": { str }, "./AccessSheet": A, "../Overlay": { stopLine }, "solid-js": { Show: (p) => (p.when ? p.children : p.fallback), For: (p) => p.each.map((x) => list(p.children)[0](x)) } },
+    { h: "(t, p, ...c) => (typeof t === 'function' ? t({ ...p, children: c }) : c.flat(9).filter((x) => typeof x === 'string'))" },
+  );
+  const rows = (groups) => Drawn.StopsRows({ groups }).flat(9);
+  assert.deepEqual(rows(D.stopsWith(["Cobalt"], ["Review pull requests", "Sort new issues"])), ["Places", "Access removed: Cobalt", "1", "Routines", "Won't run: Review pull requests and Sort new issues", "2"]);
+  assert.deepEqual(rows(D.stopsWith([], ["A", "B", "C", "D", "E"])), ["Routines", "Won't run: A, B, C, D and 1 more", "5"], "four by name, and nothing for a kind that has none");
+  assert.deepEqual(rows([{ name: "Integrations", items: ["Uber"] }]), ["Integrations", "Uber", "1"], "no note, its names alone");
+  assert.deepEqual(rows(D.stopsWith([], [])), ["Nothing uses it now."]);
+});
+
+test("a profile's Remove says which routines stop: all with the last one, else those that watch it, by its id or its slug", () => {
+  const work = { id: "ipr_1", slug: "work" };
+  const wakes = D.wakesOf(
+    [["By slug", "work"], ["By id", "ipr_1"], ["Personal's", "personal"], ["Personal's too", "ipr_2"]].map(([name, profile_id]) => ({ id: name, name, state: "on", when: { kind: "integration_trigger", integration_id: "github", profile_id, trigger_id: "prs.opened" }, scope: { kind: "workspace" } })),
+    byId("github"),
+    LIVE_IN,
+  );
+  assert.equal(wakes.length, 4);
+  // One of several: a place may keep the others, so it is not said to lose its access.
+  assert.deepEqual(P.profileStops(["Cobalt"], wakes, work, false), [{ name: "Places", items: ["Cobalt"] }, { name: "Routines", items: ["By slug", "By id"], note: "Won't run" }]);
+  assert.deepEqual(P.profileStops([], wakes, { id: "ipr_3", slug: "third" }, false)[1].items, [], "another profile's are never listed");
+  // The last one disconnects the integration.
+  assert.deepEqual(P.profileStops(["Cobalt"], wakes, work, true), [{ name: "Places", items: ["Cobalt"], note: "Access removed" }, { name: "Routines", items: ["By slug", "By id", "Personal's", "Personal's too"], note: "Won't run" }]);
+  assert.match(profile, /const groups = \(\) => profileStops\(uses\(\), wakes\(\), props\.p, last\(\)\);/);
+  // Half read, it watches none.
+  for (const when of [undefined, null, {}, { profile_id: "" }, { profile_id: 1 }]) assert.equal(C.watchesProfile({ when }, { id: "", slug: "" }), false);
+});
+
+test("a custom plugin's Remove lists the routines its triggers wake, by its whole id", () => {
+  const id = "com.example.weatherdesk";
+  const r = (name, integration_id) => ({ id: name, name, state: "on", when: { kind: "integration_trigger", integration_id, profile_id: "default", trigger_id: "deploys.failed" }, scope: { kind: "workspace" } });
+  assert.deepEqual(D.wokenNames(D.wakesOf([r("Triage deploys", id), r("Another's", "weatherdesk"), { ...r("Off", id), state: "off" }], { id, manifestId: id, triggers: [] }, LIVE_IN)), ["Triage deploys"]);
+  assert.match(plugin, /const wakes = useWakes\(\(\) => \(\{ id: p\(\)\.id, manifestId: p\(\)\.id, triggers: \[\] \}\)\);/);
+  assert.match(plugin, /<StopsRows groups=\{stopsWith\(placesUsing\([^\n]*, wokenNames\(wakes\(\)\)\)\} \/>/);
 });
 
 // ------------------------------------------------------------------ a profile's page

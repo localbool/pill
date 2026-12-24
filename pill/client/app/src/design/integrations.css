@@ -312,6 +312,15 @@ html[data-mode="paper"] .um-int-ic {
   display: block;
   margin-inline-start: auto;
 }
+/* Values side by side with no line between them: each stands clear of the next. */
+.um-int-conn :is(.um-int-c-prof, .um-int-c-on, .um-int-c-trig) {
+  padding-inline-end: 24px;
+}
+@container um-int-conn (min-width: 700px) {
+  .um-int-conn :is(.um-int-c-prof, .um-int-c-on, .um-int-c-trig) {
+    padding-inline-end: 32px;
+  }
+}
 /* A finger's 44px on a short name ("Cliq"): the button is at least as wide as it is tall. */
 @media (pointer: coarse) {
   .um-int-conn .us-table-b {

@@ -18,6 +18,7 @@
 import { For, Show, createMemo, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Confirm, Menu, Seg, Spin, toast } from "../../kit";
+import type { Row } from "@pill/sync";
 import { Ic, str } from "../../ui";
 import { LChoice, LSwitch, LWords } from "../Form";
 import { LActs, LDanger, LEmpty, LPage, LRow, LRows, LSection } from "../DetailParts";
@@ -26,13 +27,14 @@ import { gitLabel, gitRows } from "../Git";
 import { hasFeature } from "../../features";
 import { plainWords } from "../../shell/refusals";
 import { browserAppOf, browserOnline, connectionOf, disconnectAll, integrationRows, lastTested, leftSays, pairPoll, profileBySlug, profilesOf, profileUpdate, removeProfile, testProfiles, useCatalog, useMachines, useRules } from "./api";
-import { AUTH_STATE_WORD, LEVEL_WORD, VAULT_CANNOT, VAULT_LOCKED, isGitForge, isLeaseVault, accessOf, authStateOf, authTone, autoReauthEligible, autoReauthOf, cap, checkedAt, checkedSays, clampLevel, entryOf, flowOf, healthError, healthErrorDetails, hubSignIn, levelWord, lowLevel, machineIn, machineName, notYetWords, offeredLevels, policyFor, profileMachine, raisingNeedsSignIn, rankOf, said, signsIn } from "./catalog";
+import { AUTH_STATE_WORD, LEVEL_WORD, VAULT_CANNOT, VAULT_LOCKED, isGitForge, isLeaseVault, accessOf, authStateOf, authTone, autoReauthEligible, autoReauthOf, cap, checkedAt, checkedSays, clampLevel, entryOf, flowOf, healthError, healthErrorDetails, hubSignIn, levelWord, lowLevel, machineIn, machineName, notYetWords, offeredLevels, policyFor, profileMachine, raisingNeedsSignIn, rankOf, said, signsIn, watchesProfile } from "./catalog";
 import type { ConnectionRow, Entry, GitProfileConfig, Level, Machine, ProfileRow, RawWay } from "./types";
 import { openIntegrations, openSetup } from "./launch";
 import { ErrorDetailsRow, Scopes, scopesFor } from "./parts";
 import { FULL, NONE, levelOption, levelsUpTo, namedLevel, setProfileAccess, usePlaces, wroteOf } from "./AccessSheet";
 import type { PlaceRef } from "./AccessSheet";
-import { AUTO_REAUTH, StopsRows, VaultRow, againWords, testedSays, useWakes } from "./Detail";
+import { AUTO_REAUTH, StopsRows, VaultRow, againWords, stopsWith, testedSays, useWakes, wokenNames } from "./Detail";
+import type { StopGroup } from "./Detail";
 import { StripeLinkProfileWallet } from "./StripeLinkWallet";
 import { LINK_ID } from "./stripeLink";
 
@@ -160,6 +162,15 @@ export function removeSays(e: Pick<Entry, "auth" | "name">, p: Pick<ProfileRow, 
     };
   if (last) return { title: `Disconnect ${e.name}?`, lead: `${p.name} is its only profile. Its sign-in is removed from ${here}.`, ok: "Disconnect" };
   return { title: `Remove the ${p.name} profile?`, lead: `Its sign-in is removed from ${here}. Other ${e.name} profiles stay.`, ok: "Remove" };
+}
+
+/**
+ * What stops with a profile: the last one takes the integration with it, so every routine its triggers wake; one of
+ * several, those that watch it alone. A place that keeps another profile keeps its access, so only the last says it goes.
+ */
+export function profileStops(places: string[], wakes: ReadonlyArray<{ routine: Row }>, p: Pick<ProfileRow, "id" | "slug">, last: boolean): StopGroup[] {
+  const [at, routines] = stopsWith(places, wokenNames(last ? wakes : wakes.filter((w) => watchesProfile(w.routine, p))));
+  return last ? [at!, routines!] : [{ name: at!.name, items: at!.items }, routines!];
 }
 
 /** A vendor's own name for a permission (`read:org`): shown as the code it is. */
@@ -616,10 +627,7 @@ function Remove(props: { entry: Entry; k: ConnectionRow | undefined; p: ProfileR
         return !!pol && (pol.all_profiles || accessOf(pol, [props.p]).length > 0);
       })
       .map((pl) => pl.name);
-  const groups = () => [
-    { name: "Places", items: uses() },
-    { name: "Routines", items: last() ? wakes().map((w) => str(w.routine.name)).filter(Boolean) : [] },
-  ];
+  const groups = () => profileStops(uses(), wakes(), props.p, last());
   const go = async () => {
     // Read before the call: the profiles change under the page as soon as it is answered.
     const wasLast = last();
