@@ -26,7 +26,7 @@
 .ofl-st[aria-current=step]{background:var(--u-control-g);color:var(--u-text)}
 /* (a button's ink is under `.ofl`: the app's `.scr button{color:inherit}` outweighs one class) */
 .ofl .ofl-ib,.ofl .ofl-later{display:inline-flex;align-items:center;justify-content:center;height:36px;border:0;border-radius:999px;background:var(--u-control-g);color:var(--u-text);font:500 14px/20px var(--u-sans)}
-.ofl .ofl-ib{width:36px;padding:0}
+.ofl .ofl-ib{flex:none;width:36px;padding:0}
 .ofl .ofl-later{padding:0 16px}
 @media (hover:hover){.ofl-st:hover{color:var(--u-text)}.ofl :is(.ofl-ib,.ofl-later):hover{background:var(--u-control)}[data-mode=paper] .ofl :is(.ofl-ib,.ofl-later):hover{background:var(--u-paper-3)}}
 
@@ -182,7 +182,7 @@
   .ofl-pane.big>.ofl-acts{flex-direction:column;align-items:stretch;padding:20px 0 calc(8px + var(--u-safe-b,0px))}
   .ofl-pane.big>.ofl-acts .onb-btn.pri{flex:none}
   .ofl-steps{flex:1;justify-content:center;gap:0}
-  .ofl-st{padding:0 12px}
+  .ofl-st{padding:0 10px}
   .ofl-bar>.ofl-steps~.ofl-sp{display:none}
   .ofl-main:not([data-step=welcome])~.ofl-bar .ofl-later{background:none;padding:0 10px;color:var(--u-text-2)}
   .ofl-main:not([data-step=welcome])~.ofl-bar .ofl-ib{background:none}
@@ -200,6 +200,8 @@
   html[data-u-kb] .ofl :is(.ofl-name,.ofl-cp){margin-top:14px}
   html[data-u-kb] .ofl .ofl-acts{position:static;margin-top:0;padding-top:20px}
 }
+/* the smallest phones: every step done still leaves Back its whole width */
+@media (max-width:379px){.ofl-bar{padding-inline:8px;gap:2px}.ofl-st{gap:3px;padding:0 6px}.ofl-main:not([data-step=welcome])~.ofl-bar .ofl-later{padding:0 8px}}
 /* a finger's 44 */
 @media (pointer:coarse){
   .ofl :is(.ofl-st,.ofl-ib,.ofl-later){height:44px}
@@ -215,7 +217,8 @@
 /* ---------- High Contrast: the system's own colours, and every edge and choice a line or a fill of them ---------- */
 @media (forced-colors:active){
   .ofl :is(.ofl-ib,.ofl-later,.onb-btn,.onb-chip,.ofl-pic,.ofl-snd){forced-color-adjust:none;background:ButtonFace;color:ButtonText;box-shadow:inset 0 0 0 1px ButtonBorder}
-  .ofl :is(.onb-btn.pri,.onb-chip[aria-pressed=true],.ofl-snd){background:Highlight;color:HighlightText;box-shadow:none}
+  .ofl :is(.onb-btn.pri,.onb-chip[aria-pressed=true],.ofl-snd),.ofl .ofl-ideas>.onb-chip[aria-pressed=true]{background:Highlight;color:HighlightText;box-shadow:none}
+  .ofl .ofl-bar>.ofl-later.onb-later{color:ButtonText}
   .ofl .onb-btn.q{color:ButtonText}
   .ofl :is(.onb-btn,.ofl-snd)[aria-disabled=true],.ofl .ofl-acts .onb-btn.pri[aria-disabled=true]{background:ButtonFace;color:GrayText;box-shadow:inset 0 0 0 1px GrayText}
   .ofl .onb-seg{forced-color-adjust:none;background:Canvas;box-shadow:inset 0 0 0 1px ButtonBorder}
@@ -223,12 +226,22 @@
   .ofl .onb-seg>[data-slot=segmented-control-item][aria-checked=true]{background:Highlight;color:HighlightText}
   .ofl .ofl-st{forced-color-adjust:none;color:LinkText}
   .ofl .ofl-st[aria-current=step]{background:Highlight;color:HighlightText}
-  .ofl :is(.ofl-cp,.ofl-name){background:Field;box-shadow:inset 0 0 0 1px ButtonBorder}
+  .ofl :is(.ofl-cp,.ofl-name){border:1px solid ButtonBorder}
+  .ofl .onb-hr>:is(.pg,.ic.pg){color:CanvasText}
   .ofl :is(.onb-hr,.ofl-kv>div,.ofl-pair,.ofl-prompt,.onb-relay),.ofl-seat{border:1px solid CanvasText}
   .ofl-tick{border:1px solid CanvasText}
   .ofl .ofl-ck li.on>.ofl-tick{forced-color-adjust:none;border-color:Highlight;background:Highlight}
   .ofl .ofl-ck li.on>.ofl-tick .onb-ic{color:HighlightText}
-  .ofl .ofl-acts{background:Canvas}
+  .ofl .ofl-acts{background:linear-gradient(transparent,Canvas 28px)}
+}
+/* the wordmark's drawing goes by the contrast theme's own ground, whatever Pill's theme */
+@media (forced-colors:active) and (prefers-color-scheme:dark){
+  .scr[data-mode] .ofl .onb-logo .wmk>svg:first-child{display:block}
+  .scr[data-mode] .ofl .onb-logo .wmk>svg:last-child{display:none}
+}
+@media (forced-colors:active) and (prefers-color-scheme:light){
+  .scr[data-mode] .ofl .onb-logo .wmk>svg:first-child{display:none}
+  .scr[data-mode] .ofl .onb-logo .wmk>svg:last-child{display:block}
 }
 
 /* ---------- the review's own controls (never shipped) ---------- */

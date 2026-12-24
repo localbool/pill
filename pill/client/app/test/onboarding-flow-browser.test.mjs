@@ -150,10 +150,55 @@ test("a phone's keyboard up: the field typed in is on screen, with nothing over 
   }
 });
 
+test("High Contrast: whatever Pill's theme and the contrast theme's ground, every word and mark is seen and each field has an edge", async () => {
+  const app = await open(NEW, { width: 390, height: 844 });
+  try {
+    for (const ground of ["dark", "light"]) {
+      await app.send("Emulation.setEmulatedMedia", { features: [{ name: "forced-colors", value: "active" }, { name: "prefers-color-scheme", value: ground }] });
+      for (const theme of ["ink", "paper"]) {
+        await app.run(`__pill.onboarding.open('welcome')`);
+        await at(app, "welcome");
+        if ((await app.run(`document.querySelector('.scr').dataset.mode`)) !== theme) await press(app, theme === "paper" ? "Light" : "Dark");
+        await app.until(`document.querySelector('.scr').dataset.mode === ${J(theme)}`);
+        assert.equal(await app.run(`getComputedStyle(document.querySelector('.ofl .onb-logo .wmk > svg:${ground === "dark" ? "first" : "last"}-child')).display`), "block", `the wordmark on ${ground}, in ${theme}`);
+        for (const step of ["welcome", "assistant", "harnesses"]) {
+          await app.run(`__pill.onboarding.open(${J(step)})`);
+          await at(app, step);
+          if (step === "harnesses") await app.until(`!!document.querySelector('.ofl .onb-hr .pg')`, 10_000);
+          await new Promise((r) => setTimeout(r, 900));
+          const seen = await app.run(`(() => {
+            const probe = document.body.appendChild(document.createElement('i')); probe.style.cssText = 'forced-color-adjust:none;color:Canvas';
+            const parts = (c) => (c.match(/[\\d.]+/g) ?? []).map(Number);
+            const canvas = parts(getComputedStyle(probe).color); probe.remove();
+            const lum = ([r, g, b]) => [r, g, b].map((x) => (x /= 255) <= .04045 ? x / 12.92 : ((x + .055) / 1.055) ** 2.4).reduce((n, x, i) => n + x * [.2126, .7152, .0722][i], 0);
+            // what is under it, each ground laid over the one below: Chrome's Highlight lets some of it through
+            const under = (e) => { if (!e) return canvas; const [r, g, b, a = 1] = parts(getComputedStyle(e).backgroundColor); const below = a < 1 ? under(e.parentElement) : canvas; return [r, g, b].map((x, i) => x * a + below[i] * (1 - a)); };
+            const faint = [];
+            for (const e of document.querySelectorAll('.ofl-bar *, .ofl-pane *')) {
+              const said = [...e.childNodes].some((n) => n.nodeType === 3 && n.data.trim()) || e.matches('svg.pg, .onb-ic');
+              const r = e.getBoundingClientRect();
+              if (!said || r.width < 2 || e.closest('.onb-vh, .wmk')) continue;
+              const [a, b] = [lum(parts(getComputedStyle(e).color)), lum(under(e))].sort((x, y) => y - x);
+              if ((a + .05) / (b + .05) < 4.5) faint.push([e.className?.baseVal ?? e.className, e.textContent.trim().slice(0, 20), getComputedStyle(e).color]);
+            }
+            const field = document.querySelector('.ofl :is(.ofl-cp, .ofl-name)');
+            return { faint, edge: field ? getComputedStyle(field).borderTopWidth : '1px' };
+          })()`);
+          assert.deepEqual(seen, { faint: [], edge: "1px" }, `${step} in ${theme}, on ${ground}`);
+        }
+      }
+    }
+  } finally {
+    await app.close();
+  }
+});
+
 for (const [name, width, height] of [["phone", 390, 844], ["smallest phone", 360, 640], ["tablet", 834, 1194], ["laptop", 1280, 720]])
   test(`${name}: nothing goes past the side, every control can be reached, and the page's own button is on screen`, async () => {
     const app = await open(NEW, { width, height });
     try {
+      // a finger's sizes on what is held in the hand
+      if (width < 1000) await app.send("Emulation.setEmulatedMedia", { features: [["hover", "none"], ["pointer", "coarse"], ["any-hover", "none"], ["any-pointer", "coarse"]].map(([name, value]) => ({ name, value })) });
       for (const step of ["welcome", "assistant", "harnesses", "devices", "agent", "ready"]) {
         await app.run(`__pill.onboarding.open(${J(step)})`);
         await at(app, step);
@@ -164,6 +209,17 @@ for (const [name, width, height] of [["phone", 390, 844], ["smallest phone", 360
           return { past: past.slice(0, 5), pri: [pri.top, pri.bottom], h: innerHeight };
         })()`);
         assert.deepEqual(seen.past, [], step);
+        // Back keeps its whole width with every step ticked, and nothing in the bar lies over another
+        const bar = await app.run(`(() => {
+          const ticked = [...document.querySelectorAll('.ofl-st')].map((e) => { if (e.querySelector('.onb-ic')) return null; const t = e.ownerDocument.createElement('span'); t.style.cssText = 'flex:none;width:14px;height:14px'; e.prepend(t); return t; });
+          const all = [...document.querySelectorAll('.ofl-bar > button, .ofl-st')].map((e) => e.getBoundingClientRect()).filter((r) => r.width);
+          const back = document.querySelector('.ofl-bar > .ofl-ib')?.getBoundingClientRect();
+          const steps = document.querySelector('.ofl-steps');
+          const out = { whole: !back || Math.abs(back.width - back.height) < .5, over: all.some((r, i) => i && r.left < all[i - 1].right - .5), out: !!steps && steps.scrollWidth > steps.clientWidth + 1, side: all.at(-1).right <= innerWidth + .5 };
+          for (const t of ticked) t?.remove();
+          return out;
+        })()`);
+        assert.deepEqual(bar, { whole: true, over: false, out: false, side: true }, `${step}: the bar with every step ticked`);
         assert.ok(seen.pri[0] >= 0 && seen.pri[1] <= seen.h + 1, `${step}: ${J(seen)}`);
       }
     } finally {
