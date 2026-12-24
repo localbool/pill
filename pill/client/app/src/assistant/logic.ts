@@ -265,43 +265,48 @@ export function accessArg(tier: Choice, caps: Caps | null): { tier: Choice; caps
  * over the hub's capabilities until its save is answered; a save is built when it is sent, from the hub's capabilities
  * then and every edit not yet settled, and sent once the one before it is answered. A refused save drops the edits
  * still waiting with it (theirs were built on it) and what is shown goes back to the hub's.
+ *
+ * The hub's answer comes before the row it changed: the edits are kept over a row (`rev()`, its revision) until it is at
+ * the last save's own, so what shows never goes back for a moment, nor is the next save built on a row from before it.
  */
 export interface CapsSaver {
   /** What a capability shows: the hub's, under the edits not yet settled. */
   shown(hub: Caps): Caps;
   /** An edit: saved after those before it, built from `hub()` when it is sent. False when refused or dropped. */
   edit(hub: () => Caps, key: CapKey, value: CapValue): Promise<boolean>;
+  /** The hub changed, or was restored (`onHubSwitch`): its revisions are counted anew, so no row is waited for. */
+  forget(): void;
 }
-export function capsSaver(send: (caps: Caps) => Promise<boolean>, changed: () => void = () => {}): CapsSaver {
+export function capsSaver(send: (caps: Caps) => Promise<{ ok: boolean; rev?: number }>, changed: () => void = () => {}, rev: () => number = () => Infinity): CapsSaver {
   let overlay: Partial<Caps> = {};
   let waiting = 0;
+  // The last save's revision, which the row is waited for at; `session`, bumped by `forget`.
+  let until = 0;
+  let session = 0;
+  const kept = (): Partial<Caps> => (waiting > 0 || rev() < until ? overlay : {});
   // Bumped by a refusal: a save queued before it, built on what was refused, is dropped.
   let epoch = 0;
   let chain: Promise<unknown> = Promise.resolve();
   return {
-    shown: (hub) => ({ ...hub, ...overlay }),
+    shown: (hub) => ({ ...hub, ...kept() }),
     edit(hub, key, value) {
-      overlay = { ...overlay, [key]: value };
+      overlay = { ...kept(), [key]: value };
       waiting++;
       changed();
       const mine = epoch;
       const settle = () => {
-        if (--waiting === 0) overlay = {};
+        waiting--;
         changed();
       };
       const run = chain.then(async () => {
         if (mine !== epoch) return false;
-        let ok = false;
-        try {
-          ok = (await send({ ...hub(), ...overlay })) !== false;
-        } catch {
-          ok = false;
-        }
-        if (!ok) {
+        const was = session;
+        const end = await send({ ...hub(), ...overlay }).catch(() => ({ ok: false, rev: undefined }));
+        if (!end.ok) {
           epoch++;
           overlay = {};
-        }
-        return ok;
+        } else if (was === session) until = end.rev ?? until;
+        return end.ok;
       });
       // The next save waits for this one's answer and its settling, whatever it was.
       chain = run.then(settle, settle);
@@ -309,6 +314,11 @@ export function capsSaver(send: (caps: Caps) => Promise<boolean>, changed: () =>
         () => run,
         () => false,
       );
+    },
+    forget() {
+      session++;
+      until = 0;
+      changed();
     },
   };
 }
@@ -342,31 +352,38 @@ export type PressEnd = { ok: true; rev?: number } | { ok: false; reason: string 
 export interface PressSaver {
   /** What a contact's switch shows: the press on its way, else what its row says (`hub`, a row at `rev`). */
   shown(contact: string, hub: boolean, rev: number): boolean;
-  press(contact: string, on: boolean): void;
+  /** `name`: the contact's, for a refusal that comes with another's page open. */
+  press(contact: string, on: boolean, name: string): void;
+  /** The hub changed, or was restored (`onHubSwitch`): its revisions are counted anew, so no row is waited for. */
+  forget(): void;
 }
 /**
  * Presses of one switch, kept for each contact whatever page is open (PC-4b Review 1). A press shows at once, and until
  * the contact's row is at the revision the hub answered with: a row from before it, or from a press since overtaken, is
  * never drawn. Presses are sent one at a time, the last one made while another is out after it. A refusal goes back to
- * what the hub last had, and is said (`refused`) only when the press it refused is still the one shown.
+ * what the hub last had, and is said (`refused`) only when the press it refused is still the one shown. A press out
+ * across a `forget` keeps its place, and marks nothing when it answers.
  */
-export function pressSaver(send: (contact: string, on: boolean) => Promise<PressEnd>, refused: (reason: string) => void, changed: () => void = () => {}): PressSaver {
+export function pressSaver(send: (contact: string, on: boolean) => Promise<PressEnd>, refused: (name: string, reason: string) => void, changed: () => void = () => {}): PressSaver {
   /** `was`: what the hub last had. `rev`: the row to wait for once nothing is out. */
   interface Held {
     want: boolean;
     was: boolean;
     rev: number;
     out: boolean;
+    name: string;
   }
   const held = new Map<string, Held>();
+  let session = 0;
   const run = async (contact: string, h: Held) => {
     let why: string | null = null;
     while (h.want !== h.was) {
       const on = h.want;
+      const was = session;
       const end = await send(contact, on).catch((e: unknown): PressEnd => ({ ok: false, reason: String(e) }));
       if (end.ok) {
         h.was = on;
-        h.rev = end.rev ?? h.rev;
+        if (was === session) h.rev = end.rev ?? h.rev;
       } else {
         if (h.want === on) why = end.reason;
         h.want = h.was;
@@ -374,21 +391,26 @@ export function pressSaver(send: (contact: string, on: boolean) => Promise<Press
     }
     h.out = false;
     changed();
-    if (why !== null) refused(why);
+    if (why !== null) refused(h.name, why);
   };
   return {
     shown: (contact, hub, rev) => {
       const h = held.get(contact);
       return h && (h.out || rev < h.rev) ? h.want : hub;
     },
-    press: (contact, on) => {
+    press: (contact, on, name) => {
       const had = held.get(contact);
       if (had?.out) had.want = on;
       else {
-        const h = { want: on, was: !on, rev: had?.rev ?? 0, out: true };
+        const h = { want: on, was: !on, rev: had?.rev ?? 0, out: true, name };
         held.set(contact, h);
         void run(contact, h);
       }
+      changed();
+    },
+    forget: () => {
+      session++;
+      for (const h of held.values()) h.rev = 0;
       changed();
     },
   };

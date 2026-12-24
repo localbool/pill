@@ -117,10 +117,10 @@ test("N4: every Fine-tune save says its hive mind beside its privacy; a preset n
   assert.notEqual(L.accessArg("custom", caps).caps, caps);
 });
 
-/** A save the test answers by hand: its caps, and `answer(ok)`. */
+/** A save the test answers by hand: its caps, and `answer(ok, rev)`. */
 function heldSends() {
   const sent = [];
-  const send = (caps) => new Promise((resolve) => sent.push({ caps: { ...caps }, answer: resolve }));
+  const send = (caps) => new Promise((resolve) => sent.push({ caps: { ...caps }, answer: (ok, rev) => resolve({ ok, rev }) }));
   const until = async (n) => {
     for (let i = 0; i < 50 && sent.length < n; i++) await new Promise((r) => setTimeout(r, 0));
     assert.equal(sent.length, n, `${n} saves sent`);
@@ -191,6 +191,60 @@ test("P2-1: a refused save drops the edits waiting on it and shows the hub's aga
   assert.equal(sent[1].caps.private_from_contacts, false, "the refused edit is gone");
   sent[1].answer(true);
   assert.equal(await c, true);
+});
+
+test("a saved edit stays over the row until the row has it, and the next edit is built on it", async () => {
+  const { sent, send, until } = heldSends();
+  // The row as the device has it: its revision, and what it says.
+  let row = { rev: 5, caps: { ...L.capsOf("trusted") } };
+  const saver = L.capsSaver(send, () => {}, () => row.rev);
+  const shown = () => saver.shown(row.caps);
+  const a = saver.edit(() => row.caps, "auto_reply", false);
+  await until(1);
+  sent[0].answer(true, 9);
+  assert.equal(await a, true);
+  assert.equal(shown().auto_reply, false, "answered, its row not here yet: never back on for a moment");
+  // An edit in that gap never sends the row's old value back.
+  const b = saver.edit(() => row.caps, "run_tools", false);
+  await until(2);
+  assert.deepEqual([sent[1].caps.auto_reply, sent[1].caps.run_tools], [false, false]);
+  sent[1].answer(true, 10);
+  assert.equal(await b, true);
+  row = { rev: 9, caps: { ...row.caps, auto_reply: false } };
+  assert.equal(shown().run_tools, false, "the first save's row is not the second's");
+  row = { rev: 10, caps: { ...row.caps, run_tools: false } };
+  assert.deepEqual(shown(), row.caps);
+  // Changed elsewhere since: the row's, and no old edit is sent with the next one.
+  row = { rev: 14, caps: { ...row.caps, auto_reply: true } };
+  assert.equal(shown().auto_reply, true);
+  const c = saver.edit(() => row.caps, "memory", "off");
+  await until(3);
+  assert.deepEqual([sent[2].caps.auto_reply, sent[2].caps.memory], [true, "off"]);
+  sent[2].answer(true, 15);
+  assert.equal(await c, true);
+});
+
+test("a hub switch or restore: Fine-tune waits for no row counted before it, nor for a save out across it", async () => {
+  const { sent, send, until } = heldSends();
+  let rev = 900;
+  const saver = L.capsSaver(send, () => {}, () => rev);
+  const hub = { ...L.capsOf("trusted") };
+  const a = saver.edit(() => hub, "auto_reply", false);
+  await until(1);
+  sent[0].answer(true, 1000);
+  await a;
+  rev = 500;
+  assert.equal(saver.shown(hub).auto_reply, false);
+  saver.forget();
+  assert.equal(saver.shown(hub).auto_reply, true, "the restored hub's row");
+  const b = saver.edit(() => hub, "auto_reply", false);
+  await until(2);
+  saver.forget();
+  assert.equal(saver.shown(hub).auto_reply, false, "still on its way");
+  sent[1].answer(true, 1001);
+  await b;
+  assert.equal(saver.shown(hub).auto_reply, true);
+  for (const page of ["assistant/Approved.tsx", "assistant/Requests.tsx"]) assert.match(source(page), /onCleanup\(onHubSwitch\(\(\) => savers\.forEach\(\(s\) => s\.forget\(\)\)\)\);/, page);
 });
 
 test("P2-1: the contact page and a pre-approval save Fine-tune through one queue each", () => {

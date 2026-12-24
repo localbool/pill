@@ -6,13 +6,14 @@
 // named by one member's number (R5). The answer is one filled button that names
 // the choice; on a phone it stands in one foot with Where it runs and Block.
 
-import { For, Match, Show, Switch, createEffect, createMemo, createSignal, untrack } from "solid-js";
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Switch as Toggle } from "@ui-sdk/solid/switch";
 import type { Row } from "@pill/sync";
 import { Ic, str } from "../ui";
 import { phone } from "../route";
 import { PhoneFoot } from "../kit/PhoneFoot";
+import { onHubSwitch } from "../shell/hubSwitch";
 import { Sheet } from "../kit/Sheet";
 import { current, refocus, useAs } from "./Assistant";
 import type { Ctx } from "./Assistant";
@@ -540,11 +541,12 @@ function Preapproved(props: { p: Row }): JSX.Element {
   const field = () => HANDLE_FIELD[kind()];
   const [why, setWhy] = createSignal("");
   const tier = () => str(props.p.tier) as Choice;
-  const update = async (args: Record<string, unknown>, pid = id()) => {
+  const send = async (args: Record<string, unknown>, pid = id()) => {
     const out = await act("assistant.contact.update_preapproval", { preapproval: pid, ...args });
     setWhy(out.ok ? "" : out.reason);
-    return out.ok;
+    return out;
   };
+  const update = async (args: Record<string, unknown>) => (await send(args)).ok;
   // Fine-tune's saves, one queue a pre-approval (Review 1, P2-1), as a contact's page keeps them.
   const [capsTick, setCapsTick] = createSignal(0, { ownedWrite: true });
   const savers = new Map<string, CapsSaver>();
@@ -552,15 +554,18 @@ function Preapproved(props: { p: Row }): JSX.Element {
     let saver = savers.get(pid);
     if (!saver) {
       saver = capsSaver(
-        (c) => update({ access: accessArg("custom", c) }, pid),
+        (c) => send({ access: accessArg("custom", c) }, pid),
         () => setCapsTick((n) => n + 1),
+        () => Number(rowOf(pid)?.rev ?? 0),
       );
       savers.set(pid, saver);
     }
     return saver;
   };
+  onCleanup(onHubSwitch(() => savers.forEach((s) => s.forget())));
+  const rowOf = (pid: string) => ctx.d.preapprovals().find((p) => str(p.id) === pid) ?? (str(props.p.id) === pid ? props.p : undefined);
   const hubCapsOf = (pid: string): Caps => {
-    const row = ctx.d.preapprovals().find((p) => str(p.id) === pid) ?? (str(props.p.id) === pid ? props.p : undefined);
+    const row = rowOf(pid);
     return capsOf(str(row?.tier) as Tier, row?.caps);
   };
   const caps = () => (capsTick(), saverOf(id()).shown(capsOf(tier() as Tier, props.p.caps)));

@@ -10,7 +10,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { contactWikis } from "../demo/seed.mjs";
+import { NOOR, contactWikis } from "../demo/seed.mjs";
 import { openApp } from "./browser.mjs";
 import { load } from "./ts.mjs";
 
@@ -49,7 +49,7 @@ test("on until it is turned off, and a press sends that field alone", () => {
 function heldPresses() {
   const sent = [];
   const said = [];
-  const saver = L.pressSaver((contact, on) => new Promise((answer) => sent.push({ contact, on, answer })), (reason) => said.push(reason));
+  const saver = L.pressSaver((contact, on) => new Promise((answer) => sent.push({ contact, on, answer })), (name, reason) => said.push([name, reason]));
   const answer = async (i, end) => {
     sent[i].answer(end);
     await new Promise((r) => setTimeout(r, 0));
@@ -60,7 +60,7 @@ function heldPresses() {
 test("a press shows until the contact's row is at the hub's answer, whichever comes first", async () => {
   const p = heldPresses();
   assert.equal(p.shows(true, 5), true, "nothing pressed: the row's");
-  p.saver.press("ctc_1", false);
+  p.saver.press("ctc_1", false, "Sam");
   assert.equal(p.shows(true, 5), false, "at once");
   assert.equal(p.saver.shown("ctc_2", true, 5), true, "that contact's alone");
   await p.answer(0, { ok: true, rev: 9 });
@@ -71,8 +71,8 @@ test("a press shows until the contact's row is at the hub's answer, whichever co
 
 test("two quick presses: sent one at a time, the last one shown all along, whatever rows pass by", async () => {
   const p = heldPresses();
-  p.saver.press("ctc_1", false);
-  p.saver.press("ctc_1", true);
+  p.saver.press("ctc_1", false, "Sam");
+  p.saver.press("ctc_1", true, "Sam");
   assert.deepEqual(p.sent.map((s) => s.on), [false], "the second waits for the first");
   assert.equal(p.shows(true, 5), true);
   assert.equal(p.shows(false, 9), true, "the first press's row is never drawn");
@@ -83,9 +83,9 @@ test("two quick presses: sent one at a time, the last one shown all along, whate
   assert.equal(p.shows(false, 9), true, "its row not here yet");
   assert.equal(p.shows(true, 10), true);
   // Back to what is already on its way: nothing more to send.
-  p.saver.press("ctc_1", false);
-  p.saver.press("ctc_1", true);
-  p.saver.press("ctc_1", false);
+  p.saver.press("ctc_1", false, "Sam");
+  p.saver.press("ctc_1", true, "Sam");
+  p.saver.press("ctc_1", false, "Sam");
   await p.answer(2, { ok: true, rev: 11 });
   assert.deepEqual(p.sent.map((s) => s.on), [false, true, false]);
   assert.equal(p.shows(true, 10), false);
@@ -94,25 +94,59 @@ test("two quick presses: sent one at a time, the last one shown all along, whate
 
 test("a refusal goes back to what the hub has, and is said only for the press still shown", async () => {
   const p = heldPresses();
-  p.saver.press("ctc_1", false);
+  p.saver.press("ctc_1", false, "Sam");
   await p.answer(0, { ok: false, reason: "No" });
   assert.equal(p.shows(true, 5), true);
-  assert.deepEqual(p.said, ["No"]);
+  assert.deepEqual(p.said, [["Sam", "No"]], "whose it was, with why");
   // Taken back before it was refused: nothing to say, nothing to send.
-  p.saver.press("ctc_1", false);
-  p.saver.press("ctc_1", true);
+  p.saver.press("ctc_1", false, "Sam");
+  p.saver.press("ctc_1", true, "Sam");
   await p.answer(1, { ok: false, reason: "No" });
   assert.equal(p.shows(true, 5), true);
   assert.equal(p.sent.length, 2);
-  assert.deepEqual(p.said, ["No"]);
+  assert.equal(p.said.length, 1);
   // The first kept, the second refused: the first stands, before its row comes too.
-  p.saver.press("ctc_1", false);
-  p.saver.press("ctc_1", true);
+  p.saver.press("ctc_1", false, "Sam");
+  p.saver.press("ctc_1", true, "Sam");
   await p.answer(2, { ok: true, rev: 9 });
   await p.answer(3, { ok: false, reason: "Not now" });
   assert.equal(p.shows(true, 5), false);
   assert.equal(p.shows(false, 9), false);
-  assert.deepEqual(p.said, ["No", "Not now"]);
+  assert.deepEqual(p.said.at(-1), ["Sam", "Not now"]);
+});
+
+test("a hub switch or restore lets go of the row a press waited for, and one still out marks nothing after it", async () => {
+  const hub = await load("shell/hubSwitch");
+  const p = heldPresses();
+  const stop = hub.onHubSwitch(() => p.saver.forget());
+  // Held at 1000; the hub restored from a backup counts from below it: the row's again, never the old press.
+  p.saver.press("ctc_1", false, "Sam");
+  await p.answer(0, { ok: true, rev: 1000 });
+  assert.equal(p.shows(true, 500), false, "held before the restore is known");
+  hub.hubSwitched();
+  assert.equal(p.shows(true, 500), true);
+  // Out across it: still shown while it is out, and its answer's revision, the old count's, holds nothing.
+  p.saver.press("ctc_1", false, "Sam");
+  hub.hubSwitched();
+  assert.equal(p.shows(true, 500), false, "still on its way");
+  await p.answer(1, { ok: true, rev: 1001 });
+  assert.equal(p.shows(true, 501), true);
+  assert.equal(p.shows(false, 502), false);
+  // The next one waits for its row again, at the new count.
+  p.saver.press("ctc_1", true, "Sam");
+  await p.answer(2, { ok: true, rev: 510 });
+  assert.equal(p.shows(false, 502), true);
+  assert.equal(p.shows(false, 511), false, "changed elsewhere since");
+  // Queued behind one that was out: still sent, in order.
+  p.saver.press("ctc_1", true, "Sam");
+  p.saver.press("ctc_1", false, "Sam");
+  hub.hubSwitched();
+  await p.answer(3, { ok: true, rev: 1002 });
+  assert.deepEqual(p.sent.map((x) => x.on), [false, false, true, true, false]);
+  await p.answer(4, { ok: true, rev: 520 });
+  assert.equal(p.shows(true, 515), false);
+  stop();
+  assert.match(readFileSync(resolve(HERE, "../src/assistant/Approved.tsx"), "utf8"), /onHubSwitch\(\(\) => cardPresses\.forget\(\)\);/);
 });
 
 const ROW = `document.querySelector('.asx .adp [data-cap=public_cards]')`;
@@ -186,7 +220,9 @@ test("the switch, on the stand-in", { skip: NO_CHROME, timeout: 240_000 }, async
     await press(app);
     await app.until(`!!document.querySelector('.u-toast-item[data-toast="assistant-status"]')`, 15_000);
     await is(app, true);
-    assert.deepEqual(L.hygiene(await app.run(`document.querySelector('.u-toast-item[data-toast="assistant-status"]').textContent`)), []);
+    const refusal = await app.run(`document.querySelector('.u-toast-item[data-toast="assistant-status"]').textContent`);
+    assert.ok(refusal.includes("Couldn't update Sam"), refusal);
+    assert.deepEqual(L.hygiene(refusal), []);
   } finally {
     await app.close();
   }
@@ -201,7 +237,7 @@ const keeps = async (kept, id, want) => {
 };
 
 /** Presses while the hub is slow (each command goes out `window.__slow` ms late), then with the line down. */
-async function presses(app, ids, kept) {
+async function presses(app, ids, kept, cmd) {
   await app.run(`(() => { const p = __pill.the(), send = p.send.bind(p); window.__slow = 0; p.send = (name, args, opts) => (name === 'contact.update' && window.__slow ? { id: '', answer: new Promise((r) => setTimeout(r, window.__slow)).then(() => send(name, args, opts).answer) } : send(name, args, opts)); return true; })()`);
   // Off and on again before the hub has the first: off, then on, and never back.
   await open(app, ids.trusted);
@@ -230,6 +266,30 @@ async function presses(app, ids, kept) {
   await app.run(`(window.__slow = 0, true)`);
   await press(app);
   await keeps(kept, ids.trusted, null);
+
+  // Refused once another contact is open: said of the one it was, never of the page's.
+  const TOAST = `document.querySelector('.u-toast-item[data-toast="assistant-status"]:not([data-leaving])')`;
+  await app.run(`(() => { const p = __pill.the(); window.__send = p.send; p.send = (n, a, o) => (n === 'contact.update' ? { id: '', answer: new Promise((r) => setTimeout(() => r({ id: '', ok: false, reason: 'Not now' }), 1500)) } : window.__send(n, a, o)); return true; })()`);
+  await press(app);
+  await open(app, ids.trustedGroup);
+  await app.until(`!!${TOAST}`, 15_000);
+  const refusal = await app.run(`${TOAST}.textContent`);
+  assert.ok(refusal.includes(`Couldn't update ${NOOR.name}`) && refusal.includes("Not now."), refusal);
+  assert.equal((await app.run(SAID)).on, "true", "the open contact's own");
+  await open(app, ids.trusted);
+  assert.equal((await app.run(SAID)).on, "true", "put back");
+
+  // A hub restored counts from a lower revision: a press answered at one its rows never reach again is let go.
+  await app.run(`(() => { __pill.the().send = (n, a, o) => { const s = window.__send(n, a, o); return n === 'contact.update' ? { id: s.id, answer: s.answer.then((x) => ({ ...x, rev: x.rev + 1e9 })) } : s; }; return true; })()`);
+  await press(app);
+  await keeps(kept, ids.trusted, false);
+  cmd("contact.update", { contact: ids.trusted, cards_public_links: true });
+  await keeps(kept, ids.trusted, null);
+  await sleep(800);
+  assert.equal((await app.run(SAID)).on, "false", "held, as before a restore is known");
+  await app.run(`__pill.line.hubSwitched().then(() => true)`);
+  await is(app, true);
+  await app.run(`(__pill.the().send = window.__send, true)`);
 
   // The line down: it takes no press; back, it does.
   const r = await fetch(`http://127.0.0.1:${app.port}/__demo/update`, { method: "POST", body: J({ hold_ms: 5000 }) });
@@ -281,7 +341,7 @@ for (const [name, env, said] of [
         cmd("contact.update", { contact: sel, cards_public_links: true });
         await is(app, true);
       }
-      if (said) await presses(app, ids, kept);
+      if (said) await presses(app, ids, kept, cmd);
       await open(app, ids.readOnly);
       assert.equal(await app.run(SAID), null, "Read only");
     } finally {

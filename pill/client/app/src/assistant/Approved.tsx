@@ -12,7 +12,7 @@
 // Agent-to-agent communication, the contact's thread with its search, then
 // Block beside Remove. A blocked contact's Unblock sits with what blocking does.
 
-import { For, Match, Show, Switch, createEffect, createMemo, createSignal } from "solid-js";
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/solid/segmented-control";
 import { Switch as Toggle } from "@ui-sdk/solid/switch";
@@ -22,6 +22,7 @@ import { Menu } from "../kit/Menu";
 import { go, hashOf, openChat, openThread } from "../route";
 import { contactWiki, wikiPlace } from "../wiki/scope";
 import { read, useRows } from "../sync";
+import { onHubSwitch } from "../shell/hubSwitch";
 import { useChats } from "../shell/Sidebar";
 import { StyleField } from "../chat/StyleField";
 import { cardsOnHub } from "../chat/cardsData";
@@ -246,17 +247,20 @@ function Contact(props: { c: Row; line: number }): JSX.Element {
     let saver = savers.get(cid);
     if (!saver) {
       const send = async (c: Caps) => {
+        const name = nameOf(rowOf(cid));
         const out = await act("assistant.contact.set_tier", { contact: cid, access: accessArg("custom", c) });
-        if (!out.ok) say(out.reason);
-        return out.ok;
+        if (!out.ok) sayRefused(name, out.reason);
+        return out;
       };
-      saver = capsSaver(send, () => setCapsTick((n) => n + 1));
+      saver = capsSaver(send, () => setCapsTick((n) => n + 1), () => Number(rowOf(cid)?.rev ?? 0));
       savers.set(cid, saver);
     }
     return saver;
   };
+  onCleanup(onHubSwitch(() => savers.forEach((s) => s.forget())));
+  const rowOf = (cid: string) => ctx.d.contacts().find((x) => str(x.id) === cid) ?? (str(props.c.id) === cid ? props.c : undefined);
   const hubCapsOf = (cid: string) => {
-    const row = ctx.d.contacts().find((x) => str(x.id) === cid) ?? (str(props.c.id) === cid ? props.c : undefined);
+    const row = rowOf(cid);
     return capsOf(tierOf(row), (row?.access as Row | undefined)?.caps);
   };
   const caps = () => (capsTick(), saverOf(id()).shown(capsOf(tier(), (props.c.access as Row | undefined)?.caps)));
@@ -596,14 +600,20 @@ function Contact(props: { c: Row; line: number }): JSX.Element {
   );
 }
 
+/** A change to a contact refused: whose it was, as another's page may be open by then, over the hub's reason. */
+function sayRefused(name: string, reason: string): void {
+  say(`Couldn't update ${name}`, undefined, reason);
+}
+
 /** Bumped as a press on a contact's public cards switch goes out and ends. */
 const [cardPressTick, setCardPressTick] = createSignal(0, { ownedWrite: true });
 /** Presses on their way, for every contact: the details are drawn anew for each one opened, so none is kept there. */
 const cardPresses = pressSaver(
   (contact, on) => act("contact.update", publicCardsArgs(contact, on)),
-  (reason) => say(reason),
+  sayRefused,
   () => setCardPressTick((n) => n + 1),
 );
+onHubSwitch(() => cardPresses.forget());
 
 /**
  * Whether a contact's conversation may share public pill.link cards (PC-4): on until the owner turns it off. A row of a
@@ -622,7 +632,7 @@ function PublicCards(props: { c: Row; who: string }): JSX.Element {
           </span>
         </Show>
       </span>
-      <Toggle class="u-switch" checked={on()} disabled={offline()} aria-label={`${PUBLIC_CARDS_NAME} for ${props.who}`} aria-describedby={on() ? `apc-${id()}` : undefined} onCheckedChange={(v: boolean) => cardPresses.press(id(), v)}>
+      <Toggle class="u-switch" checked={on()} disabled={offline()} aria-label={`${PUBLIC_CARDS_NAME} for ${props.who}`} aria-describedby={on() ? `apc-${id()}` : undefined} onCheckedChange={(v: boolean) => cardPresses.press(id(), v, nameOf(props.c))}>
         <i />
       </Toggle>
     </li>
