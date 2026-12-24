@@ -856,14 +856,18 @@ mod tests {
         let guard = primary(&data, on_activate);
         guard.begin_shutdown();
         assert_eq!(activate(&read_meta(&data.join(META_FILE)).unwrap()), Reply::Exiting);
+        let (tx, rx) = std::sync::mpsc::channel();
         let waiting = {
             let data = data.clone();
             std::thread::spawn(move || {
                 let started = Instant::now();
+                tx.send(()).unwrap();
                 let outcome = acquire_with(&data, Options { activate_wait: Duration::from_millis(300), handoff_wait: Duration::from_secs(10) }, || {});
                 (word(&outcome), started.elapsed())
             })
         };
+        // The hold is timed from after `started`, however late a loaded machine starts the thread.
+        rx.recv().unwrap();
         let held_for = Duration::from_millis(1000);
         std::thread::sleep(held_for);
         assert!(!waiting.is_finished(), "it waits for the lock rather than giving up after 300 ms");
