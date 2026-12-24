@@ -226,8 +226,9 @@ struct Inner {
     /// a drain waits for them, so that what each node sent is taken in.
     open: AtomicUsize,
     ended: tokio::sync::Notify,
-    /// The record, for a machine that joins with a token and for what a
-    /// node says of its machine. Set once the hub has it.
+    /// What nodes say of their machines in their hellos, kept one at a time
+    /// in order.
+    machine_line: std::sync::OnceLock<mpsc::UnboundedSender<pill_proto::command::NodeReported>>,
     /// Reports of Isolated VMs, counted and kept one at a time in order.
     vm_line: std::sync::OnceLock<mpsc::UnboundedSender<pill_proto::command::NodeVmReported>>,
     /// Reports of computer use, kept one at a time in order.
@@ -254,6 +255,8 @@ struct Inner {
     sandbox_features: Mutex<HashMap<NodeId, (u64, Vec<String>)>>,
     /// Each node's connections dropped for gaps, lately ([`GapCloses`]).
     gap_closes: Mutex<HashMap<NodeId, GapCloses>>,
+    /// The record, for a machine that joins with a token and for what a
+    /// node says of its machine. Set once the hub has it.
     record: std::sync::OnceLock<crate::record::Record>,
     /// The Agent-Managed nodes connected (`Node::agent_managed`), with the
     /// project each is of, as each last said hello: none of them a machine
@@ -328,6 +331,12 @@ struct Inner {
     /// every other lock here, with none held; never held across an
     /// `.await`.
     noting: Mutex<()>,
+    /// The newest connection each paired node said hello on
+    /// ([`Inner::note_hello`]), whether or not its line was put: what an
+    /// older one says of the machine is passed over from then on
+    /// ([`Inner::says_still`]). Changed and read under [`Inner::noting`]
+    /// alone.
+    hellos: Mutex<HashMap<NodeId, u64>>,
     /// The sandbox links whose line was put ([`Inner::put_link`]) and whose
     /// end is not said yet: each owes the runner one [`Msg::NodeDown`], said
     /// up or not. The runner passes over the end of an older connection, and
@@ -1713,6 +1722,7 @@ impl Nodes {
                 managed_let_in: Mutex::new(HashMap::new()),
                 harness_models: Arc::new(HarnessLists::new(since)),
                 harness_models_writer: std::sync::OnceLock::new(),
+                machine_line: std::sync::OnceLock::new(),
                 vm_line: std::sync::OnceLock::new(),
                 cua_line: std::sync::OnceLock::new(),
                 storage_line: std::sync::OnceLock::new(),
@@ -1741,6 +1751,7 @@ impl Nodes {
                 stalled_ping_ms: AtomicU64::new(whole_ms(STALLED_PING)),
                 open_actions: Mutex::default(),
                 noting: Mutex::default(),
+                hellos: Mutex::default(),
                 links_put: Mutex::default(),
                 nodes_put: Mutex::default(),
                 #[cfg(test)]
@@ -1977,7 +1988,7 @@ impl Nodes {
             }
         }
         let _waiting = Waiting(inner, id);
-        if !inner.outbox.send(link, &HubFrame::Settings(settings)) {
+        if !inner.outbox.send_on(link, conn, &HubFrame::Settings(settings)) {
             return false;
         }
         matches!(tokio::time::timeout(within, rx).await, Ok(Ok(true)))
@@ -2722,10 +2733,65 @@ impl Inner {
         let _ = line.send((node.clone(), alert));
     }
 
-    /// What a node said of its Isolated VM goes on its row, in the order it
-    /// said it.
-    fn vm_reported(&self, node: &NodeId, report: pill_proto::vm::VmReport) {
+    /// `node`, let in at the door, said hello on connection `conn`: from now
+    /// on nothing an older connection of its says of the machine is kept,
+    /// though this one is not welcomed yet, or never is.
+    fn note_hello(&self, node: &NodeId, conn: u64) {
+        let _noting = self.noting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut hellos = self.hellos.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let newest = hellos.entry(node.clone()).or_default();
+        *newest = (*newest).max(conn);
+    }
+
+    /// Whether what `node` says of its machine on `conn` is its word still:
+    /// it has said hello on no newer connection ([`Inner::note_hello`]).
+    /// Asked under [`Inner::noting`], held until what it said is on its way
+    /// to the record, so a newer one's word always goes after it.
+    fn says_still(&self, node: &NodeId, conn: Option<u64>) -> bool {
+        let hellos = self.hellos.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        conn.is_none_or(|conn| hellos.get(node).is_none_or(|newest| conn >= *newest))
+    }
+
+    /// What a node said of its machine in its hello on `conn` goes on its
+    /// row, in the order it said it: nothing of a connection older than its
+    /// newest ([`Inner::says_still`]).
+    fn machine_reported(&self, conn: Option<u64>, said: pill_proto::command::NodeReported) {
         let Some(record) = self.record.get() else { return };
+        let _noting = self.noting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !self.says_still(&said.node, conn) {
+            return;
+        }
+        let line = self.machine_line.get_or_init(|| {
+            let (tx, mut rx) = mpsc::unbounded_channel::<pill_proto::command::NodeReported>();
+            let record = record.clone();
+            tokio::spawn(async move {
+                let mut n: u64 = 0;
+                while let Some(said) = rx.recv().await {
+                    n += 1;
+                    // Each hello is its own command: a machine that goes from
+                    // A to B and back to A is kept as A again, never answered
+                    // with what the first A was (the record keeps a command
+                    // id's first result).
+                    let id = report_id("node-reported", &said.node, n, crate::files::process_nonce());
+                    if let Err(err) = record.hub(id, pill_proto::Command::HubNodeReported(said)).await {
+                        eprintln!("pill-hub: what a node said of its machine was not kept: {err}");
+                    }
+                }
+            });
+            tx
+        });
+        let _ = line.send(said);
+    }
+
+    /// What a node said of its Isolated VM on `conn` goes on its row, in the
+    /// order it said it: nothing of a connection older than its newest
+    /// ([`Inner::says_still`]).
+    fn vm_reported(&self, node: &NodeId, conn: Option<u64>, report: pill_proto::vm::VmReport) {
+        let Some(record) = self.record.get() else { return };
+        let _noting = self.noting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !self.says_still(node, conn) {
+            return;
+        }
         // One line, read by one task: a later report never lands before an
         // earlier one.
         let line = self.vm_line.get_or_init(|| {
@@ -2779,18 +2845,30 @@ impl Inner {
         lists.put(node, &harness, frame.models);
     }
 
-    /// What a node said of its computer use goes on its row, in the order
-    /// it said it.
-    fn cua_reported(&self, node: &NodeId, report: pill_proto::cua::ComputerUseStatus) {
+    /// What a node said of its computer use on `conn` goes on its row, in
+    /// the order it said it: nothing of a connection older than its newest
+    /// ([`Inner::says_still`]).
+    fn cua_reported(&self, node: &NodeId, conn: Option<u64>, report: pill_proto::cua::ComputerUseStatus) {
         // Its desktop's threads, for what it is told is watched.
         let threads: Vec<ThreadId> = report.lease.holder.iter().chain(&report.lease.queued).cloned().collect();
-        let had = self.cua_threads.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), threads.clone());
+        let had = {
+            let _noting = self.noting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !self.says_still(node, conn) {
+                return;
+            }
+            self.remote_cua_reported(node, &report);
+            self.keep_cua_report(node, report);
+            self.cua_threads.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), threads.clone())
+        };
         // A new holder (a thread of another place's, too) is shown the
         // desktop at once, not at the next tick.
         if had.as_ref() != Some(&threads) {
             self.tell_watched();
         }
-        self.remote_cua_reported(node, &report);
+    }
+
+    /// Sends a node's report of its computer use on its way to the record.
+    fn keep_cua_report(&self, node: &NodeId, report: pill_proto::cua::ComputerUseStatus) {
         let Some(record) = self.record.get() else { return };
         let line = self.cua_line.get_or_init(|| {
             let (tx, mut rx) = mpsc::unbounded_channel::<pill_proto::command::NodeCuaReported>();
@@ -3029,25 +3107,19 @@ impl Inner {
                 return;
             }
         }
+        // Held up here while the node dials again, all that follows of its
+        // hello is an older connection's word.
+        #[cfg(test)]
+        self.outbox.paused(BEFORE_REPORTS).await;
+        self.note_hello(&node, conn);
         // What it says of its machine goes on its row: its system, its
         // memory and CPUs (what its Isolated VM's caps are held to), and
         // the provider whose sandbox it runs in.
         let os = hello.os.as_deref().map(said).unwrap_or_default();
         let sandbox = hello.sandbox.as_deref().and_then(|p| pill_proto::SandboxProviderId::parse(p.trim()).ok());
         let capacity = hello.capacity.filter(|c| c.total_ram_mb > 0 && c.total_cpus > 0);
-        if let (Some(record), true) = (self.record.get(), !os.is_empty() || sandbox.is_some() || capacity.is_some()) {
-            let (record, said) = (record.clone(), pill_proto::command::NodeReported { node: node.clone(), os, sandbox, capacity });
-            // Each hello is its own command: a machine that goes from A to
-            // B and back to A is kept as A again, never answered with what
-            // the first A was (the record keeps a command id's first result).
-            let at = self.clock.now();
-            tokio::spawn(async move {
-                let host = said.capacity.map(|c| format!("{}x{}", c.total_ram_mb, c.total_cpus)).unwrap_or_default();
-                let id = format!("node-reported:{}:{at}:{}:{}:{host}", said.node, said.os, said.sandbox.as_ref().map(|s| s.as_str()).unwrap_or(""));
-                if let Err(err) = record.hub(id, pill_proto::Command::HubNodeReported(said)).await {
-                    eprintln!("pill-hub: what a node said of its machine was not kept: {err}");
-                }
-            });
+        if !os.is_empty() || sandbox.is_some() || capacity.is_some() {
+            self.machine_reported(Some(conn), pill_proto::command::NodeReported { node: node.clone(), os, sandbox, capacity });
         }
         // What it says of its Isolated VM.
         // A node that does not speak of one (from before Isolated VMs, or
@@ -3059,8 +3131,8 @@ impl Inner {
         let speaks = Speaks::of(&features);
         let microvm = speaks.microvm;
         match (hello.microvm.clone(), microvm) {
-            (Some(report), true) => self.vm_reported(&node, report),
-            (_, false) => self.vm_reported(&node, pill_proto::vm::VmReport::unavailable(pill_proto::VmDriverKind::None, TOO_OLD_FOR_VM)),
+            (Some(report), true) => self.vm_reported(&node, Some(conn), report),
+            (_, false) => self.vm_reported(&node, Some(conn), pill_proto::vm::VmReport::unavailable(pill_proto::VmDriverKind::None, TOO_OLD_FOR_VM)),
             (None, true) => {}
         }
         // What it says of its computer use. One that does not speak of it
@@ -3068,8 +3140,8 @@ impl Inner {
         // still held.
         let computer_use = speaks.computer_use;
         match (hello.computer_use.clone(), computer_use) {
-            (Some(report), true) => self.cua_reported(&node, report),
-            (_, false) => self.cua_reported(&node, pill_proto::cua::ComputerUseStatus { available: false, last_error: Some(TOO_OLD_FOR_CUA.into()), ..Default::default() }),
+            (Some(report), true) => self.cua_reported(&node, Some(conn), report),
+            (_, false) => self.cua_reported(&node, Some(conn), pill_proto::cua::ComputerUseStatus { available: false, last_error: Some(TOO_OLD_FOR_CUA.into()), ..Default::default() }),
             (None, true) => {}
         }
 
@@ -3322,11 +3394,12 @@ impl Inner {
                 go.notified().await;
             }
         }
-        // A connection replaced or ended since sends the newer one nothing
-        // of its own: that one is sent all of it by its own welcome.
-        if self.outbox.connection(&node) == Some(conn) {
+        // On this connection alone: one replaced or ended since sends the
+        // newer one nothing of its own, which is sent all of it by its own
+        // welcome.
+        if shown.is_some() {
             if let Some(settings) = self.settings.for_node(&node) {
-                self.outbox.send(&node, &HubFrame::Settings(settings));
+                self.outbox.send_on(&node, conn, &HubFrame::Settings(settings));
             }
         }
         // The machines its threads may drive from here, and what it hosts
@@ -3354,10 +3427,11 @@ impl Inner {
             crate::retention::on_node_welcomed(&way, &node);
         }
         // A harness the record names that this node has not installed, by
-        // what it carries (noted as it was shown).
-        if self.outbox.connection(&node) == Some(conn) {
+        // what it carries (noted as it was shown): on this connection alone,
+        // as its settings.
+        if shown.is_some() {
             for order in self.settings.orders(&node) {
-                self.outbox.send(&node, &HubFrame::Harness(order));
+                self.outbox.send_on(&node, conn, &HubFrame::Harness(order));
             }
         }
         // Said up only while its line is still the node's, and so its
@@ -3809,11 +3883,11 @@ impl Inner {
         // done before: a barrier before it last slept carried the settings of
         // then ([`Nodes::flush_sandbox_orders`]), and settings changed back
         // since to ones it took before would be passed over as done, leaving
-        // it on those.
-        if self.outbox.connection(&link) == Some(conn) {
+        // it on those. On this connection alone, as a node's.
+        if present {
             if let Some(mut settings) = self.settings.for_node(&link) {
                 settings.id = format!("{}~{}", settings.id, self.next_barrier.fetch_add(1, Ordering::AcqRel));
-                self.outbox.send(&link, &HubFrame::Settings(settings));
+                self.outbox.send_on(&link, conn, &HubFrame::Settings(settings));
             }
         }
         // Never an order to install a harness: a sandbox installs the one a
@@ -4935,13 +5009,13 @@ impl Inner {
             }
             NodeFrame::Vm(report) => {
                 if self.now.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).is_some_and(|now| now.microvm) {
-                    self.vm_reported(node, report);
+                    self.vm_reported(node, conn, report);
                 }
             }
             // Only a node that speaks computer use says how it stands.
             NodeFrame::Cua(status) => {
                 if self.speaks_cua(node) {
-                    self.cua_reported(node, status);
+                    self.cua_reported(node, conn, status);
                 }
             }
             // A live picture of the desktop a thread drives: only of a
@@ -5418,10 +5492,13 @@ fn grant_said_at_end(turn: Option<&pill_proto::wire::TurnMark>) -> Option<&pill_
     }
 }
 
-/// Tests only: where a connection (a node's or a sandbox's link) stops once
+/// Tests only: where a node's connection stops once let in, before anything
+/// its hello says is kept; where one (a node's or a sandbox's link) does once
 /// its hello is taken, before its welcome is sent; where a welcomed one does
 /// before its line is put; and where what links may drive does once read
 /// from the record ([`Outbox::pause_at`]): the next one alone.
+#[cfg(test)]
+const BEFORE_REPORTS: &str = "let in, before what its hello says of its machine is kept";
 #[cfg(test)]
 const BEFORE_WELCOME: &str = "its hello taken, before its welcome";
 #[cfg(test)]
@@ -6707,6 +6784,16 @@ mod silent_cut_tests {
             while self.nodes.online().contains(node) != connected {
                 assert!(Instant::now() < until, "{node} did not show connected = {connected} in {within:?}");
                 tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+
+        /// Ends what the hub does by itself on this world's lines (its
+        /// retention sweep at start asks for the purges owed, too), as its
+        /// stop would: from now on only the world's own nodes send there.
+        async fn quiet_hub(&mut self) {
+            for task in self.hub.tasks.drain(..) {
+                task.abort();
+                let _ = task.await;
             }
         }
 
@@ -8650,16 +8737,24 @@ mod silent_cut_tests {
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     {
+        frames_heard(world, id, socket).await.iter().map(|frame| frame["frame"].as_str().unwrap_or_default().to_owned()).collect()
+    }
+
+    /// As [`kinds_heard`], the frames themselves.
+    async fn frames_heard<S>(world: &World, id: &NodeId, socket: &mut tokio_tungstenite::WebSocketStream<S>) -> Vec<serde_json::Value>
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    {
         assert!(world.nodes.outbox().send_text(id, burst(0)), "connected");
-        let mut kinds = Vec::new();
+        let mut frames = Vec::new();
         loop {
             let message = tokio::time::timeout(Duration::from_secs(10), socket.next()).await.expect("heard in time").expect("open").expect("read");
             let Message::Text(text) = message else { continue };
-            let kind = serde_json::from_str::<serde_json::Value>(&text).unwrap()["frame"].as_str().unwrap_or_default().to_owned();
-            if kind == "burst" {
-                return kinds;
+            let frame: serde_json::Value = serde_json::from_str(&text).unwrap();
+            if frame["frame"] == "burst" {
+                return frames;
             }
-            kinds.push(kind);
+            frames.push(frame);
         }
     }
 
@@ -9611,6 +9706,252 @@ mod silent_cut_tests {
             listening.abort();
             world.end().await;
         }
+    }
+
+    /// What the record holds of `node`.
+    async fn row_of(world: &World, node: &NodeId) -> pill_proto::Node {
+        let id = node.clone();
+        world.hub.record.read(move |store| store.find::<pill_proto::Node>(id.as_str())).await.unwrap().expect("its row")
+    }
+
+    /// A machine's system, its Isolated VM and its computer use as one hello
+    /// (`mark`) says them: the last held by `holder`.
+    fn machine_said(mark: &str, holder: &ThreadId) -> (String, pill_proto::vm::VmReport, pill_proto::cua::ComputerUseStatus) {
+        let vm = pill_proto::vm::VmReport::unavailable(pill_proto::VmDriverKind::None, format!("said by {mark}"));
+        let lease = pill_proto::cua::CuaLeaseSummary { holder: Some(holder.clone()), ..Default::default() };
+        let cua = pill_proto::cua::ComputerUseStatus { available: false, last_error: Some(format!("said by {mark}")), lease, ..Default::default() };
+        (format!("System of {mark}"), vm, cua)
+    }
+
+    /// `itm_01MAMX6MJG023PXY74RB5P0VTK`: a node's connection held up before
+    /// what its hello says of the machine is kept, while the node dials
+    /// again. Once it goes on, the newer one there still or gone, none of it
+    /// is kept over what the newer one said: the machine's system, its
+    /// Isolated VM or its computer use; nor is what it says of them later,
+    /// read late.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn what_an_older_connection_says_of_its_machine_is_never_kept_over_a_newer_ones() {
+        for newer_stays in [true, false] {
+            let mut world = World::start(&format!("late-machine-{newer_stays}")).await;
+            let (address, listening) = world.nodes.listen("127.0.0.1:0").await.unwrap();
+            let (node, inner) = (world.node.clone(), world.nodes.inner.clone());
+            let mut ids = pill_proto::IdGen::new();
+            let (old_holder, new_holder): (ThreadId, ThreadId) = (ids.id(1), ids.id(2));
+            let dial = |mark: &'static str, holder: ThreadId| {
+                let node = node.clone();
+                async move {
+                    let (os, vm, cua) = machine_said(mark, &holder);
+                    let mut said: serde_json::Value = serde_json::from_str(&hello(&node)).unwrap();
+                    said["features"] = serde_json::json!(["microvm", pill_proto::cua::CUA_FEATURE]);
+                    said["os"] = os.into();
+                    said["microvm"] = serde_json::to_value(vm).unwrap();
+                    said["computer_use"] = serde_json::to_value(cua).unwrap();
+                    let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}/")).await.unwrap();
+                    socket.send(Message::Text(said.to_string())).await.unwrap();
+                    socket
+                }
+            };
+            let says = |row: &pill_proto::Node| {
+                let vm = row.microvm.as_ref().and_then(|vm| vm.reason.clone()).unwrap_or_default();
+                let cua = row.computer_use.as_ref().and_then(|cua| cua.last_error.clone()).unwrap_or_default();
+                (row.os.clone(), vm, cua)
+            };
+            let said_by = |mark: &str| (format!("System of {mark}"), format!("said by {mark}"), format!("said by {mark}"));
+
+            let (reached, go) = inner.outbox.pause_at(BEFORE_REPORTS);
+            let (_, older) = hear_bursts(dial("the older one", old_holder.clone()).await);
+            paused(&reached).await;
+            assert_eq!(says(&row_of(&world, &node).await), Default::default(), "nothing of it is kept yet");
+            let newer = read_off(dial("the newer one", new_holder.clone()).await);
+            until_said_up(&mut world, &node).await;
+            let conn = inner.outbox.connection(&node).expect("connected");
+            if !newer_stays {
+                newer.abort();
+                until_open(&world, 0).await;
+            }
+            go.notify_one();
+            assert_eq!(close_heard(older).await, NEWER_CONNECTION);
+
+            // Said later on each: the older one's, read late, is passed over.
+            let (_, vm, cua) = machine_said("the older one", &old_holder);
+            for late in [NodeFrame::Vm(vm), NodeFrame::Cua(cua)] {
+                assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(conn - 1), late, false).await, None);
+            }
+
+            // Reports are kept in the order they are said: once another
+            // node's, said now, are, all of these were.
+            let pair = NodePair { id: None, name: "Another".into(), public_key: crate::keys::digest("another-key") };
+            let other = match world.hub.record.apply(Envelope::new("pair-another", Actor::Member { member: world.owner.clone() }, Command::NodePair(pair))).await.unwrap().output {
+                Output::Created { row } => NodeId::parse(&row.id).unwrap(),
+                other => panic!("{other:?}"),
+            };
+            let (os, vm, cua) = machine_said("another", &new_holder);
+            inner.machine_reported(Some(1), pill_proto::command::NodeReported { node: other.clone(), os, sandbox: None, capacity: None });
+            inner.vm_reported(&other, Some(1), vm);
+            inner.cua_reported(&other, Some(1), cua);
+            let until = Instant::now() + Duration::from_secs(10);
+            while says(&row_of(&world, &other).await) != said_by("another") {
+                assert!(Instant::now() < until, "another node's word is kept");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+
+            assert_eq!(says(&row_of(&world, &node).await), said_by("the newer one"), "the newer one stays: {newer_stays}");
+            assert_eq!(inner.cua_threads.lock().unwrap().get(&node), Some(&vec![new_holder.clone()]), "nor whose the desktop is");
+
+            // The newer one's own word later is kept.
+            let (_, vm, cua) = machine_said("the newer one, later", &new_holder);
+            for later in [NodeFrame::Vm(vm), NodeFrame::Cua(cua)] {
+                assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(conn), later, false).await, None);
+            }
+            let until = Instant::now() + Duration::from_secs(10);
+            let (_, vm, cua) = said_by("the newer one, later");
+            loop {
+                let (_, vm_kept, cua_kept) = says(&row_of(&world, &node).await);
+                if (&vm_kept, &cua_kept) == (&vm, &cua) {
+                    break;
+                }
+                assert!(Instant::now() < until, "what it says later is kept");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            newer.abort();
+            listening.abort();
+            world.end().await;
+        }
+    }
+
+    /// `itm_01MAMX6MJG023PXY74RB5P0VTK`: a node's connection overtaken before
+    /// it is said up, by one held up before it is itself, or dropped with
+    /// none in its place. None of what a node's coming back starts is started
+    /// for it: its built-ins are not checked, the purges it owes, what its
+    /// machine has, its settings and the harnesses it lacks are not sent on
+    /// the newer connection, and a page's refresh waiting for it waits on.
+    /// One that is said up starts each of them, once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_overtaken_connection_starts_none_of_what_a_node_coming_back_does() {
+        const STARTED: [&str; 4] = ["settings", "integration", "harness", "look_around"];
+        let features = [pill_proto::integrations_exec::INTEGRATION_EXEC_FEATURE, pill_proto::integrations_exec::INTEGRATION_RETENTION_PURGE_FEATURE];
+        for (name, shown, replaced) in [("overtaken-put", false, true), ("overtaken-shown", true, true), ("gone-put", false, false), ("gone-shown", true, false)] {
+            let mut world = World::start(name).await;
+            world.quiet_hub().await;
+            let (address, listening) = world.nodes.listen("127.0.0.1:0").await.unwrap();
+            let (node, inner, way) = (world.node.clone(), world.nodes.inner.clone(), world.hub.way.clone());
+            let _ = inner.settings.harnesses(vec![harness_x()]);
+            let own = inner.settings.for_node(&node).expect("its settings").id;
+            let reconciler = Arc::new(crate::integrations::reconcile::IntegrationReconciler::new(way.clone()));
+            world.nodes.set_integration_reconciler(&reconciler);
+            let checked = || async { tokio::time::timeout(Duration::ZERO, reconciler.woken()).await.is_ok() };
+            // Of this world's nodes alone, and never ticking: only a node
+            // that comes back lets its refresh go.
+            let link = Arc::new(crate::sidebar_page_actions::NodesLink { nodes: world.nodes.clone() });
+            let actions = crate::sidebar_page_actions::Actions::new(world.hub.record.clone(), way.sidebar_pages.clone(), world.hub.keys.clone(), world.clock.clone(), link, Arc::new(crate::sidebar_page_actions::StaticSmoke));
+            world.nodes.set_page_actions(&actions);
+            actions.wait_for(&node);
+            world.nodes.serve_skills(Arc::downgrade(&way), Arc::new(crate::hub_skills::SkillGrants::default()));
+            let owing: ThreadId = pill_proto::IdGen::new().id(1);
+            world.hub.transcripts.set(&owing, Meta::Node(node.clone()));
+            assert_eq!(world.hub.transcripts.view(&owing).and_then(|view| view.node), Some(node.clone()), "the premise: its thread");
+            world.hub.transcripts.owe_session_purge(std::slice::from_ref(&owing), 1);
+
+            let (reached, go) = if shown { world.nodes.pause_after_shown() } else { world.nodes.pause_before_still_in() };
+            let older = read_off(dial_saying(address, &node, "0.1.0", &features, false).await);
+            paused(&reached).await;
+            *inner.before_still_in.lock().unwrap() = None;
+            let (mut last, held) = if replaced {
+                let (reached, held) = world.nodes.pause_after_shown();
+                let newer = dial_saying(address, &node, "0.2.0", &features, false).await;
+                paused(&reached).await;
+                (Some(newer), Some(held))
+            } else {
+                inner.outbox.drop_node(&node, "the hub could not write what this node sent");
+                (None, None)
+            };
+            go.notify_one();
+            until_open(&world, usize::from(replaced)).await;
+            // What it would start goes on tasks of its own.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            if let Some(newer) = &mut last {
+                let heard = frames_heard(&world, &node, newer).await;
+                let early: Vec<&str> = STARTED.into_iter().filter(|kind| sent_of(&heard, kind, &own) > 0).collect();
+                assert!(early.is_empty(), "{name}: sent on the newer one: {early:?}");
+            }
+            assert!(!checked().await, "{name}: its built-ins are not checked");
+            assert_eq!(actions.pending().1, 1, "{name}: the refresh waits on");
+            assert!(!said_up(&mut world, &node), "{name}");
+
+            // Said up, it starts them all.
+            let mut last = match last {
+                Some(newer) => newer,
+                None => dial_saying(address, &node, "0.2.0", &features, false).await,
+            };
+            if let Some(held) = held {
+                held.notify_one();
+            }
+            until_said_up_since(&mut world, &node).await;
+            let mut heard = Vec::new();
+            let until = Instant::now() + Duration::from_secs(10);
+            while !STARTED.iter().all(|kind| sent_of(&heard, kind, &own) > 0) {
+                assert!(Instant::now() < until, "{name}: started only {heard:?}");
+                heard.extend(frames_heard(&world, &node, &mut last).await);
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            for kind in STARTED {
+                assert_eq!(sent_of(&heard, kind, &own), 1, "{name}: {kind}, once: {heard:?}");
+            }
+            assert!(checked().await, "{name}: its built-ins are checked");
+            assert_eq!(actions.pending().1, 0, "{name}: the refresh goes");
+            older.abort();
+            listening.abort();
+            world.end().await;
+        }
+    }
+
+    /// How many of `frames` are of the kind `kind`: of settings, only those a
+    /// welcome here sends, `own` their id. The hub beside this world's nodes
+    /// sends settings of its own on the same lines as its record changes.
+    fn sent_of(frames: &[serde_json::Value], kind: &str, own: &str) -> usize {
+        frames.iter().filter(|frame| frame["frame"] == kind && (kind != "settings" || frame["id"].as_str().is_some_and(|id| id.starts_with(own)))).count()
+    }
+
+    /// Waits until the runner is told `node` is up, whatever it was told of
+    /// it going away before.
+    async fn until_said_up_since(world: &mut World, node: &NodeId) {
+        let until = Instant::now() + Duration::from_secs(10);
+        while !said_up(world, node) {
+            assert!(Instant::now() < until, "never said up");
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    }
+
+    /// `itm_01MAMX6MJG023PXY74RB5P0VTK`: a sandbox's link replaced once it is
+    /// let in sends the newer one no settings of its own; that one is sent
+    /// its own, once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_overtaken_sandbox_link_sends_the_newer_one_no_settings() {
+        let world = World::start("link-overtaken-settings").await;
+        let inner = world.nodes.inner.clone();
+        let _ = inner.settings.harnesses(vec![harness_x()]);
+        let link: NodeId = pill_proto::IdGen::new().id(1);
+        let own = inner.settings.for_node(&link).expect("its settings").id;
+        let (reached, go) = world.nodes.pause_after_shown();
+        let (older, older_serving, older_welcomed) = sandbox_dialling(&world, &link, "0.1.0", &[]).await;
+        let older = read_off(older);
+        paused(&reached).await;
+        let (reached, held) = world.nodes.pause_after_shown();
+        let (mut newer, serving, welcomed) = sandbox_dialling(&world, &link, "0.2.0", &[]).await;
+        paused(&reached).await;
+        go.notify_one();
+        assert_eq!(welcome_of(older_welcomed).await, Err(SANDBOX_LINK_BROKE_BEFORE_WELCOME.to_owned()));
+        over(older_serving).await;
+        let heard = frames_heard(&world, &link, &mut newer).await;
+        assert_eq!(sent_of(&heard, "settings", &own), 0, "{heard:?}");
+        held.notify_one();
+        assert_eq!(welcome_of(welcomed).await, Ok("0.2.0".to_owned()));
+        let heard = frames_heard(&world, &link, &mut newer).await;
+        assert_eq!(sent_of(&heard, "settings", &own), 1, "{heard:?}");
+        older.abort();
+        drop(newer);
+        over(serving).await;
+        world.end().await;
     }
 
     /// The hub closing every line itself, as it drains or moves away, says

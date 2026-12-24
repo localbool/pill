@@ -414,6 +414,13 @@ impl Actions {
         (state.flights.len(), state.waiting.len())
     }
 
+    /// Tests only: a refresh waits for `node`, of a page that is gone.
+    #[cfg(test)]
+    pub(crate) fn wait_for(&self, node: &NodeId) {
+        let key = (pill_proto::IdGen::new().id(1), "gone".to_owned(), String::new(), None);
+        self.state().waiting.insert(key, Waiting { node: node.clone(), args: json!({}), dataset: None });
+    }
+
     /// Ticks: scheduled refreshes and the sweep of blobs, every `every`.
     pub fn start(self: &Arc<Self>, every: Duration) -> tokio::task::JoinHandle<()> {
         let me = Arc::downgrade(self);
