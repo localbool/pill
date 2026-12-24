@@ -2076,25 +2076,40 @@ const JOB_VERBS: &[&str] = &[
 ];
 const PROGRAMS: &[&str] = &["worker", "api", "app", "service", "server", "job", "queue", "gateway", "backend", "proxy", "runner", "agent", "consumer", "cron", "webapp"];
 
-/// Whether a word that starts as a verb does is a target's name. Anything
-/// that starts `resend-` is: it is named for the service.
+/// Whether a word that starts as a verb does is a target's name, `bulk-` or
+/// `batch-` before it left out (`batch-import-worker`). Anything that starts
+/// `resend-` is: it is named for the service. After a prefix only a program
+/// is (`batch-resend-worker`, never `bulk-resend-invites`).
 fn is_target_name(word: &str) -> bool {
-    let Some((verb, noun)) = word.split_once(['-', '_']) else {
+    let one = one_of_many(word);
+    let Some((verb, noun)) = one.unwrap_or(word).split_once(['-', '_']) else {
         return false;
     };
-    verb == "resend" || (JOB_VERBS.contains(&verb) && noun.rsplit(['-', '_']).next().is_some_and(|last| PROGRAMS.contains(&last)))
+    let program = noun.rsplit(['-', '_']).next().is_some_and(|last| PROGRAMS.contains(&last));
+    if verb == "resend" { program || one.is_none() } else { program && JOB_VERBS.contains(&verb) }
 }
 
+/// A word without the `bulk-` or `batch-` before it, or None when it has
+/// neither.
+fn one_of_many(word: &str) -> Option<&str> {
+    word.strip_prefix("bulk-").or_else(|| word.strip_prefix("batch-"))
+}
+
+/// Flags that name a target past a subcommand's end, beside [`VALUE_FLAGS`].
+const TARGET_FLAGS: &[&str] = &["--service", "-s"];
+
 /// Whether the word at `at`, past a subcommand's end, is the name its flag
-/// is given (`--app resend-api`) and so no verb. A flag not known to take a
-/// word is given only what is a name by itself ([`is_target_name`]), and a
-/// whole verb after any flag may be the verb (`--app delete`).
+/// is given (`--app resend-api`) and so no verb. Only a flag known to take a
+/// word is given one: any other may be a switch, and the word after it the
+/// verb (`--wait publish-app`), as a whole verb after any flag may be
+/// (`--app delete`).
 fn is_flags_name(rest: &[String], at: usize) -> bool {
     let word = rest[at].as_str();
-    let Some(flag) = at.checked_sub(1).map(|before| rest[before].as_str()).filter(|flag| flag.starts_with('-') && !is_switch(flag)) else {
+    let Some(flag) = at.checked_sub(1).map(|before| rest[before].as_str()).filter(|flag| flag.starts_with('-')) else {
         return false;
     };
-    !word.starts_with('-') && !word.contains(':') && (is_target_name(word) || (word.contains(['-', '_']) && flag.starts_with("--") && VALUE_FLAGS.contains(&flag)))
+    let takes = VALUE_FLAGS.contains(&flag);
+    !word.starts_with('-') && !word.contains(':') && (((takes || TARGET_FLAGS.contains(&flag)) && is_target_name(word)) || (takes && flag.starts_with("--") && word.contains(['-', '_'])))
 }
 
 /// Whether a flag takes no word after it: it is known to, or has its value.
@@ -2145,7 +2160,7 @@ fn later_verb(word: &str) -> Option<String> {
         if !part.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) {
             return None;
         }
-        let part = part.strip_prefix("bulk-").or_else(|| part.strip_prefix("batch-")).unwrap_or(part);
+        let part = one_of_many(part).unwrap_or(part);
         let mut verb = String::new();
         let mut last_lower = false;
         for c in part.chars().take_while(char::is_ascii_alphabetic) {
@@ -2157,6 +2172,14 @@ fn later_verb(word: &str) -> Option<String> {
         }
         cli_verb(&verb).map(|_| verb)
     })
+}
+
+/// Whether a kind of thing put together of two may be something done to one
+/// instead (`import-app`, `refund-order`). Many of a kind (`pull-requests`),
+/// what is only ever looked at (`deploy-history`) and one whose verb only
+/// looks (`check-run`) are things.
+fn may_act(kind: &str) -> bool {
+    !is_plain_kind(kind) && !is_checked(kind) && later_verb(kind).is_some_and(|verb| !only_reads(&verb))
 }
 
 /// A command line's subcommand. Words of its own (a target's name, an id,
@@ -2277,6 +2300,10 @@ fn subcommand(id: &str, argv: &[String]) -> Option<Subcommand> {
     if id == "aws" || words[end..].iter().chain(unread).any(|word| later_verb(word).is_some()) {
         return None;
     }
+    // A kind of thing may be the verb nobody read (`projects import-app`).
+    if words[..end].iter().any(|word| may_act(word)) {
+        return None;
+    }
     // With no verb after it, a thing put together of common words
     // (`payment-service`) may be a target's name.
     let sure = nouns.iter().skip(1).take_while(|noun| is_plain_kind(noun)).count();
@@ -2367,7 +2394,7 @@ fn verb_noun(word: &str, any: bool) -> Option<(String, Vec<String>)> {
     if !any && (is_kind(word) || word.starts_with("resend-") || word.starts_with("resend_")) {
         return None;
     }
-    let one = word.strip_prefix("bulk-").or_else(|| word.strip_prefix("batch-"));
+    let one = one_of_many(word);
     let word = one.unwrap_or(word);
     let (verb, noun) = word.split_once(['-', '_']).unwrap_or((word, ""));
     cli_verb(verb)?;
@@ -4632,6 +4659,37 @@ mod tests {
             ("flyctl", "logs --app resend-api delete-volume", "Using Fly.io", "Used Fly.io"),
             ("flyctl", "logs --json delete-volume", "Using Fly.io", "Used Fly.io"),
             ("flyctl", "logs --frob delete-volume", "Using Fly.io", "Used Fly.io"),
+            ("com.example.desk", "apps --wait publish-app", "Using Desk", "Used Desk"),
+            ("com.example.desk", "invites --now resend-invite", "Using Desk", "Used Desk"),
+            ("com.example.desk", "events --now resend-event evt_1", "Using Desk", "Used Desk"),
+            ("kubectl", "logs --follow send-worker", "Using Kubernetes", "Used Kubernetes"),
+            ("railway", "logs -s resend-worker", "Reading logs on Railway", "Read logs on Railway"),
+            ("railway", "logs --service delete-volume", "Using Railway", "Used Railway"),
+            // `bulk-` or `batch-` before a target's name leaves it one.
+            ("railway", "service batch-import-worker", "Using Railway", "Used Railway"),
+            ("railway", "service bulk-send-worker", "Using Railway", "Used Railway"),
+            ("railway", "service batch-import-worker --json", "Using Railway", "Used Railway"),
+            ("railway", "deployments --service batch-import-worker", "Checking deployments on Railway", "Checked deployments on Railway"),
+            ("flyctl", "logs -a batch-import-worker", "Reading logs on Fly.io", "Read logs on Fly.io"),
+            ("railway", "service batch-resend-worker", "Using Railway", "Used Railway"),
+            ("com.example.desk", "users bulk-resend-invites", "Resending users invites on Desk", "Resent users invites on Desk"),
+            ("com.example.desk", "contacts bulk-import", "Importing contacts on Desk", "Imported contacts on Desk"),
+            ("com.example.desk", "chat bulk-send-messages", "Sending chat messages on Desk", "Sent chat messages on Desk"),
+            // A verb that is a kind of thing too may be what is done, or a name.
+            ("com.example.desk", "projects import-app", "Using Desk", "Used Desk"),
+            ("com.example.desk", "orders refund-order", "Using Desk", "Used Desk"),
+            ("com.example.desk", "orders refund-order --id 5", "Using Desk", "Used Desk"),
+            ("com.example.desk", "refund-order --id 5", "Using Desk", "Used Desk"),
+            ("com.example.desk", "projects issues tasks import-app", "Using Desk", "Used Desk"),
+            ("playwright", "run-server", "Using Playwright", "Used Playwright"),
+            ("railway", "service deploy-api", "Using Railway", "Used Railway"),
+            ("railway", "service build-worker", "Using Railway", "Used Railway"),
+            // Many of a kind, one only looked at and one with its verb are things.
+            ("com.example.desk", "repo pull-requests", "Checking repo pull requests on Desk", "Checked repo pull requests on Desk"),
+            ("com.example.desk", "projects deploy-history", "Checking projects on Desk", "Checked projects on Desk"),
+            ("com.example.desk", "commits check-run", "Checking commits on Desk", "Checked commits on Desk"),
+            ("com.example.desk", "issue events payment-service", "Checking issue events on Desk", "Checked issue events on Desk"),
+            ("com.example.desk", "projects deploy-key list", "Listing projects deploy keys on Desk", "Listed projects deploy keys on Desk"),
             // What is done, as a verb and a noun, still is.
             ("hetzner-cloud", "server create-image web-1", "Creating server image on Hetzner Cloud", "Created server image on Hetzner Cloud"),
             ("hetzner-cloud", "server delete-worker", "Deleting server worker on Hetzner Cloud", "Deleted server worker on Hetzner Cloud"),
