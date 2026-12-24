@@ -122,7 +122,7 @@ export interface StageOptions {
   busy?: boolean;
   /**
    * It starts where it surely keeps up, and is drawn a step finer after every few frames in time, up to the finest: what
-   * is measured is its own frames, not a guess. Twice late, it goes back a step and stays there.
+   * is measured is its own frames, not a guess. Late for several, it goes back a step; the second time, it stays there.
    */
   climb?: boolean;
   /** The drawing was taken away, and is not to be had again: what waits for this to end is told. */
@@ -249,6 +249,7 @@ export class Stage {
   private beat = 0;
   private firsts: number[] = [];
   private easy = 0;
+  private lates = 0;
   private strikes = 0;
   private climbed(ms: number): void {
     // a page that was away says nothing
@@ -258,11 +259,16 @@ export class Stage {
       return;
     }
     if (ms < this.beat * 1.5) {
+      this.lates = Math.max(0, this.lates - 0.25);
       if (this.strikes < 2 && this.at > 0 && ++this.easy >= 6) ((this.easy = 0), this.lift++);
       return;
     }
+    // one late by itself is the page's own doing (words being set): it is the drawing's when they go on being late
     this.easy = 0;
-    if (this.lift && this.strikes < 4) (this.strikes++, this.lift--);
+    if (++this.lates < 3 || !this.lift) return;
+    this.lates = 0;
+    this.strikes++;
+    this.lift--;
   }
   /** The step it was last drawn at. */
   private at = 0;
