@@ -373,7 +373,8 @@ fn put_back(app: &AppHandle, target: &std::path::Path, finish: Option<FinishBoot
                         app.exit(0);
                         return;
                     }
-                    single_instance::Outcome::Secondary { activated: false } => hub::say(&shell.data, "another copy of Pill holds the single-instance lock but did not answer"),
+                    // `acquire` has logged why; this copy runs on without the lock, to show the failure page.
+                    single_instance::Outcome::Secondary { activated: false } => {}
                     single_instance::Outcome::Unavailable => {}
                 }
             }
@@ -503,7 +504,7 @@ fn show_app(app: &AppHandle, port: u16, token: &str, here_machine: Option<&str>)
     }
     if let Err(err) = oauth_capture::allow_ipc(app, port) {
         // The app still runs; a sign-in's address is pasted instead.
-        eprintln!("pill-desktop: {err}");
+        hub::say(&shell.data, &err);
     }
     // The proof's IPC only when the page is offered the hooks that use it.
     // The Menu Bar popover's page and the companion's settings (never the host proof).

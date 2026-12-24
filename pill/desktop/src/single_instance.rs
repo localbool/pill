@@ -203,7 +203,8 @@ pub fn acquire_with(data: &Path, options: Options, on_activate: impl Fn() + Send
             }
         }
         if Instant::now() >= deadline {
-            // The copy that gets this says nothing more and ends: opened from Finder, the log alone tells why.
+            // At launch, the copy that gets this says nothing more and ends: opened from Finder, the log alone tells why.
+            // `put_back` (`main`) keeps running without the lock, and leaves the reason to this line too.
             let missing = if exiting_token.is_some() { "finish quitting" } else { "answer" };
             crate::hub::say(data, &format!("Pill is already running but did not {missing} within {:?}", started.elapsed()));
             return Outcome::Secondary { activated: false };
