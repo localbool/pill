@@ -5,10 +5,13 @@
 # rustup (a Home Sandbox Heavy VM) it installs rustup and the pinned
 # toolchain, whole (rust-toolchain.toml's components, the Windows target),
 # and every cargo and rustc after is that one, never the box's own, from any
-# folder; a second run and a box with rustup take the short way; the homes
-# used are ones it can write; with no toolchain named it stops (exit 2)
-# before fetching anything; --no-setup installs nothing; and a run that
-# changes a tracked file fails. Offline. Needs bash 4 or newer, as the
+# folder and wherever PATH has rustup's; a second run and a box with rustup
+# take the short way; the homes used are ones it can write, on every run;
+# with no toolchain named it stops (exit 2) before fetching anything;
+# --no-setup installs nothing, and finds what an earlier run installed;
+# what setup says goes to stderr; and a run that changes a tracked file
+# fails. Run it as root and as another user: only the second can have a home
+# it cannot write. Offline. Needs bash 4 or newer, as the
 # script does.
 #
 #   bash pill/scripts/tests/check-windows-msvc.sh
@@ -44,7 +47,9 @@ pin() { sed -n "s/^$1=//p" "$script"; }
 target="$(pin TARGET)"
 
 # What rustup-init puts in $CARGO_HOME/bin: a rustup that logs its arguments
-# and keeps its toolchains as folders of $RUSTUP_HOME, and a cargo and rustc
+# and keeps its toolchains as folders of $RUSTUP_HOME (its target and
+# component adds work only from the repository, whose rust-toolchain.toml
+# names the toolchain they are for), and a cargo and rustc
 # that run only under a toolchain that is installed, named by
 # RUSTUP_TOOLCHAIN or the rust-toolchain.toml above the folder they run in.
 # rustup's own fall back to its default; these fail, so a call that would
@@ -53,22 +58,31 @@ kit="$tmp/kit"
 mkdir -p "$kit"
 exe "$kit/rustup" <<'EOS'
 #!/bin/sh
+: "${RUSTUP_HOME:=$HOME/.rustup}" "${CARGO_HOME:=$HOME/.cargo}"
 echo "rustup $*" >>"$BOX/log"
 echo "RUSTUP_HOME=$RUSTUP_HOME CARGO_HOME=$CARGO_HOME" >>"$BOX/rustup.env"
-if [ "$1 $2" = "toolchain install" ]; then mkdir -p "$RUSTUP_HOME/toolchains/$3"; fi
+echo "rustup talks on stdout"
+case "$1 $2" in
+  "toolchain install") mkdir -p "$RUSTUP_HOME/toolchains/$3" ;;
+  "target add" | "component add")
+    [ "$PWD" = "$REPO" ] || { echo "rustup $1 $2 outside the repository, in $PWD" | tee -a "$BOX/log" >&2; exit 1; }
+    [ -d "$RUSTUP_HOME/toolchains/1.2.3" ] || { echo "error: toolchain '1.2.3' is not installed in $RUSTUP_HOME" >&2; exit 1; } ;;
+esac
 EOS
 exe "$kit/proxy" <<'EOS'
 #!/bin/sh
 me="${0##*/}"
+: "${CARGO_HOME:=$HOME/.cargo}"
 t="${RUSTUP_TOOLCHAIN:-}"
 d="$PWD"
 while [ -z "$t" ]; do
-  if [ -f "$d/rust-toolchain.toml" ]; then t="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$d/rust-toolchain.toml")"; break; fi
+  if [ -f "$d/rust-toolchain.toml" ]; then t="$(sed -n "s/^channel = [\"']\([^\"']*\).*/\1/p" "$d/rust-toolchain.toml")"; break; fi
   [ -n "$d" ] || break
   d="${d%/*}"
 done
 if [ -z "$t" ] || [ ! -d "${RUSTUP_HOME:-$HOME/.rustup}/toolchains/$t" ]; then
   echo "managed $me with no toolchain ('$t') in $PWD: $*" >>"$BOX/log"
+  [ "${RUSTUP_AUTO_INSTALL:-1}" = 0 ] || echo "rustup would install '$t' by itself" >>"$BOX/log"
   echo "error: rustup could not choose a version of $me to run" >&2
   exit 1
 fi
@@ -76,9 +90,10 @@ echo "managed $me $t: $*" >>"$BOX/log"
 bin="${0%/*}"
 case "$me $*" in
   "rustc --version" | "cargo --version") echo "$me $t (managed)" ;;
-  "cargo xwin --version") [ -f "$bin/cargo-xwin" ] || exit 101; cat "$bin/cargo-xwin" ;;
-  "cargo install cargo-xwin --version ="*) v="${4#=}"; echo "cargo-xwin $v" >"$bin/cargo-xwin" ;;
+  "cargo xwin --version") cat "$CARGO_HOME/bin/cargo-xwin" 2>/dev/null || cat "$bin/cargo-xwin" 2>/dev/null || exit 101 ;;
+  "cargo install cargo-xwin --version ="*) v="${4#=}"; mkdir -p "$CARGO_HOME/bin" && echo "cargo-xwin $v" >"$CARGO_HOME/bin/cargo-xwin" ;;
   "cargo xwin check "* | "cargo xwin clippy "*)
+    echo "clang is $(command -v clang), CARGO_HOME $CARGO_HOME" >>"$BOX/log"
     mkdir -p "$XWIN_CACHE_DIR/xwin"
     printf 'Microsoft.VC.%s.CRT.x64.Desktop\nWin11SDK_%s_headers\n' "$XWIN_CRT_VERSION" "$XWIN_SDK_VERSION" >"$XWIN_CACHE_DIR/xwin/DONE"
     [ -z "${DIRTY:-}" ] || echo changed >>"$DIRTY" ;;
@@ -92,7 +107,7 @@ box() { # <case>
   root="$tmp/$c/repo"
   local b="$tmp/$c/bin" t
   mkdir -p "$b" "$tmp/$c/home" "$tmp/$c/llvm" "$root/pill/scripts/ci" "$root/pill/crates/node" "$root/pill/desktop/scripts"
-  for t in bash sh env dirname mkdir sed head awk cut grep cat cp ln chmod mktemp rm diff git; do ln -s "$(command -v "$t")" "$b/$t"; done
+  for t in bash sh env dirname mkdir sed head awk cut grep cat cp ln chmod mktemp rm diff git tee; do ln -s "$(command -v "$t")" "$b/$t"; done
   cp "$here/ci/check-windows-msvc.sh" "$here/ci/setup-rust.sh" "$here/ci/apt-install.sh" "$root/pill/scripts/ci/"
   : >"$root/Cargo.toml"; : >"$root/pill/Cargo.toml"; : >"$root/pill/desktop/Cargo.toml"
   printf '[toolchain]\n# The pin.\nchannel = "1.2.3"\ncomponents = ["rustfmt", "clippy"]\n' >"$root/rust-toolchain.toml"
@@ -117,11 +132,13 @@ EOS
 exe "$kit/init" <<'EOS'
 #!/bin/sh
 echo "rustup-init $*" >>"$BOX/log"
+echo "rustup-init talks on stdout"
 mkdir -p "$CARGO_HOME/bin"
 cp "$KIT/rustup" "$CARGO_HOME/bin/rustup"
 cp "$KIT/proxy" "$CARGO_HOME/bin/cargo"
 cp "$KIT/proxy" "$CARGO_HOME/bin/rustc"
-printf 'export PATH="%s:$PATH"\n' "$CARGO_HOME/bin" >"$CARGO_HOME/env"
+# As rustup's own: nothing when PATH has the folder already, last or first.
+printf 'case ":${PATH}:" in *:"%s":*) ;; *) export PATH="%s:$PATH" ;; esac\n' "$CARGO_HOME/bin" "$CARGO_HOME/bin" >"$CARGO_HOME/env"
 EOS
 cd_to=
 run() { # [NAME=value]... -- [args]...: from $cd_to, else the repository
@@ -130,14 +147,29 @@ run() { # [NAME=value]... -- [args]...: from $cd_to, else the repository
   shift
   : >"$tmp/$c/log"; : >"$tmp/$c/rustup.env"
   got=0
-  (cd "${cd_to:-$root}" && env -i PATH="$tmp/$c/bin" HOME="$tmp/$c/home" BOX="$tmp/$c" KIT="$kit" PILL_LLVM_BIN="$tmp/$c/llvm" \
+  (cd "${cd_to:-$root}" && env -i PATH="$tmp/$c/bin" HOME="$tmp/$c/home" BOX="$tmp/$c" REPO="$root" KIT="$kit" PILL_LLVM_BIN="$tmp/$c/llvm" \
     ${vars[@]+"${vars[@]}"} bash "$root/pill/scripts/ci/check-windows-msvc.sh" "$@") >"$tmp/$c/out" 2>"$tmp/$c/err" || got=$?
 }
-rustup_dir() { # a rustup already on PATH, its toolchain in place
-  mkdir -p "$tmp/$c/home/.rustup/toolchains/1.2.3"
-  cp "$kit/rustup" "$tmp/$c/bin/rustup"
-  cp "$kit/proxy" "$tmp/$c/bin/cargo"
-  cp "$kit/proxy" "$tmp/$c/bin/rustc"
+rustup_dir() { # [cargo home's bin] [rustup home]: a rustup there, else on PATH, its toolchain in place
+  local b="${1:-$tmp/$c/bin}" h="${2:-$tmp/$c/home/.rustup}"
+  mkdir -p "$b" "$h/toolchains/1.2.3"
+  cp "$kit/rustup" "$b/rustup"
+  cp "$kit/proxy" "$b/cargo"
+  cp "$kit/proxy" "$b/rustc"
+}
+quiet() { # <name>: setup's own words, and its tools', are on stderr alone
+  has "$1: setup is heard on stderr" "$tmp/$c/err" "talks on stdout"
+  hasnt "$1: and not on stdout" "$tmp/$c/out" "talks on stdout"
+  case "$(head -n 1 "$tmp/$c/out")" in
+    "== rustc "*) ok "$1: stdout starts with the check itself" ;;
+    *) bad "$1: stdout starts with: $(head -n 1 "$tmp/$c/out")" ;;
+  esac
+}
+installs_nothing() { # <name>
+  local w
+  for w in curl "toolchain install" "target add" "component add" dpkg-query "cargo-xwin --version =" "by itself"; do
+    hasnt "$1: no $w" "$tmp/$c/log" "$w"
+  done
 }
 
 # 1. No rustup, a standalone Rust first on PATH.
@@ -157,6 +189,8 @@ has "no rustup: cargo-xwin is installed by rustup's cargo" "$log" "managed cargo
 has "no rustup: it checks" "$log" "managed cargo 1.2.3: xwin check --locked --target $target"
 has "no rustup: --clippy lints" "$log" "managed cargo 1.2.3: xwin clippy --locked --target $target"
 has "no rustup: apt-install.sh is asked for Clang 19" "$log" "clang-19"
+quiet "no rustup"
+has "no rustup: rustup-init is heard on stderr" "$tmp/$c/err" "rustup-init talks on stdout"
 
 # 2. The same box again: rustup is there now, by ~/.cargo/env.
 run -- --clippy
@@ -164,6 +198,28 @@ exits "a second run: green" 0
 hasnt "a second run: fetches nothing" "$log" "curl"
 has "a second run: the short way" "$log" "rustup target add $target"
 hasnt "a second run: cargo-xwin is kept" "$log" "install cargo-xwin"
+hasnt "a second run: the box's own cargo and rustc are never run" "$log" "standalone"
+quiet "a second run"
+
+# 2a. --no-setup there, ~/.cargo/env not sourced by the caller.
+run -- --no-setup --clippy
+exits "--no-setup after a setup: green" 0
+has "--no-setup after a setup: rustup's cargo checks" "$log" "managed cargo 1.2.3: xwin check --locked --target $target"
+hasnt "--no-setup after a setup: the box's own cargo and rustc are never run" "$log" "standalone"
+installs_nothing "--no-setup after a setup"
+# CARGO_HOME now another folder: ~/.cargo/env still leads to rustup.
+run CARGO_HOME="$tmp/$c/other" -- --no-setup
+exits "--no-setup, rustup known by ~/.cargo/env alone: green" 0
+hasnt "--no-setup, rustup known by ~/.cargo/env alone: the box's own cargo is never run" "$log" "standalone"
+
+# 2b. ~/.cargo/bin on PATH already, but after the box's own cargo, where
+# rustup's env file leaves it.
+for how in "" --no-setup; do
+  run PATH="$tmp/$c/bin:$tmp/$c/home/.cargo/bin" -- $how
+  exits "~/.cargo/bin last on PATH${how:+, $how}: green" 0
+  has "~/.cargo/bin last on PATH${how:+, $how}: rustup's cargo checks" "$log" "managed cargo 1.2.3: xwin check"
+  hasnt "~/.cargo/bin last on PATH${how:+, $how}: the box's own cargo and rustc are never run" "$log" "standalone"
+done
 
 # 3. From another folder, with no --clippy: still whole, still found.
 box elsewhere
@@ -183,6 +239,11 @@ has "RUSTUP_TOOLCHAIN is the toolchain installed" "$log" "rustup toolchain insta
 has "the given homes are used" "$tmp/$c/rustup.env" "RUSTUP_HOME=$tmp/$c/sys/rustup CARGO_HOME=$tmp/$c/sys/cargo"
 hasnt "the given homes: the box's own cargo is never run" "$log" "standalone"
 if [ -e "$tmp/$c/home/.cargo" ] || [ -e "$tmp/$c/home/.rustup" ]; then bad "homes were made in \$HOME too"; else ok "no homes are made in \$HOME"; fi
+hasnt "RUSTUP_TOOLCHAIN overrides the whole file, its components too" "$log" "--component"
+run RUSTUP_TOOLCHAIN=1.9.9 RUSTUP_HOME="$tmp/$c/sys/rustup" CARGO_HOME="$tmp/$c/sys/cargo" -- --no-setup
+exits "given homes, again with --no-setup: green" 0
+hasnt "given homes, again with --no-setup: the box's own cargo is never run" "$log" "standalone"
+installs_nothing "given homes, again with --no-setup"
 
 # 5. Homes it cannot write: $HOME's instead. (root writes anything.)
 if [ "$(id -u)" = 0 ]; then
@@ -195,6 +256,38 @@ else
   exits "homes it cannot write: green" 0
   has "homes it cannot write: \$HOME's instead" "$tmp/$c/rustup.env" "RUSTUP_HOME=$tmp/$c/home/.rustup CARGO_HOME=$tmp/$c/home/.cargo"
   hasnt "homes it cannot write: the box's own cargo is never run" "$tmp/$c/log" "standalone"
+  # The same user again, its environment still naming those homes.
+  log="$tmp/$c/log"
+  run RUSTUP_HOME="$tmp/$c/sys/rustup" CARGO_HOME="$tmp/$c/sys/cargo" -- --clippy
+  exits "homes it cannot write, again: green" 0
+  hasnt "homes it cannot write, again: fetches nothing" "$log" "curl"
+  has "homes it cannot write, again: the short way" "$log" "rustup target add $target"
+  has "homes it cannot write, again: \$HOME's still" "$tmp/$c/rustup.env" "RUSTUP_HOME=$tmp/$c/home/.rustup CARGO_HOME=$tmp/$c/home/.cargo"
+  hasnt "homes it cannot write, again: never the unwritable ones" "$tmp/$c/rustup.env" "$tmp/$c/sys/"
+  hasnt "homes it cannot write, again: the box's own cargo is never run" "$log" "standalone"
+  run RUSTUP_HOME="$tmp/$c/sys/rustup" CARGO_HOME="$tmp/$c/sys/cargo" -- --no-setup
+  exits "homes it cannot write, then --no-setup: green" 0
+  hasnt "homes it cannot write, then --no-setup: the box's own cargo is never run" "$log" "standalone"
+  has "homes it cannot write, then --no-setup: \$HOME's still" "$log" "CARGO_HOME $tmp/$c/home/.cargo"
+  installs_nothing "homes it cannot write, then --no-setup"
+
+  # A system rustup, whole, in homes this user can only read.
+  box system
+  log="$tmp/$c/log"
+  rustup_dir "$tmp/$c/sys/cargo/bin" "$tmp/$c/sys/rustup"
+  echo "cargo-xwin $(pin CARGO_XWIN_VERSION)" >"$tmp/$c/sys/cargo/bin/cargo-xwin"
+  chmod -R a-w "$tmp/$c/sys"
+  sys=(PATH="$tmp/$c/bin:$tmp/$c/sys/cargo/bin" RUSTUP_HOME="$tmp/$c/sys/rustup" CARGO_HOME="$tmp/$c/sys/cargo")
+  run "${sys[@]}" -- --no-setup
+  exits "a system rustup it can only read, --no-setup: green, as it is" 0
+  installs_nothing "a system rustup it can only read, --no-setup"
+  if [ -e "$tmp/$c/home/.cargo" ] || [ -e "$tmp/$c/home/.rustup" ]; then bad "a system rustup, --no-setup: made a home"; else ok "a system rustup, --no-setup: makes no home"; fi
+  run "${sys[@]}" --
+  exits "a system rustup it can only read: green" 0
+  hasnt "a system rustup it can only read: rustup itself is not fetched" "$log" "curl"
+  has "a system rustup it can only read: the pin goes into \$HOME's" "$log" "rustup toolchain install 1.2.3 "
+  hasnt "a system rustup it can only read: nothing is written there" "$tmp/$c/rustup.env" "$tmp/$c/sys/"
+  hasnt "a system rustup it can only read: the box's own cargo is never run" "$log" "standalone"
 fi
 
 # 6. rustup on PATH: the target and clippy added, no bootstrap.
@@ -206,10 +299,59 @@ has "rustup there: adds the target" "$log" "rustup target add $target"
 has "rustup there: adds clippy" "$log" "rustup component add clippy"
 hasnt "rustup there: installs no toolchain" "$log" "toolchain install"
 hasnt "rustup there: fetches nothing" "$log" "curl"
+quiet "rustup there"
+cd_to="$tmp/$c/home"; run -- --clippy; cd_to=
+exits "rustup there, from another folder: green" 0
+hasnt "rustup there, from another folder: adds to the repository's toolchain" "$log" "outside the repository"
 box fast-plain; rustup_dir
 run --
 exits "rustup there, no --clippy: green" 0
 hasnt "rustup there, no --clippy: adds no clippy" "$tmp/$c/log" "component add"
+# Without the pin: installed with that rustup, whole.
+box fast-nopin; rustup_dir
+rmdir "$tmp/$c/home/.rustup/toolchains/1.2.3"
+run -- --no-setup
+exits "rustup without the pin, --no-setup: exit 2" 2
+installs_nothing "rustup without the pin, --no-setup"
+run --
+exits "rustup without the pin: green" 0
+hasnt "rustup without the pin: rustup is not fetched" "$tmp/$c/log" "curl"
+has "rustup without the pin: installs it, whole" "$tmp/$c/log" "--component rustfmt --component clippy --target $target"
+# In a folder with a clang of its own (a distribution's /usr/bin), after the
+# box's own cargo: rustup's cargo and Clang 19, both.
+box distro; rustup_dir "$tmp/distro/usr"
+printf '#!/bin/sh\necho 14.0.0\n' | exe "$tmp/$c/usr/clang"
+run PATH="$tmp/$c/bin:$tmp/$c/usr" --
+exits "rustup beside another clang: green" 0
+hasnt "rustup beside another clang: the box's own cargo is never run" "$tmp/$c/log" "standalone"
+has "rustup beside another clang: Clang 19 is still first" "$tmp/$c/log" "clang is $tmp/$c/llvm/clang"
+
+# 6a. The components are the file's, however it is written, and clippy once.
+components() { # <name> <components in the install, in order> <file, for printf> [args]...
+  box "components-$1"
+  printf "$3" >"$root/rust-toolchain.toml"
+  local want="rustup toolchain install 1.2.3 --profile minimal --no-self-update" w
+  for w in $2; do want="$want --component $w"; done
+  w="$1"; shift 3
+  run -- "$@"
+  exits "components, $w: green" 0
+  if grep -qxF -- "$want --target $target" "$tmp/$c/log"; then ok "components, $w"; else bad "components, $w: no '$want --target $target' in: $(cat "$tmp/$c/log")"; fi
+}
+components extra "rustfmt clippy rust-src llvm-tools" '[toolchain]\nchannel = "1.2.3"\ncomponents = ["rustfmt", "clippy", "rust-src", "llvm-tools"]\n'
+components once "clippy rustfmt" '[toolchain]\nchannel = "1.2.3"\ncomponents = ["clippy", "rustfmt", "clippy"]\n' --clippy
+components omitted "rustfmt clippy" '[toolchain]\nchannel = "1.2.3"\ncomponents = ["rustfmt"]\n' --clippy
+components no-clippy "rustfmt" '[toolchain]\nchannel = "1.2.3"\ncomponents = ["rustfmt"]\n'
+components none "" '[toolchain]\nchannel = "1.2.3"\n'
+components none-clippy "clippy" '[toolchain]\nchannel = "1.2.3"\ncomponents = []\n' --clippy
+components crlf "rustfmt rust-src" "[toolchain]\\r\\nchannel = '1.2.3' # pin\\r\\ncomponents = ['rustfmt','rust-src'] # not ['clippy']\\r\\n"
+components lines "rustfmt rust-src" '[toolchain]\nchannel = "1.2.3"\n# components = ["miri"]\ncomponents = [\n  "rustfmt", # ] kept\n  # "clippy",\n  "rust-src",\n]\ntargets = ["wasm32-unknown-unknown"]\n'
+components lines-crlf "rustfmt rust-src" '[toolchain]\r\nchannel = "1.2.3"\r\ncomponents = [\r\n  "rustfmt",\r\n  "rust-src"\r\n]\r\n'
+box components-bad
+printf '[toolchain]\nchannel = "1.2.3"\ncomponents = ["rust;fmt"]\n' >"$root/rust-toolchain.toml"
+run --
+exits "a component that is no name: exit 2" 2
+has "a component that is no name: says so" "$tmp/$c/err" "refusing component name 'rust;fmt'"
+hasnt "a component that is no name: fetches nothing" "$tmp/$c/log" "curl"
 
 # 7. No rustup and no toolchain named: stops before it fetches anything.
 for how in missing unpinned; do

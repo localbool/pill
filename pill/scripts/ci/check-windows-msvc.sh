@@ -39,14 +39,20 @@
 #
 # Setup (skipped with --no-setup): the Rust target (on a box with no rustup,
 # a Home Sandbox Heavy VM with its own standalone Rust or a bare container,
-# rustup and the pinned toolchain first, through setup-rust.sh, ahead of the
-# box's own cargo on this run's PATH), the packages through
-# apt-install.sh (Clang 19, which mlua-sys's luau needs: MSVC's STL refuses
-# older, "STL1000: expected Clang 19.0.0 or newer"; Ubuntu 24.04 has it,
-# Debian 12 needs apt.llvm.org), and cargo-xwin. /usr/lib/llvm-19/bin, or
-# PILL_LLVM_BIN, goes first on PATH either way. Built for a job_start sandbox
-# (Home Sandbox Heavy or boat.dev, size large or xlarge) or any Ubuntu build
-# box; never a Mac.
+# or with a rustup that lacks the pin, rustup and the pinned toolchain first,
+# through setup-rust.sh), the packages through apt-install.sh (Clang 19,
+# which mlua-sys's luau needs: MSVC's STL refuses older, "STL1000: expected
+# Clang 19.0.0 or newer"; Ubuntu 24.04 has it, Debian 12 needs
+# apt.llvm.org), and cargo-xwin. /usr/lib/llvm-19/bin, or PILL_LLVM_BIN, goes
+# on PATH ahead of the box's own clang either way. Built for a job_start
+# sandbox (Home Sandbox Heavy or boat.dev, size large, which a whole --clippy
+# run fits, or xlarge) or any Ubuntu build box; never a Mac.
+#
+# Setup or not, a rustup that is here (on PATH, or put in ~/.cargo or
+# CARGO_HOME by an earlier run) runs every cargo and rustc, ahead of the
+# box's own, and a RUSTUP_HOME or CARGO_HOME this user cannot write gives way
+# to $HOME's. --no-setup only reads: it takes $HOME's when they are there
+# already, and lets rustup install nothing on its own.
 #
 # XWIN_ACCEPT_LICENSE=1 accepts Microsoft's CRT and SDK license for the
 # download, as cargo-xwin needs to run unattended: intended, and the headers
@@ -104,33 +110,95 @@ writable() { # DIR: it, or the nearest folder above it that exists, can be writt
   [ -w "$d" ]
 }
 
-# No rustup on PATH: rustup and the pinned toolchain through setup-rust.sh,
-# first on this shell's PATH, so no later cargo or rustc is the box's own.
-bootstrap_rust() {
-  local toolchain="${RUSTUP_TOOLCHAIN:-}"
-  if [ -z "$toolchain" ] && [ -f "$root/rust-toolchain.toml" ]; then
-    toolchain="$(sed -n "s/^[[:space:]]*channel[[:space:]]*=[[:space:]]*[\"']\([^\"']*\)[\"'].*/\1/p" "$root/rust-toolchain.toml" | head -n 1)"
-  fi
-  [ -n "$toolchain" ] || { echo "check-windows-msvc.sh: no rustup here, and no RUSTUP_TOOLCHAIN or channel in $root/rust-toolchain.toml to install" >&2; exit 2; }
-  # The homes setup-rust.sh would pick, chosen here so this shell has them too.
-  export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
-  writable "$RUSTUP_HOME" || RUSTUP_HOME="$HOME/.rustup"
-  writable "$CARGO_HOME" || CARGO_HOME="$HOME/.cargo"
-  export PATH="$CARGO_HOME/bin:$PATH"
-  echo "check-windows-msvc.sh: no rustup here; installing it and Rust $toolchain (RUSTUP_HOME=$RUSTUP_HOME, CARGO_HOME=$CARGO_HOME)" >&2
-  # rust-toolchain.toml's components, --clippy or not: with one missing,
-  # rustup would fetch it in the middle of the first cargo run that reads it.
-  RUSTUP_TOOLCHAIN="$toolchain" bash "$here/setup-rust.sh" --component rustfmt --component clippy --target "$TARGET" >&2
+# RUSTUP_TOOLCHAIN, else the channel rust-toolchain.toml pins.
+toolchain_file="$root/rust-toolchain.toml"
+toolchain="${RUSTUP_TOOLCHAIN:-}"
+if [ -z "$toolchain" ] && [ -f "$toolchain_file" ]; then
+  toolchain="$(sed -n "s/^[[:space:]]*channel[[:space:]]*=[[:space:]]*[\"']\([^\"']*\)[\"'].*/\1/p" "$toolchain_file" | head -n 1)"
+fi
+
+has_toolchain() { # DIR: this rustup home has it (any at all, when none is named)
+  local t
+  for t in "$1/toolchains/$toolchain" "$1/toolchains/$toolchain"-*; do
+    if [ -d "$t" ]; then return 0; fi
+  done
+  return 1
 }
 
-if [ "$setup" = 1 ]; then
-  [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
-  if command -v rustup >/dev/null 2>&1; then
+# The components to install, one per line and once each: the file's, only
+# when its channel is the toolchain (RUSTUP_TOOLCHAIN overrides the whole
+# file, as rust-toolchain-ensure.sh says), and clippy for --clippy.
+wanted_components() {
+  {
+    if [ -z "${RUSTUP_TOOLCHAIN:-}" ] && [ -f "$toolchain_file" ]; then
+      awk '
+        { sub(/#.*/, "") }
+        !on && /^[ \t]*components[ \t]*=[ \t]*\[/ { on = 1; sub(/^[^[]*\[/, "") }
+        on { last = sub(/\].*/, ""); gsub(/["\047, \t\r]+/, "\n"); print; if (last) exit }
+      ' "$toolchain_file"
+    fi
+    if [ "$clippy" = 1 ]; then echo clippy; fi
+  } | awk 'NF && !seen[$0]++'
+}
+
+# rustup's folder first on PATH, so its cargo and rustc run and never the
+# box's own, wherever PATH had it. One that shares its folder with a clang (a
+# distribution's, in /usr/bin) goes after the Clang wanted here.
+rustup_first() {
+  local dir
+  dir="$(dirname "$(command -v rustup)")"
+  export PATH="$dir:$PATH"
+  if [ -e "$dir/clang" ]; then PATH="$llvm_bin:$PATH"; fi
+}
+
+# No rustup, or none with the toolchain in the home used: both through
+# setup-rust.sh, which picks the same homes.
+install_rust() {
+  local components=() c args=()
+  [ -n "$toolchain" ] || { echo "check-windows-msvc.sh: no Rust toolchain here, and no RUSTUP_TOOLCHAIN or channel in $toolchain_file to install" >&2; exit 2; }
+  # rust-toolchain.toml's components, --clippy or not: with one missing,
+  # rustup would fetch it in the middle of the first cargo run that reads it.
+  mapfile -t components < <(wanted_components)
+  for c in ${components[@]+"${components[@]}"}; do
+    case "$c" in *[!A-Za-z0-9._-]*) echo "check-windows-msvc.sh: refusing component name '$c' in $toolchain_file" >&2; exit 2 ;; esac
+    args+=(--component "$c")
+  done
+  echo "check-windows-msvc.sh: installing Rust $toolchain through rustup (RUSTUP_HOME=$RUSTUP_HOME, CARGO_HOME=$CARGO_HOME)" >&2
+  export PATH="$CARGO_HOME/bin:$PATH"
+  RUSTUP_TOOLCHAIN="$toolchain" bash "$here/setup-rust.sh" ${args[@]+"${args[@]}"} --target "$TARGET" >&2
+  rustup_first
+}
+
+# The homes setup-rust.sh would pick, chosen before anything looks for rustup
+# so that every run, not just the one that installs it, uses the same ones.
+export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+if ! writable "$RUSTUP_HOME" && { [ "$setup" = 1 ] || has_toolchain "$HOME/.rustup"; }; then
+  echo "check-windows-msvc.sh: $RUSTUP_HOME is not this user's to write; using $HOME/.rustup" >&2
+  RUSTUP_HOME="$HOME/.rustup"
+fi
+if ! writable "$CARGO_HOME" && { [ "$setup" = 1 ] || [ -d "$HOME/.cargo" ]; }; then
+  echo "check-windows-msvc.sh: $CARGO_HOME is not this user's to write; using $HOME/.cargo" >&2
+  CARGO_HOME="$HOME/.cargo"
+fi
+
+if [ -r "$HOME/.cargo/env" ]; then
+  # shellcheck disable=SC1091 # rustup's own, on a box that installed it
+  . "$HOME/.cargo/env"
+fi
+# Installed by an earlier run into a CARGO_HOME of the caller's own.
+if ! command -v rustup >/dev/null 2>&1 && [ -x "$CARGO_HOME/bin/rustup" ]; then PATH="$CARGO_HOME/bin:$PATH"; fi
+if command -v rustup >/dev/null 2>&1; then rustup_first; fi
+
+if [ "$setup" = 0 ]; then
+  # Else rustup's cargo would fetch a missing toolchain when first run.
+  export RUSTUP_AUTO_INSTALL=0
+else
+  if command -v rustup >/dev/null 2>&1 && has_toolchain "$RUSTUP_HOME"; then
     # Under the toolchain rust-toolchain.toml pins: rustup reads it from here.
     (cd "$root" && rustup target add "$TARGET" >&2)
     if [ "$clippy" = 1 ]; then (cd "$root" && rustup component add clippy >&2); fi
   else
-    bootstrap_rust
+    install_rust
   fi
   bash "$here/apt-install.sh" "${APT_PACKAGES[@]}" >&2
   if [ "$(xwin_version)" != "$CARGO_XWIN_VERSION" ]; then
