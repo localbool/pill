@@ -1699,6 +1699,9 @@ impl Hooked {
         // So is a warm consult's kept-session mark ([`zeron_harness::KEEP_SESSION_ENV`],
         // `Shared::before_ephemeral_run` / `before_read_only_run`).
         request.env.remove(zeron_harness::KEEP_SESSION_ENV);
+        // So are the servers added in a VM to Muse Code's own
+        // ([`zeron_harness::muse::GUEST_SERVERS_ENV`]).
+        request.env.remove(zeron_harness::muse::GUEST_SERVERS_ENV);
         // Host access ([`zeron_harness::acp::ANTIGRAVITY_HOST_ACCESS_ENV`])
         // likewise: granted only by the node's own extras for a thread's run
         // (`Shared::before_run`), never carried in by a request.

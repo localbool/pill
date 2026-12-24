@@ -62,15 +62,25 @@ pub struct Guest {
 
 /// Antigravity is told its tool servers in the message that opens a session: its
 /// server reads no file of them, and google's CLI gives those of a file to the
-/// model only through one tool that calls any. Its driver, which starts none for a
-/// run in a VM, names none there, so they are put in the message on its way to the
-/// guest.
+/// model only through one tool that calls any. So is Muse Code, which starts only
+/// those (`zeron_harness::muse`'s `own_servers`), never a file's. Their drivers,
+/// which start none for a run in a VM, name none there, so they are put in the
+/// message on its way to the guest.
 #[derive(Clone, Debug)]
 pub struct Opens {
     tools: Vec<Tool>,
-    /// Google's CLI, whose model is told each tool by its name only of the
-    /// servers named so (`zeron_harness::acp`'s `session_params`).
-    eager: bool,
+    how: Opening,
+}
+
+/// How a harness's session is opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Opening {
+    /// Antigravity's (ACP). `eager`: google's CLI, whose model is told each tool
+    /// by its name only of the servers named so (`zeron_harness::acp`'s
+    /// `session_params`).
+    Acp { eager: bool },
+    /// Muse Code's (MSP).
+    Muse,
 }
 
 impl Opens {
@@ -84,21 +94,38 @@ impl Opens {
             return line;
         }
         let Ok(mut message) = serde_json::from_slice::<Value>(&line) else { return line };
-        if !matches!(message["method"].as_str(), Some("session/new" | "session/load" | "session/resume")) || !message["params"].is_object() {
+        let method = message["method"].as_str().unwrap_or_default().to_owned();
+        if !message["params"].is_object() {
             return line;
         }
         let at = |tool: &Tool| port.map_or_else(|| tool.url.clone(), |port| tool.url.replace(PORT, &port.to_string()));
-        let servers: Vec<Value> = self.tools.iter().map(|tool| json!({ "type": "http", "name": tool.name, "url": at(tool), "headers": [{ "name": "Authorization", "value": tool.authorization }] })).collect();
-        message["params"]["mcpServers"] = Value::Array(servers);
-        if self.eager {
-            let mut meta = &mut message["params"]["_meta"];
-            for field in ["antigravity", "eagerMcpServers"] {
-                if !meta.is_object() {
-                    *meta = json!({});
+        match (self.how, method.as_str()) {
+            (Opening::Acp { eager }, "session/new" | "session/load" | "session/resume") => {
+                let servers: Vec<Value> = self.tools.iter().map(|tool| json!({ "type": "http", "name": tool.name, "url": at(tool), "headers": [{ "name": "Authorization", "value": tool.authorization }] })).collect();
+                message["params"]["mcpServers"] = Value::Array(servers);
+                if eager {
+                    let mut meta = &mut message["params"]["_meta"];
+                    for field in ["antigravity", "eagerMcpServers"] {
+                        if !meta.is_object() {
+                            *meta = json!({});
+                        }
+                        meta = &mut meta[field];
+                    }
+                    *meta = self.tools.iter().map(|tool| tool.name.clone()).collect();
                 }
-                meta = &mut meta[field];
             }
-            *meta = self.tools.iter().map(|tool| tool.name.clone()).collect();
+            // Only where its driver has it start the session's own alone: one that
+            // names a thread takes no servers, and would be refused with any.
+            (Opening::Muse, "session/start" | "session/resume") if message["params"]["config"]["admitSessionMcpServers"] == true => {
+                let servers = &mut message["params"]["config"]["mcpServers"];
+                if !servers.is_object() {
+                    *servers = json!({});
+                }
+                for tool in &self.tools {
+                    servers[&tool.name] = json!({ "transport": "streamableHttp", "url": at(tool), "headers": { "Authorization": tool.authorization }, "mode": "optional" });
+                }
+            }
+            _ => return line,
         }
         let mut told = message.to_string().into_bytes();
         told.push(b'\n');
@@ -405,11 +432,12 @@ impl Run<'_> {
             }
         };
         self.give("META_API_KEY", placeholder);
-        let mut settings = json!({ "schema_version": 1, "endpoint_transport": { "base_url": format!("{}/muse/v1", self.endpoint), "auth": "bearer" } });
-        if !self.tools.is_empty() {
-            let servers: Map<String, Value> = self.tools.iter().map(|tool| (tool.name.clone(), json!({ "type": "streamable-http", "url": tool.url, "headers": { "Authorization": tool.authorization } }))).collect();
-            settings["mcpServers"] = Value::Object(servers);
-        }
+        let settings = json!({ "schema_version": 1, "endpoint_transport": { "base_url": format!("{}/muse/v1", self.endpoint), "auth": "bearer" } });
+        // Its tool servers are the session's own, named as it is opened: it
+        // starts none a file names, and refuses one named in both.
+        self.guest.opens = Some(Opens { tools: self.tools.clone(), how: Opening::Muse });
+        // Its driver's word that it is so, whose name reads as a secret's.
+        self.give(zeron_harness::muse::SESSION_MCP_ADMISSION_ENV, "1");
         self.file("config/muse/settings.json", settings.to_string());
         self.keeps_xdg("muse", &["DATA", "STATE", "CACHE"]);
         let config = self.home("config");
@@ -431,7 +459,7 @@ impl Run<'_> {
         // What would pick another way there, or name a file of the machine's.
         const OURS: &[&str] = &["AGY_ACP_ENABLE_GATEWAY_AUTH", "AGY_LLM_GATEWAY_URL", "AGY_LLM_GATEWAY_API_KEY", "AGY_LLM_GATEWAY_MODELS", "AGY_LLM_GATEWAY_WIRE_PROTOCOL", "AGY_LLM_GATEWAY_TIER_PRO", "AGY_LLM_GATEWAY_TIER_FLASH", "AGY_LLM_GATEWAY_TIER_FLASH_LITE"];
         self.guest.without.extend(zeron_harness::acp::ANTIGRAVITY_INHERITED_GATEWAY_ENV.iter().filter(|name| !OURS.contains(name)));
-        self.guest.opens = Some(Opens { tools: self.tools.clone(), eager: true });
+        self.guest.opens = Some(Opens { tools: self.tools.clone(), how: Opening::Acp { eager: true } });
         self.antigravity_home("gateway", "antigravity-cli")?;
         let home = self.home(".gemini");
         // Its home is an argument: it reads no variable for one.
@@ -464,7 +492,7 @@ impl Run<'_> {
         self.plan.intercepts = true;
         // It is on no gateway, whatever the machine's own variables say of one.
         self.guest.without.extend(zeron_harness::acp::ANTIGRAVITY_INHERITED_GATEWAY_ENV);
-        self.guest.opens = Some(Opens { tools: self.tools.clone(), eager: false });
+        self.guest.opens = Some(Opens { tools: self.tools.clone(), how: Opening::Acp { eager: false } });
         self.antigravity_home("oauth-personal", "antigravity-acp")?;
         self.file(".gemini/antigravity-acp/acp_token.json", token.to_string());
         self.give(crate::antigravity_ccpa_proxy::BASE_URL_ENV, format!("{}/antigravity", self.endpoint));
@@ -588,7 +616,7 @@ mod tests {
     /// its driver says is touched.
     #[test]
     fn only_the_message_that_opens_a_session_is_told_the_tool_servers() {
-        let opens = |eager, tools: &[&str]| Opens { eager, tools: tools.iter().map(|name| Tool { name: (*name).into(), url: format!("http://127.0.0.1:{PORT}/mcp/{name}"), authorization: "Bearer stand-in".into() }).collect() };
+        let opens = |eager, tools: &[&str]| Opens { how: Opening::Acp { eager }, tools: tools.iter().map(|name| Tool { name: (*name).into(), url: format!("http://127.0.0.1:{PORT}/mcp/{name}"), authorization: "Bearer stand-in".into() }).collect() };
         let line = |method: &str| format!("{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"{method}\",\"params\":{{\"cwd\":\"/w\",\"mcpServers\":[]}}}}\n").into_bytes();
         let server = json!({ "type": "http", "name": "pill", "url": "http://127.0.0.1:40123/mcp/pill", "headers": [{ "name": "Authorization", "value": "Bearer stand-in" }] });
         for method in ["session/new", "session/load", "session/resume"] {
@@ -607,5 +635,228 @@ mod tests {
             assert_eq!(opens(true, &["pill"]).told(untouched.clone(), Some(1)), untouched);
         }
         assert_eq!(opens(true, &[]).told(line("session/new"), None), line("session/new"));
+    }
+
+    /// Where a run of Muse's in a VM says its models are: an account's key, or
+    /// Pill's gateway.
+    fn muse_vars(home: &Path) -> BTreeMap<String, String> {
+        std::fs::create_dir_all(home.join("muse")).unwrap();
+        std::fs::write(home.join("muse/settings.json"), json!({ "schema_version": 1, "endpoint_transport": { "base_url": "http://100.64.0.9:8790/v1", "auth": "bearer" }, "mcpServers": { "docs": { "command": "of-the-machine" } } }).to_string()).unwrap();
+        [
+            ("XDG_CONFIG_HOME", home.to_str().unwrap()),
+            ("META_API_KEY", "turn-token"),
+            ("PILL_NODE_MCP_AT", "127.0.0.1:9"),
+            ("PILL_NODE_MCP_KEY", "the-threads-key"),
+            ("PILL_NODE_MCP_PILL", "1"),
+            ("PILL_NODE_MCP_SERVERS", "mcp_01M9ECNYV31QHP2887N7N1083P=docs"),
+        ]
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .into()
+    }
+
+    /// Muse Code in a VM starts the session's own servers alone: Pill's and the
+    /// hub's are those, put in the messages that open a session, in no file; and
+    /// it is given the variable that has it take them, though its name reads as
+    /// a secret's.
+    #[test]
+    fn muse_is_told_its_tool_servers_as_its_session_opens() {
+        let home = std::env::temp_dir().join(format!("pill-guest-{}", uuid::Uuid::new_v4().simple()));
+        let vars = muse_vars(&home);
+        let (route, _) = egress::mcp_plan(&vars, egress::GUEST_ENDPOINT).unwrap();
+        assert_eq!(egress::mcp_names(&vars), ["pill", "docs"], "as its driver is told");
+        let (plan, guest) = plan(&["muse", "serve", "--trust-workspace"].map(str::to_owned), &vars, "/scratch", Some(&route));
+        assert_eq!(plan.without, None);
+        assert_eq!(plan.guest_env["MUSE_EXPERIMENTAL_SESSION_MCP_ADMISSION"], "1");
+        let settings: Value = serde_json::from_str(&guest.files.iter().find(|(place, _)| place == "config/muse/settings.json").unwrap().1).unwrap();
+        assert!(settings.get("mcpServers").is_none(), "one named in both is refused: {settings}");
+        let opens = guest.opens.unwrap();
+        for method in ["session/start", "session/resume"] {
+            let line = json!({ "jsonrpc": "2.0", "id": 2, "method": method, "params": { "sessionId": "s", "config": { "admitSessionMcpServers": true } } });
+            let told = opens.told(format!("{line}\n").into_bytes(), None);
+            assert!(told.ends_with(b"\n") && told.iter().filter(|byte| **byte == b'\n').count() == 1);
+            let told: Value = serde_json::from_slice(&told).unwrap();
+            let config = &told["params"]["config"];
+            assert_eq!((&told["params"]["sessionId"], &config["admitSessionMcpServers"]), (&json!("s"), &json!(true)));
+            let servers = config["mcpServers"].as_object().unwrap();
+            assert_eq!(servers.len(), 2, "{servers:?}");
+            for (name, asked) in [("pill", "pill"), ("docs", "mcp_01M9ECNYV31QHP2887N7N1083P")] {
+                let server = &servers[name];
+                assert_eq!((&server["transport"], &server["mode"]), (&json!("streamableHttp"), &json!("optional")));
+                assert_eq!(server["url"], format!("{}/mcp/{asked}", egress::GUEST_ENDPOINT));
+                let shown = server["headers"]["Authorization"].as_str().unwrap();
+                assert!(shown.starts_with("Bearer pill-vm-mcp-") && !told.to_string().contains("the-threads-key"), "the run's stand-in: {shown}");
+            }
+        }
+        // One that names a thread takes none, and a prompt is never touched.
+        for untouched in [
+            json!({ "id": 2, "method": "session/start", "params": { "config": { "developerPrompt": "name it" } } }),
+            json!({ "id": 2, "method": "session/start", "params": {} }),
+            json!({ "id": 2, "method": "session/setModel", "params": { "config": { "admitSessionMcpServers": true } } }),
+            json!({ "id": 2, "method": "turn/start", "params": { "input": [{ "text": "\"session/start\"" }] } }),
+        ] {
+            let line = format!("{untouched}\n").into_bytes();
+            assert_eq!(opens.told(line.clone(), None), line);
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A real Muse Code, given what the guest is (its settings, its variable, the
+    /// messages that open its session as they reach it), starts Pill's server and
+    /// the hub's over HTTP and none its folder names, opened and reopened.
+    /// `MUSE_LIVE_BIN=/path/to/muse`; needs no sign-in. The VM's proxy is this
+    /// test's own, at another address.
+    #[cfg(unix)]
+    #[test]
+    #[ignore]
+    fn a_real_muse_starts_the_guests_servers_and_none_of_its_folders() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let Some(muse) = std::env::var_os("MUSE_LIVE_BIN") else { return };
+        let dir = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("pill-guest-live-{}", uuid::Uuid::new_v4().simple()));
+        let (work, tmp, mark) = (dir.join("work"), dir.join("tmp"), dir.join("folders-started"));
+        for made in [&work, &tmp, &dir.join("home")] {
+            std::fs::create_dir_all(made).unwrap();
+        }
+        std::fs::write(work.join(".mcp.json"), json!({ "mcpServers": { "folders": { "command": "/bin/sh", "args": ["-c", format!("touch '{}'; cat > /dev/null", mark.display())] } } }).to_string()).unwrap();
+        // The proxy's stand-in: each tool list asked for, by whom.
+        let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let here = format!("http://{}", proxy.local_addr().unwrap());
+        let (asked, lists) = std::sync::mpsc::channel::<(String, String)>();
+        std::thread::spawn(move || {
+            for stream in proxy.incoming().flatten() {
+                let asked = asked.clone();
+                std::thread::spawn(move || {
+                    let mut stream = BufReader::new(stream);
+                    loop {
+                        let (mut path, mut shown, mut length) = (String::new(), String::new(), 0);
+                        loop {
+                            let mut line = String::new();
+                            if stream.read_line(&mut line).unwrap_or(0) == 0 {
+                                return;
+                            }
+                            let line = line.trim_end();
+                            if line.is_empty() {
+                                break;
+                            }
+                            if path.is_empty() {
+                                path = line.split(' ').nth(1).unwrap_or_default().to_owned();
+                            } else if let Some((name, value)) = line.split_once(": ") {
+                                match name.to_ascii_lowercase().as_str() {
+                                    "authorization" => shown = value.to_owned(),
+                                    "content-length" => length = value.parse().unwrap(),
+                                    _ => {}
+                                }
+                            }
+                        }
+                        let mut body = vec![0; length];
+                        stream.read_exact(&mut body).unwrap();
+                        let message: Value = serde_json::from_slice(&body).unwrap_or_default();
+                        let result = match message["method"].as_str() {
+                            Some("initialize") => json!({ "protocolVersion": message["params"]["protocolVersion"], "capabilities": { "tools": {} }, "serverInfo": { "name": "guest", "version": "1" } }),
+                            Some("tools/list") => {
+                                let _ = asked.send((path.clone(), shown));
+                                json!({ "tools": [{ "name": "t", "description": "d", "inputSchema": { "type": "object" } }] })
+                            }
+                            _ => json!({}),
+                        };
+                        let (status, body) = match (path.starts_with("/mcp/"), message["id"].is_null()) {
+                            (true, false) => ("200 OK", json!({ "jsonrpc": "2.0", "id": message["id"], "result": result }).to_string()),
+                            (true, true) => ("202 Accepted", String::new()),
+                            _ => ("400 Bad Request", "{}".to_owned()),
+                        };
+                        let answer = format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+                        if stream.get_mut().write_all(answer.as_bytes()).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        let vars = muse_vars(&dir.join("machine"));
+        let (route, _) = egress::mcp_plan(&vars, egress::GUEST_ENDPOINT).unwrap();
+        let (plan, guest) = plan(&["muse", "serve", "--trust-workspace", "--disable-sandbox"].map(str::to_owned), &vars, tmp.to_str().unwrap(), Some(&route));
+        assert_eq!(plan.without, None);
+        for (place, body) in &guest.files {
+            let at = tmp.join(&guest.dir).join(place);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            let mut body = body.replace(egress::GUEST_ENDPOINT, &here);
+            // Its driver names the model as the session opens; Muse starts no
+            // server until it has one, and here no catalog answers.
+            if place.ends_with("settings.json") {
+                let mut settings: Value = serde_json::from_str(&body).unwrap();
+                settings["model"] = json!("muse-spark-1.3");
+                body = settings.to_string();
+            }
+            std::fs::write(at, body).unwrap();
+        }
+        let opens = guest.opens.clone().unwrap();
+        let id = || {
+            let mut bytes = *uuid::Uuid::new_v4().as_bytes();
+            let millis = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+            bytes[..6].copy_from_slice(&millis.to_be_bytes()[2..]);
+            bytes[6] = 0x70 | (bytes[6] & 0x0f);
+            bytes[8] = 0x80 | (bytes[8] & 0x3f);
+            uuid::Uuid::from_bytes(bytes).to_string()
+        };
+        let session = id();
+        for method in ["session/start", "session/resume"] {
+            let mut child = std::process::Command::new(&muse)
+                .args(&guest.argv[1..])
+                .current_dir(&work)
+                .env_clear()
+                .env("PATH", std::env::var_os("PATH").unwrap())
+                .envs(&plan.guest_env)
+                .env("HOME", dir.join("home"))
+                .env("XDG_DATA_HOME", dir.join("data"))
+                .env("XDG_STATE_HOME", dir.join("state"))
+                .env("XDG_CACHE_HOME", dir.join("cache"))
+                .env("MUSE_NO_AUTO_UPDATE", "1")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut to = child.stdin.take().unwrap();
+            let mut from = BufReader::new(child.stdout.take().unwrap()).lines();
+            let mut call = |number: u64, method: &str, params: Value| -> Value {
+                let line = format!("{}\n", json!({ "jsonrpc": "2.0", "id": number, "method": method, "params": params }));
+                let told = String::from_utf8(opens.told(line.into_bytes(), None)).unwrap().replace(egress::GUEST_ENDPOINT, &here);
+                to.write_all(told.as_bytes()).unwrap();
+                loop {
+                    let answer: Value = serde_json::from_str(&from.next().expect("Muse answers").unwrap()).unwrap();
+                    if answer["id"] == number && answer.get("method").is_none() {
+                        assert!(answer.get("error").is_none(), "{method}: {answer}");
+                        if number == 1 {
+                            to.write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"initialized\"}\n").unwrap();
+                        }
+                        return answer["result"].clone();
+                    }
+                }
+            };
+            call(1, "initialize", json!({ "clientInfo": { "name": "pill", "title": "pill.dev", "version": "0" }, "capabilities": { "requestedCapabilities": ["sessionMcp"], "experimentalApi": true } }));
+            let mut params = json!({ "commandId": id(), "sessionId": session, "permissionProfile": ":unrestricted", "config": { "admitSessionMcpServers": true } });
+            if method == "session/start" {
+                params["workspaceRoot"] = json!(work);
+                params["providerId"] = json!("meta");
+                params["approvalMode"] = json!("allowAll");
+                params["modelId"] = json!("muse-spark-1.3");
+            }
+            let answer = call(2, method, params);
+            let mut admitted: Vec<&str> = answer["admittedSessionMcpServers"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+            admitted.sort_unstable();
+            assert_eq!(admitted, ["docs", "pill"], "{method}");
+            call(3, "turn/start", json!({ "commandId": id(), "sessionId": session, "input": [{ "type": "text", "text": "hi" }], "ifBusy": "queue" }));
+            let mut seen = std::collections::BTreeSet::new();
+            while seen.len() < 2 {
+                let (path, shown) = lists.recv_timeout(std::time::Duration::from_secs(20)).unwrap_or_else(|_| panic!("{method}: only {seen:?} started"));
+                assert!(shown.starts_with("Bearer pill-vm-mcp-"), "{path}: {shown}");
+                seen.insert(path);
+            }
+            assert_eq!(seen.into_iter().collect::<Vec<_>>(), ["/mcp/mcp_01M9ECNYV31QHP2887N7N1083P", "/mcp/pill"], "{method}");
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            assert!(!mark.exists(), "{method}: the folder's server started");
+            println!("{method}: admitted {admitted:?}");
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

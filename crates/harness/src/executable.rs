@@ -23,6 +23,35 @@ pub(crate) fn home_dir() -> Option<PathBuf> {
     home_dir_with(&|key| std::env::var_os(key), Platform::current())
 }
 
+/// The home folder a child started with `run_env` over this process's own
+/// environment sees ([`home_dir`]).
+pub(crate) fn home_dir_in(run_env: &std::collections::BTreeMap<String, String>) -> Option<PathBuf> {
+    home_dir_with(&|key| run_var(run_env, key), Platform::current())
+}
+
+/// The first runnable `exe` a child started with `run_env` over this
+/// process's own environment would find ([`find_on_paths`]'s folders).
+pub(crate) fn first_on_paths_in(exe: &str, run_env: &std::collections::BTreeMap<String, String>) -> Option<PathBuf> {
+    find_on_paths_matching_with(
+        exe,
+        Vec::new(),
+        &|key| run_var(run_env, key),
+        crate::shell_env::user_path(),
+        Platform::current(),
+        runnable,
+    )
+}
+
+/// A variable as a child started with `run_env` has it. Windows takes a
+/// name in any case.
+fn run_var(run_env: &std::collections::BTreeMap<String, String>, key: &str) -> Option<OsString> {
+    run_env
+        .iter()
+        .find(|(name, _)| if cfg!(windows) { name.eq_ignore_ascii_case(key) } else { name.as_str() == key })
+        .map(|(_, value)| value.into())
+        .or_else(|| std::env::var_os(key))
+}
+
 /// Resolve a portable user base directory without assuming Unix's `/` exists.
 pub(crate) fn home_or_current_dir() -> PathBuf {
     home_or_current_dir_with(
@@ -970,8 +999,9 @@ pub(crate) fn find_on_paths_matching_with(
     let own = own_path.map(from_path).unwrap_or_default();
     let shell = login_shell_path.map(from_path).unwrap_or_default();
     let managed = env(MANAGED_HARNESS_BIN_VAR)
-        .filter(|dir| !dir.is_empty())
-        .map(|dir| variants(PathBuf::from(dir)))
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .map(variants)
         .unwrap_or_default();
     // The node's own managed builds first, then the same precedence as the
     // child's PATH (see `child_path_entries`).

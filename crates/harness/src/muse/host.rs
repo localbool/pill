@@ -22,8 +22,9 @@ pub(super) const STDERR_DRAIN: Duration = crate::EXIT_DRAIN_TIMEOUT;
 /// How the host is launched.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mode {
-    /// A coding session: the workspace is trusted, sandboxed unless the run
-    /// auto-approves everything.
+    /// A coding session: the workspace is trusted (its rules and skills
+    /// load; the MCP servers it names are kept out, [`super::own_servers`]),
+    /// sandboxed unless the run auto-approves everything.
     Session { sandbox: bool },
     /// Model discovery and title generation: no shell, no writes, no log.
     ReadOnly,
@@ -83,6 +84,10 @@ impl Host {
         cmd.env_remove("META_API_KEY")
             .env("MUSE_NO_AUTO_UPDATE", "1");
         crate::apply_run_env(&mut cmd, run_env);
+        // After the run's own: nothing it sets turns this off.
+        if matches!(mode, Mode::Session { .. }) {
+            cmd.env(super::own_servers::ADMISSION_ENV, "1");
+        }
         cmd.args(mode.args())
             .current_dir(cwd)
             .stdin(Stdio::piped())
@@ -133,8 +138,9 @@ impl Host {
     /// `experimental`. As of Muse Code 1.4.28 only the account surface
     /// (`account/read`, `account/loginStart`, `account/loginCancel`,
     /// `account/logout` and the `account/loginCompleted` / `account/changed`
-    /// notifications) is still experimental-only, so only the account host
-    /// ([`super::account`]) opts in. `usage/read`, `usage/changed`,
+    /// notifications) is still experimental-only, so the account host
+    /// ([`super::account`]) opts in; a coding session does for
+    /// `admitSessionMcpServers` ([`super::own_servers`]). `usage/read`, `usage/changed`,
     /// `session/setReasoningEffort`, `turn/steer`, `turn/modelAttemptStarted`,
     /// `turn/retryScheduled`, `turn/modelRetryScheduled`,
     /// `turn/foregroundCompleted`, `session/closed`,

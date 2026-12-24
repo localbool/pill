@@ -65,6 +65,19 @@ answered from the host's own choices, and questions reach the user through
 (`--disable-shell --disable-write --no-session-log`). The host's environment
 drops an inherited `META_API_KEY` and sets `MUSE_NO_AUTO_UPDATE=1`.
 
+A session runs with `--trust-workspace`, which loads the folder's rules and
+skills and would also start every server its `.mcp.json` names, before any
+prompt. Pill asks for its own servers alone
+(`config.admitSessionMcpServers`, experimental, Muse Code 1.5.1 or newer) on
+every `session/start` and `session/resume`, mid-run too, and a build whose answer
+does not confirm exactly those gets no prompt (`src/muse/own_servers.rs`). The
+servers in the user's own Muse settings are left out too, so the host passes
+every server with the run. Muse cannot do it in the home folder, or where a
+server's program is in the workspace: there a session opens only without an
+`.mcp.json`, and a stored one reopens only if it was stored for that folder.
+`tests/muse_folder_mcp_live.rs` checks it against a real `muse`, without a
+login: run it for each new pin.
+
 `tests/muse.rs` replays sessions recorded from a real Muse Code 1.4.x host
 (`tests/fixtures/muse/*.ndjson`, through `fake-muse.py`).
 

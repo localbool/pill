@@ -904,7 +904,7 @@ pub const PATH_AHEAD_ENV: &str = "ZERON_PATH_AHEAD";
 pub const CODEX_THREAD_CONFIG_ENV: &str = "ZERON_CODEX_THREAD_CONFIG";
 
 /// Every mark in [`RunRequest::env`] meant for a driver, never its child.
-pub const DRIVER_MARKS: [&str; 10] = [
+pub const DRIVER_MARKS: [&str; 11] = [
     EXTRA_SKILL_DIRS_ENV,
     SCRUB_ENV,
     PATH_AHEAD_ENV,
@@ -915,6 +915,7 @@ pub const DRIVER_MARKS: [&str; 10] = [
     codex::VOUCHED_GIT_DIR_ENV,
     CODE_MODE_ENV,
     codex_security::GUEST_INSTALL_ENV,
+    muse::GUEST_SERVERS_ENV,
 ];
 
 /// The host's mark (in [`RunRequest::env`]) saying whether the run's

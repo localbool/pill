@@ -849,11 +849,10 @@ fn drive(fixture: &Fixture) {
     assert!(homes.join("opencode/.modes/api/xdg/config/opencode/opencode.json").is_file(), "OpenCode's settings in its run's mode home (P1-4)");
     assert!(!homes.join("opencode/xdg/config/opencode/opencode.json").exists(), "no shared opencode.json for either mode to merge under its own");
     assert!(homes.join("antigravity/.gemini/config/mcp_config.json").is_file());
-    // Muse: its settings in its own config root, with the node's MCP
-    // servers (an HTTP one as Muse writes it), never the person's.
+    // Muse: its settings in its own config root, with no MCP server in them:
+    // it is given the node's with each run, never the person's.
     let muse = read_json(&homes.join("muse/xdg/config/muse/settings.json"));
-    assert!(muse["mcpServers"].get("github").is_some() && muse["mcpServers"].get("mine").is_none(), "{muse}");
-    assert_eq!(muse["mcpServers"]["docs"]["type"], "streamable-http", "{muse}");
+    assert!(muse.get("schema_version").is_some() && muse.get("mcpServers").is_none(), "{muse}");
     assert!(read_json(&fixture.real.join(".config/muse/settings.json"))["mcpServers"].get("github").is_none());
     assert!(!homes.join("muse/xdg/config/muse/auth.json").exists(), "the person's Muse login is not carried in");
     assert_eq!(runs["muse"].0["TBH_CREDENTIAL_BACKEND"], "file", "Muse keeps its login in a file there, not the Keychain");
@@ -932,6 +931,9 @@ fn drive(fixture: &Fixture) {
     let claude = shared.before_run("claude-code", Some("chat-claude-code")).unwrap();
     let given: Vec<&str> = claude.tool_servers.iter().map(|server| server.name.as_str()).collect();
     assert!(given.contains(&"docs") && !given.contains(&"github"), "{given:?}");
+    let muse = shared.before_run("muse", Some("chat-muse")).unwrap();
+    let given: Vec<(&str, Option<&str>)> = muse.tool_servers.iter().map(|server| (server.name.as_str(), server.url.as_deref())).collect();
+    assert!(given.contains(&("docs", None)) && !given.iter().any(|(name, _)| *name == "github"), "{given:?}");
     assert!(homes.join("claude-code/.claude/skills/local-skill").symlink_metadata().is_err());
     assert!(homes.join("antigravity/.gemini/config/skills/local-skill").symlink_metadata().is_err(), "its copy is taken away");
     assert!(fixture.data.join("skills/local-skill").symlink_metadata().is_err(), "linked from no harness: the node's entry goes");

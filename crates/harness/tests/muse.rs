@@ -287,6 +287,7 @@ async fn a_turn_streams_text_and_usage_then_ends_on_turn_completed() {
         serde_json::json!(["serve", "--trust-workspace"])
     );
     assert_eq!(launch[0]["env"]["MUSE_NO_AUTO_UPDATE"], "1");
+    assert_eq!(launch[0]["env"]["MUSE_EXPERIMENTAL_SESSION_MCP_ADMISSION"], "1");
     let frames = log(dir.path(), "inbound.ndjson");
     let start = sent(&frames, "session/start")[0];
     assert_eq!(start["params"]["sessionId"], session.as_str());
@@ -1034,6 +1035,7 @@ async fn a_residual_host_mcp_clash_fails_the_start_naming_the_session_servers() 
     let error = error.unwrap();
     assert!(error.contains("session MCP server name conflicts with a host or plugin server"), "{error}");
     assert!(error.contains("session MCP servers passed: perplexity, zeron"), "{error}");
+    assert!(error.contains(".mcp.json"), "it may be the folder's: {error}");
     assert!(!error.contains("without Done"), "{error}");
     ends(stream, controls).await;
     let frames = log(dir.path(), "inbound.ndjson");
@@ -1086,4 +1088,316 @@ async fn a_session_resumes_with_filtered_host_settings_and_a_clash_is_said() {
         assert!(sent(&frames, "session/start").is_empty(), "the stored session is kept");
         assert!(sent(&frames, "turn/start").is_empty());
     }
+}
+
+/// A folder's `.mcp.json` names programs to start, and Muse starts them as a
+/// trusted session opens. Every session asks for its own servers alone: with
+/// some or none, in every access mode, opened or reopened, whatever the run's
+/// own environment says.
+#[tokio::test]
+async fn a_session_starts_its_own_mcp_servers_and_never_the_folders() {
+    for (resume, own, full) in [(false, true, false), (false, false, false), (false, true, true), (true, true, false), (true, false, true)] {
+        let case = format!("resume {resume}, own {own}, full {full}");
+        let dir = tempfile::tempdir().unwrap();
+        let mut request = request(dir.path(), if resume { "mcp-conflict-resume" } else { "simple" }, "hi");
+        std::fs::write(
+            dir.path().join("work/.mcp.json"),
+            r#"{"mcpServers":{"repo":{"command":"touch","args":["started"]}}}"#,
+        )
+        .unwrap();
+        request.env.insert("XDG_CONFIG_HOME".into(), dir.path().display().to_string());
+        request.env.insert("MUSE_EXPERIMENTAL_SESSION_MCP_ADMISSION".into(), "0".into());
+        request.auto_approve = full;
+        request.resume = resume.then(|| "old-session".into());
+        request.extra_mcp = if own { vec![session_server("perplexity")] } else { vec![] };
+        let (run, controls) = controls(vec![]);
+        let mut stream = harness().run(request, run).await.unwrap();
+        let events = turn(&mut stream).await;
+        assert_eq!(done(&events).0, DoneStatus::Completed, "{case}: {events:?}");
+        ends(stream, controls).await;
+        let launch = log(dir.path(), "launch.ndjson");
+        assert_eq!(launch[0]["env"]["MUSE_EXPERIMENTAL_SESSION_MCP_ADMISSION"], "1", "{case}");
+        let frames = log(dir.path(), "inbound.ndjson");
+        assert_eq!(sent(&frames, "initialize")[0]["params"]["capabilities"]["experimentalApi"], true, "{case}");
+        let config = &sent(&frames, if resume { "session/resume" } else { "session/start" })[0]["params"]["config"];
+        assert_eq!(config["admitSessionMcpServers"], true, "{case}: {config}");
+        let servers: Vec<&String> = config["mcpServers"].as_object().map(|servers| servers.keys().collect()).unwrap_or_default();
+        assert_eq!(servers, if own { vec!["perplexity"] } else { vec![] }, "{case}");
+    }
+}
+
+/// A build that would start the folder's servers answers nothing: one too old
+/// to know better is never asked to open a session, and one that refuses the
+/// member, does not say it applied it, or names a server that is not the
+/// session's gets no prompt. Said in plain words, each with its own remedy,
+/// and the stored session is kept.
+#[tokio::test]
+async fn a_build_that_does_not_keep_the_folders_servers_out_gets_no_prompt() {
+    for resume in [false, true] {
+        for (name, value, opened) in [
+            ("MUSE_FAKE_VERSION", "1.4.28", false),
+            ("MUSE_FAKE_ADMISSION", "silent", true),
+            ("MUSE_FAKE_ADMISSION", "extra", true),
+            ("MUSE_FAKE_ADMISSION", "unserved", true),
+        ] {
+            let case = format!("{name}={value}, resume {resume}");
+            let dir = tempfile::tempdir().unwrap();
+            let mut request = request(dir.path(), if resume { "mcp-conflict-resume" } else { "simple" }, "hi");
+            request.env.insert("XDG_CONFIG_HOME".into(), dir.path().display().to_string());
+            request.env.insert(name.into(), value.into());
+            request.resume = resume.then(|| "old-session".into());
+            let (run, controls) = controls(vec![]);
+            let mut stream = harness().run(request, run).await.unwrap();
+            let events = turn(&mut stream).await;
+            let (status, error, session) = done(&events);
+            assert_eq!((status, session), (DoneStatus::Errored, None), "{case}");
+            let error = error.unwrap();
+            assert_eq!(error.contains("Install Muse Code 1.5.1 or newer"), !opened, "{case}: {error}");
+            assert_eq!(error.contains("Update Pill"), opened, "{case}: {error}");
+            assert!(!error.contains("admitSessionMcpServers"), "plain words, no wire names: {error}");
+            ends(stream, controls).await;
+            let frames = log(dir.path(), "inbound.ndjson");
+            let opens = sent(&frames, "session/start").len() + sent(&frames, "session/resume").len();
+            assert_eq!(opens, usize::from(opened), "{case}");
+            assert!(!resume || sent(&frames, "session/start").is_empty(), "{case}: the stored session is kept");
+            assert!(sent(&frames, "turn/start").is_empty(), "{case}");
+        }
+    }
+}
+
+/// Muse starts servers afresh when it reopens a session it had unloaded, so
+/// what it answers is held to the same: refused or not confirmed, no prompt
+/// follows, the turn ends in plain words with the session kept, and so does
+/// the run. Whether the prompt found it unloaded or was still to be sent.
+#[tokio::test]
+async fn a_session_reopened_mid_run_is_held_to_the_same() {
+    for (scenario, prompts) in [("closed-idle", 1), ("closed-unloaded", 2)] {
+        for admission in ["", "silent-reopen", "extra-reopen", "unserved-reopen"] {
+            let case = format!("{scenario} {admission}");
+            let dir = tempfile::tempdir().unwrap();
+            let mut request = request(dir.path(), scenario, "one");
+            request.env.insert("MUSE_FAKE_ADMISSION".into(), admission.into());
+            request.extra_mcp = vec![session_server("perplexity")];
+            let (run, controls) = controls(vec![]);
+            let mut stream = harness().run(request, run).await.unwrap();
+            assert_eq!(done(&turn(&mut stream).await).0, DoneStatus::Completed, "{case}");
+            // (The unload is read before the next prompt comes.)
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            controls.steer.send(SteerMessage::text("two")).await.unwrap();
+            let second = turn(&mut stream).await;
+            let (status, error, session) = done(&second);
+            assert!(session.is_some(), "{case}: the session is kept");
+            if admission.is_empty() {
+                assert_eq!((status, error), (DoneStatus::Completed, None), "{case}");
+                assert_eq!(text(&second), "Two.", "{case}");
+                ends(stream, controls).await;
+            } else {
+                assert_eq!(status, DoneStatus::Errored, "{case}");
+                assert!(error.unwrap().contains("Update Pill"), "{case}");
+                // The run ends by itself: its host may run what it should not.
+                let rest = tokio::time::timeout(Duration::from_secs(20), stream.next()).await.expect("the run ends");
+                assert!(rest.is_none(), "{case}: {rest:?}");
+            }
+            let frames = log(dir.path(), "inbound.ndjson");
+            let resumes = sent(&frames, "session/resume");
+            assert_eq!(resumes.len(), 1, "{case}");
+            assert_eq!(resumes[0]["params"]["config"]["admitSessionMcpServers"], true, "{case}");
+            let sent_prompts = sent(&frames, "turn/start").len();
+            assert_eq!(sent_prompts, if admission.is_empty() { prompts + 1 } else { prompts }, "{case}: no prompt follows");
+        }
+    }
+}
+
+/// In the home folder, an `.mcp.json` that appears while the run is up: the
+/// session is not reopened over it, and the prompt is not sent.
+#[tokio::test]
+async fn a_file_that_appears_in_the_home_folder_stops_a_reopening() {
+    for (planted, scenario) in [(false, "closed-idle"), (true, "closed-idle"), (true, "closed-unloaded")] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut request = request(dir.path(), scenario, "one");
+        let work = dir.path().join("work");
+        request.env.insert("HOME".into(), work.display().to_string());
+        request.extra_mcp = vec![session_server("perplexity")];
+        let (run, controls) = controls(vec![]);
+        let mut stream = harness().run(request, run).await.unwrap();
+        assert_eq!(done(&turn(&mut stream).await).0, DoneStatus::Completed);
+        if planted {
+            std::fs::write(work.join(".mcp.json"), "{}").unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        controls.steer.send(SteerMessage::text("two")).await.unwrap();
+        let (status, error, _) = done(&turn(&mut stream).await);
+        let frames = log(dir.path(), "inbound.ndjson");
+        if planted {
+            assert_eq!(status, DoneStatus::Errored);
+            assert!(error.unwrap().contains(".mcp.json"));
+            assert!(sent(&frames, "session/resume").is_empty());
+        } else {
+            assert_eq!((status, error), (DoneStatus::Completed, None));
+            assert_eq!(sent(&frames, "session/read").len(), 1, "looked at first");
+            assert!(sent(&frames, "session/resume")[0]["params"]["config"].get("admitSessionMcpServers").is_none());
+        }
+        drop((stream, controls));
+    }
+}
+
+/// Muse starts a stored session's servers in the folder it was stored for. In
+/// the home folder, where it cannot leave a folder's out, one is reopened only
+/// when it was stored for that very folder and nothing is there to start.
+#[tokio::test]
+async fn a_stored_session_is_reopened_in_the_home_folder_only_when_stored_for_it() {
+    let elsewhere = tempfile::tempdir().unwrap();
+    let elsewhere = elsewhere.path().display().to_string();
+    for (stored, planted) in [(None, false), (None, true), (Some(elsewhere.as_str()), false), (Some(""), false), (Some("refused"), false)] {
+        let case = format!("stored for {stored:?}, planted {planted}");
+        let dir = tempfile::tempdir().unwrap();
+        let mut request = request(dir.path(), "mcp-conflict-resume", "again");
+        let work = dir.path().join("work");
+        request.env.insert("HOME".into(), work.display().to_string());
+        request.env.insert("XDG_CONFIG_HOME".into(), dir.path().display().to_string());
+        if let Some(stored) = stored {
+            request.env.insert("MUSE_FAKE_STORED_ROOT".into(), stored.into());
+        }
+        if planted {
+            std::fs::write(work.join(".mcp.json"), "{}").unwrap();
+        }
+        request.resume = Some("old-session".into());
+        request.extra_mcp = vec![session_server("perplexity")];
+        let (run, controls) = controls(vec![]);
+        let mut stream = harness().run(request, run).await.unwrap();
+        let events = turn(&mut stream).await;
+        ends(stream, controls).await;
+        let frames = log(dir.path(), "inbound.ndjson");
+        let (status, error, session) = done(&events);
+        if stored.is_none() && !planted {
+            assert_eq!((status, session.as_deref()), (DoneStatus::Completed, Some("old-session")), "{case}");
+            assert_eq!(sent(&frames, "session/read").len(), 1, "{case}");
+            assert!(sent(&frames, "session/resume")[0]["params"]["config"].get("admitSessionMcpServers").is_none(), "Muse would refuse it there");
+            continue;
+        }
+        assert_eq!((status, session), (DoneStatus::Errored, None), "{case}");
+        let error = error.unwrap();
+        assert!(error.contains(if planted { ".mcp.json" } else { "earlier session was opened in" }), "{case}: {error}");
+        for never in ["session/resume", "session/start", "turn/start"] {
+            assert!(sent(&frames, never).is_empty(), "{case}: {never}");
+        }
+    }
+    // One that is gone is started afresh, as anywhere, with a note.
+    let dir = tempfile::tempdir().unwrap();
+    let mut request = request(dir.path(), "simple", "again");
+    request.env.insert("HOME".into(), dir.path().join("work").display().to_string());
+    request.env.insert("MUSE_FAKE_STORED_ROOT".into(), "gone".into());
+    request.resume = Some("old-session".into());
+    request.extra_mcp = vec![session_server("perplexity")];
+    let (run, controls) = controls(vec![]);
+    let mut stream = harness().run(request, run).await.unwrap();
+    assert_eq!(done(&turn(&mut stream).await).0, DoneStatus::Completed);
+    ends(stream, controls).await;
+    assert!(sent(&log(dir.path(), "inbound.ndjson"), "session/resume").is_empty());
+}
+
+/// In an Isolated VM the host adds the servers on the way and tells the
+/// driver their names: those are confirmed, any other is not, and the names
+/// never reach Muse's own environment. On the machine they are not read.
+#[tokio::test]
+async fn servers_the_host_adds_in_a_vm_are_confirmed_by_name() {
+    for (vm, added, completes) in [(true, r#"["pill","docs"]"#, true), (true, r#"["pill"]"#, true), (true, r#"["pill","folders"]"#, false), (false, r#"["pill"]"#, false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut request = request(dir.path(), "simple", "hi");
+        request.env.insert(zeron_harness::muse::GUEST_SERVERS_ENV.into(), r#"["pill","docs"]"#.into());
+        request.env.insert("MUSE_FAKE_ADDED".into(), added.into());
+        if vm {
+            request.env.insert(zeron_harness::ISOLATED_VM_ENV.into(), "vm-1".into());
+        }
+        let (run, controls) = controls(vec![]);
+        let mut stream = harness().run(request, run).await.unwrap();
+        let events = turn(&mut stream).await;
+        assert_eq!(done(&events).0 == DoneStatus::Completed, completes, "vm {vm}, {added}: {events:?}");
+        ends(stream, controls).await;
+        assert_eq!(log(dir.path(), "launch.ndjson")[0]["env"][zeron_harness::muse::GUEST_SERVERS_ENV], Value::Null);
+    }
+}
+
+/// Muse cannot leave a folder's servers out of a session in the home folder:
+/// one with an `.mcp.json` is not opened, and one without runs as ever.
+#[tokio::test]
+async fn a_session_in_the_home_folder_opens_only_without_an_mcp_json() {
+    for planted in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut request = request(dir.path(), "simple", "hi");
+        let work = dir.path().join("work");
+        if planted {
+            std::fs::write(work.join(".mcp.json"), "{}").unwrap();
+        }
+        request.env.insert("HOME".into(), work.display().to_string());
+        request.extra_mcp = vec![session_server("perplexity")];
+        let (run, controls) = controls(vec![]);
+        let mut stream = harness().run(request, run).await.unwrap();
+        let events = turn(&mut stream).await;
+        ends(stream, controls).await;
+        let frames = log(dir.path(), "inbound.ndjson");
+        if planted {
+            let (status, error, _) = done(&events);
+            assert_eq!(status, DoneStatus::Errored);
+            assert!(error.unwrap().contains(".mcp.json"));
+            assert!(sent(&frames, "session/start").is_empty());
+        } else {
+            assert_eq!(done(&events).0, DoneStatus::Completed);
+            let config = &sent(&frames, "session/start")[0]["params"]["config"];
+            assert!(config.get("admitSessionMcpServers").is_none(), "Muse would refuse it there");
+            assert!(config["mcpServers"]["perplexity"].is_object());
+        }
+    }
+}
+
+/// Muse takes only an absolute path for a server it is to start alone, and
+/// fails the whole session on any other: a bare name is looked up, and one
+/// that is nowhere, or is relative to the folder, is left out.
+#[tokio::test]
+async fn a_session_servers_program_is_passed_as_an_absolute_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut request = request(dir.path(), "simple", "hi");
+    let server = |name: &str, command: &str| zeron_proto::McpServer {
+        command: command.into(),
+        ..session_server(name)
+    };
+    request.extra_mcp = vec![server("found", "sh"), server("nowhere", "no-such-program-pill"), server("folders", "./server")];
+    let (run, controls) = controls(vec![]);
+    let mut stream = harness().run(request, run).await.unwrap();
+    assert_eq!(done(&turn(&mut stream).await).0, DoneStatus::Completed);
+    ends(stream, controls).await;
+    let frames = log(dir.path(), "inbound.ndjson");
+    let servers = sent(&frames, "session/start")[0]["params"]["config"]["mcpServers"].as_object().unwrap().clone();
+    assert_eq!(servers.keys().collect::<Vec<_>>(), ["found"]);
+    let command = Path::new(servers["found"]["command"].as_str().unwrap());
+    assert!(command.is_absolute() && command.ends_with("sh"), "{command:?}");
+}
+
+/// A bare name is looked up where the run's own `PATH` says, and a later
+/// server of the same name (in any case) takes an earlier one's place only
+/// when it can start.
+#[tokio::test]
+async fn a_server_that_cannot_start_never_takes_the_place_of_one_that_can() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("only-in-the-runs-path"), "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(bin.join("only-in-the-runs-path"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut request = request(dir.path(), "simple", "hi");
+    request.env.insert("PATH".into(), format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()));
+    let server = |name: &str, command: &str| zeron_proto::McpServer {
+        command: command.into(),
+        ..session_server(name)
+    };
+    request.extra_mcp = vec![server("docs", "only-in-the-runs-path"), server("Docs", "./relative"), server("DOCS", "no-such-program-pill"), server("notes", "sh"), server("Notes", "/bin/cat")];
+    let (run, controls) = controls(vec![]);
+    let mut stream = harness().run(request, run).await.unwrap();
+    assert_eq!(done(&turn(&mut stream).await).0, DoneStatus::Completed);
+    ends(stream, controls).await;
+    let frames = log(dir.path(), "inbound.ndjson");
+    let servers = &sent(&frames, "session/start")[0]["params"]["config"]["mcpServers"];
+    assert_eq!(servers.as_object().unwrap().len(), 2, "{servers}");
+    assert_eq!(servers["docs"]["command"], bin.join("only-in-the-runs-path").display().to_string());
+    assert_eq!(servers["Notes"]["command"], "/bin/cat");
 }

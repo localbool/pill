@@ -31,9 +31,10 @@
 //! to that run alone ([`project_tool_servers`]), one reached at an address
 //! through `pill-node mcp-http` ([`crate::mcp_http`]).
 //!
-//! Claude Code reads no server from a file: every thread's are added to
-//! each run of it too ([`global_tool_servers`]), and its own state is
-//! cleared of any ([`crate::claude_state`]).
+//! Claude Code and Muse Code start no server a file of theirs names
+//! ([`servers_given_by_run`]): every thread's are added to each run of them
+//! too ([`every_threads_servers`]), and Claude Code's own state is cleared of
+//! any ([`crate::claude_state`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::{OsStr, OsString};
@@ -209,6 +210,46 @@ pub fn global_tool_servers(settings: &Settings, taken: &BTreeSet<String>) -> Vec
         .collect()
 }
 
+/// [`global_tool_servers`] for one run of `harness`, which is given them
+/// with the run ([`servers_given_by_run`]). One at an address is given as
+/// this node's own `pill-node mcp-http` to a harness that starts its servers
+/// as commands ([`bridged`]).
+pub fn every_threads_servers(settings: &Settings, harness: &str, taken: &BTreeSet<String>) -> Vec<crate::engine::ToolServer> {
+    let servers = global_tool_servers(settings, taken);
+    if crate::node::speaks_http_mcp(harness) {
+        return servers;
+    }
+    servers
+        .into_iter()
+        .filter_map(|server| match server.url {
+            None => Some(server),
+            Some(url) => match bridged(server.name.clone(), url) {
+                Ok(bridge) => Some(bridge),
+                Err(why) => {
+                    tracing::warn!(server = %server.name, "an MCP server is left out: {why}");
+                    None
+                }
+            },
+        })
+        .collect()
+}
+
+/// The server `name` at `url` as a command: this node's own `pill-node
+/// mcp-http`, which carries it over stdio ([`crate::mcp_http`]). The address
+/// is in the environment, never the arguments: it may hold a key, and `ps`
+/// shows any process's arguments to every local user.
+fn bridged(name: String, url: String) -> Result<crate::engine::ToolServer, String> {
+    crate::mcp_http::parse_url(&url)?;
+    let exe = std::env::current_exe().map_err(|err| format!("it is reached at an address, and this node's own program cannot be found ({err})"))?;
+    Ok(crate::engine::ToolServer {
+        name,
+        command: exe.to_string_lossy().into_owned(),
+        args: vec![crate::mcp_http::ARG.to_owned()],
+        env: BTreeMap::from([(crate::mcp_http::URL_VAR.to_owned(), url)]),
+        ..Default::default()
+    })
+}
+
 /// A server's name as Claude Code spells it in its tools' names (each
 /// character but a letter, a digit, `_` and `-` as `_`), in lower case.
 pub(crate) fn claude_name(name: &str) -> String {
@@ -254,19 +295,9 @@ pub fn project_tool_servers(settings: &Settings, project: Option<&ProjectId>, ta
         }
         match parse_target(&server.target) {
             Ok(Target::Command { command, args }) => out.push(crate::engine::ToolServer { name: server.name.clone(), command, args, env: BTreeMap::new(), ..Default::default() }),
-            Ok(Target::Address(url)) => match (crate::mcp_http::parse_url(&url), std::env::current_exe()) {
-                (Ok(_), Ok(exe)) => out.push(crate::engine::ToolServer {
-                    name: server.name.clone(),
-                    command: exe.to_string_lossy().into_owned(),
-                    // The address in the environment, never the arguments:
-                    // it may hold a key, and `ps` shows any process's
-                    // arguments to every local user.
-                    args: vec![crate::mcp_http::ARG.to_owned()],
-                    env: BTreeMap::from([(crate::mcp_http::URL_VAR.to_owned(), url)]),
-                    ..Default::default()
-                }),
-                (Err(why), _) => tracing::warn!(server = %server.name, "a project's MCP server is left out: {why}"),
-                (_, Err(err)) => tracing::warn!(server = %server.name, "a project's MCP server reached at an address is left out: this node's own program cannot be found ({err})"),
+            Ok(Target::Address(url)) => match bridged(server.name.clone(), url) {
+                Ok(bridge) => out.push(bridge),
+                Err(why) => tracing::warn!(server = %server.name, "a project's MCP server is left out: {why}"),
             },
             Err(why) => tracing::warn!(server = %server.name, "a project's MCP server is left out: {why}"),
         }
@@ -891,18 +922,19 @@ fn keep_record(data: &Path, record: &Record) {
 ///
 /// Nothing here stops a run: what cannot be written is warned of.
 ///
-/// Claude Code is given its servers with each run instead
-/// ([`global_tool_servers`]): its state is only ever cleared of them here,
-/// whatever its settings say.
+/// Claude Code and Muse Code are given their servers with each run instead
+/// ([`every_threads_servers`]): Claude Code's state is only ever cleared of
+/// them here, whatever its settings say, and a file of Muse Code's of those
+/// the node wrote there before.
 pub fn apply(settings: &Settings, harness: &HarnessSettings, in_files: &[String], paths: &Paths, creating: bool) {
-    let given_by_run = servers_given_by_run(&harness.harness);
-    if harness.tools.is_none() && !given_by_run {
+    let claude = pill_proto::api::harness_id(&harness.harness) == "claude-code";
+    if harness.tools.is_none() && !claude {
         return;
     }
     let _one = WRITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut record = read_record(&paths.data);
     let before = record.clone();
-    if given_by_run {
+    if claude {
         if let Err(why) = crate::claude_state::clear(paths, &harness.harness) {
             tracing::warn!(harness = %harness.harness, "MCP servers not cleared from its state: {why}");
         }
@@ -929,13 +961,14 @@ pub fn apply(settings: &Settings, harness: &HarnessSettings, in_files: &[String]
 }
 
 /// Whether `harness` is given the node's MCP servers with each run and
-/// reads none from a file: Claude Code.
+/// starts none a file of its own names: Claude Code (`--strict-mcp-config`)
+/// and Muse Code (`zeron_harness::muse`'s `own_servers`).
 pub fn servers_given_by_run(harness: &str) -> bool {
-    pill_proto::api::harness_id(harness) == "claude-code"
+    matches!(pill_proto::api::harness_id(harness).as_str(), "claude-code" | "muse")
 }
 
 fn put_servers(settings: &Settings, harness: &str, file: &McpFile, paths: &Paths, record: &mut Record, creating: bool) -> Result<(), String> {
-    let servers = shaped(file, &targets(settings));
+    let servers = if servers_given_by_run(harness) { Map::new() } else { shaped(file, &targets(settings)) };
     let path = paths.write_target(harness, &file.path)?;
     let place = path.display().to_string();
     let key = format!("mcp:{place}");
@@ -5730,9 +5763,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Muse is given the node's servers with each run: none is written in a
+    /// file of its own, and those the node wrote there before are taken out,
+    /// whatever else is there kept.
     #[test]
-    fn muse_settings_written_fresh_carry_the_schema_version() {
-        let dir = scratch("muse-fresh");
+    fn muses_file_is_cleared_of_the_nodes_servers_and_given_none() {
+        let dir = scratch("muse-by-run");
         let paths = Paths::with_home(&dir.join("data"), dir.join("home"));
         let file = muse_file();
         let path = paths.write_target("muse", &file.path).unwrap();
@@ -5742,9 +5778,14 @@ mod tests {
         };
         let mut record = Record::default();
         put_servers(&settings, "muse", &file, &paths, &mut record, true).unwrap();
+        assert!(!path.exists(), "none made for them");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, r#"{"mcpServers": {"docs": {"command": "docs-mcp"}, "mine": {"command": "my-own"}}, "theme": "dark"}"#).unwrap();
+        record.written.insert(format!("mcp:{}", path.display()), BTreeSet::from(["docs".to_owned()]));
+        put_servers(&settings, "muse", &file, &paths, &mut record, true).unwrap();
         let doc: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(doc["schema_version"], json!(1));
-        assert_eq!(doc["mcpServers"]["docs"], json!({"command": "docs-mcp", "args": ["--stdio"]}));
+        assert_eq!(doc, json!({"schema_version": 1, "mcpServers": {"mine": {"command": "my-own"}}, "theme": "dark"}));
+        assert!(record.written.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -6846,6 +6887,24 @@ mod tests {
         );
         assert!(run.iter().all(|(_, _, args, _)| !args.iter().any(|arg| arg.contains("://"))), "{run:?}");
         assert!(project_tool_servers(&settings, Some(&project(PRJ_B)), &BTreeSet::new()).is_empty());
+
+        // Every thread's, to a harness given them with each run: the address
+        // itself to one that speaks HTTP, through the bridge to one that
+        // does not, and a bad one left out.
+        let with_bad = Settings { mcp_servers: settings.mcp_servers.iter().cloned().chain([server("bad", "http:///mcp", Vec::new()), server("gh", "gh-mcp --stdio", Vec::new())]).collect(), ..settings.clone() };
+        type Every = (String, String, Vec<String>, Option<String>, BTreeMap<String, String>);
+        let every = |harness: &str| -> Vec<Every> {
+            every_threads_servers(&with_bad, harness, &BTreeSet::new()).into_iter().map(|server| (server.name, server.command, server.args, server.url, server.env)).collect()
+        };
+        let exe = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+        assert_eq!(
+            every("muse"),
+            [
+                ("docs".to_owned(), exe, vec!["mcp-http".to_owned()], None, url("https://docs.example/mcp")),
+                ("gh".to_owned(), "gh-mcp".to_owned(), vec!["--stdio".to_owned()], None, BTreeMap::new()),
+            ]
+        );
+        assert_eq!(every("claude-code")[0], ("docs".to_owned(), String::new(), vec![], Some("https://docs.example/mcp".to_owned()), BTreeMap::new()));
 
         // Every thread's: the address itself, in the harness's shared file.
         let dir = scratch("bridged");

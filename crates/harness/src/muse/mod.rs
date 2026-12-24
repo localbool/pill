@@ -12,8 +12,10 @@
 //!   running. A model retry Muse schedules mid-turn rewinds what the failed
 //!   attempt streamed ([`AgentEvent::AttemptReset`]); a failed turn's typed
 //!   `TurnError` (kind, quota, request denied) is said in plain words.
-//! - Protocol: MSP v1 as Muse Code 1.4.28 serves it. Only the account host
-//!   opts into the experimental surface.
+//! - Protocol: MSP v1 as Muse Code 1.4.28 serves it. The account host opts
+//!   into the experimental surface, and so does a coding session, for one
+//!   member: it starts the MCP servers the host gives it and none a folder's
+//!   `.mcp.json` names ([`own_servers`]).
 //! - The model catalog and title generation run on a separate read-only
 //!   host (`--disable-shell --disable-write --no-session-log`).
 //! - Full access is `allowAll` with the `:unrestricted` profile outside the
@@ -27,11 +29,21 @@ pub mod account;
 mod catalog;
 mod host;
 mod normalize;
+mod own_servers;
 mod rpc;
 mod session;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+pub use own_servers::ADMISSION_ENV as SESSION_MCP_ADMISSION_ENV;
+
+/// The host's mark (in [`RunRequest::env`]) naming the MCP servers it adds
+/// to the session on the way to a Muse Code that runs whole in an Isolated
+/// VM, a JSON array: this driver is told none of them, and Muse names each in
+/// its answer ([`own_servers`]). Read only beside [`crate::ISOLATED_VM_ENV`];
+/// never reaches the child itself.
+pub const GUEST_SERVERS_ENV: &str = "ZERON_MUSE_GUEST_MCP_SERVERS";
 
 use async_trait::async_trait;
 use futures::{StreamExt, stream::BoxStream};

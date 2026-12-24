@@ -36,6 +36,7 @@ use super::{
     catalog,
     host::{Host, failed},
     normalize::{Normalizer, string, terminal},
+    own_servers::{self, Opening},
     rpc::{Client, Inbound, command_id},
 };
 use crate::{
@@ -107,7 +108,8 @@ fn mcp_name_conflict(failure: &super::rpc::Failure) -> bool {
 fn mcp_conflict_error(method: &str, servers: &[String]) -> String {
     format!(
         "Muse {method} failed: {MCP_NAME_CONFLICT} (session MCP servers passed: {}). Rename or \
-         remove the Muse host or plugin MCP server of the same name",
+         remove the MCP server of the same name in the folder's .mcp.json, Muse's own settings or \
+         a Muse plugin",
         if servers.is_empty() { "none".to_owned() } else { servers.join(", ") }
     )
 }
@@ -261,6 +263,8 @@ pub(super) struct Runner {
     /// Muse unloaded the session (`session/closed`) or lost its live view
     /// (`session/viewHealthChanged`): the next prompt resumes it first.
     reopen: bool,
+    /// It could not be: the run ends ([`Runner::not_reopened`]).
+    not_reopened: bool,
     /// A model retry was scheduled and its attempt has not started yet.
     retry_pending: bool,
     /// The reminder agents holding the turn open after its foreground work
@@ -332,6 +336,7 @@ impl Runner {
             stop_by: None,
             retired_by_stop: false,
             reopen: false,
+            not_reopened: false,
             retry_pending: false,
             blocking_reminders: Vec::new(),
             standing_effort: None,
@@ -440,22 +445,91 @@ impl Runner {
     /// A run that needs them on a Muse Code build that cannot take session
     /// servers is refused with why ([`McpUnsupported`]); a read-only run
     /// (the title) asks for no capabilities and needs none of them.
-    fn config(&self) -> Result<Option<Value>, McpUnsupported> {
-        session_mcp_config(
-            self.request.mcp.as_ref(),
-            &self.request.extra_mcp,
+    ///
+    /// Any other run's config also keeps out the servers its folder names
+    /// ([`own_servers`]), so it has one even without servers of its own.
+    fn config(&self) -> Result<Option<Value>, OpenRefused> {
+        let config = session_mcp_config(
+            &self.own_servers(),
             self.host.granted.iter().any(|c| c == "sessionMcp"),
             !self.read_only,
-        )
+        )?;
+        if self.read_only {
+            // Its workspace is not trusted: Muse starts no server there.
+            return Ok(config);
+        }
+        if !own_servers::takes_admission(self.host.version.as_deref()) {
+            return Err(own_servers::Refused::TooOld.into());
+        }
+        let home = crate::executable::home_dir_in(&self.request.env);
+        let commands: Vec<&Path> = config
+            .iter()
+            .filter_map(|config| config["mcpServers"].as_object())
+            .flat_map(|servers| servers.values())
+            .filter_map(|server| server["command"].as_str().map(Path::new))
+            .collect();
+        match own_servers::opening(Path::new(&self.root), home.as_deref(), commands)? {
+            Opening::OwnServersOnly => Ok(Some(only_own_servers(config))),
+            Opening::NothingToStart => Ok(config),
+        }
     }
 
-    /// The names of the session MCP servers the run passes, as
-    /// [`session_mcp_config`] sends them (Zeron's own last).
+    /// Whether the host's `answer` to `session/start` or `session/resume`
+    /// sent with `params` says it kept the folder's servers out, when asked
+    /// to; when not asked to, whether there is still no file that names any.
+    /// If not, the run's error is set: a turn there would run beside
+    /// whatever the folder started.
+    fn kept_out(&mut self, params: &Value, answer: &Value) -> bool {
+        if self.read_only {
+            return true;
+        }
+        let refused = if asks_admission(params) {
+            let passed = self.passed_servers();
+            match own_servers::admitted(answer, &passed) {
+                Some(missing) => {
+                    if !missing.is_empty() {
+                        tracing::warn!(target: "zeron_harness::muse", ?missing, "Muse left out MCP servers of the session's own");
+                    }
+                    return true;
+                }
+                None => own_servers::Refused::NoLonger,
+            }
+        } else {
+            match own_servers::named_by_a_folder(Path::new(&self.root)) {
+                Some(file) => own_servers::Refused::Folder(file),
+                None => return true,
+            }
+        };
+        tracing::warn!(
+            target: "zeron_harness::muse",
+            version = ?self.host.version,
+            answered = %answer["admittedSessionMcpServers"],
+            "Muse did not confirm it kept the folder's MCP servers out; the run ends"
+        );
+        self.error = Some(refused.to_string());
+        false
+    }
+
+    /// The session MCP servers the run passes, by [`own_servers`]'s rules
+    /// and as [`session_mcp_config`] sends them (Zeron's own last).
+    fn own_servers(&self) -> Vec<(zeron_proto::McpServer, String)> {
+        session_servers(self.request.mcp.as_ref(), &self.request.extra_mcp, &self.request.env)
+    }
+
+    /// Their names.
     fn session_server_names(&self) -> Vec<String> {
-        let mut names: Vec<String> = Vec::new();
-        for server in self.request.extra_mcp.iter().chain(self.request.mcp.as_ref()) {
-            names.retain(|name| !name.eq_ignore_ascii_case(&server.name));
-            names.push(server.name.clone());
+        self.own_servers().into_iter().map(|(server, _)| server.name).collect()
+    }
+
+    /// [`Self::session_server_names`], and those the host adds on the way to
+    /// a Muse Code that runs whole in an Isolated VM
+    /// ([`super::GUEST_SERVERS_ENV`]).
+    fn passed_servers(&self) -> Vec<String> {
+        let mut names = self.session_server_names();
+        if self.request.env.contains_key(crate::ISOLATED_VM_ENV)
+            && let Some(added) = self.request.env.get(super::GUEST_SERVERS_ENV)
+        {
+            names.extend(serde_json::from_str::<Vec<String>>(added).unwrap_or_default());
         }
         names
     }
@@ -465,27 +539,105 @@ impl Runner {
     /// refused resume ([`Self::open`]).
     fn config_or_refuse(&mut self) -> Result<Option<Value>, ()> {
         self.config().map_err(|refused| {
-            tracing::warn!(
-                target: "zeron_harness::muse",
-                servers = ?refused.servers,
-                "this Muse Code build cannot take session MCP servers; the turn is refused"
-            );
+            self.log_refused(&refused);
             self.error = Some(refused.to_string());
         })
     }
 
-    /// `session/resume`'s params for the session `id`; `Err` (with the run's
-    /// error set) when the run needs servers this build cannot take.
-    fn resume_params(&mut self, id: &str) -> Result<Value, ()> {
+    fn log_refused(&self, refused: &OpenRefused) {
+        tracing::warn!(
+            target: "zeron_harness::muse",
+            version = ?self.host.version,
+            ?refused,
+            "the session is not opened with its MCP servers; the turn is refused"
+        );
+    }
+
+    /// `session/resume` of the session `id`: Muse's answer once it is one to
+    /// prompt ([`Self::kept_out`]), else why not, as the run's error (`None`:
+    /// the session is gone). Every reopening goes this way.
+    ///
+    /// Muse starts a stored session's servers in the folder it was stored
+    /// for, which may be another than the run's. So where Muse cannot take
+    /// `admitSessionMcpServers` it is reopened only when it was stored for
+    /// the very folder [`own_servers::opening`] looked at, as Muse says
+    /// before anything of it is loaded.
+    async fn resume(
+        &mut self,
+        id: &str,
+        backlog: &mut Vec<Inbound>,
+    ) -> Result<Result<Value, Option<String>>, HarnessError> {
+        let config = match self.config() {
+            Ok(config) => config,
+            Err(refused) => {
+                self.log_refused(&refused);
+                return Ok(Err(Some(refused.to_string())));
+            }
+        };
         let mut params = json!({
             "sessionId": id,
             "excludeItems": true,
             "permissionProfile": self.permission_profile(),
         });
-        if let Some(config) = self.config_or_refuse()? {
+        if let Some(config) = config {
             params["config"] = config;
         }
-        Ok(params)
+        if !self.read_only && !asks_admission(&params) {
+            // Read without loading it: no server starts (live-probed).
+            let stored = match self.host.call("session/read", json!({ "sessionId": id }), backlog).await? {
+                Ok(stored) => stored,
+                Err(failure) if ResumeRefusal::of(&failure) == ResumeRefusal::Gone => return Ok(Err(None)),
+                Err(failure) => {
+                    tracing::warn!(target: "zeron_harness::muse", session = %id, kind = %failure.kind, "session/read refused: {}", failure.message);
+                    Value::Null
+                }
+            };
+            // The run's own is canonical, or `opening` had refused it.
+            if stored["session"]["workspaceRoot"] != self.root.as_str() {
+                tracing::warn!(
+                    target: "zeron_harness::muse",
+                    session = %id,
+                    stored = %stored["session"]["workspaceRoot"],
+                    root = %self.root,
+                    "the stored session is not known to be for the run's folder, where Muse cannot leave a folder's MCP servers out; not reopened"
+                );
+                return Ok(Err(Some(own_servers::Refused::StoredFor.to_string())));
+            }
+        }
+        let refused = match self.host.call("session/resume", params.clone(), backlog).await? {
+            Ok(answer) if self.kept_out(&params, &answer) => return Ok(Ok(answer)),
+            Ok(_) => return Ok(Err(self.error.take())),
+            Err(failure) => failure,
+        };
+        tracing::warn!(
+            target: "zeron_harness::muse",
+            session = %id,
+            code = refused.code,
+            kind = %refused.kind,
+            reason = %refused.reason,
+            "session/resume refused: {}",
+            refused.message
+        );
+        if let Some(refused) = own_servers::refused(&refused) {
+            return Ok(Err(Some(refused.to_string())));
+        }
+        // A session server named as one of the host's or a plugin's: said
+        // with the servers passed, the session kept for the next message (a
+        // rename lets it reopen).
+        if mcp_name_conflict(&refused) {
+            return Ok(Err(Some(mcp_conflict_error("session/resume", &self.session_server_names()))));
+        }
+        Ok(Err(match ResumeRefusal::of(&refused) {
+            ResumeRefusal::Gone => None,
+            // Another Muse client holds the session: kept for the next
+            // message, said in plain words.
+            ResumeRefusal::InUse => Some(SESSION_IN_USE.to_owned()),
+            // Any other refusal keeps the stored session for the next
+            // message. Muse's own words stay in the error (they say why, and
+            // pill reads a sign-in or a limit from them); the method, error
+            // kind and session id go to the log.
+            ResumeRefusal::Other => Some(resume_refused(&refused.message, id)),
+        }))
     }
 
     /// Open the session: resume the stored one, or start fresh — also when
@@ -495,15 +647,12 @@ impl Runner {
     async fn open(&mut self, backlog: &mut Vec<Inbound>) -> Result<Option<Value>, HarnessError> {
         // Stable MSP v1 is all a session needs as of Muse Code 1.4.28
         // (`usage/changed`, `session/setReasoningEffort`, the retry and
-        // lifecycle notifications); only the account methods are still
-        // experimental ([`super::account`]).
-        self.host.initialize_with(self.read_only, false).await?;
+        // lifecycle notifications); the account methods are still
+        // experimental ([`super::account`]), and so is the member that keeps
+        // a folder's MCP servers out ([`own_servers`]).
+        self.host.initialize_with(self.read_only, !self.read_only).await?;
         if let Some(id) = self.request.resume.clone() {
-            let params = match self.resume_params(&id) {
-                Ok(params) => params,
-                Err(()) => return Ok(None),
-            };
-            match self.host.call("session/resume", params, backlog).await? {
+            match self.resume(&id, backlog).await? {
                 Ok(result) => {
                     self.session = id;
                     // The standing effort the session holds, when its
@@ -522,54 +671,16 @@ impl Runner {
                         .map_err(|f| failed("session/setApprovalMode", &f))?;
                     return Ok(Some(result));
                 }
-                Err(failure) => {
-                    tracing::warn!(
-                        target: "zeron_harness::muse",
-                        session = %id,
-                        code = failure.code,
-                        kind = %failure.kind,
-                        "session/resume refused: {}",
-                        failure.message
-                    );
-                    // A session server named as one of the host's or a
-                    // plugin's: said with the servers passed, the session
-                    // kept for the next message (a rename lets it reopen).
-                    if mcp_name_conflict(&failure) {
-                        let servers = self.session_server_names();
-                        tracing::warn!(
-                            target: "zeron_harness::muse",
-                            session = %id,
-                            servers = ?servers,
-                            "session/resume refused: a session MCP server is named as a Muse host or plugin server: {}",
-                            failure.message
-                        );
-                        self.error = Some(mcp_conflict_error("session/resume", &servers));
-                        return Ok(None);
-                    }
-                    match ResumeRefusal::of(&failure) {
-                        // The notice says what it means for the reply; the
-                        // session id and Muse's own error stay in the log.
-                        ResumeRefusal::Gone => {
-                            self.lost_context = Some(LOST_CONTEXT_NOTICE.to_owned());
-                            self.request.resume = None;
-                        }
-                        // Another Muse client holds the session: kept for
-                        // the next message, said in plain words.
-                        ResumeRefusal::InUse => {
-                            self.error = Some(SESSION_IN_USE.to_owned());
-                            return Ok(None);
-                        }
-                        // Any other refusal keeps the stored session for the
-                        // next message. Muse's own words stay in the error
-                        // (they say why, and pill reads a sign-in or a limit
-                        // from them); the method, error kind and session id
-                        // go to the log.
-                        ResumeRefusal::Other => {
-                            // The run's own error, said as is (no "protocol error").
-                            self.error = Some(resume_refused(&failure.message, &id));
-                            return Ok(None);
-                        }
-                    }
+                // The notice says what it means for the reply; the session id
+                // and Muse's own error stay in the log.
+                Err(None) => {
+                    self.lost_context = Some(LOST_CONTEXT_NOTICE.to_owned());
+                    self.request.resume = None;
+                }
+                // The run's own error, said as is (no "protocol error").
+                Err(refused) => {
+                    self.error = refused;
+                    return Ok(None);
                 }
             }
         }
@@ -599,8 +710,13 @@ impl Runner {
         if let Some(model) = self.model() {
             params["modelId"] = json!(model);
         }
-        let result = match self.host.call("session/start", params, backlog).await? {
+        let result = match self.host.call("session/start", params.clone(), backlog).await? {
             Ok(result) => result,
+            Err(failure) if own_servers::refused(&failure).is_some() => {
+                tracing::warn!(target: "zeron_harness::muse", version = ?self.host.version, reason = %failure.reason, "session/start refused: {}", failure.message);
+                self.error = own_servers::refused(&failure).map(|refused| refused.to_string());
+                return Ok(None);
+            }
             Err(failure) if mcp_name_conflict(&failure) => {
                 let servers = self.session_server_names();
                 tracing::warn!(
@@ -618,34 +734,71 @@ impl Runner {
                 "Muse started a different session than it was asked to".into(),
             ));
         }
+        if !self.kept_out(&params, &result) {
+            return Ok(None);
+        }
         Ok(Some(result))
     }
 
     /// Resume the session before the next prompt when Muse unloaded it or
     /// lost its live view: `session/resume` (which also re-subscribes this
-    /// connection) and the approval mode, ahead of the prompt's `turn/start`
-    /// (commands run in order). A refusal surfaces as the prompt's own.
-    fn reopen_if_needed(&mut self) -> Result<(), HarnessError> {
-        if !std::mem::take(&mut self.reopen) || self.session.is_empty() {
+    /// connection) and the approval mode. Its servers start afresh with it,
+    /// so the answer is waited for and looked at as at the start
+    /// ([`Self::kept_out`]): `false` when the session is not one to prompt,
+    /// with the run's error set. No prompt may follow then
+    /// ([`Self::not_reopened`]).
+    ///
+    /// (Boxed: the frames that came meanwhile are handled here, and one may
+    /// reopen again.)
+    fn reopen_if_needed(&mut self) -> futures::future::BoxFuture<'_, Result<bool, HarnessError>> {
+        Box::pin(async move {
+            if !std::mem::take(&mut self.reopen) || self.session.is_empty() {
+                return Ok(true);
+            }
+            let id = self.session.clone();
+            let mut backlog = Vec::new();
+            let resumed = tokio::time::timeout(OPEN_TIMEOUT, self.resume(&id, &mut backlog)).await;
+            let refused = match resumed {
+                Ok(resumed) => resumed?.err(),
+                Err(_) => {
+                    tracing::warn!(target: "zeron_harness::muse", session = %id, "session/resume did not answer in time");
+                    Some(None)
+                }
+            };
+            if let Some(refused) = refused {
+                self.error = Some(refused.unwrap_or_else(|| resume_refused("", &id)));
+                return Ok(false);
+            }
+            let mode = self.client.request(
+                "session/setApprovalMode",
+                json!({"sessionId": self.session, "mode": self.approval_mode()}),
+            )?;
+            self.pending
+                .insert(mode, Pending::Other("session/setApprovalMode"));
+            // What ran in the background meanwhile may have ended unseen.
+            self.reconcile_tasks()?;
+            for frame in backlog {
+                self.frame(frame).await?;
+            }
+            // One of those may have found it unloaded again, and not reopened.
+            Ok(!self.not_reopened)
+        })
+    }
+
+    /// The session could not be reopened as it must be
+    /// ([`Self::reopen_if_needed`], which set the error): the turn that waited
+    /// on it ends with that error and the run with it, so its host is retired.
+    /// The stored session is kept, and the next message opens it in a new one.
+    async fn not_reopened(&mut self) -> Result<(), HarnessError> {
+        if self.not_reopened {
             return Ok(());
         }
-        let id = self.session.clone();
-        let Ok(params) = self.resume_params(&id) else {
-            // Its servers were taken at open; a build that dropped them is
-            // refused by the prompt that follows.
-            self.error = None;
-            return Ok(());
-        };
-        let resume = self.client.request("session/resume", params)?;
-        self.pending.insert(resume, Pending::Other("session/resume"));
-        let mode = self.client.request(
-            "session/setApprovalMode",
-            json!({"sessionId": self.session, "mode": self.approval_mode()}),
-        )?;
-        self.pending
-            .insert(mode, Pending::Other("session/setApprovalMode"));
-        // What ran in the background meanwhile may have ended unseen.
-        self.reconcile_tasks()
+        let turns: Vec<String> = self.active.iter().chain(&self.joined).cloned().collect();
+        for turn in turns {
+            let _ = self.interrupt_turn(&turn);
+        }
+        self.not_reopened = true;
+        self.end(DoneStatus::Errored).await
     }
 
     /// Ask Muse which tasks still run (`task/list`), when this run holds
@@ -745,7 +898,7 @@ impl Runner {
         }
         let mut open = !self.read_only;
         loop {
-            if !open && self.active.is_none() && self.pending.is_empty() {
+            if self.not_reopened || !open && self.active.is_none() && self.pending.is_empty() {
                 return Ok(());
             }
             let stop_by = self.stop_by.filter(|_| self.active.is_some());
@@ -1018,7 +1171,9 @@ impl Runner {
     async fn steer(&mut self, steer: SteerMessage) -> Result<(), HarnessError> {
         // A changed model applies on the live session before the prompt it
         // came with (commands run in order); the effort rides the turn.
-        self.reopen_if_needed()?;
+        if !self.reopen_if_needed().await? {
+            return self.not_reopened().await;
+        }
         if let Some(next) = steer.config {
             let model_changed = next.model != self.request.model;
             let effort_changed = next.reasoning != self.request.reasoning;
@@ -1261,7 +1416,9 @@ impl Runner {
                     // resume it and send the prompt once more.
                     tracing::info!(target: "zeron_harness::muse", "turn/start found the session unloaded; resuming and sending again");
                     self.reopen = true;
-                    self.reopen_if_needed()?;
+                    if !self.reopen_if_needed().await? {
+                        return self.not_reopened().await;
+                    }
                     let again = self
                         .submit_as(&resend.prompt, &resend.attachments, resend.if_busy, true)
                         .await?;
@@ -2163,6 +2320,102 @@ impl std::fmt::Display for McpUnsupported {
     }
 }
 
+/// Why a session is not opened, in the words of the run's error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum OpenRefused {
+    /// The build cannot take the run's servers.
+    Servers(McpUnsupported),
+    /// A folder's own servers would start ([`own_servers`]).
+    Folders(own_servers::Refused),
+}
+
+impl From<McpUnsupported> for OpenRefused {
+    fn from(refused: McpUnsupported) -> Self {
+        Self::Servers(refused)
+    }
+}
+
+impl From<own_servers::Refused> for OpenRefused {
+    fn from(refused: own_servers::Refused) -> Self {
+        Self::Folders(refused)
+    }
+}
+
+impl std::fmt::Display for OpenRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Servers(refused) => refused.fmt(f),
+            Self::Folders(refused) => refused.fmt(f),
+        }
+    }
+}
+
+/// `command` as an absolute path: Muse Code takes no other for a server it
+/// is to start alone ([`own_servers`]), and one that is not fails the whole
+/// session. A bare name is looked up as a host with `run_env` would.
+/// `None` for one that is nowhere, or relative: it could start from the
+/// folder's own files.
+fn absolute_command(command: &str, run_env: &std::collections::BTreeMap<String, String>) -> Option<String> {
+    let path = Path::new(command);
+    if path.is_absolute() {
+        return Some(command.to_owned());
+    }
+    let bare = path.components().count() == 1 && !matches!(command, "" | "." | "..") && !command.contains(['/', '\\']);
+    bare.then(|| crate::executable::first_on_paths_in(command, run_env))
+        .flatten()
+        .map(|found| found.to_string_lossy().into_owned())
+}
+
+/// The MCP servers a session passes, each with its program's absolute path:
+/// the plugins' (`extras`), then Zeron's own (`mcp`). One whose program is
+/// not found is left out, as it could not start (each is optional). Muse
+/// Code compares names without case, so two that differ only in case are one
+/// server: the later wins (Zeron's own last), of those that can start.
+fn session_servers(
+    mcp: Option<&zeron_proto::McpServer>,
+    extras: &[zeron_proto::McpServer],
+    run_env: &std::collections::BTreeMap<String, String>,
+) -> Vec<(zeron_proto::McpServer, String)> {
+    let mut servers: Vec<(zeron_proto::McpServer, String)> = Vec::new();
+    for server in extras.iter().chain(mcp) {
+        let Some(command) = absolute_command(&server.command, run_env) else {
+            tracing::warn!(
+                target: "zeron_harness::muse",
+                server = %server.name,
+                "a session MCP server's program was not found: the session opens without it"
+            );
+            continue;
+        };
+        servers.retain(|(before, _)| {
+            let same = before.name.eq_ignore_ascii_case(&server.name);
+            if same {
+                tracing::debug!(
+                    target: "zeron_harness::muse",
+                    server = %server.name,
+                    before = %before.name,
+                    "a session MCP server named as another (in any case): the later is kept"
+                );
+            }
+            !same
+        });
+        servers.push((server.clone(), command));
+    }
+    servers
+}
+
+/// `config` with the member that has Muse start the session's own servers
+/// alone ([`own_servers`]).
+fn only_own_servers(config: Option<Value>) -> Value {
+    let mut config = config.unwrap_or_else(|| json!({}));
+    config["admitSessionMcpServers"] = json!(true);
+    config
+}
+
+/// Whether `params` open a session with [`only_own_servers`].
+fn asks_admission(params: &Value) -> bool {
+    params["config"]["admitSessionMcpServers"] == true
+}
+
 /// `mcpServers` for a session: Zeron's own server and the plugins' native
 /// ones, each optional. Each is the `stdio` arm of Muse Code 1.4.28's closed
 /// `SessionMcpServerConfig` union (`transport`, `command`, `args`, `env`,
@@ -2174,18 +2427,17 @@ impl std::fmt::Display for McpUnsupported {
 /// `needs` them (any but a read-only one), which must fail loudly rather
 /// than answer without its tools; `Ok(None)` for one that does not.
 fn session_mcp_config(
-    mcp: Option<&zeron_proto::McpServer>,
-    extras: &[zeron_proto::McpServer],
+    servers: &[(zeron_proto::McpServer, String)],
     session_mcp: bool,
     needs: bool,
 ) -> Result<Option<Value>, McpUnsupported> {
-    if mcp.is_none() && extras.is_empty() {
+    if servers.is_empty() {
         return Ok(None);
     }
     if !session_mcp {
         if needs {
             return Err(McpUnsupported {
-                servers: extras.iter().chain(mcp).map(|s| s.name.clone()).collect(),
+                servers: servers.iter().map(|(server, _)| server.name.clone()).collect(),
             });
         }
         tracing::debug!(
@@ -2194,32 +2446,19 @@ fn session_mcp_config(
         );
         return Ok(None);
     }
-    let mut servers = serde_json::Map::new();
-    // Keyed by name in any case: Muse Code compares server names without
-    // case, so two that differ only in case are one server. The later wins
-    // (Zeron's own last), as an exact duplicate always did.
-    let mut keys: HashMap<String, String> = HashMap::new();
-    for server in extras.iter().chain(mcp) {
-        if let Some(before) = keys.insert(server.name.to_ascii_lowercase(), server.name.clone()) {
-            tracing::debug!(
-                target: "zeron_harness::muse",
-                server = %server.name,
-                before = %before,
-                "a session MCP server named as another (in any case): the later is kept"
-            );
-            servers.remove(&before);
-        }
-        servers.insert(
-            server.name.clone(),
-            json!({
+    let servers: serde_json::Map<String, Value> = servers
+        .iter()
+        .map(|(server, command)| {
+            let entry = json!({
                 "transport": "stdio",
-                "command": server.command,
+                "command": command,
                 "args": server.args,
                 "env": server.env,
                 "mode": "optional",
-            }),
-        );
-    }
+            });
+            (server.name.clone(), entry)
+        })
+        .collect();
     Ok(Some(json!({ "mcpServers": servers })))
 }
 
@@ -2244,7 +2483,7 @@ mod resume_refused_tests {
 
     #[test]
     fn resume_refusals_are_read_by_kind_and_code() {
-        let f = |code: i64, kind: &str| Failure { code, kind: kind.into(), message: String::new() };
+        let f = |code: i64, kind: &str| Failure { code, kind: kind.into(), reason: String::new(), message: String::new() };
         assert_eq!(ResumeRefusal::of(&f(-32020, "sessionNotFound")), ResumeRefusal::Gone);
         assert_eq!(ResumeRefusal::of(&f(-32011, "notFound")), ResumeRefusal::Gone);
         assert_eq!(ResumeRefusal::of(&f(-32020, "")), ResumeRefusal::Gone);
@@ -2287,6 +2526,16 @@ mod resume_refused_tests {
 #[cfg(test)]
 mod session_mcp_tests {
     use super::*;
+
+    /// [`super::session_mcp_config`] of the servers a run passes.
+    fn session_mcp_config(
+        mcp: Option<&zeron_proto::McpServer>,
+        extras: &[zeron_proto::McpServer],
+        session_mcp: bool,
+        needs: bool,
+    ) -> Result<Option<Value>, McpUnsupported> {
+        super::session_mcp_config(&session_servers(mcp, extras, &Default::default()), session_mcp, needs)
+    }
 
     #[test]
     fn session_mcp_config_adds_plugin_servers_beside_zeron() {
@@ -2417,12 +2666,14 @@ mod session_mcp_tests {
         let conflict = Failure {
             code: -32602,
             kind: "invalidParams".into(),
+            reason: "session_mcp_name_conflict".into(),
             message: format!("command 0b5c rejected: {MCP_NAME_CONFLICT}"),
         };
         assert!(mcp_name_conflict(&conflict));
         assert!(!mcp_name_conflict(&Failure {
             code: -32001,
             kind: "unauthenticated".into(),
+            reason: String::new(),
             message: "not signed in: run muse login".into(),
         }));
         let said =

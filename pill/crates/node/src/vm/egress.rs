@@ -1092,6 +1092,11 @@ pub fn mcp_plan(vars: &BTreeMap<String, String>, endpoint: &str) -> Option<(McpR
     Some((McpRoute { at: at.to_string(), key, placeholder, pill, servers }, guest))
 }
 
+/// The names the guest is given the servers of [`mcp_plan`] by.
+pub fn mcp_names(vars: &BTreeMap<String, String>) -> Vec<String> {
+    mcp_plan(vars, GUEST_ENDPOINT).map(|(route, _)| route.asked_by().into_iter().map(|(name, _)| name).collect()).unwrap_or_default()
+}
+
 /// What a guest harness is given to reach the hub's MCP servers of its run
 /// through the proxy (`<endpoint>/mcp/<id>`, this run's placeholder its
 /// bearer), and no host's address or secret: Codex, its own copy of

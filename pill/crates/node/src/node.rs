@@ -1152,6 +1152,7 @@ impl RunHook for Shared {
             if let Some(servers) = vm_mcp_servers_value(&self.mcp.servers_of(&row.thread), skip_remote_mcp) {
                 extras.env.insert(crate::vm::egress::MCP_SERVERS_VAR.to_owned(), servers);
             }
+            name_guest_servers(harness, &mut extras.env);
         }
         if !skipped_remote.is_empty() {
             let thread = own.as_ref().map(|row| row.thread.to_string()).unwrap_or_default();
@@ -1159,11 +1160,11 @@ impl RunHook for Shared {
             extras.omitted_tool_servers = skipped_remote;
         }
         // The node's own servers start on this machine: none is given to a
-        // run in an Isolated VM. Claude Code is given every thread's here
-        // too, for it reads none from a file.
+        // run in an Isolated VM. Claude Code and Muse Code are given every
+        // thread's here too, for they start none from a file.
         if !in_vm {
             if crate::harness_tools::servers_given_by_run(harness) {
-                let every_threads = crate::harness_tools::global_tool_servers(&settings, &taken);
+                let every_threads = crate::harness_tools::every_threads_servers(&settings, harness, &taken);
                 taken.extend(every_threads.iter().flat_map(|server| [server.name.to_ascii_lowercase(), crate::harness_tools::claude_name(&server.name)]));
                 extras.tool_servers.extend(every_threads);
             }
@@ -1723,6 +1724,15 @@ fn skips_remote_mcp(harness: &str, hub_connected: bool) -> bool {
 fn vm_mcp_servers_value(servers: &[pill_proto::ResolvedMcpServer], skip_remote_mcp: bool) -> Option<String> {
     let kept: Vec<String> = servers.iter().filter(|server| server.local || !skip_remote_mcp).map(|server| format!("{}={}", server.id, server.name)).collect();
     (!kept.is_empty()).then(|| kept.join(","))
+}
+
+/// Tells Muse Code's driver the names of the servers `vm-exec` adds as its
+/// session opens in a VM (`crate::vm::guest`), as `env` names them there: Muse
+/// answers with each, and its driver takes no other.
+fn name_guest_servers(harness: &str, env: &mut std::collections::BTreeMap<String, String>) {
+    if pill_proto::api::harness_id(harness) == "muse" {
+        env.insert(zeron_harness::muse::GUEST_SERVERS_ENV.to_owned(), serde_json::json!(crate::vm::egress::mcp_names(env)).to_string());
+    }
 }
 
 /// Whether `harness`'s CLI speaks HTTP MCP itself (Claude Code's
@@ -3091,6 +3101,16 @@ mod tests {
         }
         assert_eq!(vm_mcp_servers_value(&both, skips_remote_mcp("codex", false)).as_deref(), Some(all));
         assert_eq!(vm_mcp_servers_value(&[], false), None);
+
+        // Muse Code's driver is told their names, Pill's own with them; no
+        // other harness's is told any.
+        let mut env: BTreeMap<String, String> = [(crate::vm::egress::MCP_AT_VAR, "127.0.0.1:9"), (crate::vm::egress::MCP_KEY_VAR, "a-key"), (crate::vm::egress::MCP_PILL_VAR, "1"), (crate::vm::egress::MCP_SERVERS_VAR, all)].map(|(name, value)| (name.to_owned(), value.to_owned())).into();
+        name_guest_servers("codex", &mut env);
+        assert!(!env.contains_key(zeron_harness::muse::GUEST_SERVERS_ENV));
+        name_guest_servers("muse", &mut env);
+        let named: Vec<String> = serde_json::from_str(&env[zeron_harness::muse::GUEST_SERVERS_ENV]).unwrap();
+        assert_eq!(named, ["pill".to_owned(), remote.name.clone(), local.name.clone()]);
+        assert!(zeron_harness::DRIVER_MARKS.contains(&zeron_harness::muse::GUEST_SERVERS_ENV), "never the child's");
     }
 
     /// Minor 4: loopback joins every host the run's settings, or else the
@@ -3353,6 +3373,16 @@ mod tests {
             run(&claude);
             assert!(!shared.launched_with_other_servers(&claude));
         }
+        // So with Muse Code, given every thread's with its run too: one by a
+        // command as it is, one at an address through the node's bridge.
+        let muse = crate::store::ThreadRow { harness: "muse".into(), ..row.clone() };
+        set(vec![server("docs", "https://docs.example/mcp", Vec::new()), server("gh", "gh-mcp --stdio", Vec::new()), server("tracker", "tracker-mcp", vec![project.clone()])]);
+        let given: Vec<(String, Vec<String>, Option<String>)> = run(&muse).tool_servers.into_iter().filter(|server| ["docs", "gh", "tracker"].contains(&server.name.as_str())).map(|server| (server.name, server.args, server.url)).collect();
+        assert_eq!(given, [("docs".to_owned(), vec!["mcp-http".to_owned()], None), ("gh".to_owned(), vec!["--stdio".to_owned()], None), ("tracker".to_owned(), vec![], None)]);
+        assert!(!shared.launched_with_other_servers(&muse));
+        set(vec![server("gh", "gh-mcp --stdio", Vec::new()), server("tracker", "tracker-mcp", vec![project.clone()])]);
+        assert!(shared.launched_with_other_servers(&muse), "every thread's changed");
+        set(Vec::new());
         // Another harness reads every thread's from its own file: only its
         // project's are its process's for good.
         run(&row);

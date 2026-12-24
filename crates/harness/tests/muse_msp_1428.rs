@@ -228,7 +228,8 @@ async fn a_session_speaks_stable_v1_as_pill_and_sets_its_standing_effort() {
     assert_eq!(init["params"]["clientInfo"]["name"], "pill");
     assert_eq!(init["params"]["clientInfo"]["title"], "pill.dev");
     assert!(init["params"]["clientInfo"]["version"].is_string());
-    assert_eq!(init["params"]["capabilities"]["experimentalApi"], false);
+    // For `admitSessionMcpServers` alone, the one member not in stable v1.
+    assert_eq!(init["params"]["capabilities"]["experimentalApi"], true);
     assert!(init["params"].get("commandId").is_none());
     let effort = sent(&frames, "session/setReasoningEffort");
     assert_eq!(effort.len(), 1, "{frames:?}");
@@ -257,6 +258,9 @@ async fn a_title_run_sends_its_instructions_as_the_developer_prompt() {
         zeron_harness::TITLE_INSTRUCTIONS
     );
     assert!(start["params"]["config"].get("mcpServers").is_none());
+    // Its workspace is not trusted, so there is nothing to keep out.
+    assert!(start["params"]["config"].get("admitSessionMcpServers").is_none());
+    assert_eq!(log(dir.path(), "launch.ndjson")[0]["env"]["MUSE_EXPERIMENTAL_SESSION_MCP_ADMISSION"], Value::Null);
     // No standing effort and no account surface on a title host either.
     assert!(sent(&frames, "session/setReasoningEffort").is_empty());
     assert_eq!(

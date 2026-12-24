@@ -1006,13 +1006,13 @@ fn kinds(home: &Path, upstream: &str) -> Vec<Kind> {
     vec![
         Kind { name: "opencode", on: "the gateway", args: serve(), env: opencode(&gateway_config).into_iter().chain([("PILL_MODEL_KEY", "turn-token".into()), ("PILL_MODEL_PROVIDER", "pill".into())]).collect(), asks: "POST /opencode/v1/messages", header: "x-api-key: ", sent: "POST /v1/messages ", arrives: "x-api-key: turn-token".into(), secrets: vec!["turn-token", "a-header-secret", "a-literal-key", "a-tool-secret", "someone-elses-plugin", "skills.example"], holds: vec!["http://192.168.127.1:7422/opencode/v1beta", "XDG_DATA_HOME=/home/pill/.pill-harness/opencode/data", "made-up-for-the-run", "/shared/.pill-skills"] },
         Kind { name: "pi", on: "the gateway", args: ["--mode", "rpc", "--extension", &mends].map(str::to_owned).to_vec(), env: vec![("PILL_MODEL_KEY", "turn-token".into()), ("PILL_MODELS_AT", upstream.into()), ("PILL_MODEL_FORMAT", "responses".into()), ("PILL_TOOLS_AT", "127.0.0.1:1".into()), ("PILL_TOOLS_KEY", "the-tools-key".into()), ("PI_CODING_AGENT_DIR", at("pi"))], asks: "POST /pi/v1/responses", header: bearer, sent: "POST /v1/responses ", arrives: "authorization: Bearer turn-token".into(), secrets: vec!["turn-token", "the-tools-key", "a-pi-secret", "127.0.0.1:1", "/Users/ada"], holds: vec!["PILL_MODELS_AT=http://192.168.127.1:7422/pi", "the provider, from PILL_MODELS_AT", "mends its history", "--session-dir", "steeringMode"] },
-        Kind { name: "muse", on: "the gateway", args: vec!["serve".into()], env: vec![("META_API_KEY", "turn-token".into()), ("XDG_CONFIG_HOME", at("muse-api")), ("TBH_CREDENTIAL_BACKEND", "file".into())], asks: "POST /muse/v1/responses", header: bearer, sent: "POST /v1/responses ", arrives: "authorization: Bearer turn-token".into(), secrets: vec!["turn-token", "/Users/ada"], holds: vec!["http://192.168.127.1:7422/muse/v1", "TBH_CREDENTIAL_BACKEND=file"] },
+        Kind { name: "muse", on: "the gateway", args: vec!["serve".into()], env: vec![("META_API_KEY", "turn-token".into()), ("XDG_CONFIG_HOME", at("muse-api")), ("TBH_CREDENTIAL_BACKEND", "file".into())], asks: "POST /muse/v1/responses", header: bearer, sent: "POST /v1/responses ", arrives: "authorization: Bearer turn-token".into(), secrets: vec!["turn-token", "/Users/ada"], holds: vec!["http://192.168.127.1:7422/muse/v1", "TBH_CREDENTIAL_BACKEND=file", "MUSE_EXPERIMENTAL_SESSION_MCP_ADMISSION=1"] },
         Kind { name: "antigravity", on: "the gateway", args: ["acp", "--disable-telemetry", "--gemini-dir", &at("agy")].map(str::to_owned).to_vec(), env: vec![("AGY_LLM_GATEWAY_API_KEY", "turn-token".into()), ("AGY_LLM_GATEWAY_URL", upstream.into()), ("AGY_LLM_GATEWAY_WIRE_PROTOCOL", "genai".into()), ("AGY_LLM_GATEWAY_HEADERS", "x: a-header-secret".into()), ("AGY_GATEWAY_HEADERS", "x: an-older-header".into()), ("AGY_ACP_ENABLE_GATEWAY_AUTH", "1".into()), ("GEMINI_HOME", at("agy"))], asks: "POST /antigravity/v1beta/models/m:streamGenerateContent", header: "x-goog-api-key: ", sent: "POST /v1beta/models/m:streamGenerateContent ", arrives: "x-goog-api-key: turn-token".into(), secrets: vec!["turn-token", "a-header-secret", "an-older-header", "ya29.real"], holds: vec!["AGY_ACP_ENABLE_GATEWAY_AUTH=1", "AGY_LLM_GATEWAY_WIRE_PROTOCOL=genai"] },
         Kind { name: "agy_acp_server", on: "its account", args: vec![], env: vec![("AGY_ACP_CCPA_BASE_URL", format!("{upstream}/r/a-path-secret")), ("AGY_LLM_GATEWAY_HEADERS", "x: a-header-secret".into()), ("AGY_GATEWAY_HEADERS", "x: an-older-header".into()), ("AGY_GATEWAY_URL", "http://an-older-gateway.example".into()), ("GEMINI_HOME", at("agy"))], asks: "POST /antigravity/v1internal:streamGenerateContent?alt=sse", header: bearer, sent: "POST /r/a-path-secret/v1internal:streamGenerateContent?alt=sse ", arrives: "authorization: Bearer ya29.real".into(), secrets: vec!["ya29.real", "a-path-secret", "a-header-secret", "an-older-header", "an-older-gateway"], holds: vec!["--uid=", "BEGIN CERTIFICATE", "HTTPS_PROXY=http://192.168.127.1:7422", "2099-01-01T00:00:00Z"] },
         Kind { name: "codex-security", on: "the gateway", args: vec!["app-server".into()], env: vec![("PILL_MODEL_KEY", "turn-token".into()), ("CODEX_HOME", at("cs-api"))], asks: "POST /codex/responses", header: bearer, sent: "POST /v1/responses ", arrives: "authorization: Bearer turn-token".into(), secrets: vec!["turn-token"], holds: vec!["base_url = \"http://192.168.127.1:7422/codex\"", "/.pill-harness/codex-security/state"] },
         // On an account whose maker's address is fixed: no request is made here.
         Kind { name: "opencode", on: "its account", args: serve(), env: opencode(&account_config), asks: "", header: bearer, sent: "", arrives: String::new(), secrets: vec!["oc-real-access", "ada@example.com"], holds: vec!["http://192.168.127.1:7422/opencode/zen/go/v1"] },
-        Kind { name: "muse", on: "its account", args: vec!["serve".into()], env: vec![("XDG_CONFIG_HOME", at("muse-account"))], asks: "", header: bearer, sent: "", arrives: String::new(), secrets: vec!["mk-real"], holds: vec!["http://192.168.127.1:7422/muse/v1"] },
+        Kind { name: "muse", on: "its account", args: vec!["serve".into()], env: vec![("XDG_CONFIG_HOME", at("muse-account"))], asks: "", header: bearer, sent: "", arrives: String::new(), secrets: vec!["mk-real"], holds: vec!["http://192.168.127.1:7422/muse/v1", "MUSE_EXPERIMENTAL_SESSION_MCP_ADMISSION=1"] },
         Kind { name: "codex-security", on: "its account", args: vec!["app-server".into()], env: vec![("CODEX_HOME", at("cs-account"))], asks: "", header: bearer, sent: "", arrives: String::new(), secrets: vec!["cs-real-access", "acct-real"], holds: vec!["base_url = \"http://192.168.127.1:7422/codex\"", "model_reasoning_effort", "/.pill-harness/codex-security/state"] },
     ]
 }
@@ -1035,8 +1035,6 @@ async fn every_shipped_harness_runs_in_the_vm_and_no_credential_enters_it() {
     let bin = w.scratch.0.join("guest-bin");
     // The guest's: says all it was given, then all it is told.
     let says = "echo \"argv: $*\"; env; [ -z \"$TMPDIR\" ] || find \"$TMPDIR\" -type f -exec cat {} + ; echo; echo END-OF-IT; while read -r told; do [ \"$told\" = done ] && exit 0; printf '%s\\n' \"$told\"; done; exit 0";
-    // What a driver says of a session: no tool server, for a run in a VM.
-    let opening = r#"{"id":1,"method":"session/resume","params":{"cwd":"/w"}}"#;
     for name in ["opencode", "pi", "muse", "antigravity", "agy_acp_server", "codex-security-codex"] {
         program(&bin.join(name), says);
     }
@@ -1049,6 +1047,12 @@ async fn every_shipped_harness_runs_in_the_vm_and_no_credential_enters_it() {
         cmd.envs(kind.env.iter().map(|(name, value)| (*name, value))).env("TMPDIR", &tmp).env("PILL_VM_HARNESS_PATH", &bin).env("GH_TOKEN", "ghp-real");
         // The thread's own tools, through the proxy.
         cmd.env("PILL_NODE_MCP_AT", "127.0.0.1:9").env("PILL_NODE_MCP_KEY", "the-threads-key").env("PILL_NODE_MCP_PILL", "1");
+        // What a driver says of a session: no tool server, for a run in a VM.
+        // Muse Code's has it start none but the session's own.
+        let opening = match kind.name {
+            "muse" => r#"{"id":1,"method":"session/resume","params":{"config":{"admitSessionMcpServers":true},"sessionId":"s"}}"#,
+            _ => r#"{"id":1,"method":"session/resume","params":{"cwd":"/w"}}"#,
+        };
         let egress = egress.clone();
         let (asks, header) = (kind.asks.to_owned(), kind.header.to_owned());
         let (given, told, answers, code, stderr) = tokio::task::spawn_blocking(move || {
@@ -1085,6 +1089,12 @@ async fn every_shipped_harness_runs_in_the_vm_and_no_credential_enters_it() {
             let port = url.strip_prefix("http://127.0.0.1:").and_then(|url| url.strip_suffix("/mcp/pill"));
             assert!(port.is_some_and(|port| port.parse::<u16>().is_ok_and(|port| port != 0)), "{what}: {told}");
             assert_eq!(opened["params"]["_meta"]["antigravity"]["eagerMcpServers"] == serde_json::json!(["pill"]), kind.name == "antigravity", "{what}: {told}");
+            &told
+        } else if kind.name == "muse" {
+            let config = &opened["params"]["config"];
+            assert_eq!((&config["admitSessionMcpServers"], &opened["params"]["sessionId"]), (&serde_json::json!(true), &serde_json::json!("s")), "{what}: {told}");
+            assert_eq!((&config["mcpServers"]["pill"]["transport"], &config["mcpServers"]["pill"]["url"]), (&serde_json::json!("streamableHttp"), &serde_json::json!("http://192.168.127.1:7422/mcp/pill")), "{what}: {told}");
+            assert!(!given.contains("mcpServers"), "{what}: one named in its settings too would be refused:\n{given}");
             &told
         } else {
             assert_eq!(told, opening, "{what}");

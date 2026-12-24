@@ -160,6 +160,8 @@ pub(super) struct Failure {
     /// The JSON-RPC error code (`-32020` `sessionNotFound`, …); 0 when absent.
     pub code: i64,
     pub kind: String,
+    /// The finer cause within the kind (`data.reason`); empty when absent.
+    pub reason: String,
     pub message: String,
 }
 
@@ -289,6 +291,7 @@ fn decode(frame: Value) -> Result<Inbound, HarnessError> {
         (None, Some(error)) => Err(Failure {
             code: error["code"].as_i64().unwrap_or(0),
             kind: error["data"]["kind"].as_str().unwrap_or("unknown").into(),
+            reason: error["data"]["reason"].as_str().unwrap_or_default().into(),
             message: error["message"].as_str().unwrap_or("request failed").into(),
         }),
         _ => {
@@ -374,7 +377,7 @@ mod tests {
         };
         assert_eq!(
             failure,
-            Failure { code: -32021, kind: "sessionInUse".into(), message: "in use".into() }
+            Failure { code: -32021, kind: "sessionInUse".into(), reason: String::new(), message: "in use".into() }
         );
     }
 

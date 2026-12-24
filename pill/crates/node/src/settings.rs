@@ -51,8 +51,8 @@
 //! Those reach a harness where its settings say it reads them
 //! ([`HarnessSettings::tools`]): the servers merged into its own file, in
 //! its own shape, and the skills linked into its own folder
-//! ([`harness_tools`]). Claude Code's go with each run instead
-//! ([`harness_tools::global_tool_servers`]).
+//! ([`harness_tools`]). Claude Code's and Muse Code's go with each run
+//! instead ([`harness_tools::every_threads_servers`]).
 //!
 //! A variable goes to one thread's process, so it may hold the token. A file
 //! is shared by every thread of the harness on the node, so it may not.
@@ -2151,7 +2151,7 @@ fn render_file(
     // there is kept by where the file is, never by its path as the settings
     // name it: two harnesses naming the same `{home}/…` never take turns
     // clearing each other's warning.
-    // Never for a harness given them with each run (Claude Code).
+    // Never for a harness given them with each run (Claude Code, Muse Code).
     if let Some(mcp) = harness.tools.as_ref().and_then(|tools| tools.mcp.as_ref()).filter(|mcp| mcp.path == file.path && !harness_tools::servers_given_by_run(&harness.harness)) {
         let place = place.display().to_string();
         body = harness_tools::merge_written(mcp, &body, &harness_tools::shaped(mcp, targets), &Default::default(), &place)
@@ -3093,9 +3093,9 @@ mod tests {
     /// the gateway (`endpoint_transport`), the thread's token is its
     /// `META_API_KEY` and Meta's hosted web tools are off. On its own
     /// account: none of it, and it never reaches the gateway. The node's MCP
-    /// servers are in that file either way, beside what the mode writes.
+    /// servers are in that file neither way: Muse is given them with each run.
     #[test]
-    fn muses_settings_name_the_gateway_on_api_and_nothing_on_its_account_with_its_mcp_servers_either_way() {
+    fn muses_settings_name_the_gateway_on_api_and_nothing_on_its_account_and_no_mcp_server_either_way() {
         use pill_proto::McpServer;
         let dir = scratch("muse-modes");
         let paths = Paths::with_home(&dir.join("node"), dir.join("realhome"));
@@ -3110,10 +3110,6 @@ mod tests {
         prepare_home(&muse, &paths).unwrap();
         let file = dir.join("node/homes/muse/xdg/config/muse/settings.json");
         let read = || -> Value { serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap() };
-        let servers = json!({
-            "github": { "command": "gh-mcp", "args": ["--stdio"] },
-            "docs": { "type": "streamable-http", "url": "https://docs.example/mcp" },
-        });
 
         // Through the gateway.
         let mode = crate::grants::take_turn(&paths, &settings, "muse", None).unwrap();
@@ -3121,7 +3117,7 @@ mod tests {
         let api = read();
         assert_eq!(api["schema_version"], json!(1));
         assert_eq!(api["endpoint_transport"], json!({ "base_url": "http://hub:1/v1", "auth": "bearer" }));
-        assert_eq!(api["mcpServers"], servers);
+        assert!(api.get("mcpServers").is_none(), "{api}");
         assert!(reaches_gateway(&muse, mode));
         let env = env_for(&settings, &muse, Some("tok"), None, mode, &paths).unwrap();
         assert_eq!(env.get("META_API_KEY").map(String::as_str), Some("tok"));
@@ -3136,7 +3132,7 @@ mod tests {
         let own = read();
         assert_eq!(own["schema_version"], json!(1));
         assert!(own.get("endpoint_transport").is_none(), "{own}");
-        assert_eq!(own["mcpServers"], servers);
+        assert!(own.get("mcpServers").is_none(), "{own}");
         assert!(!reaches_gateway(&muse, mode));
         let env = env_for(&settings, &muse, None, None, mode, &paths).unwrap();
         assert!(!env.contains_key("META_API_KEY") && !env.contains_key("MUSE_WEB_SEARCH_MODE"), "{env:?}");
@@ -3151,7 +3147,7 @@ mod tests {
         write_account_files(&settings, "muse", &paths).unwrap();
         let signing_in = read();
         assert!(signing_in.get("endpoint_transport").is_none(), "{signing_in}");
-        assert_eq!(signing_in["mcpServers"], servers);
+        assert!(signing_in.get("mcpServers").is_none(), "{signing_in}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -3231,15 +3227,14 @@ mod tests {
             "github": { "command": "gh-mcp", "args": ["--root", "/a folder"] },
             "docs": { "serverUrl": "https://docs.example/mcp" },
         }));
-        // Muse Code reads `mcpServers` in its own settings, an HTTP server as
-        // `muse mcp add --url` writes it.
+        // Muse Code starts none its settings name: its runs are given them, one
+        // at an address through the node's own bridge.
         let muse = read_json("muse/xdg/config/muse/settings.json");
         // Muse 1.4.28 reads none of it without this, from the shipped tools.
         assert_eq!(muse["schema_version"], json!(1));
-        assert_eq!(muse["mcpServers"], json!({
-            "github": { "command": "gh-mcp", "args": ["--root", "/a folder"] },
-            "docs": { "type": "streamable-http", "url": "https://docs.example/mcp" },
-        }));
+        assert!(muse.get("mcpServers").is_none(), "{muse}");
+        let given: Vec<String> = harness_tools::every_threads_servers(&settings, "muse", &Default::default()).into_iter().map(|server| server.name).collect();
+        assert_eq!(given, ["github", "docs"]);
 
         // A file the node writes whole still reads right: written once.
         assert_eq!(write_files(&settings, Some(("codex", RunAuth::Api)), &paths).unwrap(), 0);

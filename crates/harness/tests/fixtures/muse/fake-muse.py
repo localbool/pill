@@ -17,6 +17,19 @@ A scenario is NDJSON, one step per line:
       stderr (a grandchild holding the pipes open); its pid goes to holder.ndjson
 After the last step it reads until the client closes stdin.
 
+It answers `initialize` as MUSE_FAKE_VERSION ("1.5.4" when unset), whatever
+build a scenario was recorded from, and as Muse Code 1.5.1+ does it says which
+session MCP servers it admitted when session/start or session/resume asks
+(config.admitSessionMcpServers); MUSE_FAKE_ADMISSION=silent leaves that out, as
+a build that does not know the member would, =extra names one more, and
+=unserved refuses the request. With "-reopen" after it, only session/resume's.
+In a VM, where the host adds servers on the way, MUSE_FAKE_ADDED (a JSON array)
+names those admitted beside the ones asked.
+
+`session/read` is answered at any time, as no scenario expects it: the session
+is stored for the working folder, or for MUSE_FAKE_STORED_ROOT (empty: Muse
+does not say; "refused", "gone": those errors).
+
 Environment: MUSE_FAKE_SCENARIO (session runs) and MUSE_FAKE_LOG (a directory
 receiving launch.ndjson and inbound.ndjson). A read-only discovery host answers
 model/list from models.json beside this script.
@@ -44,22 +57,66 @@ def record(name, value):
 record("launch.ndjson", {
     "pid": os.getpid(),
     "args": args,
-    "env": {k: os.environ.get(k) for k in ("META_API_KEY", "MUSE_NO_AUTO_UPDATE")},
+    "env": {k: os.environ.get(k) for k in ("META_API_KEY", "MUSE_NO_AUTO_UPDATE", "MUSE_EXPERIMENTAL_SESSION_MCP_ADMISSION",
+                                           "ZERON_MUSE_GUEST_MCP_SERVERS")},
 })
 
 
+admission = os.environ.get("MUSE_FAKE_ADMISSION", "")
+# The session MCP servers each open request asked to admit, by request id.
+admitted = {}
+
+
 def write(frame):
+    result = frame.get("result")
+    if isinstance(result, dict) and "schema" in result:
+        result.setdefault("serverInfo", {"name": "muse"})["version"] = os.environ.get("MUSE_FAKE_VERSION", "1.5.4")
+    if isinstance(result, dict) and frame.get("id") in admitted:
+        result["admittedSessionMcpServers"] = admitted[frame["id"]]
     sys.stdout.write(json.dumps(frame) + "\n")
     sys.stdout.flush()
 
 
+def stored_for(frame):
+    root = os.environ.get("MUSE_FAKE_STORED_ROOT", os.path.realpath(os.getcwd()))
+    if root in ("refused", "gone"):
+        kind = {"refused": "internal", "gone": "sessionNotFound"}[root]
+        write({"jsonrpc": "2.0", "id": frame["id"], "error": {
+            "code": {"refused": -32603, "gone": -32020}[root], "message": root, "data": {"kind": kind}}})
+        return
+    session = {"sessionId": frame["params"]["sessionId"], **({"workspaceRoot": root} if root else {})}
+    write({"jsonrpc": "2.0", "id": frame["id"], "result": {"session": session}})
+
+
 def read_frame():
+    while True:
+        frame = read_any()
+        if frame is None or frame.get("method") != "session/read":
+            return frame
+        stored_for(frame)
+
+
+def read_any():
     line = sys.stdin.readline()
     if not line:
         return None
     frame = json.loads(line)
     record("inbound.ndjson", frame)
     params = frame.get("params") or {}
+    if frame.get("method") in ("session/start", "session/resume"):
+        config = params.get("config") or {}
+        if config.get("admitSessionMcpServers") is True:
+            how = admission.removesuffix("-reopen")
+            if admission.endswith("-reopen") and frame["method"] == "session/start":
+                how = ""
+            if how == "unserved":
+                write({"jsonrpc": "2.0", "id": frame["id"], "error": {
+                    "code": -32602,
+                    "message": "%s.admitSessionMcpServers is not served by this host" % frame["method"],
+                    "data": {"kind": "invalidParams", "reason": "session_mcp_admission_unserved"}}})
+            elif how != "silent":
+                added = json.loads(os.environ.get("MUSE_FAKE_ADDED", "[]")) + (["folders"] if how == "extra" else [])
+                admitted[frame["id"]] = sorted(config.get("mcpServers") or {}) + added
     # The real host refuses a sticky workspace-root change on a steer (it may
     # launch no turn to bind it to): fail loudly, as a real run would.
     if frame.get("method") == "turn/start" and params.get("ifBusy") == "steer" \
