@@ -543,7 +543,8 @@ pub struct BoardQuery {
     pub thread: Option<u64>,
     pub matcher: Matcher,
     pub after: Option<u64>,
-    /// Only messages below this seq, each as it is now: see [`read`].
+    /// Only messages below this seq (and the root of the `thread` asked
+    /// for, wherever it is), each as it is now: see [`read`].
     pub before: Option<u64>,
     pub limit: u32,
 }
@@ -778,12 +779,15 @@ fn newest_below(before: u64, head: u64) -> u64 {
 ///
 /// **What `before` holds back.** It bounds which messages are given, by
 /// seq, in every shape (here, [`read_thread_latest`] and [`read_threads`]):
-/// no message at or past it is. It is not a snapshot of the board as it was
-/// then. A message below it is given as its row is now, with what was
-/// written on it since: an edited body, labels and reactions, a root's
-/// `replies` and `last_reply_seq`, and a task's state, claim, `blocked`,
-/// `result` and `reason`. A label filter matches the labels of now too, and
-/// a thread's `lease` and `schedules` are the live ones.
+/// no message at or past it is, but for the root of a thread asked for by
+/// seq, which always comes, even when `before` is at or below it (only
+/// [`read_threads`] on `after` leaves out a thread with nothing in range).
+/// It is not a snapshot of the board as it was then. A message is given as
+/// its row is now, with what was written on it since: an edited body,
+/// labels and reactions, a root's `replies` and `last_reply_seq`, and a
+/// task's state, claim, `blocked`, `result` and `reason`. A label filter
+/// matches the labels of now too, and a thread's `lease` and `schedules`
+/// are the live ones.
 ///
 /// Those fields can't be put back from what is kept: the reducer writes the
 /// row and its label rows over in place, an event names neither a task's
@@ -837,14 +841,14 @@ pub(crate) fn read(conn: &Connection, q: &BoardQuery) -> R<BoardView> {
         }
         view.posts = posts;
         view.more = more;
-        // Read back with nothing below `before`, the walk's cursor is
-        // `before` itself, which was not given and may not be posted yet.
-        let reached = cursor.unwrap_or(root.seq);
-        view.cursor = match q.before.filter(|_| !forward) {
-            Some(before) => reached.min(newest_below(before, head)),
-            None => reached,
-        }
-        .max(root.seq);
+        // Read back, the walk's cursor is the oldest reply it looked at
+        // (`back`): the newest reached is the last reply given or, with
+        // none given, the seq just below `before`.
+        let reached = match q.before.filter(|_| !forward) {
+            Some(before) => view.posts.last().map_or(newest_below(before, head), |p| p.seq),
+            None => cursor.unwrap_or(root.seq),
+        };
+        view.cursor = reached.max(root.seq);
         // Every reply, `reply_to` or not, is under the root (`parent`):
         // what a page left for the next is counted the same way.
         if forward && more && matcher.filters_none() {
@@ -932,7 +936,10 @@ pub(crate) fn read(conn: &Connection, q: &BoardQuery) -> R<BoardView> {
         posts.reverse();
         view.back = cursor.filter(|_| more);
     }
-    view.cursor = if newer { cursor.unwrap_or(0).max(q.after.unwrap_or(0)) } else { posts.last().map(|p| p.seq).unwrap_or(head) };
+    // Read back with no match, everything up to `before` (or the head) was
+    // passed over, and nothing at or past `before` was looked at.
+    let below = q.before.map_or(head, |before| newest_below(before, head));
+    view.cursor = if newer { cursor.unwrap_or(0).max(q.after.unwrap_or(0)) } else { posts.last().map_or(below, |p| p.seq) };
     view.posts = posts;
     view.more = more;
     Ok(view)
@@ -1019,9 +1026,10 @@ fn newest_reply_within(conn: &Connection, root: &BoardPost, matcher: &Matcher, a
 }
 
 /// One thread with only its newest matching reply (`latest_only`): its
-/// root, that reply (strictly between `after` and `before` when given),
-/// and `more` when an older one matches too. Its lease and schedules as a
-/// whole thread's read gives them. `q.thread` names the thread.
+/// root (always), that reply (strictly between `after` and `before` when
+/// given), and `more` when an older one matches too. Its lease and
+/// schedules as a whole thread's read gives them. `q.thread` names the
+/// thread.
 pub(crate) fn read_thread_latest(conn: &Connection, q: &BoardQuery) -> R<BoardView> {
     let Some(seq) = q.thread else { return read(conn, q) };
     let root = thread_root(conn, &q.project, seq)?;
@@ -1061,10 +1069,11 @@ pub(crate) fn read_thread_latest(conn: &Connection, q: &BoardQuery) -> R<BoardVi
 }
 
 /// A read of several threads at once (`threads`), each by any seq in it,
-/// in the order asked, each once. Each is a summary: its root, reply count
-/// and newest matching reply (`last`, below `before` when given). A seq
-/// that names no message, or a thread `gate` keeps from the caller, is in
-/// `missing` alike, so a read never tells a hidden thread from none.
+/// in the order asked, each once. Each is a summary: its root (wherever
+/// `before` is), reply count and newest matching reply (`last`, below
+/// `before` when given). A seq that names no message, or a thread `gate`
+/// keeps from the caller, is in `missing` alike, so a read never tells a
+/// hidden thread from none.
 ///
 /// On `after` a seq, only the threads with a match strictly between
 /// `after` and `before` come, `moved` their newest such message; the rest
@@ -2158,6 +2167,108 @@ mod tests {
         // `latest_only` between two seqs with no reply there.
         let between = BoardQuery { after: Some(reply), before: Some(1_000_000), ..on };
         assert_eq!(read_thread_latest(&b.conn, &between).unwrap().cursor, reply);
+    }
+
+    #[test]
+    fn a_thread_read_back_reaches_its_newest_reply_given_not_its_oldest() {
+        let mut b = Board::channelled();
+        let root = b.post("b", None, false);
+        let replies: Vec<u64> = (0..5).map(|_| b.reply(root)).collect();
+        let query = |after: Option<u64>, before: Option<u64>, limit: u32| BoardQuery { thread: Some(root), matcher: Matcher::everything(), ..b.query(after, before, limit) };
+        let seqs = |view: &BoardView| view.posts.iter().map(|p| p.seq).collect::<Vec<_>>();
+        // A page with older replies left, then one read to the root.
+        for (limit, given, back) in [(2, &replies[2..4], Some(replies[2])), (15, &replies[..4], None)] {
+            let view = read(&b.conn, &query(None, Some(replies[4]), limit)).unwrap();
+            assert_eq!((seqs(&view), view.cursor, view.back), (given.to_vec(), replies[3], back), "limit {limit}");
+            // Read on from it: the reply at `before`, and none given twice.
+            assert_eq!(seqs(&read(&b.conn, &query(Some(view.cursor), None, 15)).unwrap()), [replies[4]], "limit {limit}");
+        }
+        // With older ones left, `next` still reads on back from the oldest.
+        let view = read(&b.conn, &query(None, Some(replies[4]), 2)).unwrap();
+        assert_eq!(next_of(&view, &BoardScope::All), [format!("pill board read {root} --before {}", replies[2])]);
+        // No reply matches: every one below `before` was looked at.
+        let none = BoardQuery { matcher: by_a(), ..query(None, Some(replies[4]), 15) };
+        let view = read(&b.conn, &none).unwrap();
+        assert_eq!((seqs(&view), view.cursor, view.more), (vec![], replies[3], false));
+        // Read on, between two seqs or not, the cursor is as it was.
+        assert_eq!(read(&b.conn, &query(Some(replies[0]), Some(replies[3]), 15)).unwrap().cursor, replies[2]);
+        assert_eq!(read(&b.conn, &query(None, None, 2)).unwrap().cursor, replies[1]);
+    }
+
+    #[test]
+    fn a_stream_read_back_with_no_match_skips_nothing_at_or_past_before() {
+        let labelled = by_a();
+        let by_author = Matcher { by: vec!["a".into()], ..Matcher::everything() };
+        for scope in [BoardScope::All, BoardScope::parse("dev/").unwrap()] {
+            // A label filter reads the label index, any other the board.
+            for matcher in [&labelled, &by_author] {
+                let mut b = Board::new();
+                let stream = |b: &Board, after: Option<u64>, before: Option<u64>| {
+                    let q = BoardQuery { scope: scope.clone(), matcher: Matcher { scope: scope.clone(), ..matcher.clone() }, ..b.query(after, before, 15) };
+                    let view = read(&b.conn, &q).unwrap();
+                    (view.posts.iter().map(|p| p.seq).collect::<Vec<_>>(), view.cursor)
+                };
+                // A board with no message.
+                for before in [None, Some(0), Some(1), Some(1_000_000)] {
+                    assert_eq!(stream(&b, None, before), (vec![], 0), "{scope} before {before:?}");
+                }
+                for _ in 0..3 {
+                    b.post("b", None, true);
+                }
+                let mine = b.post("a", None, true);
+                let head = b.post("b", None, true);
+                for before in 0..=mine {
+                    let (given, cursor) = stream(&b, None, Some(before));
+                    assert_eq!((given, cursor), (vec![], before.saturating_sub(1)), "{scope} before {before}");
+                    // Reading on from it gives the match at or past `before`.
+                    assert_eq!(stream(&b, Some(cursor), None).0, [mine], "{scope} before {before}");
+                }
+                // With a match: the newest given, whatever `before`.
+                for before in [None, Some(head), Some(head + 1), Some(1_000_000)] {
+                    assert_eq!(stream(&b, None, before), (vec![mine], mine), "{scope} before {before:?}");
+                }
+                // Between two seqs with no match, it stays at or past `after`
+                // and below `before`.
+                let (given, cursor) = stream(&b, Some(1), Some(mine));
+                assert!(given.is_empty() && (1..mine).contains(&cursor), "{scope}: {cursor}");
+            }
+            // No match on the whole board: the head, never past it, so a
+            // message yet to be posted is read.
+            let mut b = Board::new();
+            b.post("b", None, true);
+            let head = b.post("b", None, true);
+            let q = |after, before| BoardQuery { scope: scope.clone(), matcher: Matcher { scope: scope.clone(), ..by_a() }, ..b.query(after, before, 15) };
+            let (all, bounded) = (q(None, None), q(None, Some(1_000_000)));
+            assert_eq!(read(&b.conn, &all).unwrap().cursor, head, "{scope}");
+            assert_eq!(read(&b.conn, &bounded).unwrap().cursor, head, "{scope}");
+            let on = q(Some(head), None);
+            let next = b.post("a", None, true);
+            assert_eq!(read(&b.conn, &on).unwrap().posts.iter().map(|p| p.seq).collect::<Vec<_>>(), [next], "{scope}");
+        }
+    }
+
+    /// The root of a thread asked for by seq comes even when `before` is at
+    /// or below it, with no reply; a stream or a channel gives no such root.
+    #[test]
+    fn a_thread_asked_for_by_seq_gives_its_root_wherever_before_is() {
+        let mut b = Board::channelled();
+        let first = b.post("b", None, false);
+        let second = b.post("b", None, false);
+        let root = b.post("b", None, false);
+        b.reply(root);
+        for (before, below) in [(first, vec![]), (second, vec![first]), (root, vec![first, second])] {
+            let of = |thread: Option<u64>, after: Option<u64>| BoardQuery { thread, matcher: Matcher::everything(), ..b.query(after, Some(before), 15) };
+            let threads = |after: Option<u64>| read_threads(&b.conn, &b.project, &[root], &Matcher::everything(), after, Some(before), &ReadGate::open()).unwrap();
+            for view in [read(&b.conn, &of(Some(root), None)).unwrap(), read_thread_latest(&b.conn, &of(Some(root), None)).unwrap()] {
+                assert_eq!((view.root.map(|r| r.seq), view.posts.len()), (Some(root), 0), "before {before}");
+            }
+            assert_eq!(lasts(&threads(None)), [(root, None)], "before {before}");
+            // On `after` too, a thread with nothing between them is left out.
+            let view = threads(Some(0));
+            assert_eq!((lasts(&view), view.unchanged), (vec![], vec![root]), "before {before}");
+            assert_eq!(read(&b.conn, &of(None, None)).unwrap().posts.iter().map(|p| p.seq).collect::<Vec<_>>(), below, "before {before}");
+            assert_eq!(b.channel(None, Some(before)).threads.iter().map(|t| t.root.seq).collect::<Vec<_>>(), below, "before {before}");
+        }
     }
 
     /// `before` bounds the messages given, not what was since written on
