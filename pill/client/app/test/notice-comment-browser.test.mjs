@@ -215,7 +215,9 @@ test("on a phone, Notice Focus's one Send is in view at first paint, goes to the
     }
     assert.equal(sent?.batch_state, "sent", J(sent));
     assert.equal(sent?.thread, hive, "sent to the notice's thread");
-    await app.until(`${SEND}.length === 0`, 15_000);
+    // Told it is sent: while the app still sends, its button reads "Sending" and Dismiss would ask. Dismiss is the primary
+    // once nothing waits.
+    await app.until(`${SEND}.length === 0 && !!${DISMISS}?.classList.contains('pri')`, 15_000);
     // Nothing waits now: Dismiss goes at once.
     await app.run(`${DISMISS}.click()`);
     await app.until(`!document.querySelector('.akn-focus')`, 10_000);
