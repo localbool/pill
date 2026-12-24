@@ -27,6 +27,12 @@ import time
 # line that is no UTF-8 first; `no_account` answers `account/read` as a host
 # with no account surface (method not found).
 
+# Asked its version, it says one newer than any real Muse and logs nothing:
+# the node runs the newest Muse it finds, and a machine may have a real one.
+if sys.argv[1:] == ["--version"]:
+    print("Muse Code 9999.0.0 (stand-in)")
+    sys.exit(0)
+
 here = os.path.dirname(os.path.abspath(__file__))
 with open(os.path.join(here, "spawns.log"), "a") as log:
     log.write(os.environ.get("XDG_CONFIG_HOME", "") + "\n")

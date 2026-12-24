@@ -78,6 +78,7 @@ struct Fixture {
     work: PathBuf,
     data: PathBuf,
     bin: PathBuf,
+    installed: PathBuf,
     out: PathBuf,
     repo: PathBuf,
 }
@@ -89,6 +90,7 @@ impl Fixture {
             work: root.join("work"),
             data: root.join("data"),
             bin: root.join("bin"),
+            installed: root.join("installed"),
             out: root.join("out"),
             repo: root.join("repo"),
             root,
@@ -111,7 +113,7 @@ impl Fixture {
     }
 
     fn seed(&self) {
-        for dir in [&self.real, &self.work, &self.data, &self.bin, &self.out, &self.repo] {
+        for dir in [&self.real, &self.work, &self.data, &self.bin, &self.installed, &self.out, &self.repo] {
             std::fs::create_dir_all(dir).unwrap();
         }
         let r = &self.real;
@@ -157,17 +159,17 @@ impl Fixture {
         // The work folder: a repository.
         self.write(&self.work.join("README.md"), "work\n");
         committed(&self.work, "work");
-        // The stand-ins.
+        // The stand-ins, and harnesses the machine has installed.
         for (_, command, _) in HARNESSES {
-            let path = self.bin.join(command);
-            write_executable(&path, SHIM);
+            write_executable(&self.bin.join(command), SHIM);
+            write_executable(&self.installed.join(command), INSTALLED);
         }
     }
 
     /// The process's variables point at the fixture: the real home is `R`.
     fn enter(&self) {
         let path = std::env::var_os("PATH").unwrap_or_default();
-        let path = std::env::join_paths(std::iter::once(self.bin.clone()).chain(std::env::split_paths(&path))).unwrap();
+        let path = std::env::join_paths([self.bin.clone(), self.installed.clone()].into_iter().chain(std::env::split_paths(&path))).unwrap();
         // SAFETY: the tests here hold `ONE`; nothing else reads these.
         unsafe {
             std::env::set_var("HOME", &self.real);
@@ -186,6 +188,13 @@ impl Fixture {
         }
     }
 }
+
+/// A harness the machine has installed. It notes beside itself each time it is
+/// run, which [`drive`] must never do: a real one writes to the person's home
+/// even when asked its version (OpenCode 2.6 makes its folders there). Under
+/// `bwrap` its folder is read-only and it can note nothing: only the run
+/// without `bwrap` catches one asked its version.
+const INSTALLED: &str = "#!/bin/sh\necho \"$0 $*\" >> \"$(dirname \"$0\")/ran\"\necho 9.9.9\n";
 
 /// A stand-in for every harness: by its name, it finds its home in its own
 /// variable, marks it, says what it was given (outside the node's folder),
@@ -420,11 +429,31 @@ fn shipped() -> Vec<HarnessSettings> {
         .collect()
 }
 
+/// The shipped tables, each with its stand-in's own path as its command: found
+/// by name, every one installed here would be run to ask its version. Its
+/// session commands name the same path, so the node still finds them through
+/// the harness's setup.
+fn stand_ins(fixture: &Fixture) -> Vec<HarnessSettings> {
+    let mut tables = shipped();
+    for table in &mut tables {
+        let Some(setup) = table.setup.as_mut() else { continue };
+        let path = fixture.bin.join(&setup.command).to_string_lossy().into_owned();
+        let name = std::mem::replace(&mut setup.command, path.clone());
+        let Some(commands) = table.sessions.as_mut().and_then(|sessions| sessions.commands.as_mut()) else { continue };
+        let others = [&mut commands.read_home, &mut commands.import, &mut commands.delete].into_iter().flatten();
+        for first in [&mut commands.list, &mut commands.read].into_iter().chain(others).filter_map(|words| words.first_mut()) {
+            assert_eq!(*first, name, "a session command of {} is not its own", table.harness);
+            first.clone_from(&path);
+        }
+    }
+    tables
+}
+
 fn node_settings(fixture: &Fixture) -> Settings {
     Settings {
         id: "isolation".into(),
         address: Some("http://127.0.0.1:9".into()),
-        harnesses: shipped(),
+        harnesses: stand_ins(fixture),
         mcp_servers: vec![
             McpServer { name: "github".into(), target: "gh-mcp --stdio".into(), on: true, projects: Vec::new() },
             McpServer { name: "docs".into(), target: "https://docs.example/mcp".into(), on: true, projects: Vec::new() },
@@ -1130,6 +1159,29 @@ fn the_fixtures_repositories_change_only_by_a_git_command_that_writes_the_index(
         status("1");
         assert!(changes(&before, &snapshot(&fixture.root)).contains(index.strip_prefix(&fixture.root).unwrap()), "written again, and seen");
     }
+    let _ = std::fs::remove_dir_all(&fixture.root);
+}
+
+/// The Muse host `signin.rs` and `harness_models.rs` put on `PATH` is found
+/// over a Muse installed before it there: a real one would be asked to sign
+/// in at its maker's.
+#[test]
+fn the_muse_host_is_found_over_an_installed_muse() {
+    let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let fixture = Fixture::new("muse-host");
+    fixture.enter();
+    let host = fixture.root.join("muse-host");
+    std::fs::create_dir_all(&host).unwrap();
+    write_executable(&host.join("muse"), std::fs::read(manifest().join("tests/fixtures/stand-in-muse.py")).unwrap());
+    let path = std::env::var_os("PATH").unwrap();
+    let after = std::env::join_paths([fixture.installed.clone(), host.clone()].into_iter().chain(std::env::split_paths(&path))).unwrap();
+    // SAFETY: as in `Fixture::enter`.
+    unsafe { std::env::set_var("PATH", after) };
+    let muse = shipped().into_iter().find(|table| table.harness == "muse").and_then(|table| table.setup).expect("Muse ships");
+    let found = pill_node::setup::find(&muse);
+    // SAFETY: as above.
+    unsafe { std::env::set_var("PATH", &path) };
+    assert_eq!(found, Some(host.join("muse")));
     let _ = std::fs::remove_dir_all(&fixture.root);
 }
 
