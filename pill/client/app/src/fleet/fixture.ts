@@ -97,6 +97,11 @@ export interface FixtureOptions {
    * fleet says.
    */
   progress?: boolean;
+  /**
+   * Every `fleet.status` read waits to be answered (`answer`), with what the hub had when it was asked: so a test
+   * answers overlapping reads in any order. A read still out stays out when another stand-in is put in.
+   */
+  holdStatus?: boolean;
   /** How long ago the rollout's record last moved (10 s by default): a hub quiet a while says so under Elapsed. */
   heardAgo?: number;
 }
@@ -387,7 +392,20 @@ export function install(opts: FixtureOptions = {}): void {
       touched();
     }
   };
-  setFixture({ ws, status, act, check });
+  // A copy as it is asked: `status` hands over the live list of machines.
+  const asked = (): Promise<FleetStatus> => {
+    const said = JSON.parse(JSON.stringify(status())) as FleetStatus;
+    return new Promise((ok, no) => void out.push((fail) => (fail ? no(new Error("the hub refused")) : ok(said))));
+  };
+  setFixture({ ws, status: opts.holdStatus ? asked : status, act, check });
+}
+
+/** The `fleet.status` reads held back (`holdStatus`) and not answered yet, oldest first. */
+const out: Array<(fail: boolean) => void> = [];
+export const held = (): number => out.length;
+/** Answers the oldest `n` reads held back (every one, left out), or fails them. */
+export function answer(n = out.length, fail = false): void {
+  for (const say of out.splice(0, n)) say(fail);
 }
 
 let finishing: (() => void) | null = null;

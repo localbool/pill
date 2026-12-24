@@ -367,6 +367,10 @@ export function updatesTitle(path: string[]): string {
  * member asked for): the workspace row does not say, and the list of Settings reads it from here (P2-5).
  */
 const [lastLookFailed, setLastLookFailed] = createSignal(false, { ownedWrite: true });
+// The page's reads of `fleet.status`, numbered as they are asked for, and the latest one whose answer was taken. They
+// overlap and may answer out of order. Kept here, not in the page: what they say outlives it (`versions`, above).
+let statusAsked = 0;
+let statusTaken = 0;
 /** The area's line on the list, as `says` gives it: "Couldn't check" once the last look failed. */
 export const updatesSays = (ws: Row | undefined): string => updatesAreaLine(ws, lastLookFailed() ? "failed" : null);
 
@@ -596,8 +600,13 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
     const key = offerKey(f().available);
     // A read begun before or during a look asked for never clears what that look said.
     const asked = asks;
+    // An answer older than the one taken last says nothing. Any newer one is taken, not the newest read's alone: with a
+    // hub slower than the poll, that one would always still be out.
+    const mine = ++statusAsked;
     try {
       const s = await readStatus();
+      if (mine < statusTaken) return;
+      statusTaken = mine;
       setSt(() => s);
       setStKey(key);
       setReadWhy("");
@@ -612,7 +621,7 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
       setVersions(() => Object.fromEntries(s.nodes.map((n) => [n.node, shownVersion(n)])));
     } catch (e) {
       // The hub swapping, or the line down a moment: the last list stays, and the next read tries again.
-      if (hubUpdating() || lineDown(e)) return;
+      if (mine < statusTaken || hubUpdating() || lineDown(e)) return;
       setReadWhy("Couldn't load the machines");
     }
   };

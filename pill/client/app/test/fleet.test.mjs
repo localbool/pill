@@ -726,6 +726,60 @@ test("a large fleet is capped at 300 rows; the node list is read every 1.5 s onl
   }
 });
 
+test("reads of the fleet that answer out of order: an older answer, or an older failure, never replaces a newer one", async (t) => {
+  const app = await openApp({ signal: t.signal });
+  try {
+    // Stopped by the breaker: nothing polls, so what a late answer leaves on screen stays there.
+    const put = (opts) => app.run(`__pill.fleet.fixture({ state: "halted", away: false, ...${J(opts)} })`);
+    const held = () => app.run(`__pill.fleet.held()`);
+    const machines = `((${NODE_ROWS})?.length ?? 0)`;
+    const shows = async (n, why) => {
+      // What an answer changes is drawn within a frame or two: long enough for a wrong one to show.
+      await sleep(300);
+      assert.equal(await app.run(machines), n, why);
+      assert.doesNotMatch(await app.run(`${UPD}.textContent`), /Couldn't load the machines/, why);
+    };
+    await put({ nodes: 4 });
+    await updates(app);
+    await app.until(`${machines} === 4`);
+
+    step("a read held back, then the update moves a wave and the next read answers at once: 5 machines");
+    await put({ nodes: 3, wave: 2, holdStatus: true });
+    await app.until(`__pill.fleet.held().then((n) => n > 0)`);
+    await put({ nodes: 5, wave: 3 });
+    await app.until(`${machines} === 5`);
+
+    step("the older read answers last, with 3: dropped");
+    assert.ok((await held()) > 0, "no older read was still out");
+    await app.run(`__pill.fleet.answer()`);
+    await shows(5, "an older answer replaced a newer one");
+
+    step("an older read fails last: nothing said of it");
+    await put({ nodes: 3, wave: 1, holdStatus: true });
+    await app.until(`__pill.fleet.held().then((n) => n > 0)`);
+    await put({ nodes: 6, wave: 2 });
+    await app.until(`${machines} === 6`);
+    assert.ok((await held()) > 0, "no older read was still out");
+    await app.run(`__pill.fleet.answer(undefined, true)`);
+    await shows(6, "an older failure was said over a newer answer");
+
+    step("in order, each answer is shown as it comes, with a newer read still out: a slow hub is not left unread");
+    await put({ nodes: 7, wave: 3, holdStatus: true });
+    await app.until(`__pill.fleet.held().then((n) => n > 0)`);
+    const first = await held();
+    await put({ nodes: 8, wave: 1, holdStatus: true });
+    await app.until(`__pill.fleet.held().then((n) => n > ${first})`);
+    await app.run(`__pill.fleet.answer(${first})`);
+    await app.until(`${machines} === 7`);
+    assert.ok((await held()) > 0, "the newer read is not out");
+    await app.run(`__pill.fleet.answer()`);
+    await app.until(`${machines} === 8`);
+    await shows(8, "the newest answer is not the one shown");
+  } finally {
+    await app.close();
+  }
+});
+
 test("why in fixed words: each code, one this app does not know, a version as released, a refusal only as a sentence", async () => {
   const W = await load("fleet/words");
   assert.equal(W.failure("fetch_failed"), "Download failed");

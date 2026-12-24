@@ -438,6 +438,8 @@ async function begin(c: Config, mode: "ink" | "paper") {
       fixture: async (opts: Record<string, unknown> = {}) => (await import("./fleet/fixture")).install(opts),
       finish: async () => (await import("./fleet/fixture")).finish(),
       clear: async () => (await import("./fleet/fixture")).remove(),
+      held: async () => (await import("./fleet/fixture")).held(),
+      answer: async (n?: number, fail?: boolean) => (await import("./fleet/fixture")).answer(n, fail),
       sent: () => fleetSent,
       reads: () => fleetReads.n,
     };

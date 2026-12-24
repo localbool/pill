@@ -227,8 +227,8 @@ export type FleetCommand = "fleet.update_start" | "fleet.update_pause" | "fleet.
 export interface Fixture {
   /** The workspace row's update fields, as the hub would sync them. */
   ws: { hub_version: string; update_available?: UpdateAvailable; fleet?: FleetRollout; auto_update?: AutoUpdate };
-  /** `fleet.status`, as the hub would answer it now. */
-  status(): FleetStatus;
+  /** `fleet.status`, as the hub would answer it now; a promise when the stand-in holds its answers back. */
+  status(): FleetStatus | Promise<FleetStatus>;
   /** A command applied to the stand-in: its answer. */
   act(name: FleetCommand, args: Record<string, unknown>): { ok: true } | { ok: false; reason: string };
   /** `fleet.check` on the stand-in: what its look found. Throws as the hub refusing would. */
@@ -279,7 +279,7 @@ export async function readStatus(): Promise<FleetStatus> {
   let s: FleetStatus;
   if (f) {
     reads.n++;
-    s = JSON.parse(JSON.stringify(f.status())) as FleetStatus;
+    s = JSON.parse(JSON.stringify(await f.status())) as FleetStatus;
   } else s = await read<FleetStatus>("fleet.status", {});
   const nodes = Array.isArray(s.nodes) ? s.nodes : [];
   const withProgress = <T extends { progress?: UpdateProgress }>(x: T): T => {
@@ -296,7 +296,7 @@ export async function checkNow(): Promise<FleetCheck> {
   const f = fixture();
   if (!f) return read<FleetCheck>("fleet.check", {});
   sent.push({ name: "fleet.check", args: {} });
-  const s = f.check ? await f.check() : { ...f.status(), looked: true };
+  const s = f.check ? await f.check() : { ...(await f.status()), looked: true };
   touched();
   return JSON.parse(JSON.stringify(s)) as FleetCheck;
 }
