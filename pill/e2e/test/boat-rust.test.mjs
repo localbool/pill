@@ -8,7 +8,8 @@
 // boat-rust-tools.sh fails without rsync and carries on without mold.
 // boat-rust-env.sh holds cargo's jobs to the memory (13 GiB for the first,
 // 2.25 GiB for each more, one per CPU at most, the cgroup's limit when
-// lower), as offbox-verify.sh build does by sourcing it, and turns
+// lower; less for PILL_CARGO_BUILD_MODE=check, and worked out again
+// when sourced again), as offbox-verify.sh build does by sourcing it, and turns
 // incremental compilation and (on Linux) test debug info off unless asked
 // for, from sh, dash and bash under `set -eu` and pipefail, leaving none of
 // its own variables behind. It turns sccache on by itself only with a
@@ -18,6 +19,8 @@
 // of the caller's own to the caller. On Linux it points the hub tests'
 // scratch (PILL_TEST_SCRATCH_DIR) at a folder of its own in /dev/shm when
 // that is a tmpfs, not noexec, with 1 GiB free, and never moves TMPDIR.
+// Both stop before any work with under 5 GiB of disk free and warn under 20;
+// boat-rust-env.sh warns outside pill/.
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -81,7 +84,7 @@ test("pill/scripts/boat-rust is gone, and nothing in the repository calls the bo
 
 // boat-rust-tools.sh on a Linux x86_64 box (a fake uname) with no passwordless
 // sudo, so apt installs nothing. PATH holds only what is given here.
-function tools({ withRsync }) {
+function tools({ withRsync, free, env = {} }) {
   const run = mkdtempSync(join(dir, "tools-"));
   const shims = join(run, "shims");
   const bin = join(run, ".local/bin");
@@ -95,10 +98,11 @@ function tools({ withRsync }) {
   script(join(shims, "sudo"), "exit 1");
   for (const tool of ["mkdir", "awk"]) symlinkSync(which(tool), join(shims, tool));
   if (withRsync) script(join(shims, "rsync"), 'echo "rsync  version 3.2.7  protocol version 31"');
+  if (free !== undefined) script(join(shims, "df"), `echo "Filesystem 1024-blocks Used Available Capacity Mounted on"; echo "/dev/vda1 99 0 ${free} 0% /"`);
   // Already at the pinned versions, so nothing is downloaded.
   script(join(bin, "sccache"), 'echo "sccache 0.21.0"');
   script(join(bin, "cargo-nextest"), 'echo "cargo-nextest 0.9.152 (fake)"');
-  return spawnSync(BASH, [TOOLS], { encoding: "utf8", env: { PATH: shims, HOME: run } });
+  return spawnSync(BASH, [TOOLS], { encoding: "utf8", env: { PATH: shims, HOME: run, ...env } });
 }
 
 test("boat-rust-tools.sh fails when rsync is still missing", () => {
@@ -114,6 +118,22 @@ test("boat-rust-tools.sh carries on without mold", () => {
   assert.match(r.stdout, /rsync {2}version 3\.2\.7.*sccache 0\.21\.0.*cargo-nextest 0\.9\.152/);
 });
 
+test("boat-rust-tools.sh stops first thing with under 5 GiB of disk free, and warns under 20", () => {
+  let r = tools({ withRsync: true, free: 5 * GiB - 1 });
+  assert.equal(r.status, 1, r.stderr);
+  assert.match(r.stderr, /^boat-rust-tools: 4 GiB free on this disk, under the 5 GiB a build needs: stopping .*\n$/, "and nothing after it");
+  r = tools({ withRsync: true, free: 5 * GiB - 1, env: { PILL_PREFLIGHT: "0" } });
+  assert.equal(r.status, 0, r.stderr);
+  r = tools({ withRsync: true, free: 5 * GiB });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /only 5 GiB free/);
+  for (const free of [20 * GiB, "lots"]) {
+    r = tools({ withRsync: true, free });
+    assert.equal(r.status, 0, r.stderr);
+    assert.doesNotMatch(r.stderr, /GiB free/, String(free));
+  }
+});
+
 // boat-rust-env.sh sourced by `shell` under `set -eu` (and pipefail where the
 // shell has it), with a fake /proc/meminfo (`meminfo`: its text, or null for
 // none), a fake cgroup memory.max (`cgroup`: its text, or null for none), a
@@ -127,8 +147,8 @@ test("boat-rust-tools.sh carries on without mold", () => {
 const GiB = 1024 * 1024; // in KiB, as MemTotal is
 const DASH = which("dash");
 const SHELLS = [["sh", "/bin/sh"], ["dash", DASH], ["bash", BASH]];
-const OWN = ["_pbe_mem_kib", "_pbe_f", "_pbe_cg", "_pbe_cpus", "_pbe_jobs", "_pbe_shm", "_pbe_fs", "_pbe_free", "_pbe_dir", "_pbe_sc", "_pbe_up", "_pbe_out"];
-function envJobs(shell, { meminfo = null, cgroup = null, cpus = "4", getconf, uname = "Linux", bare = false, sccache, shm, env: extra = {} } = {}) {
+const OWN = ["_pbe_mem_kib", "_pbe_f", "_pbe_cg", "_pbe_cpus", "_pbe_jobs", "_pbe_first", "_pbe_each", "_pbe_shm", "_pbe_fs", "_pbe_free", "_pbe_dir", "_pbe_sc", "_pbe_up", "_pbe_out"];
+function envJobs(shell, { meminfo = null, cgroup = null, cpus = "4", getconf, uname = "Linux", bare = false, sccache, shm, disk = 100 * GiB, cwd = PILL_ROOT, before = "", env: extra = {} } = {}) {
   const run = mkdtempSync(join(dir, "env-"));
   const shims = join(run, "shims");
   mkdirSync(shims);
@@ -152,11 +172,14 @@ function envJobs(shell, { meminfo = null, cgroup = null, cpus = "4", getconf, un
   // there, so the real /dev/shm is never looked at.
   const shmDir = join(run, "shm");
   const mounts = join(run, "mounts");
+  // `disk`: the KiB free df says of anywhere but `shm` (the build's disk);
+  // `cwd`: where it is sourced from; `before`: shell run ahead of it.
+  const row = (free) => `echo "Filesystem 1024-blocks Used Available Capacity Mounted on"; echo "none 16428984 0 ${free} 0% $2"`;
+  const shmDf = !shm ? "exit 1" : shm.free === null ? "exit 1" : row(shm.free ?? 0);
+  fake("df", `if [ "$2" = "${shmDir}" ]; then ${shmDf}; else ${row(disk)}; fi`);
   if (shm) {
     if (shm.made !== false) mkdirSync(shmDir);
     if (shm.table !== false) writeFileSync(mounts, `/dev/vda1 / ext4 rw,noatime 0 0\n${shm.mount === null ? "" : `tmpfs ${shmDir} ${shm.mount ?? "tmpfs rw,nosuid,nodev"} 0 0\n`}`);
-    if (shm.free === null) fake("df", "exit 1");
-    else if (shm.free !== undefined) fake("df", `echo "Filesystem 1024-blocks Used Available Capacity Mounted on"\necho "tmpfs 16428984 0 ${shm.free} 0% $2"`);
   }
   const env = { PATH: bare ? shims : `${shims}:${process.env.PATH}`, HOME: run, PILL_BOAT_MEMINFO: mem, PILL_BOAT_CGROUP_MEM_MAX: cg, PILL_BOAT_SHM: shmDir, PILL_BOAT_MOUNTS: mounts, ...extra };
   // `sccache`: the fake's body (it logs each call, and the settings its
@@ -167,8 +190,10 @@ function envJobs(shell, { meminfo = null, cgroup = null, cpus = "4", getconf, un
   const body = `_f=keep _jobs=keep _mem_kib=keep
 set -eu
 (set -o pipefail) 2>/dev/null && set -o pipefail
+${before}
 . "$1"
 echo "jobs=\${CARGO_BUILD_JOBS-unset}"
+echo "auto=\${PILL_CARGO_BUILD_JOBS_AUTO-unset}"
 echo "inc=\${CARGO_INCREMENTAL-unset}"
 echo "tdebug=\${CARGO_PROFILE_TEST_DEBUG-unset}"
 echo "wrapper=\${RUSTC_WRAPPER-unset}"
@@ -180,12 +205,13 @@ echo "tmpdir=\${TMPDIR-unset}"
 echo "callers=$_f,$_jobs,$_mem_kib"
 for v in ${OWN.join(" ")}; do eval "[ -z \\"\\\${$v+x}\\" ]" || echo "leaked=$v"; done
 echo done`;
-  const r = spawnSync(shell, ["-c", body, "sh", ENV_SH], { encoding: "utf8", env });
+  const r = spawnSync(shell, ["-c", body, "sh", ENV_SH], { encoding: "utf8", env, cwd });
   const lines = r.stdout.split("\n");
   const said = (key) => lines.find((l) => l.startsWith(`${key}=`))?.slice(key.length + 1);
   return {
     r,
     jobs: said("jobs"),
+    auto: said("auto"),
     inc: said("inc"),
     tdebug: said("tdebug"),
     wrapper: said("wrapper"),
@@ -240,6 +266,62 @@ for (const [name, shell] of SHELLS) {
     ]) {
       expect({ meminfo: memTotal(gib), cpus: String(cpus) }, jobs, `${gib} GiB / ${cpus} CPUs`);
     }
+  });
+
+  test(`boat-rust-env.sh (${name}): under 5 GiB of disk free it ends 1 with nothing set up, under 20 it warns`, { skip }, () => {
+    const at = (disk, env = {}) => envJobs(shell, { meminfo: memTotal(16), cpus: "8", disk, env });
+    let got = at(5 * GiB - 1);
+    assert.equal(got.r.status, 1);
+    assert.ok(!got.done, "set -e stops there");
+    assert.match(got.r.stderr, /^boat-rust-env: 4 GiB free on the build's disk, under the 5 GiB .*\n$/);
+    got = at(5 * GiB - 1, { PILL_PREFLIGHT: "0" });
+    assert.ok(got.done && got.r.stderr === "", got.r.stderr);
+    for (const [disk, warns] of [[5 * GiB, true], [20 * GiB - 1, true], [20 * GiB, false], ["lots", false], ["", false]]) {
+      got = at(disk);
+      assert.ok(got.done, `${disk}: ${got.r.stderr}`);
+      assert.equal(/only \d+ GiB free/.test(got.r.stderr), warns, String(disk));
+      assert.deepEqual(got.leaked, []);
+      assert.equal(got.jobs, "2");
+    }
+  });
+
+  test(`boat-rust-env.sh (${name}): sourced outside pill/ it warns that pill/.cargo/config.toml will not apply`, { skip }, () => {
+    const said = (cwd, env) => envJobs(shell, { meminfo: memTotal(16), cwd, env });
+    for (const cwd of [PILL_ROOT, join(PILL_ROOT, "crates/hub"), join(PILL_ROOT, "crates/node")]) assert.equal(said(cwd).r.stderr, "", cwd);
+    for (const cwd of [REPO, "/", dir]) {
+      const got = said(cwd);
+      assert.ok(got.done, `${cwd}: carries on`);
+      assert.match(got.r.stderr, /^boat-rust-env: not in pill\/ .*cd there before cargo.*\n$/, cwd);
+      assert.equal(said(cwd, { PILL_PREFLIGHT: "0" }).r.stderr, "", cwd);
+    }
+  });
+
+  test(`boat-rust-env.sh (${name}): PILL_CARGO_BUILD_MODE=check gives a job less; test, release and unset the same`, { skip }, () => {
+    for (const [gib, cpus, release, check] of [
+      [7.8, 4, "1", "1"],
+      [15.25, 8, "2", "7"],
+      [15.6, 8, "2", "8"], // large
+      [31.34, 16, "9", "16"], // xlarge
+      [31.34, 4, "4", "4"], // one per CPU still
+    ]) {
+      const at = (env) => ({ meminfo: memTotal(gib), cpus: String(cpus), env });
+      for (const PILL_CARGO_BUILD_MODE of ["", "release", "test"]) expect(at({ PILL_CARGO_BUILD_MODE }), release, `${gib} GiB, '${PILL_CARGO_BUILD_MODE}'`);
+      expect(at({ PILL_CARGO_BUILD_MODE: "check" }), check, `${gib} GiB, check`);
+    }
+    expect({ meminfo: memTotal(32), cgroup: `${8 * 1024 ** 3}\n`, cpus: "16", env: { PILL_CARGO_BUILD_MODE: "check" } }, "1", "check in an 8 GiB cgroup");
+    expect({ meminfo: memTotal(16), cpus: "8", env: { PILL_CARGO_BUILD_MODE: "check", CARGO_BUILD_JOBS: "3" } }, "3", "the caller's count");
+    const odd = envJobs(shell, { meminfo: memTotal(16), cpus: "8", env: { PILL_CARGO_BUILD_MODE: "chekc" } });
+    assert.equal(odd.jobs, "2", "an unknown word is release");
+    assert.match(odd.r.stderr, /^boat-rust-env: PILL_CARGO_BUILD_MODE=chekc is not release, test or check: taken as release\n$/);
+  });
+
+  test(`boat-rust-env.sh (${name}): sourced again it sizes for the mode it has now, never over the caller's count`, { skip }, () => {
+    const box = { meminfo: memTotal(16), cpus: "8" };
+    const again = run({ ...box, before: 'export PILL_CARGO_BUILD_MODE=check; . "$1"; PILL_CARGO_BUILD_MODE=release' }, "check, then release");
+    assert.deepEqual([again.jobs, again.auto], ["2", "2"], "check's count never reaches a release build");
+    assert.equal(run({ ...box, before: '. "$1"; export PILL_CARGO_BUILD_MODE=check' }, "release, then check").jobs, "8");
+    const own = run({ ...box, before: 'export PILL_CARGO_BUILD_MODE=check; . "$1"; CARGO_BUILD_JOBS=5' }, "the caller's after");
+    assert.deepEqual([own.jobs, own.auto], ["5", "unset"]);
   });
 
   test(`boat-rust-env.sh (${name}): at most one job per CPU`, { skip }, () => {
@@ -473,6 +555,7 @@ for (const [name, shell] of SHELLS) {
       }
       const r = spawnSync(shell, ["-c", '. "$1" && echo ran', "sh", ENV_SH], {
         encoding: "utf8",
+        cwd: PILL_ROOT,
         env: { PATH: `${shims}:${process.env.PATH}`, HOME: run, PILL_BOAT_MEMINFO: join(run, "none"), PILL_BOAT_CGROUP_MEM_MAX: join(run, "none"), PILL_BOAT_SHM: join(run, "none"), PILL_BOAT_MOUNTS: join(run, "none"), ...env },
       });
       assert.equal(r.stdout, "ran\n", `${sccache}: ${r.stderr}`);
@@ -494,7 +577,7 @@ function verifyBuild({ uname = "Linux", env: extra = {} } = {}) {
   };
   put("pill/e2e/scripts/offbox-verify.sh", readFileSync(join(PILL_ROOT, "e2e/scripts/offbox-verify.sh")));
   put("pill/scripts/boat-rust-env.sh", readFileSync(ENV_SH));
-  for (const f of ["target/release/pill-hub", "target/release/examples/stand_in_node", "client/app/dist/index.html", "client/sync/dist/bench/scale.js"]) put(`pill/${f}`, "");
+  for (const f of ["target/release/pill-hub", "target/release/pill-sendblue", "target/release/examples/stand_in_node", "client/app/dist/index.html", "client/sync/dist/bench/scale.js"]) put(`pill/${f}`, "");
   put("meminfo", memTotal(15.6));
   put("shims/uname", `#!/bin/sh\necho ${uname}\n`, 0o755);
   put("shims/nproc", "#!/bin/sh\necho 8\n", 0o755);
@@ -507,7 +590,8 @@ function verifyBuild({ uname = "Linux", env: extra = {} } = {}) {
   });
   assert.equal(r.status, 0, r.stderr);
   const builds = readFileSync(join(run, "cargo.log"), "utf8").split("\n").filter((l) => / build /.test(l));
-  assert.equal(builds.length, 2, "both release builds ran");
+  assert.equal(builds.length, 3, "every release build ran");
+  assert.ok(builds.every((l) => / build --release /.test(l)), builds.join("\n"));
   return { out: r.stdout, jobs: [...new Set(builds.map((l) => l.split(" ")[0]))] };
 }
 
@@ -517,6 +601,8 @@ test("offbox-verify.sh build holds cargo's jobs to the memory on Linux, a caller
   assert.match(got.out, /^offbox-verify build: CARGO_BUILD_JOBS=2$/m);
   assert.deepEqual(verifyBuild({ env: { CARGO_BUILD_JOBS: "" } }).jobs, ["jobs=2"], "empty is not set");
   assert.deepEqual(verifyBuild({ env: { CARGO_BUILD_JOBS: "6" } }).jobs, ["jobs=6"], "the caller's");
+  // Sized for a check earlier in the same shell: a release build's own count, not that.
+  assert.deepEqual(verifyBuild({ env: { PILL_CARGO_BUILD_MODE: "check", CARGO_BUILD_JOBS: "8", PILL_CARGO_BUILD_JOBS_AUTO: "8" } }).jobs, ["jobs=2"], "check's count is not a release's");
   // Not Linux: cargo's own default.
   assert.deepEqual(verifyBuild({ uname: "Darwin" }).jobs, ["jobs=unset"], "a Mac");
 });

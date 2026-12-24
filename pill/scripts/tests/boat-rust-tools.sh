@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Tests of scripts/boat-rust-tools.sh's packages (mold and rsync) against a
+# Tests of scripts/boat-rust-tools.sh's packages (mold, rsync and zstd) against a
 # stand-in apt-get, id and sudo: as root it runs apt-get itself, with no sudo
 # there (a Home Sandbox Heavy VM's job) and never through one that is; as
 # another user it goes through passwordless sudo; with neither it installs
-# nothing, says so, carries on without mold and fails without rsync. It reads
+# nothing, says so, carries on without mold or zstd and fails without rsync, or
+# without what PILL_RUST_TOOLS_REQUIRE names. It keeps sccache and
+# cargo-nextest at their pins wherever on PATH they are. It reads
 # the package lists only when a first install fails, asks for only what is
 # missing, and runs no apt-get when nothing is. Offline; runs under macOS's
 # /bin/bash 3.2 too. The rest of the script (and boat-rust-env.sh) is
@@ -95,57 +97,78 @@ run() { # [NAME=value]...
 # 1. Root, with no sudo: apt-get itself.
 box root 0 none; run
 exits "root with no sudo: runs" 0
-is "root with no sudo: apt-get itself, both packages, asking nothing" "$tmp/$c/apt.log" "direct noninteractive install -y -qq mold rsync"
+is "root with no sudo: apt-get itself, both packages, asking nothing" "$tmp/$c/apt.log" "direct noninteractive install -y -qq mold rsync zstd"
 has "root with no sudo: mold is there after" "$tmp/$c/out" "mold 1.0 (stand-in)"
-is "root with no sudo: warns of nothing but the missing rustup" "$tmp/$c/err" \
-  "rust-toolchain-ensure: no rustup here; the toolchain is left to the box"
+is "root with no sudo: warns of nothing but the missing toolchain" "$tmp/$c/err" \
+  "rust-toolchain-ensure: no rustup here; the toolchain is left to the box
+boat-rust-tools: cargo is not installed; a step that runs it will fail
+boat-rust-tools: rustc is not installed; a step that runs it will fail"
 
 # 2. Root, with a sudo there: still apt-get itself.
 box root-sudo 0 works; run
 exits "root with a sudo: runs" 0
-is "root with a sudo: does not use it" "$tmp/$c/apt.log" "direct noninteractive install -y -qq mold rsync"
+is "root with a sudo: does not use it" "$tmp/$c/apt.log" "direct noninteractive install -y -qq mold rsync zstd"
 
 # 3. Root on a box with no package lists: an update, then the install again.
 box root-stale 0 none; run APT_STALE=1
 exits "root with no package lists: runs" 0
-is "root with no package lists: updates and installs again" "$tmp/$c/apt.log" "direct noninteractive install -y -qq mold rsync
+is "root with no package lists: updates and installs again" "$tmp/$c/apt.log" "direct noninteractive install -y -qq mold rsync zstd
 direct noninteractive update -qq
-direct noninteractive install -y -qq mold rsync"
+direct noninteractive install -y -qq mold rsync zstd"
 
 # 4. Another user with passwordless sudo (boat.dev, GitHub's runners).
 box user-sudo 1000 works; run APT_STALE=1
 exits "passwordless sudo: runs" 0
-is "passwordless sudo: every apt-get through it" "$tmp/$c/apt.log" "sudo noninteractive install -y -qq mold rsync
+is "passwordless sudo: every apt-get through it" "$tmp/$c/apt.log" "sudo noninteractive install -y -qq mold rsync zstd
 sudo noninteractive update -qq
-sudo noninteractive install -y -qq mold rsync"
+sudo noninteractive install -y -qq mold rsync zstd"
 
 # 5. Another user, sudo wanting a password or not there at all.
 for s in refuses none; do
-  box "user-$s" 1000 "$s"; there rsync; run
+  box "user-$s" 1000 "$s"; there rsync zstd; run
   exits "user, sudo $s: carries on without mold" 0
   is "user, sudo $s: runs no apt-get" "$tmp/$c/apt.log" ""
   has "user, sudo $s: says why" "$tmp/$c/err" "not root and no passwordless sudo, mold not installed"
   if grep -q 'command not found' "$tmp/$c/err"; then bad "user, sudo $s: calls what is not there: $(cat "$tmp/$c/err")"; else ok "user, sudo $s: calls nothing that is not there"; fi
 
-  box "user-$s-norsync" 1000 "$s"; there mold; run
+  box "user-$s-norsync" 1000 "$s"; there mold zstd; run
   exits "user, sudo $s: fails without rsync" 1
   has "user, sudo $s: says rsync is missing" "$tmp/$c/err" "rsync is missing and did not install"
 done
 
 # 6. Root, and apt-get fails: mold is optional, rsync is not.
-box root-broken 0 none; there rsync; run APT_BROKEN=1
+box root-broken 0 none; there rsync zstd; run APT_BROKEN=1
 exits "apt-get fails for mold: carries on" 0
 has "apt-get fails for mold: says so" "$tmp/$c/err" "mold did not install; without mold, links stay on rustc's own linker"
-box root-broken-rsync 0 none; there mold; run APT_BROKEN=1
+box root-broken-rsync 0 none; there mold zstd; run APT_BROKEN=1
 exits "apt-get fails for rsync: fails" 1
 has "apt-get fails for rsync: says so" "$tmp/$c/err" "rsync is missing and did not install"
 
 # 7. Only what is missing, and nothing when nothing is.
-box root-some 0 none; there rsync; run
+box root-some 0 none; there rsync zstd; run
 is "only the missing package is asked for" "$tmp/$c/apt.log" "direct noninteractive install -y -qq mold"
-box root-all 0 none; there mold rsync; run
-exits "both there: runs" 0
-is "both there: no apt-get" "$tmp/$c/apt.log" ""
+box root-all 0 none; there mold rsync zstd; run
+exits "all there: runs" 0
+is "all there: no apt-get" "$tmp/$c/apt.log" ""
+
+# 8. zstd is optional, unless it is asked for; so is a toolchain.
+box no-zstd 1000 none; there mold rsync; run
+exits "no zstd: carries on" 0
+has "no zstd: says so" "$tmp/$c/err" "zstd not installed"
+if grep -q "without mold" "$tmp/$c/err"; then bad "no zstd: blames mold, which is there"; else ok "no zstd: does not blame mold"; fi
+run PILL_RUST_TOOLS_REQUIRE="cargo zstd rsync"
+exits "required and missing: fails" 1
+has "required and missing: names only those" "$tmp/$c/err" "not installed: cargo zstd"
+there zstd; mkdir -p "$tmp/$c/home/.cargo/bin"; printf '#!/bin/sh\n' | exe "$tmp/$c/home/.cargo/bin/cargo"
+run PILL_RUST_TOOLS_REQUIRE="cargo zstd rsync"
+exits "required and there (cargo in ~/.cargo/bin, not yet on PATH): runs" 0
+
+# 9. sccache and cargo-nextest at their pins elsewhere on PATH (an image that
+# comes with them): kept, nothing downloaded (there is no curl here to do it).
+box elsewhere 0 none; there mold rsync zstd
+mv "$tmp/$c/home/.local/bin/sccache" "$tmp/$c/home/.local/bin/cargo-nextest" "$tmp/$c/bin/"; run
+exits "the pins elsewhere on PATH: runs" 0
+if [ -e "$tmp/$c/home/.local/bin/sccache" ]; then bad "the pins elsewhere: installed again"; else ok "the pins elsewhere: not installed again"; fi
 
 if "$bash_bin" -n "$script"; then ok "boat-rust-tools.sh parses"; else bad "boat-rust-tools.sh does not parse"; fi
 

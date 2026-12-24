@@ -42,7 +42,18 @@
 # even if asked for: sccache cannot cache it, and its hit rate is best
 # without it.
 #
-# Cargo's jobs are held to the memory: the first job is given 13 GiB, each
+# First it looks at where it is (well under a second; PILL_PREFLIGHT=0 skips
+# both looks). Under 5 GiB free on the disk of cargo's target folder
+# (CARGO_TARGET_DIR, or the working folder) it says so and ends with status 1
+# before anything is built, so `. boat-rust-env.sh && cargo ...` runs no
+# cargo; under 20 GiB it warns and carries on. And it warns when sourced from
+# outside pill/: cargo run from there, --manifest-path or not, never reads
+# pill/.cargo/config.toml (the bundled SQLite's flags, the mold link).
+#
+# Cargo's jobs are held to the memory. PILL_CARGO_BUILD_MODE says for what:
+# `release` (the default, and what any other word is taken for, said once),
+# `test` (the same count: see below) or `check` (cargo check and cargo clippy
+# alone, which generate no code). For `release` the first job is given 13 GiB, each
 # further one 2.25 GiB, at least one and at most one per CPU. So a box of up
 # to 15 GiB builds with CARGO_BUILD_JOBS=1, 16 GiB (large, 8 CPUs, 15.6 GiB
 # usable) with 2 and 32 GiB (xlarge, 16 CPUs, 31.3 GiB usable) with 9. The
@@ -55,17 +66,58 @@
 # pill-hub alone passed 14.7 GiB. The memory is MemTotal, or the cgroup v2
 # limit (memory.max) when that is lower. With no MemTotal to read (not Linux,
 # or nothing readable), nothing is set. CARGO_BUILD_JOBS set beforehand is
-# kept.
+# kept, unless this script set it: what it chose is also in
+# PILL_CARGO_BUILD_JOBS_AUTO, so a shell that sourced it for `check` and
+# sources it again for `release` gets the release count, never check's.
 #
+# For `check` the first job is given 11 GiB and each further one 0.625 GiB: 8
+# on a large box, 16 on an xlarge one. Measured on boat.dev (16 CPUs, 16 jobs,
+# Dec 2026), `cargo clippy --workspace --all-targets` had 10.7 GiB of the
+# machine in use at its most: 8.6 in the one rustc that checks pill-hub's unit
+# tests, the integration tests beside it under 1 GiB each. `test` is no
+# lighter than `release`: unoptimised, the rustc that builds pill-hub's unit
+# tests held 15.8 GiB at 12 jobs with line tables.
 # Incremental compilation is off (CARGO_INCREMENTAL=0) unless set beforehand,
 # as in CI: a sandbox builds once and is thrown away, and pill's incremental
 # folders run to gigabytes, enough to fill a sandbox's disk (os error 28).
 #
 # Safe to source under `set -eu` (and pipefail), from sh, dash or bash; it
 # leaves no variable of its own (_pbe_*) behind and ends with status 0, so
-# `. boat-rust-env.sh && cargo ...` runs cargo. PILL_BOAT_MEMINFO and
+# `. boat-rust-env.sh && cargo ...` runs cargo (status 1 only for the full
+# disk above). PILL_BOAT_MEMINFO and
 # PILL_BOAT_CGROUP_MEM_MAX name other files to read, for tests.
 export PATH="$HOME/.local/bin:$PATH"
+if [ "${PILL_PREFLIGHT:-1}" != 0 ]; then
+  # Up from here to the folder whose .cargo/config.toml names scripts/fast-link.
+  case "${PWD:-}" in /*) _pbe_dir=$PWD ;; *) _pbe_dir= ;; esac
+  while [ -n "$_pbe_dir" ]; do
+    if [ -f "$_pbe_dir/.cargo/config.toml" ] && [ -f "$_pbe_dir/scripts/fast-link" ]; then break; fi
+    _pbe_dir=${_pbe_dir%/*}
+  done
+  if [ -z "$_pbe_dir" ]; then
+    echo "boat-rust-env: not in pill/ (${PWD:-?}): cd there before cargo, or pill/.cargo/config.toml (SQLite flags, mold) does not apply" >&2
+  fi
+  _pbe_dir=${CARGO_TARGET_DIR:-.}
+  if [ ! -d "$_pbe_dir" ]; then _pbe_dir=.; fi
+  _pbe_free=$(df -Pk "$_pbe_dir" 2>/dev/null | awk 'NR == 2 { print $4 }' 2>/dev/null || true)
+  # As below: plain digits only; anything else says nothing about the disk.
+  case "$_pbe_free" in '' | *[!0-9]* | 0?*) _pbe_free= ;; esac
+  if [ -n "$_pbe_free" ] && [ "${#_pbe_free}" -le 18 ]; then
+    if [ "$_pbe_free" -lt 5242880 ]; then
+      echo "boat-rust-env: $((_pbe_free / 1048576)) GiB free on the build's disk, under the 5 GiB a build needs: stopping (PILL_PREFLIGHT=0 builds anyway)" >&2
+      unset _pbe_dir _pbe_free
+      return 1
+    elif [ "$_pbe_free" -lt 20971520 ]; then
+      echo "boat-rust-env: only $((_pbe_free / 1048576)) GiB free on the build's disk: a full build or test run may fill it" >&2
+    fi
+  fi
+  unset _pbe_dir _pbe_free
+fi
+# What an earlier sourcing chose is chosen again: the mode may have changed.
+if [ -n "${PILL_CARGO_BUILD_JOBS_AUTO:-}" ] && [ "${CARGO_BUILD_JOBS:-}" = "$PILL_CARGO_BUILD_JOBS_AUTO" ]; then
+  unset CARGO_BUILD_JOBS
+fi
+unset PILL_CARGO_BUILD_JOBS_AUTO
 if [ -z "${CARGO_BUILD_JOBS:-}" ]; then
   _pbe_mem_kib=0
   _pbe_f=${PILL_BOAT_MEMINFO:-/proc/meminfo}
@@ -90,14 +142,21 @@ if [ -z "${CARGO_BUILD_JOBS:-}" ]; then
     _pbe_cpus=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
     case "$_pbe_cpus" in '' | *[!0-9]* | 0*) _pbe_cpus=1 ;; esac
     if [ "${#_pbe_cpus}" -gt 18 ]; then _pbe_cpus=1; fi
-    # 13 GiB, then 2.25 GiB a job (in KiB). Below 13 GiB the shell's division
-    # rounds to zero or less: the floor of one, below, holds.
-    _pbe_jobs=$((1 + (_pbe_mem_kib - 13631488) / 2359296))
+    # The first job's share, then each further one's (in KiB).
+    _pbe_first=13631488 _pbe_each=2359296 # 13 GiB, 2.25 GiB
+    case "${PILL_CARGO_BUILD_MODE:-release}" in
+      release | test) ;;
+      check) _pbe_first=11534336 _pbe_each=655360 ;; # 11 GiB, 0.625 GiB
+      *) echo "boat-rust-env: PILL_CARGO_BUILD_MODE=$PILL_CARGO_BUILD_MODE is not release, test or check: taken as release" >&2 ;;
+    esac
+    # Below the first share the shell's division rounds to zero or less: the
+    # floor of one, below, holds.
+    _pbe_jobs=$((1 + (_pbe_mem_kib - _pbe_first) / _pbe_each))
     if [ "$_pbe_jobs" -gt "$_pbe_cpus" ]; then _pbe_jobs=$_pbe_cpus; fi
     if [ "$_pbe_jobs" -lt 1 ]; then _pbe_jobs=1; fi
-    export CARGO_BUILD_JOBS=$_pbe_jobs
+    export CARGO_BUILD_JOBS=$_pbe_jobs PILL_CARGO_BUILD_JOBS_AUTO=$_pbe_jobs
   fi
-  unset _pbe_mem_kib _pbe_f _pbe_cg _pbe_cpus _pbe_jobs
+  unset _pbe_mem_kib _pbe_f _pbe_cg _pbe_cpus _pbe_jobs _pbe_first _pbe_each
 fi
 if [ -z "${CARGO_INCREMENTAL:-}" ]; then export CARGO_INCREMENTAL=0; fi
 # Test builds carry no debug info on Linux (CARGO_PROFILE_TEST_DEBUG=0)

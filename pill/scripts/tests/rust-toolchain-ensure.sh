@@ -253,6 +253,7 @@ printf '#!/bin/sh\necho "sccache 0.21.0"\n' >"$d/user/.local/bin/sccache"
 printf '#!/bin/sh\necho "cargo-nextest 0.9.152 (stand-in)"\n' >"$d/user/.local/bin/cargo-nextest"
 printf '#!/bin/sh\necho "mold 2.40.0 (stand-in)"\n' >"$d/shims/mold"
 printf '#!/bin/sh\necho "rsync  version 3.2.7  protocol version 31"\n' >"$d/shims/rsync"
+printf '#!/bin/sh\necho "zstd 1.5.7 (stand-in)"\n' >"$d/shims/zstd"
 # shellcheck disable=SC2016 # the stand-in's own $1, unexpanded
 printf '#!/bin/sh\ncase "$1" in -s) echo Linux ;; -m) echo x86_64 ;; *) echo "Linux x86_64" ;; esac\n' >"$d/shims/uname"
 chmod +x "$d/user/.local/bin/"* "$d/shims/"*

@@ -71,8 +71,10 @@ echo "offbox-verify $step: node $(node --version), $(uname -sm)"
 case "$step" in
   build)
     rust
-    # Cargo's jobs held to the box's memory, unless the caller chose them (or sourced this already).
-    if [ -z "${CARGO_BUILD_JOBS:-}" ] && [ "$(uname -s)" = Linux ]; then
+    # Cargo's jobs held to the box's memory for release builds, unless the caller chose them. A count
+    # boat-rust-env.sh chose earlier (PILL_CARGO_BUILD_JOBS_AUTO), maybe for `check`, is worked out again.
+    if [ "$(uname -s)" = Linux ] && { [ -z "${CARGO_BUILD_JOBS:-}" ] || [ "$CARGO_BUILD_JOBS" = "${PILL_CARGO_BUILD_JOBS_AUTO:-}" ]; }; then
+      PILL_CARGO_BUILD_MODE=release
       . "$pill/scripts/boat-rust-env.sh"
     fi
     echo "offbox-verify build: CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-unset}"

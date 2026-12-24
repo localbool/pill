@@ -18,7 +18,17 @@
 # from the distribution's packages (apt), as root (a Home Sandbox Heavy VM's
 # job, which has no sudo) or when sudo works without a password; without mold,
 # links stay on rustc's own linker, and without rsync the script fails
-# (home-rust cannot sync a source without it).
+# (home-rust cannot sync a source without it). zstd comes the same way, for
+# the packaging and VM image steps that run after a build: without it the
+# script warns and carries on. sccache and cargo-nextest already on PATH at
+# their pins, wherever they are, are kept and nothing is downloaded.
+#
+# It checks before it works, so a job does not find out an hour in: under
+# 5 GiB free on this disk it fails first thing, and under 20 GiB it warns; at
+# the end it warns when cargo or rustc is missing (the toolchain may be the
+# box's to add later), and fails when a program named in
+# PILL_RUST_TOOLS_REQUIRE is (`PILL_RUST_TOOLS_REQUIRE="cargo zstd"`).
+# PILL_PREFLIGHT=0 skips the look at the disk.
 set -euo pipefail
 
 SCCACHE_VERSION=0.21.0
@@ -44,6 +54,18 @@ case "$(uname -s)-$(uname -m)" in
     ;;
 esac
 
+if [ "${PILL_PREFLIGHT:-1}" != 0 ]; then
+  free="$(df -Pk . 2>/dev/null | awk 'NR == 2 { print $4 }' 2>/dev/null || true)"
+  if [[ "$free" =~ ^[1-9][0-9]{0,17}$|^0$ ]]; then
+    if [ "$free" -lt 5242880 ]; then
+      echo "boat-rust-tools: $((free / 1048576)) GiB free on this disk, under the 5 GiB a build needs: stopping (PILL_PREFLIGHT=0 carries on)" >&2
+      exit 1
+    elif [ "$free" -lt 20971520 ]; then
+      echo "boat-rust-tools: only $((free / 1048576)) GiB free on this disk: a full build or test run may fill it" >&2
+    fi
+  fi
+fi
+
 # Runs inside $(...), where bash does not stop on a failed command: every
 # step says so itself, and the caller's `x="$(fetch ...)"` then fails too.
 fetch() { # url sha256 -> path of the checked download
@@ -57,7 +79,10 @@ fetch() { # url sha256 -> path of the checked download
 apt_missing=""
 command -v mold >/dev/null 2>&1 || apt_missing="$apt_missing mold"
 command -v rsync >/dev/null 2>&1 || apt_missing="$apt_missing rsync"
+command -v zstd >/dev/null 2>&1 || apt_missing="$apt_missing zstd"
 if [ -n "$apt_missing" ]; then
+  no_mold=""
+  case "$apt_missing" in *mold*) no_mold="; without mold, links stay on rustc's own linker" ;; esac
   as_root=()
   can_apt=1
   if [ "$(id -u)" != 0 ]; then
@@ -68,26 +93,26 @@ if [ -n "$apt_missing" ]; then
     # shellcheck disable=SC2086 # one word per package
     "${apt[@]}" install -y -qq $apt_missing >/dev/null 2>&1 \
       || { "${apt[@]}" update -qq >/dev/null 2>&1 && "${apt[@]}" install -y -qq $apt_missing >/dev/null 2>&1; } \
-      || echo "boat-rust-tools:$apt_missing did not install; without mold, links stay on rustc's own linker" >&2
+      || echo "boat-rust-tools:$apt_missing did not install$no_mold" >&2
   else
-    echo "boat-rust-tools: not root and no passwordless sudo,$apt_missing not installed; without mold, links stay on rustc's own linker" >&2
+    echo "boat-rust-tools: not root and no passwordless sudo,$apt_missing not installed$no_mold" >&2
   fi
 fi
-# mold is optional; rsync is not: pill/scripts/home-rust puts every source
+# mold and zstd are optional; rsync is not: pill/scripts/home-rust puts every source
 # after the first in place with it.
 if ! command -v rsync >/dev/null 2>&1; then
   echo "boat-rust-tools: rsync is missing and did not install; pill/scripts/home-rust needs it (install rsync, then run this again)" >&2
   exit 1
 fi
 
-if [ "$("$bin/sccache" --version 2>/dev/null)" != "sccache $SCCACHE_VERSION" ]; then
+if [ "$(sccache --version 2>/dev/null)" != "sccache $SCCACHE_VERSION" ]; then
   name="sccache-v$SCCACHE_VERSION-$arch-unknown-linux-musl"
   tgz="$(fetch "https://github.com/mozilla/sccache/releases/download/v$SCCACHE_VERSION/$name.tar.gz" "$sccache_sum")"
   tar -xzf "$tgz" -C "$bin" --strip-components=1 "$name/sccache"
   rm -f "$tgz"
 fi
 
-if [ "$("$bin/cargo-nextest" nextest --version 2>/dev/null | awk 'NR == 1 {print $2}')" != "$NEXTEST_VERSION" ]; then
+if [ "$(cargo-nextest nextest --version 2>/dev/null | awk 'NR == 1 {print $2}')" != "$NEXTEST_VERSION" ]; then
   tgz="$(fetch "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$NEXTEST_VERSION/cargo-nextest-$NEXTEST_VERSION-$arch-unknown-linux-gnu.tar.gz" "$nextest_sum")"
   tar -xzf "$tgz" -C "$bin" cargo-nextest
   rm -f "$tgz"
@@ -100,5 +125,17 @@ fi
 tools_dir="${BASH_SOURCE[0]%/*}"
 [ "$tools_dir" != "${BASH_SOURCE[0]}" ] || tools_dir=.
 "${BASH:-bash}" "$tools_dir/rust-toolchain-ensure.sh"
+
+# What later steps run. cargo may be where env.sh's `. ~/.cargo/env` finds it.
+have() { command -v "$1" >/dev/null 2>&1 || [ -x "${CARGO_HOME:-$HOME/.cargo}/bin/$1" ]; }
+for t in cargo rustc zstd; do
+  have "$t" || echo "boat-rust-tools: $t is not installed; a step that runs it will fail" >&2
+done
+lacking=""
+for t in ${PILL_RUST_TOOLS_REQUIRE:-}; do have "$t" || lacking="$lacking $t"; done
+if [ -n "$lacking" ]; then
+  echo "boat-rust-tools: required (PILL_RUST_TOOLS_REQUIRE) and not installed:$lacking" >&2
+  exit 1
+fi
 
 echo "boat-rust-tools: $(mold --version 2>/dev/null | awk 'NR == 1' || true); $(rsync --version 2>/dev/null | awk 'NR == 1' || true); $(sccache --version); $(cargo-nextest nextest --version | awk 'NR == 1')"
