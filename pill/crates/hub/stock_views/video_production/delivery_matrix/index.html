@@ -84,9 +84,8 @@
 .dm-ds { display: flex; flex-wrap: wrap; gap: 0 8px; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
 .dm-cell { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px; min-width: 0; min-height: 56px; margin: 0; padding: 8px 12px; border: 0; border-radius: 12px; background: var(--u-panel); color: var(--u-text); font: inherit; text-align: start; scroll-margin: 104px 0 12px; cursor: pointer; }
 .dm-cell[data-st="ok"] { background: transparent; }
-.dm-cell:hover, .dm-cell:focus-visible { background: var(--u-step); }
-.dm-cell[aria-selected="true"] { background: color-mix(in srgb, var(--u-text) 18%, var(--u-ground)); }
-.dm-cell[aria-selected="true"]:focus-visible { background: color-mix(in srgb, var(--u-text) 24%, var(--u-ground)); }
+.dm-cell:hover { background: color-mix(in srgb, var(--u-step) 60%, var(--u-panel)); }
+.dm-cell[aria-selected="true"] { background: var(--u-step); }
 .dm-cell[aria-selected="true"] > .dm-tok:not([data-st="missing"]), .dm-cell[aria-selected="true"] > .dm-cs, .dm-cell[aria-selected="true"] > .dm-cl { color: var(--u-text); }
 .dm-cell[data-dim] { opacity: 0.32; }
 .dm-cl { display: none; color: var(--u-text-2); font: 500 12px/16px var(--u-mono); }
@@ -182,6 +181,9 @@
   .dm[data-narrow] .dm-cell::after { content: "\203a"; color: var(--u-text-2); font-size: 18px; line-height: 1; }
   .dm[data-narrow] .dm-na { display: none; }
 }
+/* In focus, the kit's own tone and the red that reads on it: after every layout's own tones, so it shows on a chosen cell too. */
+.dm-cell:focus-visible, .dm[data-narrow] .dm-cell:focus-visible { background: var(--_lit, var(--u-step)); }
+.dm-cell:focus-visible > .dm-tok[data-st="missing"] { color: var(--_fault-lit, var(--u-fault)); }
 </style>
 <script>
 (function () {

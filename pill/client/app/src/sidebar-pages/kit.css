@@ -21,7 +21,11 @@
   /* A row in focus: past --u-step, which is a chosen row's own tone in a Dark panel. What stands on one there is cut back
      to the panel, as on the app's own .u-on-float, and lights further under the pointer to clear the row's tone. */
   --_lit: color-mix(in srgb, var(--u-text) 6%, var(--u-step)); --_cut: var(--u-panel); --_cut-hov: 14%;
-  /* What stands on a row pointed at in a panel: past --u-step in Dark, which that row's own tone has come close to. */
+  /* The fault's ink on that tone, where --u-fault alone is under 4.5:1 (WCAG AA): the same red, a fifth of the way to the
+     text. Said here and never on a row, so a row in focus can take it as its --u-fault without naming itself. */
+  --_fault-lit: color-mix(in srgb, var(--u-fault) 80%, var(--u-text));
+  /* What stands on a row pointed at in a panel: past --u-step in Dark, which that row's own tone has come close to.
+     Its fault's ink is --_fault-lit's mix in Dark and the plain red in Light, where that tone needs none: two tokens. */
   --_over: color-mix(in srgb, var(--u-text) 4%, var(--u-step)); --_over-fault: color-mix(in srgb, var(--u-fault) 80%, var(--u-text));
   /* How much ink a control takes under the pointer; how far a row's words stand in from its tone's ends. A field takes
      less, for its placeholder to read on it (4.5); a fault's ink is lifted there, to read too. */
@@ -145,6 +149,9 @@ html[data-frame="phone"] .u-h2 { font-size: 15px; }
 .u-row:where(a, button):hover { background: color-mix(in srgb, var(--_up) 60%, transparent); }
 .u-row[data-on="true"], .u-row[data-on="true"]:hover { background: var(--_surf); }
 .u-row:where(a, button, [role="button"], [role="option"], [tabindex]):focus-visible, .u-row[data-on="true"]:focus-visible { background: var(--_lit); }
+/* On it, whatever is written in the fault's ink (a word, a chip, a Page's own) takes the one that reads there: a list's
+   row, a table's and a long table's alike. */
+:is(.u-row, .u-table tbody tr, .u-vt-row):focus-visible { --u-fault: var(--_fault-lit); }
 .u-list > .u-row + .u-row { position: relative; }
 /* The hairline between a list's rows is inset to the words, never a box's edge, and stands aside for a row's tone. */
 .u-list > .u-row + .u-row::before { content: ""; position: absolute; top: 0; inset-inline: var(--_in); height: 1px; background: var(--_hair); pointer-events: none; }
