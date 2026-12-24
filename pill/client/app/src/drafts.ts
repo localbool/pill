@@ -383,6 +383,8 @@ interface Written extends DraftRecord {
   over?: string;
   /** When it was found in the store, or heard of, where `at` is 0: written by then. */
   seen?: number;
+  /** `seen` is when the tab that wrote it says it did, not when this one found it. */
+  dated?: boolean;
 }
 const markOf = (raw: string | null) => (raw === null ? "" : fingerprint(raw));
 
@@ -526,7 +528,10 @@ let wipedGen: number | null = null;
 let out = { gen: unread?.wipedGen ?? 0, at: unread?.wiped ?? 0 };
 function knowOut(at: number, gen: number): void {
   if (at > out.at) out = { gen, at };
+  // What is written here from now on is later, though the clock was set back.
+  memAt = Math.max(memAt, at);
 }
+knowOut(out.at, out.gen);
 
 /** Makes `value` what is held under `name`: in the store, or on this page alone where the store will not have it.
  *  `at`: when it was written, said too where there is no journal to say it. */
@@ -537,7 +542,8 @@ function putRight(name: string, value: string | null, at?: number): void {
   bump(name);
 }
 
-/** Puts the device's copy right where it is behind the journal or this page. */
+/** Puts the device's copy right where it is behind the journal or this page. What it journals goes at once: later, it could
+ *  follow every draft being thrown away in another tab, and bring one back. */
 async function reconcile(): Promise<void> {
   owedGen = Math.min(owedGen ?? Infinity, readGen());
   if (wipedGen !== null && readGen() < seenGen) astray = true;
@@ -568,7 +574,7 @@ async function reconcile(): Promise<void> {
     for (const name of early) {
       const r = known.get(name);
       if (!r || r.gen > got.gen) continue;
-      if (behind.has(name) || rawAny(name) === r.value) journal(record(name, r.value, ++memGen));
+      if (behind.has(name) || rawAny(name) === r.value) journal(record(name, r.value, ++memGen), true);
       else adopt(name, rawAny(name), ++memGen);
     }
   // Written by a page the journal was not read on, this one's before it or another tab: the journal was never told, and is
@@ -604,7 +610,7 @@ async function reconcile(): Promise<void> {
       // Told with when they were written, not now: words typed since, that the store had no room for, are later.
       const now = record(name, value, ++memGen, value === null ? [raw, theirs?.value] : [], (value === raw && wrote) || undefined);
       if (behind.has(name)) now.over = markOf(rawAny(name));
-      journal(now);
+      journal(now, true);
       early.delete(name);
     }
   // Every draft thrown away by another tab since the last look: what it left no word of is gone too, but for what was
@@ -645,10 +651,12 @@ async function reconcile(): Promise<void> {
     } else if (got && r?.at && r.gen > Math.max(theirs?.gen ?? 0, got.clearedAllGen) && (theirs || r.value !== null)) {
       // Written here and not in the journal, refused there or still on its way: told again, or the next start goes by the
       // one before it.
-      journal(r);
+      journal(r, true);
     }
     // Written after every draft was thrown away, by its number or, that counted on from an older copy, by when it was.
-    const outlives = !!got && !!r && r.value !== null && (r.gen > got.clearedAllGen || (got.clearedAllAt > 0 && r.at > got.clearedAllAt));
+    // When: as this page, the tab that wrote it or the journal says.
+    const when = Math.max(r?.at ?? 0, r?.dated ? r.seen! : 0, raw !== null && theirs?.value === raw ? theirs.at : 0);
+    const outlives = !!got && !!r && r.value !== null && (r.gen > got.clearedAllGen || (got.clearedAllAt > 0 && when > got.clearedAllAt));
     if (got && got.clearedAllGen > at && !outlives) {
       if (raw !== null || (cache.get(name) ?? null) !== null) putRight(name, null);
       if (r?.value !== null) record(name, null, got.clearedAllGen, [raw]);
@@ -658,11 +666,11 @@ async function reconcile(): Promise<void> {
         // There was room after all, and what the store held instead says nothing any more; or there is none, and it does.
         if (behind.has(name)) r.over = markOf(rawAny(name));
         else delete r.over;
-        journal(r);
+        journal(r, true);
       }
     } else {
       // Words removed, then written again, the journal never told: told now, or the next start would take them for removed.
-      if (got && ((r && isRemoved(r, raw)) || (found && raw !== r?.value))) journal(record(name, raw, ++memGen));
+      if (got && ((r && isRemoved(r, raw)) || (found && raw !== r?.value))) journal(record(name, raw, ++memGen), true);
       else if (!r || raw !== r.value) {
         // Written since by a tab whose journal may never be told: said to be as late as this copy, not when this page wrote
         // its own. Not now: in an older copy put back, the journal's later word stands. Another tab may say more: when it
@@ -693,8 +701,6 @@ async function reconcile(): Promise<void> {
 function hearOut(said: Unread | null): void {
   if (!said || said.wiped <= out.at) return;
   knowOut(said.wiped, said.wipedGen);
-  // What is written here from now on is later, though the clock was set back.
-  memAt = Math.max(memAt, said.wiped);
   if (unread) takeWiped(unread, said);
   for (const [name, r] of [...known]) {
     if (r.value === null || (r.at || r.seen || 0) > said.wiped || rawAny(name) !== null) continue;
@@ -717,7 +723,7 @@ function hearAt(at: number): void {
   memAt = Math.max(memAt, at);
   for (const name of undated) {
     const r = known.get(name);
-    if (r?.seen) r.seen = Math.min(r.seen, at);
+    if (r?.seen) [r.seen, r.dated] = [Math.min(r.seen, at), true];
     if (r && astray) early.add(name);
   }
 }
