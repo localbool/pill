@@ -2928,6 +2928,16 @@ async fn start(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u64>) ->
     // conversation into it (no double wrap, no raw tool calls, no unquoted
     // line from a contact). An older hub's thread keeps the engine's replay.
     node.engine.set_skip_history_replay(&row.chat, order.slot_id.is_some());
+    // The hub hears a turn ended as soon as the engine says so, a moment
+    // before the engine settles the chat out of that turn: a turn the hub
+    // starts on that end (a new message, never one the node noted before)
+    // waits for it first, so every look below at whether a turn runs (the
+    // slot a handoff leaves, a rotation, a sign-in's or skills' restart)
+    // sees the turn over, not a turn late. A turn the node still holds open
+    // is not waited for at all ([`settle_ended_turn`]).
+    if node.store().message(&row.thread, &order.message.id)?.is_none() {
+        settle_ended_turn(node, &held.chat, &mut stopped, false, Some(&held.thread), Some("a turn said ended still reads as running after its wait: the next turn starts beside it")).await;
+    }
     // Handed to another harness by the hub (`StartTurn::handoff`): checked
     // whole before anything of the harness it leaves is touched, so a
     // refusal leaves that slot exactly as it was and the hub keeps the
@@ -3423,15 +3433,17 @@ async fn start(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u64>) ->
     // fresh and is given the hub's history in place of a brief. Looked at
     // here to leave out the restarts below,
     // which the rotation does itself, as a fork's.
+    //
+    // The same turn asked for again while it runs (the hub sent it once
+    // more, on a reconnect): looked at before the engine's transcript is,
+    // which may take a while, so a turn that ends meanwhile is still known
+    // as this one. Never rotated for: its own turn had the brief, and a
+    // session rotated under it would be given nothing ([`ready_message`]
+    // finds the message given), the brief lost. A turn ended a moment ago
+    // was settled for above, for a new message only.
+    let running_again = known && node.engine.turn_running(&row.chat);
     let given_before = known && transcript_has(node, &row.chat, &message.id).await;
-    let asks_rotation = order.fresh_session && compacting.is_none() && order.fork.is_none() && handoff.is_none() && !given_before;
-    // The hub hears a turn ended as soon as the engine says so, a moment
-    // before the engine settles the chat out of its turn: a rotation (a
-    // member's clear) asked in that moment waits for it, or the turn would
-    // run on the old session and the clear come a turn late.
-    if asks_rotation {
-        settle_ended_turn(node, &row.chat, &mut stopped, false, Some("a rotation found a turn still running after its wait: it falls back to the old session")).await;
-    }
+    let asks_rotation = order.fresh_session && compacting.is_none() && order.fork.is_none() && handoff.is_none() && !given_before && !running_again;
     let rotating = asks_rotation && !(node.engine.holds_work(&row.chat) || node.engine.turn_running(&row.chat));
     // How its harness is signed in for this turn: its own account (with the
     // hub's grant written first), or through the gateway. Its files and the
@@ -3477,11 +3489,9 @@ async fn start(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u64>) ->
     // the session. Should its old token be refused meanwhile, the harness
     // fails that call at once and retires it.
     //
-    // The same turn asked for again while it runs (the hub sent it once
-    // more, on a reconnect): its process is never ended under it, and what
-    // it was started on stays noted as it is, so its end still says the
-    // grant it really ran on.
-    let running_again = known && node.engine.turn_running(&row.chat);
+    // The same turn asked for again while it runs (`running_again`, above):
+    // its process is never ended under it, and what it was started on stays
+    // noted as it is, so its end still says the grant it really ran on.
     if running_again {
         tracing::info!(thread = %row.thread, message = %message.id, "the turn asked for again is running: its process is left as it is");
     }
@@ -3512,7 +3522,7 @@ async fn start(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u64>) ->
             move || async move {
                 // A turn still running after the wait: the process kept as
                 // busy says so itself.
-                settle_ended_turn(node, chat, settling, dead_lease, None).await;
+                settle_ended_turn(node, chat, settling, dead_lease, None, None).await;
                 !settling.is_stopped()
             }
         },
@@ -3541,8 +3551,8 @@ async fn start(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u64>) ->
         }
         crate::grants::Stale::Busy(_) => {
             // A dead lease is kept only by a turn still running in it:
-            // `asks_rotation` tells one still running after the rotation's
-            // wait above from one the settle here ran out of time on.
+            // `asks_rotation` tells one a rotation found still running (not
+            // waited for here) from one the settle here ran out of time on.
             if dead_lease {
                 tracing::info!(thread = %row.thread, harness = %row.harness, dead_lease, asks_rotation, "the harness's process ran on a lease its Cloud Code proxy refuses for good but a turn still runs in it: kept, and looked at again at its next turn");
             } else {
@@ -3740,7 +3750,7 @@ async fn start(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u64>) ->
     // (and, on a harness that needs it, its tools) only if it did. One
     // whose harness took on live work meanwhile keeps the old session,
     // told nothing of a rotation, and the hub asks again on a later turn.
-    let rotated = order.fresh_session && compacting.is_none() && order.fork.is_none() && handoff.is_none() && !given_before && rotate_session(node, &row, &message.id, order.rotation_kind.unwrap_or_default()).await?;
+    let rotated = asks_rotation && rotate_session(node, &row, &message.id, order.rotation_kind.unwrap_or_default()).await?;
     if rotating && !rotated {
         tracing::warn!(thread = %row.thread, "a rotation looked possible but its harness took on live work: the turn runs on the old session, whose process was not started again for this turn's settings");
         // Its skills' restart was left to the rotation: owed to a later turn.
@@ -4614,43 +4624,78 @@ pub(crate) fn with_context(context: Option<&str>, text: &str) -> String {
 /// stopped, to be cleared up.
 const STOP_CLEARED: Duration = Duration::from_secs(10);
 
-/// The longest a rotation waits for the engine to settle a turn it already
-/// said ended ([`settle_ended_turn`]). A turn that truly runs on (one its
-/// harness began itself) is waited for no longer: the rotation falls back
-/// to the old session, as before, and the hub asks again.
+/// The longest the start of a turn waits for the engine to settle a turn it
+/// already said ended ([`settle_ended_turn`]). One still reading as running
+/// after it (a turn its harness began itself, not yet in what the node
+/// says) is waited for no longer: the turn starts beside it, as before (a
+/// rotation falls back to the old session, and the hub asks again).
 const TURN_SETTLE: Duration = Duration::from_secs(2);
 
 /// Waits, at most [`TURN_SETTLE`], for the engine to stop reading a turn as
 /// running, while [`settle_waits`] says so: while the chat holds no
 /// background work, or through it where `ignore_holds_work`. The engine
-/// publishes a turn's end (which the node tells the hub) before it
-/// settles the chat out of that turn, so a rotation the hub asks for on that
-/// end, or the turn run again at once, can arrive while the turn still
-/// reads as running. Woken by the engine's own state changes; a stop of
-/// this turn ends the wait. `ignore_holds_work`: waited for though the chat
-/// holds background work (a process on a dead lease, which that work no
-/// longer keeps). `timed_out` is logged should the turn run on (none: the
-/// caller says so itself).
-async fn settle_ended_turn(node: &Arc<Node>, chat: &str, stopped: &mut crate::staging::Stopped, ignore_holds_work: bool, timed_out: Option<&str>) {
-    let waits = || settle_waits(node.engine.turn_running(chat), ignore_holds_work, || node.engine.holds_work(chat));
+/// publishes a turn's end (which the node tells the hub, its merge noting
+/// the turn closed in the same write) before it settles the chat out of
+/// that turn, so a turn the hub starts on that end, or the turn run again
+/// at once, can arrive while the last still reads as running. Woken by the
+/// engine's own state changes; a stop of this turn ends the wait.
+/// `ignore_holds_work`: waited for though the chat holds background work (a
+/// process on a dead lease, which that work no longer keeps).
+/// `said_ended`: only that gap is waited out, never a turn the node still
+/// holds open for this thread ([`turn_said_open`]: one truly running).
+/// `timed_out` is logged should the turn run on (none: the caller says so
+/// itself).
+async fn settle_ended_turn(node: &Arc<Node>, chat: &str, stopped: &mut crate::staging::Stopped, ignore_holds_work: bool, said_ended: Option<&ThreadId>, timed_out: Option<&str>) {
+    let waits = || settle_waits(node.engine.turn_running(chat), ignore_holds_work, || node.engine.holds_work(chat)) && !said_ended.is_some_and(|thread| turn_said_open(node, thread));
     if !waits() {
         return;
     }
-    let mut changed = node.engine.watch_state(chat);
-    let until = tokio::time::Instant::now() + TURN_SETTLE;
-    while waits() && !stopped.is_stopped() {
+    if settle_while(waits, node.engine.watch_state(chat), stopped, TURN_SETTLE).await == Settle::Capped
+        && let Some(timed_out) = timed_out
+    {
+        tracing::info!(chat, "{timed_out}");
+    }
+}
+
+/// Whether the node says a turn of `thread` is open: as its merge was last
+/// written, with the pieces the hub was sent. Taken as open when it cannot
+/// be read, so nothing is waited for on a guess.
+fn turn_said_open(node: &Node, thread: &ThreadId) -> bool {
+    match node.store().thread(thread) {
+        Ok(Some(row)) => serde_json::from_str::<MergeState>(&row.merge).map_or(true, |state| state.turn_open),
+        _ => true,
+    }
+}
+
+/// What a [`settle_while`] came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Settle {
+    /// What it waited out is over.
+    Settled,
+    /// The turn it waited for was stopped.
+    Stopped,
+    /// Still not over when its time was up.
+    Capped,
+}
+
+/// Waits while `waits` holds, at most `cap`: read again as `changed` wakes,
+/// and at a short beat between. A stop ends the wait at once.
+async fn settle_while(mut waits: impl FnMut() -> bool, mut changed: tokio::sync::watch::Receiver<u64>, stopped: &mut crate::staging::Stopped, cap: Duration) -> Settle {
+    let until = tokio::time::Instant::now() + cap;
+    loop {
+        if stopped.is_stopped() {
+            return Settle::Stopped;
+        }
+        if !waits() {
+            return Settle::Settled;
+        }
         tokio::select! {
             // A closed watch (never, while the engine lives) still re-reads
             // at a short beat rather than spinning.
             res = changed.changed() => if res.is_err() { tokio::time::sleep(Duration::from_millis(50)).await },
             () = tokio::time::sleep(Duration::from_millis(100)) => {}
-            () = stopped.wait() => return,
-            () = tokio::time::sleep_until(until) => {
-                if let Some(timed_out) = timed_out {
-                    tracing::info!(chat, "{timed_out}");
-                }
-                return;
-            }
+            () = stopped.wait() => return Settle::Stopped,
+            () = tokio::time::sleep_until(until) => return Settle::Capped,
         }
     }
 }
@@ -4667,7 +4712,7 @@ fn settle_waits(turn_running: bool, ignore_holds_work: bool, holds_work: impl Fn
 /// a turn the engine already said ended ([`look_before_turn`]'s
 /// `only_turn_keeps`): a turn reads as running and no background work keeps
 /// it (none held, or its lease is dead, `dead_lease`). Never for the same
-/// turn asked for again, nor a rotation (which settled already).
+/// turn asked for again, nor a rotation (settled for as its turn started).
 fn only_turn_keeps(running_again: bool, asks_rotation: bool, dead_lease: bool, turn_running: bool, holds_work: impl FnOnce() -> bool) -> bool {
     !running_again && !asks_rotation && turn_running && (dead_lease || !holds_work())
 }
@@ -4676,7 +4721,8 @@ fn only_turn_keeps(running_again: bool, asks_rotation: bool, dead_lease: bool, t
 /// looked at once more after `settle` when the process is kept as busy and
 /// `only_turn_keeps` says the one thing keeping it is a turn the engine
 /// already said ended ([`settle_ended_turn`]): never for background work,
-/// the same turn asked for again, or a rotation (which settled already).
+/// the same turn asked for again, or a rotation (settled for as its turn
+/// started).
 /// `settle` says whether the turn is still to start (not stopped). Nothing
 /// is waited for when the look keeps the process or ends it at once.
 async fn look_before_turn<Settled>(mut look: impl FnMut() -> crate::grants::Stale, only_turn_keeps: impl FnOnce() -> bool, settle: impl FnOnce() -> Settled) -> crate::grants::Stale
@@ -6311,6 +6357,63 @@ mod tests {
         assert!(!only_turn_keeps(false, true, true, true, || true));
         assert!(only_turn_keeps(false, false, false, true, || false));
         assert!(!only_turn_keeps(false, false, false, true, || true));
+    }
+
+    /// A turn said ended that still reads as running is waited for at most
+    /// [`TURN_SETTLE`]: then the next turn starts beside it.
+    #[tokio::test(start_paused = true)]
+    async fn a_settle_gives_up_at_its_cap() {
+        let (_engine, changed) = tokio::sync::watch::channel(0u64);
+        let mut stopped = crate::staging::Stopped::never();
+        let began = tokio::time::Instant::now();
+        assert_eq!(settle_while(|| true, changed, &mut stopped, TURN_SETTLE).await, Settle::Capped);
+        let waited = began.elapsed();
+        assert!(waited >= TURN_SETTLE && waited < TURN_SETTLE + Duration::from_millis(200), "{waited:?}");
+    }
+
+    /// A stop of the turn that waits ends the wait at once, long before its
+    /// cap; one there before it began never waits at all.
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_ends_a_settle_at_once() {
+        let thread = ThreadId::parse("thr_01JD0000000000000000000091").unwrap();
+        let stops = crate::staging::Stops::default();
+        let (_engine, changed) = tokio::sync::watch::channel(0u64);
+        let mut stopped = stops.from_now(&thread);
+        let began = tokio::time::Instant::now();
+        let stopper = async {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            stops.stop(&thread);
+        };
+        let (settled, ()) = tokio::join!(settle_while(|| true, changed.clone(), &mut stopped, TURN_SETTLE), stopper);
+        assert_eq!(settled, Settle::Stopped);
+        assert!(began.elapsed() < Duration::from_millis(200), "{:?}", began.elapsed());
+
+        let again = tokio::time::Instant::now();
+        assert_eq!(settle_while(|| true, changed, &mut stopped, TURN_SETTLE).await, Settle::Stopped);
+        assert_eq!(again.elapsed(), Duration::ZERO, "stopped already: no wait");
+    }
+
+    /// The engine settling the chat out of its turn ends the wait as it
+    /// says so (its state watch), not at the next beat; nothing to settle,
+    /// nothing waited.
+    #[tokio::test(start_paused = true)]
+    async fn a_settle_ends_as_the_engine_settles() {
+        let running = std::sync::atomic::AtomicBool::new(true);
+        let (engine, changed) = tokio::sync::watch::channel(0u64);
+        let mut stopped = crate::staging::Stopped::never();
+        let began = tokio::time::Instant::now();
+        let settles = async {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+            running.store(false, std::sync::atomic::Ordering::SeqCst);
+            engine.send_modify(|rev| *rev += 1);
+        };
+        let (settled, ()) = tokio::join!(settle_while(|| running.load(std::sync::atomic::Ordering::SeqCst), changed.clone(), &mut stopped, TURN_SETTLE), settles);
+        assert_eq!(settled, Settle::Settled);
+        assert_eq!(began.elapsed(), Duration::from_millis(15), "woken by the engine, not a beat later");
+
+        let again = tokio::time::Instant::now();
+        assert_eq!(settle_while(|| false, changed, &mut stopped, TURN_SETTLE).await, Settle::Settled);
+        assert_eq!(again.elapsed(), Duration::ZERO);
     }
 
     /// `settle_ended_turn` waits only while a turn reads as running: through

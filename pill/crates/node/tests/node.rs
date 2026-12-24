@@ -4336,6 +4336,132 @@ async fn a_busy_harness_keeps_its_session_and_is_told_no_brief() {
     node.stop();
 }
 
+/// A rotation asked while a turn the node said began still runs (a frame
+/// that raced it): the turn is never waited out, nor held to the settle's
+/// cap, which is only for a turn the node already said ended. The node
+/// decides at once not to rotate, tells no brief and writes no divider,
+/// and says it did not rotate, so the hub keeps the rotation pending.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rotation_asked_while_a_turn_runs_is_answered_without_waiting_it_out() {
+    let scratch = Scratch::new("rotate-while-running");
+    let log = scratch.dir.join("prompts.jsonl");
+    let hub = Hub::start().await;
+    // Each turn a few seconds long at the least.
+    let mut node = NodeProcess::start(&scratch.dir, &hub.address(), free_port(), &[("ZERON_MOCK_PROMPT_LOG", log.to_str().unwrap()), ("ZERON_MOCK_DELAY_MS", "700"), ("ZERON_MOCK_REPEAT", "2")]);
+    hub.hellos(1, SOON).await;
+    let thread = hub.create("A long turn", STAND_IN).await;
+    hub.start_turn(&thread, "A long question").await;
+    hub.wait("the long turn, begun", SOON, |seen| (turn_starts(seen.list(&thread)) == 1).then_some(())).await;
+    assert!(hub.seen(|seen| seen.ended(&thread).is_empty()), "still running");
+
+    let brief = "Continuity brief: session #1 -> #2.";
+    let (id, mut frame) = hub.turn_frame(&thread, "Anything new?", None);
+    if let HubFrame::StartTurn(turn) = &mut frame {
+        turn.fresh_session = true;
+        turn.rotation_brief = Some(brief.into());
+    }
+    let message = match &frame {
+        HubFrame::StartTurn(turn) => turn.message.id.clone(),
+        _ => unreachable!(),
+    };
+    // When the node decides not to rotate is what is timed: its answer
+    // comes only once the message is given, behind the running turn.
+    let refused = "a session rotation was asked while the harness holds live work";
+    let asked = Instant::now();
+    assert!(hub.send(&frame), "no node is connected");
+    while !node.log().contains(refused) {
+        assert!(asked.elapsed() < SOON, "the rotation is never looked at");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let took = asked.elapsed();
+    assert!(took < Duration::from_secs(2), "not waited out, nor held to the settle's cap: {took:?}");
+    let applied = hub.wait("the rotation's answer", SOON, |seen| seen.applied.get(&id).cloned()).await;
+    assert!(applied.ok, "{:?}", applied.error);
+    assert!(!applied.rotated, "a running turn is never rotated under");
+    // Told no brief: the message as noted while its turn waits carries none.
+    let db = rusqlite::Connection::open_with_flags(node.data.join("node.sqlite3"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let prompt: String = db.query_row("SELECT prompt FROM messages WHERE id = ?1", [&message], |row| row.get(0)).unwrap();
+    assert!(prompt.ends_with("Anything new?") && !prompt.contains(brief), "{prompt}");
+    drop(db);
+
+    hub.turns_ended(&thread, 2, SOON).await;
+    let runs = runs_logged(&log);
+    assert!(runs.iter().all(|run| !run["prompt"].as_str().unwrap_or_default().contains(brief)), "{runs:?}");
+    hub.seen(|seen| {
+        let dividers = seen.list(&thread).iter().filter(|piece| matches!(&piece.entry, Some(EntryBody::Note { text, .. }) if text.starts_with("New session:"))).count();
+        assert_eq!(dividers, 0, "no divider");
+        assert!(seen.faults.is_empty(), "{:?}", seen.faults);
+    });
+    node.stop();
+}
+
+/// The frame of a rotated turn sent again under a new id while that turn
+/// still runs (a hub that looked again after a reconnect): its turn is
+/// never waited out, and nothing rotates again under it. The turn runs
+/// once, on the fresh session, told the brief; one divider; and the next
+/// turn goes on in that session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rotated_turn_asked_again_while_it_runs_keeps_its_brief() {
+    let scratch = Scratch::new("rotate-asked-again");
+    let log = scratch.dir.join("prompts.jsonl");
+    let hub = Hub::start().await;
+    let mut node = NodeProcess::start(&scratch.dir, &hub.address(), free_port(), &[("ZERON_MOCK_PROMPT_LOG", log.to_str().unwrap()), ("ZERON_MOCK_DELAY_MS", "700")]);
+    hub.hellos(1, SOON).await;
+    let thread = hub.create("A channel thread", STAND_IN).await;
+    hub.start_turn(&thread, "First question").await;
+    hub.turns_ended(&thread, 1, SOON).await;
+
+    let brief = "Continuity brief: session #1 -> #2. Handoff: invoice export done.";
+    let rotation = |text: &str| {
+        let (id, mut frame) = hub.turn_frame(&thread, text, None);
+        if let HubFrame::StartTurn(turn) = &mut frame {
+            turn.fresh_session = true;
+            turn.rotation_brief = Some(brief.into());
+        }
+        (id, frame)
+    };
+    let (id, frame) = rotation("Second question");
+    let applied = hub.order(&id, &frame).await;
+    assert!(applied.ok && applied.rotated, "{applied:?}");
+    hub.wait("the rotated turn, begun", SOON, |seen| (turn_starts(seen.list(&thread)) == 2).then_some(())).await;
+    assert_eq!(hub.seen(|seen| seen.ended(&thread).len()), 1, "still running");
+
+    // The same message, in a frame of its own.
+    let (again_id, mut again) = rotation("Second question");
+    if let (HubFrame::StartTurn(turn), HubFrame::StartTurn(first)) = (&mut again, &frame) {
+        turn.message.id = first.message.id.clone();
+    }
+    let asked = Instant::now();
+    let answered = hub.order(&again_id, &again).await;
+    let took = asked.elapsed();
+    assert!(answered.ok, "{:?}", answered.error);
+    assert!(!answered.rotated, "nothing rotated again: {answered:?}");
+    assert!(took < Duration::from_secs(2), "its own turn is not waited out: {took:?}");
+
+    hub.turns_ended(&thread, 2, SOON).await;
+    let runs = runs_logged(&log);
+    assert_eq!(runs.len(), 2, "the rotated turn ran once: {runs:?}");
+    assert!(runs[1]["resume"].is_null(), "on the fresh session: {runs:?}");
+    assert!(runs[1]["prompt"].as_str().unwrap().contains(brief), "told the brief: {runs:?}");
+    let divider = |list: &[pill_proto::wire::EntryFrame]| -> usize {
+        list.iter().filter(|piece| matches!(&piece.entry, Some(EntryBody::Note { text, .. }) if text.starts_with("New session:"))).count()
+    };
+    hub.wait("the rotation's divider", SOON, |seen| (divider(seen.list(&thread)) == 1).then_some(())).await;
+
+    // The next turn resumes the rotated session, told no brief.
+    hub.start_turn(&thread, "Third question").await;
+    hub.turns_ended(&thread, 3, SOON).await;
+    let runs = runs_logged(&log);
+    assert_eq!(runs.len(), 3, "{runs:?}");
+    assert!(runs[2]["resume"].is_string(), "the next turn resumes the rotated session: {runs:?}");
+    assert!(!runs[2]["prompt"].as_str().unwrap().contains(brief));
+    hub.seen(|seen| {
+        assert_eq!(divider(seen.list(&thread)), 1, "one divider");
+        assert!(seen.faults.is_empty(), "{:?}", seen.faults);
+    });
+    node.stop();
+}
+
 /// Make a thread whose role only reads (`reads_only` on its making), asking
 /// `ask_before` first.
 async fn reader(hub: &Hub, title: &str, ask_before: AskBefore) -> pill_proto::ThreadId {
