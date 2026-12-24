@@ -4,12 +4,17 @@
 //   CHROME=… node test/onboarding-flow-shots.mjs <folder> [device[:theme]…]
 //
 // The app must be a review build (`VITE_PILL_REVIEW=on npm run build`): the capsules are drawn in software here (`?film`),
-// and a sign-in and a phone are its samples.
+// and a sign-in and a phone are its samples. FLOW_DIST: that build, where it is not `dist/`.
+//
+// SHOT_ADDED=1: three moments alone. The first screen's field, come to with Tab; a harness on a leased account with
+// pill-router connected, its other ways in under it; and pill.link's switch, on.
 
 import { mkdirSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import { openApp } from "./browser.mjs";
 import { cmd, rows } from "./deliverables-seed.mjs";
+import { LAYER, leasedAntigravity } from "./account-layer.mjs";
 
 const out = resolve(process.argv[2] ?? "shots/onboarding-flow");
 const only = process.argv.slice(3);
@@ -28,7 +33,7 @@ export const DEVICES = {
 /** The page open on the guide, its clock in our hands. */
 export async function studio(device, { scale } = {}) {
   const d = { ...DEVICES[device], ...(scale ? { scale } : {}) };
-  const app = await openApp({ bare: true, width: d.width, height: d.height, hover: !d.finger, scale: d.scale, webgl: true, quiet: true });
+  const app = await openApp({ bare: true, width: d.width, height: d.height, hover: !d.finger, scale: d.scale, webgl: true, quiet: true, dist: process.env.FLOW_DIST ?? "" });
   // as Pill is first opened: nothing added
   for (const h of rows(app.hub, "harness").filter((x) => x.state !== "available")) cmd(app.hub, "harness.remove", { harness: h.name });
   if (d.finger) {
@@ -52,6 +57,68 @@ export async function studio(device, { scale } = {}) {
   return { app, d, device, load, picture, pass };
 }
 
+/** A pill-router that answers as one with Antigravity's grant broker does (`/v1/capabilities`). */
+const routed = () =>
+  new Promise((done) => {
+    const caps = { service: "pill-router", version: "0.2.0", auth: { data_plane_protected: false }, grant_brokers: { antigravity: { available: true } }, models: [] };
+    const server = createServer((req, res) => {
+      const known = req.url === "/v1/capabilities";
+      res.writeHead(known ? 200 : 404, { "content-type": "application/json" }).end(known ? JSON.stringify(caps) : "{}");
+    });
+    server.listen(0, "127.0.0.1", () => done({ url: `http://127.0.0.1:${server.address().port}`, close: () => server.close() }));
+  });
+/** The screen at its end, where nothing is left under its own button; `parts` are what the picture is of, all in sight. */
+async function toEnd(app, parts) {
+  await app.run(`(document.querySelectorAll('.ofl-main, .ofl-pane').forEach((e) => e.scrollTo({ top: e.scrollHeight })), true)`);
+  await wait(300);
+  const hid = await app.run(`(() => { const all = ${parts}; return all.length ? all.filter((e) => { const r = e.getBoundingClientRect(); return !e.contains(document.elementFromPoint(r.left + r.width / 2, r.bottom - 2)); }).map((e) => e.outerHTML.slice(0, 120)) : ['none there']; })()`);
+  if (hid.length) throw new Error(`not in sight: ${hid.join(", ")}`);
+}
+/** The three moments of SHOT_ADDED=1. */
+async function added({ app, load, pass, picture }, theme, at) {
+  await load(theme);
+  await pass(4200);
+  const field = `document.querySelector('.ofl-cp input')`;
+  for (let i = 0; i < 12 && !(await app.run(`document.activeElement === ${field}`)); i++)
+    for (const type of ["rawKeyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+  if (!(await app.run(`${field}.matches(':focus-visible') && document.documentElement.dataset.kbd === '1'`))) throw new Error("Tab never came to the field");
+  await wait(300);
+  await pass(300);
+  await picture(`added-focus-${at}`);
+  // out of the guide: what it watches is watched afresh once the leased account is stood in (account-layer.mjs)
+  await app.run(`(document.querySelector('.ofl-later').click(), true)`);
+  await app.until(`!document.querySelector('.onb')`, 10_000);
+  const router = await routed();
+  try {
+    cmd(app.hub, "harness.add", { name: "antigravity", version: "latest" });
+    if (!(await app.run(`__pill.the().send('pill_router.connect', { url: ${JSON.stringify(router.url)} }).answer.then((a) => a.ok !== false)`))) throw new Error("pill-router was not connected");
+    await app.run(LAYER);
+    await app.run(`(window.__shot.account('antigravity-broker', ${JSON.stringify(leasedAntigravity)}), window.__shot.auth.antigravity = { mode: 'account', account: 'antigravity-broker' }, window.__shot.tell())`);
+    await app.run(`__film.openOnboarding('harnesses')`);
+    const row = `document.querySelector('.ofl .onb-hr[data-harness="antigravity"]')`;
+    await app.until(`!!${row}`, 15_000);
+    await pass(2600);
+    await app.run(`(${row}.classList.contains('open') || ${row}.querySelector('.onb-hb').click(), true)`);
+    await app.until(`(() => { const b = [...${row}.querySelectorAll('.onb-hx button')].map((x) => x.textContent.trim()); return !!${row}.querySelector('.acx-acct [role=switch]') && b.includes('Use an API key') && b.includes('Use pill-router'); })()`, 15_000);
+    await pass(900);
+    await toEnd(app, `[...${row}.querySelectorAll('.onb-way')]`);
+    await picture(`added-leased-${at}`);
+  } finally {
+    await app.run(`__pill.the().send('pill_router.disconnect', {}).answer.then(() => true)`).catch(() => {});
+    router.close();
+  }
+  cmd(app.hub, "harness.remove", { harness: "antigravity" });
+  await app.run(`(__film.openOnboarding('devices'), __film.sampleRelay(true), true)`);
+  await app.until(`!!document.querySelector('.ofl .ofl-more .onb-lk')`, 15_000);
+  await pass(2600);
+  await app.run(`(document.querySelector('.ofl .ofl-more .onb-lk').click(), true)`);
+  await app.until(`document.querySelector('.ofl .onb-relay .u-switch')?.getAttribute('aria-checked') === 'true'`, 15_000);
+  await pass(900);
+  await toEnd(app, `[document.querySelector('.ofl .onb-relay .u-switch')]`);
+  await picture(`added-switch-${at}`);
+  await app.run(`(__film.sampleRelay(false), true)`);
+}
+
 /** Only looked at: the three that are signed off are the first. */
 if (process.argv[1]?.endsWith("onboarding-flow-shots.mjs")) {
   for (const device of Object.keys(DEVICES)) {
@@ -64,6 +131,11 @@ if (process.argv[1]?.endsWith("onboarding-flow-shots.mjs")) {
         const at = `${device}-${theme}`;
         const to = async (step) => (await app.run(`__film.openOnboarding('${step}')`), await wait(250), await pass(2600), await wait(150));
         await app.run(`localStorage.clear()`).catch(() => {});
+        if (process.env.SHOT_ADDED) {
+          await added(s, theme, at);
+          console.log(`shots ${at}`);
+          continue;
+        }
         await s.load(theme);
         await pass(4200);
         await picture(`1-welcome-${at}`);
@@ -132,6 +204,7 @@ if (process.argv[1]?.endsWith("onboarding-flow-shots.mjs")) {
       }
     } catch (e) {
       console.error(`FAIL ${device}: ${e?.stack ?? e}`);
+      process.exitCode = 1;
       await picture(`FAIL-${device}`).catch(() => {});
     } finally {
       await app.close();

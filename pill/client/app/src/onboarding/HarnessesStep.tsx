@@ -122,8 +122,9 @@ export function HarnessAuth(props: {
   let unfollow = () => {};
   onCleanup(() => unfollow());
   const follow = (e: MouseEvent & { currentTarget: HTMLElement }) => {
-    if (!props.direct || e.detail !== 0) return;
+    // whatever is pressed next, and by what, the one before is over
     unfollow();
+    if (!props.direct || e.detail !== 0) return;
     const root = e.currentTarget;
     // what the keyboard is on: the button pressed, or the field Enter was pressed in
     const from = document.activeElement;

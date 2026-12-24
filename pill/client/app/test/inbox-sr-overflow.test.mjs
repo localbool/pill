@@ -147,6 +147,7 @@ const EXEMPT = new Map([
   ["design/settings2.css :: .us-page .ppg .ppw", "a settings table's words at a width"],
   ["design/settle-touch.css :: .bd .app .col li.trw:not([data-sw])>.ra.ra.ra.ra,.bd .app li.swr:not([data-sw])>.ra.ra.ra", "a row's actions kept for its swipe and a screen reader"],
   ["design/thread-tools.css :: .th .hdt>.hdt-c", "the thread header's title words"],
+  ["onboarding/flow/flow.css :: .ofl .acx-one>.acx-said:empty", "an empty status line, kept for what it says next"],
 ]);
 
 test("every screen-reader utility, found by its shape, is held at its placing box's start edge", () => {

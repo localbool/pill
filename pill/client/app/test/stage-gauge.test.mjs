@@ -9,13 +9,18 @@ import { load } from "./ts.mjs";
 globalThis.document ??= { createElement: () => ({}) };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** A stage module of its own, on a chip that takes `per(n)` ms for a million looks at its nth picture. */
-async function on(per) {
+/** A stage module of its own, on a chip that takes `per(n)` ms for a million looks at its nth picture, the first of them
+ *  `lag` ms more to get going, and its drawing holding the page up for `held` ms. */
+async function on(per, lag = 0, held = 0) {
   const chip = (globalThis.__chip = { drawn: 0, slow: 0, looks: 0 });
-  chip.draw = (cv, _scene, _look, spp) => ((chip.looks = (cv.width * cv.height * spp) / 1e6), true);
+  chip.draw = (cv, _scene, _look, spp) => {
+    chip.looks = (cv.width * cv.height * spp) / 1e6;
+    for (const end = performance.now() + (chip.drawn ? 0 : held); performance.now() < end; );
+    return true;
+  };
   chip.drained = async () => {
     // (the engine waits 400 ms for one at the most)
-    const ms = Math.min(400, 1 + chip.looks * per(chip.drawn++));
+    const ms = Math.min(400, 1 + (chip.drawn ? 0 : lag) + chip.looks * per(chip.drawn++));
     await sleep(ms);
     return ms;
   };
@@ -28,8 +33,9 @@ async function on(per) {
 /** The pictures one measuring takes: one for the chip to make ready, three small, two large. */
 const ONCE = 6;
 
-for (const per of [200, 400, 2000]) test(`a device that takes ${per} ms for a million looks is shown pictures, though it is a large stage that asks first`, async () => {
-  const { gauge, prepare, chip } = await on(() => per);
+// (6000: every small one is slow, and no large one is drawn; 260: the first is slow to get going)
+for (const [per, lag] of [[200, 0], [400, 0], [2000, 0], [6000, 0], [200, 260]]) test(`a device that takes ${per} ms for a million looks${lag ? `, its first picture ${lag} ms more,` : ""} is shown pictures, though it is a large stage that asks first`, async () => {
+  const { gauge, prepare, chip } = await on(() => per, lag);
   const from = performance.now();
   let doubted = 0;
   await gauge(() => true, () => (doubted ||= performance.now() - from));
@@ -40,6 +46,27 @@ for (const per of [200, 400, 2000]) test(`a device that takes ${per} ms for a mi
   prepare();
   await sleep(50);
   assert.deepEqual([chip.drawn, chip.slow], [drawn, 1], "known: not measured again");
+});
+
+test("the first drawing holds the page up past when it would start: who waits is told before its timer has its turn", async () => {
+  const { gauge, chip } = await on(() => 6000, 0, 400);
+  let began = false;
+  const go = setTimeout(() => (began = true), 300);
+  await gauge(() => !began, () => clearTimeout(go));
+  assert.deepEqual([began, chip.slow], [false, 1]);
+});
+
+test("in doubt since the page was idle: a stage about to open waits for the second look, and is shown pictures", async () => {
+  const { gauge, prepare, chip } = await on(() => 200);
+  prepare();
+  for (let i = 0; i < 100 && chip.drawn < ONCE; i++) await sleep(20);
+  await sleep(150);
+  assert.deepEqual([chip.drawn, chip.slow], [ONCE, 0], "looked at once");
+  let told = 0;
+  const asked = gauge(() => true, () => told++);
+  assert.ok(told, "who waits is told at once");
+  await asked;
+  assert.deepEqual([chip.drawn, chip.slow], [2 * ONCE, 1]);
 });
 
 test("a fast one is measured once, holds nothing up, and is drawn on", async () => {

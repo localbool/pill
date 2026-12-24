@@ -8,12 +8,12 @@ import { cmd, rows } from "./deliverables-seed.mjs";
 import { LAYER, leasedAntigravity } from "./account-layer.mjs";
 
 const J = JSON.stringify;
-/** The app on a hub that offers exactly these parts, nothing added and no account. */
-async function open(features, more = {}) {
+/** The app on a hub that offers exactly these parts, nothing added and no account; stopped with the test (`t`). */
+async function open(t, features, more = {}) {
   const had = process.env.PILL_DEMO_HUB_ENV;
   process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: features });
   try {
-    const app = await openApp({ bare: true, webgl: false, dist: process.env.FLOW_DIST ?? "", ...more });
+    const app = await openApp({ bare: true, webgl: false, dist: process.env.FLOW_DIST ?? "", signal: t.signal, ...more });
     for (const a of rows(app.hub, "account")) cmd(app.hub, "account.remove", { account: a.name });
     for (const h of rows(app.hub, "harness").filter((x) => x.state !== "available")) cmd(app.hub, "harness.remove", { harness: h.name });
     return app;
@@ -40,8 +40,8 @@ const hubSays = async (what, look) => {
   assert.fail(`the hub never had it: ${what}`);
 };
 
-test("a hub that does not offer it: the guide is as it was", async () => {
-  const app = await open("none,capsules");
+test("a hub that does not offer it: the guide is as it was", async (t) => {
+  const app = await open(t, "none,capsules");
   try {
     await app.run(`__pill.onboarding.open('welcome')`);
     await app.until(`document.querySelector('.onb #onb-h')?.textContent.trim() === 'Welcome to Pill'`, 20_000);
@@ -51,8 +51,8 @@ test("a hub that does not offer it: the guide is as it was", async () => {
   }
 });
 
-test("offered: told, named, connected later, pill.link on, and into Pill; each at the hub", async () => {
-  const app = await open(NEW, { listen: true });
+test("offered: told, named, connected later, pill.link on, and into Pill; each at the hub", async (t) => {
+  const app = await open(t, NEW, { listen: true });
   try {
     await app.run(`__pill.onboarding.open('welcome')`);
     await at(app, "welcome");
@@ -130,8 +130,8 @@ test("offered: told, named, connected later, pill.link on, and into Pill; each a
   }
 });
 
-test("where nothing can be drawn: the same capsules, flat, in the same places, with what was told on them", async () => {
-  const app = await open(NEW);
+test("where nothing can be drawn: the same capsules, flat, in the same places, with what was told on them", async (t) => {
+  const app = await open(t, NEW);
   try {
     await app.run(`__pill.onboarding.open('welcome')`);
     await app.until(`document.querySelectorAll('.ofl-flat').length === 10`, 20_000);
@@ -146,8 +146,8 @@ test("where nothing can be drawn: the same capsules, flat, in the same places, w
 
 // (`keys`: what is left of the page over them, as an iPhone's and an iPad's leave it)
 for (const [name, width, height, keys] of [["a phone's", 390, 844, 400], ["an iPad's, on its side,", 1194, 834, 414], ["a small iPad's, on its side,", 1024, 768, 348]])
-test(`${name} keyboard up: the field typed in is on screen, with nothing over it`, async () => {
-  const app = await open(NEW, { width, height });
+test(`${name} keyboard up: the field typed in is on screen, with nothing over it`, async (t) => {
+  const app = await open(t, NEW, { width, height });
   try {
     await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
     for (const [step, field] of [["welcome", ".ofl-cp input"], ["assistant", "#onb-name"]]) {
@@ -189,8 +189,8 @@ const opened = async (app, id) => {
   await app.until(`!!${rowOf(id)}.querySelector('.onb-real')`, 10_000);
 };
 
-test("signed in by the keyboard: the focus stays on the button while it starts, goes on to the sign-in's page, and comes back", async () => {
-  const app = await open(NEW);
+test("signed in by the keyboard: the focus stays on the button while it starts, goes on to the sign-in's page, and comes back", async (t) => {
+  const app = await open(t, NEW);
   try {
     add(app, "claude-code");
     await app.run(`__pill.onboarding.open('harnesses')`);
@@ -216,8 +216,38 @@ test("signed in by the keyboard: the focus stays on the button while it starts, 
   }
 });
 
-test("a leased account: its row and switch, and the other ways in are under it", async () => {
-  const app = await open(NEW);
+test("a press by the pointer after one by a key: nothing takes the focus into a field", async (t) => {
+  const app = await open(t, NEW);
+  /** Pressed as a mouse does it, where it stands on the screen. */
+  const byPointer = async (words) => {
+    const { x, y } = await app.run(`(() => { const b = ${button(words)}; b.scrollIntoView({ block: 'center' }); const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+    for (const type of ["mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+  };
+  try {
+    add(app, "claude-code");
+    await app.run(`__pill.onboarding.open('harnesses')`);
+    await at(app, "harnesses");
+    await opened(app, "claude-code");
+    await app.until(`!!${button("Use an API key")}`, 10_000);
+    // by a key: on into what it opened, and still looking out for what may replace it
+    await byKey(app, "Use an API key");
+    await app.until(`!!document.activeElement?.closest('.ofl .onb-hr.open .acx-add')`, 5_000);
+    // by the pointer: that is over, on the way out and on the way in again
+    await byPointer("Cancel");
+    await app.until(`!!document.querySelector('.ofl .onb-hr.open .acx-one')`, 10_000);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(await app.run(`!!document.activeElement?.closest('.ofl .onb-hr.open .onb-real')`), false, "Cancel by the pointer");
+    await byPointer("Use an API key");
+    await app.until(`document.querySelectorAll('.ofl .onb-hr.open .acx-preset').length > 1`, 10_000);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(await app.run(`!!document.activeElement?.closest('.ofl .onb-hr.open .acx-add')`), false, "in again by the pointer");
+  } finally {
+    await app.close();
+  }
+});
+
+test("a leased account: its row and switch, and the other ways in are under it", async (t) => {
+  const app = await open(t, NEW);
   try {
     add(app, "antigravity");
     await app.run(LAYER);
@@ -238,8 +268,8 @@ test("a leased account: its row and switch, and the other ways in are under it",
   }
 });
 
-test("Codex Security signs in with ChatGPT, as Codex does", async () => {
-  const app = await open(NEW);
+test("Codex Security signs in with ChatGPT, as Codex does", async (t) => {
+  const app = await open(t, NEW);
   try {
     add(app, "codex-security");
     await app.run(`__pill.onboarding.open('harnesses')`);
@@ -251,8 +281,8 @@ test("Codex Security signs in with ChatGPT, as Codex does", async () => {
   }
 });
 
-test("one added from under More stays there, though its row is in before the hub's own answer", async () => {
-  const app = await open(NEW);
+test("one added from under More stays there, though its row is in before the hub's own answer", async (t) => {
+  const app = await open(t, NEW);
   try {
     await app.run(`__pill.onboarding.open('harnesses')`);
     await at(app, "harnesses");
@@ -271,8 +301,8 @@ test("one added from under More stays there, though its row is in before the hub
   }
 });
 
-test("the first screen shows itself once, and never over what the member types", async () => {
-  const app = await open(NEW);
+test("the first screen shows itself once, and never over what the member types", async (t) => {
+  const app = await open(t, NEW);
   try {
     // typed as soon as there is a field, before the first line would be
     const typed = await app.run(`(async () => {
@@ -290,8 +320,27 @@ test("the first screen shows itself once, and never over what the member types",
   }
 });
 
-test("the phone's button, pressed again as it comes to say Skip, skips nothing; a moment later it does", async () => {
-  const app = await open(NEW);
+test("typed and taken out again before the first line is told: the first line on every one of them, never blank ones", async (t) => {
+  const app = await open(t, NEW);
+  try {
+    const typed = await app.run(`(async () => {
+      __pill.onboarding.open('welcome');
+      const say = (e, words) => ((e.value = words), e.dispatchEvent(new InputEvent('input', { bubbles: true })));
+      for (let e; ; await new Promise(requestAnimationFrame)) if ((e = document.querySelector('.ofl-cp input'))) return (e.focus(), say(e, 'M'), await new Promise(requestAnimationFrame), say(e, ''), true);
+    })()`);
+    assert.equal(typed, true);
+    await app.until(`document.querySelectorAll('.ofl-flat').length === 10`, 20_000);
+    await new Promise((r) => setTimeout(r, 2500));
+    // (the second one, of the phone's step, is not seen here)
+    const said = await app.run(`[...document.querySelectorAll('.ofl-flat')].filter((x) => getComputedStyle(x).opacity !== '0').map((x) => x.textContent.trim())`);
+    assert.deepEqual(said, Array(9).fill("We ship Fridays"));
+  } finally {
+    await app.close();
+  }
+});
+
+test("the phone's button, pressed again as it comes to say Skip, skips nothing; a moment later it does", async (t) => {
+  const app = await open(t, NEW);
   try {
     await app.run(`__pill.onboarding.open('devices')`);
     await at(app, "devices");
@@ -317,8 +366,8 @@ test("the phone's button, pressed again as it comes to say Skip, skips nothing; 
   }
 });
 
-test("a field the keyboard came to is a step up in tone, and as it was without it", async () => {
-  const app = await open(NEW);
+test("a field the keyboard came to is a step up in tone, and as it was without it", async (t) => {
+  const app = await open(t, NEW);
   try {
     for (const [step, box] of [["welcome", ".ofl-cp"], ["assistant", ".ofl-name"]]) {
       await app.run(`__pill.onboarding.open(${J(step)})`);
@@ -330,9 +379,25 @@ test("a field the keyboard came to is a step up in tone, and as it was without i
         assert.equal(await app.run(`document.activeElement === document.querySelector('.ofl ${box} > input[type=text]')`), true, `${step}: the field has the focus`);
         return app.run(`getComputedStyle(document.querySelector('.ofl ${box}')).backgroundColor`);
       };
+      // the first screen's hint is read on it, in either theme
+      const hint = () => app.run(`(() => {
+        const cv = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+        const lum = (c) => { cv.fillStyle = c; cv.fillRect(0, 0, 1, 1); return [...cv.getImageData(0, 0, 1, 1).data].slice(0, 3).map((x) => (x /= 255) <= .04045 ? x / 12.92 : ((x + .055) / 1.055) ** 2.4).reduce((n, x, i) => n + x * [.2126, .7152, .0722][i], 0); };
+        const field = document.querySelector('.ofl ${box}');
+        const [a, b] = [lum(getComputedStyle(field.querySelector('input'), '::placeholder').color), lum(getComputedStyle(field).backgroundColor)].sort((x, y) => y - x);
+        return (a + .05) / (b + .05);
+      })()`);
       const rest = await app.run(`getComputedStyle(document.querySelector('.ofl ${box}')).backgroundColor`);
       assert.equal(await ground(false), rest, `${step}: by a pointer`);
       assert.notEqual(await ground(true), rest, `${step}: by the keyboard`);
+      if (step === "welcome")
+        for (const theme of ["paper", "ink"]) {
+          if ((await app.run(`document.querySelector('.scr').dataset.mode`)) !== theme) await press(app, `Switch to ${theme === "paper" ? "light" : "dark"} theme`);
+          await app.until(`document.querySelector('.scr').dataset.mode === ${J(theme)}`);
+          await ground(true);
+          const seen = await hint();
+          assert.ok(seen >= 4.5, `the hint in ${theme}: ${seen.toFixed(2)}`);
+        }
       await app.run(`(delete document.documentElement.dataset.kbd, true)`);
     }
   } finally {
@@ -340,23 +405,23 @@ test("a field the keyboard came to is a step up in tone, and as it was without i
   }
 });
 
-// Software WebGL is WebGL here, and each picture takes `ms` of the page's time to be ready.
+// Software WebGL is WebGL here, and each picture is ready `ms` after it is first asked for: the page has its turns
+// meanwhile, as beside a real chip, so its own timers (Backdrop.tsx `GAUGE_MS`) run against it.
 const CHIP = (ms) => `(() => {
   for (const C of [HTMLCanvasElement, OffscreenCanvas]) {
     const own = C.prototype.getContext;
     C.prototype.getContext = function (kind, asked) { return own.call(this, kind, kind === 'webgl2' ? { ...asked, failIfMajorPerformanceCaveat: false } : asked); };
   }
-  const P = WebGL2RenderingContext.prototype, own = P.getSyncParameter;
+  const P = WebGL2RenderingContext.prototype, own = P.getSyncParameter, since = new WeakMap();
   P.getSyncParameter = function (sync, what) {
     if (what !== this.SYNC_STATUS) return own.call(this, sync, what);
-    const end = performance.now() + ${ms};
-    while (performance.now() < end);
-    return this.SIGNALED;
+    if (!since.has(sync)) since.set(sync, performance.now());
+    return performance.now() - since.get(sync) >= ${ms} ? this.SIGNALED : this.UNSIGNALED;
   };
 })()`;
 for (const [ms, how] of [[90, "flat"], [0, "drawn"]])
-  test(`a device ${how === "flat" ? "too slow to draw them has them flat" : "that keeps up has them drawn"}, by what is measured as the guide opens`, async () => {
-    const app = await open(NEW, { webgl: true, width: 390, height: 844, scale: 1 });
+  test(`a device ${how === "flat" ? "too slow to draw them has them flat" : "that keeps up has them drawn"}, by what is measured as the guide opens`, async (t) => {
+    const app = await open(t, NEW, { webgl: true, width: 390, height: 844, scale: 1 });
     try {
       await app.send("Page.addScriptToEvaluateOnNewDocument", { source: CHIP(ms) });
       await app.send("Page.reload");
@@ -373,8 +438,8 @@ for (const [ms, how] of [[90, "flat"], [0, "drawn"]])
     }
   });
 
-test("High Contrast: whatever Pill's theme and the contrast theme's ground, every word and mark is seen and each field has an edge", async () => {
-  const app = await open(NEW, { width: 390, height: 844 });
+test("High Contrast: whatever Pill's theme and the contrast theme's ground, every word and mark is seen and each field has an edge", async (t) => {
+  const app = await open(t, NEW, { width: 390, height: 844 });
   try {
     for (const ground of ["dark", "light"]) {
       await app.send("Emulation.setEmulatedMedia", { features: [{ name: "forced-colors", value: "active" }, { name: "prefers-color-scheme", value: ground }] });
@@ -422,8 +487,8 @@ test("High Contrast: whatever Pill's theme and the contrast theme's ground, ever
 });
 
 for (const [name, width, height] of [["phone", 390, 844], ["smallest phone", 360, 640], ["tablet", 834, 1194], ["laptop", 1280, 720]])
-  test(`${name}: nothing goes past the side, every control can be reached, and the page's own button is on screen`, async () => {
-    const app = await open(NEW, { width, height });
+  test(`${name}: nothing goes past the side, every control can be reached, and the page's own button is on screen`, async (t) => {
+    const app = await open(t, NEW, { width, height });
     try {
       // a finger's sizes on what is held in the hand
       if (width < 1000) await app.send("Emulation.setEmulatedMedia", { features: [["hover", "none"], ["pointer", "coarse"], ["any-hover", "none"], ["any-pointer", "coarse"]].map(([name, value]) => ({ name, value })) });

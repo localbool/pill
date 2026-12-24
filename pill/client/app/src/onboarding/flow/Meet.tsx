@@ -86,7 +86,10 @@ export function Meet(props: { take: Take; first: boolean }): JSX.Element {
           onInput={(e) => {
             mine();
             setText(e.currentTarget.value);
-            props.take.type(e.currentTarget.value.trim());
+            const words = e.currentTarget.value.trim();
+            // typed and taken out again before anything was told: the first line after all, never blank ones
+            if (words || props.take.told) props.take.type(words);
+            else props.take.tell(FIRST);
           }}
         />
         <button type="submit" class="ofl-snd" aria-label="Tell them" aria-disabled={text().trim() ? undefined : "true"}>

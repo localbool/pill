@@ -1355,16 +1355,16 @@ export function AccountPanel(props: {
   harness: string;
   label: string;
   accounts: Row[];
-  /** The account itself, by name: the panel acts on it alone, never on the harness's sign-in (an account's own page; review 2 of U5-B, R2-4). */
-  account?: string;
-  /** Opens the account's own page (its models, usage and resets): a harness's page passes it; the account's page and onboarding do not. */
-  onManageAccount?: (accountName: string) => void;
   /**
    * Its one account drawn as one button, never as a row of a list of one (the rebuilt setup guide): what it signs in
    * with, as a member knows it (`ChatGPT`). `beside`: the other way in, next to it.
    */
   direct?: string;
   beside?: JSX.Element;
+  /** The account itself, by name: the panel acts on it alone, never on the harness's sign-in (an account's own page; review 2 of U5-B, R2-4). */
+  account?: string;
+  /** Opens the account's own page (its models, usage and resets): a harness's page passes it; the account's page and onboarding do not. */
+  onManageAccount?: (accountName: string) => void;
 }): JSX.Element {
   const named = () => (props.account !== undefined ? (props.accounts.find((a) => str(a.name) === props.account) ?? null) : null);
   const provider = () => (props.account !== undefined ? (named() ? providerOf(named()!) : "") : (accountProviderOf(props.harness) ?? ""));

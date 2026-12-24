@@ -59,8 +59,8 @@
 .ofl-name{height:64px;margin-top:36px;padding:0 12px}
 .ofl :is(.ofl-cp,.ofl-name)>input{flex:1;min-width:0;height:100%;padding:0;border:0;background:none;color:var(--u-text);font:500 17px/24px var(--u-sans);outline:0}
 .ofl .ofl-name>input{padding-inline:8px;font:600 22px/28px var(--u-sans);letter-spacing:-.015em}
-/* the keyboard came to it: a step up in tone, never a ring (no-focus-outline.css) */
-:root[data-kbd] .ofl :is(.ofl-cp,.ofl-name):has(>input:focus-visible){background:color-mix(in srgb,var(--u-text) 10%,var(--u-control-g))}
+/* the keyboard came to it: a step up in tone, never a ring (no-focus-outline.css), its hint still 4.5:1 on it in Light */
+:root[data-kbd] .ofl :is(.ofl-cp,.ofl-name):has(>input:focus-visible){background:color-mix(in srgb,var(--u-text) 9%,var(--u-control-g))}
 .ofl .ofl-cp>input::placeholder{color:var(--u-text-2);opacity:1}
 .ofl .ofl-snd{display:grid;place-items:center;flex:none;width:44px;height:44px;padding:0;border:0;border-radius:999px;background:var(--u-button);color:var(--u-on-button);transition:background-color .14s linear,color .14s linear}
 .ofl .ofl-snd[aria-disabled=true]{background:var(--u-control);color:var(--u-text-2);cursor:default}
@@ -109,8 +109,6 @@
 .ofl .ofl-pair .ppr.ppj{min-height:184px}
 /* the one that has just come in is where its code was */
 .ofl .ofl-pair:has(.ppj)~.ofl-devs>.onb-dev[data-new]{display:none}
-.ofl .onb-sw[aria-checked=true]{background:var(--u-button)}
-.ofl .onb-sw[aria-checked=true]::after{background:var(--u-on-button);box-shadow:none}
 .ofl .onb-relay{min-height:56px;margin-top:8px;padding:8px 18px;border-radius:20px;background:var(--u-panel)}
 .ofl .onb-relay b{font:600 15px/20px var(--u-sans)}
 .ofl .onb-relay small{font:500 13px/18px var(--u-sans)}
