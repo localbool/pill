@@ -120,6 +120,11 @@ export interface StageOptions {
   passing?: boolean;
   /** The page is busy with something else meanwhile: a late frame says nothing of the drawing. */
   busy?: boolean;
+  /**
+   * It starts where it surely keeps up, and is drawn a step finer after every few frames in time, up to the finest: what
+   * is measured is its own frames, not a guess. Twice late, it goes back a step and stays there.
+   */
+  climb?: boolean;
   /** The drawing was taken away, and is not to be had again: what waits for this to end is told. */
   lost?: () => void;
 }
@@ -226,17 +231,39 @@ export class Stage {
       return (this.on = moving);
     }
     const now = performance.now();
+    if (moving && this.lastAt && this.o.climb) this.climbed(now - this.lastAt);
     if (moving) {
       if (this.lastAt && ++this.frames > 3 && !this.o.busy) paced(now - this.lastAt, this.at);
       this.lastAt = now;
       this.rest = null;
-      const { dpr, spp } = STEPS[(this.at = this.fit(scene))]!;
+      const { dpr, spp } = STEPS[(this.at = Math.max(0, this.fit(scene) - this.lift))]!;
       this.paint(scene, dpr, spp);
       return true;
     }
     this.lastAt = 0;
     return (this.on = !this.o.passing && this.settle(scene));
   };
+  /** Steps finer than was thought to fit, found out frame by frame (`climb`). */
+  private lift = 0;
+  /** The screen's own beat (ms), from the first frames, drawn where it surely keeps up. */
+  private beat = 0;
+  private firsts: number[] = [];
+  private easy = 0;
+  private strikes = 0;
+  private climbed(ms: number): void {
+    // a page that was away says nothing
+    if (ms > 400) return;
+    if (!this.beat) {
+      if (this.firsts.push(ms) === 7) this.beat = Math.min(17, this.firsts.sort((a, b) => a - b)[3]!);
+      return;
+    }
+    if (ms < this.beat * 1.5) {
+      if (this.strikes < 2 && this.at > 0 && ++this.easy >= 6) ((this.easy = 0), this.lift++);
+      return;
+    }
+    this.easy = 0;
+    if (this.lift && this.strikes < 4) (this.strikes++, this.lift--);
+  }
   /** The step it was last drawn at. */
   private at = 0;
   /** The finest step at which this fits its frame. */

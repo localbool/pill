@@ -125,13 +125,16 @@ test("a phone's keyboard up: the field typed in is on screen, with nothing over 
     for (const [step, field] of [["welcome", ".ofl-cp input"], ["assistant", "#onb-name"]]) {
       await app.run(`__pill.onboarding.open(${J(step)})`);
       await at(app, step);
-      // as shell/viewport.ts says it, with an iPhone's keys and Safari's bar over the page
-      await app.run(`(() => { const r = document.documentElement; r.dataset.uKb = ''; r.style.setProperty('--app-h', '400px'); return true; })()`);
+      // an iPhone's keys and Safari's bar over the page, as the browser says it; shell/viewport.ts does the rest
+      await app.run(`document.querySelector(${J(field)}).focus()`);
+      await app.run(`(Object.defineProperty(visualViewport, 'height', { configurable: true, get: () => 400 }), Object.defineProperty(visualViewport, 'offsetTop', { configurable: true, get: () => 0 }), visualViewport.dispatchEvent(new Event('resize')), true)`);
+      await app.until(`document.documentElement.hasAttribute('data-u-kb')`, 5_000);
       await new Promise((r) => setTimeout(r, 900));
       const seen = await app.run(`(() => { const e = document.querySelector(${J(field)}); const r = e.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, on: document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === e, room: document.querySelector('.ofl-room').getBoundingClientRect().height }; })()`);
       assert.ok(seen.on && seen.top >= 0 && seen.bottom <= 400, `${step}: ${J(seen)}`);
       assert.ok(seen.room >= 90, `${step}: the capsule is still there: ${J(seen)}`);
-      await app.run(`(() => { const r = document.documentElement; delete r.dataset.uKb; r.style.removeProperty('--app-h'); return true; })()`);
+      await app.run(`(document.activeElement.blur(), delete visualViewport.height, delete visualViewport.offsetTop, visualViewport.dispatchEvent(new Event('resize')), true)`);
+      await app.until(`!document.documentElement.hasAttribute('data-u-kb')`, 5_000);
     }
   } finally {
     await app.close();

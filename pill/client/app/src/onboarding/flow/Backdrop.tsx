@@ -52,7 +52,7 @@ export function Backdrop(props: { take: Take; page: Accessor<HTMLElement | undef
       if (!canDraw()) return void flat();
       setHow("drawn");
       lay();
-      stage = new Stage(cv, page.clientWidth, page.clientHeight, take.play, { busy: true, lost: () => ((stage = null), flat()) });
+      stage = new Stage(cv, page.clientWidth, page.clientHeight, take.play, { busy: true, climb: true, lost: () => ((stage = null), flat()) });
       void document.fonts?.ready.then(() => (reprint(), stage?.wake()));
     };
     lay();
