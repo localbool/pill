@@ -1445,6 +1445,24 @@ mod tests {
         w.end();
     }
 
+    /// A lock the record does not take is refused, never said done, and the
+    /// vault is locked on its machine and dropped here all the same.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_lock_the_record_does_not_take_still_locks_the_machine() {
+        let w = Opened::new("vault-unwritten", "unused").await;
+        let lock = || w.way.send(w.member.clone(), None, "integration.secret_lease_lock", json!({ "ask": w.ask, "part": "p1" }), vec![]);
+        w.hub.record.freeze(true).await;
+        let refused = lock().await.unwrap_err();
+        assert!(matches!(refused, Rejected::Conflict { .. }), "{refused:?}");
+        assert_eq!(w.ops(), vec!["unlock", "lock"]);
+        assert!(!w.unlocked());
+        w.hub.record.freeze(false).await;
+        assert_eq!(w.shown("p1").await.0, Some(VaultLockState::Unlocked), "the premise: not written");
+        lock().await.expect("locked");
+        assert_eq!(w.shown("p1").await.0, Some(VaultLockState::Locked));
+        w.end();
+    }
+
     /// Locked after a lease's time ran out, before the sweep reached it: it
     /// expired, and no lease is counted revoked.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -40,6 +40,9 @@ pub const UNLOCK_LEAST_SECS: u32 = 30;
 pub const UNLOCK_MOST_SECS: u32 = 300;
 /// How the member proved it was him on his device before unlocking.
 pub const VERIFIED_VIA: &[&str] = LEASE_VERIFIED_VIA;
+/// How many times a lock writes what the record still shows open before it
+/// says it could not: a yes given as it runs takes a second.
+const LOCK_PASSES: usize = 3;
 /// How often the hub ends leases past their time.
 pub const SWEEP_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -853,14 +856,36 @@ fn applied(way: &WayIn, output: Output) -> Applied {
     Applied { revision: way.record.revision(), events: Vec::new(), output, replayed: false }
 }
 
+/// The turn to show a vault's parts unlocked or locked, held until dropped:
+/// each reads the record, then writes many parts, so one at a time. One turn
+/// for the whole integration, as a lock of one profile reaches the leases
+/// that name none ([`VaultScope::covers`]). None for a vault opened per
+/// lease (NI-W4): its unlock waits on its machine, which never holds up a
+/// lock, and shows its one part locked again itself when it finds the vault
+/// locked meanwhile ([`SecretLeaseRegistry::generation`]).
+async fn showing_turn(way: &WayIn, vault: &VaultScope) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+    if crate::integrations::vault_lease::is_lease_vault(vault) {
+        return None;
+    }
+    let whole = VaultScope { integration: vault.integration.clone(), profile: None };
+    Some(way.secret_leases.turn(&whole).lock_owned().await)
+}
+
 /// `integration.secret_lease_unlock` (`{ask, part, ttl_secs?, verified_via?}`):
 /// the vault a lease part draws on, unlocked for a while, after the
 /// member's own check on his device: shown unlocked on that part and on
 /// every other lease part of the very same vault that waits for one
 /// ([`takes_unlock`]). One opened per lease (Bitwarden, OpenBao, NI-W4) is
-/// unlocked for that part alone. The owner's alone.
+/// unlocked for that part alone. Never run beside another unlock or lock
+/// that shows the vault's parts ([`showing_turn`]). Refused, it opens
+/// nothing; another part it could not show unlocked stays locked. The
+/// owner's alone.
 async fn unlock(way: &WayIn, args: &Value) -> Result<Applied, Rejected> {
-    let found = lease_part(way, args).await?.ok_or_else(|| Rejected::invalid("name the `ask` and its `part`"))?;
+    let unnamed = || Rejected::invalid("name the `ask` and its `part`");
+    let named = lease_part(way, args).await?.ok_or_else(unnamed)?;
+    let _turn = showing_turn(way, &named.vault).await;
+    // Read again: it may have been answered or withdrawn in the wait.
+    let found = lease_part(way, args).await?.ok_or_else(unnamed)?;
     if !found.ask.part(&found.part).is_some_and(|part| takes_unlock(&found.ask, part)) {
         return Err(Rejected::invalid("that part is answered or not asked now, or its ask was withdrawn: nothing to unlock for"));
     }
@@ -886,7 +911,6 @@ async fn unlock(way: &WayIn, args: &Value) -> Result<Applied, Rejected> {
         return Ok(applied(way, vault_output(Some(&found.ask.id), Some(&found.part), VaultLockState::Unlocked, Some(until), found.lease_id, found.lease_status, 0)));
     }
     let until = way.clock.now().saturating_add(i64::from(secs) * 1_000);
-    way.secret_leases.unlock_vault(&found.vault, until);
     let unlocked = |ask: &AskId, part: &str| AskSecretLeaseStatus {
         ask: ask.clone(),
         part: part.to_owned(),
@@ -897,14 +921,14 @@ async fn unlock(way: &WayIn, args: &Value) -> Result<Applied, Rejected> {
         lease_status: None,
         verified_via: verified_via.clone(),
     };
-    let generation = way.secret_leases.generation(&found.vault);
-    if let Err(refused) = send_status(way, unlocked(&found.ask.id, &found.part)).await {
-        // Withdrawn or answered meanwhile: never left open for a part
-        // nobody can answer.
-        way.secret_leases.forget_unlock(&found.vault, generation);
-        return Err(refused);
-    }
-    for ask in vault_asks(way, &found.vault.integration).await? {
+    // The record first: the vault is open here only once its part says so.
+    send_status(way, unlocked(&found.ask.id, &found.part)).await?;
+    way.secret_leases.unlock_vault(&found.vault, until);
+    let others = vault_asks(way, &found.vault.integration).await.unwrap_or_else(|err| {
+        eprintln!("pill-hub: a vault's other lease parts were not shown unlocked: {err}");
+        Vec::new()
+    });
+    for ask in others {
         for part in &ask.parts {
             let same = matches!(&part.spec, PartSpec::SecretLease { vault_integration, vault_profile_id, .. } if VaultScope::of(vault_integration, vault_profile_id.as_ref()) == found.vault);
             if same && takes_unlock(&ask, part) && !(ask.id == found.ask.id && part.id == found.part) {
@@ -917,35 +941,19 @@ async fn unlock(way: &WayIn, args: &Value) -> Result<Applied, Rejected> {
     Ok(applied(way, vault_output(Some(&found.ask.id), Some(&found.part), VaultLockState::Unlocked, Some(until), found.lease_id, found.lease_status, 0)))
 }
 
-/// `integration.secret_lease_lock` (`{ask?, part?, vault_profile_id?}`): a
-/// vault locked now (one tap). Every lease it reaches ([`VaultScope::covers`])
-/// is revoked, those the registry holds and every one the record holds
-/// active (a restarted hub's too), and every lease part it reaches that
-/// lent nothing yet ([`Part::acted_yes`]) is shown locked, on an answered
-/// ask too, whether asked now or not and even if answered no: a part asked
-/// later, or its no taken back, never lends from an unlock since taken
-/// back. The owner's alone.
-async fn lock(way: &WayIn, args: &Value) -> Result<Applied, Rejected> {
-    let found = lease_part(way, args).await?;
-    let vault = match (&found, text_arg(args, "vault_profile_id")?) {
-        (Some(found), None) => found.vault.clone(),
-        (Some(found), Some(profile)) if found.vault.profile.as_ref().is_some_and(|p| p.as_str() == profile) => found.vault.clone(),
-        (Some(_), Some(_)) => return Err(Rejected::invalid("that part draws on another vault")),
-        (None, Some(profile)) => {
-            let profile: IntegrationProfileId = profile.parse().map_err(|_| Rejected::invalid(format!("{INVALID_ARG}: `vault_profile_id` is not a profile's id")))?;
-            let id = profile.clone();
-            let row = way
-                .record
-                .read(move |store| store.find::<IntegrationProfileRow>(id.as_str()))
-                .await
-                .map_err(|err| Rejected::Failed { error: err.to_string() })?
-                .ok_or_else(|| Rejected::not_found(RowRef::new(RowKind::IntegrationProfile, profile.to_string())))?;
-            VaultScope::of(&row.integration_id, Some(&profile))
-        }
-        (None, None) => return Err(Rejected::invalid("name the `ask` and `part`, or the `vault_profile_id`")),
-    };
-    let mut revoked: BTreeSet<String> = way.secret_leases.lock_vault(&vault).into_iter().map(|b| b.lease_id).collect();
-    unstage(way, revoked.iter().map(String::as_str));
+/// What the hub holds of a vault dropped ([`SecretLeaseRegistry::lock_vault`]):
+/// each lease ended is added to `revoked` and held for no job any more.
+fn drop_held(way: &WayIn, vault: &VaultScope, revoked: &mut BTreeSet<String>) {
+    let ended = way.secret_leases.lock_vault(vault);
+    unstage(way, ended.iter().map(|binding| binding.lease_id.as_str()));
+    revoked.extend(ended.into_iter().map(|binding| binding.lease_id));
+}
+
+/// What the record still shows open of a vault being locked, as the status
+/// that ends each: its active leases (ended in the registry here), and its
+/// parts not shown locked that may still lend.
+async fn left_to_lock(way: &WayIn, vault: &VaultScope) -> Result<Vec<AskSecretLeaseStatus>, Rejected> {
+    let mut left = Vec::new();
     for ask in vault_asks(way, &vault.integration).await? {
         for part in &ask.parts {
             let PartSpec::SecretLease { vault_integration, vault_profile_id, vault_state, lease_id, lease_status, lease_expires_at, .. } = &part.spec else { continue };
@@ -966,7 +974,7 @@ async fn lock(way: &WayIn, args: &Value) -> Result<Applied, Rejected> {
             if !active && !open {
                 continue;
             }
-            let status = AskSecretLeaseStatus {
+            left.push(AskSecretLeaseStatus {
                 ask: ask.id.clone(),
                 part: part.id.clone(),
                 vault_state: Some(VaultLockState::Locked),
@@ -975,26 +983,93 @@ async fn lock(way: &WayIn, args: &Value) -> Result<Applied, Rejected> {
                 lease_expires_at: None,
                 lease_status: active.then_some(ended),
                 verified_via: None,
-            };
+            });
+        }
+    }
+    Ok(left)
+}
+
+/// Every part of a vault shown locked and every lease of it ended in the
+/// record, read again until nothing is left: a yes given as it is locked has
+/// its lease ended too. What the record would not take, after
+/// [`LOCK_PASSES`], is the error. `revoked` gains each lease it revoked and
+/// loses each that had expired.
+async fn show_vault_locked(way: &WayIn, vault: &VaultScope, revoked: &mut BTreeSet<String>) -> Result<(), Rejected> {
+    let mut refused = None;
+    for _ in 0..LOCK_PASSES {
+        let left = left_to_lock(way, vault).await?;
+        if left.is_empty() {
+            return Ok(());
+        }
+        for status in left {
+            let (lease, ended) = (status.lease_id.clone(), status.lease_status);
             match send_status(way, status).await {
-                Ok(_) if active && lapsed => {
-                    if let Some(id) = lease_id {
-                        revoked.remove(id);
+                Ok(_) => {
+                    if let Some(lease) = lease {
+                        if ended == Some(SecretLeaseStatus::Expired) {
+                            revoked.remove(&lease);
+                        } else {
+                            revoked.insert(lease);
+                        }
                     }
                 }
-                Ok(_) if active => {
-                    revoked.extend(lease_id.clone());
-                }
-                Ok(_) => {}
-                Err(err) => eprintln!("pill-hub: a lease part was not shown locked: {err}"),
+                Err(err) => refused = Some(err),
             }
         }
     }
+    let left = left_to_lock(way, vault).await?.len();
+    if left == 0 {
+        return Ok(());
+    }
+    let refused = refused.unwrap_or_else(|| Rejected::conflict("the vault's leases kept changing as it was locked: lock it again"));
+    eprintln!("pill-hub: {left} lease parts of a {} vault were not shown locked: {refused}", vault.integration);
+    Err(refused)
+}
+
+/// `integration.secret_lease_lock` (`{ask?, part?, vault_profile_id?}`): a
+/// vault locked now (one tap). Every lease it reaches ([`VaultScope::covers`])
+/// is revoked, those the registry holds and every one the record holds
+/// active (a restarted hub's too), and every lease part it reaches that
+/// lent nothing yet ([`Part::acted_yes`]) is shown locked, on an answered
+/// ask too, whether asked now or not and even if answered no: a part asked
+/// later, or its no taken back, never lends from an unlock since taken
+/// back. What the hub holds is dropped at once; it is done only once the
+/// record shows nothing left to lock ([`show_vault_locked`]), and what
+/// could not be written is the error returned, never a vault said locked
+/// whose parts still lend. The owner's alone.
+async fn lock(way: &WayIn, args: &Value) -> Result<Applied, Rejected> {
+    let found = lease_part(way, args).await?;
+    let vault = match (&found, text_arg(args, "vault_profile_id")?) {
+        (Some(found), None) => found.vault.clone(),
+        (Some(found), Some(profile)) if found.vault.profile.as_ref().is_some_and(|p| p.as_str() == profile) => found.vault.clone(),
+        (Some(_), Some(_)) => return Err(Rejected::invalid("that part draws on another vault")),
+        (None, Some(profile)) => {
+            let profile: IntegrationProfileId = profile.parse().map_err(|_| Rejected::invalid(format!("{INVALID_ARG}: `vault_profile_id` is not a profile's id")))?;
+            let id = profile.clone();
+            let row = way
+                .record
+                .read(move |store| store.find::<IntegrationProfileRow>(id.as_str()))
+                .await
+                .map_err(|err| Rejected::Failed { error: err.to_string() })?
+                .ok_or_else(|| Rejected::not_found(RowRef::new(RowKind::IntegrationProfile, profile.to_string())))?;
+            VaultScope::of(&row.integration_id, Some(&profile))
+        }
+        (None, None) => return Err(Rejected::invalid("name the `ask` and `part`, or the `vault_profile_id`")),
+    };
+    // At once, not after an unlock under way; then again in its turn, with
+    // what that unlock opened.
+    let mut revoked = BTreeSet::new();
+    drop_held(way, &vault, &mut revoked);
+    let _turn = showing_turn(way, &vault).await;
+    drop_held(way, &vault, &mut revoked);
+    let shown = show_vault_locked(way, &vault, &mut revoked).await;
     // Locked on its machine too (NI-W4): best effort, as it locks itself at
-    // its own deadline; after the record, which a slow machine never holds up.
+    // its own deadline; after the record, which a slow machine never holds
+    // up, and whether the record took it or not.
     if crate::integrations::vault_lease::is_lease_vault(&vault) {
         crate::integrations::vault_lease::lock_best_effort(way, &vault).await;
     }
+    shown?;
     let (ask, part) = match &found {
         Some(found) => (Some(&found.ask.id), Some(found.part.as_str())),
         None => (None, None),

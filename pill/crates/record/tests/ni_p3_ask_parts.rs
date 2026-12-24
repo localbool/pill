@@ -424,6 +424,65 @@ fn a_draft_not_asked_or_withdrawn_is_never_edited() {
     }
 }
 
+/// Only an outward draft is edited on an answered ask: a plain draft or a
+/// proposal still waiting there is refused, as answered, and stays as it is.
+#[test]
+fn an_answered_asks_waiting_message_or_proposal_is_never_edited() {
+    let mut w = World::new();
+    let thread = drafter(&mut w, "Late words");
+    for (follow, patch) in [
+        (json!([{ "kind": "draft", "recipient": "Dana Reyes", "text": "See you at ten." }]), json!({ "kind": "draft", "messages": ["See you at noon."] })),
+        (json!([{ "kind": "change", "of": { "kind": "rule" }, "after": "Book venues a month ahead." }]), json!({ "kind": "change", "after": "Book venues a week ahead." })),
+    ] {
+        // The member's to answer, not Hive's.
+        let mut raise = raise_of(&thread, then_optional(&follow));
+        raise.to = Some(w.owner.clone());
+        let ask = made(&w.ok(World::agent(&thread), Command::AskRaise(raise)));
+        w.ok(w.member(), answer(&ask, AnswerValue::Yes));
+        let before = w.ask(&ask);
+        assert!(before.state == AskState::Answered && before.part_is_active("p2") && before.parts[1].answer.is_none());
+        let refused = w.refused(w.member(), on_p2(edit(&ask, patch.clone())));
+        let Rejected::Conflict { reason } = &refused else { panic!("{patch}: {refused:?}") };
+        assert!(reason.contains("answered or withdrawn"), "{patch}: {reason}");
+        assert_eq!(w.ask(&ask), before, "{patch}");
+    }
+}
+
+/// On an answered ask, an outward draft's patch fits an outward draft
+/// alone, no other kind's patch fits one, and an ask addressed to one
+/// member is never another's to edit.
+#[test]
+fn an_answered_asks_draft_takes_only_its_own_patch_from_its_own_member() {
+    let (db, mut w) = on_disk("late-patch");
+    let thread = drafter(&mut w, "Late patch");
+    let outwards = json!({ "kind": "outward_draft", "subject": "Changed" });
+    let other = raised(&mut w, &thread, then_optional(&preflight(None)));
+    let mut raise = raise_of(&thread, then_optional(&outward(json!([]))));
+    raise.to = Some(w.owner.clone());
+    let draft = made(&w.ok(World::agent(&thread), Command::AskRaise(raise)));
+    for ask in [&other, &draft] {
+        w.ok(w.member(), answer(ask, AnswerValue::Yes));
+        assert!(w.ask(ask).state == AskState::Answered && w.ask(ask).part_is_active("p2"));
+    }
+    let before = (w.ask(&other), w.ask(&draft));
+
+    let refused = w.refused(w.member(), on_p2(edit(&other, outwards.clone())));
+    let Rejected::Invalid { reason } = &refused else { panic!("{refused:?}") };
+    assert!(reason.contains("only an outward draft"), "{reason}");
+    for patch in [json!({ "kind": "draft", "messages": ["Changed"] }), json!({ "kind": "change", "after": "Changed" })] {
+        let refused = w.refused(w.member(), on_p2(edit(&draft, patch.clone())));
+        assert!(matches!(refused, Rejected::Conflict { .. }), "{patch}: {refused:?}");
+    }
+    let sam = another_member(&w, &db, "Sam");
+    let refused = w.refused(Actor::Member { member: sam }, on_p2(edit(&draft, outwards.clone())));
+    let Rejected::NotAllowed { reason } = &refused else { panic!("{refused:?}") };
+    assert!(reason.contains("another member"), "{reason}");
+    assert_eq!((w.ask(&other), w.ask(&draft)), before, "nothing changed");
+
+    w.ok(w.member(), on_p2(edit(&draft, outwards)));
+    assert!(w.ask(&draft).parts[1].edited_by_member, "its own member's");
+}
+
 /// The member's own edit moves the draft on: an answer or edit made
 /// against the draft before it is refused, as against an asker's rewrite.
 #[test]

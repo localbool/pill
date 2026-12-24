@@ -9,13 +9,14 @@
 
 mod common;
 
+use std::future::Future;
 use std::sync::Arc;
 
 use common::*;
 use pill_hub::secret_leases::{self, LeaseRefusal, Sealed};
 use pill_hub::{Clock, Config, Hub, ManualClock};
 use pill_proto::AskState;
-use pill_proto::{Actor, Applied, Ask, AskId, MemberId, Output, PartSpec, Rejected, SecretLeaseStatus, ThreadId, VaultLockState};
+use pill_proto::{Actor, Applied, Ask, AskId, Command, Envelope, EventKind, MemberId, Output, PartSpec, Rejected, SecretLeaseStatus, ThreadId, VaultLockState};
 use serde_json::{json, Value};
 
 const T0: i64 = 1_900_000_000_000;
@@ -426,4 +427,233 @@ async fn a_no_taken_back_never_lends_from_an_unlock_taken_back() {
     h.answer(&ask, json!({ "kind": "yes" })).await.expect("lent");
     let (_, lease, status) = h.lease_of(&ask).await;
     assert!(lease.is_some() && status == Some(SecretLeaseStatus::Active), "{lease:?} {status:?}");
+}
+
+impl Hubbed {
+    /// Another member of the workspace, not its owner.
+    fn another_member(&self) -> Actor {
+        let id: MemberId = pill_proto::IdGen::new().id(2);
+        let raw = rusqlite::Connection::open(self.hub.config.record_path()).unwrap();
+        let rows = raw
+            .execute(
+                "INSERT INTO r_member (id, rev, created_rev, gone, body, revoked) \
+                 SELECT ?1, rev, created_rev, 0, json_set(body, '$.id', ?1, '$.role', 'member', '$.name', 'Sam'), revoked FROM r_member WHERE id = ?2",
+                rusqlite::params![id.as_str(), self.owner.as_str()],
+            )
+            .unwrap();
+        assert_eq!(rows, 1);
+        Actor::Member { member: id }
+    }
+
+    /// Asks open at once on one vault, each for an item of its own: the
+    /// very same ask raised again is the first one, given back.
+    async fn several(&self, count: usize) -> Vec<AskId> {
+        let mut asks = Vec::new();
+        for n in 0..count {
+            let mut part = lease_part();
+            part[0]["item_name"] = json!(format!("API token {n}"));
+            let ask = self.raise(self.agent(), part).await;
+            assert!(!asks.contains(&ask), "an ask of its own");
+            asks.push(ask);
+        }
+        asks
+    }
+
+    async fn vault_of(&self, ask: &AskId) -> Option<VaultLockState> {
+        self.lease_of(ask).await.0
+    }
+}
+
+/// Another member neither unlocks nor locks the vault of a lease an
+/// answered ask still asks: that is the owner's alone, as on an open ask.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn another_member_never_unlocks_or_locks_an_answered_asks_lease() {
+    let h = start_hub("ni-p3-lease-late-member").await;
+    let ask = h.answered("yes").await;
+    let sam = h.another_member();
+    let of = json!({ "ask": ask, "part": "p2" });
+    let refused = h.send(sam.clone(), "integration.secret_lease_unlock", of.clone()).await.unwrap_err();
+    assert!(matches!(refused, Rejected::NotAllowed { .. }), "{refused:?}");
+    assert_eq!(h.p2(&ask).await.0, Some(VaultLockState::Locked));
+    assert!(!h.vault_open(), "a refused unlock opens nothing");
+
+    h.unlock(&ask, "p2").await.expect("the owner's");
+    let refused = h.send(sam, "integration.secret_lease_lock", of).await.unwrap_err();
+    assert!(matches!(refused, Rejected::NotAllowed { .. }), "{refused:?}");
+    assert!(h.p2(&ask).await.0 == Some(VaultLockState::Unlocked) && h.vault_open());
+}
+
+/// On answered asks, an unlock shows on the leases of exactly its own
+/// profile; a lock reaches its profile's and those that name none, never
+/// another profile's; and a lock that names none reaches them all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answered_asks_unlock_and_lock_keep_to_their_profile() {
+    use VaultLockState::{Locked, Unlocked};
+    let h = start_hub("ni-p3-lease-profiles").await;
+    h.send(h.member(), "integration.connect", json!({ "integration_id": "keeper" })).await.unwrap();
+    let mut asks = Vec::new();
+    for profile in [Some("work"), Some("home"), None] {
+        let mut parts = then_lease();
+        if let Some(slug) = profile {
+            let made = h.send(h.member(), "integration.profile_add", json!({ "integration_id": "keeper", "name": slug, "slug": slug })).await.unwrap();
+            let Output::Created { row, .. } = made.output else { panic!("{:?}", made.output) };
+            parts[1]["vault_profile_id"] = json!(row.id);
+        }
+        let ask = h.raise(h.agent(), parts).await;
+        h.answer(&ask, json!({ "kind": "yes" })).await.unwrap();
+        assert_eq!(h.ask(&ask).await.state, AskState::Answered);
+        asks.push(ask);
+    }
+    let (work, home, none) = (&asks[0], &asks[1], &asks[2]);
+    let shown = async || [h.p2(work).await.0.unwrap(), h.p2(home).await.0.unwrap(), h.p2(none).await.0.unwrap()];
+
+    h.unlock(work, "p2").await.unwrap();
+    assert_eq!(shown().await, [Unlocked, Locked, Locked], "its own profile's alone");
+    h.unlock(none, "p2").await.unwrap();
+    assert_eq!(shown().await, [Unlocked, Locked, Unlocked], "naming none unlocks no profile's");
+    h.unlock(home, "p2").await.unwrap();
+    assert_eq!(shown().await, [Unlocked, Unlocked, Unlocked]);
+
+    h.lock(work, "p2").await;
+    assert_eq!(shown().await, [Locked, Unlocked, Locked], "never another profile's");
+    assert!(!h.vault_open());
+    assert!(h.answer_p2(work, json!({ "kind": "yes" })).await.is_err(), "locked: no lease");
+
+    h.unlock(work, "p2").await.unwrap();
+    h.lock(none, "p2").await;
+    assert_eq!(shown().await, [Locked, Locked, Locked], "naming none locks every profile's");
+}
+
+/// An unlock and a lock sent at once are done one after the other: every
+/// part is then shown as the vault is, all unlocked or all locked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unlock_and_a_lock_at_once_never_leave_a_vault_half_open() {
+    let h = start_hub("ni-p3-lease-at-once").await;
+    let asks = h.several(6).await;
+    for round in 0..12 {
+        // From a vault locked and from one unlocked, either sent first.
+        if round % 2 == 0 {
+            h.lock(&asks[0], "p1").await;
+        } else {
+            h.unlock(&asks[0], "p1").await.unwrap();
+        }
+        let unlocked = if round % 4 < 2 {
+            tokio::join!(h.unlock(&asks[0], "p1"), h.lock(&asks[5], "p1")).0
+        } else {
+            tokio::join!(h.lock(&asks[5], "p1"), h.unlock(&asks[0], "p1")).1
+        };
+        unlocked.expect("unlocked, before or after the lock");
+        let vault = if h.vault_open() { VaultLockState::Unlocked } else { VaultLockState::Locked };
+        for (n, ask) in asks.iter().enumerate() {
+            assert_eq!(h.vault_of(ask).await, Some(vault), "round {round}, part {n}");
+        }
+    }
+}
+
+/// A lock sent while an unlock is under way drops what the hub holds at
+/// once, then waits for that unlock before it writes the record.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lock_waits_its_turn_but_drops_what_is_held_at_once() {
+    let h = start_hub("ni-p3-lease-turn").await;
+    let (_, lease) = h.lent().await;
+    let ask = h.raise(h.agent(), lease_part()).await;
+    h.unlock(&ask, "p1").await.unwrap();
+    let registry = h.hub.way.secret_leases();
+    wait_for(|| registry.status(&lease).is_some()).await;
+    registry.seal(&lease, Sealed::new(SECRET.as_bytes().to_vec()), T0).unwrap();
+
+    let turn = registry.turn(&secret_leases::VaultScope::of("Keeper", None)).lock_owned().await;
+    let mut lock = Box::pin(h.lock(&ask, "p1"));
+    tokio::select! {
+        () = &mut lock => panic!("locked out of its turn"),
+        () = wait_for(|| !h.vault_open() && !registry.is_sealed(&lease)) => {}
+    }
+    assert_eq!(h.vault_of(&ask).await, Some(VaultLockState::Unlocked), "not written yet");
+    // Another integration's vault has a turn of its own.
+    drop(registry.turn(&secret_leases::VaultScope::of("another", None)).try_lock_owned().expect("its own"));
+    // As the unlock under way would, before its turn ends.
+    registry.unlock_vault(&secret_leases::VaultScope::of("keeper", None), T0 + 300_000);
+    drop(turn);
+    lock.await;
+    assert_eq!(h.vault_of(&ask).await, Some(VaultLockState::Locked));
+    assert!(!h.vault_open(), "what the unlock opened is closed too");
+}
+
+async fn wait_for(met: impl Fn() -> bool) {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !met() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("met in time");
+}
+
+/// A yes taken in the midst of a lock, after it read the vault's parts and
+/// before it wrote that one, lends nothing that outlives the lock: its lease
+/// is revoked with the rest.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_yes_given_as_the_vault_is_locked_never_outlives_the_lock() {
+    let h = start_hub("ni-p3-lease-yes-at-lock").await;
+    let asks = h.several(2).await;
+    h.unlock(&asks[0], "p1").await.unwrap();
+    assert_eq!(h.vault_of(&asks[1]).await, Some(VaultLockState::Unlocked));
+
+    // As the lock's first write is made, a yes to the other part: told on
+    // the record's writer before the lock is answered, so it is queued ahead
+    // of the lock's next write.
+    let (record, member, both) = (h.hub.record.clone(), h.member(), asks.clone());
+    let once = std::sync::Mutex::new(Some(record));
+    h.hub.record.subscribe(move |events| {
+        let Some(event) = events.iter().find(|event| event.kind == EventKind::AskSecretLeaseStatus) else { return };
+        let Some(record) = once.lock().unwrap().take() else { return };
+        let other = both.iter().find(|ask| ask.as_str() != event.row.id).unwrap();
+        let yes: Command = serde_json::from_value(json!({ "name": "ask.answer", "args": { "ask": other, "part": "p1", "value": { "kind": "yes" }, "through": "web" } })).unwrap();
+        // Queued by its first poll; done though nobody waits for it.
+        let mut sent = std::pin::pin!(record.apply(Envelope::new("yes-amid-the-lock", member.clone(), yes)));
+        assert!(sent.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop())).is_pending());
+    });
+    let locked = h.send(h.member(), "integration.secret_lease_lock", json!({ "ask": asks[0], "part": "p1" })).await.expect("locked");
+    assert!(matches!(locked.output, Output::SecretLeaseVaultState { vault_state: VaultLockState::Locked, revoked: 1, .. }), "{:?}", locked.output);
+
+    let mut lent = Vec::new();
+    for ask in &asks {
+        let (vault, lease, status) = h.lease_of(ask).await;
+        assert_eq!(vault, Some(VaultLockState::Locked));
+        lent.extend(lease.map(|lease| (ask, lease, status)));
+    }
+    let [(ask, lease, status)] = lent.as_slice() else { panic!("the premise: the yes was taken: {lent:?}") };
+    assert_eq!(*status, Some(SecretLeaseStatus::Revoked));
+    let taken = secret_leases::take_for_run(&h.hub.way, ask, lease, &h.thread, "api.cloudflare.com").await;
+    assert_eq!(taken.unwrap_err(), LeaseRefusal::Revoked);
+}
+
+/// An unlock the record does not take opens nothing; a lock it does not
+/// take says so, never that the vault is locked, and holds nothing still:
+/// sent again once the record takes it, it locks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unlock_or_a_lock_the_record_does_not_take_is_refused() {
+    let h = start_hub("ni-p3-lease-unwritten").await;
+    let ask = h.several(1).await.remove(0);
+    h.hub.record.freeze(true).await;
+    assert!(h.unlock(&ask, "p1").await.is_err(), "not written");
+    assert!(!h.vault_open(), "a failed unlock opens nothing");
+    h.hub.record.freeze(false).await;
+    assert_eq!(h.vault_of(&ask).await, Some(VaultLockState::Locked));
+
+    let (lent, lease) = h.lent().await;
+    assert_ne!(lent, ask);
+    assert_eq!(h.vault_of(&ask).await, Some(VaultLockState::Unlocked));
+    h.hub.record.freeze(true).await;
+    let refused = h.send(h.member(), "integration.secret_lease_lock", json!({ "ask": ask, "part": "p1" })).await.unwrap_err();
+    assert!(matches!(refused, Rejected::Conflict { .. }), "{refused:?}");
+    assert!(!h.vault_open(), "closed here all the same");
+    h.hub.record.freeze(false).await;
+    assert_eq!(h.vault_of(&ask).await, Some(VaultLockState::Unlocked), "the premise: not written");
+    assert_eq!(h.hub.way.secret_leases().status(&lease), Some(SecretLeaseStatus::Revoked), "its lease ended here");
+
+    h.lock(&ask, "p1").await;
+    assert_eq!(h.vault_of(&ask).await, Some(VaultLockState::Locked));
+    assert_eq!(h.lease_of(&lent).await.2, Some(SecretLeaseStatus::Revoked));
+    assert!(h.answer(&ask, json!({ "kind": "yes" })).await.is_err(), "locked: no lease");
 }
