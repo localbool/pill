@@ -237,8 +237,8 @@ for (const [view, width, height, finger] of VIEWS) {
 }
 
 for (const [view, width, height, finger] of VIEWS) {
-  test(`${view}: a thread's own list of providers is its first and "+2 failovers" in the composer, a name with an arrow in it whole`, async () => {
-    const app = await openApp({ width, height, hover: !finger });
+  test(`${view}: a thread's own list of providers is its first and "+2 failovers" in the composer, a name with an arrow in it whole`, async (t) => {
+    const app = await openApp({ width, height, hover: !finger, signal: t.signal });
     let chain = null;
     try {
       await frame(app, view, width, height, finger);
