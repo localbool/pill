@@ -33,7 +33,8 @@ fn held_here() -> MutexGuard<'static, BTreeSet<String>> {
     HELD.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The folder, `0700` on Unix, deleted with all in it when it goes.
+/// The folder, `0700` on Unix and with an owner-only access list what is
+/// made in it inherits on Windows, deleted with all in it when it goes.
 pub(crate) struct PrivateHome {
     /// Whole: a CLI starts in another folder than this process's, so a
     /// relative one (`TMPDIR=tmp`) would be another place to it.
@@ -61,7 +62,14 @@ impl PrivateHome {
             tries -= 1;
             // Before it is there, so a sweep never sees it unheld.
             held_here().insert(name.clone());
-            let Err(err) = builder.create(&path) else { return Ok(PrivateHome { path }) };
+            let Err(err) = builder.create(&path) else {
+                let home = PrivateHome { path };
+                // Before anything is in it; where it cannot be had, there is
+                // no home, and the folder goes.
+                #[cfg(windows)]
+                pill_platform::storage::windows::protect_dir(&home.path)?;
+                return Ok(home);
+            };
             held_here().remove(&name);
             // Never one already there.
             if err.kind() != io::ErrorKind::AlreadyExists || tries == 0 {
@@ -301,6 +309,10 @@ mod tests {
         }
         std::fs::create_dir(one.path.join("state")).unwrap();
         std::fs::write(one.path.join("state").join("vault.db"), b"x").unwrap();
+        #[cfg(windows)]
+        for inside in [one.path.clone(), one.path.join("state").join("vault.db")] {
+            pill_platform::storage::windows::check_owner_only(&inside, "a private folder").unwrap();
+        }
         let path = one.path.clone();
         drop(one);
         assert!(!path.exists() && other.path.is_dir());

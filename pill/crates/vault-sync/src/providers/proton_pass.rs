@@ -143,6 +143,12 @@ impl ProtonPassAdapter {
             }
         };
         for vault in chosen {
+            // One whose id is not one is never put on a command line: left
+            // out, and nothing of it taken as deleted.
+            if cli_id(&vault.share_id).is_err() {
+                complete = false;
+                continue;
+            }
             if !agent {
                 match session.list_logins_whole(&vault.share_id).await {
                     Ok(views) => {
@@ -163,9 +169,10 @@ impl ProtonPassAdapter {
                 let share_id = if summary.share_id.trim().is_empty() { vault.share_id.as_str() } else { summary.share_id.trim() };
                 match session.view(share_id, summary.id.trim()).await {
                     Ok(view) => take(view, &mut items),
-                    // Listed but not read (gone since, or misread): left
-                    // out, and never taken as deleted.
+                    // Listed but not read (gone since, misread, or of an id
+                    // that is not one): left out, and never taken as deleted.
                     Err(SyncError::NotFound) => complete = false,
+                    Err(SyncError::Invalid(code)) if code == BAD_ID => complete = false,
                     Err(SyncError::Provider(code)) if code == HIDDEN_BY_POLICY => {
                         complete = false;
                         break;
@@ -189,10 +196,13 @@ impl ProtonPassAdapter {
             if share_id.is_empty() || item_id.is_empty() {
                 return Err(SyncError::Invalid("bad_external_id".into()));
             }
+            // Refused before a run, as an id an ask or a row gave.
+            cli_id(share_id).and(cli_id(item_id))?;
             let view = session.view(share_id, item_id).await?;
             return Ok((share_id.to_owned(), item_id.to_owned(), view));
         }
-        for vault in vaults {
+        cli_id(external_id)?;
+        for vault in vaults.iter().filter(|vault| cli_id(&vault.share_id).is_ok()) {
             match session.view(&vault.share_id, external_id).await {
                 Ok(view) => return Ok((vault.share_id.clone(), external_id.to_owned(), view)),
                 Err(SyncError::NotFound) => continue,
@@ -238,7 +248,7 @@ impl ProtonPassAdapter {
         };
         let input = Zeroizing::new(serde_json::to_vec(&template).map_err(|_| SyncError::Invalid("unwritable_item".into()))?);
         drop(template);
-        let out = session.run(session.spec(["item", "create", "login", "--share-id", share_id.as_str(), "--from-template", "-"], CALL_TIMEOUT).stdin(input), Stage::Write).await?;
+        let out = session.run(session.spec(["item", "create", "login", &share_flag(&share_id)?, "--from-template", "-"], CALL_TIMEOUT).stdin(input), Stage::Write).await?;
         let item_id = created_id(&out)?;
         Ok(self.applied(session, vaults, &share_id, &item_id, &req.secrets.salt).await)
     }
@@ -253,7 +263,7 @@ impl ProtonPassAdapter {
         if fields.is_empty() {
             return Ok(PushOutcome::Applied { external_id: upstream.external_id.clone(), new_hash: upstream.external_hash.clone(), updated_at: upstream.external_updated_at });
         }
-        let mut args = vec!["item".to_owned(), "update".into(), "--share-id".into(), share_id.clone(), "--item-id".into(), item_id.clone()];
+        let mut args = vec!["item".to_owned(), "update".into(), share_flag(&share_id)?, item_flag(&item_id)?];
         for field in fields {
             args.push("--field".into());
             args.push(field);
@@ -276,7 +286,7 @@ impl ProtonPassAdapter {
         if req.base_revision.as_deref() != Some(upstream.external_hash.as_str()) {
             return Ok(PushOutcome::Conflict { upstream });
         }
-        session.run(session.spec(["item", "trash", "--share-id", share_id.as_str(), "--item-id", item_id.as_str()], CALL_TIMEOUT), Stage::Write).await?;
+        session.run(session.spec(["item", "trash", &share_flag(&share_id)?, &item_flag(&item_id)?], CALL_TIMEOUT), Stage::Write).await?;
         Ok(PushOutcome::Applied { external_id: upstream.external_id.clone(), new_hash: String::new(), updated_at: None })
     }
 
@@ -461,29 +471,39 @@ fn session_dir() -> Result<PrivateHome, SyncError> {
     PrivateHome::new(&std::env::temp_dir(), "pill-proton-pass").map_err(|_| SyncError::Provider("session_dir_failed".into()))
 }
 
-/// 32 random bytes as hex: the session's local key. From the system's
-/// random source, else from per-process random hasher keys and the clock.
-fn random_key() -> Zeroizing<String> {
-    use sha2::{Digest, Sha256};
+/// Why an id is not put on a command line.
+const BAD_ID: &str = "bad_external_id";
+
+/// A share's or an item's id as `pass-cli` may be given it: Proton's are
+/// base64url. Whatever else came from upstream, a row or an ask is refused
+/// before it is on a command line, one that begins as an option does too.
+fn cli_id(id: &str) -> Result<&str, SyncError> {
+    let fits = (1..=256).contains(&id.len()) && !id.starts_with('-') && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'='));
+    if fits { Ok(id) } else { Err(SyncError::Invalid(BAD_ID.into())) }
+}
+
+/// One argument, name and value together: the value is never read as an
+/// option of its own.
+fn share_flag(share_id: &str) -> Result<String, SyncError> {
+    cli_id(share_id).map(|id| format!("--share-id={id}"))
+}
+
+fn item_flag(item_id: &str) -> Result<String, SyncError> {
+    cli_id(item_id).map(|id| format!("--item-id={id}"))
+}
+
+/// 32 random bytes as hex: the session's local key, from the system's
+/// CSPRNG alone. Without it there is no session.
+fn random_key() -> Result<Zeroizing<String>, SyncError> {
     let mut bytes = Zeroizing::new([0u8; 32]);
-    let from_os = std::fs::File::open("/dev/urandom").and_then(|mut file| std::io::Read::read_exact(&mut file, &mut bytes[..])).is_ok();
-    if !from_os {
-        use std::hash::{BuildHasher, Hasher};
-        let mut seed = Sha256::new();
-        for n in 0..8u64 {
-            let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
-            hasher.write_u64(n);
-            seed.update(hasher.finish().to_le_bytes());
-        }
-        seed.update(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default().to_le_bytes());
-        seed.update(std::process::id().to_le_bytes());
-        bytes.copy_from_slice(&seed.finalize());
-    }
+    getrandom::fill(&mut bytes[..]).map_err(|_| SyncError::Provider("no_randomness".into()))?;
     let mut hex = Zeroizing::new(String::with_capacity(64));
     for byte in bytes.iter() {
-        hex.push_str(&format!("{byte:02x}"));
+        for digit in [byte >> 4, byte & 15] {
+            hex.push(char::from_digit(digit.into(), 16).unwrap_or_default());
+        }
     }
-    hex
+    Ok(hex)
 }
 
 /// One logged-in `pass-cli` session, for one call.
@@ -496,7 +516,7 @@ struct Session<'r> {
 impl<'r> Session<'r> {
     /// Logs in with `token` (in the login run's environment alone).
     async fn open(runner: &'r dyn CommandRunner, token: &Zeroizing<String>) -> Result<Session<'r>, SyncError> {
-        let session = Session { runner, dir: session_dir()?, key: random_key() };
+        let session = Session { runner, dir: session_dir()?, key: random_key()? };
         let mut login = session.spec(["login"], LOGIN_TIMEOUT);
         login.env_remove.retain(|key| key != PAT_ENV);
         let login = login.env(PAT_ENV, token.clone());
@@ -544,17 +564,17 @@ impl<'r> Session<'r> {
 
     /// A vault's active logins, values and all, in one run.
     async fn list_logins_whole(&self, share_id: &str) -> Result<Vec<ViewItem>, SyncError> {
-        let list: WholeList = self.json(self.spec(["item", "list", "--share-id", share_id, "--filter-type", "login", "--filter-state", "active", "--output", "json", "--show-secrets"], LIST_TIMEOUT)).await?;
+        let list: WholeList = self.json(self.spec(["item", "list", &share_flag(share_id)?, "--filter-type", "login", "--filter-state", "active", "--output", "json", "--show-secrets"], LIST_TIMEOUT)).await?;
         Ok(list.items)
     }
 
     async fn list_logins(&self, share_id: &str) -> Result<Vec<ItemSummary>, SyncError> {
-        let list: ItemList = self.json(self.spec(["item", "list", "--share-id", share_id, "--filter-type", "login", "--filter-state", "active", "--output", "json"], LIST_TIMEOUT)).await?;
+        let list: ItemList = self.json(self.spec(["item", "list", &share_flag(share_id)?, "--filter-type", "login", "--filter-state", "active", "--output", "json"], LIST_TIMEOUT)).await?;
         Ok(list.items.into_iter().filter(|item| !item.id.trim().is_empty() && item.item_type.as_deref().is_none_or(|kind| kind.eq_ignore_ascii_case("login"))).collect())
     }
 
     async fn view(&self, share_id: &str, item_id: &str) -> Result<ViewItem, SyncError> {
-        let view: ViewOutput = self.json(self.spec(["item", "view", "--share-id", share_id, "--item-id", item_id, "--output", "json"], CALL_TIMEOUT)).await?;
+        let view: ViewOutput = self.json(self.spec(["item", "view", &share_flag(share_id)?, &item_flag(item_id)?, "--output", "json"], CALL_TIMEOUT)).await?;
         Ok(view.item)
     }
 
@@ -988,7 +1008,7 @@ mod tests {
     }
 
     fn whole_args(share: &str) -> Vec<String> {
-        ["item", "list", "--share-id", share, "--filter-type", "login", "--filter-state", "active", "--output", "json", "--show-secrets"].map(str::to_owned).to_vec()
+        ["item", "list", format!("--share-id={share}").as_str(), "--filter-type", "login", "--filter-state", "active", "--output", "json", "--show-secrets"].map(str::to_owned).to_vec()
     }
 
     const AGENT_REFUSED: &str = "Error: --show-secrets is not allowed with an agent session";
@@ -1047,6 +1067,44 @@ mod tests {
         assert!(installed.runs().is_empty(), "a probe runs nothing");
     }
 
+    /// M-8: an id is one argument with its option's name, and none that is
+    /// not an id is put on a command line at all.
+    #[tokio::test]
+    async fn an_id_that_is_not_one_never_reaches_a_command_line() {
+        for good in ["itemA", "l8vWAXHBQmv0u7OVtPbcqMa4iwQaBqow-INS_jPrxAr==", &"a".repeat(256)] {
+            assert_eq!(item_flag(good).unwrap(), format!("--item-id={good}"));
+        }
+        let long = "a".repeat(257);
+        let bad = ["", "-h", "--output", "--share-id=x", "a b", "a\nb", "a\0b", "a;b", "a:b", "../x", "$(x)", "é", long.as_str()];
+        for id in bad {
+            assert_eq!(share_flag(id), Err(SyncError::Invalid(BAD_ID.into())), "{id:?}");
+        }
+        // One an ask or a row names is refused with nothing run for it.
+        for id in ["--help", "a b", &format!("{WORK}:--output"), &format!("--config:{PERSONAL}")] {
+            let mock = Arc::new(MockCommandRunner::new().installed(PASS_CLI));
+            mock.push_ok("ok");
+            mock.push_ok(vaults_json());
+            mock.push_ok("bye");
+            let current = upstream(&Login::default());
+            let item = current.clone().with(|item| item.external_id = id.to_owned());
+            let err = adapter(&mock).push(&push_req(WritebackOp::Delete, item, Some(current.external_hash.clone()), &[])).await.unwrap_err();
+            assert_eq!(err, SyncError::Invalid(BAD_ID.into()), "{id}");
+            assert_eq!(mock.runs().len(), 3, "a login, the vaults and a logout: {id}");
+        }
+        // One upstream lists is left out of the pull, which is then never
+        // whole: nothing is taken as deleted for it.
+        let mock = Arc::new(MockCommandRunner::new().installed(PASS_CLI));
+        mock.push_ok("ok");
+        mock.push_ok(json!({"vaults": [{"name": "Odd", "vault_id": "vOdd", "share_id": "--show-secrets"}, {"name": "Work", "vault_id": "vWork", "share_id": WORK}]}).to_string());
+        mock.push(failed(AGENT_REFUSED));
+        mock.push_ok(list_json(WORK, &["--output", "itemA"]));
+        mock.push_ok(view_json(&Login::default()));
+        mock.push_ok("bye");
+        let batch = adapter(&mock).pull(&pull_req(VaultSourceScope::default(), &[])).await.unwrap();
+        assert_eq!(batch.items.iter().map(|item| item.external_id.clone()).collect::<Vec<_>>(), vec![format!("{WORK}:itemA")]);
+        assert!(!batch.complete);
+    }
+
     #[tokio::test]
     async fn a_pull_reads_each_vaults_logins_whole_in_one_run() {
         let mock = Arc::new(MockCommandRunner::new().installed(PASS_CLI));
@@ -1102,8 +1160,8 @@ mod tests {
         assert!(!batch.complete, "a listed item not read leaves the pull incomplete: nothing taken as deleted");
         let runs = mock.runs();
         assert_eq!(runs.iter().filter(|run| run.args.iter().any(|arg| arg == "--show-secrets")).count(), 1, "asked once");
-        assert_eq!(runs[3].args, ["item", "list", "--share-id", WORK, "--filter-type", "login", "--filter-state", "active", "--output", "json"]);
-        assert_eq!(runs[4].args, ["item", "view", "--share-id", WORK, "--item-id", "itemA", "--output", "json"]);
+        assert_eq!(runs[3].args, ["item", "list", format!("--share-id={WORK}").as_str(), "--filter-type", "login", "--filter-state", "active", "--output", "json"]);
+        assert_eq!(runs[4].args, ["item", "view", format!("--share-id={WORK}").as_str(), "--item-id=itemA", "--output", "json"]);
         assert_hygiene(&mock);
 
         // Every login read: complete.
@@ -1256,7 +1314,7 @@ mod tests {
         let req = JitFetchRequest { source_id: "vs_pp".into(), external_id: format!("{WORK}:itemA"), secrets: secrets(), settings: BTreeMap::new() };
         let item = adapter(&mock).jit_fetch(&req).await.unwrap();
         assert_eq!((item.password.as_str(), item.vault.as_deref()), (PASSWORD, Some("Work")));
-        assert_eq!(mock.runs()[2].args, ["item", "view", "--share-id", WORK, "--item-id", "itemA", "--output", "json"]);
+        assert_eq!(mock.runs()[2].args, ["item", "view", format!("--share-id={WORK}").as_str(), "--item-id=itemA", "--output", "json"]);
         assert_hygiene(&mock);
 
         // A bare item id: looked for in each vault in turn.
@@ -1301,7 +1359,7 @@ mod tests {
         let written = upstream(&Login { share: PERSONAL, id: "newItem42", title: "Bank", autofill: &["https://bank.example"], totp: "otpauth://totp/Bank?secret=JBSWY3DPEHPK3PXP", ..Default::default() });
         assert_eq!(outcome, PushOutcome::Applied { external_id: format!("{PERSONAL}:newItem42"), new_hash: written.external_hash.clone(), updated_at: written.external_updated_at });
         let runs = mock.runs();
-        assert_eq!(runs[2].args, ["item", "create", "login", "--share-id", PERSONAL, "--from-template", "-"]);
+        assert_eq!(runs[2].args, ["item", "create", "login", format!("--share-id={PERSONAL}").as_str(), "--from-template", "-"]);
         assert!(runs[2].stdin_bytes.is_some());
         assert!(mock.any_input_contains(PASSWORD.as_bytes()) && mock.any_input_contains(b"\"title\":\"Bank\""));
         assert!(mock.any_input_contains(b"otpauth://totp/Bank?secret=JBSWY3DPEHPK3PXP"), "a bare TOTP secret goes as a URI");
@@ -1342,7 +1400,7 @@ mod tests {
         assert_eq!(outcome, PushOutcome::Applied { external_id: format!("{WORK}:itemA"), new_hash: written.external_hash.clone(), updated_at: written.external_updated_at });
         assert_ne!(written.external_hash, base.external_hash);
         let update = &mock.runs()[3];
-        assert_eq!(update.args, ["item", "update", "--share-id", WORK, "--item-id", "itemA", "--field", "title=GitHub (work)", "--field", "urls=https://github.com/enterprise"]);
+        assert_eq!(update.args, ["item", "update", format!("--share-id={WORK}").as_str(), "--item-id=itemA", "--field", "title=GitHub (work)", "--field", "urls=https://github.com/enterprise"]);
         assert_eq!(update.stdin_bytes, None);
         assert_hygiene(&mock);
     }
@@ -1402,7 +1460,7 @@ mod tests {
         mock.push_ok("bye");
         let outcome = adapter(&mock).push(&push_req(WritebackOp::Delete, current.clone(), Some(current.external_hash.clone()), &[])).await.unwrap();
         assert_eq!(outcome, PushOutcome::Applied { external_id: format!("{WORK}:itemA"), new_hash: String::new(), updated_at: None });
-        assert_eq!(mock.runs()[3].args, ["item", "trash", "--share-id", WORK, "--item-id", "itemA"]);
+        assert_eq!(mock.runs()[3].args, ["item", "trash", format!("--share-id={WORK}").as_str(), "--item-id=itemA"]);
         assert!(!mock.runs().iter().any(|run| run.args.iter().any(|arg| arg == "delete")), "never a permanent delete");
         assert_hygiene(&mock);
 
@@ -1440,7 +1498,7 @@ mod tests {
         assert_ne!(other.path, path, "each call its own");
         drop(dir);
         assert!(!path.exists());
-        let (a, b) = (random_key(), random_key());
+        let (a, b) = (random_key().unwrap(), random_key().unwrap());
         assert!(a.len() == 64 && a.chars().all(|c| c.is_ascii_hexdigit()) && a != b);
     }
 

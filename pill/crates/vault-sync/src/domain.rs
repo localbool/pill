@@ -59,75 +59,11 @@ fn extra_suffix_labels(labels_rev: &[&str]) -> Option<usize> {
         .max()
 }
 
-/// RFC 3492 punycode of one label's code points.
-fn punycode(label: &str) -> Option<String> {
-    const BASE: u32 = 36;
-    const TMIN: u32 = 1;
-    const TMAX: u32 = 26;
-    const SKEW: u32 = 38;
-    const DAMP: u32 = 700;
-    fn adapt(mut delta: u32, points: u32, first: bool) -> u32 {
-        delta /= if first { DAMP } else { 2 };
-        delta += delta / points;
-        let mut k = 0;
-        while delta > ((BASE - TMIN) * TMAX) / 2 {
-            delta /= BASE - TMIN;
-            k += BASE;
-        }
-        k + (BASE - TMIN + 1) * delta / (delta + SKEW)
-    }
-    fn digit(d: u32) -> char {
-        (if d < 26 { b'a' + d as u8 } else { b'0' + (d - 26) as u8 }) as char
-    }
-    let input: Vec<u32> = label.chars().map(|c| c as u32).collect();
-    let mut out: String = label.chars().filter(char::is_ascii).collect();
-    let basic = out.len() as u32;
-    let mut handled = basic;
-    if basic > 0 {
-        out.push('-');
-    }
-    let (mut n, mut delta, mut bias) = (128u32, 0u32, 72u32);
-    while (handled as usize) < input.len() {
-        let m = *input.iter().filter(|&&c| c >= n).min()?;
-        delta = delta.checked_add((m - n).checked_mul(handled + 1)?)?;
-        n = m;
-        for &c in &input {
-            if c < n {
-                delta = delta.checked_add(1)?;
-            }
-            if c == n {
-                let mut q = delta;
-                let mut k = BASE;
-                loop {
-                    let t = if k <= bias { TMIN } else if k >= bias + TMAX { TMAX } else { k - bias };
-                    if q < t {
-                        break;
-                    }
-                    out.push(digit(t + (q - t) % (BASE - t)));
-                    q = (q - t) / (BASE - t);
-                    k += BASE;
-                }
-                out.push(digit(q));
-                bias = adapt(delta, handled + 1, handled == basic);
-                delta = 0;
-                handled += 1;
-            }
-        }
-        delta += 1;
-        n += 1;
-    }
-    Some(out)
-}
-
-/// A host in its ASCII form: lower case, each non-ASCII label as `xn--` and
-/// its punycode. None when a label cannot be.
+/// A host as a browser reports it: lower case, its non-ASCII labels in
+/// punycode (UTS 46), an address in its one form (`127.1` is `127.0.0.1`,
+/// `[::0:1]` is `[::1]`). None for what is no host.
 pub fn ascii_host(host: &str) -> Option<String> {
-    let lower = host.to_lowercase();
-    if lower.is_ascii() {
-        return Some(lower);
-    }
-    let labels: Option<Vec<String>> = lower.split('.').map(|label| if label.is_ascii() { Some(label.to_owned()) } else { punycode(label).map(|code| format!("xn--{code}")) }).collect();
-    Some(labels?.join("."))
+    url::Host::parse(host).ok().map(|host| host.to_string())
 }
 
 /// `scheme://`, a host, maybe a port and a path, split.
@@ -138,51 +74,45 @@ struct Parts {
     path: String,
 }
 
+/// `url` read as a browser reads it (the WHATWG URL standard, by the `url`
+/// crate), so the host checked is the host that would be opened: in
+/// `https://evil.example\@github.com`, `evil.example`.
 fn parts(url: &str) -> Option<Parts> {
     let url = url.trim();
+    // A browser drops a tab or a line break inside a url; here one is no url.
     if url.is_empty() || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return None;
     }
-    let (scheme, rest) = match url.split_once("://") {
-        Some((scheme, rest)) => (scheme.to_ascii_lowercase(), rest),
+    let read = match url.split_once("://") {
+        Some(_) => url::Url::parse(url),
         // A bare host (`github.com/login`), as managers often keep it.
-        None if !url.contains(':') || url.split_once(':').is_some_and(|(_, after)| after.bytes().next().is_some_and(|b| b.is_ascii_digit())) => ("https".to_owned(), url),
+        None if !url.contains(':') || url.split_once(':').is_some_and(|(_, after)| after.bytes().next().is_some_and(|b| b.is_ascii_digit())) => url::Url::parse(&format!("https://{url}")),
         None => return None,
-    };
-    if scheme != "https" && scheme != "http" {
+    }
+    .ok()?;
+    if !matches!(read.scheme(), "https" | "http") {
         return None;
     }
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let (authority, tail) = rest.split_at(end);
-    let authority = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
-    let (host, port) = if let Some(bracketed) = authority.strip_prefix('[') {
-        let (inside, after) = bracketed.split_once(']')?;
-        let port = match after.strip_prefix(':') {
-            Some(port) => Some(port.parse::<u16>().ok()?),
-            None if after.is_empty() => None,
-            None => return None,
-        };
-        (format!("[{}]", inside.to_ascii_lowercase()), port)
-    } else {
-        match authority.rsplit_once(':') {
-            Some((host, port)) => (host.to_ascii_lowercase(), Some(port.parse::<u16>().ok()?)),
-            None => (authority.to_ascii_lowercase(), None),
-        }
-    };
-    let host = host.trim_end_matches('.').to_owned();
-    // A non-ASCII host is compared as a browser reports it: punycode.
-    let host = if host.starts_with('[') { host } else { ascii_host(&host)? };
+    let host = read.host_str()?.trim_end_matches('.').to_owned();
     if host.is_empty() || !host.starts_with('[') && !host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_')) {
         return None;
     }
-    let default = if scheme == "https" { 443 } else { 80 };
-    let port = port.filter(|port| *port != default);
-    let path_end = tail.find(['?', '#']).unwrap_or(tail.len());
-    let path = match &tail[..path_end] {
+    Some(Parts { scheme: read.scheme().to_owned(), host, port: read.port(), path: path_as_kept(url).unwrap_or_else(|| read.path().to_owned()) })
+}
+
+/// A url's path as it is written, where it is plain where it begins: what
+/// items are fingerprinted by, which how a browser would write it (`é` as
+/// `%C3%A9`, `a/../b` as `b`) would change for every one kept so far.
+fn path_as_kept(url: &str) -> Option<String> {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    if rest.starts_with(['/', '\\']) || rest.contains('\\') {
+        return None;
+    }
+    let tail = &rest[rest.find(['/', '?', '#']).unwrap_or(rest.len())..];
+    Some(match &tail[..tail.find(['?', '#']).unwrap_or(tail.len())] {
         "" => "/".to_owned(),
         path => path.to_owned(),
-    };
-    Some(Parts { scheme, host, port, path })
+    })
 }
 
 /// A url as it is kept and fingerprinted: scheme and host lower case, the
@@ -215,6 +145,22 @@ fn is_ip(host: &str) -> bool {
     host.starts_with('[') || host.parse::<std::net::Ipv4Addr>().is_ok()
 }
 
+/// How many labels of `host` (an ASCII name, not an address) are its public
+/// suffix, by the Public Suffix List and [`EXTRA_SUFFIXES`]. None under a
+/// suffix the list does not know.
+fn suffix_labels(host: &str) -> Option<usize> {
+    let labels_rev: Vec<&str> = host.split('.').rev().collect();
+    let list_suffix = psl::suffix(host.as_bytes()).filter(|suffix| suffix.is_known());
+    let list_labels = list_suffix.map(|suffix| suffix.as_bytes().split(|b| *b == b'.').count());
+    extra_suffix_labels(&labels_rev).max(list_labels)
+}
+
+/// Whether `host` is itself a public suffix (`com`, `co.uk`, `github.io`):
+/// what is under it is no one's in particular.
+fn is_public_suffix(host: &str) -> bool {
+    !is_ip(host) && suffix_labels(host).is_some_and(|labels| host.split('.').count() <= labels)
+}
+
 /// A host's registrable domain (eTLD+1), by the Public Suffix List and
 /// [`EXTRA_SUFFIXES`]: `www.github.com` → `github.com`, `a.b.example.co.uk`
 /// → `example.co.uk`, `alice.github.io` → `alice.github.io`. An address,
@@ -229,15 +175,8 @@ pub fn extract_etld_plus_one(host: &str) -> Option<String> {
     if is_ip(&host) || !host.contains('.') {
         return Some(host);
     }
+    let labels = suffix_labels(&host)?;
     let labels_rev: Vec<&str> = host.split('.').rev().collect();
-    let list_suffix = psl::suffix(host.as_bytes()).filter(|suffix| suffix.is_known());
-    let list_labels = list_suffix.map(|suffix| suffix.as_bytes().split(|b| *b == b'.').count());
-    let labels = match (extra_suffix_labels(&labels_rev), list_labels) {
-        (Some(extra), Some(list)) => extra.max(list),
-        (Some(extra), None) => extra,
-        (None, Some(list)) => list,
-        (None, None) => return None,
-    };
     if labels_rev.len() <= labels {
         return None;
     }
@@ -309,13 +248,17 @@ pub fn origin_allowed(page_url: &str, allowed: &[String]) -> Result<(), OriginRe
 
 /// Whether a page's host is one of `domains` or under one (exact host or
 /// subdomain; never widened to a registrable domain): a login policy's
-/// narrowing. None named: any.
+/// narrowing. None named: any. A public suffix named narrows to no one's
+/// sites, so nothing under it is taken; nor is a host "under" an address.
 pub fn host_within(page_url: &str, domains: &[String]) -> bool {
     if domains.is_empty() {
         return true;
     }
     let Some(page) = parts(page_url) else { return false };
-    domains.iter().filter_map(|domain| ascii_host(domain.trim().trim_end_matches('.'))).any(|domain| page.host == domain || page.host.strip_suffix(&domain).is_some_and(|head| head.ends_with('.')))
+    domains
+        .iter()
+        .filter_map(|domain| ascii_host(domain.trim().trim_end_matches('.')))
+        .any(|domain| page.host == domain || !is_ip(&domain) && !is_public_suffix(&domain) && page.host.strip_suffix(&domain).is_some_and(|head| head.ends_with('.')))
 }
 
 #[cfg(test)]
@@ -334,6 +277,63 @@ mod tests {
         assert_eq!(normalize_url("https://exa mple.com"), None);
         assert_eq!(origin_of("https://accounts.google.com/signin").as_deref(), Some("https://accounts.google.com"));
         assert_eq!(host_of("https://WWW.Example.com/").as_deref(), Some("www.example.com"));
+    }
+
+    /// M-11: the host read is the one a browser would open.
+    #[test]
+    fn a_url_is_read_as_a_browser_reads_it() {
+        for (url, host) in [
+            (r"https://evil.example\@github.com/", "evil.example"),
+            (r"https://evil.example\.github.com/", "evil.example"),
+            (r"https:\\evil.example\@github.com", ""),
+            ("https:///evil.example/@github.com", "evil.example"),
+            ("https://github.com@evil.example/", "evil.example"),
+            ("https://github.com%2eevil.example/", "github.com.evil.example"),
+            ("https://evil.example#@github.com", "evil.example"),
+            ("https://evil.example?@github.com", "evil.example"),
+            ("https://user:p%40w@github.com:8443/x", "github.com"),
+            ("https://GITHUB。com/", "github.com"),
+            ("https://0x7f.1/", "127.0.0.1"),
+            ("https://2130706433/", "127.0.0.1"),
+            ("https://[0:0::0:1]/", "[::1]"),
+            ("https://[::ffff:10.0.0.1]/", "[::ffff:a00:1]"),
+        ] {
+            assert_eq!(host_of(url).unwrap_or_default(), host, "{url}");
+        }
+        for bad in ["https://[::1", "https://[::g]/", "https://[1:2:3]/", "https://[evil.example]/", "https://a:99999/", "https://a:b/", "https://", "https://a<b/", "https://a\tb/", "https://1.2.3.256/", "https://xn--/"] {
+            assert_eq!(host_of(bad), None, "{bad}");
+        }
+        let github = ["https://github.com".to_owned()];
+        assert_eq!(origin_allowed(r"https://evil.example\@github.com/login", &github), Err(OriginRefusal::OriginMismatch));
+        assert_eq!(origin_allowed("https://github.com/", &[r"https://evil.example\@github.com".to_owned()]), Err(OriginRefusal::OriginMismatch), "nor is an item's own url read otherwise");
+        assert_eq!(origin_allowed("https://[::1]:8443/", &["https://[0:0:0:0:0:0:0:1]:8443".to_owned()]), Ok(()));
+        // What an item is fingerprinted by is what it was.
+        for (url, kept) in [
+            ("https://example.com/é/a/../b", "https://example.com/é/a/../b"),
+            ("https://example.com?next=/x", "https://example.com/"),
+            ("HTTP://Example.com:80/A%2fb#c", "http://example.com/A%2fb"),
+            ("example.com/a\"b", "https://example.com/a\"b"),
+            (r"https://example.com\a", "https://example.com/a"),
+        ] {
+            assert_eq!(normalize_url(url).as_deref(), Some(kept), "{url}");
+        }
+    }
+
+    /// M-11: a policy's domain in either form narrows alike, and one that is
+    /// a public suffix, or an address, takes nothing under it.
+    #[test]
+    fn a_narrowing_is_compared_in_one_form_and_never_to_a_public_suffix() {
+        let within = |page: &str, domain: &str| host_within(page, &[domain.to_owned()]);
+        for domain in ["bücher.de", "BÜCHER.de", "xn--bcher-kva.de", " bücher.de. "] {
+            assert!(within("https://shop.xn--bcher-kva.de/", domain) && within("https://shop.bücher.de/", domain), "{domain}");
+        }
+        for suffix in ["com", "co.uk", "github.io", "vercel.app", "cloudapp.azure.com"] {
+            assert!(!within(&format!("https://anyone.{suffix}/"), suffix), "{suffix}");
+        }
+        assert!(within("https://github.io/", "github.io"), "the very host");
+        assert!(within("https://a.corp-intranet-unknown-tld/", "corp-intranet-unknown-tld"), "a suffix the list does not know is a name like any other");
+        assert!(within("https://127.0.0.1/", "127.1") && !within("https://127.0.0.1/", "0.0.1"));
+        assert!(!within("https://example.com/", "exa mple.com") && !within("https://example.com/", ""));
     }
 
     #[test]
