@@ -731,6 +731,44 @@ fn pill_roots_in(data: &std::path::Path, home: Option<&std::path::Path>) -> Vec<
     roots
 }
 
+/// Every place of Pill's own data on this machine, there yet or not, for the
+/// walls around a child the node starts ([`crate::data_walls`]): the folders
+/// an agent's read never reaches ([`pill_roots_in`]) for the person's home
+/// (`home`) and the node's own; a hub's data this node's lies in (a hub's own
+/// node keeps its in `<hub data>/local-node/data`); and the files kept beside
+/// what is not Pill's alone ([`pill_secret_files`]), with the desktop app's
+/// `device-token`, which lies beside its hub's folder.
+pub(crate) fn pill_places(data: &std::path::Path, key_file: Option<&std::path::Path>, home: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let data = std::path::absolute(data).unwrap_or_else(|_| data.to_path_buf());
+    let mut places: Vec<std::path::PathBuf> = pill_roots(&data);
+    let env = |name: &str| std::env::var_os(name).map(std::path::PathBuf::from).filter(|dir| dir.is_absolute());
+    for home in [Some(home.to_path_buf()), env("HOME")].into_iter().flatten().filter(|home| home.is_absolute()) {
+        places.extend(HOME_PILL_DATA.iter().map(|rest| rest.split('/').fold(home.clone(), |path, part| path.join(part))));
+    }
+    if let Some(share) = env("XDG_DATA_HOME") {
+        places.extend(["pill", "dev.pill.app", "pill-hub"].map(|name| share.join(name)));
+    }
+    // A folder above that holds a hub's record is that hub's data: walled
+    // whole, unless the system shares it with everything (its files then).
+    for above in data.ancestors().skip(1).filter(|dir| dir.join("record.db").is_file() || dir.join("local.key").is_file()) {
+        if crate::drive::shared_with_everything(above) {
+            places.extend(pill_files::pill_top_files(above));
+        } else {
+            places.push(above.to_path_buf());
+        }
+    }
+    let beside: Vec<std::path::PathBuf> = places.iter().filter(|place| place.file_name().is_some_and(|name| name == "hub")).filter_map(|hub| hub.parent()).map(|parent| parent.join("device-token")).collect();
+    places.extend(beside);
+    places.extend(pill_secret_files(key_file));
+    let mut out: Vec<std::path::PathBuf> = Vec::new();
+    for place in places {
+        if !out.contains(&place) {
+            out.push(place);
+        }
+    }
+    out
+}
+
 /// Why a read of the hub's Agent-Managed folder is refused.
 pub const HUB_AGENT_KEYS_UNREADABLE: &str = "permission denied: the hub keeps its projects' server keys there, and they are never read through Pill";
 

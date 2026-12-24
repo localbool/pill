@@ -8,7 +8,8 @@
 //! its arguments as they are; a probe runs with no input, for a bounded
 //! time, and only its first few KiB of output are read. What is said back
 //! is one short line, its control characters and long secret-like words
-//! taken out.
+//! taken out. The OS keeps Pill's own data from what is run, and none of the
+//! node's own `PILL_*` variables reach it ([`crate::data_walls`]).
 //!
 //! - **CLI**: found and runnable is `ok` when it has no health probe; a probe
 //!   (which must start with the program itself) passes on exit 0, asks to
@@ -36,6 +37,7 @@ use pill_proto::wire::{ConnectionCheckFrame, ConnectionCheckOrder, ConnectionChe
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 
+use crate::data_walls::DataWalls;
 use crate::harness_tools::{parse_target, Target};
 use crate::node::Node;
 use crate::tasks::{AbortOnDrop, REAP, kill_within};
@@ -102,6 +104,8 @@ pub struct Checker {
     pub mcp_wait: Duration,
     /// The most of an MCP server's answers read.
     pub mcp_most: usize,
+    /// Pill's data, kept from every probe.
+    pub walls: DataWalls,
 }
 
 impl Checker {
@@ -127,8 +131,11 @@ impl Checker {
             projects: Vec::new(),
         }));
         let home = crate::harness_tools::real_home();
+        let config = &node.shared.config;
+        let path = path_with_more(std::env::var_os("PATH").unwrap_or_default(), &home);
         Checker {
-            path: path_with_more(std::env::var_os("PATH").unwrap_or_default(), &home),
+            walls: DataWalls::of(&config.data, config.key_file.as_deref(), &home, &path),
+            path,
             home,
             servers,
             cli_wait: CLI_WAIT,
@@ -183,7 +190,7 @@ impl Checker {
         if first.trim() != program {
             return broken("health probe must run the declared program directly".into());
         }
-        probe(&path, args, self.cli_wait, &format!("{}'s health probe", shown(program))).await
+        probe(&self.walls, &path, args, self.cli_wait, &format!("{}'s health probe", shown(program))).await
     }
 
     /// The MCP server a connection names, as this check may use it: on, of
@@ -217,7 +224,7 @@ impl Checker {
                 let Some(path) = self.find(command) else {
                     return broken(format!("MCP server '{}' runs {}, which is not installed on this machine", shown(name), shown(command)));
                 };
-                tokio::time::timeout(self.mcp_wait, mcp_stdio(&path, args, &server.env, health_tool, self.mcp_most)).await
+                tokio::time::timeout(self.mcp_wait, mcp_stdio(&self.walls, &path, args, &server.env, health_tool, self.mcp_most)).await
             }
         };
         let said = match asked {
@@ -859,9 +866,12 @@ pub(crate) fn kill_group(pid: Option<u32>) {
 pub(crate) fn kill_group(_pid: Option<u32>) {}
 
 /// Run a health probe: its own program, its arguments, no shell, no input.
-async fn probe(path: &Path, args: &[String], wait: Duration, what: &str) -> (ConnectionCheckOutcome, Option<String>) {
-    let mut command = tokio::process::Command::new(path);
-    command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+async fn probe(walls: &DataWalls, path: &Path, args: &[String], wait: Duration, what: &str) -> (ConnectionCheckOutcome, Option<String>) {
+    let mut command = match walls.probe(path, args) {
+        Ok(command) => command,
+        Err(why) => return broken(why),
+    };
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     #[cfg(unix)]
     command.process_group(0);
     let mut child = match crate::process::with_spawn_lock(|| command.spawn()) {
@@ -993,9 +1003,12 @@ fn tools_of(result: &Value) -> (Vec<String>, Option<String>) {
 
 /// An MCP server started as a command: `initialize` over its stdin and
 /// stdout, then `tools/list` when a tool is to be found. It is ended after.
-async fn mcp_stdio(path: &Path, args: &[String], env: &BTreeMap<String, String>, health_tool: Option<&str>, most: usize) -> Mcp {
-    let mut command = tokio::process::Command::new(path);
-    command.args(args).envs(env).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+async fn mcp_stdio(walls: &DataWalls, path: &Path, args: &[String], env: &BTreeMap<String, String>, health_tool: Option<&str>, most: usize) -> Mcp {
+    let mut command = match walls.probe(path, args) {
+        Ok(command) => command,
+        Err(why) => return Mcp::Failed(why),
+    };
+    command.envs(env).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     #[cfg(unix)]
     command.process_group(0);
     let mut child = match crate::process::with_spawn_lock(|| command.spawn()) {
@@ -1288,6 +1301,7 @@ mod tests {
             cli_wait: Duration::from_secs(5),
             mcp_wait: Duration::from_secs(5),
             mcp_most: MCP_MOST,
+            walls: DataWalls::default(),
         }
     }
 

@@ -20,6 +20,10 @@
 //! - The environment the hub resolves for a script is checked again here
 //!   ([`pill_proto::validate_env_keys`]), never written to disk, and every
 //!   value in it is scrubbed (`[REDACTED]`) from all a script says back.
+//! - None of the node's own `PILL_*` variables (its hub's data, its key's
+//!   file) reach a script. The OS does not keep Pill's data from one, on
+//!   purpose: a script is the person's own program, and either OS's sandbox
+//!   would break ones that work ([`crate::data_walls`] says which).
 //! - Each script runs in a process group of its own. Stopped, timed out,
 //!   cancelled, or ended by itself, its whole group is ended (SIGTERM, then
 //!   SIGKILL after a grace), so nothing it started runs on. The node's link
@@ -624,6 +628,9 @@ fn command(root: &Path, launch: &Launch, dir: &Path, env: &[(String, String)], s
             LaunchSpec::new(interpreter).arg(path).current_dir(dir)
         }
     };
+    // The node's own variables taken out first: what the script is given is
+    // set after.
+    let spec = crate::data_walls::own_env().into_iter().fold(spec, LaunchSpec::env_remove);
     Ok(spec.envs(env.iter().map(|(k, v)| (k, v))).stdin(stdin).stdout(StdioSpec::Piped).stderr(StdioSpec::Piped))
 }
 

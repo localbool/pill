@@ -6696,7 +6696,7 @@ pub(crate) struct Confine {
 
 /// Seatbelt's `/usr/bin/sandbox-exec`.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
+pub(crate) const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 
 /// Each path as given and as the system names it (links followed: `/tmp`
 /// is `/private/tmp` on macOS), each once.
@@ -6877,7 +6877,7 @@ fn windows_name(text: &str) -> String {
 /// `path` for `/usr/bin/env <name>`). Never `home` nor, as the folder
 /// above, one directly in it (`~/.cargo`, `~/.local`): for a program in
 /// `~/.cargo/bin`, that `bin` and the `lib` and `lib64` beside it alone.
-fn program_roots(program: &Path, path: &OsString, home: &[PathBuf]) -> Vec<PathBuf> {
+pub(crate) fn program_roots(program: &Path, path: &OsString, home: &[PathBuf]) -> Vec<PathBuf> {
     // Compared as the OS tells names apart ([`folded`]: any case on Windows).
     let homes: Vec<PathBuf> = both_names(home).iter().map(|home| folded(home)).collect();
     // `home`, a folder directly in it, or one above it.

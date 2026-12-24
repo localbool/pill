@@ -46,6 +46,8 @@
 //! - `integration_egress`: what a call from elsewhere reaches on the network
 //!   (a per-run proxy to its manifest's hosts alone, the OS denying the rest)
 //!   and what programs it may run.
+//! - `data_walls`: Pill's own data kept by the OS from the readers and health
+//!   probes the node starts.
 //! - `staging`: a turn's files the hub keeps, copied onto this machine.
 //! - `routines`: routines' scripts: supervised watchers, one-shot gates and
 //!   script actions, each in a process group of its own.
@@ -68,6 +70,7 @@ pub mod coalition;
 pub mod codex_security_scan;
 pub mod connections;
 pub mod cua;
+pub mod data_walls;
 pub mod drive;
 pub mod engine;
 pub mod entries;

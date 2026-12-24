@@ -18,6 +18,10 @@
 //!   the reader's (`PILL_READER_*`). Its credential, when it has one, is in
 //!   `PILL_READER_SECRET`, is never written to disk or logged, and is
 //!   scrubbed from everything said back, records included.
+//! - The OS keeps Pill's own data from it ([`crate::data_walls`]): the hub's
+//!   keys, records and socket, this node's data but its own folder and, on
+//!   Linux, the person's home too (a package installed for the user alone is
+//!   not found). A machine that cannot hold it so does not run it.
 //! - It runs in a process group of its own, for at most what the hub gives
 //!   it, held to a second up to [`READER_READ_MAX_MS`] (a `health` to
 //!   [`READER_HEALTH_MS`]). However it ends, nothing it started runs on.
@@ -40,6 +44,7 @@ use pill_proto::{truncate_utf8, RoutineScript};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
+use crate::data_walls::DataWalls;
 use crate::node::Node;
 use crate::process::{AsyncProcessTree, LaunchSpec, StdioSpec};
 use crate::routines::{entity_dir, materialize_inline, remove_dir, terminate_process_group, verify_on_disk, Redactor};
@@ -87,6 +92,8 @@ pub struct Runner {
     pub home: PathBuf,
     /// How long a reader's group has after its SIGTERM before its SIGKILL.
     pub grace: Duration,
+    /// Pill's data, kept from every reader.
+    pub walls: DataWalls,
 }
 
 /// How a run went, before it is said back.
@@ -131,9 +138,12 @@ impl Runner {
     /// The node as it is now.
     pub fn of(node: &Node) -> Runner {
         let home = crate::harness_tools::real_home();
+        let config = &node.shared.config;
+        let path = crate::connections::path_with_more(std::env::var_os("PATH").unwrap_or_default(), &home);
         Runner {
-            root: node.shared.config.data.join(READERS_DIR),
-            path: crate::connections::path_with_more(std::env::var_os("PATH").unwrap_or_default(), &home),
+            root: config.data.join(READERS_DIR),
+            walls: DataWalls::of(&config.data, config.key_file.as_deref(), &home, &path),
+            path,
             home,
             grace: Duration::from_secs(2),
         }
@@ -211,6 +221,10 @@ impl Runner {
             .stdin(StdioSpec::Null)
             .stdout(StdioSpec::Piped)
             .stderr(StdioSpec::Piped);
+        let spec = match self.walls.hold_reader(spec, &program, &dir, &self.path, &self.home) {
+            Ok(spec) => spec,
+            Err(why) => return Went::broken(why),
+        };
         let mut child = match crate::process::spawn_tree(spec) {
             Ok(child) => child,
             Err(err) => return Went::broken(format!("the reader could not start: {err}")),
@@ -407,7 +421,33 @@ mod tests {
     }
 
     fn runner(root: &Path) -> Runner {
-        Runner { root: root.join(READERS_DIR), path: std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into()), home: root.to_path_buf(), grace: Duration::from_millis(200) }
+        let path = std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into());
+        Runner { root: root.join(READERS_DIR), walls: DataWalls::of(root, None, root, &path), path, home: root.to_path_buf(), grace: Duration::from_millis(200) }
+    }
+
+    /// Whether this machine can hold a reader: one that cannot runs none
+    /// (`a_machine_that_cannot_hold_a_reader_runs_none`).
+    fn holds() -> bool {
+        let holds = crate::data_walls::holds_readers();
+        if !holds {
+            eprintln!("this machine cannot hold a reader: it runs none, so nothing more is tried here");
+        }
+        holds
+    }
+
+    #[tokio::test]
+    async fn a_machine_that_cannot_hold_a_reader_runs_none() {
+        let (tmp, out) = (scratch(), scratch());
+        let marker = out.path().join("ran");
+        let frame = runner(tmp.path()).run(&order(ReaderCall::Health, &format!("#!/bin/sh\ntouch '{}'\n", marker.display()))).await;
+        if crate::data_walls::holds_readers() {
+            assert_eq!(frame.outcome, ConnectionCheckOutcome::Ok, "{:?}", frame.reason);
+            assert!(marker.exists(), "it writes in the temporary folder");
+        } else {
+            assert_eq!(frame.outcome, ConnectionCheckOutcome::Broken);
+            assert!(frame.reason.unwrap().contains("never run unconfined"));
+            assert!(!marker.exists(), "nothing ran");
+        }
     }
 
     fn sha(text: &str) -> String {
@@ -435,6 +475,9 @@ mod tests {
 
     #[tokio::test]
     async fn health_runs_by_its_interpreter_in_a_bare_environment_and_leaves_no_folder() {
+        if !holds() {
+            return;
+        }
         let tmp = scratch();
         // The test's own environment has CARGO_MANIFEST_DIR when cargo runs
         // it: a reader is never given the node's variables.
@@ -449,6 +492,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_read_gives_records_and_its_position_with_the_secret_scrubbed() {
+        if !holds() {
+            return;
+        }
         let tmp = scratch();
         let script = "#!/bin/sh\n[ \"$PILL_READER_WHAT\" = inbox ] || exit 3\nprintf '{\"records\":[{\"id\":\"a\",\"title\":\"from %s\",\"text\":\"hi\"},{\"id\":7}],\"position\":\"%s-next\"}' \"$PILL_READER_SECRET\" \"$PILL_READER_POSITION\"\n";
         let mut read = order(ReaderCall::Read, script);
@@ -467,8 +513,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_text_that_does_not_match_its_sha_is_never_run() {
-        let tmp = scratch();
-        let marker = tmp.path().join("ran");
+        // The marker lies outside Pill's data, where a reader may write.
+        let (tmp, out) = (scratch(), scratch());
+        let marker = out.path().join("ran");
         let script = format!("#!/bin/sh\ntouch '{}'\n", marker.display());
         let mut health = order(ReaderCall::Health, &script);
         health.content_sha256 = sha("#!/bin/sh\nexit 0\n");
@@ -495,6 +542,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_call_says_its_first_line_without_its_secret_and_sign_in_words_ask_for_one() {
+        if !holds() {
+            return;
+        }
         let tmp = scratch();
         let mut health = order(ReaderCall::Health, "#!/bin/sh\necho \"token $PILL_READER_SECRET expired: please log in again\" >&2\nexit 1\n");
         health.secret = Some("tok-12345".into());
@@ -510,8 +560,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_reader_past_its_time_is_ended_with_all_it_started() {
-        let tmp = scratch();
-        let marker = tmp.path().join("late");
+        if !holds() {
+            return;
+        }
+        let (tmp, out) = (scratch(), scratch());
+        let marker = out.path().join("late");
         let script = format!("#!/bin/sh\n(sleep 2; touch '{}') &\nsleep 30\n", marker.display());
         let mut read = order(ReaderCall::Read, &script);
         read.timeout_ms = 1;

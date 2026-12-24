@@ -4296,7 +4296,7 @@ fn install_user_hub_in(xdg: Option<&std::ffi::OsStr>, home: Option<&std::ffi::Os
 /// Whether a folder is one the system shares with everything: the whole
 /// machine, the home folder, the temporary one (each as written or as it
 /// really is). Not Pill's alone to wall off.
-fn shared_with_everything(dir: &std::path::Path) -> bool {
+pub(crate) fn shared_with_everything(dir: &std::path::Path) -> bool {
     let real = |path: &std::path::Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let dir = real(dir);
     if dir.parent().is_none() {

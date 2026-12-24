@@ -1860,23 +1860,51 @@ pub(crate) mod linux {
     ///   setsockopt(SOL_TCP, TCP_ULP)             -> EPERM (no kTLS/ULP attached to a socket)
     ///   anything else                            -> allowed
     pub(crate) fn filter() -> Vec<Insn> {
+        assemble(&refused(), Sockets::Proxied)
+    }
+
+    /// A reader's filter ([`held_reader`]): the calls a proxied run never
+    /// makes refused too, but a server of its own (`listen`), and `truncate`
+    /// by path on a kernel whose Landlock does not hold it (before ABI 3);
+    /// and of sockets the internet's and netlink's (a resolver lists its
+    /// addresses through it) alone, so none to a path (`hub.sock`).
+    pub(crate) fn reader_filter(abi: i64) -> Vec<Insn> {
+        let mut calls: Vec<libc::c_long> = refused().into_iter().filter(|nr| ![libc::SYS_listen, libc::SYS_accept, libc::SYS_accept4].contains(nr)).collect();
+        if abi < 3 {
+            calls.push(libc::SYS_truncate);
+        }
+        assemble(&calls, Sockets::Internet)
+    }
+
+    /// The sockets a filter lets a run make.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Sockets {
+        /// TCP alone, to its proxy ([`filter`]).
+        Proxied,
+        /// Any of the internet's, and netlink's ([`reader_filter`]).
+        Internet,
+    }
+
+    fn assemble(refused: &[libc::c_long], sockets: Sockets) -> Vec<Insn> {
         let mut a = Asm { code: Vec::new(), jumps: Vec::new(), labels: Vec::new() };
         a.op(LD_W_ABS, ARCH_AT);
         a.jump(JEQ_K, ARCH, "kill", false);
         a.op(LD_W_ABS, NR);
         #[cfg(target_arch = "x86_64")]
         a.jump(JSET_K, 0x4000_0000, "kill", true);
-        for nr in refused() {
-            a.jump(JEQ_K, nr as u32, "eperm", true);
+        for nr in refused {
+            a.jump(JEQ_K, *nr as u32, "eperm", true);
         }
         a.jump(JEQ_K, libc::SYS_clone3 as u32, "enosys", true);
         a.jump(JEQ_K, libc::SYS_clone as u32, "clone", true);
         a.jump(JEQ_K, libc::SYS_socket as u32, "socket", true);
         a.jump(JEQ_K, libc::SYS_socketpair as u32, "socketpair", true);
-        a.jump(JEQ_K, libc::SYS_sendto as u32, "fastopen_arg3", true);
-        a.jump(JEQ_K, libc::SYS_sendmmsg as u32, "fastopen_arg3", true);
-        a.jump(JEQ_K, libc::SYS_sendmsg as u32, "fastopen_arg2", true);
-        a.jump(JEQ_K, libc::SYS_setsockopt as u32, "setsockopt", true);
+        if sockets == Sockets::Proxied {
+            a.jump(JEQ_K, libc::SYS_sendto as u32, "fastopen_arg3", true);
+            a.jump(JEQ_K, libc::SYS_sendmmsg as u32, "fastopen_arg3", true);
+            a.jump(JEQ_K, libc::SYS_sendmsg as u32, "fastopen_arg2", true);
+            a.jump(JEQ_K, libc::SYS_setsockopt as u32, "setsockopt", true);
+        }
         a.op(RET_K, RET_ALLOW);
         a.label("clone");
         a.op(LD_W_ABS, ARG0);
@@ -1884,8 +1912,12 @@ pub(crate) mod linux {
         a.op(RET_K, RET_ALLOW);
         a.label("socket");
         a.op(LD_W_ABS, ARG0);
-        a.jump(JEQ_K, libc::AF_INET as u32, "inet", true);
-        a.jump(JEQ_K, libc::AF_INET6 as u32, "inet", true);
+        let inet = if sockets == Sockets::Proxied { "inet" } else { "allow" };
+        a.jump(JEQ_K, libc::AF_INET as u32, inet, true);
+        a.jump(JEQ_K, libc::AF_INET6 as u32, inet, true);
+        if sockets == Sockets::Internet {
+            a.jump(JEQ_K, libc::AF_NETLINK as u32, "allow", true);
+        }
         a.op(RET_K, RET_ERRNO | libc::EAFNOSUPPORT as u32);
         a.label("inet");
         a.op(LD_W_ABS, ARG1);
@@ -2248,6 +2280,92 @@ pub(crate) mod linux {
             command.pre_exec(move || enter(&plan));
         }
         Ok(command)
+    }
+
+    /// What a child held by [`held_reader`] or [`held_probe`] may do with a
+    /// path and all below it.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub(crate) enum Access {
+        /// Read, and run from.
+        ReadRun,
+        /// Read, written and run from; no device made.
+        Write,
+        /// Everything its user may do there.
+        All,
+    }
+
+    /// One path a child may reach. `dir` says whether it is a folder: known
+    /// already, so it is never asked of a mount that may not answer.
+    #[derive(Clone, Debug)]
+    pub(crate) struct Grant {
+        pub(crate) path: PathBuf,
+        pub(crate) dir: bool,
+        pub(crate) access: Access,
+    }
+
+    /// What a reader or a probe is held to ([`crate::data_walls`]), made
+    /// ready before the fork: its files, and for a reader its system calls.
+    pub(crate) struct Held {
+        landlock: Plan,
+        filter: Option<Vec<Insn>>,
+    }
+
+    /// A ruleset of files alone (its network left as it is): `grants`, and
+    /// the few devices every program reads and writes.
+    fn files_plan(grants: &[Grant], scoped: u64) -> Result<Plan, String> {
+        let abi = abi();
+        if abi < 1 {
+            return Err("this machine's kernel has no Landlock (Linux 5.13 or later, with landlock among its security modules): a reader is never run unconfined".into());
+        }
+        let fs = handled_fs(abi);
+        let size = match abi {
+            1..=3 => 8,
+            4 | 5 => 16,
+            _ => std::mem::size_of::<RulesetAttr>(),
+        };
+        let mut rules = Vec::new();
+        for path in DEVICES.iter().map(Path::new).filter(|path| path.exists()) {
+            rules.push(rule(path, READ_FILE | WRITE_FILE | IOCTL_DEV, fs)?);
+        }
+        for grant in grants {
+            let access = match grant.access {
+                Access::ReadRun => READ_DATA | EXECUTE,
+                Access::Write => WRITE_NO_EXEC | EXECUTE,
+                Access::All => u64::MAX,
+            };
+            let access = access & fs & if grant.dir { u64::MAX } else { FILE_RIGHTS };
+            let path = CString::new(grant.path.as_os_str().as_bytes()).map_err(|_| format!("{} has a NUL in it", grant.path.display()))?;
+            rules.push(Rule { path, access });
+        }
+        Ok(Plan { fs, net: 0, scoped: if abi >= 6 { scoped } else { 0 }, size, rules, connect: Vec::new() })
+    }
+
+    /// A reader held to `grants`: no abstract socket or signal outside it
+    /// (ABI 6), and [`reader_filter`]. Refused where the kernel has no
+    /// Landlock.
+    pub(crate) fn held_reader(grants: &[Grant]) -> Result<Held, String> {
+        Ok(Held { landlock: files_plan(grants, SCOPE_ABSTRACT_UNIX | SCOPE_SIGNAL)?, filter: Some(reader_filter(abi())) })
+    }
+
+    /// A probe held to `grants`, its system calls as they are.
+    pub(crate) fn held_probe(grants: &[Grant]) -> Result<Held, String> {
+        Ok(Held { landlock: files_plan(grants, 0)?, filter: None })
+    }
+
+    /// Applies `held` to this process between fork and exec, as [`enter`]
+    /// does a proxied run's: system calls alone, and any failure and the
+    /// program never runs. A reader keeps no capability and no descriptor of
+    /// the node's.
+    pub(crate) fn enter_held(held: &Held) -> std::io::Result<()> {
+        if held.filter.is_some() {
+            drop_capabilities();
+        }
+        apply(&held.landlock)?;
+        if let Some(filter) = &held.filter {
+            close_inherited();
+            seccomp(filter)?;
+        }
+        Ok(())
     }
 
     /// The rules `plan` holds, for a test: each path and what it may do.
