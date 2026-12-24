@@ -419,7 +419,7 @@ impl Captures {
         }
     }
 
-    fn open(&self, ask: Ask, page: u64, listeners: Vec<TcpListener>, port: u16) -> Started {
+    fn open(&self, ask: Ask, page: u64, listeners: Vec<Listener>, port: u16) -> Started {
         let Ok(id) = random_id() else { return Started::error("no random id") };
         let expected = Arc::new(Expected { id: id.clone(), page, port, path: ask.path, state: ask.state });
         let shared = Arc::new(Shared { connections: Arc::new(Semaphore::new(MAX_CONNECTIONS)), healthy: AtomicUsize::new(listeners.len()) });
@@ -526,7 +526,7 @@ enum BindError {
     Other(String),
 }
 
-async fn bind(host: Host, port: u16) -> Result<(Vec<TcpListener>, u16), BindError> {
+async fn bind(host: Host, port: u16) -> Result<(Vec<Listener>, u16), BindError> {
     if port != 0 {
         return bind_at(host, port).await;
     }
@@ -540,7 +540,7 @@ async fn bind(host: Host, port: u16) -> Result<(Vec<TcpListener>, u16), BindErro
 }
 
 /// `127.0.0.1:<port>`, then `[::1]` on the port that gave.
-async fn bind_at(host: Host, port: u16) -> Result<(Vec<TcpListener>, u16), BindError> {
+async fn bind_at(host: Host, port: u16) -> Result<(Vec<Listener>, u16), BindError> {
     let v4 = listen_on(IpAddr::V4(Ipv4Addr::LOCALHOST), port).await?;
     let port = v4.local_addr().map_err(|e| BindError::Other(e.kind().to_string()))?.port();
     match listen_on(IpAddr::V6(Ipv6Addr::LOCALHOST), port).await {
@@ -577,7 +577,31 @@ const NO_FAMILY: &[i32] = &[libc::EAFNOSUPPORT, libc::EPROTONOSUPPORT];
 #[cfg(windows)]
 const NO_FAMILY: &[i32] = &[10047];
 
-async fn listen_on(ip: IpAddr, port: u16) -> Result<TcpListener, BindError> {
+/// A listener whose port is free once it is dropped. Closing alone is not
+/// enough: a program this app starts at that moment holds a copy of every
+/// open socket until its `exec`, and the port would stay in use (and take
+/// connections) that long. Shut down, no copy listens. Linux does so; where a
+/// listener cannot be shut down, this is a plain close.
+struct Listener(TcpListener);
+
+impl std::ops::Deref for Listener {
+    type Target = TcpListener;
+
+    fn deref(&self) -> &TcpListener {
+        &self.0
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Listener {
+    fn drop(&mut self) {
+        use std::os::fd::AsRawFd;
+        // SAFETY: the socket is this listener's own, and open until after this.
+        unsafe { libc::shutdown(self.0.as_raw_fd(), libc::SHUT_RDWR) };
+    }
+}
+
+async fn listen_on(ip: IpAddr, port: u16) -> Result<Listener, BindError> {
     let addr = SocketAddr::new(ip, port);
     // macOS lets a port be bound on one address while another program holds
     // it on every address (AirPlay on 5000), so there it is asked first.
@@ -591,7 +615,7 @@ async fn listen_on(ip: IpAddr, port: u16) -> Result<TcpListener, BindError> {
         #[cfg(unix)]
         socket.set_reuseaddr(true)?;
         socket.bind(addr)?;
-        socket.listen(MAX_CONNECTIONS as u32)
+        socket.listen(MAX_CONNECTIONS as u32).map(Listener)
     };
     open().map_err(|e: std::io::Error| bind_error(&e))
 }
@@ -613,7 +637,7 @@ struct Shared {
 
 /// A listener that keeps failing keeps its port (another program could take
 /// it, and be given the code) and tries on; the capture ends when all fail.
-async fn accept_loop(captures: Captures, listener: TcpListener, expected: Arc<Expected>, shared: Arc<Shared>) {
+async fn accept_loop(captures: Captures, listener: Listener, expected: Arc<Expected>, shared: Arc<Shared>) {
     let mut failures: u32 = 0;
     loop {
         // Before the accept: past the most, a connection waits its turn in
@@ -1305,13 +1329,43 @@ mod tests {
         });
     }
 
+    /// What a program started just then holds until its `exec`: a copy of each listener.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_copy_of_its_listeners_does_not_keep_the_port() {
+        use std::os::fd::AsFd;
+        run(async {
+            let (captures, _events) = captures();
+            let (listeners, port) = bind(Host::Localhost, 0).await.unwrap();
+            let copies: Vec<_> = listeners.iter().map(|l| l.as_fd().try_clone_to_owned().unwrap()).collect();
+            let started = captures.open(check(req("localhost", port)).ok().unwrap(), 0, listeners, port);
+            assert!(captures.end(&started.id.unwrap(), Kind::Cancelled, None).await);
+            assert!(is_closed(V4, port).await && is_closed(V6, port).await);
+            listening(&captures, req("localhost", port)).await;
+            drop(copies);
+        });
+    }
+
+    /// Listening on a port the OS gives nobody who asks for any (those start
+    /// at 32768 or above): between two captures on it, no other test gets it.
+    async fn listening_on_a_fixed_port(captures: &Captures) -> (String, u16) {
+        let from = 20_000 + (std::process::id() % 10_000) as u16;
+        for port in from..from + 100 {
+            let started = captures.start(req("localhost", port)).await;
+            if let Some(id) = started.id {
+                return (id, port);
+            }
+        }
+        panic!("no free port from {from}");
+    }
+
     /// On several threads, as in the app: whoever ends the old one, the port is never found in use.
     #[test]
     fn a_cancel_and_a_takeover_at_once_never_find_the_port_in_use() {
         tauri::async_runtime::block_on(async {
             let race = async {
                 let (captures, _events) = captures();
-                let (mut id, port) = listening(&captures, req("localhost", 0)).await;
+                let (mut id, port) = listening_on_a_fixed_port(&captures).await;
                 for round in 0..300 {
                     let cancel = tokio::spawn({
                         let captures = captures.clone();
