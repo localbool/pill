@@ -139,6 +139,9 @@ test("forms: one focus ring, fields fill their row, info tips by touch and keybo
     const connectSays = async (label) => {
       await app.run(`${button("Connect")}.click()`);
       await app.until(`${inputOf(label)}.getAttribute('aria-invalid') === 'true'`);
+      // The wizard moves the focus to the field at fault two frames later (`focusField`): waited for, so it never lands
+      // in the middle of what is typed or tabbed next.
+      await app.until(`document.activeElement === ${inputOf(label)}`);
       return app.run(`${fieldOf(label)}.querySelector('.u-field-h').textContent`);
     };
     await enter("API key id", "sb-key-id-0123");
@@ -208,7 +211,7 @@ test("forms: one focus ring, fields fill their row, info tips by touch and keybo
     step("an info tip (Settings, Places): a tap opens it, a tap elsewhere closes it");
     // The wizard says its hints under each field; the app's one info tip is Settings' (settings/Form.tsx, Help).
     await app.run(`__pill.go({ project: null, screen: { kind: "settings-page", area: "places" } })`);
-    const tip = `document.querySelector('.us-page .inf[aria-label="Nodes help"]')`;
+    const tip = `document.querySelector('.us-page .inf[aria-label="Machines help"]')`;
     await app.until(`!!${tip}`, 15_000);
     await app.run(`${tip}.scrollIntoView({ block: 'center' })`);
     await tap(app, tip);
