@@ -1088,15 +1088,18 @@ mod tests {
         });
     }
 
-    /// What macOS asks before it binds.
+    /// What macOS asks before it binds. One socket holds the port throughout:
+    /// once closed, another test could be given it, or a program just started
+    /// still listen on a copy of it until its `exec`.
     #[test]
     fn a_listener_on_every_address_answers_on_loopback() {
         run(async {
-            let other = std::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+            let other = TcpSocket::new_v4().unwrap();
+            other.bind((Ipv4Addr::UNSPECIFIED, 0).into()).unwrap();
             let addr = SocketAddr::new(V4, other.local_addr().unwrap().port());
+            assert!(!answers(addr).await, "bound, not listening");
+            let _other = other.listen(1).unwrap();
             assert!(answers(addr).await);
-            drop(other);
-            assert!(!answers(addr).await);
         });
     }
 
