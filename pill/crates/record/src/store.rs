@@ -452,13 +452,22 @@ pub struct SqliteStore {
 pub type ItemAboutRow = (String, Option<String>, Option<String>, Option<String>);
 
 /// What a list's row is counted, sorted and paged by, before it is read
-/// ([`SqliteStore::thread_keys`], [`SqliteStore::job_keys`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// ([`SqliteStore::thread_keys`], [`SqliteStore::job_keys`],
+/// [`SqliteStore::item_keys`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RowKey {
     pub id: String,
     pub rev: u64,
-    /// The thread a job runs for.
+    /// The revision of an item's own last write (`Item::own_revision`),
+    /// which a thread is told, sorted and paged by as its `rev`; any other
+    /// row's `rev`.
+    pub own_rev: u64,
+    /// The thread a job runs for, or that owes an item.
     pub thread: Option<String>,
+    /// Whether the thread that owes an item is there, not removed.
+    pub thread_live: bool,
+    /// An item's own project.
+    pub project: Option<String>,
 }
 
 /// [`SqliteStore::threads_under`]: `UNION`, so a loop of parents ends. The
@@ -469,6 +478,36 @@ pub(crate) const THREADS_UNDER: &str = "WITH RECURSIVE under(id) AS (\
      SELECT id FROM r_thread WHERE json_extract(body, '$.parent.thread') = ?1 AND gone = 0 \
      UNION SELECT t.id FROM under CROSS JOIN r_thread t WHERE json_extract(t.body, '$.parent.thread') = +under.id AND t.gone = 0) \
      SELECT id FROM under";
+
+/// [`SqliteStore::item_keys`], held to a project, a state and one id where
+/// each is named. Without an id, the items owed are first told by `r_item`'s
+/// index on `project, state` alone (its key holds the id): a row's columns
+/// lie after its body, so telling a closed item by its row would read it.
+pub(crate) fn item_keys_sql(project: bool, state: bool, id: bool) -> String {
+    let mut sql = "SELECT i.id, i.rev, ifnull(json_extract(i.body, '$.own_rev'), i.rev), i.project, i.thread, t.id IS NOT NULL \
+         FROM r_item i LEFT JOIN r_thread t ON t.id = i.thread AND t.gone = 0 \
+         WHERE i.gone = 0 AND i.state IN ('open', 'later')"
+        .to_owned();
+    if state {
+        sql.push_str(" AND i.state = ?");
+    }
+    if id {
+        sql.push_str(" AND i.id = ?");
+    }
+    if project {
+        sql.push_str(" AND (i.project = ? OR (i.project IS NULL AND t.project = ?))");
+    }
+    if !id {
+        sql.push_str(if project {
+            " AND i.id IN (SELECT id FROM r_item WHERE project = ? AND state IN ('open', 'later') \
+             UNION ALL SELECT id FROM r_item WHERE project IS NULL AND state IN ('open', 'later'))"
+        } else {
+            " AND i.id IN (SELECT id FROM r_item WHERE state IN ('open', 'later'))"
+        });
+    }
+    sql.push_str(" ORDER BY i.id");
+    sql
+}
 
 /// How far a checkpoint goes ([`SqliteStore::checkpoint`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2311,7 +2350,10 @@ impl SqliteStore {
             }
         }
         let mut stmt = self.conn.prepare_cached(&format!("SELECT id, rev FROM r_thread WHERE {cond} ORDER BY id"))?;
-        let rows = stmt.query_map(params_from_iter(params.iter()), |row| Ok(RowKey { id: row.get(0)?, rev: row.get::<_, i64>(1)? as u64, thread: None }))?.collect::<Result<Vec<_>, _>>()?;
+        let rows = stmt.query_map(params_from_iter(params.iter()), |row| {
+            let rev = row.get::<_, i64>(1)? as u64;
+            Ok(RowKey { id: row.get(0)?, rev, own_rev: rev, ..RowKey::default() })
+        })?.collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     }
 
@@ -2328,7 +2370,41 @@ impl SqliteStore {
             }
         }
         let mut stmt = self.conn.prepare_cached(&format!("SELECT id, rev, json_extract(body, '$.thread') FROM r_job WHERE {cond} ORDER BY id"))?;
-        let rows = stmt.query_map(params_from_iter(params.iter()), |row| Ok(RowKey { id: row.get(0)?, rev: row.get::<_, i64>(1)? as u64, thread: row.get(2)? }))?.collect::<Result<Vec<_>, _>>()?;
+        let rows = stmt.query_map(params_from_iter(params.iter()), |row| {
+            let rev = row.get::<_, i64>(1)? as u64;
+            Ok(RowKey { id: row.get(0)?, rev, own_rev: rev, thread: row.get(2)?, ..RowKey::default() })
+        })?.collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// The keys of the items still owed (open, or put off), by id, each with
+    /// its project, the thread that owes it and the revision of its own last
+    /// write, held to a project, a state and one id where they are named
+    /// ([`SqliteStore::thread_keys`]). An item of no project is of the
+    /// project of the thread that owes it, where that thread is there. No
+    /// item is read whole, and which are owed is told by the index on
+    /// `project, state` ([`item_keys_sql`]): no closed one is opened.
+    pub fn item_keys(&self, project: Option<&ProjectId>, state: Option<&str>, id: Option<&str>) -> Result<Vec<RowKey>, StoreError> {
+        let mut params: Vec<Sql> = Vec::new();
+        // In the order [`item_keys_sql`] writes them.
+        params.extend(state.map(|state| Sql::Text(state.to_owned())));
+        params.extend(id.map(|id| Sql::Text(id.to_owned())));
+        for _ in 0..if id.is_some() { 2 } else { 3 } {
+            params.extend(project.map(|project| Sql::Text(project.to_string())));
+        }
+        let mut stmt = self.conn.prepare_cached(&item_keys_sql(project.is_some(), state.is_some(), id.is_some()))?;
+        let rows = stmt
+            .query_map(params_from_iter(params.iter()), |row| {
+                Ok(RowKey {
+                    id: row.get(0)?,
+                    rev: row.get::<_, i64>(1)? as u64,
+                    own_rev: row.get::<_, i64>(2)? as u64,
+                    project: row.get(3)?,
+                    thread: row.get(4)?,
+                    thread_live: row.get(5)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     }
 
@@ -8238,5 +8314,72 @@ mod claim_thread_tests {
         assert_eq!(sorted(store.items_claimed_by(&holder).unwrap()), any);
         assert!(!sorted(store.items_claimed_by(&holder).unwrap()).contains(&gone), "a gone row is never read");
         assert_eq!(sorted(store.owed_items_claimed_by(&other).unwrap()), [theirs]);
+    }
+
+    /// The owed items' keys are what a scan of every item tells, by project
+    /// (an item of no project by its thread's, where that is there), state
+    /// and id; and no item is come to but by its key, those owed told by an
+    /// index alone.
+    #[test]
+    fn item_keys_are_the_owed_items_by_the_index_as_by_a_scan() {
+        let store = SqliteStore::in_memory().unwrap();
+        let project = |n: u32| pill_proto::ProjectId::parse(&format!("prj_01JD{n:022}")).unwrap();
+        for (n, gone) in [(1, false), (2, false), (3, true)] {
+            store
+                .conn
+                .execute("INSERT INTO r_thread (id, rev, created_rev, gone, body, project) VALUES (?1, 1, 1, ?2, '{}', ?3)", rusqlite::params![thread(n).as_str(), i64::from(gone), project(if n == 2 { 2 } else { 1 }).as_str()])
+                .unwrap();
+        }
+        // The rows as they are kept, by id: gone, state, own project, thread
+        // and own revision.
+        let mut kept = Vec::new();
+        for n in 1..=120u32 {
+            let state = ["open", "later", "closed", "dropped"][(n % 4) as usize];
+            let owner = [None, Some(1), Some(2), Some(3), Some(4)][(n % 5) as usize].map(thread);
+            let of = [None, Some(1), Some(2)][(n % 3) as usize].map(project);
+            let own = (n % 7 == 0).then_some(u64::from(n) - 1);
+            let id = format!("itm_01JD{n:022}");
+            let mut body = serde_json::json!({ "id": id });
+            if let Some(own) = own {
+                body["own_rev"] = serde_json::json!(own);
+            }
+            let gone = n % 11 == 0;
+            store
+                .conn
+                .execute(
+                    "INSERT INTO r_item (id, rev, created_rev, gone, body, project, state, thread) VALUES (?1, ?2, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    rusqlite::params![id, i64::from(n), i64::from(gone), body.to_string(), of.as_ref().map(|p| p.as_str()), state, owner.as_ref().map(|t| t.as_str())],
+                )
+                .unwrap();
+            let live = owner.as_ref().is_some_and(|t| *t == thread(1) || *t == thread(2));
+            let placed = of.clone().or_else(|| live.then(|| project(if owner == Some(thread(2)) { 2 } else { 1 })));
+            if !gone && matches!(state, "open" | "later") {
+                let key = super::RowKey { id, rev: u64::from(n), own_rev: own.unwrap_or(u64::from(n)), thread: owner.map(|t| t.to_string()), thread_live: live, project: of.map(|p| p.to_string()) };
+                kept.push((key, state, placed));
+            }
+        }
+        let one = kept[5].0.id.clone();
+        for of in [None, Some(project(1)), Some(project(2)), Some(project(9))] {
+            for state in [None, Some("open"), Some("later"), Some("closed"), Some("nothing")] {
+                for id in [None, Some(one.as_str()), Some("itm_none")] {
+                    let scanned: Vec<super::RowKey> = kept
+                        .iter()
+                        .filter(|(_, _, placed)| of.is_none() || of == *placed)
+                        .filter(|(key, was, _)| state.is_none_or(|state| state == *was) && id.is_none_or(|id| id == key.id))
+                        .map(|(key, ..)| key.clone())
+                        .collect();
+                    assert_eq!(store.item_keys(of.as_ref(), state, id).unwrap(), scanned, "{of:?} {state:?} {id:?}");
+                }
+            }
+        }
+        assert!(kept.iter().any(|(key, _, placed)| key.project.is_none() && placed.is_some()), "the premise: one is its thread's project's");
+        for (of, state, id) in [(false, false, false), (true, false, false), (true, true, false), (false, true, false), (true, false, true), (false, false, true)] {
+            let sql = super::item_keys_sql(of, state, id);
+            let mut stmt = store.conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let named = vec!["x"; stmt.parameter_count()];
+            let steps: Vec<String> = stmt.query_map(rusqlite::params_from_iter(named), |row| row.get(3)).unwrap().collect::<Result<_, _>>().unwrap();
+            assert!(steps.iter().any(|step| step.starts_with("SEARCH i USING PRIMARY KEY")), "{sql}: {steps:?}");
+            assert!(steps.iter().all(|step| !(step.starts_with("SCAN") || step.contains(" r_item ")) || step.contains("USING COVERING INDEX")), "{sql}: {steps:?}");
+        }
     }
 }
