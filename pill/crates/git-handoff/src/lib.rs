@@ -457,6 +457,11 @@ pub struct BridgePlan {
     /// The base is an ancestor of what the receiver holds (its history
     /// drifted past the base): the whole way between them is carried.
     pub ancestor: bool,
+    /// The primary base is on a branch beside the receiver's history, the
+    /// way down to where they meet past what the bridge may carry: it came
+    /// alone, and once the bridge is installed it shares no commit with any
+    /// boundary commit the receiver held (`git merge-base` finds none).
+    pub unjoined_beside: bool,
 }
 
 /// A bridge pack to install on the receiver before its bundle.
@@ -3406,7 +3411,9 @@ impl Git {
     ///
     /// - A shallow receiver whose boundary `R` descends from `t` (its
     ///   history drifted past it): every commit from `t` to `R`, with `t`'s
-    ///   parents cut off, so `git merge-base R <commit>` is `t`.
+    ///   parents cut off, so `git merge-base R <commit>` is `t`. Of several
+    ///   such boundary commits, all of them while they fit the budget, else
+    ///   the one [`Git::drifted_way`] picks, the others left as they were.
     /// - A shallow receiver behind `t`: every commit from its boundary up
     ///   to `t`.
     /// - A shallow receiver whose boundary is neither (`t` on a branch
@@ -3417,9 +3424,10 @@ impl Git {
     ///   boundary commits, one whose way fits the budget first (with a
     ///   slot for each later target it does not hold), then one under the
     ///   receiver's HEAD, then the fewest commits added, as
-    ///   [`Git::diverged_way`] ranks them. The base this way past
-    ///   `max_commits` is refused; a prerequisite beside it comes alone, as
-    ///   the budget below says.
+    ///   [`Git::diverged_way`] ranks them. Past `max_commits` this way,
+    ///   the base comes alone, as a new shallow root the receiver's history
+    ///   is not joined to ([`BridgePlan::unjoined_beside`]), and so does a
+    ///   prerequisite beside it, as the budget below says.
     /// - A shallow receiver whose boundary shares no history with `t` (an
     ///   orphan branch, or no boundary at all: a fresh `git init`): `t`
     ///   alone, as a new shallow root.
@@ -3429,10 +3437,11 @@ impl Git {
     ///
     /// Every target's commits go in one pack, the primary base's first; a
     /// target an earlier one's commits hold already is skipped. A target
-    /// other than the primary base whose commits would take the bridge past
-    /// `max_commits` (an old merge parent far below the boundary), less a
+    /// whose commits would take the bridge past `max_commits` (an old merge
+    /// parent far below the boundary, a primary base beside it), less a
     /// slot kept for each later target not yet held, comes alone instead,
-    /// as a new shallow root. Refused past `max_commits` (all targets
+    /// as a new shallow root; a primary base the receiver drifted past or
+    /// is behind never does. Refused past `max_commits` (all targets
     /// together) or `max_bytes`.
     #[allow(clippy::too_many_arguments)]
     pub fn build_bridge_for(&self, cache: &Path, targets: &[String], primary_base: Option<&str>, receiver: &BaseCheck, max_commits: usize, max_bytes: u64, out: &Path) -> Result<BridgePlan, String> {
@@ -3491,8 +3500,9 @@ impl Git {
             .collect();
         let mut merged: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut ancestor = false;
-        // The primary base first: it has the budget's first claim, and only
-        // the prerequisites beside it give way.
+        let mut primary_alone = false;
+        // The primary base first: it has the budget's first claim, and the
+        // prerequisites beside it give way before it does.
         let is_primary = |t: &str| primary_base == Some(t);
         // The receiver's HEAD, when the cache knows it: a way beside it
         // goes through the boundary under it first.
@@ -3509,10 +3519,7 @@ impl Git {
             let set = if drifted {
                 // The receiver's history drifted past `t`: the whole way
                 // from `t` up to its boundary, `t`'s parents cut off.
-                let mut args = vec!["rev-list".to_owned(), "--parents".to_owned()];
-                args.extend(tips);
-                args.extend(self.parents(cache, t)?.iter().map(|p| format!("^{p}")));
-                self.rev_list(cache, &args)?
+                self.drifted_way(cache, t, &tips, head, &merged, &ordered[i + 1..], max_commits)?
             } else if held.iter().any(|r| self.is_ancestor(cache, r, t)) {
                 let mut args = vec!["rev-list".to_owned(), "--parents".to_owned(), t.clone()];
                 args.extend(held.iter().map(|r| format!("^{r}")));
@@ -3528,15 +3535,19 @@ impl Git {
             // the least (itself, alone).
             let added = set.iter().filter(|(c, _)| !merged.contains_key(c)).count();
             let remaining = ordered[i + 1..].iter().filter(|u| !merged.contains_key(u.as_str()) && !set.iter().any(|(c, _)| c.as_str() == u.as_str())).count();
+            let past = max_commits >= 1 && merged.len() + added + remaining > max_commits;
             let mut alone = false;
-            let part = if is_primary(t) {
-                if beside && set.len() > max_commits {
-                    // Listed no further than one past the most: its count
-                    // is a floor, and a newer checkout only moves further.
-                    return Err(too_far_beside(max_commits));
-                }
+            let part = if is_primary(t) && beside && (set.len() > max_commits || past) {
+                // A newer checkout only moves further from where they meet:
+                // the base comes alone, as a new shallow root. What is built
+                // on it reads whole, and a later handoff on its branch is
+                // bridged through it.
+                alone = true;
+                primary_alone = true;
+                within(self.rev_list(cache, &one_commit(t))?, max_commits, false)?
+            } else if is_primary(t) {
                 within(set, max_commits, false)?
-            } else if max_commits >= 1 && merged.len() + added + remaining > max_commits {
+            } else if past {
                 // A prerequisite beside the base that would take the bridge
                 // past what it carries (an old merge parent, far below the
                 // boundary), or leave a later one no room even alone, comes
@@ -3566,6 +3577,16 @@ impl Git {
                 drop_roots.push(r.clone());
             }
         }
+        // Whether the base that came alone meets what the receiver holds
+        // once this is installed: asked of the history as git will read it,
+        // since a prerequisite under the base may have come alone too (the
+        // base then no root itself, and still joined to nothing).
+        let unjoined_beside = primary_alone
+            && primary_base.is_some_and(|base| {
+                let cut: HashSet<&str> = new_roots.iter().map(String::as_str).chain(held_set.iter().copied().filter(|r| !drop_roots.iter().any(|d| d == r))).collect();
+                let theirs = reachable(&merged, &cut, held_set.iter().copied());
+                reachable(&merged, &cut, [base]).is_disjoint(&theirs)
+            });
         // Every object of the set's commits, but those the receiver holds
         // already: its boundary commits and their whole trees.
         let listed = self.run(Some(cache), &os(&["rev-list", "--objects", "--no-walk", "--stdin"]), Input::Bytes(merged.keys().map(|c| format!("{c}\n")).collect::<String>().into_bytes()), Output::Capture, &[], false)?;
@@ -3594,7 +3615,60 @@ impl Git {
             let _ = std::fs::remove_file(out);
             return Err(format!("the bridge could not be packed: {}", said(&packed.stderr)));
         }
-        self.finish_bridge(out, max_bytes, new_roots, drop_roots, merged.len(), ancestor)
+        let plan = self.finish_bridge(out, max_bytes, new_roots, drop_roots, merged.len(), ancestor)?;
+        Ok(BridgePlan { unjoined_beside, ..plan })
+    }
+
+    /// For a target `t` the boundary commits `tips` (one at least) of a
+    /// shallow receiver descend from: the way from `t` up to them, `t`'s
+    /// parents cut off, with each commit's parents. One tip's way is listed
+    /// whole. Several are taken together while that fits the budget with a
+    /// slot for each target `after`; else the one [`Git::way_rank`] puts
+    /// first is taken alone if it fits, and the others stay as they were: a
+    /// side root an earlier bridge left (a base beside the receiver's own
+    /// branch) never keeps out what the receiver's own line can take. None
+    /// fitting, the way to them all, whose count says how far it is.
+    #[allow(clippy::too_many_arguments)]
+    fn drifted_way(&self, cache: &Path, t: &str, tips: &[String], head: Option<&str>, merged: &BTreeMap<String, Vec<String>>, after: &[&String], max_commits: usize) -> Result<Commits, String> {
+        let cut: Vec<String> = self.parents(cache, t)?.iter().map(|p| format!("^{p}")).collect();
+        let way = |tips: &[String], most: Option<usize>| {
+            let mut args = vec!["rev-list".to_owned(), "--parents".to_owned()];
+            args.extend(most.map(|most| format!("--max-count={most}")));
+            args.extend(tips.iter().chain(&cut).cloned());
+            self.rev_list(cache, &args)
+        };
+        if tips.len() > 1 {
+            // As in `diverged_way`: a way within the budget is never cut.
+            let most = max_commits.saturating_add(merged.len()).saturating_add(1);
+            let all = way(tips, Some(most))?;
+            if way_fits(&all, merged, after, max_commits).0 {
+                return Ok(all);
+            }
+            let mut best: Option<(WayRank, Commits)> = None;
+            for r in tips {
+                let set = way(std::slice::from_ref(r), Some(most))?;
+                let rank = self.way_rank(cache, r, head, &set, merged, after, max_commits);
+                if best.as_ref().is_none_or(|(least, _)| rank < *least) {
+                    best = Some((rank, set));
+                }
+            }
+            if let Some((_, set)) = best.filter(|(_, set)| way_fits(set, merged, after, max_commits).1) {
+                return Ok(set);
+            }
+        }
+        way(tips, None)
+    }
+
+    /// How the way `set` through the boundary commit `r` ranks among others
+    /// for one target, the lowest first: past the budget with a slot for
+    /// each target `after` it, past it alone, `r` not under the receiver's
+    /// `head`, the commits it adds to `merged`, its size.
+    #[allow(clippy::too_many_arguments)]
+    fn way_rank(&self, cache: &Path, r: &str, head: Option<&str>, set: &[(String, Vec<String>)], merged: &BTreeMap<String, Vec<String>>, after: &[&String], max_commits: usize) -> WayRank {
+        let (fits, fits_alone) = way_fits(set, merged, after, max_commits);
+        let off_head = head.is_some_and(|h| !self.is_ancestor(cache, r, h));
+        let added = set.iter().filter(|(c, _)| !merged.contains_key(c)).count();
+        (!fits, !fits_alone, off_head, added, set.len())
     }
 
     /// For a target `t` beside every boundary commit of a shallow receiver
@@ -3609,25 +3683,19 @@ impl Git {
     /// line of work kept whole before a side root's), then the one adding
     /// the fewest commits `merged` lacks, then the smallest way, then the
     /// first in `held`. So a nearer side root that fits is taken over a
-    /// `head` whose way would not, rather than refusing the base or bringing
-    /// a prerequisite alone; and the primary base, though it never comes
-    /// alone, takes a way that leaves its later targets room when one does.
-    /// The later slots rank ways only: the primary base is still refused by
-    /// its own way alone. Several merge bases (a criss-cross merge) are cut
-    /// below their own common floor (`git merge-base --octopus`, again
-    /// while more than one is left), so a recursive merge finds the virtual
-    /// base it builds from them. Listed no further
-    /// than one past what the budget could take (`max_commits` beyond
-    /// `merged`), so a far fork never lists its whole history, while a way
-    /// within the budget is counted exactly. None when no `r` shares
-    /// history with `t`.
+    /// `head` whose way would not, rather than bringing `t` alone; and a way
+    /// that leaves the later targets room over one that does not. Several
+    /// merge bases (a criss-cross merge) are cut below their own common
+    /// floor (`git merge-base --octopus`, again while more than one is
+    /// left), so a recursive merge finds the virtual base it builds from
+    /// them. Listed no further than one past what the budget could take
+    /// (`max_commits` beyond `merged`), so a far fork never lists its whole
+    /// history, while a way within the budget is counted exactly. None when
+    /// no `r` shares history with `t`.
     #[allow(clippy::too_many_arguments)]
     fn diverged_way(&self, cache: &Path, t: &str, held: &[String], head: Option<&str>, merged: &BTreeMap<String, Vec<String>>, after: &[&String], max_commits: usize) -> Result<Option<Commits>, String> {
         let most = max_commits.saturating_add(merged.len()).saturating_add(1);
-        // Lower ranks first: past the budget with later slots, past it
-        // alone, off `head`, commits added, the way's size.
-        type Rank = (bool, bool, bool, usize, usize);
-        let mut best: Option<(Rank, Commits)> = None;
+        let mut best: Option<(WayRank, Commits)> = None;
         for r in held {
             let bases = self.merge_bases(cache, &[t, r], false)?;
             if bases.is_empty() {
@@ -3655,14 +3723,9 @@ impl Git {
             let mut args = vec!["rev-list".to_owned(), "--parents".to_owned(), format!("--max-count={most}"), t.to_owned(), r.clone()];
             args.extend(cut.iter().map(|p| format!("^{p}")));
             let set = self.rev_list(cache, &args)?;
-            let added = set.iter().filter(|(c, _)| !merged.contains_key(c)).count();
-            let remaining = after.iter().filter(|u| !merged.contains_key(u.as_str()) && !set.iter().any(|(c, _)| c.as_str() == u.as_str())).count();
-            let fits_alone = merged.len().saturating_add(added) <= max_commits;
-            let fits = fits_alone && merged.len().saturating_add(added).saturating_add(remaining) <= max_commits;
-            let off_head = head.is_some_and(|h| !self.is_ancestor(cache, r, h));
-            let key = (!fits, !fits_alone, off_head, added, set.len());
-            if best.as_ref().is_none_or(|(least, _)| key < *least) {
-                best = Some((key, set));
+            let rank = self.way_rank(cache, r, head, &set, merged, after, max_commits);
+            if best.as_ref().is_none_or(|(least, _)| rank < *least) {
+                best = Some((rank, set));
             }
         }
         Ok(best.map(|(_, set)| set))
@@ -4242,12 +4305,15 @@ impl Git {
             let _ = std::fs::remove_file(out);
             return Err(format!("the bridge pack is {} MiB, past the {} MiB the hub sends", bytes.div_ceil(1 << 20), max_bytes >> 20));
         }
-        Ok(BridgePlan { new_shallow_roots, drop_shallow_roots, commits, bytes, sha256: sha256_file(out)?, ancestor })
+        Ok(BridgePlan { new_shallow_roots, drop_shallow_roots, commits, bytes, sha256: sha256_file(out)?, ancestor, unjoined_beside: false })
     }
 }
 
 /// Commits `rev-list --parents` listed, each with its parents.
 type Commits = Vec<(String, Vec<String>)>;
+
+/// [`Git::way_rank`]'s answer.
+type WayRank = (bool, bool, bool, usize, usize);
 
 /// The most packs [`Git::deepen_unshallow`] cuts for one bridge, every
 /// window and every number of boundary commits it tries together: the
@@ -4554,17 +4620,34 @@ fn within(set: Vec<(String, Vec<String>)>, most: usize, full: bool) -> Result<Ve
     Ok(set)
 }
 
+/// Whether the commits `set` adds to `merged` stay within `max_commits`:
+/// with a slot for each target `after` that neither holds, and alone.
+fn way_fits(set: &[(String, Vec<String>)], merged: &BTreeMap<String, Vec<String>>, after: &[&String], max_commits: usize) -> (bool, bool) {
+    let added = set.iter().filter(|(c, _)| !merged.contains_key(c)).count();
+    let remaining = after.iter().filter(|u| !merged.contains_key(u.as_str()) && !set.iter().any(|(c, _)| c.as_str() == u.as_str())).count();
+    let alone = merged.len().saturating_add(added);
+    (alone.saturating_add(remaining) <= max_commits, alone <= max_commits)
+}
+
+/// The commits reached from `from` (themselves too) through the parents
+/// `commits` names, as git reads them past a shallow boundary: one in `cut`
+/// has none.
+fn reachable<'a>(commits: &'a BTreeMap<String, Vec<String>>, cut: &HashSet<&str>, from: impl IntoIterator<Item = &'a str>) -> HashSet<&'a str> {
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut next: Vec<&str> = from.into_iter().collect();
+    while let Some(sha) = next.pop() {
+        if seen.insert(sha) && !cut.contains(sha) {
+            next.extend(commits.get(sha).into_iter().flatten().map(String::as_str));
+        }
+    }
+    seen
+}
+
 /// Why a bridge of `commits` is refused past `most`.
 fn too_far(commits: usize, most: usize, full: bool) -> String {
     // A full checkout catches up by fetching; a shallow one is made anew.
     let advice = if full { "run git fetch origin and retry branch_fetch" } else { "start from a newer checkout" };
     format!("the receiver is {commits} commits from the handoff's base, past the {most} the hub bridges: {advice}")
-}
-
-/// Why a bridge to a base beside the receiver's history is refused: its
-/// way down to where they meet was listed no further than one past `most`.
-fn too_far_beside(most: usize) -> String {
-    format!("the handoff's base is on a branch beside the receiver's history, more than {most} commits from where they meet, past the {most} the hub bridges: publish the handoff against origin/main, or deepen the checkout")
 }
 
 /// `rev-list` of a commit alone, with its parents.

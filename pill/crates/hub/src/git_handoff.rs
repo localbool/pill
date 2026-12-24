@@ -26,7 +26,9 @@
 //!   and sends the receiver a pack of the history up to every commit it
 //!   lacks first ([`pill_git_handoff::Git::build_bridge_for`]), so the bundle
 //!   verifies and `git diff <base>..<commit>` and `git merge-base` both work
-//!   there.
+//!   there. A base on a branch beside the checkout's, further from where
+//!   they meet than a bridge carries, comes alone: the diff works, and a
+//!   warning says the two histories are not joined.
 //! - **Keys stay on the hub.** The cache is fetched, and `branch_push`
 //!   pushes, with the project's Git account's key, through the one-shot
 //!   askpass of [`pill_git_handoff`], for an address on that account's own
@@ -3348,6 +3350,13 @@ pub(crate) async fn fetch_with(flow: &Flow<'_>, args: &Value) -> Result<Value, S
         },
     )
     .await?;
+    // Fetched, but its base's history not joined to the checkout's: said as
+    // it is, never as origin's failure.
+    let once = if delivered.warning.is_some() { "once origin is reachable, " } else { "" };
+    let beside = delivered.unjoined_beside.map(|most| {
+        let (from, to) = (&handoff.base_commit[..12], &handoff.commit[..12]);
+        format!("the handoff's base {from} is on a branch beside this checkout's history, and a bridge joining the two would carry more than {most} commits, the most the hub sends: it came cut off at a shallow root, the two histories not joined; `git diff {from}..{to}` works; for `git merge-base`, `--remerge-diff` or a rebase onto this checkout, {once}run git_fetch with unshallow: true first (or `git rebase --onto HEAD {from} {target}`)")
+    });
     let applied = delivered.applied;
     let mut out = handoff.json();
     out["ref"] = json!(applied.target_ref);
@@ -3358,8 +3367,9 @@ pub(crate) async fn fetch_with(flow: &Flow<'_>, args: &Value) -> Result<Value, S
     }
     out["root_dir"] = json!(applied.root_dir);
     out["diff"] = json!(format!("git diff {}..{}", &handoff.base_commit, &handoff.commit));
-    if let Some(warning) = delivered.warning {
-        out["warning"] = json!(warning.text());
+    let warnings: Vec<String> = delivered.warning.map(|warning| warning.text()).into_iter().chain(beside).collect();
+    if !warnings.is_empty() {
+        out["warning"] = json!(warnings.join("; "));
     }
     Ok(out)
 }
@@ -3388,12 +3398,18 @@ pub(crate) struct Delivery<'d> {
 }
 
 /// How a bundle landed: the node's answer, how many commits a bridge
-/// carried before it, and a warning when that bridge was cut from the
-/// hub's cache because origin could not be reached.
+/// carried before it, a warning when that bridge was cut from the hub's
+/// cache because origin could not be reached, and whether it left the base
+/// unjoined to the receiver's history.
 pub(crate) struct Delivered {
     pub applied: pill_proto::wire::GitBundleApplied,
     pub bridged_commits: usize,
     pub warning: Option<Unreached>,
+    /// The base is on a branch beside the receiver's history, further from
+    /// where they meet than a bridge carries: it was given cut off at a
+    /// shallow root, the two not joined ([`pill_git_handoff::BridgePlan`]). The most
+    /// commits that bridge could carry.
+    pub unjoined_beside: Option<usize>,
     /// The receiver was shallow, asked to be unshallowed, and named fewer
     /// boundary commits than it may ([`GIT_HANDOFF_SHALLOW_ROOTS_MOST`]),
     /// its whole history in one bridge: every one was dropped, none put in.
@@ -3471,6 +3487,7 @@ pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivere
     };
     let mut bridged_commits = 0usize;
     let mut warning = None;
+    let mut unjoined_beside = None;
     let mut unshallow_partial = false;
     let bridge = if !needs_unshallow && missing.as_ref().is_some_and(Vec::is_empty) {
         None
@@ -3499,6 +3516,7 @@ pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivere
             origin_url: None,
             root_dir: String::new(),
         };
+        let bridge_most = bridge_commits_most(&remote.url);
         // Each boundary commit once, as the bridge reads them.
         let roots_named = receiver.shallow_roots.iter().collect::<std::collections::HashSet<_>>().len();
         let (plan, warned) = {
@@ -3512,7 +3530,7 @@ pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivere
                 if needs_unshallow {
                     return unshallow_bridge(&git, &cache, &remote, &receiver, missing, &needs, &base, &out, allowed, note.as_deref()).map(|plan| (plan, None));
                 }
-                let cut = |missing: &[String]| git.build_bridge_for(&cache, missing, Some(&base), &receiver, BRIDGE_COMMITS_MOST, GIT_HANDOFF_BRIDGE_MOST, &out);
+                let cut = |missing: &[String]| git.build_bridge_for(&cache, missing, Some(&base), &receiver, bridge_most, GIT_HANDOFF_BRIDGE_MOST, &out);
                 // Warm: the cache holds all the bridge is cut from.
                 if allowed {
                     let warm = match &missing {
@@ -3567,8 +3585,9 @@ pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivere
                 let why = if cli_offline { no_key_reason(note.as_deref()) } else { failed.clone() };
                 let mut warned = Unreached { why, said: vec!["the history this checkout lacked was bridged from the hub's cache of origin, which may be behind it".to_owned()] };
                 // The receiver's own boundary the cache never held: its
-                // history and the bridged one meet nowhere here.
-                if receiver.is_shallow && receiver.shallow_roots.iter().any(|root| !git.has_commit(&cache, root)) {
+                // history and the bridged one meet nowhere here (a base left
+                // unjoined for its distance is said by the caller).
+                if !plan.unjoined_beside && receiver.is_shallow && receiver.shallow_roots.iter().any(|root| !git.has_commit(&cache, root)) {
                     let (from, to) = (&base[..12], &tip[..12]);
                     warned.said.push(format!("this checkout's history is not joined to it: `git diff {from}..{to}` works; to rebase it onto this checkout, `git rebase --onto HEAD {from} {landing}`"));
                 }
@@ -3580,6 +3599,7 @@ pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivere
         match plan {
             Some(plan) => {
                 bridged_commits = plan.commits;
+                unjoined_beside = plan.unjoined_beside.then_some(bridge_most);
                 // A new boundary, or one of those it named left: deepened,
                 // not yet whole.
                 unshallow_partial = needs_unshallow && (!plan.new_shallow_roots.is_empty() || plan.drop_shallow_roots.len() < roots_named);
@@ -3614,7 +3634,18 @@ pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivere
         return Err("the machine fetched another commit than the one sent".into());
     }
     let capped_roots = needs_unshallow && checked.shallow_roots.len() >= GIT_HANDOFF_SHALLOW_ROOTS_MOST;
-    Ok(Delivered { applied, bridged_commits, warning, unshallowed: needs_unshallow && !unshallow_partial && !capped_roots, capped_roots, unshallow_partial })
+    Ok(Delivered { applied, bridged_commits, warning, unjoined_beside, unshallowed: needs_unshallow && !unshallow_partial && !capped_roots, capped_roots, unshallow_partial })
+}
+
+/// The most commits one bridge from `url` carries
+/// ([`Git::build_bridge_for`]).
+fn bridge_commits_most(url: &str) -> usize {
+    #[cfg(test)]
+    if let Some(most) = tests::bridge_commits_most(url) {
+        return most;
+    }
+    let _ = url;
+    BRIDGE_COMMITS_MOST
 }
 
 /// The most commits and bytes one unshallowing bridge from `url` carries
@@ -4489,6 +4520,7 @@ pub(crate) async fn git_fetch_with(flow: &Flow<'_>, args: &Value, reads_only: bo
     if delivered.unshallowed {
         out["unshallowed"] = json!(true);
     }
+    let once = if stale.is_some() || delivered.warning.is_some() { "once origin is reachable, " } else { "" };
     let warning = match stale {
         Some(mut stale) => {
             let landed = out["target_ref"].as_str().unwrap_or_default().to_owned();
@@ -4500,7 +4532,12 @@ pub(crate) async fn git_fetch_with(flow: &Flow<'_>, args: &Value, reads_only: bo
         }
         None => delivered.warning,
     };
-    let mut warning = warning.map(|warning| warning.text());
+    // Said of the commit the bridge was for, the fetched one's first parent:
+    // a merge's other parent may well be on the checkout's own branch.
+    let beside = delivered.unjoined_beside.map(|most| {
+        let on = if base == fetched.commit { String::new() } else { format!("'s first parent {}", &base[..12]) };
+        format!("`{}` ({}){on} is on a branch beside this checkout's history, and a bridge joining the two would carry more than {most} commits, the most the hub sends: it came cut off at a shallow root, the two histories not joined; if `git merge-base` or the whole history across both is needed, {once}run git_fetch with unshallow: true", fetched.remote_ref, &fetched.commit[..12])
+    });
     let left = if unshallow && delivered.unshallow_partial {
         let more = if delivered.capped_roots { format!(", and this checkout named the most shallow roots one fetch reads ({GIT_HANDOFF_SHALLOW_ROOTS_MOST})") } else { String::new() };
         Some(format!("deepened the shallow history by {} commits; more lies past what one fetch carries (the hub's bridge limit){more}: run git_fetch with unshallow: true again until .git/shallow is removed", delivered.bridged_commits))
@@ -4509,11 +4546,9 @@ pub(crate) async fn git_fetch_with(flow: &Flow<'_>, args: &Value, reads_only: bo
     } else {
         None
     };
-    if let Some(left) = left {
-        warning = Some(warning.map_or_else(|| left.clone(), |said| format!("{said}; {left}")));
-    }
-    if let Some(warning) = warning {
-        out["warning"] = json!(warning);
+    let warnings: Vec<String> = warning.map(|warning| warning.text()).into_iter().chain(beside).chain(left).collect();
+    if !warnings.is_empty() {
+        out["warning"] = json!(warnings.join("; "));
     }
     Ok(out)
 }

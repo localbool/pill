@@ -1391,11 +1391,12 @@ fn a_delta_handoff_based_beside_the_sandboxs_main_is_bridged_down_to_where_they_
 }
 
 /// The way down to where a diverged target meets the boundary counts
-/// against the most a bridge carries: the base past it is refused, the
-/// boundary untouched; a prerequisite beside the base past it comes alone,
-/// as before. Within it, exactly, both are bridged whole.
+/// against the most a bridge carries: the base past it comes alone, as a
+/// new shallow root, and the plan says the histories are not joined; so
+/// does a prerequisite beside the base, as before. Within it, exactly, both
+/// are bridged whole.
 #[test]
-fn a_diverged_base_past_the_most_is_refused_and_a_diverged_prerequisite_past_it_comes_alone() {
+fn a_diverged_base_or_prerequisite_past_the_most_comes_alone_as_a_shallow_root() {
     let tmp = Dir::new("diverged-most");
     let git = Git::default();
     let d = diverged(&tmp);
@@ -1404,18 +1405,33 @@ fn a_diverged_base_past_the_most_is_refused_and_a_diverged_prerequisite_past_it_
     let cache = tmp.at("cache.git");
 
     // The base: seven commits down to B0, past six, and past five (its
-    // listing cut short): refused, saying how it can be bridged.
-    let (info, bundle, _) = delta_handoff(&git, &tmp, &d);
-    let r = sandbox(&tmp, "r", &d.bare);
-    for most in [6, 5] {
-        let why = fetch_within(&git, &tmp, &cache, &d.bare, &r, &info, &bundle, most).unwrap_err();
-        assert!(why.contains(&format!("more than {most} commits")) && why.contains("deepen the checkout") && !why.contains("newer checkout"), "{why}");
-        assert_eq!(shallow_of(&r), std::slice::from_ref(&b3), "nothing moved");
+    // listing cut short): C3 comes alone, and B0, which the bundle needs
+    // too, is still bridged up to B3 (four commits).
+    let (info, bundle, m) = delta_handoff(&git, &tmp, &d);
+    for (name, most) in [("r-6", 6), ("r-5", 5)] {
+        let r = sandbox(&tmp, name, &d.bare);
+        let (got, plan) = fetch_within(&git, &tmp, &cache, &d.bare, &r, &info, &bundle, most).unwrap();
+        let plan = plan.unwrap();
+        assert!(got.bridged && plan.unjoined_beside, "{most}: {plan:?}");
+        assert_eq!(plan.commits, 5, "{most}: C3, B1-B3 and B0: {plan:?}");
+        assert_eq!((sorted(plan.new_shallow_roots), plan.drop_shallow_roots.as_slice()), (sorted(vec![d.b0.clone(), c3.clone()]), std::slice::from_ref(&b3)), "{most}");
+        assert_eq!(shallow_of(&r), sorted(vec![d.b0.clone(), c3.clone()]), "{most}");
+        assert_eq!(sh(&r, &["rev-parse", "refs/pill/handoffs/feat/t"]), info.commit);
+        assert_eq!(sh(&r, &["diff", "--name-only", &format!("{m}..{}", info.commit)]), "t.txt");
+        assert_eq!(sh(&r, &["diff", "--name-only", &format!("{c3}..{}", info.commit)]), "b.txt\nshared.txt\nt.txt");
+        assert!(!sh_ok(&r, &["merge-base", &c3, &b3]), "{most}: not joined");
+        assert!(fsck_full(&r), "{most}");
     }
+    // A bridge that may carry nothing still refuses, the boundary untouched.
+    let r = sandbox(&tmp, "r", &d.bare);
+    let why = fetch_within(&git, &tmp, &cache, &d.bare, &r, &info, &bundle, 0).unwrap_err();
+    assert!(why.contains("past the 0 the hub bridges"), "{why}");
+    assert_eq!(shallow_of(&r), std::slice::from_ref(&b3), "nothing moved");
     assert!(!sh_ok(&r, &["rev-parse", "--verify", "--quiet", "refs/pill/handoffs/feat/t"]));
     // Seven, exactly within seven.
     let (got, plan) = fetch_within(&git, &tmp, &cache, &d.bare, &r, &info, &bundle, 7).unwrap();
-    assert!(got.bridged && plan.unwrap().commits == 7);
+    let plan = plan.unwrap();
+    assert!(got.bridged && plan.commits == 7 && !plan.unjoined_beside, "{plan:?}");
     assert_eq!(shallow_of(&r), std::slice::from_ref(&d.b0));
     assert!(fsck_full(&r));
 
@@ -1429,7 +1445,7 @@ fn a_diverged_base_past_the_most_is_refused_and_a_diverged_prerequisite_past_it_
     for most in [6, 5] {
         let plan = git.build_bridge_for(&cache, std::slice::from_ref(&c3), None, &checked, most, GIT_HANDOFF_BRIDGE_MOST, &tmp.at(&unique_name("alone-"))).unwrap();
         assert_eq!((plan.commits, plan.new_shallow_roots.as_slice(), plan.ancestor), (1, std::slice::from_ref(&c3), false), "{most}: {plan:?}");
-        assert!(plan.drop_shallow_roots.is_empty());
+        assert!(plan.drop_shallow_roots.is_empty() && !plan.unjoined_beside, "said of the base alone: {plan:?}");
     }
     // Within the most: bridged down to B0 with B3, which leaves the
     // boundary; installed, the sandbox is whole and C3 meets B3 at B0.
@@ -1452,8 +1468,8 @@ fn a_diverged_base_past_the_most_is_refused_and_a_diverged_prerequisite_past_it_
 /// HEAD's root, three down to C2 with S1. HEAD's way is taken while it
 /// fits the most a bridge carries; past it, the side root's way that fits
 /// is taken instead, for the base and a prerequisite beside it alike,
-/// rather than refusing the base or bringing C3 alone. Neither fitting,
-/// the base is refused and the boundary left alone.
+/// rather than bringing C3 alone. Neither fitting, or HEAD's way leaving a
+/// later target no room and no side root there, the base comes alone.
 #[test]
 fn a_side_root_that_fits_is_taken_over_a_heads_way_past_the_most() {
     let tmp = Dir::new("two-roots");
@@ -1487,12 +1503,18 @@ fn a_side_root_that_fits_is_taken_over_a_heads_way_past_the_most() {
     assert_eq!(bundle_header(&bundle).unwrap().0, std::slice::from_ref(&c3));
     let cache = tmp.at("cache.git");
 
-    // The base, neither way within two: refused, the boundary untouched.
+    // The base, neither way within two: alone, as a new shallow root, the
+    // boundary otherwise left as it was.
     let r = receiver("r-none");
-    let why = fetch_within(&git, &tmp, &cache, &d.bare, &r, &info, &bundle, 2).unwrap_err();
-    assert!(why.contains("more than 2 commits") && why.contains("deepen the checkout"), "{why}");
-    assert_eq!(shallow_of(&r), sorted(vec![b3.clone(), s1.clone()]), "nothing moved");
-    assert!(!sh_ok(&r, &["rev-parse", "--verify", "--quiet", "refs/pill/handoffs/feat/u"]));
+    let (got, plan) = fetch_within(&git, &tmp, &cache, &d.bare, &r, &info, &bundle, 2).unwrap();
+    let plan = plan.unwrap();
+    assert!(got.bridged && plan.unjoined_beside && !plan.ancestor, "{plan:?}");
+    assert_eq!((plan.commits, plan.new_shallow_roots.as_slice()), (1, std::slice::from_ref(&c3)), "{plan:?}");
+    assert!(plan.drop_shallow_roots.is_empty(), "{plan:?}");
+    assert_eq!(shallow_of(&r), sorted(vec![b3.clone(), s1.clone(), c3.clone()]));
+    assert_eq!(sh(&r, &["rev-parse", "refs/pill/handoffs/feat/u"]), info.commit);
+    assert_eq!(sh(&r, &["diff", "--name-only", &format!("{c3}..{}", info.commit)]), "u.txt");
+    assert!(fsck_full(&r));
 
     // The base, HEAD's way within the most: bridged down to B0 through B3,
     // which leaves the boundary; S1 is left as it was.
@@ -1500,7 +1522,7 @@ fn a_side_root_that_fits_is_taken_over_a_heads_way_past_the_most() {
         let r = receiver(name);
         let (got, plan) = fetch_within(&git, &tmp, &cache, &d.bare, &r, &info, &bundle, most).unwrap();
         let plan = plan.unwrap();
-        assert!(got.bridged && !plan.ancestor, "{most}: {plan:?}");
+        assert!(got.bridged && !plan.ancestor && !plan.unjoined_beside, "{most}: {plan:?}");
         assert_eq!(plan.commits, 7, "{most}: C1-C3, B1-B3 and B0: {plan:?}");
         assert_eq!((plan.new_shallow_roots.as_slice(), plan.drop_shallow_roots.as_slice()), (std::slice::from_ref(&d.b0), std::slice::from_ref(&b3)), "{most}: {plan:?}");
         assert_eq!(shallow_of(&r), sorted(vec![d.b0.clone(), s1.clone()]), "{most}: S1 untouched");
@@ -1515,7 +1537,7 @@ fn a_side_root_that_fits_is_taken_over_a_heads_way_past_the_most() {
         let r = receiver(name);
         let (got, plan) = fetch_within(&git, &tmp, &cache, &d.bare, &r, &info, &bundle, most).unwrap();
         let plan = plan.unwrap();
-        assert!(got.bridged && !plan.ancestor, "{most}: {plan:?}");
+        assert!(got.bridged && !plan.ancestor && !plan.unjoined_beside, "{most}: {plan:?}");
         assert_eq!(plan.commits, 3, "{most}: C3, S1 and C2: {plan:?}");
         assert_eq!((plan.new_shallow_roots.as_slice(), plan.drop_shallow_roots.as_slice()), (std::slice::from_ref(&c2), std::slice::from_ref(&s1)), "{most}: {plan:?}");
         assert_eq!(shallow_of(&r), sorted(vec![b3.clone(), c2.clone()]), "{most}: B3 untouched");
@@ -1562,6 +1584,25 @@ fn a_side_root_that_fits_is_taken_over_a_heads_way_past_the_most() {
     assert!(fsck_full(&u));
     assert!(git.has_connected_commit(&u, &c3) && git.has_connected_commit(&u, &lone));
     assert_eq!(sh(&u, &["merge-base", &c3, &s1]), c2);
+    assert!(!plan.unjoined_beside, "{plan:?}");
+
+    // The same with no side root to go through: HEAD's way (seven) fits
+    // seven only by leaving the later target no room, so C3 comes alone and
+    // the later target after it. With room for both, HEAD's way is taken.
+    let v = sandbox(&tmp, "v", &d.bare);
+    let checked = check(&git, &v, &b3);
+    assert_eq!(checked.shallow_roots, std::slice::from_ref(&b3));
+    let pack = tmp.at("slot.pack");
+    let plan = git.build_bridge_for(&cache, &[c3.clone(), lone.clone()], Some(&c3), &checked, 8, GIT_HANDOFF_BRIDGE_MOST, &pack).unwrap();
+    assert_eq!((plan.commits, plan.new_shallow_roots.as_slice(), plan.drop_shallow_roots.as_slice(), plan.unjoined_beside), (8, std::slice::from_ref(&d.b0), std::slice::from_ref(&b3), false), "{plan:?}");
+    let plan = git.build_bridge_for(&cache, &[c3.clone(), lone.clone()], Some(&c3), &checked, 7, GIT_HANDOFF_BRIDGE_MOST, &pack).unwrap();
+    assert_eq!((plan.commits, plan.new_shallow_roots.as_slice(), plan.unjoined_beside), (2, std::slice::from_ref(&c3), true), "{plan:?}");
+    assert!(plan.drop_shallow_roots.is_empty(), "{plan:?}");
+    let out = Command::new("git").args(["index-pack", "--stdin", "--fix-thin"]).current_dir(&v).stdin(std::fs::File::open(&pack).unwrap()).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    std::fs::write(v.join(".git/shallow"), format!("{b3}\n{c3}\n")).unwrap();
+    assert!(fsck_full(&v));
+    assert!(git.has_connected_commit(&v, &c3) && git.has_connected_commit(&v, &lone));
 
     // C3 with a later target inside both ways (C2): it keeps no slot, so
     // HEAD's way (seven) fits seven and is taken over S1's, and C2 rides
@@ -1570,6 +1611,191 @@ fn a_side_root_that_fits_is_taken_over_a_heads_way_past_the_most() {
         let plan = git.build_bridge_for(&cache, &[c3.clone(), c2.clone()], primary, &checked, 7, GIT_HANDOFF_BRIDGE_MOST, &tmp.at(&unique_name("inside-"))).unwrap();
         assert_eq!((plan.commits, plan.new_shallow_roots.as_slice(), plan.drop_shallow_roots.as_slice(), plan.ancestor), (7, std::slice::from_ref(&d.b0), std::slice::from_ref(&b3), false), "{primary:?}: {plan:?}");
     }
+}
+
+/// `itm_01MAM3BXNEX08K1D5B1EQR2WPN`: a sandbox started one deep on `dev`
+/// fetches handoffs made on `main`, further from `dev` than one bridge
+/// carries (here six commits, their way being seven). The first brings its
+/// base alone, as a side root the histories are not joined at; every later
+/// one on `main`, or on a branch off it, is bridged through that root.
+#[test]
+fn a_sandbox_on_dev_fetches_handoffs_on_a_far_main_and_the_next_go_through_its_side_root() {
+    let tmp = Dir::new("dev-main");
+    let git = Git::default();
+    let d = diverged(&tmp);
+    let [_, b2, b3] = d.b.clone();
+    let dev_tip = d.c[2].clone();
+    sh(&d.dev, &["push", "-q", "origin", "wip/c:refs/heads/dev"]);
+    let r = tmp.at("r");
+    sh(&tmp.0, &["clone", "-q", "--depth=1", "--branch", "dev", &file_url(&d.bare), r.to_str().unwrap()]);
+    assert_eq!(shallow_of(&r), std::slice::from_ref(&dev_tip));
+    let cache = tmp.at("cache.git");
+    // A handoff of one commit on origin's `on`, its base that branch's tip.
+    let handoff = |branch: &str, on: &str| {
+        let publisher = full_clone(&tmp, &unique_name("pub-"), &d.bare);
+        sh(&publisher, &["checkout", "-q", "-b", branch, on]);
+        commit_file(&publisher, &format!("{branch}.txt"), "f\n", branch);
+        let bundle = tmp.at(&unique_name("f-"));
+        let info = git.export(&ExportRequest { folder: &publisher, branch: Some(branch), commit: None, base: Some(on), max_bytes: GIT_HANDOFF_BUNDLE_MOST, out: &bundle }).unwrap();
+        (info, bundle)
+    };
+    let reads = |info: &pill_proto::wire::GitExportInfo| {
+        assert_eq!(sh(&r, &["rev-parse", &format!("refs/pill/handoffs/{}", info.branch)]), info.commit);
+        assert_eq!(sh(&r, &["diff", "--name-only", &format!("{}..{}", info.base_commit, info.commit)]), format!("{}.txt", info.branch));
+        assert_eq!(sh(&r, &["rev-parse", "HEAD"]), dev_tip);
+        assert!(fsck_full(&r), "{}", info.branch);
+    };
+
+    let (one, bundle) = handoff("one", "origin/main");
+    assert_eq!(one.base_commit, b3);
+    let (got, plan) = fetch_within(&git, &tmp, &cache, &d.bare, &r, &one, &bundle, 6).unwrap();
+    let plan = plan.unwrap();
+    assert!(got.bridged && plan.unjoined_beside && plan.commits == 1, "{plan:?}");
+    assert_eq!(shallow_of(&r), sorted(vec![dev_tip.clone(), b3.clone()]));
+    reads(&one);
+
+    // main moves on: the next is bridged up from the side root.
+    sh(&d.dev, &["checkout", "-q", "main"]);
+    commit_file(&d.dev, "b.txt", "b4\n", "B4");
+    let b5 = commit_file(&d.dev, "b.txt", "b5\n", "B5");
+    sh(&d.dev, &["push", "-q", "origin", "main"]);
+    let (two, bundle) = handoff("two", "origin/main");
+    assert_eq!(two.base_commit, b5);
+    let (got, plan) = fetch_within(&git, &tmp, &cache, &d.bare, &r, &two, &bundle, 6).unwrap();
+    let plan = plan.unwrap();
+    assert!(got.bridged && !plan.unjoined_beside && plan.new_shallow_roots.is_empty(), "{plan:?}");
+    assert_eq!(plan.commits, 2, "B4 and B5: {plan:?}");
+    assert_eq!(sh(&r, &["merge-base", &one.commit, &two.commit]), b3);
+    reads(&two);
+
+    // One based on a branch off B2, beside both roots: joined to main's
+    // through the side root (three commits), never past the most to dev's.
+    sh(&d.dev, &["checkout", "-q", "-b", "rel", &b2]);
+    let r1 = commit_file(&d.dev, "rel.txt", "r1\n", "R1");
+    sh(&d.dev, &["push", "-q", "origin", "rel"]);
+    let (three, bundle) = handoff("three", "origin/rel");
+    assert_eq!(three.base_commit, r1);
+    let (got, plan) = fetch_within(&git, &tmp, &cache, &d.bare, &r, &three, &bundle, 6).unwrap();
+    let plan = plan.unwrap();
+    assert!(got.bridged && !plan.unjoined_beside, "{plan:?}");
+    assert_eq!((plan.commits, plan.new_shallow_roots.as_slice(), plan.drop_shallow_roots.as_slice()), (3, std::slice::from_ref(&b2), std::slice::from_ref(&b3)), "{plan:?}");
+    assert_eq!(shallow_of(&r), sorted(vec![dev_tip.clone(), b2.clone()]));
+    assert_eq!(sh(&r, &["merge-base", &two.commit, &three.commit]), b2);
+    reads(&three);
+}
+
+/// A feature forked at B2 that merged main's B3 in, for a sandbox on `dev`
+/// (here six commits a bridge, B3's way being seven): its bundle needs its
+/// base B3 and B3's own parent B2, and both come alone. B2 is then the
+/// shallow root, not B3, and the plan still says nothing is joined.
+#[test]
+fn a_base_and_its_parent_both_come_alone_and_are_said_unjoined() {
+    let tmp = Dir::new("both-alone");
+    let git = Git::default();
+    let d = diverged(&tmp);
+    let [_, b2, b3] = d.b.clone();
+    let dev_tip = d.c[2].clone();
+    let publisher = full_clone(&tmp, "pub", &d.bare);
+    let (info, bundle, needs) = merge_handoff(&git, &tmp, &publisher, "feat/m", &b2);
+    assert_eq!((info.base_commit.as_str(), sorted(needs)), (b3.as_str(), sorted(vec![b3.clone(), b2.clone()])));
+    let cache = tmp.at("cache.git");
+    let on_dev = |name: &str| {
+        let r = tmp.at(name);
+        sh(&tmp.0, &["clone", "-q", "--depth=1", "--branch", "wip/c", &file_url(&d.bare), r.to_str().unwrap()]);
+        r
+    };
+
+    let r = on_dev("r-6");
+    let (got, plan) = fetch_within(&git, &tmp, &cache, &d.bare, &r, &info, &bundle, 6).unwrap();
+    let plan = plan.unwrap();
+    assert_eq!((plan.commits, plan.new_shallow_roots.as_slice()), (2, std::slice::from_ref(&b2)), "{plan:?}");
+    assert!(got.bridged && plan.unjoined_beside && plan.drop_shallow_roots.is_empty(), "{plan:?}");
+    assert_eq!(shallow_of(&r), sorted(vec![dev_tip.clone(), b2.clone()]));
+    assert!(!sh_ok(&r, &["merge-base", "HEAD", &b3]) && !sh_ok(&r, &["merge-base", "HEAD", &info.commit]));
+    assert_eq!(sh(&r, &["diff", "--name-only", &format!("{b3}..{}", info.commit)]), "feat-m.txt");
+    assert!(fsck_full(&r));
+
+    // Seven, exactly within seven: joined, and said so.
+    let r = on_dev("r-7");
+    let (_, plan) = fetch_within(&git, &tmp, &cache, &d.bare, &r, &info, &bundle, 7).unwrap();
+    let plan = plan.unwrap();
+    assert!(plan.commits == 7 && !plan.unjoined_beside, "{plan:?}");
+    assert_eq!(sh(&r, &["merge-base", "HEAD", &info.commit]), d.b0);
+}
+
+/// A side root a far base left never keeps out the sandbox's own branch: on
+/// `dev` with main's B3 fetched alone, a feature of `dev` based on the fork
+/// point B0 is bridged up to `dev`'s own root (four commits; seven to both,
+/// past six), and B3 stays a root. Both fitting, both are deepened.
+#[test]
+fn a_drifted_base_under_two_roots_takes_the_one_that_fits_when_both_do_not() {
+    let tmp = Dir::new("drifted-two");
+    let git = Git::default();
+    let d = diverged(&tmp);
+    let [_, _, b3] = d.b.clone();
+    let [c1, _, c3] = d.c.clone();
+    sh(&d.dev, &["checkout", "-q", "--orphan", "lone"]);
+    sh(&d.dev, &["commit", "-q", "-m", "O"]);
+    let lone = sh(&d.dev, &["rev-parse", "HEAD"]);
+    sh(&d.dev, &["push", "-q", "origin", "lone"]);
+    let cache = tmp.at("cache.git");
+    let publisher = full_clone(&tmp, "pub", &d.bare);
+    sh(&publisher, &["checkout", "-q", "-b", "feat/main", "origin/main"]);
+    commit_file(&publisher, "m.txt", "m\n", "M1");
+    let main_bundle = tmp.at("m.bundle");
+    let on_main = export(&git, &publisher, Some("feat/main"), &main_bundle);
+    assert_eq!(on_main.base_commit, b3);
+    let (on_dev, dev_bundle) = wip_handoff(&git, &tmp, &d, |p| {
+        commit_file(p, "d.txt", "d\n", "D");
+    });
+
+    for (name, most, commits, dropped, left) in [("r-6", 6, 4, vec![c3.clone()], vec![d.b0.clone(), b3.clone()]), ("r-7", 7, 7, vec![b3.clone(), c3.clone()], vec![d.b0.clone()])] {
+        let r = tmp.at(name);
+        sh(&tmp.0, &["clone", "-q", "--depth=1", "--branch", "wip/c", &file_url(&d.bare), r.to_str().unwrap()]);
+        // First main's handoff, past six: B3 is left a side root.
+        let (_, plan) = fetch_within(&git, &tmp, &cache, &d.bare, &r, &on_main, &main_bundle, 6).unwrap();
+        assert!(plan.unwrap().unjoined_beside);
+        assert_eq!(shallow_of(&r), sorted(vec![b3.clone(), c3.clone()]));
+
+        let (got, plan) = fetch_within(&git, &tmp, &cache, &d.bare, &r, &on_dev, &dev_bundle, most).unwrap();
+        let plan = plan.unwrap();
+        assert!(got.bridged && plan.ancestor && !plan.unjoined_beside, "{most}: {plan:?}");
+        assert_eq!((plan.commits, plan.new_shallow_roots.as_slice()), (commits, std::slice::from_ref(&d.b0)), "{most}: {plan:?}");
+        assert_eq!(sorted(plan.drop_shallow_roots), sorted(dropped), "{most}");
+        assert_eq!(shallow_of(&r), sorted(left), "{most}");
+        assert_eq!(sh(&r, &["rev-parse", "refs/pill/handoffs/wip/c"]), on_dev.commit);
+        assert_eq!(sh(&r, &["merge-base", "HEAD", &on_dev.commit]), c3);
+        assert_eq!(sh(&r, &["merge-base", "HEAD", &d.b0]), d.b0);
+        assert_eq!(sh_ok(&r, &["merge-base", "HEAD", &b3]), most == 7, "{most}: main's side joined only when both fit");
+        assert!(fsck_full(&r), "{most}");
+    }
+
+    // The plans alone, for a receiver of the roots and HEAD named.
+    let plan = |roots: [&String; 2], head: &String, targets: &[String], primary: Option<&str>, most: usize| {
+        let receiver = BaseCheck { is_shallow: true, head_commit: Some(head.clone()), shallow_roots: roots.into_iter().cloned().collect(), ..BaseCheck::default() };
+        git.build_bridge_for(&cache, targets, primary, &receiver, most, GIT_HANDOFF_BRIDGE_MOST, &tmp.at(&unique_name("plan-")))
+    };
+    let base = std::slice::from_ref(&d.b0);
+    let primary = Some(d.b0.as_str());
+    // HEAD's root is taken wherever it is listed.
+    for roots in [[&b3, &c3], [&c3, &b3]] {
+        for head in [&b3, &c3] {
+            let got = plan(roots, head, base, primary, 6).unwrap();
+            assert_eq!((got.commits, got.drop_shallow_roots.as_slice()), (4, std::slice::from_ref(head)), "{got:?}");
+        }
+    }
+    // HEAD's own past the most, a nearer root (C1) within it.
+    let got = plan([&c3, &c1], &c3, base, primary, 3).unwrap();
+    assert_eq!((got.commits, got.new_shallow_roots.as_slice(), got.drop_shallow_roots.as_slice()), (2, base, std::slice::from_ref(&c1)), "{got:?}");
+    // Both fit seven, but leave a later target no room: one root does.
+    let got = plan([&b3, &c3], &c3, &[d.b0.clone(), lone.clone()], primary, 7).unwrap();
+    assert_eq!((got.commits, got.drop_shallow_roots.as_slice()), (5, std::slice::from_ref(&c3)), "{got:?}");
+    // None fits: the base refused, saying how far, and a prerequisite alone.
+    let why = plan([&b3, &c3], &c3, base, primary, 3).unwrap_err();
+    assert!(why.contains("is 7 commits from the handoff's base, past the 3 the hub bridges"), "{why}");
+    let got = plan([&b3, &c3], &c3, base, None, 3).unwrap();
+    assert_eq!((got.commits, got.new_shallow_roots.as_slice(), got.ancestor), (1, base, false), "{got:?}");
+    assert!(got.drop_shallow_roots.is_empty() && !got.unjoined_beside, "{got:?}");
 }
 
 /// The item's Step 3 recovery: a sandbox the old bridge left with C3 as a

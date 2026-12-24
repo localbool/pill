@@ -6147,6 +6147,247 @@ async fn a_window_at_a_time_from_a_stale_cache_says_both() {
     sh(&repo, &["fsck", "--full", "--no-progress"]);
 }
 
+// ----------------------- a base too far beside the checkout to be joined
+
+/// The most commits a bridge from an origin carries, where a test sets it
+/// ([`bridge_commits_most`]).
+static TEST_BRIDGE_COMMITS_MOST: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
+
+pub(super) fn bridge_commits_most(url: &str) -> Option<usize> {
+    TEST_BRIDGE_COMMITS_MOST.get()?.lock().unwrap().get(url).copied()
+}
+
+/// From now on a bridge from `url` carries at most `commits` commits.
+fn bridge_at_most(url: &str, commits: usize) {
+    TEST_BRIDGE_COMMITS_MOST.get_or_init(Default::default).lock().unwrap().insert(url.to_owned(), commits);
+}
+
+/// origin's `main` (B0 to B3) and `dev` (D1 to D3 off B0), and a handoff
+/// `feat/far` (F) published on `main`: its base B3 is seven commits from
+/// `dev`'s tip through B0.
+struct FarWorld {
+    tmp: Tmp,
+    bare: PathBuf,
+    dev: PathBuf,
+    url: String,
+    b0: String,
+    b3: String,
+    d3: String,
+    f: String,
+    store: Arc<Store>,
+    project: ProjectId,
+}
+
+impl FarWorld {
+    async fn new() -> FarWorld {
+        let tmp = Tmp::new();
+        let bare = tmp.0.join("origin.git");
+        sh(&tmp.0, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+        let url = file_url(&bare);
+        let dev = tmp.0.join("dev");
+        sh(&tmp.0, &["clone", "-q", &url, dev.to_str().unwrap()]);
+        sh(&dev, &["checkout", "-q", "-b", "main"]);
+        commit(&dev, "README.md", "hi\n", "B-root");
+        let b0 = commit(&dev, "lib.txt", "one\n", "B0");
+        sh(&dev, &["checkout", "-q", "-b", "dev"]);
+        let d3 = ["D1", "D2", "D3"].map(|n| commit(&dev, "dev.txt", &format!("{n}\n"), n))[2].clone();
+        sh(&dev, &["checkout", "-q", "main"]);
+        let b3 = ["B1", "B2", "B3"].map(|n| commit(&dev, "main.txt", &format!("{n}\n"), n))[2].clone();
+        sh(&dev, &["push", "-q", "origin", "main", "dev"]);
+        let publisher = tmp.0.join("publisher");
+        sh(&tmp.0, &["clone", "-q", "--depth=1", &url, publisher.to_str().unwrap()]);
+        sh(&publisher, &["checkout", "-q", "-b", "feat/far"]);
+        let f = commit(&publisher, "far.txt", "f\n", "F");
+        std::fs::create_dir_all(tmp.0.join("node")).unwrap();
+        let store = Arc::new(Store::open(&tmp.0.join("hub")).unwrap());
+        let project: ProjectId = "prj_01JD0000000000000000000001".parse().unwrap();
+        let w = FarWorld { tmp, bare, dev, url, b0, b3, d3, f, store, project };
+        let thread = thread_n(70);
+        let (node, origin) = (w.node(&thread, &publisher), LocalOrigin(w.bare.clone()));
+        let published = publish_with(&flow_of(&w.store, &w.project, &origin, &node, &thread, false, 1), &json!({}), "gho_far".into()).await.unwrap();
+        assert_eq!((published["base_commit"].as_str(), published["commit"].as_str()), (Some(w.b3.as_str()), Some(w.f.as_str())));
+        w
+    }
+
+    fn node(&self, thread: &ThreadId, repo: &Path) -> EngineNode {
+        EngineNode { repos: HashMap::from([(thread.clone(), repo.to_path_buf())]), dir: self.tmp.0.join("node"), exports: Mutex::new(HashMap::new()), staged: Mutex::new(HashMap::new()) }
+    }
+
+    /// A sandbox's checkout, one deep on `dev`.
+    fn on_dev(&self, name: &str) -> PathBuf {
+        let at = self.tmp.0.join(name);
+        sh(&self.tmp.0, &["clone", "-q", "--depth=1", "--branch", "dev", &self.url, at.to_str().unwrap()]);
+        at
+    }
+
+    /// `git_fetch` into `repo` when `git`, else `branch_fetch`.
+    async fn fetch(&self, repo: &Path, remotes: &dyn Remotes, git: bool, args: Value) -> Result<Value, String> {
+        let thread = thread_n(71);
+        let node = self.node(&thread, repo);
+        let flow = Flow { store: self.store.clone(), project: self.project.clone(), thread, policy: PushPolicy::WipOnly, parent: None, claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now: 10, node: &node, remotes };
+        if git {
+            git_fetch_with(&flow, &args, false, true).await
+        } else {
+            fetch_with(&flow, &args).await
+        }
+    }
+}
+
+fn joined(repo: &Path, a: &str, b: &str) -> bool {
+    std::process::Command::new("git").args(["merge-base", a, b]).current_dir(repo).output().unwrap().status.success()
+}
+
+/// `branch_fetch` of a handoff whose base is past what a bridge carries
+/// from the checkout's own branch: it lands, its base a shallow root, and
+/// the warning says the two are not joined (never that origin was away) and
+/// what joins them. Within the most it is joined, and warns of nothing.
+#[tokio::test]
+async fn branch_fetch_of_a_base_too_far_beside_the_checkout_lands_and_says_it_is_not_joined() {
+    let w = FarWorld::new().await;
+    let origin = LocalOrigin(w.bare.clone());
+    let args = json!({ "branch": "feat/far" });
+
+    bridge_at_most(&w.url, 6);
+    let far = w.on_dev("far");
+    let got = w.fetch(&far, &origin, false, args.clone()).await.unwrap();
+    assert_eq!((got["bridged"].as_bool(), got["bridged_commits"].as_u64()), (Some(true), Some(1)), "{got}");
+    let warning = got["warning"].as_str().unwrap_or_else(|| panic!("said: {got}"));
+    let (from, to) = (&w.b3[..12], &w.f[..12]);
+    assert!(warning.contains(&format!("base {from} is on a branch beside this checkout's history")) && warning.contains("more than 6 commits"), "{warning}");
+    assert!(warning.contains(&format!("`git diff {from}..{to}` works")) && warning.contains("git_fetch with unshallow: true") && warning.contains(&format!("`git rebase --onto HEAD {from} refs/pill/handoffs/feat/far`")), "{warning}");
+    assert!(!warning.contains("origin could not be reached"), "{warning}");
+    assert_eq!(sh(&far, &["rev-parse", "refs/pill/handoffs/feat/far"]), w.f);
+    assert_eq!(sh(&far, &["diff", "--name-only", &format!("{from}..{to}")]), "far.txt");
+    let mut roots = vec![w.b3.clone(), w.d3.clone()];
+    roots.sort();
+    assert_eq!(shallow_lines(&far), roots);
+    assert!(!joined(&far, "HEAD", &w.f));
+    // Fetched again: nothing is lacking, and nothing said.
+    let again = w.fetch(&far, &origin, false, args.clone()).await.unwrap();
+    assert_eq!((again["bridged"].as_bool(), again.get("warning")), (Some(false), None), "{again}");
+    // What it advises joins them.
+    let whole = w.fetch(&far, &origin, true, json!({ "branch": "main", "unshallow": true })).await.unwrap();
+    assert_eq!((whole["unshallowed"].as_bool(), whole.get("warning")), (Some(true), None), "{whole}");
+    assert_eq!(sh(&far, &["merge-base", "HEAD", &w.f]), w.b0);
+
+    // Seven, exactly within seven: joined, and nothing said.
+    bridge_at_most(&w.url, 7);
+    let near = w.on_dev("near");
+    let got = w.fetch(&near, &origin, false, args).await.unwrap();
+    assert_eq!((got["bridged_commits"].as_u64(), got.get("warning")), (Some(7), None), "{got}");
+    assert_eq!(sh(&near, &["merge-base", "HEAD", &w.f]), w.b0);
+}
+
+/// `git_fetch` of a branch as far beside the checkout's own: it lands on
+/// its tracking ref with the same said of it; within the most, nothing.
+#[tokio::test]
+async fn git_fetch_of_a_branch_too_far_beside_the_checkout_lands_and_says_it_is_not_joined() {
+    let w = FarWorld::new().await;
+    let origin = LocalOrigin(w.bare.clone());
+    let args = json!({ "branch": "main", "unshallow": false });
+
+    // B3 is bundled alone, on B2: six commits from D3 through B0.
+    bridge_at_most(&w.url, 5);
+    let far = w.on_dev("far");
+    let got = w.fetch(&far, &origin, true, args.clone()).await.unwrap();
+    assert_eq!((got["commit"].as_str(), got["target_ref"].as_str(), got["bridged_commits"].as_u64()), (Some(w.b3.as_str()), Some("refs/remotes/origin/main"), Some(1)), "{got}");
+    assert_eq!((got.get("stale_cache"), got.get("unshallowed")), (None, None), "{got}");
+    let warning = got["warning"].as_str().unwrap_or_else(|| panic!("said: {got}"));
+    let b2 = sh(&w.dev, &["rev-parse", "main~1"]);
+    assert!(warning.contains(&format!("`refs/heads/main` ({})'s first parent {} is on a branch beside this checkout's history", &w.b3[..12], &b2[..12])) && warning.contains("more than 5 commits") && warning.contains("git_fetch with unshallow: true"), "{warning}");
+    assert!(!warning.contains("origin could not be reached"), "{warning}");
+    assert_eq!(sh(&far, &["rev-parse", "refs/remotes/origin/main"]), w.b3);
+    sh(&far, &["fsck", "--full", "--no-progress"]);
+    assert!(!joined(&far, "HEAD", &w.b3));
+
+    bridge_at_most(&w.url, 6);
+    let near = w.on_dev("near");
+    let got = w.fetch(&near, &origin, true, args).await.unwrap();
+    assert_eq!((got["bridged_commits"].as_u64(), got.get("warning")), (Some(6), None), "{got}");
+    assert_eq!(sh(&near, &["merge-base", "HEAD", &w.b3]), w.b0);
+}
+
+/// A feature forked before main's tip that merged it in: its base and the
+/// base's own parent both come alone, and it is still said unjoined.
+#[tokio::test]
+async fn branch_fetch_says_a_base_is_not_joined_when_its_parent_came_alone_too() {
+    let w = FarWorld::new().await;
+    let origin = LocalOrigin(w.bare.clone());
+    let publisher = w.tmp.0.join("merger");
+    sh(&w.tmp.0, &["clone", "-q", &w.url, publisher.to_str().unwrap()]);
+    sh(&publisher, &["checkout", "-q", "-b", "feat/merged", "origin/main~1"]);
+    commit(&publisher, "side.txt", "s\n", "S");
+    sh(&publisher, &["merge", "-q", "--no-ff", "-m", "M", "origin/main"]);
+    let tip = sh(&publisher, &["rev-parse", "HEAD"]);
+    let thread = thread_n(72);
+    let node = w.node(&thread, &publisher);
+    let published = publish_with(&flow_of(&w.store, &w.project, &origin, &node, &thread, false, 2), &json!({}), "gho_merged".into()).await.unwrap();
+    assert_eq!((published["base_commit"].as_str(), published["commit"].as_str()), (Some(w.b3.as_str()), Some(tip.as_str())));
+
+    bridge_at_most(&w.url, 6);
+    let far = w.on_dev("far");
+    let got = w.fetch(&far, &origin, false, json!({ "branch": "feat/merged" })).await.unwrap();
+    assert_eq!(got["bridged_commits"].as_u64(), Some(2), "{got}");
+    assert!(!joined(&far, "HEAD", &w.b3) && !joined(&far, "HEAD", &tip));
+    let warning = got["warning"].as_str().unwrap_or_else(|| panic!("said: {got}"));
+    assert!(warning.contains(&format!("base {} is on a branch beside this checkout's history", &w.b3[..12])) && warning.contains("the two histories not joined"), "{warning}");
+    assert!(!warning.contains("reachable"), "{warning}");
+}
+
+/// `git_fetch` of a merge whose other parent is the checkout's own tip: the
+/// tip shares its history, and the warning is of its first parent alone.
+#[tokio::test]
+async fn git_fetch_of_a_merge_says_its_first_parent_is_not_joined_never_the_merge() {
+    let w = FarWorld::new().await;
+    let origin = LocalOrigin(w.bare.clone());
+    sh(&w.dev, &["checkout", "-q", "-b", "rel", "main"]);
+    sh(&w.dev, &["merge", "-q", "--no-ff", "-m", "R", "dev"]);
+    let tip = sh(&w.dev, &["rev-parse", "HEAD"]);
+    sh(&w.dev, &["push", "-q", "origin", "rel"]);
+    bridge_at_most(&w.url, 6);
+    let far = w.on_dev("far");
+    let got = w.fetch(&far, &origin, true, json!({ "branch": "rel" })).await.unwrap();
+    assert_eq!((got["commit"].as_str(), got["bridged_commits"].as_u64()), (Some(tip.as_str()), Some(1)), "{got}");
+    assert_eq!(sh(&far, &["merge-base", "HEAD", &tip]), w.d3, "the merge itself is joined");
+    assert!(!joined(&far, "HEAD", &w.b3));
+    let warning = got["warning"].as_str().unwrap_or_else(|| panic!("said: {got}"));
+    assert!(warning.contains(&format!("`refs/heads/rel` ({})'s first parent {} is on a branch beside", &tip[..12], &w.b3[..12])), "{warning}");
+}
+
+/// The same from the hub's cache while origin is away: both said, joined by
+/// "; ", and that the histories are not joined said once, even where the
+/// checkout also has a boundary commit the cache never held.
+#[tokio::test]
+async fn a_base_too_far_beside_from_a_stale_cache_says_both_and_not_joined_once() {
+    let w = FarWorld::new().await;
+    bridge_at_most(&w.url, 5);
+    hub_git().sync_cache(&w.store.cache_path(w.project.as_str(), &w.url), &Remote { url: w.url.clone(), auth: None, allow_local: true }).unwrap();
+    let (cached, unknown) = (w.on_dev("cached"), w.on_dev("unknown"));
+    // A root the cache never held, beside `dev`'s.
+    sh(&w.dev, &["checkout", "-q", "-b", "later", "dev"]);
+    commit(&w.dev, "later.txt", "l\n", "L");
+    sh(&w.dev, &["push", "-q", "origin", "later"]);
+    sh(&unknown, &["fetch", "-q", "--depth=1", "origin", "later:refs/remotes/origin/later"]);
+    assert_eq!(shallow_lines(&unknown).len(), 2);
+    std::fs::rename(&w.bare, w.tmp.0.join("away.git")).unwrap();
+    let away = WarmOrigin::cli_offline(&w.url);
+
+    let got = w.fetch(&cached, &away, true, json!({ "branch": "main" })).await.unwrap();
+    assert_eq!(got["stale_cache"].as_bool(), Some(true), "{got}");
+    let warning = got["warning"].as_str().unwrap_or_default();
+    let (stale, beside) = warning.split_once("; `refs/heads/main` (").unwrap_or_else(|| panic!("both, joined by \"; \": {got}"));
+    assert!(stale.starts_with("origin could not be reached (") && stale.contains("cached origin/main"), "{warning}");
+    assert!(beside.contains("more than 5 commits") && beside.ends_with("once origin is reachable, run git_fetch with unshallow: true"), "{warning}");
+
+    let got = w.fetch(&unknown, &away, false, json!({ "branch": "feat/far" })).await.unwrap();
+    let warning = got["warning"].as_str().unwrap_or_default();
+    let (stale, beside) = warning.split_once("; the handoff's base ").unwrap_or_else(|| panic!("both, joined by \"; \": {got}"));
+    assert!(stale.starts_with("origin could not be reached (") && stale.ends_with("which may be behind it"), "{warning}");
+    assert!(beside.contains("the two histories not joined") && beside.contains("once origin is reachable, run git_fetch with unshallow: true first"), "{warning}");
+    assert_eq!((warning.matches("not joined").count(), warning.matches("git rebase --onto").count()), (1, 1), "{warning}");
+    assert_eq!(sh(&unknown, &["rev-parse", "refs/pill/handoffs/feat/far"]), w.f);
+}
+
 // ------------------------------- a pull request's follow-up (PrTie)
 
 fn thing_id(n: u32) -> pill_proto::ThingId {
