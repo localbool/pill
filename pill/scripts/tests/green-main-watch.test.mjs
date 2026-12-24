@@ -271,6 +271,11 @@ test("fullSuite / stepsFor: the CI's Boat + Chrome suites by what the tree has; 
   assert.equal(app.pkg, undefined, "the build's npm ci is the install");
   assert.equal(app.cwd, "pill/client/app");
   assert.match(app.cmd, /CHROME="\$\{CHROME:-\$\{PILL_CHROME_BIN:-\$\(sh \.\.\/sync\/bench\/chrome\.sh\)\}\}".*PILL_CHROME_BIN="\$CHROME".* && npm test$/);
+  // The dist/ `e2e: build` just made is tested, not built again; a commit from before `test:built` still runs npm test.
+  const runner = "pill/client/app/tools/run-tests.mjs";
+  const appOf = (paths) => fullSuite(has(paths)).find((s) => s.name === "client/app: npm test (Chrome)");
+  assert.match(appOf(["pill/client/app/package.json", "pill/e2e/scripts/offbox-verify.sh", runner]).cmd, /PILL_CHROME_BIN="\$CHROME".* && npm run test:built$/);
+  assert.match(appOf(["pill/client/app/package.json", runner]).cmd, / && npm test$/, "nothing built it: npm test does");
   const noBuild = fullSuite(has(["pill/client/app/package.json"]));
   assert.deepEqual(noBuild.map((s) => [s.name, s.pkg, s.needs]), [["client/app: npm test (Chrome)", "pill/client/app", undefined]], "no e2e script: the verifier installs");
   assert.ok(!fullSuite(has(["pill/Cargo.toml"]))[0].cmd.includes("--profile"), "no nextest profile file: no --profile");

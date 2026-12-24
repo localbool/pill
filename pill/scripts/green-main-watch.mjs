@@ -323,8 +323,11 @@ export function fullSuite(fs, { suite = null, extra = [], verifyCmd = null } = {
     steps.push({ name: "client/app: boot gate (Chrome)", suite: "app", cwd: ".", cmd: APP_BOOT_GATE, needs: ["e2e: build"] });
   }
   if (want("app") && fs.exists("pill/client/app/package.json")) {
-    // With the build, its `npm ci` is the install; without it, the verifier installs.
-    const app = { name: "client/app: npm test (Chrome)", suite: "app", cwd: "pill/client/app", cmd: `${APP_CHROME} && npm test` };
+    // With the build, its `npm ci` is the install, and its dist is what is tested (`test:built` builds again only when
+    // the sources are not the ones it was built from); without it, the verifier installs and `npm test` builds. A bisect
+    // checks out commits from before `test:built`: those run `npm test`, as they did.
+    const built = e2eBuild && fs.exists("pill/client/app/tools/run-tests.mjs");
+    const app = { name: "client/app: npm test (Chrome)", suite: "app", cwd: "pill/client/app", cmd: `${APP_CHROME} && ${built ? "npm run test:built" : "npm test"}` };
     steps.push(e2eBuild ? { ...app, needs: ["e2e: build"] } : { ...app, pkg: "pill/client/app" });
   }
   if (want("e2e") && e2eBuild) {
