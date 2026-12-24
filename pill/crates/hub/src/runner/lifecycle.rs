@@ -5210,17 +5210,22 @@ impl Runner {
     /// reacts, is not woken, and what waits stays for its next turn. Each
     /// waiting change is checked against the thread's walls again, and one
     /// it may not see is dropped. A thread whose last turn was a stale wake
-    /// of the planner's (remembered here, or kept in the record, HM-16), or past the burst caps (the workspace's and its
-    /// project's), is not woken either: what waits stays for its next turn.
+    /// of the planner's (remembered here, or kept in the record, HM-16) is
+    /// not woken either, unless what waits reverses a decision it was told
+    /// live ([`crate::stale_work::ReactiveStaleWork::turn_end_reversal`]),
+    /// nor is one past the burst caps (the workspace's and its project's):
+    /// what waits stays for its next turn.
     /// Nor is one whose carry-on of the hub's own waits to run
     /// ([`carry_on_takes_turn_end_wake`], M5): that carry-on is handed what
     /// waits. Otherwise one message of the hub's (`turn-end-stale-wake:{thread}:{rev}`)
-    /// tells it everything waiting, its newest notice ending in
-    /// [`crate::stale_work::WAKE_NOTICE_TAIL`]; the turn it starts is
-    /// reacted work (depth 1), and the wake counts in the guard as any
-    /// other. Refused, what was taken waits again.
+    /// tells it what waits, what it is woken for first, as far as there is
+    /// room ([`crate::stale_work::format_turn_end_wake`]), its newest notice
+    /// ending in [`crate::stale_work::WAKE_NOTICE_TAIL`]; the turn it starts
+    /// is reacted work (depth 1), and the wake counts in the guard as any
+    /// other. What was left out waits for its next turn, not told yet;
+    /// refused, all that was taken does.
     pub(super) async fn turn_end_stale_wakes(&mut self, threads: Vec<ThreadId>) {
-        use crate::stale_work::{format_turn_end_wake, turn_end_wake_target, ReactiveAction, StaleSourceKind};
+        use crate::stale_work::{turn_end_wake_target, StaleSourceKind};
         let now = self.clock.now();
         for thread in threads {
             if !self.stale_work.wakes_on_turn_end(&thread) {
@@ -5254,17 +5259,22 @@ impl Runner {
             // Its last turn a stale wake, as the record keeps it (HM-16,
             // across a restart) or as this hub remembers waking it.
             let woken_last = target.last_turn_was_stale_wake || (target.turn_by_hub && self.stale_work.guard.was_stale_woken(&thread, now));
-            if woken_last || self.stale_work.guard.wake_burst_capped(&target.project, now) {
+            // Never woken twice in a row, but for a decision that reverses one
+            // it was told live: left at rest it would stay on the reversed
+            // one (HiveBench `S04`). The burst caps hold all the same, and
+            // so does its own cap on such wakes.
+            let held = woken_last && !self.stale_work.turn_end_reversal(&thread, now);
+            if held || self.stale_work.guard.wake_burst_capped(&target.project, now) {
                 self.stale_work.clear_turn_end_wake(&thread);
                 continue;
             }
             let list = self.stale_work.take_pending(&thread);
-            let (Some(text), Some(woke)) = (format_turn_end_wake(&list), list.iter().filter(|advisory| advisory.wake_on_turn_end).max_by_key(|advisory| (advisory.rev, advisory.at)).cloned()) else {
+            let Some((wake, rev)) = self.stale_work.turn_end_wake(&thread, &list).and_then(|wake| wake.woke().map(|woke| woke.rev).map(|rev| (wake, rev))) else {
                 self.stale_work.restore_pending(&thread, list);
                 continue;
             };
-            let say = pill_proto::command::ThreadText { thread: thread.clone(), text: text.clone(), mentions: Vec::new(), execution_target: None };
-            let id = format!("turn-end-stale-wake:{thread}:{}", woke.rev);
+            let say = pill_proto::command::ThreadText { thread: thread.clone(), text: wake.text.clone(), mentions: Vec::new(), execution_target: None };
+            let id = format!("turn-end-stale-wake:{thread}:{rev}");
             match self.record.hub(id, Command::ThreadSend(say)).await {
                 Ok(applied) => {
                     let queued = applied.events.iter().find(|event| event.kind == EventKind::ThreadMessageQueued && event.row.id == thread.as_str()).and_then(|event| event.detail["message"].as_str()).map(str::to_owned);
@@ -5274,8 +5284,7 @@ impl Runner {
                         // is taken as the wake.
                         None => self.stale_work.mark_inherited(&thread, 1, now),
                     }
-                    let action = ReactiveAction::WakeIdle { thread: thread.clone(), notice: text, no_cascade: true, next_depth: 1 };
-                    self.stale_work.guard.record_dispatched_in(Some(&target.project), &woke.source_event(), &action, now);
+                    self.stale_work.turn_end_woken(&target.project, &thread, wake, now);
                 }
                 Err(why) => {
                     eprintln!("pill-hub: thread {thread} was not woken for stale work as its turn ended: {why:?}");

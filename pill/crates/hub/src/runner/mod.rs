@@ -3070,8 +3070,10 @@ impl Runner {
                     self.sandbox_gone(&thread);
                 }
                 // Moved to another project: its next turn is told the new
-                // project's whole pulse.
+                // project's whole pulse, and no decision of that one
+                // reverses what it was told in the old.
                 (EventKind::ThreadMoved, Some(thread)) => {
+                    self.stale_work.moved(&thread);
                     self.project_pulse_sent.remove(&thread);
                     self.project_pulse_before.remove(&thread);
                 }

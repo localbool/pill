@@ -1912,12 +1912,24 @@ pub const MAX_PROJECT_IDLE_WAKES_PER_WINDOW: usize = 4;
 /// The most wake times the guard keeps for its burst window, whatever its
 /// callers record: past it, the oldest go.
 const WAKE_WINDOW_MOST: usize = 1_024;
+/// The most wakes of one thread within [`IDLE_WAKE_COOLDOWN_MS`] that skip
+/// its cooldown for a decision reversing one it was told live
+/// ([`StaleDispatchGuard::reverses_told`]): a decision reversed, and
+/// reversed again, is followed at once; one that keeps changing waits as
+/// any change does, and never spends its project's
+/// [`MAX_PROJECT_IDLE_WAKES_PER_WINDOW`] minute after minute.
+pub const MAX_REVERSAL_WAKES_PER_COOLDOWN: usize = 2;
 
 /// Whether a wake delivered `at` is within the burst window at `now`: one
 /// stamped after `now` (the clock stepped back) never is, so it spends no
 /// budget.
 fn in_wake_window(at: Millis, now: Millis) -> bool {
     (0..IDLE_WAKE_BURST_WINDOW_MS).contains(&now.saturating_sub(at))
+}
+/// Whether a wake delivered `at` is within a thread's wake cooldown at
+/// `now`: as [`in_wake_window`], one stamped after `now` never is.
+fn in_wake_cooldown(at: Millis, now: Millis) -> bool {
+    (0..IDLE_WAKE_COOLDOWN_MS).contains(&now.saturating_sub(at))
 }
 /// Whether a steer delivered `at` is within a thread's steer burst window
 /// at `now`: as [`in_wake_window`], one stamped after `now` (the clock
@@ -2282,6 +2294,66 @@ pub struct StaleDispatchGuard {
     /// each (all the cap reads), for at most [`DELIVERED_MOST`] threads,
     /// each aged by its latest steer.
     steer_window: AgedMap<ThreadId, VecDeque<Millis>>,
+    /// The decisions each thread was told live (a steer, a wake), so that
+    /// one replaced since is known to leave it on a reversed one (HiveBench
+    /// `S04`, [`StaleDispatchGuard::reverses_told`]): at most
+    /// [`ADVISORIES_PER_THREAD_MOST`] each, the one told longest ago first
+    /// and the first to go, for at most [`DELIVERED_MOST`] threads, each
+    /// aged by its latest.
+    told_decisions: AgedMap<ThreadId, Vec<ToldDecision>>,
+    /// The decisions each thread's latest turn was told as it started (its
+    /// relevance block or pulse delta), when any, and that turn's message:
+    /// one of these planned later reverses nothing the thread does not
+    /// know. At most [`DELIVERED_MOST`] threads.
+    turn_told: AgedMap<ThreadId, (String, BTreeSet<String>)>,
+    /// When each thread was woken within its cooldown for a decision that
+    /// reverses one it was told live, oldest first, within
+    /// [`IDLE_WAKE_COOLDOWN_MS`] ([`MAX_REVERSAL_WAKES_PER_COOLDOWN`]).
+    reversal_wakes: HashMap<ThreadId, Vec<Millis>>,
+}
+
+/// One decision a thread was told live, and what has replaced it since.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ToldDecision {
+    /// The decision it was told.
+    told: String,
+    /// The newest decision replacing it that the thread was not told live
+    /// yet (kept for its next turn); `told` itself while there is none.
+    newest: String,
+    /// The revision of `newest`: nothing older replaces either.
+    rev: u64,
+    /// Its title's key ([`decision_topic_key`]), when known: the one it was
+    /// told under, never that of a decision only kept.
+    topic_key: Option<String>,
+    at: Millis,
+}
+
+impl ToldDecision {
+    /// Whether `decision` is of this one's line, older or newer: this one,
+    /// or tied to it directly, through one the thread was never told live,
+    /// or by the same title.
+    fn same_line(&self, decision: &PendingAdvisory) -> bool {
+        let id = decision.source_id.as_str();
+        id == self.told || id == self.newest || self.superseded_by(decision) || (self.topic_key.is_some() && self.topic_key == decision.topic_key)
+    }
+
+    /// Whether `decision` says it replaces this one.
+    fn superseded_by(&self, decision: &PendingAdvisory) -> bool {
+        let replaces = decision.supersedes.as_deref();
+        replaces == Some(self.told.as_str()) || replaces == Some(self.newest.as_str())
+    }
+
+    /// Whether `decision`, of the same line, came before what is known of it
+    /// (as [`PendingAdvisory::supersedes_older`] orders two of them): read
+    /// late or out of order, it replaces nothing.
+    fn outdates(&self, decision: &PendingAdvisory) -> bool {
+        self.same_line(decision) && (decision.rev < self.rev || (decision.at < self.at && !self.superseded_by(decision)))
+    }
+
+    /// Whether `decision` is this one, or replaces it.
+    fn followed_by(&self, decision: &PendingAdvisory) -> bool {
+        self.same_line(decision) && !self.outdates(decision)
+    }
 }
 
 /// Who stood down for whom (HM-14): for each thread told to stand down,
@@ -2468,6 +2540,13 @@ impl StaleDispatchGuard {
     /// the runner's loop.
     pub fn record_dispatched_in(&mut self, project: Option<&ProjectId>, source: &StaleSourceEvent, action: &ReactiveAction, now: Millis) {
         let thread = action.thread().clone();
+        if source.kind() == StaleSourceKind::Decision {
+            let decision = PendingAdvisory::of(source, "", now);
+            if matches!(action, ReactiveAction::WakeIdle { .. }) && self.reverses_told(&thread, &decision) {
+                self.note_reversal_wake(&thread, now);
+            }
+            self.note_decision(&thread, &decision, action.is_reactive(), now);
+        }
         self.delivered.insert(StaleDispatchGuard::key(source, &thread), (), now);
         self.delivered.trim(DELIVERED_MOST);
         if let (StaleSourceKind::WorkClaim, Some(leader)) = (source.kind(), source.source_thread()) {
@@ -2534,6 +2613,104 @@ impl StaleDispatchGuard {
         self.recent_steers(thread, now) >= MAX_STEERS_PER_THREAD_WINDOW
     }
 
+    /// `thread` was told `decision` live (`live`: a steer or a wake), or it
+    /// was kept for its next turn: it takes the place of the one it
+    /// replaces. One only kept, replacing nothing the thread was told, is
+    /// not remembered, nor is one older than what is known of its line.
+    /// Anything but a decision is none. Those told longer than
+    /// [`DELIVERED_KEPT_MS`] ago are forgotten, one by one.
+    pub fn note_decision(&mut self, thread: &ThreadId, decision: &PendingAdvisory, live: bool, now: Millis) {
+        if decision.kind != StaleSourceKind::Decision {
+            return;
+        }
+        let mut told = self.told_decisions.remove(thread).unwrap_or_default();
+        told.retain(|told| now - told.at < DELIVERED_KEPT_MS);
+        if told.iter().any(|told| told.outdates(decision)) {
+            // Older than one the thread knows of: nothing goes back to it.
+        } else if live {
+            // One line now, the last told.
+            let mut topic_key = decision.topic_key.clone();
+            told.retain(|told| {
+                let followed = told.followed_by(decision);
+                if followed && topic_key.is_none() {
+                    topic_key = told.topic_key.clone();
+                }
+                !followed
+            });
+            told.push(ToldDecision { told: decision.source_id.clone(), newest: decision.source_id.clone(), rev: decision.rev, topic_key, at: decision.at });
+            if told.len() > ADVISORIES_PER_THREAD_MOST {
+                told.remove(0);
+            }
+        } else {
+            for told in told.iter_mut().filter(|told| told.followed_by(decision)) {
+                told.newest = decision.source_id.clone();
+                told.rev = decision.rev;
+                if told.topic_key.is_none() {
+                    told.topic_key = decision.topic_key.clone();
+                }
+            }
+        }
+        if let Some(at) = told.iter().map(|told| told.at).max() {
+            self.told_decisions.insert(thread.clone(), told, at);
+            self.told_decisions.trim(DELIVERED_MOST);
+        }
+    }
+
+    /// What `thread` was told is of no use any more (it is gone, or works
+    /// in another project now): no later decision reverses it.
+    fn forget_told(&mut self, thread: &ThreadId) {
+        self.told_decisions.remove(thread);
+        self.turn_told.remove(thread);
+    }
+
+    /// `thread` is woken at `now` for a decision reversing one it was told
+    /// live: counted when its last wake still cools
+    /// ([`MAX_REVERSAL_WAKES_PER_COOLDOWN`]). Before that wake is recorded.
+    fn note_reversal_wake(&mut self, thread: &ThreadId, now: Millis) {
+        if self.cooling(thread, true, now) {
+            let wakes = self.reversal_wakes.entry(thread.clone()).or_default();
+            wakes.retain(|at| in_wake_cooldown(*at, now));
+            wakes.push(now);
+        }
+    }
+
+    /// Whether `thread` was woken for reversals as often as its cooldown is
+    /// skipped for them ([`MAX_REVERSAL_WAKES_PER_COOLDOWN`]): one more
+    /// waits as any other change.
+    pub fn reversal_capped(&self, thread: &ThreadId, now: Millis) -> bool {
+        self.reversal_wakes.get(thread).is_some_and(|wakes| wakes.iter().filter(|at| in_wake_cooldown(**at, now)).count() >= MAX_REVERSAL_WAKES_PER_COOLDOWN)
+    }
+
+    /// The turn of `thread`'s `message` starts, told `ids` (as
+    /// `<kind>:<id>`, or bare) in its own context: the decisions among them
+    /// take the place of what its last turn was told.
+    fn note_turn_told(&mut self, thread: &ThreadId, message: &str, ids: &std::collections::HashSet<String>, now: Millis) {
+        let told: BTreeSet<String> = ids.iter().filter_map(|id| id.strip_prefix("decision:").or_else(|| (!id.contains(':')).then_some(id.as_str()))).map(str::to_owned).collect();
+        if told.is_empty() {
+            self.turn_told.remove(thread);
+        } else {
+            self.turn_told.insert(thread.clone(), (message.to_owned(), told), now);
+            self.turn_told.trim(DELIVERED_MOST);
+        }
+    }
+
+    /// The turn of `thread`'s `message` was put back unanswered: what its
+    /// context told was never read. Only for that message.
+    fn unnote_turn_told(&mut self, thread: &ThreadId, message: &str) {
+        if self.turn_told.get(thread).is_some_and(|(told_for, _)| told_for == message) {
+            self.turn_told.remove(thread);
+        }
+    }
+
+    /// Whether `decision` replaces one `thread` was told live and is not
+    /// itself what it was told last, nor told by its latest turn's own
+    /// context: unless told it, the thread is left working to a decision the
+    /// hub itself gave it, since reversed.
+    pub fn reverses_told(&self, thread: &ThreadId, decision: &PendingAdvisory) -> bool {
+        let in_turn = self.turn_told.get(thread).is_some_and(|(_, told)| told.contains(&decision.source_id));
+        decision.kind == StaleSourceKind::Decision && !in_turn && self.told_decisions.get(thread).into_iter().flatten().any(|told| told.told != decision.source_id && told.followed_by(decision))
+    }
+
     /// `thread` took a turn of someone else's (a member's or a thread's,
     /// HM-15b): the planner's own wake of it no longer keeps it from being
     /// woken again ([`StaleDispatchGuard::was_stale_woken`]).
@@ -2568,11 +2745,17 @@ impl StaleDispatchGuard {
     /// recorded.
     pub fn prune(&mut self, now: Millis) {
         self.last_wake.retain(|_, at| now - *at < IDLE_WAKE_COOLDOWN_MS);
+        self.reversal_wakes.retain(|_, wakes| {
+            wakes.retain(|at| in_wake_cooldown(*at, now));
+            !wakes.is_empty()
+        });
         self.last_steer.retain(|_, at| now - *at < STEER_COOLDOWN_MS.max(DUPLICATE_STEER_COOLDOWN_MS));
         prune_steer_window(&mut self.steer_window, now);
         self.wake_window.retain(|(at, _)| in_wake_window(*at, now));
         self.stale_woken.expire(|at| in_woken_window(at, now));
         self.delivered.expire(|at| now - at < DELIVERED_KEPT_MS);
+        self.told_decisions.expire(|at| now - at < DELIVERED_KEPT_MS);
+        self.turn_told.expire(|at| now - at < DELIVERED_KEPT_MS);
         self.stood_down.prune(now);
         if let Some(ledger) = &self.ledger {
             ledger.prune(now);
@@ -2612,6 +2795,11 @@ impl StaleWorkPlanner {
     ///   whose last turn is still the hub's
     ///   ([`StaleMatch::last_turn_by_hub`]) is not woken again: told on its
     ///   next turn ([`Downgrade::NoWake`]), taking no place (HM-15a).
+    /// - A decision that reverses one an idle thread was told live
+    ///   ([`StaleDispatchGuard::reverses_told`]) wakes it whatever the topic,
+    ///   last-wake and cooldown rules above say, within the burst caps, and
+    ///   at most [`MAX_REVERSAL_WAKES_PER_COOLDOWN`] times within its
+    ///   cooldown: past that those rules hold.
     /// - Past [`MAX_IDLE_WAKES_PER_WINDOW`] idle wakes within
     ///   [`IDLE_WAKE_BURST_WINDOW_MS`] (those the guard recorded and this
     ///   plan's own), or [`MAX_PROJECT_IDLE_WAKES_PER_WINDOW`] of the
@@ -2673,7 +2861,13 @@ impl StaleWorkPlanner {
             // Its last turn a stale wake: as the record keeps it (HM-16,
             // across a restart), or as this hub remembers waking it.
             let woken_last = matched.last_turn_was_stale_wake || (matched.last_turn_by_hub && guard.was_stale_woken(&thread, ctx.now));
-            if idle_high && (source_wakes_nothing || woken_last || no_wake(&thread)) && placed < MAX_REACTIVE_TARGETS && ctx.policy.source_cascade_depth == 0 {
+            // A decision that reverses one this thread was told live wakes it
+            // at rest too, by its topic alone, right after its own wake and
+            // within that wake's cooldown: the hub put it on the reversed one
+            // (HiveBench `S04`). What wakes no one still does not, nor one
+            // past the burst caps, nor one reversed again and again.
+            let reverses = idle_high && !guard.reversal_capped(&thread, ctx.now) && guard.reverses_told(&thread, &PendingAdvisory::of(source, "", ctx.now));
+            if idle_high && (source_wakes_nothing || (woken_last && !reverses) || no_wake(&thread)) && placed < MAX_REACTIVE_TARGETS && ctx.policy.source_cascade_depth == 0 {
                 let (action, downgraded) = advisory(Downgrade::NoWake);
                 plan.actions.push(PlannedAction { matched, action, downgraded });
                 continue;
@@ -2682,7 +2876,7 @@ impl StaleWorkPlanner {
             // unless the policy says so: told on its next turn, taking no
             // place nor wake. Concrete overlap (the same deliverable, a path,
             // an item it holds) still wakes it; a running one is steered.
-            if idle_high && !matched.reason.is_concrete_overlap() && !ctx.policy.wake_idle_topic && placed < MAX_REACTIVE_TARGETS && ctx.policy.source_cascade_depth == 0 {
+            if idle_high && !reverses && !matched.reason.is_concrete_overlap() && !ctx.policy.wake_idle_topic && placed < MAX_REACTIVE_TARGETS && ctx.policy.source_cascade_depth == 0 {
                 let (action, downgraded) = advisory(Downgrade::TopicOnlyIdle);
                 plan.actions.push(PlannedAction { matched, action, downgraded });
                 continue;
@@ -2720,7 +2914,7 @@ impl StaleWorkPlanner {
                     (ReactiveAction::SteerRunning { thread: thread.clone(), notice: notice.clone(), no_cascade: true, next_depth: 1 }, None)
                 }
             } else if matched.tier == MatchTier::High {
-                if guard.cooling(&thread, true, ctx.now) {
+                if !reverses && guard.cooling(&thread, true, ctx.now) {
                     advisory(Downgrade::Cooldown)
                 } else if wakes_used >= MAX_IDLE_WAKES_PER_WINDOW || project_wakes_used >= MAX_PROJECT_IDLE_WAKES_PER_WINDOW {
                     // Burst-capped: told on its next turn, taking no place,
@@ -3201,6 +3395,39 @@ impl ReactiveStaleWork {
         self.pending_for(thread).iter().any(|advisory| advisory.wake_on_turn_end)
     }
 
+    /// Whether something that asks to wake `thread` as its turn ends
+    /// reverses a decision it was told live
+    /// ([`StaleDispatchGuard::reverses_told`]), and it was not woken for
+    /// such already as often as its cooldown is skipped for them
+    /// ([`StaleDispatchGuard::reversal_capped`]).
+    pub fn turn_end_reversal(&self, thread: &ThreadId, now: Millis) -> bool {
+        !self.guard.reversal_capped(thread, now) && self.pending_for(thread).iter().any(|advisory| advisory.wake_on_turn_end && self.guard.reverses_told(thread, advisory))
+    }
+
+    /// The words of a turn-end wake of `thread` telling `list`, what was
+    /// taken for it ([`format_turn_end_wake`]).
+    pub fn turn_end_wake(&self, thread: &ThreadId, list: &[PendingAdvisory]) -> Option<TurnEndWake> {
+        format_turn_end_wake(list, |advisory| self.guard.reverses_told(thread, advisory))
+    }
+
+    /// A turn-end wake of `thread`, of `project`, went out as `wake`: what
+    /// it told counts as told live and the wake in the guard as any other.
+    /// What it had no room for waits for the thread's next turn (the one it
+    /// starts), told to no one yet and waking nothing.
+    pub fn turn_end_woken(&mut self, project: &ProjectId, thread: &ThreadId, wake: TurnEndWake, now: Millis) {
+        if wake.shown.iter().any(|advisory| advisory.wake_on_turn_end && self.guard.reverses_told(thread, advisory)) {
+            self.guard.note_reversal_wake(thread, now);
+        }
+        for told in &wake.shown {
+            self.guard.note_decision(thread, told, true, now);
+        }
+        if let Some(woke) = wake.woke() {
+            let action = ReactiveAction::WakeIdle { thread: thread.clone(), notice: wake.text.clone(), no_cascade: true, next_depth: 1 };
+            self.guard.record_dispatched_in(Some(project), &woke.source_event(), &action, now);
+        }
+        self.restore_pending(thread, wake.left);
+    }
+
     /// No turn-end wake for `thread` (a turn that did not complete, the
     /// project's wake burst cap, a wake refused): what waits is kept for
     /// its next turn, waking nothing.
@@ -3250,6 +3477,7 @@ impl ReactiveStaleWork {
     /// again (less what that turn tells), and one put back unanswered has
     /// them all back ([`ReactiveStaleWork::restore_advisory`]).
     pub fn take_pending_advisory(&mut self, thread: &ThreadId, message: &str, exclude_source_ids: &std::collections::HashSet<String>, now: Millis) -> Option<String> {
+        self.guard.note_turn_told(thread, message, exclude_source_ids, now);
         let mut list: Vec<PendingAdvisory> = match self.handed.remove(thread) {
             Some((handed_for, handed, _)) if handed_for == message => handed,
             Some(other) => {
@@ -3286,6 +3514,8 @@ impl ReactiveStaleWork {
     /// again. Only for that message.
     pub fn restore_advisory(&mut self, thread: &ThreadId, message: &str) {
         self.restore_duplicate(thread, message);
+        // Never read, so what that turn's context told is not known to it.
+        self.guard.unnote_turn_told(thread, message);
         let Some((handed_for, list, at)) = self.handed.remove(thread) else { return };
         if handed_for != message {
             self.handed.insert(thread.clone(), (handed_for, list, at));
@@ -3509,9 +3739,17 @@ impl ReactiveStaleWork {
         self.queue_advisory(thread, advisory);
     }
 
+    /// `thread` works in another project now: what it was told of the old
+    /// one's decisions is reversed by none of the new one's, whatever their
+    /// titles.
+    pub fn moved(&mut self, thread: &ThreadId) {
+        self.guard.forget_told(thread);
+    }
+
     /// `thread` is gone (archived, removed): nothing is kept for it.
     pub fn forget(&mut self, thread: &ThreadId) {
         self.duplicates.remove(thread);
+        self.guard.forget_told(thread);
         self.pending.remove(thread);
         self.handed.remove(thread);
         self.marks.remove(thread);
@@ -3605,18 +3843,77 @@ fn coalesce(list: &mut Vec<PendingAdvisory>, mut advisory: PendingAdvisory) {
     }
 }
 
+/// A turn-end wake (HM-15b): its words, which of the changes waiting they
+/// tell and which they had no room for, each oldest first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TurnEndWake {
+    pub text: String,
+    pub shown: Vec<PendingAdvisory>,
+    pub left: Vec<PendingAdvisory>,
+}
+
+impl TurnEndWake {
+    /// The newest change it tells that asked to wake the thread: what it was
+    /// woken for. Told whenever any that waited asked to.
+    pub fn woke(&self) -> Option<&PendingAdvisory> {
+        self.shown.iter().filter(|advisory| advisory.wake_on_turn_end).max_by_key(|advisory| (advisory.rev, advisory.at))
+    }
+}
+
 /// The message a turn-end wake (HM-15b) tells a thread of the changes
-/// waiting for it, oldest first: as [`format_advisory`], its newest notice
-/// ending in [`WAKE_NOTICE_TAIL`] in place of the plain tail, so the turn
-/// updates its own work alone. None for none.
-pub fn format_turn_end_wake(list: &[PendingAdvisory]) -> Option<String> {
-    let last = list.iter().rposition(|advisory| !advisory.notice.trim().is_empty())?;
-    let mut shown = list.to_vec();
-    let notice = shown[last].notice.trim();
-    let said = notice.strip_suffix(NOTICE_TAIL).or_else(|| notice.strip_suffix(WAKE_NOTICE_TAIL)).unwrap_or_else(|| notice.trim_end_matches('.'));
-    let said = clip(said, STALE_NOTICE_MOST.saturating_sub(WAKE_NOTICE_TAIL.len()));
-    shown[last].notice = format!("{said}{WAKE_NOTICE_TAIL}");
-    format_advisory(&shown)
+/// waiting for it (`list`, oldest first), in the order they came: as many
+/// whole notices as fit in [`ADVISORY_MOST`] bytes, its newest ending in
+/// [`WAKE_NOTICE_TAIL`] in place of the plain tail, so the turn updates its
+/// own work alone, and how many were left out when room is left to say so.
+/// Those that ask to wake it and reverse what it was told live
+/// (`reverses`) come first, then the others that ask to, then the rest, the
+/// newest of each first: what it is woken for is never what is left out.
+/// None for none.
+pub fn format_turn_end_wake(list: &[PendingAdvisory], reverses: impl Fn(&PendingAdvisory) -> bool) -> Option<TurnEndWake> {
+    let words = |at: &[usize]| {
+        let (last, before) = at.split_last()?;
+        let notice = list[*last].notice.trim();
+        let said = notice.strip_suffix(NOTICE_TAIL).or_else(|| notice.strip_suffix(WAKE_NOTICE_TAIL)).unwrap_or_else(|| notice.trim_end_matches('.'));
+        let said = clip(said, STALE_NOTICE_MOST.saturating_sub(WAKE_NOTICE_TAIL.len()));
+        let mut lines: Vec<&str> = before.iter().map(|at| list[*at].notice.trim()).collect();
+        let last = format!("{said}{WAKE_NOTICE_TAIL}");
+        lines.push(&last);
+        Some(lines.join("\n"))
+    };
+    let mut order: Vec<usize> = (0..list.len()).rev().filter(|at| !list[*at].notice.trim().is_empty()).collect();
+    let told = order.len();
+    order.sort_by_key(|at| match &list[*at] {
+        advisory if advisory.wake_on_turn_end && reverses(advisory) => 0,
+        advisory if advisory.wake_on_turn_end => 1,
+        _ => 2,
+    });
+    let mut chosen: Vec<usize> = Vec::new();
+    let mut text = String::new();
+    for at in order {
+        let mut with = chosen.clone();
+        with.push(at);
+        with.sort_unstable();
+        let more = words(&with)?;
+        // One alone is cut to fit.
+        if more.len() > ADVISORY_MOST {
+            break;
+        }
+        (chosen, text) = (with, more);
+    }
+    if chosen.is_empty() {
+        return None;
+    }
+    if let Some(more) = more_left(told - chosen.len()).filter(|more| text.len() + more.len() <= ADVISORY_MOST) {
+        text.push_str(&more);
+    }
+    let (shown, left): (Vec<_>, Vec<_>) = list.iter().cloned().enumerate().partition(|(at, _)| chosen.contains(at));
+    let bare = |list: Vec<(usize, PendingAdvisory)>| list.into_iter().map(|(_, advisory)| advisory).collect();
+    Some(TurnEndWake { text, shown: bare(shown), left: bare(left) })
+}
+
+/// The line saying `left` changes were left out, or none for none.
+fn more_left(left: usize) -> Option<String> {
+    (left > 0).then(|| format!("\n({left} more change{} may bear on your work.)", if left == 1 { "" } else { "s" }))
 }
 
 /// The advisory a turn is told of the changes waiting for it (oldest
@@ -3647,11 +3944,8 @@ pub fn format_advisory(list: &[PendingAdvisory]) -> Option<String> {
     let left = list.iter().filter(|a| !a.notice.trim().is_empty()).count() - chosen.len();
     chosen.reverse();
     let mut text = chosen.join("\n");
-    if left > 0 {
-        let more = format!("\n({left} more change{} may bear on your work.)", if left == 1 { "" } else { "s" });
-        if text.len() + more.len() <= ADVISORY_MOST {
-            text.push_str(&more);
-        }
+    if let Some(more) = more_left(left).filter(|more| text.len() + more.len() <= ADVISORY_MOST) {
+        text.push_str(&more);
     }
     Some(clip(&text, ADVISORY_MOST))
 }
@@ -6364,6 +6658,10 @@ mod steer_dampening_tests {
     fn deliverable(rev: u64) -> StaleSourceEvent {
         StaleSourceEvent::DeliverableChanged { id: "dlv_1".into(), path: None, title: "Fable 5.2 deck".into(), source_thread: None, rev }
     }
+    /// A decision made and read at `at`, its revision in step with it.
+    fn decision(id: &str, title: &str, supersedes: Option<&str>, at: Millis) -> PendingAdvisory {
+        PendingAdvisory::of(&StaleSourceEvent::DecisionChanged { id: id.into(), title: title.into(), statement: String::new(), supersedes: supersedes.map(str::to_owned), decided_by: DecidedBy::Owner, source_thread: None, rev: at as u64 }, "", at)
+    }
     /// Plans `source` at `now` for `ranked` (match, running).
     fn plan(source: &StaleSourceEvent, ranked: Vec<(StaleMatch, bool)>, guard: &StaleDispatchGuard, now: Millis) -> StaleWorkPlan {
         let project = ProjectId::parse(PROJECT).unwrap();
@@ -6467,6 +6765,274 @@ mod steer_dampening_tests {
         guard.prune(all_past);
         assert_eq!(guard.recent_steers(&t, all_past), 0);
         assert!(!guard.steer_window.contains_key(&t), "nothing kept past the window");
+    }
+
+    /// HiveBench `S04`: a decision reverses what a thread was told live
+    /// when it replaces it, directly, through one the thread was only kept
+    /// for its next turn, or under the same title; once told the newest,
+    /// nothing does until the next. A decision of its own never told live,
+    /// and any other kind of change, reverse nothing.
+    #[test]
+    fn a_decision_reverses_only_one_the_thread_was_told_live() {
+        let (t, other) = (thread(1), thread(2));
+        let mut guard = StaleDispatchGuard::new();
+        let d1 = decision("d1", "Session cache", None, T0);
+        let d2 = decision("d2", "", Some("d1"), T0 + 1);
+        let d3 = decision("d3", "", Some("d2"), T0 + 2);
+
+        // Only kept for its next turn: not told live, so reversed by none.
+        guard.note_decision(&t, &d1, false, T0 + 3);
+        assert!(!guard.reverses_told(&t, &d2));
+        // Told live: the one that replaces it does, for that thread alone.
+        guard.note_decision(&t, &d1, true, T0 + 3);
+        assert!(!guard.reverses_told(&t, &d1) && guard.reverses_told(&t, &d2) && !guard.reverses_told(&other, &d2));
+        // Through one it was only kept, whatever their titles.
+        assert!(!guard.reverses_told(&t, &d3), "nothing links it to the one told yet");
+        guard.note_decision(&t, &d2, false, T0 + 3);
+        assert!(guard.reverses_told(&t, &d2) && guard.reverses_told(&t, &d3));
+        // Told the newest: it is on it.
+        guard.note_decision(&t, &d3, true, T0 + 3);
+        assert!(!guard.reverses_told(&t, &d3));
+        assert_eq!(guard.told_decisions.get(&t).map(Vec::len), Some(1), "one line of decisions, one entry");
+        // The same title, replacing nothing by id; another title, or a rule.
+        let retitled = decision("e1", "Hosting region", None, T0 + 3);
+        guard.note_decision(&t, &retitled, true, T0 + 3);
+        assert!(guard.reverses_told(&t, &decision("e2", "hosting  Region", None, T0 + 4)));
+        assert!(!guard.reverses_told(&t, &decision("f1", "Public API style", None, T0 + 4)));
+        assert!(!guard.reverses_told(&t, &PendingAdvisory::new(StaleSourceKind::Rule, "d3", 9, "", T0 + 4)));
+
+        // Told by its latest turn's own context, one reverses nothing the
+        // thread does not know; the next turn, told nothing, or that turn
+        // put back unanswered, and it does again.
+        let mut stale = ReactiveStaleWork::new();
+        stale.guard.note_decision(&t, &d1, true, T0 + 3);
+        let ids = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect::<std::collections::HashSet<String>>();
+        assert_eq!(stale.take_pending_advisory(&t, "m1", &ids(&["decision:d2", "rule:d3"]), T0 + 3), None);
+        assert!(!stale.guard.reverses_told(&t, &d2));
+        // Another turn's message put back says nothing of this one.
+        stale.restore_advisory(&t, "m0");
+        assert!(!stale.guard.reverses_told(&t, &d2));
+        stale.restore_advisory(&t, "m1");
+        assert!(stale.guard.reverses_told(&t, &d2));
+        stale.take_pending_advisory(&t, "m2", &ids(&["d2"]), T0 + 4);
+        assert!(!stale.guard.reverses_told(&t, &d2));
+        stale.take_pending_advisory(&t, "m3", &ids(&[]), T0 + 5);
+        assert!(stale.guard.reverses_told(&t, &d2));
+        stale.forget(&t);
+        assert!(!stale.guard.reverses_told(&t, &d2), "forgotten with the thread");
+
+        // Bounded per thread, and forgotten past its time.
+        for n in 0..3 * ADVISORIES_PER_THREAD_MOST {
+            guard.note_decision(&t, &decision(&format!("g{n}"), &format!("Topic {n}"), None, T0 + 5), true, T0 + 5);
+        }
+        assert_eq!(guard.told_decisions.get(&t).map(Vec::len), Some(ADVISORIES_PER_THREAD_MOST));
+        guard.prune(T0 + 5 + DELIVERED_KEPT_MS);
+        assert!(!guard.told_decisions.contains_key(&t));
+    }
+
+    /// Past its cap a thread forgets the decision it was told longest ago,
+    /// never one told again since, however early that one was first told;
+    /// each is forgotten a day after it was told, though the thread is told
+    /// others meanwhile.
+    #[test]
+    fn the_decision_told_longest_ago_is_the_first_forgotten() {
+        let t = thread(1);
+        let most = ADVISORIES_PER_THREAD_MOST as Millis;
+        let topic = |n: Millis, id: &str, at: Millis| decision(id, &format!("Topic {n}"), None, at);
+        let mut guard = StaleDispatchGuard::new();
+        for n in 0..most {
+            guard.note_decision(&t, &topic(n, &format!("a{n}"), T0 + n), true, T0 + n);
+        }
+        // The first is told again, then one more than there is room for.
+        guard.note_decision(&t, &topic(0, "b0", T0 + 100), true, T0 + 100);
+        guard.note_decision(&t, &topic(most, "a-last", T0 + 101), true, T0 + 101);
+        let next = |n: Millis| topic(n, "next", T0 + 200);
+        assert!(guard.reverses_told(&t, &next(0)), "told again since: kept");
+        assert!(!guard.reverses_told(&t, &next(1)), "told longest ago: forgotten");
+        assert!((2..=most).all(|n| guard.reverses_told(&t, &next(n))), "the others kept: {:?}", guard.told_decisions.get(&t));
+        assert_eq!(guard.told_decisions.get(&t).map(Vec::len), Some(ADVISORIES_PER_THREAD_MOST));
+
+        // A day after most were told, the thread told another: those go.
+        let day = T0 + 100 + DELIVERED_KEPT_MS;
+        guard.note_decision(&t, &topic(50, "c", day), true, day);
+        let kept: Vec<&str> = guard.told_decisions.get(&t).unwrap().iter().map(|told| told.told.as_str()).collect();
+        assert_eq!(kept, ["a-last", "c"]);
+    }
+
+    /// An older decision of the same line, read late, reverses nothing, and
+    /// told or kept it never puts the thread back on what it replaced; one
+    /// that names the decision it replaces is not held to the clock.
+    #[test]
+    fn an_older_decision_never_reverses_a_newer_one_told() {
+        let t = thread(1);
+        let mut guard = StaleDispatchGuard::new();
+        guard.note_decision(&t, &decision("d5", "Session cache", None, T0 + 5), true, T0 + 5);
+        let before = guard.told_decisions.get(&t).cloned();
+        // By its revision, though it was read later.
+        let mut late = decision("d4", "Session cache", None, T0 + 4);
+        late.at = T0 + 9;
+        // By its time alone.
+        let mut early = decision("d6", "Session cache", None, T0 + 6);
+        early.at = T0 + 1;
+        for older in [&late, &early] {
+            assert!(!guard.reverses_told(&t, older), "{older:?}");
+            for live in [false, true] {
+                guard.note_decision(&t, older, live, T0 + 9);
+                assert_eq!(guard.told_decisions.get(&t).cloned(), before, "{older:?}, live: {live}");
+            }
+        }
+        // The clock stepped back, but it says what it replaces.
+        early.supersedes = Some("d5".into());
+        assert!(guard.reverses_told(&t, &early));
+        assert!(guard.reverses_told(&t, &decision("d7", "Session cache", None, T0 + 7)));
+
+        // Older than one only kept, newer than the one told: neither.
+        guard.note_decision(&t, &decision("d8", "Session cache", None, T0 + 8), false, T0 + 8);
+        assert!(!guard.reverses_told(&t, &decision("d7", "Session cache", None, T0 + 7)));
+        assert!(guard.reverses_told(&t, &decision("d8", "Session cache", None, T0 + 8)));
+    }
+
+    /// A decision only kept, under another title, leaves the title the
+    /// thread was told: one of that title still reverses it. It is taken
+    /// only where none was known.
+    #[test]
+    fn a_decision_only_kept_never_changes_the_title_a_thread_was_told() {
+        let t = thread(1);
+        let mut guard = StaleDispatchGuard::new();
+        guard.note_decision(&t, &decision("d1", "Session cache", None, T0 + 1), true, T0 + 1);
+        guard.note_decision(&t, &decision("d2", "Where sessions live", Some("d1"), T0 + 2), false, T0 + 2);
+        assert!(guard.reverses_told(&t, &decision("d3", "Session cache", None, T0 + 3)));
+        guard.note_decision(&t, &decision("e1", "", None, T0 + 4), true, T0 + 4);
+        guard.note_decision(&t, &decision("e2", "Hosting region", Some("e1"), T0 + 5), false, T0 + 5);
+        assert!(guard.reverses_told(&t, &decision("e3", "Hosting region", None, T0 + 6)));
+    }
+
+    /// Moved to another project, a thread is on none of the old one's
+    /// decisions: one of the same title there reverses nothing.
+    #[test]
+    fn a_thread_moved_is_reversed_by_nothing_it_was_told_before() {
+        let (t, other) = (thread(1), thread(2));
+        let mut stale = ReactiveStaleWork::new();
+        for thread in [&t, &other] {
+            stale.guard.note_decision(thread, &decision("d1", "Pricing", None, T0), true, T0);
+            stale.take_pending_advisory(thread, "m1", &std::collections::HashSet::from(["decision:d0".to_owned()]), T0);
+        }
+        stale.moved(&t);
+        let there = decision("x1", "Pricing", None, T0 + 1);
+        assert!(!stale.guard.reverses_told(&t, &there) && stale.guard.reverses_told(&other, &there));
+        assert!(!stale.guard.turn_told.contains_key(&t) && stale.guard.turn_told.contains_key(&other));
+    }
+
+    /// One decision reversed again and again wakes its thread within its
+    /// cooldown [`MAX_REVERSAL_WAKES_PER_COOLDOWN`] times, then waits as any
+    /// change does, spending none of its project's wakes; once the cooldown
+    /// has passed it is followed at once again.
+    #[test]
+    fn a_decision_reversed_again_and_again_wakes_within_the_cooldown_only_so_often() {
+        let project = ProjectId::parse(PROJECT).unwrap();
+        let t = thread(1);
+        let change = |n: u64| StaleSourceEvent::DecisionChanged { id: format!("d{n}"), title: "Session cache".into(), statement: String::new(), supersedes: Some(format!("d{}", n - 1)), decided_by: DecidedBy::Owner, source_thread: None, rev: n };
+        // As the hub runs by default, a topic alone waking no idle thread.
+        let react = |guard: &mut StaleDispatchGuard, n: u64, now: Millis, woken_last: bool| {
+            let ctx = PlanContext { project: &project, project_folders: &[], source_label: "the owner", policy: ReactivePolicy::default(), now };
+            let resting = StaleMatch { last_turn_by_hub: woken_last, last_turn_was_stale_wake: woken_last, ..matched(t.clone(), MatchTier::High) };
+            let source = change(n);
+            let plan = StaleWorkPlanner::plan_ranked(&ctx, &source, vec![(resting, false)], guard, false, &|_| false);
+            guard.record_plan_in(Some(&project), &source, &plan, now);
+            let planned = &plan.actions[0];
+            (matches!(planned.action, ReactiveAction::WakeIdle { .. }), planned.downgraded)
+        };
+        let wake = ReactiveAction::WakeIdle { thread: t.clone(), notice: String::new(), no_cascade: true, next_depth: 1 };
+        // Spread past the burst window, so that no burst cap says no.
+        let step = IDLE_WAKE_BURST_WINDOW_MS / 2;
+        for (woken_last, held) in [(true, Downgrade::NoWake), (false, Downgrade::TopicOnlyIdle)] {
+            let mut guard = StaleDispatchGuard::new();
+            guard.record_dispatched_in(Some(&project), &change(2), &wake, T0);
+            assert_eq!(react(&mut guard, 3, T0 + step, woken_last), (true, None), "D2 to D3");
+            assert_eq!(react(&mut guard, 4, T0 + 2 * step, woken_last), (true, None), "and D3 to D4");
+            assert!(guard.reversal_capped(&t, T0 + 2 * step) && !guard.wake_burst_capped(&project, T0 + 3 * step));
+            let spent = guard.recent_project_wakes(&project, T0 + 3 * step);
+            assert_eq!(react(&mut guard, 5, T0 + 3 * step, woken_last), (false, Some(held)), "D5 waits");
+            assert_eq!(guard.recent_project_wakes(&project, T0 + 3 * step), spent, "no wake of the project's spent");
+            // The cooldown of those wakes over: followed again.
+            let later = T0 + 2 * step + IDLE_WAKE_COOLDOWN_MS;
+            assert!(!guard.reversal_capped(&t, later));
+            assert_eq!(react(&mut guard, 6, later, woken_last), (true, None));
+            guard.prune(later + IDLE_WAKE_COOLDOWN_MS);
+            assert!(guard.reversal_wakes.is_empty(), "nothing kept past the cooldown");
+        }
+    }
+
+    /// The same cap holds a turn-end wake's exception, and counts it.
+    #[test]
+    fn a_turn_end_reversal_is_capped_with_the_idle_ones() {
+        let project = ProjectId::parse(PROJECT).unwrap();
+        let t = thread(1);
+        let mut stale = ReactiveStaleWork::new();
+        let wake = ReactiveAction::WakeIdle { thread: t.clone(), notice: String::new(), no_cascade: true, next_depth: 1 };
+        stale.guard.record_dispatched_in(Some(&project), &decision("d2", "Session cache", None, T0).source_event(), &wake, T0);
+        for n in 3..=5 {
+            let now = T0 + n;
+            let mut next = decision(&format!("d{n}"), "Session cache", Some(&format!("d{}", n - 1)), now);
+            next.notice = format!("The cache is number {n}{NOTICE_TAIL}");
+            next.wake_on_turn_end = true;
+            stale.queue_advisory(&t, next);
+            assert_eq!(stale.turn_end_reversal(&t, now), n < 5, "d{n}");
+            if n < 5 {
+                let list = stale.take_pending(&t);
+                let wake = stale.turn_end_wake(&t, &list).unwrap();
+                stale.turn_end_woken(&project, &t, wake, now);
+            }
+        }
+        assert!(stale.turn_end_reversal(&t, T0 + 5 + IDLE_WAKE_COOLDOWN_MS));
+    }
+
+    /// Two changes too long for one turn-end wake, the reversal it is made
+    /// for the older: that one is told, and counts as told live. The other
+    /// waits for the thread's next turn, waking nothing and not told yet,
+    /// so a decision replacing it reverses nothing.
+    #[test]
+    fn a_turn_end_wake_tells_the_reversal_it_is_for_and_keeps_what_it_left_out() {
+        let project = ProjectId::parse(PROJECT).unwrap();
+        let t = thread(1);
+        let notice = |what: &str, most: usize| {
+            let said = format!("{NOTICE_HEAD}{what} ");
+            format!("{said}{}{NOTICE_TAIL}", "x".repeat(most - said.len() - NOTICE_TAIL.len()))
+        };
+        let mut stale = ReactiveStaleWork::new();
+        stale.guard.note_decision(&t, &decision("d3", "Pro tier price", None, T0), true, T0);
+        let mut reversal = decision("d4", "Pro tier price", Some("d3"), T0 + 1);
+        reversal.notice = notice("$59", 260);
+        reversal.wake_on_turn_end = true;
+        // One that would wake it too, reversing nothing it was told.
+        let mut newer = decision("n1", "Table copy", None, T0 + 2);
+        newer.notice = notice("the copy", 250);
+        newer.wake_on_turn_end = true;
+        stale.queue_advisory(&t, reversal);
+        stale.queue_advisory(&t, newer);
+
+        let list = stale.take_pending(&t);
+        let wake = stale.turn_end_wake(&t, &list).unwrap();
+        assert!(wake.text.contains("$59") && wake.text.contains(WAKE_NOTICE_TAIL) && !wake.text.contains("the copy"), "{}", wake.text);
+        assert!(wake.text.ends_with("(1 more change may bear on your work.)") && wake.text.len() <= ADVISORY_MOST, "{}", wake.text);
+        let ids = |list: &[PendingAdvisory]| list.iter().map(|advisory| advisory.source_id.clone()).collect::<Vec<_>>();
+        assert_eq!((ids(&wake.shown), ids(&wake.left)), (vec!["d4".to_owned()], vec!["n1".to_owned()]));
+        assert_eq!(wake.woke().map(|woke| woke.source_id.as_str()), Some("d4"));
+
+        stale.turn_end_woken(&project, &t, wake, T0 + 3);
+        assert_eq!(ids(stale.pending_for(&t)), ["n1"], "what was left out still waits");
+        assert!(!stale.wakes_on_turn_end(&t), "waking nothing");
+        assert!(stale.guard.reverses_told(&t, &decision("d5", "Pro tier price", Some("d4"), T0 + 4)), "told D4");
+        assert!(!stale.guard.reverses_told(&t, &decision("n2", "Table copy", Some("n1"), T0 + 4)), "never told the other");
+
+        // The same two, neither reversing what it was told: the newest.
+        let fresh = ReactiveStaleWork::new();
+        let wake = fresh.turn_end_wake(&t, &list).unwrap();
+        assert_eq!((ids(&wake.shown), ids(&wake.left)), (vec!["n1".to_owned()], vec!["d4".to_owned()]));
+        // What asks to wake it goes before a newer change that does not.
+        let mut list = list;
+        list[1].wake_on_turn_end = false;
+        assert_eq!(ids(&fresh.turn_end_wake(&t, &list).unwrap().shown), ["d4"]);
     }
 
     /// A high match held back by the steer burst cap still wakes its thread

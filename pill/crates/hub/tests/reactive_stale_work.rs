@@ -2388,7 +2388,7 @@ fn a_turn_end_wake_is_consumed_once_told_and_ends_in_the_woken_tail() {
     kept.queue_advisory(&w, decided("dec_7", "Other", None, 5, T0 + 1));
     let list = kept.take_pending(&w);
     assert!(kept.pending_for(&w).is_empty());
-    let text = format_turn_end_wake(&list).expect("a wake's words");
+    let text = format_turn_end_wake(&list, |_| false).expect("a wake's words").text;
     assert!(text.ends_with(WAKE_NOTICE_TAIL), "{text}");
     assert!(text.contains("Use Dragonfly") && text.contains("Other"), "{text}");
     assert_eq!(text.matches(WAKE_NOTICE_TAIL).count(), 1, "the woken tail once: {text}");
@@ -2402,9 +2402,9 @@ fn a_turn_end_wake_is_consumed_once_told_and_ends_in_the_woken_tail() {
     // A long notice keeps the woken tail whole.
     let long = format!("{STALE} {}. Check whether your current work needs an update.", "word ".repeat(200));
     let one = vec![PendingAdvisory::new(StaleSourceKind::Rule, "rul_1", 1, long, T0)];
-    let text = format_turn_end_wake(&one).unwrap();
+    let text = format_turn_end_wake(&one, |_| false).unwrap().text;
     assert!(text.ends_with(WAKE_NOTICE_TAIL) && text.len() <= STALE_NOTICE_MOST, "{} bytes", text.len());
-    assert_eq!(format_turn_end_wake(&[]), None);
+    assert_eq!(format_turn_end_wake(&[], |_| false), None);
 }
 
 /// HM-15b Pillar 4: a member's or a thread's turn handed to a thread the
@@ -2563,6 +2563,141 @@ async fn a_change_held_by_the_steer_cooldown_wakes_the_thread_once_its_turn_comp
     world.quiet().await;
     assert_eq!(world.turns_of(&s.page).len(), 2, "woken once");
     let _ = s.project;
+    world.stop().await;
+}
+
+/// HiveBench `S04-decision-thrash`, its last reversal landing while the
+/// page runs the turn it was woken for the one before: that turn told it
+/// D3, D4 replaces D3 and is held back by the wake's cooldown, so the page
+/// is woken once more as it ends, told D4 alone. A change that reverses
+/// nothing it was told still never wakes it twice in a row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_decision_reversed_during_its_own_wake_wakes_the_thread_once_more() {
+    let mut world = World::start("reactive-turn-end-reversal").await;
+    let s = steered_then_superseded(&mut world, "Turn-end reversal").await;
+    end_as(&mut world, &s.page, Some("The table shows $39."), ended(TurnOutcome::Completed)).await;
+    let woken = world.take_turn(&s.page, 1).await;
+    assert!(woken.message.text.contains("$49"), "{}", woken.message.text);
+
+    world.client.done("decision.record", json!({ "project": s.project, "title": "Pro tier price", "statement": LAST_PRICE, "supersedes": s.d3, "thread": s.pricing }));
+    world.quiet().await;
+    assert_eq!(world.steers_of(&s.page).iter().filter(|steer| has_notice(&steer.message.text)).count(), 1, "D4 is held back: the wake is still cooling");
+    end_as(&mut world, &s.page, Some("The table shows $49."), ended(TurnOutcome::Completed)).await;
+
+    let again = world.take_turn(&s.page, 2).await;
+    let text = &again.message.text;
+    assert!(has_notice(text) && text.contains("$59") && text.ends_with(WAKE_NOTICE_TAIL), "{text}");
+    assert_eq!(text.matches(STALE).count(), 1, "D4 alone: {text}");
+
+    assert_eq!(world.stale_bytes(&s.pricing), 0, "the thread the decisions came from is told none of them");
+
+    // A rule on its topic lands during that turn: it reverses nothing the
+    // page was told, so the page is left at rest.
+    let rule = "The landing page pricing table quotes the Pro tier price per month";
+    world.client.created("rule.add", json!({ "scope": { "kind": "project", "project": s.project }, "text": rule, "origin": world.said(rule) }));
+    world.quiet().await;
+    end_as(&mut world, &s.page, Some("The table shows $59."), ended(TurnOutcome::Completed)).await;
+    world.client.at_rest(&s.page, 0, WITHIN);
+    world.quiet().await;
+    assert_eq!(world.turns_of(&s.page).len(), 3, "once per reversal, never for anything else");
+    // The rule is the owner's, so the pricing thread hears it, and it alone.
+    let heard: Vec<String> = world.turns_of(&s.pricing).into_iter().map(|turn| turn.message.text).filter(|text| has_notice(text)).collect();
+    assert!(heard.iter().all(|text| text.contains("A project rule changed") && !text.contains("A decision was replaced")), "{heard:?}");
+    world.stop().await;
+}
+
+/// The same, a newer rule landing in that wake turn after D4, the two too
+/// long for one wake: the page is woken told D4, what the wake is for. The
+/// rule, not told by the wake, is told once in that turn's context, and
+/// wakes the page no more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reversal_is_told_by_its_wake_however_much_came_after_it() {
+    let mut world = World::start("reactive-turn-end-reversal-first").await;
+    let s = steered_then_superseded(&mut world, "Reversal first").await;
+    end_as(&mut world, &s.page, Some("The table shows $39."), ended(TurnOutcome::Completed)).await;
+    let woken = world.take_turn(&s.page, 1).await;
+    assert!(woken.message.text.contains("$49"), "{}", woken.message.text);
+
+    world.client.done("decision.record", json!({ "project": s.project, "title": "Pro tier price", "statement": LAST_PRICE, "supersedes": s.d3, "thread": s.pricing }));
+    world.quiet().await;
+    let rule = "The landing page pricing table quotes the Pro tier price per month";
+    world.client.created("rule.add", json!({ "scope": { "kind": "project", "project": s.project }, "text": rule, "origin": world.said(rule) }));
+    world.quiet().await;
+    end_as(&mut world, &s.page, Some("The table shows $49."), ended(TurnOutcome::Completed)).await;
+
+    let again = world.take_turn(&s.page, 2).await;
+    let text = &again.message.text;
+    assert!(has_notice(text) && text.contains("$59") && text.contains(WAKE_NOTICE_TAIL), "{text}");
+    assert!(!text.contains(rule) && text.ends_with("(1 more change may bear on your work.)"), "the premise: no room for both: {text}");
+    assert!(text.len() <= ADVISORY_MOST, "{}", text.len());
+    // By the project pulse here, which tells the rule too: so not again as a
+    // stale-work notice.
+    let context = context_of(&again);
+    assert!(context.matches(rule).count() == 1 && !has_notice(context), "what was left out is told as that turn starts, once: {context}");
+
+    end_as(&mut world, &s.page, Some("The table shows $59."), ended(TurnOutcome::Completed)).await;
+    world.client.at_rest(&s.page, 0, WITHIN);
+    world.quiet().await;
+    assert_eq!(world.turns_of(&s.page).len(), 3, "and wakes it no more");
+    let next = member_turn(&mut world, &s.page).await;
+    assert!(!has_notice(context_of(&next)), "told once: {:?}", next.message.context);
+    world.stop().await;
+}
+
+/// A page told D3 live, then moved to another project: a decision there of
+/// the same title reverses nothing it was told, and a topic alone wakes no
+/// thread at rest, so it is left there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_moved_thread_is_not_woken_by_a_like_titled_decision_of_its_new_project() {
+    let mut world = World::start_config("reactive-moved-reversal", 32, false, |config| config.stale_wake_idle_topic = false).await;
+    let s = steered_then_superseded(&mut world, "Moved from").await;
+    end_as(&mut world, &s.page, Some("The table shows $39."), ended(TurnOutcome::Completed)).await;
+    let woken = world.take_turn(&s.page, 1).await;
+    assert!(woken.message.text.contains("$49"), "{}", woken.message.text);
+    end_as(&mut world, &s.page, Some("The table shows $49."), ended(TurnOutcome::Completed)).await;
+    world.client.at_rest(&s.page, 0, WITHIN);
+
+    let there = world.project("Moved to");
+    let plans = world.thread(&there, "Pricing", "Decide the plans and the Pro tier price per month", &[]);
+    world.client.done("thread.move", json!({ "thread": s.page, "project": there }));
+    world.quiet().await;
+    assert_eq!(world.turns_of(&s.page).len(), 2, "the premise: at rest in its new project");
+    world.client.done("decision.record", json!({ "project": there, "title": "Pro tier price", "statement": LAST_PRICE, "thread": plans }));
+    world.quiet().await;
+    assert_eq!(world.turns_of(&s.page).len(), 2, "woken for what reverses nothing it was told");
+    let next = member_turn(&mut world, &s.page).await;
+    assert!(context_of(&next).contains("$59"), "the premise: the decision bears on it, told on its next turn: {:?}", next.message.context);
+    world.stop().await;
+}
+
+/// HiveBench `S04-decision-thrash`, its last reversal landing just after
+/// the page's wake for the one before has ended, as the hub runs by default
+/// (a topic alone wakes no thread at rest): the page is woken for D4, told
+/// it alone; a rule on the same topic still leaves it at rest.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_decision_reversed_just_after_its_own_wake_ended_wakes_the_thread() {
+    let mut world = World::start_config("reactive-idle-reversal", 32, false, |config| config.stale_wake_idle_topic = false).await;
+    let s = steered_then_superseded(&mut world, "Idle reversal").await;
+    end_as(&mut world, &s.page, Some("The table shows $39."), ended(TurnOutcome::Completed)).await;
+    let woken = world.take_turn(&s.page, 1).await;
+    assert!(woken.message.text.contains("$49"), "{}", woken.message.text);
+    end_as(&mut world, &s.page, Some("The table shows $49."), ended(TurnOutcome::Completed)).await;
+    world.client.at_rest(&s.page, 0, WITHIN);
+    world.quiet().await;
+    assert_eq!(world.turns_of(&s.page).len(), 2, "the premise: at rest, on D3");
+
+    world.client.done("decision.record", json!({ "project": s.project, "title": "Pro tier price", "statement": LAST_PRICE, "supersedes": s.d3, "thread": s.pricing }));
+    let again = world.take_turn(&s.page, 2).await;
+    let text = &again.message.text;
+    assert!(has_notice(text) && text.contains("$59") && text.ends_with(WAKE_NOTICE_TAIL), "{text}");
+    assert_eq!(text.matches(STALE).count(), 1, "D4 alone: {text}");
+    end_as(&mut world, &s.page, Some("The table shows $59."), ended(TurnOutcome::Completed)).await;
+    world.client.at_rest(&s.page, 0, WITHIN);
+
+    let rule = "The landing page pricing table quotes the Pro tier price per month";
+    world.client.created("rule.add", json!({ "scope": { "kind": "project", "project": s.project }, "text": rule, "origin": world.said(rule) }));
+    world.quiet().await;
+    assert_eq!(world.turns_of(&s.page).len(), 3, "a topic alone wakes nothing at rest");
     world.stop().await;
 }
 
@@ -3686,37 +3821,85 @@ async fn an_idle_wake_held_behind_an_unrelated_change_wakes_a_thread_that_never_
     world.stop().await;
 }
 
-/// Review 2 m2 (1): a thread waiting in the queue for its stale wake when
-/// a change is read, whose wake turn then runs and ends before the change
-/// is planned, is never woken again for it: its last turn is the hub's,
-/// as it is now, and the planner woke it (HM-16).
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_wake_that_ran_while_a_change_was_read_is_not_woken_again() {
-    let mut world = World::start_with("reactive-race-queued-wake", 2, false).await;
-    let p = pricing(&mut world, "Queued wake");
-    // Both places taken: the page's wake waits in the queue for room.
+/// The page's wake for D2 waits in the queue for room, both places taken by
+/// the auth and pricing threads: D2's id.
+async fn wake_waiting_for_room(world: &mut World, p: &Pricing) -> String {
     world.run(&p.auth, "Refresh the OAuth sessions").await;
     world.run(&p.pricing, "Decide the plans").await;
     world.quiet().await;
-    let d2 = record_d2(&mut world, &p);
+    let d2 = record_d2(world, p);
     world.quiet().await;
     let row = world.row(&p.page);
     assert!(row["state"] == "queued" || row["queued"].as_array().is_some_and(|queued| !queued.is_empty()), "the premise: its wake waits for room: {row}");
     assert!(world.turns_of(&p.page).is_empty(), "the premise: its wake has not run");
-    let before = hold(&world).await;
-    record_d3(&mut world, &p.project, &p.pricing, &d2);
-    held_once_read(&world, "D3", before, true).await;
-    // Room again: its wake turn runs and ends, the hub's own.
+    d2
+}
+
+/// Room again: the page's waiting wake runs and ends, the hub's own, and
+/// the clock is past the idle-wake cooldown.
+async fn waiting_wake_runs(world: &mut World, p: &Pricing) {
     world.end(&p.auth).await;
     world.end(&p.pricing).await;
     let woken = world.take_turn(&p.page, 0).await;
-    assert!(has_notice(&woken.message.text), "{}", woken.message.text);
+    assert!(has_notice(&woken.message.text) && woken.message.text.contains("$39"), "{}", woken.message.text);
     world.end(&p.page).await;
-    // Past the idle-wake cooldown: only HM-16 keeps it from waking again.
     world.clock.advance(3 * MINUTE);
+}
+
+/// Review 2 m2 (1): a thread waiting in the queue for its stale wake when
+/// a change is read, whose wake turn then runs and ends before the change
+/// is planned, is never woken again for it: its last turn is the hub's,
+/// as it is now, and the planner woke it (HM-16). The change, a rule that
+/// wakes the page at rest otherwise, reverses nothing the page was told.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wake_that_ran_while_a_change_was_read_is_not_woken_again() {
+    let mut world = World::start_with("reactive-race-queued-wake", 2, false).await;
+    let p = pricing(&mut world, "Queued wake");
+    wake_waiting_for_room(&mut world, &p).await;
+    let before = hold(&world).await;
+    world.client.created("rule.add", json!({ "scope": { "kind": "project", "project": p.project }, "text": LANDING, "origin": world.said(LANDING) }));
+    held_once_read(&world, "the rule", before, true).await;
+    waiting_wake_runs(&mut world, &p).await;
     world.hub.stale_pause.release();
     world.quiet().await;
     assert_eq!(world.turns_of(&p.page).len(), 1, "woken again right after its own stale wake");
+    // The deck and the pricing thread were woken too, and hold both places:
+    // their turns end, so the page's next has room.
+    let mut taken = [(&p.deck, 0), (&p.pricing, 1)];
+    while let Some((thread, seen)) = taken.iter_mut().find(|(thread, seen)| world.turns_of(thread).len() > *seen) {
+        world.take_turn(thread, *seen).await;
+        world.end(thread).await;
+        *seen += 1;
+        world.quiet().await;
+    }
+    assert_eq!(world.turns_of(&p.page).len(), 1, "nor once there is room");
+    let next = member_turn(&mut world, &p.page).await;
+    assert!(context_of(&next).contains(LANDING), "the premise: the rule bears on it, told on its next turn: {:?}", next.message.context);
+    world.stop().await;
+}
+
+/// HiveBench `S04`, the same race with a decision that reverses the one its
+/// wake told it: D3 replaces D2 while the wake for D2 waits, and is planned
+/// once that wake has run. Left at rest the page would stay on D2, so it is
+/// woken once more, told D3 alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wake_reversed_while_it_waited_for_room_is_followed_by_the_newer_decision() {
+    let mut world = World::start_with("reactive-race-reversed-wake", 2, false).await;
+    let p = pricing(&mut world, "Reversed wake");
+    let d2 = wake_waiting_for_room(&mut world, &p).await;
+    let before = hold(&world).await;
+    record_d3(&mut world, &p.project, &p.pricing, &d2);
+    held_once_read(&world, "D3", before, true).await;
+    waiting_wake_runs(&mut world, &p).await;
+    world.hub.stale_pause.release();
+    let again = world.take_turn(&p.page, 1).await;
+    let text = &again.message.text;
+    assert!(has_notice(text) && text.contains("$49") && text.ends_with(WAKE_NOTICE_TAIL), "{text}");
+    assert_eq!(text.matches(STALE).count(), 1, "D3 alone: {text}");
+    world.end(&p.page).await;
+    world.client.at_rest(&p.page, 0, WITHIN);
+    world.quiet().await;
+    assert_eq!(world.turns_of(&p.page).len(), 2, "once for the reversal, no more");
     world.stop().await;
 }
 

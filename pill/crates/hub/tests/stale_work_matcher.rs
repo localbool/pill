@@ -2155,6 +2155,61 @@ async fn an_unrooted_write_is_named_only_with_no_folder_at_all() {
 
 // ======================================= overlap-only idle wakes (wave A)
 
+/// HiveBench `S04`: a thread woken for one decision and at rest again is
+/// woken for the one that reverses it, by its topic alone, its last turn that
+/// wake and still cooling; never by a reversal of what it was not told live,
+/// for a change that wakes no one, nor past the project's burst cap.
+#[test]
+fn a_decision_reversing_what_an_idle_thread_was_told_live_wakes_it() {
+    let s = siblings();
+    let c = PlanContext { policy: ReactivePolicy::default(), ..ctx(&s.project, &[]) };
+    let page = s.all.iter().find(|t| t.thread_id == s.page).unwrap().clone();
+    let change = |id: &str, supersedes: &str, rev| StaleSourceEvent::DecisionChanged {
+        id: id.into(),
+        title: "Pro tier price".into(),
+        statement: "The Pro tier is now $39 per month, up from $29.".into(),
+        supersedes: Some(supersedes.into()),
+        decided_by: DecidedBy::Owner,
+        source_thread: Some(s.pricing.clone()),
+        rev,
+    };
+    let (first, second) = (change("dec_1", "dec_0", 1), change("dec_2", "dec_1", 2));
+    let running = StaleCandidateThread { is_running: true, ..page.clone() };
+    let resting = StaleCandidateThread { last_turn_by_hub: true, last_turn_was_stale_wake: true, ..page.clone() };
+    let woken = |thread: &ThreadId| ReactiveAction::WakeIdle { thread: thread.clone(), notice: String::new(), no_cascade: true, next_depth: 1 };
+
+    // Told the first only on its next turn: the second waits for that too.
+    let mut advised = StaleDispatchGuard::new();
+    assert_eq!(plan_and_record(&c, &first, std::slice::from_ref(&page), &mut advised).advised(), 1);
+    assert_eq!(StaleWorkPlanner::plan(&c, &second, std::slice::from_ref(&page), &advised).woken(), 0);
+
+    // Steered with the first, or woken for it: woken for the second.
+    let mut steered = StaleDispatchGuard::new();
+    assert_eq!(plan_and_record(&c, &first, std::slice::from_ref(&running), &mut steered).steered(), 1);
+    assert_eq!(StaleWorkPlanner::plan(&c, &second, std::slice::from_ref(&page), &steered).woken(), 1);
+    let mut guard = StaleDispatchGuard::new();
+    guard.record_dispatched_in(Some(&s.project), &first, &woken(&s.page), T0);
+    assert!(guard.cooling(&s.page, true, T0), "the premise: its wake is cooling");
+    assert_eq!(StaleWorkPlanner::plan(&c, &second, std::slice::from_ref(&resting), &guard).woken(), 1);
+
+    // A change that wakes no one, or one of a reacted turn, still does not.
+    let stats = TermStats::of(&s.all);
+    let ranked = || vec![(classify(&c, &second, &resting, &stats), false)];
+    assert_eq!(StaleWorkPlanner::plan_ranked(&c, &second, ranked(), &guard, false, &|_| true).woken(), 0);
+    let reacted = PlanContext { policy: ReactivePolicy { source_cascade_depth: 1, ..ReactivePolicy::default() }, ..ctx(&s.project, &[]) };
+    assert_eq!(StaleWorkPlanner::plan(&reacted, &second, std::slice::from_ref(&resting), &guard).woken(), 0);
+    // Told the second, it is not woken for it again.
+    let mut told = guard.clone();
+    assert_eq!(plan_and_record(&c, &second, std::slice::from_ref(&resting), &mut told).woken(), 1);
+    assert_eq!(StaleWorkPlanner::plan(&c, &second, std::slice::from_ref(&resting), &told).woken(), 0);
+    // The project's wakes spent: told on its next turn.
+    for n in 1..MAX_PROJECT_IDLE_WAKES_PER_WINDOW as i64 {
+        guard.record_dispatched_in(Some(&s.project), &first, &woken(&IdGen::new().id(T0 + 700 + n)), T0);
+    }
+    let capped = StaleWorkPlanner::plan(&c, &second, std::slice::from_ref(&resting), &guard);
+    assert_eq!(capped.for_thread(&s.page).unwrap().downgraded, Some(Downgrade::WakeBurst), "{capped:?}");
+}
+
 /// The default policy: a high topic match never cold-wakes an idle
 /// thread; it is told on its next turn ([`Downgrade::TopicOnlyIdle`]),
 /// taking no place nor wake. A running thread is steered all the same.
