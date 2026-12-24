@@ -1775,7 +1775,23 @@ mod tests {
             notices.sort_by_key(|notice| notice.created_rev);
             notices.into_iter().map(|notice| (notice.text, notice.key.unwrap_or_default())).collect()
         }
+        /// Waits until the hub's start, which tells what was owed before it
+        /// in a task of its own, has told it.
+        async fn start_told(hub: &crate::Hub) {
+            for _ in 0..400 {
+                if hub.keys.vault_notices_owed().unwrap().is_empty() {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            panic!("the hub's start told nothing of what was owed: {:?}", hub.keys.vault_notices_owed());
+        }
+        // One owed before the hub starts shows when its start has told what
+        // it found: later, on a busy machine, it would tell the change below
+        // before the premise is read.
+        crate::keys::Keys::open_given(&config.keys_path(), &config.local_key_path(), config.master_key.clone()).unwrap().owe_vault_notice("owed-before-the-start", "Another");
         let hub = crate::Hub::start(config.clone(), clock.clone()).await.unwrap();
+        start_told(&hub).await;
         let (lock, key, _) = LockRow::make("a vault password", NOW).unwrap();
         hub.keys.vault_lock_enable(&lock, &Default::default(), TypedIn::Link).unwrap();
         assert!(told(&hub).await.is_empty() && hub.keys.vault_notices_owed().unwrap().len() == 1, "the premise: changed, and nobody told");
@@ -1792,12 +1808,7 @@ mod tests {
         hub.stop().await;
         clock.advance(24 * 60 * 60 * 1000);
         let hub = crate::Hub::start(config, clock).await.unwrap();
-        for _ in 0..400 {
-            if hub.keys.vault_notices_owed().unwrap().is_empty() {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-        }
+        start_told(&hub).await;
         let texts: Vec<String> = told(&hub).await.into_iter().map(|(text, _)| text).collect();
         assert_eq!(texts, ["The Vault password was set on a link (17 March 2030, 17:46 UTC). If you were not shown a recovery key, make a new one in Settings → Vault.", "The Vault password was turned off in the app (17 March 2030, 17:46 UTC)"], "each says when it was done");
 
