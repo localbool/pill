@@ -1036,7 +1036,7 @@ async fn fetch(ctx: &Ctx, order: &UpdateOrder, artifact: &Artifact, dest: &Path,
             .map_err(|_| fail("fetch", format!("{url}: nothing came for {} s", STALL_WAIT.as_secs())))?
             .map_err(|err| fail("fetch", format!("{url}: {err}")))?;
         let Some(chunk) = chunk else { break };
-        total += chunk.len() as u64;
+        total = total.saturating_add(chunk.len() as u64);
         if total > artifact.size {
             return Err(fail("size_mismatch", format!("{}: more than the manifest's {} bytes", artifact.name, artifact.size)));
         }
@@ -1046,6 +1046,17 @@ async fn fetch(ctx: &Ctx, order: &UpdateOrder, artifact: &Artifact, dest: &Path,
     say(total);
     file.sync_all().await.map_err(|err| fail("io", err.to_string()))?;
     Ok(())
+}
+
+/// Make the new folder `path`, its owner's alone where the system has modes:
+/// nothing staged is another's to read or change before it is checked and
+/// put in place.
+fn private_dir(path: &Path) -> std::io::Result<()> {
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(path)
 }
 
 /// Unpack the regular files directly inside `top/`, and the runtime's files
@@ -1087,7 +1098,7 @@ pub fn unpack(tarball: &Path, top: &str, out: &Path) -> Result<Vec<String>, Fail
         if parts[1..].iter().any(|part| part.starts_with('.')) || names.contains(&name) {
             return Err(fail("unsafe_path", format!("the release holds {}", path.display())));
         }
-        total += entry.size();
+        total = total.saturating_add(entry.size());
         if total > UNPACKED_MOST {
             return Err(fail("unpack", "the release unpacks to more than 2 GiB"));
         }
@@ -1128,6 +1139,8 @@ pub fn unpack_app(tarball: &Path, top: &str, app: &str, out: &Path) -> Result<()
     let unsafe_entry = |path: &Path, why: &str| fail("unsafe_path", format!("the release holds {}: {why}", path.display()));
     let file = std::fs::File::open(tarball).map_err(io)?;
     let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(file));
+    // Put in place as it is: open to all, as an app is; its staging folder is
+    // not.
     std::fs::create_dir(out).map_err(|err| fail("unpack", format!("{}: {err}", out.display())))?;
     let mut total = 0u64;
     let mut links = Vec::new();
@@ -1170,7 +1183,7 @@ pub fn unpack_app(tarball: &Path, top: &str, app: &str, out: &Path) -> Result<()
             if inside.as_os_str().is_empty() {
                 return Err(unsafe_entry(&path, "the app is a file"));
             }
-            total += entry.size();
+            total = total.saturating_add(entry.size());
             if total > UNPACKED_MOST {
                 return Err(fail("unpack", "the release unpacks to more than 2 GiB"));
             }
@@ -1182,8 +1195,9 @@ pub fn unpack_app(tarball: &Path, top: &str, app: &str, out: &Path) -> Result<()
                 _ => io(err),
             })?;
             std::io::copy(&mut entry, &mut written).map_err(io)?;
+            // The file written, never another at its name.
+            written.set_permissions(std::fs::Permissions::from_mode(mode)).map_err(io)?;
             written.sync_all().map_err(io)?;
-            std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(mode)).map_err(io)?;
         } else if kind.is_symlink() {
             let target = entry.link_name().map_err(io)?.ok_or_else(|| unsafe_entry(&path, "a link to nothing"))?.into_owned();
             if inside.as_os_str().is_empty() {
@@ -1478,7 +1492,7 @@ pub async fn prepare_saying(ctx: &Ctx, order: &UpdateOrder, progress: &Progress<
     // Beside the executable, or for an app beside the app: never inside it.
     let dir = staging_dir(&ctx.exe, &manifest.version).ok_or_else(|| fail("io", "the executable has no folder"))?;
     let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir(&dir).map_err(|err| fail("unwritable", format!("{}: cannot write beside the executable: {err}", dir.display())))?;
+    private_dir(&dir).map_err(|err| fail("unwritable", format!("{}: cannot write beside the executable: {err}", dir.display())))?;
     let mut staged = Staged { bin: dir.join("bin"), app: app.as_ref().map(|_| dir.join(NODE_APP)), dir, names: Vec::new(), manifest, trust, trust_path, signed: bytes.to_vec() };
 
     let tarball = staged.dir.join(&artifact.name);

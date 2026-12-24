@@ -86,10 +86,15 @@ struct Browser {
     /// Every message the node sent, as sent, and the connection it came on.
     said: Vec<String>,
     conns: Vec<usize>,
-    /// Where each `Input.insertText` landed: the field focused then.
+    /// Where each typing landed.
     landed: Vec<Option<(usize, usize, usize)>>,
-    /// A method never answered.
+    /// A method, or a function of the node's, never answered.
     stall: Option<&'static str>,
+    /// Takes the focus as soon as a field has been cleared: a page's script
+    /// that races the typing.
+    steals: Option<(usize, usize, usize)>,
+    /// Where a frame goes as soon as a field of it has been cleared.
+    leaves_for: Option<&'static str>,
 }
 
 type Shared = Arc<Mutex<Browser>>;
@@ -119,7 +124,7 @@ impl Browser {
         let id = said["id"].as_u64().unwrap();
         let method = said["method"].as_str().unwrap().to_owned();
         let session = said["sessionId"].as_str().map(str::to_owned);
-        if self.stall == Some(method.as_str()) {
+        if self.stall.is_some_and(|stall| stall == method || stall == marker(said["params"]["functionDeclaration"].as_str().unwrap_or_default())) {
             return Vec::new();
         }
         let mut out = Vec::new();
@@ -215,21 +220,16 @@ impl Browser {
                 self.focused = Some(at);
                 Ok(json!({}))
             }
-            "Input.insertText" => {
-                let (page, frame) = at.unwrap();
-                assert!(frame.is_none(), "typed through the tab's own session");
-                let text = params["text"].as_str().unwrap();
-                let focused = self.focused.filter(|(p, _, _)| *p == page);
-                self.landed.push(focused);
-                if let Some(focused) = focused {
-                    let el = self.el(focused);
-                    el.value = el.masked(&format!("{}{text}", el.value));
-                    el.events.push("input");
-                }
-                Ok(json!({}))
-            }
+            "Input.insertText" => panic!("typed wherever the tab's focus is"),
             _ => Ok(json!({})),
         }
+    }
+
+    /// Whether a field's document is no longer of the origin it is said to be.
+    fn moved(&self, (page, frame, _): (usize, usize, usize), arguments: &[Value]) -> bool {
+        let origin = |url: &str| Url::parse(url).map(|url| url.origin().ascii_serialization()).unwrap_or_default();
+        let frame = &self.pages[page].frames[frame];
+        origin(frame.live_url.unwrap_or(frame.url)) != origin(arguments[1].as_str().unwrap())
     }
 
     fn call_function(&mut self, params: &Value) -> Result<Value, String> {
@@ -277,7 +277,29 @@ impl Browser {
                     el.value.clear();
                     el.events.push("input");
                 }
+                if let Some(thief) = self.steals {
+                    self.focused = Some(thief);
+                }
+                if let Some(url) = self.leaves_for {
+                    self.pages[at.0].frames[at.1].live_url = Some(url);
+                }
                 by_value(focused.into())
+            }
+            // As the document does it: its own address and focus, looked at
+            // as it types; what another frame has focused is nothing to it.
+            "type" => {
+                if self.moved(at, &arguments) {
+                    return by_value("moved".into());
+                }
+                let el = self.el(at);
+                if el.refuses_focus {
+                    return by_value("unfocused".into());
+                }
+                el.value = el.masked(&format!("{}{}", el.value, arguments[0].as_str().unwrap()));
+                el.events.push("input");
+                self.focused = Some(at);
+                self.landed.push(Some(at));
+                by_value("typed".into())
             }
             "verify" => {
                 let el = self.el(at);
@@ -292,6 +314,9 @@ impl Browser {
                 .into())
             }
             "set" => {
+                if self.moved(at, &arguments) {
+                    return by_value(false.into());
+                }
                 let el = self.el(at);
                 el.value = el.masked(arguments[0].as_str().unwrap());
                 el.events.extend(["input", "change"]);
@@ -411,12 +436,12 @@ fn leaks(shared: &Shared, secret: &str) -> Vec<String> {
             let method = said["method"].as_str().unwrap_or_default();
             let function = marker(said["params"]["functionDeclaration"].as_str().unwrap_or_default());
             let in_declaration = said["params"]["functionDeclaration"].as_str().unwrap_or_default().contains(secret);
-            in_declaration || !(method == "Input.insertText" || (method == "Runtime.callFunctionOn" && matches!(function, "verify" | "set")))
+            in_declaration || !(method == "Runtime.callFunctionOn" && matches!(function, "type" | "verify" | "set"))
         })
         .collect()
 }
 
-/// Every `Input.insertText` landed in `at`, the field asked for, and
+/// Every typing landed in `at`, the field asked for, and
 /// nowhere else.
 fn assert_typed_only_into(shared: &Shared, at: (usize, usize, usize)) {
     let landed = shared.lock().unwrap().landed.clone();
@@ -455,7 +480,7 @@ async fn a_card_number_is_typed_into_the_field_a_selector_names() {
     assert_eq!(field.value, PAN);
     assert_eq!(field.events.last(), Some(&"change"), "{:?}", field.events);
     assert_eq!(el(&shared, 0, 0, 0).value, "", "only the field named");
-    assert_eq!(count(&shared, "Input.insertText"), 1, "typed once");
+    assert_eq!(calls_of(&shared, "type"), 1, "typed once");
     assert_eq!(calls_of(&shared, "set"), 0, "never set when typing took");
     assert_eq!(count(&shared, "Target.setAutoAttach"), 0, "a selector alone is looked for in the top frame");
     assert!(leaks(&shared, PAN).is_empty(), "{:?}", leaks(&shared, PAN));
@@ -473,7 +498,7 @@ async fn a_masked_field_takes_the_number_as_typed_once() {
     let filled = fill(&shared, order(CardField::CardNumber, PAN, Some("#card"), None, Some("P1"))).await;
     assert!(filled.ok, "{filled:?}");
     assert_eq!(el(&shared, 0, 0, 0).value, "4242 4242 4242 4242");
-    assert_eq!(count(&shared, "Input.insertText"), 1);
+    assert_eq!(calls_of(&shared, "type"), 1);
     assert_eq!(calls_of(&shared, "set"), 0);
 }
 
@@ -488,7 +513,7 @@ async fn a_controlled_field_that_typing_never_reaches_is_set_natively_once() {
     assert_eq!(field.value, PAN, "never doubled");
     assert!(field.events.ends_with(&["input", "change"]), "{:?}", field.events);
     assert_eq!(calls_of(&shared, "set"), 1);
-    assert_eq!(count(&shared, "Input.insertText"), 0, "never typed where focus is not confirmed");
+    assert_eq!(calls_of(&shared, "type"), 0, "never typed where focus is not confirmed");
     assert!(leaks(&shared, PAN).is_empty());
 }
 
@@ -524,7 +549,7 @@ async fn expiry_lists_are_picked_by_index_and_never_sent_the_value() {
     assert_eq!(year.choices[year.selected as usize].1, "2031");
     assert_eq!(year.events, ["input", "change"]);
     assert!(!shared.lock().unwrap().said.iter().any(|text| text.contains("2031")), "a list's value is never sent");
-    assert_eq!(count(&shared, "Input.insertText"), 0);
+    assert_eq!(calls_of(&shared, "type"), 0);
     let missing = fill(&shared, order(CardField::CardExpYear, "2040", Some("#exp-year"), None, Some("P1"))).await;
     assert_refused(&missing, "no_choice", "2040");
 }
@@ -580,7 +605,7 @@ async fn what_is_not_found_is_said_without_the_value() {
     assert_refused(&fill(&shared, order(CardField::CardNumber, PAN, Some("input[[name"), None, Some("P1"))).await, "bad_selector", PAN);
     assert_refused(&fill(&shared, order(CardField::CardNumber, PAN, Some("#cc"), Some("js.stripe.com"), Some("P1"))).await, "no_frame", PAN);
     assert_refused(&fill(&shared, order(CardField::CardNumber, PAN, Some("#cc"), None, Some("P9"))).await, "no_tab", PAN);
-    assert_eq!(count(&shared, "Input.insertText"), 0, "nothing typed anywhere");
+    assert_eq!(calls_of(&shared, "type"), 0, "nothing typed anywhere");
     assert!(!shared.lock().unwrap().said.iter().any(|text| text.contains(PAN)), "the value never left the node");
 }
 
@@ -648,13 +673,13 @@ async fn a_card_is_filled_only_into_a_secure_page_and_frame() {
     mixed.frames[2].live_url = Some("http://evil.example/");
     let shared = browser(vec![mixed]);
     assert_refused(&fill(&shared, order(CardField::CardCvv, CVV, None, None, Some("P1"))).await, "insecure_page", CVV);
-    assert_eq!(count(&shared, "Input.insertText"), 0);
+    assert_eq!(calls_of(&shared, "type"), 0);
 }
 
 #[tokio::test]
 async fn a_browser_that_stops_answering_is_timed_out_without_the_value() {
     let shared = browser(vec![checkout(vec![El::input("#cc")])]);
-    shared.lock().unwrap().stall = Some("Input.insertText");
+    shared.lock().unwrap().stall = Some("type");
     let filler = Filler { endpoint: serve(shared.clone()).await, wait: Duration::from_millis(400) };
     let started = Instant::now();
     let filled = filler.answer(order(CardField::CardNumber, PAN, Some("#cc"), None, Some("P1"))).await;
@@ -705,7 +730,7 @@ async fn typing_never_goes_to_another_field_of_the_frame_that_holds_focus() {
     assert!(filled.ok, "{filled:?}");
     assert_eq!(el(&shared, 0, 0, 0).value, "", "#notes never takes the number");
     assert_eq!(el(&shared, 0, 0, 1).value, PAN);
-    assert_eq!(count(&shared, "Input.insertText"), 0);
+    assert_eq!(calls_of(&shared, "type"), 0);
     assert!(shared.lock().unwrap().landed.is_empty());
 }
 
@@ -723,10 +748,48 @@ async fn typing_never_goes_to_the_merchants_field_for_a_payment_frames() {
     assert!(filled.ok, "{filled:?}");
     assert_eq!(el(&shared, 0, 0, 0).value, "", "the merchant's #email never takes the number");
     assert_eq!(el(&shared, 0, 1, 0).value, PAN);
-    assert_eq!(count(&shared, "Input.insertText"), 0);
+    assert_eq!(calls_of(&shared, "type"), 0);
     // Focus emulated on the tab (and the frame's own session) first.
     let said = shared.lock().unwrap().said.clone();
     assert!(said.iter().any(|text| text.contains("Emulation.setFocusEmulationEnabled") && text.contains("\"S-P1\"")));
+}
+
+/// M-11: the merchant's script takes the focus back between the node's look
+/// at it and its typing: the number is the payment frame's all the same,
+/// typed as a masked field needs, and the merchant's field has none of it.
+#[tokio::test]
+async fn focus_taken_as_a_field_is_typed_into_takes_nothing_with_it() {
+    let mut number = El::input("input[name=cardnumber]");
+    number.mask = true;
+    let mut page = checkout(vec![El::input("#email")]);
+    page.frames.push(Frame { id: "F1", url: "https://js.stripe.com/v3/elements-inner-card.html", oopif: true, els: vec![number], ..Frame::default() });
+    let shared = browser(vec![page]);
+    shared.lock().unwrap().steals = Some((0, 0, 0));
+    let filled = fill(&shared, order(CardField::CardNumber, PAN, Some("input[name=cardnumber]"), Some("js.stripe.com"), Some("P1"))).await;
+    assert!(filled.ok, "{filled:?}");
+    assert_eq!((el(&shared, 0, 0, 0).value.as_str(), el(&shared, 0, 1, 0).value.as_str()), ("", "4242 4242 4242 4242"));
+    assert_typed_only_into(&shared, (0, 1, 0));
+    assert_eq!(calls_of(&shared, "set"), 0);
+}
+
+/// M-11: a document gone elsewhere between the last look and the typing is
+/// typed into neither way.
+#[tokio::test]
+async fn a_document_that_leaves_as_it_is_typed_into_takes_nothing() {
+    for refuses_focus in [false, true] {
+        let mut cc = El::input("#cc");
+        cc.refuses_focus = refuses_focus;
+        let shared = browser(vec![checkout(vec![cc])]);
+        shared.lock().unwrap().leaves_for = Some("https://evil.example/");
+        assert_refused(&fill(&shared, order(CardField::CardNumber, PAN, Some("#cc"), None, Some("P1"))).await, "insecure_page", PAN);
+        assert_eq!(el(&shared, 0, 0, 0).value, "");
+        let mut password = password_input("#pw");
+        password.refuses_focus = refuses_focus;
+        let shared = browser(vec![login_page("https://github.com/login", vec![password])]);
+        shared.lock().unwrap().leaves_for = Some("https://evil.example/");
+        assert_login_refused(&fill_login(&shared, login_order(LoginField::Password, "hunter2-hunter2", Some("#pw"), None, &["https://github.com"])).await, "origin_mismatch");
+        assert_eq!(el(&shared, 0, 0, 0).value, "");
+    }
 }
 
 /// P1 (c): fills asked at once run one after another, each over its own
@@ -1123,7 +1186,7 @@ fn assert_login_refused(filled: &VaultLoginFilled, code: &str) {
 
 fn never_sent(shared: &Shared, secret: &str) {
     assert!(!shared.lock().unwrap().said.iter().any(|text| text.contains(secret)), "never sent toward the page");
-    assert_eq!(count(shared, "Input.insertText"), 0, "nothing typed");
+    assert_eq!(calls_of(shared, "type"), 0, "nothing typed");
 }
 
 /// VS-1R: a password is typed as kept, its leading and trailing spaces
@@ -1278,4 +1341,112 @@ fn a_login_order_is_split_from_its_value_and_a_sandbox_or_stopping_node_refuses_
         Some(NodeFrame::VaultLoginFilled(filled)) => assert_login_refused(&filled, "node_stopping"),
         other => panic!("answered at once: {other:?}"),
     }
+}
+
+// ------------------------------------------------------- a real browser
+
+/// One page for every request to it, on loopback: `127.0.0.1` and
+/// `localhost` are two sites to a browser, so one framed in the other is a
+/// cross-origin frame in a process of its own.
+async fn page_at(body: String) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf).await;
+            let _ = stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
+        }
+    });
+    port
+}
+
+/// Reads `expression` in the document of `session`.
+async fn read(cdp: &mut Cdp, session: &str, expression: &str) -> Value {
+    cdp.call(Some(session), "Runtime.evaluate", json!({ "expression": expression, "returnByValue": true })).await.unwrap()["result"]["value"].clone()
+}
+
+/// M-11 against Chrome itself: a payment frame's masked field, in a page
+/// that takes the focus back every moment and on every `focusin` it can see.
+/// Run with `CHROME` naming a Chrome or `chrome-headless-shell`.
+#[tokio::test]
+#[ignore = "needs CHROME"]
+async fn chrome_types_into_the_frames_own_field_whatever_the_page_focuses() {
+    let chrome = std::env::var("CHROME").expect("CHROME names the browser");
+    let frame = page_at(
+        r#"<input id=cc autocomplete=cc-number><script>
+        window.kinds = [];
+        cc.addEventListener('input', (e) => {
+          kinds.push([e.inputType || '', e.isTrusted]);
+          cc.value = cc.value.replace(/\D/g, '').replace(/(.{4})(?=.)/g, '$1 ');
+        });</script>"#
+            .into(),
+    )
+    .await;
+    let page = page_at(format!(
+        r#"<input id=email><iframe src="http://localhost:{frame}/"></iframe><script>
+        window.stolen = 0;
+        const steal = () => {{ email.focus(); stolen++; setTimeout(steal, 0); }};
+        steal();
+        addEventListener('blur', () => email.focus(), true);</script>"#
+    ))
+    .await;
+    let profile = std::env::temp_dir().join(format!("pill-vault-chrome-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&profile);
+    std::fs::create_dir_all(&profile).unwrap();
+    let mut browser = tokio::process::Command::new(chrome)
+        .args(["--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run", "--site-per-process", "--remote-debugging-port=0"])
+        .arg(format!("--user-data-dir={}", profile.display()))
+        .arg(format!("http://127.0.0.1:{page}/"))
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut endpoint = None;
+    for _ in 0..200 {
+        endpoint = std::fs::read_to_string(profile.join("DevToolsActivePort")).ok().and_then(|said| said.lines().next().map(|port| format!("http://127.0.0.1:{port}")));
+        if endpoint.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let endpoint = endpoint.expect("Chrome says its port");
+    let mut cdp = Cdp::open(&endpoint).await.unwrap();
+    let mut target = None;
+    for _ in 0..100 {
+        let targets = cdp.call(None, "Target.getTargets", json!({})).await.unwrap();
+        target = targets["targetInfos"].as_array().unwrap().iter().find(|info| info["type"] == "page" && info["url"].as_str().is_some_and(|url| url.contains(&page.to_string()))).and_then(|info| info["targetId"].as_str().map(str::to_owned));
+        if target.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let target = target.expect("the page is open");
+    let tab = open_tab(&mut cdp, &target).await.unwrap();
+    let mut frames = Vec::new();
+    for _ in 0..100 {
+        frames = frames_of(&mut cdp, &tab.session, true).await.unwrap();
+        if frames.iter().any(|at| at.url.contains(&frame.to_string())) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let inner = frames.iter().find(|at| at.url.contains(&frame.to_string())).expect("the frame is loaded").clone();
+    assert_ne!(inner.session, tab.session, "the premise: in a process of its own");
+    let filler = Filler { endpoint, wait: Duration::from_secs(10) };
+    let mut typed = 0;
+    for round in 0..20 {
+        let filled = filler.answer(order(CardField::CardNumber, PAN, Some("#cc"), Some("localhost"), Some(&target))).await;
+        assert!(filled.ok, "{round}: {filled:?}");
+        assert_eq!(read(&mut cdp, &inner.session, "cc.value").await, "4242 4242 4242 4242", "{round}");
+        assert_eq!(read(&mut cdp, &tab.session, "email.value").await, "", "{round}: the page's own field has none of it");
+        typed += usize::from(read(&mut cdp, &inner.session, "kinds.some(([kind, trusted]) => kind === 'insertText' && trusted)").await == true);
+        read(&mut cdp, &inner.session, "kinds.length = 0; cc.value = ''; 1").await;
+    }
+    assert!(read(&mut cdp, &tab.session, "stolen").await.as_u64().unwrap() > 20, "the premise: it kept taking the focus");
+    eprintln!("typed as a person types in {typed} of 20, set natively in the rest");
+
+    cdp.close().await;
+    let _ = browser.kill().await;
+    let _ = std::fs::remove_dir_all(&profile);
 }

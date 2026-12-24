@@ -54,19 +54,24 @@
 //!   page's scripts never see the node's functions or their arguments. A
 //!   text field (`<input>`, `<textarea>`) is focused (`DOM.focus`, focus
 //!   emulated so a window in the background takes it), cleared and
-//!   selected. It is typed into as a person types (`Input.insertText`, as
+//!   selected. It is typed into as a person types (as
 //!   masked fields such as Stripe Elements, IMask and Cleave need) only
 //!   once its own frame confirms it holds focus (`document.hasFocus()` and
-//!   the active element, through shadow roots, is the field): typing goes
-//!   wherever the tab's focus is, so a field focus never reached is set
+//!   the active element, through shadow roots, is the field). The typing is
+//!   the frame's own (`insertText`, [`TYPE`]), never the tab's
+//!   (`Input.insertText` goes wherever the tab's focus is by then): one call
+//!   in the field's document looks again at its address and its focus and
+//!   types, and no script of any page runs between the two. So the value
+//!   goes into that document or nowhere: another frame's script that takes
+//!   the focus takes nothing with it. A field focus never reached is set
 //!   with the native prototype setter alone, `input` and `change`
 //!   dispatched, as React, Vue and Angular's controlled fields need. What
 //!   the field then holds is compared with the value, spaces and separators
 //!   aside; a typed field that holds something else is cleared and set
 //!   natively, never typed twice. A field that still does not hold it is
 //!   cleared and refused, so no part of a value is left in a page.
-//!   Residual: a hostile page may move focus between the check and the
-//!   typing; it is the page being paid, which receives the value anyway.
+//!   Residual: the field's own document may move focus to another of its
+//!   fields as it is typed into; it is the page the value is for.
 //! - **A list** (`<select>`, as expiry months and years often are): its
 //!   choices are read and matched here ([`pick_choice`]: `01`, `1`,
 //!   `01 - January`, `Jan`; `2028` or `28`; a zero-based month list), and
@@ -625,7 +630,7 @@ impl Cdp {
 
 /// What runs in the page, each in the frame's isolated world. Each starts
 /// with a marker (`/*pill:…*/`) a test's browser knows it by. None takes
-/// the value but [`VERIFY`] and [`SET`]; none ever gives it back.
+/// the value but [`TYPE`], [`VERIFY`] and [`SET`]; none ever gives it back.
 const FIND: &str = r#"function(selector, strict) { /*pill:find*/
   let el = null;
   if (selector) {
@@ -673,6 +678,25 @@ const CLEAR: &str = r#"function() { /*pill:clear*/
   return document.hasFocus() && active === el;
 }"#;
 
+/// Types `text` where [`CLEAR`] left the field focused, all in one turn of
+/// the document's own: it is still where `url` says (the same origin, or for
+/// one with none the same address), a secure context, and the field is what
+/// it has focused, or nothing is typed. `focus()` and `select()` run the
+/// page's own handlers, so the focus is looked at after them.
+const TYPE: &str = r#"function(text, url) { /*pill:type*/
+  const el = this;
+  const at = (u) => { try { const o = new URL(u).origin; return o === 'null' ? String(u) : o; } catch (e) { return String(u); } };
+  const here = () => el.isConnected && el.ownerDocument === document && at(document.URL) === at(url) && window.isSecureContext;
+  if (!here()) return 'moved';
+  try { el.focus(); } catch (e) {}
+  try { el.select(); } catch (e) {}
+  let active = document.activeElement;
+  while (active && active.shadowRoot && active.shadowRoot.activeElement) active = active.shadowRoot.activeElement;
+  if (active !== el) return 'unfocused';
+  if (!here()) return 'moved';
+  return document.execCommand('insertText', false, text) ? 'typed' : 'unfocused';
+}"#;
+
 const VERIFY: &str = r#"function(expected) { /*pill:verify*/
   const norm = (s) => String(s == null ? '' : s).toLowerCase().replace(/[\s\/.\-]/g, '');
   const got = norm(this.value);
@@ -680,8 +704,11 @@ const VERIFY: &str = r#"function(expected) { /*pill:verify*/
   return got === norm(expected) ? 'same' : 'other';
 }"#;
 
-const SET: &str = r#"function(text) { /*pill:set*/
+/// Sets the field, its document still where `url` says as [`TYPE`] has it.
+const SET: &str = r#"function(text, url) { /*pill:set*/
   const el = this;
+  const at = (u) => { try { const o = new URL(u).origin; return o === 'null' ? String(u) : o; } catch (e) { return String(u); } };
+  if (el.ownerDocument !== document || at(document.URL) !== at(url) || !window.isSecureContext) return false;
   const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
   const set = Object.getOwnPropertyDescriptor(proto, 'value').set;
   try { el.focus(); } catch (e) {}
@@ -1010,17 +1037,22 @@ async fn on_field(cdp: &mut Cdp, field: &Located, declaration: &str, arguments: 
     Ok(said["result"]["value"].clone())
 }
 
-/// As [`on_field`], its one argument the value (or text made of it): the
-/// call's text built in a wiped buffer.
-async fn on_field_with(cdp: &mut Cdp, field: &Located, declaration: &str, secret: &str) -> Result<Value, FillError> {
+/// As [`on_field`], its first argument the value (or text made of it) and
+/// its second, if given, the document's address: the call's text built in a
+/// wiped buffer.
+async fn on_field_with(cdp: &mut Cdp, field: &Located, declaration: &str, secret: &str, url: Option<&str>) -> Result<Value, FillError> {
     let quoted = Zeroizing::new(serde_json::to_string(secret).map_err(|_| FillError::Browser)?);
-    let mut params = Zeroizing::new(String::with_capacity(quoted.len() + declaration.len() + 160));
+    let declared = Value::from(declaration).to_string();
+    let url = url.map(|url| format!("}},{{\"value\":{}", Value::from(url))).unwrap_or_default();
+    // Room for all of it, so it is never copied out of a smaller one.
+    let mut params = Zeroizing::new(String::with_capacity(quoted.len() + declared.len() + field.object.len() * 2 + url.len() + 160));
     params.push_str("{\"functionDeclaration\":");
-    params.push_str(&Value::from(declaration).to_string());
+    params.push_str(&declared);
     params.push_str(",\"objectId\":");
     params.push_str(&Value::from(field.object.as_str()).to_string());
     params.push_str(",\"arguments\":[{\"value\":");
     params.push_str(&quoted);
+    params.push_str(&url);
     params.push_str("}],\"returnByValue\":true}");
     let said = cdp.call_text(Some(&field.session), "Runtime.callFunctionOn", &params).await?;
     if said.get("exceptionDetails").is_some() {
@@ -1175,7 +1207,18 @@ async fn put(cdp: &mut Cdp, tab: &Tab, located: &Located, frame: Option<&str>, p
         return if picked.as_bool() == Some(true) { Ok(()) } else { Err(FillError::NotTaken) };
     }
     let text = text_for(field, value, described.max_length);
-    type_in(cdp, tab, located, &text).await
+    if !secure_page(&top_url(cdp, tab).await?) {
+        return Err(FillError::Insecure);
+    }
+    type_in(cdp, tab, located, &described.url, FillError::Insecure, &text).await
+}
+
+/// Where the tab's top document is now, asked of the browser again just
+/// before a value is typed. (A frame ends with the page it is in: one still
+/// there to be typed into is still in the page it was found in.)
+async fn top_url(cdp: &mut Cdp, tab: &Tab) -> Result<String, FillError> {
+    let tree = cdp.call(Some(&tab.session), "Page.getFrameTree", json!({})).await?;
+    tree["frameTree"]["frame"]["url"].as_str().map(str::to_owned).ok_or(FillError::Browser)
 }
 
 /// A login's field: its live document on one of the login's origins and a
@@ -1211,34 +1254,31 @@ async fn put_login(cdp: &mut Cdp, tab: &Tab, located: &Located, frame: Option<&s
     } else {
         text.push_str(value.trim());
     }
-    type_in(cdp, tab, located, &text).await
+    login_place(&top_url(cdp, tab).await?, origins, allow)?;
+    type_in(cdp, tab, located, &described.url, FillError::OriginMismatch, &text).await
 }
 
 /// Type `text` into a text field as a person types, once its own frame
 /// says it holds focus; else set it natively. A field that does not hold
-/// it after is cleared and refused.
-async fn type_in(cdp: &mut Cdp, tab: &Tab, located: &Located, text: &Zeroizing<String>) -> Result<(), FillError> {
+/// it after is cleared and refused. `url`: where the field's document was
+/// when it was checked; anywhere else, `moved` is answered and nothing of
+/// the value is in it.
+async fn type_in(cdp: &mut Cdp, tab: &Tab, located: &Located, url: &str, moved: FillError, text: &Zeroizing<String>) -> Result<(), FillError> {
     // Focus emulated, so a window in the background takes it; then focused
-    // as a click focuses, cleared and selected. Typing goes to whatever the
-    // tab has focused, so it is done only once the field's own frame says
-    // the field holds focus; else the value is set natively, never typed.
+    // as a click focuses, cleared and selected. It is typed only once the
+    // field's own frame says the field holds focus, which the typing looks
+    // at again as it types ([`TYPE`]); else the value is set natively.
     for session in [&tab.session, &located.session] {
         let _ = cdp.call(Some(session), "Emulation.setFocusEmulationEnabled", json!({ "enabled": true })).await;
     }
     let focused = cdp.call(Some(&located.session), "DOM.focus", json!({ "objectId": located.object })).await.is_ok();
     let confirmed = on_field(cdp, located, CLEAR, json!([])).await?.as_bool() == Some(true);
     let said = if focused && confirmed {
-        let typing = {
-            let quoted = Zeroizing::new(serde_json::to_string(text.as_str()).map_err(|_| FillError::Browser)?);
-            let mut params = Zeroizing::new(String::with_capacity(quoted.len() + 16));
-            params.push_str("{\"text\":");
-            params.push_str(&quoted);
-            params.push('}');
-            cdp.call_text(Some(&tab.session), "Input.insertText", &params).await
-        };
-        match typing {
-            Ok(_) => on_field_with(cdp, located, VERIFY, text).await?,
-            Err(_) => Value::from("other"),
+        let typed = on_field_with(cdp, located, TYPE, text, Some(url)).await?;
+        match typed.as_str() {
+            Some("moved") => return Err(moved),
+            Some("typed") => on_field_with(cdp, located, VERIFY, text, None).await?,
+            _ => typed,
         }
     } else {
         Value::from("unfocused")
@@ -1250,8 +1290,10 @@ async fn type_in(cdp: &mut Cdp, tab: &Tab, located: &Located, text: &Zeroizing<S
     // Never focused, took nothing, or something else: cleared, then set as
     // a controlled field needs. Never typed a second time.
     on_field(cdp, located, CLEAR, json!([])).await?;
-    on_field_with(cdp, located, SET, text).await?;
-    if on_field_with(cdp, located, VERIFY, text).await?.as_str() == Some("same") {
+    if on_field_with(cdp, located, SET, text, Some(url)).await?.as_bool() != Some(true) {
+        return Err(moved);
+    }
+    if on_field_with(cdp, located, VERIFY, text, None).await?.as_str() == Some("same") {
         return Ok(());
     }
     let _ = on_field(cdp, located, CLEAR, json!([])).await;
