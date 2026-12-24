@@ -52,6 +52,8 @@ fn holding_clears_the_claim_and_a_release_after_it_says_so() {
             note: Some("over to review".into()),
             epoch: Some(epoch),
             auto_dispatch: None,
+            handoff: None,
+            handoff_post: None,
         }),
     );
     let held = w.item(&text);
@@ -108,6 +110,8 @@ fn a_release_after_a_hand_on_the_hub_already_started_says_so() {
             note: Some("over to review".into()),
             epoch: None,
             auto_dispatch: None,
+            handoff: None,
+            handoff_post: None,
         }),
     );
     let started = events_of(&handed.events, EventKind::ItemDispatched);

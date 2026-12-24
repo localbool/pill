@@ -2077,7 +2077,7 @@ mod tests {
         normalized("job_output", &mut output).unwrap();
         assert_eq!(output, json!({ "job": JOB, "after": 10 }));
         let output: pill_proto::reads::JobOutputArgs = from_args(output).expect("job output");
-        assert_eq!((output.job.to_string().as_str(), output.after), (JOB, 10));
+        assert_eq!((output.job.to_string().as_str(), output.after), (JOB, Some(10)));
         let mut unwatch = json!({ "id": WATCH });
         normalized("board_unwatch", &mut unwatch).unwrap();
         let Ok(Command::BoardUnwatch(unwatch)) = command("board.unwatch", unwatch) else { panic!("an unwatch") };
@@ -2321,7 +2321,7 @@ mod tests {
             assert!(job_output_from_zero_hits() > before, "counted: {sent}");
             let output: pill_proto::reads::JobOutputArgs = from_args(args).expect("reads");
             assert_eq!(output.from, Some(pill_proto::reads::JobOutputFrom::Head));
-            assert_eq!(output.after, sent.get("after").and_then(Value::as_u64).unwrap_or(0), "{sent}: `after` as sent");
+            assert_eq!(output.after, sent.get("after").and_then(Value::as_u64), "{sent}: `after` as sent");
         }
         for (from, offset) in [(json!(87302), "87302"), (json!(120000), "120000"), (json!(1), "1")] {
             let sent = json!({ "job": JOB, "from": from });

@@ -5732,6 +5732,8 @@ mod tests {
                     first_message: None,
                     speed: None,
                     source: None,
+                    handoff: None,
+                    handoff_post: None,
                 }),
             )
             .output,
@@ -5844,6 +5846,8 @@ mod tests {
                 first_message: None,
                 speed: None,
                 source: None,
+                handoff: None,
+                handoff_post: None,
             })
         };
         let parent: ThreadId = made(&send(&mut store, me.clone(), create(Some(SELF), "Build", vec!["/srv/data".into()])).output).parse().unwrap();
@@ -5917,6 +5921,8 @@ mod tests {
                     first_message: None,
                     speed: None,
                     source: None,
+                    handoff: None,
+                    handoff_post: None,
                 }),
             )
             .output,

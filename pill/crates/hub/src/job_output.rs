@@ -36,6 +36,11 @@ use serde_json::{json, Value};
 pub const KEEP_BYTES: usize = 512 * 1024;
 /// The most one read gives.
 pub const READ_MOST: usize = 256 * 1024;
+/// What one read by a thread gives when it names no `max_bytes`: enough
+/// for a failure and its summary, never a whole build's noise.
+pub const AGENT_READ_DEFAULT: usize = 8 * 1024;
+/// The most a thread's read gives, whatever `max_bytes` it names.
+pub const AGENT_READ_MOST: usize = 64 * 1024;
 /// How many ended jobs' output is kept at least (cut to its tail or not).
 pub const DISK_KEEP_JOBS: u64 = 4096;
 /// How long an ended job's output is kept at least, past `DISK_KEEP_JOBS`.
@@ -312,6 +317,11 @@ pub struct OutputQuery {
     pub from: JobOutputFrom,
     /// Only the lines this matches, when given.
     pub grep: Option<LineMatcher>,
+    /// A thread's read (no `grep`): the answer also says where it stands,
+    /// from the head `more`, `remaining_bytes` and `truncated`, from the
+    /// tail `start`, `truncated`, `more_earlier` and a `note` on reading
+    /// earlier bytes.
+    pub cursor: bool,
 }
 
 /// What a line must hold to be kept: a text, matched as is, or a regular
@@ -348,18 +358,34 @@ impl OutputQuery {
     /// Everything from byte `after`, as `job.output` read before it took
     /// any option.
     pub fn from_after(after: u64) -> OutputQuery {
-        OutputQuery { after, max_bytes: READ_MOST, from: JobOutputFrom::Head, grep: None }
+        OutputQuery { after, max_bytes: READ_MOST, from: JobOutputFrom::Head, grep: None, cursor: false }
     }
 
-    /// The asked arguments checked into a query, or why they cannot be read.
+    /// The asked arguments checked into a query, or why they cannot be
+    /// read: the member's (and a client's) read ([`Self::from_args_for`]).
     pub fn from_args(args: &JobOutputArgs) -> Result<OutputQuery, String> {
+        OutputQuery::from_args_for(args, false)
+    }
+
+    /// The asked arguments checked into a query for the member
+    /// (`is_thread` false: up to [`READ_MOST`] from the head, as ever) or a
+    /// thread: at most [`AGENT_READ_DEFAULT`] bytes, or the `max_bytes` it
+    /// names up to [`AGENT_READ_MOST`]; its newest bytes when it names
+    /// neither `after` nor `from`, else from the head; and, with no `grep`,
+    /// a cursor on where the answer stands.
+    pub fn from_args_for(args: &JobOutputArgs, is_thread: bool) -> Result<OutputQuery, String> {
+        let (default_most, most) = if is_thread { (AGENT_READ_DEFAULT, AGENT_READ_MOST) } else { (READ_MOST, READ_MOST) };
         let max_bytes = match args.max_bytes {
-            None => READ_MOST,
+            None => default_most,
             Some(0) => return Err("`max_bytes` must be at least 1".into()),
-            Some(n) => (n as usize).min(READ_MOST),
+            Some(n) => (n as usize).min(most),
         };
-        let from = args.from.unwrap_or_default();
-        if from == JobOutputFrom::Tail && args.after > 0 {
+        let from = match args.from {
+            Some(from) => from,
+            None if is_thread && args.after.is_none() => JobOutputFrom::Tail,
+            None => JobOutputFrom::Head,
+        };
+        if from == JobOutputFrom::Tail && args.after.is_some_and(|after| after > 0) {
             return Err("`from: \"tail\"` cannot be combined with `after`".into());
         }
         let grep = match args.grep.as_deref() {
@@ -388,7 +414,8 @@ impl OutputQuery {
                 })
             }
         };
-        Ok(OutputQuery { after: args.after, max_bytes, from, grep })
+        let cursor = is_thread && grep.is_none();
+        Ok(OutputQuery { after: args.after.unwrap_or(0), max_bytes, from, grep, cursor })
     }
 }
 
@@ -405,11 +432,21 @@ pub fn slice_chunks<'a>(chunks: impl IntoIterator<Item = (u64, JobStream, &'a st
 /// chunks kept (`at`, stream, text, oldest first) of a job that printed
 /// `end` bytes in all: `chunks`, `next` to read on from, `end` and
 /// `dropped`, and with a `grep`, `truncated` (not every matching line
-/// fit). Memory and disk read through this alone, so both answer alike.
+/// fit), and with a `cursor`, where the answer stands ([`OutputQuery`]).
+/// Memory and disk read through this alone, so both answer alike.
 pub fn read_chunks<'a>(chunks: impl IntoIterator<Item = (u64, JobStream, &'a str)>, end: u64, query: &OutputQuery) -> Value {
     match (&query.grep, query.from) {
-        (None, JobOutputFrom::Head) => head_bytes(chunks, end, query.after, query.max_bytes),
-        (None, JobOutputFrom::Tail) => tail_bytes(chunks, end, query.max_bytes),
+        (None, JobOutputFrom::Head) => {
+            let mut said = head_bytes(chunks, end, query.after, query.max_bytes);
+            if query.cursor {
+                let next = said["next"].as_u64().unwrap_or(end);
+                said["more"] = json!(next < end);
+                said["remaining_bytes"] = json!(end.saturating_sub(next));
+                said["truncated"] = json!(next < end);
+            }
+            said
+        }
+        (None, JobOutputFrom::Tail) => tail_bytes(chunks, end, query.max_bytes, query.cursor),
         (Some(matcher), _) => grep_lines(chunks, end, query, matcher),
     }
 }
@@ -454,13 +491,20 @@ fn head_bytes<'a>(chunks: impl IntoIterator<Item = (u64, JobStream, &'a str)>, e
 }
 
 /// The newest `most` bytes kept, starting on a character boundary (never
-/// more than `most`).
-fn tail_bytes<'a>(chunks: impl IntoIterator<Item = (u64, JobStream, &'a str)>, end: u64, most: usize) -> Value {
+/// more than `most`). With a `cursor`, also `start` (the first byte
+/// given), whether anything before it is left out (`truncated`) or still
+/// kept to be read (`more_earlier`), and a `note` on reading it.
+///
+/// `truncated` says the same in every cursor read: this answer is not all
+/// the job printed. Here that is output before `start`; from the head,
+/// output past `next`.
+fn tail_bytes<'a>(chunks: impl IntoIterator<Item = (u64, JobStream, &'a str)>, end: u64, most: usize, cursor: bool) -> Value {
     let chunks: Vec<(u64, JobStream, &str)> = chunks.into_iter().collect();
     let first = chunks.first().map_or(end, |c| c.0);
     let wanted = end.saturating_sub(most as u64);
     let from = wanted.max(first);
     let mut out = Vec::new();
+    let mut given_from: Option<u64> = None;
     for (at, stream, text) in chunks {
         if at + text.len() as u64 <= from {
             continue;
@@ -469,9 +513,21 @@ fn tail_bytes<'a>(chunks: impl IntoIterator<Item = (u64, JobStream, &'a str)>, e
         if start >= text.len() {
             continue;
         }
+        given_from.get_or_insert(at + start as u64);
         out.push(json!({ "stream": stream, "text": &text[start..] }));
     }
-    json!({ "chunks": out, "next": end, "end": end, "dropped": first > wanted })
+    let mut said = json!({ "chunks": out, "next": end, "end": end, "dropped": first > wanted });
+    if cursor {
+        let start = given_from.unwrap_or(end);
+        said["start"] = json!(start);
+        said["truncated"] = json!(start > 0);
+        said["more_earlier"] = json!(start > first);
+        if start > first {
+            let earlier = start.saturating_sub(most as u64).max(first);
+            said["note"] = json!(format!("The newest {} of {end} bytes. Earlier: after={earlier} (then its next), or after=0 with from=\"head\" from the start.", end - start));
+        }
+    }
+    said
 }
 
 /// One line of output (its line ending kept), where it starts.
@@ -1774,6 +1830,110 @@ mod tests {
         for args in [json!({ "max_bytes": 7, "after": 3 }), json!({ "from": "tail", "max_bytes": 9 }), json!({ "grep": "error" }), json!({ "grep": "one$|^done", "regex": true, "from": "tail", "max_bytes": 12 })] {
             let query = ask(args.clone()).unwrap();
             assert_eq!(store.read("job_q", &query).unwrap().unwrap(), read_chunks(chunks.iter().copied(), end, &query), "{args}");
+        }
+    }
+
+    /// The query a thread's `args` ask for (a `job` added), or why it is refused.
+    fn ask_thread(mut args: Value) -> Result<OutputQuery, String> {
+        args["job"] = json!("job_01M9D1C1B0AAH8K71QE6PTNPP8");
+        OutputQuery::from_args_for(&serde_json::from_value(args).expect("arguments"), true)
+    }
+
+    fn read_thread(chunks: &[(u64, JobStream, &str)], end: u64, args: Value) -> Value {
+        read_chunks(chunks.iter().copied(), end, &ask_thread(args).expect("a query"))
+    }
+
+    /// A thread reads at most 8 KiB by default and 64 KiB however much it
+    /// names (a small cap kept as named); its newest bytes when it names
+    /// neither `after` nor `from`, else from the head; a cursor unless it
+    /// greps. The member reads exactly as before.
+    #[test]
+    fn a_threads_query_is_its_newest_bytes_or_a_bounded_cursor_and_the_members_is_unchanged() {
+        let q = ask_thread(json!({})).unwrap();
+        assert_eq!((q.max_bytes, q.from, q.after, q.cursor), (AGENT_READ_DEFAULT, JobOutputFrom::Tail, 0, true));
+        let q = ask_thread(json!({ "after": 0 })).unwrap();
+        assert_eq!((q.max_bytes, q.from, q.after, q.cursor), (AGENT_READ_DEFAULT, JobOutputFrom::Head, 0, true), "an explicit 0 reads from the head");
+        let q = ask_thread(json!({ "after": 5 })).unwrap();
+        assert_eq!((q.from, q.after), (JobOutputFrom::Head, 5));
+        let q = ask_thread(json!({ "from": "head" })).unwrap();
+        assert_eq!((q.from, q.after), (JobOutputFrom::Head, 0));
+        assert_eq!(ask_thread(json!({ "from": "tail", "after": 0 })).unwrap().from, JobOutputFrom::Tail);
+        assert_eq!(ask_thread(json!({ "max_bytes": 1 })).unwrap().max_bytes, 1, "a small cap is kept");
+        assert_eq!(ask_thread(json!({ "max_bytes": 300 })).unwrap().max_bytes, 300);
+        assert_eq!(ask_thread(json!({ "max_bytes": 65_536 })).unwrap().max_bytes, AGENT_READ_MOST);
+        assert_eq!(ask_thread(json!({ "max_bytes": u32::MAX })).unwrap().max_bytes, AGENT_READ_MOST);
+        assert_eq!(ask_thread(json!({ "max_bytes": 0 })).unwrap_err(), "`max_bytes` must be at least 1");
+        assert_eq!(ask_thread(json!({ "from": "tail", "after": 3 })).unwrap_err(), "`from: \"tail\"` cannot be combined with `after`");
+        let q = ask_thread(json!({ "grep": "error" })).unwrap();
+        assert_eq!((q.max_bytes, q.from, q.cursor), (AGENT_READ_DEFAULT, JobOutputFrom::Tail, false), "a grep keeps its own answer");
+        let q = ask_thread(json!({ "grep": "error", "after": 0, "max_bytes": u32::MAX })).unwrap();
+        assert_eq!((q.max_bytes, q.from, q.cursor), (AGENT_READ_MOST, JobOutputFrom::Head, false));
+
+        // The member: as `from_args` always read.
+        let q = ask(json!({})).unwrap();
+        assert_eq!((q.max_bytes, q.from, q.after, q.cursor), (READ_MOST, JobOutputFrom::Head, 0, false));
+        let q = ask(json!({ "max_bytes": 300, "from": "tail" })).unwrap();
+        assert_eq!((q.max_bytes, q.from, q.cursor), (300, JobOutputFrom::Tail, false));
+        assert_eq!(ask(json!({ "max_bytes": u32::MAX })).unwrap().max_bytes, READ_MOST);
+        let (chunks, end) = laid(0, &[(JobStream::Stdout, "aé"), (JobStream::Stderr, "z")]);
+        for after in [0, 1, 3] {
+            assert_eq!(read(&chunks, end, json!({ "after": after })), slice_chunks(chunks.iter().copied(), end, after));
+        }
+    }
+
+    /// A thread's tail says where it starts, what is left out before it and
+    /// how to read it; its head says what is left past `next`.
+    #[test]
+    fn a_threads_read_says_where_it_stands() {
+        let (words, end) = laid(0, &[(JobStream::Stdout, "hello "), (JobStream::Stderr, "world")]);
+        let tail = read_thread(&words, end, json!({ "max_bytes": 5 }));
+        assert_eq!(said(&tail), [err("world")]);
+        assert_eq!((tail["start"].as_u64(), tail["next"].as_u64(), tail["end"].as_u64()), (Some(6), Some(11), Some(11)));
+        assert_eq!((tail["truncated"].as_bool(), tail["more_earlier"].as_bool(), tail["dropped"].as_bool()), (Some(true), Some(true), Some(false)));
+        let note = tail["note"].as_str().unwrap();
+        assert!(note.contains("after=1") && note.contains("from=\"head\""), "{note}");
+        let whole = read_thread(&words, end, json!({}));
+        assert_eq!(said(&whole), [out("hello "), err("world")]);
+        assert_eq!((whole["start"].as_u64(), whole["truncated"].as_bool(), whole["more_earlier"].as_bool(), whole.get("note")), (Some(0), Some(false), Some(false), None));
+        // On a character, never over the cap.
+        let (chunks, end) = laid(0, &[(JobStream::Stdout, "aé"), (JobStream::Stderr, "z")]);
+        let tail = read_thread(&chunks, end, json!({ "max_bytes": 2 }));
+        assert_eq!(said(&tail), [err("z")]);
+        assert_eq!((tail["start"].as_u64(), tail["more_earlier"].as_bool()), (Some(3), Some(true)));
+        // Its front let go: truncated, nothing earlier kept to read.
+        let (kept, end) = laid(4, &[(JobStream::Stdout, "three\n")]);
+        let tail = read_thread(&kept, end, json!({}));
+        assert_eq!((tail["start"].as_u64(), tail["truncated"].as_bool(), tail["more_earlier"].as_bool(), tail["dropped"].as_bool(), tail.get("note")), (Some(4), Some(true), Some(false), Some(true), None));
+        assert_eq!(read_thread(&[], 0, json!({})), json!({ "chunks": [], "start": 0, "next": 0, "end": 0, "dropped": false, "truncated": false, "more_earlier": false }));
+
+        // From the head: bounded, saying what is left.
+        assert_eq!(read_thread(&words, 11, json!({ "after": 0, "max_bytes": 4 })), json!({ "chunks": [{ "stream": "stdout", "text": "hell" }], "next": 4, "end": 11, "dropped": false, "more": true, "remaining_bytes": 7, "truncated": true }));
+        let last = read_thread(&words, 11, json!({ "after": 4 }));
+        assert_eq!((last["next"].as_u64(), last["more"].as_bool(), last["remaining_bytes"].as_u64(), last["truncated"].as_bool()), (Some(11), Some(false), Some(0), Some(false)));
+        // A grep keeps `grep_lines`'s answer, within the thread's cap.
+        let (chunks, end) = log();
+        let grep = read_thread(&chunks, end, json!({ "grep": "error" }));
+        assert_eq!(said(&grep), [out("ERROR one\n"), err("error: two\r\n")]);
+        let mut keys: Vec<String> = grep.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        assert_eq!(keys, ["chunks", "dropped", "end", "next", "truncated"], "no cursor on a grep");
+        let big = "x".repeat(AGENT_READ_DEFAULT) + "\n";
+        let (chunks, end) = laid(0, &[(JobStream::Stdout, "x first\n"), (JobStream::Stdout, &big)]);
+        let grep = read_thread(&chunks, end, json!({ "grep": "x" }));
+        assert_eq!((said(&grep), grep["truncated"].as_bool()), (vec![out(&big[1..])], Some(true)), "the newest that fit in 8 KiB");
+    }
+
+    /// The store reads a thread's query as memory does.
+    #[test]
+    fn the_store_reads_a_threads_query_as_memory_does() {
+        let dir = Dir::new("thread-query");
+        let store = JobOutputStore::open(&dir.db()).unwrap();
+        let parts = [(JobStream::Stdout, "compiling foo\nwarn"), (JobStream::Stdout, "ing: unused\nERROR one\n"), (JobStream::Stderr, "error: two\r\n"), (JobStream::Stdout, "done\n")];
+        store.write(&ended_chunks("job_t", now_ms(), &parts)).unwrap();
+        let (chunks, end) = laid(0, &parts);
+        for args in [json!({}), json!({ "max_bytes": 9 }), json!({ "after": 3, "max_bytes": 7 }), json!({ "from": "head" }), json!({ "grep": "error", "max_bytes": 12 })] {
+            let query = ask_thread(args.clone()).unwrap();
+            assert_eq!(store.read("job_t", &query).unwrap().unwrap(), read_chunks(chunks.iter().copied(), end, &query), "{args}");
         }
     }
 }

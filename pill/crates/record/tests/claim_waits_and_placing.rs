@@ -111,7 +111,7 @@ fn claim_cmd(item: &ItemId, thread: Option<&ThreadId>) -> Command {
 }
 
 fn hold_cmd(item: &ItemId, holder: Holder, auto_dispatch: Option<bool>) -> Command {
-    Command::ItemHold(ItemHold { retention_sources: Default::default(), clear_target: false, target: None, item: item.clone(), holder, note: Some("Next".into()), epoch: None, auto_dispatch })
+    Command::ItemHold(ItemHold { retention_sources: Default::default(), clear_target: false, target: None, item: item.clone(), holder, note: Some("Next".into()), epoch: None, auto_dispatch, handoff: None, handoff_post: None })
 }
 
 fn wait_add(item: &ItemId, on: WaitOn) -> Command {

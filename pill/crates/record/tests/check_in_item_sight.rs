@@ -217,7 +217,7 @@ fn five(w: &mut World, owner: &ThreadId, who: &'static str, workers: &Workers) -
     w.ok(World::agent(&workers.handler), Command::ItemClaim(ItemClaim { item: on_owner.clone(), thread: None, lease: HOUR }));
     w.ok(
         World::agent(&workers.handler),
-        Command::ItemHold(ItemHold { retention_sources: Default::default(), clear_target: false, target: None, item: on_owner.clone(), holder: Holder::Member { member: w.owner.clone() }, note: Some("needs the owner's eye".into()), epoch: None, auto_dispatch: None }),
+        Command::ItemHold(ItemHold { retention_sources: Default::default(), clear_target: false, target: None, item: on_owner.clone(), holder: Holder::Member { member: w.owner.clone() }, note: Some("needs the owner's eye".into()), epoch: None, auto_dispatch: None, handoff: None, handoff_post: None }),
     );
     let claimed = owed_by(w, owner, &title("claimed"), None);
     w.ok(World::agent(&workers.idler), Command::ItemClaim(ItemClaim { item: claimed.clone(), thread: None, lease: 50 * HOUR }));
@@ -686,7 +686,7 @@ fn an_overdue_wake_is_due_only_on_an_item_the_work_sees() {
     move_to(&mut w, &brief, Some(&vault));
     let until = w.now + MINUTE;
     for item in [&ours, &theirs] {
-        w.ok(w.member(), Command::ItemHold(ItemHold { retention_sources: Default::default(), clear_target: false, target: None, item: item.clone(), holder: Holder::Time { until }, note: None, epoch: None, auto_dispatch: None }));
+        w.ok(w.member(), Command::ItemHold(ItemHold { retention_sources: Default::default(), clear_target: false, target: None, item: item.clone(), holder: Holder::Time { until }, note: None, epoch: None, auto_dispatch: None, handoff: None, handoff_post: None }));
     }
     w.pass(2 * MINUTE);
     let (digest, text, json) = read(&w, &launch, None);

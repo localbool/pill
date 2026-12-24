@@ -163,7 +163,7 @@ fn a_late_park_hold_or_stuck_from_an_earlier_run_never_moves_the_new_holders_wor
     assert_eq!(new.thread, second);
 
     let park = |epoch: Option<u64>| Command::ItemPark(ItemPark { item: text.clone(), until: None, event: Some("photos.arrived".into()), epoch });
-    let hold = |epoch: Option<u64>| Command::ItemHold(ItemHold { retention_sources: Default::default(), clear_target: false, target: None, item: text.clone(), holder: Holder::None, note: None, epoch, auto_dispatch: None });
+    let hold = |epoch: Option<u64>| Command::ItemHold(ItemHold { retention_sources: Default::default(), clear_target: false, target: None, item: text.clone(), holder: Holder::None, note: None, epoch, auto_dispatch: None, handoff: None, handoff_post: None });
     let stuck = |epoch: Option<u64>| Command::ItemStuck(ItemStuck { retention_sources: Default::default(), item: text.clone(), reason: "No photographer".into(), epoch });
     for epoch in [None, Some(old)] {
         for command in [park(epoch), hold(epoch), stuck(epoch)] {

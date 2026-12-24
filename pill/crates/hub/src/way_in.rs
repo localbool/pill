@@ -10832,6 +10832,8 @@ mod senders {
                         first_message: None,
                         speed: None,
                         source: None,
+                        handoff: None,
+                        handoff_post: None,
                     }),
                 ),
                 now,

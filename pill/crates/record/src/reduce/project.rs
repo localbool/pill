@@ -441,6 +441,8 @@ fn open_setup(ctx: &mut Ctx, project: &ProjectId, setup: ThreadId, metadata: Opt
             expected_holder_role: None,
             first_message: None,
             source: None,
+            handoff: None,
+            handoff_post: None,
         },
         detail,
         setup.clone(),

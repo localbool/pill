@@ -163,7 +163,9 @@ fn a_threads_job_wakes_it_once_and_a_members_play_does_not_unless_asked() {
     assert_eq!((entry.state, entry.exit_code, entry.output_bytes), (JobState::Done, Some(0), 42));
     let text = &msgs[0].text;
     assert!(text.contains(own.as_str()) && text.contains("done") && text.contains("exit_code 0") && text.contains("output_bytes 42") && text.contains("next 42"), "{text}");
-    assert!(text.contains("`job_output` with `after: 0`") && text.contains("No need to wait or poll") && text.contains("`next` is the end offset"), "{text}");
+    assert!(text.contains("`job_output`") && text.contains("No need to wait or poll") && text.contains("`next` is the end offset"), "{text}");
+    // A thread's default read is its newest bytes: never steered to the oldest.
+    assert!(text.contains("`job_output` with no `after` gives its newest 8 KiB") && text.contains("`after: N` reads forward from N") && !text.contains("from `0`"), "{text}");
     assert_eq!(msgs[0].from_routine, None);
     assert_eq!(job(&w, &own).notified_threads, vec![worker.clone()]);
 

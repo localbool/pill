@@ -97,6 +97,8 @@ fn a_hand_on_and_a_park_read_handed_back() {
             note: Some("over to anyone".into()),
             epoch: None,
             auto_dispatch: None,
+            handoff: None,
+            handoff_post: None,
         }),
     );
     w.claim(&thread, &text, HOUR).unwrap();

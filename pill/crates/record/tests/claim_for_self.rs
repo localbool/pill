@@ -369,7 +369,7 @@ fn the_live_holders_fenced_commands_go_through_after_it_is_claimed_for_again() {
         ("item.stuck", |item, epoch| Command::ItemStuck(ItemStuck { retention_sources: Default::default(), item: item.clone(), reason: "Waiting on the photos".into(), epoch: Some(epoch) })),
         ("item.park", |item, epoch| Command::ItemPark(ItemPark { item: item.clone(), until: None, event: Some("photos.ready".into()), epoch: Some(epoch) })),
         ("item.hold", |item, epoch| {
-            Command::ItemHold(ItemHold { retention_sources: Default::default(), clear_target: false, target: None, item: item.clone(), holder: Holder::Agent { role: None }, note: Some("Over to you".into()), epoch: Some(epoch), auto_dispatch: None })
+            Command::ItemHold(ItemHold { retention_sources: Default::default(), clear_target: false, target: None, item: item.clone(), holder: Holder::Agent { role: None }, note: Some("Over to you".into()), epoch: Some(epoch), auto_dispatch: None, handoff: None, handoff_post: None })
         }),
         ("item.close", |item, epoch| Command::ItemClose(ItemClose { retention_sources: Default::default(), item: item.clone(), proof: ProofOf::Manual { note: "Written".into() }, version: None, epoch: Some(epoch), result: None, tags: Vec::new() })),
     ];

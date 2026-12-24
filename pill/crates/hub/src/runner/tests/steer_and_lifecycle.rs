@@ -2168,6 +2168,8 @@ fn a_project_thread_is_told_its_roles_the_rules_page_the_playbooks_and_the_node_
         first_message: None,
         speed: None,
         source: None,
+        handoff: None,
+        handoff_post: None,
     };
     let inside: ThreadId = made(&send(&mut store, Command::ThreadCreate(thread(Some(&project)))).output).parse().unwrap();
     let home: ThreadId = made(&send(&mut store, Command::ThreadCreate(thread(None))).output).parse().unwrap();
@@ -2309,6 +2311,8 @@ fn the_built_in_rules_are_outside_the_budget_of_words() {
         first_message: None,
         speed: None,
         source: None,
+        handoff: None,
+        handoff_post: None,
     };
     let applied = store.apply(&pill_proto::Envelope::new("c-home".to_owned(), me.clone(), Command::ThreadCreate(create)), now).unwrap();
     let Output::Created { row } = &applied.output else { panic!("{:?}", applied.output) };

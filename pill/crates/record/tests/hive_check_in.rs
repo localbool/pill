@@ -661,6 +661,8 @@ fn the_ready_line_says_a_held_items_note() {
             auto_dispatch: Some(true),
             target: None,
             clear_target: false,
+            handoff: None,
+            handoff_post: None,
         }),
     );
     let venue_row = w.store.find::<Item>(venue.as_str()).unwrap().unwrap();
@@ -682,6 +684,8 @@ fn the_ready_line_says_a_held_items_note() {
             auto_dispatch: None,
             target: None,
             clear_target: false,
+            handoff: None,
+            handoff_post: None,
         }),
     );
     let caterer_row = w.store.find::<Item>(caterer.as_str()).unwrap().unwrap();
@@ -698,6 +702,8 @@ fn the_ready_line_says_a_held_items_note() {
             auto_dispatch: Some(false),
             target: None,
             clear_target: false,
+            handoff: None,
+            handoff_post: None,
         }),
     );
     assert!(w.store.find::<Item>(noted.as_str()).unwrap().unwrap().held_note.is_some());
@@ -772,6 +778,8 @@ fn the_ready_line_says_no_note_for_what_the_hub_starts_itself() {
             auto_dispatch: None,
             target: None,
             clear_target: false,
+            handoff: None,
+            handoff_post: None,
         }),
     );
     let beside_row = w.store.find::<Item>(beside.as_str()).unwrap().unwrap();
@@ -792,6 +800,8 @@ fn the_ready_line_says_no_note_for_what_the_hub_starts_itself() {
             auto_dispatch: None,
             target: None,
             clear_target: false,
+            handoff: None,
+            handoff_post: None,
         }),
     );
     assert!(w.store.find::<Item>(venue.as_str()).unwrap().unwrap().auto_dispatch);
@@ -843,6 +853,8 @@ fn the_ready_line_says_the_note_of_an_undecided_overlap() {
             auto_dispatch: None,
             target: None,
             clear_target: false,
+            handoff: None,
+            handoff_post: None,
         }),
     );
     let row = w.store.find::<Item>(second.as_str()).unwrap().unwrap();

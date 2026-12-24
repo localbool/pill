@@ -1143,7 +1143,8 @@ async fn read_bounded(record: &Record, with: &ReadWith<'_>, actor: &Actor, threa
         }
         "job.output" => {
             let asked: pill_proto::reads::JobOutputArgs = crate::tool_args::from_args(args).ok()?;
-            let query = crate::job_output::OutputQuery::from_args(&asked).ok()?;
+            // Only a thread reads here: bounded as [`read_seen`] bounds it.
+            let query = crate::job_output::OutputQuery::from_args_for(&asked, true).ok()?;
             let jobs = with.way?.files.get().and_then(|files| files.jobs());
             let of = asked.job.clone();
             let read = record
@@ -1615,7 +1616,9 @@ async fn read_seen_here(record: &Record, with: &ReadWith<'_>, sight: Sight, acto
             let asked: pill_proto::reads::JobOutputArgs = crate::tool_args::from_args(args).map_err(shape)?;
             // Checked before any job is looked up: a read asked wrong is
             // refused alike whether the job is there or not.
-            let query = crate::job_output::OutputQuery::from_args(&asked)?;
+            // A thread reads a bounded piece (its newest bytes by default);
+            // the member and a client read as they always did.
+            let query = crate::job_output::OutputQuery::from_args_for(&asked, sight.thread.is_some())?;
             let way = way.ok_or("a job's output is read on the hub")?;
             let jobs = way.files.get().and_then(|files| files.jobs());
             job_output_read(record, &sight, &asked, query, jobs).await
@@ -2133,7 +2136,9 @@ async fn job_output_answer(
     stopper_seen: bool,
 ) -> Result<Value, String> {
     let jobs = jobs.cloned();
-    let has_grep = query.grep.is_some();
+    let query_after = asked.after.unwrap_or(0);
+    // Its empty answer, when nothing is kept, shaped as `query` reads.
+    let (from, cursor, has_grep) = (query.from, query.cursor, query.grep.is_some());
     // Up to `KEEP_BYTES` copied and matched line by line: off the
     // runtime, as the other heavy reads are.
     let printed = match jobs.clone() {
@@ -2150,9 +2155,21 @@ async fn job_output_answer(
         _ => None,
     };
     let mut out = printed.unwrap_or_else(|| {
-        let mut out = json!({ "chunks": [], "next": asked.after, "end": asked.after, "dropped": false, "gone": job.state.ended() });
+        let mut out = json!({ "chunks": [], "next": query_after, "end": query_after, "dropped": false, "gone": job.state.ended() });
         if has_grep {
             out["truncated"] = json!(false);
+        } else if cursor {
+            out["truncated"] = json!(false);
+            match from {
+                pill_proto::reads::JobOutputFrom::Tail => {
+                    out["start"] = json!(query_after);
+                    out["more_earlier"] = json!(false);
+                }
+                pill_proto::reads::JobOutputFrom::Head => {
+                    out["more"] = json!(false);
+                    out["remaining_bytes"] = json!(0);
+                }
+            }
         }
         out
     });
@@ -2284,8 +2301,8 @@ async fn asked_job(record: &Record, sight: &Sight, asked: &pill_proto::reads::Jo
             "state": state,
             "ask": ask.id,
             "chunks": [],
-            "next": asked.after,
-            "end": asked.after,
+            "next": asked.after.unwrap_or(0),
+            "end": asked.after.unwrap_or(0),
             "dropped": false,
             "gone": false,
             "exit_code": null,
@@ -10995,7 +11012,7 @@ mod tp2_record_rows_walls {
         async fn output_of(w: &World, actor: &Actor, job: &str) -> Value {
             let seen = sight(&w.record, actor).await.unwrap();
             let asked: pill_proto::reads::JobOutputArgs = serde_json::from_value(json!({ "job": job })).unwrap();
-            let query = crate::job_output::OutputQuery::from_args(&asked).unwrap();
+            let query = crate::job_output::OutputQuery::from_args_for(&asked, seen.thread.is_some()).unwrap();
             job_output_read(&w.record, &seen, &asked, query, None).await.unwrap_or_else(|why| panic!("job.output refused: {why}"))
         }
         let unseen = stopped(&mut w, &worker, &home).await;

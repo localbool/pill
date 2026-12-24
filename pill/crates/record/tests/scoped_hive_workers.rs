@@ -980,6 +980,8 @@ fn handed_back_to_hive(w: &mut World, project: &ProjectId, outcome: &OutcomeId, 
             auto_dispatch: None,
             target: None,
             clear_target: false,
+            handoff: None,
+            handoff_post: None,
         }),
     );
     let told = told_of(&held, &item);

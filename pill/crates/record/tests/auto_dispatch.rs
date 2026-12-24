@@ -729,7 +729,7 @@ fn hive_places_what_it_files_or_hands_on_mid_turn_and_the_hub_takes_the_rest() {
     // (b) Handed on by Hive, started by Hive.
     w.ok(
         World::agent(&hive),
-        Command::ItemHold(ItemHold { retention_sources: Default::default(), clear_target: false, target: None, item: filed.clone(), holder: Holder::Agent { role: Some(reviewer.clone()) }, note: Some("Review it".into()), epoch: None, auto_dispatch: None }),
+        Command::ItemHold(ItemHold { retention_sources: Default::default(), clear_target: false, target: None, item: filed.clone(), holder: Holder::Agent { role: Some(reviewer.clone()) }, note: Some("Review it".into()), epoch: None, auto_dispatch: None, handoff: None, handoff_post: None }),
     );
     assert_eq!(claimer(&w, &filed), None, "the hub leaves Hive's own hand-on to it");
     let made = started_on(&mut w, &hive, &project, &reviewer, &filed, "Review the notes");
@@ -779,7 +779,7 @@ fn work_under_a_parked_outcome_waits_for_its_resume() {
 fn hold(w: &mut World, by: &ThreadId, item: &ItemId, role: &RoleId, note: &str) -> Applied {
     w.ok(
         World::agent(by),
-        Command::ItemHold(ItemHold { retention_sources: Default::default(), clear_target: false, target: None, item: item.clone(), holder: Holder::Agent { role: Some(role.clone()) }, note: Some(note.into()), epoch: None, auto_dispatch: None }),
+        Command::ItemHold(ItemHold { retention_sources: Default::default(), clear_target: false, target: None, item: item.clone(), holder: Holder::Agent { role: Some(role.clone()) }, note: Some(note.into()), epoch: None, auto_dispatch: None, handoff: None, handoff_post: None }),
     )
 }
 
@@ -1009,7 +1009,7 @@ fn the_hub_is_turned_off_or_on_per_item_and_per_role() {
     let (item, _) = member_files(&mut w, held_for(&outcome, "Draft", &workhorse));
     let worker = claimer(&w, &item).unwrap();
     let toggle = |item: &ItemId, on: bool| {
-        Command::ItemHold(ItemHold { retention_sources: Default::default(), clear_target: false, target: None, item: item.clone(), holder: Holder::Agent { role: Some(reviewer.clone()) }, note: None, epoch: None, auto_dispatch: Some(on) })
+        Command::ItemHold(ItemHold { retention_sources: Default::default(), clear_target: false, target: None, item: item.clone(), holder: Holder::Agent { role: Some(reviewer.clone()) }, note: None, epoch: None, auto_dispatch: Some(on), handoff: None, handoff_post: None })
     };
     let refused = w.refused(World::agent(&worker), toggle(&item, true));
     assert!(matches!(refused, Rejected::NotAllowed { .. }), "{refused:?}");
@@ -1404,7 +1404,7 @@ fn only_hive_or_the_member_turns_an_item_back_on_and_off_says_so() {
     let (project, outcome, workhorse, reviewer) = launch(&mut w);
     let (item, _) = member_files(&mut w, held_for(&outcome, "Draft", &workhorse));
     let worker = claimer(&w, &item).unwrap();
-    let toggle = |on: bool| Command::ItemHold(ItemHold { retention_sources: Default::default(), clear_target: false, target: None, item: item.clone(), holder: Holder::Agent { role: Some(reviewer.clone()) }, note: None, epoch: None, auto_dispatch: Some(on) });
+    let toggle = |on: bool| Command::ItemHold(ItemHold { retention_sources: Default::default(), clear_target: false, target: None, item: item.clone(), holder: Holder::Agent { role: Some(reviewer.clone()) }, note: None, epoch: None, auto_dispatch: Some(on), handoff: None, handoff_post: None });
     let off = w.ok(World::agent(&worker), toggle(false));
     assert_eq!(events_of(&off.events, EventKind::ItemAutoDispatchOff).len(), 1, "turned off by hand, said so");
     assert!(matches!(w.refused(World::agent(&worker), toggle(true)), Rejected::NotAllowed { .. }));

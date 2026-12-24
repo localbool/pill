@@ -773,9 +773,9 @@ fn only_a_write_with_words_tags_its_row_and_a_close_notes_event_is_scrubbed() {
     assert!(w.ask(&quiet.id).retention_sources.is_empty(), "a withdrawal with no note writes no words");
     // Items: a hold with no note, a drop, a manual close with a note.
     let (held, _) = w.file(agent.clone(), item_under(&outcome, "Kestrel hold"));
-    w.ok(w.member(), Command::ItemHold(ItemHold { retention_sources: vec![source(t0)], item: held.clone(), holder: Holder::Agent { role: None }, note: None, epoch: None, auto_dispatch: Some(false), target: None, clear_target: false }));
+    w.ok(w.member(), Command::ItemHold(ItemHold { retention_sources: vec![source(t0)], item: held.clone(), holder: Holder::Agent { role: None }, note: None, epoch: None, auto_dispatch: Some(false), target: None, clear_target: false, handoff: None, handoff_post: None }));
     assert!(!tagged_item(&w, &held), "a hold with no note writes no words");
-    w.ok(w.member(), Command::ItemHold(ItemHold { retention_sources: vec![source(t0)], item: held.clone(), holder: Holder::Agent { role: None }, note: Some("zephyrine says wait".into()), epoch: None, auto_dispatch: Some(false), target: None, clear_target: false }));
+    w.ok(w.member(), Command::ItemHold(ItemHold { retention_sources: vec![source(t0)], item: held.clone(), holder: Holder::Agent { role: None }, note: Some("zephyrine says wait".into()), epoch: None, auto_dispatch: Some(false), target: None, clear_target: false, handoff: None, handoff_post: None }));
     assert!(tagged_item(&w, &held), "a hold's note is words");
     let (closed, _) = w.file(agent.clone(), item_under(&outcome, "Kestrel close"));
     w.ok(

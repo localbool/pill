@@ -249,7 +249,7 @@ fn an_item_a_routines_run_hands_on_starts_its_worker_as_that_runs() {
     // The routine's agent hands it on to the workhorse role.
     let (maker, its_thread) = routine_thread(&mut w, &ops);
     its_turn(&mut w, &its_thread);
-    w.ok(World::agent(&its_thread), Command::ItemHold(ItemHold { retention_sources: Default::default(), item: item.clone(), holder: Holder::Agent { role: Some(workhorse.clone()) }, note: None, epoch: None, auto_dispatch: None, target: None, clear_target: false }));
+    w.ok(World::agent(&its_thread), Command::ItemHold(ItemHold { retention_sources: Default::default(), item: item.clone(), holder: Holder::Agent { role: Some(workhorse.clone()) }, note: None, epoch: None, auto_dispatch: None, target: None, clear_target: false, handoff: None, handoff_post: None }));
     assert_eq!(w.item(&item).from_routine.as_ref(), Some(&maker));
     if w.item(&item).claim.is_none() {
         turn_over(&mut w, &its_thread);
@@ -399,7 +399,7 @@ fn a_batch_hold_marks_an_item_as_item_hold_does_and_a_persons_hold_clears_a_runs
     let check_in = hive_on_a_routines_turn(&mut w, &ops, &hive);
     batched(&w.ok(World::agent(&hive), batch(&ops, BatchAction::Hold, &person, Some(&workhorse), Some(false))));
     assert_eq!(w.item(&person).from_routine.as_ref(), Some(&check_in), "a run's batch hold: the run's");
-    w.ok(World::agent(&hive), Command::ItemHold(ItemHold { retention_sources: Default::default(), item: by_run.clone(), holder: Holder::Agent { role: Some(workhorse.clone()) }, note: None, epoch: None, auto_dispatch: Some(false), target: None, clear_target: false }));
+    w.ok(World::agent(&hive), Command::ItemHold(ItemHold { retention_sources: Default::default(), item: by_run.clone(), holder: Holder::Agent { role: Some(workhorse.clone()) }, note: None, epoch: None, auto_dispatch: Some(false), target: None, clear_target: false, handoff: None, handoff_post: None }));
     assert_eq!(w.item(&by_run).from_routine.as_ref(), Some(&check_in), "a run's item.hold: the run's");
     turn_over(&mut w, &hive);
 
@@ -407,7 +407,7 @@ fn a_batch_hold_marks_an_item_as_item_hold_does_and_a_persons_hold_clears_a_runs
     // `item.hold`: the run's mark goes with either.
     batched(&w.ok(w.member(), batch(&ops, BatchAction::Hold, &person, Some(&workhorse), Some(false))));
     assert_eq!(w.item(&person).from_routine, None, "the member's batch hold: theirs");
-    w.ok(w.member(), Command::ItemHold(ItemHold { retention_sources: Default::default(), item: by_run.clone(), holder: Holder::Agent { role: Some(workhorse.clone()) }, note: None, epoch: None, auto_dispatch: Some(false), target: None, clear_target: false }));
+    w.ok(w.member(), Command::ItemHold(ItemHold { retention_sources: Default::default(), item: by_run.clone(), holder: Holder::Agent { role: Some(workhorse.clone()) }, note: None, epoch: None, auto_dispatch: Some(false), target: None, clear_target: false, handoff: None, handoff_post: None }));
     assert_eq!(w.item(&by_run).from_routine, None, "the member's item.hold: theirs");
 }
 
@@ -427,7 +427,7 @@ fn a_routines_wake_on_a_persons_item_starts_the_runs_worker_when_it_fires() {
     // parked, the hub starts nothing.
     let item = filed_item(&w.ok(w.member(), Command::ItemFile(item_under(&outcome, "Look again later"))));
     w.ok(w.member(), Command::ItemPark(ItemPark { item: item.clone(), until: Some(w.now + 10 * DAY), event: None, epoch: None }));
-    w.ok(w.member(), Command::ItemHold(ItemHold { retention_sources: Default::default(), item: item.clone(), holder: Holder::Agent { role: Some(workhorse.clone()) }, note: None, epoch: None, auto_dispatch: Some(true), target: None, clear_target: false }));
+    w.ok(w.member(), Command::ItemHold(ItemHold { retention_sources: Default::default(), item: item.clone(), holder: Holder::Agent { role: Some(workhorse.clone()) }, note: None, epoch: None, auto_dispatch: Some(true), target: None, clear_target: false, handoff: None, handoff_post: None }));
     assert_eq!(w.item(&item).state, ItemState::Later);
     assert_eq!(w.item(&item).from_routine, None);
 
@@ -539,7 +539,7 @@ fn hm9_r2_a_routines_wake_on_an_item_held_for_nobody_tells_hive_as_that_run() {
     assert_eq!(thread_row(&w, &told).turn_routine.as_ref(), Some(&maker), "Hive's turn on it is the run's");
     let filed = w.ok(World::agent(&told), Command::ItemFile(item_under(&outcome, "Found while looking")));
     assert!(!sets_off(&mut w, &watcher, filed_event(&filed)), "the run's Hive turn set a routine off");
-    w.ok(World::agent(&told), Command::ItemHold(ItemHold { retention_sources: Default::default(), item: item.clone(), holder: Holder::Agent { role: Some(workhorse.clone()) }, note: None, epoch: None, auto_dispatch: Some(false), target: None, clear_target: false }));
+    w.ok(World::agent(&told), Command::ItemHold(ItemHold { retention_sources: Default::default(), item: item.clone(), holder: Holder::Agent { role: Some(workhorse.clone()) }, note: None, epoch: None, auto_dispatch: Some(false), target: None, clear_target: false, handoff: None, handoff_post: None }));
     assert_eq!(w.item(&item).from_routine.as_ref(), Some(&maker), "handed on by the run's turn: still the run's");
 }
 

@@ -125,6 +125,8 @@ fn new_thread(project: Option<&ProjectId>, title: &str) -> ThreadCreate {
         first_message: None,
         speed: None,
         source: None,
+        handoff: None,
+        handoff_post: None,
     }
 }
 

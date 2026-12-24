@@ -156,6 +156,8 @@ async fn worker(hub: &Hub, hive: &ThreadId, project: &str, role: &RoleId, id: &s
         first_message: None,
         speed: None,
         source: None,
+        handoff: None,
+        handoff_post: None,
     };
     made(&apply(hub, id, Actor::Thread { thread: hive.clone() }, Command::ThreadCreate(create)).await)
 }

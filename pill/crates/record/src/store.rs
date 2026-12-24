@@ -2913,6 +2913,32 @@ impl SqliteStore {
         refusable(crate::board::resolve_scope(&self.conn, project, scope, Some(gate)))
     }
 
+    /// A thread's structured handoff (`Thread::handoff`, the packet it was
+    /// started with) told as data for its opening (`pill_proto::handoff`):
+    /// None when it has none; a board message read again now, at the
+    /// revision it was handed off at, said unavailable once gone or no
+    /// longer the thread's to read, and said edited once edited since.
+    pub fn handoff_told(&self, row: &Thread) -> Result<Option<String>, StoreError> {
+        let Some(stored) = &row.handoff else { return Ok(None) };
+        let to = crate::handoff::Recipient::Thread(row.id.clone());
+        Ok(Some(refusable(crate::handoff::told(&self.conn, stored, &to))?))
+    }
+
+    /// A consult's handoff told at once: an inline `handoff@1` checked, or
+    /// a message of `project`'s board the asking thread (`caller`) and the
+    /// role it asks as may both read, refused alike otherwise
+    /// (`#seq is not on this board`).
+    pub fn handoff_for_consult(
+        &self,
+        project: Option<&ProjectId>,
+        caller: &Actor,
+        role: Option<&RoleId>,
+        handoff: Option<&serde_json::Value>,
+        post: Option<u64>,
+    ) -> Result<Option<String>, Rejected> {
+        crate::handoff::for_consult(&self.conn, project, caller, role, handoff, post).map_err(Stop::into_rejected)
+    }
+
     /// A board read: a channel's thread summaries, a thread, or a stream.
     pub fn board_read(&self, query: &crate::BoardQuery) -> Result<crate::BoardView, StoreError> {
         refusable(crate::board::read(&self.conn, query))
@@ -6907,6 +6933,8 @@ mod contact_model_choice_tests {
             first_message: None,
             speed: None,
             source: None,
+            handoff: None,
+            handoff_post: None,
         }
     }
 
@@ -7088,6 +7116,8 @@ mod pulse_held_tests {
                     first_message: None,
                     speed: None,
                     source: None,
+                    handoff: None,
+                    handoff_post: None,
                 })
             };
             let me: ThreadId = created(&send(&mut store, &mut n, &member, discussion("Launch plan"), 1_000)).parse().unwrap();

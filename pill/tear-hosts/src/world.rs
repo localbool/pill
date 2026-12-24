@@ -308,6 +308,8 @@ pub fn new_thread(project: Option<&ProjectId>, title: &str) -> ThreadCreate {
         claim_lease_ms: None,
         expected_holder_role: None,
         first_message: None,
+        handoff: None,
+        handoff_post: None,
     }
 }
 

@@ -765,6 +765,9 @@ impl Pass {
         }
         item.placing = None;
         item.cut_hold = false;
+        // A batch hold names no handoff: as `item.hold` with none, the last
+        // round's is cleared, so no next worker is told a stale one.
+        let had_handoff = item.handoff.take().is_some();
         if auto && !item.auto_dispatch {
             item.auto_dispatch = true;
             item.auto_dispatches = 0;
@@ -787,7 +790,7 @@ impl Pass {
         ctx.emit(
             EventKind::ItemHeld,
             ctx::row_ref(&item),
-            json!({ "from": from, "to": item.holder, "note": note, "auto_dispatch": auto, "cleared": null, "batch": true }),
+            json!({ "from": from, "to": item.holder, "note": note, "auto_dispatch": auto, "cleared": null, "batch": true, "has_handoff": false, "handoff_cleared": had_handoff }),
         );
         Ok(went(&id, None))
     }

@@ -378,6 +378,8 @@ fn the_digest_says_the_hold_note_of_what_hive_must_place() {
             auto_dispatch,
             target: None,
             clear_target: false,
+            handoff: None,
+            handoff_post: None,
         })
     };
     let (notes, _) = w.file(World::agent(&hive), held_for(&outcome, "Draft the release notes", &workhorse));
@@ -440,6 +442,8 @@ fn the_digest_says_the_hold_note_of_an_undecided_overlap() {
             auto_dispatch: None,
             target: None,
             clear_target: false,
+            handoff: None,
+            handoff_post: None,
         }),
     );
     let row = w.store.find::<Item>(second.as_str()).unwrap().unwrap();

@@ -592,6 +592,20 @@ pub(super) fn opening_held(store: &SqliteStore, row: &Thread, role: Option<&Role
     // A role's text is when the project hands work to it: the project's,
     // never a contact's nor a straddler's.
     let role = if walled && row.project.is_some() { String::new() } else { role.map(|role| role.text.clone()).unwrap_or_default() };
+    // The structured handoff it was started with (`Thread::handoff`:
+    // `thread.create`'s `handoff` or `handoff_post`, or its claimed item's;
+    // not the `thread.handoff` command), as data, after this opening's own
+    // rules (the static rules a turn adds come after it): the same on every
+    // turn, so it goes with a whole opening alone (its first, and one sent
+    // again after a compaction). A board message is read again here: once
+    // gone, or no longer the thread's to read, it is said unavailable, and
+    // once edited since it was handed off, said edited; never its words. A
+    // contact's conversation is told nothing of a project's insides: none.
+    if !contacts {
+        if let Some(told) = store.handoff_told(row)? {
+            texts.push(told);
+        }
+    }
     // A built-in rule held to tools the thread has none of says nothing.
     texts.retain(|text| !text.is_empty());
     Ok(Opening { role, rules: texts, registry: None, wiki })

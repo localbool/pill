@@ -523,6 +523,8 @@ pub(crate) fn assistant_thread(ctx: &mut Ctx, member: &MemberId) -> R<ThreadId> 
         first_message: None,
         speed: None,
         source: None,
+        handoff: None,
+        handoff_post: None,
     };
     let made = match super::run::thread_create(ctx, &create(default.as_ref())) {
         Ok(made) => made,
@@ -1558,6 +1560,8 @@ fn conversation_in(ctx: &mut Ctx, channel: &Channel, contact: &Contact, agent: b
                     first_message: None,
                     speed: None,
                     source: None,
+                    handoff: None,
+                    handoff_post: None,
                 },
             )?;
             let Output::Created { row } = made else {

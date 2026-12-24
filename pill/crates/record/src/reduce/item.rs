@@ -877,6 +877,7 @@ fn file_item_inner(ctx: &mut Ctx, a: &ItemFile, dedup_retry: bool) -> R<(Output,
         // Filed on a routine's run's doing: the worker the hub starts on it
         // is that run's too (invariant 9).
         from_routine: super::routine::routine_mark(ctx, &ctx.actor.clone())?,
+        handoff: None,
         placing: None,
         cut_hold: false,
         placed_by: Some(ctx.actor.clone()).filter(|by| matches!(by, Actor::Member { .. } | Actor::Thread { .. })),
@@ -2209,6 +2210,14 @@ pub(crate) fn hold(ctx: &mut Ctx, a: &ItemHold) -> R<Output> {
             }
         }
     }
+    // Its handoff for this round: a board message the caller and the role
+    // it goes to may both read (`handoff::resolve`); none passed clears the
+    // last round's, so no worker is told a stale one.
+    let to = match &a.holder {
+        Holder::Agent { role } => Some(crate::handoff::Recipient::ToBe { thread: None, role: role.clone() }),
+        _ => None,
+    };
+    let handoff = crate::handoff::resolve(ctx.conn, item.project.as_ref(), &ctx.actor, to.as_ref(), a.handoff.as_ref(), a.handoff_post)?;
     let from = item.holder.clone();
     // A claim it clears is said in its event: a check-in that took work
     // back from a thread is scored for it (`check_in::done_by`).
@@ -2241,6 +2250,7 @@ pub(crate) fn hold(ctx: &mut Ctx, a: &ItemHold) -> R<Output> {
     // last, a routine's run's or none (invariant 9); and whose work it is.
     item.from_routine = super::routine::routine_mark(ctx, &ctx.actor.clone())?;
     item_placed_by_caller(ctx, &mut item);
+    item.handoff = handoff;
     if a.auto_dispatch == Some(true) {
         item.auto_dispatch = true;
         item.auto_dispatches = 0;
@@ -2299,7 +2309,7 @@ pub(crate) fn hold(ctx: &mut Ctx, a: &ItemHold) -> R<Output> {
     ctx.emit(
         EventKind::ItemHeld,
         ctx::row_ref(&item),
-        json!({ "from": from, "to": a.holder, "note": a.note, "auto_dispatch": a.auto_dispatch, "cleared": cleared }),
+        json!({ "from": from, "to": a.holder, "note": a.note, "auto_dispatch": a.auto_dispatch, "cleared": cleared, "has_handoff": item.handoff.is_some(), "handoff_post": a.handoff_post }),
     );
     if let Some((thread, why)) = &revoked {
         hub::notify_claim_revoked(ctx, &item, thread, why)?;

@@ -451,6 +451,14 @@ pub(crate) fn seat_read_gate(conn: &Connection, project: &ProjectId, role: Optio
     Ok(ReadGate { everything: false, who: Who { role, any_thread: true, ..Who::default() }, grants: grants(conn, project)?, default: true })
 }
 
+/// The read gate of `who` on a project's board as one of its threads,
+/// with no row to read it from: a thread not made yet in a role
+/// (`handoff::Recipient::ToBe`). The project's grants decide, and a
+/// channel none covers is read, as for any thread of it.
+pub(crate) fn gate_of(conn: &Connection, project: &ProjectId, who: Who) -> R<ReadGate> {
+    Ok(ReadGate { everything: false, who, grants: grants(conn, project)?, default: true })
+}
+
 // ------------------------------------------------------------------- reads
 
 /// One thread of a channel, as a channel read gives it.

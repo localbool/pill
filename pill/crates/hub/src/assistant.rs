@@ -889,6 +889,7 @@ mod tests {
             harness: None,
             chosen: false,
             follows_assistant: None,
+            handoff: None,
             effort: None,
             place: None,
             node: None,

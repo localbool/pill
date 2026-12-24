@@ -472,6 +472,8 @@ mod tests {
             first_message: None,
             speed: None,
             source: None,
+            handoff: None,
+            handoff_post: None,
         };
         let thread: ThreadId = match send(&mut store, &mut n, &member, Command::ThreadCreate(create), 1_000).output {
             Output::Created { row } => row.id.parse().unwrap(),

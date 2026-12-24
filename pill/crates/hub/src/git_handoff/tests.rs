@@ -417,6 +417,8 @@ fn world() -> World {
         first_message: None,
         speed: None,
         source: None,
+        handoff: None,
+        handoff_post: None,
     };
     let workhorse: ThreadId = made(&mut store, Actor::Thread { thread: hive.clone() }, Command::ThreadCreate(thread(Some(project.clone()), Some(workhorse_role.clone()), None))).parse().unwrap();
     let home: ThreadId = made(&mut store, me.clone(), Command::ThreadCreate(thread(None, None, None))).parse().unwrap();

@@ -200,7 +200,7 @@ fn a_hold_released_by_a_close_starts_what_it_held_with_no_hive_turn() {
     );
     let handed = w.ok(
         w.member(),
-        Command::ItemHold(ItemHold { retention_sources: Default::default(), item: next.clone(), holder: Holder::Agent { role: Some(l.workhorse.clone()) }, note: None, epoch: None, auto_dispatch: Some(true), target: None, clear_target: false }),
+        Command::ItemHold(ItemHold { retention_sources: Default::default(), item: next.clone(), holder: Holder::Agent { role: Some(l.workhorse.clone()) }, note: None, epoch: None, auto_dispatch: Some(true), target: None, clear_target: false, handoff: None, handoff_post: None }),
     );
     assert_eq!(dispatched(&handed.events, &next), None, "it waits on the hold");
 

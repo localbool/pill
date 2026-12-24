@@ -287,6 +287,8 @@ fn an_outcome_starts_from_a_playbook_and_its_changes_are_kept() {
             note: Some("The member knows the reporter".into()),
             epoch: None,
             auto_dispatch: None,
+            handoff: None,
+            handoff_post: None,
         }),
     );
     assert_eq!(

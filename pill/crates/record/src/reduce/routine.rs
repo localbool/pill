@@ -5994,6 +5994,8 @@ fn dispatch(ctx: &mut Ctx, row: &Routine, run: Option<&RunId>, test: bool, given
                 expected_holder_role: None,
                 first_message: None,
                 source: None,
+                handoff: None,
+                handoff_post: None,
             };
             match super::run(ctx, &Command::ThreadCreate(create))? {
                 Output::Created { row: made } => match ThreadId::parse(&made.id) {

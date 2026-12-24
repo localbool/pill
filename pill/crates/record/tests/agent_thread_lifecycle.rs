@@ -981,7 +981,7 @@ fn stuck(item: &ItemId) -> Command {
 }
 
 fn hand_on_to_any_agent(item: &ItemId) -> Command {
-    Command::ItemHold(ItemHold { retention_sources: Default::default(), item: item.clone(), holder: Holder::Agent { role: None }, note: None, epoch: None, auto_dispatch: Some(true), target: None, clear_target: false })
+    Command::ItemHold(ItemHold { retention_sources: Default::default(), item: item.clone(), holder: Holder::Agent { role: None }, note: None, epoch: None, auto_dispatch: Some(true), target: None, clear_target: false, handoff: None, handoff_post: None })
 }
 
 fn update_title(ask: &AskId, title: &str) -> Command {

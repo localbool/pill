@@ -564,6 +564,7 @@ pub(crate) mod tests {
             harness: None,
             chosen: false,
             follows_assistant: None,
+            handoff: None,
             effort: None,
             place: None,
             node: None,
@@ -852,6 +853,8 @@ pub(crate) mod tests {
                 first_message: None,
                 speed: None,
                 source: None,
+                handoff: None,
+                handoff_post: None,
             };
             let Some(project) = project else {
                 return HoldWorld::made(self.by_member(pill_proto::Command::ThreadCreate(create))).parse().unwrap();

@@ -63,6 +63,8 @@ async fn a_sealed_helpers_handoff_never_becomes_open_work() {
         first_message: None,
         speed: None,
         source: None,
+        handoff: None,
+        handoff_post: None,
     };
     let applied = hub
         .record

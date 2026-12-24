@@ -188,6 +188,8 @@ mod sealed_lists {
             first_message: None,
             speed: None,
             source: None,
+            handoff: None,
+            handoff_post: None,
         }
     }
 
@@ -891,6 +893,8 @@ mod a_conversations_helpers_sends {
             first_message: None,
             speed: None,
             source: None,
+            handoff: None,
+            handoff_post: None,
         }
     }
 

@@ -362,6 +362,11 @@ fn create_thread_minted(
     if let Some(first) = &a.first_message {
         named(first, "a thread's first message")?;
     }
+    // So is its handoff's shape: one of `handoff` and `handoff_post`, an
+    // inline one a whole `handoff@1` (its post is read once its id is known).
+    if let Err(why) = pill_proto::handoff::check_args(a.handoff.as_ref().filter(|v| !v.is_null()), a.handoff_post) {
+        return invalid(why);
+    }
     if a.claim_item.is_none() && (a.claim_lease_ms.is_some() || a.expected_holder_role.is_some()) {
         return invalid("`claim_lease_ms` and `expected_holder_role` require `claim_item`");
     }
@@ -810,6 +815,18 @@ fn create_thread_minted(
         Some(id) => id,
         None => ctx.new_id(RowKind::Thread, &a.id)?,
     };
+    // Its handoff: a board message both its caller and the new thread (by
+    // its id and role) may read, or refused as no message at all
+    // (`handoff::resolve`), so no caller hands a channel's words to a role
+    // that may not read them.
+    let handoff = crate::handoff::resolve(
+        ctx.conn,
+        a.project.as_ref(),
+        &ctx.actor,
+        Some(&crate::handoff::Recipient::ToBe { thread: Some(id.clone()), role: role_id.clone() }),
+        a.handoff.as_ref(),
+        a.handoff_post,
+    )?;
     // The ask a work thread is started for (its answer settles it,
     // `hub::auto_settle`) is one its starter sees as every ask named by its
     // id is seen ([`setting::Viewer::ask_seen`]): its project and items,
@@ -861,6 +878,7 @@ fn create_thread_minted(
         effort,
         speed,
         follows_assistant: None,
+        handoff,
         place,
         paths,
         node: None,
@@ -1114,6 +1132,18 @@ fn create_thread_minted(
                 ctx.put(&mut row)?;
             }
         }
+        // Naming no handoff of its own, it takes its item's, while it may
+        // read it: never the hub's own start, which tells it in its first
+        // message (`hub::handoff_text`), so it is never told twice.
+        if a.handoff.as_ref().filter(|v| !v.is_null()).is_none() && a.handoff_post.is_none() && !matches!(ctx.actor, Actor::Hub) {
+            let claimed: Item = ctx.need(item.as_str())?;
+            if let Some(stored) = claimed.handoff {
+                if crate::handoff::still_told(ctx.conn, &stored, &crate::handoff::Recipient::Thread(row.id.clone()))? {
+                    row.handoff = Some(stored);
+                    ctx.put(&mut row)?;
+                }
+            }
+        }
     }
     // Where it runs, now all of that is settled (named, inherited, its
     // place's or its item's), held to the one gate of work on another
@@ -1347,6 +1377,8 @@ pub(crate) fn discussion_create(ctx: &mut Ctx, a: &DiscussionCreate) -> R<Output
             first_message: None,
             speed: None,
             source: None,
+            handoff: None,
+            handoff_post: None,
         },
         Some(elsewhere),
     )?;
@@ -6703,6 +6735,7 @@ pub(crate) fn helper_wanted(ctx: &mut Ctx, a: &HelperWanted) -> R<Output> {
         harness: a.harness.clone(),
         chosen: false,
         follows_assistant: None,
+        handoff: None,
         effort: None,
         place: beside.first().cloned(),
         node: if beside.is_empty() && !parent_in_pool {
@@ -10284,6 +10317,9 @@ pub(crate) fn thread_fork(ctx: &mut Ctx, a: &ThreadFork) -> R<Output> {
         running_since: None,
         turn_message: None,
         turn_unsaid: false,
+        // A fork carries its source's conversation, not a fresh opening's
+        // structured handoff.
+        handoff: None,
         versions: Vec::new(),
         forked_from_seq: a.upto,
         folder: source.folder.clone(),

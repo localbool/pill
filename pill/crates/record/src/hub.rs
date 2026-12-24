@@ -3590,7 +3590,7 @@ pub(crate) fn job_ended_text(ctx: &Ctx, entries: &[JobEndedEntry]) -> R<String> 
         });
     }
     let mut text = String::from(if entries.len() == 1 { "A job ended." } else { "Jobs ended." });
-    text.push_str(" No need to wait or poll; `job_output` with `after: 0` reads kept output (newest 512 KiB), and `next` is the end offset.");
+    text.push_str(" No need to wait or poll; `job_output` with no `after` gives its newest 8 KiB (`more_earlier`, `note`), `after: N` reads forward from N, and `next` is the end offset.");
     for (e, tail) in entries.iter().zip(tails) {
         let state = serde_json::to_value(e.state).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
         let code = e.exit_code.map_or_else(|| "none".to_owned(), |c| c.to_string());
@@ -8002,6 +8002,7 @@ fn open_hub_thread(
         harness,
         chosen: false,
         follows_assistant: None,
+        handoff: None,
         effort: None,
         place: None,
         node: None,
@@ -13292,6 +13293,8 @@ pub(crate) fn try_start_worker(ctx: &mut Ctx, item: &Item, role: &Role, trigger:
         first_message: None,
         speed: None,
         source: None,
+        handoff: None,
+        handoff_post: None,
     };
     // Filed, handed on or woken on a routine's run's doing (invariant 9):
     // the worker is started on that run's behalf, so it is begun as that
@@ -13929,10 +13932,10 @@ fn dispatch_why(ctx: &Ctx, item: &Item, how: &WorkerStart<'_>) -> String {
 
 /// What a worker started on an item is told first: who started it (`how`),
 /// the task, its outcome, repository, playbook guidance, brief and files,
-/// the note it was handed on with, its board threads and who reported it;
-/// what the steps before it closed with and the things they and it are
-/// linked to; and how to finish.
-fn handoff_text(ctx: &Ctx, item: &Item, role: &Role, how: &WorkerStart<'_>) -> R<String> {
+/// the note it was handed on with, its structured handoff, its board
+/// threads and who reported it; what the steps before it closed with and
+/// the things they and it are linked to; and how to finish.
+pub(crate) fn handoff_text(ctx: &Ctx, item: &Item, role: &Role, how: &WorkerStart<'_>) -> R<String> {
     let mut out = format!(
         "{} as `{}` on this task and claimed it for you: {} (`{}`).",
         started_by(ctx, how),
@@ -13969,6 +13972,13 @@ fn handoff_text(ctx: &Ctx, item: &Item, role: &Role, how: &WorkerStart<'_>) -> R
     let approvals = approvals_of(ctx, item)?;
     if !approvals.is_empty() {
         out.push_str(&format!("\nApproved (its gated action may go ahead, within any note):\n{}", approvals.join("\n")));
+    }
+    // Its structured handoff, as data: a board message read again now, and
+    // told only while it is there and this role may read it.
+    if let Some(stored) = &item.handoff {
+        let to = crate::handoff::Recipient::ToBe { thread: None, role: Some(role.id.clone()) };
+        out.push('\n');
+        out.push_str(&crate::handoff::told(ctx.conn, stored, &to)?);
     }
     let boards = board_threads_of(ctx, item)?;
     if !boards.is_empty() {
@@ -14616,6 +14626,8 @@ mod reserved_event_tests {
             first_message: None,
             speed: None,
             source: None,
+            handoff: None,
+            handoff_post: None,
         })));
         s.waiter = created(s.by_member(file(&outcome, "Send the invites", ClosesOn::Manual)));
         s.by_event = created(s.by_member(file(

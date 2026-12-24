@@ -141,7 +141,7 @@ fn batch(project: &ProjectId, action: BatchAction, items: Vec<ItemId>, to: Optio
 }
 
 fn hold(item: &ItemId, role: &RoleId, to: Option<ExecTarget>, clear_target: bool) -> Command {
-    Command::ItemHold(ItemHold { retention_sources: Default::default(), item: item.clone(), holder: Holder::Agent { role: Some(role.clone()) }, note: None, epoch: None, auto_dispatch: Some(false), target: to, clear_target })
+    Command::ItemHold(ItemHold { retention_sources: Default::default(), item: item.clone(), holder: Holder::Agent { role: Some(role.clone()) }, note: None, epoch: None, auto_dispatch: Some(false), target: to, clear_target, handoff: None, handoff_post: None })
 }
 
 fn set_thread(thread: &ThreadId, to: Option<ExecTarget>) -> Command {

@@ -373,6 +373,7 @@ mod tests {
             harness: None,
             chosen: false,
             follows_assistant: None,
+            handoff: None,
             effort: None,
             place: None,
             node: None,
@@ -660,6 +661,8 @@ mod by_record_tests {
             first_message: None,
             speed: None,
             source: None,
+            handoff: None,
+            handoff_post: None,
         };
         let parent = made(w.member(Command::ThreadCreate(create)).await);
         assert_eq!(w.hub(Command::HubTurnWanted(TurnWanted { thread: parent.clone(), person_waiting: false, move_up_only_if_queued: false })).await, Output::Started);
@@ -719,6 +722,8 @@ mod by_record_tests {
             first_message: None,
             speed: None,
             source: None,
+            handoff: None,
+            handoff_post: None,
         })
     }
 

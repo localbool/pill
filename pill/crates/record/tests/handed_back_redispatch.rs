@@ -69,7 +69,7 @@ fn hold(w: &mut World, by: Actor, item: &ItemId, role: &RoleId, auto: Option<boo
 fn hold_with(w: &mut World, by: Actor, item: &ItemId, role: &RoleId, auto: Option<bool>, note: &str) -> Applied {
     w.ok(
         by,
-        Command::ItemHold(ItemHold { retention_sources: Default::default(), item: item.clone(), holder: Holder::Agent { role: Some(role.clone()) }, note: Some(note.into()), epoch: None, auto_dispatch: auto, target: None, clear_target: false }),
+        Command::ItemHold(ItemHold { retention_sources: Default::default(), item: item.clone(), holder: Holder::Agent { role: Some(role.clone()) }, note: Some(note.into()), epoch: None, auto_dispatch: auto, target: None, clear_target: false, handoff: None, handoff_post: None }),
     )
 }
 
@@ -601,7 +601,7 @@ fn a_holds_note_is_at_most_two_thousand_characters() {
     let (item, _) = member_files(&mut w, held_for(&l.outcome, "Long note", &l.workhorse, None));
     let worker = claimer(&w, &item).unwrap();
     let hold = |note: String| {
-        Command::ItemHold(ItemHold { retention_sources: Default::default(), item: item.clone(), holder: Holder::Agent { role: Some(l.reviewer.clone()) }, note: Some(note), epoch: None, auto_dispatch: Some(false), target: None, clear_target: false })
+        Command::ItemHold(ItemHold { retention_sources: Default::default(), item: item.clone(), holder: Holder::Agent { role: Some(l.reviewer.clone()) }, note: Some(note), epoch: None, auto_dispatch: Some(false), target: None, clear_target: false, handoff: None, handoff_post: None })
     };
 
     // One past the cap, in multi-byte characters: refused, nothing changed.
@@ -704,7 +704,7 @@ fn a_worker_may_still_not_hand_back_with_the_hub_on() {
     let worker = claimer(&w, &item).unwrap();
     let refused = w.refused(
         World::agent(&worker),
-        Command::ItemHold(ItemHold { retention_sources: Default::default(), item: item.clone(), holder: Holder::Agent { role: Some(l.hive_role.clone()) }, note: None, epoch: None, auto_dispatch: Some(true), target: None, clear_target: false }),
+        Command::ItemHold(ItemHold { retention_sources: Default::default(), item: item.clone(), holder: Holder::Agent { role: Some(l.hive_role.clone()) }, note: None, epoch: None, auto_dispatch: Some(true), target: None, clear_target: false, handoff: None, handoff_post: None }),
     );
     assert!(matches!(refused, Rejected::NotAllowed { .. }), "{refused:?}");
     assert_eq!(claimer(&w, &item), Some(worker), "still claimed");

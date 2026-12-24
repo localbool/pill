@@ -83,6 +83,7 @@ pub mod dictation;
 pub mod event;
 pub mod features;
 pub mod fleet;
+pub mod handoff;
 pub mod ids;
 pub mod integrations;
 pub mod integrations_exec;

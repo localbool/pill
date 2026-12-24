@@ -185,6 +185,8 @@ fn hold(item: &ItemId, holder: Holder, note: Option<&str>) -> Command {
         note: note.map(str::to_owned),
         epoch: None,
         auto_dispatch: None,
+        handoff: None,
+        handoff_post: None,
     })
 }
 

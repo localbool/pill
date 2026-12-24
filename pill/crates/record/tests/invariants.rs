@@ -1924,6 +1924,8 @@ impl Lab {
                         note: None,
                         epoch: None,
                         auto_dispatch: None,
+                        handoff: None,
+                        handoff_post: None,
                     }),
                 )
             }

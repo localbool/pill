@@ -6922,6 +6922,8 @@ mod secret_part_tests {
             first_message: None,
             speed: None,
             source: None,
+            handoff: None,
+            handoff_post: None,
         };
         ThreadId::parse(&applied(store, owner, n, Command::ThreadCreate(create))).unwrap()
     }
@@ -7171,6 +7173,8 @@ mod member_ask_routing_tests {
             first_message: None,
             speed: None,
             source: None,
+            handoff: None,
+            handoff_post: None,
         }
     }
 

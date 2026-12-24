@@ -339,6 +339,8 @@ fn hive_role_thread(w: &mut HiveWorld, title: &str, origin: pill_proto::ThreadOr
         first_message: None,
         speed: None,
         source: None,
+        handoff: None,
+        handoff_post: None,
     };
     w.made(Actor::Hub, Command::ThreadCreate(create)).parse().unwrap()
 }
@@ -559,6 +561,8 @@ impl HiveWorld {
             first_message: None,
             speed: None,
             source: None,
+            handoff: None,
+            handoff_post: None,
         };
         let task: ThreadId = made(&mut store, by_hive.clone(), Command::ThreadCreate(thread(Some(project.clone()), Some(workhorse.clone())))).parse().unwrap();
         let peer: ThreadId = made(&mut store, by_hive, Command::ThreadCreate(thread(Some(project.clone()), Some(workhorse)))).parse().unwrap();
@@ -770,6 +774,8 @@ fn plain_thread(w: &mut HiveWorld, project: Option<pill_proto::ProjectId>, title
         first_message: None,
         speed: None,
         source: None,
+        handoff: None,
+        handoff_post: None,
     };
     w.made(Actor::Hub, Command::ThreadCreate(create)).parse().unwrap()
 }

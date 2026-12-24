@@ -428,7 +428,7 @@ fn board_queues_and_role_room_are_the_projects_own() {
 // ------------------------------------------------------- Step 4 fix round
 
 fn hold_to(item: &ItemId, holder: Holder, auto_dispatch: Option<bool>) -> Command {
-    Command::ItemHold(ItemHold { retention_sources: Default::default(), clear_target: false, target: None, item: item.clone(), holder, note: None, epoch: None, auto_dispatch })
+    Command::ItemHold(ItemHold { retention_sources: Default::default(), clear_target: false, target: None, item: item.clone(), holder, note: None, epoch: None, auto_dispatch, handoff: None, handoff_post: None })
 }
 
 fn scored_since(project: &ProjectId, thread: &ThreadId, start_rev: u64, started_at: Millis) -> Command {
@@ -827,7 +827,7 @@ fn an_item_an_agent_handed_back_onto_the_owner_with_no_ask_is_named() {
     w.claim(&worker, &proofs, 30 * MINUTE).unwrap();
     w.ok(
         World::agent(&worker),
-        Command::ItemHold(ItemHold { retention_sources: Default::default(), clear_target: false, target: None, item: proofs.clone(), holder: Holder::Member { member: w.owner.clone() }, note: Some("needs the owner's eye".into()), epoch: None, auto_dispatch: None }),
+        Command::ItemHold(ItemHold { retention_sources: Default::default(), clear_target: false, target: None, item: proofs.clone(), holder: Holder::Member { member: w.owner.clone() }, note: Some("needs the owner's eye".into()), epoch: None, auto_dispatch: None, handoff: None, handoff_post: None }),
     );
     assert!(w.item(&proofs).past_count > 0, "a claim on it ended");
     assert_eq!(unasked(&w, &project), [proofs]);
@@ -972,7 +972,7 @@ fn an_answered_ask_quiets_the_line_only_when_newer_than_the_item() {
     w.claim(&worker, &proofs, 30 * MINUTE).unwrap();
     w.ok(
         World::agent(&worker),
-        Command::ItemHold(ItemHold { retention_sources: Default::default(), clear_target: false, target: None, item: proofs.clone(), holder: Holder::Member { member: w.owner.clone() }, note: None, epoch: None, auto_dispatch: None }),
+        Command::ItemHold(ItemHold { retention_sources: Default::default(), clear_target: false, target: None, item: proofs.clone(), holder: Holder::Member { member: w.owner.clone() }, note: None, epoch: None, auto_dispatch: None, handoff: None, handoff_post: None }),
     );
     assert!(w.item(&proofs).rev > w.ask(&earlier).rev, "put on the owner after the answer");
     assert_eq!(unasked(&w, &project), [proofs]);
@@ -1004,7 +1004,7 @@ fn a_later_write_to_an_answered_ask_never_quiets_an_item_put_on_the_owner_after_
     w.claim(&worker, &proofs, 30 * MINUTE).unwrap();
     w.ok(
         World::agent(&worker),
-        Command::ItemHold(ItemHold { retention_sources: Default::default(), clear_target: false, target: None, item: proofs.clone(), holder: Holder::Member { member: w.owner.clone() }, note: None, epoch: None, auto_dispatch: None }),
+        Command::ItemHold(ItemHold { retention_sources: Default::default(), clear_target: false, target: None, item: proofs.clone(), holder: Holder::Member { member: w.owner.clone() }, note: None, epoch: None, auto_dispatch: None, handoff: None, handoff_post: None }),
     );
     assert!(w.item(&proofs).rev > answered, "put on the owner after the answer");
     assert_eq!(unasked(&w, &project), std::slice::from_ref(&proofs));
@@ -1340,6 +1340,8 @@ fn hand_on(item: &ItemId, role: &RoleId, note: Option<&str>) -> Command {
         note: note.map(str::to_owned),
         epoch: None,
         auto_dispatch: Some(false),
+        handoff: None,
+        handoff_post: None,
     })
 }
 

@@ -297,7 +297,7 @@ fn results(applied: &Applied) -> Vec<BatchResult> {
 }
 
 fn hold(item: &ItemId, role: &RoleId, auto: Option<bool>) -> Command {
-    Command::ItemHold(ItemHold { retention_sources: Default::default(), item: item.clone(), holder: Holder::Agent { role: Some(role.clone()) }, note: None, epoch: None, auto_dispatch: auto, target: None, clear_target: false })
+    Command::ItemHold(ItemHold { retention_sources: Default::default(), item: item.clone(), holder: Holder::Agent { role: Some(role.clone()) }, note: None, epoch: None, auto_dispatch: auto, target: None, clear_target: false, handoff: None, handoff_post: None })
 }
 
 fn set_thread(thread: &ThreadId, to: Option<ExecTarget>) -> Command {

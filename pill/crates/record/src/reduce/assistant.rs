@@ -434,7 +434,7 @@ pub(crate) fn contact_starts_helpers(ctx: &Ctx, tag: &AssistantSession) -> R<boo
 /// What a contact's conversation `by` may ask of `thread.create`, checked
 /// before anything else is looked up: a helper of its own and nothing that
 /// names the owner's workspace (a project, role, outcome, item, ask, place,
-/// target, folder or paths) or another lineage, so nothing it names says
+/// target, folder, paths or handoff) or another lineage, so nothing it names says
 /// whether a row is there. Then, as its contact reads now, only a trusted
 /// one that runs tools starts one; any other contact is refused (one that
 /// names a model or harness as the member's alone, as before). What it
@@ -526,6 +526,10 @@ fn contact_helper_names_nothing(tag: &AssistantSession, by: &ThreadId, a: &Threa
         ("paths", !a.paths.is_empty()),
         ("folder", a.folder.is_some()),
         ("focus_paths", !a.focus_paths.is_empty()),
+        // A handoff is a board post of a project or told to a worker of one:
+        // never a contact's helper's (P0-A2 N3).
+        ("handoff", a.handoff.as_ref().is_some_and(|v| !v.is_null())),
+        ("handoff_post", a.handoff_post.is_some()),
     ];
     if let Some((field, _)) = named.iter().find(|(_, given)| *given) {
         return not_allowed(contact_names_nothing(tag, field));

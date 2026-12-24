@@ -1188,11 +1188,15 @@ pub struct ItemRelease {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ItemHold {
     pub item: ItemId,
-    /// The new holder. For an agent, the role it is for, or none for any;
-    /// a thread takes it by `item.claim`.
+    /// The new holder; for an agent, its role (none: any).
+    ///
+    /// For an agent, the role it is for, or none for any; a thread takes
+    /// it by `item.claim`.
     pub holder: Holder,
     #[serde(default)]
     pub note: Option<String>,
+    /// The run's `claim.epoch`; an older claim's is refused.
+    ///
     /// The claim the run holds (`claim.epoch`): one from an earlier run
     /// names an older claim and is refused.
     #[serde(default)]
@@ -1212,6 +1216,16 @@ pub struct ItemHold {
     #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
     #[schemars(skip)]
     pub retention_sources: Vec<crate::integrations::RetentionSource>,
+    // An inline `handoff@1` (<=6 KiB) told to its next worker; left out,
+    // any earlier one is cleared. Said in the tool's own words: the field
+    // is shown bare, to keep `item_hold` within its 2 KB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "crate::handoff::bare_object_schema")]
+    pub handoff: Option<serde_json::Value>,
+    // Or a board post's seq (not with `handoff`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "crate::handoff::bare_seq_schema")]
+    pub handoff_post: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -3405,9 +3419,7 @@ pub struct ThreadCreate {
     pub ask: Option<AskId>,
     #[serde(default)]
     pub role: Option<RoleId>,
-    /// The model for this thread, chosen by the member or its starting
-    /// thread; its role's model, harness and fallbacks then do not apply.
-    /// Left out: its role's.
+    /// Its model, in place of its role's model, harness and fallbacks.
     ///
     /// The model for this thread, the member's or its starting thread's
     /// choice. Its role's model, harness and fallbacks then do not apply.
@@ -3488,9 +3500,7 @@ pub struct ThreadCreate {
     /// the hub. Left out, a thread a thread starts takes its starter's.
     #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<String>,
-    /// The folder it works in, never a branch, within `paths`' bounds. Left
-    /// out: its starter's on its starter's machine, else the sandbox's
-    /// workspace or its own.
+    /// Its folder (never a branch), within `paths`' bounds. Left out: its starter's on its starter's machine, else the sandbox's workspace or its own.
     ///
     /// Left out, a thread takes the folder its starter was given, if any,
     /// when it runs on its starter's machine (directly or in that machine's
@@ -3521,6 +3531,16 @@ pub struct ThreadCreate {
     /// Its task, queued and run at once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_message: Option<String>,
+    // An inline `handoff@1` (<=6 KiB) told in its opening as data. Said in
+    // the tool's own words: the field is shown bare, so the Hive's lazy
+    // opening keeps room for its board tools (`tool_budgets`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "crate::handoff::bare_object_schema")]
+    pub handoff: Option<serde_json::Value>,
+    // Or a board post's seq (not with `handoff`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "crate::handoff::bare_seq_schema")]
+    pub handoff_post: Option<u64>,
 }
 
 /// What a thread says it is doing, for the work registry.
@@ -7548,7 +7568,7 @@ commands! {
     "item.claim" => ItemClaim(ItemClaim), Anyone, None, "Claim an item, with a lease, for the calling thread: leave `thread` out. To start a worker on it, pass `claim_item` to `thread_create`.\n\nClaim an item, with a lease, for the calling thread: leave `thread` out. To start a worker on it, pass `claim_item` to `thread_create`. An item whose `gate` is not empty is refused until its gate ask is approved or active standing approvals cover every gate on it, which lifts them as it is claimed; its live holder claims it again all the same.";
     "item.renew" => ItemRenew(ItemClaim), Anyone, None, "Renew the lease on a claimed item, never shortening it; a thread leaves `thread` out. A lapsed lease is not renewed.";
     "item.release" => ItemRelease(ItemRelease), Anyone, None, "Give up your claim; the holder stays for another thread to claim. Not needed after `item_hold`, which clears it.";
-    "item.hold" => ItemHold(ItemHold), Anyone, None, "Change who holds an item; this also clears any claim on it, so no `item_release` follows. Held for a member, it sits silently in their On you and notifies nobody: what they must do, decide or approve, ask with `ask_raise` instead.";
+    "item.hold" => ItemHold(ItemHold), Anyone, None, "Change who holds an item, clearing any claim. Held for a member, it notifies nobody: `ask_raise` what they must do. `handoff` (handoff@1, <=6 KiB) or `handoff_post` (a board seq) goes to its next worker.";
     "item.wait" => ItemWait(ItemWait), Anyone, None, "Set multiple waits on an item at once (`on` list: items, times, events, room, holds). One removable wait: `wait_add`.";
     "item.stuck" => ItemStuck(ItemStuck), Anyone, None, "Say an item is stuck, with the reason in words. Its holder or the project's Hive says so; the reason is shown as the cause until the item next moves.";
     "item.rank" => ItemRank(ItemRank), Anyone, None, "Move an item within its outcome.";
@@ -7642,7 +7662,7 @@ commands! {
     "harness.sign_in" => HarnessSignIn(HarnessSignInChange), Member, None, "Start, call off or sign out a harness's own sign-in (Muse Code) on one machine. A thread sends it through `harness_sign_in`, which reads how it stands too.";
     "harness.update" => HarnessUpdate(HarnessUpdateChange), Member, None, "Update a harness's CLI on one machine to its newest release, or call its update off: the workspace's owner alone. A thread sends it through `harness_updates`, which reads how it stands and checks for a release too.";
 
-    "thread.create" => ThreadCreate(ThreadCreate), Anyone, None, "Create a thread, in a project (left out: the caller's own) or outside any. A thread starts another only in its own role or one that may do no more (none named: its own); a project's Hive, in any project role. It may name the new thread's `model`, `harness` and `effort`; else the role's or the workspace default runs.\n\nCreate a thread, in a project or outside any. A thread in a project that leaves out `project` starts it in its own project; a project's role is for that project's threads only. The member picks no role: a thread he starts outside a project has none, and one he starts in a project is a discussion with Hive; naming a role, he is refused. A thread starts another only in its own role or in one that may do no more; a project's Hive starts its project's threads in any role. With no role named, a thread a thread starts is in its starter's role. A thread may choose the `model`, `harness` and `effort` of a thread it starts, checked as a member's choice is. In a harness that runs nothing without a model, one naming none gets its role's or the workspace default where that harness runs it, or is refused naming the models it runs.";
+    "thread.create" => ThreadCreate(ThreadCreate), Anyone, None, "Create a thread, in a project or outside any. A thread starts another only in its own role or one that may do no more (none named: its own); a project's Hive, in any project role. It may name the new thread's `model`, `harness` and `effort`; else the role's or the workspace default runs. `handoff` (handoff@1, <=6 KiB) or `handoff_post` (a board seq): told as data.\n\nCreate a thread, in a project or outside any. A thread in a project that leaves out `project` starts it in its own project; a project's role is for that project's threads only. The member picks no role: a thread he starts outside a project has none, and one he starts in a project is a discussion with Hive; naming a role, he is refused. A thread starts another only in its own role or in one that may do no more; a project's Hive starts its project's threads in any role. With no role named, a thread a thread starts is in its starter's role. A thread may choose the `model`, `harness` and `effort` of a thread it starts, checked as a member's choice is. In a harness that runs nothing without a model, one naming none gets its role's or the workspace default where that harness runs it, or is refused naming the models it runs.";
     "thread.send" => ThreadSend(ThreadText), Anyone, None, "Send a message to a thread; it waits in the thread's pending list until delivered. `mentions` may tag roles (of that project or the workspace), models (name, harness, effort) or projects (`{kind: project, project}`), which the turn's agent honors when it coordinates or delegates. A file `attachment_upload` kept, named in the words as `[[pill:att:<id>:<name>]]`, goes with it.\n\nSend a message to a thread. It waits in the thread's pending list until it is delivered. It may tag roles (in a project's thread: a role of that project or of the workspace), models (by name, with a harness and an effort) or projects it can see in `mentions`: the turn's agent is told to honor them when it coordinates or delegates the work. A file `attachment.upload` kept, named in the words as `[[pill:att:<id>:<name>]]`, goes with the message as `thread.send_attached` carries it. A member writing in an archived (settled) thread brings it back, as `thread.unarchive` does, and the message is queued in the same command (`thread.unarchived`, then an untitled thread's `thread.renamed`, then `thread.message_queued`); a thread of an archived project stays settled and the message is refused. Anyone else is refused while the thread is archived.";
     "thread.send_attached" => ThreadSendAttached(crate::attach::SendAttached), Anyone, None, "Send a thread a message with extras: comments, record refs, view events, node `files` (`[{path}]`, no upload needed), and kept `attachments` (`att_...` via `attachment_upload`, not `picture_upload`'s `sha256:...`). Inline chips: `[[pill:ref:<kind>:<id>]]`, `[[pill:att:<id>:<name>]]`, `[[pill:file:<node>:<path>]]`. `steer`: into running turn.\n\nSend a thread one message with what it carries besides words: comments pinned to what an agent brought (lines of a diff, a region of a picture, a PDF page, a moment of a video, an element of a page, a failing check or review comment), references (a thread, discussion, project, outcome, item, ask, page, routine, wiki page or board message), events an interactive view sent, files the hub keeps (`attachments`, ids `attachment.upload` gave) and files on nodes (`files`). The words may carry chips where they stand: `[[pill:ref:<kind>:<id>]]`, `[[pill:att:<id>:<name>]]`, `[[pill:file:<node or empty>:<path>]]`. Each reference is resolved to what the receiving thread may see, never across a sealed compartment. The thread reads the words with each chip as a link where it stood, a plain list of the rest, and the whole structure in a `pill-attached` block. With `steer`, into the running turn. Without `steer`, a member writing in an archived (settled) thread brings it back as `thread.send` does (`thread.unarchived`, then any auto-title's `thread.renamed`, then `thread.message_queued`, in one command); anyone else is refused while it is archived.";
     "thread.steer" => ThreadSteer(ThreadText), Anyone, None, "Send a message into the turn that is running, without stopping what it does. Refused when no turn runs: send it instead. Its `mentions`, and a kept file named in its words, are those of `thread.send`.";

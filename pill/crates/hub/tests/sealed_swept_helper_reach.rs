@@ -60,6 +60,8 @@ fn thread(project: Option<&ProjectId>, parent: Option<&ThreadId>, title: &str) -
         first_message: None,
         speed: None,
         source: None,
+        handoff: None,
+        handoff_post: None,
     })
 }
 

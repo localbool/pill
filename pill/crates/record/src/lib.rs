@@ -24,6 +24,7 @@ mod curated;
 mod decision;
 mod derive;
 mod fallback;
+mod handoff;
 mod feed;
 mod file;
 mod hub;

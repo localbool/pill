@@ -799,7 +799,7 @@ fn a_lapse_handed_back_before_its_worker_starts_never_joins_the_hand_back() {
     let l = lapsed(&mut w);
     w.ok(
         w.member(),
-        Command::ItemHold(ItemHold { retention_sources: Default::default(), item: l.item.clone(), holder: Holder::Agent { role: Some(l.hive.clone()) }, note: None, epoch: None, auto_dispatch: None, target: None, clear_target: false }),
+        Command::ItemHold(ItemHold { retention_sources: Default::default(), item: l.item.clone(), holder: Holder::Agent { role: Some(l.hive.clone()) }, note: None, epoch: None, auto_dispatch: None, target: None, clear_target: false, handoff: None, handoff_post: None }),
     );
     let row = thread_row(&w, &l.worker);
     assert_eq!(row.state, ThreadState::Archived, "{row:?}");
@@ -942,7 +942,7 @@ fn a_lapse_handed_back_while_its_worker_waits_in_the_queue_never_joins_the_hand_
     waits_in_queue(&mut w, &l, &l.worker);
     let held = w.ok(
         w.member(),
-        Command::ItemHold(ItemHold { retention_sources: Default::default(), item: l.item.clone(), holder: Holder::Agent { role: Some(l.hive.clone()) }, note: None, epoch: None, auto_dispatch: None, target: None, clear_target: false }),
+        Command::ItemHold(ItemHold { retention_sources: Default::default(), item: l.item.clone(), holder: Holder::Agent { role: Some(l.hive.clone()) }, note: None, epoch: None, auto_dispatch: None, target: None, clear_target: false, handoff: None, handoff_post: None }),
     );
     let row = thread_row(&w, &l.worker);
     assert_eq!(row.state, ThreadState::Archived, "{row:?}");
@@ -992,7 +992,7 @@ fn a_lapse_on_a_worker_that_ran_before_cancels_its_wait_without_archiving_it() {
     waits_in_queue(&mut w, &l, &l.worker);
     let held = w.ok(
         w.member(),
-        Command::ItemHold(ItemHold { retention_sources: Default::default(), item: l.item.clone(), holder: Holder::Agent { role: Some(l.workhorse.clone()) }, note: None, epoch: None, auto_dispatch: None, target: None, clear_target: false }),
+        Command::ItemHold(ItemHold { retention_sources: Default::default(), item: l.item.clone(), holder: Holder::Agent { role: Some(l.workhorse.clone()) }, note: None, epoch: None, auto_dispatch: None, target: None, clear_target: false, handoff: None, handoff_post: None }),
     );
     let row = thread_row(&w, &l.worker);
     assert_eq!(row.state, ThreadState::Warm, "at rest, never archived: {row:?}");

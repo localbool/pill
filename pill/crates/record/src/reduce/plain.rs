@@ -1783,6 +1783,8 @@ mod tests {
             first_message: None,
             speed: None,
             source: None,
+            handoff: None,
+            handoff_post: None,
         };
         let made = |store: &mut crate::SqliteStore, id: &str, command: Command| match store.apply(&Envelope::new(id.to_owned(), member.clone(), command), 1_000).unwrap().output {
             Output::Created { row } => row.id,

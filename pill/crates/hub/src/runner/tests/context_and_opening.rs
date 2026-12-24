@@ -1066,6 +1066,8 @@ fn a_pulse_never_names_a_thread_of_its_project_its_reader_may_not_see() {
         first_message: None,
         speed: None,
         source: None,
+        handoff: None,
+        handoff_post: None,
     };
     let audit: ThreadId = w.made(w.me.clone(), Command::ThreadCreate(start)).parse().unwrap();
     let hidden = hive_role_thread(&mut w, "Hidden handoff", pill_proto::ThreadOrigin::Hub { why: "a handoff".into(), hidden: false, scope: None }, Some(pill_proto::ThreadParent { thread: audit.clone(), parent_as: pill_proto::ParentAs::Handoff }));
@@ -1348,6 +1350,8 @@ fn a_turn_opens_with_its_projects_wiki_index_and_never_a_body() {
         first_message: None,
         speed: None,
         source: None,
+        handoff: None,
+        handoff_post: None,
     };
     let inside: ThreadId = made(&send(&mut store, Command::ThreadCreate(thread(Some(&project)))).output).parse().unwrap();
     let home: ThreadId = made(&send(&mut store, Command::ThreadCreate(thread(None))).output).parse().unwrap();
@@ -1426,6 +1430,8 @@ fn heavy_jobs_ride_in_the_opening_said_again_only_when_they_change_and_a_discuss
         first_message: None,
         speed: None,
         source: None,
+        handoff: None,
+        handoff_post: None,
     };
     let talk: ThreadId = made(&send(&mut store, Command::DiscussionCreate(DiscussionCreate { project: project.clone(), title: "Launch".into(), first_message: "Let's plan the launch".into(), mentions: vec![], from_thread: None })).output).parse().unwrap();
     // The discussion's Hive starts the task in the workhorse role.
@@ -1676,6 +1682,8 @@ fn threads_keep_their_ways_of_working_and_suggest_what_helps() {
         first_message: None,
         speed: None,
         source: None,
+        handoff: None,
+        handoff_post: None,
     };
     let applied = store.apply(&pill_proto::Envelope::new("c-home".to_owned(), me, Command::ThreadCreate(create)), now).unwrap();
     let Output::Created { row } = &applied.output else { panic!("{:?}", applied.output) };
@@ -1844,6 +1852,8 @@ fn every_kind_of_thread_is_told_its_part_and_only_tools_it_may_use() {
         first_message: None,
         speed: None,
         source: None,
+        handoff: None,
+        handoff_post: None,
     };
     let talk: ThreadId = made(&send(&mut store, me.clone(), Command::DiscussionCreate(DiscussionCreate { project: project.clone(), title: "Launch".into(), first_message: "Let's plan the launch".into(), mentions: vec![], from_thread: None })).output).parse().unwrap();
     let hive = Actor::Thread { thread: talk.clone() };
@@ -6332,4 +6342,58 @@ fn a_contacts_own_helper_is_never_framed_as_another_contacts() {
     assert!(contact_frame(label(), None).is_some(), "the owner's side");
     assert!(contact_frame(label(), Some(&rae)).is_some(), "another contact's");
     assert_eq!(contact_frame(None, Some(&rae)), None, "not a contact's words");
+}
+
+/// P0-A2 (N10): a thread started with a handoff is told it once in its
+/// opening's rules, after a "Not a rule" header, the same on every turn (so
+/// the opening is never sent again for it); a thread with none, a worker
+/// the hub starts on an item (told in its first message instead), and a
+/// contact's conversation are told none. A thread Hive starts to claim the
+/// item takes the item's.
+#[test]
+fn a_threads_handoff_is_told_once_in_its_opening_and_never_twice_nor_to_a_contact() {
+    let mut w = HiveWorld::new();
+    let marker = "structured handoff data from";
+    let told = |w: &HiveWorld, row: &Thread| w.rules(row).into_iter().filter(|rule| rule.contains(marker)).collect::<Vec<_>>();
+    let data = serde_json::json!({ "goal": "Review the delta", "next_action": "Answer the P1s" });
+    let create: pill_proto::command::ThreadCreate = serde_json::from_value(serde_json::json!({ "title": "Review", "project": w.project, "handoff": data })).unwrap();
+    let reviewer: ThreadId = w.made(agent(&w.talk), Command::ThreadCreate(create)).parse().unwrap();
+    let row = w.row(&reviewer);
+    let once = told(&w, &row);
+    assert_eq!(once.len(), 1, "{once:?}");
+    assert!(once[0].starts_with("Not a rule — structured handoff data from the caller") && once[0].contains("goal: Review the delta"), "{}", once[0]);
+    let opening = opening_of(&w.store, &row, None, w.now).unwrap();
+    assert_eq!(opening_of(&w.store, &w.row(&reviewer), None, w.now).unwrap(), opening, "the same opening every turn");
+    assert!(told(&w, &w.row(&w.task)).is_empty(), "a thread started with none");
+    assert!(told(&w, &tagged_contact(&row)).is_empty(), "a contact's conversation is told none");
+
+    // An item handed on with a handoff: the hub's own start tells it in the
+    // first message, not the opening; Hive's start takes it into the row.
+    let workhorse = w.row(&w.task).role.clone().expect("a workhorse");
+    let outcome: pill_proto::OutcomeId = w.made(w.me.clone(), Command::OutcomeCreate(serde_json::from_value(serde_json::json!({ "project": w.project, "title": "Handoffs" })).unwrap())).parse().unwrap();
+    let file = |w: &mut HiveWorld, title: &str| -> pill_proto::ItemId {
+        let command: Command = serde_json::from_value(serde_json::json!({ "name": "item.file", "args": { "outcome": outcome, "title": title, "auto_dispatch": false } })).unwrap();
+        match w.send(agent(&w.talk), command).unwrap().output {
+            Output::Filed { item, .. } => item,
+            other => panic!("{other:?}"),
+        }
+    };
+    let by_hub = file(&mut w, "Started by the hub");
+    let by_hive = file(&mut w, "Started by Hive");
+    for item in [&by_hub, &by_hive] {
+        let hold: Command = serde_json::from_value(serde_json::json!({ "name": "item.hold", "args": { "item": item, "holder": { "kind": "agent", "role": workhorse }, "handoff": data } })).unwrap();
+        w.send(agent(&w.talk), hold).unwrap();
+    }
+    let project = w.project.clone();
+    let claim = |item: &pill_proto::ItemId| -> Command { serde_json::from_value(serde_json::json!({ "name": "thread.create", "args": { "project": project, "title": "Worker", "role": workhorse, "claim_item": item, "expected_holder_role": workhorse } })).unwrap() };
+    // As `hub::try_start_worker` makes it: by the hub, saying why.
+    let mut started = claim(&by_hub);
+    if let Command::ThreadCreate(create) = &mut started {
+        create.origin = Some(pill_proto::ThreadOrigin::Hub { why: format!("Dispatched: {by_hub}"), hidden: false, scope: Some(pill_proto::ReactionScope::Item { item: by_hub.clone() }) });
+    }
+    let hubs: ThreadId = w.made(Actor::Hub, started).parse().unwrap();
+    assert_eq!(w.row(&hubs).handoff, None);
+    assert!(told(&w, &w.row(&hubs)).is_empty(), "the hub's worker is told in its first message alone");
+    let hives: ThreadId = w.made(agent(&w.talk), claim(&by_hive)).parse().unwrap();
+    assert_eq!(told(&w, &w.row(&hives)).len(), 1);
 }

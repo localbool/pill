@@ -383,6 +383,8 @@ fn thread_create(project: Option<pill_proto::ProjectId>, title: &str) -> pill_pr
         first_message: None,
         speed: None,
         source: None,
+        handoff: None,
+        handoff_post: None,
     }
 }
 

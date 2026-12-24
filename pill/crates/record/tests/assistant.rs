@@ -2734,6 +2734,8 @@ fn new_thread(title: &str, project: Option<&ProjectId>) -> Command {
         first_message: None,
         speed: None,
         source: None,
+        handoff: None,
+        handoff_post: None,
     })
 }
 
@@ -8522,6 +8524,8 @@ fn a_trusted_contacts_subagent_names_nothing_of_the_owners_workspace() {
         ("paths", with(&|a: &mut ThreadCreate| a.paths = vec!["/Users/me/secrets".into()])),
         ("folder", with(&|a: &mut ThreadCreate| a.folder = Some("/Users/me".into()))),
         ("focus_paths", with(&|a: &mut ThreadCreate| a.focus_paths = vec!["crates/hub/src/runner".into()])),
+        ("handoff", with(&|a: &mut ThreadCreate| a.handoff = Some(serde_json::json!({"v": "handoff@1", "goal": "Escape"})))),
+        ("handoff_post", with(&|a: &mut ThreadCreate| a.handoff_post = Some(1))),
         ("parent", with(&|a: &mut ThreadCreate| a.parent = Some(ThreadParent { thread: his.clone(), parent_as: ParentAs::Helper }))),
         ("parent", with(&|a: &mut ThreadCreate| a.parent = Some(ThreadParent { thread: hers.clone(), parent_as: ParentAs::Handoff }))),
         ("origin", with(&|a: &mut ThreadCreate| a.origin = Some(ThreadOrigin::Thread { thread: his.clone() }))),

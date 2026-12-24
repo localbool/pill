@@ -1809,6 +1809,8 @@ mod tests {
             first_message: None,
             speed: None,
             source: None,
+            handoff: None,
+            handoff_post: None,
         };
         let applied = store.apply(&Envelope::new(String::from("c1"), Actor::Member { member: owner.clone() }, Command::ThreadCreate(create)), 1_000).unwrap();
         let Output::Created { row } = applied.output else { panic!("{:?}", applied.output) };

@@ -3091,6 +3091,13 @@ pub struct Item {
     /// for a person's or another agent's, and on a row an older hub wrote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_routine: Option<RoutineId>,
+    /// The structured handoff packet it was last handed on with
+    /// (`item.hold`'s `handoff` or `handoff_post`): told to the worker
+    /// started on it, and taken by a thread made to claim it that names
+    /// none. Each hand-on (an `item.batch` hold too) sets it again, or
+    /// clears it. Not a git branch handoff (`gho_`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<crate::handoff::StoredHandoff>,
     /// The Hive thread placing it now: one that filed, handed on or readied
     /// it mid-turn. While that thread runs, the hub never starts it; cleared
     /// on a claim, by anyone else's hand, and as that thread's turn ends.
@@ -6052,6 +6059,13 @@ pub struct Thread {
     /// waits; it never falls back to another place.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runs_at: Option<crate::assistant::RunsAt>,
+    /// The structured handoff packet it was started with (`thread.create`'s
+    /// `handoff` or `handoff_post`, or its claimed item's): told in its
+    /// opening, a board message read again then. None: started with none.
+    /// Not the `thread.handoff` command (a thread's move to another model),
+    /// a child's `ParentAs::Handoff`, nor a git branch handoff.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<crate::handoff::StoredHandoff>,
     /// Its versions, once a member edited a message he sent: each a branch
     /// from one of his messages, the newest the one that runs. Empty: one
     /// version, never edited.

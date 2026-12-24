@@ -272,6 +272,8 @@ fn a_thread_claims_only_what_its_role_picks_up() {
             note: None,
             epoch: None,
             auto_dispatch: None,
+            handoff: None,
+            handoff_post: None,
         }),
     );
     assert_eq!(w.item(&tidy).claim, None);
@@ -336,6 +338,8 @@ fn a_thread_claims_only_what_its_role_picks_up() {
             note: None,
             epoch: None,
             auto_dispatch: None,
+            handoff: None,
+            handoff_post: None,
         }),
     );
     w.ok(w.member(), remove);
