@@ -14,7 +14,7 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { BITWARDEN_SERVERS, CONNECT_WAYS, CREDENTIAL_FIELDS, PROVIDER_INFO, SCOPE_FIELDS, VAULT_PROVIDERS, buildSourceAdd, machineTakes, probeOn, probesOf, readyWords, scopeNameProblem, wayOnHub, wayWritesBack } from "@pill/sync";
-import type { ConnectWay, PolicyMode, ProbeSeen, Row, SourceDraft, SyncDirectionKind, SyncEvery, SyncModeKind, VaultProvider } from "@pill/sync";
+import type { ConnectWay, PolicyMode, ProbeSeen, SourceDraft, SyncDirectionKind, SyncEvery, SyncModeKind, VaultProvider } from "@pill/sync";
 import { send } from "../sync";
 import { Ic, str } from "../ui";
 import { Seg } from "../kit/Field";
