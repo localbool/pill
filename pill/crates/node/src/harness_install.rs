@@ -61,8 +61,9 @@ pub(crate) const MUSE_USER_AGENT: &str = "muse-code/launcher-4";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// A download with no bytes for this long is given up.
 const STALL_TIMEOUT: Duration = Duration::from_secs(60);
-/// The most a binary download may be.
-const DOWNLOAD_CAP: u64 = 512 * 1024 * 1024;
+/// The most a binary download may be. (Muse Code 1.5.4 is 601 MB for macOS on
+/// x86_64.)
+const DOWNLOAD_CAP: u64 = 1024 * 1024 * 1024;
 
 /// How a pinned harness is fetched.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1023,22 +1024,24 @@ pub(crate) fn drain<R: std::io::Read + Send + 'static>(from: Option<R>) -> std::
 /// another attempt could fix (a dropped connection, a 5xx, a 408 or 429, a
 /// stall) is retried, from the start, after the shared installer pauses.
 pub async fn download_verified(url: &str, sha256: &str, to: &Path, user_agent: &str) -> anyhow::Result<()> {
-    download_verified_with(url, sha256, to, user_agent, zeron_harness::archive_install::DOWNLOAD_RETRY_DELAYS).await
+    download_verified_with(url, sha256, to, user_agent, zeron_harness::archive_install::DOWNLOAD_RETRY_DELAYS, DOWNLOAD_CAP).await
 }
 
-async fn download_verified_with(url: &str, sha256: &str, to: &Path, user_agent: &str, delays: &[Duration]) -> anyhow::Result<()> {
-    let result = download_retried(url, sha256, to, user_agent, delays).await;
+/// [`download_verified`], pausing `delays` between attempts and refusing more
+/// than `cap` bytes.
+async fn download_verified_with(url: &str, sha256: &str, to: &Path, user_agent: &str, delays: &[Duration], cap: u64) -> anyhow::Result<()> {
+    let result = download_retried(url, sha256, to, user_agent, delays, cap).await;
     if result.is_err() {
         let _ = std::fs::remove_file(to);
     }
     result
 }
 
-async fn download_retried(url: &str, sha256: &str, to: &Path, user_agent: &str, delays: &[Duration]) -> anyhow::Result<()> {
+async fn download_retried(url: &str, sha256: &str, to: &Path, user_agent: &str, delays: &[Duration], cap: u64) -> anyhow::Result<()> {
     let client = reqwest::Client::builder().user_agent(user_agent).connect_timeout(CONNECT_TIMEOUT).build()?;
     let client = &client;
     zeron_harness::archive_install::retry_download(url, delays, move || async move {
-        let result = download_inner(client, url, sha256, to).await;
+        let result = download_inner(client, url, sha256, to, cap).await;
         if result.is_err() {
             // `to` is opened `create_new`: the next attempt starts with none.
             let _ = std::fs::remove_file(to);
@@ -1049,7 +1052,7 @@ async fn download_retried(url: &str, sha256: &str, to: &Path, user_agent: &str, 
     .map_err(|(error, attempts)| if attempts > 1 { anyhow::anyhow!("{error:#} (after {attempts} attempts)") } else { error })
 }
 
-async fn download_inner(client: &reqwest::Client, url: &str, sha256: &str, to: &Path) -> Result<(), zeron_harness::archive_install::DownloadAttempt<anyhow::Error>> {
+async fn download_inner(client: &reqwest::Client, url: &str, sha256: &str, to: &Path, cap: u64) -> Result<(), zeron_harness::archive_install::DownloadAttempt<anyhow::Error>> {
     use zeron_harness::archive_install::DownloadAttempt::{Fail, Retry};
     use zeron_harness::archive_install::{is_retryable_http_status, is_retryable_reqwest_error};
     let transport = |e: reqwest::Error| if is_retryable_reqwest_error(&e) { Retry(anyhow::Error::from(e)) } else { Fail(anyhow::Error::from(e)) };
@@ -1060,9 +1063,9 @@ async fn download_inner(client: &reqwest::Client, url: &str, sha256: &str, to: &
     let status = response.status();
     let mut response = response.error_for_status().map_err(|e| if is_retryable_http_status(status) { Retry(anyhow::Error::from(e)) } else { Fail(anyhow::Error::from(e)) })?;
     if let Some(length) = response.content_length()
-        && length > DOWNLOAD_CAP
+        && length > cap
     {
-        return Err(Fail(anyhow::anyhow!("{url}: {length} bytes is more than the {DOWNLOAD_CAP} allowed")));
+        return Err(Fail(anyhow::anyhow!("{url}: {length} bytes is more than the {cap} allowed")));
     }
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(to).map_err(|e| Fail(anyhow::Error::from(e)))?;
     let mut hasher = sha2::Sha256::new();
@@ -1074,8 +1077,8 @@ async fn download_inner(client: &reqwest::Client, url: &str, sha256: &str, to: &
             .map_err(transport)?;
         let Some(chunk) = chunk else { break };
         total += chunk.len() as u64;
-        if total > DOWNLOAD_CAP {
-            return Err(Fail(anyhow::anyhow!("{url}: more than the {DOWNLOAD_CAP} bytes allowed")));
+        if total > cap {
+            return Err(Fail(anyhow::anyhow!("{url}: more than the {cap} bytes allowed")));
         }
         hasher.update(&chunk);
         file.write_all(&chunk).map_err(|e| Fail(anyhow::Error::from(e)))?;
@@ -1750,11 +1753,14 @@ mod tests {
                 let n = counted.fetch_add(1, Ordering::SeqCst);
                 let (status, length, body) = match &script[n.min(script.len() - 1)] {
                     Scripted::Drop => continue,
-                    Scripted::Status(code) => (*code, 0, Vec::new()),
-                    Scripted::Truncated(body) => (200, body.len(), body[..body.len() / 2].to_vec()),
-                    Scripted::Body(body) => (200, body.len(), body.clone()),
+                    Scripted::Status(code) => (*code, Some(0), Vec::new()),
+                    Scripted::Truncated(body) => (200, Some(body.len() as u64), body[..body.len() / 2].to_vec()),
+                    Scripted::Body(body) => (200, Some(body.len() as u64), body.clone()),
+                    Scripted::Announced(length) => (200, Some(*length), Vec::new()),
+                    Scripted::Unannounced(body) => (200, None, body.clone()),
                 };
-                let _ = write!(stream, "HTTP/1.1 {status} Scripted\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n");
+                let length = length.map(|length| format!("content-length: {length}\r\n")).unwrap_or_default();
+                let _ = write!(stream, "HTTP/1.1 {status} Scripted\r\n{length}connection: close\r\n\r\n");
                 let _ = stream.write_all(&body);
             }
         });
@@ -1767,6 +1773,10 @@ mod tests {
         /// A 200 promising the whole body and sending half.
         Truncated(Vec<u8>),
         Body(Vec<u8>),
+        /// A 200 promising this many bytes and sending none.
+        Announced(u64),
+        /// A 200 sending the body without saying how long it is.
+        Unannounced(Vec<u8>),
     }
 
     const FAST: &[Duration] = &[Duration::from_millis(5), Duration::from_millis(5), Duration::from_millis(5)];
@@ -1803,7 +1813,7 @@ mod tests {
         let body = vec![5u8; 64 * 1024];
         let server = serve_script(vec![Scripted::Truncated(body.clone()), Scripted::Body(body.clone())]);
         let to = dir.join("muse");
-        download_verified_with(&server.url, &sha256_hex(&body), &to, MUSE_USER_AGENT, FAST).await.unwrap();
+        download_verified_with(&server.url, &sha256_hex(&body), &to, MUSE_USER_AGENT, FAST, DOWNLOAD_CAP).await.unwrap();
         assert_eq!(server.hits(), 2, "the second attempt's `create_new` found no partial file");
         assert_eq!(std::fs::read(&to).unwrap(), body);
     }
@@ -1814,7 +1824,7 @@ mod tests {
         let body = b"#!/bin/sh\necho muse\n".to_vec();
         let server = serve_script(vec![Scripted::Status(503), Scripted::Drop, Scripted::Body(body.clone())]);
         let to = dir.join("muse");
-        download_verified_with(&server.url, &sha256_hex(&body), &to, MUSE_USER_AGENT, FAST).await.unwrap();
+        download_verified_with(&server.url, &sha256_hex(&body), &to, MUSE_USER_AGENT, FAST, DOWNLOAD_CAP).await.unwrap();
         assert_eq!(server.hits(), 3);
         assert_eq!(std::fs::read(&to).unwrap(), body);
     }
@@ -1824,7 +1834,7 @@ mod tests {
         let dir = scratch_dir();
         let server = serve_script(vec![Scripted::Status(404)]);
         let to = dir.join("muse");
-        let err = download_verified_with(&server.url, &"0".repeat(64), &to, MUSE_USER_AGENT, FAST).await.unwrap_err();
+        let err = download_verified_with(&server.url, &"0".repeat(64), &to, MUSE_USER_AGENT, FAST, DOWNLOAD_CAP).await.unwrap_err();
         assert_eq!(server.hits(), 1, "a 404 is not retried");
         assert!(err.to_string().contains("404") && !err.to_string().contains("attempts"), "{err}");
         assert!(!to.exists());
@@ -1835,10 +1845,49 @@ mod tests {
         let dir = scratch_dir();
         let server = serve_script(vec![Scripted::Truncated(vec![1u8; 8192])]);
         let to = dir.join("muse");
-        let err = download_verified_with(&server.url, &"0".repeat(64), &to, MUSE_USER_AGENT, FAST).await.unwrap_err();
+        let err = download_verified_with(&server.url, &"0".repeat(64), &to, MUSE_USER_AGENT, FAST, DOWNLOAD_CAP).await.unwrap_err();
         assert_eq!(server.hits(), 4);
         assert!(err.to_string().ends_with("(after 4 attempts)"), "{err}");
         assert!(!to.exists(), "nothing is left at `to`");
+    }
+
+    /// The largest pinned build (Muse Code 1.5.4 for macOS on x86_64) is let
+    /// through by its length; one byte over the cap is not.
+    #[tokio::test]
+    async fn the_download_cap_lets_the_largest_pinned_build_through() {
+        const { assert!(DOWNLOAD_CAP >= 1024 * 1024 * 1024) };
+        let dir = scratch_dir();
+        let to = dir.join("muse");
+        for (length, refused) in [(601_292_608, false), (DOWNLOAD_CAP, false), (DOWNLOAD_CAP + 1, true)] {
+            let server = serve_script(vec![Scripted::Announced(length)]);
+            // No body follows, so each fails: only the last for its length.
+            let err = download_verified_with(&server.url, &"0".repeat(64), &to, MUSE_USER_AGENT, &[], DOWNLOAD_CAP).await.unwrap_err();
+            assert_eq!(err.to_string().contains("allowed"), refused, "{length}: {err}");
+            assert!(!to.exists(), "{length}: nothing is left at `to`");
+        }
+    }
+
+    /// The cap holds for the length a server announces and for the bytes it
+    /// sends without announcing any, and is never retried.
+    #[tokio::test]
+    async fn a_download_over_the_cap_is_refused_at_once() {
+        const CAP: u64 = 1024;
+        let dir = scratch_dir();
+        let to = dir.join("muse");
+        let (fits, over) = (vec![7u8; 1024], vec![7u8; 1025]);
+        for (answer, said) in [(Scripted::Body(over.clone()), "1025 bytes is more than the 1024 allowed"), (Scripted::Unannounced(over.clone()), "more than the 1024 bytes allowed")] {
+            let server = serve_script(vec![answer]);
+            let err = download_verified_with(&server.url, &sha256_hex(&over), &to, MUSE_USER_AGENT, FAST, CAP).await.unwrap_err();
+            assert!(err.to_string().ends_with(said), "{err}");
+            assert_eq!(server.hits(), 1, "not retried: {err}");
+            assert!(!to.exists(), "nothing is left at `to`");
+        }
+        for answer in [Scripted::Body(fits.clone()), Scripted::Unannounced(fits.clone())] {
+            let server = serve_script(vec![answer]);
+            download_verified_with(&server.url, &sha256_hex(&fits), &to, MUSE_USER_AGENT, FAST, CAP).await.unwrap();
+            assert_eq!(std::fs::read(&to).unwrap(), fits, "exactly the cap is let through");
+            std::fs::remove_file(&to).unwrap();
+        }
     }
 
     #[test]
