@@ -113,6 +113,9 @@ test("offered: told, named, connected later, pill.link on, and into Pill; each a
     // pill.link, turned on.
     await press(app, "Turn on pill.link");
     await hubSays("pill.link", () => workspace(app).connection?.relay?.on === true);
+    // (the button that turned it on comes to say Skip: a press in that same moment is taken for a second one on what it was)
+    await app.until(`document.querySelector('.ofl-acts .onb-btn').textContent.trim() === 'Skip for now'`, 10_000);
+    await new Promise((r) => setTimeout(r, 800));
     await press(app, "Skip for now");
     await at(app, "ready");
     assert.equal(await app.run(`document.querySelector('#onb-h').textContent.trim()`), "Almost there");
@@ -279,7 +282,8 @@ test("the first screen shows itself once, and never over what the member types",
     assert.equal(typed, true);
     await app.until(`document.querySelectorAll('.ofl-flat').length === 10`, 20_000);
     await new Promise((r) => setTimeout(r, 2500));
-    const said = await app.run(`[...document.querySelectorAll('.ofl-flat')].map((x) => x.textContent.trim()).filter(Boolean)`);
+    // (the second one, of the phone's step, has the assistant's name on it and is not seen here)
+    const said = await app.run(`[...document.querySelectorAll('.ofl-flat')].filter((x) => getComputedStyle(x).opacity !== '0').map((x) => x.textContent.trim()).filter(Boolean)`);
     assert.deepEqual(said, ["Mine"]);
   } finally {
     await app.close();
@@ -321,8 +325,9 @@ test("a field the keyboard came to is a step up in tone, and as it was without i
       await at(app, step);
       await app.until(`document.activeElement?.id === 'onb-h'`, 5_000);
       const ground = async (kbd) => {
-        await app.run(`(${kbd ? `document.documentElement.dataset.kbd = '1'` : `delete document.documentElement.dataset.kbd`}, document.querySelector('.ofl ${box} > input').focus(), true)`);
+        await app.run(`(${kbd ? `document.documentElement.dataset.kbd = '1'` : `delete document.documentElement.dataset.kbd`}, document.querySelector('.ofl ${box} > input[type=text]').focus(), true)`);
         await new Promise((r) => setTimeout(r, 400));
+        assert.equal(await app.run(`document.activeElement === document.querySelector('.ofl ${box} > input[type=text]')`), true, `${step}: the field has the focus`);
         return app.run(`getComputedStyle(document.querySelector('.ofl ${box}')).backgroundColor`);
       };
       const rest = await app.run(`getComputedStyle(document.querySelector('.ofl ${box}')).backgroundColor`);
