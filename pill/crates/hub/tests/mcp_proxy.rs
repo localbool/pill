@@ -267,11 +267,9 @@ async fn an_early_call_ends_with_its_turn_notices_are_throttled_and_a_full_host_
     caller.send(&request_in("e-1", &thread, &server, "early", json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }), true)).await;
     let early = asked(&mut host).await;
     assert_eq!(early.message["method"], "initialize");
-    // Its start is written (and seen), then its end.
+    // Its start is written and its end right behind it: a turn shorter than
+    // the hub's look at its calls ends them all the same.
     caller.send(&NodeFrame::Entry(mark_piece(&thread, 1, started()))).await;
-    let th = thread.clone();
-    caller.until("its start, acknowledged", move |frame| acked(frame, &th, 1)).await;
-    tokio::time::sleep(Duration::from_millis(1500)).await;
     caller.send(&NodeFrame::Entry(mark_piece(&thread, 2, ended(TurnOutcome::Completed)))).await;
     let failed = reply(&mut caller, "e-1").await;
     assert_eq!((code(&failed), failed.error.as_deref()), (MCP_ACCESS_DENIED, Some(TURN_ENDED)), "{failed:?}");

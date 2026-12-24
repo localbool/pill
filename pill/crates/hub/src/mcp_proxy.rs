@@ -133,7 +133,7 @@ use crate::remote_mcp::{GrantedScope, RemoteMcpTokenStore, RemoteMcpTokens, Shar
 use crate::outbox::Outbox;
 use crate::record::Record;
 use crate::sound_mcp::{self, SoundBridge, SoundPlan};
-use crate::transcripts::Transcripts;
+use crate::transcripts::{ThreadView, Transcripts};
 
 /// The most threads whose given servers are noted at once; past it, the
 /// oldest go (a turn of theirs sent again notes them again).
@@ -394,6 +394,49 @@ pub struct Given {
     pub turn: Option<TurnId>,
 }
 
+/// Where a thread's turns stood as one of its messages was taken in: what
+/// says that message's turn is over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TurnMark {
+    /// Taken in this open turn, by its start's piece.
+    Open(i64),
+    /// Taken with no turn open: before its turn's start was written (a
+    /// harness's first `initialize`), or between turns. The pieces of the
+    /// thread's last start and last end then (0, none), so a turn that both
+    /// started and ended between two looks is seen all the same.
+    Before { started_seq: u64, ended_seq: u64 },
+}
+
+impl TurnMark {
+    /// How `caller` holds a thread's turn, by the transcript alone.
+    fn of(view: Option<&ThreadView>, caller: &NodeId) -> TurnMark {
+        match view {
+            Some(v) if v.turn_open && v.held_by(caller) => TurnMark::Open(v.started_seq as i64),
+            Some(v) => TurnMark::Before { started_seq: v.started_seq, ended_seq: v.ended_seq },
+            None => TurnMark::Before { started_seq: 0, ended_seq: 0 },
+        }
+    }
+
+    /// This mark brought up to `view`; none once its turn is over: the open
+    /// turn it was taken in is no longer open there, or, taken with none
+    /// open, one came and went since or another place runs the thread. With
+    /// neither a start nor an end since, it stands (between turns).
+    fn now(self, view: Option<&ThreadView>, caller: &NodeId) -> Option<TurnMark> {
+        let at = TurnMark::of(view, caller);
+        let TurnMark::Before { started_seq, ended_seq } = self else { return (at == self).then_some(self) };
+        if matches!(at, TurnMark::Open(_)) {
+            return Some(at);
+        }
+        let Some(v) = view else { return Some(self) };
+        // The end of a turn the hub had ended itself may come late: owed
+        // already as this was taken, it is the turn before's, not its own.
+        let owed = started_seq > ended_seq;
+        let went = !v.turn_open && (v.started_seq > started_seq || (v.ended_seq > ended_seq && !owed));
+        let elsewhere = v.runner().is_some_and(|runner| runner != *caller);
+        (!went && !elsewhere).then_some(self)
+    }
+}
+
 /// One call under way, by the hub's own id.
 #[derive(Clone, Debug)]
 struct Pending {
@@ -406,10 +449,10 @@ struct Pending {
     /// The JSON-RPC id of the request, for the error that answers it.
     request: Option<serde_json::Value>,
     deadline: Instant,
-    /// The transcript's open turn it was taken in; none when it was taken
-    /// before the turn's start was written (a harness's first
-    /// `initialize`), until the sweep sees that start.
-    mark: Option<i64>,
+    /// The turn it was taken in, or how its thread's turns stood when it
+    /// was taken before its turn's start was written, until the sweep sees
+    /// that start.
+    mark: TurnMark,
     /// An Integration's server's list or call: its answer held to the
     /// tool policy ([`shape_answer`]).
     shape: Option<Shape>,
@@ -537,6 +580,9 @@ struct Bound {
     caller: NodeId,
     host: NodeId,
     last: Instant,
+    /// [`State::touches`] as a message last went through it: which of two
+    /// sessions with the same `last` (a coarse clock) was idle longer.
+    touch: u64,
     /// The server's own messages this second, and their bytes.
     window: Instant,
     notices: u32,
@@ -581,7 +627,8 @@ struct RemoteCall {
     request: Option<Value>,
     /// A request: its caller waits for an answer.
     expects: bool,
-    mark: Option<i64>,
+    /// As [`Pending::mark`].
+    mark: TurnMark,
     abort: futures_util::future::AbortHandle,
     /// What its caller is answered where its server is taken from its
     /// thread under it: a Sound render's, which may have happened
@@ -622,6 +669,8 @@ struct State {
     /// answer ([`McpHub::sign_in_ended`]): once per [`EXPIRED_SAID_EVERY`].
     expired_said: HashMap<IntegrationProfileId, Instant>,
     sessions: HashMap<SessionKey, Bound>,
+    /// Messages passed through `sessions` so far ([`Bound::touch`]).
+    touches: u64,
     /// What each host was last sent (a hash of it, never its secrets).
     catalogs: HashMap<NodeId, String>,
     /// Tests asked of hosts, waiting for their answers.
@@ -1432,12 +1481,10 @@ impl McpHub {
         Some(done)
     }
 
-    /// How `caller` holds `thread`'s turn now, by the transcript alone: its
-    /// open turn there, or none of it (`given` may still say it was
-    /// dispatched the record's running turn, [`admit`]).
-    fn holding_now(&self, caller: &NodeId, thread: &ThreadId) -> Option<i64> {
-        let view = self.transcripts.view(thread)?;
-        (view.turn_open && view.held_by(caller)).then_some(view.started_seq as i64)
+    /// `mark` as `thread`'s transcript stands now, for a message about to
+    /// be passed on: refused where its turn ended while it was checked.
+    fn still(&self, mark: TurnMark, caller: &NodeId, thread: &ThreadId) -> Result<TurnMark, Refusal> {
+        mark.now(self.transcripts.view(thread).as_ref(), caller).ok_or((MCP_ACCESS_DENIED, TURN_ENDED))
     }
 
     /// `permit`: its place among the messages being checked
@@ -1446,19 +1493,21 @@ impl McpHub {
     /// arrived ([`McpHub::initialized_barrier`]); dropped on any refusal.
     async fn forward(&self, caller: &NodeId, mut req: McpProxyReq, permit: tokio::sync::OwnedSemaphorePermit, initialized: Option<tokio::sync::watch::Sender<()>>) -> Result<(), Refusal> {
         let mut permit = Some(permit);
-        let open = self.holding_now(caller, &req.thread);
+        let view = self.transcripts.view(&req.thread);
+        let taken = TurnMark::of(view.as_ref(), caller);
+        let open = matches!(taken, TurnMark::Open(_));
         let given = self.given(caller, &req.thread);
-        let runner = self.transcripts.view(&req.thread).and_then(|view| view.runner());
+        let runner = view.and_then(|view| view.runner());
         // Another place holds the thread: never this caller's.
-        if open.is_none() && runner.as_ref().is_some_and(|runner| runner != caller) {
+        if !open && runner.as_ref().is_some_and(|runner| runner != caller) {
             return Err((MCP_ACCESS_DENIED, NOT_HERE));
         }
         // Between turns, as at the node, a session's opening, a ping and its
         // lists go on (a warm session's harness refreshing its tools); a
         // call does not. Only for a caller that ran the thread's last turn.
         let any_time = !needs_a_turn(&req.message);
-        let between = open.is_none() && any_time && (given.is_some() || runner.as_ref() == Some(caller));
-        if open.is_none() && !between && given.as_ref().is_none_or(|given| given.turn.is_none()) {
+        let between = !open && any_time && (given.is_some() || runner.as_ref() == Some(caller));
+        if !open && !between && given.as_ref().is_none_or(|given| given.turn.is_none()) {
             return Err((MCP_ACCESS_DENIED, TURN_ENDED));
         }
         let sandbox_link = self.state().speaks.get(caller).is_some_and(|speaks| speaks.sandbox);
@@ -1466,7 +1515,7 @@ impl McpHub {
         // (a restart): never on every call.
         let link_provider = if sandbox_link && given.is_none() { self.link_provider.get().and_then(|of| of(caller)) } else { None };
         let (thread, server) = (req.thread.clone(), req.server.clone());
-        let at = Calling { caller: caller.clone(), sandbox_link, link_provider, open: open.is_some(), between };
+        let at = Calling { caller: caller.clone(), sandbox_link, link_provider, open, between };
         let bridge = self.bridge();
         // What the thread may use there, worked out a moment ago for the
         // turn it was given: the record is read for the rest all the same.
@@ -1521,17 +1570,11 @@ impl McpHub {
         let host = match admit.reach {
             Reach::Host(host) => host,
             Reach::Remote(plan) => {
-                let mark = self.holding_now(caller, &req.thread);
-                if open.is_some() && mark != open {
-                    return Err((MCP_ACCESS_DENIED, TURN_ENDED));
-                }
+                let mark = self.still(taken, caller, &req.thread)?;
                 return self.forward_remote(caller, req, plan, mark, initialized);
             }
             Reach::Sound(plan) => {
-                let mark = self.holding_now(caller, &req.thread);
-                if open.is_some() && mark != open {
-                    return Err((MCP_ACCESS_DENIED, TURN_ENDED));
-                }
+                let mark = self.still(taken, caller, &req.thread)?;
                 return self.forward_sound(caller, req, plan, mark);
             }
         };
@@ -1582,12 +1625,9 @@ impl McpHub {
             check_call(&req.message, Some(tools.as_slice()), policy)?;
         }
         let hub_id = self.id("mcp");
-        let mark = self.holding_now(caller, &req.thread);
         // Its turn as it stands now, after the record was read: one the
         // transcript says ended meanwhile is never passed on.
-        if open.is_some() && mark != open {
-            return Err((MCP_ACCESS_DENIED, TURN_ENDED));
-        }
+        let mark = self.still(taken, caller, &req.thread)?;
         let caller_call = std::mem::replace(&mut req.call_id, hub_id.clone());
         let frame = HubFrame::McpProxyReq(req);
         let Some(text) = fitting(&frame) else { return Err((MCP_BUSY, TOO_LARGE)) };
@@ -1626,9 +1666,12 @@ impl McpHub {
                 );
             }
             let now = Instant::now();
-            let bound = state.sessions.entry(key.clone()).or_insert_with(|| Bound { caller: caller.clone(), host: host.clone(), last: now, window: now, notices: 0, notice_bytes: 0, tools: None });
+            state.touches += 1;
+            let touch = state.touches;
+            let bound = state.sessions.entry(key.clone()).or_insert_with(|| Bound { caller: caller.clone(), host: host.clone(), last: now, touch, window: now, notices: 0, notice_bytes: 0, tools: None });
             bound.caller = caller.clone();
             bound.last = now;
+            bound.touch = touch;
             if bound.tools.is_none() {
                 bound.tools = hydrated;
             }
@@ -1782,7 +1825,7 @@ impl McpHub {
             return Ok(None);
         }
         let busy = |key: &SessionKey| state.pending.values().any(|p| p.thread == key.0 && p.server == key.1 && p.session_id == key.2);
-        let oldest = state.sessions.iter().filter(|(key, bound)| &bound.host == host && !busy(key)).min_by_key(|(_, bound)| bound.last).map(|(key, _)| key.clone());
+        let oldest = state.sessions.iter().filter(|(key, bound)| &bound.host == host && !busy(key)).min_by_key(|(_, bound)| (bound.last, bound.touch)).map(|(key, _)| key.clone());
         let Some(oldest) = oldest else { return Err((MCP_BUSY, TOO_MANY_SESSIONS)) };
         state.sessions.remove(&oldest);
         Ok(Some(oldest))
@@ -2135,14 +2178,12 @@ impl McpHub {
             let ids: Vec<String> = state.pending.keys().cloned().collect();
             for id in ids {
                 let Some(p) = state.pending.get_mut(&id) else { continue };
-                let seen = view(&p.thread);
-                let open_now = seen.as_ref().filter(|v| v.turn_open && v.held_by(&p.caller)).map(|v| v.started_seq as i64);
                 // Taken before the turn's start was written: its turn is
-                // the first open one seen.
-                if p.mark.is_none() && open_now.is_some() {
-                    p.mark = open_now;
-                }
-                let ended = p.mark.is_some_and(|mark| open_now != Some(mark));
+                // the first open one seen, or one that came and went
+                // since the last look.
+                let mark = p.mark.now(view(&p.thread).as_ref(), &p.caller);
+                p.mark = mark.unwrap_or(p.mark);
+                let ended = mark.is_none();
                 let late = p.deadline <= now;
                 if !ended && !late {
                     continue;
@@ -2173,11 +2214,8 @@ impl McpHub {
             let ids: Vec<String> = state.remote_calls.keys().cloned().collect();
             for id in ids {
                 let Some(call) = state.remote_calls.get_mut(&id) else { continue };
-                let open_now = view(&call.thread).filter(|v| v.turn_open && v.held_by(&call.caller)).map(|v| v.started_seq as i64);
-                if call.mark.is_none() && open_now.is_some() {
-                    call.mark = open_now;
-                }
-                if !call.mark.is_some_and(|mark| open_now != Some(mark)) {
+                if let Some(mark) = call.mark.now(view(&call.thread).as_ref(), &call.caller) {
+                    call.mark = mark;
                     continue;
                 }
                 if let Some(call) = state.remote_calls.remove(&id) {
@@ -2460,7 +2498,7 @@ impl McpHub {
     /// server. Each runs on a task of its own whose abort is registered
     /// before the task is made, stopped by its caller's cancel or close, its
     /// turn's end, its link's drop or its server being taken away.
-    fn forward_remote(&self, caller: &NodeId, req: McpProxyReq, plan: RemotePlan, mark: Option<i64>, mut initialized: Option<tokio::sync::watch::Sender<()>>) -> Result<(), Refusal> {
+    fn forward_remote(&self, caller: &NodeId, req: McpProxyReq, plan: RemotePlan, mark: TurnMark, mut initialized: Option<tokio::sync::watch::Sender<()>>) -> Result<(), Refusal> {
         let key: SessionKey = (req.thread.clone(), req.server.clone(), req.session_id.clone());
         let opening = opens(&req.message);
         let hub_id = self.id("mcp-remote");
@@ -2558,7 +2596,7 @@ impl McpHub {
     /// one is ([`McpHub::forward_remote`]), but with no session of its own
     /// to open or lose, so none is ever sent again for want of one. Only a
     /// request is anything to it.
-    fn forward_sound(&self, caller: &NodeId, req: McpProxyReq, plan: SoundPlan, mark: Option<i64>) -> Result<(), Refusal> {
+    fn forward_sound(&self, caller: &NodeId, req: McpProxyReq, plan: SoundPlan, mark: TurnMark) -> Result<(), Refusal> {
         if !req.expects_reply {
             return Ok(());
         }
@@ -5422,6 +5460,9 @@ mod tests {
         assert_ne!(fingerprint(&[run(true)]), fingerprint(&[McpHostSpec { integration: None, ..run(true) }]));
     }
 
+    /// The mark of a call of a thread no turn of which was written yet.
+    const NO_TURN: TurnMark = TurnMark::Before { started_seq: 0, ended_seq: 0 };
+
     /// The hub's own: a record with one paired node, its keys, an outbox
     /// with a line for that node (what it is sent, read back), and the
     /// transcripts the record reads.
@@ -5560,7 +5601,7 @@ mod tests {
         let request = serde_json::json!(5);
         hub.state().pending.insert(
             "mcp-1".into(),
-            Pending { caller: node.clone(), caller_call: "c-slow".into(), thread: id("thr_", 1), server: id("mcp_", 1), host, session_id: Some("s".into()), request: Some(request.clone()), deadline: Instant::now() - Duration::from_secs(1), mark: None, shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: None, started: Instant::now() },
+            Pending { caller: node.clone(), caller_call: "c-slow".into(), thread: id("thr_", 1), server: id("mcp_", 1), host, session_id: Some("s".into()), request: Some(request.clone()), deadline: Instant::now() - Duration::from_secs(1), mark: NO_TURN, shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: None, started: Instant::now() },
         );
         hub.sweep();
         let told = frames(&mut at_host);
@@ -5576,8 +5617,155 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    fn turn_started() -> pill_proto::wire::TurnMark {
+        pill_proto::wire::TurnMark::Started { harness: None, model: None, member: false, grant: None }
+    }
+
+    fn turn_ended() -> pill_proto::wire::TurnMark {
+        pill_proto::wire::TurnMark::Ended { outcome: pill_proto::wire::TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false }
+    }
+
+    /// `turns` written to `thread`'s transcript by `node`, from piece `seq`.
+    async fn written(hub: &McpHub, node: &NodeId, thread: &ThreadId, seq: u64, turns: Vec<pill_proto::wire::TurnMark>) {
+        for (seq, turn) in (seq..).zip(turns) {
+            let piece = pill_proto::wire::EntryFrame { thread: thread.clone(), seq, at: 1_000, block: 0, open: false, entry: None, detail: None, turn: Some(turn), ask: None, retract: false };
+            assert_eq!(hub.transcripts.take(node, &piece), crate::transcripts::Taken::Next);
+            hub.transcripts.write(node, piece).await;
+        }
+        hub.transcripts.flush().await;
+    }
+
+    /// `thread`'s mark for a message of `node` taken in now.
+    fn mark_now(hub: &McpHub, node: &NodeId, thread: &ThreadId) -> TurnMark {
+        TurnMark::of(hub.transcripts.view(thread).as_ref(), node)
+    }
+
+    /// itm_01MAJSM0HPJS92ARWGWSXEG78S: a call taken in before its turn's
+    /// start was written fails, and is cancelled on its host, at the first
+    /// sweep after that turn, though it started and ended between two
+    /// sweeps; one between turns stands until a turn comes and goes.
+    #[tokio::test]
+    async fn an_early_host_call_ends_with_a_turn_shorter_than_a_sweep() {
+        let (hub, node, mut sent, dir) = a_hub("short-turn").await;
+        let host: NodeId = id("nod_", 9);
+        let (line, mut at_host) = hub.outbox.line();
+        hub.outbox.put(&host, 2, line);
+        let thread: ThreadId = id("thr_", 1);
+        let call = |hub_id: &str| {
+            let pending = Pending { caller: node.clone(), caller_call: format!("c-{hub_id}"), thread: thread.clone(), server: id("mcp_", 1), host: host.clone(), session_id: Some("s".into()), request: Some(serde_json::json!(1)), deadline: Instant::now() + Duration::from_secs(600), mark: mark_now(&hub, &node, &thread), shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: None, started: Instant::now() };
+            hub.state().pending.insert(hub_id.into(), pending);
+        };
+        // What a sweep told the host and the caller of `hub_id`.
+        let mut swept = |hub_id: &str| {
+            hub.sweep();
+            let cancelled = frames(&mut at_host).iter().filter(|f| matches!(f, HubFrame::McpProxyCancel(c) if c.call_id == hub_id && c.thread == thread)).count();
+            let told: Vec<(i64, Option<String>)> = replies(&mut sent)
+                .into_iter()
+                .filter(|reply| reply.call_id == format!("c-{hub_id}"))
+                .map(|reply| (reply.message.as_ref().and_then(|m| m.pointer("/error/code")).and_then(Value::as_i64).unwrap_or_default(), reply.error))
+                .collect();
+            (cancelled, told)
+        };
+        let ended = (1, vec![(MCP_ACCESS_DENIED, Some(TURN_ENDED.to_owned()))]);
+
+        // The thread's first turn, over before any sweep.
+        call("mcp-1");
+        assert_eq!(swept("mcp-1"), (0, vec![]), "its turn not written yet");
+        written(&hub, &node, &thread, 1, vec![turn_started(), turn_ended()]).await;
+        assert_eq!(swept("mcp-1"), ended);
+        assert!(hub.state().pending.is_empty());
+
+        // Between turns: stands with none since, however often looked at;
+        // a turn that came and went ends it, as one seen open would.
+        call("mcp-2");
+        assert_eq!(swept("mcp-2"), (0, vec![]));
+        assert_eq!(swept("mcp-2"), (0, vec![]), "no turn since: never cancelled");
+        assert!(hub.state().pending.contains_key("mcp-2"));
+        written(&hub, &node, &thread, 3, vec![turn_started(), turn_ended()]).await;
+        assert_eq!(swept("mcp-2"), ended);
+
+        // Its turn seen open first, then over: as ever.
+        call("mcp-3");
+        written(&hub, &node, &thread, 5, vec![turn_started()]).await;
+        assert_eq!(swept("mcp-3"), (0, vec![]), "its turn is open");
+        assert_eq!(hub.state().pending["mcp-3"].mark, TurnMark::Open(5));
+        written(&hub, &node, &thread, 6, vec![turn_ended()]).await;
+        assert_eq!(swept("mcp-3"), ended);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// itm_01MAJSM0HPJS92ARWGWSXEG78S: as above, a hosted server's call:
+    /// stopped, and its caller told.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_early_remote_call_ends_with_a_turn_shorter_than_a_sweep() {
+        let (dir, hub, server, plan, key, node, mut sent) = flaky("mcp-proxy-remote-short-turn").await;
+        hub.set_remote_list_attempt_timeout(Duration::from_secs(60));
+        hub.call_budget_ms.store(120_000, Ordering::Relaxed);
+        let thread = key.0.clone();
+        let under_way = |call_id: &str| hub.state().remote_calls.values().find(|call| call.caller_call == call_id).map(|call| call.abort.clone());
+        // The thread's first turn, over before any sweep.
+        server.then("tools/list", Step::Hang);
+        hub.forward_remote(&node, proxied("c-1", &key, list_of(1)), plan.clone(), mark_now(&hub, &node, &thread), None).unwrap();
+        let abort = under_way("c-1").expect("under way");
+        written(&hub, &node, &thread, 1, vec![turn_started(), turn_ended()]).await;
+        hub.sweep();
+        assert!(abort.is_aborted() && under_way("c-1").is_none(), "stopped");
+        let told = reply_to(&mut sent, "c-1").await;
+        assert_eq!((told.message.as_ref().unwrap()["error"]["code"].as_i64(), told.error.as_deref()), (Some(MCP_ACCESS_DENIED), Some(TURN_ENDED)));
+
+        // Between turns: stands with none since, until one comes and goes.
+        server.then("tools/list", Step::Hang);
+        hub.forward_remote(&node, proxied("c-2", &key, list_of(2)), plan.clone(), mark_now(&hub, &node, &thread), None).unwrap();
+        let abort = under_way("c-2").expect("under way");
+        hub.sweep();
+        hub.sweep();
+        assert!(!abort.is_aborted() && under_way("c-2").is_some(), "no turn since: never stopped");
+        assert!(replies(&mut sent).is_empty(), "nor its caller told anything");
+        written(&hub, &node, &thread, 3, vec![turn_started(), turn_ended()]).await;
+        hub.sweep();
+        assert!(abort.is_aborted());
+        assert_eq!(reply_to(&mut sent, "c-2").await.error.as_deref(), Some(TURN_ENDED));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What ends a call taken in with no turn open: a turn that came and
+    /// went, or another place running the thread; never the end still owed
+    /// by the turn before (one the hub ended itself, its own end late).
+    #[tokio::test]
+    async fn an_early_calls_mark_is_over_with_its_own_turn_alone() {
+        let (hub, node, _sent, dir) = a_hub("turn-mark").await;
+        let thread: ThreadId = id("thr_", 1);
+        let now = |mark: TurnMark, caller: &NodeId| mark.now(hub.transcripts.view(&thread).as_ref(), caller);
+        assert_eq!(mark_now(&hub, &node, &thread), NO_TURN);
+        assert_eq!(now(NO_TURN, &node), Some(NO_TURN), "nothing written yet");
+        written(&hub, &node, &thread, 1, vec![turn_started()]).await;
+        assert_eq!(now(NO_TURN, &node), Some(TurnMark::Open(1)));
+        // Another place's thread now: over for a caller that is not it.
+        assert_eq!(now(NO_TURN, &id("nod_", 8)), None);
+
+        // Ended by the hub, its own end not written yet: a call of the next
+        // turn stands as that end comes, and is over with its own turn.
+        let outcome = crate::transcripts::Meta::Outcome { outcome: pill_proto::wire::TurnOutcome::Interrupted, error: None };
+        hub.transcripts.set(&thread, crate::transcripts::Meta::Cut(1));
+        hub.transcripts.set_durable(&thread, outcome).await;
+        assert_eq!(now(TurnMark::Open(1), &node), None, "its open turn ended");
+        assert_eq!(now(NO_TURN, &node), None, "started and ended since");
+        let early = mark_now(&hub, &node, &thread);
+        assert_eq!(early, TurnMark::Before { started_seq: 1, ended_seq: 0 });
+        written(&hub, &node, &thread, 2, vec![turn_ended()]).await;
+        assert_eq!(now(early, &node), Some(early), "the turn before's own end, late");
+        written(&hub, &node, &thread, 3, vec![turn_started(), turn_ended()]).await;
+        assert_eq!(now(early, &node), None);
+
+        // A turn that ended with no start written (it never began).
+        let between = mark_now(&hub, &node, &thread);
+        written(&hub, &node, &thread, 5, vec![turn_ended()]).await;
+        assert_eq!(now(between, &node), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn bound(caller: &NodeId, host: &NodeId, last: Instant) -> Bound {
-        Bound { caller: caller.clone(), host: host.clone(), last, window: last, notices: 0, notice_bytes: 0, tools: None }
+        Bound { caller: caller.clone(), host: host.clone(), last, touch: 0, window: last, notices: 0, notice_bytes: 0, tools: None }
     }
 
     /// P2-B: a host at [`SESSIONS_PER_HOST_MOST`] makes room by forgetting
@@ -5599,7 +5787,7 @@ mod tests {
         let (thread, server, session_id) = key(0);
         state.pending.insert(
             "mcp-1".into(),
-            Pending { caller: caller.clone(), caller_call: "c".into(), thread, server, host: host.clone(), session_id, request: None, deadline: start + Duration::from_secs(60), mark: None, shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: None, started: start },
+            Pending { caller: caller.clone(), caller_call: "c".into(), thread, server, host: host.clone(), session_id, request: None, deadline: start + Duration::from_secs(60), mark: NO_TURN, shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: None, started: start },
         );
         assert_eq!(McpHub::make_room(&mut state, &host), Ok(Some(key(1))));
         assert_eq!(state.sessions.values().filter(|b| b.host == host).count(), SESSIONS_PER_HOST_MOST - 1);
@@ -5608,9 +5796,28 @@ mod tests {
         state.sessions.insert(key(1), bound(&caller, &host, start));
         for n in 1..SESSIONS_PER_HOST_MOST {
             let (thread, server, session_id) = key(n);
-            state.pending.insert(format!("mcp-b{n}"), Pending { caller: caller.clone(), caller_call: "c".into(), thread, server, host: host.clone(), session_id, request: None, deadline: start, mark: None, shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: None, started: start });
+            state.pending.insert(format!("mcp-b{n}"), Pending { caller: caller.clone(), caller_call: "c".into(), thread, server, host: host.clone(), session_id, request: None, deadline: start, mark: NO_TURN, shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: None, started: start });
         }
         assert_eq!(McpHub::make_room(&mut state, &host), Err((MCP_BUSY, TOO_MANY_SESSIONS)));
+    }
+
+    /// Sessions last used at the very same instant (a coarse clock) still
+    /// go in the order they were used, whatever order the map gives them.
+    #[test]
+    fn a_full_host_breaks_a_tie_of_idle_sessions_by_the_order_they_were_used() {
+        let (caller, host): (NodeId, NodeId) = (id("nod_", 1), id("nod_", 2));
+        let mut state = State::default();
+        let start = Instant::now();
+        let key = |n: usize| -> SessionKey { (id("thr_", (n % 90) as u8 + 1), id("mcp_", (n / 90) as u8 + 1), Some(format!("s-{n}"))) };
+        // Used last to first: the highest `n` is idle longest.
+        for n in 0..SESSIONS_PER_HOST_MOST {
+            state.sessions.insert(key(n), Bound { touch: (SESSIONS_PER_HOST_MOST - n) as u64, ..bound(&caller, &host, start) });
+        }
+        for (more, n) in (0..SESSIONS_PER_HOST_MOST).rev().take(8).enumerate() {
+            assert_eq!(McpHub::make_room(&mut state, &host), Ok(Some(key(n))));
+            let newer = Bound { touch: (SESSIONS_PER_HOST_MOST + 1 + more) as u64, ..bound(&caller, &host, start) };
+            state.sessions.insert(key(SESSIONS_PER_HOST_MOST + more), newer);
+        }
     }
 
     /// F4: a session new to a full host is refused before anything is
@@ -5621,7 +5828,7 @@ mod tests {
         let (caller, host): (NodeId, NodeId) = (id("nod_", 1), id("nod_", 2));
         let start = Instant::now();
         let key = |n: usize| -> SessionKey { (id("thr_", (n % 90) as u8 + 1), id("mcp_", (n / 90) as u8 + 1), Some(format!("s-{n}"))) };
-        let pending = |n: usize, thread: ThreadId| Pending { caller: caller.clone(), caller_call: format!("c-{n}"), thread, server: id("mcp_", 9), host: host.clone(), session_id: Some(format!("busy-{n}")), request: None, deadline: start + Duration::from_secs(60), mark: None, shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: None, started: start };
+        let pending = |n: usize, thread: ThreadId| Pending { caller: caller.clone(), caller_call: format!("c-{n}"), thread, server: id("mcp_", 9), host: host.clone(), session_id: Some(format!("busy-{n}")), request: None, deadline: start + Duration::from_secs(60), mark: NO_TURN, shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: None, started: start };
         let full_host = || {
             let mut state = State::default();
             for n in 0..SESSIONS_PER_HOST_MOST {
@@ -5691,7 +5898,7 @@ mod tests {
                 session_id: Some(s.into()),
                 request: Some(serde_json::json!(1)),
                 deadline,
-                mark: None,
+                mark: NO_TURN,
                 shape: None,
                 is_init: true,
                 integration: None,
@@ -5816,7 +6023,7 @@ mod tests {
                 session_id: Some(hub_id.into()),
                 request: Some(serde_json::json!(1)),
                 deadline: Instant::now() + Duration::from_secs(600),
-                mark: None,
+                mark: NO_TURN,
                 shape: None,
                 is_init: true,
                 integration: None,
@@ -6325,7 +6532,7 @@ mod tests {
         for n in 0..3 {
             let (abort, _registration) = futures_util::future::AbortHandle::new_pair();
             handles.push(abort.clone());
-            let call = RemoteCall { caller: caller.clone(), caller_call: format!("c-{n}"), thread: thread.clone(), server: server.clone(), session_id: Some(format!("s-{}", n % 2)), request: None, expects: n == 0, mark: None, abort, if_revoked: None };
+            let call = RemoteCall { caller: caller.clone(), caller_call: format!("c-{n}"), thread: thread.clone(), server: server.clone(), session_id: Some(format!("s-{}", n % 2)), request: None, expects: n == 0, mark: NO_TURN, abort, if_revoked: None };
             state.remote_calls.insert(format!("mcp-remote-{n}"), call);
         }
         assert_eq!(state.under_way(&thread), 3, "requests and notifications alike");
@@ -7292,7 +7499,7 @@ mod tests {
         let (reached, release) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
         *script.hold.lock().unwrap() = Some((reached.clone(), release.clone()));
         let req = McpProxyReq { call_id: "c-9".into(), thread: thread.clone(), server: key.1.clone(), session_id: key.2.clone(), message: call(9, &alias, serde_json::json!({ "simulatorId": "sim-9" })), expects_reply: true };
-        hub.forward_remote(&node, req, plan.clone(), None, None).unwrap();
+        hub.forward_remote(&node, req, plan.clone(), NO_TURN, None).unwrap();
         // Sent, not yet answered: the session's list changes meanwhile (a
         // list again, the server's tools renamed), so the alias names no
         // tool on it any more; read again as it is answered, it would be
@@ -7362,7 +7569,7 @@ mod tests {
         } });
         script.on("POST", REMOTE, 200, &[("content-type", "application/json")], started.to_string());
         let message = serde_json::json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "start_simulator", "arguments": { "platform": "ios" } } });
-        hub.forward_remote(&node, proxied("c-3", &key, message), plan.clone(), None, None).unwrap();
+        hub.forward_remote(&node, proxied("c-3", &key, message), plan.clone(), NO_TURN, None).unwrap();
         let reply = reply_to(&mut sent, "c-3").await;
         let said = serde_json::to_string(&reply.message).unwrap();
         assert!(!said.contains("_meta") && !said.contains("sekrit") && !said.contains("run.cloud/?") && !said.contains("viewerUrl"), "the caller reads no viewer: {said}");
@@ -7936,7 +8143,7 @@ mod tests {
         store.save(&token_key, &crate::remote_mcp_key::kept_key("key-for-a", A).unwrap(), now_ms()).unwrap();
         open_remote(&hub, &key, &node, &plan_a);
         let req = McpProxyReq { call_id: "c-1".into(), thread: key.0.clone(), server: key.1.clone(), session_id: key.2.clone(), message: serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }), expects_reply: true };
-        hub.forward_remote(&node, req, plan_b.clone(), None, None).unwrap();
+        hub.forward_remote(&node, req, plan_b.clone(), NO_TURN, None).unwrap();
         settle().await;
         assert_eq!(hub.remote_sessions(), 0, "the moved session is gone");
         assert!(script.seen().iter().all(|request| request.url != B), "nothing reaches the new origin");
@@ -8543,45 +8750,57 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// P2-1: a list is hedged within its window (750 ms for 300 ms
+    /// P2-1: a list is hedged within its window (3.75 s for 1.5 s
     /// attempts): one slower than its attempt's time but healthy is still
     /// taken, a hung first attempt gives way to a fast second at the
-    /// attempt's time, and two hung fail at the window, never later.
+    /// attempt's time, and two hung fail at the window, never later. Each
+    /// step is over a second from the next, so a loaded full-suite run
+    /// still tells them apart.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_slow_list_is_hedged_within_its_window() {
         let (dir, hub, server, plan, key, node, _sent) = flaky("mcp-proxy-list-hedge").await;
         assert_eq!(list_window(Duration::from_millis(300), Duration::from_millis(30)), Duration::from_millis(750));
         assert_eq!(list_window(REMOTE_LIST_ATTEMPT_TIMEOUT, REMOTE_LIST_RETRY_BACKOFF), Duration::from_secs(25));
         assert!(REMOTE_INITIALIZED_WAIT + list_window(REMOTE_LIST_ATTEMPT_TIMEOUT, REMOTE_LIST_RETRY_BACKOFF) < Duration::from_secs(30), "inside a harness's own wait for a list");
+        let attempt = Duration::from_millis(1_500);
+        let window = list_window(attempt, REMOTE_LIST_RETRY_BACKOFF.min(attempt / 10));
+        assert_eq!(window, Duration::from_millis(3_750));
+        hub.set_remote_list_attempt_timeout(attempt);
+        // A call's whole budget, well past the window: never what ends one.
+        let budget = Duration::from_secs(20);
+        hub.call_budget_ms.store(millis(budget), Ordering::Relaxed);
 
-        // Slow but healthy: the first attempt's answer at 450 ms is taken.
-        server.then("tools/list", Step::Answer(Duration::from_millis(450), 200, listed(1)));
+        // Slow but healthy: the first attempt's answer, past its own time
+        // but inside the window, is taken.
+        let slow = Duration::from_millis(2_000);
+        server.then("tools/list", Step::Answer(slow, 200, listed(1)));
         server.then("tools/list", Step::Hang);
         let at = Instant::now();
         let Exchanged::Answer(answer) = hub.remote_exchange(&key, &plan, &list_of(1), &node).await else { panic!("the slow list was cut") };
         let took = at.elapsed();
         assert_eq!(answer["result"]["tools"][0]["name"], "query");
-        assert!(took >= Duration::from_millis(400) && took < Duration::from_millis(700), "the first attempt's own answer: {took:?}");
+        assert!(took >= slow && took < budget, "the first attempt's own answer: {took:?}");
         assert_eq!(server.started("tools/list").len(), 2, "a second was sent beside it at the attempt's time");
 
-        // Hung first, fast second: answered at about the attempt's time.
+        // Hung first, fast second: answered at about the attempt's time,
+        // before the window ends.
         server.then("tools/list", Step::Hang);
         server.then("tools/list", Step::Answer(Duration::ZERO, 200, listed(2)));
         let at = Instant::now();
         let Exchanged::Answer(answer) = hub.remote_exchange(&key, &plan, &list_of(2), &node).await else { panic!("not recovered") };
         let took = at.elapsed();
         assert_eq!(answer["id"], 2);
-        assert!(took >= Duration::from_millis(250) && took < Duration::from_millis(600), "{took:?}");
+        assert!(took >= attempt && took < window, "{took:?}");
         assert_eq!(server.started("tools/list").len(), 4);
 
-        // Both hung: refused at the window.
+        // Both hung: refused at the window, never at the call's budget.
         server.then("tools/list", Step::Hang);
         server.then("tools/list", Step::Hang);
         let at = Instant::now();
         let got = hub.remote_exchange(&key, &plan, &list_of(3), &node).await;
         let took = at.elapsed();
         assert!(matches!(got, Exchanged::Refused((MCP_HOST_OFFLINE, REMOTE_AWAY))), "{got:?}");
-        assert!(took >= Duration::from_millis(700) && took < Duration::from_millis(1_200), "at the window: {took:?}");
+        assert!(took >= window && took < window * 2, "at the window: {took:?}");
         assert_eq!(server.started("tools/list").len(), 6, "never a third");
 
         // A first still hung as the second answers late: the second's answer.
@@ -8932,8 +9151,8 @@ mod tests {
         let plan = hub.state().remote.get(&key).unwrap().plan.clone();
         server.then("notifications/initialized", Step::Answer(Duration::from_millis(400), 202, String::new()));
         server.then("tools/list", Step::Answer(Duration::ZERO, 200, listed(2)));
-        hub.forward_remote(&node, proxied("n-1", &key, serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })), plan.clone(), None, None).unwrap();
-        hub.forward_remote(&node, proxied("c-2", &key, list_of(2)), plan.clone(), None, None).unwrap();
+        hub.forward_remote(&node, proxied("n-1", &key, serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })), plan.clone(), NO_TURN, None).unwrap();
+        hub.forward_remote(&node, proxied("c-2", &key, list_of(2)), plan.clone(), NO_TURN, None).unwrap();
         let reply = reply_to(&mut sent, "c-2").await;
         assert_eq!(reply.message.as_ref().unwrap()["result"]["tools"][0]["name"], "query", "{reply:?}");
         let (notified, listed_at) = (server.ended("notifications/initialized")[0], server.started("tools/list")[0]);
@@ -8946,8 +9165,8 @@ mod tests {
         server.then("notifications/initialized", Step::Hang);
         server.then("tools/list", Step::Answer(Duration::ZERO, 200, listed(3)));
         let at = Instant::now();
-        hub.forward_remote(&node, proxied("n-3", &key, serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })), plan.clone(), None, None).unwrap();
-        hub.forward_remote(&node, proxied("c-3", &key, list_of(3)), plan.clone(), None, None).unwrap();
+        hub.forward_remote(&node, proxied("n-3", &key, serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })), plan.clone(), NO_TURN, None).unwrap();
+        hub.forward_remote(&node, proxied("c-3", &key, list_of(3)), plan.clone(), NO_TURN, None).unwrap();
         let reply = reply_to(&mut sent, "c-3").await;
         assert!(reply.message.as_ref().is_some_and(|answer| answer.get("result").is_some()), "{reply:?}");
         let waited = *server.started("tools/list").last().unwrap() - at;
@@ -9441,7 +9660,7 @@ mod tests {
                 session_id: Some("s".into()),
                 request: Some(serde_json::json!(1)),
                 deadline: Instant::now() + Duration::from_secs(600),
-                mark: None,
+                mark: NO_TURN,
                 shape: None,
                 is_init: false,
                 integration: None,
@@ -9485,10 +9704,10 @@ mod tests {
             state.expired_said.insert(mine.clone(), Instant::now());
             state.expired_said.insert(other.clone(), Instant::now());
             for (n, at) in [(1, &server), (2, &server), (3, &kept)] {
-                let bound = Bound { caller: node.clone(), host: host.clone(), last: Instant::now(), window: Instant::now(), notices: 0, notice_bytes: 0, tools: None };
+                let bound = Bound { caller: node.clone(), host: host.clone(), last: Instant::now(), touch: 0, window: Instant::now(), notices: 0, notice_bytes: 0, tools: None };
                 state.sessions.insert((thread.clone(), at.clone(), Some(format!("s-{n}"))), bound);
             }
-            let pending = Pending { caller: node.clone(), caller_call: "c".into(), thread: thread.clone(), server: server.clone(), host: host.clone(), session_id: Some("s-1".into()), request: Some(serde_json::json!(1)), deadline: Instant::now() + Duration::from_secs(600), mark: None, shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: Some(mine.clone()), started: Instant::now() };
+            let pending = Pending { caller: node.clone(), caller_call: "c".into(), thread: thread.clone(), server: server.clone(), host: host.clone(), session_id: Some("s-1".into()), request: Some(serde_json::json!(1)), deadline: Instant::now() + Duration::from_secs(600), mark: NO_TURN, shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: Some(mine.clone()), started: Instant::now() };
             state.pending.insert("mcp-late".into(), pending);
         }
         // A bare passing test: the window cleared and the call unwatched,
@@ -9795,7 +10014,7 @@ mod tests {
             session_id: Some("s".into()),
             request: Some(serde_json::json!(1)),
             deadline: Instant::now() + Duration::from_secs(600),
-            mark: None,
+            mark: NO_TURN,
             shape: None,
             is_init: true,
             integration: None,
