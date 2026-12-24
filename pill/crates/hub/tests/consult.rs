@@ -527,6 +527,34 @@ async fn a_blocking_consult_answers_its_call_and_its_entry_goes_from_running_to_
     assert!(answer["duration_ms"].is_u64(), "{answer}");
 }
 
+/// What of a harness's own failure a consult's answer lets through, in any
+/// field but its ids and its time taken: those are random or measured, and
+/// may hold "429" by chance.
+fn raw_said(answer: &Value) -> Option<&'static str> {
+    let mut said = answer.clone();
+    let fields = said.as_object_mut().expect("a consult's answer is an object");
+    for by_chance in ["consult_id", "op", "duration_ms"] {
+        fields.remove(by_chance);
+    }
+    let said = said.to_string();
+    ["http", "os error", "/Users", "429"].into_iter().find(|raw| said.contains(raw))
+}
+
+/// 2. An id or a time taken that holds "429" is no leak; the same in any
+/// other field is.
+#[test]
+fn a_raw_failure_is_found_in_any_field_but_the_ids_and_the_time_taken() {
+    let plain = json!({ "status": "failed", "consult_id": "cst_7481a387ab604295", "op": "cst_7481a387ab604295", "duration_ms": 429, "error": "Usage limit reached" });
+    assert_eq!(raw_said(&plain), None);
+    for field in ["error", "answer", "note"] {
+        for raw in ["http", "os error", "/Users", "429"] {
+            let mut leaking = plain.clone();
+            leaking[field] = json!(format!("It said {raw} there"));
+            assert_eq!(raw_said(&leaking), Some(raw), "{field}");
+        }
+    }
+}
+
 /// 2. A failure is said in plain words, never what the harness said; a
 /// consult whose call's wait runs out goes on in the background, never
 /// stopped, and comes back into the thread.
@@ -543,10 +571,7 @@ async fn a_failure_is_said_plainly_and_a_consult_out_of_wait_goes_on_in_the_back
     assert_eq!((failed.state, failed.error.as_deref()), (ConsultState::Failed, Some("Usage limit reached")));
     let answer = w.answer_of(&call, QUICK).await;
     assert_eq!((answer["status"].as_str(), answer["error"].as_str()), (Some("failed"), Some("Usage limit reached")));
-    let said = answer.to_string();
-    for raw in ["http", "os error", "/Users", "429"] {
-        assert!(!said.contains(raw), "{raw} in {said}");
-    }
+    assert_eq!(raw_said(&answer), None, "{answer}");
 
     // Phase 1: its call's wait running out never stops it (a node that
     // takes entries but does not detach is answered within its own wait):
