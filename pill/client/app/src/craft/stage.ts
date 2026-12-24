@@ -77,6 +77,15 @@ async function measure(): Promise<void> {
   slowBefore = true;
   again();
 }
+/**
+ * What drawing takes on this device, measured here and now if it is not known: for a large stage about to be drawn on
+ * for the first time, which would else start on the safe side, and soft. With something being drawn, it stays unknown.
+ */
+export async function gauge(): Promise<void> {
+  if (cost !== GUESS || running()) return;
+  const got = await timed();
+  if (got !== null) cost = got;
+}
 /** What a million looks take (ms), the best of a few tries; null where it could not be told. */
 async function timed(): Promise<number | null> {
   const cv = document.createElement("canvas");

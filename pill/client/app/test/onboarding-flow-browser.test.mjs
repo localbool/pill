@@ -12,7 +12,7 @@ async function open(features, more = {}) {
   const had = process.env.PILL_DEMO_HUB_ENV;
   process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: features });
   try {
-    const app = await openApp({ bare: true, webgl: false, ...more });
+    const app = await openApp({ bare: true, webgl: false, dist: process.env.FLOW_DIST ?? "", ...more });
     for (const a of rows(app.hub, "account")) cmd(app.hub, "account.remove", { account: a.name });
     for (const h of rows(app.hub, "harness").filter((x) => x.state !== "available")) cmd(app.hub, "harness.remove", { harness: h.name });
     return app;
@@ -77,6 +77,7 @@ test("offered: told, named, connected later, pill.link on, and into Pill; each a
     await at(app, "harnesses");
     await hubSays("Ada Two", () => workspace(app).assistant_name === "Ada Two");
 
+    // The demo's machine never says what it has: the two to start with are there all the same.
     // Added, open on its way in; nothing can run yet, so Continue waits and Skip does not.
     await press(app, "Add Claude Code");
     await app.until(`!!document.querySelector('.ofl .onb-hr[data-harness="claude-code"].open .acx-go')`, 20_000);

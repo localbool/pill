@@ -396,7 +396,7 @@ export const routerTag = (pr: ReturnType<Setup["pillRouter"]>): string => {
 };
 
 /** What to start with where no machine has a harness yet, in this order. */
-const SUGGESTED: readonly string[] = ["claude-code", "codex"];
+export const SUGGESTED: readonly string[] = ["claude-code", "codex"];
 
 /** The harnesses a guide lists, in their groups, and which one is open on its way in. */
 export function useHarnessList(s: Setup) {

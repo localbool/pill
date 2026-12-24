@@ -4,13 +4,15 @@
 import { For, Show, createSignal, onCleanup, onSettled } from "solid-js";
 import type { Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { Stage } from "../../craft/stage";
+import { Stage, gauge } from "../../craft/stage";
 import { cannotDraw, canDraw, reprint, warm } from "../../craft/engine";
 import { LONG } from "./take";
 import type { Body, Take } from "./take";
 
 /** How long the drawing may take to be ready before the flat ones stand in. */
 const WAIT_MS = 3000;
+/** The most that measuring this device's drawing may hold the first of it up: the words are there meanwhile. */
+const GAUGE_MS = 300;
 
 export function Backdrop(props: { take: Take; page: Accessor<HTMLElement | undefined>; room: Accessor<HTMLElement | undefined>; wide: Accessor<boolean> }): JSX.Element {
   let cv: HTMLCanvasElement | undefined;
@@ -51,7 +53,11 @@ export function Backdrop(props: { take: Take; page: Accessor<HTMLElement | undef
       void document.fonts?.ready.then(() => (reprint(), stage?.wake()));
     };
     lay();
-    warm(begin);
+    warm(() => {
+      if (gone) return;
+      const go = setTimeout(begin, GAUGE_MS);
+      void gauge().then(() => (clearTimeout(go), begin()));
+    });
     if (cannotDraw()) flat();
     const late = setTimeout(flat, WAIT_MS);
     const ro = new ResizeObserver(lay);

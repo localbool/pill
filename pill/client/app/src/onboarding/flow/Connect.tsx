@@ -2,13 +2,13 @@
 // stands (the app's own rows and panels, HarnessesStep.tsx). pill-router first once it is connected: it needs no
 // sign-in of its own. The cap goes on Pill's capsule the moment something can run.
 
-import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/solid/collapsible";
 import { HARNESS_IDS } from "../data";
 import { setProgress } from "../live";
 import type { Setup } from "../live";
-import { HarnessRow, RouterSection, useHarnessList } from "../HarnessesStep";
+import { HarnessRow, RouterSection, SUGGESTED, useHarnessList } from "../HarnessesStep";
 import type { RowItem } from "../HarnessesStep";
 import { I, openOnboarding } from "../parts";
 import { Pane } from "./parts";
@@ -18,13 +18,29 @@ const rank = (id: string): number => {
   return i < 0 ? HARNESS_IDS.length : i;
 };
 
+/** How long a machine may take to say what it has before the two to start with are offered anyway. */
+const LOOK_MS = 1500;
+
 export function Connect(props: { s: Setup }): JSX.Element {
   const s = props.s;
   const { items, open, toggle, added } = useHarnessList(s);
   const [more, setMore] = createSignal(false, { ownedWrite: true });
   const ok = () => s.ready().length > 0;
-  // One list in one order, whatever is added: a row never leaves from under the hand.
-  const first = createMemo(() => [...items().mine, ...items().suggested].sort((a, b) => rank(a.id) - rank(b.id)));
+  // A machine that is slow to answer, or never does, is no reason to wait.
+  const [late, setLate] = createSignal(false, { ownedWrite: true });
+  onSettled(() => {
+    const t = setTimeout(() => setLate(true), LOOK_MS);
+    return () => clearTimeout(t);
+  });
+  // One list in one order, whatever is added or answered later: a row that was here stays, never gone from under the hand.
+  const here = new Set<string>();
+  const first = createMemo(() => {
+    const { mine, suggested, rest } = items();
+    for (const h of [...mine, ...suggested]) here.add(h.id);
+    if (late() && !s.detected()) for (const id of SUGGESTED) here.add(id);
+    return [...mine, ...suggested, ...rest.filter((h) => here.has(h.id))].sort((a, b) => rank(a.id) - rank(b.id));
+  });
+  const others = createMemo(() => (first(), items().rest.filter((h) => !here.has(h.id))));
   // Signed in where it stands: its row folds to Ready, and a keyboard that was in it goes on to Continue.
   let was = { id: "", ready: false };
   createEffect(
@@ -86,7 +102,7 @@ export function Connect(props: { s: Setup }): JSX.Element {
           <I i={more() ? "i-down" : "i-chev"} s />
         </CollapsibleTrigger>
         <CollapsiblePanel>
-          <Rows of={items().rest} folded />
+          <Rows of={others()} folded />
           <Show when={!s.pillRouter()}>
             <RouterSection s={s} />
           </Show>
