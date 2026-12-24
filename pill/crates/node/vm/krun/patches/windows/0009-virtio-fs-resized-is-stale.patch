@@ -1,0 +1,1315 @@
+Pill patch 0009 for libkrun v2.0.0 (Windows only; build-windows.sh): a file the
+host resized in place since the guest had its attributes is ESTALE to an open,
+once, so that what the guest reads of it is not cut short.
+
+pill-vm-krun lets the guest keep attributes for a second (GUEST_KEEPS_MS). Linux
+reads a file no further than the size it keeps, and an open asks for no new one:
+a file listed in the guest, then written on the machine (the same file, longer),
+was cut short within that second, with no error. A FUSE server cannot tell the
+guest to drop attributes in the reply to an open, and virtio-fs has no other way
+to; but on ESTALE Linux asks for the names of the path again, once, has the
+attributes with them, and opens again (patch 0007 uses the same).
+
+- Each inode keeps the size the guest was last told (`ToldSize`): by lookup,
+  getattr, setattr and readdirplus, where the reply is given and not where
+  attributes are only looked at (access). An entry that did not fit a listing
+  was not told, and the guest has what it had.
+  After the guest's own truncate, fallocate or write past the end Linux asks
+  again by itself, so nothing is kept, and the guest's own work costs no request
+  more.
+- What was told is not always what the guest keeps: Linux drops an answer when
+  another for the file came after it had asked. So when two sizes are told within
+  100 ms (`TOLD_AT_ONCE`) neither is taken for the guest's, until one is told
+  after that. What a listing tells counts from when the guest asked for it, however
+  long it takes. An open within those 100 ms is read past, and not ESTALE: asking
+  once more would not tell, and would spend the one retry there is.
+- Nor is it always told: Linux takes a read cut short for the end of the file, and
+  keeps that as its size. The host cuts a file to write it anew, so one read just
+  then would be cut short after, though it is as long as it was told. Such a read
+  counts as another size told, and which one the guest has is not known.
+- An open that finds another size is ESTALE, before anything is done to the
+  file. Not one that truncates: it needs no size.
+- Once to each thread of the guest: its next open is Linux's retry, and a second
+  ESTALE would reach the program. One list for the share (`PassthroughFs::
+  retrying`) has the threads whose open was ESTALE for whatever reason, as the
+  retry may open another file: what has the name by then. An open is the retry
+  when it is of what the thread looked up last, as Linux does first, or of the
+  same file when it looked nothing up. Linux may look the name up twice, and find
+  nothing only the first time (the file is made anew just then), so a miss is
+  remembered by its name: found the next time, it is the retry; else none came. A
+  thread is off the list at its next open, when it makes a file, and after 10 s. A
+  retry that finds its file deleted, but still open somewhere, gets it, as on
+  Linux. No other open may: what it writes would be lost.
+- If the size is another again (a log the host writes), or there was no name to
+  ask for (/proc/self/fd), the file is opened with DIRECT_IO, whose reads Linux
+  asks for here whatever size it keeps. DIRECT_IO_ALLOW_MMAP lets such a file be
+  mapped as any other.
+- No stat, lookup or listing costs more: what the kept second is for stays.
+
+What stays as it was:
+- A stat, and a read of a descriptor opened before the edit, may be up to that
+  second old. So may what a program does by a size it asked for before it opened
+  the file (git add), and, of a file opened with DIRECT_IO, fstat and a mapping.
+- A file resized, or gone, and then gone again before the retry is ESTALE twice,
+  which the program sees. So is one resized between the lookup and the open of a
+  retry that a lookup's own ESTALE brought about (its folder was replaced).
+- A read can still be cut short, for up to that second, when the file is edited
+  between two answers Linux asked for at once, and the machine stalls for more than
+  100 ms between them.
+- A thread whose retry another makes (io_uring) is on the list until it opens again,
+  or for 10 s. When it looks a file up in that time, and the machine deletes that
+  file just after, while it is still open in the guest, the thread's next open of it
+  is taken for the retry, and gets the deleted file.
+
+diff --git a/src/devices/src/virtio/fs/fuse.rs b/src/devices/src/virtio/fs/fuse.rs
+index 5d39b91..287eceb 100644
+--- a/src/devices/src/virtio/fs/fuse.rs
++++ b/src/devices/src/virtio/fs/fuse.rs
+@@ -181,6 +181,9 @@ const HAS_INODE_DAX: u64 = 1 << 33;
+ /// and mknod (single group that matches parent)
+ const CREATE_SUPP_GROUP: u64 = 1 << 34;
+ 
++/// Allow shared mmap of a file opened with `FOPEN_DIRECT_IO`
++const DIRECT_IO_ALLOW_MMAP: u64 = 1 << 36;
++
+ /// We need this for idmapped mounts support
+ const ALLOW_IDMAP: u64 = 1 << 40;
+ 
+@@ -435,6 +438,9 @@ bitflags! {
+         /// and mknod (single group that matches parent).
+         const CREATE_SUPP_GROUP = CREATE_SUPP_GROUP;
+ 
++        /// Indicates that a file opened with `OpenOptions::DIRECT_IO` may be mapped shared.
++        const DIRECT_IO_ALLOW_MMAP = DIRECT_IO_ALLOW_MMAP;
++
+         /// Indicates if idmapped mounts are allowed for virtiofs.
+         const ALLOW_IDMAP = ALLOW_IDMAP;
+     }
+diff --git a/src/devices/src/virtio/fs/windows/fs_utils.rs b/src/devices/src/virtio/fs/windows/fs_utils.rs
+index 6d12e02..f24920e 100644
+--- a/src/devices/src/virtio/fs/windows/fs_utils.rs
++++ b/src/devices/src/virtio/fs/windows/fs_utils.rs
+@@ -23,8 +23,9 @@ pub fn enosys() -> io::Error {
+     io::Error::from_raw_os_error(linux_errno_raw(libc::ENOSYS))
+ }
+ 
+-/// The entry an inode was looked up as is gone from the host (`PassthroughFs::entry_gone`): what
+-/// the guest is given as ESTALE. Bit 29 marks a code as an application's own, so no Windows call
++/// The entry an inode was looked up as is gone from the host (`PassthroughFs::entry_gone`), or has
++/// another size than the guest was told (`InodeData::guest_has_size`): what the guest is given as
++/// ESTALE. Bit 29 marks a code as an application's own, so no Windows call
+ /// fails with it and nothing else becomes ESTALE.
+ pub const ERROR_ENTRY_GONE: i32 = 0x2000_0074;
+ 
+diff --git a/src/devices/src/virtio/fs/windows/passthrough.rs b/src/devices/src/virtio/fs/windows/passthrough.rs
+index 8b8a9fe..d08b8d2 100644
+--- a/src/devices/src/virtio/fs/windows/passthrough.rs
++++ b/src/devices/src/virtio/fs/windows/passthrough.rs
+@@ -18,7 +18,7 @@ use std::ptr;
+ use std::slice;
+ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+ use std::sync::{Arc, Mutex, RwLock};
+-use std::time::{Duration, SystemTime, UNIX_EPOCH};
++use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+ 
+ use libc::S_IFREG;
+ use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
+@@ -249,6 +249,7 @@ struct InodeData {
+     // (`PassthroughFs::is_stale`), or this file, deleted while a handle is open on it
+     // (`PassthroughFs::do_open`).
+     told_gone: AtomicBool,
++    told_size: Mutex<ToldSize>,
+     path: RwLock<Arc<PathBuf>>,
+     refcount: AtomicU64,
+     // Set once a write has dropped `security.capability` and the suid/sgid bits, so the
+@@ -293,6 +294,170 @@ impl InodeData {
+     }
+ }
+ 
++/// The size of a file as the guest last had it from here. The guest goes by it for
++/// `Config::attr_timeout`, and reads no further, however long the file is by then.
++#[derive(Default)]
++struct ToldSize {
++    /// `NO_SIZE` when it is not known which one the guest has. None when the guest asks again
++    /// before it reads (`InodeData::guest_resized`), and for all that is no regular file.
++    size: Option<i64>,
++    /// The size given last, and when.
++    last: Option<(i64, Instant)>,
++    /// Until when no size given is known to be the one the guest keeps (`InodeData::tell_size`).
++    unsure_until: Option<Instant>,
++    /// The three as they were before the last size was given, should it not be
++    /// (`InodeData::size_not_told`).
++    before: Option<ToldBefore>,
++}
++
++impl ToldSize {
++    /// `size` is given, in an answer to what the guest asked no earlier than `asked`.
++    fn tell(&mut self, size: i64, asked: Instant) {
++        let now = Instant::now();
++        self.before = Some((self.size, self.last, self.unsure_until));
++        if self
++            .last
++            .is_some_and(|(last, at)| last != size && asked < at + TOLD_AT_ONCE)
++        {
++            self.unsure_until = Some(now + TOLD_AT_ONCE);
++        }
++        let unsure = self.unsure_until.is_some_and(|until| asked < until);
++        self.size = Some(if unsure { NO_SIZE } else { size });
++        self.last = Some((size, now));
++    }
++}
++
++/// `ToldSize::size`, `last` and `unsure_until`.
++type ToldBefore = (Option<i64>, Option<(i64, Instant)>, Option<Instant>);
++
++/// The size no file has.
++const NO_SIZE: i64 = -1;
++
++/// Two sizes told of one file within this are answers Linux may have asked for at once: it drops
++/// the one that comes after another it had not seen when it asked (`fuse_change_attributes`), and
++/// keeps the first.
++const TOLD_AT_ONCE: Duration = Duration::from_millis(100);
++
++/// A thread of the guest whose open was ESTALE, and whose next one is Linux's retry of it.
++struct Retry {
++    pid: i32,
++    /// What it opened. The retry may open another: what has the name by then.
++    inode: Inode,
++    /// What the thread has looked up since, as Linux does before it retries by name.
++    looked_up: LookedUp,
++    until: Instant,
++}
++
++/// What a thread that is to retry has looked up (`PassthroughFs::retry_looked_up`).
++#[derive(Debug, PartialEq, Eq)]
++enum LookedUp {
++    Nothing,
++    /// A name, and this has it. Linux opens what it looked up last, and nothing else.
++    Found(Inode),
++    /// This name, in this directory, and nothing had it. Linux may ask for it once more in the
++    /// same open: first whether the name it keeps still holds, then for what has it now.
++    Missed(Inode, std::ffi::CString),
++}
++
++/// The most threads of `PassthroughFs::retrying`. A thread is on it for one lookup, unless its
++/// retry never comes from it (killed, or an io_uring one, which another thread makes).
++const MOST_RETRYING: usize = 256;
++
++/// How long a thread's next open is taken for its retry: far longer than a lookup takes, as a
++/// program that was told ESTALE twice would see it.
++const RETRIES_WITHIN: Duration = Duration::from_secs(10);
++
++impl InodeData {
++    /// The guest is given `attr`, as an answer Linux may drop (`TOLD_AT_ONCE`): when it is
++    /// another size than the last was, just before, either may be what the guest has.
++    fn tell_size(&self, attr: &stat64) {
++        if attr.st_mode & libc::S_IFMT as u32 == S_IFREG as u32 {
++            self.told_size.lock().unwrap().tell(attr.st_size, Instant::now());
++        }
++    }
++
++    /// The guest is given `attr` as the answer to its own change of them, which Linux never drops.
++    fn tell_size_set(&self, attr: &stat64) {
++        let mut told = self.told_size.lock().unwrap();
++        *told = ToldSize::default();
++        if attr.st_mode & libc::S_IFMT as u32 == S_IFREG as u32 {
++            told.tell(attr.st_size, Instant::now());
++        }
++    }
++
++    /// The `size` just told (`tell_size`) is one of a listing's, which the guest asked for at
++    /// `asked`: all that it was told since came before it, however long the listing takes.
++    fn size_listed(&self, size: i64, asked: Instant) {
++        let mut told = self.told_size.lock().unwrap();
++        if told.last.is_some_and(|(last, _)| last == size)
++            && let Some(before) = told.before.take()
++        {
++            (told.size, told.last, told.unsure_until) = before;
++            told.tell(size, asked);
++        }
++    }
++
++    /// The answer `tell_size` was for is sent only now: a listing's, once all of it is read.
++    fn told_only_now(&self) {
++        if let Some((_, at)) = &mut self.told_size.lock().unwrap().last {
++            *at = Instant::now();
++        }
++    }
++
++    /// The guest is not given `size` after all (`tell_size`), unless it was told another since: it
++    /// has what it had before. Were its size not known for this, an open would not be ESTALE
++    /// (`size_unsure`), though asking would give the guest the size.
++    fn size_not_told(&self, size: i64) {
++        let mut told = self.told_size.lock().unwrap();
++        if told.last.is_some_and(|(last, _)| last == size) {
++            match told.before.take() {
++                Some(before) => (told.size, told.last, told.unsure_until) = before,
++                None => told.size = Some(NO_SIZE),
++            }
++        }
++    }
++
++    /// The guest itself truncated, allocated or wrote on past the end: Linux then drops the size
++    /// it keeps and every answer it asked for before, and asks before it reads or tells it.
++    fn guest_resized(&self) {
++        *self.told_size.lock().unwrap() = ToldSize::default();
++    }
++
++    /// The guest wrote up to `end`. A write that leaves the size as it was drops nothing here:
++    /// Linux may have dropped its own before it sent it, and have another since.
++    fn guest_wrote(&self, end: u64) {
++        let known = self.told_size.lock().unwrap().size;
++        if known.is_some_and(|known| u64::try_from(known).is_ok_and(|known| known < end)) {
++            self.guest_resized();
++        }
++    }
++
++    /// The guest was given less than it asked to read, up to `end`: Linux takes that for the end of
++    /// the file, and lowers the size it keeps to it (`fuse_read_update_size`), unless it has asked
++    /// for another since. The host may have cut the file to write it anew, and it be as long as it
++    /// was by the next open. So that is told as another size is, and which one it has not known.
++    fn guest_read_to(&self, end: u64) {
++        let mut told = self.told_size.lock().unwrap();
++        let end = i64::try_from(end).unwrap_or(i64::MAX);
++        if told.size.is_some() && told.last.is_some_and(|(last, _)| end < last) {
++            told.size = Some(NO_SIZE);
++            told.last = Some((end, Instant::now()));
++        }
++    }
++
++    /// Whether two sizes were told so close together that asking once more now would not say which
++    /// one the guest has (`tell_size`).
++    fn size_unsure(&self) -> bool {
++        let unsure_until = self.told_size.lock().unwrap().unsure_until;
++        unsure_until.is_some_and(|until| Instant::now() < until)
++    }
++
++    /// Whether the guest has `size` for this file, or will ask.
++    fn guest_has_size(&self, size: i64) -> bool {
++        self.told_size.lock().unwrap().size.is_none_or(|known| known == size)
++    }
++}
++
+ /// Whether the entry an inode was looked up as is still on the host (`PassthroughFs::entry_gone`).
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ enum Gone {
+@@ -1185,11 +1350,13 @@ fn get_file_info_by_handle_compat(handle: HANDLE) -> io::Result<FileInfo> {
+ }
+ 
+ /// Whether the file open as `handle` was deleted, and is there only until its last handle is
+-/// closed: Windows opens it by its ID until then. Not when it cannot be told.
+-fn is_deleted(handle: HANDLE) -> bool {
++/// closed (Windows opens it by its ID until then), and its size. None when they cannot be told.
++fn deleted_and_size(handle: HANDLE) -> Option<(bool, i64)> {
+     let mut info: FILE_STANDARD_INFORMATION = unsafe { mem::zeroed() };
+-    query_information(handle, &mut info, FileStandardInformation) >= 0
+-        && (info.NumberOfLinks == 0 || info.DeletePending as u8 != 0)
++    (query_information(handle, &mut info, FileStandardInformation) >= 0).then_some((
++        info.NumberOfLinks == 0 || info.DeletePending as u8 != 0,
++        info.EndOfFile,
++    ))
+ }
+ 
+ fn get_volume_serial_by_handle(handle: HANDLE) -> io::Result<u32> {
+@@ -2400,6 +2567,9 @@ pub struct PassthroughFs {
+ 
+     /// The directories looked through for what a VMM that died left staged (`sweep_staged`).
+     swept: Mutex<BTreeSet<Inode>>,
++
++    /// The guest's threads whose open was ESTALE, about to open again (`will_retry`).
++    retrying: Mutex<Vec<Retry>>,
+ }
+ 
+ // Windows HANDLEs (*mut c_void) are thread-safe to move and share across OS threads.
+@@ -2431,9 +2601,65 @@ impl PassthroughFs {
+             cfg,
+             open_files: Mutex::new(BTreeMap::new()),
+             swept: Mutex::new(BTreeSet::new()),
++            retrying: Mutex::default(),
+         })
+     }
+ 
++    /// The open of `inode` by the guest's thread `pid` is ESTALE. Linux asks for its name again
++    /// and retries once: a second ESTALE would reach the program. So its next open is known
++    /// (`retries`), of whatever file. By thread, as another's open in between has not asked.
++    /// False when it cannot be known again: 0, a thread the guest cannot name, or one too many.
++    fn will_retry(&self, pid: i32, inode: Inode) -> bool {
++        let mut retrying = self.retrying.lock().unwrap();
++        let known = pid != 0 && retrying.len() < MOST_RETRYING;
++        if known {
++            let until = Instant::now() + RETRIES_WITHIN;
++            retrying.push(Retry { pid, inode, looked_up: LookedUp::Nothing, until });
++        }
++        known
++    }
++
++    /// Whether the open of `inode` the guest's thread `pid` makes now is its retry (`will_retry`):
++    /// of what it opened (by a descriptor, perhaps), or of what the name it looked up last has.
++    /// Any other means none came, as does any once nothing had the name: were it taken for one, it
++    /// could be given a file that is deleted, and what it writes be lost. It is taken for that once.
++    fn retries(&self, pid: i32, inode: Inode) -> bool {
++        let mut retrying = self.retrying.lock().unwrap();
++        if retrying.is_empty() {
++            return false;
++        }
++        let now = Instant::now();
++        retrying.retain(|retry| now < retry.until);
++        let at = retrying.iter().position(|retry| retry.pid == pid);
++        at.map(|at| retrying.swap_remove(at))
++            .is_some_and(|retry| match retry.looked_up {
++                LookedUp::Found(found) => found == inode,
++                LookedUp::Nothing => retry.inode == inode,
++                LookedUp::Missed(..) => false,
++            })
++    }
++
++    /// The guest's thread `pid` looked `name` up in `parent`, for its retry (`will_retry`) if it is
++    /// to make one, and `found` it or not. One that missed a name makes none when it goes on to
++    /// another, nor when it misses it again: its open has failed, or makes the file.
++    fn retry_looked_up(&self, pid: i32, parent: Inode, name: &CStr, found: Option<Inode>) {
++        let mut retrying = self.retrying.lock().unwrap();
++        let Some(at) = retrying.iter().position(|retry| retry.pid == pid) else {
++            return;
++        };
++        let retry = &mut retrying[at];
++        if matches!(&retry.looked_up, LookedUp::Missed(of, missed)
++            if found.is_none() || *of != parent || missed.as_c_str() != name)
++        {
++            retrying.swap_remove(at);
++        } else {
++            retry.looked_up = match found {
++                Some(inode) => LookedUp::Found(inode),
++                None => LookedUp::Missed(parent, name.to_owned()),
++            };
++        }
++    }
++
+     fn inode_data(&self, inode: Inode) -> io::Result<Arc<InodeData>> {
+         self.inodes
+             .read()
+@@ -3194,6 +3420,7 @@ impl PassthroughFs {
+                             && (file_info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT == 0
+                                 || file_info.ReparseTag == IO_REPARSE_TAG_MOUNT_POINT),
+                         told_gone: AtomicBool::new(false),
++                        told_size: Mutex::default(),
+                         path: RwLock::new(Arc::new(child_path.to_path_buf())),
+                         refcount: AtomicU64::new(1),
+                         privs_dropped: AtomicBool::new(false),
+@@ -3208,6 +3435,7 @@ impl PassthroughFs {
+         let inode = data.inode;
+ 
+         let st = self.attr_of(ctx, &data, file_info, handle, stored);
++        data.tell_size(&st);
+ 
+         let mut attr_flags = 0u32;
+         if st.st_mode & libc::S_IFMT as u32 == libc::S_IFDIR as u32
+@@ -3298,6 +3526,7 @@ impl PassthroughFs {
+     // (0x80000000'00000000+). This allows to avoid collisions between files and directories
+     fn do_open(
+         &self,
++        ctx: &Context,
+         inode: Inode,
+         kill_priv: bool,
+         linux_flags: u32,
+@@ -3307,6 +3536,7 @@ impl PassthroughFs {
+         let oflags = parse_linux_open_flags(linux_flags as i32 & !LINUX_O_CREAT, wb);
+ 
+         let is_dir = oflags.create_options & FILE_DIRECTORY_FILE != 0;
++        let retry = self.retries(ctx.pid, inode);
+ 
+         // Virtual addresses
+         // If it's a directory, generate a handle ID for the cache map
+@@ -3320,21 +3550,48 @@ impl PassthroughFs {
+         }
+ 
+         let data = self.inode_data(inode)?;
+-        let h = self.open_inode(&data, &oflags).map_err(win_err_to_linux)?;
++        let stale = || win_err_to_linux(io::Error::from_raw_os_error(ERROR_ENTRY_GONE));
++        let h = self.open_inode(&data, &oflags).map_err(|e| {
++            // The retry's own is the program's: Linux makes no other.
++            if e.raw_os_error() == Some(ERROR_ENTRY_GONE) && !retry {
++                self.will_retry(ctx.pid, inode);
++            }
++            win_err_to_linux(e)
++        })?;
+         // A file deleted while some handle is open on it opens by its ID, and what the guest
+         // writes to it is lost. Stale once, before anything is done to it: whoever came by its
+         // name asks for that again, and makes or finds what is there now. Whoever opens a
+         // descriptor of it anew (/proc/self/fd) has no name, and gets it on Linux's one retry, as
+-        // Linux gives a deleted file.
+-        if is_deleted(h) && !data.told_gone.swap(true, Ordering::Relaxed) {
++        // Linux gives a deleted file. So does one whose retry finds it deleted since: as on Linux,
++        // when it is deleted between the lookup and the open.
++        let (deleted, size) = deleted_and_size(h).unzip();
++        let deleted = deleted.unwrap_or(false);
++        if deleted && !retry && !data.told_gone.swap(true, Ordering::Relaxed) {
+             unsafe { CloseHandle(h) };
+-            return Err(win_err_to_linux(io::Error::from_raw_os_error(ERROR_ENTRY_GONE)));
++            self.will_retry(ctx.pid, inode);
++            return Err(stale());
+         }
+-        if (linux_flags as i32 & LINUX_O_TRUNC) != 0
+-            && let Err(e) = set_file_size_by_handle(h, 0)
++        let mut read_past = false;
++        if (linux_flags as i32 & LINUX_O_TRUNC) != 0 {
++            if let Err(e) = set_file_size_by_handle(h, 0) {
++                unsafe { CloseHandle(h) };
++                return Err(win_err_to_linux(e));
++            }
++            data.guest_resized();
++        } else if !self.cfg.attr_timeout.is_zero()
++            && size.is_some_and(|size| !data.guest_has_size(size))
+         {
+-            unsafe { CloseHandle(h) };
+-            return Err(win_err_to_linux(e));
++            // Resized on the host since the guest had its attributes: the guest would read it, and
++            // tell its size, as it was. On ESTALE Linux asks for the name again, and has the size
++            // with it. Who has been told, or cannot be, has it opened to be read past what the
++            // guest keeps: resized again (a log the host writes), or with no name to ask for. So
++            // does one that would learn nothing by asking now: it keeps its one retry for a file
++            // that is gone by then.
++            if !deleted && !retry && !data.size_unsure() && self.will_retry(ctx.pid, inode) {
++                unsafe { CloseHandle(h) };
++                return Err(stale());
++            }
++            read_past = true;
+         }
+ 
+         if kill_priv {
+@@ -3347,6 +3604,11 @@ impl PassthroughFs {
+             CachePolicy::Always => opts |= OpenOptions::KEEP_CACHE,
+             _ => {}
+         }
++        // Each read is asked for here, whatever size the guest keeps.
++        if read_past {
++            opts.remove(OpenOptions::KEEP_CACHE);
++            opts |= OpenOptions::DIRECT_IO;
++        }
+ 
+         self.register_open_file(inode, h as u64);
+         Ok((Some(h as u64), opts))
+@@ -3520,6 +3782,7 @@ impl FileSystem for PassthroughFs {
+                 is_mount_point: false,
+                 is_directory: true,
+                 told_gone: AtomicBool::new(false),
++                told_size: Mutex::default(),
+                 path: RwLock::new(Arc::new(root_path.clone())),
+                 refcount: AtomicU64::new(2),
+                 privs_dropped: AtomicBool::new(false),
+@@ -3532,6 +3795,8 @@ impl FileSystem for PassthroughFs {
+         // By enabling READDIRPLUS we allow the filesystem to return both the name and the metadata in a single response.
+         // READDIRPLUS_AUTO allows the kernel to decide when to use READDIRPLUS or READDIR.
+         let mut opts = FsOptions::DO_READDIRPLUS | FsOptions::READDIRPLUS_AUTO;
++        // What is opened with DIRECT_IO (`read_past` in `do_open`) may be mapped as any other file.
++        opts |= FsOptions::DIRECT_IO_ALLOW_MMAP;
+ 
+         if self.cfg.writeback && capable.contains(FsOptions::WRITEBACK_CACHE) {
+             opts |= FsOptions::WRITEBACK_CACHE;
+@@ -3583,7 +3848,10 @@ impl FileSystem for PassthroughFs {
+     }
+ 
+     fn lookup(&self, ctx: Context, parent: Inode, name: &CStr) -> io::Result<Entry> {
+-        self.do_lookup(&ctx, parent, name)
++        let found = self.do_lookup(&ctx, parent, name);
++        let inode = found.as_ref().ok().map(|entry| entry.inode);
++        self.retry_looked_up(ctx.pid, parent, name, inode);
++        found
+     }
+ 
+     fn forget(&self, _ctx: Context, inode: Inode, count: u64) {
+@@ -3600,11 +3868,11 @@ impl FileSystem for PassthroughFs {
+ 
+     fn opendir(
+         &self,
+-        _ctx: Context,
++        ctx: Context,
+         inode: Inode,
+         flags: u32,
+     ) -> io::Result<(Option<Handle>, OpenOptions)> {
+-        self.do_open(inode, false, flags | LINUX_O_DIRECTORY as u32)
++        self.do_open(&ctx, inode, false, flags | LINUX_O_DIRECTORY as u32)
+     }
+ 
+     fn releasedir(
+@@ -3778,6 +4046,7 @@ impl FileSystem for PassthroughFs {
+     where
+         F: FnMut(DirEntry, Entry) -> io::Result<usize>,
+     {
++        let asked = Instant::now();
+         self.fill_dir_cache(inode, handle)?;
+         let caches = self.dir_caches.read().unwrap();
+         let entries = caches.get(&handle).ok_or_else(ebadf)?;
+@@ -3787,6 +4056,7 @@ impl FileSystem for PassthroughFs {
+         // one up costs.
+         let data = self.inode_data(inode)?;
+         let dir = self.open_dir(&data)?;
++        let mut told = Vec::new();
+         for (i, de) in entries.iter().enumerate().skip(offset as usize) {
+             let name_cstr = match std::ffi::CString::new(de.name.clone()) {
+                 Ok(c) => c,
+@@ -3801,19 +4071,30 @@ impl FileSystem for PassthroughFs {
+                 Err(_) => continue,
+             };
+ 
++            let (child, size) = (entry.inode, entry.attr.st_size);
++            let listed = self.inode_data(child);
++            if let Ok(child) = &listed {
++                child.size_listed(size, asked);
++            }
+             let written = add_entry(
+                 DirEntry {
+-                    ino: entry.inode,
++                    ino: child,
+                     offset: (i + 1) as u64,
+                     type_: de.type_,
+                     name: &de.name,
+                 },
+                 entry,
+-            )?;
+-            if written == 0 {
++            );
++            told.extend(listed.map(|child| (child, size)));
++            if !matches!(written, Ok(1..)) {
++                // It did not fit, so the guest is not given it; nor any, when the listing fails.
++                let not_given = if written.is_ok() { told.len().saturating_sub(1) } else { 0 };
++                told.drain(not_given..).for_each(|(child, size)| child.size_not_told(size));
++                written?;
+                 break;
+             }
+         }
++        told.iter().for_each(|(child, _)| child.told_only_now());
+         Ok(())
+     }
+ 
+@@ -3823,7 +4104,9 @@ impl FileSystem for PassthroughFs {
+         inode: Inode,
+         handle: Option<Handle>,
+     ) -> io::Result<(stat64, Duration)> {
+-        self.do_getattr(&ctx, inode, handle)
++        let (attr, timeout) = self.do_getattr(&ctx, inode, handle)?;
++        self.inode_data(inode)?.tell_size(&attr);
++        Ok((attr, timeout))
+     }
+ 
+     fn setattr(
+@@ -4035,6 +4318,7 @@ impl FileSystem for PassthroughFs {
+             Some(h),
+             known_override.map_or(Stored::Unknown, Stored::Known),
+         );
++        data.tell_size_set(&stat);
+         Ok((stat, self.cfg.attr_timeout))
+     }
+ 
+@@ -4386,12 +4670,12 @@ impl FileSystem for PassthroughFs {
+ 
+     fn open(
+         &self,
+-        _ctx: Context,
++        ctx: Context,
+         inode: Inode,
+         kill_priv: bool,
+         flags: u32,
+     ) -> io::Result<(Option<Handle>, OpenOptions)> {
+-        self.do_open(inode, kill_priv, flags)
++        self.do_open(&ctx, inode, kill_priv, flags)
+     }
+ 
+     fn release(
+@@ -4418,6 +4702,8 @@ impl FileSystem for PassthroughFs {
+         umask: u32,
+         extensions: Extensions,
+     ) -> io::Result<(Entry, Option<Handle>, OpenOptions)> {
++        // A thread whose open was ESTALE, and that makes the file instead, has no retry to come.
++        self.retries(ctx.pid, parent);
+         let linux_complete = matches!(self.cfg.semantics, PermissionSemantics::LinuxComplete);
+         if linux_complete {
+             check_secctx(extensions.secctx.as_ref())?;
+@@ -4568,7 +4854,13 @@ impl FileSystem for PassthroughFs {
+             }
+         };
+ 
+-        w.write_from(file_ref, size as usize, offset)
++        let read = w.write_from(file_ref, size as usize, offset)?;
++        if read < size as usize
++            && let Ok(data) = self.inode_data(inode)
++        {
++            data.guest_read_to(offset.saturating_add(read as u64));
++        }
++        Ok(read)
+     }
+ 
+     fn write<R: io::Read + ZeroCopyReader>(
+@@ -4605,6 +4897,16 @@ impl FileSystem for PassthroughFs {
+             r.read_to(&file, size as usize, offset)
+         };
+ 
++        // Not for pages Linux writes back later: it keeps the size then, and they change none.
++        if let Ok(written) = result
++            && !delayed_write
++            && let Ok(data) = self.inode_data(inode)
++        {
++            // An append is past the end, wherever the guest takes that to be.
++            let append = flags & LINUX_O_APPEND as u32 != 0;
++            let end = offset.saturating_add(written as u64);
++            data.guest_wrote(if append { u64::MAX } else { end });
++        }
+         if result.is_ok() && kill_priv {
+             let data = self.inode_data(inode)?;
+             self.kill_priv(&data);
+@@ -4888,6 +5190,7 @@ impl FileSystem for PassthroughFs {
+         let current = file.metadata().map_err(win_err_to_linux)?.len();
+         if target > current {
+             file.set_len(target).map_err(win_err_to_linux)?;
++            self.inode_data(inode)?.guest_resized();
+         }
+         Ok(())
+     }
+@@ -7575,13 +7878,13 @@ mod tests {
+             let fs = share.served();
+             let inode = fs.lookup(CTX, fuse::ROOT_ID, c"f").unwrap().inode;
+             let (held, _) = fs.open(CTX, inode, false, 0).unwrap();
+-            assert!(!is_deleted(held.unwrap() as HANDLE), "{how}: not yet");
++            assert!(!deleted_and_size(held.unwrap() as HANDLE).unwrap().0, "{how}: not yet");
+             // Not by a rename over it, which Windows refuses while it is open.
+             fs::remove_file(&path).unwrap();
+             if how == "replaced" {
+                 fs::write(&path, b"new one").unwrap();
+             }
+-            assert!(is_deleted(held.unwrap() as HANDLE), "{how}: Windows says so");
++            assert!(deleted_and_size(held.unwrap() as HANDLE).unwrap().0, "{how}: Windows says so");
+ 
+             let truncate = (libc::O_RDWR | LINUX_O_TRUNC) as u32;
+             refused(fs.open(CTX, inode, false, truncate), estale(), how);
+@@ -7626,6 +7929,632 @@ mod tests {
+         }
+     }
+ 
++    /// The guest's thread `pid`.
++    fn thread(pid: i32) -> Context {
++        Context { pid, ..CTX }
++    }
++
++    /// A share with the file `f`, which the guest has listed (`old`, 3 bytes).
++    fn listed(tag: &str) -> (Share, PathBuf, PassthroughFs, Inode) {
++        let share = Share::new(tag);
++        let path = share.root.join("f");
++        fs::write(&path, b"old").unwrap();
++        let fs = share.served();
++        let entry = fs.lookup(CTX, fuse::ROOT_ID, c"f").unwrap();
++        assert_eq!(entry.attr.st_size, 3);
++        (share, path, fs, entry.inode)
++    }
++
++    /// The host adds to a file in place: the same entry, longer.
++    fn grow(path: &Path) {
++        fs::OpenOptions::new()
++            .append(true)
++            .open(path)
++            .unwrap()
++            .write_all(b" and more")
++            .unwrap();
++    }
++
++    /// Opens `inode` as `pid` to read, and closes it: whether each read is asked for here.
++    fn reads_past(fs: &PassthroughFs, pid: i32, inode: Inode) -> io::Result<bool> {
++        let (handle, opts) = fs.open(thread(pid), inode, false, libc::O_RDONLY as u32)?;
++        fs.release(CTX, inode, 0, handle.unwrap(), false, false, None)
++            .unwrap();
++        Ok(opts.contains(OpenOptions::DIRECT_IO))
++    }
++
++    /// As if the guest had been told its last size of `inode` long ago (`TOLD_AT_ONCE`).
++    fn long_ago(fs: &PassthroughFs, inode: Inode) {
++        let data = fs.inode_data(inode).unwrap();
++        let mut told = data.told_size.lock().unwrap();
++        (told.last, told.unsure_until) = (None, None);
++    }
++
++    /// As if whatever it is told next it is told at once with the last, however slow this test is.
++    fn at_once(fs: &PassthroughFs, inode: Inode) {
++        let far = Instant::now() + Duration::from_secs(3600);
++        let data = fs.inode_data(inode).unwrap();
++        let told = &mut *data.told_size.lock().unwrap();
++        told.last.iter_mut().for_each(|(_, at)| *at = far);
++        told.unsure_until.iter_mut().for_each(|until| *until = far);
++    }
++
++    /// The guest's thread `pid` looks `f` up, long after it was last told of it.
++    fn looks_up(fs: &PassthroughFs, pid: i32, inode: Inode) -> Entry {
++        long_ago(fs, inode);
++        fs.lookup(thread(pid), fuse::ROOT_ID, c"f").unwrap()
++    }
++
++    /// A file the host resized in place since the guest had its size is ESTALE to an open, so
++    /// Linux asks for its name again and has the size it is; never twice to one thread, and to
++    /// each.
++    #[test]
++    fn a_file_the_host_resized_is_stale_once_to_each_thread() {
++        type Edit = fn(&Path);
++        let edits: [(&str, Edit); 3] = [
++            ("grown", |path| grow(path)),
++            ("written again, longer", |path| fs::write(path, b"longer than it was").unwrap()),
++            ("cut", |path| fs::write(path, b"o").unwrap()),
++        ];
++        for (how, edit) in edits {
++            let (_share, path, fs, inode) = listed("resized");
++            assert!(!reads_past(&fs, 1, inode).unwrap(), "{how}: not yet");
++            edit(&path);
++            for flags in [libc::O_RDONLY, libc::O_WRONLY | LINUX_O_APPEND] {
++                refused(fs.open(thread(1), inode, false, flags as u32), estale(), how);
++                // As Linux does on ESTALE: the same entry, at its size.
++                let entry = looks_up(&fs, 1, inode);
++                assert_eq!(entry.inode, inode, "{how}: the same entry");
++                assert_eq!(entry.attr.st_size, fs::metadata(&path).unwrap().len() as i64, "{how}");
++                assert!(!reads_past(&fs, 1, inode).unwrap(), "{how}: looked up again");
++                grow(&path);
++            }
++            // Another thread opens before the first has asked: it is told too. Whoever has no
++            // name to ask for opens again, and reads all there is.
++            refused(reads_past(&fs, 1, inode), estale(), how);
++            refused(reads_past(&fs, 2, inode), estale(), how);
++            for pid in [1, 2] {
++                assert!(reads_past(&fs, pid, inode).unwrap(), "{how}: thread {pid} again");
++            }
++            // Nor is it told twice when the host goes on while it asks.
++            refused(reads_past(&fs, 1, inode), estale(), how);
++            looks_up(&fs, 1, inode);
++            grow(&path);
++            assert!(reads_past(&fs, 1, inode).unwrap(), "{how}: resized twice");
++        }
++    }
++
++    /// A thread the guest does not name, or one too many, is never told: it could not be known
++    /// again.
++    #[test]
++    fn a_thread_that_cannot_be_known_again_reads_a_resized_file_at_once() {
++        let (_share, path, fs, inode) = listed("resized-unnamed");
++        grow(&path);
++        for _ in 0..2 {
++            assert!(reads_past(&fs, 0, inode).unwrap());
++        }
++        let most = MOST_RETRYING as i32;
++        for pid in 1..=most {
++            refused(reads_past(&fs, pid, inode), estale(), "told");
++        }
++        assert!(reads_past(&fs, most + 1, inode).unwrap(), "one too many");
++        assert!(reads_past(&fs, 1, inode).unwrap(), "its retry");
++        refused(reads_past(&fs, most + 1, inode), estale(), "there is room again");
++    }
++
++    /// Only what the guest was given counts: by getattr, setattr and a listing, and not by an
++    /// access check or an entry the listing had no room for.
++    #[test]
++    fn a_resized_file_is_stale_until_the_guest_is_told_its_size() {
++        let (_share, path, fs, inode) = listed("resized-told");
++        let list = |room: bool| {
++            let (dir, _) = fs.opendir(CTX, fuse::ROOT_ID, 0).unwrap();
++            let add = |_: DirEntry, _: Entry| Ok(usize::from(room));
++            fs.readdirplus(CTX, fuse::ROOT_ID, dir.unwrap(), 4096, 0, add).unwrap();
++            // `f` is not the first entry of a listing: from the start of it each time.
++            if !room {
++                for offset in 1..4 {
++                    fs.readdirplus(CTX, fuse::ROOT_ID, dir.unwrap(), 4096, offset, add).unwrap();
++                }
++            }
++            fs.releasedir(CTX, fuse::ROOT_ID, 0, dir.unwrap()).unwrap();
++        };
++        let mode = || fs.setattr(CTX, inode, file_mode(0o600), None, SetattrValid::MODE);
++        let tells: [(&str, &dyn Fn()); 3] = [
++            ("getattr", &|| assert!(fs.getattr(CTX, inode, None).unwrap().0.st_size > 3)),
++            ("setattr", &|| assert!(mode().unwrap().0.st_size > 3)),
++            ("a listing", &|| list(true)),
++        ];
++        for (what, tell) in tells {
++            grow(&path);
++            long_ago(&fs, inode);
++            tell();
++            assert!(!reads_past(&fs, 1, inode).unwrap(), "{what}");
++        }
++        let tells_not: [(&str, &dyn Fn()); 2] = [
++            ("access", &|| fs.access(CTX, inode, 0).unwrap()),
++            ("a listing with no room", &|| list(false)),
++        ];
++        for (what, tell) in tells_not {
++            grow(&path);
++            long_ago(&fs, inode);
++            tell();
++            refused(reads_past(&fs, 1, inode), estale(), what);
++            looks_up(&fs, 1, inode);
++            assert!(!reads_past(&fs, 1, inode).unwrap(), "{what}: looked up again");
++        }
++    }
++
++    /// What the guest itself writes, truncates or allocates makes nothing stale: Linux asks for
++    /// the size after it. A page it writes back later does not count: Linux keeps the size.
++    #[test]
++    fn a_file_the_guest_resized_is_not_stale() {
++        let (_share, path, fs, inode) = listed("resized-by-guest");
++        let write = |flags: i32, delayed: bool| {
++            let flags = (libc::O_RDWR | flags) as u32;
++            let (handle, _) = fs.open(thread(1), inode, false, flags).unwrap();
++            let handle = handle.unwrap();
++            let data = WriteData(b"written by the guest");
++            let size = data.0.len() as u32;
++            fs.write(CTX, inode, handle, data, size, 0, None, delayed, false, flags)
++                .unwrap();
++            fs.release(CTX, inode, flags, handle, false, false, None).unwrap();
++        };
++        write(0, false);
++        assert!(!reads_past(&fs, 1, inode).unwrap(), "written");
++        // Linux asks for the size after such a write, and is told of the host's edit as well.
++        grow(&path);
++        assert!(!reads_past(&fs, 1, inode).unwrap(), "written, then resized by the host");
++        let told = fs.getattr(CTX, inode, None).unwrap().0.st_size;
++        assert_eq!(told, fs::metadata(&path).unwrap().len() as i64);
++        fs.getattr(CTX, inode, None).unwrap();
++        write(LINUX_O_APPEND, false);
++        assert!(!reads_past(&fs, 1, inode).unwrap(), "appended to");
++        fs.getattr(CTX, inode, None).unwrap();
++        let truncate = (libc::O_RDWR | LINUX_O_TRUNC) as u32;
++        let (handle, opts) = fs.open(thread(1), inode, false, truncate).unwrap();
++        assert!(!opts.contains(OpenOptions::DIRECT_IO));
++        assert!(!reads_past(&fs, 1, inode).unwrap(), "truncated");
++        fs.getattr(CTX, inode, None).unwrap();
++        fs.fallocate(CTX, inode, handle.unwrap(), 0, 0, 4096).unwrap();
++        assert!(!reads_past(&fs, 1, inode).unwrap(), "allocated");
++        fs.release(CTX, inode, 0, handle.unwrap(), false, false, None).unwrap();
++
++        // Truncated by the guest, whatever the host did to it before: never stale.
++        fs.getattr(CTX, inode, None).unwrap();
++        grow(&path);
++        let (handle, _) = fs.open(thread(1), inode, false, truncate).unwrap();
++        fs.release(CTX, inode, 0, handle.unwrap(), false, false, None).unwrap();
++        assert_eq!(fs::metadata(&path).unwrap().len(), 0);
++
++        // The host's edit is still told after pages written back.
++        fs::write(&path, vec![b'x'; 64]).unwrap();
++        fs.getattr(CTX, inode, None).unwrap();
++        write(0, true);
++        grow(&path);
++        refused(reads_past(&fs, 1, inode), estale(), "resized by the host, then written back");
++
++        // And after a write that left the size as it was: Linux may keep one it had since.
++        looks_up(&fs, 1, inode);
++        write(0, false);
++        grow(&path);
++        refused(reads_past(&fs, 1, inode), estale(), "written within, then resized by the host");
++    }
++
++    /// An edit that leaves the size needs no asking (each open drops the pages Linux keeps), and
++    /// neither does a guest that keeps no attributes.
++    #[test]
++    fn a_file_of_the_same_size_is_not_stale_nor_one_whose_size_is_not_kept() {
++        let (share, path, fs, inode) = listed("resized-not");
++        fs::write(&path, b"new").unwrap();
++        assert!(!reads_past(&fs, 1, inode).unwrap(), "the same size");
++
++        let cfg = Config {
++            root_dir: share.root.clone(),
++            attr_timeout: Duration::ZERO,
++            ..Default::default()
++        };
++        let fs = PassthroughFs::new(cfg, Arc::new(InodeAllocator::new())).unwrap();
++        fs.init(FsOptions::empty()).unwrap();
++        let inode = fs.lookup(CTX, fuse::ROOT_ID, c"f").unwrap().inode;
++        grow(&path);
++        assert!(!reads_past(&fs, 1, inode).unwrap(), "asked for each time");
++    }
++
++    /// A file that was resized and deleted while a handle is open on it is stale once, not once
++    /// for each: whoever opens its descriptor anew gets it, whole.
++    #[test]
++    fn a_file_resized_and_deleted_while_open_is_stale_once() {
++        let (_share, path, fs, inode) = listed("resized-deleted");
++        let (held, _) = fs.open(thread(1), inode, false, 0).unwrap();
++        grow(&path);
++        fs::remove_file(&path).unwrap();
++        refused(reads_past(&fs, 1, inode), estale(), "deleted");
++        for _ in 0..2 {
++            assert!(reads_past(&fs, 1, inode).unwrap(), "its descriptor");
++        }
++        fs.release(CTX, inode, 0, held.unwrap(), false, false, None).unwrap();
++
++        // Deleted only once a thread was told of its size: not told a second time, and another is.
++        let (_share, path, fs, inode) = listed("resized-then-deleted");
++        let (held, _) = fs.open(thread(1), inode, false, 0).unwrap();
++        grow(&path);
++        refused(reads_past(&fs, 1, inode), estale(), "resized");
++        fs::remove_file(&path).unwrap();
++        assert!(reads_past(&fs, 1, inode).unwrap(), "its retry");
++        refused(reads_past(&fs, 2, inode), estale(), "deleted, to another");
++        assert!(reads_past(&fs, 2, inode).unwrap(), "the other's retry");
++        fs.release(CTX, inode, 0, held.unwrap(), false, false, None).unwrap();
++    }
++
++    /// The retry of an open may find another file by the name, which the host is still writing (as
++    /// git checks one out): ESTALE of the first is the only one its thread is given.
++    #[test]
++    fn a_thread_told_of_one_file_is_not_told_again_of_the_next() {
++        let (share, path, fs, old) = listed("resized-replaced");
++        let made_anew = || {
++            fs::remove_file(&path).unwrap();
++            fs::write(&path, b"").unwrap();
++        };
++        // Gone.
++        made_anew();
++        refused(reads_past(&fs, 1, old), estale(), "gone");
++        let new = fs.lookup(thread(1), fuse::ROOT_ID, c"f").unwrap().inode;
++        assert_ne!(new, old);
++        grow(&path);
++        assert!(reads_past(&fs, 1, new).unwrap(), "its retry");
++        refused(reads_past(&fs, 2, new), estale(), "to another thread");
++        assert!(reads_past(&fs, 2, new).unwrap(), "the other's retry");
++
++        // Resized, then made anew.
++        looks_up(&fs, 1, new);
++        grow(&path);
++        refused(reads_past(&fs, 1, new), estale(), "resized");
++        made_anew();
++        let newer = fs.lookup(thread(1), fuse::ROOT_ID, c"f").unwrap().inode;
++        assert_ne!(newer, new);
++        grow(&path);
++        assert!(reads_past(&fs, 1, newer).unwrap(), "its retry, of the newer");
++
++        // A file deleted while open: one that looked it up just before gets it, as on Linux. One
++        // that did not is not retrying, whatever it was told of before, and is told: what it writes
++        // would be lost.
++        for looked_up in [true, false] {
++            fs.retrying.lock().unwrap().clear();
++            looks_up(&fs, 1, newer);
++            let other = share.root.join("g");
++            fs::write(&other, b"other").unwrap();
++            let g = fs.lookup(CTX, fuse::ROOT_ID, c"g").unwrap().inode;
++            let (held, _) = fs.open(CTX, g, false, 0).unwrap();
++            grow(&path);
++            refused(reads_past(&fs, 1, newer), estale(), "resized");
++            if looked_up {
++                fs.lookup(thread(1), fuse::ROOT_ID, c"g").unwrap();
++            }
++            fs::remove_file(&other).unwrap();
++            if !looked_up {
++                refused(reads_past(&fs, 1, g), estale(), "another file, deleted");
++            }
++            assert!(!reads_past(&fs, 1, g).unwrap(), "looked up: {looked_up}");
++            fs.release(CTX, g, 0, held.unwrap(), false, false, None).unwrap();
++        }
++    }
++
++    /// Linux may look the name up twice before it retries, and find nothing only the first time: the
++    /// file was made anew in between. Then it is still the retry; not when the thread looks another
++    /// name up, misses the name again, or opens what it had, once nothing has the name.
++    #[test]
++    fn a_name_missed_once_and_found_is_still_retried() {
++        let thens = [("the name again", true), ("another", false), ("none", false), ("twice", false)];
++        for (then, retried) in thens {
++            let (share, path, fs, old) = listed("resized-missed");
++            fs::write(share.root.join("g"), b"other").unwrap();
++            fs::remove_file(&path).unwrap();
++            refused(reads_past(&fs, 1, old), estale(), "gone");
++            refused(fs.lookup(thread(1), fuse::ROOT_ID, c"f"), enoent(), "missed");
++            if then == "twice" {
++                refused(fs.lookup(thread(1), fuse::ROOT_ID, c"f"), enoent(), "missed again");
++            }
++            fs::write(&path, b"").unwrap();
++            let by = if matches!(then, "the name again" | "twice") { 1 } else { 2 };
++            let new = fs.lookup(thread(by), fuse::ROOT_ID, c"f").unwrap().inode;
++            if then == "another" {
++                fs.lookup(thread(1), fuse::ROOT_ID, c"g").unwrap();
++            }
++            grow(&path);
++            if retried {
++                assert!(reads_past(&fs, 1, new).unwrap(), "{then}");
++            } else {
++                refused(reads_past(&fs, 1, new), estale(), then);
++            }
++        }
++        // Of the same file even: it may have another name by now, which was not asked for.
++        let (share, path, fs, inode) = listed("resized-missed-moved");
++        grow(&path);
++        refused(reads_past(&fs, 1, inode), estale(), "resized");
++        fs::rename(&path, share.root.join("g")).unwrap();
++        refused(fs.lookup(thread(1), fuse::ROOT_ID, c"f"), enoent(), "missed");
++        refused(reads_past(&fs, 1, inode), estale(), "not its retry");
++    }
++
++    /// A thread whose open was ESTALE, and that has made no retry of it, may look the name up again
++    /// later. Its next open is no retry for that: of a file that is deleted by then, but still open,
++    /// it is ESTALE, or what the thread writes to it would be lost.
++    #[test]
++    fn a_thread_is_not_given_a_deleted_file_for_an_open_long_over() {
++        // What it opens last, how often it missed the name, and whether it made the file then.
++        for case in [("g", 2, true), ("g", 1, false), ("f", 1, true), ("f", 2, false)] {
++            let (last, missed, makes) = case;
++            let (share, path, fs, old) = listed("resized-over");
++            fs::write(share.root.join("g"), b"other").unwrap();
++            fs::remove_file(&path).unwrap();
++            let append = (libc::O_RDWR | LINUX_O_APPEND) as u32;
++            let gone = fs.open(thread(1), old, false, append);
++            refused(gone, estale(), &format!("{case:?}: gone"));
++            for _ in 0..missed {
++                refused(fs.lookup(thread(1), fuse::ROOT_ID, c"f"), enoent(), "missed");
++            }
++            if makes {
++                let more = Extensions::default();
++                let (made, handle, _) = fs
++                    .create(thread(1), fuse::ROOT_ID, c"f", 0o644, false, append, 0o022, more)
++                    .unwrap();
++                fs.release(CTX, made.inode, 0, handle.unwrap(), false, false, None).unwrap();
++            } else {
++                fs::write(&path, b"made anew").unwrap();
++            }
++            // The guest has both names, and the thread looked `f` up last.
++            let g = fs.lookup(thread(2), fuse::ROOT_ID, c"g").unwrap().inode;
++            let f = fs.lookup(thread(1), fuse::ROOT_ID, c"f").unwrap().inode;
++            let inode = if last == "g" { g } else { f };
++            let (held, _) = fs.open(thread(2), inode, false, 0).unwrap();
++            fs::remove_file(share.root.join(last)).unwrap();
++            let deleted = fs.open(thread(1), inode, false, append);
++            refused(deleted, estale(), &format!("{case:?}: deleted, still open"));
++            fs.release(CTX, inode, 0, held.unwrap(), false, false, None).unwrap();
++        }
++    }
++
++    /// A thread is not taken for retrying when no retry comes: the name is gone, the time for it is
++    /// over, or it has opened something since. A place on the list is not kept for it either.
++    #[test]
++    fn a_thread_that_does_not_retry_is_told_again() {
++        let (share, path, fs, inode) = listed("resized-no-retry");
++        let on_it = || fs.retrying.lock().unwrap().len();
++        let other = share.root.join("g");
++        fs::write(&other, b"other").unwrap();
++        let g = fs.lookup(CTX, fuse::ROOT_ID, c"g").unwrap().inode;
++        fs::remove_file(&other).unwrap();
++        refused(reads_past(&fs, 1, g), estale(), "gone");
++        assert_eq!(on_it(), 1);
++        refused(fs.lookup(thread(1), fuse::ROOT_ID, c"g"), enoent(), "gone");
++        grow(&path);
++        refused(reads_past(&fs, 1, inode), estale(), "nothing to retry with: another open");
++        assert_eq!(on_it(), 1, "for this one");
++
++        // Its retry finds the file gone as well: that ESTALE is the program's, and has none.
++        fs.retrying.lock().unwrap().clear();
++        let other = share.root.join("h");
++        fs::write(&other, b"other").unwrap();
++        let h = fs.lookup(CTX, fuse::ROOT_ID, c"h").unwrap().inode;
++        fs::remove_file(&other).unwrap();
++        refused(reads_past(&fs, 1, h), estale(), "gone");
++        assert!(reads_past(&fs, 1, h).is_err(), "its retry");
++        assert_eq!(on_it(), 0, "after its retry");
++
++        fs.retrying.lock().unwrap().clear();
++        for pid in 1..=MOST_RETRYING as i32 {
++            refused(reads_past(&fs, pid, inode), estale(), "told");
++        }
++        assert_eq!(on_it(), MOST_RETRYING);
++        let now = Instant::now();
++        fs.retrying.lock().unwrap().iter_mut().for_each(|retry| {
++            assert!(retry.until <= now + RETRIES_WITHIN);
++            retry.until = now;
++        });
++        refused(reads_past(&fs, 1, inode), estale(), "its retry never came");
++        assert_eq!(on_it(), 1, "nor did the others'");
++
++        // Its retry truncates, or is of a folder: it was one.
++        for flags in [libc::O_RDWR | LINUX_O_TRUNC, LINUX_O_DIRECTORY] {
++            fs.retrying.lock().unwrap().clear();
++            looks_up(&fs, 1, inode);
++            grow(&path);
++            refused(reads_past(&fs, 1, inode), estale(), "resized anew");
++            let of = if flags == LINUX_O_DIRECTORY { fuse::ROOT_ID } else { inode };
++            let (handle, _) = fs.do_open(&thread(1), of, false, flags as u32).unwrap();
++            fs.do_release(of, handle.unwrap()).unwrap();
++            assert_eq!(on_it(), 0);
++        }
++    }
++
++    /// Of two sizes told at once Linux may keep the first, so neither is taken for what it has,
++    /// until it is told one some time after.
++    #[test]
++    fn sizes_told_at_once_are_not_known_to_be_kept() {
++        let (share, path, fs, inode) = listed("resized-at-once");
++        let data = fs.inode_data(inode).unwrap();
++        let looks_up_at_once = || {
++            at_once(&fs, inode);
++            let told = fs.lookup(CTX, fuse::ROOT_ID, c"f").unwrap().attr.st_size;
++            at_once(&fs, inode);
++            told
++        };
++        // The same size twice is the one it has.
++        assert_eq!(looks_up_at_once(), 3);
++        assert!(!reads_past(&fs, 1, inode).unwrap(), "3 twice");
++        grow(&path);
++        for _ in 0..2 {
++            assert_eq!(looks_up_at_once(), 12);
++            assert!(reads_past(&fs, 1, inode).unwrap(), "3 or 12");
++        }
++        // Not ESTALE for that: the thread's one retry is left for a file that is gone.
++        assert!(fs.retrying.lock().unwrap().is_empty());
++        // Not known by time alone: only by what it is told after.
++        data.told_size.lock().unwrap().unsure_until = Some(Instant::now());
++        refused(reads_past(&fs, 1, inode), estale(), "not told since");
++        fs.lookup(thread(1), fuse::ROOT_ID, c"f").unwrap();
++        assert!(!reads_past(&fs, 1, inode).unwrap(), "12, told after");
++
++        // The guest's own change is what it has, whatever it was told just before.
++        grow(&path);
++        at_once(&fs, inode);
++        let mode = fs.setattr(CTX, inode, file_mode(0o600), None, SetattrValid::MODE);
++        assert_eq!(mode.unwrap().0.st_size, 21);
++        assert!(!reads_past(&fs, 1, inode).unwrap(), "changed by the guest");
++
++        // A listing is sent when all of it is read: what it told first, it told only then. Of one
++        // that fails nothing is told.
++        let before = share.root.join("e");
++        fs::write(&before, b"old").unwrap();
++        let e = fs.lookup(CTX, fuse::ROOT_ID, c"e").unwrap().inode;
++        let first = fs.inode_data(e).unwrap();
++        let list = |fails: bool| {
++            let dir = fs.opendir(CTX, fuse::ROOT_ID, 0).unwrap().0.unwrap();
++            let mut read = None;
++            let listing = fs.readdirplus(CTX, fuse::ROOT_ID, dir, 4096, 0, |_, entry| {
++                if entry.inode == e {
++                    read = Some(Instant::now());
++                    std::thread::sleep(Duration::from_millis(20));
++                }
++                if fails && entry.inode == inode { Err(einval()) } else { Ok(1) }
++            });
++            fs.releasedir(CTX, fuse::ROOT_ID, 0, dir).unwrap();
++            (listing, read.expect("`e` is listed before `f`"))
++        };
++        let (listing, read) = list(false);
++        listing.unwrap();
++        assert!(first.told_size.lock().unwrap().last.unwrap().1 > read, "told at the end");
++        grow(&before);
++        long_ago(&fs, e);
++        refused(list(true).0, einval(), "a listing that fails");
++        refused(reads_past(&fs, 1, e), estale(), "not listed");
++    }
++
++    /// Linux drops what a listing says of a file it was told of since it asked for the listing,
++    /// however long that took. So another size than it was told just before is not taken for what
++    /// it has.
++    #[test]
++    fn a_size_a_slow_listing_tells_is_not_known_to_be_kept() {
++        let (share, path, fs, inode) = listed("resized-slow-listing");
++        fs::write(share.root.join("e"), b"slow").unwrap();
++        let data = fs.inode_data(inode).unwrap();
++        for just_before in [true, false] {
++            looks_up(&fs, 1, inode);
++            grow(&path);
++            let size = fs::metadata(&path).unwrap().len() as i64;
++            let dir = fs.opendir(CTX, fuse::ROOT_ID, 0).unwrap().0.unwrap();
++            if just_before {
++                data.told_size.lock().unwrap().last.as_mut().unwrap().1 = Instant::now();
++            } else {
++                long_ago(&fs, inode);
++            }
++            let (mut slow, mut told) = (false, None);
++            fs.readdirplus(CTX, fuse::ROOT_ID, dir, 4096, 0, |of, entry| {
++                if of.name == b"e" {
++                    std::thread::sleep(TOLD_AT_ONCE + Duration::from_millis(50));
++                    slow = true;
++                } else if entry.inode == inode {
++                    told = Some((entry.attr.st_size, slow));
++                }
++                Ok(1)
++            })
++            .unwrap();
++            fs.releasedir(CTX, fuse::ROOT_ID, 0, dir).unwrap();
++            assert_eq!(told, Some((size, true)), "`e` is listed before `f`");
++            let known = data.told_size.lock().unwrap().size;
++            assert_eq!(known, Some(if just_before { NO_SIZE } else { size }), "{just_before}");
++        }
++    }
++
++    /// What a listing had no room for the guest was not told, just after another size or not: it
++    /// has the one it had, and an open is ESTALE, which gives it the size.
++    #[test]
++    fn a_size_a_listing_has_no_room_for_is_as_if_not_told() {
++        let (_share, path, fs, inode) = listed("resized-no-room");
++        for just_after in [true, false] {
++            grow(&path);
++            if just_after {
++                at_once(&fs, inode);
++            } else {
++                long_ago(&fs, inode);
++            }
++            let dir = fs.opendir(CTX, fuse::ROOT_ID, 0).unwrap().0.unwrap();
++            let mut seen = false;
++            fs.readdirplus(CTX, fuse::ROOT_ID, dir, 4096, 0, |_, entry| {
++                seen |= entry.inode == inode;
++                Ok(usize::from(entry.inode != inode))
++            })
++            .unwrap();
++            fs.releasedir(CTX, fuse::ROOT_ID, 0, dir).unwrap();
++            assert!(seen, "`f` is listed");
++            refused(reads_past(&fs, 1, inode), estale(), &format!("just after: {just_after}"));
++            looks_up(&fs, 1, inode);
++            assert!(!reads_past(&fs, 1, inode).unwrap(), "looked up again");
++        }
++    }
++
++    struct ReadData(Vec<u8>);
++
++    impl Write for ReadData {
++        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
++            self.0.write(buf)
++        }
++
++        fn flush(&mut self) -> io::Result<()> {
++            Ok(())
++        }
++    }
++
++    impl ZeroCopyWriter for ReadData {
++        fn write_from(&mut self, file: &File, count: usize, off: u64) -> io::Result<usize> {
++            let mut data = vec![0; count];
++            let read = file.seek_read(&mut data, off)?;
++            self.0.extend_from_slice(&data[..read]);
++            Ok(read)
++        }
++    }
++
++    /// Linux takes a read cut short for the end of the file, and keeps that as its size. A file the
++    /// guest read while the host had cut it is ESTALE after, though it is as long as it was told.
++    #[test]
++    fn a_file_read_while_the_host_had_cut_it_is_stale() {
++        let (_share, path, fs, inode) = listed("resized-short-read");
++        let read = |handle, size, offset| {
++            let mut data = ReadData(Vec::new());
++            let read = fs.read(CTX, inode, handle, &mut data, size, offset, None, 0).unwrap();
++            assert_eq!(read, data.0.len());
++            data.0
++        };
++        let (handle, _) = fs.open(thread(1), inode, false, 0).unwrap();
++        let handle = handle.unwrap();
++        // To its end, as far as that and past it: no less than the guest has.
++        for (size, offset, all) in [(4096, 0, &b"old"[..]), (3, 0, b"old"), (4096, 3, b"")] {
++            assert_eq!(read(handle, size, offset), all);
++            assert!(!reads_past(&fs, 1, inode).unwrap(), "{size} at {offset}");
++        }
++        for (cut, end) in [(0, 0), (2, 2)] {
++            let host = fs::OpenOptions::new().write(true).open(&path).unwrap();
++            host.set_len(cut).unwrap();
++            assert_eq!(read(handle, 4096, 0).len(), end);
++            drop(host);
++            fs::write(&path, b"new").unwrap();
++            refused(reads_past(&fs, 1, inode), estale(), &format!("read while {cut} long"));
++            looks_up(&fs, 1, inode);
++            assert!(!reads_past(&fs, 1, inode).unwrap(), "looked up again");
++            // Looked up at once, that may be the answer Linux drops.
++            fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(cut).unwrap();
++            read(handle, 4096, 0);
++            fs::write(&path, b"new").unwrap();
++            at_once(&fs, inode);
++            assert_eq!(fs.lookup(thread(1), fuse::ROOT_ID, c"f").unwrap().attr.st_size, 3);
++            at_once(&fs, inode);
++            assert!(reads_past(&fs, 1, inode).unwrap(), "{end} or 3");
++            looks_up(&fs, 1, inode);
++        }
++        fs.release(CTX, inode, 0, handle, false, false, None).unwrap();
++    }
++
+     /// An open that says O_CREAT (Linux sends none) makes nothing.
+     #[test]
+     fn an_open_never_makes_a_file() {

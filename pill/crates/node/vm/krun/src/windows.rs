@@ -876,7 +876,10 @@ const GUEST_USER: u32 = 1000;
 /// of it). It is asked a file's name and attributes many times over in one
 /// `git status`, each a request to the VMM. What it keeps is only what it was
 /// already told: every operation is checked again on the machine's own
-/// handles, and a name that is not there is never kept.
+/// handles, a name that is not there is never kept, and an open of a file the
+/// machine has resized since has its size asked for again (libkrun's patch
+/// 0009), so that no read of it is cut short. What the guest tells of a file's
+/// size (`stat`), and a descriptor it had open already, may be that second old.
 const GUEST_KEEPS_MS: u32 = 1000;
 
 /// `object` as one frame.
