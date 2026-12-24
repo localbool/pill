@@ -415,8 +415,8 @@ test("the phone's Notes sheet under a finger: it follows, comes back, steps betw
 
 // The drag was wired again each time the deliverable's record was read again, the same sheet or not: a note, a revision or
 // a new address coming in under a finger let go of the sheet there, and the rest of that finger's way did nothing.
-test("a note that comes in while a finger holds the phone's Notes sheet leaves it with the finger", { timeout: 300_000 }, async () => {
-  const app = await openApp({ width: 1440, height: 900 });
+test("a note that comes in while a finger holds the phone's Notes sheet leaves it with the finger", { timeout: 300_000 }, async (t) => {
+  const app = await openApp({ width: 1440, height: 900, signal: t.signal });
   try {
     const w = await seedShowcase(app.hub, { log: () => {} });
     await sleep(600);
