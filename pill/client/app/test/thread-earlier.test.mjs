@@ -12,7 +12,7 @@ import { execFileSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
-import { openApp } from "./browser.mjs";
+import { openAppWithRoom as openApp } from "./browser.mjs";
 
 const J = JSON.stringify;
 

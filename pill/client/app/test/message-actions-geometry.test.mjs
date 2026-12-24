@@ -132,7 +132,7 @@ async function walkDown(app, turn, row, from, to, what) {
 }
 
 test("the message action rows as drawn, against a real hub", { skip: !live && "CHROME is not set", timeout: 600_000 }, async (t) => {
-  const { openApp } = await import("./browser.mjs");
+  const { openAppWithRoom: openApp } = await import("./browser.mjs");
   const { AUDIT_EXPR, FLOORS_EXPR } = await import("./layout-lint.mjs");
   const mouse = await openApp({ hover: true, signal: t.signal });
   // The iPad with its trackpad in a Chrome of its own: its pointer is said at launch (TRACKPAD_FLAGS), with a thread
@@ -495,7 +495,7 @@ async function workTurns(app) {
 }
 
 test("a reply that ends in work: its row's icons in the column of the work's own marks, against a real hub", { skip: !live && "CHROME is not set", timeout: 900_000 }, async (t) => {
-  const { openApp } = await import("./browser.mjs");
+  const { openAppWithRoom: openApp } = await import("./browser.mjs");
   const { AUDIT_EXPR, FLOORS_EXPR } = await import("./layout-lint.mjs");
   const mouse = { app: await openApp({ hover: true, signal: t.signal }) };
   let pad = null;

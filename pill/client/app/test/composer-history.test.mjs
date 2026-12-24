@@ -10,7 +10,7 @@ import { execFileSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load, loadMany } from "./ts.mjs";
-import { openApp } from "./browser.mjs";
+import { openAppWithRoom as openApp } from "./browser.mjs";
 
 const H = await load("thread/composerHistory");
 const P = await load("thread/pending");

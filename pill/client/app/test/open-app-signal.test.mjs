@@ -103,8 +103,14 @@ function scan(name, source, { exported = false, also = new Map() } = {}) {
     while (ts.isParenthesizedExpression(p)) p = p.parent;
     return ts.isVariableDeclaration(p) && ts.isIdentifier(p.name) ? checker.getSymbolAtLocation(p.name) : undefined;
   };
-  /** Whether a variable is given more than its first value. */
-  const written = (sym) => usesOf(sym).some((id) => targetOf(id));
+  /** Whether a variable is given more than its first value, or loses some of it (`delete w.signal`). */
+  const written = (sym) => usesOf(sym).some((id) => targetOf(id) || isCut(id));
+  /** Whether `id` is what a `delete` takes something from. */
+  const isCut = (id) => {
+    let n = id;
+    while (ts.isParenthesizedExpression(n.parent) || ((ts.isPropertyAccessExpression(n.parent) || ts.isElementAccessExpression(n.parent)) && n.parent.expression === n)) n = n.parent;
+    return n !== id && ts.isDeleteExpression(n.parent);
+  };
   /** The assignment `id` is a target of (`id = …`, `({ id } = …)`, `id.key = …`), if it is one's. */
   const targetOf = (id) => {
     for (let n = id; n.parent && !ts.isStatement(n.parent) && !ts.isFunctionLike(n.parent); n = n.parent) {
@@ -174,6 +180,12 @@ function scan(name, source, { exported = false, also = new Map() } = {}) {
     const d = t && ts.isIdentifier(t) ? declOf(symbolOf(t)) : null;
     return !!d && ts.isParameter(d) && (isContext(d.name) || !!roleOf(d.parent)?.test);
   };
+  /** Whether a function may hand back nothing: a bare `return;`, or an end that is reached (the binder's own flag). */
+  const mayReturnNothing = (fn) => {
+    if (!ts.isBlock(fn.body)) return false;
+    const isBare = (n) => (ts.isReturnStatement(n) ? !n.expression : !ts.isFunctionLike(n) && !!ts.forEachChild(n, isBare));
+    return !!(fn.flags & ts.NodeFlags.HasImplicitReturn) || isBare(fn.body);
+  };
   const returned = (fn) => {
     if (!ts.isBlock(fn.body)) return [fn.body];
     const got = [];
@@ -232,13 +244,13 @@ function scan(name, source, { exported = false, also = new Map() } = {}) {
     return [...got.filter((v) => v.is !== "over" && !v.over), { is: "none" }];
   };
   /** What a helper of the file's own hands back, `phone(await world(t))`, its caller's arguments in place of its parameters:
-   * only where every one is seen to be a signal. */
+   * only where every way out of it is seen to hand back a signal. */
   const valueOfCall = (call, path, seen) => {
     const its = named(call.expression);
     const sym = its.length === 1 ? its[0].sym : undefined;
     const d = declOf(sym);
     const fn = d && ts.isVariableDeclaration(d) ? bare(d.initializer) : d;
-    if (!fn || !ts.isFunctionLike(fn) || !fn.body || fn.asteriskToken || seen.has(sym) || written(sym)) return [{ is: "unknown" }];
+    if (!fn || !ts.isFunctionLike(fn) || !fn.body || fn.asteriskToken || mayReturnNothing(fn) || seen.has(sym) || written(sym)) return [{ is: "unknown" }];
     const got = returned(fn).flatMap((r) => valueOf(r, path, new Set(seen).add(sym)).flatMap((v) => (v.is === "param" && v.fn === fn && !v.over ? handed(call, v, seen) : [v])));
     return got.length && got.every((v) => ["own", "test", "inert"].includes(v.is) || (v.is === "param" && !v.over)) ? got : [{ is: "unknown" }];
   };
@@ -358,23 +370,30 @@ function scan(name, source, { exported = false, also = new Map() } = {}) {
     for (n = n.parent; n && !ts.isFunctionLike(n); n = n.parent);
     return n;
   };
-  /** `t.after(() => app?.close())`, `t.after(bye)`: run as the test ends, whatever became of the app. */
+  /** `t.after(() => app?.close())`, `t.after(bye)`: run as the test whose `t` it is ends. */
   const isEnding = (e) => !!hookedBy(e, ENDINGS);
-  /** The tests that get to `n`, through the helpers it is in. */
-  const testsAt = (n, seen = new Set()) => {
-    const got = new Set();
-    for (let fn = fnOf(n); fn; fn = fnOf(fn)) {
+  /** The function that takes the `t` whose end hook `e` is handed to: a test, or a helper handed its `t`. */
+  const endedBy = (e) => {
+    const t = hookedBy(e, ENDINGS);
+    let d = t && ts.isIdentifier(t) ? declOf(symbolOf(t)) : null;
+    while (d && ts.isBindingElement(d)) d = d.parent.parent;
+    return d && ts.isParameter(d) ? d.parent : null;
+  };
+  /** The tests that get to `n`, through the helpers it is in: `{ test, end }`, `end` where only as the test ends. */
+  const testsAt = (n) => testsFrom(fnOf(n));
+  const testsFrom = (from, end = false, seen = new Set()) => {
+    for (let fn = from; fn; fn = fnOf(fn)) {
+      if (isEnding(fn)) return testsFrom(endedBy(fn), true, seen);
       const role = roleOf(fn);
-      if (isEnding(fn)) return got;
-      if (role) return role.test ? got.add(fn) : got;
+      if (role) return role.test ? [{ test: fn, end }] : [];
       const sym = nameOf(fn);
-      if (sym && !seen.has(sym)) {
-        seen.add(sym);
-        for (const id of usesOf(sym)) if (!isEnding(id)) for (const t of testsAt(id, seen)) got.add(t);
-      }
-      if (sym) return got;
+      if (!sym) continue;
+      const key = `${end} ${declOf(sym).pos}`;
+      if (seen.has(key)) return [];
+      seen.add(key);
+      return usesOf(sym).flatMap((id) => (isEnding(id) ? testsFrom(endedBy(id), true, seen) : testsFrom(fnOf(id), end, seen)));
     }
-    return got;
+    return [];
   };
   /** The tests whose signal a call's app is stopped by. */
   const stoppedBy = (call, seen = new Set()) => {
@@ -473,12 +492,13 @@ function scan(name, source, { exported = false, also = new Map() } = {}) {
     if (!mine.size || !inScope(call)) continue;
     const at = usesOf(sym).filter((id) => !key || !ts.isPropertyAccessExpression(id.parent) || id.parent.name.text === key);
     const writes = at.map((id) => ({ id, w: targetOf(id) })).filter(({ w }) => w);
-    const afresh = new Set(writes.filter(({ w }) => !isNothing(bare(w.right)) && !once(w, sym)).flatMap(({ w }) => [...testsAt(w)]));
+    const afresh = writes.filter(({ w }) => !isNothing(bare(w.right)) && !once(w, sym)).flatMap(({ w }) => testsAt(w));
     const reads = at.filter((id) => !isSpent(id, key) && writes.every((x) => x.id !== id || once(x.w, sym)));
     const within = (t, a) => t.pos >= a.pos && t.end <= a.end;
-    // Not in a test that opens its own, and run once the app's own test is over: after it, or around it.
-    const others = [...new Set(reads.flatMap((id) => [...testsAt(id)]))].filter((t) => ![...afresh].some((a) => within(t, a)) && [...mine].some((a) => t.pos >= a.end || (t !== a && within(a, t))));
-    if (others.length) fault(call, `an app on one test's signal, used by the test at line ${file.getLineAndCharacterOfPosition(others[0].parent.getStart()).line + 1}`);
+    // Not in a test that opens its own (as it ends is too late for what comes before), and run once the app's own test is
+    // over: after it, or around it. The end hook of its own test, or of one around that, is where an app is closed.
+    const others = reads.flatMap(testsAt).filter(({ test, end }) => !afresh.some((a) => within(test, a.test) && (end || !a.end)) && [...mine].some((a) => test.pos >= a.end || (!end && test !== a && within(a, test))));
+    if (others.length) fault(call, `an app on one test's signal, used by the test at line ${file.getLineAndCharacterOfPosition(others[0].test.parent.getStart()).line + 1}`);
   }
 
   // ── What it exports that opens the app for its caller ──
@@ -600,6 +620,11 @@ test("the scan: a local helper's callers hand on the `t` or the signal it opens 
     [`${taken}before((c) => phone(c));\nonHub((c) => phone(c));`, "2 phone with the signal of a before(), which node:test never aborts", `3 ${NONE}`],
     [`${taken}const world = async (t) => ({ width: 390 });\ntest('a', async (t) => phone(await world(t)));`, `3 ${NONE}`],
     [`${taken}const world = async (t) => { if (WIDE) return { width: 1440 }; return { signal: t.signal }; };\ntest('a', async (t) => phone(await world(t)));`, `3 ${NONE}`],
+    // One way out of `world` with nothing: past its last line, a bare `return;`, or the signal taken off again.
+    ...["if (WIDE) return { signal: t.signal };", "if (!WIDE) return; return { signal: t.signal };", "for (const w of SIZES) { if (w) return { signal: t.signal }; }", "try { return { signal: t.signal }; } catch {}", "const w = { signal: t.signal }; delete w.signal; return w;", "const w = { signal: t.signal }; delete w['signal']; return w;"].map((does) => [`${taken}const world = async (t) => { ${does} };\ntest('a', async (t) => phone(await world(t)));`, `3 ${NONE}`]),
+    [`${taken}test('a', (t) => { const w = { signal: t.signal }; delete w.signal; return phone(w); });`, `2 ${NONE}`],
+    // Every way out with one, or by a throw: a `return;` in a function of its own is not its.
+    ...["if (WIDE) return { signal: t.signal }; else return { signal: t.signal, width: 1 };", "if (WIDE) return { signal: t.signal }; throw new Error('narrow');", "switch (WIDE) { case 1: return { signal: t.signal }; default: return { signal: t.signal }; }", "SIZES.forEach((w) => { if (!w) return; seen(w); }); return { signal: t.signal };", "const w = { signal: t.signal }; delete seen[w.signal]; return w;"].map((does) => [`${taken}const world = async (t) => { ${does} };\ntest('a', async (t) => phone(await world(t)));`]),
     [`${taken}const world = async (t) => ({ signal: t.signal });\nbefore(async (t) => phone(await world(t)));\ntest('a', async () => phone(await world()));`, "3 phone with the signal of a before(), which node:test never aborts", `4 ${NONE}`],
     [`${taken}const world = (o) => world(o.next);\ntest('a', (t) => phone(world(t)));`, `3 ${NONE}`],
     [`${taken}import { world } from './w.mjs';\ntest('a', async (t) => phone(await world(t)));`, `3 ${NONE}`],
@@ -712,6 +737,16 @@ test("the scan: one test's app, used by another", () => {
     [`test('a', async (t) => {\nlet app;\nt.after(() => app?.close());\nawait t.test('b', async (t) => { ${open} }); });`],
     [`test('a', async (t) => {\nlet app;\nconst bye = async () => { app?.hub; await app?.close(); };\nt.after(bye);\nawait t.test('b', async (t) => { ${open} }); });`],
     [`test('a', async (t) => {\nlet app;\nconst bye = () => app.run('1');\nt.after(bye);\nawait t.test('b', async (t) => { ${open} });\nbye(); });`, used(5, 1)],
+    // Run by a later test's end hook, in place, by name or through a helper handed its `t`: used by that test.
+    ...["t.after(() => app.run('1'));", "t.after(use);", "t.afterEach(use);", "await t.test('c', () => { t.after(use); });", "tidy(t);"].map((does) => [`let app;\nconst use = () => app.run('1');\nconst tidy = (t) => t.after(use);\ntest('a', async (t) => { ${open} });\ntest('b', async (t) => { ${does} });`, used(4, 5)]),
+    [`test('a', async (t) => {\nlet app;\nawait t.test('b', async (t) => { ${open} });\nawait t.test('c', (t) => { t.after(() => app.run('1')); }); });`, used(3, 4)],
+    // Its own test's end hook, one around it, or a later test's that only closes it or has opened its own.
+    [`let app;\nconst use = () => app.run('1');\nconst tidy = (t) => t.after(use);\ntest('a', async (t) => { ${open} t.after(use); t.after(() => app.run('2')); tidy(t); });`],
+    [`test('a', async (t) => {\nlet app;\nconst use = () => app.run('1');\nt.after(use);\nt.after(() => app.run('2'));\nawait t.test('b', async (t) => { ${open} }); });`],
+    [`let app;\nconst bye = () => app?.close();\ntest('a', async (t) => { ${open} });\ntest('b', (t) => { t.after(bye); t.after(() => app?.close()); });`],
+    [`let app;\nconst use = () => app.run('1');\ntest('a', async (t) => { ${open} t.after(use); });\ntest('b', async (t) => { ${open} t.after(use); });`],
+    // An app opened only as a test ends is not there for what that test does before.
+    [`let app;\ntest('a', async (t) => { ${open} });\ntest('b', async (t) => { t.after(async () => { ${open} }); app.run('1'); });`, used(2, 3)],
     // A later test that only closes it, lets it go or asks whether it is there.
     ...["await app?.close();", "await app.close().catch(() => {});", "if (app) await app.close(); app = null;", "if (app) app = undefined;", "app && (await app.close());", "assert.equal(app, null);", "assert.ok(!app);", "assert.ok(app, 'opened');", "if (WIDE && app !== undefined) skip();"].map((does) => [`let app;\ntest('a', async (t) => { ${open} });\ntest('b', async () => { ${does} });`]),
     ["const w = {};\ntest('a', async (t) => { w.app = await openApp({ signal: t.signal }); });\ntest('b', async () => { if (w.app) await w.app.close(); w.app = null; });"],

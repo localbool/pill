@@ -6,7 +6,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { openApp, ownThread } from "./browser.mjs";
+import { openAppWithRoom as openApp, ownThread } from "./browser.mjs";
 
 const J = JSON.stringify;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

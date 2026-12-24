@@ -387,12 +387,13 @@ test("a real Chrome: the test's signal aborted while the page is waited for: ope
   await nothingLeft();
 });
 
-test("a real Chrome: the test's signal aborted while another page() waits: its until rejects then, not at the end of its 30 s", { skip: realChrome ? false : "CHROME is not set (sh pill/client/sync/bench/chrome.sh)", timeout: 60_000 }, async () => {
+test("a real Chrome: the test's signal aborted while another page() waits: its until rejects then, not at the end of its 30 s", { skip: realChrome ? false : "CHROME is not set (sh pill/client/sync/bench/chrome.sh)", timeout: 60_000 }, async (t) => {
   reset();
   process.env.CHROME = realChrome;
   process.env.LAUNCH_DEMO_SERVE = "1";
   const ac = new AbortController();
-  const app = await openApp({ demoScript, signal: ac.signal });
+  // The test's own too: one that fails or times out before the abort below still stops its app.
+  const app = await openApp({ demoScript, signal: AbortSignal.any([t.signal, ac.signal]) });
   const page = await app.page(`http://127.0.0.1:${app.port}/`);
   assert.equal(await page.until("1 + 1"), 2);
   const waits = assert.rejects(page.until("false", 30_000), /timed out as page\(\) waited/);
