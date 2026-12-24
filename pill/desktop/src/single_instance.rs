@@ -183,7 +183,7 @@ pub fn acquire_with(data: &Path, options: Options, on_activate: impl Fn() + Send
         match try_lock(&lock_path) {
             TryLock::Acquired(lock) => return Outcome::Primary(become_primary(lock, meta_path, on_activate)),
             TryLock::Failed(err) if saw_held => {
-                eprintln!("pill-desktop: {} cannot be locked ({err}) while another copy of Pill holds it; not starting a second", lock_path.display());
+                crate::hub::say(data, &format!("{} cannot be locked ({err}) while another copy of Pill holds it; not starting a second", lock_path.display()));
                 return Outcome::Secondary { activated: false };
             }
             TryLock::Failed(err) => {
@@ -203,11 +203,9 @@ pub fn acquire_with(data: &Path, options: Options, on_activate: impl Fn() + Send
             }
         }
         if Instant::now() >= deadline {
-            eprintln!(
-                "pill-desktop: Pill is already running but did not {} within {:?}",
-                if exiting_token.is_some() { "finish quitting" } else { "answer" },
-                started.elapsed()
-            );
+            // The copy that gets this says nothing more and ends: opened from Finder, the log alone tells why.
+            let missing = if exiting_token.is_some() { "finish quitting" } else { "answer" };
+            crate::hub::say(data, &format!("Pill is already running but did not {missing} within {:?}", started.elapsed()));
             return Outcome::Secondary { activated: false };
         }
         std::thread::sleep(BACKOFF);
@@ -943,6 +941,39 @@ mod tests {
         assert_eq!(std::fs::read_to_string(data.join("probe.out")).unwrap(), "primary");
         assert_eq!(count.load(Ordering::SeqCst), 0);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A copy that gives up on the one holding the lock says why in `logs/hub.log`, never the token it had.
+    #[test]
+    fn a_copy_that_gives_up_says_why_in_the_log() {
+        let data = dir("gives-up");
+        let log = data.join("logs").join("hub.log");
+        let brief = Options { activate_wait: Duration::from_millis(200), handoff_wait: Duration::from_millis(200) };
+
+        // Held, but nobody listens where `desktop-instance.json` says.
+        let TryLock::Acquired(lock) = try_lock(&data.join(LOCK_FILE)) else { panic!("the lock is free") };
+        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
+        let silent = Meta { version: META_VERSION, pid: std::process::id(), port, token: mint_token().unwrap() };
+        write_meta(&data.join(META_FILE), &silent).unwrap();
+        assert_eq!(word(&acquire_with(&data, brief, || {})), "secondary");
+        let said = std::fs::read_to_string(&log).unwrap();
+        assert!(said.starts_with("pill-desktop: Pill is already running but did not answer within "), "{said}");
+        assert_eq!(said.lines().count(), 1, "{said}");
+        assert!(!said.contains(&silent.token));
+        drop(lock);
+
+        // Quitting, and still not gone when the wait is over.
+        std::fs::remove_file(&log).unwrap();
+        let guard = primary(&data, || {});
+        guard.begin_shutdown();
+        let token = read_meta(&data.join(META_FILE)).unwrap().token;
+        assert_eq!(word(&acquire_with(&data, brief, || {})), "secondary");
+        let said = std::fs::read_to_string(&log).unwrap();
+        assert!(said.starts_with("pill-desktop: Pill is already running but did not finish quitting within "), "{said}");
+        assert_eq!(said.lines().count(), 1, "{said}");
+        assert!(!said.contains(&token));
+        drop(guard);
+        std::fs::remove_dir_all(&data).unwrap();
     }
 
     /// Links are never followed: not to a lock file elsewhere, nor to a `desktop-instance.json`.

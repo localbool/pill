@@ -234,7 +234,9 @@ fn log_file(data: &Path) -> Result<std::fs::File, String> {
 /// `logs/hub.log` beside the hub's own lines: a Finder or Dock launch on
 /// macOS drops stderr, so only the log keeps it. Never a value: no key,
 /// proof, token or body is ever in `line`. Its text and line end go in one
-/// append, as the hub and the watchdog write to the same file meanwhile.
+/// append, so the app's own lines stay whole against each other; the hub and
+/// the watchdog write a line of theirs in pieces, and one of the app's can
+/// land between them.
 pub fn say(data: &Path, line: &str) {
     eprintln!("pill-desktop: {line}");
     if let Ok(mut file) = log_file(data) {
@@ -320,7 +322,7 @@ pub fn boot(data: &Path, programs: &Programs) -> Result<Running, String> {
         return Err(format!("{} is missing", programs.hub.display()));
     }
     std::fs::create_dir_all(data).map_err(|e| e.to_string())?;
-    let adopted = match existing(&data.join("hub")) {
+    let adopted = match existing(data) {
         Existing::Adopt(port) => Some(port),
         Existing::None => None,
     };
@@ -569,9 +571,11 @@ fn locked(hub_data: &Path) -> bool {
 /// A watchdog still running for this hub's folder: one left by an app
 /// that did not quit (it stops itself when it sees that; it is stopped
 /// here if it has not yet), or one another copy of the app runs, which is
-/// adopted. A stale `watchdog.json` is removed.
+/// adopted. A stale `watchdog.json` is removed. `data` is the app's data
+/// folder, the hub's own `hub` in it.
 #[cfg(any(unix, windows))]
-pub fn existing(hub_data: &Path) -> Existing {
+pub fn existing(data: &Path) -> Existing {
+    let hub_data = &data.join("hub");
     let file = hub_data.join("watchdog.json");
     let Some((pid, port, parent)) = std::fs::read_to_string(&file).ok().as_deref().and_then(read_watchdog) else { return Existing::None };
     if !locked(hub_data) {
@@ -582,7 +586,7 @@ pub fn existing(hub_data: &Path) -> Existing {
     if parent.is_some_and(|p| p != ours && alive(p)) && health(port) != Health::Silent {
         return Existing::Adopt(port);
     }
-    eprintln!("pill-desktop: stopping the hub left running (watchdog {pid})");
+    say(data, &format!("stopping the hub left running (watchdog {pid})"));
     // Not asked (on Windows: not the watchdog's program, or a console that
     // could not be joined): no drain to wait for.
     if ask_to_stop_watchdog(pid) {
@@ -602,7 +606,7 @@ pub fn existing(hub_data: &Path) -> Existing {
 }
 
 #[cfg(not(any(unix, windows)))]
-pub fn existing(_hub_data: &Path) -> Existing {
+pub fn existing(_data: &Path) -> Existing {
     Existing::None
 }
 
@@ -641,8 +645,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Each line is one append: lines said at once through files opened
-    /// apart, as the app's and the hub's are, never land inside one another.
+    /// Each line is one append: the app's own lines, said at once through
+    /// files opened apart, never land inside one another.
     #[test]
     fn lines_said_at_once_are_each_kept_whole() {
         let dir = std::env::temp_dir().join(format!("pill-desktop-say-at-once-{}", std::process::id()));
@@ -720,14 +724,17 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_stale_watchdog_file_is_cleared_and_a_live_orphan_is_stopped() {
-        let dir = std::env::temp_dir().join(format!("pill-desktop-existing-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let data = std::env::temp_dir().join(format!("pill-desktop-existing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let dir = data.join("hub");
+        let log = data.join("logs").join("hub.log");
         std::fs::create_dir_all(&dir).unwrap();
         // Nothing holds the lock: the file is stale.
         std::fs::write(dir.join("watchdog.lock"), "").unwrap();
         std::fs::write(dir.join("watchdog.json"), r#"{"pid":999999,"clients":"127.0.0.1:1","parent":null}"#).unwrap();
-        assert_eq!(existing(&dir), Existing::None);
+        assert_eq!(existing(&data), Existing::None);
         assert!(!dir.join("watchdog.json").exists());
+        assert!(!log.exists(), "nothing was stopped, so nothing is said");
         // A live holder whose app is gone: stopped.
         let script = format!("exec 9>>'{}'; flock -x 9; trap 'exit 0' TERM; while :; do sleep 0.05; done", dir.join("watchdog.lock").display());
         if std::process::Command::new("sh").args(["-c", "command -v flock"]).output().is_ok_and(|o| o.status.success()) {
@@ -738,11 +745,12 @@ mod tests {
             }
             assert!(locked(&dir));
             std::fs::write(dir.join("watchdog.json"), format!(r#"{{"pid":{},"clients":"127.0.0.1:1","parent":999999}}"#, holder.id())).unwrap();
-            assert_eq!(existing(&dir), Existing::None);
+            assert_eq!(existing(&data), Existing::None);
             assert!(holder.wait().unwrap().success(), "it was told to stop");
             assert!(!locked(&dir));
+            assert_eq!(std::fs::read_to_string(&log).unwrap(), format!("pill-desktop: stopping the hub left running (watchdog {})\n", holder.id()));
         }
-        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&data).unwrap();
     }
 
     #[test]
@@ -810,9 +818,10 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn on_windows_no_watchdog_is_none_and_an_unheld_lock_holds_nothing() {
-        let hub = std::env::temp_dir().join(format!("pill-desktop-hub-{}", std::process::id()));
+        let data = std::env::temp_dir().join(format!("pill-desktop-hub-{}", std::process::id()));
+        let hub = data.join("hub");
         std::fs::create_dir_all(&hub).unwrap();
-        assert_eq!(existing(&hub), Existing::None);
+        assert_eq!(existing(&data), Existing::None);
         std::fs::write(hub.join("watchdog.lock"), b"").unwrap();
         assert!(!locked(&hub), "no one holds it");
         let held = std::fs::OpenOptions::new().read(true).write(true).open(hub.join("watchdog.lock")).unwrap();
@@ -821,9 +830,9 @@ mod tests {
         drop(held);
         // A stale watchdog.json naming no live lock is cleared.
         std::fs::write(hub.join("watchdog.json"), r#"{"pid": 4242, "clients": "127.0.0.1:1"}"#).unwrap();
-        assert_eq!(existing(&hub), Existing::None);
+        assert_eq!(existing(&data), Existing::None);
         assert!(!hub.join("watchdog.json").exists());
-        let _ = std::fs::remove_dir_all(&hub);
+        let _ = std::fs::remove_dir_all(&data);
     }
 
     #[cfg(windows)]
