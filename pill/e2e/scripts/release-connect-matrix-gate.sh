@@ -37,7 +37,8 @@
 #                 --files a,b · --stdin (one path a line; `git diff
 #                 --name-status` lines too) · --force (run whatever changed)
 # What runs:      every built-in offered, unless every change is inside the
-#                 folders of some of them (or is a document): then those alone
+#                 folders of some of them (or is a document): then those, and
+#                 the ones that sign in with them or they with
 #                 (gate-paths.mjs, `scope`). --force-full runs them all
 #                 whatever changed · --only id,id (these, both tiers) ·
 #                 --tier1-only · --tier2-only ·
@@ -58,7 +59,7 @@
 # How:            both tiers at once, each with a HOME of its own. Tier 2 runs
 #                 --ui-workers N browsers at a time over --ui-shards M parts of
 #                 each cell; by default what the machine's CPUs and memory
-#                 hold. Every built-in must be in the reports exactly once a
+#                 hold beside Tier 1 (6 on 16 CPUs). Every built-in must be in the reports exactly once a
 #                 cell: a gap is a crash, never waived.
 # Where:          --out DIR (reports + gate.json; default a temp folder)
 # Programs:       --bin-dir DIR: pill-hub, pill-node and, beside it, Pill's own
@@ -66,12 +67,16 @@
 #                 built already. Default pill/target/release. Tier 2 looks only
 #                 there, so when it runs another folder's programs are copied
 #                 there first, over what it holds.
-#                 --bin-manifest FILE: { "commit", "binaries": { NAME:
-#                 { "sha256", "relpath"? } } }. Each program both tiers run is
-#                 checked against it, and with --expected-commit SHA (all 40
-#                 characters) the commit too. Any mismatch, gap or manifest
-#                 that cannot be read is exit 3, or with --build a fresh build.
-#                 --require-bin-dir: never that build; exit 3 instead
+#                 --bin-manifest FILE --expected-commit SHA (always both; all
+#                 40 characters): { "commit", "binaries": { NAME: { "sha256",
+#                 "relpath"? } }, "dist"?: { "sha256" } }. Each program both
+#                 tiers run is checked against it, and the commit. Any
+#                 mismatch, gap or manifest that cannot be read is exit 3, or
+#                 with --build a fresh build of them and the web app.
+#                 --require-bin-dir: never that build; exit 3 instead.
+#                 "dist" is the digest of client/app/dist (gate-verdict.mjs
+#                 --dist-digest DIR prints it): another one there is exit 3.
+#                 gate.json's dist_verified is true only when it was checked
 # Build:          --build compiles pill-hub, pill-node, Pill's own helpers
 #                 the node runs from beside it (pill-quickbooks,
 #                 pill-zoho-cliq) and stand_in_node (release, into
@@ -149,7 +154,8 @@ if [ -z "$bin_dir" ] && { [ -n "$bin_manifest$expected_commit" ] || [ "$require_
   die "--bin-manifest, --expected-commit and --require-bin-dir are about --bin-dir's programs: give it"
 fi
 [ -z "$expected_commit" ] || [ -n "$bin_manifest" ] || die "--expected-commit needs --bin-manifest, which says what the programs are"
-[[ -z "$expected_commit" || "$expected_commit" =~ ^[0-9a-fA-F]{40}$ ]] || die "--expected-commit is a full commit (40 characters), not $expected_commit"
+[ -z "$bin_manifest" ] || [ -n "$expected_commit" ] || die "--bin-manifest needs --expected-commit: hashes alone never say what the programs were built from"
+[[ -z "$expected_commit" || ( "$expected_commit" =~ ^[0-9a-fA-F]{40}$ && ! "$expected_commit" =~ ^0+$ ) ]] || die "--expected-commit is a full commit (40 characters), not $expected_commit"
 for n in "$ui_workers" "$ui_shards"; do
   case "$n" in "") ;; 0*|*[!0-9]*|????*) die "--ui-workers and --ui-shards are whole numbers from 1 to 999, not $n" ;; esac
 done
@@ -211,14 +217,14 @@ plan_tiers
 
 if [ "$dry" = 1 ]; then
   echo "decision: $decision"
-  echo "programs: $bin_dir${bin_manifest:+ (checked against $bin_manifest${expected_commit:+, commit $expected_commit})}"
+  echo "programs: $bin_dir${bin_manifest:+ (checked against $bin_manifest, commit $expected_commit)}"
   echo "waivers: ${waivers:-none}"
   [ "$tier1" = 1 ] && echo "tier1: ${t1[*]}"
   [ "$tier2" = 1 ] && echo "tier2: ${t2[*]}"
   exit 0
 fi
 # An earlier run's reports in the same folder are never this run's verdict.
-rm -rf "$out/gate.json" "$out/tier1.json" "$out/tier1.md" "$out/tier1.log" "$out/tier2.json" "$out/tier2.md" "$out/tier2.log" "$out/tier2-parts" "$out/bins.json"
+rm -rf "$out/gate.json" "$out/tier1.json" "$out/tier1.md" "$out/tier1.log" "$out/tier2.json" "$out/tier2.md" "$out/tier2.log" "$out/tier2-parts" "$out/bins.json" "$out/dist.json"
 
 # ---------------------------------------------------------------- isolate (before any build)
 # Nothing that could reach a live hub: the harnesses make their own.
@@ -240,8 +246,16 @@ pids=()
 cleanup() {
   # Each tier is a process group of its own: its workers, hubs and browsers go with it.
   if [ ${#pids[@]} -gt 0 ]; then
+    # But the hub and nodes Tier 1 starts, each in a group of its own (e2e/lib/proc.mjs): only Tier 1 can stop those, as
+    # it is told to end. So a tier is killed only when it has not ended by itself in 5 s.
     for p in "${pids[@]}"; do kill -TERM -- "-$p" 2>/dev/null || true; done
-    sleep 1
+    local left i
+    for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25; do
+      left=0
+      for p in "${pids[@]}"; do if kill -0 -- "-$p" 2>/dev/null; then left=1; fi; done
+      [ "$left" = 1 ] || break
+      sleep 0.2
+    done
     for p in "${pids[@]}"; do kill -KILL -- "-$p" 2>/dev/null || true; done
   fi
   rm -rf "$scratch" 2>/dev/null || true
@@ -260,16 +274,20 @@ stage() {
   said="$(node "$verdict_js" --stage-bins "$from" --into "$into" --need "$(IFS=,; echo "${need[*]}")" "$@")" || return 1
   printf '%s\n' "$said" >"$out/bins.json"
 }
-compile="$build"
+compile="$build" fresh_dist=0
+dist="$pill/client/app/dist"
+proof=()
 if [ -n "$bin_manifest" ]; then
   into="$scratch/bin"
   [ "$tier2" = 1 ] && into="$built_dir"
-  if stage "$bin_dir" "$into" --bin-manifest "$bin_manifest" ${expected_commit:+--expected-commit "$expected_commit"}; then
+  if stage "$bin_dir" "$into" --bin-manifest "$bin_manifest" --expected-commit "$expected_commit"; then
     log "programs from $bin_dir match $bin_manifest: not built again"
     bin_dir="$into" compile=0
+    proof=(--bin-manifest "$bin_manifest" --expected-commit "$expected_commit")
   elif [ "$build" = 1 ] && [ "$require_bins" = 0 ]; then
-    log "programs from $bin_dir are not what $bin_manifest says: not used, building them"
-    bin_dir="$built_dir"
+    log "programs from $bin_dir are not what $bin_manifest says: not used, building them and the web app"
+    # Nor is a web app that came with them: nothing this manifest says is believed.
+    bin_dir="$built_dir" fresh_dist=1
   else
     verdict --error "the programs in $bin_dir are not what $bin_manifest says" >/dev/null || true
     log "refused: the programs in $bin_dir are not what $bin_manifest says"
@@ -283,7 +301,7 @@ elif [ -n "$given_bins" ] && [ "$build" = 1 ]; then
 fi
 
 # ---------------------------------------------------------------- build / preflight
-if [ "$compile" = 1 ] || { [ "$build" = 1 ] && [ "$tier2" = 1 ] && [ ! -f "$pill/client/app/dist/index.html" ]; }; then
+if [ "$compile" = 1 ] || { [ "$build" = 1 ] && [ "$tier2" = 1 ] && [ ! -f "$dist/index.html" ]; }; then
   # Everything into pill/target: Tier 2 (and the demo it drives) only looks there.
   set +e
   (
@@ -299,7 +317,7 @@ if [ "$compile" = 1 ] || { [ "$build" = 1 ] && [ "$tier2" = 1 ] && [ ! -f "$pill
       if [ "$tier2" = 1 ]; then cargo build --release --locked -p pill-sync --example stand_in_node >&2; fi
     fi
     if [ "$tier2" = 1 ]; then
-      if [ ! -f client/app/dist/index.html ]; then
+      if [ "$fresh_dist" = 1 ] || [ ! -f client/app/dist/index.html ]; then
         # The app compiles client/sync's sources too (fflate): its packages first, as pill-redpill-release does.
         npm --prefix client/sync ci --ignore-scripts --no-audit --no-fund >&2
         npm --prefix client/app ci --ignore-scripts --no-audit --no-fund >&2
@@ -326,7 +344,7 @@ fi
 if [ "$tier2" = 1 ]; then
   for b in pill-hub pill-node; do [ -x "$bin_dir/$b" ] || missing+=("tier2: $bin_dir/$b"); done
   [ -x "$bin_dir/examples/stand_in_node" ] || { [ "$bin_dir" != "$built_dir" ] && [ -x "$bin_dir/stand_in_node" ]; } || missing+=("tier2: $bin_dir/examples/stand_in_node")
-  [ -f "$pill/client/app/dist/index.html" ] || missing+=("tier2: pill/client/app/dist (npm --prefix pill/client/app run build)")
+  [ -f "$dist/index.html" ] || missing+=("tier2: pill/client/app/dist (npm --prefix pill/client/app run build)")
   if [ -z "${CHROME:-}" ]; then
     for c in google-chrome-stable google-chrome chromium chromium-browser; do
       if command -v "$c" >/dev/null 2>&1; then CHROME="$(command -v "$c")"; export CHROME; break; fi
@@ -339,6 +357,16 @@ if [ ${#missing[@]} -gt 0 ]; then
   printf '  %s\n' "${missing[@]}" >&2
   verdict --error "missing build outputs: ${missing[*]}" >/dev/null || true
   exit 3
+fi
+
+# Which web app Tier 2 opens: checked where the manifest has its digest, and gate.json says which.
+if [ "$tier2" = 1 ]; then
+  if ! said="$(node "$verdict_js" --check-dist "$dist" ${proof[@]+"${proof[@]}"})"; then
+    verdict --error "the web app in pill/client/app/dist is not the one $bin_manifest says, or could not be read" >/dev/null || true
+    log "refused: the web app in $dist"
+    exit 3
+  fi
+  printf '%s\n' "$said" >"$out/dist.json"
 fi
 
 # Programs given with no manifest: both tiers still run the same ones.

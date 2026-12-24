@@ -9,10 +9,10 @@ import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, 
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { SKIP_MESSAGE, TRIGGER_PATHS, changedPaths, decide, main, matchTrigger, normalizePath, parseArgs, parseFileList, visibleBuiltIns } from "../lib/integration-matrix/gate-paths.mjs";
+import { SKIP_MESSAGE, TRIGGER_PATHS, changedPaths, decide, main, matchTrigger, normalizePath, INERT, builtInCatalog, parseArgs, parseFileList, visibleBuiltIns } from "../lib/integration-matrix/gate-paths.mjs";
 import { builtInHelpers } from "../lib/integration-matrix/probes.mjs";
-import { UNWAIVABLE, expectedBuiltIns, gateReport, isUnwaivable, judgeTier, parseWaivers, readBinManifest, stageBins, tier1Coverage, tierBreaches } from "../lib/integration-matrix/gate-verdict.mjs";
-import { CELLS, STUB, UNANSWERED, blockedSince, coverageOf, gateBlocking, jobsOf, leftoverRecords, machineBlocked, manifests, markSent, markdown, mergeParts, secretEcho, secretsTyped, shardOf, syntheticSecret, uiPlan } from "../integration-connect-ui-matrix.mjs";
+import { UNWAIVABLE, checkDist, distDigest, expectedBuiltIns, gateReport, isUnwaivable, judgeTier, parseWaivers, readBinManifest, stageBins, tier1Coverage, tierBreaches } from "../lib/integration-matrix/gate-verdict.mjs";
+import { AT_REST, CELLS, REST_FRAMES, STUB, UNANSWERED, blockedSince, challengeShown, coverageOf, gateBlocking, jobsOf, leftoverRecords, machineBlocked, manifests, markSent, markdown, mergeParts, secretEcho, secretsTyped, shardOf, syntheticSecret, uiPlan } from "../integration-connect-ui-matrix.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const GATE = resolve(here, "../scripts/release-connect-matrix-gate.sh");
@@ -827,10 +827,11 @@ for (const [script, args] of [
 // ------------------------------------------------------------------ which built-ins a change needs tried
 
 const VISIBLE = visibleBuiltIns();
+const CATALOG = builtInCatalog();
 const MANIFEST = "pill/plugins/integrations";
 
 test("scope: a change inside built-ins' own folders tries those alone, sorted; documents beside it change nothing", () => {
-  const of = (...files) => decide({ files, visible: VISIBLE });
+  const of = (...files) => decide({ files, catalog: CATALOG });
   const one = of(`${MANIFEST}/exa/pill-plugin.json`);
   assert.deepEqual([one.run, one.scope, one.slugs], [true, "manifests", ["exa"]]);
   assert.deepEqual(of(`${MANIFEST}/linear/icon.svg`, `${MANIFEST}/exa/AUDIT.md`, `${MANIFEST}/linear/pill-plugin.json`).slugs, ["exa", "linear"]);
@@ -844,14 +845,14 @@ test("scope: a change inside built-ins' own folders tries those alone, sorted; d
 test("scope: anything shared, unknown, removed or held back beside a manifest tries every built-in", () => {
   const exa = `${MANIFEST}/exa/pill-plugin.json`;
   const full = (files, opts = {}) => {
-    const d = decide({ files, visible: VISIBLE, ...opts });
+    const d = decide({ files, catalog: CATALOG, ...opts });
     assert.deepEqual([d.run, d.scope, d.slugs], [true, "full", []], files.join(" "));
   };
   // Every trigger that is not a manifest's, and shared code that is no trigger alone.
   for (const p of TRIGGERED.filter((p) => !p.startsWith(`${MANIFEST}/`))) full([exa, p]);
   for (const p of ["pill/crates/hub/src/runner.rs", "pill/crates/proto/src/lib.rs", "pill/crates/node/src/lib.rs", "pill/crates/record/src/lib.rs", "pill/crates/plugin/src/manifest.rs", "crates/plugin-guard/src/lib.rs", "pill/client/app/src/design/base.css", "pill/client/app/demo/run.mjs", "pill/e2e/lib/hub.mjs", "pill/plugins/harnesses/codex/manifest.json", "Cargo.lock", "rust-toolchain.toml", "pill/something/new.txt"]) full([exa, p]);
-  // Words a program may read are not documents: only docs/, the changelog and a top folder's own.
-  for (const p of ["pill/crates/hub/src/prompts/x.md", "pill/client/app/src/help.md", "pill/e2e/README.md"]) full([exa, p]);
+  // Words a program may read are not documents: only the ones INERT names, the changelog and a top folder's own.
+  for (const p of ["pill/docs/plugins/pill-plugin.schema.json", "pill/docs/plugins/channel.md", "pill/docs/pill-sandbox-plugin-spec.md", "pill/docs/a-new-one.md", "pill/changelog/other.json", "pill/crates/hub/src/prompts/x.md", "pill/client/app/src/help.md", "pill/e2e/README.md"]) full([exa, p]);
   // The manifests' own root, a folder itself, and paths that do not say plainly where they are.
   for (const p of [`${MANIFEST}/README.md`, `${MANIFEST}.json`, `${MANIFEST}/exa`, `${MANIFEST}/exa/../../../crates/hub/src/way_in.rs`, `PILL/PLUGINS/INTEGRATIONS/exa/pill-plugin.json`]) full([p]);
   // Removed, renamed away (both its paths count), or held back.
@@ -863,9 +864,51 @@ test("scope: anything shared, unknown, removed or held back beside a manifest tr
   // Forced, or with no catalog to check against: never narrowed.
   full([exa], { force: true });
   full([exa], { forceFull: true });
-  full([exa], { visible: null });
+  full([exa], { catalog: null });
   assert.equal(decide({ files: ["README.md"], forceFull: true }).scope, "full");
-  assert.deepEqual([decide({ files: UNRELATED, visible: VISIBLE }).run, decide({ files: UNRELATED, visible: VISIBLE }).scope], [false, "none"]);
+  assert.deepEqual([decide({ files: UNRELATED, catalog: CATALOG }).run, decide({ files: UNRELATED, catalog: CATALOG }).scope], [false, "none"]);
+});
+
+test("scope: a document compiled into a program or the app is never INERT", () => {
+  // Every docs/ or changelog/ file the Rust crates or the web app take in as they are built.
+  const r = spawnSync("grep", ["-rhoE", "--include=*.rs", "--include=*.ts", "--include=*.tsx", String.raw`(include_(str|bytes)!\("|from ")(\.\./)+docs/[A-Za-z0-9_./-]+`, join(PILL, "crates"), join(PILL, "client/app/src")], { encoding: "utf8", maxBuffer: 1 << 24 });
+  const docs = [...new Set(r.stdout.split("\n").filter(Boolean).map((l) => `pill/docs/${l.split("docs/").at(-1)}`))];
+  for (const known of ["pill/docs/plugins/channel.md", "pill/docs/plugins/pill-plugin.schema.json", "pill/docs/pill-sandbox-plugin-spec.md"]) assert.ok(docs.includes(known), `${known} is no longer found: is the search still right?`);
+  for (const doc of docs) assert.ok(!INERT.some((re) => re.test(doc)), `${doc} is compiled in`);
+});
+
+test("scope: a changed built-in brings those that sign in with it, and that it signs in with, and theirs", () => {
+  const of = (id, catalog = CATALOG) => decide({ files: [`${MANIFEST}/${id}/pill-plugin.json`], catalog }).slugs;
+  assert.deepEqual(of("agent-browser"), ["agent-browser", "uber"], "Uber signs in with Web Browser");
+  assert.deepEqual(of("uber"), ["agent-browser", "uber"], "Web Browser's own page names what signs in with it");
+  assert.deepEqual(main(["--files", `${MANIFEST}/agent-browser/pill-plugin.json`]).slugs, ["agent-browser", "uber"]);
+  // Every edge the manifests declare, whichever way in names it.
+  const uber = JSON.parse(readFileSync(join(PILL, "plugins/integrations/uber/pill-plugin.json"), "utf8"));
+  assert.deepEqual(uber.auth.requires_integrations, ["dev.pill.agent-browser"], "moved: is the edge still read?");
+
+  const dir = mkdtempSync(join(tmpdir(), "manifests-"));
+  try {
+    const put = (slug, auth = {}, id = `dev.pill.${slug}`) => {
+      mkdirSync(join(dir, slug), { recursive: true });
+      writeFileSync(join(dir, slug, "pill-plugin.json"), typeof auth === "string" ? auth : JSON.stringify({ id, auth }));
+    };
+    put("exa");
+    put("linear", { requires_integrations: ["dev.pill.exa"] });
+    put("github", { providers: [{ id: "x", requires_integrations: ["linear"] }] });
+    put("uber", { requires_integrations: ["dev.pill.exa"] });
+    put("aws");
+    const cat = () => builtInCatalog(dir, new Set(["uber"]));
+    assert.deepEqual(of("exa", cat()), ["exa", "github", "linear"], "a neighbour's neighbour too; one held back is not offered");
+    assert.deepEqual(of("aws", cat()), ["aws"]);
+    for (const [bad, says] of [["{", /github's manifest could not be read/], [{ requires_integrations: "exa" }, /not a list of ids/], [{ requires_integrations: ["dev.pill.gone"] }, /requires dev\.pill\.gone, which is not here/]]) {
+      put("github", bad);
+      assert.throws(cat, says);
+    }
+    put("github", {}, 7);
+    assert.throws(cat, /it has no id/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("gate: the scope reaches both tiers as --only; --force-full and shared changes pass none; the member's --only stands", () => {
@@ -962,10 +1005,81 @@ test("Tier 1: a built-in never tried, or twice, fails though the tier said it pa
 
 test("Tier 2's default workers fit the machine, and shards the manifests", () => {
   const GiB = 2 ** 30;
-  assert.deepEqual(uiPlan({ manifests: 231, cpus: 16, memory: 31.3 * GiB }), { workers: 12, shards: 4 });
-  assert.deepEqual(uiPlan({ manifests: 231, cpus: 8, memory: 15.6 * GiB }), { workers: 4, shards: 4 });
+  assert.deepEqual(uiPlan({ manifests: 231, cpus: 16, memory: 31.3 * GiB }), { workers: 6, shards: 4 }, "CPUs left for Tier 1's installs");
+  assert.deepEqual(uiPlan({ manifests: 231, cpus: 8, memory: 15.6 * GiB }), { workers: 2, shards: 4 });
+  assert.deepEqual(uiPlan({ manifests: 231, cpus: 64, memory: 16 * GiB }), { workers: 5, shards: 4 }, "or what the memory holds");
   assert.deepEqual(uiPlan({ manifests: 231, cpus: 2, memory: 1 * GiB }), { workers: 1, shards: 4 });
   assert.deepEqual(uiPlan({ manifests: 1, cpus: 64, memory: 256 * GiB }), { workers: 6, shards: 1 });
+});
+
+/** AT_REST in a fake page: `draw(frame)` is the sheet's `{ top, moving, gone }` in each frame drawn (null: none drawn). */
+async function rest(draw, ms = 1000) {
+  let frame = 0;
+  let now = draw(0);
+  const timers = [];
+  const queue = [];
+  const sheet = {
+    parentElement: null,
+    get isConnected() { return !now.gone; },
+    getBoundingClientRect: () => ({ left: 0, top: now.top, width: 390, height: 500 }),
+    getAnimations: () => (now.moving ? [{ pending: now.moving === "pending", playState: "running", effect: { getComputedTiming: () => ({ endTime: now.moving === "forever" ? Infinity : 300 }) } }] : []),
+  };
+  const page = { document: { querySelectorAll: () => (now.none ? [] : [sheet]) }, performance: { now: () => frame * 16 }, requestAnimationFrame: (fn) => queue.push(fn), setTimeout: (fn) => timers.push(fn) };
+  const got = new Function(...Object.keys(page), `return ${AT_REST(ms)}`)(...Object.values(page));
+  while (queue.length && frame < 1000) {
+    now = draw(++frame);
+    if (!now) break;
+    queue.shift()();
+  }
+  for (const fn of timers) fn();
+  return { ok: await got, frame };
+}
+
+test("Tier 2: a sheet is at rest only once several frames drew it in one place with nothing moving it", async () => {
+  // A slide a crowded machine has not begun: the same place, frame after frame, below the screen.
+  const late = await rest((f) => (f < 20 ? { top: 844, moving: "pending" } : f < 30 ? { top: 844 - (f - 19) * 40, moving: true } : { top: 344 }));
+  assert.equal(late.ok, true);
+  assert.ok(late.frame >= 30 + REST_FRAMES, `at rest in frame ${late.frame}`);
+  // One moved by its style alone, no animation to ask about.
+  const styled = await rest((f) => ({ top: f < 30 ? 844 - f * 10 : 344 }));
+  assert.ok(styled.ok && styled.frame >= 30 + REST_FRAMES);
+  assert.equal((await rest(() => ({ top: 344, moving: "forever" }))).ok, true, "a spinner is no movement");
+  assert.equal((await rest((f) => ({ top: f }))).ok, false, "never at rest: given up on");
+  assert.equal((await rest((f) => ({ top: 344, gone: f > 2 }))).ok, false);
+  assert.equal((await rest(() => ({ none: true }))).ok, false);
+  assert.equal((await rest((f) => (f ? null : { top: 344 }))).ok, false, "no frame drawn is no hang");
+});
+
+test("Tier 2: a challenge drawn late is waited for; one the sheet explains away is not", async () => {
+  const sheet = (o = {}) => ({ open: true, primary: { label: "Connect", disabled: true }, ...o, widgets: { wait: [], code: "", qr: false, fieldErrors: [], fault: [], ...o.widgets } });
+  // Ready on the `on`th wait; each wait and look takes no time.
+  const appOf = (on, looks) => {
+    let waits = 0;
+    let n = 0;
+    return {
+      waits: () => waits,
+      until: async () => {
+        if (++waits < on) throw new Error("not in time");
+        return true;
+      },
+      run: async (x) => (x.includes("requestAnimationFrame") ? true : looks[Math.min(n++, looks.length - 1)]),
+    };
+  };
+  const shown = async (app, most = 1000) => challengeShown(app, { ready: "READY" }, ["Connect"], 1, { most, pause: 0 });
+  const late = appOf(3, [sheet(), sheet(), sheet({ widgets: { code: "E2E7-C0DE" } })]);
+  assert.equal((await shown(late)).ch.widgets.code, "E2E7-C0DE", "cloudflare's code, drawn after the first look");
+  assert.equal(late.waits(), 3);
+  for (const [why, look, moved] of [
+    ["closed", { open: false }, false],
+    ["moved on to its next step", sheet({ primary: { label: "Open sign-in window", disabled: false } }), true],
+    ["a field refused", sheet({ widgets: { fieldErrors: ["is required"] } }), false],
+    ["a fault", sheet({ widgets: { fault: ["No."] } }), false],
+  ]) {
+    const app = appOf(99, [look]);
+    assert.deepEqual([(await shown(app)).moved, app.waits()], [moved, 1], why);
+  }
+  const never = appOf(Infinity, [sheet()]);
+  assert.equal((await shown(never, 30)).ch.widgets.code, "", "never drawn: given up on, for the check to say so");
 });
 
 test("Tier 2 itself: a bad count is refused, and workers that cannot run leave gaps that fail --gate", () => {
@@ -1012,7 +1126,7 @@ test("stageBins: programs that match are put in place, by the names cargo gives 
   try {
     const b = bundle(dir);
     const into = join(dir, "target/release");
-    const args = { dir: b.bins, into, need: T2_BINS, manifest: b.manifest };
+    const args = { dir: b.bins, into, need: T2_BINS, manifest: b.manifest, expectedCommit: COMMIT };
     const got = stageBins({ ...args, expectedCommit: COMMIT.toUpperCase() });
     assert.deepEqual([got.commit, got.verified, Object.keys(got.binaries)], [COMMIT, true, T2_BINS]);
     assert.equal(sha256(join(into, "examples/stand_in_node")), sha256(b.at("stand_in_node")));
@@ -1036,7 +1150,7 @@ test("stageBins: programs that match are put in place, by the names cargo gives 
     const flat = join(dir, "again");
     stageBins({ ...args, into: flat });
     assert.deepEqual(readdirSync(flat).sort(), ["examples", ...T2_BINS.slice(0, -1)].sort());
-    assert.equal(stageBins({ ...args, dir: flat, into: join(dir, "third"), manifest: null }).verified, false, "no manifest: said to be unchecked");
+    assert.equal(stageBins({ ...args, dir: flat, into: join(dir, "third"), manifest: null, expectedCommit: null }).verified, false, "no manifest: said to be unchecked");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -1055,7 +1169,10 @@ test("stageBins: any doubt is refused with nothing changed", () => {
       "one listed with no sha256": [(b) => b.write((m) => (m.binaries["pill-hub"] = {})), /pill-hub: the manifest gives it no sha256/],
       "a relpath out of the folder": [(b) => b.write((m) => (m.binaries["pill-hub"].relpath = "../bundle/pill-hub")), /leaves the folder/],
       "an absolute relpath": [(b) => b.write((m) => (m.binaries["pill-hub"].relpath = b.at("pill-hub"))), /leaves the folder/],
-      "another commit": [(b) => b.write((m) => (m.commit = "0".repeat(40))), /of commit 0{40}, not c7535b37/],
+      "another commit": [(b) => b.write((m) => (m.commit = "1".repeat(40))), /of commit 1{40}, not c7535b37/],
+      "git's name for no commit": [(b) => b.write((m) => (m.commit = "0".repeat(40))), /names no full commit/],
+      "no commit": [(b) => b.write((m) => delete m.commit), /names no full commit/],
+      "a web app with no sha256": [(b) => b.write((m) => (m.dist = {})), /gives the built app no sha256/],
       "a short commit": [(b) => b.write((m) => (m.commit = COMMIT.slice(0, 12))), /names no full commit/],
       "no binaries": [(b) => b.write((m) => delete m.binaries), /lists no binaries/],
       "no JSON": [(b) => writeFileSync(b.manifest, "{"), /could not be read/],
@@ -1073,7 +1190,49 @@ test("stageBins: any doubt is refused with nothing changed", () => {
       assert.deepEqual([...readdirSync(into), ...(existsSync(join(into, "examples")) ? readdirSync(join(into, "examples")) : [])].filter((f) => f !== "examples"), ["pill-hub"], `${why}: nothing left behind`);
     }
     assert.throws(() => stageBins({ dir, into: dir, need: ["x"], expectedCommit: COMMIT }), /no manifest/);
-    assert.throws(() => readBinManifest(dir), /could not be read/);
+    assert.throws(() => readBinManifest(dir, COMMIT), /could not be read/);
+    const b = bundle(mkdtempSync(join(dir, "case-")));
+    b.write((m) => (m.commit = "0".repeat(40)));
+    for (const none of [undefined, null, "", "0".repeat(40), COMMIT.slice(0, 12)]) assert.throws(() => stageBins({ dir: b.bins, into: join(dir, "none"), need: T2_BINS, manifest: b.manifest, expectedCommit: none }), /proves nothing without the full commit/, String(none));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the built app's digest: sha256sum's own over its files, whatever order they are in; a change, a link or an odd name shows", () => {
+  const dir = mkdtempSync(join(tmpdir(), "dist-"));
+  try {
+    const app = join(dir, "dist");
+    mkdirSync(join(app, "assets/a"), { recursive: true });
+    for (const [f, text] of [["index.html", "<!doctype html>"], ["assets/z.js", "1"], ["assets/a/b.js", "2"], ["assets/a.js", "3"], ["assets/\u00e9.js", "4"]]) writeFileSync(join(app, f), text);
+    const got = distDigest(app);
+    assert.equal(got.files, 5);
+    const sh = spawnSync("bash", ["-c", "find . -type f | sed 's|^\\./||' | LC_ALL=C sort | tr '\\n' '\\0' | xargs -0 sha256sum | sha256sum"], { cwd: app, encoding: "utf8" });
+    if (sh.status === 0) assert.equal(got.sha256, sh.stdout.split(" ")[0], sh.stderr);
+    assert.equal(spawnSync(process.execPath, [VERDICT, "--dist-digest", app], { encoding: "utf8" }).stdout.trim(), got.sha256);
+    const b = bundle(dir);
+    const check = () => checkDist({ dir: app, manifest: b.manifest, expectedCommit: COMMIT });
+    assert.deepEqual(check(), { verified: false, ...got }, "a manifest that lists none: seen, not checked");
+    assert.equal(checkDist({ dir: app }).verified, false);
+    b.write((m) => (m.dist = { sha256: got.sha256.toUpperCase() }));
+    assert.deepEqual(check(), { verified: true, ...got });
+    for (const [why, spoil, mend] of [
+      ["a changed file", () => writeFileSync(join(app, "assets/z.js"), "x"), () => writeFileSync(join(app, "assets/z.js"), "1")],
+      ["one more", () => writeFileSync(join(app, "more"), ""), () => rmSync(join(app, "more"))],
+      ["one renamed", () => renameSync(join(app, "assets/z.js"), join(app, "assets/y.js")), () => renameSync(join(app, "assets/y.js"), join(app, "assets/z.js"))],
+    ]) {
+      spoil();
+      assert.throws(check, /has digest \w{64}, the manifest says/, why);
+      mend();
+      assert.equal(check().verified, true, why);
+    }
+    symlinkSync("index.html", join(app, "link"));
+    assert.throws(() => distDigest(app), /link, which is not a file/);
+    rmSync(join(app, "link"));
+    writeFileSync(join(app, "a\nb"), "");
+    assert.throws(() => distDigest(app), /odd name/);
+    mkdirSync(join(dir, "empty"));
+    assert.throws(() => distDigest(join(dir, "empty")), /no built app/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -1094,6 +1253,13 @@ const other = dir + "/started" + (tier === "1" ? "2" : "1");
 for (let i = 0; plan.meet && !existsSync(other); i++) {
   if (i > 400) process.exit(9);
   await new Promise((r) => setTimeout(r, 25));
+}
+if (mine.child) {
+  // As e2e/lib/proc.mjs: a child in a group of its own, stopped by this process alone, a while after it is told to end.
+  const { spawn } = await import("node:child_process");
+  const c = spawn("sleep", ["60"], { detached: true, stdio: "ignore" });
+  writeFileSync(dir + "/child", String(c.pid));
+  process.on("SIGTERM", () => setTimeout(() => (c.kill("SIGKILL"), process.exit(143)), 1800));
 }
 if (mine.hang) await new Promise((r) => setTimeout(r, 60000));
 await new Promise((r) => setTimeout(r, mine.wait ?? 0));
@@ -1117,7 +1283,8 @@ function gateTree() {
   const bin = join(home, ".cargo/bin");
   const calls = join(dir, "cargo.calls");
   putBins(bin, ["cargo"], cargoStub(calls, 0));
-  putBins(bin, ["npm", "chrome"], "exit 0");
+  putBins(bin, ["chrome"], "exit 0");
+  putBins(bin, ["npm"], `echo "$*" >>"${dir}/npm.calls"`);
   putBins(bin, ["node"], `case "$1" in\n*/integration-connect-matrix.mjs) t=1 ;;\n*/integration-connect-ui-matrix.mjs) t=2 ;;\n*) exec "${process.execPath}" --preserve-symlinks --preserve-symlinks-main "$@" ;;\nesac\nshift\nexec "${process.execPath}" "${dir}/tier.mjs" "${dir}" $t "$@"`);
   const out = join(dir, "out");
   const env = { PATH: `${bin}:${process.env.PATH}`, HOME: home, CHROME: join(bin, "chrome") };
@@ -1130,12 +1297,13 @@ function gateTree() {
     env,
     args,
     release: join(pill, "target/release"),
+    dist: join(pill, "client/app/dist"),
     started: (n) => JSON.parse(read(join(dir, `started${n}`)) ?? "null"),
     run(plan, extra = ["--force", "--only", "exa,imessage"]) {
-      for (const f of ["started1", "started2", "cargo.calls"]) rmSync(join(dir, f), { force: true });
+      for (const f of ["started1", "started2", "cargo.calls", "npm.calls"]) rmSync(join(dir, f), { force: true });
       writeFileSync(join(dir, "plan.json"), JSON.stringify(plan));
       const r = spawnSync("bash", args(extra), { cwd: dir, encoding: "utf8", timeout: 60_000, env });
-      return { code: r.status, out: r.stdout, err: r.stderr, gate: JSON.parse(read(join(out, "gate.json")) ?? "null"), builds: (read(calls) ?? "").split("\n").filter(Boolean).length, ran: [1, 2].filter((n) => existsSync(join(dir, `started${n}`))) };
+      return { code: r.status, out: r.stdout, err: r.stderr, gate: JSON.parse(read(join(out, "gate.json")) ?? "null"), builds: (read(calls) ?? "").split("\n").filter(Boolean).length, app: (read(join(dir, "npm.calls")) ?? "").includes("run build"), ran: [1, 2].filter((n) => existsSync(join(dir, `started${n}`))) };
     },
     done: () => rmSync(dir, { recursive: true, force: true }),
   };
@@ -1226,14 +1394,15 @@ test("gate: programs their manifest proves run in both tiers with nothing built;
     const only = ["--force", "--only", "exa,imessage", "--bin-dir", b.bins];
     const proved = [...only, "--bin-manifest", b.manifest, "--expected-commit", COMMIT];
     const ok = t.run(pass, [...proved, "--build"]);
-    assert.deepEqual([ok.code, ok.builds, ok.ran], [0, 0, [1, 2]], ok.err);
+    assert.deepEqual([ok.code, ok.builds, ok.app, ok.ran], [0, 0, false, [1, 2]], ok.err);
+    assert.equal(ok.gate.dist_verified, false, "a web app the manifest does not list was only seen to be there");
     assert.equal(sha256(join(t.release, "pill-hub")), sha256(b.at("pill-hub")));
     assert.match(t.started(1).args.join(" "), new RegExp(`--bin-dir ${t.release} `), "the same ones as Tier 2");
     assert.deepEqual([ok.gate.bins.commit, ok.gate.bins.verified, ok.gate.bins.binaries["pill-node"].sha256], [COMMIT, true, sha256(b.at("pill-node"))]);
 
     const spoils = {
       tampered: () => writeFileSync(b.at("pill-hub"), "#!/bin/sh\nexit 0\n"),
-      "another commit": () => b.write((m) => (m.commit = "0".repeat(40))),
+      "another commit": () => b.write((m) => (m.commit = "1".repeat(40))),
       missing: () => rmSync(b.at("pill-node")),
       "no manifest": () => rmSync(b.manifest),
     };
@@ -1249,6 +1418,7 @@ test("gate: programs their manifest proves run in both tiers with nothing built;
       }
       const built = t.run(pass, [...proved, "--build"]);
       assert.deepEqual([built.code, built.builds, built.gate.bins], [0, 3, undefined], `${why}: ${built.err}`);
+      assert.deepEqual([built.app, built.gate.dist_verified], [true, false], `${why}: the web app beside them is not believed either`);
       assert.match(built.err, /not used, building them/);
       assert.match(t.started(1).args.join(" "), new RegExp(`--bin-dir ${t.release} `));
     }
@@ -1266,6 +1436,30 @@ test("gate: programs their manifest proves run in both tiers with nothing built;
   }
 });
 
+test("gate: a web app the manifest lists is checked, --build or not; another is exit 3 before a tier runs", () => {
+  const t = gateTree();
+  try {
+    const b = bundle(t.dir);
+    const pass = { tier1: okT1(), tier2: okT2() };
+    const proved = ["--force", "--only", "exa,imessage", "--bin-dir", b.bins, "--bin-manifest", b.manifest, "--expected-commit", COMMIT];
+    const is = distDigest(t.dist).sha256;
+    b.write((m) => (m.dist = { sha256: is }));
+    const ok = t.run(pass, proved);
+    assert.deepEqual([ok.code, ok.gate.dist_verified, ok.gate.dist.sha256], [0, true, is], ok.err);
+    writeFileSync(join(t.dist, "index.html"), "<!doctype html>another");
+    for (const extra of [[], ["--build"], ["--build", "--require-bin-dir"]]) {
+      const no = t.run(pass, [...proved, ...extra]);
+      assert.deepEqual([no.code, no.ran, no.builds, no.gate.pass, no.gate.dist_verified], [3, [], 0, false, false], no.err);
+      assert.match(no.gate.error, /the web app in .* is not the one/);
+    }
+    // Tier 1 opens no web app: nothing to check, and nothing said to be.
+    const one = t.run(pass, [...proved, "--tier1-only"]);
+    assert.deepEqual([one.code, one.gate.dist_verified], [0, false], one.err);
+  } finally {
+    t.done();
+  }
+});
+
 test("gate: an empty or half-given programs flag is a bad call, never a run nothing checked", () => {
   for (const bad of [
     ["--bin-dir", ""],
@@ -1274,6 +1468,8 @@ test("gate: an empty or half-given programs flag is a bad call, never a run noth
     ["--bin-dir", "/x", "--bin-manifest="],
     ["--bin-dir", "/x", "--bin-manifest", "/m", "--expected-commit", ""],
     ["--bin-dir", "/x", "--bin-manifest", "/m", "--expected-commit", "c7535b37"],
+    ["--bin-dir", "/x", "--bin-manifest", "/m", "--expected-commit", "0".repeat(40)],
+    ["--bin-dir", "/x", "--bin-manifest", "/m"],
     ["--bin-dir", "/x", "--expected-commit", COMMIT],
     ["--bin-manifest", "/m"],
     ["--require-bin-dir"],
@@ -1288,7 +1484,7 @@ test("gate: stopped, it takes both tiers with it and its folder", async () => {
   try {
     putBins(t.release, T2_BINS.slice(0, -1));
     putBins(join(t.release, "examples"), ["stand_in_node"]);
-    writeFileSync(join(t.dir, "plan.json"), JSON.stringify({ tier1: { hang: true, exit: 0 }, tier2: { hang: true, exit: 0 } }));
+    writeFileSync(join(t.dir, "plan.json"), JSON.stringify({ tier1: { hang: true, child: true, exit: 0 }, tier2: { hang: true, exit: 0 } }));
     const c = spawn("bash", t.args(["--force", "--only", "exa,imessage"]), { cwd: t.dir, env: t.env, stdio: "ignore" });
     const ended = new Promise((res) => c.on("exit", (code) => res(code)));
     const read = (n) => {
@@ -1298,10 +1494,12 @@ test("gate: stopped, it takes both tiers with it and its folder", async () => {
         return null;
       }
     };
-    for (let i = 0; i < 400 && !(read(1) && read(2)); i++) await new Promise((r) => setTimeout(r, 25));
+    for (let i = 0; i < 400 && !(read(1) && read(2) && existsSync(join(t.dir, "child"))); i++) await new Promise((r) => setTimeout(r, 25));
     const [a, b] = [read(1), read(2)];
+    await new Promise((r) => setTimeout(r, 100));
     c.kill("SIGTERM");
     assert.equal(await ended, 143);
+    assert.throws(() => process.kill(Number(readFileSync(join(t.dir, "child"), "utf8")), 0), /ESRCH/, "the hub Tier 1 started, which only Tier 1 can stop");
     for (const { pid, home } of [a, b]) {
       assert.throws(() => process.kill(pid, 0), /ESRCH/);
       assert.equal(existsSync(home), false);

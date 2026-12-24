@@ -740,7 +740,7 @@ async function pressThrough(ctx, rec, m, { snapIdle, snapChallenge, fail = false
     return null;
   }
   // Measured once the sheet has come to rest (a phone's slides up from below the screen).
-  await app.until(`(() => { const s = [...document.querySelectorAll('.u-sheet')].at(-1); const t = Math.round(s.getBoundingClientRect().top); const was = globalThis.__umTop; globalThis.__umTop = t; return was === t; })()`, 3000).catch(() => {});
+  await atRest(app);
   await sleep(250);
   let idle = await app.run(INSPECT);
   // Several ways in: the list first, then the first way.
@@ -749,6 +749,7 @@ async function pressThrough(ctx, rec, m, { snapIdle, snapChallenge, fail = false
     if (picked) {
       rec.checks.wayPicked = picked;
       await sleep(500);
+      await atRest(app);
       idle = await app.run(INSPECT);
     }
   }
@@ -787,11 +788,9 @@ async function pressThrough(ctx, rec, m, { snapIdle, snapChallenge, fail = false
   const steps = [ready.primary.label];
   let ch;
   for (let k = 0; k < 3; k++) {
-    await app.until(want.ready, k ? 4000 : 6000).catch(() => {});
-    await sleep(600);
-    ch = await app.run(INSPECT);
-    const moved = ch.open && ch.primary && !ch.primary.disabled && !steps.includes(ch.primary.label) && !ch.widgets.wait.length && !ch.widgets.code && !ch.widgets.qr;
-    if (!moved || k === 2) break;
+    const shown = await challengeShown(app, want, steps, k ? 4000 : 6000);
+    ch = shown.ch;
+    if (!shown.moved || k === 2) break;
     steps.push(await press());
   }
   if (steps.length > 1) rec.checks.steps = steps;
@@ -835,6 +834,61 @@ async function pressThrough(ctx, rec, m, { snapIdle, snapChallenge, fail = false
   if (snapChallenge) await snap(ctx, rec, "challenge", false);
   return ch;
 }
+
+/** The longest a challenge is waited for: a crowded machine draws one late, and one never drawn is a P1. */
+export const CHALLENGE_MS = 20_000;
+
+/**
+ * The sheet once the primary was pressed: `{ ch, moved }`, `moved` when it only readied a next step (a new primary, not
+ * in `steps`). Looked at after `first` ms or once `want.ready`; then, only while nothing on the sheet says why there is
+ * no challenge (it closed, moved on, refused a field or says a fault), waited for up to CHALLENGE_MS in all.
+ */
+export async function challengeShown(app, want, steps, first, { most = CHALLENGE_MS, pause = 600 } = {}) {
+  const end = Date.now() + most;
+  for (let ms = first; ; ms = Math.min(first, end - Date.now())) {
+    const up = await app.until(want.ready, ms).then(
+      () => true,
+      () => false,
+    );
+    await sleep(pause);
+    await atRest(app);
+    const ch = await app.run(INSPECT);
+    const w = ch.widgets ?? {};
+    const moved = !!(ch.open && ch.primary && !ch.primary.disabled && !steps.includes(ch.primary.label) && !w.wait?.length && !w.code && !w.qr);
+    if (up || moved || !ch.open || w.fieldErrors?.length || w.fault?.length || Date.now() >= end) return { ch, moved };
+  }
+}
+
+/** How many frames in a row the sheet must be drawn in one place, with nothing of its own moving, to be at rest. */
+export const REST_FRAMES = 6;
+
+/**
+ * In the page: whether the top sheet comes to rest within `ms`. Counted in the frames the browser draws, not in time: on
+ * a crowded machine a slide that has not begun reads the same twice 50 ms apart, still below the screen. An animation
+ * that never ends (a spinner's) is no movement of the sheet.
+ */
+export const AT_REST = (ms) => `new Promise((done) => {
+  const s = [...document.querySelectorAll('.u-sheet')].at(-1);
+  if (!s) return done(false);
+  const end = performance.now() + ${ms};
+  let was = "", still = 0;
+  const moving = () => { for (let e = s; e; e = e.parentElement) for (const a of e.getAnimations?.() ?? []) if ((a.pending || a.playState === "running") && a.effect?.getComputedTiming?.().endTime !== Infinity) return true; return false; };
+  const look = () => {
+    if (!s.isConnected) return done(false);
+    const r = s.getBoundingClientRect();
+    const at = [r.left, r.top, r.width, r.height].map(Math.round).join();
+    still = at === was && !moving() ? still + 1 : 0;
+    was = at;
+    if (still >= ${REST_FRAMES}) done(true);
+    else if (performance.now() > end) done(false);
+    else requestAnimationFrame(look);
+  };
+  requestAnimationFrame(look);
+  // No frame drawn at all: never a hang.
+  setTimeout(() => done(false), ${ms} + 500);
+})`;
+
+const atRest = (app, ms = 10_000) => app.run(AT_REST(ms)).catch(() => false);
 
 /** What the kind's challenge must show while the machine's answer is held. */
 function challengeOf(flow) {
@@ -969,6 +1023,7 @@ async function errorPass(ctx, rec, m, raw) {
   const ms = real ? 120_000 : 8000;
   await app.until(`!!document.querySelector('.u-sheet .u-note.fault') || ![...document.querySelectorAll('.u-sheet .um-int-wait, .u-sheet .u-spin')].some((e) => e.getClientRects().length)`, ms).catch(() => {});
   await sleep(500);
+  await atRest(app);
   const f = await app.run(INSPECT);
   const said = [...(f.widgets?.fault ?? []), f.words ?? ""].join("\n");
   checkEcho(rec, f, `error:${tagged}`);
@@ -1199,12 +1254,12 @@ const MIN_PER_SHARD = 12;
 
 /**
  * How a run of `manifests` built-ins over every cell is split where nobody says: `{ workers, shards }`. A worker is a
- * browser, a hub and its nodes, given 2 GiB and four thirds of a CPU, with 6 GiB left for the system and Tier 1's
- * installs beside it. Timing out on a crowded machine reads as a breach, so a small one gets fewer workers.
+ * browser, a hub and its nodes, given 2 CPUs and 2 GiB, with 4 CPUs and 6 GiB left for Tier 1's installs beside it: 6
+ * on 16 CPUs. 12 there finished sooner but at a load of 137, and what a crowded machine draws late reads as a breach.
  */
 export function uiPlan({ manifests: n, cpus = availableParallelism(), memory = memoryLimit() }) {
   const shards = Math.max(1, Math.min(MAX_SHARDS, Math.ceil(n / MIN_PER_SHARD)));
-  const fits = Math.min(Math.floor(cpus * 0.75), Math.floor((memory / 2 ** 30 - 6) / 2));
+  const fits = Math.min(Math.floor((cpus - 4) / 2), Math.floor((memory / 2 ** 30 - 6) / 2));
   return { workers: Math.max(1, Math.min(CELLS.length * shards, fits)), shards };
 }
 

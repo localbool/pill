@@ -20,8 +20,9 @@
 // Prints the decision as one JSON line: { run, reason, files, matched, scope,
 // slugs, scope_reason }. `scope` is `none` (a skip), `full` (every visible
 // built-in) or `manifests`: every change is inside the folders of built-ins
-// that are still here and offered (`slugs`), or is words no program reads
-// (INERT), so the matrix need try only those. Anything else is `full`: shared
+// that are still here and offered, or changes none of them (INERT), so the
+// matrix need try only those and the ones that sign in with them, or that they
+// sign in with (`slugs`). Anything else is `full`: shared
 // code beside a manifest, a file at the manifests' root, a built-in removed,
 // renamed, held back or unknown, a path that cannot be read plainly, --force
 // and --force-full.
@@ -73,14 +74,60 @@ const NAME_STATUS = /^[ACDMRTUX]\d*\t/;
 export const SKIP_MESSAGE = "skip: no integration/auth/setup-sheet/node-runner changes";
 
 /**
- * What may change beside a manifest and leave the run to that manifest: documents and release notes. An allowlist, so a
- * path nobody thought of runs every built-in. Never `*.md` anywhere: some are compiled into the hub or read by it.
+ * What may change beside a manifest and leave the run to that manifest: these documents, and the release notes (which
+ * the app shows, the same whichever built-in is open). An allowlist, so a path nobody thought of runs every built-in.
+ * Never all of `docs/`: `docs/plugins/` and the sandbox plugin spec are compiled into the programs and the app.
  */
-export const INERT = Object.freeze([/^pill\/docs\//, /^pill\/changelog\//, /^pill\/[^/]+\.md$/]);
+export const INERT = Object.freeze([/^pill\/docs\/(architecture|licenses|reproducible-builds|sessions-format)\.md$/, /^pill\/changelog\/(redpill|stable)\.json$/, /^pill\/[^/]+\.md$/]);
 
 /** The built-ins the matrix tries: a manifest in `dir`, and not held back by the hub. */
 export function visibleBuiltIns(dir = PLUGINS, held = heldBack()) {
   return new Set(readdirSync(dir).filter((id) => existsSync(join(dir, id, "pill-plugin.json")) && !held.has(id)));
+}
+
+/** Every `requires_integrations` in a manifest, wherever it is: its way in's, or one of several ways'. */
+function requiredIn(o, out = []) {
+  if (!o || typeof o !== "object") return out;
+  for (const [k, v] of Object.entries(o)) {
+    if (k !== "requires_integrations") requiredIn(v, out);
+    else if (Array.isArray(v) && v.every((id) => typeof id === "string")) out.push(...v);
+    else throw new Error("requires_integrations is not a list of ids");
+  }
+  return out;
+}
+
+/**
+ * The built-ins here as a change is scoped by: `{ visible, beside }`, `beside` each one's neighbours: those it signs in
+ * with (`requires_integrations`) and those that sign in with it (whose setup installs it, and which its own page
+ * names). Throws where any manifest cannot be read, or names one that is not here: then nothing says what a change
+ * reaches.
+ */
+export function builtInCatalog(dir = PLUGINS, held = heldBack()) {
+  const slugOf = new Map();
+  const needs = new Map();
+  for (const slug of readdirSync(dir)) {
+    const file = join(dir, slug, "pill-plugin.json");
+    if (!existsSync(file)) continue;
+    let m;
+    try {
+      m = JSON.parse(readFileSync(file, "utf8"));
+      if (typeof m?.id !== "string") throw new Error("it has no id");
+      needs.set(slug, requiredIn(m));
+    } catch (e) {
+      throw new Error(`${slug}'s manifest could not be read: ${e.message}`);
+    }
+    slugOf.set(slug, slug).set(m.id, slug);
+  }
+  const beside = new Map([...needs.keys()].map((slug) => [slug, new Set()]));
+  for (const [slug, ids] of needs) {
+    for (const id of ids) {
+      const other = slugOf.get(id);
+      if (!other) throw new Error(`${slug} requires ${id}, which is not here`);
+      beside.get(slug).add(other);
+      beside.get(other).add(slug);
+    }
+  }
+  return { visible: visibleBuiltIns(dir, held), beside };
 }
 
 /** A path as the repository's root names it: forward slashes, no `./`, under `pill/`. */
@@ -123,11 +170,13 @@ export function parseFileList(text) {
 
 /**
  * Which built-ins a change to `paths` (normalized, one of them a trigger) needs tried: `{ scope: "manifests", slugs }`
- * when each is inside a `visible` built-in's own folder or INERT, else `{ scope: "full" }` with the first reason why.
+ * when each is inside a visible built-in's own folder or INERT, else `{ scope: "full" }` with the first reason why.
+ * `slugs` takes in every neighbour, and theirs (`builtInCatalog`).
  */
-export function scopeOf(paths, visible = null) {
+export function scopeOf(paths, catalog = null) {
   const full = (why) => ({ scope: "full", slugs: [], scope_reason: why });
-  if (!visible) return full("the built-ins here could not be read");
+  if (!catalog) return full("the built-ins here could not all be read");
+  const { visible, beside } = catalog;
   const slugs = new Set();
   for (const p of paths) {
     if (p.split("/").some((part) => part === "." || part === "..")) return full(`${p} is not a plain path`);
@@ -137,18 +186,23 @@ export function scopeOf(paths, visible = null) {
     else if (matchTrigger(p) || !INERT.some((re) => re.test(p))) return full(`${p} is shared by every built-in, or not known not to be`);
   }
   if (!slugs.size) return full("no built-in's own folder changed");
-  return { scope: "manifests", slugs: [...slugs].sort(), scope_reason: `only ${slugs.size} built-in folder(s) changed` };
+  const changed = slugs.size;
+  const reached = new Set(slugs);
+  // A Set grown while it is walked: each neighbour's own neighbours too.
+  for (const slug of reached) for (const next of beside.get(slug) ?? []) reached.add(next);
+  const tried = [...reached].filter((slug) => visible.has(slug)).sort();
+  return { scope: "manifests", slugs: tried, scope_reason: `only ${changed} built-in folder(s) changed${tried.length > changed ? `, and ${tried.length - changed} more sign in with one or are signed in with` : ""}` };
 }
 
 /**
- * The decision: `{ run, reason, files, matched: [{ path, trigger }], scope, slugs, scope_reason }`. `visible`: the
- * built-ins offered here (`visibleBuiltIns()`); without them a run is never narrowed.
+ * The decision: `{ run, reason, files, matched: [{ path, trigger }], scope, slugs, scope_reason }`. `catalog`: the
+ * built-ins here (`builtInCatalog()`); without it a run is never narrowed.
  */
-export function decide({ files = [], force = false, forceFull = false, visible = null } = {}) {
+export function decide({ files = [], force = false, forceFull = false, catalog = null } = {}) {
   const uniq = [...new Set(files.map(normalizePath).filter(Boolean))];
   const matched = uniq.map((path) => ({ path, trigger: matchTrigger(path) })).filter((m) => m.trigger);
   if (force || forceFull) return { run: true, reason: "forced", files: uniq.length, matched, scope: "full", slugs: [], scope_reason: "forced" };
-  if (matched.length) return { run: true, reason: `${matched.length} integration path(s) changed`, files: uniq.length, matched, ...scopeOf(uniq, visible) };
+  if (matched.length) return { run: true, reason: `${matched.length} integration path(s) changed`, files: uniq.length, matched, ...scopeOf(uniq, catalog) };
   return { run: false, reason: SKIP_MESSAGE, files: uniq.length, matched, scope: "none", slugs: [], scope_reason: SKIP_MESSAGE };
 }
 
@@ -188,11 +242,13 @@ export function main(argv = process.argv.slice(2), { stdinText = null } = {}) {
   const files = [...o.files];
   if (o.range) files.push(...changedPaths(o.range, o.repo ?? process.cwd()));
   if (o.stdin) files.push(...parseFileList(stdinText ?? readFileSync(0, "utf8")));
-  let visible = null;
+  let catalog = null;
   try {
-    visible = visibleBuiltIns();
-  } catch {}
-  return decide({ files, force: o.force, forceFull: o.forceFull, visible });
+    catalog = builtInCatalog();
+  } catch (e) {
+    console.error(`[gate-paths] every built-in is tried: ${e.message}`);
+  }
+  return decide({ files, force: o.force, forceFull: o.forceFull, catalog });
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

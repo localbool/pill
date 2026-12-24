@@ -270,12 +270,26 @@ changes touch a trigger path (`lib/integration-matrix/gate-paths.mjs`: built-in
 manifests, the hub's/node's integration code, the integrations wire model, a
 hosted server's sign-in, the plugin installer, Pill's own helper programs, the
 record's integration rows, the way in, Settings → Integrations and its styles,
-the gate's own harness); anything else prints `skip: no integration/auth/setup-sheet/node-runner changes` and exits 0.
+what each release track offers, the gate's own harness); anything else prints `skip: no integration/auth/setup-sheet/node-runner changes` and exits 0.
 
 | Tier | Harness | What |
 |---|---|---|
 | 1 | `integration-connect-matrix.mjs --gate` | install → connect → profile → synthetic secret → test on a real `pill-hub` + `pill-node` |
 | 2 | `integration-connect-ui-matrix.mjs --gate` | every Connect sheet in the real web client, Desktop/iPad/Phone × Dark/Light |
+
+Both tiers run at once, each under a `HOME` of its own. Tier 2 runs
+`--ui-workers N` browsers at a time over `--ui-shards M` parts of each cell; by
+default what the CPUs and memory hold beside Tier 1 (6 workers on 16 CPUs), so
+run it on an `xlarge` sandbox. More finish sooner, but what a crowded machine
+draws late can read as a breach. Every built-in must be in the reports exactly
+once: once in Tier 1, once in each cell and phase of Tier 2. A gap is a
+`harness_crash`, never waived, whatever a tier's own exit says.
+
+When every change is inside built-ins' own folders (or is a document the
+programs never read), only those are tried, with any that sign in with them or
+that they sign in with (`requires_integrations`: Uber and Web Browser). Anything
+else tries them all: shared code beside a manifest, a built-in removed or held
+back, a manifest that cannot be read, `--force`, `--force-full`.
 
 Both use an ephemeral hub (throwaway data, `PILL_HUB_RELEASE_CHECK_MS=0`).
 Before anything else, the build included, the gate drops
@@ -293,6 +307,25 @@ files="$(git diff --name-only origin/main...HEAD | paste -sd, -)"
 bash pill/e2e/scripts/release-connect-matrix-gate.sh --build --files "$files" \
   --known-waivers pill/e2e/lib/integration-matrix/known-waivers.txt --out pill/e2e/out/gate
 ```
+
+Programs a release already built need not be built again:
+
+```sh
+bash pill/e2e/scripts/release-connect-matrix-gate.sh --files "$files" \
+  --bin-dir DIR --bin-manifest bins.json --expected-commit "$commit" --require-bin-dir
+```
+
+`bins.json` is `{ "commit", "binaries": { NAME: { "sha256", "relpath"? } },
+"dist"?: { "sha256" } }`, naming `pill-hub`, `pill-node`, `pill-quickbooks`,
+`pill-zoho-cliq` and `stand_in_node`. `--expected-commit` (all 40 characters) is
+required with it: hashes alone never say what the programs were built from. Any
+mismatch is exit 3, or with `--build` and without `--require-bin-dir` a fresh
+build. `dist` is the web app's digest, which
+`node pill/e2e/lib/integration-matrix/gate-verdict.mjs --dist-digest pill/client/app/dist`
+prints; another app there is exit 3. `gate.json` lists the programs under
+`bins`, and its `dist_verified` is true only when the app was checked against
+that digest. With no manifest `--bin-dir` is used as it is and
+`bins.verified` is false.
 
 `--known-waivers FILE` (none by default) lists breaches known before the
 release, one `id:kind` (Tier 1) or `id:code` (Tier 2) a line with `#`
@@ -313,8 +346,10 @@ included), every install failure and phantom Connected, and Tier 2's
 `harness` and `raw-error`. Tier 1's `error_copy_jargon` is a P2, report-only.
 `pill/e2e/out/` is git-ignored.
 
-Exit 0 skip/pass · 1 new breach · 2 bad call/unsafe environment · 3 missing
-builds or a failed `--build`.
+Exit 0 skip/pass · 1 new breaches alone · 2 bad call/unsafe environment · 3 a
+check did not run: a crashed tier or cell, a built-in not tried (new breaches
+beside it or not), missing builds, programs or a web app that are not what the
+manifest says, or a failed `--build`.
 
 `scripts/integration-matrix-boat.sh` and `scripts/integration-matrix-macos.sh`
 run the full Tier 1 sweep on Linux and macOS sandboxes.
