@@ -68,11 +68,11 @@ test("offered: told, named, connected later, pill.link on, and into Pill; each a
     await at(app, "assistant");
     await app.until(`document.activeElement?.id === 'onb-h'`, 5_000);
     await press(app, "Otto");
-    await app.until(`document.querySelector('.ofl-name input').value === 'Otto'`);
+    await app.until(`document.querySelector('#onb-name').value === 'Otto'`);
     await hubSays("Otto", () => workspace(app).assistant_name === "Otto");
-    assert.equal(await app.run(`document.querySelector('.ofl-name input').value`), "Otto", "and it stays");
+    assert.equal(await app.run(`document.querySelector('#onb-name').value`), "Otto", "and it stays");
     // Typed over it.
-    await type(app, ".ofl-name input", "Ada Two");
+    await type(app, "#onb-name", "Ada Two");
     await press(app, "Continue");
     await at(app, "harnesses");
     await hubSays("Ada Two", () => workspace(app).assistant_name === "Ada Two");

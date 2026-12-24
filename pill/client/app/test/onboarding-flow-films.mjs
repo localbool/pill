@@ -38,7 +38,8 @@ async function film(device, theme) {
   const dir = join(out, `.${name}`);
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
-  const s = await studio(device);
+  // a desk at one and a half: as sharp as the clip is watched, and half the drawing
+  const s = await studio(device, device === "desktop" ? { scale: 1.5 } : {});
   const { app, d } = s;
   const list = [];
   let n = 0;
@@ -120,7 +121,7 @@ async function film(device, theme) {
     await press(PRI, 1500);
     mark("otto", 1800);
     await press(`[...document.querySelectorAll('.ofl-ideas button')].find((b) => b.textContent.trim() === 'Otto')`, 1300);
-    if ((await app.run(`document.querySelector('.ofl-name input').value`)) !== "Otto") throw new Error("the name picked is not the one it has");
+    if ((await app.run(`document.querySelector('#onb-name').value`)) !== "Otto") throw new Error("the name picked is not the one it has");
     await hold(400);
     // Signed in: the cap goes on.
     await press(PRI, 1500);
