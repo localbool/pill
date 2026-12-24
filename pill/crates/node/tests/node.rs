@@ -6672,13 +6672,19 @@ async fn a_warm_turn_paused_while_it_waits_its_turn_keeps_its_session() {
 /// (or, for a prompt holding `EMPTY-TRANSCRIPT`, `sess-empty`, its
 /// transcript left holding no conversation); a resume finds no
 /// conversation, says so and exits 1, as the CLI does once the transcript
-/// is gone.
+/// is gone. The engine's update checker runs it too, whenever it likes
+/// (`--version`, then `doctor` for its release channel, `update`): none of
+/// those is a launch, and `doctor` names no channel, so no release is
+/// looked up.
 #[cfg(unix)]
 fn transcript_losing_claude(dir: &std::path::Path, log: &std::path::Path) -> std::path::PathBuf {
     let exe = dir.join("claude");
     let script = format!(
         r#"#!/bin/sh
-case "$1" in --version) echo '2.1.353 (Claude Code)'; exit 0 ;; esac
+case "$1" in
+  --version) echo '2.1.353 (Claude Code)'; exit 0 ;;
+  doctor|update) exit 0 ;;
+esac
 resumed=
 for arg in "$@"; do case "$arg" in --resume=*) resumed="${{arg#--resume=}}" ;; esac; done
 printf 'resume=%s skip=%s\n' "${{resumed:-none}}" "${{CLAUDE_CODE_SKIP_PROMPT_HISTORY:-unset}}" >> '{log}'
