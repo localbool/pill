@@ -96,13 +96,18 @@ for (const d of DEVICES) {
         screens.push(file);
       }
     };
-    const go = (...at) => app.run(`(__pill.go({ settings: ${J(["vault", ...at])} }), true)`);
+    const go = (...at) => app.run(`(__pill.go(${J({ project: null, screen: { kind: "settings-page", area: "vault", ...(at.length ? { path: at } : {}) } })}), true)`);
     const press = async (sel) => {
       if (!(await app.until(`!!document.querySelector(${J(sel)})`, 15_000).then(() => true, () => false))) throw new Error(`nothing to press at ${sel}`);
       await app.run(`(document.querySelector(${J(sel)}).click(), true)`);
       await wait(600);
     };
-    const MOVE = ".vt-move .u-btn.pri";
+    // Move pressed: the sheet goes once the hub has answered, and says why where it does not.
+    const move = async (what) => {
+      await press(".vt-move .u-btn.pri");
+      const left = await app.until(`!document.querySelector(".vt-move [data-to]")`, 10_000).then(() => true, () => false);
+      if (!left) notes.push(`${what}: the sheet is still up 10 s after Move: ${J(await app.run(`document.querySelector(".vt-move")?.innerText ?? null`))}`);
+    };
     const stands = async (id, locality) => {
       let s;
       for (const end = Date.now() + 10_000; Date.now() < end; await wait(200)) if ((s = sourceIn(hub, id)).locality === locality) break;
@@ -129,7 +134,7 @@ for (const d of DEVICES) {
     await go("sources", apple);
     await shot("mac", ".vt-head", "Move to a Mac");
     await press(".vt-move-b");
-    await press(MOVE);
+    await move("Apple Passwords");
     const moved = await stands(apple, "machine_pool");
     if (J(moved.machine_pool) !== J([studio.id])) notes.push(`Apple Passwords moved to ${J(moved.machine_pool)}`);
     await wait(4500);
@@ -147,7 +152,7 @@ for (const d of DEVICES) {
     await shot("cloud", ".vt-head", "Move to cloud");
     await press(".vt-move-b");
     await shot("cloud-sheet", ".vt-move", "Your hub");
-    await press(MOVE);
+    await move("Bitwarden");
     await stands(bitwarden, "hub");
     await wait(4500);
     await shot("cloud-moved", ".vt-head", "Cloud 24/7");
