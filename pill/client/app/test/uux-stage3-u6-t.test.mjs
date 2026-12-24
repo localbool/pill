@@ -93,7 +93,7 @@ test("Task 1: list and task side by side from 600px of pane; the task takes seve
   assert.match(css, /@container mn \(min-width:600px\)\{\s*\.s10e \.sp\{grid-template-columns:minmax\(0,1fr\) minmax\(0,min\(100% \* 7 \/ 12,760px \+ 41px\)\)/);
   assert.match(css, /\.s10e \.itm\.tkd\{max-width:760px/);
   // Under 600px of pane the open task takes the pane alone: the shipped rule, on the same container.
-  assert.match(source("design/screens.css"), /\.sp>\.ls:where\(\.s10e, \.s10e \*\)[^{]*\{display:none\}/);
+  assert.match(source("design/screens.css"), /:where\(\.s10e\) \.sp>\.ls,[^{]*\{display:none\}/);
   // The list alone has no measure of its own (ruling 25).
   assert.match(source("outcome/Outcome.tsx"), /<div class="main s10e ocl">/);
 });
@@ -139,7 +139,7 @@ test("Task 1 (P2-2): the focus goes to a title that is drawn, in every frame, an
   // Under 600px of pane the task's own head is hidden (screens.css), so the bar's title, which says the task, takes it.
   assert.match(open, /heading\.getClientRects\(\)\.length \? heading : null/);
   assert.match(open, /querySelector<HTMLElement>\("\.lh \.tt"\)/);
-  assert.match(source("design/screens.css"), /\.sp \.ih:where\(\.s10e, \.s10e \*\)[^{]*\{display:none\}/);
+  assert.match(source("design/screens.css"), /:where\(\.s10e\) \.ih:is\(\.sp :where\(\.ih\)\)[^{]*\{display:none\}/);
   const oc = source("outcome/Outcome.tsx");
   const bar = oc.slice(oc.indexOf('<div class="main s10e tko">'), oc.indexOf('<span class="ta">'));
   assert.match(bar, /<h1\s+class="tt"\s+tabindex="-1"/, "the bar's title can take the focus");

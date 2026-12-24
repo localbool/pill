@@ -199,12 +199,9 @@ test("5: no ring round any composer's box (thread, ask note, task note) in any s
   // after them): any other is a new ring.
   const known = new Set([
     "design/app.css: .ask .nt .comp:has(:is(input,textarea):focus-visible)",
-    "design/ask.css: .comp:has(textarea:focus-visible):where(.th .ask, .th .ask *)",
-    "design/screens.css: .comp:focus-within:where(.s10h, .s10h *)",
-    "design/screens.css: .comp:focus-within:where(.s9b, .s9b *)",
-    "design/screens.css: .comp:has(textarea:focus-visible):where(.s10e, .s10e *)",
-    "design/screens.css: .cmp:has(textarea:focus-visible):where(.s10e, .s10e *)",
-    "design/screens.css: .comp:has(textarea:focus-visible):where(.s10f, .s10f *)",
+    // Held to a screen's root as tools/boards.py writes it: under the root, or the root itself.
+    ...[["ask.css", ".th .ask", ".comp:has(textarea:focus-visible)"], ["screens.css", ".s10h", ".comp:focus-within"], ["screens.css", ".s10e", ".comp:has(textarea:focus-visible)"], ["screens.css", ".s10e", ".cmp:has(textarea:focus-visible)"]]
+      .flatMap(([sheet, root, box]) => [`design/${sheet}: :where(${root}) ${box}`, `design/${sheet}: ${box}:where(${root})`]),
   ]);
   const rings = [];
   for (const [sheet, css] of SHEETS) {

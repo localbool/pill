@@ -335,7 +335,7 @@ test("styles: the column's widest counts the notch's room, and what floats over 
   assert.ok(canvas.includes("position:fixed;inset:24px var(--rv-r) 24px var(--rv-l);"), "the review overlay's sides from the insets");
   const veil = "padding:max(32px,calc(var(--u-safe-t,0px) + 12px)) max(32px,calc(var(--u-safe-r,0px) + 16px)) max(32px,calc(var(--u-safe-b,0px) + 12px)) max(32px,calc(var(--u-safe-l,0px) + 16px))";
   assert.ok(css("design/board9c.css").includes(`.dlw{position:absolute;inset:0;z-index:8;display:grid;place-items:center;${veil};`), "the system modal's veil");
-  assert.ok(css("design/ask.css").includes(`.dlw:where(.th .ask, .th .ask *){position:absolute;inset:0;z-index:8;display:grid;place-items:center;${veil};`), "and in a thread's ask");
+  assert.ok(css("design/ask.css").includes(`:where(.th .ask) .dlw,.dlw:where(.th .ask){position:absolute;inset:0;z-index:8;display:grid;place-items:center;${veil};`), "and in a thread's ask");
   assert.ok(app.includes(".app>.srw .pal{position:absolute;z-index:3;top:max(56px,calc(var(--u-safe-t,0px) + 16px));"), "Search's window");
   assert.ok(css("design/mobile-composer-fixes.css").includes("top:calc(var(--vv-top,0px) + max(56px,12dvh,calc(var(--u-safe-t,0px) + 16px)))"), "Attach's window");
   assert.match(css("design/unified.css"), /\.u-toast-stack \{[^}]*right: calc\(16px \+ var\(--u-safe-r\)\);[^}]*max-width: calc\(100vw - 24px - var\(--u-safe-l\) - var\(--u-safe-r\)\);/, "the toasts' corner past a right inset");

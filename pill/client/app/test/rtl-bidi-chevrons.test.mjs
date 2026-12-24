@@ -129,9 +129,9 @@ test("C: tables, a count's gap and the trees' depth indents by the words' direct
   // The dictation picker's rows (.ctc, .ctb) are gone from dictation.css upstream (61e5fac): nothing left to turn there.
   const screens = css("design/screens.css"), app = css("design/app.css"), wiki = css("wiki/wiki.css");
   for (const [text, sel, want] of [
-    [screens, /^\.tb th:where\(\.s10h, \.s10h \*\),\.tb td:where/, "padding-block:0;padding-inline:0 12px;"],
-    [screens, /^\.tb \.num:where\(\.s10h, \.s10h \*\)$/, "padding-inline-end:0;"],
-    [screens, /^\.col li>\.row>\.q:where\(\.s10h, \.s10h \*\)$/, "margin-inline-start:8px"],
+    [screens, /^:where\(\.s10h\) th:is\(\.tb :where\(th\)\),:where\(\.s10h\) td:is/, "padding-block:0;padding-inline:0 12px;"],
+    [screens, /^:where\(\.s10h\) \.num:is\(\.tb :where\(\.num\)\),/, "padding-inline-end:0;"],
+    [screens, /^:where\(\.s10h\) \.q:is\(\.col li>\.row>:where\(\.q\)\),/, "margin-inline-start:8px"],
     [app, /^\.s10m \.ab-li$/, "padding-block:0;padding-inline:calc(8px + var(--d,0) * 14px) 8px;"],
     [app, /^\.s10m \.ab-lt th$/, "padding-block:6px;padding-inline:0 6px;"],
     [app, /^\.s10m \.ab-lt td$/, "padding-block:8px;padding-inline:0 6px;"],
@@ -151,13 +151,13 @@ test("C: tables, a count's gap and the trees' depth indents by the words' direct
   }
   // A line number's room before it, in every copy of the diffs' sheet.
   for (const f of ["design/board9a.css", "design/board9c.css", "design/ask.css"]) {
-    const [[s, b]] = rules(css(f), /^\.pz-d \[data-column-number\](?::where\(\.th \.ask, \.th \.ask \*\))?$/);
+    const [[s, b]] = rules(css(f), /^(?::where\(\.th \.ask\) )?\.pz-d \[data-column-number\]$/);
     assert.ok(b.includes("padding-inline-start:2ch") && !b.includes("padding-left"), `${f} ${s}`);
   }
 });
 
 test("C: a page's pane keeps its side padding by the words' direction, and so does every rule that sets it again (#53591 P3)", () => {
-  for (const [f, sel] of [["design/board9c.css", /^\.main$/], ["design/ask.css", /^\.main:where\(\.th \.ask, \.th \.ask \*\)$/], ["design/screens.css", /^\.main:where\(\.s10e, \.s10e \*\)$/]]) {
+  for (const [f, sel] of [["design/board9c.css", /^\.main$/], ["design/ask.css", /^:where\(\.th \.ask\) \.main,\.main:where\(\.th \.ask\)$/], ["design/screens.css", /^:where\(\.s10e\) \.main,\.main:where\(\.s10e\)$/]]) {
     const found = rules(css(f), sel).filter(([, b]) => /padding/.test(b));
     assert.equal(found.length, 1, `${f}: the pane's rule`);
     assert.ok(found[0][1].includes("padding-block:12px 0;padding-inline:16px 0;"), `${f}: ${found[0][1]}`);

@@ -32,7 +32,7 @@ test("a phone's bar is evened by its left, whichever way the page reads: the 6px
   assert.match(css("app.css"), /\.bd \.app\.r27\.phn>\.main>\.pgh>\.ib:first-child,[^{]*\{[^}]*padding:0 0 0 calc\(var\(--phx\) - 5\.4px\)/, "the padding it turns");
   assert.match(bars, /\.pgh:not\(\.wrh\)>\.ib:first-child\{[^}]*;margin-inline-start:-6px;padding-inline:calc\(var\(--phx\) - 5\.4px\) 0\}/);
   // The pane's own start margin (Queue's 20px) is taken back on both sides: app.css does the left.
-  assert.match(css("screens.css"), /\.app>\.main:where\(\.s10h, \.s10h \*\)[^{]*\{[^}]*margin-inline-start:20px\}/, "what is taken back");
+  assert.match(css("screens.css"), /\.app>\.main:where\(\.s10h\)[^{]*\{[^}]*margin-inline-start:20px\}/, "what is taken back");
   assert.match(css("app.css"), /\.bd \.app\.r27\.phn>\.main\{margin-left:0;/);
   assert.match(bars, /\.bd \.app\.r27\.phn>\.main\.s10h\{margin-right:0\}/);
 });

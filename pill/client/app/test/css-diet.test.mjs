@@ -88,10 +88,10 @@ function unmatched(sel) {
 }
 
 // The app's frame (.bd > .scr.pd.app.r27, a phone's .phn, the gate's .gate) stands outside every screen root, so a
-// selector held to one (`:where(.s10h, .s10h *)`, a card in a thread `:where(.th .ask, .th .ask *)`) whose subject is
-// a frame never matches: the boards' own frame rules, copied in with each screen.
+// selector held to one (`:where(.s10h) .x`, `.x:where(.s10h)`, a card in a thread `:where(.th .ask) .x`; tools/boards.py
+// `hold`) whose subject is a frame never matches: the boards' own frame rules, copied in with each screen.
 const FRAME = /^\.(scr|pd|app|r27|phn|bd|gate|isg)$/;
-const HELD = /:where\((\.s10[a-z]|\.th \.ask), \1 \*\)\s*$/;
+const HELD = /:where\((\.s10[a-z]|\.th \.ask)\) ?/;
 function frameHeld(sel) {
   if (!HELD.test(sel)) return null;
   const body = sel.replace(HELD, "");
@@ -130,8 +130,9 @@ test("the boards no longer drawn are gone: no rule held to 9b's or 10f's screen 
     assert.doesNotMatch(css, /\.s(9b|10f)(?![\w-])/, `${name} holds a rule for a screen the app never draws`);
   }
   // The screens still drawn by their own board keep theirs.
-  for (const root of ["s10h", "s10e", "s10g"]) assert.ok(named(root) && sheet("screens.css").includes(`:where(.${root}, .${root} *)`), root);
-  assert.ok(sheet("screens.css").length < 200_000 && sheet("screens.css").length > 120_000, `screens.css is ${sheet("screens.css").length} bytes`);
+  for (const root of ["s10h", "s10e", "s10g"]) assert.ok(named(root) && sheet("screens.css").includes(`:where(.${root}) .`), root);
+  // Each held rule says where its root stands (boards-scope.test.mjs): longer than one `:where(R, R *)`, far cheaper to match.
+  assert.ok(sheet("screens.css").length < 210_000 && sheet("screens.css").length > 120_000, `screens.css is ${sheet("screens.css").length} bytes`);
 });
 
 test("every selector in the five large sheets can match: none requires a class nothing in the app names", () => {
@@ -160,10 +161,11 @@ test("the scan itself: a selector is dead only for a class required outside :not
   assert.equal(unmatched(".comp:is(.th, .zz-never-named-zz)"), null, "one live alternative keeps it");
   assert.equal(unmatched(".ilb:has(.zz-never-named-zz)>.tip"), "zz-never-named-zz");
   assert.deepEqual(split(".a:is(.b,.c), .d[data-x='1,2']"), [".a:is(.b,.c)", ".d[data-x='1,2']"]);
-  assert.equal(frameHeld(".scr:has(.pgh):where(.s10h, .s10h *)"), ".scr", "the frame as subject, held to a screen");
-  assert.equal(frameHeld(".pd[data-mode=\"paper\"]:where(.th .ask, .th .ask *)"), ".pd");
-  assert.equal(frameHeld(".scr *:where(.s10h, .s10h *)"), null, "the frame as an ancestor is fine");
-  assert.equal(frameHeld(".phn .sft:where(.s10e, .s10e *)"), null);
+  assert.equal(frameHeld(".scr:has(.pgh):where(.s10h)"), ".scr", "the frame as subject, held to a screen");
+  assert.equal(frameHeld(":where(.th .ask) .pd[data-mode=\"paper\"]"), ".pd");
+  assert.equal(frameHeld(".scr :where(.s10h) *"), null, "the frame as an ancestor is fine");
+  assert.equal(frameHeld(".phn :where(.s10e) .sft"), null);
+  assert.equal(frameHeld(".phn .sft:where(.s10e)"), null);
   assert.equal(frameHeld(".scr:has(.pgh)"), null, "unheld (9c's own) rules are the frame's");
 });
 

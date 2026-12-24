@@ -418,7 +418,7 @@ test("the sidebar's frame right to left: head, column, foot, edge, strip and the
     assert.ok(t.includes(".sft{grid-area:ft;position:relative;display:flex;align-items:center;gap:4px;min-width:0;padding-block:12px 0;padding-inline:8px 0}"), `${f}: the foot`);
     for (const [s, b] of rules(t, /(?:^|\s)\.sft$/)) assert.deepEqual(physical(b), [], `${f} ${s}: ${b}`);
   }
-  assert.ok(css("design/screens.css").includes(".app>.main:where(.s10h, .s10h *),.app>.th:where(.s10h, .s10h *){grid-area:main;margin-inline-start:20px}"));
+  assert.ok(css("design/screens.css").includes(".app>.main:where(.s10h),.app>.th:where(.s10h){grid-area:main;margin-inline-start:20px}"));
   // An outcome head's +: its wider border and rounder corners on its start side, so its circle stays round the + (R3).
   const ro = css("shell/sidebar-reorder.css");
   const ADD = "border:solid transparent;border-block-width:6px;border-inline-width:8px 4px;border-start-start-radius:24px 22px;border-end-start-radius:24px 22px;border-start-end-radius:20px 22px;border-end-end-radius:20px 22px;background-clip:padding-box}";

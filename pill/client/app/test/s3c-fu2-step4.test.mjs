@@ -232,6 +232,6 @@ test("P2-3: every recogniser that can lead to a frame reads the hub's shape; a r
 
 test("⌘K's Load more meets the finger's 44px floor on a coarse tablet, not only on a phone", () => {
   const css = readFileSync(resolve(SRC, "design/screens.css"), "utf8");
-  assert.match(css, /@media \(pointer:coarse\)\{\.rr\.mo:where\(\.s10h, \.s10h \*\)\{min-height:44px\}\}/);
+  assert.match(css, /@media \(pointer:coarse\)\{:where\(\.s10h\) \.rr\.mo,\.rr\.mo:where\(\.s10h\)\{min-height:44px\}\}/);
   assert.match(css, /\.phn \.s10h\{--tap:44px;/, "the phone's rows, as before");
 });

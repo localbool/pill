@@ -46,8 +46,15 @@ function subject(sel) {
   return sel.slice(last);
 }
 const outsideBrackets = (s) => { let out = "", d = 0; for (const ch of s) { if (ch === "(" || ch === "[") d++; else if (ch === ")" || ch === "]") { d--; continue; } if (!d) out += ch; } return out; };
-/** One way to write a selector, to compare two: the scope's `:where(…)` at its end dropped, combinators spaced alike. */
-const norm = (s) => s.replace(/:where\((?:[^()]|\([^()]*\))*\)$/, "").replace(/\s*([>+~])\s*/g, " $1 ").replace(/\s+/g, " ").trim();
+/** A rule held to a screen's root (tools/boards.py `hold`) without its root: `:where(.s10e) .x`, `.x:where(.s10e)` and
+ *  `.a:where(.s10e) .x` less the root, and a long chain said of its subject, `:where(.s10e) b:is(.a i+:where(b))`, as `.a i+b`. */
+const unheld = (s) => {
+  const bare = s.replace(/:where\((?:\.s\d+[a-z]|\.th \.ask)\) ?/, "");
+  const m = bare === s ? null : /^(\S*?):is\((.*[\s>+~]):where\([^()]*\)\)$/.exec(bare);
+  return m ? m[2] + m[1] : bare;
+};
+/** One way to write a selector, to compare two: the scope's `:where(…)` dropped, combinators spaced alike. */
+const norm = (s) => unheld(s).replace(/:where\((?:[^()]|\([^()]*\))*\)$/, "").replace(/\s*([>+~])\s*/g, " $1 ").replace(/\s+/g, " ").trim();
 
 /**
  * Every declaration a sheet holds, each with its full selectors (nesting resolved) and its at-rules. A block's last
@@ -133,6 +140,17 @@ test("every ring a sheet draws off the focused element is named in no-focus-outl
   for (const s of named) {
     assert.ok(!/^(\*|:where\(\*\))?:has\(/.test(s) && !/^(\*|:where\(\*\))?:focus-within$/.test(s), `a blanket rule takes state outlines off too: ${s}`);
   }
+});
+
+test("a rule held to a screen is compared without its root, and only its root", () => {
+  for (const [held, plain] of [
+    [":where(.s10h) .pgh>.pf:focus-within", ".pgh > .pf:focus-within"],
+    [".pgh:where(.s10h)>.pf:focus-within", ".pgh > .pf:focus-within"],
+    [".fld:focus-within:where(.th .ask)", ".fld:focus-within"],
+    [":where(.th .ask) span:is(.md input:focus-visible+:where(span))", ".md input:focus-visible + span"],
+    [":where(.x) .fld:focus-within", ":where(.x) .fld:focus-within"],
+    ["span:is(.md input:focus-visible+:where(span))", "span:is(.md input:focus-visible + :where(span))"],
+  ]) assert.equal(norm(held), plain, held);
 });
 
 test("the sheet reader finds a block's last declaration with no `;`, nested rules, and nothing inside strings", () => {

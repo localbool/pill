@@ -63,7 +63,7 @@ const GENERATED = /^\/\* Pulled from the boards by tools\/boards\.py\. Do not ed
 /** A rule draws words for a screen reader alone: placed absolutely, one pixel each way, clipped away. */
 const hidden = (d) => d.includes("position:absolute") && d.includes("width:1px") && d.includes("height:1px") && d.some((x) => x === "clip-path:inset(50%)" || x.startsWith("clip:rect(0"));
 
-/** A selector's last compound, without `:where(...)`/`:is(...)`, e.g. `.sr` for `.sr:where(.s10h, .s10h *)`. */
+/** A selector's last compound, without `:where(...)`/`:is(...)`, e.g. `.sr` for `:where(.s10h) .sr`. */
 const subject = (sel) => (sel.trim().split(/[\s>+~]+(?![^(]*\))/).at(-1) ?? "").replace(/:(?:where|is)\((?:[^()]|\([^()]*\))*\)/g, "");
 /** Selector specificity [ids, classes, elements]: `:where()` weighs nothing, `:is/:not/:has` their heaviest argument. */
 const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
@@ -109,11 +109,11 @@ function spec(sel) {
 }
 
 test("the selector readers weigh and split as the cascade does", () => {
-  assert.equal(subject(".sr:where(.s10h, .s10h *)"), ".sr");
-  assert.equal(subject(".sr:where(.th .ask, .th .ask *)"), ".sr");
+  assert.equal(subject(":where(.s10h) .sr"), ".sr");
+  assert.equal(subject(".sr:where(.th .ask)"), ".sr");
   assert.equal(subject(".onb .onb-vh"), ".onb-vh");
   assert.deepEqual(spec(".bd .sr"), [0, 2, 0]);
-  assert.deepEqual(spec(".sr:where(.th .ask, .th .ask *)"), [0, 1, 0]);
+  assert.deepEqual(spec(":where(.th .ask) .sr"), [0, 1, 0]);
   assert.ok(hidden(decls("position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)")));
   assert.ok(!hidden(decls("position:absolute;width:1px;height:1px;overflow:hidden")), "never clipped: not hidden");
 });

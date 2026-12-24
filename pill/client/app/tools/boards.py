@@ -10,17 +10,26 @@
 #   Kept out of the sidebar and the main pane, and 9c out of the thread, so
 #   the two boards' class names never meet.
 # board10j: the phone frames, inside `.phn` only.
+#
+# The sheets have been trimmed and mended by hand since the last pull (test/css-diet.test.mjs), so a rule held to a
+# screen is also kept in shape without the boards, from the sheets alone:
+#
+#   python3 -I tools/boards.py --rescope [sheet.css ...]   writes every `S:where(R, R *)` as `hold()` does
+#   python3 -I tools/boards.py --check [sheet.css ...]     fails unless every held rule reads as `hold()` writes it
+#
+# To add a rule to a held sheet by hand, write `S:where(.s10e, .s10e *)` and run --rescope.
+from __future__ import annotations
+
 import re
 import sys
 from pathlib import Path
 
-src = Path(sys.argv[1])
 out = Path(__file__).resolve().parent.parent / "src" / "design"
 out.mkdir(parents=True, exist_ok=True)
 
 
 def read(name: str) -> str:
-    return (src / f"{name}.built.html").read_text(encoding="utf-8")
+    return (Path(sys.argv[1]) / f"{name}.built.html").read_text(encoding="utf-8")
 
 
 def styles(html: str) -> str:
@@ -72,14 +81,18 @@ def keyframes(css: str) -> tuple[str, str]:
 
 
 def split(sel: str) -> list[str]:
-    """A selector list's selectors (commas inside brackets stay)."""
-    out_, depth, cur = [], 0, ""
+    """A selector list's selectors (commas inside brackets and strings stay)."""
+    out_, depth, cur, quote = [], 0, "", ""
     for ch in sel:
-        if ch in "([":
+        if quote:
+            quote = "" if ch == quote else quote
+        elif ch in "\"'":
+            quote = ch
+        elif ch in "([":
             depth += 1
         elif ch in ")]":
             depth -= 1
-        if ch == "," and depth == 0:
+        if ch == "," and depth == 0 and not quote:
             out_.append(cur)
             cur = ""
         else:
@@ -87,37 +100,257 @@ def split(sel: str) -> list[str]:
     return out_ + [cur]
 
 
-def held(css: str, within: str) -> str:
-    """Every style rule's selectors made to match only `within` (before any pseudo-element)."""
-    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)  # a comment may hold `;`, `{` or a comma
-    out_, i, start = [], 0, 0
-    while True:
-        j = css.find("{", i)
-        if j < 0:
-            out_.append(css[start:])
-            break
-        k = max(css.rfind("}", 0, j), css.rfind(";", 0, j), css.rfind("{", 0, j)) + 1
-        prelude = css[k:j]
-        lead = prelude[: len(prelude) - len(prelude.lstrip())]
-        body = prelude.strip()
-        out_.append(css[start:k])
-        # comments before the selector stay as they are
-        note = ""
-        while body.startswith("/*") and "*/" in body:
-            e = body.index("*/") + 2
-            note, body = note + body[:e] + "\n", body[e:].strip()
-        if body.startswith("@") or not body:
-            out_.append(prelude)
-        else:
-            sels = []
-            for one in split(body):
-                one = one.strip()
-                m = re.search(r"(::?(?:before|after|placeholder|marker|selection|backdrop|-webkit-[a-z-]+|file-selector-button))$", one)
-                sels.append(one[: m.start()] + within + m.group(1) if m else one + within)
-            out_.append(lead + note + ",".join(sels))
-        out_.append("{")
-        start = i = j + 1
-    return "".join(out_)
+# ---- A rule held to a root ----
+#
+# `S` held to a root `R` (`.s10e`, `.th .ask`) styles what `S` matches in `R`: `R` itself or anything under it. Said in
+# one selector that is `S:where(R, R *)`, and it is slow: nothing in it tells the browser that `R` must be an ancestor,
+# so every element of every thread with a class the boards also use (`.ic`, `.row`, `.l1`) is tried against the rules of
+# screens that are not on the page. A plain ancestor, `:where(R) S`, is what both engines throw out early.
+#
+# So the places `R` can stand in `S`'s own chain are written out. For `.a .b`: above `.a`, on `.a`, between the two, on
+# `.b`. Together they match what the one selector did, and `:where()` keeps each at `S`'s own weight. Three facts of the
+# app leave places out (test/boards-scope.test.mjs holds the app to them):
+#   - the frame (FRAME_CLASSES) stands outside every root, so `R` is only looked for below it;
+#   - a root is a `<div>` or an `<article>` (ROOT_TAGS), so never a `li`, `button`, `svg`...;
+#   - a diff's own box (INNER) is inside a card, never round one, so `R` is always above it.
+FRAME_CLASSES = ("bd", "scr", "pd", "app", "r27", "phn", "gate")
+ROOT_TAGS = ("div", "article")
+INNER = (".pz-d",)
+ROOT = r"\.s\d+[a-z]|\.th \.ask"
+PSEUDO_ELEMENT = re.compile(r"(::?(?:before|after|placeholder|marker|selection|backdrop|-webkit-[a-z-]+|file-selector-button))$")
+
+
+def chain(sel: str) -> tuple[list[str], list[str]]:
+    """A selector's compounds, and the combinators between them."""
+    parts, combs, cur, depth, quote, i = [], [], "", 0, "", 0
+    while i < len(sel):
+        ch = sel[i]
+        if quote:
+            quote = "" if ch == quote else quote
+        elif ch in "\"'":
+            quote = ch
+        elif ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth -= 1
+        elif depth == 0 and ch in " \n\t>+~":
+            j = i
+            while j < len(sel) and sel[j] in " \n\t>+~":
+                j += 1
+            parts.append(cur)
+            combs.append(sel[i:j].strip() or " ")
+            cur, i = "", j
+            continue
+        cur += ch
+        i += 1
+    return parts + [cur], combs
+
+
+def bare(part: str) -> str:
+    """A compound without what stands in its brackets."""
+    out_, depth = "", 0
+    for ch in part:
+        if ch in ")]":
+            depth -= 1
+        if depth == 0:
+            out_ += ch
+        if ch in "([":
+            depth += 1
+    return out_
+
+
+def every(part: str, test) -> bool:
+    """`test` of a compound, or of each alternative when it is one `:is()` or `:where()`."""
+    m = re.fullmatch(r":(?:is|where)\((.*)\)", part, re.S)
+    return all(every(x.strip(), test) for x in split(m.group(1))) if m and bare(part).count("(") == 1 else test(part)
+
+
+def is_frame(part: str) -> bool:
+    return every(part, lambda c: any(re.search(rf"\.{f}(?![\w-])", bare(c)) for f in FRAME_CLASSES))
+
+
+def never_root(part: str) -> bool:
+    def test(c: str) -> bool:
+        tag = re.match(r"[a-z][\w-]*", c)
+        return is_frame(c) or bool(tag and tag.group(0) not in ROOT_TAGS)
+
+    return every(part, test)
+
+
+def key(part: str) -> str:
+    """What a browser files a compound under: its class, else its tag, else an attribute, else its alternatives."""
+    top = re.match(r"(?:[a-z][\w-]*|\.[\w-]+|\[(?:\"[^\"]*\"|'[^']*'|[^\]\"'])*\])+", part)
+    names = re.findall(r"\[(?:\"[^\"]*\"|'[^']*'|[^\]\"'])*\]|\.[\w-]+|[a-z][\w-]*", top.group(0)) if top else []
+    if names:
+        return f":where({min(names, key=lambda x: (x[0] != '.', x[0] == '['))})"
+    m = re.match(r":(?:is|where)(\(.*)", part, re.S)
+    return ":where" + m.group(1)[: closing(m.group(1)) + 1] if m else "*"
+
+
+def closing(text: str) -> int:
+    """Where the bracket `text` opens with closes."""
+    depth = 0
+    for i, ch in enumerate(text):
+        depth += (ch == "(") - (ch == ")")
+        if depth == 0:
+            return i
+    raise AssertionError(f"never closed: {text}")
+
+
+def hold(sel: str, root: str, pseudo: str = "") -> list[str]:
+    """`sel` (its pseudo-element apart) held to `root` and what is in it: the selectors that say so, each of its weight."""
+    r = f":where({root})"
+    parts, combs = chain(sel)
+    parts[-1] = parts[-1] or "*"
+    n = len(parts)
+
+    def join(a: int, b: int) -> str:
+        return "".join(parts[k] + (combs[k] if k < b - 1 else "") for k in range(a, b))
+
+    if parts[0] in INNER:
+        return [f"{r} {join(0, n)}{pseudo}"]
+    first = max((i + 1 for i, p in enumerate(parts[:-1]) if is_frame(p)), default=0)
+    assert first == 0 or combs[first - 1] in " >", f"the frame has no siblings: {sel}"
+    lead = join(0, first) + combs[first - 1] if first else ""
+    under, on = [], []
+    for i in range(first, n):
+        before = join(0, i) + combs[i - 1] if i else ""
+        if i == 0 or combs[i - 1] == " ":
+            under.append(f"{before}{r} {join(i, n)}")
+        if not never_root(parts[i]) and (i == n - 1 or combs[i] in " >"):
+            itself = ("" if parts[i] == "*" else parts[i]) + r
+            if i < n - 1:
+                under.append(before + itself + combs[i] + join(i + 1, n))
+            else:
+                on.append(before + itself)
+    # A long chain's places in one: the subject by its own key, the rest of the chain asked of it. The key again inside
+    # keeps a change up the chain (a hover, `aria-expanded`) restyling the subjects alone, not all that is under it.
+    # Never with a `:has()` in the chain: those are written out, as test/css-has-perf.test.mjs reads them.
+    above = join(first, n - 1) + combs[n - 2] if first < n - 1 else ""
+    if len(under) > 2 and ":has(" not in above and (first == 0 or combs[first - 1] == " "):
+        subject = "" if parts[-1] == "*" else parts[-1]
+        under = [f"{lead}{r} {subject}:is({above}{key(parts[-1])})"]
+    return [one + pseudo for one in under + on]
+
+
+def restyle(css: str, each) -> str:
+    """`css` with every style rule's selectors as `each(selector, nested)` writes them; comments and bodies stay."""
+    seen = re.sub(r"/\*.*?\*/", lambda m: " " * len(m.group(0)), css, flags=re.S)
+    out_, done, start, i, open_ = [], 0, 0, 0, []
+    while i < len(seen):
+        ch = seen[i]
+        if ch in "\"'":
+            i = seen.index(ch, i + 1)
+        elif ch == "{":
+            text = seen[start:i]
+            at = start + len(text) - len(text.lstrip())
+            sels = text.strip()
+            style = bool(sels) and not sels.startswith("@")
+            if style:
+                new = [x for one in split(sels) for x in each(one.strip(), "style" in open_)]
+                if new != [one.strip() for one in split(sels)]:
+                    assert css[at : at + len(sels)] == sels, f"a comment inside a selector list: {sels[:80]}"
+                    out_ += [css[done:at], ",".join(new)]
+                    done = at + len(sels)
+            open_.append("style" if style else "at")
+            start = i + 1
+        elif ch == "}":
+            open_.pop()
+            start = i + 1
+        elif ch == ";":
+            start = i + 1
+        i += 1
+    return "".join(out_) + css[done:]
+
+
+def nested_in_held(sel: str) -> str:
+    """A rule nested in a held one is held already: what it styles is the outer rule's element or under it."""
+    parts, combs = chain(sel)
+    assert not ("&" in parts[0] and combs and combs[0] in "+~"), f"a sibling of the outer rule's element may stand outside the root: {sel}"
+    return sel
+
+
+def held(css: str, root: str) -> str:
+    """Every style rule of a board's sheet held to `root` (before any pseudo-element)."""
+
+    def each(sel: str, nested: bool) -> list[str]:
+        if nested:
+            return [nested_in_held(sel)]
+        m = PSEUDO_ELEMENT.search(sel)
+        return hold(sel[: m.start()], root, m.group(1)) if m else hold(sel, root)
+
+    return restyle(re.sub(r"/\*.*?\*/", "", css, flags=re.S), each)
+
+
+def rescope(css: str) -> str:
+    """`S:where(R, R *)` as `hold()` writes it, wherever it still stands."""
+
+    def each(sel: str, nested: bool) -> list[str]:
+        m = re.fullmatch(rf"(.*?):where\(({ROOT}), \2 \*\)(::?[\w-]+)?", sel, re.S)
+        if not m:
+            return [sel]
+        return [nested_in_held((m.group(1) or "&") + (m.group(3) or ""))] if nested else hold(m.group(1), m.group(2), m.group(3) or "")
+
+    return restyle(css, each)
+
+
+def unheld(sel: str) -> tuple[str, str, str] | None:
+    """The `(selector, root, pseudo-element)` the first of `hold()`'s selectors was written from."""
+    p = PSEUDO_ELEMENT.search(sel)
+    body, pseudo = (sel[: p.start()], p.group(1)) if p else (sel, "")
+    m = re.search(rf":where\(({ROOT})\)", body)
+    if not m:
+        return None
+    before, after = body[: m.start()], body[m.end() :]
+    if after.startswith(" ") and (not before or before[-1] in " >"):
+        after = after[1:]
+        # `K:is(A k)`, its last `:is(`: `A K`
+        at = [m.start() for m in re.finditer(r":is\(", after)]
+        for i in reversed(at):
+            if i + 3 + closing(after[i + 3 :]) != len(after) - 1:
+                continue
+            subject, (parts, _) = after[:i] or "*", chain(after[i + 4 : -1])
+            if len(parts) > 1 and parts[-1] == key(subject):
+                after = after[i + 4 : -1 - len(parts[-1])] + subject
+                break
+    elif not before or before[-1] in " >":
+        before += "*"
+    return before + after, m.group(1), pseudo
+
+
+def loose(css: str) -> list[str]:
+    """The selectors of a held sheet that are not as `hold()` writes them."""
+    bad: list[str] = []
+    group: list[str] = []
+
+    def each(sel: str, nested: bool) -> list[str]:
+        if re.search(rf":where\((?:{ROOT}), ", sel) or (not nested and not re.search(rf":where\((?:{ROOT})\)|(?:^| )(?:{ROOT})$", sel)):
+            bad.append(sel)
+        elif not nested and group:
+            if group.pop(0) != sel:
+                bad.append(sel)
+                group.clear()
+        elif not nested and (was := unheld(sel)):
+            want = hold(*was)
+            if want[0] != sel:
+                bad.append(sel)
+            group.extend(want[1:])
+        return [sel]
+
+    restyle(css, each)
+    return bad + group
+
+
+if sys.argv[1] in ("--rescope", "--check"):
+    failed = False
+    for sheet in [Path(p) for p in sys.argv[2:]] or [out / "ask.css", out / "screens.css"]:
+        was = sheet.read_text(encoding="utf-8")
+        if sys.argv[1] == "--rescope":
+            sheet.write_text(rescope(was), encoding="utf-8")
+        for sel in loose(sheet.read_text(encoding="utf-8")):
+            failed = True
+            print(f"{sheet.name}: not as tools/boards.py holds a rule to its screen (run --rescope): {sel}", file=sys.stderr)
+    sys.exit(1 if failed else 0)
 
 
 b9c, b9a = read("board9c"), read("board9a")
@@ -174,9 +407,9 @@ SCREEN_ROOTS = ".s10h, .s9b, .s10e, .s10f, .s10g"
 # and its `.comp` is the thread's composer: mixed in, the field of an answer
 # in words came out as the browser's bare textarea, then as a composer.
 # Every 9c rule again, each selector held to a card in a thread and what is
-# in it. (Not a scope rooted at the card: a scoped selector's ancestors must
+# in it (`hold`). (Not a scope rooted at the card: a scoped selector's ancestors must
 # sit below the root, and the card's rules ask for `.scr`, `.phn`, `.msgs`.)
-(out / "ask.css").write_text(head + "@scope (.bd) {\n" + held(c_rules, ":where(.th .ask, .th .ask *)") + "\n}\n", encoding="utf-8")
+(out / "ask.css").write_text(head + "@scope (.bd) {\n" + held(c_rules, ".th .ask") + "\n}\n", encoding="utf-8")
 
 # The picker opens from composers, which sit inside a thread: its rules
 # (9c's round 21 section) apply on both sides of the scope line.
@@ -225,7 +458,7 @@ for board, cls in SCREENS.items():
     rules, _ = keyframes(take_parts(styles(read(board))))
     rules = re.sub(r":root\{[^}]*\}", "", rules)
     rules = re.sub(r"(^|[,{};]\s*)\.bd\s+(?=[.:\[*a-z])", r"\1", rules, flags=re.M)
-    screens.append(f"/* {board}, held to .{cls} */\n" + held(rules, f":where(.{cls}, .{cls} *)"))
+    screens.append(f"/* {board}, held to .{cls} */\n" + held(rules, f".{cls}"))
 (out / "screens.css").write_text(head + "@scope (.bd) {\n" + "\n".join(screens) + "\n}\n", encoding="utf-8")
 
 print(f"board9c.css board9a.css ask.css screens.css picker.css sprite.svg ({len(symbols)} symbols) -> {out}")
