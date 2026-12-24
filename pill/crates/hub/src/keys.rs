@@ -180,7 +180,7 @@ pub struct Keys {
     /// What this file held of pairings before the record kept them: moved
     /// into the record once, at start.
     earlier: (Vec<Paired>, Vec<PairedDevice>),
-    local_key: String,
+    local_key: zeroize::Zeroizing<String>,
     /// The master key every secret and token is sealed under.
     kek: Kek,
     /// Told the name of each secret kept, changed or let go, once it is
@@ -230,7 +230,7 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 
 /// Random bytes, in hex.
 pub fn random_hex(bytes: usize) -> Result<String, String> {
-    let mut buf = vec![0u8; bytes];
+    let mut buf = zeroize::Zeroizing::new(vec![0u8; bytes]);
     getrandom::fill(&mut buf).map_err(|err| format!("no random bytes: {err}"))?;
     Ok(hex(&buf))
 }
@@ -257,17 +257,33 @@ fn private_file(path: &Path) -> Result<std::fs::File, String> {
 }
 
 /// The key a local caller shows to speak as a member, made the first time.
-pub fn local_key(path: &Path) -> Result<String, String> {
-    if let Ok(text) = std::fs::read_to_string(path) {
-        if !text.trim().is_empty() {
-            return Ok(text.trim().to_owned());
+///
+/// One there already that others may read (put back from a copy, or by a
+/// wide `chmod`) is made its owner's alone before it is used, through the
+/// handle it is then read from; where that cannot be done it is refused. It
+/// is kept, never made anew: this hub is told from another by it
+/// (`places::hub_key_of`).
+pub fn local_key(path: &Path) -> Result<zeroize::Zeroizing<String>, String> {
+    use std::io::{Read, Write};
+    let at = |err: std::io::Error| format!("{}: {err}", path.display());
+    match std::fs::File::open(path) {
+        Ok(mut file) => {
+            if os_store::make_private(&file, path)? {
+                eprintln!("pill-hub: warning: {} could be opened by others of this machine; it is this user's alone now", path.display());
+            }
+            let mut text = zeroize::Zeroizing::new(String::with_capacity(128));
+            file.read_to_string(&mut text).map_err(at)?;
+            if !text.trim().is_empty() {
+                return Ok(zeroize::Zeroizing::new(text.trim().to_owned()));
+            }
         }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(at(err)),
     }
     // Written through the handle that made it private, never one opened
     // before its owner-only access list was set.
-    use std::io::Write;
     let mut file = private_file(path)?;
-    let key = random_hex(32)?;
+    let key = zeroize::Zeroizing::new(random_hex(32)?);
     file.set_len(0).map_err(|err| format!("{}: {err}", path.display()))?;
     file.write_all(key.as_bytes()).map_err(|err| format!("{}: {err}", path.display()))?;
     Ok(key)
@@ -505,7 +521,7 @@ impl Keys {
         };
         for (name, sealed, version) in rows {
             let sealed = sealed.map_err(|err| format!("keys.db: {err}"))?;
-            kek.open(&sealed, &seal::secret_aad(&name, version as u64)).map_err(|err| format!("keys.db: secret `{name}`: {err}"))?;
+            kek.open(&sealed, &seal::secret_aad(&name, version as u64)).map(zeroize::Zeroizing::new).map_err(|err| format!("keys.db: secret `{name}`: {err}"))?;
         }
         // The hub's relay seed, when it has one, must open and be a seed.
         Self::relay_seed_of(conn, kek)?;
@@ -882,6 +898,24 @@ impl Keys {
     /// password on, it is sealed to the vault's key with nothing opened,
     /// unless it is the hub's own ([`Keys::sealed_for_vault`]).
     pub(crate) fn put_typed_secret(&self, name: &str, value: &str, now: Millis, owner: Option<&SecretOwner>, typed: &Typed, only_new: bool) -> Result<Option<u64>, String> {
+        self.put_typed_secret_as(name, value, now, owner, typed, only_new, None)
+    }
+
+    /// [`Keys::put_typed_secret`] for a value a person saves, with the names
+    /// rows of the record sign in with now
+    /// ([`crate::reads::secret_infra_while_locked`]): one written over is
+    /// locked with the rest at once unless it is still one of them.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn put_typed_secret_as(
+        &self,
+        name: &str,
+        value: &str,
+        now: Millis,
+        owner: Option<&SecretOwner>,
+        typed: &Typed,
+        only_new: bool,
+        infra: Option<&std::collections::HashSet<String>>,
+    ) -> Result<Option<u64>, String> {
         if name.trim().is_empty() {
             return Err("a secret needs a name".into());
         }
@@ -895,7 +929,7 @@ impl Keys {
             return Ok(None);
         }
         let version = Self::next_version(&tx, name)?;
-        let (sealed, locked) = self.sealed_for_vault(&tx, name, version, value)?;
+        let (sealed, locked) = self.sealed_for_vault(&tx, name, version, value, infra)?;
         tx.execute(
             "INSERT INTO secret (name, value, version, set_at, vault_sealed) VALUES (?1, ?2, ?3, ?4, ?5) \
              ON CONFLICT(name) DO UPDATE SET value = excluded.value, version = excluded.version, set_at = excluded.set_at, vault_sealed = excluded.vault_sealed",
@@ -2423,6 +2457,32 @@ mod tests {
         assert!(keys.is_local_key(keys.local_key()));
         assert!(!keys.is_local_key("something else"));
         assert_eq!(keys.local_key().len(), 64);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// L-5: one others could read is made the owner's alone and kept: this
+    /// hub is told from another by it.
+    #[test]
+    #[cfg(unix)]
+    fn a_local_key_others_could_read_is_tightened_and_kept() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("loose");
+        let path = dir.join("local.key");
+        let mode = |name: &str| std::fs::metadata(dir.join(name)).unwrap().permissions().mode() & 0o777;
+        let made = local_key(&path).unwrap();
+        for loose in [0o644, 0o640, 0o606] {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(loose)).unwrap();
+            assert_eq!(*local_key(&path).unwrap(), *made);
+            assert_eq!(mode("local.key"), 0o600);
+        }
+        // The lock it is opened under too, an earlier hub's included.
+        std::fs::write(dir.join(os_store::KeyLock::NAME), "").unwrap();
+        std::fs::set_permissions(dir.join(os_store::KeyLock::NAME), std::fs::Permissions::from_mode(0o666)).unwrap();
+        drop(os_store::KeyLock::take(&dir).unwrap());
+        assert_eq!(mode(os_store::KeyLock::NAME), 0o600);
+        std::fs::remove_file(dir.join(os_store::KeyLock::NAME)).unwrap();
+        drop(os_store::KeyLock::take(&dir).unwrap());
+        assert_eq!(mode(os_store::KeyLock::NAME), 0o600);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

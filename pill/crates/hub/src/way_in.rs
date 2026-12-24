@@ -1002,7 +1002,8 @@ impl WayIn {
                 let (kind, label, fields) = typed_part.unwrap_or_default();
                 let parsed = crate::vault::parse(kind, &value, label.as_deref(), &fields).map_err(Rejected::invalid)?;
                 prior_typed = self.keys.secret_typed(&name);
-                self.keys.put_typed_secret(&name, &parsed.value, now, owner, &parsed.typed, false).map(Option::unwrap_or_default)
+                let infra = crate::reads::secret_infra_while_locked(&self.record, &self.keys).await.map_err(|error| Rejected::Failed { error })?;
+                self.keys.put_typed_secret_as(&name, &parsed.value, now, owner, &parsed.typed, false, infra.as_ref()).map(Option::unwrap_or_default)
             };
             put.map_err(|error| Rejected::Failed { error: format!("the secret could not be kept: {error}") })?;
             kept.push((name.clone(), prior));

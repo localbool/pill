@@ -31,7 +31,7 @@ use zeroize::Zeroizing;
 
 use crate::keys::vault_lock::Proof;
 use crate::vault::Ticket;
-use crate::vault_unlock::{NotOpened, TypedIn};
+use crate::vault_unlock::NotOpened;
 use crate::way_in::WayIn;
 
 /// The most unknown, lapsed or spent tokens taken a minute from one peer
@@ -232,7 +232,7 @@ impl Intake {
         let now = way.clock.now();
         let Some(left) = way.keys.intake_try(digest, VAULT_UNLOCK_TRIES_MOST, now)? else { return Err(EXPIRED.into()) };
         let proof = if recovery { Proof::Recovery(raw) } else { Proof::Password(raw) };
-        let opened = match way.keys.vault_open(proof, TypedIn::Link, now).await {
+        let opened = match way.keys.vault_open(proof, now).await {
             Ok(opened) => opened,
             Err(why @ NotOpened::Wrong { .. }) => {
                 if left == 0 {

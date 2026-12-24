@@ -109,7 +109,17 @@ impl KeyLock {
     /// Waits for the lock on `data`'s key, and holds it until dropped.
     pub fn take(data: &Path) -> Result<KeyLock, String> {
         let path = data.join(Self::NAME);
-        let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).truncate(false).write(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let file = options.open(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+        // One an earlier hub made may be open to others, who could hold the
+        // lock and keep this hub from starting. It holds nothing: said, never
+        // refused.
+        if let Err(err) = make_private(&file, &path) {
+            eprintln!("pill-hub: warning: {err}");
+        }
         file.lock().map_err(|err| format!("{}: {err}", path.display()))?;
         Ok(KeyLock { _file: file })
     }
@@ -119,6 +129,30 @@ impl KeyLock {
 fn key_of(bytes: &[u8], what: &str) -> Result<Kek, String> {
     let text = std::str::from_utf8(bytes).map_err(|_| format!("the {what}'s item is not a master key"))?;
     Kek::from_hex(text).map_err(|_| format!("the {what}'s item is not a master key"))
+}
+
+/// Makes the open file `file` (at `path`) its owner's alone: whether others
+/// could open it before. On Unix through the handle, so what is checked,
+/// changed and then read is one file whatever becomes of its name; on
+/// Windows by its name, whose access list `file` does not hold.
+#[cfg(unix)]
+pub fn make_private(file: &std::fs::File, path: &Path) -> Result<bool, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let at = |err: std::io::Error| format!("{}: {err}", path.display());
+    let mode = file.metadata().map_err(at)?.permissions().mode() & 0o7777;
+    if mode & 0o077 == 0 {
+        return Ok(false);
+    }
+    file.set_permissions(std::fs::Permissions::from_mode(mode & 0o700)).map_err(|err| format!("{}: others of this machine may open it, and that could not be taken from them: {err}", path.display()))?;
+    Ok(true)
+}
+
+#[cfg(windows)]
+pub fn make_private(_file: &std::fs::File, path: &Path) -> Result<bool, String> {
+    if windows::check_private(path).is_ok() {
+        return Ok(false);
+    }
+    windows::protect(path).map(|()| true)
 }
 
 /// A file only its owner may open, made if it is not there, and open for
@@ -136,7 +170,8 @@ pub fn private_file(path: &Path) -> Result<std::fs::File, String> {
         .mode(0o600)
         .open(path)
         .map_err(|err| format!("{}: {err}", path.display()))?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(|err| format!("{}: {err}", path.display()))?;
+    // Through the handle: the file opened, never another put at its name.
+    file.set_permissions(std::fs::Permissions::from_mode(0o600)).map_err(|err| format!("{}: {err}", path.display()))?;
     Ok(file)
 }
 

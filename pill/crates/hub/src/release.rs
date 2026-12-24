@@ -233,8 +233,9 @@ impl Releases {
         self.data.join("releases").join(format!("v{}", version.trim_start_matches('v')))
     }
 
-    /// Fetches one URL: `https://`, `file://` (a mirror on disk, for a
-    /// machine with no way out), or `http://` only when
+    /// Fetches one URL: `https://`, `file://` only of the mirror on disk this
+    /// hub was given for a base (for a machine with no way out: a manifest
+    /// from anywhere else never names a file here), or `http://` only when
     /// `PILL_RELEASE_ALLOW_HTTP=1` (a mirror on the local network). The
     /// signature makes the bytes trustworthy, not the transport.
     async fn fetch(&self, url: &str, most: u64, within: Duration) -> Result<Vec<u8>, String> {
@@ -254,6 +255,9 @@ impl Releases {
             }
         };
         if let Some(path) = url.strip_prefix("file://") {
+            if !self.base.starts_with("file://") {
+                return Err(format!("{url}: a release is read from this machine's disk only where `PILL_RELEASE_URL` is a `file://` mirror"));
+            }
             let read = tokio::fs::read(path).await.map_err(|err| format!("{url}: {err}"))?;
             if read.len() as u64 > most {
                 return Err(format!("{url}: larger than {most} bytes"));

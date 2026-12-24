@@ -9,6 +9,7 @@
 
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+use zeroize::Zeroizing;
 
 /// The first bytes of every sealed value: the format's version.
 pub const MAGIC: &[u8; 4] = b"PAE1";
@@ -16,19 +17,10 @@ const NONCE: usize = 24;
 const TAG: usize = 16;
 
 /// The master key: 32 bytes. Never printed, and wiped from memory when
-/// dropped.
+/// dropped. On the heap, so handing it on moves a pointer and leaves no copy
+/// of the key on the stack behind it.
 #[derive(Clone)]
-pub struct Kek([u8; 32]);
-
-impl Drop for Kek {
-    fn drop(&mut self) {
-        for byte in self.0.iter_mut() {
-            // A volatile write is not optimised away as a dead store.
-            unsafe { std::ptr::write_volatile(byte, 0) };
-        }
-        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
-    }
-}
+pub struct Kek(Box<Zeroizing<[u8; 32]>>);
 
 impl std::fmt::Debug for Kek {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -37,8 +29,15 @@ impl std::fmt::Debug for Kek {
 }
 
 impl Kek {
+    fn zeroed() -> Kek {
+        Kek(Box::new(Zeroizing::new([0u8; 32])))
+    }
+
     pub fn from_bytes(bytes: [u8; 32]) -> Kek {
-        Kek(bytes)
+        let bytes = Zeroizing::new(bytes);
+        let mut kek = Kek::zeroed();
+        kek.0.copy_from_slice(&*bytes);
+        kek
     }
 
     /// Exactly 64 hex characters.
@@ -47,25 +46,25 @@ impl Kek {
         if text.len() != 64 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("a master key is 64 hex characters".into());
         }
-        let mut out = [0u8; 32];
-        for (i, byte) in out.iter_mut().enumerate() {
+        let mut kek = Kek::zeroed();
+        for (i, byte) in kek.0.iter_mut().enumerate() {
             *byte = u8::from_str_radix(&text[i * 2..i * 2 + 2], 16).map_err(|_| "a master key is 64 hex characters".to_owned())?;
         }
-        Ok(Kek(out))
+        Ok(kek)
     }
 
     pub fn random() -> Result<Kek, String> {
-        let mut out = [0u8; 32];
-        getrandom::fill(&mut out).map_err(|err| format!("no random bytes: {err}"))?;
-        Ok(Kek(out))
+        let mut kek = Kek::zeroed();
+        getrandom::fill(kek.0.as_mut_slice()).map_err(|err| format!("no random bytes: {err}"))?;
+        Ok(kek)
     }
 
     pub(crate) fn to_hex(&self) -> String {
-        super::hex(&self.0)
+        super::hex(self.0.as_slice())
     }
 
     fn cipher(&self) -> XChaCha20Poly1305 {
-        XChaCha20Poly1305::new((&self.0).into())
+        XChaCha20Poly1305::new(self.0.as_slice().into())
     }
 
     /// Seals `plain`, bound to `aad`.

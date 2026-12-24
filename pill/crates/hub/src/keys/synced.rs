@@ -123,7 +123,7 @@ impl Keys {
         let tx = conn.transaction().map_err(|err| err.to_string())?;
         let existed: bool = tx.query_row("SELECT 1 FROM secret WHERE name = ?1", [name], |_| Ok(())).optional().map_err(|err| err.to_string())?.is_some();
         let version = Self::next_version(&tx, name)?;
-        let (sealed, locked) = self.sealed_for_vault(&tx, name, version, value)?;
+        let (sealed, locked) = self.sealed_for_vault(&tx, name, version, value, None)?;
         tx.execute(
             "INSERT INTO secret (name, value, version, set_at, vault_sealed) VALUES (?1, ?2, ?3, ?4, ?5) \
              ON CONFLICT(name) DO UPDATE SET value = excluded.value, version = excluded.version, set_at = excluded.set_at, vault_sealed = excluded.vault_sealed",

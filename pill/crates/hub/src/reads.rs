@@ -7235,6 +7235,15 @@ pub(crate) async fn secret_infra_names(record: &Record) -> Result<HashSet<String
         .map_err(store_err)
 }
 
+/// [`secret_infra_names`] while a Vault password is on, for a value about to
+/// be saved; none while there is none, when nothing is locked.
+pub(crate) async fn secret_infra_while_locked(record: &Record, keys: &crate::keys::Keys) -> Result<Option<HashSet<String>>, String> {
+    if !keys.vault_lock_on() {
+        return Ok(None);
+    }
+    secret_infra_names(record).await.map(Some)
+}
+
 async fn secret_uses_by(
     record: &Record,
     owners: &HashMap<String, crate::keys::SecretOwner>,

@@ -4,7 +4,9 @@
 //! While a password is on, every vault item is sealed twice: inside, to an
 //! X25519 key of the vault's own (`PVE1`: an ephemeral key agreed with it,
 //! HKDF-SHA256, XChaCha20-Poly1305), and outside under the hub's master key
-//! as every secret is (`PAE1`). The vault's secret key is kept only wrapped,
+//! as every secret is (`PAE1`). What is sealed inside is padded first
+//! (`PVE2`), so the file does not say how long a password is; an item from
+//! before that (`PVE1`) opens as it always did. The vault's secret key is kept only wrapped,
 //! once under Argon2id of the password and once under a one-time recovery
 //! key: neither is ever kept, so the hub alone can seal a new item (a sync's
 //! pull, a form's secret) but opens none.
@@ -28,10 +30,18 @@ use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::Zeroizing;
 
 use super::{seal, sealed_of, Kek, Keys};
-use crate::vault_unlock::TypedIn;
+use crate::vault_unlock::{TypedIn, FREE_TRIES, WAIT_MOST_MS};
 
-/// The first bytes of an item sealed to the vault's key.
-pub const VAULT_MAGIC: &[u8; 4] = b"PVE1";
+/// The first bytes of an item sealed to the vault's key before what it holds
+/// was padded: read, never written.
+pub const VAULT_MAGIC_V1: &[u8; 4] = b"PVE1";
+/// The first bytes of an item sealed to the vault's key, padded
+/// ([`padded`]).
+pub const VAULT_MAGIC: &[u8; 4] = b"PVE2";
+/// The least an item is padded to, and the most that doubles: past it, it
+/// is padded to a multiple of this.
+const PAD_LEAST: usize = 256;
+const PAD_DOUBLES: usize = 4096;
 /// What a recovery key begins with.
 pub const RECOVERY_PREFIX: &str = "PRK1";
 const PW_WRAP_AAD: &str = "pill:vault-lock:v1:pw-wrap";
@@ -55,6 +65,9 @@ pub const LOCK_CHANGED: &str = "the Vault password changed meanwhile: try again"
 /// Where the last lock's generation is kept in `meta`, past the lock itself:
 /// a lock set anew never takes a number one before it had.
 const GENERATION: &str = "vault_lock_gen";
+/// The generation of the lock `backups/` was last brought up to
+/// ([`Keys::vault_backups_refreshed`]), in `meta`.
+const BACKUPS: &str = "vault_lock_backups";
 
 /// Why `name` is not read now, and what a thread does about it.
 pub fn vault_locked_err(name: &str) -> String {
@@ -78,7 +91,9 @@ pub(super) fn make_schema(conn: &Connection) -> rusqlite::Result<()> {
             rk_wrapped BLOB NOT NULL, rk_salt BLOB NOT NULL,\
             enabled_at INTEGER NOT NULL, rotated_at INTEGER NOT NULL,\
             lock_gen INTEGER NOT NULL DEFAULT 1);\
-         CREATE TABLE IF NOT EXISTS vault_notice_owed (key TEXT PRIMARY KEY, text TEXT NOT NULL);",
+         CREATE TABLE IF NOT EXISTS vault_notice_owed (key TEXT PRIMARY KEY, text TEXT NOT NULL);\
+         CREATE TABLE IF NOT EXISTS vault_tries (\
+            id INTEGER PRIMARY KEY CHECK (id = 1), wrong INTEGER NOT NULL, until INTEGER NOT NULL);",
     )?;
     for (table, column, start) in [("secret", "vault_sealed", 0), ("secret_intake_token", "attempts", 0), ("vault_lock", "lock_gen", 1)] {
         let has: bool = conn.prepare("SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2").and_then(|mut stmt| stmt.exists([table, column]))?;
@@ -268,8 +283,29 @@ fn recovery_read(text: &str) -> Option<Zeroizing<[u8; 32]>> {
 
 // ------------------------------------------------------------------ items
 
-fn item_aad(name: &str, version: u64) -> String {
-    format!("pill:secret:v2:vault:{name}:{version}")
+fn item_aad(name: &str, version: u64, pads: bool) -> String {
+    format!("pill:secret:{}:vault:{name}:{version}", if pads { "v3" } else { "v2" })
+}
+
+/// `plain` with its length before it and zeros after, to the next power of
+/// two, or past [`PAD_DOUBLES`] the next multiple of it: what is sealed says
+/// only which of those it is.
+fn padded(plain: &[u8]) -> Result<Zeroizing<Vec<u8>>, String> {
+    let len = u32::try_from(plain.len()).map_err(|_| "a value is too long to be sealed".to_owned())?;
+    let whole = plain.len() + 4;
+    let to = if whole <= PAD_DOUBLES { whole.next_power_of_two().max(PAD_LEAST) } else { whole.next_multiple_of(PAD_DOUBLES) };
+    let mut out = Zeroizing::new(Vec::with_capacity(to));
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(plain);
+    out.resize(to, 0);
+    Ok(out)
+}
+
+/// What [`padded`] padded. None for anything it did not make.
+fn unpadded(padded: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+    let (len, rest) = padded.split_first_chunk::<4>()?;
+    let (plain, zeros) = rest.split_at_checked(u32::from_be_bytes(*len) as usize)?;
+    zeros.iter().all(|byte| *byte == 0).then(|| Zeroizing::new(plain.to_vec()))
 }
 
 fn item_key(shared: &[u8; 32], ephemeral: &[u8; 32], vpk: &[u8; 32]) -> Result<Zeroizing<[u8; 32]>, String> {
@@ -295,7 +331,7 @@ fn seal_item(vpk: &[u8; 32], plain: &[u8], name: &str, version: u64) -> Result<V
     let mut nonce = [0u8; NONCE];
     getrandom::fill(&mut nonce).map_err(|err| format!("no random bytes: {err}"))?;
     let sealed = XChaCha20Poly1305::new((&*key).into())
-        .encrypt(XNonce::from_slice(&nonce), Payload { msg: plain, aad: item_aad(name, version).as_bytes() })
+        .encrypt(XNonce::from_slice(&nonce), Payload { msg: &padded(plain)?, aad: item_aad(name, version, true).as_bytes() })
         .map_err(|_| "a value could not be sealed".to_owned())?;
     let mut out = Vec::with_capacity(VAULT_MAGIC.len() + PK + NONCE + sealed.len());
     out.extend_from_slice(VAULT_MAGIC);
@@ -307,9 +343,14 @@ fn seal_item(vpk: &[u8; 32], plain: &[u8], name: &str, version: u64) -> Result<V
 
 /// Opens an item sealed to the vault's key, under its own name and version.
 fn open_item(vsk: &VaultSecretKey, sealed: &[u8], name: &str, version: u64) -> Result<Zeroizing<Vec<u8>>, String> {
-    let Some(rest) = sealed.strip_prefix(VAULT_MAGIC.as_slice()).filter(|rest| rest.len() >= PK + NONCE + TAG) else {
-        return Err("it is not sealed to the vault's key".into());
+    let (rest, pads) = match (sealed.strip_prefix(VAULT_MAGIC.as_slice()), sealed.strip_prefix(VAULT_MAGIC_V1.as_slice())) {
+        (Some(rest), _) => (rest, true),
+        (None, Some(rest)) => (rest, false),
+        (None, None) => return Err("it is not sealed to the vault's key".into()),
     };
+    if rest.len() < PK + NONCE + TAG {
+        return Err("it is not sealed to the vault's key".into());
+    }
     let (public, rest) = rest.split_at(PK);
     let (nonce, body) = rest.split_at(NONCE);
     let public: [u8; 32] = public.try_into().map_err(|_| "it is not sealed to the vault's key".to_owned())?;
@@ -318,10 +359,17 @@ fn open_item(vsk: &VaultSecretKey, sealed: &[u8], name: &str, version: u64) -> R
         return Err("it is sealed with no key: refused".into());
     }
     let key = item_key(shared.as_bytes(), &public, &vsk.public())?;
-    XChaCha20Poly1305::new((&*key).into())
-        .decrypt(XNonce::from_slice(nonce), Payload { msg: body, aad: item_aad(name, version).as_bytes() })
+    // Which of the two it is is bound: a padded one read as one that is not
+    // opens to no value.
+    let plain = XChaCha20Poly1305::new((&*key).into())
+        .decrypt(XNonce::from_slice(nonce), Payload { msg: body, aad: item_aad(name, version, pads).as_bytes() })
         .map(Zeroizing::new)
-        .map_err(|_| "its sealed value does not open: another vault's, another row's value, or changed".into())
+        .map_err(|_| "its sealed value does not open: another vault's, another row's value, or changed".to_owned())?;
+    if pads {
+        unpadded(&plain).ok_or_else(|| "its sealed value is not padded as one is: refused".into())
+    } else {
+        Ok(plain)
+    }
 }
 
 // --------------------------------------------------------------- the lock
@@ -432,19 +480,19 @@ impl LockRow {
         Ok(vsk)
     }
 
-    /// The same vault key wrapped under a new password, and a new recovery
-    /// key when asked. Blocking (Argon2id).
+    /// The vault wrapped under a new password. With a new recovery key asked
+    /// for too, nothing that opened it before is to open it again: it gets a
+    /// new key of its own, which [`Keys::vault_lock_change`] seals every item
+    /// to, so an older copy of `keys.db` with an older password opens nothing
+    /// kept since. Without, the key stays: the recovery key the owner holds
+    /// wraps it, and is not here to wrap another. Blocking (Argon2id).
     pub fn rewrap(&self, vsk: &VaultSecretKey, password: &str, rotate_recovery: bool, now: Millis) -> Result<(LockRow, Option<OneTimeSecret>), String> {
-        let (pw_wrapped, pw_salt, kdf) = wrap_password(vsk, password)?;
-        let mut row = LockRow { pw_wrapped, pw_salt: pw_salt.to_vec(), kdf, rotated_at: now, ..self.clone() };
-        let mut said = None;
         if rotate_recovery {
-            let (wrapped, salt, recovery) = wrap_recovery(vsk)?;
-            row.rk_wrapped = wrapped;
-            row.rk_salt = salt.to_vec();
-            said = Some(recovery);
+            let (row, _, recovery) = LockRow::make(password, now)?;
+            return Ok((LockRow { enabled_at: self.enabled_at, ..row }, Some(recovery)));
         }
-        Ok((row, said))
+        let (pw_wrapped, pw_salt, kdf) = wrap_password(vsk, password)?;
+        Ok((LockRow { pw_wrapped, pw_salt: pw_salt.to_vec(), kdf, rotated_at: now, ..self.clone() }, None))
     }
 
     /// Writes it as the lock there is now, under the next generation.
@@ -606,13 +654,16 @@ impl Keys {
 
     /// `value` sealed as a vault item's new version is kept, and whether
     /// under the vault's key: with a password on, every item but the hub's
-    /// own. One kept outside the lock already (a row of the record signs in
-    /// with it) is written over as it is kept.
-    pub(super) fn sealed_for_vault(&self, conn: &Connection, name: &str, version: u64, value: &str) -> Result<(Vec<u8>, bool), String> {
+    /// own. One kept outside the lock already is written over as it is kept
+    /// only while a row of the record signs in with it (`infra`, the names
+    /// they do; none given: it is taken for one, and [`Keys::vault_lock_strays`]
+    /// locks it later if it is not).
+    pub(super) fn sealed_for_vault(&self, conn: &Connection, name: &str, version: u64, value: &str, infra: Option<&HashSet<String>>) -> Result<(Vec<u8>, bool), String> {
         let locked = match vpk_of(conn)? {
             Some(vpk) if !hub_keeps_in(conn, name, value)? => {
                 let kept: Option<i64> = conn.query_row("SELECT vault_sealed FROM secret WHERE name = ?1", [name], |row| row.get(0)).optional().map_err(|err| format!("keys.db: {err}"))?;
-                (kept != Some(0)).then_some(vpk)
+                let outside = kept == Some(0) && infra.is_none_or(|infra| infra.contains(name));
+                (!outside).then_some(vpk)
             }
             _ => None,
         };
@@ -671,6 +722,7 @@ impl Keys {
         tx.commit().map_err(|err| format!("keys.db: {err}"))?;
         self.unlocks.clear();
         scrub(&conn);
+        refresh_backups_or_say(&conn);
         drop(conn);
         // What runs with one's value (a routine's watcher) stops at once.
         for name in &names {
@@ -748,14 +800,22 @@ impl Keys {
     }
 
     /// Writes the lock rewrapped ([`LockRow::rewrap`]) over the one it was
-    /// made from, and ends every unlock in the same step. Refused when that
-    /// one changed, or went, meanwhile.
-    pub(crate) fn vault_lock_change(&self, was: &LockRow, next: &LockRow) -> Result<i64, String> {
+    /// made from, every item sealed anew where the vault's key is another
+    /// (`vsk`: the one before, which opens them), and ends every unlock in
+    /// the same step. Refused when that one changed, or went, meanwhile.
+    pub(crate) fn vault_lock_change(&self, was: &LockRow, next: &LockRow, vsk: &VaultSecretKey) -> Result<i64, String> {
         let mut conn = self.conn();
         let _ = conn.pragma_update(None, "secure_delete", "ON");
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|err| format!("keys.db: {err}"))?;
         if generation_of(&tx)? != Some(was.lock_gen) {
             return Err(LOCK_CHANGED.into());
+        }
+        if next.vpk != was.vpk {
+            for (name, sealed, version) in sealed_rows(&tx)? {
+                let value = self.opened(&sealed, &name, version, Some(vsk))?;
+                let outer = self.kek.seal(&seal_item(&next.vpk, value.as_bytes(), &name, version)?, &seal::secret_aad(&name, version))?;
+                tx.execute("UPDATE secret SET value = ?1 WHERE name = ?2 AND version = ?3", params![outer, name, version as i64]).map_err(|err| format!("keys.db: {err}"))?;
+            }
         }
         let lock_gen = next.write(&tx)?;
         burn_setup_links(&tx)?;
@@ -765,7 +825,15 @@ impl Keys {
         self.unlocks.clear();
         // The wrap before, which the old password still opens, goes too.
         scrub(&conn);
+        refresh_backups_or_say(&conn);
         Ok(lock_gen)
+    }
+
+    /// Brings `backups/` up to the lock there is, where it was not yet: one
+    /// set or changed whose backups could not be written then, or before this
+    /// hub did so at all. Whether there was anything to do.
+    pub(crate) fn vault_backups_refreshed(&self) -> Result<bool, String> {
+        refresh_backups(&self.conn())
     }
 
     /// Turns the Vault password off: every item back under the master key
@@ -781,20 +849,10 @@ impl Keys {
             (None, _) => return Err(NOT_ON.into()),
             _ => return Err(LOCK_CHANGED.into()),
         }
-        let rows: Vec<(String, Result<Vec<u8>, String>, u64)> = {
-            let mut stmt = tx.prepare("SELECT name, value, version FROM secret WHERE vault_sealed = 1 ORDER BY name").map_err(|err| format!("keys.db: {err}"))?;
-            let rows = stmt
-                .query_map([], |row| {
-                    let name: String = row.get(0)?;
-                    let sealed = sealed_of(row.get_ref(1)?, &format!("secret `{name}`"));
-                    Ok((name, sealed, row.get::<_, i64>(2)? as u64))
-                })
-                .map_err(|err| format!("keys.db: {err}"))?;
-            rows.collect::<Result<_, _>>().map_err(|err| format!("keys.db: {err}"))?
-        };
+        let rows = sealed_rows(&tx)?;
         let mut names = Vec::with_capacity(rows.len());
         for (name, sealed, version) in rows {
-            let value = self.opened(&sealed.map_err(|err| format!("keys.db: {err}"))?, &name, version, Some(vsk))?;
+            let value = self.opened(&sealed, &name, version, Some(vsk))?;
             let outer = self.kek.seal(value.as_bytes(), &seal::secret_aad(&name, version))?;
             tx.execute("UPDATE secret SET value = ?1, vault_sealed = 0 WHERE name = ?2 AND version = ?3", params![outer, name, version as i64]).map_err(|err| format!("keys.db: {err}"))?;
             names.push(name);
@@ -840,6 +898,23 @@ impl Keys {
         self.conn().execute("DELETE FROM meta WHERE name = ?1", [GENERATION]).unwrap();
     }
 
+    /// As a hub from before the backups were brought up to a lock left it.
+    #[cfg(test)]
+    pub(crate) fn forget_vault_backups(&self) {
+        self.conn().execute("DELETE FROM meta WHERE name = ?1", [BACKUPS]).unwrap();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn data_folder(&self) -> std::path::PathBuf {
+        std::path::Path::new(self.conn().path().unwrap()).parent().unwrap().to_path_buf()
+    }
+
+    /// How many wrong passwords in a row are counted.
+    #[cfg(test)]
+    pub(crate) fn vault_tries(&self) -> u32 {
+        self.conn().query_row("SELECT wrong FROM vault_tries WHERE id = 1", [], |row| row.get(0)).optional().unwrap().unwrap_or(0)
+    }
+
     /// The row under `name` as it is kept, sealed. None when none is.
     pub(crate) fn sealed_row(&self, name: &str) -> Result<Option<SealedRow>, String> {
         self.conn()
@@ -860,6 +935,34 @@ impl Keys {
             .map_err(|err| format!("keys.db: {err}"))?;
         self.secret_changed(name);
         Ok(())
+    }
+
+    /// Counts one try of the Vault password (or its recovery key) as wrong
+    /// before it is checked, wherever it was typed: one the hub stops in the
+    /// middle of is counted too, and the count outlives the hub. Answers what
+    /// was counted before it, for [`Keys::vault_tries_are`]; or how long to
+    /// wait, nothing counted. Tries are made one at a time
+    /// ([`crate::vault_unlock`]).
+    pub(crate) fn vault_try(&self, now: Millis) -> Result<Result<Tries, Millis>, String> {
+        let failed = |err: rusqlite::Error| format!("keys.db: {err}");
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(failed)?;
+        let was = tx.query_row("SELECT wrong, until FROM vault_tries WHERE id = 1", [], |row| Ok(Tries { wrong: row.get(0)?, until: row.get(1)? })).optional().map_err(failed)?.unwrap_or_default();
+        let (kept, answer) = match was.wait(now) {
+            // Set by a clock since put back: one wait from now, no longer.
+            Some(left) if left > WAIT_MOST_MS => (Tries { until: now + WAIT_MOST_MS, ..was }, Err(WAIT_MOST_MS)),
+            Some(left) => return Ok(Err(left)),
+            None => (was.wrong_again(now), Ok(was)),
+        };
+        write_tries(&tx, kept)?;
+        tx.commit().map_err(failed)?;
+        Ok(answer)
+    }
+
+    /// Sets the count: none once a password was right, or what it was before
+    /// a try that was never checked.
+    pub(crate) fn vault_tries_are(&self, was: Tries) -> Result<(), String> {
+        write_tries(&self.conn(), was)
     }
 
     /// Counts one try of an unlock link's token before its password is
@@ -885,6 +988,89 @@ impl Keys {
     pub(crate) fn intake_tries(&self, digest: &str) -> u32 {
         self.conn().query_row("SELECT attempts FROM secret_intake_token WHERE digest = ?1", [digest], |row| row.get(0)).optional().ok().flatten().unwrap_or(0)
     }
+}
+
+/// Wrong passwords in a row, and until when the next waits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Tries {
+    pub wrong: u32,
+    pub until: Millis,
+}
+
+impl Tries {
+    /// How long the next try waits, if it does.
+    fn wait(self, now: Millis) -> Option<Millis> {
+        Some(self.until.saturating_sub(now)).filter(|left| *left > 0)
+    }
+
+    /// One more wrong one at `now`: after [`FREE_TRIES`] in a row each next
+    /// one waits, twice as long each time, to [`WAIT_MOST_MS`].
+    fn wrong_again(self, now: Millis) -> Tries {
+        let wrong = self.wrong.saturating_add(1);
+        let until = if wrong >= FREE_TRIES { now + (1_000i64 << (wrong - FREE_TRIES).min(5)).min(WAIT_MOST_MS) } else { self.until };
+        Tries { wrong, until }
+    }
+}
+
+fn write_tries(conn: &Connection, tries: Tries) -> Result<(), String> {
+    conn.execute("INSERT INTO vault_tries (id, wrong, until) VALUES (1, ?1, ?2) ON CONFLICT(id) DO UPDATE SET wrong = excluded.wrong, until = excluded.until", params![tries.wrong, tries.until])
+        .map(|_| ())
+        .map_err(|err| format!("keys.db: {err}"))
+}
+
+/// Every item the Vault password locks, as it is kept: its name, its sealed
+/// value and its version.
+fn sealed_rows(conn: &Connection) -> Result<Vec<(String, Vec<u8>, u64)>, String> {
+    let failed = |err: rusqlite::Error| format!("keys.db: {err}");
+    let mut stmt = conn.prepare("SELECT name, value, version FROM secret WHERE vault_sealed = 1 ORDER BY name").map_err(failed)?;
+    let rows = stmt
+        .query_map([], |row| {
+            let name: String = row.get(0)?;
+            let sealed = sealed_of(row.get_ref(1)?, &format!("secret `{name}`"));
+            Ok((name, sealed, row.get::<_, i64>(2)? as u64))
+        })
+        .map_err(failed)?;
+    rows.map(|row| {
+        let (name, sealed, version) = row.map_err(failed)?;
+        Ok((name, sealed.map_err(|err| format!("keys.db: {err}"))?, version))
+    })
+    .collect()
+}
+
+/// [`refresh_backups`] right after the lock was written: the change stands
+/// whatever becomes of it, and each minute's tick tries it again.
+fn refresh_backups_or_say(conn: &Connection) {
+    if let Err(why) = refresh_backups(conn) {
+        eprintln!("pill-hub: the backups made before the Vault password was set or changed still hold what it replaced; tried again within a minute: {why}");
+    }
+}
+
+/// Leaves nothing in `<data>/backups` that is sealed as it was before the
+/// lock there is ([`pill_watchdog::refresh_key_backups`]), once for each
+/// lock. A snapshot a rollback may put back is given this `keys.db` as it is
+/// now. Whether there was anything to do: none while no password is on.
+fn refresh_backups(conn: &Connection) -> Result<bool, String> {
+    let failed = |err: rusqlite::Error| format!("keys.db: {err}");
+    let Some(lock_gen) = generation_of(conn)? else { return Ok(false) };
+    let done: Option<i64> = conn.query_row("SELECT value FROM meta WHERE name = ?1", [BACKUPS], |row| row.get(0)).optional().map_err(failed)?;
+    if done == Some(lock_gen) {
+        return Ok(false);
+    }
+    let Some(data) = conn.path().map(std::path::Path::new).and_then(std::path::Path::parent) else { return Ok(false) };
+    if data.join("backups").is_dir() {
+        // One whole file, with no log: made private before SQLite writes it,
+        // which it does into an empty one that is there.
+        let fresh = data.join(format!(".keys.db.fresh-{}", super::random_hex(8)?));
+        let copied = super::private_file(&fresh)
+            // Let go first: on Windows it is shared with nobody while open.
+            .map(drop)
+            .and_then(|()| conn.execute("VACUUM INTO ?1", [fresh.to_string_lossy()]).map_err(failed))
+            .and_then(|_| pill_watchdog::refresh_key_backups(data, &fresh).map_err(|err| err.to_string()));
+        let _ = std::fs::remove_file(&fresh);
+        copied?;
+    }
+    conn.execute("INSERT INTO meta (name, value) VALUES (?1, ?2) ON CONFLICT(name) DO UPDATE SET value = excluded.value", params![BACKUPS, lock_gen]).map_err(failed)?;
+    Ok(true)
 }
 
 /// Writes the file anew without its free pages, and empties its journal, so
@@ -1183,18 +1369,151 @@ mod tests {
         let (row, vsk, recovery, _) = lock(&keys, &[]);
         let (next, none) = row.rewrap(&vsk, "another password", false, 20).unwrap();
         assert!(none.is_none());
-        keys.vault_lock_change(&row, &next).unwrap();
+        keys.vault_lock_change(&row, &next, &vsk).unwrap();
         let kept = keys.vault_lock_row().unwrap().unwrap();
         assert_eq!((kept.enabled_at, kept.rotated_at), (10, 20));
         assert!(kept.open(&pw(PASSWORD)).is_err() && kept.open(&pw("another password")).is_ok());
         assert!(kept.open(&rk(recovery.expose())).is_ok(), "not asked to change");
-        assert!(keys.vault_lock_change(&row, &next).is_err(), "changed since it was read");
+        assert!(keys.vault_lock_change(&row, &next, &vsk).is_err(), "changed since it was read");
         let (last, told) = kept.rewrap(&vsk, "a third password", true, 30).unwrap();
-        keys.vault_lock_change(&kept, &last).unwrap();
+        keys.vault_lock_change(&kept, &last, &vsk).unwrap();
         let kept = keys.vault_lock_row().unwrap().unwrap();
         assert!(kept.open(&rk(recovery.expose())).is_err() && kept.open(&rk(told.unwrap().expose())).is_ok());
         assert_eq!(keys.open_vault_secret("A", &kept.open(&pw("a third password")).unwrap()).unwrap().unwrap().0.as_str(), "value-a");
         assert!(row.rewrap(&vsk, "short", false, 40).is_err());
+    }
+
+    /// M-7: with a new recovery key, the vault has a new key of its own: one
+    /// an older copy of the file gives up opens nothing kept now.
+    #[test]
+    fn a_new_recovery_key_is_a_new_key_for_every_item() {
+        let dir = scratch("rekey");
+        let keys = opened(&dir);
+        keys.put_typed_secret("A", "value-a", 1, None, &typed(SecretKind::ApiKey), false).unwrap();
+        keys.put_typed_secret("B", "value-b", 1, None, &typed(SecretKind::ApiKey), false).unwrap();
+        keys.put_secret("GIT_KEY", "git-1", 1).unwrap();
+        let (row, old, ..) = lock(&keys, &["GIT_KEY"]);
+        let (next, told) = row.rewrap(&old, "another password", true, 20).unwrap();
+        assert!(told.is_some() && next.vpk != row.vpk && next.enabled_at == 10 && next.rotated_at == 20);
+        // Not opened by the key it was sealed to: nothing is changed.
+        assert!(keys.vault_lock_change(&row, &next, &VaultSecretKey::random().unwrap()).is_err());
+        assert_eq!(keys.open_vault_secret("A", &old).unwrap().unwrap().0.as_str(), "value-a");
+        keys.vault_lock_change(&row, &next, &old).unwrap();
+        let now = keys.vault_lock_row().unwrap().unwrap().open(&pw("another password")).unwrap();
+        for (name, value) in [("A", "value-a"), ("B", "value-b")] {
+            assert!(keys.open_vault_secret(name, &old).is_err(), "{name}");
+            assert_eq!(keys.open_vault_secret(name, &now).unwrap().unwrap(), (Zeroizing::new(value.to_owned()), 1), "its version stands");
+        }
+        assert_eq!(keys.secret("GIT_KEY").unwrap().0, "git-1");
+        keys.put_typed_secret("C", "value-c", 30, None, &typed(SecretKind::ApiKey), true).unwrap();
+        assert_eq!(keys.open_vault_secret("C", &now).unwrap().unwrap().0.as_str(), "value-c");
+    }
+
+    /// M-7: no backup keeps an item as it was before the password, nor the
+    /// wrap an old password opens; the one a rollback puts back opens as the
+    /// live file does.
+    #[test]
+    fn the_backups_hold_nothing_from_before_the_lock_there_is() {
+        let dir = scratch("backups");
+        let keys = opened(&dir);
+        keys.put_typed_secret("A", &format!("value-a-{}", "x".repeat(200)), 1, None, &typed(SecretKind::ApiKey), false).unwrap();
+        let before = keys.sealed_row("A").unwrap().unwrap().value;
+        let snap = pill_watchdog::snapshot(&dir, "0.2.0").unwrap();
+        let left = dir.join("backups/failed-0.1.0-7");
+        std::fs::create_dir_all(&left).unwrap();
+        for name in ["keys.db", "keys.db-wal"] {
+            let _ = std::fs::copy(snap.join(name), left.join(name));
+        }
+        let holding = |what: &[u8]| {
+            [&snap, &left].iter().flat_map(|dir| std::fs::read_dir(dir).unwrap().flatten()).filter(|file| std::fs::read(file.path()).unwrap().windows(what.len()).any(|w| w == what)).count()
+        };
+        assert!(holding(&before[..48]) >= 2, "the premise");
+        let (row, vsk, ..) = lock(&keys, &[]);
+        assert_eq!(holding(&before[..48]), 0);
+        assert!(holding(&row.pw_wrapped) >= 1, "it holds the lock there is");
+        let (next, _) = row.rewrap(&vsk, "another password", false, 20).unwrap();
+        keys.vault_lock_change(&row, &next, &vsk).unwrap();
+        assert_eq!(holding(&row.pw_wrapped), 0);
+        assert!(!keys.vault_backups_refreshed().unwrap(), "done already");
+        assert!(std::fs::read_dir(&dir).unwrap().flatten().all(|file| !file.file_name().to_string_lossy().contains("fresh")), "no copy left beside it");
+        drop(keys);
+        pill_watchdog::restore(&dir, &snap, "0.2.0").unwrap();
+        let keys = opened(&dir);
+        let kept = keys.vault_lock_row().unwrap().unwrap();
+        assert!(keys.open_vault_secret("A", &kept.open(&pw("another password")).unwrap()).unwrap().unwrap().0.starts_with("value-a-"));
+    }
+
+    /// L-4: what the owner saves over a secret kept outside the lock is
+    /// locked at once, unless something still signs in with it.
+    #[test]
+    fn a_save_over_one_nothing_signs_in_with_any_more_is_locked() {
+        let dir = scratch("saved-over");
+        let keys = opened(&dir);
+        for name in ["GIT_KEY", "OLD_KEY"] {
+            keys.put_secret(name, "one", 1).unwrap();
+        }
+        let (_, vsk, ..) = lock(&keys, &["GIT_KEY", "OLD_KEY"]);
+        let infra = HashSet::from(["GIT_KEY".to_owned()]);
+        for name in ["GIT_KEY", "OLD_KEY", "NEW"] {
+            keys.put_typed_secret_as(name, "two", 5, None, &typed(SecretKind::ApiKey), false, Some(&infra)).unwrap();
+        }
+        assert_eq!(keys.secret("GIT_KEY").unwrap().0, "two", "still read, day and night");
+        for name in ["OLD_KEY", "NEW"] {
+            assert!(keys.vault_sealed(name), "{name}");
+            assert_eq!(keys.open_vault_secret(name, &vsk).unwrap().unwrap().0.as_str(), "two");
+        }
+    }
+
+    /// L-7: what is sealed says no more of a value's length than its size
+    /// class.
+    #[test]
+    fn an_item_is_padded_and_one_from_before_still_opens() {
+        let vsk = VaultSecretKey::random().unwrap();
+        let sealed = |len: usize| seal_item(&vsk.public(), &vec![b'x'; len], "A", 1).unwrap();
+        let lens: Vec<usize> = [0, 1, 8, 64, 252, 253, 1000, 4092, 4093, 9000].iter().map(|len| sealed(*len).len() - VAULT_MAGIC.len() - PK - NONCE - TAG).collect();
+        assert_eq!(lens, [256, 256, 256, 256, 256, 512, 1024, 4096, 8192, 12_288]);
+        for len in [0, 1, 252, 253, 5000] {
+            assert_eq!(open_item(&vsk, &sealed(len), "A", 1).unwrap().len(), len);
+        }
+        for bad in [&[][..], &[0, 0, 0], &[0, 0, 0, 9, 1], &[0, 0, 0, 1, b'x', 1], &[0xff; 8]] {
+            assert!(unpadded(bad).is_none(), "{bad:?}");
+        }
+
+        // One as an earlier hub sealed it, bytes and all.
+        let old = seal_item_v1(&vsk.public(), b"4242", "CARD", 3);
+        assert_eq!(old.len(), 4 + PK + NONCE + 4 + TAG);
+        assert_eq!(open_item(&vsk, &old, "CARD", 3).unwrap().as_slice(), b"4242");
+        assert!(open_item(&vsk, &old, "CARD", 4).is_err());
+        // Neither reads as the other.
+        let mut relabelled = old.clone();
+        relabelled[..4].copy_from_slice(VAULT_MAGIC);
+        assert!(open_item(&vsk, &relabelled, "CARD", 3).is_err());
+        let mut relabelled = seal_item(&vsk.public(), b"4242", "CARD", 3).unwrap();
+        relabelled[..4].copy_from_slice(VAULT_MAGIC_V1);
+        assert!(open_item(&vsk, &relabelled, "CARD", 3).is_err());
+
+        // Kept in a file, it opens, and is padded as the lock changes.
+        let dir = scratch("v1-kept");
+        let keys = opened(&dir);
+        keys.put_typed_secret("CARD", "4242", 1, None, &typed(SecretKind::ApiKey), false).unwrap();
+        let (row, vsk, ..) = lock(&keys, &[]);
+        let inner = seal_item_v1(&row.vpk, b"4242", "CARD", 1);
+        keys.conn().execute("UPDATE secret SET value = ?1", [keys.kek.seal(&inner, &seal::secret_aad("CARD", 1)).unwrap()]).unwrap();
+        assert_eq!(keys.open_vault_secret("CARD", &vsk).unwrap().unwrap().0.as_str(), "4242");
+        let (next, _) = row.rewrap(&vsk, "another password", true, 20).unwrap();
+        keys.vault_lock_change(&row, &next, &vsk).unwrap();
+        assert!(keys.sealed_row("CARD").unwrap().unwrap().value.len() > 256);
+    }
+
+    /// `seal_item` as it was before what it seals was padded.
+    fn seal_item_v1(vpk: &[u8; 32], plain: &[u8], name: &str, version: u64) -> Vec<u8> {
+        let ephemeral = StaticSecret::from([7; 32]);
+        let public = PublicKey::from(&ephemeral).to_bytes();
+        let shared = ephemeral.diffie_hellman(&PublicKey::from(*vpk));
+        let key = item_key(shared.as_bytes(), &public, vpk).unwrap();
+        let aad = format!("pill:secret:v2:vault:{name}:{version}");
+        let sealed = XChaCha20Poly1305::new((&*key).into()).encrypt(XNonce::from_slice(&[9; NONCE]), Payload { msg: plain, aad: aad.as_bytes() }).unwrap();
+        [b"PVE1".as_slice(), &public, &[9; NONCE], &sealed].concat()
     }
 
     /// Each password set or changed is another lock: what one opened does
@@ -1208,13 +1527,13 @@ mod tests {
         let (first, vsk, ..) = lock(&keys, &[]);
         assert_eq!(keys.while_lock_is(first.lock_gen, || 1), Some(1));
         let (next, _) = first.rewrap(&vsk, "another password", false, 20).unwrap();
-        let second = keys.vault_lock_change(&first, &next).unwrap();
+        let second = keys.vault_lock_change(&first, &next, &vsk).unwrap();
         assert!(second > first.lock_gen);
         assert_eq!(keys.while_lock_is(first.lock_gen, || 1), None);
         // The vault's key is the same one: only the generation tells a
         // retired password's work from the present one's.
         assert_eq!(keys.vault_lock_disable(&first, &vsk, 20).unwrap_err(), LOCK_CHANGED);
-        assert_eq!(keys.vault_lock_change(&first, &next).unwrap_err(), LOCK_CHANGED);
+        assert_eq!(keys.vault_lock_change(&first, &next, &vsk).unwrap_err(), LOCK_CHANGED);
         let now = keys.vault_lock_row().unwrap().unwrap();
         keys.vault_lock_disable(&now, &vsk, 20).unwrap();
         assert_eq!(keys.while_lock_is(now.lock_gen, || 1), None, "none is on");
@@ -1240,7 +1559,7 @@ mod tests {
         assert!(!left("setup") && left("form"));
         links();
         let (next, _) = row.rewrap(&vsk, "another password", false, 20).unwrap();
-        keys.vault_lock_change(&row, &next).unwrap();
+        keys.vault_lock_change(&row, &next, &vsk).unwrap();
         assert!(!left("setup") && left("form"));
         links();
         keys.vault_lock_disable(&keys.vault_lock_row().unwrap().unwrap(), &vsk, 20).unwrap();
@@ -1273,10 +1592,11 @@ mod tests {
         assert!(!in_files(PASSWORD.as_bytes()) && !in_files(recovery.expose().as_bytes()) && !in_files(&vsk.0[..]));
         // Nor the wrap an old password opens, once it is changed.
         let (next, _) = row.rewrap(&vsk, "another password", true, 20).unwrap();
-        keys.vault_lock_change(&row, &next).unwrap();
+        keys.vault_lock_change(&row, &next, &vsk).unwrap();
         assert!(!in_files(&row.pw_wrapped) && !in_files(&row.rk_wrapped));
         // Nor, once it is off, the last one.
         let last = keys.vault_lock_row().unwrap().unwrap();
+        let vsk = last.open(&pw("another password")).unwrap();
         keys.vault_lock_disable(&last, &vsk, 20).unwrap();
         assert!(!in_files(&last.pw_wrapped) && !in_files(&last.rk_wrapped));
     }

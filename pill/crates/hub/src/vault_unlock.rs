@@ -39,7 +39,7 @@ use pill_proto::vault::{
 use pill_proto::{Actor, AnswerValue, Applied, Ask, AskId, AskState, Command, Envelope, Member, MemberId, MemberRole, Millis, Output, PartSpec, ProjectId, Rejected, ThreadId, Workspace, WORKSPACE_KEY};
 use zeroize::Zeroizing;
 
-use crate::keys::vault_lock::{is_vault_locked_err, password_ok, vault_locked_err, LockRow, Locked, OpenFailed, Proof, VaultSecretKey, ALREADY_ON, LOCK_CHANGED, NOT_ON, VAULT_LOCKED};
+use crate::keys::vault_lock::{is_vault_locked_err, password_ok, vault_locked_err, LockRow, Locked, OpenFailed, Proof, Tries, VaultSecretKey, ALREADY_ON, LOCK_CHANGED, NOT_ON, VAULT_LOCKED};
 use crate::keys::Keys;
 use crate::record::Record;
 use crate::vault::{gone_upstream, SPEND_CHECKOUT_MS, SPEND_FILLS_MOST};
@@ -49,9 +49,9 @@ use crate::way_in::WayIn;
 /// rather than taking the machine's memory.
 const HASHING_AT_ONCE: usize = 2;
 /// Wrong ones in a row before each next try waits.
-const FREE_TRIES: u32 = 5;
+pub(crate) const FREE_TRIES: u32 = 5;
 /// The longest a try waits after a wrong one.
-const WAIT_MOST_MS: Millis = 30_000;
+pub(crate) const WAIT_MOST_MS: Millis = 30_000;
 /// The most Settings screens open at once.
 const SESSIONS_MOST: usize = 8;
 /// The most unlocks waiting to be used at once.
@@ -199,8 +199,10 @@ struct State {
     given: u64,
 }
 
-/// Where a password came from. Each is counted on its own: wrong ones typed
-/// on a link never hold the owner up in the app.
+/// Where a password came from, as a notice says it. Wrong ones are counted
+/// together wherever they were typed ([`Keys::vault_try`]): a guess gets no
+/// more tries for being spread over the app and its links. One link has few
+/// of them, and the longest they hold the owner up is [`WAIT_MOST_MS`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TypedIn {
     App,
@@ -215,13 +217,6 @@ impl TypedIn {
             TypedIn::Link => "on a link",
         }
     }
-}
-
-/// Wrong passwords in a row, and until when the next waits.
-#[derive(Clone, Copy, Default)]
-struct Tries {
-    wrong: u32,
-    until: Millis,
 }
 
 /// Which lease a use is on.
@@ -259,7 +254,9 @@ type Turns = HashMap<String, Weak<tokio::sync::Mutex<()>>>;
 /// reads `keys.db` while it holds `state`.
 pub(crate) struct Unlocks {
     state: Mutex<State>,
-    tries: Mutex<[Tries; 2]>,
+    /// Held by the one try of a password being checked, from reading how
+    /// many were wrong to counting it.
+    trying: Arc<tokio::sync::Mutex<()>>,
     hashing: Arc<tokio::sync::Semaphore>,
     turns: Mutex<Turns>,
     /// Held while the record is told how the lock stands, so an older word
@@ -271,7 +268,7 @@ pub(crate) struct Unlocks {
 
 impl Default for Unlocks {
     fn default() -> Unlocks {
-        Unlocks { state: Mutex::default(), tries: Mutex::default(), hashing: Arc::new(tokio::sync::Semaphore::new(HASHING_AT_ONCE)), turns: Mutex::default(), noting: tokio::sync::Mutex::default(), clock: OnceLock::new() }
+        Unlocks { state: Mutex::default(), trying: Arc::default(), hashing: Arc::new(tokio::sync::Semaphore::new(HASHING_AT_ONCE)), turns: Mutex::default(), noting: tokio::sync::Mutex::default(), clock: OnceLock::new() }
     }
 }
 
@@ -285,10 +282,6 @@ impl std::fmt::Debug for Unlocks {
 impl Unlocks {
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn tries(&self) -> MutexGuard<'_, [Tries; 2]> {
-        self.tries.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The hub's clock from now on: what every unlock's time is told by.
@@ -468,29 +461,6 @@ impl Unlocks {
         let digest = token.map(|token| crate::keys::digest(token.trim()));
         self.state().sessions.retain(|session| session.member != *member || digest.as_ref().is_some_and(|digest| session.token != *digest));
     }
-
-    // ------------------------------------------------------- guessing
-
-    /// How long the next try waits, if it does. A clock set back never
-    /// makes it longer than the longest wait.
-    fn wait(&self, from: TypedIn, now: Millis) -> Option<Millis> {
-        let left = self.tries()[from as usize].until.saturating_sub(now);
-        (left > 0 && left <= WAIT_MOST_MS).then_some(left)
-    }
-
-    fn tried(&self, from: TypedIn, wrong: bool, now: Millis) {
-        let mut tries = self.tries();
-        let tries = &mut tries[from as usize];
-        if !wrong {
-            *tries = Tries::default();
-            return;
-        }
-        tries.wrong = tries.wrong.saturating_add(1);
-        if tries.wrong >= FREE_TRIES {
-            let doubled = 1_000i64 << (tries.wrong - FREE_TRIES).min(5);
-            tries.until = now + doubled.min(WAIT_MOST_MS);
-        }
-    }
 }
 
 impl State {
@@ -564,10 +534,11 @@ fn proof_of(password: Option<pill_proto::dictation::PastedKey>, recovery: Option
     }
 }
 
-/// `work` run off the runtime in the hashing slot it holds: the slot goes
+/// `work` run off the runtime in the hashing slot it holds (`slot`, with
+/// whatever else is held until it is done): the slot goes
 /// with it and comes back with what it made, so a caller gone meanwhile
 /// frees it only once the work is done, never while it still runs.
-async fn in_slot<T: Send + 'static>(slot: tokio::sync::OwnedSemaphorePermit, work: impl FnOnce() -> T + Send + 'static) -> Result<(T, tokio::sync::OwnedSemaphorePermit), String> {
+async fn in_slot<T: Send + 'static, S: Send + 'static>(slot: S, work: impl FnOnce() -> T + Send + 'static) -> Result<(T, S), String> {
     tokio::task::spawn_blocking(move || (work(), slot)).await.map_err(|err| format!("the vault's lock could not be read: {err}"))
 }
 
@@ -582,29 +553,35 @@ impl Keys {
     /// Opens the vault: its lock as it was read, and its key, held by the
     /// caller for no longer than what it opens. The lock may be another by
     /// the time it is used: whatever is given on it is given through
-    /// [`Keys::while_lock_is`]. A wrong try is counted; after [`FREE_TRIES`]
-    /// in a row each next one waits, longer each time.
-    pub(crate) async fn vault_open(&self, proof: Proof, from: TypedIn, now: Millis) -> Result<Opened, NotOpened> {
-        // Its slot first: tries sent all at once are each held to the wait
+    /// [`Keys::while_lock_is`]. A wrong try is counted, in `keys.db`; after
+    /// [`FREE_TRIES`] in a row each next one waits, longer each time, however
+    /// often the hub is started anew meanwhile.
+    pub(crate) async fn vault_open(&self, proof: Proof, now: Millis) -> Result<Opened, NotOpened> {
+        let broken = |err: String| NotOpened::Other(failed(err));
+        // One at a time: tries sent all at once are each held to the wait
         // the ones before them earned.
-        let slot = self.unlocks.hashing_slot().await.map_err(|err| NotOpened::Other(failed(err)))?;
-        let lock = self.vault_lock_row().map_err(|err| NotOpened::Other(failed(err)))?.ok_or_else(|| NotOpened::Other(Rejected::invalid(NOT_ON)))?;
-        if let Some(ms) = self.unlocks.wait(from, now) {
-            return Err(NotOpened::Wait { ms });
-        }
+        let turn = self.unlocks.trying.clone().lock_owned().await;
+        let slot = self.unlocks.hashing_slot().await.map_err(broken)?;
+        let lock = self.vault_lock_row().map_err(broken)?.ok_or_else(|| NotOpened::Other(Rejected::invalid(NOT_ON)))?;
+        // The time its turn came, not the time it was sent: one that waited
+        // is not measured by a clock from before the wait it is held to.
+        let now = self.unlocks.now().map_or(now, |clock| clock.max(now));
+        // Counted before it is checked: a caller gone, or a hub stopped,
+        // before it is known to be wrong has had its try.
+        let was = self.vault_try(now).map_err(broken)?.map_err(|ms| NotOpened::Wait { ms })?;
         let recovery = matches!(proof, Proof::Recovery(_));
-        // Held on until the try is counted.
-        let (opened, _slot) = in_slot(slot, move || lock.open(&proof).map(|key| Opened { lock, key })).await.map_err(|err| NotOpened::Other(failed(err)))?;
+        // Both held on until the try is settled.
+        let (opened, _held) = in_slot((turn, slot), move || lock.open(&proof).map(|key| Opened { lock, key })).await.map_err(broken)?;
         match opened {
             Ok(opened) => {
-                self.unlocks.tried(from, false, now);
+                self.vault_tries_are(Tries::default()).map_err(broken)?;
                 Ok(opened)
             }
-            Err(OpenFailed::Wrong) => {
-                self.unlocks.tried(from, true, now);
-                Err(NotOpened::Wrong { recovery })
+            Err(OpenFailed::Wrong) => Err(NotOpened::Wrong { recovery }),
+            Err(OpenFailed::Broken(why)) => {
+                self.vault_tries_are(was).map_err(broken)?;
+                Err(broken(why))
             }
-            Err(OpenFailed::Broken(why)) => Err(NotOpened::Other(failed(why))),
         }
     }
 
@@ -915,21 +892,22 @@ impl WayIn {
             Command::VaultPasswordChange(change) => {
                 let next = Zeroizing::new(change.new_password.ok_or_else(|| Rejected::invalid("give the new Vault password"))?.into_inner());
                 password_ok(&next).map_err(Rejected::invalid)?;
-                let Opened { lock, key } = self.keys.vault_open(proof_of(change.current_password, change.recovery_key)?, TypedIn::App, now).await?;
+                let Opened { lock, key } = self.keys.vault_open(proof_of(change.current_password, change.recovery_key)?, now).await?;
                 let rotate = change.rotate_recovery_key;
-                let (was, next, recovery_key) = self
+                let (was, key, next, recovery_key) = self
                     .keys
-                    .on_lock(move || lock.rewrap(&key, &next, rotate, now).map(|(next, told)| (lock, next, told)))
+                    .on_lock(move || lock.rewrap(&key, &next, rotate, now).map(|(next, told)| (lock, key, next, told)))
                     .await
                     .and_then(|made| made)
                     .map_err(failed)?;
-                self.keys.vault_lock_change(&was, &next).map_err(lock_refused)?;
+                self.keys.vault_lock_change(&was, &next, &key).map_err(lock_refused)?;
+                drop(key);
                 self.vault_notices_told().await;
                 eprintln!("pill-hub: the owner changed the Vault password{}", if rotate { " and its recovery key" } else { "" });
                 Output::VaultPasswordChanged { ok: true, recovery_key }
             }
             Command::VaultPasswordDisable(disable) => {
-                let Opened { lock, key } = self.keys.vault_open(proof_of(disable.password, disable.recovery_key)?, TypedIn::App, now).await?;
+                let Opened { lock, key } = self.keys.vault_open(proof_of(disable.password, disable.recovery_key)?, now).await?;
                 let migrated = self.keys.vault_lock_disable(&lock, &key, now).map_err(lock_refused)?;
                 drop(key);
                 self.vault_notices_told().await;
@@ -946,7 +924,7 @@ impl WayIn {
                 Output::VaultPasswordOptions { ok: true, channels_may_unlock: options.channels_may_unlock }
             }
             Command::VaultSettingsUnlock(unlock) => {
-                let Opened { lock, key } = self.keys.vault_open(proof_of(unlock.password, unlock.recovery_key)?, TypedIn::App, now).await?;
+                let Opened { lock, key } = self.keys.vault_open(proof_of(unlock.password, unlock.recovery_key)?, now).await?;
                 self.vault_strays_locked(now).await;
                 let (settings_token, expires_at) = self.keys.settings_opened(member, key, lock.lock_gen, now)?;
                 Output::VaultSettingsUnlocked { ok: true, settings_token, expires_at }
@@ -964,7 +942,7 @@ impl WayIn {
                     self.vault_unlock_denied(envelope.id.to_string(), member, &target, "web").await?;
                     None
                 } else {
-                    let opened = self.keys.vault_open(proof_of(unlock.password, unlock.recovery_key)?, TypedIn::App, now).await?;
+                    let opened = self.keys.vault_open(proof_of(unlock.password, unlock.recovery_key)?, now).await?;
                     Some(self.vault_unlock_given(envelope.id.to_string(), member, &target, opened).await?)
                 };
                 Output::VaultUnlockedForAsk { ok: true, ask: unlock.ask, part: unlock.part, unlocked_until }
@@ -1146,7 +1124,8 @@ impl WayIn {
 
     /// The vault's own upkeep, each minute: what lapsed let go, what an ask
     /// no longer stands for ended, the owner told what he is still owed of
-    /// the password, and the record how the lock stands.
+    /// the password, the record how the lock stands, items nothing signs in
+    /// with any more locked, and the backups brought up to the lock.
     pub(crate) async fn vault_unlock_tick(&self) {
         let now = self.clock.now();
         self.keys.unlocks.purge(now);
@@ -1157,6 +1136,17 @@ impl WayIn {
         }
         self.vault_notices_told().await;
         self.vault_lock_noted().await;
+        if !self.keys.vault_lock_on() {
+            return;
+        }
+        self.vault_strays_locked(now).await;
+        let keys = self.keys.clone();
+        match tokio::task::spawn_blocking(move || keys.vault_backups_refreshed()).await {
+            Ok(Ok(false)) => {}
+            Ok(Ok(true)) => eprintln!("pill-hub: the backups were brought up to the Vault password there is"),
+            Ok(Err(why)) => eprintln!("pill-hub: the backups made before the Vault password was set or changed still hold what it replaced; tried again within a minute: {why}"),
+            Err(why) => eprintln!("pill-hub: the backups were not looked at: {why}"),
+        }
     }
 
     /// Items kept outside the lock for a row that signs in with them no
@@ -1682,7 +1672,7 @@ mod tests {
         keys.vault_lock_enable(&lock, &Default::default(), TypedIn::App).unwrap();
         let open = |password: &str| {
             let proof = Proof::Password(Zeroizing::new(password.to_owned()));
-            keys.vault_open(proof, TypedIn::App, NOW)
+            keys.vault_open(proof, NOW)
         };
         let of = |opened: &Opened| Lease { version, lock_gen: opened.lock.lock_gen, ..lease(1, VaultUnlockAction::Totp) };
         let refused = |why: Rejected| assert_eq!(why, Rejected::conflict(LOCK_CHANGED));
@@ -1692,14 +1682,14 @@ mod tests {
         let early = keys.lease_granted(of(&a), NOW).unwrap();
         let (token, _) = keys.settings_opened(member(1), a.key, a.lock.lock_gen, NOW).unwrap();
         let (next, _) = b.lock.rewrap(&b.key, "another password", false, NOW).unwrap();
-        keys.vault_lock_change(&b.lock, &next).unwrap();
+        keys.vault_lock_change(&b.lock, &next, &b.key).unwrap();
 
         assert_eq!(keys.unlock_used(&early, "ITEM", None, NOW).err(), Some(NotUsed::Gone), "given before it");
         assert!(keys.unlocks.session(&member(1), token.expose(), NOW, true).is_none());
         refused(keys.lease_granted(of(&c), NOW).unwrap_err());
         refused(keys.settings_opened(member(1), c.key, c.lock.lock_gen, NOW).unwrap_err());
         assert_eq!(keys.vault_lock_disable(&d.lock, &d.key, NOW).unwrap_err(), LOCK_CHANGED);
-        assert_eq!(keys.vault_lock_change(&e.lock, &next).unwrap_err(), LOCK_CHANGED);
+        assert_eq!(keys.vault_lock_change(&e.lock, &next, &e.key).unwrap_err(), LOCK_CHANGED);
         assert!(keys.vault_lock_on() && keys.vault_sealed("ITEM"));
 
         // Turned off, and on again under the same password: another lock.
@@ -1889,31 +1879,138 @@ mod tests {
         assert!(until(1, b.expose(), NOW, true).is_none());
     }
 
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("pill-vault-{name}-{}", crate::keys::random_hex(8).unwrap()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn opened_in(dir: &std::path::Path) -> Keys {
+        Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap()
+    }
+
     #[test]
     fn wrong_passwords_wait_longer_each_time_until_one_is_right() {
-        let unlocks = Unlocks::default();
+        let dir = scratch("waits");
+        let keys = opened_in(&dir);
         let mut now = NOW;
         for _ in 0..4 {
-            unlocks.tried(TypedIn::App, true, now);
-            assert_eq!(unlocks.wait(TypedIn::App, now), None);
+            assert!(keys.vault_try(now).unwrap().is_ok());
         }
         for expected in [1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000] {
-            unlocks.tried(TypedIn::App, true, now);
-            assert_eq!(unlocks.wait(TypedIn::App, now), Some(expected));
-            assert_eq!(unlocks.wait(TypedIn::App, now + expected - 1), Some(1));
-            assert_eq!(unlocks.wait(TypedIn::Link, now), None, "a link's tries are counted apart");
+            assert!(keys.vault_try(now).unwrap().is_ok(), "the wait before it is over");
+            assert_eq!(keys.vault_try(now).unwrap(), Err(expected));
+            assert_eq!(keys.vault_try(now + expected - 1).unwrap(), Err(1), "asking again is no try, nor does it wait longer");
             now += expected;
-            assert_eq!(unlocks.wait(TypedIn::App, now), None);
         }
-        unlocks.tried(TypedIn::App, true, now);
-        assert_eq!(unlocks.wait(TypedIn::App, now - 60_000), None, "a clock set back never locks the owner out");
-        for _ in 0..5 {
-            unlocks.tried(TypedIn::Link, true, now);
+        let was = keys.vault_try(now).unwrap().unwrap();
+        // One never checked is as if never made.
+        keys.vault_tries_are(was).unwrap();
+        assert_eq!(keys.vault_try(now).unwrap(), Ok(was));
+        // A clock put back a day holds the owner up for one wait, not a day;
+        // and is no way around it.
+        let back = now - 86_400_000;
+        assert_eq!(keys.vault_try(back).unwrap(), Err(WAIT_MOST_MS));
+        assert_eq!(keys.vault_try(back + 1).unwrap(), Err(WAIT_MOST_MS - 1));
+        assert!(keys.vault_try(back + WAIT_MOST_MS).unwrap().is_ok());
+        keys.vault_tries_are(Tries::default()).unwrap();
+        assert_eq!(keys.vault_try(now).unwrap(), Ok(Tries::default()), "a right one starts it over");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// M-10: the count is one for the app and every link, is kept before a
+    /// password is checked, and outlives the hub.
+    #[tokio::test]
+    async fn wrong_passwords_are_counted_before_they_are_checked_and_across_a_restart() {
+        let dir = scratch("tries");
+        let keys = opened_in(&dir);
+        let (lock, _, recovery) = LockRow::make("a vault password", NOW).unwrap();
+        keys.vault_lock_enable(&lock, &Default::default(), TypedIn::App).unwrap();
+        let password = |text: &str| Proof::Password(Zeroizing::new(text.to_owned()));
+        for _ in 0..3 {
+            assert_eq!(keys.vault_open(password("not the password"), NOW).await.err(), Some(NotOpened::Wrong { recovery: false }));
         }
-        unlocks.tried(TypedIn::App, false, now);
-        assert!(unlocks.wait(TypedIn::Link, now).is_some(), "nor does the app's right one free a link's");
-        unlocks.tried(TypedIn::App, true, now);
-        assert_eq!(unlocks.wait(TypedIn::App, now), None, "a right one starts it over");
+        // A caller gone as soon as its try is under way has had it.
+        assert!(futures_util::FutureExt::now_or_never(keys.vault_open(password("not the password"), NOW)).is_none());
+        assert_eq!(keys.vault_tries(), 4);
+        // It may still be hashing: the next one waits for it.
+        assert_eq!(keys.vault_open(Proof::Recovery(Zeroizing::new("PRK1-nope".into())), NOW).await.err(), Some(NotOpened::Wrong { recovery: true }));
+        assert_eq!(keys.vault_open(password("a vault password"), NOW).await.err(), Some(NotOpened::Wait { ms: 1_000 }), "even the right one");
+        drop(keys);
+        let keys = opened_in(&dir);
+        assert_eq!(keys.vault_open(password("a vault password"), NOW + 1).await.err(), Some(NotOpened::Wait { ms: 999 }), "the hub started anew");
+        assert!(keys.vault_open(Proof::Recovery(Zeroizing::new(recovery.expose().to_owned())), NOW + 1_000).await.is_ok());
+        assert_eq!(keys.vault_tries(), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// M-10: tries sent all at once are checked one at a time, and each is
+    /// held to the wait of the ones before it, by the clock as its turn
+    /// comes, however old the time it was sent with.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn tries_sent_at_once_get_no_more_than_tries_sent_in_turn() {
+        let dir = scratch("burst");
+        let keys = Arc::new(opened_in(&dir));
+        let clock = Arc::new(At(std::sync::atomic::AtomicI64::new(NOW)));
+        keys.unlocks.use_clock(clock.clone());
+        let (lock, ..) = LockRow::make("a vault password", NOW).unwrap();
+        keys.vault_lock_enable(&lock, &Default::default(), TypedIn::App).unwrap();
+        let burst = |sent: Millis| {
+            let tries: Vec<_> = (0..40)
+                .map(|n| {
+                    let keys = keys.clone();
+                    tokio::spawn(async move { keys.vault_open(Proof::Password(Zeroizing::new(format!("guess number {n}"))), sent).await.err() })
+                })
+                .collect();
+            async move {
+                let mut wrong = 0;
+                for tried in tries {
+                    match tried.await.unwrap() {
+                        Some(NotOpened::Wrong { .. }) => wrong += 1,
+                        Some(NotOpened::Wait { .. }) => {}
+                        other => panic!("{other:?}"),
+                    }
+                }
+                wrong
+            }
+        };
+        assert_eq!(burst(NOW).await, FREE_TRIES);
+        // Sent long before the wait was set: the time they carry says the
+        // wait is far off, which was once taken for a clock put back.
+        assert_eq!(burst(NOW - 600_000).await, 0);
+        clock.0.store(NOW + 1_000, Ordering::SeqCst);
+        assert_eq!(burst(NOW - 600_000).await, 1, "one, once the wait is over");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// M-7 and L-4, on each minute's tick: a password set before this hub
+    /// did either has its backups brought up to it, and an item nothing signs
+    /// in with any more is locked with no one opening Settings.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_tick_locks_strays_and_brings_the_backups_up_to_the_lock() {
+        let dir = scratch("tick");
+        let clock = Arc::new(crate::ManualClock::at(NOW));
+        let config = crate::Config::at(&dir);
+        crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock.clone()).await.unwrap();
+        hub.keys.put_secret("GIT_KEY", "git-1", NOW).unwrap();
+        let (lock, ..) = LockRow::make("a vault password", NOW).unwrap();
+        hub.keys.vault_lock_enable(&lock, &["GIT_KEY".to_owned()].into(), TypedIn::App).unwrap();
+        // As a hub from before left them.
+        let snap = hub.keys.data_folder().join("backups/pre-0.1.0");
+        std::fs::create_dir_all(&snap).unwrap();
+        std::fs::write(snap.join("keys.db"), "as it was before the lock").unwrap();
+        std::fs::write(snap.join("snapshot.json"), r#"{"files":["keys.db"],"at":1}"#).unwrap();
+        hub.keys.forget_vault_backups();
+        hub.way.vault_unlock_tick().await;
+        assert!(!hub.keys.vault_sealed("GIT_KEY"), "kept a moment ago: its row may be on its way");
+        assert!(std::fs::read(snap.join("keys.db")).unwrap().starts_with(b"SQLite format 3"));
+        assert!(!hub.keys.vault_backups_refreshed().unwrap(), "once for each lock");
+        clock.set(NOW + STRAY_AFTER_MS + 1);
+        hub.way.vault_unlock_tick().await;
+        assert!(hub.keys.vault_sealed("GIT_KEY"));
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -2486,7 +2486,7 @@ impl Fleet {
                 }
                 let total: u64 = files.iter().map(|(_, len)| len).sum();
                 let backups = data.join("backups");
-                std::fs::create_dir_all(&backups).ok()?;
+                pill_watchdog::make_private_dir(&backups).ok()?;
                 let free = crate::places::free_bytes(&backups);
                 if !warm_space_ok(free, total) {
                     eprintln!(
@@ -2497,7 +2497,7 @@ impl Fleet {
                     return None;
                 }
                 let dir = pill_watchdog::warm_dir(&data, &version);
-                std::fs::create_dir_all(&dir).ok()?;
+                pill_watchdog::make_private_dir(&dir).ok()?;
                 Some((dir, files))
             })
             .await
@@ -3205,37 +3205,11 @@ pub fn os_family(os: &str) -> &'static str {
 }
 
 /// Unpacks a release file beside the running binaries, into a folder of
-/// its own on the same disk, so the watchdog's swap is one rename each.
-/// Answers the folder holding the new binaries.
+/// its own on the same disk, so the watchdog's swap is one rename each
+/// ([`crate::release_unpack`]). Answers the folder holding the new binaries.
 pub async fn stage(tarball: &Path, install: &Path, version: &str) -> Result<PathBuf, String> {
-    let staging = install.join(format!(".staging-{version}"));
-    let _ = tokio::fs::remove_dir_all(&staging).await;
-    tokio::fs::create_dir_all(&staging).await.map_err(|err| format!("{}: {err}", staging.display()))?;
-    let out = tokio::process::Command::new("tar")
-        .arg("-xzf")
-        .arg(tarball)
-        .arg("-C")
-        .arg(&staging)
-        .arg("--no-same-owner")
-        .output()
-        .await
-        .map_err(|err| format!("tar: {err}"))?;
-    if !out.status.success() {
-        return Err(format!("the release file did not unpack: {}", String::from_utf8_lossy(&out.stderr).trim()));
-    }
-    // One folder inside (`pill-v<ver>-<os>-<arch>/`), or the binaries at
-    // the top.
-    let mut inner = staging.clone();
-    if let Ok(mut entries) = std::fs::read_dir(&staging) {
-        let dirs: Vec<PathBuf> = entries.by_ref().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
-        if dirs.len() == 1 && !staging.join("pill-hub").exists() {
-            inner = dirs[0].clone();
-        }
-    }
-    if !inner.join("pill-hub").is_file() {
-        return Err("the release file holds no pill-hub".into());
-    }
-    Ok(inner)
+    let (tarball, staging) = (tarball.to_path_buf(), install.join(format!(".staging-{version}")));
+    tokio::task::spawn_blocking(move || crate::release_unpack::unpack(&tarball, &staging)).await.map_err(|err| format!("the release file did not unpack: {err}"))?
 }
 
 /// The smallest database the hub copies ahead of a swap, in bytes
@@ -3262,13 +3236,15 @@ fn warm_snapshot_min_bytes() -> u64 {
 
 /// The hub's databases worth copying ahead of a swap: each SQLite file at
 /// the top of `data` (`*.db`, never a log, journal or key) of `min_bytes`
-/// or more, with its length.
+/// or more, with its length. Never `keys.db`, whatever its length: a copy of
+/// it made while the Vault password is set or changed would hold what that
+/// leaves in no backup (`Keys::vault_backups_refreshed`).
 pub fn warm_candidates(data: &Path, min_bytes: u64) -> Vec<(PathBuf, u64)> {
     let mut found: Vec<(PathBuf, u64)> = std::fs::read_dir(data)
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|e| e.file_name().to_str().is_some_and(|n| n.ends_with(".db")))
+        .filter(|e| e.file_name().to_str().is_some_and(|n| n.ends_with(".db") && n != pill_watchdog::KEYS_DB))
         .filter_map(|e| {
             let meta = std::fs::symlink_metadata(e.path()).ok()?;
             (meta.file_type().is_file() && meta.len() >= min_bytes).then(|| (e.path(), meta.len()))
@@ -3498,7 +3474,8 @@ fn warm_copy_kept(src: &Path, dst: &Path, done: &std::sync::atomic::AtomicU64) -
     use std::io::Write;
     use std::os::unix::fs::{FileExt, OpenOptionsExt, PermissionsExt};
     let from = open_live_readonly(src)?;
-    let mode = from.metadata()?.permissions().mode() & 0o7777;
+    // Its owner's alone, whatever the live one is.
+    let mode = from.metadata()?.permissions().mode() & 0o600;
     let mut to = std::fs::OpenOptions::new().read(true).write(true).create_new(true).mode(mode).open(dst)?;
     let mut buf = vec![0u8; 1 << 20];
     let mut at = 0u64;
@@ -7372,6 +7349,7 @@ pub(crate) mod tests {
         let data = scratch("warm-candidates");
         std::fs::write(data.join("record.db"), vec![0u8; 3000]).unwrap();
         std::fs::write(data.join("usage.db"), vec![0u8; 10]).unwrap();
+        std::fs::write(data.join("keys.db"), vec![0u8; 5000]).unwrap();
         std::fs::write(data.join("record.db-wal"), vec![0u8; 5000]).unwrap();
         std::fs::write(data.join("hub.key"), vec![0u8; 5000]).unwrap();
         std::os::unix::fs::symlink(data.join("record.db"), data.join("linked.db")).unwrap();

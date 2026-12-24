@@ -477,7 +477,11 @@ impl Socket {
                 };
                 // As one kept in the vault: with a Vault password on, locked
                 // with the rest unless it is the hub's own.
-                match self.keys.put_typed_secret(name, value, self.clock.now(), None, &crate::keys::Typed::default(), false).map(Option::unwrap_or_default) {
+                let infra = match crate::reads::secret_infra_while_locked(&self.record, &self.keys).await {
+                    Ok(infra) => infra,
+                    Err(err) => return no(err),
+                };
+                match self.keys.put_typed_secret_as(name, value, self.clock.now(), None, &crate::keys::Typed::default(), false, infra.as_ref()).map(Option::unwrap_or_default) {
                     Ok(version) => ok(json!({ "name": name, "version": version })),
                     Err(err) => no(err),
                 }

@@ -148,21 +148,26 @@ fn resolve_in(data: &Path, may_make: bool, given: Option<Kek>, native: Option<&d
 /// A key file: 64 hex characters (or the 32 bytes themselves), readable by
 /// its owner only: on Unix no bit for its group or others, on Windows no
 /// entry in its access list that lets another account read or change it.
+///
+/// What is checked is what is read: one open file, whatever is put at its
+/// name meanwhile.
 pub fn read_file(path: &Path) -> Result<Kek, String> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).map_err(|err| format!("{}: {err}", path.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(path).map_err(|err| format!("{}: {err}", path.display()))?.permissions().mode() & 0o777;
+        let mode = file.metadata().map_err(|err| format!("{}: {err}", path.display()))?.permissions().mode() & 0o777;
         if mode & 0o077 != 0 {
             return Err(format!("{}: a master key file must be readable by its owner only (0400 or 0600), not {mode:o}", path.display()));
         }
     }
     #[cfg(windows)]
-    {
-        std::fs::metadata(path).map_err(|err| format!("{}: {err}", path.display()))?;
-        os_store::windows::check_private(path)?;
-    }
-    let bytes = Zeroizing::new(std::fs::read(path).map_err(|err| format!("{}: {err}", path.display()))?);
+    os_store::windows::check_private(path)?;
+    // Room for any key set aside whole, so none is left behind by a buffer
+    // grown out of; one longer is no key.
+    let mut bytes = Zeroizing::new(Vec::with_capacity(4096));
+    file.by_ref().take(4096).read_to_end(&mut bytes).map_err(|err| format!("{}: {err}", path.display()))?;
     if bytes.len() == 32 {
         let mut raw = Zeroizing::new([0u8; 32]);
         raw.copy_from_slice(&bytes);

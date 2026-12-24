@@ -692,6 +692,9 @@ handle. Before reading `master.key` or `PILL_KEY_FILE`, the hub checks two thing
 Inherited entries are allowed when they pass the second check. A refusal names the account at fault
 and the `icacls` command that fixes it.
 
+A `local.key` that others can open is made owner-only before it is used, with a warning, or refused if
+that cannot be done.
+
 **The key in memory and on the wire.** The key is never printed, logged or put on a command line.
 `security` and `secret-tool` receive it on standard input. The Credential Manager receives it in
 memory. Every program the hub starts has `PILL_MASTER_KEY_HEX` and `PILL_KEY_FILE` removed from its
@@ -737,9 +740,13 @@ outside. Turning the password on in the app says how many of your items were lef
 sets it up does not.
 
 **How it is sealed.** Everything uses published primitives, with nothing of our own design:
-- The vault has an X25519 key pair. Each item is sealed to its public key (`PVE1`): a fresh ephemeral
+- The vault has an X25519 key pair. Each item is sealed to its public key (`PVE2`): a fresh ephemeral
   key for each item, HKDF-SHA256 over the shared secret, then XChaCha20-Poly1305 with the item's name
   and version as associated data, so a sealed value copied to another item or version does not open.
+- An item is padded before it is sealed: to 256 bytes, then to the next power of two up to 4 KiB, then
+  to the next multiple of 4 KiB. The file shows that size, not the item's own. Items sealed by an
+  earlier hub (`PVE1`) are not padded; they still open, and are padded when they are next saved. A
+  secret under the master key alone is not padded either.
 - That sealed value is sealed again under the hub's master key (`PAE1`), as every secret is. Opening
   an item takes both the master key and the vault's secret key.
 - The vault's secret key is stored only wrapped, twice: under a key made from your password with
@@ -792,20 +799,30 @@ works once. The recovery key of a password set up on a link is shown on that pag
 unlock links off, so items are unlocked only in the app: links already sent then stop working and no
 longer say what they were for.
 
-**Guessing.** After five wrong passwords in a row each try waits longer, up to 30 seconds, counted
-apart for the app and for links. At most two passwords are hashed at once. These limits hold on the
-running hub only. Someone who has both `keys.db` and the master key can guess offline, as fast as
-Argon2id allows. For items that are not synced from a password manager, the strength of your password
-is what protects you there. Synced items have less protection (see below).
+**Guessing.** After five wrong passwords in a row each try waits longer, up to 30 seconds. The app and
+links share one count, so wrong passwords typed on a link can make you wait in the app too. Passwords
+are checked one at a time, and a try is counted in `keys.db` before it is checked, so neither many
+tries at once nor a restart gives more of them. These limits hold on the running hub only. Someone who
+has both `keys.db` and the master key can guess offline, as fast as Argon2id allows. For items that are
+not synced from a password manager, the strength of your password is what protects you there. Synced
+items have less protection (see below).
 
 **What is cleaned up.** Turning the password on, changing it or turning it off rewrites `keys.db`:
 SQLite's `secure_delete` overwrites the old values, then `VACUUM` and a truncated journal remove what
-was left in free pages. This covers that file alone. Backups, disk snapshots and copies made before,
-and blocks an SSD keeps after a rewrite, still hold what they held: items under the master key alone,
-or a vault key wrapped under your old password. Changing the password does not change the vault's key
-or reseal items, so if you think an old copy and its password leaked, replace the secrets themselves.
-If another program is reading `keys.db` at that moment, the clean-up finishes later, and the hub logs
-it.
+was left in free pages. If another program is reading `keys.db` at that moment, the clean-up finishes
+later, and the hub logs it.
+
+Setting or changing the password also cleans the copies the hub's own updates keep in
+`<data>/backups`. A snapshot an update can be rolled back to gets the present `keys.db` and key files
+in place of its own; every other folder there loses them. What cannot be done then is tried again each
+minute. A hub that locked its vault before it did this does it once, soon after it starts.
+
+Copies made outside that folder (your own backups, disk snapshots, a hub you moved) and blocks an SSD
+keeps after a rewrite still hold what they held: items under the master key alone, or a vault key
+wrapped under your old password. Asking for a new recovery key as you change the password also gives
+the vault a new key and seals every item to it, so an old copy and its password open nothing saved
+since. Changing the password alone keeps the vault's key. Either way, if you think an old copy and its
+password leaked, replace the secrets themselves.
 
 **You are told.** Inbox gets a notice each time the password is set, changed or turned off, saying
 whether that was in the app or on a link, and when. The hub notes it in `keys.db` in the same write as the

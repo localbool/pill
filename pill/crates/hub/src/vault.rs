@@ -1123,9 +1123,10 @@ impl WayIn {
             return Err(Rejected::invalid(format!("`{name}` holds a sign-in: it is never written over here")));
         }
         drop(prior);
+        let infra = crate::reads::secret_infra_while_locked(&self.record, &self.keys).await.map_err(|error| Rejected::Failed { error })?;
         let version = self
             .keys
-            .put_typed_secret(&name, &parsed.value, self.clock.now(), Some(&owner), &parsed.typed, !save.replace)
+            .put_typed_secret_as(&name, &parsed.value, self.clock.now(), Some(&owner), &parsed.typed, !save.replace, infra.as_ref())
             .map_err(|error| Rejected::Failed { error: format!("the secret could not be kept: {error}") })?;
         let Some(version) = version else {
             let owner = self.keys.secret_owner(&name).map(|owner| owner.said());
