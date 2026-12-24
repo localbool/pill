@@ -23,6 +23,7 @@ const [M, U, H] = await loadMany(["thread/composerModel", "attach/userText", "th
 const G = await load("asks/secretGuard");
 const HOLD = await load("thread/composerHold");
 const C = await load("search/commands");
+const I = await load("thread/slash/vaultItems");
 
 const round = (v) => M.makeCodec().parse(M.serialize(v).text);
 
@@ -189,6 +190,15 @@ test("the composer something was opened over: the one with the focus, while it t
   a.off();
 });
 
+test("the picker offers what an agent can ask for: never an entry gone from its password manager", () => {
+  const e = (name, over = {}) => ({ name, kind: "password", label: null, meta: null, policy: null, ...over });
+  assert.deepEqual(I.attachable([e("A"), e("GONE", { upstream_deleted: true, sync_state: "tombstoned" }), e("B", { sync_state: "conflict" })]).map((x) => x.name), ["A", "B"]);
+  assert.deepEqual(I.attachable(null), []);
+  // The hub's answer read as the app reads it: a tombstoned one is told as gone, whichever way it says so.
+  assert.match(read("settings/vaultParts.tsx"), /o\.upstream_deleted === true \|\| o\.sync_state === "tombstoned" \? \{ upstream_deleted: true \}/);
+  assert.match(read("thread/slash/VaultPicker.tsx"), /attachable\(vaultEntries\(\)\)/);
+});
+
 test("Add item to vault: offered where the hub offers it, found by what is kept there, one effect", () => {
   C.resetPaletteRegistry();
   const ctx = (over) => ({ project: null, screen: "needs", thread: null, theme: "dark", shown: "dark", asks: { count: 0, first: null }, deliverable: { beside: false, screen: false }, idle: [], apple: true, newShortcutWorks: true, ...over });
@@ -313,6 +323,7 @@ test("in the app: /vault attaches an entry, its Add row and the palette's save o
     await app.run(fill('.vt-add input[id*="password"], .vt-add [data-covered]', VALUES[2]));
     await app.run(`[...document.querySelectorAll('.vt-add .u-sheet-f button')].pop().click()`);
     await until(`!${sheet} && ${chips}.includes('Staging db') && ${inWords}`, "saved and attached");
+    await until(`document.body.textContent.includes('Staging db saved to vault')`, "said by its name");
     assert.equal(await app.run(value), "Deploy with [[pill:vault:TRAVEL_CARD:Travel card]] and [[pill:vault:STAGING_DB:Staging db]] ");
 
     step("⌘K from the words: another kind picked empties the last one's fields; saved, attached at the caret");
@@ -324,6 +335,14 @@ test("in the app: /vault attaches an entry, its Add row and the palette's save o
     await until(`!!${sheet} && !document.querySelector('.srw .pcm') && document.activeElement?.id === 'vt-label'`, "the sheet over the thread");
     assert.match(await app.run(`${sheet}.textContent`), /Attaches to composer/);
     await insert(app, "Stripe");
+    // The switcher stays where it is whatever kind is picked, so it never moves from under the pointer.
+    const tops = [];
+    for (const kind of ["Card", "API key", "One-time code", "Password"]) {
+      await app.run(`[...document.querySelectorAll('.vt-kinds [role=radio]')].find((r) => r.textContent === ${J(kind)}).click()`);
+      await settle();
+      tops.push(Math.round(await app.run(`document.querySelector('.vt-kinds').getBoundingClientRect().top`)));
+    }
+    assert.equal(new Set(tops).size, 1, `the kind switcher moved: ${tops}`);
     await app.run(fill('.vt-add [data-covered]', "typed-as-a-password"));
     await app.run(`[...document.querySelectorAll('.vt-kinds [role=radio]')].find((r) => r.textContent === 'API key').click()`);
     await until(`/API key/.test(${sheet}.querySelector('.vt-add-f').textContent) && !${sheet}.textContent.includes('Username')`, "the API key's field");
@@ -338,6 +357,35 @@ test("in the app: /vault attaches an entry, its Add row and the palette's save o
     await insert(app, "now ");
     const draft = `${attached}now `;
     assert.equal(await app.run(value), draft, "typing goes on after the chip");
+
+    step("nothing found: Add opens named by what was looked for; ⌘K over the sheet leaves it, and where it attaches, as they were");
+    await insert(app, "/vault");
+    await until(`!!document.querySelector('.slp [role=option]:not([hidden])')`, "the / list");
+    await key(app, "Enter");
+    await until(`document.activeElement?.matches('.vpk input')`, "the picker");
+    await insert(app, "heroku");
+    await until(`${lit} === 'Add item to vault' && ${rows}.length === 1`, "Add alone");
+    await key(app, "Enter");
+    await until(`!!${sheet} && document.querySelector('#vt-label')?.value === 'heroku' && document.activeElement?.id === 'vt-label'`, "the sheet, named");
+    // Taken whole, as any filled field a sheet opens on: typing writes over it, Tab keeps it.
+    await until(`(() => { const i = document.querySelector('#vt-label'); return i.selectionStart === 0 && i.selectionEnd === i.value.length; })()`, "its name selected");
+    await insert(app, "Heroku staging");
+    await until(`document.querySelector('#vt-label').value === 'Heroku staging'`, "another typed over it");
+    await key(app, "k", 2);
+    await until(`document.activeElement?.matches('.srw .pcm input')`, "the palette over the sheet");
+    await insert(app, "vault");
+    await until(`document.querySelector('.srw .rr[aria-selected=true] .rn')?.textContent === 'Add item to vault'`, "the command");
+    await key(app, "Enter");
+    await until(`!document.querySelector('.srw .pcm') && !!${sheet}`, "back to the sheet");
+    assert.match(await app.run(`${sheet}.textContent`), /Attaches to composer/, "still the composer's");
+    assert.equal(await app.run(`document.querySelector('#vt-label').value`), "Heroku staging", "what was typed stays");
+    await app.run(`[...document.querySelectorAll('.vt-add .u-sheet-f button')][0].click()`);
+    await until(`!${sheet} && ${inWords}`, "closed, the words focused");
+    await settle();
+    // The space before a `/query` goes with it.
+    assert.equal(await app.run(value), draft.trimEnd());
+    await insert(app, " ");
+    assert.equal(await app.run(value), draft);
 
     step("the head's Search pressed from the words counts as from them, though the press took the focus");
     const at0 = await app.run(`(() => { const r = [...document.querySelectorAll('button[aria-label="Search"][aria-haspopup="dialog"]')].find((b) => b.getClientRects().length).getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
@@ -395,6 +443,7 @@ test("in the app: /vault attaches an entry, its Add row and the palette's save o
     await until(`document.querySelectorAll('.msgs .ech[data-vault]').length === 3`, "the chips in the message", 15_000);
     assert.ok(!(await app.run(`document.querySelector('.msgs').textContent`)).includes("pill-vault://"));
     await until(`location.hash.includes('thr_')`, "the thread");
+    const thread = await app.run(`location.hash`);
     await app.run(`document.querySelector('.msgs .ech[data-vault="STAGING_DB"]').click()`);
     await until(`/settings\\/vault\\/STAGING_DB/.test(location.hash)`, "its page");
 
@@ -412,6 +461,24 @@ test("in the app: /vault attaches an entry, its Add row and the palette's save o
     await app.run(`[...document.querySelectorAll('.vt-add .u-sheet-f button')].pop().click()`);
     await until(`!${sheet} && document.body.textContent.includes('Solo saved to vault')`, "saved, said");
     assert.equal(await app.run(`location.hash`), at, "the screen stays");
+
+    step("under a finger a tap opens the chip it lands on, though each chip's reach runs over the line above and below");
+    await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+    await app.run(`(location.hash = ${J(thread)}, true)`);
+    await until(`document.querySelectorAll('.msgs .utx .ech[data-vault]').length === 3 && matchMedia('(pointer: coarse)').matches`, "the message again", 15_000);
+    // Narrow, so its chips stand one over the other; a toast still up is out of the way of the points looked at.
+    await app.run(`(document.querySelector('.u-toasts')?.style.setProperty('display', 'none'), document.querySelector('.msgs .utx:has(.ech[data-vault])').style.width = '150px', true)`);
+    await settle();
+    const taps = await app.run(`(() => {
+      const all = [...document.querySelectorAll('.msgs .utx .ech[data-vault]')];
+      all[1].scrollIntoView({ block: 'center' });
+      const box = all.map((c) => c.getBoundingClientRect());
+      const stacked = box.some((a, i) => box.some((b, j) => j !== i && b.top > a.top && b.top - a.bottom < 13 && Math.min(a.right, b.right) - Math.max(a.left, b.left) > 20));
+      const wrong = [];
+      all.forEach((c, i) => { for (const y of [box[i].top + 2, (box[i].top + box[i].bottom) / 2, box[i].bottom - 2]) for (const x of [box[i].left + 12, (box[i].left + box[i].right) / 2, box[i].right - 12]) { const at = document.elementFromPoint(x, y)?.closest('.ech'); if (at !== c) wrong.push([c.textContent, at?.textContent ?? null]); } });
+      return { stacked, wrong };
+    })()`);
+    assert.deepEqual(taps, { stacked: true, wrong: [] });
 
     step("the page threw nothing on the way");
     assert.deepEqual(app.said.filter((s) => /is not a function|REACTIVITY_HALTED/.test(s.text)).map((s) => s.text.slice(0, 300)), []);

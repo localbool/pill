@@ -18,13 +18,13 @@ import { cardsIn, namesCard } from "../md/split";
 import { ThreadCard } from "../chat/ThreadCard";
 import { cardsOnHub } from "../chat/cardsData";
 import { ChipLead, EntityChip, FileChip } from "./EntityChip";
+import { VaultChip } from "./VaultChip";
 import { entityOf, openEntity, remoteOf, resolveIds, rowLeft } from "./entities";
 import { chipState } from "./entityMeta";
 import { piecesOf as tagPieces } from "../thread/mentions";
 import { Words } from "../md/Words";
 import { openKeptFile, openThreadFile } from "../files/threadFile";
 import { nameOf } from "../files/fileLinks";
-import { KIND_ICON, useVaultKind } from "../settings/vaultParts";
 import { fileIcon, fileKind } from "./fileIcon";
 import { keptFileAddress, nodeFileAddress, stagesForDrag } from "../deliverables/hubBridge";
 import { desktopFilesAvailable, isLocalAbsolutePath, localNodeOr, mintedStage, useNativeFileDrag } from "../files/desktopNative";
@@ -311,28 +311,6 @@ function SentFileRefChip(props: { p: Extract<Piece, { t: "file" }>; thread?: str
   );
 }
 
-/** An entry of the vault named in the words, as a chip in place: what it is called, its kind's mark; a press opens its page. */
-function SentVaultChip(props: { p: Extract<Piece, { t: "vault" }> }): JSX.Element {
-  const kind = useVaultKind(() => props.p.name);
-  return (
-    <button
-      type="button"
-      class="ech"
-      data-vault={props.p.name}
-      title={props.p.name === props.p.label ? undefined : props.p.name}
-      aria-label={`${props.p.label}, vault item`}
-      onClick={(e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        asJump(() => go(settingsAt("vault", props.p.name)));
-      }}
-    >
-      <Ic i={KIND_ICON[kind() ?? "generic"]} class="ic s" />
-      <span class="echt">{props.p.label}</span>
-    </button>
-  );
-}
-
 /** One piece of a message's words, drawn. */
 function SentPiece(props: { p: Piece; mentions?: Row[]; thread?: string; messageable: boolean; tag: (m: Row) => JSX.Element }): JSX.Element {
   return (
@@ -358,7 +336,7 @@ function SentPiece(props: { p: Piece; mentions?: Row[]; thread?: string; message
       <Match when={props.p.t === "file" && (props.p as Extract<Piece, { t: "file" }>)}>
         {(p) => <SentFileRefChip p={p()} thread={props.thread} messageable={props.messageable} />}
       </Match>
-      <Match when={props.p.t === "vault" && (props.p as Extract<Piece, { t: "vault" }>)}>{(p) => <SentVaultChip p={p()} />}</Match>
+      <Match when={props.p.t === "vault" && (props.p as Extract<Piece, { t: "vault" }>)}>{(p) => <VaultChip name={p().name} label={p().label} />}</Match>
     </Switch>
   );
 }

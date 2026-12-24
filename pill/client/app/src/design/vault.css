@@ -1409,6 +1409,28 @@ html[data-u-at="phone"] .vt-kinds.u-seg > button {
   flex: 1 1 auto;
   padding: 0 4px;
 }
+/* The one taken, quieter than Settings' own: beside Save it must not read as a second button, nor as one turned off. */
+.vt-kinds.u-seg > button[aria-checked="true"] {
+  background: color-mix(in srgb, var(--u-text) 14%, var(--u-step));
+}
+/* Room for three rows whatever the kind asks for: the switcher stays under the pointer that picks another. */
+.vt-kinds ~ .vf-fields {
+  align-content: start;
+  min-height: 222px;
+}
+@media (pointer: coarse) {
+  .vt-kinds ~ .vf-fields {
+    min-height: 234px;
+  }
+}
+html[data-u-at="phone"] .vt-kinds ~ .vf-fields {
+  min-height: 234px;
+}
+/* A note by the title, not a press: no fill of its own. */
+.vt-att.u-chip {
+  padding: 0;
+  background: none;
+}
 .vt-docs.u-btn {
   text-decoration: none;
 }

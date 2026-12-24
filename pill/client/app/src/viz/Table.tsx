@@ -13,6 +13,7 @@ import { cellItems, cellSortText, cellText, sortRows, readTable } from "./rows";
 import type { TableSpec } from "./rows";
 import { Words, cellKind, focusScroller } from "../md/Words";
 import { EntityChip, FileChip } from "../attach/EntityChip";
+import { VaultChip } from "../attach/VaultChip";
 import { chipEntity, entityOf, resolveIds, titleNow } from "../attach/entities";
 import { namesEntity, piecesOf, readPieces } from "../attach/userText";
 import type { Piece } from "../attach/userText";
@@ -204,7 +205,8 @@ function CellWords(props: { text: string }): JSX.Element {
   );
 }
 
-/** Pieces drawn: an entity as its live chip (its words as written while it does not resolve), a file by its name. */
+/** Pieces drawn: an entity as its live chip (its words as written while it does not resolve), a file by its name, a vault
+ *  entry as its chip. */
 function Pieces(props: { pieces: Piece[] }): JSX.Element {
   return (
     <For each={props.pieces}>
@@ -219,6 +221,7 @@ function Pieces(props: { pieces: Piece[] }): JSX.Element {
             {(x) => <EntityChip kind={x().kind} id={x().id} fallback={x().code ? <code>{x().id}</code> : <span>{x().id}</span>} />}
           </Match>
           <Match when={(p.t === "att" || p.t === "file") && (p as Extract<Piece, { t: "att" | "file" }>)}>{(x) => <FileChip name={x().name} />}</Match>
+          <Match when={p.t === "vault" && (p as Extract<Piece, { t: "vault" }>)}>{(x) => <VaultChip name={x().name} label={x().label} />}</Match>
         </Switch>
       )}
     </For>

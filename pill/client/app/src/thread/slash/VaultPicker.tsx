@@ -14,8 +14,10 @@ import { KIND_NAMES, VAULT_PAGE, byTitle, cardMetaOf, entryTitle, filterEntries,
 import type { SecretKind, VaultEntry } from "@pill/sync";
 import { Ic } from "../../ui";
 import { Btn, Spin } from "../../kit/Button";
+import { looksSecret } from "../../asks/secretGuard";
 import { EntryMark } from "../../settings/vaultMarks";
 import { refreshVault, useLineAway, useVaultOwner, vaultEntries, vaultFault } from "../../settings/vaultParts";
+import { attachable } from "./vaultItems";
 
 /** What the picker gives back: an entry by what names it. */
 export interface PickedEntry {
@@ -29,7 +31,8 @@ export interface VaultPickerProps {
   /** The composer's box, which it stands on. */
   anchor: () => HTMLElement | undefined;
   onPick: (e: PickedEntry) => void;
-  onAdd: () => void;
+  /** Add an entry. `called`: what was looked for and not found, to name it by; empty otherwise. */
+  onAdd: (called: string) => void;
   /** Let go of with nothing picked. `back`: by Escape, so the words take the focus; a press elsewhere keeps its own. */
   onClose: (back: boolean) => void;
 }
@@ -54,7 +57,7 @@ function Picker(props: VaultPickerProps): JSX.Element {
   let box: HTMLElement | undefined;
   // What was read before shows at once; what the vault holds now takes its place.
   void refreshVault(true);
-  const all = createMemo(() => [...(vaultEntries() ?? [])].sort(byTitle));
+  const all = createMemo(() => attachable(vaultEntries()).sort(byTitle));
   const index = createMemo(() => searchIndex(all()));
   const found = createMemo(() => filterEntries(index(), query(), "all"));
   const loaded = () => vaultEntries() !== null;
@@ -63,7 +66,11 @@ function Picker(props: VaultPickerProps): JSX.Element {
   /** In the rows' place, when there are none: why. */
   const state = (): "rows" | "none" | "fault" | "away" | "reading" => (loaded() ? (found().length ? "rows" : "none") : vaultFault() ? "fault" : away() ? "away" : "reading");
   const pick = (value: string) => {
-    if (value === ADD) return props.onAdd();
+    if (value === ADD) {
+      // Never a value pasted in the wrong field: a name is kept, and shown, as it is.
+      const sought = state() === "none" ? query().trim() : "";
+      return props.onAdd(looksSecret(sought) ? "" : sought);
+    }
     const e = all().find((x) => x.name === value);
     if (e) props.onPick({ name: e.name, label: entryTitle(e), kind: e.kind });
   };
@@ -136,7 +143,9 @@ function Picker(props: VaultPickerProps): JSX.Element {
           onAction={(v: string) => pick(v)}
         >
           <div class="vpk-f">
-            <Ic i="i-search" class="ic s" />
+            <span class="vpk-m">
+              <Ic i="i-search" class="ic s" />
+            </span>
             <CommandInput aria-label="Search vault" placeholder="Search vault" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go" />
             <Show when={found().length > VAULT_PAGE}>
               <span class="vpk-n num">{`${VAULT_PAGE} of ${found().length}`}</span>

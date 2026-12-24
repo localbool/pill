@@ -1,10 +1,12 @@
 // Pictures of the vault among the words (Wave N10 follow-up) for looking at by eye (the 4-layer UI gate's layer 3), on
-// the real app against a real hub: ⌘K finding "Add item to vault", the Add sheet with its kinds (attaching to the
-// composer it was opened from, and not), the `/` list, the `/vault` picker (empty, whole, narrowed, no match), the
-// composer holding vault chips and a sent message drawing them, on a desktop (1440 by 900), an iPad upright (834 by
-// 1194, a finger) and a phone (390 by 844, a finger), in Dark and in Light. Each picture is checked as it is shot:
-// nothing runs past the screen, under a finger every control of these surfaces is a 44px target, every control is a
-// pill with no line round it, and no value kept in the vault is on the screen.
+// the real app against a real hub: ⌘K finding "Add item to vault", the Add sheet with each of its kinds (attaching to
+// the composer it was opened from, and not), the `/` list, the `/vault` picker (empty, whole, narrowed, no match, being
+// read, the hub away, the vault refused: the last three staged in the page, `unread`), the composer holding vault chips
+// and a sent message drawing them, on a desktop (1440 by 900), an iPad upright (834 by 1194, a finger) and a phone (390
+// by 844, a finger), in Dark and in Light. Each picture is checked as it is shot: nothing runs past the screen, under a
+// finger every control of these surfaces is a 44px target and a sent chip takes its own taps, every control is a pill
+// with no line round it, words that belong on one line or column are on it, and no value kept in the vault is on the
+// screen.
 //
 //   CHROME=… node test/vault-quick-add-shots.mjs <folder>
 //
@@ -30,7 +32,7 @@ const DEVICES = [
 const MODES = ["dark", "light"];
 /** Shot before anything is kept, then after. */
 const EMPTY = ["picker-empty"];
-const STATES = ["palette", "add-attach", "add-card", "slash", "picker", "picker-found", "picker-none", "chips", "sent"];
+const STATES = ["palette", "add-attach", "add-card", "add-api", "add-totp", "slash", "picker", "picker-found", "picker-none", "picker-reading", "picker-away", "picker-fault", "chips", "sent"];
 
 const VALUES = ["hunter2-github", "5555555555554444", "4242424242424242", "sk-stripe-value", "npm-token-value", "JBSWY3DPEHPK3PXP", "pg-value"];
 const KEPT = [
@@ -51,7 +53,13 @@ const CHECK = `(() => {
   const box = (sel) => { const e = all(sel)[0]; if (!e) return null; const r = e.getBoundingClientRect(); return { left: Math.round(r.left), right: Math.round(r.right), top: Math.round(r.top), bottom: Math.round(r.bottom) }; };
   const controls = all('.vpk [role=option], .vpk .vpk-f, .vt-add button, .vt-add .vf-in');
   const chips = all('.rte .ich[data-type="vault"], .ech[data-vault]');
-  const pills = [...all('.vpk [role=option], .vpk .vpk-f, .vt-add .u-btn, .vt-kinds, .vt-kinds > button, .vt-att'), ...chips];
+  const sent = all('.utx .ech[data-vault]');
+  // Where words stand on their line (a chip that starts a line has what is before it on the last one: the nearer of two): a mark of no size put on it, and taken off.
+  const line = (put) => { const m = document.createElement('span'); m.style.cssText = 'display:inline-block;width:0;height:0'; put(m); const y = m.getBoundingClientRect().bottom; m.remove(); return y; };
+  const metaTops = all('.vpk .vpk-t').map((t) => Math.round((t.querySelector('.vpk-k > span').getBoundingClientRect().top - t.getBoundingClientRect().top) * 2) / 2);
+  const find = all('.vpk .vpk-f input')[0], name = all('.vpk .vpk-r .pkn')[0], list = all('.vpk .vpk-s')[0];
+  const cutRow = list && list.scrollHeight > list.clientHeight + 1 ? all('.vpk .vpk-s .vpk-r').map((r) => list.getBoundingClientRect().bottom - r.getBoundingClientRect().top).filter((h) => h > 0 && h < 48)[0] ?? 0 : null;
+  const pills = [...all('.vpk [role=option], .vt-add .u-btn, .vt-kinds, .vt-kinds > button'), ...chips];
   return {
     overflow: document.documentElement.scrollWidth - innerWidth,
     coarse: matchMedia('(pointer: coarse)').matches,
@@ -63,6 +71,11 @@ const CHECK = `(() => {
     cut: all('.vt-kinds > button, .vt-att, .vpk-k > span').filter((b) => b.scrollWidth > b.clientWidth + 1 && getComputedStyle(b).display !== 'inline').map(named),
     segOver: (() => { const s = all('.vt-kinds')[0]; return s ? s.scrollWidth - s.clientWidth : 0; })(),
     chips: chips.map((c) => c.textContent),
+    metaUneven: new Set(metaTops).size > 1 ? metaTops : null,
+    findOff: find && name ? Math.round((find.getBoundingClientRect().left - name.getBoundingClientRect().left) * 2) / 2 : 0,
+    peek: cutRow,
+    sentOff: sent.map((c) => { const at = line((m) => c.querySelector('.echt').append(m)); return Math.round(Math.min(Math.abs(at - line((m) => c.before(m))), Math.abs(at - line((m) => c.after(m)))) * 2) / 2; }).filter((d) => d > 0.5),
+    sentCovered: matchMedia('(pointer: coarse)').matches ? sent.filter((c) => { const r = c.getBoundingClientRect(); return [r.top + 2, r.bottom - 2].some((y) => [r.left + 12, (r.left + r.right) / 2, r.right - 12].some((x) => document.elementFromPoint(x, y)?.closest('.ech') !== c)); }).map(named) : [],
     raw: document.body.innerText.includes('[[pill:') || document.body.innerText.includes('pill-vault://'),
     left: document.querySelectorAll('.vpk').length - all('.vpk').length,
     rows: all('.vpk .vpk-r .pkn').map((r) => r.textContent),
@@ -129,7 +142,38 @@ try {
     await app.until(`[...document.querySelectorAll('.srw .rr.pa .rn')].some((r) => r.textContent === 'Add item to vault')`, 8_000);
   };
   let sends = 0;
+  // Another kind in the sheet opened from no composer; the switcher standing still through every one of them.
+  const kind = async (n, says, called) => {
+    await open();
+    await palette(false);
+    await press("Enter", 13);
+    await app.until(`!!document.querySelector('.vt-add') && document.activeElement?.id === 'vt-label'`, 8_000);
+    await fill("#vt-label", called);
+    const tops = [];
+    for (const i of [0, 1, 2, 3, n]) {
+      await app.run(`([...document.querySelectorAll('.vt-kinds [role=radio]')][${i}].click(), true)`);
+      await sleep(250);
+      tops.push(Math.round(await app.run(`document.querySelector('.vt-kinds').getBoundingClientRect().top`)));
+    }
+    await app.until(`${says}.test(document.querySelector('.vt-add').textContent)`, 5_000);
+    if (new Set(tops).size > 1) throw new Error(`the kind switcher moved: ${tops}`);
+  };
+  // The vault not read: staged in the page, as no hub of the demo's holds an answer back, refuses one or drops its line
+  // on request. What the picker draws is its own. A page read again is as it was.
+  const unread = async (how, says) => {
+    await open();
+    await app.run(`(() => { const p = __pill.the(), read = p.read.bind(p); p.read = (n, ...a) => (n !== "secrets.list" ? read(n, ...a) : ${how === "fault" ? `Promise.reject(new Error("refused"))` : `new Promise(() => {})`}); return true; })()`);
+    if (how === "away")
+      await app.run(`(() => { const p = __pill.the(), told = [...p.statusListeners]; const off = (s) => ({ ...s, line: "offline" }); p.statusListeners.clear(); for (const f of told) p.statusListeners.add((s) => f(off(s))); for (const f of told) f(off(p.status)); return true; })()`);
+    await picker(1);
+    await app.until(`!!document.querySelector('.vpk-x[data-vault=${how}]') && ${says}.test(document.querySelector('.vpk-x').textContent + (document.querySelector('.vpk-x [aria-label]')?.getAttribute('aria-label') ?? ''))`, 8_000);
+  };
   const SHOW = {
+    "add-api": () => kind(2, "/API key/", "Stripe API key"),
+    "add-totp": () => kind(3, "/One-time code/", "AWS root"),
+    "picker-reading": () => unread("reading", "/./"),
+    "picker-away": () => unread("away", "/Hub offline/"),
+    "picker-fault": () => unread("fault", "/Vault unavailable/"),
     "picker-empty": async () => (await open(), await picker(1)),
     palette: async () => (await open(), await palette(true)),
     "add-attach": async () => {
@@ -193,13 +237,18 @@ try {
     if (c.square.length) problems.push(`not pills: ${J(c.square)}`);
     if (c.lined.length) problems.push(`drawn with a line: ${J(c.lined)}`);
     if (c.cut.length || c.segOver > 0) problems.push(`words cut: ${J(c.cut)} ${c.segOver}`);
+    if (c.metaUneven) problems.push(`the rows' second lines uneven: ${J(c.metaUneven)}`);
+    if (c.findOff) problems.push(`the field's words ${c.findOff}px off the rows'`);
+    if (state === "picker" && !(c.peek >= 14 && c.peek <= 40)) problems.push(`no peek of the next row: ${c.peek}`);
+    if (c.sentOff.length) problems.push(`a sent chip's words off the line: ${J(c.sentOff)}`);
+    if (c.sentCovered.length) problems.push(`a sent chip under another's reach: ${J(c.sentCovered)}`);
     if (c.raw) problems.push("a raw token or link on the screen");
     for (const v of VALUES) if (text.includes(v)) problems.push(`a value on the screen: ${v.slice(0, 4)}…`);
     for (const b of ["picker", "sheet", "save", "add"]) if (c[b] && (c[b].left < 0 || c[b].right > device.width || c[b].top < 0 || c[b].bottom > device.height)) problems.push(`${b} off the screen: ${J(c[b])}`);
     if (c.picker && (!c.add || c.add.bottom > c.picker.bottom)) problems.push("Add out of the picker's reach");
     if (c.left || (c.sheet && c.picker)) problems.push("a closed picker left on the page");
     if (state === "add-attach" && !c.attaches) problems.push("does not say it attaches");
-    if (state === "add-card" && c.attaches) problems.push("says it attaches, opened from no composer");
+    if (["add-card", "add-api", "add-totp"].includes(state) && c.attaches) problems.push("says it attaches, opened from no composer");
     if (state === "slash" && !c.slash.includes("Attach from vault")) problems.push(`no Attach from vault: ${J(c.slash)}`);
     if (state === "palette" && !c.command.includes("Add item to vault")) problems.push("no command");
     if ((state === "chips" || state === "sent") && c.chips.length < 4) problems.push(`chips: ${J(c.chips)}`);

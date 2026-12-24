@@ -87,6 +87,15 @@ test("a table block's cells draw live entity chips: state, ring, lists, unknown 
     assert.ok(!RAW_ID.test(await app.run(`document.querySelector('#tmany').textContent`)), "no raw id where a chip stands");
     await app.run(`(window.__tmany(), document.querySelector('#tmany').remove(), true)`);
 
+    step("a cell naming a thread and an entry of the vault: both drawn in place, no word of it lost");
+    const vaulted = { columns: [{ key: "note", label: "Note" }], rows: [{ note: `${discussion.id} needs [vault: Build key (BUILD_KEY)](pill-vault://BUILD_KEY) first` }] };
+    await app.run(`(() => { const b = ${BOX}; const el = document.createElement('div'); el.id = 'tv'; b.append(el); window.__tv = __pillTable.mount(el, ${J(vaulted)}); return true; })()`);
+    await app.until(`!!document.querySelector('#tv td .ech[data-entity="${discussion.id}"]')`, 20_000);
+    assert.equal(await app.run(`document.querySelector('#tv td .ech[data-vault="BUILD_KEY"] .echt')?.textContent`), "Build key");
+    assert.match(await app.run(`document.querySelector('#tv tbody td').textContent`), /Client address in the dashboard.* needs Build key first$/);
+    assert.ok(!(await app.run(`document.querySelector('#tv').textContent`)).includes("pill-vault"), "no link's address in the words");
+    await app.run(`(window.__tv(), document.querySelector('#tv').remove(), true)`);
+
     step("a table naming tasks, threads, a list, mixed words and an unknown id");
     const spec = {
       title: `Work under ${outcome.id}`,
