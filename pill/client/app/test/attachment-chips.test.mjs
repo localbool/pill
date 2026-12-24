@@ -127,8 +127,9 @@ test("a picture sent with words is one clean bubble with a chip in place, and ev
     step("a picture pressed while it still uploads opens at once, from its own bytes");
     await app.run(setMsg(""));
     await app.run(caretEnd);
-    // The hub's answer held back a while: the chip loads meanwhile.
-    await app.run(`(() => { const p = __pill.the(); const o = p.send; p.__beforeSlow = o; p.send = (n, a, x) => { if (n !== 'attachment.upload') return o(n, a, x); const r = o(n, a, x); return { ...r, answer: new Promise((ok) => setTimeout(() => ok(r.answer), 2500)) }; }; return true; })()`);
+    // The hub's answer held back until let go below, never for a set time: a viewer slower to open than that would find
+    // the upload done and its token written into the draft under the press.
+    await app.run(`(() => { const p = __pill.the(); const o = p.send; p.__beforeSlow = o; p.send = (n, a, x) => { if (n !== 'attachment.upload') return o(n, a, x); const r = o(n, a, x); return { ...r, answer: new Promise((ok) => (window.__letGo = () => ok(r.answer))) }; }; return true; })()`);
     await app.run(paste("shot.png"));
     await app.until(`!!document.querySelector('#msg .ich[data-pending]')`);
     let got = await opensKeepingDraft(app, "#msg .ich[data-pending] .icht", review, (r) => {
@@ -136,7 +137,7 @@ test("a picture sent with words is one clean bubble with a chip in place, and ev
       assert.equal(r.title, "shot.png");
     });
     await closeReview(app);
-    await app.run(`(() => { const p = __pill.the(); p.send = p.__beforeSlow; return true; })()`);
+    await app.run(`(() => { const p = __pill.the(); p.send = p.__beforeSlow; window.__letGo(); return true; })()`);
     await app.until(`!document.querySelector('#msg .ich[data-pending]') && ${chips("att")} === 1`, 20_000);
     const token = await app.until(`(/\\[\\[pill:att:att_[0-9A-Z]{26}:shot\\.png\\]\\]/.exec(${msg}) ?? [false])[0]`);
 
@@ -360,13 +361,13 @@ test("in a new discussion (no thread yet) a picture, a file on a node and an ent
     await app.until(`${chips("file")} === 1`);
     await opensInFiles(app, "#msg .ich[data-token-type=file] .icht", (s) => (assert.equal(s.title, "Shot list.txt"), assert.match(s.body, /The shade, close/)));
 
-    step("a page on a node opens in Files' reader only shown: in its closed frame, no notes, with no thread to send them to");
+    step("a page on a node opens in Files' reader only shown: in its sandboxed frame, no notes, with no thread to send them to");
     const page = join(dirname(app.hub), "files", "Film", "Lamp", "wave-lab.html");
     await app.run(`(() => { ${FIELD}.__api.insertChip({ type: 'file', value: ${J(`${node}:${page}`)}, label: 'wave-lab.html', data: { node: ${J(node)}, path: ${J(page)} } }); return true; })()`);
     await app.until(`${chips("file")} === 2`);
     await press(app, `#msg .ich[data-token-type=file][title$="wave-lab.html"] .icht`);
     await app.until(`location.hash.startsWith('#/files') && !!${SURFACE}?.querySelector('iframe')`, 15_000);
-    assert.equal(await app.run(`${SURFACE}.querySelector('iframe').getAttribute('sandbox')`), "", "the page's frame closed");
+    assert.equal(await app.run(`${SURFACE}.querySelector('iframe').getAttribute('sandbox')`), "allow-scripts", "the page's own frame: scripts alone, never the app's origin");
     assert.equal(await app.run(`!!${SURFACE}.querySelector('.dlv-notes-field, .dlv-compose')`), false, "no notes on a page shown with no thread");
     await app.run(`(history.back(), true)`);
     await app.until(`!!document.querySelector('#msg') && !location.hash.startsWith('#/files')`);

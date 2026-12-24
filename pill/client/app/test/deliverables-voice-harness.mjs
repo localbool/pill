@@ -84,10 +84,13 @@ export async function openChrome(url, { flags = [], img = false } = {}) {
     await send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: 1 }, sessionId);
   };
   let viewport = { width: 1200, height: 900 };
+  let touched = false;
   const emulate = async (d) => {
     viewport = { width: d.width, height: d.height };
     await send("Emulation.setDeviceMetricsOverride", { width: d.width, height: d.height, deviceScaleFactor: 2, mobile: !!d.mobile }, sessionId);
-    await send("Emulation.setTouchEmulationEnabled", d.touch ? { enabled: true, maxTouchPoints: 5 } : { enabled: false }, sessionId);
+    // Turned off only where it was on: Chrome 151 drops the launch flags' mouse (HOVER_FLAGS) with it (browser.mjs, renew).
+    if (d.touch || touched) await send("Emulation.setTouchEmulationEnabled", d.touch ? { enabled: true, maxTouchPoints: 5 } : { enabled: false }, sessionId);
+    touched = !!d.touch;
   };
   const shot = async (path) => {
     const g = await send("Page.captureScreenshot", { format: "png" }, sessionId);

@@ -689,6 +689,8 @@ async function openEditor(page, o) {
 const centerOf = async (page, sel) => {
   // In sight first: a list scrolled by a drag may have moved it out of view.
   await page.run(`(document.querySelector(${J(sel)})?.scrollIntoView({ block: "nearest", inline: "nearest" }), true)`);
+  // And at rest: a press aimed at a sheet's button while the sheet still rises lands below it once it has risen.
+  await page.until(`(() => { const e = document.querySelector(${J(sel)}); return !document.getAnimations().some((a) => a.playState === "running" && a.effect?.target?.contains(e)); })()`);
   const b = await page.run(`window.__box(${J(sel)})`);
   assert.ok(b, `${sel} is drawn`);
   return { x: Math.round(b.x + b.w / 2), y: Math.round(b.y + b.h / 2) };
@@ -1019,6 +1021,9 @@ const REVEAL = (name) => `(() => {
   return { left: f.left - v.left, right: v.left + view.clientWidth - f.right, top: f.top - v.top, gap: s ? s.getBoundingClientRect().top - f.bottom : null, scrollLeft: view.scrollLeft };
 })()`;
 const still = (page) => page.until(`document.getAnimations().every((a) => a.playState !== "running")`).then(() => new Promise((r) => setTimeout(r, 150)));
+/** `REVEAL` once `clear` holds of it (`r`): the sheet scrolls the field in on a frame of its own, which a busy browser
+ * draws late. A field never brought in is given as it stands after 5 s, for the checks to refuse. */
+const revealed = (page, name, clear) => page.until(`((r) => (${clear}) && r)(${REVEAL(name)})`, 5_000).catch(() => page.run(REVEAL(name)));
 
 describe("Iter 3B the form's sheet under a finger (a phone)", { skip: RUN }, () => {
   test("Next brings a field across a page zoomed past the view; a field opened at the foot stands clear once the sheet has risen", async () => {
@@ -1042,7 +1047,7 @@ describe("Iter 3B the form's sheet under a finger (a phone)", { skip: RUN }, () 
       await page.click(await centerOf(page, '.pdfe-fsheet [aria-label="Next field"]'));
       await page.until(`document.querySelector(".pdfe-fsheet-name")?.textContent === "Date"`);
       await still(page);
-      const across = await page.run(REVEAL("date"));
+      const across = await revealed(page, "date", "r.left >= 15 && r.right >= 15 && r.gap >= 15 && r.top >= 15");
       assert.ok(across.scrollLeft > 0, `scrolled across: ${J(across)}`);
       assert.ok(across.left >= 15 && across.right >= 15, `inside the view's sides with room: ${J(across)}`);
       assert.ok(across.gap >= 15 && across.top >= 15, `above the sheet with room: ${J(across)}`);
@@ -1063,7 +1068,7 @@ describe("Iter 3B the form's sheet under a finger (a phone)", { skip: RUN }, () 
       await page.click(date);
       await page.until(`document.querySelector(".pdfe-fsheet-name")?.textContent === "Date"`);
       await still(page);
-      const risen = await page.run(REVEAL("date"));
+      const risen = await revealed(page, "date", "r.gap >= 15");
       assert.ok(risen.gap >= 15, `clear of the risen sheet: ${J(risen)}`);
       assert.deepEqual(page.said, []);
     } finally {

@@ -422,6 +422,8 @@ async function openEditor(page, o) {
 const centerOf = async (page, sel) => {
   // In sight first: a list scrolled by a drag may have moved it out of view.
   await page.run(`(document.querySelector(${J(sel)})?.scrollIntoView({ block: "nearest", inline: "nearest" }), true)`);
+  // And at rest: a press aimed at a sheet's button while the sheet still rises lands below it once it has risen.
+  await page.until(`(() => { const e = document.querySelector(${J(sel)}); return !document.getAnimations().some((a) => a.playState === "running" && a.effect?.target?.contains(e)); })()`);
   const b = await page.run(`window.__box(${J(sel)})`);
   assert.ok(b, `${sel} is drawn`);
   return { x: Math.round(b.x + b.w / 2), y: Math.round(b.y + b.h / 2) };
