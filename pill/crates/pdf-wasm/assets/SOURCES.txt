@@ -1,6 +1,15 @@
 The PDF standard fonts and CMaps the engine compiles in (wasm32 only; native
-builds embed the same files through hayro's own features), and the faces form
-fields' words are drawn in (every build).
+builds embed the same files through hayro's own features), the faces form
+fields' words are drawn in (every build), and, in stamp-fonts/, those stamps
+are drawn in, which are not compiled in: scripts/verify.sh copies them beside
+the module.
+
+Each .ttf.z is its publisher's TTF, byte for byte, zlib-compressed (level 9),
+and each licence is its publisher's, verbatim. scripts/pack-assets.py packs them,
+holds each to its publisher's sha256, and with --check does so again offline.
+Darkline bundles cut-down copies of the same fonts (crates/ops/fonts): never
+take those, as the SIL OFL 1.1 (section 3) lets no modified version keep a
+Reserved Font Name.
 
 standard-fonts.bin  The fourteen Foxit Type 1 fonts (PDFium's substitutes for
                     the PDF standard 14), packed by scripts/pack-assets.py from
@@ -12,13 +21,27 @@ cmaps.brotli        Adobe's CMap resources as hayro-cmap bundles them
                     the same revision, vendor/hayro-cmap/assets.
                     BSD-3-Clause (Adobe): LICENSE-cmaps.txt.
 LiberationSans-Regular.ttf.z
-                    Liberation Sans 2.1.5 (Latin, Greek, Cyrillic), as
-                    reader-ops bundles it at the same revision,
-                    crates/ops/fonts. SIL OFL 1.1: LICENSE-Liberation.txt.
+                    Liberation Sans 2.1.5 (Latin, Greek, Cyrillic, Hebrew):
+                    github.com/liberationfonts/liberation-fonts release 2.1.5,
+                    liberation-fonts-ttf-2.1.5.tar.gz. SIL OFL 1.1, Reserved
+                    Font Name Liberation: LICENSE-Liberation.txt.
 Vazirmatn-Regular.ttf.z
-                    Vazirmatn 33.003 (Arabic script and Latin), unmodified
-                    but zlib-compressed: github.com/rastikerdar/vazirmatn,
+                    Vazirmatn 33.003 (Arabic script and Latin):
+                    github.com/rastikerdar/vazirmatn,
                     vazirmatn-v33.003.zip, fonts/ttf. SIL OFL 1.1:
                     LICENSE-Vazirmatn.txt. (Noto Sans Arabic draws ب ت ث ن ي
                     as one shape and dots, which copy out of a PDF as the
                     wrong letters; here each letter is a glyph.)
+stamp-fonts/Liberation{Sans,Serif,Mono}-{Regular,Bold,Italic,BoldItalic}.ttf.z
+                    Liberation 2.1.5, from the same archive. SIL OFL 1.1,
+                    Reserved Font Name Liberation:
+                    stamp-fonts/LICENSE-Liberation.txt.
+stamp-fonts/Carlito-{Regular,Bold,Italic,BoldItalic}.ttf.z
+                    Carlito: github.com/google/fonts, ofl/carlito, at
+                    13c010f766052c13fa9cc8c656008cee55fb4775. SIL OFL 1.1,
+                    Reserved Font Name "Carlito":
+                    stamp-fonts/LICENSE-Carlito.txt.
+stamp-fonts/Caladea-{Regular,Bold,Italic,BoldItalic}.ttf.z
+                    Caladea: the same repository and commit, ofl/caladea (not
+                    the Apache-2.0 crosextrafonts-caladea). SIL OFL 1.1, no
+                    Reserved Font Name: stamp-fonts/LICENSE-Caladea.txt.

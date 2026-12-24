@@ -52,10 +52,11 @@ export function apply_pdf_ops(bytes, ops_json) {
 }
 
 /**
- * The files of the faces stamps are drawn in (Darkline's bundled Liberation,
- * Carlito and Caladea, compressed, as `reader-ops` ships them): what the page
- * fetches and hands to [`add_bundled_font`] before the first stamp. In a
- * native build they are compiled in and this is what they are called.
+ * The files of the faces stamps are drawn in (Liberation, Carlito and Caladea,
+ * their publishers' TTFs unmodified but zlib-compressed: assets/stamp-fonts):
+ * what the page fetches and hands to [`add_bundled_font`] before the first
+ * stamp. A native build has `reader-ops`' own copies compiled in, by the same
+ * names.
  * @returns {string[]}
  */
 export function bundled_font_files() {

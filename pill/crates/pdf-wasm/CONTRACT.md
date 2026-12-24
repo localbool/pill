@@ -96,7 +96,7 @@ An empty op list returns the input bytes unchanged (`mode: "unchanged"`).
 
 A text, drop-down or list field's words are drawn in the form's own font, or,
 where that lacks any of them, all in one face compiled in and embedded as a
-subset: Liberation Sans (Greek, Cyrillic, more of Latin), then Vazirmatn
+subset: Liberation Sans (Greek, Cyrillic, Hebrew, more of Latin), then Vazirmatn
 (Arabic script and Latin), shaped and in reading order. The stored value is the
 one given. Copied out of the page's drawing, a letter with an Arabic vowel mark
 may read as another that has the same mark (the mark's glyph stands for both);

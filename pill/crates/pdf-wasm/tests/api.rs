@@ -1667,6 +1667,18 @@ fn a_field_draws_no_marks_for_tabs_breaks_and_direction_marks() {
 }
 
 #[test]
+fn hebrew_is_drawn_in_liberation_sans() {
+    // Reader-ops' cut-down copy of the face has no Hebrew; its publisher's has.
+    let out = fill(&text_field(), "שלום");
+    assert_eq!(stored(&out), "שלום");
+    assert_eq!(drawn(&out), reversed("שלום"));
+    all_in(&out, "+LiberationSans");
+    let comb = field_pdf(json!({ "text": { "comb": true, "max_len": 8 } }), None);
+    let out = fill(&comb, "שלום");
+    assert_eq!(drawn(&out), format!("    {}", reversed("שלום")));
+}
+
+#[test]
 fn cells_fill_from_the_right_for_arabic() {
     let comb = field_pdf(json!({ "text": { "comb": true, "max_len": 8 } }), None);
     let out = fill(&comb, "شركة");

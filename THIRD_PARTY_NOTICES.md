@@ -585,25 +585,48 @@ Copyright (c) The Hayro Authors, `MIT OR Apache-2.0`), and `zune-jpeg`
   PDFium's BSD-3-Clause license below;
 - Adobe's CMap resources, under Adobe's BSD-3-Clause license below;
 - the faces a form field's words are drawn in where the form's own font lacks
-  them, a subset of which goes into the saved PDF: Liberation Sans, as below,
-  and Vazirmatn 33.003 (Copyright 2015 The Vazirmatn Project Authors,
-  [rastikerdar/vazirmatn](https://github.com/rastikerdar/vazirmatn)), unmodified, each
-  under the **SIL Open Font License 1.1**, whose texts are in
-  `pill/crates/pdf-wasm/assets/` (`LICENSE-Liberation.txt`,
-  `LICENSE-Vazirmatn.txt`).
+  them, a subset of which goes into the saved PDF: Liberation Sans Regular
+  2.1.5, as below, and Vazirmatn Regular 33.003 (Copyright 2015 The Vazirmatn
+  Project Authors,
+  [rastikerdar/vazirmatn](https://github.com/rastikerdar/vazirmatn)). Each is
+  the upstream TTF, unmodified but zlib-compressed, under the **SIL Open Font
+  License 1.1**, whose texts are in `pill/crates/pdf-wasm/assets/`
+  (`LICENSE-Liberation.txt`, `LICENSE-Vazirmatn.txt`).
 
 The transitive crates linked into the WebAssembly, with their licenses, are
 listed in `pill/docs/licenses.md`; none is under the GPL, the AGPL or the LGPL.
-Stamps are drawn in the faces Darkline's `reader-ops` bundles (`crates/ops/fonts`
-at the same commit), which the client copies, unmodified and still compressed,
-to `pill/client/app/src/deliverables/pdf/wasm/fonts/` and fetches only the first
-time a stamp is placed: Liberation Sans, Serif and Mono (Digitized data
-copyright (c) 2010 Google Corporation, Copyright (c) 2012 Red Hat, Inc., with
-Reserved Font Name Liberation), Carlito (Copyright 2013 The Carlito Project
-Authors, with Reserved Font Name "Carlito") and Caladea (Copyright 2012 The
-Caladea Project Authors), each under the **SIL Open Font License 1.1**, whose
-texts sit beside them (`LICENSE-Liberation.txt`, `LICENSE-Carlito.txt`,
-`LICENSE-Caladea.txt`).
+Stamps are drawn in twenty faces (Regular, Bold, Italic and Bold Italic of five
+families), which the client keeps in
+`pill/client/app/src/deliverables/pdf/wasm/fonts/` and fetches only the first
+time a stamp is placed. Each is the upstream TTF, unmodified (no subsetting,
+hinting and names intact) but zlib-compressed, under the **SIL Open Font License
+1.1**; `pill/crates/pdf-wasm/assets/SOURCES.txt` has where each came from and
+`pill/crates/pdf-wasm/scripts/pack-assets.py` its sha256. The licence texts sit
+beside them, and their notices read:
+
+- Liberation Sans, Serif and Mono 2.1.5 (`LICENSE-Liberation.txt`), from
+  [liberationfonts/liberation-fonts](https://github.com/liberationfonts/liberation-fonts):
+
+  ```text
+  Digitized data copyright (c) 2010 Google Corporation
+  	with Reserved Font Arimo, Tinos and Cousine.
+  Copyright (c) 2012 Red Hat, Inc.
+  	with Reserved Font Name Liberation.
+  ```
+
+- Carlito (`LICENSE-Carlito.txt`), from
+  [google/fonts](https://github.com/google/fonts/tree/main/ofl/carlito):
+
+  ```text
+  Copyright 2013 The Carlito Project Authors (https://github.com/googlefonts/carlito), with Reserved Font Name "Carlito"
+  ```
+
+- Caladea (`LICENSE-Caladea.txt`), which reserves no font name, from
+  [google/fonts](https://github.com/google/fonts/tree/main/ofl/caladea):
+
+  ```text
+  Copyright 2012 The Caladea Project Authors (https://github.com/huertatipografica/Caladea)
+  ```
 
 It links `jpeg-encoder` 0.6.1 (`(MIT OR Apache-2.0) AND IJG`): this software is
 based in part on the work of the Independent JPEG Group.

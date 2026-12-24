@@ -34,7 +34,7 @@ crate=pill/crates/pdf-wasm
 dest=pill/client/app/src/deliverables/pdf/wasm
 script=crates/pdf-wasm/scripts/client-wasm-sources.sh
 pristine="$tmp/pristine"
-mkdir -p "$pristine/$crate/src/data" "$pristine/$crate/assets" "$pristine/$crate/tests" "$pristine/$crate/scripts" "$pristine/$dest/fonts"
+mkdir -p "$pristine/$crate/src/data" "$pristine/$crate/assets/stamp-fonts" "$pristine/$crate/tests" "$pristine/$crate/scripts" "$pristine/$dest/fonts"
 cp "$here/$script" "$pristine/$crate/scripts/"
 (
   cd "$pristine" || exit 1
@@ -46,6 +46,7 @@ cp "$here/$script" "$pristine/$crate/scripts/"
   echo 'pub fn a() {}' >"$crate/src/lib.rs"
   echo 'table a' >"$crate/src/data/table.txt"
   echo 'font a' >"$crate/assets/Sans.ttf.z"
+  echo 'font b' >"$crate/assets/stamp-fonts/Sans-Bold.ttf.z"
   echo '#[test] fn t() {}' >"$crate/tests/api.rs"
   echo '# verify' >"$crate/scripts/verify.sh"
   echo '# The boundary' >"$crate/CONTRACT.md"
@@ -92,6 +93,7 @@ same "--list names the inputs, sorted, and nothing else" "$(printf '%s\n' "$list
 crates/pdf-wasm/Cargo.lock
 crates/pdf-wasm/Cargo.toml
 crates/pdf-wasm/assets/Sans.ttf.z
+crates/pdf-wasm/assets/stamp-fonts/Sans-Bold.ttf.z
 crates/pdf-wasm/src/data/table.txt
 crates/pdf-wasm/src/lib.rs"
 
@@ -115,6 +117,7 @@ changes "a .rs source" "$crate/src/lib.rs"
 changes "a non-.rs file under src/" "$crate/src/data/table.txt"
 changes "a new source" "$crate/src/fields.rs"
 changes "an asset" "$crate/assets/Sans.ttf.z"
+changes "a stamp font" "$crate/assets/stamp-fonts/Sans-Bold.ttf.z"
 changes "a new asset" "$crate/assets/cmaps.bin"
 changes "the crate's manifest" "$crate/Cargo.toml"
 changes "the crate's lock" "$crate/Cargo.lock"

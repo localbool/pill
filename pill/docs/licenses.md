@@ -80,7 +80,12 @@ The compiled-in data is in `THIRD_PARTY_NOTICES.md`: the standard PDF fonts from
 and Adobe's CMaps, both BSD-3-Clause, with their license texts; and the two fonts a form field's
 words are drawn in where its own font lacks them, Liberation Sans 2.1.5 and Vazirmatn 33.003, both
 under the SIL Open Font License 1.1, whose texts are in `pill/crates/pdf-wasm/assets/`
-(`LICENSE-Liberation.txt`, `LICENSE-Vazirmatn.txt`).
+(`LICENSE-Liberation.txt`, `LICENSE-Vazirmatn.txt`). Beside the WebAssembly, the client ships the
+twenty faces stamps are drawn in: Liberation Sans, Serif and Mono 2.1.5, Carlito and Caladea (the
+last two from google/fonts). All of these fonts are the upstream TTFs, unmodified but
+zlib-compressed: section 3 of the license lets no modified version keep a Reserved Font Name
+("Liberation", "Carlito"). `pill/crates/pdf-wasm/scripts/pack-assets.py` pins each by sha256, and
+the build fails on any other.
 
 ## npm packages
 
@@ -144,7 +149,8 @@ and license text, and releases ship that file beside the binary.
 | three.js (Pill Pal avatars) | `pill/client/app/src/board/pillPal/vendor/` | MIT, `LICENSE` beside it |
 | Instrument Sans, JetBrains Mono | `pill/client/app/public/fonts/` | SIL Open Font License 1.1, texts beside them |
 | Inter 4.001 Regular and SemiBold (the hub's `render_image` pictures, embedded in `pill-hub`) | `pill/crates/hub/assets/fonts/` | SIL Open Font License 1.1, `OFL.txt` beside them and in `THIRD_PARTY_NOTICES.md` |
-| Liberation Sans 2.1.5 and Vazirmatn 33.003 Regular (form fields' words, embedded in `pill-pdf-wasm`) | `pill/crates/pdf-wasm/assets/` | SIL Open Font License 1.1, `LICENSE-Liberation.txt` and `LICENSE-Vazirmatn.txt` beside them |
+| Liberation Sans 2.1.5 and Vazirmatn 33.003 Regular, unmodified (form fields' words, embedded in `pill-pdf-wasm`) | `pill/crates/pdf-wasm/assets/` | SIL Open Font License 1.1, `LICENSE-Liberation.txt` and `LICENSE-Vazirmatn.txt` beside them |
+| Liberation Sans, Serif and Mono 2.1.5, Carlito and Caladea, unmodified (the PDF editor's stamps) | `pill/crates/pdf-wasm/assets/stamp-fonts/`, copied to `pill/client/app/src/deliverables/pdf/wasm/fonts/` | SIL Open Font License 1.1, `LICENSE-Liberation.txt`, `LICENSE-Carlito.txt` and `LICENSE-Caladea.txt` beside them |
 | pill.link relay crates | `pill/vendor/pill-link/` (pinned at `c04d06e`, see its `README.md`) | MIT, pill.dev's own |
 | Most built-in integration icons (rescaled and recoloured from Simple Icons `16.41.0`); the rest, among them every icon Simple Icons licenses separately, are pill.dev's own | `pill/plugins/integrations/*/icon.svg` | CC0 1.0 Universal for the Simple Icons ones, MIT (pill.dev's own) for the rest; see `THIRD_PARTY_NOTICES.md` |
 | Theme palettes and other engine data | `crates/` | See `THIRD_PARTY_NOTICES.md` |

@@ -12,8 +12,9 @@
 #   bash crates/pdf-wasm/scripts/client-wasm-sources.sh --list   # the lines the
 #       fingerprint is the hash of, to see what moved
 #
-# The fingerprint covers what the module is built from: every file under src/
-# and assets/ (dot-files and *.rs.bk aside), Cargo.toml, the whole Cargo.lock
+# The fingerprint covers what the prebuilt files are made from: every file under
+# src/ and assets/ (dot-files and *.rs.bk aside; assets/stamp-fonts/, which the
+# build copies to fonts/, too), Cargo.toml, the whole Cargo.lock
 # (the crate is a workspace of its own, so pill/'s manifest and lock are no
 # part of it), a build.rs if there is one, and the repository's toolchain pin
 # (../rust-toolchain.toml). Tests, scripts and docs are left out, and so are the

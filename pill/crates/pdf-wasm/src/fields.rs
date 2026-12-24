@@ -15,7 +15,7 @@ use reader_ops::pdf::{Data, Dict, Obj, Ref, StreamObj};
 use std::sync::{Arc, OnceLock};
 
 /// The faces, in the order they are tried. One draws all of a field's words,
-/// so each has Latin too. Liberation Sans (Greek, Cyrillic) has Helvetica's
+/// so each has Latin too. Liberation Sans (Greek, Cyrillic, Hebrew) has Helvetica's
 /// widths, the font most forms name; Vazirmatn (Arabic script) has a glyph
 /// for each letter, so what is copied out of the page is what was typed.
 const PACKED: [&[u8]; 2] = [

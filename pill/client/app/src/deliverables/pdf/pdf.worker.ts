@@ -26,7 +26,7 @@ const start = () =>
     throw e;
   }));
 
-/** Darkline's bundled faces (stamps' words are drawn in them; a browser has no system fonts to lend): their URLs. */
+/** The engine's bundled faces (stamps' words are drawn in them; a browser has no system fonts to lend): their URLs. */
 const FONT_URLS = import.meta.glob("./wasm/fonts/*.ttf.z", { query: "?url", import: "default", eager: true }) as Record<string, string>;
 let fonts: Promise<void> | null = null;
 

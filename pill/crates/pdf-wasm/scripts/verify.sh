@@ -12,6 +12,8 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 cd "$here/.."
+# The faces first: each its publisher's own TTF, never a cut-down copy.
+python3 -I "$here/pack-assets.py" --check
 out="${OUT:-target/pdf-wasm}"
 rm -rf "$out" && mkdir -p "$out"
 # A relative one is read from here, as cargo reads it.
@@ -57,9 +59,11 @@ python3 -c "import brotli" 2>/dev/null || python3 -m pip install --quiet --disab
 python3 -c "import brotli,sys; open(sys.argv[1]+'.br','wb').write(brotli.compress(open(sys.argv[1],'rb').read(), quality=11))" "$bg"
 echo "SIZES raw_unbound=$(size "$raw") raw=$(size "$bg") gzip9=$(size "$bg.gz") brotli11=$(size "$bg.br")"
 
-# The faces stamps are drawn in: Darkline's bundled fonts, fetched by the page beside the module.
-ops_dir="$(cargo metadata --format-version 1 --locked | python3 -c 'import json,os,sys; print(next(os.path.dirname(p["manifest_path"]) for p in json.load(sys.stdin)["packages"] if p["name"]=="reader-ops"))')"
+# The faces stamps are drawn in, fetched by the page beside the module: the
+# publishers' own TTFs (checked above), under the names reader-ops asks for.
+# Never reader-ops' copies: they are cut down, which the SIL OFL 1.1 doesn't
+# allow under the fonts' reserved names (scripts/pack-assets.py).
 mkdir -p "$out/web/fonts"
-cp "$ops_dir"/fonts/*.ttf.z "$ops_dir"/fonts/LICENSE-*.txt "$out/web/fonts/"
+cp assets/stamp-fonts/*.ttf.z assets/stamp-fonts/LICENSE-*.txt "$out/web/fonts/"
 echo "fonts: $(ls "$out/web/fonts" | grep -c '\.ttf\.z$') bundled faces"
 node tests/node_smoke.mjs "$PWD/$out/node/pill_pdf_wasm.js" "$PWD/$out/web/fonts"
