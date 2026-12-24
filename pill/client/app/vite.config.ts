@@ -141,6 +141,72 @@ export async function brotliOf(bytes: Uint8Array): Promise<Buffer | null> {
 }
 
 /**
+ * Vite 8 / Rolldown writes random per-build `ROLLDOWN_FILE_URL_<token>` placeholders inside `sourcesContent` of
+ * generated `.map` files (the `.js` outputs resolve them deterministically, leaving only the source map
+ * non-reproducible across rebuilds). Replace each unique token in order of appearance with a deterministic index
+ * (`ROLLDOWN_FILE_URL_0`, `_1`, ...).
+ */
+const ROLLDOWN_FILE_URL_RE = /\bROLLDOWN_FILE_URL_[A-Za-z0-9_$]+\b/g;
+
+export function normalizeSourceMap(raw: string): string {
+  if (!raw.includes("ROLLDOWN_FILE_URL_")) return raw;
+  const map = JSON.parse(raw) as { sourcesContent?: unknown };
+  if (!Array.isArray(map.sourcesContent)) return raw;
+  const seen = new Map<string, string>();
+  let changed = false;
+  map.sourcesContent = map.sourcesContent.map((entry) => {
+    if (typeof entry !== "string" || !entry.includes("ROLLDOWN_FILE_URL_")) return entry;
+    return entry.replace(ROLLDOWN_FILE_URL_RE, (tok) => {
+      let rep = seen.get(tok);
+      if (!rep) {
+        rep = `ROLLDOWN_FILE_URL_${seen.size}`;
+        seen.set(tok, rep);
+      }
+      if (rep !== tok) changed = true;
+      return rep;
+    });
+  });
+  if (!changed) return raw;
+  const out = JSON.stringify(map);
+  return raw.endsWith("\n") ? `${out}\n` : out;
+}
+
+/**
+ * Strip per-build random Rolldown placeholder tokens out of emitted `.map` files under `dist/` once the build (and
+ * its worker bundles) have written them, so two independent builds produce identical bytes.
+ */
+function normalizeSourceMaps(): Plugin {
+  const walk = async (dir: string): Promise<string[]> => {
+    if (!existsSync(dir)) return [];
+    const out: string[] = [];
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) out.push(...(await walk(full)));
+      else if (entry.isFile() && entry.name.endsWith(".map")) out.push(full);
+    }
+    return out;
+  };
+  return {
+    name: "pill-normalize-sourcemaps",
+    apply: "build",
+    writeBundle: {
+      order: "post",
+      async handler(options) {
+        const root = options.dir ?? fileURLToPath(new URL("./dist", import.meta.url));
+        const files = await walk(root);
+        await Promise.all(
+          files.map(async (at) => {
+            const raw = await readFile(at, "utf8");
+            const next = normalizeSourceMap(raw);
+            if (next !== raw) await writeFile(at, next, "utf8");
+          }),
+        );
+      },
+    },
+  };
+}
+
+/**
  * `<name>.br` beside every hashed text file under `assets/` once the build has written it, for the hub to send a
  * browser that names `br` (a fifth or so smaller than gzip for the app's scripts and styles). The bytes on disk, so
  * whatever a later plugin did to a chunk is what is compressed. A file brotli cannot shrink gets none, and the hub
@@ -176,7 +242,7 @@ export const SYNC_ALIAS = [
 ];
 
 export default defineConfig({
-  plugins: [solid(), buildStamp(), whatsNewFeeds(), brotliAssets()],
+  plugins: [solid(), buildStamp(), whatsNewFeeds(), normalizeSourceMaps(), brotliAssets()],
   define: { __PILL_APP_VERSION__: JSON.stringify(APP_VERSION) },
   resolve: { alias: SYNC_ALIAS },
   optimizeDeps: { exclude: ["@ui-sdk/core"] },

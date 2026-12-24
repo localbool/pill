@@ -637,6 +637,10 @@ exits "PILL_EXTRA_RUSTFLAGS" 0 plan CARGO_HOME=/ch RUSTUP_HOME=/rh PILL_EXTRA_RU
 says "  ... in the musl target's flags too" "$tmp/out" "CARGO_TARGET_${LT}_RUSTFLAGS=$rmaps -C target-cpu=x86-64-v2 -C target-feature=+crt-static -C link-self-contained=no"
 exits "macos" 0 plan -- 0.1.1 macos
 if grep -q 'crt-static\|musl' "$tmp/out"; then bad "  ... nothing of musl's"; else ok "  ... nothing of musl's"; fi
+says_text "  ... macOS RUSTFLAGS suppresses pre-strip N_OSO debug stabs for deterministic LC_UUID" "$tmp/out" "-C link-arg=-Wl,-S -C link-arg=-Wl,-reproducible"
+exits "linux has no macOS ld flags" 0 plan -- 0.1.1 linux
+if grep '^RUSTFLAGS=' "$tmp/out" | grep -q -- '-Wl,-S\|-Wl,-reproducible'; then bad "  ... never on Linux"; else ok "  ... never on Linux"; fi
+check "  ... libkrun.sh canonicalizes mktemp dir via pwd -P (macOS /var -> /private/var)" grep -qF 'work="$(cd "$(mktemp -d)" && pwd -P)"' "$krun"
 check "  ... the node's cargo runs without RUSTFLAGS" grep -q 'node_cargo_env=(env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS)' "$script"
 check "  ... the node's workspace through it, for its own target" grep -qF '${node_cargo_env[@]+"${node_cargo_env[@]}"} cargo build --release --locked --target "$nt" --bins --manifest-path "$src/pill/crates/node/Cargo.toml"' "$script"
 check "  ... the hub's workspace with RUSTFLAGS, for the glibc target" grep -qF '(cd "$pill" && cargo build --release --locked --target "$t" --workspace --bins --manifest-path "$src/pill/Cargo.toml")' "$script"

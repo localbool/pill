@@ -230,7 +230,19 @@ rustup_home="$(trim_slash "${RUSTUP_HOME:-$HOME/.rustup}")"
 # (not in v1), which keeps the checkout's own path.
 src_link=""
 [ "$os" = windows ] || src_link=/tmp/pill-release-src
-RUSTFLAGS="--remap-path-prefix=$(native "$repo")=/build ${src_link:+--remap-path-prefix=$src_link=/build }--remap-path-prefix=$(native "$cargo_home")=/cargo --remap-path-prefix=$(native "$rustup_home")=/rustup ${PILL_EXTRA_RUSTFLAGS:-}"
+# On macOS, Cargo's `strip = "symbols"` runs `strip` after `ld`, so Apple's
+# linker hashes pre-strip N_OSO debug map entries (object paths, rustc random
+# temp dirs, and mtimes) into LC_UUID before strip drops them, leaving every
+# stripped binary identical except its 16-byte LC_UUID (and code signature).
+# Suppressing debug stabs at link time (-Wl,-S) with -Wl,-reproducible and
+# ZERO_AR_DATE=1 keeps LC_UUID valid (required by macOS 26 dyld and macOS 15+
+# Local Network Privacy) and byte-for-byte deterministic across rebuilds.
+macos_ld_flags=""
+if [ "$os" = macos ]; then
+  export ZERO_AR_DATE=1
+  macos_ld_flags="-C link-arg=-Wl,-S -C link-arg=-Wl,-reproducible"
+fi
+RUSTFLAGS="--remap-path-prefix=$(native "$repo")=/build ${src_link:+--remap-path-prefix=$src_link=/build }--remap-path-prefix=$(native "$cargo_home")=/cargo --remap-path-prefix=$(native "$rustup_home")=/rustup ${macos_ld_flags:+$macos_ld_flags }${PILL_EXTRA_RUSTFLAGS:-}"
 export RUSTFLAGS
 
 case "$os" in

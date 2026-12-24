@@ -217,7 +217,9 @@ if [ -n "$cache_dir" ]; then
   fi
 fi
 
-work="$(mktemp -d)"
+# Resolve symlinks (on macOS mktemp -d returns /var/folders/... while Cargo
+# canonicalizes to /private/var/folders/...), so --remap-path-prefix matches.
+work="$(cd "$(mktemp -d)" && pwd -P)"
 trap 'rm -rf "$work"' EXIT
 
 curl -fsSL "$LIBKRUN_URL" -o "$work/libkrun.tar.gz"
@@ -240,7 +242,17 @@ done
 # The same bytes on every rebuild: the build's random folder is remapped out
 # (added to whatever RUSTFLAGS build-release.sh set), one codegen unit.
 export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-0}"
-export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$work/src=/libkrun-$LIBKRUN_VERSION --remap-path-prefix=$work=/libkrun-build"
+libkrun_ld_flags=""
+if [ "$(uname -s)" = Darwin ]; then
+  export ZERO_AR_DATE=1
+  case " ${RUSTFLAGS:-} " in
+    *"-Wl,-S"*) ;;
+    *) libkrun_ld_flags="-C link-arg=-Wl,-S -C link-arg=-Wl,-reproducible" ;;
+  esac
+fi
+export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$work/src=/libkrun-$LIBKRUN_VERSION --remap-path-prefix=$work=/libkrun-build${libkrun_ld_flags:+ $libkrun_ld_flags}"
+export CFLAGS="${CFLAGS:-} -ffile-prefix-map=$work/src=/libkrun-$LIBKRUN_VERSION -ffile-prefix-map=$work=/libkrun-build"
+export CXXFLAGS="${CXXFLAGS:-} -ffile-prefix-map=$work/src=/libkrun-$LIBKRUN_VERSION -ffile-prefix-map=$work=/libkrun-build"
 export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 CARGO_INCREMENTAL=0
 (cd "$work/src" && CARGO_TARGET_DIR="$work/target" cargo build --release --locked -p libkrun --no-default-features --features blk,net)
 
