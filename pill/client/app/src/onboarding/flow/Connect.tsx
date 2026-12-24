@@ -2,7 +2,7 @@
 // stands (the app's own rows and panels, HarnessesStep.tsx). pill-router first once it is connected: it needs no
 // sign-in of its own. The cap goes on Pill's capsule the moment something can run.
 
-import { For, Show, createMemo, createSignal } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/solid/collapsible";
 import { HARNESS_IDS } from "../data";
@@ -25,6 +25,19 @@ export function Connect(props: { s: Setup }): JSX.Element {
   const ok = () => s.ready().length > 0;
   // One list in one order, whatever is added: a row never leaves from under the hand.
   const first = createMemo(() => [...items().mine, ...items().suggested].sort((a, b) => rank(a.id) - rank(b.id)));
+  // Signed in where it stands: its row folds to Ready, and a keyboard that was in it goes on to Continue.
+  let was = { id: "", ready: false };
+  createEffect(
+    () => ({ id: open(), ready: !!open() && s.isReady(open()) }),
+    (now) => {
+      const done = now.ready && !was.ready && now.id === was.id;
+      was = now;
+      if (!done) return;
+      const inside = !!document.activeElement?.closest(".ofl .onb-hx");
+      toggle(now.id);
+      if (inside) requestAnimationFrame(() => document.querySelector<HTMLElement>(".ofl-acts .onb-btn.pri")?.focus({ preventScroll: true }));
+    },
+  );
   const Rows = (p: { of: RowItem[]; folded?: boolean }) => (
     <For each={p.of} keyed={(h) => h.id}>
       {(h) => <HarnessRow h={h()} s={s} open={open() === h().id} onToggle={() => toggle(h().id)} onAdded={(id) => added(id, !!p.folded)} />}
@@ -33,7 +46,7 @@ export function Connect(props: { s: Setup }): JSX.Element {
   return (
     <Pane
       h="Connect what you already use"
-      lede="Claude, ChatGPT and Google plans work here. So do API keys."
+      lede="Your Claude, ChatGPT or Google plan, or an API key."
       acts={
         <>
           <button type="button" class="onb-btn pri" aria-disabled={ok() ? undefined : "true"} aria-describedby={ok() ? undefined : "onb-why"} onClick={() => ok() && openOnboarding("devices")}>

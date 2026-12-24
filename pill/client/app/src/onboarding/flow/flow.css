@@ -10,6 +10,9 @@
 .ofl-main[data-step=welcome]{--ofl-pane:clamp(480px,43vw,640px)}
 .ofl-cv{position:absolute;inset:0 auto auto 0;width:100%;height:100%;pointer-events:none;opacity:0}
 .ofl-cv[data-on]{opacity:1}
+/* the place made for the second one */
+.ofl-seat{position:absolute;inset:0 auto auto 0;border-radius:999px;background:var(--u-panel);opacity:0;pointer-events:none}
+.ofl-seat[data-on]{opacity:1}
 .ofl-room{min-width:0;margin-inline-end:var(--ofl-edge);touch-action:none;-webkit-tap-highlight-color:transparent}
 .ofl-main[data-step=welcome]>.ofl-room{margin-inline-end:0}
 
@@ -30,10 +33,10 @@
 .ofl-pane{position:relative;z-index:1;display:flex;flex-direction:column;min-width:0;height:100%;padding-inline-start:var(--ofl-edge);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none;
   -webkit-mask-image:linear-gradient(transparent 48px,#000 88px);mask-image:linear-gradient(transparent 48px,#000 88px)}
 .ofl-pane::-webkit-scrollbar{display:none}
-.ofl-body{display:flex;flex-direction:column;align-items:stretch;flex:none;min-height:min(440px,56vh);padding-top:max(112px,23vh)}
+.ofl-body{display:flex;flex-direction:column;align-items:stretch;flex:none;padding-top:max(112px,23vh)}
 .ofl .ofl-h{font:600 42px/46px var(--u-sans);letter-spacing:-.03em;text-wrap:balance;overflow-wrap:anywhere}
-.ofl .ofl-lede{margin-top:14px;color:var(--u-text-2);font:400 17px/26px var(--u-sans);text-wrap:pretty}
-.ofl .ofl-acts{position:sticky;bottom:0;flex-wrap:nowrap;gap:6px;margin-top:0;padding:32px 0 40px;background:linear-gradient(transparent,var(--u-ground) 28px)}
+.ofl .ofl-lede{margin-top:14px;color:var(--u-text-2);font:400 17px/26px var(--u-sans);text-wrap:balance}
+.ofl .ofl-acts{position:sticky;bottom:0;flex-wrap:nowrap;gap:6px;margin-top:0;padding:40px 0 40px;background:linear-gradient(transparent,var(--u-ground) 28px)}
 .ofl .ofl-acts .onb-btn{height:48px;padding:0 24px;gap:8px;font:600 15px/20px var(--u-sans)}
 .ofl .ofl-acts .onb-btn.q{padding:0 18px;font-weight:500}
 .ofl .ofl-acts .onb-btn.pri[aria-disabled=true]{opacity:1;background:var(--u-control-g);color:var(--u-text-2)}
@@ -47,7 +50,7 @@
 .ofl .big .ofl-h{font-size:clamp(52px,5.7vw,88px);line-height:.98;letter-spacing:-.045em}
 .ofl .big .ofl-h>span{display:block}
 .ofl .big .ofl-lede{max-width:30ch;margin-top:24px;font-size:20px;line-height:29px}
-.ofl-pane.big>.ofl-acts{position:static;padding:16px 0 0;background:none}
+.ofl-pane.big>.ofl-acts{position:static;padding:32px 0 0;background:none}
 
 /* ---------- fields: one shape, one tone, no edge ---------- */
 .ofl-cp,.ofl-name{display:flex;align-items:center;gap:4px;border-radius:999px;background:var(--u-control-g);transition:background-color .14s linear}
@@ -76,6 +79,8 @@
 .ofl .onb-hr>:is(.pg,.ic.pg){width:24px;height:24px;color:var(--u-text)}
 .ofl .onb-hr .nm{font:600 15px/20px var(--u-sans)}
 .ofl .onb-hr .st2{margin-top:1px;font:500 13px/18px var(--u-sans)}
+/* open on its way in, the panel says how it stands */
+.ofl .onb-hr.open:has(.onb-real) .st2:not(.onb-fault){display:none}
 .ofl .onb-hr .onb-btn.sm{height:36px;padding:0 16px;font:600 13px/20px var(--u-sans)}
 .ofl .onb-hr .ok{height:36px;padding:0 8px;font:600 13px/20px var(--u-sans)}
 .ofl .onb-hr .onb-hx{margin-top:18px;padding-inline-end:6px}
@@ -99,9 +104,10 @@
 
 /* ---------- an agent's prompt, and what it has done ---------- */
 .ofl .ofl-prompt{margin-top:28px;padding:6px 6px 6px 18px;border-radius:20px;background:var(--u-panel)}
-.ofl .ofl-prompt>pre{max-height:min(200px,24vh);padding-block:12px}
+.ofl .ofl-prompt>pre{max-height:min(200px,24vh);padding-block:12px 28px;scrollbar-width:none;-webkit-mask-image:linear-gradient(#000 calc(100% - 44px),transparent);mask-image:linear-gradient(#000 calc(100% - 44px),transparent)}
+.ofl .ofl-prompt>pre::-webkit-scrollbar{display:none}
 .ofl .ofl-ck{gap:0;margin-top:20px}
-.ofl .ofl-ck>li{grid-template-columns:22px minmax(0,1fr) auto;column-gap:14px;min-height:44px;padding:0 0 0 18px}
+.ofl .ofl-ck>li{grid-template-columns:22px minmax(0,1fr) auto;column-gap:14px;min-height:44px;padding:0}
 .ofl .ofl-ck b{font:500 15px/20px var(--u-sans);color:var(--u-text-2)}
 .ofl .ofl-ck li.on b{color:var(--u-text)}
 .ofl .ofl-ck small{font:500 13px/18px var(--u-sans)}
@@ -125,6 +131,8 @@
   :root:not([data-u-still]) .ofl-pane>.ofl-body>:nth-child(3){animation-delay:.09s}
   :root:not([data-u-still]) .ofl-pane>.ofl-body>:nth-child(n+4){animation-delay:.13s}
   @keyframes ofl-in{from{opacity:0;translate:0 14px}}
+  .ofl-seat{transition:opacity .3s linear .7s}
+  .ofl-seat[data-on]{transition:opacity .4s linear .35s}
   .ofl-flat{transition:transform .8s cubic-bezier(.22,1,.36,1),width .8s cubic-bezier(.22,1,.36,1),height .8s cubic-bezier(.22,1,.36,1),opacity .3s linear}
   .ofl-flat>i{transition:translate .5s cubic-bezier(.22,1,.36,1)}
 }
@@ -142,12 +150,15 @@
   .ofl-main::-webkit-scrollbar{display:none}
   .ofl-main>.ofl-room{order:-1;flex:none;width:100%;height:36vh;margin:var(--ofl-bar) 0 0;touch-action:pan-y}
   .ofl-main[data-step=welcome]>.ofl-room{flex:1 1 0;min-height:300px;margin-top:0}
-  .ofl-main:is([data-step=harnesses],[data-step=devices],[data-step=agent])>.ofl-room{height:24vh}
+  /* what is only read or named stands at the foot, and the capsule has all that is left over it */
+  .ofl-main:is([data-step=assistant],[data-step=ready])>.ofl-room{flex:1 1 0;height:auto;min-height:30vh}
+  .ofl-main:is([data-step=assistant],[data-step=ready])>.ofl-pane{flex:none}
+  .ofl-main:is([data-step=harnesses],[data-step=devices],[data-step=agent])>.ofl-room{height:32vh}
   .ofl-pane{flex:1 0 auto;height:auto;padding-inline:var(--ofl-edge);overflow:visible;-webkit-mask-image:none;mask-image:none}
   .ofl-pane.big{flex:none}
   .ofl-body{min-height:0;padding-top:8px}
-  .ofl .ofl-acts{margin-top:auto;padding:28px 0 calc(28px + var(--u-safe-b,0px))}
-  .ofl-pane.big>.ofl-acts{padding:16px 0 calc(40px + var(--u-safe-b,0px))}
+  .ofl .ofl-acts{padding:36px 0 calc(40px + var(--u-safe-b,0px))}
+  .ofl-pane.big>.ofl-acts{padding:28px 0 calc(40px + var(--u-safe-b,0px))}
   .ofl .big .ofl-h{font-size:72px}
   .ofl .big .ofl-lede{max-width:none}
   .ofl-main:not([data-step=welcome])~.ofl-bar{background:var(--u-ground)}
@@ -164,10 +175,10 @@
   .ofl-name{margin-top:22px}
   .ofl-main>.ofl-room{height:30vh}
   .ofl-main:is([data-step=harnesses],[data-step=devices],[data-step=agent])>.ofl-room{height:20vh}
-  .ofl .ofl-acts{padding:24px 0 calc(16px + var(--u-safe-b,0px))}
+  .ofl .ofl-acts{margin-top:auto;padding:28px 0 calc(16px + var(--u-safe-b,0px))}
   .ofl .ofl-acts .onb-btn{height:52px}
-  .ofl .ofl-acts .onb-btn.pri{flex:1}
-  .ofl-pane.big>.ofl-acts{flex-direction:column;align-items:stretch;padding:12px 0 calc(8px + var(--u-safe-b,0px))}
+  .ofl .ofl-acts .onb-btn:is(.pri,:only-of-type){flex:1}
+  .ofl-pane.big>.ofl-acts{flex-direction:column;align-items:stretch;padding:20px 0 calc(8px + var(--u-safe-b,0px))}
   .ofl-pane.big>.ofl-acts .onb-btn.pri{flex:none}
   .ofl-steps{flex:1;justify-content:center;gap:0}
   .ofl-st{padding:0 12px}

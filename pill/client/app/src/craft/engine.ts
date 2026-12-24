@@ -32,6 +32,11 @@ export interface Scene {
   floor?: number;
   shade?: number;
   sweep?: number;
+  /**
+   * They stand apart, with no shadow under them: each is drawn by itself, in a box about it alone, the first over the
+   * rest. For many of them on a large stage: otherwise each is looked for in every pixel there is.
+   */
+  apart?: boolean;
 }
 
 interface Begun {
@@ -247,8 +252,20 @@ function filled(s: Scene, w: number, h: number): Box {
   [l, t, r, b] = [Math.max(0, Math.floor(l)), Math.max(0, Math.floor(t)), Math.min(w, Math.ceil(r)), Math.min(h, Math.ceil(b))];
   return [l, t, Math.max(0, r - l), Math.max(0, b - t)];
 }
+/** The part of a stage one capsule is on: a close box, by its two ends. */
+function around(s: Scene, c: Cap, w: number, h: number): Box {
+  const k = c.scale ?? 1;
+  const long = rot(c.q, [0, 1, 0]);
+  const end = (by: number) => onStage(s.cam, [c.at[0] + long[0] * by * k, c.at[1] + long[1] * by * k, c.at[2] + long[2] * by * k], w, h);
+  const [a, b] = [end(-0.75), end(0.75 + (c.gap ?? 0))];
+  const r = Math.max(a.k, b.k) * k * (0.54 + (c.gap ? 0.2 : 0) + Math.hypot(...(c.side ?? [0, 0, 0]))) + 2;
+  const [l, t] = [Math.max(0, Math.floor(Math.min(a.x, b.x) - r)), Math.max(0, Math.floor(Math.min(a.y, b.y) - r))];
+  return [l, t, Math.max(0, Math.min(w, Math.ceil(Math.max(a.x, b.x) + r)) - l), Math.max(0, Math.min(h, Math.ceil(Math.max(a.y, b.y) + r)) - t)];
+}
+const apart = (s: Scene): boolean => !!s.apart && s.shade === 0;
 /** How much of a stage is drawn, 0 to 1. */
 export function share(s: Scene, w: number, h: number): number {
+  if (apart(s)) return w && h ? Math.min(1, s.caps.reduce((all, c) => (([, , x, y]) => all + x * y)(around(s, c, w, h)), 0) / (w * h)) : 0;
   const [, , x, y] = filled(s, w, h);
   return w && h ? (x * y) / (w * h) : 0;
 }
@@ -269,6 +286,7 @@ export function draw(to: HTMLCanvasElement, s: Scene, look: Look, spp: number, b
   const c2 = to.getContext("2d");
   if (!c2) return false;
   const [from, rows] = band ?? [0, h];
+  const each = apart(s);
   const [x, fy, bw, fh] = filled(s, w, h);
   const y0 = Math.max(from, fy);
   const bh = Math.min(from + rows, fy + fh) - y0;
@@ -284,13 +302,8 @@ export function draw(to: HTMLCanvasElement, s: Scene, look: Look, spp: number, b
   const off = (c: Cap) => Math.hypot(c.at[0] - eye[0], c.at[1] - eye[1], c.at[2] - eye[2]);
   // One that has gone out costs nothing, though each is looked for in every pixel; and the nearest come first, so what is
   // behind them is not drawn to be covered.
-  const caps = s.caps
-    .filter((c) => (c.fade ?? 1) >= 0.004)
-    .sort((a, b) => off(a) - off(b))
-    .slice(0, MAX_CAPS);
-  const n = caps.length;
-  for (let i = 0; i < n; i++) {
-    const c = caps[i]!;
+  const seen = s.caps.filter((c) => (c.fade ?? 1) >= 0.004);
+  const set = (c: Cap, i: number) => {
     const F = c.finish;
     f.pos.set(c.at, i * 3);
     intoLocal(c.q, f.rot, i * 9);
@@ -307,7 +320,7 @@ export function draw(to: HTMLCanvasElement, s: Scene, look: Look, spp: number, b
     f.bcol.set([...F.body.rgb, F.body.glass ? 1 : 0], i * 4);
     f.bmat.set([F.body.rough, F.body.metal ? 1 : 0, c.print ? (c.inked ?? 1) : 0, c.print ? printed(g, c.print) : 0], i * 4);
     f.ink.set(F.ink, i * 3);
-  }
+  };
   const lens = ((cam.lens ?? 22) * Math.PI) / 180;
   gl.uniform2f(u("uRes"), w, h);
   gl.uniform2f(u("uOrg"), 0, 0);
@@ -317,18 +330,6 @@ export function draw(to: HTMLCanvasElement, s: Scene, look: Look, spp: number, b
   const sn = Math.sin(down);
   gl.uniformMatrix3fv(u("uCam"), false, [1, 0, 0, 0, cs, -sn, 0, sn, cs]);
   gl.uniform1f(u("uFocal"), 1 / Math.tan(lens / 2));
-  gl.uniform1i(u("uN"), n);
-  gl.uniform3fv(u("uPos"), f.pos);
-  gl.uniformMatrix3fv(u("uRot"), false, f.rot);
-  gl.uniform3fv(u("uCapOff"), f.off);
-  gl.uniformMatrix3fv(u("uCapRot"), false, f.crot);
-  gl.uniform1fv(u("uScale"), f.scale);
-  gl.uniform1fv(u("uFade"), f.fade);
-  gl.uniform4fv(u("uCapCol"), f.ccol);
-  gl.uniform4fv(u("uCapMat"), f.cmat);
-  gl.uniform4fv(u("uBodyCol"), f.bcol);
-  gl.uniform4fv(u("uBodyMat"), f.bmat);
-  gl.uniform3fv(u("uInk"), f.ink);
   gl.uniform1i(u("uPrint"), 0);
   gl.uniform1f(u("uPrintRows"), ROWS);
   gl.uniform3fv(u("uGround"), lin(look.ground));
@@ -336,7 +337,41 @@ export function draw(to: HTMLCanvasElement, s: Scene, look: Look, spp: number, b
   gl.uniform1f(u("uFloor"), s.floor ?? -1.75);
   gl.uniform1f(u("uShade"), s.shade ?? (look.dark ? 0.85 : 0.3));
   gl.uniform1f(u("uSweep"), s.sweep ?? 9);
-  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  const paint = (n: number) => {
+    gl.uniform1i(u("uN"), n);
+    gl.uniform3fv(u("uPos"), f.pos);
+    gl.uniformMatrix3fv(u("uRot"), false, f.rot);
+    gl.uniform3fv(u("uCapOff"), f.off);
+    gl.uniformMatrix3fv(u("uCapRot"), false, f.crot);
+    gl.uniform1fv(u("uScale"), f.scale);
+    gl.uniform1fv(u("uFade"), f.fade);
+    gl.uniform4fv(u("uCapCol"), f.ccol);
+    gl.uniform4fv(u("uCapMat"), f.cmat);
+    gl.uniform4fv(u("uBodyCol"), f.bcol);
+    gl.uniform4fv(u("uBodyMat"), f.bmat);
+    gl.uniform3fv(u("uInk"), f.ink);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  };
+  if (each) {
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    for (const c of [...seen].reverse()) {
+      const [l, t, cw, ch] = around(s, c, w, h);
+      const top = Math.max(t, y0);
+      const tall = Math.min(t + ch, y0 + bh) - top;
+      if (cw <= 0 || tall <= 0) continue;
+      gl.scissor(l, h - top - tall, cw, tall);
+      set(c, 0);
+      paint(1);
+    }
+    gl.disable(gl.BLEND);
+  } else {
+    const caps = seen.sort((a, b) => off(a) - off(b)).slice(0, MAX_CAPS);
+    caps.forEach(set);
+    paint(caps.length);
+  }
   c2.clearRect(0, from, w, rows);
   c2.drawImage(cv as CanvasImageSource, x, cv.height - h + y0, bw, bh, x, y0, bw, bh);
   return true;

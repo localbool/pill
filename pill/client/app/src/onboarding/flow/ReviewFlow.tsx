@@ -20,6 +20,15 @@ const [run, setRun] = createSignal(1, { ownedWrite: true });
 /** Which first run this is: a new one draws the guide afresh. */
 export const flowRun = run;
 
+/** The workspace's harnesses, as this device holds them. */
+const held = (): Promise<Row[]> =>
+  new Promise((res) => {
+    const p = the();
+    let keys: string[] = [];
+    const stop = p.watchList({ kind: "harness" }, (k) => (keys = k));
+    setTimeout(() => (stop(), res(keys.map((id) => p.row("harness", id)).filter((r): r is Row => !!r))), 400);
+  });
+
 let timers: ReturnType<typeof setTimeout>[] = [];
 const later = (ms: number, f: () => void) => void timers.push(setTimeout(f, ms));
 const on = (step: OnboardingStep): number => {
@@ -51,8 +60,7 @@ export const reviewed = {
     resetProgress();
     void send("workspace.name_assistant", { name: ASSISTANT_NAME }).answer.catch(() => {});
     void send("workspace.set_connection", { relay: false }).answer.catch(() => {});
-    const list = (await the().read<Row>("harness.list", {}).catch(() => null))?.harnesses as Row[] | undefined;
-    for (const h of list ?? []) if (h.state !== "available") void send("harness.remove", { harness: str(h.name) }).answer.catch(() => {});
+    for (const h of await held()) if (h.state !== "available") void send("harness.remove", { harness: str(h.name) }).answer.catch(() => {});
     openOnboarding("welcome");
     setRun((n) => n + 1);
   },

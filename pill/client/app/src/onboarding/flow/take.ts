@@ -52,6 +52,8 @@ const FAR = 30;
 /** A capsule is two and a half times as long as it is thick. */
 export const LONG = 2.5;
 const TURN = Math.PI * 2;
+/** Kept clear after the words: a longer line would come up against the cap. */
+const ROOM = "\u2002";
 /** How far the cap stands off while nothing can run yet. */
 const OPEN = 0.42;
 
@@ -147,6 +149,8 @@ export class Take {
   told = "";
   /** Something was asked of it: whoever draws it is told. */
   onWake: (() => void) | null = null;
+  /** Something of it is to be somewhere else, or say something else: what is not stepped is put there. */
+  onSet: (() => void) | null = null;
   private due: { in: number; f: () => void }[] = [];
   private laid = false;
   private flat = false;
@@ -166,20 +170,28 @@ export class Take {
   private wake(): void {
     this.onWake?.();
   }
+  private set(): void {
+    this.onSet?.();
+    this.wake();
+  }
 
   // ---------------------------------------------------------------- the places
 
-  /** Where the nine are, by their order here; `out`: gone along their own length, out of the page. */
-  private field(i: number, out: boolean): Pose {
+  /**
+   * Where the nine are, by their order here; `out`: gone along their own length, out of the page. `row`: a row goes as
+   * one, all to one side; else each goes by the side of the middle one it is on, so none goes through it.
+   */
+  private field(i: number, out: boolean, row = false): Pose {
     const { room, wide, w } = this.floor;
-    const len = wide ? clamp(w * 0.3, 300, 560) : Math.min(room.w * 0.74, room.h * 0.86, 520);
+    const len = wide ? clamp(w * 0.3, 300, 560) : Math.min(room.w * 0.74, room.h * 0.62, 520);
     const thick = len / LONG;
-    const [row, along] = i < 0 ? [0, 0] : (wide ? WIDE : TALL)[i]!;
-    const a = along * (len + thick * 0.3) + (out ? (wide || row % 2 === 0 ? 1 : -1) * (w * 0.62 + len * 1.75) : 0);
-    const d = row * thick * 1.22;
+    const [at, along] = i < 0 ? [0, 0] : (wide ? WIDE : TALL)[i]!;
+    const side = at === 0 && !row ? Math.sign(along) || 1 : wide || at % 2 === 0 ? 1 : -1;
+    const a = along * (len + thick * 0.3) + (out ? side * (w * 0.62 + len * 1.75) : 0);
+    const d = at * thick * 1.22;
     const [c, s] = [Math.cos(LEAN), Math.sin(LEAN)];
     const cx = wide ? room.x + room.w * 0.56 : room.x + room.w / 2;
-    const cy = room.y + room.h * (wide ? 0.5 : 0.48);
+    const cy = room.y + room.h * (wide ? 0.5 : 0.45);
     return { x: cx + a * c + d * s, y: cy - a * s + d * c, len, tilt: LEAN };
   }
   /** Where Pill's own is in a scene. */
@@ -197,7 +209,7 @@ export class Take {
     }
     if (act === "phone") {
       const two = this.facts.paired || this.facts.inviting;
-      const len = fit(wide ? 0.62 : 0.6, 1.3, 500);
+      const len = fit(wide ? 0.62 : 0.6, 1.16, 500);
       return { x: cx - (two ? len * 0.15 : 0), y: cy - (two ? len * 0.13 : 0), len, tilt: wide ? 0.2 : 0.12, gap: 0 };
     }
     return { x: cx, y: cy, len: fit(wide ? 0.84 : 0.84, 1.9, 680), tilt: wide ? 0.2 : 0.12, gap: 0 };
@@ -211,7 +223,16 @@ export class Take {
       return { ...r, len: r.len * 0.5, fade: 0 };
     }
     if (!on || !this.facts.paired) return { x: p.x + p.len * 0.12, y: p.y + p.len * 0.08, len: p.len * 0.5, tilt: p.tilt, fade: 0 };
+    return this.seat();
+  }
+  /** The place made for the second one. */
+  seat(): Pose {
+    const p = this.place("phone");
     return { x: p.x + p.len * 0.42, y: p.y + p.len * 0.37, len: p.len * 0.58, tilt: p.tilt, fade: 1 };
+  }
+  /** Whether that place waits to be taken. */
+  get vacant(): boolean {
+    return this.laid && this.act === "phone" && this.facts.inviting && !this.facts.paired;
   }
 
   // ---------------------------------------------------------------- what the page asks
@@ -227,7 +248,7 @@ export class Take {
     // words, is part of the move under way.
     this.settle(first || floor.w !== was.w || floor.h !== was.h);
     if (first && this.act === "meet" && !less() && !this.flat) this.open();
-    this.wake();
+    this.set();
   }
   /** Everything to where this scene has it. */
   private settle(now: boolean): void {
@@ -241,30 +262,29 @@ export class Take {
   still(): void {
     this.flat = true;
     for (const d of this.due.splice(0)) d.f();
-    this.wake();
+    this.set();
   }
   /** The first screen, the first time: they come in along their own length, row by row. */
   private open(): void {
     this.others.forEach((b, i) => {
-      b.to(this.field(i, true), true);
+      b.to(this.field(i, true, true), true);
       const far = Math.abs((this.floor.wide ? WIDE : TALL)[i]![0]);
       this.at(0.12 + far * 0.09, () => b.to(this.field(i, false)));
     });
-    const p = this.field(-1, true);
-    this.pill.to({ ...p, gap: 0 }, true);
-    this.pill.to(this.place("meet"));
+    this.pill.to({ ...this.field(-1, true, true), gap: 0 }, true);
+    this.at(0.12, () => this.pill.to(this.place("meet")));
   }
   /** Typed: on the one in the middle alone. */
   type(words: string): void {
     this.pill.print(words || this.told);
     if (words) this.pill.give.v -= 0.5;
-    this.wake();
+    this.set();
   }
   /** All of them have it already, with nothing to be seen. */
   knew(words: string): void {
     this.told = words;
     for (const b of [this.pill, ...this.others]) b.print(words);
-    this.wake();
+    this.set();
   }
   /** Told: each of the others turns and has it, the nearest first. */
   tell(words: string): void {
@@ -277,7 +297,7 @@ export class Take {
       const far = Math.hypot(p.x - from.x, p.y - from.y) / from.len;
       this.at(0.1 + far * 0.16, () => b.say(words));
     });
-    this.wake();
+    this.set();
   }
   /** On to another scene. */
   go(act: Act): void {
@@ -301,7 +321,7 @@ export class Take {
     this.pill.to(this.place(act));
     this.twin.to(this.beside());
     if (less()) this.settle(true);
-    this.wake();
+    this.set();
   }
   /** What setup has come to: what changed is seen to. `turn`: a new name comes round, rather than being typed. */
   know(facts: Facts, turn = false): void {
@@ -325,14 +345,14 @@ export class Take {
     this.pill.to(this.place(this.act));
     this.twin.to(this.beside());
     if (less()) this.settle(true);
-    this.wake();
+    this.set();
   }
 
   // ---------------------------------------------------------------- a hand on it
 
   /** The one under a point of the page. */
   private under(x: number, y: number): Body | null {
-    const all = this.act === "meet" ? [this.pill, ...this.others] : this.twin.fade.x > 0.5 ? [this.twin, this.pill] : [this.pill];
+    const all = this.act === "meet" ? [this.pill, ...this.others] : this.twin.fade.x > 0.5 ? [this.pill, this.twin] : [this.pill];
     for (const b of all) {
       const [dx, dy] = [x - b.x.x, y - b.y.x];
       const [c, s] = [Math.cos(b.tilt.x), Math.sin(b.tilt.x)];
@@ -405,17 +425,17 @@ export class Take {
       if (b.fade.x < 0.004 || b.x.x < -half || b.x.x > w + half || b.y.x < -half || b.y.x > h + half) continue;
       caps.push({
         finish: b.finish,
-        at: [(b.x.x - w / 2) / K, (h / 2 - b.y.x) / K, b === this.twin ? 0.6 : 0],
+        at: [(b.x.x - w / 2) / K, (h / 2 - b.y.x) / K, 0],
         q: b.q(this.act === "meet" ? undefined : hand),
         scale: (b.len.x / LONG / K) * (1 + b.give.x * 0.05),
         fade: smooth(0, 1, clamp(b.fade.x)),
         gap: b.gap.x,
         lean: -b.gap.x * 0.3,
         twist: b.gap.x * 1.1,
-        print: b.words || undefined,
+        print: b.words ? b.words + ROOM : undefined,
         inked: b.inked.x,
       });
     }
-    return { caps, cam: { far: FAR, lens: 2 * (180 / Math.PI) * Math.atan(h / (2 * K * FAR)), down: 0, y: 0 }, shade: 0 };
+    return { caps, cam: { far: FAR, lens: 2 * (180 / Math.PI) * Math.atan(h / (2 * K * FAR)), down: 0, y: 0 }, shade: 0, apart: true };
   }
 }

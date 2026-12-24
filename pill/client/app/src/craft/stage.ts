@@ -9,7 +9,7 @@ export interface Play {
   /** The scene `dt` seconds on, and whether it still moves. */
   (dt: number): { scene: Scene; moving: boolean };
 }
-const FILM_SPP = 5;
+const FILM_SPP = 3;
 const REST_SPP = 12;
 /** Under a finger the screen is small and close-set, and the graphics chip a tenth of a desk's. */
 const coarse = typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;

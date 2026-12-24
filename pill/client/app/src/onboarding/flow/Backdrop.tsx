@@ -35,10 +35,8 @@ export function Backdrop(props: { take: Take; page: Accessor<HTMLElement | undef
     const room = props.room();
     if (!page || !room || !cv) return;
     let gone = false;
-    take.onWake = () => {
-      stage?.wake();
-      if (!stage) queueMicrotask(() => !gone && setTurn((n) => n + 1));
-    };
+    take.onWake = () => stage?.wake();
+    take.onSet = () => queueMicrotask(() => !gone && setTurn((n) => n + 1));
     const flat = () => {
       if (gone || stage) return;
       take.still();
@@ -64,14 +62,22 @@ export function Backdrop(props: { take: Take; page: Accessor<HTMLElement | undef
       gone = true;
       clearTimeout(late);
       ro.disconnect();
-      take.onWake = null;
+      take.onWake = take.onSet = null;
       stage?.dispose();
     };
   });
   onCleanup(() => stage?.dispose());
-  const bodies = () => (turn(), [take.pill, ...take.others, take.twin]);
+  const bodies = () => (turn(), [...take.others, take.twin, take.pill]);
+  // the place for the second one: there from when it can come until it has
+  const seat = () => {
+    turn();
+    const p = take.seat();
+    const thick = p.len / LONG;
+    return { width: `${p.len}px`, height: `${thick}px`, transform: `translate(${p.x - p.len / 2}px,${p.y - thick / 2}px) rotate(${(-p.tilt * 180) / Math.PI}deg)` };
+  };
   return (
     <>
+      <i class="ofl-seat" aria-hidden="true" data-on={(turn(), take.vacant) ? "" : undefined} style={seat()} />
       <canvas ref={(el) => (cv = el)} class="ofl-cv" aria-hidden="true" data-u-pic="" data-on={how() === "drawn" ? "" : undefined} />
       <Show when={how() === "flat"}>
         <div class="ofl-flats" aria-hidden="true">

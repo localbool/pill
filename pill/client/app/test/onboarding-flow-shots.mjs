@@ -19,6 +19,11 @@ export const DEVICES = {
   desktop: { width: 1440, height: 900, finger: false, scale: 2 },
   tablet: { width: 834, height: 1194, finger: true, scale: 2 },
   phone: { width: 390, height: 844, finger: true, scale: 2 },
+  // the edges: a small laptop, a large desk, an iPad on its side, the smallest phone
+  laptop: { width: 1280, height: 720, finger: false, scale: 1 },
+  desk: { width: 1920, height: 1080, finger: false, scale: 1 },
+  landscape: { width: 1194, height: 834, finger: true, scale: 1 },
+  small: { width: 360, height: 640, finger: true, scale: 2 },
 };
 /** The page open on the guide, its clock in our hands. */
 export async function studio(device, { scale } = {}) {
@@ -45,6 +50,7 @@ export async function studio(device, { scale } = {}) {
   return { app, d, device, load, picture, pass };
 }
 
+/** Only looked at: the three that are signed off are the first. */
 if (process.argv[1]?.endsWith("onboarding-flow-shots.mjs")) {
   for (const device of Object.keys(DEVICES)) {
     const themes = ["dark", "light"].filter((t) => !only.length || only.includes(device) || only.includes(`${device}:${t}`));
@@ -61,7 +67,11 @@ if (process.argv[1]?.endsWith("onboarding-flow-shots.mjs")) {
         await picture(`1-welcome-${at}`);
         await to("assistant");
         await picture(`2-name-${at}`);
-        await to("harnesses");
+        // its own Continue: the name is kept
+        await app.run(`document.querySelector('.ofl-acts .onb-btn.pri').click()`);
+        await app.until(`document.querySelector('.ofl-main').dataset.step === 'harnesses'`, 10_000);
+        await wait(200);
+        await pass(2600);
         await picture(`3-connect-${at}`);
         await app.run(`document.querySelector('.onb-hr .onb-add')?.click()`);
         await app.until(`!!document.querySelector('.onb-hr.open .acx-go')`, 15_000).catch((e) => console.error(String(e)));
