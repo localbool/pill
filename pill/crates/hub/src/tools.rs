@@ -1381,6 +1381,7 @@ const CURATED: &[(&str, &str)] = &[
     ("workspace_set_decision_model", "Set the decision model"),
     ("workspace_set_drafts_window", "Set the drafts window"),
     ("workspace_set_auto_settle", "Set auto-settle"),
+    ("workspace_set_idle_compact", "Set idle compaction"),
     ("threads_settle_idle", "Settle idle threads"),
     ("workspace_set_hub_node", "Switch work on the hub's machine on or off"),
     ("workspace_set_default_model", "Set the default model"),

@@ -515,7 +515,10 @@ mod budget {
         // Token Efficiency Fix 3 (2026-12-19, boat.dev, waves/active
         // #18434 Step 1): a role's `context_window` (`ContextWindow`) and
         // `auto_compact_cold_over`. Was 4672 (4613).
-        ("role_create", 4928), // 4870
+        // +`prompt_cache_ttl` (opt-in 1h prompt cache): its field and its
+        // type, beside the multi-source `source`. Measured with both on
+        // boat.dev (#51574, job_01MAG9Q5ST7BZB6CH0TZJHS23V): ~1% over.
+        ("role_create", 5100), // 5043
         ("place_add", 4224), // 4205
         ("wait_remove", 4224), // 4208
         // Phase 3.2 (2026-12-18, boat.dev, waves/active #24220 Step 4): a
@@ -525,7 +528,9 @@ mod budget {
         ("usage_set_settings", 4096), // 4080
         // Token Efficiency Fix 3 (2026-12-19, boat.dev, #18434 Step 1): the
         // same two fields, and `clear` naming them. Was 4480 (4474).
-        ("role_update", 4800), // 4738 (multi-source `source`, +45)
+        // +`prompt_cache_ttl` and `clear` naming it (#51574), beside the
+        // multi-source `source` (+45): the same job, ~1% over.
+        ("role_update", 5000), // 4953
         // A reader's text may be sent as `reader` (Integrations S2 follow-up,
         // reader runs). Measured again on Boat (2026-12-13, reader
         // residuals): 3963, lowered to its ceiling. Was 4000 (3993).
@@ -1343,7 +1348,9 @@ mod ceilings {
     // worker's note), NI-W7's six (+6), and built-in Integration Routing
     // removed (-2): Hive 340 (byte ceiling from NI-W7).
     // With Track 1A's two (see the worker's note): Hive 342.
-    pub const HIVE_TOOLS: usize = 342;
+    // `thread_set_prompt_cache_ttl` (+1 through the Hive's `thread_`
+    // prefix; deferred, never core): Hive 343, within main's byte ceiling.
+    pub const HIVE_TOOLS: usize = 343;
     pub const HIVE_BYTES: usize = 383_500;
     // Deliverable Layer DL-1C (+15 to home and owner), Wave A3 (+4 to every
     // tier), DL-3A (+4 to home and owner), Sidebar Pages S2 (+1 to every
@@ -1478,9 +1485,12 @@ mod ceilings {
     // by a hub with cards on alone; counted here as the most there is.
     // + Track 1A's `thread_rewind_preview` and `thread_rewind` (+2): home
     // 541, owner 584, within the byte ceilings above.
-    pub const HOME_TOOLS: usize = 541;
+    // `thread_set_prompt_cache_ttl` and `workspace_set_idle_compact` (+2,
+    // opt-in 1h prompt cache and pre-expiry idle compaction; deferred):
+    // home 543, owner 586, within main's byte ceilings.
+    pub const HOME_TOOLS: usize = 543;
     pub const HOME_BYTES: usize = 553_000;
-    pub const OWNER_TOOLS: usize = 584;
+    pub const OWNER_TOOLS: usize = 586;
     pub const OWNER_BYTES: usize = 598_000;
 }
 

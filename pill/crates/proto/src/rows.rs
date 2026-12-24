@@ -102,6 +102,67 @@ impl Actor {
 
 // ---------------------------------------------------------------- workspace
 
+/// Which idle threads are compacted before their cache expires.
+///
+/// [`Workspace::idle_compact`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum IdleCompactMode {
+    /// None (the default).
+    #[default]
+    Off,
+    /// Only idle threads waiting on background work: a job, a helper, a
+    /// blocking wait, a peer's question or a wake.
+    Waiting,
+    /// Every idle thread not settled, those waiting on background work
+    /// included.
+    Idle,
+}
+
+impl IdleCompactMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            IdleCompactMode::Off => "off",
+            IdleCompactMode::Waiting => "waiting",
+            IdleCompactMode::Idle => "idle",
+        }
+    }
+}
+
+/// Pre-expiry idle compaction, for every harness alike
+/// ([`Workspace::idle_compact`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct IdleCompact {
+    #[serde(default)]
+    pub mode: IdleCompactMode,
+    /// How long before the cache would expire it is compacted, in
+    /// milliseconds. None: [`IdleCompact::DEFAULT_LEAD_MS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_ms: Option<Millis>,
+    /// The fewest context tokens in use worth compacting. None:
+    /// [`IdleCompact::DEFAULT_MIN_TOKENS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_tokens: Option<u64>,
+}
+
+impl IdleCompact {
+    /// Thirty seconds before expiry: 4m30s into a five-minute cache.
+    pub const DEFAULT_LEAD_MS: Millis = 30_000;
+    pub const LEAST_LEAD_MS: Millis = 10_000;
+    pub const MOST_LEAD_MS: Millis = 180_000;
+    pub const DEFAULT_MIN_TOKENS: u64 = 30_000;
+    /// The fewest `min_tokens` may name ([`AUTO_COMPACT_COLD_OVER_MIN`]).
+    pub const LEAST_MIN_TOKENS: u64 = AUTO_COMPACT_COLD_OVER_MIN;
+
+    pub fn is_off(&self) -> bool {
+        self.mode == IdleCompactMode::Off && self.lead_ms.is_none() && self.min_tokens.is_none()
+    }
+
+    pub fn min_tokens(&self) -> u64 {
+        self.min_tokens.unwrap_or(Self::DEFAULT_MIN_TOKENS)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Workspace {
     pub name: String,
@@ -183,6 +244,13 @@ pub struct Workspace {
     /// default, a channel's own over the workspace's.
     #[serde(default, skip_serializing_if = "crate::rotation::SessionRotationSettings::is_default")]
     pub session_rotation: crate::rotation::SessionRotationSettings,
+    /// Whether idle threads not settled are compacted shortly before their
+    /// prompt cache would expire (`workspace.set_idle_compact`), so coming
+    /// back later continues on a compacted session rather than re-reading
+    /// the whole context cold. One setting for every harness. Off by
+    /// default.
+    #[serde(default, skip_serializing_if = "IdleCompact::is_off")]
+    pub idle_compact: IdleCompact,
     /// Old records only: the member's own chat channel as part 13 kept it.
     /// The hub's tick moves it into a channel row flagged `assistant`
     /// (BRIEF-P1), and clears it.
@@ -3799,6 +3867,38 @@ impl ContextWindow {
     }
 }
 
+/// Claude Code's prompt cache lifetime.
+///
+/// `promptCacheTtl`: a thread's own over its role's; other harnesses
+/// ignore it.
+/// None: the CLI picks (an hour on a Claude subscription within its
+/// limits, five minutes on an API key, pill-router, Bedrock, Vertex or
+/// Foundry).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub enum PromptCacheTtl {
+    #[serde(rename = "5m")]
+    Short5m,
+    #[serde(rename = "1h")]
+    Long1h,
+}
+
+impl PromptCacheTtl {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PromptCacheTtl::Short5m => "5m",
+            PromptCacheTtl::Long1h => "1h",
+        }
+    }
+
+    /// How long the cache lives, in milliseconds.
+    pub fn ttl_ms(self) -> Millis {
+        match self {
+            PromptCacheTtl::Short5m => 5 * 60 * 1000,
+            PromptCacheTtl::Long1h => 60 * 60 * 1000,
+        }
+    }
+}
+
 /// The fewest context tokens `auto_compact_cold_over` may name: under it a
 /// thread would compact on nearly every cold resume.
 pub const AUTO_COMPACT_COLD_OVER_MIN: u64 = 10_000;
@@ -3960,6 +4060,10 @@ pub struct Role {
     /// compacted before its next turn. None: never.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_compact_cold_over: Option<u64>,
+    /// Its Claude Code threads' prompt cache lifetime ([`PromptCacheTtl`]),
+    /// unless a thread names its own. None: the CLI's own choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_cache_ttl: Option<PromptCacheTtl>,
     /// When to use it: when other agents should hand work to this role,
     /// written for them (not what it does). Read from `when_to_use` too.
     #[serde(default, alias = "when_to_use")]
@@ -5782,6 +5886,11 @@ pub struct Thread {
     /// of its JSON when false, so older rows read as before.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_auto_settle: bool,
+    /// Its own prompt cache lifetime on Claude Code
+    /// (`thread.set_prompt_cache_ttl`), over its role's. None: its role's,
+    /// else the CLI's own choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_cache_ttl: Option<PromptCacheTtl>,
     /// Where the member put it among its list: its project's discussions,
     /// or with no project the Home threads (`thread.reorder`). None: not
     /// placed yet, so it shows above the placed ones, newest first. Cleared

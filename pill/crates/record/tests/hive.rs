@@ -129,6 +129,7 @@ fn a_project_starts_with_its_hive_and_its_workhorse() {
             target: None,
             context_window: None,
             auto_compact_cold_over: None,
+            prompt_cache_ttl: None,
             speed: None,
             source: None,
         })
@@ -168,6 +169,7 @@ fn a_project_starts_with_its_hive_and_its_workhorse() {
         target: None,
         context_window: None,
         auto_compact_cold_over: None,
+        prompt_cache_ttl: None,
         speed: None,
         source: None,
     };

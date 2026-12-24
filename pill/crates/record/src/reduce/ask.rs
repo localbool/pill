@@ -6660,6 +6660,7 @@ fn edited_summary(spec: &PartSpec) -> Option<String> {
                 bits.extend(a.at_once.map(|n| format!("{n} at once")));
                 bits.extend(a.context_window.map(|w| format!("{} context", w.as_str())));
                 bits.extend(a.auto_compact_cold_over.map(|n| format!("compact when idle over {n} tokens")));
+                bits.extend(a.prompt_cache_ttl.map(|t| format!("{} prompt cache", t.as_str())));
                 bits.join(", ")
             }
             Command::RoleUpdate(a) => {
@@ -6682,6 +6683,10 @@ fn edited_summary(spec: &PartSpec) -> Option<String> {
                 bits.extend(a.auto_compact_cold_over.map(|n| format!("compact when idle over {n} tokens")));
                 if a.clear.contains(&RoleField::AutoCompactColdOver) {
                     bits.push("never compact when idle".to_owned());
+                }
+                bits.extend(a.prompt_cache_ttl.map(|t| format!("{} prompt cache", t.as_str())));
+                if a.clear.contains(&RoleField::PromptCacheTtl) {
+                    bits.push("default prompt cache".to_owned());
                 }
                 bits.join(", ")
             }

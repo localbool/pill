@@ -119,6 +119,7 @@ fn set_at_once(role: &RoleId, at_once: u32) -> Command {
         target: None,
         context_window: None,
         auto_compact_cold_over: None,
+        prompt_cache_ttl: None,
         speed: None,
         source: None,
     })

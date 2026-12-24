@@ -2453,6 +2453,8 @@ pub struct RoleCreate {
     /// Tokens over which a thread idle 5+ min compacts first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_compact_cold_over: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_cache_ttl: Option<crate::rows::PromptCacheTtl>,
     /// When to use it: when other agents should hand work to this role
     /// (not what it does). Also taken as `when_to_use`.
     #[serde(default, deserialize_with = "null_as_default", alias = "when_to_use")]
@@ -2492,6 +2494,8 @@ pub enum RoleField {
     Target,
     ContextWindow,
     AutoCompactColdOver,
+    /// With none, the CLI's own choice.
+    PromptCacheTtl,
 }
 
 /// What is given changes; `clear` names the fields to empty.
@@ -2565,6 +2569,8 @@ pub struct RoleUpdate {
     pub context_window: Option<ContextWindow>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_compact_cold_over: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_cache_ttl: Option<crate::rows::PromptCacheTtl>,
     /// When to use it, for the other agents. Also taken as `when_to_use`.
     #[serde(default, alias = "when_to_use")]
     pub text: Option<String>,
@@ -3312,6 +3318,24 @@ pub struct SetAutoSettle {
     pub after_ms: Option<Millis>,
 }
 
+/// `workspace.set_idle_compact`: whether idle threads not settled are
+/// compacted shortly before their prompt cache expires, across every
+/// harness. `mode` is required; `lead_ms` and `min_tokens` left out (or
+/// null) take their defaults.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SetIdleCompact {
+    /// `off` (default), `waiting` (on background work) or `idle` (all).
+    pub mode: crate::rows::IdleCompactMode,
+    /// How long before expiry: 10 to 180 seconds, in milliseconds. Left
+    /// out: 30 seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_ms: Option<Millis>,
+    /// The fewest context tokens in use worth compacting: 10,000 or more.
+    /// Left out: 30,000.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_tokens: Option<u64>,
+}
+
 /// A field that must be there, null or a number: with `deserialize_with`,
 /// serde no longer reads a missing `Option` as `None`.
 fn explicit_millis<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<Millis>, D::Error> {
@@ -3970,6 +3994,22 @@ pub struct ThreadPin {
 pub struct ThreadSetAutoSettle {
     pub thread: ThreadId,
     pub auto_settle: bool,
+}
+
+/// `thread.set_prompt_cache_ttl`: a thread's own prompt cache lifetime on
+/// Claude Code, over its role's. Null: back to its role's, else the CLI's
+/// own choice.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadSetPromptCacheTtl {
+    pub thread: ThreadId,
+    /// `5m` or `1h`; null clears it. Always said: left out is refused.
+    #[serde(deserialize_with = "explicit_ttl")]
+    #[schemars(required)]
+    pub prompt_cache_ttl: Option<crate::rows::PromptCacheTtl>,
+}
+
+fn explicit_ttl<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<crate::rows::PromptCacheTtl>, D::Error> {
+    Option::<crate::rows::PromptCacheTtl>::deserialize(de)
 }
 
 /// Threads in a new order, first first: a project's discussions, or with
@@ -7681,6 +7721,7 @@ commands! {
     "thread.allow_paths" => ThreadAllowPaths(ThreadAllowPaths), Member, None, "Add folders to a task's own: `paths` (absolute, or under the home folder; never `..`) it works in and hands on, saying `why` in a line. Reading files on a node (`files_list_on_node`, `files_read_from_node`) is not held to them, and needs none of this; a node too old to read past a task's folders reads these. A thread's call applies at once on the member's direct word; else he is asked first.";
     "thread.pin" => ThreadPin(ThreadPin), Anyone, None, "Pin a thread, or unpin it.";
     "thread.set_auto_settle" => ThreadSetAutoSettle(ThreadSetAutoSettle), Anyone, None, "Keep a thread from being auto settled, or let it settle by itself again. `auto_settle: false` is the member's Don't auto settle; `true` lets it settle when quiet, from a fresh window. Settling it by hand still works.";
+    "thread.set_prompt_cache_ttl" => ThreadSetPromptCacheTtl(ThreadSetPromptCacheTtl), Anyone, None, "Set a thread's own Claude Code prompt cache lifetime, over its role's: `5m` or `1h` (cache writes cost more for `1h`, so only the member sets it; reads after a long pause stay warm). Null goes back to its role's, else the CLI's own choice. Other harnesses ignore it.";
     "thread.reorder" => ThreadReorder(ThreadReorder), Member, None, "Put discussions of one project, or with no project the Home threads, in a new order, first first: the member's own order. Ones left out keep their places among them; ones never placed show above, newest first.";
     "thread.snooze" => ThreadSnooze(ThreadSnooze), Anyone, None, "Snooze a thread until a time, or end the snooze.";
     "thread.wait_helpers" => ThreadWaitHelpers(ThreadWaitHelpers), Anyone, None, "Wait on your helpers or threads you started (left out: you): `mode` `each` (default), `all` or `any`; `helpers` names them, one already done is reported at once; `wake_on_blocked` wakes on an ask, stuck item or failure; `timeout_ms` wakes with their status; `indefinite` parks until `clear`. Reports list verified files, items, deliverables and Git state.";
@@ -7876,6 +7917,7 @@ commands! {
     "workspace.set_decision_model" => WorkspaceSetDecisionModel(SetDecisionModel), Member, None, "Set the decision model the hub asks what only needs deciding (does a past session bear on a turn, can Hive answer an ask, which role takes an item, is a thread stuck or slow, does this need the member now), through a decisions provider. Empty clears it: a small chat model answers instead.";
     "workspace.set_drafts_window" => WorkspaceSetDraftsWindow(SetDraftsWindow), Member, None, "Set how close together drafts to one person are merged into one To send ask, in milliseconds. Zero: never merged.";
     "workspace.set_auto_settle" => WorkspaceSetAutoSettle(SetAutoSettle), Member, None, "Settle quiet discussions and threads by themselves after `after_ms` of inactivity (a minute to 365 days), only when nothing of theirs is open or waiting (asks, background work, jobs, helpers, peers, claims, replies, watches, wakes, routines). `after_ms` is required; null turns it off, the default.";
+    "workspace.set_idle_compact" => WorkspaceSetIdleCompact(SetIdleCompact), Member, None, "Compact idle threads not settled shortly before their prompt cache expires, every harness alike: `mode` `off` (default), `waiting` (only threads waiting on jobs, helpers, peers or wakes) or `idle` (every idle thread). Optional `lead_ms` (10-180 s before expiry, default 30 s) and `min_tokens` (10,000 or more, default 30,000).";
     "workspace.set_session_rotation" => WorkspaceSetSessionRotation(SetSessionRotation), Member, None, "Set how long channel and assistant threads keep one harness session before it rotates in place (`after_ms`) and how often a busy one past it is nudged (`nudge_ms`), for the workspace or one `channel`. Sets both: null is the default (4h, hourly), 0 off (nudged once). The owner's assistant thread follows the workspace's; a channel's own, its conversations.";
     "workspace.move_hub" => WorkspaceMoveHub(HubMoveTo), Member, None, "Move the hub to another machine: a node's machine (`dest: {kind: node}`), whose node keeps its identity, or a new machine (`dest: {kind: new}`), standalone or with a new node; `old_node` says what becomes of the node the hub leaves. Answered with the move's token (24 hours), once, and the `pill-hub move-in` line to run there after `pill-hub snapshot export`. Older callers name an https address in `to`. With neither `dest` nor `to`, a move under way is called off. The member's alone.";
     "workspace.set_hub_node" => WorkspaceSetHubNode(HubSetNode), Member, None, "Switch the node on the hub's own machine on or off. Off, no thread runs on that machine; the hub keeps running. The hub itself never runs a thread.";
@@ -9324,6 +9366,7 @@ mod tests {
                     "allow_paths",
                     "pin",
                     "set_auto_settle",
+                    "set_prompt_cache_ttl",
                     "reorder",
                     "snooze",
                     "wait_helpers",
@@ -9462,6 +9505,7 @@ mod tests {
                     "set_decision_model",
                     "set_drafts_window",
                     "set_auto_settle",
+                    "set_idle_compact",
                     "set_session_rotation",
                     "move_hub",
                     "set_hub_node",
@@ -9654,7 +9698,9 @@ mod tests {
         // `.settings_lock` and `.unlock_for_ask` (+8, VP-1 Vault password).
         // `thread.rewind` (+1, Track 1A: a thread rewound to a message,
         // its files put back from per-turn git checkpoints).
-        assert_eq!(wanted.len(), 467);
+        // `thread.set_prompt_cache_ttl` and `workspace.set_idle_compact`
+        // (+2, opt-in 1h prompt cache and pre-expiry idle compaction).
+        assert_eq!(wanted.len(), 469);
         let have: Vec<String> = registry()
             .iter()
             .filter(|spec| !spec.name.starts_with("hub."))
@@ -9919,6 +9965,7 @@ mod tests {
             "workspace.set_rules_budget",
             "workspace.set_asks_first",
             "workspace.set_auto_settle",
+            "workspace.set_idle_compact",
             "workspace.set_default_model",
             "device.pair",
             "device.rename",

@@ -589,6 +589,64 @@ pub(crate) fn active_jobs_held_sql() -> String {
     )
 }
 
+/// Whether an idle thread not settled waits on background work, read
+/// with auto-settle's own fields and job predicate (the same
+/// [`crate::schema::JOB_ACTIVE`] SQL), for this one thread: a job queued
+/// or running of its own or whose end would wake it (`thread` or
+/// `notify_thread`, `job_start` on a sandbox or node included), an active
+/// direct helper of its own (a child whose `parent.thread` is it: running,
+/// queued or parked, with words queued, or holding work itself), helpers
+/// it waits on (or an indefinite wait on them), a blocking wait, a
+/// question it put to a peer or one put to it, or a pending wake for it.
+/// Only its direct helpers are read: a grandchild or a helper started on
+/// its behalf by another thread counts only through what its own helper
+/// shows (its state, its queue, its `holds_work`), not as auto-settle's
+/// `Guards::read_helpers` walks them.
+/// Read for the one thread, by its id: never a sweep. Its harness's own
+/// live background process (`holds_work`) is not counted: a thread that
+/// holds one is never compacted, so it is no reason to.
+/// What pre-expiry idle compaction's `waiting` mode admits
+/// (`runner::compaction`).
+pub(crate) fn waiting_on_background_work(conn: &rusqlite::Connection, row: &Thread) -> R<bool> {
+    if row.waiting_on.is_some() || !row.waits_on_helpers.is_empty() || row.helper_wait_indefinite || !row.peer_questions.is_empty() {
+        return Ok(true);
+    }
+    let id = row.id.as_str();
+    let some = |sql: &str| -> R<bool> {
+        let mut stmt = conn.prepare_cached(sql)?;
+        Ok(stmt.exists([id])?)
+    };
+    let jobs = format!(
+        "SELECT 1 FROM {} WHERE ({}) = 1 AND (json_extract(body, '$.thread') = ?1 OR json_extract(body, '$.notify_thread') = ?1) LIMIT 1",
+        table(RowKind::Job),
+        crate::schema::JOB_ACTIVE
+    );
+    if some(&jobs)? {
+        return Ok(true);
+    }
+    let helpers = format!(
+        "SELECT 1 FROM {} WHERE gone = 0 AND {HELPERS_NOT_ARCHIVED} AND json_extract(body, '$.parent.thread') = ?1 \
+         AND (state IN ('running', 'queued', 'parked') OR COALESCE(json_array_length(body, '$.queued'), 0) > 0 \
+         OR COALESCE(json_extract(body, '$.holds_work'), 0) = 1) LIMIT 1",
+        table(RowKind::Thread)
+    );
+    if some(&helpers)? {
+        return Ok(true);
+    }
+    let wakes = format!("SELECT 1 FROM {} WHERE gone = 0 AND target_kind = 'thread' AND state = 'pending' AND target_id = ?1 LIMIT 1", table(RowKind::Wake));
+    if some(&wakes)? {
+        return Ok(true);
+    }
+    // As [`run::peer_askers_sql`] finds askers, for this one asker.
+    let asks = format!(
+        "SELECT 1 FROM {} t, json_each(t.body, '$.peer_questions') q \
+         WHERE t.gone = 0 AND t.state != 'archived' AND json_array_length(t.body, '$.peer_questions') > 0 \
+         AND json_extract(q.value, '$.from') = ?1 LIMIT 1",
+        table(RowKind::Thread)
+    );
+    some(&asks)
+}
+
 /// The first column of every row `sql` reads (with `params`), where it is
 /// text.
 fn texts(ctx: &Ctx, sql: &str, params: &[Sql]) -> R<HashSet<String>> {

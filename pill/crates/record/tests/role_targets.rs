@@ -62,6 +62,7 @@ fn update(role: &RoleId) -> RoleUpdate {
         clear: Vec::new(),
         context_window: None,
         auto_compact_cold_over: None,
+        prompt_cache_ttl: None,
         speed: None,
         source: None,
     }
@@ -176,6 +177,7 @@ fn a_roles_target_is_the_members_alone_and_checked() {
             target: Some(target(format!("node:{mac}"))),
             context_window: None,
             auto_compact_cold_over: None,
+            prompt_cache_ttl: None,
             speed: None,
             source: None,
         }),

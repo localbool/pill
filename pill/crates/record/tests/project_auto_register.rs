@@ -458,6 +458,7 @@ fn a_hive_discussion_started_by_the_members_first_message_is_registered_from_it(
             target: None,
             context_window: None,
             auto_compact_cold_over: None,
+            prompt_cache_ttl: None,
             speed: None,
             source: None,
         }),

@@ -554,7 +554,29 @@ fn flag_settings(request: &RunRequest) -> Value {
         "ultracode": on(request.reasoning == Some(ReasoningLevel::Ultracode)),
         "attribution": if no_attribution { no_attribution_setting() } else { Value::Null },
         "includeCoAuthoredBy": if no_attribution { Value::Bool(false) } else { Value::Null },
+        "promptCacheTtl": prompt_cache_ttl(request).map_or(Value::Null, |ttl| Value::String(ttl.into())),
     })
+}
+
+/// The run option the hub sets on a turn whose thread or role opts into a
+/// prompt cache lifetime (pill-hub's `runner::dispatch`): `"5m"` or `"1h"`,
+/// the CLI's own `promptCacheTtl` setting (2.1.354). Unset, the CLI picks
+/// (1h on a subscription within its limits, 5m on an API key).
+///
+/// Only the main session's lifetime: `subagentPromptCacheTtl` is left at
+/// the CLI's own default (5m) on purpose, as a subagent's short-lived
+/// context rarely outlives five minutes and an hour's writes would cost
+/// more for nothing.
+pub const PROMPT_CACHE_TTL_OPTION: &str = "promptCacheTtl";
+
+/// The prompt cache lifetime the run asks for ([`PROMPT_CACHE_TTL_OPTION`]):
+/// only `"5m"` or `"1h"`, anything else left to the CLI.
+fn prompt_cache_ttl(request: &RunRequest) -> Option<&'static str> {
+    match request.model_options.get(PROMPT_CACHE_TTL_OPTION).and_then(Value::as_str)? {
+        "5m" => Some("5m"),
+        "1h" => Some("1h"),
+        _ => None,
+    }
 }
 
 /// The run option the hub sets on a turn whose project links a repository
@@ -915,6 +937,9 @@ impl ClaudeHarness {
         if no_ai_attribution(request) {
             settings.insert("attribution".into(), no_attribution_setting());
             settings.insert("includeCoAuthoredBy".into(), Value::Bool(false));
+        }
+        if let Some(ttl) = prompt_cache_ttl(request) {
+            settings.insert(PROMPT_CACHE_TTL_OPTION.into(), Value::String(ttl.into()));
         }
         if request.env.contains_key(crate::ISOLATED_VM_ENV) {
             settings.extend(no_commands_of_the_folders());
@@ -1707,6 +1732,10 @@ impl Harness for ClaudeHarness {
             // a fresh process ([`flag_settings`]), as Codex does for a
             // service tier cleared.
             && (!option_is_on(&live.model_options, "fastMode") || option_is_on(&next.model_options, "fastMode"))
+            // A cache lifetime cleared back to the CLI's own choice: a live
+            // `null` leaves the launch value set (and billing 1h writes), so
+            // a fresh process. Setting or switching one is taken in place.
+            && (prompt_cache_ttl(live).is_none() || prompt_cache_ttl(next).is_some())
             // Thinking and ultracode alike: both launch as `--settings`
             // keys, so turning either off takes a fresh process.
             && (!option_is_on(&live.model_options, "thinking") || option_is_on(&next.model_options, "thinking"))
@@ -5810,6 +5839,46 @@ mod access_tests {
         off.model_options.insert("fastMode".into(), json!(false));
         assert!(!harness.reconfigures_in_place(&fast, &off), "fast -> fastMode false: a fresh process");
         assert!(harness.reconfigures_in_place(&standard, &standard.clone()));
+    }
+
+    /// The prompt cache lifetime option: launched with in `--settings`, sent
+    /// live, only `5m` or `1h`, and cleared back to the CLI's own choice in
+    /// a fresh process (a live `null` never clears a launch value).
+    #[test]
+    fn prompt_cache_ttl_launches_applies_live_and_restarts_when_cleared() {
+        assert_eq!(PROMPT_CACHE_TTL_OPTION, "promptCacheTtl", "the hub sets it by this name");
+        let unset = request(AccessMode::FullAccess, true, false);
+        let with = |value: serde_json::Value| {
+            let mut r = unset.clone();
+            r.model_options.insert(PROMPT_CACHE_TTL_OPTION.into(), value);
+            r
+        };
+        let (long, short) = (with(json!("1h")), with(json!("5m")));
+        assert_eq!(launch_settings(&unset), None, "unset: no --settings of its own");
+        assert_eq!(flag_settings(&unset)["promptCacheTtl"], json!(null));
+        assert_eq!(launch_settings(&long).expect("launched with --settings"), json!({ "promptCacheTtl": "1h" }));
+        assert_eq!(launch_settings(&short).expect("launched with --settings"), json!({ "promptCacheTtl": "5m" }));
+        assert_eq!(flag_settings(&long)["promptCacheTtl"], json!("1h"));
+        assert_eq!(flag_settings(&short)["promptCacheTtl"], json!("5m"));
+        for bad in [json!("2h"), json!("1H"), json!(3600), json!(true), json!(null)] {
+            let r = with(bad.clone());
+            assert_eq!(launch_settings(&r), None, "{bad} ignored at launch");
+            assert_eq!(flag_settings(&r)["promptCacheTtl"], json!(null), "{bad} ignored live");
+        }
+        // Beside other flag settings at launch.
+        let mut fast_long = long.clone();
+        fast_long.model_options.insert("fastMode".into(), json!(true));
+        assert_eq!(launch_settings(&fast_long).unwrap(), json!({ "fastMode": true, "promptCacheTtl": "1h" }));
+
+        let harness = ClaudeHarness::default();
+        assert!(harness.reconfigures_in_place(&unset, &long), "unset -> 1h: in place");
+        assert!(harness.reconfigures_in_place(&short, &long), "5m -> 1h: in place");
+        assert!(harness.reconfigures_in_place(&long, &short), "1h -> 5m: in place (explicit value overrides)");
+        assert!(harness.reconfigures_in_place(&long, &long.clone()), "1h -> 1h: in place");
+        assert!(!harness.reconfigures_in_place(&long, &unset), "1h -> unset: a fresh process");
+        assert!(!harness.reconfigures_in_place(&short, &unset), "5m -> unset: a fresh process");
+        assert!(!harness.reconfigures_in_place(&long, &with(json!("2h"))), "1h -> invalid: a fresh process");
+        assert!(harness.reconfigures_in_place(&unset, &unset.clone()));
     }
 
     /// The effort and model flags a request launches with, bare or not.

@@ -123,6 +123,7 @@ fn set_role(w: &mut World, role: &RoleId, asks_first: Option<AsksFirst>) {
             compact: None,
             context_window: None,
             auto_compact_cold_over: None,
+            prompt_cache_ttl: None,
             text: None,
             clear: Vec::new(),
             auto_dispatch: None,

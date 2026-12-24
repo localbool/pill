@@ -4346,6 +4346,14 @@
         "A1.thread.tidy"
       ]
     },
+    "thread_set_prompt_cache_ttl": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.thread.tidy"
+      ]
+    },
     "thread_set_target": {
       "kind": "command",
       "core": null,
@@ -4821,6 +4829,14 @@
       "flat": false,
       "scenarios": [
         "A1.workspace.workspace-runtime"
+      ]
+    },
+    "workspace_set_idle_compact": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.workspace.workspace-behaviour"
       ]
     },
     "workspace_set_read_aloud": {

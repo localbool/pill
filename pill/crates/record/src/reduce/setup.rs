@@ -146,6 +146,47 @@ pub(crate) fn set_auto_settle(ctx: &mut Ctx, a: &SetAutoSettle) -> R<Output> {
     Ok(Output::Done)
 }
 
+/// Whether idle threads not settled are compacted shortly before their
+/// prompt cache expires, for every harness alike: `off` (the default),
+/// `waiting` or `idle`, a lead of 10 to 180 seconds and a floor of 10,000
+/// tokens or more. The hub's runner does the compacting
+/// (`runner::compaction`).
+pub(crate) fn set_idle_compact(ctx: &mut Ctx, a: &SetIdleCompact) -> R<Output> {
+    if let Some(ms) = a.lead_ms {
+        if !(IdleCompact::LEAST_LEAD_MS..=IdleCompact::MOST_LEAD_MS).contains(&ms) {
+            return invalid(format!(
+                "idle compaction comes from 10 seconds ({} ms) to 3 minutes ({} ms) before the cache expires, not {ms} ms; leave `lead_ms` out for 30 seconds",
+                IdleCompact::LEAST_LEAD_MS,
+                IdleCompact::MOST_LEAD_MS
+            ));
+        }
+    }
+    if let Some(tokens) = a.min_tokens {
+        if tokens < IdleCompact::LEAST_MIN_TOKENS {
+            return invalid(format!(
+                "idle compaction's `min_tokens` is at least {} tokens, not {tokens}; leave it out for {}",
+                IdleCompact::LEAST_MIN_TOKENS,
+                IdleCompact::DEFAULT_MIN_TOKENS
+            ));
+        }
+    }
+    let mut row: Workspace = ctx.need(WORKSPACE_KEY)?;
+    let will = IdleCompact { mode: a.mode, lead_ms: a.lead_ms, min_tokens: a.min_tokens };
+    if row.idle_compact == will {
+        return Ok(Output::Skipped {
+            reason: "it is already so".into(),
+        });
+    }
+    row.idle_compact = will;
+    ctx.put(&mut row)?;
+    ctx.emit(
+        EventKind::WorkspaceIdleCompactSet,
+        ctx::row_ref(&row),
+        json!({ "mode": will.mode, "lead_ms": will.lead_ms, "min_tokens": will.min_tokens }),
+    );
+    Ok(Output::Done)
+}
+
 /// How replies and asks are read aloud on Play.
 pub(crate) fn set_read_aloud(ctx: &mut Ctx, a: &SetReadAloud) -> R<Output> {
     if let Some(rate) = a.rate {
@@ -1336,6 +1377,7 @@ pub(crate) fn built_in_roles(ctx: &mut Ctx) -> R<()> {
             target: None,
             context_window: None,
             auto_compact_cold_over: None,
+            prompt_cache_ttl: None,
             speed: None,
             source: None,
         };
@@ -1406,6 +1448,9 @@ pub(crate) fn role_create_members_alone(a: &RoleCreate) -> bool {
         || !a.fallbacks.is_empty()
         || a.target.is_some()
         || a.context_window.is_some()
+        // A paid cost setting (1h cache writes bill at twice the input
+        // rate): the owner's, as its context window and speed are.
+        || a.prompt_cache_ttl.is_some()
 }
 
 /// A new role's own fields, checked as `role.create` checks them once its
@@ -1467,6 +1512,7 @@ pub(crate) fn role_made(a: &RoleCreate, id: RoleId, fallbacks: Vec<Fallback>) ->
         target: a.target.clone(),
         context_window: a.context_window,
         auto_compact_cold_over: a.auto_compact_cold_over,
+        prompt_cache_ttl: a.prompt_cache_ttl,
         source: a.source.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned),
     }
 }
@@ -1533,6 +1579,9 @@ pub(crate) fn role_update_members_alone(a: &RoleUpdate) -> bool {
             || empties(RoleField::AsksFirst)
             || empties(RoleField::Target)
             || empties(RoleField::ContextWindow)
+            // A paid cost setting, set or cleared: the owner's.
+            || a.prompt_cache_ttl.is_some()
+            || empties(RoleField::PromptCacheTtl)
 }
 
 pub(crate) fn role_update(ctx: &mut Ctx, a: &RoleUpdate) -> R<Output> {
@@ -1540,7 +1589,7 @@ pub(crate) fn role_update(ctx: &mut Ctx, a: &RoleUpdate) -> R<Output> {
     let was_at_once = row.at_once;
     let was_auto_dispatch = row.auto_dispatch;
     let was_target = row.target.clone();
-    let (was_context_window, was_cold_over) = (row.context_window, row.auto_compact_cold_over);
+    let (was_context_window, was_cold_over, was_ttl) = (row.context_window, row.auto_compact_cold_over, row.prompt_cache_ttl);
     let was_source = row.source.clone();
     members_alone(ctx, "role.update", role_update_members_alone(a))?;
     let mut row = role_updated(ctx, row, a)?;
@@ -1560,6 +1609,10 @@ pub(crate) fn role_update(ctx: &mut Ctx, a: &RoleUpdate) -> R<Output> {
     if row.auto_compact_cold_over != was_cold_over {
         said["auto_compact_cold_over"] = json!(row.auto_compact_cold_over);
         said["was_auto_compact_cold_over"] = json!(was_cold_over);
+    }
+    if row.prompt_cache_ttl != was_ttl {
+        said["prompt_cache_ttl"] = json!(row.prompt_cache_ttl);
+        said["was_prompt_cache_ttl"] = json!(was_ttl);
     }
     if row.source != was_source {
         said["source"] = json!(row.source);
@@ -1617,6 +1670,7 @@ pub(crate) fn role_update_between(was: &Role, will: &Role) -> RoleUpdate {
     let auto_compact_cold_over = opt(was.auto_compact_cold_over != will.auto_compact_cold_over, will.auto_compact_cold_over.is_none(), RoleField::AutoCompactColdOver)
         .then_some(will.auto_compact_cold_over)
         .flatten();
+    let prompt_cache_ttl = opt(was.prompt_cache_ttl != will.prompt_cache_ttl, will.prompt_cache_ttl.is_none(), RoleField::PromptCacheTtl).then_some(will.prompt_cache_ttl).flatten();
     RoleUpdate {
         role: will.id.clone(),
         name: (was.name != will.name).then(|| will.name.clone()),
@@ -1640,6 +1694,7 @@ pub(crate) fn role_update_between(was: &Role, will: &Role) -> RoleUpdate {
         target,
         context_window,
         auto_compact_cold_over,
+        prompt_cache_ttl,
         source,
     }
 }
@@ -1670,6 +1725,7 @@ fn role_updated(ctx: &Ctx, mut row: Role, a: &RoleUpdate) -> R<Role> {
         (a.target.is_some(), RoleField::Target, "target"),
         (a.context_window.is_some(), RoleField::ContextWindow, "context_window"),
         (a.auto_compact_cold_over.is_some(), RoleField::AutoCompactColdOver, "auto_compact_cold_over"),
+        (a.prompt_cache_ttl.is_some(), RoleField::PromptCacheTtl, "prompt_cache_ttl"),
     ];
     for (given, field, name) in both {
         if given && empties(field) {
@@ -1693,6 +1749,7 @@ fn role_updated(ctx: &Ctx, mut row: Role, a: &RoleUpdate) -> R<Role> {
             RoleField::Target => row.target = None,
             RoleField::ContextWindow => row.context_window = None,
             RoleField::AutoCompactColdOver => row.auto_compact_cold_over = None,
+            RoleField::PromptCacheTtl => row.prompt_cache_ttl = None,
         }
     }
     silence_ok(a.stuck_if_silent)?;
@@ -1824,6 +1881,9 @@ fn role_updated(ctx: &Ctx, mut row: Role, a: &RoleUpdate) -> R<Role> {
     cold_over_ok(a.auto_compact_cold_over)?;
     if let Some(tokens) = a.auto_compact_cold_over {
         row.auto_compact_cold_over = Some(tokens);
+    }
+    if let Some(ttl) = a.prompt_cache_ttl {
+        row.prompt_cache_ttl = Some(ttl);
     }
     if let Some(text) = &a.text {
         row.text = text.clone();

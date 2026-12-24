@@ -1819,6 +1819,7 @@ fn every_kind_of_thread_is_told_its_part_and_only_tools_it_may_use() {
                 target: None,
                 context_window: None,
                 auto_compact_cold_over: None,
+                prompt_cache_ttl: None,
                 speed: None,
                 source: None,
             }),

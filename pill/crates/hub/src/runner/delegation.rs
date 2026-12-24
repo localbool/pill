@@ -1747,6 +1747,9 @@ impl Runner {
         // A compaction turn of the hub's own is no turn of the record's:
         // nothing it left behind is probed or told. One a restart or a lost
         // connection forgot is held again first.
+        if self.lost_compaction_mark(&thread, seq, &mark) {
+            return;
+        }
         Box::pin(self.adopt_compaction_for_mark(&thread, seq)).await;
         if self.compacting.contains_key(&thread) && Box::pin(self.compaction_mark(&thread, seq, &mark)).await {
             return;

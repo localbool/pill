@@ -50,6 +50,14 @@ pub fn begins_in(versions: &[ThreadVersion], message: &str) -> Option<ThreadVers
     })
 }
 
+/// Whether the version of `row` that runs is still to begin its first turn
+/// (edited or rewound): that turn starts a fresh session, and the one its
+/// node holds now is another version's.
+pub fn waits_first_turn(row: &Thread) -> bool {
+    let current = ThreadVersion::current(&row.versions);
+    row.versions.iter().any(|v| v.n == current && v.edited.is_some() && v.from.is_none())
+}
+
 /// How a fresh session is told of the files earlier messages carried: the
 /// hub's kept files, recalled by id, and whether it may be told their path
 /// on the hub's machine (never a contact's conversation:

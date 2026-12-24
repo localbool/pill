@@ -4976,6 +4976,12 @@ impl Inner {
             // Usage read from transcripts: kept once, and the node told the
             // last batch held, so it lets go of it.
             NodeFrame::Usage(frame) => {
+                // The prompt cache lifetimes each thread's harness was seen
+                // writing: what its pre-expiry compaction is timed against
+                // first.
+                for (thread, ttl, at) in crate::runner::idle_compaction::observed_cache_ttls(&frame.events) {
+                    let _ = self.runner.send(Msg::CacheTtlObserved { node: node.clone(), thread, ttl, at });
+                }
                 let store = self.usage.get().cloned()?;
                 let places = self.usage_places(node, &frame).await;
                 let (on, now, epoch) = (node.to_string(), self.clock.now(), frame.epoch.clone());

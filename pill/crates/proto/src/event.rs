@@ -412,6 +412,9 @@ event_kinds! {
     ThreadPlacePinned => "thread.place_pinned",
     ThreadPinned => "thread.pinned",
     ThreadAutoSettleSet => "thread.auto_settle_set",
+    /// `{prompt_cache_ttl}`: a thread's own prompt cache lifetime, `5m`,
+    /// `1h` or null (its role's, else the CLI's).
+    ThreadPromptCacheTtlSet => "thread.prompt_cache_ttl_set",
     ThreadRanked => "thread.ranked",
     ThreadSnoozed => "thread.snoozed",
     ThreadHelperWaitSet => "thread.helper_wait_set",
@@ -724,6 +727,8 @@ event_kinds! {
     WorkspaceDraftsWindowSet => "workspace.drafts_window_set",
     /// `{after_ms}`: auto-settle set to this much inactivity, or null (off).
     WorkspaceAutoSettleSet => "workspace.auto_settle_set",
+    /// `{mode, lead_ms, min_tokens}`: pre-expiry idle compaction as it is now.
+    WorkspaceIdleCompactSet => "workspace.idle_compact_set",
     WorkspaceSessionRotationSet => "workspace.session_rotation_set",
     WorkspaceRoutingSet => "workspace.routing_set",
     /// `{url, enabled, has_key}` as it is now, or null: pill-router was

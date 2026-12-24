@@ -901,6 +901,7 @@ fn create_thread_minted(
         rotation: Default::default(),
         settle_after_at: None,
         no_auto_settle: false,
+        prompt_cache_ttl: None,
         pinned_place: None,
         turn: None,
         turn_by: None,
@@ -3168,6 +3169,32 @@ pub(crate) fn thread_set_auto_settle(ctx: &mut Ctx, a: &ThreadSetAutoSettle) -> 
     row.no_auto_settle = !a.auto_settle;
     ctx.put(&mut row)?;
     ctx.emit(EventKind::ThreadAutoSettleSet, ctx::row_ref(&row), json!({ "auto_settle": a.auto_settle }));
+    Ok(Output::Done)
+}
+
+/// A thread's own prompt cache lifetime on Claude Code, over its role's
+/// (`thread.set_prompt_cache_ttl`), or null back to its role's: held as
+/// `thread.set_auto_settle` is. The hub tells its next turn
+/// (`runner::context::turn_model_options`); other harnesses ignore it.
+pub(crate) fn thread_set_prompt_cache_ttl(ctx: &mut Ctx, a: &ThreadSetPromptCacheTtl) -> R<Output> {
+    // The hour is a paid cost setting (its cache writes bill at twice the
+    // input rate): the member's or the hub's alone. Back to five minutes,
+    // or to its role's, any thread that manages it may.
+    if a.prompt_cache_ttl == Some(PromptCacheTtl::Long1h) {
+        if !matches!(ctx.actor, Actor::Member { .. } | Actor::Hub) {
+            return not_allowed("a thread's 1-hour prompt cache is the member's to turn on (its cache writes cost more); an agent may set `5m` or clear it");
+        }
+    } else {
+        by_member_hub_or_thread(ctx, "thread.set_prompt_cache_ttl")?;
+    }
+    let mut row: Thread = ctx.need(a.thread.as_str())?;
+    may_manage_thread(ctx, &row, ANSWERS_FOR)?;
+    if row.prompt_cache_ttl == a.prompt_cache_ttl {
+        return Ok(Output::Skipped { reason: "it is already so".into() });
+    }
+    row.prompt_cache_ttl = a.prompt_cache_ttl;
+    ctx.put(&mut row)?;
+    ctx.emit(EventKind::ThreadPromptCacheTtlSet, ctx::row_ref(&row), json!({ "prompt_cache_ttl": a.prompt_cache_ttl }));
     Ok(Output::Done)
 }
 
@@ -6779,6 +6806,7 @@ pub(crate) fn helper_wanted(ctx: &mut Ctx, a: &HelperWanted) -> R<Output> {
         rotation: Default::default(),
         settle_after_at: None,
         no_auto_settle: false,
+        prompt_cache_ttl: None,
         pinned_place: None,
         turn: None,
         turn_by: None,
@@ -10315,6 +10343,8 @@ pub(crate) fn thread_fork(ctx: &mut Ctx, a: &ThreadFork) -> R<Output> {
         holds_work_drains: false,
         settle_after_at: None,
         no_auto_settle: false,
+        // Its prompt cache lifetime goes with it, as its place does.
+        prompt_cache_ttl: source.prompt_cache_ttl,
         pinned_place: source.pinned_place.clone(),
         turn: None,
         turn_by: None,

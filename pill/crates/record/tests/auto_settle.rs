@@ -1718,3 +1718,65 @@ fn a_settle_that_fails_undoes_only_itself_and_the_tick_goes_on() {
     assert!(r.settled(&broken), "settled once it can be");
     assert!(events_of(&events, EventKind::OutcomeHandedOver).iter().any(|e| e.row.id == outcome.as_str()), "its outcome forgets it");
 }
+
+/// Pre-expiry idle compaction's `waiting` reads auto-settle's own fields
+/// and job predicate for one thread
+/// (`SqliteStore::waiting_on_background_work`): a job of another thread
+/// whose end wakes it (`notify_thread`), an active direct helper of its own
+/// (running, holding background work, words queued), and a peer's question
+/// either way: put to it, or put by it and still open there. Each cleared,
+/// it waits on nothing.
+#[test]
+fn waiting_on_background_work_reads_auto_settles_guards() {
+    let waits = |r: &Rec, t: &ThreadId| r.w.store.waiting_on_background_work(t).unwrap().unwrap();
+
+    // A job of another thread whose end wakes it.
+    let mut r = Rec::new("waiting-notify-job");
+    let t = r.home("Waiting on a build");
+    let other = r.home("Building elsewhere");
+    let job = created_id(&r.w.ok(r.w.member(), Command::JobStart(JobStart { secrets: Default::default(), id: None, thread: other.clone(), command: "make".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None })));
+    assert!(!waits(&r, &t), "another thread's job, waking nobody here");
+    r.sql("UPDATE r_job SET body = json_set(body, '$.notify_on_end', json('true'), '$.notify_thread', ?1) WHERE id = ?2", rusqlite::params![t.as_str(), job.as_str()]);
+    assert!(waits(&r, &t), "a job whose end wakes it");
+    r.gone("r_job", &job);
+    assert!(!waits(&r, &t), "that job gone");
+
+    // An active direct helper of its own.
+    for busy in ["running", "holds", "queued-words"] {
+        let mut r = Rec::new(&format!("waiting-helper-{busy}"));
+        let t = r.home("Parent");
+        let helper = r.home("Helper");
+        r.set_json(&helper, "$.parent", json!({ "thread": t, "as": "helper" }));
+        assert!(!waits(&r, &t), "{busy}: an idle helper");
+        match busy {
+            "running" => r.set_state(&helper, "running"),
+            "holds" => r.set_json(&helper, "$.holds_work", json!(true)),
+            _ => r.set_json(&helper, "$.queued", json!([{ "id": "msg_1", "text": "next" }])),
+        }
+        assert!(waits(&r, &t), "{busy}: its helper at work");
+        match busy {
+            "running" => r.set_state(&helper, "warm"),
+            "holds" => r.set_json(&helper, "$.holds_work", json!(false)),
+            _ => r.set_json(&helper, "$.queued", json!([])),
+        }
+        assert!(!waits(&r, &t), "{busy}: its helper idle again");
+    }
+
+    // A question put to it.
+    let mut r = Rec::new("waiting-peer-in");
+    let t = r.home("Asked");
+    let asker = r.home("Asker");
+    r.set_json(&t, "$.peer_questions", json!([{ "id": "pq1", "from": asker, "text": "Which port?", "at": START }]));
+    assert!(waits(&r, &t), "a question put to it");
+    r.set_json(&t, "$.peer_questions", json!([]));
+    assert!(!waits(&r, &t), "answered");
+
+    // A question it put to a peer, still open there.
+    let mut r = Rec::new("waiting-peer-out");
+    let t = r.home("Asker");
+    let peer = r.home("Peer");
+    r.set_json(&peer, "$.peer_questions", json!([{ "id": "pq2", "from": t, "text": "Which port?", "at": START }]));
+    assert!(waits(&r, &t), "a question it put");
+    r.set_json(&peer, "$.peer_questions", json!([]));
+    assert!(!waits(&r, &t), "answered there");
+}

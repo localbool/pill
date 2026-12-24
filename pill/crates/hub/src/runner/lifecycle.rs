@@ -832,8 +832,17 @@ impl Runner {
     async fn take_mark(&mut self, thread: ThreadId, seq: u64, mark: TurnMark) {
         // A mark held behind a probe, of a compaction turn of the hub's own
         // (one a restart or a lost connection forgot, held again first).
+        if self.lost_compaction_mark(&thread, seq, &mark) {
+            return;
+        }
         Box::pin(self.adopt_compaction_for_mark(&thread, seq)).await;
         if self.compacting.contains_key(&thread) && Box::pin(self.compaction_mark(&thread, seq, &mark)).await {
+            return;
+        }
+        // The start of a standalone compaction not held again, its node away
+        // or back and not yet taken up ([`Runner::up_on`]): never a turn its
+        // node began, as for a reconcile. That node's `NodeUp` decides.
+        if matches!(mark, TurnMark::Started { .. }) && !self.compacting.contains_key(&thread) && self.transcripts.view(&thread).is_some_and(|view| standalone_message(&view.sent).is_some()) {
             return;
         }
         match mark {
@@ -2464,6 +2473,16 @@ impl Runner {
         for thread in &held {
             self.slots_moved_away(thread);
         }
+        // Nor is a compaction of the hub's own begun there going on: let go
+        // of for every thread it was open on, idle ones too, or the thread
+        // would show a turn open for good and never run another message. A
+        // turn waiting behind one never ran there: not this node's to end.
+        let mut behind = std::collections::HashSet::new();
+        for (thread, view) in self.transcripts.threads_on(&node).into_iter().filter(|(_, view)| view.turn_open) {
+            if Box::pin(self.compaction_lost(&node, &thread, &view)).await == LostCompaction::AheadOfTurn {
+                behind.insert(thread);
+            }
+        }
         // Only the rows acted on below are read, never every thread nor
         // every thread the node ever held: the threads running now, through
         // the index on `state`, that it runs.
@@ -2475,6 +2494,14 @@ impl Runner {
         for row in rows.into_iter().filter(|row| row.state == ThreadState::Running) {
             let thread = row.id.clone();
             if self.transcripts.view(&thread).and_then(|view| view.runner()).as_ref() != Some(&node) {
+                continue;
+            }
+            // It waited behind a compaction lost with the node, which held
+            // its dispatch back: nothing else sees it through, so it is
+            // dispatched now, to be placed, to wake its sandbox or to wait
+            // for a node as any message is.
+            if behind.contains(&thread) {
+                stranded.push(thread);
                 continue;
             }
             let view = self.transcripts.view(&thread).unwrap_or_default();
@@ -3775,6 +3802,7 @@ impl Runner {
         if !view.turn_open && row.rev > heard && matches!(row.state, ThreadState::Warm | ThreadState::Asleep | ThreadState::Parked) {
             return Some(row.rev);
         }
+        let view = self.past_lost_compaction(&row.id, view);
         // Its start seen is of a turn over for the record.
         if row.state != ThreadState::Running {
             self.started_turn.remove(&row.id);
@@ -3786,6 +3814,14 @@ impl Runner {
         let recalled = (turn_unsettled(&view) || matches!(row.state, ThreadState::Warm | ThreadState::Asleep)) && self.recall_overtaken(&row, &view);
         // A turn the node shows that the record never heard of.
         if view.turn_open && !matches!(row.state, ThreadState::Running | ThreadState::Archived) {
+            // A standalone compaction of the hub's own it still runs (the
+            // hub restarted, or its node's connection was lost and back):
+            // held again standalone, and its start is the compaction's,
+            // never a turn its node began asked of the record. Its node not
+            // back yet, nothing is done: its own look decides.
+            if standalone_compaction_sent(&view.sent, &row).is_some() && !self.adopt_compaction(&row.id, &row) {
+                return None;
+            }
             self.on_mark(row.id.clone(), view.started_seq, TurnMark::Started { harness: None, model: None, member: false, grant: None }).await;
             return None;
         }

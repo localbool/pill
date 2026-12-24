@@ -97,6 +97,7 @@ fn update(role: &RoleId) -> RoleUpdate {
         clear: Vec::new(),
         context_window: None,
         auto_compact_cold_over: None,
+        prompt_cache_ttl: None,
         speed: None,
         source: None,
     }

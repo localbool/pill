@@ -782,6 +782,7 @@ fn a_check_in_waiting_in_the_queue_is_kept() {
             target: None,
             context_window: None,
             auto_compact_cold_over: None,
+            prompt_cache_ttl: None,
             speed: None,
             source: None,
         }),

@@ -105,11 +105,20 @@ pub(super) struct ContextPolicy {
     pub(super) window: Option<pill_proto::ContextWindow>,
     pub(super) compact: pill_proto::Compact,
     pub(super) cold_over: Option<u64>,
+    /// Its role's prompt cache lifetime on Claude Code (a thread's own is
+    /// over it: [`ContextPolicy::cache_ttl_for`]).
+    pub(super) prompt_cache_ttl: Option<pill_proto::PromptCacheTtl>,
 }
 
 impl ContextPolicy {
     pub(super) fn of(role: Option<&Role>) -> ContextPolicy {
-        role.map_or_else(ContextPolicy::default, |role| ContextPolicy { window: role.context_window, compact: role.compact, cold_over: role.auto_compact_cold_over })
+        role.map_or_else(ContextPolicy::default, |role| ContextPolicy { window: role.context_window, compact: role.compact, cold_over: role.auto_compact_cold_over, prompt_cache_ttl: role.prompt_cache_ttl })
+    }
+
+    /// The prompt cache lifetime `row` runs with: its own, else its role's,
+    /// else none (the CLI's own choice).
+    pub(super) fn cache_ttl_for(&self, row: &pill_proto::Thread) -> Option<pill_proto::PromptCacheTtl> {
+        row.prompt_cache_ttl.or(self.prompt_cache_ttl)
     }
 }
 
@@ -3172,6 +3181,24 @@ pub(super) fn turn_model_options(harness: &str, window: Option<pill_proto::Conte
     }
     if let Some((key, value)) = speed_option(harness, speed) {
         options.insert(key.to_owned(), value);
+    }
+    options
+}
+
+/// The run option a Claude Code turn is given where its thread or role
+/// names a prompt cache lifetime: zeron-harness's
+/// `claude::PROMPT_CACHE_TTL_OPTION`, `"5m"` or `"1h"`, which the CLI takes
+/// as its own `promptCacheTtl` setting at launch and live.
+pub(super) const PROMPT_CACHE_TTL_OPTION: &str = "promptCacheTtl";
+
+/// `options` with the prompt cache lifetime `ttl` beside them, for a
+/// Claude Code turn alone ([`PROMPT_CACHE_TTL_OPTION`]): every other harness
+/// is told nothing (another driver may hand every option to its CLI as is).
+/// Set on every frame, its compaction turn's too, so a compacted session
+/// keeps its lifetime; none leaves the run on the CLI's own choice.
+pub(super) fn with_prompt_cache_ttl(mut options: serde_json::Map<String, serde_json::Value>, harness: &str, ttl: Option<pill_proto::PromptCacheTtl>) -> serde_json::Map<String, serde_json::Value> {
+    if let Some(ttl) = ttl.filter(|_| pill_proto::api::harness_id(harness) == "claude-code") {
+        options.insert(PROMPT_CACHE_TTL_OPTION.to_owned(), serde_json::Value::String(ttl.as_str().to_owned()));
     }
     options
 }

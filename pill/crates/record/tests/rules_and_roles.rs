@@ -140,6 +140,7 @@ fn role(scope: Scope, name: &str, model: Option<&str>, at_once: Option<u32>) -> 
         target: None,
         context_window: None,
         auto_compact_cold_over: None,
+        prompt_cache_ttl: None,
         speed: None,
         source: None,
     }
@@ -168,6 +169,7 @@ fn update(role: &RoleId) -> RoleUpdate {
         target: None,
         context_window: None,
         auto_compact_cold_over: None,
+        prompt_cache_ttl: None,
         speed: None,
         source: None,
     }

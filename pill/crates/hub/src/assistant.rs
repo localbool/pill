@@ -912,6 +912,7 @@ mod tests {
             rotation: Default::default(),
             settle_after_at: None,
             no_auto_settle: false,
+            prompt_cache_ttl: None,
             pinned_place: None,
             paths: Vec::new(),
             turn: None,

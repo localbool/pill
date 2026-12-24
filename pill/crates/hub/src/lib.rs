@@ -1252,6 +1252,15 @@ impl Hub {
             compacting_let_go: Default::default(),
             compact_asked: Default::default(),
             compacted_in: Default::default(),
+            idle_compact: Default::default(),
+            pre_expiry_tried_at: Default::default(),
+            pre_expiry_due: Default::default(),
+            standalone_compacted: Default::default(),
+            observed_cache_ttl: Default::default(),
+            observed_since: Default::default(),
+            carried_away: Default::default(),
+            lost_compactions: Default::default(),
+            next_compact_seq: clock.now().max(0) as u64,
             handoff_briefs: HashMap::new(),
             handoff_overflow: HashMap::new(),
             handoff_retried: HashMap::new(),
@@ -2273,6 +2282,15 @@ impl Hub {
             let _ = reached.await;
         }
         release
+    }
+
+    /// For tests: asks for a standalone compaction of `thread` now, for its
+    /// turn that ended at `after_turn_at`, as
+    /// [`runner::Runner::schedule_standalone_compaction`]'s timer does once
+    /// it is due (no caller of the hub's own schedules one yet).
+    #[doc(hidden)]
+    pub fn compact_standalone(&self, thread: &pill_proto::ThreadId, after_turn_at: pill_proto::Millis, instructions: Option<String>) {
+        let _ = self.runner.send(Msg::StandaloneCompactDue { thread: thread.clone(), after_turn_at, instructions });
     }
 
     /// Stops gracefully, for a stop or a restart: the messages channels

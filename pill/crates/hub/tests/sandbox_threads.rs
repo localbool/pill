@@ -86,6 +86,7 @@ const CONSULTS: &[&str] = &[
 /// words what it holds, else `cannot stop now`);
 /// `workspace-at`: the workspace a sandbox's `PREPARE` says it made;
 /// `file-write`: its server's hello says it saves files;
+/// `hub-compact`: it says it runs the hub's own compactions;
 /// `list-fails`: `list` fails with `unavailable`; `lists-boxes`: `list`
 /// names each sandbox not stopped (else it names none); every `status`
 /// asked is noted in `statuses`;
@@ -320,6 +321,8 @@ async fn sandboxd(here: &Path) -> Sandboxd {
                         .chain(boxes_dir.parent().unwrap().join("file-write").exists().then_some(pill_proto::wire::FILE_WRITE_FEATURE))
                         .chain(boxes_dir.parent().unwrap().join("steer-again").exists().then_some(STEER_AGAIN).into_iter().flatten().copied())
                         .chain(boxes_dir.parent().unwrap().join("consult").exists().then_some(CONSULTS).into_iter().flatten().copied())
+                        // `hub-compact`: it runs a compaction of the hub's own, as a real `pill-node` does.
+                        .chain(boxes_dir.parent().unwrap().join("hub-compact").exists().then_some(pill_proto::wire::HUB_COMPACT_FEATURE))
                         .map(str::to_owned)
                         .collect(),
                     node: IdGen::new().id(1),
@@ -2005,6 +2008,77 @@ async fn wakes_within_the_away_wait(name: &str, advance: i64, past_wait: bool, r
     assert!(row["queued"].as_array().is_none_or(Vec::is_empty), "nothing parked to run again: {row}");
     let said = told_of(&mut m.member, &thread);
     assert!(!said.iter().any(|text| text.contains("could not be reached")), "{said:?}");
+}
+
+/// A hub, a Claude Code thread idle in its cloud sandbox after a turn, and
+/// an idle compaction of the hub's own begun there: its link, the number of
+/// the compaction's start.
+async fn compacting_in_a_sandbox(name: &str) -> (Many, ThreadId, Conn, u64) {
+    const MODEL: &str = "test-model-sbx";
+    let mut m = setup_many_with(name, &[("Mock Cloud", CLOUD)], |config| config.node_away_ms = 300).await;
+    std::fs::write(m.provs[0].here.join("hub-compact"), "").unwrap();
+    m.member.harness("claude-code");
+    m.member.done("account.add", json!({ "name": "Plain", "kind": "key", "provider": "custom", "format": "chat", "address": "https://models.example/v1", "credential": "plain-key", "models": {} }));
+    m.member.done("model.add", json!({ "name": MODEL, "names": { "harnesses": [{ "harness": "claude-code", "name": MODEL }] }, "accounts": ["Plain"] }));
+    let thread: ThreadId = m.member.created("thread.create", json!({ "title": "Compacted there", "harness": "claude-code", "model": MODEL })).parse().unwrap();
+    m.member.done("thread.set_target", json!({ "thread": thread, "target": format!("sandbox:{}", m.provs[0].provider.id) }));
+    m.member.done("thread.send", json!({ "thread": thread, "text": "First" }));
+    let mut conn = m.provs[0].sandboxd.next().await;
+    let seq = start_turn(&mut conn, &thread).await;
+    let last = end_turn(&mut conn, &thread, seq).await;
+    m.member.at_rest(thread.as_str(), last - 1, WITHIN);
+    let ended = m.member.thread(thread.as_str()).0["last_turn"]["at"].as_i64().expect("its last turn's end");
+    m.hub.compact_standalone(&thread, ended, None);
+    let compact = conn.until("the compaction", |f| if let HubFrame::StartTurn(t) = f { Some(t.clone()) } else { None }).await;
+    assert!(compact.compact.is_some(), "{}", compact.message.text);
+    conn.send(&NodeFrame::Applied(Applied { id: compact.id.clone(), ok: true, error: None, stopped: false, rotated: false })).await;
+    conn.send(&NodeFrame::Entry(mark_piece(&thread, last + 1, started()))).await;
+    wait_for("the compaction, open", || m.hub.transcripts.view(&thread).is_some_and(|v| v.turn_open && v.last_seq > last)).await;
+    (m, thread, conn, last + 1)
+}
+
+/// A cloud sandbox whose link went under an idle compaction of the hub's
+/// own, and stays gone past its away wait: a message sent before that is
+/// over is dispatched to it, never held behind a compaction that is gone.
+/// Once it is over the idle sandbox is put to sleep as any is, and a message
+/// then wakes it. Either runs there as itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_reaches_a_sandbox_whose_link_went_under_an_idle_compaction() {
+    for (name, after) in [("sandbox-compaction-gone-before", false), ("sandbox-compaction-gone-after", true)] {
+        let (mut m, thread, conn, _) = compacting_in_a_sandbox(name).await;
+        let here = m.provs[0].here.clone();
+        drop(conn);
+        wait_for("the dropped link to be seen", || m.hub.sandbox_links.live(&thread).is_none()).await;
+        if after {
+            wait_for("no turn left open", || m.hub.transcripts.view(&thread).is_some_and(|v| !v.turn_open)).await;
+            assert_eq!(m.hub.transcripts.view(&thread).unwrap().outcome, Some(TurnOutcome::Completed), "{name}: its last turn ended as it did");
+            m.clock.advance(120_000);
+            assert_eq!(m.hub.sandbox_links.reap_now().await, 1, "{name}: idle, so put to sleep");
+        }
+        m.member.done("thread.send", json!({ "thread": thread, "text": "Second" }));
+        let mut conn = m.provs[0].sandboxd.next().await;
+        let next = conn.until("the message's turn", |f| if let HubFrame::StartTurn(t) = f { Some(t.clone()) } else { None }).await;
+        assert!(next.compact.is_none() && next.message.text.contains("Second"), "{name}: {:?} {}", next.compact, next.message.text);
+        assert!(!next.message.id.starts_with("again-"), "{name}: never a carry-on: {}", next.message.id);
+        assert_eq!(lines(&here.join("resumes")).len(), usize::from(after), "{name}: woken where it slept");
+        assert_eq!(state_of(&mut m.member, &thread), "running", "{name}");
+    }
+}
+
+/// A cloud sandbox killed under an idle compaction of the hub's own: no turn
+/// of the thread's failed, so nothing says one did.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn killing_a_sandbox_under_an_idle_compaction_fails_no_turn() {
+    let (mut m, thread, mut conn, _) = compacting_in_a_sandbox("sandbox-compaction-killed").await;
+    let before = m.member.thread(thread.as_str()).0;
+    m.member.done("sandbox.stop", json!({ "provider": m.provs[0].provider.id, "sandbox": conn.sandbox, "kill": true }));
+    conn.closed().await;
+    wait_for("no turn left open", || m.hub.transcripts.view(&thread).is_some_and(|v| !v.turn_open)).await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let view = m.hub.transcripts.view(&thread).unwrap();
+    assert_eq!((view.outcome, view.error), (Some(TurnOutcome::Completed), None));
+    let row = m.member.thread(thread.as_str()).0;
+    assert_eq!((&row["state"], &row["last_turn"]), (&before["state"], &before["last_turn"]), "{row}");
 }
 
 /// Zero-stall wake inside the away wait: a message sent just after the

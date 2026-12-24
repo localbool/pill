@@ -116,6 +116,7 @@ fn set_at_once(w: &mut World, role: &RoleId, at_once: u32) -> Applied {
             target: None,
             context_window: None,
             auto_compact_cold_over: None,
+            prompt_cache_ttl: None,
             speed: None,
             source: None,
         }),
@@ -1044,6 +1045,7 @@ fn the_hub_is_turned_off_or_on_per_item_and_per_role() {
         target: None,
         context_window: None,
         auto_compact_cold_over: None,
+        prompt_cache_ttl: None,
         speed: None,
         source: None,
     };
@@ -1441,6 +1443,7 @@ fn a_role_turned_back_on_starts_its_ready_items() {
         target: None,
         context_window: None,
         auto_compact_cold_over: None,
+        prompt_cache_ttl: None,
         speed: None,
         source: None,
     };

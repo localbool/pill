@@ -970,6 +970,7 @@ fn hive_room_of_one(w: &mut World, project: &ProjectId) {
             target: None,
             context_window: None,
             auto_compact_cold_over: None,
+            prompt_cache_ttl: None,
             speed: None,
             source: None,
         }),

@@ -26,6 +26,12 @@ pub(crate) const COMPACT_MESSAGE: &str = "compact-";
 /// end, however it comes, lets the waiting message run.
 pub(crate) const COMPACT_DEADLINE: Duration = Duration::from_secs(15 * 60);
 
+/// How often a compaction lost with its node is closed at most, while what
+/// its node wrote of it is still being written ([`Runner::compaction_lost`]):
+/// each waits for all that was handed in before it, so one more is enough
+/// but for pieces that go on coming.
+const LOST_CLOSES_MOST: usize = 16;
+
 /// What a compaction keeps, said after `/compact`: the phase-boundary
 /// checklist.
 pub(crate) const CHECKPOINT: &str = "Keep a concise checkpoint: the decisions made and why; current state and files or artifacts changed; open jobs or checks with their ids and status; and the next step.";
@@ -38,13 +44,20 @@ pub struct Compacting {
     pub node: NodeId,
     /// The node's connection it was sent on: on another, it is lost.
     pub connection: u64,
-    /// The record's turn it runs in.
+    /// The record's turn it runs in. None: standalone, in no turn of the
+    /// record's ([`Runner::send_standalone_compaction`]), its thread idle;
+    /// a turn the record starts meanwhile is attached to it
+    /// ([`Runner::attach_standalone_compaction`]).
     pub turn: Option<pill_proto::TurnId>,
     /// The last piece of the thread when it was sent: its marks come after.
     pub after_seq: u64,
     /// The message it holds back, first in the thread's queue: taken from
     /// it, unanswered, when a member stops the thread meanwhile.
     pub waiting: String,
+    /// The member's `thread.compact` it is told to keep the handoff of
+    /// ([`Runner::compact_asked`] as it was sent): met once it completes,
+    /// that very ask and no other. None where it carries none.
+    pub carried_ask: Option<String>,
 }
 
 /// Whether `harness` compacts a session natively on `/compact`. OpenCode
@@ -107,6 +120,40 @@ pub(super) fn compaction_sent(sent: &str, row: &Thread) -> Option<String> {
     (message.starts_with(COMPACT_MESSAGE) && sent_turn == Some(running.as_str())).then(|| message.to_owned())
 }
 
+/// The standalone compaction message (`compact-*`, handed for no turn of
+/// the record's, [`Runner::send_standalone_compaction`]) a node's
+/// transcript says was handed (`sent`): none for anything else.
+pub(super) fn standalone_message(sent: &str) -> Option<&str> {
+    let (sent_turn, message) = sent_parts(sent);
+    (message.starts_with(COMPACT_MESSAGE) && sent_turn.is_none()).then_some(message)
+}
+
+/// [`standalone_message`] for `row`, whatever turn of the record's started
+/// since: none for a thread settled.
+pub(super) fn standalone_compaction_sent(sent: &str, row: &Thread) -> Option<String> {
+    standalone_message(sent).filter(|_| row.state != ThreadState::Archived).map(str::to_owned)
+}
+
+/// What a compaction lost with its node was ([`Runner::compaction_lost`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LostCompaction {
+    /// None of the hub's own was there, or one of a turn over or not begun
+    /// there: nothing was done.
+    Not,
+    /// Let go of, with no turn left waiting behind it.
+    Alone,
+    /// Let go of, and the record's turn that waited behind it, its message
+    /// never run, is still to be dispatched.
+    AheadOfTurn,
+}
+
+/// Whether a completed compaction meets the member's `thread.compact` that
+/// waits (`pending`): only the very one it carried. One asked since, or one
+/// it was never told, waits on for the next turn.
+pub(super) fn compact_ask_met(pending: Option<&String>, carried: Option<&String>) -> bool {
+    carried.is_some() && pending == carried
+}
+
 /// When a thread last did anything: its last piece, or its last turn's
 /// end, the later.
 pub(super) fn last_active(row: &Thread) -> Option<Millis> {
@@ -125,19 +172,28 @@ impl Runner {
     /// run it (`can_compact`: [`crate::outbox::Speaks::hub_compact`]), in a harness without `/compact`, for a
     /// session that starts afresh anyway (`fresh`: a fork, a carry-over, a
     /// move, a rotation, a thread not made there), over background work its
-    /// harness holds, or twice in the record's turn. An ask that cannot be
-    /// met so is let go.
+    /// harness holds, or twice in the record's turn (an ask still waiting
+    /// then, new since or not met by the one that ran, waits for the turn
+    /// after). An ask that cannot be met so is let go.
     pub(super) fn compaction_due(&mut self, thread: &ThreadId, row: &Thread, can_compact: bool, harness: &str, fresh: bool, policy: ContextPolicy) -> Option<String> {
         let done = self.compacted_in.get(thread).is_some_and(|turn| *turn == row.turn);
-        let can = !done && !fresh && !row.holds_work && can_compact && harness_compacts(harness);
+        if done {
+            return None;
+        }
+        let can = !fresh && !row.holds_work && can_compact && harness_compacts(harness);
         if let Some(asked) = self.compact_asked.get(thread).cloned() {
             if can {
                 return Some(asked);
             }
             self.compact_asked.remove(thread);
-            if !done && !fresh {
+            if !fresh {
                 eprintln!("pill-hub: thread {thread} was asked to compact, but {harness} on its node cannot be compacted by the hub; its turn runs as it is");
             }
+            return None;
+        }
+        // Compacted standalone in this idle spell already (before its cache
+        // expired): never again at its cold boundary.
+        if self.standalone_compacted.get(thread) == Some(&row.last_turn.as_ref().map(|last| last.at)) {
             return None;
         }
         let check = ColdCheck { compact: policy.compact, cold_over: policy.cold_over, used: row.context.as_ref().map(|context| context.used), has_run: row.last_turn.is_some(), last_active: last_active(row), now: self.clock.now(), boundary: self.config.cold_boundary_ms };
@@ -151,7 +207,9 @@ impl Runner {
     /// record's is over with that turn: let go, holding nothing.
     pub(super) fn compaction_holds(&mut self, thread: &ThreadId, turn: Option<&pill_proto::TurnId>) -> bool {
         let Some(compacting) = self.compacting.get(thread) else { return false };
-        if compacting.turn.as_ref() != turn {
+        // A standalone one holds whatever turn comes behind it (attached
+        // first, [`Runner::attach_standalone_compaction`]).
+        if compacting.turn.is_some() && compacting.turn.as_ref() != turn {
             self.compacting.remove(thread);
             return false;
         }
@@ -164,6 +222,75 @@ impl Runner {
         false
     }
 
+    /// A turn of the record's started (`row`, running) while a standalone
+    /// compaction of it is handed or runs: that turn is the compaction's
+    /// now, as if it had been compacted first for it. Its message
+    /// (`waiting`, the head) waits behind it and runs on the compacted
+    /// session once it ends; a member's stop meanwhile ends the turn as
+    /// for any compaction ([`Runner::compaction_stopped`]). Nothing for a
+    /// compaction already of a turn, or none.
+    pub(super) fn attach_standalone_compaction(&mut self, thread: &ThreadId, row: &Thread, waiting: &str) {
+        if row.state != ThreadState::Running || row.turn.is_none() {
+            return;
+        }
+        let Some(compacting) = self.compacting.get_mut(thread).filter(|compacting| compacting.turn.is_none()) else { return };
+        compacting.turn = row.turn.clone();
+        compacting.waiting = waiting.to_owned();
+        let message = compacting.message.clone();
+        let turn_key = row.turn.as_ref().map(ToString::to_string);
+        if let Some(handed) = self.handed.get_mut(thread).filter(|handed| handed.2 == message) {
+            handed.3 = turn_key;
+        }
+        // What its node holds is this turn's now: a restart holds it again
+        // as this turn's compaction ([`Runner::adopt_compaction`]).
+        self.transcripts.set(thread, Meta::Sent(sent_value(row.turn.as_ref(), &message)));
+        eprintln!("pill-hub: thread {thread}'s message waits for its idle compaction to end, then runs on the compacted session");
+    }
+
+    /// A standalone compaction over (`compacting`, its turn none): the
+    /// thread is let go of, nothing of the record's told, and anything that
+    /// started meanwhile runs ([`Runner::dispatch`] does nothing for a
+    /// thread still idle).
+    pub(super) async fn standalone_compaction_over(&mut self, thread: &ThreadId, compacting: &Compacting, seq: Option<u64>) {
+        self.busy.remove(thread);
+        self.handed.remove(thread);
+        self.handed_over.remove(thread);
+        // Its end accounted for first, as for any compaction's
+        // ([`Runner::compaction_mark`]).
+        if seq.is_some() {
+            self.account_ends_upto(thread, seq);
+        }
+        self.clear_compaction_sent(thread, &compacting.message);
+        // A rewind holds the thread: what waits is asked for as it lets go.
+        // Asked here, a sending would be put off for a thread with no turn,
+        // and be found by a stop of a later one.
+        if crate::rewinds::holds(thread) {
+            return;
+        }
+        Box::pin(self.dispatch(thread, None, false)).await;
+    }
+
+    /// Whether anything of a turn of `thread`'s own is handed: a standalone
+    /// compaction is of none.
+    pub(super) fn turn_handed(&self, thread: &ThreadId) -> bool {
+        self.handed.contains_key(thread) && !self.compacting.get(thread).is_some_and(|compacting| compacting.turn.is_none())
+    }
+
+    /// A thread settled or parked (`thread.archived`, `thread.parked`) while
+    /// a standalone compaction of it runs: its node is told to stop it, and
+    /// it is let go of. One attached to a turn ends with that turn.
+    pub(super) fn stop_standalone_compaction(&mut self, thread: &ThreadId) {
+        let Some(compacting) = self.compacting.get(thread).filter(|compacting| compacting.turn.is_none()).cloned() else { return };
+        self.compacting.remove(thread);
+        let id = format!("interrupt:{thread}:standalone:{}", compacting.message);
+        self.transcripts.send_after(&compacting.node, &HubFrame::Interrupt(ThreadOrder { id, thread: thread.clone() }));
+        self.busy.remove(thread);
+        self.handed.remove(thread);
+        self.handed_over.remove(thread);
+        self.clear_compaction_sent(thread, &compacting.message);
+        eprintln!("pill-hub: thread {thread} was settled while its idle compaction ran; it is stopped");
+    }
+
     /// A compaction turn the hub handed for the record's running turn
     /// (`row`), as its node's transcript keeps it (`compact-*` handed for
     /// that very turn, on disk), held again when it is not in memory: a
@@ -174,22 +301,48 @@ impl Runner {
     /// otherwise, and for anything else): before it, one lost with the
     /// connection before would be held on the new one, where nothing ends it
     /// but its deadline. That `NodeUp`'s own look decides.
+    ///
+    /// A standalone one (handed for no turn of the record's,
+    /// [`standalone_compaction_sent`]) is held again standalone, its thread
+    /// held busy on its node while it runs, never tried again after the
+    /// same turn ([`Runner::pre_expiry_tried_at`]); a turn of the record's
+    /// started meanwhile is attached to it at once
+    /// ([`Runner::attach_standalone_compaction`]). Its start is then never
+    /// asked of the record as a turn its node began (`hub.turn_begun`).
     pub(super) fn adopt_compaction(&mut self, thread: &ThreadId, row: &Thread) -> bool {
         if self.compacting.contains_key(thread) {
             return true;
         }
         let Some(view) = self.transcripts.view(thread) else { return false };
-        let Some(message) = compaction_sent(&view.sent, row) else { return false };
+        let (message, turn) = match (compaction_sent(&view.sent, row), standalone_compaction_sent(&view.sent, row)) {
+            (Some(message), _) => (message, row.turn.clone()),
+            (None, Some(message)) => (message, None),
+            (None, None) => return false,
+        };
         let Some(node) = view.runner() else { return false };
         let Some(connection) = self.outbox.connection(&node).filter(|now| self.up_on.get(&node) == Some(now)) else { return false };
-        let waiting = row.queued.first().map(|message| message.id.clone()).unwrap_or_default();
+        let standalone = turn.is_none();
+        let waiting = if standalone { String::new() } else { row.queued.first().map(|message| message.id.clone()).unwrap_or_default() };
         eprintln!("pill-hub: thread {thread}'s compaction {message} is held again: its end lets its message run");
-        let turn_key = row.turn.as_ref().map(ToString::to_string);
+        let turn_key = turn.as_ref().map(ToString::to_string);
+        // The ask it carried as its node went, where this hub sent it.
+        let carried_ask = self.carried_away.remove(thread).filter(|(carrier, _)| *carrier == message).map(|(_, asked)| asked);
         self.handed.insert(thread.clone(), (node.clone(), connection, message.clone(), turn_key));
         // Marks after the last end accounted for are the compaction's: the
         // record's turn ran nothing else before it.
-        self.compacting.insert(thread.clone(), Compacting { message: message.clone(), node, connection, turn: row.turn.clone(), after_seq: view.told_seq, waiting });
+        self.compacting.insert(thread.clone(), Compacting { message: message.clone(), node: node.clone(), connection, turn, after_seq: view.told_seq, waiting, carried_ask });
         self.later(Duration::from_millis(self.config.compact_deadline_ms), Msg::CompactDue { thread: thread.clone(), message });
+        if standalone {
+            if view.turn_open {
+                self.busy.insert(thread.clone(), node);
+            }
+            if let Some(last) = row.last_turn.as_ref() {
+                self.pre_expiry_tried_at.insert(thread.clone(), last.at);
+            }
+            if let Some(head) = row.queued.first().map(|message| message.id.clone()) {
+                self.attach_standalone_compaction(thread, row, &head);
+            }
+        }
         true
     }
 
@@ -211,8 +364,18 @@ impl Runner {
         if self.compacting.contains_key(thread) && self.compaction_holds(thread, row.turn.as_ref()) {
             return true;
         }
-        let on_disk = compaction_sent(&view.sent, row).is_some();
+        let standalone = standalone_compaction_sent(&view.sent, row).is_some();
+        let on_disk = compaction_sent(&view.sent, row).is_some() || standalone;
         if !on_disk {
+            return false;
+        }
+        // A standalone one its node's own look shows neither open nor
+        // ended past what was accounted: lost there (its node restarted).
+        // Forgotten, and the record's turn runs as any.
+        if standalone && !self.compacting.contains_key(thread) && own_look && !view.turn_open && view.ended_seq <= view.told_seq {
+            eprintln!("pill-hub: thread {thread}'s idle compaction is not on its node any more; its turn runs as it is");
+            self.transcripts.set(thread, Meta::Sent(String::new()));
+            self.carried_away.remove(thread);
             return false;
         }
         if !self.adopt_compaction(thread, row) {
@@ -226,6 +389,7 @@ impl Runner {
             eprintln!("pill-hub: thread {thread}'s compaction is not on its node any more; its turn runs as it is");
             self.let_compaction_go(thread);
             self.handed.remove(thread);
+            self.busy.remove(thread);
             Box::pin(self.dispatch(thread, None, false)).await;
         }
         true
@@ -290,7 +454,12 @@ impl Runner {
             return;
         }
         self.transcripts.set(thread, Meta::Sent(sent_value(row.turn.as_ref(), &gone.message)));
+        // With the member's ask an idle one carried, which its end meets.
+        if let Some(asked) = gone.carried_ask.clone() {
+            self.carried_away.insert(thread.clone(), (gone.message.clone(), asked));
+        }
         if !self.adopt_compaction(thread, row) {
+            self.carried_away.remove(thread);
             // Its node's connection is not one to hold it on now: this mark
             // is the compaction's all the same, and the node's next look
             // settles the rest.
@@ -347,8 +516,33 @@ impl Runner {
             }
             TurnMark::Ended { outcome, error, .. } => {
                 let compacting = self.compacting.remove(thread).expect("held");
-                self.compacted_in.insert(thread.clone(), compacting.turn.clone());
                 self.tokens.lift_refusal(thread, seq);
+                // Completed, the member's `thread.compact` it carried is met,
+                // whether a turn was attached to it meanwhile or not: never
+                // another asked since, nor one it was never told. Refused,
+                // failed, stopped or lost, the ask still waits.
+                if *outcome == TurnOutcome::Completed && compact_ask_met(self.compact_asked.get(thread), compacting.carried_ask.as_ref()) {
+                    self.compact_asked.remove(thread);
+                }
+                // Standalone, no turn of the record's attached: the thread
+                // stays idle, its session compacted.
+                if compacting.turn.is_none() {
+                    match (outcome, error) {
+                        (TurnOutcome::Completed, _) => {
+                            eprintln!("pill-hub: idle thread {thread}'s context was compacted before its prompt cache expired");
+                            // Compacted for this idle spell: never again at
+                            // its cold boundary. Only a completed one:
+                            // refused, failed, stopped or lost, a role's cold
+                            // compaction still runs.
+                            let last = self.thread(thread).await.and_then(|row| row.last_turn.map(|last| last.at));
+                            self.standalone_compacted.insert(thread.clone(), last);
+                        }
+                        (_, error) => eprintln!("pill-hub: idle thread {thread}'s compaction ended {outcome:?} ({}); it is left as it is", error.as_deref().unwrap_or("no reason given")),
+                    }
+                    Box::pin(self.standalone_compaction_over(thread, &compacting, Some(seq))).await;
+                    return true;
+                }
+                self.compacted_in.insert(thread.clone(), compacting.turn.clone());
                 // A member's stop: the record's turn ends with it, its
                 // message taken from the queue unanswered, never run after.
                 if stop_asked_for(self.stop_asked.get(thread), compacting.turn.as_ref()) {
@@ -417,6 +611,11 @@ impl Runner {
             return;
         }
         let refused = self.compacting.remove(thread).expect("held");
+        if refused.turn.is_none() {
+            eprintln!("pill-hub: thread {thread}'s node refused its idle compaction ({}); it is left as it is", why.unwrap_or("no reason given"));
+            Box::pin(self.standalone_compaction_over(thread, &refused, None)).await;
+            return;
+        }
         eprintln!("pill-hub: thread {thread}'s node refused its compaction ({}); its turn runs as it is", why.unwrap_or("no reason given"));
         self.compacted_in.insert(thread.clone(), refused.turn);
         self.busy.remove(thread);
@@ -443,6 +642,12 @@ impl Runner {
         if begun {
             return;
         }
+        // A standalone one holds no message back: the thread is left idle.
+        if compacting.turn.is_none() {
+            let never_begun = self.compacting.remove(thread).expect("held");
+            Box::pin(self.standalone_compaction_over(thread, &never_begun, None)).await;
+            return;
+        }
         self.let_compaction_go(thread);
         self.busy.remove(thread);
         self.handed.remove(thread);
@@ -456,19 +661,181 @@ impl Runner {
         let lost: Vec<ThreadId> = self.compacting.iter().filter(|(_, compacting)| compacting.node == *node).map(|(thread, _)| thread.clone()).collect();
         for thread in lost {
             if let Some(compacting) = self.compacting.remove(&thread) {
-                self.compacted_in.insert(thread.clone(), compacting.turn);
+                if compacting.turn.is_none() {
+                    // Standalone: what its node is said to hold is kept
+                    // (`Meta::Sent`), so its node's return holds it again
+                    // standalone ([`Runner::adopt_compaction`]), never a
+                    // turn its node began. Never tried again for this turn.
+                    // The ask it carried is kept with it.
+                    self.busy.remove(&thread);
+                    self.handed_over.remove(&thread);
+                    if let Some(asked) = compacting.carried_ask {
+                        self.carried_away.insert(thread.clone(), (compacting.message, asked));
+                    }
+                } else {
+                    self.compacted_in.insert(thread.clone(), compacting.turn);
+                }
                 self.handed.remove(&thread);
             }
         }
     }
 
+    /// `node` came back without a compaction of the hub's own it was handed
+    /// for `thread` before (`view`, as the thread stands), or is gone for
+    /// good: over as a compaction ([`Runner::close_lost_compaction`]), never
+    /// as a turn. Either a standalone one, or one the record's turn running
+    /// now was handed behind and began there: that turn never ran, its
+    /// message still waits, so it is charged no crash, cut nor told to pick
+    /// up, and is never compacted again. One a member stopped meanwhile ends
+    /// as any stopped while it was compacted ([`Runner::compaction_stopped`]).
+    /// The turn that waits, where one does, is the caller's to dispatch.
+    pub(super) async fn compaction_lost(&mut self, node: &NodeId, thread: &ThreadId, view: &ThreadView) -> LostCompaction {
+        let (sent_turn, message) = sent_parts(&view.sent);
+        if !message.starts_with(COMPACT_MESSAGE) {
+            return LostCompaction::Not;
+        }
+        let row = self.thread(thread).await.filter(|row| row.state == ThreadState::Running);
+        if sent_turn.is_some() && !(view.turn_open && row.as_ref().is_some_and(|row| compaction_sent(&view.sent, row).is_some())) {
+            return LostCompaction::Not;
+        }
+        self.close_lost_compaction(node, thread, view, message).await;
+        let Some(row) = row.filter(|_| view.turn_open) else { return LostCompaction::Alone };
+        if sent_turn.is_some() {
+            self.compacted_in.insert(thread.clone(), row.turn.clone());
+        }
+        if self.is_user_stopped(thread, row.turn.as_ref()) {
+            let waiting = self.again.get(thread).or_else(|| row.queued.first()).map(|message| message.id.clone()).unwrap_or_default();
+            let stopped = Compacting { message: message.to_owned(), node: node.clone(), connection: 0, turn: row.turn.clone(), after_seq: view.started_seq, waiting, carried_ask: None };
+            Box::pin(self.compaction_stopped(thread, &stopped, None)).await;
+            return LostCompaction::Alone;
+        }
+        LostCompaction::AheadOfTurn
+    }
+
+    /// Lets go of a compaction lost with its node ([`Runner::compaction_lost`]):
+    /// nothing of it is held any more, and nothing of the thread's own is
+    /// said of it. Its last turn ended as it ended, and the record's turn
+    /// waiting behind it is no turn of that compaction's: neither is stamped
+    /// interrupted for it.
+    ///
+    /// - Still open as the hub last heard: stopped there, should it run on,
+    ///   and closed here under how the thread's last turn did end (its start
+    ///   never changed that). The mark of a cut stays on it (`Meta::Cut`):
+    ///   the compaction may have ended while its node was away and its end
+    ///   come after this, and it is then taken as that compaction's, never as
+    ///   the end of the turn that runs by then.
+    /// - Not open: its start never came. Its node may have run the whole of
+    ///   it meanwhile, with its start and end still to come, so it is let go
+    ///   a little after ([`Runner::on_standalone_lost_due`]).
+    async fn close_lost_compaction(&mut self, node: &NodeId, thread: &ThreadId, view: &ThreadView, message: &str) {
+        let held = self.compacting.get(thread).is_some_and(|compacting| compacting.message == message);
+        if held {
+            self.compacting.remove(thread);
+        }
+        // Open there, what is held for the thread is that compaction's.
+        if held || view.turn_open {
+            self.busy.remove(thread);
+            self.handed.remove(thread);
+            self.handed_over.remove(thread);
+        }
+        if !view.turn_open {
+            self.standalone_lost_later(node, thread, message);
+            return;
+        }
+        eprintln!("pill-hub: thread {thread}'s compaction is lost with its node; the thread is left as it was before it");
+        self.carried_away.remove(thread);
+        self.lost_compactions.insert(thread.clone(), view.started_seq);
+        self.transcripts.set(thread, Meta::Cut(view.started_seq));
+        self.transcripts.set(thread, Meta::Sent(String::new()));
+        let id = format!("interrupt:{thread}:away:{}", view.started_seq);
+        self.transcripts.send_after(node, &HubFrame::Interrupt(ThreadOrder { id, thread: thread.clone() }));
+        // Pieces its node wrote before are told as it comes back, and one
+        // being written as this is set shows the turn open once more: closed
+        // again until none does, or the turn waiting behind it would be
+        // passed over as it is dispatched, with nothing to try it again.
+        for _ in 0..LOST_CLOSES_MOST {
+            self.transcripts.set(thread, Meta::Outcome { outcome: view.outcome.unwrap_or(TurnOutcome::Completed), error: view.error.clone() });
+            self.transcripts.flush().await;
+            if !self.transcripts.view(thread).is_some_and(|now| now.turn_open && now.started_seq == view.started_seq) {
+                break;
+            }
+        }
+    }
+
+    /// A mark of a compaction lost with its node, told after it was let go
+    /// ([`Runner::close_lost_compaction`]): written as its node came back, just
+    /// ahead of the mark of its cut, it is told as any turn's is. Its end is
+    /// accounted for and ends nothing, never the turn that waited behind it;
+    /// a newer turn's start says it is over. True when it was that one's.
+    pub(super) fn lost_compaction_mark(&mut self, thread: &ThreadId, seq: u64, mark: &TurnMark) -> bool {
+        let Some(began) = self.lost_compactions.get(thread).copied().filter(|began| seq >= *began) else { return false };
+        match mark {
+            TurnMark::Started { .. } if seq == began => true,
+            TurnMark::Started { .. } => {
+                self.lost_compactions.remove(thread);
+                false
+            }
+            TurnMark::Ended { .. } => {
+                self.lost_compactions.remove(thread);
+                self.tokens.lift_refusal(thread, seq);
+                self.transcripts.set(thread, Meta::Told(seq));
+                true
+            }
+        }
+    }
+
+    /// `view` of `thread` for a reconcile, the end of a compaction lost with
+    /// its node accounted for where it is written and not told yet
+    /// ([`Runner::lost_compaction_mark`]): it is no untold end of the turn
+    /// that runs now.
+    pub(super) fn past_lost_compaction(&self, thread: &ThreadId, view: ThreadView) -> ThreadView {
+        let its_end = self.lost_compactions.get(thread) == Some(&view.started_seq) && !view.turn_open && view.ended_seq > view.started_seq.max(view.told_seq);
+        if !its_end {
+            return view;
+        }
+        self.transcripts.set(thread, Meta::Told(view.ended_seq));
+        ThreadView { told_seq: view.ended_seq, ..view }
+    }
+
+    fn standalone_lost_later(&self, node: &NodeId, thread: &ThreadId, message: &str) {
+        let wait = WORD_SETTLE.min(Duration::from_millis(self.config.node_away_ms));
+        self.later(wait, Msg::StandaloneLostDue { node: node.clone(), thread: thread.clone(), message: message.to_owned() });
+    }
+
+    /// A standalone compaction its node came back without, never seen begun
+    /// ([`Runner::compaction_lost`]), a little after: with nothing
+    /// come of it, what its node is said to hold is let go, so a turn the
+    /// node begins later is never taken for it. Nothing where it came after
+    /// all or something else was handed since; its node gone again, its next
+    /// return looks at it; pieces of the thread still on their way, looked at
+    /// again once they are in.
+    pub(super) fn on_standalone_lost_due(&mut self, node: &NodeId, thread: &ThreadId, message: &str) {
+        let Some(view) = self.transcripts.view(thread) else { return };
+        if standalone_message(&view.sent) != Some(message) || view.turn_open || self.compacting.contains_key(thread) || !self.outbox.connected(node) {
+            return;
+        }
+        if !self.holds_all(thread, &view) {
+            self.standalone_lost_later(node, thread, message);
+            return;
+        }
+        eprintln!("pill-hub: thread {thread}'s idle compaction never began on its node; it is let go");
+        self.transcripts.set(thread, Meta::Sent(String::new()));
+        self.carried_away.remove(thread);
+    }
+
     /// `thread.compact` was asked (`thread.compact_asked`): its next turn
     /// is compacted first, keeping its `handoff`. Asked while a turn of it
     /// runs or is handed, it is let go: the record refuses one then, so the
-    /// turn started meanwhile.
+    /// turn started meanwhile. A standalone compaction is no turn of the
+    /// record's, which takes the ask: kept, for the turn after it.
     pub(super) fn on_compact_asked(&mut self, thread: ThreadId, detail: &serde_json::Value) {
-        let busy = self.busy.contains_key(&thread) || self.compacting.contains_key(&thread) || self.transcripts.view(&thread).is_some_and(|view| view.turn_open);
-        if busy {
+        let view = self.transcripts.view(&thread);
+        let standalone = match self.compacting.get(&thread) {
+            Some(compacting) => compacting.turn.is_none(),
+            None => view.as_ref().is_some_and(|view| view.turn_open && standalone_message(&view.sent).is_some()),
+        };
+        let busy = self.busy.contains_key(&thread) || self.compacting.contains_key(&thread) || view.is_some_and(|view| view.turn_open);
+        if busy && !standalone {
             eprintln!("pill-hub: thread {thread} was asked to compact while a turn of it started; the ask is let go");
             return;
         }
@@ -504,6 +871,13 @@ impl Runner {
         self.compacting_let_go.remove(thread);
         self.compact_asked.remove(thread);
         self.compacted_in.remove(thread);
+        self.pre_expiry_tried_at.remove(thread);
+        self.pre_expiry_due.remove(thread);
+        self.standalone_compacted.remove(thread);
+        self.observed_cache_ttl.remove(thread);
+        self.observed_since.threads.remove(thread);
+        self.carried_away.remove(thread);
+        self.lost_compactions.remove(thread);
     }
 }
 

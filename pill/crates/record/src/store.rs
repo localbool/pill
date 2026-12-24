@@ -1316,6 +1316,7 @@ impl SqliteStore {
                 drafts_window: DRAFTS_WINDOW,
                 auto_settle_after_ms: None,
                 session_rotation: Default::default(),
+                idle_compact: Default::default(),
                 personal_channel: None,
                 assistant_thread: None,
                 vault_policies: Vec::new(),
@@ -1555,6 +1556,16 @@ impl SqliteStore {
         Ok(ctx::list::<Thread>(&self.conn, &threads_started_by_cond(), &[Sql::Text(parent.to_string())])?)
     }
 
+    /// Whether `thread` (read now) waits on background work as auto-settle's
+    /// guards judge it ([`crate::reduce::auto_settle::waiting_on_background_work`]):
+    /// a job of its own or whose end wakes it, an active helper, helpers it
+    /// waits on, a blocking wait, a peer question by or to it, or a pending
+    /// wake. None: no such thread.
+    pub fn waiting_on_background_work(&self, thread: &ThreadId) -> Result<Option<bool>, StoreError> {
+        let Some(row) = ctx::get::<Thread>(&self.conn, thread.as_str())? else { return Ok(None) };
+        Ok(Some(crate::reduce::auto_settle::waiting_on_background_work(&self.conn, &row)?))
+    }
+
     /// The helpers of `parent` that wait in the queue now: its child
     /// threads (by `parent`, or named in its `waits_on_helpers`) that are
     /// queued and that `parent` reaches, each with where it stands among
@@ -1686,6 +1697,15 @@ impl SqliteStore {
     /// `state` alone (`r_thread_i5`): no other thread is read.
     pub fn running_threads(&self) -> Result<Vec<Thread>, StoreError> {
         Ok(ctx::list::<Thread>(&self.conn, "state = 'running'", &[])?)
+    }
+
+    /// The idle threads not settled whose last turn ended at `since` or
+    /// after (warm or asleep), read through the index on `state`: what
+    /// pre-expiry idle compaction looks at once as the hub starts or the
+    /// setting is turned on. One idle longer than any cache lives (days,
+    /// say) is never read.
+    pub fn idle_threads_that_ran(&self, since: Millis) -> Result<Vec<Thread>, StoreError> {
+        Ok(ctx::list::<Thread>(&self.conn, "state IN ('warm', 'asleep') AND json_extract(body, '$.last_turn.at') >= ?1", &[Sql::Integer(since)])?)
     }
 
     /// The threads with a message queued, in any state, read through the

@@ -180,6 +180,7 @@ fn set_at_once(w: &mut World, role: &RoleId, at_once: u32) -> Applied {
             compact: None,
             context_window: None,
             auto_compact_cold_over: None,
+            prompt_cache_ttl: None,
             text: None,
             clear: Vec::new(),
             auto_dispatch: None,

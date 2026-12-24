@@ -242,6 +242,7 @@ fn the_hubs_expect_still_answers_with_the_current_rows() {
             target: None,
             context_window: None,
             auto_compact_cold_over: None,
+            prompt_cache_ttl: None,
             speed: None,
             source: None,
         })

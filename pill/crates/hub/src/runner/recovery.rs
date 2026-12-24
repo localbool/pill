@@ -1369,11 +1369,13 @@ impl Runner {
     /// itself after the end its pickup not handed yet was made from
     /// ([`start_supersedes_pickup`]), with nothing handed for the record's
     /// `turn` (a compaction of the hub's own is): that turn overtook the
-    /// pickup, and its end is the record's turn's to settle.
+    /// pickup, and its end is the record's turn's to settle. Never a
+    /// compaction lost with its node ([`Runner::compaction_lost`]), whose
+    /// late end is its own though nothing is said handed any more.
     pub(super) fn overtaken(&self, thread: &ThreadId, turn: Option<&pill_proto::TurnId>, view: &ThreadView) -> bool {
         let put_back = || self.cut_from.get(thread).copied().filter(|_| !self.again.contains_key(thread));
         let Some(from) = self.pickup_unhanded(thread).or_else(put_back) else { return false };
-        start_supersedes_pickup(Some(from), view.started_seq) && !sent_for_turn(&view.sent, turn)
+        start_supersedes_pickup(Some(from), view.started_seq) && !sent_for_turn(&view.sent, turn) && self.lost_compactions.get(thread) != Some(&view.started_seq)
     }
 
     /// [`Runner::overtaken`] by a turn not over yet for the record: open on

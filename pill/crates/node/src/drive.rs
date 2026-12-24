@@ -3769,13 +3769,17 @@ async fn start(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u64>) ->
     // turn's `pre` checkpoint, where the folder is a git checkout (at most
     // `checkpoints::CHECKPOINT_WAIT`; nothing at all where it is none).
     // A turn the engine already has (sent again) keeps the one it began with.
+    // A compaction of the hub's takes none: it writes no file, and one taken
+    // after an idle spell would hold what someone else changed since the
+    // thread's last turn, which a rewind then takes for the thread's own and
+    // puts back unasked.
     // Past its last look at a rewind until given: a rewind that comes now
     // waits for it (and then stops it), and one that came already is seen.
     let _starting = crate::checkpoints::Starting::enter(&row.thread);
     if crate::checkpoints::holds_start(&row.thread, forking) {
         anyhow::bail!("the thread is being rewound: its turn is asked for again once that is done");
     }
-    let looked = !given_before && !running_again;
+    let looked = !given_before && !running_again && !is_compaction;
     let checkpointed = looked && crate::checkpoints::pre_turn(node, &row).await;
     let given = send_message(node, &row, message, known, &mut stopped).await;
     if !matches!(given, Ok(GiveOutcome::Given)) {

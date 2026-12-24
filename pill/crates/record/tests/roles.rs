@@ -61,6 +61,7 @@ fn update(role: &RoleId) -> RoleUpdate {
         target: None,
         context_window: None,
         auto_compact_cold_over: None,
+        prompt_cache_ttl: None,
         speed: None,
         source: None,
     }
@@ -449,6 +450,7 @@ fn a_thread_raises_a_draft_only_if_its_role_drafts_outward() {
             target: None,
             context_window: None,
             auto_compact_cold_over: None,
+            prompt_cache_ttl: None,
             speed: None,
             source: None,
         }),
@@ -533,6 +535,7 @@ fn a_thread_raises_a_draft_only_if_its_role_drafts_outward() {
             target: None,
             context_window: None,
             auto_compact_cold_over: None,
+            prompt_cache_ttl: None,
             speed: None,
             source: None,
         })

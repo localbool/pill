@@ -366,3 +366,17 @@ fn a_fork_is_never_its_sources_helper() {
     // Background only as a helper is: a fork is never one.
     assert_ne!(f.idle_priority(), pill_proto::wire::IdlePriority::Low, "{:?}", f.idle_priority());
 }
+
+/// A fork keeps its source's own prompt cache lifetime
+/// (`thread.set_prompt_cache_ttl`), as it keeps its place.
+#[test]
+fn a_fork_keeps_its_sources_prompt_cache_lifetime() {
+    let sent = Sent::default();
+    let mut w = world(&sent);
+    let launch = w.project("Spring launch");
+    let source = w.discussion(&launch, "Plan the launch page");
+    let set = Command::ThreadSetPromptCacheTtl(ThreadSetPromptCacheTtl { thread: source.clone(), prompt_cache_ttl: Some(PromptCacheTtl::Long1h) });
+    w.ok(w.member(), set);
+    let (fork_id, _) = forked(&mut w, fork(&source, Some(3), None));
+    assert_eq!(row(&w, &fork_id).prompt_cache_ttl, Some(PromptCacheTtl::Long1h));
+}

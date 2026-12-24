@@ -872,6 +872,7 @@ pub fn settings() -> Vec<Setting> {
         system("Default model", Some("System"), &["workspace.set_default_model"]),
         system("Approvals", Some("System"), &["workspace.set_asks_first"]),
         system("Auto-settle", Some("System"), &["workspace.set_auto_settle"]),
+        system("Auto-compact idle threads", Some("System"), &["workspace.set_idle_compact"]),
         system("Session rotation", Some("Assistant"), &["workspace.set_session_rotation"]),
         system("Assistant model", Some("Assistant"), &["workspace.set_assistant_model"]),
         system(
@@ -1901,6 +1902,7 @@ mod tests {
                 target: None,
                 context_window: None,
                 auto_compact_cold_over: None,
+                prompt_cache_ttl: None,
                 speed: None,
                 source: None,
             };
@@ -2020,6 +2022,7 @@ mod tests {
                 target: None,
                 context_window: None,
                 auto_compact_cold_over: None,
+                prompt_cache_ttl: None,
                 speed: None,
                 source: None,
             };

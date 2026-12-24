@@ -223,6 +223,7 @@ const TITLES: &[(&str, &str, &str)] = &[
     ("workspace.set_assistant_model", "Run the assistant on {}", "the default model"),
     ("workspace.set_drafts_window", "Change how drafts to one person are merged", ""),
     ("workspace.set_auto_settle", "Change when quiet threads are settled", ""),
+    ("workspace.set_idle_compact", "Change when idle threads are compacted", ""),
     ("workspace.set_session_rotation", "Change when channel sessions rotate", ""),
     ("workspace.set_decision_model", "Change the decision model", ""),
     ("provider.add", "Add the provider {}", "a new provider"),
@@ -504,6 +505,17 @@ pub(crate) fn fields_with(name: &str, args: &Value, named: &dyn Fn(&str) -> Name
     (title, said)
 }
 
+/// Pre-expiry idle compaction as Settings says it: `Off`, or which
+/// threads and how long before expiry.
+pub(crate) fn idle_compact_words(idle: IdleCompact) -> String {
+    let lead = idle.lead_ms.unwrap_or(IdleCompact::DEFAULT_LEAD_MS) / 1000;
+    match idle.mode {
+        IdleCompactMode::Off => "Off".to_owned(),
+        IdleCompactMode::Waiting => format!("Threads waiting on background work · {lead}s before cache expiry"),
+        IdleCompactMode::Idle => format!("Every idle thread · {lead}s before cache expiry"),
+    }
+}
+
 /// A scope in words: its project by name, or "Workspace"; none when it is
 /// not one.
 fn scope_words(value: &Value, named: &dyn Fn(&str) -> Name) -> Option<String> {
@@ -653,6 +665,7 @@ fn label(key: &str) -> String {
         "picks_up" => "picks up",
         "auto_dispatch" => "auto start tasks",
         "auto_compact_cold_over" => "compact when idle over",
+        "prompt_cache_ttl" => "prompt cache lifetime",
         other => other,
     };
     let words = words.replace('_', " ");
@@ -961,6 +974,7 @@ fn before(ctx: &Ctx, command: &Command) -> R<String> {
         },
         C::WorkspaceSetTimezone(_) => ctx.get::<Workspace>(WORKSPACE_KEY)?.map(|w| w.timezone).unwrap_or_default(),
         C::WorkspaceSetAutoSettle(_) => auto_settle_words(ctx.get::<Workspace>(WORKSPACE_KEY)?.and_then(|w| w.auto_settle_after_ms)),
+        C::WorkspaceSetIdleCompact(_) => idle_compact_words(ctx.get::<Workspace>(WORKSPACE_KEY)?.map(|w| w.idle_compact).unwrap_or_default()),
         C::WorkspaceSetAsksFirst(_) => asks_first_words(ctx.get::<Workspace>(WORKSPACE_KEY)?.map(|w| w.asks_first).unwrap_or_default()).to_owned(),
         C::WorkspaceSetDefaultModel(_) => ctx.get::<Workspace>(WORKSPACE_KEY)?.and_then(|w| w.default_model).map(|m| model_at_speed(m.model, m.speed.as_deref())).unwrap_or_default(),
         C::WorkspaceSetAssistantModel(_) => match ctx.get::<Workspace>(WORKSPACE_KEY)?.and_then(|w| w.assistant_model) {
@@ -1359,7 +1373,7 @@ pub(crate) fn model_at_speed(model: String, speed: Option<&str>) -> String {
 /// by its label in words. Read off the role as it is and as it would be, so
 /// a field emptied reads as changed and one set to what it is does not.
 pub(crate) fn role_changes(was: &Role, will: &Role) -> Vec<&'static str> {
-    let fields: [(&'static str, bool); 21] = [
+    let fields: [(&'static str, bool); 22] = [
         ("Name", was.name != will.name),
         ("Model", was.model != will.model),
         ("Harness", was.harness != will.harness),
@@ -1380,6 +1394,7 @@ pub(crate) fn role_changes(was: &Role, will: &Role) -> Vec<&'static str> {
         ("Context compaction", was.compact != will.compact),
         ("Context window", was.context_window != will.context_window),
         ("Compact when idle over", was.auto_compact_cold_over != will.auto_compact_cold_over),
+        ("Prompt cache lifetime", was.prompt_cache_ttl != will.prompt_cache_ttl),
         ("When to use", was.text != will.text),
     ];
     fields.into_iter().filter(|(_, changed)| *changed).map(|(label, _)| label).collect()
@@ -1485,6 +1500,11 @@ pub(crate) fn role_words(ctx: &Ctx, was: &Role, will: &Role) -> R<(String, Strin
             "Compact when idle over" => match role.auto_compact_cold_over {
                 Some(tokens) => format!("{tokens} tokens, idle over 5 minutes"),
                 None => "Never".to_owned(),
+            },
+            "Prompt cache lifetime" => match role.prompt_cache_ttl {
+                Some(PromptCacheTtl::Long1h) => "1 hour (Claude Code)".to_owned(),
+                Some(PromptCacheTtl::Short5m) => "5 minutes (Claude Code)".to_owned(),
+                None => "Claude Code's own".to_owned(),
             },
             "When to use" => {
                 let text = role.text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -1650,6 +1670,11 @@ fn role_facts(role: &Role, label: &str, named: &dyn Fn(&str) -> String) -> Vec<R
             Some(ContextWindow::Default) | None => ("Default".to_owned(), true),
         },
         "Compact when idle over" => (role.auto_compact_cold_over.map_or_else(|| "Never".to_owned(), tokens), role.auto_compact_cold_over.is_none()),
+        "Prompt cache lifetime" => match role.prompt_cache_ttl {
+            Some(PromptCacheTtl::Long1h) => ("1 hour".to_owned(), false),
+            Some(PromptCacheTtl::Short5m) => ("5 minutes".to_owned(), false),
+            None => ("Default".to_owned(), true),
+        },
         "When to use" => {
             let text = say_text(&role.text);
             if text.is_empty() { ("None".to_owned(), true) } else { (text, false) }
@@ -2293,7 +2318,7 @@ mod tests {
             "may_use": { "connections": [ids[1].0], "places": [ids[2].0] }, "may_decide": ["spends", "deploy"],
             "picks_up": { "outcomes": [ids[3].0], "closes_on": ["check", "answer"] },
             "reads_only": true, "drafts_outward": true, "auto_dispatch": false, "asks_first": "commands",
-            "at_once": 3, "compact": "never", "context_window": "200k", "auto_compact_cold_over": 60_000, "stuck_if_silent": 30,
+            "at_once": 3, "compact": "never", "context_window": "200k", "auto_compact_cold_over": 60_000, "prompt_cache_ttl": "1h", "stuck_if_silent": 30,
             "target": format!("vm:{}", ids[4].0)
         });
         let (_, fields) = fields_with("role.create", &args, &named);
@@ -2321,6 +2346,7 @@ mod tests {
                 ("Context compaction", "Never"),
                 ("Context window", "200k tokens"),
                 ("Compact when idle over", "60k tokens"),
+                ("Prompt cache lifetime", "1 hour"),
                 ("Source", "pill-router"),
                 ("Scope", "Cobalt"),
             ]

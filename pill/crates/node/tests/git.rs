@@ -415,6 +415,76 @@ fn checkpoint_refs(repo: &Path, thread: &ThreadId) -> Vec<String> {
     git_out(repo, &["for-each-ref", "--format=%(refname)", &format!("refs/pill/checkpoints/{thread}/")]).lines().map(str::to_owned).collect()
 }
 
+/// A compaction of the hub's takes no checkpoint. What someone else changed
+/// after the thread's last turn, before the compaction and as it ran, is
+/// still theirs to a rewind: refused until confirmed, never put back unasked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_changed_by_hand_before_or_during_a_compaction_is_a_conflict_until_confirmed() {
+    let scratch = Scratch::new("git-checkpoints-compaction");
+    let repo = scratch.dir.join("work/app");
+    checkout(&repo);
+    std::fs::write(repo.join("style.css"), "old\n").unwrap();
+    let hub = Hub::start().await;
+    let mut node = NodeProcess::start(&scratch.dir, &hub.address(), free_port(), &[("ZERON_MOCK_LONG_TOOL", "1"), ("ZERON_MOCK_TOOL_SECS", "4")]);
+    hub.hellos(1, SOON).await;
+    let thread = hub.new_thread_id();
+    assert!(hub.order("create-compacted", &made_in("create-compacted", &thread, &repo, false)).await.ok);
+    // The nth turn's command runs: that turn is writing files now.
+    let at_work = |turn: usize| {
+        let thread = thread.clone();
+        move |seen: &common::Seen| {
+            let list = seen.list(&thread);
+            let began = list.iter().filter(|piece| matches!(piece.turn, Some(pill_proto::wire::TurnMark::Started { .. }))).nth(turn - 1)?.seq;
+            list.iter().any(|piece| piece.seq > began && matches!(piece.entry, Some(pill_proto::transcript::EntryBody::Action { .. }))).then_some(())
+        }
+    };
+    hub.start_turn(&thread, "Make the title new").await;
+    hub.wait("the turn's command, running", SOON, at_work(1)).await;
+    std::fs::write(repo.join("page.ts"), "the thread's\n").unwrap();
+    std::fs::write(repo.join("style.css"), "the thread's\n").unwrap();
+    hub.turns_ended(&thread, 1, SOON).await;
+    let refs = hub
+        .wait("the turn's checkpoints and its end", SOON, |_| {
+            let refs = checkpoint_refs(&repo, &thread);
+            (refs.len() == 3).then_some(refs)
+        })
+        .await;
+
+    std::fs::write(repo.join("page.ts"), "by hand, before\n").unwrap();
+    let (id, mut compact) = hub.turn_frame(&thread, "/compact", None);
+    if let HubFrame::StartTurn(turn) = &mut compact {
+        turn.message.from = pill_proto::transcript::MessageFrom::System { summary: None };
+        // The stand-in runs a command in a later turn only where it is told
+        // "long": the compaction is then still going as the file is changed.
+        turn.compact = Some(pill_proto::wire::CompactTurn { instructions: Some("Keep the long export's state.".into()) });
+    }
+    assert!(hub.order(&id, &compact).await.ok);
+    hub.wait("the compaction, running", SOON, at_work(2)).await;
+    std::fs::write(repo.join("style.css"), "by hand, meanwhile\n").unwrap();
+    hub.turns_ended(&thread, 2, SOON).await;
+
+    let seq = hub
+        .wait("the member's message", SOON, |seen| seen.list(&thread).iter().find(|piece| matches!(piece.entry, Some(pill_proto::transcript::EntryBody::Message { .. }))).map(|piece| piece.seq))
+        .await;
+    let order = |id: &str, confirm_conflicts: bool| HubFrame::Rewind(RewindOrder { id: id.into(), thread: thread.clone(), message_seq: seq, restore_files: true, confirm_conflicts, versions: Vec::new(), version: None, undo: None });
+    assert!(hub.send(&order("rewind-asks", false)));
+    let refused = hub.wait("the rewind, refused", SOON, |seen| seen.rewinds.get("rewind-asks").cloned()).await;
+    let mut conflicts = refused.conflicts.clone();
+    conflicts.sort();
+    assert_eq!(conflicts, ["page.ts", "style.css"], "changed by hand since the thread's turn: {refused:?}");
+    assert_eq!(std::fs::read_to_string(repo.join("page.ts")).unwrap(), "by hand, before\n", "nothing touched");
+    assert_eq!(std::fs::read_to_string(repo.join("style.css")).unwrap(), "by hand, meanwhile\n", "nothing touched");
+    assert_eq!(checkpoint_refs(&repo, &thread), refs, "the compaction took no checkpoint");
+
+    assert!(hub.send(&order("rewind-confirmed", true)));
+    let done = hub.wait("the rewind, confirmed", SOON, |seen| seen.rewinds.get("rewind-confirmed").cloned()).await;
+    assert!(done.error.is_none() && done.conflicts.is_empty(), "{done:?}");
+    assert_eq!(done.checkpoint_turns, 1, "the thread's one turn: {done:?}");
+    assert_eq!(std::fs::read_to_string(repo.join("page.ts")).unwrap(), "export const title = 'old';\n");
+    assert_eq!(std::fs::read_to_string(repo.join("style.css")).unwrap(), "old\n");
+    node.stop();
+}
+
 /// Review 1 P1-1: a thread removed through the hub's order leaves none of
 /// its checkpoint refs behind, whether it worked in the checkout itself or
 /// in a worktree of its own (whose refs are the repository's, and whose

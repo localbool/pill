@@ -1546,7 +1546,18 @@ impl Runner {
     /// on the node at once (`interrupt:{thread}:away:{started}`, the same
     /// id a later hand-off sends), never left running there unowned until
     /// the thread is next handed something.
+    ///
+    /// A compaction of the hub's own it comes back without is no turn of the
+    /// record's, standalone or with one waiting behind it: let go of on its
+    /// own, first ([`Runner::compaction_lost`]), never cut as one. The turn
+    /// waiting runs its message with the reconcile that follows.
     pub(super) async fn settle(&mut self, node: &NodeId, conn: u64, live: &[ThreadId]) {
+        for (thread, view) in self.transcripts.threads_on(node) {
+            let handed_here = self.handed.get(&thread).is_some_and(|(to, on, _, _)| to == node && *on == conn);
+            if !live.contains(&thread) && !handed_here {
+                Box::pin(self.compaction_lost(node, &thread, &view)).await;
+            }
+        }
         // Taken up again in Ranked Outcomes order, spread apart, so a node
         // or host that came back never starts every harness at once (HC-R2).
         let gone: Vec<(ThreadId, ThreadView)> = self.transcripts.threads_on(node).into_iter().filter(|(thread, view)| cut_on_settle(view, thread, live, self.handed.get(thread), node, conn)).collect();

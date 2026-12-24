@@ -79,6 +79,7 @@ mod asks;
 mod steer;
 mod recovery;
 pub(crate) mod compaction;
+pub(crate) mod idle_compaction;
 #[cfg(test)]
 mod tests;
 
@@ -199,6 +200,29 @@ pub enum Msg {
     Compacted { thread: ThreadId, seq: u64, before_tokens: Option<u64>, after_tokens: Option<u64>, trigger: Option<String>, at: Millis },
     /// A compaction turn's time is up ([`compaction::COMPACT_DEADLINE`]).
     CompactDue { thread: ThreadId, message: String },
+    /// An idle thread's prompt cache is about to expire: compacted first,
+    /// where the workspace asks ([`idle_compaction`]). For the turn that
+    /// ended at `after_turn_at`; a later one's look supersedes it.
+    PreExpiryCompactDue { thread: ThreadId, after_turn_at: Millis },
+    /// Every idle thread looked at once for pre-expiry compaction: the
+    /// hub's start, or the setting or a cache lifetime changed
+    /// ([`idle_compaction`]).
+    PreExpiryCompactSweep,
+    /// A standalone compaction scheduled by a caller of its own
+    /// ([`Runner::schedule_standalone_compaction`]): run for the turn that
+    /// ended at `after_turn_at` whatever the workspace's idle compaction
+    /// says, telling `/compact` `instructions` (none: the checkpoint).
+    StandaloneCompactDue { thread: ThreadId, after_turn_at: Millis, instructions: Option<String> },
+    /// A thread's Claude Code requests were seen writing its prompt cache for
+    /// `ttl`, the newest that did at `at`, read off its node's usage: what
+    /// its pre-expiry compaction is timed against first
+    /// ([`idle_compaction`]). Only the node its session runs on (`node`) is
+    /// heard for it.
+    CacheTtlObserved { node: NodeId, thread: ThreadId, ttl: pill_proto::PromptCacheTtl, at: Millis },
+    /// A standalone compaction (`message`) `node` came back without, with no
+    /// turn of its thread open: let go a little after, once what the node
+    /// still had to say of it is in ([`Runner::on_standalone_lost_due`]).
+    StandaloneLostDue { node: NodeId, thread: ThreadId, message: String },
     /// The late end, at `seq`, of a turn the hub cut (its node away,
     /// `settle`, stuck) is safely written. Nobody is told of it as an end
     /// ([`Msg::Mark`] is never sent for it); only a refusal of that turn its
@@ -416,6 +440,11 @@ impl Msg {
             Msg::Mark { .. } => "msg:mark",
             Msg::Compacted { .. } => "msg:compacted",
             Msg::CompactDue { .. } => "msg:compact_due",
+            Msg::PreExpiryCompactDue { .. } => "msg:pre_expiry_compact_due",
+            Msg::PreExpiryCompactSweep => "msg:pre_expiry_compact_sweep",
+            Msg::StandaloneCompactDue { .. } => "msg:standalone_compact_due",
+            Msg::CacheTtlObserved { .. } => "msg:cache_ttl_observed",
+            Msg::StandaloneLostDue { .. } => "msg:standalone_lost_due",
             Msg::CutEnded { .. } => "msg:cut_ended",
             Msg::Asked { .. } => "msg:asked",
             Msg::NodeUp { .. } => "msg:node_up",
@@ -709,6 +738,43 @@ pub(crate) struct Runner {
     /// The record's turn each thread was last compacted in by the hub
     /// (tried, whether or not it compacted): never twice in one.
     pub compacted_in: HashMap<ThreadId, Option<pill_proto::TurnId>>,
+    /// Pre-expiry idle compaction as the workspace sets it
+    /// (`workspace.set_idle_compact`, [`idle_compaction`]): read as the hub
+    /// starts, kept by its event.
+    pub idle_compact: pill_proto::IdleCompact,
+    /// The last turn's end (`last_turn.at`) each thread was sent a
+    /// pre-expiry compaction after, however it then went (completed,
+    /// refused, failed, past its deadline, its node lost, parked): never
+    /// tried twice for one turn.
+    pub pre_expiry_tried_at: HashMap<ThreadId, Millis>,
+    /// The last turn's end each thread's pending pre-expiry look is for:
+    /// one look a thread, the latest asked.
+    pub pre_expiry_due: HashMap<ThreadId, Millis>,
+    /// The last turn's end each thread's standalone compaction completed
+    /// after (`Some(None)`: it had run none), recorded only on its
+    /// `Completed` end: its next turn of the record's is never compacted at
+    /// a cold boundary again for that idle spell. One refused, failed,
+    /// stopped or lost is never recorded, so a role's cold compaction
+    /// still runs.
+    pub standalone_compacted: HashMap<ThreadId, Option<Millis>>,
+    /// What each thread's requests were last seen writing its prompt cache
+    /// for ([`Msg::CacheTtlObserved`]): kept in memory only.
+    pub observed_cache_ttl: HashMap<ThreadId, idle_compaction::ObservedTtls>,
+    /// From when what is seen counts, by what changed since.
+    pub observed_since: idle_compaction::ObservedSince,
+    /// The member's `thread.compact` a standalone compaction carried
+    /// ([`Compacting::carried_ask`]), by its message, while its node is away:
+    /// held again with it ([`Runner::adopt_compaction`]).
+    pub carried_away: HashMap<ThreadId, (String, String)>,
+    /// Where each compaction lost with its node began ([`Runner::compaction_lost`]),
+    /// until its end comes or a newer turn begins: the next end after it is
+    /// that compaction's, whatever runs by then
+    /// ([`Runner::lost_compaction_mark`]).
+    pub lost_compactions: HashMap<ThreadId, u64>,
+    /// The number of the next compaction turn the hub hands: part of its
+    /// message's id, so no two are ever the same, sent at one revision of
+    /// the record or across a restart (it goes on from the hub's start).
+    pub next_compact_seq: u64,
     /// A handoff's distilled brief, by thread: being written off the
     /// runner's loop (its turn held until it is), or written (none: it
     /// could not be, and the handoff steps down to a recovery packet),
@@ -1525,6 +1591,8 @@ impl Runner {
         Box::pin(self.asks_at_start()).await;
         step.switch("startup:seed_holds_work");
         Box::pin(self.seed_holds_work()).await;
+        step.switch("startup:seed_idle_compact");
+        Box::pin(self.seed_idle_compact()).await;
         drop(step);
         health.started();
         let progress_every = Duration::from_millis(self.config.progress_ms);
@@ -1605,6 +1673,7 @@ impl Runner {
                 // ([`delegation`]); every other mark is handled at once.
                 Msg::Mark { thread, seq, mark } => Box::pin(self.delegation_mark(thread, seq, mark)).await,
                 Msg::CutEnded { thread, seq } => {
+                    self.lost_compactions.retain(|of, began| *of != thread || *began >= seq);
                     self.tokens.lift_refusal(&thread, seq);
                     // A cut turn's end is an end of its node's all the same:
                     // the turn the hub refused there, if it is that one, is
@@ -1613,6 +1682,11 @@ impl Runner {
                 }
                 Msg::Compacted { thread, seq, before_tokens, after_tokens, trigger, at } => Box::pin(self.on_compacted(thread, seq, before_tokens, after_tokens, trigger, at)).await,
                 Msg::CompactDue { thread, message } => Box::pin(self.on_compact_due(&thread, &message)).await,
+                Msg::PreExpiryCompactDue { thread, after_turn_at } => Box::pin(self.on_pre_expiry_due(&thread, after_turn_at)).await,
+                Msg::PreExpiryCompactSweep => Box::pin(self.on_pre_expiry_sweep()).await,
+                Msg::StandaloneCompactDue { thread, after_turn_at, instructions } => Box::pin(self.on_standalone_compact_due(&thread, after_turn_at, instructions)).await,
+                Msg::CacheTtlObserved { node, thread, ttl, at } => self.on_cache_ttl_observed(&node, thread, ttl, at),
+                Msg::StandaloneLostDue { node, thread, message } => self.on_standalone_lost_due(&node, &thread, &message),
                 Msg::Delegation(due) => Box::pin(self.on_delegation(due)).await,
                 Msg::Asked { thread, ask, detail } => Box::pin(self.on_asked(thread, ask, detail)).await,
                 // A connection already replaced by a newer one says nothing
@@ -2073,12 +2147,17 @@ impl Runner {
                 // sandbox still send one, is this turn's alone, and the
                 // thread takes its next message in a fresh sandbox.
                 Msg::SandboxGone { thread, turn, link, why } => {
-                    let view = self.transcripts.view(&thread).unwrap_or_default();
-                    let row = self.thread(&thread).await;
+                    let mut view = self.transcripts.view(&thread).unwrap_or_default();
                     // What the hub holds of the thread's turn is the gone
                     // link's while no other link has taken the thread since:
                     // a turn open on a newer one is never settled here.
                     let views_link = view.link.as_ref().is_none_or(|on| on == &link);
+                    // A compaction of the hub's own open there is gone with
+                    // it, and is no failed turn of the thread's.
+                    if views_link && view.turn_open && Box::pin(self.compaction_lost(&link, &thread, &view)).await != LostCompaction::Not {
+                        view = self.transcripts.view(&thread).unwrap_or_default();
+                    }
+                    let row = self.thread(&thread).await;
                     // A newer turn took over in the record since: it is not
                     // this one's to end. A turn still held open on the gone
                     // link is settled all the same, so the thread is never
@@ -2649,7 +2728,7 @@ impl Runner {
                 // A stop that finds the turn on its node (handed after all):
                 // nothing is put off for it any more, so no sending put off
                 // earlier is ever made of it once a rewind lets go.
-                if event.kind == EventKind::ThreadInterruptAsked && self.handed.contains_key(thread) {
+                if event.kind == EventKind::ThreadInterruptAsked && self.turn_handed(thread) {
                     let _ = crate::rewinds::take_deferred(thread);
                 }
                 if event.kind == EventKind::TurnEnded {
@@ -2680,6 +2759,7 @@ impl Runner {
             } else {
                 event
             };
+            Box::pin(self.cache_ttl_event(&event)).await;
             match (event.kind, thread) {
                 (EventKind::ThreadMessageQueued, Some(thread)) => {
                     // A message the hub put back itself after its turn
@@ -2912,6 +2992,11 @@ impl Runner {
                     self.handed_over.remove(&thread);
                     self.asks_of_ended_turn(&thread).await;
                     self.after_turn(&thread).await;
+                    // Idle now: compacted before its prompt cache expires,
+                    // where the workspace asks ([`idle_compaction`]).
+                    if event.detail["how"].as_str() == Some(HowEnded::Completed.as_str()) {
+                        Box::pin(self.pre_expiry_after_turn(&thread)).await;
+                    }
                 }
                 // Its place in the queue is gone (Cancel wait, its project
                 // stopped, its message edited): a run again whose cut
@@ -3078,11 +3163,15 @@ impl Runner {
                 }
                 // Its sending put off while a rewind held it, and the
                 // rewind stops it: nothing ran on its node, so it ends here.
-                (EventKind::ThreadInterruptAsked, Some(thread)) if crate::rewinds::deferred(&thread) && !self.handed.contains_key(&thread) => {
+                // A standalone compaction there is no part of it, and goes on
+                // to its own end, never closed under this one's.
+                (EventKind::ThreadInterruptAsked, Some(thread)) if crate::rewinds::deferred(&thread) && !self.turn_handed(&thread) => {
                     let _ = crate::rewinds::take_deferred(&thread);
                     self.drain_kept(&thread).await;
                     let why = "it was stopped by a rewind before it reached its machine";
-                    self.transcripts.set(&thread, Meta::Outcome { outcome: TurnOutcome::Interrupted, error: Some(why.into()) });
+                    if !(self.compacting.contains_key(&thread) && self.transcripts.view(&thread).is_some_and(|view| view.turn_open)) {
+                        self.transcripts.set(&thread, Meta::Outcome { outcome: TurnOutcome::Interrupted, error: Some(why.into()) });
+                    }
                     self.end_turn(&thread, format!("turn-ended:{thread}:rewind-stop:{}", event.seq), HowEnded::Interrupted, Some(why.into())).await;
                 }
                 (EventKind::ThreadInterruptAsked, Some(thread)) if self.resume_after.contains_key(&thread) => {
@@ -3126,18 +3215,27 @@ impl Runner {
                     self.transcripts.set(&thread, Meta::Outcome { outcome: TurnOutcome::Interrupted, error: Some(why.into()) });
                     self.end_turn_of(&thread, turn, id, HowEnded::Interrupted, Some(why.into())).await;
                 }
-                // The same, by a rewind: its queue stays as that left it.
-                (EventKind::ThreadInterruptAsked, Some(thread)) if event.detail["why"] == "rewound" && self.chunked.preps.unsent(&thread, event.detail["turn"].as_str()) && !self.transcripts.view(&thread).is_some_and(|view| view.turn_open) => {
+                // The same, by a rewind: its queue stays as that left it. Not
+                // one a compaction came to go ahead of, as below.
+                (EventKind::ThreadInterruptAsked, Some(thread)) if event.detail["why"] == "rewound" && self.chunked.preps.unsent(&thread, event.detail["turn"].as_str()) && !self.compacting.contains_key(&thread) && !self.transcripts.view(&thread).is_some_and(|view| view.turn_open) => {
                     Box::pin(self.stop_rewound(&thread, event.seq)).await;
                 }
                 // Stopped as it was being prepared, nothing of it on a node:
-                // it ends here, and is never sent.
-                (EventKind::ThreadInterruptAsked, Some(thread)) if self.chunked.preps.unsent(&thread, event.detail["turn"].as_str()) && !self.transcripts.view(&thread).is_some_and(|view| view.turn_open) => {
+                // it ends here, and is never sent. Not one a compaction of
+                // the hub's own came to go ahead of meanwhile (held again as
+                // its node came back): that is on a node, and is stopped
+                // there ([`Runner::compaction_stopped`]).
+                (EventKind::ThreadInterruptAsked, Some(thread))
+                    if self.chunked.preps.unsent(&thread, event.detail["turn"].as_str()) && !self.compacting.contains_key(&thread) && !self.transcripts.view(&thread).is_some_and(|view| view.turn_open) =>
+                {
                     Box::pin(self.stop_prepared(&thread)).await;
                 }
                 // Its next turn is compacted first, keeping the handoff
                 // it was asked with ([`compaction`]).
                 (EventKind::ThreadCompactAsked, Some(thread)) => self.on_compact_asked(thread, &event.detail),
+                // Pre-expiry idle compaction set: kept, and changed, every
+                // idle thread looked at again ([`idle_compaction`]).
+                (EventKind::WorkspaceIdleCompactSet, _) => self.on_idle_compact_set(&event.detail),
                 (EventKind::ThreadInterruptAsked, Some(thread)) => {
                     if let Some(turn) = event.detail["turn"].as_str() {
                         self.stop_asked.insert(thread.clone(), turn.to_owned());

@@ -420,6 +420,7 @@ fn role_named(name: &str, model: &str) -> RoleCreate {
         target: None,
         context_window: None,
         auto_compact_cold_over: None,
+        prompt_cache_ttl: None,
         speed: None,
         source: None,
     }
@@ -448,6 +449,7 @@ fn set_model(role: &RoleId, model: &str) -> Command {
         target: None,
         context_window: None,
         auto_compact_cold_over: None,
+        prompt_cache_ttl: None,
         speed: None,
         source: None,
     })

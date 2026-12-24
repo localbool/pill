@@ -1033,6 +1033,7 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::ThreadAllowPaths(_)
         | Command::ThreadPin(_)
         | Command::ThreadSetAutoSettle(_)
+        | Command::ThreadSetPromptCacheTtl(_)
         | Command::ThreadReorder(_)
         | Command::ThreadSnooze(_)
         | Command::ThreadEdit(_)
@@ -1163,6 +1164,7 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::WorkspaceSetDecisionModel(_)
         | Command::WorkspaceSetDraftsWindow(_)
         | Command::WorkspaceSetAutoSettle(_)
+        | Command::WorkspaceSetIdleCompact(_)
         | Command::WorkspaceSetSessionRotation(_)
         | Command::WorkspaceMoveHub(_)
         | Command::WorkspaceSetHubNode(_)
@@ -7512,7 +7514,8 @@ mod tests {
         "sandbox.wake", "thread.unarchive", "threads.settle_idle", "thread.remove", "thread.integration_choose", "workspace.set_read_aloud",
         "board.grant_set", "usage.set_settings", "workspace.rename", "workspace.name_assistant", "workspace.set_assistant_picture",
         "assistant.request.reveal", "workspace.set_timezone", "workspace.set_rules_budget", "workspace.set_default_model", "workspace.set_asks_first",
-        "workspace.set_auto_settle", "workspace.set_session_rotation", "workspace.set_assistant_model", "workspace.set_drafts_window",
+        "workspace.set_auto_settle", "workspace.set_idle_compact", "workspace.set_session_rotation", "workspace.set_assistant_model",
+        "workspace.set_drafts_window",
         "workspace.set_decision_model", "provider.add", "provider.remove", "member.rename", "member.seen", "member.whats_new_seen", "thread.seen", "thread.reorder",
         "member.set_ui_prefs", "member.set_notification_prefs", "device.set_push_meta", "notifications.test", "project.set_notifications",
         "card.set_public_links", "sidebar_page.delete",

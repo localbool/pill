@@ -1712,6 +1712,176 @@ async fn a_steer_of_a_turn_with_nowhere_to_run_waits_in_the_queue() {
     stopped(hub, dir).await;
 }
 
+/// A thread at rest on `node` after one turn, its node said to hold a
+/// standalone compaction of it.
+async fn resting_with_an_idle_compaction(hub: &crate::Hub, owner: &Actor, node: &StandIn, title: &str) -> ThreadId {
+    let thread = resting_thread(hub, owner, title).await;
+    say(hub, owner, &thread, "first").await;
+    let first = node.started(&thread, 1).await;
+    node.answers(hub, &first, None);
+    node.caught_up(hub).await;
+    end_turn(hub, &thread, HowEnded::Completed).await;
+    node.caught_up(hub).await;
+    hub.transcripts.set(&thread, Meta::Sent("compact-9-1".into()));
+    thread
+}
+
+/// [`resting_with_an_idle_compaction`], its next turn being prepared.
+async fn prepared_behind_an_idle_compaction(hub: &crate::Hub, owner: &Actor, node: &StandIn, title: &str) -> (ThreadId, dispatch::prep_gate::Held) {
+    let thread = resting_with_an_idle_compaction(hub, owner, node, title).await;
+    let gate = dispatch::prep_gate::hold(&thread);
+    say(hub, owner, &thread, "second").await;
+    reading(&gate, 1).await;
+    (thread, gate)
+}
+
+fn sent_of(hub: &crate::Hub, thread: &ThreadId) -> String {
+    hub.transcripts.view(thread).map(|view| view.sent).unwrap_or_default()
+}
+
+/// A stop as a turn is being prepared, its thread's node said to hold an
+/// idle compaction it has not begun (away with it, say): the turn ends, its
+/// message never run, and the compaction is still known for one, so its
+/// start is never taken for a turn of the thread's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_as_a_turn_is_prepared_keeps_what_its_node_holds_of_an_idle_compaction() {
+    let (hub, owner, dir) = hub_that_runs("stop-idle-compaction").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    let (thread, gate) = prepared_behind_an_idle_compaction(&hub, &owner, &node, "Idle").await;
+    stop(&hub, &owner, &thread).await;
+    within("its turn ends", || async { (row_of(&hub, &thread).await.state != ThreadState::Running).then_some(()) }).await;
+    gate.release();
+    node.caught_up(&hub).await;
+    let row = row_of(&hub, &thread).await;
+    assert!(row.turn.is_none() && row.queued.is_empty(), "stopped, never run again: {:?} {:?}", row.state, heads(&row));
+    assert_eq!(node.starts(&thread).len(), 1, "nothing of it was sent");
+    assert_eq!(sent_of(&hub, &thread), "compact-9-1", "what its node holds is still known for a compaction");
+    stopped(hub, dir).await;
+}
+
+/// An idle compaction held again (its node back with it) as its thread's
+/// next turn is being prepared: the turn waits behind it, never sent beside
+/// it, and a stop then is the compaction's to carry out: its node is told,
+/// and the turn ends once it says the compaction did, no turn after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_prepared_as_an_idle_compaction_is_held_again_waits_and_stops_with_it() {
+    let (hub, owner, dir) = hub_that_runs("prep-held-again").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    let (thread, gate) = prepared_behind_an_idle_compaction(&hub, &owner, &node, "Held again").await;
+    let turn = turn_of(&row_of(&hub, &thread).await);
+    tell(&hub, Msg::Reconcile { node: None, conn: None });
+    within("the compaction is held again, the turn behind it", || async { (sent_of(&hub, &thread) == format!("{turn}:compact-9-1")).then_some(()) }).await;
+
+    stop(&hub, &owner, &thread).await;
+    preps(&hub).await;
+    gate.release();
+    node.caught_up(&hub).await;
+    assert_eq!(node.told(&thread), ["start first", "stop"], "never sent beside the compaction, which is stopped");
+    let row = row_of(&hub, &thread).await;
+    assert_eq!(row.turn.as_ref().map(ToString::to_string), Some(turn.clone()), "its turn ends with the compaction, not before");
+
+    let piece = |seq: u64, mark: TurnMark| wire::EntryFrame { thread: thread.clone(), seq, at: 0, block: seq, open: false, entry: None, detail: None, turn: Some(mark), ask: None, retract: false };
+    for piece in [
+        piece(1, TurnMark::Started { harness: None, model: None, member: false, grant: None }),
+        piece(2, TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: None, how: None, grant: None, prompt_persisted: false }),
+    ] {
+        assert!(matches!(hub.transcripts.take(&node.node, &piece), crate::transcripts::Taken::Next), "piece {}", piece.seq);
+        hub.transcripts.write(&node.node, piece).await;
+    }
+    within("its turn ends", || async { row_of(&hub, &thread).await.turn.is_none().then_some(()) }).await;
+    node.caught_up(&hub).await;
+    let row = row_of(&hub, &thread).await;
+    assert!(row.turn.is_none() && row.queued.is_empty(), "stopped, never run again: {:?} {:?}", row.state, heads(&row));
+    assert_eq!(row.last_turn.as_ref().map(|last| (last.turn.to_string(), last.how)), Some((turn, HowEnded::Interrupted)));
+    assert_eq!(node.starts(&thread).len(), 1);
+    stopped(hub, dir).await;
+}
+
+/// An idle compaction's start told as its node is back on a new connection
+/// not yet taken up: no turn of the thread's begins for it. Taken up without
+/// it, it is let go, and the next message runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_idle_compactions_start_told_before_its_node_is_taken_up_begins_no_turn() {
+    let (hub, owner, dir) = hub_that_runs("late-idle-start").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    let thread = resting_with_an_idle_compaction(&hub, &owner, &node, "Late").await;
+    // Its line is put, its `NodeUp` still to come.
+    let (line, _rx) = hub.nodes.outbox().line();
+    hub.nodes.outbox().put(&node.node, 2, line);
+    let mark = TurnMark::Started { harness: None, model: None, member: false, grant: None };
+    let start = wire::EntryFrame { thread: thread.clone(), seq: 1, at: 0, block: 1, open: false, entry: None, detail: None, turn: Some(mark), ask: None, retract: false };
+    assert!(matches!(hub.transcripts.take(&node.node, &start), crate::transcripts::Taken::Next));
+    hub.transcripts.write(&node.node, start).await;
+    hub.settle().await;
+    let row = row_of(&hub, &thread).await;
+    assert!(row.turn.is_none() && matches!(row.state, ThreadState::Warm | ThreadState::Asleep), "no turn begun for it: {:?} {:?}", row.state, row.turn);
+
+    let back = StandIn::attach(&hub, node.node.clone(), 3);
+    back.caught_up(&hub).await;
+    assert_eq!(sent_of(&hub, &thread), "", "let go once its node is taken up without it");
+    say(&hub, &owner, &thread, "second").await;
+    back.started(&thread, 1).await;
+    assert_eq!(back.told(&thread).last().map(String::as_str), Some("start second"));
+    stopped(hub, dir).await;
+}
+
+/// An idle compaction told what the member's `thread.compact` asks, a
+/// message come behind it, is let go at its deadline and runs after all: its
+/// end meets that ask, so the thread's turn after is never compacted again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_idle_compaction_let_go_that_runs_after_all_meets_the_ask_it_carried() {
+    let (hub, owner, dir) = hub_that_runs_in("idle-compaction-late", "claude-code").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    let thread = resting_thread(&hub, &owner, "Idle, late").await;
+    say(&hub, &owner, &thread, "first").await;
+    let first = node.started(&thread, 1).await;
+    let made = node.frames.lock().unwrap().iter().find_map(|frame| match frame {
+        HubFrame::CreateThread(create) if create.thread == thread => Some(create.id.clone()),
+        _ => None,
+    });
+    node.answers(&hub, &made.expect("made on its node first"), None);
+    node.answers(&hub, &first, None);
+    marks(&hub, &node, &thread, 1, begun()).await;
+    marks(&hub, &node, &thread, 2, done()).await;
+    let last = within("its first turn is over", || async { row_of(&hub, &thread).await.last_turn }).await;
+    hub.settle().await;
+
+    owner_does(&hub, &owner, "thread.compact", serde_json::json!({ "thread": thread })).await;
+    hub.settle().await;
+    hub.compact_standalone(&thread, last.at, None);
+    node.started(&thread, 2).await;
+    let compact = node.last_start(&thread).unwrap();
+    assert!(compact.compact.is_some(), "an idle compaction: {}", compact.message.text);
+    node.answers(&hub, &compact.id, None);
+    say(&hub, &owner, &thread, "Where were we?").await;
+    within("its message waits behind it", || async { last_handed_turn(&hub, &thread) }).await;
+    let turn = turn_of(&row_of(&hub, &thread).await);
+
+    let gate = dispatch::prep_gate::hold(&thread);
+    tell(&hub, Msg::CompactDue { thread: thread.clone(), message: compact.message.id.clone() });
+    reading(&gate, 1).await;
+    assert_eq!(last_handed(&hub, &thread), "", "let go at its deadline");
+    marks(&hub, &node, &thread, 3, begun()).await;
+    marks(&hub, &node, &thread, 4, done()).await;
+    never_held_again(&hub, &node, &thread, &gate, &turn, 3).await;
+
+    let start = node.last_start(&thread).unwrap();
+    node.answers(&hub, &start.id, None);
+    marks(&hub, &node, &thread, 5, begun()).await;
+    marks(&hub, &node, &thread, 6, done()).await;
+    within("its turn is over", || async { row_of(&hub, &thread).await.turn.is_none().then_some(()) }).await;
+    say(&hub, &owner, &thread, "third").await;
+    node.started(&thread, 4).await;
+    let next = node.last_start(&thread).unwrap();
+    assert!(next.compact.is_none() && next.message.text.contains("third"), "the ask was met, so no second compaction: {}", next.message.text);
+    stopped(hub, dir).await;
+}
+
+/// The record's turn what `thread`'s node was handed last is of, if any.
+fn last_handed_turn(hub: &crate::Hub, thread: &ThreadId) -> Option<String> {
+    sent_parts(&hub.transcripts.view(thread)?.sent).0.map(str::to_owned)
+}
+
 // --------------------------------------------- behind a cut turn, on a real hub
 
 /// A hub no node connects to, quick to say so: its stale sweep far off, so
@@ -2445,6 +2615,142 @@ async fn a_rewind_as_a_turn_is_prepared_puts_it_off_and_its_stop_leaves_the_queu
     node.caught_up(&hub).await;
     assert_eq!(node.told(&thread), ["start kept"], "sent once, in a turn after the one stopped");
     assert_ne!(turn_of(&row_of(&hub, &thread).await), turn);
+    stopped(hub, dir).await;
+}
+
+/// The record's word that `thread`'s `turn` is stopped by a rewind.
+fn rewound_stop(hub: &crate::Hub, owner: &Actor, thread: &ThreadId, turn: &str, seq: u64) {
+    tell(hub, Msg::Events(vec![pill_proto::Event {
+        seq,
+        rev: hub.record.revision(),
+        at: 1_900_000_000_000,
+        actor: owner.clone(),
+        cause: Cause::Command { id: format!("rewound-{seq}") },
+        kind: pill_proto::EventKind::ThreadInterruptAsked,
+        row: pill_proto::RowRef::new(RowKind::Thread, thread.as_str()),
+        detail: serde_json::json!({ "turn": turn, "why": "rewound" }),
+    }]));
+}
+
+/// A thread idle after a turn on `node` (its pieces 1 and 2): when that
+/// turn ended.
+async fn idle_after_a_turn(hub: &crate::Hub, owner: &Actor, node: &StandIn, title: &str) -> (ThreadId, i64) {
+    let thread = resting_thread(hub, owner, title).await;
+    say(hub, owner, &thread, "first").await;
+    let first = node.started(&thread, 1).await;
+    let made = node.frames.lock().unwrap().iter().find_map(|frame| match frame {
+        HubFrame::CreateThread(create) if create.thread == thread => Some(create.id.clone()),
+        _ => None,
+    });
+    node.answers(hub, &made.expect("made on its node first"), None);
+    node.answers(hub, &first, None);
+    marks(hub, node, &thread, 1, begun()).await;
+    marks(hub, node, &thread, 2, done()).await;
+    let last = within("its first turn is over", || async { row_of(hub, &thread).await.last_turn }).await;
+    hub.settle().await;
+    (thread, last.at)
+}
+
+/// No idle compaction starts while a rewind holds the thread; and one that
+/// ends under the hold, the rewind having stopped it on its node, puts no
+/// sending off for a thread with no turn, which a stop of a later turn
+/// would find.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_idle_compaction_never_starts_under_a_rewinds_hold_and_ends_under_one_quietly() {
+    let (hub, owner, dir) = hub_that_runs_in("rewind-idle-compaction", "claude-code").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    let (thread, at) = idle_after_a_turn(&hub, &owner, &node, "Held, idle").await;
+    let hold = crate::rewinds::RewindHold::take(&thread, None).expect("held");
+    hub.compact_standalone(&thread, at, None);
+    node.caught_up(&hub).await;
+    assert_eq!(node.starts(&thread).len(), 1, "nothing starts while the rewind holds it");
+    drop(hold);
+    tell(&hub, Msg::RewindEnded { thread: thread.clone(), applied: false });
+    hub.compact_standalone(&thread, at, None);
+    node.started(&thread, 2).await;
+    let compact = node.last_start(&thread).unwrap();
+    assert!(compact.compact.is_some(), "let go, it is compacted: {}", compact.message.text);
+
+    node.answers(&hub, &compact.id, None);
+    marks(&hub, &node, &thread, 3, begun()).await;
+    let hold = crate::rewinds::RewindHold::take(&thread, None).expect("held");
+    marks(&hub, &node, &thread, 4, done()).await;
+    within("the compaction is over", || async { last_handed(&hub, &thread).is_empty().then_some(()) }).await;
+    node.caught_up(&hub).await;
+    assert!(!crate::rewinds::deferred(&thread), "no turn, so no sending put off");
+    drop(hold);
+    stopped(hub, dir).await;
+}
+
+/// A turn put off by a rewind's hold as an idle compaction runs on the
+/// node: the rewind's stop ends that turn at once, as one never sent, not
+/// once the compaction ends. The compaction goes on, and what waits runs
+/// behind it in a turn of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rewinds_stop_ends_a_turn_put_off_beside_an_idle_compaction() {
+    let (hub, owner, dir) = hub_that_runs_in("rewind-beside-compaction", "claude-code").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    let (thread, at) = idle_after_a_turn(&hub, &owner, &node, "Beside").await;
+    hub.compact_standalone(&thread, at, None);
+    node.started(&thread, 2).await;
+    let compact = node.last_start(&thread).unwrap();
+    node.answers(&hub, &compact.id, None);
+    marks(&hub, &node, &thread, 3, begun()).await;
+    hub.settle().await;
+
+    // Its turn asked for just before the rewind took hold, and started by
+    // the record just after: its sending is put off.
+    let hold = crate::rewinds::RewindHold::take(&thread, None).expect("held");
+    say(&hub, &owner, &thread, "kept").await;
+    let wanted = Command::HubTurnWanted(pill_proto::command::TurnWanted { thread: thread.clone(), person_waiting: true, move_up_only_if_queued: false });
+    hub.record.hub(format!("wanted-{thread}"), wanted).await.unwrap();
+    within("its sending is put off", || async { crate::rewinds::deferred(&thread).then_some(()) }).await;
+    let turn = turn_of(&row_of(&hub, &thread).await);
+    rewound_stop(&hub, &owner, &thread, &turn, 900_020);
+    within("its turn ends at once", || async { row_of(&hub, &thread).await.last_turn.is_some_and(|last| last.turn.to_string() == turn && last.how == HowEnded::Interrupted).then_some(()) }).await;
+    assert_eq!(sent_parts(&hub.transcripts.view(&thread).unwrap().sent).1, compact.message.id, "the compaction goes on");
+    drop(hold);
+    tell(&hub, Msg::RewindEnded { thread: thread.clone(), applied: true });
+    node.caught_up(&hub).await;
+    assert_eq!(node.starts(&thread).len(), 2, "nothing beside the compaction");
+    marks(&hub, &node, &thread, 4, done()).await;
+    node.started(&thread, 3).await;
+    let next = node.last_start(&thread).unwrap();
+    assert!(next.compact.is_none() && next.message.text.contains("kept"), "{}", next.message.text);
+    assert_ne!(turn_of(&row_of(&hub, &thread).await), turn, "in a turn of its own");
+    stopped(hub, dir).await;
+}
+
+/// A rewind's stop of a turn being prepared, its node said to hold an idle
+/// compaction. Away with it: still known for one after. Held again since,
+/// the turn behind it: the turn ends with the compaction, as by a member's
+/// stop, never before it with its end left to a later turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rewinds_stop_as_a_turn_is_prepared_minds_an_idle_compaction() {
+    let (hub, owner, dir) = hub_that_runs("rewind-prep-compaction").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    let (thread, gate) = prepared_behind_an_idle_compaction(&hub, &owner, &node, "Rewound, away").await;
+    let turn = turn_of(&row_of(&hub, &thread).await);
+    let hold = crate::rewinds::RewindHold::take(&thread, None).expect("held");
+    rewound_stop(&hub, &owner, &thread, &turn, 900_030);
+    within("its turn ends", || async { row_of(&hub, &thread).await.turn.is_none().then_some(()) }).await;
+    hub.settle().await;
+    assert_eq!(sent_of(&hub, &thread), "compact-9-1", "what its node holds is still known for a compaction");
+    gate.release();
+    drop(hold);
+
+    let (thread, gate) = prepared_behind_an_idle_compaction(&hub, &owner, &node, "Rewound, held again").await;
+    let turn = turn_of(&row_of(&hub, &thread).await);
+    tell(&hub, Msg::Reconcile { node: None, conn: None });
+    within("the compaction is held again, the turn behind it", || async { (sent_of(&hub, &thread) == format!("{turn}:compact-9-1")).then_some(()) }).await;
+    rewound_stop(&hub, &owner, &thread, &turn, 900_031);
+    preps(&hub).await;
+    gate.release();
+    node.caught_up(&hub).await;
+    assert_eq!(row_of(&hub, &thread).await.turn.map(|now| now.to_string()), Some(turn.clone()), "its turn ends with the compaction, not before");
+    marks(&hub, &node, &thread, 1, begun()).await;
+    marks(&hub, &node, &thread, 2, TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: None, how: None, grant: None, prompt_persisted: false }).await;
+    within("its turn ends", || async { row_of(&hub, &thread).await.last_turn.is_some_and(|last| last.turn.to_string() == turn).then_some(()) }).await;
     stopped(hub, dir).await;
 }
 

@@ -2130,6 +2130,7 @@ fn a_project_thread_is_told_its_roles_the_rules_page_the_playbooks_and_the_node_
         target: None,
         context_window: None,
         auto_compact_cold_over: None,
+        prompt_cache_ttl: None,
         speed: None,
         source: None,
     };

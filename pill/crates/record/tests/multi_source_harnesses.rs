@@ -437,6 +437,7 @@ fn a_role_keeps_the_source_it_chose_until_its_harness_moves() {
         target: None,
         context_window: None,
         auto_compact_cold_over: None,
+        prompt_cache_ttl: None,
         speed: None,
         source: Some("api:Router".into()),
     };

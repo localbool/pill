@@ -1,0 +1,639 @@
+//! Pre-expiry idle compaction (`workspace.set_idle_compact`, off by
+//! default; one setting for every harness): an idle thread not settled is
+//! compacted by a turn of the hub's own shortly before its prompt cache
+//! would expire, while that cache is still warm, so a member who comes back
+//! after the cache is gone continues on a compacted session rather than
+//! one that re-reads its whole context cold.
+//!
+//! `idle` compacts every idle thread not settled; `waiting` only those
+//! waiting on background work (a job, a helper, a blocking wait, a peer's
+//! question, a wake: [`pill_record::SqliteStore::waiting_on_background_work`]).
+//!
+//! The compaction is standalone ([`Runner::send_standalone_compaction`]):
+//! it runs in no turn of the record's ([`Compacting::turn`] is none), so
+//! the thread stays idle, nothing is queued or taken from its queue, and
+//! neither its `last_at` nor its auto-settle window moves. A message that
+//! arrives meanwhile starts the record's turn as ever: it is attached to
+//! the compaction ([`Runner::compaction_holds`]) and runs on the compacted
+//! session once it ends. A settle or park stops it; a refusal, a lost node,
+//! a deadline or a restart never wedges the thread. A thread is sent one
+//! so at most once for each turn it ran ([`Runner::pre_expiry_tried_at`]):
+//! never a loop.
+//!
+//! Its cache lifetime, first to last: what its harness is seen writing
+//! ([`ObservedTtls::now`], off its node's usage); its own or
+//! its role's `prompt_cache_ttl`; else as Claude Code defaults it, an hour
+//! on a subscription account and five minutes on an API key, pill-router
+//! or the gateway ([`effective_cache_ttl`]). Every other harness: five
+//! minutes.
+//!
+//! Timed exactly, never polled: each clean end of a turn schedules one
+//! look at the moment its window opens ([`Msg::PreExpiryCompactDue`]); the
+//! hub's start and the setting turned on look at every idle thread once
+//! ([`Msg::PreExpiryCompactSweep`]).
+
+use super::*;
+
+/// How long a Claude Code prompt cache opted into the one-hour lifetime
+/// (`prompt_cache_ttl: 1h`) lives between requests.
+pub(crate) const LONG_CACHE_TTL_MS: Millis = 60 * 60 * 1000;
+
+/// When, idle this long, a thread whose cache lives `ttl_ms` is compacted:
+/// `lead_ms` before it would expire, never at once (at least a millisecond
+/// in).
+pub(crate) fn pre_expiry_trigger_ms(ttl_ms: Millis, lead_ms: Millis) -> Millis {
+    ttl_ms.saturating_sub(lead_ms).max(1)
+}
+
+/// When a thread's Claude Code requests were last seen writing its prompt
+/// cache, for each lifetime ([`Msg::CacheTtlObserved`]). Both are kept, never
+/// one over the other as they come: which one counts depends on what is asked
+/// of it then ([`ObservedTtls::now`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ObservedTtls {
+    /// The newest request that wrote for an hour ended then.
+    pub long_at: Option<Millis>,
+    /// The newest that wrote for five minutes alone.
+    pub short_at: Option<Millis>,
+}
+
+impl ObservedTtls {
+    /// A request that ended at `at` wrote for `ttl`: the newest of each kept,
+    /// in whatever order they are heard.
+    pub(crate) fn note(&mut self, ttl: pill_proto::PromptCacheTtl, at: Millis) {
+        let newest = match ttl {
+            pill_proto::PromptCacheTtl::Long1h => &mut self.long_at,
+            pill_proto::PromptCacheTtl::Short5m => &mut self.short_at,
+        };
+        *newest = (*newest).max(Some(at));
+    }
+
+    /// The lifetime these say a cache last used at `last_active` has: an
+    /// hour's write over any five-minute one beside it, as a subagent writes
+    /// five minutes beside a session of an hour. Only writes from `since` on
+    /// count (its session's start, or a change of what it runs with), and
+    /// none `long_ms` or more before it was last used: a thread that writes
+    /// for an hour does at every turn, so its usage is told no more (a run
+    /// through the gateway tells none). None where neither counts.
+    pub(crate) fn now(&self, since: Millis, last_active: Millis, long_ms: Millis) -> Option<pill_proto::PromptCacheTtl> {
+        let counts = |at: Option<Millis>| at.is_some_and(|at| at >= since && last_active.saturating_sub(at) < long_ms);
+        if counts(self.long_at) {
+            return Some(pill_proto::PromptCacheTtl::Long1h);
+        }
+        counts(self.short_at).then_some(pill_proto::PromptCacheTtl::Short5m)
+    }
+}
+
+/// From when a write seen of a thread's cache says what it runs with: the
+/// last change of its own lifetime, of its role's, and of how harnesses are
+/// signed in. A write from before one of them is of the cache it had then,
+/// however late its usage is told (a node reads it every half minute).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ObservedSince {
+    pub threads: HashMap<ThreadId, Millis>,
+    pub roles: HashMap<pill_proto::RoleId, Millis>,
+    pub routing: Millis,
+}
+
+impl ObservedSince {
+    /// For `row`: the latest of those, and of its session's start.
+    pub(crate) fn of(&self, row: &Thread) -> Millis {
+        let thread = self.threads.get(&row.id).copied().unwrap_or(0);
+        let role = row.role.as_ref().and_then(|role| self.roles.get(role)).copied().unwrap_or(0);
+        self.routing.max(thread).max(role).max(row.rotation.session_started_at.unwrap_or(0))
+    }
+}
+
+/// The prompt cache lifetimes each thread's Claude Code requests in a batch
+/// of a node's usage wrote, its newest request of each: one-hour tokens
+/// (`cache_write_long`) say an hour, five-minute ones (`cache_write_short`)
+/// five minutes. Both are said, as a thread's usage holds its subagents'
+/// too (their transcripts name its session). A request that wrote nothing
+/// (all read) says nothing; history and sessions outside Pill name no
+/// thread.
+pub(crate) fn observed_cache_ttls(events: &[pill_proto::usage::ImportedUsage]) -> Vec<(ThreadId, pill_proto::PromptCacheTtl, Millis)> {
+    use pill_proto::PromptCacheTtl::{Long1h, Short5m};
+    let mut newest: std::collections::BTreeMap<(ThreadId, bool), Millis> = Default::default();
+    for event in events {
+        if pill_proto::api::harness_id(&event.harness) != "claude-code" {
+            continue;
+        }
+        let long = event.tokens.cache_write_long > 0;
+        if !long && event.tokens.cache_write_short == 0 {
+            continue;
+        }
+        let Some(thread) = event.thread.as_deref().and_then(|thread| thread.parse::<ThreadId>().ok()) else { continue };
+        let at = newest.entry((thread, long)).or_insert(event.at);
+        *at = event.at.max(*at);
+    }
+    newest.into_iter().map(|((thread, long), at)| (thread, if long { Long1h } else { Short5m }, at)).collect()
+}
+
+/// The prompt cache lifetime a thread in `harness` runs with, first to
+/// last: what it is seen writing (`seen`, [`ObservedTtls::now`]); its own or
+/// its role's (`set`); else Claude Code's own default, an hour on its
+/// subscription account (`on_account`) and five minutes on anything else
+/// (an API key, pill-router, the gateway). Every other harness: five
+/// minutes.
+pub(crate) fn effective_cache_ttl(harness: &str, seen: Option<pill_proto::PromptCacheTtl>, set: Option<pill_proto::PromptCacheTtl>, on_account: bool) -> pill_proto::PromptCacheTtl {
+    use pill_proto::PromptCacheTtl::{Long1h, Short5m};
+    if pill_proto::api::harness_id(harness) != "claude-code" {
+        return Short5m;
+    }
+    seen.or(set).unwrap_or(if on_account { Long1h } else { Short5m })
+}
+
+/// What a pre-expiry idle compaction is judged on, as it is due.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PreExpiryCheck {
+    pub mode: pill_proto::IdleCompactMode,
+    pub state: ThreadState,
+    pub queued_empty: bool,
+    /// Its harness runs background work of its own now: never compacted.
+    pub holds_work: bool,
+    /// A turn of it is handed, open or being compacted on its node.
+    pub in_flight: bool,
+    /// When its last turn ended, if it ran one.
+    pub last_turn_at: Option<Millis>,
+    /// The last turn's end it was compacted after already, if any.
+    pub compacted_after: Option<Millis>,
+    /// How long it has been idle: since its last piece or its last turn's
+    /// end, the later.
+    pub idle_ms: Millis,
+    pub trigger_ms: Millis,
+    pub ttl_ms: Millis,
+    pub used: Option<u64>,
+    pub min_tokens: u64,
+    pub compact: pill_proto::Compact,
+    /// It waits on background work.
+    pub waiting: bool,
+}
+
+/// Whether a thread is compacted now, ahead of its cache's expiry: the
+/// workspace asks, it is idle and not settled (warm or asleep, nothing
+/// queued, nothing handed or holding work), it ran a turn not compacted
+/// after yet, it is inside its warm window (idle at the trigger or past,
+/// strictly before expiry), its context is worth it, its role compacts
+/// `auto`, and `waiting` admits only one waiting on background work.
+pub(crate) fn pre_expiry_compact_due(check: &PreExpiryCheck) -> bool {
+    use pill_proto::IdleCompactMode as Mode;
+    let admitted = match check.mode {
+        Mode::Off => false,
+        Mode::Waiting => check.waiting,
+        Mode::Idle => true,
+    };
+    let Some(last) = check.last_turn_at else { return false };
+    admitted
+        && matches!(check.state, ThreadState::Warm | ThreadState::Asleep)
+        && check.queued_empty
+        && !check.holds_work
+        && !check.in_flight
+        && check.compacted_after != Some(last)
+        && check.idle_ms >= check.trigger_ms
+        && check.idle_ms < check.ttl_ms
+        && check.used.is_some_and(|used| used >= check.min_tokens)
+        && check.compact == pill_proto::Compact::Auto
+}
+
+impl Runner {
+    /// How long `row`'s prompt cache lives in `harness`
+    /// ([`effective_cache_ttl`]): its own or its role's lifetime `set`,
+    /// `on_account` its harness's own subscription sign-in. An hour is the
+    /// hub's long lifetime, five minutes its cold boundary.
+    pub(super) fn cache_ttl_ms(&self, row: &Thread, harness: &str, set: Option<pill_proto::PromptCacheTtl>, on_account: bool) -> Millis {
+        let seen = self.observed_cache_ttl.get(&row.id).and_then(|seen| seen.now(self.observed_since.of(row), last_active(row).unwrap_or(0), self.config.long_cache_ttl_ms));
+        match effective_cache_ttl(harness, seen, set, on_account) {
+            pill_proto::PromptCacheTtl::Long1h => self.config.long_cache_ttl_ms,
+            pill_proto::PromptCacheTtl::Short5m => self.config.cold_boundary_ms,
+        }
+    }
+
+    /// `thread`'s harness was seen writing its prompt cache for `ttl` at `at`
+    /// ([`Msg::CacheTtlObserved`]) on `node`: kept, only from the node its
+    /// session runs on.
+    pub(super) fn on_cache_ttl_observed(&mut self, node: &NodeId, thread: ThreadId, ttl: pill_proto::PromptCacheTtl, at: Millis) {
+        if self.transcripts.view(&thread).and_then(|view| view.runner()).as_ref() != Some(node) {
+            return;
+        }
+        self.observed_cache_ttl.entry(thread).or_default().note(ttl, at);
+    }
+
+    /// An event that changes the cache lifetime threads run with: a thread's
+    /// own (`thread.prompt_cache_ttl_set`), its role's (`role.updated` saying
+    /// `prompt_cache_ttl`), or how harnesses are signed in
+    /// (`workspace.routing_set`: an API key or the gateway tells the hub of no
+    /// write). What was seen written before it counts no more
+    /// ([`ObservedSince`]), and the idle threads it touches are looked at
+    /// again, as each was to be looked at for the lifetime it had.
+    pub(super) async fn cache_ttl_event(&mut self, event: &Event) {
+        match (event.kind, event.row.kind) {
+            (EventKind::ThreadPromptCacheTtlSet, RowKind::Thread) => {
+                let Ok(thread) = ThreadId::parse(&event.row.id) else { return };
+                self.observed_cache_ttl.remove(&thread);
+                self.observed_since.threads.insert(thread.clone(), event.at);
+                self.pre_expiry_due.remove(&thread);
+                self.pre_expiry_after_turn(&thread).await;
+            }
+            (EventKind::RoleUpdated, RowKind::Role) if event.detail.get("prompt_cache_ttl").is_some() => {
+                let Ok(role) = pill_proto::RoleId::parse(&event.row.id) else { return };
+                self.observed_since.roles.insert(role, event.at);
+                self.pre_expiry_look_again();
+            }
+            (EventKind::WorkspaceRoutingSet, _) => {
+                self.observed_cache_ttl.clear();
+                self.observed_since.routing = event.at;
+                self.pre_expiry_look_again();
+            }
+            _ => {}
+        }
+    }
+
+    /// Every idle thread looked at again as things are now, where the
+    /// workspace asks: a look each still waited for was timed as they were.
+    fn pre_expiry_look_again(&mut self) {
+        if self.idle_compact.mode == pill_proto::IdleCompactMode::Off {
+            return;
+        }
+        self.pre_expiry_due.clear();
+        let _ = self.tx.send(Msg::PreExpiryCompactSweep);
+    }
+
+    /// How long before expiry an idle thread is compacted: the workspace's
+    /// lead, else a debug hub's (`PILL_HUB_PRE_EXPIRY_LEAD_MS`), else thirty
+    /// seconds.
+    pub(super) fn pre_expiry_lead_ms(&self) -> Millis {
+        self.idle_compact.lead_ms.or(self.config.pre_expiry_lead_ms).unwrap_or(pill_proto::IdleCompact::DEFAULT_LEAD_MS)
+    }
+
+    /// A look at `thread` `after` from now, for the turn that ended at
+    /// `after_turn_at`: the latest asked for each thread alone counts, so a
+    /// look scheduled for an earlier turn does nothing. Any caller may ask
+    /// for its own delay.
+    pub(super) fn schedule_pre_expiry(&mut self, thread: &ThreadId, after_turn_at: Millis, after: Duration) {
+        if self.pre_expiry_due.get(thread) == Some(&after_turn_at) {
+            return;
+        }
+        self.pre_expiry_due.insert(thread.clone(), after_turn_at);
+        self.later(after, Msg::PreExpiryCompactDue { thread: thread.clone(), after_turn_at });
+    }
+
+    /// A turn of `row` ended: with the workspace asking, one look is
+    /// scheduled for when its shortest window opens (a longer cache is
+    /// looked at again then, [`Runner::on_pre_expiry_due`]). Only for a turn
+    /// that completed, whoever asks: one stopped at a limit is carried on
+    /// from what its node was handed last, which a compaction would write
+    /// over ([`Runner::kept_stop_carries_on`]).
+    pub(super) fn pre_expiry_after(&mut self, row: &Thread) {
+        if self.idle_compact.mode == pill_proto::IdleCompactMode::Off || !matches!(row.state, ThreadState::Warm | ThreadState::Asleep) {
+            return;
+        }
+        let Some(last) = row.last_turn.as_ref().filter(|last| last.how == HowEnded::Completed).map(|last| last.at) else { return };
+        if self.pre_expiry_tried_at.get(&row.id) == Some(&last) {
+            return;
+        }
+        let since = last_active(row).unwrap_or(last);
+        let trigger = pre_expiry_trigger_ms(self.config.cold_boundary_ms.min(self.config.long_cache_ttl_ms), self.pre_expiry_lead_ms());
+        let idle = self.clock.now().saturating_sub(since);
+        self.schedule_pre_expiry(&row.id, last, Duration::from_millis(trigger.saturating_sub(idle).max(0) as u64));
+    }
+
+    /// The record's turn of `thread` ended: [`Runner::pre_expiry_after`]
+    /// on its row as it is now, read only while the workspace asks.
+    pub(super) async fn pre_expiry_after_turn(&mut self, thread: &ThreadId) {
+        if self.idle_compact.mode == pill_proto::IdleCompactMode::Off {
+            return;
+        }
+        if let Some(row) = self.thread(thread).await {
+            self.pre_expiry_after(&row);
+        }
+    }
+
+    /// `workspace.idle_compact_set`: the setting as it is now; on and any of
+    /// it changed (turned on, `waiting` widened to `idle`, another floor or
+    /// lead), every idle thread is looked at again.
+    pub(super) fn on_idle_compact_set(&mut self, detail: &serde_json::Value) {
+        let was = self.idle_compact;
+        match serde_json::from_value::<pill_proto::IdleCompact>(detail.clone()) {
+            Ok(now) => self.idle_compact = now,
+            Err(err) => eprintln!("pill-hub: idle compaction's setting could not be read from its event ({err}); it is kept as it was"),
+        }
+        if self.idle_compact.mode == pill_proto::IdleCompactMode::Off {
+            self.pre_expiry_due.clear();
+        } else if was != self.idle_compact {
+            self.pre_expiry_look_again();
+        }
+    }
+
+    /// The workspace's setting, read as the hub starts; on, every idle
+    /// thread is looked at once.
+    pub(super) async fn seed_idle_compact(&mut self) {
+        let read = self.record.read_fast(|store| store.find::<Workspace>(WORKSPACE_KEY)).await;
+        if let Ok(Some(workspace)) = read {
+            self.idle_compact = workspace.idle_compact;
+        }
+        if self.idle_compact.mode != pill_proto::IdleCompactMode::Off {
+            let _ = self.tx.send(Msg::PreExpiryCompactSweep);
+        }
+    }
+
+    /// Every idle thread not settled that has run, scheduled as its last
+    /// turn's end would have: one read of the record's idle threads.
+    pub(super) async fn on_pre_expiry_sweep(&mut self) {
+        if self.idle_compact.mode == pill_proto::IdleCompactMode::Off {
+            return;
+        }
+        // Idle longer than the longest cache lives: never due again.
+        let since = self.clock.now().saturating_sub(self.config.long_cache_ttl_ms.max(self.config.cold_boundary_ms));
+        let read = self.record.read(move |store| store.idle_threads_that_ran(since)).await;
+        match read {
+            Ok(rows) => {
+                for row in rows {
+                    self.pre_expiry_after(&row);
+                }
+            }
+            Err(err) => eprintln!("pill-hub: idle threads could not be read for idle compaction ({err}); each is looked at after its next turn"),
+        }
+    }
+
+    /// A look scheduled for `thread`'s turn that ended at `after_turn_at`:
+    /// one stale (a later look asked for) does nothing; inside its window
+    /// and due ([`pre_expiry_compact_due`]), it is compacted standalone,
+    /// telling `/compact` the handoff a member's `thread.compact` is
+    /// waiting with, if any; early for a longer cache, looked at again as
+    /// its window opens.
+    pub(super) async fn on_pre_expiry_due(&mut self, thread: &ThreadId, after_turn_at: Millis) {
+        if self.pre_expiry_due.get(thread) != Some(&after_turn_at) {
+            return;
+        }
+        self.pre_expiry_due.remove(thread);
+        if self.idle_compact.mode == pill_proto::IdleCompactMode::Off {
+            return;
+        }
+        let (id, default_harness) = (thread.clone(), self.config.harness.clone());
+        let read = self
+            .record
+            .read_fast(move |store| {
+                let Some(row) = store.find::<Thread>(id.as_str())? else { return Ok(None) };
+                let role = match &row.role {
+                    Some(role) => store.find::<Role>(role.as_str())?,
+                    None => None,
+                };
+                let waiting = store.waiting_on_background_work(&row.id)?.unwrap_or(false);
+                let harness = row.harness.clone().or_else(|| role.as_ref().and_then(|role| role.harness.clone())).or(default_harness).unwrap_or_default();
+                // Signed in on its harness's own account (Claude Code's
+                // subscription: an hour by default), or not.
+                let routing = store.find::<Workspace>(WORKSPACE_KEY)?.map(|workspace| workspace.routing).unwrap_or_default();
+                let accounts = store.all::<pill_proto::Account>()?;
+                let on_account = matches!(pill_proto::api::harness_auth(&harness, &routing, &accounts), pill_proto::api::EffectiveAuth::Account { .. });
+                Ok(Some((row, ContextPolicy::of(role.as_ref()), waiting, harness, on_account)))
+            })
+            .await;
+        let (row, policy, waiting, harness, on_account) = match read {
+            Ok(Some(read)) => read,
+            Ok(None) => return,
+            Err(err) => {
+                eprintln!("pill-hub: thread {thread} could not be read for idle compaction ({err}); it is not compacted");
+                return;
+            }
+        };
+        let Some(last) = row.last_turn.as_ref().map(|last| last.at) else { return };
+        // A later turn ended since: its own look is scheduled.
+        if last != after_turn_at {
+            return;
+        }
+        let ttl_ms = self.cache_ttl_ms(&row, &harness, policy.cache_ttl_for(&row), on_account);
+        let trigger_ms = pre_expiry_trigger_ms(ttl_ms, self.pre_expiry_lead_ms());
+        let since = last_active(&row).unwrap_or(last);
+        let idle_ms = self.clock.now().saturating_sub(since);
+        if idle_ms < trigger_ms {
+            // A longer cache (or a piece since): looked at again as its
+            // window opens.
+            self.schedule_pre_expiry(thread, last, Duration::from_millis((trigger_ms - idle_ms).max(0) as u64));
+            return;
+        }
+        let check = PreExpiryCheck {
+            mode: self.idle_compact.mode,
+            state: row.state,
+            queued_empty: row.queued.is_empty(),
+            holds_work: row.holds_work,
+            in_flight: self.compaction_in_flight(thread),
+            last_turn_at: Some(last),
+            compacted_after: self.pre_expiry_tried_at.get(thread).copied(),
+            idle_ms,
+            trigger_ms,
+            ttl_ms,
+            used: row.context.as_ref().map(|context| context.used),
+            min_tokens: self.idle_compact.min_tokens(),
+            compact: policy.compact,
+            waiting,
+        };
+        if !pre_expiry_compact_due(&check) {
+            return;
+        }
+        // A member's `thread.compact` waiting for its next turn: its
+        // handoff is what this compaction keeps (and it stays asked until
+        // one completes).
+        let asked = self.compact_asked.get(thread).cloned();
+        if Box::pin(self.send_standalone_compaction(thread, asked)).await {
+            eprintln!("pill-hub: idle thread {thread} is compacted before its prompt cache expires");
+        }
+    }
+
+    /// Whether a turn of `thread` is handed, open or being compacted on its
+    /// node: nothing standalone is sent then.
+    fn compaction_in_flight(&self, thread: &ThreadId) -> bool {
+        self.busy.contains_key(thread) || self.compacting.contains_key(thread) || self.handed.contains_key(thread) || self.transcripts.view(thread).is_some_and(|view| view.turn_open)
+    }
+
+    /// A standalone compaction of `thread` asked for by a caller of its
+    /// own, `after` from now, for its turn that ended at `after_turn_at`
+    /// (a warm wiki thread compacted shortly after its turn, say): run
+    /// whatever the workspace's idle compaction says, `instructions` told
+    /// to `/compact` (none: the checkpoint). Its own timer
+    /// ([`Msg::StandaloneCompactDue`]), never a pre-expiry look's, so the
+    /// two never cancel each other; a later turn's end makes it stale.
+    #[allow(dead_code)]
+    pub(crate) fn schedule_standalone_compaction(&mut self, thread: &ThreadId, after_turn_at: Millis, after: Duration, instructions: Option<String>) {
+        self.later(after, Msg::StandaloneCompactDue { thread: thread.clone(), after_turn_at, instructions });
+    }
+
+    /// [`Runner::schedule_standalone_compaction`]'s time come: compacted
+    /// standalone where the thread is still idle after that very turn and
+    /// nothing of it is in flight ([`Runner::send_standalone_compaction`]
+    /// judges the rest). Sent, no pre-expiry one follows it for that turn;
+    /// a member's `thread.compact` waiting is left waiting unless it is what
+    /// this one is told ([`Compacting::carried_ask`]).
+    pub(super) async fn on_standalone_compact_due(&mut self, thread: &ThreadId, after_turn_at: Millis, instructions: Option<String>) {
+        if self.compaction_in_flight(thread) {
+            return;
+        }
+        let Some(row) = self.thread(thread).await else { return };
+        if row.last_turn.as_ref().map(|last| last.at) != Some(after_turn_at) {
+            return;
+        }
+        if Box::pin(self.send_standalone_compaction(thread, instructions)).await {
+            eprintln!("pill-hub: idle thread {thread} is compacted standalone, as scheduled");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pill_proto::{Compact, IdleCompactMode as Mode};
+
+    fn check(mode: Mode) -> PreExpiryCheck {
+        PreExpiryCheck {
+            mode,
+            state: ThreadState::Warm,
+            queued_empty: true,
+            holds_work: false,
+            in_flight: false,
+            last_turn_at: Some(1_000),
+            compacted_after: None,
+            idle_ms: 270_000,
+            trigger_ms: 270_000,
+            ttl_ms: 300_000,
+            used: Some(40_000),
+            min_tokens: 30_000,
+            compact: Compact::Auto,
+            waiting: false,
+        }
+    }
+
+    const HOUR: Millis = LONG_CACHE_TTL_MS;
+
+    fn seen(writes: &[(pill_proto::PromptCacheTtl, Millis)]) -> ObservedTtls {
+        let mut seen = ObservedTtls::default();
+        for (ttl, at) in writes {
+            seen.note(*ttl, *at);
+        }
+        seen
+    }
+
+    /// Unset, Claude Code's own default by its sign-in (an hour on its
+    /// subscription account, five minutes on anything else); a lifetime set
+    /// wins over either; what it is seen writing wins over both; every other
+    /// harness is five minutes.
+    #[test]
+    fn the_cache_lifetime_is_seen_then_set_then_claude_codes_own_by_sign_in() {
+        use pill_proto::PromptCacheTtl::{Long1h, Short5m};
+        assert_eq!(effective_cache_ttl("claude-code", None, None, true), Long1h, "a subscription account, unset: an hour, never compacted at 4m30s");
+        assert_eq!(effective_cache_ttl("claude-code", None, None, false), Short5m, "an API key, pill-router or the gateway, unset: five minutes");
+        assert_eq!(effective_cache_ttl("claude-code", None, Some(Short5m), true), Short5m, "an account told 5m");
+        assert_eq!(effective_cache_ttl("claude-code", None, Some(Long1h), false), Long1h, "an API key told 1h");
+        assert_eq!(effective_cache_ttl("claude-code", Some(Long1h), Some(Short5m), false), Long1h, "seen over set");
+        assert_eq!(effective_cache_ttl("claude-code", Some(Short5m), Some(Long1h), true), Short5m, "seen over set");
+        assert_eq!(effective_cache_ttl("codex", Some(Long1h), Some(Long1h), true), Short5m, "another harness: five minutes");
+    }
+
+    /// An hour's write no longer counts once the thread went on for an hour
+    /// without another: its usage is told no more (it moved to an API key or
+    /// the gateway), so its setting or its sign-in says.
+    #[test]
+    fn an_hour_seen_counts_no_more_once_its_thread_went_on_an_hour_without_one() {
+        use pill_proto::PromptCacheTtl::{Long1h, Short5m};
+        let long = seen(&[(Long1h, 10)]);
+        assert_eq!(long.now(0, 10 + HOUR - 1, HOUR), Some(Long1h));
+        assert_eq!(long.now(0, 10 + HOUR, HOUR), None, "an hour on: gone");
+        assert_eq!(long.now(0, 5, HOUR), Some(Long1h), "a write told after its turn's last piece");
+        assert_eq!(seen(&[(Short5m, 10)]).now(0, 10 + HOUR, HOUR), None, "five minutes' too");
+        assert_eq!(seen(&[(Long1h, 10), (Short5m, 10 + HOUR)]).now(0, 10 + HOUR, HOUR), Some(Short5m), "a newer five minutes stays");
+        assert_eq!(ObservedTtls::default().now(0, 0, HOUR), None);
+    }
+
+    /// Only writes since its session began, and since its own lifetime, its
+    /// role's or the routing changed, count: an older hour never hides the
+    /// new session's five minutes, nor does its usage told late.
+    #[test]
+    fn a_new_session_or_a_change_of_lifetime_lets_older_writes_go() {
+        use pill_proto::PromptCacheTtl::{Long1h, Short5m};
+        let turned = seen(&[(Long1h, 1_000), (Short5m, 2_500)]);
+        assert_eq!(turned.now(0, 3_000, HOUR), Some(Long1h), "one session: an hour");
+        assert_eq!(turned.now(2_000, 3_000, HOUR), Some(Short5m), "rotated at 2,000: the new session's five minutes");
+        assert_eq!(seen(&[(Short5m, 2_500), (Long1h, 1_000)]).now(2_000, 3_000, HOUR), Some(Short5m), "the old hour told last");
+        assert_eq!(seen(&[(Long1h, 1_000)]).now(2_000, 3_000, HOUR), None, "nothing since: its setting says");
+        assert_eq!(seen(&[(Long1h, 2_000)]).now(2_000, 3_000, HOUR), Some(Long1h), "at the change itself: counts");
+    }
+
+    #[test]
+    fn a_batch_of_usage_says_each_threads_newest_write_of_each_lifetime() {
+        use pill_proto::usage::{ImportedUsage, Tokens};
+        use pill_proto::PromptCacheTtl::{Long1h, Short5m};
+        let (a, b) = ("thr_01M97EWDP5QCEZDEZM20FGYDE3", "thr_01M97EWDP5QCEZDEZM20FGYDE4");
+        let event = |thread: Option<&str>, harness: &str, at: Millis, short: u64, long: u64| ImportedUsage {
+            key: format!("k{at}"),
+            at,
+            harness: harness.into(),
+            thread: thread.map(str::to_owned),
+            tokens: Tokens { cache_write_short: short, cache_write_long: long, ..Tokens::default() },
+            ..ImportedUsage::default()
+        };
+        let events = vec![
+            event(Some(a), "claude-code", 10, 50, 0),
+            event(Some(a), "claude-code", 30, 0, 80),
+            event(Some(a), "claude-code", 40, 0, 0),
+            event(Some(b), "claude-code", 20, 70, 0),
+            event(Some(b), "codex", 50, 0, 90),
+            event(None, "claude-code", 60, 0, 90),
+            event(Some("not a thread"), "claude-code", 70, 0, 90),
+        ];
+        let seen = observed_cache_ttls(&events);
+        let said = |thread: &str, ttl, at| (thread.parse::<ThreadId>().unwrap(), ttl, at);
+        assert_eq!(seen, vec![said(a, Short5m, 10), said(a, Long1h, 30), said(b, Short5m, 20)], "the newest write of each, Claude Code's alone, a thread named");
+    }
+
+    /// A subagent's five-minute writes are its parent thread's usage too:
+    /// they never turn a session of an hour into one of five minutes,
+    /// whichever is heard first.
+    #[test]
+    fn a_subagents_five_minutes_never_hide_a_session_of_an_hour() {
+        use pill_proto::PromptCacheTtl::{Long1h, Short5m};
+        assert_eq!(seen(&[(Short5m, 5)]).now(0, 5, HOUR), Some(Short5m), "five minutes alone");
+        assert_eq!(seen(&[(Long1h, 10), (Short5m, 20)]).now(0, 20, HOUR), Some(Long1h), "a subagent after it");
+        assert_eq!(seen(&[(Short5m, 20), (Long1h, 10)]).now(0, 20, HOUR), Some(Long1h), "heard the other way round");
+        assert_eq!(seen(&[(Long1h, 20), (Long1h, 10)]).long_at, Some(20), "a late older one");
+    }
+
+    #[test]
+    fn the_trigger_is_the_lead_before_expiry_and_never_at_once() {
+        assert_eq!(pre_expiry_trigger_ms(300_000, 30_000), 270_000, "4m30s into a 5m cache");
+        assert_eq!(pre_expiry_trigger_ms(LONG_CACHE_TTL_MS, 30_000), 3_570_000, "59m30s into a 1h cache");
+        assert_eq!(pre_expiry_trigger_ms(20_000, 30_000), 1, "a lead past the lifetime: at once, never before");
+    }
+
+    #[test]
+    fn off_never_compacts_idle_compacts_any_idle_and_waiting_only_waiting_ones() {
+        assert!(!pre_expiry_compact_due(&check(Mode::Off)));
+        assert!(pre_expiry_compact_due(&check(Mode::Idle)));
+        assert!(!pre_expiry_compact_due(&check(Mode::Waiting)), "plain idle is not waiting");
+        let waiting = PreExpiryCheck { waiting: true, ..check(Mode::Waiting) };
+        assert!(pre_expiry_compact_due(&waiting));
+        assert!(pre_expiry_compact_due(&PreExpiryCheck { waiting: true, ..check(Mode::Idle) }), "idle includes waiting");
+    }
+
+    #[test]
+    fn only_an_idle_thread_not_settled_inside_its_warm_window_is_compacted() {
+        for state in [ThreadState::Archived, ThreadState::Running, ThreadState::Queued, ThreadState::Parked] {
+            assert!(!pre_expiry_compact_due(&PreExpiryCheck { state, ..check(Mode::Idle) }), "{state:?}");
+        }
+        assert!(pre_expiry_compact_due(&PreExpiryCheck { state: ThreadState::Asleep, ..check(Mode::Idle) }));
+        assert!(!pre_expiry_compact_due(&PreExpiryCheck { idle_ms: 269_999, ..check(Mode::Idle) }), "never early");
+        assert!(pre_expiry_compact_due(&PreExpiryCheck { idle_ms: 299_999, ..check(Mode::Idle) }));
+        assert!(!pre_expiry_compact_due(&PreExpiryCheck { idle_ms: 300_000, ..check(Mode::Idle) }), "never once it expired");
+        assert!(!pre_expiry_compact_due(&PreExpiryCheck { queued_empty: false, ..check(Mode::Idle) }));
+        assert!(!pre_expiry_compact_due(&PreExpiryCheck { holds_work: true, ..check(Mode::Idle) }));
+        assert!(!pre_expiry_compact_due(&PreExpiryCheck { in_flight: true, ..check(Mode::Idle) }));
+        assert!(!pre_expiry_compact_due(&PreExpiryCheck { last_turn_at: None, ..check(Mode::Idle) }), "never ran");
+    }
+
+    #[test]
+    fn once_for_each_turn_over_its_floor_and_only_compacting_auto() {
+        assert!(!pre_expiry_compact_due(&PreExpiryCheck { compacted_after: Some(1_000), ..check(Mode::Idle) }), "never twice for a turn");
+        assert!(pre_expiry_compact_due(&PreExpiryCheck { compacted_after: Some(500), ..check(Mode::Idle) }), "a later turn is compacted again");
+        assert!(!pre_expiry_compact_due(&PreExpiryCheck { used: Some(29_999), ..check(Mode::Idle) }));
+        assert!(!pre_expiry_compact_due(&PreExpiryCheck { used: None, ..check(Mode::Idle) }));
+        assert!(!pre_expiry_compact_due(&PreExpiryCheck { compact: Compact::Never, ..check(Mode::Idle) }));
+        assert!(!pre_expiry_compact_due(&PreExpiryCheck { compact: Compact::Ask, ..check(Mode::Idle) }));
+    }
+}

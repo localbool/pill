@@ -480,6 +480,7 @@ fn set_at_once(w: &mut World, role: &RoleId, at_once: Option<u32>) -> Applied {
             target: None,
             context_window: None,
             auto_compact_cold_over: None,
+            prompt_cache_ttl: None,
             speed: None,
             source: None,
         }),

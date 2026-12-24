@@ -5811,11 +5811,12 @@ pub(crate) struct RewindTarget {
     /// version still waiting for its first turn read as its parent.
     pub version: u32,
     /// The turns it sets aside: those the version shows that began at or
-    /// after the message.
+    /// after the message. Never a compaction of the hub's ([`TurnsRead`]).
     pub turns_to_drop: u32,
     /// Every turn that began at or after the message, whichever version
     /// shows it: the turns whose files a restore follows (edits set turns
-    /// aside without touching their files).
+    /// aside without touching their files). Never a compaction of the hub's
+    /// either, which has no checkpoint and needs none.
     pub turns_after: u32,
     /// The message was said into a running turn (a steer), not one that
     /// began a turn: its files cannot be put back on their own.
@@ -5832,6 +5833,52 @@ pub(crate) fn rewind_version(versions: &[pill_proto::ThreadVersion], asked: Opti
         version = waiting.parent;
     }
     version
+}
+
+/// The turns begun in a run of a thread's pieces, read in order, but those
+/// that did nothing: opened by no message, and with nothing in them but a
+/// compaction, if that. So is a compaction of the hub's own, whose
+/// `/compact` is never written, whether it compacted, failed or was refused.
+/// It touches no file, its node takes no checkpoint for it, and it is no
+/// turn to the member. One opened by a message, or a harness's own that did
+/// anything at all, counts, compacted on its way or not.
+#[derive(Default)]
+struct TurnsRead {
+    /// The turn open now: where it began, and whether it counts.
+    open: Option<(u64, bool)>,
+    /// A message was written since the last turn's mark: it opens the next.
+    said: bool,
+}
+
+impl TurnsRead {
+    /// Reads `piece`: where the turn it closes began, if one that counts.
+    fn read(&mut self, piece: &pill_proto::wire::EntryFrame) -> Option<u64> {
+        use pill_proto::transcript::EntryBody;
+        use pill_proto::wire::TurnMark;
+        match &piece.turn {
+            Some(TurnMark::Started { .. }) => {
+                let closed = self.close();
+                self.open = Some((piece.seq, std::mem::take(&mut self.said)));
+                return closed;
+            }
+            Some(TurnMark::Ended { .. }) => {
+                self.said = false;
+                return self.close();
+            }
+            None => {}
+        }
+        let did = piece.ask.is_some() || !matches!(&piece.entry, None | Some(EntryBody::Compaction { .. }));
+        self.said |= matches!(&piece.entry, Some(EntryBody::Message { .. }));
+        if let Some((_, counts)) = &mut self.open {
+            *counts |= did;
+        }
+        None
+    }
+
+    /// The open turn's, as nothing more is read of it.
+    fn close(&mut self) -> Option<u64> {
+        self.open.take().filter(|(_, counts)| *counts).map(|(began, _)| began)
+    }
 }
 
 /// What rewinding a thread to its message `message_seq` reads, as version
@@ -5860,6 +5907,11 @@ pub(crate) fn rewind_target(transcripts: &crate::transcripts::Transcripts, threa
     let mut after = message_seq.saturating_sub(1);
     let mut read = 0usize;
     let mut first = true;
+    let mut turns = TurnsRead::default();
+    let count = |target: &mut RewindTarget, began: u64| {
+        target.turns_to_drop += u32::from(shown(began));
+        target.turns_after += 1;
+    };
     loop {
         let pieces = transcripts.read(thread, after, PAGE, false)?;
         if first {
@@ -5873,14 +5925,17 @@ pub(crate) fn rewind_target(transcripts: &crate::transcripts::Transcripts, threa
             }
             first = false;
         }
-        let began = |piece: &&pill_proto::wire::EntryFrame| matches!(piece.turn, Some(TurnMark::Started { .. }));
-        target.turns_to_drop += pieces.iter().filter(began).filter(|piece| shown(piece.seq)).count() as u32;
-        target.turns_after += pieces.iter().filter(began).count() as u32;
+        for began in pieces.iter().filter_map(|piece| turns.read(piece)) {
+            count(&mut target, began);
+        }
         read += pieces.len();
         match pieces.last() {
             Some(last) if pieces.len() == PAGE && read < MOST => after = last.seq,
             _ => break,
         }
+    }
+    if let Some(began) = turns.close() {
+        count(&mut target, began);
     }
     // Before it, back to the last turn's end, of the pieces the version
     // shows: a turn already begun makes this a steer, whoever opened that
@@ -12549,6 +12604,63 @@ mod rewind_targets {
         assert_eq!(turns_without_checkpoints(&first, true, 1, 2), 0);
         // No checkpoints at all: every turn the version sets aside.
         assert_eq!(turns_without_checkpoints(&first, false, 0, 0), 2);
+        drop(transcripts);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A compaction of the hub's (idle or cold) is no turn a rewind sets
+    /// aside, nor one with no checkpoint, whether it compacted, was refused
+    /// or still runs. A turn that compacted on its way is one, as is one its
+    /// harness began by itself that did something.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_compaction_is_no_turn_a_rewind_sets_aside_nor_one_without_a_checkpoint() {
+        let dir = std::env::temp_dir().join(format!("pill-hub-rewind-compactions-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let grouping = crate::transcripts::Grouping { every: Duration::from_millis(5), most: 1_000, backlog: 10_000 };
+        let transcripts = crate::transcripts::Transcripts::open(&dir.join("transcripts.db"), grouping, crate::outbox::Outbox::with_bound(64), tx).unwrap();
+        let mut ids = IdGen::new();
+        let (node, member, thread): (NodeId, MemberId, ThreadId) = (ids.id(1), ids.id(1), ids.id(1));
+        let piece = |seq: u64, entry: Option<EntryBody>, turn: Option<TurnMark>| EntryFrame { thread: thread.clone(), seq, at: 1_000 + seq as i64, block: seq, open: false, entry, detail: None, turn, ask: None, retract: false };
+        let said = |seq: u64, words: &str| piece(seq, Some(EntryBody::Message { from: MessageFrom::Member { member: member.clone() }, text: words.into(), mentions: Vec::new(), files: Vec::new(), via: None, in_app: true, via_from: None, sender_name: None, attached: None }), None);
+        let text = |seq: u64| piece(seq, Some(EntryBody::Text { text: "done".into() }), None);
+        let compacted = |seq: u64| piece(seq, Some(EntryBody::Compaction { before: 900_000, after: 40_000, state: pill_proto::transcript::Progress::Done, summary: String::new(), trigger: Some("manual".into()) }), None);
+        let started = |seq: u64| piece(seq, None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None }));
+        let ended = |seq: u64, outcome: TurnOutcome| piece(seq, None, Some(TurnMark::Ended { outcome, error: None, how: None, grant: None, prompt_persisted: false }));
+        let done = |seq: u64| ended(seq, TurnOutcome::Completed);
+        let counts = |at: u64| {
+            let target = rewind_target(&transcripts, &thread, at, &[], None).unwrap();
+            (target.turns_to_drop, target.turns_after)
+        };
+        let write = |pieces: Vec<EntryFrame>| {
+            let (transcripts, node) = (&transcripts, &node);
+            async move {
+                for piece in pieces {
+                    transcripts.take(node, &piece);
+                    transcripts.write(node, piece).await;
+                }
+                transcripts.flush().await;
+            }
+        };
+
+        // A turn, then an idle compaction, then one refused.
+        write(vec![said(1, "First"), started(2), text(3), done(4), started(5), compacted(6), done(7), started(8), ended(9, TurnOutcome::Failed)]).await;
+        assert_eq!(counts(1), (1, 1), "the member's turn alone");
+        let target = rewind_target(&transcripts, &thread, 1, &[], None).unwrap();
+        assert_eq!(turns_without_checkpoints(&target, true, 1, 0), 0, "its one turn has a checkpoint: {target:?}");
+        assert_eq!(turns_without_checkpoints(&target, false, 0, 0), 1, "in no checkout, the member's turn alone: {target:?}");
+
+        // A turn that compacted on its way, and one its harness began.
+        write(vec![said(10, "Second"), started(11), compacted(12), done(13), started(14), text(15), done(16)]).await;
+        assert_eq!(counts(10), (2, 2), "both are turns");
+        assert_eq!(counts(1), (3, 3));
+
+        // One still running.
+        write(vec![started(17)]).await;
+        assert_eq!(counts(1), (3, 3), "nor one that runs now");
+        write(vec![compacted(18), done(19), said(20, "Third"), started(21)]).await;
+        assert_eq!(counts(1), (4, 4), "the member's turn running now is one");
         drop(transcripts);
         let _ = std::fs::remove_dir_all(&dir);
     }

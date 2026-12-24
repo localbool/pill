@@ -176,6 +176,7 @@ fn create_with_init(ctx: &mut Ctx, a: &ProjectCreate, init: Init) -> R<(Output, 
             target: None,
             context_window: None,
             auto_compact_cold_over: None,
+            prompt_cache_ttl: None,
             speed: None,
             source: None,
         };
@@ -2105,6 +2106,7 @@ fn role_change(role: RoleId) -> RoleUpdate {
         clear: Vec::new(),
         context_window: None,
         auto_compact_cold_over: None,
+        prompt_cache_ttl: None,
         speed: None,
         source: None,
     }

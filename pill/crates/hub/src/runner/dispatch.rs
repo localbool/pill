@@ -917,7 +917,7 @@ enum StartRead {
 /// its accounts, the row of the model `wanted` names, and every model.
 type SigninRead = (Option<Workspace>, Vec<pill_proto::Account>, Option<pill_proto::Model>, Vec<pill_proto::Model>);
 
-fn signin_of(store: &SqliteStore, wanted: Option<&str>) -> Result<SigninRead, StoreError> {
+pub(super) fn signin_of(store: &SqliteStore, wanted: Option<&str>) -> Result<SigninRead, StoreError> {
     let row = match wanted {
         Some(name) => store.find::<pill_proto::Model>(name)?,
         None => None,
@@ -1367,8 +1367,10 @@ impl Runner {
         self.cut_from.remove(thread);
         self.stop_asked.remove(thread);
         // A compaction handed for the turn is over with it: it holds
-        // nothing back after.
-        self.compacting.remove(thread);
+        // nothing back after. A standalone one (of no turn) goes on.
+        if self.compacting.get(thread).is_some_and(|compacting| compacting.turn.is_some()) {
+            self.compacting.remove(thread);
+        }
         self.compacting_let_go.remove(thread);
         // Its run of turns taken up again after passing provider faults is
         // over: the next fault, in a turn to come, has a budget of its own.
@@ -1933,6 +1935,11 @@ impl Runner {
         self.waiting.remove(thread);
         self.sandbox_said.remove(thread);
         self.lease_wait_said.remove(thread);
+        // A standalone compaction (of no turn) goes on, holding its node.
+        if self.compacting.get(thread).is_some_and(|compacting| compacting.turn.is_none()) {
+            self.want(thread).await;
+            return;
+        }
         self.busy.remove(thread);
         self.handed.remove(thread);
         self.compacting.remove(thread);
@@ -2225,6 +2232,10 @@ impl Runner {
         // the node never says is closed by the node's own watch, and then
         // this message goes as any other.
         if view.turn_open {
+            // What runs there may be a standalone compaction of it (idle,
+            // before its cache expired): this turn is its now, and its
+            // message waits behind it ([`compaction`]).
+            self.attach_standalone_compaction(thread, &row, &message.id);
             return Look::Nothing;
         }
         // The hub's carry-on parked in its queue for its node or sandbox
@@ -2249,6 +2260,12 @@ impl Runner {
                 }
             }
         }
+        // A standalone compaction of it (idle, before its cache expired)
+        // still handed: this turn is its now, and its message waits behind
+        // it ([`compaction`]). Only here, past every early end above (a
+        // durable hold, a fence), so a turn ended at once never takes a
+        // compaction with it.
+        self.attach_standalone_compaction(thread, &row, &message.id);
         // Its context being compacted first by a turn of the hub's own: the
         // message waits for that turn's end ([`compaction`]).
         if self.compaction_holds(thread, row.turn.as_ref()) {
@@ -2677,13 +2694,20 @@ impl Runner {
     /// ([`Runner::send_order`]): their leases go now, and its node, where it
     /// is connected, ends their work.
     async fn stop_unsent(&mut self, thread: &ThreadId, turn: Option<&str>, message: &str) {
-        self.let_go_unsent(thread, turn, message);
+        let sent = self.let_go_unsent(thread, turn, message);
         Box::pin(self.stopped_before_it_began(thread, turn, message, message.starts_with(AGAIN))).await;
+        // A standalone compaction its node was handed before the turn is
+        // still that node's, away with it, say: known by this alone once it
+        // is back, or its start would be taken for a turn of the thread's.
+        if compaction::standalone_message(&sent).is_some() {
+            self.transcripts.set(thread, Meta::Sent(sent));
+        }
     }
 
     /// What a turn stopped with nothing of it sent leaves of earlier ones
-    /// and of its own waits, let go of.
-    fn let_go_unsent(&mut self, thread: &ThreadId, turn: Option<&str>, message: &str) {
+    /// and of its own waits, let go of. What its node was said to hold,
+    /// forgotten here, is given back.
+    fn let_go_unsent(&mut self, thread: &ThreadId, turn: Option<&str>, message: &str) -> String {
         if !self.tokens.revoke_draining(thread).is_empty() {
             self.ask_again(thread);
         }
@@ -2693,13 +2717,15 @@ impl Runner {
             self.transcripts.send_after(&node, &HubFrame::Interrupt(ThreadOrder { id, thread: thread.clone() }));
         }
         // What an earlier turn was handed is not this one's.
-        if self.transcripts.view(thread).is_some_and(|view| !view.sent.is_empty()) {
+        let sent = self.transcripts.view(thread).map(|view| view.sent).unwrap_or_default();
+        if !sent.is_empty() {
             self.transcripts.set(thread, Meta::Sent(String::new()));
         }
         // It waits for no lease, node or read any more.
         self.lease_held.remove(thread);
         self.waiting.remove(thread);
         self.wait_why.remove(thread);
+        sent
     }
 
     /// A rewind's stop of `thread`'s turn while it was being prepared, or
@@ -2710,7 +2736,7 @@ impl Runner {
     /// ([`Runner::prep_turn_ended`]).
     pub(super) async fn stop_rewound(&mut self, thread: &ThreadId, seq: u64) {
         let Some((turn, message)) = self.chunked.preps.kept(thread).map(|(key, _)| (key.turn.as_ref().map(ToString::to_string), key.message.clone())) else { return };
-        self.let_go_unsent(thread, turn.as_deref(), &message);
+        let sent = self.let_go_unsent(thread, turn.as_deref(), &message);
         // A cut turn's carry-on goes with the conversation set aside.
         if self.again.get(thread).is_some_and(|carry| carry.id.starts_with(AGAIN)) {
             if let Some(gone) = self.again.remove(thread) {
@@ -2721,6 +2747,12 @@ impl Runner {
         let why = "it was stopped by a rewind before it reached its machine";
         self.transcripts.set(thread, Meta::Outcome { outcome: TurnOutcome::Interrupted, error: Some(why.into()) });
         self.end_turn(thread, format!("turn-ended:{thread}:rewind-stop:{seq}"), HowEnded::Interrupted, Some(why.into())).await;
+        // A standalone compaction its node was handed before the turn is
+        // still that node's, away with it, say: known by this alone once it
+        // is back, or its start would be taken for a turn of the thread's.
+        if compaction::standalone_message(&sent).is_some() {
+            self.transcripts.set(thread, Meta::Sent(sent));
+        }
     }
 
     /// Places and hands `thread`'s turn, which is still to be sent (`due`,
@@ -3521,7 +3553,7 @@ impl Runner {
         // afresh or is about to be purged anyway. Its message waits in the
         // queue, and runs once that turn ends.
         if let Some(instructions) = self.compaction_due(thread, &row, speaks.hub_compact, &auth_harness, starts_fresh || fork_carryover || rotated.is_some() || purge_owed || makes_it, policy) {
-            let send = CompactSend { node: node.clone(), connection, speaks, after_seq: view_now.last_seq, harness: auth_harness.clone(), runs: runs.clone(), workspace: workspace.clone(), accounts: accounts.clone(), model_row: model_row.clone(), models: models.clone(), token: token.clone(), quiet_after_ms, ask_before, reads_only, in_sandbox, sandbox_provider: sandbox_provider.clone(), isolated: isolated.clone(), host_access: host_access_of(&caller, &row, on_assistant, reads_only, isolated.is_some()), on_assistant, window: policy.window, no_ai_attribution, instructions, waiting: message.id.clone(), folder_threads: folder_threads.clone() };
+            let send = CompactSend { node: node.clone(), connection, speaks, after_seq: view_now.last_seq, harness: auth_harness.clone(), runs: runs.clone(), workspace: workspace.clone(), accounts: accounts.clone(), model_row: model_row.clone(), models: models.clone(), token: token.clone(), quiet_after_ms, ask_before, reads_only, in_sandbox, sandbox_provider: sandbox_provider.clone(), isolated: isolated.clone(), host_access: host_access_of(&caller, &row, on_assistant, reads_only, isolated.is_some()), on_assistant, window: policy.window, prompt_cache_ttl: policy.cache_ttl_for(&row), no_ai_attribution, instructions, waiting: message.id.clone(), folder_threads: folder_threads.clone() };
             if Box::pin(self.send_compaction(thread, &row, send)).await {
                 return;
             }
@@ -4216,7 +4248,7 @@ impl Runner {
             // Its role's context window, where it caps it, and for a Claude
             // Code turn whose project takes no AI attribution, that; else
             // the run goes on its defaults (Codex Security interactive).
-            model_options: turn_model_options(&auth_harness, policy.window, no_ai_attribution, runs.speed.as_deref()),
+            model_options: with_prompt_cache_ttl(turn_model_options(&auth_harness, policy.window, no_ai_attribution, runs.speed.as_deref()), &auth_harness, policy.cache_ttl_for(&row)),
             // Every turn, so a change to the role or to System reaches
             // a thread already made.
             ask_before: Some(ask_before),
@@ -5310,6 +5342,11 @@ impl Runner {
         self.host_sent.remove(thread);
         self.remade.retain(|(of, _)| of != thread);
         self.grants.forget_thread(thread.as_str());
+        // A standalone compaction of it is stopped; nothing more is looked
+        // at for it until a turn of it ends again.
+        self.stop_standalone_compaction(thread);
+        self.pre_expiry_due.remove(thread);
+        self.observed_cache_ttl.remove(thread);
         let Some(view) = self.transcripts.view(thread) else { return };
         let Some(node) = view.runner() else { return };
         let rev = self.record.revision();
@@ -5396,6 +5433,11 @@ impl Runner {
         self.host_sent.remove(thread);
         self.remade.retain(|(of, _)| of != thread);
         self.grants.forget_thread(thread.as_str());
+        // A standalone compaction of it is stopped; nothing more is looked
+        // at for it until a turn of it ends again.
+        self.stop_standalone_compaction(thread);
+        self.pre_expiry_due.remove(thread);
+        self.observed_cache_ttl.remove(thread);
         let Some(view) = self.transcripts.view(thread) else { return };
         let Some(node) = view.runner() else { return };
         let rev = self.record.revision();
@@ -6678,6 +6720,10 @@ pub(super) struct CompactSend {
     pub(super) host_access: bool,
     pub(super) on_assistant: bool,
     pub(super) window: Option<pill_proto::ContextWindow>,
+    /// Its prompt cache lifetime ([`ContextPolicy::cache_ttl_for`]): kept on
+    /// its compaction turn's frame, so `/compact` never drops a 1h session
+    /// back to the CLI's default.
+    pub(super) prompt_cache_ttl: Option<pill_proto::PromptCacheTtl>,
     /// Its project takes no AI attribution ([`super::context::Ready::no_ai_attribution`]):
     /// its frame keeps the option its turns carry, so a live-applied
     /// setting is never flipped off around `/compact`.
@@ -6696,8 +6742,9 @@ impl Runner {
     /// False where it could not be signed in or slotted: counted as tried
     /// in the record's turn, and the message goes as it is.
     pub(super) async fn send_compaction(&mut self, thread: &ThreadId, row: &Thread, send: CompactSend) -> bool {
-        let CompactSend { node, connection, speaks, after_seq, harness, runs, workspace, accounts, model_row, models, token, quiet_after_ms, ask_before, reads_only, in_sandbox, sandbox_provider, isolated, host_access, on_assistant, window, no_ai_attribution, instructions, waiting, folder_threads } = send;
-        let message = format!("{COMPACT_MESSAGE}{}", self.record.revision().0);
+        let CompactSend { node, connection, speaks, after_seq, harness, runs, workspace, accounts, model_row, models, token, quiet_after_ms, ask_before, reads_only, in_sandbox, sandbox_provider, isolated, host_access, on_assistant, window, prompt_cache_ttl, no_ai_attribution, instructions, waiting, folder_threads } = send;
+        let message = format!("{COMPACT_MESSAGE}{}-{}", self.record.revision().0, self.next_compact_seq);
+        self.next_compact_seq += 1;
         let turn_key = row.turn.as_ref().map(ToString::to_string);
         let pill_router = workspace.as_ref().and_then(|w| w.pill_router.clone());
         let full = workspace.map(|w| w.routing).unwrap_or_default();
@@ -6711,7 +6758,19 @@ impl Runner {
         if let Some(back) = back {
             self.transcripts.send_after(&node, &HubFrame::Grant(back));
         }
+        // Standalone ([`Runner::send_standalone_compaction`]): no message
+        // of the record's waits behind it.
+        let standalone = waiting.is_empty();
+        // The member's `thread.compact` it is told, where that is what it is
+        // told: met by this one once it completes.
+        let carried_ask = self.compact_asked.get(thread).filter(|asked| **asked == instructions).cloned();
         let gave_up = |runner: &mut Runner, why: String| {
+            if standalone {
+                // A member's `thread.compact` it carried still waits for
+                // the next turn; nothing of the record's turn is counted.
+                eprintln!("pill-hub: idle thread {thread} is not compacted ({why}); it is left as it is");
+                return;
+            }
             eprintln!("pill-hub: thread {thread} is not compacted first ({why}); its turn runs as it is");
             runner.compacted_in.insert(thread.clone(), row.turn.clone());
             runner.compact_asked.remove(thread);
@@ -6756,7 +6815,7 @@ impl Runner {
             auth: Some(auth),
             api_models,
             effort: runs.effort.clone(),
-            model_options: turn_model_options(&harness, window, no_ai_attribution, runs.speed.as_deref()),
+            model_options: with_prompt_cache_ttl(turn_model_options(&harness, window, no_ai_attribution, runs.speed.as_deref()), &harness, prompt_cache_ttl),
             ask_before: Some(ask_before),
             reads_only: Some(reads_only),
             project: row.project.clone(),
@@ -6780,11 +6839,163 @@ impl Runner {
         self.handed.insert(thread.clone(), (node.clone(), connection, message.clone(), turn_key));
         self.transcripts.set(thread, Meta::Sent(sent_value(row.turn.as_ref(), &message)));
         self.compacting_let_go.remove(thread);
-        self.compacting.insert(thread.clone(), Compacting { message: message.clone(), node: node.clone(), connection, turn: row.turn.clone(), after_seq, waiting });
-        self.compact_asked.remove(thread);
+        self.compacting.insert(thread.clone(), Compacting { message: message.clone(), node: node.clone(), connection, turn: row.turn.clone(), after_seq, waiting, carried_ask });
+        // What an earlier one carried off with its node is over.
+        self.carried_away.remove(thread);
+        // A standalone one meets a member's ask only once it completes
+        // ([`Runner::compaction_mark`]).
+        if !standalone {
+            self.compact_asked.remove(thread);
+        }
         self.later(Duration::from_millis(self.config.compact_deadline_ms), Msg::CompactDue { thread: thread.clone(), message });
         self.transcripts.send_after_on(&node, connection, &HubFrame::StartTurn(start));
         true
+    }
+}
+
+impl Runner {
+    /// Compacts an idle thread's session by a turn of the hub's own in no
+    /// turn of the record's ([`Compacting::turn`] none): its prompt cache
+    /// still warm, so `/compact` reads it cheaply, and the thread stays
+    /// idle, its queue and its times untouched. `instructions`: what it is
+    /// told to keep (none: the checkpoint, [`compact_instructions`]). Only
+    /// where its last turn ran and its next would run as it is: the session
+    /// made there, on a connected node that runs a compaction of the hub's
+    /// own, in a harness with `/compact`, not moving, forking, rotating,
+    /// purging or handing off, not holding background work, nothing of it
+    /// handed or running. Signed in, slotted and configured as its next
+    /// turn would be ([`Runner::send_compaction`]), its cache lifetime kept.
+    /// False where it is not sent.
+    pub(super) async fn send_standalone_compaction(&mut self, thread: &ThreadId, instructions: Option<String>) -> bool {
+        if self.compacting.contains_key(thread) || self.busy.contains_key(thread) || self.handed.contains_key(thread) || self.handoffs.contains_key(thread) || self.again.contains_key(thread) {
+            return false;
+        }
+        // A rewind holds the thread: nothing of it is started.
+        if crate::rewinds::holds(thread) {
+            return false;
+        }
+        let view = self.transcripts.view(thread).unwrap_or_default();
+        if view.turn_open || !view.created || view.last_seq == 0 || view.pending_recovery.is_some() || self.transcripts.session_purge_owed(thread) {
+            return false;
+        }
+        let Some(node) = view.runner() else { return false };
+        // The connection it is handed on, taken up already, and what that one
+        // reads: one look for all of it, sent on no other. Replaced
+        // meanwhile, its `NodeUp` lets go of it ([`Runner::settle`]).
+        let Some((connection, speaks)) = self.outbox.link(&node).filter(|(now, _)| self.up_on.get(&node) == Some(now)) else { return false };
+        if !speaks.hub_compact || self.closing_nodes.contains_key(&node) {
+            return false;
+        }
+        let now = self.clock.now();
+        let (id, offered, default_harness, plugins) = (thread.clone(), offered_by(&self.tools, thread), self.config.harness.clone(), self.tools.agents_catalog());
+        let (shared_id, shared_offered, shared_harness, shared_plugins) = (id.clone(), offered.clone(), default_harness.clone(), plugins.clone());
+        let ready = match self.record.read_fast(move |store| ready_bounded(store, &id, None, now, &offered, default_harness.as_deref(), &plugins)).await {
+            Ok(BoundedReady::Ready(ready)) => Some(*ready),
+            Ok(BoundedReady::NoThread) => None,
+            // The runner's loop waits for this one, on the shared readers
+            // long reads can hold: never for long. Left as it is then.
+            Ok(BoundedReady::NeedsShared) => {
+                let read = self.record.read(move |store| ready(store, &shared_id, None, now, &shared_offered, shared_harness.as_deref(), &shared_plugins));
+                tokio::time::timeout(TURN_CONTEXT_RUN_BUDGET, read).await.ok().and_then(Result::ok).flatten()
+            }
+            Err(_) => None,
+        };
+        let Some(Ready { row, runs, quiet_after_ms, ask_before, reads_only, placing, gate, caller, on_assistant, context: policy, no_ai_attribution, withheld, .. }) = ready else { return false };
+        if !matches!(row.state, ThreadState::Warm | ThreadState::Asleep) || !row.queued.is_empty() || row.holds_work || row.rotation.rotation_pending.is_some() {
+            return false;
+        }
+        // Rewound and not gone on since: its next turn starts a session
+        // afresh, so the one there now is never read again.
+        if crate::versions::waits_first_turn(&row) {
+            return false;
+        }
+        let Some(harness) = runs.harness.clone().or_else(|| self.config.harness.clone()) else { return false };
+        if !harness_compacts(&harness) || pill_proto::api::is_codex_security(&harness) {
+            return false;
+        }
+        // Where its next turn would run: the very node or sandbox its
+        // session is on, else nothing (a move starts it afresh anyway).
+        let in_sandbox = view.link.as_ref() == Some(&node);
+        let mut isolated = None;
+        match &placing {
+            Some(placing) => {
+                let outbox = &self.outbox;
+                let busy = &self.busy;
+                let online = |n: &NodeId| outbox.connected(n);
+                let load = |n: &NodeId| busy.values().filter(|holder| *holder == n).count();
+                let network = |n: &NodeId| outbox.speaks(n).microvm_network;
+                let seen = crate::targets::Seen { online: &online, withheld: &withheld, load: &load, network: &network };
+                match crate::targets::place_classified(placing, view.node.as_ref(), &seen) {
+                    // Held to what this very connection does, as a turn is.
+                    Ok(crate::targets::Placement::Node(at, iso)) if at == node && !in_sandbox => match isolated_on(iso, &speaks, String::new) {
+                        Ok(held) => isolated = held,
+                        Err(_) => return false,
+                    },
+                    Ok(crate::targets::Placement::Sandbox { .. }) if in_sandbox => {}
+                    _ => return false,
+                }
+            }
+            None if in_sandbox || view.node.as_ref() != Some(&node) => return false,
+            None => {}
+        }
+        if gate.refused(in_sandbox).is_some() {
+            return false;
+        }
+        let sandbox_provider = if in_sandbox { self.sandbox_links.as_ref().and_then(|links| links.provider_of_link(&node)) } else { None };
+        let (wanted, lined) = (runs.model.clone(), row.clone());
+        let read = self.record.read_fast(move |store| Ok((signin_of(store, wanted.as_deref())?, allowed_threads_of(store, &lined).unwrap_or_else(|_| vec![lined.id.clone()])))).await;
+        let Ok(((workspace, accounts, model_row, models), folder_threads)) = read else { return false };
+        // Signed in through the gateway while it is away: never sent.
+        if self.gateway.as_ref().is_some_and(|gateway| !gateway.view().link.connected) {
+            let routing = workspace.as_ref().map(|w| w.routing.clone()).unwrap_or_default();
+            let pill_router = workspace.as_ref().and_then(|w| w.pill_router.as_ref());
+            let routing = pill_proto::api::routing_for_turn(&harness, runs.model.as_deref(), runs.source.as_deref(), &routing, &accounts, pill_router);
+            if uses_gateway_auth(&harness, &routing, &accounts) {
+                return false;
+            }
+        }
+        let Ok(token) = self.tokens.for_thread(thread, now) else { return false };
+        let host_access = host_access_of(&caller, &row, on_assistant, reads_only, isolated.is_some());
+        let send = CompactSend {
+            node: node.clone(),
+            connection,
+            speaks,
+            after_seq: view.last_seq,
+            harness,
+            runs,
+            workspace,
+            accounts,
+            model_row,
+            models,
+            token,
+            quiet_after_ms,
+            ask_before,
+            reads_only,
+            in_sandbox,
+            sandbox_provider,
+            isolated,
+            host_access,
+            on_assistant,
+            window: policy.window,
+            prompt_cache_ttl: policy.cache_ttl_for(&row),
+            no_ai_attribution,
+            instructions: instructions.unwrap_or_else(|| compact_instructions(None)),
+            waiting: String::new(),
+            folder_threads,
+        };
+        // Held busy on its node while it runs, so nothing sweeps its
+        // session as idle meanwhile; every end of it lets go.
+        self.busy.insert(thread.clone(), node);
+        if Box::pin(self.send_compaction(thread, &row, send)).await {
+            // Sent once for this turn, whoever asked and however it goes:
+            // no pre-expiry one for it after ([`idle_compaction`]).
+            if let Some(last) = &row.last_turn {
+                self.pre_expiry_tried_at.insert(thread.clone(), last.at);
+            }
+            return true;
+        }
+        self.busy.remove(thread);
+        false
     }
 }
 

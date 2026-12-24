@@ -141,6 +141,18 @@ pub struct Config {
     /// minutes. Only a debug build reads `PILL_HUB_COLD_BOUNDARY_MS`, for
     /// its tests: a released hub never compacts a hotter session.
     pub cold_boundary_ms: pill_proto::Millis,
+    /// How long a Claude Code thread's prompt cache lasts once its role or
+    /// thread opts into the 1-hour lifetime (`prompt_cache_ttl: 1h`): what
+    /// a pre-expiry idle compaction is timed against for it
+    /// ([`crate::runner::idle_compaction::LONG_CACHE_TTL_MS`], an hour). Only a
+    /// debug build reads `PILL_HUB_LONG_CACHE_TTL_MS`, for its tests.
+    pub long_cache_ttl_ms: pill_proto::Millis,
+    /// How long before its prompt cache would go cold an idle thread is
+    /// compacted where the workspace asks (`idle_compact`) and names no
+    /// lead of its own. None: thirty seconds
+    /// ([`pill_proto::IdleCompact::DEFAULT_LEAD_MS`]). Only a debug build
+    /// reads `PILL_HUB_PRE_EXPIRY_LEAD_MS`, for its tests.
+    pub pre_expiry_lead_ms: Option<pill_proto::Millis>,
     /// How long a compaction turn of the hub's own may run, or wait to
     /// begin, before it is stopped or let go and its message runs
     /// ([`crate::runner::compaction::COMPACT_DEADLINE`], fifteen minutes).
@@ -675,6 +687,8 @@ impl Config {
             sandbox_node_bin: None,
             ghost_turn_ms: 120_000,
             cold_boundary_ms: crate::runner::compaction::COLD_BOUNDARY_MS,
+            long_cache_ttl_ms: crate::runner::idle_compaction::LONG_CACHE_TTL_MS,
+            pre_expiry_lead_ms: None,
             compact_deadline_ms: crate::runner::compaction::COMPACT_DEADLINE.as_millis() as u64,
             gather_ms: 3_000,
             quiet_after_ms: Some(u64::from(pill_proto::DEFAULT_STUCK_IF_SILENT_MINS) * 60_000),
@@ -826,6 +840,14 @@ impl Config {
         #[cfg(debug_assertions)]
         if let Some(ms) = number("PILL_HUB_COLD_BOUNDARY_MS")? {
             config.cold_boundary_ms = ms as pill_proto::Millis;
+        }
+        #[cfg(debug_assertions)]
+        if let Some(ms) = number("PILL_HUB_LONG_CACHE_TTL_MS")? {
+            config.long_cache_ttl_ms = ms as pill_proto::Millis;
+        }
+        #[cfg(debug_assertions)]
+        if let Some(ms) = number("PILL_HUB_PRE_EXPIRY_LEAD_MS")? {
+            config.pre_expiry_lead_ms = Some(ms as pill_proto::Millis);
         }
         #[cfg(debug_assertions)]
         if let Some(ms) = number("PILL_HUB_COMPACT_DEADLINE_MS")? {
