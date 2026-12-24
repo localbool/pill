@@ -51,8 +51,10 @@
 # Setup or not, a rustup that is here (on PATH, or put in ~/.cargo or
 # CARGO_HOME by an earlier run) runs every cargo and rustc, ahead of the
 # box's own, and a RUSTUP_HOME or CARGO_HOME this user cannot write gives way
-# to $HOME's. --no-setup only reads: it takes $HOME's when they are there
-# already, and lets rustup install nothing on its own.
+# to $HOME's. With no RUSTUP_HOME set, the home is the one rustup itself
+# names: Heavy's is a wrapper with the image's own. --no-setup only reads: it
+# takes $HOME's when they are there already, and stops (exit 2) when rustup
+# lacks the pinned toolchain, which rustup would otherwise fetch by itself.
 #
 # XWIN_ACCEPT_LICENSE=1 accepts Microsoft's CRT and SDK license for the
 # download, as cargo-xwin needs to run unattended: intended, and the headers
@@ -119,6 +121,8 @@ fi
 
 has_toolchain() { # DIR: this rustup home has it (any at all, when none is named)
   local t
+  # A path toolchain (RUSTUP_TOOLCHAIN=/opt/rust/x) is in no home.
+  case "$toolchain" in */*) [ -d "$toolchain" ]; return ;; esac
   for t in "$1/toolchains/$toolchain" "$1/toolchains/$toolchain"-*; do
     if [ -d "$t" ]; then return 0; fi
   done
@@ -143,10 +147,13 @@ wanted_components() {
 
 # rustup's folder first on PATH, so its cargo and rustc run and never the
 # box's own, wherever PATH had it. One that shares its folder with a clang (a
-# distribution's, in /usr/bin) goes after the Clang wanted here.
+# distribution's, in /usr/bin) goes after the Clang wanted here. Left as it is
+# when they run already: moved ahead of ~/.cargo/bin, an older cargo-xwin
+# beside rustup would hide the one `cargo install` puts there.
 rustup_first() {
   local dir
   dir="$(dirname "$(command -v rustup)")"
+  if [ "$(command -v cargo)" = "$dir/cargo" ] && [ "$(command -v rustc)" = "$dir/rustc" ]; then return; fi
   export PATH="$dir:$PATH"
   if [ -e "$dir/clang" ]; then PATH="$llvm_bin:$PATH"; fi
 }
@@ -169,8 +176,16 @@ install_rust() {
   rustup_first
 }
 
-# The homes setup-rust.sh would pick, chosen before anything looks for rustup
-# so that every run, not just the one that installs it, uses the same ones.
+if [ -r "$HOME/.cargo/env" ]; then
+  # shellcheck disable=SC1091 # rustup's own, on a box that installed it
+  . "$HOME/.cargo/env"
+fi
+# The homes setup-rust.sh would pick, chosen whether rustup is here or not, so
+# that every run, not just the one that installs it, uses the same ones. An
+# unset RUSTUP_HOME is rustup's to name: it may be a wrapper with its own.
+if [ -z "${RUSTUP_HOME:-}" ] && command -v rustup >/dev/null 2>&1; then
+  RUSTUP_HOME="$(RUSTUP_AUTO_INSTALL=0 rustup show home 2>/dev/null || true)"
+fi
 export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
 if ! writable "$RUSTUP_HOME" && { [ "$setup" = 1 ] || has_toolchain "$HOME/.rustup"; }; then
   echo "check-windows-msvc.sh: $RUSTUP_HOME is not this user's to write; using $HOME/.rustup" >&2
@@ -180,18 +195,18 @@ if ! writable "$CARGO_HOME" && { [ "$setup" = 1 ] || [ -d "$HOME/.cargo" ]; }; t
   echo "check-windows-msvc.sh: $CARGO_HOME is not this user's to write; using $HOME/.cargo" >&2
   CARGO_HOME="$HOME/.cargo"
 fi
-
-if [ -r "$HOME/.cargo/env" ]; then
-  # shellcheck disable=SC1091 # rustup's own, on a box that installed it
-  . "$HOME/.cargo/env"
-fi
 # Installed by an earlier run into a CARGO_HOME of the caller's own.
 if ! command -v rustup >/dev/null 2>&1 && [ -x "$CARGO_HOME/bin/rustup" ]; then PATH="$CARGO_HOME/bin:$PATH"; fi
 if command -v rustup >/dev/null 2>&1; then rustup_first; fi
 
 if [ "$setup" = 0 ]; then
-  # Else rustup's cargo would fetch a missing toolchain when first run.
+  # Else rustup's cargo would fetch a missing toolchain when first run; one
+  # older than 1.28.1 does with RUSTUP_AUTO_INSTALL=0 too.
   export RUSTUP_AUTO_INSTALL=0
+  if command -v rustup >/dev/null 2>&1 && ! has_toolchain "$RUSTUP_HOME"; then
+    echo "check-windows-msvc.sh: rustup has no Rust toolchain ${toolchain:-at all} in $RUSTUP_HOME (run without --no-setup)" >&2
+    exit 2
+  fi
 else
   if command -v rustup >/dev/null 2>&1 && has_toolchain "$RUSTUP_HOME"; then
     # Under the toolchain rust-toolchain.toml pins: rustup reads it from here.
