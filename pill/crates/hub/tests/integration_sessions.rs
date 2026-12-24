@@ -29,6 +29,12 @@ const MINUTE: i64 = 60_000;
 /// A 1x1 PNG.
 const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 
+/// Whether `said` holds any of the address a live view connects to. Never a
+/// bare `wss`, which a random ID may hold.
+fn says_viewer(said: &str) -> bool {
+    ["wss=", "wss:", "wss%3A", "wss%3a"].iter().any(|token| said.contains(token))
+}
+
 struct World {
     _dir: tempdir::Dir,
     record: Record,
@@ -551,7 +557,7 @@ async fn integration_session_browser_use_cloud_alone_is_kept_never_a_local_brows
     assert_eq!(row.live_url.as_deref(), Some("https://live.browser-use.com/v/abc"), "never its CDP address");
     assert_eq!(row.node_id.as_ref(), Some(&host));
     let kept = serde_json::to_string(&row).unwrap();
-    assert!(!kept.contains("wss") && !kept.contains("connect"), "{kept}");
+    assert!(!says_viewer(&kept) && !kept.contains("connect"), "{kept}");
 
     // Its later runs (the provider said once) are its, a printed picture its frame.
     sessions.agent_browser_ran(&thread, None, &host, &words(&["screenshot"]), false, &ran(0, &format!("{{\"base64\":\"{PNG}\",\"mimeType\":\"image/png\"}}"))).await;
@@ -698,7 +704,7 @@ async fn integration_session_agent_browser_live_view_is_whole_in_memory_and_plai
     sessions.agent_browser_ran(&thread, None, &host, &open, true, &looked_up(&format!("✓ {LIVE_2}"), LIVE_1)).await;
     let kept = w.session(&row.id).await;
     assert_eq!(kept.live_url.as_deref(), Some("https://live.browser-use.com/"), "the row keeps no query");
-    assert!(!serde_json::to_string(&kept).unwrap().contains("wss"));
+    assert!(!says_viewer(&serde_json::to_string(&kept).unwrap()));
     let (first, url) = sessions.live_view_url(&row.id).expect("held");
     assert_eq!(url, LIVE_1, "the whole view, in memory");
     assert!(sessions.has_live_view(&row.id));
@@ -857,7 +863,7 @@ async fn integration_session_agent_browser_v4_live_views_are_held_whole_and_neve
         assert_eq!(sessions.live_view_url(&row.id).map(|(_, url)| url), Some(format!("https://live.browser-use.com/#wss={}", wss(&row.provider_session_id))));
         assert_eq!(row.live_url.as_deref(), Some("https://live.browser-use.com/"));
         let kept = serde_json::to_string(row).unwrap();
-        assert!(!kept.contains("wss") && !kept.contains("sekrit"), "{kept}");
+        assert!(!says_viewer(&kept) && !kept.contains("sekrit"), "{kept}");
     }
     // One replaced: the fragment alone differs, and it is a new view.
     w.clock.advance(LOOKUP_EVERY_MS);
@@ -924,7 +930,7 @@ async fn integration_session_browser_use_cloud_mcp_is_kept_renewed_and_stopped()
     let row = rows[0].clone();
     assert_eq!((row.kind, row.integration_id.as_str(), row.provider_session_id.as_str(), row.label.as_str()), (IntegrationSessionKind::BrowserUseCloud, "browser-use-cloud", sid, "Cloud Browser (US)"));
     assert_eq!(row.live_url.as_deref(), Some("https://live.browser-use.com/"));
-    assert!(!serde_json::to_string(&row).unwrap().contains("wss"));
+    assert!(!says_viewer(&serde_json::to_string(&row).unwrap()));
     let (first, url) = sessions.live_view_url(&row.id).expect("held");
     assert_eq!(url, LIVE_1);
 

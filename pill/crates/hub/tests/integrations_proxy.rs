@@ -4210,6 +4210,23 @@ async fn an_output_file_lands_whole_in_the_threads_own_folder_and_never_inline()
     let _ = (&w.hub, &w.laptop_id);
 }
 
+/// Whether `said` gives away any of a cloud browser's live view. Never a bare
+/// `wss`: a hub's relay ID is random lowercase letters and digits, and may
+/// hold one.
+fn says_live_view(said: &str) -> bool {
+    ["live_view_url", "wss=", "wss:", "wss%3A", "wss%3a", "-bearer"].iter().any(|token| said.contains(token))
+}
+
+#[test]
+fn a_live_view_is_told_from_a_relay_id_that_holds_wss() {
+    for plain in ["bxn7s5pzlp2pwssmowovecemesrhtbtd", r#"{"hub_id":"bxn7s5pzlp2pwssmowovecemesrhtbtd","live_url":"https://live.browser-use.com/"}"#, "relay: hub bxn7s5pzlp2pwssmowovecemesrhtbtd is up"] {
+        assert!(!says_live_view(plain), "{plain}");
+    }
+    for leaked in ["https://live.browser-use.com/?wss=x", "https://live.browser-use.com/#wss=x", "wss%3A%2F%2Fx", "wss%3a%2f%2fx", "wss://x/devtools", r#"{"live_view_url":null}"#, "one-bearer"] {
+        assert!(says_live_view(leaked), "{leaked}");
+    }
+}
+
 /// A cloud browser's live view its machine looked up
 /// (`itm_01MAD808XZT0M6FFJDTN4H86GZ`): asked for until the hub holds one,
 /// and never in the call's answer, the file it writes or the record.
@@ -4237,7 +4254,7 @@ async fn a_cloud_browsers_live_view_is_asked_for_once_and_never_said_to_the_agen
         other => panic!("{other:?}"),
     };
     let found = |url: &str, out: IntegrationRunOutput| IntegrationResult::Ran(IntegrationRunOutput { exit_code: Some(0), live_view_url: Some(LiveViewUrl::new(url.into())), ..out });
-    let private = |said: &str| assert!(!said.contains("live_view_url") && !said.contains("wss") && !said.contains("-bearer"), "{said}");
+    let private = |said: &str| assert!(!says_live_view(said), "{said}");
 
     // A local run asks for none.
     let call = w.call(EXEC_TOOL, json!({ "integration": "agent-browser", "args": ["open", "https://example.com"] })).await;
