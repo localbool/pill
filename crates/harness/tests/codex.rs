@@ -141,11 +141,12 @@ fn controls(
     (controls, steer_tx, token)
 }
 
-/// Held over a run that makes an edit or a `git` read. The driver holds these
-/// apart in every Codex session of its process, and `cargo test` runs this
-/// file's tests in one: another test's would change what a run is let through.
-/// A session's are over once its stream has ended, not at its `Done`: read the
-/// stream to its end before letting go.
+/// Held for the whole of a test whose runs make an edit or a `git` read. The
+/// driver holds these apart in every Codex session of its process, and looks at
+/// a repository through its one spawn hook, which a test here changes; `cargo
+/// test` runs this file's tests in one process. A session's edits and reads are
+/// over once its stream has ended, not at its `Done`: read the stream to its
+/// end before letting go.
 static EDITS_AND_GIT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 async fn run_to_end(
@@ -835,9 +836,9 @@ async fn decisions(workspace: &std::path::Path, asks: &[String], access: AccessM
     decisions_with(workspace, asks, access, sandbox, &[]).await
 }
 
-/// [`decisions`], the run with variables of its own.
+/// [`decisions`], the run with variables of its own. The caller holds
+/// [`EDITS_AND_GIT`].
 async fn decisions_with(workspace: &std::path::Path, asks: &[String], access: AccessMode, sandbox: SandboxLevel, env: &[(&str, &str)]) -> (String, usize) {
-    let _alone = EDITS_AND_GIT.lock().await;
     let file = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(file.path(), asks.join("\n") + "\n").unwrap();
     let (controls, asked, _steer) = recording_controls("No");
@@ -861,6 +862,7 @@ async fn decisions_with(workspace: &std::path::Path, asks: &[String], access: Ac
 /// escalated is asked, a read or not.
 #[tokio::test]
 async fn plain_reads_run_without_asking_where_codex_asks_before_every_command() {
+    let _alone = EDITS_AND_GIT.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(dir.path()).args(args).status().unwrap().success());
     git(&["init", "-q", "clean"]);
@@ -932,6 +934,7 @@ async fn a_repository_is_looked_at_through_the_spawn_hook() {
             SpawnHookOutcome::Fallback
         }
     }
+    let _alone = EDITS_AND_GIT.lock().await;
     let dir = tempfile::tempdir().unwrap();
     assert!(std::process::Command::new("git").arg("-C").arg(dir.path()).args(["init", "-q"]).status().unwrap().success());
     let ask = |command: &str| {
@@ -1010,6 +1013,7 @@ async fn a_git_read_holds_edits_up_after_a_stop_until_its_end_is_told() {
 /// never let through side by side, whichever is first.
 #[tokio::test]
 async fn auto_accept_edits_never_lets_an_edit_and_git_through_side_by_side() {
+    let _alone = EDITS_AND_GIT.lock().await;
     let dir = tempfile::tempdir().unwrap();
     assert!(std::process::Command::new("git").arg("-C").arg(dir.path()).args(["init", "-q"]).status().unwrap().success());
     let git = |item: &str| {
