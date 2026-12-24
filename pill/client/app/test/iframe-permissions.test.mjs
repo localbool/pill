@@ -1,13 +1,15 @@
 // No frame the app makes may ask for the microphone or the camera. The desktop app's permission handler
 // (pill/desktop/src/permissions.rs) hears the window's own page, not which frame asks, so a frame from another origin
 // given `allow="microphone"` would have the app's own microphone. Read as source, every script under src/. A frame is
-// an `<iframe>` or a `<Dynamic component="iframe">`, one made with createElement, or one written as markup in a string
-// or a template; its `allow` must be a plain string that names neither, by attribute, setAttribute, property
-// (`f.allow`, `f["allow"]`) or a literal `{ allow }` given to createElement or Object.assign.
+// an `<iframe>` or a `<Dynamic component="iframe">`, one made with createElement("iframe"), or one written as markup in
+// one string, template or `+` of them. Its `allow` must be a plain string that names neither, by attribute,
+// setAttribute, property (`f.allow`, `f["allow"]`) or in an object literal given to createElement or Object.assign:
+// cast, in parentheses or behind a condition too, and never with a spread that could carry one.
 //
-// Not seen: what only running it tells. A tag, a property or an attribute named by a variable (`f[key] = ...`), an
-// object built elsewhere (`Object.assign(f, attrs)`), markup joined from an array, or `allow` set in a file that makes
-// no frame itself.
+// Not seen: any other way, and what only running it tells. Among them: a tag, a property or an attribute named by a
+// variable (`f[key] = ...`); an object built elsewhere (`Object.assign(f, attrs)`); a frame from another factory
+// (`h("iframe")`); `allow` set by another call (`Reflect.set`, an `assign` taken off Object); markup joined through a
+// variable, `+=`, `.concat()` or an array; or `allow` set in a file that makes no frame itself.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -21,7 +23,8 @@ const SRC = join(APP, "src");
 const HELD = /microphone|camera/i;
 
 // The files that make a frame. Each by its whole path: the merge train runs this test before a change to one merges
-// because its `src/...` path is written here (planVerification in pill/scripts/pill-merge-train.mjs). Add a new one.
+// because its `src/...` path is written here (planVerification in pill/scripts/pill-merge-train.mjs). The test holds
+// this to what the scan finds: add a new one, and drop one that makes no frame any more.
 const MAKERS = [
   "src/chat/InAppCard.tsx",
   "src/deliverables/adapters/ProviderAdapter.tsx",
@@ -30,6 +33,9 @@ const MAKERS = [
   "src/viz/HtmlView.tsx",
   "src/wiki/Mermaid.tsx",
 ];
+
+// Files whose text only names `<iframe>` in words, which reads as markup, and how many times. One more is a frame.
+const MENTIONS = new Map([["src/sidebar-pages/lint.ts", 1]]);
 
 /** Stands in markup for what is computed: `${...}`, or a joined part that is no string. */
 const COMPUTED = "\0";
@@ -55,7 +61,13 @@ function frames(name, text) {
   const bad = [];
   let made = 0;
   const sets = [];
-  const plain = (e) => (e && ts.isJsxExpression(e) ? plain(e.expression) : e && ts.isStringLiteralLike(e) ? e.text : null);
+  // An expression without its parentheses and casts: `(x)`, `x as T`, `<T>x`, `x satisfies T`, `x!`.
+  const bare = (e) =>
+    e && (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isTypeAssertionExpression(e) || ts.isSatisfiesExpression(e) || ts.isNonNullExpression(e)) ? bare(e.expression) : e;
+  const plain = (e) => {
+    const x = bare(e);
+    return x && ts.isJsxExpression(x) ? plain(x.expression) : x && ts.isStringLiteralLike(x) ? x.text : null;
+  };
   const at = (node, why) => bad.push(`${name}:${file.getLineAndCharacterOfPosition(node.getStart()).line + 1}: ${why}`);
   const hold = (node, value) => {
     const allow = plain(value);
@@ -64,14 +76,34 @@ function frames(name, text) {
   };
   // `o.name` or `o["name"]`: the name, or null.
   const member = (e) => (ts.isPropertyAccessExpression(e) ? e.name.text : ts.isElementAccessExpression(e) ? plain(e.argumentExpression) : null);
-  // The `allow` of an object literal: `{ allow: x }`, `{ "allow": x }`, `{ allow }`.
-  const holdObject = (o) => {
-    if (!o || !ts.isObjectLiteralExpression(o)) return;
+  // The `allow` of an object literal: `{ allow: x }`, `{ "allow": x }`, `{ allow }`, `{ get allow() {} }`. Through
+  // casts, either side of a condition (`on && {}`, `on ? {} : {}`), and a literal spread in it; any other spread may
+  // carry one. An object that is no literal is not read.
+  const holdObject = (e) => {
+    const o = bare(e);
+    if (!o) return;
+    if (ts.isConditionalExpression(o)) [o.whenTrue, o.whenFalse].forEach(holdObject);
+    else if (isChoice(o)) [o.left, o.right].forEach(holdObject);
+    if (!ts.isObjectLiteralExpression(o)) return;
     for (const p of o.properties) {
-      if (ts.isShorthandPropertyAssignment(p) && p.name.text === "allow") sets.push([p, p.name]);
-      else if (ts.isPropertyAssignment(p) && (ts.isComputedPropertyName(p.name) ? plain(p.name.expression) : p.name.text) === "allow") sets.push([p, p.initializer]);
+      if (ts.isSpreadAssignment(p)) {
+        if (isWritten(p.expression)) holdObject(p.expression);
+        else sets.push([p, null, "a frame's properties are spread: its allow cannot be read"]);
+      } else if ((ts.isComputedPropertyName(p.name) ? plain(p.name.expression) : p.name.text) === "allow") sets.push([p, ts.isPropertyAssignment(p) ? p.initializer : null]);
     }
   };
+  const isChoice = (e) =>
+    ts.isBinaryExpression(e) && [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(e.operatorToken.kind);
+  // Whether what `e` spreads is all written here: a literal, or a condition with one on each side it can give
+  // (`on && {}` spreads the literal or nothing).
+  const isWritten = (e) => {
+    const o = bare(e);
+    if (ts.isConditionalExpression(o)) return isWritten(o.whenTrue) && isWritten(o.whenFalse);
+    if (isChoice(o)) return isWritten(o.right) && (o.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken || isWritten(o.left));
+    return ts.isObjectLiteralExpression(o) || o.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(o) && o.text === "undefined");
+  };
+  // `x`, or the `x` of `window.x`: what is called or named, whatever holds it.
+  const lastName = (e) => (ts.isIdentifier(e) ? e.text : member(e));
   const isFrameTag = (el) =>
     el.tagName.getText() === "iframe" || el.attributes.properties.some((a) => ts.isJsxAttribute(a) && a.name.getText() === "component" && plain(a.initializer)?.toLowerCase() === "iframe");
   // `=`, and `+=`, `||=`, `??=`... too.
@@ -97,17 +129,18 @@ function frames(name, text) {
       }
     }
     if (ts.isCallExpression(node)) {
-      const called = member(node.expression) ?? "";
+      const callee = bare(node.expression);
+      const called = lastName(callee) ?? "";
       const args = node.arguments;
       if (/^createElement(NS)?$/.test(called) && args.some((a) => plain(a)?.toLowerCase() === "iframe")) {
         made++;
         args.forEach(holdObject);
       }
-      if (called === "assign") args.forEach(holdObject);
+      if (called === "assign" && !ts.isIdentifier(callee) && lastName(bare(callee.expression)) === "Object") args.forEach(holdObject);
       const named = called === "setAttribute" ? 0 : called === "setAttributeNS" ? 1 : -1;
       if (named >= 0 && plain(args[named])?.toLowerCase() === "allow") sets.push([node, args[named + 1]]);
     }
-    if (ts.isBinaryExpression(node) && isAssignment(node.operatorToken.kind) && member(node.left) === "allow") sets.push([node, node.right]);
+    if (ts.isBinaryExpression(node) && isAssignment(node.operatorToken.kind) && member(bare(node.left)) === "allow") sets.push([node, node.right]);
     // Markup in a string, a template or a join of them: `<iframe allow="…">` for an innerHTML or a srcdoc.
     if (!joined.has(node) && (ts.isStringLiteralLike(node) || ts.isTemplateExpression(node) || isJoin(node))) {
       for (const attrs of markupFrames(written(node))) {
@@ -123,7 +156,7 @@ function frames(name, text) {
     ts.forEachChild(node, visit);
   };
   visit(file);
-  if (made > 0) for (const [node, value] of sets) hold(node, value);
+  if (made > 0) for (const [node, value, why] of sets) why ? at(node, why) : hold(node, value);
   return { made, bad };
 }
 
@@ -137,11 +170,13 @@ test("no frame under src/ is given the microphone or the camera", () => {
     if (!/iframe/i.test(text)) continue;
     const name = relative(APP, path);
     const found = frames(name, text);
-    if (found.made > 0) makers.push(name);
+    const mentions = MENTIONS.get(name) ?? 0;
+    assert.ok(found.made >= mentions, `${name} names <iframe> ${found.made} times, not ${mentions}: update MENTIONS`);
+    if (found.made > mentions) makers.push(name);
     bad.push(...found.bad);
   }
-  for (const known of MAKERS) assert.ok(makers.includes(known), `${known} makes a frame: found ${makers.join(", ")}`);
   assert.deepEqual(bad, []);
+  assert.deepEqual(makers.sort(), [...MAKERS].sort(), "MAKERS is the files that make a frame: add a new one, drop one that makes none");
 });
 
 test("the scan catches a frame given either, however it is written", () => {
@@ -168,7 +203,20 @@ test("the scan catches a frame given either, however it is written", () => {
     `${made}(f as HTMLIFrameElement).allow = policy;`,
     `${made}Object.assign(f, { src, allow: "camera" });`,
     `${made}Object.assign(f, { allow });`,
+    `${made}Object.assign(f, { allow: "camera" } as any);`,
+    `${made}Object.assign(f, ({ allow: "camera" }));`,
+    `${made}Object.assign(f, on && { allow: "camera" });`,
+    `${made}Object.assign(f, on ? { allow: "camera" } : {});`,
+    `${made}Object.assign(f, { ...rest });`,
+    `${made}Object.assign(f, { ...(on && { allow: "camera" }) });`,
+    `${made}Object.assign(f, { ...(on ? rest : {}) });`,
+    `${made}Object.assign(f, { get allow() { return "camera"; } });`,
+    `${made}(Object as any)["assign"](f, { allow: "camera" });`,
+    `${made}window.Object.assign(f, { allow: "camera" });`,
     `React.createElement("iframe", { "allow": "microphone" });`,
+    `React.createElement("iframe", { ...rest });`,
+    `createElement("iframe", { allow: "camera" });`,
+    `createElement("iframe" as const, { allow: "camera" } satisfies Attrs);`,
     `el.innerHTML = '<iframe src="x" allow="microphone"></iframe>';`,
     "el.innerHTML = `<iframe src='${src}' allow='autoplay; camera'></iframe>`;",
     'el.innerHTML = `<iframe allow="${policy}"></iframe>`;',
@@ -191,7 +239,12 @@ test("the scan catches a frame given either, however it is written", () => {
     `${made}f.setAttribute("allow", "");`,
     `${made}f["allow"] = "autoplay";`,
     `${made}Object.assign(f, { src: "x", allow: "autoplay" });`,
+    `${made}Object.assign(f, on && { allow: "autoplay" as const }, { ...{ src: "x" }, ...(on && { title: "y" }) });`,
+    `${made}store.assign({ allow: policy });`,
+    `${made}this.store.assign({ ...rest });`,
     `${made}const allow = f.allow === "camera";`,
+    `createElement("iframe", { allow: "autoplay" });`,
+    `createElement("video", { allow: "camera" });`,
     'el.innerHTML = `<iframe src="${src}" title="${a > b}" allow="autoplay"></iframe>`;',
     `el.innerHTML = '<iframe src="x"></iframe><p allow="camera">';`,
     `const no = "No <iframe>, <object> or microphone in a Page.";`,
