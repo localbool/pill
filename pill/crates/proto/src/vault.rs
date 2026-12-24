@@ -1840,6 +1840,10 @@ pub struct VaultConflictResolve {
 pub struct VaultSourceStatusSet {
     pub id: String,
     pub status: VaultSourceStatus,
+    /// Kept only while the source still syncs here: where it did as this
+    /// status was judged. None: wherever it syncs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub if_locality: Option<SyncLocality>,
 }
 
 /// One field of a vaulted login that may be filled into a page.

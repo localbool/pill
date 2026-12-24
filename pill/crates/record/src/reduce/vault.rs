@@ -208,7 +208,8 @@ pub(crate) fn source_delete(ctx: &mut Ctx, a: &pill_proto::vault::VaultSourceDel
 }
 
 /// `hub.vault_source_status`: the hub notes how a source's sync stands.
-/// A source let go meanwhile is skipped.
+/// A source let go meanwhile is skipped, and so is a status judged on where
+/// the source synced (`if_locality`) once the owner has moved it.
 pub(crate) fn source_status(ctx: &mut Ctx, a: &pill_proto::vault::VaultSourceStatusSet) -> R<Output> {
     if a.status.last_error_code.as_deref().is_some_and(|code| !pill_proto::vault::error_code_ok(code)) {
         return no(Rejected::invalid("an error code is `[a-z0-9_]`, 1 to 40"));
@@ -217,6 +218,9 @@ pub(crate) fn source_status(ctx: &mut Ctx, a: &pill_proto::vault::VaultSourceSta
     let Some(source) = row.vault_sources.iter_mut().find(|kept| kept.id == a.id) else {
         return Ok(Output::Skipped { reason: "no such source".into() });
     };
+    if a.if_locality.is_some_and(|judged| judged != source.locality) {
+        return Ok(Output::Skipped { reason: "the source has been moved since".into() });
+    }
     if source.status == a.status {
         return Ok(Output::Skipped { reason: "it is that already".into() });
     }

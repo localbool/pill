@@ -1647,7 +1647,11 @@ mod tests {
         for p in &seen {
             let config = p.bws_config.as_deref().expect("BWS_CONFIG_FILE points at one");
             assert!(config.starts_with("[profiles.default]\nstate_opt_out = \"true\"\nstate_dir = \""), "{config}");
-            assert!(config.contains(&*dir.to_string_lossy()), "its state, if any, in the call's own folder");
+            // As JSON, whose string escapes are the ones `toml_string`
+            // writes: `C:\\` there is `C:\`.
+            let state = config.lines().find_map(|line| line.strip_prefix("state_dir = ")).unwrap();
+            let state: PathBuf = serde_json::from_str(state).unwrap();
+            assert!(state.starts_with(&dir) && state != dir, "its state, if any, in the call's own folder: {state:?}");
             for key in INHERITED {
                 assert!(p.env_remove.iter().any(|removed| removed == key), "{key} inherited");
             }

@@ -1738,21 +1738,25 @@ mod tests {
 
     #[tokio::test]
     async fn settings_are_read_and_bounded() {
-        let mock = Arc::new(MockCommandRunner::new().installed("/opt/tools/apw"));
+        // Whole on this OS: `/opt/...` names no drive on Windows.
+        let whole = |unix: &str| if cfg!(windows) { format!("C:{}", unix.replace('/', "\\")) } else { unix.to_owned() };
+        let apw = whole("/opt/tools/apw");
+        let mock = Arc::new(MockCommandRunner::new().installed(&apw));
         mock.push_ok(br#"{"results":[],"status":0}"#.to_vec());
-        let req = PullRequest { settings: map(&[("apw_bin", "/opt/tools/apw"), ("profile_dir", "/tmp/profile"), ("unattended_unlock", "1")]), ..scoped(&["github.com"]) };
+        let req = PullRequest { settings: map(&[("apw_bin", &apw), ("profile_dir", "/tmp/profile"), ("unattended_unlock", "1")]), ..scoped(&["github.com"]) };
         with(&mock).pull(&req).await.unwrap();
         let run = mock.runs().pop().unwrap();
-        assert_eq!(run.program, "/opt/tools/apw");
+        assert_eq!(run.program, apw);
         assert_eq!(run.env_keys, vec![UNLOCK_SERVICE_ENV.to_owned(), PROFILE_DIR_ENV.to_owned()]);
-        for bin in ["rm", "/bin/sh", "../apw", "apw/../../sh", "/tmp/apwx", "/opt/tools/apw-bridge", "/opt/../tmp/apw"] {
+        let whole_but_refused = ["/bin/sh", "/tmp/apwx", "/opt/tools/apw-bridge", "/opt/../tmp/apw"].map(whole);
+        for bin in ["rm", "../apw", "apw/../../sh", "tools/apw"].into_iter().chain(whole_but_refused.iter().map(String::as_str)) {
             assert_eq!(with(&mock).pull(&pull_req(&[("apw_bin", bin)])).await.unwrap_err(), SyncError::Invalid("apw_bin".into()), "{bin}");
         }
         assert_eq!(with(&mock).pull(&pull_req(&[("mode", "weird")])).await.unwrap_err(), SyncError::Invalid("mode".into()));
         // Whole, whatever folder the bridge starts in; one already whole as it is.
         let profile = |dir: &str| read_settings(&map(&[("profile_dir", dir)])).unwrap().profile_dir.unwrap();
-        let whole = std::env::temp_dir().join("profile");
-        assert_eq!(profile(whole.to_str().unwrap()), whole.to_str().unwrap());
+        let kept = std::env::temp_dir().join("profile");
+        assert_eq!(profile(kept.to_str().unwrap()), kept.to_str().unwrap());
         let relative = profile("profiles/apw");
         assert!(Path::new(&relative).is_absolute() && Path::new(&relative).ends_with("profiles/apw"), "{relative}");
         #[cfg(unix)]

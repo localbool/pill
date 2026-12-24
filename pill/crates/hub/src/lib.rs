@@ -1974,7 +1974,8 @@ impl Hub {
             // Password manager sync (VS-1): each source due (its pull's time
             // come, owed since its machines were away and one is back, or
             // write-backs owed) runs once: every minute, the first a minute
-            // from start.
+            // from start. First, what an earlier run's calls left on disk.
+            pill_vault_sync::providers::sweep_left_behind();
             let syncing = way.clone();
             let vault_sync = tokio::spawn(async move {
                 // What the owner is owed of the Vault password, from a hub

@@ -96,17 +96,26 @@ impl Job {
     /// told to end again at each look.
     #[cfg(feature = "async")]
     pub async fn end(&self, within: std::time::Duration) -> io::Result<bool> {
-        let until = tokio::time::Instant::now() + within;
-        loop {
-            self.terminate(1)?;
-            if self.active()? == 0 {
-                return Ok(true);
-            }
-            if tokio::time::Instant::now() >= until {
-                return Ok(false);
-            }
-            tokio::time::sleep(JOB_LOOK_EVERY).await;
+        ended(|| self.terminate(1), || self.active(), within).await
+    }
+}
+
+/// [`Job::end`], by what it calls. The first `terminate` that fails is the
+/// caller's to know: nothing was told to end. After it, all were told once,
+/// so whether any is left is for `active` alone to say.
+#[cfg(feature = "async")]
+async fn ended(terminate: impl Fn() -> io::Result<()>, active: impl Fn() -> io::Result<u32>, within: std::time::Duration) -> io::Result<bool> {
+    let until = tokio::time::Instant::now() + within;
+    terminate()?;
+    loop {
+        if active()? == 0 {
+            return Ok(true);
         }
+        if tokio::time::Instant::now() >= until {
+            return Ok(false);
+        }
+        tokio::time::sleep(JOB_LOOK_EVERY).await;
+        let _ = terminate();
     }
 }
 
@@ -199,5 +208,48 @@ fn resume(pid: u32) -> io::Result<()> {
         Ok(())
     } else {
         Err(io::Error::new(io::ErrorKind::NotFound, "the child's first thread was not found"))
+    }
+}
+
+#[cfg(all(test, feature = "async"))]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::time::Duration;
+
+    /// `terminate` refused from its `from`th call on (the first is 1).
+    fn refused_from(calls: &Cell<u32>, from: u32) -> io::Result<()> {
+        calls.set(calls.get() + 1);
+        if calls.get() >= from {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn only_the_first_refusal_to_end_a_job_is_an_error() {
+        let within = Duration::from_secs(5);
+        let (calls, looks) = (Cell::new(0), Cell::new(0));
+        let first = ended(|| refused_from(&calls, 1), || panic!("not looked at"), within).await;
+        assert_eq!(first.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(calls.get(), 1);
+
+        // Refused later, two still ending: waited for until none is left.
+        calls.set(0);
+        let two_looks_long = || {
+            looks.set(looks.get() + 1);
+            Ok(if looks.get() <= 2 { 2 } else { 0 })
+        };
+        assert!(ended(|| refused_from(&calls, 2), two_looks_long, within).await.unwrap());
+        assert_eq!((calls.get(), looks.get()), (3, 3), "told again at each look");
+    }
+
+    #[tokio::test]
+    async fn a_job_that_never_empties_is_waited_for_no_longer_than_asked() {
+        let calls = Cell::new(0);
+        let began = std::time::Instant::now();
+        assert!(!ended(|| refused_from(&calls, 2), || Ok(1), Duration::from_millis(100)).await.unwrap());
+        assert!(began.elapsed() >= Duration::from_millis(100) && calls.get() > 1, "{:?}, {} calls", began.elapsed(), calls.get());
+        assert!(ended(|| Ok(()), || Err(io::ErrorKind::Other.into()), Duration::from_secs(5)).await.is_err(), "one that cannot be looked at");
     }
 }

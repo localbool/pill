@@ -12,6 +12,8 @@ pub mod onepassword;
 mod private_home;
 pub mod proton_pass;
 
+pub use private_home::sweep_left_behind;
+
 /// Every provider's own adapter, in [`VaultProvider::ALL`]'s order, each
 /// built by its own `Default` (VS-1R): a provider that holds state (a
 /// [`crate::cli::CommandRunner`], a database handle) makes it in its own

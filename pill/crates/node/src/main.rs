@@ -609,9 +609,11 @@ async fn run(shared: Arc<node::Shared>, engine_dir: std::path::PathBuf, orphans:
         tracing::warn!(error = %err, "the Isolated VM's exec socket did not start");
     }
     pill_node::vm::report_changes(&node);
-    // A sandbox reads no past sessions of the machine it runs on, and
-    // lists no harness's models.
+    // A sandbox reads no past sessions of the machine it runs on, lists no
+    // harness's models and syncs no password manager.
     if server.is_none() {
+        // What an earlier run's password manager CLIs left on disk.
+        pill_vault_sync::providers::sweep_left_behind();
         sessions::run(&node);
         pill_node::harness_models::run(&node);
     }

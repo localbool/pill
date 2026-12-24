@@ -150,6 +150,13 @@ pub fn keep_sparse(file: &File) -> io::Result<()> {
     }
 }
 
+/// The user this process acts as (Unix): who owns what it makes.
+#[cfg(unix)]
+pub fn effective_uid() -> u32 {
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    unsafe { libc::geteuid() }
+}
+
 /// How many bytes `file` takes on disk, its holes left out.
 pub fn allocated_bytes(file: &File) -> io::Result<u64> {
     #[cfg(unix)]
@@ -260,8 +267,7 @@ mod unix {
     use std::path::Path;
 
     pub(super) fn check_meta(path: &Path, meta: &Metadata) -> io::Result<()> {
-        // SAFETY: geteuid has no preconditions and cannot fail.
-        let me = unsafe { libc::geteuid() };
+        let me = super::effective_uid();
         if meta.uid() != me {
             return Err(super::denied(path, &format!("is owned by uid {}, not {me}", meta.uid())));
         }
@@ -294,8 +300,7 @@ mod unix {
         // SAFETY: `fd` was just opened here and is owned by nothing else.
         let dir = unsafe { File::from_raw_fd(fd) };
         let meta = dir.metadata()?;
-        // SAFETY: geteuid has no preconditions and cannot fail.
-        let me = unsafe { libc::geteuid() };
+        let me = super::effective_uid();
         if meta.uid() != me {
             return Err(super::denied(path, &format!("is owned by uid {}, not {me}", meta.uid())));
         }

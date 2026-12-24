@@ -622,7 +622,7 @@ async fn a_pool_away_clears_a_stale_backoff_for_its_return() {
     let Output::VaultSourceKept { id } = added.output else { panic!() };
     let now = h.hub.way.clock.now();
     let failed = VaultSourceStatus { consecutive_failures: 2, last_error_code: Some("provider_locked".into()), last_error_at: Some(now - 60 * 60 * 1000), next_pull_at: Some(now - 1), ..Default::default() };
-    h.hub.way.record.hub("seed-status", Command::HubVaultSourceStatus(v::VaultSourceStatusSet { id: id.clone(), status: failed })).await.unwrap();
+    h.hub.way.record.hub("seed-status", Command::HubVaultSourceStatus(v::VaultSourceStatusSet { id: id.clone(), status: failed, if_locality: None })).await.unwrap();
     h.hub.way.vault_sync_tick().await;
     let status = h.workspace().await.vault_sources[0].status.clone();
     assert!(status.due_when_online && status.consecutive_failures == 0, "{status:?}");
@@ -726,6 +726,48 @@ async fn a_misplaced_source_halts_and_spends_no_try_of_what_it_owes() {
     way.note_misplaced(&before).await;
     let status = h.workspace().await.vault_sources[0].status.clone();
     assert_eq!((status.halted, status.last_error_code.as_deref(), status.next_pull_at), (true, Some(LOCALITY_MISMATCH), None), "{status:?}");
+}
+
+/// The owner's move landing between the reading a halt is judged on and its
+/// write stands: the source is not halted for where it no longer syncs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_move_landing_as_a_misplaced_source_is_halted_stands() {
+    adapters();
+    let h = Hub::start("misplaced-race").await;
+    let way = &h.hub.way;
+    let node = match h.owner("node.pair", json!({ "name": "the laptop", "public_key": format!("sha256:{}", "ad".repeat(32)) })).await.unwrap().output {
+        Output::Created { row } => row.id,
+        other => panic!("{other:?}"),
+    };
+    let added = h.owner("vault.source_add", json!({ "provider": "keeper", "label": "Keeper", "locality": "hub", "schedule": { "every": "6h" }, "credential": "ksm-0123456789" })).await.unwrap();
+    let Output::VaultSourceKept { id } = added.output else { panic!() };
+    // Past the hub's own check, as one kept from before it.
+    let away = v::VaultSourceUpdate { id: id.clone(), locality: Some(SyncLocality::MachinePool), machine_pool: Some(vec![NodeId::parse(&node).unwrap()]), ..Default::default() };
+    way.apply_now(Envelope::new("kept-before", h.member.clone(), Command::VaultSourceUpdate(away))).await.unwrap();
+
+    let halt = |kept: &VaultSource, status: &mut VaultSourceStatus| {
+        assert!(misplaced(kept.provider, kept.locality));
+        failed(status, kept, LOCALITY_MISMATCH, way.clock.now());
+        true
+    };
+    way.note_kept(&id, |kept, status| {
+        let halted = halt(kept, status);
+        let home = v::VaultSourceUpdate { id: id.clone(), locality: Some(SyncLocality::Hub), ..Default::default() };
+        let home = Envelope::new("moved-meanwhile", h.member.clone(), Command::VaultSourceUpdate(home));
+        tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(way.apply_now(home))).unwrap();
+        halted
+    })
+    .await;
+    let source = h.workspace().await.vault_sources[0].clone();
+    assert_eq!(source.locality, SyncLocality::Hub);
+    assert!(!source.status.halted && source.status.last_error_code.is_none(), "{:?}", source.status);
+
+    // With no move meanwhile, the same halt is kept.
+    let away = v::VaultSourceUpdate { id: id.clone(), locality: Some(SyncLocality::MachinePool), ..Default::default() };
+    way.apply_now(Envelope::new("moved-back", h.member.clone(), Command::VaultSourceUpdate(away))).await.unwrap();
+    way.note_kept(&id, halt).await;
+    let status = h.workspace().await.vault_sources[0].status.clone();
+    assert_eq!((status.halted, status.last_error_code.as_deref()), (true, Some(LOCALITY_MISMATCH)), "{status:?}");
 }
 
 /// VS-1R R2-4: a manual source that fails is never retried unattended.

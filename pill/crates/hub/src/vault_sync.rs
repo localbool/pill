@@ -1480,12 +1480,17 @@ impl WayIn {
         if status == kept.status {
             return;
         }
+        // A halt for where the source syncs holds only while it syncs there:
+        // the record drops it if the owner moved the source since `kept` was
+        // read, as his move is what lifts it.
+        let halts_here = status.halted && status.last_error_code.as_deref() == Some(LOCALITY_MISMATCH);
+        let if_locality = halts_here.then_some(kept.locality);
         // Each write its own id: two in one millisecond are never taken for
         // one replayed.
         static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let write = format!("vault-status:{id}:{}:{n}:{}", self.clock.now(), crate::keys::random_hex(4).unwrap_or_default());
-        if let Err(err) = self.record.hub(write, Command::HubVaultSourceStatus(v::VaultSourceStatusSet { id: id.to_owned(), status })).await {
+        if let Err(err) = self.record.hub(write, Command::HubVaultSourceStatus(v::VaultSourceStatusSet { id: id.to_owned(), status, if_locality })).await {
             eprintln!("pill-hub: source `{id}`'s status was not kept: {err:?}");
         }
     }
@@ -1501,7 +1506,8 @@ impl WayIn {
     /// Halts a source kept where its provider does not run, unless the owner
     /// has moved it since `source` was read: a tick reads every source, then
     /// runs them in turn, and an older reading never undoes that move. Judged
-    /// on the reading its status is written over, not on one before it.
+    /// on the reading its status is written over, not on one before it; a
+    /// move after that reading is the record's to see ([`Self::note_kept`]).
     async fn note_misplaced(&self, source: &VaultSource) {
         let now = self.clock.now();
         self.note_kept(&source.id, |kept, status| {

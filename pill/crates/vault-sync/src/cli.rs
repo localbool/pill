@@ -20,10 +20,11 @@
 //! - **Only what Windows can start**: there a program is found by its
 //!   `PATHEXT` names (`bw.exe`, npm's `bw.cmd`), never as the bare `bw` npm
 //!   puts beside them, a POSIX `sh` script.
-//! - **Never from the working folder**: not by `which` (absolute folders
-//!   alone), nor on Windows by the `cmd.exe` an npm `.cmd` runs under
-//!   ([`NO_CWD_SEARCH_ENV`]). Nor does a CLI start in this process's own
-//!   working folder, but in one nobody else plants a program in.
+//! - **Never from the working folder**: not by `which` (a bare name, looked
+//!   for in absolute folders alone, or an absolute path), nor on Windows by
+//!   the `cmd.exe` an npm `.cmd` runs under ([`NO_CWD_SEARCH_ENV`]). Nor does
+//!   a CLI start in this process's own working folder, but in one nobody else
+//!   plants a program in.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -438,6 +439,11 @@ impl CommandRunner for SystemCommandRunner {
             return None;
         }
         if bin.contains('/') || bin.contains(std::path::MAIN_SEPARATOR) {
+            // `tools/bw`, or `\tools\bw.exe` on whichever drive is the
+            // working folder's: found from there.
+            if !Path::new(bin).is_absolute() {
+                return None;
+            }
             return program_names(bin).into_iter().map(PathBuf::from).find(|path| runnable(path));
         }
         let from_env: Vec<PathBuf> = std::env::var_os("PATH").map(|path| std::env::split_paths(&path).collect()).unwrap_or_default();
@@ -603,10 +609,12 @@ mod tests {
     }
 
     /// `D:foo.exe` names no folder on `PATH`, and is never looked for in its
-    /// drive's working folder, where this one is.
+    /// drive's working folder, where this one is; nor is a path with no drive,
+    /// from the working folder (`tools\foo.exe`) or its drive's root
+    /// (`\tools\foo.exe`).
     #[cfg(windows)]
     #[test]
-    fn a_program_named_by_its_drive_alone_is_never_found() {
+    fn a_program_named_by_less_than_its_whole_path_is_never_found() {
         let _alone = WORKING_FOLDER.blocking_lock();
         let dir = std::env::temp_dir().join(format!("pill cli drive {}", std::process::id()));
         std::fs::create_dir_all(dir.join("tools")).unwrap();
@@ -618,12 +626,27 @@ mod tests {
         let runner = SystemCommandRunner { extra_paths: vec![dir.clone()], ..SystemCommandRunner::default() };
         let here = std::env::current_dir().unwrap();
         std::env::set_current_dir(&dir).unwrap();
-        let there = Path::new(&format!("{drive}pill-drive.exe")).is_file();
-        let found = [format!("{drive}pill-drive.exe"), format!("{drive}pill-drive"), format!(r"{drive}tools\pill-drive.exe")].map(|bin| runner.which(&bin));
+        let from_root = dir.join("tools").join("pill-drive.exe").to_str().unwrap()[2..].to_owned();
+        assert!(from_root.starts_with('\\'), "{from_root}");
+        let partial = [
+            format!("{drive}pill-drive.exe"),
+            format!(r"{drive}tools\pill-drive.exe"),
+            r"tools\pill-drive.exe".into(),
+            "tools/pill-drive.exe".into(),
+            r".\pill-drive.exe".into(),
+            from_root.replace('\\', "/"),
+            from_root,
+        ];
+        let found = partial.map(|bin| (Path::new(&bin).is_file(), runner.which(&bin), runner.which(bin.trim_end_matches(".exe")), bin));
         std::env::set_current_dir(here).unwrap();
-        assert!(there, "it is where Windows would look");
-        assert_eq!(found, [None, None, None]);
+        for (there, named, bare, bin) in found {
+            // Wine takes a leading `/` for a Unix path, not the drive's root.
+            assert!(there || bin.starts_with('/'), "{bin} is where Windows would look");
+            assert_eq!((named, bare), (None, None), "{bin}");
+        }
         assert_eq!(runner.which("pill-drive"), Some(dir.join("pill-drive.exe")), "by its name it is");
+        let whole = dir.join("tools").join("pill-drive.exe");
+        assert_eq!(runner.which(whole.to_str().unwrap()), Some(whole), "by its whole path too");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -953,6 +976,30 @@ mod tests {
         }
         let read: usize = std::fs::read_to_string(dir.join("read")).unwrap().trim().parse().unwrap();
         assert!(read < INPUT, "{read} bytes: the input was still written after the run was dropped");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A path is taken only whole: one from the working folder, where a file
+    /// is, finds nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_relative_path_never_finds_a_program() {
+        use std::os::unix::fs::PermissionsExt;
+        let _alone = WORKING_FOLDER.blocking_lock();
+        let dir = std::env::temp_dir().join(format!("pill-cli-relative-{}", std::process::id()));
+        let file = dir.join("tools/pill-relative");
+        std::fs::create_dir_all(dir.join("tools")).unwrap();
+        std::fs::write(&file, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let runner = SystemCommandRunner::default();
+        let here = std::env::current_dir().unwrap();
+        std::env::set_current_dir(&dir).unwrap();
+        let found = ["tools/pill-relative", "./tools/pill-relative", "tools/../tools/pill-relative"].map(|bin| (runnable(Path::new(bin)), runner.which(bin), bin));
+        std::env::set_current_dir(here).unwrap();
+        for (there, found, bin) in found {
+            assert!(there && found.is_none(), "{bin}: {there}, {found:?}");
+        }
+        assert_eq!(runner.which(file.to_str().unwrap()), Some(file), "by its whole path it is");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
