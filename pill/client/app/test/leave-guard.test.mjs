@@ -784,6 +784,8 @@ const SURFACES = [
 /** The browser's own Back: its button or Android's (logged as a step), or an edge swipe the browser drew itself. */
 const browserBack = (drawn) => (drawn ? moveTo(at - 1, { hasUAVisualTransition: true }) : history.back());
 
+/** The entries up to C (the Inbox): on a phone a root, written over the first entry (#62368); else one of its own. */
+const toC = (R, surface) => (surface.phone ? [R.hashOf(C)] : ["#/", R.hashOf(C)]);
 /** C, then a thread T, then the file D Expanded over unsaved edits, every leave asked by the test's guard. */
 async function fileOverThread(surface, opts = {}) {
   const R = await routeAt("#/", { phone: surface.phone, ...opts });
@@ -930,7 +932,7 @@ for (const surface of SURFACES) {
       assert.deepEqual(R.place(), D, "the file stays");
       assert.deepEqual(R.previousPlace(), T);
       assert.deepEqual(R.nextPlace(), X, "Forward still holds the screen ahead");
-      assert.deepEqual(stack.map((e) => e.url), ["#/", R.hashOf(C), R.hashOf(T), R.hashOf(D), R.hashOf(X)], "no entry written over");
+      assert.deepEqual(stack.map((e) => e.url), [...toC(R, surface), R.hashOf(T), R.hashOf(D), R.hashOf(X)], "no entry written over");
       assert.deepEqual(dirs, [], "nothing said");
       // Nothing is left armed: the next Back asks again, once.
       laterBack(surface.drawn);
@@ -969,7 +971,7 @@ for (const surface of SURFACES) {
       assert.equal(location.hash, R.hashOf(D));
       assert.deepEqual(R.place(), D, "the file stays");
       assert.deepEqual(R.previousPlace(), T);
-      assert.deepEqual(stack.map((e) => e.url), ["#/", R.hashOf(C), R.hashOf(T), R.hashOf(D)], "no entry written over");
+      assert.deepEqual(stack.map((e) => e.url), [...toC(R, surface), R.hashOf(T), R.hashOf(D)], "no entry written over");
       assert.deepEqual(dirs, [], "nothing said");
       off();
     });
@@ -1017,7 +1019,7 @@ for (const surface of SURFACES) {
         assert.equal(g.answers.length, 1);
         assert.deepEqual(R.place(), yes ? T : D, `${started}, ${yes}: never past the thread`);
         assert.equal(location.hash, R.hashOf(yes ? T : D));
-        assert.deepEqual(stack.map((e) => e.url), ["#/", R.hashOf(C), R.hashOf(T), R.hashOf(D)], "the stack is as it was");
+        assert.deepEqual(stack.map((e) => e.url), [...toC(R, surface), R.hashOf(T), R.hashOf(D)], "the stack is as it was");
         g.off();
       }
     }
@@ -1264,7 +1266,7 @@ for (const surface of SURFACES) {
     assert.deepEqual(R.place(), D);
     assert.equal(location.hash, R.hashOf(D));
     assert.deepEqual(R.previousPlace(), T);
-    assert.deepEqual(stack.map((e) => e.url), ["#/", R.hashOf(C), R.hashOf(T), R.hashOf(D)], "no entry written over");
+    assert.deepEqual(stack.map((e) => e.url), [...toC(R, surface), R.hashOf(T), R.hashOf(D)], "no entry written over");
     assert.deepEqual(dirs, []);
     off();
   });
