@@ -636,7 +636,9 @@ answers these itself:
   channels, so it answers this for each one that takes webhooks.
 - 502: the plugin answered with an error or not in time, or it has stopped by
   itself. One that stopped is started again after a short wait, a few times at
-  most, and then answers 502 until the channel is started again.
+  most, and then answers 502 until the channel is started again. If starting
+  it again fails, that is not tried again, and it answers 503 until the
+  channel is started again.
 
 Whether a stopped channel takes webhooks is told by its approved
 `public_webhook` alone. One approved for it whose `inbound` is not `webhook`

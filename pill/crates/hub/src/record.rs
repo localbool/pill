@@ -1091,7 +1091,9 @@ impl Record {
     }
 
     /// A record whose writer and readers have stopped: every read and
-    /// command fails as [`RecordError::Stopped`]. For tests.
+    /// command fails as [`RecordError::Stopped`]. For tests. It says it has
+    /// one reader: with none, [`Record::read_within_wait`] would take its
+    /// empty queue for a backed-up one and never come to the stopped reader.
     #[cfg(test)]
     pub(crate) fn stopped() -> Record {
         let (tx, _) = std_mpsc::channel::<Job>();
@@ -1114,7 +1116,7 @@ impl Record {
             read_depth: Arc::default(),
             fast_read_depth: Arc::default(),
             write_depth: Arc::default(),
-            readers: 0,
+            readers: 1,
             fast_readers: 0,
             runner_health: Arc::default(),
             opened: Arc::default(),

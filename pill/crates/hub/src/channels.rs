@@ -2687,8 +2687,12 @@ mod tests {
             read.await.unwrap().unwrap();
         }
 
-        // A record that cannot be read.
-        assert!(book_of(Record::stopped()).takes_webhooks("Nobody").await, "not known: post again");
+        // A record that cannot be read: the read itself fails, rather than
+        // being left undone as above.
+        let stopped = Record::stopped();
+        let read = stopped.read_within_wait(HOOK_READ_WAIT, |_| Ok(())).await;
+        assert!(matches!(read, Err(crate::record::RecordError::Stopped)), "the premise: {read:?}");
+        assert!(book_of(stopped).takes_webhooks("Nobody").await, "not known: post again");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

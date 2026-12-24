@@ -60,6 +60,12 @@ fn post(address: &str, path: &str, secret: &str, body: &Value) -> u16 {
     answer.split_whitespace().nth(1).and_then(|code| code.parse().ok()).unwrap_or(0)
 }
 
+/// As [`post`], posted again while the answer is 503: on a busy machine the
+/// hub may not look a channel that is not running up in time, and says so.
+fn post_until_known(address: &str, path: &str, secret: &str, body: &Value) -> u16 {
+    wait("an answer other than 503", SOON, || Some(post(address, path, secret, body)).filter(|status| *status != 503))
+}
+
 fn rows(client: &mut Client, kind: &str) -> Vec<Value> {
     client.get("rows", json!({ "kind": kind })).as_array().cloned().unwrap_or_default().into_iter().map(|row| row["row"].clone()).collect()
 }
@@ -162,7 +168,7 @@ fn a_channel_in_the_record_runs_and_what_it_receives_reaches_the_assistant_threa
     client.done("assistant.line.update", json!({ "line": "Example line", "paused": true }));
     wait("the channel, disabled", SOON, || (post(&address, path, SECRET, &message) == 404).then_some(()));
     let again = json!({ "type": "message", "from": "@me", "text": "Back on", "id": "m3" });
-    assert_eq!(post(&address, path, SECRET, &again), 404, "nothing comes in while it is disabled");
+    assert_eq!(post_until_known(&address, path, SECRET, &again), 404, "nothing comes in while it is disabled");
     assert_eq!(received(&mut client).len(), 1);
     client.done("assistant.line.update", json!({ "line": "Example line", "paused": false }));
     wait("the channel, enabled again", SOON, || (post(&address, path, SECRET, &again) == 200).then_some(()));
@@ -227,7 +233,7 @@ fn a_channel_set_to_a_place_before_stays_stopped_until_it_is_moved_back_to_the_h
     let mut client = hub.client();
     let address = hooks(&hub);
     wait("the channel, stopped", SOON, || (post(&address, path, "not-it", &message("m2")) == 404).then_some(()));
-    assert_eq!(post(&address, path, SECRET, &message("m2")), 404, "nothing comes in");
+    assert_eq!(post_until_known(&address, path, SECRET, &message("m2")), 404, "nothing comes in");
     assert_eq!(received(&mut client).len(), 1);
     assert_eq!(channel_health(&mut client).map(|row| row["state"].clone()), Some(json!("good")), "its last check says nothing of it");
 

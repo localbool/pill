@@ -155,10 +155,15 @@ async fn the_hubs_webhook_address_takes_nothing_for_a_channel_it_does_not_run() 
     let address = hub.hooks_address.expect("the webhook listener");
     assert_eq!(std::fs::read_to_string(data.join(pill_hub::HOOKS_ADDRESS_FILE)).unwrap(), address.to_string());
     assert!(hub.channels.running().is_empty(), "the record has no channels yet");
-    let mut stream = std::net::TcpStream::connect(address).unwrap();
-    stream.write_all(b"POST /hooks/imessage HTTP/1.1\r\nhost: hub\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}").unwrap();
-    let mut answer = String::new();
-    stream.read_to_string(&mut answer).unwrap();
+    // Posted again while the answer is 503: on a busy machine the hub may
+    // not look the name up in time, and says so.
+    let answer = wait("an answer other than 503", SOON, || {
+        let mut stream = std::net::TcpStream::connect(address).unwrap();
+        stream.write_all(b"POST /hooks/imessage HTTP/1.1\r\nhost: hub\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}").unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        Some(answer).filter(|answer| !answer.starts_with("HTTP/1.1 503"))
+    });
     assert!(answer.starts_with("HTTP/1.1 404"), "{answer}");
     hub.stop().await;
 }
