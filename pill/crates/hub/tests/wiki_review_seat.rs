@@ -13,7 +13,8 @@ mod common;
 use std::sync::Arc;
 
 use common::*;
-use pill_hub::tools::{TOOL_FIND, TOOL_RUN, WIKI_REVIEW_CORE, WIKI_REVIEW_DELEGATION_REFUSED, WIKI_REVIEW_HELD, WIKI_REVIEW_UNSPOKEN, WIKI_REVIEW_UNSPOKEN_REFUSED};
+use pill_hub::file_write::AGENT_WRITE_TOOLS;
+use pill_hub::tools::{SANDBOX_FILES_READ, TOOL_FIND, TOOL_RUN, WIKI_REVIEW_CORE, WIKI_REVIEW_DELEGATION_REFUSED, WIKI_REVIEW_FILES_REFUSED, WIKI_REVIEW_HELD, WIKI_REVIEW_UNSPOKEN, WIKI_REVIEW_UNSPOKEN_REFUSED};
 use pill_hub::{Config, Hub, ManualClock, ToolSurface, ToolSurfaces};
 use pill_proto::command::*;
 use pill_proto::*;
@@ -151,6 +152,40 @@ async fn a_wiki_review_is_held_to_maintaining_the_wiki_itself_on_every_surface()
                 assert_eq!(call(&w.hub, &review, &format!("speak-nested-{k}"), TOOL_RUN, nested).await.unwrap_err(), WIKI_REVIEW_UNSPOKEN_REFUSED, "{tool}, wrapped twice");
                 let found = call(&w.hub, &review, &format!("find-speak-{k}"), TOOL_FIND, json!({ "query": tool })).await.unwrap();
                 assert!(!found["matches"].as_array().unwrap().iter().any(|hit| hit["name"] == *tool), "never offered what it is refused: {found}");
+            }
+        }
+
+        // It reads the owner's files and changes none: each write is
+        // refused in a review's own words, called by its name or through
+        // `tool_run`, and never found; the reads stay its own. The Hive's
+        // own discussion is refused no write so.
+        let on_node = json!({ "node": "nod_01M97EWDP5QCEZDEZM20FGYDE9", "path": "/tmp/guide.md" });
+        for (k, tool) in AGENT_WRITE_TOOLS.iter().enumerate() {
+            assert_eq!(call(&w.hub, &review, &format!("write-{k}"), tool, on_node.clone()).await.unwrap_err(), WIKI_REVIEW_FILES_REFUSED, "{surface}: {tool}");
+            let theirs = call(&w.hub, &talk, &format!("hive-write-{k}"), tool, on_node.clone()).await.unwrap_err();
+            assert!(!theirs.contains(WIKI_REVIEW_FILES_REFUSED), "{surface}: the Hive's {tool}: {theirs}");
+            if surface == "tiered" {
+                let run = json!({ "name": tool, "args": on_node });
+                assert_eq!(call(&w.hub, &review, &format!("run-write-{k}"), TOOL_RUN, run.clone()).await.unwrap_err(), WIKI_REVIEW_FILES_REFUSED, "{tool}");
+                let nested = json!({ "name": TOOL_RUN, "args": run });
+                assert_eq!(call(&w.hub, &review, &format!("nested-write-{k}"), TOOL_RUN, nested).await.unwrap_err(), WIKI_REVIEW_FILES_REFUSED, "{tool}, wrapped twice");
+                let found = call(&w.hub, &review, &format!("find-write-{k}"), TOOL_FIND, json!({ "query": tool })).await.unwrap();
+                assert!(!found["matches"].as_array().unwrap().iter().any(|hit| AGENT_WRITE_TOOLS.iter().any(|write| hit["name"] == *write)), "never offered a write: {found}");
+            }
+        }
+        for (k, tool) in SANDBOX_FILES_READ.iter().enumerate() {
+            let mut reads = vec![call(&w.hub, &review, &format!("read-{k}"), tool, on_node.clone()).await];
+            if surface == "tiered" {
+                reads.push(call(&w.hub, &review, &format!("run-read-{k}"), TOOL_RUN, json!({ "name": tool, "args": on_node })).await);
+                if !WIKI_REVIEW_CORE.contains(tool) {
+                    let found = call(&w.hub, &review, &format!("find-read-{k}"), TOOL_FIND, json!({ "query": tool })).await.unwrap();
+                    assert_eq!(found["matches"][0]["name"], *tool, "{found}");
+                }
+            }
+            for read in reads {
+                // No such machine here: it answers for itself, never as held.
+                let Err(why) = read else { continue };
+                assert!(!why.contains(WIKI_REVIEW_FILES_REFUSED) && !why.contains("is not one of"), "{surface}: {tool}: {why}");
             }
         }
 

@@ -1263,6 +1263,46 @@ fn a_snapshot_passes_over_closed_channels_held_tasks_and_the_hubs_own_threads() 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An ask a rule answered names the rule, beside why it was withdrawn; one
+/// its thread took back says its note alone, and one still open neither.
+#[test]
+fn a_withdrawn_ask_names_the_rule_that_answers_it() {
+    let mut w = World::new();
+    let p = w.project("Engineering");
+    let me = w.member();
+    let keeper = w.discussion(&p, "The press kit");
+    let ruled = raised(&w.ok(World::agent(&keeper), question_from(&keeper, "May I print proofs?")));
+    let back = raised(&w.ok(World::agent(&keeper), question_from(&keeper, "Which paper?")));
+    w.ok(World::agent(&keeper), question_from(&keeper, "Which ink?"));
+    let rule: RuleId = made(&w.ok(
+        me,
+        Command::RuleAdd(RuleAdd {
+            id: None,
+            scope: Scope::Project { project: p.clone() },
+            role: None,
+            text: "Proofs may always be printed".into(),
+            origin: None,
+            kind: RuleKind::Way,
+            private: false,
+            answers: vec![ruled.id.clone()],
+            replaces: Vec::new(),
+        }),
+    ));
+    w.ok(World::agent(&keeper), Command::AskWithdraw(AskWithdraw { ask: back.id.clone(), note: "Found it".into(), retention_sources: Vec::new() }));
+    let kept = w.ask(&ruled.id).withdrawn.expect("the rule answers it");
+    assert_eq!(kept.rule.as_ref(), Some(&rule), "the premise: {kept:?}");
+
+    let review = by_hand(&mut w, &p);
+    let told = snapshot(&w, &review);
+    let withdrawn = |title: &str| -> serde_json::Value {
+        let row: serde_json::Value = serde_json::from_str(told.lines().find(|line| line.contains(title)).unwrap_or_else(|| panic!("{title}: {told}")).trim()).unwrap();
+        row["withdrawn"].clone()
+    };
+    assert_eq!(withdrawn("May I print proofs?"), serde_json::json!({ "note": kept.note, "rule": rule }), "{told}");
+    assert_eq!(withdrawn("Which paper?"), serde_json::json!({ "note": "Found it" }), "{told}");
+    assert_eq!(withdrawn("Which ink?"), serde_json::Value::Null, "{told}");
+}
+
 /// WB-4A: an open ask on a page the Inbox line names is said there alone; a
 /// worker's plain question and its answer are given whole.
 #[test]

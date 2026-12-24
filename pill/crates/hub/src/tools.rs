@@ -3321,14 +3321,49 @@ pub const WIKI_REVIEW_CORE: &[&str] = &[
     "ask_raise",
 ];
 
-/// What a Hive Review of the wiki under the tiered surface neither finds nor
-/// runs through [`TOOL_RUN`]: what speaks to someone outside on a channel. It
-/// is listed none of them, and a call of one should never read as
-/// [`TOOL_RUN`]'s: what it must tell the owner is its report, or an ask.
+/// What speaks to someone outside on a channel, which a Hive Review of the
+/// wiki under the tiered surface neither finds nor runs through [`TOOL_RUN`]
+/// ([`WIKI_REVIEW_UNREACHED`]). It is listed none of them, and a call of one
+/// should never read as [`TOOL_RUN`]'s: what it must tell the owner is its
+/// report, or an ask.
 pub const WIKI_REVIEW_UNSPOKEN: &[&str] = &[CHANNEL_SEND, CHANNEL_REACT, CHANNEL_EDIT, CHANNEL_UNSEND, CHANNEL_LOCATION_REQUEST];
 
 /// Why [`TOOL_RUN`] refuses a wiki review a tool of [`WIKI_REVIEW_UNSPOKEN`].
 pub const WIKI_REVIEW_UNSPOKEN_REFUSED: &str = "a wiki review runs no channel tool through `tool_run`: say it in your report, or ask the owner with `ask_raise`";
+
+/// All a Hive Review of the wiki under the tiered surface neither finds nor
+/// runs through [`TOOL_RUN`] ([`Listing::unreached`]): what speaks on a
+/// channel ([`WIKI_REVIEW_UNSPOKEN`]), and the writes of the owner's files
+/// (`file_write::AGENT_WRITE_TOOLS`), which it checks against the wiki and
+/// never changes. A write is refused called by its own name too, on either
+/// surface ([`Tools::dispatch`]).
+pub const WIKI_REVIEW_UNREACHED: &[&str] = &[
+    CHANNEL_SEND,
+    CHANNEL_REACT,
+    CHANNEL_EDIT,
+    CHANNEL_UNSEND,
+    CHANNEL_LOCATION_REQUEST,
+    crate::file_write::WRITE_TOOL,
+    crate::file_write::EDIT_TOOL,
+    crate::file_write::MOVE_TOOL,
+    crate::file_write::DELETE_TOOL,
+    crate::file_write::MKDIR_TOOL,
+];
+
+/// Why a wiki review is refused a write of the owner's files, however it
+/// calls it.
+pub const WIKI_REVIEW_FILES_REFUSED: &str =
+    "a wiki review only reads files on the owner's machines: it never writes, edits, moves, deletes or makes them. Keep the wiki true to them with the wiki tools, and say in your report what a file needs changed";
+
+/// Why [`TOOL_RUN`] refuses a wiki review a tool of
+/// [`WIKI_REVIEW_UNREACHED`].
+fn wiki_review_unreached_refused(tool: &str) -> &'static str {
+    if crate::file_write::is_agent_write_tool(tool) {
+        WIKI_REVIEW_FILES_REFUSED
+    } else {
+        WIKI_REVIEW_UNSPOKEN_REFUSED
+    }
+}
 
 /// The fields a Hive Review of the wiki is not shown on the tools it is
 /// listed ([`Listing::hides`]): all optional, and none of its work. It keeps
@@ -3550,17 +3585,17 @@ pub struct Listing {
     /// ([`WIKI_REVIEW_OMITTED`]).
     pub omitted: &'static [(&'static str, &'static [&'static str])],
     /// Neither listed, found nor run through [`TOOL_RUN`]
-    /// ([`WIKI_REVIEW_UNSPOKEN`]).
+    /// ([`WIKI_REVIEW_UNREACHED`]).
     pub unreached: &'static [&'static str],
 }
 
 impl Listing {
     /// A Hive Review of the wiki's: [`WIKI_REVIEW_CORE`], and in a cloud
     /// sandbox (`in_sandbox`) the reads of the owner's files
-    /// ([`SANDBOX_FILES_READ`]), never their writes, nor a preview: it
-    /// changes no file and serves nothing.
+    /// ([`SANDBOX_FILES_READ`]), never a preview: it serves nothing. Their
+    /// writes it never reaches at all ([`WIKI_REVIEW_UNREACHED`]).
     pub fn wiki_review(in_sandbox: bool) -> Listing {
-        Listing { core: Some(WIKI_REVIEW_CORE), promoted: if in_sandbox { SANDBOX_FILES_READ.to_vec() } else { Vec::new() }, omitted: WIKI_REVIEW_OMITTED, unreached: WIKI_REVIEW_UNSPOKEN }
+        Listing { core: Some(WIKI_REVIEW_CORE), promoted: if in_sandbox { SANDBOX_FILES_READ.to_vec() } else { Vec::new() }, omitted: WIKI_REVIEW_OMITTED, unreached: WIKI_REVIEW_UNREACHED }
     }
 
     /// Whether a tool the thread is held is listed to it.
@@ -7235,9 +7270,9 @@ impl Tools {
                     return (String::new(), Some(format!("`{WAIT_ON_BACKGROUND}` is this machine's own tool, never run through `tool_run`: call it by its own name where it is listed")));
                 }
                 // A Hive Review of the wiki never wraps a channel's outward
-                // tools in `tool_run`.
+                // tools, or a write of the owner's files, in `tool_run`.
                 Via::ToolRun if listing.unreached.contains(&frame.tool.as_str()) => {
-                    return (String::new(), Some(WIKI_REVIEW_UNSPOKEN_REFUSED.to_owned()));
+                    return (String::new(), Some(wiki_review_unreached_refused(&frame.tool).to_owned()));
                 }
                 // Every thread is listed the flat-only tools it may call but
                 // a Hive Review of the wiki, listed its own core alone:
@@ -7330,9 +7365,12 @@ impl Tools {
             return (String::new(), Some(why.to_owned()), ArgsWrong::None);
         }
         // A Hive Review of the wiki carries out its changes itself, however
-        // it calls: it never hands them on as outcomes, items or threads.
-        if WIKI_REVIEW_HELD.contains(&frame.tool.as_str()) && self.thread_flags(&frame.thread).await.wiki_review {
-            return (String::new(), Some(WIKI_REVIEW_DELEGATION_REFUSED.to_owned()), ArgsWrong::None);
+        // it calls: it never hands them on as outcomes, items or threads,
+        // nor changes a file on the owner's machines.
+        let writes_files = crate::file_write::is_agent_write_tool(&frame.tool);
+        if (writes_files || WIKI_REVIEW_HELD.contains(&frame.tool.as_str())) && self.thread_flags(&frame.thread).await.wiki_review {
+            let why = if writes_files { WIKI_REVIEW_FILES_REFUSED } else { WIKI_REVIEW_DELEGATION_REFUSED };
+            return (String::new(), Some(why.to_owned()), ArgsWrong::None);
         }
         // A thread that only reads writes no deliverable, however it calls
         // (by name, or through `tool_run`): held from its list, and refused
@@ -9987,7 +10025,9 @@ mod tests {
         assert_eq!(SANDBOX_FILES_LISTED.iter().copied().filter(|name| !crate::file_write::is_agent_write_tool(name)).collect::<Vec<_>>(), SANDBOX_FILES_READ);
         let names = |list: &[ToolSpec]| -> Vec<String> { list.iter().map(|tool| tool.name.clone()).collect() };
         let tiered = crate::config::ToolSurface::Tiered;
-        let held = held_to_wiki_review(held_to(every(), &hive));
+        // The record's commands and reads, and the hub's own tools, where the
+        // writes of the owner's files are.
+        let held = held_to_wiki_review(held_to(every().into_iter().chain(hub_tools(None)).collect(), &hive));
         for in_sandbox in [false, true] {
             let listing = Listing::wiki_review(in_sandbox);
             let mut wanted: Vec<&str> = WIKI_REVIEW_CORE.to_vec();
@@ -9998,20 +10038,28 @@ mod tests {
             assert_eq!(review[2..], wanted, "in a sandbox: {in_sandbox}");
             assert!(!review.iter().any(|name| crate::file_write::is_agent_write_tool(name)), "in a sandbox: {in_sandbox}: {review:?}");
             // Whole on the full surface; on the tiered nothing held is lost
-            // but what speaks on a channel.
+            // but what speaks on a channel or writes the owner's files.
             assert_eq!(names(&listed_for_as(held.clone(), &hive, crate::config::ToolSurface::Full, &listing)), names(&held));
             let (listed_now, unlisted) = split_as(held.clone(), &hive, &listing);
-            let unspoken = held.iter().filter(|tool| WIKI_REVIEW_UNSPOKEN.contains(&tool.name.as_str())).count();
-            assert_eq!((unspoken, listed_now.len() + unlisted.len()), (WIKI_REVIEW_UNSPOKEN.len(), held.len() - unspoken));
+            let unreached = held.iter().filter(|tool| WIKI_REVIEW_UNREACHED.contains(&tool.name.as_str())).count();
+            assert_eq!((unreached, listed_now.len() + unlisted.len()), (WIKI_REVIEW_UNREACHED.len(), held.len() - unreached));
             for name in ["job_start", "item_claim", "board_post", "thread_send", "thread_answer_peer", "wiki_check_watch_paths"] {
                 assert!(unlisted.iter().any(|tool| tool.name == name), "{name} is found");
                 let found = find(&unlisted, &listed_now, name, None);
                 assert_eq!(found["matches"][0]["name"], json!(name), "{found}");
             }
-            for name in WIKI_REVIEW_HELD.iter().chain(WIKI_REVIEW_UNSPOKEN) {
+            for name in WIKI_REVIEW_HELD.iter().chain(WIKI_REVIEW_UNREACHED) {
                 assert!(!listed_now.iter().chain(&unlisted).any(|tool| tool.name == *name), "{name} is neither listed nor found");
             }
         }
+        // What it never reaches is the channels' words and every write of the
+        // owner's files, each refused in its own words; their reads it keeps.
+        assert_eq!(WIKI_REVIEW_UNREACHED, [WIKI_REVIEW_UNSPOKEN, &crate::file_write::AGENT_WRITE_TOOLS].concat());
+        for name in WIKI_REVIEW_UNREACHED {
+            let why = if WIKI_REVIEW_UNSPOKEN.contains(name) { WIKI_REVIEW_UNSPOKEN_REFUSED } else { WIKI_REVIEW_FILES_REFUSED };
+            assert_eq!(wiki_review_unreached_refused(name), why, "{name}");
+        }
+        assert!(!SANDBOX_FILES_READ.iter().any(|name| WIKI_REVIEW_UNREACHED.contains(name)));
         // Every flat-only tool is one or the other: listed, run through
         // `tool_run` as `job_start` is, or never spoken with.
         for tool in held.iter().filter(|tool| flat_only(&tool.name)) {

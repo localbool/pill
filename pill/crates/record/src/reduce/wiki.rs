@@ -2795,7 +2795,7 @@ fn rows_told<T: ctx::Stored>(ctx: &Ctx, project: &ProjectId, cond: &str, mut tel
 }
 
 /// An ask in full: its question, the choices it gave, what was answered and
-/// by whom.
+/// by whom, or why it was withdrawn and the rule that answers it.
 /// Only one made of plain questions, whose every word fits here; any other (a
 /// draft, a setting's change, a payment, a sign-in, a private answer, blocks,
 /// figures or files) is its tool's to show.
@@ -2842,8 +2842,11 @@ fn ask_told(ask: &Ask) -> R<Told> {
     }
     told["on"] = json!(day(ask.parts.iter().filter_map(|part| part.answer.as_ref().map(|answer| answer.at)).max().unwrap_or(ask.raised.at)));
     told["parts"] = json!(parts);
-    if let Some(note) = ask.withdrawn.as_ref().map(|w| w.note.trim()).filter(|note| !note.is_empty()) {
-        told["withdrawn"] = json!(note);
+    if let Some(withdrawn) = &ask.withdrawn {
+        let why = facts(withdrawn, &["note", "rule"])?;
+        if why.as_object().is_some_and(|why| !why.is_empty()) {
+            told["withdrawn"] = why;
+        }
     }
     Ok(Told::Whole(told))
 }

@@ -232,11 +232,12 @@ impl Exposed {
     /// listed its own core (`tools::WIKI_REVIEW_CORE`) in place of its
     /// tier's, with what a workspace routine's run is listed kept, and
     /// reaching nothing that speaks on a channel
-    /// (`tools::WIKI_REVIEW_UNSPOKEN`).
+    /// (`tools::WIKI_REVIEW_UNSPOKEN`). On either it is refused the writes
+    /// of the owner's files, so it reaches none.
     /// `tool_find` and `tool_run` stay listed only while something is left
     /// to find.
     pub(crate) fn held_to_wiki_review(mut self) -> Exposed {
-        for name in crate::tools::WIKI_REVIEW_HELD {
+        for name in crate::tools::WIKI_REVIEW_HELD.iter().chain(&crate::file_write::AGENT_WRITE_TOOLS) {
             self.remove(name);
         }
         if self.listed.contains(crate::tools::TOOL_FIND) {
@@ -2409,7 +2410,8 @@ pub(crate) mod tests {
         }
         assert_eq!(tiered.listed.len(), crate::tools::WIKI_REVIEW_CORE.len() + META_TOOLS.len(), "{:?}", tiered.listed);
         assert!(!tiered.offers("job_start") && tiered.reaches("job_start") && tiered.reaches("board_post"));
-        assert!(crate::tools::WIKI_REVIEW_UNSPOKEN.iter().all(|name| catalog().contains(*name) && !tiered.reaches(name)));
+        assert!(crate::tools::WIKI_REVIEW_UNREACHED.iter().all(|name| catalog().contains(*name) && !tiered.reaches(name)));
+        assert!(crate::file_write::AGENT_WRITE_TOOLS.iter().all(|name| !tools.reaches(name)), "nor on the full surface");
         assert_eq!(project_brief_text(&[], &playbooks, Seat::WikiReview, &tiered), brief, "told the same on either surface");
         // Every other seat as before.
         let hive = Exposed::held(catalog(), &AssistantCaller::Hive);
