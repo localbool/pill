@@ -52,12 +52,14 @@ async function bundle() {
   return chunks[0].code;
 }
 
-// C, a thread T, the file D, then a thread X ahead of it: the file shown. `log` holds the order things happened in.
+// C, a thread T, the file D, then a thread X ahead of it: the file shown. C is a pushed screen, not a root: a phone's root
+// would be written over the first entry (#62368), and three Backs from the file would leave the page. `log` holds the
+// order things happened in.
 const HOST_JS = `
 import * as R from "/route.js";
 const P = (project, screen) => ({ project, screen });
 const at = {
-  C: P(null, { kind: "needs" }),
+  C: P("prj_1", { kind: "outcome", id: "out_c" }),
   T: P("prj_1", { kind: "thread", id: "thr_t" }),
   D: P("prj_1", { kind: "deliverable", id: "del_d" }),
   X: P("prj_1", { kind: "thread", id: "thr_x" }),

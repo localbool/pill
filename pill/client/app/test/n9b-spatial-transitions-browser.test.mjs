@@ -929,7 +929,7 @@ test("phone: Back moves on its first frame though the history lands a second lat
     await sleep(300);
     const seen = await app.run(SEEN);
     assert.equal(seen.anims.filter((a) => /u-tx-ghost/.test(a.on)).length, 1, `its landing slides nothing again: ${J(seen.anims)}`);
-    assert.ok(await app.run(`__pillRoute.canGoForwardHistory() && __pillRoute.previousPlace()?.project === null && !!document.querySelector('.app.r27.phn.side')`));
+    assert.ok(await app.run(`__pillRoute.canGoForwardHistory() && __pillRoute.previousPlace() === null && !!document.querySelector('.app.r27.phn.side')`));
   } finally {
     await app.close();
   }
