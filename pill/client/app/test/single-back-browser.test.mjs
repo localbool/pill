@@ -2,8 +2,8 @@
 // and an iPad the sidebar header's Back (`.sh-back`) or the pane's own, never both and never neither with a screen behind;
 // New discussion with none of its own, the sidebar folded or not; an ask whose nav row is empty and gone keeps clear of a
 // toast that stays, and its offline bar in the page's flow. A pop-out window has no sidebar, so its screens show their own
-// once gone on from the one it was opened on. On a phone the list's head has no Back left of the lockup, and
-// every screen's own header keeps its Back. (The Assistant's focus after an approve is assistant.test.mjs's.)
+// once gone on from the one it was opened on. On a phone the list's head has no Back left of the lockup, a pushed screen's
+// own header keeps its Back, and a root (the Inbox, Settings) has none (#62368). (The Assistant's focus after an approve is assistant.test.mjs's.)
 // With SINGLE_BACK_SHOTS=<folder> it keeps a picture of each pop-out, Dark and Light.
 
 import { test } from "node:test";
@@ -234,7 +234,7 @@ for (const [name, width, height, finger] of [["desktop", 1440, 900, false], ["iP
   });
 }
 
-test("a phone, 390x844: no Back left of the lockup on any list with screens behind it; every screen's own header keeps its Back", { timeout: 300_000 }, async (t) => {
+test("a phone, 390x844: no Back left of the lockup on any list, whatever was opened before it; a pushed screen's own header keeps its Back, a root has none", { timeout: 300_000 }, async (t) => {
   const app = await openApp({ width: 390, height: 844, signal: t.signal });
   try {
     const project = app.world.projects[0];
@@ -245,20 +245,20 @@ test("a phone, 390x844: no Back left of the lockup on any list with screens behi
       await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?single=${++loads}&mode=${mode}#/` });
       await app.until(`typeof __pill !== 'undefined' && !!document.querySelector('.app.r27.phn > .col')`, 40_000);
       const threadUp = `!!document.querySelector('.app.r27.phn:not(.side) > .th')`;
-      for (const [what, at, screen, ready] of [
-        ["a thread", project, { kind: "thread", id: thread.id }, threadUp],
-        ["New discussion", project, { kind: "new" }, `!!document.querySelector('.th.fresh #nt-t')`],
-        ["Inbox", null, { kind: "needs" }, `!!document.querySelector('.main.mbi .u-bar')`],
-        ["an ask", null, { kind: "needs", ask: ask.id }, ASK_UP],
-        ["Settings", null, { kind: "settings-page" }, `!!document.querySelector('.us-root .u-bar')`],
+      for (const [what, at, screen, ready, pane] of [
+        ["a thread", project, { kind: "thread", id: thread.id }, threadUp, 1],
+        ["New discussion", project, { kind: "new" }, `!!document.querySelector('.th.fresh #nt-t')`, 1],
+        ["Inbox", null, { kind: "needs" }, `!!document.querySelector('.main.mbi .u-bar')`, 0],
+        ["an ask", null, { kind: "needs", ask: ask.id }, ASK_UP, 1],
+        ["Settings", null, { kind: "settings-page" }, `!!document.querySelector('.us-root .u-bar')`, 0],
       ]) {
         await go(app, at, screen, ready);
-        assert.deepEqual(await app.run(BACKS), { side: 0, pane: 1 }, `${mode}: ${what} keeps its Back`);
-        // The list, with that screen behind it.
+        assert.deepEqual(await app.run(BACKS), { side: 0, pane }, `${mode}: ${what} ${pane ? "keeps its Back" : "is a root: no Back"}`);
+        // The list opened from it: a root, nothing behind it.
         for (const list of [project, null]) {
           await go(app, list, { kind: "none" }, `!!document.querySelector('.app.r27.phn.side > .sh > .wmk')`);
           const head = await app.run(`(() => { const sh = document.querySelector('.app.r27 > .sh'); const kids = [...sh.children].filter((c) => c.getClientRects().length > 0); return { can: __pillRoute.canGoBackHistory(), back: document.querySelectorAll('.sh-back').length, first: kids[0]?.className ?? null, left: Math.round(sh.querySelector('.wmk').getBoundingClientRect().left) }; })()`);
-          assert.deepEqual([head.can, head.back, head.first], [true, 0, "wmk"], `${mode}: the list after ${what}: ${J(head)}`);
+          assert.deepEqual([head.can, head.back, head.first], [false, 0, "wmk"], `${mode}: the list after ${what}: ${J(head)}`);
         }
       }
     }

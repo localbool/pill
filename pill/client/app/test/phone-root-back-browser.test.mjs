@@ -21,9 +21,11 @@ const rows = (hub, kind) => JSON.parse(execFileSync(HUB, ["get", "rows", J({ kin
 const P = (project, screen) => ({ project, screen });
 
 /** The demo in a window under a finger (or a mouse), loaded at `hash`, with what the tests press and read. */
-async function opened({ width = 390, height = 844, finger = true, hash = "#/" } = {}) {
+async function opened(t, { width = 390, height = 844, finger = true, hash = "#/", features = null } = {}) {
   const { openApp } = await import("./browser.mjs");
-  const app = await openApp({ width, height, hover: !finger });
+  const { withHubEnv } = await import("./integrations-live-node.mjs");
+  const start = () => openApp({ width, height, hover: !finger, signal: t.signal });
+  const app = await (features ? withHubEnv({ PILL_HUB_FEATURES: features }, start) : start());
   if (finger) {
     await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
     await app.send("Emulation.setEmulatedMedia", { features: [["hover", "none"], ["pointer", "coarse"], ["any-hover", "none"], ["any-pointer", "coarse"]].map(([name, value]) => ({ name, value })) });
@@ -81,8 +83,8 @@ const roots = (project) => ({
 });
 
 describe("a phone's roots", { concurrency: 3 }, () => {
-  test("each root, opened from two threads deep: no Back, an edge swipe stays, nothing of the app behind it in the browser", { skip }, async () => {
-    const { app, project, A, X, go, swipe, backs, index, at, hashOf } = await opened();
+  test("each root, opened from two threads deep: no Back, an edge swipe stays, nothing of the app behind it in the browser", { skip }, async (t) => {
+    const { app, project, A, X, go, swipe, backs, index, at, hashOf } = await opened(t);
     try {
       const first = await index();
       for (const [name, root] of Object.entries(roots(project))) {
@@ -103,8 +105,8 @@ describe("a phone's roots", { concurrency: 3 }, () => {
     }
   });
 
-  test("the dock and More, pressed: every switch writes over the one entry; every root's title stands on the 16px edge", { skip }, async () => {
-    const { app, index, wait } = await opened();
+  test("the dock and More, pressed: every switch writes over the one entry; every root's title stands on the 16px edge", { skip }, async (t) => {
+    const { app, index, wait } = await opened(t);
     try {
       const first = await index();
       const title = `(() => { const h = [...document.querySelectorAll('.app.r27 > .main h1')].find((e) => e.checkVisibility()); const r = document.createRange(); r.selectNodeContents(h); const b = r.getBoundingClientRect(); return { text: h.textContent.trim(), left: Math.round(b.left), mid: Math.round((b.top + b.bottom) / 2), size: getComputedStyle(h).fontSize }; })()`;
@@ -136,8 +138,8 @@ describe("a phone's roots", { concurrency: 3 }, () => {
     }
   });
 
-  test("Inbox, an ask, its thread: Back, Back, and stop; Home, a thread found elsewhere: Back, and stop", { skip }, async () => {
-    const { app, A, X, go, swipe, backs, wait, at } = await opened();
+  test("Inbox, an ask, its thread: Back, Back, and stop; Home, a thread found elsewhere: Back, and stop", { skip }, async (t) => {
+    const { app, A, X, go, swipe, backs, wait, at } = await opened(t);
     try {
       const ask = rows(app.hub, "ask").find((a) => a.state === "open" || a.state === "waiting") ?? rows(app.hub, "ask")[0];
       assert.ok(ask, "an ask in the demo");
@@ -174,8 +176,8 @@ describe("a phone's roots", { concurrency: 3 }, () => {
     }
   });
 
-  test("a project's own screens are pushed from its list, each with a Back; opened cold, Back climbs to the list and stops", { skip }, async () => {
-    const { app, project, A, load, go, backs, wait, hashOf, at } = await opened();
+  test("a project's own screens are pushed from its list, each with a Back; opened cold, Back climbs to the list and stops", { skip }, async (t) => {
+    const { app, project, A, load, go, backs, wait, hashOf, at } = await opened(t);
     try {
       const list = await hashOf(P(project, { kind: "none" }));
       for (const kind of ["overview", "runs", "wiki", "views", "roles"]) {
@@ -195,8 +197,35 @@ describe("a phone's roots", { concurrency: 3 }, () => {
     }
   });
 
-  test("a file link to a machine Files does not list: back on the thread it was pressed in, said why; opened cold, a machine it has", { skip }, async () => {
-    const { app, project, A, go, load, backs, wait, hashOf, at, index } = await opened();
+  test("the Terminal, opened from More with no dock under it: its Back goes to the root it was opened from, and an edge swipe too; cold, to Home", { skip }, async (t) => {
+    const { app, go, load, wait, backs, swipe } = await opened(t, { features: "terminal" });
+    try {
+      const TERM = P(null, { kind: "terminal" });
+      const up = `!!document.querySelector('.tm-host .u-bar-back')?.checkVisibility()`;
+      const press = () => app.run(`(document.querySelector('.tm-host .u-bar-back').click(), true)`);
+      for (const how of ["its Back", "a swipe"]) {
+        await go(P(null, { kind: "usage" }));
+        await go(TERM);
+        await app.until(up, 15_000);
+        assert.equal(await app.run(`!!document.querySelector('.u-dock')?.checkVisibility()`), false, "no dock");
+        await sleep(400);
+        await (how === "a swipe" ? swipe() : press());
+        await wait("#/usage", how);
+        await sleep(400);
+        assert.deepEqual([await backs(), await app.run(`__pill.nav.back()`)], [[], false], "then the root");
+      }
+      await load("#/terminal");
+      await app.until(up, 15_000);
+      await press();
+      await wait("#/", "opened cold, its Back");
+      assert.equal(await app.run(`!!document.querySelector('.u-dock')?.checkVisibility()`), true, "Home, with its dock");
+    } finally {
+      await app.close();
+    }
+  });
+
+  test("a file link to a machine Files does not list: back on the thread it was pressed in, said why; opened cold, a machine it has", { skip }, async (t) => {
+    const { app, project, A, go, load, backs, wait, hashOf, at, index } = await opened(t);
     try {
       const FILE = P(null, { kind: "files", node: "nod_01MAKGONE00000000000000000", path: "/srv/work/notes.md" });
       const DEEPER = P(null, { kind: "files", node: FILE.screen.node, path: "/srv/work/old/plan.md" });
@@ -227,8 +256,8 @@ describe("a phone's roots", { concurrency: 3 }, () => {
   });
 
   for (const [name, width, height, finger] of [["an iPad", 834, 1194, true], ["a desktop", 1440, 900, false]]) {
-    test(`${name}: the sidebar's Back takes every screen in turn, roots too, and Forward goes on again`, { skip }, async () => {
-      const { app, project, A, go, index, wait, hashOf } = await opened({ width, height, finger });
+    test(`${name}: the sidebar's Back takes every screen in turn, roots too, and Forward goes on again`, { skip }, async (t) => {
+      const { app, project, A, go, index, wait, hashOf } = await opened(t, { width, height, finger });
       try {
         const walk = [P(project, { kind: "none" }), A, P(null, { kind: "needs" }), P(null, { kind: "usage" }), P(project, { kind: "wiki" }), P(null, { kind: "views" })];
         const first = await index();

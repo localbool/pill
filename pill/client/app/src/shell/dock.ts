@@ -104,6 +104,13 @@ export function isRoot(p: Place): boolean {
   return s.kind === "usage";
 }
 
+/**
+ * A root with the dock under it: the way on from there is the dock, so on a phone Back stops at it and nothing is kept
+ * behind it (`route.ts`). The Terminal, whose keys take the dock's place, is a root with a Back of its own, to the screen
+ * it was opened from.
+ */
+export const docked = (p: Place): boolean => isRoot(p) && dockShown(p);
+
 /** Where Home in the dock goes: from inside a project to the project's list; from a root, Home itself. */
 export function homeOf(p: Place): Place {
   if (p.project && !(p.screen.kind === "none")) return { project: p.project, screen: { kind: "none" } };

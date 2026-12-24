@@ -85,9 +85,9 @@ async function opened(hash, { wide = false } = {}) {
   stack = [{ state: null, url: hash }];
   at = 0;
   globalThis.location.hash = hash;
-  const [R, D] = await loadMany(["route", "shell/dock"], STUBS);
+  const [R, D, T] = await loadMany(["route", "shell/dock", "terminal/offered"], STUBS);
   writes.length = 0;
-  return { R, D };
+  return { R, D, T };
 }
 /** The window made a phone's or a desktop's, as one narrowed beside another app. */
 const resized = (phone) => {
@@ -514,6 +514,35 @@ test("the roots draw no Back on a phone, and the sidebar's stays a desktop's and
   const views = source("views/ViewsIndex.tsx");
   assert.match(views, /back=\{phone\(\) && !props\.project \? undefined : \(\) => back\(\)\}/, "Home's Views none, a project's its own");
   assert.match(views, /deskBack=\{listBack\(\)\}/);
+});
+
+test("the Terminal, whose keys take the dock's place, keeps its Back and what is behind it: never a screen with no way out", async () => {
+  const TERM = P(null, { kind: "terminal" });
+  const SHELL = P(null, { kind: "terminal", node: "nod_1", session: "tty_1" });
+  const { R, D, T } = await opened("#/");
+  T.terminalOfferedBy(() => true);
+  assert.deepEqual([D.isRoot(TERM), D.docked(TERM), D.docked(SHELL)], [true, false, false]);
+  for (const root of Object.values(ROOTS)) assert.equal(D.docked(root), true, R.hashOf(root));
+  // From More over Usage: a session named in place as it opens, then its Back.
+  const USAGE = P(null, { kind: "usage" });
+  go(R, USAGE, TERM);
+  R.replacePlace(SHELL);
+  flush();
+  assert.deepEqual(urls(), [USAGE, SHELL].map(R.hashOf));
+  assert.deepEqual([R.canGoBack(), R.backTarget()], [true, USAGE]);
+  assert.equal(R.goBack(HOME), true, "its bar's Back");
+  flush();
+  assert.deepEqual([R.place(), R.canGoBack()], [USAGE, false], "and stop at the root it was opened from");
+  // Opened cold, its bar's Back goes to Home.
+  const cold = await opened(R.hashOf(SHELL));
+  cold.T.terminalOfferedBy(() => true);
+  assert.equal(cold.R.goBack(HOME), true);
+  flush();
+  assert.deepEqual([cold.R.place(), cold.R.canGoBack()], [HOME, false]);
+  // Where the hub offers none, Home is drawn at its address, with the dock: a root as Home is.
+  const none = await opened("#/");
+  go(none.R, TA, TERM);
+  assert.deepEqual([none.D.docked(TERM), none.R.canGoBack(), urls()], [true, false, [none.R.hashOf(TERM)]]);
 });
 
 test("a pop with no pane to slide away (the phone's list) plays nothing", () => {

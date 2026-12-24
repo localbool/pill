@@ -6,7 +6,7 @@ import { createSignal } from "solid-js";
 import { the, warm } from "./sync";
 import { onboardingFromParts, onboardingPath } from "./onboarding/state";
 import type { OnboardingStep } from "./onboarding/data";
-import { isRoot } from "./shell/dock";
+import { docked, isRoot } from "./shell/dock";
 import { isMobileViewport } from "./thread/deskState";
 import { parentOf as folderOf } from "./files/explorer";
 import { holdReload } from "./shell/unsaved";
@@ -700,13 +700,13 @@ export function canGoForwardHistory(): boolean {
   return entryAt(cursor + 1) !== undefined;
 }
 /**
- * Whether the screen shown is a root of the phone (`isRoot`: Home, a project's list, the Inbox, what More opens): no Back
+ * Whether the screen shown is a root of the phone (`docked`: Home, a project's list, the Inbox, what More opens): no Back
  * leaves it, whatever the stack holds (one built on a desktop's window since narrowed), nor while a step to it is still
  * landing. Read from the address last put up (`shown`): a place set a moment ago may not be read back yet.
  */
 function atPhoneRoot(): boolean {
   place();
-  return phone() && isRoot(parse(shown));
+  return phone() && docked(parse(shown));
 }
 /**
  * Back to the screen this one was opened from (the browser's own Back), or, with none behind it in this session (an
@@ -744,7 +744,7 @@ export function closeTo(target: Place, owns: (p: Place) => boolean): void {
  * Whether a close steps back over a flow of `k` entries onto its first, `target` written over it (`closeOverFlow`). Never
  * to a phone's root, which goes back to the stack's first (`toRoot`).
  */
-const overFlow = (k: number, next: Place): boolean => k >= 2 && !(phone() && isRoot(next)) && entryAt(cursor - k) !== write(next);
+const overFlow = (k: number, next: Place): boolean => k >= 2 && !(phone() && docked(next)) && entryAt(cursor - k) !== write(next);
 /**
  * `closeTo` over a flow, once the screen shown may be left: back to the flow's first entry in one step and `target`
  * written over it, so none of the flow stays behind to reopen. The place goes straight to `target` (the screens stepped
@@ -1800,7 +1800,7 @@ function leaving(next: Place, moved: boolean, from = cursor, onto: number | null
  * place (the next ask, another Assistant tab) or a choice that only narrows what one screen shows (a range). A
  * `replace` onto the very screen behind (a close back to where it was opened from) steps back to it instead, so the
  * stack never holds the same screen twice in a row. A screen's own Back goes through `goBack`, never `go` to its parent.
- * On a phone a root (`isRoot`: what the dock, the rail and More open) starts the stack again: the screens opened from it
+ * On a phone a root (`docked`: what the dock, the rail and More open) starts the stack again: the screens opened from it
  * go back to it, and there Back stops (`toRoot`).
  */
 export type GoOpts = {
@@ -1863,7 +1863,7 @@ function goNow(to: Place, opts?: GoOpts, behind = 1): void {
   const from = write(parse(location.hash));
   const at = write(next);
   // A root of the phone has nothing behind it: opened from anywhere, it is all the stack holds (`toRoot`).
-  const root = phone() && isRoot(next);
+  const root = phone() && docked(next);
   // A replace onto the screen `behind` entries back (the one behind, or past a flow `closeTo` closes) steps back to it.
   const onto = at !== from && !!opts?.replace && cursor - behind >= base && entryAt(cursor - behind) === at && (!root || cursor - behind === base);
   leaving(next, at !== from, cursor, onto ? cursor - behind : null);
@@ -1930,7 +1930,7 @@ export function replacePlace(to: Place): void {
     stepping.then = at;
     return void told();
   }
-  if (phone() && isRoot(next)) return toRoot(at);
+  if (phone() && docked(next)) return toRoot(at);
   entries[cursor - base] = at;
   history.replaceState(stamp(at), "", at);
   told();
