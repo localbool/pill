@@ -13,7 +13,7 @@ mod common;
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
-use pill_record::RecordStore as _;
+use pill_record::{RecordStore as _, SqliteStore};
 
 fn pair(w: &mut World, name: &str, n: u8) -> NodeId {
     made(&w.ok(w.member(), Command::NodePair(NodePair { id: None, name: name.into(), public_key: format!("sha256:{}", format!("{n:02x}").repeat(32)) })))
@@ -672,6 +672,159 @@ fn a_machine_says_whether_it_takes_remote_commands() {
     let mut old = wire.clone();
     old.as_object_mut().unwrap().remove("remote_commands");
     assert!(serde_json::from_value::<Node>(old).unwrap().remote_commands);
+}
+
+/// A record kept in a file of its own, opened as each build would.
+struct OnDisk {
+    dir: std::path::PathBuf,
+}
+
+impl OnDisk {
+    fn new(name: &str) -> OnDisk {
+        let dir = std::env::temp_dir().join(format!("pill-record-resend-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        OnDisk { dir }
+    }
+
+    fn path(&self) -> std::path::PathBuf {
+        self.dir.join("record.db")
+    }
+
+    fn open(&self) -> SqliteStore {
+        SqliteStore::open(self.path()).unwrap()
+    }
+
+    fn raw(&self, sql: &str) {
+        rusqlite::Connection::open(self.path()).unwrap().execute(sql, []).unwrap();
+    }
+
+    /// The rows as a build from before an off was always written left them:
+    /// an off said nothing, and nor did a machine never turned either way.
+    fn before_said(&self) {
+        self.raw("UPDATE r_node SET body = json_remove(body, '$.remote_commands', '$.remote_commands_sent')");
+    }
+
+    /// The rows as the build that turned the default on left them once it had
+    /// opened such a record: the off written, at the revision the row had.
+    fn opened_with_the_new_default(&self, off: &NodeId) {
+        self.before_said();
+        self.raw(&format!("UPDATE r_node SET body = json_set(body, '$.remote_commands', json('false')) WHERE id = '{off}'"));
+    }
+
+    /// Two machines, one never turned either way and one the member turned
+    /// off, and the revision a device caught up to.
+    fn machines(&self) -> (NodeId, NodeId, Revision) {
+        let mut w = World::with(self.open());
+        let (never, off) = (pair(&mut w, "Studio", 1), pair(&mut w, "MacBook Pro", 2));
+        w.ok(w.member(), configure(&off, false));
+        w.store.tick(w.now).unwrap();
+        (never, off, w.store.revision())
+    }
+}
+
+impl Drop for OnDisk {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// What a device that caught up to `since` is sent of the machines, as it
+/// goes over the wire.
+fn caught_up(store: &SqliteStore, since: Revision) -> std::collections::BTreeMap<String, serde_json::Value> {
+    let collection = SyncCollection::ALL.iter().copied().find(|c| c.kinds().contains(&RowKind::Node)).expect("machines are synced");
+    let changes = store.changes_since(collection, since).unwrap();
+    changes
+        .into_iter()
+        .filter_map(|change| match change {
+            Change::Put { row: AnyRow::Node(node) } => Some((node.id.to_string(), serde_json::to_value(&node).unwrap()["remote_commands"].clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn resent(events: &[Event]) -> Vec<(String, bool)> {
+    let mut of: Vec<_> = events.iter().filter(|e| e.kind == EventKind::NodeRemoteCommandsResent).map(|e| (e.row.id.clone(), e.detail["enabled"].as_bool().unwrap())).collect();
+    of.sort();
+    of
+}
+
+/// Opens the record as this build, twice: the first sends both machines
+/// again, each saying its setting; the second sends nothing.
+fn sent_again_once(disk: &OnDisk, never: &NodeId, off: &NodeId, since: Revision) {
+    let said = std::collections::BTreeMap::from([(never.to_string(), serde_json::json!(true)), (off.to_string(), serde_json::json!(false))]);
+    let mut store = disk.open();
+    assert_eq!(caught_up(&store, since), Default::default(), "the premise: opening alone tells a device nothing");
+    let events = store.tick(START + MINUTE).unwrap();
+    let mut both = vec![(never.to_string(), true), (off.to_string(), false)];
+    both.sort();
+    assert_eq!(resent(&events), both);
+    assert_eq!(caught_up(&store, since), said, "a device catching up is told both, in words");
+    let at = store.revision();
+    assert!(at > since);
+    for id in [never, off] {
+        assert_eq!(store.find::<Node>(id.as_str()).unwrap().unwrap().rev, at, "the row's revision is the record's, never ahead of it");
+    }
+    assert!(resent(&store.tick(START + 2 * MINUTE).unwrap()).is_empty(), "once while it is open");
+    drop(store);
+    for again in 0..2 {
+        let mut store = disk.open();
+        assert!(store.revision() >= at, "the revision outlives a restart");
+        assert!(resent(&store.tick(START + HOUR).unwrap()).is_empty(), "restart {again}");
+        assert_eq!(caught_up(&store, at), Default::default(), "restart {again}: no revision moved");
+    }
+}
+
+/// A hub upgraded from before an off was always written: a device's copy of
+/// each machine leaves the setting out, and reads as off, until it is sent
+/// again.
+#[test]
+fn an_upgraded_record_sends_its_machines_again_once_saying_their_setting() {
+    let disk = OnDisk::new("upgraded");
+    let (never, off, since) = disk.machines();
+    disk.before_said();
+    sent_again_once(&disk, &never, &off, since);
+}
+
+/// So does one that opened already on the build that turned the default on,
+/// which wrote the offs and moved no revision.
+#[test]
+fn a_record_opened_already_with_the_new_default_still_sends_its_machines_again_once() {
+    let disk = OnDisk::new("opened-already");
+    let (never, off, since) = disk.machines();
+    disk.opened_with_the_new_default(&off);
+    sent_again_once(&disk, &never, &off, since);
+}
+
+/// A machine paired since says its setting from its first revision, so it
+/// is never sent again; one revoked or a provider's sandbox is no machine,
+/// and is left alone. A row an older build wrote again after (a rollback)
+/// leaves the setting out once more, and is sent again.
+#[test]
+fn only_a_machine_whose_row_may_leave_its_setting_out_is_sent_again() {
+    let disk = OnDisk::new("which");
+    let (never, off, since) = disk.machines();
+    let mut store = disk.open();
+    assert!(resent(&store.tick(START + MINUTE).unwrap()).is_empty(), "paired since");
+    assert_eq!(caught_up(&store, since), Default::default());
+    drop(store);
+
+    disk.before_said();
+    disk.raw(&format!("UPDATE r_node SET body = json_set(body, '$.revoked', json('true')) WHERE id = '{off}'"));
+    let mut store = disk.open();
+    assert_eq!(resent(&store.tick(START + MINUTE).unwrap()), [(never.to_string(), true)], "a revoked one is left alone");
+    drop(store);
+    disk.raw(&format!("UPDATE r_node SET body = json_set(body, '$.sandbox', 'sbx_01M97EWDP5QCEZDEZM20FGYDE0') WHERE id = '{never}'"));
+    disk.before_said();
+    assert!(resent(&disk.open().tick(START + MINUTE).unwrap()).is_empty(), "a sandbox is left alone");
+
+    let disk = OnDisk::new("rolled-back");
+    let (never, off, since) = disk.machines();
+    disk.before_said();
+    sent_again_once(&disk, &never, &off, since);
+    let since = disk.open().revision();
+    disk.before_said();
+    sent_again_once(&disk, &never, &off, since);
 }
 
 

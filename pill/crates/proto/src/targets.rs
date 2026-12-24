@@ -816,6 +816,7 @@ mod tests {
             placed: false,
             paired_by: None,
             remote_commands: false,
+            remote_commands_sent: false,
             retention: Default::default(),
             storage: None,
             agent_managed: None,

@@ -819,6 +819,13 @@ pub struct Node {
     /// never lost.
     #[serde(default = "default_true")]
     pub remote_commands: bool,
+    /// Whether the row was sent at a revision of its own since
+    /// `remote_commands` is always written: its pairing, or the one time
+    /// the hub sends a row from before again. Unset on such a row, whose
+    /// copy on a device may still leave `remote_commands` out, which a
+    /// device reads as off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub remote_commands_sent: bool,
     /// The sandbox provider whose sandbox it runs in, as it said when it
     /// connected: it takes that provider's runs and is no machine of its
     /// own.

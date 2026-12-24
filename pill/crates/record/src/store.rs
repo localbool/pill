@@ -5162,6 +5162,9 @@ impl SqliteStore {
                 let at = Instant::now();
                 reduce::ask::reroute_unseen(&mut ctx)?;
                 t.reroute_asks_ms = ms(at);
+                // And a machine's row a device may hold a copy of that does
+                // not say whether remote commands are on is sent again.
+                reduce::remote::resend_said(&mut ctx)?;
             }
             if sweep {
                 let at = Instant::now();

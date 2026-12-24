@@ -874,6 +874,10 @@ event_kinds! {
     /// A machine's remote commands were turned on or off: `{enabled}`. The
     /// node is sent its settings again.
     NodeRemoteCommandsSet => "node.remote_commands_set",
+    /// A machine's row from before `remote_commands` was always written was
+    /// sent to devices again, once, saying it: `{enabled}`. Nothing about
+    /// the machine changed.
+    NodeRemoteCommandsResent => "node.remote_commands_resent",
     /// A member asked a node's computer use to restart, to let its desktop
     /// go, or to stop one thread's use of it: `{control, thread}`.
     NodeCuaAsked => "node.cua_asked",

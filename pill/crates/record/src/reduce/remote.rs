@@ -726,6 +726,24 @@ pub(crate) fn keep_said_off(conn: &rusqlite::Connection) -> rusqlite::Result<()>
     Ok(())
 }
 
+/// Sends each machine's row from before `remote_commands` was always
+/// written to devices again, once, at a revision of its own. A device's
+/// copy from then leaves it out, which the device reads as off, and neither
+/// the default turned on nor [`keep_said_off`] moved the row's revision: a
+/// device catching up was told nothing, and showed off for a machine open
+/// to work. The row itself says it was sent (`Node::remote_commands_sent`),
+/// so this writes nothing the next time the record opens; a build from
+/// before that writes the row again drops that, and it is sent again after.
+pub(crate) fn resend_said(ctx: &mut Ctx) -> R<()> {
+    let unsent = ctx.list::<Node>("json_extract(body, '$.remote_commands_sent') IS NULL", &[])?;
+    for mut row in unsent.into_iter().filter(Node::is_machine) {
+        row.remote_commands_sent = true;
+        ctx.put(&mut row)?;
+        ctx.emit(EventKind::NodeRemoteCommandsResent, ctx::row_ref(&row), json!({ "enabled": row.remote_commands }));
+    }
+    Ok(())
+}
+
 /// The standing approval that lets `caller`'s remote command on `node`
 /// for `target` run unasked, if one does: never a routine's run's, a job
 /// given secrets, a contact's conversation's or one only reading, nor a
