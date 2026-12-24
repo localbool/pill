@@ -5,7 +5,8 @@
 //! waiting on its sandbox says calmly whether it is being started or woken
 //! (`Thread.sandbox_status`), and says nothing once the turn reaches it.
 //! Through all of it no thread's sandbox is ever a node: no `Node` row, no
-//! machine in `fleet.status` or `places.list`.
+//! machine in `fleet.status` or `places.list`. The owner's list names each
+//! thread's sandbox by its own link, which a terminal there is asked for by.
 //!
 //! Unix only: its stand-in sandbox providers are `/bin/sh` scripts.
 #![cfg(unix)]
@@ -20,8 +21,10 @@ use common::*;
 use futures_util::{SinkExt, StreamExt};
 use pill_hub::sandbox_links::{BindingState, EnsureOpts};
 use pill_hub::{Config, Hub, ManualClock};
+use pill_proto::client::{FeedFrame, Wanted};
+use pill_proto::terminal::{HubTerminalFrame, NodeTerminalFrame, TerminalReply, TerminalSessionInfo, TERMINAL_PTY_FEATURE};
 use pill_proto::wire::{Ack, Applied, Carries, Hello, HubFrame, NodeFrame, StartTurn, TurnOutcome, WIRE_VERSION};
-use pill_proto::{IdGen, SandboxProvider, ThreadId, Workspace, WORKSPACE_KEY};
+use pill_proto::{IdGen, Member, MemberId, MemberRole, NodeId, Revision, SandboxProvider, ThreadId, Workspace, WORKSPACE_KEY};
 use serde_json::{json, Value};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
@@ -33,7 +36,8 @@ const WITHIN: Duration = Duration::from_secs(30);
 /// The stand-in provider: each sandbox a folder under `boxes/`, its state
 /// in `state`. Its `list` names the sandboxes that run, with their size, as
 /// a provider that lists only those it bills does: a sleeping one is not in
-/// it. `create-wait` and `resume-wait`: the seconds those take.
+/// it. `create-wait` and `resume-wait`: the seconds those take. While
+/// `no-terminals` is there, its server says it takes none, as an older build.
 const PLUGIN: &str = r#"#!/bin/sh
 here=$(dirname "$0"); root="$here/boxes"; mkdir -p "$root"
 c="$1"; shift
@@ -99,6 +103,10 @@ async fn sandboxd(here: &Path) -> mpsc::UnboundedReceiver<Conn> {
             let Ok((stream, _)) = listener.accept().await else { return };
             let (here, tx) = (here.clone(), tx.clone());
             tokio::spawn(async move {
+                let mut features = vec!["gateway_tunnel".to_owned()];
+                if !here.join("no-terminals").exists() {
+                    features.push(TERMINAL_PTY_FEATURE.into());
+                }
                 let which = Arc::new(Mutex::new(None::<String>));
                 let noted = which.clone();
                 #[allow(clippy::result_large_err)]
@@ -131,7 +139,7 @@ async fn sandboxd(here: &Path) -> mpsc::UnboundedReceiver<Conn> {
                     wire: WIRE_VERSION,
                     min_version: None,
                     max_version: None,
-                    features: vec!["gateway_tunnel".into()],
+                    features,
                     node: IdGen::new().id(1),
                     key: "a-sandbox-servers-own-key".into(),
                     engine: "stand-in".into(),
@@ -213,6 +221,31 @@ impl Conn {
         seq + 3
     }
 
+    /// Opens the terminal the hub asks of this sandbox next, as a sandbox
+    /// server does: its session says `node`, the sandbox's own name for
+    /// itself, and the folder asked for.
+    async fn open_terminal(&mut self, id: &str) {
+        loop {
+            let HubFrame::Terminal(HubTerminalFrame::Open { req, cwd, cols, rows, .. }) = self.next().await.expect("a terminal is asked of it") else { continue };
+            let session = TerminalSessionInfo {
+                id: id.into(),
+                node: IdGen::new().id(1),
+                cwd: cwd.unwrap_or_default(),
+                shell: "bash".into(),
+                cols,
+                rows,
+                title: None,
+                program: None,
+                busy: false,
+                exited: false,
+                exit_code: None,
+                created_at: 1,
+                host_replies: true,
+            };
+            return self.send(&NodeFrame::Terminal(NodeTerminalFrame::Reply { req, reply: TerminalReply::Session { session } })).await;
+        }
+    }
+
     async fn closed(&mut self) {
         loop {
             match self.next().await {
@@ -230,6 +263,9 @@ struct Setup {
     hub: Hub,
     clock: Arc<ManualClock>,
     member: Client,
+    owner: MemberId,
+    /// A member who is not the owner.
+    bea: MemberId,
     conns: mpsc::UnboundedReceiver<Conn>,
     provider: SandboxProvider,
 }
@@ -250,13 +286,20 @@ async fn setup(name: &str) -> Setup {
     // A stand-in that never answers a sleep's barrier holds its sleep up
     // this long, not the hub's own wait.
     config.sandbox_revoke_ms = 1_000;
-    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+    // Written in before the hub opens the record: no command makes one yet.
+    let bea: MemberId = IdGen::new().id(2);
+    {
+        let row = Member { id: bea.clone(), name: "Bea".into(), role: MemberRole::Member, revoked: false, whats_new_seen: None, ui_prefs: None, notification_prefs: None, in_app_read_at: None, rev: Revision(1), created_rev: Revision(1) };
+        let db = rusqlite::Connection::open(config.record_path()).unwrap();
+        db.execute("INSERT INTO r_member (id, rev, created_rev, gone, body, revoked) VALUES (?1, 1, 1, 0, ?2, 0)", rusqlite::params![row.id.as_str(), serde_json::to_string(&row).unwrap()]).unwrap();
+    }
     let hub = Hub::start(config, clock.clone()).await.unwrap();
     let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
     member.harness("a-harness");
     member.done("sandbox_provider.add", json!({ "kind": "custom", "plugin": program.display().to_string(), "name": "Mock Cloud" }));
     let provider = hub.record.read(|s| s.find::<Workspace>(WORKSPACE_KEY)).await.unwrap().unwrap().sandbox_providers.into_iter().find(|p| p.name == "Mock Cloud").unwrap();
-    Setup { _scratch: scratch, here, hub, clock, member, conns, provider }
+    Setup { _scratch: scratch, here, hub, clock, member, owner, bea, conns, provider }
 }
 
 impl Setup {
@@ -268,6 +311,25 @@ impl Setup {
 
     fn item(&mut self, id: &str) -> Option<Value> {
         self.listed().into_iter().find(|i| i["id"] == id)
+    }
+
+    /// A sandbox's `node_id` and `terminal_pty`, as the owner's list says them.
+    fn link_said(&mut self, id: &str) -> (Option<NodeId>, bool) {
+        let item = self.item(id).unwrap_or_else(|| panic!("{id} is listed"));
+        let node = item.get("node_id").map(|n| NodeId::parse(n.as_str().expect("words")).expect("a node's id"));
+        (node, item["terminal_pty"].as_bool().expect("said of every sandbox"))
+    }
+
+    /// A new thread with a sandbox of its own, a turn run in it.
+    async fn thread_in_sandbox(&mut self, title: &str) -> (ThreadId, Conn) {
+        let thread = self.member.created("thread.create", json!({ "title": title, "harness": "a-harness" }));
+        self.member.done("thread.set_target", json!({ "thread": thread, "target": format!("sandbox:{}", self.provider.id) }));
+        self.member.done("thread.send", json!({ "thread": thread, "text": "Begin" }));
+        let thread = ThreadId::parse(&thread).unwrap();
+        let mut conn = next_conn(&mut self.conns).await;
+        let last = conn.run_turn(&thread, "Begun.").await;
+        self.member.at_rest(thread.as_str(), last - 1, WITHIN);
+        (thread, conn)
     }
 
     /// What the thread's row says of its sandbox being made ready.
@@ -411,6 +473,88 @@ async fn settings_lists_wakes_and_destroys_thread_sandboxes_and_none_is_ever_a_n
     assert!(s.item(&sandbox).is_none(), "destroyed, no longer listed");
     assert_eq!(s.item("job-1").unwrap()["kind"], "job");
     s.no_ghost_nodes("destroyed", &[&sandbox]).await;
+}
+
+/// The owner's list names each thread's sandbox by its binding's own link,
+/// awake or asleep, and says whether it takes terminals now; a terminal
+/// asked for by that id opens in that sandbox and no other. A job's sandbox
+/// has none, one whose server is an older build takes none, and a member
+/// who is not the owner is told neither.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_terminal_opens_in_the_very_sandbox_the_owners_list_names() {
+    let mut s = setup("sandbox-ui-terminal").await;
+    let (docs, mut docs_conn) = s.thread_in_sandbox("Write the docs").await;
+    let (site, mut site_conn) = s.thread_in_sandbox("Build the site").await;
+    std::fs::write(s.here.join("no-terminals"), "").unwrap();
+    let (old, old_conn) = s.thread_in_sandbox("On an older build").await;
+    let job = s.here.join("boxes").join("job-1");
+    std::fs::create_dir_all(&job).unwrap();
+    std::fs::write(job.join("state"), "running").unwrap();
+
+    let link = |s: &Setup, thread: &ThreadId| s.hub.sandbox_links.binding(thread).unwrap().link;
+    let (docs_link, site_link, old_link) = (link(&s, &docs), link(&s, &site), link(&s, &old));
+    assert_ne!(docs_link, site_link);
+    assert_eq!(s.link_said(&docs_conn.sandbox), (Some(docs_link.clone()), true));
+    assert_eq!(s.link_said(&site_conn.sandbox), (Some(site_link.clone()), true));
+    assert_eq!(s.link_said(&old_conn.sandbox), (Some(old_link), false), "its server says it takes none");
+    assert_eq!(s.link_said("job-1"), (None, false), "a job's sandbox has no link");
+
+    // Asked for by the id each item names: opened there.
+    let rows = s.hub.needs().rows;
+    for (req, conn, link) in [(1, &mut site_conn, &site_link), (2, &mut docs_conn, &docs_link)] {
+        let node = s.link_said(&conn.sandbox).0.unwrap();
+        let id = format!("pty-{}", conn.sandbox);
+        let open = Wanted::TerminalOpen { node, cwd: Some("/workspace".into()), cols: 80, rows: 24, shell: None };
+        let (opened, ()) = tokio::join!(rows.ask_on(1, s.owner.clone(), req, open), conn.open_terminal(&id));
+        let FeedFrame::TerminalOpened(opened) = opened.expect("opened") else { panic!("not a terminal opened") };
+        assert_eq!((&opened.session.id, &opened.session.node), (&id, link), "in the sandbox named, and said to be there");
+    }
+
+    // Not the owner's to open, so not told to anyone else.
+    let ask = Wanted::Read { name: "sandboxes.list".into(), args: json!({ "provider": s.provider.id, "list": "live" }) };
+    let FeedFrame::ReadGot(got) = rows.ask_on(2, s.bea.clone(), 3, ask).await.expect("any member lists them") else { panic!("not a read") };
+    let theirs = got.answer["items"].as_array().unwrap();
+    assert_eq!(theirs.len(), 4, "{theirs:?}");
+    for item in theirs {
+        assert!(item.get("node_id").is_none() && item["terminal_pty"] == false, "{item}");
+    }
+
+    // Asleep: the same link, no terminal until it is woken and back.
+    s.member.done("sandbox.stop", json!({ "provider": s.provider.id, "sandbox": docs_conn.sandbox, "kill": false }));
+    docs_conn.closed().await;
+    wait_for("the link to be let go", || s.hub.sandbox_links.live(&docs).is_none()).await;
+    assert_eq!(s.link_said(&docs_conn.sandbox), (Some(docs_link.clone()), false));
+    std::fs::remove_file(s.here.join("no-terminals")).unwrap();
+    s.member.done("sandbox.wake", json!({ "provider": s.provider.id, "sandbox": docs_conn.sandbox }));
+    let docs_conn = next_conn(&mut s.conns).await;
+    assert_eq!(s.link_said(&docs_conn.sandbox), (Some(docs_link), true), "woken: the same link");
+
+    // Its link dropped though it runs on: none until it is back.
+    drop(site_conn);
+    wait_for("the dropped link to be seen", || s.hub.sandbox_links.live(&site).is_none()).await;
+    let listed = s.listed();
+    let item = listed.iter().find(|i| i["thread"] == site.as_str()).unwrap();
+    assert_eq!((item["state"].as_str(), item["node_id"].as_str(), item["terminal_pty"].as_bool()), (Some("running"), Some(site_link.as_str()), Some(false)), "{item}");
+
+    // With another provider beside it and none named, every one is asked:
+    // the owner is told the same links, and still no one else is.
+    use std::os::unix::fs::PermissionsExt;
+    let other = s.here.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let plugin = other.join("pill-sandbox-other");
+    std::fs::write(&plugin, PLUGIN).unwrap();
+    std::fs::set_permissions(&plugin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    s.member.done("sandbox_provider.add", json!({ "kind": "custom", "plugin": plugin.display().to_string(), "name": "Other Cloud" }));
+    for (req, who, owner) in [(4, s.owner.clone(), true), (5, s.bea.clone(), false)] {
+        let ask = Wanted::Read { name: "sandboxes.list".into(), args: json!({ "list": "live" }) };
+        let FeedFrame::ReadGot(got) = rows.ask_on(req, who, req, ask).await.expect("any member lists them") else { panic!("not a read") };
+        assert_eq!(got.answer["providers"].as_array().map(Vec::len), Some(2), "{}", got.answer);
+        let items = got.answer["items"].as_array().unwrap();
+        assert_eq!(items.len(), 4, "{items:?}");
+        let item = items.iter().find(|i| i["id"] == docs_conn.sandbox).unwrap();
+        assert_eq!((item.get("node_id"), &item["terminal_pty"]), (owner.then(|| json!(link(&s, &docs))).as_ref(), &json!(owner)), "{item}");
+        assert!(owner || items.iter().all(|i| i.get("node_id").is_none() && i["terminal_pty"] == false), "{items:?}");
+    }
 }
 
 /// A provider that runs threads and lists nothing of its own still shows

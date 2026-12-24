@@ -326,6 +326,11 @@ impl Terminals {
         }
     }
 
+    /// Whether a terminal can be opened on `node` now ([`Terminals::ready`]).
+    pub(crate) fn offers(&self, node: &NodeId) -> bool {
+        self.ready(node).is_ok()
+    }
+
     /// Sends `node` an order made under a new `req`, and waits for its
     /// answer (of the kind `expect` says), `wait` at most.
     async fn ask(&self, node: &NodeId, expect: Expect, order: impl FnOnce(u64) -> HubTerminalFrame, wait: Duration) -> Result<Answer, String> {

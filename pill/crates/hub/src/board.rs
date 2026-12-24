@@ -896,8 +896,10 @@ fn annotate_threads_running(status: &mut Value, counts: &HashMap<pill_proto::San
 /// there (`links`), the sandboxes its heavy jobs run in (`ledger`, the
 /// hub's `sandbox-jobs.json`), and every thread those and the items name,
 /// each with its title and project as the record has them now
-/// ([`member_facts`]).
-async fn member_bindings(record: &Record, links: Option<&crate::sandbox_links::SandboxLinks>, ledger: &crate::sandboxes::Ledger, provider: &pill_proto::SandboxProviderId, items: &[Value]) -> Result<crate::sandboxes::MemberBindings, String> {
+/// ([`member_facts`]). Only the workspace's owner (`member`) is told a
+/// sandbox's link and whether it takes terminals: a terminal is the
+/// owner's alone ([`crate::terminals`]).
+async fn member_bindings(record: &Record, member: &pill_proto::MemberId, links: Option<&crate::sandbox_links::SandboxLinks>, ledger: &crate::sandboxes::Ledger, provider: &pill_proto::SandboxProviderId, items: &[Value]) -> Result<crate::sandboxes::MemberBindings, String> {
     use crate::sandbox_links::BindingState;
     let kept = links.map(|l| l.list_bindings(provider)).unwrap_or_default();
     let leased = leased_for(ledger, provider);
@@ -907,7 +909,14 @@ async fn member_bindings(record: &Record, links: Option<&crate::sandbox_links::S
     }
     let threads: Vec<ThreadId> = kept.iter().map(|b| b.thread.clone()).collect();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as Millis).unwrap_or(0);
-    let (facts, jobs) = record.read(move |store| member_facts(store, &threads, &named, leased, now)).await.map_err(store_err)?;
+    let member = member.clone();
+    let ((facts, jobs), owner) = record
+        .read(move |store| {
+            let owner = store.find::<pill_proto::Member>(member.as_str())?.is_some_and(|m| m.role == pill_proto::MemberRole::Owner && !m.revoked);
+            Ok((member_facts(store, &threads, &named, leased, now)?, owner))
+        })
+        .await
+        .map_err(store_err)?;
     let threads = kept
         .into_iter()
         .map(|b| {
@@ -923,6 +932,8 @@ async fn member_bindings(record: &Record, links: Option<&crate::sandbox_links::S
                     _ => "running",
                 },
                 last_active_at: b.last_active_at,
+                node_id: owner.then_some(b.link),
+                terminal_pty: owner && b.terminal_pty,
             }
         })
         .collect();
@@ -953,13 +964,13 @@ async fn provider_items(places: &crate::places::Places, provider: &pill_proto::S
     got.map_err(|why| crate::sandboxes::not_listed(provider, false, &why))
 }
 
-/// The member's live list of `provider`, before it is merged: its own items,
+/// `member`'s live list of `provider`, before it is merged: its own items,
 /// whether they were cut at their most, and what the hub knows beside them.
-async fn member_live(record: &Record, places: &crate::places::Places, provider: &pill_proto::SandboxProvider, within: Option<std::time::Duration>) -> Result<(Vec<Value>, bool, crate::sandboxes::MemberBindings), String> {
+async fn member_live(record: &Record, places: &crate::places::Places, member: &pill_proto::MemberId, provider: &pill_proto::SandboxProvider, within: Option<std::time::Duration>) -> Result<(Vec<Value>, bool, crate::sandboxes::MemberBindings), String> {
     let links = places.sandbox_links.get().map(Arc::as_ref);
     let ledger = crate::sandboxes::Ledger::new(places.config.data.join("sandbox-jobs.json"));
     let (items, capped) = provider_items(places, provider, within).await?;
-    let bindings = member_bindings(record, links, &ledger, &provider.id, &items).await?;
+    let bindings = member_bindings(record, member, links, &ledger, &provider.id, &items).await?;
     Ok((items, capped, bindings))
 }
 
@@ -1020,7 +1031,7 @@ async fn list_several(record: &Record, places: &crate::places::Places, actor: &A
     let mut asked = asked.clone();
     let within = Some(list_each_within(&places.config));
     match (actor, &scope.own) {
-        (Actor::Member { .. }, None) => {
+        (Actor::Member { member }, None) => {
             let lists = |p: &pill_proto::SandboxProvider| p.fields.live_sandboxes || p.supports_threads();
             if !reached.iter().any(|p| lists(p)) {
                 return None;
@@ -1029,7 +1040,7 @@ async fn list_several(record: &Record, places: &crate::places::Places, actor: &A
                 if !lists(p) {
                     return (p, Err(format!("{} reports a count of its sandboxes, not a list", p.name)));
                 }
-                let got = member_live(record, places, p, within).await;
+                let got = member_live(record, places, member, p, within).await;
                 (p, got.map(|(items, capped, bindings)| (crate::sandboxes::merged(items, bindings, p.effective_capabilities().resume), capped)))
             }))
             .await;
@@ -2132,8 +2143,8 @@ async fn read_here(record: &Record, with: &crate::registry::ReadWith<'_>, actor:
                 // Every live read of the member's is told apart (a thread's or
                 // a job's, how it stands, what it runs), whatever the provider
                 // runs: a provider for jobs alone too.
-                if let (Actor::Member { .. }, pill_proto::reads::SandboxList::Live) = (actor, asked.list) {
-                    let (items, capped, bindings) = member_live(record, places, provider, None).await?;
+                if let (Actor::Member { member }, pill_proto::reads::SandboxList::Live) = (actor, asked.list) {
+                    let (items, capped, bindings) = member_live(record, places, member, provider, None).await?;
                     // A provider that lists nothing, runs no thread and holds
                     // none is refused as any list of it is.
                     if !provider.fields.live_sandboxes && !provider.supports_threads() && bindings.threads.is_empty() {

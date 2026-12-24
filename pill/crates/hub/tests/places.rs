@@ -544,7 +544,7 @@ fn a_sandbox_plugin_shows_only_what_it_reports_pages_on_the_hub_and_stops_a_sand
     let first = page(&mut client, json!({ "provider": provider["id"], "page": 1 }));
     assert_eq!((first["total"].as_u64(), first["pages"].as_u64()), (Some(23), Some(3)), "{first}");
     // The member's: running, youngest first; no kind, as nothing says what each runs.
-    assert_eq!(first["items"][0], json!({ "id": "sb-1", "thread": "thr-1", "project": "alpha", "up_s": 60, "state": "running", "can_wake": false }));
+    assert_eq!(first["items"][0], json!({ "id": "sb-1", "thread": "thr-1", "project": "alpha", "up_s": 60, "state": "running", "can_wake": false, "terminal_pty": false }));
     assert_eq!(first["projects"], json!(["alpha", "beta"]));
     // Its only provider is the default: left out, it is the one read.
     assert_eq!(page(&mut client, json!({ "page": 1 })), first, "no `provider`: the only one");

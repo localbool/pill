@@ -2048,6 +2048,11 @@ pub struct BoundSandbox {
     /// `running`, `sleeping` or `starting`.
     pub state: &'static str,
     pub last_active_at: pill_proto::Millis,
+    /// The hub's link to it, which a terminal there is asked for by
+    /// (`#/terminal/<node_id>`): none where the reader is not the owner.
+    pub node_id: Option<pill_proto::NodeId>,
+    /// Its link is connected and takes terminals now.
+    pub terminal_pty: bool,
 }
 
 /// A sandbox a heavy job made and runs in (the hub's ledger of them,
@@ -2365,8 +2370,11 @@ fn state_rank(state: &str) -> u8 {
 /// names the thread that started it too (`--thread`), and stays a job's;
 /// one the hub's ledger of jobs holds says its job (`job`, `job_name`).
 /// Every one that names a thread the record has says its title
-/// (`thread_title`) and its project as the record has it. Running ones
-/// first, then starting, then asleep; each the most recently active first.
+/// (`thread_title`) and its project as the record has it. A thread's says
+/// its link (`node_id`) where the reader may open a terminal by it; each
+/// says whether one can be opened there now (`terminal_pty`), a job's or a
+/// provider's own never. Running ones first, then starting, then asleep;
+/// each the most recently active first.
 pub fn merged(mut items: Vec<Value>, bindings: MemberBindings, resume: bool) -> Vec<Value> {
     let MemberBindings { threads: bound, jobs, named } = bindings;
     let state_of = |item: &Value| item["state"].as_str().unwrap_or("running").to_owned();
@@ -2436,11 +2444,16 @@ pub fn merged(mut items: Vec<Value>, bindings: MemberBindings, resume: bool) -> 
         if b.last_active_at > 0 {
             map.insert("last_active_at".into(), json!(b.last_active_at));
         }
+        if let Some(node) = &b.node_id {
+            map.insert("node_id".into(), json!(node));
+        }
+        map.insert("terminal_pty".into(), json!(b.node_id.is_some() && b.terminal_pty));
     }
     for item in items.iter_mut() {
         let wake = resume && state_of(item) == "sleeping";
         if let Some(map) = item.as_object_mut() {
             map.insert("can_wake".into(), json!(wake));
+            map.entry("terminal_pty").or_insert(json!(false));
         }
     }
     in_member_order(&mut items);
@@ -2639,7 +2652,7 @@ mod page_of_tests {
     use super::*;
 
     fn bound(id: &str, state: &'static str) -> BoundSandbox {
-        BoundSandbox { id: id.into(), thread: format!("thr_{id}"), thread_title: None, project: Some("prj_1".into()), state, last_active_at: 7 }
+        BoundSandbox { id: id.into(), thread: format!("thr_{id}"), thread_title: None, project: Some("prj_1".into()), state, last_active_at: 7, node_id: None, terminal_pty: false }
     }
     fn threads(bound: Vec<BoundSandbox>) -> MemberBindings {
         MemberBindings { threads: bound, ..MemberBindings::default() }
@@ -2704,9 +2717,9 @@ mod page_of_tests {
         let job2 = by_id(&job_of_a_thread, "job-2");
         assert_eq!((job2["kind"].as_str(), job2["thread"].as_str()), (None, Some("thr_x")), "never a thread's, nor said to be a job's on no evidence: {job2:?}");
         assert_eq!(by_id(&job_of_a_thread, "sb-1")["kind"], "thread");
-        assert_eq!(items[0], json!({ "id": "sb-1", "vcpu": 2, "kind": "thread", "state": "running", "thread": "thr_sb-1", "project": "prj_1", "last_active_at": 7, "can_wake": false }));
-        assert_eq!(items[1], json!({ "id": "job-1", "state": "running", "can_wake": false }), "a plain provider's sandbox: no kind");
-        assert_eq!(items[2], json!({ "id": "sb-2", "kind": "thread", "state": "sleeping", "thread": "thr_sb-2", "project": "prj_1", "last_active_at": 7, "can_wake": true }));
+        assert_eq!(items[0], json!({ "id": "sb-1", "vcpu": 2, "kind": "thread", "state": "running", "thread": "thr_sb-1", "project": "prj_1", "last_active_at": 7, "can_wake": false, "terminal_pty": false }));
+        assert_eq!(items[1], json!({ "id": "job-1", "state": "running", "can_wake": false, "terminal_pty": false }), "a plain provider's sandbox: no kind");
+        assert_eq!(items[2], json!({ "id": "sb-2", "kind": "thread", "state": "sleeping", "thread": "thr_sb-2", "project": "prj_1", "last_active_at": 7, "can_wake": true, "terminal_pty": false }));
         // A provider that cannot wake one: never offered.
         let items = merged(Vec::new(), threads(vec![bound("sb-2", "sleeping")]), false);
         assert_eq!(items[0]["can_wake"], false);
@@ -2715,6 +2728,34 @@ mod page_of_tests {
         let page = paged(merged(vec![json!({ "id": "sb-1" })], threads(vec![bound("sb-2", "sleeping")]), true), &asked, false);
         assert_eq!((page["total"].as_u64(), page["items"][0]["id"].as_str()), (Some(1), Some("sb-2")));
         assert_eq!(page["projects"], json!(["prj_1"]));
+    }
+
+    /// A thread's sandbox says its own link and whether a terminal can be
+    /// opened over it now; one with no link to say never offers one, and
+    /// neither does a job's, a provider's own, or one whose provider claims
+    /// a `node_id` (its plugin's words are never a link).
+    #[test]
+    fn a_members_list_says_a_link_of_a_threads_sandbox_alone() {
+        let node = pill_proto::NodeId::parse("nod_01JD0000000000000000000001").unwrap();
+        let link = |id: &str, node_id: Option<&pill_proto::NodeId>, terminal_pty| BoundSandbox { node_id: node_id.cloned(), terminal_pty, ..bound(id, "running") };
+        let claimed = json!({ "node_id": "nod_01JD0000000000000000000009", "terminal_pty": true });
+        let raw = |id: &str| {
+            let mut item = claimed.clone();
+            item["id"] = json!(id);
+            item
+        };
+        let kept = kept_items(&[raw("job"), raw("plain"), raw("no-link")], false, SandboxFields { live_sandboxes: true, ..Default::default() });
+        let bindings = MemberBindings {
+            jobs: vec![BoundJob { sandbox: "job".into(), job: "job_1".into(), ..BoundJob::default() }],
+            ..threads(vec![link("open", Some(&node), true), link("old", Some(&node), false), link("no-link", None, true)])
+        };
+        let items = merged(kept, bindings, true);
+        let said = |id: &str| (by_id(&items, id).get("node_id").cloned(), by_id(&items, id)["terminal_pty"].as_bool());
+        assert_eq!(said("open"), (Some(json!(node)), Some(true)));
+        assert_eq!(said("old"), (Some(json!(node)), Some(false)));
+        for id in ["no-link", "job", "plain"] {
+            assert_eq!(said(id), (None, Some(false)), "{id}");
+        }
     }
 
     /// A thread's sandbox says its thread's title; a job's (in the hub's

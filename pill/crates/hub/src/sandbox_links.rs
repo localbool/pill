@@ -65,12 +65,18 @@ pub fn reserved_secret(name: &str) -> bool {
     name.trim().get(..SECRET_PREFIX.len()).is_some_and(|head| head.eq_ignore_ascii_case(SECRET_PREFIX))
 }
 
-/// A thread's sandbox as a member's list shows it: never its secret, its
-/// link or who may reach it.
+/// A thread's sandbox as a member's list is told it: never its secret or
+/// who may reach it. Its link is for the workspace's owner alone (a
+/// terminal there is asked for by it): the list keeps it from anyone else.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BindingSnapshot {
     pub sandbox_id: String,
     pub thread: ThreadId,
+    /// The binding's own link, connected now or not.
+    pub link: NodeId,
+    /// A terminal can be opened over that link now
+    /// ([`crate::terminals::Terminals::offers`]).
+    pub terminal_pty: bool,
     pub state: BindingState,
     pub last_active_at: Millis,
     pub created_at: Millis,
@@ -1438,13 +1444,14 @@ impl SandboxLinks {
 
     /// The threads' sandboxes kept at `provider`, as a member's list shows
     /// them: each one named by its provider, and not being let go. Read
-    /// only; no secret, link or inbound mode.
+    /// only; no secret or inbound mode.
     pub fn list_bindings(&self, provider: &SandboxProviderId) -> Vec<BindingSnapshot> {
+        let offers = |link: &NodeId| self.files.get().is_some_and(|files| files.terminals().offers(link));
         self.store
             .all()
             .into_iter()
             .filter(|b| &b.provider == provider && !b.sandbox_id.is_empty() && !matches!(b.state, BindingState::Destroying | BindingState::Expired))
-            .map(|b| BindingSnapshot { sandbox_id: b.sandbox_id, thread: b.thread, state: b.state, last_active_at: b.last_active_at, created_at: b.created_at, isolated: b.isolated })
+            .map(|b| BindingSnapshot { terminal_pty: offers(&b.link), link: b.link, sandbox_id: b.sandbox_id, thread: b.thread, state: b.state, last_active_at: b.last_active_at, created_at: b.created_at, isolated: b.isolated })
             .collect()
     }
 
