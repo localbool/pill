@@ -290,6 +290,24 @@ What the exemption still refuses (tests in `crates/proto`, `crates/hub` and `cra
 
 `blocked_subcommands`, `blocked_flags` and the egress allowlist are unchanged. Values `=`-split by `gh` itself are only `-F key=value` / `-f key=value` fields, where only a leading `@` reads a file, and that is still refused.
 
+## Search terms from elsewhere (`runtime.non_path_positionals`, 2026-12-24)
+
+A search for a route such as `gh search code /tx/info --owner OWNER --limit 30 --json repository,path` was refused from another machine or a sandbox, its term read as a host path. Unlike an endpoint of `gh api`, the leading `/` can't be dropped: it is part of what is searched for. The manifest now names the five searches as subcommands whose positional words are never a path, and the hub and the node read those words with fewer heuristics (`proxied_escaping_word_with` in `crates/proto/src/integrations_exec.rs`).
+
+Source read at tag `v2.107.0` (`pkg/cmd/search/{code,commits,issues,prs,repos}/*.go`):
+
+- Each command hands its positional arguments whole to `opts.Query.Keywords`, sent to GitHub's search API. None opens a file.
+- `value_flags` lists, for each search, every flag that takes a value (`StringVar`, `StringSliceVar`, their `P` forms, `IntVarP`, `StringEnumFlag`, `StringSliceEnumFlag`, and `AddJSONFlags`'s `--json`). Left out on purpose: the switches (`--web`/`-w`, `--archived`, `--draft`, `--locked`, `--merge`, `--merged`, `--include-prs`, `--no-assignee`, `--no-label`, `--no-milestone`, `--no-project`), whose next word is a search term and not a value, and `--jq`/`-q` and `--template`/`-t`, which `non_path_flags` already names.
+
+What is still refused (tests in `crates/proto`, `crates/plugin`, `crates/hub` and `crates/node`):
+
+- A path in any flag's value: `search code --owner /etc/passwd`, `--owner=/etc/passwd`.
+- A leading-`/` term after a switch or a flag not listed (`search code --web /tx/info`): put the term before it, or after the listed flags. The same after a separate value that starts with `-` (`--template --input /etc/passwd`).
+- A term holding a `..` component, `file:/` or `fileb:/` anywhere, or starting, itself or after an `@`, at `//`, `/\`, `\`, `~`, a drive or a variable that expands to a path.
+- After a standalone `--`, a word starting with `-` that names a path; after a `--` in a flag's value place, any word that does.
+- The same words under any other subcommand (`gist create /etc/passwd`), or with a flag before `search`.
+- A hub or node from before this field sends or reads no rules, and holds every word to the full check (fail closed).
+
 ## Full access (0.3.0)
 
 Owner directive: an agent reaches everything gh does, through the same gates.

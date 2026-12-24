@@ -616,7 +616,10 @@ cannot hold it there (it never runs one unconfined, and the hub says which machi
     (`runtime.non_path_flags`: GitHub's `--jq` filter and read `--template`s) is not split at `=` or
     read as a short-flag cluster, and is still refused host paths, `..` traversal and `@`-files; a
     flag spoofed into its value place, or a `--` anywhere, puts every word after it back under the
-    full check. It never parses a scripting language or a coder's grammar
+    full check. The positional words of a subcommand the manifest declares takes no paths
+    (`runtime.non_path_positionals`: GitHub's `search` queries, `gh search code /tx/info`) are read
+    the same way and may start with one `/`; no flag's value is relaxed by it, and any flag the
+    manifest does not account for puts every word after it back under the full check. It never parses a scripting language or a coder's grammar
     embedded inside a word, nor refuses a bare `$VAR` in the middle of one, so the OS's filesystem
     and network confinement above stays the backstop.
 

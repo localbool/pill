@@ -1836,6 +1836,7 @@
           "block_bare_env_vars",
           "block_coder_paths",
           "non_path_flags",
+          "non_path_positionals",
           "exec_helpers",
           "os_support",
           "execution_locality",
@@ -2125,6 +2126,41 @@
                 }
               }
             ]
+          }
+        },
+        "non_path_positionals": {
+          "type": "array",
+          "description": "For `mode: cli` alone: subcommands whose positional words are never a path, a search's query (`gh search code /tx/info`): `{\"subcommand\": [\"search\", \"code\"], \"allow_leading_slash\": true, \"value_flags\": [\"--owner\", \"--limit\", \"-L\"]}`, only when the call's words start with exactly those words, no flag before them. For a call from another machine or a sandbox alone, such a word is read as a `non_path_flags` value is: not split at `=`, and still refused a `..` component, a `file:/` or `fileb:/` anywhere, a `scheme://` address on the host, or a start, or what follows any `@` in it, at `/` (but for `allow_leading_slash`), `\\`, `~`, a rooted drive or a variable that expands to a path. No flag's value is relaxed. A word is positional only while every flag before it is one `value_flags` or `non_path_flags` names, or a long one with its value attached (`--name=x`): after any other (`--web`, `-wL`), or a separate value that itself starts with `-`, every later word is held to the full check. After a standalone `--`, a word starting with `-` is too, and every word where `--` stands in a flag's value place. Checked on the hub and again on the node; an older hub or node sends or reads none, and holds every word to the full check. Never name a subcommand that opens a file its positional words name (`gh gist create`). Never for `remote_mcp` or `stdio_mcp`.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "subcommand"
+            ],
+            "properties": {
+              "subcommand": {
+                "type": "array",
+                "description": "The subcommand words the call must start with, right at its start.",
+                "minItems": 1,
+                "items": {
+                  "type": "string",
+                  "pattern": "^[^\\s-]\\S*$"
+                }
+              },
+              "allow_leading_slash": {
+                "type": "boolean",
+                "default": false,
+                "description": "A positional word may start with one `/` (`/tx/info`), under the same limits as a `non_path_flags` value's: never after whitespace, never `//` or `/\\`, never after an `@`."
+              },
+              "value_flags": {
+                "type": "array",
+                "description": "The subcommand's flags that always take exactly one value, each as `non_path_flags` writes one, so the word after it is not read as positional nor taken for one. Its value is held to the full check. Never a switch, nor a flag whose value is optional.",
+                "items": {
+                  "type": "string",
+                  "pattern": "^(?:--[A-Za-z0-9][A-Za-z0-9_-]*|-[A-Za-z0-9])$"
+                }
+              }
+            }
           }
         },
         "exec_helpers": {
@@ -2423,6 +2459,7 @@
                   "block_bare_env_vars": false,
                   "block_coder_paths": false,
                   "non_path_flags": false,
+                  "non_path_positionals": false,
                   "requires_socket_gate": false,
                   "env_overrides": false,
                   "output_redaction": false,
@@ -2515,6 +2552,7 @@
               "blocked_arg_substrings": false,
               "blocked_flag_value_suffixes": false,
               "non_path_flags": false,
+              "non_path_positionals": false,
               "allow_read_only_stdin": false
             }
           }

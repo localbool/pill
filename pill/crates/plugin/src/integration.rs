@@ -1202,6 +1202,15 @@ pub struct IntegrationRuntime {
     /// See [`pill_proto::integrations_exec::proxied_escaping_word`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub non_path_flags: Vec<NonPathFlag>,
+    /// Subcommands whose positional words are never a path, for a `cli`
+    /// only: a search's query (`gh search code /tx/info`), e.g.
+    /// `{"subcommand": ["search", "code"], "allow_leading_slash": true,
+    /// "value_flags": ["--owner"]}`. A call from elsewhere passes such a
+    /// word as a `non_path_flags` value passes; no flag's value is relaxed.
+    /// Left out: none. See
+    /// [`pill_proto::integrations_exec::proxied_escaping_word_with`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub non_path_positionals: Vec<NonPathPositional>,
     /// Helper programs a call from elsewhere may run besides its own
     /// (`["node"]`: a Node-based CLI runs Node as a child), for a `cli`
     /// only: at most [`pill_proto::integrations_exec::EXEC_HELPERS_MOST`],
@@ -1430,6 +1439,33 @@ impl NonPathFlag {
     /// It as a run carries it to the node.
     pub fn rule(&self) -> pill_proto::integrations_exec::NonPathFlagRule {
         pill_proto::integrations_exec::NonPathFlagRule { subcommand: self.subcommand.clone(), flag: self.flag.clone(), allow_leading_slash: self.allow_leading_slash, multiple: self.multiple }
+    }
+}
+
+/// One `runtime.non_path_positionals` entry: a subcommand whose positional
+/// words are never a path, when the call's words start with `subcommand`,
+/// no flag before it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NonPathPositional {
+    /// The subcommand words that start the call, one or more.
+    pub subcommand: Vec<String>,
+    /// A positional word may start with one `/` (`gh search code /tx/info`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_leading_slash: bool,
+    /// The subcommand's flags that always take exactly one value, each a
+    /// long flag's whole name or one short letter
+    /// ([`NON_PATH_FLAG_PATTERN`]): what tells a positional word from a
+    /// value. Never a switch. Their values are held to the full check, and
+    /// so is every word after a flag not named.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub value_flags: Vec<String>,
+}
+
+impl NonPathPositional {
+    /// It as a run carries it to the node.
+    pub fn rule(&self) -> pill_proto::integrations_exec::NonPathPositionalRule {
+        pill_proto::integrations_exec::NonPathPositionalRule { subcommand: self.subcommand.clone(), allow_leading_slash: self.allow_leading_slash, value_flags: self.value_flags.clone() }
     }
 }
 
@@ -5292,6 +5328,20 @@ impl IntegrationManifest {
                 None => {}
             }
         }
+        if runtime.mode != RuntimeMode::Cli && !runtime.non_path_positionals.is_empty() {
+            wrong.push("runtime.non_path_positionals is for runtime.mode cli alone: a proxied call's words are read per call".into());
+        }
+        for (i, entry) in runtime.non_path_positionals.iter().enumerate() {
+            if entry.subcommand.is_empty() {
+                wrong.push(format!("runtime.non_path_positionals[{i}].subcommand is empty: name the subcommand words it holds under"));
+            }
+            for token in entry.subcommand.iter().filter(|token| !is_subcommand_word(token)) {
+                wrong.push(format!("runtime.non_path_positionals[{i}].subcommand token {token:?} is not one subcommand word"));
+            }
+            for (j, flag) in entry.value_flags.iter().enumerate().filter(|(_, flag)| !pill_proto::integrations_exec::non_path_flag_ok(flag)) {
+                wrong.push(format!("runtime.non_path_positionals[{i}].value_flags[{j}] {flag:?} is not one flag: -- then a whole name, or - then one letter or digit (--owner, -L), with no = or whitespace"));
+            }
+        }
         if let Some(levels) = &runtime.tier_subcommands {
             self.check_tier_subcommands(levels, wrong);
         }
@@ -8822,6 +8872,93 @@ mod non_path_flag_tests {
         let left_out = IntegrationManifest::from_value(left_out).unwrap();
         assert!(left_out.runtime.non_path_flags.is_empty());
         assert!(serde_json::to_value(&left_out.runtime).unwrap().get("non_path_flags").is_none(), "left out when empty");
+    }
+}
+
+#[cfg(test)]
+mod non_path_positional_tests {
+    use super::*;
+    use pill_proto::integrations_exec::{proxied_escaping_word_with, EscapeOptions, NonPathFlagRule, NonPathPositionalRule};
+    use serde_json::json;
+
+    fn read(folder: &str) -> Value {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(folder).join("pill-plugin.json");
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    fn words(line: &str) -> Vec<String> {
+        line.split_whitespace().map(str::to_owned).collect()
+    }
+
+    /// GitHub names its five searches, whose words are the query, and only
+    /// the flags of each that take one value: never a switch (one read as a
+    /// value flag would hide the word after it), nor `--jq` and
+    /// `--template`, which `non_path_flags` names.
+    #[test]
+    fn githubs_non_path_positionals_are_its_searches_alone() {
+        let github = IntegrationManifest::from_value(read("github")).unwrap();
+        assert_eq!(github.check(None, true), Ok(()));
+        let rules = &github.runtime.non_path_positionals;
+        let expected = [
+            ("code", "--extension --filename --json --language --limit -L --match --owner --repo -R --size"),
+            ("commits", "--author --author-date --author-email --author-name --committer --committer-date --committer-email --committer-name --hash --json --limit -L --order --owner --parent --repo -R --sort --tree --visibility"),
+            ("issues", "--app --assignee --author --closed --commenter --comments --created --interactions --involves --json --label --language --limit -L --match --mentions --milestone --order --owner --project --reactions --repo -R --search-type --sort --state --team-mentions --updated --visibility"),
+            ("prs", "--app --assignee --author --base -B --checks --closed --commenter --comments --created --head -H --interactions --involves --json --label --language --limit -L --match --mentions --merged-at --milestone --order --owner --project --reactions --repo -R --review --review-requested --reviewed-by --sort --state --team-mentions --updated --visibility"),
+            ("repos", "--created --followers --forks --good-first-issues --help-wanted-issues --include-forks --json --language --license --limit -L --match --number-topics --order --owner --size --sort --stars --topic --updated --visibility"),
+        ];
+        assert_eq!(rules.len(), expected.len(), "nothing else");
+        for (rule, (sub, flags)) in rules.iter().zip(expected) {
+            assert_eq!(rule.subcommand, ["search", sub]);
+            assert!(rule.allow_leading_slash, "{sub}");
+            assert_eq!(rule.value_flags, words(flags), "{sub}");
+            for never in ["--web", "-w", "--archived", "--draft", "--locked", "--merge", "--merged", "--include-prs", "--no-assignee", "--no-label", "--no-milestone", "--no-project", "--jq", "-q", "--template", "-t"] {
+                assert!(!rule.value_flags.iter().any(|flag| flag == never), "{sub} {never}");
+            }
+            assert_eq!(rule.rule(), NonPathPositionalRule { subcommand: rule.subcommand.clone(), allow_leading_slash: true, value_flags: rule.value_flags.clone() });
+        }
+        // As the hub and the node read them.
+        let flags: Vec<NonPathFlagRule> = github.runtime.non_path_flags.iter().map(NonPathFlag::rule).collect();
+        let carried: Vec<NonPathPositionalRule> = rules.iter().map(NonPathPositional::rule).collect();
+        let check = |line: &str| proxied_escaping_word_with(&words(line), EscapeOptions::default(), &flags, &carried).cloned();
+        for (sub, _) in expected {
+            assert_eq!(check(&format!("search {sub} /tx/info --owner Equicom-Crypto --limit 30 --json repository,path")), None);
+            assert_eq!(check(&format!("search {sub} --web /etc/passwd")).as_deref(), Some("/etc/passwd"));
+            assert_eq!(check(&format!("search {sub} --owner /etc/passwd")).as_deref(), Some("/etc/passwd"));
+        }
+        assert_eq!(check("gist create /etc/passwd").as_deref(), Some("/etc/passwd"));
+    }
+
+    /// An empty or flag-like subcommand, a malformed value flag, an unknown
+    /// key, a missing subcommand and any mode but `cli` are refused.
+    #[test]
+    fn a_non_path_positional_is_scoped_to_a_subcommand_on_a_cli_alone() {
+        let with = |folder: &str, rules: Value| {
+            let mut raw = read(folder);
+            raw["runtime"]["non_path_positionals"] = rules;
+            IntegrationManifest::from_value(raw)
+        };
+        let wrong = |folder: &str, rules: Value| with(folder, rules).unwrap().check(None, true).unwrap_err();
+        let said = wrong("github", json!([{ "subcommand": [] }]));
+        assert!(said.iter().any(|why| why.contains("runtime.non_path_positionals[0].subcommand is empty")), "{said:?}");
+        for token in ["-R", "", "a b"] {
+            let said = wrong("github", json!([{ "subcommand": ["search", token] }]));
+            assert!(said.iter().any(|why| why.contains("runtime.non_path_positionals[0].subcommand token")), "{token:?}: {said:?}");
+        }
+        for flag in ["-", "--", "-qx", "--owner=", "--a.b", "owner", "---x", "--a b", ""] {
+            let said = wrong("github", json!([{ "subcommand": ["search"], "value_flags": ["--ok", flag] }]));
+            assert!(said.iter().any(|why| why.contains("runtime.non_path_positionals[0].value_flags[1]")), "{flag:?}: {said:?}");
+        }
+        for folder in ["buildkite", "alpha-vantage"] {
+            let said = wrong(folder, json!([{ "subcommand": ["search"] }]));
+            assert!(said.iter().any(|why| why.contains("runtime.non_path_positionals is for runtime.mode cli alone")), "{folder}: {said:?}");
+        }
+        assert!(with("github", json!([{ "allow_leading_slash": true }])).is_err(), "a subcommand is required");
+        assert!(with("github", json!([{ "subcommand": ["search"], "flag": "--jq" }])).is_err(), "no unknown key");
+        let off = with("github", json!([{ "subcommand": ["search"], "allow_leading_slash": false, "value_flags": [] }])).unwrap();
+        assert_eq!(off.check(None, true), Ok(()));
+        assert_eq!(serde_json::to_value(&off.runtime.non_path_positionals).unwrap(), json!([{ "subcommand": ["search"] }]), "left out when off");
+        let none = with("github", json!([])).unwrap();
+        assert!(serde_json::to_value(&none.runtime).unwrap().get("non_path_positionals").is_none(), "left out when empty");
     }
 }
 

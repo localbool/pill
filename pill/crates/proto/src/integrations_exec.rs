@@ -1132,6 +1132,14 @@ pub struct IntegrationRunSpec {
     /// is held to the full check, so an older hub or node fails closed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub non_path_flags: Vec<NonPathFlagRule>,
+    /// Subcommands whose positional words are never a path
+    /// (`runtime.non_path_positionals`: `gh search code /tx/info`), read by
+    /// the proxied path check with fewer heuristics
+    /// ([`proxied_escaping_word_with`]), on the hub and again on the node.
+    /// Left out (empty) by an older hub and ignored by an older node: every
+    /// such word is held to the full check (fail closed).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub non_path_positionals: Vec<NonPathPositionalRule>,
     /// The manifest's pairing-link pattern (`auth.extension_pair.pair_link_regex`):
     /// every match is scrubbed from what any run of this integration gives
     /// back, its errors included (B0.7 P1-2).
@@ -1829,6 +1837,26 @@ pub struct NonPathFlagRule {
     /// the rest to the full check (fail closed).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub multiple: bool,
+}
+
+/// One `runtime.non_path_positionals` entry, as the plugin's manifest says
+/// it: a subcommand whose positional words are never a path (a search's
+/// query, `gh search code /tx/info`), read only when the caller's words
+/// start with exactly `subcommand` ([`proxied_escaping_word_with`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NonPathPositionalRule {
+    pub subcommand: Vec<String>,
+    /// A positional word may start with one `/`, as
+    /// [`NonPathFlagRule::allow_leading_slash`] lets a value.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_leading_slash: bool,
+    /// The subcommand's flags known to take exactly one value, so the word
+    /// after one is its value and the word after that is positional again.
+    /// Their own values are never relaxed: each is held to the full check.
+    /// After any flag not named here (nor in `non_path_flags`), every later
+    /// word is held to it too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub value_flags: Vec<String>,
 }
 
 /// One `runtime.blocked_flag_value_suffixes` entry, as the plugin's
@@ -6819,8 +6847,67 @@ impl NonPathReading {
 /// non-path flag's value place included (`--jq -- -qx=/etc/passwd`: `gh`
 /// reads `--` as the end of its flags, not as `--jq`'s value), every word
 /// is held to the full check. With no rule, exactly [`escapes_with`] on
-/// every word.
+/// every word. [`proxied_escaping_word_with`] with no positional rule.
 pub fn proxied_escaping_word<'a>(argv: &'a [String], opts: EscapeOptions, non_path_flags: &[NonPathFlagRule]) -> Option<&'a String> {
+    proxied_escaping_word_with(argv, opts, non_path_flags, &[])
+}
+
+/// The `runtime.non_path_positionals` rules that hold for a call, merged.
+struct PositionalReading<'r> {
+    /// Where its positional words may start: past the longest subcommand.
+    start: usize,
+    reading: NonPathReading,
+    value_flags: Vec<&'r str>,
+}
+
+impl<'r> PositionalReading<'r> {
+    /// The rules whose subcommand starts `argv`; `None` with none. A rule
+    /// with an empty or malformed subcommand is never read, nor a malformed
+    /// value flag: a wire spec no manifest check read.
+    fn of(argv: &[String], rules: &'r [NonPathPositionalRule]) -> Option<Self> {
+        let word_ok = |word: &String| !word.is_empty() && !word.starts_with('-') && !word.chars().any(char::is_whitespace);
+        let mut merged: Option<Self> = None;
+        for rule in rules.iter().filter(|rule| !rule.subcommand.is_empty() && rule.subcommand.iter().all(word_ok) && argv.starts_with(&rule.subcommand)) {
+            // `multiple` keeps the reading relaxed with no leading `/`
+            // allowed, so a `file:/` anywhere in a word is still refused.
+            let merged = merged.get_or_insert_with(|| Self { start: 0, reading: NonPathReading { allow_leading_slash: false, multiple: true }, value_flags: Vec::new() });
+            merged.start = merged.start.max(rule.subcommand.len());
+            merged.reading.allow_leading_slash |= rule.allow_leading_slash;
+            merged.value_flags.extend(rule.value_flags.iter().map(String::as_str).filter(|flag| non_path_flag_ok(flag)));
+        }
+        merged
+    }
+
+    /// Whether `word` is a flag with its value attached, so it takes no
+    /// other word: any long one with an `=` (`--limit=30`), or a short value
+    /// flag (`-L30`), never a cluster only holding it (`-wL`).
+    fn attached(&self, word: &str) -> bool {
+        match word.strip_prefix("--") {
+            Some(rest) => rest.find('=').is_some_and(|at| at > 0),
+            None => self.value_flags.iter().any(|flag| flag.len() == 2 && word.len() > 2 && word.starts_with(flag)),
+        }
+    }
+}
+
+/// [`proxied_escaping_word`], a subcommand's positional words read by
+/// [`escapes_non_path_value_with`] too where one of the manifest's
+/// `non_path_positionals` names it (`gh search code /tx/info`). A rule is
+/// read only when the caller's words start with exactly its subcommand, no
+/// flag before it; rules that hold are merged. A word is positional only
+/// while every flag before it is accounted for:
+/// - A `non_path_flags` flag, read as [`proxied_escaping_word`] reads it.
+/// - One of the rule's `value_flags`: the next word is its value, or it is
+///   attached. Its value is never relaxed (`--owner /etc/passwd`).
+/// - A long flag with an attached value (`--name=x`), which takes no other.
+///
+/// After any other flag (`--web`, `-w`, `-wL`), or a flag's separate value
+/// that itself starts with `-` (`--template --input /etc/passwd`: a program
+/// that reads `--template` as a switch reads the path as `--input`'s value),
+/// every later word is held to the full check. The subcommand's own words
+/// always are. After a standalone `--`, a word is positional unless it
+/// starts with `-` or the full check already holds; a `--` in a flag's
+/// value place puts every word after it under that check.
+pub fn proxied_escaping_word_with<'a>(argv: &'a [String], opts: EscapeOptions, non_path_flags: &[NonPathFlagRule], non_path_positionals: &[NonPathPositionalRule]) -> Option<&'a String> {
     let mut active: Vec<(&str, NonPathReading)> = Vec::new();
     for rule in non_path_flags.iter().filter(|rule| {
         non_path_flag_ok(&rule.flag)
@@ -6838,12 +6925,31 @@ pub fn proxied_escaping_word<'a>(argv: &'a [String], opts: EscapeOptions, non_pa
             None => active.push((rule.flag.as_str(), NonPathReading { allow_leading_slash: rule.allow_leading_slash, multiple: rule.multiple })),
         }
     }
+    let positionals = PositionalReading::of(argv, non_path_positionals);
+    if active.is_empty() && positionals.is_none() {
+        return argv.iter().find(|word| escapes_with(word, opts));
+    }
+    // Sticky: a flag that may or may not take the next word was passed, so
+    // which later words are positional is not known.
+    let mut unknown_flag = false;
     let reading_of = |name: &str| active.iter().find(|(flag, _)| *flag == name).map(|(_, reading)| *reading);
     let mut i = 0;
     while i < argv.len() {
         let word = &argv[i];
-        if active.is_empty() || word == "--" {
-            return argv[i..].iter().find(|word| escapes_with(word, opts));
+        if positionals.as_ref().is_some_and(|positionals| i < positionals.start) {
+            if escapes_with(word, opts) {
+                return Some(word);
+            }
+            i += 1;
+            continue;
+        }
+        let positional = positionals.as_ref().filter(|_| !unknown_flag).map(|positionals| positionals.reading);
+        let positional_escapes = |word: &str| match positional {
+            Some(reading) if !word.starts_with('-') => escapes_non_path_value_with(word, opts, reading),
+            _ => escapes_with(word, opts),
+        };
+        if word == "--" {
+            return argv[i..].iter().find(|word| positional_escapes(word));
         }
         let reading = reading_of(word);
         if let Some(reading) = reading.filter(|reading| reading.multiple) {
@@ -6865,6 +6971,23 @@ pub fn proxied_escaping_word<'a>(argv: &'a [String], opts: EscapeOptions, non_pa
             if escapes {
                 return Some(value);
             }
+            unknown_flag |= value.starts_with('-');
+            i += 2;
+            continue;
+        }
+        if positionals.as_ref().is_some_and(|positionals| positionals.value_flags.contains(&word.as_str())) {
+            if escapes_with(word, opts) {
+                return Some(word);
+            }
+            if let Some(value) = argv.get(i + 1) {
+                if value == "--" {
+                    return argv[i + 2..].iter().find(|word| escapes_with(word, opts));
+                }
+                if escapes_with(value, opts) {
+                    return Some(value);
+                }
+                unknown_flag |= value.starts_with('-');
+            }
             i += 2;
             continue;
         }
@@ -6878,7 +7001,12 @@ pub fn proxied_escaping_word<'a>(argv: &'a [String], opts: EscapeOptions, non_pa
             (None, Some((value, reading))) => {
                 escapes_non_path_value_with(value, opts, reading) || value.trim_start_matches(tab_or_break).strip_prefix(['=', ':']).is_some_and(|rest| escapes_non_path_value_with(rest, opts, reading))
             }
-            (None, None) => escapes_with(word, opts),
+            (None, None) => {
+                if word.starts_with('-') && word != "-" {
+                    unknown_flag |= !positionals.as_ref().is_some_and(|positionals| positionals.attached(word));
+                }
+                positional_escapes(word)
+            }
         };
         if escapes {
             return Some(word);
@@ -12790,6 +12918,233 @@ mod tests {
             refused(&["ssm", "get-parameter", "--name", paramfile], paramfile);
             let filtered = v(&["ssm", "describe-parameters", "--parameter-filters", "Key=Name,Values=/a/", paramfile]);
             assert_eq!(proxied_escaping_word(&filtered, o, &filters), Some(&filtered[4]));
+        }
+    }
+
+    /// `gh`'s `runtime.non_path_positionals` for one search, its flags cut to
+    /// a few.
+    fn gh_search_positionals(sub: &str) -> Vec<NonPathPositionalRule> {
+        vec![NonPathPositionalRule { subcommand: v(&["search", sub]), allow_leading_slash: true, value_flags: v(&["--json", "--limit", "-L", "--owner", "--repo", "-R"]) }]
+    }
+
+    /// `gh`'s `non_path_flags`, its searches' `--template` too.
+    fn gh_search_flags(sub: &str) -> Vec<NonPathFlagRule> {
+        let mut flags = gh_non_path_flags();
+        flags.extend(["--template", "-t"].map(|flag| NonPathFlagRule { subcommand: Some(v(&["search", sub])), flag: flag.into(), ..NonPathFlagRule::default() }));
+        flags
+    }
+
+    /// The reported `gh search code /tx/info --owner ...` passes, as do its
+    /// variants around known flags and `--`, under every search; each is
+    /// refused with no rule (an older hub or node: fail closed).
+    #[test]
+    fn a_searchs_positional_word_is_no_path() {
+        let o = EscapeOptions::default();
+        let all = EscapeOptions { block_bare_env_vars: true, block_coder_paths: true, block_drive_relative: true };
+        let reported = ["/tx/info", "--owner", "Equicom-Crypto", "--limit", "30", "--json", "repository,path"];
+        for sub in ["code", "commits", "issues", "prs", "repos"] {
+            let (flags, rules) = (gh_search_flags(sub), gh_search_positionals(sub));
+            let argv = |rest: &[&str]| v(&[&["search", sub][..], rest].concat());
+            let said = argv(&reported);
+            assert_eq!(proxied_escaping_word(&said, o, &flags), Some(&said[2]), "the false positive this is for");
+            assert_eq!(proxied_escaping_word_with(&said, o, &flags, &[]), Some(&said[2]), "an older hub's empty rules: the full check");
+            for ok in [
+                &reported[..],
+                &["--owner", "x", "/tx/info"],
+                &["--owner=x", "--limit=3", "-L3", "-L=3", "/tx/info"],
+                &["--unnamed=x", "/tx/info"],
+                &["-L", "3", "/tx/info", "-R", "o/r", "/tx/other"],
+                &["/tx/info", "/tx/other", "plain"],
+                &["/"],
+                &["\"/tx/info\""],
+                &["route=/tx/info"],
+                &["path:/src"],
+                &["--", "/tx/info", "/tx/other"],
+                &["--owner", "x", "--", "/tx/info", "route=/x"],
+                &["--jq", ".[] | .path", "/tx/info"],
+                &["--jq=.[]", "-q.x", "/tx/info"],
+                &["--template", "{{.path}}", "-t", "{{.x}}", "/tx/info"],
+                &["/tx/info", "--web"],
+                &["/tx/info", "--owner"],
+                &["-", "/tx/info"],
+            ] {
+                assert_eq!(proxied_escaping_word_with(&argv(ok), o, &flags, &rules), None, "{sub} {ok:?}");
+            }
+            assert_eq!(proxied_escaping_word_with(&said, all, &flags, &rules), None, "every option on");
+            // With no `non_path_flags` at all the positional rule still holds.
+            assert_eq!(proxied_escaping_word_with(&said, o, &[], &rules), None);
+        }
+    }
+
+    /// Every way past a positional exemption is refused: a flag's value,
+    /// anything after a flag not accounted for, a `--` in a value's place, a
+    /// `-` word after `--`, another subcommand or a flag before it, a
+    /// malformed rule, and every host path shape inside a positional word.
+    #[test]
+    fn a_searchs_positional_word_is_no_way_to_a_host_path() {
+        let (flags, rules) = (gh_search_flags("code"), gh_search_positionals("code"));
+        let o = EscapeOptions::default();
+        let refused = |argv: &[&str], word: &str| {
+            let argv = v(argv);
+            assert_eq!(proxied_escaping_word_with(&argv, o, &flags, &rules).map(String::as_str), Some(word), "{argv:?}");
+        };
+        // A value flag's own value is never relaxed, separate or attached.
+        for bad in ["/etc/passwd", "a=/etc/passwd", "@/x", "../x", "~/x"] {
+            refused(&["search", "code", "--owner", bad], bad);
+            refused(&["search", "code", "/ok", "-L", bad], bad);
+            for attached in [format!("--owner={bad}"), format!("-L{bad}"), format!("-L={bad}"), format!("--unnamed={bad}")] {
+                refused(&["search", "code", "/ok", &attached], &attached);
+            }
+        }
+        // After a flag not accounted for, every later word gets the full check, for good.
+        for unknown in ["--web", "-w", "-wL", "-x3", "--input", "--=x", "--limitless"] {
+            refused(&["search", "code", "/ok", unknown, "/etc/passwd"], "/etc/passwd");
+            refused(&["search", "code", unknown, "plain", "--owner", "x", "/etc/passwd"], "/etc/passwd");
+            refused(&["search", "code", unknown, "--", "/etc/passwd"], "/etc/passwd");
+            refused(&["search", "code", unknown, "a=/etc/passwd"], "a=/etc/passwd");
+        }
+        // So does a flag's separate value that is itself written as a flag.
+        for flag in ["--template", "-t", "--jq", "-q", "--owner", "-L"] {
+            refused(&["search", "code", flag, "--input", "/etc/passwd"], "/etc/passwd");
+            refused(&["search", "code", flag, "--limit", "/etc/passwd"], "/etc/passwd");
+            refused(&["search", "code", flag, "-", "/etc/passwd"], "/etc/passwd");
+            refused(&["search", "code", flag, "--input=/etc/passwd"], "--input=/etc/passwd");
+            // A `--` in its value place ends the flags: the full check.
+            refused(&["search", "code", flag, "--", "/etc/passwd"], "/etc/passwd");
+        }
+        // A `non_path_flags` value keeps its own reading: no leading `/`.
+        refused(&["search", "code", "--template", "/etc/passwd"], "/etc/passwd");
+        refused(&["search", "code", "--jq=/etc/passwd"], "--jq=/etc/passwd");
+        // After `--`, a word starting with `-` gets the full check.
+        refused(&["search", "code", "--", "--input=/etc/passwd"], "--input=/etc/passwd");
+        refused(&["search", "code", "--", "/ok", "-F/etc/passwd"], "-F/etc/passwd");
+        // Its subcommand alone, right at the start.
+        refused(&["search", "repos", "/x"], "/x");
+        refused(&["search", "/x"], "/x");
+        refused(&["gist", "create", "/etc/passwd"], "/etc/passwd");
+        refused(&["-R", "o/r", "search", "code", "/x"], "/x");
+        refused(&["search", "-R", "o/r", "code", "/x"], "/x");
+        refused(&["search", "--", "code", "/x"], "/x");
+        // Host paths inside a positional word, before and after `--`.
+        let shapes = [
+            "..", "../x", "/a/../etc/passwd", "/..", "//etc/passwd", "/\\etc", "\\\\host\\share", " /etc/passwd", "\t/etc/passwd", "/\t/etc/passwd", "/\r/etc/passwd", "/\n/etc/passwd", ".\t./etc", "file:/x", "file:x", "FILE:///etc/passwd",
+            "fileb:/x", "fi\tle:/x", "a file:/x", "path:file:/x", "k@=fileb://x", "@/etc/passwd", "/a@/etc/passwd", "@ /etc/passwd", "~", "~/x", "/a/~root", "$HOME/x", "${HOME}", "/a/$HOME/x", "${UNSET:-/x}", "/a/${UNSET:-/x}", "%USERPROFILE%\\x",
+            "/a/%USERPROFILE%\\x", "C:\\x", "C:/x", "x:///etc/passwd", "s3://~/x",
+        ];
+        for bad in shapes {
+            refused(&["search", "code", bad], bad);
+            refused(&["search", "code", "/ok", "--owner", "x", bad], bad);
+            refused(&["search", "code", "--", "/ok", bad], bad);
+        }
+        for (opts, bad) in [
+            (EscapeOptions { block_drive_relative: true, ..o }, &["C:x", "%USERPROFILE%", "/a/%USERPROFILE%"][..]),
+            (EscapeOptions { block_coder_paths: true, ..o }, &["text:/etc/passwd", "/a/text:/etc/passwd"]),
+            (EscapeOptions { block_bare_env_vars: true, ..o }, &["$HOME", "/a/$HOME"]),
+        ] {
+            for bad in bad {
+                let argv = v(&["search", "code", *bad]);
+                assert_eq!(proxied_escaping_word_with(&argv, opts, &flags, &rules), Some(&argv[2]), "{bad} {opts:?}");
+            }
+        }
+    }
+
+    /// Positional rules a manifest check never read, and several at once.
+    #[test]
+    fn a_malformed_positional_rule_is_never_read_and_rules_that_hold_merge() {
+        let o = EscapeOptions::default();
+        let rule = |sub: &[&str], allow_leading_slash: bool, value_flags: &[&str]| NonPathPositionalRule { subcommand: v(sub), allow_leading_slash, value_flags: v(value_flags) };
+        for sub in [&[][..], &[""], &["-R"], &["--"], &["a b"], &["search", "-x"], &["a\t"]] {
+            let argv = v(&[sub, &["/etc/passwd"]].concat());
+            assert_eq!(proxied_escaping_word_with(&argv, o, &[], &[rule(sub, true, &[])]), argv.last(), "{sub:?}");
+        }
+        // A malformed value flag is no known flag.
+        for flag in ["-qx", "--a.b", "---x"] {
+            let argv = v(&["s", flag, "x", "/etc/passwd"]);
+            assert_eq!(proxied_escaping_word_with(&argv, o, &[], &[rule(&["s"], true, &[flag])]), argv.last(), "{flag}");
+        }
+        // No leading `/` unless it says so; the other heuristics are off
+        // all the same, a `file:/` anywhere still refused.
+        let plain = [rule(&["s"], false, &[])];
+        for (word, passes) in [("/x", false), ("a=/x", true), ("a file:/x", false), ("k@=fileb://x", false)] {
+            assert_eq!(proxied_escaping_word_with(&v(&["s", word]), o, &[], &plain).is_none(), passes, "{word}");
+        }
+        // Merged: the longest subcommand, either's leading `/`, both's flags.
+        let merged = [rule(&["s"], true, &["-a"]), rule(&["s", "c"], false, &["-b"])];
+        assert_eq!(proxied_escaping_word_with(&v(&["s", "c", "-a", "1", "-b", "2", "/x"]), o, &[], &merged), None);
+        assert_eq!(proxied_escaping_word_with(&v(&["s", "/x"]), o, &[], &merged), None);
+        assert!(proxied_escaping_word_with(&v(&["s", "d", "-b", "2", "/x"]), o, &[], &merged).is_some());
+        // A subcommand word itself is always held to the full check.
+        let argv = v(&["/etc/passwd", "x"]);
+        assert_eq!(proxied_escaping_word_with(&argv, o, &[], &[rule(&["/etc/passwd"], true, &[])]), Some(&argv[0]));
+        // An empty call, and one shorter than the rule.
+        assert_eq!(proxied_escaping_word_with(&[], o, &[], &merged), None);
+        assert_eq!(proxied_escaping_word_with(&v(&["s"]), o, &[], &[rule(&["s", "c"], true, &[])]), None);
+    }
+
+    /// Whatever the words, a host path that passes is one `gh` reads as a
+    /// positional word: every call of up to four words over its flags
+    /// (known, a switch, one the rule does not name that takes a file) is
+    /// read as pflag reads it and compared.
+    #[test]
+    fn a_host_path_passes_only_where_gh_reads_a_positional_word() {
+        const PATH: &str = "/etc/passwd";
+        let words = [PATH, "x", "--", "--owner", "-L", "-L3", "--owner=x", "--web", "-w", "-wL", "--file", "--file=x", "-Fx", "-F", "--template", "-q", "--jq=.x"];
+        let (flags, rules, o) = (gh_search_flags("code"), gh_search_positionals("code"), EscapeOptions::default());
+        // pflag: a flag that takes a value takes the next word whatever it
+        // is, `--` included; else `--` ends the flags.
+        let takes_next = |word: &str| matches!(word, "--owner" | "-L" | "-wL" | "--file" | "-F" | "--template" | "-q");
+        let all_positional = |argv: &[String]| {
+            let mut i = 0;
+            while i < argv.len() {
+                if argv[i] == "--" {
+                    return true;
+                }
+                let takes = takes_next(&argv[i]);
+                if takes && argv.get(i + 1).is_some_and(|value| value == PATH) {
+                    return false;
+                }
+                i += if takes { 2 } else { 1 };
+            }
+            true
+        };
+        let mut passed = 0;
+        for len in 1..=4u32 {
+            for mut n in 0..words.len().pow(len) {
+                let mut argv = v(&["search", "code"]);
+                for _ in 0..len {
+                    argv.push(words[n % words.len()].to_owned());
+                    n /= words.len();
+                }
+                if argv.iter().any(|word| word == PATH) && proxied_escaping_word_with(&argv, o, &flags, &rules).is_none() {
+                    assert!(all_positional(&argv[2..]), "{argv:?}");
+                    passed += 1;
+                }
+            }
+        }
+        assert!(passed > 1000, "the exemption is exercised: {passed}");
+    }
+
+    /// `non_path_positionals` is left off the wire when empty, its parts
+    /// when off, and read as such when absent; with none, the check is
+    /// [`proxied_escaping_word`] to the word.
+    #[test]
+    fn non_path_positionals_are_left_out_when_off() {
+        assert!(serde_json::to_value(IntegrationRunSpec::default()).unwrap().get("non_path_positionals").is_none(), "left out when empty");
+        let older: IntegrationRunSpec = serde_json::from_value(serde_json::to_value(IntegrationRunSpec::default()).unwrap()).unwrap();
+        assert!(older.non_path_positionals.is_empty());
+        let plain = NonPathPositionalRule { subcommand: v(&["search", "code"]), ..NonPathPositionalRule::default() };
+        assert_eq!(serde_json::to_value(&plain).unwrap(), json!({ "subcommand": ["search", "code"] }));
+        assert_eq!(serde_json::from_value::<NonPathPositionalRule>(json!({ "subcommand": ["search", "code"] })).unwrap(), plain);
+        let run = IntegrationRunSpec { non_path_positionals: gh_search_positionals("code"), ..IntegrationRunSpec::default() };
+        let wire = serde_json::to_value(&run).unwrap();
+        assert_eq!(wire["non_path_positionals"][0]["allow_leading_slash"], true);
+        assert_eq!(serde_json::from_value::<IntegrationRunSpec>(wire).unwrap(), run);
+        let flags = gh_search_flags("code");
+        for argv in [v(&["search", "code", "/x"]), v(&["search", "code", "--jq", "a=/x", "--", "a=/x"]), v(&["api", "--jq", "--input", "/x"]), v(&["pr", "list", "-t", "a=/x"])] {
+            for o in [EscapeOptions::default(), EscapeOptions { block_bare_env_vars: true, block_coder_paths: true, block_drive_relative: true }] {
+                assert_eq!(proxied_escaping_word_with(&argv, o, &flags, &[]), proxied_escaping_word(&argv, o, &flags), "{argv:?}");
+                assert_eq!(proxied_escaping_word_with(&argv, o, &[], &[]), argv.iter().find(|word| escapes_with(word, o)), "{argv:?}");
+            }
         }
     }
 

@@ -472,6 +472,27 @@ keeps the defaults.
   plan a manifest naming these. AWS names them for its Parameter Store,
   CloudWatch Logs, IAM and Secrets Manager keys
   (`plugins/integrations/aws/AUDIT.md`).
+- `non_path_positionals` (a `cli` only) names subcommands whose positional
+  words are never a path, such as a search's query:
+  `{"subcommand": ["search", "code"], "allow_leading_slash": true,
+  "value_flags": ["--owner", "--limit", "-L"]}` passes
+  `gh search code /tx/info --owner octo` in a call from another machine or a
+  sandbox. `subcommand` is required, and the call's words must start with
+  exactly it, no flag before it. Such a word is read as a `non_path_flags`
+  value is, `allow_leading_slash` included: `..`, `//`, `~`, `@/`-files, a
+  `file:/` anywhere and variables that expand into a path are still refused.
+  `value_flags` lists the subcommand's flags that always take one value, so
+  the check knows which words are positional. It relaxes none of their
+  values (`--owner /etc/passwd` is refused), and must never list a switch or
+  a flag whose value is optional. After a flag that neither it nor
+  `non_path_flags` names (`--web`, `-wL`; a long one with its value attached,
+  `--name=x`, is fine), or a separate value that itself starts with `-`,
+  every later word is held to the full check. So is a word starting with `-`
+  after a standalone `--`, and every word after a `--` in a flag's value
+  place. Checked on the hub and again on the node; a hub or node from before
+  it holds every word to the full check. Never name a subcommand that opens
+  a file its positional words name (`gh gist create`). Never on `remote_mcp`
+  or `stdio_mcp`.
 - `exec_helpers` (a `cli` only) names the helper programs a call from
   elsewhere may run besides its own, each a bare name (`["node"]`:
   `posthog-cli api` runs Node as a child). At most 8, each once, and never
@@ -491,7 +512,7 @@ keeps the defaults.
 - **A remote MCP** is always `hub_direct`, and only a remote MCP is: the hub
   calls the hosted server itself and never runs a program for it. So it has
   no `command`, `args`, `env_overrides`, `blocked_subcommands`,
-  `blocked_flags`, `blocked_arg_prefixes`, `blocked_arg_substrings`, `blocked_flag_value_suffixes`, `block_dotted_flags`, `normalize_blocked_flags`, `block_bare_env_vars`, `block_coder_paths`, `non_path_flags`, `requires_socket_gate`,
+  `blocked_flags`, `blocked_arg_prefixes`, `blocked_arg_substrings`, `blocked_flag_value_suffixes`, `block_dotted_flags`, `normalize_blocked_flags`, `block_bare_env_vars`, `block_coder_paths`, `non_path_flags`, `non_path_positionals`, `requires_socket_gate`,
   `output_redaction`, `allow_read_only_stdin`, program `install` or `triggers`, and it signs in with `remote_mcp_oauth`,
   with an API key (`api_key_guided`, sent as `auth.remote_mcp_api_key`
   says) or not at all (`none`). Its `remote_mcp_url` may name a `select`
@@ -2366,7 +2387,9 @@ notes that only what the script prints goes on.
   `arn:aws:s3:::bucket`, `X:100-200`, `$50`) pass. The value of one of the
   manifest's `runtime.non_path_flags` (`gh`'s `--jq` filter) is read with
   fewer heuristics: never split at `=` nor read as a cluster, still
-  refused a rooted, `~`, `..`, `@/`-file or variable path. It reads words, never a language or
+  refused a rooted, `~`, `..`, `@/`-file or variable path. So is a positional
+  word of one of its `runtime.non_path_positionals` (`gh search code
+  /tx/info`), which may start with one `/`. It reads words, never a language or
   coder grammar embedded in one: the OS sandbox above stays the backstop.
 - **A call from elsewhere reaches only its manifest's hosts and runs only
   its own program.** Its network goes through a proxy of its own to the

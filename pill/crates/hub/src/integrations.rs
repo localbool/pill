@@ -53,7 +53,7 @@ use std::time::Duration;
 use pill_plugin::integration::{ExecutionLocality, FieldType, IntegrationManifest, ProfileIsolationStrategy, RuntimeMode};
 use pill_plugin::integration::ConfigDirScope;
 use pill_proto::integrations_exec::{
-    arg_id_check, blocked_arg_prefix, blocked_arg_prefix_reason, blocked_subcommand_reason, starts_with_flag, blocked_arg_substring, blocked_arg_substring_reason, blocked_flag, blocked_flag_value_suffix, blocked_flag_value_suffix_reason, normalized_blocked_flag, dotted_flag, dotted_flag_reason, empty_env_ref_reason, escape_reason, proxied_empty_env_ref, proxied_escaping_word, spec_empty_env_vars, EscapeOptions, INVALID_ARG, blocked_flag_reason, check_argv, env_name_ok, env_reserved, program_check, tier_allows_offered, BlockedFlagRule, ExtensionPairSpec, HostProof, IntegrationOp, IntegrationResult, IntegrationRunSpec,
+    arg_id_check, blocked_arg_prefix, blocked_arg_prefix_reason, blocked_subcommand_reason, starts_with_flag, blocked_arg_substring, blocked_arg_substring_reason, blocked_flag, blocked_flag_value_suffix, blocked_flag_value_suffix_reason, normalized_blocked_flag, dotted_flag, dotted_flag_reason, empty_env_ref_reason, escape_reason, proxied_empty_env_ref, proxied_escaping_word_with, spec_empty_env_vars, EscapeOptions, INVALID_ARG, blocked_flag_reason, check_argv, env_name_ok, env_reserved, program_check, tier_allows_offered, BlockedFlagRule, ExtensionPairSpec, HostProof, IntegrationOp, IntegrationResult, IntegrationRunSpec,
     IntegrationTierRules, DEFAULT_PROFILE, EXEC_OUTPUT_ASKED_MOST, EXEC_OUTPUT_DEFAULT, EXEC_OUTPUT_FILE_DEFAULT, EXEC_OUTPUT_FILE_MOST, EXEC_OUTPUT_MOST, EXEC_STDIN_MOST, EXEC_TIMEOUT_DEFAULT_MS, EXEC_TIMEOUT_MOST_MS, ISOLATED_ENV, ISOLATED_HOME, LINK_PATTERN_MOST, PAIR_STEP_MS,
     PROFILE_DIR, SHARED_DIR, TELEMETRY_BASELINE, baseline_equivalent, exec_helper_check, expect_json_check, http_probe_check, owner_step_code_check, owner_step_code_slot, SecretString, mcp_probe_tool_check, network_host_check, output_redaction_check, profile_file_check, profile_subdir_check, ArgBinding, HttpProbe, HttpProbeAlsoOk, HttpProbeHeader, HttpProbeMethod, InstallOrder, InstallStep, McpProbe, ReleaseAsset, SecretMap,
     INSTALL_DIR, normalize_github_api_endpoint, is_interpreter, is_shell, pinned_len, pins_script, secret_config_flag_override, secret_config_flag_override_normalized, secret_config_spec_check, SecretConfigFileSpec, AWS_SSO_CREDENTIAL_ENVS, AwsSsoRun, aws_sso_run_check,
@@ -927,12 +927,13 @@ pub fn plan_run_for_tier(entry: &Entry, profile: &str, tier: CapabilityTier, arg
 }
 
 /// A proxied run's caller's words, held to its own folder before the hub
-/// sends it ([`proxied_escaping_word`]: `fileb:///etc/hosts`,
+/// sends it ([`proxied_escaping_word_with`]: `fileb:///etc/hosts`,
 /// `--in=$HOME/x`, `../secret`, `${UNSET:-/etc/passwd}`, and, where the
 /// manifest says so, a bare `$HOME` or a coder path such as
 /// `text:/etc/passwd`; the value of one of its `non_path_flags`, `gh`'s
-/// `--jq` filter, read with fewer heuristics); the node refuses them
-/// again. A run on the caller's own machine is its own to name paths on.
+/// `--jq` filter, and a positional word of one of its
+/// `non_path_positionals`, `gh search code /tx/info`, read with fewer
+/// heuristics); the node refuses them again. A run on the caller's own machine is its own to name paths on.
 /// Held as on a macOS or Linux host ([`proxied_path_check_for_os`] with no
 /// OS said): where the hosting machine is known, say its OS.
 pub(crate) fn proxied_path_check(run: &IntegrationRunSpec) -> Result<(), String> {
@@ -951,7 +952,7 @@ pub(crate) fn proxied_path_check_for_os(run: &IntegrationRunSpec, host_os: Optio
     }
     let windows_host = host_os.and_then(pill_proto::integrations_exec::os_kind_of) == Some("windows");
     let opts = EscapeOptions::of_run_on(run, windows_host);
-    match proxied_escaping_word(&run.argv, opts, &run.non_path_flags) {
+    match proxied_escaping_word_with(&run.argv, opts, &run.non_path_flags, &run.non_path_positionals) {
         // A build is read where it is by AppDrop's own tools, never named
         // to a run held in its own folder.
         Some(word) if run.integration_id == appdrop::INTEGRATION => Err(format!("{} AppDrop builds are published with `{}` (it reads the build where this thread runs, cloud sandboxes too, and keeps the link's key), and crash reports read with `{}`", escape_reason(word), appdrop::PUBLISH_TOOL, appdrop::CRASHES_TOOL)),
@@ -1183,6 +1184,7 @@ fn plan_program(entry: &Entry, profile: &str, argv: &[String], setup: bool, tier
         block_bare_env_vars: manifest.runtime.block_bare_env_vars(),
         block_coder_paths: manifest.runtime.block_coder_paths(),
         non_path_flags: manifest.runtime.non_path_flags.iter().map(pill_plugin::integration::NonPathFlag::rule).collect(),
+        non_path_positionals: manifest.runtime.non_path_positionals.iter().map(pill_plugin::integration::NonPathPositional::rule).collect(),
         pair_link_regex: entry.pair_link_regex()?,
         allowed_hosts: manifest_hosts(manifest),
         exec_helpers: exec_helpers(entry)?,
@@ -8599,6 +8601,41 @@ mod tests {
         let mut own = plan(&["gist", "create", "-d", "--jq", "/etc/passwd"]);
         own.proxied = false;
         assert_eq!(proxied_path_check(&own), Ok(()));
+    }
+
+    /// The GitHub manifest's `runtime.non_path_positionals` reach the plan,
+    /// so a proxied `gh search code /tx/info` passes on the hub under each
+    /// search, while a flag's value, a word after a switch and another
+    /// subcommand's file are still refused, as is all of it on a plan with
+    /// no rules (an older hub's).
+    #[test]
+    fn a_proxied_gh_search_for_a_leading_slash_passes_and_a_path_beside_it_does_not() {
+        let catalog = bundled();
+        let github = catalog.get("github").unwrap();
+        let plan = |argv: &[&str]| {
+            let mut run = plan_run(github, "work", &v(argv)).unwrap();
+            run.proxied = true;
+            run
+        };
+        for sub in ["code", "commits", "issues", "prs", "repos"] {
+            let run = plan(&["search", sub, "/tx/info", "--owner", "Equicom-Crypto", "--limit", "30", "--json", "repository,path"]);
+            assert_eq!(proxied_path_check(&run), Ok(()), "{sub}");
+            assert_eq!(proxied_path_check_for_os(&run, Some("Windows 11")), Ok(()), "{sub}");
+            assert!(proxied_path_check(&IntegrationRunSpec { non_path_positionals: Vec::new(), ..run }).unwrap_err().contains("`/tx/info` names a path outside"), "{sub}");
+        }
+        for (bad, word) in [
+            (&["search", "code", "/ok", "--owner", "/etc/passwd"][..], "/etc/passwd"),
+            (&["search", "code", "--web", "/etc/passwd"], "/etc/passwd"),
+            (&["search", "code", "--template", "--input", "/etc/passwd"], "/etc/passwd"),
+            (&["search", "code", "--owner", "--", "/etc/passwd"], "/etc/passwd"),
+            (&["search", "code", "--", "--input=/etc/passwd"], "--input=/etc/passwd"),
+            (&["search", "code", "/a/../etc/passwd"], "/a/../etc/passwd"),
+            (&["gist", "create", "/etc/passwd"], "/etc/passwd"),
+            (&["-R", "o/r", "search", "code", "/x"], "/x"),
+        ] {
+            let said = proxied_path_check(&plan(bad)).expect_err(word);
+            assert!(said.contains(&format!("`{word}` names a path outside")), "{bad:?}: {said}");
+        }
     }
 
     /// `itm_01MAAXY6A78JFG9HK51WGEKPFJ`: a proxied `gh` subcommand that

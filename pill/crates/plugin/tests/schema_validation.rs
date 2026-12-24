@@ -1961,6 +1961,34 @@ fn a_non_path_flag_allows_a_leading_slash_or_several_values_under_a_subcommand_a
 }
 
 #[test]
+fn a_non_path_positional_is_scoped_to_a_subcommand_and_only_for_a_cli() {
+    let schema = schema();
+    let runtime = &schema["$defs"]["runtime"]["properties"];
+    let entry = &runtime["non_path_positionals"]["items"];
+    // One rule in the schema and in `IntegrationManifest::check`.
+    assert_eq!(entry["properties"]["value_flags"]["items"]["pattern"], pill_plugin::integration::NON_PATH_FLAG_PATTERN);
+    assert_eq!(entry["properties"]["subcommand"]["items"], runtime["non_path_flags"]["items"]["properties"]["subcommand"]["items"]);
+    assert_eq!(entry["properties"]["allow_leading_slash"]["default"], false);
+    let cases = Cases { validator: Validator::new(&schema) };
+    let rule = json!({ "subcommand": ["search", "code"], "allow_leading_slash": true, "value_flags": ["--owner", "-L"] });
+    for (what, rules) in [("a search", json!([rule.clone()])), ("a subcommand alone", json!([{ "subcommand": ["search"] }])), ("none", json!([]))] {
+        cases.valid(what, template(), |m| m["runtime"]["non_path_positionals"] = rules.clone());
+    }
+    cases.refused("positionals on a remote MCP", remote(), |m| m["runtime"]["non_path_positionals"] = json!([rule.clone()]), "/runtime/non_path_positionals", "false");
+    cases.refused("positionals on a stdio MCP", template(), |m| { m["runtime"]["mode"] = json!("stdio_mcp"); m["runtime"]["non_path_positionals"] = json!([rule.clone()]); }, "/runtime/non_path_positionals", "false");
+    cases.refused("positionals everywhere", template(), |m| m["runtime"]["non_path_positionals"] = json!([{ "allow_leading_slash": true }]), "/runtime/non_path_positionals/0", "required");
+    cases.refused("an empty subcommand", template(), |m| m["runtime"]["non_path_positionals"] = json!([{ "subcommand": [] }]), "/runtime/non_path_positionals/0/subcommand", "minItems");
+    for token in ["-R", "", "a b"] {
+        cases.refused(&format!("the subcommand word {token:?}"), template(), |m| m["runtime"]["non_path_positionals"] = json!([{ "subcommand": [token] }]), "/runtime/non_path_positionals/0/subcommand/0", "pattern");
+    }
+    for flag in ["-", "--", "-qx", "--owner=", "owner", ""] {
+        cases.refused(&format!("the value flag {flag:?}"), template(), |m| m["runtime"]["non_path_positionals"] = json!([{ "subcommand": ["search"], "value_flags": [flag] }]), "/runtime/non_path_positionals/0/value_flags/0", "pattern");
+    }
+    cases.refused("a leading slash as a word", template(), |m| m["runtime"]["non_path_positionals"] = json!([{ "subcommand": ["search"], "allow_leading_slash": "yes" }]), "/runtime/non_path_positionals/0/allow_leading_slash", "type");
+    cases.refused("an unknown field", template(), |m| m["runtime"]["non_path_positionals"] = json!([{ "subcommand": ["search"], "flag": "--jq" }]), "/runtime/non_path_positionals/0/flag", "false");
+}
+
+#[test]
 fn blocked_arg_prefixes_are_short_words_and_only_for_a_program() {
     let schema = schema();
     let runtime = &schema["$defs"]["runtime"]["properties"];

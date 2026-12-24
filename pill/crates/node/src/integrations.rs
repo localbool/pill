@@ -73,7 +73,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use pill_proto::integrations_exec::{
-    baseline_equivalent, bind_args, blocked_arg_prefix, blocked_arg_prefix_reason, blocked_arg_substring, blocked_arg_substring_reason, blocked_flag, blocked_flag_reason, blocked_flag_value_suffix, blocked_flag_value_suffix_reason, blocked_prefix, blocked_subcommand_reason, starts_with_flag, normalized_blocked_flag, check_argv, cleanup_args, dotted_flag, dotted_flag_reason, env_name_ok, env_reserved, empty_env_ref_reason, escape_reason, fill_id, proxied_empty_env_ref, proxied_escaping_word, EscapeOptions, http_probe_url_check, ip_is_public, isolates_home, mcp_probe_tool_check, pair_status_of,
+    baseline_equivalent, bind_args, blocked_arg_prefix, blocked_arg_prefix_reason, blocked_arg_substring, blocked_arg_substring_reason, blocked_flag, blocked_flag_reason, blocked_flag_value_suffix, blocked_flag_value_suffix_reason, blocked_prefix, blocked_subcommand_reason, starts_with_flag, normalized_blocked_flag, check_argv, cleanup_args, dotted_flag, dotted_flag_reason, env_name_ok, env_reserved, empty_env_ref_reason, escape_reason, fill_id, proxied_empty_env_ref, proxied_escaping_word_with, EscapeOptions, http_probe_url_check, ip_is_public, isolates_home, mcp_probe_tool_check, pair_status_of,
     profile_key_check, profile_subdir_check, program_check, scrub, scrub_forms, scrub_with_forms, session_of, with_dirs, ExtensionPairSpec, HostProof, HttpProbe, IntegrationAnswer, IntegrationOp, IntegrationOrder, IntegrationResult, McpProbe,
     IntegrationRunOutput, IntegrationRunSpec, OwnerStep, PairLink, SeedFile, BROWSER_ID, EXEC_OUTPUT_DEFAULT, EXEC_OUTPUT_FILE_MOST, EXEC_OUTPUT_MOST, EXEC_STDIN_MOST, EXEC_TIMEOUT_MOST_MS, GIT_CONFIG_GLOBAL, ISOLATED_ENV, ISOLATED_HOME, LINK_PATTERN_MOST, MIN_SECRET_LEN,
     PASSTHROUGH_ENV, PAIR_STEP_MS, REDACTED, SHARED, TELEMETRY_BASELINE, URL_MOST, InstallOrder, InstallStep, SecretMap, INSTALL_DIR, INSTALL_ENV, INSTALL_PASSTHROUGH_ENV, RELEASE_DOWNLOAD_CEILING, RELEASE_UNPACK_CEILING,
@@ -2394,11 +2394,12 @@ impl Runner {
         // A caller elsewhere works on what it passes, never on this
         // machine's files (a bare `$HOME` or a coder path neither, where
         // its manifest says so; a drive-relative `C:x` on Windows alone).
-        // A `non_path_flags` value (`gh`'s `--jq` filter) is read with
-        // fewer heuristics; with none (an older hub), every word is held to
+        // A `non_path_flags` value (`gh`'s `--jq` filter) and a
+        // `non_path_positionals` word (`gh search code /tx/info`) are read
+        // with fewer heuristics; with none (an older hub), every word is held to
         // the full check.
         let opts = EscapeOptions { block_drive_relative: cfg!(windows), ..EscapeOptions::of_run(run) };
-        if proxied && let Some(word) = proxied_escaping_word(argv, opts, &run.non_path_flags) {
+        if proxied && let Some(word) = proxied_escaping_word_with(argv, opts, &run.non_path_flags, &run.non_path_positionals) {
             return Err(escape_reason(word));
         }
         // The folders, private, parents first.
@@ -7190,7 +7191,7 @@ fn unwrapped(line: &str, said: &str, after: &[&str], how: Wrapped) -> String {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use pill_proto::integrations_exec::{escapes, escapes_with, secret_forms, ExtensionPairSpec, IntegrationRunSpec, NonPathFlagRule, SeedPart, REDACTED};
+    use pill_proto::integrations_exec::{escapes, escapes_with, proxied_escaping_word, secret_forms, ExtensionPairSpec, IntegrationRunSpec, NonPathFlagRule, NonPathPositionalRule, SeedPart, REDACTED};
     use std::os::unix::fs::PermissionsExt;
 
     fn scratch(name: &str) -> PathBuf {
@@ -8498,6 +8499,48 @@ esac
         unscoped.non_path_flags = vec![NonPathFlagRule { subcommand: None, flag: "--names".into(), allow_leading_slash: true, multiple: true }];
         let said = refusal(&runner, unscoped).await;
         assert!(said.contains("`/crpko/dev/a` names a path outside this run's own folder"), "{said}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The node reads a run's `non_path_positionals` as the hub does: the
+    /// reported `gh search code /tx/info` passes, and a path in a flag's
+    /// value, after a switch or a `--` in a value's place, behind another
+    /// subcommand, and an older hub's run (no rules) are refused here again,
+    /// before any sandbox is set up.
+    #[tokio::test]
+    async fn a_proxied_search_word_is_read_as_the_hub_reads_it_on_the_node() {
+        let dir = scratch("searchwords");
+        let runner = runner(&dir, "ex-tool", ARGS_SCRIPT);
+        std::fs::create_dir_all(runner.profile_dir("example", "work").unwrap()).unwrap();
+        keep(&runner, "example", "work", r#"{"EX_TOKEN":"tok_live_abcdef123456"}"#);
+        let words = |argv: &[&str]| argv.iter().map(|w| (*w).to_owned()).collect::<Vec<String>>();
+        let mut run = spec("ex-tool", &["search", "code", "/tx/info", "--owner", "Equicom-Crypto", "--limit", "30", "--json", "repository,path"]);
+        run.proxied = true;
+        let said = refusal(&runner, run.clone()).await;
+        assert!(said.contains("`/tx/info` names a path outside this run's own folder"), "an older hub's run, no rules: {said}");
+        run.non_path_positionals = vec![NonPathPositionalRule { subcommand: words(&["search", "code"]), allow_leading_slash: true, value_flags: words(&["--owner", "--limit", "-L", "--json"]) }];
+        let opts = EscapeOptions { block_drive_relative: cfg!(windows), ..EscapeOptions::of_run(&run) };
+        assert_eq!(proxied_escaping_word_with(&run.argv, opts, &run.non_path_flags, &run.non_path_positionals), None);
+        if confinable() {
+            assert!(ran(&runner, run.clone()).await.stdout.contains("args=search code /tx/info --owner Equicom-Crypto"), "it runs");
+        }
+        for (argv, word) in [
+            (&["search", "code", "/ok", "--owner", "/etc/passwd"][..], "/etc/passwd"),
+            (&["search", "code", "--web", "/etc/passwd"], "/etc/passwd"),
+            (&["search", "code", "--owner", "--", "/etc/passwd"], "/etc/passwd"),
+            (&["search", "code", "--", "--input=/etc/passwd"], "--input=/etc/passwd"),
+            (&["search", "code", "/a/../etc/passwd"], "/a/../etc/passwd"),
+            (&["search", "code", "//etc/passwd"], "//etc/passwd"),
+            (&["search", "repos", "/x"], "/x"),
+            (&["-R", "o/r", "search", "code", "/x"], "/x"),
+        ] {
+            let said = refusal(&runner, IntegrationRunSpec { argv: words(argv), ..run.clone() }).await;
+            assert!(said.contains(&format!("`{word}` names a path outside this run's own folder")), "{argv:?}: {said}");
+        }
+        // A rule with no subcommand is never read, here as on the hub.
+        let unscoped = IntegrationRunSpec { non_path_positionals: vec![NonPathPositionalRule { allow_leading_slash: true, ..NonPathPositionalRule::default() }], ..run.clone() };
+        let said = refusal(&runner, unscoped).await;
+        assert!(said.contains("`/tx/info` names a path outside this run's own folder"), "{said}");
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -1134,6 +1134,41 @@ async fn an_aws_resource_key_from_elsewhere_is_sent_and_a_host_path_behind_it_is
     assert!(tokio::time::timeout(Duration::from_millis(300), w.studio.until("an order it was never sent", order_of)).await.is_err(), "nothing is sent it");
 }
 
+/// A GitHub search for a leading-`/` term from another machine: the reported
+/// `gh search code /tx/info` is sent the host word for word, its manifest's
+/// positional rules riding the order so the host reads them again, while a
+/// path in a flag's value, after a switch, inside the term or behind another
+/// subcommand is refused before any machine is asked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_github_search_for_a_leading_slash_is_sent_and_a_host_path_beside_it_is_not() {
+    let mut w = World::open("integrations-proxy-gh-search", &[INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE], Runs::Laptop).await;
+    let studio = w.studio_id.clone();
+    w.connect("github", &studio, Some(("Work", "work")), "standard");
+    let reported = ["search", "code", "/tx/info", "--owner", "Equicom-Crypto", "--limit", "30", "--json", "repository,path"];
+    let call = w.call(EXEC_TOOL, json!({ "integration": "github", "args": reported })).await;
+    let order = w.studio_runs_for(&call, "[]").await;
+    let IntegrationOp::Exec { run, .. } = &order.op else { panic!("{:?}", order.op) };
+    assert!(run.proxied && run.program == "gh", "{run:?}");
+    assert_eq!(run.argv, words(&reported), "the words as asked");
+    let rule = run.non_path_positionals.iter().find(|rule| rule.subcommand == words(&["search", "code"]));
+    assert!(rule.is_some_and(|rule| rule.allow_leading_slash && rule.value_flags.iter().any(|flag| flag == "--owner")), "carried to the host, which reads them again: {:?}", run.non_path_positionals);
+    assert_eq!(w.result(&call).await.error, None);
+
+    for (asked, word) in [
+        (&["search", "code", "/ok", "--owner", "/etc/passwd"][..], "/etc/passwd"),
+        (&["search", "code", "--web", "/etc/passwd"], "/etc/passwd"),
+        (&["search", "code", "--template", "--input", "/etc/passwd"], "/etc/passwd"),
+        (&["search", "code", "--owner", "--", "/etc/passwd"], "/etc/passwd"),
+        (&["search", "code", "/a/../etc/passwd"], "/a/../etc/passwd"),
+        (&["search", "code", "file:/etc/passwd"], "file:/etc/passwd"),
+        (&["gist", "create", "/etc/passwd"], "/etc/passwd"),
+    ] {
+        let why = w.refused(EXEC_TOOL, json!({ "integration": "github", "args": asked })).await;
+        assert!(why.contains(&format!("`{word}` names a path outside this run's own folder")), "{asked:?}: {why}");
+    }
+    assert!(tokio::time::timeout(Duration::from_millis(300), w.studio.until("an order it was never sent", order_of)).await.is_err(), "nothing is sent it");
+}
+
 /// `#19298` Review 2 m2/m3 and `#25091` Step 4: what every proxied call is
 /// held to (`..:`, `${UNSET:-/x}`, `%NAME%`) is refused by the hub before
 /// any machine is asked, while a manifest with neither switch passes a

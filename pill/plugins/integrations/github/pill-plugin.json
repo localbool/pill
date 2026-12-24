@@ -144,6 +144,52 @@
       { "subcommand": ["search", "repos"], "flag": "--template" },
       { "subcommand": ["search", "repos"], "flag": "-t" }
     ],
+    "non_path_positionals": [
+      {
+        "subcommand": ["search", "code"],
+        "allow_leading_slash": true,
+        "value_flags": [
+          "--extension", "--filename", "--json", "--language", "--limit", "-L", "--match", "--owner", "--repo", "-R",
+          "--size"
+        ]
+      },
+      {
+        "subcommand": ["search", "commits"],
+        "allow_leading_slash": true,
+        "value_flags": [
+          "--author", "--author-date", "--author-email", "--author-name", "--committer", "--committer-date", "--committer-email", "--committer-name", "--hash", "--json",
+          "--limit", "-L", "--order", "--owner", "--parent", "--repo", "-R", "--sort", "--tree", "--visibility"
+        ]
+      },
+      {
+        "subcommand": ["search", "issues"],
+        "allow_leading_slash": true,
+        "value_flags": [
+          "--app", "--assignee", "--author", "--closed", "--commenter", "--comments", "--created", "--interactions", "--involves", "--json",
+          "--label", "--language", "--limit", "-L", "--match", "--mentions", "--milestone", "--order", "--owner", "--project",
+          "--reactions", "--repo", "-R", "--search-type", "--sort", "--state", "--team-mentions", "--updated", "--visibility"
+        ]
+      },
+      {
+        "subcommand": ["search", "prs"],
+        "allow_leading_slash": true,
+        "value_flags": [
+          "--app", "--assignee", "--author", "--base", "-B", "--checks", "--closed", "--commenter", "--comments", "--created",
+          "--head", "-H", "--interactions", "--involves", "--json", "--label", "--language", "--limit", "-L", "--match",
+          "--mentions", "--merged-at", "--milestone", "--order", "--owner", "--project", "--reactions", "--repo", "-R", "--review",
+          "--review-requested", "--reviewed-by", "--sort", "--state", "--team-mentions", "--updated", "--visibility"
+        ]
+      },
+      {
+        "subcommand": ["search", "repos"],
+        "allow_leading_slash": true,
+        "value_flags": [
+          "--created", "--followers", "--forks", "--good-first-issues", "--help-wanted-issues", "--include-forks", "--json", "--language", "--license", "--limit",
+          "-L", "--match", "--number-topics", "--order", "--owner", "--size", "--sort", "--stars", "--topic", "--updated",
+          "--visibility"
+        ]
+      }
+    ],
     "tier_subcommands": {
       "read_only": [
         ["auth", "status"],
