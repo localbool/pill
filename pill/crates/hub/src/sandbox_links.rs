@@ -654,7 +654,7 @@ pub struct SandboxLinks {
     /// Asks a CLI account's tool on its node for the key a fresh sandbox's
     /// repositories are cloned with on the hub. Set once as the hub starts.
     forges: std::sync::OnceLock<Arc<crate::git::Forges>>,
-    /// Threads whose sandbox [`SandboxLinks::recovering`] is reaching again
+    /// Threads whose sandbox [`SandboxLinks::start_recovering`] reaches again
     /// after the hub started, for a turn or for work held in the background
     /// ([`SandboxLinks::is_recovering`]): their sandbox server is welcomed
     /// even if older than the hub's, so neither is ever cut.
@@ -1852,16 +1852,21 @@ impl SandboxLinks {
     }
 
     /// Whether the thread's sandbox is being reached again after the hub
-    /// started ([`SandboxLinks::recovering`]): for a turn over its link,
-    /// open or handed and not begun, or, running with no turn, for work its
-    /// threads hold in the background
+    /// started ([`SandboxLinks::start_recovering`]): for a turn over its
+    /// link, open or handed and not begun, or, running with no turn, for
+    /// work its threads hold in the background
     /// ([`SandboxLinks::link_holds_work_read`]). Set from the scan of the
     /// hub's start ([`SandboxLinks::prepare_recovering`]), before its reach
     /// asks for the thread's lock, until just before that lock is let go
-    /// ([`Recovering`]). Meanwhile neither the reaper
-    /// ([`SandboxLinks::reap_now`]) nor a wake making room
-    /// ([`SandboxLinks::pause_idle_for`]) puts it to sleep, and a live link
-    /// of an older release is not upgraded ([`SandboxLinks::stale_live`]).
+    /// ([`Recovering`]). Meanwhile:
+    ///
+    /// - neither the reaper ([`SandboxLinks::reap_now`]) nor a wake making
+    ///   room ([`SandboxLinks::pause_idle_for`]) puts it to sleep;
+    /// - its server is welcomed even if of an older release (`allow_older`
+    ///   in `connect`), and a live link of one is not upgraded
+    ///   ([`SandboxLinks::stale_live`]);
+    /// - its server, stalled before its hello, is not started anew
+    ///   (`may_restart_stalled`).
     pub fn is_recovering(&self, thread: &ThreadId) -> bool {
         self.recovering_threads.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(thread)
     }
@@ -4319,33 +4324,14 @@ impl SandboxLinks {
         }
     }
 
-    /// After the hub started: each thread whose turn was open in its
-    /// sandbox when the hub stopped is reached again, so the turn goes on,
-    /// or ends; one that cannot be reached is away, and its turn ends as
-    /// any node's does when it stays away. A running sandbox with no turn
-    /// whose threads hold work in the background (as the record kept it,
-    /// [`SandboxLinks::link_holds_work_read`]; unread: none) is connected
-    /// to again, and only that
-    /// ([`SandboxLinks::reconnect_holding_work`]): its link back says
-    /// so, and its harness's work is served again (its Antigravity lease
-    /// leased anew as the node says it holds work); one that cannot be
-    /// connected to is never made again, woken or let go for it.
-    ///
-    /// Every thread to be reached is marked ([`SandboxLinks::is_recovering`])
-    /// before this returns. Its two steps in one: the hub's start takes them
-    /// apart, the jobs a stopped hub left swept between them.
-    pub async fn recovering(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
-        let prepared = self.prepare_recovering().await;
-        self.start_recovering(prepared)
-    }
-
-    /// The first step of [`SandboxLinks::recovering`]: finds what is to be
-    /// reached again, each thread marked ([`SandboxLinks::is_recovering`])
+    /// The first step of the hub's start over these links: finds what is to
+    /// be reached again, each thread marked ([`SandboxLinks::is_recovering`])
     /// as it is found, from the hub's own record alone. Nothing is reached,
-    /// told or changed yet: dropped before it is started, it only lets its
-    /// marks go. Whatever starts after it (the sweep of the jobs a stopped
-    /// hub left, the reaper: [`SandboxLinks::reaping`]) never has one put to
-    /// sleep before it is reached, however long it was idle.
+    /// told or changed yet: dropped before it is started
+    /// ([`SandboxLinks::start_recovering`]), it only lets its marks go.
+    /// Whatever starts after it (the sweep of the jobs a stopped hub left,
+    /// the reaper: [`SandboxLinks::reaping`]) never has one put to sleep
+    /// before it is reached, however long it was idle.
     pub async fn prepare_recovering(&self) -> PreparedRecovery {
         // Read once for them all, not again for each.
         let mut helpers: HashMap<NodeId, Vec<ThreadId>> = HashMap::new();
@@ -4391,22 +4377,39 @@ impl SandboxLinks {
         PreparedRecovery { found }
     }
 
-    /// The second step of [`SandboxLinks::recovering`]: reaches what
-    /// `prepared` found, then goes over the sleeping ones
+    /// The second step, once the jobs a stopped hub left are swept: reaches
+    /// what `prepared` ([`SandboxLinks::prepare_recovering`]) found, then
+    /// goes over the sleeping ones
     /// ([`SandboxLinks::reconcile_sleeping_now`], the task answered). All of
     /// it goes on after this returns, so no provider holds up the hub's
     /// start.
+    ///
+    /// Each thread whose turn was open in its sandbox when the hub stopped
+    /// is reached again, so the turn goes on, or ends; one that cannot be
+    /// reached is away, and its turn ends as any node's does when it stays
+    /// away. A running sandbox with no turn whose threads hold work in the
+    /// background (as the record kept it,
+    /// [`SandboxLinks::link_holds_work_read`]; unread: none) is connected
+    /// to again, and only that
+    /// ([`SandboxLinks::reconnect_holding_work`]): its link back says
+    /// so, and its harness's work is served again (its Antigravity lease
+    /// leased anew as the node says it holds work); one that cannot be
+    /// connected to is never made again, woken or let go for it.
     pub fn start_recovering(self: &Arc<Self>, prepared: PreparedRecovery) -> tokio::task::JoinHandle<()> {
         self.note_start(|order, now| order.reaching = Some(now));
         for found in prepared.found {
             let me = self.clone();
             match found {
                 ToRecover::Away(b) => {
-                    // Unless woken since it was found: a job reattached to
-                    // may have, to hand on what it brought back.
-                    if self.binding(&b.thread).is_some_and(|now| now.link == b.link && matches!(now.state, BindingState::Sleeping | BindingState::Waking)) {
-                        let _ = self.runner.send(Msg::NodeDown { node: b.link, at: self.clock.now() });
-                    }
+                    // Said whatever its binding says by now: a job
+                    // reattached to since may be waking it, to hand on what
+                    // it brought back, and has it `Running` before it is
+                    // connected to. Should that connect fail, nothing else
+                    // starts the away wait and the turn stays open for good.
+                    // Should it succeed, this does no harm: the runner
+                    // passes over it for a link that is up, and a later
+                    // `NodeUp` ends the wait.
+                    let _ = self.runner.send(Msg::NodeDown { node: b.link, at: self.clock.now() });
                 }
                 ToRecover::HeldWork(b, mark) => {
                     tokio::spawn(async move {
@@ -4452,7 +4455,8 @@ impl SandboxLinks {
     /// (#11486 M2): a sleep and a member's stop note the binding `sleeping`
     /// before the provider is told to stop it, so a hub that ended between
     /// the two left it running, unseen by the reaper (which looks only at
-    /// `running` ones). Looked at once as the hub starts ([`Self::recovering`]).
+    /// `running` ones). Looked at once as the hub starts
+    /// ([`Self::start_recovering`]).
     ///
     /// Per provider that can wake one again: its own list, once, where it
     /// gives one, and a sandbox not on it whole is not asked of; else, and
@@ -6944,20 +6948,23 @@ esac
 
         /// What the hub's start counts on to start the reaper after it: each
         /// running sandbox holding work is marked as being reached again by
-        /// the time [`SandboxLinks::recovering`] returns, one with none
-        /// never, and the mark goes as its reach ends.
+        /// the time [`SandboxLinks::prepare_recovering`] returns, one with
+        /// none never, and the mark goes as its reach ends.
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-        async fn those_to_be_reached_again_are_marked_before_recovering_returns() {
+        async fn those_to_be_reached_again_are_marked_before_they_are_reached() {
             let mut w = World::start("recovering-marks").await;
             let (held, _) = w.made("Build").await;
             let (idle, _) = w.made("Idle").await;
             holds_work(&w, &held).await;
 
-            // Its reach waits for its lock, so its mark stays.
-            let lock = w.links().hold_for_tests(&held).await;
-            let reconciling = w.links().recovering().await;
+            let prepared = w.links().prepare_recovering().await;
             assert!(w.links().is_recovering(&held), "marked already");
             assert!(!w.links().is_recovering(&idle), "nothing to reach it for");
+            // Its reach waits for its lock, so its mark stays.
+            let lock = w.links().hold_for_tests(&held).await;
+            let reconciling = w.links().start_recovering(prepared);
+            assert!(w.links().is_recovering(&held), "marked until its reach ends");
+            assert!(!w.links().is_recovering(&idle));
             drop(lock);
             reconciling.await.unwrap();
             let until = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -6992,6 +6999,61 @@ esac
             drop(prepared);
             assert!(!w.links().is_recovering(&held) && !w.links().is_recovering(&parent), "let go");
             assert_eq!(w.links().reap_now().await, 2, "idle as any is");
+        }
+
+        /// A sleeping sandbox with a turn still open as the hub starts, woken
+        /// between being found and the reaches (a job reattached to hands on
+        /// what it brought back) by a wake that has it running and then
+        /// cannot connect: its link is still said to be down, so the away
+        /// wait ends the turn. Nothing else would.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_sleeping_sandbox_woken_but_not_connected_before_the_reaches_is_still_said_to_be_down() {
+            use pill_proto::wire::{EntryFrame, TurnMark};
+            let mut w = World::start("recovering-away-woken").await;
+            let (thread, link) = w.made("Build").await;
+            assert_eq!(w.reaped().await, 1);
+            let begun = TurnMark::Started { harness: None, model: None, member: false, grant: None };
+            let piece = EntryFrame { thread: thread.clone(), seq: 1, at: w.clock.now(), block: 0, open: false, entry: None, detail: None, turn: Some(begun), ask: None, retract: false };
+            assert!(matches!(w.hub.transcripts.take_from(&link, &piece, true), crate::transcripts::Taken::Next));
+            w.hub.transcripts.write(&link, piece).await;
+            w.hub.transcripts.flush().await;
+            assert!(w.hub.transcripts.view(&thread).is_some_and(|v| v.turn_open));
+
+            // The links of a hub started again on what this one kept, what
+            // they tell its runner read here.
+            let old = w.links();
+            let config = LinksConfig { ready_within: Duration::from_secs(1), ..old.config.clone() };
+            let (tx, mut told) = mpsc::unbounded_channel();
+            let links = SandboxLinks::new(
+                config,
+                &old.data,
+                old.keys.clone(),
+                old.places.clone(),
+                old.record.clone(),
+                old.nodes.clone(),
+                old.outbox.clone(),
+                old.transcripts.clone(),
+                tx,
+                old.clock.clone(),
+                old.ids.clone(),
+            )
+            .unwrap();
+            let state = || links.binding(&thread).unwrap().state;
+            assert_eq!(state(), BindingState::Sleeping);
+            let prepared = links.prepare_recovering().await;
+            assert!(matches!(&prepared.found[..], [ToRecover::Away(b)] if b.thread == thread));
+
+            // Woken at its provider, its server never answering.
+            let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+            std::fs::write(w.here.join("port"), closed.to_string()).unwrap();
+            assert!(links.ensure_connected_for_thread(&thread, Some(&link)).await.is_err());
+            assert_eq!(state(), BindingState::Running, "woken, never connected");
+            assert!(!links.outbox.connected(&link));
+            let mut downs = || std::iter::from_fn(|| told.try_recv().ok()).filter(|msg| matches!(msg, Msg::NodeDown { node, .. } if node == &link)).count();
+            assert_eq!(downs(), 0, "the failed wake says nothing of its link");
+
+            links.start_recovering(prepared).await.unwrap();
+            assert_eq!(downs(), 1, "its link is said to be down, once");
         }
 
         /// A helper's transfer over its parent's link wakes the parent's

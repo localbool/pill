@@ -1358,6 +1358,38 @@ async fn a_turn_open_in_a_sandbox_when_the_hub_restarts_goes_on_after() {
     assert_eq!(node_rows(&m.hub).await, 0);
 }
 
+/// A hub that restarts with a turn still open in a sandbox its member
+/// stopped has nothing to reach: its link is away from the start, and the
+/// turn ends once the away wait is over, never left open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_open_in_a_sleeping_sandbox_when_the_hub_restarts_ends_on_the_away_wait() {
+    let mut m = setup_many("sandbox-restart-asleep", &[("Mock Cloud", CLOUD)]).await;
+    let provider = m.provs[0].provider.id.clone();
+    let thread = thread_at(&mut m, "Stopped mid-turn", &format!("sandbox:{provider}"));
+    m.member.done("thread.send", json!({ "thread": thread, "text": "Start" }));
+    let mut conn = m.provs[0].sandboxd.next().await;
+    let seq = start_turn(&mut conn, &thread).await;
+    wait_for("the turn to be open", || m.hub.transcripts.view(&thread).is_some_and(|v| v.turn_open && v.last_seq >= seq)).await;
+    m.member.done("sandbox.stop", json!({ "provider": provider, "sandbox": conn.sandbox, "kill": false }));
+    conn.closed().await;
+    wait_for("its sandbox to sleep", || m.hub.sandbox_links.binding(&thread).is_some_and(|b| b.state == BindingState::Sleeping)).await;
+    // The away wait of the hub that stops is far longer than this test.
+    assert!(m.hub.transcripts.view(&thread).unwrap().turn_open, "still open as the hub stops");
+    assert_eq!(state_of(&mut m.member, &thread), "running");
+
+    m.config.node_away_ms = 300;
+    let mut m = m.restart().await;
+    let until = tokio::time::Instant::now() + WITHIN;
+    while state_of(&mut m.member, &thread) == "running" {
+        assert!(tokio::time::Instant::now() < until, "the turn was left open");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let (row, _) = m.member.thread(thread.as_str());
+    assert_eq!(row["last_turn"]["how"], "interrupted", "{row}");
+    assert!(row["last_turn"]["reason"].as_str().is_some_and(|why| why.contains("could not be reached")), "{row}");
+    assert_eq!(lines(&m.provs[0].here.join("created-args")).len(), 1, "never made again");
+}
+
 /// The steers kept for `thread` on disk, in order: whether each went out,
 /// and to which node.
 fn kept_on_disk(m: &Many, thread: &ThreadId) -> Vec<(bool, Option<NodeId>)> {
