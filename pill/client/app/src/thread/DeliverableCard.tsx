@@ -170,23 +170,26 @@ export function useThreadDeliverables(thread: () => string | null, settle: () =>
       // A hub with no deliverables yet, or none to see: no cards.
     }
   };
-  createEffect(
-    () => [thread(), link()] as const,
-    ([id], was) => {
-      if (was && was[0] !== id) (setList([]), setMore(false));
-      void read();
-    },
-  );
-  createEffect(settle, (_, was) => {
-    if (was !== undefined) void read();
-  });
   let timer: ReturnType<typeof setInterval> | undefined;
+  /** Keeps the one reread timer: running while the page is seen, none while it is hidden. Safe to call at any time. */
   const follow = () => {
     if (typeof document !== "undefined" && document.visibilityState === "hidden") {
       clearInterval(timer);
       timer = undefined;
     } else if (timer === undefined) timer = setInterval(() => void read(), REREAD_MS);
   };
+  createEffect(
+    () => [thread(), link()] as const,
+    ([id], was) => {
+      if (was && was[0] !== id) (setList([]), setMore(false));
+      void read();
+      // A web view may say `visibilitychange` late or never (sync client `resumed`): a line that opens also starts the reread.
+      follow();
+    },
+  );
+  createEffect(settle, (_, was) => {
+    if (was !== undefined) void read();
+  });
   const seen = () => {
     if (timer === undefined && document.visibilityState !== "hidden") void read();
     follow();

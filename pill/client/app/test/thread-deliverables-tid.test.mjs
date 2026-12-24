@@ -13,12 +13,16 @@ const J = JSON.stringify;
 const SOLID = import.meta.resolve("solid-js").replace(/server(\.dev)?\.js$/, "solid.js");
 const solid = await import(SOLID);
 const { isThreadId } = await load("ids");
+// The hub's lines as `sync.ts` counts them: one more each time a line opens.
+const [link, setLink] = solid.createSignal(0, { ownedWrite: true });
+globalThis.__dlcTidLink = link;
+const lineOpens = () => setLink((n) => n + 1);
 
 // Each `deliverables.list` asked, as the hub would get it.
 const calls = (globalThis.__dlcTidCalls = []);
 const { useThreadDeliverables } = await load("thread/DeliverableCard", {
   "solid-js": `import { For, Show, createEffect, createSignal, onCleanup, untrack } from ${J(SOLID)};`,
-  "../sync": "const link = () => 0;",
+  "../sync": "const link = () => globalThis.__dlcTidLink();",
   "../route": "const go = () => {}, phone = () => false, place = () => ({ project: null });",
   "../deliverables/hubBridge":
     "const listDeliverables = (args) => (globalThis.__dlcTidCalls.push(args), Promise.resolve({ deliverables: [{ id: `dlv-${args.thread}` }], more: false })), getDeliverable = () => Promise.reject(new Error(\"none\"));",
@@ -35,6 +39,7 @@ const { useThreadDeliverables } = await load("thread/DeliverableCard", {
 });
 
 const GOOD = "thr_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+const OTHER = "thr_01ARZ3NDEKTSV4RRFFQ69G5FAW";
 const REREAD_MS = 20_000;
 const tick = () => new Promise((r) => setTimeout(r, 0));
 async function settle(n = 4) {
@@ -140,6 +145,89 @@ test("while the page is hidden no reread is kept; shown again, the files are rea
     else delete globalThis.document;
   }
 });
+
+/** Runs `body` on a page of its own visibility, with the timers mocked and the reread's live ones counted. */
+async function onPage(visibilityState, body) {
+  const page = Object.assign(new EventTarget(), { visibilityState });
+  const had = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", { configurable: true, value: page });
+  mock.timers.enable({ apis: ["setInterval"] });
+  const live = new Set();
+  const { setInterval: start, clearInterval: stop } = globalThis;
+  globalThis.setInterval = (fn, ms, ...rest) => {
+    const t = start(fn, ms, ...rest);
+    if (ms === REREAD_MS) live.add(t);
+    return t;
+  };
+  globalThis.clearInterval = (t) => (live.delete(t), stop(t));
+  try {
+    calls.length = 0;
+    await body({ page, timers: () => live.size, see: (state) => ((page.visibilityState = state), page.dispatchEvent(new Event("visibilitychange"))) });
+  } finally {
+    globalThis.setInterval = start;
+    globalThis.clearInterval = stop;
+    mock.timers.reset();
+    if (had) Object.defineProperty(globalThis, "document", had);
+    else delete globalThis.document;
+  }
+}
+
+test("a thread opened while the page is hidden keeps no reread; shown, its files are read at once and one reread runs", () =>
+  onPage("hidden", async ({ timers, see }) => {
+    const m = mount(GOOD);
+    await settle();
+    assert.equal(timers(), 0, "no timer while hidden");
+    assert.equal(calls.length, 1, "read on open");
+    mock.timers.tick(3 * REREAD_MS);
+    await settle();
+    assert.equal(calls.length, 1, "no reread while hidden");
+    see("visible");
+    assert.equal(timers(), 1, "one timer when shown");
+    await settle();
+    assert.equal(calls.length, 2, "read at once when shown");
+    mock.timers.tick(REREAD_MS);
+    await settle();
+    assert.equal(calls.length, 3, "then one reread");
+    m.dispose();
+    assert.equal(timers(), 0, "none once the thread closed");
+  }));
+
+test("a line that opens starts the reread the page never said it could: one timer while seen, none while hidden", () =>
+  onPage("hidden", async ({ page, timers }) => {
+    const m = mount(GOOD);
+    await settle();
+    lineOpens();
+    await settle();
+    assert.equal(calls.length, 2, "read again on the new line");
+    assert.equal(timers(), 0, "still no timer while hidden");
+    // The web view is back but never says `visibilitychange`.
+    page.visibilityState = "visible";
+    lineOpens();
+    await settle();
+    assert.equal(calls.length, 3, "read on the line that opened");
+    assert.equal(timers(), 1, "the reread runs again");
+    mock.timers.tick(REREAD_MS / 2);
+    lineOpens();
+    await settle();
+    assert.equal(calls.length, 4, "read on another line");
+    assert.equal(timers(), 1, "never a second timer");
+    mock.timers.tick(REREAD_MS / 2);
+    await settle();
+    assert.equal(calls.length, 5, "the running timer kept its time, and fired once");
+    // Hidden, and never said either: the next line lets the timer go.
+    page.visibilityState = "hidden";
+    lineOpens();
+    await settle();
+    assert.equal(timers(), 0, "let go of while hidden");
+    page.visibilityState = "visible";
+    m.setRaw(OTHER);
+    await settle();
+    assert.equal(timers(), 1, "another thread opened: one timer");
+    m.dispose();
+    lineOpens();
+    await settle();
+    assert.equal(timers(), 0, "none once the thread closed");
+  }));
 
 test("Thread.tsx reads its files by the parsed id, as it reads its children", () => {
   const src = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../src/thread/Thread.tsx"), "utf8");
