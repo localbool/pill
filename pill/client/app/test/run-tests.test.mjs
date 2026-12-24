@@ -8,9 +8,10 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { MOST, inTime } from "./in-time.mjs";
 import { INPUTS, begin, end, stale } from "../tools/built-dist.mjs";
 import { classify } from "../tools/list-unit-tests.mjs";
-import { passes, readsClock, unitConcurrency } from "../tools/run-tests.mjs";
+import { LONG, passes, readsClock, unitConcurrency } from "../tools/run-tests.mjs";
 
 const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const RUNNER = join(APP, "tools/run-tests.mjs");
@@ -26,13 +27,46 @@ test("the passes together run every test file once; those that read the clock, a
   assert.deepEqual(ran, readdirSync(join(APP, "test")).filter((f) => f.endsWith(".test.mjs")).map((f) => `test/${f}`).sort());
   assert.deepEqual(passes("unit", picked, 4), all.slice(0, 2));
   assert.deepEqual(passes("browser", picked, 4), all.slice(2));
+  assert.deepEqual(all[0].files.slice(0, LONG.length), LONG, "the longest first, every one still a unit file");
   // Budgets of 5 to 2000 ms, some of which failed with other files beside them.
   for (const f of ["list-unit-tests", "model-picker-cutover", "docs-parity", "sidebar-pages-charts"]) assert.ok(all[1].files.includes(`test/${f}.test.mjs`), f);
 });
 
 test("a test reads the clock by its code, never by a comment or a string", () => {
-  for (const src of ["const t = performance.now();", "assert.ok(Date.now() - t < 50);", "process.hrtime.bigint()", "const c = process.cpuUsage();", "`${Date.now()}`"]) assert.ok(readsClock(src), src);
+  for (const src of ["const t = performance.now();", "assert.ok(Date.now() - t < 50);", "process.hrtime.bigint()", "const c = process.cpuUsage();", "`${Date.now()}`", "inTime(2000, run);"]) assert.ok(readsClock(src), src);
   for (const src of ["// performance.now()", 'const s = "Date.now()";', "new Date(0)", "clock.now()", "/Date.now/.test(s)"]) assert.ok(!readsClock(src), src);
+});
+
+test("inTime: the fastest of three goes, the limit stretched only as far as the machine is slow, never past MOST", () => {
+  // Each go, and the yardstick after one past the limit, takes what the list says next.
+  const goes = (...takes) => {
+    let now = 0;
+    let ran = 0;
+    const take = () => void (now += takes.shift());
+    const check = () => inTime(100, () => (ran++, take()), "the walk", { clock: () => now, stick: take });
+    return { check, ran: () => ran };
+  };
+  const quick = goes(99);
+  quick.check();
+  assert.equal(quick.ran(), 1);
+  const paused = goes(150, 250, 99);
+  paused.check();
+  assert.equal(paused.ran(), 2, "one go held up is not the walk's");
+  goes(190, 500).check();
+  assert.throws(goes(210, 500, 210, 500, 210, 500).check, /the walk took 210 ms \(the machine 2\.0x slow\), .*the limit is 100 ms/);
+  assert.throws(goes(101, 10, 101, 10, 101, 10).check, /1\.0x slow/, "a fast machine never shortens it, nor passes a slow walk");
+  assert.throws(goes(...Array(3).fill([100 * MOST, 1e6]).flat()).check, /4\.0x slow/);
+  assert.throws(() => inTime(100, () => assert.fail("wrong answer")), /wrong answer/);
+});
+
+test("inTime: a walk that reads its input again for each piece fails for real", () => {
+  const text = "[[ ".repeat(50_000);
+  const quadratic = () => {
+    let n = 0;
+    for (let i = 0; i < text.length; i += 3) for (let j = i; j < text.length; j += 3) n += text.charCodeAt(j);
+    return n;
+  };
+  assert.throws(() => inTime(100, quadratic), /the limit is 100 ms/);
 });
 
 test("unit files at once: held to the CPUs and the memory, at least one; PILL_APP_UNIT_CONCURRENCY is taken as asked", () => {

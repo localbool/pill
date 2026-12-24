@@ -39,14 +39,22 @@ function memoryLimit() {
   return held > 0 ? Math.min(held, totalmem()) : totalmem();
 }
 
+/**
+ * The longest files, half the unit files' time between them, first in the side-by-side pass so none is left running
+ * alone at its end. They read the clock too, but hold nothing to a time a busy machine would miss: a date, a wait's
+ * deadline, or (office-calc-po2b) the product's own 5 s. A file that gets a tight limit of its own leaves this list.
+ */
+export const LONG = ["office-calc-po2b", "drafts-journal", "virtual", "integrations-remote-mcp-oauth", "unified-back-nav", "stock-views-design-creative"].map((n) => `test/${n}.test.mjs`);
+
 /** Whether a test's code (not its comments or strings) reads the real clock, so may hold what it tests to a time. */
-export const readsClock = (src) => /\b(?:performance\s*\.\s*now|Date\s*\.\s*now|process\s*\.\s*(?:hrtime|cpuUsage))\b/.test(lex(src).code);
+export const readsClock = (src) => /\b(?:inTime\s*\(|performance\s*\.\s*now\b|Date\s*\.\s*now\b|process\s*\.\s*(?:hrtime|cpuUsage)\b)/.test(lex(src).code);
 
 /** The passes to run: every test file in exactly one of the three. */
 export function passes(which, { unit, excluded }, concurrency, timed = (file) => readsClock(readFileSync(join(APP, file), "utf8"))) {
-  const clocked = new Set(unit.filter(timed));
+  const long = LONG.filter((f) => unit.includes(f));
+  const clocked = new Set(unit.filter((f) => !long.includes(f) && timed(f)));
   const all = [
-    { name: "unit", of: "unit", files: unit.filter((f) => !clocked.has(f)), concurrency },
+    { name: "unit", of: "unit", files: [...long, ...unit.filter((f) => !clocked.has(f) && !long.includes(f))], concurrency },
     { name: "unit (timed)", of: "unit", files: [...clocked], concurrency: 1 },
     { name: "browser", of: "browser", files: excluded.map((e) => e.file), concurrency: 1 },
   ];

@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { inTime } from "./in-time.mjs";
 import { load } from "./ts.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -159,11 +160,15 @@ test("lint: a 2 MiB adversarial bundle is linted in well under a second", () => 
     "drags and dots": fill('<div draggable="true" class="d"></div><span data-dot></span>\n'),
   };
   for (const [name, html] of Object.entries(cases)) {
-    const t0 = performance.now();
-    const found = lintPage(html);
-    const ms = performance.now() - t0;
+    let found;
+    let ms;
+    const lint = () => {
+      const t0 = performance.now();
+      found = lintPage(html);
+      ms = performance.now() - t0;
+    };
+    inTime(1500, lint, name);
     console.log(`lint ${name}: ${(html.length / 1024 / 1024).toFixed(2)} MiB in ${ms.toFixed(0)} ms, ${found.length} findings`);
-    assert.ok(ms < 1500, `${name} took ${ms.toFixed(0)} ms`);
     assert.ok(found.length <= MOST_FINDINGS);
   }
 });

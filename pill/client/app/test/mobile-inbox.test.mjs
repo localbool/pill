@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { inTime } from "./in-time.mjs";
 import { load } from "./ts.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
@@ -231,14 +232,14 @@ test("a heading's closing hashes go in linear time, however long the spaces befo
   // A table row's bars and a divider's leading spaces too (each was quadratic on the same lines).
   const sp = " ".repeat(200_000);
   const runs = [`## a${sp}b`, `## a${sp}`, `${" \t".repeat(100_000)}x`, `## a${sp}#${sp}b`, `a${sp}|${sp}b`, `|${sp}x${sp}|`, `${sp}|${sp}---`];
-  const t0 = performance.now();
-  for (const line of runs) {
-    M.plainLine(line);
-    M.noticePreviewParts(`${line}\nMore.`);
-    M.noticeSheetParts(`${line} [#1](u)\nMore.`);
-  }
-  const took = performance.now() - t0;
-  assert.ok(took < 1_500, `linear: ${Math.round(took)}ms for ${runs.length} lines of 200k spaces`);
+  const readAll = () => {
+    for (const line of runs) {
+      M.plainLine(line);
+      M.noticePreviewParts(`${line}\nMore.`);
+      M.noticeSheetParts(`${line} [#1](u)\nMore.`);
+    }
+  };
+  inTime(1_500, readAll, `${runs.length} lines of 200k spaces`);
   assert.equal(M.plainLine(`## a${sp}b`), "a b");
   assert.equal(M.plainLine(`## a${sp}##`), "a");
   // A table's row still reads as its cells' words.
