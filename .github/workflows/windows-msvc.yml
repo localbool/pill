@@ -8,9 +8,14 @@ name: windows-msvc
 # Linux alone, so code that only Windows compiles (a `cfg(windows)`, or a
 # `cfg(unix)` left out) breaks nothing there.
 #
-# A workflow of its own, not a job of ci.yml: on main a ci run waiting its
-# turn gives way to the next push, and one red job reddens the whole run.
-# Here a red run means Windows alone.
+# A workflow of its own, not a job of ci.yml, for its path filter: only a
+# push that touches the paths below joins the queue on main, so the newest
+# such push is always checked. One in between may not be: a run still waiting
+# gives way to the next, as ci.yml's does. And a red run here means Windows
+# alone, where one red job reddens a whole ci run.
+#
+# Never make it a required check: a pull request its paths leave out gets no
+# run, and would wait for one forever.
 #
 # Paths: what can break Windows and not Linux, which is Rust, the
 # manifests, locks and Cargo's settings, the toolchain pin, the desktop
@@ -51,8 +56,9 @@ on:
 permissions:
   contents: read
 
-# As ci.yml: a newer push to a pull request takes the place of its run, and
-# a run on main is never cancelled once it has started.
+# As ci.yml: a newer push to a pull request takes the place of its run. On
+# main a run that has started is never cancelled, but one still waiting is
+# dropped for the next push that touches the paths above.
 concurrency:
   group: windows-msvc-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}

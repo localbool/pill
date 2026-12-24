@@ -1752,6 +1752,52 @@ test("Minor #2: CI parity: the hub's gateway end-to-end test and pill-node's doc
   assert.deepEqual([...needsOf([{ name: "a" }, { name: "b", needs: ["a"] }, { name: "c", needs: ["b"] }], "c")], ["b", "a"]);
 });
 
+test("windows-msvc: CI's Windows ratchet is in the default suite; a red one is bisected alone and files its incident", (t) => {
+  const script = "pill/scripts/ci/check-windows-msvc.sh";
+  const name = "rust: Windows check and clippy (MSVC)";
+  const has = (paths) => ({ exists: (p) => paths.includes(p) });
+  const steps = fullSuite(has(["pill/crates/node/Cargo.toml", script, "pill/e2e/scripts/offbox-verify.sh"]));
+  assert.deepEqual(steps.map((s) => s.suite), ["rust-node", "rust-node", "windows-msvc", "e2e", "e2e"], "on by default, before the e2e build");
+  const step = steps[2];
+  assert.equal(step.name, name);
+  assert.equal(step.cwd, ".");
+  assert.equal(step.needs, undefined, "a bisect probe runs it alone");
+  assert.equal(slugOf(name), "rust-windows-check-and-clippy-msvc", "built-in: plain slug");
+  assert.deepEqual(fullSuite(has([script, "pill/Cargo.toml"]), { suite: ["windows-msvc"] }), [step], "--suite picks");
+  assert.deepEqual(parseArgs(["--dry-run", "--suite", "windows-msvc"], {}).suite, ["windows-msvc"]);
+  assert.deepEqual(fullSuite(has(["pill/Cargo.toml"]), { suite: ["windows-msvc"] }), [], "a commit from before the script: nothing to run");
+
+  // The command and the debug settings are windows-msvc.yml's own.
+  const root = resolve(dirname(SCRIPT), "../..");
+  const workflow = readFileSync(join(root, ".github/workflows/windows-msvc.yml"), "utf8");
+  const [, debug, command] = /^((?:[A-Z_]+=\S+ )*)(bash .+)$/.exec(step.cmd);
+  assert.ok(workflow.includes(`run: ${command}\n`), command);
+  assert.equal(command, `bash ${script} --clippy`);
+  assert.ok(existsSync(join(root, script)));
+  for (const pair of debug.trim().split(" ")) assert.ok(workflow.includes(`  ${pair.replace("=", ': "')}"\n`), pair);
+
+  // A tick over the real step, with a stand-in script: green, then three merges of which the second breaks Windows.
+  const { fx, board, git, tick } = setup(t);
+  const lastGreen = fx.land({ [script]: '[ "$1" = --clippy ] && [ ! -e windows-broken ] || { echo "not green for x86_64-pc-windows-msvc"; exit 1; }\n' });
+  const logDir = mkdtempSync(join(fx.root, "suite-"));
+  const worktree = makeWorktree(git, logDir);
+  t.after(() => worktree.dispose());
+  const verify = makeSuiteVerifier({ git, worktree, opts: { logDir, stepTimeoutMs: 60_000 }, fsOf: (dir) => ({ exists: (p) => existsSync(join(dir, p)) }) });
+  tick(verify, { lastGreen });
+  assert.equal(board.labels(board.state).last_green, lastGreen);
+  fx.merge("wip/fine", { "a.txt": "a\n" });
+  const bad = fx.merge("wip/breaks-windows", { "windows-broken": "x\n" });
+  fx.merge("wip/after", { "b.txt": "b\n" });
+  tick(verify);
+  const [incident, ...others] = board.posts("ops/deploys", "incident");
+  assert.deepEqual(others, []);
+  assert.equal(incident.labels.severity, "p0");
+  assert.ok(bad.sha.startsWith(incident.labels.culprit), `${incident.labels.culprit} is the merge that broke Windows`);
+  assert.match(incident.body, /not green for x86_64-pc-windows-msvc/);
+  assert.equal(board.labels(board.state).last_green, lastGreen, "held at the last green commit");
+  assert.ok(board.labels(board.state)["inc.rust-windows-check-and-clippy-msvc"]);
+});
+
 test("Minor #7: loop mode prunes verify logs past --log-keep or a week old; other files untouched", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "gmw-logs-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
