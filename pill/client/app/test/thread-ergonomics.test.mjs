@@ -29,7 +29,7 @@ function restingFades(rules) {
     for (const sel of topLevel(prelude)) {
       if (state(sel)) continue;
       const subject = flat(sel).split(/\s*[\s>+~]\s*/).pop();
-      if (/\.te-(?:trg|step|at|of|plus)(?![\w-])/.test(sel) || /\.te-rail(?![\w-])/.test(subject)) out.push(`${sel} fades the capsule to ${Math.min(...values)}`);
+      if (/\.te-(?:trg|step|at|of)(?![\w-])/.test(sel) || /\.te-rail(?![\w-])/.test(subject)) out.push(`${sel} fades the capsule to ${Math.min(...values)}`);
     }
   }
   return out;
@@ -311,15 +311,15 @@ describe("the Turn Scrubber", () => {
   });
 
   test("a count is drawn in four characters at most: whole to 999, then in thousands, never rounded up", () => {
-    for (const [n, more, want] of [[1, false, "1"], [40, false, "40"], [999, false, "999"], [999, true, "999"], [1000, false, "1k"], [1000, true, "1k"], [1099, false, "1k"], [1234, false, "1.2k"], [1999, false, "1.9k"], [1999, true, "1k"], [12345, false, "12k"]]) assert.equal(S.shortCount(n, more), want, `${n}${more ? " and more" : ""}`);
+    for (const [n, want] of [[1, "1"], [40, "40"], [999, "999"], [1000, "1k"], [1099, "1k"], [1234, "1.2k"], [1999, "1.9k"], [12345, "12k"]]) assert.equal(S.shortCount(n), want, `${n}`);
     const scrub = read("thread/TurnScrubber.tsx");
-    // The figure and the count drop their tenths together, so it never reads as past it (1240 of 1240+: 1k over 1k+).
+    // The figure and the count are cut the same way, so it never reads as past it (1240 of 1240: 1.2k over 1.2k).
     const said = (t) => Number.parseFloat(t) * (t.endsWith("k") ? 1000 : 1);
-    for (const [at, of] of [[1240, 1240], [1999, 1999], [999, 1000], [9999, 10400], [12345, 12345]]) for (const more of [true, false]) assert.ok(said(S.shortCount(at, more)) <= said(S.shortCount(of, more)), `${at} of ${of}${more ? "+" : ""}: ${S.shortCount(at, more)} over ${S.shortCount(of, more)}`);
-    assert.deepEqual([S.shortCount(1240, true), S.shortCount(1240)], ["1k", "1.2k"]);
-    assert.match(scrub, /shortCount\(f\.at, props\.more\(\)\)/);
-    assert.match(scrub, /\{shortCount\(place\(\)\.of, props\.more\(\)\)\}\s*(?:\{\/\*[^*]*\*\/\}\s*)?<Show when=\{props\.more\(\)\}>\s*<span class="te-plus">\+<\/span>\s*<\/Show>/);
-    assert.match(scrub, /`Turn outline, \$\{place\(\)\.at\} of \$\{total\(\)\}`/, "read aloud in full");
+    for (const [at, of] of [[1240, 1240], [1999, 1999], [999, 1000], [9999, 10400], [12345, 12345]]) assert.ok(said(S.shortCount(at)) <= said(S.shortCount(of)), `${at} of ${of}: ${S.shortCount(at)} over ${S.shortCount(of)}`);
+    assert.match(scrub, /shortCount\(f\.at\)/);
+    assert.match(scrub, /<span class="te-of" dir="ltr" aria-hidden="true">\s*\{shortCount\(place\(\)\.of\)\}\s*<\/span>/, "the count alone, no mark after it");
+    assert.doesNotMatch(scrub, /te-plus/);
+    assert.match(scrub, /`Turn outline, \$\{place\(\)\.at\} of \$\{place\(\)\.of\}`/, "read aloud in full");
     assert.match(scrub, /data-two=\{place\(\)\.of >= 10 \? "" : undefined\}\s*data-long=\{place\(\)\.of >= LONG_COUNT \? "" : undefined\}/);
     // The line by the count's digits, one to three, a finger's too; the longer after, so it is the one that holds.
     const rules = read("thread/thread-ergonomics.css").replace(/\/\*[\s\S]*?\*\//g, "");
@@ -332,9 +332,8 @@ describe("the Turn Scrubber", () => {
     // Each number stands alone on its middle: the font's own figures, never a column's.
     assert.match(rules, /\n\.te-trg>\.te-at,\.te-trg>\.te-of\{font-variant-numeric:proportional-nums\}/);
     assert.doesNotMatch(rules, /\n\.te-(?:at|of)\{[^}]*tabular-nums/);
-    // Owner, round 2: "Numbers don't look centered against each other with double digits like 11/14+". The plus has no width,
-    // so it never shoves the digits off the middle; and the digits stand where the font puts them, on no nearest pixel.
-    assert.match(rules, /\n\.te-plus\{display:inline-block;width:0;[^}]*line-height:0;/);
+    // Owner: "Remove the + from turn scrubber". The digits stand where the font puts them, on no nearest pixel.
+    assert.doesNotMatch(rules, /\.te-plus/);
     assert.match(rules, /\n\.te-rail>\.te-trg\{[^}]*text-rendering:geometricPrecision\}/);
   });
 
@@ -926,7 +925,6 @@ describe("the wiring, read from its source", () => {
       ".te-trg{color:red;\n  opacity:.4}",
       ".te-at{opacity:1;opacity:.4}",
       ".te-of{opacity:40%}",
-      ".te-plus{opacity:.6}",
       ".te-of{opacity:var(--u-dim,.45)}",
       ".te-step>.ic{opacity:.7}",
       ".te-x,.te-rail .te-of{opacity:.5}",

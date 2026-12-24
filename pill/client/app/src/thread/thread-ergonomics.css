@@ -26,8 +26,8 @@
    size turnScrubberModel.ts says (RAIL_SIZE); what is pressed is each part's own box, what is drawn stands inside it
    (`::before`): `--_cap` in from its ends, `--_side` from its sides, `--_trgb` the figures' own fill from theirs. */
 .th>.te-rail{position:absolute;z-index:15;isolation:isolate;display:flex;flex-direction:column;align-items:stretch;box-sizing:border-box;--_cap:6px;--_side:0px;--_trgb:0px;--_step:24px;--_edge:8px;--_ic:13px;--_at:11px;--_of:10px;--_atl:12px;--_ofl:11px;--_bar:10px;--_gap:1px;--_disc:16px;user-select:none;-webkit-user-select:none}
-/* The line is as long as the count's digits need, so neither number stands out past it (a plus alone does), nor does it
-   change as they step. Three digits are set tighter too, so they stay in the round of the figures' own fill. */
+/* The line is as long as the count's digits need, so neither number stands out past it, nor does it change as they step.
+   Three digits are set tighter too, so they stay in the round of the figures' own fill. */
 .th>.te-rail[data-two]{--_bar:14px}
 .th>.te-rail[data-long]{--_at:10px;--_of:8.5px;--_atl:10px;--_ofl:9px;--_bar:18px}
 .te-rail::before,.te-rail>button::before{content:"";position:absolute;z-index:-1;border-radius:var(--u-r-pill,999px)}
@@ -58,9 +58,6 @@
 .te-of{font:500 var(--_of)/var(--_ofl) var(--u-sans);white-space:nowrap;color:var(--u-text-2,var(--text-2))}
 /* One number on its own middle, never a column of them: the font's plain figures, whose 1 has no wide foot. */
 .te-trg>.te-at,.te-trg>.te-of{font-variant-numeric:proportional-nums}
-/* More to read in: the plus takes no width, so the digits alone stand on the middle, 14 square under 11. It hangs past them
-   as a mark does, small and its top on theirs, clear of the capsule's side to 999 and more. */
-.te-plus{display:inline-block;width:0;font-size:.68em;font-weight:600;line-height:0;vertical-align:.42em}
 /* The figure rolls the way the thread went. */
 .te-at>[data-way="1"]{animation:te-roll-on 200ms var(--u-ease,ease) both}
 .te-at>[data-way="-1"]{animation:te-roll-back 200ms var(--u-ease,ease) both}

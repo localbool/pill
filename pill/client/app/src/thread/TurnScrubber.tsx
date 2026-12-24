@@ -38,7 +38,7 @@ export interface TurnScrubberProps {
   active: Accessor<string | null>;
   /** The reader is at the active landmark's own top, not further into it: a press back then goes to the one before. */
   aligned: Accessor<boolean>;
-  /** The thread has earlier turns not read in: the count is of what is here, and says so. */
+  /** The thread has earlier turns not read in: the Outline heads its rows with Show earlier. The count is of what is here. */
   more: Accessor<boolean>;
   /** Earlier turns are being read in; `onEarlier` asks for them (the thread's own Show earlier). */
   busy: Accessor<boolean>;
@@ -92,7 +92,6 @@ export function TurnScrubber(props: TurnScrubberProps): JSX.Element {
     if (was?.at === at && was.id === id) return was;
     return { id, at, way: rollOf(props.landmarks(), was, { id, at }) };
   });
-  const total = () => `${place().of}${props.more() ? "+" : ""}`;
 
   // A hover's peek: opened a moment after the pointer comes onto the figures, closed a moment after it leaves the capsule
   // and the Outline both. A press keeps it (`pinned`). Any pointer that hovers has it, a trackpad beside a finger too.
@@ -415,7 +414,7 @@ export function TurnScrubber(props: TurnScrubberProps): JSX.Element {
             type="button"
             class={props.open() && props.pinned() ? "te-trg on" : "te-trg"}
             ref={(el: HTMLButtonElement) => (trigger = el)}
-            aria-label={place().at ? `Turn outline, ${place().at} of ${total()}` : "Turn outline"}
+            aria-label={place().at ? `Turn outline, ${place().at} of ${place().of}` : "Turn outline"}
             aria-expanded={props.open() ? "true" : "false"}
             aria-controls={props.open() ? props.id : undefined}
             onClick={clicked}
@@ -427,15 +426,11 @@ export function TurnScrubber(props: TurnScrubberProps): JSX.Element {
             onLostPointerCapture={(e) => letGo(e, false)}
           >
             <span class="te-at" aria-hidden="true">
-              <For each={[figure()]}>{(f) => <span data-way={f.way || undefined}>{f.at ? shortCount(f.at, props.more()) : ""}</span>}</For>
+              <For each={[figure()]}>{(f) => <span data-way={f.way || undefined}>{f.at ? shortCount(f.at) : ""}</span>}</For>
             </span>
             <span class="te-bar" aria-hidden="true" />
             <span class="te-of" dir="ltr" aria-hidden="true">
-              {shortCount(place().of, props.more())}
-              {/* Hung past the digits (`.te-plus`), which stand on the middle under the figure's own. */}
-              <Show when={props.more()}>
-                <span class="te-plus">+</span>
-              </Show>
+              {shortCount(place().of)}
             </span>
           </button>
           {step(1)}

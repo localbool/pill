@@ -466,7 +466,7 @@ async function main() {
       await sleep(1_700);
     };
     /** Up the thread by the keys to the landmark `n` of `of`, as the capsule says them: a long thread opens with its last turns
-     * alone (20+), so it passes `n` once before the earlier ones are read in and counted. */
+     * alone (20 or more), so it passes `n` once before the earlier ones are read in and counted. */
     const hopTo = async (n, of) => {
       const said = () => app.run(`['.te-at', '.te-of'].map((s) => document.querySelector('.th > .te-rail ' + s)?.textContent.trim()).join('/')`);
       for (let i = 0; i < 70 && (await said()) !== `${n}/${of}`; i++) {
@@ -519,10 +519,10 @@ async function main() {
             await openThread(on, scene.includes("short") ? 2 : scene.endsWith("many") ? 14 : /of-(14|40)$/.test(scene) ? 0 : 3);
             // Two numbers of two digits over each other (owner, round 2): 11 of 14 and 11 of 40, threads of so many turns.
             if (/of-(14|40)$/.test(scene)) missing = await hopTo(11, scene.slice(-2));
-            // 99 of 99+, 444 of 444+, 999 of 999+: no seed opens at them, so the capsule's own two numbers, its name and
+            // 99 of 99, 444 of 444, 999 of 999: no seed opens at them, so the capsule's own two numbers, its name and
             // what their length sets (`data-two`, `data-long`) are set to it here, in the page.
             const set = scene.match(/of-(99|444|999)(?:-hover)?$/)?.[1];
-            if (set) missing = await app.run(`(() => { const n = '${set}', r = document.querySelector('.th > .te-rail'), t = r.querySelector('.te-trg'); r.toggleAttribute('data-two', n >= 10); r.toggleAttribute('data-long', n >= 100); t.querySelector('.te-at > span').textContent = n; [...t.querySelector('.te-of').childNodes].find((x) => x.nodeType === 3 && x.data.trim()).data = n; t.setAttribute('aria-label', 'Turn outline, ' + n + ' of ' + n + '+'); const said = t.querySelector('.te-at').textContent.trim() + '/' + t.querySelector('.te-of').textContent.trim(); return said === n + '/' + n + '+' ? null : 'the capsule says ' + said; })()`);
+            if (set) missing = await app.run(`(() => { const n = '${set}', r = document.querySelector('.th > .te-rail'), t = r.querySelector('.te-trg'); r.toggleAttribute('data-two', n >= 10); r.toggleAttribute('data-long', n >= 100); t.querySelector('.te-at > span').textContent = n; [...t.querySelector('.te-of').childNodes].find((x) => x.nodeType === 3 && x.data.trim()).data = n; t.setAttribute('aria-label', 'Turn outline, ' + n + ' of ' + n); const said = t.querySelector('.te-at').textContent.trim() + '/' + t.querySelector('.te-of').textContent.trim(); return said === n + '/' + n ? null : 'the capsule says ' + said; })()`);
             // Hovered in style alone (`:hover` forced): a pointer would open the Outline, whose rows are the seed's own few.
             if (!missing && scene.endsWith("-hover")) {
               await app.send("DOM.enable");

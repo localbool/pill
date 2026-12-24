@@ -294,14 +294,13 @@ export function rollOf(all: readonly Landmark[], was: { id: string | null; at: n
 
 /**
  * A count as the capsule draws it: whole to 999, then in thousands ("1.2k", never rounded up), so it is never more than
- * four characters. A count with more to read in keeps its plus and only its whole thousands ("1k" and its plus), and the
- * reader's figure over it the same, so it never reads as past the count. Said in full where it is read aloud, and in the
- * Outline's own rows.
+ * four characters. The reader's figure and the count under it are cut the same way, so it never reads as past the count.
+ * Said in full where it is read aloud, and in the Outline's own rows.
  */
-export function shortCount(n: number, more = false): string {
+export function shortCount(n: number): string {
   if (n < 1000) return `${n}`;
   const tenths = Math.floor(n / 100);
-  return more || n >= 10_000 || tenths % 10 === 0 ? `${Math.floor(n / 1000)}k` : `${Math.floor(tenths / 10)}.${tenths % 10}k`;
+  return n >= 10_000 || tenths % 10 === 0 ? `${Math.floor(n / 1000)}k` : `${Math.floor(tenths / 10)}.${tenths % 10}k`;
 }
 
 /** From this many landmarks the capsule's figures run to three digits, and are drawn a step smaller to stand clear of its sides. */

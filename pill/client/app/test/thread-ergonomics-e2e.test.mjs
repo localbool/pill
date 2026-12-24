@@ -122,15 +122,15 @@ const seeded = async (app) => {
 };
 
 /** What the capsule could say: its figure, its count, and how many landmarks that is. */
-const COUNTS = [["2", "3", 3], ["8", "14", 14], ["9", "9+", 9], ["11", "14", 14], ["11", "14+", 14], ["11", "40", 40], ["23", "40", 40], ["40", "40", 40], ["99", "99+", 99], ["100", "100+", 100], ["444", "444+", 444], ["999", "999+", 999], ["1k", "1k+", 1240], ["1.9k", "1.9k", 1999], ["12k", "12k+", 12345]];
+const COUNTS = [["2", "3", 3], ["8", "14", 14], ["9", "9", 9], ["11", "14", 14], ["11", "40", 40], ["23", "40", 40], ["40", "40", 40], ["99", "99", 99], ["100", "100", 100], ["444", "444", 444], ["999", "999", 999], ["1k", "1k", 1000], ["1.2k", "1.2k", 1240], ["1.9k", "1.9k", 1999], ["12k", "12k", 12345]];
 /**
  * How the capsule's two numbers stand, for every one of COUNTS, in px. Each by its digits alone: the middle of their edges
  * (`mid`) and of their ink (`mass`), to the right of the capsule's own; how far they are from its drawn sides (`side`) and
  * out past the line between them (`past`, under 0 inside it) and past the round of the figures' own fill, drawn or not
- * (`over`, under 0 inside it: what a hover would show standing out of it), and how far it stands from the line (`gap`). A count's plus apart (`plus`): its ink, and what is left to
- * the side. Its drawn sides are the fill's own, in from a finger's box (`--_side`). Read from the pixels, as an eye would: a copy for each in a row over the messages, drawn eight times the size,
+ * (`over`, under 0 inside it: what a hover would show standing out of it), and how far it stands from the line (`gap`).
+ * Its drawn sides are the fill's own, in from a finger's box (`--_side`). Read from the pixels, as an eye would: a copy for each in a row over the messages, drawn eight times the size,
  * ink told from the capsule's own fill. (A box round the words is no measure of it: a digit's own room is not even on both
- * sides. Nor is a count with its plus: the plus is light and to one side, so the two together are centred where 14 is not.)
+ * sides.)
  */
 async function figures(app) {
   const at = await app.run(`(() => {
@@ -142,11 +142,11 @@ async function figures(app) {
       c.toggleAttribute('data-two', n >= 10);
       c.toggleAttribute('data-long', n >= 100);
       c.querySelector('.te-at').innerHTML = '<span>' + at + '</span>';
-      c.querySelector('.te-of').innerHTML = of.replace('+', '<span class="te-plus">+</span>');
+      c.querySelector('.te-of').textContent = of;
       rail.parentElement.append(c);
       const r = (el) => { const b = el.getBoundingClientRect(); return [b.left, b.top, b.right, b.bottom]; };
       const [l, t, e, b] = r(c), side = parseFloat(getComputedStyle(c).getPropertyValue('--_side'));
-      return { key: at + '/' + of, box: [l + side, t, e - side, b], bar: r(c.querySelector('.te-bar')), fill: (() => { const f = c.querySelector('.te-trg'), [x, y] = r(f), s = getComputedStyle(f, '::before'); return [x + parseFloat(s.left), y + parseFloat(s.top), parseFloat(s.width), parseFloat(s.height)]; })(), rows: [r(c.querySelector('.te-at')), r(c.querySelector('.te-of'))], plus: c.querySelector('.te-plus')?.getBoundingClientRect().left ?? null };
+      return { key: at + '/' + of, box: [l + side, t, e - side, b], bar: r(c.querySelector('.te-bar')), fill: (() => { const f = c.querySelector('.te-trg'), [x, y] = r(f), s = getComputedStyle(f, '::before'); return [x + parseFloat(s.left), y + parseFloat(s.top), parseFloat(s.width), parseFloat(s.height)]; })(), rows: [r(c.querySelector('.te-at')), r(c.querySelector('.te-of'))] };
     });
     return { x: boxes[0].box[0], y: boxes[0].box[1], w: boxes.at(-1).box[2] - boxes[0].box[0], h: boxes[0].box[3] - boxes[0].box[1], room: pane.right - boxes.at(-1).box[2], boxes };
   })()`);
@@ -181,8 +181,7 @@ async function figures(app) {
     const out = {};
     for (const c of at.boxes) {
       const [from, to] = [c.box[0] + 2, c.box[2] - 2];
-      out[c.key] = [ink(c, c.rows[0], from, to), ink(c, c.rows[1], from, c.plus ?? to)];
-      if (c.plus !== null) { const p = ink(c, c.rows[1], c.plus, to); out[c.key][1].plus = { ink: p.ink, side: p.side, over: p.over }; }
+      out[c.key] = [ink(c, c.rows[0], from, to), ink(c, c.rows[1], from, to)];
     }
     return { k, out };
   })()`);
@@ -192,7 +191,7 @@ async function figures(app) {
  * pixel, by their edges and their ink taken together (a 1 leans one way by its flag, the other by its stem); the two numbers
  * on each other's within half a pixel, twice over: by their edges, and by the average of edges and ink. Never by ink alone:
  * 8 over 14 stands 0.54px apart by that (0.70 under a finger), the 4 the heavier on its right, and passes. Inside their
- * line, and as far over it as under it within half a pixel (polish #60964); and nothing, a plus neither, within `least` of a side or out of the round of the figures' own fill.
+ * line, and as far over it as under it within half a pixel (polish #60964); and nothing within `least` of a side or out of the round of the figures' own fill.
  */
 function misplaced({ k, out }, least) {
   const bad = [];
@@ -208,7 +207,6 @@ function misplaced({ k, out }, least) {
     const [f, c] = two;
     if (!(Math.abs(f.mid - c.mid) <= 0.5 && Math.abs(lean(f) - lean(c)) <= 0.5)) bad.push(`${key}: one number off the other's middle: ${J([f.mid - c.mid, lean(f) - lean(c)])}`);
     if (!(Math.abs(f.gap - c.gap) <= 0.5)) bad.push(`${key}: the line nearer one number: ${f.gap} under the figure, ${c.gap} over the count`);
-    if (of.endsWith("+") ? !(c.plus?.ink >= 2 && c.plus.side >= least && c.plus.over <= 0.1) : c.plus) bad.push(`${key}, the plus: ${J(c.plus ?? null)}`);
   }
   return bad;
 }
@@ -226,19 +224,18 @@ async function lineTone(app) {
   })()`);
 }
 
-// Owner, round 2: "Numbers don't look centered against each other with double digits like 11/14+". What that round drew, as
-// the ruler reads it: the count was centred with its plus, so its digits stood 3px off the figure's. It passes no more.
-test("the capsule's ruler fails a count its plus has pushed aside", () => {
-  const n = (ink, mid, mass, plus) => ({ ink, mid, mass, side: 9, past: -1, over: -1, gap: 2.5, ...(plus ? { plus } : {}) });
-  const drawn = (count) => ({ k: 8, out: Object.fromEntries(COUNTS.map(([at, of]) => [`${at}/${of}`, [n(9, -0.3, 0.5), of.endsWith("+") ? n(10, ...count, { ink: 4, side: 8, over: -1 }) : n(10, -0.1, 0.5)]])) });
+// Owner, round 2: "Numbers don't look centered against each other with double digits". What that round drew, as the ruler
+// reads it: the count's digits stood 3px off the figure's. It passes no more.
+test("the capsule's ruler fails a count pushed aside", () => {
+  const n = (ink, mid, mass) => ({ ink, mid, mass, side: 9, past: -1, over: -1, gap: 2.5 });
+  const drawn = (count) => ({ k: 8, out: Object.fromEntries(COUNTS.map(([at, of]) => [`${at}/${of}`, [n(9, -0.3, 0.5), n(10, ...count)]])) });
   assert.deepEqual(misplaced(drawn([-0.1, 0.5]), 5), []);
-  const round2 = misplaced(drawn([-2.94, -2.33]), 5).filter((x) => x.startsWith("11/14+"));
+  const round2 = misplaced(drawn([-2.94, -2.33]), 5).filter((x) => x.startsWith("11/14"));
   assert.equal(round2.length, 2, J(round2));
   assert.match(round2[1], /one number off the other's middle/);
   const near = drawn([-0.1, 0.5]);
-  near.out["999/999+"][1].plus.side = 3;
-  delete near.out["99/99+"][1].plus;
-  assert.equal(misplaced(near, 5).length, 2);
+  near.out["999/999"][1].side = 3;
+  assert.equal(misplaced(near, 5).length, 1);
   // 27 over 40 as this capsule was first drawn small: its corners stood out of the fill a hover shows.
   const out = drawn([-0.1, 0.5]);
   out.out["40/40"][0].over = 0.6;
@@ -428,8 +425,11 @@ test("a computer: Ctrl+↑ / Ctrl+↓ hop the landmarks of a virtualized long th
     await sleep(400);
 
     step("Step 4: the last of the earlier turns read in, Show earlier goes and the focus in it goes to the row that was first");
-    assert.ok(f0.place.of.endsWith("+"), `the long thread opens with earlier turns not read in: ${J(f0.place)}`);
     await openByKeys();
+    // Owner: "Remove the + from turn scrubber". Turns not read in are the Outline's to say, by Show earlier.
+    const unread = await app.run(`(() => { const t = document.querySelector('.th > .te-rail .te-trg'); return { of: t.querySelector('.te-of').textContent.trim(), name: t.getAttribute('aria-label'), plus: !!document.querySelector('.te-plus'), earlier: document.querySelector('.th > .te-ol .te-earlier')?.textContent.trim() ?? null }; })()`);
+    assert.equal(unread.earlier, "Show earlier", `the long thread opens with earlier turns not read in: ${J(unread)}`);
+    assert.ok(!unread.plus && /^\d+$/.test(unread.of) && !unread.name.includes("+"), `and the capsule draws and says no plus: ${J(unread)}`);
     const whole = await ends();
     assert.ok(whole.past <= 0 && !whole.above && !whole.below, `fourteen rows and Show earlier stand whole at 1440 by 900, none cut: ${J(whole)}`);
     const last = await readEarlier();
