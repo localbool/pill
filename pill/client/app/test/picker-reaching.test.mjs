@@ -52,6 +52,7 @@ const STUBS = {
   ui: `
     export const Ic = () => null;
     export const Pg = () => null;
+    export const markOf = () => null;
     export const str = (v) => (typeof v === "string" ? v : v == null ? "" : String(v));
     export const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : "");`,
   Select: `export const Select = () => null;`,
