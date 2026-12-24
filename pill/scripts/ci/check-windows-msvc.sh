@@ -47,6 +47,7 @@
 # on PATH ahead of the box's own clang either way. Built for a job_start
 # sandbox (Home Sandbox Heavy or boat.dev, size large, which a whole --clippy
 # run fits, or xlarge) or any Ubuntu build box; never a Mac.
+# CI runs it with --clippy (.github/workflows/windows-msvc.yml).
 #
 # Setup or not, a rustup that is here (on PATH, or put in ~/.cargo or
 # CARGO_HOME by an earlier run) runs every cargo and rustc, ahead of the

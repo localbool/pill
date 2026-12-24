@@ -1,0 +1,97 @@
+name: windows-msvc
+
+# The Windows compile and lint ratchet, cross-checked from Linux by
+# pill/scripts/ci/check-windows-msvc.sh --clippy: every crate already green
+# for x86_64-pc-windows-msvc still compiles, tests included, and the
+# clippy-clean ones still lint with no warning (the lists are the script's).
+# Nothing it builds runs. rust-workspace and rust-node (ci.yml) build for
+# Linux alone, so code that only Windows compiles (a `cfg(windows)`, or a
+# `cfg(unix)` left out) breaks nothing there.
+#
+# A workflow of its own, not a job of ci.yml: on main a ci run waiting its
+# turn gives way to the next push, and one red job reddens the whole run.
+# Here a red run means Windows alone.
+#
+# Paths: what can break Windows and not Linux, which is Rust, the
+# manifests, locks and Cargo's settings, the toolchain pin, the desktop
+# shell (tauri-build reads its icons and configuration) and the setup
+# scripts. Data files compiled in read the same on both: ci.yml has them.
+#
+# Runner by the repository's visibility, as ci.yml's rust-node: boat-large
+# while private, GitHub's hosted ubuntu-24.04 once public. While private, a
+# fork's pull request and a bot's are skipped (Boat CI would refuse them and
+# the run would wait a day); once public they run too, on the hosted runner.
+# That guard is no security boundary (vm-test.yml's header says what is).
+
+on:
+  pull_request:
+    paths:
+      - "**/*.rs"
+      - "**/Cargo.toml"
+      - "**/Cargo.lock"
+      - "**/.cargo/**"
+      - "rust-toolchain.toml"
+      - "pill/desktop/**"
+      - "pill/scripts/ci/**"
+      - ".github/workflows/windows-msvc.yml"
+  push:
+    branches: [main]
+    # As above.
+    paths:
+      - "**/*.rs"
+      - "**/Cargo.toml"
+      - "**/Cargo.lock"
+      - "**/.cargo/**"
+      - "rust-toolchain.toml"
+      - "pill/desktop/**"
+      - "pill/scripts/ci/**"
+      - ".github/workflows/windows-msvc.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# As ci.yml: a newer push to a pull request takes the place of its run, and
+# a run on main is never cancelled once it has started.
+concurrency:
+  group: windows-msvc-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  LANG: C.UTF-8
+  LC_ALL: C.UTF-8
+  RUSTUP_TOOLCHAIN: "1.100.1"
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: "4"
+  # Nothing here runs or is debugged: no debug info, for the disk.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
+jobs:
+  check:
+    name: Windows check and clippy (MSVC)
+    if: ${{ github.event_name != 'pull_request' || !github.event.repository.private || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot') }}
+    runs-on: ${{ github.event.repository.private && 'boat-large' || 'ubuntu-24.04' }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # A step of its own: it hands the toolchain's PATH and homes on to the
+      # steps after it. The script installs the rest (Clang 19, cargo-xwin).
+      - name: Toolchain
+        run: bash pill/scripts/ci/setup-rust.sh --component clippy --target x86_64-pc-windows-msvc
+      # The script's four workspaces, on a hosted runner alone (on Boat
+      # nothing is cached), as ci.yml's.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: ${{ !github.event.repository.private }}
+        with:
+          workspaces: |
+            . -> target
+            pill -> target
+            pill/crates/node -> target
+            pill/desktop -> target
+          key: windows-msvc
+      - name: Check and clippy
+        run: bash pill/scripts/ci/check-windows-msvc.sh --clippy

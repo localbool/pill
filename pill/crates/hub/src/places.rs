@@ -1141,6 +1141,41 @@ mod tests {
         assert_eq!(wake_rejected(unwoken("the sandbox is being destroyed", false)), Rejected::invalid("the sandbox is being destroyed"));
     }
 
+    /// The token file is its owner's alone by its own mode or access list,
+    /// not its folder's: a hub's data folder is private too, so only a
+    /// folder everyone may read tells the two apart.
+    #[test]
+    fn a_review_token_made_in_a_folder_open_to_everyone_is_still_its_owners_alone() {
+        let dir = std::env::temp_dir().join(format!("pill-review-token-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(REVIEW_TOKEN_FILE);
+        #[cfg(unix)]
+        let token = {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let token = review_token(&dir, None).unwrap();
+            assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+            token
+        };
+        #[cfg(windows)]
+        let token = {
+            use pill_platform::storage::{OsStorage, PrivateStorage};
+            // Everyone (S-1-1-0) may read the folder and what is made in it.
+            let granted = std::process::Command::new("icacls").arg(&dir).args(["/grant", "*S-1-1-0:(OI)(CI)R"]).output().unwrap();
+            assert!(granted.status.success(), "{granted:?}");
+            let beside = dir.join("beside");
+            std::fs::write(&beside, b"x").unwrap();
+            let err = OsStorage.check_private(&beside).unwrap_err().to_string();
+            assert!(err.contains("S-1-1-0"), "a plain file here takes the folder's list: {err}");
+            let token = review_token(&dir, None).unwrap();
+            OsStorage.check_private(&file).unwrap();
+            token
+        };
+        assert_eq!(review_token(&dir, None).unwrap(), token, "the one kept is given again");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_review_link_names_an_https_host_or_this_machine_and_never_a_user() {
         for (given, base) in [
