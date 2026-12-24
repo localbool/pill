@@ -155,7 +155,7 @@ test("a slow reading confirmed on a later context holds: still pictures, and no 
   }
 });
 
-test("the mics and Read aloud keep no clock while idle; the time label's timer stops while the page is hidden", async (t) => {
+test("the mics and Read aloud keep no clock while idle; the time labels' and the thread's files' timers stop while the page is hidden", async (t) => {
   const app = await openApp({ threads: 1, signal: t.signal });
   try {
     await app.send("Page.addScriptToEvaluateOnNewDocument", { source: INTERVALS });
@@ -168,13 +168,14 @@ test("the mics and Read aloud keep no clock while idle; the time label's timer s
     const mics = await app.run(`document.querySelectorAll('.vb').length`);
     assert.ok(mics >= 1, "a mic on the page");
     assert.equal(await app.run(`__intervals(500)`), 0, `no 500ms clock for ${mics} idle mic(s) and Read aloud`);
-    // The time labels' 20 s tick: one while shown, none while hidden, and moved on at once when shown again.
-    assert.equal(await app.run(`__intervals(20000)`), 1);
+    // Two 20 s ticks on an open thread, each once: the time labels' (ui.tsx `TICK_MS`) and the reread of the thread's
+    // files (thread/DeliverableCard.tsx `REREAD_MS`). Neither runs while the page is hidden; both do when it shows again.
+    assert.equal(await app.run(`__intervals(20000)`), 2, "the time labels' tick and the thread's files' reread, no other");
     const hide = (state) => `(() => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => ${JSON.stringify(state)} }); document.dispatchEvent(new Event('visibilitychange')); return true; })()`;
     await app.run(hide("hidden"));
-    assert.equal(await app.run(`__intervals(20000)`), 0, "no tick while the page is hidden");
+    assert.equal(await app.run(`__intervals(20000)`), 0, "neither runs while the page is hidden");
     await app.run(hide("visible"));
-    assert.equal(await app.run(`__intervals(20000)`), 1, "the tick again once it shows");
+    assert.equal(await app.run(`__intervals(20000)`), 2, "both again, once each, when it shows");
   } finally {
     await app.close();
   }

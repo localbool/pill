@@ -143,8 +143,9 @@ export function openDeliverable(thread: string, id: string, host?: () => number,
 }
 
 /**
- * A thread's files, read as it opens, as the link comes back, every REREAD_MS while the page is seen, and whenever
- * `settle` moves (a turn ends, a call that writes a file returns): kept as the same list while nothing in it changed.
+ * A thread's files, read as it opens, as the link comes back, every REREAD_MS while the page is seen (no timer runs
+ * while it is hidden; shown again, they are read at once), and whenever `settle` moves (a turn ends, a call that writes
+ * a file returns): kept as the same list while nothing in it changed.
  */
 export function useThreadDeliverables(thread: () => string | null, settle: () => unknown): { list: Accessor<readonly DeliverableRecord[]>; more: Accessor<boolean> } {
   const [list, setList] = createSignal<readonly DeliverableRecord[]>([], { ownedWrite: true });
@@ -179,10 +180,23 @@ export function useThreadDeliverables(thread: () => string | null, settle: () =>
   createEffect(settle, (_, was) => {
     if (was !== undefined) void read();
   });
-  const timer = setInterval(() => {
-    if (typeof document === "undefined" || document.visibilityState === "visible") void read();
-  }, REREAD_MS);
-  onCleanup(() => clearInterval(timer));
+  let timer: ReturnType<typeof setInterval> | undefined;
+  const follow = () => {
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+      clearInterval(timer);
+      timer = undefined;
+    } else if (timer === undefined) timer = setInterval(() => void read(), REREAD_MS);
+  };
+  const seen = () => {
+    if (timer === undefined && document.visibilityState !== "hidden") void read();
+    follow();
+  };
+  follow();
+  if (typeof document !== "undefined") document.addEventListener("visibilitychange", seen);
+  onCleanup(() => {
+    clearInterval(timer);
+    if (typeof document !== "undefined") document.removeEventListener("visibilitychange", seen);
+  });
   return { list, more };
 }
 

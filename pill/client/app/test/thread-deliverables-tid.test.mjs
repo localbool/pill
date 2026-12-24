@@ -102,6 +102,45 @@ test("a thread id the hub parses is read as before; one changed to a malformed i
   }
 });
 
+test("while the page is hidden no reread is kept; shown again, the files are read at once and the reread runs, until the thread closes", async () => {
+  const page = Object.assign(new EventTarget(), { visibilityState: "visible" });
+  const see = (state) => ((page.visibilityState = state), page.dispatchEvent(new Event("visibilitychange")));
+  const had = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", { configurable: true, value: page });
+  mock.timers.enable({ apis: ["setInterval"] });
+  try {
+    calls.length = 0;
+    const m = mount(GOOD);
+    await settle();
+    mock.timers.tick(REREAD_MS);
+    await settle();
+    assert.equal(calls.length, 2, "on open, then the reread");
+    see("hidden");
+    mock.timers.tick(3 * REREAD_MS);
+    await settle();
+    assert.equal(calls.length, 2, "nothing while hidden");
+    see("visible");
+    await settle();
+    assert.equal(calls.length, 3, "at once when shown");
+    see("visible");
+    await settle();
+    assert.equal(calls.length, 3, "said again while shown: nothing more");
+    mock.timers.tick(REREAD_MS);
+    await settle();
+    assert.equal(calls.length, 4, "one reread, never two");
+    m.dispose();
+    see("hidden");
+    see("visible");
+    mock.timers.tick(REREAD_MS);
+    await settle();
+    assert.equal(calls.length, 4, "nothing once the thread closed");
+  } finally {
+    mock.timers.reset();
+    if (had) Object.defineProperty(globalThis, "document", had);
+    else delete globalThis.document;
+  }
+});
+
 test("Thread.tsx reads its files by the parsed id, as it reads its children", () => {
   const src = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../src/thread/Thread.tsx"), "utf8");
   assert.match(src, /const tid = \(\) => \(isThreadId\(props\.id\) \? props\.id : null\);/);
