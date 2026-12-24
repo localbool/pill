@@ -415,6 +415,31 @@ fn the_same_thread_is_used_run_after_run_on_its_model() {
     assert_eq!(run_threads(&w, &id).len(), 2);
 }
 
+/// The thread a workspace routine keeps, moved into a project archived
+/// since, takes no run: the next opens a new one, as when it is archived
+/// itself, and that one is kept after.
+#[test]
+fn a_kept_thread_in_an_archived_project_is_replaced_by_a_new_one() {
+    let mut w = World::new();
+    let id: RoutineId = made(&w.ok(w.member(), create(Scope::Workspace, "Daily", hourly(), turn("What moved?", RoutineTarget::SameThread))));
+    w.pass(HOUR);
+    w.tick();
+    let kept = routine(&w, &id).last_thread.expect("it keeps the thread it made");
+    let vault = w.project("Vault");
+    w.ok(w.member(), Command::ThreadMove(ThreadMove { thread: kept.clone(), project: Some(vault.clone()) }));
+    w.ok(w.member(), Command::ProjectArchive(OnProject { project: vault }));
+    assert_eq!(routine(&w, &id).state, RoutineState::On, "the premise: archiving that project turns no workspace routine off");
+    for _ in 0..2 {
+        w.pass(HOUR);
+        w.tick();
+    }
+    assert!(runs(&w, &id).iter().all(|run| run.result == Some(RunResult::Ok)), "{:?}", runs(&w, &id));
+    let fresh = routine(&w, &id).last_thread.unwrap();
+    assert_ne!(fresh, kept);
+    let row = thread(&w, &fresh);
+    assert_eq!((row.project.as_ref(), texts(&row).len()), (None, 2), "both later runs, in the one new thread");
+}
+
 #[test]
 fn a_named_thread_gets_each_run_and_no_thread_is_made() {
     let mut w = World::new();

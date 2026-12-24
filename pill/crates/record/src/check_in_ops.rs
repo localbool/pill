@@ -1851,7 +1851,7 @@ pub(crate) fn ask_raised(ctx: &mut Ctx, event: &Event) -> R<()> {
         return Ok(());
     }
     let Some(row) = ctx.get::<Project>(project.as_str())? else { return Ok(()) };
-    if !row.check_in_policy.micro_check_ins {
+    if row.state == ProjectState::Archived || !row.check_in_policy.micro_check_ins {
         return Ok(());
     }
     let Some(check_in) = ctx.get::<Thread>(to.as_str())? else { return Ok(()) };

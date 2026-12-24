@@ -3093,6 +3093,11 @@ fn start_review(ctx: &mut Ctx, project: &Project, kind: ReviewKind, note: Option
         Some(id) => ctx.get::<Thread>(id.as_str())?.filter(|t| t.state != ThreadState::Archived),
         None => None,
     };
+    // Moved into a project archived since, it takes no review.
+    let last = match last {
+        Some(thread) if crate::hub::project_archived(ctx, &thread)? => None,
+        last => last,
+    };
     if let Some(thread) = &last {
         if busy(thread) {
             return Ok((thread.id.clone(), false));

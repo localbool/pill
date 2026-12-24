@@ -1436,9 +1436,24 @@ impl Runner {
         // When each thread's last claim ended, read once for them all.
         let claims_ended = crate::limit_watch::claims_ended_at(&items);
         let newest_check_ins = newest_check_ins(&rows);
+        // Unread, none is taken for archived: the first look asks again.
+        let archived: std::collections::HashSet<pill_proto::ProjectId> = self
+            .record
+            .read(|store| store.all::<pill_proto::Project>())
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|project| project.state == pill_proto::ProjectState::Archived)
+            .map(|project| project.id)
+            .collect();
         let (mut watched, mut outages) = (0, 0);
         for row in &rows {
             if matches!(row.state, ThreadState::Running | ThreadState::Archived) {
+                continue;
+            }
+            // Its project archived, it is resumed no more than one archived
+            // itself, nor sent first for the others.
+            if row.project.as_ref().is_some_and(|project| archived.contains(project)) {
                 continue;
             }
             // Superseded: never watched again, its failed message refused
@@ -2163,6 +2178,9 @@ impl Runner {
                 None => self.watch_forget(&thread, "it is gone"),
                 Some(row) if row.state == ThreadState::Archived => self.watch_forget(&thread, "it was archived"),
                 Some(row) if row.state == ThreadState::Running => self.watch_drop(&thread, "it runs again"),
+                // Never sent first: refused its turn, it would hold the
+                // others back until the look gave it up.
+                Some(_) if self.thread_let_go(&thread).await == Some(true) => self.watch_forget(&thread, "its project was archived"),
                 Some(_) => {
                     let claims = self.limit_watch.harnesses.get(&harness).and_then(|watch| watch.stopped.get(&thread)).map(|stopped| stopped.claims.clone());
                     if let Some(claims) = claims {

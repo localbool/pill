@@ -367,6 +367,48 @@ async fn an_archived_thread_is_never_resumed() {
     assert!(no_turn(&mut node, Duration::from_millis(4_000)).await, "an archived thread was resumed");
 }
 
+/// A project archived with a thread an outage stopped: refused its turn, it
+/// is never the one sent first, so a live project's thread goes at the
+/// watch's next look rather than wait the other out. The same on a hub
+/// started again, which watches the stopped threads afresh.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_of_an_archived_project_is_never_sent_first() {
+    let scratch = Scratch::new("limit-watch-project-archived");
+    let env = [("PILL_HUB_RETRY_MS", "100"), ("PILL_HUB_RETRY_LEAST_MS", "50"), ("PILL_HUB_RETRY_TRIES", "1"), ("PILL_HUB_LIMIT_WATCH_MS", "5000")];
+    let mut hub = HubProcess::start(&scratch.dir, &env);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (node_id, key) = hub.pair("the laptop");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
+    let project = client.created("project.create", json!({ "name": "Old launch" }));
+    let gone = client.created("thread.create", json!({ "title": "Gone", "harness": "a-harness", "project": project }));
+    let live = client.created("thread.create", json!({ "title": "Live", "harness": "a-harness" }));
+    let (gone_id, live_id) = (thread_id(&gone), thread_id(&live));
+    // The first to stop is the first in turn.
+    stopped_at_a_limit(&mut client, &mut node, &gone, "Count the files", OVERLOADED).await;
+    stopped_at_a_limit(&mut client, &mut node, &live, "Count the folders", OVERLOADED).await;
+    client.done("project.archive", json!({ "project": project }));
+    let (row, _) = client.thread(&gone);
+    assert!(row["state"] != "archived" && !row["queued"].as_array().unwrap().is_empty(), "the premise: at rest, its message still there: {row}");
+
+    let canary = a_turn(&mut node, Duration::from_secs(12)).await;
+    assert_eq!(canary.thread, live_id, "the archived project's thread, stopped first, held it back: {}", hub.log_tail());
+    a_probe_fails(&mut node, &live_id, &canary, 5).await;
+    let log = hub.log_text();
+    assert!(log.contains(&format!("thread {gone_id} no longer waits on")) && !log.contains(&format!("thread {gone_id} goes first")), "{log}");
+
+    drop(node);
+    hub.stop();
+    hub.start_again();
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
+    let canary = a_turn(&mut node, Duration::from_secs(20)).await;
+    assert_eq!(canary.thread, live_id, "watched again after a restart: {}", hub.log_tail());
+    run(&mut node, &live_id, &canary, 7, ended(TurnOutcome::Completed)).await;
+    assert!(no_turn(&mut node, Duration::from_millis(3_000)).await, "a thread of an archived project was resumed with the rest");
+    let mut client = hub.client();
+    completed_with_nothing_queued(&mut client, &live);
+}
+
 /// B133: a stand-in pill-router whose `/v1/capabilities` answers with the
 /// models it holds now (changed with [`Router::set`]), counting the looks.
 struct Router {

@@ -3403,10 +3403,14 @@ fn steers_missed_in_an_archived_thread_tell_of_all_but_the_hubs_own() {
     let told = told_ids(&steers);
     assert_eq!(told, ["member", "line", "agent"], "all but the hub's own");
     assert!(told_ids(&steers[1..2]).is_empty(), "the hub's own alone: no notice");
-    assert_eq!(archived_notice(&thread, 1), format!("A message sent into a turn of thread {thread} did not reach it before the thread was archived; it was not delivered."));
-    assert_eq!(archived_notice(&thread, 2), format!("Messages sent into a turn of thread {thread} did not reach it before the thread was archived; they were not delivered."));
-    assert_eq!(archived_unanswered_notice(&thread, 1), format!("A message sent into a turn of thread {thread} may not have reached it before the thread was archived."));
-    assert_eq!(archived_unanswered_notice(&thread, 3), format!("Messages sent into a turn of thread {thread} may not have reached it before the thread was archived."));
+    assert_eq!(archived_notice(&thread, 1, "the thread"), format!("A message sent into a turn of thread {thread} did not reach it before the thread was archived; it was not delivered."));
+    assert_eq!(archived_notice(&thread, 2, "the thread"), format!("Messages sent into a turn of thread {thread} did not reach it before the thread was archived; they were not delivered."));
+    assert_eq!(archived_unanswered_notice(&thread, 1, "the thread"), format!("A message sent into a turn of thread {thread} may not have reached it before the thread was archived."));
+    assert_eq!(archived_unanswered_notice(&thread, 3, "the thread"), format!("Messages sent into a turn of thread {thread} may not have reached it before the thread was archived."));
+    // One not archived itself is let go of with its project: said so.
+    assert_eq!([Some(ThreadState::Archived), None, Some(ThreadState::Asleep), Some(ThreadState::Parked)].map(archived_what), ["the thread", "the thread", "its project", "its project"]);
+    assert_eq!(archived_notice(&thread, 1, "its project"), format!("A message sent into a turn of thread {thread} did not reach it before its project was archived; it was not delivered."));
+    assert_eq!(archived_unanswered_notice(&thread, 1, "its project"), format!("A message sent into a turn of thread {thread} may not have reached it before its project was archived."));
 }
 
 /// Whether a newer check-in stands in for one is the same read through the

@@ -1921,6 +1921,23 @@ impl SqliteStore {
         Ok(ctx::list::<Thread>(&self.conn, "project = ?", &[Sql::Text(project.to_string())])?)
     }
 
+    /// Whether a thread's project keeps the hub from asking a turn for it:
+    /// archived, for good; or stopped, unless it keeps the thread going.
+    pub fn project_shut(&self, thread: &Thread) -> Result<bool, StoreError> {
+        Ok(crate::derive::project_shut(&self.conn, thread)?)
+    }
+
+    /// Whether a thread's project is archived: it takes no turn again.
+    pub fn project_archived(&self, thread: &Thread) -> Result<bool, StoreError> {
+        Ok(crate::derive::project_archived(&self.conn, thread)?)
+    }
+
+    /// A project's threads not archived themselves, read through the
+    /// `(project, state)` index: none of its done check-ins is.
+    pub fn open_threads_of(&self, project: &ProjectId) -> Result<Vec<Thread>, StoreError> {
+        Ok(ctx::list::<Thread>(&self.conn, "project = ? AND state != 'archived'", &[Sql::Text(project.to_string())])?)
+    }
+
     /// A project's threads running now.
     pub fn running_threads_of(&self, project: &ProjectId) -> Result<Vec<Thread>, StoreError> {
         Ok(ctx::list::<Thread>(&self.conn, "project = ? AND state = 'running'", &[Sql::Text(project.to_string())])?)

@@ -504,7 +504,8 @@ fn secrets_fit(secrets: &[SecretName]) -> R<()> {
     Ok(())
 }
 
-/// The member's assistant thread: the one he has, unless it was archived.
+/// The member's assistant thread: the one he has, unless it, or the project
+/// it was moved into, was archived.
 /// Tagged with the owner's contact once there is one (`tag_owners_thread`).
 pub(crate) fn assistant_thread(ctx: &mut Ctx, member: &MemberId) -> R<ThreadId> {
     let mut workspace: Workspace = ctx.need(WORKSPACE_KEY)?;
@@ -514,7 +515,8 @@ pub(crate) fn assistant_thread(ctx: &mut Ctx, member: &MemberId) -> R<ThreadId> 
             // contact) before a new one takes its place, and marked one he
             // had either way, so it is never taken for a thread of work.
             tag_owners_thread(ctx)?;
-            if row.state != ThreadState::Archived {
+            // Moved into a project archived since, it runs no turn either.
+            if row.state != ThreadState::Archived && !crate::hub::project_archived(ctx, &row)? {
                 return Ok(row.id);
             }
             former_owners_thread(ctx, &row.id)?;
@@ -1447,7 +1449,7 @@ pub(crate) fn received(ctx: &mut Ctx, a: &ChannelReceived) -> R<Output> {
             // Where a rule sends their messages to a project, only a thread of
             // that project. Else their own conversation there.
             let ruled = rule_project(ctx, rule.as_ref())?;
-            let awaited = threads
+            let mut awaiting: Vec<(Millis, Revision, &Thread)> = threads
                 .iter()
                 .filter(|thread| ruled.as_ref().is_none_or(|project| thread.project.as_ref() == Some(project)))
                 .filter_map(|thread| {
@@ -1457,10 +1459,21 @@ pub(crate) fn received(ctx: &mut Ctx, a: &ChannelReceived) -> R<Output> {
                         .find(|wrote| wrote.channel == channel.name && wrote.contact == contact.id)
                         .and_then(|wrote| wrote.awaiting)
                         .filter(|since| ctx.now.saturating_sub(*since) <= REPLY_WINDOW)
-                        .map(|since| (since, thread.created_rev, thread.id.clone()))
+                        .map(|since| (since, thread.created_rev, thread))
                 })
-                .max();
-            let thread = match awaited.map(|(_, _, id)| id) {
+                .collect();
+            awaiting.sort_by(|a, b| (b.0, b.1, &b.2.id).cmp(&(a.0, a.1, &a.2.id)));
+            // One whose project is archived runs no turn: it is passed over
+            // as an archived one is, never sent what nobody would answer.
+            // Asked only of those that wait for it, the newest first.
+            let mut awaited = None;
+            for (_, _, thread) in awaiting {
+                if !crate::hub::project_archived(ctx, thread)? {
+                    awaited = Some(thread.id.clone());
+                    break;
+                }
+            }
+            let thread = match awaited {
                 Some(thread) => thread,
                 None => conversation_in(ctx, &channel, &contact, agent, ruled)?,
             };
@@ -1566,14 +1579,20 @@ fn conversation_in(ctx: &mut Ctx, channel: &Channel, contact: &Contact, agent: b
         channel: channel.name.clone(),
         contact: contact.id.clone(),
     };
-    let open = ctx
-        .list::<Thread>("1", &[])?
-        .into_iter()
-        .filter(|thread| thread.state != ThreadState::Archived)
-        .filter(|thread| thread.origin == origin)
-        .filter(|thread| thread.assistant.as_ref().is_none_or(|tag| tag.agent == agent))
-        .max_by_key(|thread| thread.created_rev)
-        .map(|thread| thread.id);
+    // Their conversation in a project archived since runs no turn: a new one
+    // is opened, as when it is archived itself.
+    let mut open: Option<Thread> = None;
+    for thread in ctx.list::<Thread>("1", &[])? {
+        if thread.state != ThreadState::Archived
+            && thread.origin == origin
+            && thread.assistant.as_ref().is_none_or(|tag| tag.agent == agent)
+            && open.as_ref().is_none_or(|newest| thread.created_rev >= newest.created_rev)
+            && !crate::hub::project_archived(ctx, &thread)?
+        {
+            open = Some(thread);
+        }
+    }
+    let open = open.map(|thread| thread.id);
     let id = match open {
         Some(id) => id,
         None => {

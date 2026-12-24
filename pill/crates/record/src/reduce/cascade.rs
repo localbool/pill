@@ -3,7 +3,8 @@
 //! asked of nobody, until it resumes. Archiving a project or removing
 //! a thread stops what it owns for good: routines that run for it turn off,
 //! board schedules are cancelled, watches and wakes end, and open asks are
-//! withdrawn. A routine left with nothing to run for always stops.
+//! withdrawn. An archived project's threads run no turn again: what waited
+//! in the queue for one, or for a resource, is let go of. A routine left with nothing to run for always stops.
 //! Settling a thread (`thread.archive`) cancels its board schedules, ends
 //! its watches at once (HM-1) and withdraws the open asks it raised that
 //! nobody acts on once it is settled (not a hidden hub thread's, nor a
@@ -430,11 +431,51 @@ pub(crate) fn end_board_presence(ctx: &mut Ctx, thread: &ThreadId, why: &str) ->
     Ok(())
 }
 
+/// What an archived project's threads and jobs wait for, and the resources
+/// its threads hold, let go of: every
+/// thread at rest for good first ([`super::run::rest_for_good`]), and only
+/// then are those that waited on one of them told, so none is told into a
+/// thread about to be let go of itself.
+fn end_waits(ctx: &mut Ctx, project: &Project, threads: &[Thread], why: &str) -> R<()> {
+    let mut unanswered_by = Vec::new();
+    let mut resting = std::collections::HashSet::new();
+    for t in threads {
+        let mut row: Thread = ctx.need(t.id.as_str())?;
+        let unanswered = super::run::rest_for_good(ctx, &mut row, why)?;
+        if row.state != ThreadState::Running {
+            resting.insert(row.id.clone());
+            unanswered_by.push((row, unanswered));
+        }
+    }
+    for entry in ctx.list::<QueueEntry>("1", &[])? {
+        let Runner::Job { job } = &entry.who else { continue };
+        let Some(job) = ctx.get::<Job>(job.as_str())? else { continue };
+        if ctx.get::<Thread>(job.thread.as_str())?.is_some_and(|t| t.project.as_ref() == Some(&project.id)) {
+            super::run::end_queue_wait(ctx, &entry.who, None, why)?;
+        }
+    }
+    // At rest for good, a thread gives nothing back itself: what it holds is
+    // another project's to wait for. After every wait above, so none of the
+    // project is there to be given it. What a job of it holds, its end gives
+    // back.
+    super::run::give_back_held(ctx, |by| matches!(by, Runner::Thread { thread } if resting.contains(thread)), why)?;
+    for (row, unanswered) in unanswered_by {
+        super::run::peers_come_back(ctx, &row.id, unanswered, why)?;
+        // A parent in another project waits on it no more: it ends no turn
+        // to say so.
+        super::run::helper_cancelled(ctx, &row, super::run::CancelNotice::Archived { self_archived: false })?;
+    }
+    Ok(())
+}
+
 /// A project archived: everything its threads own ends, its routines turn
-/// off, its schedules are cancelled and its open asks are withdrawn.
+/// off, its schedules are cancelled and its open asks are withdrawn. What
+/// its threads wait for is let go of first ([`end_waits`]): an ask withdrawn
+/// has the queue weighed again, and nothing of it may be found there.
 pub(crate) fn end_project(ctx: &mut Ctx, project: &Project) -> R<()> {
-    let why = "its project was archived";
+    let why = hub::PROJECT_ARCHIVED;
     let threads = project_threads(ctx.conn, &project.id)?;
+    end_waits(ctx, project, &threads, why)?;
     for t in &threads {
         end_thread(ctx, &t.id, why)?;
     }

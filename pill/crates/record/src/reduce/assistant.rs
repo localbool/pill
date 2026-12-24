@@ -197,10 +197,11 @@ pub(crate) fn owner_member(ctx: &Ctx) -> R<Option<MemberId>> {
 }
 
 /// The owner's assistant thread as it is now: none when there is none, or
-/// it was archived.
+/// it, or the project it was moved into, was archived.
 pub(crate) fn live_assistant_thread(ctx: &Ctx) -> R<Option<ThreadId>> {
     let Some(thread) = ctx.get::<Workspace>(WORKSPACE_KEY)?.and_then(|w| w.assistant_thread) else { return Ok(None) };
-    Ok(ctx.get::<Thread>(thread.as_str())?.filter(|row| row.state != ThreadState::Archived).map(|row| row.id))
+    let Some(row) = ctx.get::<Thread>(thread.as_str())?.filter(|row| row.state != ThreadState::Archived) else { return Ok(None) };
+    Ok((!crate::hub::project_archived(ctx, &row)?).then_some(row.id))
 }
 
 /// The owner's assistant thread, made for `member` (else the owner's
@@ -4224,6 +4225,9 @@ fn thread_of_party(ctx: &mut Ctx, party: &A2aParty) -> R<Option<ThreadId>> {
                 if held && !open_thread(ctx, &t)? {
                     continue;
                 }
+                if crate::hub::project_archived(ctx, &t)? {
+                    continue;
+                }
                 theirs.push(t);
             }
             theirs.into_iter().max_by_key(|t| (t.assistant.as_ref().is_some_and(|tag| tag.agent), t.created_rev)).map(|t| t.id)
@@ -4291,6 +4295,9 @@ fn takes_messages(ctx: &Ctx, thread: Option<&ThreadId>) -> R<()> {
         if row.state == ThreadState::Archived && !super::run::revivable(ctx, &row)? {
             return conflict("that thread is archived: only the owner can unarchive it to take messages");
         }
+        if row.state != ThreadState::Archived && crate::hub::project_archived(ctx, &row)? {
+            return conflict("that thread's project is archived: it takes no messages");
+        }
     }
     Ok(())
 }
@@ -4306,6 +4313,9 @@ fn takes_messages(ctx: &Ctx, thread: Option<&ThreadId>) -> R<()> {
 /// (`a2a_send` and `a2a_reply` refuse it before this: [`takes_messages`]).
 fn land(ctx: &mut Ctx, thread: &ThreadId, text: String, by: Actor) -> R<()> {
     let Some(mut row) = ctx.get::<Thread>(thread.as_str())? else { return Ok(()) };
+    if crate::hub::project_archived(ctx, &row)? {
+        return Ok(());
+    }
     if row.state == ThreadState::Archived {
         match super::run::revive_auto_settled(ctx, row, "brought back for an agent-to-agent message")? {
             Some(back) => row = back,

@@ -5930,6 +5930,19 @@ impl Runner {
         });
     }
 
+    /// [`Runner::sandbox_gone`] for a thread whose project was archived: it
+    /// is not archived itself, and what runs in its sandbox (a job, a
+    /// helper's turn, background work) goes on, so one in use is kept
+    /// ([`crate::sandbox_links::SandboxLinks::teardown_unless_used`]).
+    pub(super) fn sandbox_gone_unless_used(&self, thread: &ThreadId) {
+        let Some(links) = self.sandbox_links.clone() else { return };
+        let (thread, transcripts) = (thread.clone(), self.transcripts.clone());
+        tokio::spawn(async move {
+            transcripts.flush().await;
+            links.teardown_unless_used(&thread).await;
+        });
+    }
+
     /// A thread the record removed: its node stops its turn, if one runs,
     /// and takes away everything it placed for it.
     pub(super) async fn remove_thread(&mut self, thread: &ThreadId) {

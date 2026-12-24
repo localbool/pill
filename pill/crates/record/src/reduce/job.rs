@@ -159,6 +159,9 @@ fn check_as(ctx: &Ctx, a: &JobStart, approved: Option<&AskId>) -> R<(Thread, Opt
     if thread.state == ThreadState::Archived {
         return conflict("The thread is archived");
     }
+    if crate::hub::project_archived(ctx, &thread)? {
+        return conflict("its project is archived");
+    }
     // A sandbox job that sends no folder and brings nothing back touches no
     // machine of the member's; one that does reads or writes the thread's
     // folder on its machine, which a thread in an Isolated VM never has

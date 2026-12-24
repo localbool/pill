@@ -904,6 +904,14 @@ fn a_review_discussion_with_its_share_of_reviews_or_archived_hands_over_to_a_new
     let (third, started) = start(&mut w);
     assert!(started);
     assert!(third != second && third != first);
+    // Moved into a project archived since, the same.
+    review_done(&mut w, &third);
+    let vault = w.project("Vault");
+    w.ok(w.member(), Command::ThreadMove(ThreadMove { thread: third.clone(), project: Some(vault.clone()) }));
+    w.ok(w.member(), Command::ProjectArchive(OnProject { project: vault }));
+    let (fourth, started) = start(&mut w);
+    assert!(started);
+    assert_ne!(fourth, third);
 }
 
 #[test]

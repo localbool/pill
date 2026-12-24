@@ -27,6 +27,17 @@ use crate::reduce::sight::{answer_reaches, ask_on_one_wall, item_wall, ItemPlace
 
 pub(crate) use crate::derive::held;
 
+/// [`derive::project_archived`]: the thread's project is archived.
+pub(crate) fn project_archived(ctx: &Ctx, thread: &Thread) -> R<bool> {
+    derive::project_archived(ctx.conn, thread)
+}
+
+/// Whether `project` starts no turn of `thread`: archived, nothing does,
+/// kept or not; paused or stopped, only what it keeps.
+fn starts_nothing(ctx: &Ctx, project: &Project, thread: &Thread) -> R<bool> {
+    Ok(project.state == ProjectState::Archived || (held(project) && !kept_thread(ctx, project, thread)?))
+}
+
 pub(crate) fn kept_item(ctx: &Ctx, project: &Project, item: &Item) -> R<bool> {
     derive::kept_item(ctx.conn, project, item)
 }
@@ -560,11 +571,13 @@ fn fire_wake_as(
         WakeTarget::Thread { thread } => {
             // A thread gone or archived has nobody to wake: the wake is
             // cancelled, never queued into a dead thread.
+            // Nor into one whose project is archived.
             let row = match ctx.get::<Thread>(thread.as_str())? {
-                Some(row) if row.state != ThreadState::Archived => row,
+                Some(row) if row.state != ThreadState::Archived && !project_archived(ctx, &row)? => row,
                 found => {
                     let why = match found {
                         None => "its thread is gone",
+                        Some(row) if row.state != ThreadState::Archived => "its project is archived",
                         Some(_) => "its thread is archived",
                     };
                     wake.state = WakeState::Cancelled;
@@ -3510,7 +3523,7 @@ fn job_ended_reached(ctx: &mut Ctx, id: &str, names: &[String]) -> R<()> {
         let Some(row) = ctx.get::<Thread>(thread.as_str())? else {
             continue;
         };
-        if row.state == ThreadState::Archived {
+        if row.state == ThreadState::Archived || project_archived(ctx, &row)? {
             continue;
         }
         if thread_held(ctx, &row)? {
@@ -5106,7 +5119,11 @@ pub(crate) fn hold_words(ctx: &Ctx, hold: &QueueHold) -> R<String> {
                 Some(row) => row.name,
                 None => project.to_string(),
             };
-            let how = if *state == ProjectState::Stopped { "stopped" } else { "paused" };
+            let how = match state {
+                ProjectState::Stopped => "stopped",
+                ProjectState::Archived => "archived",
+                ProjectState::Active | ProjectState::Paused => "paused",
+            };
             format!("the project {name} is {how}")
         }
         QueueHold::Hub { state: HubState::Off } => "the hub is off".into(),
@@ -5584,7 +5601,7 @@ fn start_off_places(ctx: &Ctx, thread: &Thread, project: Option<&Project>, over_
         }
     }
     if let Some(project) = project {
-        if held(project) && !kept_thread(ctx, project, thread)? {
+        if starts_nothing(ctx, project, thread)? {
             let hold = QueueHold::Project { project: project.id.clone(), state: project.state };
             return Ok(Start::Held(waits(), hold));
         }
@@ -5986,7 +6003,7 @@ fn start_among_in(
         }
     }
     if let Some(project) = project {
-        if held(project) && !kept_thread(ctx, project, thread)? {
+        if starts_nothing(ctx, project, thread)? {
             let hold = QueueHold::Project {
                 project: project.id.clone(),
                 state: project.state,
@@ -6107,9 +6124,14 @@ pub(crate) fn take_resource(
     Ok(true)
 }
 
+/// Why what an archived project owned was let go of.
+pub(crate) const PROJECT_ARCHIVED: &str = "its project was archived";
+
 /// Room has appeared: admit from the queue, first in order first, as long
 /// as there is room. A paused or stopped project admits nothing that is not
-/// kept.
+/// kept. An archived one admits nothing at all: what still waits for it (a
+/// row an older record left) is let go of, never held for a resume that
+/// cannot come.
 fn admit(ctx: &mut Ctx) -> R<()> {
     for entry in derive::queue_order(ctx.conn)? {
         let key = entry.who.key();
@@ -6120,6 +6142,19 @@ fn admit(ctx: &mut Ctx) -> R<()> {
                 // in the answer of whoever made room.
                 if let Runner::Job { job } = who {
                     if ctx.get::<Job>(job.as_str())?.is_none_or(|row| row.state.ended()) {
+                        continue;
+                    }
+                }
+                let of = match who {
+                    Runner::Thread { thread } => Some(thread.clone()),
+                    Runner::Job { job } => ctx.get::<Job>(job.as_str())?.map(|row| row.thread),
+                };
+                if let Some(mut row) = of.map(|id| ctx.get::<Thread>(id.as_str())).transpose()?.flatten() {
+                    if project_archived(ctx, &row)? {
+                        match who {
+                            Runner::Thread { .. } => crate::reduce::run::end_waits(ctx, &mut row, PROJECT_ARCHIVED)?,
+                            Runner::Job { .. } => crate::reduce::run::end_queue_wait(ctx, who, None, PROJECT_ARCHIVED)?,
+                        }
                         continue;
                     }
                 }
@@ -6190,6 +6225,10 @@ fn admit(ctx: &mut Ctx) -> R<()> {
                     ctx.remove(RowKind::QueueEntry, &key)?;
                     continue;
                 };
+                if project_archived(ctx, &row)? {
+                    crate::reduce::run::end_waits(ctx, &mut row, PROJECT_ARCHIVED)?;
+                    continue;
+                }
                 if row.state != ThreadState::Queued {
                     // A wait for a turn that was a routine's run's stays
                     // that run's.
@@ -6978,6 +7017,7 @@ fn lapse_leases(ctx: &mut Ctx) -> R<()> {
                 None => None,
             },
         };
+        let archived = of_archived_project(ctx, &item.id)?;
         with_acting_for(ctx, mark, |ctx| {
             ctx.put_item(&mut item)?;
             ctx.emit(
@@ -6996,8 +7036,9 @@ fn lapse_leases(ctx: &mut Ctx) -> R<()> {
                 auto_dispatch_off(ctx, &mut item, "its lease lapsed")?;
             }
             // Hive is told only of what the project's work sees: a
-            // straddler's lapse is never named across its wall.
-            if let Some(project) = item.project.clone() {
+            // straddler's lapse is never named across its wall. An archived
+            // project has no Hive to place it: no check-in is opened there.
+            if let Some(project) = item.project.clone().filter(|_| !archived) {
                 if seen_by_project_work(ctx, &project, &item, &mut None)? {
                     tell_hive(ctx, &project, ctx::row_ref(&item), &format!("{LEASE_LAPSED_PREFIX}{}", item.title))?;
                 }
@@ -8394,7 +8435,8 @@ fn told_carrying_marked(ctx: &mut Ctx, thread: &ThreadId, whys: &[&str], may_ste
     let Some(mut row) = ctx.get::<Thread>(thread.as_str())? else {
         return Ok(());
     };
-    if row.state == ThreadState::Archived {
+    // Nor of an archived project: its threads are told nothing more.
+    if row.state == ThreadState::Archived || project_archived(ctx, &row)? {
         return Ok(());
     }
     let lines: String = whys.iter().map(|why| format!("\n- {why}")).collect();

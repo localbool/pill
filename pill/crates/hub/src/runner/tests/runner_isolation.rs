@@ -4430,3 +4430,125 @@ async fn an_assistants_turn_cut_or_failed_unwritten_is_told_its_other_chats_agai
     assert!(!context().contains("make it ten"), "{}", context());
     stopped(hub, dir).await;
 }
+
+/// A thread parked by its project's stop, a message still in its queue, is
+/// not asked for as the hub looks at every thread again (its start, a node
+/// back): not while the project is stopped, nor once it is archived. Asked
+/// for, it stood in the queue again, and an archive let it run. Started
+/// again, the project's thread is asked for as any is. What the runner held
+/// for an archived project's threads goes with the project, and the stale
+/// sweep asks for none of them either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reconcile_asks_no_turn_for_a_parked_thread_of_a_stopped_or_archived_project() {
+    let dir = folder("project-shut");
+    let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+    let mut config = crate::Config::at(&dir);
+    config.ghost_turn_ms = 600_000;
+    // As in the sweep's test above: only the hub's clock strands a line.
+    config.gather_ms = 3_600_000;
+    let gather_ms = i64::try_from(config.gather_ms).unwrap();
+    let member = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+    let hub = crate::Hub::start(config, clock.clone()).await.unwrap();
+    let owner = Actor::Member { member };
+    let sent = std::sync::atomic::AtomicU32::new(0);
+    let apply = |by: Actor, command: Command| {
+        let id = format!("shut-{}", sent.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        let record = hub.record.clone();
+        async move { record.apply(pill_proto::Envelope::new(id, by, command)).await.unwrap_or_else(|why| panic!("refused: {why:?}")).output }
+    };
+    let named = |name: &str, args: serde_json::Value| -> Command { serde_json::from_value(serde_json::json!({ "name": name, "args": args })).unwrap() };
+    let id_of = |output: Output| match output {
+        Output::Created { row } => row.id,
+        other => panic!("{other:?}"),
+    };
+    let waits = |id: &ThreadId| {
+        let (id, record) = (id.clone(), hub.record.clone());
+        async move { record.read(move |store| store.find::<pill_proto::QueueEntry>(&pill_proto::Runner::Thread { thread: id }.key())).await.unwrap() }
+    };
+
+    let mut parked: Vec<(pill_proto::ProjectId, ThreadId)> = Vec::new();
+    for name in ["Stopped", "Archived", "Waiting"] {
+        let project: pill_proto::ProjectId = id_of(apply(owner.clone(), named("project.create", serde_json::json!({ "name": name }))).await).parse().unwrap();
+        let id: ThreadId = id_of(apply(owner.clone(), named("thread.create", serde_json::json!({ "title": name, "project": project }))).await).parse().unwrap();
+        // A line of the hub's waits in it, gathering: no turn asked for yet.
+        let Command::AskRaise(mut raise) = text_ask("Which paper should it be?") else { unreachable!() };
+        raise.thread = Some(id.clone());
+        let ask = match apply(Actor::Thread { thread: id.clone() }, Command::AskRaise(raise)).await {
+            Output::Raised { ask } => ask.id,
+            other => panic!("{other:?}"),
+        };
+        apply(owner.clone(), named("ask.answer", serde_json::json!({ "ask": ask, "part": "p1", "value": { "kind": "text", "text": "The heavy one" } }))).await;
+        hub.settle().await;
+        parked.push((project, id));
+    }
+    clock.advance(gather_ms + 1);
+    // The third waits for a resource another thread holds: at rest, its
+    // turn asked for by the sweep once and refused until it has it.
+    let (shut, waiter) = parked.pop().expect("three");
+    let elsewhere: ThreadId = id_of(apply(owner.clone(), named("thread.create", serde_json::json!({ "title": "Elsewhere" }))).await).parse().unwrap();
+    let printer = id_of(apply(owner.clone(), named("resource.add", serde_json::json!({ "name": "The printer", "at_once": 1 }))).await);
+    for thread in [&elsewhere, &waiter] {
+        apply(Actor::Thread { thread: thread.clone() }, named("resource.take", serde_json::json!({ "resource": printer }))).await;
+    }
+    hub.settle().await;
+    let line = row_of(&hub, &waiter).await.queued.first().map(|m| m.id.clone());
+    assert!(line.is_some() && waits(&waiter).await.is_some(), "the premise: it waits for the printer, a line in its queue");
+    assert_eq!(sweep_idle(&hub, row_of(&hub, &waiter).await).await, line, "the premise: the runner holds the head it asked for");
+    apply(owner.clone(), named("project.archive", serde_json::json!({ "project": shut }))).await;
+    hub.settle().await;
+    let rests = row_of(&hub, &waiter).await;
+    assert!(matches!(rests.state, ThreadState::Warm | ThreadState::Asleep) && rests.queued.len() == 1, "at rest, its line to be read: {:?}", rests.state);
+    assert!(waits(&waiter).await.is_none(), "its wait let go of");
+    assert_eq!(sweep_idle(&hub, rests.clone()).await, None, "nothing held for it, and the sweep asks for nothing");
+    hub.settle().await;
+    assert_eq!(row_of(&hub, &waiter).await, rests);
+
+    // Each other waits in the queue (the hub paused), and is parked by its
+    // project's stop, its line still there.
+    apply(owner.clone(), named("workspace.pause_hub", serde_json::json!({}))).await;
+    for (project, id) in &parked {
+        let head = row_of(&hub, id).await.queued.first().map(|m| m.id.clone()).expect("the line waits");
+        assert_eq!(sweep_idle(&hub, row_of(&hub, id).await).await, Some(head), "asked for once, by the sweep");
+        hub.settle().await;
+        assert_eq!(row_of(&hub, id).await.state, ThreadState::Queued);
+        apply(owner.clone(), named("project.stop", serde_json::json!({ "project": project, "reason": "Not now" }))).await;
+    }
+    apply(owner.clone(), named("workspace.resume_hub", serde_json::json!({}))).await;
+    hub.settle().await;
+
+    let look_again = || async {
+        tell(&hub, Msg::Reconcile { node: None, conn: None });
+        hub.settle().await;
+    };
+    let mut before = Vec::new();
+    for (_, id) in &parked {
+        let row = row_of(&hub, id).await;
+        assert_eq!((row.state, row.queued.len()), (ThreadState::Parked, 1), "the premise: parked with a line in its queue");
+        before.push(row);
+    }
+    look_again().await;
+    for row in &before {
+        assert_eq!(&row_of(&hub, &row.id).await, row, "stopped: nothing asked for");
+        assert!(waits(&row.id).await.is_none());
+    }
+
+    let (project, id) = &parked[1];
+    apply(owner.clone(), named("project.archive", serde_json::json!({ "project": project }))).await;
+    hub.settle().await;
+    let archived = row_of(&hub, id).await;
+    assert_eq!((archived.state, archived.queued.len()), (ThreadState::Parked, 1));
+    look_again().await;
+    assert_eq!(row_of(&hub, id).await, archived, "archived: nothing asked for");
+    assert!(waits(id).await.is_none());
+
+    // Not shut any more: asked for as any thread at rest with a message is.
+    let (project, id) = &parked[0];
+    apply(owner.clone(), named("project.start", serde_json::json!({ "project": project }))).await;
+    hub.settle().await;
+    look_again().await;
+    let started = row_of(&hub, id).await;
+    assert!(matches!(started.state, ThreadState::Queued | ThreadState::Running), "a turn asked for: {:?}", started.state);
+
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

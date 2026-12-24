@@ -18,6 +18,28 @@ pub(crate) fn held(project: &Project) -> bool {
     matches!(project.state, ProjectState::Paused | ProjectState::Stopped)
 }
 
+/// Whether a thread's project is archived: for good, so it takes no turn,
+/// waits in no queue and is told nothing more, whatever its own state. Not
+/// [`held`], which a resume or a start lifts and what is kept goes through.
+pub(crate) fn project_archived(conn: &Connection, thread: &Thread) -> R<bool> {
+    match &thread.project {
+        Some(project) => Ok(ctx::get::<Project>(conn, project.as_str())?.is_some_and(|p| p.state == ProjectState::Archived)),
+        None => Ok(false),
+    }
+}
+
+/// Whether a thread's project keeps it from being asked for a turn: it is
+/// archived, or it is stopped and does not keep the thread going.
+pub(crate) fn project_shut(conn: &Connection, thread: &Thread) -> R<bool> {
+    let Some(id) = &thread.project else { return Ok(false) };
+    let Some(project) = ctx::get::<Project>(conn, id.as_str())? else { return Ok(false) };
+    Ok(match project.state {
+        ProjectState::Archived => true,
+        ProjectState::Stopped => !kept_thread(conn, &project, thread)?,
+        ProjectState::Active | ProjectState::Paused => false,
+    })
+}
+
 fn kept_outcome(conn: &Connection, keep: &Keep, outcome: Option<&OutcomeId>) -> R<bool> {
     if keep.outcomes.is_empty() {
         return Ok(false);

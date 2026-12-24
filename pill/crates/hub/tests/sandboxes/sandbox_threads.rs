@@ -8689,3 +8689,76 @@ async fn a_woken_sandbox_whose_turn_was_stopped_as_it_woke_is_leased_once_for_th
     assert!(grants.lease_out(&link));
     assert_ne!(state_of(&mut m.member, &thread), "running");
 }
+
+/// A project archived with its threads at rest lets go of their sandboxes,
+/// but never of one in use: with a job running in it, a helper's turn open
+/// over its link, or background work its thread left. What runs there goes
+/// on: the job's end is heard and gives back what the job held. Idle then,
+/// each goes to sleep as any does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_project_archived_keeps_its_threads_sandboxes_in_use_and_lets_the_others_go() {
+    use pill_proto::wire::{JobOut, JobOutKind, LiveState, StateFrame};
+    let mut s = setup("sandbox-project-archived", true).await;
+    let project = s.member.created("project.create", json!({ "name": "Spring launch" }));
+    let (working, mut conn_working) = ran_once(&mut s, "Runs a job").await;
+    let (helped, mut conn_helped) = ran_once(&mut s, "Has a helper").await;
+    let (busy, mut conn_busy) = ran_once(&mut s, "Left work running").await;
+    let (idle, conn_idle) = ran_once(&mut s, "Idle").await;
+    let boxes = [&conn_working, &conn_helped, &conn_busy].map(|conn| conn.sandbox.clone());
+    let idle_box = conn_idle.sandbox.clone();
+
+    // A job of the first's runs, and holds the printer.
+    let job = job_on(&mut s.member, &mut conn_working, &working).await;
+    conn_working.send(&NodeFrame::JobOut(JobOut { job: job.clone(), out: JobOutKind::Started })).await;
+    job_until(&s.hub, &job, pill_proto::JobState::Running).await;
+    let printer = s.member.created("resource.add", json!({ "name": "The printer", "at_once": 1 }));
+    s.member.done("resource.take", json!({ "resource": printer, "by": { "kind": "job", "job": job } }));
+    // A helper's turn is open over the second's link, the helper outside
+    // the project: it is no thread of its that would hold up the archive.
+    let helper = helper_with_open_turn(&mut conn_helped, &s.hub, &helped).await;
+    // The third's harness holds work in the background.
+    let last_seq = s.hub.transcripts.view(&busy).unwrap().last_seq;
+    let says = |state: LiveState, holds: bool| NodeFrame::State(StateFrame { thread: busy.clone(), state, at: now_ms(), last_seq, holds_work: holds, holds_background: holds });
+    conn_busy.send(&says(LiveState::Warm, true)).await;
+    let member = &mut s.member;
+    wait_for("the background work to be noted", || member.thread(busy.as_str()).0["holds_work"] == true).await;
+
+    for thread in [&working, &helped, &busy, &idle] {
+        s.member.done("thread.move", json!({ "thread": thread, "project": project }));
+    }
+    s.member.done("project.archive", json!({ "project": project }));
+    let here = s.here.clone();
+    wait_for("the idle one's sandbox to be destroyed", || lines(&here.join("destroyed")).contains(&idle_box)).await;
+    s.hub.settle().await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(lines(&here.join("destroyed")), vec![idle_box], "one in use was destroyed: {boxes:?}");
+    let links = s.hub.sandbox_links.clone();
+    for (thread, sandbox) in [&working, &helped, &busy].into_iter().zip(&boxes) {
+        let b = links.binding(thread).expect("its sandbox is kept");
+        assert_eq!((b.state, &b.sandbox_id), (BindingState::Running, sandbox));
+        assert!(links.live(thread).is_some(), "its link as it was");
+    }
+    assert_eq!(job_state(&s.hub, &job).await, pill_proto::JobState::Running);
+    assert!(s.hub.transcripts.view(&helper).is_some_and(|v| v.turn_open), "the helper's turn goes on");
+
+    // The job ends over its link: heard, and the printer given back.
+    let holders = |s: &mut Setup| {
+        let rows = s.member.get("rows", json!({ "kind": "resource" }));
+        rows.as_array().unwrap().iter().find(|r| r["row"]["id"] == printer.as_str()).expect("the printer")["row"]["holders"].as_array().map_or(0, Vec::len)
+    };
+    assert_eq!(holders(&mut s), 1, "the job holds it still");
+    conn_working.send(&NodeFrame::JobOut(JobOut { job: job.clone(), out: JobOutKind::Ended { exit_code: Some(0), stopped: false } })).await;
+    job_until(&s.hub, &job, pill_proto::JobState::Done).await;
+    wait_for("the printer to be given back", || holders(&mut s) == 0).await;
+
+    // The rest ends too: idle for long, each is put to sleep, not let go.
+    conn_helped.send(&NodeFrame::Entry(mark_piece(&helper, 2, ended(TurnOutcome::Completed)))).await;
+    wait_for("the helper's turn to end", || s.hub.transcripts.view(&helper).is_some_and(|v| !v.turn_open)).await;
+    conn_busy.send(&says(LiveState::Asleep, false)).await;
+    let member = &mut s.member;
+    wait_for("the background work to be over", || member.thread(busy.as_str()).0["holds_work"] != true).await;
+    s.hub.settle().await;
+    s.clock.advance(120_000);
+    assert_eq!(links.reap_now().await, 3, "each put to sleep once idle");
+    assert_eq!(lines(&here.join("destroyed")).len(), 1, "none let go");
+}

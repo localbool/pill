@@ -6845,6 +6845,9 @@ fn lapsed(ctx: &mut Ctx, ask: &mut Ask, at: usize, note: &str, told: String, key
     let Some(mut row) = ctx.get::<Thread>(thread.as_str())?.filter(|t| t.state != ThreadState::Archived) else {
         return Ok(());
     };
+    if crate::hub::project_archived(ctx, &row)? {
+        return Ok(());
+    }
     let id = format!("{key}:{}", ctx.ids.ulid(ctx.now));
     // A turn of it that runs hears it now, not when the turn ends.
     if super::run::steer_running(ctx, &row, &id, &told, &Actor::Hub, json!({}))? {

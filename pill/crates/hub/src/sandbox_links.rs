@@ -4796,11 +4796,42 @@ impl SandboxLinks {
         self.teardown_if(thread, end_turn, None).await
     }
 
+    /// [`SandboxLinks::teardown`] of a thread at rest for good, its project
+    /// archived, unless its sandbox is in use ([`SandboxLinks::in_use`]):
+    /// then it is left as it is, what runs in it goes on and ends as it
+    /// would have, and it goes to sleep once idle, as any does. Looked at
+    /// under the thread's lock, where a transfer is pinned. `true` when one
+    /// was let go.
+    pub async fn teardown_unless_used(&self, thread: &ThreadId) -> bool {
+        let _held = self.hold(thread).await;
+        if let Some(b) = self.binding(thread) {
+            if self.in_use(&b).await {
+                eprintln!("pill-hub: thread {thread}'s sandbox {} is in use and is kept, though its project was archived", b.sandbox_id);
+                return false;
+            }
+        }
+        self.teardown_held(thread, None, None).await
+    }
+
+    /// Whether anything goes on in `b`'s sandbox, or is to come back to it,
+    /// for its thread or a helper over its link: what keeps it from the
+    /// reaper's idle sleep ([`SandboxLinks::reap_now`]: a transfer, a
+    /// sandbox job elsewhere, a job in it, a turn), or work a thread left
+    /// running in the background. Unread: taken as in use.
+    async fn in_use(&self, b: &Binding) -> bool {
+        self.has_active_transfer(&b.thread) || self.has_active_job(&b.thread) || self.link_has_active_local_job(b).await || self.link_has_active_turn(b).await || self.link_holds_work(b).await
+    }
+
     /// [`SandboxLinks::teardown`], only of the sandbox on `link` when one is
     /// named: a thread whose sandbox was let go and made again elsewhere
     /// since (a new link) keeps its new one.
     async fn teardown_if(&self, thread: &ThreadId, end_turn: Option<&str>, link: Option<&NodeId>) -> bool {
         let _held = self.hold(thread).await;
+        self.teardown_held(thread, end_turn, link).await
+    }
+
+    /// [`SandboxLinks::teardown_if`], the thread's lock held.
+    async fn teardown_held(&self, thread: &ThreadId, end_turn: Option<&str>, link: Option<&NodeId>) -> bool {
         let Some(b) = self.binding(thread) else {
             // No sandbox (lost, and none made since): its checkpoints are
             // still let go with its thread, as one archived or removed

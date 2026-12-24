@@ -807,3 +807,32 @@ fn a_contacts_removed_proposing_and_last_threads_stay_held_from_work() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A contact's conversation, and the owner's assistant thread, moved into a
+/// project archived since run no turn: what each writes next goes to a new
+/// one that does, never into a thread nobody will answer from.
+#[test]
+fn a_message_for_a_conversation_in_an_archived_project_opens_a_new_one() {
+    let Desk { mut w, mine, .. } = desk();
+    let (_, dana) = contact(&mut w, "Dana", DANA_PHONE, 2);
+    let vault = w.project("Vault");
+    for thread in [&mine, &dana] {
+        w.ok(w.member(), Command::ThreadMove(ThreadMove { thread: thread.clone(), project: Some(vault.clone()) }));
+    }
+    let lands = |w: &mut World, phone: &str, text: &str, seq: Millis| -> ThreadId {
+        let landed = w.hub(Command::HubChannelReceived(ChannelReceived::text("iMessage", at("phone", phone), text.to_owned(), seq))).unwrap();
+        events_of(&landed.events, EventKind::ChannelReceived)[0].detail["thread"].as_str().unwrap().parse().unwrap()
+    };
+    assert_eq!(lands(&mut w, DANA_PHONE, "Are you there?", 3), dana, "the premise: her conversation while the project lives");
+    assert_eq!(lands(&mut w, OWNER_PHONE, "Morning", 4), mine, "the premise: his assistant while the project lives");
+    w.ok(w.member(), Command::ProjectArchive(OnProject { project: vault.clone() }));
+    let hers = lands(&mut w, DANA_PHONE, "Still there?", 5);
+    let his = lands(&mut w, OWNER_PHONE, "Anything new?", 6);
+    for (old, new) in [(&dana, &hers), (&mine, &his)] {
+        assert_ne!(old, new);
+        let row = row_of(&w, new);
+        assert_eq!(row.project, None);
+        assert_eq!(row.queued.len(), 1, "it waits for a turn that can start");
+    }
+    assert_eq!(lands(&mut w, DANA_PHONE, "Hello again", 7), hers, "and the next goes there too");
+}

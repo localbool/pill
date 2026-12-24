@@ -289,22 +289,33 @@ pub(super) fn told_ids(steers: &[Late]) -> Vec<&str> {
     steers.iter().filter(|late| !matches!(late.by, Actor::Hub)).map(|late| late.id.as_str()).collect()
 }
 
+/// What was archived of a thread let go of, as a notice names it: the
+/// thread, or its project while the thread itself (`state`; None: it is
+/// gone) is not archived.
+pub(super) fn archived_what(state: Option<ThreadState>) -> &'static str {
+    match state {
+        Some(state) if state != ThreadState::Archived => "its project",
+        _ => "the thread",
+    }
+}
+
 /// What the member is told of `count` messages that missed their turn in
-/// `thread` after it was archived ([`Runner::fold_archived`]).
-pub(super) fn archived_notice(thread: &ThreadId, count: usize) -> String {
+/// `thread` after `what` ([`archived_what`]) was archived
+/// ([`Runner::fold_archived`]).
+pub(super) fn archived_notice(thread: &ThreadId, count: usize, what: &str) -> String {
     format!(
-        "{} sent into a turn of thread {thread} did not reach it before the thread was archived; {} not delivered.",
+        "{} sent into a turn of thread {thread} did not reach it before {what} was archived; {} not delivered.",
         if count == 1 { "A message" } else { "Messages" },
         if count == 1 { "it was" } else { "they were" },
     )
 }
 
 /// What the member is told of `count` messages sent into a turn of
-/// `thread` that never answered for them before it was archived
+/// `thread` that never answered for them before `what` was archived
 /// ([`Runner::discard_kept_archived`]): they may or may not have reached it.
-pub(super) fn archived_unanswered_notice(thread: &ThreadId, count: usize) -> String {
+pub(super) fn archived_unanswered_notice(thread: &ThreadId, count: usize, what: &str) -> String {
     format!(
-        "{} into a turn of thread {thread} may not have reached it before the thread was archived.",
+        "{} into a turn of thread {thread} may not have reached it before {what} was archived.",
         if count == 1 { "A message sent" } else { "Messages sent" },
     )
 }
@@ -1958,7 +1969,8 @@ impl Runner {
         // it (`hub.steer_folded` skips it). Whoever's words they were, the
         // member is told they were not kept, never that they wait for a
         // next message that will not come; the hub's own go with no notice.
-        if self.thread(thread).await.is_some_and(|row| row.state == ThreadState::Archived) {
+        // So with one whose project is archived: it has no next message.
+        if self.thread_let_go(thread).await == Some(true) {
             self.fold_archived(thread, &steers).await;
             return;
         }
@@ -2109,19 +2121,20 @@ impl Runner {
         }
     }
 
-    /// Steers that missed their turn in a thread archived since: nothing
-    /// takes them now. The member is told of each that was not the hub's
+    /// Steers that missed their turn in a thread archived since, or whose
+    /// project was: nothing takes them now. The member is told of each that was not the hub's
     /// own (theirs, a line's, an agent's, a routine's), in one notice, so
     /// none goes without a word ([`told_ids`]).
     pub(super) async fn fold_archived(&mut self, thread: &ThreadId, steers: &[Late]) {
+        let what = archived_what(self.thread(thread).await.map(|row| row.state));
         for late in steers {
-            eprintln!("pill-hub: steer {} for thread {thread} missed its turn after the thread was archived; it is not delivered", late.id);
+            eprintln!("pill-hub: steer {} for thread {thread} missed its turn after {what} was archived; it is not delivered", late.id);
         }
         let ids = told_ids(steers);
         if ids.is_empty() {
             return;
         }
-        let text = archived_notice(thread, ids.len());
+        let text = archived_notice(thread, ids.len(), what);
         self.notice(text, format!("steer-archived:{thread}:{}", ids.join("+")), Some(thread)).await;
     }
 
@@ -2169,12 +2182,13 @@ impl Runner {
         }
         // Those that went out first, as they came: they may have reached
         // the thread, or not.
+        let what = archived_what(self.thread(thread).await.map(|row| row.state));
         for steer in &dropped {
-            eprintln!("pill-hub: steer {} for thread {thread} was never answered before the thread was archived; it is let go", steer.id);
+            eprintln!("pill-hub: steer {} for thread {thread} was never answered before {what} was archived; it is let go", steer.id);
         }
         let ids = told_ids(&dropped);
         if !ids.is_empty() {
-            let text = archived_unanswered_notice(thread, ids.len());
+            let text = archived_unanswered_notice(thread, ids.len(), what);
             self.notice(text, format!("steer-archived-unanswered:{thread}:{}", ids.join("+")), Some(thread)).await;
         }
         if !late.is_empty() {

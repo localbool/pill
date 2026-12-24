@@ -22,6 +22,21 @@ fn live(thread: &Thread) -> R<()> {
     Ok(())
 }
 
+/// Whether a thread may be given anything to run: it is [`live`], and its
+/// project is not archived. Refused where someone asks for it (a turn, a
+/// message, a question, a resource), so it is never taken and then left
+/// unanswered. What the record wakes by itself ([`resume_parent`],
+/// [`wake_with`], [`resource_wait_over`], [`turn_cut`]) passes such a thread
+/// over instead: a refusal there would refuse whatever set it off, a
+/// helper's end in another project say.
+fn takes_turns(ctx: &Ctx, thread: &Thread) -> R<()> {
+    live(thread)?;
+    if hub::project_archived(ctx, thread)? {
+        return conflict("its project is archived");
+    }
+    Ok(())
+}
+
 /// What a workspace routine's run (the owner's own included), or a thread
 /// under one, is told when it writes straight into the owner's assistant
 /// thread: what it found goes to him by agent-to-agent alone.
@@ -1502,7 +1517,7 @@ pub(crate) fn thread_send_carrying(
     if restoring {
         settled_project_live(ctx, &row)?;
     } else {
-        live(&row)?;
+        takes_turns(ctx, &row)?;
     }
     super::assistant::same_contact_only(ctx, &row)?;
     let mentions = checked_mentions(ctx, &row, &a.mentions)?;
@@ -4215,6 +4230,73 @@ pub(crate) fn cancel_queued_turn_wait(ctx: &mut Ctx, row: &mut Thread, why: &str
     ctx.put(row)
 }
 
+/// `who`'s place in the queue, whatever it waited for, let go of: said once,
+/// as `routine`'s run's when the turn that waited was one. Nothing when it
+/// waits for nothing.
+pub(crate) fn end_queue_wait(ctx: &mut Ctx, who: &Runner, routine: Option<&RoutineId>, why: &str) -> R<()> {
+    let key = who.key();
+    if ctx.remove(RowKind::QueueEntry, &key)? {
+        ctx.emit(EventKind::QueueCancelled, RowRef::new(RowKind::QueueEntry, key), turn_routine_detail(routine, json!({ "who": who, "why": why })));
+    }
+    Ok(())
+}
+
+/// What a thread waits for in the queue let go of for good, a turn or a
+/// resource, and no turn wanted for it: one that waited for a turn is
+/// parked, its messages as they were. A turn that runs is not touched.
+pub(crate) fn end_waits(ctx: &mut Ctx, row: &mut Thread, why: &str) -> R<()> {
+    let who = Runner::Thread { thread: row.id.clone() };
+    let was = row.state;
+    // Whose run the wait was is read before the row changes: what heads its
+    // queue says it, or, for one no longer waiting, the turn it waited with.
+    let routine = match was {
+        ThreadState::Queued => waiting_routine(ctx, row)?,
+        _ => match ctx.get::<QueueEntry>(&who.key())?.and_then(|entry| entry.turn) {
+            Some(turn) => turn_routine_of(ctx, row, &turn)?,
+            None => None,
+        },
+    };
+    end_queue_wait(ctx, &who, routine.as_ref(), why)?;
+    if was == ThreadState::Queued {
+        turn_gone(row, ctx.now, why);
+        row.state = ThreadState::Parked;
+        ctx.put(row)?;
+        ctx.emit(EventKind::ThreadParked, ctx::row_ref(&*row), json!({ "was": was, "why": why }));
+    }
+    Ok(())
+}
+
+/// A thread whose project was archived, let go of what would have it run
+/// again ([`super::cascade::end_project`]): its place in the queue
+/// ([`end_waits`]), its waits on a peer and on its helpers, and the peer
+/// questions put to it, given back for their askers. A hidden check-in's
+/// queue goes too: what the hub told it is of a project nobody checks in
+/// with any more. Any other thread's messages stay, to be read. One whose
+/// turn runs (a setup discussion's, asked to stop) keeps the rest for that
+/// turn's end.
+pub(crate) fn rest_for_good(ctx: &mut Ctx, row: &mut Thread, why: &str) -> R<Vec<PeerQuestion>> {
+    end_waits(ctx, row, why)?;
+    if row.state == ThreadState::Running {
+        return Ok(Vec::new());
+    }
+    let before = row.clone();
+    row.waiting_on = None;
+    row.helper_wait_indefinite = false;
+    row.helper_wait_armed = false;
+    row.waits_on_helpers.clear();
+    row.helper_answers_pending.clear();
+    row.helper_answers_pending_directed.clear();
+    wait_over(row);
+    let unanswered = take_peer_questions(row, false);
+    if hub::is_check_in(row) {
+        row.queued.clear();
+    }
+    if *row != before {
+        ctx.put(row)?;
+    }
+    Ok(unanswered)
+}
+
 /// Takes a thread out of everything it holds: its claims, its place in the
 /// queue, the resources it has.
 fn let_go(ctx: &mut Ctx, thread: &ThreadId, why: &str) -> R<()> {
@@ -4248,15 +4330,21 @@ fn let_go(ctx: &mut Ctx, thread: &ThreadId, why: &str) -> R<()> {
             turn_routine_detail(routine.as_ref(), json!({ "why": why })),
         );
     }
+    give_back_held(ctx, |by| *by == who, why)
+}
+
+/// Every resource held by one `theirs` names, given back, each said: who
+/// waits for it is weighed again (`hub::react`).
+pub(crate) fn give_back_held(ctx: &mut Ctx, theirs: impl Fn(&Runner) -> bool, why: &str) -> R<()> {
     for mut resource in ctx.list::<Resource>("1", &[])? {
-        if resource.holders.iter().any(|h| h.by == who) {
-            resource.holders.retain(|h| h.by != who);
-            ctx.put(&mut resource)?;
-            ctx.emit(
-                EventKind::ResourceGivenBack,
-                ctx::row_ref(&resource),
-                json!({ "by": who, "why": why }),
-            );
+        let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut resource.holders).into_iter().partition(|h| theirs(&h.by));
+        if gone.is_empty() {
+            continue;
+        }
+        resource.holders = kept;
+        ctx.put(&mut resource)?;
+        for holder in gone {
+            ctx.emit(EventKind::ResourceGivenBack, ctx::row_ref(&resource), json!({ "by": holder.by, "why": why }));
         }
     }
     Ok(())
@@ -4653,7 +4741,7 @@ fn wake_set_on(ctx: &mut Ctx, a: &WakeSet) -> R<Output> {
                 return not_allowed("a project's thread wakes itself or a thread it started; its project's Hive any of the project; the owner's assistant or a thread outside projects any thread it sees");
             }
             super::assistant::same_contact_only(ctx, &row)?;
-            live(&row)?;
+            takes_turns(ctx, &row)?;
             if let Some(wake) = pending_same_wake(ctx, a)? {
                 return Ok(created(&wake));
             }
@@ -5127,7 +5215,7 @@ pub(crate) fn resource_take(ctx: &mut Ctx, a: &ResourceTake) -> R<Output> {
     let mut held: Option<QueueHold> = None;
     if let Runner::Thread { thread } = &who {
         let row: Thread = ctx.need(thread.as_str())?;
-        live(&row)?;
+        takes_turns(ctx, &row)?;
         if let Some(project) = &row.project {
             if let Some(project) = ctx.get::<Project>(project.as_str())? {
                 if hub::held(&project) && !hub::kept_thread(ctx, &project, &row)? {
@@ -5145,6 +5233,11 @@ pub(crate) fn resource_take(ctx: &mut Ctx, a: &ResourceTake) -> R<Output> {
         let row: Job = ctx.need(job.as_str())?;
         if row.state.ended() {
             return conflict("the job has ended");
+        }
+        if let Some(thread) = ctx.get::<Thread>(row.thread.as_str())? {
+            if hub::project_archived(ctx, &thread)? {
+                return conflict("its project is archived");
+            }
         }
     }
     let mut row: Resource = ctx.need(a.resource.as_str())?;
@@ -5905,8 +5998,13 @@ fn untold_to_parent(ctx: &Ctx, thread: &Thread, facts: &SettlementFacts) -> R<bo
 /// a resource can want no turn until it has it ([`want_turn`]): it is told
 /// of the answers all the same, and [`resource_wait_over`] wants its turn
 /// for them once that wait is over. None then. `remaining`: how many
-/// helpers it still waits on.
+/// helpers it still waits on. None too, and it is told nothing, when its
+/// project is archived: it runs no turn again, and its helper's end (in
+/// another project, say) is never refused for it.
 fn resume_parent(ctx: &mut Ctx, parent: &Thread, reports: &[HelperReport], remaining: usize, directed: Option<DirectAuth>) -> R<Option<Output>> {
+    if hub::project_archived(ctx, parent)? {
+        return Ok(None);
+    }
     let who = Runner::Thread {
         thread: parent.id.clone(),
     };
@@ -5969,6 +6067,7 @@ pub(crate) fn resource_wait_over(ctx: &mut Ctx, who: &Runner, resource: &Resourc
         || row.state == ThreadState::Running
         || row.state == ThreadState::Archived
         || ctx.exists(RowKind::QueueEntry, &who.key())?
+        || hub::project_archived(ctx, &row)?
     {
         return Ok(());
     }
@@ -6290,7 +6389,7 @@ fn want_turn(ctx: &mut Ctx, a: &TurnWanted, resuming: bool, carried: Option<Carr
 /// ([`turn_begun`]).
 fn want_turn_in(ctx: &mut Ctx, a: &TurnWanted, resuming: bool, carried: Option<Carried>, begun: Option<Begun<'_>>) -> R<Output> {
     let mut row: Thread = ctx.need(a.thread.as_str())?;
-    live(&row)?;
+    takes_turns(ctx, &row)?;
     if row.state == ThreadState::Running {
         return Ok(Output::Skipped {
             reason: "it is already running".into(),
@@ -7668,8 +7767,12 @@ fn helper_wait_timed_out(ctx: &mut Ctx, thread: &ThreadId) -> R<Output> {
 
 /// Tells a waiting parent `lines` and, at rest, wants its turn for them
 /// ahead of new work. One whose turn runs takes them in its next turn; one
-/// waiting in the queue for a resource takes them once it has it.
+/// waiting in the queue for a resource takes them once it has it. One of an
+/// archived project is passed over, as [`resume_parent`] has it.
 fn wake_with(ctx: &mut Ctx, parent: &Thread, lines: &[String], directed: Option<DirectAuth>) -> R<Option<Output>> {
+    if hub::project_archived(ctx, parent)? {
+        return Ok(None);
+    }
     for line in lines {
         hub::queue_helper_told_directed(ctx, &parent.id, line, directed.clone())?;
     }
@@ -7796,7 +7899,7 @@ fn helper_again(ctx: &mut Ctx, a: &HelperWanted, parent: &Thread, helper: Thread
     } else {
         helper
     };
-    live(&helper)?;
+    takes_turns(ctx, &helper)?;
     // A helper keeps the role it was started in.
     let named: Option<RoleId> = match (&a.role, &a.role_name) {
         (Some(role), _) => {
@@ -8815,6 +8918,11 @@ pub(crate) fn turn_cut(ctx: &mut Ctx, a: &TurnCut) -> R<Output> {
                 hub::declined_or_withdrawn(ctx, ask.id.as_str(), true)?;
             }
         }
+    }
+    // Its project archived meanwhile, the cut turn is over for good: ended
+    // as any is, never left running for a turn that would be refused.
+    if hub::project_archived(ctx, &row)? {
+        return Ok(Output::Done);
     }
     // Waiting in the queue for a resource, it wants no turn until it has it
     // ([`want_turn`]): the cut turn goes on from what waits in its queue
@@ -10113,7 +10221,7 @@ pub(crate) fn thread_edit(ctx: &mut Ctx, a: &ThreadEdit) -> R<Output> {
     let member = ctx.member("thread.edit")?;
     named(&a.text, "a message")?;
     let mut row: Thread = ctx.need(a.thread.as_str())?;
-    live(&row)?;
+    takes_turns(ctx, &row)?;
     let Some(said) = ctx.transcripts.message(&row.id, a.message) else {
         return invalid(format!("piece {} of this thread is no message a member sent", a.message));
     };
@@ -10738,7 +10846,7 @@ pub(crate) fn thread_ask_peer(ctx: &mut Ctx, a: &ThreadAskPeer) -> R<Output> {
     // A workspace routine's run that sees the owner's assistant thread (a
     // run of his own routine) asks it nothing: it hands over what it found.
     routine_kept_from_assistant(ctx, &asker, &row)?;
-    live(&row)?;
+    takes_turns(ctx, &row)?;
     // Any thread of the workspace, in any project. A project's threads that
     // are not its Hive ask its Hive with an ask; a peer Hive thread of the
     // same project, another project's thread that writes (its Hive or a
@@ -11088,7 +11196,9 @@ fn back_to_asker(
     // What the asker's turn carried of the member's word comes back with
     // it, never on a routine's run's doing.
     let directed = if mark.is_none() { super::direct::back_to_asker(ctx, &asker, question.asker_directed_by.as_ref())? } else { None };
-    if !into_turn {
+    // An asker whose project is archived runs no turn to read it in: said
+    // (its wait and the hub's ends of the question settle), never queued.
+    if !into_turn && !hub::project_archived(ctx, &asker)? {
         // Framed with the question it answers, in the words the hub steers
         // into a running turn ([`peer_answer_text`], shared by both): the
         // event keeps the bare text.

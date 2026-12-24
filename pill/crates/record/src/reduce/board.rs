@@ -606,7 +606,7 @@ pub(crate) fn queue_hub_wake(ctx: &mut Ctx, thread: &ThreadId, stem: &str, text:
 fn queue_hub_wake_as(ctx: &mut Ctx, thread: &ThreadId, stem: &str, id_stem: &str, text: String, queue_only: bool, extra: serde_json::Value) -> R<bool> {
     debug_assert!(is_wake_of(id_stem, stem), "{id_stem} is no wake of {stem}");
     let Some(mut row) = ctx.get::<Thread>(thread.as_str())? else { return Ok(false) };
-    if row.state == ThreadState::Archived {
+    if row.state == ThreadState::Archived || crate::hub::project_archived(ctx, &row)? {
         return Ok(false);
     }
     // Never into a peer-asked turn (`run::steer_running` takes nothing

@@ -2838,6 +2838,11 @@ impl Runner {
         if verdict == IdleSweep::Skip || Box::pin(self.kept_hold(&row.id, &row)).await {
             return;
         }
+        // Nor one whose project is archived, or stopped and does not keep
+        // it, as a reconcile leaves it ([`Runner::project_shut`]).
+        if self.project_shut(&row).await {
+            return;
+        }
         // The head this sweep counts as asked for, if it rescues one.
         let marked = if let IdleSweep::Rescue { head, at } = verdict {
             self.swept_idle.insert(row.id.clone(), head.clone());
@@ -3908,6 +3913,70 @@ impl Runner {
         reconcile_look(scope, view.runner().as_ref(), |node| self.outbox.connection(node))
     }
 
+    /// Whether `row`'s project keeps a turn from being asked for it
+    /// (`SqliteStore::project_shut`). A record that does not answer keeps
+    /// nothing back: what is asked for is still the record's to refuse.
+    async fn project_shut(&self, row: &Thread) -> bool {
+        if row.project.is_none() {
+            return false;
+        }
+        let row = row.clone();
+        Box::pin(self.record.read_fast(move |store| store.project_shut(&row))).await.unwrap_or(false)
+    }
+
+    /// `project` was archived, at `at`: its threads run no turn again, so
+    /// nothing the runner holds for one of theirs waits any more, as when
+    /// each is archived itself (`EventKind::ThreadArchived`): a refusal, an
+    /// admission to ask for again, a carry-on, a watch for capacity, what
+    /// was kept for its node, what it asked and nobody will answer it. A
+    /// cloud sandbox of its own goes too, its commits checkpointed first,
+    /// unless it is in use
+    /// ([`crate::sandbox_links::SandboxLinks::teardown_unless_used`]).
+    ///
+    /// Two things differ. One still running (a setup discussion's first
+    /// turn, asked to stop) keeps what its end needs, its stop among what
+    /// is kept for its node. And background work goes on, as its jobs do:
+    /// whether a thread holds some stays as the record has it, a word that
+    /// it ended told now where it waited for a turn's start.
+    pub(super) async fn forget_archived_project(&mut self, project: &pill_proto::ProjectId, at: Millis) {
+        let of = project.clone();
+        let theirs = match self.record.read(move |store| store.open_threads_of(&of)).await {
+            Ok(rows) => rows.into_iter().map(|row| (row.id, row.state == ThreadState::Running)).collect::<Vec<_>>(),
+            Err(why) => {
+                eprintln!("pill-hub: the threads of archived project {project} were not read to let go of what waits for them: {why}");
+                return;
+            }
+        };
+        for (thread, running) in theirs {
+            self.watch_forget(&thread, "its project was archived");
+            self.want_held.remove(&thread);
+            self.unrefuse(&thread);
+            self.gathering.remove(&thread);
+            self.swept_idle.remove(&thread);
+            if !running {
+                self.stale_work.forget(&thread);
+                self.stale.forget(&thread);
+                self.forget_check_in(&thread);
+                self.tools.peer_waits().turn_ended(&thread, None);
+                self.tools.ops().turn_ended(&thread, None);
+                self.tools.peer_entries().asker_gone(&thread, at);
+                self.tools.consults().thread_gone(&thread);
+                self.retrying.remove(&thread);
+                self.carry_on_flight.remove(&thread);
+                self.fresh_sent.remove(&thread);
+                if self.holds_work_clear_deferred.remove(&thread).is_some() {
+                    Box::pin(self.tell_holds_work(&thread, false, false, &format!("project-archived:{at}"))).await;
+                }
+                Box::pin(self.discard_kept_archived(&thread)).await;
+                self.sandbox_gone_unless_used(&thread);
+            }
+            // Last: what was kept may have been folded into it.
+            if let Some(gone) = self.again.remove(&thread) {
+                self.clear_steered(&thread, &gone.id);
+            }
+        }
+    }
+
     /// [`Runner::reconcile_thread`], on the heap, made here rather than in
     /// the frame that awaits it: an unoptimised build gives every frame that
     /// builds a future room for all of it (#25070).
@@ -4083,12 +4152,15 @@ impl Runner {
             // brought back from the archive: `sweep_rested`) stays at rest
             // as its node comes back (N4), as it does through the stale
             // sweep: only something new queued for it, or a turn of its
-            // own, ends the rest.
+            // own, ends the rest. Nor is one asked for whose project is
+            // archived, or stopped and does not keep it: stopping took its
+            // place in the queue on purpose, and asked for again it would
+            // stand there for whatever lifts the hold next.
             ThreadState::Warm | ThreadState::Asleep | ThreadState::Parked => {
                 if recalled && Box::pin(self.fence_recalled(&row, &view)).await {
                     return None;
                 }
-                if (recalled || !row.queued.is_empty()) && !self.sweep_rested.contains(&row.id) {
+                if (recalled || !row.queued.is_empty()) && !self.sweep_rested.contains(&row.id) && !self.project_shut(&row).await {
                     // Asked for only as it was read (N1), save a pickup held
                     // again just now, which a second look would not find.
                     let seen = (!recalled).then_some(row.rev);

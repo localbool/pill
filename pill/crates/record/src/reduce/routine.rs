@@ -5953,9 +5953,15 @@ fn dispatch(ctx: &mut Ctx, row: &Routine, run: Option<&RunId>, test: bool, given
             Some(named.id)
         }
         RoutineTarget::SameThread => {
+            // One archived, or moved into a project archived since, takes no
+            // run: a new one is opened.
             let prior = match &row.last_thread {
                 Some(id) => ctx.get::<Thread>(id.as_str())?.filter(|t| t.state != ThreadState::Archived),
                 None => None,
+            };
+            let prior = match prior {
+                Some(prior) if crate::hub::project_archived(ctx, &prior)? => None,
+                prior => prior,
             };
             match prior {
                 Some(prior) => {

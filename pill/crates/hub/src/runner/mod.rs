@@ -2428,6 +2428,17 @@ impl Runner {
         self.record.read_fast(move |store| store.find::<Thread>(id.as_str())).await.ok().flatten()
     }
 
+    /// Whether `thread` runs no turn again: it is archived, or its project
+    /// is. None for one that is gone, or whose read failed.
+    async fn thread_let_go(&self, thread: &ThreadId) -> Option<bool> {
+        let id = thread.clone();
+        let read = self.record.read_fast(move |store| match store.find::<Thread>(id.as_str())? {
+            Some(row) => Ok::<_, StoreError>(Some(row.state == ThreadState::Archived || store.project_archived(&row)?)),
+            None => Ok(None),
+        });
+        read.await.ok().flatten()
+    }
+
     /// [`queued_helpers_note`] for `thread` as the record stands now: None
     /// when none of its helpers waits in the queue, or the read fails.
     async fn queued_helpers_note(&self, thread: &ThreadId) -> Option<String> {
@@ -3175,6 +3186,12 @@ impl Runner {
                     self.project_pulse_sent.remove(&thread);
                     self.project_pulse_before.remove(&thread);
                     Box::pin(self.servers_let_go(&event.detail)).await;
+                }
+                // Archived, its threads run no turn again.
+                (EventKind::ProjectArchived, None) => {
+                    if let Ok(project) = pill_proto::ProjectId::parse(&event.row.id) {
+                        Box::pin(self.forget_archived_project(&project, event.at)).await;
+                    }
                 }
                 // Brought back, it holds no background work in the record.
                 (EventKind::ThreadUnarchived, Some(thread)) => {
