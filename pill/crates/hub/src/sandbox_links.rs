@@ -6663,6 +6663,7 @@ esac
                     .env("HOME", &work)
                     .env(THREAD_STATE_VAR, state.join("threads").join(&thread))
                     .env(SANDBOX_PACKS_VAR, state.join("packs").join(&thread))
+                    .env_remove(pill_proto::sandbox_jobs::SANDBOX_PACKER_VAR)
                     .output()
             })
             .await;

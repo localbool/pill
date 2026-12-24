@@ -8578,7 +8578,7 @@ esac
     fn pack_in(thread: &Path, folder: Option<&str>, home: &Path, state: Option<&Path>, packs: Option<&Path>) -> (Option<i32>, Option<(u64, String, String)>, String) {
         use pill_proto::sandbox_jobs::{SANDBOX_PACKS_VAR, THREAD_STATE_VAR};
         let mut sh = std::process::Command::new("sh");
-        sh.arg("-c").arg(pill_proto::sandbox_jobs::pack_line(folder, PACKS_FOR, "sandbox-test.tgz")).current_dir(thread).env("HOME", home).env_remove(THREAD_STATE_VAR).env_remove(SANDBOX_PACKS_VAR);
+        sh.arg("-c").arg(pill_proto::sandbox_jobs::pack_line(folder, PACKS_FOR, "sandbox-test.tgz")).current_dir(thread).env("HOME", home).env_remove(THREAD_STATE_VAR).env_remove(SANDBOX_PACKS_VAR).env_remove(pill_proto::sandbox_jobs::SANDBOX_PACKER_VAR);
         if let Some(state) = state {
             sh.env(THREAD_STATE_VAR, state);
         }

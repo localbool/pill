@@ -1821,7 +1821,8 @@ impl From<Option<String>> for FetchOnceErr {
 }
 
 /// Why a folder is packed again, on one short line: how many files changed
-/// while they were packed and the first of them, of what GNU `tar` `said`
+/// while they were packed and the first of them, of what GNU `tar`, or the
+/// node's own packer in the same words (`pill-node: ...`), `said`
 /// (a line each; one that is not `tar: <path>: file changed as we read it`
 /// is shown as it is), its path cut at [`PACK_FILE_CHANGED_PATH_MOST`]
 /// characters. Give it `said` with its secrets hidden already: one the cut
@@ -1832,7 +1833,7 @@ fn pack_changed_summary(said: &str) -> String {
     let Some(line) = lines.next() else {
         return why.into();
     };
-    let path = line.strip_suffix(": file changed as we read it").map_or(line, |path| path.strip_prefix("tar: ").unwrap_or(path));
+    let path = line.strip_suffix(": file changed as we read it").map_or(line, |path| ["tar: ", "pill-node: "].iter().find_map(|by| path.strip_prefix(by)).unwrap_or(path));
     let first = if path.chars().count() > PACK_FILE_CHANGED_PATH_MOST {
         path.chars().take(PACK_FILE_CHANGED_PATH_MOST - 1).chain(['…']).collect()
     } else {
@@ -6386,7 +6387,7 @@ impl Jobs {
                     let turn = self.pack_turn(&at, &row.id, stop).await?;
                     let sent_on = self.outbox.connection(&at);
                     let archive = upload_archive(&row.id, attempt);
-                    let got = self.fetch_folder_once(row, &at, asked, isolated, &archive, turn, to, stop).await;
+                    let got = self.fetch_folder_once(row, &at, asked, isolated, &archive, turn, to, hide, stop).await;
                     let went_away = matches!(&got, Err(FetchOnceErr::Failed(why)) if self.upload_link_went_away(&at, sent_on, why));
                     // Removed however this try went: the archive, and the
                     // list it was made from; its link kept awake until then.
@@ -6453,19 +6454,22 @@ impl Jobs {
     /// that file into `to` a piece at a time and checks it whole by its
     /// size and SHA-256. Leaves its removal to its caller. A pack whose
     /// files changed under it ([`pill_proto::sandbox_jobs::PACK_FILE_CHANGED`])
-    /// is [`FetchOnceErr::Retryable`]. Read: where in Git it was
+    /// is [`FetchOnceErr::Retryable`]. What a pack that ended well said on
+    /// stderr (the files it left out) is said in the job's, `hide` first,
+    /// once its archive is read whole: a try made again never says it twice.
+    /// Read: where in Git it was
     /// packed from, as its machine said
     /// ([`pill_proto::sandbox_jobs::pack_git_said`]); none outside Git or
     /// from a machine from before.
     #[allow(clippy::too_many_arguments)]
-    async fn fetch_folder_once(self: &Arc<Self>, row: &Job, node: &NodeId, asked: &JobSandbox, isolated: bool, archive: &str, turn: PullTurn, to: &Path, stop: &mut watch::Receiver<bool>) -> Result<Option<pill_proto::sandbox_jobs::PackGit>, FetchOnceErr> {
+    async fn fetch_folder_once(self: &Arc<Self>, row: &Job, node: &NodeId, asked: &JobSandbox, isolated: bool, archive: &str, turn: PullTurn, to: &Path, hide: &(dyn Fn(&str) -> String + Sync), stop: &mut watch::Receiver<bool>) -> Result<Option<pill_proto::sandbox_jobs::PackGit>, FetchOnceErr> {
         use pill_proto::sandbox_jobs::{pack_git_said, pack_line, pack_said, PACK_FILE_CHANGED, PACK_NO_FOLDER, PACK_REFUSED, PACK_SIGNALLED_HUP, PACK_SIGNALLED_INT, PACK_SIGNALLED_TERM, SANDBOX_ARCHIVE_MOST};
         let said = self.node_command(&row.thread, node, pack_line(asked.folder.as_deref(), row.thread.as_str(), archive), isolated, self.pack_within, stop).await;
         // Packed (or not): its turn goes to the next pack now, never held
         // through the read below.
         drop(turn);
         match said {
-            Ok((out, _, Some(0))) => match pack_said(&out) {
+            Ok((out, err, Some(0))) => match pack_said(&out) {
                 Some((size, _, _)) if size > SANDBOX_ARCHIVE_MOST => Err(FetchOnceErr::Failed(format!("its archive is {} MiB, past the {} MiB a sandbox is sent: send a smaller folder (`folder`)", size.div_ceil(1024 * 1024), SANDBOX_ARCHIVE_MOST / (1024 * 1024)))),
                 // Read whole within the time a pack has, counted from
                 // when the pull's turn on its machine begins: the read
@@ -6473,7 +6477,14 @@ impl Jobs {
                 // eats into it. (The wait for a turn is not capped here; it
                 // runs before the job asks for a provider, so a job waiting
                 // for a pack or a pull's turn holds no provider's slot.)
-                Some((size, sha, path)) => self.pull(node, &row.thread, &row.id, &path, size, &sha, to, stop).await.map(|()| pack_git_said(&out)).map_err(FetchOnceErr::from),
+                Some((size, sha, path)) => {
+                    self.pull(node, &row.thread, &row.id, &path, size, &sha, to, stop).await?;
+                    let noted: String = hide(err.trim()).chars().take(NODE_SAID_MOST).collect();
+                    if !noted.is_empty() {
+                        self.printed(&row.id, JobStream::Stderr, format!("sandbox: packing its folder said: {noted}\n"));
+                    }
+                    Ok(pack_git_said(&out))
+                }
                 None => Err(FetchOnceErr::Failed("its machine packed it and did not say where".into())),
             },
             Ok((_, err, code)) => {
@@ -9004,6 +9015,7 @@ esac
             let mut sh = std::process::Command::new("/bin/sh");
             sh.arg("-c").arg(&order.command).current_dir(folder).env("HOME", home);
             sh.env(THREAD_STATE_VAR, self.machine_data().join("threads").join(order.thread.as_str())).env(SANDBOX_PACKS_VAR, self.machine_packs(&order.thread));
+            sh.env_remove(pill_proto::sandbox_jobs::SANDBOX_PACKER_VAR);
             sh
         }
 
@@ -15733,6 +15745,40 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         assert!(!seen.iter().any(|o| o.command.contains(pill_proto::sandbox_jobs::PACK_SAID)), "packed once a try: {seen:?}");
     }
 
+    /// What a pack that ended well said on stderr, the files it left out, is
+    /// said once in the job's, with what is kept from its output hidden; one
+    /// that said nothing adds nothing, nor does one whose archive never
+    /// arrived.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn what_a_pack_left_out_is_said_in_the_jobs_stderr() {
+        let mut w = World::new("upload-left-out").await;
+        let data = noise(1000, 85);
+        let node = w.node.clone();
+        let left_out = "pill-node: 2 files were not sent, reached through a link or no longer files, first: ./SECRET-1234/f.txt\n";
+        let shown = "sandbox: packing its folder said: pill-node: 2 files were not sent, reached through a link or no longer files, first: ./[redacted]/f.txt\n";
+        for (err, arrives, says) in [(left_out, true, shown), ("", true, ""), (" \n", true, ""), (left_out, false, "")] {
+            let files = if arrives { HashMap::from([(ARCHIVE.to_owned(), data.clone())]) } else { HashMap::new() };
+            let pieces = Arc::new(Pieces { files, ..Pieces::default() });
+            let jobs = packing_within(&w, &pieces, START_WITHIN, PACK_WITHIN);
+            let row = kept_row(&mut w, &jobs).await;
+            let (_stop, mut stop) = watch::channel(false);
+            let going: Fetched = {
+                let (jobs, row, node, to) = (jobs.clone(), row.clone(), node.clone(), w.dir.join("left-out.tgz"));
+                tokio::spawn(async move {
+                    let hide = |text: &str| crate::sandboxes::redact(text, &["SECRET-1234"]);
+                    jobs.fetch_folder(&row, &node, &LinkRoute::Machine, &JobSandbox::default(), false, &to, &hide, &mut stop).await
+                })
+            };
+            let order = until_packs(&mut w.rx, 1).await.remove(0);
+            jobs.out(&node, said(&order.job, JobOutKind::Printed { stream: JobStream::Stderr, text: err.to_owned() })).await;
+            packed(&jobs, &node, &order, &data).await;
+            assert_eq!(fetched(going).await.is_ok(), arrives, "{err:?}");
+            let text = said_of(&jobs, &row.id);
+            assert_eq!(text.matches("packing its folder said").count(), usize::from(!says.is_empty()), "{err:?}: {text}");
+            assert!(text.contains(says) && !text.contains("SECRET"), "{err:?}: {text}");
+        }
+    }
+
     /// An upload whose files change at every try is given up after
     /// [`PACK_FILE_CHANGED_ATTEMPTS`] of them, saying why, with what `tar`
     /// said or without; nothing is sent.
@@ -15881,6 +15927,10 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         let many: String = (0..50).map(|n| changed(&format!("./a-folder/of-many/a-file-{n:02}.bin"))).collect();
         assert!(many.len() > 3 * 1024, "{}", many.len());
         assert_eq!(pack_changed_summary(&many), "files changed while packing (50 files, first: ./a-folder/of-many/a-file-00.bin)");
+        // A node's own packer says it in the same words.
+        let by_node = |n: usize| (0..n).map(|n| format!("pill-node: ./f{n}: file changed as we read it\n")).collect::<String>();
+        assert_eq!(pack_changed_summary(&by_node(1)), "files changed while packing (1 file: ./f0)");
+        assert_eq!(pack_changed_summary(&by_node(30)), "files changed while packing (30 files, first: ./f0)");
         assert_eq!(pack_changed_summary("  tar: something else \n"), "files changed while packing (1 file: tar: something else)");
         // Characters of several bytes: at the most shown whole, past it cut.
         let most = "é".repeat(PACK_FILE_CHANGED_PATH_MOST);

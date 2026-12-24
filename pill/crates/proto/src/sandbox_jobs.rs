@@ -742,6 +742,21 @@ pub const SANDBOX_PACKS_VAR: &str = "PILL_SANDBOX_PACKS";
 /// archives packed for its sandboxes ([`SANDBOX_PACKS_VAR`]).
 pub const SANDBOX_PACKS_DIR: &str = "sandbox-packs";
 
+/// The variable a node gives the jobs it runs for a thread beside
+/// [`SANDBOX_PACKS_VAR`]: its own program, which a pack runs in `tar`'s
+/// place ([`SANDBOX_PACKER_ARG`]). `tar` opens each file by its path, so one
+/// whose folder is swapped for a link once the names are listed is read from
+/// wherever the link leads; the node's program never opens a file through a
+/// link. A node from before gives none, and `tar` still packs there.
+pub const SANDBOX_PACKER_VAR: &str = "PILL_SANDBOX_PACKER";
+
+/// What a pack gives the node's program ([`SANDBOX_PACKER_VAR`]) before the
+/// list of names it is to pack: it writes the gzipped tar of them, from the
+/// folder it runs in, to its standard output, and ends as GNU `tar` does
+/// (`1`, saying [`TAR_FILE_CHANGED`] of each, where files changed as it read
+/// them and nothing else went wrong).
+pub const SANDBOX_PACKER_ARG: &str = "sandbox-pack";
+
 /// How old, in minutes, a pack's archive left behind (a pack or a pull
 /// that failed or was stopped, its clean-up never reaching the machine)
 /// is before the next pack of its thread, or the node's sweep, removes
@@ -811,9 +826,11 @@ const PACK_NO_METADATA: &str =
 /// are listed NUL-separated and each line starts `./`, so a name holding a
 /// line break is left out (never split into a line `tar` could take for an
 /// option), and `tar` reads the list as names alone where it can
-/// (`--verbatim-files-from`). Files are packed without their extended
-/// attributes, ACLs, a Mac's own metadata and its file flags, each where
-/// `tar` can leave it out ([`PACK_NO_METADATA`]): a Mac's
+/// (`--verbatim-files-from`). The node's own program packs them where the
+/// node names it ([`SANDBOX_PACKER_VAR`]), never through a link whatever
+/// changes as it packs, and `tar` only on a node from before. Files are
+/// packed without their extended attributes, ACLs, a Mac's own metadata and
+/// its file flags, each where `tar` can leave it out ([`PACK_NO_METADATA`]): a Mac's
 /// (`com.apple.provenance` on nearly every file) mean nothing in a Linux
 /// sandbox, and its GNU tar warns of each one as it unpacks. Folders
 /// that hold secrets are left out wherever they are, matched against each
@@ -1028,8 +1045,9 @@ const PACK_GIT_DIRTY: &str = concat!(
 const PACK_GIT_IGNORED: &str = "if [ \"$ig\" = 1 ] && [ ! -s \"$t\" ] && [ -z \"$( { git ls-files -co --exclude-standard 2>/dev/null || echo x; } | head -n 1)\" ] && [ -n \"$(git rev-parse --show-prefix 2>/dev/null)\" ]; then pw | pn; if [ -s \"$t\" ]; then ir=0; ig=0; fi; fi; ";
 
 /// What GNU `tar` ends its line with for a file whose times moved while it
-/// read it, in English ([`pack_line_within`] asks it for that).
-const TAR_FILE_CHANGED: &str = ": file changed as we read it$";
+/// read it, in English ([`pack_line_within`] asks it for that), as a pattern;
+/// the node's own program says the same ([`SANDBOX_PACKER_ARG`]).
+pub const TAR_FILE_CHANGED: &str = ": file changed as we read it$";
 
 /// As [`pack_line`], its archive capped at `most` bytes. `tar` speaks
 /// English whatever its machine's language (`LC_MESSAGES=C`, with `LC_ALL`
@@ -1052,9 +1070,11 @@ pw() {{ find . \\( -name .git -o -name target -o -name node_modules \\) -prune -
 pn() {{ while IFS= read -r f; do if [ -f \"$f\" ] || [ -L \"$f\" ]; then printf '%s/%s\\n' \"$p\" \"${{f#./}}\"; fi; done \
 | grep -viE {re} | LC_ALL=C P=\"$p/\" awk 'BEGIN {{ n = length(ENVIRON[\"P\"]) }} substr($0, 1, n) == ENVIRON[\"P\"] {{ print \"./\" substr($0, n + 1) }}' > \"$t\"; }}; \
 if [ \"$ir\" = 1 ]; then git ls-files -z -co --exclude-standard | tr '\\n\\000' '\\001\\n' | sed 's|^|./|' | pn; else pw | pn; fi; \
-{ignored}if tar --verbatim-files-from --version > /dev/null 2>&1; then u='--verbatim-files-from --no-unquote'; elif tar --version 2>/dev/null | grep -q 'GNU tar'; then u=--no-unquote; else u=; fi; \
+{ignored}if [ -n \"${SANDBOX_PACKER_VAR}\" ]; then tp() {{ \"${SANDBOX_PACKER_VAR}\" {SANDBOX_PACKER_ARG} \"$t\"; }}; else \
+if tar --verbatim-files-from --version > /dev/null 2>&1; then u='--verbatim-files-from --no-unquote'; elif tar --version 2>/dev/null | grep -q 'GNU tar'; then u=--no-unquote; else u=; fi; \
 {meta} \
-{{ LC_CTYPE=\"${{LC_ALL:-${{LC_CTYPE:-${{LANG:-}}}}}}\" LC_ALL= LC_MESSAGES=C LANGUAGE= COPYFILE_DISABLE=1 tar $u $x -czf - -T \"$t\" 2> \"$t.err\" || printf '%s\\n' \"$?\" > \"$t.bad\"; }} | head -c {past} > \"$a\" || {{ rm -f \"$a\"; exit 1; }}; \
+tp() {{ LC_CTYPE=\"${{LC_ALL:-${{LC_CTYPE:-${{LANG:-}}}}}}\" LC_ALL= LC_MESSAGES=C LANGUAGE= COPYFILE_DISABLE=1 tar $u $x -czf - -T \"$t\"; }}; fi; \
+{{ tp 2> \"$t.err\" || printf '%s\\n' \"$?\" > \"$t.bad\"; }} | head -c {past} > \"$a\" || {{ rm -f \"$a\"; exit 1; }}; \
 s=$(wc -c < \"$a\" | tr -d ' '); if [ \"$s\" -gt {most} ]; then rm -f \"$a\"; {big}; fi; \
 cat \"$t.err\" >&2; if [ -e \"$t.bad\" ]; then rm -f \"$a\"; \
 if [ \"$(cat \"$t.bad\")\" = 1 ] && LC_ALL=C grep -qE '{TAR_FILE_CHANGED}' \"$t.err\" && ! LC_ALL=C grep -qvE '^$|{TAR_FILE_CHANGED}' \"$t.err\"; then exit {PACK_FILE_CHANGED}; fi; exit 1; fi; \
@@ -2608,7 +2628,7 @@ mod tests {
     /// running the tests was given by its own node.
     fn pack_command(shell: &str, line: &str, at: &std::path::Path, home: &std::path::Path, state: Option<&std::path::Path>, packs: Option<&std::path::Path>) -> std::process::Command {
         let mut sh = std::process::Command::new(shell);
-        sh.arg("-c").arg(line).current_dir(at).env("HOME", home).env_remove(THREAD_STATE_VAR).env_remove(SANDBOX_PACKS_VAR);
+        sh.arg("-c").arg(line).current_dir(at).env("HOME", home).env_remove(THREAD_STATE_VAR).env_remove(SANDBOX_PACKS_VAR).env_remove(SANDBOX_PACKER_VAR);
         if let Some(state) = state {
             sh.env(THREAD_STATE_VAR, state);
         }
@@ -3055,6 +3075,29 @@ mod tests {
         }
     }
 
+    /// A node's program that is not there, or cannot be run, fails the pack:
+    /// `tar` is never run in its place, and nothing is left.
+    #[cfg(unix)]
+    #[test]
+    fn a_pack_whose_nodes_program_cannot_run_fails_and_never_runs_tar() {
+        let dir = Scratch::new("packer-gone");
+        dir.write("work/a.txt", b"x");
+        let (gone, plain, ran) = (dir.0.join("gone"), dir.write("plain", b"#!/bin/sh\nexit 0\n"), dir.0.join("tar-ran"));
+        let fake = format!(": > {}; exit 0", sh_quote(&ran.to_string_lossy()));
+        for shell in shells() {
+            for packer in [&gone, &plain] {
+                let (code, out, err, left) = packed_by(shell, &dir, "work", SANDBOX_ARCHIVE_MOST, &fake, &[(SANDBOX_PACKER_VAR, &packer.to_string_lossy())]);
+                assert_eq!((code, pack_said(&out)), (Some(1), None), "{shell}: {packer:?}: {err}");
+                assert!(err.contains(&*packer.to_string_lossy()), "{shell}: says which: {err}");
+                assert!(left.is_empty() && !ran.exists(), "{shell}: {packer:?}: left {left:?}, tar ran: {}", ran.exists());
+            }
+            // With none named, that `tar` is what packs.
+            packed_by(shell, &dir, "work", SANDBOX_ARCHIVE_MOST, &fake, &[]);
+            assert!(ran.exists(), "{shell}");
+            std::fs::remove_file(&ran).unwrap();
+        }
+    }
+
     /// An archive past the most is refused as ever, though files changed as
     /// `tar` read them: packing it again would never make it fit.
     #[cfg(unix)]
@@ -3135,7 +3178,7 @@ mod tests {
     #[test]
     fn a_files_extended_attributes_are_never_packed() {
         let line = pack_line(None, SELF, "a.tgz");
-        assert!(line.contains("x=; for w in --no-xattrs --no-acls --no-mac-metadata --no-fflags; do tar $w --version > /dev/null 2>&1 && x=\"$x $w\"; done; {") && line.contains("COPYFILE_DISABLE=1 tar $u $x -czf -"), "{line}");
+        assert!(line.contains("x=; for w in --no-xattrs --no-acls --no-mac-metadata --no-fflags; do tar $w --version > /dev/null 2>&1 && x=\"$x $w\"; done; tp() {") && line.contains("COPYFILE_DISABLE=1 tar $u $x -czf -"), "{line}");
         let (home, work, node) = (Scratch::new("xattrs-home"), Scratch::new("xattrs-work"), Scratch::new("xattrs-node"));
         let file = work.write("src/a.txt", b"x");
         let marked = if cfg!(target_os = "macos") {

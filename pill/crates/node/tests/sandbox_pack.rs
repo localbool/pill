@@ -9,6 +9,9 @@
 //! `JOB_HELD` of what it prints, so it could never carry it); and the hub's
 //! clean-up removes it.
 //!
+//! The node's own program packs it, never through a link: a folder swapped
+//! for one between the listing and the packing sends nothing from outside.
+//!
 //! Run with `cargo test -p pill-node --test sandbox_pack`.
 
 mod common;
@@ -71,6 +74,14 @@ async fn a_folder_of_several_mib_is_packed_on_the_node_and_read_back_whole() {
     let mut node = NodeProcess::start(&scratch.dir, &hub.address(), free_port(), &[]);
     hub.hellos(1, SOON).await;
     let thread = hub.create("Build", STAND_IN).await;
+
+    // The node gives its jobs its own program to pack with.
+    #[cfg(unix)]
+    {
+        let (packer, err, code) = run(&hub, &thread, format!("printf %s \"${}\"", pill_proto::sandbox_jobs::SANDBOX_PACKER_VAR)).await;
+        assert_eq!(code, Some(0), "{err}");
+        assert_eq!(std::fs::canonicalize(packer).unwrap(), std::fs::canonicalize(env!("CARGO_BIN_EXE_pill-node")).unwrap());
+    }
 
     let archive = "sandbox-test.tgz";
     let (out, err, code) = run(&hub, &thread, pack_line(Some(&work.to_string_lossy()), thread.as_str(), archive)).await;
@@ -138,6 +149,130 @@ async fn a_folder_of_several_mib_is_packed_on_the_node_and_read_back_whole() {
     assert_eq!(code, Some(0), "{err}");
     assert!(!std::path::Path::new(&path).exists());
     node.stop();
+}
+
+/// Packs `<scratch>/work` as a node does, by the node's own program
+/// (`packer`) or as on a node from before, with an `awk` that meddles: once
+/// the names are listed (the listing's last command) and before any is
+/// packed, `then` runs in `work`.
+#[cfg(unix)]
+fn pack_meddled(scratch: &std::path::Path, packer: bool, then: &str) -> (Option<i32>, String, Vec<(String, String)>) {
+    // Only the listing's own `awk` is given `P`.
+    pack_with(scratch, packer, "awk", &format!("awk \"$@\"; r=$?\nif [ -n \"$P\" ]; then cd \"$WORK\" && {{ {then}; }}; fi\nexit $r"))
+}
+
+/// As [`pack_meddled`], `script` run in the place of the pack's `tool` (which
+/// it runs itself by that name), `$WORK` the folder packed. What the pack
+/// exited with, what it said on stderr, and what it sent: each name with its
+/// text.
+#[cfg(unix)]
+fn pack_with(scratch: &std::path::Path, packer: bool, tool: &str, script: &str) -> (Option<i32>, String, Vec<(String, String)>) {
+    use pill_proto::sandbox_jobs::{SANDBOX_PACKER_VAR, SANDBOX_PACKS_DIR, SANDBOX_PACKS_VAR, THREAD_STATE_VAR, sh_quote};
+    const THREAD: &str = "thr_01JD0000000000000000000001";
+    let (bin, home, data, work) = (scratch.join("bin"), scratch.join("home"), scratch.join("node"), scratch.join("work"));
+    for dir in [&bin, &home] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let path = std::env::var("PATH").unwrap();
+    let script = format!("#!/bin/sh\nPATH={}\nWORK={}\n{script}\n", sh_quote(&path), sh_quote(&work.to_string_lossy()));
+    // Written by a program of its own, so no other test's child holds it open
+    // to write as it is run.
+    let wrote = std::process::Command::new("sh").args(["-c", "printf '%s' \"$1\" > \"$2\" && chmod 755 \"$2\"", "sh", &script]).arg(bin.join(tool)).status().unwrap();
+    assert!(wrote.success());
+    let mut sh = std::process::Command::new("sh");
+    sh.arg("-c").arg(pack_line(Some(&work.to_string_lossy()), THREAD, "sandbox-test.tgz")).current_dir(&home);
+    sh.env("HOME", &home).env("PATH", format!("{}:{path}", bin.display())).env_remove(SANDBOX_PACKER_VAR);
+    sh.env(THREAD_STATE_VAR, data.join("threads").join(THREAD)).env(SANDBOX_PACKS_VAR, data.join(SANDBOX_PACKS_DIR).join(THREAD));
+    if packer {
+        sh.env(SANDBOX_PACKER_VAR, env!("CARGO_BIN_EXE_pill-node"));
+    }
+    let out = sh.output().unwrap();
+    let mut sent = Vec::new();
+    if let Some((_, _, archive)) = pack_said(&String::from_utf8_lossy(&out.stdout)) {
+        let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(std::fs::File::open(archive).unwrap()));
+        for entry in tar.entries().unwrap() {
+            let mut entry = entry.unwrap();
+            let name = entry.path().unwrap().to_string_lossy().trim_start_matches("./").to_owned();
+            let mut text = String::new();
+            entry.read_to_string(&mut text).unwrap();
+            sent.push((name, text));
+        }
+    }
+    sent.sort();
+    (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned(), sent)
+}
+
+/// A folder to pack, and one outside it with a file of the same name.
+#[cfg(unix)]
+fn work_and_outside(name: &str) -> Scratch {
+    let scratch = Scratch::new(name);
+    for (at, text) in [("work/a.txt", "a"), ("work/sub/f.txt", "inside"), ("outside/f.txt", "OUTSIDE")] {
+        let at = scratch.dir.join(at);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    scratch
+}
+
+/// Another writer of the folder (an Isolated VM's guest) swaps a folder in it
+/// for a link once the names are listed. The node's program sends nothing
+/// from where it leads; `tar`, on a node from before, does, which shows the
+/// swap lands in the window it is for.
+#[cfg(unix)]
+#[test]
+fn a_folder_swapped_for_a_link_after_the_listing_sends_nothing_from_outside() {
+    let packed = |packer: bool| {
+        let scratch = work_and_outside("sandbox-pack-swap");
+        let (code, err, sent) = pack_meddled(&scratch.dir, packer, "mv sub moved && ln -s ../outside sub");
+        assert_eq!(code, Some(0), "{err}");
+        (err, sent)
+    };
+    let own = |all: &[(&str, &str)]| all.iter().map(|(n, t)| ((*n).to_owned(), (*t).to_owned())).collect::<Vec<_>>();
+    assert_eq!(packed(false).1, own(&[("a.txt", "a"), ("sub/f.txt", "OUTSIDE")]));
+    // And it says so, for the hub to say.
+    let (err, sent) = packed(true);
+    assert_eq!(sent, own(&[("a.txt", "a")]));
+    assert_eq!(err, "pill-node: 1 file was not sent, reached through a link or no longer a file: ./sub/f.txt\n");
+}
+
+/// A file added to as the node's program reads it: the pack exits as one to
+/// be tried again, says which file in `tar`'s words, and sends nothing.
+#[cfg(unix)]
+#[test]
+fn a_file_changed_as_the_nodes_program_reads_it_is_a_pack_to_try_again() {
+    let scratch = work_and_outside("sandbox-pack-changed");
+    std::fs::remove_dir_all(scratch.dir.join("work/sub")).unwrap();
+    std::fs::remove_file(scratch.dir.join("work/a.txt")).unwrap();
+    std::fs::write(scratch.dir.join("work/big.bin"), noise(8 * 1024 * 1024, 5)).unwrap();
+    // The archive goes through `head -c`. Its first byte comes with the file
+    // half read: far more than a pipe holds is still to come, and waits.
+    let head = "[ \"$1\" = -c ] || exec head \"$@\"\nfirst=$(mktemp) && dd bs=1 count=1 of=\"$first\" 2> /dev/null && printf more >> \"$WORK/big.bin\" && { cat \"$first\" -; rm -f \"$first\"; } | head \"$@\"";
+    let (code, err, sent) = pack_with(&scratch.dir, true, "head", head);
+    assert_eq!((code, sent), (Some(pill_proto::sandbox_jobs::PACK_FILE_CHANGED), Vec::new()), "{err}");
+    assert_eq!(err, "pill-node: ./big.bin: file changed as we read it\n");
+    let packs = scratch.dir.join("node").join(pill_proto::sandbox_jobs::SANDBOX_PACKS_DIR).join("thr_01JD0000000000000000000001");
+    assert_eq!(std::fs::read_dir(packs).unwrap().count(), 0);
+}
+
+/// The node's program sends what `tar` does of a folder left alone, and a
+/// pack it fails leaves no archive.
+#[cfg(unix)]
+#[test]
+fn the_nodes_program_packs_as_tar_does_and_a_failed_pack_sends_nothing() {
+    let scratch = work_and_outside("sandbox-pack-same");
+    std::os::unix::fs::symlink("../outside/f.txt", scratch.dir.join("work/link")).unwrap();
+    let (code, err, by_tar) = pack_meddled(&scratch.dir, false, ":");
+    assert_eq!(code, Some(0), "{err}");
+    let (code, err, by_node) = pack_meddled(&scratch.dir, true, ":");
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(by_node, by_tar);
+    assert_eq!(by_node.len(), 3, "{by_node:?}");
+
+    let (code, err, sent) = pack_meddled(&scratch.dir, true, "rm a.txt");
+    assert_eq!((code, sent), (Some(1), Vec::new()), "{err}");
+    assert!(err.contains("a.txt"), "{err}");
+    let packs = scratch.dir.join("node").join(pill_proto::sandbox_jobs::SANDBOX_PACKS_DIR).join("thr_01JD0000000000000000000001");
+    assert_eq!(std::fs::read_dir(packs).unwrap().count(), 0);
 }
 
 fn decode_b64(text: &str) -> Vec<u8> {

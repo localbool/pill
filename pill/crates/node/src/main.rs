@@ -207,6 +207,13 @@ fn main() -> anyhow::Result<()> {
             let data = pill_node::signin::cli_data()?;
             return tokio::runtime::Runtime::new()?.block_on(pill_node::signin::cli(cli, &data));
         }
+        // What the line that packs a folder for a sandbox runs in `tar`'s
+        // place (`pill_node::sandbox_pack`).
+        #[cfg(unix)]
+        Some(pill_node::sandbox_pack::ARG) => {
+            let args: Vec<std::ffi::OsString> = std::env::args_os().skip(2).collect();
+            std::process::exit(pill_node::sandbox_pack::main(&args));
+        }
         // The old binary, beside a new one on trial after a self-update.
         #[cfg(unix)]
         Some("update-guard") => {

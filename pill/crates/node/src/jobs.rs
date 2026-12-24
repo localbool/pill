@@ -278,13 +278,20 @@ pub fn run(node: &Arc<Node>, order: RunJob) {
 /// rather than in it ([`pill_proto::sandbox_jobs::SANDBOX_PACKS_VAR`],
 /// `<data>/sandbox-packs/<thread>`): never inside the folder the thread
 /// works in, nor one a Git working tree kept in its own folder could take
-/// up, and read back for that thread alone (`crate::files`).
+/// up, and read back for that thread alone (`crate::files`); and, but on
+/// Windows, the node's own program, which packs them
+/// ([`pill_proto::sandbox_jobs::SANDBOX_PACKER_VAR`]).
 pub fn state_env(data: &std::path::Path, thread: &pill_proto::ThreadId) -> Vec<(String, String)> {
     use pill_proto::sandbox_jobs::{SANDBOX_PACKS_DIR, SANDBOX_PACKS_VAR, THREAD_STATE_VAR};
     let data = std::path::absolute(data).unwrap_or_else(|_| data.to_path_buf());
     let own = data.join("threads").join(thread.as_str());
     let packs = data.join(SANDBOX_PACKS_DIR).join(thread.as_str());
-    vec![(THREAD_STATE_VAR.to_owned(), own.to_string_lossy().into_owned()), (SANDBOX_PACKS_VAR.to_owned(), packs.to_string_lossy().into_owned())]
+    vec![
+        (THREAD_STATE_VAR.to_owned(), own.to_string_lossy().into_owned()),
+        (SANDBOX_PACKS_VAR.to_owned(), packs.to_string_lossy().into_owned()),
+        #[cfg(unix)]
+        (pill_proto::sandbox_jobs::SANDBOX_PACKER_VAR.to_owned(), crate::sandbox_pack::program().to_string_lossy().into_owned()),
+    ]
 }
 
 /// Why a job is refused an environment the hub gave it that no program may
@@ -993,7 +1000,7 @@ mod given_env_tests {
         let env = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect::<std::collections::BTreeMap<String, String>>();
         assert_eq!(given_env(env(&[])), Ok(Vec::new()));
         assert_eq!(given_env(env(&[("GH_TOKEN", "ghp_x"), ("NPM_TOKEN", "npm\nmore\n")])), Ok(vec![("GH_TOKEN".into(), "ghp_x".into()), ("NPM_TOKEN".into(), "npm\nmore\n".into())]));
-        for bad in [env(&[("PILL_JOB", "x")]), env(&[(pill_proto::sandbox_jobs::THREAD_STATE_VAR, "/tmp")]), env(&[(pill_proto::sandbox_jobs::SANDBOX_PACKS_VAR, "/tmp")]), env(&[("PATH", "/tmp")]), env(&[("LD_PRELOAD", "x")]), env(&[("GH_TOKEN", "a\0b")])] {
+        for bad in [env(&[("PILL_JOB", "x")]), env(&[(pill_proto::sandbox_jobs::THREAD_STATE_VAR, "/tmp")]), env(&[(pill_proto::sandbox_jobs::SANDBOX_PACKS_VAR, "/tmp")]), env(&[(pill_proto::sandbox_jobs::SANDBOX_PACKER_VAR, "/tmp/x")]), env(&[("PATH", "/tmp")]), env(&[("LD_PRELOAD", "x")]), env(&[("GH_TOKEN", "a\0b")])] {
             assert_eq!(given_env(bad.clone()), Err(ENV_REFUSED), "{:?}", bad.keys().collect::<Vec<_>>());
         }
     }

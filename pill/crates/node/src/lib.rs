@@ -29,6 +29,8 @@
 //! - `shims`: processes run under `pill-shim`, which outlive the node.
 //! - `update`: the node's verified update of itself, and its rollback.
 //! - `vm`: the Isolated VM: one microVM per isolated thread.
+//! - `sandbox_pack`: `pill-node sandbox-pack`, a folder's files packed for a
+//!   sandbox without following a link.
 //! - `sandbox_server`: `pill-node sandbox-server`, the node in a cloud thread
 //!   sandbox, which its hub dials.
 //! - `gateway_tunnel`: a sandbox server's loopback gateway, carried to the
@@ -104,6 +106,8 @@ pub mod readers;
 pub mod retention;
 pub mod routines;
 pub mod run_usage;
+#[cfg(unix)]
+pub mod sandbox_pack;
 pub mod sandbox_server;
 pub mod sessions;
 pub mod settings;
