@@ -50,6 +50,15 @@ fn cargo_build(args: &[&str], build_dir: Option<&Path>) {
     if let Some(dir) = build_dir {
         command.env("CARGO_BUILD_BUILD_DIR", dir);
     }
+    // What cargo says of this package to its running tests. ring's build script
+    // is run again when any of it changes, so with it here ring and all above
+    // it, this build's hub too, would be built again now and by the next cargo.
+    for (name, _) in std::env::vars_os() {
+        let known = name.to_string_lossy();
+        if known == "OUT_DIR" || ["CARGO_PKG_", "CARGO_MANIFEST_", "CARGO_BIN_EXE_"].iter().any(|of| known.starts_with(of)) {
+            command.env_remove(&name);
+        }
+    }
     let built = command.status().expect("cargo runs");
     assert!(built.success(), "cargo build {args:?}");
 }
