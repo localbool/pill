@@ -141,6 +141,13 @@ fn controls(
     (controls, steer_tx, token)
 }
 
+/// Held over a run that makes an edit or a `git` read. The driver holds these
+/// apart in every Codex session of its process, and `cargo test` runs this
+/// file's tests in one: another test's would change what a run is let through.
+/// A session's are over once its stream has ended, not at its `Done`: read the
+/// stream to its end before letting go.
+static EDITS_AND_GIT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 async fn run_to_end(
     harness: &CodexHarness,
     req: RunRequest,
@@ -181,6 +188,7 @@ async fn reasoning_preserves_summary_parts_and_item_boundaries_per_thread() {
 
 #[tokio::test]
 async fn happy_path_maps_deltas_items_usage_and_done() {
+    let _alone = EDITS_AND_GIT.lock().await;
     let (controls, _steer, _token) = controls("Yes");
     let mut req = request("scenario:happy");
     req.cwd = "/tmp".into();
@@ -708,6 +716,7 @@ async fn rejected_steer_falls_back_to_a_follow_up_turn() {
 
 #[tokio::test]
 async fn approvals_round_trip_as_input_requests() {
+    let _alone = EDITS_AND_GIT.lock().await;
     // Approvals must reach the ENGINE's input bridge (`request_input`) — and
     // the harness must NOT emit its own `InputRequested`/`InputResolved`
     // twins: the bridge owns that lifecycle (it mints the request id the
@@ -828,6 +837,7 @@ async fn decisions(workspace: &std::path::Path, asks: &[String], access: AccessM
 
 /// [`decisions`], the run with variables of its own.
 async fn decisions_with(workspace: &std::path::Path, asks: &[String], access: AccessMode, sandbox: SandboxLevel, env: &[(&str, &str)]) -> (String, usize) {
+    let _alone = EDITS_AND_GIT.lock().await;
     let file = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(file.path(), asks.join("\n") + "\n").unwrap();
     let (controls, asked, _steer) = recording_controls("No");
@@ -951,6 +961,7 @@ async fn a_repository_is_looked_at_through_the_spawn_hook() {
 /// read is over: only its own end does, and until then an edit is asked.
 #[tokio::test]
 async fn a_git_read_holds_edits_up_after_a_stop_until_its_end_is_told() {
+    let _alone = EDITS_AND_GIT.lock().await;
     let dir = tempfile::tempdir().unwrap();
     assert!(std::process::Command::new("git").arg("-C").arg(dir.path()).args(["init", "-q"]).status().unwrap().success());
     let (mut controls, asked, steer) = recording_controls("No");
@@ -986,6 +997,9 @@ async fn a_git_read_holds_edits_up_after_a_stop_until_its_end_is_told() {
     })
     .await
     .expect("both turns end");
+    drop(steer);
+    let rest = tokio::time::timeout(Duration::from_secs(10), stream.count()).await;
+    assert_eq!(rest.expect("the run ends"), 0);
     assert_eq!(ends, [DoneStatus::Interrupted, DoneStatus::Completed]);
     assert_eq!(said, "accept decline accept ");
     assert_eq!(asked.lock().unwrap().len(), 1, "the edit beside `git` alone");
@@ -1034,6 +1048,7 @@ async fn auto_accept_edits_never_lets_an_edit_and_git_through_side_by_side() {
 
 #[tokio::test]
 async fn auto_accept_edits_applies_file_changes_and_asks_before_the_rest() {
+    let _alone = EDITS_AND_GIT.lock().await;
     let (controls, asked, _steer) = recording_controls("No");
     let mut req = request("scenario:auto-edits");
     req.auto_approve = false;
@@ -3687,6 +3702,7 @@ async fn a_run_on_a_fixed_executable_never_asks_its_version() {
 
 #[tokio::test]
 async fn an_app_server_that_dies_before_answering_is_relaunched() {
+    let _alone = EDITS_AND_GIT.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let (script, count) = flaky_app_server(dir.path(), 1, "cold start: not ready");
     let (controls, _steer, _token) = controls("Yes");
