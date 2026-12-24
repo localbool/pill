@@ -211,7 +211,7 @@ test("switching between open discussions keeps every project Discussions row's <
     // With a default model set, the composer reads no recent threads (`startModel.ts`): no watch of its own on every
     // thread hides a row that lost its last one.
     const set = cmd(app.hub, "workspace.set_default_model", { model: "Sonnet 5.5", harness: "claude-code", effort: "Medium" });
-    assert.ok(set.ok !== false, `the default model set: ${J(set).slice(0, 400)}`);
+    assert.ok(set.ok, `the default model set: ${J(set).slice(0, 400)}`);
     const project = await app.until(`document.querySelector('.rail button[data-project]')?.dataset.project ?? null`, 20_000);
     await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "none" } })`);
     // The member's own threads in a project are discussions (with its Hive).

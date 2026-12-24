@@ -12,7 +12,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { load } from "./ts.mjs";
-import { loadMorePages, openApp } from "./browser.mjs";
+import { demoAtRest, loadMorePages, openApp } from "./browser.mjs";
 import { viewHtml } from "./views-seed.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -194,24 +194,6 @@ const J = JSON.stringify;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const rows = (hub, kind) => JSON.parse(execFileSync(HUB, ["get", "rows", JSON.stringify({ kind }), "--data", hub]).toString()).result.map((r) => r.row);
 
-/**
- * The demo at rest before the column is read frame by frame: opened `quiet` (demo/run.mjs --quiet: no busy
- * discussions, told slowly or sent a turn again), no thread working for two seconds running, so every first turn the
- * seed queued has been told. A thread starting or ending a turn moves between the list and
- * Working, and the column's length with it: a page that opens faster would otherwise read the column while it does.
- */
-async function quiet(app) {
-  const from = Date.now();
-  let still = 0;
-  let working = [];
-  for (const end = Date.now() + 120_000; Date.now() < end; await sleep(250)) {
-    working = rows(app.hub, "thread").filter((t) => t.state === "running" || (!!t.turn && t.state !== "queued"));
-    still = working.length ? 0 : still + 1;
-    if (still >= 8) return void console.log(`sidebar-scroll: the demo at rest after ${Date.now() - from}ms`);
-  }
-  // Which threads kept working, so a demo that never rests says why.
-  throw new Error(`the demo did not come to rest in 2 minutes: ${J(working.map((t) => ({ title: t.title, state: t.state, turn: !!t.turn, origin: t.origin?.kind ?? null })))}`);
-}
 /** The id of the row a command made, as the demo's seed reads it. */
 const made = (out) => out?.result?.output?.row?.id ?? out?.output?.row?.id ?? out?.result?.row?.id ?? out?.row?.id ?? null;
 
@@ -376,7 +358,7 @@ test("desktop (1280x800): picking discussions (windowed, past sixty) and an outc
   const app = await openApp({ quiet: true, threads: 130, width: 1280, height: 800, signal: t.signal });
   try {
     await app.run(HELPERS);
-    await quiet(app);
+    await demoAtRest(app);
     const project = app.world.projects[0];
     await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "none" } })`);
     await app.until(`__s.rows(${J(DISCUSSION_ROWS)}).length >= 6`, 30_000);
@@ -413,7 +395,7 @@ async function homeWith(t, width, height, n = 40, settled = 10) {
   const app = await openApp({ quiet: true, width, height, signal: t.signal });
   try {
     await app.run(HELPERS);
-    await quiet(app);
+    await demoAtRest(app);
     const ids = [];
     for (let i = 0; i < n; i++) ids.push(made(cmd(app.hub, "thread.create", { title: `Errand ${i + 1}` })));
     const got = ids.filter(Boolean);
@@ -491,7 +473,7 @@ test("phone (390x844): a project's discussions (windowed, past sixty): Back retu
   const app = await openApp({ quiet: true, threads: 130, width: 390, height: 844, signal: t.signal });
   try {
     await app.run(HELPERS);
-    await quiet(app);
+    await demoAtRest(app);
     const project = app.world.projects[0];
     await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "none" } })`);
     await app.until(`__s.rows(${J(DISCUSSION_ROWS)}).length >= 6 && __s.col().clientHeight > 0`, 30_000);
@@ -559,7 +541,7 @@ test("desktop (1280x800): each project keeps its own place: B opens at its top, 
   const app = await openApp({ quiet: true, threads: 130, width: 1280, height: 800, signal: t.signal });
   try {
     await app.run(HELPERS);
-    await quiet(app);
+    await demoAtRest(app);
     const [a, b] = app.world.projects;
     await app.run(`__pill.go({ project: ${J(a)}, screen: { kind: "none" } })`);
     await app.until(`__s.rows(${J(DISCUSSION_ROWS)}).length >= 6`, 30_000);
@@ -597,7 +579,7 @@ test("desktop (1280x800): the project's row changing (renamed) keeps Outcomes' S
   const app = await openApp({ quiet: true, threads: 130, width: 1280, height: 800, signal: t.signal });
   try {
     await app.run(HELPERS);
-    await quiet(app);
+    await demoAtRest(app);
     const project = app.world.projects[0];
     await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "none" } })`);
     await app.until(`__s.rows(${J(DISCUSSION_ROWS)}).length >= 6`, 30_000);
@@ -654,7 +636,7 @@ test("desktop (1280x800): a pinned View past the cap opened from All views, then
   const app = await openApp({ quiet: true, threads: 130, width: 1280, height: 800, signal: t.signal });
   try {
     await app.run(HELPERS);
-    await quiet(app);
+    await demoAtRest(app);
     const project = app.world.projects[0];
     for (let i = 1; i <= 7; i++) cmd(app.hub, "sidebar_page.upsert", { project, slug: `scroll-view-${i}`, title: `Scroll view ${i}`, icon: "layout-dashboard", html: viewHtml(`Scroll view ${i}`, [["Row", String(i)]]) });
     const pinned = rows(app.hub, "sidebar_page").filter((v) => v.project === project && v.status === "pinned").length;
@@ -770,7 +752,7 @@ for (const [width, height, finger] of [
     try {
       if (finger) await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
       await app.run(HELPERS);
-      await quiet(app);
+      await demoAtRest(app);
       const project = app.world.projects[0];
       // Outcomes past a page (OUTCOME_PAGE, 8): "Show N more" under them.
       for (let i = 0; i < 24; i++) cmd(app.hub, "outcome.create", { project, title: `Scroll-kept outcome ${i + 1}` });

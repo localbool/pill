@@ -51,7 +51,7 @@ export const PHONE_MAX = 600;
 
 /** The hub's own CLI, as demo/run.mjs runs it (pill/target/release). */
 const HUB_BIN = resolve(here, "../../../target/release/pill-hub");
-/** How long one call of the hub's CLI may take in `roomOnThisMac`: two of them stay well under a test's own timeout. */
+/** How long one call of the hub's CLI may take (`roomOnThisMac`, `demoAtRest`): two of them stay well under a test's own timeout. */
 const HUB_CALL_MS = 20_000;
 
 /**
@@ -834,12 +834,15 @@ export async function synced(app, id, { kind = "thread", ms = 15_000 } = {}) {
 }
 
 /**
- * Waits for the demo to come to rest, for a test that measures a row and then acts on it: no thread working for two
- * seconds running, so every first turn the seed queued has been told. A thread starting or ending a turn moves between
- * its list and Working, and every row under it with it. Opened `quiet` only: the busy discussions never rest.
+ * Waits for the demo to come to rest, for a test that measures a row and then acts on it, or reads a list frame by
+ * frame: no thread working for two seconds running. A thread starting or ending a turn moves between its list and
+ * Working, and every row under it with it. Opened `quiet` only: the busy discussions never rest. A queued thread is not
+ * waited for, whether it waits for good (the seed's Build queue load test, on a model nothing serves) or for a slot: one
+ * whose slot comes later than those two seconds still starts after this returns. Each call of the hub's CLI blocks the
+ * event loop, so one not answered in `HUB_CALL_MS` is killed and throws.
  */
 export async function demoAtRest(app, { ms = 120_000 } = {}) {
-  const threads = () => JSON.parse(execFileSync(HUB_BIN, ["get", "rows", JSON.stringify({ kind: "thread" }), "--data", app.hub], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })).result.map((r) => r.row);
+  const threads = () => JSON.parse(execFileSync(HUB_BIN, ["get", "rows", JSON.stringify({ kind: "thread" }), "--data", app.hub], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: HUB_CALL_MS, killSignal: "SIGKILL" })).result.map((r) => r.row);
   let still = 0;
   let working = [];
   for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 250))) {
@@ -848,7 +851,7 @@ export async function demoAtRest(app, { ms = 120_000 } = {}) {
     if (still >= 8) return;
   }
   // Which threads kept working, so a demo that never rests says why.
-  throw new Error(`the demo did not come to rest in ${ms} ms: ${JSON.stringify(working.map((t) => ({ title: t.title, state: t.state, turn: !!t.turn })))}`);
+  throw new Error(`the demo did not come to rest in ${ms} ms: ${JSON.stringify(working.map((t) => ({ title: t.title, state: t.state, turn: !!t.turn, origin: t.origin?.kind ?? null })))}`);
 }
 
 /**

@@ -44,8 +44,9 @@ function fakePill() {
       if (--w.n === 0) watched.delete(key);
     };
   };
-  // Rows the stand-in answers with, by `kind:key`; any other row is `{ id, kind }`.
+  // Rows the stand-in answers with, by `kind:key` (`null`: there is none); any other row is `{ id, kind }`.
   const rows = new Map();
+  const rowOf = (kind, key) => (rows.has(`${kind}:${key}`) ? rows.get(`${kind}:${key}`) : { id: key, kind });
   // Thread rows the copy holds cut: a whole hold is told so until they are whole.
   const cutRows = new Set();
   return {
@@ -66,11 +67,11 @@ function fakePill() {
     watchPicks: (s, f, fn) => watch(`p:${specKey(s)}:${JSON.stringify(f)}`, () => ({ keys: [name(s)], picked: {} }), fn),
     // As the client does: a row or a thread is on hand only while something watches it.
     row: (kind, key) => watched.get(`r:${kind}:${key}`)?.value,
-    watchRow: (kind, key, fn) => watch(`r:${kind}:${key}`, () => rows.get(`${kind}:${key}`) ?? { id: key, kind }, fn, ["row", "unrow"]),
+    watchRow: (kind, key, fn) => watch(`r:${kind}:${key}`, () => rowOf(kind, key), fn, ["row", "unrow"]),
     // Held whole while held (`Pill.keepThreadWhole`): the row itself stays where `watchRow` keeps it. Told whether the
     // copy still holds it cut (`cut`, threads in `cutRows`), as the worker says it; `recut` says it anew.
     keepThreadWhole: (key, fn = () => {}) =>
-      watch(`w:thread:${key}`, () => rows.get(`thread:${key}`) ?? { id: key, kind: "thread" }, (row) => fn(row, false, cutRows.has(key)), ["whole", "unwhole"]),
+      watch(`w:thread:${key}`, () => rowOf("thread", key), (row) => fn(row, false, cutRows.has(key)), ["whole", "unwhole"]),
     threadWhole: (key) => {
       const w = watched.get(`w:thread:${key}`);
       return w && w.value !== undefined ? !cutRows.has(key) : undefined;
@@ -341,6 +342,60 @@ test("useRow: a row drawn from another watch that lets go in the same change sta
   assert.equal(p.watched.size, 0);
 });
 
+/**
+ * A hook drawn on the key `a`, every value it draws kept. Not async: an await would run its effect, and these tests
+ * change things between the draw and that effect (`other`, the watch of the same row it is drawn from, lets go).
+ */
+function drawn(hook, a) {
+  const [key, setKey] = createSignal(a);
+  const seen = [];
+  let value, dispose;
+  createRoot((d) => {
+    dispose = d;
+    value = hook(key);
+    solid.createEffect(value, (v) => void seen.push(v));
+  });
+  return { value, seen, setKey, dispose: () => dispose() };
+}
+
+test("useRow: a row kept drawn is gone once the worker says there is none", async () => {
+  const p = await fresh();
+  const other = p.watchRow("thread", "thr_1", () => {});
+  await settle();
+  const m = drawn((key) => sync.useRow("thread", key), "thr_1");
+  other();
+  p.rows.set("thread:thr_1", null);
+  flush();
+  assert.deepEqual(m.value(), { id: "thr_1", kind: "thread" }, "still drawn, the worker not having answered");
+  await settle();
+  assert.equal(m.value(), null, "deleted meanwhile: not drawn past the worker's answer");
+  m.dispose();
+  assert.equal(p.watched.size, 0);
+});
+
+test("useRow: a row is kept drawn only for the key it was drawn from, and only until that key is first watched", async () => {
+  const p = await fresh();
+  const other = p.watchRow("thread", "thr_1", () => {});
+  await settle();
+  // The key changes before the first effect has run: the row drawn is another's.
+  const m = drawn((key) => sync.useRow("thread", key), "thr_1");
+  assert.deepEqual(m.value(), { id: "thr_1", kind: "thread" });
+  m.setKey("thr_2");
+  other();
+  flush();
+  assert.equal(m.value(), undefined, "the first key's row is never shown for the second");
+  await settle();
+  assert.deepEqual(m.value(), { id: "thr_2", kind: "thread" });
+  // Back to the first key: nothing drawn to keep any more, least of all the second's row.
+  m.setKey("thr_1");
+  flush();
+  assert.equal(m.value(), undefined, "a key come back to waits for its own answer");
+  await settle();
+  assert.deepEqual(m.value(), { id: "thr_1", kind: "thread" });
+  m.dispose();
+  assert.equal(p.watched.size, 0);
+});
+
 test("useWholeThread: an id read off a row that changes but keeps it holds the thread whole once, and lets go on another or none", async () => {
   const p = await fresh();
   // Ids the hub parses: `useWholeThread` holds nothing for one it cannot read.
@@ -422,6 +477,82 @@ test("useWholeThread: whole only once the worker says the row is whole, false ag
   setId("thr_1");
   flush();
   assert.equal(whole(), true);
+  dispose();
+  assert.equal(p.watched.size, 0);
+});
+
+test("useWholeThread: whole as drawn from another hold that lets go in the same change, until the worker answers", async () => {
+  const one = "thr_01MA5XBB07HWPBA52J0V10FX3E";
+  const two = "thr_01MABSCAAS4S4A07470FVA3V6W";
+  // Kept true through the beat between the holds, then the worker's word: still whole, or cut anew meanwhile.
+  for (const cut of [false, true]) {
+    const p = await fresh();
+    const other = p.keepThreadWhole(one);
+    await settle();
+    const m = drawn(sync.useWholeThread, one);
+    assert.equal(m.value(), true, "read at once from the other's hold");
+    other();
+    assert.equal(p.threadWhole(one), undefined, "the copy no longer says");
+    if (cut) p.cutRows.add(one);
+    flush();
+    assert.equal(m.value(), true, "still whole, the worker not having answered");
+    await settle();
+    assert.equal(m.value(), !cut, "then what the worker says");
+    assert.deepEqual(m.seen, cut ? [true, false] : [true], "never cut in between");
+    m.dispose();
+    assert.equal(p.watched.size, 0);
+  }
+
+  // Only for the id it was drawn from, and only until that one is first held.
+  const p = await fresh();
+  const other = p.keepThreadWhole(one);
+  await settle();
+  const m = drawn(sync.useWholeThread, one);
+  assert.equal(m.value(), true);
+  m.setKey(two);
+  other();
+  flush();
+  assert.equal(m.value(), false, "another id before the first effect: not whole until its own answer");
+  await settle();
+  assert.equal(m.value(), true);
+  m.setKey(one);
+  flush();
+  assert.equal(m.value(), false, "an id come back to waits for its own answer");
+  m.dispose();
+
+  // No id as drawn (nothing to wait on, so true), then one before the first effect: that true is not the thread's.
+  const none = drawn(sync.useWholeThread, null);
+  assert.equal(none.value(), true);
+  none.setKey(one);
+  flush();
+  assert.equal(none.value(), false, "an id come before the first effect is not whole yet");
+  none.dispose();
+  assert.equal(p.watched.size, 0);
+});
+
+test("useWholeThread: a row that moves from one list to another in one change keeps its thread whole", async () => {
+  const p = await fresh();
+  const one = "thr_01MA5XBB07HWPBA52J0V10FX3E";
+  const [list, setList] = createSignal("open");
+  const seen = [];
+  let dispose;
+  createRoot((d) => {
+    dispose = d;
+    // Each list draws the row anew, as a task's row is when its group changes: the old one's hold goes as the new one comes.
+    const row = solid.createMemo(() => {
+      list();
+      const whole = sync.useWholeThread(() => one);
+      solid.createEffect(whole, (v) => void seen.push(v));
+      return whole;
+    });
+    solid.createEffect(row, () => {});
+  });
+  await settle();
+  assert.equal(seen.at(-1), true);
+  seen.length = 0;
+  setList("working");
+  await settle();
+  assert.ok(seen.length > 0 && seen.every(Boolean), `never cut as it moves: ${JSON.stringify(seen)}`);
   dispose();
   assert.equal(p.watched.size, 0);
 });

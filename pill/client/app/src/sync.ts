@@ -698,19 +698,27 @@ export function useRowsLoaded(kind: string, spec: () => ListSpec | null): { rows
  * screen that says where it runs (a task's Working on it, its row's badge) would say nothing, or the wrong place.
  * Keyed through a memo as `useRow` is: a key read off a busier row would otherwise let go of the hold and take it again
  * on every write to that row. Whether the row is in whole: false from the moment an id is held until the worker says
- * the copy holds it whole (`cut` false), and again while a catch-up holds it cut anew; true with no id to hold. What a
+ * the copy holds it whole (`cut` false), and again while a catch-up holds it cut anew; true with no id to hold. One
+ * drawn whole from another screen's hold stays so until the worker answers this one, as `useRow` keeps its row. What a
  * screen reads off the rest of the row waits on it (`ExecWhere`'s `whole`), never on which fields the row has.
  */
 export function useWholeThread(key: () => string | null | undefined): Accessor<boolean> {
   const k = createMemo(() => key() || null);
-  const [whole, setWhole] = createSignal<boolean>(untrack(() => wholeNow(k())), { ownedWrite: true });
+  const first = untrack(k);
+  const [whole, setWhole] = createSignal<boolean>(wholeNow(first), { ownedWrite: true });
+  // The id drawn from that first read, until the effect has held one (`useRow`).
+  let drawn = first;
   createEffect(k, (id) => {
+    const kept = id !== null && id === drawn;
+    drawn = null;
     if (!id || !isThreadId(id)) {
       setWhole(true);
       return;
     }
     const p = the();
-    setWhole(p.threadWhole(id) ?? false);
+    const now = p.threadWhole(id);
+    // The other hold may have let go since this was drawn, in the same change: it stays as drawn, never cut in between.
+    if (now !== undefined || !kept) setWhole(now ?? false);
     return p.keepThreadWhole(id, (_row, _pending, cut) => setWhole(!cut));
   });
   return whole;
