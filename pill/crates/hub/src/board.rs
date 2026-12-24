@@ -2921,10 +2921,12 @@ fn kept_in_use_redacted(sandbox: &str) -> String {
 /// that. Anyone else is told again of the jobs there now, as `actor` may
 /// know of them, or, with none left, only that it is in use. Any other
 /// conflict is taken for that one, so none is ever passed on that names a
-/// job; that another destroy holds it names none, and is.
+/// job. Two name none, and are: that another destroy holds it, and that the
+/// hub is frozen for its move ([`crate::record::is_frozen_out`]).
 fn mark_destroy_refusal(store: &pill_record::SqliteStore, actor: &Actor, provider: &pill_proto::SandboxProviderId, sandbox: &str, refused: &pill_proto::Rejected) -> Result<String, pill_record::StoreError> {
     let names_jobs = match (actor, refused) {
         (Actor::Member { .. } | Actor::Hub, _) => false,
+        (_, refused) if crate::record::is_frozen_out(refused) => false,
         (_, pill_proto::Rejected::Conflict { reason }) => *reason != format!("`{sandbox}` is being destroyed already: wait for that destroy's end"),
         _ => false,
     };
@@ -4192,8 +4194,9 @@ mod tests {
     /// record refuses the hub's mark, naming it. A thread is never told
     /// those words, but again of the jobs it may know of, or, with none or
     /// with that job ended since, only that the sandbox is in use. That
-    /// another destroy holds it, and any refusal that is no conflict, is
-    /// said as it is; the member and the hub are told all of it.
+    /// another destroy holds it, that the hub is frozen for its move, and
+    /// any refusal that is no conflict, is said as it is; the member and the
+    /// hub are told all of it.
     #[test]
     fn a_destroy_refused_as_it_is_marked_names_only_the_jobs_its_caller_is_told_of() {
         use pill_proto::{JobState, Rejected};
@@ -4225,6 +4228,12 @@ mod tests {
             for actor in [&me, &Actor::Hub] {
                 assert_eq!(told(&w, actor, &refused), raw, "{actor:?}");
             }
+        }
+        // The hub frozen for its move: to try again, whatever runs in it.
+        let frozen = Rejected::conflict("the hub is being copied for its move: try again in a moment");
+        assert!(crate::record::is_frozen_out(&frozen), "the premise: {frozen}");
+        for actor in [&hive, &worker, &me, &Actor::Hub] {
+            assert_eq!(told(&w, actor, &frozen), frozen.to_string(), "{actor:?}");
         }
         // It ended before the jobs there were read again.
         let refused = conflict(&mut w);
