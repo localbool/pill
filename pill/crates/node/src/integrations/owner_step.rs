@@ -858,19 +858,19 @@ async fn drive(session: Arc<Session>, mut child: tokio::process::Child, out: Std
 /// yet (its group id can be no one else's): `SIGTERM`, then `SIGKILL` once
 /// the leader has ended or after [`TERM_GRACE`] (with [`Ends::fire`], so
 /// the guard never signals the id again once the leader is reaped), then
-/// the leader reaped. One that ended already is reaped, and what it left
-/// goes with [`Ends`].
+/// the leader reaped, waited on [`crate::tasks::REAP`] at most. One that
+/// ended already is reaped, and what it left goes with [`Ends`].
 pub(super) async fn end_group(child: &mut tokio::process::Child, group: &mut Ends) {
     if !matches!(child.try_wait(), Ok(None)) {
         return;
     }
     // No process groups to signal: the program itself is ended.
     if cfg!(not(unix)) {
-        let _ = child.kill().await;
+        crate::tasks::kill_within(child, crate::tasks::REAP).await;
         return;
     }
     let Some(id) = group.pid().and_then(|pid| i32::try_from(pid).ok()).filter(|pid| *pid > 0) else {
-        let _ = child.kill().await;
+        crate::tasks::kill_within(child, crate::tasks::REAP).await;
         return;
     };
     signal_group(id, Signal::Term);
@@ -879,7 +879,7 @@ pub(super) async fn end_group(child: &mut tokio::process::Child, group: &mut End
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     group.fire();
-    let _ = child.wait().await;
+    crate::tasks::kill_within(child, crate::tasks::REAP).await;
 }
 
 /// Turns what a session reads into scrubbed pieces and what is found in

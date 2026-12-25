@@ -359,7 +359,7 @@ impl CuaSupervisor {
                 return Err(format!("the daemon ended at start ({status}); see {}", config.run_dir.join("cua-driver.log").display()));
             }
             if tokio::time::Instant::now() >= deadline {
-                let _ = daemon.kill().await;
+                crate::tasks::kill_within(&mut daemon, crate::tasks::REAP).await;
                 return Err(format!("the daemon made no socket within {} seconds", READY.as_secs()));
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -371,7 +371,7 @@ impl CuaSupervisor {
         let (agent_proxy, agent) = match self.proxy(binary, job_ref).await {
             Ok(pair) => pair,
             Err(why) => {
-                let _ = daemon.kill().await;
+                crate::tasks::kill_within(&mut daemon, crate::tasks::REAP).await;
                 return Err(why);
             }
         };
@@ -379,8 +379,8 @@ impl CuaSupervisor {
             Ok(pair) => pair,
             Err(why) => {
                 let mut agent_proxy = agent_proxy;
-                let _ = agent_proxy.kill().await;
-                let _ = daemon.kill().await;
+                crate::tasks::kill_within(&mut agent_proxy, crate::tasks::REAP).await;
+                crate::tasks::kill_within(&mut daemon, crate::tasks::REAP).await;
                 return Err(why);
             }
         };
@@ -407,12 +407,12 @@ impl CuaSupervisor {
         #[cfg(not(windows))]
         let _ = job;
         let (Some(stdin), Some(stdout)) = (proxy.stdin.take(), proxy.stdout.take()) else {
-            let _ = proxy.kill().await;
+            crate::tasks::kill_within(&mut proxy, crate::tasks::REAP).await;
             return Err("its MCP proxy has no pipes".into());
         };
         let client = McpClient::over(stdout, stdin);
         if let Err(err) = client.initialize(HANDSHAKE).await {
-            let _ = proxy.kill().await;
+            crate::tasks::kill_within(&mut proxy, crate::tasks::REAP).await;
             return Err(format!("its MCP proxy did not start: {err}"));
         }
         Ok((proxy, client))
@@ -423,8 +423,8 @@ impl CuaSupervisor {
     /// SIGTERM) then killed, with its whole job on Windows; its socket and
     /// process id file go.
     async fn end(mut running: Running, config: &DriverConfig) {
-        let _ = running.agent_proxy.kill().await;
-        let _ = running.observer_proxy.kill().await;
+        crate::tasks::kill_within(&mut running.agent_proxy, crate::tasks::REAP).await;
+        crate::tasks::kill_within(&mut running.observer_proxy, crate::tasks::REAP).await;
         drop(running._liveness.take());
         #[cfg(unix)]
         if let Some(pid) = running.daemon.id() {
@@ -440,7 +440,7 @@ impl CuaSupervisor {
             {
                 tracing::warn!(error = %err, "the computer-use driver's job could not be ended");
             }
-            let _ = running.daemon.kill().await;
+            crate::tasks::kill_within(&mut running.daemon, crate::tasks::REAP).await;
         }
         if !is_named_pipe(&config.socket) {
             let _ = std::fs::remove_file(&config.socket);

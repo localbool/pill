@@ -41,6 +41,12 @@ impl<T> AbortOnDrop<T> {
             _ => None,
         }
     }
+
+    /// Lets the task run on, no longer ended with this (or with anything).
+    pub(crate) fn detach(mut self) {
+        // A dropped join handle leaves its task running.
+        drop(self.0.take());
+    }
 }
 
 impl<T> Future for AbortOnDrop<T> {
@@ -69,8 +75,10 @@ pub(crate) async fn kill_within(child: &mut tokio::process::Child, reap: Duratio
 }
 
 /// [`kill_within`] off the async workers: `child` killed and asked whether
-/// it ended until `reap` is up. One that has not is waited on by a thread
-/// of its own, never left a zombie, and its caller goes on at once.
+/// it ended until `reap` is up. One that has not is handed to a small
+/// thread of its own that reaps it once it ends, and its caller goes on at
+/// once. Only if no thread can be started (the process is out of them) is
+/// it let go unreaped, said in the log: a zombie until the node ends.
 pub(crate) fn kill_within_sync(mut child: std::process::Child, reap: Duration) -> bool {
     let _ = child.kill();
     let by = std::time::Instant::now() + reap;
@@ -82,11 +90,19 @@ pub(crate) fn kill_within_sync(mut child: std::process::Child, reap: Duration) -
             Err(_) => return false,
         }
     }
-    let _ = std::thread::Builder::new().name("pill-reap".into()).spawn(move || {
+    let pid = child.id();
+    // It only waits: a small stack is all it needs.
+    let reaper = std::thread::Builder::new().name("pill-reap".into()).stack_size(REAPER_STACK).spawn(move || {
         let _ = child.wait();
     });
+    if let Err(err) = reaper {
+        tracing::warn!(pid, "a killed child that has not ended could not be handed to a thread to reap it: {err}");
+    }
     false
 }
+
+/// The stack of a thread that only waits on a child ([`kill_within_sync`]).
+const REAPER_STACK: usize = 64 * 1024;
 
 #[cfg(test)]
 mod tests {
@@ -157,10 +173,24 @@ mod tests {
         assert!(until_set(&ended).await, "the awaiting future, dropped, aborts its task");
     }
 
+    #[tokio::test]
+    async fn a_detached_task_runs_on() {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let (go, wait) = tokio::sync::oneshot::channel::<()>();
+        let task = AbortOnDrop::new(tokio::spawn(async move {
+            let _ = wait.await;
+            let _ = tx.send(9);
+        }));
+        task.detach();
+        let _ = go.send(());
+        let ran = tokio::time::timeout(Duration::from_secs(5), rx).await;
+        assert_eq!(ran.ok().and_then(Result::ok), Some(9), "a detached task is not aborted");
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn a_killed_child_is_reaped_within_the_bound() {
-        let mut child = tokio::process::Command::new("/bin/sh").args(["-c", "sleep 60"]).spawn().unwrap();
+        let mut child = tokio::process::Command::new("sleep").arg("60").spawn().unwrap();
         let started = std::time::Instant::now();
         assert!(kill_within(&mut child, REAP).await, "a child that can die is seen to");
         assert!(started.elapsed() < REAP);
@@ -170,7 +200,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_killed_child_is_reaped_within_the_bound_off_the_runtime() {
-        let child = std::process::Command::new("/bin/sh").args(["-c", "sleep 60"]).spawn().unwrap();
+        let child = std::process::Command::new("sleep").arg("60").spawn().unwrap();
         let pid = child.id();
         let started = std::time::Instant::now();
         assert!(kill_within_sync(child, REAP), "a child that can die is seen to");

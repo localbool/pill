@@ -282,7 +282,7 @@ impl MicroVmDriver for LinuxDriver {
                 }
                 .await;
                 if let Err(err) = up {
-                    let _ = child.kill().await;
+                    crate::tasks::kill_within(&mut child, crate::tasks::REAP).await;
                     stop_daemons(&mut daemons).await;
                     let _ = std::fs::remove_file(spec.instance.join(VMM_PID));
                     return Err(err);
@@ -331,7 +331,7 @@ async fn start_daemons(fsd: &Path, spec: &BootSpec) -> anyhow::Result<(Vec<Child
 #[cfg(unix)]
 async fn stop_daemons(daemons: &mut Vec<Child>) {
     for mut daemon in daemons.drain(..) {
-        let _ = daemon.kill().await;
+        crate::tasks::kill_within(&mut daemon, crate::tasks::REAP).await;
     }
 }
 
@@ -357,7 +357,7 @@ async fn restore(vmm: &Path, spec: &BootSpec, api: &Path, vsock: &Path, probe: s
     match up {
         Ok(()) => Ok(tried),
         Err(err) => {
-            let _ = tried.kill().await;
+            crate::tasks::kill_within(&mut tried, crate::tasks::REAP).await;
             let _ = std::fs::remove_file(spec.instance.join(VMM_PID));
             Err(err)
         }
@@ -448,11 +448,11 @@ impl LinuxVm {
         if let Some(mut child) = child
             && tokio::time::timeout(std::time::Duration::from_secs(5), child.wait()).await.is_err()
         {
-            let _ = child.kill().await;
+            crate::tasks::kill_within(&mut child, crate::tasks::REAP).await;
         }
         let daemons = std::mem::take(&mut *self.daemons.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
         for mut daemon in daemons {
-            let _ = daemon.kill().await;
+            crate::tasks::kill_within(&mut daemon, crate::tasks::REAP).await;
         }
         for name in [VMM_PID, FSD_PID] {
             let _ = std::fs::remove_file(self.instance.join(name));

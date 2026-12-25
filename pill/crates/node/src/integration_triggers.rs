@@ -56,6 +56,7 @@ use tokio::time::Instant;
 use super::{error_text, terminate_process_group_within, wait_stop, Batch, ChildEnd, Inner, LineReader, Redactor, Says, StopHow, PARKED_NOTICE};
 use crate::integrations::{wacli, Clipboard, Runner, TriggerStream};
 use crate::node::now_ms;
+use crate::tasks::AbortOnDrop;
 
 /// The file a node keeps its triggers' cursors and seen ids in, under its
 /// data folder.
@@ -598,7 +599,7 @@ async fn read_stream(
     let redactor = Redactor::new(scrubber.secrets().iter().map(String::as_str));
     let held_err = Arc::new(Mutex::new(super::Tail::default()));
     let keep_err = super::STDERR_TAIL + redactor.slack();
-    let stderr = stream.child.stderr.take().map(|err| super::AbortOnDrop::new(tokio::spawn(super::tail(err, keep_err, held_err.clone()))));
+    let stderr = stream.child.stderr.take().map(|err| AbortOnDrop::new(tokio::spawn(super::tail(err, keep_err, held_err.clone()))));
     let Some(stdout) = stream.child.stdout.take() else {
         return ChildEnd::Failed("the stream's output could not be read".into());
     };

@@ -802,7 +802,9 @@ pub async fn install(node: &Arc<Node>, order: &HarnessOrder, setup: &HarnessSetu
             status = installer.wait(), if lines_done => break status,
             () = tokio::time::sleep_until(deadline) => {
                 installer.kill().await;
-                let _ = installer.wait().await;
+                // Its end, heard within a bound: a shim that never says it
+                // holds up no order past its deadline and `REAP`.
+                let _ = tokio::time::timeout(crate::tasks::REAP, installer.wait()).await;
                 installer.release();
                 return failed(format!("the installer did not finish in {} s; its last words:\n{}", wait.as_secs(), joined(&last)));
             }

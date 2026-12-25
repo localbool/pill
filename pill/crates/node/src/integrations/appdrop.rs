@@ -291,7 +291,7 @@ async fn run_driver(runner: &Runner, request: Value, token: Option<&str>, timeou
         Ok(done) => done?,
         Err(_) => {
             group.fire();
-            let _ = child.kill().await;
+            crate::tasks::kill_within(&mut child, crate::tasks::REAP).await;
             return Err("AppDrop's driver did not finish in time".into());
         }
     };

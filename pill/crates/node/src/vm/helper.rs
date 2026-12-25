@@ -199,7 +199,7 @@ async fn end(helper: Arc<Helper>, mut child: Child, leftovers: Arc<Leftovers>, w
         }
         if !helper.cleaning.load(Ordering::SeqCst) {
             tracing::warn!(after_ms = started.elapsed().as_millis() as u64, "{name} did not end once its VM was stopped: it is killed, and what it left is swept");
-            let _ = child.kill().await;
+            crate::tasks::kill_within(&mut child, crate::tasks::REAP).await;
             leftovers.owe(SETTLE);
             return;
         }
@@ -222,7 +222,7 @@ async fn end(helper: Arc<Helper>, mut child: Child, leftovers: Arc<Leftovers>, w
                 () = leftovers.a_boot() => ("another VM boots", AFTER_BOOT),
             };
             tracing::warn!(why, after_ms = started.elapsed().as_millis() as u64, "{name} is killed as it cleans up after its VM: what it left is swept later");
-            let _ = child.kill().await;
+            crate::tasks::kill_within(&mut child, crate::tasks::REAP).await;
             leftovers.owe(after);
         });
     });
@@ -236,7 +236,7 @@ async fn give_up(helper: Arc<Helper>, mut child: Child, leftovers: &Arc<Leftover
         helper.hang_up();
         end(helper, child, leftovers.clone(), EXIT_WITHIN).await;
     } else {
-        let _ = child.kill().await;
+        crate::tasks::kill_within(&mut child, crate::tasks::REAP).await;
     }
 }
 

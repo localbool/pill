@@ -5977,9 +5977,10 @@ async fn bounded_in(prepared: &Prepared, wait: Duration, cap: usize, keep_group:
         Raw::Bytes(most) => most,
     };
     let (out_read, err_read): (Captured, Captured) = (Arc::default(), Arc::default());
-    let out = tokio::spawn(read_capped(stdout_of(&mut child, terminal)?, keep(out_cap), out_read.clone()));
-    let err = tokio::spawn(read_capped(child.stderr.take().ok_or("no stderr")?, keep(cap), err_read.clone()));
-    let (out_abort, err_abort) = (out.abort_handle(), err.abort_handle());
+    // Its readers, ended on every way out from here (an early `?`
+    // included) but the one that lets a service run on.
+    let out = AbortOnDrop::new(tokio::spawn(read_capped(stdout_of(&mut child, terminal)?, keep(out_cap), out_read.clone())));
+    let err = AbortOnDrop::new(tokio::spawn(read_capped(child.stderr.take().ok_or("no stderr")?, keep(cap), err_read.clone())));
     // One called off already, before it started, is seen here too.
     let called_off = async {
         if let Some(mut off) = off
@@ -6000,13 +6001,12 @@ async fn bounded_in(prepared: &Prepared, wait: Duration, cap: usize, keep_group:
         Some(Err(why)) => return Err(format!("{} could not be waited for: {why}", prepared.program.display())),
         None => {
             // Its group first, while its leader is held unreaped; then the
-            // leader, waited on a bounded time (one stuck in the kernel
-            // holds up no caller past its deadline); its writer goes as
-            // this returns.
+            // leader, waited on [`REAP`] at most (one stuck in the kernel
+            // holds up its caller no longer than `REAP` past its deadline or
+            // its being called off); its writer and readers go as this
+            // returns.
             group.fire();
             kill_within(&mut child, REAP).await;
-            out_abort.abort();
-            err_abort.abort();
             return Ok(Ended { exit_code: None, stdout: String::new(), stdout_raw: None, stderr: String::new(), truncated: false, duration_ms: elapsed(started), timed_out: true });
         }
     };
@@ -6031,14 +6031,14 @@ async fn bounded_in(prepared: &Prepared, wait: Duration, cap: usize, keep_group:
     // keeps its reader (it reads on into a capture already full, so holds
     // no more memory), so its next write never meets a closed pipe.
     let detach = keep_group && status.success();
-    let drain = |task: tokio::task::JoinHandle<()>, abort: tokio::task::AbortHandle| async move {
-        let mut task = task;
-        if tokio::time::timeout(DRAIN_GRACE, &mut task).await.is_err() && !detach {
-            abort.abort();
+    let drain = |mut task: AbortOnDrop<()>| async move {
+        if tokio::time::timeout(DRAIN_GRACE, &mut task).await.is_err() && detach {
+            task.detach();
         }
+        // Otherwise dropped here: ended (one already done is left as it is).
     };
-    drain(out, out_abort).await;
-    drain(err, err_abort).await;
+    drain(out).await;
+    drain(err).await;
     let ((out, out_total, out_eof), (err, err_total, err_eof)) = (taken(&out_read), taken(&err_read));
     let link = prepared.link.as_ref();
     let redact = prepared.redact.as_ref();
