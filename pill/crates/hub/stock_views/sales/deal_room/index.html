@@ -58,8 +58,11 @@
 .sv-grp-t { color: var(--u-text); font-weight: 600; font-size: 12.5px; }
 .sv-grp-n { margin-inline-start: auto; }
 .sv-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 16px; padding: 11px 14px; border-radius: 12px; cursor: pointer; }
-.sv-row:hover { background: var(--u-step); }
-.sv-row[aria-selected="true"] { background: var(--u-panel); }
+/* The kit's row tones (kit.css, .u-row): the one selected keeps its tone under the pointer, one pointed at is part of it,
+   and the one in keyboard focus is the strongest, selected or not. Focus stays last. */
+.sv-row:hover { background: color-mix(in srgb, var(--u-panel) 60%, transparent); }
+.sv-row[aria-selected="true"], .sv-row[aria-selected="true"]:hover { background: var(--u-panel); }
+.sv-row:focus-visible, .sv-row[aria-selected="true"]:focus-visible { background: var(--_lit, var(--u-step)); }
 .sv-rm { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .sv-rt { font: 600 13.5px/1.35 var(--u-sans); color: var(--u-text); overflow-wrap: break-word; }
 .sv-row[data-quiet] .sv-rt { color: var(--u-text-2); font-weight: 500; }
@@ -70,11 +73,14 @@
 .sv-when { color: var(--u-text-2); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; text-align: end; white-space: nowrap; }
 .sv-chev { display: none; color: var(--u-text-2); font-size: 18px; line-height: 1; }
 .sv-none { color: var(--u-text-2); padding: 24px 14px; }
+.sv-insp > .sv-none { padding: 6px 0; }
 
 /* State is a plain word at the row's end: muted, in ink when it needs a look, the fault tone when it is wrong. No fill. */
 .sv-tok { color: var(--u-text-2); font: 500 12px/16px var(--u-sans); font-variant-numeric: tabular-nums; text-align: end; white-space: nowrap; }
 .sv-tok[data-tok="ink"] { color: var(--u-text); }
 .sv-tok[data-tok="fault"] { color: var(--u-fault); font-weight: 600; }
+/* On the focus's tone the plain red is under 4.5:1: the kit's ink for it. */
+.sv-row:focus-visible .sv-tok[data-tok="fault"] { color: var(--_fault-lit, var(--u-fault)); }
 
 /* Inspector: the kit's minimal side panel; its head stays while the rest reads down. */
 .u-split > .sv-insp { overflow-x: clip; }
@@ -157,10 +163,9 @@ html:has(.sv[data-narrow][data-detail]), html:has(.sv[data-narrow][data-detail])
 .sv:not([data-narrow]) .sv-grp:first-child { padding-top: calc(2px + var(--u-tap) / 2 - 8px); } /* level with Everyone */
 .dr-side { display: flex; flex-direction: column; gap: 1px; }
 .dr-who { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; min-height: var(--u-tap); padding: 6px 12px; border: 0; border-radius: 12px; background: none; color: var(--u-text); font: inherit; text-align: start; cursor: pointer; }
-.dr-who:hover { background: var(--u-step); }
-.dr-who[aria-pressed="true"] { background: var(--u-panel); }
-/* The keyboard's focus comes last, so it shows on the one chosen too. */
-.dr-who:focus-visible { background: var(--_lit, var(--u-step)); }
+.dr-who:hover { background: color-mix(in srgb, var(--u-panel) 60%, transparent); }
+.dr-who[aria-pressed="true"], .dr-who[aria-pressed="true"]:hover { background: var(--u-panel); }
+.dr-who:focus-visible, .dr-who[aria-pressed="true"]:focus-visible { background: var(--_lit, var(--u-step)); }
 .dr-who-w { display: flex; flex-direction: column; min-width: 0; }
 .dr-who-n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; line-height: 18px; }
 .dr-side > .dr-who:first-child .dr-who-n, .dr-roster > .dr-who .dr-who-n { font-weight: 600; }
@@ -512,7 +517,8 @@ var drawAttn = function () {
 var roster = document.getElementById("dr-roster");
 var drawRoster = function () {
   roster.textContent = "";
-  var open = function (pred) { return ROWS.filter(function (c) { return !isDone(c) && pred(c); }).length; };
+  // Done ones too: a row's number is how many it opens.
+  var count = function (pred) { return ROWS.filter(pred).length; };
   var rowOf = function (key, label, sub, n, quiet) {
     var b = el("button", "dr-who"); b.type = "button"; b.setAttribute("aria-pressed", String(state.who === key));
     if (quiet) b.setAttribute("data-quiet", "");
@@ -521,13 +527,13 @@ var drawRoster = function () {
     b.addEventListener("click", function () { setWho(key); });
     return b;
   };
-  roster.append(rowOf(null, "Everyone", null, open(function () { return true; })));
+  roster.append(rowOf(null, "Everyone", null, count(function () { return true; })));
   [["buyer", buyerName()], ["ours", "Our team"]].forEach(function (side) {
     var g = el("div", "dr-side");
-    g.append(rowOf("side:" + side[0], side[1], null, open(function (c) { return c.side === side[0]; })));
+    g.append(rowOf("side:" + side[0], side[1], null, count(function (c) { return c.side === side[0]; })));
     PEOPLE.filter(function (p) { return p.side === side[0]; }).forEach(function (p) {
       var sub = p.left ? (fmtDate(p.left) ? "Left " + fmtDate(p.left) : "Left") : p.role;
-      g.append(rowOf(p.id, p.name, sub, open(function (c) { return c.owner === p.id || c.was_owner === p.id; }), !!p.left));
+      g.append(rowOf(p.id, p.name, sub, count(function (c) { return c.owner === p.id || c.was_owner === p.id; }), !!p.left));
     });
     roster.append(g);
   });
@@ -553,9 +559,13 @@ var groupsOf = function (rows) {
   if (rows.some(function (c) { return groupKey(c) === "none"; })) out.push({ key: "none", label: "No milestone", due: null });
   return out;
 };
+var bare = false;
+var chosen = function () { return bare ? null : row(state.sel); };
 var drawList = function () {
   var rows = shown();
   list.textContent = "";
+  // Nothing listed is nothing selected; the commitment comes back with the rows.
+  var none = !rows.length && !narrow(); if (none !== bare) { bare = none; drawInsp(); }
   if (!rows.length) { list.append(el("div", "sv-none", "No commitments match")); return; }
   if (!rows.some(function (c) { return c.id === state.sel; }) && !narrow()) { state.sel = rows[0].id; drawInsp(); }
   groupsOf(ROWS).forEach(function (m) {
@@ -645,8 +655,8 @@ var exportPlan = function (rows, name) {
 var insp = document.getElementById("sv-insp");
 var drawInsp = function () {
   insp.textContent = "";
-  var c = row(state.sel);
-  if (!c) { insp.append(el("p", "sv-none", "Pick a commitment")); return; }
+  var c = chosen();
+  if (!c) { insp.append(el("p", "sv-none", "No commitment selected")); return; }
   var m = ms(c.milestone);
   var more = { run: function () { moreMenu(c); }, label: "More for " + c.id };
   var head = inspHead([c.id, c.milestone ? m.label : "No milestone", c.side === "buyer" ? "Buyer" : "Ours"], c.promise, [button("Discuss", "pri", function () { discuss(c); }, "message"), button("Owner", "quiet", function () { assign(c); }, "users"), button("State \u25be", "quiet", function () { stateMenu(c); })], more);
@@ -688,7 +698,8 @@ var drawInsp = function () {
 var page = document.getElementById("sv");
 var split = pill.ui.splitPane(document.getElementById("sv-split"), { label: "Mutual action plan", detail: innerWidth < 1200 ? 360 : 400, min: 320, max: 520, fill: true, stack: 860, backButton: false, show: "list" });
 var narrow = function () { return document.getElementById("sv-split").hasAttribute("data-stack"); };
-var markNarrow = function () { if (narrow()) page.setAttribute("data-narrow", ""); else page.removeAttribute("data-narrow"); };
+var wasNarrow = null;
+var markNarrow = function () { var n = narrow(); if (n) page.setAttribute("data-narrow", ""); else page.removeAttribute("data-narrow"); if (wasNarrow !== null && wasNarrow !== n) drawList(); wasNarrow = n; };
 var back = function () { page.removeAttribute("data-detail"); split.show("list"); var s = list.querySelector('.sv-row[data-id="' + esc(state.sel) + '"]'); if (s) s.focus(); };
 var select = function (id, openIt) {
   if (!row(id)) return;
@@ -715,12 +726,17 @@ var setWho = function (w) { state.who = w; whoBtn.lastChild.textContent = whoLab
 var redrawList = function () { drawKpis(); drawRoster(); drawList(); };
 document.getElementById("sv-csv").addEventListener("click", function () { exportPlan(shown(), "deal-room.csv"); });
 var redraw = function () { fbar.update({ tabs: tabsOf() }); drawKpis(); drawAttn(); drawRoster(); drawList(); drawInsp(); split.update({}); markNarrow(); };
+/* What a key acts on is on screen: over a narrow list, only a commitment that list shows. */
+var keyed = function () {
+  var hid = narrow() && !page.hasAttribute("data-detail") && !items().some(function (x) { return x.getAttribute("data-id") === state.sel; });
+  return hid ? null : chosen();
+};
 document.addEventListener("keydown", function (e) {
   var t = e.target; if (t && t.closest && t.closest("input, textarea, select")) return;
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key === "j") { e.preventDefault(); stepSel(1); }
   else if (e.key === "k") { e.preventDefault(); stepSel(-1); }
-  else if (e.key === "d") { var c = row(state.sel); if (c) { e.preventDefault(); discuss(c); } }
+  else if (e.key === "d") { var c = keyed(); if (c) { e.preventDefault(); discuss(c); } }
 });
 addEventListener("resize", markNarrow);
 markNarrow();

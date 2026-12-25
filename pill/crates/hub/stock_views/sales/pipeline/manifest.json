@@ -1,7 +1,7 @@
 {
   "spec": 2,
   "template_id": "sales.pipeline",
-  "template_version": "1.0.0",
+  "template_version": "1.0.1",
   "niche": "sales",
   "title": "Pipeline",
   "icon": "kanban",

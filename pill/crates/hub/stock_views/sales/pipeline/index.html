@@ -58,8 +58,11 @@
 .sv-grp-t { color: var(--u-text); font-weight: 600; font-size: 12.5px; }
 .sv-grp-n { margin-inline-start: auto; }
 .sv-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 16px; padding: 11px 14px; border-radius: 12px; cursor: pointer; }
-.sv-row:hover { background: var(--u-step); }
-.sv-row[aria-selected="true"] { background: var(--u-panel); }
+/* The kit's row tones (kit.css, .u-row): the one selected keeps its tone under the pointer, one pointed at is part of it,
+   and the one in keyboard focus is the strongest, selected or not. Focus stays last. */
+.sv-row:hover { background: color-mix(in srgb, var(--u-panel) 60%, transparent); }
+.sv-row[aria-selected="true"], .sv-row[aria-selected="true"]:hover { background: var(--u-panel); }
+.sv-row:focus-visible, .sv-row[aria-selected="true"]:focus-visible { background: var(--_lit, var(--u-step)); }
 .sv-rm { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .sv-rt { font: 600 13.5px/1.35 var(--u-sans); color: var(--u-text); overflow-wrap: break-word; }
 .sv-row[data-quiet] .sv-rt { color: var(--u-text-2); font-weight: 500; }
@@ -70,11 +73,14 @@
 .sv-when { color: var(--u-text-2); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; text-align: end; white-space: nowrap; }
 .sv-chev { display: none; color: var(--u-text-2); font-size: 18px; line-height: 1; }
 .sv-none { color: var(--u-text-2); padding: 24px 14px; }
+.sv-insp > .sv-none { padding: 6px 0; }
 
 /* State is a plain word at the row's end: muted, in ink when it needs a look, the fault tone when it is wrong. No fill. */
 .sv-tok { color: var(--u-text-2); font: 500 12px/16px var(--u-sans); font-variant-numeric: tabular-nums; text-align: end; white-space: nowrap; }
 .sv-tok[data-tok="ink"] { color: var(--u-text); }
 .sv-tok[data-tok="fault"] { color: var(--u-fault); font-weight: 600; }
+/* On the focus's tone the plain red is under 4.5:1: the kit's ink for it. */
+:is(.sv-row, .pl-card):focus-visible .sv-tok[data-tok="fault"] { color: var(--_fault-lit, var(--u-fault)); }
 
 /* Inspector: the kit's minimal side panel; its head stays while the rest reads down. */
 .u-split > .sv-insp { overflow-x: clip; }
@@ -158,9 +164,6 @@ html:has(.sv[data-narrow][data-detail]), html:has(.sv[data-narrow][data-detail])
 .pl .sv-rows > * { grid-column: 1 / -1; }
 .pl .sv-row, .pl .sv-grp { display: grid; grid-template-columns: subgrid; column-gap: inherit; }
 .pl .sv-row { padding-block: 9px; }
-/* The one selected stands out; what the pointer is on is a step quieter. */
-.pl .sv-row:hover, .pl-card:hover { background: var(--u-panel); }
-.pl .sv-row[aria-selected="true"], .pl-card[aria-current="true"] { background: var(--u-step); }
 .pl .sv-row > * { grid-row: 1; }
 .pl-sub { overflow: clip; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
 /* A long product wraps under its own start; the middot stays in the margin it is clipped in. */
@@ -201,6 +204,9 @@ html:has(.sv[data-narrow][data-detail]), html:has(.sv[data-narrow][data-detail])
 .pl-lt > .u-num, .pl-gn > .u-num { color: var(--u-text-2); font-weight: 500; font-size: 12px; }
 .pl-ls { display: flex; flex-wrap: wrap; gap: 0 10px; margin-inline-start: auto; color: var(--u-text-2); font: 400 11px/18px var(--u-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .pl-card { display: flex; flex-direction: column; gap: 2px; padding: 9px 14px; border-radius: 12px; background: none; cursor: pointer; }
+.pl-card:hover { background: color-mix(in srgb, var(--u-panel) 60%, transparent); }
+.pl-card[aria-current="true"], .pl-card[aria-current="true"]:hover { background: var(--u-panel); }
+.pl-card:focus-visible, .pl-card[aria-current="true"]:focus-visible { background: var(--_lit, var(--u-step)); }
 .pl-ct { font: 600 13px/18px var(--u-sans); color: var(--u-text); overflow-wrap: break-word; }
 .pl-cl { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; min-width: 0; }
 .pl-cl > .pl-sub { min-width: 0; }
@@ -583,10 +589,10 @@ var amtEl = function (minor, cur) {
   if (said && cur) a.append(el("span", "pl-cur", String(cur)), document.createTextNode(said.slice(String(cur).length))); else a.textContent = said || "No amount";
   return a;
 };
-/* A lane's total in brief (USD 162K, 1.2M); the lane's own name says it in full. */
-var brief = function (t) { return t[0] + " " + new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(major(t[1], t[0])); };
-/* A deal in one breath, for a reader that hears the row or the card. */
-var sayDeal = function (d) { return [d.id].concat(nameOf(d), LIVE ? null : d.owner || "No owner", amountOf(d), closeText(d), d.conflict && "Conflict", d.duplicate_of && "Possible duplicate", quietWord(d)).filter(Boolean).join(", "); };
+/* A lane's total in brief (USD 162K, −1.2M); the lane's own name says it in full. */
+var brief = function (t) { return t[0] + " " + new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(major(t[1], t[0])).replace("-", "\u2212"); };
+/* A deal in one breath, for a reader that hears the row or the card. A row says its stage: no lane says it there. */
+var sayDeal = function (d, stage) { return [d.id].concat(nameOf(d), stage || null, LIVE ? null : d.owner || "No owner", amountOf(d), closeText(d), d.conflict && "Conflict", d.duplicate_of && "Possible duplicate", quietWord(d)).filter(Boolean).join(", "); };
 /* The deals by stage, as drawn: the board runs left to right to Commit, the list starts from what is closest to
    closing. In an open stage the next to close comes first, in a closed one the latest; a deal without a date is last. */
 var onBoard = function () { return state.lens === "board" && !narrow(); };
@@ -654,7 +660,7 @@ var drawRows = function (groups) {
     if (last) h.append(last);
     list.append(h);
     g.deals.forEach(function (d) {
-      var li = el("div", "sv-row"); li.setAttribute("role", "option"); li.setAttribute("data-id", d.id); li.setAttribute("aria-label", sayDeal(d));
+      var li = el("div", "sv-row"); li.setAttribute("role", "option"); li.setAttribute("data-id", d.id); li.setAttribute("aria-label", sayDeal(d, g.stage.label.trim()));
       li.setAttribute("aria-selected", String(d.id === state.sel)); li.tabIndex = d.id === state.sel ? 0 : -1;
       var who = nameOf(d), sub = subOf([who[1], LIVE ? null : d.owner || "No owner"].concat(asides(d))), sig = signalOf(d), when = closeText(d);
       var main = el("div", "sv-rm"); main.append(el("span", "sv-rt", who[0])); if (sub) main.append(sub);
@@ -845,13 +851,18 @@ var toolA = el("div", "sv-tool-a"); toolA.append(lens);
 document.getElementById("sv-filter").append(toolA);
 document.getElementById("sv-csv").addEventListener("click", function () { exportDeals(shown(), "pipeline.csv"); });
 var redraw = function () { if (!tabsNow().some(function (t) { return t[0] === state.tab; })) { state.tab = "open"; fbar.update({ active: "open" }); } fbar.update({ tabs: tabsOf() }); drawKpis(); drawAttn(); drawList(); drawInsp(); split.update({}); markNarrow(); };
+/* What a key acts on is on screen: over a narrow list, only a deal that list shows. */
+var keyed = function () {
+  var hid = narrow() && !page.hasAttribute("data-detail") && !items().some(function (x) { return x.getAttribute("data-id") === state.sel; });
+  return hid ? null : chosen();
+};
 document.addEventListener("keydown", function (e) {
   var t = e.target; if (t && t.closest && t.closest("input, textarea, select")) return;
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key === "j") { e.preventDefault(); stepSel(1); }
   else if (e.key === "k") { e.preventDefault(); stepSel(-1); }
-  else if (e.key === "d") { var d = chosen(); if (d) { e.preventDefault(); discuss(d); } }
-  else if (e.key === "m") { var m = chosen(); if (m) { e.preventDefault(); moveMenu(m); } }
+  else if (e.key === "d") { var d = keyed(); if (d) { e.preventDefault(); discuss(d); } }
+  else if (e.key === "m") { var m = keyed(); if (m) { e.preventDefault(); moveMenu(m); } }
 });
 addEventListener("resize", markNarrow);
 markNarrow();

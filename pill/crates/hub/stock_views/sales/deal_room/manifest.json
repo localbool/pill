@@ -1,7 +1,7 @@
 {
   "spec": 2,
   "template_id": "sales.deal_room",
-  "template_version": "1.0.1",
+  "template_version": "1.0.2",
   "niche": "sales",
   "title": "Deal Room",
   "icon": "users",

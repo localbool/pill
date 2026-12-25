@@ -58,8 +58,11 @@
 .sv-grp-t { color: var(--u-text); font-weight: 600; font-size: 12.5px; }
 .sv-grp-n { margin-inline-start: auto; }
 .sv-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 16px; padding: 11px 14px; border-radius: 12px; cursor: pointer; }
-.sv-row:hover { background: var(--u-step); }
-.sv-row[aria-selected="true"] { background: var(--u-panel); }
+/* The kit's row tones (kit.css, .u-row): the one selected keeps its tone under the pointer, one pointed at is part of it,
+   and the one in keyboard focus is the strongest, selected or not. Focus stays last. */
+.sv-row:hover { background: color-mix(in srgb, var(--u-panel) 60%, transparent); }
+.sv-row[aria-selected="true"], .sv-row[aria-selected="true"]:hover { background: var(--u-panel); }
+.sv-row:focus-visible, .sv-row[aria-selected="true"]:focus-visible { background: var(--_lit, var(--u-step)); }
 .sv-rm { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .sv-rt { font: 600 13.5px/1.35 var(--u-sans); color: var(--u-text); overflow-wrap: break-word; }
 .sv-row[data-quiet] .sv-rt { color: var(--u-text-2); font-weight: 500; }
@@ -70,11 +73,14 @@
 .sv-when { color: var(--u-text-2); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; text-align: end; white-space: nowrap; }
 .sv-chev { display: none; color: var(--u-text-2); font-size: 18px; line-height: 1; }
 .sv-none { color: var(--u-text-2); padding: 24px 14px; }
+.sv-insp > .sv-none { padding: 6px 0; }
 
 /* State is a plain word at the row's end: muted, in ink when it needs a look, the fault tone when it is wrong. No fill. */
 .sv-tok { color: var(--u-text-2); font: 500 12px/16px var(--u-sans); font-variant-numeric: tabular-nums; text-align: end; white-space: nowrap; }
 .sv-tok[data-tok="ink"] { color: var(--u-text); }
 .sv-tok[data-tok="fault"] { color: var(--u-fault); font-weight: 600; }
+/* On the focus's tone the plain red is under 4.5:1: the kit's ink for it. */
+.sv-row:focus-visible .sv-tok[data-tok="fault"] { color: var(--_fault-lit, var(--u-fault)); }
 
 /* Inspector: the kit's minimal side panel; its head stays while the rest reads down. */
 .u-split > .sv-insp { overflow-x: clip; }
@@ -159,7 +165,7 @@ html:has(.sv[data-narrow][data-detail]), html:has(.sv[data-narrow][data-detail])
 .ob-fold .u-diff { margin-top: 4px; }
 .ob-deals { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; column-gap: 12px; margin: -4px 0; }
 .ob-deal { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; min-height: max(36px, var(--u-tap)); }
-.ob-deal-n { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ob-deal-n { min-width: 0; overflow-wrap: anywhere; }
 .ob-deal-m { justify-self: end; color: var(--u-text-2); font-size: 12px; font-variant-numeric: tabular-nums; }
 /* Its state is a word that opens a menu: no fill until the pointer is on it, its last letter on the panel's edge. */
 .u-btn.ob-state { justify-self: end; gap: 4px; margin-inline-end: -10px; padding: 0 10px; color: var(--u-text-2); font-size: 12px; font-variant-numeric: tabular-nums; }
@@ -196,7 +202,7 @@ html[data-frame="phone"] .ob-ex-t > q { font-size: 15px; }
 <script>
 (function () {
 "use strict";
-var SAMPLE = /*sample:begin*/{"as_of":"2026-12-21","deals":[{"id":"D-19","name":"Orchard Health"},{"id":"D-23","name":"Granite Bank"},{"id":"D-27","name":"Calder Insurance"},{"id":"D-33","name":"Arden Biotech"},{"id":"D-36","name":"Delft Water"},{"id":"D-37","name":"Vantage Retail"},{"id":"D-39","name":"Hanse Logistik"},{"id":"D-42","name":"Halvorsen Freight"},{"id":"D-48","name":"Pinecrest Credit Union"}],"topics":[{"id":"OBJ-01","title":"Customer data must stay in the EU","answers":[{"rev":1,"at":"2026-11-12","text":"Data is hosted in the EU on request.","by":"Deal desk"},{"rev":2,"at":"2026-11-30","text":"EU hosting in Frankfurt for every workspace on request; support staff in the EU and US.","by":"Deal desk"},{"rev":3,"at":"2026-12-18","text":"EU hosting in Frankfurt, EU-only support access, and every sub-processor listed in DPA annex 2.","by":"Deal desk"}]},{"id":"OBJ-02","title":"Price is above the incumbent","answers":[{"rev":1,"at":"2026-11-20","text":"Compare on total cost: no per-seat add-ons.","by":"Deal desk"},{"rev":2,"at":"2026-12-10","text":"Total cost over 3 years with the incumbent's add-ons priced in; worked sheet attached.","by":"Deal desk"}]},{"id":"OBJ-03","title":"Single sign-on only on Enterprise","answers":[{"rev":1,"at":"2026-12-02","text":"SSO ships on Team from January at no extra cost.","by":"Deal desk"}]},{"id":"OBJ-04","title":"Rollout takes too long","answers":[{"rev":1,"at":"2026-11-25","text":"Typical rollout is 8 weeks.","by":"Deal desk"},{"rev":2,"at":"2026-12-15","text":"Pilot in 2 weeks on 40 vehicles or seats, full rollout in 6, with a named engineer.","by":"Deal desk"}]},{"id":"OBJ-05","title":"Security questionnaire backlog","answers":[]},{"id":"OBJ-06","title":"Three-year term is required","answers":[{"rev":1,"at":"2026-12-01","text":"One-year term available with a 6% uplift.","by":"Deal desk"}]},{"id":"OBJ-07","title":"No offline use in depots","answers":[{"rev":1,"at":"2026-12-12","text":"Devices buffer 72 hours offline and sync on reconnect.","by":"Deal desk"}]},{"id":"OBJ-08","title":"SAP integration depth","answers":[]}],"responses":[{"topic":"OBJ-01","deal":"D-42","state":"answered","rev":2,"at":"2026-12-09"},{"topic":"OBJ-01","deal":"D-36","state":"confirmed","rev":3,"at":"2026-12-19"},{"topic":"OBJ-01","deal":"D-39","state":"answered","rev":2,"at":"2026-12-04"},{"topic":"OBJ-01","deal":"D-27","state":"open","rev":null,"at":null},{"topic":"OBJ-02","deal":"D-37","state":"answered","rev":2,"at":"2026-12-12"},{"topic":"OBJ-02","deal":"D-33","state":"open","rev":null,"at":null},{"topic":"OBJ-02","deal":"D-48","state":"confirmed","rev":2,"at":"2026-12-16"},{"topic":"OBJ-02","deal":"D-19","state":"answered","rev":2,"at":"2026-12-17"},{"topic":"OBJ-03","deal":"D-23","state":"confirmed","rev":1,"at":"2026-12-08"},{"topic":"OBJ-03","deal":"D-48","state":"confirmed","rev":1,"at":"2026-12-10"},{"topic":"OBJ-04","deal":"D-19","state":"answered","rev":1,"at":"2026-12-03"},{"topic":"OBJ-04","deal":"D-42","state":"answered","rev":2,"at":"2026-12-16"},{"topic":"OBJ-04","deal":"D-23","state":"open","rev":null,"at":null},{"topic":"OBJ-05","deal":"D-42","state":"open","rev":null,"at":null},{"topic":"OBJ-05","deal":"D-48","state":"open","rev":null,"at":null},{"topic":"OBJ-06","deal":"D-33","state":"confirmed","rev":1,"at":"2026-12-11"},{"topic":"OBJ-07","deal":"D-42","state":"answered","rev":1,"at":"2026-12-14"},{"topic":"OBJ-07","deal":"D-36","state":"confirmed","rev":1,"at":"2026-12-15"},{"topic":"OBJ-08","deal":"D-27","state":"open","rev":null,"at":null},{"topic":"OBJ-08","deal":"D-37","state":"open","rev":null,"at":null}],"excerpts":[{"id":"EX-01","topic":"OBJ-01","deal":"D-42","call_on":"2026-12-09","call":"Discovery","at":"04:12","text":"Where does the trip data physically sit? Our board asked that twice.","tag":"auto"},{"id":"EX-02","topic":"OBJ-01","deal":"D-42","call_on":"2026-12-09","call":"Discovery","at":"06:40","text":"If it leaves the EU we can't even pilot.","tag":"auto"},{"id":"EX-03","topic":"OBJ-01","deal":"D-42","call_on":"2026-12-09","call":"Discovery","at":"09:05","text":"Is support in the US able to read driver records?","tag":"auto"},{"id":"EX-04","topic":"OBJ-01","deal":"D-42","call_on":"2026-12-09","call":"Discovery","at":"11:31","text":"[name] in legal wants the sub-processor list before anything.","tag":"auto"},{"id":"EX-05","topic":"OBJ-01","deal":"D-42","call_on":"2026-12-09","call":"Discovery","at":"14:02","text":"So backups, are those in Frankfurt too?","tag":"auto"},{"id":"EX-06","topic":"OBJ-01","deal":"D-42","call_on":"2026-12-09","call":"Discovery","at":"17:48","text":"Our works council will ask about the EU part first.","tag":"auto"},{"id":"EX-07","topic":"OBJ-01","deal":"D-42","call_on":"2026-12-09","call":"Discovery","at":"21:15","text":"Can you put EU-only in the order form?","tag":"auto"},{"id":"EX-08","topic":"OBJ-01","deal":"D-42","call_on":"2026-12-09","call":"Discovery","at":"26:30","text":"What happens to data from Norway depots?","tag":"auto"},{"id":"EX-09","topic":"OBJ-01","deal":"D-42","call_on":"2026-12-09","call":"Discovery","at":"31:02","text":"We had a vendor move data to the US without telling us.","tag":"auto"},{"id":"EX-10","topic":"OBJ-01","deal":"D-42","call_on":"2026-12-09","call":"Discovery","at":"38:44","text":"EU residency is a hard line for [name].","tag":"auto"},{"id":"EX-11","topic":"OBJ-01","deal":"D-36","call_on":"2026-12-02","call":"Technical","at":"12:20","text":"Our regulator wants the data in the EU, end to end.","tag":"auto"},{"id":"EX-12","topic":"OBJ-01","deal":"D-36","call_on":"2026-12-02","call":"Technical","at":"19:05","text":"Does the analytics pipeline also run in the EU?","tag":"auto"},{"id":"EX-13","topic":"OBJ-01","deal":"D-39","call_on":"2026-11-27","call":"Discovery","at":"22:10","text":"Hosting has to be in Germany or at least the EU.","tag":"corrected"},{"id":"EX-14","topic":"OBJ-01","deal":"D-27","call_on":"2026-12-15","call":"Discovery","at":"07:55","text":"Claims data can't leave the EU under our policy.","tag":"auto"},{"id":"EX-15","topic":"OBJ-02","deal":"D-37","call_on":"2026-12-08","call":"Pricing","at":"03:10","text":"You're about a third above what we pay today.","tag":"auto"},{"id":"EX-16","topic":"OBJ-02","deal":"D-37","call_on":"2026-12-08","call":"Pricing","at":"15:42","text":"Finance will compare per store, not per seat.","tag":"auto"},{"id":"EX-17","topic":"OBJ-02","deal":"D-33","call_on":"2026-12-14","call":"Negotiation","at":"08:30","text":"The incumbent offered to drop their price 20%.","tag":"auto"},{"id":"EX-18","topic":"OBJ-02","deal":"D-48","call_on":"2026-12-05","call":"Discovery","at":"27:00","text":"Budget is set at last year's spend.","tag":"auto"},{"id":"EX-19","topic":"OBJ-02","deal":"D-19","call_on":"2026-12-11","call":"Demo","at":"41:18","text":"Hard to justify the gap to [name] without numbers.","tag":"auto"},{"id":"EX-20","topic":"OBJ-03","deal":"D-23","call_on":"2026-12-03","call":"Security","at":"05:22","text":"SSO on the lower plan, or it's a non-starter.","tag":"auto"},{"id":"EX-21","topic":"OBJ-03","deal":"D-23","call_on":"2026-12-03","call":"Security","at":"05:58","text":"Every tool here goes through our identity provider.","tag":"auto"},{"id":"EX-22","topic":"OBJ-03","deal":"D-48","call_on":"2026-12-06","call":"Discovery","at":"12:47","text":"We'd need SSO for the member app staff.","tag":"auto"},{"id":"EX-23","topic":"OBJ-04","deal":"D-19","call_on":"2026-12-01","call":"Discovery","at":"18:20","text":"Eight weeks is longer than our quarter.","tag":"auto"},{"id":"EX-24","topic":"OBJ-04","deal":"D-19","call_on":"2026-12-11","call":"Demo","at":"36:05","text":"Can we start with one clinic first?","tag":"corrected"},{"id":"EX-25","topic":"OBJ-04","deal":"D-42","call_on":"2026-12-09","call":"Discovery","at":"44:10","text":"We need trucks live before spring routes.","tag":"auto"},{"id":"EX-26","topic":"OBJ-04","deal":"D-23","call_on":"2026-12-17","call":"Technical","at":"09:33","text":"Branch rollout can't overlap with year-end.","tag":"auto"},{"id":"EX-27","topic":"OBJ-05","deal":"D-42","call_on":"2026-12-09","call":"Discovery","at":"47:02","text":"Security has a 180-question form and a queue.","tag":"auto"},{"id":"EX-28","topic":"OBJ-05","deal":"D-48","call_on":"2026-12-13","call":"Security","at":"02:40","text":"Our questionnaire takes six weeks on average.","tag":"auto"},{"id":"EX-29","topic":"OBJ-05","deal":"D-48","call_on":"2026-12-13","call":"Security","at":"16:12","text":"Do you have a filled-in standard one?","tag":"auto"},{"id":"EX-30","topic":"OBJ-06","deal":"D-33","call_on":"2026-11-30","call":"Negotiation","at":"20:14","text":"We don't sign three-year terms with new vendors.","tag":"auto"},{"id":"EX-31","topic":"OBJ-07","deal":"D-42","call_on":"2026-12-09","call":"Discovery","at":"33:20","text":"Depots in the north lose signal for days.","tag":"auto"},{"id":"EX-32","topic":"OBJ-07","deal":"D-36","call_on":"2026-12-02","call":"Technical","at":"24:48","text":"Pump stations are offline most of the time.","tag":"auto"},{"id":"EX-33","topic":"OBJ-08","deal":"D-27","call_on":"2026-12-15","call":"Discovery","at":"29:30","text":"How deep does the SAP connector go, claims or GL too?","tag":"auto"},{"id":"EX-34","topic":"OBJ-08","deal":"D-37","call_on":"2026-12-08","call":"Pricing","at":"33:51","text":"Store data has to land in SAP the same night.","tag":"auto"}],"links":{"discussion":"Objection call review","outcome":"Q1 revenue plan"}}/*sample:end*/;
+var SAMPLE = /*sample:begin*/{"as_of":"2026-12-21","deals":[{"id":"D-19","name":"Orchard Health"},{"id":"D-23","name":"Granite Bank"},{"id":"D-27","name":"Calder Insurance"},{"id":"D-33","name":"Arden Biotech"},{"id":"D-36","name":"Delft Water"},{"id":"D-37","name":"Vantage Retail"},{"id":"D-39","name":"Hanse Logistik"},{"id":"D-42","name":"Halvorsen Freight"},{"id":"D-48","name":"Pinecrest Credit Union"}],"topics":[{"id":"OBJ-01","title":"Customer data must stay in the EU","answers":[{"rev":1,"at":"2026-11-12","text":"Data is hosted in the EU on request.","by":"Deal desk"},{"rev":2,"at":"2026-11-30","text":"EU hosting in Frankfurt for every workspace on request; support staff in the EU and US.","by":"Deal desk"},{"rev":3,"at":"2026-12-18","text":"EU hosting in Frankfurt, EU-only support access, and every sub-processor listed in DPA annex 2.","by":"Deal desk"}]},{"id":"OBJ-02","title":"Price is above the incumbent","answers":[{"rev":1,"at":"2026-11-20","text":"Compare on total cost: no per-seat add-ons.","by":"Deal desk"},{"rev":2,"at":"2026-12-10","text":"Total cost over 3 years with the incumbent's add-ons priced in; worked sheet attached.","by":"Deal desk"}]},{"id":"OBJ-03","title":"Single sign-on only on Enterprise","answers":[{"rev":1,"at":"2026-12-02","text":"SSO ships on Team from January at no extra cost.","by":"Deal desk"}]},{"id":"OBJ-04","title":"Rollout takes too long","answers":[{"rev":1,"at":"2026-11-25","text":"Typical rollout is 8 weeks.","by":"Deal desk"},{"rev":2,"at":"2026-12-15","text":"Pilot in 2 weeks on 40 vehicles or seats, full rollout in 6, with a named engineer.","by":"Deal desk"}]},{"id":"OBJ-05","title":"Security questionnaire backlog","answers":[]},{"id":"OBJ-06","title":"Three-year term is required","answers":[{"rev":1,"at":"2026-12-01","text":"One-year term available with a 6% uplift.","by":"Deal desk"}]},{"id":"OBJ-07","title":"No offline use in depots","answers":[{"rev":1,"at":"2026-12-12","text":"Devices buffer 72 hours offline and sync on reconnect.","by":"Deal desk"}]},{"id":"OBJ-08","title":"SAP integration depth","answers":[]}],"responses":[{"topic":"OBJ-01","deal":"D-42","state":"answered","rev":2,"at":"2026-12-09"},{"topic":"OBJ-01","deal":"D-36","state":"confirmed","rev":3,"at":"2026-12-19"},{"topic":"OBJ-01","deal":"D-39","state":"answered","rev":2,"at":"2026-12-04"},{"topic":"OBJ-01","deal":"D-27","state":"open","rev":null,"at":null},{"topic":"OBJ-02","deal":"D-37","state":"answered","rev":2,"at":"2026-12-12"},{"topic":"OBJ-02","deal":"D-33","state":"open","rev":null,"at":null},{"topic":"OBJ-02","deal":"D-48","state":"confirmed","rev":2,"at":"2026-12-16"},{"topic":"OBJ-02","deal":"D-19","state":"answered","rev":2,"at":"2026-12-17"},{"topic":"OBJ-03","deal":"D-23","state":"confirmed","rev":1,"at":"2026-12-08"},{"topic":"OBJ-03","deal":"D-48","state":"confirmed","rev":1,"at":"2026-12-10"},{"topic":"OBJ-04","deal":"D-19","state":"answered","rev":1,"at":"2026-12-03"},{"topic":"OBJ-04","deal":"D-42","state":"answered","rev":2,"at":"2026-12-16"},{"topic":"OBJ-04","deal":"D-23","state":"open","rev":null,"at":null},{"topic":"OBJ-05","deal":"D-42","state":"open","rev":null,"at":null},{"topic":"OBJ-05","deal":"D-48","state":"open","rev":null,"at":null},{"topic":"OBJ-06","deal":"D-33","state":"confirmed","rev":1,"at":"2026-12-11"},{"topic":"OBJ-07","deal":"D-42","state":"answered","rev":1,"at":"2026-12-14"},{"topic":"OBJ-07","deal":"D-36","state":"confirmed","rev":1,"at":"2026-12-15"},{"topic":"OBJ-08","deal":"D-27","state":"open","rev":null,"at":null},{"topic":"OBJ-08","deal":"D-37","state":"open","rev":null,"at":null}],"excerpts":[{"id":"EX-01","topic":"OBJ-01","deal":"D-42","call_on":"2026-12-09","call":"Discovery","at":"04:12","text":"Where does the trip data physically sit? Our board asked that twice.","tag":"auto"},{"id":"EX-02","topic":"OBJ-01","deal":"D-42","call_on":"2026-12-09","call":"Discovery","at":"06:40","text":"If it leaves the EU we can't even pilot.","tag":"auto"},{"id":"EX-03","topic":"OBJ-01","deal":"D-42","call_on":"2026-12-09","call":"Discovery","at":"09:05","text":"Is support in the US able to read driver records?","tag":"auto"},{"id":"EX-04","topic":"OBJ-01","deal":"D-42","call_on":"2026-12-09","call":"Discovery","at":"11:31","text":"Legal wants the sub-processor list before anything.","tag":"auto"},{"id":"EX-05","topic":"OBJ-01","deal":"D-42","call_on":"2026-12-09","call":"Discovery","at":"14:02","text":"So backups, are those in Frankfurt too?","tag":"auto"},{"id":"EX-06","topic":"OBJ-01","deal":"D-42","call_on":"2026-12-09","call":"Discovery","at":"17:48","text":"Our works council will ask about the EU part first.","tag":"auto"},{"id":"EX-07","topic":"OBJ-01","deal":"D-42","call_on":"2026-12-09","call":"Discovery","at":"21:15","text":"Can you put EU-only in the order form?","tag":"auto"},{"id":"EX-08","topic":"OBJ-01","deal":"D-42","call_on":"2026-12-09","call":"Discovery","at":"26:30","text":"What happens to data from Norway depots?","tag":"auto"},{"id":"EX-09","topic":"OBJ-01","deal":"D-42","call_on":"2026-12-09","call":"Discovery","at":"31:02","text":"We had a vendor move data to the US without telling us.","tag":"auto"},{"id":"EX-10","topic":"OBJ-01","deal":"D-42","call_on":"2026-12-09","call":"Discovery","at":"38:44","text":"EU residency is a hard line for our board.","tag":"auto"},{"id":"EX-11","topic":"OBJ-01","deal":"D-36","call_on":"2026-12-02","call":"Technical","at":"12:20","text":"Our regulator wants the data in the EU, end to end.","tag":"auto"},{"id":"EX-12","topic":"OBJ-01","deal":"D-36","call_on":"2026-12-02","call":"Technical","at":"19:05","text":"Does the analytics pipeline also run in the EU?","tag":"auto"},{"id":"EX-13","topic":"OBJ-01","deal":"D-39","call_on":"2026-11-27","call":"Discovery","at":"22:10","text":"Hosting has to be in Germany or at least the EU.","tag":"corrected"},{"id":"EX-14","topic":"OBJ-01","deal":"D-27","call_on":"2026-12-15","call":"Discovery","at":"07:55","text":"Claims data can't leave the EU under our policy.","tag":"auto"},{"id":"EX-15","topic":"OBJ-02","deal":"D-37","call_on":"2026-12-08","call":"Pricing","at":"03:10","text":"You're about a third above what we pay today.","tag":"auto"},{"id":"EX-16","topic":"OBJ-02","deal":"D-37","call_on":"2026-12-08","call":"Pricing","at":"15:42","text":"Finance will compare per store, not per seat.","tag":"auto"},{"id":"EX-17","topic":"OBJ-02","deal":"D-33","call_on":"2026-12-14","call":"Negotiation","at":"08:30","text":"The incumbent offered to drop their price 20%.","tag":"auto"},{"id":"EX-18","topic":"OBJ-02","deal":"D-48","call_on":"2026-12-05","call":"Discovery","at":"27:00","text":"Budget is set at last year's spend.","tag":"auto"},{"id":"EX-19","topic":"OBJ-02","deal":"D-19","call_on":"2026-12-11","call":"Demo","at":"41:18","text":"Hard to justify the gap to our CFO without numbers.","tag":"auto"},{"id":"EX-20","topic":"OBJ-03","deal":"D-23","call_on":"2026-12-03","call":"Security","at":"05:22","text":"SSO on the lower plan, or it's a non-starter.","tag":"auto"},{"id":"EX-21","topic":"OBJ-03","deal":"D-23","call_on":"2026-12-03","call":"Security","at":"05:58","text":"Every tool here goes through our identity provider.","tag":"auto"},{"id":"EX-22","topic":"OBJ-03","deal":"D-48","call_on":"2026-12-06","call":"Discovery","at":"12:47","text":"We'd need SSO for the member app staff.","tag":"auto"},{"id":"EX-23","topic":"OBJ-04","deal":"D-19","call_on":"2026-12-01","call":"Discovery","at":"18:20","text":"Eight weeks is longer than our quarter.","tag":"auto"},{"id":"EX-24","topic":"OBJ-04","deal":"D-19","call_on":"2026-12-11","call":"Demo","at":"36:05","text":"Can we start with one clinic first?","tag":"corrected"},{"id":"EX-25","topic":"OBJ-04","deal":"D-42","call_on":"2026-12-09","call":"Discovery","at":"44:10","text":"We need trucks live before spring routes.","tag":"auto"},{"id":"EX-26","topic":"OBJ-04","deal":"D-23","call_on":"2026-12-17","call":"Technical","at":"09:33","text":"Branch rollout can't overlap with year-end.","tag":"auto"},{"id":"EX-27","topic":"OBJ-05","deal":"D-42","call_on":"2026-12-09","call":"Discovery","at":"47:02","text":"Security has a 180-question form and a queue.","tag":"auto"},{"id":"EX-28","topic":"OBJ-05","deal":"D-48","call_on":"2026-12-13","call":"Security","at":"02:40","text":"Our questionnaire takes six weeks on average.","tag":"auto"},{"id":"EX-29","topic":"OBJ-05","deal":"D-48","call_on":"2026-12-13","call":"Security","at":"16:12","text":"Do you have a filled-in standard one?","tag":"auto"},{"id":"EX-30","topic":"OBJ-06","deal":"D-33","call_on":"2026-11-30","call":"Negotiation","at":"20:14","text":"We don't sign three-year terms with new vendors.","tag":"auto"},{"id":"EX-31","topic":"OBJ-07","deal":"D-42","call_on":"2026-12-09","call":"Discovery","at":"33:20","text":"Depots in the north lose signal for days.","tag":"auto"},{"id":"EX-32","topic":"OBJ-07","deal":"D-36","call_on":"2026-12-02","call":"Technical","at":"24:48","text":"Pump stations are offline most of the time.","tag":"auto"},{"id":"EX-33","topic":"OBJ-08","deal":"D-27","call_on":"2026-12-15","call":"Discovery","at":"29:30","text":"How deep does the SAP connector go, claims or GL too?","tag":"auto"},{"id":"EX-34","topic":"OBJ-08","deal":"D-37","call_on":"2026-12-08","call":"Pricing","at":"33:51","text":"Store data has to land in SAP the same night.","tag":"auto"}],"links":{"discussion":"Objection call review","outcome":"Q1 revenue plan"}}/*sample:end*/;
 var LINKS = { thread: null, threadTitle: "", outcome: null, outcomeTitle: "" };
 /* Live once a bound slot answered rows; sticky after that (a failed reload keeps the rows it has). */
 var LIVE = false;
@@ -319,15 +325,19 @@ var readsOf = function (reads) {
   });
   return { retryAfterMs: wait, unavailable: down && LIVE };
 };
+/* The most facts a brief holds, the longest one and the longest instruction. */
+var FACTS_MOST = 12;
+var FACT_MOST = 160;
+var INSTRUCTION_MOST = 1000;
 /* The most each part of a pill.discuss brief holds (the bridge refuses, never cuts): clipped here, empties dropped. */
 var clip = function (v, n) { var t = v === null || v === undefined ? "" : String(v); return t.length > n ? t.slice(0, n - 1) + "\u2026" : t; };
 var briefOf = function (b) {
   var out = { title: clip(b.title, 120) || "Discussion" };
   if (b.subject) out.subject = clip(b.subject, 120);
   if (b.kind) out.kind = clip(b.kind, 40);
-  var facts = (b.facts || []).filter(function (f) { return f && f[0] && f[1] !== null && f[1] !== undefined && String(f[1]).trim() !== ""; }).slice(0, 12).map(function (f) { return [clip(f[0], 160), clip(f[1], 160)]; });
+  var facts = (b.facts || []).filter(function (f) { return f && f[0] && f[1] !== null && f[1] !== undefined && String(f[1]).trim() !== ""; }).slice(0, FACTS_MOST).map(function (f) { return [clip(f[0], FACT_MOST), clip(f[1], FACT_MOST)]; });
   if (facts.length) out.facts = facts;
-  if (b.instruction) out.instruction = clip(b.instruction, 1000);
+  if (b.instruction) out.instruction = clip(b.instruction, INSTRUCTION_MOST);
   if (b.prompt) out.prompt = clip(b.prompt, 200);
   return out;
 };
@@ -530,9 +540,13 @@ var tok = function (t) {
   if (nOpen(t)) return tokenEl(nOpen(t) + " open", "ink");
   return tokenEl(settled(t) ? "Settled" : "Answered");
 };
+var bare = false;
+var chosen = function () { return bare ? null : topic(state.sel); };
 var drawList = function () {
   var rows = shown();
   list.textContent = "";
+  // Nothing listed is nothing selected; the topic comes back with the rows.
+  var none = !rows.length && !narrow(); if (none !== bare) { bare = none; drawInsp(); }
   if (!rows.length) { list.append(el("div", "sv-none", "No topics match")); return; }
   if (!rows.some(function (t) { return t.id === state.sel; }) && !narrow()) { state.sel = rows[0].id; drawInsp(); }
   rows.forEach(function (t) {
@@ -590,24 +604,55 @@ var retag = function (x) {
     });
   }).catch(function () {});
 };
-/* One excerpt a deal, the latest said: a deal that said it ten times speaks once. */
+/*
+ * One excerpt a deal, the latest said: by its call's day, then by its time in the call (an undated one only when the
+ * deal has no other). A deal that said it ten times speaks once. A deal still open or on an older answer comes first,
+ * then the latest said; one of no deal is last.
+ */
 var saidIn = function (t) {
-  var by = {};
-  exOf(t).forEach(function (x) { var y = by[x.deal]; if (!y || String(x.call_on) > String(y.call_on)) by[x.deal] = x; });
-  return Object.keys(by).map(function (k) { return by[k]; });
+  var by = {}, on = function (x) { return String(x.call_on || ""); };
+  // "9:05" is before "10:00", and an hour in ("1:02:10") is after both; a time that is not one is before any.
+  var at = function (x) { var s = String(x.at || "").trim(); return /^\d+(:\d+)*$/.test(s) ? s.split(":").reduce(function (n, p) { return n * 60 + Number(p); }, 0) : -1; };
+  exOf(t).forEach(function (x) { var y = by[x.deal]; if (!y || on(x) > on(y) || (on(x) === on(y) && at(x) > at(y))) by[x.deal] = x; });
+  var waits = {}; respOf(t).forEach(function (r) { if (r.state === "open" || outdated(t, r)) waits[r.deal] = true; });
+  var rank = function (x) { return !x.deal ? 2 : waits[x.deal] ? 0 : 1; };
+  return Object.keys(by).map(function (k) { return by[k]; }).sort(function (a, b) { return rank(a) - rank(b) || (on(a) < on(b) ? 1 : on(a) > on(b) ? -1 : 0); });
+};
+/* Kept words in an instruction, on one line: its line breaks are the View's own. */
+var flat = function (v) { return String(v).replace(/\s+/g, " ").trim(); };
+/* Names in a sentence: the first four, then how many more, so what follows them always fits. */
+var namesOf = function (names) {
+  var said = names.slice(0, 4).map(function (n) { return clip(flat(n), 60); });
+  if (names.length > 4) said.push((names.length - 4) + " more");
+  return said.length > 1 ? said.slice(0, -1).join(", ") + " and " + said[said.length - 1] : said.join("");
+};
+/* Names in a fact: as many whole ones as it holds, then how many more. */
+var listOf = function (names) {
+  for (var n = names.length; n > 0; n--) {
+    var s = names.slice(0, n).join(", ") + (n < names.length ? " +" + (names.length - n) + " more" : "");
+    if (s.length <= FACT_MOST) return s;
+  }
+  return names.join(", ");
 };
 var discuss = function (t) {
   var a = current(t);
   var stale = respOf(t).filter(function (r) { return outdated(t, r); });
-  var facts = [["Topic", t.id + " " + t.title], ["Answer", a ? "Rev " + a.rev + " \u00b7 " + when(a.at) : "None yet"], ["Deals", deals(t).map(dealName).join(", ")], ["Mentions", String(exOf(t).length)], ["Open", respOf(t).filter(function (r) { return r.state === "open"; }).map(function (r) { return dealName(r.deal); }).join(", ") || "None"]];
-  if (stale.length) facts.push(["On an older answer", stale.map(function (r) { return dealName(r.deal) + " (rev " + r.rev + ")"; }).join(", ")]);
+  var facts = [["Topic", t.id + " " + t.title], ["Answer", a ? "Rev " + a.rev + " \u00b7 " + when(a.at) : "None yet"], ["Deals", listOf(deals(t).map(dealName))], ["Mentions", String(exOf(t).length)], ["Open", listOf(respOf(t).filter(function (r) { return r.state === "open"; }).map(function (r) { return dealName(r.deal); })) || "None"]];
+  if (stale.length) facts.push(["On an older answer", listOf(stale.map(function (r) { return dealName(r.deal) + " (rev " + r.rev + ")"; }))]);
   var instruction = stale.length
-    ? "The standard answer to " + t.id + " changed in rev " + a.rev + ". For " + stale.map(function (r) { return dealName(r.deal); }).join(" and ") + ", say what the new answer changes for them and draft an internal follow-up for each owner. Send nothing to customers."
+    ? "The standard answer to " + t.id + " changed in rev " + a.rev + ". For " + namesOf(stale.map(function (r) { return dealName(r.deal); })) + ", say what the new answer changes for them and draft an internal follow-up for each owner. Send nothing to customers."
     : a ? "Check whether the standard answer to " + t.id + " still covers what customers said in these excerpts, and what evidence each open deal still needs."
       : "Draft a first standard answer to " + t.id + " from these excerpts, with the evidence it needs. Promise nothing unverified.";
-  // The answer and what each deal said go in as facts the member reads: nothing travels unseen.
-  if (a) facts.push(["Standard answer", a.text]);
-  saidIn(t).forEach(function (x) { facts.push([dealName(x.deal) || x.call, "\u201c" + clip(x.text, 120) + "\u201d \u00b7 " + [when(x.call_on), x.at].filter(Boolean).join(" ")]); });
+  // The answer and what each deal said go in where the member reads them: nothing travels unseen. An answer too long
+  // for a fact goes under the instruction (one too long for that says it is cut), and deals past the last fact are counted.
+  if (a && a.text.length <= FACT_MOST) facts.push(["Standard answer", a.text]);
+  else if (a) {
+    var lead = "\n\nStandard answer, rev " + a.rev, whole = lead + ":\n" + flat(a.text);
+    instruction += instruction.length + whole.length <= INSTRUCTION_MOST ? whole : lead + ", cut to fit:\n" + flat(a.text);
+  }
+  var said = saidIn(t), room = FACTS_MOST - facts.length, kept = said.length > room ? said.slice(0, room - 1) : said;
+  kept.forEach(function (x) { facts.push([dealName(x.deal) || x.call, [when(x.call_on), x.at].filter(Boolean).join(" \u00b7 ") + " \u201c" + clip(x.text, 120) + "\u201d"]); });
+  if (kept.length < said.length) facts.push(["Not listed", "+" + word(said.slice(kept.length).filter(function (x) { return x.deal; }).length, "more deal", "more deals")]);
   discussBrief({ title: t.id + " " + t.title, subject: t.id + " \u00b7 " + t.title, kind: "Objection", facts: facts, instruction: instruction, prompt: "Anything to add about " + t.id + "?" });
 };
 var moreMenu = function (t) {
@@ -625,8 +670,8 @@ var exportEx = function (rows, name) {
 var insp = document.getElementById("sv-insp");
 var drawInsp = function () {
   insp.textContent = "";
-  var t = topic(state.sel);
-  if (!t) { insp.append(el("p", "sv-none", "Pick a topic")); return; }
+  var t = chosen();
+  if (!t) { insp.append(el("p", "sv-none", "No topic selected")); return; }
   var a = current(t);
   var more = { run: function () { moreMenu(t); }, label: "More for " + t.id };
   var acts = [button("Discuss", "pri", function () { discuss(t); }, "message")];
@@ -709,7 +754,8 @@ var drawInsp = function () {
 var page = document.getElementById("sv");
 var split = pill.ui.splitPane(document.getElementById("sv-split"), { label: "Objection topics", detail: innerWidth < 1200 ? 380 : 460, min: 320, max: 560, fill: true, stack: 860, backButton: false, show: "list" });
 var narrow = function () { return document.getElementById("sv-split").hasAttribute("data-stack"); };
-var markNarrow = function () { if (narrow()) page.setAttribute("data-narrow", ""); else page.removeAttribute("data-narrow"); };
+var wasNarrow = null;
+var markNarrow = function () { var n = narrow(); if (n) page.setAttribute("data-narrow", ""); else page.removeAttribute("data-narrow"); if (wasNarrow !== null && wasNarrow !== n) drawList(); wasNarrow = n; };
 var back = function () { page.removeAttribute("data-detail"); split.show("list"); var s = list.querySelector('.sv-row[data-id="' + esc(state.sel) + '"]'); if (s) s.focus(); };
 var select = function (id, openIt) {
   if (!topic(id)) return;
@@ -728,12 +774,17 @@ var fbar = pill.ui.filterBar(document.getElementById("sv-filter"), {
 var setTab = function (k) { state.tab = k; fbar.update({ active: k }); drawKpis(); drawList(); };
 document.getElementById("sv-csv").addEventListener("click", function () { exportEx(EX, "objections.csv"); });
 var redraw = function () { fbar.update({ tabs: tabsOf() }); drawKpis(); drawAttn(); drawList(); drawInsp(); split.update({}); markNarrow(); };
+/* What a key acts on is on screen: over a narrow list, only a topic that list shows. */
+var keyed = function () {
+  var hid = narrow() && !page.hasAttribute("data-detail") && !items().some(function (x) { return x.getAttribute("data-id") === state.sel; });
+  return hid ? null : chosen();
+};
 document.addEventListener("keydown", function (e) {
   var tg = e.target; if (tg && tg.closest && tg.closest("input, textarea, select")) return;
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key === "j") { e.preventDefault(); stepSel(1); }
   else if (e.key === "k") { e.preventDefault(); stepSel(-1); }
-  else if (e.key === "d") { var t = topic(state.sel); if (t) { e.preventDefault(); discuss(t); } }
+  else if (e.key === "d") { var t = keyed(); if (t) { e.preventDefault(); discuss(t); } }
 });
 addEventListener("resize", markNarrow);
 markNarrow();

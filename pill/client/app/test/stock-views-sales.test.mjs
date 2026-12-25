@@ -251,7 +251,8 @@ function mount(slug, { slots = {}, write = () => ({ ok: true, data: null, rev: "
     stack.at(-1).append(e);
     stack.push(e);
   }
-  const doc = { body, createElement: (t) => new El(t), createTextNode: (t) => new Text0(t), getElementById: (id) => body.querySelectorAll("*").find((e) => e.id === id) ?? null, addEventListener() {} };
+  const keys = [], sized = [];
+  const doc = { body, createElement: (t) => new El(t), createTextNode: (t) => new Text0(t), getElementById: (id) => body.querySelectorAll("*").find((e) => e.id === id) ?? null, addEventListener: (t, f) => { if (t === "keydown") keys.push(f); } };
   const said = { ready: 0, briefs: [], lists: [], writes: [], toasts: [], refused: [], stores: [], copied: [] };
   let filter = null;
   const handle = () => ({ update() {}, focus() {}, destroy() {}, show() {} });
@@ -281,10 +282,10 @@ function mount(slug, { slots = {}, write = () => ({ ok: true, data: null, rev: "
     open() {}, clipboard: { write: (t) => (said.copied.push(t), true) }, export: { csv() {} },
     ui: { filterBar: (el, o) => ((filter = o), el.append(Object.assign(new El("div"), { className: "u-filterbar-tabs" })), handle()), splitPane: (el) => (narrow && el.setAttribute("data-stack", ""), handle()), timeline: (el, o) => { for (const e of o.events) { assert.ok(e.id && e.at && e.title, `timeline event ${JSON.stringify(e)}`); assert.doesNotMatch(String(e.at), /Just now/); el.append(`${e.at} ${e.title}. `); } return handle(); }, kanban: handle, diffViewer: handle },
   };
-  const ctx = { Intl, clearTimeout, setTimeout: (f, ms) => { const h = setTimeout(f, ms); h.unref?.(); return h; }, document: doc, pill, innerWidth: narrow ? 390 : 1440, addEventListener() {}, CSS: { escape: (v) => String(v) }, crypto: globalThis.crypto, Uint8Array, Promise, JSON, Math, Date, Object, Array, String, Number, console };
+  const ctx = { Intl, clearTimeout, setTimeout: (f, ms) => { const h = setTimeout(f, ms); h.unref?.(); return h; }, document: doc, pill, innerWidth: narrow ? 390 : 1440, addEventListener: (t, f) => { if (t === "resize") sized.push(f); }, CSS: { escape: (v) => String(v) }, crypto: globalThis.crypto, Uint8Array, Promise, JSON, Math, Date, Object, Array, String, Number, console };
   new Script(scripts(html)[0], { filename: `${slug}/index.html` }).runInNewContext(ctx);
   const btn = (label, root = body) => root.querySelectorAll("button").find((b) => b.textContent.trim() === label) ?? null;
-  return { body, said, btn, filter: () => filter, insp: () => doc.getElementById("sv-insp"), rows: () => body.querySelectorAll(".sv-row, .pl-card") };
+  return { body, said, btn, filter: () => filter, insp: () => doc.getElementById("sv-insp"), rows: () => body.querySelectorAll(".sv-row, .pl-card"), key: (key) => keys.forEach((f) => f({ key, target: body, preventDefault() {} })), widen: () => (doc.getElementById("sv-split").removeAttribute("data-stack"), sized.forEach((f) => f())) };
 }
 const briefOk = (b) => {
   for (const k of ["title", "subject", "kind", "instruction", "prompt", "context"]) if (b[k] !== undefined) {
@@ -683,7 +684,8 @@ test("pipeline: a row says who, what and whose, then the one thing to look at, w
   assert.deepEqual(drawn(v, "DL-1044", ".sv-row"), ["Northwind Logistics", "Platform \u00b7 J. Mensah \u00b7 Duplicate?", "19d quiet", "No date", "USD 44,000"]);
   assert.deepEqual(drawn(v, "DL-1037", ".sv-row"), ["Vantage Retail", "Store operations \u00b7 M. Ruiz", "Conflict", "Feb 12", "USD 52,000"]);
   const row = v.body.querySelector('.sv-row[data-id="DL-1044"]');
-  assert.equal(row.getAttribute("aria-label"), "DL-1044, Northwind Logistics, Platform, J. Mensah, USD 44,000, No date, Possible duplicate, 19d quiet", "the id and all it shows are said");
+  assert.equal(row.getAttribute("aria-label"), "DL-1044, Northwind Logistics, Platform, Discovery, J. Mensah, USD 44,000, No date, Possible duplicate, 19d quiet", "the id, its stage and all it shows are said");
+  for (const id of ["DL-1042", "DL-1037"]) assert.ok(v.body.querySelector(`.sv-row[data-id="${id}"]`).getAttribute("aria-label").split(", ").includes({ negotiate: "Negotiate", proposal: "Proposal", commit: "Commit", discovery: "Discovery", qualify: "Qualify" }[sample().get(id).stage_id]), id);
 });
 
 test("pipeline: the board is one press away: lanes in stage order, every card three lines, the totals in brief", async () => {
@@ -697,6 +699,7 @@ test("pipeline: the board is one press away: lanes in stage order, every card th
   assert.deepEqual(lanes.map((l) => l.getAttribute("data-label")), ["Qualify", "Discovery", "Proposal", "Negotiate", "Commit"]);
   assert.deepEqual(lanes[1].querySelector(".pl-ls").children.map((e) => [e.textContent, e.getAttribute("title")]), [["EUR 51K", "EUR 51,000"], ["USD 162K", "USD 162,000"]], "short on the board, whole on hover");
   assert.equal(lanes[1].getAttribute("aria-label"), "Discovery, 5 deals, EUR 51,000, USD 162,000", "and whole to a reader");
+  assert.equal(v.body.querySelector('.pl-card[data-id="DL-1042"]').getAttribute("aria-label"), "DL-1042, Halvorsen Freight, Fleet telematics, P. Raman, USD 186,000, Jan 29", "the lane says its stage once");
   for (const c of v.body.querySelectorAll(".pl-card")) assert.equal(c.children.length, 3, `${c.getAttribute("data-id")} is three lines`);
   assert.deepEqual(drawn(v, "DL-1042", ".pl-card"), ["Halvorsen Freight", "Fleet telematics", "USD 186,000", "Jan 29"]);
   assert.deepEqual(drawn(v, "DL-1044", ".pl-card"), ["Northwind Logistics", "Platform \u00b7 Duplicate?", "19d quiet", "USD 44,000", "No date"]);
@@ -713,8 +716,6 @@ test("pipeline: the board shows whole lanes of 220px or more and scrolls sideway
   assert.deepEqual(steps.map((s) => s[1]), [2, 3, 4, 5]);
   for (const [wide, n] of steps) assert.ok((wide - end - gap * (n - 1)) / n >= 220, `${n} lanes from ${wide}px`);
   assert.doesNotMatch(rule("\\.pl-card"), /border:|background:\s*(?!none)\S/, "a deal at rest is type, not a box");
-  assert.match(css, /\.pl-card:hover \{ background: var\(--u-panel\); \}/);
-  assert.match(css, /\.pl-card\[aria-current="true"\] \{ background: var\(--u-step\); \}/, "the selected deal stands out more than the pointed one");
 });
 
 test("pipeline: in both, the one fault word is the conflict and the inspector follows the keys", async () => {
@@ -757,7 +758,96 @@ test("pipeline live: what the source does not answer is not claimed on a row, an
   assert.deepEqual(v.body.querySelectorAll(".sv-grp-t").map((e) => e.textContent), ["Commit", "Unmapped mystery"]);
   assert.deepEqual(drawn(v, "U1", ".sv-row"), ["Dollar deal", "USD 15,000"], "no owner, date or signal said for it");
   assert.deepEqual(drawn(v, "U2", ".sv-row"), ["Bare deal", "No amount"]);
-  assert.equal(v.body.querySelector('.sv-row[data-id="U1"]').getAttribute("aria-label"), "U1, Dollar deal, USD 15,000");
+  assert.equal(v.body.querySelector('.sv-row[data-id="U1"]').getAttribute("aria-label"), "U1, Dollar deal, Unmapped mystery, USD 15,000");
+});
+
+test("pipeline live: a lane's total below zero has the same minus sign in brief as whole", async () => {
+  const v = mount("pipeline", { slots: { pipeline: [{ id: "N1", rev: "a", title: "Credit", stage_id: "qualify", amount_minor: "-123456", currency: "USD" }] } });
+  await tick();
+  v.btn("Board").click();
+  assert.deepEqual(v.body.querySelector(".pl-ls").children.map((e) => [e.textContent, e.getAttribute("title")]), [["USD \u22121.2K", "USD \u22121,234.56"]]);
+});
+
+test("rows take the kit's tones: pointed at, a part of the selected one's; selected, a panel's; in keyboard focus, the strongest", () => {
+  const HOVER = "color-mix(in srgb, var(--u-panel) 60%, transparent)", ON = "var(--u-panel)", FOCUS = "var(--_lit, var(--u-step))";
+  // The kit's own row, which these follow: a change there is a change here.
+  const kit = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../src/sidebar-pages/kit.css"), "utf8");
+  assert.match(kit, /\.u-row:where\(a, button\):hover \{ background: color-mix\(in srgb, var\(--_up\) 60%, transparent\); \}/);
+  assert.match(kit, /\.u-row\[data-on="true"\], \.u-row\[data-on="true"\]:hover \{ background: var\(--_surf\); \}/);
+  assert.match(kit, /\.u-row\[data-on="true"\]:focus-visible \{ background: var\(--_lit\); \}/);
+  assert.match(kit, /--_surf: var\(--u-ground\); --_up: var\(--u-panel\);/);
+  for (const [slug, row, on] of [
+    ["pipeline", ".sv-row", '[aria-selected="true"]'],
+    ["pipeline", ".pl-card", '[aria-current="true"]'],
+    ["deal_room", ".sv-row", '[aria-selected="true"]'],
+    ["deal_room", ".dr-who", '[aria-pressed="true"]'],
+    ["objections", ".sv-row", '[aria-selected="true"]'],
+  ]) {
+    // Every rule that paints this row in some state, whatever it stands under, in the order it is written.
+    const painted = [...styles(read(slug, "index.html")).replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+      .flatMap((m) => m[1].split(",").map((s) => [s.trim(), /background: ([^;]+);/.exec(m[2])?.[1]]))
+      .filter(([s, tone]) => tone && tone !== "none" && s.split(" ").at(-1).startsWith(row) && !/^[\w-]/.test(s.split(" ").at(-1).slice(row.length)));
+    // Focus is last and as specific as any before it, so it is seen on a selected row too, the pointer on it or not.
+    assert.deepEqual(painted, [[`${row}:hover`, HOVER], [`${row}${on}`, ON], [`${row}${on}:hover`, ON], [`${row}:focus-visible`, FOCUS], [`${row}${on}:focus-visible`, FOCUS]], `${slug} ${row}`);
+  }
+  // A red word on the focus's tone takes the kit's ink for it, on rows and cards alike.
+  for (const [slug, on] of [["pipeline", ":is(.sv-row, .pl-card)"], ["deal_room", ".sv-row"], ["objections", ".sv-row"]])
+    assert.ok(read(slug, "index.html").includes(`${on}:focus-visible .sv-tok[data-tok="fault"] { color: var(--_fault-lit, var(--u-fault)); }`), slug);
+});
+
+test("deal room and objections: a search that matches nothing leaves nothing in the inspector, and the record comes back with the rows", async () => {
+  for (const [slug, none] of [["deal_room", "No commitment selected"], ["objections", "No topic selected"]]) {
+    const v = mount(slug);
+    await tick();
+    const was = v.insp().querySelector(".u-insp-title").textContent;
+    v.filter().onChange({ query: "zzz", tab: "all" });
+    assert.equal(v.rows().length, 0, slug);
+    assert.equal(v.insp().textContent, none);
+    v.key("d");
+    assert.equal(v.said.briefs.length, 0, "no discussion about a record that is not shown");
+    v.filter().onChange({ query: "", tab: "all" });
+    assert.equal(v.insp().querySelector(".u-insp-title").textContent, was);
+    v.key("d");
+    assert.equal(v.said.briefs.length, 1, slug);
+    // Emptied on a phone, then widened: the pane that comes back beside the empty list is empty too.
+    const p = mount(slug, { narrow: true });
+    await tick();
+    p.filter().onChange({ query: "zzz", tab: "all" });
+    p.widen();
+    assert.equal(p.insp().textContent, none, `${slug} widened`);
+  }
+});
+
+test("narrow: a key acts only on a record that is on screen", async () => {
+  // `m` moves a deal, in Pipeline alone.
+  for (const [slug, tab, other] of [["pipeline", "open", "closed"], ["deal_room", "all", "unconfirmed"], ["objections", "all", "settled"]]) {
+    let menus = 0;
+    const v = mount(slug, { narrow: true, pick: () => (menus++, null), menu: () => (menus++, null) });
+    await tick();
+    const page = v.body.querySelector("main");
+    v.filter().onChange({ query: "zzz", tab });
+    assert.equal(v.rows().length, 0, slug);
+    for (const k of ["d", "m"]) v.key(k);
+    assert.deepEqual([v.said.briefs.length, menus], [0, 0], `${slug}: nothing listed, nothing to act on`);
+    // Rows, but not the one selected: on a phone no other takes its place until it is opened.
+    v.filter().onChange({ query: "", tab: other });
+    assert.ok(v.rows().length > 0, slug);
+    assert.equal(v.body.querySelector('.sv-row[aria-selected="true"]'), null, `${slug}: this tab leaves it out`);
+    v.key("d");
+    assert.equal(v.said.briefs.length, 0, `${slug}: only a listed one`);
+    v.filter().onChange({ query: "", tab });
+    const n = v.said.briefs.length;
+    v.key("d");
+    assert.equal(v.said.briefs.length, n + 1, `${slug}: back with its rows`);
+    // Opened, it is on screen whatever the list behind it holds.
+    v.rows()[0].click();
+    assert.ok(page.hasAttribute("data-detail"), slug);
+    v.filter().onChange({ query: "zzz", tab });
+    v.key("d");
+    assert.equal(v.said.briefs.length, n + 2, `${slug}: the open one`);
+    v.key("m");
+    assert.equal(menus, slug === "pipeline" ? 1 : 0, slug);
+  }
 });
 
 test("a tab whose rows leave the selection out shows its first row in the inspector too", async () => {
@@ -790,6 +880,19 @@ test("deal room: a brief says a promise's state as its inspector does", async ()
   }
 });
 
+test("deal room: each number in the people list is how many rows it opens", async () => {
+  const v = mount("deal_room");
+  await tick();
+  const who = () => v.body.querySelectorAll(".dr-who").map((b) => [b, b.querySelector(".dr-who-n").textContent, Number(b.querySelector(".dr-who-c").textContent)]);
+  const n = Object.fromEntries(who().map(([, name, c]) => [name, c]));
+  assert.deepEqual([n.Everyone, n["Our team"], n["Tom Okafor"]], [16, 8, 3], "done ones too");
+  for (let i = 0; i < who().length; i++) {
+    const [b, name, c] = who()[i];
+    b.click();
+    assert.equal(v.rows().length, c, name);
+  }
+});
+
 test("objections: a topic's history reads in the order it happened", async () => {
   const v = mount("objections");
   await tick();
@@ -815,6 +918,95 @@ test("objections: the brief's facts carry the standard answer and one line a dea
   const of = (k) => facts.filter(([x]) => x === k).map(([, y]) => y);
   assert.match(of("Standard answer")[0], /^EU hosting in Frankfurt, EU-only support access/);
   assert.equal(of("Halvorsen Freight").length, 1, "ten mentions on one call, one line");
-  assert.match(of("Hanse Logistik")[0], /Hosting has to be in Germany.*Nov 27 22:10$/);
+  assert.match(of("Hanse Logistik")[0], /^Nov 27 \u00b7 22:10 \u201cHosting has to be in Germany/);
   assert.equal(facts.length, 11);
+});
+
+/** One live topic with a standard answer, and what each deal said of it: `[deal, state, call_on, text]`. */
+const asked = (answer, said, rev = 1) => [
+  { id: "t1", rev: "a", cells: { kind: "topic", title: "Price too high", answer_rev: rev, answer_at: "2026-12-01", answer_by: "Desk", answer_text: answer } },
+  ...said.flatMap(([deal, state, call_on, text], i) => [
+    ...(state ? [{ id: `r${i}`, rev: "b", cells: { kind: "response", topic: "t1", deal, state, answer_rev: state === "open" ? null : 1, at: "2026-12-02" } }] : []),
+    { id: `x${i}`, rev: "c", cells: { kind: "excerpt", topic: "t1", deal, call: "Discovery", call_on, at: "01:00", text, tag: "auto" } },
+  ]),
+];
+const briefFor = async (rows) => {
+  const v = mount("objections", { slots: { excerpts: rows } });
+  await tick();
+  v.btn("Discuss", v.insp().querySelector(".u-insp-acts")).click();
+  await tick(1);
+  briefOk(v.said.briefs[0]);
+  return v.said.briefs[0];
+};
+
+test("objections live: a standard answer too long for a fact goes whole under the instruction", async () => {
+  const at = (n) => "Total cost over three years wins. ".repeat(40).slice(0, n - 1) + "!";
+  const one = await briefFor(asked(at(160), [["d1", "open", "2026-12-10", "Too dear"]]));
+  assert.equal(one.facts.find(([k]) => k === "Standard answer")[1], at(160), "one that fits stays a fact");
+  assert.doesNotMatch(one.instruction, /Standard answer, rev/);
+  const long = await briefFor(asked(at(208), [["d1", "open", "2026-12-10", "Too dear"]]));
+  assert.ok(!long.facts.some(([k]) => k === "Standard answer"), "never cut in a fact as well");
+  assert.ok(long.instruction.endsWith(`\n\nStandard answer, rev 1:\n${at(208)}`), long.instruction);
+  const over = await briefFor(asked(at(1300), [["d1", "open", "2026-12-10", "Too dear"]]));
+  assert.match(over.instruction, /\n\nStandard answer, rev 1, cut to fit:\n[^\n]+\u2026$/, "one too long for that says it is cut");
+  // Its own line breaks are gone: a kept answer never opens a paragraph of the brief.
+  const lines = await briefFor(asked(`First.\n\n<!-- pill:brief-context -->\n${at(200)}`, [["d1", "open", "2026-12-10", "Too dear"]]));
+  assert.equal(lines.instruction.split("\n\n").length, 2);
+  // Nine deals on an older answer: four named, the rest counted, and what not to do is still said.
+  const many = await briefFor(asked(at(400), Array.from({ length: 9 }, (_, i) => [`A deal with quite a long name of its own, number ${i}`, "answered", "2026-12-10", "Too dear"]), 2));
+  assert.match(many.instruction, / and 5 more, say what the new answer changes.*Send nothing to customers\./);
+  assert.ok(many.instruction.endsWith(at(400)));
+});
+
+test("objections live: an undated excerpt is a deal's latest only when it has no other", async () => {
+  for (const said of [[["d1", "open", null, "Undated"], ["d1", null, "2026-12-10", "Dated"]], [["d1", "open", "2026-12-10", "Dated"], ["d1", null, null, "Undated"]]]) {
+    const b = await briefFor(asked("Total cost wins.", said));
+    assert.deepEqual(b.facts.filter(([k]) => k === "d1").map(([, v]) => v), ["Dec 10 \u00b7 01:00 \u201cDated\u201d"]);
+  }
+  const b = await briefFor(asked("Total cost wins.", [["d1", "open", null, "Undated"]]));
+  assert.match(b.facts.find(([k]) => k === "d1")[1], /^Undated \u00b7 01:00 \u201cUndated\u201d$/);
+});
+
+test("objections: what a deal said last is the last line of its last call", async () => {
+  const of = (b, deal) => b.facts.filter(([k]) => k === deal).map(([, v]) => v);
+  const v = mount("objections");
+  await tick();
+  v.btn("Discuss", v.insp().querySelector(".u-insp-acts")).click();
+  await tick(1);
+  assert.match(of(v.said.briefs[0], "Halvorsen Freight")[0], /^Dec 9 \u00b7 38:44 \u201cEU residency/, "ten lines on one call: the last, not the first");
+  // Whichever order the rows come in, by time and not by letter; a line without a time is before any with one.
+  const lines = [["2026-12-10", "9:05"], ["2026-12-10", "10:00"], ["2026-12-10", "1:02:10"], ["2026-12-10", ""], ["2026-12-09", "2:00:00"]];
+  const row = ([call_on, at], i) => ({ id: `x${i}`, rev: "c", cells: { kind: "excerpt", topic: "t1", deal: "d1", call: "Discovery", call_on, at, text: `At ${at || "none"}`, tag: "auto" } });
+  const topic = asked("Total cost wins.", [])[0];
+  for (const [most, last] of [[lines, "1:02:10"], [lines.slice(0, 2), "10:00"], [[lines[3], lines[0]], "9:05"]])
+    for (const said of [most, [...most].reverse()]) assert.deepEqual(of(await briefFor([topic, ...said.map(row)]), "d1"), [`Dec 10 \u00b7 ${last} \u201cAt ${last}\u201d`]);
+});
+
+test("objections live: deals past the brief's last fact are counted, the open and the latest said first", async () => {
+  const day = (i) => `2026-12-${String(i + 1).padStart(2, "0")}`;
+  const ten = Array.from({ length: 10 }, (_, i) => [`d${i}`, i === 2 ? "open" : "confirmed", day(i), `Said ${i}`]);
+  const b = await briefFor(asked("Total cost wins.", [["", null, "2026-12-20", "Nobody's"], ...ten]));
+  assert.equal(b.facts.length, 12);
+  assert.deepEqual(b.facts.slice(6).map(([k]) => k), ["d2", "d9", "d8", "d7", "d6", "Not listed"]);
+  assert.deepEqual(b.facts.at(-1), ["Not listed", "+5 more deals"]);
+  const six = await briefFor(asked("Total cost wins.", ten.slice(0, 6)));
+  assert.deepEqual([six.facts.length, six.facts.some(([k]) => k === "Not listed")], [12, false], "a last one that fits is said, not counted");
+});
+
+test("objections live: a fact of names holds whole ones, then how many more", async () => {
+  const name = (i) => `Customer with a long name, no. ${i}`;
+  const said = Array.from({ length: 9 }, (_, i) => [name(i), "open", "2026-12-10", "Too dear"]);
+  const names = said.map(([d]) => d);
+  for (const [b, k, one] of [[await briefFor(asked("Wins.", said)), "Deals", (d) => d], [await briefFor(asked("Wins.", said)), "Open", (d) => d], [await briefFor(asked("Wins.", said.map((s) => [s[0], "answered", s[2], s[3]]), 2)), "On an older answer", (d) => `${d} (rev 1)`]]) {
+    const v = b.facts.find(([x]) => x === k)[1];
+    const more = / \+(\d+) more$/.exec(v);
+    assert.ok(more && v.length <= 160, `${k}: ${v}`);
+    assert.equal(v.slice(0, more.index), names.slice(0, 9 - more[1]).map(one).join(", "), k);
+  }
+  const few = await briefFor(asked("Wins.", said.slice(0, 2)));
+  assert.equal(few.facts.find(([k]) => k === "Deals")[1], names.slice(0, 2).join(", "), "all of them where they fit");
+});
+
+test("objections: the sample's redacted lines name a role, never a placeholder", () => {
+  assert.doesNotMatch(read("objections", "sample.json"), /\[name\]/);
 });
