@@ -1,11 +1,15 @@
 // Wave N10, the actionable ⌘K palette, pressed for real in Chrome and pictured for the UI gate's visual pass: Desktop
 // (1440x900, a mouse), Tablet (834x1194, a finger) and Phone (390x844, a finger), Dark and Light, each with
 //   - the empty open on a thread: Recent (the places opened before, never the thread shown) and Actions (the thread's own
-//     first, a real shortcut's key caps on the desktop alone),
+//     first, at most eight, the theme toggle among them; a real shortcut's key caps on the desktop alone), the window a
+//     flat panel with no 1px ring or line,
 //   - words typed: "theme" lists the three theme commands, the one chosen marked Current; "sett" lists Open Settings
-//     alone and Enter is on it; "settle" (a whole keyword) finds Settle idle threads, while "threads", "archive" and
-//     "clean" never list it,
-//   - "Move thread to…" inside the palette: its chip, Home and the projects, the thread's own place "Here now".
+//     alone and Enter is on it, Go to never lists the place shown's Settings again under it, only Home's, led by a
+//     house on the Actions' edge; "settle" (a whole keyword) finds Settle idle threads, its token naming the place it
+//     settles (`2 in <project>`), while "threads", "archive" and "clean" never list it,
+//   - "Move thread to…" inside the palette: its chip, Home and the projects, the thread's own place "Here now",
+//   - the window's field icon on the rows' icon column (Desktop, Tablet); the project list open, whole on the screen;
+//     a long project name (Desktop, Phone) never cuts Settle idle threads' own name, only the token's.
 // Each view also checks the keys: Escape (or the phone's Back) leaves Move thread to… for the palette, the next closes it,
 // and ArrowDown / ArrowUp in Move thread to… walk the places that can be picked, never landing on "Here now". The theme
 // commands draw the theme glyph (`i-theme`). A fourth view, the desktop as an installed app (`display-mode:
@@ -71,6 +75,10 @@ const READ = `(() => {
     name: g.querySelector('.rgl')?.textContent.trim() ?? '',
     rows: [...g.querySelectorAll('.rr')].map((row) => ({
       name: row.querySelector('.rn')?.childNodes[0]?.textContent.trim() ?? row.textContent.trim(),
+      second: row.querySelector('.rw')?.textContent.replace(/^,\s*/, '').trim() ?? '',
+      x: Math.round(row.querySelector('.rn')?.getBoundingClientRect().left ?? -1),
+      // the mark's column: an Action's icon, a hit's project mark or house (an empty mark draws nothing, so none)
+      ix: (() => { const i = row.querySelector(':scope > .pai, :scope > .pi'); const b = i?.getBoundingClientRect(); return b && b.width > 0 ? Math.round(b.left) : null; })(),
       token: row.querySelector('.pat, .ra')?.textContent.trim() ?? '',
       h: Math.round(row.getBoundingClientRect().height),
       kbd: [...row.querySelectorAll('.u-kbd')].some((k) => getComputedStyle(k).display !== 'none' && k.getBoundingClientRect().width > 0),
@@ -84,8 +92,18 @@ const READ = `(() => {
     box: [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)],
     inside: r.left >= -1 && r.right <= innerWidth + 1 && r.top >= -1 && r.bottom <= innerHeight + 1,
     chip: document.querySelector('.srw .psub')?.textContent.trim() ?? null,
+    phone: box.classList.contains('srp'),
     placeholder: ${FIELD}?.placeholder ?? null,
     filters: !!document.querySelector('.srw .sfr'),
+    // Anti-boxy: the window, its field and its filter row draw no 1px ring or line (a phone's screen has none to draw).
+    lines: [['window', box], ['field', box.querySelector('.pcm .pf')], ['filters', box.querySelector('.sfr')]].flatMap(([name, e]) => {
+      if (!e) return [];
+      const s = getComputedStyle(e);
+      return ['Top', 'Right', 'Bottom', 'Left'].filter((side) => parseFloat(s['border' + side + 'Width']) > 0 && s['border' + side + 'Style'] !== 'none' && !/rgba\(0, 0, 0, 0\)|transparent/.test(s['border' + side + 'Color'])).map((side) => name + ' ' + side.toLowerCase());
+    }),
+    radius: getComputedStyle(box).borderTopLeftRadius,
+    // the field's search icon (the desktop's and the tablet's window; the phone's header leads with Back)
+    fieldIcon: (() => { const i = box.querySelector('.pcm .pf > .ic'); const b = i?.getBoundingClientRect(); return b && b.width > 0 ? Math.round(b.left) : null; })(),
     groups,
     words: box.innerText,
   };
@@ -181,6 +199,11 @@ for (const [view, width, height, finger] of VIEWS) {
         check(names(recent)[0] === "Inbox" || names(recent).includes(titleOf(visited[0])), `${where}: Recent holds the places opened (${J(names(recent))})`);
         check(J(names(actions).slice(0, 3)) === J(["Pin current thread", "Move thread to…", "Open Deliverable panel"]), `${where}: the thread's own Actions first (${J(names(actions))})`);
         check(names(actions).includes(dark === "dark" ? "Switch to Light theme" : "Switch to Dark theme"), `${where}: the one theme toggle, to the other theme`);
+        check((actions?.rows.length ?? 0) <= 8, `${where}: at most eight Actions on an empty open (${J(names(actions))})`);
+        check(m.lines.length === 0, `${where}: the window draws a 1px line (${J(m.lines)})`);
+        if (!m.phone) check(m.radius === "16px", `${where}: the window's corners ${m.radius}, not 16px`);
+        const settleRow = actions?.rows.find((r) => r.name === "Settle idle threads");
+        if (settleRow) check(new RegExp(`^\\d+ in ${projectName(project).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`).test(settleRow.token), `${where}: Settle idle threads names the place it settles (${J(settleRow.token)})`);
         check(!names(actions).some((n) => /^Switch theme to/.test(n)), `${where}: the three theme commands wait for words`);
         const keyed = actions?.rows.filter((r) => r.kbd).map((r) => r.name) ?? [];
         if (standalone) {
@@ -198,6 +221,11 @@ for (const [view, width, height, finger] of VIEWS) {
         check(m.inside, `${where}: the palette runs off the screen ${J(m.box)}`);
         check(!/\u00b7/.test(m.words), `${where}: a mid-dot in the palette`);
         check(!m.chip && m.filters, `${where}: no chip and the filters shown at the root`);
+        // The window's field: its icon on the rows' own icon column, flush with every mark below it.
+        if (!m.phone) {
+          const marks = m.groups.flatMap((g) => g.rows.filter((r) => r.ix !== null).map((r) => [r.name, r.ix]));
+          check(m.fieldIcon !== null && marks.length > 0 && marks.every(([, x]) => Math.abs(x - m.fieldIcon) <= 1), `${where}: the field's icon at ${m.fieldIcon}, off the rows' icons (${J(marks)})`);
+        }
       } catch (e) {
         missed.push(`${where} empty: ${String(e.message ?? e).slice(0, 300)}`);
       }
@@ -226,6 +254,28 @@ for (const [view, width, height, finger] of VIEWS) {
           missed.push(`${where} home: ${String(e.message ?? e).slice(0, 300)}`);
         }
         continue;
+      }
+
+      // ---- 1c. the project list open: it floats on the window (the floating tone), whole on the screen
+      try {
+        await app.run(`(document.querySelector('.srw .spj-b').click(), true)`);
+        await app.until(`!!document.querySelector('.srw .spj-l')`, 5_000);
+        await wait(300);
+        const file = join(out, `${tag("pick-open")}.png`);
+        await app.shot(file);
+        taken.push(file);
+        const list = await app.run(`(() => { const l = document.querySelector('.srw .spj-l'); const r = l.getBoundingClientRect(); const pb = document.querySelector('.srw .spj-b'); const b = pb.getBoundingClientRect(); const ps = getComputedStyle(pb); const face = b.bottom - (ps.backgroundClip !== 'border-box' ? parseFloat(ps.borderBottomWidth) : 0); return { box: [r.left, r.top, r.width, r.height].map(Math.round), inside: r.left >= -1 && r.right <= innerWidth + 1 && r.bottom <= innerHeight + 1, below: Math.round(r.top - face), options: l.querySelectorAll('.spj-o').length, shadow: getComputedStyle(l).boxShadow, border: getComputedStyle(l).borderTopWidth }; })()`);
+        notes.push({ shot: tag("pick-open"), list });
+        check(list.inside && list.options >= 2, `${where}: the project list whole on the screen with its places (${J(list)})`);
+        // Under the pick's face (a finger's 44px press paints a 28px face; the list opens under the face, not the press).
+        check(list.below >= 0, `${where}: the project list over its pick's face (${list.below}px)`);
+        check(list.border === "0px", `${where}: the project list draws a ${list.border} line`);
+        await app.run(`(document.querySelector('.srw .spj-b').click(), true)`);
+        await app.until(`!document.querySelector('.srw .spj-l')`, 5_000);
+        await wait(200);
+      } catch (e) {
+        missed.push(`${where} pick open: ${String(e.message ?? e).slice(0, 300)}`);
+        if (await app.run(`!!document.querySelector('.srw .spj-l')`).catch(() => false)) await app.run(`(document.querySelector('.srw .spj-b').click(), true)`).catch(() => {});
       }
 
       // ---- 2. words: the theme commands
@@ -266,6 +316,12 @@ for (const [view, width, height, finger] of VIEWS) {
         notes.push({ shot: tag("query-sett"), ...m, selected, words: undefined });
         check(J(names(group(m, "Actions"))) === J(["Open Settings"]), `${where}: "sett" finds Open Settings alone (${J(names(group(m, "Actions")))})`);
         check(selected?.name === "Open Settings", `${where}: Enter on "sett" is Open Settings (${J(selected)})`);
+        // Go to: never the place shown's Settings again under Open Settings; Home's stays, led by a house on its edge.
+        const goSettings = (group(m, "Go to")?.rows ?? []).filter((r) => /(^| )Settings$/.test(r.name));
+        check(J(goSettings.map((r) => [r.name, r.second])) === J([["Settings", ""]]), `${where}: Go to lists Home's Settings alone, never the place shown's again (${J(goSettings)})`);
+        check(goSettings[0]?.icon === "#i-home", `${where}: Home's Settings leads with the house (${goSettings[0]?.icon})`);
+        const openRow = group(m, "Actions")?.rows.find((r) => r.name === "Open Settings");
+        check(openRow && goSettings[0] && Math.abs(openRow.x - goSettings[0].x) <= 1, `${where}: Home's Settings starts on Open Settings' edge (${openRow?.x} vs ${goSettings[0]?.x})`);
         await escape(app);
         await wait(300);
         await type(app, "settle");
@@ -277,6 +333,8 @@ for (const [view, width, height, finger] of VIEWS) {
         const whole = await app.run(READ);
         notes.push({ shot: tag("query-settle"), ...whole, selected: await app.run(SELECTED), words: undefined });
         check(names(group(whole, "Actions"))[0] === "Settle idle threads", `${where}: "settle", a whole keyword, finds Settle idle threads (${J(names(group(whole, "Actions")))})`);
+        const settleToken = group(whole, "Actions")?.rows.find((r) => r.name === "Settle idle threads")?.token ?? "";
+        check(settleToken === `${/^\d+/.exec(settleToken)?.[0] ?? "?"} in ${projectName(project)}` && !/\bidle\b/.test(settleToken), `${where}: Settle idle threads names the place it settles, not All projects (${J(settleToken)})`);
         await escape(app);
         await wait(300);
         // Words that look for a thread: Settle idle threads is never listed, so Enter never settles them all.
@@ -285,7 +343,7 @@ for (const [view, width, height, finger] of VIEWS) {
           await wait(250);
           const found = await app.run(READ);
           const on = await app.run(SELECTED);
-          notes.push({ shot: tag(`words-${q}`), groups: found.groups, selected: on });
+          notes.push({ check: tag(`words-${q}`), groups: found.groups, selected: on });
           check(!found.groups.some((g) => names(g).includes("Settle idle threads")), `${where}: "${q}" lists Settle idle threads (${J(found.groups.map((g) => [g.name, names(g)]))})`);
           await escape(app);
           await wait(300);
@@ -293,6 +351,43 @@ for (const [view, width, height, finger] of VIEWS) {
       } catch (e) {
         missed.push(`${where} query sett: ${String(e.message ?? e).slice(0, 300)}`);
         await clearField(app);
+      }
+
+      // ---- 2c. a long project name: Settle idle threads keeps its whole name, the place's name is cut to what is left
+      if (view === "desktop" || view === "phone") {
+        const orig = projectName(project);
+        const LONG = "Northwind Quarterly Infrastructure Migration Programme";
+        try {
+          cmd(app.hub, "project.rename", { project, name: LONG });
+          await type(app, "settle");
+          await app.until(`[...document.querySelectorAll('.srw .res .rr .pat')].some((t) => t.textContent.includes(${J(LONG)}))`, 10_000);
+          await wait(250);
+          const file = join(out, `${tag("settle-long")}.png`);
+          await app.shot(file);
+          taken.push(file);
+          const row = await app.run(`(() => {
+            const r = [...document.querySelectorAll('.srw .res .rr')].find((x) => x.querySelector('.rn')?.textContent.trim() === 'Settle idle threads');
+            if (!r) return null;
+            const R = (e) => e.getBoundingClientRect();
+            const n = r.querySelector('.rn'), t = r.querySelector('.pat'), end = r.querySelector('.pam') ?? t;
+            return { name: n.textContent.trim(), nameW: Math.round(R(n).width), nameCut: n.scrollWidth > n.clientWidth + 0.5, nameEnd: Math.round(R(n).right),
+              token: t?.textContent.trim() ?? '', tokenCut: !!t && t.scrollWidth > t.clientWidth + 0.5, tokenStart: t ? Math.round(R(t).left) : null,
+              over: r.scrollWidth > r.clientWidth + 0.5 || (!!end && R(end).right > R(r).right + 0.5), row: [R(r).left, R(r).right].map(Math.round) };
+          })()`);
+          notes.push({ shot: tag("settle-long"), row });
+          check(row && row.name === "Settle idle threads" && row.nameW > 0 && !row.nameCut, `${where}: Settle idle threads cut by a long place name (${J(row)})`);
+          check(row && !row.over, `${where}: the Settle row runs past its edge (${J(row)})`);
+          check(row && row.tokenStart !== null && row.tokenStart >= row.nameEnd, `${where}: the token over the Action's name (${J(row)})`);
+          check(row && row.token === `${/^\d+/.exec(row.token)?.[0] ?? "?"} in ${LONG}`, `${where}: the token keeps the place's whole name for a reader (${J(row?.token)})`);
+          await escape(app);
+          await wait(300);
+        } catch (e) {
+          missed.push(`${where} settle long: ${String(e.message ?? e).slice(0, 300)}`);
+          await clearField(app);
+        } finally {
+          cmd(app.hub, "project.rename", { project, name: orig });
+          await app.until(`![...document.querySelectorAll('body *')].some((e) => e.childElementCount === 0 && e.textContent.includes(${J(LONG)}))`, 10_000).catch(() => missed.push(`${where}: the long name stayed after the rename back`));
+        }
       }
 
       // ---- 3. Move thread to… inside the palette
@@ -406,7 +501,9 @@ for (const [view, width, height, finger] of VIEWS) {
           await app.until(`location.hash.includes(${J(here)})`, 10_000);
           const idleOnes = [discussion(app.hub, project, `Idle notes A (${dark})`), discussion(app.hub, project, `Idle notes B (${dark})`)];
           const drafted = discussion(app.hub, project, `Half-written reply (${dark})`);
-          await app.run(`(localStorage.setItem(${J(`pill:draft:${drafted}`)}, 'Still writing this'), true)`);
+          // Written as another tab writes a draft: the store, then the `storage` event that tells drafts.ts (which keeps
+          // what it read) to read the key again. Without it a read that came first (the row arriving) keeps "no draft".
+          await app.run(`(localStorage.setItem(${J(`pill:draft:${drafted}`)}, 'Still writing this'), dispatchEvent(new StorageEvent('storage', { key: ${J(`pill:draft:${drafted}`)}, newValue: 'Still writing this', storageArea: localStorage })), true)`);
           await wait(1500);
           await openPalette(app);
           await type(app, "settle idle");
@@ -432,7 +529,7 @@ for (const [view, width, height, finger] of VIEWS) {
           for (let i = 0; i < 50 && idleOnes.some((id) => rows(app.hub, "thread").find((t) => t.id === id)?.state === "archived"); i++) await wait(200);
           check(idleOnes.every((id) => rows(app.hub, "thread").find((t) => t.id === id)?.state !== "archived"), `${at}: Undo all brought them back`);
           notes.push({ shot: `n10-settle-idle-desktop-1440x900-${dark}`, mode, said });
-          await app.run(`(localStorage.removeItem(${J(`pill:draft:${drafted}`)}), true)`);
+          await app.run(`(localStorage.removeItem(${J(`pill:draft:${drafted}`)}), dispatchEvent(new StorageEvent('storage', { key: ${J(`pill:draft:${drafted}`)}, newValue: null, storageArea: localStorage })), true)`);
           // The next round starts with no toast up, so it is a run of its own.
           await app.run(`([...document.querySelectorAll('.u-toast-item .u-toast-x')].forEach((x) => x.click()), true)`);
           await wait(400);

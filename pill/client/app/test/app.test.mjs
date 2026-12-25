@@ -788,12 +788,12 @@ test("the shell, a thread that streams, a queued message and an ask answered", a
     await app.until(`!!document.querySelector('.pal input')`);
     await app.run(`(() => { const i = document.querySelector('.pal input'); i.focus(); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, 'sett'); i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     // The start of a word: "sett" finds the Action Open Settings, listed above Go to, never Settle idle threads (a bulk
-    // command needs one of its keywords whole, search/commands.ts); Enter on it opens the same page Go to's first does, the
-    // project's own. Go to found by its label.
+    // command needs one of its keywords whole, search/commands.ts); Enter on it opens the project's own page. Go to
+    // never lists that page again under it: Home's Settings alone, led by a house. Go to found by its label.
     await app.until(`[...document.querySelectorAll('.pal .rr.pa .rn')].map((r) => r.textContent).join() === 'Open Settings'`);
     const goToGroup = `[...document.querySelectorAll('.pal .rg')].find((g) => g.querySelector('.rgl')?.textContent === 'Go to')`;
     await app.until(`!!${goToGroup}`);
-    assert.deepEqual(await app.run(`[...${goToGroup}.querySelectorAll('.rr')].map((r) => [r.querySelector('.rn').textContent, r.querySelector('.rw')?.textContent ?? ''])`), [["Cobalt Settings", ""], ["Settings", ""]]);
+    assert.deepEqual(await app.run(`[...${goToGroup}.querySelectorAll('.rr')].map((r) => [r.querySelector('.rn').textContent, r.querySelector('.rw')?.textContent ?? '', r.querySelector('svg use')?.getAttribute('href') ?? ''])`), [["Settings", "", "#i-home"]]);
     await app.run(`document.querySelector('.pal input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`);
     await app.until(`!document.querySelector('.pal') && location.hash === ${JSON.stringify(`#/settings/projects/${project}`)}`);
 

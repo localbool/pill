@@ -3,6 +3,15 @@
    (name, count and chevron as one press, the grip "Move {name}" at the end) and thread text's snippets. */
 .bd .app>.srw .pal{top:12vh;max-height:calc(var(--app-h,100vh) - 12vh - 24px);display:flex;flex-direction:column}
 .bd .app>.srw .pal>.pcm>.res{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain}
+/* Anti-boxy (rules: Pill geometry, flat tone steps): the window one flat panel on the veil, 16px round, never a 1px ring
+   (app.css's); the field an inset capsule a tone up (the control's, as the phone's own field), its icon and words on the
+   hits' own columns (16 and 40), the filter row and the hits on the panel under it. Tone steps (ground, panel, control)
+   part them, never a 1px line. Search's own window alone (`.app>`): Attach (`.rfw`) shares the classes, not this. */
+.bd .app>.srw .pal{border:0;border-radius:var(--u-r-window,16px);background:var(--u-panel,var(--panel))}
+.bd .app>.srw .pal>.pcm>.pf{box-sizing:border-box;height:44px;margin:8px 8px 0;padding:0 8px;border:0;border-radius:var(--u-r-pill,999px);background:var(--u-control,var(--control))}
+/* the project pick inside that capsule: no fill of its own at rest (the capsule's), the panel's tone under the pointer */
+.bd .app>.srw .pal>.pcm>.pf .spj-b{background-color:transparent}
+.bd .app>.srw .pal>.pcm>.pf .spj-b:hover,.bd .app>.srw .pal>.pcm>.pf .spj-b[aria-expanded=true]{background-color:var(--u-panel,var(--panel))}
 
 /* the project choice at the field's end (the desktop), first in the filter row (the phone) */
 .spj{position:relative;flex:none}
@@ -19,11 +28,12 @@
 .spj-o{display:grid;grid-template-columns:16px minmax(0,1fr) auto;align-items:center;gap:8px;min-height:32px;padding:0 8px;border:0;border-radius:999px;background:none;color:var(--text);font:var(--t-ui);text-align:start;cursor:pointer}
 .spj-o:hover,.spj-o:focus-visible{background:var(--step)}
 .srp .spj-o{min-height:44px}
+/* over the window the list floats: the floating tone (the window's own hid its edge), 4px clear of the field's capsule */
+.bd .app>.srw .pal .spj-l{top:calc(100% + 12px);background:var(--u-control,var(--control));box-shadow:var(--u-shadow-float)}
+.bd .app>.srw .pal :is(.spj-f,.spj-o:hover,.spj-o:focus-visible){background:var(--u-panel,var(--panel))}
 
 /* the filter row: the kinds, then the switch at its end; on the phone it scrolls sideways */
-.sfr{display:flex;align-items:center;gap:8px;flex:none;min-width:0;padding:8px 16px;border-bottom:1px solid var(--line)}
-/* an empty field has no line of its own: the row draws it in the same place, so the first letter typed moves nothing */
-.pf.nilq+.sfr{margin-top:-1px;border-top:1px solid var(--line)}
+.sfr{display:flex;align-items:center;gap:8px;flex:none;min-width:0;padding:8px 16px;border:0}
 .skd{display:flex;align-items:center;gap:4px;min-width:0}
 .skd-k{flex:none;height:28px;padding:0 10px;border:0;border-radius:999px;background:none;color:var(--text-2);font:var(--t-ui);cursor:pointer}
 .skd-k:hover{background-color:var(--step);color:var(--text)}
@@ -45,6 +55,7 @@
   .skd-k,.spj-b{box-sizing:border-box;height:44px;min-width:44px;border-block:8px solid transparent;border-inline:0;border-radius:14px/22px;background-clip:padding-box}
   .sfr{padding-block:0}
   .spj-l{top:calc(100% - 4px)}
+  .bd .app>.srw .pal .spj-l{top:calc(100% + 4px)}
   .spj-o{min-height:44px}
 }
 /* Above the phone's own .u-toggle padding (unified.css, html[data-u-at=phone]): the row keeps the screen's inset. */
@@ -89,21 +100,24 @@
 .srw .pai{width:16px;height:16px;flex:none;color:var(--text-2)}
 .srw .rr[aria-selected=true]>.pai{color:var(--text)}
 .srw .rr>.pam{display:inline-flex;align-items:center;justify-content:flex-end;gap:8px;min-width:0}
-.srw .pat{color:var(--text-2);font-variant-numeric:tabular-nums}
+/* the name first, the token what is left of the row: a long project's name is cut, never the Action's */
+.srw .rr.pa{grid-template-columns:16px auto minmax(0,1fr)}
+.srw .pat{min-width:0;overflow:hidden;color:var(--text-2);font-variant-numeric:tabular-nums;text-overflow:ellipsis;white-space:nowrap}
 .srw .rr.pmh{cursor:default;color:var(--text-2)}
 .srw .rr.pmh>.ra{grid-row:1}
-/* the sub-mode's chip before the field: pressed, back to Search */
-.psub{display:inline-flex;align-items:center;gap:4px;flex:none;max-width:200px;height:28px;padding:0 8px 0 10px;border:1px solid var(--line);border-radius:999px;background:var(--control);color:var(--text);font:var(--t-ui);cursor:pointer}
+/* the sub-mode's chip in the field: pressed, back to Search. A tone off its field, never a ring: the panel's in the
+   window's capsule, the control's in the phone's field */
+.psub{display:inline-flex;align-items:center;gap:4px;flex:none;max-width:200px;height:28px;padding:0 8px 0 10px;border:0;border-radius:999px;background:var(--u-control,var(--control));color:var(--text);font:var(--t-ui);cursor:pointer}
+.bd .app>.srw .pal>.pcm>.pf>.psub{background-color:var(--u-panel,var(--panel))}
 .psub .ic{color:var(--text-2)}
-.psub:hover{background-color:var(--step)}
+.bd .app>.srw .pcm .pf>.psub:hover{background-color:color-mix(in srgb,var(--u-text) 12%,var(--u-panel))}
 /* the phone's header: the field keeps its inset with the chip in it (a flex item no wider than its share), and the chip
-   sits 8px in from the field's start (as above and below its face) in the control fill with its own line, so it reads
-   as a token, not as the field (`--step` is the field's own `--control-g` on the ground) */
+   sits 8px in from the field's start (as above and below its face) */
 .srp .pgh>.pf{min-width:0}
-.srp .pgh>.pf>.psub{margin-inline:-4px 4px;background-color:var(--control)}
+.srp .pgh>.pf>.psub{margin-inline:-4px 4px}
 @media (any-hover:none),(pointer:coarse){
   .srw .rr>.pam .u-kbd{display:none}
   .srw .res .rr:not(.r2){min-height:44px}
-  /* the 28px face of a 44px press, as the project pick's; its line drawn on the face */
-  .psub{box-sizing:border-box;height:44px;min-width:44px;border-block:8px solid transparent;border-inline:0;border-radius:14px/22px;background-clip:padding-box;box-shadow:inset 0 0 0 1px var(--line)}
+  /* the 28px face of a 44px press, as the project pick's */
+  .psub{box-sizing:border-box;height:44px;min-width:44px;border-block:8px solid transparent;border-inline:0;border-radius:14px/22px;background-clip:padding-box}
 }

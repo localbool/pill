@@ -27,6 +27,11 @@ export interface PaletteThread {
 export interface PaletteContext {
   /** The place shown: a project's id, or null for Home. */
   project: string | null;
+  /**
+   * The place shown, by name (a project's, or "Home"): what a command bound to this place says it acts on, under a
+   * scope pick that may read All projects. Absent or empty: the token says no place.
+   */
+  placeName?: string | null;
   /** The screen shown, by its kind (`thread`, `needs`, `deliverable`, …). */
   screen: string;
   /** The thread shown, or null on any other screen. */
@@ -167,6 +172,14 @@ const THEME_NAMES = { dark: "Dark", light: "Light", system: "System" } as const;
 export const waitingWord = (n: number): string => (n > 0 ? `${n} waiting` : "Inbox clear");
 /** How many idle threads, as a token. */
 export const idleWord = (n: number): string => (n > 0 ? `${n} idle` : "None idle");
+/**
+ * How many idle threads in the place a settle acts on, as a token (`2 in Cobalt`): the place named, since the scope pick
+ * beside it may read All projects while Settle idle threads only ever settles the place shown. No name: `idleWord`.
+ */
+export const idleInWord = (n: number, place: string | null | undefined): string => {
+  const name = place?.trim();
+  return n > 0 && name ? `${n} in ${name}` : idleWord(n);
+};
 
 /** The built-in commands, in their default order. */
 export const BUILT_IN: readonly PaletteCommand[] = [
@@ -278,8 +291,9 @@ export function describe(cmd: PaletteCommand, ctx: PaletteContext): PaletteComma
     case "new":
       return { ...cmd, title: ctx.project ? "New discussion" : "New thread", ...(ctx.newShortcutWorks ? { shortcut: newShortcut(ctx.apple) } : {}) };
     case "threads.settle-idle":
-      // A count only for what the copy sees idle: none seen is no promise the hub has none.
-      return ctx.idle.length ? { ...cmd, meta: idleWord(ctx.idle.length) } : cmd;
+      // A count only for what the copy sees idle: none seen is no promise the hub has none. The place is named: the
+      // scope pick above may read All projects, yet only the place shown is settled.
+      return ctx.idle.length ? { ...cmd, meta: idleInWord(ctx.idle.length, ctx.placeName) } : cmd;
     case "theme.toggle":
       return { ...cmd, title: ctx.shown === "dark" ? "Switch to Light theme" : "Switch to Dark theme" };
     case "theme.dark":
@@ -365,12 +379,19 @@ export function matchCommands(cmds: readonly PaletteCommand[], query: string, li
 }
 
 /**
+ * How many Actions an empty open lists. Eight: the thread's own three, a provider's contextual one (asks waiting), Jump
+ * to next waiting Ask, New discussion and Settle idle threads (threads seen idle) still leave room for the theme toggle;
+ * the empty palette stays inside the window on Desktop, Tablet and Phone (n10-palette-shots.mjs measures it).
+ */
+export const EMPTY_ACTIONS_LIMIT = 8;
+
+/**
  * The Actions of an empty open: the contextual ones first (in their order), then the rest by their `priority` (highest
  * first), the member's most run among those of one priority (`scores`, each command's frecency by id), then the default
  * order; those offered only for words left out. Settle idle threads is left out while none are seen idle, so an empty
  * open never offers what would do nothing (words still find it, and the hub settles what is idle there).
  */
-export function emptyActions(cmds: readonly PaletteCommand[], ctx: PaletteContext, scores: ReadonlyMap<string, number>, limit = 7): PaletteCommand[] {
+export function emptyActions(cmds: readonly PaletteCommand[], ctx: PaletteContext, scores: ReadonlyMap<string, number>, limit = EMPTY_ACTIONS_LIMIT): PaletteCommand[] {
   const offered = cmds.filter((c) => c.offer !== "query" && !(c.id === "threads.settle-idle" && ctx.idle.length === 0));
   const context = offered.filter((c) => c.contextual);
   const rest = offered

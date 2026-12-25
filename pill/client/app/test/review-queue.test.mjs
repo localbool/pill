@@ -633,12 +633,12 @@ test("Quick review in ⌘K: its contract, where it lands on an empty open, its f
   assert.deepEqual([qr.meta, qr.contextual, qr.offer], ["2 waiting", true, "both"], "never a channel thread's ask");
   assert.equal(CMD.emptyActions(cmds, inbox, new Map())[0].id, "asks.quick-review", "Inbox: row 1");
 
-  // On a thread: after the thread's own, right above Jump to next waiting Ask, inside the 7-row cut (frecency aside).
+  // On a thread: after the thread's own, right above Jump to next waiting Ask, inside the empty open's cut (`EMPTY_ACTIONS_LIMIT`, frecency aside).
   const thread = ctxOf({ screen: "thread", thread: { id: "t1", title: "T", project: "p1", pinned: false, movable: true } });
   const tc = CMD.paletteCommands(thread);
   const ids = CMD.emptyActions(tc, thread, new Map([["new", 50], ["settings", 40], ["asks.next", 30]])).map((c) => c.id);
   assert.deepEqual(ids.slice(0, 4), ["thread.pin", "thread.move", "deliverable.panel", "asks.quick-review"], `thread: row 4 (${J(ids)})`);
-  assert.ok(ids.length <= 7 && ids.includes("asks.quick-review"));
+  assert.ok(ids.length <= CMD.EMPTY_ACTIONS_LIMIT && ids.includes("asks.quick-review"));
   assert.deepEqual(CMD.emptyActions(tc, thread, new Map()).slice(3, 5).map((c) => c.id), ["asks.quick-review", "asks.next"], "directly above Jump to next waiting Ask");
   // Words: "quick" finds it first; "inbox" never does.
   assert.equal(CMD.matchCommands(tc, "quick")[0]?.id, "asks.quick-review");

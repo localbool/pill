@@ -33,7 +33,7 @@ import { seedStart, startOffers } from "./starts";
 import { CATEGORY_NAMES, KINDS, LIFT_PX, PROJECTS_FIELD_PAST, SEARCH_THREAD_FIELDS, TEXT_WAIT_MS, TITLE_WAIT_MS, dropCategory, inChoice, isSearchDiscussion, moveCategory, movedWords, outcomeStateWord, shownOf, snippetParts, sortOutcomes, textHitsAfter, textProjectOf, titlePageQuery, titleSearchKind, titledHeldOf, cutQuery, goToMatches, hubTitleWords, offered, screenDisplayName } from "./order";
 import type { ProjectChoice, SearchKind } from "./order";
 import { isRemoteRule, remoteRuleHit } from "../settings/remoteCommands";
-import { BUILT_IN, emptyActions, idleThreads, matchCommands, onPaletteRegistryChange, paletteCommands } from "./commands";
+import { BUILT_IN, EMPTY_ACTIONS_LIMIT, emptyActions, idleThreads, matchCommands, onPaletteRegistryChange, paletteCommands } from "./commands";
 import type { PaletteCommand, PaletteContext, PaletteEffects } from "./commands";
 import { commandScores, frecencyEntries, frecencyKey, onFrecencyChange, pruneFrecency, ranked, recordVisit } from "./frecency";
 import type { FrecencyEntry, FrecencyTarget } from "./frecency";
@@ -787,6 +787,8 @@ export function Search(): JSX.Element {
     const picks = hits.threads();
     return {
       project: p.project,
+      // Named for a command bound to the place shown (Settle idle threads' `2 in Cobalt`), whatever the scope pick reads.
+      placeName: p.project ? str(hits.projects().get(p.project)?.name) || null : "Home",
       screen: p.screen.kind,
       thread: tid ? { id: tid, title: str(row?.title), project: row ? str(row.project) || null : p.project, pinned: row?.pinned === true, movable: !str(((row?.assistant ?? {}) as Row).contact_id) } : null,
       theme: shownTheme(),
@@ -807,7 +809,7 @@ export function Search(): JSX.Element {
     if (q) return matchCommands(commands(), q);
     visits();
     // One more where Add item to vault is offered, so it takes the place of none that was listed.
-    return emptyActions(commands(), ctx(), commandScores(frecencyEntries({ member: member() }), Date.now()), ctx().vaultAdd ? 8 : 7);
+    return emptyActions(commands(), ctx(), commandScores(frecencyEntries({ member: member() }), Date.now()), EMPTY_ACTIONS_LIMIT + (ctx().vaultAdd ? 1 : 0));
   });
   /** Recent, on an empty open: up to five places by frecency, never the one shown now. */
   const recent = createMemo<Hit[]>(() => {
@@ -904,7 +906,16 @@ export function Search(): JSX.Element {
     // A category shows while it holds a hit, or asks or failed to ask for thread text.
     return order.map((x) => c[x]).filter((g) => g.hits.length > 0 || g.text === "wait" || g.text === "fail");
   });
-  const goTo = () => (kind() === "all" && !sub() ? [...hits.goTo(), ...hits.openTerminals()] : []);
+  /**
+   * Go to's screens, then the terminals open. Open Settings (Actions, just above) opens the place shown's Settings:
+   * while it is listed, Go to never lists that same page again under it (`sett`), only Home's or another place's.
+   */
+  const goTo = () => {
+    if (kind() !== "all" || sub()) return [];
+    const opensHere = actions().some((c) => c.id === "settings");
+    const here = `settings-page:${place().project ?? "home"}`;
+    return [...hits.goTo().filter((h) => !(opensHere && h.kind === "screen" && h.id === here)), ...hits.openTerminals()];
+  };
   /**
    * The words typed, as a message: to the Hive of the project shown (or the one searched in), and to the assistant.
    * A press opens a new thread there with the words in its composer, after any draft it holds (`seedStart`); nothing

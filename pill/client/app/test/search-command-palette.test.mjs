@@ -342,8 +342,16 @@ test("the words a command says follow the context: Pin or Unpin, Open or Close, 
   assert.equal(d(ctxOf({ project: null, thread: null })).get("new").title, "New thread");
   assert.equal(d(ctxOf({ asks: { count: 3, first: { id: "ask_1", project: "prj_b" } } })).get("asks.next").meta, "3 waiting");
   assert.equal(d(ctxOf()).get("asks.next").meta, "Inbox clear");
-  assert.equal(d(ctxOf({ idle: ["thr_2", "thr_3"] })).get("threads.settle-idle").meta, "2 idle");
+  assert.equal(d(ctxOf({ idle: ["thr_2", "thr_3"] })).get("threads.settle-idle").meta, "2 idle", "no place name: the count alone");
   assert.equal(d(ctxOf()).get("threads.settle-idle").meta, undefined, "none seen idle is no promise: no count");
+  // The place it settles is named (the scope pick beside it may read All projects): a token, never a sentence.
+  assert.equal(d(ctxOf({ idle: ["thr_2", "thr_3"], placeName: "Cobalt" })).get("threads.settle-idle").meta, "2 in Cobalt");
+  assert.equal(d(ctxOf({ project: null, thread: null, idle: ["thr_2"], placeName: "Home" })).get("threads.settle-idle").meta, "1 in Home");
+  assert.equal(d(ctxOf({ idle: ["thr_2", "thr_3"], placeName: "  " })).get("threads.settle-idle").meta, "2 idle", "a blank name: the count alone");
+  assert.equal(d(ctxOf({ idle: ["thr_2", "thr_3"], placeName: null })).get("threads.settle-idle").meta, "2 idle");
+  assert.equal(d(ctxOf({ placeName: "Cobalt" })).get("threads.settle-idle").meta, undefined, "none seen idle: still no count");
+  assert.equal(C.idleInWord(3, " Cobalt "), "3 in Cobalt");
+  assert.equal(C.idleInWord(0, "Cobalt"), "None idle");
 });
 
 test("shortcuts: only real ones, ⌘N on an Apple device and Ctrl+N elsewhere, on New discussion alone, never in a browser tab", () => {
@@ -387,15 +395,16 @@ test("Settle idle threads' answer: the hub's titles and place stand in for a row
   assert.deepEqual(T.settleExclude([good, good, "thr_bad", "new:home", "", "thr_81MABMC12CRN9Q5WEM2MA7SZXB", "thr_01MABMC12CRN9Q5WEM2MA7SZXI"]), [good], "a corrupt id never fails the call");
 });
 
-test("priority: a provider's command with a priority leads the empty open's rest, past the 7-row cut, frecency unchanged below it", () => {
+test("priority: a provider's command with a priority leads the empty open's rest, past the 8-row cut, frecency unchanged below it", () => {
   C.resetPaletteRegistry();
+  assert.equal(C.EMPTY_ACTIONS_LIMIT, 8);
   const ctx = ctxOf({ idle: ["thr_2"] });
   const base = C.emptyActions(C.paletteCommands(ctx), ctx, new Map([["settings", 5]]));
-  assert.equal(base.length, 7);
+  assert.equal(base.length, 8);
   const off = C.registerPaletteCommandProvider("review", () => [{ id: "review.next", title: "Open next review", priority: 1, run: () => {} }]);
   const list = C.paletteCommands(ctx);
   const ranked = C.emptyActions(list, ctx, new Map([["settings", 5]]));
-  assert.equal(ranked.length, 7);
+  assert.equal(ranked.length, 8);
   assert.deepEqual(ranked.slice(0, 3).map((c) => c.id), ["thread.pin", "thread.move", "deliverable.panel"], "the contextual ones still first");
   assert.equal(ranked[3].id, "review.next", "the priority command leads the rest");
   assert.ok(!base.some((c) => c.id === "review.next"));
@@ -403,11 +412,42 @@ test("priority: a provider's command with a priority leads the empty open's rest
   const plain = C.registerPaletteCommandProvider("review", () => [{ id: "review.next", title: "Open next review", run: () => {} }]);
   assert.ok(!C.emptyActions(C.paletteCommands(ctx), ctx, new Map([["settings", 5]])).some((c) => c.id === "review.next"), "no priority: past the cut");
   // Below it the built-ins keep their frecency order.
-  assert.deepEqual(ranked.slice(4).map((c) => c.id), base.slice(3, 6).map((c) => c.id), "the default ordering below the priority one");
+  assert.deepEqual(ranked.slice(4).map((c) => c.id), base.slice(3, 7).map((c) => c.id), "the default ordering below the priority one");
   assert.equal(base[3].id, "settings", "the most run lead the built-ins");
   off();
   plain();
   C.resetPaletteRegistry();
+});
+
+test("the 8-row cut: on a thread with asks waiting and threads idle, the theme toggle still shows on an empty open", () => {
+  C.resetPaletteRegistry();
+  // Quick review (asks waiting) is contextual: the thread's three, it, Jump to next waiting Ask, New discussion and
+  // Settle idle threads take seven rows; the eighth is the theme toggle, Open Settings past the cut (words find it).
+  const off = C.registerPaletteCommandProvider("asks.quick-review", () => [{ id: "asks.quick-review", title: "Quick review", meta: "3 waiting", contextual: true, run: () => {} }]);
+  const ctx = ctxOf({ idle: ["thr_2", "thr_3"], placeName: "Cobalt", asks: { count: 3, first: { id: "ask_1", project: "prj_a" } } });
+  const ids = C.emptyActions(C.paletteCommands(ctx), ctx, new Map()).map((c) => c.id);
+  assert.deepEqual(ids, ["thread.pin", "thread.move", "deliverable.panel", "asks.quick-review", "asks.next", "new", "threads.settle-idle", "theme.toggle"]);
+  assert.equal(C.matchCommands(C.paletteCommands(ctx), "sett")[0].id, "settings", "words still find Open Settings");
+  // Add item to vault, where it is offered, is one row more, so it takes the place of none of those.
+  assert.match(search, /EMPTY_ACTIONS_LIMIT \+ \(ctx\(\)\.vaultAdd \? 1 : 0\)\)/);
+  const vault = { ...ctx, vaultAdd: true };
+  assert.deepEqual(C.emptyActions(C.paletteCommands(vault), vault, new Map(), C.EMPTY_ACTIONS_LIMIT + 1).map((c) => c.id).filter((id) => id !== "vault.add"), ids);
+  off();
+  C.resetPaletteRegistry();
+});
+
+test("a bulk command with no keywords is never found by words, whatever is typed (commands.ts: its keywords are the words that ask for it)", () => {
+  C.resetPaletteRegistry();
+  const bare = { id: "x.bulk-bare", title: "Archive every thread", icon: "i-check", bulk: true, run: () => {} };
+  const empty = { ...bare, id: "x.bulk-empty", keywords: [] };
+  const list = [...C.paletteCommands(ctxOf({ idle: ["thr_2"] })), bare, empty];
+  for (const q of ["a", "ar", "archive", "Archive every thread", "archive every", "every", "thread", "threads", "every thread", "archive  every  thread", "x.bulk-bare", "bulk"]) {
+    const ids = C.matchCommands(list, q, 50).map((c) => c.id);
+    assert.ok(!ids.includes("x.bulk-bare") && !ids.includes("x.bulk-empty"), `${JSON.stringify(q)} found a keywordless bulk command (${ids})`);
+  }
+  // Scored alone its name would match: only the bulk rule keeps it out.
+  assert.ok(C.scoreCommand(bare, "archive every thread") > 0);
+  assert.ok(C.matchCommands([{ ...bare, bulk: false }], "archive").length === 1, "the same command, not bulk, is found");
 });
 
 test("the theme commands draw the theme glyph, a half-filled circle the sprite holds", () => {
@@ -641,6 +681,43 @@ test("Search.tsx wiring: frecency kept out of Search's own file, visits recorded
   assert.match(search, /if \(out\.length >= 5\) break;/, "five at most");
 });
 
+test("Search.tsx wiring: Open Settings and Go to's Settings of the place shown are one row; Home's leads with a house; the place named", () => {
+  // "sett": Open Settings (Actions) opens the place shown's Settings, so Go to drops that page while it is listed.
+  assert.match(search, /const opensHere = actions\(\)\.some\(\(c\) => c\.id === "settings"\);/);
+  assert.match(search, /const here = `settings-page:\$\{place\(\)\.project \?\? "home"\}`;/);
+  assert.match(search, /return \[\.\.\.hits\.goTo\(\)\.filter\(\(h\) => !\(opensHere && h\.kind === "screen" && h\.id === here\)\), \.\.\.hits\.openTerminals\(\)\];/);
+  assert.match(search, /\(\{ key: screenKey\(screen\), name, screen \}\)/, "Go to's ids start with the screen's key");
+  assert.deepEqual(goTo("sett", { here: PILL.id }).map((h) => h.id), [`settings-page:${PILL.id}`, "settings-page:home"], "Go to's ids, as the filter spells them");
+  assert.match(search, /const screenKey = \(screen: Screen\): string => \(screen\.kind === "needs" && screen\.history \? "needs-history" : screen\.kind\);/, "Settings' key is its kind, as the filter spells it");
+  // The Open Settings action and Go to's project Settings go to the same page.
+  assert.match(search, /openSettings: \(project\) => go\(project \? settingsAt\("projects", project\) : settingsAt\(\)\),/);
+  assert.match(search, /screen\.kind === "settings-page" \? go\(project \? settingsAt\("projects", project\) : settingsAt\(\)\)/);
+  // Home's screen beside a project's leads with the house, so its name starts on the same edge: any hit of no project
+  // does, unless its kind has a mark of its own (a Start's), which a Go to screen's has not.
+  assert.match(search, /fallback=\{<Ic i=\{props\.icon \?\? "i-home"\} class="ic s pi rc-out" \/>\}/);
+  assert.match(search, /icon=\{h\(\)\.kind === "start" \? "i-compose" : undefined\}/);
+  // The place a command acts on, named for its token.
+  assert.match(search, /placeName: p\.project \? str\(hits\.projects\(\)\.get\(p\.project\)\?\.name\) \|\| null : "Home",/);
+});
+
+test("search.css: the Search window anti-boxy, one flat panel 16px round, the field an inset capsule, no 1px ring or line", () => {
+  assert.match(css, /\.bd \.app>\.srw \.pal\{border:0;border-radius:var\(--u-r-window,16px\);background:var\(--u-panel,var\(--panel\)\)\}/);
+  assert.match(css, /\.bd \.app>\.srw \.pal>\.pcm>\.pf\{box-sizing:border-box;height:44px;margin:8px 8px 0;padding:0 8px;border:0;border-radius:var\(--u-r-pill,999px\);background:var\(--u-control,var\(--control\)\)\}/);
+  assert.match(css, /\.sfr\{[^}]*border:0\}/, "the filter row draws no line");
+  assert.doesNotMatch(css, /\.pf\.nilq\+\.sfr/, "no line over the filter row on an empty open, so the first letter typed moves nothing");
+  // No 1px line on the window, its field or its filter row nor on the sub-mode's chip (a tone off its field).
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, sel, body]) => ({ sel: sel.trim(), body }));
+  for (const r of rules.filter((x) => /\.(pal|sfr|psub)\b|>\.pf\b/.test(x.sel))) assert.doesNotMatch(r.body, /border(-(top|bottom|left|right))?\s*:\s*1px/, `${r.sel} draws a 1px line`);
+  // The project pick in the capsule sets the fill's colour only (never the shorthand that resets its clip, #42427).
+  assert.match(css, /\.bd \.app>\.srw \.pal>\.pcm>\.pf \.spj-b\{background-color:transparent\}/);
+  // Attach (`.srw.rfw`, over the window and not in `.app`) shares `.pal>.pcm>.pf`: every rule on it here is Search's own.
+  for (const x of rules.filter((y) => /\.pal>\.pcm>\.pf\b/.test(y.sel))) for (const one of x.sel.replace(/\/\*[^]*?\*\//g, "").split(",")) assert.match(one, /\.app>\.srw \.pal/, `${one.trim()} reaches Attach's field`);
+  // The open project list floats on the window: the floating tone, never the window's own.
+  assert.match(css, /\.bd \.app>\.srw \.pal \.spj-l\{top:calc\(100% \+ 12px\);background:var\(--u-control,var\(--control\)\);/);
+  // An Action's name first, its token cut to what is left.
+  assert.match(css, /\.srw \.rr\.pa\{grid-template-columns:16px auto minmax\(0,1fr\)\}/);
+});
+
 test("Search.tsx wiring: Move thread to… inside the palette; Escape and the phone's Back leave it first", () => {
   assert.match(search, /if \(sub\(\)\) return void \(e\.preventDefault\(\), e\.stopPropagation\(\), leaveSub\(\)\);\s*e\.preventDefault\(\);\s*e\.stopPropagation\(\);\s*setOpen\(false\);/);
   assert.match(search, /aria-label="Back" onClick=\{\(\) => \(sub\(\) \? leaveSub\(\) : setOpen\(false\)\)\}/);
@@ -667,8 +744,8 @@ test("Search.tsx wiring: Move thread to… inside the palette; Escape and the ph
 });
 
 test("search.css: key caps and 44px rows to a finger; the chip a 44px press with a 28px face; tokens only", () => {
-  assert.match(css, /@media \(any-hover:none\),\(pointer:coarse\)\{\s*\.srw \.rr>\.pam \.u-kbd\{display:none\}\s*\.srw \.res \.rr:not\(\.r2\)\{min-height:44px\}\s*(?:\/\*[^*]*\*\/\s*)?\.psub\{box-sizing:border-box;height:44px;min-width:44px;border-block:8px solid transparent;border-inline:0;border-radius:14px\/22px;background-clip:padding-box;box-shadow:inset 0 0 0 1px var\(--line\)\}/, "the chip a 44px press with the 28px face (#42427)");
-  assert.match(css, /\.srp \.pgh>\.pf>\.psub\{margin-inline:-4px 4px;/, "the phone's chip 8px in from the field's start, as above and below");
+  assert.match(css, /@media \(any-hover:none\),\(pointer:coarse\)\{\s*\.srw \.rr>\.pam \.u-kbd\{display:none\}\s*\.srw \.res \.rr:not\(\.r2\)\{min-height:44px\}\s*(?:\/\*[^*]*\*\/\s*)?\.psub\{box-sizing:border-box;height:44px;min-width:44px;border-block:8px solid transparent;border-inline:0;border-radius:14px\/22px;background-clip:padding-box\}/, "the chip a 44px press with the 28px face (#42427)");
+  assert.match(css, /\.srp \.pgh>\.pf>\.psub\{margin-inline:-4px 4px\}/, "the phone's chip 8px in from the field's start, as above and below");
   assert.match(css, /\.srp \.pgh>\.pf\{min-width:0\}/, "the phone's field keeps its inset with the chip in it");
   const added = css.slice(css.indexOf("/* The palette (Wave N10)"));
   assert.doesNotMatch(added, /#[0-9a-f]{3,8}\b|rgb\(/i, "colours from the tokens alone");
@@ -772,7 +849,6 @@ test("a row short of room cuts the project's name, never the screen's; Home's sc
   assert.match(search, /icon=\{h\(\)\.kind === "start" \? "i-compose" : undefined\}/, "the clock is Inbox history's own icon");
   assert.match(css, /\.srw \.pic\.ltr\.pi\{background:color-mix\(in srgb,var\(--u-text\) 12%,transparent\);color:var\(--u-text\);font-size:10px;line-height:16px\}/);
   assert.match(css, /\.srw \.rr\[aria-selected=true\]>svg\.pi\{color:var\(--u-text\)\}/);
-  assert.match(css, /\.pf\.nilq\+\.sfr\{margin-top:-1px;border-top:1px solid var\(--line\)\}/);
 });
 
 test("Search.tsx wiring: Recent and Go to name a screen through screenDisplayName, on one line", () => {

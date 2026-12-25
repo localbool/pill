@@ -126,7 +126,7 @@ const MEASURE = `(() => {
     dir: document.documentElement.dir || 'ltr',
     phone: !!document.querySelector('.srw .srp'),
     pick: pick && { ...face(pick), name: label?.textContent.trim(), cut: !!label && label.scrollWidth > label.clientWidth + 0.5, meetsInput: meets(R(pick), input && R(input)), meetsClear: meets(R(pick), clr && R(clr)) },
-    chip: chip && { ...face(chip), start: pf && (pfs.direction === 'rtl' ? R(pf).r - R(chip).r : R(chip).l - R(pf).l), shadow: getComputedStyle(chip).boxShadow, meetsInput: meets(R(chip), input && R(input)) },
+    chip: chip && { ...face(chip), start: pf && (pfs.direction === 'rtl' ? R(pf).r - R(chip).r : R(chip).l - R(pf).l), shadow: getComputedStyle(chip).boxShadow, fill: getComputedStyle(chip).backgroundColor, field: pfs.backgroundColor, meetsInput: meets(R(chip), input && R(input)) },
     kinds: kinds.map((k) => ({ name: k.textContent.trim(), checked: k.getAttribute('aria-checked') === 'true', ...face(k) })),
     nilq: !!document.querySelector('.srw .pcm .pf.nilq'),
     sfr: sfr && (() => { const s = getComputedStyle(sfr); const r = R(sfr); return { h: r.h, inner: r.h - parseFloat(s.borderTopWidth) - parseFloat(s.borderBottomWidth), mid: (r.t + r.b) / 2 }; })(),
@@ -241,7 +241,9 @@ test("#42427: Search's project pick, kinds and chip paint a 28px face in a 44px 
           const m = await app.run(MEASURE);
           notes.push({ shot: name, ...m });
           const gap = m.list && m.pick ? m.list.t - m.pick.face.b : null;
-          check(near(gap, 4), `${where}: the list ${gap}px under the project pick's face, not 4`);
+          // In the window's capsule the list clears the capsule (8px under the face) and 4px more; on the phone, 4px.
+          const want = v.name === "phone" ? 4 : 12;
+          check(near(gap, want), `${where}: the list ${gap}px under the project pick's face, not ${want}`);
           if (v.finger) {
             const h = await hovered(app, ".srw .spj-b", () => app.run(MEASURE));
             notes.push({ shot: `${name} :hover .spj-b`, ...h });
@@ -267,7 +269,8 @@ test("#42427: Search's project pick, kinds and chip paint a 28px face in a 44px 
           await shoot(name);
           const m = await measure(name, `${where} chip`);
           check(!!m.chip, `${where}: the chip shown`);
-          if (v.finger) check(/inset/.test(m.chip?.shadow ?? ""), `${where}: the chip's line drawn on its face (${m.chip?.shadow})`);
+          check(m.chip?.shadow === "none", `${where}: the chip draws a ring (${m.chip?.shadow})`);
+          check(m.chip?.fill && m.chip.fill !== m.chip.field, `${where}: the chip's fill is its field's own (${m.chip?.fill})`);
           if (v.name === "phone") check(near(m.chip?.start, 8), `${where}: the chip ${m.chip?.start}px in from the field's start, not 8`);
           if (v.finger) {
             const h = await hovered(app, ".srw .psub", () => app.run(MEASURE));
