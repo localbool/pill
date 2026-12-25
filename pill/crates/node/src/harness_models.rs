@@ -933,8 +933,10 @@ pub fn harness_signed_in(harness: &str) {
 }
 
 /// What a look sets, as a run's table does and the harness's probe: no
-/// traffic a turn does not need, no IDE, no update.
+/// traffic a turn does not need, no IDE, no update; and no file attached for
+/// an `@/path`, as on every launch.
 const CLAUDE_QUIET: &[(&str, &str)] = &[
+    ("CLAUDE_CODE_DISABLE_ATTACHMENTS", "1"),
     ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
     ("DISABLE_TELEMETRY", "1"),
     ("DISABLE_ERROR_REPORTING", "1"),
@@ -1048,11 +1050,12 @@ async fn claude_initialize(exe: &Path, env: &std::collections::BTreeMap<String, 
     for name in claude_dropped(std::env::vars_os().map(|(name, _)| name)) {
         cmd.env_remove(name);
     }
-    for (name, value) in CLAUDE_QUIET {
-        cmd.env(name, value);
-    }
     for (key, value) in env {
         cmd.env(key, value);
+    }
+    // After its home's own variables, which turn none of these back on.
+    for (name, value) in CLAUDE_QUIET {
+        cmd.env(name, value);
     }
     // The folder its sign-in and its refresh lock are in, said outright:
     // the one the look found it signed in in, and settles on.
@@ -1763,7 +1766,7 @@ here=$(dirname "$0")
 echo $$ >> "$here/pid.log"
 echo "$*" >> "$here/args.log"
 echo "$(pwd -P) $(ls -A | wc -l | tr -d ' ') $(ls -ld . | cut -c1-10)" >> "$here/cwd.log"
-echo "${CLAUDE_CONFIG_DIR:-none} ${CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:-none}" >> "$here/env.log"
+echo "${CLAUDE_CONFIG_DIR:-none} ${CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:-none} ${CLAUDE_CODE_DISABLE_ATTACHMENTS:-none}" >> "$here/env.log"
 IFS= read -r line
 echo "$line" >> "$here/requests.log"
 if [ -f "$here/hang" ]; then sleep 30; fi
@@ -1815,6 +1818,10 @@ fi
             let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../harnesses/claude-code.json")).unwrap();
             let mut table: HarnessSettings = serde_json::from_str(&text).unwrap();
             table.setup.as_mut().unwrap().command = exe.to_string_lossy().into_owned();
+            // A home that would have the look attach files and send more: no say.
+            for name in ["CLAUDE_CODE_DISABLE_ATTACHMENTS", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] {
+                table.home.as_mut().unwrap().env.insert(name.into(), "0".into());
+            }
             let config = paths.harness_home("claude-code").unwrap().join(".claude");
             StandInClaude { settings: Settings { harnesses: vec![table], ..Settings::default() }, paths, config, dir }
         }
@@ -1890,7 +1897,7 @@ fi
         let (at, rest) = cwd[0].split_once(' ').unwrap();
         assert_eq!(rest, "0 drwx------", "{cwd:?}");
         assert!(at.contains("pill-claude-look-") && !Path::new(at).exists(), "{cwd:?}");
-        assert_eq!(claude.log("env.log"), [format!("{} 1", claude.config.display())], "its config folder said outright");
+        assert_eq!(claude.log("env.log"), [format!("{} 1 1", claude.config.display())], "its config folder said outright, and what every look sets, whatever its home says");
         // One line in, the `initialize` control request, and nothing else.
         let requests = claude.log("requests.log");
         assert_eq!(requests.len(), 1, "{requests:?}");

@@ -742,11 +742,14 @@ pub const CLAUDE_READS: &[&str] = &["Read", "Grep", "Glob"];
 /// The variables that keep a read-only consult's Claude Code from reading
 /// anything of the shared home's or the folder's own beyond its files: no
 /// CLAUDE.md, auto-memory, bundled skills, plugin or claude.ai MCP servers,
-/// prompt history, background tasks, checkpoints or cron. A warm consult
+/// prompt history, background tasks, checkpoints or cron; and nothing it
+/// attaches by itself, a file a message names by `@/path` first of all, which
+/// it would read with no tool call. A warm consult
 /// ([`read_only_home`]'s `keep_session`) takes all but
 /// [`CLAUDE_SKIP_PROMPT_HISTORY`]: from Claude Code 2.1.353 on it writes no
 /// session transcript under it, and the next turn has nothing to resume.
-pub const CLAUDE_READ_ONLY_ENV: [(&str, &str); 9] = [
+pub const CLAUDE_READ_ONLY_ENV: [(&str, &str); 10] = [
+    ("CLAUDE_CODE_DISABLE_ATTACHMENTS", "1"),
     ("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1"),
     ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
     ("CLAUDE_CODE_DISABLE_BUNDLED_SKILLS", "1"),
@@ -3502,7 +3505,8 @@ mod tests {
                 assert_eq!(warm.get(name).map(String::as_str), Some(value), "warm: {name}");
             }
         }
-        assert_eq!(CLAUDE_READ_ONLY_ENV.iter().filter(|(name, _)| warm.contains_key(*name)).count(), 8);
+        assert_eq!(CLAUDE_READ_ONLY_ENV.iter().filter(|(name, _)| warm.contains_key(*name)).count(), 9);
+        assert_eq!(cold["CLAUDE_CODE_DISABLE_ATTACHMENTS"], "1", "no file read for an @/path in its question");
         // A Codex home has none of them either way.
         let codex = read_only_home(ReadOnlyHarness::Codex, &data.join("homes/codex"), &data.join("codex/home"), true, &BTreeMap::new(), true).unwrap();
         assert!(!codex.contains_key(CLAUDE_SKIP_PROMPT_HISTORY));

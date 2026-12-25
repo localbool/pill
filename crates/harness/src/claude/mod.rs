@@ -304,7 +304,7 @@ const OWN_ADDRESS: &str = "https://api.anthropic.com";
 /// provider the host set works as before, and the folder can set none.
 ///
 /// [`MANAGED_BY_HOST_ENV`] is said with them, on or off, so that no folder
-/// says it either.
+/// says it either; and [`NO_FILE_MENTIONS_ENV`], whatever the home says.
 fn pinned_env(env: &std::collections::BTreeMap<String, String>) -> serde_json::Map<String, Value> {
     let home = home_settings_env(&config_root(env));
     let own = |name: &str| home.get(name).cloned().unwrap_or_else(|| process_env(env, name));
@@ -328,6 +328,7 @@ fn pinned_env(env: &std::collections::BTreeMap<String, String>) -> serde_json::M
     }
     let managed = if managed_by_host(env) { "1" } else { "" };
     pinned.insert(MANAGED_BY_HOST_ENV.into(), managed.into());
+    pinned.insert(NO_FILE_MENTIONS_ENV.into(), "1".into());
     pinned
 }
 
@@ -704,6 +705,74 @@ fn keeps_session(request: &RunRequest) -> bool {
 /// [`ClaudeHarness::BARE_ENV`]).
 pub const SKIP_PROMPT_HISTORY_ENV: &str = "CLAUDE_CODE_SKIP_PROMPT_HISTORY";
 
+/// Keeps the CLI from putting a file in the conversation because a message
+/// says `@/its/path`. Without it any text that reaches a run (another
+/// agent's, a contact's, a pasted page) has the CLI read any file the user
+/// can, before the model's turn: no tool call, no permission asked, and with
+/// `--tools ""` too (live-probed on 2.1.355). With it the words arrive as
+/// written, beside the CLI's note that the paths were not attached; a file is
+/// then read only by a tool call, held to the run's permissions.
+///
+/// Every run has it, after the run's own environment, and in its launch
+/// settings too ([`pinned_env`], [`nothing_attached_env`]): an `env` in the
+/// home's settings wins over the process's, and so does one in its state file
+/// (`.claude.json`), which the CLI reads even with `--setting-sources ""`
+/// (live-probed on 2.1.296, 2.1.355 and 2.1.358). Launch settings win over
+/// both. A folder's settings cannot say it.
+const NO_FILE_MENTIONS_ENV: &str = "CLAUDE_CODE_DISABLE_FILE_MENTIONS";
+
+/// The first CLI that knows [`NO_FILE_MENTIONS_ENV`]; 2.1.296, the release
+/// before it, still reads the files (live-probed).
+const NO_FILE_MENTIONS_SINCE: semver::Version = semver::Version::new(2, 1, 299);
+
+/// As [`NO_FILE_MENTIONS_ENV`], but all the CLI attaches to a message goes
+/// with it, its note too: the skills it lists, an MCP server's instructions,
+/// the names of tools it loads on demand and a subfolder's CLAUDE.md
+/// (live-probed on 2.1.355). So only for a run that has none of those (a
+/// bare one, a read-only consult), and for a CLI too old for the other
+/// ([`NO_FILE_MENTIONS_SINCE`]). Images and PDFs sent as blocks still arrive.
+const NO_ATTACHMENTS_ENV: &str = "CLAUDE_CODE_DISABLE_ATTACHMENTS";
+
+/// Whether the CLI at `exe` is known to be too old for
+/// [`NO_FILE_MENTIONS_ENV`], by the version `run_with_mode` had it asked for
+/// (never asked here: a launch must not block).
+///
+/// One whose version is not known is taken as current, and a chat's run says
+/// so in the log ([`warn_version_unknown`]). Every real CLI that
+/// old answers `--version`; what does not is a wrapper, a stand-in or one
+/// slow to start, and [`NO_ATTACHMENTS_ENV`] would take the skills and tools
+/// of its run for nothing.
+fn predates_file_mentions_switch(exe: &std::path::Path) -> bool {
+    crate::executable::cached_binary_version(exe).flatten().is_some_and(|version| version < NO_FILE_MENTIONS_SINCE)
+}
+
+/// Logs that the CLI at `exe` said no version, so its chat is run as on a
+/// current one ([`predates_file_mentions_switch`]): were it older than
+/// [`NO_FILE_MENTIONS_SINCE`], it would read the files its messages name.
+fn warn_version_unknown(exe: &std::path::Path) {
+    tracing::warn!(
+        target: "zeron_harness::claude",
+        exe = %exe.display(),
+        "CLI version unknown; taken as {NO_FILE_MENTIONS_SINCE} or later, an older one would read files a message only names"
+    );
+}
+
+/// The `env` of the launch settings of a run that has nothing to lose by
+/// [`NO_ATTACHMENTS_ENV`]: a bare one, or a read-only consult.
+fn nothing_attached_env() -> Value {
+    serde_json::json!({ NO_FILE_MENTIONS_ENV: "1", NO_ATTACHMENTS_ENV: "1" })
+}
+
+/// [`NO_ATTACHMENTS_ENV`] in launch `settings`, beside what their `env`
+/// already pins: for a CLI too old for the narrower switch, and a read-only
+/// consult in an Isolated VM.
+fn pin_no_attachments(settings: &mut serde_json::Map<String, Value>) {
+    let env = settings.entry("env").or_insert_with(|| Value::Object(Default::default()));
+    if let Some(env) = env.as_object_mut() {
+        env.insert(NO_ATTACHMENTS_ENV.into(), "1".into());
+    }
+}
+
 /// What a `can_use_tool` request has to ask the person before it is
 /// allowed, in `access`; `None` allows it now. `ExitPlanMode` (the plan is
 /// ready) asks whether to start implementing it.
@@ -912,8 +981,17 @@ impl ClaudeHarness {
     /// process bakes in at spawn except the session to resume. Two requests
     /// with equal arguments (and cwd) are the same runtime.
     fn launch_args(request: &RunRequest) -> Vec<String> {
+        Self::launch_args_on(request, false)
+    }
+
+    /// [`Self::launch_args`] for a CLI that is `too_old`
+    /// ([`predates_file_mentions_switch`]) or not.
+    fn launch_args_on(request: &RunRequest, too_old: bool) -> Vec<String> {
         let mut args = Self::launch_flags(request);
-        let settings = Self::launch_settings(request);
+        let mut settings = Self::launch_settings(request);
+        if too_old {
+            pin_no_attachments(&mut settings);
+        }
         if !settings.is_empty() {
             args.push("--settings".into());
             args.push(Value::Object(settings).to_string());
@@ -954,9 +1032,16 @@ impl ClaudeHarness {
             env.retain(|name, value| {
                 let route = name == "ANTHROPIC_BASE_URL" || name.to_ascii_uppercase().ends_with("_PROXY");
                 let plain = value.as_str().is_some_and(|value| !value.contains('@'));
-                name == MANAGED_BY_HOST_ENV || if route { !managed && plain } else { value == "" }
+                name == MANAGED_BY_HOST_ENV || name == NO_FILE_MENTIONS_ENV || if route { !managed && plain } else { value == "" }
             });
             settings.insert("env".into(), Value::Object(env));
+            if is_read_only_consult(request) {
+                pin_no_attachments(&mut settings);
+            }
+        } else if is_read_only_consult(request) {
+            // It reads its home's settings, whose `env` wins over the
+            // process's ([`NO_FILE_MENTIONS_ENV`]).
+            settings.insert("env".into(), nothing_attached_env());
         }
         settings
     }
@@ -1018,8 +1103,11 @@ impl ClaudeHarness {
     /// CLAUDE.md), no skills or slash commands, no session written to disk,
     /// and no permission prompt: `dontAsk` refuses whatever is not already
     /// allowed, and with no `--permission-prompt-tool` nothing is routed to
-    /// a person. No subagent definition or settings flag, and no resume but
-    /// a warm consult's (below). The system prompt is read from
+    /// a person. No subagent definition, and no resume but a warm consult's
+    /// (below). Its one `--settings` says only that nothing is attached to
+    /// its text ([`nothing_attached_env`]), over the `env` of the home's state
+    /// file, which `--setting-sources ""` does not keep out. The system
+    /// prompt is read from
     /// `system_file` ([`write_system_prompt`]): never on the command line,
     /// where `ps` shows it and Linux cuts one argument at 128 KiB.
     ///
@@ -1062,6 +1150,8 @@ impl ClaudeHarness {
                 "--setting-sources",
                 "",
                 "--disable-slash-commands",
+                "--settings",
+                &serde_json::json!({ "env": nothing_attached_env() }).to_string(),
             ]
             .map(str::to_owned),
         );
@@ -1130,14 +1220,16 @@ impl ClaudeHarness {
 
     /// Environment a bare run adds after the run's own (so it wins): no
     /// CLAUDE.md, auto-memory, bundled skills, plugin MCP servers, prompt
-    /// history or background tasks. A CLI that predates one ignores it.
+    /// history or background tasks, and nothing attached to its text
+    /// ([`NO_ATTACHMENTS_ENV`]). A CLI that predates one ignores it.
     ///
     /// A run that keeps its session ([`keeps_session`], a warm consult)
     /// takes all but [`SKIP_PROMPT_HISTORY_ENV`], which is taken out of its
     /// environment instead ([`Self::apply_bare_env`]): from 2.1.353 on the
     /// CLI writes no session transcript under it, so the next turn's
     /// `--resume` finds no conversation to resume.
-    const BARE_ENV: [(&'static str, &'static str); 9] = [
+    const BARE_ENV: [(&'static str, &'static str); 10] = [
+        (NO_ATTACHMENTS_ENV, "1"),
         ("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1"),
         ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
         ("CLAUDE_CODE_DISABLE_BUNDLED_SKILLS", "1"),
@@ -1215,6 +1307,12 @@ impl ClaudeHarness {
         // Said below where it holds, never inherited: a run on a Claude
         // account would be signed out by it.
         cmd.env_remove(MANAGED_BY_HOST_ENV);
+        // Whatever the run's environment or this process's says.
+        cmd.env(NO_FILE_MENTIONS_ENV, "1");
+        let too_old = predates_file_mentions_switch(exe);
+        if too_old {
+            cmd.env(NO_ATTACHMENTS_ENV, "1");
+        }
         // The host's marks are for the driver alone, never the CLI.
         cmd.env_remove(READ_ONLY_CONSULT_ENV);
         cmd.env_remove(crate::KEEP_SESSION_ENV);
@@ -1234,7 +1332,7 @@ impl ClaudeHarness {
             // [`Self::read_only_consult_args`]). No resume but a warm
             // consult's, no server of the host's, no note on waiting.
             Self::apply_bare_env(&mut cmd, request);
-            cmd.args(Self::launch_args(request));
+            cmd.args(Self::launch_args_on(request, too_old));
             cmd.args(Self::read_only_consult_args(request, allow_account_switch));
             cmd.arg(format!("--disallowedTools={}", EDIT_TOOLS.join(",")));
         } else {
@@ -1254,7 +1352,7 @@ impl ClaudeHarness {
             // One `--settings` for all of it: of two, the CLI reads the last.
             match settings_file {
                 Some(file) => cmd.args(Self::launch_flags(request)).arg("--settings").arg(file),
-                None => cmd.args(Self::launch_args(request)),
+                None => cmd.args(Self::launch_args_on(request, too_old)),
             };
             if let Some(resume) = &request.resume {
                 cmd.arg(format!("--resume={resume}"));
@@ -1337,7 +1435,7 @@ impl ClaudeHarness {
             None
         };
         let mcp = mcp_config_file(request, title_only)?;
-        let settings = chat_settings_file(request, title_only)?;
+        let settings = chat_settings_file(request, title_only, predates_file_mentions_switch(exe))?;
         // Code Mode's one-time caveats, accepted ahead in the run's own
         // config, so the CLI never stops on them. Never fails the run.
         if Self::uses_code_mode(request, title_only)
@@ -1950,10 +2048,22 @@ impl ClaudeHarness {
         // Any resume (a chat's, or a warm consult's) asks the CLI's version
         // once (see [`allows_account_switch`]): off the runtime's threads,
         // as a cold probe may take seconds. The launch takes the answer
-        // itself and never reads the cache again.
-        let allow_account_switch = if request.resume.is_some() {
+        // itself. A chat's first run asks too, for the launch to find
+        // ([`predates_file_mentions_switch`]); a bare run and a read-only
+        // consult have both switches whatever the version, and need neither.
+        let (chat, resumes) = (!title_only && !is_read_only_consult(&request), request.resume.is_some());
+        let allow_account_switch = if chat || resumes {
             let probe = exe.clone();
-            tokio::task::spawn_blocking(move || allows_account_switch(&probe)).await.unwrap_or(false)
+            let (known, allows) = tokio::task::spawn_blocking(move || {
+                let known = crate::executable::binary_version(&probe).is_some();
+                (known, resumes && allows_account_switch(&probe))
+            })
+            .await
+            .unwrap_or_default();
+            if chat && !known {
+                warn_version_unknown(&exe);
+            }
+            allows
         } else {
             false
         };
@@ -2234,16 +2344,20 @@ fn mcp_config_file(request: &RunRequest, title_only: bool) -> Result<Option<(Scr
 /// own as its MCP servers are: with [`pinned_env`] in them, which may hold a
 /// proxy's password or a header's key. None for a bare run and a read-only
 /// consult, which read no folder's settings, and for a run in an Isolated
-/// VM, whose guest has no file of the machine's.
+/// VM, whose guest has no file of the machine's. `too_old`: the CLI is
+/// ([`predates_file_mentions_switch`]).
 ///
 /// The folder's hooks still run here, so this keeps its `env` from sending
 /// the sign-in elsewhere, not a folder's own commands from reading it.
-fn chat_settings_file(request: &RunRequest, title_only: bool) -> Result<Option<(ScratchDir, PathBuf)>, HarnessError> {
+fn chat_settings_file(request: &RunRequest, title_only: bool, too_old: bool) -> Result<Option<(ScratchDir, PathBuf)>, HarnessError> {
     if title_only || is_read_only_consult(request) || request.env.contains_key(crate::ISOLATED_VM_ENV) {
         return Ok(None);
     }
     let mut settings = ClaudeHarness::launch_settings(request);
     settings.insert("env".into(), Value::Object(pinned_env(&request.env)));
+    if too_old {
+        pin_no_attachments(&mut settings);
+    }
     write_private("claude-settings", "settings.json", &Value::Object(settings).to_string()).map(Some)
 }
 
@@ -4709,8 +4823,12 @@ mod tests {
         if !managed_mcp_config() {
             assert!(args.iter().any(|a| a == "--strict-mcp-config"), "{args:?}");
         }
+        // Its one settings flag says that nothing is attached, and no more.
+        assert_eq!(args.iter().filter(|a| *a == "--settings").count(), 1, "{args:?}");
+        let settings: Value = serde_json::from_str(value_after(&args, "--settings").unwrap()).unwrap();
+        assert_eq!(settings, serde_json::json!({ "env": { NO_FILE_MENTIONS_ENV: "1", NO_ATTACHMENTS_ENV: "1" } }));
         // Exactly one MCP config: the empty one. No resume, no prompt tool,
-        // no skip-permissions, no subagents, no appended prompt or settings.
+        // no skip-permissions, no subagents, no appended prompt.
         assert_eq!(args.iter().filter(|a| *a == "--mcp-config").count(), 1);
         for banned in [
             "--resume",
@@ -4719,7 +4837,6 @@ mod tests {
             "--allow-dangerously-skip-permissions",
             "--agents",
             "--append-system-prompt",
-            "--settings",
             "--disallowedTools",
         ] {
             assert!(
@@ -5249,7 +5366,7 @@ mod access_tests {
         ] {
             run.env.insert(name.into(), value.into());
         }
-        let (dir, file) = chat_settings_file(&run, false).unwrap().expect("a chat's run has a settings file");
+        let (dir, file) = chat_settings_file(&run, false, false).unwrap().expect("a chat's run has a settings file");
         let settings: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
         assert_eq!(settings["fastMode"], true, "beside its other settings");
         assert!(settings.get("disableAllHooks").is_none(), "the member chose the folder: its hooks are kept");
@@ -5277,18 +5394,108 @@ mod access_tests {
         drop(dir);
         assert!(!file.exists(), "gone with the run");
 
-        assert!(chat_settings_file(&run, true).unwrap().is_none(), "a bare run");
+        assert!(chat_settings_file(&run, true, false).unwrap().is_none(), "a bare run");
         let mut consult = run.clone();
         consult.sandbox = zeron_proto::SandboxLevel::ReadOnly;
         consult.env.insert(READ_ONLY_CONSULT_ENV.into(), "1".into());
-        assert!(chat_settings_file(&consult, false).unwrap().is_none());
+        assert!(chat_settings_file(&consult, false, false).unwrap().is_none());
         run.env.insert(crate::ISOLATED_VM_ENV.into(), "vm_1".into());
-        assert!(chat_settings_file(&run, false).unwrap().is_none());
+        assert!(chat_settings_file(&run, false, false).unwrap().is_none());
         let inline = ClaudeHarness::launch_args(&run);
         assert!(!inline.iter().any(|a| a.contains("secret")), "no secret on a VM run's command line: {inline:?}");
         // A home whose settings cannot be read has no say.
         std::fs::write(home.path().join("settings.json"), "{broken").unwrap();
         assert_eq!(pinned_env(&run.env)["HTTPS_PROXY"], "http://run.example");
+    }
+
+    /// No run has the CLI read a file because a message says `@/its/path`:
+    /// a chat's, a read-only thread's, one in an Isolated VM, a bare one and a
+    /// consult, cold or warm, whatever the run's environment or the home's
+    /// settings say. What else the CLI attaches (skills, tools, a subfolder's
+    /// CLAUDE.md) is kept but where the run has none.
+    #[test]
+    fn no_run_reads_a_file_a_message_only_names() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join("settings.json"), json!({ "env": { NO_FILE_MENTIONS_ENV: "0", NO_ATTACHMENTS_ENV: "0" } }).to_string()).unwrap();
+        let config = home.path().to_str().unwrap();
+        let run = |marks: &[(&str, &str)]| {
+            let mut run = request(AccessMode::FullAccess, true, false);
+            for (name, value) in [("CLAUDE_CONFIG_DIR", config), (NO_FILE_MENTIONS_ENV, "0")].iter().chain(marks) {
+                run.env.insert((*name).into(), (*value).into());
+            }
+            run
+        };
+        let set = |cmd: &Command, name: &str| cmd.as_std().get_envs().filter(|(key, _)| *key == name).map(|(_, value)| value.map(|value| value.to_string_lossy().into_owned())).last().flatten();
+        let exe = std::path::Path::new("claude");
+
+        let mut reader = run(&[]);
+        reader.sandbox = zeron_proto::SandboxLevel::ReadOnly;
+        for (what, run) in [("chat", run(&[])), ("read-only thread", reader)] {
+            let (_dir, file) = chat_settings_file(&run, false, false).unwrap().unwrap();
+            let settings: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+            assert_eq!(settings["env"][NO_FILE_MENTIONS_ENV], "1", "{what}: over the home's own settings");
+            assert!(settings["env"].get(NO_ATTACHMENTS_ENV).is_none(), "{what}");
+            let cmd = ClaudeHarness::build_command(exe, &run, false, false, None, None, Some(&file));
+            assert_eq!(set(&cmd, NO_FILE_MENTIONS_ENV).as_deref(), Some("1"), "{what}: over the run's own environment");
+            assert_eq!(set(&cmd, NO_ATTACHMENTS_ENV), None, "{what}: its skills, tools and CLAUDE.md files still reach it");
+        }
+
+        let vm = run(&[(crate::ISOLATED_VM_ENV, "vm_1")]);
+        let cmd = ClaudeHarness::build_command(exe, &vm, false, false, None, None, None);
+        assert_eq!((set(&cmd, NO_FILE_MENTIONS_ENV).as_deref(), set(&cmd, NO_ATTACHMENTS_ENV)), (Some("1"), None), "in a VM");
+        let said: Value = serde_json::from_str(value_after(&ClaudeHarness::launch_args(&vm), "--settings").unwrap()).unwrap();
+        assert_eq!(said["env"][NO_FILE_MENTIONS_ENV], "1", "in a VM: {said}");
+
+        for keep in [false, true] {
+            let mut marks = vec![(NO_ATTACHMENTS_ENV, "0"), (READ_ONLY_CONSULT_ENV, "1")];
+            if keep {
+                marks.push((crate::KEEP_SESSION_ENV, config));
+            }
+            let mut consult = run(&marks);
+            consult.sandbox = zeron_proto::SandboxLevel::ReadOnly;
+            assert!(is_read_only_consult(&consult));
+            assert_eq!(keeps_session(&consult), keep);
+            let cmd = ClaudeHarness::build_command(exe, &consult, false, false, None, None, None);
+            assert_eq!((set(&cmd, NO_FILE_MENTIONS_ENV).as_deref(), set(&cmd, NO_ATTACHMENTS_ENV).as_deref()), (Some("1"), Some("1")), "a consult, warm: {keep}");
+            let args: Vec<String> = cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+            assert_eq!(args.iter().filter(|a| *a == "--settings").count(), 1, "{args:?}");
+            let said: Value = serde_json::from_str(value_after(&args, "--settings").unwrap()).unwrap();
+            assert_eq!(said["env"], json!({ NO_FILE_MENTIONS_ENV: "1", NO_ATTACHMENTS_ENV: "1" }), "a consult reads its home's settings, warm: {keep}");
+        }
+
+        // In an Isolated VM a consult keeps both too, beside what a VM's run pins.
+        let mut consult = run(&[(NO_ATTACHMENTS_ENV, "0"), (READ_ONLY_CONSULT_ENV, "1"), (crate::ISOLATED_VM_ENV, "vm_1")]);
+        consult.sandbox = zeron_proto::SandboxLevel::ReadOnly;
+        assert!(is_read_only_consult(&consult));
+        let cmd = ClaudeHarness::build_command(exe, &consult, false, false, None, None, None);
+        assert_eq!((set(&cmd, NO_FILE_MENTIONS_ENV).as_deref(), set(&cmd, NO_ATTACHMENTS_ENV).as_deref()), (Some("1"), Some("1")), "a consult in a VM");
+        let args: Vec<String> = cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(args.iter().filter(|a| *a == "--settings").count(), 1, "{args:?}");
+        let said: Value = serde_json::from_str(value_after(&args, "--settings").unwrap()).unwrap();
+        assert_eq!((&said["env"][NO_FILE_MENTIONS_ENV], &said["env"][NO_ATTACHMENTS_ENV]), (&json!("1"), &json!("1")), "a consult in a VM: {said}");
+        assert!(said["env"].get(MANAGED_BY_HOST_ENV).is_some(), "what a VM's run pins is kept: {said}");
+
+        // A bare run reads no settings file (`--setting-sources ""`), but the
+        // `env` of the home's state file (`.claude.json`) still: pinned too.
+        for (what, system, keep) in [("a title", None, false), ("a system job", Some("You tidy text."), false), ("a warm bare consult", Some("You answer another agent."), true)] {
+            let mut marks = vec![(NO_ATTACHMENTS_ENV, "0")];
+            if keep {
+                marks.push((crate::KEEP_SESSION_ENV, config));
+            }
+            let mut bare = run(&marks);
+            bare.bare_system_prompt = system.map(str::to_owned);
+            bare.resume = keep.then(|| "sess-7".to_owned());
+            assert_eq!(keeps_session(&bare), keep, "{what}");
+            crate::strip_for_bare_run_keeping(&mut bare, keep);
+            let (_dir, file) = write_system_prompt(crate::bare_system_prompt(&bare)).unwrap();
+            let cmd = ClaudeHarness::build_command(exe, &bare, true, false, Some(&file), None, None);
+            assert_eq!((set(&cmd, NO_FILE_MENTIONS_ENV).as_deref(), set(&cmd, NO_ATTACHMENTS_ENV).as_deref()), (Some("1"), Some("1")), "{what}");
+            let args: Vec<String> = cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+            assert_eq!(args.iter().any(|a| a == "--resume=sess-7"), keep, "{what}: {args:?}");
+            assert_eq!(args.iter().filter(|a| *a == "--settings").count(), 1, "{what}: {args:?}");
+            let said: Value = serde_json::from_str(value_after(&args, "--settings").unwrap()).unwrap();
+            assert_eq!(said, json!({ "env": { NO_FILE_MENTIONS_ENV: "1", NO_ATTACHMENTS_ENV: "1" } }), "{what}");
+        }
     }
 
     /// What is pinned reaches every program the CLI starts, so none is
@@ -6598,6 +6805,7 @@ mod bounded_image_tests {
 #[cfg(all(test, unix))]
 mod account_switch_tests {
     use super::*;
+    use serde_json::json;
 
     /// A CLI answering `--version` with `version`, as the real one does.
     fn cli(dir: &std::path::Path, version: &str) -> PathBuf {
@@ -6639,6 +6847,160 @@ mod account_switch_tests {
         let prompt = title_only.then(|| write_system_prompt(crate::bare_system_prompt(request)).unwrap());
         let cmd = ClaudeHarness::build_command(exe, request, title_only, switch, prompt.as_ref().map(|(_, file)| file.as_path()), None, None);
         cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect()
+    }
+
+    /// A CLI from before the switch every run has is found by its version,
+    /// once asked for, and by nothing before: a launch asks no CLI itself.
+    #[test]
+    fn a_cli_too_old_to_leave_file_mentions_alone_is_known_by_its_version() {
+        let dir = tempfile::tempdir().unwrap();
+        for (version, old) in [("2.1.296", true), ("2.0.99", true), ("2.1.299", false), ("2.1.355", false), ("3.0.0", false)] {
+            let exe = cli(dir.path(), version);
+            assert!(!predates_file_mentions_switch(&exe), "{version}: not asked yet");
+            assert!(crate::executable::binary_version(&exe).is_some(), "{version}");
+            assert_eq!(predates_file_mentions_switch(&exe), old, "{version}");
+        }
+        assert!(!predates_file_mentions_switch(std::path::Path::new("/nonexistent/claude")));
+    }
+
+    /// A CLI's word for its version, as [`predates_file_mentions_switch`]
+    /// weighs it: a pre-release of the first one that knows the switch is
+    /// older (and safe: it is given both), a build of it is not. A version
+    /// run into other punctuation is not read at all, so not known.
+    #[test]
+    fn a_version_is_weighed_as_said_or_not_known() {
+        let old = |said: &str| crate::executable::parse_version(said.as_bytes()).map(|version| version < NO_FILE_MENTIONS_SINCE);
+        for said in ["2.1.296 (Claude Code)", "2.1.299-rc.1 (Claude Code)", "2.1.299-rc.1+build.7", "v2.1.296", "claude 2.1.296, native", "(2.1.296)"] {
+            assert_eq!(old(said), Some(true), "{said}");
+        }
+        for said in ["2.1.299 (Claude Code)", "2.1.299+build", "2.1.299+build (Claude Code)", "2.1.300-rc.1", "(2.1.299),"] {
+            assert_eq!(old(said), Some(false), "{said}");
+        }
+        for said in ["2.1.296.", "2.1.296:", "2.1.296;", "claude/2.1.296", "2.1", "", "command not found"] {
+            assert_eq!(old(said), None, "{said}");
+        }
+    }
+
+    /// What is logged as a warning while it is the thread's subscriber.
+    #[derive(Clone, Default)]
+    struct Warnings(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+    impl tracing::Subscriber for Warnings {
+        fn enabled(&self, meta: &tracing::Metadata<'_>) -> bool {
+            *meta.level() == tracing::Level::WARN
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            struct Line(String);
+            impl tracing::field::Visit for Line {
+                fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                    self.0.push_str(&format!("{}={value:?} ", field.name()));
+                }
+            }
+            let mut line = Line(String::new());
+            event.record(&mut line);
+            self.0.lock().unwrap().push(line.0);
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    /// Runs `request` on the CLI at `exe` to its end; the warnings that its
+    /// version is not known.
+    async fn ran(exe: &std::path::Path, request: RunRequest) -> Vec<String> {
+        use futures::StreamExt;
+        let controls = RunControls {
+            realtime: None,
+            execution_lease: None,
+            request_input: Box::new(|_| tokio::sync::oneshot::channel().1),
+            steering: tokio::sync::mpsc::channel(1).1,
+            interrupt: crate::CancellationToken::new(),
+            turn: Default::default(),
+        };
+        let warned = Warnings::default();
+        let logging = tracing::subscriber::set_default(warned.clone());
+        let mut stream = ClaudeHarness::new().with_executable(exe).run(request, controls).await.expect("run starts");
+        let ended = async { while !matches!(stream.next().await, None | Some(Err(_)) | Some(Ok(AgentEvent::Done { .. }))) {} };
+        tokio::time::timeout(Duration::from_secs(20), ended).await.expect("the run ends");
+        drop(logging);
+        let said = warned.0.lock().unwrap().clone();
+        said.into_iter().filter(|line| line.contains("CLI version unknown")).collect()
+    }
+
+    /// Only a run whose launch turns on the CLI's version waits for it: a
+    /// chat's, and any that resumes; never a cold read-only consult, which
+    /// has both switches whatever it is. A chat on a CLI that says none is
+    /// run, and the log told.
+    #[tokio::test]
+    async fn a_version_is_asked_only_where_it_matters_and_missed_only_aloud() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home/.claude").display().to_string();
+        let consult = |resume: Option<&str>| {
+            let mut consult = request(resume);
+            consult.sandbox = zeron_proto::SandboxLevel::ReadOnly;
+            consult.env.insert(READ_ONLY_CONSULT_ENV.into(), "1".into());
+            consult.env.insert("CLAUDE_CONFIG_DIR".into(), home.clone());
+            if resume.is_some() {
+                consult.env.insert(crate::KEEP_SESSION_ENV.into(), home.clone());
+            }
+            assert!(is_read_only_consult(&consult));
+            consult
+        };
+        for (name, says, request, asked, warned) in [
+            ("chat", true, request(None), true, false),
+            ("chat-unknown", false, request(None), true, true),
+            ("cold-consult", true, consult(None), false, false),
+            ("cold-consult-unknown", false, consult(None), false, false),
+            ("warm-consult-unknown", false, consult(Some("sess-1")), true, false),
+        ] {
+            let (exe, log) = (dir.path().join(format!("claude-{name}")), dir.path().join(format!("{name}.log")));
+            let answer = if says { "echo '2.1.355 (Claude Code)'; exit 0" } else { "exit 1" };
+            crate::test_exec::exec_ready_script(&exe, &format!("case \"$1\" in --version) echo asked >> '{log}'; {answer} ;; esac", log = log.display()));
+            let _ = std::fs::remove_file(&log);
+            let said = ran(&exe, request).await;
+            assert_eq!(log.exists(), asked, "{name}: asked its version");
+            assert_eq!(said.len(), usize::from(warned), "{name}: {said:?}");
+            assert!(said.iter().all(|line| line.contains(&format!("claude-{name}"))), "{name}: {said:?}");
+        }
+    }
+
+    /// A chat's first run finds its CLI's age itself: the CLI too old for the
+    /// switch is given the one that turns every attachment off, and only it.
+    #[tokio::test]
+    async fn a_chats_first_run_leaves_nothing_attached_on_a_cli_too_old_for_the_switch() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("settings.json"), json!({ "env": { NO_FILE_MENTIONS_ENV: "0", NO_ATTACHMENTS_ENV: "0" } }).to_string()).unwrap();
+        // A chat's settings are in a file of its own, a VM run's inline.
+        for (version, vm, set) in [("2.1.296", false, "1 1"), ("2.1.296", true, "1 1"), ("2.1.355", false, "none 1"), ("2.1.355", true, "none 1")] {
+            let what = format!("{version}, in a VM: {vm}");
+            let (exe, log) = (dir.path().join(format!("claude-run-{version}")), dir.path().join(format!("env-{version}")));
+            crate::test_exec::exec_ready_script(
+                &exe,
+                &format!(
+                    "case \"$1\" in --version) echo '{version} (Claude Code)'; exit 0 ;; esac\necho \"${{{NO_ATTACHMENTS_ENV}:-none}} ${{{NO_FILE_MENTIONS_ENV}:-none}}\" > '{log}'\nwhile [ $# -gt 0 ]; do if [ \"$1\" = --settings ]; then if [ -f \"$2\" ]; then cat \"$2\"; else printf '%s' \"$2\"; fi > '{log}.settings'; fi; shift; done",
+                    log = log.display()
+                ),
+            );
+            let mut request = request(None);
+            request.env.insert("CLAUDE_CONFIG_DIR".into(), dir.path().display().to_string());
+            request.env.insert(crate::SCRUB_ENV.into(), NO_ATTACHMENTS_ENV.into());
+            request.env.insert(NO_FILE_MENTIONS_ENV.into(), "0".into());
+            if vm {
+                request.env.insert(crate::ISOLATED_VM_ENV.into(), "vm_1".into());
+            }
+            if version == "2.1.296" {
+                request.env.insert(NO_ATTACHMENTS_ENV.into(), "0".into());
+            }
+            assert!(ran(&exe, request).await.is_empty(), "{what}: its version is known");
+            assert_eq!(std::fs::read_to_string(&log).unwrap().trim(), set, "{what}");
+            let settings: Value = serde_json::from_str(&std::fs::read_to_string(format!("{}.settings", log.display())).unwrap()).unwrap();
+            assert_eq!(settings["env"][NO_FILE_MENTIONS_ENV], "1", "{what}: over the home's settings");
+            assert_eq!(settings["env"].get(NO_ATTACHMENTS_ENV).and_then(Value::as_str), (version == "2.1.296").then_some("1"), "{what}: over the home's settings");
+        }
     }
 
     const FLAG: &str = "--allow-account-switch";
