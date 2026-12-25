@@ -3634,7 +3634,7 @@ mod tests {
         watching(&six, &["aaaaaa", "bababa"], &["aaaaa"]);
         // One group of too many is as written.
         let wide = format!("{{{}}}", vec!["a"; WATCH_BRACES_MOST + 1].join(","));
-        assert_eq!(expand_braces(&wide), [wide.clone()]);
+        assert_eq!(expand_braces(&wide), [wide.as_str()]);
         // Four deep is read, the fifth as written.
         assert_eq!(expand_braces("{a,{b,{c,{d,e}}}}").len(), 5);
         let mut deep = expand_braces("{a,{b,{c,{d,{e,f}}}}}");
