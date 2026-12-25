@@ -2123,12 +2123,42 @@ impl SandboxLinks {
             return Err(format!("{} gives no address into its sandboxes", provider.name));
         }
         let endpoint = self.sandboxes().private_endpoint(&provider, &b.sandbox_id, port, self.config.loopback_http).await?;
-        let mut said = serde_json::json!({ "url": endpoint.url, "port": port, "public": false });
+        let mut said = serde_json::json!({ "url": endpoint.url, "port": port, "public": false, "revocable": provider.effective_capabilities().endpoint_revoke });
         // The headers it takes, only when it takes any.
         if !endpoint.headers.is_empty() {
             said["headers"] = serde_json::json!(endpoint.headers);
         }
+        // When it stops working and what ends it, only as its plugin says.
+        if let Some(at) = endpoint.expires_at {
+            said["expires_at"] = serde_json::json!(at);
+        }
+        if let Some(lifetime) = endpoint.lifetime {
+            said["lifetime"] = serde_json::json!(lifetime);
+        }
         Ok(said)
+    }
+
+    /// Ends every private link to `port` made before now ([`preview`]) in
+    /// the sandbox `thread` runs in (its own, or its parent's for a helper
+    /// over the same link). Never the sandbox server's own port: the hub's
+    /// link to the thread goes through it, and would be cut. Who may ask for
+    /// `thread` is the caller's to check.
+    ///
+    /// [`preview`]: SandboxLinks::preview
+    pub async fn revoke_preview(&self, thread: &ThreadId, port: u16) -> Result<serde_json::Value, String> {
+        if port == 0 {
+            return Err("a port is 1 to 65535".into());
+        }
+        if port == self.config.port {
+            return Err(format!("port {port} is the sandbox server's own, never revoked"));
+        }
+        let b = self.binding_for(thread).ok_or("this thread does not run in a cloud sandbox")?;
+        if b.sandbox_id.is_empty() || matches!(b.state, BindingState::Destroying | BindingState::Expired) {
+            return Err("this thread's sandbox is not made yet, or is gone: it has no link to revoke".into());
+        }
+        let provider = self.provider_of(&b.provider).await.ok_or("this thread's sandbox provider was removed")?;
+        let done = self.sandboxes().revoke_private_endpoint(&provider, &b.sandbox_id, port).await?;
+        Ok(serde_json::json!({ "port": done.port, "public": done.public, "revoked": done.revoked, "was_open": done.was_open }))
     }
 
     /// The thread's sandbox has started a turn with the conversation so
@@ -5891,7 +5921,7 @@ pub(crate) mod tests {
             got.map(|_| ())
         });
         let headers: std::collections::BTreeMap<String, String> = [("X-Preview-Token".to_owned(), "hdr-s3cr3t".to_owned()), ("X-Pill-Sandbox-Secret".to_owned(), "spoofed".to_owned())].into();
-        let endpoint = SandboxEndpoint { url: format!("http://127.0.0.1:{port}/?_token=t0k3n"), headers };
+        let endpoint = SandboxEndpoint { url: format!("http://127.0.0.1:{port}/?_token=t0k3n"), headers, expires_at: None, lifetime: None };
         let dialled = dial(&endpoint, "the-hub-secret").await;
         assert!(dialled.is_ok(), "{:?}", dialled.err());
         server.await.unwrap().unwrap();

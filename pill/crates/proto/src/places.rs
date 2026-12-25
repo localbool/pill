@@ -599,7 +599,8 @@ impl SandboxFields {
     pub const NAMES: [&'static str; 8] = ["active_count", "live_sandboxes", "warm_bases", "owning_thread", "age", "stop_action", "image", "resources"];
 }
 
-/// What a provider's sandboxes can do beyond heavy jobs (Plugin API v1.1).
+/// What a provider's sandboxes can do beyond heavy jobs (Plugin API v1.1,
+/// `endpoint_revoke` v1.4).
 ///
 /// From `describe`'s `capabilities` and `create`: run a thread, reached
 /// through a private `endpoint`; wake from a snapshot (`resume`); start
@@ -620,11 +621,15 @@ pub struct SandboxCapabilities {
     /// must be closed is made with no `--inbound`, the provider's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed_inbound: Option<String>,
+    /// It can end the private links into one port of a sandbox early
+    /// (`endpoint-revoke`, v1.4).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub endpoint_revoke: bool,
 }
 
 impl SandboxCapabilities {
     pub fn is_empty(&self) -> bool {
-        !self.endpoint && !self.resume && !self.isolated && self.closed_inbound.is_none()
+        !self.endpoint && !self.resume && !self.isolated && self.closed_inbound.is_none() && !self.endpoint_revoke
     }
 }
 
@@ -1876,15 +1881,17 @@ pub fn integrated_setup_url(id: &str) -> Option<&'static str> {
 }
 
 /// What an integrated provider's sandboxes can do, as pill.dev knows its
-/// plugin: a thread's private `endpoint`, `resume`, `--isolated`, and
-/// boat.dev's own most closed inbound mode.
+/// plugin: a thread's private `endpoint`, `resume`, `--isolated`,
+/// boat.dev's own most closed inbound mode, and whose links into one port
+/// can be revoked (Blaxel's).
 pub fn integrated_capabilities(id: &str) -> SandboxCapabilities {
-    let caps = |endpoint: bool, resume: bool, isolated: bool| SandboxCapabilities { endpoint, resume, isolated, closed_inbound: None };
+    let caps = |endpoint: bool, resume: bool, isolated: bool| SandboxCapabilities { endpoint, resume, isolated, closed_inbound: None, endpoint_revoke: false };
     match id {
         "boat.dev" => SandboxCapabilities { closed_inbound: Some("boat-only".into()), ..caps(true, true, true) },
         "instabox.sh" | "daytona.io" | "e2b.dev" => caps(true, true, true),
         "boxd.sh" => caps(false, true, true),
-        "sprites.dev" | "blaxel.ai" => caps(true, true, false),
+        "sprites.dev" => caps(true, true, false),
+        "blaxel.ai" => SandboxCapabilities { endpoint_revoke: true, ..caps(true, true, false) },
         "modal.com" => caps(true, false, false),
         "morph.so" => caps(false, true, false),
         _ => SandboxCapabilities::default(),
@@ -2210,16 +2217,25 @@ mod tests {
         let mut lab = SandboxProvider { kind: SandboxKind::Custom, plugin: "/opt/lab".into(), ..provider("Lab", false) };
         assert!(!lab.supports_threads() && !lab.supports_isolated_threads());
         // An endpoint without isolation runs the owner's threads, never a contact's.
-        lab.capabilities = SandboxCapabilities { endpoint: true, resume: true, isolated: false, closed_inbound: None };
+        lab.capabilities = SandboxCapabilities { endpoint: true, resume: true, isolated: false, closed_inbound: None, endpoint_revoke: false };
         assert!(lab.supports_threads() && !lab.supports_isolated_threads());
         lab.capabilities.isolated = true;
         assert!(lab.supports_isolated_threads());
         // Isolation alone, with no endpoint, runs no thread.
-        lab.capabilities = SandboxCapabilities { endpoint: false, resume: false, isolated: true, closed_inbound: None };
+        lab.capabilities = SandboxCapabilities { endpoint: false, resume: false, isolated: true, closed_inbound: None, endpoint_revoke: false };
         assert!(!lab.supports_threads() && !lab.supports_isolated_threads());
         let caps: SandboxCapabilities = serde_json::from_str(r#"{"endpoint":true}"#).unwrap();
         assert_eq!(caps, SandboxCapabilities { endpoint: true, ..Default::default() });
         assert!(SandboxCapabilities::default().is_empty());
+        // v1.4's revoke is said only when true, and is something said: a
+        // row holding it alone is never taken for one that says nothing.
+        let revokes: SandboxCapabilities = serde_json::from_str(r#"{"endpoint":true,"endpoint_revoke":true}"#).unwrap();
+        assert!(revokes.endpoint_revoke && !caps.endpoint_revoke);
+        assert_eq!(serde_json::to_string(&revokes).unwrap(), r#"{"endpoint":true,"endpoint_revoke":true}"#);
+        assert_eq!(serde_json::to_string(&caps).unwrap(), r#"{"endpoint":true}"#);
+        assert!(!SandboxCapabilities { endpoint_revoke: true, ..Default::default() }.is_empty());
+        let revocable: Vec<&str> = integrated_providers().iter().map(|(id, _, _)| *id).filter(|id| integrated_capabilities(id).endpoint_revoke).collect();
+        assert_eq!(revocable, ["blaxel.ai"]);
     }
 
     /// Whether the record counts on a provider's sandboxes ending on their
@@ -2233,7 +2249,7 @@ mod tests {
         assert!(serde_json::from_str::<SandboxProvider>(&text).unwrap().sets_ttl(), "a row kept before reads back the same");
         let mut lab = SandboxProvider { kind: SandboxKind::Custom, plugin: "/opt/lab".into(), ..provider("Lab", true) };
         assert!(!lab.sets_ttl());
-        lab.capabilities = SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: Some("private-only".into()) };
+        lab.capabilities = SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: Some("private-only".into()), endpoint_revoke: false };
         assert!(!lab.sets_ttl(), "what a plugin says of itself never makes a kept sandbox unasked");
         // A custom plugin at a path named like the integrated one is not it.
         let named = SandboxProvider { kind: SandboxKind::Custom, plugin: "boat.dev".into(), ..provider("boat.dev", true) };
@@ -2249,7 +2265,7 @@ mod tests {
         // A plugin that names none (its default is closed already) has none:
         // nothing is passed for it, never another provider's mode.
         let mut lab = SandboxProvider { kind: SandboxKind::Custom, plugin: "/opt/pill-sandbox-lab".into(), ..provider("Lab Sandbox", false) };
-        lab.capabilities = SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None };
+        lab.capabilities = SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false };
         assert_eq!(lab.closed_inbound(), None);
         assert!(lab.supports_isolated_threads());
         lab.capabilities.closed_inbound = Some("private-only".into());

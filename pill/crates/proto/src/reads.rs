@@ -839,6 +839,23 @@ pub struct SandboxPreview {
     pub provider: Option<crate::ids::SandboxProviderId>,
 }
 
+/// `sandbox.preview_revoke`: ends the private links into one port of a
+/// sandbox ([`SandboxPreview`]) before they run out, where the provider can.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SandboxPreviewRevoke {
+    pub port: u16,
+    /// Left out by a thread: itself. Its project's Hive may name another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<crate::ids::ThreadId>,
+    /// A sandbox a job kept (`keep: true`), by its id: one of the thread's
+    /// own jobs', or as its project's Hive one of the project's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<String>,
+    /// That sandbox's provider. Left out: the one its job ran on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<crate::ids::SandboxProviderId>,
+}
+
 /// `files.download_link`: a temporary link to one file, through the hub's
 /// pill.link relay (`https://<relay>/d/<hub_id>/<token>/<name>`), that a
 /// program with no Pill and no cookies fetches (`curl -O`, a cloud
@@ -2168,7 +2185,8 @@ pub struct RequestAttachmentArgs {
 /// hub's uploads; `fleet.check` keeps the release it finds (its manifest,
 /// the trust state and when it looked) and tells the record, which may move
 /// the workspace's `update_available`; `sandbox.destroy` destroys a kept
-/// sandbox and tells the record so. Their tools are not marked read-only,
+/// sandbox and tells the record so; `sandbox.preview_revoke` ends the links
+/// into a port at the provider. Their tools are not marked read-only,
 /// and a call of one is never stopped where it stands.
 /// `memory.import_sessions` takes past sessions into Memory.
 /// `sidebar_page.call` may send a command through a View's bridge, and
@@ -2177,7 +2195,7 @@ pub struct RequestAttachmentArgs {
 /// `sidebar_page.contract_store_upsert` writes a project's Kept-in-Pill
 /// row (by compare-and-set). `files.download_link` mints a live public
 /// capability (a one-shot link anyone holding it may fetch).
-pub const READS_THAT_WRITE: &[&str] = &["render.image", "fleet.check", "sandbox.destroy", DOWNLOAD_LINK_READ, "memory.import_sessions", "sidebar_page.call", "sidebar_page.action_run", CONTRACT_STORE_UPSERT_READ];
+pub const READS_THAT_WRITE: &[&str] = &["render.image", "fleet.check", "sandbox.destroy", "sandbox.preview_revoke", DOWNLOAD_LINK_READ, "memory.import_sessions", "sidebar_page.call", "sidebar_page.action_run", CONTRACT_STORE_UPSERT_READ];
 
 /// Reads the member's app makes over its line, outside the list of reads
 /// ([`reads`]): never a tool, never in a thread's list, refused to a
@@ -2288,9 +2306,9 @@ pub const PROVIDER_READS: &[&str] = &["deliverables.provider_link", "deliverable
 
 /// Reads of sandboxes offered as tools to every thread but a contact's
 /// conversation, beside its tier's own: never in a tier's list. A preview
-/// of the thread's own cloud sandbox, or of one its job kept; and a kept
-/// one destroyed. Who may reach which sandbox the hub checks on each call.
-pub const SANDBOX_ONLY_READS: &[&str] = &["sandbox.preview", "sandbox.destroy"];
+/// of the thread's own cloud sandbox, or of one its job kept, and its links
+/// revoked; and a kept one destroyed. Who may reach which sandbox the hub checks on each call.
+pub const SANDBOX_ONLY_READS: &[&str] = &["sandbox.preview", "sandbox.preview_revoke", "sandbox.destroy"];
 
 /// Reads a member alone makes: never offered to a thread as a tool. None
 /// since 100% MCP tool parity (TP-2): a read is a tool, held by its own
@@ -2651,8 +2669,13 @@ pub fn reads() -> Vec<ReadSpec> {
         },
         ReadSpec {
             name: "sandbox.preview",
-            description: "A private, key-gated link to a port served in this thread's cloud sandbox, or in a sandbox its job kept (`sandbox`). Send its `headers` on every request; with none, it signs in by cookie (a browser). Serve HTTP/1.1 keep-alive (`python3 -m http.server -p HTTP/1.1`) or a reply can be cut short. Server moved to another address: ask again. A file for curl or CI: `files_download_link`.",
+            description: "Private, key-gated link to a port in this thread's cloud sandbox, or a `sandbox` its job kept. Send its `headers` on every request; with none, it signs in by cookie. Says `expires_at` (ms), `lifetime`, `revocable`. Revoke early with `sandbox_preview_revoke`. Serve HTTP/1.1 keep-alive (`python3 -m http.server -p HTTP/1.1`). Server on another address: ask again. For curl: `files_download_link`.",
             args: schema_of::<SandboxPreview>(),
+        },
+        ReadSpec {
+            name: "sandbox.preview_revoke",
+            description: "Revoke every `sandbox_preview` link to a port, as when one leaked: this thread's cloud sandbox's, or a `sandbox` its job kept; a project's Hive may name a `thread` of its project. Only where the preview said `revocable: true`; else stop or destroy the sandbox. `was_open: false`: none was open. `sandbox_preview` makes a new link.",
+            args: schema_of::<SandboxPreviewRevoke>(),
         },
         ReadSpec {
             name: "sandbox.destroy",
@@ -3169,9 +3192,24 @@ mod tests {
         let first = spec.description.split("\n\n").next().unwrap_or_default();
         // The hub's cap (`tools::TOOL_DESCRIPTION_CHARS`): all of it listed.
         assert!(first.chars().count() <= 400, "{} characters: {first}", first.chars().count());
-        for word in ["key-gated", "`sandbox`", "Send its `headers` on every request", "with none, it signs in by cookie", "HTTP/1.1 keep-alive", "`python3 -m http.server -p HTTP/1.1`", "another address: ask again", "`files_download_link`"] {
+        for word in ["key-gated", "`sandbox`", "Send its `headers` on every request", "with none, it signs in by cookie", "HTTP/1.1 keep-alive", "`python3 -m http.server -p HTTP/1.1`", "another address: ask again", "`files_download_link`", "`expires_at`", "`lifetime`", "`revocable`", "Revoke early with `sandbox_preview_revoke`."] {
             assert!(first.contains(word), "{word}: {first}");
         }
+    }
+
+    /// Revoking a preview is a sandbox's own read that writes, targeted as
+    /// the preview is, and listed whole.
+    #[test]
+    fn a_previews_revoke_is_a_sandbox_read_that_writes() {
+        let find = |name: &str| reads().into_iter().find(|spec| spec.name == name).expect("a read");
+        let spec = find("sandbox.preview_revoke");
+        assert!(spec.description.chars().count() <= 400, "{}: {}", spec.description.chars().count(), spec.description);
+        assert!(SANDBOX_ONLY_READS.contains(&spec.name) && READS_THAT_WRITE.contains(&spec.name) && read_core(spec.name).is_none());
+        let fields = |spec: &ReadSpec| spec.args["properties"].as_object().expect("properties").keys().cloned().collect::<Vec<_>>();
+        assert_eq!(fields(&spec), fields(&find("sandbox.preview")));
+        let asked: SandboxPreviewRevoke = serde_json::from_value(serde_json::json!({ "port": 3000 })).unwrap();
+        assert_eq!(asked, SandboxPreviewRevoke { port: 3000, thread: None, sandbox: None, provider: None });
+        assert!(serde_json::from_value::<SandboxPreviewRevoke>(serde_json::json!({ "sandbox": "sb-1" })).is_err(), "a port is always named");
     }
 
     /// A download link is a read that writes (it mints a live public
@@ -3281,7 +3319,7 @@ mod tests {
             assert!(spec.description.ends_with('.'), "{}", spec.name);
             assert_eq!(spec.args["type"], "object", "{}", spec.name);
         }
-        let mut expected = vec!["board.list_channels", "board.read", "board.search", "board.tasks", "board.leases", "board.schedules", "board.watches", "board.stats", "board.grants_explain", "files.list_on_node", "files.read_from_node", "files.grep", "files.volumes", "files.find", "files.recent", "files.reveal", "render.image", "attachment.picture", "attachment.file", "git.detect", "git.verify", "memory.detect", "memory.import_sessions", "wiki.index", "wiki.read", "wiki.search", "wiki.history", "outward.list", "sidebar_page.guide", "sidebar_page.list", "sidebar_page.read", "sidebar_page.diagnostics", "sidebar_page.store_get", "sidebar_page.dataset_get", "sidebar_page.call", "sidebar_page.action_preflight", "sidebar_page.action_run", "sidebar_page.contract_store_list", "sidebar_page.contract_store_upsert", "deliverables.list", "deliverables.get", "deliverables.revisions", "deliverables.notes", "deliverables.pins", "wiki.asset_list", "wiki.asset_read", "skill.get_file", "node.detect_local_skills", "accounts.list", "hub.reset_plan", "places.list", "places.targets", "agent_node.list", "sandboxes.list", "sandbox.preview", "sandbox.destroy", "files.download_link", "hub.move_preflight", "fleet.status", "fleet.check", "threads.index", "threads.search", "recall.search", "recall.read", "assistant.lines.list", "assistant.policy.get", "assistant.contacts.list", "assistant.contact.get", "assistant.contact.thread", "assistant.requests.list", "assistant.request.attachment", "assistant.routines.list", "assistant.a2a.capabilities", "assistant.a2a.list", "assistant.subscriptions.list", "assistant.audit.list", "assistant.note.list", "recall.ask", "providers.list", "dictation.status", "dictation.vocab", "project.check_in_state", "channel.location", "integration.catalog", "integration.profile_secrets_status", "release.whats_new", "pill_router.probe", "thread.member_messages"];
+        let mut expected = vec!["board.list_channels", "board.read", "board.search", "board.tasks", "board.leases", "board.schedules", "board.watches", "board.stats", "board.grants_explain", "files.list_on_node", "files.read_from_node", "files.grep", "files.volumes", "files.find", "files.recent", "files.reveal", "render.image", "attachment.picture", "attachment.file", "git.detect", "git.verify", "memory.detect", "memory.import_sessions", "wiki.index", "wiki.read", "wiki.search", "wiki.history", "outward.list", "sidebar_page.guide", "sidebar_page.list", "sidebar_page.read", "sidebar_page.diagnostics", "sidebar_page.store_get", "sidebar_page.dataset_get", "sidebar_page.call", "sidebar_page.action_preflight", "sidebar_page.action_run", "sidebar_page.contract_store_list", "sidebar_page.contract_store_upsert", "deliverables.list", "deliverables.get", "deliverables.revisions", "deliverables.notes", "deliverables.pins", "wiki.asset_list", "wiki.asset_read", "skill.get_file", "node.detect_local_skills", "accounts.list", "hub.reset_plan", "places.list", "places.targets", "agent_node.list", "sandboxes.list", "sandbox.preview", "sandbox.preview_revoke", "sandbox.destroy", "files.download_link", "hub.move_preflight", "fleet.status", "fleet.check", "threads.index", "threads.search", "recall.search", "recall.read", "assistant.lines.list", "assistant.policy.get", "assistant.contacts.list", "assistant.contact.get", "assistant.contact.thread", "assistant.requests.list", "assistant.request.attachment", "assistant.routines.list", "assistant.a2a.capabilities", "assistant.a2a.list", "assistant.subscriptions.list", "assistant.audit.list", "assistant.note.list", "recall.ask", "providers.list", "dictation.status", "dictation.vocab", "project.check_in_state", "channel.location", "integration.catalog", "integration.profile_secrets_status", "release.whats_new", "pill_router.probe", "thread.member_messages"];
         expected.extend(PARITY_READS);
         assert_eq!(read_names(), expected);
     }

@@ -1,4 +1,4 @@
-# Pill Sandbox Plugin API, v1 (with the v1.1, v1.2 and v1.3 additions)
+# Pill Sandbox Plugin API, v1 (with the v1.1, v1.2, v1.3 and v1.4 additions)
 
 A sandbox provider is a CLI plugin. pill runs it as a child process, one
 command per call, and reads one JSON object from its stdout. Exit 0 means
@@ -324,8 +324,9 @@ may destroy such a sandbox by its id as well (`sandbox_destroy`). A sandbox a jo
 a hub that restarts before then destroys it, and says so. From then it is
 the member's: the member, the thread whose job kept it, or that
 project's Hive (never a contact's conversation) may open a port of it
-(`sandbox_preview`), run in it again (`job_start` with `sandbox.sandbox`)
-or destroy it (`sandbox_destroy`); its time to live ends it otherwise.
+(`sandbox_preview`), revoke the links to one (`sandbox_preview_revoke`,
+v1.4), run in it again (`job_start` with `sandbox.sandbox`) or destroy it
+(`sandbox_destroy`); its time to live ends it otherwise.
 
 ## v1.1: thread sandboxes
 
@@ -653,6 +654,96 @@ never asks it for macOS). `api` stays `1`.
 - **Codes.** A plan without macOS is `payment_required`; no Mac free is
   `capacity_exhausted` (the next provider is tried); a lease the provider
   says was not accepted is `unsupported`.
+
+## v1.4: preview revocation and lifetime
+
+A link `endpoint` gives is a secret that may leak: into a job's command,
+a log, a chat. A provider that can end the links to one port, and leave
+the sandbox running, says so in `capabilities.endpoint_revoke` and takes
+`endpoint-revoke`. Any plugin may say when a link stops working. Every
+key is optional and left out when there is nothing to say, so v1.4 is
+read by a v1.3 hub (which ignores the new keys and never runs
+`endpoint-revoke`) and a v1.3 plugin by a v1.4 hub (which refuses a revoke
+there without running it). `api` stays `1`.
+
+```jsonc
+{
+  "capabilities": { "endpoint": true, "resume": true, "endpoint_revoke": true }
+}
+```
+
+| Capability | Command | Output |
+| --- | --- | --- |
+| `endpoint_revoke` | `endpoint-revoke -- <id> --port <p> [--public]` | `{"port": <p>, "public": false, "revoked": true, "was_open": true}` |
+
+The options of `endpoint-revoke` may come before `--` or after the id.
+
+- **`endpoint-revoke`** ends every private link to port `<p>` that
+  `endpoint` gave before: its keys, its headers and the address itself
+  where that is what the provider can take away. When it answers, a
+  request with any of them is refused by the provider's edge. Links to
+  other ports, and the sandbox, stay as they were. `--public` ends the
+  port's public link instead; pill never passes it.
+  - `"revoked": true` is said only once it holds. A plugin that could not
+    delete one of the keys, whose provider is still deleting one when the
+    call's time is up (`timeout`), or that cannot tell, fails (exit 1) and
+    is asked again; it never answers `"revoked": false`. All four keys are
+    always given: pill takes an answer without one, with another `port`, or
+    with a `public` that is not `false`, as a failure.
+  - `was_open` says whether there was a link to end. Revoking is
+    idempotent: on a sandbox the provider has, a port never opened or one
+    revoked already answers `"revoked": true, "was_open": false`.
+  - A sandbox the provider does not have is `not_found`, never a revoke
+    that worked: its id may belong to another account or workspace, where
+    its links still open.
+  - A private link revoked is refused for good: its key, and any cookie a
+    browser was given for it, open nothing again (`403`, or `404` where the
+    provider took the address away), whatever is opened on the port later.
+    `endpoint` for the port gives a new link with a new key, which may be
+    at another URL.
+  - A public link has no key to refuse: revoking it (`--public`) closes the
+    port's address, and a public endpoint opened on the port later may be
+    at the same URL, where an old copy of the link works again.
+  - Errors: `invalid_input` (the port), `not_found`, `timeout`, or the
+    provider's own code. No message holds a key, as for `endpoint`.
+- **`endpoint.expires_at`**: when the link stops working, in milliseconds
+  since 1970 (a whole number above 0). The earliest time the plugin knows:
+  its key's end, or its sandbox's. Left out when there is none, when the
+  provider does not say, or when using the sandbox moves it (a time that a
+  later `endpoint` extends would call a leaked link dead while it works).
+  It is the latest the link works, not a promise that it lasts: a later
+  `endpoint` on the port may replace its key and end it sooner, as
+  Blaxel's does.
+- **`endpoint.lifetime`**: what ends it, as one word of 1 to 32 of
+  `[a-z0-9_-]`: `ttl` (its time runs out, `expires_at`), `until_stopped`
+  (the sandbox stops or is destroyed), `until_revoked` (nothing but
+  `endpoint-revoke`). A hub shows a word it does not know as it is, and
+  leaves out an `expires_at` or a `lifetime` not said so; neither ever makes
+  it refuse the address.
+- **In pill.** `sandbox_preview` answers with `expires_at` and `lifetime`
+  where they are known, and `revocable`: whether `sandbox_preview_revoke`
+  works there. For a sandbox a job kept with a time to live, `expires_at` is
+  the earlier of the link's time and the sandbox's own; where that is the
+  sandbox's, `until_stopped`, `until_revoked` or no lifetime reads as
+  `ttl`. A thread revokes the links of
+  its own sandbox and of one its job kept; its project's Hive those of a
+  thread of the project too (`thread`), so one a worker leaked is ended
+  without waiting for the sandbox to sleep; the member any. Never a
+  contact's conversation, nor a thread that only reads. pill never asks to
+  revoke the port of its own `pill-node sandbox-server`: the thread runs
+  over it.
+
+`pill-hub plugin test` runs neither `endpoint` nor `endpoint-revoke` (it
+makes no sandbox), so a plugin of v1.1 to v1.3 passes as it did.
+
+Of the integrated providers, Blaxel revokes: its plugin deletes pill's
+tokens of the port's preview and then the preview, and waits until Blaxel
+answers `404` for it; a link lasts 30 days (`ttl`), or until the next
+`endpoint` on its port. E2B's traffic token is the whole sandbox's, so one
+port's links cannot be revoked: a job's sandbox's say its time to live
+(`ttl`), and a thread's `until_stopped` alone, since every reconnect
+extends it. The others say neither yet, and
+their links end as the sandbox is stopped or destroyed.
 
 ### Integrated providers
 

@@ -249,7 +249,7 @@ pub fn describe() -> Value {
         // No `endpoint`: boxd's routes have no private form, and a hub
         // that saw it would make a machine for a thread only to fail at
         // its endpoint. `endpoint --public` still works, asked directly.
-        capabilities: Some(Capabilities { endpoint: false, resume: true, closed_inbound: None, bind_all_interfaces: false }),
+        capabilities: Some(Capabilities { endpoint: false, resume: true, closed_inbound: None, bind_all_interfaces: false, endpoint_revoke: false }),
         resources: Some(describe_resources()),
         tier: None,
     };
@@ -848,7 +848,7 @@ pub fn endpoint(ctx: &Ctx, id: &str, port: u16, public: bool) -> Result<Value, F
     }
     let zone = host(&vm.access_domain).unwrap_or_else(|| "boxd.sh".to_owned());
     let domain = found.and_then(|p| host(&p.domain)).or_else(|| host(&format!("{name}.{}.{zone}", vm.name))).ok_or_else(|| Fail::bad_answer(format!("boxd gave no host for the route to port {port} of {id}")))?;
-    let answer = EndpointAnswer { url: format!("https://{domain}"), port: Some(port), public: true, headers: BTreeMap::new() };
+    let answer = EndpointAnswer { url: format!("https://{domain}"), port: Some(port), public: true, headers: BTreeMap::new(), expires_at: None, lifetime: None };
     serde_json::to_value(answer).map_err(|err| Fail::new(1, codes::INTERNAL, err.to_string()))
 }
 

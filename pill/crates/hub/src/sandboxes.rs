@@ -66,18 +66,21 @@ const PER_PAGE: u32 = 10;
 const PER_PAGE_MOST: u32 = 50;
 
 /// A private address into a sandbox (v1.2 `endpoint`): its URL and the
-/// headers every request to it carries. Its `Debug` shows no header's
-/// value, nor the URL's key.
+/// headers every request to it carries; and (v1.4) when it stops working,
+/// in milliseconds, and what ends it, where its plugin says. Its `Debug`
+/// shows no header's value, nor the URL's key.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SandboxEndpoint {
     pub url: String,
     pub headers: BTreeMap<String, String>,
+    pub expires_at: Option<i64>,
+    pub lifetime: Option<String>,
 }
 
 impl std::fmt::Debug for SandboxEndpoint {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let names: Vec<&str> = self.headers.keys().map(String::as_str).collect();
-        f.debug_struct("SandboxEndpoint").field("url", &redact_token(&self.url)).field("headers", &names).finish()
+        f.debug_struct("SandboxEndpoint").field("url", &redact_token(&self.url)).field("headers", &names).field("expires_at", &self.expires_at).field("lifetime", &self.lifetime).finish()
     }
 }
 
@@ -86,6 +89,35 @@ impl SandboxEndpoint {
     pub fn secrets(&self) -> Vec<&str> {
         self.headers.values().map(String::as_str).collect()
     }
+}
+
+/// What `endpoint-revoke` (v1.4) did: no private link to the port made
+/// before works now; `was_open`, whether there was one to end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EndpointRevoked {
+    pub port: u16,
+    pub public: bool,
+    pub revoked: bool,
+    pub was_open: bool,
+}
+
+/// The longest word an endpoint's `lifetime` is.
+pub const ENDPOINT_LIFETIME_CHARS_MOST: usize = 32;
+
+/// An endpoint's `expires_at` (v1.4) as it is shown: a time after 1970, in
+/// milliseconds. Anything else is none said, never a refusal: the address
+/// works all the same.
+fn endpoint_expires_at(said: &Value) -> Option<i64> {
+    said.as_i64().filter(|at| *at > 0)
+}
+
+/// An endpoint's `lifetime` (v1.4) as it is shown: one short word of
+/// `[a-z0-9_-]`, so nothing else a plugin says (a key least of all) is
+/// ever passed on as one. Anything else is none said, never a refusal.
+fn endpoint_lifetime(said: &Value) -> Option<String> {
+    let word = said.as_str()?.trim();
+    let ok = (1..=ENDPOINT_LIFETIME_CHARS_MOST).contains(&word.len()) && word.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-');
+    ok.then(|| word.to_owned())
 }
 
 /// The most headers a private endpoint may ask for, and bytes of one.
@@ -982,7 +1014,7 @@ pub fn described(out: &Value) -> Result<Described, String> {
         }
         Some(_) => return Err("`capabilities.closed_inbound` is the provider's most closed inbound mode, as text".into()),
     };
-    let capabilities = SandboxCapabilities { endpoint: flag("endpoint")?, resume: flag("resume")?, isolated: create.iter().any(|o| o == "isolated"), closed_inbound };
+    let capabilities = SandboxCapabilities { endpoint: flag("endpoint")?, resume: flag("resume")?, isolated: create.iter().any(|o| o == "isolated"), closed_inbound, endpoint_revoke: flag("endpoint_revoke")? };
     let binds_all = flag("bind_all_interfaces")?;
     // v1.2, beside `fields` too: its sizes and GPUs. Left out by an older
     // plugin: none, and a job asks no size of it.
@@ -1762,7 +1794,36 @@ impl Sandboxes {
         if headers.values().any(|v| keys.iter().any(|k| k.len() >= 4 && v.contains(k.as_str()))) {
             return Err("endpoint: the plugin gave the provider's own key as the address's header: refused".into());
         }
-        Ok(SandboxEndpoint { url: url.to_owned(), headers })
+        Ok(SandboxEndpoint { url: url.to_owned(), headers, expires_at: endpoint_expires_at(&out["expires_at"]), lifetime: endpoint_lifetime(&out["lifetime"]) })
+    }
+
+    /// Ends every private link to `port` in a sandbox made before now (v1.4
+    /// `endpoint-revoke`), never a public one: `--public` is never asked.
+    /// A provider that cannot is refused before anything is run, and only
+    /// an answer that says this port's private links are revoked, and
+    /// whether one was open, is taken as done. Whose sandbox it is, and that the port is not the
+    /// sandbox server's own, is the caller's to check first.
+    pub async fn revoke_private_endpoint(&self, provider: &SandboxProvider, sandbox: &str, port: u16) -> Result<EndpointRevoked, String> {
+        if !provider.effective_capabilities().endpoint_revoke {
+            return Err(format!("{} does not support revoking individual preview links (stop or destroy the sandbox to invalidate them)", provider.name));
+        }
+        if port == 0 {
+            return Err("a port is 1 to 65535".into());
+        }
+        let sandbox = sandbox_id(sandbox)?;
+        let asked = port.to_string();
+        let out = self.run(provider, &["endpoint-revoke", "--", sandbox, "--port", &asked]).await.map_err(|why| redact_token(&why))?;
+        if out["revoked"].as_bool() != Some(true) {
+            return Err("endpoint-revoke: the plugin did not say the links are revoked".into());
+        }
+        if out["public"].as_bool() != Some(false) {
+            return Err("endpoint-revoke: the plugin did not say it was the private links it revoked".into());
+        }
+        if out["port"].as_u64() != Some(u64::from(port)) {
+            return Err("endpoint-revoke: the plugin did not say it was this port's links it revoked".into());
+        }
+        let was_open = out["was_open"].as_bool().ok_or("endpoint-revoke: the plugin did not say whether a link was open")?;
+        Ok(EndpointRevoked { port, public: false, revoked: true, was_open })
     }
 
     /// Every value of a provider's kept secret never to be shown.
@@ -8039,9 +8100,110 @@ mod tests {
         }
         let many: serde_json::Map<String, Value> = (0..=ENDPOINT_HEADERS_MOST).map(|n| (format!("X-H{n}"), json!("v"))).collect();
         assert!(endpoint_headers(&Value::Object(many)).unwrap_err().contains("at most 16"));
-        let e = SandboxEndpoint { url: "https://a.example/?_token=t0k3n".into(), headers: ok };
+        let e = SandboxEndpoint { url: "https://a.example/?_token=t0k3n".into(), headers: ok, expires_at: None, lifetime: None };
         let shown = format!("{e:?}");
         assert!(!shown.contains("tok-s3cr3t") && !shown.contains("t0k3n") && shown.contains("X-Blaxel-Preview-Token"), "{shown}");
+    }
+
+    /// What v1.4 adds to an endpoint is shown only as it should be said; a
+    /// plugin that says it wrongly still gives its address.
+    #[test]
+    fn an_endpoints_time_and_lifetime_are_said_only_as_they_should_be() {
+        assert_eq!(endpoint_expires_at(&json!(1_800_000_000_000_i64)), Some(1_800_000_000_000));
+        for bad in [Value::Null, json!(0), json!(-1), json!("1800000000000"), json!(1.5), json!(u64::MAX), json!([1])] {
+            assert_eq!(endpoint_expires_at(&bad), None, "{bad}");
+        }
+        for ok in ["ttl", "until_stopped", "until-revoked", "v2", " ttl ", &"x".repeat(32)] {
+            assert_eq!(endpoint_lifetime(&json!(ok)).as_deref(), Some(ok.trim()), "{ok}");
+        }
+        for bad in [Value::Null, json!(""), json!("  "), json!("TTL"), json!("a b"), json!("x".repeat(33)), json!("é"), json!("https://a/?_token=t"), json!(7), json!({ "ttl": 1 })] {
+            assert_eq!(endpoint_lifetime(&bad), None, "{bad}");
+        }
+    }
+
+    /// v1.4's revoke is a capability a plugin says; one before says none.
+    #[test]
+    fn a_v1_4_describe_says_whether_it_revokes() {
+        let of = |caps: Value| described(&json!({ "api": 1, "name": "X", "fields": {}, "capabilities": caps }));
+        assert!(of(json!({ "endpoint": true, "endpoint_revoke": true })).unwrap().capabilities.endpoint_revoke);
+        assert!(!of(json!({ "endpoint": true })).unwrap().capabilities.endpoint_revoke);
+        assert!(!of(json!({ "endpoint": true, "endpoint_revoke": null })).unwrap().capabilities.endpoint_revoke);
+        assert!(of(json!({ "endpoint_revoke": "yes" })).unwrap_err().contains("capabilities.endpoint_revoke"));
+    }
+
+    /// Links are revoked only by a provider that can, never asked public,
+    /// and only an answer that says so whole is taken as done. No key is
+    /// ever in an error.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn links_are_revoked_only_where_the_plugin_says_so() {
+        const PLUGIN: &str = "#!/bin/sh\nhere=$(dirname \"$0\")\necho \"$*\" >> \"$here/calls\"\ncat \"$here/answer\"\n[ -f \"$here/fails\" ] && exit 1\nexit 0\n";
+        let (dir, plugin) = script("pill-sandbox-revokes", PLUGIN);
+        let keys = Arc::new(Keys::open(&dir.0.join("keys.db"), &dir.0.join("local.key")).unwrap());
+        let sandboxes = Sandboxes::new(keys);
+        let mut provider = SandboxProvider {
+            reach: Default::default(),
+            id: pill_proto::SandboxProviderId::parse("sbx_01JD0000000000000000000008").unwrap(),
+            name: "Lab".into(),
+            kind: SandboxKind::Custom,
+            plugin: plugin.to_string_lossy().into_owned(),
+            credential: None,
+            fields: SandboxFields::default(),
+            count: None,
+            checked_at: None,
+            added_at: 0,
+            use_for_heavy_jobs: false,
+            package: None,
+            setup_url: None,
+            tier: None,
+            capabilities: SandboxCapabilities { endpoint: true, resume: true, ..SandboxCapabilities::default() },
+            resources: Default::default(),
+            sizing: Default::default(),
+        };
+        let calls = || std::fs::read_to_string(dir.0.join("calls")).unwrap_or_default();
+        let answer = |said: &Value| std::fs::write(dir.0.join("answer"), said.to_string()).unwrap();
+
+        // One that cannot (v1.1 to v1.3): refused, its plugin never run.
+        answer(&json!({ "port": 3000, "public": false, "revoked": true, "was_open": true }));
+        let why = sandboxes.revoke_private_endpoint(&provider, "sb-1", 3000).await.unwrap_err();
+        assert_eq!(why, "Lab does not support revoking individual preview links (stop or destroy the sandbox to invalidate them)");
+        provider.capabilities.endpoint_revoke = true;
+        for (sandbox, port) in [("sb-1", 0), ("--all", 3000), ("", 3000)] {
+            assert!(sandboxes.revoke_private_endpoint(&provider, sandbox, port).await.is_err(), "{sandbox:?} {port}");
+        }
+        assert_eq!(calls(), "", "never run");
+
+        let done = sandboxes.revoke_private_endpoint(&provider, "sb-1", 3000).await.unwrap();
+        assert_eq!(done, EndpointRevoked { port: 3000, public: false, revoked: true, was_open: true });
+        assert_eq!(calls(), "endpoint-revoke -- sb-1 --port 3000\n", "never asked public");
+        // One that was not open.
+        answer(&json!({ "port": 3000, "public": false, "revoked": true, "was_open": false }));
+        assert!(!sandboxes.revoke_private_endpoint(&provider, "sb-1", 3000).await.unwrap().was_open);
+
+        for bad in [
+            json!({}),
+            json!({ "port": 3000, "public": false, "was_open": true }),
+            json!({ "port": 3000, "public": false, "revoked": false, "was_open": true }),
+            json!({ "port": 3000, "public": false, "revoked": "true", "was_open": true }),
+            json!({ "port": 3000, "public": false, "revoked": true }),
+            json!({ "port": 3000, "public": false, "revoked": true, "was_open": "yes" }),
+            json!({ "port": 3000, "revoked": true, "was_open": true }),
+            json!({ "port": 3000, "public": null, "revoked": true, "was_open": true }),
+            json!({ "port": 3000, "public": true, "revoked": true, "was_open": true }),
+            json!({ "port": 3000, "public": "no", "revoked": true, "was_open": true }),
+            json!({ "public": false, "revoked": true, "was_open": true }),
+            json!({ "port": null, "public": false, "revoked": true, "was_open": true }),
+            json!({ "port": "3000", "public": false, "revoked": true, "was_open": true }),
+            json!({ "port": 3001, "public": false, "revoked": true, "was_open": true }),
+        ] {
+            answer(&bad);
+            let why = sandboxes.revoke_private_endpoint(&provider, "sb-1", 3000).await.unwrap_err();
+            assert!(why.starts_with("endpoint-revoke: "), "{bad}: {why}");
+        }
+        std::fs::write(dir.0.join("fails"), "").unwrap();
+        answer(&json!({ "error": { "code": "unavailable", "message": "down: https://x.example/?_token=t0k3n-s3cret" } }));
+        let why = sandboxes.revoke_private_endpoint(&provider, "sb-1", 3000).await.unwrap_err();
+        assert!(why.contains("down") && !why.contains("t0k3n-s3cret"), "{why}");
     }
 
     /// A describe of v1.2 says its sizes and GPUs and whether its server
@@ -12514,7 +12676,7 @@ esac
         let boat = described(&json!({ "api": 1, "name": "boat.dev", "create": ["project", "ttl", "from", "inbound", "isolated"],
             "fields": { "live_sandboxes": true, "stop_action": true, "warm_bases": true }, "capabilities": { "endpoint": true, "resume": true } }))
         .unwrap();
-        assert_eq!(boat.capabilities, SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None });
+        assert_eq!(boat.capabilities, SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false });
         assert_eq!(boat.create, ["project", "ttl", "from", "inbound", "isolated"]);
         // An endpoint without `--isolated` in `create` is not isolated.
         let open = described(&json!({ "api": 1, "name": "Open", "fields": {}, "capabilities": { "endpoint": true } })).unwrap();
@@ -12531,7 +12693,7 @@ esac
         let private = described(&json!({ "api": 1, "name": "Lab Sandbox", "create": ["project", "ttl", "from", "inbound", "isolated"],
             "fields": { "live_sandboxes": true, "stop_action": true }, "capabilities": { "endpoint": true, "resume": true } }))
         .unwrap();
-        assert_eq!(private.capabilities, SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None });
+        assert_eq!(private.capabilities, SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false });
         let named = described(&json!({ "api": 1, "name": "Lab Sandbox", "create": ["inbound", "isolated"], "fields": {},
             "capabilities": { "endpoint": true, "closed_inbound": "private-only" } }))
         .unwrap();
@@ -12624,7 +12786,7 @@ esac
         assert!(!sandboxes.takes_from(&provider).await, "known from before");
         let v2 = sandboxes.describe_provider(&provider).await.unwrap();
         assert_eq!(v2.fields, SandboxFields { live_sandboxes: true, warm_bases: true, ..SandboxFields::default() });
-        assert_eq!(v2.capabilities, SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: Some("private-only".into()) });
+        assert_eq!(v2.capabilities, SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: Some("private-only".into()), endpoint_revoke: false });
         assert!(sandboxes.takes_from(&provider).await, "followed with no restart");
 
         // Broken now: refused, and what was known stays.

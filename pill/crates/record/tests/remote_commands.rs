@@ -917,7 +917,7 @@ fn a_cloud_sandbox_thread_asks_for_remote_commands_and_runs_one() {
             name: Some("Cloud".into()),
             credential: None,
             fields: Some(SandboxFields::default()),
-            capabilities: Some(SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None }),
+            capabilities: Some(SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false }),
             key: None,
             setup_url: None,
             tier: None,

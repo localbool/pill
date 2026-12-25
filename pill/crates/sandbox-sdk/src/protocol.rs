@@ -1,5 +1,5 @@
-//! The Pill Sandbox Plugin API's answers as types, v1 through v1.3. Every
-//! v1.1, v1.2 and v1.3 addition is optional and left out when empty, so what a
+//! The Pill Sandbox Plugin API's answers as types, v1 through v1.4. Every
+//! v1.1, v1.2, v1.3 and v1.4 addition is optional and left out when empty, so what a
 //! plugin says stays readable by a hub that predates it: a v1 hub refuses
 //! a `fields` key it does not know, and ignores keys it does not read.
 
@@ -79,6 +79,10 @@ pub struct Capabilities {
     /// a thread's server so. Left out when false.
     #[serde(default, skip_serializing_if = "is_false")]
     pub bind_all_interfaces: bool,
+    /// v1.4: it takes `endpoint-revoke -- <id> --port <p> [--public]`, which
+    /// ends the links to one port early. Left out when false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub endpoint_revoke: bool,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -164,12 +168,31 @@ pub struct EndpointAnswer {
     pub public: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub headers: BTreeMap<String, String>,
+    /// v1.4: when the link stops working, in milliseconds since 1970. Left
+    /// out when the provider sets no time, or says none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
+    /// v1.4: what ends it, as a short word (`1..=32` of `[a-z0-9_-]`):
+    /// `ttl`, `until_stopped`, `until_revoked`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifetime: Option<String>,
+}
+
+/// v1.4 `endpoint-revoke`'s answer: no link to the port made before works
+/// now. `was_open`: whether there was one to end (false on a second ask:
+/// revoking is idempotent).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndpointRevokeAnswer {
+    pub port: u16,
+    pub public: bool,
+    pub revoked: bool,
+    pub was_open: bool,
 }
 
 impl std::fmt::Debug for EndpointAnswer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let headers: Vec<&str> = self.headers.keys().map(String::as_str).collect();
-        f.debug_struct("EndpointAnswer").field("url", &crate::redact_url_tokens(&self.url)).field("port", &self.port).field("public", &self.public).field("headers", &headers).finish()
+        f.debug_struct("EndpointAnswer").field("url", &crate::redact_url_tokens(&self.url)).field("port", &self.port).field("public", &self.public).field("headers", &headers).field("expires_at", &self.expires_at).field("lifetime", &self.lifetime).finish()
     }
 }
 
@@ -215,11 +238,21 @@ mod tests {
         let d: Describe = serde_json::from_value(json!({ "api": 1, "name": "x", "create": ["inbound"], "fields": {}, "capabilities": { "closed_inbound": "closed" } })).unwrap();
         assert!(d.secrets.is_empty());
         assert_eq!(d.create, ["inbound"]);
-        assert_eq!(d.capabilities, Some(Capabilities { endpoint: false, resume: false, closed_inbound: Some("closed".into()), bind_all_interfaces: false }));
+        assert_eq!(d.capabilities, Some(Capabilities { endpoint: false, resume: false, closed_inbound: Some("closed".into()), bind_all_interfaces: false, endpoint_revoke: false }));
         // v1.2's bind is said only when true, and read back.
         let all = Capabilities { endpoint: true, bind_all_interfaces: true, ..Capabilities::default() };
         assert_eq!(serde_json::to_value(&all).unwrap(), json!({ "endpoint": true, "resume": false, "bind_all_interfaces": true }));
         assert!(!serde_json::to_string(&Capabilities::default()).unwrap().contains("bind_all"));
+    }
+
+    #[test]
+    fn v1_4_revoke_is_said_only_where_it_is() {
+        let can = Capabilities { endpoint: true, endpoint_revoke: true, ..Capabilities::default() };
+        assert_eq!(serde_json::to_value(&can).unwrap(), json!({ "endpoint": true, "resume": false, "endpoint_revoke": true }));
+        assert!(!serde_json::to_string(&Capabilities::default()).unwrap().contains("revoke"));
+        assert!(!serde_json::from_value::<Capabilities>(json!({ "endpoint": true })).unwrap().endpoint_revoke);
+        let done = EndpointRevokeAnswer { port: 3000, public: false, revoked: true, was_open: false };
+        assert_eq!(serde_json::to_value(&done).unwrap(), json!({ "port": 3000, "public": false, "revoked": true, "was_open": false }));
     }
 
     #[test]
@@ -245,13 +278,21 @@ mod tests {
 
     #[test]
     fn an_endpoint_s_headers_are_secrets_never_shown() {
-        let plain = EndpointAnswer { url: "https://a".into(), port: Some(80), public: true, headers: BTreeMap::new() };
+        let plain = EndpointAnswer { url: "https://a".into(), port: Some(80), public: true, headers: BTreeMap::new(), expires_at: None, lifetime: None };
         assert_eq!(serde_json::to_string(&plain).unwrap(), r#"{"url":"https://a","port":80,"public":true}"#);
-        let private = EndpointAnswer { url: "https://a?_token=t0k3n".into(), port: None, public: false, headers: [("X-Preview-Token".to_owned(), "hdr-s3cr3t".to_owned())].into() };
+        let private = EndpointAnswer { url: "https://a?_token=t0k3n".into(), port: None, public: false, headers: [("X-Preview-Token".to_owned(), "hdr-s3cr3t".to_owned())].into(), expires_at: None, lifetime: None };
         let shown = format!("{private:?}");
         assert!(!shown.contains("hdr-s3cr3t") && !shown.contains("t0k3n") && shown.contains("X-Preview-Token"), "{shown}");
         assert_eq!(private.secrets(), ["hdr-s3cr3t"]);
         assert_eq!(serde_json::to_value(&private).unwrap()["headers"], json!({ "X-Preview-Token": "hdr-s3cr3t" }));
+        // v1.4's times are no secret: shown, and left out when none.
+        let timed = EndpointAnswer { expires_at: Some(1_800_000_000_000), lifetime: Some("ttl".into()), ..private };
+        let shown = format!("{timed:?}");
+        assert!(shown.contains("1800000000000") && shown.contains("ttl") && !shown.contains("hdr-s3cr3t") && !shown.contains("t0k3n"), "{shown}");
+        let said = serde_json::to_value(&timed).unwrap();
+        assert_eq!((said["expires_at"].as_i64(), said["lifetime"].as_str()), (Some(1_800_000_000_000), Some("ttl")));
+        let before: EndpointAnswer = serde_json::from_value(json!({ "url": "https://a", "public": false })).unwrap();
+        assert_eq!((before.expires_at, before.lifetime), (None, None), "a plugin before v1.4 says neither");
         for ok in ["X-Daytona-Preview-Token", "Authorization", "x-e2b-traffic-access-token"] {
             assert!(endpoint_header_allowed(ok), "{ok}");
         }

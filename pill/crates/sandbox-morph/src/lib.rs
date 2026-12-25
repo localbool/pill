@@ -228,7 +228,7 @@ pub fn describe() -> Value {
         create: ["project", "ttl", "size", "vcpu", "ram_gb"].map(String::from).to_vec(),
         fields: Fields { active_count: true, live_sandboxes: true, owning_thread: true, image: false, age: true, resources: true, stop_action: true, warm_bases: false },
         // `endpoint` left out: a private one needs a key of its own (above).
-        capabilities: Some(Capabilities { endpoint: false, resume: true, closed_inbound: None, bind_all_interfaces: false }),
+        capabilities: Some(Capabilities { endpoint: false, resume: true, closed_inbound: None, bind_all_interfaces: false, endpoint_revoke: false }),
         resources: Some(describe_resources()),
         tier: None,
     };
@@ -873,7 +873,7 @@ impl Morph<'_> {
         if service.get("auth_mode").and_then(Value::as_str).is_some_and(|m| m != "none") {
             return Err(Fail::bad_answer(format!("Morph Cloud kept port {port} behind its key; it was asked public")));
         }
-        let answer = EndpointAnswer { url: url.to_owned(), port: Some(port), public: true, headers: Default::default() };
+        let answer = EndpointAnswer { url: url.to_owned(), port: Some(port), public: true, headers: Default::default(), expires_at: None, lifetime: None };
         serde_json::to_value(answer).map_err(|err| Fail::new(1, "internal", err.to_string()))
     }
 }

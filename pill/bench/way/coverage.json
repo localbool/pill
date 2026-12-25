@@ -3688,6 +3688,12 @@
       "flat": false,
       "exempt": "Acts on a running cloud sandbox thread; the bench runs none (no sandbox provider, no network)."
     },
+    "sandbox_preview_revoke": {
+      "kind": "sandbox",
+      "core": null,
+      "flat": false,
+      "exempt": "Acts on a running cloud sandbox thread; the bench runs none (no sandbox provider, no network)."
+    },
     "sandbox_provider_add": {
       "kind": "command",
       "core": null,

@@ -344,7 +344,7 @@ pub fn describe() -> Value {
         setup_url: Some(SETUP_URL.into()),
         create: ["project", "ttl", "isolated", "size", "vcpu", "ram_gb"].map(String::from).to_vec(),
         fields: Fields { active_count: true, live_sandboxes: true, owning_thread: true, image: false, age: true, resources: true, stop_action: true, warm_bases: false },
-        capabilities: Some(Capabilities { endpoint: true, resume: true, closed_inbound: None, bind_all_interfaces: false }),
+        capabilities: Some(Capabilities { endpoint: true, resume: true, closed_inbound: None, bind_all_interfaces: false, endpoint_revoke: false }),
         resources: Some(describe_resources()),
         tier: None,
     };
@@ -978,7 +978,12 @@ pub fn resume(e2b: &E2b, id: &str) -> Result<Value, Fail> {
 /// WebSocket's upgrade); it is in the answer's `headers`, on stdout alone,
 /// and scrubbed from every failure. A sandbox whose URLs take traffic
 /// without the token is not private: asked private, it is `not_private`,
-/// and no URL is printed.
+/// and no URL is printed. A job's private one says when its sandbox's time
+/// runs out (v1.4, `ttl`): E2B's own `endAt` where `connect` gives it, else
+/// the time it was asked. A thread's (or one not known to be a job's) says
+/// `until_stopped` and no time: the token is the whole sandbox's, and each
+/// later `endpoint` or reconnect extends it, so a time said now would call
+/// a link that leaked dead while it still works.
 pub fn endpoint(e2b: &E2b, id: &str, port: u16, public: bool) -> Result<Value, Fail> {
     let deadline = Deadline::within(e2b.env.overall, "endpoint");
     let detail = look(e2b, id, deadline.request()?).map_err(e2b_fail)?;
@@ -989,11 +994,23 @@ pub fn endpoint(e2b: &E2b, id: &str, port: u16, public: bool) -> Result<Value, F
     let sandbox = Sandbox::from_answer(id, &detail)?;
     let mut headers = std::collections::BTreeMap::new();
     let mut domain = sandbox.domain.clone();
+    let (mut expires_at, mut lasts) = (None, None);
     if private {
         // The traffic token is in `connect`'s answer alone, not in `GET`'s;
         // `connect` keeps a thread's day, never cut to 300 s, and a job's
         // own time, never stretched to a day ([`endpoint_ttl_s`]).
-        let got = connect_sandbox(e2b, id, &mut connect_body(endpoint_ttl_s(&detail, now_s())), &deadline).map_err(e2b_fail)?;
+        let now = now_s();
+        let mut body = connect_body(endpoint_ttl_s(&detail, now));
+        let got = connect_sandbox(e2b, id, &mut body, &deadline).map_err(e2b_fail)?;
+        if lifetime(&detail) == Lifetime::Job {
+            lasts = Some("ttl".to_owned());
+            // Not said by E2B: the time it was given, `body`'s, cut to the
+            // Hobby plan's hour where that is all it allows.
+            let ends = got.get("endAt").and_then(epoch_s).or_else(|| body["timeout"].as_i64().map(|ttl| now + ttl));
+            expires_at = ends.map(|at| at * 1000);
+        } else {
+            lasts = Some("until_stopped".to_owned());
+        }
         let token = got.get("trafficAccessToken").and_then(Value::as_str).filter(|t| !t.is_empty()).ok_or_else(|| Fail::bad_answer(format!("E2B gave no traffic token for the private sandbox {id}")))?;
         held::hold_on_failure(token);
         domain = Sandbox::from_answer(id, &got)?.domain.or(domain);
@@ -1004,7 +1021,7 @@ pub fn endpoint(e2b: &E2b, id: &str, port: u16, public: bool) -> Result<Value, F
         return Err(Fail::bad_answer("E2B's sandbox id cannot be a host name"));
     }
     let url = format!("https://{port}-{host_id}.{}", domain.as_deref().unwrap_or(&e2b.domain));
-    let answer = EndpointAnswer { url, port: Some(port), public: !private, headers };
+    let answer = EndpointAnswer { url, port: Some(port), public: !private, headers, expires_at, lifetime: lasts };
     serde_json::to_value(answer).map_err(|err| Fail::new(1, codes::INTERNAL, err.to_string()))
 }
 

@@ -1144,7 +1144,7 @@ pub fn endpoint(d: &V2, env: &Env, id: &str, port: u16) -> Result<Value, Fail> {
         return Err(Fail::new(1, codes::NOT_PRIVATE, format!("Daytona gave port {port} of {id} no preview token: its preview is public; make it private before using it")));
     };
     let headers: BTreeMap<String, String> = [("X-Daytona-Preview-Token".to_owned(), token.to_owned()), ("X-Daytona-Skip-Preview-Warning".to_owned(), "true".to_owned())].into();
-    let answer = EndpointAnswer { url: url.to_owned(), port: Some(port), public: false, headers };
+    let answer = EndpointAnswer { url: url.to_owned(), port: Some(port), public: false, headers, expires_at: None, lifetime: None };
     serde_json::to_value(answer).map_err(|err| crate::scrubbed(Fail::new(1, codes::INTERNAL, err.to_string()), &held))
 }
 

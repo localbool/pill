@@ -43,6 +43,21 @@ struct State {
     processes_hang: bool,
     /// Preview tokens, by name, oldest first.
     tokens: Vec<String>,
+    /// A preview deleted says `DELETING`, and its name is taken, for this
+    /// many looks more.
+    deleting_for: u32,
+    /// A preview is never deleted, though its delete is answered.
+    delete_ignored: bool,
+    /// A token's delete fails, its answer holding the token's value.
+    token_delete_fails: bool,
+    /// A preview's delete (`DELETE`) or read (`GET`) fails, its answer
+    /// holding a token's value.
+    preview_fails_on: Option<&'static str>,
+    /// A preview's first delete leaves it on record, `TERMINATED`, until it
+    /// is deleted again.
+    ends_on_record: bool,
+    /// A preview is always there to its maker (409) and never to a read.
+    name_held: bool,
     /// The preview's read after the token pads the token to the SDK's cut.
     preview_read_pads: bool,
     /// Each process's output folder (its `mkdir -m 700 '<dir>'`), by name.
@@ -78,6 +93,11 @@ fn captured(command: &str) -> (Option<String>, String) {
         Some(((dir, _), (_, line))) => (Some(dir.to_owned()), line.to_owned()),
         None => (None, command.to_owned()),
     }
+}
+
+/// A failure whose words hold the value of the token named `pill-leaky`.
+fn leaks() -> Reply {
+    Reply::json(500, json!({ "code": 500, "error": "internal", "message": "failed for token value-of-pill-leaky" }))
 }
 
 fn handle(state: &Mutex<State>, req: &Seen) -> Reply {
@@ -196,7 +216,7 @@ fn handle(state: &Mutex<State>, req: &Seen) -> Reply {
                 return missing();
             }
             let preview = req.body["metadata"]["name"].as_str().unwrap_or("").to_owned();
-            if s.previews.contains_key(&preview) {
+            if s.name_held || s.previews.contains_key(&preview) {
                 return Reply::json(409, json!({ "code": 409, "error": "Resource already exists" }));
             }
             let mut made = req.body.clone();
@@ -212,16 +232,45 @@ fn handle(state: &Mutex<State>, req: &Seen) -> Reply {
                 let pad = if s.preview_read_pads { "x".repeat(495) } else { "could not read preview for token ".into() };
                 return Reply::json(500, json!({ "code": 500, "error": "internal", "message": format!("{pad}{PREVIEW_TOKEN}") }));
             }
-            match s.previews.get(*preview) {
-                Some(p) => Reply::json(200, p.clone()),
-                None => missing(),
+            if s.preview_fails_on == Some("GET") {
+                return leaks();
             }
+            let Some(shown) = s.previews.get(*preview).cloned() else { return missing() };
+            if shown["status"] == "DELETING" {
+                if s.deleting_for == 0 {
+                    s.previews.remove(*preview);
+                    return missing();
+                }
+                s.deleting_for -= 1;
+            }
+            Reply::json(200, shown)
         }
-        ("GET", ["sandboxes", _, "previews", _, "tokens"]) => {
+        ("DELETE", ["sandboxes", _, "previews", preview]) => {
+            if s.preview_fails_on == Some("DELETE") {
+                return leaks();
+            }
+            let (ignored, slow, on_record) = (s.delete_ignored, s.deleting_for > 0, s.ends_on_record);
+            let Some(there) = s.previews.get_mut(*preview) else { return missing() };
+            if on_record && there["status"] != "TERMINATED" {
+                there["status"] = json!("TERMINATED");
+            } else if slow {
+                there["status"] = json!("DELETING");
+            } else if !ignored {
+                s.previews.remove(*preview);
+            }
+            Reply::json(200, json!({ "message": "deleted" }))
+        }
+        ("GET", ["sandboxes", _, "previews", preview, "tokens"]) => {
+            if !s.previews.contains_key(*preview) {
+                return missing();
+            }
             let listed: Vec<Value> = s.tokens.iter().map(|n| json!({ "metadata": { "name": n }, "spec": { "token": format!("value-of-{n}") } })).collect();
             Reply::json(200, json!(listed))
         }
         ("DELETE", ["sandboxes", _, "previews", _, "tokens", token]) => {
+            if s.token_delete_fails {
+                return Reply::json(500, json!({ "code": 500, "error": "internal", "message": format!("could not delete value-of-{token}") }));
+            }
             s.tokens.retain(|n| n != token);
             Reply::json(200, json!({ "message": "deleted" }))
         }
@@ -546,7 +595,11 @@ fn a_private_preview_carries_its_token_in_headers() {
     let id = create(&plugin);
     let out = plugin.run(&["endpoint", "--port", "9487", "--", &id]);
     assert_eq!(out.code, 0, "{}", out.stdout);
-    assert_eq!(out.json, json!({ "url": "https://pill-p9487-abc.us-pdx-1.preview.bl.run", "port": 9487, "public": false, "headers": { "X-Blaxel-Preview-Token": PREVIEW_TOKEN } }));
+    // v1.4: it says when its token runs out, 30 days from now.
+    let expires = out.json["expires_at"].as_i64().unwrap();
+    let days_30 = pill_sandbox_sdk::util::now_s() + 30 * 86_400;
+    assert!((days_30 - 60..=days_30).contains(&(expires / 1000)), "{expires}");
+    assert_eq!(out.json, json!({ "url": "https://pill-p9487-abc.us-pdx-1.preview.bl.run", "port": 9487, "public": false, "headers": { "X-Blaxel-Preview-Token": PREVIEW_TOKEN }, "expires_at": expires, "lifetime": "ttl" }));
     let made = mock.seen().into_iter().find(|r| r.method == "POST" && r.path().ends_with("/previews")).unwrap();
     assert_eq!(made.body, json!({ "metadata": { "name": "pill-p9487" }, "spec": { "port": 9487, "public": false } }));
     // The preview's own origin, no path or query: the hub's paths go to the port as they are.
@@ -554,7 +607,7 @@ fn a_private_preview_carries_its_token_in_headers() {
     assert_eq!(url.matches('/').count(), 2, "{url}");
     assert!(!url.contains('?'), "{url}");
     let token = mock.seen().into_iter().find(|r| r.path().ends_with("/tokens")).unwrap();
-    assert!(token.body["spec"]["expiresAt"].as_str().unwrap().ends_with('Z'));
+    assert_eq!(token.body["spec"]["expiresAt"], pill_sandbox_blaxel::rfc3339(expires / 1000), "the time Blaxel was asked");
     // pill's older tokens of the preview are deleted once a new one is made;
     // the new one, and tokens pill did not make, are kept.
     state.lock().unwrap().tokens.splice(0..0, ["pill-older1".to_owned(), "someone-else".to_owned()]);
@@ -564,6 +617,143 @@ fn a_private_preview_carries_its_token_in_headers() {
     let left = state.lock().unwrap().tokens.clone();
     assert_eq!(left.len(), 2, "{left:?}");
     assert!(left.contains(&"someone-else".to_owned()) && left.iter().any(|n| n.starts_with("pill-")) && !left.contains(&"pill-older1".to_owned()), "{left:?}");
+}
+
+#[test]
+fn revoking_a_port_deletes_its_tokens_and_its_preview() {
+    let (mock, state) = blaxel();
+    let plugin = plugin(&mock);
+    let id = create(&plugin);
+    let revoke = |args: &[&str]| plugin.run(&[&["endpoint-revoke"][..], args].concat());
+    // Never opened: nothing to end, said so.
+    let out = revoke(&["--port", "9487", "--", &id]);
+    assert_eq!((out.code, &out.json), (0, &json!({ "port": 9487, "public": false, "revoked": true, "was_open": false })), "{}", out.stdout);
+    for port in ["9487", "3000"] {
+        assert_eq!(plugin.run(&["endpoint", "--port", port, "--", &id]).code, 0);
+    }
+    assert_eq!(plugin.run(&["endpoint", "--port", "9487", "--public", "--", &id]).code, 0);
+    state.lock().unwrap().tokens.push("someone-else".to_owned());
+    mock.forget();
+    // The options after the id too.
+    let out = revoke(&["--", &id, "--port", "9487"]);
+    assert_eq!((out.code, &out.json), (0, &json!({ "port": 9487, "public": false, "revoked": true, "was_open": true })), "{}", out.stdout);
+    let deleted: Vec<String> = mock.seen().into_iter().filter(|r| r.method == "DELETE").map(|r| r.path().to_owned()).collect();
+    assert!(deleted.len() >= 2 && deleted.last().unwrap().ends_with("/previews/pill-p9487"), "the tokens, then the preview: {deleted:?}");
+    assert!(deleted.iter().all(|p| p.contains("/previews/pill-p9487") && !p.contains("someone-else")), "{deleted:?}");
+    // The port's private preview alone: another port's, and its public one, stay.
+    let left: Vec<String> = state.lock().unwrap().previews.keys().cloned().collect();
+    assert_eq!(left, ["pill-p3000", "pill-p9487-public"]);
+    // Again: nothing was open, and still revoked.
+    let out = revoke(&["--port", "9487", "--", &id]);
+    assert_eq!((out.json["revoked"].as_bool(), out.json["was_open"].as_bool()), (Some(true), Some(false)), "{}", out.stdout);
+    let out = revoke(&["--port", "9487", "--public", "--", &id]);
+    assert_eq!((out.json["public"].as_bool(), out.json["was_open"].as_bool()), (Some(true), Some(true)), "{}", out.stdout);
+    // A sandbox Blaxel does not have, or has deleted, is never a revoke that
+    // worked: its links may be open where this key does not reach.
+    let out = revoke(&["--port", "9487", "--", "pill-gone"]);
+    assert_eq!((out.code, out.error_code()), (1, Some("not_found")), "{}", out.stdout);
+    assert!(out.json.get("revoked").is_none(), "{}", out.stdout);
+    state.lock().unwrap().sandboxes.get_mut(&id).unwrap()["status"] = json!("TERMINATED");
+    let out = revoke(&["--port", "9487", "--", &id]);
+    assert_eq!((out.code, out.error_code()), (1, Some("not_found")), "{}", out.stdout);
+    assert_eq!(revoke(&["--port", "8080", "--", &id]).error_code(), Some("invalid_input"));
+    assert_eq!(revoke(&["--", &id]).code, 2, "a port is always named");
+}
+
+#[test]
+fn a_revoke_that_did_not_end_every_link_fails_and_shows_no_token() {
+    let (mock, state) = blaxel();
+    let plugin = plugin(&mock).env("PILL_SANDBOX_BLAXEL_DEADLINE_MS", "1500");
+    let id = create(&plugin);
+    assert_eq!(plugin.run(&["endpoint", "--port", "9487", "--", &id]).code, 0);
+    state.lock().unwrap().token_delete_fails = true;
+    let out = plugin.run(&["endpoint-revoke", "--port", "9487", "--", &id]);
+    assert_eq!(out.code, 1, "{}", out.stdout);
+    assert!(out.json.get("revoked").is_none() && !out.stdout.contains("value-of-"), "{}", out.stdout);
+    // Deleted, says Blaxel, and served all the same: never said revoked.
+    {
+        let mut s = state.lock().unwrap();
+        s.token_delete_fails = false;
+        s.delete_ignored = true;
+    }
+    let out = plugin.run(&["endpoint-revoke", "--port", "9487", "--", &id]);
+    assert_eq!((out.code, out.error_code()), (1, Some("timeout")), "{}", out.stdout);
+    state.lock().unwrap().delete_ignored = false;
+    // Nor does the preview's own delete or read show one, the tokens gone.
+    for on in ["DELETE", "GET"] {
+        {
+            let mut s = state.lock().unwrap();
+            s.tokens = vec!["pill-leaky".to_owned()];
+            s.preview_fails_on = Some(on);
+        }
+        assert_eq!(state.lock().unwrap().previews.len(), 1, "the premise: the preview is there");
+        let out = plugin.run(&["endpoint-revoke", "--port", "9487", "--", &id]);
+        assert_eq!(out.code, 1, "{on}: {}", out.stdout);
+        assert!(!out.stdout.contains("value-of-") && !out.stderr.contains("value-of-") && out.stdout.contains("[redacted]"), "{on}: {} {}", out.stdout, out.stderr);
+        let mut s = state.lock().unwrap();
+        s.preview_fails_on = None;
+        s.previews.insert("pill-p9487".to_owned(), json!({ "metadata": { "name": "pill-p9487" }, "spec": { "port": 9487, "public": false } }));
+    }
+    let out = plugin.run(&["endpoint-revoke", "--port", "9487", "--", &id]);
+    assert_eq!((out.code, out.json["revoked"].as_bool()), (0, Some(true)), "{}", out.stdout);
+}
+
+/// Being deleted is not deleted: a revoke is said to have worked only once
+/// Blaxel no longer has the preview, and out of time first it has not.
+#[test]
+fn a_revoke_waits_until_blaxel_no_longer_has_the_preview() {
+    let (mock, state) = blaxel();
+    let id = create(&plugin(&mock));
+    let open = || assert_eq!(plugin(&mock).run(&["endpoint", "--port", "9487", "--", &id]).code, 0);
+    open();
+    state.lock().unwrap().deleting_for = 4;
+    let out = plugin(&mock).run(&["endpoint-revoke", "--port", "9487", "--", &id]);
+    assert_eq!((out.code, out.json["was_open"].as_bool()), (0, Some(true)), "{}", out.stdout);
+    {
+        let s = state.lock().unwrap();
+        assert!(s.deleting_for == 0 && s.previews.is_empty(), "waited out: {:?}", s.previews);
+    }
+    open();
+    state.lock().unwrap().deleting_for = 1_000_000;
+    let out = plugin(&mock).env("PILL_SANDBOX_BLAXEL_DEADLINE_MS", "1500").run(&["endpoint-revoke", "--port", "9487", "--", &id]);
+    assert_eq!((out.code, out.error_code()), (1, Some("timeout")), "{}", out.stdout);
+    assert!(out.json.get("revoked").is_none(), "{}", out.stdout);
+    // Ended and kept on record: deleted again, as a sandbox is.
+    {
+        let mut s = state.lock().unwrap();
+        s.deleting_for = 0;
+        s.previews.clear();
+        s.ends_on_record = true;
+    }
+    open();
+    let out = plugin(&mock).run(&["endpoint-revoke", "--port", "9487", "--", &id]);
+    assert_eq!((out.code, out.json["revoked"].as_bool()), (0, Some(true)), "{}", out.stdout);
+    assert!(state.lock().unwrap().previews.is_empty());
+}
+
+#[test]
+fn a_port_just_revoked_gets_a_new_preview_once_blaxel_deleted_the_last() {
+    let (mock, state) = blaxel();
+    let id = create(&plugin(&mock));
+    // Never the one going, on which a token would open nothing; one ended
+    // and kept on record is deleted again.
+    for (status, looks) in [("DELETING", 4), ("TERMINATED", 0)] {
+        assert_eq!(plugin(&mock).run(&["endpoint", "--port", "9487", "--", &id]).code, 0);
+        {
+            let mut s = state.lock().unwrap();
+            s.previews.get_mut("pill-p9487").unwrap()["status"] = json!(status);
+            s.deleting_for = looks;
+        }
+        let out = plugin(&mock).run(&["endpoint", "--port", "9487", "--", &id]);
+        assert_eq!((out.code, out.json["public"].as_bool()), (0, Some(false)), "{status}: {}", out.stdout);
+        assert!(state.lock().unwrap().previews["pill-p9487"].get("status").is_none(), "{status}: made afresh");
+    }
+    // Neither made nor there until the time is up: asked again, never said
+    // to be a sandbox or port that is not there.
+    state.lock().unwrap().previews.clear();
+    state.lock().unwrap().name_held = true;
+    let out = plugin(&mock).env("PILL_SANDBOX_BLAXEL_DEADLINE_MS", "1500").run(&["endpoint", "--port", "9487", "--", &id]);
+    assert_eq!((out.code, out.error_code()), (1, Some("timeout")), "{}", out.stdout);
 }
 
 #[test]
@@ -590,7 +780,7 @@ fn a_preview_that_is_not_private_gives_no_url() {
     mock.forget();
     let out = plugin.run(&["endpoint", "--port", "5173", "--public", "--", &id]);
     assert_eq!((out.code, out.json["public"].as_bool()), (0, Some(true)), "{}", out.stdout);
-    assert!(out.json.get("headers").is_none());
+    assert!(out.json.get("headers").is_none() && out.json.get("expires_at").is_none() && out.json.get("lifetime").is_none(), "{}", out.stdout);
     assert!(!mock.seen().iter().any(|r| r.path().ends_with("/tokens")));
 }
 

@@ -804,6 +804,10 @@ pub(crate) enum Held {
     Sealed,
     /// As [`Held::Sealed`], and never a thread that only reads: it writes.
     Writes,
+    /// As [`Held::Contacts`], and never a thread that only reads: it
+    /// changes what the thread itself reaches alone (its own sandbox's
+    /// links), so a sealed one may, on its own side of the wall.
+    Changes,
 }
 
 /// Refuses a read that has a machine look at its own disk, or run a program
@@ -847,10 +851,10 @@ pub(crate) async fn held_from_thread(record: &Record, actor: &Actor, read: &str,
             if held == Held::Contacts {
                 return Ok(None);
             }
-            if crate::reach::reaching(store, &row)?.sides().any(|side| side.sealed) {
+            if held != Held::Changes && crate::reach::reaching(store, &row)?.sides().any(|side| side.sealed) {
                 return Ok(Some("a thread with a side of its work in a sealed compartment"));
             }
-            if held == Held::Writes && crate::runner::reads_only_of(store, &row)? {
+            if matches!(held, Held::Writes | Held::Changes) && crate::runner::reads_only_of(store, &row)? {
                 return Ok(Some("a thread that only reads"));
             }
             Ok(None)
@@ -7871,12 +7875,12 @@ mod held_from_threads {
         let worker: ThreadId = make(Command::ThreadCreate(serde_json::from_value(json!({ "project": open, "title": "Builds" })).unwrap())).await.parse().unwrap();
         let sealed: ThreadId = make(Command::ThreadCreate(serde_json::from_value(json!({ "project": vault, "title": "Books" })).unwrap())).await.parse().unwrap();
         let home: ThreadId = make(Command::ThreadCreate(serde_json::from_value(json!({ "title": "Errands" })).unwrap())).await.parse().unwrap();
-        for held in [Held::Contacts, Held::Sealed, Held::Writes] {
+        for held in [Held::Contacts, Held::Sealed, Held::Writes, Held::Changes] {
             for actor in [me.clone(), Actor::Hub, Actor::Thread { thread: worker.clone() }, Actor::Thread { thread: home.clone() }] {
                 assert_eq!(held_from_thread(&record, &actor, "git.detect", held).await, Ok(()), "{held:?} {actor:?}");
             }
             let walled = held_from_thread(&record, &Actor::Thread { thread: sealed.clone() }, "git.detect", held).await;
-            if held == Held::Contacts {
+            if matches!(held, Held::Contacts | Held::Changes) {
                 assert_eq!(walled, Ok(()));
             } else {
                 assert_eq!(walled, Err("`git.detect` is refused to a thread with a side of its work in a sealed compartment".into()));
@@ -7916,6 +7920,24 @@ mod held_from_threads {
             let refused = crate::board::read(&record, &with, &Actor::Thread { thread: sealed.clone() }, name, json!({})).await.expect_err(name);
             assert!(refused.contains("sealed compartment"), "{name}: {refused}");
         }
+        // A sandbox's links are revoked by a thread on either side of the
+        // wall (each passes the gate, and only the missing hub stops it),
+        // however it asks; never by one that only reads.
+        let revoke = |thread: &ThreadId, args: Value| {
+            let (record, with, actor) = (&record, &with, Actor::Thread { thread: thread.clone() });
+            async move { crate::board::read(record, with, &actor, "sandbox.preview_revoke", args).await.expect_err("no hub here") }
+        };
+        for thread in [&worker, &sealed] {
+            assert_eq!(revoke(thread, json!({ "port": 3000 })).await, "this hub runs no thread in a cloud sandbox");
+            assert_eq!(revoke(thread, json!({ "port": 3000, "sandbox": "sb-1" })).await, "sandboxes are reached on the hub");
+        }
+        let (of, reader) = (worker.clone(), |reads_only: bool, role: pill_proto::RoleId| Command::RoleUpdate(serde_json::from_value(json!({ "role": role, "reads_only": reads_only })).unwrap()));
+        let role = record.read(move |store| Ok(store.find::<Thread>(of.as_str())?.and_then(|row| row.role))).await.unwrap().expect("a project's thread has a role");
+        record.apply(Envelope::new("held-reads-only", me.clone(), reader(true, role.clone()))).await.unwrap();
+        for args in [json!({ "port": 3000 }), json!({ "port": 3000, "thread": worker }), json!({ "port": 3000, "sandbox": "sb-1" })] {
+            assert_eq!(revoke(&worker, args).await, "`sandbox.preview_revoke` is refused to a thread that only reads");
+        }
+        record.apply(Envelope::new("held-writes-again", me.clone(), reader(false, role))).await.unwrap();
         // An open thread passes the gate, and only the missing hub stops it.
         let stopped = crate::board::read(&record, &with, &Actor::Thread { thread: worker.clone() }, "git.detect", json!({})).await.expect_err("no hub here");
         assert_eq!(stopped, "Git accounts are checked on the hub");

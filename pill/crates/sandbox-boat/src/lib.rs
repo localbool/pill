@@ -339,7 +339,7 @@ pub fn describe() -> Value {
         fields: Fields { active_count: true, live_sandboxes: true, owning_thread: true, image: false, age: true, resources: true, stop_action: true, warm_bases: true },
         // v1.1: outside `fields`, which a v1 hub checks against the fields
         // it knows, refusing the rest.
-        capabilities: Some(Capabilities { endpoint: true, resume: true, closed_inbound: None, bind_all_interfaces: false }),
+        capabilities: Some(Capabilities { endpoint: true, resume: true, closed_inbound: None, bind_all_interfaces: false, endpoint_revoke: false }),
         // v1.2: outside `fields` too, ignored by a hub that does not read it.
         resources: Some(describe_resources()),
         tier: None,
@@ -1369,7 +1369,7 @@ fn endpoint_answer(got: &Value, id: &str, port: u16, public: bool, relay: Option
         // public while it holds the port, so the refusal stands.
         return Err(relay);
     }
-    let answer = EndpointAnswer { url: url.to_owned(), port: Some(port), public: !private, headers: Default::default() };
+    let answer = EndpointAnswer { url: url.to_owned(), port: Some(port), public: !private, headers: Default::default(), expires_at: None, lifetime: None };
     serde_json::to_value(answer).map_err(|err| Fail::new(1, "internal", err.to_string()))
 }
 

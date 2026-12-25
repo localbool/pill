@@ -883,7 +883,7 @@ mod tests {
             package: None,
             setup_url: None,
             tier: None,
-            capabilities: crate::places::SandboxCapabilities { endpoint: true, resume: true, isolated, closed_inbound: None },
+            capabilities: crate::places::SandboxCapabilities { endpoint: true, resume: true, isolated, closed_inbound: None, endpoint_revoke: false },
             resources: Default::default(),
             sizing: Default::default(),
         }

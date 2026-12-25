@@ -841,7 +841,7 @@ fn a_persons_pinned_page_is_asked_of_him_from_a_cloud_sandbox() {
                     name: Some("Lab".into()),
                     credential: None,
                     fields: Some(SandboxFields::default()),
-                    capabilities: Some(SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None }),
+                    capabilities: Some(SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false }),
                     key: None,
                     setup_url: None,
                     tier: None,

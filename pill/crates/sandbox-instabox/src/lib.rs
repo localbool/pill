@@ -306,7 +306,7 @@ pub fn describe() -> Value {
         fields: Fields { active_count: true, live_sandboxes: true, owning_thread: true, image: false, age: true, resources: true, stop_action: true, warm_bases: false },
         // instabox.sh has no inbound modes: a sandbox takes no connection
         // but through its API and the ports it publishes.
-        capabilities: Some(Capabilities { endpoint: true, resume: true, closed_inbound: None, bind_all_interfaces: false }),
+        capabilities: Some(Capabilities { endpoint: true, resume: true, closed_inbound: None, bind_all_interfaces: false, endpoint_revoke: false }),
         resources: Some(describe_resources()),
         tier: None,
     };
@@ -1483,7 +1483,7 @@ pub fn endpoint(api: &Api, env: &Env, id: &str, port: u16, public: bool) -> Resu
     // answered 303 to set a cookie, which neither the hub nor a WebSocket
     // client follows.
     let headers: BTreeMap<String, String> = token.as_ref().filter(|_| private).map(|t| [("Authorization".to_owned(), format!("Bearer {t}"))].into()).unwrap_or_default();
-    let answer = EndpointAnswer { url: url.to_owned(), port: Some(port), public: !private, headers };
+    let answer = EndpointAnswer { url: url.to_owned(), port: Some(port), public: !private, headers, expires_at: None, lifetime: None };
     serde_json::to_value(answer).map_err(|err| scrubbed(Fail::new(1, codes::INTERNAL, err.to_string()), &held))
 }
 
@@ -1834,7 +1834,7 @@ mod tests {
         let d: Describe = serde_json::from_value(describe()).unwrap();
         assert_eq!((d.api, d.name.as_str(), d.secrets.clone()), (1, "instabox.sh", vec![KEY_VAR.to_owned()]));
         assert!(!d.fields.warm_bases && d.fields.live_sandboxes && d.fields.stop_action);
-        assert_eq!(d.capabilities, Some(Capabilities { endpoint: true, resume: true, closed_inbound: None, bind_all_interfaces: false }));
+        assert_eq!(d.capabilities, Some(Capabilities { endpoint: true, resume: true, closed_inbound: None, bind_all_interfaces: false, endpoint_revoke: false }));
         assert!(!d.create.iter().any(|c| c == "inbound" || c == "from"));
     }
 }

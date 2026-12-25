@@ -2208,7 +2208,7 @@ async fn read_here(record: &Record, with: &crate::registry::ReadWith<'_>, actor:
                     return Err("a port is 1 to 65535".into());
                 }
                 let endpoint = places.sandboxes.private_endpoint(&provider, sandbox, asked.port, places.config.sandbox_loopback_endpoints).await?;
-                return Ok(kept_preview(&endpoint, asked.port, sandbox, &job.id));
+                return Ok(kept_preview(&endpoint, asked.port, sandbox, &job, provider.effective_capabilities().endpoint_revoke));
             }
             let links = with.places.and_then(|p| p.sandbox_links.get()).ok_or("this hub runs no thread in a cloud sandbox")?;
             // A thread asks for its own sandbox's alone; the member names one.
@@ -2220,6 +2220,50 @@ async fn read_here(record: &Record, with: &crate::registry::ReadWith<'_>, actor:
                 _ => return Err("a thread or the member previews a sandbox".into()),
             };
             links.preview(&thread, asked.port).await
+        }
+        "sandbox.preview_revoke" => {
+            // Refused here too, however it is asked: its tool is held from a
+            // contact's conversation and a thread that only reads.
+            crate::reads::held_from_thread(record, actor, name, crate::reads::Held::Changes).await?;
+            let asked: pill_proto::reads::SandboxPreviewRevoke = crate::tool_args::from_args(args).map_err(shape)?;
+            // A sandbox a job kept: whoever may preview it, while it may be.
+            if let Some(sandbox) = &asked.sandbox {
+                let places = with.places.ok_or("sandboxes are reached on the hub")?;
+                let (provider, job) = kept_sandbox_reached(record, actor, sandbox, asked.provider.as_ref()).await?;
+                if let Some(why) = kept_preview_refusal(&job, sandbox, record.now()) {
+                    return Err(why);
+                }
+                if asked.port == 0 {
+                    return Err("a port is 1 to 65535".into());
+                }
+                // A thread's own cloud sandbox is never reached so, even one
+                // a job's id were to name: this path does not know its
+                // server's port, whose link the hub runs the thread over.
+                if places.sandbox_links.get().and_then(|links| links.bound_thread(&provider.id, sandbox)).is_some() {
+                    return Err(format!("`{sandbox}` is a thread's own cloud sandbox: name its `thread`, not `sandbox`"));
+                }
+                let done = places.sandboxes.revoke_private_endpoint(&provider, sandbox, asked.port).await?;
+                return Ok(json!({ "port": done.port, "public": done.public, "sandbox": sandbox, "job": job.id, "revoked": done.revoked, "was_open": done.was_open }));
+            }
+            let links = with.places.and_then(|p| p.sandbox_links.get()).ok_or("this hub runs no thread in a cloud sandbox")?;
+            // A thread revokes its own sandbox's; its project's Hive another
+            // thread's of the project too, so a link a worker leaked is
+            // ended at once; the member names one.
+            let thread = match (actor, asked.thread) {
+                (Actor::Thread { thread }, None) => thread.clone(),
+                (Actor::Thread { thread }, Some(named)) if named == *thread => named,
+                (Actor::Thread { thread }, Some(named)) => {
+                    let (me, of) = (thread.clone(), named.clone());
+                    if !record.read(move |store| hive_revokes_for(store, &me, &of)).await.map_err(store_err)? {
+                        return Err("a thread revokes its own sandbox's links alone, or as its project's Hive those of a thread of the project".into());
+                    }
+                    named
+                }
+                (Actor::Member { .. } | Actor::Hub, Some(named)) => named,
+                (Actor::Member { .. } | Actor::Hub, None) => return Err("name the `thread` whose sandbox's links to revoke".into()),
+                _ => return Err("a thread or the member revokes a sandbox's links".into()),
+            };
+            links.revoke_preview(&thread, asked.port).await
         }
         "sandbox.destroy" => {
             let asked: pill_proto::reads::SandboxDestroy = crate::tool_args::from_args(args).map_err(shape)?;
@@ -2776,6 +2820,19 @@ fn hive_reaches(store: &pill_record::SqliteStore, me: &Thread, owner: &Thread) -
     Ok(me.project.is_some() && owner.project == me.project && is_hive_thread(store, me)? && sees_of_its_project(store, me, owner)?)
 }
 
+/// Whether `caller` may revoke the preview links of `named`'s sandbox, not
+/// being that thread: as its project's Hive alone, and one that writes (as
+/// `job.stop`'s own rule, `thread_answers_for`); never a parent, a peer,
+/// another project's Hive nor one across a sealed wall, and never from or
+/// for a contact's conversation. One that is not there is refused alike.
+fn hive_revokes_for(store: &pill_record::SqliteStore, caller: &ThreadId, named: &ThreadId) -> Result<bool, pill_record::StoreError> {
+    let (Some(me), Some(owner)) = (store.find::<Thread>(caller.as_str())?, store.find::<Thread>(named.as_str())?) else { return Ok(false) };
+    if me.contact_conversation() || owner.contact_conversation() {
+        return Ok(false);
+    }
+    Ok(hive_reaches(store, &me, &owner)? && !crate::runner::reads_only_of(store, &me)?)
+}
+
 /// Whether `owner` is a thread of `me`'s project that `me` sees: never one
 /// across a sealed wall. What a Hive reaches, `me` known to be one.
 fn sees_of_its_project(store: &pill_record::SqliteStore, me: &Thread, owner: &Thread) -> Result<bool, pill_record::StoreError> {
@@ -2955,9 +3012,6 @@ fn mark_destroy_refusal(store: &pill_record::SqliteStore, actor: &Actor, provide
     Ok(kept_active_jobs_refusal(store, actor, provider, sandbox)?.unwrap_or_else(|| kept_in_use_redacted(sandbox)))
 }
 
-/// A kept sandbox's preview, as a thread's is said
-/// (`SandboxLinks::preview`): its private address, and the headers it
-/// takes, only when it takes any.
 /// Why the sandbox `sandbox` that `job` kept is never offered to preview
 /// at `now` (the record's clock), if it is not: destroyed or being
 /// destroyed, or past the time to live its job kept it for, when its provider ended it whatever the
@@ -2975,10 +3029,30 @@ fn kept_preview_refusal(job: &pill_proto::Job, sandbox: &str, now: pill_proto::M
     None
 }
 
-fn kept_preview(endpoint: &crate::sandboxes::SandboxEndpoint, port: u16, sandbox: &str, job: &pill_proto::JobId) -> Value {
-    let mut said = json!({ "url": endpoint.url, "port": port, "public": false, "sandbox": sandbox, "job": job });
+/// A kept sandbox's preview, as a thread's is said
+/// (`SandboxLinks::preview`): its private address, the headers it takes,
+/// only when it takes any, and whether its links can be revoked early
+/// (`revocable`). It stops working when its plugin says, or as the
+/// sandbox's own time to live runs out (`job`'s), whichever comes first.
+/// Where that is the sandbox's, its lifetime is `ttl`: no plugin's
+/// `until_revoked` or `until_stopped`, nor silence, is said beside a time
+/// it ends at all the same. Any other word of the plugin's own is kept.
+fn kept_preview(endpoint: &crate::sandboxes::SandboxEndpoint, port: u16, sandbox: &str, job: &pill_proto::Job, revocable: bool) -> Value {
+    let mut said = json!({ "url": endpoint.url, "port": port, "public": false, "sandbox": sandbox, "job": job.id, "revocable": revocable });
     if !endpoint.headers.is_empty() {
         said["headers"] = json!(endpoint.headers);
+    }
+    let sandbox_ends = job.sandbox_expires_at();
+    if let Some(at) = endpoint.expires_at.into_iter().chain(sandbox_ends).min() {
+        said["expires_at"] = json!(at);
+    }
+    let capped = sandbox_ends.is_some_and(|ends| endpoint.expires_at.is_none_or(|at| ends < at));
+    let lifetime = match endpoint.lifetime.as_deref() {
+        None | Some("until_revoked" | "until_stopped") if capped => Some("ttl"),
+        lifetime => lifetime,
+    };
+    if let Some(lifetime) = lifetime {
+        said["lifetime"] = json!(lifetime);
     }
     said
 }
@@ -3119,17 +3193,58 @@ mod tests {
     }
 
     /// A kept sandbox's preview carries the headers its address takes, as a
-    /// thread's does; none said when it takes none.
+    /// thread's does; none said when it takes none. It says whether its
+    /// links can be revoked, and stops working at its plugin's time or its
+    /// sandbox's, whichever comes first.
     #[test]
-    fn a_kept_sandboxs_preview_carries_its_endpoints_headers() {
-        let job = pill_proto::JobId::parse("job_01JD0000000000000000000001").unwrap();
-        let plain = crate::sandboxes::SandboxEndpoint { url: "https://a.example/?_token=t".into(), headers: Default::default() };
-        let said = kept_preview(&plain, 8080, "sb-1", &job);
-        assert!(said.get("headers").is_none(), "{said}");
-        assert_eq!((said["port"].as_u64(), said["public"].as_bool(), said["sandbox"].as_str()), (Some(8080), Some(false), Some("sb-1")));
-        let guarded = crate::sandboxes::SandboxEndpoint { url: "https://a.example/".into(), headers: [("X-Blaxel-Preview-Token".to_owned(), "tok".to_owned())].into() };
-        assert_eq!(kept_preview(&guarded, 8080, "sb-1", &job)["headers"], json!({ "X-Blaxel-Preview-Token": "tok" }));
+    fn a_kept_sandboxs_preview_carries_its_endpoints_headers_and_lifetime() {
+        let job = |ttl_s: Option<u32>| -> pill_proto::Job {
+            use pill_proto::command::{Command, JobStart, SandboxProviderAdd};
+            let mut store = pill_record::SqliteStore::in_memory().unwrap();
+            let now = 1_800_000_000_000;
+            let me = Actor::Member { member: store.init("A workspace", "The owner", now).unwrap() };
+            let mut n = 0;
+            let mut apply = |command: Command| {
+                n += 1;
+                match store.apply(&pill_proto::Envelope::new(format!("c{n}"), me.clone(), command), now).unwrap().output {
+                    Output::Created { row } => row.id,
+                    other => format!("{other:?}"),
+                }
+            };
+            apply(Command::SandboxProviderAdd(SandboxProviderAdd { kind: pill_proto::places::SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("boat-api-key".into()), fields: None, capabilities: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: true }));
+            let thread: ThreadId = apply(Command::ThreadCreate(serde_json::from_value(json!({ "title": "Build" })).unwrap())).parse().unwrap();
+            let sandbox = pill_proto::JobSandbox { keep: true, ttl_s, ..Default::default() };
+            let id = apply(Command::JobStart(JobStart { secrets: Default::default(), id: None, thread, command: "make".into(), place: None, sandbox: Some(sandbox), notify_on_end: None, node: None, folder: None }));
+            store.find::<pill_proto::Job>(&id).unwrap().unwrap()
+        };
+        let endpoint = |expires_at: Option<i64>, lifetime: Option<&str>| crate::sandboxes::SandboxEndpoint { url: "https://a.example/?_token=t".into(), headers: Default::default(), expires_at, lifetime: lifetime.map(str::to_owned) };
+        let (open, timed) = (job(None), job(Some(7_200)));
+        let ends = timed.sandbox_expires_at().unwrap();
+        assert_eq!(open.sandbox_expires_at(), None, "the premise");
+
+        let said = kept_preview(&endpoint(None, None), 8080, "sb-1", &open, false);
+        assert_eq!(said, json!({ "url": "https://a.example/?_token=t", "port": 8080, "public": false, "sandbox": "sb-1", "job": open.id, "revocable": false }), "nothing said that is not known");
+        let guarded = crate::sandboxes::SandboxEndpoint { headers: [("X-Blaxel-Preview-Token".to_owned(), "tok".to_owned())].into(), ..endpoint(None, None) };
+        let said = kept_preview(&guarded, 8080, "sb-1", &open, true);
+        assert_eq!((&said["headers"], &said["revocable"]), (&json!({ "X-Blaxel-Preview-Token": "tok" }), &json!(true)));
+        for (plugin, of, at, lifetime) in [
+            (endpoint(None, None), &timed, Some(ends), Some("ttl")),
+            (endpoint(None, Some("until_stopped")), &timed, Some(ends), Some("ttl")),
+            (endpoint(None, Some("until_revoked")), &timed, Some(ends), Some("ttl")),
+            (endpoint(Some(ends + 1), Some("until_revoked")), &timed, Some(ends), Some("ttl")),
+            (endpoint(None, Some("one_use")), &timed, Some(ends), Some("one_use")),
+            (endpoint(Some(ends - 1), Some("until_stopped")), &timed, Some(ends - 1), Some("until_stopped")),
+            (endpoint(None, Some("until_stopped")), &open, None, Some("until_stopped")),
+            (endpoint(Some(ends + 1), Some("ttl")), &timed, Some(ends), Some("ttl")),
+            (endpoint(Some(ends - 1), Some("ttl")), &timed, Some(ends - 1), Some("ttl")),
+            (endpoint(Some(ends), Some("ttl")), &open, Some(ends), Some("ttl")),
+            (endpoint(None, Some("until_revoked")), &open, None, Some("until_revoked")),
+        ] {
+            let said = kept_preview(&plugin, 8080, "sb-1", of, true);
+            assert_eq!((said["expires_at"].as_i64(), said["lifetime"].as_str()), (at, lifetime), "{plugin:?}");
+        }
     }
+
     /// N2: a kept sandbox the member destroys has what was last sent into
     /// it let go at once, from the ledger `sandbox.destroy` reads (the
     /// hub's data folder); another sandbox's note stays.
@@ -3608,6 +3723,18 @@ mod tests {
             assert!(why.contains("no sandbox a job of yours kept is `sb-1`"), "{actor:?}: {why}");
         }
         assert!(reach(&store, me.clone(), Some(&lab)).is_err(), "on another provider");
+        // Another thread's preview links are its project's Hive's alone to
+        // revoke: never a sibling's, a worker's (its Hive's own among
+        // them), another project's Hive's, nor of or by one not there.
+        let revokes = |store: &SqliteStore, me: &ThreadId, of: &ThreadId| hive_revokes_for(store, me, of).unwrap();
+        assert!(revokes(&store, &web_hive, &owner) && revokes(&store, &web_hive, &sibling) && revokes(&store, &ops_hive, &stranger));
+        let nobody = ThreadId::parse("thr_01JD0000000000000000000009").unwrap();
+        for (by, of) in [(&sibling, &owner), (&owner, &web_hive), (&stranger, &owner), (&ops_hive, &owner), (&web_hive, &stranger), (&web_hive, &nobody), (&nobody, &owner)] {
+            assert!(!revokes(&store, by, of), "{by} for {of}");
+        }
+        // Nor a parent's for its helper, not being the Hive.
+        let helper: ThreadId = apply(&mut store, &as_thread(&owner), Command::ThreadCreate(serde_json::from_value(json!({ "project": web, "title": "Helps", "parent": { "thread": owner, "as": "helper" } })).unwrap())).unwrap().parse().unwrap();
+        assert!(!revokes(&store, &owner, &helper) && revokes(&store, &web_hive, &helper));
         assert!(kept_sandbox_for(&store, &me, "sb-none", None).unwrap().is_err());
         let _ = (ops, web);
         // Destroyed: still its owner's to destroy again, and said so.
@@ -3737,6 +3864,13 @@ mod tests {
         let spoofed = json!({ "id": "sb-both", "thread": worker, "kind": "job" });
         let refused = orphan_refusal(&store, &as_thread(&web_hive), &rack, "sb-both", &spoofed, None, &|_: &str| false, Vec::new).unwrap();
         assert_eq!(refused, Some(Refused::NotHere));
+
+        // Nor are a thread's preview links across it a Hive's to revoke,
+        // either way, nor a contact's conversation's, nor by one.
+        for (by, of) in [(&web_hive, &walled), (&walled, &worker), (&client_hive, &walled), (&client_hive, &worker), (&web_hive, &client_worker), (&web_hive, &talk), (&talk, &worker)] {
+            assert!(!hive_revokes_for(&store, by, of).unwrap(), "{by} for {of}");
+        }
+        assert!(hive_revokes_for(&store, &web_hive, &worker).unwrap() && hive_revokes_for(&store, &client_hive, &client_worker).unwrap());
 
         // Its own thread, the member and the hub: as before.
         for actor in [&as_thread(&walled), &me, &Actor::Hub] {

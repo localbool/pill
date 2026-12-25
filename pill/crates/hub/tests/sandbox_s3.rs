@@ -44,13 +44,16 @@ const WITHIN: Duration = Duration::from_secs(30);
 /// `secret`. Every `exec`'s arguments and stdin go
 /// into `exec-log`. Warm bases are folders under `bases/` holding a saved
 /// sandbox's home, which a sandbox made `--from` one starts with. Calls are
-/// noted beside it (`created-args`, `destroyed`, `endpoints`, `saves`).
+/// noted beside it (`created-args`, `destroyed`, `endpoints`, `revokes`,
+/// `saves`).
 /// Beside it, `from-fails`: `create --from` fails with `not_found`;
 /// `from-capacity`: with `capacity_exhausted`; `from-breaks`: a sandbox
 /// made `--from` never runs; `destroy-fails`: `destroy` fails;
 /// `destroy-slow`: `destroy` sleeps the seconds it holds first;
 /// `warm-list-fails-at`: the `warm list` of that number (counted in
 /// `warm-lists`) fails with `unavailable`;
+/// `create-as`: a sandbox made with `--ttl 7201` is given the id it holds,
+/// another's though it be;
 /// `tools-only`: `exec`'s `PATH` is this folder's `bin` and `tools` alone
 /// ([`tools_only`]). Each sandbox made is noted with what it was made for
 /// in `created-ids`.
@@ -60,7 +63,7 @@ c="$1"; shift
 gone() { echo '{"error":{"code":"not_found","message":"no such sandbox"}}'; exit 1; }
 case "$c" in
 describe)
-  echo '{"api":1,"name":"Mock","create":["project","ttl","from","inbound","isolated"],"fields":{"live_sandboxes":true,"stop_action":true,"warm_bases":true},"capabilities":{"endpoint":true,"resume":true}}' ;;
+  echo '{"api":1,"name":"Mock","create":["project","ttl","from","inbound","isolated"],"fields":{"live_sandboxes":true,"stop_action":true,"warm_bases":true},"capabilities":{"endpoint":true,"resume":true,"endpoint_revoke":true}}' ;;
 create)
   echo "$*" >> "$here/created-args"
   from=""; prev=""; for a in "$@"; do [ "$prev" = "--from" ] && from="$a"; prev="$a"; done
@@ -69,6 +72,7 @@ create)
     if [ -f "$here/from-fails" ] || [ ! -d "$here/bases/$from" ]; then echo '{"error":{"code":"not_found","message":"no such base"}}'; exit 1; fi
   fi
   n="sb-$$-$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')"
+  case "$*" in *"--ttl 7201"*) [ -f "$here/create-as" ] && n="$(cat "$here/create-as")" ;; esac
   echo "$n $*" >> "$here/created-ids"
   mkdir -p "$root/$n/work" "$root/$n/home" "$root/$n/tmp"; echo running > "$root/$n/state"
   if [ -n "$from" ]; then
@@ -80,7 +84,11 @@ status) shift; [ -d "$root/$1" ] || gone; echo "{\"id\":\"$1\",\"state\":\"$(cat
 endpoint) shift; id="$1"; shift; [ -d "$root/$id" ] || gone
   port=""; pub=false; prev=""; for a in "$@"; do [ "$prev" = "--port" ] && port="$a"; [ "$a" = "--public" ] && pub=true; prev="$a"; done
   echo "$id $port $pub" >> "$here/endpoints"
-  echo "{\"url\":\"http://127.0.0.1:$(cat "$here/port")/?_token=tok-$id\",\"port\":$port,\"public\":$pub}" ;;
+  mkdir -p "$here/links"; : > "$here/links/$id-$port"
+  echo "{\"url\":\"http://127.0.0.1:$(cat "$here/port")/?_token=tok-$id\",\"port\":$port,\"public\":$pub,\"expires_at\":4102444800000,\"lifetime\":\"until_stopped\"}" ;;
+endpoint-revoke) shift; id="$1"; shift; echo "$id $*" >> "$here/revokes"
+  open=false; [ -f "$here/links/$id-$2" ] && open=true; rm -f "$here/links/$id-$2"
+  echo "{\"port\":$2,\"public\":false,\"revoked\":true,\"was_open\":$open}" ;;
 exec) shift; id="$1"; shift; [ -d "$root/$id" ] || exit 1
   input="$(mktemp)"; cat > "$input"
   { echo "ARGS $*"; cat "$input"; echo; } >> "$here/exec-log"
@@ -983,6 +991,98 @@ async fn a_thread_in_a_sandbox_gets_a_private_link_to_its_own_port_alone() {
     assert_eq!(read["public"], false, "{read}");
 }
 
+/// The links into a port of a thread's sandbox are ended early by the
+/// thread itself, its project's Hive or the member; never by a peer nor
+/// another project's, and never the sandbox server's own, which the hub
+/// runs the thread over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_previews_links_are_revoked_by_its_thread_its_hive_or_the_member_alone() {
+    let mut s = setup("s3-preview-revoke").await;
+    let project = s.member.created("project.create", json!({ "name": "Web" }));
+    let hive = s.thread("Hive", Some(&project));
+    let roles = s.hub.record.read(|store| store.all::<pill_proto::Role>()).await.unwrap();
+    let workhorse = roles.into_iter().find(|r| r.project_role == Some(pill_proto::ProjectRole::Workhorse) && matches!(&r.scope, pill_proto::Scope::Project { project: of } if of.as_str() == project)).unwrap().id;
+    let mut workers = Vec::new();
+    for title in ["Leaks a link", "A peer"] {
+        // A project's workers are its Hive's to start, never the member's.
+        let create = pill_proto::Command::ThreadCreate(serde_json::from_value(json!({ "title": title, "harness": "a-harness", "project": project, "role": workhorse })).unwrap());
+        let made = s.hub.record.apply(pill_proto::Envelope::new(format!("worker: {title}"), pill_proto::Actor::Thread { thread: hive.clone() }, create)).await.unwrap();
+        let pill_proto::Output::Created { row } = made.output else { panic!("{made:?}") };
+        let id = row.id;
+        s.member.done("thread.set_target", json!({ "thread": id, "target": format!("sandbox:{}", s.provider.id) }));
+        workers.push(ThreadId::parse(&id).unwrap());
+    }
+    let (worker, peer) = (workers[0].clone(), workers[1].clone());
+    let other = s.thread("Another project's", None);
+    let opts = || EnsureOpts { contact: false, project: Some(project.clone()) };
+    let mut hive_conn = s.made(&hive, opts()).await;
+    let mut worker_conn = s.made(&worker, opts()).await;
+    let mut peer_conn = s.made(&peer, opts()).await;
+    let mut other_conn = s.made(&other, EnsureOpts::default()).await;
+    let sandbox = s.hub.sandbox_links.binding(&worker).unwrap().sandbox_id;
+    let revokes = |s: &S3| if s.here.join("revokes").exists() { lines(&s.here.join("revokes")) } else { Vec::new() };
+    let said = |r: &pill_proto::wire::ToolResult| -> serde_json::Value {
+        assert!(r.error.is_none(), "{r:?}");
+        serde_json::from_str(&r.content).unwrap()
+    };
+
+    let link = said(&tool_call(&mut worker_conn, &worker, 1, "sandbox_preview", json!({ "port": 3000 })).await);
+    assert_eq!((&link["revocable"], &link["expires_at"], &link["lifetime"]), (&json!(true), &json!(4_102_444_800_000_i64), &json!("until_stopped")), "{link}");
+    // A peer, or a thread elsewhere, never; nor any one the server's port.
+    let own = s.hub.config.sandbox_port;
+    for (n, by, args, why) in [
+        (2, &peer, json!({ "port": 3000, "thread": worker }), "its own sandbox's links alone"),
+        (3, &other, json!({ "port": 3000, "thread": worker }), "its own sandbox's links alone"),
+        (4, &worker, json!({ "port": own }), "never revoked"),
+        (5, &hive, json!({ "port": own, "thread": worker }), "never revoked"),
+        (6, &worker, json!({ "port": 0 }), "1 to 65535"),
+        (7, &worker, json!({ "port": own, "sandbox": sandbox }), "no sandbox a job of yours kept"),
+    ] {
+        let conn = match by {
+            by if *by == peer => &mut peer_conn,
+            by if *by == other => &mut other_conn,
+            by if *by == hive => &mut hive_conn,
+            _ => &mut worker_conn,
+        };
+        let refused = tool_call(conn, by, n, "sandbox_preview_revoke", args).await;
+        assert!(refused.error.as_deref().unwrap_or_default().contains(why), "{n}: {refused:?}");
+    }
+    let refused = s.member.try_get("read", json!({ "name": "sandbox.preview_revoke", "args": { "port": own, "thread": worker } })).unwrap_err();
+    assert!(refused.to_string().contains("never revoked"), "{refused}");
+    let refused = s.member.try_get("read", json!({ "name": "sandbox.preview_revoke", "args": { "port": 3000 } })).unwrap_err();
+    assert!(refused.to_string().contains("name the `thread`"), "{refused}");
+    assert!(revokes(&s).is_empty(), "the provider was never asked: {:?}", revokes(&s));
+
+    // The worker's Hive ends the leaked link; the worker's own ask then
+    // finds none open, and says so.
+    let ended = said(&tool_call(&mut hive_conn, &hive, 8, "sandbox_preview_revoke", json!({ "port": 3000, "thread": worker })).await);
+    assert_eq!(ended, json!({ "port": 3000, "public": false, "revoked": true, "was_open": true }));
+    assert_eq!(revokes(&s), [format!("{sandbox} --port 3000")], "the worker's sandbox, never asked public");
+    for (n, args) in [(9, json!({ "port": 3000 })), (10, json!({ "port": 3000, "thread": worker }))] {
+        let again = said(&tool_call(&mut worker_conn, &worker, n, "sandbox_preview_revoke", args).await);
+        assert_eq!(again, json!({ "port": 3000, "public": false, "revoked": true, "was_open": false }));
+    }
+    // A new link, ended by the member.
+    said(&tool_call(&mut worker_conn, &worker, 11, "sandbox_preview", json!({ "port": 3000 })).await);
+    let ended = s.member.get("read", json!({ "name": "sandbox.preview_revoke", "args": { "port": 3000, "thread": worker } }));
+    assert_eq!((&ended["revoked"], &ended["was_open"]), (&json!(true), &json!(true)), "{ended}");
+    let asked = revokes(&s).len();
+
+    // Found with `tool_find`, listed to none; the preview's own listing is as it was.
+    let (_, offered) = s.hub.tools.list_for(&worker).await;
+    assert!(offered.iter().any(|t| t.name == "sandbox_preview") && !offered.iter().any(|t| t.name == "sandbox_preview_revoke"));
+
+    // A Hive that only reads ends no one's links, its own sandbox's neither.
+    let of = hive.clone();
+    let hive_role = s.hub.record.read(move |store| store.find::<pill_proto::Thread>(of.as_str())).await.unwrap().unwrap().role.unwrap();
+    s.member.done("role.update", json!({ "role": hive_role, "reads_only": true }));
+    for (n, args) in [(12, json!({ "port": 3000, "thread": worker })), (13, json!({ "port": 3000 }))] {
+        let refused = tool_call(&mut hive_conn, &hive, n, "sandbox_preview_revoke", args).await;
+        assert!(refused.error.as_deref().unwrap_or_default().contains("only reads"), "{n}: {refused:?}");
+    }
+    assert_eq!(revokes(&s).len(), asked, "never asked of the provider");
+}
+
 /// The stand-in's `exec` with this machine's basic programs alone on its
 /// `PATH` (no `systemctl`, no `pill-node`) and a `uname` that says Linux on
 /// x86_64.
@@ -1378,7 +1478,19 @@ async fn a_sandbox_a_job_kept_is_previewed_and_destroyed_by_its_owner_alone() {
     // Its owner's thread previews it; another thread is told nothing of it.
     let seen = tool_call(&mut owner_conn, &owner, 1, "sandbox_preview", json!({ "port": 3001, "sandbox": kept })).await;
     assert!(seen.error.is_none(), "{seen:?}");
-    for (n, tool) in [(2, "sandbox_preview"), (3, "sandbox_destroy")] {
+    // It works no longer than its sandbox, which ends before the link's own time.
+    let link: serde_json::Value = serde_json::from_str(&seen.content).unwrap();
+    assert_eq!((link["expires_at"].as_i64(), &link["lifetime"], &link["revocable"]), (row.sandbox_expires_at(), &json!("ttl"), &json!(true)), "{link}");
+    // Its links are ended by whoever may open them.
+    let ended = tool_call(&mut owner_conn, &owner, 6, "sandbox_preview_revoke", json!({ "port": 3001, "sandbox": kept })).await;
+    let ended: serde_json::Value = serde_json::from_str(&ended.content).unwrap_or_else(|_| panic!("{ended:?}"));
+    assert_eq!(ended, json!({ "port": 3001, "public": false, "sandbox": kept, "job": job, "revoked": true, "was_open": true }));
+    let ended = s.member.get("read", json!({ "name": "sandbox.preview_revoke", "args": { "port": 3000, "sandbox": kept } }));
+    assert_eq!(ended["was_open"], true, "{ended}");
+    assert_eq!(lines(&s.here.join("revokes")), [format!("{kept} --port 3001"), format!("{kept} --port 3000")]);
+    let refused = s.member.try_get("read", json!({ "name": "sandbox.preview_revoke", "args": { "port": 0, "sandbox": kept } })).unwrap_err();
+    assert!(refused.to_string().contains("1 to 65535"), "{refused}");
+    for (n, tool) in [(2, "sandbox_preview"), (3, "sandbox_destroy"), (7, "sandbox_preview_revoke")] {
         let refused = tool_call(&mut other_conn, &other, n, tool, json!({ "port": 3001, "sandbox": kept })).await;
         assert!(refused.error.as_deref().unwrap_or_default().contains(&format!("no sandbox a job of yours kept is `{kept}`")), "{tool}: {refused:?}");
     }
@@ -1401,6 +1513,36 @@ async fn a_sandbox_a_job_kept_is_previewed_and_destroyed_by_its_owner_alone() {
     // Destroyed: never previewed again.
     let refused = s.member.try_get("read", json!({ "name": "sandbox.preview", "args": { "port": 3000, "sandbox": kept } })).unwrap_err();
     assert!(refused.to_string().contains("was destroyed"), "{refused}");
+    let refused = s.member.try_get("read", json!({ "name": "sandbox.preview_revoke", "args": { "port": 3000, "sandbox": kept } })).unwrap_err();
+    assert!(refused.to_string().contains("was destroyed"), "{refused}");
+}
+
+/// A provider that gives a job a sandbox of a thread's own id: the job is
+/// said to keep it, and still no link into it is revoked by naming the
+/// `sandbox`, by anyone, whatever the port. That way knows nothing of the
+/// port the hub runs the thread over; naming the `thread` does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_threads_own_sandbox_is_never_revoked_as_one_a_job_kept() {
+    let mut s = setup("s3-revoke-bound").await;
+    let owner = s.thread("Runs in it", None);
+    let mut conn = s.made(&owner, EnsureOpts::default()).await;
+    let thread_box = s.hub.sandbox_links.binding(&owner).unwrap().sandbox_id;
+    std::fs::write(s.here.join("create-as"), &thread_box).unwrap();
+    let job = pill_proto::JobId::parse(&s.member.created("job.start", json!({ "thread": owner, "command": "true", "sandbox": { "provider": s.provider.id, "keep": true, "ttl_s": 7201, "upload": false } }))).unwrap();
+    let row = job_when(&s, &job, "the job's end", |row| row.state.ended()).await;
+    assert_eq!((row.sandbox_id.as_deref(), row.sandbox_destroyed), (Some(thread_box.as_str()), false), "the premise: {row:?}");
+    assert_eq!(s.hub.sandbox_links.bound_thread(&s.provider.id, &thread_box), Some(owner.clone()), "the premise");
+
+    let own = s.hub.config.sandbox_port;
+    for (n, port) in [(1, own), (2, 3000)] {
+        let refused = tool_call(&mut conn, &owner, n, "sandbox_preview_revoke", json!({ "port": port, "sandbox": thread_box })).await;
+        assert!(refused.error.as_deref().unwrap_or_default().contains("is a thread's own cloud sandbox: name its `thread`"), "{port}: {refused:?}");
+        let refused = s.member.try_get("read", json!({ "name": "sandbox.preview_revoke", "args": { "port": port, "sandbox": thread_box } })).unwrap_err();
+        assert!(refused.to_string().contains("is a thread's own cloud sandbox"), "{port}: {refused}");
+    }
+    assert!(!s.here.join("revokes").exists(), "the provider was never asked");
+    let done = tool_call(&mut conn, &owner, 3, "sandbox_preview_revoke", json!({ "port": 3000 })).await;
+    assert!(done.error.is_none(), "by its thread: {done:?}");
 }
 
 /// The job `job` once `done` says of it, as the record has it.

@@ -1424,6 +1424,7 @@ const CURATED: &[(&str, &str)] = &[
     ("places_targets", "List where a run can start"),
     ("sandboxes_list", "List sandboxes"),
     ("sandbox_preview", "Preview a sandbox"),
+    ("sandbox_preview_revoke", "Revoke a sandbox preview"),
     ("sandbox_destroy", "Destroy a kept sandbox"),
     ("assistant_contact_approve", "Approve a contact"),
     ("assistant_contact_update", "Update a contact"),
@@ -2723,11 +2724,14 @@ pub const WORKER_TOOLS: &[&str] = &[
 /// in a sandbox its job kept.
 pub const SANDBOX_PREVIEW: &str = "sandbox_preview";
 
+/// The tool that ends the links [`SANDBOX_PREVIEW`] gave to a port early.
+pub const SANDBOX_PREVIEW_REVOKE: &str = "sandbox_preview_revoke";
+
 /// The tool that destroys a sandbox a job kept.
 pub const SANDBOX_DESTROY: &str = "sandbox_destroy";
 
 /// Whether a thread is offered the sandboxes' own tools ([`SANDBOX_PREVIEW`],
-/// [`SANDBOX_DESTROY`]): any thread but a contact's conversation, whatever
+/// [`SANDBOX_PREVIEW_REVOKE`], [`SANDBOX_DESTROY`]): any thread but a contact's conversation, whatever
 /// their access. Which sandbox each call reaches the hub checks then: the
 /// thread's own cloud sandbox, or one a job of its own (or, for its
 /// project's Hive, of its project) kept.
@@ -3461,9 +3465,10 @@ pub struct ThreadFlags {
 /// deliverable ([`READS_ONLY_HELD`]), a push to origin or a branch's
 /// deletion there (the hub refuses it both too, `git_handoff::push_policy`),
 /// a tag pushed or deleted (`git_tag`; its tags it reads with
-/// `git_remote_refs`), nor to destroy a sandbox a job kept.
+/// `git_remote_refs`), nor to destroy a sandbox a job kept or revoke the
+/// links into one others may be using.
 fn held_from_reader(name: &str) -> bool {
-    READS_ONLY_HELD.contains(&name) || name == crate::git_handoff::PUSH || name == crate::git_handoff::DELETE || name == crate::git_handoff::GIT_TAG || name == SANDBOX_DESTROY
+    READS_ONLY_HELD.contains(&name) || name == crate::git_handoff::PUSH || name == crate::git_handoff::DELETE || name == crate::git_handoff::GIT_TAG || name == SANDBOX_DESTROY || name == SANDBOX_PREVIEW_REVOKE
 }
 
 /// Everything a thread's tool list is made from beyond the hub's own
@@ -6487,7 +6492,8 @@ impl Tools {
     /// any other thread its tier's; beside it a workspace routine's run's
     /// ([`promoted`]); a project's Hive check-in's, [`CHECK_IN_LISTED`]; and
     /// for a thread in a cloud sandbox, its preview link, how it shows what
-    /// it serves. Any other thread finds it (and `sandbox_destroy`) with
+    /// it serves. Any other thread finds it (and any finds `sandbox_destroy`
+    /// and `sandbox_preview_revoke`) with
     /// [`TOOL_FIND`], for a sandbox its job kept. Only what it is held is
     /// ever listed.
     fn listing_for(&self, thread: &ThreadId, flags: ThreadFlags) -> Listing {
@@ -7357,7 +7363,7 @@ impl Tools {
         // A sandbox's own tools are any thread's but a contact's, whatever
         // its tier; every other tool the caller's.
         let offered = match frame.tool.as_str() {
-            SANDBOX_PREVIEW | SANDBOX_DESTROY => offers_sandbox_reads(caller),
+            SANDBOX_PREVIEW | SANDBOX_PREVIEW_REVOKE | SANDBOX_DESTROY => offers_sandbox_reads(caller),
             tool => allowed(tool, caller),
         };
         if !offered {
@@ -7395,6 +7401,10 @@ impl Tools {
         // Nor destroys a sandbox a job kept.
         if frame.tool == SANDBOX_DESTROY && self.reads_only(&frame.thread).await {
             return (String::new(), Some("this thread only reads: it never destroys a sandbox".to_owned()), ArgsWrong::None);
+        }
+        // Nor ends the links into one, which others may be using.
+        if frame.tool == SANDBOX_PREVIEW_REVOKE && self.reads_only(&frame.thread).await {
+            return (String::new(), Some("this thread only reads: it never revokes a sandbox's links (ask your project's Hive, `ask_raise`)".to_owned()), ArgsWrong::None);
         }
         // Nor does one held back from the skills the hub keeps change them
         // (the way in refuses its command too).
@@ -9862,14 +9872,17 @@ mod tests {
             assert!(!offers_sandbox_reads(&AssistantCaller::Contact((caps).into())), "never a contact's");
         }
         // Never in a tier's list: offered beside it alone.
-        for tool in [SANDBOX_PREVIEW, SANDBOX_DESTROY] {
+        for tool in [SANDBOX_PREVIEW, SANDBOX_PREVIEW_REVOKE, SANDBOX_DESTROY] {
             assert!(!read_tools(None).iter().any(|(t, _)| t.name == tool), "{tool}");
             assert!(sandbox_read_tools().iter().any(|(t, _)| t.name == tool), "{tool}");
             assert!(!allowed(tool, &AssistantCaller::Contact((every).into())), "{tool}");
         }
-        // Destroying is never offered as read-only.
-        let destroy = sandbox_read_tools().into_iter().find(|(t, _)| t.name == SANDBOX_DESTROY).unwrap().0;
-        assert!(!destroy.reads);
+        // Destroying and revoking are never offered as read-only, and are
+        // held from a thread that only reads; previewing is neither.
+        for (tool, reads) in [(SANDBOX_DESTROY, false), (SANDBOX_PREVIEW_REVOKE, false), (SANDBOX_PREVIEW, true)] {
+            let spec = sandbox_read_tools().into_iter().find(|(t, _)| t.name == tool).unwrap().0;
+            assert_eq!((spec.reads, held_from_reader(tool)), (reads, !reads), "{tool}");
+        }
     }
 
     #[test]

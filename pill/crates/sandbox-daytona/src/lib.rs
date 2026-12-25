@@ -449,7 +449,7 @@ pub fn describe() -> Value {
         fields: Fields { active_count: true, live_sandboxes: true, owning_thread: true, image: false, age: true, resources: true, stop_action: true, warm_bases: false },
         // A Daytona sandbox's preview is private by default (`public:
         // false`): no inbound mode to name.
-        capabilities: Some(Capabilities { endpoint: true, resume: true, closed_inbound: None, bind_all_interfaces: false }),
+        capabilities: Some(Capabilities { endpoint: true, resume: true, closed_inbound: None, bind_all_interfaces: false, endpoint_revoke: false }),
         resources: Some(describe_resources()),
         tier: None,
     };
@@ -1331,7 +1331,7 @@ pub fn endpoint(api: &Api, env: &Env, id: &str, port: u16) -> Result<Value, Fail
         return Err(Fail::new(1, codes::NOT_PRIVATE, format!("Daytona gave port {port} of {id} no preview token: the sandbox is public; make it private before using it")));
     };
     let headers: BTreeMap<String, String> = [("X-Daytona-Preview-Token".to_owned(), token.to_owned()), ("X-Daytona-Skip-Preview-Warning".to_owned(), "true".to_owned())].into();
-    let answer = EndpointAnswer { url: url.to_owned(), port: Some(port), public: false, headers };
+    let answer = EndpointAnswer { url: url.to_owned(), port: Some(port), public: false, headers, expires_at: None, lifetime: None };
     serde_json::to_value(answer).map_err(|err| scrubbed(Fail::new(1, codes::INTERNAL, err.to_string()), &held))
 }
 

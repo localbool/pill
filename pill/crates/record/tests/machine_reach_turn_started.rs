@@ -542,7 +542,7 @@ fn provider(w: &mut World, name: &str) -> SandboxProviderId {
             name: Some(name.into()),
             credential: None,
             fields: Some(SandboxFields::default()),
-            capabilities: Some(SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None }),
+            capabilities: Some(SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false }),
             key: None,
             setup_url: None,
             tier: None,

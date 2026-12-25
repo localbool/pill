@@ -1529,7 +1529,8 @@ export const MUTATION_ROWS = Object.freeze(["item", "board_post", "wiki_page", "
  *   though it reads origin's refs and tags (`git_remote_refs`), fetches
  *   (`git_fetch`, `branch_fetch`), and lists and publishes handoffs
  *   (`branch_list`, `branch_publish`); and a sandbox a job kept destroyed,
- *   though it may preview one (`sandbox_preview`);
+ *   or the links into one revoked, though it may preview one
+ *   (`sandbox_preview`);
  * - `skills`: `SKILLS_TOOLS`, kept from a reader (`kept_from_skills`);
  * - `hive`: `HIVE_ONLY_TOOLS` and the Hive's own changes no worker is
  *   offered (`outcome_propose`, `project_pause`, `role_create`).
@@ -1573,7 +1574,7 @@ export const READER_DENIED = Object.freeze({
   ]),
   renders: Object.freeze(["media_render_start", "media_render_update", "media_render_cancel"]),
   git: Object.freeze(["branch_push", "branch_delete", "git_tag"]),
-  sandbox: Object.freeze(["sandbox_destroy"]),
+  sandbox: Object.freeze(["sandbox_destroy", "sandbox_preview_revoke"]),
   threads: Object.freeze(["thread_rewind"]),
   skills: Object.freeze(["skill_create", "skill_update", "skill_put_files", "skill_set_access", "skill_delete"]),
   hive: Object.freeze(["project_set_check_in_ledger", "project_set_check_in_policy", "project_set_description", "item_batch", "item_set_scope", "item_decide_overlap", "outcome_propose", "project_pause", "role_create"]),

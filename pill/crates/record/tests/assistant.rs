@@ -745,13 +745,13 @@ fn only_isolated_thread_sandboxes_are_offered_to_contacts_and_one_runs_them_with
         })
     };
     s.w.ok(s.w.member(), add("/opt/jobs", "Jobs only", None));
-    s.w.ok(s.w.member(), add("/opt/open", "Open", Some(SandboxCapabilities { endpoint: true, resume: true, isolated: false, closed_inbound: None })));
+    s.w.ok(s.w.member(), add("/opt/open", "Open", Some(SandboxCapabilities { endpoint: true, resume: true, isolated: false, closed_inbound: None, endpoint_revoke: false })));
     let targets = s.w.store.assistant_targets().unwrap();
     assert!(!targets.iter().any(|t| t.class == "sandbox"), "neither is offered: {targets:?}");
     let providers = |w: &World| w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers;
     let open = providers(&s.w).into_iter().find(|p| p.name == "Open").unwrap();
     assert!(open.supports_threads() && !open.supports_isolated_threads());
-    s.w.ok(s.w.member(), add("/opt/iso", "Isolated", Some(SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None })));
+    s.w.ok(s.w.member(), add("/opt/iso", "Isolated", Some(SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false })));
     let iso = providers(&s.w).into_iter().find(|p| p.name == "Isolated").unwrap();
     let targets = s.w.store.assistant_targets().unwrap();
     let offered: Vec<&RunsAtOption> = targets.iter().filter(|t| t.class == "sandbox").collect();

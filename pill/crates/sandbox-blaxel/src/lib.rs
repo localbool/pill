@@ -1,9 +1,9 @@
 //! Blaxel (`blaxel.ai`) as a pill sandbox provider.
 //!
 //! `pill-sandbox-blaxel` speaks the Pill Sandbox Plugin API, v1 with the
-//! v1.1 `endpoint` and `resume` and v1.2's resource catalog and
-//! header-authenticated endpoints (`docs/pill-sandbox-plugin-spec.md`): one
-//! command per call, one JSON object on stdout, and
+//! v1.1 `endpoint` and `resume`, v1.2's resource catalog and
+//! header-authenticated endpoints and v1.4's `endpoint-revoke`
+//! (`docs/pill-sandbox-plugin-spec.md`): one command per call, one JSON object on stdout, and
 //! `{"error": {"code", "message"}}` with a non-zero exit for anything that
 //! did not work.
 //!
@@ -23,6 +23,7 @@
 //! | `resume` | wakes it from standby, or `POST .../unarchive` and waits |
 //! | `destroy` | `DELETE /sandboxes/{name}`, then again once it is `TERMINATED`, until it is gone (404) |
 //! | `endpoint` | a private preview of the port and a preview token in `headers` |
+//! | `endpoint-revoke` | pill's preview tokens deleted, then the preview itself (`DELETE .../previews/{name}`) |
 //!
 //! A sandbox idle for about 15 seconds goes to standby by itself (memory,
 //! processes and files kept, woken by the next request in under a second,
@@ -41,7 +42,7 @@ use api::{segment, ApiError, Client, Given, Method};
 use base64::Engine;
 use pill_sandbox_sdk::args::{after_dashes, flag, no_more, option, options};
 use pill_sandbox_sdk::deadline::{CREATE_WAIT, REQUEST, RESUME_WAIT};
-use pill_sandbox_sdk::protocol::{Capabilities, Describe, DescribeResources, EndpointAnswer, Fields, SizeTier, API};
+use pill_sandbox_sdk::protocol::{Capabilities, Describe, DescribeResources, EndpointAnswer, EndpointRevokeAnswer, Fields, SizeTier, API};
 use pill_sandbox_sdk::util::now_s;
 use pill_sandbox_sdk::{call_timeout, codes, epoch_s, exit_code, port, sandbox_id, shell_line, untar, within_call, Deadline, Done, Fail};
 use serde_json::{json, Map, Value};
@@ -205,7 +206,7 @@ pub fn describe() -> Value {
         setup_url: Some(SETUP_URL.into()),
         create: ["project", "ttl", "size"].map(String::from).to_vec(),
         fields: Fields { active_count: true, live_sandboxes: true, owning_thread: true, image: false, age: true, resources: true, stop_action: true, warm_bases: false },
-        capabilities: Some(Capabilities { endpoint: true, resume: true, closed_inbound: None, bind_all_interfaces: true }),
+        capabilities: Some(Capabilities { endpoint: true, resume: true, closed_inbound: None, bind_all_interfaces: true, endpoint_revoke: true }),
         resources: Some(describe_resources()),
         tier: None,
     };
@@ -331,20 +332,23 @@ pub fn list_item(sandbox: &Value, now: i64) -> Option<Value> {
 /// Runs one command. `stdin` is read by `exec` alone.
 pub fn run(args: &[String], env: &Env, stdin: &mut dyn FnMut() -> Result<Option<Vec<u8>>, Fail>) -> Result<Done, Fail> {
     let Some(command) = args.first() else {
-        return Err(Fail::usage("name a command: describe, count, list, create, status, exec, sync, stop, kill, destroy, endpoint or resume"));
+        return Err(Fail::usage("name a command: describe, count, list, create, status, exec, sync, stop, kill, destroy, endpoint, endpoint-revoke or resume"));
     };
     let rest = &args[1..];
     match command.as_str() {
         "describe" => Ok(Done::Json(describe())),
         "warm" => Err(Fail::unsupported("blaxel.ai keeps no warm bases for pill")),
-        "endpoint" => {
-            let (before, id, more) = after_dashes(rest, "endpoint")?;
+        "endpoint" | "endpoint-revoke" => {
+            let (before, id, more) = after_dashes(rest, command)?;
             let opts: Vec<String> = before.iter().chain(more).cloned().collect();
             let (valued, public) = flag(&opts, "--public")?;
             let given = options(&valued, &["--port"])?;
-            let port = port(option(&given, "--port").ok_or_else(|| Fail::usage("`endpoint` needs `--port <p>`"))?)?;
+            let port = port(option(&given, "--port").ok_or_else(|| Fail::usage(format!("`{command}` needs `--port <p>`")))?)?;
             if RESERVED_PORTS.contains(&port) {
                 return Err(Fail::invalid_input(format!("port {port} is Blaxel's own (80, 443 and 8080 are): serve on another port")));
+            }
+            if command == "endpoint-revoke" {
+                return endpoint_revoke(&env.client()?, env, id, port, public).map(Done::Json);
             }
             endpoint(&env.client()?, env, id, port, public).map(Done::Json)
         }
@@ -982,15 +986,28 @@ fn cleanup_within(deadline: &Deadline) -> Option<Duration> {
 fn forget_older_tokens(c: &Client, tokens: &str, kept: &str, token: &str, deadline: &Deadline) {
     let Some(within) = cleanup_within(deadline) else { return };
     let Ok(listed) = c.call_hiding(Method::GET, tokens, &[token], within) else { return };
-    let items = match &listed {
-        Value::Array(items) => items.as_slice(),
-        v => v.get("data").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]),
-    };
-    let older = items.iter().filter_map(|t| t.get("metadata").and_then(|m| m.get("name")).and_then(Value::as_str)).filter(|n| n.starts_with(TOKEN_PREFIX) && *n != kept);
-    for name in older.take(TOKENS_FORGOTTEN_MOST) {
+    for name in pill_tokens(&listed).into_iter().filter(|n| *n != kept).take(TOKENS_FORGOTTEN_MOST) {
         let Some(within) = cleanup_within(deadline) else { return };
         let _ = c.call_hiding(Method::DELETE, &format!("{tokens}/{}", segment(name)), &[token], within);
     }
+}
+
+/// A preview's tokens as Blaxel lists them.
+fn token_items(listed: &Value) -> &[Value] {
+    match listed {
+        Value::Array(items) => items.as_slice(),
+        v => v.get("data").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]),
+    }
+}
+
+/// Every token's value in a preview's list of them: secrets.
+fn token_values(listed: &Value) -> Vec<&str> {
+    token_items(listed).iter().filter_map(|t| t.get("spec").and_then(|s| s.get("token")).and_then(Value::as_str)).filter(|t| !t.is_empty()).collect()
+}
+
+/// The names of pill's own tokens in a preview's list of them.
+fn pill_tokens(listed: &Value) -> Vec<&str> {
+    token_items(listed).iter().filter_map(|t| t.get("metadata").and_then(|m| m.get("name")).and_then(Value::as_str)).filter(|n| n.starts_with(TOKEN_PREFIX)).collect()
 }
 
 /// The preview an endpoint's port is reached through, private or public.
@@ -1024,12 +1041,116 @@ fn preview_of(preview: &Value) -> (Option<u64>, Option<bool>, &str) {
     (spec.and_then(|s| s.get("port")).and_then(Value::as_u64), spec.and_then(|s| s.get("public")).and_then(Value::as_bool), spec.and_then(|s| s.get("url")).and_then(Value::as_str).unwrap_or(""))
 }
 
+/// Whether a preview is on its way out: being deleted, or ended and still
+/// on record. One of its name is made again only once it is gone.
+fn preview_going(preview: &Value) -> bool {
+    GONE.contains(&status_of(preview).as_str())
+}
+
+/// Whether there is time for one more look, a poll from now.
+fn room(env: &Env, deadline: &Deadline) -> bool {
+    deadline.left() > env.poll + Duration::from_millis(500)
+}
+
+/// The preview `name` made, or the one there already. One on its way out
+/// (just revoked) is waited out, then made afresh; one ended and still on
+/// record is deleted again, as a sandbox is ([`destroy`]). Out of time with
+/// neither: `timeout`, to be asked again.
+fn made_preview(c: &Client, env: &Env, previews: &str, preview_path: &str, body: &Value, deadline: &Deadline) -> Result<Value, Fail> {
+    loop {
+        match c.call(Method::POST, previews, Some(body), deadline.request()?) {
+            Ok(made) => return Ok(made),
+            Err(err) if err.status() == Some(409) => {}
+            Err(err) => return Err(api::fail(err)),
+        }
+        match c.call(Method::GET, preview_path, None, deadline.request()?) {
+            Ok(there) if !preview_going(&there) => return Ok(there),
+            // Its refusal is looked past: the next look tells.
+            Ok(there) if status_of(&there) != "DELETING" => drop(c.call(Method::DELETE, preview_path, None, deadline.request()?)),
+            Ok(_) => {}
+            Err(err) if gone(&err) => {}
+            Err(err) => return Err(api::fail(err)),
+        }
+        if !room(env, deadline) {
+            return Err(Fail::new(1, codes::TIMEOUT, "blaxel.ai was still deleting this port's last preview when the call's time was up: ask again"));
+        }
+        std::thread::sleep(env.poll);
+    }
+}
+
+/// `endpoint-revoke` (v1.4): no link `endpoint` gave to the port works any
+/// more. pill's tokens of the preview are deleted, then the preview itself,
+/// which Blaxel answers `404 Preview not found` for from then on, whatever
+/// token a request carries (one pill did not make too: the preview is
+/// pill's). Said revoked only once Blaxel no longer has the preview, never
+/// while it is still being deleted: out of time first, it is `timeout`, to
+/// be asked again, as is anything that could not be deleted. With nothing
+/// there to delete, the sandbox itself is looked for: one Blaxel has had no
+/// link open on the port, and one it has not is `not_found`, never a revoke
+/// that worked (its id may be another workspace's, its links still open).
+/// No failure shows a token's value. The next `endpoint` makes a new preview.
+pub fn endpoint_revoke(c: &Client, env: &Env, id: &str, port: u16, public: bool) -> Result<Value, Fail> {
+    let deadline = env.deadline("endpoint-revoke");
+    let preview_path = format!("{}/previews/{}", sandbox_path(id), segment(&preview_name(port, public)));
+    let tokens = format!("{preview_path}/tokens");
+    let listed = match c.call(Method::GET, &tokens, None, deadline.request()?) {
+        Ok(listed) => listed,
+        Err(err) if gone(&err) => Value::Null,
+        Err(err) => return Err(api::fail(err)),
+    };
+    // Every token's value, hidden in any error of every call from here on.
+    let hidden = token_values(&listed);
+    let ended = (|| -> Result<bool, Fail> {
+        // Whether it was there to delete.
+        let delete = |path: &str| match c.call_hiding(Method::DELETE, path, &hidden, deadline.request()?) {
+            Ok(_) => Ok(true),
+            Err(err) if gone(&err) => Ok(false),
+            Err(err) => Err(api::fail(err)),
+        };
+        let mut was_open = false;
+        for name in pill_tokens(&listed) {
+            was_open |= delete(&format!("{tokens}/{}", segment(name)))?;
+        }
+        was_open |= delete(&preview_path)?;
+        loop {
+            match c.call_hiding(Method::GET, &preview_path, &hidden, deadline.request()?) {
+                Err(err) if gone(&err) => return Ok(was_open),
+                Err(err) if err.is_transient() => {}
+                Err(err) => return Err(api::fail(err)),
+                // Being deleted: waited for.
+                Ok(there) if status_of(&there) == "DELETING" => {}
+                // Ended and on record, or there as before: deleted again.
+                Ok(_) => was_open |= delete(&preview_path)?,
+            }
+            if !room(env, &deadline) {
+                return Err(Fail::new(1, codes::TIMEOUT, format!("blaxel.ai still had the preview of port {port} of {id} when the call's time was up: ask again")));
+            }
+            std::thread::sleep(env.poll);
+        }
+    })();
+    let was_open = ended.map_err(|mut fail| {
+        fail.scrub(&hidden);
+        fail
+    })?;
+    if !was_open {
+        match get(c, id, deadline.request()?) {
+            Ok(sandbox) if GONE.contains(&status_of(&sandbox).as_str()) => return Err(deleted(id, &status_of(&sandbox))),
+            Ok(_) => {}
+            Err(err) if gone(&err) => return Err(Fail::new(1, codes::NOT_FOUND, format!("blaxel.ai has no sandbox {id} in this workspace"))),
+            Err(err) => return Err(api::fail(err)),
+        }
+    }
+    let answer = EndpointRevokeAnswer { port, public, revoked: true, was_open };
+    serde_json::to_value(answer).map_err(|err| Fail::new(1, codes::INTERNAL, err.to_string()))
+}
+
 /// `endpoint`: port `port` of the sandbox on a Blaxel preview URL. Private
 /// unless `--public`: a private preview, and a preview token the hub sends
 /// as `X-Blaxel-Preview-Token`. Made once per port and reused after; a
 /// fresh token each call. The preview is read again once the token is
 /// made, and its URL given only while Blaxel says it is private: else
-/// `not_private`, with no URL. No failure shows the token.
+/// `not_private`, with no URL. No failure shows the token. A link with a
+/// token says when that token runs out ([`PREVIEW_TOKEN_DAYS`]).
 ///
 /// What Blaxel's preview reaches, as seen live: a server listening on all
 /// addresses (`0.0.0.0`) alone, never one on `127.0.0.1` (502
@@ -1042,11 +1163,7 @@ pub fn endpoint(c: &Client, env: &Env, id: &str, port: u16, public: bool) -> Res
     let previews = format!("{}/previews", sandbox_path(id));
     let preview_path = format!("{previews}/{}", segment(&name));
     let body = json!({ "metadata": { "name": name }, "spec": { "port": port, "public": public } });
-    let made = match c.call(Method::POST, &previews, Some(&body), deadline.request()?) {
-        Ok(made) => made,
-        Err(err) if err.status() == Some(409) => c.call(Method::GET, &preview_path, None, deadline.request()?).map_err(api::fail)?,
-        Err(err) => return Err(api::fail(err)),
-    };
+    let made = made_preview(c, env, &previews, &preview_path, &body, &deadline)?;
     let (made_port, made_public, _) = preview_of(&made);
     if made_port.is_some_and(|p| p != u64::from(port)) {
         return Err(Fail::bad_answer(format!("blaxel.ai's preview {name} of {id} is for port {}, not {port}", made_port.unwrap_or(0))));
@@ -1055,9 +1172,10 @@ pub fn endpoint(c: &Client, env: &Env, id: &str, port: u16, public: bool) -> Res
         return Err(Fail::new(1, codes::NOT_PRIVATE, format!("blaxel.ai's preview of port {port} of {id} is not private; make it private again before using it")));
     }
     let tokens = format!("{preview_path}/tokens");
+    let expires = now_s() + PREVIEW_TOKEN_DAYS * 86_400;
     let mint = || -> Result<(String, String), Fail> {
         let token_name = format!("{TOKEN_PREFIX}{}", &pill_sandbox_sdk::util::idempotency_key("")[..12]);
-        let token_body = json!({ "metadata": { "name": token_name }, "spec": { "expiresAt": rfc3339(now_s() + PREVIEW_TOKEN_DAYS * 86_400) } });
+        let token_body = json!({ "metadata": { "name": token_name }, "spec": { "expiresAt": rfc3339(expires) } });
         let got = c.call(Method::POST, &tokens, Some(&token_body), deadline.request()?).map_err(api::fail)?;
         let token = got.get("spec").and_then(|s| s.get("token")).and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty() && !t.contains(['\r', '\n', '\0']));
         let token = token.ok_or_else(|| Fail::bad_answer("blaxel.ai made the preview token and gave none back"))?.to_owned();
@@ -1080,11 +1198,11 @@ pub fn endpoint(c: &Client, env: &Env, id: &str, port: u16, public: bool) -> Res
         if private && minted.is_none() {
             minted = Some(mint()?);
         }
-        let headers = match (minted.as_ref().map(|(_, t)| t), private) {
-            (Some(token), true) => [("X-Blaxel-Preview-Token".to_owned(), token.clone())].into(),
-            _ => Default::default(),
+        let (headers, timed) = match (minted.as_ref().map(|(_, t)| t), private) {
+            (Some(token), true) => ([("X-Blaxel-Preview-Token".to_owned(), token.clone())].into(), true),
+            _ => (Default::default(), false),
         };
-        let answer = EndpointAnswer { url: url.to_owned(), port: Some(port), public: !private, headers };
+        let answer = EndpointAnswer { url: url.to_owned(), port: Some(port), public: !private, headers, expires_at: timed.then_some(expires * 1000), lifetime: timed.then(|| "ttl".to_owned()) };
         serde_json::to_value(answer).map_err(|err| Fail::new(1, codes::INTERNAL, err.to_string()))
     })();
     let answer = result.map_err(|mut fail| {
@@ -1165,7 +1283,7 @@ mod tests {
         assert_eq!(d["create"], json!(["project", "ttl", "size"]));
         assert_eq!(d["fields"]["stop_action"], true);
         assert_eq!(d["fields"]["warm_bases"], false);
-        assert_eq!(d["capabilities"], json!({ "endpoint": true, "resume": true, "bind_all_interfaces": true }));
+        assert_eq!(d["capabilities"], json!({ "endpoint": true, "resume": true, "bind_all_interfaces": true, "endpoint_revoke": true }));
         assert_eq!((d["resources"]["default_vcpu"].as_u64(), d["resources"]["default_ram_gb"].as_u64()), (Some(2), Some(4)));
         // One vCPU per 2 GiB, as Blaxel gives them.
         for s in d["resources"]["sizes"].as_array().unwrap() {

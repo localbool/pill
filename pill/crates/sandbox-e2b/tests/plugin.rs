@@ -790,7 +790,12 @@ fn a_snapshot_taken_with_its_agent_silent_resumes_from_disk() {
 fn a_private_endpoint_carries_its_traffic_token_as_a_header() {
     let f = fixture();
     let out = f.plugin.run(&["endpoint", "--port", "9487", "--", ID]);
-    assert_eq!(out.json, json!({ "url": "https://9487-isbx01abc.e2b.test", "port": 9487, "public": false, "headers": { "e2b-traffic-access-token": TRAFFIC } }), "{}", out.stdout);
+    assert_eq!(
+        out.json,
+        json!({ "url": "https://9487-isbx01abc.e2b.test", "port": 9487, "public": false, "headers": { "e2b-traffic-access-token": TRAFFIC }, "lifetime": "until_stopped" }),
+        "{}",
+        out.stdout
+    );
     assert!(!out.stderr.contains(TRAFFIC));
     // Options after the id too; `--public` on a private sandbox is still private.
     let out = f.plugin.run(&["endpoint", "--", ID, "--port", "80", "--public"]);
@@ -807,6 +812,57 @@ fn a_private_endpoint_carries_its_traffic_token_as_a_header() {
     let out = f.plugin.run(&["resume", "--", "paused1"]);
     assert_eq!(out.json["state"], "running", "{}", out.stdout);
     assert_eq!(timeouts(&f, "/connect"), [86_400, 3600, 86_400, 3600]);
+}
+
+/// v1.4: a job's link ends with its sandbox's time, as E2B says it, else
+/// as `connect` was given; a thread's is extended by every later one, so it
+/// says no time, only that it lasts until the sandbox stops.
+#[test]
+fn only_a_job_s_endpoint_says_when_it_ends() {
+    let endpoint = |f: &Fixture, id: &str| {
+        let out = f.plugin.run(&["endpoint", "--port", "8080", "--", id]);
+        assert_eq!((out.code, out.json["public"].as_bool()), (0, Some(false)), "{id}: {}", out.stdout);
+        out.json
+    };
+    let runs_out_in = |said: &Value, s: i64| {
+        let left = said["expires_at"].as_i64().unwrap() / 1000 - now_s();
+        assert!((s - 60..=s).contains(&left), "{left} of {s}");
+        assert_eq!(said["lifetime"], "ttl", "{said}");
+    };
+    let f = fixture();
+    for id in ["thread1", "oldpause1", "old1"] {
+        let said = endpoint(&f, id);
+        assert!(said.get("expires_at").is_none() && said["lifetime"] == "until_stopped", "{id}: {said}");
+    }
+    // `connect` says no `endAt`: the time it was asked, never a lapsed one.
+    for (id, s) in [("job1", 1800), ("oldkill1", 900), ("lapsed1", 60)] {
+        runs_out_in(&endpoint(&f, id), s);
+    }
+    // `connect` says one: that, whatever was asked; a thread's still none.
+    let ends = now_s() + 5000;
+    let says_when = move |req: &Seen| {
+        if req.path().ends_with("/connect") {
+            let id = req.path().split('/').nth(3).unwrap().to_owned();
+            return Reply::json(201, json!({ "sandboxID": id, "templateID": "base", "clientID": "c", "envdVersion": "0.2.0", "envdAccessToken": ENVD_TOKEN, "trafficAccessToken": TRAFFIC, "domain": "e2b.test", "endAt": ends }));
+        }
+        control(req)
+    };
+    let f = fixture_with(says_when, envd);
+    let said = endpoint(&f, "job1");
+    assert_eq!((said["expires_at"].as_i64(), said["lifetime"].as_str()), (Some(ends * 1000), Some("ttl")), "{said}");
+    assert!(endpoint(&f, "thread1").get("expires_at").is_none());
+    // On a Hobby account, the hour a job's longer time is cut to.
+    let long = |req: &Seen| {
+        if (req.method.as_str(), req.path()) == ("GET", "/sandboxes/job1") {
+            let mut d = detail("job1", "running", true);
+            d["metadata"]["pill_ttl_s"] = json!("7200");
+            d["endAt"] = json!(now_s() + 7000);
+            return Reply::json(200, d);
+        }
+        hobby(req)
+    };
+    let f = fixture_with(long, envd);
+    runs_out_in(&endpoint(&f, "job1"), 3600);
 }
 
 #[test]

@@ -246,7 +246,7 @@ mod tests {
     #[test]
     fn an_endpoint_s_headers_are_shown_on_success_and_scrubbed_from_a_failure() {
         use crate::EndpointAnswer;
-        let answer = EndpointAnswer { url: "https://a".into(), port: Some(80), public: false, headers: [("X-Preview-Token".to_owned(), "hdr-s3cr3t".to_owned())].into() };
+        let answer = EndpointAnswer { url: "https://a".into(), port: Some(80), public: false, headers: [("X-Preview-Token".to_owned(), "hdr-s3cr3t".to_owned())].into(), expires_at: None, lifetime: None };
         let key = ["api-k3y-0001"];
         // Success: the headers reach the hub whole; the key never does.
         let (mut out, mut err) = (Vec::new(), Vec::new());

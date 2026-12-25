@@ -306,7 +306,7 @@ pub fn describe() -> Value {
         create: ["project", "ttl", "size", "vcpu", "ram_gb", "gpu"].map(String::from).to_vec(),
         fields: Fields { active_count: true, live_sandboxes: true, owning_thread: true, image: false, age: true, resources: true, stop_action: true, warm_bases: false },
         // A Modal sandbox that has stopped does not run again: no `resume`.
-        capabilities: Some(Capabilities { endpoint: true, resume: false, closed_inbound: None, bind_all_interfaces: true }),
+        capabilities: Some(Capabilities { endpoint: true, resume: false, closed_inbound: None, bind_all_interfaces: true, endpoint_revoke: false }),
         resources: Some(describe_resources()),
         tier: None,
     };
@@ -868,7 +868,7 @@ pub fn connect_answer(got: &proto::SandboxCreateConnectTokenResponse, port: u16)
     if got.url.contains(char::is_whitespace) || pill_sandbox_sdk::http::check_base(&got.url).is_err() {
         return Err(Fail::bad_answer("Modal gave no https:// URL for the connect token"));
     }
-    let answer = EndpointAnswer { url: got.url.clone(), port: Some(port), public: false, headers: [("Authorization".to_owned(), format!("Bearer {}", got.token))].into() };
+    let answer = EndpointAnswer { url: got.url.clone(), port: Some(port), public: false, headers: [("Authorization".to_owned(), format!("Bearer {}", got.token))].into(), expires_at: None, lifetime: None };
     serde_json::to_value(answer).map_err(|err| Fail::new(1, "internal", err.to_string()))
 }
 

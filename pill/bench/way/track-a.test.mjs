@@ -1072,7 +1072,7 @@ test("reader denials: READER_DENIED is exactly what tools.rs refuses a reads_onl
   assert.equal(new Set(READER_DENIED_TOOLS).size, READER_DENIED_TOOLS.length, "no tool is denied twice");
   // A push, a deletion or a tag on origin, and a kept sandbox destroyed, are held beside READS_ONLY_HELD; reading, fetching and publishing a handoff are not.
   assert.deepEqual([...READER_DENIED.git], ["branch_push", "branch_delete", "git_tag"]);
-  assert.deepEqual([...READER_DENIED.sandbox], ["sandbox_destroy"]);
+  assert.deepEqual([...READER_DENIED.sandbox], ["sandbox_destroy", "sandbox_preview_revoke"]);
   for (const t of ["git_remote_refs", "git_fetch", "branch_list", "branch_fetch", "branch_publish"]) assert.ok(worker.has(t) && !READER_DENIED_TOOLS.includes(t), `${t} is a reader's`);
   assert.ok(!READER_DENIED_TOOLS.includes("sandbox_preview"), "sandbox_preview is a reader's");
   // A thread rewound is held from a reader; what a rewind would do stays a reader's read.
@@ -1199,7 +1199,7 @@ const SEAT_LISTS = () => {
     held,
     skills: set("SKILLS_TOOLS"),
     a2a,
-    everySeat: new Set(["tool_find", "tool_run", one("WAIT_ON_BACKGROUND"), one("SANDBOX_PREVIEW"), one("SANDBOX_DESTROY")]),
+    everySeat: new Set(["tool_find", "tool_run", one("WAIT_ON_BACKGROUND"), one("SANDBOX_PREVIEW"), one("SANDBOX_PREVIEW_REVOKE"), one("SANDBOX_DESTROY")]),
     // What it is refused beside that list.
     heldFromReader: new Set(heldFromReaderOf().filter((t) => !held.has(t))),
   };
@@ -1269,8 +1269,8 @@ test("seat guard: every Track A scenario runs its tools in a seat tools.rs offer
   for (const p of ["item_", "board_", "wiki_", "resource_"]) assert.ok(lists.hivePrefixes.includes(p), `HIVE_PREFIXES has ${p}`);
   for (const t of ["item_batch", "item_set_scope", "item_decide_overlap"]) assert.ok(lists.hiveOwn.has(t), `HIVE_ONLY_TOOLS has ${t}`);
   assert.deepEqual([...lists.a2a].sort(), ["assistant_a2a_capabilities", "assistant_a2a_send"]);
-  assert.deepEqual([...lists.everySeat].sort(), ["sandbox_destroy", "sandbox_preview", "tool_find", "tool_run", "wait_on_background"]);
-  assert.deepEqual([...lists.heldFromReader].sort(), ["branch_delete", "branch_push", "git_tag", "sandbox_destroy"]);
+  assert.deepEqual([...lists.everySeat].sort(), ["sandbox_destroy", "sandbox_preview", "sandbox_preview_revoke", "tool_find", "tool_run", "wait_on_background"]);
+  assert.deepEqual([...lists.heldFromReader].sort(), ["branch_delete", "branch_push", "git_tag", "sandbox_destroy", "sandbox_preview_revoke"]);
   // The guard is no rubber stamp: each of allowed()'s branches catches its own mismatch.
   const planted = [
     { id: "X.home-dismiss", seat: "home", covers: ["notice_dismiss"] },
