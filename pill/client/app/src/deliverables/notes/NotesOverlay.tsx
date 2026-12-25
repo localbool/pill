@@ -202,27 +202,68 @@ export function NotesOverlay(props: NotesOverlayProps) {
   /**
    * Escape in a field closes the field alone, never the frame around Notes; an IME's Escape (a composition cancelled)
    * closes nothing (`composing`), and while the field's mic records, Escape is the recording's. With `submit`,
-   * Cmd/Ctrl+Enter sends what the field holds (never mid-composition).
+   * Cmd/Ctrl+Enter sends what the field holds (never mid-composition), the focus back as Escape puts it.
    */
   const escapeCloses = (e: KeyboardEvent, close: () => void, submit?: () => void, host?: DeliverableVoiceHost) => {
     if (host?.on()) return;
-    if (submit && submitKeys(e, submit)) return;
+    if (submit && submitKeys(e, () => closeBack(e.currentTarget as HTMLElement, submit))) return;
     if (e.key !== "Escape" || composing(e)) return;
     e.preventDefault();
     e.stopPropagation();
     closeBack(e.currentTarget as HTMLElement, close);
   };
+  let unhold: (() => void) | undefined;
+  onCleanup(() => unhold?.());
   /**
-   * Closes a card's field from the keyboard, the focus back on the button that opens it (Reply, Edit), never let fall to
-   * the page. The button is brought into view: a long draft's words unfold as its field goes, and push it down.
+   * A key that moves the focus may still be down: its repeats do nothing where the focus lands (a held Enter would open
+   * again what it just sent, and type blank lines in it). Until another press: only a key held since then repeats before
+   * one, so its keyup is never waited for (macOS drops it while Cmd is down).
+   */
+  const holdRepeats = () => {
+    unhold?.();
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.repeat) return unhold?.();
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    window.addEventListener("keydown", onKey, true);
+    unhold = () => {
+      window.removeEventListener("keydown", onKey, true);
+      unhold = undefined;
+    };
+  };
+  /**
+   * Closes a card's field from the keyboard (Escape, Cancel, a send, a save), the focus back on the button that opens it
+   * again (Reply, Edit), never let fall to the page. The button is brought into view: a long draft's words unfold as its
+   * field goes, and push it down. A send that did not go leaves the field open, and the focus where it is.
    */
   const closeBack = (from: HTMLElement, close: () => void) => {
     const card = from.closest(".dlv-note");
+    holdRepeats();
     close();
     flush();
     const opener = card?.querySelector<HTMLElement>(".dlv-link.is-primary");
     opener?.focus({ preventScroll: true });
     opener?.scrollIntoView({ block: "nearest" });
+  };
+  /**
+   * Opens a card's field from its button. Pressed by a key (a click of `detail` 0), the focus goes into the field, as the
+   * button is gone; a pointer's press leaves it alone, so a finger never raises the keyboard unasked.
+   */
+  const openInto = (e: MouseEvent, open: () => void, field: () => HTMLTextAreaElement | undefined) => {
+    open();
+    if (e.detail) return;
+    holdRepeats();
+    flush();
+    const f = field();
+    f?.focus();
+    f?.closest(".dlv-compose")?.scrollIntoView({ block: "nearest" });
+  };
+  /** The send in a card's field (Reply, Save), pressed by a key: sent here, the focus back. A pointer's goes as the form's submit. */
+  const sendBack = (e: MouseEvent & { currentTarget: HTMLElement }, submit: () => void) => {
+    if (e.detail) return;
+    e.preventDefault();
+    closeBack(e.currentTarget, submit);
   };
   // The fields open now, for the mic to write into at their cursor: one new note, one reply and one edit at a time.
   let addField: HTMLTextAreaElement | undefined;
@@ -418,9 +459,16 @@ export function NotesOverlay(props: NotesOverlayProps) {
   };
   /**
    * An edit opened again on its own comes into view whole, its Save too: on a phone's half sheet the refusal takes some
-   * of the list's little height. The focus stays where the member has it.
+   * of the list's little height. The focus stays where the member has it, or goes into the field where the button that
+   * had it (the draft's Edit, after a save by key) goes as the field comes back.
    */
-  const showEdit = () => requestAnimationFrame(() => editField?.closest(".dlv-edit-compose")?.scrollIntoView({ block: "nearest" }));
+  const showEdit = (id: string, back: Edit) => {
+    const had = document.activeElement;
+    putEdit(id, back);
+    flush();
+    if (had && !had.isConnected) editField?.focus({ preventScroll: true });
+    requestAnimationFrame(() => editField?.closest(".dlv-edit-compose")?.scrollIntoView({ block: "nearest" }));
+  };
   /** Opens a draft's edit, with its words, its mark and what it carries (or those of an edit of it that was refused). */
   const openEdit = (n: DeliverableNoteRecord) => {
     const kept = unsaved.get(n.id);
@@ -454,7 +502,7 @@ export function NotesOverlay(props: NotesOverlayProps) {
       const id = props.renamed?.get(n.id) ?? n.id;
       if (!drafts().some((d) => d.id === id)) return;
       const back: Edit = { body: saving, spoken, held: again(held) };
-      if (editing() === null) (putEdit(id, back), showEdit());
+      if (editing() === null) showEdit(id, back);
       else if (editing() !== id) unsaved.set(id, back);
     });
   };
@@ -596,7 +644,7 @@ export function NotesOverlay(props: NotesOverlayProps) {
             <button type="button" class="dlv-link" onClick={(e) => (moved("reply"), e.detail ? closeReply(n.id) : closeBack(e.currentTarget, () => closeReply(n.id)))}>
               Cancel
             </button>
-            <button type="submit" class="dlv-btn is-primary" disabled={!canSend(replyBody(), replyAtt, replyVoice)}>
+            <button type="submit" class="dlv-btn is-primary" disabled={!canSend(replyBody(), replyAtt, replyVoice)} onClick={(e) => sendBack(e, () => queueReply(n))}>
               {sendLabel(replyReopens() && n.status === "resolved" ? "Reply & reopen" : "Reply", replyAtt)}
             </button>
           </span>
@@ -662,7 +710,7 @@ export function NotesOverlay(props: NotesOverlayProps) {
                             {saved(n)}
                             <Show when={props.writable}>
                               <div class="dlv-row-actions">
-                                <button type="button" class="dlv-link is-primary" onClick={() => openEdit(n)}>
+                                <button type="button" class="dlv-link is-primary" onClick={(e) => openInto(e, () => openEdit(n), () => editField)}>
                                   Edit
                                 </button>
                                 <button type="button" class="dlv-link" onClick={() => discardDraft(n)}>
@@ -705,7 +753,7 @@ export function NotesOverlay(props: NotesOverlayProps) {
                               <button type="button" class="dlv-link" onClick={(e) => (moved("edit"), e.detail ? closeEdit(n) : closeBack(e.currentTarget, () => closeEdit(n)))}>
                                 Cancel
                               </button>
-                              <button type="submit" class="dlv-btn is-primary" disabled={!canSend(editBody(), editAtt, editVoice)}>
+                              <button type="submit" class="dlv-btn is-primary" disabled={!canSend(editBody(), editAtt, editVoice)} onClick={(e) => sendBack(e, () => save(n))}>
                                 {sendLabel("Save", editAtt)}
                               </button>
                             </span>
@@ -744,7 +792,7 @@ export function NotesOverlay(props: NotesOverlayProps) {
                                   <button
                                     type="button"
                                     class="dlv-link is-primary"
-                                    onClick={() => startReply(note(), !!props.reopenReplies?.has(id()), props.replies?.get(id()) ?? "", !!props.spokenReplies?.has(id()), props.replyAttached?.get(id()))}
+                                    onClick={(e) => openInto(e, () => startReply(note(), !!props.reopenReplies?.has(id()), props.replies?.get(id()) ?? "", !!props.spokenReplies?.has(id()), props.replyAttached?.get(id())), () => replyField)}
                                   >
                                     Edit
                                   </button>
@@ -855,7 +903,7 @@ export function NotesOverlay(props: NotesOverlayProps) {
                             <button
                               type="button"
                               class="dlv-link is-primary"
-                              onClick={() => startReply(n, !!props.reopenReplies?.has(n.id), props.replies?.get(n.id) ?? "", !!props.spokenReplies?.has(n.id), props.replyAttached?.get(n.id))}
+                              onClick={(e) => openInto(e, () => startReply(n, !!props.reopenReplies?.has(n.id), props.replies?.get(n.id) ?? "", !!props.spokenReplies?.has(n.id), props.replyAttached?.get(n.id)), () => replyField)}
                             >
                               Edit
                             </button>
@@ -872,7 +920,7 @@ export function NotesOverlay(props: NotesOverlayProps) {
                       <Show when={!openOn(replying(), n.id) && (props.onStatus || props.onReply)}>
                         <div class="dlv-row-actions dlv-note-acts">
                           <Show when={props.onReply && !props.replies?.has(n.id)}>
-                            <button type="button" class="dlv-link is-primary" onClick={() => startReply(n, threadActions(n.status === "resolved" ? "resolved" : "open").reopens)}>
+                            <button type="button" class="dlv-link is-primary" onClick={(e) => openInto(e, () => startReply(n, threadActions(n.status === "resolved" ? "resolved" : "open").reopens), () => replyField)}>
                               {threadActions(n.status === "resolved" ? "resolved" : "open").reply}
                             </button>
                           </Show>

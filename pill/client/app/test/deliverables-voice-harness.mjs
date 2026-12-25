@@ -22,6 +22,22 @@ const J = JSON.stringify;
 /** A finger's Chrome: `pointer: coarse` and no hover, as a tablet or a phone reports them (the 44px rules apply). */
 export const COARSE_FLAGS = ["--blink-settings=primaryHoverType=1,availableHoverTypes=1,primaryPointerType=2,availablePointerTypes=2"];
 
+/**
+ * Page code: how the button `code` finds is painted, once it stands still: its `fill` (over all that is behind it) and
+ * its words' or icon's contrast on it, as WCAG reckons them, whether the keyboard's focus shows on it, and any ring.
+ */
+export const paintedButton = (code) => `(async () => {
+  const b = ${code};
+  await Promise.all(b.getAnimations().map((a) => a.finished.catch(() => {})));
+  const x = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  const under = []; for (let e = b; e; e = e.parentElement) under.unshift(getComputedStyle(e).backgroundColor);
+  const px = (extra) => { x.clearRect(0, 0, 1, 1); for (const c of [...under, ...extra]) { x.fillStyle = c; x.fillRect(0, 0, 1, 1); } const [r, g, bl] = [...x.getImageData(0, 0, 1, 1).data].map((v) => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4); return 0.2126 * r + 0.7152 * g + 0.0722 * bl; };
+  const fill = px([]), ink = px([getComputedStyle(b).color]);
+  return { fill, words: (Math.max(fill, ink) + 0.05) / (Math.min(fill, ink) + 0.05), seen: b.matches(":focus-visible"), outline: getComputedStyle(b).outlineStyle, shadow: getComputedStyle(b).boxShadow };
+})()`;
+/** The contrast of two `fill`s. */
+export const contrast = (a, b) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+
 /** A Chrome of the caller's own (`CHROME`), driven over its DevTools socket. `img`: each shot also printed as a WebP line. */
 export async function openChrome(url, { flags = [], img = false } = {}) {
   const chrome = process.env.CHROME;
@@ -83,6 +99,26 @@ export async function openChrome(url, { flags = [], img = false } = {}) {
     await send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 }, sessionId);
     await send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: 1 }, sessionId);
   };
+  /**
+   * A real key, pressed and let go: `Enter`, `Space`, `Tab` or `Escape`; `ctrl`: with Control held; `held`: how many
+   * times it repeats before it is let go (`loose`: Control let go before the repeats).
+   */
+  const key = async (name, { ctrl = false, held = 0, loose = false } = {}) => {
+    const [k, vk, text] = { Enter: ["Enter", 13, "\r"], Space: [" ", 32, " "], Tab: ["Tab", 9], Escape: ["Escape", 27] }[name];
+    const e = { key: k, code: name, windowsVirtualKeyCode: vk, modifiers: ctrl ? 2 : 0 };
+    const down = (c, more = {}) => send("Input.dispatchKeyEvent", { type: text && !c ? "keyDown" : "rawKeyDown", ...e, modifiers: c ? 2 : 0, ...(text && !c ? { text } : {}), ...more }, sessionId);
+    await down(ctrl);
+    if (ctrl && loose) await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Control", code: "ControlLeft", windowsVirtualKeyCode: 17 }, sessionId);
+    for (let n = 0; n < held; n++) await down(ctrl && !loose, { autoRepeat: true });
+    await send("Input.dispatchKeyEvent", { type: "keyUp", ...e, modifiers: ctrl && !loose ? 2 : 0 }, sessionId);
+  };
+  /** The browser's own mouse moved there, nothing pressed. */
+  const point = (x, y) => send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y }, sessionId);
+  /** A real finger's tap there (touch turned on by `emulate`): the browser makes its own click of it. */
+  const tap = async (x, y) => {
+    await send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y, id: 1 }] }, sessionId);
+    await send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] }, sessionId);
+  };
   let viewport = { width: 1200, height: 900 };
   let touched = false;
   const emulate = async (d) => {
@@ -110,7 +146,7 @@ export async function openChrome(url, { flags = [], img = false } = {}) {
     await new Promise((r) => setTimeout(r, 200));
     await rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }).catch(() => {});
   };
-  return { run, until, press, emulate, shot, close, said };
+  return { run, until, press, point, key, tap, emulate, shot, close, said };
 }
 
 const ENTRY = `import { render } from "@solidjs/web";

@@ -4,15 +4,17 @@
 // thread); a thread's card on the proposal it names; an ask's pin (a proposed V3, and V1 under a committed V2); a notice
 // (V1 under V2); the overlay; Files' reader; a draft's edit in the reply's composer (#36396 m4); two notes on one place
 // (`1a`, `1b`), a Relocated and a Not in this rev badge beside Agent replied, a hovered primary pill, the list scrolled
-// under its tabs; the Side Panel's hovered card, alone, with an open and with a waiting reply; and a live V2 committed
-// while the file is shown (the Side Panel from 900px).
+// under its tabs; the keyboard's focus back on a card's Reply, a waiting reply's Edit and a draft's, on Resolve and on
+// Cancel (each measured on the picture's own pixels, in the notes); the Side Panel's hovered card, alone, with an open and with a waiting reply; and a live V2 committed while the file is shown (the Side
+// Panel from 900px).
 // Desktop 1440x900, tablet 834x1194 and phone 390x844 (touch, coarse pointer), Ink (dark) and Paper (light). Not a test:
 // a step that fails is noted and its picture taken as the screen stands; the notes say so, and the run exits 1.
 // CHROME=… node test/deliverables-v2-notes-shots.mjs <folder> [--device=desktop|tablet|phone]
 
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { openApp } from "./browser.mjs";
+import { decodePng } from "./deliverables-chip-probe.mjs";
 import { createHash } from "node:crypto";
 import { cmd, hubRead, rows, seedDeliverables, seedTextDeliverable, uploadKept } from "./deliverables-seed.mjs";
 
@@ -101,6 +103,35 @@ for (const [device, width, height] of [
       await wait(700);
       await app.shot(join(out, `${device}-${theme}-${scene}.png`));
     };
+    /**
+     * The picture with the keyboard's focus in it, read off its own pixels: the focused button's fill against every quiet
+     * button's at rest in view (the closest said), against what it stands on, and its words on it.
+     */
+    const focusShot = async (scene, theme) => {
+      await shot(scene, theme);
+      await step(`${theme}: ${scene} measured`, async () => {
+        const seen = await app.run(`(() => {
+          const v = document.querySelector('.dlv-notes-scroll').getBoundingClientRect();
+          return { on: document.activeElement?.textContent.trim(), w: innerWidth, all: [...document.querySelectorAll('.dlv-note .dlv-link')].map((b) => {
+            const r = b.getBoundingClientRect(), edge = parseFloat(getComputedStyle(b).borderLeftWidth) || 0, card = b.closest('form') ?? b.closest('.is-queued') ?? b.closest('.dlv-note'), c = card.getBoundingClientRect();
+            return { word: b.textContent.trim(), card: b.closest('.dlv-note').querySelector('.dlv-num')?.textContent.trim(), sel: b.closest('.dlv-note').classList.contains('is-selected'), on: b === document.activeElement, l: r.left + edge, r: r.right - edge, t: r.top + edge, b: r.bottom - edge, under: c.left + 5, shown: r.top >= v.top + 8 && r.bottom <= v.bottom };
+          }).filter((b) => b.shown) };
+        })()`);
+        const png = decodePng(readFileSync(join(out, `${device}-${theme}-${scene}.png`)));
+        const k = png.w / seen.w;
+        const lum = ([r, g, b]) => { const [x, y, z] = [r, g, b].map((v) => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4); return 0.2126 * x + 0.7152 * y + 0.0722 * z; };
+        const at = (x, y) => lum(png.at(Math.round(x * k), Math.round(y * k)));
+        const ratio = (a, b) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+        const fill = (b) => at(b.l + 4, (b.t + b.b) / 2);
+        const on = seen.all.find((b) => b.on);
+        if (!on) throw new Error(`no quiet button in view has the focus (${seen.on})`);
+        const face = fill(on);
+        let words = 1;
+        for (let y = on.t + 4; y < on.b - 4; y += 1 / k) for (let x = on.l + 8; x < on.r - 8; x += 1 / k) words = Math.max(words, ratio(face, at(x, y)));
+        const rests = seen.all.filter((b) => !b.on).map((b) => ({ to: `${b.word} on ${b.card}${b.sel ? " (selected)" : ""}`, ratio: ratio(face, fill(b)) })).sort((a, b) => a.ratio - b.ratio);
+        notes.push(`${device}-${theme}-${scene}: ${on.word} on ${on.card}${on.sel ? " (selected)" : ""} focused; closest at rest ${rests[0] ? `${rests[0].to} ${rests[0].ratio.toFixed(2)}` : "none in view"}; on its ground ${ratio(face, at(on.under, (on.t + on.b) / 2)).toFixed(2)}; words ${words.toFixed(2)}; all ${rests.map((r) => `${r.to} ${r.ratio.toFixed(2)}`).join(", ")}`);
+      });
+    };
     /** The whole card in view: a phone's Notes sheet whole (at half the card falls under the fold), the card's top 8px
      * under the list's. */
     const frameCard = async (card, theme) => {
@@ -111,6 +142,20 @@ for (const [device, width, height] of [
       }
       const ok = await app.run(`(() => { const c = ${card}; const sc = c?.closest('.dlv-notes-scroll'); if (!c || !sc) return false; sc.scrollTop += c.getBoundingClientRect().top - sc.getBoundingClientRect().top - 8; const r = c.getBoundingClientRect(), v = sc.getBoundingClientRect(); return r.top >= v.top - 0.5 && r.bottom <= v.bottom + 0.5; })()`);
       if (!ok) notes.push(`${device}-${theme}: card not wholly in view (${card})`);
+    };
+    const key = async (name, vk, text) => {
+      const e = { key: name, code: name, windowsVirtualKeyCode: vk };
+      await app.send("Input.dispatchKeyEvent", { type: text ? "keyDown" : "rawKeyDown", ...e, ...(text ? { text } : {}) });
+      await app.send("Input.dispatchKeyEvent", { type: "keyUp", ...e });
+    };
+    /** The button `word` in `card`, reached as the keyboard leaves it: its field opened by Enter, closed by Escape. */
+    const focusBack = async (card, word) => {
+      const b = `[...${card}.querySelectorAll('.dlv-link')].find((b) => b.textContent.trim() === ${J(word)})`;
+      await app.run(`(${b}.focus(), true)`);
+      await key("Enter", 13, "\r");
+      await app.until(`!!${card}.querySelector('textarea') && document.activeElement === ${card}.querySelector('textarea')`, 10_000);
+      await key("Escape", 27);
+      await app.until(`!${card}.querySelector('textarea') && document.activeElement === ${b} && ${b}.matches(':focus-visible')`, 10_000);
     };
     for (const [mode, theme] of [
       ["ink", "dark"],
@@ -173,6 +218,18 @@ for (const [device, width, height] of [
       // Scrolled half a card: what slips under the tabs fades, never cut mid-word against them.
       await app.run(`(() => { document.querySelector('.dlv-notes-scroll').scrollTop = 60; return true; })()`);
       await shot("notes-scrolled-under-tabs", theme);
+      await step(`${theme}: Escape in a reply leaves the focus on Reply`, async () => {
+        await focusBack(`document.querySelector('.dlv-note[data-note=${J(replied)}]')`, "Reply");
+      });
+      await frameCard(`document.querySelector('.dlv-note[data-note=${J(replied)}]')`, theme);
+      await focusShot("notes-focus-reply", theme);
+      // On to Resolve beside it, on the selected card: never the twin of the Reply at rest it leaves.
+      await step(`${theme}: Tab from Reply goes to Resolve`, async () => {
+        await key("Tab", 9);
+        await app.until(`document.activeElement?.textContent.trim() === 'Resolve' && document.activeElement.closest('.dlv-note.is-selected')?.dataset.note === ${J(replied)}`, 5_000);
+      });
+      await frameCard(`document.querySelector('.dlv-note[data-note=${J(replied)}]')`, theme);
+      await focusShot("notes-focus-resolve", theme);
       await step(`${theme}: queue a reply inside its card`, async () => {
         const card = `document.querySelector('.dlv-note[data-note=${J(replied)}]')`;
         await app.run(`[...${card}.querySelectorAll('.dlv-note-acts button')].find((b) => b.textContent.trim() === 'Reply').click()`);
@@ -182,6 +239,16 @@ for (const [device, width, height] of [
       // The reply being written in place: its field on the ground, Cancel and Reply at the row's end.
       await frameCard(`document.querySelector('.dlv-note[data-note=${J(replied)}]')`, theme);
       await shot("notes-reply-composer", theme);
+      // Tab on through the composer to Cancel, the lit Reply beside it.
+      await step(`${theme}: Tab from the field reaches Cancel`, async () => {
+        const card = `document.querySelector('.dlv-note[data-note=${J(replied)}]')`;
+        await app.run(`(${card}.querySelector('textarea').focus(), true)`);
+        const there = `document.activeElement?.textContent.trim() === 'Cancel' && ${card}.contains(document.activeElement)`;
+        for (let n = 0; n < 6 && !(await app.run(there)); n++) await key("Tab", 9);
+        await app.until(`${there} && !${card}.querySelector('button[type=submit]').disabled`, 5_000);
+      });
+      await frameCard(`document.querySelector('.dlv-note[data-note=${J(replied)}]')`, theme);
+      await focusShot("notes-focus-cancel", theme);
       await step(`${theme}: the reply waits in its card`, async () => {
         const card = `document.querySelector('.dlv-note[data-note=${J(replied)}]')`;
         await app.run(`[...${card}.querySelectorAll('button')].find((b) => b.type === 'submit').click()`);
@@ -189,6 +256,11 @@ for (const [device, width, height] of [
       });
       await frameCard(`document.querySelector('.dlv-note[data-note=${J(replied)}]')`, theme);
       await shot("notes-agent-replied-queued", theme);
+      await step(`${theme}: Escape in a waiting reply leaves the focus on its Edit`, async () => {
+        await focusBack(`document.querySelector('.dlv-note[data-note=${J(replied)}]')`, "Edit");
+      });
+      await frameCard(`document.querySelector('.dlv-note[data-note=${J(replied)}]')`, theme);
+      await focusShot("notes-focus-queued-edit", theme);
       await step(`${theme}: resolved tab`, async () => {
         await app.run(`[...document.querySelectorAll('.dlv-seg [role=radio], .dlv-seg button')].find((b) => /^Resolved/.test(b.textContent.trim()))?.click()`);
         await app.until(`[...document.querySelectorAll('.dlv-note-status')].some((t) => /Resolved · /.test(t.textContent))`, 10_000);
@@ -210,6 +282,10 @@ for (const [device, width, height] of [
       // Found by its words until it is opened; then by its form (a field's words are its value, never its text).
       const draftCard = `[...document.querySelectorAll('.dlv-ready .dlv-note.is-draft')].find((c) => c.textContent.includes(${J(draftBody)}) || [...c.querySelectorAll('textarea')].some((t) => t.value === ${J(draftBody)}))`;
       await step(`${theme}: a draft's edit is the reply's composer`, async () => {
+        // Gone to by its own address the file has Notes closed, unless the surface it had is still kept: opened here.
+        await app.until(`!!document.querySelector('.dlv-page section.dlv .dlv-notes-btn')`, 30_000);
+        await wait(500);
+        await app.run(`(() => { const s = document.querySelector('.dlv-page section.dlv'); if (s.dataset.notes !== 'open') s.querySelector('.dlv-notes-btn').click(); return true; })()`);
         await app.until(`!!${draftCard}`, 30_000);
         await app.run(`[...${draftCard}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Edit').click()`);
         await app.until(`!!${draftCard}?.querySelector('form.dlv-compose textarea[aria-keyshortcuts]')`, 10_000);
@@ -218,6 +294,11 @@ for (const [device, width, height] of [
       await shot("notes-draft-edit", theme);
       await app.run(`(() => { const c = ${draftCard}; [...(c?.querySelectorAll('button') ?? [])].find((b) => b.textContent.trim() === 'Cancel')?.click(); return true; })()`);
       await wait(300);
+      await step(`${theme}: Escape in a draft's edit leaves the focus on its Edit`, async () => {
+        await focusBack(draftCard, "Edit");
+      });
+      await frameCard(draftCard, theme);
+      await focusShot("notes-focus-draft-edit", theme);
       await app.run(`(() => { const c = ${draftCard}; [...(c?.querySelectorAll('button') ?? [])].find((b) => b.textContent.trim() === 'Discard')?.click(); return true; })()`);
       await wait(500);
 

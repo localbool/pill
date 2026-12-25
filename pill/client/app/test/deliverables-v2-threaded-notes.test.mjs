@@ -513,9 +513,9 @@ describe("B3: Google Docs–style thread cards", () => {
     assert.match(o, /onKeyDown=\{\(e\) => escapeCloses\(e, \(\) => closeReply\(n\.id\), \(\) => canSend\(replyBody\(\), replyAtt, replyVoice\) && queueReply\(n\), replyVoice\)\}/);
     // Cmd/Ctrl+Enter sends the reply, never mid-composition; the field says what it is for, and its Reply is the primary.
     assert.match(o, /if \(e\.key !== "Enter" \|\| !\(e\.metaKey \|\| e\.ctrlKey\) \|\| composing\(e\)\) return false;/);
-    assert.match(o, /if \(submit && submitKeys\(e, submit\)\) return;/);
+    assert.match(o, /if \(submit && submitKeys\(e, \(\) => closeBack\(e\.currentTarget as HTMLElement, submit\)\)\) return;/);
     assert.match(o, /placeholder=\{replyReopens\(\) && n\.status === "resolved" \? "Reply and reopen…" : "Write a reply…"\}/);
-    assert.match(o, /<button type="submit" class="dlv-btn is-primary" disabled=\{!canSend\(replyBody\(\), replyAtt, replyVoice\)\}>/);
+    assert.match(o, /<button type="submit" class="dlv-btn is-primary" disabled=\{!canSend\(replyBody\(\), replyAtt, replyVoice\)\} onClick=\{\(e\) => sendBack\(e, \(\) => queueReply\(n\)\)\}>/);
     assert.match(o, /props\.onReply\?\.\(n, replyBody\(\), replySpoken\(\), replyReopens\(\) && n\.status === "resolved", queued\)/);
     assert.doesNotMatch(o, /draggable=\{(true|false)\}/);
     const css = read("deliverables/notes/notes-rail.css");
@@ -557,7 +557,7 @@ describe("#36396 post-merge polish (itm_01MADF7YS5HRYNKH53ZGQAMR0E)", () => {
     assert.match(o, /escapeCloses\(e, \(\) => closeEdit\(n\), \(\) => canSend\(editBody\(\), editAtt, editVoice\) && save\(n\), editVoice\)/);
     // The new note's field sends on the keys but leaves Escape to the frame around Notes.
     assert.match(o, /onKeyDown=\{\(e\) => !addVoice\.on\(\) && submitKeys\(e, \(\) => canSend\(body\(\), addAtt, addVoice\) && add\(\)\)\}/);
-    assert.match(o, /<button type="submit" class="dlv-btn is-primary" disabled=\{!canSend\(editBody\(\), editAtt, editVoice\)\}>\s*\{sendLabel\("Save", editAtt\)\}\s*<\/button>/);
+    assert.match(o, /<button type="submit" class="dlv-btn is-primary" disabled=\{!canSend\(editBody\(\), editAtt, editVoice\)\} onClick=\{\(e\) => sendBack\(e, \(\) => save\(n\)\)\}>\s*\{sendLabel\("Save", editAtt\)\}\s*<\/button>/);
     assert.match(o, /onSubmit=\{\(e\) => \{\s*e\.preventDefault\(\);\s*save\(n\);\s*\}\}/);
     assert.equal(o.split('<button type="submit" class="dlv-btn is-primary"').length - 1, 3, "Add note, Reply and Save: one primary send each");
     // Three forms side by side, never one in another; Attach and its window stay outside or `type="button"`.
@@ -568,7 +568,7 @@ describe("#36396 post-merge polish (itm_01MADF7YS5HRYNKH53ZGQAMR0E)", () => {
     const edits = [...o.matchAll(/<button\s+type="button"\s+class="([^"]*)"(?:(?!<button)[\s\S])*?>\s*Edit\s*<\/button>/g)].map((m) => m[1]);
     assert.equal(edits.length, 3, `a draft's, a waiting reply's and a queued reply's: found ${edits.length}`);
     for (const c of edits) assert.equal(c, "dlv-link is-primary");
-    assert.match(o, /class="dlv-link is-primary" onClick=\{\(\) => openEdit\(n\)\}/);
+    assert.match(o, /class="dlv-link is-primary" onClick=\{\(e\) => openInto\(e, \(\) => openEdit\(n\), \(\) => editField\)\}/);
     // No focus ring on the reply field (m6): the field's fill and hairline, never a focus-visible border of its own.
     assert.doesNotMatch(read("deliverables/notes/notes-rail.css"), /dlv-input[^{}]*:focus/);
   });

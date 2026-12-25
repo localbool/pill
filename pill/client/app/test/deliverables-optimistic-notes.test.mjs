@@ -388,7 +388,7 @@ describe("the wiring (source)", () => {
     assert.ok(at('setError({ what: "Note not added", why: words(e) });') > 0 && at('setError({ what: "Note not added", why: words(e) });') < at("if (holds(body(), slot)) return;") && at("if (holds(body(), slot)) return;") < at("setBody(sending);"), "never written over");
     has(overlay, "const going = props.onEdit(n, saving, spoken, carried, shownOf(held)); closeEdit(n);", "the edit closes at once");
     // Refused, the edit opens again on what was written, only where no edit is open; another's open, it waits for its own.
-    has(overlay, "const back: Edit = { body: saving, spoken, held: again(held) }; if (editing() === null) (putEdit(id, back), showEdit()); else if (editing() !== id) unsaved.set(id, back);");
+    has(overlay, "const back: Edit = { body: saving, spoken, held: again(held) }; if (editing() === null) showEdit(id, back); else if (editing() !== id) unsaved.set(id, back);");
     has(overlay, "const kept = unsaved.get(n.id); unsaved.delete(n.id);");
     has(overlay, '<button type="button" class="dlv-link" onClick={() => discardDraft(n)}>');
     // An edit opened on a draft the hub names meanwhile stays open on it.

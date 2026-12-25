@@ -65,6 +65,31 @@ describe("deliverable note attachments and waveform dictation, in Chrome", { ski
     assert.equal(await page.run(`__t.up.calls.length`), 0);
   });
 
+  test("Attach shows the keyboard's focus as a step from its rest, in every field, Side Panel and Expanded, Dark and Light", async () => {
+    const { contrast, paintedButton } = await import("./deliverables-voice-harness.mjs");
+    for (const placement of ["panel", "fullpage"]) {
+      page = await h.open([]);
+      await mount({ placement, side: placement === "panel" ? 420 : undefined, thread: T, notesOpen: true, notes: [SENT, note("dnt_d1")] });
+      await page.until(`!!__q(${J(`${ADD} .dlv-att-clip`)})`);
+      await page.run(`(__btn("Reply").click(), __q('.dlv-note[data-note="dnt_d1"] .dlv-row-actions .dlv-link').click(), true)`);
+      await page.until(`__qa(".dlv-att-clip").length === 3`);
+      for (const mode of ["ink", "paper"]) {
+        await page.run(`(document.documentElement.dataset.mode = ${J(mode)}, true)`);
+        for (let n = 0; n < 3; n++) {
+          const clip = `[...__qa(".dlv-att-clip")][${n}]`;
+          await page.run(`(document.activeElement?.blur(), true)`);
+          const rest = await page.run(paintedButton(clip));
+          assert.equal(await page.run(`(${clip}.focus(), document.activeElement === ${clip})`), true);
+          const on = await page.run(paintedButton(clip));
+          const at = `${placement}, ${mode}, Attach ${n + 1}: ${J({ rest, on })}`;
+          assert.ok(on.seen && on.outline === "none" && on.shadow === "none", `the focus shows, no ring: ${at}`);
+          assert.ok(contrast(rest.fill, on.fill) >= 1.1 && on.words >= 4.5, `it steps from its rest, its mark read: ${at}`);
+        }
+      }
+    }
+    await page.run(`(document.documentElement.dataset.mode = "ink", true)`);
+  });
+
   test("a file dropped: outlined while dragged, going with how far it is, then a chip; the note goes with no words", async () => {
     await mount({ placement: "panel", thread: T, notesOpen: true, manual: true });
     await page.until(`!!__q(${J(`${ADD} .dlv-att-clip`)})`);
@@ -359,6 +384,8 @@ describe("deliverable note attachments and waveform dictation, in Chrome", { ski
       await page.run(`(async () => __t.drop(${J(ADD)}, { files: [await __t.pngFile("totals-q4-final.png"), __t.textFile("ledger-q4-reconciliation.pdf")], ref: null }))()`);
       await page.run(`(async () => __t.drop(${J(ADD)}, { ref: { kind: "outcome", id: "out_1", title: "Close Q4 books" } }))()`);
       await page.until(`__qa(${J(`${ADD} .dlv-att-f[data-state=done], ${ADD} .dlv-att-ref`)}).length === 3`, 5000);
+      // Measured one box at a time, so only once a phone's sheet has risen and stands still.
+      await page.run(`(async () => { const at = () => { const r = __q(${J(ADD)}).getBoundingClientRect(); return r.top + "/" + r.height; }; for (let was = "", same = 0, n = 0; same < 5 && n < 300; n++) { await new Promise((r) => requestAnimationFrame(r)); const now = at(); same = now === was ? same + 1 : 0; was = now; } return true; })()`);
       const clip = await box(`${ADD} .dlv-att-clip`);
       assert.ok(clip.w >= 44 && clip.h >= 44, `${d.name}: Attach is ${clip.w}×${clip.h}`);
       for (const x of await page.run(`__qa(${J(`${ADD} .dlv-att-x`)}).map((b) => { const r = b.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; })`)) assert.ok(x[0] >= 44 && x[1] >= 44, `${d.name}: Remove is ${x}`);

@@ -864,4 +864,290 @@ describe("Open point 12: the mic on a deliverable's note fields, in Chrome", { s
       }
     }
   });
+
+  // ---- by the keyboard alone (waves/active #57264): real keys, read back in the page
+  const SENT_ROW = `.dlv-note[data-note="dnt_sent"]`;
+  const DRAFT_ROW = `.dlv-note[data-note="dnt_d1"]`;
+  /** The button `word` in `row`, as page code. */
+  const inRow = (row, word) => `[...(__q(${J(row)})?.querySelectorAll("button") ?? [])].find((b) => b.textContent.trim() === ${J(word)})`;
+  const onButton = (row, word) => page.run(`!!document.activeElement && document.activeElement === ${inRow(row, word)}`);
+  const focusOn = (row, word) => page.run(`(${inRow(row, word)}.focus(), document.activeElement === ${inRow(row, word)})`);
+  /** `word` in `row` pressed by the browser's own mouse (`how`: `tap`, a finger's), once it stands still under it (Notes' sheet rises as it opens). */
+  const pointAt = async (row, word, how = "press") => {
+    let at = null;
+    for (let n = 0, was = null; n < 60 && !at; n++) {
+      const now = await page.run(`(() => { const b = ${inRow(row, word)}; b.scrollIntoView({ block: "center" }); const r = b.getBoundingClientRect(); const x = r.left + r.width / 2, y = r.top + r.height / 2; return { x, y, on: b.contains(document.elementFromPoint(x, y)) }; })()`);
+      if (now.on && was && was.x === now.x && was.y === now.y) at = now;
+      was = now;
+      if (!at) await sleep(100);
+    }
+    assert.ok(at, `${word}: still, with nothing over it`);
+    await page[how](at.x, at.y);
+  };
+  /** The part of the page wholly in the list's view, clear of its fade. */
+  const inView = (code) => page.run(`(() => { const l = __q(".dlv-notes-scroll").getBoundingClientRect(), b = (${code}).getBoundingClientRect(); return b.top - l.top >= 7.5 && l.bottom - b.bottom >= -0.5; })()`);
+  /** `word` in `row` opened by `k`: the focus in its field, nothing typed by the key itself, the whole composer in view. */
+  const openBy = async (k, row, word, holds) => {
+    assert.equal(await focusOn(row, word), true, `${word} takes the focus`);
+    await page.key(k);
+    await page.until(`!!__q(${J(`${row} textarea`)})`);
+    assert.equal(await focused(`${row} textarea`), true, `${word}, ${k}: the focus in the field it opened`);
+    assert.deepEqual(await page.run(`(() => { const f = document.activeElement; return [f.value, f.selectionStart]; })()`), [holds, holds.length], `${word}, ${k}: its words, the caret after them`);
+    assert.equal(await inView(`__q(${J(`${row} .dlv-compose`)})`), true, `${word}, ${k}: the whole composer in view`);
+  };
+  /** The field in `row` sent by Ctrl+Enter, or by Enter on its `send` button: closed, the focus on `back`, in view. */
+  const sendBy = async (how, row, send, back) => {
+    if (how === "keys") await page.key("Enter", { ctrl: true });
+    else {
+      assert.equal(await focusOn(row, send), true, `${send} takes the focus`);
+      await page.key("Enter");
+    }
+    await page.until(`!__q(${J(`${row} textarea`)})`);
+    assert.equal(await onButton(row, back), true, `${send}, ${how}: the focus on ${back}`);
+    assert.equal(await inView("document.activeElement"), true, `${send}, ${how}: ${back} in view`);
+  };
+
+  test("by the keyboard: Reply and Edit open with the focus in the field; Ctrl+Enter, or Enter on Reply or Save, sends with the focus back on Edit", async () => {
+    page = await h.open([]);
+    const long = "Tighten the intro. ".repeat(120).trim();
+    await mount({ placement: "panel", side: 420, thread: T, notesOpen: true, edits: true, notes: [SENT, note("dnt_d1", { body: long })] });
+    await page.until(`!!__btn("Reply")`);
+    // A reply, then the reply that waits, edited in its card.
+    await openBy("Enter", SENT_ROW, "Reply", "");
+    await type(`${SENT_ROW} textarea`, "Matched");
+    await sendBy("keys", SENT_ROW, "Reply", "Edit");
+    assert.equal(await page.run(`__text(${J(`${SENT_ROW} [data-reply="waiting"] .dlv-reply > span:not(.dlv-note-by)`)})`), "Matched", "the reply waits");
+    await openBy("Space", SENT_ROW, "Edit", "Matched");
+    await page.key("Escape");
+    await page.until(`!__q(${J(`${SENT_ROW} textarea`)})`);
+    assert.equal(await onButton(SENT_ROW, "Edit"), true, "Escape: the focus back on the waiting reply's Edit");
+    await openBy("Enter", SENT_ROW, "Edit", "Matched");
+    await type(`${SENT_ROW} textarea`, "Matched to the ledger");
+    await sendBy("button", SENT_ROW, "Reply", "Edit");
+    assert.equal(await page.run(`__text(${J(`${SENT_ROW} [data-reply="waiting"] .dlv-reply > span:not(.dlv-note-by)`)})`), "Matched to the ledger", "sent once, by the button's own press");
+    // Nothing in the field: the keys send nothing, and the focus stays.
+    await openBy("Enter", SENT_ROW, "Edit", "Matched to the ledger");
+    await type(`${SENT_ROW} textarea`, "");
+    await page.key("Enter", { ctrl: true });
+    assert.equal(await focused(`${SENT_ROW} textarea`), true, "an empty reply: still open, the focus where it was");
+    await page.key("Escape");
+    // A draft longer than the list: its Edit lands below the fold as its words unfold, and is brought into view.
+    for (const [how, words] of [["keys", `${long} Twice.`], ["button", `${long} Three times.`]]) {
+      await openBy("Enter", DRAFT_ROW, "Edit", how === "keys" ? long : `${long} Twice.`);
+      await type(`${DRAFT_ROW} textarea`, words);
+      await sendBy(how, DRAFT_ROW, "Save", "Edit");
+    }
+    await page.until(`__m.log.calls.filter((c) => c.name === "deliverable.note_update").length === 2`);
+    assert.deepEqual((await calls("deliverable.note_update")).map((c) => c.body), [`${long} Twice.`, `${long} Three times.`], "each saved once");
+  });
+
+  test("by the keyboard, in Ready to send: a waiting reply on a resolved note opens, closes and sends with the focus kept", async () => {
+    page = await h.open([]);
+    await mount({ placement: "panel", side: 420, thread: T, notesOpen: true, notes: [note("dnt_done", { body: "Round the totals.", author: AGENT, batch_state: "sent", sent_at: 1, status: "resolved" }), SENT] });
+    const done = `.dlv-note[data-note="dnt_done"]`;
+    const tab = (word) => page.run(`([...__m.el.querySelectorAll(".dlv-seg button, .dlv-seg [role=radio]")].find((b) => b.textContent.trim().startsWith(${J(word)})).click(), true)`);
+    await page.until(`!!__q(".dlv-seg")`);
+    await tab("Resolved");
+    await page.until(`!!${inRow(done, "Reply & reopen")}`);
+    await openBy("Enter", done, "Reply & reopen", "");
+    await type(`${done} textarea`, "Not yet");
+    await sendBy("button", done, "Reply & reopen", "Edit");
+    await tab("Open");
+    const row = `.dlv-ready ${done}`;
+    await page.until(`!!${inRow(row, "Edit")}`);
+    for (const close of ["Escape", "Cancel"]) {
+      await openBy("Enter", row, "Edit", "Not yet");
+      if (close === "Cancel") assert.equal(await focusOn(row, "Cancel"), true);
+      await page.key(close === "Cancel" ? "Enter" : "Escape");
+      await page.until(`!__q(${J(`${row} textarea`)})`);
+      assert.equal(await onButton(row, "Edit"), true, `${close}: the focus back on Edit`);
+    }
+    await openBy("Enter", row, "Edit", "Not yet");
+    await type(`${row} textarea`, "Not yet: one is off");
+    await sendBy("keys", row, "Reply & reopen", "Edit");
+    assert.equal(await page.run(`__text(${J(`${row} .dlv-note-body`)})`), "Not yet: one is off");
+  });
+
+  test("a key held down as it moves the focus does nothing more there, until another press", async () => {
+    page = await h.open([]);
+    await mount({ placement: "panel", side: 420, thread: T, notesOpen: true, edits: true, notes: [SENT, note("dnt_d1", { body: "Tighten the intro" })] });
+    await page.until(`!!__btn("Reply")`);
+    const HELD = { held: 6 };
+    const waits = () => page.run(`__text(${J(`${SENT_ROW} [data-reply="waiting"] .dlv-reply > span:not(.dlv-note-by)`)})`);
+    /** `word` in `row` opened by a held Enter: its field as it was, the focus in it. */
+    const openHeld = async (row, word, holds) => {
+      assert.equal(await focusOn(row, word), true);
+      await page.key("Enter", HELD);
+      assert.equal(await focused(`${row} textarea`), true, `${word} held: its field open, with the focus`);
+      assert.equal(await value(`${row} textarea`), holds, `${word} held: no blank lines typed`);
+    };
+    const shut = async (row, back, what) => {
+      assert.equal(await page.run(`!!__q(${J(`${row} textarea`)})`), false, `${what}: closed, and not opened again`);
+      assert.equal(await onButton(row, back), true, `${what}: the focus on ${back}`);
+    };
+    await openHeld(SENT_ROW, "Reply", "");
+    // The next press is the member's again, and so are its repeats.
+    await page.key("Enter", { held: 2 });
+    assert.equal(await value(`${SENT_ROW} textarea`), "\n\n\n", "a new press types, held too");
+    for (const [what, words, opts] of [["Ctrl+Enter held", "Matched", { ctrl: true, ...HELD }], ["Ctrl+Enter held, Ctrl let go first", "Matched twice", { ctrl: true, loose: true, ...HELD }]]) {
+      if (!(await page.run(`!!__q(${J(`${SENT_ROW} textarea`)})`))) await openHeld(SENT_ROW, "Edit", await waits());
+      await type(`${SENT_ROW} textarea`, words);
+      await page.key("Enter", opts);
+      await shut(SENT_ROW, "Edit", what);
+      assert.equal(await waits(), words, `${what}: the reply waits`);
+    }
+    await openHeld(SENT_ROW, "Edit", "Matched twice");
+    await focusOn(SENT_ROW, "Reply");
+    await page.key("Enter", HELD);
+    await shut(SENT_ROW, "Edit", "Reply held");
+    for (const [what, press] of [["Cancel held", async () => (await focusOn(DRAFT_ROW, "Cancel"), page.key("Enter", HELD))], ["Escape held", () => page.key("Escape", HELD)]]) {
+      await openHeld(DRAFT_ROW, "Edit", "Tighten the intro");
+      await press();
+      await shut(DRAFT_ROW, "Edit", what);
+      assert.equal(await page.run(`!!__q(".dlv-notes")`), true, `${what}: Notes still open`);
+    }
+    await openHeld(DRAFT_ROW, "Edit", "Tighten the intro");
+    await type(`${DRAFT_ROW} textarea`, "Tighten it");
+    await focusOn(DRAFT_ROW, "Save");
+    await page.key("Enter", HELD);
+    await shut(DRAFT_ROW, "Edit", "Save held");
+    await sleep(100);
+    assert.deepEqual((await calls("deliverable.note_update")).map((c) => c.body), ["Tighten it"], "saved once");
+    // Let go, then pressed anew: it opens.
+    await page.key("Enter");
+    assert.equal(await focused(`${DRAFT_ROW} textarea`), true, "a new press on Edit opens it");
+  });
+
+  test("by a mouse, and by a finger on a tablet and a phone: opening, Cancel, Reply and Save move no focus", async () => {
+    const { COARSE_FLAGS } = await import("./deliverables-voice-harness.mjs");
+    for (const d of [
+      { name: "mouse", how: "press", kind: "mouse", flags: [], width: 1200, height: 900, placement: "panel", side: 420 },
+      { name: "tablet", how: "tap", kind: "touch", flags: COARSE_FLAGS, width: 834, height: 1194, touch: true, placement: "fullpage" },
+      { name: "phone", how: "tap", kind: "touch", flags: COARSE_FLAGS, width: 390, height: 844, touch: true, mobile: true, placement: "mobile" },
+    ]) {
+      page = await h.open(d.flags);
+      await page.emulate(d);
+      await mount({ placement: d.placement, side: d.side, thread: T, notesOpen: true, notes: [SENT, note("dnt_d1", { body: "Tighten the intro" })] });
+      await page.until(`!!__btn("Reply")`);
+      await page.run(`(window.__by = [], addEventListener("click", (e) => __by.push([e.pointerType, e.detail]), true), true)`);
+      const idle = async (what) => assert.equal(await page.run(`document.activeElement === document.body`), true, `${d.name}, ${what}: the focus moved nowhere (${await page.run(`document.activeElement?.outerHTML.slice(0, 120)`)})`);
+      for (const [row, open, send, words] of [[SENT_ROW, "Reply", "Reply", "Matched"], [DRAFT_ROW, "Edit", "Save", "Tighten it"]]) {
+        await pointAt(row, open, d.how);
+        await page.until(`!!__q(${J(`${row} textarea`)})`);
+        await idle(`${open} pressed`);
+        await pointAt(row, "Cancel", d.how);
+        await page.until(`!__q(${J(`${row} textarea`)})`);
+        await idle(`${open}, Cancel pressed`);
+        await pointAt(row, open, d.how);
+        await page.until(`!!__q(${J(`${row} textarea`)})`);
+        await type(`${row} textarea`, words);
+        await pointAt(row, send, d.how);
+        await page.until(`!__q(${J(`${row} textarea`)})`);
+        await idle(`${send} pressed`);
+      }
+      assert.deepEqual(await page.run(`__by`), Array(8).fill([d.kind, 1]), `${d.name}: each a real press of its own`);
+      assert.equal(await page.run(`__text(${J(`${SENT_ROW} [data-reply="waiting"] .dlv-reply > span:not(.dlv-note-by)`)})`), "Matched", "the reply waits");
+      assert.deepEqual((await calls("deliverable.note_update")).map((c) => c.body), ["Tighten it"], "the draft saved once");
+    }
+  });
+
+  test("the keyboard's focus reads as no button's rest in the rail, on any card; Cancel, the mic and each send step from their own; Side Panel and Expanded, Dark and Light, no ring", async () => {
+    const { contrast, paintedButton } = await import("./deliverables-voice-harness.mjs");
+    const QUEUED_ROW = `.dlv-note[data-note="dnt_queued"]`;
+    const QUIET = [[SENT_ROW, "Reply"], [SENT_ROW, "Resolve"], [QUEUED_ROW, "Edit"], [QUEUED_ROW, "Remove"], [QUEUED_ROW, "Resolve"], [DRAFT_ROW, "Edit"], [DRAFT_ROW, "Discard"]];
+    const look = (row, word) => page.run(paintedButton(inRow(row, word)));
+    const blur = () => page.run(`(document.activeElement?.blur(), true)`);
+    const plain = (on, at) => {
+      assert.ok(on.seen, `the focus shows: ${at}`);
+      assert.ok(on.outline === "none" && on.shadow === "none", `no ring: ${at}`);
+    };
+    for (const d of [
+      { name: "Side Panel", placement: "panel", side: 420 },
+      { name: "Expanded", placement: "fullpage" },
+    ]) {
+      page = await h.open([]);
+      await mount({ placement: d.placement, side: d.side, thread: T, notesOpen: true, notes: [SENT, note("dnt_queued", { body: "Foot the total.", author: AGENT, batch_state: "sent", sent_at: 2 }), note("dnt_d1", { body: "Tighten the intro" })] });
+      await page.until(`!!${inRow(QUEUED_ROW, "Reply")}`);
+      await openBy("Enter", QUEUED_ROW, "Reply", "");
+      await type(`${QUEUED_ROW} textarea`, "Matched");
+      await sendBy("keys", QUEUED_ROW, "Reply", "Edit");
+      let closest = { ratio: Infinity };
+      for (const mode of ["ink", "paper"]) {
+        await page.run(`(document.documentElement.dataset.mode = ${J(mode)}, true)`);
+        for (const selected of [SENT_ROW, QUEUED_ROW, DRAFT_ROW]) {
+          if (!(await page.run(`__q(${J(selected)}).classList.contains("is-selected")`))) await page.run(`(__q(${J(`${selected} .dlv-note-head`)}).click(), true)`);
+          await page.until(`__q(${J(selected)}).classList.contains("is-selected") && __m.el.querySelectorAll(".dlv-note.is-selected").length === 1`);
+          await blur();
+          assert.equal(await page.run(`__m.el.querySelectorAll(".dlv-note .dlv-link").length`), QUIET.length, "every quiet button in the rail is one of these");
+          const rests = [];
+          for (const [row, word] of QUIET) rests.push({ row, word, ...(await look(row, word)) });
+          for (const [row, word] of QUIET) {
+            assert.equal(await focusOn(row, word), true);
+            const on = await look(row, word);
+            const at = `${d.name}, ${mode}, ${selected} selected, ${word} in ${row}`;
+            plain(on, at);
+            assert.ok(on.words >= 4.5, `its words read: ${at} (${on.words})`);
+            for (const r of rests) {
+              const ratio = contrast(on.fill, r.fill);
+              if (ratio < closest.ratio) closest = { ratio, at, to: `${r.word} in ${r.row}` };
+              assert.ok(ratio >= 1.25, `never taken for ${r.word} in ${r.row} at rest: ${at} (${ratio})`);
+            }
+          }
+        }
+        // The composers' own: a reply, a draft's edit, a new note, each with something to send.
+        await openBy("Enter", SENT_ROW, "Reply", "");
+        await type(`${SENT_ROW} textarea`, "Matched");
+        await openBy("Enter", DRAFT_ROW, "Edit", "Tighten the intro");
+        await type(".dlv-notes-field textarea", "Check the totals");
+        for (const [scope, words] of [[`${SENT_ROW} form`, ["Cancel", "Reply"]], [`${DRAFT_ROW} form`, ["Cancel", "Save"]], [".dlv-notes-field", ["Add note"]]]) {
+          for (const [word, code] of [...words.map((w) => [w, inRow(scope, w)]), ["the mic", `__q(${J(`${scope} [data-mic] > button:last-child`)})`]]) {
+            await blur();
+            const rest = await page.run(paintedButton(code));
+            assert.equal(await page.run(`(${code}.focus(), document.activeElement === ${code})`), true);
+            const on = await page.run(paintedButton(code));
+            const at = `${d.name}, ${mode}, ${word} in ${scope}: ${J({ rest, on })}`;
+            plain(on, at);
+            assert.ok(contrast(rest.fill, on.fill) >= 1.1, `it steps from its rest: ${at}`);
+            assert.ok(on.words >= 4.5, `its words read: ${at}`);
+          }
+        }
+        for (const row of [SENT_ROW, DRAFT_ROW]) {
+          await page.run(`(__q(${J(`${row} textarea`)}).focus(), true)`);
+          await page.key("Escape");
+          await page.until(`!__q(${J(`${row} textarea`)})`);
+        }
+      }
+      console.log(`${d.name}: the closest a focused button comes to one at rest: ${J(closest)}`);
+    }
+    await page.run(`(document.documentElement.dataset.mode = "ink", true)`);
+  });
+
+  test("the keyboard's focus shows the same with the mouse resting on the button", async () => {
+    const { HOVER_FLAGS } = await import("./browser.mjs");
+    const { contrast, paintedButton } = await import("./deliverables-voice-harness.mjs");
+    page = await h.open(HOVER_FLAGS);
+    await mount({ placement: "panel", side: 420, thread: T, notesOpen: true, notes: [SENT, note("dnt_d1", { body: "Tighten the intro" })] });
+    await page.until(`!!__btn("Reply")`);
+    await openBy("Enter", DRAFT_ROW, "Edit", "Tighten the intro");
+    const mic = `__q(${J(`${DRAFT_ROW} [data-mic] > button:last-child`)})`;
+    for (const mode of ["ink", "paper"]) {
+      await page.run(`(document.documentElement.dataset.mode = ${J(mode)}, true)`);
+      for (const [what, code] of [["Reply", inRow(SENT_ROW, "Reply")], ["Resolve", inRow(SENT_ROW, "Resolve")], ["Cancel", inRow(DRAFT_ROW, "Cancel")], ["Save", inRow(DRAFT_ROW, "Save")], ["the mic", mic]]) {
+        await page.point(4, 4);
+        await page.run(`(${code}.scrollIntoView({ block: "center" }), ${code}.focus(), true)`);
+        const away = await page.run(paintedButton(code));
+        let over = false;
+        for (let n = 0; n < 40 && !over; n++) {
+          const at = await page.run(`(() => { const r = ${code}.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+          await page.point(at.x, at.y);
+          over = await page.run(`matchMedia("(hover:hover)").matches && ${code}.matches(":hover")`);
+          if (!over) await sleep(50);
+        }
+        assert.ok(over, `${mode}, ${what}: the mouse on it`);
+        const on = await page.run(paintedButton(code));
+        assert.ok(away.seen && on.seen && contrast(away.fill, on.fill) < 1.005, `${mode}, ${what}: the focus's own tone, the mouse on it or not (${J({ away, on })})`);
+      }
+    }
+    await page.run(`(document.documentElement.dataset.mode = "ink", true)`);
+  });
 });

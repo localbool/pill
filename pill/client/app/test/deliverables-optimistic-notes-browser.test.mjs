@@ -379,12 +379,46 @@ describe("Wave E2: notes change at once, ahead of a slow hub, in Chrome", { skip
     // Refused: the draft is as it was under it, and its edit is open again on what was written.
     await page.until(`__m.log.answered === 1 && !!__q(${J(`${row} textarea`)})`, 5000);
     assert.equal(await page.run(`__q(${J(`${row} textarea`)}).value`), "Rewritten", "nothing typed is lost");
+    // Saved by a key, its Edit had the focus, and went as the field came back: the focus goes into the field, never lost.
+    assert.equal(await page.run(`document.activeElement === __q(${J(`${row} textarea`)})`), true, "the focus follows into the field");
     assert.deepEqual((await state()).alert, ["Edit not saved The hub refused it"]);
     await page.run(`(__btn("Cancel", ${J(row)}).click(), true)`);
     await page.until(`__text(${J(`${row} .dlv-note-body`)}) === "Tighten the intro"`, 2000);
     await page.run(`(__btn("Edit", ${J(row)}).click(), true)`);
     await page.until(`!!__q(${J(`${row} textarea`)})`, 2000);
     assert.equal(await page.run(`__q(${J(`${row} textarea`)}).value`), "Tighten the intro", "let go of with Cancel: the draft's own words");
+
+    // The member writing elsewhere by then keeps the focus there.
+    await type(`${row} textarea`, "Rewritten again");
+    await pressNow(`__btn("Save", ${J(row)}).click()`);
+    await page.run(`(__q(".dlv-notes-field textarea").focus(), true)`);
+    await page.until(`__m.log.answered === 2 && !!__q(${J(`${row} textarea`)})`, 5000);
+    await page.run(`__frame()`);
+    assert.equal(await page.run(`document.activeElement === __q(".dlv-notes-field textarea")`), true, "never taken from the field being written in");
+  });
+
+  test("a draft's edit saved by a pointer, then refused: open again on its words, the focus never pulled into it", async () => {
+    const row = `.dlv-note[data-note="dnt_d1"]`;
+    await mount({ thread: T, slow: 400, refuse: ["deliverable.note_update"], notes: [note("dnt_d1", { body: "Tighten the intro" })] });
+    await page.until(`!!__btn("Edit", ${J(row)})`);
+    await page.run(`(__btn("Edit", ${J(row)}).click(), true)`);
+    await page.until(`!!__q(${J(`${row} textarea`)})`);
+    await type(`${row} textarea`, "Rewritten");
+    let at = null;
+    for (let n = 0, was = ""; n < 60 && !at; n++) {
+      const now = await page.run(`(() => { const b = __btn("Save", ${J(row)}); b.scrollIntoView({ block: "center" }); const r = b.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2; return { x, y, on: b.contains(document.elementFromPoint(x, y)) }; })()`);
+      if (now.on && was === J(now)) at = now;
+      was = J(now);
+      if (!at) await sleep(50);
+    }
+    assert.ok(at, "Save: still, with nothing over it");
+    await page.press(at.x, at.y);
+    await page.until(`!__q(${J(`${row} textarea`)})`, 2000);
+    await page.until(`__m.log.answered === 1 && !!__q(${J(`${row} textarea`)})`, 5000);
+    await page.run(`__frame()`);
+    assert.equal(await page.run(`__q(${J(`${row} textarea`)}).value`), "Rewritten", "nothing typed is lost");
+    assert.deepEqual((await state()).alert, ["Edit not saved The hub refused it"]);
+    assert.equal(await page.run(`document.activeElement === document.body`), true, "a finger's keyboard never comes up unasked");
   });
 
   test("a draft's edit refused while another's is open: that one is never touched, and the words wait for their own draft's Edit", async () => {

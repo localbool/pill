@@ -125,8 +125,8 @@
 /* Cancel and the send are one pair at the toolbar's end: a recording that widens the mic wraps the pair, together. */
 .dlv-notes-list :is(.dlv-reply-compose,.dlv-edit-compose) .dlv-compose-end{display:inline-flex;align-items:center;gap:6px;margin-inline-start:auto;flex:none}
 .dlv-notes-list :is(.dlv-reply-compose,.dlv-edit-compose) .dlv-compose-end>.dlv-link{display:inline-flex;align-items:center;justify-content:center;min-height:var(--u-tap);padding:0 12px;border-radius:var(--u-r-pill);background-color:transparent;color:var(--u-text-2);text-decoration:none}
-@media (hover:hover){.dlv-notes-list :is(.dlv-reply-compose,.dlv-edit-compose) .dlv-compose-end>.dlv-link:hover{background-color:var(--dlv-over,var(--u-hover));color:var(--u-text)}}
-.dlv-notes-list :is(.dlv-reply-compose,.dlv-edit-compose) .dlv-compose-end>.dlv-link:active{background-color:var(--dlv-over,var(--u-hover));color:var(--u-text)}
+@media (hover:hover){.dlv-notes-list :is(.dlv-reply-compose,.dlv-edit-compose) .dlv-compose-end>.dlv-link:hover{background-color:color-mix(in srgb,var(--u-text) 7%,transparent);color:var(--u-text)}}
+.dlv-notes-list :is(.dlv-reply-compose,.dlv-edit-compose) .dlv-compose-end>.dlv-link:active{background-color:color-mix(in srgb,var(--u-text) 12%,transparent);color:var(--u-text)}
 /* The send (Reply, Save, Add note): a compact pill at the end, the kit's primary fill once there is something to send,
    a quiet step while there is not. */
 .dlv-notes-list :is(.dlv-compose-box,.dlv-reply-compose,.dlv-edit-compose) .dlv-btn{flex:0 0 auto;padding:0 14px;border-radius:var(--u-r-pill)}
@@ -254,3 +254,14 @@
 .dlv-notes-list .vcb>.ib{display:grid;place-items:center;padding:0;border:0;border-radius:var(--u-r-pill);cursor:pointer}
 .dlv-notes-list .vcb>.ib>.ic{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
 .dlv-notes-list .vcb>.ib>.ic.s{width:14px;height:14px;stroke-width:2}
+
+/* Where the keyboard is: one tone for every quiet button in the rail, whatever card it sits on. It is deeper than any
+   button's rest, so a focused Edit or Resolve never reads as a Reply at rest. The send steps as the app's primaries do. */
+.dlv-notes>.dlv-notes-list{--_focus:color-mix(in srgb,var(--u-text) 30%,var(--u-panel))}
+.dlv-notes-list .dlv-link:focus-visible:not(:disabled),
+.dlv-notes-list .dlv-note .dlv-link.is-primary:focus-visible:not(:disabled),
+.dlv-notes-list .dlv-note.is-selected .dlv-link.is-primary:focus-visible:not(:disabled),
+.dlv-notes-list :is(.dlv-reply-compose,.dlv-edit-compose) .dlv-compose-end>.dlv-link:focus-visible,
+.dlv-notes-list .dlv-att-clip:focus-visible:not(:disabled),
+.dlv-notes-list .vb:not(.on)>.ib:focus-visible{background-color:var(--_focus);color:var(--u-text)}
+.dlv-notes-list :is(.dlv-compose-box,.dlv-reply-compose,.dlv-edit-compose) .dlv-btn:not(:disabled):focus-visible{background-color:color-mix(in srgb,var(--u-button) 88%,var(--u-ground));color:var(--u-on-button)}
