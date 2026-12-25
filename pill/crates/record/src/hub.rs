@@ -1250,11 +1250,12 @@ fn wait_resolved(ctx: &mut Ctx, event: &Event) -> R<()> {
     // A Hive thread mid-turn places what it readies itself when the hub
     // could start it (auto-dispatchable, with a role): what it leaves the
     // hub starts as its turn ends (`slot_freed`), so it is not woken for it.
-    // One the hub may not start (opted out, no role) wakes a check-in once
-    // the events rest, which is handed the reservation ([`wake_readied`]),
-    // or finds it let go ([`unblock_to_check_in`]).
+    // One the hub may not start (opted out, no role, or still undecided with
+    // other work it overlaps, [`Busy::undecided`]) wakes a check-in once the
+    // events rest, which is handed the reservation ([`wake_readied`]), or
+    // finds it let go ([`unblock_to_check_in`]).
     if hive_acting(ctx, &project)? {
-        if auto_dispatchable(&row) && dispatch_role(ctx, &row)?.is_some() {
+        if auto_dispatchable(&row) && dispatch_role(ctx, &row)?.is_some() && !Busy::of(ctx, &project)?.undecided(ctx, &row)? {
             return Ok(());
         }
     } else if auto_dispatch(ctx, &project, "wait_resolved")?.has(&row.id) {

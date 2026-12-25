@@ -10,6 +10,9 @@
 //!   both sides.
 //! - `item.wait` and `wait.add` on the item it overlaps settle the pair as
 //!   a queue.
+//! - An item whose last wait a Hive thread resolves mid-turn wakes Hive
+//!   while its overlap is undecided: the hub never starts it as that turn
+//!   ends.
 //!
 //! Run with `cargo nextest run -p pill-record --test walls overlap_decide::`.
 
@@ -748,4 +751,135 @@ fn a_kept_wait_settles_an_overlap_left_undecided() {
     assert!(matches!(kept.output, Output::Skipped { .. }), "{:?}", kept.output);
     decided_both_ways(&l.w, &a, &b, Decision::Queue, "settled by a wait kept");
     assert_eq!(settled(&kept).len(), 2, "{:?}", kept.events);
+}
+
+// ------------------------------------------------------- resolved mid-turn
+
+/// What Hive is told of an item whose last wait resolved.
+fn ready_line(title: &str, item: &ItemId) -> String {
+    format!("Ready, and nobody has it: {title} (`{item}`)")
+}
+
+/// Whether a change told a Hive thread `line`, taken since or not.
+fn told_now(applied: &Applied, line: &str) -> bool {
+    events_of(&applied.events, EventKind::HiveTold).iter().any(|e| e.detail["why"] == line)
+}
+
+fn started(applied: &Applied, item: &ItemId) -> bool {
+    events_of(&applied.events, EventKind::ItemDispatched).iter().any(|e| e.row.id == item.as_str())
+}
+
+impl Lab {
+    /// B, which the hub starts itself (`auto_dispatch`), about `keys` and
+    /// waiting on a dependency, beside A, open and about [`KEY`]: A, B and
+    /// the dependency. Every Hive worker told of them has had its turn.
+    fn waiting_beside(&mut self, keys: &[&str]) -> (ItemId, ItemId, ItemId) {
+        let a = self.file(A, &[KEY], false);
+        let dep = self.file("Review the sign-in log", &[], false);
+        let mut file = item_under(&self.outcome, B);
+        file.holder = Some(Holder::Agent { role: Some(self.workhorse.clone()) });
+        file.auto_dispatch = Some(true);
+        file.things = keys.iter().map(|k| about(k)).collect();
+        file.waits_on = vec![waits_on_item(&dep)];
+        let member = self.w.member();
+        let b = self.w.file(member, file).0;
+        assert!(waits_on(&self.w, &b, &dep), "the premise: B waits");
+        self.quiet_hive_workers();
+        (a, b, dep)
+    }
+
+    /// A thread's turn starts, taking all that waits for it.
+    fn run(&mut self, thread: &ThreadId) {
+        let wanted = Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false });
+        assert_eq!(self.w.hub(wanted).unwrap().output, Output::Started);
+        for message in self.thread(thread).queued {
+            self.w.hub(Command::HubQueuedSent(QueuedOne { thread: thread.clone(), message: message.id })).unwrap();
+        }
+    }
+
+    /// The turn a thread runs completes.
+    fn end(&mut self, thread: &ThreadId) -> Applied {
+        let turn = self.thread(thread).turn;
+        self.w.hub(Command::HubTurnEnd(TurnEnd { thread: thread.clone(), turn, how: HowEnded::Completed, reason: None })).unwrap()
+    }
+
+    fn thread(&self, thread: &ThreadId) -> Thread {
+        self.w.store.find::<Thread>(thread.as_str()).unwrap().unwrap()
+    }
+
+    /// The project's Hive discussion takes a turn and, in it, closes `dep`.
+    fn hive_closes_mid_turn(&mut self, dep: &ItemId) -> Applied {
+        let hive = self.hive.clone();
+        let member = self.w.member();
+        self.w.ok(member, Command::ThreadSend(ThreadText { thread: hive.clone(), text: "Close the review".into(), mentions: Vec::new(), execution_target: None }));
+        self.run(&hive);
+        let close = ItemClose { retention_sources: Default::default(), item: dep.clone(), proof: ProofOf::Manual { note: "reviewed".into() }, version: None, epoch: None, result: None, tags: Vec::new() };
+        let closed = self.w.ok(self.hive(), Command::ItemClose(close));
+        assert_eq!(self.thread(&hive).state, ThreadState::Running, "the premise: still mid-turn");
+        closed
+    }
+}
+
+/// A Hive thread that resolves an item's last wait mid-turn is told of it
+/// (its item's own worker is) while an overlap of the item is undecided,
+/// though the hub starts the item itself: no pass starts one undecided, as
+/// that turn ends or later. The item is reserved for the worker told, not
+/// the turn that readied it, and once that worker decides the overlap the
+/// hub starts the item.
+#[test]
+fn a_wait_hive_resolves_mid_turn_wakes_hive_for_an_undecided_overlap() {
+    let mut l = lab();
+    let (a, b, dep) = l.waiting_beside(&[KEY]);
+    undecided_both_ways(&l.w, &a, &b, "the premise");
+    let line = ready_line(B, &b);
+
+    let closed = l.hive_closes_mid_turn(&dep);
+    assert!(l.w.item(&b).open_waits().next().is_none(), "the last wait resolved");
+    assert!(told_now(&closed, &line), "Hive is woken to decide it: {:?}", closed.events);
+    let told = told_in(&l.w, &l.project, &line);
+    assert_eq!(told.len(), 1, "one Hive thread told: {told:?}");
+    let worker = told[0].clone();
+    assert_ne!(worker, l.hive, "its item's worker, not the turn under way");
+    assert_eq!(l.w.item(&b).placing.as_ref(), Some(&worker), "reserved for the worker told of it, not the turn that readied it");
+
+    let hive = l.hive.clone();
+    let ended = l.end(&hive);
+    assert!(!started(&ended, &b) && l.w.item(&b).claim.is_none(), "undecided: never started as the turn ends: {:?}", ended.events);
+    assert_eq!(l.w.item(&b).placing.as_ref(), Some(&worker), "still the worker's as that turn ends");
+    assert_eq!(told_in(&l.w, &l.project, &line), vec![worker.clone()], "told once, still waiting for its turn");
+
+    l.run(&worker);
+    l.decide(World::agent(&worker), &b, &a, "parallel", None, None).unwrap();
+    assert!(l.w.item(&b).claim.is_none(), "the deciding worker's to place while it runs");
+    let ended = l.end(&worker);
+    assert!(started(&ended, &b) && l.w.item(&b).claim.is_some(), "decided: the hub starts what the worker left: {:?}", ended.events);
+}
+
+/// With the overlap decided `parallel`, or no overlap at all, the same
+/// close wakes nobody for the item: the hub starts it as Hive's turn ends.
+#[test]
+fn a_wait_hive_resolves_mid_turn_is_silent_for_what_the_hub_starts() {
+    for overlaps in [true, false] {
+        let mut l = lab();
+        let (a, b, dep) = l.waiting_beside(if overlaps { &[KEY] } else { &[] });
+        if overlaps {
+            let member = l.w.member();
+            l.decide(member, &b, &a, "parallel", None, None).unwrap();
+            decided_both_ways(&l.w, &a, &b, Decision::Parallel, "the premise");
+            l.quiet_hive_workers();
+        } else {
+            assert!(l.w.item(&b).overlaps.is_empty(), "the premise");
+        }
+        let line = ready_line(B, &b);
+
+        let closed = l.hive_closes_mid_turn(&dep);
+        assert!(l.w.item(&b).open_waits().next().is_none(), "the last wait resolved");
+        assert!(!told_now(&closed, &line) && !told(&l.w, &l.project, &line), "overlaps {overlaps}: nobody woken: {:?}", closed.events);
+        assert!(l.w.item(&b).claim.is_none(), "overlaps {overlaps}: Hive's to place while its turn runs");
+
+        let hive = l.hive.clone();
+        let ended = l.end(&hive);
+        assert!(started(&ended, &b) && l.w.item(&b).claim.is_some(), "overlaps {overlaps}: started as the turn ends: {:?}", ended.events);
+        assert!(!told(&l.w, &l.project, &line), "overlaps {overlaps}: nor told since");
+    }
 }
