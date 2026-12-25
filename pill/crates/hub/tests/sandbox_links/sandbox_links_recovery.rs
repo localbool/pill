@@ -10,6 +10,8 @@
 //!   again, under a new link) for the turn it cut mid-flight, and for a
 //!   message whose turn it never began; a hub restart arms that again, and
 //!   past its time to live it is let go with one note.
+//! - A terminal's shell open in a sandbox with no turn has it reached again
+//!   after a hub restart too, its server never restarted for it.
 //!
 //! The provider is a stand-in plugin (as `sandbox_threads.rs`'s) that keeps
 //! each sandbox as a folder; `down` beside it makes the whole provider and
@@ -30,6 +32,7 @@ use common::*;
 use futures_util::{SinkExt, StreamExt};
 use pill_hub::sandbox_links::{BindingState, EnsureOpts};
 use pill_hub::{Clock, Config, Hub, ManualClock};
+use pill_proto::terminal::{HubTerminalFrame, NodeTerminalFrame, TerminalReply, TerminalSessionInfo, TERMINAL_PTY_FEATURE};
 use pill_proto::wire::{Ack, Applied, Carries, EntryFrame, Hello, HubFrame, NodeFrame, StartTurn, TurnEnd, TurnMark, TurnOutcome, THREAD_BASES_FEATURE, WIRE_VERSION};
 use pill_proto::{IdGen, NodeId, SandboxProvider, ThreadId, Workspace, WORKSPACE_KEY};
 use serde_json::json;
@@ -67,7 +70,8 @@ status) shift; [ -d "$root/$1" ] || gone; echo "{\"id\":\"$1\",\"state\":\"$(cat
 endpoint) shift; id="$1"; [ -d "$root/$id" ] || gone
   echo "{\"url\":\"http://127.0.0.1:$(cat "$here/port")/?_token=tok-$id\",\"port\":41932,\"public\":false}" ;;
 exec) shift; id="$1"; [ -d "$root/$id" ] || exit 1
-  case "$*" in *sandbox-secret*) cat > "$root/$id/secret" ;; *) cat > /dev/null ;; esac ;;
+  case "$*" in *sandbox-secret*) cat > "$root/$id/secret"
+    if [ "$(cat "$here/mute" 2>/dev/null)" = wedged ]; then rm -f "$here/mute"; fi ;; *) cat > /dev/null ;; esac ;;
 resume) shift; id="$1"; sleep 0.2; [ -d "$root/$id" ] || gone
   echo running > "$root/$id/state"; echo "{\"id\":\"$id\",\"state\":\"running\"}" ;;
 stop) shift; id="$1"; [ -d "$root/$id" ] || gone
@@ -111,11 +115,15 @@ struct Conn {
     socket: WebSocketStream<TcpStream>,
     sandbox: String,
     have: Vec<Ack>,
+    /// Beside the plugin: `shells` there, it holds a terminal's open shell.
+    here: PathBuf,
 }
 
 /// The stand-in sandbox server: takes `/ws` only with the secret put in the
 /// sandbox its key names, and only while the provider is not `down`; says
-/// hello as a node does and hands each welcomed link to the test.
+/// hello as a node does and hands each welcomed link to the test. It takes
+/// terminals where `shells` is beside it, and is of the release `version`
+/// there says, else the hub's.
 async fn sandboxd(here: &Path) -> mpsc::UnboundedReceiver<Conn> {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     std::fs::write(here.join("port"), listener.local_addr().unwrap().port().to_string()).unwrap();
@@ -145,7 +153,8 @@ async fn sandboxd(here: &Path) -> mpsc::UnboundedReceiver<Conn> {
                 let Ok(mut socket) = tokio_tungstenite::accept_hdr_async(stream, check).await else { return };
                 // `mute` beside it: the link taken, then nothing said (a
                 // server wedged as it woke) until the hub lets it go;
-                // `once` in it, for this link alone.
+                // `once` in it, for this link alone; `wedged`, until its
+                // server is started anew (the plugin's `exec`).
                 let mute = here.join("mute");
                 if mute.exists() {
                     if std::fs::read_to_string(&mute).unwrap_or_default().trim() == "once" {
@@ -170,11 +179,11 @@ async fn sandboxd(here: &Path) -> mpsc::UnboundedReceiver<Conn> {
                     wire: WIRE_VERSION,
                     min_version: None,
                     max_version: None,
-                    features: ["gateway_tunnel", THREAD_BASES_FEATURE].into_iter().map(str::to_owned).collect(),
+                    features: ["gateway_tunnel", THREAD_BASES_FEATURE].into_iter().chain(here.join("shells").exists().then_some(TERMINAL_PTY_FEATURE)).map(str::to_owned).collect(),
                     node: IdGen::new().id(1),
                     key: "a-sandbox-servers-own-key".into(),
                     engine: "stand-in".into(),
-                    version: pill_hub::config::VERSION.to_owned(),
+                    version: std::fs::read_to_string(here.join("version")).unwrap_or_else(|_| pill_hub::config::VERSION.to_owned()),
                     carries: Carries::default(),
                     live: None,
                     sends_bodies: true,
@@ -187,7 +196,7 @@ async fn sandboxd(here: &Path) -> mpsc::UnboundedReceiver<Conn> {
                     match tokio::time::timeout(WITHIN, socket.next()).await {
                         Ok(Some(Ok(Message::Text(text)))) => {
                             if let Ok(HubFrame::Welcome(welcome)) = serde_json::from_str::<HubFrame>(&text) {
-                                let _ = tx.send(Conn { socket, sandbox, have: welcome.have });
+                                let _ = tx.send(Conn { socket, sandbox, have: welcome.have, here });
                                 return;
                             }
                         }
@@ -224,6 +233,25 @@ impl Conn {
             if let Some(found) = wanted(&frame) {
                 return found;
             }
+            if let HubFrame::Terminal(HubTerminalFrame::List { req }) = &frame {
+                let shell = TerminalSessionInfo {
+                    id: "pty-1".into(),
+                    node: IdGen::new().id(1),
+                    cwd: "/workspace".into(),
+                    shell: "bash".into(),
+                    cols: 80,
+                    rows: 24,
+                    title: None,
+                    program: None,
+                    busy: false,
+                    exited: false,
+                    exit_code: None,
+                    created_at: 1,
+                    host_replies: true,
+                };
+                let sessions = if self.here.join("shells").exists() { vec![shell] } else { Vec::new() };
+                self.send(&NodeFrame::Terminal(NodeTerminalFrame::Reply { req: *req, reply: TerminalReply::Sessions { sessions } })).await;
+            }
             let id = match &frame {
                 HubFrame::CreateThread(create) => Some(create.id.clone()),
                 HubFrame::Settings(settings) => Some(settings.id.clone()),
@@ -236,7 +264,14 @@ impl Conn {
         }
     }
 
-    /// The next turn the hub hands, not taken yet.
+    /// `work`, this link answering what the hub asks meanwhile.
+    async fn answering<T>(&mut self, work: impl std::future::Future<Output = T>) -> T {
+        tokio::select! {
+            done = work => done,
+            () = self.until("nothing", |_| None) => unreachable!(),
+        }
+    }
+
     /// Waits for the hub to close the link.
     async fn closed(&mut self) {
         loop {
@@ -258,6 +293,7 @@ impl Conn {
         }
     }
 
+    /// The next turn the hub hands, not taken yet.
     async fn handed(&mut self, thread: &ThreadId) -> StartTurn {
         let turn = self.until("the turn", |f| if let HubFrame::StartTurn(t) = f { Some(t.clone()) } else { None }).await;
         assert_eq!(&turn.thread, thread);
@@ -410,6 +446,11 @@ impl Setup {
     /// hello): `once`, for the next link alone.
     fn mute(&self, once: bool) {
         std::fs::write(self.here.join("mute"), if once { "once" } else { "" }).unwrap();
+    }
+
+    /// [`Setup::mute`], for every link until the server is started anew.
+    fn wedge(&self) {
+        std::fs::write(self.here.join("mute"), "wedged").unwrap();
     }
 
     fn unmute(&self) {
@@ -3034,4 +3075,140 @@ async fn a_thread_that_moved_itself_to_a_machine_goes_on_there_as_its_sandbox_go
     drop(conn);
     let turn = handed_on(&mut machine, &thread).await;
     assert!(turn.message.text.contains("Now finish it on the Mac."), "it goes on there: {}", turn.message.text);
+}
+
+/// A sandbox with no turn that a terminal is open in is reached again after
+/// the hub was down, however long, on the server it has though that is now
+/// of an older release: neither restarted nor put to sleep, its shell runs
+/// on. The next turn runs there as it is. A sandbox with no terminal open is
+/// not reached.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_open_terminals_sandbox_is_reached_again_as_it_is_after_a_hub_restart() {
+    let mut s = setup("links-terminal-restart", |_| {}).await;
+    let (open, idle) = (s.thread("With a terminal"), s.thread("Idle"));
+    let idle_conn = s.linked(&idle).await;
+    std::fs::write(s.here.join("shells"), "").unwrap();
+    let mut conn = s.linked(&open).await;
+    let (sandbox, link) = (conn.sandbox.clone(), s.link(&open));
+    let links = s.hub.sandbox_links.clone();
+    drop(idle_conn);
+    wait_for("the idle one's link gone", || links.live(&idle).is_none()).await;
+    assert_eq!(conn.answering(links.reap_now()).await, 0, "neither is idle for long enough");
+    drop(links);
+    let bootstraps = s.bootstraps();
+
+    std::fs::write(s.here.join("version"), "0.0.1").unwrap();
+    s.clock.advance(20 * 60_000);
+    let mut s = s.restart().await;
+    drop(conn);
+    let mut conn = s.dialled().await;
+    assert_eq!(conn.sandbox, sandbox, "the one a terminal is open in");
+    let links = s.hub.sandbox_links.clone();
+    wait_for("the link back", || links.live(&open).is_some() && !links.is_recovering(&open)).await;
+    s.clock.advance(120_000);
+    conn.answering(links.reap_now()).await;
+    let state = |thread: &ThreadId| links.binding(thread).unwrap().state;
+    assert_eq!((state(&open), state(&idle)), (BindingState::Running, BindingState::Sleeping));
+
+    s.member.done("thread.send", json!({ "thread": open, "text": "Next" }));
+    let (_, last) = conn.run(&open).await;
+    s.member.at_rest(open.as_str(), last - 1, WITHIN);
+    assert_eq!((s.link(&open), s.bootstraps()), (link, bootstraps), "the same server, never restarted");
+    assert!(s.conns.try_recv().is_err(), "nothing else dialled");
+}
+
+/// A thread's sandbox linked, no turn open, a terminal's shell seen open in
+/// it.
+async fn linked_with_a_terminal(s: &mut Setup, title: &str) -> (ThreadId, Conn) {
+    std::fs::write(s.here.join("shells"), "").unwrap();
+    let thread = s.thread(title);
+    let mut conn = s.linked(&thread).await;
+    assert_eq!(conn.answering(s.hub.sandbox_links.reap_now()).await, 0);
+    (thread, conn)
+}
+
+/// Drops `conn`'s link `times` times: each is dialled again.
+async fn dropped_and_dialled(s: &mut Setup, thread: &ThreadId, mut conn: Conn, times: usize) -> Conn {
+    let links = s.hub.sandbox_links.clone();
+    for _ in 0..times {
+        wait_for("the link up", || links.live(thread).is_some()).await;
+        drop(conn);
+        conn = s.dialled().await;
+    }
+    conn
+}
+
+/// A server that stalls its handshake is started anew for a turn, though a
+/// terminal was open in it lately: the turn never waits for that shell.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_starts_a_stalled_server_anew_though_a_terminal_was_open_in_it() {
+    let mut s = setup("links-terminal-stalled-turn", |config| {
+        quick(config);
+        config.node_away_ms = 600_000;
+        config.hello_ms = 1_000;
+        config.sandbox_wake_ms = 15_000;
+    })
+    .await;
+    let (thread, conn) = linked_with_a_terminal(&mut s, "Wedged under a terminal").await;
+    let (sandbox, bootstraps) = (conn.sandbox.clone(), s.bootstraps());
+    s.wedge();
+    drop(conn);
+    let links = s.hub.sandbox_links.clone();
+    wait_for("the dropped link to be seen", || links.live(&thread).is_none()).await;
+
+    s.member.done("thread.send", json!({ "thread": thread, "text": "Again" }));
+    let mut conn = s.dialled().await;
+    assert_eq!((conn.sandbox.as_str(), s.bootstraps()), (sandbox.as_str(), bootstraps + 1), "its server started anew, once");
+    let (turn, last) = conn.run(&thread).await;
+    assert_eq!(turn.message.text, "Again");
+    s.member.at_rest(thread.as_str(), last - 1, WITHIN);
+    assert_eq!(s.creates(), 1, "never made again");
+}
+
+/// A server that stalls its handshake is never started anew for a
+/// terminal's shell alone. It is tried by one run of tries, further apart
+/// each time, which counts as the one drop it is: once it answers, each
+/// later drop is dialled again too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stalled_server_is_only_tried_again_for_a_terminal_alone() {
+    let mut s = setup("links-terminal-stalled", |config| config.hello_ms = 300).await;
+    let (thread, conn) = linked_with_a_terminal(&mut s, "A terminal alone").await;
+    let (bootstraps, reaches) = (s.bootstraps(), s.reaches());
+    s.wedge();
+    drop(conn);
+    // After 1, 2 and 4 seconds; the next comes 8 after.
+    wait_for("three tries", || s.reaches() >= reaches + 3).await;
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    assert_eq!(s.reaches(), reaches + 3, "no other tries beside them");
+    s.unmute();
+    let conn = s.dialled().await;
+    let _conn = dropped_and_dialled(&mut s, &thread, conn, DROP_REDIALS - 1).await;
+    assert_eq!((s.bootstraps(), s.creates()), (bootstraps, 1), "never started anew");
+}
+
+/// After a hub restart, a sandbox with a terminal open and work held in the
+/// background, whose server does not answer at first, is tried again and
+/// never started anew: that would end both. None of those tries counts as a
+/// drop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restart_never_starts_a_slow_server_anew_under_a_terminal_and_held_work() {
+    let mut s = setup("links-terminal-held-work", |config| config.sandbox_wake_ms = 4_000).await;
+    let (thread, conn) = linked_with_a_terminal(&mut s, "A terminal and a dev server").await;
+    let holds = pill_proto::command::Command::HubThreadHoldsWork(pill_proto::command::ThreadHoldsWork { thread: thread.clone(), holds_work: true, drains: false, sandbox_provider: None, sandbox_workspace: None });
+    s.hub.record.hub(format!("test-holds:{thread}"), holds).await.expect("held work told");
+    let (sandbox, bootstraps, reaches) = (conn.sandbox.clone(), s.bootstraps(), s.reaches());
+
+    // Its server refuses every link for now.
+    let at = s.here.join("boxes").join(&sandbox);
+    std::fs::rename(at.join("secret"), at.join("kept")).unwrap();
+    let mut s = s.restart().await;
+    drop(conn);
+    assert_eq!(s.member.thread(thread.as_str()).0["holds_work"], true);
+    wait_for("the first reach and two tries more", || s.reaches() >= reaches + 3).await;
+    assert_eq!(s.bootstraps(), bootstraps, "never started anew");
+    std::fs::rename(at.join("kept"), at.join("secret")).unwrap();
+    let conn = s.dialled().await;
+    assert_eq!(conn.sandbox, sandbox);
+    let _conn = dropped_and_dialled(&mut s, &thread, conn, DROP_REDIALS).await;
+    assert_eq!((s.bootstraps(), s.creates()), (bootstraps, 1), "the same server all along");
 }

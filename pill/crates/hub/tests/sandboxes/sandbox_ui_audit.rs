@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use common::*;
 use futures_util::{SinkExt, StreamExt};
-use pill_hub::sandbox_links::{BindingState, EnsureOpts};
+use pill_hub::sandbox_links::{Binding, BindingState, EnsureOpts};
 use pill_hub::{Config, Hub, ManualClock};
 use pill_proto::client::{FeedFrame, Wanted};
 use pill_proto::terminal::{HubTerminalFrame, NodeTerminalFrame, TerminalReply, TerminalSessionInfo, TERMINAL_MACHINE_OFFLINE, TERMINAL_PTY_FEATURE};
@@ -516,6 +516,14 @@ async fn a_terminal_opens_in_the_very_sandbox_the_owners_list_names() {
         assert_eq!((&opened.session.id, &opened.session.node), (&id, link), "in the sandbox named, and said to be there");
     }
 
+    // Going to sleep, its link still up: refused, and never asked of it.
+    let awake = s.hub.sandbox_links.binding(&docs).unwrap();
+    s.hub.sandbox_links.put_binding_for_tests(&Binding { state: BindingState::Sleeping, ..awake.clone() }).unwrap();
+    assert!(s.hub.nodes.outbox().connected(&docs_link));
+    let open = Wanted::TerminalOpen { node: docs_link.clone(), cwd: None, cols: 80, rows: 24, shell: None };
+    assert_eq!(rows.ask_on(1, s.owner.clone(), 9, open).await.unwrap_err(), TERMINAL_MACHINE_OFFLINE);
+    s.hub.sandbox_links.put_binding_for_tests(&awake).unwrap();
+
     // Not theirs to open, so not told to anyone else, nor to an owner whose
     // access was revoked.
     for (req, who) in [(3, s.bea.clone()), (4, s.cy.clone())] {
@@ -540,12 +548,19 @@ async fn a_terminal_opens_in_the_very_sandbox_the_owners_list_names() {
     let docs_conn = next_conn(&mut s.conns).await;
     assert_eq!(s.link_said(&docs_conn.sandbox), (Some(docs_link), true), "woken: the same link");
 
-    // Its link dropped though it runs on: none until it is back.
+    // Its link dropped though it runs on: none until it is back, dialled
+    // again by itself for the terminal opened there.
+    let site_box = s.here.join("boxes").join(&site_conn.sandbox);
+    std::fs::rename(site_box.join("secret"), site_box.join("kept")).unwrap();
     drop(site_conn);
     wait_for("the dropped link to be seen", || s.hub.sandbox_links.live(&site).is_none()).await;
     let listed = s.listed();
     let item = listed.iter().find(|i| i["thread"] == site.as_str()).unwrap();
     assert_eq!((item["state"].as_str(), item["node_id"].as_str(), item["terminal_pty"].as_bool()), (Some("running"), Some(site_link.as_str()), Some(false)), "{item}");
+    std::fs::rename(site_box.join("kept"), site_box.join("secret")).unwrap();
+    let site_conn = next_conn(&mut s.conns).await;
+    wait_for("the link back", || s.hub.sandbox_links.live(&site).is_some()).await;
+    assert_eq!(s.link_said(&site_conn.sandbox), (Some(site_link), true));
 
     // With another provider beside it and none named, every one is asked:
     // the owner is told the same links, and still no one else is, a revoked

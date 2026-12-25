@@ -228,7 +228,8 @@ impl Store {
                  closed INTEGER NOT NULL DEFAULT 0,
                  fresh INTEGER NOT NULL DEFAULT 0,
                  workspace TEXT NOT NULL DEFAULT '',
-                 member_stopped INTEGER NOT NULL DEFAULT 0
+                 member_stopped INTEGER NOT NULL DEFAULT 0,
+                 shell_at INTEGER NOT NULL DEFAULT 0
              );
              CREATE INDEX IF NOT EXISTS idx_thread_sandboxes_link_id ON thread_sandboxes (link_id);
              CREATE TABLE IF NOT EXISTS link_helpers (
@@ -259,6 +260,7 @@ impl Store {
         let _ = conn.execute("ALTER TABLE thread_sandboxes ADD COLUMN fresh INTEGER NOT NULL DEFAULT 0", []);
         let _ = conn.execute("ALTER TABLE thread_sandboxes ADD COLUMN workspace TEXT NOT NULL DEFAULT ''", []);
         let _ = conn.execute("ALTER TABLE thread_sandboxes ADD COLUMN member_stopped INTEGER NOT NULL DEFAULT 0", []);
+        let _ = conn.execute("ALTER TABLE thread_sandboxes ADD COLUMN shell_at INTEGER NOT NULL DEFAULT 0", []);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -365,8 +367,11 @@ impl Store {
             .map_err(|err| format!("sandbox_threads.db: {err}"))
     }
 
+    /// Moves the thread's sandbox to `state`. In any but running, no shell
+    /// noted open in it ([`Store::shell_at`]) is left: every wake passes
+    /// through one, so none noted before a sleep outlives it.
     pub fn set_state(&self, thread: &ThreadId, state: BindingState) {
-        let _ = self.conn().execute("UPDATE thread_sandboxes SET state = ?1 WHERE thread_id = ?2", params![state.as_str(), thread.as_str()]);
+        let _ = self.conn().execute("UPDATE thread_sandboxes SET state = ?1, shell_at = CASE WHEN ?1 = 'running' THEN shell_at ELSE 0 END WHERE thread_id = ?2", params![state.as_str(), thread.as_str()]);
     }
 
     /// Whether a member stopped the thread's sandbox (Settings, or at its
@@ -398,27 +403,57 @@ impl Store {
             .is_ok_and(|changed| changed > 0)
     }
 
-    /// [`Store::touch_running`], of the sandbox `link` is. `None`: it is no
-    /// thread's sandbox.
-    pub fn touch_running_link(&self, link: &NodeId, at: Millis) -> Option<bool> {
+    /// [`Store::touch_running`], of the sandbox `link` is, as a terminal is
+    /// opened there: noted as holding a shell from now
+    /// ([`Store::shell_at`]), before the shell is, so a link that drops
+    /// right after is known to have had one. `None`: it is no thread's
+    /// sandbox. Err: the file could not be read, so neither is known.
+    pub fn touch_running_link(&self, link: &NodeId, at: Millis) -> Result<Option<bool>, String> {
         let conn = self.conn();
         let touched = conn
-            .execute("UPDATE thread_sandboxes SET last_active_at = MAX(last_active_at, ?1) WHERE link_id = ?2 AND state = 'running'", params![at, link.as_str()])
+            .execute("UPDATE thread_sandboxes SET last_active_at = MAX(last_active_at, ?1), shell_at = MAX(shell_at, ?1) WHERE link_id = ?2 AND state = 'running'", params![at, link.as_str()])
             .is_ok_and(|changed| changed > 0);
         if touched {
-            return Some(true);
+            return Ok(Some(true));
         }
-        // Unread: taken as one that does not run.
-        let bound = conn.query_row("SELECT 1 FROM thread_sandboxes WHERE link_id = ?1 LIMIT 1", [link.as_str()], |_| Ok(())).optional();
-        (!matches!(bound, Ok(None))).then_some(false)
+        let bound = conn.query_row("SELECT 1 FROM thread_sandboxes WHERE link_id = ?1 LIMIT 1", [link.as_str()], |_| Ok(())).optional().map_err(|err| format!("sandbox_threads.db: {err}"))?;
+        Ok(bound.map(|()| false))
+    }
+
+    /// Notes a shell was seen open at `at` in the thread's running sandbox,
+    /// which is a use of it.
+    pub fn saw_shell(&self, thread: &ThreadId, at: Millis) {
+        let _ = self.conn().execute("UPDATE thread_sandboxes SET last_active_at = MAX(last_active_at, ?1), shell_at = MAX(shell_at, ?1) WHERE thread_id = ?2 AND state = 'running'", params![at, thread.as_str()]);
+    }
+
+    /// The thread's link dropped at `at`: a shell noted open in its running
+    /// sandbox was open until then, whenever it was last looked for.
+    pub fn dropped_with_shell(&self, thread: &ThreadId, at: Millis) {
+        let _ = self.conn().execute("UPDATE thread_sandboxes SET shell_at = MAX(shell_at, ?1) WHERE thread_id = ?2 AND state = 'running' AND shell_at != 0", params![at, thread.as_str()]);
+    }
+
+    /// Notes no shell is open in the thread's sandbox any more, unless one
+    /// was seen, or began to open, after `before`.
+    pub fn saw_no_shell(&self, thread: &ThreadId, before: Millis) {
+        let _ = self.conn().execute("UPDATE thread_sandboxes SET shell_at = 0 WHERE thread_id = ?1 AND shell_at != 0 AND shell_at <= ?2", params![thread.as_str(), before]);
+    }
+
+    /// When a member's shell was last seen open in the thread's sandbox, or
+    /// began to open; None: none is noted. Kept beside the binding, as
+    /// [`Store::member_stopped`] is, so a hub started again knows which of
+    /// its running sandboxes hold one while their links are down.
+    pub fn shell_at(&self, thread: &ThreadId) -> Option<Millis> {
+        let conn = self.conn();
+        conn.query_row("SELECT shell_at FROM thread_sandboxes WHERE thread_id = ?1", [thread.as_str()], |row| row.get::<_, i64>(0)).optional().ok().flatten().filter(|at| *at != 0)
     }
 
     /// Puts a running sandbox last used at or before `cutoff` to sleep, in
     /// one step with any use of it ([`Store::touch_running`]): true when it
-    /// did.
+    /// did. No shell is taken as open in it from then on, even where its
+    /// provider then fails to stop it.
     pub fn sleep_if_idle(&self, thread: &ThreadId, cutoff: Millis) -> bool {
         self.conn()
-            .execute("UPDATE thread_sandboxes SET state = 'sleeping' WHERE thread_id = ?1 AND state = 'running' AND last_active_at <= ?2", params![thread.as_str(), cutoff])
+            .execute("UPDATE thread_sandboxes SET state = 'sleeping', shell_at = 0 WHERE thread_id = ?1 AND state = 'running' AND last_active_at <= ?2", params![thread.as_str(), cutoff])
             .is_ok_and(|changed| changed > 0)
     }
 
@@ -681,6 +716,10 @@ pub struct SandboxLinks {
     transcripts: Transcripts,
     runner: mpsc::UnboundedSender<Msg>,
     clock: Arc<dyn Clock>,
+    /// When these links began, by `clock`: a shell noted open before that
+    /// is given its time to be reached again from here
+    /// ([`SandboxLinks::shell_lately`]), however long the hub was down.
+    started_at: Millis,
     locks: Mutex<HashMap<ThreadId, Arc<tokio::sync::Mutex<()>>>>,
     live: Mutex<HashMap<ThreadId, Live>>,
     waking: Mutex<HashSet<ThreadId>>,
@@ -736,7 +775,8 @@ pub struct SandboxLinks {
     /// [`STOP_FAILED_BACKOFF`]. Only threads with a binding are kept.
     stop_failed: Mutex<HashMap<ThreadId, (String, Millis, String)>>,
     /// Threads whose live link's older server is kept, not upgraded, for a
-    /// turn handed on it and not begun yet ([`SandboxLinks::link_has_handed_turn`]):
+    /// turn handed on it and not begun yet ([`SandboxLinks::link_has_handed_turn`]),
+    /// or for a transfer, a job or a terminal it would cut:
     /// the link, and where its threads' turns stood when that was found.
     /// [`SandboxLinks::stale_live`] keeps the link as it is while they
     /// stand so, read without the record (HC-R2 FU-2 R3).
@@ -1208,6 +1248,12 @@ enum Start {
     /// most likely still runs, maybe mid-turn, and a bootstrap restarts it,
     /// so it is dialled for a quarter of `ready_within` first.
     Running,
+    /// Running all along, and reached with no turn for a terminal's shell:
+    /// dialled no more once [`WOKEN_PROBE`] has passed (a dial under way then
+    /// ends by its own limits), as it is tried again and a turn waits for
+    /// the lock it holds meanwhile. Its server is never started,
+    /// restarted nor upgraded, as the shell would end with it.
+    Attach,
 }
 
 /// What [`BOOTSTRAP`] (and the warm base's staging) says, exiting 127, of a
@@ -1448,6 +1494,7 @@ impl SandboxLinks {
             outbox,
             transcripts,
             runner,
+            started_at: clock.now(),
             clock,
             locks: Mutex::default(),
             live: Mutex::default(),
@@ -2026,12 +2073,19 @@ impl SandboxLinks {
     /// is upgraded before its next turn. Read from the fleet's cached
     /// value, never behind its book.
     fn stale_live(&self, thread: &ThreadId) -> Option<Binding> {
+        self.older_live(thread).filter(|b| !self.upgrade_held(b))
+    }
+
+    /// [`SandboxLinks::stale_live`], held or not: what it was held for may
+    /// have ended since (a job, a terminal) with no turn moving on, so a
+    /// reach looks again at what an upgrade would cut.
+    fn older_live(&self, thread: &ThreadId) -> Option<Binding> {
         let live = self.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(thread).map(|l| (l.version.clone(), l.provider.clone()));
         let older = live.is_some_and(|(version, provider)| !version.is_empty() && node_release(&version, &crate::sandbox_bin::effective_sandbox_release(&self.places, &provider)) == NodeRelease::Older);
         if !older || self.is_recovering(thread) {
             return None;
         }
-        self.binding(thread).filter(|b| !self.link_has_open_turn(b) && !self.upgrade_held(b))
+        self.binding(thread).filter(|b| !self.link_has_open_turn(b))
     }
 
     /// Whether a turn over `b`'s link is open, or was handed on it and not
@@ -2087,7 +2141,10 @@ impl SandboxLinks {
     }
 
     /// Keeps `b`'s older server as it is for a turn handed on its link and
-    /// not begun yet, while its turns stand as now.
+    /// not begun yet, or for what else an upgrade would cut (a terminal open
+    /// in it, say), while its turns stand as now: the turn that waits for it
+    /// is handed that link ([`SandboxLinks::use_live`]), not left to ask
+    /// for it again and again.
     fn hold_upgrade(&self, b: &Binding) {
         let marks = self.handed_marks(b);
         let bound: HashSet<ThreadId> = self.store.all().into_iter().map(|b| b.thread).collect();
@@ -2911,31 +2968,64 @@ impl SandboxLinks {
 
     /// Whether a member's terminal is open in `b`'s sandbox, a viewer on it
     /// or not ([`crate::terminals::Terminals::open_shell`]): it is then
-    /// never put to sleep, for idleness or to make room, as its shell would
-    /// be cut. Seen open, its idle time starts again now, so it is counted
-    /// from when its last shell was last seen. One not heard from is taken
-    /// as one, as [`SandboxLinks::link_has_active_local_job`] takes a job,
-    /// but only so many times in a row
-    /// ([`crate::terminals::SHELLS_UNHEARD_MOST`]). A link that is down
-    /// holds none awake.
+    /// never put to sleep, for idleness or to make room, nor its server
+    /// upgraded under it, as its shell would be cut. Seen open, its idle
+    /// time starts again now, so it is counted from when its last shell was
+    /// last seen. One not heard from is taken as one, as
+    /// [`SandboxLinks::link_has_active_local_job`] takes a job, but only for
+    /// so long ([`crate::terminals::SHELLS_UNHEARD_MOST`]); so is one whose
+    /// link is down with a shell seen open in it that lately
+    /// ([`SandboxLinks::shell_lately`]): its link is being dialled again.
     async fn link_has_open_shell(&self, b: &Binding) -> bool {
+        use crate::terminals::Shells;
         let Some(files) = self.files.get() else { return false };
+        // One being opened is not listed until its node has opened it, or
+        // given up: noted since then, it is taken as open.
+        let opened_by = self.clock.now() - pill_proto::terminal::TERMINAL_ORDER_WAIT_MS as Millis;
         match files.terminals().open_shell(&b.link).await {
-            Some(true) => {
-                self.store.touch_running(&b.thread, self.clock.now());
+            Shells::Open => {
+                self.store.saw_shell(&b.thread, self.clock.now());
                 true
             }
-            Some(false) => false,
-            None => files.terminals().may_hold_shell(&b.link),
+            Shells::None => {
+                self.store.saw_no_shell(&b.thread, opened_by);
+                self.store.shell_at(&b.thread).is_some()
+            }
+            Shells::Unheard => files.terminals().may_hold_shell(&b.link),
+            Shells::Away => self.shell_lately(b),
         }
+    }
+
+    /// Whether a shell was seen open in `b`'s running sandbox lately enough
+    /// to be taken as open still while nothing is heard of it: within
+    /// [`crate::terminals::SHELLS_UNHEARD_MOST`], counted from the hub's
+    /// start for one noted before it. Meanwhile its dropped link is dialled
+    /// again and its server never restarted; past it, nothing is held for a
+    /// sandbox that did not come back.
+    fn shell_lately(&self, b: &Binding) -> bool {
+        self.store.shell_at(&b.thread).is_some_and(|at| self.clock.now() - at.max(self.started_at) < millis(crate::terminals::SHELLS_UNHEARD_MOST))
     }
 
     /// A terminal is about to be opened on `node`: where that is a thread's
     /// sandbox, it is used from now, in one step with its being put to sleep
     /// ([`Store::sleep_if_idle`]), so none is opened in one going to sleep
-    /// nor put to sleep as one opens. False: it is one that does not run.
-    pub fn terminal_opening(&self, node: &NodeId) -> bool {
-        self.store.touch_running_link(node, self.clock.now()).unwrap_or(true)
+    /// nor put to sleep as one opens. Err, why it is refused: a sandbox that
+    /// does not run, one that takes no terminal now (its link down, say:
+    /// nothing opens there, so asking again and again never keeps it), or
+    /// one that cannot be read. A paired machine is never refused here.
+    pub fn terminal_opening(&self, node: &NodeId) -> Result<(), String> {
+        let sandbox = self.outbox.is_sandbox_link(node);
+        if let Some(files) = self.files.get().filter(|_| sandbox) {
+            files.terminals().ready(node)?;
+        }
+        let runs = self.store.touch_running_link(node, self.clock.now()).unwrap_or_else(|why| {
+            eprintln!("pill-hub: WARNING: whether {node} is a sandbox that runs could not be read as a terminal was opened there: {why}");
+            sandbox.then_some(false)
+        });
+        if runs == Some(false) {
+            return Err(pill_proto::terminal::TERMINAL_MACHINE_OFFLINE.into());
+        }
+        Ok(())
     }
 
     /// The link of the sandbox `thread` runs in (its own, or for a helper
@@ -3363,21 +3453,34 @@ impl SandboxLinks {
     /// as ever. Nothing where it is connected already (a turn's wake took
     /// the lock first), its binding is no longer running at that provider,
     /// or the provider can no longer run it as it is.
-    async fn reconnect_holding_work(self: &Arc<Self>, thread: &ThreadId, provider: &SandboxProvider, opts: EnsureOpts, mark: Recovering) -> Result<(), String> {
+    ///
+    /// Reached the same way for a terminal's shell noted open in it, work
+    /// held or not (`start` [`Start::Attach`]).
+    async fn reconnect_holding_work(self: &Arc<Self>, thread: &ThreadId, provider: &SandboxProvider, opts: EnsureOpts, mark: Recovering, start: Start) -> Result<(), String> {
         let _held = self.hold(thread).await;
         let _mark = mark;
-        if self.live(thread).is_some() {
-            return Ok(());
+        if self.connect_as_it_is(thread, provider, &opts, start).await? {
+            self.forget_redials(thread);
         }
-        let Some(b) = self.store.get(thread)? else { return Ok(()) };
+        Ok(())
+    }
+
+    /// Connects to the thread's running sandbox and nothing more: never made
+    /// again, woken nor let go, whatever its connect says. True when it did;
+    /// false where there is nothing to connect (connected already, no longer
+    /// running at `provider`, or `provider` can no longer run it as it is).
+    /// The thread's lock held.
+    async fn connect_as_it_is(self: &Arc<Self>, thread: &ThreadId, provider: &SandboxProvider, opts: &EnsureOpts, start: Start) -> Result<bool, String> {
+        if self.live(thread).is_some() {
+            return Ok(false);
+        }
+        let Some(b) = self.store.get(thread)? else { return Ok(false) };
         let leaving = self.leaving.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&provider.id);
         let fits = if opts.contact { provider.supports_isolated_threads() && closed_enough(&b, provider) } else { provider.supports_threads() };
         if b.state != BindingState::Running || b.sandbox_id.is_empty() || b.provider != provider.id || leaving || !fits {
-            return Ok(());
+            return Ok(false);
         }
-        self.connect(&b, provider, Start::Running).await?;
-        self.forget_redials(thread);
-        Ok(())
+        self.connect(&b, provider, start).await.map(|_| true)
     }
 
     /// The `candidates`, in order, a sandbox asked to be `opts` may be made
@@ -3411,26 +3514,31 @@ impl SandboxLinks {
         if let Some(link) = self.live_at(thread, &ids).filter(|_| self.live_fits(thread, &ids, &opts)) {
             // Older than the hub's, kept for a turn that has ended: upgraded
             // in place before the next turn is handed to it.
-            if let Some(b) = self.stale_live(thread) {
+            if let Some(b) = self.older_live(thread) {
                 if let Some(provider) = usable.iter().find(|p| p.id == b.provider) {
-                    // A turn handed on it and not begun yet (its start not
-                    // heard, after a restart, say): kept as it is until
-                    // that turn moves on, never restarted under it (R3).
-                    // A transfer under way over it ([`TransferGuard`]):
-                    // kept as it is, never restarted under it; upgraded at
-                    // a later turn.
-                    if self.has_active_transfer(&b.thread) {
-                        eprintln!("pill-hub: thread {}'s sandbox at {} serves an older pill-node and a transfer runs over it: kept as it is for now, upgraded at a later turn", b.thread, provider.name);
+                    // Never restarted under what runs on it: a transfer
+                    // under way over it ([`TransferGuard`]), a job or a
+                    // terminal's shell in it, or a turn handed on it and not
+                    // begun yet (its start not heard, after a restart, say:
+                    // R3). It is then handed out as it is to the turn that
+                    // waits for it, and looked at again at the next reach.
+                    // Its shells are asked after first: that may take its
+                    // node seconds, and a job begun meanwhile is then seen.
+                    let shell = self.link_has_open_shell(&b).await;
+                    let kept = if self.has_active_transfer(&b.thread) {
+                        Some("a transfer runs over it")
                     } else if self.link_has_active_local_job(&b).await {
-                        // A job running in it: never restarted under it;
-                        // upgraded at a turn after it ends.
-                        eprintln!("pill-hub: thread {}'s sandbox at {} serves an older pill-node and a job runs in it: kept as it is for now, upgraded at a later turn", b.thread, provider.name);
-                    } else if !self.link_has_handed_turn(&b).await {
-                        return self.upgrade_live(&b, provider).await;
+                        Some("a job runs in it")
+                    } else if shell {
+                        Some("a terminal is open in it")
+                    } else if self.link_has_handed_turn(&b).await {
+                        Some("it was handed a turn not begun yet")
                     } else {
-                        eprintln!("pill-hub: thread {}'s sandbox at {} serves an older pill-node and was handed a turn not begun yet: kept as it is for that turn, upgraded after", b.thread, provider.name);
-                        self.hold_upgrade(&b);
-                    }
+                        None
+                    };
+                    let Some(kept) = kept else { return self.upgrade_live(&b, provider).await };
+                    eprintln!("pill-hub: thread {}'s sandbox at {} serves an older pill-node and {kept}: kept as it is for now, upgraded at a later turn", b.thread, provider.name);
+                    self.hold_upgrade(&b);
                 }
             }
             self.touch(thread);
@@ -3704,6 +3812,12 @@ impl SandboxLinks {
                 continue;
             }
             let Some(_held) = self.try_hold(&o.thread) else { continue };
+            // Asked of the one about to be put to sleep alone, and before it
+            // is looked at again: a node may take seconds to answer, and a
+            // job begun meanwhile is then seen.
+            if self.link_has_open_shell(&o).await {
+                continue;
+            }
             let now = self.clock.now();
             let Some(o) = self.binding(&o.thread).filter(|o| o.state == BindingState::Running && o.provider == provider.id) else { continue };
             if self.is_recovering(&o.thread) || now - self.link_last_active(&o) < least || self.has_active_transfer(&o.thread) || self.link_has_active_local_job(&o).await || self.link_has_active_turn(&o).await {
@@ -3713,10 +3827,6 @@ impl SandboxLinks {
             // it since, never asked again within its backoff.
             if let Some(why) = self.stop_backed_off(&o) {
                 backed_off.get_or_insert(why);
-                continue;
-            }
-            // Asked last, of the one about to be put to sleep alone.
-            if self.link_has_open_shell(&o).await {
                 continue;
             }
             let why = "the thread's sandbox is idle and goes to sleep to make room for another thread's";
@@ -4196,8 +4306,14 @@ impl SandboxLinks {
     /// be cut by the restart ([`SandboxLinks::may_restart_stalled`]). A
     /// restart that fails too says both, so the stall's passing failure is
     /// never lost to a reason that says nothing of it.
+    ///
+    /// One reached for its shell alone ([`Start::Attach`]) is given neither:
+    /// what it said is said back, its server left as it is.
     async fn connect_for(self: &Arc<Self>, b: &Binding, provider: &SandboxProvider, start: Start, release: &str) -> Result<NodeId, String> {
         let mut bootstrapped = false;
+        if start == Start::Attach {
+            return self.connect_once(b, provider, start, release, &mut bootstrapped).await;
+        }
         let reached = match self.connect_once(b, provider, start, release, &mut bootstrapped).await {
             Err(why) if start != Start::Bootstrap && !bootstrapped && handshake_stalled(&why) && self.may_restart_stalled(b).await => {
                 eprintln!("pill-hub: WARNING: thread {}'s sandbox at {} took its link but stalled before its hello ({why}): its server is started anew", b.thread, provider.name);
@@ -4261,7 +4377,7 @@ impl SandboxLinks {
         let endpoint = self.sandboxes().private_endpoint(provider, &b.sandbox_id, self.config.port, self.config.loopback_http).await?;
         let (socket, progress) = match dial_until(&endpoint, &secret, probe_for(start, self.config.ready_within)).await {
             Ok(dialled) => dialled,
-            Err(_) if start != Start::Bootstrap => {
+            Err(_) if !matches!(start, Start::Bootstrap | Start::Attach) => {
                 *bootstrapped = true;
                 release = self.bootstrap(b, provider, &secret, &release).await?;
                 dial_until(&endpoint, &secret, self.config.ready_within).await?
@@ -4279,19 +4395,20 @@ impl SandboxLinks {
         // A server reached again for a turn still open on it, or handed to
         // it and not begun yet (a dropped link, or the hub restarted
         // mid-turn), is never cut for an upgrade: it is welcomed whatever
-        // its release, and upgraded at its next turn (HC-R2 FU-2 R3).
-        let allow_older = start != Start::Bootstrap && (self.is_recovering(&b.thread) || self.link_has_handed_turn(b).await);
+        // its release, and upgraded at its next turn (HC-R2 FU-2 R3). Nor
+        // is one a shell was open in as its link dropped.
+        let allow_older = start != Start::Bootstrap && (self.is_recovering(&b.thread) || self.shell_lately(b) || self.link_has_handed_turn(b).await);
         let (me, link, thread, fresh, expected) = (self.clone(), b.link.clone(), b.thread.clone(), b.fresh, release.clone());
         tokio::spawn(async move {
             let why = me.nodes.serve_sandbox(link.clone(), thread.clone(), socket, progress, forwarder, welcomed, fresh, allow_older, &expected).await;
-            me.ended(&thread, generation, meant.load(Ordering::Acquire), &why);
+            me.ended(&thread, generation, meant.load(Ordering::Acquire), start == Start::Attach, &why);
         });
         match heard.await {
             Ok(Ok(version)) => {
-                // Older is welcomed only for a turn open on it (`allow_older`).
+                // Older is welcomed only for what runs on it (`allow_older`).
                 match node_release(&version, &release) {
                     NodeRelease::Same => {}
-                    NodeRelease::Older => eprintln!("pill-hub: WARNING: thread {}'s sandbox at {} serves pill-node {}, older than the sandboxes' release {release}: kept for the turn open on it, upgraded before its next", b.thread, provider.name, shown_version(&version)),
+                    NodeRelease::Older => eprintln!("pill-hub: WARNING: thread {}'s sandbox at {} serves pill-node {}, older than the sandboxes' release {release}: kept for the turn or terminal open on it, upgraded before a later turn", b.thread, provider.name, shown_version(&version)),
                     NodeRelease::Newer => eprintln!("pill-hub: WARNING: thread {}'s sandbox at {} serves pill-node {}, newer than the sandboxes' release {release}", b.thread, provider.name, shown_version(&version)),
                 }
                 // Welcomed: handed out as the thread's link from here on.
@@ -4299,6 +4416,10 @@ impl SandboxLinks {
                     live.version = version;
                     live.welcomed = true;
                     self.dropped.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&b.thread);
+                } else if start == Start::Attach {
+                    // Ended already, and left to whoever tried it
+                    // ([`SandboxLinks::ended`]): said as not reached.
+                    return Err(crate::nodes::SANDBOX_LINK_ENDED_BEFORE_WELCOME.into());
                 }
                 self.store.set_state(&b.thread, BindingState::Running);
                 self.store.touch(&b.thread, self.clock.now());
@@ -4321,7 +4442,9 @@ impl SandboxLinks {
     /// again after the hub started ([`SandboxLinks::is_recovering`]), a
     /// transfer pinned on it ([`SandboxLinks::has_active_transfer`]), nor
     /// work a harness over its link holds between turns
-    /// ([`SandboxLinks::link_holds_work`]).
+    /// ([`SandboxLinks::link_holds_work`]). A terminal's shell in it never
+    /// holds a turn up so: a reach for that shell alone
+    /// ([`Start::Attach`]) never asks this.
     async fn may_restart_stalled(&self, b: &Binding) -> bool {
         !self.is_recovering(&b.thread) && !self.has_active_transfer(&b.thread) && !self.link_has_handed_turn(b).await && !self.link_holds_work(b).await
     }
@@ -4337,32 +4460,50 @@ impl SandboxLinks {
     /// A link ended. One the hub did not close on purpose, of a sandbox
     /// still running, is dialled again while a turn runs over it: its
     /// thread's or a helper's, open or handed and not begun yet
-    /// ([`SandboxLinks::link_has_active_turn`]), and only so many drops in
+    /// ([`SandboxLinks::link_has_active_turn`]), or a terminal's shell was
+    /// open in it lately ([`SandboxLinks::shell_lately`], then only
+    /// connected to as it is), and only so many drops in
     /// a row with no turn over it moving on ([`Redials`], HC-R2 FU-2 R1):
     /// past them, the drop is left to the away wait. A turn whose message was
     /// handed on the dropped link and never begun is handed again on the
     /// new one as its node is welcomed back (`reconcile`), under the same
     /// frame id, which the sandbox's server does once.
-    fn ended(self: &Arc<Self>, thread: &ThreadId, generation: u64, meant: bool, why: &str) {
-        {
+    ///
+    /// One made for a shell alone (`attach`, [`Start::Attach`]) and never
+    /// welcomed is no drop: whoever tried it tries again
+    /// ([`SandboxLinks::redial_dropped`]), so it neither starts tries of its
+    /// own beside those nor counts towards the drops in a row.
+    fn ended(self: &Arc<Self>, thread: &ThreadId, generation: u64, meant: bool, attach: bool, why: &str) {
+        let retried = {
             let mut live = self.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if live.get(thread).is_some_and(|l| l.generation == generation) {
+            let was_welcomed = live.get(thread).filter(|l| l.generation == generation).map(|l| l.welcomed);
+            let retried = attach && was_welcomed != Some(true);
+            if was_welcomed.is_some() {
                 live.remove(thread);
                 // In one step with its going, so a wake never finds the
                 // link neither up nor dropped.
-                if !meant {
+                if !meant && !retried {
                     self.dropped.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(thread.clone(), generation);
                 }
             }
-        }
+            if !meant && was_welcomed == Some(true) {
+                // A shell last looked for a while ago (its machine asleep
+                // since, say) has its time to be reached again from now.
+                self.store.dropped_with_shell(thread, self.clock.now());
+            }
+            retried
+        };
         if meant {
             return;
         }
         eprintln!("pill-hub: thread {thread}'s sandbox link ended: {why}");
+        if retried {
+            return;
+        }
         let (me, thread) = (self.clone(), thread.clone());
         tokio::spawn(async move {
             // Past the bound, a wake still leaves its turn to the away wait.
-            if me.redial_dropped(&thread).await == Redialled::PastBound {
+            if me.redial_dropped(&thread, true).await == Redialled::PastBound {
                 return;
             }
             let mut dropped = me.dropped.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -4373,13 +4514,17 @@ impl SandboxLinks {
     }
 
     /// The tries at a dropped link ([`SandboxLinks::ended`]), further apart
-    /// each time.
-    async fn redial_dropped(self: &Arc<Self>, thread: &ThreadId) -> Redialled {
+    /// each time: [`DROP_REDIAL_TRIES`] of them, and for a terminal's shell
+    /// alone, as nothing else would bring it back, for as long as it is
+    /// taken as open ([`SandboxLinks::shell_lately`]). `dropped`: its link
+    /// dropped, which counts towards the drops in a row; else it was never
+    /// up (the hub's start could not reach it), which does not.
+    async fn redial_dropped(self: &Arc<Self>, thread: &ThreadId, dropped: bool) -> Redialled {
         let mut wait = Duration::from_secs(1);
-        let mut counted = false;
-        for _ in 0..5 {
+        let mut counted = !dropped;
+        for tried in 0u32.. {
             tokio::time::sleep(wait).await;
-            wait *= 2;
+            wait = (wait * 2).min(DROP_REDIAL_WAIT_MOST);
             if self.live(thread).is_some() {
                 return Redialled::Over;
             }
@@ -4389,7 +4534,8 @@ impl SandboxLinks {
             // tells an order sent on the dropped link that it was lost:
             // the transfer sees its link's connection changed and tries
             // again (`Jobs::link_went_away`).
-            if !self.has_active_transfer(thread) && !self.link_has_active_turn(&b).await {
+            let runs = self.has_active_transfer(thread) || self.link_has_active_turn(&b).await;
+            if !dials_again(tried, runs, self.shell_lately(&b)) {
                 return Redialled::Over;
             }
             // Counted once per drop, as it is first dialled again
@@ -4397,7 +4543,7 @@ impl SandboxLinks {
             // wait, which ends or takes up its turns.
             if !counted {
                 if !self.take_redial(&b) {
-                    eprintln!("pill-hub: thread {thread}'s sandbox link was dialled again after {DROP_REDIALS} drops in a row with no turn over it moving on; this drop is not dialled again, and its turns are left to the away wait");
+                    eprintln!("pill-hub: thread {thread}'s sandbox link was dialled again after {DROP_REDIALS} drops in a row with no turn over it moving on; this drop is not dialled again: its turns are left to the away wait, and a terminal open in it to the next turn that reaches it");
                     return Redialled::PastBound;
                 }
                 counted = true;
@@ -4420,8 +4566,14 @@ impl SandboxLinks {
             return true;
         }
         let Some(b) = self.binding(thread).filter(|b| b.state == BindingState::Running) else { return true };
-        if self.is_member_stopped(thread) || (!self.has_active_transfer(thread) && !self.link_has_active_turn(&b).await) {
+        if self.is_member_stopped(thread) {
             return true;
+        }
+        if !self.has_active_transfer(thread) && !self.link_has_active_turn(&b).await {
+            // For a terminal's shell alone, if at all: it runs nowhere but in
+            // that sandbox as it is now, so none is woken, restarted or made
+            // for it.
+            return !self.shell_lately(&b) || self.connect_as_it_is(thread, provider, &opts, Start::Attach).await.is_ok();
         }
         self.ensure_ready_held(thread, std::slice::from_ref(provider), opts, true).await.is_ok()
     }
@@ -4980,9 +5132,19 @@ impl SandboxLinks {
                     let mark = Recovering::mark(self, &b.thread);
                     found.push(ToRecover::Turn(b, mark));
                 }
-            } else if b.state == BindingState::Running && self.holds_work_read_for(&threads).await == Some(true) {
+            } else if b.state == BindingState::Running {
+                // Or a terminal's shell noted open in it: first, as a server
+                // slow to answer is never started anew over that shell, nor
+                // then over the work held beside it.
+                let start = if self.shell_lately(&b) {
+                    Start::Attach
+                } else if self.holds_work_read_for(&threads).await == Some(true) {
+                    Start::Running
+                } else {
+                    continue;
+                };
                 let mark = Recovering::mark(self, &b.thread);
-                found.push(ToRecover::HeldWork(b, mark));
+                found.push(ToRecover::HeldWork(b, mark, start));
             }
         }
         self.note_start(|order, now| order.marked = Some(now));
@@ -5006,7 +5168,10 @@ impl SandboxLinks {
     /// ([`SandboxLinks::reconnect_holding_work`]): its link back says
     /// so, and its harness's work is served again (its Antigravity lease
     /// leased anew as the node says it holds work); one that cannot be
-    /// connected to is never made again, woken or let go for it.
+    /// connected to is never made again, woken or let go for it. So is one
+    /// a terminal's shell was open in ([`SandboxLinks::shell_lately`]), work
+    /// held in it too or not, its server never restarted for it either, and
+    /// tried again as a dropped link is ([`SandboxLinks::redial_dropped`]).
     pub fn start_recovering(self: &Arc<Self>, prepared: PreparedRecovery) -> tokio::task::JoinHandle<()> {
         self.note_start(|order, now| order.reaching = Some(now));
         for found in prepared.found {
@@ -5023,15 +5188,19 @@ impl SandboxLinks {
                     // `NodeUp` ends the wait.
                     let _ = self.runner.send(Msg::NodeDown { node: b.link, at: self.clock.now() });
                 }
-                ToRecover::HeldWork(b, mark) => {
+                ToRecover::HeldWork(b, mark, start) => {
+                    let what = if start == Start::Attach { "a terminal open" } else { "work held" };
                     tokio::spawn(async move {
                         let Some((provider, opts)) = me.provider_and_opts(&b.thread, &b.provider).await else {
                             drop(mark);
-                            eprintln!("pill-hub: thread {}'s sandbox, with work held and no turn, was not reached again: its provider was removed", b.thread);
+                            eprintln!("pill-hub: thread {}'s sandbox, with {what} and no turn, was not reached again: its provider was removed", b.thread);
                             return;
                         };
-                        if let Err(why) = me.reconnect_holding_work(&b.thread, &provider, opts, mark).await {
-                            eprintln!("pill-hub: thread {}'s sandbox, with work held and no turn, could not be connected to again (left as it is: its next turn reaches it): {why}", b.thread);
+                        if let Err(why) = me.reconnect_holding_work(&b.thread, &provider, opts, mark, start).await {
+                            eprintln!("pill-hub: thread {}'s sandbox, with {what} and no turn, could not be connected to again (left as it is: its next turn reaches it): {why}", b.thread);
+                            if start == Start::Attach {
+                                me.redial_dropped(&b.thread, false).await;
+                            }
                         }
                     });
                 }
@@ -5239,6 +5408,13 @@ impl SandboxLinks {
             }
             // A thread being made ready or used now is left alone.
             let Some(_held) = self.try_hold(&b.thread) else { continue };
+            // A terminal opened since the sweep began, or its node not heard
+            // from: asked of the one about to be put to sleep alone, and
+            // before it is looked at again, as its node may take seconds to
+            // answer, and a job begun meanwhile is then seen.
+            if self.link_has_open_shell(&b).await {
+                continue;
+            }
             // Looked at again, held: a turn may have been handed to it since.
             let now = self.clock.now();
             let Some(b) = self.binding(&b.thread).filter(|b| b.state == BindingState::Running && quiet(b, now, idle_ms)) else { continue };
@@ -5252,11 +5428,6 @@ impl SandboxLinks {
             // Another's wake may have failed to stop it since it was first
             // looked at: never asked again within its backoff.
             if self.stop_backed_off(&b).is_some() {
-                continue;
-            }
-            // A terminal opened since the sweep began, or its node not heard
-            // from: asked last, of the one about to be put to sleep alone.
-            if self.link_has_open_shell(&b).await {
                 continue;
             }
             let done = self.sleep_idle(&b, &provider, now - idle_ms, "the thread's sandbox is idle and goes to sleep", CHECKPOINT_TOTAL_BUDGET).await;
@@ -5554,9 +5725,10 @@ pub struct PreparedRecovery {
 enum ToRecover {
     /// A turn over its link, open or handed: reached again.
     Turn(Binding, Recovering),
-    /// Running with no turn, its threads holding work in the background:
-    /// only connected to again.
-    HeldWork(Binding, Recovering),
+    /// Running with no turn, a terminal's shell open in it
+    /// ([`Start::Attach`]) or its threads holding work in the background
+    /// ([`Start::Running`]): only connected to again.
+    HeldWork(Binding, Recovering, Start),
     /// Asleep with a turn still open: its link said away.
     Away(Binding),
 }
@@ -5577,6 +5749,20 @@ pub struct StartOrder {
 /// turns do not move on ([`Redials`]); past them, the next drop is left to
 /// the away wait.
 const DROP_REDIALS: u32 = 5;
+
+/// How many times one drop is dialled again for what runs over it.
+const DROP_REDIAL_TRIES: u32 = 5;
+
+/// The longest wait between two tries at one drop.
+const DROP_REDIAL_WAIT_MOST: Duration = Duration::from_secs(30);
+
+/// Whether a drop already tried `tried` times is dialled once more: a turn
+/// or a transfer over it (`runs`) has its tries, then is left to the away
+/// wait (or to its own next try); a terminal's shell alone (`shell`, taken
+/// as open still) has nothing else to bring it back, so goes on.
+fn dials_again(tried: u32, runs: bool, shell: bool) -> bool {
+    if tried < DROP_REDIAL_TRIES { runs || shell } else { shell && !runs }
+}
 
 /// How many times in a row a turn's reach of a virgin sandbox
 /// ([`SandboxLinks::is_virgin_sandbox`]) may fail before it is let go for
@@ -6119,7 +6305,7 @@ pub(crate) fn handshake_stalled(why: &str) -> bool {
 fn probe_for(start: Start, ready_within: Duration) -> Duration {
     match start {
         Start::Bootstrap => ready_within,
-        Start::Woken => (ready_within / 4).min(WOKEN_PROBE),
+        Start::Woken | Start::Attach => (ready_within / 4).min(WOKEN_PROBE),
         Start::Running => ready_within / 4,
     }
 }
@@ -7036,10 +7222,22 @@ pub(crate) mod tests {
         let wake = Duration::from_secs(300);
         assert_eq!(probe_for(Start::Woken, wake), WOKEN_PROBE);
         assert!(WOKEN_PROBE <= Duration::from_secs(3));
+        // For a shell alone, tried again and again: never holding a turn up.
+        assert_eq!(probe_for(Start::Attach, wake), WOKEN_PROBE);
         assert_eq!(probe_for(Start::Running, wake), Duration::from_secs(75));
         assert_eq!(probe_for(Start::Bootstrap, wake), wake);
         // A short wake (tests, a small config): never longer than a quarter.
         assert_eq!(probe_for(Start::Woken, Duration::from_secs(2)), Duration::from_millis(500));
+    }
+
+    /// A drop is tried only so many times for a turn or a transfer, which
+    /// the away wait then takes up; for a shell alone as long as it is taken
+    /// as open; for nothing, never.
+    #[test]
+    fn a_drop_is_dialled_on_past_its_tries_for_a_shell_alone() {
+        for (runs, shell, first, after) in [(true, false, true, false), (true, true, true, false), (false, true, true, true), (false, false, false, false)] {
+            assert_eq!((dials_again(DROP_REDIAL_TRIES - 1, runs, shell), dials_again(DROP_REDIAL_TRIES, runs, shell)), (first, after), "runs: {runs}, shell: {shell}");
+        }
     }
 
     /// #44807: a server that took the link and stalled or broke its
@@ -7097,6 +7295,31 @@ pub(crate) mod tests {
         assert_eq!(store.get(&b.thread).unwrap().as_ref(), Some(&b), "read whole without it");
         store.put(&b).unwrap();
         assert!(!store.member_stopped(&b.thread));
+        store.set_state(&b.thread, BindingState::Running);
+        // So is a shell last seen open in it, until it is seen to have none
+        // or no longer runs; one begun to open since is kept.
+        assert_eq!(store.shell_at(&b.thread), None);
+        assert_eq!(store.touch_running_link(&b.link, 30), Ok(Some(true)));
+        store.saw_shell(&b.thread, 40);
+        store.saw_no_shell(&b.thread, 39);
+        assert_eq!(store.shell_at(&b.thread), Some(40));
+        store.set_state(&b.thread, BindingState::Running);
+        assert_eq!(store.shell_at(&b.thread), Some(40));
+        store.saw_no_shell(&b.thread, 40);
+        assert_eq!(store.shell_at(&b.thread), None);
+        // A link that drops with none noted notes none; with one, from then.
+        store.dropped_with_shell(&b.thread, 41);
+        assert_eq!(store.shell_at(&b.thread), None);
+        store.saw_shell(&b.thread, 40);
+        store.dropped_with_shell(&b.thread, 45);
+        assert_eq!(store.shell_at(&b.thread), Some(45));
+        // Put to sleep for idleness, then not stopped: none comes back.
+        assert!(store.sleep_if_idle(&b.thread, 45));
+        store.set_state(&b.thread, BindingState::Running);
+        assert_eq!(store.shell_at(&b.thread), None);
+        store.saw_shell(&b.thread, 40);
+        store.set_state(&b.thread, BindingState::Waking);
+        assert_eq!(store.shell_at(&b.thread), None);
         store.set_state(&b.thread, BindingState::Running);
         store.touch(&b.thread, 50);
         store.touch(&b.thread, 20);
@@ -7184,9 +7407,10 @@ pub(crate) mod tests {
         use tokio_tungstenite::tungstenite::Message;
 
         /// The stand-in provider: each sandbox a folder under `boxes/`, its
-        /// state in `state`. It notes `created`, `resumes` and `stops` beside
-        /// itself; `expire` beside it: its snapshots are gone; `paused`: it
-        /// makes none; `workspace`: the folder a fresh one works in.
+        /// state in `state`. It notes `created`, `execs`, `resumes` and `stops`
+        /// beside itself; `expire` beside it: its snapshots are gone;
+        /// `paused`: it makes none; `workspace`: the folder a fresh one works
+        /// in.
         const PLUGIN: &str = r#"#!/bin/sh
 here=$(dirname "$0"); root="$here/boxes"; mkdir -p "$root"
 c="$1"; shift
@@ -7198,7 +7422,7 @@ create)
   n="sb-$$"; mkdir "$root/$n"; echo running > "$root/$n/state"; echo "$n" >> "$here/created"; echo "{\"id\":\"$n\",\"state\":\"starting\"}" ;;
 status) shift; [ -d "$root/$1" ] || gone; echo "{\"id\":\"$1\",\"state\":\"$(cat "$root/$1/state")\"}" ;;
 endpoint) shift; id="$1"; [ -d "$root/$id" ] || gone; echo "{\"url\":\"http://127.0.0.1:$(cat "$here/port")/?_token=tok-$id\",\"port\":41932,\"public\":false}" ;;
-exec) shift; id="$1"; [ -d "$root/$id" ] || exit 1; cat > /dev/null
+exec) shift; id="$1"; [ -d "$root/$id" ] || exit 1; echo "$id" >> "$here/execs"; cat > /dev/null
   for last; do :; done
   if [ "$last" = /workspace ] && [ -f "$here/workspace" ]; then cat "$here/workspace"; fi ;;
 resume) shift; id="$1"; echo "$id" >> "$here/resumes"
@@ -7227,6 +7451,8 @@ esac
         /// and its connection is dropped with it. With `shells` beside it as
         /// it says hello it takes terminals, and lists one for each word
         /// there then: `open`, or `exited`; `silent`, and it answers no list.
+        /// Each list asked is noted in `lists`, and answered after `list-ms`.
+        /// It is of the release `version` beside it says, else the hub's.
         async fn sandboxd(here: &Path) -> Arc<AtomicU64> {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             std::fs::write(here.join("port"), listener.local_addr().unwrap().port().to_string()).unwrap();
@@ -7262,7 +7488,7 @@ esac
                             node: IdGen::new().id(1),
                             key: "a-sandbox-servers-own-key".into(),
                             engine: "stand-in".into(),
-                            version: crate::config::VERSION.to_owned(),
+                            version: std::fs::read_to_string(here.join("version")).unwrap_or_else(|_| crate::config::VERSION.to_owned()),
                             carries: Carries::default(),
                             live: None,
                             sends_bodies: true,
@@ -7294,6 +7520,11 @@ esac
                                 Ok(HubFrame::Settings(settings)) => Some(settings.id),
                                 Ok(HubFrame::Tools(tools)) => Some(tools.id),
                                 Ok(HubFrame::Terminal(HubTerminalFrame::List { req })) => {
+                                    let lists = std::fs::read_to_string(here.join("lists")).unwrap_or_default();
+                                    let _ = std::fs::write(here.join("lists"), format!("{lists}{req}\n"));
+                                    if let Some(ms) = std::fs::read_to_string(here.join("list-ms")).ok().and_then(|ms| ms.trim().parse::<u64>().ok()) {
+                                        tokio::time::sleep(Duration::from_millis(ms)).await;
+                                    }
                                     let shells = std::fs::read_to_string(here.join("shells")).unwrap_or_default();
                                     if shells.trim() != "silent" {
                                         let sessions = shells.split_whitespace().enumerate().map(|(n, stands)| shell(n, stands == "exited")).collect();
@@ -7701,18 +7932,170 @@ esac
             assert_eq!(w.state(&thread), BindingState::Sleeping);
         }
 
-        /// A sandbox whose link drops with a shell open in it is kept awake
-        /// by that shell no longer: idle from when it was last seen, it
-        /// sleeps.
+        async fn until(what: &str, mut look: impl FnMut() -> bool) {
+            let until = tokio::time::Instant::now() + Duration::from_secs(20);
+            while !look() {
+                assert!(tokio::time::Instant::now() < until, "waited for {what}");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+
+        /// A link that drops with a shell open in its sandbox is dialled
+        /// again though no turn runs, to the same server, never started
+        /// anew; one whose shells had ended is not.
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-        async fn a_dropped_link_leaves_no_terminal_keeping_its_sandbox_awake() {
+        async fn a_link_dropped_under_an_open_terminal_is_dialled_again_as_it_is() {
+            let mut w = World::start("shell-redial").await;
+            let (thread, link) = made_with_shells(&mut w, "open").await;
+            assert_eq!(w.reaped().await, 0, "a shell is open");
+            let execs = lines(&w.here.join("execs")).len();
+            w.hub.nodes.outbox().drop_node(&link, "dropped");
+            until("the link back", || w.welcomed.load(Ordering::Acquire) == 2 && w.links().live(&thread).is_some()).await;
+            assert_eq!(w.links().live(&thread), Some(link.clone()), "the same link");
+            assert_eq!(lines(&w.here.join("execs")).len(), execs, "its server never restarted");
+            assert!(lines(&w.here.join("resumes")).is_empty());
+            assert_eq!(w.reaped().await, 0, "its shell still open");
+
+            // Its shells ended, and seen so: its next drop is left down.
+            std::fs::write(w.here.join("shells"), "exited").unwrap();
+            w.clock.advance(30_000);
+            assert_eq!(w.links().reap_now().await, 0, "not idle for long enough yet");
+            w.hub.nodes.outbox().drop_node(&link, "dropped");
+            until("the drop seen", || w.links().live(&thread).is_none()).await;
+            tokio::time::sleep(Duration::from_millis(1_500)).await;
+            assert_eq!(w.welcomed.load(Ordering::Acquire), 2, "nothing to dial it for");
+            assert_eq!(w.reaped().await, 1, "idle as any is");
+        }
+
+        /// A link that drops long after its shell was last looked for (the
+        /// hub's machine asleep meanwhile, say) is dialled again as one that
+        /// drops at once: its time counts from the drop.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_link_dropped_long_after_its_terminal_was_seen_is_dialled_again() {
+            let mut w = World::start("shell-slept").await;
+            let (thread, link) = made_with_shells(&mut w, "open").await;
+            assert_eq!(w.links().reap_now().await, 0);
+            w.clock.advance(3 * millis(crate::terminals::SHELLS_UNHEARD_MOST));
+            assert!(!w.links().shell_lately(&w.links().binding(&thread).unwrap()));
+            w.hub.nodes.outbox().drop_node(&link, "dropped");
+            until("the link back", || w.welcomed.load(Ordering::Acquire) == 2 && w.links().live(&thread).is_some()).await;
+            assert_eq!(w.links().store.shell_at(&thread), Some(w.clock.now()));
+        }
+
+        /// A sandbox whose link dropped with a shell open in it, and does not
+        /// come back, is not put to sleep while its link is dialled again,
+        /// for idleness or to make room; but only for so long. It is never
+        /// started anew, woken nor made again for that shell.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_sandbox_that_never_comes_back_is_kept_for_its_terminal_only_so_long() {
             let mut w = World::start("shell-dropped").await;
             let (thread, link) = made_with_shells(&mut w, "open").await;
             assert_eq!(w.reaped().await, 0, "a shell is open");
+            let execs = lines(&w.here.join("execs")).len();
+            let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+            std::fs::write(w.here.join("port"), closed.to_string()).unwrap();
             w.hub.nodes.outbox().drop_node(&link, "dropped");
-            assert_eq!(w.links().reap_now().await, 0, "seen in use just now");
-            assert_eq!(w.reaped().await, 1, "nothing left standing for it");
+            // Taken in, not only disconnected: its time counts from then, by
+            // a clock moved on below.
+            until("the drop taken in", || !w.links().live.lock().unwrap().contains_key(&thread)).await;
+            let b = w.links().binding(&thread).unwrap();
+            let other = w.waking_other(&thread);
+            w.clock.advance(61_000);
+            assert!(w.links().link_has_open_shell(&b).await, "its link is being dialled again");
+            assert_eq!(w.links().pause_idle_for(&other, &w.provider).await, Paused::NoneIdle, "nor put to sleep to make room");
+            assert_eq!(w.links().reap_now().await, 0);
+            assert_eq!(w.state(&thread), BindingState::Running);
+            // A terminal asked for there meanwhile opens nowhere, so asking
+            // keeps it no longer.
+            assert_eq!(w.links().terminal_opening(&link).unwrap_err(), pill_proto::terminal::TERMINAL_MACHINE_OFFLINE);
+            assert_eq!(w.links().store.shell_at(&thread), Some(1_900_000_061_000), "from when its link dropped");
+
+            w.clock.advance(millis(crate::terminals::SHELLS_UNHEARD_MOST));
+            assert!(!w.links().link_has_open_shell(&b).await, "never for good");
+            // A dial under way holds its lock until it gives up.
+            let _free = w.links().hold_for_tests(&thread).await;
+            drop(_free);
+            assert_eq!(w.links().reap_now().await, 1, "idle as any is");
             assert_eq!(w.state(&thread), BindingState::Sleeping);
+            assert_eq!(w.links().store.shell_at(&thread), None, "no wake finds it");
+            assert_eq!((lines(&w.here.join("execs")).len(), lines(&w.here.join("created")).len()), (execs, 1));
+            assert!(lines(&w.here.join("resumes")).is_empty());
+        }
+
+        /// An older server a terminal is open in is never restarted for an
+        /// upgrade: reached again as it is when its link drops, and handed
+        /// the next turn as it is. Its shells ended, it is upgraded.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_older_server_is_upgraded_only_once_no_terminal_is_open_in_it() {
+            let mut w = World::start("shell-upgrade").await;
+            let (thread, link) = made_with_shells(&mut w, "open").await;
+            assert_eq!(w.links().reap_now().await, 0);
+            let execs = lines(&w.here.join("execs")).len();
+            std::fs::write(w.here.join("version"), "0.0.1").unwrap();
+            w.hub.nodes.outbox().drop_node(&link, "dropped");
+            until("the link back", || w.welcomed.load(Ordering::Acquire) == 2 && w.links().live(&thread).is_some()).await;
+            let at = std::slice::from_ref(&w.provider);
+            assert!(w.links().stale_live(&thread).is_some(), "of an older release");
+
+            assert_eq!(w.links().ensure_ready(&thread, at, EnsureOpts::default()).await.as_ref(), Ok(&link));
+            assert_eq!(w.links().use_live(&thread, at, &EnsureOpts::default()), Some(link.clone()), "handed to the turn that waits, not asked for again");
+
+            // Nor while one is only being opened: not listed yet.
+            std::fs::write(w.here.join("shells"), "").unwrap();
+            w.clock.advance(6_000);
+            assert_eq!(w.links().terminal_opening(&link), Ok(()));
+            assert_eq!(w.links().ensure_ready(&thread, at, EnsureOpts::default()).await.as_ref(), Ok(&link));
+            assert_eq!((w.welcomed.load(Ordering::Acquire), lines(&w.here.join("execs")).len()), (2, execs), "never restarted under it");
+
+            // Its shells ended, but a job begins while its node, slow to
+            // answer, is asked of them: seen, and never cut either.
+            std::fs::write(w.here.join("shells"), "exited").unwrap();
+            w.clock.advance(6_000);
+            std::fs::write(w.here.join("list-ms"), "1000").unwrap();
+            let asked = lines(&w.here.join("lists")).len();
+            let begun = async {
+                until("the ask", || lines(&w.here.join("lists")).len() > asked).await;
+                job_row(&w, &thread, "local", "running")
+            };
+            let (reached, job) = tokio::join!(w.links().ensure_ready(&thread, at, EnsureOpts::default()), begun);
+            assert_eq!(reached.as_ref(), Ok(&link));
+            assert_eq!((w.welcomed.load(Ordering::Acquire), lines(&w.here.join("execs")).len()), (2, execs), "never restarted under the job");
+            std::fs::remove_file(w.here.join("list-ms")).unwrap();
+            job_now(&w, &job, "done");
+
+            // That ended too, at the turn after.
+            std::fs::remove_file(w.here.join("version")).unwrap();
+            let kept = w.links().live_generation(&thread);
+            assert!(kept.is_some());
+            let _ = w.links().ensure_ready(&thread, at, EnsureOpts::default()).await;
+            assert_ne!(w.links().live_generation(&thread), kept, "its link closed for the upgrade");
+        }
+
+        /// A job begun while the node is asked of its terminals, which may
+        /// take it seconds, is seen: its sandbox is not put to sleep under
+        /// it, by the reaper or a wake making room.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_job_begun_while_terminals_are_asked_after_keeps_its_sandbox_awake() {
+            for room in [false, true] {
+                let mut w = World::start(if room { "shell-ask-room" } else { "shell-ask-reap" }).await;
+                let (thread, _) = made_with_shells(&mut w, "").await;
+                let other = w.waking_other(&thread);
+                std::fs::write(w.here.join("list-ms"), "1000").unwrap();
+                w.clock.advance(61_000);
+                // The sweep asks every node first, then that one held.
+                let last_ask = if room { 1 } else { 2 };
+                let begun = async {
+                    until("the last ask", || lines(&w.here.join("lists")).len() == last_ask).await;
+                    job_row(&w, &thread, "local", "running");
+                };
+                if room {
+                    assert_eq!(tokio::join!(w.links().pause_idle_for(&other, &w.provider), begun).0, Paused::NoneIdle);
+                } else {
+                    assert_eq!(tokio::join!(w.links().reap_now(), begun).0, 0);
+                }
+                assert_eq!(w.state(&thread), BindingState::Running, "making room: {room}");
+                assert!(lines(&w.here.join("stops")).is_empty(), "making room: {room}");
+            }
         }
 
         /// A node that does not say what it holds is not put to sleep for
@@ -7744,7 +8127,7 @@ esac
             w.clock.advance(61_000);
             let idle_by = w.clock.now();
             w.clock.advance(1);
-            assert!(w.links().terminal_opening(&link), "it runs");
+            assert_eq!(w.links().terminal_opening(&link), Ok(()), "it runs");
             assert!(!w.links().store.sleep_if_idle(&thread, idle_by), "used since it was found idle");
             assert_eq!(w.links().reap_now().await, 0);
 
@@ -7752,11 +8135,18 @@ esac
                 w.links().store.set_state(&thread, state);
                 assert!(w.hub.nodes.outbox().connected(&link), "its link still up");
                 assert_eq!(offered(&w), (link.clone(), false), "{state:?}: the same link, no terminal");
-                assert!(!w.links().terminal_opening(&link), "{state:?}");
+                assert!(w.links().terminal_opening(&link).is_err(), "{state:?}");
             }
             w.links().store.set_state(&thread, BindingState::Running);
-            assert_eq!(offered(&w), (link, true));
-            assert!(w.links().terminal_opening(&IdGen::new().id(3)), "a paired machine's: not a sandbox, never refused here");
+            assert_eq!(offered(&w), (link.clone(), true));
+            assert!(w.links().terminal_opening(&IdGen::new().id(3)).is_ok(), "a paired machine's: not a sandbox, never refused here");
+
+            // Which are sandboxes' cannot be read: a paired machine is still
+            // never refused, and a sandbox is.
+            w.links().store.conn().execute_batch("ALTER TABLE thread_sandboxes RENAME TO away").unwrap();
+            let refused = w.links().terminal_opening(&link).is_err();
+            assert!(refused && w.links().terminal_opening(&IdGen::new().id(3)).is_ok());
+            w.links().store.conn().execute_batch("ALTER TABLE away RENAME TO thread_sandboxes").unwrap();
         }
 
         /// The record told that `thread`'s harness holds work in the
@@ -8396,7 +8786,7 @@ esac
             // of its own takes it away.
             welcomed(&w, false);
             let generation = w.links().live.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&thread).unwrap().generation;
-            w.links().ended(&thread, generation.wrapping_sub(1), true, "an older link's end");
+            w.links().ended(&thread, generation.wrapping_sub(1), true, false, "an older link's end");
             assert!(w.links().live.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains_key(&thread), "an older generation's end never takes it");
             // Closed on purpose though never welcomed: gone, its link dropped,
             // never dialled again.
@@ -8419,7 +8809,7 @@ esac
                 l.welcomed = false;
                 l.generation
             };
-            w.links().ended(&thread, generation, true, "ended before its welcome");
+            w.links().ended(&thread, generation, true, false, "ended before its welcome");
             assert!(!w.links().live.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains_key(&thread));
         }
 

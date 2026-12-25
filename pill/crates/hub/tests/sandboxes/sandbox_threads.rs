@@ -4396,6 +4396,7 @@ async fn an_open_job_keeps_an_older_sandbox_servers_link_until_it_ends() {
     conn.send(&NodeFrame::JobOut(JobOut { job: job.clone(), out: JobOutKind::Started })).await;
     job_until(&m.hub, &job, pill_proto::JobState::Running).await;
     assert_eq!(links.ensure_ready(&thread, at, EnsureOpts::default()).await.as_ref(), Ok(&link), "nor under its running job");
+    assert_eq!(links.use_live(&thread, at, &EnsureOpts::default()), Some(link.clone()), "handed as it is to a turn that waits");
     assert_eq!(serving(&here, &sandbox), "0.0.1", "its server untouched under the job");
     assert_eq!(puts_in(&here), put, "nothing put in under the job");
     assert!(links.live(&thread).is_some(), "its link never closed under the job");

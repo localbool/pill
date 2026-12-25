@@ -14,7 +14,7 @@ use pill_proto::NodeId;
 use pill_sync::LinePush;
 use tokio::sync::mpsc::Receiver;
 
-use super::{Pushing, Terminals, ToLines, NOT_SUBSCRIBED, SHELLS_UNHEARD_MOST, UNSUBSCRIBED_SINCE};
+use super::{Pushing, Shells, Terminals, ToLines, NOT_SUBSCRIBED, SHELLS_UNHEARD_MOST, UNSUBSCRIBED_SINCE};
 use crate::outbox::{Out, Outbox};
 
 /// Client lines as a test holds them: every frame each was sent, and the
@@ -740,31 +740,35 @@ async fn an_unsubscribe_while_a_subscribe_is_taken_up_still_wins() {
 
 /// Whether a node holds an open shell is what the node itself lists: one
 /// that has exited is none, nor is any of a node away or from before. One
-/// that answers nothing is taken to hold one, only so many times in a row.
+/// that answers nothing is taken to hold one, only for so long, however
+/// many times it is asked meanwhile.
 #[tokio::test(start_paused = true)]
 async fn an_open_shell_is_its_nodes_word_and_silence_counts_only_so_long() {
     let (studio, older, away) = (node(1), node(2), node(3));
     let (terminals, _, mut sent) = router(&[(studio.clone(), true), (older.clone(), false)]);
-    assert_eq!(terminals.open_shell(&older).await, Some(false));
-    assert_eq!(terminals.open_shell(&away).await, Some(false));
+    assert_eq!(terminals.open_shell(&older).await, Shells::None);
+    assert_eq!(terminals.open_shell(&away).await, Shells::Away);
     assert!(none_sent(&mut sent[1]) && !terminals.may_hold_shell(&older) && !terminals.may_hold_shell(&away));
 
     let exited = TerminalSessionInfo { exited: true, ..session(&studio, "a") };
-    for (sessions, open) in [(vec![], false), (vec![exited.clone()], false), (vec![exited, session(&studio, "b")], true)] {
+    for (sessions, open) in [(vec![], Shells::None), (vec![exited.clone()], Shells::None), (vec![exited, session(&studio, "b")], Shells::Open)] {
         let answer = async {
             let order = next(&mut sent[0]).await;
             assert!(matches!(order, HubTerminalFrame::List { .. }), "{order:?}");
             reply(&terminals, &studio, req_of(&order), TerminalReply::Sessions { sessions });
         };
-        assert_eq!(tokio::join!(terminals.open_shell(&studio), answer).0, Some(open));
+        assert_eq!(tokio::join!(terminals.open_shell(&studio), answer).0, open);
     }
 
-    // Silent: held to have one, then no longer.
-    for _ in 0..SHELLS_UNHEARD_MOST {
-        assert_eq!(terminals.open_shell(&studio).await, None);
+    // Silent: held to have one, however often it is asked, then no longer.
+    let silent = tokio::time::Instant::now();
+    for _ in 0..20 {
+        assert_eq!(terminals.open_shell(&studio).await, Shells::Unheard);
         assert!(terminals.may_hold_shell(&studio));
     }
-    assert_eq!(terminals.open_shell(&studio).await, None);
+    // From the first ask it left unanswered to the end, not the last.
+    tokio::time::advance(SHELLS_UNHEARD_MOST - silent.elapsed()).await;
+    assert_eq!(terminals.open_shell(&studio).await, Shells::Unheard);
     assert!(!terminals.may_hold_shell(&studio), "never for good");
     // Heard again: counted afresh.
     while sent[0].try_recv().is_ok() {}
@@ -772,8 +776,8 @@ async fn an_open_shell_is_its_nodes_word_and_silence_counts_only_so_long() {
         let order = next(&mut sent[0]).await;
         reply(&terminals, &studio, req_of(&order), TerminalReply::Sessions { sessions: vec![] });
     };
-    assert_eq!(tokio::join!(terminals.open_shell(&studio), answer).0, Some(false));
-    assert_eq!(terminals.open_shell(&studio).await, None);
+    assert_eq!(tokio::join!(terminals.open_shell(&studio), answer).0, Shells::None);
+    assert_eq!(terminals.open_shell(&studio).await, Shells::Unheard);
     assert!(terminals.may_hold_shell(&studio));
 
     // It goes away as it is asked: nothing is open on it.
@@ -782,6 +786,6 @@ async fn an_open_shell_is_its_nodes_word_and_silence_counts_only_so_long() {
         next(&mut sent[0]).await;
         terminals.node_down(&studio);
     };
-    assert_eq!(tokio::join!(terminals.open_shell(&studio), goes).0, Some(false));
+    assert_eq!(tokio::join!(terminals.open_shell(&studio), goes).0, Shells::Away);
     assert!(!terminals.may_hold_shell(&studio));
 }
