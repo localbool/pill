@@ -180,6 +180,42 @@ test("a catch-up wakes the page once its first screen is whole and once it ends,
   }
 });
 
+for (const [hub, features] of [["a hub that sends parts, nothing but the change", ["catch_up_parts"]], ["a hub from before parts", []]] as const) {
+  test(`the catch-up's end is told after what it brought, never before (${hub})`, async () => {
+    HubSocket.made = [];
+    const first: First = { member: "mem_1", have: { core: 5, open: 5, threads: 5 }, tails: {}, rows: [], outbox: [], deltas: new Map(), slim: [] };
+    const disk: Disk = Object.assign(new NoDisk(), { loadFirst: async () => first, loadRest: async () => ({ rows: [], deltas: new Map() }) satisfies Rest });
+    const { engine, posted } = engineOver(disk);
+    const started = engine.start();
+    try {
+      engine.handle({ op: "sub", sub: 1, what: { list: { kind: "resource", order: [{ field: "name" }] } } });
+      await started;
+      await until(() => HubSocket.made.length === 1 && sock().sent.length > 0, 2_000, "the hello");
+      const from = posted.length;
+      const s = sock();
+      s.hub({ ...welcome(6), features: [...features] });
+      s.hub({ t: "rows", changes: [put("resource", { id: "res_1", name: "GPU box", rev: 6 })] });
+      await new Promise((r) => setTimeout(r, 5));
+      const lists = () => posted.slice(from).flatMap((m, at) => (m.op === "values" ? m.values.filter((v) => v.sub === 1).map((v) => ({ at, keys: v.value })) : []));
+      const said = () => posted.slice(from).flatMap((m, at) => (m.op === "status" ? [{ at, caughtUp: m.status.caughtUp, phase: m.status.sync?.phase }] : []));
+      assert.deepEqual(lists(), [], "held back while the catch-up streams");
+      assert.ok(said().length > 0 && said().every((m) => !m.caughtUp && m.phase === "core"), `still in its first part: ${JSON.stringify(said())}`);
+      s.hub({ t: "caught_up", rev: 6 });
+      // Read at once, in the task of the frame that ended it: the page gets these messages in this order.
+      const told = lists();
+      const over = said().find((m) => m.caughtUp || m.phase !== "core");
+      assert.deepEqual(told.map((v) => v.keys), [["res_1"]], "the list told with the frame that ends the catch-up");
+      assert.ok(over && over.caughtUp && over.phase === "ready", `the end told: ${JSON.stringify(said())}`);
+      assert.ok(told[0]!.at < over.at, `the list at ${told[0]!.at}, the end at ${over.at}`);
+      await new Promise((r) => setTimeout(r, 5));
+      assert.equal(lists().length, 1, "and told once");
+    } finally {
+      engine.stop();
+      await started.catch(() => {});
+    }
+  });
+}
+
 test("the device is read once: the first read takes the FIRST kinds' bases and deltas, the second the rest, runs only when their thread opens", async () => {
   const name = `once-${Date.now()}`;
   const disk = new IdbDisk(name);

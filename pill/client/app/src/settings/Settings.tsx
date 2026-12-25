@@ -792,16 +792,19 @@ function GeneralPage(props: { settings: Row[]; go: GoTo }): JSX.Element {
   // row under Your name by some 230). Opened again it has them all at once. A hub that does not answer in time gets the
   // page as it is.
   // Resources' list and rows, watched here as the section watches them (the same list), so they are in and held when
-  // the section is drawn with the rest: a section that came in after would move every row under it. `caughtUp` is
-  // not waited on (a slow or offline copy would hold the page to its time limit). `resourceNames()` keeps the same
+  // the section is drawn with the rest: a section that came in after would move every row under it. An empty list
+  // counts only once the copy could hold one: the device's copy is read whole (`whole`; the first read leaves
+  // resources out) and the catch-up is past its first part (`core`, where resources come, a small one). The rest of
+  // the catch-up is not waited on (a slow one would hold the page to its time limit). `resourceNames()` keeps the same
   // list and its rows watched for the session (Settings search's own watch), so opened again (Back from Snooze
   // intervals, another area and back) the page reads them from the copy at once: no ask of the worker, no flat bars.
   resourceNames();
   const resourceKeys = useListLoaded(() => ({ kind: "resource", order: [{ field: "name" }] }));
   const resourceRows = useRowsOf("resource", () => resourceKeys() ?? []);
   const resourcesReady = () => {
+    const s = status();
     const k = resourceKeys();
-    return k !== undefined && resourceRows().length >= k.length;
+    return !!s?.whole && s.sync?.phase !== "core" && k !== undefined && resourceRows().length >= k.length;
   };
   const [late, setLate] = createSignal(false);
   const waited = setTimeout(() => setLate(true), GENERAL_WAIT_MS);

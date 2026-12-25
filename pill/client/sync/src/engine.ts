@@ -1543,7 +1543,8 @@ export class Engine {
           break;
         }
         this.cancelCheckpoint();
-        this.releaseHeld();
+        // Said before the status, as at a part's end: a page told the catch-up ended has what it brought already.
+        this.releaseHeld(true);
         if (!this.caughtUp) this.counts.caughtUp = now();
         this.everCaughtUp = true;
         this.prog.partsDone = Math.max(this.prog.partsDone, this.partsTotal());

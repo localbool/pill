@@ -307,9 +307,10 @@ const SAMPLER = `(() => {
 /** General's synced rows: each must be on the page's first frame of rows, not brought in under the pointer later. */
 const SYNCED = ["Your name", "Assistant name", "Approvals", "Merge drafts", "Auto-settle", "Time zone", "Days begin in", "Setup guide"];
 
-/** Loads General cold (a new document) and reads its frames: what the first drew, and the most any row moved after. */
-async function coldGeneral(app, mode) {
-  const { identifier } = await app.send("Page.addScriptToEvaluateOnNewDocument", { source: SAMPLER });
+/** Loads General cold (a new document) and reads its frames: what the first drew, and the most any row moved after.
+ *  `before`: a script of the test's own, run in the new document before the app's. */
+async function coldGeneral(app, mode, before = "") {
+  const { identifier } = await app.send("Page.addScriptToEvaluateOnNewDocument", { source: `${before}\n${SAMPLER}` });
   try {
     // An address of its own each time, so it is a new document (a load), never a move within the one open.
     await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?mode=${mode}&cold=${Date.now()}#/settings/general` });
@@ -348,6 +349,90 @@ test("General on a cold load (Paper, then Ink; the desktop and the phone; then w
     await app.send("Emulation.clearDeviceMetricsOverride");
     await app.send("Emulation.setTouchEmulationEnabled", { enabled: false });
     await check("[1440 ink, a resource]", "ink", below);
+    assert.deepEqual(bad, [], bad.join("\n"));
+  } finally {
+    await app.close();
+  }
+});
+
+/** Run in a new document before the app: the worker's messages to the page put in the order of a cold load that loses the
+ *  race, whatever this machine's own is. Resources' list is answered empty and what it holds is kept back, with the
+ *  status that says so (`disk`: the device's copy not read whole; `core`: the catch-up in its first part), while every
+ *  other message goes on. Once `settings`, `settings.defaults` and the member's row have reached the page and the real
+ *  copy is past both, 12 more frames are counted (what General draws on them is kept), then the list and the status are
+ *  told as the worker tells them, the list first. */
+const RACE = (stage) => `(() => {
+  const got = (window.__race = { answered: [], emptied: 0, frames: 0, rows: 0, bars: 0, released: false });
+  const lists = new Set(), members = new Set();
+  const asks = new Map(), kept = new Map();
+  let status = null, hear = null, open = false, member = false, counting = false;
+  const cut = (s) => (${J(stage)} === 'disk' ? { ...s, whole: false } : { ...s, caughtUp: false, sync: { ...s.sync, phase: 'core' } });
+  const give = (data) => hear(new MessageEvent('message', { data }));
+  const count = () => {
+    got.frames++;
+    got.rows = Math.max(got.rows, document.querySelectorAll('.main .us-page .us-rows > li > .us-row').length);
+    if (document.querySelector('.main .us-page .us-gen-wait')) got.bars++;
+    if (got.frames < 12) return void requestAnimationFrame(count);
+    open = got.released = true;
+    give({ op: 'values', values: [...kept.values()] });
+    give({ op: 'status', status });
+  };
+  const ready = () => {
+    if (counting || new Set(got.answered).size < 2 || !member || !status?.whole || !status.caughtUp || ![...kept.values()].some((v) => v.value.length)) return;
+    counting = true;
+    requestAnimationFrame(count);
+  };
+  const take = (m) => {
+    if (open) return give(m);
+    if (m.op === 'status') (status = m.status), give({ op: 'status', status: cut(m.status) });
+    else if (m.op === 'values') {
+      const out = m.values.map((v) => (lists.has(v.sub) ? (kept.set(v.sub, v), got.emptied++, { ...v, value: [] }) : v));
+      give({ ...m, values: out });
+      if (out.some((v) => members.has(v.sub) && v.value)) member = true;
+    } else {
+      give(m);
+      if (m.op === 'reply' && m.failed === undefined && asks.has(m.req)) got.answered.push(asks.get(m.req));
+    }
+    ready();
+  };
+  const post = Worker.prototype.postMessage;
+  Worker.prototype.postMessage = function (m, ...rest) {
+    for (const s of m?.op === 'sub' ? [m] : m?.op === 'subs' ? m.subs : []) {
+      if (s.what.list?.kind === 'resource') lists.add(s.sub);
+      if (s.what.row?.kind === 'member') members.add(s.sub);
+    }
+    if (m?.op === 'get' && (m.ask.what === 'settings' || (m.ask.what === 'read' && m.ask.name === 'settings.defaults'))) asks.set(m.req, m.ask.name ?? m.ask.what);
+    return post.call(this, m, ...rest);
+  };
+  const on = EventTarget.prototype.addEventListener;
+  Worker.prototype.addEventListener = function (type, fn, ...rest) {
+    if (type !== 'message' || hear) return on.call(this, type, fn, ...rest);
+    hear = fn;
+    return on.call(this, type, (e) => take(e.data), ...rest);
+  };
+})();`;
+
+test("General on a cold load whose settings are answered before its resources are in (the device's copy still read, or the catch-up's first part still coming): its flat bars until then, GPU box on the first frame of rows, and none moves", async (t) => {
+  const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
+  try {
+    await app.until(`typeof __pill !== 'undefined' && !!__pill.the().status?.device`, 30_000);
+    const added = cmd(app.hub, "resource.add", { name: "GPU box", at_once: 2 });
+    assert.ok(added?.result?.output?.row?.id ?? added?.output?.row?.id ?? added?.result?.row?.id ?? added?.row?.id, `the resource: ${J(added)}`);
+    const bad = [];
+    const check = async (width, stage) => {
+      const at = `[${width} ${stage}]`;
+      const g = await coldGeneral(app, "ink", RACE(stage));
+      const race = await app.run(`window.__race`);
+      if (!race.released || !race.emptied) bad.push(`${at} the race was not run: ${J(race)}`);
+      if (race.rows || race.bars !== race.frames) bad.push(`${at} drawn before its resources were in: ${J(race)}`);
+      const missing = [...SYNCED, "GPU box", "Working", "Outcomes", "Appearance"].filter((n) => !g.first.includes(n));
+      if (missing.length) bad.push(`${at} the first frame of rows lacks ${J(missing)}: ${J(g.first)}`);
+      if (g.drift.length) bad.push(`${at} rows moved after the first frame (${g.frames} frames): ${J(g.drift)}; ${J(g.moved)}`);
+    };
+    for (const stage of ["disk", "core"]) await check(1440, stage);
+    await app.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 0, mobile: true });
+    await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+    for (const stage of ["disk", "core"]) await check(390, stage);
     assert.deepEqual(bad, [], bad.join("\n"));
   } finally {
     await app.close();
@@ -437,11 +522,12 @@ test("General waits whole: its list asked again the moment a line opens, its def
   assert.match(settings, /const GENERAL_WAIT_MS = 2500;/);
   // An older hub's refusal settles the defaults; a line that is down never does.
   assert.match(settings, /\.catch\(\(e\) => \{\s*if \(!lineDown\(e\)\) setDefaultsSettled\(true\);/);
-  // Resources' list and rows are waited on too (never `caughtUp`, which a slow copy holds back).
+  // Resources' list and rows are waited on too, from a copy read whole and past the catch-up's first part (never
+  // `caughtUp`, which a slow copy holds back).
   // Resources' session watch (Settings search's) held from the page, so it is warm when the page is opened again.
   assert.match(page, /\n  resourceNames\(\);\n  const resourceKeys = useListLoaded/);
   assert.match(page, /const resourceKeys = useListLoaded\(\(\) => \(\{ kind: "resource", order: \[\{ field: "name" \}\] \}\)\);/);
-  assert.match(page, /return k !== undefined && resourceRows\(\)\.length >= k\.length;/);
+  assert.match(page, /const s = status\(\);\s*const k = resourceKeys\(\);\s*return !!s\?\.whole && s\.sync\?\.phase !== "core" && k !== undefined && resourceRows\(\)\.length >= k\.length;/);
   assert.match(page, /defaultsSettled\(\)\) && resourcesReady\(\)\)\)\);/);
   assert.doesNotMatch(page, /\?\.caughtUp|useRowsLoaded\(/);
   // The bars on the column's start edge.
