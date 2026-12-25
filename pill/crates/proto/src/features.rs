@@ -134,7 +134,7 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // Said too, whatever is said here, by a hub with one set: a locked vault
     // always has the screens that open it.
     hidden("vault_password", "The optional Vault password: set in Settings, Vault, and asked for at each use of an item (VP-1)"),
-    hidden("disk_retention_ui", "A machine's disk retention and clean-up in Settings"),
+    redpill("disk_retention_ui", "A machine's disk retention and clean-up in Settings"),
     hidden("role_context_window_ui", "A role's context window and cold compaction in Settings"),
     hidden("multimodal_input_controls", "What a model takes as input, set by hand"),
     hidden("git_forges_pr_card", "Git Forges native PR deliverable card & actions (NI-W2)"),

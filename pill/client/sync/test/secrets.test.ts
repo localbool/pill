@@ -128,6 +128,18 @@ test("a live session's stop is sent from memory only", () => {
   assert.ok(!keptOffDevice("integration.session_stopx", args), "only that one");
 });
 
+// A machine's cleanup or fresh measure is meant for the moment it is pressed: kept in the outbox and sent again after a
+// reload, a cleanup would delete files hours later with nobody watching. Its settings stand whenever they arrive.
+test("a machine's cleanup and fresh storage look are sent from memory only; its cleanup's settings are kept", () => {
+  for (const name of ["node.gc_run", "node.storage_refresh"]) {
+    assert.ok(keptOffDevice(name, { node: "nod_1" }), name);
+    assert.ok(!carriesSecret(name, { node: "nod_1" }), `${name} carries no secret: it is kept off for what it does`);
+    assert.ok(!keptOffDevice(`${name}x`, { node: "nod_1" }), "only that one");
+  }
+  assert.ok(!keptOffDevice("node.retention_configure", { node: "nod_1", harness_max_mb: 4096 }));
+  assert.ok(!keptOffDevice("node.retention_configure", { node: "nod_1", reset: true }));
+});
+
 // Bridge 2: a hosted MCP server's sign-in run by the hub is sent from memory only: its start carries the member's own
 // OAuth client secret, its finish the one-time code the vendor sent back, and a replay after a reload means nothing.
 test("a hosted MCP server's sign-in start, polls, finish and cancel are sent from memory only", () => {

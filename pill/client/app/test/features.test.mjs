@@ -31,7 +31,7 @@ test("the ids are the hub's own, one for one and in its order", () => {
   assert.equal(F.FEATURE_PREFIX, /pub const FEATURE_PREFIX: &str = "([^"]+)";/.exec(FEATURES_RS)?.[1]);
 });
 
-test("Inbox History, Background auto-compact (on by default there, so its off switch must be), a View's Data sources, capsules, a project's folders by machine, a Mac's permissions, sign-in with a pasted code, Telegram's sign-in in the app and media renders are on every hub; the composer's superpowers are lived with on Redpill; every other part is unfinished", () => {
+test("Inbox History, Background auto-compact (on by default there, so its off switch must be), a View's Data sources, capsules, a project's folders by machine, a Mac's permissions, sign-in with a pasted code, Telegram's sign-in in the app and media renders are on every hub; the composer's superpowers and a machine's disk cleanup are lived with on Redpill; every other part is unfinished", () => {
   const table = hubTable();
   assert.deepEqual(table.filter((f) => f.stage !== "Hidden"), [
     { id: "inbox_history", stage: "Stable" },
@@ -40,6 +40,7 @@ test("Inbox History, Background auto-compact (on by default there, so its off sw
     { id: "capsules", stage: "Stable" },
     { id: "sent_folder_machines", stage: "Stable" },
     { id: "macos_native_permissions", stage: "Stable" },
+    { id: "disk_retention_ui", stage: "Redpill" },
     { id: "integration_code_sign_in", stage: "Stable" },
     { id: "telegram_in_app_login", stage: "Stable" },
     { id: "media_renders", stage: "Stable" },
@@ -136,6 +137,13 @@ test("A vault's unlock per lease: the lease's credential, the Vault row and Open
   // Every call that may say a vault rests asks it too, and the wire's own names hold no second word for it.
   assert.match(bare("settings/integrations/Area.tsx"), /perLease = hasFeature\("vault_lease"\)/);
   for (const file of ["asks/SecretLeasePart.tsx", "asks/secretLease.ts", "settings/integrations/Detail.tsx", "settings/integrations/SetupKinds.tsx"]) assert.doesNotMatch(bare(file), /\bVAULT_LEASE\b|vaultLeaseHub/, file);
+});
+
+test("A machine's Storage and Disk cleanup wait for the hub's word: mounted in one place, and their commands sent from nowhere else", () => {
+  const places = source("settings/Places.tsx");
+  assert.match(places, /<Show when=\{hasFeature\("disk_retention_ui"\)\}>\s*<NodeStorage node=\{n\(\)\} online=\{online\(n\(\)\)\} hubUp=\{hubUp\(\)\} \/>\s*<\/Show>\s*<VmPanel n=\{n\(\)\} \/>/);
+  assert.equal((places.match(/<NodeStorage\b/g) ?? []).length, 1, "mounted once");
+  assert.doesNotMatch(places, /node\.(?:retention_configure|storage_refresh|gc_run)/, "Places itself sends none of them");
 });
 
 test("Data sources: a View's menu entry, its sheet and its lease each wait for the hub's word", () => {

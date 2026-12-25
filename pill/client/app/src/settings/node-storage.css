@@ -1,0 +1,184 @@
+/* A machine's Storage and Disk cleanup (settings/NodeStorage.tsx), on the ledger's own rows (settings2.css). The bar's
+   lanes are told apart by their order, the key beside each row, and four even steps of the text colour over the ground
+   (each about 1.7:1 from the next, the last over 3:1 from what it lies on), never a hue. Flat tones and full radii
+   alone: no line, no shadow. */
+
+.nsto {
+  --nsto-threads: var(--u-text);
+  --nsto-harnesses: color-mix(in srgb, var(--u-text) 76%, var(--u-ground));
+  --nsto-engine: color-mix(in srgb, var(--u-text) 56%, var(--u-ground));
+  --nsto-other: color-mix(in srgb, var(--u-text) 40%, var(--u-ground));
+}
+html[data-mode="paper"] .nsto {
+  --nsto-harnesses: color-mix(in srgb, var(--u-text) 82%, var(--u-ground));
+  --nsto-engine: color-mix(in srgb, var(--u-text) 66%, var(--u-ground));
+  --nsto-other: color-mix(in srgb, var(--u-text) 50%, var(--u-ground));
+}
+.nsto [data-part="threads"] {
+  background: var(--nsto-threads);
+}
+.nsto [data-part="harnesses"] {
+  background: var(--nsto-harnesses);
+}
+.nsto [data-part="engine"] {
+  background: var(--nsto-engine);
+}
+.nsto [data-part="other"] {
+  background: var(--nsto-other);
+}
+
+/* ── the head's note: when it was measured, and what stands. A chip takes the line's own height, so a head with one is
+   as high as a head without ─────────────────────────────────────────────────────────────────────────────────── */
+.nsto-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+.nsto-note > .u-chip {
+  margin-block: -2px;
+}
+
+/* ── the bar: a pill a part, end to end; with nothing held, its empty track ───────────────────────────────────── */
+.nsto-bar {
+  display: flex;
+  gap: 3px;
+  height: 8px;
+  margin-top: 12px;
+}
+.nsto-bar:empty {
+  border-radius: var(--u-r-pill);
+  background: var(--u-step);
+}
+/* A part that holds anything shows, however small its share. */
+.nsto-bar > span {
+  flex: 0 1 0;
+  min-width: 8px;
+  border-radius: var(--u-r-pill);
+}
+
+/* ── the figures: each its name over its value, four across, or two by two where the column is narrow. Said under
+   `.nsto`, heavier than the kit page's reset of a `dl` and its `dd` (unified.css) ───────────────────────────────── */
+.nsto .nsto-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px 16px;
+  margin: 16px 0;
+}
+@container sdb (max-width: 579.98px) {
+  .nsto .nsto-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.nsto .nsto-stats > div {
+  min-width: 0;
+}
+.nsto .nsto-stats dt {
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.nsto .nsto-stats dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 6px;
+  margin: 2px 0 0;
+  font: var(--u-t-name);
+  font-variant-numeric: tabular-nums;
+}
+.nsto-more {
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+/* A cleanup's result is the figure itself, right over the button that asked for it: it ticks once as it comes in. */
+.nsto-stats > [data-fresh] > dd {
+  animation: nsto-tick 0.9s var(--u-ease-out);
+}
+@keyframes nsto-tick {
+  from {
+    opacity: 0.35;
+  }
+}
+.nsto > .us-none.fault {
+  padding: 0 0 12px;
+}
+
+/* ── the two buttons, side by side on the phone too, and the rows under them ──────────────────────────────────── */
+html[data-u-at="phone"] .nsto > .us-acts {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+html[data-u-at="phone"] .nsto > .us-acts > :is(.u-btn:only-of-type, .why) {
+  grid-column: 1 / -1;
+}
+.nsto > .us-acts + .us-rows {
+  margin-top: 12px;
+}
+
+/* ── the rows: a part's name and size in the text colour, its key 12 before its name ──────────────────────────── */
+.nsto .us-row-l {
+  min-width: 0;
+  margin-inline-end: -4px;
+}
+.nsto-key {
+  width: 4px;
+  height: 16px;
+  border-radius: var(--u-r-pill);
+}
+.nsto-part .us-row-v {
+  color: var(--u-text);
+}
+.nsto-facts {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  font-variant-numeric: tabular-nums;
+}
+/* A harness is one quiet line of the row above it, its name under that one's name, the lines' sessions in a column.
+   Where a badge leaves no room beside the name, its sessions go under it and that one row is taller. */
+.us-page .nsto .us-rows > li.nsto-sub > .us-row {
+  min-height: 32px;
+  padding-block: 6px;
+  padding-inline-start: 16px;
+}
+.nsto-sub .us-row-t {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 12px;
+}
+.nsto-sub .us-row-nb {
+  min-width: 120px;
+}
+.nsto-sub .us-row-n {
+  color: var(--u-text-2);
+}
+.nsto .nsto-over {
+  margin-block: -2px;
+  color: var(--u-text);
+}
+
+/* ── the limits: what is read together stands together (size, idle, archived), and one left to the machine is quiet, as
+   a role's inherited choice is (roles.css), so what was set here is what the eye finds ───────────────────────────── */
+.nsto > .us-rows + .us-rows {
+  margin-top: 12px;
+}
+.nsto .us-pick-v {
+  color: var(--u-text);
+}
+.nsto .us-row-e:has(option[value="own"]:checked) > .us-pick-v {
+  color: var(--u-text-2);
+}
+.nsto .sel:has(option[value="own"]:checked) {
+  --text: var(--u-text-2);
+  --u-text: var(--u-text-2);
+}
+/* Right to left a choice keeps its own order (`36 hours`, never `hours 36`). Chromium draws a select's words by its
+   option's `unicode-bidi`, not the select's own; a tablet's words are `.sel-v`'s (r5c-polish.css). By their own direction
+   they would stand at the chevron where a pill is wider than its words (no `field-sizing`): kept at the pill's start. */
+.nsto .sel > :is(select, .sel-v),
+.nsto .sel option {
+  unicode-bidi: plaintext;
+}
+.nsto .sel:is([dir=rtl],[dir=rtl] *) > select {
+  text-align: right;
+}

@@ -27,6 +27,7 @@ import type { Wrote } from "./Form";
 import { UsedBy, useReachRows, usedByWords } from "./Reach";
 import { accessTokens } from "./resourceReach";
 import { LReachSection } from "./LReach";
+import { NodeStorage } from "./NodeStorage";
 import { placeLane, sentValue, writeRow } from "./writeLane";
 import { Cmd, Confirm, clock, plural, since, useSecond } from "./Overlay";
 import { plainWords } from "../shell/refusals";
@@ -852,6 +853,9 @@ export function PlacesArea(props: AreaProps): JSX.Element {
           }
         >
           {(pl) => <LReachSection target={{ kind: "place", place: str(pl().id) }} row={pl()} name={machineName(n())} />}
+        </Show>
+        <Show when={hasFeature("disk_retention_ui")}>
+          <NodeStorage node={n()} online={online(n())} hubUp={hubUp()} />
         </Show>
         <VmPanel n={n()} />
         <LSection name="Screen and files">

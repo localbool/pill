@@ -122,6 +122,11 @@ const KEPT_OFF: readonly string[] = [
   "integration.profile_secret_import",
   // A pane of Privacy & Security opened on a Mac: replayed after a reload it would open there with nobody watching.
   "integration.open_privacy_pane",
+  // A machine's cleanup run now, or its disk measured afresh (GC-3): each means something only as it is pressed.
+  // Replayed after a reload a cleanup would delete files with nobody watching. How its cleanup is set
+  // (`node.retention_configure`) is kept: it stands whenever it arrives.
+  "node.gc_run",
+  "node.storage_refresh",
 ];
 
 /**
