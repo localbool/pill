@@ -5717,7 +5717,7 @@ fn plan_install_in(entry: &Entry, built_ins: &Catalog) -> Result<InstallOrder, S
             return Err(why);
         }
     }
-    let dir = Path::new(INSTALL_DIR);
+    let dir = Path::new(PLANNED_DIR);
     let relative = |path: Option<PathBuf>| path.and_then(|path| path.strip_prefix(dir).ok().map(|rest| rest.to_string_lossy().replace('\\', "/"))).filter(|rest| !rest.is_empty());
     let step = if spec.strategy == InstallStrategy::GithubRelease {
         let mut assets = BTreeMap::new();
@@ -5737,6 +5737,8 @@ fn plan_install_in(entry: &Entry, built_ins: &Catalog) -> Result<InstallOrder, S
         let target = PlatformTarget::current().unwrap_or(PlatformTarget::LinuxX86_64);
         match build_package_install_argv(spec, target, dir).map_err(|why| why.to_string())? {
             InstallPlan::Command { argv, env, expected_version, version_check, bin_dir, files, .. } => {
+                let argv = argv.into_iter().map(|word| on_the_wire(word, PLANNED_DIR)).collect::<Result<Vec<_>, _>>()?;
+                let env = env.into_iter().map(|(name, value)| Ok((name, on_the_wire(value, PLANNED_DIR)?))).collect::<Result<BTreeMap<_, _>, String>>()?;
                 let (uv_package, npm_package) = match version_check {
                     VersionCheck::UvToolList { package, .. } => (Some(package), None),
                     VersionCheck::NpmPackageJson { package } => (None, Some(package)),
@@ -5766,6 +5768,30 @@ fn plan_install_in(entry: &Entry, built_ins: &Catalog) -> Result<InstallOrder, S
     };
     let (plugin_id, version) = install_folder(entry, built_ins);
     Ok(InstallOrder { integration_id: entry.id.clone(), plugin_id, program, version, step, os_support: os_support_of(manifest) })
+}
+
+/// The folder an install is planned in, standing for the machine's own: an
+/// absolute path where this hub runs, as the planner asks of any folder.
+/// [`INSTALL_DIR`] is one on Unix; on Windows a path is absolute only with
+/// its drive. Never on the wire: [`on_the_wire`] puts [`INSTALL_DIR`] back.
+#[cfg(windows)]
+const PLANNED_DIR: &str = r"C:\{install_dir}";
+#[cfg(not(windows))]
+const PLANNED_DIR: &str = INSTALL_DIR;
+
+/// A word of an install planned in `planned`, as every machine reads it:
+/// [`INSTALL_DIR`] in its place and `/` between the parts after it, the same
+/// from a hub on any system. One that names `planned` anywhere but at its
+/// start, as a folder, is refused: no machine would fill it in.
+fn on_the_wire(word: String, planned: &str) -> Result<String, String> {
+    if planned == INSTALL_DIR {
+        return Ok(word);
+    }
+    match word.strip_prefix(planned) {
+        Some(rest) if (rest.is_empty() || rest.starts_with(['/', '\\'])) && !rest.contains(planned) => Ok(format!("{INSTALL_DIR}{}", rest.replace('\\', "/"))),
+        None if !word.contains(planned) => Ok(word),
+        _ => Err(format!("the install names its folder inside a word: {word:?}")),
+    }
 }
 
 /// A manifest's `runtime.os_support` as the wire names it (`macos`,
@@ -10514,6 +10540,39 @@ mod tests {
         let wire = serde_json::to_value(IntegrationOp::Install { install: docker.clone() }).unwrap();
         assert_eq!(wire["op"], "install");
         assert_eq!(serde_json::from_value::<IntegrationOp>(wire).unwrap(), IntegrationOp::Install { install: docker });
+    }
+
+    /// An install planned on Windows goes out as one planned on Unix does:
+    /// the folder every machine fills in, `/` after it, no drive left; and
+    /// every built-in's goes out so, from a hub on any system.
+    #[test]
+    fn an_installs_words_are_the_same_from_a_hub_on_any_system() {
+        let planned = r"C:\{install_dir}";
+        for (word, wire) in [
+            (r"C:\{install_dir}", "/{install_dir}"),
+            (r"C:\{install_dir}\constraints.txt", "/{install_dir}/constraints.txt"),
+            (r"C:\{install_dir}/.npmrc.global", "/{install_dir}/.npmrc.global"),
+            (r"C:\{install_dir}\a\b", "/{install_dir}/a/b"),
+            ("--no-audit", "--no-audit"),
+            (r"kept\as\it\is", r"kept\as\it\is"),
+        ] {
+            assert_eq!(on_the_wire(word.to_owned(), planned).as_deref(), Ok(wire), "{word}");
+        }
+        for word in [r"--prefix=C:\{install_dir}", r"C:\{install_dir}-other", r"C:\{install_dir}\C:\{install_dir}"] {
+            assert!(on_the_wire(word.to_owned(), planned).is_err(), "{word}");
+        }
+        assert_eq!(on_the_wire(format!("{INSTALL_DIR}/bin"), INSTALL_DIR), Ok(format!("{INSTALL_DIR}/bin")));
+        assert!(Path::new(PLANNED_DIR).is_absolute(), "the planner's own guard holds here too");
+        let mut commands = 0;
+        for entry in bundled().iter() {
+            let Ok(InstallOrder { step: InstallStep::Command { argv, env, bin_dir, files, .. }, .. }) = plan_install(entry) else { continue };
+            commands += 1;
+            for word in argv.iter().chain(env.values()).chain(bin_dir.iter()).chain(files.keys()) {
+                assert!(!word.contains('\\') && !word.contains("C:"), "{}: {word}", entry.id);
+                assert!(!word.contains("{install_dir}") || word.starts_with(INSTALL_DIR), "{}: {word}", entry.id);
+            }
+        }
+        assert!(commands > 5, "{commands}");
     }
 
     /// The catalog read gives each integration as Settings draws it: its way

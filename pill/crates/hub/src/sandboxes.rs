@@ -6786,6 +6786,12 @@ fn pax_records(body: &[u8]) -> Result<Vec<PaxRecord>, String> {
 /// character or a backslash, or is not UTF-8.
 fn pulled_name(path: &Path) -> Option<String> {
     use std::path::Component;
+    // Looked for in the whole name first: Windows parts a path at a
+    // backslash, so none of its parts would hold it, and `a\b` would be
+    // taken for `a/b`.
+    if path.to_str()?.contains('\\') {
+        return None;
+    }
     let mut parts: Vec<&str> = Vec::new();
     for part in path.components() {
         match part {
@@ -12006,6 +12012,16 @@ esac
             ("/etc/cron.d/x", E::Regular, "is not a name"),
             ("a\nb", E::Regular, "is not a name"),
             ("a\\b", E::Regular, "is not a name"),
+            ("..\\escape.txt", E::Regular, "is not a name"),
+            ("ok\\..\\..\\escape.txt", E::Regular, "is not a name"),
+            ("\\\\host\\share\\x", E::Regular, "is not a name"),
+            ("C:\\x", E::Regular, "is not a name"),
+            ("repo\\.git\\config", E::Regular, "is not a name"),
+            ("//host/share/x", E::Regular, "is not a name"),
+            #[cfg(windows)]
+            ("C:/x", E::Regular, "is not a name"),
+            #[cfg(windows)]
+            ("C:x", E::Regular, "is not a name"),
             (".git/hooks/pre-commit", E::Regular, "never written"),
             ("repo/.git/config", E::Regular, "never written"),
             (".ssh/authorized_keys", E::Regular, "never written"),

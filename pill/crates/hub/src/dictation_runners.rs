@@ -581,9 +581,11 @@ fn extract_zip_within(archive: &Path, root: &str, wanted: &[(String, String)], i
         let mut entry = zip.by_index(index).map_err(|err| format!("the runner's archive could not be read: {err}"))?;
         let path = &wanted[at].0;
         // A link, a folder, or any other kind than a plain file (a FIFO, a
-        // device) its Unix mode says.
-        let kind = entry.unix_mode().map(|mode| mode & 0o170_000).unwrap_or(0);
-        if !entry.is_file() || !matches!(kind, 0 | 0o100_000) {
+        // device) its Unix mode says: as the reader gives it, and as the
+        // attributes themselves hold it, which the reader leaves out of an
+        // archive that says MS-DOS made it.
+        let modes = [entry.unix_mode().unwrap_or(0), entry.external_attributes() >> 16];
+        if !entry.is_file() || modes.iter().any(|mode| !matches!(mode & 0o170_000, 0 | 0o100_000)) {
             return Err(format!("`{path}` in the runner's archive is not a plain file"));
         }
         if taken[at].is_some() {
@@ -1209,6 +1211,22 @@ mod tests {
         assert!(refused(&[("ffmpeg", Zipped::Link("/bin/sh"))], FILE_MOST).contains("not a plain file"));
         assert!(refused(&[("ffmpeg", Zipped::Mode(0o010_644, b"x"))], FILE_MOST).contains("not a plain file"), "a FIFO");
         assert!(refused(&[("ffmpeg", Zipped::Mode(0o040_755, b""))], FILE_MOST).contains("not a plain file"), "a folder by its mode");
+        // The same whatever system the archive says made it: MS-DOS, as one
+        // written on Windows does, or Unix.
+        for system in [zip::System::Dos, zip::System::Unix] {
+            let made = |attributes: u32| {
+                let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+                out.start_file("ffmpeg", zip::write::SimpleFileOptions::default().system(system).external_attributes(attributes)).unwrap();
+                std::io::Write::write_all(&mut out, b"/bin/sh").unwrap();
+                std::fs::write(&archive, out.finish().unwrap().into_inner()).unwrap();
+                extract_zip_within(&archive, "", &one, &fresh(), FILE_MOST)
+            };
+            for (kind, mode) in [("a link", 0o120_777), ("a FIFO", 0o010_644), ("a folder", 0o040_755), ("a device", 0o020_644)] {
+                assert!(made(mode << 16).unwrap_err().contains("not a plain file"), "{kind}, {system:?}");
+                assert!(!dir.join("into").join("ffmpeg").exists(), "{kind}, {system:?}: nothing written");
+            }
+            assert_eq!(made(0o100_755 << 16).unwrap().len(), 1, "a plain file, {system:?}");
+        }
         assert!(refused(&[("ffmpeg", Zipped::File(b"x")), ("./ffmpeg", Zipped::File(b"y"))], FILE_MOST).contains("twice"));
         // Byte-identical names (the writer refuses them, so the second is
         // renamed in place), wanted or not: the reader keeps one, so the

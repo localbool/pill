@@ -2699,8 +2699,10 @@ fn load_forgotten_keeping(path: &Path, keep: usize) -> HashSet<ThreadId> {
         body.push('\n');
     }
     let tmp = path.with_extension("forgotten.tmp");
-    let written = std::fs::write(&tmp, body)
-        .and_then(|()| std::fs::File::open(&tmp)?.sync_all())
+    // Flushed through the handle it is written by: Windows flushes no other.
+    // Closed by the end of its step, before the rename.
+    let written = std::fs::File::create(&tmp)
+        .and_then(|mut file| std::io::Write::write_all(&mut file, body.as_bytes()).and_then(|()| file.sync_all()))
         .and_then(|()| std::fs::rename(&tmp, path))
         .and_then(|()| sync_parent(path));
     if let Err(err) = written {
@@ -2744,10 +2746,13 @@ fn append_forgotten(path: &Path, threads: &[&ThreadId]) -> std::io::Result<()> {
 }
 
 /// Flushes `path`'s folder, so a file made or renamed into it is there
-/// after a crash.
+/// after a crash. (Windows opens no folder as a file does.)
 fn sync_parent(path: &Path) -> std::io::Result<()> {
     match path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        #[cfg(unix)]
         Some(dir) => std::fs::File::open(dir)?.sync_all(),
+        #[cfg(windows)]
+        Some(dir) => pill_platform::sealed_root::sync_dir(dir),
         None => Ok(()),
     }
 }
@@ -12376,6 +12381,7 @@ mod tests {
         let loaded = load_forgotten_keeping(&path, 3);
         assert_eq!(loaded, threads[4..].iter().cloned().collect::<HashSet<_>>(), "the newest three");
         assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 3, "written again cut back");
+        assert!(!path.with_extension("forgotten.tmp").exists(), "renamed into place, nothing left beside it");
         assert_eq!(load_forgotten_keeping(&path, 3), loaded, "read back the same");
         let _ = std::fs::remove_dir_all(&dir);
     }

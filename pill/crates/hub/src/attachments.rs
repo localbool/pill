@@ -2340,16 +2340,8 @@ pub fn ids_of_path(uploads: &Path, path: &Path) -> Vec<AttachmentId> {
 /// path inside the uploads folder at all, so not the hub's to read.
 /// `Err`: inside, and not this sender's to read.
 pub fn kept_path_for(stores: &Stores, path: &str, sender: &Sender) -> Result<Option<PathBuf>, String> {
-    let path = path.trim();
-    let path = path.strip_prefix("file://").unwrap_or(path);
-    if !path.starts_with('/') {
-        return Ok(None);
-    }
-    let Ok(root) = std::fs::canonicalize(&stores.uploads) else { return Ok(None) };
-    let given = Path::new(path);
-    // Said to be in the uploads folder, as given or once resolved.
-    let named_inside = given.starts_with(&stores.uploads) || given.starts_with(&root) || std::fs::canonicalize(given).is_ok_and(|file| file.starts_with(&root));
-    if !named_inside {
+    let given = named_path(path);
+    if !stores.uploads.is_dir() || !is_in_uploads(stores, given) {
         return Ok(None);
     }
     let ids = ids_of_path(&stores.uploads, given);
@@ -2362,12 +2354,54 @@ pub fn kept_path_for(stores: &Stores, path: &str, sender: &Sender) -> Result<Opt
 /// Whether a path names the hub's uploads folder, as given or resolved:
 /// one the hub reads itself ([`kept_path_for`]).
 pub fn names_uploads(stores: &Stores, path: &str) -> bool {
+    is_in_uploads(stores, named_path(path))
+}
+
+/// A path as a reply names it: its `file://` dropped, and on Windows the
+/// `/` a file address puts before a drive (`file:///C:/…`).
+fn named_path(path: &str) -> &Path {
     let path = path.trim();
-    let given = Path::new(path.strip_prefix("file://").unwrap_or(path));
+    let path = path.strip_prefix("file://").unwrap_or(path);
+    #[cfg(windows)]
+    let path = path.strip_prefix('/').filter(|rest| matches!(rest.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic())).unwrap_or(path);
+    Path::new(path)
+}
+
+/// Whether a path is said to be in the hub's uploads folder, as given or
+/// once resolved. Said, not checked: one that climbs out of it is still
+/// refused by [`ids_of_path`].
+fn is_in_uploads(stores: &Stores, given: &Path) -> bool {
+    // `/…` on Unix; on Windows a drive's (`C:\…`) or a server's: never one
+    // read from the hub's own folder or drive (`x`, `C:x`, `\x`), nor what
+    // is taken for one and names a server (`\\\host\share`). Before any look
+    // at the disk.
+    if !given.is_absolute() {
+        return false;
+    }
     if given.starts_with(&stores.uploads) {
         return true;
     }
-    std::fs::canonicalize(&stores.uploads).is_ok_and(|root| given.starts_with(&root) || std::fs::canonicalize(given).is_ok_and(|file| file.starts_with(&root)))
+    let Ok(root) = std::fs::canonicalize(&stores.uploads) else { return false };
+    given.starts_with(&root) || (on_this_disk(given) && std::fs::canonicalize(given).is_ok_and(|file| file.starts_with(&root)))
+}
+
+/// Whether a path a reply names may be looked up on the disk at all. On
+/// Windows a drive's full path alone: never one naming a server
+/// (`\\host\share\…`) or a device (`\\.\…`), as only looking at it would sign
+/// in to that server as the hub's user, nor one Rust reads no prefix in but
+/// Windows may (`\??\UNC\…`). One in the uploads folder as given needs no
+/// look here.
+fn on_this_disk(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        path.is_absolute() && matches!(path.components().next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        true
+    }
 }
 
 /// The id and name in the path of a node's copy of a kept file,
@@ -3626,6 +3660,34 @@ mod tests {
         let climbing = format!("{}/../outside.txt", stores.uploads.display());
         std::fs::write(dir.join("outside.txt"), b"outside").unwrap();
         assert_eq!(kept_path_for(&stores, &climbing, &Sender::Owner), Err(NOT_STAGED.to_owned()));
+        #[cfg(windows)]
+        {
+            // As a person or a page writes it: a drive's path, either slash,
+            // and the address of one.
+            let plain = owners.path.strip_prefix(r"\\?\").unwrap_or(&owners.path).to_owned();
+            let slashed = plain.replace('\\', "/");
+            for named in [plain.clone(), slashed.clone(), format!("file:///{slashed}"), format!("/{slashed}")] {
+                assert!(names_uploads(&stores, &named), "{named}");
+                assert_eq!(kept_path_for(&stores, &named, &Sender::Owner), Ok(Some(std::fs::canonicalize(&owners.path).unwrap())), "{named}");
+                assert_eq!(kept_path_for(&stores, &named, &Sender::Contact("con_dana".into())), Err(NOT_STAGED.to_owned()), "{named}");
+            }
+            // Read from the hub's own folder or drive, or on a server or a
+            // device: never looked up, though the last would reach the file.
+            let (drive, rest) = plain.split_once(':').unwrap();
+            for named in [format!("{drive}:{}", rest.trim_start_matches('\\')), rest.to_owned(), format!(r"\\127.0.0.1\{drive}${rest}"), format!(r"\\?\UNC\127.0.0.1\{drive}${rest}"), format!(r"\\.\{plain}")] {
+                assert_eq!(kept_path_for(&stores, &named, &Sender::Owner), Ok(None), "{named}");
+                assert!(!names_uploads(&stores, &named), "{named}");
+            }
+            // What Windows takes for no server's path, though it may name one.
+            for named in [r"\\\host\share\x", "///host/share/x", r"\??\UNC\host\share\x", r"\??\C:\x", r"\\host\\share\x", r"\\host", "host/share/x", r"\x", "C:x", "x"] {
+                assert!(!on_this_disk(Path::new(named)), "{named}");
+                assert!(!names_uploads(&stores, named) && !names_uploads(&stores, &format!("file://{named}")), "{named}");
+            }
+            for named in [r"\\host\share\x", "//host/share/x", r"\\?\UNC\host\share\x", r"\\.\pipe\x", r"\\?\GLOBALROOT\x"] {
+                assert!(!on_this_disk(Path::new(named)), "{named}");
+            }
+            assert!(on_this_disk(Path::new(&plain)) && on_this_disk(Path::new(&owners.path)));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

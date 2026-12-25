@@ -256,8 +256,20 @@ fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).map_err(|err| format!("{}: {err}", path.display()))
 }
 
+/// Windows keeps no mode, only a file's read-only attribute, which a copy
+/// takes from its original: taken off a file its owner may write, as Unix's
+/// `0600` does, or the copy could neither be forced to disk nor written
+/// again.
 #[cfg(not(unix))]
-fn set_mode(_: &Path, _: u32) -> Result<(), String> {
+#[allow(clippy::permissions_set_readonly_false)] // not Unix: opens it to no one else
+fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
+    let said = |err: std::io::Error| format!("{}: {err}", path.display());
+    let meta = std::fs::metadata(path).map_err(said)?;
+    let mut permissions = meta.permissions();
+    if meta.is_file() && mode & 0o200 != 0 && permissions.readonly() {
+        permissions.set_readonly(false);
+        std::fs::set_permissions(path, permissions).map_err(said)?;
+    }
     Ok(())
 }
 
@@ -274,10 +286,11 @@ fn unsupported_errno(err: &std::io::Error) -> bool {
     err.raw_os_error().is_some_and(|code| [libc::EINVAL, libc::ENOTSUP, libc::EOPNOTSUPP].contains(&code))
 }
 
-/// Elsewhere than Unix the error's kind alone tells.
+/// Windows's `ERROR_INVALID_FUNCTION` and `ERROR_NOT_SUPPORTED`: what a
+/// file system that has no such call answers.
 #[cfg(not(unix))]
-fn unsupported_errno(_err: &std::io::Error) -> bool {
-    false
+fn unsupported_errno(err: &std::io::Error) -> bool {
+    err.raw_os_error().is_some_and(|code| [1, 50].contains(&code))
 }
 
 /// A plain `fsync`: on macOS, what `sync_all`'s `F_FULLFSYNC` falls back to
@@ -310,15 +323,27 @@ fn sync_with(file: &std::fs::File, full: impl FnOnce(&std::fs::File) -> std::io:
 /// A file's bytes forced to disk: `sync_all`, or a plain `fsync` where the
 /// file system does not take the full one (TEAR-W8-FU1 r1).
 fn sync_file(path: &Path) -> Result<(), String> {
-    std::fs::File::open(path)
+    open_to_sync(path)
         .and_then(|f| sync_with(&f, |f| f.sync_all(), plain_fsync))
         .map_err(|err| format!("{} was not written to disk: {err}", path.display()))
 }
 
+/// A file opened to be forced to disk, its bytes left as they are. Unix
+/// syncs whatever descriptor it is given; Windows flushes only a handle that
+/// may write (`FlushFileBuffers` answers access denied to any other).
+fn open_to_sync(path: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(windows)]
+    {
+        std::fs::OpenOptions::new().write(true).open(path)
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::File::open(path)
+    }
+}
+
 /// What a folder's sync came to: done, or not offered by its file system
-/// (said, never failing the move: TEAR-W8-FU1 r2). Folders are synced on
-/// Unix alone.
-#[cfg_attr(not(unix), allow(dead_code))]
+/// (said, never failing the move: TEAR-W8-FU1 r2).
 fn dir_synced(path: &Path, synced: std::io::Result<()>) -> Result<(), String> {
     match synced {
         Ok(()) => Ok(()),
@@ -337,9 +362,11 @@ fn sync_dir(path: &Path) -> Result<(), String> {
     dir_synced(path, std::fs::File::open(path).and_then(|f| f.sync_all()))
 }
 
-#[cfg(not(unix))]
-fn sync_dir(_: &Path) -> Result<(), String> {
-    Ok(())
+/// On Windows the folder's buffers are flushed, through a handle that may
+/// write it: no folder opens there as a file does.
+#[cfg(windows)]
+fn sync_dir(path: &Path) -> Result<(), String> {
+    dir_synced(path, pill_platform::sealed_root::sync_dir(path))
 }
 
 /// What a copy made and still has to force to disk, once every file is
@@ -462,9 +489,17 @@ fn copy_tree(from: &Path, to: &Path, under: &Path, out: &mut Vec<(String, String
         set_mode(&target, 0o600)?;
         unsynced.files.push(target.clone());
         let size = std::fs::metadata(&target).map(|m| m.len()).map_err(|err| format!("{}: {err}", target.display()))?;
-        out.push((under.join(&name).to_string_lossy().into_owned(), sum_of(&target)?, size));
+        out.push((manifest_path(&under.join(&name)), sum_of(&target)?, size));
     }
     Ok(())
+}
+
+/// A copied file's path as the manifest names it: its parts joined by `/`
+/// whatever system made the snapshot, so a hub moves between them. (On Unix
+/// a backslash is a character of a name, and stays.)
+fn manifest_path(rel: &Path) -> String {
+    let rel = rel.to_string_lossy();
+    if cfg!(windows) { rel.replace('\\', "/") } else { rel.into_owned() }
 }
 
 /// Whether `to` may take a snapshot: absent, or an empty folder.
@@ -993,6 +1028,22 @@ pub async fn export(record: &Record, keys: &crate::keys::Keys, debounce: Option<
     Ok(json!({ "files": files, "bytes": bytes, "export_id": export_id, "to": to, "demoted": true }))
 }
 
+/// A path in a snapshot's manifest as this system's file names are told
+/// apart. On Windows in lower case, as it holds `NODE.KEY` for `node.key`,
+/// and refused where a part is not the name it reads as there (`node.key.`,
+/// `node.key::$DATA`, a device's): what a snapshot never carries is not
+/// taken under another spelling.
+#[cfg(windows)]
+fn as_named_here(rel: &Path) -> Result<PathBuf, String> {
+    let parts = pill_platform::sealed_root::windows_relative(rel).map_err(|err| format!("{} cannot be taken here: {err}", rel.display()))?;
+    Ok(parts.into_iter().map(str::to_lowercase).collect())
+}
+
+#[cfg(not(windows))]
+fn as_named_here(rel: &Path) -> Result<PathBuf, String> {
+    Ok(rel.to_path_buf())
+}
+
 /// Every file a snapshot's manifest names, with the sum it gives. Refused
 /// when one is missing, changed, or outside the snapshot.
 pub fn verify(from: &Path) -> Result<Vec<PathBuf>, String> {
@@ -1012,10 +1063,11 @@ pub fn verify(from: &Path) -> Result<Vec<PathBuf>, String> {
         // cache in its snapshot: both are made again from their forges, so
         // they are left behind, neither checked nor taken. So is what
         // no hub reads any more, which an older hub still carried.
-        if matches!(first_part(rel), Some("seeding" | "seeding-cache")) || in_retired(rel) {
+        let named = as_named_here(rel)?;
+        if matches!(first_part(&named), Some("seeding" | "seeding-cache")) || in_retired(&named) {
             continue;
         }
-        if never_carried(rel) {
+        if never_carried(&named) {
             return Err(format!("{} is never part of a hub's snapshot: a node's identity and keys stay on its machine", rel.display()));
         }
         let want = file["sha256"].as_str().ok_or("a file with no sum")?;
@@ -1813,7 +1865,6 @@ mod tests {
         let path = dir.join("f");
         std::fs::write(&path, b"x").unwrap();
         let file = std::fs::File::open(&path).unwrap();
-        #[cfg_attr(not(unix), allow(unused_variables))]
         let errno = |code: i32| std::io::Error::from_raw_os_error(code);
         let plain_ran = std::cell::Cell::new(0);
         let plain = |_: &std::fs::File| {
@@ -1825,7 +1876,11 @@ mod tests {
         for code in [libc::EINVAL, libc::ENOTSUP, libc::EOPNOTSUPP] {
             assert!(sync_with(&file, |_| Err(errno(code)), plain).is_ok(), "{code}");
         }
-        assert!(plain_ran.get() >= 2, "the plain fsync ran in their place");
+        #[cfg(windows)]
+        for code in [1, 50] {
+            assert!(sync_with(&file, |_| Err(errno(code)), plain).is_ok(), "{code}");
+        }
+        assert!(plain_ran.get() >= 3, "the plain fsync ran in their place");
         let before = plain_ran.get();
         #[cfg(unix)]
         {
@@ -1841,7 +1896,66 @@ mod tests {
             assert!(dir_synced(&dir, Err(errno(libc::EINVAL))).is_ok());
             assert!(dir_synced(&dir, Err(errno(libc::EIO))).unwrap_err().contains("not written to disk"));
         }
-        assert!(sync_file(&path).is_ok() && sync_dir(&dir).is_ok());
+        assert_eq!((sync_file(&path), sync_dir(&dir)), (Ok(()), Ok(())));
+        assert_eq!(std::fs::read(&path).unwrap(), b"x", "a file forced to disk keeps its bytes");
+        assert!(sync_file(&dir.join("gone")).is_err() && !dir.join("gone").exists(), "one not there is never made");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A manifest changed to name a node's key, or a harness's home, as this
+    /// system would open it is refused, whatever its spelling.
+    #[test]
+    fn a_manifest_names_nothing_never_carried_under_another_spelling() {
+        let dir = scratch("spelling");
+        std::fs::write(dir.join("record.db"), b"r").unwrap();
+        let sum = sum_of(&dir.join("record.db")).unwrap();
+        let taken = |path: &str| {
+            let files = json!([{ "path": "record.db", "sha256": sum }, { "path": path, "sha256": sum }]);
+            std::fs::write(dir.join(MANIFEST), json!({ "pill_snapshot": 1, "files": files }).to_string()).unwrap();
+            verify(&dir)
+        };
+        for path in ["node.key", "homes/claude/x", "run/x"] {
+            assert!(taken(path).unwrap_err().contains("never part of"), "{path}");
+        }
+        #[cfg(windows)]
+        {
+            for path in ["NODE.KEY", "Homes/claude/x", "RUN/x", r"Run\x"] {
+                assert!(taken(path).unwrap_err().contains("never part of"), "{path}");
+            }
+            for path in ["node.key.", "node.key ", "node.key::$DATA", "homes./x", "pages/nul.md"] {
+                assert!(taken(path).unwrap_err().contains("cannot be taken here"), "{path}");
+            }
+            assert_eq!(taken("Record.db").unwrap(), [PathBuf::from("record.db"), PathBuf::from("Record.db")], "its own spelling is kept");
+            assert_eq!(taken("Craft/sheets/x").unwrap(), [PathBuf::from("record.db")], "what no hub reads any more is left behind under any spelling");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A read-only file (Git keeps its objects so) is carried as any other:
+    /// Windows copies the attribute, and flushes no handle that cannot write.
+    /// Every path in the manifest is written with `/`, whatever system made it.
+    #[test]
+    fn a_read_only_file_is_carried_and_every_path_is_named_with_slashes() {
+        let dir = scratch("read-only");
+        let (from, staging, to, data) = (dir.join("from"), dir.join(".staging"), dir.join("to"), dir.join("data"));
+        std::fs::create_dir_all(from.join("pages/deep")).unwrap();
+        std::fs::write(from.join("record.db"), b"r").unwrap();
+        let kept = from.join("pages/deep/kept.md");
+        std::fs::write(&kept, b"kept").unwrap();
+        let mut permissions = std::fs::metadata(&kept).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&kept, permissions).unwrap();
+        make_snapshot(&from, &staging, &to, "a new machine", "ro").unwrap();
+        assert!(std::fs::metadata(&kept).unwrap().permissions().readonly(), "the original is left as it was");
+        let carried = to.join("pages/deep/kept.md");
+        assert_eq!(std::fs::read(&carried).unwrap(), b"kept");
+        assert!(!std::fs::metadata(&carried).unwrap().permissions().readonly(), "the copy is its owner's to write");
+        let manifest: Value = serde_json::from_slice(&std::fs::read(to.join(MANIFEST)).unwrap()).unwrap();
+        let mut named: Vec<&str> = manifest["files"].as_array().unwrap().iter().filter_map(|file| file["path"].as_str()).collect();
+        named.sort_unstable();
+        assert_eq!(named, ["pages/deep/kept.md", "record.db"]);
+        import(&to, &data, "hm_x", Mode::Standalone).unwrap();
+        assert_eq!(std::fs::read(data.join("pages/deep/kept.md")).unwrap(), b"kept");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
