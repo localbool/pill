@@ -203,7 +203,7 @@ test("UX-20(3): the phone's second line keeps a login's case and capitalizes On 
   assert.equal(s("", "Mac mini"), "On Mac mini");
   assert.equal(s("", "Any machine"), "On any machine");
   assert.equal(s("Mac Studio", "Mac Studio"), "On Mac Studio", "a profile named after its machine is said once");
-  for (const on of ["mcp-eu.mixpanel.com", "2 servers", "Hosted server", "Your server"]) assert.equal(s("Northfield", on, "remote"), "Northfield", `${on}: its page says where it is`);
+  for (const on of ["mcp.eu.vanta.com", "2 servers", "Hosted server", "Your server"]) assert.equal(s("Northfield", on, "remote"), "Northfield", `${on}: its page says where it is`);
   assert.equal(s("", "mcp.notion.com", "remote"), "On mcp.notion.com", "no profile yet: where it is");
   assert.equal(s("", "Hosted server", "remote"), "On a hosted server");
   assert.equal(s("", "Your server", "remote"), "On your server");
