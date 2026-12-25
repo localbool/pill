@@ -1318,6 +1318,7 @@ pub(crate) fn exec_allow(program: &Path, helpers: &[PathBuf], path: &OsString, d
     };
     let program_chain = chain_of(program);
     let helper_chains: Vec<PathBuf> = helpers.iter().flat_map(|helper| chain_of(helper)).collect();
+    #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(unused_mut))]
     let mut files: Vec<PathBuf> = program_chain.iter().chain(&helper_chains).cloned().collect();
     // macOS's re-exec shims: `/bin/sh` runs the shell `/private/var/select/sh`
     // names, an Xcode shim in `/usr/bin` the tool `xcrun` finds.
