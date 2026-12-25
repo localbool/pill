@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Builds the guest image of a node's Isolated VM (pill/docs/microvm.md) for
-# one architecture, the same bytes on every rebuild of a commit:
+# one architecture, the same bytes on every rebuild of a commit, whatever the
+# machine and the folders it is built in (with the same tools):
 #
 #   <out>/vmlinux              the kernel (kernel/build-kernel.sh)
 #   <out>/bzImage              x86_64 only: the same kernel as a bzImage, for
@@ -27,8 +28,8 @@
 #
 # --kernel names a folder build-kernel.sh filled (else it runs here).
 # Runs on Linux as root, or with sudo (the root's files are owned by root):
-# curl, python3, GNU tar, gzip, xz, dpkg-deb, openssl, mkfs.ext4 1.47 or
-# later, cargo with the <arch>-unknown-linux-musl target (rust-lld links it
+# curl, python3, GNU tar, gzip, xz, dpkg-deb, openssl, flock, mkfs.ext4 1.47
+# or later, cargo with the <arch>-unknown-linux-musl target (rust-lld links it
 # for another architecture) and what build-kernel.sh needs. No chroot and no
 # emulator: the packages of either architecture are unpacked, and what their
 # install scripts would have made is made here (set_up), none of them run.
@@ -74,7 +75,7 @@ if [ "$refresh" = 1 ]; then
     exit 0
 fi
 [ -f "$lock" ] || { echo "build.sh: no $lock (build.sh --arch $arch --refresh-lock)" >&2; exit 1; }
-for tool in curl python3 dpkg-deb xz openssl mkfs.ext4 debugfs cargo; do
+for tool in curl python3 dpkg-deb xz openssl mkfs.ext4 debugfs flock cargo rustc; do
     command -v "$tool" >/dev/null || { echo "build.sh: $tool is needed" >&2; exit 1; }
 done
 # shellcheck source=debian.lock
@@ -88,7 +89,59 @@ sudo=""
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 work="$(mktemp -d)"
-trap '$sudo rm -rf "$work"' EXIT
+# --- guest_src: begin (pill/scripts/tests/vm-image-rootfs-repro.sh runs this)
+# Cargo hashes a path dependency from outside the workspace's root (pill/crates/
+# proto, for pill/crates/node) by its absolute path, into every symbol name it
+# has: from another checkout path the guest agent came out laid out otherwise.
+# So cargo builds it through a link at one path, the same on every machine
+# (pill/scripts/build-release.sh does so too, through one of its own).
+# Builds of one checkout may run at once and share the link, each with a shared
+# lock on its folder; one of another checkout waits. The link is made and taken
+# away under the exclusive lock alone, so it never moves under a build, and a
+# build that dies leaves no lock behind.
+guest_src=/tmp/pill-vm-guest-src
+take_guest_src() { # <repo>
+    local held said=0
+    while :; do
+        mkdir -p "$guest_src" || return 1
+        # Gone since, here and below: another build took it away as it ended.
+        case "$(LC_ALL=C stat -c '%u %F' "$guest_src" 2>/dev/null)" in
+            "") continue ;;
+            "$EUID directory") ;;
+            *) echo "build.sh: $guest_src is not this user's own folder; remove it" >&2; return 1 ;;
+        esac
+        { exec 9<"$guest_src"; } 2>/dev/null || continue
+        flock -s 9 || return 1
+        [ "$guest_src" -ef /dev/fd/9 ] || continue
+        held="$(readlink "$guest_src/repo" || true)"
+        [ "$held" != "$1" ] || return 0
+        if ! flock -n -x 9; then
+            if [ -n "$held" ] && [ "$said" = 0 ]; then
+                echo "build.sh: waiting for the guest agent's build from $held to end" >&2
+                said=1
+            fi
+            flock -x 9 || return 1
+        fi
+        [ "$guest_src" -ef /dev/fd/9 ] || continue
+        ln -sfn "$1" "$guest_src/repo" || return 1
+        [ "$(readlink "$guest_src/repo")" = "$1" ] || { echo "build.sh: $guest_src/repo is not a link to $1; remove it" >&2; return 1; }
+    done
+}
+# The last build using it takes it away.
+release_guest_src() {
+    if [ "$guest_src" -ef /dev/fd/9 ] && flock -n -x 9; then
+        rm -f "$guest_src/repo"
+        rmdir "$guest_src" 2>/dev/null || true
+    fi
+    exec 9<&-
+}
+# --- guest_src: end
+guest_src_held=0
+cleanup() {
+    if [ "$guest_src_held" = 1 ]; then release_guest_src || true; fi
+    $sudo rm -rf "$work"
+}
+trap cleanup EXIT
 sum() { sha256sum "$1" | cut -d' ' -f1; }
 
 # Unpacks packages (names on stdin) from <debs> over <root>, by the build
@@ -229,8 +282,31 @@ target="$arch-unknown-linux-musl"
 linker_var="CARGO_TARGET_$(echo "$target" | tr 'a-z-' 'A-Z_')_LINKER"
 flags_var="CARGO_TARGET_$(echo "$target" | tr 'a-z-' 'A-Z_')_RUSTFLAGS"
 if [ "$arch" != "$host" ]; then export "$linker_var=rust-lld"; fi
-export "$flags_var=--remap-path-prefix=$node=pill-node --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=cargo -C codegen-units=1"
-CARGO_TARGET_DIR="$work/cargo" cargo build --manifest-path "$node/Cargo.toml" -p pill-vm-guest --release --target "$target" --locked
+# No path of this machine in it: the checkout's (its own, and the link's it is
+# built through), Cargo's and rustup's homes are named the same everywhere. A
+# trailing / would keep a map from matching.
+trim_slash() { local p="$1"; while [ "${#p}" -gt 1 ] && [ "${p%/}" != "$p" ]; do p="${p%/}"; done; printf '%s' "$p"; }
+repo="$(cd "$node/../../.." && pwd -P)"
+cargo_home="$(trim_slash "${CARGO_HOME:-$HOME/.cargo}")"
+rustup_home="$(trim_slash "${RUSTUP_HOME:-$HOME/.rustup}")"
+# std's files are /rustc/<commit>/... to rustc, but where they are on disk when
+# the optional rust-src component is installed: named the first way again. Last
+# of the maps, as rustc takes the last that matches and rustup's does too.
+sysroot="$(rustc --print sysroot || true)"
+sysroot="$(trim_slash "$sysroot")"
+rustc_commit="$(rustc -vV | sed -n 's/^commit-hash: //p' || true)"
+if [ -z "$sysroot" ] || [ -z "$rustc_commit" ]; then
+    echo "build.sh: rustc does not say its sysroot ('$sysroot') and commit-hash ('$rustc_commit')" >&2
+    exit 1
+fi
+export "$flags_var=--remap-path-prefix=$repo=/build --remap-path-prefix=$guest_src/repo=/build --remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$rustup_home=/rustup --remap-path-prefix=$sysroot/lib/rustlib/src/rust=/rustc/$rustc_commit -C codegen-units=1"
+take_guest_src "$repo" || exit 1
+guest_src_held=1
+# RUSTFLAGS, if the machine sets it, would be used in place of the flags above.
+env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS CARGO_TARGET_DIR="$work/cargo" CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_DEBUG=0 \
+    cargo build --manifest-path "$guest_src/repo/pill/crates/node/Cargo.toml" -p pill-vm-guest --release --target "$target" --locked 9<&-
+guest_src_held=0
+release_guest_src
 guest="$work/cargo/$target/release/pill-vm-guest"
 
 $sudo install -m 0755 "$guest" "$root/usr/local/bin/pill-vm-guest"
@@ -261,7 +337,10 @@ $sudo env E2FSPROGS_FAKE_TIME="$SOURCE_DATE_EPOCH" mkfs.ext4 -q -F -L pill-root 
     -E "hash_seed=$uuid,lazy_itable_init=0,lazy_journal_init=0,root_owner=0:0" -d "$root" "$out/rootfs.img" "${size_mb}M"
 # mkfs copies each file's ctime, which is when this build made it and
 # cannot be set from here: set again in the image, every one the commit's.
-( cd "$root" && $sudo find . -printf '%P\n' ) | while IFS= read -r path; do
+# Sorted: find lists a folder in its disk's own order, and debugfs counts the
+# blocks it writes, more or fewer by the order, in the superblock
+# (s_kbytes_written), so two machines' images differed there.
+( cd "$root" && $sudo find . -printf '%P\n' ) | sort | while IFS= read -r path; do
     case "$path" in *'"'*) echo "build.sh: a path with a quote in the root: $path" >&2; exit 1 ;; esac
     printf 'sif "/%s" ctime @%s\n' "$path" "$SOURCE_DATE_EPOCH"
 done > "$work/ctime.debugfs"
