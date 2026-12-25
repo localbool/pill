@@ -321,7 +321,8 @@ fn delivery_waits_out(why: &str, went_away: bool) -> bool {
 /// sandbox; else its link, and the pin that keeps its sandbox awake.
 type LinkReady = Result<Option<(NodeId, Option<crate::sandbox_links::TransferGuard>)>, String>;
 
-/// Where a transfer for a thread goes ([`Jobs::link_route`]).
+/// Where a transfer for a thread goes ([`Jobs::link_route`], and for what
+/// a job brings back, [`Jobs::pull_route`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum LinkRoute {
     /// A machine (a node): waited for while away, never woken.
@@ -329,13 +330,18 @@ enum LinkRoute {
     /// The cloud sandbox the thread runs in, over this link (its own, or
     /// for a helper, its parent's): woken, or gone.
     Sandbox(NodeId),
+    /// The cloud sandbox the thread runs in, whichever it is by then: woken,
+    /// or, gone, the one in its place, made if there is none. For what a job
+    /// brings back alone ([`Jobs::pull_route`]), never for a folder read
+    /// from it: a fresh sandbox holds none of the thread's.
+    SandboxOrNext,
 }
 
 impl LinkRoute {
     /// The link it goes over: the sandbox's, else `node`'s.
     fn link<'a>(&'a self, node: &'a NodeId) -> &'a NodeId {
         match self {
-            LinkRoute::Machine => node,
+            LinkRoute::Machine | LinkRoute::SandboxOrNext => node,
             LinkRoute::Sandbox(link) => link,
         }
     }
@@ -2400,6 +2406,15 @@ fn pull_landing(pull_to: Option<&str>, folder: Option<String>, mut roots: Vec<St
     PullLanding { lands_in, dest, roots }
 }
 
+/// What a thread may write and where it works, read once for a hand-over:
+/// where it lands is worked out from it for each machine it goes to
+/// ([`Jobs::landing_at`]).
+struct PullFor {
+    folder: Option<String>,
+    roots: Vec<String>,
+    at_no_place: bool,
+}
+
 /// What one try at handing a job's files to its thread's machine sends
 /// ([`Jobs::hand_over`]): the same for every try.
 struct Handing<'a> {
@@ -2452,6 +2467,10 @@ pub struct Jobs {
     /// the hub ([`crate::sandboxes::remake_pulled`]).
     #[cfg(test)]
     remakes: AtomicU64,
+    /// In tests: which of the next reads a pull is routed by fails, counted
+    /// from 1 (0: none).
+    #[cfg(test)]
+    pull_unread: AtomicUsize,
     /// How a hand-over to a thread's machine waits for it and is tried
     /// again: `deliver_reconnect_wait` and `deliver_retry_backoff`.
     deliver_pace: Mutex<DeliverPace>,
@@ -2551,6 +2570,8 @@ impl Jobs {
             link_seam: OnceLock::new(),
             #[cfg(test)]
             remakes: AtomicU64::new(0),
+            #[cfg(test)]
+            pull_unread: AtomicUsize::new(0),
             deliver_pace: Mutex::new(DeliverPace::default()),
             output_store: OnceLock::new(),
             keys: OnceLock::new(),
@@ -2980,18 +3001,86 @@ impl Jobs {
             return Ok(LinkRoute::Sandbox(node.clone()));
         }
         let Some(links) = self.sandbox_links.get().and_then(std::sync::Weak::upgrade) else { return Ok(LinkRoute::Machine) };
-        let sandboxed = self.outbox.is_sandbox_link(node) || links.provider_of_link(node).is_some() || self.transcripts.view(thread).is_some_and(|view| view.node.is_none() && view.link.as_ref() == Some(node));
-        if !sandboxed {
-            let id = node.to_string();
-            let is_node = self.record.read(move |store| store.find::<pill_proto::Node>(&id)).await.ok().flatten().is_some();
-            if is_node {
-                return Ok(LinkRoute::Machine);
-            }
+        if !self.sandbox_link_of(&links, thread, node) && self.is_node(node).await.unwrap_or(false) {
+            return Ok(LinkRoute::Machine);
         }
         match links.thread_link(thread) {
             Some(at) => Ok(LinkRoute::Sandbox(at.link)),
             None => Err(crate::sandbox_links::TRANSFER_SANDBOX_GONE.into()),
         }
+    }
+
+    /// Whether `node`, which a job of `thread`'s ran for it over, is known
+    /// as a cloud sandbox's link: one let go is known as nothing.
+    fn sandbox_link_of(&self, links: &crate::sandbox_links::SandboxLinks, thread: &ThreadId, node: &NodeId) -> bool {
+        self.outbox.is_sandbox_link(node) || links.provider_of_link(node).is_some() || self.transcripts.view(thread).is_some_and(|view| view.node.is_none() && view.link.as_ref() == Some(node))
+    }
+
+    /// Whether the record holds `node` as a machine's; Err: not read.
+    async fn is_node(&self, node: &NodeId) -> Result<bool, String> {
+        let id = node.to_string();
+        self.pull_read(move |store| Ok(store.find::<pill_proto::Node>(&id)?.is_some())).await
+    }
+
+    /// A read of the record a pull is routed by: one that fails says so for
+    /// now ([`crate::sandbox_links::TRANSFER_RECORD_UNREAD`], waited out:
+    /// [`delivery_waits_out`]), never that what it asked for is not there.
+    async fn pull_read<T: Send + 'static>(&self, read: impl FnOnce(&pill_record::SqliteStore) -> Result<T, pill_record::StoreError> + Send + 'static) -> Result<T, String> {
+        #[cfg(test)]
+        if self.pull_unread.try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1)) == Ok(1) {
+            return Err(crate::sandbox_links::TRANSFER_RECORD_UNREAD.into());
+        }
+        self.record.read(read).await.map_err(|why| {
+            eprintln!("pill-hub: the record could not be read to bring a job's files back: {why}");
+            crate::sandbox_links::TRANSFER_RECORD_UNREAD.to_owned()
+        })
+    }
+
+    /// [`Jobs::link_route`] for what a job brought back, kept whole on the
+    /// hub: the thread's cloud sandbox gone, it goes to the one in its place
+    /// ([`LinkRoute::SandboxOrNext`]), found or made as it is handed over.
+    /// A link nothing knows any more is a sandbox let go or a machine
+    /// removed: a machine's where the thread last ran on it, lives on one or
+    /// is at a place, and then gone at once, never taken for a sandbox's.
+    /// The record not read, it is neither: tried again.
+    async fn pull_route(&self, thread: &ThreadId, node: &NodeId) -> Result<LinkRoute, String> {
+        #[cfg(test)]
+        if self.link_seam.get().is_some() {
+            return Ok(LinkRoute::Sandbox(node.clone()));
+        }
+        let Some(links) = self.sandbox_links.get().and_then(std::sync::Weak::upgrade) else { return Ok(LinkRoute::Machine) };
+        if self.sandbox_link_of(&links, thread, node) {
+            return Ok(LinkRoute::SandboxOrNext);
+        }
+        if self.is_node(node).await? {
+            return Ok(LinkRoute::Machine);
+        }
+        if links.thread_link(thread).is_some() {
+            return Ok(LinkRoute::SandboxOrNext);
+        }
+        let ran_on_it = self.transcripts.view(thread).is_some_and(|view| view.node.is_some() || view.last_host == Some(crate::transcripts::Host::Node(node.clone())));
+        let id = thread.clone();
+        let on_no_machine = self.pull_read(move |store| store.find::<Thread>(id.as_str())).await?.is_none_or(|row| row.node.is_none() && row.place.is_none());
+        if ran_on_it || !on_no_machine {
+            return Err(crate::sandbox_links::TRANSFER_SANDBOX_GONE.into());
+        }
+        Ok(LinkRoute::SandboxOrNext)
+    }
+
+    /// The link of the cloud sandbox `thread` runs in now, if it has one.
+    fn sandbox_link_now(&self, thread: &ThreadId) -> Option<NodeId> {
+        let links = self.sandbox_links.get()?.upgrade()?;
+        links.thread_link(thread).map(|at| at.link)
+    }
+
+    /// `thread`'s cloud sandbox, or the one in its place, connected for what
+    /// a job brought back
+    /// ([`crate::sandbox_links::SandboxLinks::ensure_connected_or_replaced_for_pull`]),
+    /// not yet begun. `None`: no links to do so.
+    fn sandbox_or_next(&self, thread: &ThreadId) -> Option<LinkWaking> {
+        let links = self.sandbox_links.get()?.upgrade()?;
+        let thread = thread.clone();
+        Some(Box::pin(async move { links.ensure_connected_or_replaced_for_pull(&thread).await.map(|(link, pin)| Some((link, Some(pin)))) }))
     }
 
     /// The wake of `thread`'s cloud sandbox for a transfer over `link`
@@ -3031,9 +3120,18 @@ impl Jobs {
             return Err(None);
         }
         let link = route.link(node);
-        if let Some(waking) = matches!(route, LinkRoute::Sandbox(_)).then(|| self.sandbox_waking(&row.thread, link)).flatten() {
-            if !quiet && !self.outbox.connected(link) {
-                self.printed(&row.id, JobStream::Stderr, format!("sandbox: waking the thread's sandbox {purpose_sandbox}\n"));
+        // The sandbox it is asked of now, and its wake.
+        let (at, waking) = match route {
+            LinkRoute::Machine => (None, None),
+            LinkRoute::Sandbox(link) => (Some(link.clone()), self.sandbox_waking(&row.thread, link)),
+            LinkRoute::SandboxOrNext => (self.sandbox_link_now(&row.thread), self.sandbox_or_next(&row.thread)),
+        };
+        if let Some(waking) = waking {
+            match at {
+                _ if quiet => {}
+                Some(at) if self.outbox.connected(&at) => {}
+                Some(_) => self.printed(&row.id, JobStream::Stderr, format!("sandbox: waking the thread's sandbox {purpose_sandbox}\n")),
+                None => self.printed(&row.id, JobStream::Stderr, format!("sandbox: the thread's sandbox is gone; reaching the one in its place {purpose_sandbox}\n")),
             }
             // Its own task: a stop lets go of the wait, never of a wake
             // halfway through its provider's calls.
@@ -5886,10 +5984,12 @@ impl Jobs {
     /// Hands what a sandbox job brought back (on the hub, checked whole as
     /// it was read: [`crate::sandboxes::run_in_reached`]) to its thread's
     /// machine: made again first with regular files alone, each name
-    /// checked ([`crate::sandboxes::remake_pulled`]), once; then handed over
+    /// checked ([`crate::sandboxes::remake_pulled`]), once for each folder it
+    /// lands in; then handed over
     /// ([`Jobs::hand_over`]) once its machine is there to take it
     /// ([`Jobs::ensure_delivery_link`]: a cloud sandbox woken and pinned
-    /// awake, a machine waited for). A hand-over its machine went away
+    /// awake, one gone replaced ([`LinkRoute::SandboxOrNext`]), a machine
+    /// waited for). A hand-over its machine went away
     /// from (or that could not wake it for now) is tried again
     /// [`DELIVER_ATTEMPTS`] times, its pauses growing
     /// ([`DeliverPace::backoff`]), from the same archive on the hub, never
@@ -5908,48 +6008,22 @@ impl Jobs {
     async fn deliver_pull(self: &Arc<Self>, row: &Job, node: &NodeId, asked: &JobSandbox, isolated: bool, setup: &SandboxSetup, pull_held: &Mutex<Option<Box<dyn Send>>>, hide: &(dyn Fn(&str) -> String + Sync), stop: &mut watch::Receiver<bool>) -> Result<String, Option<String>> {
         use pill_proto::sandbox_jobs::{pull_clean_line, PULL_PIECE};
         let (raw, remade) = (pulled_on_hub(setup, &row.id), remade_on_hub(setup, &row.id));
-        // Where it goes now: its machine, or the cloud sandbox its thread
-        // runs in now (gone: failed at once, for good).
-        let route = self.link_route(&row.thread, node).await.map_err(Some)?;
-        let node = route.link(node);
-        // Where it lands, as named: `to`, the folder sent, else the folder the
-        // thread works in (none: its own, which its machine checks).
-        // And the folders the thread may write, as a save of a file is held
-        // (`file_write::writable_roots`): its machine lands nothing outside
-        // them but the very folder named, reached through no link.
-        let thread = row.thread.clone();
-        let (folder, roots, at_no_place) = self
-            .record
-            .read(move |store| {
-                Ok(match store.find::<Thread>(thread.as_str())? {
-                    Some(row) => (row.folder.clone(), crate::file_write::writable_roots(store, &row)?, row.node.is_none() && row.place.is_none()),
-                    None => (None, Vec::new(), false),
-                })
-            })
-            .await
-            .unwrap_or_default();
-        // A cloud sandbox's link is the same however often it is woken: its
-        // workspace is read for the link it goes over now.
-        let landing = pull_landing(asked.pull_to(), folder, roots, at_no_place, || self.sandbox_workspace(&row.thread, node));
-        let (lands_in, dest, roots) = (landing.lands_in, landing.dest, landing.roots);
-        // Made again once, before any try: every try hands over this same
-        // archive, kept whole on the hub until the job ends.
-        let made = {
-            let (raw, remade, stopped) = (raw.clone(), remade.clone(), stop.clone());
-            tokio::task::spawn_blocking(move || crate::sandboxes::remake_pulled(&raw, &remade, dest.as_deref(), || *stopped.borrow()))
-                .await
-                .map_err(|err| Some(format!("the hub stopped checking it: {err}")))?
+        // Where it goes and lands, once the record is read for it; and what
+        // was made again for where it lands. Made before any try, and once
+        // for every try that lands in the same folder: each hands over this
+        // same archive, kept whole on the hub until the job ends. Its
+        // thread's sandbox gone, where it lands is known only once the one
+        // in its place is reached: made then, and made anew only where that
+        // works in another folder.
+        let mut to: Option<(LinkRoute, PullFor)> = None;
+        let mut made: Option<(Option<String>, crate::sandboxes::PulledArchive)> = None;
+        let failed = |why: String| {
+            let again = !crate::sandbox_links::transfer_wake_is_final(&why);
+            let passes = again && delivery_waits_out(&why, false);
+            (why, again, passes)
         };
-        #[cfg(test)]
-        self.remakes.fetch_add(1, Ordering::AcqRel);
-        if *stop.borrow() {
-            return Err(None);
-        }
-        let made = made.map_err(Some)?;
         let archive = format!("sandbox-{}.pull.tgz", row.id);
-        let parts = made.size.div_ceil(PULL_PIECE as u64).max(1);
         let pace = self.deliver_pace();
-        let handing = Handing { archive: archive.as_str(), remade: remade.as_path(), parts, size: made.size, sha: made.sha.as_str(), lands_in: lands_in.as_deref(), roots: roots.as_slice(), isolated };
         // Where the last try handed it, and its pin there: kept for the
         // clean-up after the last try alone.
         let mut last: Option<(NodeId, Option<crate::sandbox_links::TransferGuard>)> = None;
@@ -5967,24 +6041,69 @@ impl Jobs {
         // When a retry was last said, and why it was: a parked one says so
         // again only on a new reason, or after PARKED_SAY_EVERY.
         let mut said: Option<(tokio::time::Instant, String)> = None;
+        // The sandbox in place of the thread's, last said to be handed to.
+        let mut next_said: Option<NodeId> = None;
         let got = loop {
             attempt += 1;
-            let (why, again, passes) = match self.ensure_delivery_link(row, node, &route, "to bring back its files", "before bringing back its files", parked, stop).await {
-                Err(None) => break Err(None),
-                Err(Some(why)) => {
-                    let again = !crate::sandbox_links::transfer_wake_is_final(&why);
-                    let passes = again && delivery_waits_out(&why, false);
-                    (why, again, passes)
-                }
-                Ok((at, pin)) => {
-                    let sent_on = self.outbox.connection(&at);
-                    let got = self.hand_over(row, &at, &handing, stop).await;
-                    let went_away = matches!(&got, Err(Some(why)) if self.link_went_away(&at, sent_on, why));
-                    last = Some((at, pin));
-                    match got {
-                        Ok(said) => break Ok(said),
+            let set = match to.take() {
+                Some(set) => Ok(set),
+                None => self.pull_setting(&row.thread, node).await,
+            };
+            let (why, again, passes) = match set {
+                Err(why) => failed(why),
+                Ok(set) => {
+                    let (route, lands) = &*to.insert(set);
+                    if made.is_none() {
+                        let known = match route {
+                            LinkRoute::SandboxOrNext => self.sandbox_link_now(&row.thread),
+                            route => Some(route.link(node).clone()),
+                        };
+                        if let Some(at) = known {
+                            let dest = self.landing_at(lands, asked, &row.thread, &at).dest;
+                            match self.pull_remade(&raw, &remade, dest.clone(), stop).await {
+                                Ok(archived) => made = Some((dest, archived)),
+                                Err(why) => break Err(why),
+                            }
+                        }
+                    }
+                    // Its thread archived or removed: no sandbox is woken or made
+                    // for files nobody waits for.
+                    if *route == LinkRoute::SandboxOrNext && !self.sandbox_link_now(&row.thread).is_some_and(|at| self.outbox.connected(&at)) && self.job_owner_gone(row).await {
+                        self.printed(&row.id, JobStream::Stderr, OWNER_GONE_LINE.into());
+                        break Err(None);
+                    }
+                    match self.ensure_delivery_link(row, node, route, "to bring back its files", "before bringing back its files", parked, stop).await {
                         Err(None) => break Err(None),
-                        Err(Some(why)) => (why, went_away, went_away),
+                        Err(Some(why)) => failed(why),
+                        Ok((at, pin)) => {
+                            if *route == LinkRoute::SandboxOrNext && at != *node && next_said.as_ref() != Some(&at) {
+                                self.printed(&row.id, JobStream::Stderr, "sandbox: the thread's sandbox was replaced; bringing back its files to the one in its place\n".into());
+                                next_said = Some(at.clone());
+                            }
+                            // The sandbox it goes to: the thread's own, or for a
+                            // helper, its parent's.
+                            let works = pin.as_ref().map_or(&row.thread, |pin| pin.owner()).clone();
+                            let landing = self.landing_at(lands, asked, &works, &at);
+                            let archived = match made.take() {
+                                Some((dest, archived)) if dest == landing.dest => archived,
+                                _ => match self.pull_remade(&raw, &remade, landing.dest.clone(), stop).await {
+                                    Ok(archived) => archived,
+                                    Err(why) => break Err(why),
+                                },
+                            };
+                            let parts = archived.size.div_ceil(PULL_PIECE as u64).max(1);
+                            let handing = Handing { archive: archive.as_str(), remade: remade.as_path(), parts, size: archived.size, sha: archived.sha.as_str(), lands_in: landing.lands_in.as_deref(), roots: landing.roots.as_slice(), isolated };
+                            let sent_on = self.outbox.connection(&at);
+                            let got = self.hand_over(row, &at, &handing, stop).await;
+                            made = Some((landing.dest, archived));
+                            let went_away = matches!(&got, Err(Some(why)) if self.link_went_away(&at, sent_on, why));
+                            last = Some((at, pin));
+                            match got {
+                                Ok(said) => break Ok(said),
+                                Err(None) => break Err(None),
+                                Err(Some(why)) => (why, went_away, went_away),
+                            }
+                        }
                     }
                 }
             };
@@ -6013,7 +6132,10 @@ impl Jobs {
                 // held until they are removed. No room there: not parked.
                 if !parked {
                     let size = |path: &Path| std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-                    let Some(park) = setup.parked.park(size(&raw) + size(&remade)) else {
+                    // Not made again yet: about as large as what it is made
+                    // of, counted now as it is made while parked.
+                    let again = if made.is_some() { size(&remade) } else { size(&raw) };
+                    let Some(park) = setup.parked.park(size(&raw) + again) else {
                         break Err(Some(format!("{why}; the hub has no room to keep its files for a later try")));
                     };
                     *pull_held.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(park));
@@ -6055,6 +6177,50 @@ impl Jobs {
             });
         }
         got
+    }
+
+    /// Where what a job of `thread`'s brought back over `node` goes
+    /// ([`Jobs::pull_route`]: its machine, or the cloud sandbox its thread
+    /// runs in, the one in its place where that is gone), and lands: `to`,
+    /// the folder sent, else the folder the thread works in (none: its own,
+    /// which its machine checks). With the folders the thread may write, as
+    /// a save of a file is held (`file_write::writable_roots`): its machine
+    /// lands nothing outside them but the very folder named, reached through
+    /// no link. Err: neither known, for good or (the record not read) now.
+    async fn pull_setting(&self, thread: &ThreadId, node: &NodeId) -> Result<(LinkRoute, PullFor), String> {
+        let route = self.pull_route(thread, node).await?;
+        let thread = thread.clone();
+        let lands = self
+            .pull_read(move |store| {
+                Ok(match store.find::<Thread>(thread.as_str())? {
+                    Some(row) => PullFor { folder: row.folder.clone(), roots: crate::file_write::writable_roots(store, &row)?, at_no_place: row.node.is_none() && row.place.is_none() },
+                    None => PullFor { folder: None, roots: Vec::new(), at_no_place: false },
+                })
+            })
+            .await?;
+        Ok((route, lands))
+    }
+
+    /// Where what a job of `thread`'s brought back lands over `node`
+    /// ([`pull_landing`]): its workspace read for that very link.
+    fn landing_at(&self, lands: &PullFor, asked: &JobSandbox, thread: &ThreadId, node: &NodeId) -> PullLanding {
+        pull_landing(asked.pull_to(), lands.folder.clone(), lands.roots.clone(), lands.at_no_place, || self.sandbox_workspace(thread, node))
+    }
+
+    /// What a job brought back (`raw`) made again as `remade`, checked
+    /// against `dest` ([`crate::sandboxes::remake_pulled`]), in place of any
+    /// made before. `Err(None)` when the job was stopped.
+    async fn pull_remade(&self, raw: &Path, remade: &Path, dest: Option<String>, stop: &watch::Receiver<bool>) -> Result<crate::sandboxes::PulledArchive, Option<String>> {
+        let (raw, remade, stopped) = (raw.to_path_buf(), remade.to_path_buf(), stop.clone());
+        let made = tokio::task::spawn_blocking(move || crate::sandboxes::remake_pulled(&raw, &remade, dest.as_deref(), || *stopped.borrow()))
+            .await
+            .map_err(|err| Some(format!("the hub stopped checking it: {err}")))?;
+        #[cfg(test)]
+        self.remakes.fetch_add(1, Ordering::AcqRel);
+        if *stop.borrow() {
+            return Err(None);
+        }
+        made.map_err(Some)
     }
 
     /// One try at handing what a job brought back (`handing`) to its
@@ -20115,8 +20281,14 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
     /// and what it asked; what its sandbox packed, read to the hub as
     /// `run_in_reached` leaves it.
     fn pulled_for(jobs: &Jobs, thread: &ThreadId, to: &std::path::Path) -> (Job, JobSandbox) {
+        pulled_asking(jobs, thread, json!({ "paths": ["dist"], "to": to }))
+    }
+
+    #[cfg(unix)]
+    /// [`pulled_for`], bringing back what `pull` says.
+    fn pulled_asking(jobs: &Jobs, thread: &ThreadId, pull: Value) -> (Job, JobSandbox) {
         let job: JobId = IdGen::new().id(9);
-        let asked: JobSandbox = serde_json::from_value(json!({ "upload": false, "pull": { "paths": ["dist"], "to": to } })).unwrap();
+        let asked: JobSandbox = serde_json::from_value(json!({ "upload": false, "pull": pull })).unwrap();
         let row: Job = serde_json::from_value(json!({ "id": job, "thread": thread, "command": "true", "state": "running", "sandbox": asked, "rev": 1, "created_rev": 1 })).unwrap();
         // What it says is kept, as for a job that runs.
         jobs.keep(&row.id, None);
@@ -20208,8 +20380,9 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
 
     #[cfg(unix)]
     /// P2-3, P2-4 (4): a thread whose cloud sandbox is gone (destroyed,
-    /// its link with it) fails at once, for good: never waited for as a
-    /// machine away, nothing made again.
+    /// its link with it), and that runs in none now (no target of its puts
+    /// it in one), fails at once, for good: never waited for as a machine
+    /// away, nothing made again.
     #[cfg(target_os = "linux")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_pull_for_a_thread_whose_sandbox_is_gone_fails_at_once() {
@@ -20227,6 +20400,324 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         assert_eq!(jobs.remakes.load(Ordering::Acquire), 0, "nothing made of it");
         assert_eq!(transfers::lines(&h.here.join("created")).len(), 1, "no sandbox made again for it");
         assert!(!to.exists());
+    }
+
+    #[cfg(unix)]
+    /// `row`'s job as a hub that stopped while it handed its files over
+    /// left it (running in the record, its command's exit 0 noted, its
+    /// files on the hub), taken up as the hub starts.
+    async fn restarted_delivering(h: &transfers::World, jobs: &Arc<Jobs>, row: &Job, node: &NodeId) {
+        let db = rusqlite::Connection::open(h.hub.config.record_path()).unwrap();
+        db.busy_timeout(Duration::from_secs(10)).unwrap();
+        db.execute("INSERT INTO r_job (id, rev, created_rev, gone, body) VALUES (?1, 1, 1, 0, ?2)", rusqlite::params![row.id.as_str(), serde_json::to_string(row).unwrap()]).unwrap();
+        jobs.sandboxes.get().unwrap().active.put(crate::sandboxes::ActiveJob {
+            job: row.id.to_string(),
+            provider_id: h.provider.id.to_string(),
+            sandbox_id: "sb-the-jobs".into(),
+            made: true,
+            keep: false,
+            state_dir: "/tmp/pill-job".into(),
+            phase: crate::sandboxes::ActivePhase::DeliveringPull,
+            deadline_epoch_ms: crate::job_output::now_ms() + 600_000,
+            node_id: Some(node.to_string()),
+            isolated: false,
+            project: None,
+            receipt: None,
+            git: None,
+            read: Default::default(),
+            exited: Some(0),
+        });
+        jobs.sweep().await;
+    }
+
+    #[cfg(unix)]
+    /// `job`'s row once it ended.
+    async fn ended_in(h: &transfers::World, job: &JobId) -> Job {
+        for _ in 0..1_500 {
+            let id = job.clone();
+            let row = h.hub.record.read(move |store| store.find::<Job>(id.as_str())).await.unwrap().expect("its row");
+            if matches!(row.state, JobState::Done | JobState::Failed | JobState::Stopped) {
+                return row;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("never ended");
+    }
+
+    #[cfg(unix)]
+    /// Nothing of `job`'s pull left on the hub, nor parked.
+    fn no_archive_left(jobs: &Jobs, job: &JobId) {
+        let setup = jobs.sandboxes.get().unwrap();
+        assert!(!pulled_on_hub(setup, job).exists() && !remade_on_hub(setup, job).exists(), "left on the hub");
+        assert_eq!(setup.parked.held(), (0, 0));
+    }
+
+    #[cfg(unix)]
+    /// itm_01MAH87D06521ZT2JRAXYJNKE3 (T1, T2, T6): a job that exited 0,
+    /// its files on the hub, whose thread's cloud sandbox is gone at its
+    /// provider or let go whole by then: one is made in its place, the
+    /// files land there and the job is done with exit 0, a hub restarted
+    /// in between or not. Nothing of them is left on the hub.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_pull_lands_in_the_sandbox_made_in_place_of_its_threads_and_its_job_is_done() {
+        for let_go in [false, true] {
+            let mut h = transfers::World::start(&format!("jobs-pull-replaced-{let_go}")).await;
+            let (thread, link) = h.placed("Build").await;
+            if let_go {
+                assert!(h.links().teardown(&thread, None).await);
+            } else {
+                assert_eq!(h.reaped().await, 1);
+                h.gone_at_provider();
+            }
+            let jobs = hub_jobs(&h);
+            let to = h.here.join("work/landed");
+            let (row, _) = pulled_for(&jobs, &thread, &to);
+            restarted_delivering(&h, &jobs, &row, &link).await;
+            let ended = ended_in(&h, &row.id).await;
+            let text = all_text(&jobs, &row.id);
+            assert_eq!((ended.state, ended.exit_code), (JobState::Done, Some(0)), "{text} {ended:?}");
+            assert_eq!(std::fs::read_to_string(to.join("dist/app.txt")).unwrap(), "built\n");
+            assert_eq!(h.made_so_far(), 2, "one made in its place");
+            assert_ne!(h.links().binding(&thread).expect("its next sandbox").link, link);
+            assert!(text.contains("sandbox: the thread's sandbox was replaced; bringing back its files to the one in its place\n"), "{text}");
+            assert_eq!(text.contains("the thread's sandbox is gone; reaching the one in its place to bring back its files"), let_go, "{text}");
+            assert!(!text.contains("trying again") && !text.contains("waiting for the thread's machine"), "{text}");
+            assert_eq!(jobs.remakes.load(Ordering::Acquire), 1);
+            no_archive_left(&jobs, &row.id);
+        }
+    }
+
+    #[cfg(unix)]
+    /// T3: the thread's sandbox replaced already as its files are handed
+    /// over (its next turn made it): they go to that one, never a third.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_pull_goes_to_the_sandbox_that_already_took_the_place_of_its_threads() {
+        let mut h = transfers::World::start("jobs-pull-already-replaced").await;
+        let (thread, link) = h.placed("Build").await;
+        assert!(h.links().teardown(&thread, None).await);
+        let next = h.links().ensure_ready(&thread, std::slice::from_ref(&h.provider), Default::default()).await.unwrap();
+        assert_ne!(next, link);
+        let jobs = hub_jobs(&h);
+        let to = h.here.join("work/landed");
+        let (row, asked) = pulled_for(&jobs, &thread, &to);
+        let said = delivering(&jobs, &row, &link, &asked).await.unwrap().expect("handed over");
+        assert!(said.starts_with("brought back 1 file to "), "{said}");
+        assert_eq!(std::fs::read_to_string(to.join("dist/app.txt")).unwrap(), "built\n");
+        assert_eq!(h.made_so_far(), 2, "never a third");
+        assert_eq!(h.links().binding(&thread).map(|b| b.link), Some(next));
+        assert_eq!(jobs.remakes.load(Ordering::Acquire), 1);
+    }
+
+    #[cfg(unix)]
+    /// T3: named no folder, they land in the workspace of the sandbox they
+    /// go to, made again for it where that is another folder than the one
+    /// gone worked in, and once where it is the same.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_pull_lands_in_the_workspace_of_the_sandbox_it_goes_to_never_of_the_one_gone() {
+        for (same, remakes) in [(true, 1), (false, 2)] {
+            let mut h = transfers::World::start(&format!("jobs-pull-workspace-{same}")).await;
+            let (was, now) = (h.here.join("work/was"), h.here.join(if same { "work/was" } else { "work/now" }));
+            for dir in [&was, &now] {
+                std::fs::create_dir_all(dir).unwrap();
+            }
+            std::fs::write(h.here.join("workspace"), was.to_str().unwrap()).unwrap();
+            let (thread, link) = h.placed("Build").await;
+            assert_eq!(h.links().workspace_of(&thread).as_deref(), was.to_str());
+            assert_eq!(h.reaped().await, 1);
+            h.gone_at_provider();
+            std::fs::write(h.here.join("workspace"), now.to_str().unwrap()).unwrap();
+            let jobs = hub_jobs(&h);
+            let (row, asked) = pulled_asking(&jobs, &thread, json!({ "paths": ["dist"] }));
+            delivering(&jobs, &row, &link, &asked).await.unwrap().expect("handed over");
+            assert_eq!(h.links().workspace_of(&thread).as_deref(), now.to_str());
+            assert_eq!(std::fs::read_to_string(now.join("dist/app.txt")).unwrap(), "built\n");
+            assert_eq!(was.join("dist").exists(), same);
+            assert_eq!(jobs.remakes.load(Ordering::Acquire), remakes, "same workspace: {same}");
+        }
+    }
+
+    #[cfg(unix)]
+    /// T5: the sandbox in place of the thread's cannot be made for now (its
+    /// provider paused): the files are kept on the hub, parked, and land
+    /// once it can be, the job done.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_pull_whose_next_sandbox_cannot_be_made_yet_is_parked_and_lands_once_it_can() {
+        let mut h = transfers::World::start("jobs-pull-replace-paused").await;
+        let (thread, link) = h.placed("Build").await;
+        assert!(h.links().teardown(&thread, None).await);
+        std::fs::write(h.here.join("paused"), "").unwrap();
+        let jobs = hub_jobs(&h);
+        jobs.set_deliver_pace_within(Duration::from_secs(5), Duration::from_millis(20), Duration::from_secs(60));
+        let to = h.here.join("work/landed");
+        let (row, _) = pulled_for(&jobs, &thread, &to);
+        restarted_delivering(&h, &jobs, &row, &link).await;
+        parked_until(&jobs, 1).await;
+        let setup = jobs.sandboxes.get().unwrap().clone();
+        let raw = std::fs::metadata(pulled_on_hub(&setup, &row.id)).expect("kept on the hub").len();
+        assert!(setup.parked.held().1 >= 2 * raw, "room kept for what is made of it too");
+        assert_eq!((h.made_so_far(), jobs.remakes.load(Ordering::Acquire)), (1, 0));
+        std::fs::remove_file(h.here.join("paused")).unwrap();
+        let ended = ended_in(&h, &row.id).await;
+        assert_eq!((ended.state, ended.exit_code), (JobState::Done, Some(0)), "{}", all_text(&jobs, &row.id));
+        assert_eq!(std::fs::read_to_string(to.join("dist/app.txt")).unwrap(), "built\n");
+        assert_eq!((h.made_so_far(), jobs.remakes.load(Ordering::Acquire)), (2, 1));
+        no_archive_left(&jobs, &row.id);
+    }
+
+    #[cfg(unix)]
+    /// T4: a thread archived by the time its files are handed over: its job
+    /// stops, no sandbox made for it. One its member stopped: the job
+    /// fails, saying so, its sandbox left stopped. Neither leaves anything
+    /// on the hub.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_pull_makes_no_sandbox_for_an_archived_thread_or_one_its_member_stopped() {
+        let mut h = transfers::World::start("jobs-pull-no-replacement").await;
+        let jobs = hub_jobs(&h);
+        let to = h.here.join("work/landed");
+        let (stopped, link) = h.placed("Stopped").await;
+        let sandbox = h.links().binding(&stopped).unwrap().sandbox_id;
+        h.links().stopped(&h.provider.id, &sandbox).await;
+        h.gone_at_provider();
+        let (row, _) = pulled_for(&jobs, &stopped, &to);
+        restarted_delivering(&h, &jobs, &row, &link).await;
+        let ended = ended_in(&h, &row.id).await;
+        assert_eq!((ended.state, ended.exit_code), (JobState::Failed, Some(0)));
+        assert!(ended.log.as_deref().unwrap_or_default().contains(crate::sandbox_links::TRANSFER_MEMBER_STOPPED), "{ended:?}");
+        assert!(transfers::lines(&h.here.join("resumes")).is_empty() && h.links().is_member_stopped(&stopped));
+        no_archive_left(&jobs, &row.id);
+
+        let (archived, link) = h.placed("Archived").await;
+        h.said("thread.archive", json!({ "thread": archived })).await;
+        h.links().teardown(&archived, None).await;
+        let (row, asked) = pulled_for(&jobs, &archived, &to);
+        assert_eq!(delivering(&jobs, &row, &link, &asked).await.unwrap(), Err(None), "stopped");
+        assert!(all_text(&jobs, &row.id).contains(OWNER_GONE_LINE));
+        assert_eq!(h.made_so_far(), 2, "none made for either");
+        assert!(!to.exists());
+    }
+
+    #[cfg(unix)]
+    /// R1: a helper moved behind a sealed wall as its job ran: its files go
+    /// to its parent's sandbox no more, the job fails saying so, and none
+    /// of them is left on the hub.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_pull_of_a_helper_moved_behind_a_wall_lands_nowhere_and_leaves_nothing() {
+        let mut h = transfers::World::start("jobs-pull-walled").await;
+        let (parent, link) = h.placed("Build").await;
+        let helper = h.thread("Helper").await;
+        h.links().bind_helper(&helper, &link);
+        h.walled(&helper).await;
+        assert!(h.links().teardown(&parent, None).await);
+        h.helps_now(&helper, &parent);
+        let jobs = hub_jobs(&h);
+        let to = h.here.join("work/landed");
+        let (row, _) = pulled_for(&jobs, &helper, &to);
+        restarted_delivering(&h, &jobs, &row, &link).await;
+        let ended = ended_in(&h, &row.id).await;
+        assert_eq!((ended.state, ended.exit_code), (JobState::Failed, Some(0)), "{ended:?}");
+        assert!(ended.log.as_deref().unwrap_or_default().contains(crate::sandbox_links::TRANSFER_NOT_REPLACED), "{ended:?}");
+        assert_eq!(h.made_so_far(), 1, "none made for it");
+        assert!(!to.exists());
+        no_archive_left(&jobs, &row.id);
+    }
+
+    #[cfg(unix)]
+    /// R2: a read of the record that fails, whichever it is, as a pull is
+    /// routed or its sandbox looked for, is tried again: never taken for a
+    /// sandbox gone, its files lost with it.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_pull_whose_record_is_not_read_for_a_moment_is_tried_again_and_lands() {
+        let mut h = transfers::World::start("jobs-pull-unread").await;
+        let jobs = hub_jobs(&h);
+        jobs.set_deliver_pace(Duration::from_secs(5), Duration::from_millis(20));
+        // Its sandbox asleep: its provider's read fails.
+        let (thread, link) = h.placed("Asleep").await;
+        assert_eq!(h.reaped().await, 1);
+        h.unread_at(2);
+        let to = h.here.join("work/asleep");
+        let (row, asked) = pulled_for(&jobs, &thread, &to);
+        delivering(&jobs, &row, &link, &asked).await.unwrap().expect("tried again");
+        let text = all_text(&jobs, &row.id);
+        assert!(text.contains(crate::sandbox_links::TRANSFER_RECORD_UNREAD) && text.contains("trying again (2 of 3)"), "{text}");
+        assert!(to.join("dist/app.txt").exists());
+        assert_eq!((h.links().binding(&thread).map(|b| b.link), h.made_so_far()), (Some(link), 1), "the same sandbox");
+        // Its sandbox let go: what the link was, the thread, where it lands.
+        for n in 1..=3 {
+            let (thread, link) = h.placed("Gone").await;
+            assert!(h.links().teardown(&thread, None).await);
+            jobs.pull_unread.store(n, Ordering::Release);
+            let to = h.here.join(format!("work/gone-{n}"));
+            let (row, asked) = pulled_for(&jobs, &thread, &to);
+            delivering(&jobs, &row, &link, &asked).await.unwrap().expect("tried again");
+            assert!(all_text(&jobs, &row.id).contains("trying again (2 of 3)"), "read {n}: {}", all_text(&jobs, &row.id));
+            assert!(to.join("dist/app.txt").exists(), "read {n}");
+        }
+    }
+
+    #[cfg(unix)]
+    /// R4: the thread's provider begins to be removed, another may run it:
+    /// its files wait, parked, until the sandbox there is torn down, then
+    /// land in one made at the other, the job done.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_pull_waits_out_its_providers_removal_and_lands_at_the_next() {
+        let mut h = transfers::World::start("jobs-pull-leaving").await;
+        let second = h.another_provider("Second Cloud", false).await;
+        let first = h.provider.clone();
+        let (thread, link) = h.made("Build").await;
+        h.place_at(&thread, &[first.clone(), second.clone()]).await;
+        h.leaves(&first);
+        let jobs = hub_jobs(&h);
+        jobs.set_deliver_pace_within(Duration::from_secs(5), Duration::from_millis(20), Duration::from_secs(60));
+        let to = h.here.join("work/landed");
+        let (row, _) = pulled_for(&jobs, &thread, &to);
+        restarted_delivering(&h, &jobs, &row, &link).await;
+        parked_until(&jobs, 1).await;
+        assert!(all_text(&jobs, &row.id).contains(crate::sandbox_links::TRANSFER_UNREACHED));
+        assert_eq!((h.links().binding(&thread).map(|b| b.link), h.made_so_far()), (Some(link), 1));
+        h.links().provider_removed(&first).await;
+        let ended = ended_in(&h, &row.id).await;
+        assert_eq!((ended.state, ended.exit_code), (JobState::Done, Some(0)), "{}", all_text(&jobs, &row.id));
+        assert_eq!(h.links().binding(&thread).map(|b| b.provider), Some(second.id));
+        assert_eq!(std::fs::read_to_string(to.join("dist/app.txt")).unwrap(), "built\n");
+        assert_eq!(h.made_so_far(), 2);
+        no_archive_left(&jobs, &row.id);
+    }
+
+    #[cfg(unix)]
+    /// T4: a folder sent from a cloud sandbox is read from that very one:
+    /// gone, the upload fails at once, never read from a fresh, empty one.
+    /// And files of a job whose thread ran on a machine removed since are
+    /// never taken for a gone sandbox's.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_upload_never_takes_a_replacement_nor_a_removed_machine_for_a_sandbox() {
+        let mut h = transfers::World::start("jobs-upload-strict").await;
+        let (thread, link) = h.placed("Build").await;
+        assert_eq!(h.reaped().await, 1);
+        h.gone_at_provider();
+        let jobs = hub_jobs(&h);
+        let (row, _) = pulled_for(&jobs, &thread, &h.here.join("work/landed"));
+        let (_keep, stop) = watch::channel(false);
+        let route = jobs.link_route(&thread, &link).await.unwrap();
+        assert_eq!(route, LinkRoute::Sandbox(link.clone()));
+        let got = fetched(fetch_going_over(&jobs, &row, &link, route, h.here.join("sent.tgz"), stop)).await;
+        assert!(matches!(&got, Err(Some(why)) if why == crate::sandbox_links::TRANSFER_SANDBOX_GONE_AT_PROVIDER), "{got:?}");
+        assert_eq!(jobs.link_route(&thread, &link).await, Err(crate::sandbox_links::TRANSFER_SANDBOX_GONE.to_owned()));
+        assert_eq!(jobs.pull_route(&thread, &link).await, Ok(LinkRoute::SandboxOrNext), "its pull may go to another");
+        assert_eq!(h.made_so_far(), 1, "none made for an upload");
+
+        let removed: NodeId = IdGen::new().id(5);
+        h.hub.transcripts.set(&thread, crate::transcripts::Meta::LastHost(crate::transcripts::Host::Node(removed.clone())));
+        assert_eq!(jobs.pull_route(&thread, &removed).await, Err(crate::sandbox_links::TRANSFER_SANDBOX_GONE.to_owned()));
+        assert_eq!(h.made_so_far(), 1);
     }
 
     #[cfg(unix)]

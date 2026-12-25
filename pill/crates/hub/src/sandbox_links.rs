@@ -243,6 +243,9 @@ impl Store {
                  saved_at INTEGER NOT NULL,
                  project_id TEXT NOT NULL DEFAULT '',
                  PRIMARY KEY (thread_id, sandbox_id, folder, branch)
+             );
+             CREATE TABLE IF NOT EXISTS sandbox_owed_closed (
+                 thread_id TEXT PRIMARY KEY
              );",
         )
         .map_err(|err| format!("{}: {err}", path.display()))?;
@@ -419,6 +422,26 @@ impl Store {
 
     pub fn remove(&self, thread: &ThreadId) {
         let _ = self.conn().execute("DELETE FROM thread_sandboxes WHERE thread_id = ?1", [thread.as_str()]);
+    }
+
+    /// Notes that the thread's closed sandbox was let go: no binding is left
+    /// to say it was closed, and the one made in its place, after a restart
+    /// too, is never more open.
+    pub fn owe_closed(&self, thread: &ThreadId) {
+        if let Err(why) = self.conn().execute("INSERT OR IGNORE INTO sandbox_owed_closed (thread_id) VALUES (?1)", [thread.as_str()]) {
+            eprintln!("pill-hub: that thread {thread}'s next sandbox is closed could not be noted: {why}");
+        }
+    }
+
+    /// Whether the thread's next sandbox is closed ([`Store::owe_closed`]).
+    /// Unread: it is, never more open for a file that cannot be read.
+    pub fn owes_closed(&self, thread: &ThreadId) -> bool {
+        self.conn().query_row("SELECT 1 FROM sandbox_owed_closed WHERE thread_id = ?1", [thread.as_str()], |_| Ok(())).optional().map_or(true, |owed| owed.is_some())
+    }
+
+    /// Made closed, or its thread archived or removed: nothing more is owed.
+    pub fn forget_owed_closed(&self, thread: &ThreadId) {
+        let _ = self.conn().execute("DELETE FROM sandbox_owed_closed WHERE thread_id = ?1", [thread.as_str()]);
     }
 
     /// Forgets the thread's binding only while it is still `link`'s, in one
@@ -723,6 +746,10 @@ pub struct SandboxLinks {
     /// [`SandboxLinks::transfers`] is. A job in the sandbox itself is read
     /// from the record ([`SandboxLinks::link_has_active_local_job`]).
     active_jobs: Mutex<HashMap<ThreadId, usize>>,
+    /// Which of the next reads for a pull ([`SandboxLinks::pull_read`])
+    /// fails, counted from 1 (0: none): tests alone.
+    #[cfg(test)]
+    unread: std::sync::atomic::AtomicUsize,
     /// Where each thread's sandbox's checkpoints stand
     /// ([`SandboxLinks::schedule_checkpoint_refresh`]): those of threads
     /// with no binding are let go at each sweep.
@@ -813,6 +840,14 @@ pub struct TransferGuard {
     thread: ThreadId,
 }
 
+impl TransferGuard {
+    /// The thread whose own sandbox it pins: for a helper's transfer, the
+    /// parent's it runs in.
+    pub fn owner(&self) -> &ThreadId {
+        &self.thread
+    }
+}
+
 impl Drop for TransferGuard {
     fn drop(&mut self) {
         if let Some(links) = self.links.upgrade() {
@@ -863,14 +898,29 @@ pub const TRANSFER_SANDBOX_GONE: &str = "the thread's sandbox is gone";
 pub const TRANSFER_SANDBOX_GONE_AT_PROVIDER: &str = "the thread's sandbox is gone at its provider";
 /// Why: its provider was removed, or is being.
 pub const TRANSFER_PROVIDER_REMOVED: &str = "the thread's sandbox provider was removed";
+/// How why what a job brought back may go to no sandbox begins, what
+/// refuses it said after ([`SandboxLinks::ensure_connected_or_replaced_for_pull`]).
+pub const TRANSFER_NOT_REPLACED: &str = "the thread's files may go to no cloud sandbox now: ";
+/// Why: the record could not be read, so nothing is known of the thread or
+/// its provider: neither is taken for gone, and it is tried again.
+pub const TRANSFER_RECORD_UNREAD: &str = "the hub's record is unavailable for now";
+/// What refuses a helper its parent's sandbox
+/// ([`SandboxLinks::parent_helped`], [`SandboxLinks::pull_opts`]).
+const HELPS_OVER: &str = "the turn it was started to help is over";
+const HELPS_ACROSS_A_WALL: &str = "it and the thread whose sandbox it ran in are not on one side of a sealed compartment's wall";
+const HELPS_A_CONTACT: &str = "it, or the thread it helps, is a contact's conversation";
 /// Why: it could not be reached now (it may be later).
 pub const TRANSFER_UNREACHED: &str = "the thread's sandbox could not be reached";
 
 /// Whether a transfer's wake failed for good
 /// ([`SandboxLinks::ensure_connected_for_thread`]): its member stopped it,
-/// or it or its provider is gone. Any other failure (no room to wake it
+/// or it or its provider is gone (and, where one may take its place, none
+/// may: [`TRANSFER_NOT_REPLACED`]). Any other failure (no room to wake it
 /// now, its provider busy, a dial that failed) may pass, so is tried again.
 pub fn transfer_wake_is_final(why: &str) -> bool {
+    if why.starts_with(TRANSFER_NOT_REPLACED) {
+        return true;
+    }
     [TRANSFER_MEMBER_STOPPED, TRANSFER_SANDBOX_GONE, TRANSFER_SANDBOX_GONE_AT_PROVIDER, TRANSFER_PROVIDER_REMOVED].contains(&why)
 }
 
@@ -1276,6 +1326,9 @@ impl SandboxLinks {
             // was never named to it. Its binding and secret go.
             if b.sandbox_id.is_empty() {
                 eprintln!("pill-hub: thread {}'s sandbox was being made at {} when the hub stopped; it is made again when needed", b.thread, b.provider);
+                if was_closed(&b) {
+                    store.owe_closed(&b.thread);
+                }
                 store.remove(&b.thread);
                 let _ = keys.drop_secret(&b.secret_key);
                 continue;
@@ -1343,6 +1396,8 @@ impl SandboxLinks {
             upgrade_held,
             transfers: Mutex::default(),
             active_jobs: Mutex::default(),
+            #[cfg(test)]
+            unread: Default::default(),
             checkpointing: Mutex::default(),
             refreshing: tokio::sync::Semaphore::new(CHECKPOINT_REFRESHES_MOST),
         }))
@@ -2748,7 +2803,7 @@ impl SandboxLinks {
         if self.leaving.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&b.provider) {
             return Err(TRANSFER_PROVIDER_REMOVED.into());
         }
-        let Some(provider) = self.provider_of(&b.provider).await else { return Err(TRANSFER_PROVIDER_REMOVED.into()) };
+        let Some(provider) = self.try_provider_of(&b.provider).await? else { return Err(TRANSFER_PROVIDER_REMOVED.into()) };
         match self.reach(&b, &provider, false).await {
             Ok(Reached::Link(link)) => {
                 self.store.touch(&owner, self.clock.now());
@@ -2758,6 +2813,260 @@ impl SandboxLinks {
             Ok(Reached::Gone) => Err(TRANSFER_SANDBOX_GONE_AT_PROVIDER.into()),
             Ok(Reached::Wedged) => Err(TRANSFER_UNREACHED.into()),
             Err(why) => Err(why),
+        }
+    }
+
+    /// [`SandboxLinks::ensure_connected_for_thread`] for what a job brought
+    /// back, kept whole on the hub: where the sandbox `thread` ran in is
+    /// gone, the one that took its place is connected instead, or one is
+    /// made as the thread's next turn would make it. For files going *to*
+    /// the thread alone: a folder read *from* it must be the very sandbox's
+    /// it was asked of, never a fresh one's, so an upload never comes here.
+    ///
+    /// All under one hold of the lock of the thread whose sandbox it is, so
+    /// no wake races it:
+    ///
+    /// - one its member stopped is left stopped, never woken nor replaced;
+    /// - one still there is connected or woken, never let go as wedged;
+    /// - one more open than its thread may run in now is never given the
+    ///   files: it is made again, as the thread's next turn would;
+    /// - one gone is replaced only where the runner would place the
+    ///   thread's turn in a cloud sandbox now
+    ///   ([`SandboxLinks::replacement_for`]), never more open than it was;
+    /// - a helper's go to its parent's only while it may see that parent and
+    ///   run there itself ([`SandboxLinks::pull_opts`]).
+    ///
+    /// [`transfer_wake_is_final`] says which failures are for good.
+    pub async fn ensure_connected_or_replaced_for_pull(self: &Arc<Self>, thread: &ThreadId) -> Result<(NodeId, TransferGuard), String> {
+        let owner = self.sandbox_owner(thread).await?;
+        let _held = self.hold(&owner).await;
+        // Looked at again, held: whose it is may have changed meanwhile.
+        if self.sandbox_owner(thread).await? != owner {
+            return Err(TRANSFER_UNREACHED.into());
+        }
+        if self.is_member_stopped(&owner) {
+            return Err(TRANSFER_MEMBER_STOPPED.into());
+        }
+        let opts = self.pull_opts(thread, &owner).await?;
+        let bound = self.binding(&owner);
+        // What is said when none may take its place, and the provider it
+        // was at, tried first.
+        let mut gone = TRANSFER_SANDBOX_GONE;
+        let mut first: Option<SandboxProviderId> = None;
+        // A binding whose sandbox is not to be reached, let go before
+        // another is made; and what keeps it from being let go here yet.
+        let mut stale: Option<(Binding, Option<SandboxProvider>)> = None;
+        let (mut leaving, mut open) = (false, false);
+        // Read before it is reached: one found gone loses its binding there.
+        let closed = opts.contact || bound.as_ref().is_some_and(was_closed);
+        if let Some(b) = bound {
+            // No sandbox behind it, or one let go already.
+            let over = matches!(b.state, BindingState::Destroying | BindingState::Expired) || b.sandbox_id.is_empty();
+            // Its provider is being removed: its teardown, waiting for this
+            // lock, ends its turn and lets it go.
+            leaving = !over && self.leaving.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&b.provider);
+            let up = !over && !leaving && self.live(&owner).is_some_and(|link| link == b.link) && self.outbox.connected(&b.link);
+            if up && !opts.contact {
+                self.store.touch(&owner, self.clock.now());
+                return Ok((b.link, self.begin_transfer(&owner)));
+            }
+            // Unread is never gone: what it is stays as it is.
+            let provider = self.try_provider_of(&b.provider).await?;
+            // More open than anyone not the owner may run in
+            // ([`SandboxLinks::live_fits`]).
+            open = !over && !leaving && opts.contact && provider.as_ref().is_some_and(|p| !(runs_as(p, &opts) && closed_enough(&b, p)));
+            match provider {
+                Some(_) if up && !open => {
+                    self.store.touch(&owner, self.clock.now());
+                    return Ok((b.link, self.begin_transfer(&owner)));
+                }
+                Some(provider) if !over && !leaving && !open => match self.reach(&b, &provider, false).await? {
+                    Reached::Link(link) => {
+                        self.store.touch(&owner, self.clock.now());
+                        eprintln!("pill-hub: thread {owner}'s sandbox {} at {} was reached to bring a job's files back{}", b.sandbox_id, provider.name, if &owner == thread { String::new() } else { format!(" for its helper {thread}") });
+                        return Ok((link, self.begin_transfer(&owner)));
+                    }
+                    Reached::Wedged => return Err(TRANSFER_UNREACHED.into()),
+                    Reached::Gone => {
+                        gone = TRANSFER_SANDBOX_GONE_AT_PROVIDER;
+                        first = Some(provider.id);
+                    }
+                },
+                provider => {
+                    if leaving || (!over && provider.is_none()) {
+                        gone = TRANSFER_PROVIDER_REMOVED;
+                    }
+                    stale = Some((b, provider));
+                }
+            }
+        }
+        let candidates = self.replacement_for(&owner).await.map_err(|why| if why == TRANSFER_SANDBOX_GONE { gone.to_owned() } else { why })?;
+        let mut order = match self.usable_of(&candidates, &opts) {
+            Ok(usable) => usable,
+            // One could run it, were it not being removed.
+            Err(_) if candidates.iter().any(|p| runs_as(p, &opts)) => return Err(TRANSFER_PROVIDER_REMOVED.into()),
+            Err(why) => return Err(format!("{TRANSFER_NOT_REPLACED}{why}")),
+        };
+        // Where it was first, then in their order.
+        order.sort_by_key(|p| first.as_ref() != Some(&p.id));
+        if let Some((b, provider)) = stale {
+            // Not let go here, under a turn that may still run over it: its
+            // teardown does, and the next try makes another.
+            if leaving {
+                return Err(TRANSFER_UNREACHED.into());
+            }
+            if open {
+                // Nor under a turn or a job begun in it before its thread
+                // was held to a closed one: tried again once that is over.
+                if self.link_has_active_turn(&b).await || self.link_has_active_local_job(&b).await {
+                    return Err(TRANSFER_UNREACHED.into());
+                }
+                if b.state == BindingState::Running && self.outbox.connected(&b.link) {
+                    self.checkpoint_before_sleep(&b, "auto-checkpoint before sandbox replacement", CHECKPOINT_TOTAL_BUDGET).await;
+                }
+            }
+            self.expire(&b, provider.as_ref()).await;
+        }
+        eprintln!("pill-hub: one is made in place of thread {owner}'s sandbox to bring a job's files back{}", if &owner == thread { String::new() } else { format!(" for its helper {thread}") });
+        let link = self.remake(&owner, &order, &opts, closed, false).await?;
+        self.forget_redials(&owner);
+        self.store.touch(&owner, self.clock.now());
+        Ok((link, self.begin_transfer(&owner)))
+    }
+
+    /// A read of the record a pull is brought back by: one that fails says
+    /// so for now ([`TRANSFER_RECORD_UNREAD`]), never that what it asked for
+    /// is not there.
+    async fn pull_read<T: Send + 'static>(&self, read: impl FnOnce(&pill_record::SqliteStore) -> Result<T, pill_record::StoreError> + Send + 'static) -> Result<T, String> {
+        #[cfg(test)]
+        if self.unread.try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1)) == Ok(1) {
+            return Err(TRANSFER_RECORD_UNREAD.into());
+        }
+        self.record.read(read).await.map_err(|why| {
+            eprintln!("pill-hub: the record could not be read to bring a job's files back: {why}");
+            TRANSFER_RECORD_UNREAD.to_owned()
+        })
+    }
+
+    /// Whose sandbox `thread` runs in, its binding there or already let go:
+    /// its own, else the parent's it helps ([`SandboxLinks::parent_helped`]).
+    /// Err: a helper that may be given its parent's no more, for good, or
+    /// the record not read, for now.
+    async fn sandbox_owner(&self, thread: &ThreadId) -> Result<ThreadId, String> {
+        let mut at = thread.clone();
+        for _ in 0..pill_proto::rows::HELPER_WALK_LIMIT {
+            if let Some(b) = self.binding_for(&at) {
+                return Ok(b.thread);
+            }
+            match self.parent_helped(&at).await? {
+                Some(parent) => at = parent,
+                None => return Ok(at),
+            }
+        }
+        Err(format!("{TRANSFER_NOT_REPLACED}{HELPS_OVER}"))
+    }
+
+    /// The parent in whose sandbox `thread`, bound to none, runs: a helper
+    /// its parent's harness started in a turn of the parent's
+    /// (`Thread::helper_of_turn`), and only while that very turn runs, as
+    /// the record trusts it with that sandbox's workspace
+    /// (`job::turn_sandbox`). None: any other thread, one started to help
+    /// with `thread.create` among them, has a sandbox of its own, and one a
+    /// machine runs has none. Err: it may see that parent no more (moved
+    /// behind a sealed wall since: `thread.move` keeps both its parent and
+    /// that turn), either is a contact's conversation, or that turn is over.
+    async fn parent_helped(&self, thread: &ThreadId) -> Result<Option<ThreadId>, String> {
+        if self.transcripts.view(thread).is_some_and(|view| view.node.is_some()) {
+            return Ok(None);
+        }
+        let id = thread.clone();
+        let found = self
+            .pull_read(move |store| {
+                let Some(row) = store.find::<pill_proto::Thread>(id.as_str())? else { return Ok(Ok(None)) };
+                let Some(of_turn) = &row.helper_of_turn else { return Ok(Ok(None)) };
+                let up = match pill_proto::rows::helper_parent(row.parent.as_ref()) {
+                    Some(parent) => store.find::<pill_proto::Thread>(parent.as_str())?,
+                    None => None,
+                };
+                let Some(up) = up.filter(|up| up.state == pill_proto::ThreadState::Running && up.turn.as_ref() == Some(of_turn)) else { return Ok(Err(HELPS_OVER)) };
+                if row.contact_conversation() || up.contact_conversation() {
+                    return Ok(Err(HELPS_A_CONTACT));
+                }
+                if !pill_proto::sees_thread(&crate::reach::reaching(store, &row)?, &crate::reach::reaching(store, &up)?) {
+                    return Ok(Err(HELPS_ACROSS_A_WALL));
+                }
+                Ok(Ok(Some(up.id)))
+            })
+            .await?;
+        found.map_err(|why| format!("{TRANSFER_NOT_REPLACED}{why}"))
+    }
+
+    /// What `owner`'s sandbox is asked to be, for what a job of `thread`'s
+    /// brought back to go there. Another thread's (its helper's) only while
+    /// it sees that one and may itself run in a cloud sandbox now
+    /// (`hub::placement_gate`), whether its binding over that link is left
+    /// or not: it may have been moved behind a wall since.
+    async fn pull_opts(&self, thread: &ThreadId, owner: &ThreadId) -> Result<EnsureOpts, String> {
+        let (thread, owner, now) = (thread.clone(), owner.clone(), self.clock.now());
+        self.pull_read(move |store| {
+            let Some(row) = store.find::<pill_proto::Thread>(owner.as_str())? else { return Ok(Err(TRANSFER_SANDBOX_GONE.to_owned())) };
+            if thread != owner {
+                let Some(helper) = store.find::<pill_proto::Thread>(thread.as_str())? else { return Ok(Err(TRANSFER_SANDBOX_GONE.to_owned())) };
+                if !pill_proto::sees_thread(&crate::reach::reaching(store, &helper)?, &crate::reach::reaching(store, &row)?) {
+                    return Ok(Err(format!("{TRANSFER_NOT_REPLACED}{HELPS_ACROSS_A_WALL}")));
+                }
+                if let Some(why) = store.placement_gate(&helper, now)?.refused(true) {
+                    return Ok(Err(format!("{TRANSFER_NOT_REPLACED}{why}")));
+                }
+            }
+            Ok(Ok(opts_of(&row)))
+        })
+        .await?
+    }
+
+    /// Where a sandbox may be made in place of the one `owner` lost: the
+    /// providers, in order, the runner would make it at for a turn sent now
+    /// (`Runner::dispatch`), by the same target, reach and gate. Err: none,
+    /// for good
+    /// ([`TRANSFER_SANDBOX_GONE`]: the thread is archived, removed or runs
+    /// in no cloud sandbox now; [`TRANSFER_NOT_REPLACED`]: what refuses it),
+    /// or none for now ([`transfer_wake_passes`]).
+    async fn replacement_for(&self, owner: &ThreadId) -> Result<Vec<SandboxProvider>, String> {
+        use crate::targets::Placement;
+        let (id, now) = (owner.clone(), self.clock.now());
+        let read = self
+            .pull_read(move |store| {
+                let Some(row) = store.find::<pill_proto::Thread>(id.as_str())?.filter(|row| row.state != pill_proto::ThreadState::Archived) else { return Ok(None) };
+                Ok(Some((crate::targets::placing(store, &row)?, store.placement_gate(&row, now)?)))
+            })
+            .await?;
+        let Some((Some(placing), gate)) = read else { return Err(TRANSFER_SANDBOX_GONE.into()) };
+        let mut withheld = crate::runner::withheld_nodes(&placing.places);
+        withheld.extend(placing.nodes.iter().filter(|n| !n.state.takes_work()).map(|n| n.id.clone()));
+        let online = |n: &NodeId| self.outbox.connected(n);
+        // Which machine is the least busy, and whether its VMs can be kept
+        // off the network, is never asked: nothing is placed on one here.
+        let seen = crate::targets::Seen { online: &online, withheld: &withheld, load: &|_: &NodeId| 0, network: &|_: &NodeId| true };
+        let lives_on = self.transcripts.view(owner).and_then(|view| view.node);
+        match crate::targets::place_classified(&placing, lives_on.as_ref(), &seen) {
+            Ok(Placement::Sandbox { candidates }) => match gate.refused(true) {
+                Some(why) => Err(format!("{TRANSFER_NOT_REPLACED}{why}")),
+                None => Ok(candidates),
+            },
+            Ok(Placement::Node(..)) => Err(TRANSFER_SANDBOX_GONE.into()),
+            Err(unplaced) if unplaced.lasting => Err(format!("{TRANSFER_NOT_REPLACED}{}", unplaced.reason)),
+            Err(unplaced) => Err(format!("where the thread runs is unavailable for now: {}", unplaced.reason)),
+        }
+    }
+
+    /// `b`'s binding is about to be let go: closed, the sandbox made next for
+    /// its thread is too ([`Store::owe_closed`]), unless the thread is
+    /// archived or removed (`fate`), which owes none.
+    fn owe_closed(&self, b: &Binding, fate: ThreadFate) {
+        match fate {
+            ThreadFate::Archived | ThreadFate::Removed => self.store.forget_owed_closed(&b.thread),
+            ThreadFate::Live | ThreadFate::Unknown if was_closed(b) => self.store.owe_closed(&b.thread),
+            ThreadFate::Live | ThreadFate::Unknown => {}
         }
     }
 
@@ -2899,17 +3208,15 @@ impl SandboxLinks {
         Ok(())
     }
 
-    /// [`SandboxLinks::ensure_ready`], the thread's lock held. `from_drop`:
-    /// for a dropped link's redial ([`SandboxLinks::redial`]), which makes
-    /// a sandbox found gone again only for a turn of the thread's own
-    /// ([`SandboxLinks::remake`]).
-    async fn ensure_ready_held(self: &Arc<Self>, thread: &ThreadId, candidates: &[SandboxProvider], opts: EnsureOpts, from_drop: bool) -> Result<NodeId, String> {
-        // Anyone not the owner: isolated and closed, or nowhere.
+    /// The `candidates`, in order, a sandbox asked to be `opts` may be made
+    /// at now: never one being removed, and for anyone not the owner only
+    /// one that keeps it isolated and closed. Err: none, and why.
+    fn usable_of<'a>(&self, candidates: &'a [SandboxProvider], opts: &EnsureOpts) -> Result<Vec<&'a SandboxProvider>, String> {
         let leaving = self.leaving.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         let usable: Vec<&SandboxProvider> = candidates
             .iter()
             .filter(|p| !leaving.contains(&p.id))
-            .filter(|p| if opts.contact { p.supports_isolated_threads() } else { p.supports_threads() })
+            .filter(|p| runs_as(p, opts))
             .collect();
         if usable.is_empty() {
             return Err(match candidates {
@@ -2919,6 +3226,15 @@ impl SandboxLinks {
                 _ => "none of its sandbox providers runs threads".into(),
             });
         }
+        Ok(usable)
+    }
+
+    /// [`SandboxLinks::ensure_ready`], the thread's lock held. `from_drop`:
+    /// for a dropped link's redial ([`SandboxLinks::redial`]), which makes
+    /// a sandbox found gone again only for a turn of the thread's own
+    /// ([`SandboxLinks::remake`]).
+    async fn ensure_ready_held(self: &Arc<Self>, thread: &ThreadId, candidates: &[SandboxProvider], opts: EnsureOpts, from_drop: bool) -> Result<NodeId, String> {
+        let usable = self.usable_of(candidates, &opts)?;
         let ids: Vec<SandboxProvider> = usable.iter().map(|p| (*p).clone()).collect();
         if let Some(link) = self.live_at(thread, &ids).filter(|_| self.live_fits(thread, &ids, &opts)) {
             // Older than the hub's, kept for a turn that has ended: upgraded
@@ -2952,7 +3268,7 @@ impl SandboxLinks {
         // open than the one it replaces.
         let mut closed = opts.contact;
         if let Some(b) = self.store.get(thread)? {
-            closed |= b.closed || b.inbound != DEFAULT_INBOUND;
+            closed |= was_closed(&b);
             match usable.iter().find(|p| p.id == b.provider) {
                 // Never named by its provider (a `create` cut short): made
                 // again.
@@ -2998,12 +3314,22 @@ impl SandboxLinks {
     /// ended as it was let go ([`SandboxLinks::forget_helpers`]), and an
     /// idle thread is made no sandbox to sit unused; its own next turn
     /// makes one (HC-R2 FU-2 R2).
+    ///
+    /// `closed`, once asked, is kept until one is made: a try that fails
+    /// leaves no binding to say so ([`Store::owe_closed`]).
     async fn remake(self: &Arc<Self>, thread: &ThreadId, providers: &[&SandboxProvider], opts: &EnsureOpts, closed: bool, from_drop: bool) -> Result<NodeId, String> {
+        let closed = closed || self.store.owes_closed(thread);
+        if closed {
+            self.store.owe_closed(thread);
+        }
         if from_drop && !self.own_turn_active(thread).await {
             eprintln!("pill-hub: thread {thread}'s sandbox was let go as its dropped link was dialled again for a helper's turn; none is made again until a turn of its own");
             return Err("the thread's sandbox was let go, and no turn of its own runs".into());
         }
-        self.provision_in_order(thread, providers, opts, closed).await
+        let made = self.provision_in_order(thread, providers, opts, closed).await?;
+        // Its binding says so from here.
+        self.store.forget_owed_closed(thread);
+        Ok(made)
     }
 
     /// Reaches a thread's sandbox at its own provider: connected again,
@@ -3951,13 +4277,19 @@ impl SandboxLinks {
     /// with sandboxes of its still to destroy.
     async fn provider_of(&self, id: &SandboxProviderId) -> Option<SandboxProvider> {
         let key = id.clone();
-        let found = self
-            .record
-            .read(move |store| store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY))
-            .await
-            .ok()
-            .flatten()
-            .and_then(|ws| ws.sandbox_providers.into_iter().find(|p| p.id == key));
+        let found = self.record.read(move |store| store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)).await.ok().flatten();
+        self.provider_in(found, &key)
+    }
+
+    /// [`SandboxLinks::provider_of`] for a transfer: None only for one the
+    /// record was read not to have, Err when it could not be read.
+    async fn try_provider_of(&self, id: &SandboxProviderId) -> Result<Option<SandboxProvider>, String> {
+        let found = self.pull_read(move |store| store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)).await?;
+        Ok(self.provider_in(found, id))
+    }
+
+    fn provider_in(&self, workspace: Option<pill_proto::Workspace>, id: &SandboxProviderId) -> Option<SandboxProvider> {
+        let found = workspace.and_then(|ws| ws.sandbox_providers.into_iter().find(|p| &p.id == id));
         found.or_else(|| self.gone_providers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(id).cloned())
     }
 
@@ -4001,6 +4333,11 @@ impl SandboxLinks {
     /// more open than now asked.
     async fn expire(&self, b: &Binding, provider: Option<&SandboxProvider>) {
         let why = "the thread's sandbox is let go";
+        // Noted before its binding goes: a hub that stops in between still
+        // knows.
+        if was_closed(b) {
+            self.owe_closed(b, self.thread_fate(&b.thread).await);
+        }
         self.close(&b.thread, why);
         self.store.set_state(&b.thread, BindingState::Expired);
         if let Some(provider) = provider.filter(|p| p.id == b.provider) {
@@ -4030,6 +4367,9 @@ impl SandboxLinks {
         let why = "the thread's sandbox is gone at its provider";
         if let Some(turn) = self.own_turn_over(b).await {
             let _ = self.runner.send(Msg::SandboxGone { thread: b.thread.clone(), turn, link: b.link.clone(), why: why.to_owned() });
+        }
+        if was_closed(b) && self.binding(&b.thread).is_some_and(|now| now.link == b.link) {
+            self.owe_closed(b, self.thread_fate(&b.thread).await);
         }
         if self.store.remove_if_link(&b.thread, &b.link) {
             // No await from here to the last of the thread's own: each is
@@ -4144,6 +4484,9 @@ impl SandboxLinks {
             if link.is_none() {
                 let fate = self.thread_fate(thread).await;
                 self.let_go_checkpoints(thread, fate);
+                if matches!(fate, ThreadFate::Archived | ThreadFate::Removed) {
+                    self.store.forget_owed_closed(thread);
+                }
             }
             return false;
         };
@@ -4168,7 +4511,9 @@ impl SandboxLinks {
         // the thread stays (its provider removed, its sandbox killed), or
         // while the record cannot say: its commits kept first, as far as
         // they can be, for the sandbox made it next; nothing pruned.
-        match self.thread_fate(thread).await {
+        let fate = self.thread_fate(thread).await;
+        self.owe_closed(&b, fate);
+        match fate {
             ThreadFate::Live | ThreadFate::Unknown => self.checkpoint_before_sleep(&b, "auto-checkpoint before sandbox retirement", CHECKPOINT_TOTAL_BUDGET).await,
             fate => {
                 // A refresh under way is stopped first: nothing is noted
@@ -5494,6 +5839,22 @@ fn made_as(provider: &SandboxProvider, closed: bool) -> (bool, String) {
     (provider.supports_isolated_threads(), inbound)
 }
 
+/// Whether a binding's sandbox was made more closed than the default: one
+/// made in its place is never more open.
+fn was_closed(b: &Binding) -> bool {
+    b.closed || b.inbound != DEFAULT_INBOUND
+}
+
+/// Whether `provider` runs threads as `opts` asks: anyone's but the owner's
+/// only isolated from its account.
+fn runs_as(provider: &SandboxProvider, opts: &EnsureOpts) -> bool {
+    if opts.contact {
+        provider.supports_isolated_threads()
+    } else {
+        provider.supports_threads()
+    }
+}
+
 /// Whether a binding's sandbox is as closed as `provider` makes one for
 /// anyone not the owner ([`made_as`]).
 fn closed_enough(b: &Binding, provider: &SandboxProvider) -> bool {
@@ -6614,17 +6975,22 @@ pub(crate) mod tests {
 
         /// The stand-in provider: each sandbox a folder under `boxes/`, its
         /// state in `state`. It notes `created`, `resumes` and `stops` beside
-        /// itself; `expire` beside it: its snapshots are gone.
+        /// itself; `expire` beside it: its snapshots are gone; `paused`: it
+        /// makes none; `workspace`: the folder a fresh one works in.
         const PLUGIN: &str = r#"#!/bin/sh
 here=$(dirname "$0"); root="$here/boxes"; mkdir -p "$root"
 c="$1"; shift
 gone() { echo '{"error":{"code":"not_found","message":"no such sandbox"}}'; exit 1; }
 case "$c" in
 describe) echo '{"api":1,"name":"Mock Cloud","create":["project","ttl","from","inbound","isolated"],"fields":{"live_sandboxes":true,"stop_action":true},"capabilities":{"endpoint":true,"resume":true}}' ;;
-create) n="sb-$$"; mkdir "$root/$n"; echo running > "$root/$n/state"; echo "$n" >> "$here/created"; echo "{\"id\":\"$n\",\"state\":\"starting\"}" ;;
+create)
+  if [ -f "$here/paused" ]; then echo '{"error":{"code":"unavailable","message":"the provider is paused by operator"}}'; exit 1; fi
+  n="sb-$$"; mkdir "$root/$n"; echo running > "$root/$n/state"; echo "$n" >> "$here/created"; echo "{\"id\":\"$n\",\"state\":\"starting\"}" ;;
 status) shift; [ -d "$root/$1" ] || gone; echo "{\"id\":\"$1\",\"state\":\"$(cat "$root/$1/state")\"}" ;;
 endpoint) shift; id="$1"; [ -d "$root/$id" ] || gone; echo "{\"url\":\"http://127.0.0.1:$(cat "$here/port")/?_token=tok-$id\",\"port\":41932,\"public\":false}" ;;
-exec) shift; id="$1"; [ -d "$root/$id" ] || exit 1; cat > /dev/null ;;
+exec) shift; id="$1"; [ -d "$root/$id" ] || exit 1; cat > /dev/null
+  for last; do :; done
+  if [ "$last" = /workspace ] && [ -f "$here/workspace" ]; then cat "$here/workspace"; fi ;;
 resume) shift; id="$1"; echo "$id" >> "$here/resumes"
   if [ -f "$here/expire" ]; then echo '{"error":{"code":"snapshot_expired","message":"the snapshot is gone"}}'; exit 1; fi
   [ -d "$root/$id" ] || gone; echo running > "$root/$id/state"; echo "{\"id\":\"$id\",\"state\":\"running\"}" ;;
@@ -6897,6 +7263,103 @@ esac
                 let link = self.links().ensure_ready(&thread, std::slice::from_ref(&self.provider), EnsureOpts::default()).await.unwrap();
                 assert!(self.links().live(&thread).is_some());
                 (thread, link)
+            }
+
+            /// `thread` set to run in the stand-in provider's sandboxes, as
+            /// the runner places it.
+            pub(crate) async fn place(&mut self, thread: &ThreadId) {
+                let provider = self.provider.clone();
+                self.place_at(thread, std::slice::from_ref(&provider)).await;
+            }
+
+            /// [`World::place`], at these providers in order.
+            pub(crate) async fn place_at(&mut self, thread: &ThreadId, providers: &[SandboxProvider]) {
+                let ids: Vec<String> = providers.iter().map(|p| p.id.to_string()).collect();
+                self.said("thread.set_target", json!({ "thread": thread, "target": format!("sandbox:{}", ids.join(",")) })).await;
+            }
+
+            /// Another provider of the stand-in's plugin, which keeps its
+            /// sandboxes isolated from its account or does not.
+            pub(crate) async fn another_provider(&mut self, name: &str, isolated: bool) -> SandboxProvider {
+                // Its own path to the one script: a plugin is added once.
+                let program = self.here.join(format!("pill-sandbox-{}", name.to_lowercase().replace(' ', "-")));
+                std::os::unix::fs::symlink(self.here.join("pill-sandbox-mock"), &program).unwrap();
+                self.said("sandbox_provider.add", json!({ "kind": "custom", "plugin": program, "name": name, "fields": { "live_sandboxes": true, "stop_action": true }, "capabilities": { "endpoint": true, "resume": true, "isolated": isolated } })).await;
+                self.hub.record.read(|s| s.find::<Workspace>(WORKSPACE_KEY)).await.unwrap().unwrap().sandbox_providers.into_iter().find(|p| p.name == name).expect("the provider")
+            }
+
+            /// `provider` begins to be removed: its sandboxes not torn down
+            /// yet.
+            pub(crate) fn leaves(&self, provider: &SandboxProvider) {
+                self.links().leaving.lock().unwrap().insert(provider.id.clone());
+            }
+
+            /// The `n`th read of the links' next pull fails.
+            pub(crate) fn unread_at(&self, n: usize) {
+                self.links().unread.store(n, Ordering::Release);
+            }
+
+            /// [`World::made`], for a thread placed in a sandbox.
+            pub(crate) async fn placed(&mut self, title: &str) -> (ThreadId, NodeId) {
+                let (thread, link) = self.made(title).await;
+                self.place(&thread).await;
+                (thread, link)
+            }
+
+            /// A command of the member's, taken.
+            pub(crate) async fn said(&mut self, name: &str, args: serde_json::Value) -> pill_proto::Output {
+                self.n += 1;
+                applied(&self.hub, &self.owner, &format!("transfers-{}", self.n), json!({ "name": name, "args": args })).await
+            }
+
+            /// A field of `thread`'s row, straight in the record.
+            pub(crate) fn row_set(&self, thread: &ThreadId, field: &str, value: serde_json::Value) {
+                let db = rusqlite::Connection::open(self.hub.config.record_path()).unwrap();
+                db.busy_timeout(Duration::from_secs(10)).unwrap();
+                assert_eq!(db.execute("UPDATE r_thread SET body = json_set(body, ?1, json(?2)) WHERE id = ?3", rusqlite::params![format!("$.{field}"), value.to_string(), thread.as_str()]).unwrap(), 1);
+            }
+
+            /// `thread`'s row given `parent`.
+            pub(crate) fn under(&self, thread: &ThreadId, parent: &ThreadId, parent_as: &str) {
+                self.row_set(thread, "parent", json!({ "thread": parent, "as": parent_as }));
+            }
+
+            /// `helper` started by `parent`'s harness, in the turn `parent`
+            /// runs now.
+            pub(crate) fn helps_now(&self, helper: &ThreadId, parent: &ThreadId) {
+                let turn: pill_proto::TurnId = IdGen::new().id(9);
+                self.under(helper, parent, "helper");
+                self.row_set(helper, "helper_of_turn", json!(turn));
+                self.row_set(parent, "turn", json!(turn));
+                self.row_set(parent, "state", json!("running"));
+            }
+
+            /// `thread` moved by the member into a project behind a sealed
+            /// compartment's wall.
+            pub(crate) async fn walled(&mut self, thread: &ThreadId) {
+                let made = |out: pill_proto::Output| match out {
+                    pill_proto::Output::Created { row } => row.id.to_string(),
+                    other => panic!("{other:?}"),
+                };
+                let project = made(self.said("project.create", json!({ "name": "Client A" })).await);
+                let wall = made(self.said("compartment.create", json!({ "name": "Clients", "sealed": true })).await);
+                self.said("project.set_compartment", json!({ "project": project, "compartment": wall })).await;
+                self.said("thread.move", json!({ "thread": thread, "project": project })).await;
+            }
+
+            /// `thread` made a contact's conversation, kept to `provider`.
+            fn contacts(&self, thread: &ThreadId, provider: &SandboxProvider) {
+                self.row_set(thread, "assistant", json!({ "session_context": "message_assistant", "contact_id": "ctc_01JD0000000000000000000001", "contact_name": "Sam", "contact_tier": "trusted", "line": "imessage" }));
+                self.row_set(thread, "runs_at", json!(format!("sandbox:{}", provider.id)));
+            }
+
+            /// Its sandboxes' snapshots gone: one asleep is gone.
+            pub(crate) fn gone_at_provider(&self) {
+                std::fs::write(self.here.join("expire"), "").unwrap();
+            }
+
+            pub(crate) fn made_so_far(&self) -> usize {
+                lines(&self.here.join("created")).len()
             }
 
             /// Past the time an idle sandbox may run, and the reaper's look.
@@ -7376,6 +7839,322 @@ esac
             // Anything that may pass is tried again.
             assert!(!transfer_wake_is_final(TRANSFER_UNREACHED));
             assert!(!transfer_wake_is_final("Mock Cloud has no room to wake this thread's sandbox now"));
+        }
+
+        /// What a job brought back goes to the one sandbox its thread has:
+        /// up, asleep, gone at its provider (made again) or let go and made
+        /// again since (that one, never a second). An upload of the same
+        /// thread's never does: it is asked of the very sandbox.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_pull_reaches_the_sandbox_its_thread_has_or_one_made_in_its_place() {
+            let mut w = World::start("pull-replaced").await;
+            let (thread, link) = w.placed("Build").await;
+            let (up, pin) = w.links().ensure_connected_or_replaced_for_pull(&thread).await.unwrap();
+            assert_eq!((&up, pin.owner()), (&link, &thread));
+            assert!(w.links().has_active_transfer(&thread));
+            drop(pin);
+            assert_eq!(w.reaped().await, 1);
+            let (woken, pin) = w.links().ensure_connected_or_replaced_for_pull(&thread).await.unwrap();
+            assert_eq!((&woken, w.made_so_far()), (&link, 1), "woken, never made again");
+            drop(pin);
+
+            assert_eq!(w.reaped().await, 1);
+            w.gone_at_provider();
+            let (next, pin) = w.links().ensure_connected_or_replaced_for_pull(&thread).await.unwrap();
+            assert_ne!(next, link);
+            assert_eq!(w.made_so_far(), 2, "one made in its place");
+            assert_eq!(w.links().live(&thread), Some(next.clone()));
+            assert_eq!(w.reaped().await, 0, "pinned awake");
+            drop(pin);
+            let (again, pin) = w.links().ensure_connected_or_replaced_for_pull(&thread).await.unwrap();
+            assert_eq!((again, w.made_so_far()), (next, 2), "the one it has now, never another");
+            drop(pin);
+
+            // An upload over the old link: still gone, for good.
+            let why = w.links().ensure_connected_for_thread(&thread, Some(&link)).await.unwrap_err();
+            assert_eq!(why, TRANSFER_SANDBOX_GONE);
+
+            // Let go whole, no binding left: made again too.
+            assert!(w.links().teardown(&thread, None).await);
+            assert!(w.links().binding(&thread).is_none());
+            let (_, _pin) = w.links().ensure_connected_or_replaced_for_pull(&thread).await.unwrap();
+            assert_eq!(w.made_so_far(), 3);
+        }
+
+        /// A sandbox its member stopped is neither woken nor replaced for a
+        /// pull, even one gone at its provider since.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_pull_never_replaces_a_sandbox_its_member_stopped() {
+            let mut w = World::start("pull-member-stopped").await;
+            let (thread, _) = w.placed("Build").await;
+            assert_eq!(w.reaped().await, 1);
+            w.links().store.set_member_stopped(&thread, true);
+            w.gone_at_provider();
+            assert_eq!(w.links().ensure_connected_or_replaced_for_pull(&thread).await.unwrap_err(), TRANSFER_MEMBER_STOPPED);
+            assert!(lines(&w.here.join("resumes")).is_empty());
+            assert_eq!((w.made_so_far(), w.state(&thread)), (1, BindingState::Sleeping));
+            assert!(!w.links().has_active_transfer(&thread));
+        }
+
+        /// None is made where the runner would place no turn of its thread
+        /// in a sandbox: each fails for good, saying why.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_pull_makes_no_sandbox_where_the_runner_would_make_none() {
+            let mut w = World::start("pull-refused").await;
+            // Placed nowhere.
+            let (nowhere, _) = w.made("Nowhere").await;
+            assert!(w.links().teardown(&nowhere, None).await);
+            assert_eq!(w.links().ensure_connected_or_replaced_for_pull(&nowhere).await.unwrap_err(), TRANSFER_SANDBOX_GONE);
+            // Archived.
+            let (archived, _) = w.placed("Archived").await;
+            w.said("thread.archive", json!({ "thread": archived })).await;
+            w.links().teardown(&archived, None).await;
+            assert_eq!(w.links().ensure_connected_or_replaced_for_pull(&archived).await.unwrap_err(), TRANSFER_SANDBOX_GONE);
+            // Its lineage cannot be seen to its root: the record's own gate.
+            let (gated, _) = w.placed("Gated").await;
+            w.under(&gated, &gated, "handoff");
+            assert!(w.links().teardown(&gated, None).await);
+            let why = w.links().ensure_connected_or_replaced_for_pull(&gated).await.unwrap_err();
+            assert_eq!(why, format!("{TRANSFER_NOT_REPLACED}{}", pill_record::SANDBOX_STRADDLES));
+            assert!(transfer_wake_is_final(&why) && !transfer_wake_passes(&why));
+            // Its one provider being removed.
+            let (left, link) = w.placed("Left").await;
+            w.leaves(&w.provider);
+            assert_eq!(w.links().ensure_connected_or_replaced_for_pull(&left).await.unwrap_err(), TRANSFER_PROVIDER_REMOVED);
+            assert_eq!(w.links().binding(&left).map(|b| b.link), Some(link), "its teardown's to let go");
+            assert_eq!(w.made_so_far(), 4, "none made for any");
+        }
+
+        /// A closed sandbox is never replaced by a more open one, however
+        /// many tries it takes and whoever makes it: a try that fails
+        /// leaves no binding to say it was closed.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_closed_sandbox_gone_is_replaced_by_a_closed_one_after_a_failed_try_too() {
+            let mut w = World::start("pull-closed").await;
+            for (n, by_a_turn) in [false, true].into_iter().enumerate() {
+                let (thread, _) = w.placed("Build").await;
+                assert_eq!(w.reaped().await, 1);
+                let b = w.links().binding(&thread).unwrap();
+                w.links().put_binding_for_tests(&Binding { closed: n == 0, inbound: "token".into(), ..b }).unwrap();
+                w.gone_at_provider();
+                std::fs::write(w.here.join("paused"), "").unwrap();
+                let why = w.links().ensure_connected_or_replaced_for_pull(&thread).await.unwrap_err();
+                assert!(transfer_wake_passes(&why), "{why}");
+                assert!(w.links().binding(&thread).is_none(), "gone, and none made yet");
+                std::fs::remove_file(w.here.join("paused")).unwrap();
+                if by_a_turn {
+                    w.links().ensure_ready(&thread, std::slice::from_ref(&w.provider), EnsureOpts::default()).await.unwrap();
+                } else {
+                    drop(w.links().ensure_connected_or_replaced_for_pull(&thread).await.unwrap());
+                }
+                assert!(w.links().binding(&thread).unwrap().closed, "by a turn: {by_a_turn}");
+                assert!(!w.links().store.owes_closed(&thread), "its binding says so now");
+                std::fs::remove_file(w.here.join("expire")).unwrap();
+                w.links().teardown(&thread, None).await;
+            }
+        }
+
+        /// A helper its parent's harness ran in the parent's sandbox has its
+        /// files brought to the one in that one's place while the turn it
+        /// helps still runs, and to none once that is over; a thread started
+        /// to help (`thread.create`: it helps no turn), wherever it last
+        /// ran, has a sandbox of its own.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_helpers_pull_goes_to_its_parents_next_sandbox_only_while_the_turn_it_helps_runs() {
+            let mut w = World::start("pull-helper").await;
+            let (parent, link) = w.placed("Build").await;
+            let helper = w.thread("Helper").await;
+            w.links().bind_helper(&helper, &link);
+            assert!(w.links().teardown(&parent, None).await);
+            assert!(w.links().helper_link(&helper).is_none(), "let go with its parent's link");
+            w.helps_now(&helper, &parent);
+            let (next, pin) = w.links().ensure_connected_or_replaced_for_pull(&helper).await.unwrap();
+            assert_eq!(pin.owner(), &parent);
+            assert_eq!(w.links().binding(&parent).map(|b| b.link), Some(next));
+            assert!(w.links().binding(&helper).is_none(), "none of its own");
+            drop(pin);
+
+            // The parent on another turn, or on none: over, for good.
+            let another: pill_proto::TurnId = IdGen::new().id(10);
+            for (field, value) in [("turn", json!(another)), ("state", json!("warm"))] {
+                w.helps_now(&helper, &parent);
+                w.row_set(&parent, field, value);
+                let why = w.links().ensure_connected_or_replaced_for_pull(&helper).await.unwrap_err();
+                assert_eq!(why, format!("{TRANSFER_NOT_REPLACED}{HELPS_OVER}"), "{field}");
+                assert!(transfer_wake_is_final(&why));
+            }
+            // The parent a contact's conversation.
+            w.helps_now(&helper, &parent);
+            w.contacts(&parent, &w.provider);
+            assert_eq!(w.links().ensure_connected_or_replaced_for_pull(&helper).await.unwrap_err(), format!("{TRANSFER_NOT_REPLACED}{HELPS_A_CONTACT}"));
+            assert_eq!(w.made_so_far(), 2, "none made for any of them");
+
+            // Started to help by `thread.create`, no turn of it noted.
+            let (lead, _) = w.placed("Lead").await;
+            let (child, _) = w.placed("Child").await;
+            w.under(&child, &lead, "helper");
+            assert!(w.hub.transcripts.view(&child).is_none_or(|view| view.last_host.is_none()));
+            assert!(w.links().teardown(&child, None).await);
+            let (at, pin) = w.links().ensure_connected_or_replaced_for_pull(&child).await.unwrap();
+            assert_eq!(pin.owner(), &child);
+            assert_eq!(w.links().binding(&child).map(|b| b.link), Some(at), "its own, never its parent's");
+        }
+
+        /// A helper moved behind a sealed wall keeps its parent, the turn it
+        /// helps and its binding over the parent's link: its files go to the
+        /// parent's sandbox no more, up or gone, and none is made for them.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_helper_moved_behind_a_wall_is_given_its_parents_sandbox_no_more() {
+            let mut w = World::start("pull-walled").await;
+            let (parent, link) = w.placed("Build").await;
+            let helper = w.thread("Helper").await;
+            w.links().bind_helper(&helper, &link);
+            w.helps_now(&helper, &parent);
+            drop(w.links().ensure_connected_or_replaced_for_pull(&helper).await.expect("on one side: its parent's"));
+            w.walled(&helper).await;
+            let id = helper.clone();
+            let row = w.hub.record.read(move |s| s.find::<pill_proto::Thread>(id.as_str())).await.unwrap().unwrap();
+            assert!(row.parent.is_some() && row.helper_of_turn.is_some(), "a move keeps both");
+            let across = format!("{TRANSFER_NOT_REPLACED}{HELPS_ACROSS_A_WALL}");
+            assert_eq!(w.links().binding_for(&helper).map(|b| b.thread), Some(parent.clone()), "bound there still");
+            assert_eq!(w.links().ensure_connected_or_replaced_for_pull(&helper).await.unwrap_err(), across);
+            assert!(!w.links().has_active_transfer(&parent));
+
+            assert!(w.links().teardown(&parent, None).await);
+            w.helps_now(&helper, &parent);
+            assert_eq!(w.links().ensure_connected_or_replaced_for_pull(&helper).await.unwrap_err(), across);
+            assert!(w.links().binding(&parent).is_none());
+            assert_eq!(w.made_so_far(), 1, "none made for it");
+        }
+
+        /// A read of the record that fails is never taken for a thread or a
+        /// provider that is gone: whichever it is, the pull is tried again,
+        /// the thread's binding and sandbox as they were.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_pull_whose_record_is_not_read_lets_nothing_go_and_passes() {
+            let mut w = World::start("pull-unread").await;
+            let (thread, link) = w.placed("Build").await;
+            assert_eq!(w.reaped().await, 1);
+            // The thread's row, then its provider.
+            for n in 1..=2 {
+                w.unread_at(n);
+                let why = w.links().ensure_connected_or_replaced_for_pull(&thread).await.unwrap_err();
+                assert_eq!(why, TRANSFER_RECORD_UNREAD, "read {n}");
+                assert!(transfer_wake_passes(&why) && !transfer_wake_is_final(&why));
+                assert_eq!((w.links().binding(&thread).map(|b| b.link), w.state(&thread)), (Some(link.clone()), BindingState::Sleeping));
+            }
+            // An upload's own.
+            w.unread_at(1);
+            assert_eq!(w.links().ensure_connected_for_thread(&thread, Some(&link)).await.unwrap_err(), TRANSFER_RECORD_UNREAD);
+            assert!(lines(&w.here.join("destroyed")).is_empty() && lines(&w.here.join("resumes")).is_empty());
+            let (got, pin) = w.links().ensure_connected_or_replaced_for_pull(&thread).await.unwrap();
+            assert_eq!((got, w.made_so_far()), (link, 1), "read: the same sandbox");
+            drop(pin);
+
+            // No binding left: whose sandbox it is, looked at twice, what it
+            // asks and where it may be made. None is made meanwhile.
+            assert!(w.links().teardown(&thread, None).await);
+            for n in 1..=4 {
+                w.unread_at(n);
+                assert_eq!(w.links().ensure_connected_or_replaced_for_pull(&thread).await.unwrap_err(), TRANSFER_RECORD_UNREAD, "read {n}");
+            }
+            assert_eq!(w.made_so_far(), 1);
+            drop(w.links().ensure_connected_or_replaced_for_pull(&thread).await.unwrap());
+            assert_eq!(w.made_so_far(), 2);
+        }
+
+        /// A closed sandbox let go any way but by its replacement (its
+        /// provider removed, found gone by the sweep or by an upload) is
+        /// noted so on disk, for a hub that restarts too, until one is made
+        /// closed in its place; a thread archived owes none.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_closed_sandbox_let_go_any_way_is_owed_a_closed_one_across_a_restart() {
+            let mut w = World::start("pull-owed").await;
+            let second = w.another_provider("Second Cloud", false).await;
+            for way in ["provider removed", "swept", "upload", "archived"] {
+                let first = w.another_provider(&format!("Cloud {way}"), false).await;
+                let thread = w.thread(way).await;
+                w.place_at(&thread, &[first.clone(), second.clone()]).await;
+                w.links().ensure_ready(&thread, std::slice::from_ref(&first), EnsureOpts::default()).await.unwrap();
+                let b = Binding { closed: true, ..w.links().binding(&thread).unwrap() };
+                w.links().put_binding_for_tests(&b).unwrap();
+                match way {
+                    "provider removed" => w.links().provider_removed(&first).await,
+                    "swept" => w.links().expire_gone(&b).await,
+                    "upload" => {
+                        assert_eq!(w.reaped().await, 1);
+                        w.gone_at_provider();
+                        assert_eq!(w.links().ensure_connected_for_thread(&thread, None).await.unwrap_err(), TRANSFER_SANDBOX_GONE_AT_PROVIDER);
+                        std::fs::remove_file(w.here.join("expire")).unwrap();
+                    }
+                    _ => {
+                        w.links().store.owe_closed(&thread);
+                        w.said("thread.archive", json!({ "thread": thread })).await;
+                        w.links().teardown(&thread, None).await;
+                    }
+                }
+                assert!(w.links().binding(&thread).is_none(), "{way}");
+                // As a hub that starts again reads it.
+                let reopened = Store::open(&w.links().data.join("sandbox_threads.db")).unwrap();
+                assert_eq!(reopened.owes_closed(&thread), way != "archived", "{way}");
+                if way == "archived" {
+                    continue;
+                }
+                drop(w.links().ensure_connected_or_replaced_for_pull(&thread).await.unwrap());
+                let next = w.links().binding(&thread).unwrap();
+                assert!(next.closed, "{way}");
+                assert!(way != "provider removed" || next.provider == second.id, "made at the other");
+                assert!(!reopened.owes_closed(&thread), "{way}: paid");
+                w.links().teardown(&thread, None).await;
+                w.links().store.forget_owed_closed(&thread);
+            }
+        }
+
+        /// A binding with no sandbox yet, at a provider being removed, is
+        /// let go at once and one made at the next: nothing runs in it to
+        /// wait for. One with a sandbox waits for its teardown.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_pull_waits_for_a_leaving_providers_teardown_only_where_it_has_a_sandbox() {
+            let mut w = World::start("pull-leaving").await;
+            let second = w.another_provider("Second Cloud", false).await;
+            let first = w.provider.clone();
+            let (thread, link) = w.made("Build").await;
+            w.place_at(&thread, &[first.clone(), second.clone()]).await;
+            w.leaves(&first);
+            assert_eq!(w.links().ensure_connected_or_replaced_for_pull(&thread).await.unwrap_err(), TRANSFER_UNREACHED);
+            let b = w.links().binding(&thread).unwrap();
+            assert_eq!(b.link, link, "left to its teardown");
+            w.links().put_binding_for_tests(&Binding { sandbox_id: String::new(), state: BindingState::Creating, ..b }).unwrap();
+            drop(w.links().ensure_connected_or_replaced_for_pull(&thread).await.unwrap());
+            assert_eq!(w.links().binding(&thread).unwrap().provider, second.id);
+        }
+
+        /// A thread held to an isolated sandbox since its own was made (a
+        /// contact's conversation now) is never given files in the more open
+        /// one: that is made again where it may be, once no turn runs in it,
+        /// and kept as it is where it may not.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_contacts_pull_never_lands_in_a_sandbox_more_open_than_it_may_run_in() {
+            let mut w = World::start("pull-contact").await;
+            let isolated = w.another_provider("Isolated Cloud", true).await;
+            let (thread, link) = w.made("Sam").await;
+            assert!(!w.links().binding(&thread).unwrap().isolated);
+            // Kept to a provider that isolates none.
+            w.contacts(&thread, &w.provider);
+            let why = w.links().ensure_connected_or_replaced_for_pull(&thread).await.unwrap_err();
+            assert!(why.starts_with(TRANSFER_NOT_REPLACED), "{why}");
+            assert_eq!(w.links().live(&thread), Some(link.clone()));
+            // To one that does: not under a turn that runs in it.
+            w.contacts(&thread, &isolated);
+            w.row_set(&thread, "state", json!("running"));
+            assert_eq!(w.links().ensure_connected_or_replaced_for_pull(&thread).await.unwrap_err(), TRANSFER_UNREACHED);
+            assert_eq!((w.links().live(&thread), w.made_so_far()), (Some(link.clone()), 1));
+            w.row_set(&thread, "state", json!("warm"));
+            let (next, _pin) = w.links().ensure_connected_or_replaced_for_pull(&thread).await.unwrap();
+            assert_ne!(next, link);
+            let b = w.links().binding(&thread).unwrap();
+            assert!(b.provider == isolated.id && b.isolated && b.closed);
+            assert_eq!(lines(&w.here.join("destroyed")).len(), 1, "the more open one let go");
         }
 
         /// A link whose welcome is not answered yet (its server's link-up and
