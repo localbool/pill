@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { load } from "./ts.mjs";
+import { load, loadMany } from "./ts.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const src = (rel) => readFileSync(resolve(SRC, rel), "utf8");
@@ -145,6 +145,87 @@ test("All clear and the hand-over are the member's own: a review whose last ask 
   assert.match(src("asks/NeedsYou.tsx"), /registerReviewQueueSource\([^\n]*untrack\(waitIds\)/, "a review started from the command bar opens no ask just acted on");
   assert.match(src("asks/ReviewQueueBar.tsx"), /when=\{props\.waiting > 0 \|\| props\.remote \|\| !plays\("handoff"\)\}/);
   assert.match(src("asks/NeedsYou.tsx"), /announce\("All clear"\)/, "heard as well as seen");
+});
+
+test("Quick review in the command bar neither counts nor opens an ask just acted on, though it is still listed", async () => {
+  const opened = (globalThis.__n9eOpened = []);
+  const [Q, C] = await loadMany(["asks/reviewQueue", "asks/reviewQueuePalette"], {
+    "./openAsk": "const openAsk = (id, opts) => void globalThis.__n9eOpened.push([id, opts.project]); const onAskOpenedFromList = () => () => {};",
+    "../route": "const place = () => ({ project: null, screen: { kind: 'thread' } });",
+  });
+  const ask = (id, project, created_at) => ({ id, project, created_at, state: "open", blocking: false, thread: `t-${id}` });
+  const asks = [ask("a", "p1", 4), ask("b", "p1", 3), ask("c", "p2", 2), ask("d", "p2", 1)];
+  const read = { asks: () => asks, askThreads: () => new Map(), projectOf: (a) => a.project };
+  const ctx = { project: "p1", screen: "thread" };
+  const bar = () => C.quickReviewCommands(read, ctx)[0];
+  const toasts = [];
+  const run = (cmd) => cmd.run(ctx, { toast: (x) => toasts.push(x) });
+  assert.equal(bar().meta, "2 waiting");
+
+  // One answered in a review, its row not gone yet: neither counted nor opened.
+  assert.equal(Q.startReviewQueue("p1", ["a", "b"]), true);
+  Q.recordQueueAction("answered", "a");
+  assert.equal(bar().meta, "1 waiting");
+  run(bar());
+  assert.deepEqual(opened.at(-1), ["b", "p1"]);
+
+  // Every one of the place shown acted on: every place's, less those.
+  for (const [kind, id] of [["answered", "a"], ["snoozed", "b"], ["dismissed", "c"]]) Q.recordQueueAction(kind, id);
+  assert.equal(bar().meta, "1 waiting");
+  const drawn = bar();
+  run(drawn);
+  assert.deepEqual(opened.at(-1), ["d", null]);
+
+  // Acted on after the bar was drawn, the last of them: nothing opens.
+  for (const id of ["a", "b", "c", "d"]) Q.recordQueueAction("answered", id);
+  assert.deepEqual([bar().meta, bar().offer], ["Inbox clear", "query"]);
+  const before = opened.length;
+  run(drawn);
+  assert.equal(opened.length, before);
+  assert.deepEqual(toasts, ["No asks waiting"]);
+  Q.clearReviewQueue();
+});
+
+test("no pull begins while the browser shows something full screen, by either name it has for it", async () => {
+  class El extends EventTarget {
+    scrollTop = 0;
+    matches = () => false;
+    contains = (n) => n === this;
+  }
+  const was = Object.fromEntries(["Element", "document", "getSelection"].map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
+  const doc = {};
+  Object.assign(globalThis, { Element: El, document: doc, getSelection: () => null });
+  try {
+    const root = new El();
+    // What it pulls is asked for as a pull begins, and at no other time.
+    let begun = 0;
+    const stop = P.pullAway(root, { held: () => (begun++, null), leave: () => true });
+    const touch = (type, y) => {
+      const e = Object.assign(new Event(type, { cancelable: true }), { touches: y === undefined ? [] : [{ identifier: 1, clientX: 100, clientY: y }] });
+      root.dispatchEvent(e);
+      return e.defaultPrevented;
+    };
+    const pull = () => {
+      begun = 0;
+      touch("touchstart", 100);
+      const taken = touch("touchmove", 180);
+      touch("touchend");
+      return { begun, taken };
+    };
+    assert.equal(pull().begun, 1, "a finger down the file begins one");
+    for (const name of ["fullscreenElement", "webkitFullscreenElement"]) {
+      doc[name] = new El();
+      assert.deepEqual(pull(), { begun: 0, taken: false }, name);
+      begun = 0;
+      assert.equal(stop.land(), false, `${name}: nor does Back carry it to its card`);
+      assert.equal(begun, 0);
+      doc[name] = null;
+      assert.equal(pull().begun, 1, `${name}: left again, it does`);
+    }
+    stop();
+  } finally {
+    for (const [k, d] of Object.entries(was)) d ? Object.defineProperty(globalThis, k, d) : delete globalThis[k];
+  }
 });
 
 test("a finger's drag that is a surface's own is never a pull; a picture's frame, which always says so, still is", () => {

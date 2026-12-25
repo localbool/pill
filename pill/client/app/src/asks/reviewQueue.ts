@@ -57,11 +57,6 @@ export function waitingQueueIds(asks: readonly Row[], askThreads: ReadonlyMap<st
   return queueIds(groupsOf(scoped));
 }
 
-/** How many asks wait for the queue: the Inbox's button and the command bar's count. */
-export function reviewQueueCount(asks: readonly Row[], askThreads: ReadonlyMap<string, Row>, projectOf: (a: Row) => string | null | undefined, project?: string | null): number {
-  return waitingQueueIds(asks, askThreads, projectOf, project).length;
-}
-
 /** Where `startReviewQueue` reads the waiting asks when it is given none: the Inbox drawn now registers its own. */
 let source: ((project?: string | null) => string[]) | null = null;
 export function registerReviewQueueSource(fn: (project?: string | null) => string[]): () => void {

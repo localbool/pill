@@ -10,7 +10,8 @@
 //   4. A finger's drag that is a file's own (a model turned, a sheet filled down) pulls nothing.
 //   5. A file with unsaved edits comes home, whole and in sight, before anything is asked of it; it goes once they are saved.
 //   6. Caught as it springs back, it goes on from where it stands. Left another way part way through, nothing plays on.
-//      A video's seek bar is its own drag too, though it is drawn in a shadow root; its picture still pulls.
+//      A video's seek bar is its own drag too, though it is drawn in a shadow root; its picture still pulls, but never
+//      while the video has the browser's full screen.
 //      A picture pulled over an ask leaves its small one there empty until it is back, or has landed.
 //   7. An Inbox its askers emptied never says All clear, however lately a key was pressed; nor does a Quick review.
 //   8. A file from the Side Panel to Expanded, to Compare and back: the same mount all the way, nothing named or marked
@@ -395,6 +396,22 @@ test("outside a review the header's Snooze hands over to the next ask, and the l
 const touchTo = (app, type, p) => app.send("Input.dispatchTouchEvent", { type, touchPoints: p ? [{ x: p[0], y: p[1], id: 1 }] : [] });
 /** Counts the times a pull began, from here on. */
 const COUNT = `(() => { window.__pulls = 0; new MutationObserver((l) => { for (const m of l) if (m.target.hasAttribute('data-pull')) window.__pulls++; }).observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ['data-pull'] }); return true; })()`;
+/** A finger down the middle of the video by touches the page makes itself, each one it could cancel; let go where it came down. */
+const FINGER = `(async () => {
+  const v = document.querySelector('section.dlv:not([data-placement=inline]) .dla-media video');
+  const r = v.getBoundingClientRect();
+  const x = r.left + r.width / 2, y = r.top + r.height / 3;
+  const touch = (type, dy) => {
+    const at = new Touch({ identifier: 7, target: v, clientX: x, clientY: y + dy });
+    const on = type === 'touchend' ? [] : [at];
+    v.dispatchEvent(new TouchEvent(type, { bubbles: true, composed: true, cancelable: true, touches: on, targetTouches: on, changedTouches: [at] }));
+  };
+  touch('touchstart', 0);
+  for (const dy of [20, 60, 120, 60, 20, 0]) { await new Promise((r) => setTimeout(r, 30)); touch('touchmove', dy); }
+  await new Promise((r) => setTimeout(r, 120));
+  touch('touchend', 0);
+  return true;
+})()`;
 const mid = (app, sel) => app.run(`(() => { const r = ${sel}.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
 const MAIN = `section.dlv:not([data-placement=inline])`;
 const fileOf = async (app, key) => {
@@ -453,7 +470,7 @@ test("a finger turning a model, or filling a sheet down, never pulls the file aw
   });
 });
 
-test("a finger on a video's seek bar never pulls the video away; one on its picture does", { timeout: 300_000 }, async (t) => {
+test("a finger on a video's seek bar, or in full screen, never pulls the video away; one on its picture does", { timeout: 300_000 }, async (t) => {
   for (const [device, width, height] of DEVICES) await t.test(device, async (t) => {
     const app = await opened(t, { width, height, finger: true });
     try {
@@ -472,6 +489,21 @@ test("a finger on a video's seek bar never pulls the video away; one on its pict
       await sleep(700);
       assert.equal(await app.run(`window.__pulls`), 0, "the drag is the player's");
       assert.equal(await app.run(`!!${SKIN}`), true, "still open");
+      // In the browser's full screen the page is out of sight: a finger down the video leaves it as it is. Chrome's own
+      // touches there can't be cancelled, and none of those begins a pull anyway: these can, as anywhere else.
+      await app.run(FINGER);
+      await sleep(900);
+      assert.ok(await app.run(`window.__pulls > 0 && !!${SKIN}`), "out of full screen the same finger begins one, and it springs back");
+      await app.run(`(window.__pulls = 0, true)`);
+      const full = await app.send("Runtime.evaluate", { expression: `${SKIN}.querySelector('media-container').requestFullscreen().then(() => true, String)`, awaitPromise: true, returnByValue: true, userGesture: true });
+      assert.equal(full.result.value, true, "in full screen");
+      await sleep(600);
+      await app.run(FINGER);
+      await sleep(700);
+      assert.deepEqual(await app.run(`({ pulls: window.__pulls, full: !!document.fullscreenElement, open: !!${SKIN} })`), { pulls: 0, full: true, open: true });
+      await app.run(`document.exitFullscreen().then(() => true)`);
+      await app.until(`!document.fullscreenElement`, 5000);
+      await sleep(600);
       // Its picture is no control: a finger there takes the video away, as it does a picture.
       const [x, y] = await mid(app, `document.querySelector('${MAIN} .dla-media video')`);
       await drag(app, line(x, y - 40, 0, 320));

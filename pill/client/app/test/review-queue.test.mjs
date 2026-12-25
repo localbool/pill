@@ -51,8 +51,8 @@ test("the queue's asks: never a channel thread's, a project's alone when named, 
   assert.deepEqual(RQ.waitingQueueIds(asks, threads, projectOf), ["a2", "a4", "a1", "a5"]);
   assert.deepEqual(RQ.waitingQueueIds(asks, threads, projectOf, "p1"), ["a2", "a4", "a1"]);
   assert.deepEqual(RQ.waitingQueueIds(asks, threads, projectOf, null), ["a2", "a4", "a1", "a5"]);
-  assert.equal(RQ.reviewQueueCount(asks, threads, projectOf, "p2"), 1);
-  assert.equal(RQ.reviewQueueCount([], threads, projectOf), 0);
+  assert.equal(RQ.waitingQueueIds(asks, threads, projectOf, "p2").length, 1);
+  assert.deepEqual(RQ.waitingQueueIds([], threads, projectOf), []);
 });
 
 test("starting: nothing when no ask waits; else the first opens as one from the list, in the place named", () => {

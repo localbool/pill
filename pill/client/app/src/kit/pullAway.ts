@@ -9,7 +9,7 @@
 // What is under the finger is the file itself, moved by `translate` and `scale` on the one element, never laid out again,
 // written once a frame. Its close steps are run before it goes anywhere: one with unsaved edits comes home first, and is
 // asked about (or saved) there, in sight. Caught again on its way home it goes on from where it stands. With less motion
-// asked nothing is taken: Done and Back are there, as ever.
+// asked nothing is taken: Done and Back are there, as ever. Nor while a video in it has the browser's full screen.
 
 import { hapticDetent } from "../platform/haptics";
 import { EASE_ARRIVE, EASE_NAV, reducedMotion, springEase } from "../shell/spatialTransition";
@@ -109,8 +109,10 @@ const DRAGS = "[data-no-swipe-back]:not(.dla-viewport), .dla-3d-host, .pdfe-over
  * two sides are looked at together (Back leaves it).
  */
 export const KEEPS = `${FIELDS}, ${PLAYER}, ${DRAGS}, .dlv-notes, [data-annotating], .dla-viewport:not([data-fitted]), .dlv[data-placement=compare], [data-no-pull]`;
+/** Whether the browser shows something full screen (a video's own Full screen): the file under it is out of sight. */
+const browserFull = (): boolean => !!(document.fullscreenElement ?? (document as Document & { webkitFullscreenElement?: Element | null }).webkitFullscreenElement);
 /** Whether a finger pulls a full-screen file away at all: a fitted picture under it is then not panned as well. */
-export const pulls = (): boolean => plays("files") && !reducedMotion();
+export const pulls = (): boolean => plays("files") && !reducedMotion() && !browserFull();
 const BARS = ":scope > :is(.dlv-bar, .dlv-row, .dlv-banner-stack, .dlv-foot, .dlv-nav, .dlv-host-foot), .dla-tools";
 /** The picture a card or a row shows of its file. */
 const PICTURE = "img, video, canvas";

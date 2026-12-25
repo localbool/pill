@@ -6,7 +6,7 @@
 import type { Row } from "@pill/sync";
 import { registerPaletteCommandProvider, waitingWord } from "../search/commands";
 import type { PaletteCommand, PaletteContext } from "../search/commands";
-import { isReviewQueueActive, reviewQueueCount, startReviewQueue, waitingQueueIds } from "./reviewQueue";
+import { isQueueActedOn, isReviewQueueActive, startReviewQueue, waitingQueueIds } from "./reviewQueue";
 
 /** What the command reads of the model. */
 export interface QuickReviewReads {
@@ -19,13 +19,17 @@ export const QUICK_REVIEW_ID = "asks.quick-review";
 /** Never "inbox": typing it opens Go to's Inbox, as it always has. */
 export const QUICK_REVIEW_KEYWORDS: readonly string[] = ["quick", "review", "asks", "ask", "triage", "waiting", "answer", "focus"];
 
-/** The Inbox a session from the palette runs over: the place shown when an ask waits there, else Home's (every place). */
-export function quickReviewTarget(read: QuickReviewReads, project: string | null): { project: string | null; count: number } {
+/**
+ * The Inbox a session from the palette runs over, and the asks that wait there: the place shown when one waits there,
+ * else Home's (every place). One just acted on in a Quick review may still be listed for a moment, and waits for nobody.
+ */
+export function quickReviewTarget(read: QuickReviewReads, project: string | null): { project: string | null; ids: string[] } {
+  const waiting = (at: string | null) => waitingQueueIds(read.asks(), read.askThreads(), read.projectOf, at).filter((id) => !isQueueActedOn(id));
   if (project !== null) {
-    const here = reviewQueueCount(read.asks(), read.askThreads(), read.projectOf, project);
-    if (here > 0) return { project, count: here };
+    const here = waiting(project);
+    if (here.length > 0) return { project, ids: here };
   }
-  return { project: null, count: reviewQueueCount(read.asks(), read.askThreads(), read.projectOf, null) };
+  return { project: null, ids: waiting(null) };
 }
 
 /**
@@ -35,7 +39,7 @@ export function quickReviewTarget(read: QuickReviewReads, project: string | null
  */
 export function quickReviewCommands(read: QuickReviewReads, ctx: PaletteContext): PaletteCommand[] {
   if (ctx.screen === "needs" && isReviewQueueActive()) return [];
-  const { count } = quickReviewTarget(read, ctx.project);
+  const count = quickReviewTarget(read, ctx.project).ids.length;
   const some = count > 0;
   return [
     {
@@ -49,8 +53,7 @@ export function quickReviewCommands(read: QuickReviewReads, ctx: PaletteContext)
       // The asks read again as it runs: never a list the palette drew a moment before.
       run: (c, fx) => {
         const at = quickReviewTarget(read, c.project);
-        const ids = waitingQueueIds(read.asks(), read.askThreads(), read.projectOf, at.project);
-        if (!startReviewQueue(at.project, ids)) fx.toast("No asks waiting");
+        if (!startReviewQueue(at.project, at.ids)) fx.toast("No asks waiting");
       },
     },
   ];
