@@ -216,21 +216,27 @@ const PICKER = `[...document.querySelectorAll('.u-mp')].find((e) => e.getClientR
 const CHIP = `document.querySelector('[data-mp-probe]')`;
 const LONG = `.u-mp:not(.u-mp-sheet){--u-mp-rows:20 !important}`;
 
-/** Voice's page, Cleanup's model chip marked to be moved and pressed. */
+/**
+ * Voice's page, Cleanup's model chip marked to be moved and pressed, once every row over it is drawn: "Skip short
+ * dictations" and "Short under" come only with the hub's dictation status (Dictation.tsx `shortShown`), read after the
+ * page opens. A chip placed before them went two rows down (96px by mouse, 108 by touch) as they came, and the picker
+ * was measured somewhere else.
+ */
 async function cleanupChip(app) {
   await app.run(`__pill.go({ project: null, screen: { kind: "settings-page", area: "voice" } })`);
   const cleanup = `[...document.querySelectorAll('.us-page .u-set-voice section')].find((s) => s.querySelector('h2')?.textContent === 'Cleanup')`;
-  await app.until(`!!(${cleanup})?.querySelector('.u-mp-chip')`, 20_000);
+  await app.until(`(() => { const s = ${cleanup}; return !!s?.querySelector('.u-mp-chip') && !!s.querySelector('[role=switch][aria-label="Skip short dictations"]') && !!s.querySelector('.u-set-short-ctrl input'); })()`, 20_000);
   await app.run(`(() => { document.querySelectorAll('[data-mp-probe]').forEach((e) => e.removeAttribute('data-mp-probe')); (${cleanup}).querySelector('.u-mp-chip').setAttribute('data-mp-probe', ''); return true; })()`);
 }
 
-/** The chip's middle moved to `y` (relative, so nothing else moves); its box as it then lies. */
+/** The chip's middle moved to `y` (relative, so nothing else moves), kept on its mark for `assertFits`; its box as it then lies. */
 async function chipTo(app, y) {
   return app.run(`(() => {
     const c = ${CHIP};
     c.style.position = 'relative'; c.style.top = '0px';
     const r = c.getBoundingClientRect();
     c.style.top = (${y} - (r.top + r.height / 2)) + 'px';
+    c.setAttribute('data-mp-probe', '${y}');
     const b = c.getBoundingClientRect();
     return { top: b.top, bottom: b.bottom };
   })()`);
@@ -272,7 +278,7 @@ const measure = (app) =>
     const row = probe.getBoundingClientRect().height; probe.remove();
     const inn = m.querySelector('.u-mp-in');
     return {
-      side, slot: m.getAttribute('data-slot'), box: r, chip: c, vh: innerHeight, vw: innerWidth, room: Math.round(room * 10) / 10, natural: Math.round(natural * 10) / 10,
+      side, slot: m.getAttribute('data-slot'), box: r, chip: c, placed: parseFloat(${CHIP}.getAttribute('data-mp-probe')), vh: innerHeight, vw: innerWidth, room: Math.round(room * 10) / 10, natural: Math.round(natural * 10) / 10,
       avail: parseFloat(m.style.getPropertyValue('--available-height')), inside: inView(r), partsOut: out, parts, dockHit,
       rows: m.querySelectorAll('.u-mp-row').length, row,
       list: list ? { sh: list.scrollHeight, ch: list.clientHeight, oy: getComputedStyle(list).overflowY, sw: getComputedStyle(list).scrollbarWidth, ob: getComputedStyle(list).overscrollBehaviorY } : null,
@@ -283,6 +289,7 @@ const measure = (app) =>
 
 function assertFits(got, what) {
   assert.ok(got, `${what}: the picker is open`);
+  assert.ok(Math.abs((got.chip.top + got.chip.bottom) / 2 - got.placed) <= 1.5, `${what}: the chip where it was placed, the page not moved under it: ${J(got)}`);
   assert.ok(got.slot, `${what}: the picker is a ui-sdk part (data-slot), so it takes the room: ${J(got)}`);
   assert.equal(got.inside, true, `${what}: the picker inside the window: ${J(got)}`);
   assert.deepEqual(got.partsOut, [], `${what}: search, strip, list and dock inside the picker and the window: ${J(got)}`);
