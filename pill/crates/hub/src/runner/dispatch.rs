@@ -1234,6 +1234,9 @@ impl Runner {
         if want_waits(self.want_held.get(thread), None, self.clock.now()) {
             return false;
         }
+        // Held here by a test, a member's stop lands before the row is read.
+        #[cfg(debug_assertions)]
+        Box::pin(paused_for_test("PILL_HUB_TEST_PAUSE_WANT")).await;
         let id = thread.clone();
         let row = match self.record.read_fast(move |store| store.find::<Thread>(id.as_str())).await {
             Ok(Some(row)) => row,
@@ -1300,15 +1303,16 @@ impl Runner {
             // P1-1).
             let parked = self.limit_watch.is_watching(thread) || self.limit_watch.is_outage_parked(thread);
             // Nor one parked for its sandbox: woken for on its own backoff,
-            // never cut short by a line queued behind it (#48008). Nor one
-            // behind a cut turn still to be taken up: its carry-on goes
-            // first. Nor one its worker's fence left queued: the hub's own
-            // lines for it (its board watch, a job's end, a wake) wait
-            // behind that head until someone writes to it or its ask is
-            // answered. Its scope's lines never do: the record tells a
-            // hidden thread whose last turn failed nothing more of it (a
+            // never cut short by a line queued behind it (#48008), nor one
+            // whose sandbox could not be started: the next would fail the
+            // same. Nor one behind a cut turn still to be taken up: its
+            // carry-on goes first. Nor one its worker's fence left queued:
+            // the hub's own lines for it (its board watch, a job's end, a
+            // wake) wait behind that head until someone writes to it or its
+            // ask is answered. Its scope's lines never do: the record tells
+            // a hidden thread whose last turn failed nothing more of it (a
             // fresh one opens).
-            let lasting = self.fence_holds(thread) || self.placement_refused.get(thread) == Some(&first.id) || self.sandbox_parked.get(thread) == Some(&first.id) || self.awaits_cut_recovery(&row);
+            let lasting = self.fence_holds(thread) || self.refusal_lasts(thread, &first.id) || self.awaits_cut_recovery(&row);
             if !wedged_lift(&row, parked, lasting) {
                 self.want_held.remove(thread);
                 return false;
@@ -1541,6 +1545,16 @@ impl Runner {
                 self.started_turn.remove(thread);
                 self.untold_seen.remove(thread);
                 self.untold_logged.remove(thread);
+                // Whatever ended it (its node's end, that node gone, a stop,
+                // a turn that never began), no carry-on is kept for it: one
+                // left would be taken for a later turn's, and what it was
+                // handed told twice (HM-15b). Not for an end told before, or
+                // one that ended nothing: a carry-on handed since is another
+                // turn's.
+                let done = !applied.replayed && matches!(applied.output, Output::Done);
+                if done {
+                    self.carry_on_flight.remove(thread);
+                }
                 // What the turn committed in a cloud sandbox is backed up,
                 // off the runner's way: its provider may drop it before it
                 // ever sleeps.
@@ -1549,7 +1563,7 @@ impl Runner {
                         links.schedule_checkpoint_refresh(thread, "auto-checkpoint after turn");
                     }
                 }
-                !applied.replayed && matches!(applied.output, Output::Done)
+                done
             }
             // Refused, nothing is kept under the id (a refused command is
             // never stored, #26999): an end its node wrote stays untold, and
@@ -3185,7 +3199,7 @@ impl Runner {
             }
             // Nowhere to run it for now. It keeps its room for a set time.
             match why {
-                Some(why) => self.wait_why.insert(thread.clone(), why),
+                Some(why) => self.wait_why.insert(thread.clone(), WaitWhy { why, start_failed: false }),
                 None => self.wait_why.remove(thread),
             };
             if !self.waiting.contains_key(thread) {
@@ -4863,6 +4877,15 @@ impl Runner {
         (pill_proto::sandbox_workspace_ok(&ws).as_deref() == Some(up_ws.as_str())).then_some(ws)
     }
 
+    /// Whether `head`, refused for `thread`, is held through a line of the
+    /// hub's own queued behind it: refused for where its target says it runs
+    /// (`placement_refused`), parked for its cloud sandbox
+    /// (`sandbox_parked`), or its sandbox could not be started
+    /// (`sandbox_start_refused`).
+    pub(super) fn refusal_lasts(&self, thread: &ThreadId, head: &str) -> bool {
+        [&self.placement_refused, &self.sandbox_parked, &self.sandbox_start_refused].iter().any(|marked| marked.get(thread).is_some_and(|marked| marked == head))
+    }
+
     /// Lets go of what `thread` was refused, and with it any mark that the
     /// refusal was one for where its target says it runs, or its fence's:
     /// never left to read a later refusal of the same head, for another
@@ -4871,6 +4894,7 @@ impl Runner {
         self.placement_refused.remove(thread);
         self.sandbox_parked.remove(thread);
         self.fenced_refused.remove(thread);
+        self.sandbox_start_refused.remove(thread);
         self.refused.remove(thread)
     }
 
@@ -6473,10 +6497,27 @@ impl Runner {
         }
         self.waiting.remove(&thread);
         self.sandbox_said.remove(&thread);
-        let said = self.wait_why.remove(&thread);
-        let Some(row) = self.thread(&thread).await else { return };
+        let (said, start_failed) = self.wait_why.remove(&thread).map_or((None, false), |waited| (Some(waited.why), waited.start_failed));
+        let Some(mut row) = self.thread(&thread).await else { return };
         if row.state != ThreadState::Running {
             return;
+        }
+        // A carry-on its node was handed and never began, that node gone:
+        // still to be run, as when its node goes away ([`Runner::on_away`]),
+        // so it parks below as one never handed does. Kept as handed, it
+        // would stay ahead of the queue in memory alone, asked for again the
+        // moment this turn ends, or never.
+        if self.again_handed(&thread) && !self.transcripts.view(&thread).is_some_and(|view| view.turn_open) {
+            self.transcripts.set(&thread, Meta::Sent(String::new()));
+            self.handed.remove(&thread);
+            // Its turn stopped meanwhile (the stop kept for that node): it
+            // goes, as the stop would have taken it, someone's words in it
+            // held.
+            if self.is_user_stopped(&thread, row.turn.as_ref()) {
+                Box::pin(self.forget_pickup(&thread, Forget::Stop)).await;
+                let Some(now) = self.thread(&thread).await else { return };
+                row = now;
+            }
         }
         let why = said.as_deref().unwrap_or("no node was there to run it");
         if let Some(first) = row.queued.first() {
@@ -6522,7 +6563,8 @@ impl Runner {
         // parks for it too, the first time as well: cloud providers coming
         // back send no `NodeUp`, so refused it would wait for good. One
         // refused for good (a key, a bill, what was asked) never parks, and
-        // one parked before is let go, so the failure is said at once.
+        // one parked before is let go, so the failure is said, once per
+        // message.
         let transient = !handed && said.as_deref().is_some_and(is_transient_sandbox_start_error);
         let permanent = !handed && said.as_deref().is_some_and(is_permanent_sandbox_start_error);
         if permanent && !parked && probe.is_none() {
@@ -6537,6 +6579,21 @@ impl Runner {
         // already ([`Runner::unstarted_expired`]).
         let parked_for_retry = parked || unstarted == ParkUnstarted::Parked;
         let quiet = parked_for_retry || unstarted == ParkUnstarted::Expired;
+        // Its sandbox could not be started, for a reason not known to pass
+        // (one for good among them): marked so, or each node of the
+        // workspace coming up would start it to fail again. Never one that
+        // waited for a machine, or its provider's pool, to connect: that
+        // coming up is what runs it.
+        let lasts = start_failed && said.as_deref().is_some_and(|why| !is_transient_sandbox_start_error(why));
+        if lasts && !quiet && probe.is_none() && self.sandbox_held(&thread, &row).await {
+            if let Some(head) = self.refused.get(&thread).cloned() {
+                self.sandbox_start_refused.insert(thread.clone(), head);
+            }
+        }
+        // What this turn was to run: a carry-on ahead of the queue still
+        // (one its node began, say: never parked above), else the queue's
+        // head.
+        let ahead = self.again.get(&thread).filter(|_| !parked).map(|again| again.id.clone());
         let (outcome, how) = if parked_for_retry && probe.is_none() { (TurnOutcome::Interrupted, HowEnded::Interrupted) } else { (TurnOutcome::Failed, HowEnded::Failed) };
         // Its crash counts go on through the turn the pickup waits for,
         // as when its node goes away ([`Runner::on_away`]).
@@ -6555,12 +6612,8 @@ impl Runner {
             self.transcripts.set_durable(&thread, Meta::Resumed(kept)).await;
         }
         if ended && !quiet {
-            let text = format!("A turn in thread {thread} could not start: {why}. Its message is still queued.");
-            // One per message, as a refused turn's is ([`Runner::fail_turn_as`]):
-            // tried again (a node came, a setting changed) and failed again,
-            // it is a new turn, and nobody is told of it twice.
-            let of = row.queued.first().map_or_else(|| since.to_string(), |first| first.id.clone());
-            self.notice(text, format!("no-node:{thread}:{of}"), Some(&thread)).await;
+            let (text, key) = no_node_notice(&thread, why, ahead.as_deref(), row.queued.first().map(|first| first.id.as_str()), since);
+            self.notice(text, key, Some(&thread)).await;
         }
     }
 
@@ -6712,6 +6765,23 @@ pub(crate) fn folder_names_threads(folder: &str) -> Vec<ThreadId> {
         }
     }
     named
+}
+
+/// What is told of a turn of `thread` that found nowhere to run (`why`), and
+/// the notice's key ([`Runner::on_no_node`]). One per message, as a refused
+/// turn's is ([`Runner::fail_turn_as`]): tried again (a node came, a setting
+/// changed) and failed again, it is a new turn, and nobody is told of it
+/// twice. The message is the carry-on the hub keeps `ahead` of the queue,
+/// else the queue's `first`; with neither, the turn is named by when it
+/// began to wait (`since`), and nothing is said to wait still.
+fn no_node_notice(thread: &ThreadId, why: &str, ahead: Option<&str>, first: Option<&str>, since: Millis) -> (String, String) {
+    let could_not = format!("A turn in thread {thread} could not start: {why}.");
+    let (text, of) = match (ahead, first) {
+        (Some(again), _) => (format!("{could_not} {FAILED_RUNS_AGAIN}"), again.to_owned()),
+        (None, Some(first)) => (format!("{could_not} {FAILED_QUEUED}"), first.to_owned()),
+        (None, None) => (could_not, since.to_string()),
+    };
+    (text, format!("no-node:{thread}:{of}"))
 }
 
 /// Whether a thread's next message gathers for a moment before its turn is
@@ -7284,7 +7354,28 @@ mod tests {
     //! still has going ([`active_jobs_said`]); and what a word answered as
     //! before leaves of the threads that hold background work
     //! ([`apply_replayed_holds_work`]).
+    //! And what is told of a turn that found nowhere to run
+    //! ([`no_node_notice`]).
     use super::*;
+
+    /// One notice per message: keyed by the carry-on kept ahead of the
+    /// queue, else by the queue's head, else by the turn's own wait; and
+    /// only a message that is queued is said to be.
+    #[test]
+    fn a_turn_that_found_nowhere_to_run_is_told_by_what_it_was_to_run() {
+        let thread: ThreadId = pill_proto::IdGen::new().id(1);
+        let told = |ahead: Option<&str>, first: Option<&str>| no_node_notice(&thread, "My laptop is offline", ahead, first, 42);
+        let could_not = format!("A turn in thread {thread} could not start: My laptop is offline.");
+
+        assert_eq!(told(None, Some("m-1")), (format!("{could_not} Its message is still queued."), format!("no-node:{thread}:m-1")));
+        // The carry-on goes first, whatever is queued behind it: tried
+        // again, it is the same one told of.
+        for first in [None, Some("m-1")] {
+            assert_eq!(told(Some("again-7"), first), (format!("{could_not} It carries on once it can run again."), format!("no-node:{thread}:again-7")), "{first:?}");
+        }
+        // Nothing queued nor kept: nothing is said to be.
+        assert_eq!(told(None, None), (could_not.clone(), format!("no-node:{thread}:42")));
+    }
 
     const FIRST: &str = "ask_01ARZ3NDEKTSV4RRFFQ69G5FA1";
     const SECOND: &str = "ask_01ARZ3NDEKTSV4RRFFQ69G5FA2";

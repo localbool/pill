@@ -838,6 +838,141 @@ async fn a_stop_while_a_run_again_waits_for_room_takes_its_never_read_message_of
     assert!(queued_texts(&row).is_empty(), "never put back: {row}");
 }
 
+// --- a stop that lands as the runner is about to ask for a turn --------------
+
+/// Stops `thread`, whose turn waits for room, while the runner is held just
+/// before it reads the thread to ask for its turn
+/// (`PILL_HUB_TEST_PAUSE_WANT`, the file `pause`): let go, it finds the
+/// thread at rest with what the stop left queued, and asks for a turn that
+/// waits for room, before it hears of the stop. That stray wait is given up
+/// as it does.
+fn stopped_as_a_turn_is_asked_for(hub: &HubProcess, client: &mut Client, thread: &str, pause: &std::path::Path) {
+    client.done("thread.interrupt", json!({ "thread": thread }));
+    ended_before_it_started(client, thread);
+    std::fs::remove_file(pause).unwrap();
+    // Said only where the thread waited for room again.
+    let given_up = format!("thread {thread} waited for room with nothing to run after its stop; its place is given up");
+    wait("the stray wait for room, given up", QUICK, || hub.log_text().contains(&given_up).then_some(()));
+    let row = client.thread(thread).0;
+    assert!(row["state"] != "queued" && row["state"] != "running", "at rest after its stop: {row}");
+}
+
+/// itm_01MAHJAHKENKACPGRNZ03KJM0H: a run again's carry-on, its harness
+/// having read its message, waits for room at the head of its queue
+/// (`folded-`, the hub's words alone). The runner, about to ask for the
+/// next turn as it reads the cut turn's end, asks after a member's stop
+/// landed: the thread is left at rest with nothing queued, and room coming
+/// runs nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_as_a_plain_carry_ons_turn_is_asked_for_leaves_nothing_waiting_for_room() {
+    let scratch = Scratch::new("transient-want-stop-plain");
+    let pause = scratch.dir.join("pause-want");
+    let pause_env = pause.display().to_string();
+    let (hub, mut client, mut node, thread, tid, node_id, _) = a_thread_with(&scratch, &[("PILL_HUB_RETRY_LEAST_MS", "100"), ("PILL_HUB_TEST_PAUSE_WANT", pause_env.as_str())]).await;
+    client.done("thread.send", json!({ "thread": thread, "text": "Build the release" }));
+    let first = turn_of(&mut node, &tid).await;
+    node.applied(&first.id).await;
+    let busy_id = room_taken(&mut client, &mut node, &node_id).await;
+
+    std::fs::write(&pause, b"").unwrap();
+    shown_writing(&mut node, &tid, 1, failed(INVALID)).await;
+    wait("the carry-on, heading its queue, waiting for room", QUICK, || {
+        let row = client.thread(&thread).0;
+        let head = &row["queued"][0];
+        (row["state"] == "queued" && head["id"].as_str().is_some_and(|id| id.starts_with("folded-")) && head["text"].as_str().is_some_and(|text| text.contains("passing error"))).then_some(())
+    });
+    stopped_as_a_turn_is_asked_for(&hub, &mut client, &thread, &pause);
+    assert!(queued_texts(&client.thread(&thread).0).is_empty(), "the hub's words went with the stop");
+
+    room_freed(&mut node, &busy_id).await;
+    no_turn_for(&mut node, &tid).await;
+    let row = client.thread(&thread).0;
+    assert!(row["state"] != "queued" && row["state"] != "running" && queued_texts(&row).is_empty(), "{row}");
+}
+
+/// The same with a member's words folded into the carry-on (they steered it
+/// while its node was away, and the node came back without the turn): the
+/// hub's words go, theirs stay, queued on their own and held, and neither
+/// the stray wait nor room coming runs them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_as_a_carry_on_with_a_members_words_is_asked_for_holds_them_waiting_for_no_room() {
+    let scratch = Scratch::new("transient-want-stop-folded");
+    let pause = scratch.dir.join("pause-want");
+    let pause_env = pause.display().to_string();
+    let (hub, mut client, mut node, thread, tid, node_id, key) = a_thread_with(&scratch, &[("PILL_HUB_RETRY_LEAST_MS", "100"), ("PILL_HUB_TEST_PAUSE_WANT", pause_env.as_str())]).await;
+    client.done("thread.send", json!({ "thread": thread, "text": "Build the release" }));
+    let first = turn_of(&mut node, &tid).await;
+    node.applied(&first.id).await;
+    running_on(&mut node, &tid, 1).await;
+    let busy_id = room_taken(&mut client, &mut node, &node_id).await;
+    node.close().await;
+    client.done("thread.steer", json!({ "thread": thread, "text": "Skip the docs" }));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    std::fs::write(&pause, b"").unwrap();
+    let (mut node, _) = StandIn::welcomed_live(&hub.address(), &node_id, &key, std::slice::from_ref(&busy_id)).await;
+    wait("the carry-on with their words, heading its queue, waiting for room", QUICK, || {
+        let row = client.thread(&thread).0;
+        let head = &row["queued"][0];
+        (row["state"] == "queued" && head["id"].as_str().is_some_and(|id| id.starts_with("folded-")) && head["by"]["kind"] == "hub" && head["text"].as_str().is_some_and(|text| text.contains("Skip the docs"))).then_some(())
+    });
+    stopped_as_a_turn_is_asked_for(&hub, &mut client, &thread, &pause);
+    let theirs = |row: &serde_json::Value| queued_texts(row) == ["Skip the docs"] && row["queued"][0]["by"]["kind"] == "member";
+    let row = client.thread(&thread).0;
+    assert!(theirs(&row), "their words alone, as theirs: {row}");
+
+    room_freed(&mut node, &busy_id).await;
+    no_turn_for(&mut node, &tid).await;
+    let row = client.thread(&thread).0;
+    assert!(row["state"] != "queued" && row["state"] != "running" && theirs(&row), "held still: {row}");
+}
+
+/// The same with a notice of the hub's own at the head (a wake fired on the
+/// thread at rest): the stop keeps it, held, and the turn asked for between
+/// the stop and the runner hearing of it, as a second wake joined the
+/// first, waits for no room. Room coming runs nothing; the member's next
+/// message lets the queue run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_as_a_kept_notices_turn_is_asked_for_holds_it_waiting_for_no_room() {
+    let scratch = Scratch::new("transient-want-stop-notice");
+    let pause = scratch.dir.join("pause-want");
+    let pause_env = pause.display().to_string();
+    let (hub, mut client, mut node, thread, tid, node_id, _) = a_thread_with(&scratch, &[("PILL_HUB_RETRY_LEAST_MS", "100"), ("PILL_HUB_TEST_PAUSE_WANT", pause_env.as_str())]).await;
+    client.done("thread.send", json!({ "thread": thread, "text": "Build the release" }));
+    let first = turn_of(&mut node, &tid).await;
+    node.applied(&first.id).await;
+    shown_writing(&mut node, &tid, 1, ended(TurnOutcome::Completed)).await;
+    at_rest(&mut client, &thread);
+    let busy_id = room_taken(&mut client, &mut node, &node_id).await;
+
+    // How many wakes its queue's head, one message, tells of.
+    let wakes = |row: &serde_json::Value| {
+        let head = &row["queued"][0];
+        head["id"].as_str().filter(|id| id.starts_with("wake:")).and(head["text"].as_str()).map_or(0, |text| text.lines().filter(|line| line.starts_with("Your wake ")).count())
+    };
+    let wake = json!({ "kind": "thread", "thread": thread });
+    client.done("wake.set", json!({ "target": wake, "due_at": now_ms() + 200 }));
+    let waiting = wait("the wake, waiting for room", QUICK, || {
+        let row = client.thread(&thread).0;
+        (row["state"] == "queued" && wakes(&row) == 1).then_some(row)
+    });
+    std::fs::write(&pause, b"").unwrap();
+    client.done("wake.set", json!({ "target": wake, "due_at": now_ms() + 200 }));
+    wait("the second wake, joined to the first", QUICK, || (wakes(&client.thread(&thread).0) == 2).then_some(()));
+    stopped_as_a_turn_is_asked_for(&hub, &mut client, &thread, &pause);
+    let kept = |row: &serde_json::Value| row["queued"].as_array().is_some_and(|queued| queued.len() == 1) && row["queued"][0]["id"] == waiting["queued"][0]["id"];
+    let row = client.thread(&thread).0;
+    assert!(kept(&row), "the notice stays, never lost: {row}");
+
+    room_freed(&mut node, &busy_id).await;
+    no_turn_for(&mut node, &tid).await;
+    let row = client.thread(&thread).0;
+    assert!(row["state"] != "queued" && row["state"] != "running" && kept(&row), "held still: {row}");
+
+    client.done("thread.send", json!({ "thread": thread, "text": "Go on" }));
+    turn_of(&mut node, &tid).await;
+}
+
 /// The record ended `thread`'s cut turn before it started, at a member's
 /// stop while it waited for room: its `thread.turn_ended` says so.
 fn ended_before_it_started(client: &mut Client, thread: &str) {

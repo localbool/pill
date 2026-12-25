@@ -684,8 +684,8 @@ pub(super) fn is_transient_sandbox_start_error(why: &str) -> bool {
 
 /// Whether a thread's cloud sandbox that could not be made ready (`why`)
 /// was refused for good by every provider tried: no try again changes it,
-/// so a message parked for its sandbox is let go and said at once, never
-/// tried again until its time to live.
+/// so a message parked for its sandbox is let go and said, once per message,
+/// never tried again until its time to live.
 pub(super) fn is_permanent_sandbox_start_error(why: &str) -> bool {
     let reasons = sandbox_start_reasons(why);
     !reasons.is_empty() && reasons.iter().all(|said| sandbox_reason_permanent(said))
@@ -959,13 +959,15 @@ impl Runner {
                 // put back at the head are queued again as their own (held)
                 // before that head leaves the queue for good.
                 Box::pin(self.stop_drops_pickup(thread, event.detail["turn"].as_str())).await;
-                Box::pin(self.stop_drops_cut_head(thread, event.detail["turn"].as_str())).await;
                 // The stop kept a notice of the hub's own at the head (a
                 // helper's answer told, a job's end): held, never run by
-                // itself, never lost.
+                // itself, never lost. Before a wait for room asked for
+                // between the stop and this is given up below, which leaves
+                // the queue only for a head that is held.
                 if let Some(notice) = event.detail["kept_notice"].as_str() {
                     Box::pin(self.stop_keeps_notice(thread, event.detail["turn"].as_str(), notice)).await;
                 }
+                Box::pin(self.stop_drops_cut_head(thread, event.detail["turn"].as_str())).await;
             }
             EventKind::ThreadArchived => Box::pin(self.forget_pickup(thread, Forget::Leave)).await,
             EventKind::ThreadParked => Box::pin(self.forget_pickup(thread, Forget::Park)).await,
@@ -1008,7 +1010,9 @@ impl Runner {
     /// hold on disk names it, and it is refused, until someone acts on the
     /// thread ([`Runner::someone_acted`]). Nothing when a hold is kept
     /// already (a stop's own words held: they head the queue), or the
-    /// notice heads it no more.
+    /// notice heads it no more. A wait for room asked for since the stop
+    /// gives up its place right after, the head held now
+    /// ([`Runner::stop_drops_cut_head`]).
     async fn stop_keeps_notice(&mut self, thread: &ThreadId, turn: Option<&str>, notice: &str) {
         if self.transcripts.view(thread).and_then(|view| view.pending_recovery).is_some_and(|pending| pending.kept) {
             return;
@@ -1148,7 +1152,8 @@ impl Runner {
     /// read it: the head was the hub's carry-on then, taken off just before
     /// this ([`Runner::stop_drops_pickup`]). Once the head is gone, either
     /// way (or stays, held), a wait left with nothing that runs by itself
-    /// (nothing queued, or only words the stop kept or a refused head)
+    /// (nothing queued, or only words or a notice the stop kept
+    /// ([`Runner::stop_keeps_notice`], held before this), or a refused head)
     /// gives up its place ([`Runner::leave_queue_if_idle`]), as a fenced
     /// pickup's does ([`Runner::fence_waiting_end`]): else the thread waits
     /// for room and, let in, starts an empty turn or runs words that wait
@@ -1670,7 +1675,7 @@ impl Runner {
         let key = format!("crash-spent:{thread}:{seq}");
         let post = Command::NoticePost(NoticePost { deliverables: Vec::new(), links: Vec::new(), id: None, text, key: Some(key.clone()), project, thread: Some(thread.clone()), supersedes: Vec::new() });
         if let Err(err) = self.record.hub(format!("notice:{key}"), post).await {
-            eprintln!("pill-hub: a notice could not be posted: {err}");
+            notice_not_posted(&err);
         }
     }
 
@@ -2174,7 +2179,7 @@ impl Runner {
     /// dispatch places it says so (its own target, else its role's, its
     /// project's or the workspace's: [`crate::targets::placing`]); naming
     /// none, a sandbox bound to it does.
-    async fn sandbox_held(&self, thread: &ThreadId, row: &Thread) -> bool {
+    pub(super) async fn sandbox_held(&self, thread: &ThreadId, row: &Thread) -> bool {
         use pill_proto::targets::ExecTarget;
         let of = row.clone();
         match self.record.read(move |store| crate::targets::placing(store, &of)).await {
@@ -2344,10 +2349,11 @@ impl Runner {
     /// ([`is_transient_sandbox_start_error`], [`Runner::on_no_node`]: cloud
     /// providers coming back send no `NodeUp`); otherwise only parked again
     /// as a wake for it could not reach the sandbox, so a sandbox that never
-    /// comes is said at once as before. A start refused for good
-    /// ([`is_permanent_sandbox_start_error`]) never parks here: its caller
-    /// lets a message parked before go ([`Runner::let_go_unstarted`]) and
-    /// says the failure at once. Never for a turn a member stopped, a thread its
+    /// comes is said as the message first fails, once per message. A start
+    /// refused for good ([`is_permanent_sandbox_start_error`]) never parks
+    /// here: its caller lets a message parked before go
+    /// ([`Runner::let_go_unstarted`]) and says the failure, once per message
+    /// (keyed by it, as `turn-refused:` is). Never for a turn a member stopped, a thread its
     /// harness's watch waits on, a sandbox a member stopped, a link's
     /// sub-agent ([`Runner::may_wake_sandbox`]), nor one on a machine; one past its time to
     /// live is let go here, with one note ([`Runner::unstarted_expired`]).
@@ -2391,8 +2397,9 @@ impl Runner {
 
     /// A message of `thread` parked for its sandbox (F3) whose start was
     /// just refused for good ([`is_permanent_sandbox_start_error`]): no
-    /// longer waited for, so its start's failure is said at once
-    /// ([`Runner::on_no_node`]) rather than tried again until its time to
+    /// longer waited for, so its start's failure is said now, unless it was
+    /// for this message before (one notice per message,
+    /// [`Runner::on_no_node`]), rather than tried again until its time to
     /// live. It stays queued, refused. True when one was parked.
     pub(super) async fn let_go_unstarted(&mut self, thread: &ThreadId, row: &Thread) -> bool {
         let Some(first) = row.queued.first() else { return false };
@@ -2436,7 +2443,7 @@ impl Runner {
         let key = format!("unstarted-expired:{thread}:{}", pending.queued.as_deref().unwrap_or_default());
         let post = Command::NoticePost(NoticePost { deliverables: Vec::new(), links: Vec::new(), id: None, text, key: Some(key.clone()), project: row.project.clone(), thread: Some(thread.clone()), supersedes: Vec::new() });
         if let Err(err) = self.record.hub(format!("notice:{key}"), post).await {
-            eprintln!("pill-hub: a notice could not be posted: {err}");
+            notice_not_posted(&err);
         }
     }
 
@@ -2531,7 +2538,7 @@ impl Runner {
         let key = format!("pickup-expired:{thread}:{}", pending.turn);
         let post = Command::NoticePost(NoticePost { deliverables: Vec::new(), links: Vec::new(), id: None, text, key: Some(key.clone()), project: row.project.clone(), thread: Some(thread.clone()), supersedes: Vec::new() });
         if let Err(err) = self.record.hub(format!("notice:{key}"), post).await {
-            eprintln!("pill-hub: a notice could not be posted: {err}");
+            notice_not_posted(&err);
         }
         true
     }
@@ -2747,7 +2754,7 @@ impl Runner {
         let key = format!("pickup-expired:{thread}:{}", pending.turn);
         let post = Command::NoticePost(NoticePost { deliverables: Vec::new(), links: Vec::new(), id: None, text, key: Some(key.clone()), project: row.and_then(|row| row.project), thread: Some(thread.clone()), supersedes: Vec::new() });
         if let Err(err) = self.record.hub(format!("notice:{key}"), post).await {
-            eprintln!("pill-hub: a notice could not be posted: {err}");
+            notice_not_posted(&err);
         }
         true
     }

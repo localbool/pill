@@ -390,8 +390,9 @@ async fn a_refused_turn_refused_again_is_never_left_running_and_runs_once_its_ac
 }
 
 /// A message no node was there to run, tried again and failed again, is a
-/// new turn each time but one notice; the next message to fail so has a
-/// notice of its own (itm_01MAF5DBXMS3137DSHPP781V1E).
+/// new turn each time but one notice, for whatever reason it fails the next
+/// time; the next message to fail so has a notice of its own
+/// (itm_01MAF5DBXMS3137DSHPP781V1E, itm_01MAGHJ7JYP96ZYXDQJJF0Q0XT).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_message_no_node_ran_is_told_once_however_often_it_is_tried() {
     let scratch = Scratch::new("no-node-told-once");
@@ -399,44 +400,71 @@ async fn a_message_no_node_ran_is_told_once_however_often_it_is_tried() {
     let mut client = hub.client();
     client.harness("a-harness");
     // Its machine never connects.
-    hub.pair("My laptop");
+    let (laptop, _) = hub.pair("My laptop");
     let thread = client.created("thread.create", json!({ "title": "Away", "harness": "a-harness" }));
     let failed_after = |client: &mut Client, before: &serde_json::Value| {
         wait("a turn no node took to end failed", QUICK, || {
             let (row, _) = client.thread(&thread);
-            (row["last_turn"]["how"] == "failed" && row["last_turn"]["turn"] != *before && row["state"] != "running").then_some(row)
+            (row["last_turn"]["how"] == "failed" && row["last_turn"]["turn"] != before["last_turn"]["turn"] && row["state"] != "running").then_some(row)
         })
     };
-    let told = |client: &mut Client, count: usize| {
-        let texts = |client: &mut Client| -> Vec<String> {
+    // The thread's notices of a turn that found nowhere to run: each one's
+    // key and words, once there are `count`. Each is posted before the hub
+    // takes up anything after the turn it tells of, so once a later one is
+    // there, so is every one before it.
+    let told = |client: &mut Client, count: usize| -> Vec<(String, String)> {
+        wait("its notices", QUICK, || {
             let notices = client.get("rows", json!({ "kind": "notice" }));
-            notices.as_array().unwrap().iter().filter_map(|n| n["row"]["text"].as_str()).filter(|t| t.contains("could not start")).map(str::to_owned).collect()
-        };
-        // Posted just after the turn's end is recorded.
-        wait("its notice", QUICK, || (texts(client).len() >= count).then_some(()));
-        std::thread::sleep(Duration::from_millis(500));
-        let texts = texts(client);
-        assert_eq!(texts.len(), count, "{texts:?}");
+            let ours: Vec<_> = notices
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|notice| &notice["row"])
+                .filter(|row| row["thread"] == thread.as_str())
+                .filter_map(|row| Some((row["key"].as_str().filter(|key| key.starts_with("no-node:"))?.to_owned(), row["text"].as_str()?.to_owned())))
+                .collect();
+            (ours.len() >= count).then_some(ours)
+        })
     };
+    let key = |message: &serde_json::Value| format!("no-node:{thread}:{}", message["id"].as_str().unwrap_or_default());
+    let reason = |row: &serde_json::Value| row["last_turn"]["reason"].as_str().unwrap_or_default().to_owned();
 
     client.done("thread.send", json!({ "thread": thread, "text": "First" }));
     let first = failed_after(&mut client, &serde_json::Value::Null);
-    let head = first["queued"][0]["id"].clone();
-    assert_eq!(first["queued"][0]["text"], "First", "{first}");
-    told(&mut client, 1);
+    let head = first["queued"][0].clone();
+    assert_eq!(head["text"], "First", "{first}");
+    let once = told(&mut client, 1);
+    assert_eq!(once.len(), 1, "{once:?}");
+    assert_eq!(once[0].0, key(&head), "{once:?}");
+    assert!(once[0].1.contains(&reason(&first)) && once[0].1.ends_with("Its message is still queued."), "{once:?}");
 
     // Something new for it: the same message is tried again, and fails
-    // again in a turn of its own.
+    // again in a turn of its own, for the same reason.
     client.done("thread.send", json!({ "thread": thread, "text": "Second" }));
-    let again = failed_after(&mut client, &first["last_turn"]["turn"]);
-    assert_eq!(again["queued"][0]["id"], head, "the same message heads its queue: {again}");
-    told(&mut client, 1);
+    let again = failed_after(&mut client, &first);
+    assert_eq!(again["queued"][0]["id"], head["id"], "the same message heads its queue: {again}");
+    assert_eq!(reason(&again), reason(&first), "{again}");
 
-    // That one taken back: the next message's failure is its own.
-    client.done("thread.queued_cancel", json!({ "thread": thread, "message": head }));
-    let next = failed_after(&mut client, &again["last_turn"]["turn"]);
-    assert_eq!(next["queued"][0]["text"], "Second", "{next}");
-    told(&mut client, 2);
+    // Kept to its machine, which is away: the same message is tried again,
+    // and fails for another reason.
+    client.done("thread.set_target", json!({ "thread": thread, "target": format!("node:{laptop}") }));
+    let other = failed_after(&mut client, &again);
+    assert_eq!(other["queued"][0]["id"], head["id"], "the same message heads its queue: {other}");
+    assert!(reason(&other).contains("My laptop is offline"), "for another reason: {other}");
+
+    // That one taken back: the next message's failure is its own. Its
+    // notice comes after any of the tries before it.
+    client.done("thread.queued_cancel", json!({ "thread": thread, "message": head["id"] }));
+    let next = failed_after(&mut client, &other);
+    let second = next["queued"][0].clone();
+    assert_eq!(second["text"], "Second", "{next}");
+    let mut twice = told(&mut client, 2);
+    twice.sort_by_key(|(at, _)| *at != key(&head));
+    assert_eq!(twice.len(), 2, "one notice for each message: {twice:?}");
+    assert_eq!(twice[0], once[0], "the first told once, in the words it failed with first");
+    assert_eq!(twice[1].0, key(&second), "{twice:?}");
+    // Told already is no failure to tell.
+    assert!(!hub.log_text().contains("a notice could not be posted"), "{}", hub.log_text());
 }
 
 /// A thread made on an API provider that a member then switched off: its

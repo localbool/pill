@@ -149,9 +149,10 @@ pub(super) enum PlacementLift {
     /// A lasting placement refusal of a conversation of this contact: where
     /// the contact runs (its pin), or how, changed (Review 2).
     Contact(String),
-    /// Every lasting placement refusal: a node paired, joined, revoked or
-    /// its Isolated VM set, or a place, a sandbox provider or a reach
-    /// changed.
+    /// Every lasting placement refusal, and every message refused as its
+    /// cloud sandbox could not be started (`sandbox_start_refused`): a node
+    /// paired, joined, revoked or its Isolated VM set, or a place, a sandbox
+    /// provider or a reach changed.
     Placements,
 }
 
@@ -193,7 +194,8 @@ pub(super) fn placement_lift(event: &Event) -> Option<PlacementLift> {
 /// Whether `lift` lets go of `thread`'s refusal, or of its turn waiting
 /// for somewhere to run: `head` the message refused or waiting (None: not
 /// known), `lasting` when the refusal is one for where its target says it
-/// runs, `project`, `role` and `contact` (whose conversation it is) read of
+/// runs, or its cloud sandbox could not be started
+/// (`sandbox_start_refused`), `project`, `role` and `contact` (whose conversation it is) read of
 /// its row when asked for (None: not read, or gone).
 pub(super) fn placement_lifts(lift: &PlacementLift, thread: &ThreadId, head: Option<&str>, lasting: bool, project: Option<&str>, role: Option<&str>, contact: Option<&str>) -> bool {
     match lift {
@@ -2821,7 +2823,9 @@ impl Runner {
         let mut wanted = Vec::new();
         let mut placed_again = Vec::new();
         for (thread, refused_head) in refused.into_iter().map(|(t, h)| (t, Some(h))).chain(waiting.into_iter().map(|t| (t, None))) {
-            let lasting = refused_head.is_some() && self.placement_refused.get(&thread) == refused_head.as_ref();
+            // One whose sandbox could not be started is let go by a change
+            // of a provider too: no node coming up tries it again.
+            let lasting = refused_head.is_some() && [self.placement_refused.get(&thread), self.sandbox_start_refused.get(&thread)].contains(&refused_head.as_ref());
             let row = match reads_row {
                 true => self.thread(&thread).await,
                 false => None,
@@ -2843,6 +2847,7 @@ impl Runner {
                 LiftAction::Unmark => {
                     self.placement_refused.remove(&thread);
                     self.sandbox_parked.remove(&thread);
+                    self.sandbox_start_refused.remove(&thread);
                 }
                 LiftAction::Want => {
                     // Its cut turn is taken up where it runs now, ahead of

@@ -2748,6 +2748,7 @@ impl Runner {
             placement_refused: self.placement_refused.get(&row.id).map(String::as_str),
             sandbox_parked: self.sandbox_parked.get(&row.id).map(String::as_str),
             fenced_refused: self.fenced_refused.get(&row.id).map(String::as_str),
+            sandbox_start_refused: self.sandbox_start_refused.get(&row.id).map(String::as_str),
             cut_recovery: self.awaits_cut_recovery(&row),
             limit_parked: self.limit_watch.is_watching(&row.id) || self.limit_watch.is_outage_parked(&row.id),
             swept: self.swept_idle.get(&row.id).map(String::as_str),
@@ -3704,9 +3705,6 @@ impl Runner {
             }
             if self.end_turn_upto(&row.id, id, how, view.error.clone(), view.ended_seq).await {
                 self.settled.insert(row.id.clone(), view.ended_seq);
-                // Ended here, never by its node's end mark: no
-                // carry-on is kept for it (HM-15b).
-                self.carry_on_flight.remove(&row.id);
                 // Failed for good at a limit or by an outage (its
                 // hold over while the hub was away, say): its
                 // harness's watch resumes it, as it would have.
@@ -5517,6 +5515,9 @@ pub(super) struct IdleHolds<'a> {
     /// The failed message its worker's fence left queued
     /// (`fenced_refused`): never lifted for a wedged check-in either.
     pub fenced_refused: Option<&'a str>,
+    /// The message refused as its cloud sandbox could not be started
+    /// (`sandbox_start_refused`): never lifted for a wedged check-in either.
+    pub sandbox_start_refused: Option<&'a str>,
     /// Its cut turn is still to be taken up
     /// ([`Runner::awaits_cut_recovery`]), ahead of the message refused for
     /// it: never lifted for a wedged check-in either.
@@ -5557,7 +5558,7 @@ pub(super) fn classify_idle_queued(row: &Thread, seen_rev: pill_proto::Revision,
     let Some(first) = holds.again.or(row.queued.first()) else {
         return IdleSweep::Skip;
     };
-    let lasting = holds.placement_refused == Some(first.id.as_str()) || holds.sandbox_parked == Some(first.id.as_str()) || holds.fenced_refused == Some(first.id.as_str()) || holds.cut_recovery;
+    let lasting = [holds.placement_refused, holds.sandbox_parked, holds.fenced_refused, holds.sandbox_start_refused].contains(&Some(first.id.as_str())) || holds.cut_recovery;
     if holds.refused == Some(first.id.as_str()) && !wedged_lift(row, holds.limit_parked, lasting) {
         return IdleSweep::Skip;
     }

@@ -507,7 +507,13 @@ struct Pooled {
 
 #[cfg(unix)]
 async fn pooled(scratch: &Scratch) -> Pooled {
-    let hub = HubProcess::start(&scratch.dir, &[]);
+    pooled_with(scratch, &[]).await
+}
+
+/// [`pooled`], its hub started with `env`.
+#[cfg(unix)]
+async fn pooled_with(scratch: &Scratch, env: &[(&str, &str)]) -> Pooled {
+    let hub = HubProcess::start(&scratch.dir, env);
     let mut client = hub.client();
     client.harness("a-harness");
     let (laptop, _) = hub.pair("Laptop");
@@ -603,6 +609,29 @@ async fn sealed_work_on_a_pool_sandbox_is_refused_saying_what_would_let_it_run()
     ran.sort();
     threads.sort();
     assert_eq!(ran, threads, "each of them, once");
+    drop(client);
+    drop(hub);
+}
+
+/// A message for a provider's pool with none of its sandboxes connected
+/// waits, then fails saying so. That is no sandbox that failed to start: the
+/// one that comes up is what it waited for, and runs it at once, with
+/// nobody acting on its thread (`waves/active` #65017 P1-1).
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_refused_with_no_pool_sandbox_connected_runs_as_one_comes_up() {
+    let scratch = Scratch::new("machine-reach-pool-away");
+    let Pooled { hub, mut client, pool, sandbox, sandbox_key, on_pool, .. } = pooled_with(&scratch, &[("PILL_HUB_NO_NODE_MS", "300")]).await;
+    on_pool.close().await;
+    let thread = client.created("thread.create", json!({ "title": "Never ran", "harness": "a-harness" }));
+    client.done("thread.set_target", json!({ "thread": thread, "target": format!("sandbox:{pool}") }));
+    client.done("thread.send", json!({ "thread": thread, "text": "First" }));
+    let (_, error) = failed_turn(&mut client, &thread);
+    assert!(error.contains("no Pool sandbox is connected yet"), "it says what it waited for: {error:?}");
+
+    let mut on_pool = StandIn::welcomed_in_sandbox(&hub.address(), &sandbox, &sandbox_key, &["durable_steer"], &pool).await;
+    let turn = a_turn(&mut on_pool).await;
+    assert_eq!((turn.thread.as_str(), turn.message.text.as_str()), (thread.as_str(), "First"), "the queued message runs there");
     drop(client);
     drop(hub);
 }

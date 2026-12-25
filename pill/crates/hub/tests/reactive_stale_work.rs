@@ -213,13 +213,13 @@ impl World {
     }
 
     /// The turn of `thread` the node is handed next (after the `seen`
-    /// already), taken and begun: it runs.
-    async fn take_turn(&mut self, thread: &str, seen: usize) -> StartTurn {
+    /// already), neither taken nor begun yet.
+    async fn next_turn(&mut self, thread: &str, seen: usize) -> StartTurn {
         let id = thread_id(thread);
-        let turn = loop {
+        loop {
             let turns = self.turns_of(thread);
             if turns.len() > seen {
-                break turns[seen].clone();
+                return turns[seen].clone();
             }
             let from = self.frames.len();
             self.until_from(from, &format!("turn {} of {thread}", seen + 1), |frame| match frame {
@@ -227,7 +227,14 @@ impl World {
                 _ => None,
             })
             .await;
-        };
+        }
+    }
+
+    /// The turn of `thread` the node is handed next (after the `seen`
+    /// already), taken and begun: it runs.
+    async fn take_turn(&mut self, thread: &str, seen: usize) -> StartTurn {
+        let id = thread_id(thread);
+        let turn = self.next_turn(thread, seen).await;
         self.node.applied(&turn.id).await;
         let seq = self.next_seq(&id);
         self.node.send(&NodeFrame::Entry(mark_piece(&id, seq, started()))).await;
@@ -2989,6 +2996,16 @@ fn quick_cut(config: &mut Config) {
 /// landing under it, cut once it wrote: its carry-on is told the delta.
 /// Gives the thread, the delta's words and the carry-on.
 async fn cut_carry_on(world: &mut World) -> (String, String, StartTurn) {
+    let (plan, told) = cut_as_a_delta_waits(world).await;
+    let carry = world.take_turn(&plan, 2).await;
+    assert!(carry.message.id.starts_with("again-"), "a carry-on of the hub's own: {}", carry.message.id);
+    assert!(context_of(&carry).contains(&told), "the carry-on is told the delta: {:?}", carry.message.context);
+    (plan, told, carry)
+}
+
+/// [`cut_carry_on`] up to the cut: its carry-on is still to be handed.
+/// Gives the thread and the delta's words.
+async fn cut_as_a_delta_waits(world: &mut World) -> (String, String) {
     let (project, _) = world.client.project_with("Spring launch", json!({ "harness": "a-harness" }));
     world.client.done("board.create_channel", json!({ "project": project, "path": "waves/active" }));
     world.client.done("board.task_create", json!({ "project": project, "channel": "waves/active", "text": "Gateway handoff ready for review" }));
@@ -3000,10 +3017,7 @@ async fn cut_carry_on(world: &mut World) -> (String, String, StartTurn) {
     let outcome = world.client.created("outcome.create", json!({ "project": project, "title": "Daily-Driver UX" }));
     let told = format!("{outcome} Daily-Driver UX");
     end_as(world, &plan, Some("Working on the plan."), cut_under()).await;
-    let carry = world.take_turn(&plan, 2).await;
-    assert!(carry.message.id.starts_with("again-"), "a carry-on of the hub's own: {}", carry.message.id);
-    assert!(context_of(&carry).contains(&told), "the carry-on is told the delta: {:?}", carry.message.context);
-    (plan, told, carry)
+    (plan, told)
 }
 
 /// Review 1 P2-2 (b): a carry-on cut under it before its harness wrote
@@ -4125,26 +4139,63 @@ async fn a_carry_on_ended_by_a_reconcile_never_takes_back_what_it_was_handed_for
     world.client.at_rest(&plan, 0, WITHIN);
     ends_seen_again(&plan);
     assert_eq!(world.row(&plan)["last_turn"]["how"], "completed", "ended by the reconcile, as its node said");
+    a_later_turn_cut_before_writing_is_not_told_again(&mut world, &plan, &told).await;
+    world.stop().await;
+}
 
-    // Its harness wakes itself: a turn its node begins, the hub handing
-    // nothing for it.
-    let id = thread_id(&plan);
+/// `plan`'s harness wakes itself after its carry-on's turn ended: a turn its
+/// node begins, the hub handing nothing for it, cut before it wrote. Its own
+/// carry-on is not told `told`, which the ended one was handed.
+async fn a_later_turn_cut_before_writing_is_not_told_again(world: &mut World, plan: &str, told: &str) {
+    let id = thread_id(plan);
     let seq = world.next_seq(&id);
     world.node.send(&NodeFrame::Entry(mark_piece(&id, seq, started()))).await;
     world.until("the start, acknowledged", |frame| acked(frame, &id, seq)).await;
     let deadline = Instant::now() + WITHIN;
-    while world.state(&plan) != "running" {
-        assert!(Instant::now() < deadline, "the turn its node began was never let in: {}", world.row(&plan));
+    while world.state(plan) != "running" {
+        assert!(Instant::now() < deadline, "the turn its node began was never let in: {}", world.row(plan));
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let seen = world.turns_of(&plan).len();
-    end_as(&mut world, &plan, None, cut_under()).await;
+    let seen = world.turns_of(plan).len();
+    end_as(world, plan, None, cut_under()).await;
 
-    let again = world.take_turn(&plan, seen).await;
+    let again = world.take_turn(plan, seen).await;
     assert!(again.message.id.starts_with("again-"), "{}", again.message.id);
-    assert!(!context_of(&again).contains(&told), "the ended carry-on's delta was taken back for a later turn: {:?}", again.message.context);
-    end_as(&mut world, &plan, Some("Done."), ended(TurnOutcome::Completed)).await;
-    world.client.at_rest(&plan, 0, WITHIN);
+    assert!(!context_of(&again).contains(told), "the ended carry-on's delta was taken back for a later turn: {:?}", again.message.context);
+    end_as(world, plan, Some("Done."), ended(TurnOutcome::Completed)).await;
+    world.client.at_rest(plan, 0, WITHIN);
+}
+
+/// itm_01MAC1QZXH1DPWGNF9BSNW7DXA: a hub carry-on told the delta, taken by
+/// its node and stopped before it began, is ended by the hub, its node
+/// having no end to say: no carry-on is kept for it either, whichever way
+/// the hub ends a turn. A later turn of its node's own, cut before writing,
+/// never takes back what that carry-on was handed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_carry_on_the_hub_ends_itself_never_takes_back_what_it_was_handed_for_a_later_turn() {
+    let mut world = World::start_config("reactive-hub-ended-carry-on", 32, false, quick_cut).await;
+    let (plan, told) = cut_as_a_delta_waits(&mut world).await;
+    let carry = world.next_turn(&plan, 2).await;
+    assert!(carry.message.id.starts_with("again-"), "a carry-on of the hub's own: {}", carry.message.id);
+    assert!(context_of(&carry).contains(&told), "the carry-on is told the delta: {:?}", carry.message.context);
+    world.node.applied(&carry.id).await;
+
+    // Stopped, its node saying only that it did as asked.
+    world.client.done("thread.interrupt", json!({ "thread": plan }));
+    let id = thread_id(&plan);
+    let stop = world
+        .until("the stop", |frame| match frame {
+            HubFrame::Interrupt(order) if order.thread == id => Some(order.id.clone()),
+            _ => None,
+        })
+        .await;
+    world.node.applied(&stop).await;
+    let deadline = Instant::now() + WITHIN;
+    while world.row(&plan)["last_turn"]["reason"] != "it was stopped" {
+        assert!(Instant::now() < deadline, "the hub never ended the stopped turn: {}", world.row(&plan));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    a_later_turn_cut_before_writing_is_not_told_again(&mut world, &plan, &told).await;
     world.stop().await;
 }
 

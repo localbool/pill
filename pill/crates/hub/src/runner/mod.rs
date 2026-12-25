@@ -650,6 +650,18 @@ pub(crate) struct Runner {
     /// the thread itself, or a claim it is given again. Honoured only while
     /// `refused` names the same message.
     pub fenced_refused: HashMap<ThreadId, String>,
+    /// Of `refused`, the messages refused as their thread's cloud sandbox
+    /// could not be started ([`WaitWhy::start_failed`]), for a reason not
+    /// known to pass ([`Runner::on_no_node`]; a key refused, a sandbox
+    /// server that stops as it starts, say), with no wake of it armed. Never
+    /// one that only waited for a machine or a provider's pool to connect,
+    /// which that one coming up lets go. Held through a hub's own
+    /// line and another node or sandbox link coming back, which would only
+    /// start it to fail again, each time; let go by its own link (or
+    /// runner) coming back, someone's message, or a change that may repair
+    /// it: of the routing, an account or a model, of a provider or of where
+    /// it may run. Honoured only while `refused` names the same message.
+    pub sandbox_start_refused: HashMap<ThreadId, String>,
     /// What a turn that was cut under its harness was told, read from its
     /// transcript, to be run again ahead of the thread's queue.
     pub again: HashMap<ThreadId, QueuedMessage>,
@@ -686,7 +698,7 @@ pub(crate) struct Runner {
     pub waiting: HashMap<ThreadId, Millis>,
     /// Why such a turn waits, when its target says: its node is offline,
     /// its Isolated VM is off... Said if it fails for waiting too long.
-    pub wait_why: HashMap<ThreadId, String>,
+    pub wait_why: HashMap<ThreadId, WaitWhy>,
     /// Why its node could not make a thread, until it does: a turn sent
     /// right behind the making that fails for want of the thread fails with
     /// this instead ([`Runner::turn_failure`]).
@@ -1320,6 +1332,25 @@ fn wedged_lift(row: &Thread, parked: bool, lasting: bool) -> bool {
     !lasting && wedged_check_in(row, parked)
 }
 
+/// Why a turn waits for somewhere to run ([`Runner::wait_why`]).
+#[derive(Clone, Debug)]
+pub struct WaitWhy {
+    pub why: String,
+    /// Its cloud sandbox was made, woken or reached for it, and that failed
+    /// ([`Msg::SandboxFailed`]): never a wait for a machine, or a sandbox of
+    /// a provider's pool, to connect.
+    pub start_failed: bool,
+}
+
+/// Says that a notice could not be posted, and why. Not one whose key was
+/// posted already in other words (`IdReused`: the same message failed again,
+/// for another reason): that is one notice told once, as it is meant to be.
+fn notice_not_posted(err: &pill_proto::Rejected) {
+    if !matches!(err, pill_proto::Rejected::IdReused { .. }) {
+        eprintln!("pill-hub: a notice could not be posted: {err}");
+    }
+}
+
 /// Whether a queued message is a line of the hub's own (a pulse, a job's
 /// end, a stale-work wake), never someone's: queued by the hub for no one,
 /// and not come in on a channel (Review 2 P2-A). One not found is someone's.
@@ -1843,6 +1874,11 @@ impl Runner {
                     // sandbox or on a machine, unless what came back is what
                     // ran it: that turn's carry-on was queued ahead of it
                     // just above, and goes first.
+                    // Nor one whose sandbox could not be started, for a
+                    // reason not known to pass, unless what came back is
+                    // that sandbox's link or what runs it: tried again at
+                    // each node of the workspace coming up, it would fail
+                    // each time, without end.
                     let cut = Box::pin(self.refused_for_cut_recovery()).await;
                     let watch = &self.limit_watch;
                     let placed = &self.placement_refused;
@@ -1850,14 +1886,19 @@ impl Runner {
                     // Nor one its worker's fence left queued: no node coming
                     // back gives it its claim again.
                     let fenced = &self.fenced_refused;
+                    let unstarted = &self.sandbox_start_refused;
                     let (transcripts, links) = (&self.transcripts, self.sandbox_links.as_deref());
                     self.refused.retain(|thread, head| {
-                        watch.is_watching(thread) || placed.get(thread) == Some(head) || fenced.get(thread) == Some(head) || ((parked.get(thread) == Some(head) || cut.contains(thread)) && !runs_thread(transcripts, links, thread, &node))
+                        watch.is_watching(thread)
+                            || placed.get(thread) == Some(head)
+                            || fenced.get(thread) == Some(head)
+                            || ((parked.get(thread) == Some(head) || unstarted.get(thread) == Some(head) || cut.contains(thread)) && !runs_thread(transcripts, links, thread, &node))
                     });
                     let refused = &self.refused;
                     self.placement_refused.retain(|thread, head| refused.get(thread) == Some(head));
                     self.sandbox_parked.retain(|thread, head| refused.get(thread) == Some(head));
                     self.fenced_refused.retain(|thread, head| refused.get(thread) == Some(head));
+                    self.sandbox_start_refused.retain(|thread, head| refused.get(thread) == Some(head));
                     // Its threads are looked at now, settled and sent what
                     // was kept above first (Track C), a slice at a time
                     // ([`Runner::request_reconcile`]): only those still on
@@ -2152,7 +2193,7 @@ impl Runner {
                 Msg::SandboxReady { thread } => Box::pin(self.dispatch(&thread, None, false)).await,
                 Msg::SandboxFailed { thread, why } => {
                     if let Some(since) = self.waiting.get(&thread).copied() {
-                        self.wait_why.insert(thread.clone(), why);
+                        self.wait_why.insert(thread.clone(), WaitWhy { why, start_failed: true });
                         Box::pin(self.on_no_node(thread, since)).await;
                     }
                 }
@@ -2348,7 +2389,7 @@ impl Runner {
     async fn notice(&self, text: String, key: String, thread: Option<&ThreadId>) {
         let post = Command::NoticePost(NoticePost { deliverables: Vec::new(), links: Vec::new(), id: None, text, key: Some(key.clone()), project: None, thread: thread.cloned(), supersedes: Vec::new() });
         if let Err(err) = self.record.hub(format!("notice:{key}"), post).await {
-            eprintln!("pill-hub: a notice could not be posted: {err}");
+            notice_not_posted(&err);
         }
     }
 
@@ -2583,6 +2624,8 @@ impl Runner {
             // goes first, once its node or sandbox is back.
             // Nor one its worker's fence left queued: its work is another's
             // or done, whatever it could run on now.
+            // One whose sandbox could not be started goes with the rest
+            // (`sandbox_start_refused`): what changed may be what it lacked.
             let cut = Box::pin(self.refused_for_cut_recovery()).await;
             let watch = &self.limit_watch;
             let placed = &self.placement_refused;
@@ -2595,6 +2638,7 @@ impl Runner {
             self.placement_refused.retain(|thread, head| refused.get(thread) == Some(head));
             self.sandbox_parked.retain(|thread, head| refused.get(thread) == Some(head));
             self.fenced_refused.retain(|thread, head| refused.get(thread) == Some(head));
+            self.sandbox_start_refused.retain(|thread, head| refused.get(thread) == Some(head));
             // Every thread is looked at again, once the rest of the batch
             // is taken up: by the caller, at the depth a node coming back
             // looks at its own (#25070). The refusals go now, so what the
@@ -2796,12 +2840,13 @@ impl Runner {
                     // another thread's message tries it again: judged by
                     // whose the message is, never by who queued it (Review 2
                     // P2-A). So too a head parked for its sandbox: a
-                    // hub's line never cuts its backoff short (#48008). And a
-                    // head behind a cut turn still to be taken up: its
+                    // hub's line never cuts its backoff short (#48008), nor
+                    // starts again a sandbox that could not be started. And
+                    // a head behind a cut turn still to be taken up: its
                     // carry-on goes first. And one its worker's fence left
                     // queued: an answer to its own ask lets go of that, by
                     // the ask ([`Runner::answer_lifts_fence`]).
-                    let lasting = self.fence_holds(&thread) || self.refused.get(&thread).is_some_and(|head| self.placement_refused.get(&thread) == Some(head) || self.sandbox_parked.get(&thread) == Some(head));
+                    let lasting = self.fence_holds(&thread) || self.refused.get(&thread).is_some_and(|head| self.refusal_lasts(&thread, head));
                     let cut = self.refused.contains_key(&thread) && has_unparked_cut_recovery(&self.transcripts, &thread);
                     let keeps = (lasting || cut) && {
                         let message = event.detail["message"].as_str().unwrap_or_default().to_owned();

@@ -30,7 +30,7 @@ use common::*;
 use futures_util::{SinkExt, StreamExt};
 use pill_hub::sandbox_links::{BindingState, EnsureOpts};
 use pill_hub::{Clock, Config, Hub, ManualClock};
-use pill_proto::wire::{Ack, Applied, Carries, EntryFrame, Hello, HubFrame, NodeFrame, StartTurn, TurnOutcome, THREAD_BASES_FEATURE, WIRE_VERSION};
+use pill_proto::wire::{Ack, Applied, Carries, EntryFrame, Hello, HubFrame, NodeFrame, StartTurn, TurnEnd, TurnMark, TurnOutcome, THREAD_BASES_FEATURE, WIRE_VERSION};
 use pill_proto::{IdGen, NodeId, SandboxProvider, ThreadId, Workspace, WORKSPACE_KEY};
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1922,6 +1922,261 @@ async fn a_fresh_message_whose_sandbox_is_refused_for_good_is_said_at_once_and_n
     assert!(notices.contains("401 unauthorized"), "{notices}");
     assert_ne!(s.state(&thread), "running");
     assert!(s.queued(&thread).contains("Go"), "still queued: {}", s.queued(&thread));
+}
+
+/// What a provider says of a sandbox whose server could not start, in words
+/// that say neither that it passes nor that it is for good (a live thread's
+/// own, `itm_01MAGHJ7JYP96ZYXDQJJF0Q0XT`).
+const UNSTARTABLE: &str = r#"{"error":{"code":"failed","message":"the sandbox server stopped as it started (exit 1): unable to open database file"}}"#;
+
+/// `thread`'s last turn, once one after `before` ended failed.
+async fn failed_after(s: &mut Setup, thread: &ThreadId, before: &serde_json::Value) -> serde_json::Value {
+    let until = tokio::time::Instant::now() + WITHIN;
+    loop {
+        let row = s.member.thread(thread.as_str()).0;
+        let last = &row["last_turn"];
+        if last["how"] == "failed" && last["turn"] != *before && row["state"] != "running" {
+            return last["turn"].clone();
+        }
+        assert!(tokio::time::Instant::now() < until, "no turn failed since: {row}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// `thread`'s sandbox is not made again by itself: none asked for in a
+/// while, its message still queued and no turn of its running.
+async fn left_alone(s: &mut Setup, thread: &ThreadId, what: &str) {
+    let creates = s.creates();
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    assert_eq!(s.creates(), creates, "tried again: {what}");
+    assert_ne!(s.state(thread), "running", "{what}");
+    assert!(s.queued(thread).contains("Go"), "still queued: {}", s.queued(thread));
+}
+
+/// A setup whose thread's first message (`Go`) failed as its sandbox could
+/// not be started, its provider answering `refusal`, not known to pass and
+/// told as `said`. The thread and that turn. A start has longer than the provider takes to say so, so the
+/// failure itself ends the turn.
+async fn unstartable(name: &str, refusal: &str, said: &str) -> (Setup, tokio::task::JoinHandle<()>, ThreadId, serde_json::Value) {
+    let mut s = setup(name, |config| {
+        quick(config);
+        config.sandbox_wake_ms = 10_000;
+    })
+    .await;
+    let tick = ticking(&s.clock);
+    let thread = s.thread("Unstartable");
+    s.refuse(refusal);
+    s.member.done("thread.send", json!({ "thread": thread, "text": "Go" }));
+    let failed = failed_after(&mut s, &thread, &serde_json::Value::Null).await;
+    assert!(!parked_unstarted(&s, &thread), "not known to pass: never parked");
+    left_alone(&mut s, &thread, "as it failed").await;
+    let notices = s.notices();
+    assert_eq!(notices.matches("could not start:").count(), 1, "one note: {notices}");
+    assert!(notices.contains(said), "{notices}");
+    (s, tick, thread, failed)
+}
+
+/// itm_01MAGHJ7JYP96ZYXDQJJF0Q0XT: a message whose sandbox could not be
+/// started, for a reason known neither to pass nor to be for good, is not
+/// tried again as another thread's sandbox connects, nor for a line of the
+/// hub's own queued behind it: each would only start it to fail again. A
+/// member's message runs it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_whose_sandbox_could_not_be_started_is_left_by_another_link_and_a_hub_line() {
+    left_by_another_link_and_a_hub_line("sbx-unstartable-held", UNSTARTABLE, "unable to open database file").await;
+}
+
+/// The same for a start its provider refused for good (its key): another
+/// link coming up mends no key (`waves/active` #65014 P2-1).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_whose_sandbox_was_refused_for_good_is_left_by_another_link_and_a_hub_line() {
+    left_by_another_link_and_a_hub_line("sbx-refused-held", KEY_REFUSED, "401 unauthorized").await;
+}
+
+async fn left_by_another_link_and_a_hub_line(name: &str, refusal: &str, said: &str) {
+    let (mut s, _tick, thread, _) = unstartable(name, refusal, said).await;
+
+    // The provider makes sandboxes again: another thread's link comes up,
+    // and nothing is made for this one, which would start now.
+    s.down(false);
+    let other = s.thread("Another");
+    s.member.done("thread.send", json!({ "thread": other, "text": "Hello" }));
+    let mut first = s.dialled().await;
+    let (turn, last) = first.run(&other).await;
+    assert_eq!(turn.message.text, "Hello");
+    s.member.at_rest(other.as_str(), last - 1, WITHIN);
+    left_alone(&mut s, &thread, "as another thread's sandbox connected").await;
+
+    // Nor for a wake of its own.
+    s.member.done("wake.set", json!({ "target": { "kind": "thread", "thread": thread }, "due_at": s.clock.now() + 300 }));
+    let until = tokio::time::Instant::now() + WITHIN;
+    while !s.queued(&thread).contains("wake:") {
+        assert!(tokio::time::Instant::now() < until, "the wake never came: {}", s.queued(&thread));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    left_alone(&mut s, &thread, "as a line of the hub's own was queued").await;
+
+    // Someone's message does.
+    s.member.done("thread.send", json!({ "thread": thread, "text": "And now?" }));
+    let mut conn = s.dialled().await;
+    assert_ne!(conn.sandbox, first.sandbox, "in a sandbox of its own");
+    let (turn, _) = conn.run(&thread).await;
+    assert!(turn.message.text.contains("Go"), "its first message, run: {}", turn.message.text);
+    assert_eq!(s.notices().matches("could not start:").count(), 1, "{}", s.notices());
+}
+
+/// The same message is tried again once, and told of no second time, for
+/// each thing that may repair it: a member's message, the routing changing,
+/// and its provider changing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_whose_sandbox_could_not_be_started_is_tried_once_for_each_change_that_may_repair_it() {
+    let (mut s, _tick, thread, mut failed) = unstartable("sbx-unstartable-let-go", UNSTARTABLE, "unable to open database file").await;
+    let provider = s.provider.id.clone();
+    let changes = [
+        ("a member's message", "thread.send", json!({ "thread": thread, "text": "Try again" })),
+        ("the routing", "harness.set_auth", json!({ "harness": "codex", "mode": "account" })),
+        ("its provider", "sandbox_provider.update", json!({ "provider": provider, "name": "Mock Cloud Two" })),
+    ];
+    for (what, name, args) in changes {
+        let creates = s.creates();
+        s.member.done(name, args);
+        failed = failed_after(&mut s, &thread, &failed).await;
+        assert!(s.creates() > creates, "its sandbox asked for again after {what}");
+        left_alone(&mut s, &thread, what).await;
+        let notices = s.notices();
+        assert_eq!(notices.matches("could not start:").count(), 1, "one note still, after {what}: {notices}");
+    }
+
+    // The provider mended, and changed: it runs.
+    s.down(false);
+    s.member.done("sandbox_provider.update", json!({ "provider": provider, "name": "Mock Cloud Three" }));
+    let mut conn = s.dialled().await;
+    let (turn, _) = conn.run(&thread).await;
+    assert!(turn.message.text.contains("Go"), "its first message, run: {}", turn.message.text);
+}
+
+/// A turn of a thread cut under it once it wrote, its carry-on handed to its
+/// sandbox, which went before it took it, its provider down too. The away
+/// wait never comes within the test. The thread and the sandbox. Another
+/// thread's message is refused, its machine never there: with one refused,
+/// the routing changing has the hub look at every thread again
+/// ([`looked_at_again`]).
+async fn carry_on_handed_then_gone(name: &str) -> (Setup, tokio::task::JoinHandle<()>, ThreadId, String) {
+    let mut s = setup(name, |config| {
+        quick(config);
+        config.node_away_ms = 600_000;
+    })
+    .await;
+    let tick = ticking(&s.clock);
+    let thread = s.thread("Cut, then gone");
+    let (mut conn, seq) = s.turn_open(&thread, "Start").await;
+    conn.send(&NodeFrame::Entry(text_piece(&thread, seq + 1, 1, false, "Working on it."))).await;
+    let cut = TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: Some("Run interrupted by engine restart".into()), how: Some(TurnEnd::Cut), grant: None, prompt_persisted: false };
+    conn.send(&NodeFrame::Entry(mark_piece(&thread, seq + 2, cut))).await;
+    let carry = conn.handed(&thread).await;
+    assert_eq!(carry.message.text, s.config.carry_on, "told to carry on");
+    let sandbox = conn.sandbox.clone();
+    s.down(true);
+    drop(conn);
+    let links = s.hub.sandbox_links.clone();
+    wait_for("the link seen gone", || links.live(&thread).is_none()).await;
+    let desk: NodeId = IdGen::new().id(1);
+    s.member.done("node.pair", json!({ "id": desk, "name": "Desk", "public_key": pill_hub::keys::digest("the-desk's-key") }));
+    let other = s.thread("On the desk");
+    s.member.done("thread.set_target", json!({ "thread": other, "target": format!("node:{desk}") }));
+    s.member.done("thread.send", json!({ "thread": other, "text": "Hello" }));
+    failed_after(&mut s, &other, &serde_json::Value::Null).await;
+    (s, tick, thread, sandbox)
+}
+
+/// The routing changes, so the hub looks at every thread again and finds no
+/// sandbox to hand the running turn to.
+fn looked_at_again(s: &mut Setup) {
+    s.member.done("harness.set_auth", json!({ "harness": "codex", "mode": "account" }));
+}
+
+/// Nobody was told of `thread` that a turn could not start or was cut.
+fn untold(s: &mut Setup, thread: &ThreadId) {
+    let notices = s.member.get("rows", json!({ "kind": "notice" }));
+    let of: Vec<_> = notices.as_array().into_iter().flatten().filter(|n| n["row"]["thread"] == thread.as_str()).collect();
+    assert!(of.is_empty(), "{of:?}");
+}
+
+/// The carry-on itself waits parked for its sandbox at the head of
+/// `thread`'s queue.
+fn carry_on_parked(s: &Setup, thread: &ThreadId) -> bool {
+    s.hub.transcripts.view(thread).and_then(|v| v.pending_recovery).is_some_and(|p| p.parked && !p.unstarted && p.queued.is_some())
+}
+
+/// `waves/active` #65017 P2-1: a carry-on handed to a sandbox that went
+/// before it took it, its next start finding no sandbox for now, waits
+/// parked at the head of its queue, woken for on its backoff as one never
+/// handed is: nobody is told it failed, and it runs, once, in the same
+/// sandbox once that is back, with nothing queued and nobody acting.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_carry_on_handed_to_a_sandbox_that_went_parks_and_runs_once_it_is_back() {
+    let (mut s, _tick, thread, sandbox) = carry_on_handed_then_gone("sbx-handed-carry-on").await;
+    looked_at_again(&mut s);
+    wait_for("the carry-on parked for its sandbox", || carry_on_parked(&s, &thread)).await;
+    wait_for("its sandbox woken for again", || s.hub.transcripts.view(&thread).and_then(|v| v.pending_recovery).is_some_and(|p| p.parked && p.wakes > 0)).await;
+    untold(&mut s, &thread);
+
+    s.down(false);
+    let mut conn = s.dialled().await;
+    assert_eq!(conn.sandbox, sandbox, "the same sandbox");
+    let (turn, last) = conn.run(&thread).await;
+    assert_eq!(turn.message.text, s.config.carry_on, "its carry-on, run");
+    s.member.at_rest(thread.as_str(), last - 1, WITHIN);
+    conn.hands_no_turn_of(&thread, Duration::from_millis(1_500)).await;
+    untold(&mut s, &thread);
+}
+
+/// `waves/active` #65014 P2-2: the same with a message queued behind the
+/// carry-on: the carry-on is what parks, never that message in its place,
+/// and goes first once the sandbox is back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_carry_on_handed_to_a_sandbox_that_went_parks_ahead_of_what_is_queued() {
+    let (mut s, _tick, thread, sandbox) = carry_on_handed_then_gone("sbx-handed-carry-on-queued").await;
+    s.member.done("thread.send", json!({ "thread": thread, "text": "Then this" }));
+    looked_at_again(&mut s);
+    wait_for("the carry-on parked for its sandbox", || carry_on_parked(&s, &thread)).await;
+    let row = s.member.thread(thread.as_str()).0;
+    let queued: Vec<&str> = row["queued"].as_array().into_iter().flatten().filter_map(|m| m["text"].as_str()).collect();
+    assert_eq!(queued, [s.config.carry_on.as_str(), "Then this"], "the carry-on heads the queue: {row}");
+
+    s.down(false);
+    let mut conn = s.dialled().await;
+    assert_eq!(conn.sandbox, sandbox, "the same sandbox");
+    let (turn, _) = conn.run(&thread).await;
+    assert_eq!(turn.message.text, s.config.carry_on, "its carry-on first");
+}
+
+/// The same, stopped by a member while the sandbox is away: the carry-on
+/// goes with the stop, never asked for again, and the member's next message
+/// runs as their own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_carry_on_handed_to_a_sandbox_that_went_goes_with_a_stop() {
+    let (mut s, _tick, thread, _) = carry_on_handed_then_gone("sbx-handed-carry-on-stopped").await;
+    s.member.done("thread.interrupt", json!({ "thread": thread }));
+    looked_at_again(&mut s);
+    let until = tokio::time::Instant::now() + WITHIN;
+    while s.state(&thread) == "running" {
+        assert!(tokio::time::Instant::now() < until, "the stopped turn never ended");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // Past a redial of the dropped link under way as it ended.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let reached = s.reaches();
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    assert_eq!(s.reaches(), reached, "its sandbox is asked for by nothing");
+    assert_ne!(s.state(&thread), "running", "nothing runs after the stop");
+    assert_eq!(s.queued(&thread), "[]", "nothing of the hub's is left queued");
+
+    s.down(false);
+    s.member.done("thread.send", json!({ "thread": thread, "text": "New" }));
+    let mut conn = s.dialled().await;
+    let (turn, _) = conn.run(&thread).await;
+    assert_eq!(turn.message.text, "New", "their own message, no carry-on ahead of it");
 }
 
 /// A first message whose sandbox stays unmade for now past its time to

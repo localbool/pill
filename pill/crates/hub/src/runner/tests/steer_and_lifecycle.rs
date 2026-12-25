@@ -701,6 +701,12 @@ fn the_stale_sweep_takes_only_a_stranded_thread_whose_last_change_it_has_heard_o
     assert_eq!(classify(&check_in, &fenced), IdleSweep::Skip, "its worker's fence left it queued");
     let stale_park = IdleHolds { refused: Some("ci-1"), sandbox_parked: Some("ci-0"), ..IdleHolds::default() };
     assert_eq!(classify(&check_in, &stale_park), rescue("ci-1", now - 60_000), "only the park of the head it refused counts");
+    // Nor one whose cloud sandbox could not be started: the next would fail
+    // the same, in a loop.
+    let unstartable = IdleHolds { refused: Some("ci-1"), sandbox_start_refused: Some("ci-1"), ..IdleHolds::default() };
+    assert_eq!(classify(&check_in, &unstartable), IdleSweep::Skip, "a check-in whose sandbox could not be started is never lifted as wedging");
+    let stale_start = IdleHolds { refused: Some("ci-1"), sandbox_start_refused: Some("ci-0"), ..IdleHolds::default() };
+    assert_eq!(classify(&check_in, &stale_start), rescue("ci-1", now - 60_000), "only the start of the head it refused counts");
     // Nor one behind a cut turn still to be taken up, in a sandbox or on a
     // machine: its carry-on goes first. Nothing refused, it holds nothing.
     let behind_a_cut = IdleHolds { refused: Some("ci-1"), cut_recovery: true, ..IdleHolds::default() };
