@@ -337,6 +337,33 @@ struct JobOp {
     watch: Option<JobWatch>,
     row: Job,
     undelivered: bool,
+    /// Read again, it is no operation of this thread's any more (a wall
+    /// went up between it and the job's): said as one that never was.
+    gone: bool,
+}
+
+impl JobOp {
+    /// Takes what was `read` of it again for `thread`
+    /// ([`HubOps::read_job_checked`]): how it stands now, or gone, once it
+    /// is no operation of `thread`'s any more. A read that failed leaves
+    /// `thread`'s own job as last read; of another thread's, told to it, it
+    /// is an error, as a wall may be between them by now: nothing read
+    /// before is said of it, nor that it never was.
+    fn read_again(&mut self, thread: &ThreadId, read: Result<Option<(Job, bool)>, String>) -> Result<(), String> {
+        match read {
+            Ok(Some((row, undelivered))) => {
+                self.row = row;
+                self.undelivered = undelivered;
+            }
+            Ok(None) => self.gone = true,
+            Err(err) if self.row.thread != *thread => {
+                eprintln!("pill-hub: job {} could not be read again for a thread told of it: {err}", self.id);
+                return Err(format!("operation {} could not be checked just now: try again", self.id));
+            }
+            Err(_) => {}
+        }
+        Ok(())
+    }
 }
 
 /// A peer question still open, or settled lately on this hub: its watch,
@@ -673,17 +700,18 @@ impl HubOps {
 
     /// Job `id` of `thread`, watched before its row is read (an end after
     /// the read wakes the watch, one before is in the row). Its thread's
-    /// own, or one whose end it is told: any other reads as none at all.
+    /// own, or one whose end it is told, of a thread it sees: any other
+    /// reads as none at all.
     async fn attach_job(&self, thread: &ThreadId, id: &str) -> Result<JobOp, String> {
         let job = JobId::parse(id).map_err(|_| no_such(id))?;
         let watch = self.jobs().map(|jobs| jobs.subscribe(&job));
         let (row, undelivered) = self.read_job(thread, &job).await.ok_or_else(|| no_such(id))?;
-        Ok(JobOp { id: job, watch, row, undelivered })
+        Ok(JobOp { id: job, watch, row, undelivered, gone: false })
     }
 
     /// Whether `thread` may wait on job `job` (`job_start` names it `op`
-    /// only then): its own, or one whose end is told to it. `Err` where the
-    /// record could not be read just now: that says nothing of whose it is.
+    /// only then): its own, or one whose end is told to it, of a thread it
+    /// sees. `Err` where the record could not be read just now: that says nothing of whose it is.
     pub async fn may_wait(&self, thread: &ThreadId, job: &str) -> Result<bool, String> {
         match JobId::parse(job) {
             Ok(job) => Ok(self.read_job_checked(thread, &job).await?.is_some()),
@@ -692,8 +720,10 @@ impl HubOps {
     }
 
     /// Job `job` as the record has it, where `thread` may wait on it, and
-    /// whether its end (once ended) still waits to reach `thread`. None too
-    /// where the record could not be read.
+    /// whether its end (once ended) still waits to reach `thread`. Another
+    /// thread's, told to `thread`, only while `thread` sees that one
+    /// (`SqliteStore::thread_sees`), queued, running or ended alike. None
+    /// too where the record could not be read.
     async fn read_job(&self, thread: &ThreadId, job: &JobId) -> Option<(Job, bool)> {
         self.read_job_checked(thread, job).await.ok().flatten()
     }
@@ -705,7 +735,7 @@ impl HubOps {
         way.record
             .read(move |store| {
                 let Some(row) = store.find::<Job>(id.as_str())? else { return Ok(None) };
-                if row.thread != of && row.notify_thread.as_ref() != Some(&of) {
+                if row.thread != of && (row.notify_thread.as_ref() != Some(&of) || !store.thread_sees(&of, &row.thread)?) {
                     return Ok(None);
                 }
                 let undelivered = row.state.ended() && store.job_end_waits(&row, &of)?;
@@ -715,25 +745,32 @@ impl HubOps {
             .map_err(|err| format!("{err}"))
     }
 
-    /// Reads a job that runs again: once the hub heard it ended, or (with
-    /// `now`) before a wait answers, so how it stands is said as it is. A
-    /// peer question still open is read only before a wait answers.
-    async fn refresh(&self, thread: &ThreadId, handle: &mut Handle, now: bool) {
+    /// Reads a job again: one that runs once the hub heard it ended; and
+    /// (with `now`) any, ended ones too, before a wait answers, so how it
+    /// stands is said as it is, and only where `thread` may still wait on
+    /// it: a wall may have gone up since it ended. A peer question still
+    /// open is read only before a wait answers. An error where a job told
+    /// to `thread` could not be read ([`JobOp::read_again`]).
+    async fn refresh(&self, thread: &ThreadId, handle: &mut Handle, now: bool) -> Result<(), String> {
         let job = match handle {
             Handle::Job(job) => job,
             Handle::Peer(peer) if now && !peer.watch.settled() => {
                 peer.trouble = self.peer_trouble(thread, peer).await;
-                return;
+                return Ok(());
             }
-            _ => return,
+            _ => return Ok(()),
         };
-        if job.row.state.ended() || !(now || job.watch.as_ref().is_some_and(JobWatch::ended)) {
-            return;
+        if !now && (job.row.state.ended() || !job.watch.as_ref().is_some_and(JobWatch::ended)) {
+            return Ok(());
         }
-        if let Some((row, undelivered)) = self.read_job(thread, &job.id).await {
-            job.row = row;
-            job.undelivered = undelivered;
-        }
+        self.read_again(thread, job).await
+    }
+
+    /// Reads `job` again as `thread` may wait on it now
+    /// ([`JobOp::read_again`]).
+    async fn read_again(&self, thread: &ThreadId, job: &mut JobOp) -> Result<(), String> {
+        let read = self.read_job_checked(thread, &job.id).await;
+        job.read_again(thread, read)
     }
 
     /// How a job that runs stands: the uniform `still_running`.
@@ -842,9 +879,9 @@ impl HubOps {
                 () = held.gone() => {}
             }
         }
-        if let Some((row, undelivered)) = self.read_job(thread, &job.id).await {
-            job.row = row;
-            job.undelivered = undelivered;
+        self.read_again(thread, &mut job).await?;
+        if job.gone {
+            return Err(no_such(id));
         }
         if job.row.state.ended() {
             let stopped = job.row.state == JobState::Stopped;
@@ -1131,8 +1168,9 @@ impl HubOps {
         let until = tokio::time::Instant::now() + asked.wait;
         loop {
             for handle in &mut handles {
-                self.refresh(thread, handle, false).await;
+                self.refresh(thread, handle, false).await?;
             }
+            none_gone(&handles)?;
             let settled = handles.iter().filter(|handle| handle.settled()).count();
             let enough = settled == handles.len() || (asked.mode == Mode::Any && handles.iter().any(Handle::undelivered));
             if enough || held.given_up() {
@@ -1148,7 +1186,7 @@ impl HubOps {
                 () = held.gone() => break,
             }
         }
-        let answers = self.answers(thread, &mut handles, held).await;
+        let answers = self.answers(thread, &mut handles, held).await?;
         if asked.single {
             return Ok(answers.into_iter().next().unwrap_or(Value::Null));
         }
@@ -1164,8 +1202,8 @@ impl HubOps {
     /// What a wait answers of each operation: its outcome, taken (and
     /// whether it was delivered already), or how it stands. Cut short
     /// anywhere (its node gave the call up), nothing is lost:
-    /// 1. everything is read first (each job that runs read again, an
-    ///    ended one's output), taking nothing;
+    /// 1. everything is read first (each job read again, then an ended
+    ///    one's output), taking nothing;
     /// 2. peers' answers are taken, each held to go back to the runner
     ///    should the call be cut short before it answers;
     /// 3. ended jobs' ends are counted told (`hub.job_observed`), then
@@ -1174,11 +1212,15 @@ impl HubOps {
     /// 4. consults' outcomes are taken, with no await after.
     ///
     /// A call given up takes and tells nothing: the thread is told it all
-    /// as it would have been (a duplicate is better than a loss).
-    async fn answers(&self, thread: &ThreadId, handles: &mut [Handle], held: &Held<'_>) -> Vec<Value> {
+    /// as it would have been (a duplicate is better than a loss). So does
+    /// one a job of which, read again, is none of the thread's any more: it
+    /// is refused whole, as a wait that names it now is; and one a job told
+    /// to the thread of which could not be read again.
+    async fn answers(&self, thread: &ThreadId, handles: &mut [Handle], held: &Held<'_>) -> Result<Vec<Value>, String> {
         for handle in handles.iter_mut() {
-            self.refresh(thread, handle, true).await;
+            self.refresh(thread, handle, true).await?;
         }
+        none_gone(handles)?;
         let mut answers = vec![Value::Null; handles.len()];
         let mut ended = Vec::new();
         for (at, handle) in handles.iter().enumerate() {
@@ -1223,7 +1265,7 @@ impl HubOps {
             }
         }
         self.answer_peers(handles, &mut answers, observed, given_up);
-        answers
+        Ok(answers)
     }
 
     /// The peers' answers a wait took ([`HubOps::answers`]), each with
@@ -1257,6 +1299,15 @@ impl HubOps {
     }
 }
 
+/// Refuses a wait one of whose jobs is no operation of its thread's any
+/// more ([`JobOp::gone`]), word for word as one that never was.
+fn none_gone(handles: &[Handle]) -> Result<(), String> {
+    match handles.iter().find_map(|handle| if let Handle::Job(job) = handle { job.gone.then_some(&job.id) } else { None }) {
+        Some(id) => Err(no_such(id.as_str())),
+        None => Ok(()),
+    }
+}
+
 /// How long a `job_start` waits on its job's end: `wait`, held to what an
 /// `op_wait` may be (`op_cap`) and to what the thread's node waits on the
 /// call (`job_cap`, [`crate::consult::job_wait_cap_for`]).
@@ -1281,6 +1332,33 @@ mod tests {
         }
         assert_eq!(specs().iter().map(|spec| (spec.name.as_str(), spec.reads)).collect::<Vec<_>>(), [(WAIT, true), (CANCEL, false)]);
         assert_eq!(specs()[0].input["properties"]["ids"]["maxItems"].as_u64(), Some(IDS_MOST as u64), "the schema says the most too");
+    }
+
+    /// A job read again says how it stands now, or is gone. Where it could
+    /// not be read, a thread's own is as last read; another's, told to it,
+    /// is an error saying neither how it stood nor that it never was.
+    #[test]
+    fn a_told_job_that_cannot_be_read_again_is_an_error_never_what_was_read_before() {
+        let (own, other): (ThreadId, ThreadId) = ("thr_01JD0000000000000000000001".parse().unwrap(), "thr_01JD0000000000000000000002".parse().unwrap());
+        let row = |state: &str| -> Job { serde_json::from_value(json!({ "id": "job_01JD0000000000000000000003", "thread": own, "command": "make", "state": state, "exit_code": 7, "notify_thread": other, "rev": 1, "created_rev": 1 })).unwrap() };
+        let op = || JobOp { id: row("done").id, watch: None, row: row("done"), undelivered: true, gone: false };
+        let failed = || Err("disk I/O error".to_owned());
+
+        let mut told = op();
+        let why = told.read_again(&other, failed()).unwrap_err();
+        assert_eq!(why, "operation job_01JD0000000000000000000003 could not be checked just now: try again");
+        assert!(!told.gone, "never said not to be there");
+        let mut its = op();
+        assert_eq!(its.read_again(&own, failed()), Ok(()));
+        assert!(its.row == row("done") && its.undelivered && !its.gone, "its own, as last read");
+
+        for thread in [&own, &other] {
+            let mut job = op();
+            assert_eq!(job.read_again(thread, Ok(Some((row("failed"), false)))), Ok(()));
+            assert!(job.row == row("failed") && !job.undelivered && !job.gone);
+            assert_eq!(job.read_again(thread, Ok(None)), Ok(()));
+            assert!(job.gone);
+        }
     }
 
     #[test]
@@ -1543,10 +1621,10 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), &mut pending).await.expect("woken by the settling");
         assert!(handle.settled() && handle.undelivered());
         let mut handles = vec![handle];
-        let said = ops.answers(&thread, &mut handles, &ops.held(&thread, "c1").await).await.remove(0);
+        let said = ops.answers(&thread, &mut handles, &ops.held(&thread, "c1").await).await.unwrap().remove(0);
         assert_eq!((said["status"].as_str(), said["answer"].as_str(), said["already_delivered"].as_bool(), said["op"].as_str()), (Some("answered"), Some("yes"), Some(false), Some("pa_q1")), "{said}");
         assert!(!handles[0].undelivered(), "taken");
-        let again = ops.answers(&thread, &mut handles, &ops.held(&thread, "c2").await).await.remove(0);
+        let again = ops.answers(&thread, &mut handles, &ops.held(&thread, "c2").await).await.unwrap().remove(0);
         assert_eq!(again["already_delivered"], json!(true), "the second to ask has it as delivered: {again}");
         drop(handles);
         assert_eq!(waits.ops_watched(), (0, 1), "nothing left watching; its outcome kept a while");
@@ -1753,7 +1831,7 @@ mod tests {
         assert!(ops.peer_waits.settle_op(&thread, "q1", PeerOutcome::Answered { by: "thr_peer".into(), text: "yes".into() }, Some(fallback.clone())));
         let mut handles = vec![Handle::Peer(Box::new(PeerOp { question: "q1".into(), watch, peer: None, asked_at: None, trouble: None }))];
         ops.give_up(&thread, "c1");
-        let said = ops.answers(&thread, &mut handles, &ops.held(&thread, "c1").await).await.remove(0);
+        let said = ops.answers(&thread, &mut handles, &ops.held(&thread, "c1").await).await.unwrap().remove(0);
         assert_eq!(said["status"], "still_running", "nothing taken: {said}");
         assert!(handed.lock().unwrap().is_empty(), "still watched");
         drop(handles);

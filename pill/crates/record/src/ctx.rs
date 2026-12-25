@@ -816,6 +816,13 @@ pub(crate) struct Ctx<'a> {
     /// starts wakes that thread with its end, carrying that instruction
     /// back to it alone.
     pub directed: Option<(ThreadId, DirectAuth)>,
+    /// The thread whose setting is applied now, as the member, on the turn
+    /// he started himself (`setting::by_thread`'s `asked_by` path): never
+    /// set beside `directed`, which carries his word to what it starts and
+    /// holds more to the thread. This says only whose eyes a kept sandbox
+    /// is read by (`job::acting_thread`) and whose turn a job was started
+    /// on; every other check still reads the member.
+    pub in_turn: Option<ThreadId>,
     /// Items this change readied for Hive to place, each woken for once
     /// the reactions rest (`hub::flush_unblock_wakes`): one wake a project.
     pub pending_unblock_wakes: Vec<PendingUnblockWake>,

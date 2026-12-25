@@ -59,7 +59,7 @@ pub use derive::{
     ItemFacts, Need,
 };
 pub use feed::{RECALLS_HELD, RUNS_HELD};
-pub use reduce::job::{in_use_refusal as kept_sandbox_in_use_refusal, JOBS_HELD, JOBS_RETAINED};
+pub use reduce::job::{in_use_refusal as kept_sandbox_in_use_refusal, kept_across_refusal, KeptTimeLeft, JOBS_HELD, JOBS_RETAINED};
 pub use reduce::routine::{HELD_ON_A_WAIT, MOVED_AWAY_NO_RUN, RUNS_KEPT_FOR, RUNS_RETAINED};
 pub use file::{Candidate, DefaultDecider, FileDecider, Verdict};
 pub use check_in::{

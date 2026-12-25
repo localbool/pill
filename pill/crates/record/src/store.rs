@@ -940,6 +940,7 @@ impl SqliteStore {
                 project_check_in_told: Vec::new(),
                 acting_for: None,
                 directed: None,
+                in_turn: None,
             };
             f(&mut ctx)
         };
@@ -972,6 +973,7 @@ impl SqliteStore {
             project_check_in_told: Vec::new(),
             acting_for: None,
             directed: None,
+            in_turn: None,
         };
         let out = f(&mut ctx);
         self.conn.execute_batch("ROLLBACK")?;
@@ -1000,6 +1002,7 @@ impl SqliteStore {
             project_check_in_told: Vec::new(),
             acting_for: None,
             directed: None,
+            in_turn: None,
         };
         read(&ctx)
     }
@@ -1348,6 +1351,7 @@ impl SqliteStore {
                 project_check_in_told: Vec::new(),
                 acting_for: None,
                 directed: None,
+                in_turn: None,
             };
             let mut row = Workspace {
                 default_target: None,
@@ -2513,19 +2517,48 @@ impl SqliteStore {
     }
 
     /// The milliseconds left, at `now`, of the sandbox `sandbox` jobs kept
-    /// on `provider` for a bounded time, as the thread `caller` may be told
-    /// it: by the keepers `job.start` weighs for it alone
-    /// (`reduce::job::kept_time_left`: its own, or, as its project's Hive,
-    /// those of the threads in its project it sees), never another's across
-    /// a sealed wall. None when it sees no such keeper, or one with no time
-    /// to live; and for a contact's conversation, or a thread that is gone.
-    pub fn kept_sandbox_time_left(&self, caller: &ThreadId, provider: &pill_proto::SandboxProviderId, sandbox: &str, now: Millis) -> Result<Option<Millis>, StoreError> {
-        self.reading(now, |ctx| {
-            let Some(me) = ctx.get::<Thread>(caller.as_str())? else {
-                return Ok(None);
-            };
-            let providers = ctx.get::<Workspace>(WORKSPACE_KEY)?.map(|w| w.sandbox_providers).unwrap_or_default();
-            reduce::job::kept_time_left(ctx, &providers, Some(&me), Some(provider), sandbox)
+    /// on `provider` for a bounded time, as `job`, taken already, is held to
+    /// it: by the keepers `job.start` weighs for who asked for it
+    /// (`reduce::job::kept_time_left`: a thread's own, or, as its project's
+    /// Hive, those of the threads in its project it sees) that every thread
+    /// the job is weighed as may share the sandbox with, never another's
+    /// across a sealed wall. It may be said only where each of them sees the
+    /// keeper too ([`KeptTimeLeft::told`]), the thread the job runs for
+    /// included, which reads what it prints. The member's own job is weighed
+    /// as its thread. None when no such keeper is seen, or one has no time
+    /// to live; and where any of those threads is a contact's conversation,
+    /// or gone.
+    ///
+    /// [`KeptTimeLeft::told`]: reduce::job::KeptTimeLeft::told
+    pub fn taken_sandbox_time_left(&self, job: &Job, provider: &pill_proto::SandboxProviderId, sandbox: &str, now: Millis) -> Result<Option<reduce::job::KeptTimeLeft>, StoreError> {
+        let asked = self.job_asked(job)?;
+        self.reading(now, |ctx| reduce::job::taken_time_left(ctx, job, asked.as_ref(), provider, sandbox))
+    }
+
+    /// Why `job`, taken already and naming the sandbox `sandbox`, may not
+    /// run in it on `provider` now that its turn came, if it may not: a job
+    /// kept it, a thread's own cloud sandbox is it (`bound`), or another
+    /// job the hub notes there holds it (`noted`, by id), for a thread that
+    /// one the job is weighed as may not share it with
+    /// (`reduce::job::taken_sandbox_refusal`). In words that say nothing of
+    /// whose it is. None for a job of the member's own.
+    pub fn taken_sandbox_refusal(&self, job: &Job, provider: &pill_proto::SandboxProviderId, sandbox: &str, bound: Option<&ThreadId>, noted: &[String]) -> Result<Option<String>, StoreError> {
+        let asked = self.job_asked(job)?;
+        self.reading(wall_clock(), |ctx| reduce::job::taken_sandbox_refusal(ctx, job, asked.as_ref(), provider, sandbox, bound, noted))
+    }
+
+    /// The `job.asked` that says how `job` was started.
+    fn job_asked(&self, job: &Job) -> Result<Option<Event>, StoreError> {
+        Ok(self.events_of_kinds(&RowRef::new(RowKind::Job, job.id.as_str()), &[EventKind::JobAsked])?.into_iter().next())
+    }
+
+    /// Whether the thread `viewer` sees the thread `other`: itself, or one
+    /// across no sealed wall that the assistant does not hold from it
+    /// (`Viewer::sees_other`). Never where either is gone.
+    pub fn thread_sees(&self, viewer: &ThreadId, other: &ThreadId) -> Result<bool, StoreError> {
+        self.reading(wall_clock(), |ctx| match ctx.get::<Thread>(viewer.as_str())? {
+            Some(viewer) => reduce::sight::Viewer::thread(ctx, &viewer)?.sees_thread_id(ctx, other),
+            None => Ok(false),
         })
     }
 
@@ -3928,6 +3961,7 @@ impl SqliteStore {
             project_check_in_told: Vec::new(),
             acting_for: None,
             directed: None,
+            in_turn: None,
         };
         refusable(read(&ctx))
     }
@@ -4023,6 +4057,7 @@ impl SqliteStore {
             project_check_in_told: Vec::new(),
             acting_for: None,
             directed: None,
+            in_turn: None,
         };
         refusable(read(&ctx))
     }
@@ -4052,6 +4087,7 @@ impl SqliteStore {
             project_check_in_told: Vec::new(),
             acting_for: None,
             directed: None,
+            in_turn: None,
         };
         refusable(crate::reduce::channel::location_target(&ctx, channel, to))
     }
@@ -4721,6 +4757,7 @@ impl SqliteStore {
             project_check_in_told: Vec::new(),
             acting_for: None,
             directed: None,
+            in_turn: None,
         };
         // What a thread's command names is checked before the command's own
         // checks, so none of them tells a missing row from a sealed one
@@ -5348,6 +5385,7 @@ impl SqliteStore {
                 project_check_in_told: Vec::new(),
                 acting_for: None,
                 directed: None,
+                in_turn: None,
             };
             t.hub = hub::tick_timed(&mut ctx, sweep_idle, &mut hives)?;
             // Once, on the first tick after the record opens (after
@@ -7414,6 +7452,7 @@ mod contact_model_choice_tests {
             project_check_in_told: Vec::new(),
             acting_for: None,
             directed: None,
+            in_turn: None,
         };
         assert!(ctx.put(&mut row).is_ok(), "the contact's tag is written");
 
@@ -7582,6 +7621,7 @@ mod pulse_held_tests {
                 project_check_in_told: Vec::new(),
                 acting_for: None,
                 directed: None,
+                in_turn: None,
             };
             assert!(ctx.put(&mut row).is_ok(), "the row is written");
             self.n += 1;

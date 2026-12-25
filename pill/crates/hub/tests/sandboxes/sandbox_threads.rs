@@ -3431,6 +3431,9 @@ async fn a_fresh_sandbox_whose_destroy_fails_is_noted_and_destroyed_by_the_reape
     assert!(links.binding(&thread).is_none(), "its binding let go all the same");
     let noted = std::fs::read_to_string(&doomed).unwrap_or_default();
     assert!(noted.contains(&left[0]) && noted.contains("\"doomed\":true"), "{noted}");
+    // Its thread's still, for as long as it is there.
+    assert_eq!((links.bound_thread(&provider.id, &left[0]), links.owner_thread(&provider.id, &left[0])), (None, Some(thread.clone())));
+    assert_eq!(links.owner_thread(&provider.id, "another"), None);
 
     // Still down: kept, tried again next time.
     links.reap_now().await;
@@ -3442,6 +3445,7 @@ async fn a_fresh_sandbox_whose_destroy_fails_is_noted_and_destroyed_by_the_reape
     assert!(boxes(&here).is_empty());
     assert_eq!(lines(&here.join("destroyed")), left);
     assert!(!std::fs::read_to_string(&doomed).unwrap_or_default().contains(&left[0]));
+    assert_eq!(links.owner_thread(&provider.id, &left[0]), None, "nobody's once destroyed");
 }
 
 /// A sandbox with no `pill-node` that the hub cannot give one (none to

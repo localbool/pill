@@ -38,6 +38,10 @@
 //!     same way; cancelled again, it is delivered already.
 //! 14. A question whose thread's turn could not start is still open to an
 //!     `op_wait`, which says why; once that thread takes it, no longer.
+//! 15. Another thread's job whose end this one is told of is no operation
+//!     of it once a sealed wall is between them, and
+//! 16. nor is one that ended before the wall, to a wait on several under
+//!     way as it went up.
 //!
 //! Run with `cargo test -p pill-hub --test link ops::`.
 
@@ -534,6 +538,227 @@ async fn a_job_wait_given_up_counts_nothing_told_and_the_end_still_wakes_its_thr
     node.close().await;
     drop(member);
     hub.stop().await;
+}
+
+/// A hub, and a node running `asker`, of an open project, and `worker`, its
+/// helper of another project, which [`Told::seal`] seals.
+struct Told {
+    _scratch: Scratch,
+    hub: pill_hub::Hub,
+    member: Client,
+    of_asker: Client,
+    node: StandIn,
+    asker: ThreadId,
+    worker: ThreadId,
+    client: String,
+}
+
+impl Told {
+    async fn open(name: &str) -> Told {
+        use std::sync::Arc;
+        use pill_hub::{Config, Hub, ManualClock};
+        const NODE_KEY: &str = "the-key-this-node-was-given";
+        let scratch = Scratch::new(name);
+        let data = scratch.dir.join("hub");
+        std::fs::create_dir_all(&data).unwrap();
+        let clock = Arc::new(ManualClock::at(now_ms()));
+        let config = Config::at(&data);
+        let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+        let hub = Hub::start(config, clock).await.unwrap();
+        let node_id: pill_proto::NodeId = pill_proto::IdGen::new().id(1);
+        let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
+        member.done("node.pair", json!({ "id": node_id, "name": "the machine", "public_key": pill_hub::keys::digest(NODE_KEY) }));
+        member.harness("a-harness");
+        let (mut node, _) = StandIn::welcomed(&format!("ws://{}", hub.node_address()), node_id.as_str(), NODE_KEY).await;
+        let web = member.created("project.create", json!({ "name": "Web" }));
+        let client = member.created("project.create", json!({ "name": "Client A" }));
+        let asker = thread_id(&member.created("thread.create", json!({ "project": web, "title": "Asker", "harness": "a-harness" })));
+        let worker = thread_id(&member.created("thread.create", json!({ "project": client, "title": "Worker", "harness": "a-harness", "parent": { "thread": asker, "as": "helper" } })));
+        // Each one's machine: it runs a turn there, over before anything else.
+        for thread in [&asker, &worker] {
+            member.done("thread.send", json!({ "thread": thread, "text": "Build it" }));
+            let turn: StartTurn = node
+                .until("a turn", |frame| match frame {
+                    HubFrame::StartTurn(turn) if turn.thread == *thread => Some(turn.clone()),
+                    _ => None,
+                })
+                .await;
+            node.applied(&turn.id).await;
+            node.send(&NodeFrame::Entry(mark_piece(thread, 1, started()))).await;
+            node.send(&NodeFrame::Entry(mark_piece(thread, 2, ended(TurnOutcome::Completed)))).await;
+            member.at_rest(thread.as_str(), 1, SOON);
+        }
+        let of_asker = connect_thread(&hub, &asker, now_ms());
+        Told { _scratch: scratch, hub, member, of_asker, node, asker, worker, client }
+    }
+
+    /// A job the asker asks of the member for its worker, told to it, sent
+    /// to the node.
+    async fn told_job(&mut self, command: &str) -> JobId {
+        let out = self.of_asker.cmd("job.start", json!({ "thread": self.worker, "command": command })).unwrap_or_else(|why| panic!("{why}"));
+        let ask = &out["output"]["ask"];
+        let job = if ask.is_object() {
+            let part = &ask["parts"][0];
+            self.member.done("ask.answer", json!({ "ask": ask["id"], "part": part["id"], "value": { "kind": "yes" }, "through": "the app" }));
+            part["spec"]["of"]["command"]["args"]["id"].as_str().unwrap_or_else(|| panic!("no job asked: {ask}")).to_owned()
+        } else {
+            out["output"]["row"]["id"].as_str().unwrap_or_else(|| panic!("no job: {out}")).to_owned()
+        };
+        let job = JobId::parse(&job).unwrap();
+        self.sent(&job).await;
+        let is = self.row(&job).await;
+        assert_eq!((&is.thread, is.notify_thread.as_ref()), (&self.worker, Some(&self.asker)), "the premise: its worker's, told to it");
+        job
+    }
+
+    /// A job of the asker's own the member starts, sent to the node.
+    async fn own_job(&mut self, command: &str) -> JobId {
+        let job = JobId::parse(&self.member.created("job.start", json!({ "thread": self.asker, "command": command, "notify_on_end": true }))).unwrap();
+        self.sent(&job).await;
+        job
+    }
+
+    async fn sent(&mut self, job: &JobId) {
+        self.node.until("the job, sent", |frame| matches!(frame, HubFrame::RunJob(run) if run.job == *job).then_some(())).await;
+    }
+
+    /// `job` runs, having printed a line.
+    async fn runs(&mut self, job: &JobId) {
+        self.node.send(&NodeFrame::JobOut(JobOut { job: job.clone(), out: JobOutKind::Started })).await;
+        self.node.send(&NodeFrame::JobOut(JobOut { job: job.clone(), out: JobOutKind::Printed { stream: JobStream::Stdout, text: "canary\n".into() } })).await;
+    }
+
+    async fn ends(&mut self, job: &JobId) {
+        self.node.send(&NodeFrame::JobOut(JobOut { job: job.clone(), out: JobOutKind::Ended { exit_code: Some(0), stopped: false } })).await;
+    }
+
+    async fn row(&self, job: &JobId) -> pill_proto::Job {
+        let job = job.clone();
+        self.hub.record.read(move |store| store.find::<pill_proto::Job>(job.as_str())).await.unwrap().unwrap()
+    }
+
+    async fn is(&self, job: &JobId, state: pill_proto::JobState) {
+        let deadline = Instant::now() + QUICK;
+        while self.row(job).await.state != state {
+            assert!(Instant::now() < deadline, "{job} never {state:?}: {:?}", self.row(job).await);
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
+    /// The asker's call of `tool`.
+    async fn call(&self, tool: &str, arguments: Value) -> (String, Option<String>) {
+        self.hub.tools.ops().call(&self.asker, "a-call", tool, &pill_hub::tools::AssistantCaller::Work, &arguments).await
+    }
+
+    /// The asker's `op_wait`, under way.
+    async fn waiting(&self, call: &'static str, arguments: Value) -> tokio::task::JoinHandle<(String, Option<String>)> {
+        let (tools, asker) = (self.hub.tools.clone(), self.asker.clone());
+        let waiting = tokio::spawn(async move { tools.ops().call(&asker, call, "op_wait", &pill_hub::tools::AssistantCaller::Work, &arguments).await });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!waiting.is_finished(), "the premise: {call} waits");
+        waiting
+    }
+
+    /// The worker's project is sealed: a wall between it and the asker.
+    fn seal(&mut self) {
+        let sealed = self.member.created("compartment.create", json!({ "name": "Clients", "sealed": true }));
+        self.member.done("project.set_compartment", json!({ "project": self.client, "compartment": sealed }));
+    }
+
+    async fn close(self) {
+        self.node.close().await;
+        drop((self.member, self.of_asker));
+        self.hub.stop().await;
+    }
+}
+
+/// What a call naming `id`, no operation of its thread, is told.
+fn none_such(id: &JobId) -> (String, Option<String>) {
+    (String::new(), Some(format!("there is no operation {id} of this thread")))
+}
+
+/// 15. A job of another thread's whose end `asker` is told of is an
+/// operation of `asker`'s only while it sees that thread: once a wall is
+/// between them, each of its jobs (queued, running, ended) reads to
+/// `op_wait`, `op_cancel` and `may_wait` word for word as one that never
+/// was, none is stopped, and a wait already on one is refused the same,
+/// saying nothing of how it stands.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_job_told_across_a_new_wall_is_no_operation_of_the_thread_it_was_told_to() {
+    use pill_proto::JobState;
+    let mut t = Told::open("ops-walled-job").await;
+    let mut jobs = Vec::new();
+    for command in ["sleep 1", "sleep 2", "sleep 3", "sleep 4"] {
+        jobs.push(t.told_job(command).await);
+    }
+    let [queued, running, over, waited] = &jobs[..] else { unreachable!() };
+    for job in [running, over, waited] {
+        t.runs(job).await;
+    }
+    t.ends(over).await;
+    for (job, state) in [(queued, JobState::Queued), (running, JobState::Running), (over, JobState::Done), (waited, JobState::Running)] {
+        t.is(job, state).await;
+        assert_eq!(t.hub.tools.ops().may_wait(&t.asker, job.as_str()).await, Ok(true), "{state:?}: no wall yet");
+    }
+    let waiting = t.waiting("waiting", json!({ "id": waited, "wait_ms": 120_000 })).await;
+
+    t.seal();
+    let missing = JobId::parse("job_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+    assert_eq!(t.hub.tools.ops().may_wait(&t.asker, missing.as_str()).await, Ok(false));
+    for tool in ["op_wait", "op_cancel"] {
+        assert_eq!(t.call(tool, json!({ "id": missing })).await, none_such(&missing), "{tool}");
+        for job in [queued, running, over] {
+            let before = t.row(job).await;
+            assert_eq!(t.call(tool, json!({ "id": job })).await, none_such(job), "{tool} of {:?}", before.state);
+            assert_eq!(t.row(job).await, before, "{tool}: left as it was");
+            assert_eq!(t.hub.tools.ops().may_wait(&t.asker, job.as_str()).await, Ok(false), "{:?}", before.state);
+            // Its own thread's still.
+            assert_eq!(t.hub.tools.ops().may_wait(&t.worker, job.as_str()).await, Ok(true), "{:?}", before.state);
+        }
+    }
+    // The wait already on one: its end wakes it, to be told nothing.
+    t.ends(waited).await;
+    let said = tokio::time::timeout(QUICK, waiting).await.expect("the end wakes it").unwrap();
+    assert_eq!(said, none_such(waited));
+    t.close().await;
+}
+
+/// 16. A wait on several, one of them another thread's job that ended
+/// before a wall went up between them, is refused whole once it would
+/// answer, saying nothing of how that job ended or what it printed: with
+/// `all`, and with `any` where that job's end was delivered already, woken
+/// by the asker's own job or out of time. The asker's own is still its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wait_on_several_says_nothing_of_a_told_job_that_ended_before_the_wall() {
+    use pill_proto::JobState;
+    let mut t = Told::open("ops-walled-several").await;
+    let (own, later) = (t.own_job("sleep 1").await, t.own_job("sleep 2").await);
+    let (over, had) = (t.told_job("sleep 3").await, t.told_job("sleep 4").await);
+    for job in [&own, &later, &over, &had] {
+        t.runs(job).await;
+        t.is(job, JobState::Running).await;
+    }
+    for job in [&over, &had] {
+        t.ends(job).await;
+        t.is(job, JobState::Done).await;
+    }
+    // With no wall it is answered: how it ended, and what it printed.
+    let (said, refused) = t.call("op_wait", json!({ "id": had })).await;
+    assert!(refused.is_none() && said.contains("canary"), "{said} {refused:?}");
+
+    let all = t.waiting("all", json!({ "ids": [over, own], "mode": "all", "wait_ms": 120_000 })).await;
+    let any = t.waiting("any", json!({ "ids": [had, own], "mode": "any", "wait_ms": 120_000 })).await;
+    let out_of_time = t.waiting("out of time", json!({ "ids": [had, later], "mode": "any", "wait_ms": 6_000 })).await;
+    t.seal();
+    assert!(!all.is_finished() && !any.is_finished() && !out_of_time.is_finished(), "the premise: the wall goes up while each waits");
+    t.ends(&own).await;
+    for (which, waiting, walled) in [("all", all, &over), ("any", any, &had), ("out of time", out_of_time, &had)] {
+        let said = tokio::time::timeout(QUICK, waiting).await.unwrap_or_else(|_| panic!("{which} never answered")).unwrap();
+        assert_eq!(said, none_such(walled), "{which}");
+    }
+    let (said, refused) = t.call("op_wait", json!({ "id": own })).await;
+    assert!(refused.is_none() && said.contains("canary"), "its own: {said} {refused:?}");
+    t.close().await;
 }
 
 /// How long `op_cancel` waits for what it stopped to settle

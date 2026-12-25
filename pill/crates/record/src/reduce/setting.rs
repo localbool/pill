@@ -5044,7 +5044,14 @@ pub(crate) fn by_thread(ctx: &mut Ctx, command: &Command) -> R<Output> {
                 member: member.clone(),
             },
         );
+        // The member's hand, the thread's eyes: a kept sandbox is read as
+        // the thread running reads it, so none across a wall from it is told
+        // it (`job::kept_caller`). Not `directed`: this turn carries no
+        // word of his to what it starts, wakes nobody by it, and is held to
+        // no more than it was.
+        let in_turn = ctx.in_turn.replace(thread.clone());
         let out = super::run(ctx, command);
+        ctx.in_turn = in_turn;
         ctx.actor = by;
         // Its line too, still on the run's behalf: `acting_for` is put back
         // only after it, and before any refusal is passed on.

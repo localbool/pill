@@ -5184,11 +5184,20 @@ impl Jobs {
         if let Err(why) = Box::pin(self.leases_ready(&row.thread, &placed.leased_by, &placed.leased)).await {
             return JobEnd::not_given(&why);
         }
-        // A sandbox named that the hub is still to destroy (its destroy
-        // failed, so the record may not say it destroyed yet) is as good as
-        // gone: refused now, before its thread's machine is woken, anything
-        // is packed or a receipt is looked for.
+        // A sandbox named that is a thread's this job's may not share it
+        // with is refused now, before anything is said of it: that it is
+        // still to be destroyed, or how many jobs run in it (its wait in
+        // line says so). Weighed again before it waits in line, and once
+        // its turn comes, as a wall may go up while it packs or waits.
+        // One that the hub is still to destroy (its destroy failed, so the
+        // record may not say it destroyed yet) is as good as gone: refused
+        // now too, before its thread's machine is woken, anything is packed
+        // or a receipt is looked for.
         if let (Some(sandbox), [provider]) = (&asked.sandbox, candidates.as_slice()) {
+            if let Some(why) = self.sandbox_walled_off(row, &setup, &provider.id, sandbox).await {
+                printed(JobStream::Stderr, format!("{why}\n"));
+                return JobEnd::failed(why);
+            }
             if let Some(why) = doomed_sandbox_refusal(&setup.ledger, &provider.id, sandbox) {
                 printed(JobStream::Stderr, format!("{why}\n"));
                 return JobEnd::failed(why);
@@ -5409,6 +5418,15 @@ impl Jobs {
                     }
                     std::future::pending::<()>().await;
                 };
+                // Its folder may have taken minutes to pack and read: a
+                // sandbox named is weighed again before its line is, which
+                // says how many jobs run in that one.
+                if let (Some(sandbox), [provider]) = (&asked.sandbox, candidates.as_slice()) {
+                    if let Some(why) = self.sandbox_walled_off(row, &setup, &provider.id, sandbox).await {
+                        printed(JobStream::Stderr, format!("{why}\n"));
+                        break JobEnd::failed(why);
+                    }
+                }
                 let asked_at = tokio::time::Instant::now();
                 // As it asks: one another job starts later is met in line.
                 let cooling = scheduler.cooling_until(candidates.iter().map(|p| &p.id), capacity_key.as_deref());
@@ -5656,6 +5674,16 @@ impl Jobs {
                     break JobEnd::not_given(&why);
                 }
                 if let Some(sandbox) = &asked.sandbox {
+                    // Whose it is, again, before anything else is said of
+                    // it: one a job kept, a thread's own cloud sandbox, or
+                    // one another job still holds, for a thread this job's
+                    // may not share it with (a wall may have gone up while
+                    // it waited for its turn).
+                    if let Some(why) = self.sandbox_walled_off(row, &setup, &provider.id, sandbox).await {
+                        printed(JobStream::Stderr, format!("{why}\n"));
+                        grant.discard_unstarted();
+                        break JobEnd::failed(why);
+                    }
                     // Doomed while it waited for its turn (a destroy that
                     // failed as its keeper ended, or at the hub's start):
                     // never run in, so no retry destroys it under the job.
@@ -6029,23 +6057,43 @@ impl Jobs {
     /// jobs kept on `provider`, read from the record now, if it would: the
     /// most any keeper not destroyed has left of its time to live, against
     /// what the job needs ([`JobSandbox::kept_reuse_refusal`]). Only the
-    /// keepers its caller may see count, by the record's own rule
-    /// (`SqliteStore::kept_sandbox_time_left`), since the refusal says the
-    /// time left and is printed where the caller reads it. The caller is
-    /// always a thread: the one that started the job; else, on a member's
-    /// yes, the one that asked (its end wakes it); else the job's own. None
-    /// when no job it sees keeps the sandbox there, or one keeps it with no
-    /// time to live.
+    /// keepers its caller sees count, and that every thread of the job may
+    /// share the sandbox with, by the record's own rule
+    /// (`SqliteStore::taken_sandbox_time_left`). The refusal is printed where
+    /// all of them read it: it says the time left only where each sees who
+    /// kept the sandbox, else only that there is not enough
+    /// (`KeptTimeLeft::refusal`). The caller is always a thread: the one that
+    /// started the job, or that asked the member for it; else the job's own.
+    /// None when no job so seen keeps the sandbox there, or one keeps it with
+    /// no time to live.
     async fn kept_outlived(&self, row: &Job, provider: &pill_proto::SandboxProviderId, sandbox: &str, asked: &JobSandbox) -> Option<String> {
-        let caller = match (&row.by, &row.notify_thread) {
-            (Some(pill_proto::Actor::Thread { thread }), _) => thread,
-            (_, Some(thread)) => thread,
-            _ => &row.thread,
-        };
         let now = self.record.now();
-        let (caller, provider, id) = (caller.clone(), provider.clone(), sandbox.to_owned());
-        let left = self.record.read(move |store| store.kept_sandbox_time_left(&caller, &provider, &id, now)).await.ok().flatten()?;
-        asked.kept_reuse_refusal(sandbox, left)
+        let (job, provider, id) = (row.clone(), provider.clone(), sandbox.to_owned());
+        let left = self.record.read(move |store| store.taken_sandbox_time_left(&job, &provider, &id, now)).await.ok().flatten()?;
+        left.refusal(asked, sandbox)
+    }
+
+    /// Why the job `row` may not run in the sandbox `sandbox` on `provider`
+    /// now, if it may not: it is of a thread that the one that asked for the
+    /// job, or the one it runs for, may not share it with, as the record
+    /// weighs them (`SqliteStore::taken_sandbox_refusal`; never for the
+    /// member's own job). A thread's by a job that kept it, as its own cloud
+    /// sandbox, one it let go and not destroyed yet included
+    /// ([`crate::sandbox_links::SandboxLinks::owner_thread`]), or by a job
+    /// still noted there in the ledger. In the same words for each,
+    /// which say nothing of whose it is; so too where the record cannot be
+    /// read (fail closed).
+    async fn sandbox_walled_off(&self, row: &Job, setup: &SandboxSetup, provider: &pill_proto::SandboxProviderId, sandbox: &str) -> Option<String> {
+        let bound = self.sandbox_links.get().and_then(std::sync::Weak::upgrade).and_then(|links| links.owner_thread(provider, sandbox));
+        let noted: Vec<String> = setup.ledger.all().into_iter().filter(|l| l.provider == provider.as_str() && l.sandbox == sandbox).map(|l| l.job).collect();
+        let (job, provider, id) = (row.clone(), provider.clone(), sandbox.to_owned());
+        match self.record.read(move |store| store.taken_sandbox_refusal(&job, &provider, &id, bound.as_ref(), &noted)).await {
+            Ok(refusal) => refusal,
+            Err(err) => {
+                eprintln!("pill-hub: whose sandbox job {} names could not be read: {err}", row.id);
+                Some(pill_record::kept_across_refusal(sandbox))
+            }
+        }
     }
 
     /// A sandbox job made the sandbox it keeps: the record says which.
@@ -10225,12 +10273,15 @@ esac
         assert!(!boxed.join("gone.txt").exists(), "nothing ran in it");
     }
 
-    /// `kept_outlived` tells a job's caller what is left of a kept sandbox
-    /// only where it may see who kept it: its own, or, as its project's
-    /// Hive, a worker's. One kept across a sealed wall says nothing, short
-    /// of time or past it, whoever's word started the job: the caller is a
-    /// thread always (the one that started it, the one its end wakes, else
-    /// its own), never the member who sees every keeper.
+    /// `kept_outlived` holds a job to what is left of a kept sandbox only
+    /// where its caller sees who kept it (its own, or, as its project's
+    /// Hive, a worker's) and the thread it runs for may share it; it says
+    /// how long is left only where that one sees who kept it too, else in
+    /// words with no number (a Hive's sandbox, its job for its worker). One
+    /// kept across a sealed wall says nothing, short of time or past it,
+    /// whoever's word started the job: the caller is a thread always (the
+    /// one that started it, the one its end wakes, else its own), never the
+    /// member who sees every keeper.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn kept_outlived_tells_a_job_only_of_the_sandboxes_its_caller_sees() {
@@ -10286,21 +10337,34 @@ esac
             rows.push((sandbox, row));
         }
         let gone: ThreadId = IdGen::new().id(9);
+        // Whom each sandbox may be shared with: none across the wall.
+        let shared: [(&str, &[&ThreadId]); 3] = [("sb-hive", &[&hive, &worker]), ("sb-worker", &[&hive, &worker]), ("sb-walled", &[&walled])];
+        let mut untold = 0;
         // Time enough, then short of it, then past it.
         for (advance, why) in [(0, None), (6_700_000, Some("of its time to live left")), (600_000, Some("reached the time to live"))] {
             w.clock.advance(advance);
             for (sandbox, row) in &rows {
                 let asks = row.sandbox.clone().unwrap();
-                for (thread, sees) in [(&hive, ["sb-hive", "sb-worker"].as_slice()), (&worker, &["sb-worker"]), (&walled, &["sb-walled"]), (&client_hive, &[]), (&gone, &[])] {
-                    let other = if thread == &walled { &hive } else { &walled };
-                    let callers = [
-                        ("the job's own", told_as(row, thread, None, None)),
-                        ("the one its end wakes", told_as(row, other, None, Some(thread))),
-                        ("the one that started it", told_as(row, other, Some(thread), Some(other))),
-                    ];
-                    for (which, row) in callers {
+                let seen: [(&ThreadId, &[&str]); 5] = [(&hive, &["sb-hive", "sb-worker"]), (&worker, &["sb-worker"]), (&walled, &["sb-walled"]), (&client_hive, &[]), (&gone, &[])];
+                for (thread, sees) in &seen {
+                    // For itself, and for each other thread: how long is
+                    // left is told only of what both see, as both read what
+                    // the job prints.
+                    let mut callers = vec![("the job's own", told_as(row, thread, None, None), *sees)];
+                    for (other, others) in &seen {
+                        callers.push(("the one its end wakes", told_as(row, other, None, Some(thread)), *others));
+                        callers.push(("the one that started it", told_as(row, other, Some(thread), Some(other)), *others));
+                    }
+                    for (which, row, others) in callers {
                         let said = jobs.kept_outlived(&row, &provider, sandbox, &asks).await;
-                        let expected = why.filter(|_| sees.contains(sandbox));
+                        let shares = shared.iter().any(|(of, with)| of == sandbox && with.contains(&&row.thread));
+                        let expected = why.filter(|_| sees.contains(sandbox) && shares);
+                        if expected.is_some() && !others.contains(sandbox) {
+                            assert_eq!((*thread, &row.thread, *sandbox), (&hive, &worker, "sb-hive"), "{which}");
+                            assert_eq!(said.as_deref(), Some("the sandbox `sb-hive` does not have enough time left for this job: run the job in a new sandbox"), "{which}, {advance}");
+                            untold += 1;
+                            continue;
+                        }
                         match (&said, expected) {
                             (None, None) => {}
                             (Some(said), Some(why)) if said.contains(why) => {}
@@ -10310,6 +10374,226 @@ esac
                 }
             }
         }
+        assert_eq!(untold, 4, "the Hive's job for its worker, started by it or waking it, short of time and past it");
+    }
+
+    /// A Hive of an open project, and a thread of that project under
+    /// another project's Hive, with that other project, not sealed yet:
+    /// each thread on the node.
+    #[cfg(target_os = "linux")]
+    async fn to_be_walled(w: &mut World) -> (ThreadId, ThreadId, String) {
+        let web = w.made("project.create", json!({ "name": "Web" })).await;
+        let client = w.made("project.create", json!({ "name": "Client A" })).await;
+        let hive: ThreadId = w.made("thread.create", json!({ "project": web, "title": "Hive" })).await.parse().unwrap();
+        let client_hive: ThreadId = w.made("thread.create", json!({ "project": client, "title": "Hive" })).await.parse().unwrap();
+        let walled: ThreadId = w.made("thread.create", json!({ "project": web, "title": "Across", "parent": { "thread": client_hive, "as": "helper" } })).await.parse().unwrap();
+        for thread in [&hive, &walled] {
+            let piece = EntryFrame { thread: thread.clone(), seq: 1, at: 1, block: 1, open: false, entry: Some(EntryBody::Text { text: "hi".into() }), detail: None, turn: None, ask: None, retract: false };
+            let _ = w.transcripts.take(&w.node, &piece);
+        }
+        (hive, walled, client)
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn sealed(w: &mut World, project: &str) {
+        let wall = w.made("compartment.create", json!({ "name": "Clients", "sealed": true })).await;
+        w.set("project.set_compartment", json!({ "project": project, "compartment": wall })).await;
+    }
+
+    /// `job`, its turn come, failed in the neutral words alone, on its row
+    /// and in what it printed, with nothing asked of the plugin of any
+    /// sandbox (what the plugin itself is, `describe`, it may be asked).
+    #[cfg(target_os = "linux")]
+    async fn turned_away(w: &World, jobs: &Arc<Jobs>, plugin: &std::path::Path, job: &JobId, sandbox: &str) {
+        let calls = || lines(&plugin.join("calls")).into_iter().filter(|c| c != "describe").collect::<Vec<_>>();
+        let before = calls();
+        jobs.start(job.clone()).await;
+        ends_turned_away(w, jobs, job, sandbox).await;
+        assert!(!all_text(jobs, job).contains("sandbox: on "), "before it waits for a provider");
+        assert_eq!(calls(), before, "the plugin was asked nothing for it");
+    }
+
+    /// `job`, started, fails in the neutral words alone, on its row and in
+    /// what it printed.
+    #[cfg(target_os = "linux")]
+    async fn ends_turned_away(w: &World, jobs: &Arc<Jobs>, job: &JobId, sandbox: &str) {
+        let row = w.ended(job).await;
+        let text = all_text(jobs, job);
+        let why = format!("the sandbox `{sandbox}` cannot be used by this thread");
+        assert_eq!((row.state, row.exit_code, row.log.as_deref()), (JobState::Failed, None, Some(why.as_str())), "{text}");
+        assert!(text.contains(&format!("{why}\n")), "said on stderr: {text}");
+        for leak in ["time to live", "destroyed", "thr_", "Client", "sealed", "kept"] {
+            assert!(!text.contains(leak), "{leak}: {text}");
+        }
+    }
+
+    /// A project sealed while a job waited for its turn in a sandbox kept
+    /// across the new wall: the job fails in neutral words, before what is
+    /// left of the sandbox's time is said and before anything runs in it,
+    /// whether it was in line for that sandbox already or not started yet.
+    /// The member's own job there still runs.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_job_whose_kept_sandbox_was_walled_off_while_it_waited_never_runs_in_it() {
+        let mut w = World::new("sandbox-walled-waiting").await;
+        // One job at once in a kept sandbox: the next waits for its turn.
+        let mut pace = test_pace(SANDBOX_JOBS_AT_ONCE, WAIT_PROGRESS_EVERY);
+        pace.placement.followup_at_once = 1;
+        let (jobs, plugin, _) = w.sandboxed_at(pace, false).await;
+        std::fs::write(plugin.join("describe"), r#"{"api":1,"name":"Mock","fields":{},"create":["ttl"]}"#).unwrap();
+        let (hive, walled, client) = to_be_walled(&mut w).await;
+        let keeper = w.sandbox_job_of(&walled, "true", json!({ "upload": false, "keep": true, "ttl_s": 7200 })).await;
+        jobs.start(keeper.clone()).await;
+        let row = w.ended(&keeper).await;
+        let kept = row.sandbox_id.clone().unwrap_or_else(|| panic!("the sandbox it kept: {row:?} {}", all_text(&jobs, &keeper)));
+        let boxed = plugin.join("boxes").join(&kept);
+        // All taken with no wall between.
+        let asks = json!({ "sandbox": kept, "upload": false, "timeout_s": 600 });
+        let open = w.sandbox_job_as(&hive, &hive, "echo open > open.txt", asks.clone()).await;
+        let busy = w.sandbox_job_as(&hive, &hive, "echo busy > busy.txt", asks.clone()).await;
+        let late = w.sandbox_job_as(&hive, &hive, "echo late > late.txt", asks.clone()).await;
+        let short = w.sandbox_job_as(&hive, &hive, "echo short > short.txt", asks.clone()).await;
+        let own = w.sandbox_job_of(&hive, "echo own > own.txt", asks).await;
+        jobs.start(open.clone()).await;
+        assert_eq!(w.ended(&open).await.state, JobState::Done, "{}", all_text(&jobs, &open));
+        assert!(boxed.join("open.txt").exists(), "with no wall it runs there");
+        // Its keeper's own job runs in it, and one of the Hive's waits.
+        let gate = w.dir.join("walled-gate");
+        std::fs::write(&gate, "").unwrap();
+        let holder = w.sandbox_job_as(&walled, &walled, &held_while(&gate), json!({ "sandbox": kept, "upload": false, "timeout_s": 600 })).await;
+        jobs.start(holder.clone()).await;
+        until_state(&w, &holder, JobState::Running).await;
+        let waiting = w.sandbox_job_as(&hive, &hive, "echo waiting > waiting.txt", json!({ "sandbox": kept, "upload": false, "timeout_s": 600 })).await;
+        jobs.start(waiting.clone()).await;
+        until("it waits for its turn", || all_text(&jobs, &waiting).contains("waiting for a free slot")).await;
+
+        sealed(&mut w, &client).await;
+        // Not in line yet: never told that one runs in it. (The plugin's
+        // calls go on meanwhile, the holder's own: that this one asked it
+        // nothing is that it was never given a provider.)
+        jobs.start(busy.clone()).await;
+        ends_turned_away(&w, &jobs, &busy, &kept).await;
+        let text = all_text(&jobs, &busy);
+        assert!(!text.contains("waiting") && !text.contains("sandbox: on "), "{text}");
+        std::fs::remove_file(&gate).unwrap();
+        assert_eq!(w.ended(&holder).await.state, JobState::Done, "{}", all_text(&jobs, &holder));
+        ends_turned_away(&w, &jobs, &waiting, &kept).await;
+        assert!(!boxed.join("waiting.txt").exists() && !boxed.join("busy.txt").exists(), "nothing ran in it");
+        turned_away(&w, &jobs, &plugin, &late, &kept).await;
+        assert!(!boxed.join("late.txt").exists(), "nothing ran in it");
+        jobs.start(own.clone()).await;
+        assert_eq!(w.ended(&own).await.state, JobState::Done, "{}", all_text(&jobs, &own));
+        assert!(boxed.join("own.txt").exists(), "the member's own word");
+        // Short of time too: that is never what it is told.
+        w.clock.advance(6_700_000);
+        turned_away(&w, &jobs, &plugin, &short, &kept).await;
+        assert!(!boxed.join("short.txt").exists());
+    }
+
+    /// A project sealed while a job's folder was packed on its machine: the
+    /// job is refused in neutral words before it waits in line, which would
+    /// say that another job runs in that sandbox.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_job_whose_kept_sandbox_was_walled_off_while_it_packed_is_told_of_no_line() {
+        let mut w = World::new("sandbox-walled-packing").await;
+        let mut pace = test_pace(SANDBOX_JOBS_AT_ONCE, WAIT_PROGRESS_EVERY);
+        pace.placement.followup_at_once = 1;
+        let (jobs, plugin, machine) = w.sandboxed_at(pace, false).await;
+        let (folder, home) = (machine.folder.clone(), w.dir.clone());
+        std::fs::write(folder.join("main.rs"), "fn main() {}").unwrap();
+        let (hive, walled, client) = to_be_walled(&mut w).await;
+        let keeper = w.sandbox_job_of(&walled, "true", json!({ "upload": false, "keep": true })).await;
+        jobs.start(keeper.clone()).await;
+        let row = w.ended(&keeper).await;
+        let kept = row.sandbox_id.clone().unwrap_or_else(|| panic!("the sandbox it kept: {row:?} {}", all_text(&jobs, &keeper)));
+        let gate = w.dir.join("walled-gate");
+        // Two alike, each packed while the sandbox is free (none is packed
+        // for one that is not) and another job comes to run in it meanwhile:
+        // one with no wall, which waits in line for it, and says so; one
+        // with a wall by then.
+        for walls in [false, true] {
+            let job = w.sandbox_job_as(&hive, &hive, "echo ran > ran.txt", json!({ "sandbox": kept })).await;
+            jobs.start(job.clone()).await;
+            let pack = w.next_run().await;
+            assert!(pack.command.contains("pill-pack"), "{}", pack.command);
+            std::fs::write(&gate, "").unwrap();
+            let holder = w.sandbox_job_as(&walled, &walled, &held_while(&gate), json!({ "sandbox": kept, "upload": false })).await;
+            jobs.start(holder.clone()).await;
+            until_state(&w, &holder, JobState::Running).await;
+            if walls {
+                sealed(&mut w, &client).await;
+            }
+            w.run_on_the_machine(&jobs, &pack, &folder, &home).await;
+            let clean = w.next_run().await;
+            assert!(cleans(&clean.command, &job), "{}", clean.command);
+            w.run_on_the_machine(&jobs, &clean, &folder, &home).await;
+            if walls {
+                ends_turned_away(&w, &jobs, &job, &kept).await;
+                let text = all_text(&jobs, &job);
+                assert!(!text.contains("waiting for a free slot") && !text.contains("follow-up") && !text.contains("sandbox: on "), "{text}");
+                assert_eq!(w.row(&holder).await.state, JobState::Running, "the premise: it would have waited");
+                assert_eq!(uploads(&w), 0, "what was read of its folder is removed");
+            } else {
+                until("it waits in line", || all_text(&jobs, &job).contains(&format!("sandbox `{kept}` runs 1 follow-up job at once"))).await;
+                jobs.stop(&job);
+                assert_eq!(w.ended(&job).await.state, JobState::Stopped, "{}", all_text(&jobs, &job));
+            }
+            std::fs::remove_file(&gate).unwrap();
+            assert_eq!(w.ended(&holder).await.state, JobState::Done, "{}", all_text(&jobs, &holder));
+        }
+        assert!(!plugin.join("boxes").join(&kept).join("ran.txt").exists(), "nothing ran in it");
+    }
+
+    /// A sandbox the record has no keeper of is not nobody's: a thread's
+    /// own cloud sandbox (one it let go and not destroyed yet included),
+    /// and one another job is still noted in, are run in by a job only for
+    /// threads its owner may share it with. Any other fails in the same neutral words, one noted doomed too; its owner's
+    /// own job, and the member's, run there.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_job_never_runs_in_a_threads_own_sandbox_or_another_jobs_across_a_wall() {
+        let mut h = transfers::World::start("jobs-walled-bound").await;
+        let (stand_in, _) = h.made("Build").await;
+        let links = h.links().clone();
+        let mut w = World::new("sandbox-walled-bound").await;
+        let (jobs, plugin, _) = w.sandboxed().await;
+        jobs.use_sandbox_links(&links);
+        let provider = w.record.read(|store| Ok(store.find::<Workspace>(WORKSPACE_KEY)?.unwrap().sandbox_providers.remove(0).id)).await.unwrap();
+        let (hive, walled, client) = to_be_walled(&mut w).await;
+        sealed(&mut w, &client).await;
+        let ledger = crate::sandboxes::Ledger::new(w.dir.join("data/sandbox-jobs.json"));
+        let holder = w.sandbox_job_of(&walled, "true", json!({ "upload": false })).await;
+        // Walled's own cloud sandbox; one it let go, its destroy failed; one
+        // its job runs in; one noted for no job of the record's.
+        let like = links.binding(&stand_in).expect("bound");
+        links.put_binding_for_tests(&crate::sandbox_links::Binding { thread: walled.clone(), link: IdGen::new().id(5), provider: provider.clone(), sandbox_id: "sb-bound".into(), ..like }).unwrap();
+        let noted = |sandbox: &str, job: &str| crate::sandboxes::Leased { provider: provider.to_string(), sandbox: sandbox.into(), job: job.into(), doomed: false, kept: false };
+        let let_go = crate::sandboxes::Ledger::new(h.hub.config.data.join("sandbox-threads-doomed.json"));
+        let_go.add(crate::sandboxes::Leased { doomed: true, ..noted("sb-let-go", &format!("thread:{walled}")) });
+        assert_eq!((links.bound_thread(&provider, "sb-let-go"), links.owner_thread(&provider, "sb-let-go")), (None, Some(walled.clone())), "the premise");
+        ledger.add(noted("sb-held", holder.as_str()));
+        ledger.add(noted("sb-warm", "warm-base:lab"));
+        for sandbox in ["sb-bound", "sb-let-go", "sb-held", "sb-warm"] {
+            std::fs::create_dir_all(plugin.join("boxes").join(sandbox)).unwrap();
+            let asks = json!({ "sandbox": sandbox, "provider": provider, "upload": false });
+            let across = w.sandbox_job_as(&hive, &hive, "echo ran > across.txt", asks.clone()).await;
+            turned_away(&w, &jobs, &plugin, &across, sandbox).await;
+            assert!(!plugin.join("boxes").join(sandbox).join("across.txt").exists());
+            let own = w.sandbox_job_of(&hive, "echo ran > members.txt", asks.clone()).await;
+            jobs.start(own.clone()).await;
+            assert_eq!(w.ended(&own).await.state, JobState::Done, "{sandbox}: {}", all_text(&jobs, &own));
+            if sandbox != "sb-warm" {
+                let its = w.sandbox_job_as(&walled, &walled, "echo ran > its.txt", asks).await;
+                jobs.start(its.clone()).await;
+                assert_eq!(w.ended(&its).await.state, JobState::Done, "{sandbox}: {}", all_text(&jobs, &its));
+            }
+        }
+        // Doomed: "already destroyed" would tell of it too.
+        std::fs::write(plugin.join("fail-destroy"), "").unwrap();
+        let across = w.sandbox_job_as(&hive, &hive, "echo ran > doomed.txt", json!({ "sandbox": "sb-held", "provider": provider, "upload": false })).await;
+        ledger.doom(provider.as_str(), "sb-held");
+        turned_away(&w, &jobs, &plugin, &across, "sb-held").await;
     }
 
     #[cfg(unix)]

@@ -61,6 +61,10 @@ use crate::transcripts::{Meta, Transcripts};
 /// the thread's id. The hub's own: never listed, never named by a member.
 pub const SECRET_PREFIX: &str = "sandbox_thread:";
 
+/// What a thread's sandbox let go and not destroyed yet is noted for
+/// ([`SandboxLinks::destroy_or_doom`]): this, then its thread's id.
+const DOOMED_OF: &str = "thread:";
+
 /// Whether a secret's name is one of the thread sandboxes' secrets.
 pub fn reserved_secret(name: &str) -> bool {
     name.trim().get(..SECRET_PREFIX.len()).is_some_and(|head| head.eq_ignore_ascii_case(SECRET_PREFIX))
@@ -4626,7 +4630,7 @@ impl SandboxLinks {
         // hold the destroy as long as a provider that hangs.
         if let Err(why) = self.sandboxes().destroy_gone_ok_fast(provider, &b.sandbox_id).await {
             eprintln!("pill-hub: thread {}'s sandbox {} at {} could not be destroyed yet, and is tried again: {why}", b.thread, b.sandbox_id, provider.name);
-            self.doomed.add(crate::sandboxes::Leased { provider: provider.id.to_string(), sandbox: b.sandbox_id.clone(), job: format!("thread:{}", b.thread), doomed: true, kept: false });
+            self.doomed.add(crate::sandboxes::Leased { provider: provider.id.to_string(), sandbox: b.sandbox_id.clone(), job: format!("{DOOMED_OF}{}", b.thread), doomed: true, kept: false });
         }
     }
 
@@ -4759,6 +4763,19 @@ impl SandboxLinks {
     /// The thread whose sandbox this is, if it is one's.
     pub fn bound_thread(&self, provider: &SandboxProviderId, sandbox: &str) -> Option<ThreadId> {
         self.store.all().into_iter().find(|b| &b.provider == provider && b.sandbox_id == sandbox).map(|b| b.thread)
+    }
+
+    /// The thread whose sandbox this is or was: the one it is bound to
+    /// ([`SandboxLinks::bound_thread`]), or the one that let it go, while
+    /// it is still there to destroy ([`SandboxLinks::destroy_or_doom`]).
+    /// Whose what is in it is, not who runs there now. The bindings are
+    /// read first: one let go is noted before its binding goes, so it is
+    /// found in one or the other at any moment.
+    pub fn owner_thread(&self, provider: &SandboxProviderId, sandbox: &str) -> Option<ThreadId> {
+        self.bound_thread(provider, sandbox).or_else(|| {
+            let noted = self.doomed.all().into_iter().find(|l| l.provider == provider.as_str() && l.sandbox == sandbox)?;
+            ThreadId::parse(noted.job.strip_prefix(DOOMED_OF)?).ok()
+        })
     }
 
     /// Takes back every grant the thread's sandbox may hold before it is
