@@ -731,7 +731,7 @@ function DataGrid(props: DeliverableAdapterProps): JSX.Element {
               when={data().s === "binary"}
               fallback={
                 <Notice
-                  title={data().s === "big" ? "This file is too large to open here" : dropped() ? DROPPED.title : "This data can’t be read"}
+                  title={data().s === "big" ? "Too large to open here" : dropped() ? DROPPED.title : "This data can’t be read"}
                   detail={data().s === "big" ? sizeWords((data() as { size: number }).size) : dropped() ? DROPPED.detail : (data() as { why?: string }).why}
                   {...(dropped() && props.placement !== "inline" ? { action: { label: "Try again", run: reread } } : {})}
                 >

@@ -473,7 +473,6 @@ function LongText(props: { t: TextState; label: string; opening: string; title: 
     >
       {(v) => (
         <div class="dla-long">
-          <p class="dla-hint">Shown as plain text, a part at a time: this file is too large to open whole</p>
           <div class="dla-long-scroll" data-scroll-x="">
             <pre class="out dla-plain" tabindex="0" role="group" aria-label={props.label} ref={(el) => (pre = el)}>
               {v().text}

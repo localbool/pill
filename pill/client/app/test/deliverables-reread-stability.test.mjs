@@ -201,9 +201,11 @@ describe("the wiring: what is set and what an adapter keys on (#38144)", () => {
     assert.match(effectOn(t, view, "a new view"), DEFERRED);
     const host = memoOf(t, S`props\.fileUrl`, "the host's address");
     assert.match(effectOn(t, host, "a newer host address"), DEFERRED);
-    assert.match(t, /action=\{[^{}]*\{\s*label:\s*"Try again"/, "a failure that could be the network says Try again");
+    const card = t.match(/<Show when=\{props\.placement !== "inline"\} fallback=\{(<Notice [^>]*\/>)\}>\s*(<DroppedCard [^\n]*\/>)\s*<\/Show>/);
+    assert.ok(card, "the workbook's card, but in a thread's card");
+    assert.match(card[2], /\bretry=\{retry\}/, "a failure that could be the network says Try again");
     // Never in a card: its crop is inert (a tap opens the file), so a button there could never be pressed.
-    assert.match(t, /action=\{\s*props\.placement\s*===\s*"inline"\s*\?\s*undefined\s*:\s*\{\s*label:\s*"Try again"/, "no Try again in a card's crop");
+    assert.doesNotMatch(card[1], /action|button/i, "nothing to press in a card's crop");
   });
   test("the 3D model loads on words (format and address), the table resets on its address memo, Office diffs on memos, the deck on its revision id, the media reader on its address memo", () => {
     const m = code(read("deliverables/adapters/Model3dAdapter.tsx"));
@@ -331,7 +333,14 @@ async function openChrome(url) {
     await new Promise((r) => setTimeout(r, 200));
     await rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }).catch(() => {});
   };
-  return { run, until, close, said };
+  /** A real mouse's click in the middle of what `el` (an expression) names: moved there, pressed, let go. */
+  const click = async (el) => {
+    const at = await run(`(() => { const e = ${el}; e.scrollIntoView({ block: "nearest" }); const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+    await send("Input.dispatchMouseEvent", { type: "mouseMoved", ...at }, sessionId);
+    await send("Input.dispatchMouseEvent", { type: "mousePressed", ...at, button: "left", buttons: 1, clickCount: 1 }, sessionId);
+    await send("Input.dispatchMouseEvent", { type: "mouseReleased", ...at, button: "left", buttons: 0, clickCount: 1 }, sessionId);
+  };
+  return { run, until, close, said, click };
 }
 
 const ENTRY = `import { render } from "@solidjs/web";
@@ -373,12 +382,16 @@ const mintNext = async (): Promise<string | null> => {
   if (remints.hold) return new Promise<string | null>((r) => remints.held.push(r));
   return remints.next.length ? remints.next.shift() : null;
 };
+/** Where the surface asked to move (Expanded), and how often its Download was pressed, since the last mount. */
+const moves: string[] = [];
+const downloads = { calls: 0 };
 const probe = { id: "probe", kind: "data", canHandle: () => true, capabilities: () => ({ view: true, annotate: false, edit: false, search: false, outline: false, compare: true, selectors: [] }), Component: Probe };
 const ADAPTERS: any = { probe, image: imageAdapter, grid: dataGridAdapter, model: model3dAdapter };
 
 function mount(o: any) {
   const el = document.createElement("div");
-  el.innerHTML = '<div style="width:' + (o.width ?? 1000) + 'px;height:' + (o.height ?? 640) + 'px;display:flex"><div class="t-host" style="flex:1;min-width:0;display:grid"></div></div>';
+  moves.length = downloads.calls = 0;
+  el.innerHTML = '<div style="width:' + (o.width ?? 1000) + 'px;height:' + (o.height ?? 640) + 'px;display:flex"><div class="t-host' + (o.pin ? ' akp-file" data-placement="panel' : '') + '" style="flex:1;min-width:0;display:grid"></div></div>';
   document.body.append(el);
   const base = { id: "del_1", name: o.name, media_type: o.type, source: { kind: "artifact", attachment: "att_2" }, scope: "owner", revision_count: 2, head_revision: REV.id, archived: false, created_at: 0, updated_at: 0, created_by: { kind: "hub" }, rev: 41, created_rev: 0 };
   const [deliverable, setDeliverable] = createSignal<any>(base);
@@ -414,7 +427,8 @@ function mount(o: any) {
         fileUrl={url()}
         compare={compare()}
         remintFileUrl={o.remint ? remintFileUrl : undefined}
-        onPlacementChange={() => {}}
+        onPlacementChange={(p: string) => void moves.push(p)}
+        onDownload={o.downloads ? () => void downloads.calls++ : undefined}
       />
     ),
     el.querySelector(".t-host") as HTMLElement,
@@ -430,7 +444,7 @@ function mount(o: any) {
   return { el, reread, setUrl, revise, dispose: () => ((gone = true), dispose(), el.remove()) };
 }
 
-(window as any).__t = { mount, seen, remints, reads };
+(window as any).__t = { mount, seen, remints, reads, moves, downloads };
 (window as any).__ready = true;
 `;
 
@@ -458,15 +472,16 @@ const HELPERS = `
   /** Every notice seen in \`root\` from now on, by its title (\`#38144\` M1: a re-mint is quiet, never a notice first). */
   window.__notices = (root) => {
     const seen = new Set();
-    const look = () => root.querySelectorAll(".dla-notice-t").forEach((t) => seen.add(t.textContent));
+    const look = () => root.querySelectorAll(".dla-notice-t, .dlv-fallback-why").forEach((t) => seen.add(t.textContent));
     const mo = new MutationObserver(look);
     mo.observe(root, { subtree: true, childList: true, characterData: true });
     look();
     return { stop: () => (mo.disconnect(), [...seen]) };
   };
   window.__notice = (root) => {
-    const n = root.querySelector(".dla-notice");
-    return n ? { title: n.querySelector(".dla-notice-t")?.textContent ?? "", detail: n.querySelector(".dla-notice-d")?.textContent ?? "", action: n.querySelector("button.dla-notice-b")?.textContent?.trim() ?? null } : null;
+    const n = root.querySelector(".dla-notice, .dlv-fallback");
+    const words = (sel) => n.querySelector(sel)?.textContent ?? "";
+    return n ? { title: words(".dla-notice-t, .dlv-fallback-why"), detail: words(".dla-notice-d, .dlv-fallback-next"), action: [...n.querySelectorAll("button")].map((b) => b.textContent.trim()).join(", ") || null } : null;
   };
   window.__img = (root) => {
     const i = root.querySelector("img.dla-img");
@@ -703,7 +718,9 @@ describe("#38144: a read again in the Surface, in Chrome", () => {
     for (let i = 0; i < 200 && h.hits(path) < n; i++) await new Promise((res) => setTimeout(res, 50));
     assert.equal(h.hits(path), n, `${path} read`);
   };
-  const DIDNT = { title: "This picture didn’t load", detail: "The connection may have dropped", action: "Try again" };
+  const DIDNT = { title: "This picture didn’t load", detail: "The connection may have dropped", action: "Try again, Download" };
+  /** Try again on the picture's card: the filled one, first. */
+  const TRY_AGAIN = ".dlv-fallback .dlv-btn.is-primary";
 
   test("a picture whose address failed: minted again quietly under its wait, drawn from the fresh address, never a notice", async () => {
     await queueRemints(["/f/a.png"]);
@@ -730,7 +747,7 @@ describe("#38144: a read again in the Surface, in Chrome", () => {
     assert.equal(await remints(), 1, "the guard stops at one: a fresh address that never loaded is not minted again and again");
     assert.equal(await page.run(`!!__m.el.querySelector('.dla-media-wait')`), false, "no wait left under the notice");
     await queueRemints(["/f/b.png"]);
-    await page.run(`(__m.el.querySelector('.dla-notice button.dla-notice-b').click(), true)`);
+    await page.run(`(__m.el.querySelector('${TRY_AGAIN}').click(), true)`);
     await page.until(`(() => { const s = __img(__m.el); return !s.wait && s.readout === "640 × 480"; })()`);
     assert.equal(await remints(), 1, "Try again asked for one fresh address");
     assert.equal(await page.run("__notice(__m.el)"), null);
@@ -744,11 +761,46 @@ describe("#38144: a read again in the Surface, in Chrome", () => {
     await page.until(`!!__notice(__m.el)`);
     assert.deepEqual(await page.run("__notice(__m.el)"), DIDNT);
     assert.equal(h.hits("/f/c.png"), reads + 1, "read once, refused");
-    await page.run(`(__m.el.querySelector('.dla-notice button.dla-notice-b').click(), true)`);
+    await page.run(`(__m.el.querySelector('${TRY_AGAIN}').click(), true)`);
     await page.until(`(() => { const s = __img(__m.el); return !s.wait && s.readout === "640 × 480" && s.src === "/f/c.png"; })()`);
     assert.equal(h.hits("/f/c.png"), reads + 2, "read again once");
     await unmount();
   });
+
+  // Review 1 (#64785) P1: the view captures a mouse's press to pan, so a click on the card in it went to the view, and
+  // neither button did anything. Only a real mouse shows it: a scripted `.click()` is never captured.
+  // Each its own address (the server reads the path alone): one drawn before is drawn again from the page's own cache.
+  for (const [where, o] of [
+    ["in an ask's pin", { placement: "panel", pin: true, width: 720, height: 480, url: "/f/c.png?pin" }],
+    ["Expanded", { placement: "fullpage", url: "/f/c.png?expanded" }],
+  ]) {
+    test(`a real mouse presses Download and Try again on the card of a picture that didn't load, ${where}`, async () => {
+      h.failNext("/f/c.png", 1);
+      const reads = h.hits("/f/c.png");
+      await page.run(`(window.__m = __t.mount(${J({ adapter: "image", name: "Board.png", type: "image/png", downloads: true, ...o })}), true)`);
+      await page.until(`!!__notice(__m.el)`);
+      const button = (word) => `[...__m.el.querySelectorAll(".dlv-fallback button")].find((b) => b.textContent.trim() === ${J(word)})`;
+      await page.click(button("Download"));
+      await page.run("__sleep(150)");
+      assert.equal(await page.run("__t.downloads.calls"), 1, "Download saves the file, once");
+      assert.deepEqual(await page.run("__notice(__m.el)"), DIDNT, "the card still stands");
+      assert.equal(h.hits("/f/c.png"), reads + 1, "nothing read by Download's press");
+      await page.click(button("Try again"));
+      await page.until(`(() => { const s = __img(__m.el); return !s.wait && s.readout === "640 × 480"; })()`);
+      assert.equal(h.hits("/f/c.png"), reads + 2, "Try again read it again, once");
+      assert.deepEqual(await page.run("__t.moves"), [], "neither press opened it Expanded");
+      if (o.pin) {
+        // The picture's own click, after the card's: the view takes presses as before.
+        await page.click(`__m.el.querySelector(".dla-viewport")`);
+        await page.until(`__t.moves.length > 0`, 3_000);
+        assert.deepEqual(await page.run("__t.moves"), ["fullpage"], "a click on the picture still opens it");
+        // The file is carried there as a view transition (`shell/morph.ts`): until it is over, the next test's press on
+        // its card lands on the page, not the button.
+        await page.until(`!document.documentElement.hasAttribute("data-morph")`, 5_000);
+      }
+      await unmount();
+    });
+  }
 
   test("a ticket's TIFF this browser can't draw: can't be shown at once, never minted again (P2-1)", async () => {
     await queueRemints(["/f/a.png"]);
@@ -862,7 +914,7 @@ describe("#38144: a read again in the Surface, in Chrome", () => {
       h.failNext("/f/art.svg", 0);
       h.failNext("/f/art-2.svg", 0);
       await queueRemints(["/f/art-2.svg"]);
-      await page.run(`(__m.el.querySelector('.dla-notice button.dla-notice-b').click(), true)`);
+      await page.run(`(__m.el.querySelector('${TRY_AGAIN}').click(), true)`);
       await page.until(`(() => { const s = __img(__m.el); return !s.wait && s.readout === "800 × 600"; })()`);
       assert.equal(await remints(), 1, "Try again asked for one fresh address");
       assert.equal(await page.run("__notice(__m.el)"), null);
@@ -913,7 +965,7 @@ describe("#38144: a read again in the Surface, in Chrome", () => {
     assert.equal(await remints(), 1, "the guard stops at one");
     assert.equal(await page.run(`!!__m.el.querySelector('.dla-media-wait')`), false, "no wait left under the notice");
     await queueRemints(["/f/art-2.svg"]);
-    await page.run(`(__m.el.querySelector('.dla-notice button.dla-notice-b').click(), true)`);
+    await page.run(`(__m.el.querySelector('${TRY_AGAIN}').click(), true)`);
     await page.until(`(() => { const s = __img(__m.el); return !s.wait && s.readout === "800 × 600"; })()`);
     assert.equal(await remints(), 1, "Try again asked for one fresh address");
     assert.equal(await page.run("__notice(__m.el)"), null);
@@ -927,7 +979,7 @@ describe("#38144: a read again in the Surface, in Chrome", () => {
     await page.until(`!!__notice(__m.el)`);
     assert.deepEqual(await page.run("__notice(__m.el)"), DIDNT);
     assert.equal(h.hits("/f/art.svg"), reads + 1, "read once, refused");
-    await page.run(`(__m.el.querySelector('.dla-notice button.dla-notice-b').click(), true)`);
+    await page.run(`(__m.el.querySelector('${TRY_AGAIN}').click(), true)`);
     await page.until(`(() => { const s = __img(__m.el); return !s.wait && s.readout === "800 × 600"; })()`);
     assert.equal(h.hits("/f/art.svg"), reads + 2, "read again once");
     await unmount();

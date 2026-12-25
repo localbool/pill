@@ -376,7 +376,7 @@ for (const d of DEVICES) {
         ["text-more", () => open(files.log, ".dla-more")],
         ["csv", () => open(files.csv, ".dla-grid-c")],
         ["picture", () => open(files.png, ".dla-tools")],
-        ["picture-not-loaded", () => open(files.broken, ".dla-notice-b")],
+        ["picture-not-loaded", () => open(files.broken, ".dlv-fallback .dlv-btn.is-primary")],
         ["audio", () => open(files.mp3, ".dla-rate select")],
         ["film-note-chosen", async () => { await open(files.mp4, ".dla-review-chip"); await click(shown(".dla-review-chip")); await app.until(`!!document.querySelector(".dla-review-chip[data-selected]")`, 8_000); }],
         ["docx-link", async () => { await open(files.docx, ".dlv-office-doc .dlv-para"); await press(`document.querySelectorAll(${J(`${MAIN} .dlv-office-doc .dlv-para`)})[2]`); await app.until(`!!document.querySelector("textarea.dlv-office-edit")`, 4_000).catch(async () => { await press(`document.querySelectorAll(${J(`${MAIN} .dlv-office-doc .dlv-para`)})[2]`); await app.until(`!!document.querySelector("textarea.dlv-office-edit")`, 8_000); }); await app.run(`(() => { const t = document.querySelector("textarea.dlv-office-edit"); t.focus(); t.setSelectionRange(0, 7); t.dispatchEvent(new Event("select", { bubbles: true })); return true; })()`); await click(`document.querySelector(${J(`${MAIN} .dlv-docs-linktool`)})`); await app.until(`!!(${shown(".dlv-doclink-input")})`, 8_000); await app.run(`(document.querySelector(".dlv-doclink-input").focus(), true)`); await app.send("Input.insertText", { text: "not a link" }); await app.until(`document.querySelector(".dlv-doclink-input").getAttribute("aria-invalid") === "true"`, 5_000); }, "desktop phone"],

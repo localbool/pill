@@ -220,7 +220,40 @@
 .akp-cue-at{display:contents}
 .akp-cue{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;margin:0;color:var(--u-text-2);font:var(--u-t-ui)}
 .akp-cue.is-loud{color:var(--u-text);font:var(--u-t-name)}
-.akp-file{width:100%;min-width:0;height:clamp(360px,58vh,560px);border:1px solid var(--u-rule);border-radius:var(--u-r-panel);overflow:hidden}
+.akp-file{width:100%;min-width:0;height:clamp(360px,58vh,560px);border-radius:var(--u-r-panel);background:var(--u-panel);overflow:hidden}
+/* No line round it (rul_01MACWFTBZBF11Q0BDW97AMY11): the pin is a panel, one tone up from the pane, its bar and foot on
+   that tone, and the file is a well of the ground set 4px in, so a page as white as the pane still has an edge. What
+   rests on the panel takes the panel's steps (as the kit's `.u-on-panel`); the file inside keeps the ground's. */
+.akp-file[data-placement="panel"]{--_well-r:calc(var(--u-r-panel) - 4px);--u-surf:var(--u-panel);--u-step:var(--u-control);--u-hover:color-mix(in srgb,var(--u-control) 60%,transparent)}
+.akp-file[data-placement="panel"] :is(.dlv,.dlv-state-shell,.dlv-bar,.dlv-foot){background:var(--u-panel)}
+.akp-file[data-placement="panel"] :is(.dlv-bar,.dlv-row,.dlv-foot){--dlv-over:color-mix(in srgb,var(--u-text) 6%,var(--u-control));--dlv-on:color-mix(in srgb,var(--u-text) 12%,var(--u-control))}
+/* In Light the panel's control tone is lighter than the panel: a step mixed from it lands on the panel's own tone, and a
+   control the keys or a pointer are on showed nothing. */
+html[data-mode="paper"] .akp-file[data-placement="panel"] :is(.dlv-bar,.dlv-row,.dlv-foot){--dlv-over:color-mix(in srgb,var(--u-text) 9%,var(--u-panel));--dlv-on:color-mix(in srgb,var(--u-text) 15%,var(--u-panel))}
+.akp-file[data-placement="panel"] :is(.dlv-bar,.dlv-row>*,.dlv-foot){border-color:transparent}
+/* The bar's glyphs show the keys on them, as its tools do (deliverables.css): that step, and one more when pressed or open. */
+.akp-file[data-placement="panel"] .dlv-bar :is(.dlv-icon-btn,.dlv-notes-btn):focus-visible{background-color:var(--dlv-over);color:var(--u-text)}
+.akp-file[data-placement="panel"] .dlv-bar :is(.dlv-icon-btn,.dlv-notes-btn):is([aria-pressed=true],[aria-expanded=true]):focus-visible{background-color:color-mix(in srgb,var(--u-text) 6%,var(--dlv-on))}
+/* Find's field stands on the panel here, its own fill's tone: a well of the ground, as every field in a band is. Where a
+   short, wide pin's bar holds it (`.dlv-find-well`), or an Office file's Find and Replace (office.css), that is its rest:
+   the one the keys are in keeps the step it takes there, so which is typed in is still seen. */
+.akp-file[data-placement="panel"] :is(.dlv-find>.dlv-find-input,.dlv-find-well:not(:focus-within)){background-color:var(--dlv-well)}
+.akp-file[data-placement="panel"] .dlv[data-short-wide=true] .dlv-mfind.dlv-mfind-top :is(.dlv-mfind-field,.dlv-input.dlv-mfind-by):not(:focus-within){background-color:var(--dlv-well)}
+.akp-file[data-placement="panel"] .dlv-body{--u-surf:var(--u-ground);--u-step:var(--u-control-g);--u-hover:color-mix(in srgb,var(--u-control-g) 60%,transparent);margin:4px;border-radius:var(--_well-r);background:var(--u-ground)}
+/* A finger's row holds its tracks 8px off its foot already; a mouse's holds them 4px off, and the well's 4px makes it 8. */
+@media (pointer:coarse){.akp-file[data-placement="panel"] .dlv-body{margin-top:0}}
+/* A file's own tools are a band of the panel's tone at the well's top, so the well is seen to begin under them: its two
+   top corners are drawn there, in the band's tone over the file, whatever stands next (a picture, a page, a grid).
+   Never a fill or a radius on the file itself: a diff's or a document's tools scroll away with it. */
+.akp-file[data-placement="panel"] :is(.dla>.dla-tools,.dlv-sheet-chrome:not(:has(~.dlv-formula)),.dlv-formula,.dlv-docs-head)::after{content:"";position:absolute;z-index:1;inset:100% 0 auto;height:var(--_well-r);background:radial-gradient(circle at 100% 100%,transparent calc(var(--_well-r) - .5px),var(--u-panel) var(--_well-r)) 0 0/var(--_well-r) 100% no-repeat,radial-gradient(circle at 0 100%,transparent calc(var(--_well-r) - .5px),var(--u-panel) var(--_well-r)) 100% 0/var(--_well-r) 100% no-repeat;pointer-events:none}
+.akp-file[data-placement="panel"] :is(.dla>.dla-tools,.dlv-sheet-chrome){position:relative}
+/* A workbook's headers stick over its cells by their own order, never over the corners drawn on the grid. */
+.akp-file[data-placement="panel"] .dlv-grid-wrap{isolation:isolate}
+/* Notes beside the file: the file's side that meets the rail is no corner of the well. */
+@container dlv (min-width:720px){
+  .akp-file[data-placement="panel"] .dlv[data-notes=open] :is(.dla>.dla-tools,.dlv-sheet-chrome,.dlv-formula,.dlv-docs-head)::after{background-size:var(--_well-r) 100%,0 0}
+  .akp-file[data-placement="panel"] .dlv[data-notes=open]:is([dir=rtl],[dir=rtl] *) :is(.dla>.dla-tools,.dlv-sheet-chrome,.dlv-formula,.dlv-docs-head)::after{background-size:0 0,var(--_well-r) 100%}
+}
 /* A large page's card and a file that did not open stand in the middle of the pin: its height stays the file's own, so
    Approve under it never moves as the file opens. */
 .akp-file[data-placement="panel"] .dla-html>.dla-page-gate{margin:auto}
@@ -257,7 +290,7 @@
 /* The pinned files' place while they are read (`AskPin`, Notice Focus): one compact frame whatever their number, never
    a file's full height per file, its count in the head; and, when the read fails, the same frame with Try again. */
 /* Only the place is held to 180px; the error grows with its words (text zoom), so Try again is never cut off. */
-.akp-wait,.akp-fail{display:grid;align-content:start;gap:12px;width:100%;min-width:0;padding:16px;border:1px solid var(--u-rule);border-radius:var(--u-r-panel)}
+.akp-wait,.akp-fail{display:grid;align-content:start;gap:12px;width:100%;min-width:0;padding:16px;border-radius:var(--u-r-panel);background:var(--u-panel);--surf:var(--u-panel);--step:var(--u-control);--u-surf:var(--u-panel);--u-step:var(--u-control)}
 /* The file's place holds one compact frame; the failed read is only as tall as its words and Try again. */
 .akp-wait{min-height:140px;max-height:180px;overflow:hidden}
 .akp-fail{min-height:0}

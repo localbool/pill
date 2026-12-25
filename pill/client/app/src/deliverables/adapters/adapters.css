@@ -438,17 +438,18 @@ html[data-mode="paper"] .dla-review-chip{--dlv-over:color-mix(in srgb,var(--u-te
    never moves the place being read or the button pressed). */
 .dla-long{display:flex;flex-direction:column;flex:1;min-height:0}
 .dla-long-scroll{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
-.dla-long .dla-plain{overflow:visible}
-.dla-more{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:8px 12px;padding-bottom:max(8px,env(safe-area-inset-bottom));background:var(--u-panel)}
+/* The text and the bar's words under it start on the one gutter (the readout has 6px of its own). */
+.dla-long .dla-plain{overflow:visible;padding:12px var(--u-gutter)}
+.dla-more{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding-block:8px max(8px,env(safe-area-inset-bottom));padding-inline:calc(var(--u-gutter) - 6px) var(--u-gutter);background:var(--u-panel)}
 .dla-more-t{flex:1 1 12ch;min-width:0;white-space:normal}
 .dla-more-err{flex-basis:100%;order:3;color:var(--u-fault,var(--u-text));font:var(--u-t-ui)}
 .dla-more-acts{display:flex;flex-wrap:wrap;gap:6px;margin-left:auto}
 .dla-more-b{background-color:var(--u-step)}
 .dla-more-b[aria-disabled="true"]{opacity:.45;cursor:progress}
-/* A thread card's crop (inline) is a glimpse: no windowed hint, no Load more or Download in it, and no tools in any
+/* A thread card's crop (inline) is a glimpse: no Load more or Download in it, and no tools in any
    adapter (spec 11.1): a picture's zoom row, a PDF's pages, a grid's filter, a model's view, a document's or page's
    Preview and Source row all stay out of the card. */
-.dla[data-placement="inline"] :is(.dla-more,.dla-long>.dla-hint){display:none}
+.dla[data-placement="inline"] .dla-more{display:none}
 .dla[data-placement="inline"] .dla-tools{display:none}
 /* A large page's Load preview and Download (`PageGate`), drawn as the surface's own card; a card's crop holds it centred. */
 .dla-html[data-placement="inline"]:has(>.dla-page-gate){justify-content:center;background:var(--u-panel)}

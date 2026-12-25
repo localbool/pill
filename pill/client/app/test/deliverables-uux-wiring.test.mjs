@@ -857,7 +857,9 @@ describe("Step 4 fix round", () => {
 
   test("P2-8: no derived asset (a table view, a model's GLB) is offered while nothing makes one, and no Office session opens", () => {
     assert.doesNotMatch(view, /officeSession|office_session/);
-    assert.doesNotMatch(view, /onRequestTierUpgrade/, "a button that does nothing (#57860 P2-A)");
+    // Nor is there anything to ask with: a button that does nothing (#57860 P2-A), a prop no host passes (#58360).
+    for (const f of ["DeliverableView.tsx", "DeliverableSurface.tsx", "adapterContract.ts", "adapters/types.ts", "adapters/Model3dAdapter.tsx", "adapters/DataGridAdapter.tsx"])
+      assert.doesNotMatch(read(`deliverables/${f}`), /TierUpgrade/, f);
   });
 
   test("shots: the pin keeps the column's width, the Files reader its height, a narrow bar its room", () => {
@@ -865,6 +867,13 @@ describe("Step 4 fix round", () => {
     assert.doesNotMatch(read("asks/AskPin.tsx") + read("asks/NoticeView.tsx"), /class="akp"/, "never the ask's project chip (asks-focus.css)");
     assert.match(read("asks/ask-view.css"), /\.akpin\{display:grid;grid-template-columns:minmax\(0,1fr\);gap:8px;width:100%;min-width:0;/);
     assert.match(read("asks/ask-view.css"), /\.akp-file\{width:100%;min-width:0;height:clamp/);
+    // The pin is a panel, the file in it the ground: each says its surface with its step, or a track's choice made has no fill in Light.
+    assert.match(read("asks/ask-view.css"), /\.akp-file\[data-placement="panel"\]\{--_well-r:calc\(var\(--u-r-panel\) - 4px\);--u-surf:var\(--u-panel\);--u-step:var\(--u-control\);/);
+    assert.match(read("asks/ask-view.css"), /\.akp-file\[data-placement="panel"\] \.dlv-body\{--u-surf:var\(--u-ground\);--u-step:var\(--u-control-g\);[^}]*;background:var\(--u-ground\)\}/);
+    // While its files are read, and when the read failed, the pin's place is that same panel, never a box with a line round it.
+    const place = read("asks/ask-view.css").match(/\.akp-wait,\.akp-fail\{([^}]*)\}/)?.[1] ?? "";
+    assert.match(place, /background:var\(--u-panel\);--surf:var\(--u-panel\);--step:var\(--u-control\)/);
+    assert.doesNotMatch(place, /border:|outline|box-shadow/);
     // The reader is one stretching row, never an auto row that leaves the surface its bar's 45px.
     const fx = read("design/files-explorer.css");
     assert.match(fx, /\.fx-read \{\s*display: grid;[^}]*grid-template-rows: minmax\(0, 1fr\);/);

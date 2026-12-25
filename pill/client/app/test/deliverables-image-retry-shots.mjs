@@ -83,7 +83,7 @@ try {
   const block = (on) => app.send("Network.setBlockedURLs", { urls: on ? ["*/files/stream/*"] : [] });
   const CARD = `.dlc[data-deliverable="${deliverable}"]`;
   const OPEN = "section.dlv:not([data-placement=inline])";
-  const notice = (scope) => wait(`[...document.querySelectorAll(${J(scope + " .dla-notice-t")})].some((t) => t.textContent === ${J(DIDNT)})`, 25_000);
+  const notice = (scope) => wait(`[...document.querySelectorAll(${J(`${scope} :is(.dla-notice-t, .dlv-fallback-why)`)})].some((t) => t.textContent === ${J(DIDNT)})`, 25_000);
   const toCard = async () => {
     await go({ kind: "thread", id: thread });
     if (!(await wait(`!!document.querySelector(${J(CARD)})`))) return false;
@@ -93,10 +93,10 @@ try {
   };
 
   const FACTS = (scope) => `(() => {
-    const n = [...document.querySelectorAll(${J(scope + " .dla-notice")})].at(-1), b = n?.querySelector("button.dla-notice-b");
+    const n = [...document.querySelectorAll(${J(`${scope} :is(.dla-notice, .dlv-fallback)`)})].at(-1), b = n?.querySelector("button");
     const r = (e) => { if (!e) return null; const x = e.getBoundingClientRect(); return { x: Math.round(x.left), y: Math.round(x.top), w: Math.round(x.width), h: Math.round(x.height) }; };
     const img = document.querySelector(${J(scope + " img.dla-img")});
-    return { title: n?.querySelector(".dla-notice-t")?.textContent ?? null, detail: n?.querySelector(".dla-notice-d")?.textContent ?? null, action: b?.textContent?.trim() ?? null,
+    return { title: n?.querySelector(".dla-notice-t, .dlv-fallback-why")?.textContent ?? null, detail: n?.querySelector(".dla-notice-d, .dlv-fallback-next")?.textContent ?? null, action: b?.textContent?.trim() ?? null,
       notice: r(n), button: r(b), crop: r(n?.closest(".dlc-crop") ?? null),
       fits: (() => { const c = n?.closest(".dlc-crop"); if (!c || !n) return null; const a = n.getBoundingClientRect(), z = c.getBoundingClientRect(); return a.top >= z.top - 0.5 && a.bottom <= z.bottom + 0.5; })(), picture: img ? img.naturalWidth + "x" + img.naturalHeight : null,
       overflowX: document.documentElement.scrollWidth > innerWidth };
@@ -142,7 +142,7 @@ try {
         await go({ kind: "deliverable", id: deliverable });
         if (!(await notice(OPEN))) return "Expanded never said it didn't load";
         await block(false);
-        await app.run(`document.querySelector(${J(OPEN + " .dla-notice button.dla-notice-b")})?.click()`);
+        await app.run(`document.querySelector(${J(OPEN + " .dlv-fallback .dlv-btn.is-primary")})?.click()`);
         const drawn = await wait(`(() => { const i = document.querySelector(${J(OPEN + " img.dla-img")}); return !!i && i.naturalWidth > 0 && !document.querySelector(${J(OPEN + " .dla-img-wait")}); })()`, 25_000);
         await sleep(400);
         return drawn ? null : "Try again never drew the picture";

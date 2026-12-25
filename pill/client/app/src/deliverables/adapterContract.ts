@@ -88,9 +88,6 @@ export interface OutlineItem {
   children?: OutlineItem[];
 }
 
-/** Why an adapter asks for its higher-fidelity tier: a hub-derived asset (a table view). */
-export type TierUpgradeReason = "derived-table" | (string & {});
-
 /** Extra words an adapter sends with a save state (a version on save, why a save failed). */
 export interface SaveStateDetail {
   version?: string | null;
@@ -150,7 +147,6 @@ export interface DeliverableAdapterProps {
   onSelectAnchor: (selector: DeliverableSelector | null) => void;
   onNoteSelect: (id: DeliverableNoteId | null) => void;
   onSaveStateChange: (state: SaveState, detail?: SaveStateDetail) => void;
-  onRequestTierUpgrade?: (reason: TierUpgradeReason) => void;
   onOutlineChange?: (items: readonly OutlineItem[]) => void;
   /**
    * In Compare, on the main side only: the other revision and its bytes' address, for an adapter that can say what

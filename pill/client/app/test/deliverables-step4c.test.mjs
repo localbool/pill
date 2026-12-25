@@ -543,14 +543,17 @@ function ffmpegFilm(w, h, seconds = 1.2) {
   }
 }
 /** Answers a read of a film, a part at a time when a Range is asked, as the hub's stream does. */
-function serveFilm(req, res, bytes) {
+function serveFilm(req, res, bytes, type = "video/webm") {
   const m = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? "");
-  if (!m) return void res.writeHead(200, { "content-type": "video/webm", "accept-ranges": "bytes", "content-length": String(bytes.length) }).end(bytes);
+  if (!m) return void res.writeHead(200, { "content-type": type, "accept-ranges": "bytes", "content-length": String(bytes.length) }).end(bytes);
   const from = Number(m[1]);
   if (from >= bytes.length) return void res.writeHead(416, { "content-range": `bytes */${bytes.length}` }).end();
   const to = m[2] ? Math.min(Number(m[2]), bytes.length - 1) : bytes.length - 1;
-  res.writeHead(206, { "content-type": "video/webm", "accept-ranges": "bytes", "content-range": `bytes ${from}-${to}/${bytes.length}`, "content-length": String(to - from + 1) }).end(bytes.subarray(from, to + 1));
+  res.writeHead(206, { "content-type": type, "accept-ranges": "bytes", "content-range": `bytes ${from}-${to}/${bytes.length}`, "content-length": String(to - from + 1) }).end(bytes.subarray(from, to + 1));
 }
+
+/** A web page past what its Preview loads unasked (`safety.ts` `HTML_PREVIEW_AUTO_MOST`, 4 MiB). */
+const LARGE_PAGE = Buffer.from(`<!doctype html><title>Setup labels</title><h1>Setup labels</h1><!--${"x".repeat(5 << 20)}-->`);
 
 /** A small PDF of one page, as a stand-in hub serves it. */
 const PDF = "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n";
@@ -611,6 +614,7 @@ async function harness(files, plugins = [], { block = null } = {}) {
         const bytes = FILMS.get(path.slice(6));
         return void (bytes ? serveFilm(req, res, bytes) : res.writeHead(404).end());
       }
+      if (path.startsWith("/large-page/")) return void serveFilm(req, res, LARGE_PAGE, "text/html");
       if (path.startsWith("/log/")) {
         const range = req.headers.range ?? null;
         const ticket = path.slice(5);
@@ -1688,6 +1692,86 @@ describe("N2, ER1-M2: a long text read a window at a time from stream tickets, i
     r = await heldMore(key("a"));
     assert.equal(r.s.top, pressedAt, `a key that scrolls nothing is not the reader moving: ${JSON.stringify(r)}`);
     await page.run(`(window.__t.dispose(), document.getElementById('reflow')?.remove(), true)`);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------- a large page's Load preview
+
+const PAGE_ENTRY = `import { render } from "@solidjs/web";
+import { htmlAdapter } from ${JSON.stringify(resolve(SRC, "deliverables/adapters/CodeAndDocsAdapter.tsx"))};
+import { DeliverableHostContext } from ${JSON.stringify(resolve(SRC, "deliverables/hostContext.ts"))};
+
+/** A large page in its adapter, its tools drawn in place, and a button of the page's own beside it. */
+function mount(id: string) {
+  const host: any = { toolsMount: () => null, saveSink: null, download: () => {} };
+  const el = document.createElement("div");
+  el.style.cssText = "width:900px;height:600px;position:relative";
+  const beside = document.createElement("button");
+  beside.textContent = "Beside";
+  document.body.append(el, beside);
+  const deliverable = { id, name: "Setup labels.html", media_type: "text/html", source: { kind: "artifact", attachment: "att_1" }, scope: "owner", revision_count: 1, archived: false, created_at: 0, updated_at: 0, created_by: { kind: "hub" }, rev: 0, created_rev: 0 };
+  const A: any = htmlAdapter.Component;
+  const dispose = render(
+    () => (
+      <DeliverableHostContext value={host}>
+        <A deliverable={deliverable} revision={null} fileUrl="/large-page/t1" placement="fullpage" theme="light" dimPaper={false} readOnly={true} notes={[]} selectedNoteId={null} activeSelection={null} onSelectAnchor={() => {}} onNoteSelect={() => {}} onSaveStateChange={() => {}} />
+      </DeliverableHostContext>
+    ),
+    el,
+  );
+  return { el, beside, dispose: () => (dispose(), el.remove(), beside.remove()) };
+}
+(window as any).__p = { mount };
+(window as any).__ready = true;
+`;
+
+describe("#58360: Load preview hands its focus on to the Preview tool, in Chrome", () => {
+  let page;
+  let h;
+
+  before(async () => {
+    h = await harness({ "entry.tsx": PAGE_ENTRY });
+    page = h.page;
+  });
+  after(() => h?.close());
+
+  const LOAD = "window.__t.el.querySelector('.dla-page-gate [data-load]')";
+  const FRAME = "!window.__t.el.querySelector('.dla-page-gate') && !!window.__t.el.querySelector('iframe')";
+  /** Two frames on: the focus is handed on a frame after the page is drawn. */
+  const settled = () => page.run("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))");
+  /** What holds the focus: its word, whether it is the chosen one, and whether it stands in the page's tools. */
+  const focus = () =>
+    page.run(`(() => {
+      const e = document.activeElement;
+      return { body: e === document.body, word: e.textContent.trim().slice(0, 40), chosen: e.getAttribute("aria-checked"), tools: !!e.closest(".dla-page-tools") };
+    })()`);
+  /** The page mounted with its card, and Load preview pressed as a keyboard does: focused, then clicked. */
+  const pressLoad = async (id) => {
+    await page.run(`(window.__t = __p.mount(${JSON.stringify(id)}), true)`);
+    await page.until(`!!${LOAD}`, 15_000);
+    assert.equal(await page.run(`(() => { const b = ${LOAD}; b.focus(); const held = document.activeElement === b; b.click(); return held; })()`), true, "the focus was on Load preview");
+  };
+
+  for (const [what, id] of [
+    ["an HTML file", "del_page"],
+    ["a hub page", "page:pag_1"],
+  ]) {
+    test(`${what}: the focus lands on Preview, never dropped on the body`, async () => {
+      await pressLoad(id);
+      await page.until(FRAME, 30_000);
+      await settled();
+      assert.deepEqual(await focus(), { body: false, word: "Preview", chosen: "true", tools: true });
+      await page.run("(window.__t.dispose(), true)");
+    });
+  }
+
+  test("a focus moved on while the page loads stays where it was put", async () => {
+    await pressLoad("del_page");
+    await page.run("(window.__t.beside.focus(), true)");
+    await page.until(FRAME, 30_000);
+    await settled();
+    assert.equal((await focus()).word, "Beside");
+    await page.run("(window.__t.dispose(), true)");
   });
 });
 

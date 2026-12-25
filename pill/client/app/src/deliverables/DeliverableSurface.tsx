@@ -18,7 +18,7 @@ import { Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuItemIndicator, MenuR
 import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/solid/segmented-control";
 import { Toggle } from "@ui-sdk/solid/toggle";
 import { BACK_MS, sheetDrag } from "../kit/sheetDrag";
-import type { DeliverableAdapter, DeliverablePlacement, DeliverableTheme, OutlineItem, SaveState, SaveStateDetail, TierUpgradeReason } from "./adapterContract";
+import type { DeliverableAdapter, DeliverablePlacement, DeliverableTheme, OutlineItem, SaveState, SaveStateDetail } from "./adapterContract";
 import { IconTool } from "./ChromeTools";
 import { useNativeFileDrag } from "../files/desktopNative";
 import type { DragOut } from "../files/desktopNative";
@@ -225,7 +225,6 @@ export interface DeliverableSurfaceProps {
   onReviewProposals?: () => void;
   /** The revision a proposal is superseded by (the person's own), when there is one: "Keep mine" sends `supersede`. */
   supersedeWith?: DeliverableRevisionId;
-  onRequestTierUpgrade?: (reason: TierUpgradeReason) => void;
   /** A fresh address for the file in view when its own ran out (a stream ticket's life): media and PDFs ask once. */
   remintFileUrl?: () => Promise<string | null>;
   /** Download (More): the host's own, which never navigates the app away; else a link to `fileUrl`. */
@@ -1881,7 +1880,6 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
                 if (!current()) return;
                 takeSave(state, detail);
               }}
-              onRequestTierUpgrade={props.onRequestTierUpgrade}
               onOutlineChange={(items: readonly OutlineItem[]) => setOutline(items)}
               compareWith={comparing()}
               onCompareChanges={(c: readonly CompareChange[] | null) => {

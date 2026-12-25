@@ -183,7 +183,7 @@ for (const mode of MODES) {
       await app.run(paste("broken.heic"));
       await app.until(`!document.querySelector('#msg .ich[data-pending]') && /broken\\.heic/.test(${msg})`, 20_000);
       await press(q(`#msg .ich[title^="broken.heic"] .icht`), f.finger);
-      await opened(`${SURFACE}?.querySelector('.dlv-title')?.textContent === 'broken.heic' && !!${SURFACE}.querySelector('.dla-notice')`);
+      await opened(`${SURFACE}?.querySelector('.dlv-title')?.textContent === 'broken.heic' && !!${SURFACE}.querySelector('.dla-notice, .dlv-fallback')`);
       await shot(L("damaged-surface"));
       await app.run(`(${SURFACE}?.querySelector('.dlv-bar button[aria-label^="Close"], .dlv-bar .dlv-back')?.click(), true)`);
       await app.until(`!${SURFACE}`, 10_000);

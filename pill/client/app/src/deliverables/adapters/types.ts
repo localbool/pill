@@ -138,7 +138,6 @@ export interface DeliverableAdapterProps {
     state: SaveState,
     detail?: { version?: string | null; sha256?: string | null; message?: string; failed?: boolean; stagedRedactions?: boolean; openDraft?: boolean; pendingEdits?: number; reset?: boolean },
   ) => void;
-  onRequestTierUpgrade?: (reason: string) => void;
   onOutlineChange?: (outline: OutlineItem[]) => void;
 }
 

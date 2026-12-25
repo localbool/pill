@@ -1411,11 +1411,13 @@ test("the data grid is virtualized both ways, filters a moment after typing, and
   assert.match(c, /setTimeout\(\(\) => setQuery\(v\), FILTER_WAIT_MS\)/);
   assert.match(c, /valueQuote: value\.trim\(\) \? value : null/);
   // Too large, or binary: its size and Download, never a table view nothing makes (#57860 P2-A).
-  assert.doesNotMatch(c, /table view|onRequestTierUpgrade/);
+  assert.doesNotMatch(c, /table view/);
   assert.match(c, /data\(\)\.s === "big" \? sizeWords\(/);
   assert.equal((c.match(/<NoticeDownload \/>/g) ?? []).length, 2);
   const shared = code("shared.tsx");
-  assert.match(shared, /export function NoticeDownload\(\)[^]*?class="dlv-btn is-primary"[^>]*?aria-disabled=\{host\?\.downloading\?\.\(\) \? "true" : undefined\}/, "the page card's own busy state");
+  assert.match(shared, /function DownloadButton\([^]*?class=\{props\.primary \? "dlv-btn is-primary" : "dlv-btn"\}[^>]*?aria-disabled=\{host\?\.downloading\?\.\(\) \? "true" : undefined\}/, "the page card's own busy state");
+  assert.match(shared, /export function NoticeDownload\(\)[^]*?<DownloadButton primary \/>/, "the one thing to press is the filled one");
+  assert.match(shared, /export function DroppedCard\([^]*?class="dlv-btn is-primary"[^\n]*>\s*Try again\s*<\/button>\s*<DownloadButton \/>/, "Try again filled, then Download");
 });
 
 test("the waveform decodes only what fits: at 8 kHz, within PCM_MOST, from the player's own duration", () => {
@@ -1470,7 +1472,7 @@ test("the contract: all ten adapters and BUILTIN_MEDIA_ADAPTERS, each a full Del
   assert.match(types, /export type SaveState = "saved" \| "saving" \| "unsaved" \| "conflict" \| "readonly" \| "proposed";/);
   assert.match(types, /export type DeliverableAdapterKind = "office" \| "pdf" \| "image" \| "audio" \| "video" \| "model3d" \| "data" \| "code" \| "markdown" \| "diff" \| "html";/);
   for (const k of ["cells", "text", "slide", "page", "time", "geometry", "model", "dom", "code", "record", "whole"]) assert.match(types, new RegExp(`\\{ kind: "${k}"`), k);
-  for (const p of ["deliverable", "revision", "fileUrl", "placement", "theme", "dimPaper", "readOnly", "notes", "selectedNoteId", "activeSelection", "onSelectAnchor", "onNoteSelect", "onSaveStateChange", "onRequestTierUpgrade?", "onOutlineChange?"]) {
+  for (const p of ["deliverable", "revision", "fileUrl", "placement", "theme", "dimPaper", "readOnly", "notes", "selectedNoteId", "activeSelection", "onSelectAnchor", "onNoteSelect", "onSaveStateChange", "onOutlineChange?"]) {
     assert.match(types, new RegExp(`\\n  ${p.replace("?", "\\?")}: `), p);
   }
   // Every selector an adapter makes goes through the one check first.

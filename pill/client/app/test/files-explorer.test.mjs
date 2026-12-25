@@ -150,7 +150,9 @@ test("a backend's reason is said in the app's words, never as it came", () => {
   // The hub's whole sentence (`visual_render.rs` `kept_bytes`): its size comes before the colon.
   assert.equal(X.readError("that file is over 25 MiB: read it in pieces, with `offset` and `length`"), "Too large to open here");
   assert.equal(X.readError("no file is kept under that id"), "Not found");
-  assert.equal(X.readError("Too large to show"), "Too large to show");
+  // The app's own refusal, and a machine's: one wording for one problem, whoever refused it (#58361).
+  assert.equal(X.readError("Too large to show"), "Too large to open here");
+  assert.equal(X.readError("/a/b.html: too large"), "Too large to open here");
   // Its size alone: read again it is as large, so no Try again; anything else may pass.
   for (const why of ["Too large to show", "that file is over 25 MiB", "that file is over 25 MiB: read it in pieces, with `offset` and `length`", "that file is over 1.5 MiB: read it in pieces, with `offset` and `length`", "The file is over 64 MiB", "/a/b.html: too large"]) assert.equal(X.tooLargeHere(why), true, why);
   for (const why of ["offline", "the line dropped", "/w/this is over 5 MB.txt: No such file or directory", "/w/that file is over 25 MiB: No such file or directory", "no file is kept under that id", "/too large/b.html: Permission denied (os error 13)", "weird"]) assert.equal(X.tooLargeHere(why), false, why);

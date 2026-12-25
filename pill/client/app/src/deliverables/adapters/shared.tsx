@@ -184,12 +184,44 @@ export function NoticeDownload(): JSX.Element {
   return (
     <Show when={host?.download}>
       <div class="dlv-fallback-actions">
-        <button type="button" class="dlv-btn is-primary" data-download="" aria-disabled={host?.downloading?.() ? "true" : undefined} onClick={() => void host?.download?.()}>
-          <Glyph i="i-dl" />
-          Download
-        </button>
+        <DownloadButton primary />
       </div>
     </Show>
+  );
+}
+
+/** The host's own Download, on a card: the filled one where nothing else is pressed first. Nothing where the host offers none. */
+function DownloadButton(props: { primary?: boolean }): JSX.Element {
+  const host = useDeliverableHost();
+  return (
+    <Show when={host?.download}>
+      <button type="button" class={props.primary ? "dlv-btn is-primary" : "dlv-btn"} data-download="" aria-disabled={host?.downloading?.() ? "true" : undefined} onClick={() => void host?.download?.()}>
+        <Glyph i="i-dl" />
+        Download
+      </button>
+    </Show>
+  );
+}
+
+/**
+ * A file whose read broke off, as Pill Office's own card says it (`FallbackCard`, which this layer never imports: it
+ * saves straight from an address, and a file here is saved by the host alone): why, then Try again, then Download.
+ */
+export function DroppedCard(props: { why: string; retry: () => void }): JSX.Element {
+  return (
+    <div class="dlv-fallback">
+      <Glyph i="i-fault" class="ic dlv-fallback-i" />
+      <div class="dlv-fallback-said" role="alert">
+        <p class="dlv-fallback-why">{props.why}</p>
+        <p class="dlv-fallback-next">{DROPPED.detail}</p>
+      </div>
+      <div class="dlv-fallback-actions">
+        <button type="button" class="dlv-btn is-primary" onClick={() => props.retry()}>
+          Try again
+        </button>
+        <DownloadButton />
+      </div>
+    </div>
   );
 }
 

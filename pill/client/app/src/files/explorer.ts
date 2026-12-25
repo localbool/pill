@@ -247,7 +247,7 @@ export function readError(reason: string, node?: string | null): string {
   if (/\bis over \d+(?:\.\d+)? ?[kmg]i?b\b/i.test(reasonTail(r))) return "Too large to open here";
   if (/no file is kept under that id$/i.test(r)) return "Not found";
   const t = reasonTail(r).toLowerCase();
-  if (/too large/.test(t)) return "Too large to show";
+  if (/too large/.test(t)) return "Too large to open here";
   if (/^can't show|^no preview/.test(t)) return "No preview for this file";
   if (/no such file|not found|does not exist|enoent/.test(t)) return "Not found";
   if (/permission denied|operation not permitted|not allowed|eacces|eperm/.test(t)) return "No permission to read this";
@@ -272,11 +272,11 @@ export function readerTrouble(reason: string, machine?: string | null): { title:
 }
 
 /**
- * Whether a reason is a file's size alone (`readError`'s "Too large to show", "Too large to open here"): read again it is
- * as large, so its trouble offers Download and never Try again. The one rule for it (`hubBridge.ts` `loadReason` too).
+ * Whether a reason is a file's size alone (`readError`'s "Too large to open here"): read again it is as large,
+ * so its trouble offers Download and never Try again. The one rule for it (`hubBridge.ts` `loadReason` too).
  */
 export function tooLargeHere(reason: string): boolean {
-  return /^Too large to (?:show|open here)$/.test(readError(reason));
+  return readError(reason) === "Too large to open here";
 }
 
 /** A reason that says the path is no folder: a link that names a file is then opened as one. */

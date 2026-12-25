@@ -17,7 +17,7 @@
 // A raster drawn from a ticket's address whose `<img>` fails (the network dropped, or the ticket ran out) is minted again
 // by the host (`remintFileUrl`, as `MediaAdapter` does), quietly, under the wait: at most once per view until an
 // address has loaded the whole picture, and at most `REMINT_MOST` times in a row for addresses that failed soon after they were minted
-// (`remint.ts`). One that still fails says the picture didn't load, with Try again (`#38144` M1). An `<img>` says
+// (`remint.ts`). One that still fails says the picture didn't load, with Try again (`#38144` M1) and Download. An `<img>` says
 // nothing of why it failed, so a format this browser can't draw (`mayDraw`: TIFF, HEIC and JPEG XL outside WebKit, PSD)
 // is never minted again: it can't be shown, at once. In a card (whose crop is inert) the notice has no button.
 //
@@ -34,7 +34,7 @@ import { deliverableExt } from "../office/officeFormats";
 import { PICTURE_MOST, SVG, SVG_MOST, gunzipBounded, imagePlan, isGzip, isSvgBytes } from "./safety";
 import { dropLocalFile, holdLocalFile, localRangeOf } from "../localBytes";
 import { emitIfValid, geometrySelector } from "./selectors";
-import { Notice, Tool, ToolGroup, ToolSep, fractionIn, isControl, notesOfKind, sizeWords, useBytes, useReread, useViewerSaveState } from "./shared";
+import { DROPPED, DroppedCard, Notice, Tool, ToolGroup, ToolSep, fractionIn, isControl, notesOfKind, sizeWords, useBytes, useReread, useViewerSaveState } from "./shared";
 import { fileUrl } from "../../md/imageRef";
 import { typingIn } from "../../shell/typing";
 import { pulls } from "../../kit/pullAway";
@@ -44,6 +44,9 @@ import { useDeliverableHost } from "../hostContext";
 import { reachTracker } from "./pinReach";
 import { TICKET_IDLE_MS, isTicketAddress, readRanOut, remintGuard, viewKey } from "./remint";
 import { mayDraw } from "./imageDraw";
+
+/** What a picture whose read broke off says. */
+const DIDNT_LOAD = "This picture didn’t load";
 
 /**
  * Where the picture stands. `lost`: an SVG whose read of a ticket's address failed as a ticket that ran out does (the
@@ -411,6 +414,9 @@ function ImageView(props: DeliverableAdapterProps): JSX.Element {
    *  keeps its press to itself, so one that slides off it and lets go on the picture opens nothing. */
   const onAnyDown = () => void (spent = true);
   const onDown = (e: PointerEvent) => {
+    // The card of a picture that didn't load stands in the view: its presses are its own buttons', never captured below
+    // (a mouse's click would land on the view). Not every control: a note's pin is a button whose press the view takes.
+    if ((e.target as Element | null)?.closest?.(".dlv-fallback")) return;
     const via = reach.take();
     if (e.pointerType !== "touch" || fingers.size === 0) {
       press = { x: e.clientX, y: e.clientY, moved: 0 };
@@ -664,8 +670,11 @@ function ImageView(props: DeliverableAdapterProps): JSX.Element {
               when={broken() === "load" && drawable()}
               fallback={<Notice title="This picture can’t be shown" detail={src().s === "no" ? (src() as { why: string }).why : "The file isn’t a picture this browser can draw"} />}
             >
-              {/* In a card the crop is inert and a tap opens the file (which mints afresh): no button it could never press. */}
-              <Notice title="This picture didn’t load" detail="The connection may have dropped" action={props.placement === "inline" ? undefined : { label: "Try again", run: retry }} />
+              {/* The workbook's own card (`OfficeView`): Try again, then Download. In a thread's card the crop is inert and a
+                  tap opens the file (which mints afresh): no button it could never press. */}
+              <Show when={props.placement !== "inline"} fallback={<Notice title={DIDNT_LOAD} detail={DROPPED.detail} />}>
+                <DroppedCard why={DIDNT_LOAD} retry={retry} />
+              </Show>
             </Show>
           }
         >
