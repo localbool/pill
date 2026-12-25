@@ -521,7 +521,8 @@ test("a file over an ask is pulled away in its overlay, and the app behind it ne
       const NAME = "release-notes.md";
       const TITLE = "Approve the release notes";
       const att = uploadKept(app.hub, NAME, "text/markdown", Buffer.from("# Release notes\n\nShips Friday at ten.\n", "utf8"));
-      cmd(app.hub, "ask.raise", { title: TITLE, blocking: false, context: "The notes go out with the release on Friday.", attachments: [{ kind: "file", at: `pill-att://${att}`, title: NAME, media_type: "text/markdown" }], parts: [{ kind: "approve", action: "Publish the notes", does: "Publishes them.", where: "the site", undo: "Take them down" }] }, app.seeded.plan);
+      // By the member, on the thread: the file is the member's upload, never carried to it.
+      cmd(app.hub, "ask.raise", { thread: app.seeded.plan, title: TITLE, blocking: false, context: "The notes go out with the release on Friday.", attachments: [{ kind: "file", at: `pill-att://${att}`, title: NAME, media_type: "text/markdown" }], parts: [{ kind: "approve", action: "Publish the notes", does: "Publishes them.", where: "the site", undo: "Take them down" }] });
       const ask = rows(app.hub, "ask").find((a) => a.title === TITLE).id;
       await app.run(`__pill.go({ project: ${J(app.seeded.project)}, screen: { kind: "needs", ask: ${J(ask)} } })`);
       const FILE = `[...document.querySelectorAll('.main.akv .lge li button.ln')].find((b) => b.textContent.trim() === ${J(NAME)})`;
@@ -563,7 +564,8 @@ test("a picture over an ask leaves its small one empty while it is in the hand, 
     try {
       const TITLE = "Approve the key art";
       const att = uploadKept(app.hub, art.name, art.mime, art.revisions[0].bytes);
-      cmd(app.hub, "ask.raise", { title: TITLE, blocking: false, context: "The art goes out with the release on Friday.", attachments: [{ kind: "file", at: `pill-att://${att}`, title: art.name, media_type: art.mime }], parts: [{ kind: "approve", action: "Use the art", does: "Uses it.", where: "the site", undo: "Take it down" }] }, app.seeded.plan);
+      // By the member, on the thread: the file is the member's upload, never carried to it.
+      cmd(app.hub, "ask.raise", { thread: app.seeded.plan, title: TITLE, blocking: false, context: "The art goes out with the release on Friday.", attachments: [{ kind: "file", at: `pill-att://${att}`, title: art.name, media_type: art.mime }], parts: [{ kind: "approve", action: "Use the art", does: "Uses it.", where: "the site", undo: "Take it down" }] });
       const ask = rows(app.hub, "ask").find((a) => a.title === TITLE).id;
       await app.run(`__pill.go({ project: ${J(app.seeded.project)}, screen: { kind: "needs", ask: ${J(ask)} } })`);
       const SEAT = `document.querySelector('.main.akv .lge-pic img')`;

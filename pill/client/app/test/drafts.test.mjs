@@ -496,13 +496,18 @@ test("a picture on an ask from a routine's run opens full size, and its notes go
     // The picture the Deliverable Overlay shows now: each open draws its own bytes at an address of its own.
     const shownSrc = `(document.querySelector('.dlo img.dla-img')?.getAttribute('src') ?? '')`;
     const held = `(() => [...document.querySelectorAll('.main.akv .lge li')].filter((li) => li.textContent.includes('Picture')).map((li) => ({ busy: li.getAttribute('aria-busy'), cls: li.className, img: !!li.querySelector('img'), text: li.textContent.trim().slice(0, 60) })))()`;
-    await app.until(`window.__picHeld.asked.size === 5 && ${reading(0)} && ${reading(1)} && ${reading(2)} && ${reading(3)} && ${reading(4)}`, 15_000).catch(async (e) => {
+    // At most four are read at once (`MEDIA_CONCURRENCY`, `asks/askMedia.ts`): all five are drawn busy, the fifth's read
+    // waiting its turn.
+    const askedFor = `${J(ats)}.map((at) => window.__picHeld.asked.has(at))`;
+    await app.until(`window.__picHeld.asked.size === 4 && ${reading(0)} && ${reading(1)} && ${reading(2)} && ${reading(3)} && ${reading(4)}`, 15_000).catch(async (e) => {
       throw new Error(`${e.message}\n  asked ${await app.run("window.__picHeld.asked.size")}; rows ${J(await app.run(held))}`);
     });
+    assert.deepEqual(await app.run(askedFor), [true, true, true, true, false], "four read at once, in the ask's order; the fifth waits");
     // The fifth picture's row, kept by itself: once the fourth cannot be read it has no picture to count by.
     await app.run(`(window.__failRow2 = ${pic(4)}.closest('li'), true)`);
     await app.run(`window.__picHeld.go(${J(ats[1])})`);
     await app.until(`${drawn(1)}.startsWith('data:image/') && ${reading(0)} && ${reading(2)} && ${reading(3)} && ${reading(4)}`, 15_000);
+    await app.until(`window.__picHeld.asked.has(${J(ats[4])})`, 5_000);
 
     // Pressed while read: the picture says it is opening (busy, one word beside it, said from the page's one live region,
     // never from inside the busy row), and stays pressable.
