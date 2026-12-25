@@ -4947,9 +4947,11 @@ impl DocHost {
     /// (`{doc_id}--sub--*`) too, all or none. `Ok(false)`, nothing changed,
     /// for one of the engine's own docs ([`is_system_doc`]; the registry
     /// keeps every chat's row and the harness session its next run resumes,
-    /// so a purged chat still resumes), for sync work kept on disk (a batch
-    /// to publish, a relay update not yet saved, a sync job), or for a doc
-    /// open in memory that is pinned (watched, synced, written to by a run,
+    /// so a purged chat still resumes), for a chat whose next session is
+    /// owed the conversation instead of resuming one
+    /// ([`SessionsEngine::owes_history`]: the doc is all that holds it), for
+    /// sync work kept on disk (a batch to publish, a relay update not yet
+    /// saved, a sync job), or for a doc open in memory that is pinned (watched, synced, written to by a run,
     /// a failed write, commands owed, a seed or held send under way). An
     /// open doc that is idle is closed without its final flush (it is
     /// deleted next). Blocking.
@@ -4962,11 +4964,12 @@ impl DocHost {
             return Ok(false);
         }
         // Work under way that no handle pins: a seed, a quiet-waiter, a
-        // deferred drain, a held send.
+        // deferred drain, a held send. Or the conversation still to be told.
         let marked = || {
             [&self.inner.seeding, &self.inner.seed_waiting, &self.inner.drain_waiting, &self.inner.held_active]
                 .into_iter()
                 .any(|marks| lock(marks).iter().any(|id| target(id)))
+                || self.sessions().is_some_and(|sessions| sessions.owes_history(doc_id))
         };
         if marked() {
             return Ok(false);

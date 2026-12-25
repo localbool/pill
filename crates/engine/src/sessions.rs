@@ -531,17 +531,20 @@ struct Inner {
     /// send it whole, rather than run in a fresh session that would miss the
     /// rest. Any other message's run drops it, and starts over with the
     /// conversation so far unless that message was known to get there
-    /// ([`Inner::give_up_unconfirmed_resume`]). In memory alone.
+    /// ([`Inner::give_up_unconfirmed_resume`]). In memory alone, but for the
+    /// [`OwedMark`] a restart in between reads: it takes the message for
+    /// one that never got there.
     strict_resumes: Mutex<HashMap<String, StrictResume>>,
     /// Chats whose resumed session timed out while being restored (B111):
     /// the harness and the working folder it ran in. Until a new session
     /// starts, the chat's runs of that harness in that folder start fresh
     /// with the conversation so far and a notice ([`Retired::RestoreTimeout`]).
     /// In memory alone, like the tombstone beside it: a restart tries the
-    /// stored session again. An Antigravity session that replayed a stale
-    /// persisted error ([`Inner::fallback_after_stale_replay`]) is owed the
-    /// same fresh start, as [`Retired::Poisoned`], and is also retired
-    /// durably.
+    /// stored session again, unless a native command has run in between, or
+    /// the cause is [`Retired::Unconfirmed`] ([`OwedMark`]). An Antigravity
+    /// session that replayed a stale persisted error
+    /// ([`Inner::fallback_after_stale_replay`]) is owed the same fresh start,
+    /// as [`Retired::Poisoned`], and is also retired durably.
     restore_timeout_fallbacks: Mutex<HashMap<String, (HarnessId, String, Retired)>>,
     /// Antigravity's optional MCP servers that failed to start, left out of
     /// the runs of each chat's current message, and what that message spent
@@ -1604,7 +1607,7 @@ impl SessionsEngine {
         registry: Arc<HarnessRegistry>,
     ) -> Self {
         let (sessions_tx, _) = watch::channel(Vec::new());
-        Self {
+        let sessions = Self {
             inner: Arc::new(Inner {
                 voice: crate::voice::VoiceManager::default(),
                 device_id,
@@ -1658,7 +1661,9 @@ impl SessionsEngine {
                 turn_listener: OnceLock::new(),
                 plugins: OnceLock::new(),
             }),
-        }
+        };
+        sessions.inner.recall_histories_owed();
+        sessions
     }
 
     pub(crate) fn voice_manager(&self) -> crate::voice::VoiceManager {
@@ -2314,9 +2319,20 @@ impl SessionsEngine {
     }
 
     /// Remove `chat_id`'s journal and its markers ([`RunJournal::discard`]):
-    /// a deleted chat leaves no journal behind.
+    /// a deleted chat leaves no journal behind. One restarted in place (the
+    /// node's retention) is the same chat, its next session still owed what
+    /// it was: that mark alone stays.
     pub fn discard_journal(&self, chat_id: &str) {
-        if let Err(err) = self.inner.journal.discard(chat_id) {
+        let lives_on = self
+            .inner
+            .workspace()
+            .is_some_and(|ws| !ws.chat_deleted(chat_id) && matches!(ws.chat(chat_id), Ok(Some(_))));
+        let discarded = if lives_on {
+            self.inner.journal.discard_keeping_owed(chat_id)
+        } else {
+            self.inner.journal.discard(chat_id)
+        };
+        if let Err(err) = discarded {
             tracing::warn!(chat = %chat_id, error = %err, "a deleted chat's journal could not be removed");
         }
         lock(&self.inner.last_requests).by_chat.remove(chat_id);
@@ -2328,6 +2344,13 @@ impl SessionsEngine {
         // node's retention) goes on under the same chat. Its reader's drop
         // prunes it.
         self.inner.prune_idle_hub(chat_id);
+    }
+
+    /// Whether `chat_id`'s next session is still owed the conversation so
+    /// far, through a restart too ([`OwedMark`]): its doc is all that holds
+    /// it, as no session of the chat's is resumed.
+    pub(crate) fn owes_history(&self, chat_id: &str) -> bool {
+        self.inner.journal.history_owed(chat_id).is_some()
     }
 
     /// Drop `chat_id`'s broadcast hub when nobody receives from it any more.
@@ -2817,6 +2840,8 @@ impl SessionsEngine {
         let harness = self.inner.registry.resolve(harness_id)?;
         let handle = self.doc_handle(chat_id)?;
         let user_id = message_id.unwrap_or_else(new_id);
+        // Before anything is read of whose session the chat has.
+        self.inner.recall_history_owed(chat_id);
         let revival = {
             let mut revivals = lock(&self.inner.revivals);
             match revivals.get(chat_id) {
@@ -2886,6 +2911,10 @@ impl SessionsEngine {
                 .filter(live);
             let candidate = match stored {
                 Some(id) => Some(id),
+                // Owed the conversation in a fresh session: an older one of
+                // this harness's, from before the chat went to another and
+                // came back, holds no more of it than the one given up.
+                None if self.inner.restore_fallback(chat_id, harness_id, &request.cwd).is_some() => None,
                 None => Inner::own_provider_session(handle.doc(), harness_id, &request.cwd)
                     .filter(live),
             };
@@ -2922,9 +2951,10 @@ impl SessionsEngine {
                     // replayed a stale error (Antigravity): this run is the
                     // fresh one replacing it, until a session starts.
                     if session_retired.is_none() && !idle && !fresh_fork {
-                        session_retired =
-                            self.inner
-                                .restore_fallback(chat_id, harness_id, &request.cwd);
+                        session_retired = self
+                            .inner
+                            .restore_fallback(chat_id, harness_id, &request.cwd)
+                            .or_else(|| self.inner.owed_past_edit(chat_id, harness_id, &request.cwd));
                     }
                     None
                 }
@@ -3019,7 +3049,6 @@ impl SessionsEngine {
         let turn = TurnControl::default();
         turn.set_require_resume(strict_resume);
         let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let fork_history_sent = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (voice_handle, realtime, _voice_events) = zeron_harness::codex::realtime::channel();
         let voice_active = Arc::new(VoiceActivity::default());
         let controls = RunControls {
@@ -3042,6 +3071,41 @@ impl SessionsEngine {
                 .rev()
                 .find(|entry| entry.role == MessageRole::User)
                 .is_some_and(|entry| entry.id != user_id);
+        // What the run tells its provider session of the conversation,
+        // settled before the run is listed: a steer finds the run from then
+        // on, and one that came before the run had said it carries the
+        // history would carry it a second time ([`Self::warm_fork_history`]).
+        // As much for a debt the run leaves standing (a native command's):
+        // that steer is the one to pay it.
+        let carryover = if idle {
+            // Started with no message, a fresh session is told nothing; the
+            // first message sent to it is what carries what is owed.
+            let owed = request.resume.is_none()
+                && self.inner.owed_history(chat_id, harness_id).is_some();
+            Carryover { idle_owed: owed, ..Default::default() }
+        } else {
+            // A revived turn the resumed session already holds: the provider
+            // gets the continuation, while the transcript, preview and title
+            // keep the user's own message (and the retries carry the revival
+            // on). The same for a message running again for an MCP server
+            // (#37502): the retries keep the user's own words, wrapped once
+            // each.
+            let outgoing = match revival.as_ref().and_then(|revival| revival.continuation.clone()) {
+                Some(continuation) => continuation,
+                None if mcp_retry_continuation => mcp_retry_prompt(&request.prompt),
+                None => request.prompt.clone(),
+            };
+            self.inner.carry_over(
+                chat_id,
+                handle.doc(),
+                harness_id,
+                outgoing,
+                &user_id,
+                request.resume.as_deref(),
+                session_retired,
+            )
+        };
+        let fork_history_sent = Arc::new(std::sync::atomic::AtomicBool::new(carryover.carried));
         // Under the run lock, where a Stop looks for the run to stop and a
         // message sent meanwhile registers its own: a retry the user stopped
         // (or the shutdown overtook) while no run was live, and a revival a
@@ -3087,6 +3151,11 @@ impl SessionsEngine {
         if !idle {
             self.inner.journal.clear_user_stop(chat_id);
         }
+        // Before a steer can find the run: it reads what is owed.
+        if carryover.history_owed && let Some(cause) = session_retired {
+            self.inner
+                .keep_history_owed(chat_id, harness_id, &request.cwd, cause);
+        }
         runs.insert(
             chat_id.to_string(),
             RunHandle {
@@ -3111,7 +3180,7 @@ impl SessionsEngine {
                 pending_inputs,
                 routed_steers: Arc::new(Mutex::new(std::collections::VecDeque::new())),
                 steer_gate: Arc::new(Mutex::new(false)),
-                fork_history_sent: fork_history_sent.clone(),
+                fork_history_sent,
                 retiring: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 shutdown_cut: std::sync::atomic::AtomicBool::new(false),
                 credential,
@@ -3137,6 +3206,13 @@ impl SessionsEngine {
         );
         drop(runs);
         self.inner.status_applied(chat_id, change);
+        // Written with the run lock let go (every steer and Stop takes it),
+        // and still before the run's session can be in the journal: only its
+        // task, spawned below, puts it there.
+        if carryover.history_owed {
+            self.inner
+                .note_owed_mark(chat_id, harness_id, &request.cwd, None, session_retired);
+        }
         // AFTER Working (same causal-order guarantee as the steer path): the
         // lastMessageAt bump must never be observable ahead of the live run.
         if !idle {
@@ -3171,9 +3247,8 @@ impl SessionsEngine {
                 startup_retry,
                 spawn_attempt,
                 revival,
-                mcp_retry_continuation,
+                carryover,
                 stops_seen: stops,
-                fork_history_sent,
                 started,
                 session_retired,
                 prior_quota_banner,
@@ -3284,8 +3359,9 @@ impl SessionsEngine {
     /// A warm send's prompt with the fork's copied history in front, when the
     /// live provider session never received it (the fork's first turns were
     /// native commands) and no earlier send in this runtime carries it
-    /// (`sent`). So too for a fresh session a native command started while it
-    /// was owed the conversation (`history_owed` in [`drive_run`]). `None` =
+    /// (`sent`, already set as the run is listed where the run itself does).
+    /// So too for a fresh session a native command started while it
+    /// was owed the conversation ([`Carryover::history_owed`]). `None` =
     /// send the prompt as is.
     fn warm_fork_history(
         &self,
@@ -4009,6 +4085,7 @@ impl SessionsEngine {
         self.inner.settle_restore_timeout_fallback(chat_id);
         lock(&self.inner.fresh_start_notices).remove(chat_id);
         lock(&self.inner.strict_resumes).remove(chat_id);
+        self.inner.settle_owed_mark(chat_id);
         {
             let mut unknown = lock(&self.inner.fresh_fork_cut_unknown);
             if doc.is_some() {
@@ -4096,6 +4173,13 @@ impl SessionsEngine {
             },
         );
         self.inner.settle_restore_timeout_fallback(chat_id);
+        self.inner.note_owed_mark(
+            chat_id,
+            harness,
+            cwd,
+            Some(session_id),
+            Some(Retired::Unconfirmed),
+        );
         lock(&self.inner.fresh_start_notices).remove(chat_id);
         match self.doc_handle(chat_id) {
             Ok(doc) => {
@@ -4289,8 +4373,13 @@ impl SessionsEngine {
             // exist in the journal (the debounced workspace-row write may
             // never have landed) — remember it so the revived run resumes the
             // same harness conversation (zeron recoverDraft, sessions.ts:538).
-            if let Some((session_id, cwd, Some(owner))) =
-                self.inner.journal_harness_session(&chat_id)
+            // Not where the chat's next session is still owed the
+            // conversation ([`OwedMark`]): the journal's newest is then a
+            // native command's, told nothing, or the one before a message
+            // that was never known to get to its own.
+            if self.inner.journal.history_owed(&chat_id).is_none()
+                && let Some((session_id, cwd, Some(owner))) =
+                    self.inner.journal_harness_session(&chat_id)
             {
                 self.inner
                     .remember_harness_session(&chat_id, &session_id, &cwd, owner);
@@ -6288,8 +6377,9 @@ impl Inner {
     /// it could turn out another one, or lack those turns, with nothing said
     /// of it. So it is not resumed, and the chat's runs of its harness start
     /// fresh with the conversation so far ([`Retired::Unconfirmed`]) until a
-    /// session starts with it. As after a restore timeout
-    /// ([`Self::fallback_after_restore_timeout`]), in memory alone.
+    /// session starts with it. The row still names the session, as after a
+    /// restore timeout ([`Self::fallback_after_restore_timeout`]): what a
+    /// restart goes by is the [`OwedMark`] made as the message was held.
     fn give_up_unconfirmed_resume(&self, chat_id: &str, next: Option<&str>) {
         let asked = {
             let mut strict = lock(&self.strict_resumes);
@@ -6453,10 +6543,207 @@ impl Inner {
     /// conversation so far in a fresh session, for `cause`: one started
     /// without it. Kept as [`Self::restore_fallback`] reads it, for a cause
     /// read from the journal too, which tells it only until another session
-    /// is the chat's newest there.
+    /// is the chat's newest there. A restart is told by the [`OwedMark`] made
+    /// with it.
     fn keep_history_owed(&self, chat_id: &str, harness: HarnessId, cwd: &str, cause: Retired) {
         lock(&self.restore_timeout_fallbacks)
             .insert(chat_id.to_string(), (harness, cwd.to_string(), cause));
+    }
+
+    /// Makes `chat_id`'s [`OwedMark`], over any it had: its next session, of
+    /// `harness` in `cwd`, is owed the conversation so far for `cause`, and
+    /// is none of those known gone, nor `held`. No `cause`: an edit's fresh
+    /// start still pending, which its [`FreshFork`] keeps.
+    fn note_owed_mark(
+        &self,
+        chat_id: &str,
+        harness: HarnessId,
+        cwd: &str,
+        held: Option<&str>,
+        cause: Option<Retired>,
+    ) {
+        let mut rejected: std::collections::BTreeSet<String> = lock(&self.rejected_resumes)
+            .get(chat_id)
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect();
+        rejected.extend(held.map(str::to_owned));
+        let mark = OwedMark {
+            chat: chat_id.to_owned(),
+            harness,
+            cwd: cwd.to_owned(),
+            rejected,
+            cause,
+            after: match self.journal.last_event(chat_id) {
+                Ok(last) => Some(last.map_or(0, |(seq, _)| seq)),
+                Err(err) => {
+                    tracing::warn!(chat = %chat_id, error = %err, "owed-history marker made without its place in the journal");
+                    None
+                }
+            },
+            aside: Default::default(),
+        };
+        match serde_json::to_string(&mark) {
+            Ok(mark) => self.journal.note_history_owed(chat_id, &mark),
+            Err(err) => {
+                tracing::warn!(chat = %chat_id, error = %err, "owed-history marker not made");
+            }
+        }
+        // Deleted meanwhile, its marks taken with it: nor is this one left.
+        if self.workspace().is_some_and(|ws| ws.chat_deleted(chat_id)) {
+            self.journal.clear_history_owed(chat_id);
+        }
+    }
+
+    /// `session_id`, about to be journaled as `chat_id`'s newest, is one the
+    /// chat's history is owed past: a native command's, or an idle start's,
+    /// told nothing. Said in the chat's [`OwedMark`] first, so a restart
+    /// never takes it for one the chat went on in.
+    fn set_session_aside(&self, chat_id: &str, session_id: &str) {
+        if session_id.is_empty() {
+            return;
+        }
+        self.journal.change_history_owed(chat_id, |mark| {
+            let mut mark: OwedMark = serde_json::from_str(mark).ok()?;
+            if !mark.aside.insert(session_id.to_owned()) {
+                return None;
+            }
+            serde_json::to_string(&mark).ok()
+        });
+    }
+
+    /// Whether the chat went on after `mark` was made, in a session it does
+    /// not know of: an engine from before there were marks ran it, or this
+    /// one died as the session started, before it dropped the mark. So a
+    /// session started since that is not one never to be resumed, or a turn
+    /// completed since in any, told by the journal; but for the sessions set
+    /// aside. What the journal cannot say leaves the mark standing.
+    fn went_on_since(&self, mark: &OwedMark) -> bool {
+        let Some(after) = mark.after else {
+            return false;
+        };
+        let Ok(events) = self.journal.events_rev(&mark.chat) else {
+            return false;
+        };
+        // Newest first: a completed turn that did not name its session is of
+        // the one started nearest before it.
+        let mut completed = false;
+        for event in events {
+            let Ok((seq, event)) = event else {
+                return false;
+            };
+            if seq <= after {
+                break;
+            }
+            match event {
+                AgentEvent::Done {
+                    status: DoneStatus::Completed,
+                    session_id,
+                    ..
+                } => match session_id.filter(|id| !id.is_empty()) {
+                    Some(id) if !mark.aside.contains(&id) => return true,
+                    Some(_) => {}
+                    None => completed = true,
+                },
+                AgentEvent::SessionStarted { session_id, .. } if !session_id.is_empty() => {
+                    if !mark.aside.contains(&session_id)
+                        && (completed || !mark.rejected.contains(&session_id))
+                    {
+                        return true;
+                    }
+                    completed = false;
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// Why `chat_id`'s run of `harness` in `cwd`, with no session to resume
+    /// and no edit's fresh start pending, is owed the conversation all the
+    /// same: its [`OwedMark`] was made for such a start, since settled with
+    /// the mark left standing. Kept from then on as any other
+    /// ([`Self::keep_history_owed`]), never sent bare with nothing said.
+    fn owed_past_edit(&self, chat_id: &str, harness: HarnessId, cwd: &str) -> Option<Retired> {
+        let mark: OwedMark = serde_json::from_str(&self.journal.history_owed(chat_id)?).ok()?;
+        if mark.cause.is_some() || mark.harness != harness || !session_cwd_matches(&mark.cwd, cwd) {
+            return None;
+        }
+        self.keep_history_owed(chat_id, harness, cwd, Retired::Unconfirmed);
+        Some(Retired::Unconfirmed)
+    }
+
+    /// Drops `chat_id`'s [`OwedMark`], where nothing it stands for is left: no
+    /// message held to a session and not known to have got there, and no
+    /// history still owed.
+    fn settle_owed_mark(&self, chat_id: &str) {
+        let held = lock(&self.strict_resumes)
+            .get(chat_id)
+            .is_some_and(|asked| asked.unconfirmed);
+        if !held && !lock(&self.restore_timeout_fallbacks).contains_key(chat_id) {
+            self.journal.clear_history_owed(chat_id);
+        }
+    }
+
+    /// Takes up every [`OwedMark`] the engine before this one left
+    /// ([`Self::take_up_owed_mark`]).
+    fn recall_histories_owed(&self) {
+        let marks = self.journal.histories_owed().unwrap_or_else(|err| {
+            tracing::warn!(error = %err, "owed-history markers could not be listed");
+            Vec::new()
+        });
+        for mark in marks {
+            self.take_up_owed_mark(&mark);
+        }
+    }
+
+    /// Takes up `chat_id`'s [`OwedMark`] where nothing is known here yet of
+    /// whose session the chat has: one that came with the chat, imported
+    /// since this engine started ([`crate::local_import`]).
+    fn recall_history_owed(&self, chat_id: &str) {
+        if lock(&self.harness_sessions).contains_key(chat_id) {
+            return;
+        }
+        if let Some(mark) = self.journal.history_owed(chat_id) {
+            self.take_up_owed_mark(&mark);
+        }
+    }
+
+    /// Takes up an [`OwedMark`], as the engine that made it held it in
+    /// memory: none of the chat's sessions is resumed, from the row or the
+    /// journal, and its next one is given the conversation so far. One the
+    /// chat has gone on past ([`Self::went_on_since`]) is dropped instead.
+    fn take_up_owed_mark(&self, mark: &str) {
+        let mark: OwedMark = match serde_json::from_str(mark) {
+            Ok(mark) => mark,
+            Err(err) => {
+                tracing::warn!(error = %err, "an owed-history marker could not be read");
+                return;
+            }
+        };
+        if self.went_on_since(&mark) {
+            tracing::info!(chat = %mark.chat, "the chat went on since its history was owed: nothing is owed any longer");
+            self.journal.clear_history_owed(&mark.chat);
+            return;
+        }
+        let OwedMark { chat, harness, cwd, rejected, aside, cause, .. } = mark;
+        tracing::info!(chat = %chat, harness = ?harness, ?cause, "the chat's next session is still owed the conversation so far");
+        lock(&self.rejected_resumes)
+            .entry(chat.clone())
+            .or_default()
+            .extend(rejected.into_iter().chain(aside));
+        lock(&self.harness_sessions).insert(
+            chat.clone(),
+            HarnessSessionRef {
+                session_id: String::new(),
+                cwd: cwd.clone(),
+                harness: Some(harness),
+            },
+        );
+        if let Some(cause) = cause {
+            self.keep_history_owed(&chat, harness, &cwd, cause);
+        }
     }
 
     /// `servers` (a run's `extra_mcp`, its own server `core`) without the
@@ -7643,6 +7930,69 @@ impl Inner {
         true
     }
 
+    /// What the run of `message_id`, about to start on `prompt` in `resume`
+    /// (`None`: a fresh session), tells its provider session of the
+    /// conversation.
+    ///
+    /// The fresh session of a chat restarted from an edited message gets the
+    /// caller's prompt alone: it already carries what came before the edit,
+    /// and the transcript above it holds the superseded turns. The session
+    /// counts as holding the fork history, so its later turns stay unwrapped.
+    /// Only the edit's own message is that run ([`edit_owns_fresh_fork`]):
+    /// another one sent while it is pending is owed what came after the cut,
+    /// in any chat ([`Self::fork_history_prompt`]), and carries it. Either
+    /// one's session settles it.
+    #[allow(clippy::too_many_arguments)]
+    fn carry_over(
+        &self,
+        chat_id: &str,
+        doc: &SessionDoc,
+        harness_id: HarnessId,
+        prompt: String,
+        message_id: &str,
+        resume: Option<&str>,
+        retired: Option<Retired>,
+    ) -> Carryover {
+        let provider = match resume {
+            None => ProviderSession::Fresh,
+            resumed => ProviderSession::Continued(resumed),
+        };
+        let fresh = resume.is_none();
+        let fresh_fork_start = fresh && self.fresh_fork_pending(chat_id, doc);
+        let fresh_fork = fresh_fork_start && self.fresh_fork_owned_by(chat_id, doc, message_id);
+        let history = if fresh_fork {
+            None
+        } else {
+            self.fork_history_prompt(
+                chat_id,
+                doc,
+                harness_id,
+                &prompt,
+                Some(message_id),
+                provider,
+                retired,
+            )
+        };
+        let carried = fresh_fork || history.is_some();
+        // A native command goes out bare whatever its fresh session is owed
+        // (the conversation so far, for a session the engine replaced, or an
+        // edit whose own run never started). That debt stays: the session it
+        // starts is not the chat's, and nothing of it settles what the next
+        // message, in a session of its own, is still to carry.
+        let history_owed = !carried
+            && fresh
+            && (retired.is_some() || fresh_fork_start)
+            && native_command(&prompt, harness_id);
+        Carryover {
+            prompt: Some(history.unwrap_or(prompt)),
+            carried,
+            fresh_fork_start,
+            fresh_fork,
+            history_owed,
+            idle_owed: false,
+        }
+    }
+
     /// `prompt` with the conversation this provider session lacks in front of
     /// it, or `None` when it lacks nothing. Two kinds of chat owe their
     /// provider session a history: a side chat (its transcript was copied
@@ -8005,8 +8355,49 @@ const RESTORE_TIMEOUT_SESSION_NOTICE: &str = "Restoring the earlier session time
 const UNCONFIRMED_SESSION_NOTICE: &str = "The last turn ended before the earlier session was \
                                           back, so this reply starts a new one";
 
+/// What a restart is told of a chat whose next session is still owed the
+/// conversation so far, as a file beside the chat's run journal
+/// ([`RunJournal::note_history_owed`]): the chat row, and the journal's
+/// newest session, name one it must not go on in. Made as a message is held
+/// to a session ([`SessionsEngine::resume_from`]), until it is known to be
+/// in it, and as a native command starts in a session that is owed the
+/// conversation ([`Inner::note_owed_mark`]). Gone once a session has it,
+/// or the chat's host starts it over ([`Inner::settle_owed_mark`]). While it
+/// stands, the chat's doc is not purged for being idle
+/// ([`SessionsEngine::owes_history`]).
+///
+/// An older engine ignores it, resumes what the row names, as it did before
+/// there were marks, and leaves it standing. It is dropped where the journal
+/// shows the chat went on since ([`Inner::went_on_since`]); where it does
+/// not, the mark costs the chat one fresh start too many, told the whole
+/// conversation.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct OwedMark {
+    chat: String,
+    harness: HarnessId,
+    /// Where the session it stands in for ran.
+    #[serde(default)]
+    cwd: String,
+    /// Sessions never to be resumed again: those the provider lost, and the
+    /// one a message was held to.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    rejected: std::collections::BTreeSet<String>,
+    /// Why the next session is a fresh one. `None`: an edit's fresh start is
+    /// pending, which the chat doc says ([`FreshFork`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cause: Option<Retired>,
+    /// The journal's last event as it was made. `None`: not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    after: Option<u64>,
+    /// Sessions started since that are not the chat's either
+    /// ([`Inner::set_session_aside`]): never resumed.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    aside: std::collections::BTreeSet<String>,
+}
+
 /// Why the engine retired the session a run would have resumed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "why", rename_all = "snake_case")]
 enum Retired {
     /// It went silent turn after turn (B76).
     Silence,
@@ -8017,7 +8408,12 @@ enum Retired {
     /// provider refusing a file or image it could not decode (B96 follow-up
     /// 9, [`zeron_proto::is_file_decode_error`]): the fresh session is told
     /// not to reopen it unchecked ([`FILE_DECODE_REPLAY_INTRO`]).
-    Poisoned { turns: usize, file_decode: bool },
+    Poisoned {
+        #[serde(default)]
+        turns: usize,
+        #[serde(default)]
+        file_decode: bool,
+    },
     /// Antigravity failed to start an MCP server turn after turn, each time
     /// for a passing reason (B97).
     McpInit,
@@ -8031,8 +8427,10 @@ enum Retired {
     /// ([`Inner::fallback_after_crash_loop`]).
     CrashLoop,
     /// A turn was held to it and ended before its harness was known to be
-    /// in it; not tombstoned durably, as [`Self::RestoreTimeout`]
-    /// ([`Inner::give_up_unconfirmed_resume`]).
+    /// in it; its row is not tombstoned, as [`Self::RestoreTimeout`]
+    /// ([`Inner::give_up_unconfirmed_resume`]). Also what a cause this
+    /// engine does not know reads as in an [`OwedMark`]: owed all the same.
+    #[serde(other)]
     Unconfirmed,
 }
 
@@ -9006,13 +9404,10 @@ struct RunResumeState {
     spawn_attempt: u8,
     /// This run picks back up a turn the engine cut off; retries carry it on.
     revival: Option<Revival>,
-    /// Antigravity: an earlier run of this message failed on an MCP server
-    /// after the resumed session kept the request (#37502): the provider
-    /// gets [`mcp_retry_prompt`], the transcript the user's own message.
-    mcp_retry_continuation: bool,
+    /// What it tells its provider session of the conversation.
+    carryover: Carryover,
     /// The user's Stop count when this run started (see `Inner::user_stops`).
     stops_seen: u64,
-    fork_history_sent: Arc<std::sync::atomic::AtomicBool>,
     /// Set once the harness stream is open (see [`RunHandle::started`]).
     started: Arc<std::sync::atomic::AtomicBool>,
     /// The chat's stored session was retired, and why: it went silent
@@ -9026,6 +9421,28 @@ struct RunResumeState {
     /// with nothing done is a replay of the persisted failure
     /// ([`zeron_proto::is_stale_quota_banner_replay`]).
     prior_quota_banner: Option<String>,
+}
+
+/// What a run tells its provider session of the conversation, settled before
+/// the run is listed ([`Inner::carry_over`]). Nothing, for an idle one.
+#[derive(Default)]
+struct Carryover {
+    /// The prompt the provider gets, the history in front of it where the
+    /// session lacks it. `None`: the request's own.
+    prompt: Option<String>,
+    /// The session holds the history with that prompt.
+    carried: bool,
+    /// Its session is the first since a restart from an edited message:
+    /// it settles that one.
+    fresh_fork_start: bool,
+    /// It is that restart's own run, sent bare.
+    fresh_fork: bool,
+    /// A native command, sent bare into a fresh session that is owed the
+    /// conversation: that session is not the chat's.
+    history_owed: bool,
+    /// An idle start's fresh session, owed the conversation: not the chat's
+    /// until a message sent to it has told it.
+    idle_owed: bool,
 }
 
 /// `superseded`: leading entries a restart from an edited message put out of
@@ -9196,7 +9613,7 @@ async fn drive_run(
     mut controls: RunControls,
     mut engine_rx: mpsc::UnboundedReceiver<AgentEvent>,
     mut cancel_rx: watch::Receiver<bool>,
-    resume_state: RunResumeState,
+    mut resume_state: RunResumeState,
     turn: TurnControl,
     side_chats_only: bool,
 ) {
@@ -9249,77 +9666,25 @@ async fn drive_run(
         .get()
         .map(crate::plugins::Plugins::native_mcp_servers)
         .unwrap_or_default();
-    // A revived turn the resumed session already holds: the provider gets
-    // the continuation, while the transcript, preview and title keep the
-    // user's own message (and the retries carry the revival on).
-    if let Some(continuation) = resume_state
-        .revival
-        .as_ref()
-        .and_then(|revival| revival.continuation.clone())
-    {
-        request.prompt = continuation;
-    } else if resume_state.mcp_retry_continuation {
-        // The same for a message running again for an MCP server (#37502):
-        // the retries above keep the user's own words, wrapped once each.
-        request.prompt = mcp_retry_prompt(&request.prompt);
-    }
-    // A side chat owns a fresh provider session. Bootstrap it from the frozen
-    // conversation, never resume (and mutate) the parent's provider session.
-    let mut carried_history = false;
     // This run's provider session and where it lives, once the harness names it.
     let mut run_session: Option<(String, String)> = None;
-    let provider = match request.resume.as_deref() {
-        None => ProviderSession::Fresh,
-        resumed => ProviderSession::Continued(resumed),
-    };
-    // The fresh session of a chat restarted from an edited message gets the
-    // caller's prompt alone: it already carries what came before the edit,
-    // and the transcript above it holds the superseded turns. The session
-    // counts as holding the fork history, so its later turns stay unwrapped.
-    // Only the edit's own message is that run ([`edit_owns_fresh_fork`]):
-    // another one sent while it is pending is owed what came after the cut,
-    // in any chat ([`Inner::fork_history_prompt`]), and carries it. Either
-    // one's session settles it.
-    let fresh_fork_start = !resume_state.idle
-        && matches!(provider, ProviderSession::Fresh)
-        && inner.fresh_fork_pending(&chat_id, &doc);
-    let fresh_fork = fresh_fork_start
-        && inner.fresh_fork_owned_by(&chat_id, &doc, &resume_state.user_message_id);
-    if fresh_fork {
-        carried_history = true;
-        resume_state
-            .fork_history_sent
-            .store(true, std::sync::atomic::Ordering::Release);
-    } else if !resume_state.idle
-        && let Some(prompt) = inner.fork_history_prompt(
-            &chat_id,
-            &doc,
-            harness_id,
-            &request.prompt,
-            Some(&resume_state.user_message_id),
-            provider,
-            resume_state.session_retired,
-        )
-    {
+    // A side chat owns a fresh provider session. Bootstrap it from the frozen
+    // conversation, never resume (and mutate) the parent's provider session.
+    let Carryover {
+        prompt: provider_prompt,
+        carried: carried_history,
+        fresh_fork_start,
+        fresh_fork,
+        history_owed,
+        idle_owed,
+    } = std::mem::take(&mut resume_state.carryover);
+    if let Some(prompt) = provider_prompt {
         request.prompt = prompt;
-        carried_history = true;
-        resume_state
-            .fork_history_sent
-            .store(true, std::sync::atomic::Ordering::Release);
     }
-    // A native command goes out bare whatever its fresh session is owed (the
-    // conversation so far, for a session the engine replaced, or an edit
-    // whose own run never started). That debt stays: the session it starts is
-    // not the chat's, and nothing of it settles what the next message, in a
-    // session of its own, is still to carry.
-    let history_owed = !resume_state.idle
-        && !carried_history
-        && matches!(provider, ProviderSession::Fresh)
-        && (resume_state.session_retired.is_some() || fresh_fork_start)
-        && native_command(&request.prompt, harness_id);
-    if history_owed && let Some(cause) = resume_state.session_retired {
-        inner.keep_history_owed(&chat_id, harness_id, &run_cwd, cause);
-    }
+    // Its session lacks what the chat is owed, so it is not the chat's; and,
+    // for an idle start's, which it is once told, that session.
+    let mut lacks_history = history_owed || idle_owed;
+    let mut untold: Option<(String, String)> = None;
     // Startup can stop before the SDK saves user text, with no new session
     // ID or receipt. Bridge that unacknowledged tail from our transcript;
     // a fresh session needs all prior user text, not just the latest tail.
@@ -12142,7 +12507,18 @@ async fn drive_run(
             });
             // Consumed: a steer carrying the fork history delivered it to
             // this runtime's provider session.
-            if confirmed.is_some_and(|steer| steer.fork_history)
+            let told = confirmed.is_some_and(|steer| steer.fork_history);
+            // An idle start's is the chat's from here, nothing owed any more.
+            if told && idle_owed && lacks_history {
+                lacks_history = false;
+                if let Some((session, cwd)) = untold.take() {
+                    inner.remember_harness_session(&chat_id, &session, &cwd, harness_id);
+                    inner.settle_restore_timeout_fallback(&chat_id);
+                    inner.settle_owed_mark(&chat_id);
+                    run_session = Some((session, cwd));
+                }
+            }
+            if told
                 && let Some(session) = lock(&inner.harness_sessions)
                     .get(&chat_id)
                     .map(|known| known.session_id.clone())
@@ -12154,9 +12530,19 @@ async fn drive_run(
         }
 
         match &event {
-            AgentEvent::SessionStarted { .. } if history_owed => {
+            AgentEvent::SessionStarted {
+                session_id, cwd, ..
+            } if lacks_history => {
                 saw_session_started = true;
+                inner.set_session_aside(&chat_id, session_id);
+                if idle_owed && !session_id.is_empty() {
+                    untold = Some((session_id.clone(), cwd.clone()));
+                }
             }
+            AgentEvent::Done {
+                session_id: Some(session_id),
+                ..
+            } if lacks_history => inner.set_session_aside(&chat_id, session_id),
             AgentEvent::SessionStarted {
                 session_id, cwd, ..
             } => {
@@ -12165,7 +12551,10 @@ async fn drive_run(
                 // The event's own cwd (where the harness actually created the
                 // session) scopes the stored id, not the request's.
                 inner.remember_harness_session(&chat_id, session_id, cwd, harness_id);
-                inner.settle_restore_timeout_fallback(&chat_id);
+                // Named, and given a message: an idle start's has none.
+                if !resume_state.idle && !session_id.is_empty() {
+                    inner.settle_restore_timeout_fallback(&chat_id);
+                }
                 note_fork_history_session(&doc, carried_history, session_id);
                 if fresh_fork_start {
                     inner.settle_fresh_fork(&chat_id, &doc);
@@ -12183,10 +12572,15 @@ async fn drive_run(
                 run_session = Some((session_id.clone(), cwd.clone()));
             }
             AgentEvent::Done {
+                status,
                 session_id: Some(session_id),
                 ..
-            } if !history_owed => {
+            } => {
                 inner.remember_harness_session(&chat_id, session_id, &run_cwd, harness_id);
+                // Named only as its turn completed: as good a start.
+                if *status == DoneStatus::Completed && !session_id.is_empty() {
+                    inner.settle_restore_timeout_fallback(&chat_id);
+                }
                 note_fork_history_session(&doc, carried_history, session_id);
                 let cwd = run_session
                     .take()
@@ -12339,6 +12733,20 @@ async fn drive_run(
                 inner.publish(&chat_id, &AgentEvent::PromptPersisted);
             }
             inner.publish(&chat_id, &event);
+        }
+        // Only now that the journal names the session: an engine that dies in
+        // between finds it there ([`Inner::went_on_since`]), or starts over
+        // once more, and never goes on in the one before.
+        let has_history = !lacks_history
+            && match &event {
+                AgentEvent::SessionStarted { session_id, .. } => {
+                    !resume_state.idle && !session_id.is_empty()
+                }
+                AgentEvent::Done { status, .. } => *status == DoneStatus::Completed,
+                _ => false,
+            };
+        if has_history {
+            inner.settle_owed_mark(&chat_id);
         }
         // An end that is a turn's outcome: a running turn's, or the
         // interruption of a message the parked runtime had accepted and not
@@ -17275,6 +17683,16 @@ mod tests {
         async fn models(&self) -> Result<Vec<zeron_proto::Model>, zeron_harness::HarnessError> {
             Ok(vec![])
         }
+        async fn start_idle(
+            &self,
+            request: RunRequest,
+            controls: RunControls,
+        ) -> Result<
+            futures::stream::BoxStream<'static, Result<AgentEvent, zeron_harness::HarnessError>>,
+            zeron_harness::HarnessError,
+        > {
+            self.run(request, controls).await
+        }
         async fn run(
             &self,
             _request: RunRequest,
@@ -18678,6 +19096,99 @@ mod tests {
         RunRequest { prompt: "/compact".into(), ..request() }
     }
 
+    /// An engine started on what `core`'s has written so far resumes no
+    /// session of `chat`'s, `newest` (its journal's newest) included, and
+    /// owes the next the conversation.
+    fn assert_still_owed_by_the_next_engine(core: &crate::EngineCore, chat: &str, newest: &str) {
+        let journal = core.sessions.inner.journal.clone();
+        let next = SessionsEngine::new("next".into(), journal, Arc::new(HarnessRegistry::new()));
+        assert_eq!(next.inner.journal_harness_session(chat).map(|(id, _, _)| id).as_deref(), Some(newest));
+        assert!(next.owes_history(chat));
+        assert!(next.inner.resume_was_rejected(chat, newest));
+        assert_eq!(next.inner.resume_for(chat, "/tmp", HarnessId::Mock), None);
+        assert_eq!(next.inner.restore_fallback(chat, HarnessId::Mock, "/tmp"), Some(Retired::Unconfirmed));
+    }
+
+    /// A runtime started idle (for a voice call) while the chat is owed the
+    /// conversation: its session, told nothing, pays none of that, here or
+    /// after a restart. The first message sent to it carries the
+    /// conversation, and only once it is delivered is the session the chat's
+    /// and nothing owed. Ended before one came, the next message starts over.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_idle_start_owed_the_history_pays_it_with_its_first_message() {
+        for told in [true, false] {
+            let chat = format!("chat-idle-owed-{told}");
+            let chat = chat.as_str();
+            let (core, runs, run_id, feed, _dir) = back_on_hs(chat, true).await;
+            core.sessions.set_skip_history_replay(chat, true);
+            feed.send(done(DoneStatus::Interrupted)).unwrap();
+            eventually("the run ends", || !core.sessions.is_live(chat, &run_id)).await;
+            core.sessions.inner.give_up_unconfirmed_resume(chat, None);
+
+            let idle = RunRequest { prompt: String::new(), ..request() };
+            let run_id = core.sessions.dispatch_inner(chat, HarnessId::Mock, idle, None, false, 0, None, true).await.unwrap();
+            eventually("the idle runtime starts", || lock(&runs).len() == 3).await;
+            let feed = lock(&runs)[2].0.clone();
+            feed.send(session_started("hs-voice")).unwrap();
+            eventually("its session is named", || {
+                core.sessions.inner.journal_harness_session(chat).is_some_and(|(id, _, _)| id == "hs-voice")
+            })
+            .await;
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            assert!(core.sessions.inner.restore_fallback(chat, HarnessId::Mock, "/tmp").is_some(), "still owed");
+            assert_still_owed_by_the_next_engine(&core, chat, "hs-voice");
+
+            if !told {
+                core.sessions.terminate(chat).await.unwrap();
+                eventually("the idle run leaves", || !core.sessions.is_live(chat, &run_id)).await;
+                assert_eq!(core.sessions.inner.resume_for(chat, "/tmp", HarnessId::Mock), None, "not the chat's");
+                assert!(core.sessions.owes_history(chat));
+                core.sessions.shutdown().await;
+                continue;
+            }
+            let got = core.sessions.steer(chat, "typed", Some("m-typed".into())).await.unwrap();
+            assert_eq!(got, SteerOutcome::Accepted);
+            let sent = lock(&runs)[2].1.steering.try_recv().expect("in its mailbox").prompt;
+            assert!(sent.contains("\"on it\"") && sent.ends_with("\n\ntyped"), "{sent}");
+            assert!(core.sessions.owes_history(chat), "sent, not yet delivered");
+            feed.send(AgentEvent::Steered { assistant_message_id: None, next_assistant_message_id: None, message_id: Some("m-typed".into()) }).unwrap();
+            eventually("delivered: nothing is owed", || !core.sessions.owes_history(chat)).await;
+            assert!(core.sessions.inner.restore_fallback(chat, HarnessId::Mock, "/tmp").is_none());
+            assert_eq!(core.sessions.inner.resume_for(chat, "/tmp", HarnessId::Mock).as_deref(), Some("hs-voice"));
+            feed.send(done(DoneStatus::Completed)).unwrap();
+            eventually("the turn ends", || !core.sessions.turn_in_flight(chat)).await;
+            core.sessions.steer(chat, "more", Some("m-more".into())).await.unwrap();
+            let more = lock(&runs)[2].1.steering.try_recv().expect("in its mailbox").prompt;
+            assert_eq!(more, "more", "told once");
+            core.sessions.shutdown().await;
+        }
+    }
+
+    /// A session started without a name is none: nothing owed is paid by it,
+    /// until its turn names one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_session_started_unnamed_settles_nothing_owed() {
+        let chat = "chat-owed-unnamed";
+        let (core, runs, run_id, feed, _dir) = back_on_hs(chat, true).await;
+        feed.send(done(DoneStatus::Interrupted)).unwrap();
+        eventually("the run ends", || !core.sessions.is_live(chat, &run_id)).await;
+        core.sessions.dispatch(chat, HarnessId::Mock, request(), Some("m-next".into())).await.unwrap();
+        eventually("its run starts", || lock(&runs).len() == 3).await;
+        let feed = lock(&runs)[2].0.clone();
+        feed.send(session_started("")).unwrap();
+        feed.send(text("working")).unwrap();
+        eventually("it is heard", || {
+            core.sessions.inner.journal.last_event(chat).unwrap().is_some_and(|(_, event)| matches!(event, AgentEvent::TextDelta { .. }))
+        })
+        .await;
+        assert!(core.sessions.owes_history(chat));
+        assert!(core.sessions.inner.restore_fallback(chat, HarnessId::Mock, "/tmp").is_some());
+        feed.send(AgentEvent::Done { status: DoneStatus::Completed, result: None, error: None, session_id: Some("hs-named".into()) }).unwrap();
+        eventually("named, it is paid", || !core.sessions.owes_history(chat)).await;
+        assert!(core.sessions.inner.restore_fallback(chat, HarnessId::Mock, "/tmp").is_none());
+        core.sessions.shutdown().await;
+    }
+
     /// Review 1 P2-2: a native command's runtime, its fresh session owed the
     /// conversation, takes no message after its turn; one steered into that
     /// turn is told the conversation with it.
@@ -18698,6 +19209,9 @@ mod tests {
             core.sessions.inner.journal_harness_session(chat).is_some_and(|(id, _, _)| id == "hs-compact")
         })
         .await;
+        // Died here, the next engine finds the command's session the newest
+        // in the journal, and set aside: it is not the one the chat went on in.
+        assert_still_owed_by_the_next_engine(&core, chat, "hs-compact");
         let got = core.sessions.steer(chat, "meanwhile", Some("m-steer".into())).await.unwrap();
         assert_eq!(got, SteerOutcome::Accepted);
         let told = lock(&runs)[2].1.steering.try_recv().expect("in its mailbox").prompt;
@@ -18708,6 +19222,83 @@ mod tests {
         assert_eq!(last_outcome(&core, chat), Some(DoneStatus::Completed));
         assert_eq!(core.sessions.inner.resume_for(chat, "/tmp", HarnessId::Mock), None, "its session is not the chat's");
         core.sessions.shutdown().await;
+    }
+
+    /// A steer that finds the run listed and not yet begun (one thread, never
+    /// given up in between: `drive_run` has not been polled) goes bare where
+    /// the run carries the conversation itself: never told it twice.
+    #[tokio::test]
+    async fn a_steer_ahead_of_a_run_that_carries_the_history_goes_bare() {
+        let chat = "chat-early-steer-carried";
+        let (core, runs, run_id, feed, _dir) = back_on_hs(chat, true).await;
+        core.sessions.set_skip_history_replay(chat, true);
+        feed.send(done(DoneStatus::Interrupted)).unwrap();
+        eventually("the run ends", || !core.sessions.is_live(chat, &run_id)).await;
+
+        core.sessions.dispatch(chat, HarnessId::Mock, request(), Some("m-next".into())).await.unwrap();
+        let got = core.sessions.steer(chat, "meanwhile", Some("m-steer".into())).await.unwrap();
+        assert_eq!(got, SteerOutcome::Accepted);
+        assert_eq!(lock(&runs).len(), 2, "the steer came before the run began");
+        eventually("its run starts", || lock(&runs).len() == 3).await;
+        assert_eq!(lock(&runs)[2].1.steering.try_recv().expect("in its mailbox").prompt, "meanwhile");
+        let feed = lock(&runs)[2].0.clone();
+        feed.send(session_started("hs-next")).unwrap();
+        eventually("its reply says the conversation came along", || {
+            errors_shown(&core, chat).contains(&format!("{UNCONFIRMED_SESSION_NOTICE} with the conversation so far"))
+        })
+        .await;
+        core.sessions.shutdown().await;
+    }
+
+    /// The other side of it: a run that goes out bare and leaves its session
+    /// owed the conversation (a native command) does not keep a steer that
+    /// early from carrying it, once; whether the engine knows of the debt
+    /// from memory or, as for a session its provider keeps refusing, from
+    /// the journal alone.
+    #[tokio::test]
+    async fn a_steer_ahead_of_a_native_command_owed_the_history_carries_it_once() {
+        for refused in [false, true] {
+            let chat = format!("chat-early-steer-owed-{refused}");
+            let chat = chat.as_str();
+            let (core, runs, run_id, feed, _dir) = back_on_hs(chat, !refused).await;
+            core.sessions.set_skip_history_replay(chat, true);
+            if refused {
+                let refusal = || AgentEvent::Done {
+                    status: DoneStatus::Errored,
+                    result: None,
+                    error: Some("API Error: 400 messages.1.content.0: unexpected tool_use_id found in tool_result blocks".into()),
+                    session_id: Some("hs".into()),
+                };
+                feed.send(session_started("hs")).unwrap();
+                feed.send(refusal()).unwrap();
+                eventually("the refused turn ends", || !core.sessions.is_live(chat, &run_id)).await;
+                let again = core.sessions.dispatch(chat, HarnessId::Mock, request(), Some("m-again".into())).await.unwrap();
+                eventually("it is sent again", || lock(&runs).len() == 3).await;
+                let feed = lock(&runs)[2].0.clone();
+                feed.send(session_started("hs")).unwrap();
+                feed.send(refusal()).unwrap();
+                eventually("and refused again", || !core.sessions.is_live(chat, &again)).await;
+                assert!(!lock(&core.sessions.inner.restore_timeout_fallbacks).contains_key(chat));
+            } else {
+                feed.send(done(DoneStatus::Interrupted)).unwrap();
+                eventually("the run ends", || !core.sessions.is_live(chat, &run_id)).await;
+            }
+            let ran = lock(&runs).len();
+
+            core.sessions.dispatch(chat, HarnessId::Mock, compact(), Some("m-compact".into())).await.unwrap();
+            for (id, words) in [("m-steer", "meanwhile"), ("m-later", "and then")] {
+                let got = core.sessions.steer(chat, words, Some(id.into())).await.unwrap();
+                assert_eq!(got, SteerOutcome::Accepted, "refused {refused}");
+            }
+            assert_eq!(lock(&runs).len(), ran, "refused {refused}: the steers came before the run began");
+            eventually("the command starts", || lock(&runs).len() == ran + 1).await;
+            let told = lock(&runs)[ran].1.steering.try_recv().expect("in its mailbox").prompt;
+            assert_eq!(told.matches("\"on it\"").count(), 1, "refused {refused}: {told}");
+            assert!(told.ends_with("\n\nmeanwhile"), "refused {refused}: {told}");
+            let later = lock(&runs)[ran].1.steering.try_recv().expect("in its mailbox").prompt;
+            assert_eq!(later, "and then", "refused {refused}: told once");
+            core.sessions.shutdown().await;
+        }
     }
 
     /// The bound of the above: with nothing owed, a native command parks and
@@ -23983,6 +24574,40 @@ mod crash_loop_tests {
     }
 
     impl Rig {
+        /// The engine shut down, and another on the same folder doing
+        /// `scripts`; `crashed`: having died under what this journals last.
+        async fn restart(self, scripts: Vec<Vec<AgentEvent>>, crashed: &[AgentEvent]) -> Rig {
+            let Rig { core, requests, _dir } = self;
+            core.shutdown().await;
+            for event in crashed {
+                core.sessions.inner.journal.append(CHAT, event).unwrap();
+            }
+            drop(core);
+            let registry = HarnessRegistry::new();
+            registry.register(Arc::new(Scripted {
+                scripts: Mutex::new(scripts.into()),
+                requests: requests.clone(),
+                stop_race: None,
+            }));
+            let core =
+                crate::EngineCore::assemble(_dir.path(), Arc::new(registry), HarnessId::Mock, None)
+                    .unwrap();
+            core.sessions.set_ipc_port(27699);
+            core.sessions.set_skip_history_replay(CHAT, true);
+            Rig { core, requests, _dir }
+        }
+
+        /// The session the chat row names: what a restart goes by, but for
+        /// the chat's [`OwedMark`].
+        fn row_session(&self) -> Option<String> {
+            self.core.workspace.chat_harness_session(CHAT).map(|stored| stored.session_id)
+        }
+
+        fn owed_mark(&self) -> Option<OwedMark> {
+            let mark = self.core.sessions.inner.journal.history_owed(CHAT)?;
+            Some(serde_json::from_str(&mark).expect("a readable mark"))
+        }
+
         /// Sends `prompt` and waits until the harness was asked for `runs`
         /// runs in all and the turn is over.
         async fn send(&self, prompt: &str, runs: usize) {
@@ -24639,6 +25264,473 @@ mod crash_loop_tests {
         rig.send("after", 4).await;
         assert_eq!((rig.request(3).resume.as_deref(), rig.request(3).prompt.as_str()), (Some("hs-3"), "after"));
         rig.core.sessions.shutdown().await;
+    }
+
+    fn restore_timed_out() -> Vec<AgentEvent> {
+        vec![AgentEvent::Done {
+            status: DoneStatus::Errored,
+            result: None,
+            error: Some("harness protocol error: session/load: the history replay did not finish within 60s".into()),
+            session_id: None,
+        }]
+    }
+
+    fn sign_in_first() -> Vec<AgentEvent> {
+        vec![AgentEvent::Done {
+            status: DoneStatus::Errored,
+            result: None,
+            error: Some("Sign in to Mock in Settings".into()),
+            session_id: None,
+        }]
+    }
+
+    /// A message held to a session whose restore times out completes in the
+    /// fresh session its retry is given, no longer held to any: it got
+    /// there all the same, and the next message goes on in that session.
+    #[tokio::test]
+    async fn the_message_after_a_held_ones_fresh_retry_goes_on_in_its_session() {
+        let rig = rig(vec![completed("hs-1"), restore_timed_out(), completed("hs-3"), completed("hs-3")]);
+        rig.core.sessions.set_skip_history_replay(CHAT, true);
+        rig.send("first", 1).await;
+        assert!(rig.core.sessions.resume_from(CHAT, "hs-1", "/tmp", HarnessId::Mock, "msg-second"));
+        rig.send("second", 3).await;
+        assert_eq!(rig.request(1).resume.as_deref(), Some("hs-1"), "held to it");
+        let retry = rig.request(2);
+        assert_eq!(retry.resume, None, "the retry is not");
+        assert!(retry.prompt.contains("\"first\"") && retry.prompt.ends_with("\n\nsecond"), "{}", retry.prompt);
+        assert_eq!(last_outcome(&rig), Some(DoneStatus::Completed));
+        assert!(rig.owed_mark().is_none(), "nor is anything owed");
+
+        rig.send("third", 4).await;
+        assert_eq!((rig.request(3).resume.as_deref(), rig.request(3).prompt.as_str()), (Some("hs-3"), "third"));
+        // After a restart too.
+        let rig = rig.restart(vec![], &[]).await;
+        rig.send("fourth", 5).await;
+        assert_eq!((rig.request(4).resume.as_deref(), rig.request(4).prompt.as_str()), (Some("hs-3"), "fourth"));
+        rig.core.sessions.shutdown().await;
+    }
+
+    /// The engine restarted after a turn held to a session was stopped
+    /// unnamed, before the next message: that one starts over with the whole
+    /// conversation all the same, though the chat row names the session, and
+    /// the session is not taken back. The one after goes on in the new
+    /// session, through another restart.
+    #[tokio::test]
+    async fn a_restart_after_a_resume_from_stopped_unnamed_still_starts_over() {
+        let rig = rig(vec![completed("hs-1"), stopped_unnamed()]);
+        rig.core.sessions.set_skip_history_replay(CHAT, true);
+        rig.send("first", 1).await;
+        assert!(rig.core.sessions.resume_from(CHAT, "hs-1", "/tmp", HarnessId::Mock, "msg-second"));
+        rig.send("second", 2).await;
+        let rig = rig.restart(vec![], &[]).await;
+        assert_eq!(rig.row_session().as_deref(), Some("hs-1"));
+        assert!(!rig.core.sessions.resume_from(CHAT, "hs-1", "/tmp", HarnessId::Mock, "msg-third"));
+        rig.send("third", 3).await;
+        assert_started_over_whole(&rig, 2, "third");
+        assert!(rig.owed_mark().is_none(), "paid");
+
+        let rig = rig.restart(vec![], &[]).await;
+        rig.send("fourth", 4).await;
+        assert_eq!((rig.request(3).resume.as_deref(), rig.request(3).prompt.as_str()), (Some("hs-3"), "fourth"));
+        rig.core.sessions.shutdown().await;
+    }
+
+    /// The same where the next message's fresh run did not start before the
+    /// restart, and through a second one: owed until a session starts.
+    #[tokio::test]
+    async fn a_held_resume_given_up_stays_so_until_a_session_starts() {
+        let rig = rig(vec![completed("hs-1"), stopped_unnamed(), sign_in_first()]);
+        rig.core.sessions.set_skip_history_replay(CHAT, true);
+        rig.send("first", 1).await;
+        assert!(rig.core.sessions.resume_from(CHAT, "hs-1", "/tmp", HarnessId::Mock, "msg-second"));
+        rig.send("second", 2).await;
+        rig.send("refused", 3).await;
+        assert_eq!(rig.request(2).resume, None);
+        let rig = rig.restart(vec![], &[]).await;
+        let rig = rig.restart(vec![], &[]).await;
+        rig.send("third", 4).await;
+        assert_started_over_whole(&rig, 3, "third");
+        rig.core.sessions.shutdown().await;
+    }
+
+    /// The engine died under the held turn itself: revived on boot, it does
+    /// not go back to the session either, nor to the journal's newest, but
+    /// is told the conversation before it.
+    #[tokio::test]
+    async fn a_held_turn_a_crash_cut_is_revived_in_a_fresh_session() {
+        let rig = rig(vec![completed("hs-1"), stopped_unnamed()]);
+        rig.core.sessions.set_skip_history_replay(CHAT, true);
+        // As a chat's first run through its doc host: a revival runs in the
+        // folder its row names.
+        rig.core.workspace.claim_chat(CHAT, Some("/tmp")).unwrap();
+        rig.send("first", 1).await;
+        assert!(rig.core.sessions.resume_from(CHAT, "hs-1", "/tmp", HarnessId::Mock, "msg-second"));
+        rig.send("second", 2).await;
+        let restoring = AgentEvent::Error { message: "restoring".into() };
+        let rig = rig.restart(vec![], &[restoring]).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while lock(&rig.requests).len() < 3 || rig.core.sessions.turn_in_flight(CHAT) {
+            assert!(tokio::time::Instant::now() < deadline, "the turn was never revived");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let revived = rig.request(2);
+        assert_eq!(revived.cwd, "/tmp");
+        assert_eq!(revived.resume, None, "a fresh session");
+        assert_eq!(revived.prompt.matches("\"first\"").count(), 1, "{}", revived.prompt);
+        assert!(revived.prompt.ends_with("\n\nsecond"), "{}", revived.prompt);
+        assert!(rig.owed_mark().is_none(), "paid");
+        rig.core.sessions.shutdown().await;
+    }
+
+    /// The engine restarted after a native command ran in a session owed the
+    /// conversation, or died under it (the journal's newest session is then
+    /// the command's, and boot recovery would take it for the chat's): the
+    /// next message is told the conversation, in a session of its own. For
+    /// a session never known to be resumed, one whose restore timed out
+    /// under the command, and an edit's fresh start still pending.
+    #[tokio::test]
+    async fn a_restart_around_a_native_command_keeps_the_history_owed() {
+        for died in [false, true] {
+            let crashed = if died { vec![started("hs-compact")] } else { vec![] };
+
+            let unconfirmed = rig(vec![completed("hs-1"), stopped_unnamed()]);
+            unconfirmed.send("first", 1).await;
+            assert!(unconfirmed.core.sessions.resume_from(CHAT, "hs-1", "/tmp", HarnessId::Mock, "msg-second"));
+            unconfirmed.send("second", 2).await;
+            unconfirmed.send("/compact", 3).await;
+
+            let timed_out = rig(vec![completed("hs-1"), restore_timed_out()]);
+            timed_out.send("first", 1).await;
+            timed_out.send("/compact", 3).await;
+
+            let edited = rig(vec![completed("hs-1"), sign_in_first()]);
+            edited.core.sessions.set_skip_history_replay(CHAT, true);
+            edited.send("SUPERSEDED", 1).await;
+            edited.core.sessions.start_fresh(CHAT, "/tmp", HarnessId::Mock);
+            edited.send("EDITED", 2).await;
+            edited.send("/compact", 3).await;
+
+            for (rig, said, why) in [
+                (unconfirmed, &["\"first\"", "\"second\""][..], "still being restored"),
+                (timed_out, &["\"first\""][..], "could not be restored in time"),
+                (edited, &["EDITED"][..], "restarted from an edited message"),
+            ] {
+                assert_eq!(rig.request(2).resume, None, "{why}: the command's own session");
+                if died {
+                    // As the run does, before it journals the session.
+                    rig.core.sessions.inner.set_session_aside(CHAT, "hs-compact");
+                }
+                let rig = rig.restart(vec![], &crashed).await;
+                assert_eq!(lock(&rig.requests).len(), 3, "{why}: the command is not run again");
+                assert_ne!(rig.row_session().as_deref(), Some("hs-compact"), "{why}");
+                assert!(rig.owed_mark().is_some(), "{why}");
+                rig.send("NEXT", 4).await;
+                let next = rig.request(3);
+                assert_eq!(next.resume, None, "{why}, died {died}: a session of its own");
+                for said in said {
+                    assert_eq!(next.prompt.matches(said).count(), 1, "{why}, died {died}: {said}: {}", next.prompt);
+                }
+                assert!(next.prompt.contains(why) && next.prompt.ends_with("\n\nNEXT"), "{why}: {}", next.prompt);
+                assert!(!next.prompt.contains("SUPERSEDED"), "{}", next.prompt);
+                assert!(rig.owed_mark().is_none(), "{why}: paid");
+                rig.send("after", 5).await;
+                assert_eq!((rig.request(4).resume.as_deref(), rig.request(4).prompt.as_str()), (Some("hs-4"), "after"), "{why}");
+                rig.core.sessions.shutdown().await;
+            }
+        }
+    }
+
+    /// What is not owed leaves no mark, and a restart goes on as ever: a held
+    /// message known to have got there (named, or only completed), one whose
+    /// host starts it over, and a plain restore timeout, whose stored session
+    /// a restart tries again.
+    #[tokio::test]
+    async fn a_restart_owes_nothing_once_a_held_message_got_there() {
+        let mut unnamed = completed("hs-1");
+        unnamed.remove(0);
+        unnamed[1] = AgentEvent::Done { status: DoneStatus::Completed, result: None, error: None, session_id: None };
+        for held in [completed("hs-1"), unnamed] {
+            let rig = rig(vec![completed("hs-1"), held]);
+            rig.send("first", 1).await;
+            assert!(rig.core.sessions.resume_from(CHAT, "hs-1", "/tmp", HarnessId::Mock, "msg-second"));
+            assert_eq!(rig.owed_mark().expect("held").cause, Some(Retired::Unconfirmed));
+            rig.send("second", 2).await;
+            assert!(rig.owed_mark().is_none());
+            let rig = rig.restart(vec![], &[]).await;
+            rig.send("third", 3).await;
+            assert_eq!((rig.request(2).resume.as_deref(), rig.request(2).prompt.as_str()), (Some("hs-1"), "third"));
+            rig.core.sessions.shutdown().await;
+        }
+
+        let rig1 = rig(vec![completed("hs-1")]);
+        rig1.send("first", 1).await;
+        assert!(rig1.core.sessions.resume_from(CHAT, "hs-1", "/tmp", HarnessId::Mock, "msg-second"));
+        rig1.core.sessions.start_fresh(CHAT, "/tmp", HarnessId::Mock);
+        assert!(rig1.owed_mark().is_none());
+        rig1.core.sessions.shutdown().await;
+
+        let rig2 = rig(vec![completed("hs-1"), restore_timed_out(), sign_in_first()]);
+        rig2.send("first", 1).await;
+        rig2.send("second", 3).await;
+        assert!(rig2.owed_mark().is_none());
+        let rig2 = rig2.restart(vec![], &[]).await;
+        rig2.send("third", 4).await;
+        assert_eq!(rig2.request(3).resume.as_deref(), Some("hs-1"));
+        rig2.core.sessions.shutdown().await;
+    }
+
+    /// A journal restarted in place keeps what the chat is owed; a deleted
+    /// chat keeps nothing.
+    #[tokio::test]
+    async fn an_owed_mark_goes_with_its_chat_not_with_its_journal() {
+        let rig = rig(vec![completed("hs-1")]);
+        rig.send("first", 1).await;
+        assert!(rig.core.sessions.resume_from(CHAT, "hs-1", "/tmp", HarnessId::Mock, "msg-second"));
+        let mark = rig.core.sessions.inner.journal.history_owed(CHAT);
+        assert!(mark.is_some());
+        rig.core.sessions.discard_journal(CHAT);
+        assert!(journaled(&rig).is_empty());
+        assert_eq!(rig.core.sessions.inner.journal.history_owed(CHAT), mark, "as it was");
+        rig.core.workspace.delete_chat(CHAT).unwrap();
+        rig.core.sessions.discard_journal(CHAT);
+        assert!(rig.owed_mark().is_none());
+        rig.core.sessions.shutdown().await;
+    }
+
+    /// What an engine from before there were marks leaves, having run the
+    /// chat: `events` in its journal, `session` in its row, the mark as it
+    /// was.
+    fn older_engine_ran(rig: &Rig, session: &str, events: &[AgentEvent]) {
+        for event in events {
+            rig.core.sessions.inner.journal.append(CHAT, event).unwrap();
+        }
+        rig.core.workspace.set_chat_harness_session(CHAT, session, "/tmp", Some(HarnessId::Mock));
+    }
+
+    /// A chat an older engine went on with, ignoring its mark, is not made to
+    /// start over: in a new session, or, its turn completed, in the very one
+    /// a message had been held to; whether the mark was made for that
+    /// message or for an edit since settled (whose mark has no cause).
+    #[tokio::test]
+    async fn an_owed_mark_the_chat_went_on_past_is_dropped() {
+        for (session, edited) in [("hs-9", false), ("hs-1", false), ("hs-9", true)] {
+            let second = if edited { sign_in_first() } else { stopped_unnamed() };
+            let rig = rig(vec![completed("hs-1"), second]);
+            rig.core.sessions.set_skip_history_replay(CHAT, true);
+            rig.send("first", 1).await;
+            if edited {
+                rig.core.sessions.start_fresh(CHAT, "/tmp", HarnessId::Mock);
+            } else {
+                assert!(rig.core.sessions.resume_from(CHAT, "hs-1", "/tmp", HarnessId::Mock, "msg-second"));
+            }
+            rig.send("second", 2).await;
+            let mut runs = 2;
+            if edited {
+                rig.send("/compact", 3).await;
+                runs = 3;
+                assert_eq!(rig.owed_mark().expect("owed").cause, None);
+                let doc = rig.core.doc_host.open(CHAT).unwrap();
+                rig.core.sessions.inner.settle_fresh_fork(CHAT, doc.doc());
+            }
+            older_engine_ran(&rig, session, &completed(session));
+            let rig = rig.restart(vec![], &[]).await;
+            assert!(rig.owed_mark().is_none(), "{session}, edited {edited}");
+            rig.send("next", runs + 1).await;
+            let next = rig.request(runs);
+            assert_eq!((next.resume.as_deref(), next.prompt.as_str()), (Some(session), "next"), "edited {edited}");
+            rig.core.sessions.shutdown().await;
+        }
+    }
+
+    /// What does not say the chat went on leaves the mark: the held session
+    /// only started, or named by a turn that did not complete. Nor does an
+    /// event from before the mark, or a mark that does not know its place.
+    #[tokio::test]
+    async fn an_owed_mark_stands_where_the_chat_did_not_go_on() {
+        let stopped_named = AgentEvent::Done {
+            status: DoneStatus::Interrupted,
+            result: None,
+            error: None,
+            session_id: Some("hs-1".into()),
+        };
+        // (Closed by an end that names none, or a boot picks its turn back up.)
+        let only_started = [vec![started("hs-1")], stopped_unnamed()].concat();
+        for since in [vec![], only_started, vec![stopped_named]] {
+            let rig = rig(vec![completed("hs-1"), stopped_unnamed()]);
+            rig.core.sessions.set_skip_history_replay(CHAT, true);
+            rig.send("first", 1).await;
+            assert!(rig.core.sessions.resume_from(CHAT, "hs-1", "/tmp", HarnessId::Mock, "msg-second"));
+            rig.send("second", 2).await;
+            older_engine_ran(&rig, "hs-1", &since);
+            let rig = rig.restart(vec![], &[]).await;
+            assert!(rig.owed_mark().is_some(), "{since:?}");
+            rig.send("third", 3).await;
+            assert_started_over_whole(&rig, 2, "third");
+            rig.core.sessions.shutdown().await;
+        }
+        let rig = rig(vec![completed("hs-1")]);
+        rig.send("first", 1).await;
+        assert!(rig.core.sessions.resume_from(CHAT, "hs-1", "/tmp", HarnessId::Mock, "msg-second"));
+        let mark = rig.owed_mark().unwrap();
+        assert_eq!(mark.after, rig.core.sessions.inner.journal.last_event(CHAT).unwrap().map(|(seq, _)| seq));
+        older_engine_ran(&rig, "hs-9", &completed("hs-9"));
+        assert!(rig.core.sessions.inner.went_on_since(&mark));
+        assert!(!rig.core.sessions.inner.went_on_since(&OwedMark { after: None, ..mark }));
+        rig.core.sessions.shutdown().await;
+    }
+
+    /// Review 1 P2-2: a mark made for an edit's pending fresh start, that
+    /// start since settled and nothing in the journal to say where the chat
+    /// went on. The next message is not sent bare with nothing said: it is
+    /// told the conversation since the edit, and its reply says so.
+    #[tokio::test]
+    async fn an_owed_mark_with_no_cause_past_its_edit_still_owes_the_conversation() {
+        let rig = rig(vec![completed("hs-1"), sign_in_first()]);
+        rig.core.sessions.set_skip_history_replay(CHAT, true);
+        rig.send("SUPERSEDED", 1).await;
+        rig.core.sessions.start_fresh(CHAT, "/tmp", HarnessId::Mock);
+        rig.send("EDITED", 2).await;
+        rig.send("/compact", 3).await;
+        assert_eq!(rig.owed_mark().expect("owed").cause, None);
+        {
+            let doc = rig.core.doc_host.open(CHAT).unwrap();
+            rig.core.sessions.inner.settle_fresh_fork(CHAT, doc.doc());
+        }
+        let rig = rig.restart(vec![], &[]).await;
+        rig.send("NEXT", 4).await;
+        let next = rig.request(3);
+        assert_eq!(next.resume, None);
+        assert_eq!(next.prompt.matches("EDITED").count(), 1, "{}", next.prompt);
+        assert!(!next.prompt.contains("SUPERSEDED") && next.prompt.ends_with("\n\nNEXT"), "{}", next.prompt);
+        let notice = format!("{UNCONFIRMED_SESSION_NOTICE} with the conversation so far");
+        assert!(rig.notes().contains(&notice), "{:?}", rig.notes());
+        assert!(rig.owed_mark().is_none(), "paid");
+        rig.send("after", 5).await;
+        assert_eq!((rig.request(4).resume.as_deref(), rig.request(4).prompt.as_str()), (Some("hs-4"), "after"));
+        rig.core.sessions.shutdown().await;
+    }
+
+    /// Review 1 P2-1: a chat left idle has its doc purged (the node's
+    /// retention), and resumes its session natively. Not one owed the
+    /// conversation: the doc is all that holds it. Paid, it goes as any.
+    #[tokio::test]
+    async fn an_idle_chat_owed_its_history_keeps_its_doc() {
+        let rig = rig(vec![completed("hs-1"), stopped_unnamed()]);
+        rig.core.sessions.set_skip_history_replay(CHAT, true);
+        rig.send("first", 1).await;
+        assert!(rig.core.sessions.resume_from(CHAT, "hs-1", "/tmp", HarnessId::Mock, "msg-second"));
+        rig.send("second", 2).await;
+        let rig = rig.restart(vec![], &[]).await;
+        for include_subagents in [true, false] {
+            assert!(!rig.core.doc_host.purge_chat_doc_if_idle(CHAT, include_subagents).unwrap());
+        }
+        rig.send("third", 3).await;
+        assert_started_over_whole(&rig, 2, "third");
+
+        let rig = rig.restart(vec![], &[]).await;
+        assert!(rig.owed_mark().is_none());
+        assert!(rig.core.doc_host.purge_chat_doc_if_idle(CHAT, true).unwrap(), "nothing owed: purged as any");
+        // One the member asked for takes it, owed or not.
+        assert!(rig.core.sessions.resume_from(CHAT, "hs-3", "/tmp", HarnessId::Mock, "msg-fourth"));
+        assert!(!rig.core.doc_host.open(CHAT).unwrap().doc().read_entries().unwrap().iter().any(|entry| entry.id == "msg-third"));
+        rig.core.doc_host.purge_chat(CHAT);
+        assert!(rig.owed_mark().is_some());
+        rig.core.sessions.shutdown().await;
+    }
+
+    /// In a chat that changed provider and came back, an older session of the
+    /// harness's own is no more resumed than the one given up: the next
+    /// message starts over, told the conversation.
+    #[tokio::test]
+    async fn a_restart_in_a_switched_chat_owed_its_history_resumes_no_older_session() {
+        let rig = rig(vec![completed("hs-1"), stopped_unnamed()]);
+        rig.core.sessions.set_skip_history_replay(CHAT, true);
+        rig.send("first", 1).await;
+        assert!(rig.core.sessions.resume_from(CHAT, "hs-1", "/tmp", HarnessId::Mock, "msg-second"));
+        rig.send("second", 2).await;
+        {
+            let doc = rig.core.doc_host.open(CHAT).unwrap();
+            doc.doc().mark_provider_switched().unwrap();
+            let older = zeron_doc::ProviderSessionMark { session_id: "hs-old".into(), cwd: "/tmp".into(), seen: None };
+            doc.doc().set_provider_session(HarnessId::Mock.as_str(), &older).unwrap();
+        }
+        let rig = rig.restart(vec![], &[]).await;
+        {
+            let doc = rig.core.doc_host.open(CHAT).unwrap();
+            assert_eq!(Inner::own_provider_session(doc.doc(), HarnessId::Mock, "/tmp").as_deref(), Some("hs-old"));
+        }
+        rig.send("third", 3).await;
+        assert_started_over_whole(&rig, 2, "third");
+        rig.core.sessions.shutdown().await;
+    }
+
+    /// A chat imported while the engine runs, its mark with it: read at its
+    /// first run, not only at the next boot.
+    #[tokio::test]
+    async fn an_owed_mark_that_came_with_an_imported_chat_is_read_at_its_first_run() {
+        let rig = rig(vec![completed("hs-new")]);
+        rig.core.workspace.claim_chat(CHAT, Some("/tmp")).unwrap();
+        older_engine_ran(&rig, "hs-1", &[]);
+        let mark = format!(r#"{{"chat":"{CHAT}","harness":"mock","cwd":"/tmp","rejected":["hs-1"],"cause":{{"why":"unconfirmed"}}}}"#);
+        rig.core.sessions.inner.journal.note_history_owed(CHAT, &mark);
+        rig.send("first", 1).await;
+        assert_eq!(rig.request(0).resume, None, "not the session its row names");
+        assert!(rig.owed_mark().is_none(), "paid");
+        rig.send("second", 2).await;
+        assert_eq!(rig.request(1).resume.as_deref(), Some("hs-new"));
+        rig.core.sessions.shutdown().await;
+    }
+
+    /// The mark's own shape: what is not known is left out, a field left out
+    /// reads as its default, one of a later engine's is ignored, and a cause
+    /// of a later engine's still owes the conversation. One that is no mark
+    /// at all is passed over.
+    #[test]
+    fn an_owed_mark_reads_back_and_across_versions() {
+        let read = |mark: &str| serde_json::from_str::<OwedMark>(mark);
+        let mark = OwedMark {
+            chat: CHAT.into(),
+            harness: HarnessId::Mock,
+            cwd: "/tmp".into(),
+            rejected: ["hs-1".to_owned()].into(),
+            cause: Some(Retired::Unconfirmed),
+            after: Some(7),
+            aside: Default::default(),
+        };
+        let wire = serde_json::to_string(&mark).unwrap();
+        assert_eq!(
+            wire,
+            format!(
+                r#"{{"chat":"{CHAT}","harness":"mock","cwd":"/tmp","rejected":["hs-1"],"cause":{{"why":"unconfirmed"}},"after":7}}"#
+            )
+        );
+        assert_eq!(serde_json::to_string(&read(&wire).unwrap()).unwrap(), wire);
+        for cause in [
+            Retired::Silence,
+            Retired::Poisoned { turns: 2, file_decode: true },
+            Retired::McpInit,
+            Retired::RestoreTimeout,
+            Retired::CrashLoop,
+            Retired::Unconfirmed,
+        ] {
+            let wire = serde_json::to_string(&cause).unwrap();
+            assert_eq!(serde_json::from_str::<Retired>(&wire).unwrap(), cause, "{wire}");
+        }
+        let bare = read(r#"{"chat":"c","harness":"mock"}"#).unwrap();
+        assert!(bare.cwd.is_empty() && bare.rejected.is_empty() && bare.cause.is_none());
+        assert!(bare.after.is_none() && bare.aside.is_empty());
+        let later = read(r#"{"chat":"c","harness":"mock","cause":{"why":"moonlight","phase":3},"later":true}"#).unwrap();
+        assert_eq!(later.cause, Some(Retired::Unconfirmed));
+
+        let dir = tempfile::tempdir().unwrap();
+        let journal = Arc::new(RunJournal::open(dir.path()).unwrap());
+        journal.note_history_owed("torn", "{\"chat\":");
+        journal.note_history_owed(CHAT, &wire);
+        let sessions = SessionsEngine::new("dev".into(), journal, Arc::new(HarnessRegistry::new()));
+        assert!(sessions.inner.resume_was_rejected(CHAT, "hs-1"));
+        assert_eq!(sessions.inner.restore_fallback(CHAT, HarnessId::Mock, "/tmp"), Some(Retired::Unconfirmed));
+        assert_eq!(sessions.inner.resume_for(CHAT, "/tmp", HarnessId::Mock), None);
+        assert!(!lock(&sessions.inner.harness_sessions).contains_key("torn"));
     }
 
     /// `/compact`, sent bare into a fresh session owed the conversation, does

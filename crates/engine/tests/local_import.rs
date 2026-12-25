@@ -15,6 +15,9 @@ fn assemble(profile: EngineProfile) -> EngineCore {
         .expect("assemble profile")
 }
 
+/// What the chat's next session is still owed, as the engine marks it.
+const OWED: &str = r#"{"chat":"chat-doc","harness":"mock","cause":{"why":"unconfirmed"}}"#;
+
 /// Seed a local profile with a space, two chats (one with a doc + journal,
 /// one row-only), exactly as a local-first stretch leaves them on disk.
 async fn seed_local(data_dir: &std::path::Path) -> (String, String, String) {
@@ -71,9 +74,10 @@ async fn seed_local(data_dir: &std::path::Path) -> (String, String, String) {
     // Journal + resume budget as a run leaves them.
     let journals = data_dir.join("profiles").join("local").join("journals");
     std::fs::create_dir_all(&journals).expect("journals dir");
-    let (journal, resume) = journal_paths(&journals, "chat-doc");
+    let (journal, resume, owed) = journal_paths(&journals, "chat-doc");
     std::fs::write(&journal, "{\"seq\":1,\"event\":{}}\n").expect("journal");
     std::fs::write(&resume, "1").expect("resume");
+    std::fs::write(&owed, OWED).expect("owed");
 
     // A committed attachment under the local uploads root.
     let uploads = data_dir.join("profiles").join("local").join("uploads");
@@ -182,7 +186,7 @@ async fn local_work_imports_into_synced_profile_once() {
     drop((store, source_store));
 
     // Journal + resume budget carried over.
-    let (journal, resume) = journal_paths(
+    let (journal, resume, owed) = journal_paths(
         &dir.path()
             .join("orgs")
             .join("org1")
@@ -192,6 +196,10 @@ async fn local_work_imports_into_synced_profile_once() {
     );
     assert!(journal.is_file(), "journal copied");
     assert!(resume.is_file(), "resume budget copied");
+    assert_eq!(
+        std::fs::read_to_string(&owed).expect("owed mark copied"),
+        OWED
+    );
 
     // Marker recorded, and it grants the local uploads root read-only.
     let granted = marker_grants_read_root(dir.path(), "org1", "user1")

@@ -7,7 +7,9 @@
 //! `Done` belongs to a run that died mid-stream — boot recovery stamps its doc entry
 //! `aborted` and closes the journal with a synthetic `Done`. A turn the engine's own
 //! shutdown cut off closes normally, so a `{chat_id}.shutdown` marker beside the
-//! journal flags it for the same pick-up on the next boot.
+//! journal flags it for the same pick-up on the next boot. A `{chat_id}.owed` marker says
+//! the chat's next session is still owed the conversation so far
+//! ([`RunJournal::note_history_owed`]).
 //!
 //! Bounded-window compaction is deferred (whole file kept for now, per M2 scope); a torn
 //! trailing line from a crash mid-write is tolerated everywhere.
@@ -66,9 +68,22 @@ const DRAIN_STOP_MARK: &str = "drain";
 /// its tail, on its next append).
 const OPEN_FILE_CAP: usize = 64;
 
+/// What every owed mark ([`RunJournal::note_history_owed`]) says, whatever
+/// else it holds: the chat it is for.
+#[derive(Deserialize)]
+struct OwedChat {
+    chat: String,
+}
+
+/// The extension of an owed mark being written ([`RunJournal::write_owed`]).
+const OWED_HALF_EXT: &str = "owed-tmp";
+
 /// Append-only JSONL journal store, one file per chat.
 pub struct RunJournal {
     dir: PathBuf,
+    /// Held while an owed mark is written, changed or removed: a change
+    /// reads the mark it writes over.
+    owed_marks: Mutex<()>,
     open_files: Mutex<HashMap<String, ChatJournal>>,
     /// Ticks once per append to a file, under `open_files`.
     append_clock: std::sync::atomic::AtomicU64,
@@ -84,6 +99,7 @@ impl RunJournal {
         std::fs::create_dir_all(&dir)?;
         Ok(Self {
             dir,
+            owed_marks: Mutex::new(()),
             open_files: Mutex::new(HashMap::new()),
             append_clock: std::sync::atomic::AtomicU64::new(0),
             memory: Mutex::new(HashMap::new()),
@@ -124,6 +140,7 @@ impl RunJournal {
             self.attempts_path(chat_id),
             self.shutdown_path(chat_id),
             self.stop_path(chat_id),
+            self.owed_path(chat_id),
         ] {
             match std::fs::remove_file(&path) {
                 Ok(()) => {}
@@ -153,6 +170,10 @@ impl RunJournal {
 
     fn stop_path(&self, chat_id: &str) -> PathBuf {
         self.dir.join(format!("{}.stopped", sanitize_id(chat_id)))
+    }
+
+    fn owed_path(&self, chat_id: &str) -> PathBuf {
+        self.dir.join(format!("{}.owed", sanitize_id(chat_id)))
     }
 
     /// Auto-resume revival budget (zeron `resumeAttempt`/`MAX_AUTO_RESUME`):
@@ -292,6 +313,90 @@ impl RunJournal {
             return;
         }
         let _ = std::fs::remove_file(self.stop_path(chat_id));
+    }
+
+    /// Mark a chat whose next session is still owed the conversation so far,
+    /// `mark` saying how: one JSON object, the session engine's own but for
+    /// its `chat`, this chat's id ([`Self::history_owed`] reads no other).
+    /// Written before this returns, never on the chat doc's debounced save,
+    /// so in order with the events journaled around it: whatever the engine
+    /// dies in, the next boot reads the mark with the journal it qualifies.
+    ///
+    /// Whole or not at all, a power cut included: it is flushed to the disk
+    /// before it takes the mark's name. Its taking the name is not, nor are
+    /// the journal's lines: a power cut may lose the newest of either, and
+    /// leaves the mark before it, or none. An engine that knows no such
+    /// marker ignores the file.
+    pub fn note_history_owed(&self, chat_id: &str, mark: &str) {
+        if self.in_memory(chat_id) {
+            return;
+        }
+        let _marks = self.owed_marks();
+        self.write_owed(chat_id, mark);
+    }
+
+    /// Replace the chat's owed mark, if it has one, with what `change` makes
+    /// of it (`None`: left as it is).
+    pub fn change_history_owed(&self, chat_id: &str, change: impl FnOnce(&str) -> Option<String>) {
+        let _marks = self.owed_marks();
+        if let Some(mark) = self.history_owed(chat_id).as_deref().and_then(change) {
+            self.write_owed(chat_id, &mark);
+        }
+    }
+
+    fn owed_marks(&self) -> MutexGuard<'_, ()> {
+        self.owed_marks.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Under a name no other write has, this process's or another's, then
+    /// under the mark's own.
+    fn write_owed(&self, chat_id: &str, mark: &str) {
+        static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let half = self.dir.join(format!(
+            "{}.{}-{}.{OWED_HALF_EXT}",
+            sanitize_id(chat_id),
+            std::process::id(),
+            WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let written = File::create_new(&half)
+            .and_then(|mut file| {
+                file.write_all(mark.as_bytes())?;
+                file.sync_all()
+            })
+            .and_then(|()| std::fs::rename(&half, self.owed_path(chat_id)));
+        if let Err(err) = written {
+            tracing::warn!(chat = %chat_id, error = %err, "owed-history marker write failed");
+            let _ = std::fs::remove_file(&half);
+        }
+    }
+
+    /// The mark [`Self::note_history_owed`] left on the chat, if any.
+    pub fn history_owed(&self, chat_id: &str) -> Option<String> {
+        read_owed(&self.owed_path(chat_id))
+    }
+
+    /// Every mark [`Self::note_history_owed`] left. For a boot, before any is
+    /// written: what a write cut short left behind is removed.
+    pub fn histories_owed(&self) -> Result<Vec<String>, JournalError> {
+        let mut marks = Vec::new();
+        for entry in std::fs::read_dir(&self.dir)? {
+            let path = entry?.path();
+            match path.extension().and_then(|e| e.to_str()) {
+                Some("owed") => marks.extend(read_owed(&path)),
+                Some(OWED_HALF_EXT) => {
+                    let _ = std::fs::remove_file(&path);
+                }
+                _ => {}
+            }
+        }
+        marks.sort();
+        Ok(marks)
+    }
+
+    /// The chat's session has the conversation, or its host gives it anew.
+    pub fn clear_history_owed(&self, chat_id: &str) {
+        let _marks = self.owed_marks();
+        let _ = std::fs::remove_file(self.owed_path(chat_id));
     }
 
     /// A cleanly completed turn resets the budget — only consecutive
@@ -789,9 +894,18 @@ impl RunJournal {
     }
 
     /// Remove a chat's journal entirely: its file and its markers (revival
-    /// ledger, shutdown and stop marks), or what memory holds of it. A
+    /// ledger, shutdown, stop and owed marks), or what memory holds of it. A
     /// deleted chat keeps nothing here.
     pub fn discard(&self, chat_id: &str) -> Result<(), JournalError> {
+        self.discard_keeping_owed(chat_id)?;
+        let _marks = self.owed_marks();
+        remove_if_there(&self.owed_path(chat_id))
+    }
+
+    /// [`Self::discard`] for a chat that lives on: its owed mark, which its
+    /// next session is still to be given the conversation by, is never
+    /// touched.
+    pub fn discard_keeping_owed(&self, chat_id: &str) -> Result<(), JournalError> {
         // A chat kept in memory stays so, emptied: a run still settling
         // after its chat was deleted appends its last events to memory,
         // never to a file of its own on disk.
@@ -808,13 +922,44 @@ impl RunJournal {
             self.shutdown_path(chat_id),
             self.stop_path(chat_id),
         ] {
-            match std::fs::remove_file(&marker) {
-                Ok(()) => {}
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                Err(err) => return Err(err.into()),
-            }
+            remove_if_there(&marker)?;
         }
         Ok(())
+    }
+}
+
+fn remove_if_there(path: &Path) -> Result<(), JournalError> {
+    match std::fs::remove_file(path) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err.into()),
+        _ => Ok(()),
+    }
+}
+
+/// The owed mark at `path`, a file of its own (never a link's target) that
+/// names the chat the path is for: one that named another would be taken
+/// for that chat's at every boot, and never cleared.
+fn read_owed(path: &Path) -> Option<String> {
+    if !path.symlink_metadata().ok()?.is_file() {
+        return None;
+    }
+    let mark = match std::fs::read_to_string(path) {
+        Ok(mark) => mark,
+        Err(err) => {
+            tracing::warn!(path = %path.display(), error = %err, "owed-history marker read failed");
+            return None;
+        }
+    };
+    let stem = path.file_stem().and_then(|stem| stem.to_str());
+    match serde_json::from_str::<OwedChat>(&mark) {
+        Ok(owed) if Some(sanitize_id(&owed.chat).as_str()) == stem => Some(mark),
+        Ok(_) => {
+            tracing::warn!(path = %path.display(), "owed-history marker of another chat: ignored");
+            None
+        }
+        Err(err) => {
+            tracing::warn!(path = %path.display(), error = %err, "owed-history marker could not be read");
+            None
+        }
     }
 }
 
@@ -1014,14 +1159,15 @@ impl Iterator for RevEvents {
     }
 }
 
-/// Journal (`.jsonl`) and resume-budget (`.resume`) paths for `chat_id` under an
-/// arbitrary journals directory — profile import copies these files between
-/// profiles without opening a `RunJournal`.
-pub fn journal_paths(dir: &Path, chat_id: &str) -> (PathBuf, PathBuf) {
+/// Journal (`.jsonl`), resume-budget (`.resume`) and owed-history (`.owed`)
+/// paths for `chat_id` under an arbitrary journals directory — profile import
+/// copies these files between profiles without opening a `RunJournal`.
+pub fn journal_paths(dir: &Path, chat_id: &str) -> (PathBuf, PathBuf, PathBuf) {
     let stem = sanitize_id(chat_id);
     (
         dir.join(format!("{stem}.jsonl")),
         dir.join(format!("{stem}.resume")),
+        dir.join(format!("{stem}.owed")),
     )
 }
 
@@ -1068,12 +1214,14 @@ mod tests {
         // Whatever it had on disk moves into memory and leaves the disk.
         journal.append("job", &text("before")).unwrap();
         journal.note_resume_attempt("job", 1, 0);
+        journal.note_history_owed("job", "{}");
         journal.keep_in_memory("job");
         assert!(journal.in_memory("job"));
         assert_eq!(journal.append("job", &text("sealed words")).unwrap(), 2);
         journal.note_user_stop("job");
         journal.note_shutdown_interrupt("job", 5);
         journal.note_resume_attempt("job", 9, 0);
+        journal.note_history_owed("job", "{}");
         assert!(journal.user_stopped("job"));
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "nothing on disk");
         assert_eq!(journal.replay("job", 0).unwrap().len(), 2);
@@ -1190,7 +1338,8 @@ mod tests {
         journal.note_resume_attempt("chat", 1, 0);
         journal.note_shutdown_interrupt("chat", 2);
         journal.note_user_stop("chat");
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 4);
+        journal.note_history_owed("chat", "{}");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 5);
         journal.discard("chat").unwrap();
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
         journal.discard("chat").unwrap();
@@ -1273,6 +1422,123 @@ mod tests {
             journal.shutdown_interrupts().unwrap(),
             vec![("chat-b".to_string(), 42)]
         );
+    }
+
+    fn owed(chat: &str, says: &str) -> String {
+        format!(r#"{{"chat":"{chat}","says":"{says}"}}"#)
+    }
+
+    fn files(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// An owed mark is there the moment it is made, replaced whole, read by
+    /// the next process, never taken for a journal or another marker, and
+    /// gone once cleared.
+    #[test]
+    fn owed_marks_outlive_the_process_until_cleared() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = RunJournal::open(dir.path()).unwrap();
+        journal.append("chat", &done()).unwrap();
+        assert_eq!(journal.history_owed("chat"), None);
+        journal.change_history_owed("chat", |_| panic!("there is none to change"));
+        journal.note_history_owed("chat", &owed("chat", "first, and longer"));
+        journal.note_history_owed("chat", &owed("chat", "second"));
+        journal.change_history_owed("chat", |_| None);
+        journal.note_history_owed("a/b", &owed("a/b", "also"));
+
+        let next = RunJournal::open(dir.path()).unwrap();
+        assert_eq!(next.history_owed("chat"), Some(owed("chat", "second")));
+        assert_eq!(next.histories_owed().unwrap(), [owed("a/b", "also"), owed("chat", "second")]);
+        assert!(next.stale_sessions().unwrap().is_empty());
+        assert!(next.shutdown_interrupts().unwrap().is_empty());
+        assert!(!next.stopped("chat"));
+        next.change_history_owed("chat", |mark| Some(mark.replace("second", "third")));
+        assert_eq!(next.history_owed("chat"), Some(owed("chat", "third")));
+
+        next.clear_history_owed("chat");
+        next.clear_history_owed("chat");
+        assert_eq!(next.history_owed("chat"), None);
+        assert_eq!(files(dir.path()), ["a_b.owed", "chat.jsonl"]);
+    }
+
+    /// Marks made of one chat at once, each of a process's own threads or of
+    /// another journal on the same folder, never tear or lose one another's
+    /// half: one of them stands, whole, and no half is left. What a crash
+    /// left of one goes at the next boot.
+    #[test]
+    fn owed_marks_written_at_once_leave_one_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let journals = [RunJournal::open(dir.path()).unwrap(), RunJournal::open(dir.path()).unwrap()];
+        std::thread::scope(|scope| {
+            for writer in 0..8 {
+                let journal = &journals[writer % 2];
+                scope.spawn(move || {
+                    for n in 0..25 {
+                        journal.note_history_owed("chat", &owed("chat", &format!("{writer}-{n}").repeat(200)));
+                        assert!(journal.history_owed("chat").is_some(), "whole at any moment");
+                    }
+                });
+            }
+        });
+        assert_eq!(files(dir.path()), ["chat.owed"]);
+        std::fs::write(dir.path().join("chat.1-0.owed-tmp"), "{\"ch").unwrap();
+        assert_eq!(journals[0].histories_owed().unwrap().len(), 1);
+        assert_eq!(files(dir.path()), ["chat.owed"]);
+    }
+
+    /// Only a file of the chat's own is its mark: not one that names another
+    /// chat, a torn one, a folder, nor a link to one that would be.
+    #[test]
+    fn a_foreign_owed_mark_is_no_chats() {
+        let dir = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let journal = RunJournal::open(dir.path()).unwrap();
+        std::fs::write(dir.path().join("foo.owed"), owed("other", "poison")).unwrap();
+        std::fs::write(dir.path().join("torn.owed"), "{\"chat\":\"to").unwrap();
+        std::fs::create_dir(dir.path().join("folder.owed")).unwrap();
+        #[cfg(unix)]
+        {
+            let target = elsewhere.path().join("linked");
+            std::fs::write(&target, owed("linked", "elsewhere")).unwrap();
+            std::os::unix::fs::symlink(&target, dir.path().join("linked.owed")).unwrap();
+        }
+        drop(elsewhere);
+        assert!(journal.histories_owed().unwrap().is_empty());
+        for chat in ["foo", "other", "torn", "folder", "linked"] {
+            assert_eq!(journal.history_owed(chat), None, "{chat}");
+        }
+    }
+
+    /// Discarded for a chat that lives on, its journal goes and its owed mark
+    /// is left as it is, the very same file; for a deleted one both go.
+    #[test]
+    fn a_discard_that_keeps_the_owed_mark_never_touches_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = RunJournal::open(dir.path()).unwrap();
+        journal.append("chat", &text("a")).unwrap();
+        journal.note_user_stop("chat");
+        journal.note_history_owed("chat", &owed("chat", "kept"));
+        #[cfg(unix)]
+        let inode = |path: &Path| std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(path).unwrap());
+        #[cfg(unix)]
+        let (before, _held) = {
+            let path = dir.path().join("chat.owed");
+            // Held open, so its number is not given to another file.
+            (inode(&path), File::open(&path).unwrap())
+        };
+        journal.discard_keeping_owed("chat").unwrap();
+        assert_eq!(files(dir.path()), ["chat.owed"]);
+        assert_eq!(journal.history_owed("chat"), Some(owed("chat", "kept")));
+        #[cfg(unix)]
+        assert_eq!(inode(&dir.path().join("chat.owed")), before, "never removed and made again");
+        journal.discard("chat").unwrap();
+        assert!(files(dir.path()).is_empty());
     }
 
     #[test]

@@ -414,8 +414,17 @@ impl LocalImporter {
         }
 
         let mut copied = false;
-        let (src_journal, src_resume) = journal_paths(source_journals, &chat.id);
-        let (dst_journal, dst_resume) = journal_paths(&self.inner.target_journals, &chat.id);
+        let (src_journal, src_resume, src_owed) = journal_paths(source_journals, &chat.id);
+        let (dst_journal, dst_resume, dst_owed) =
+            journal_paths(&self.inner.target_journals, &chat.id);
+        // What the chat's next session is still owed goes with the journal it
+        // was marked over, and never onto one the chat has here already.
+        // Before the journal, so an import cut short never leaves that one
+        // without it; the engine reads it at the chat's first run.
+        if src_owed.is_file() && !dst_owed.exists() && !dst_journal.exists() {
+            std::fs::create_dir_all(&self.inner.target_journals)?;
+            std::fs::copy(&src_owed, &dst_owed)?;
+        }
         if src_journal.is_file() && !dst_journal.exists() {
             std::fs::create_dir_all(&self.inner.target_journals)?;
             std::fs::copy(&src_journal, &dst_journal)?;
