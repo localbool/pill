@@ -11,7 +11,7 @@ use rusqlite::{params_from_iter, OptionalExtension};
 use crate::ctx::{self, no, Ctx, Stored, R};
 use crate::schema;
 
-mod account;
+pub(crate) mod account;
 mod attach;
 pub(crate) mod job;
 pub(crate) mod assistant;

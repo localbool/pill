@@ -27,10 +27,13 @@
 //!   no more, and a page loaded again hears how it stands. A member who may
 //!   not send an integration's commands changes nothing of its sign-in.
 //! - On a hub that does not offer the feature nothing is sent at all.
+//! - A step that is slow at the provider changes nothing of a sign-in started
+//!   since: a pasted Google token still being made ready, or a device code
+//!   asked for before another device asked for its own. One that lapsed
+//!   meanwhile is told that, not that it was called off.
 //!
-//! One test trades an account's code: the hub's descriptors are the
-//! process's, so this binary points Claude's at one stand-in once, and its
-//! tests take turns ([`alone`]). A program's own sign-in
+//! The hub's descriptors are the process's, so the tests that point one at a
+//! stand-in take turns with the others ([`alone`]). A program's own sign-in
 //! (`oauth_pkce`) is caught in `oauth_pkce_cli`.
 //!
 //! Run with `cargo test -p pill-hub --test oauth_capture`.
@@ -732,5 +735,175 @@ async fn a_sign_in_is_caught_on_its_own_members_machines_and_told_to_their_devic
     assert_eq!(finishing.await.unwrap().expect("finished")["output"]["state"], "done");
     called_off(&mut laptop, &order.id).await;
     left_alone(&mut desk).await;
+    hub.stop().await;
+}
+
+/// What [`slow_provider`] was asked, and lets go of.
+#[derive(Default)]
+struct Slow {
+    /// Google tokens a project was asked for.
+    projects: Mutex<Vec<String>>,
+    /// Device codes asked for, and the bodies of the polls.
+    devices: Mutex<usize>,
+    polls: Mutex<Vec<String>>,
+    let_go: tokio::sync::Notify,
+}
+
+/// A stand-in of Google's Cloud Code and of a device-code sign-in: a project
+/// asked for with a token that names `held`, and the first and third device
+/// codes, are answered once let go, the first one with an error. The fourth
+/// code alone is approved.
+async fn slow_provider() -> (String, Arc<Slow>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let slow = Arc::new(Slow::default());
+    let seen = slow.clone();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let seen = seen.clone();
+            tokio::spawn(async move {
+                let (mut got, mut buf) = (Vec::new(), [0u8; 8192]);
+                let (head, body) = loop {
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    got.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&got).into_owned();
+                    if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                        let length = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok())).unwrap_or(0);
+                        if body.len() >= length {
+                            break (head.to_owned(), body.to_owned());
+                        }
+                    }
+                    if n == 0 {
+                        return;
+                    }
+                };
+                let path = head.split_whitespace().nth(1).unwrap_or_default().to_owned();
+                let (status, answer) = if path.ends_with(":loadCodeAssist") {
+                    let waits = head.contains("held");
+                    seen.projects.lock().unwrap().push(head);
+                    if waits {
+                        seen.let_go.notified().await;
+                    }
+                    (200, json!({ "cloudaicompanionProject": "a-project", "currentTier": { "id": "free-tier" } }))
+                } else if path.starts_with("/device") {
+                    let n = {
+                        let mut devices = seen.devices.lock().unwrap();
+                        *devices += 1;
+                        *devices
+                    };
+                    if n % 2 == 1 {
+                        seen.let_go.notified().await;
+                    }
+                    match n {
+                        1 => (400, json!({ "error": "invalid_request" })),
+                        n => (200, json!({ "device_code": format!("device-secret-{n}"), "user_code": format!("WXYZ-{n}"), "verification_uri": "https://claude.example/device", "interval": 1, "expires_in": 600 })),
+                    }
+                } else if body.contains("grant-type%3Adevice_code") {
+                    let approved = body.contains("device-secret-4");
+                    seen.polls.lock().unwrap().push(body);
+                    match approved {
+                        true => (200, json!({ "access_token": "device-access-token", "refresh_token": "device-refresh-token", "expires_in": 3600 })),
+                        false => (400, json!({ "error": "authorization_pending" })),
+                    }
+                } else {
+                    (404, json!({}))
+                };
+                let answer = answer.to_string();
+                let _ = socket.write_all(format!("HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}", answer.len()).as_bytes()).await;
+            });
+        }
+    });
+    (url, slow)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_step_slow_at_the_provider_changes_nothing_of_a_sign_in_started_since() {
+    let _alone = alone().await;
+    let (url, slow) = slow_provider().await;
+    let scratch = Scratch::new("oauth-slow");
+    let data = scratch.dir.join("hub");
+    std::fs::create_dir_all(data.join("providers")).unwrap();
+    let mut google: Value = serde_json::from_str(include_str!("../../../providers/google-antigravity.json")).unwrap();
+    google["address"] = json!(url);
+    google["control_address"] = json!(url);
+    google["oauth"]["userinfo_url"] = json!(format!("{url}/userinfo"));
+    std::fs::write(data.join("providers").join("google-antigravity.json"), google.to_string()).unwrap();
+    let mut claude: Value = serde_json::from_str(include_str!("../../../providers/claude.json")).unwrap();
+    claude["oauth"]["token_url"] = json!(format!("{url}/v1/oauth/token"));
+    claude["oauth"]["extra_token_hosts"] = json!([]);
+    claude["oauth"]["device"] = json!({ "authorization_url": format!("{url}/device/code") });
+    std::fs::write(data.join("providers").join("claude.json"), claude.to_string()).unwrap();
+    let clock = Arc::new(ManualClock::at(now_ms()));
+    let mut config = Config::at(&data);
+    config.tick_ms = 50;
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let who = json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() });
+    let mut member = Client::connect(&hub.config.socket, who.clone());
+    let row = |account: &'static str| {
+        let record = hub.record.clone();
+        async move { record.read(move |store| store.find::<SignIn>(account)).await.unwrap().unwrap() }
+    };
+    let reaches = |account: &'static str, state: SignInState| async move {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while row(account).await.state != state {
+            assert!(std::time::Instant::now() < deadline, "{state:?} in time: {:?}", row(account).await);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let looked_for = || slow.projects.lock().unwrap().iter().filter(|head| head.contains("held")).count();
+    let keeps = |name: &str| hub.keys.secret_names().iter().any(|(kept, _)| kept == name);
+
+    // A Google token pasted, and its sign-in called off and started again as
+    // its project is looked for: the new one still waits, for its own finish.
+    member.done("account.add", json!({ "name": "Antigravity", "kind": "sign_in", "provider": "google-antigravity", "format": "", "address": "", "models": { "gemini-x": "" } }));
+    let none = member.cmd("account.finish_sign_in", json!({ "account": "Antigravity", "pasted": "early-google-token" })).unwrap_err().to_string();
+    assert!(none.contains("no sign-in was started"), "{none}");
+    assert!(slow.projects.lock().unwrap().is_empty(), "nothing asked of Google for it");
+    member.done("account.sign_in", json!({ "account": "Antigravity" }));
+    let pasted = later(&hub, &who, "account.finish_sign_in", json!({ "account": "Antigravity", "pasted": "held-google-token" }));
+    eventually("its project is looked for", || looked_for() == 1).await;
+    member.done("account.cancel_sign_in", json!({ "account": "Antigravity" }));
+    member.done("account.sign_in", json!({ "account": "Antigravity" }));
+    let waits = row("Antigravity").await;
+    slow.let_go.notify_one();
+    let refused = pasted.await.unwrap().unwrap_err().to_string();
+    assert!(refused.contains("called off, or started again"), "{refused}");
+    assert_eq!(row("Antigravity").await, waits, "the one that waits goes on");
+    assert!(keeps("signin:Antigravity") && !keeps("account:Antigravity"));
+    member.done("account.finish_sign_in", json!({ "account": "Antigravity", "pasted": "ready-google-token" }));
+    assert_eq!(row("Antigravity").await.state, SignInState::Done);
+    assert!(keeps("account:Antigravity"));
+
+    // One that lapses as it is made ready is told so.
+    member.done("account.sign_in", json!({ "account": "Antigravity" }));
+    let pasted = later(&hub, &who, "account.finish_sign_in", json!({ "account": "Antigravity", "pasted": "held-google-token" }));
+    eventually("its project is looked for", || looked_for() == 2).await;
+    clock.advance(row("Antigravity").await.lapses_at - pill_hub::Clock::now(clock.as_ref()) + 1);
+    reaches("Antigravity", SignInState::Lapsed).await;
+    slow.let_go.notify_one();
+    let refused = pasted.await.unwrap().unwrap_err().to_string();
+    assert!(refused.contains("has lapsed") && !refused.contains("called off"), "{refused}");
+
+    // Two devices ask for a code at once, and the first's is slow to come:
+    // refused by the provider, then given. The second's is the one shown,
+    // kept and polled either way.
+    member.done("account.add", json!({ "name": "Claude Max", "kind": "sign_in", "provider": "claude", "format": "", "address": "", "models": { "claude-x": "" } }));
+    let device = json!({ "account": "Claude Max", "shape": "device_code" });
+    for (asked, code) in [(1, "WXYZ-2"), (3, "WXYZ-4")] {
+        let first = later(&hub, &who, "account.sign_in", device.clone());
+        eventually("the first asks for a code", || *slow.devices.lock().unwrap() == asked).await;
+        let second = member.done("account.sign_in", device.clone())["output"].clone();
+        assert_eq!(second["code"].as_str(), Some(code), "{second}");
+        let rev = row("Claude Max").await.rev;
+        slow.let_go.notify_one();
+        let first = first.await.unwrap().expect("answered")["output"].clone();
+        assert!(first.get("code").is_none() && first.get("link").is_none(), "no code that nothing polls: {first}");
+        let now = row("Claude Max").await;
+        assert!(now.state == SignInState::Done || (now.state, now.rev) == (SignInState::Waiting, rev), "the second goes on: {now:?}");
+    }
+    reaches("Claude Max", SignInState::Done).await;
+    assert!(keeps("account:Claude Max"));
+    assert!(!slow.polls.lock().unwrap().iter().any(|poll| poll.contains("device-secret-3")), "the first's code is not polled");
     hub.stop().await;
 }
