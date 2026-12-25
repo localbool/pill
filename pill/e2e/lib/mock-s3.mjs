@@ -41,6 +41,11 @@ createServer((req, res) => {
       refused = [];
       return res.end();
     }
+    // No object: whatever looks at a port that opened (pill-node does), not a client of the bucket. Not counted.
+    if (url.pathname.split("/").filter(Boolean).length < 2) {
+      res.statusCode = 404;
+      return res.end();
+    }
     const answer = (status, content = "", type = "application/xml") => {
       const said = `${req.method} ${status}`;
       requests[said] = (requests[said] ?? 0) + 1;

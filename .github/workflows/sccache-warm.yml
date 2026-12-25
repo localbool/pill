@@ -19,7 +19,8 @@
 # What makes a key match a sandbox's. The heavy-job sandboxes are Ubuntu
 # 24.04 on x86_64 with its gcc 13, and rust-toolchain.toml's rustc: so is
 # this job. The checkout's path and CARGO_HOME differ, and
-# boat-rust-env.sh takes both out of the key. But sccache hashes nearly every
+# boat-rust-env.sh takes both out of the key (and out of what rustc writes:
+# CARGO_BUILD_RUSTFLAGS, so set no RUSTFLAGS here, which would replace it). But sccache hashes nearly every
 # CARGO_* variable a compile sees, so set none here: ci.yml's
 # CARGO_TERM_COLOR or CARGO_NET_RETRY would make every key one no sandbox
 # asks for. The builds source boat-rust-env.sh, as a sandbox's do, for the
@@ -104,7 +105,7 @@ jobs:
             echo "::warning::sccache's server did not start: nothing warmed"
             exit 0
           fi
-          for v in RUSTC_WRAPPER SCCACHE_BASEDIRS SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS SCCACHE_IDLE_TIMEOUT SCCACHE_IGNORE_SERVER_IO_ERROR; do
+          for v in RUSTC_WRAPPER CARGO_BUILD_RUSTFLAGS SCCACHE_BASEDIRS SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS SCCACHE_IDLE_TIMEOUT SCCACHE_IGNORE_SERVER_IO_ERROR; do
             printf '%s=%s\n' "$v" "${!v}" >>"$GITHUB_ENV"
           done
           echo "up=true" >>"$GITHUB_OUTPUT"

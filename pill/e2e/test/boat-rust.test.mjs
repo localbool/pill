@@ -151,7 +151,7 @@ test("boat-rust-tools.sh stops first thing with under 5 GiB of disk free, and wa
 const GiB = 1024 * 1024; // in KiB, as MemTotal is
 const DASH = which("dash");
 const SHELLS = [["sh", "/bin/sh"], ["dash", DASH], ["bash", BASH]];
-const OWN = ["_pbe_mem_kib", "_pbe_f", "_pbe_cg", "_pbe_cpus", "_pbe_jobs", "_pbe_first", "_pbe_each", "_pbe_shm", "_pbe_fs", "_pbe_free", "_pbe_dir", "_pbe_sc", "_pbe_r2", "_pbe_bucket", "_pbe_up", "_pbe_out"];
+const OWN = ["_pbe_mem_kib", "_pbe_f", "_pbe_cg", "_pbe_cpus", "_pbe_jobs", "_pbe_first", "_pbe_each", "_pbe_shm", "_pbe_fs", "_pbe_free", "_pbe_dir", "_pbe_sc", "_pbe_r2", "_pbe_bucket", "_pbe_maps", "_pbe_up", "_pbe_out"];
 function envJobs(shell, { meminfo = null, cgroup = null, cpus = "4", getconf, uname = "Linux", bare = false, sccache, shm, disk = 100 * GiB, cwd = PILL_ROOT, before = "", env: extra = {} } = {}) {
   const run = mkdtempSync(join(dir, "env-"));
   const shims = join(run, "shims");
@@ -215,7 +215,7 @@ echo done`;
   // The AWS_*, SCCACHE_* and wrapper variables in an environment written above.
   const vars = (file) => {
     if (!existsSync(join(run, file))) return null;
-    const all = readFileSync(join(run, file), "utf8").split("\n").map((l) => /^((?:AWS|SCCACHE)_\w+|(?:CARGO_BUILD_)?RUSTC_WRAPPER)=(.*)$/.exec(l));
+    const all = readFileSync(join(run, file), "utf8").split("\n").map((l) => /^((?:AWS|SCCACHE)_\w+|(?:CARGO_BUILD_)?RUSTC_WRAPPER|(?:PILL_)?CARGO_BUILD_RUSTFLAGS(?:_AUTO)?)=(.*)$/.exec(l));
     return Object.fromEntries(all.filter(Boolean).map((m) => [m[1], m[2]]));
   };
   const said = (key) => lines.find((l) => l.startsWith(`${key}=`))?.slice(key.length + 1);
@@ -603,7 +603,9 @@ for (const [name, shell] of SHELLS) {
         SCCACHE_S3_RW_MODE: "READ_ONLY",
       });
       // The shell keeps what sccache's client reads, and no key or bucket.
-      const { SCCACHE_BASEDIRS: dirs, ...shellVars } = got.shell;
+      const { SCCACHE_BASEDIRS: dirs, CARGO_BUILD_RUSTFLAGS: flags, PILL_CARGO_BUILD_RUSTFLAGS_AUTO: auto, ...shellVars } = got.shell;
+      assert.equal(flags, `--remap-path-prefix=${realpathSync(REPO)}=/pill-src --remap-path-prefix=${got.home}/.cargo=/cargo-home`);
+      assert.equal(auto, flags);
       assert.deepEqual(shellVars, {
         RUSTC_WRAPPER: "sccache",
         SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS: "CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH",
@@ -623,10 +625,17 @@ for (const [name, shell] of SHELLS) {
     // Read-only whatever the caller's mode says.
     assert.equal(sc({ sccache: "exit 0", env: { ...READ, SCCACHE_S3_RW_MODE: "READ_WRITE" } }, "mode").server.SCCACHE_S3_RW_MODE, "READ_ONLY");
     // A list sccache's server would refuse is never made: a relative CARGO_HOME, or one with the separator in it.
-    for (const CARGO_HOME of ["rel/cargo", "/a:b"]) {
+    // Nor flags cargo would split in the middle.
+    for (const CARGO_HOME of ["rel/cargo", "/a:b", "/a b", "/a=b"]) {
       got = sc({ sccache: "exit 0", env: { ...READ, CARGO_HOME } }, CARGO_HOME);
       assert.equal(got.server.SCCACHE_BASEDIRS, realpathSync(REPO), CARGO_HOME);
+      assert.equal(got.shell.CARGO_BUILD_RUSTFLAGS, `--remap-path-prefix=${realpathSync(REPO)}=/pill-src`, CARGO_HOME);
     }
+    // Flags of the caller's own are kept as they are.
+    got = sc({ sccache: "exit 0", env: { ...READ, CARGO_BUILD_RUSTFLAGS: "-Cdebuginfo=0" } }, "own flags");
+    assert.equal(got.shell.CARGO_BUILD_RUSTFLAGS, "-Cdebuginfo=0");
+    // A bucket of the caller's own changes no flag.
+    assert.equal(sc({ sccache: "exit 0", env: BUCKET }, "own bucket").shell.CARGO_BUILD_RUSTFLAGS, undefined);
     // Half of them is none; none starts nothing.
     for (const k of Object.keys(READ)) {
       got = sc({ sccache: "exit 0", env: { [k]: "x" } }, `only ${k}`);
@@ -699,6 +708,7 @@ for (const [name, shell] of SHELLS) {
       const got = sc({ sccache: "echo 'sccache: error: Server startup failed: cache storage failed to read' >&2; exit 2", env }, JSON.stringify(env));
       assert.equal(got.wrapper, "unset");
       assert.equal(got.r.stderr, "boat-rust-env: sccache's server would not start (bucket pill-sccache); building without it\n");
+      assert.equal(got.shell.CARGO_BUILD_RUSTFLAGS, undefined, "rustc runs as it would have");
     }
     assert.equal(sc({ sccache: "echo 'sccache: error: Server startup failed: Address in use' >&2; exit 2", env: READ }, "already up").wrapper, "sccache");
     // Not installed, or a wrapper of the caller's own: nothing is started.
@@ -723,6 +733,9 @@ for (const [name, shell] of SHELLS) {
       // A wrapper that is not sccache is the caller's.
       assert.equal(sc({ sccache: "exit 0", env: { ...all, ...off, RUSTC_WRAPPER: "/opt/remap" } }, "own").wrapper, "/opt/remap");
     }
+    // Turned off in a shell where it was on: nothing of it stays.
+    const after = sc({ sccache: "exit 0", env: READ, before: '. "$1"; export PILL_RELEASE_CLEAN=1' }, "clean after").shell;
+    for (const k of ["RUSTC_WRAPPER", "CARGO_BUILD_RUSTFLAGS", "PILL_CARGO_BUILD_RUSTFLAGS_AUTO"]) assert.equal(after[k], undefined, k);
     for (const v of ["", "0"]) assert.equal(sc({ sccache: "exit 0", env: { ...READ, PILL_RELEASE_CLEAN: v } }, `clean='${v}'`).wrapper, "sccache");
   });
 }
@@ -732,9 +745,10 @@ for (const [name, shell] of SHELLS) {
 // Real builds, where cargo and the pinned sccache are installed (CI's
 // scripts-and-lint has no sccache; a sandbox has after boat-rust-tools.sh).
 // Two checkouts of one little workspace, at two paths with two CARGO_HOMEs, as
-// a sandbox and sccache-warm.yml's runner have: `leaf`, `mid` (on leaf) and
-// `where` (which reads its own CARGO_MANIFEST_DIR) are cached; `app`, a
-// program, is not, as nothing that links is.
+// a sandbox and sccache-warm.yml's runner have: `leaf` (its source written by
+// a build script), `mid` (on leaf, and on the proc macro `mac`) and `where`
+// (which reads its own CARGO_MANIFEST_DIR) are cached; `mac`, the build
+// script and `app`, a program, are not, as nothing that links is.
 const SCCACHE = which("sccache");
 const CAN_BUILD = !!BASH && !!which("cargo") && !!which("cc") && SCCACHE && spawnSync(SCCACHE, ["--version"], { encoding: "utf8" }).stdout.trim() === "sccache 0.21.0";
 const real = { skip: !CAN_BUILD && "cargo, cc and sccache 0.21.0 are not all installed" };
@@ -748,9 +762,11 @@ function checkout(at) {
     put(`pill/${name}/Cargo.toml`, `[package]\nname = "${name}"\nversion = "0.1.0"\nedition = "2021"\n[dependencies]\n${deps}`);
     put(`pill/${name}/src/${name === "app" ? "main" : "lib"}.rs`, src);
   };
-  put("pill/Cargo.toml", '[workspace]\nresolver = "2"\nmembers = ["leaf", "mid", "where", "app"]\n');
-  crate("leaf", "pub fn leaf() -> u32 { 40 }\n");
-  crate("mid", "pub fn mid() -> u32 { leaf::leaf() + 2 }\n", 'leaf = { path = "../leaf" }\n');
+  put("pill/Cargo.toml", '[workspace]\nresolver = "2"\nmembers = ["leaf", "mac", "mid", "where", "app"]\n');
+  crate("leaf", 'include!(concat!(env!("OUT_DIR"), "/leaf.rs"));\n');
+  put("pill/leaf/build.rs", 'fn main() {\n    std::fs::write(std::env::var("OUT_DIR").unwrap() + "/leaf.rs", "pub fn leaf() -> u32 { 40 }").unwrap();\n}\n');
+  crate("mac", "#[proc_macro]\npub fn two(_: proc_macro::TokenStream) -> proc_macro::TokenStream { \"2u32\".parse().unwrap() }\n", "[lib]\nproc-macro = true\n");
+  crate("mid", "pub fn mid() -> u32 { leaf::leaf() + mac::two!() }\n", 'leaf = { path = "../leaf" }\nmac = { path = "../mac" }\n');
   crate("where", 'pub fn at() -> &\'static str { env!("CARGO_MANIFEST_DIR") }\n');
   crate("app", 'fn main() { println!("{} {}", mid::mid(), r#where::at()); }\n', 'mid = { path = "../mid" }\nwhere = { path = "../where" }\n');
   for (const f of [".cargo/config.toml", "scripts/fast-link"]) cpSync(join(PILL_ROOT, f), join(at, "pill", f), { recursive: true });

@@ -42,7 +42,15 @@
 # not depend on where either is; a crate that reads its own
 # CARGO_MANIFEST_DIR with env!() is still keyed by it
 # (SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS), so none carries another machine's
-# path. With a bucket of the caller's own (2) a hit needs the same checkout
+# path. That alone leaves out every crate that uses a proc macro, and all
+# that depend on one: a proc macro is linked where it is used, never cached,
+# and holds the path it was built at, which is part of its users' keys. So
+# rustc is told to call the two folders /pill-src and /cargo-home
+# (--remap-path-prefix), which is what backtraces then say. It goes in
+# CARGO_BUILD_RUSTFLAGS, which cargo passes over when RUSTFLAGS is set, as
+# build-release.sh does, or CARGO_BUILD_RUSTFLAGS itself was: the caller's
+# flags hold and there are fewer hits. (So too with `cargo --target`, which
+# keeps these flags from proc macros.) With a bucket of the caller's own (2) a hit needs the same checkout
 # path and CARGO_HOME, unless SCCACHE_BASEDIRS is set.
 #
 # PILL_SCCACHE=0 keeps it off whatever is set, and so does PILL_RELEASE_CLEAN
@@ -244,6 +252,9 @@ case "${PILL_RELEASE_CLEAN:-0}" in 0) ;; *) _pbe_sc=0 ;; esac
 if [ "$_pbe_sc" = 0 ]; then
   case "${RUSTC_WRAPPER:-}" in sccache | */sccache) unset RUSTC_WRAPPER ;; esac
   case "${CARGO_BUILD_RUSTC_WRAPPER:-}" in sccache | */sccache) unset CARGO_BUILD_RUSTC_WRAPPER ;; esac
+  # What an earlier sourcing set for sccache's sake goes with it.
+  if [ -n "${PILL_CARGO_BUILD_RUSTFLAGS_AUTO:-}" ] && [ "${CARGO_BUILD_RUSTFLAGS:-}" = "$PILL_CARGO_BUILD_RUSTFLAGS_AUTO" ]; then unset CARGO_BUILD_RUSTFLAGS; fi
+  unset PILL_CARGO_BUILD_RUSTFLAGS_AUTO
 fi
 # Which of Pill's R2 keys, if any. ${VAR:+x} here and below: a caller's
 # `set -x` prints what a test is given, which must never be a secret.
@@ -275,6 +286,7 @@ case "${RUSTC_WRAPPER:-}" in
 esac
 if [ "$_pbe_sc" = 1 ] && command -v sccache >/dev/null 2>&1; then
   _pbe_bucket=${SCCACHE_BUCKET:-none}
+  _pbe_maps=
   if [ -n "$_pbe_r2" ]; then
     _pbe_bucket=${SCCACHE_BUCKET:-pill-sccache}
     if [ "$_pbe_r2" = read ] && [ "${PILL_SCCACHE_WRITE:-}" = 1 ]; then
@@ -284,12 +296,16 @@ if [ "$_pbe_sc" = 1 ] && command -v sccache >/dev/null 2>&1; then
       # The checkout (up from here to the folder that holds
       # pill/scripts/fast-link; physical, as cargo sees it) and CARGO_HOME.
       # Absolute and with no `:` (the list's separator), or left out: sccache's
-      # server refuses to start on a relative one.
+      # server refuses to start on a relative one. Nor with a space or `=`,
+      # which the flags below cannot hold.
       _pbe_dir=$(pwd -P)
       while [ -n "$_pbe_dir" ] && [ ! -f "$_pbe_dir/pill/scripts/fast-link" ]; do _pbe_dir=${_pbe_dir%/*}; done
-      case "$_pbe_dir" in *:*) _pbe_dir= ;; esac
+      case "$_pbe_dir" in *[:=[:space:]]*) _pbe_dir= ;; esac
       _pbe_f=${CARGO_HOME:-$HOME/.cargo}
-      case "$_pbe_f" in *:*) ;; /*) _pbe_dir=${_pbe_dir:+$_pbe_dir:}$_pbe_f ;; esac
+      case "$_pbe_f" in *[:=[:space:]]*) _pbe_f= ;; /*) ;; *) _pbe_f= ;; esac
+      # The last that matches wins: CARGO_HOME may be inside the checkout.
+      _pbe_maps="${_pbe_dir:+--remap-path-prefix=$_pbe_dir=/pill-src}${_pbe_f:+ --remap-path-prefix=$_pbe_f=/cargo-home}"
+      _pbe_dir=$_pbe_dir${_pbe_f:+${_pbe_dir:+:}$_pbe_f}
       if [ -n "$_pbe_dir" ]; then export SCCACHE_BASEDIRS="$_pbe_dir"; fi
       unset _pbe_dir _pbe_f
     fi
@@ -341,9 +357,12 @@ if [ "$_pbe_sc" = 1 ] && command -v sccache >/dev/null 2>&1; then
   if [ "$_pbe_up" = 1 ]; then
     export RUSTC_WRAPPER=sccache
     export CARGO_INCREMENTAL=0
+    if [ -n "$_pbe_maps" ] && [ -z "${CARGO_BUILD_RUSTFLAGS:-}" ]; then
+      export CARGO_BUILD_RUSTFLAGS="$_pbe_maps" PILL_CARGO_BUILD_RUSTFLAGS_AUTO="$_pbe_maps"
+    fi
   else
     echo "boat-rust-env: sccache's server would not start (bucket $_pbe_bucket); building without it" >&2
     if [ "${RUSTC_WRAPPER:-}" = sccache ]; then unset RUSTC_WRAPPER; fi
   fi
 fi
-unset _pbe_sc _pbe_r2 _pbe_bucket _pbe_up _pbe_out
+unset _pbe_sc _pbe_r2 _pbe_bucket _pbe_maps _pbe_up _pbe_out
