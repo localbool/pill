@@ -19,7 +19,11 @@
 //! input schemas of the tools a turn reaches for first, read from the
 //! thread's own list (what the tool server serves, never a copy that could
 //! drift), within a budget. A tool the thread is not offered is left out; a
-//! tool whose schema is larger than [`PER_TOOL_MAX`] stays lazy.
+//! tool whose schema is larger than [`PER_TOOL_MAX`] stays lazy. To a Hive,
+//! a schema over 2 KB is said slim (every field, type, word and choice,
+//! without an optional field's words: [`said_schema`]), so its `item_file`
+//! fits beside every everyday tool; every smaller one, and every schema
+//! said to Home, the owner's assistant or a worker, is said byte for byte.
 
 use pill_proto::command::Core;
 use pill_proto::wire::ToolSpec;
@@ -208,33 +212,53 @@ fn rank(name: &str, tier: Core) -> Option<(u8, usize)> {
     Some((rank, 0))
 }
 
+/// A tool's input schema as an opening of a thread of `tier` says it, in
+/// compact JSON, and whether it was said slim: the schema `tools/list`
+/// serves for it (so the two never differ), or, to a Hive alone and when
+/// that is larger than
+/// [`LAZY_SLIM_OVER`](pill_proto::command::LAZY_SLIM_OVER), its slim form
+/// (`pill_proto::command::lazy_slim`: every field, type, word and choice,
+/// without an optional field's words). One that size or smaller, and every
+/// one said to Home, the owner's assistant or a worker, is said byte for
+/// byte as served.
+fn said_schema(tool: &ToolSpec, tier: Core) -> Option<(String, bool)> {
+    use pill_proto::command::{lazy_slim, LAZY_SLIM_OVER};
+    let input = crate::tools::input_schema(tool);
+    let served = serde_json::to_string(&input).ok()?;
+    if tier != Core::Hive || served.len() <= LAZY_SLIM_OVER {
+        return Some((served, false));
+    }
+    let slim = serde_json::to_string(&lazy_slim(&input)).ok()?;
+    Some(if slim.len() < served.len() { (slim, true) } else { (served, false) })
+}
+
 /// What an opening says of the thread's tools for a harness that loads them
 /// lazily: the input schemas of the tools a thread of its [`tier`] reaches
 /// for first (`in_project`: the turn names its project), read from the
 /// thread's own list (`tools`, as the tool server lists it), within
-/// [`BUDGET`]. Picked by [`rank`] and, among the core lists, smallest first,
-/// so a large schema never keeps several small everyday ones out; one over
-/// [`PER_TOOL_MAX`], or [`rank`]ed none, stays lazy. Said in the order the
-/// server lists them. On the tiered surface (the list holds `tool_find`),
-/// `tool_find`'s index of the thread's other tools is said too, so the model
-/// knows what it may find without reading a schema file. None for any other
-/// harness, or when nothing is said.
+/// [`BUDGET`], each as [`said_schema`] says it (a Hive's large one slim). Picked by
+/// [`rank`] and, among the core lists, smallest first, so a large schema
+/// never keeps several small everyday ones out; one over [`PER_TOOL_MAX`],
+/// or [`rank`]ed none, stays lazy. Said in the order the server lists them.
+/// On the tiered surface (the list holds `tool_find`), `tool_find`'s index
+/// of the thread's other tools is said too, so the model knows what it may
+/// find without reading a schema file. None for any other harness, or when
+/// nothing is said.
 pub fn note(harness: &str, server: &str, in_project: bool, tools: &[ToolSpec]) -> Option<String> {
     if !lazy(harness) {
         return None;
     }
     let tier = tier(in_project, tools);
-    // The schema `tools/list` serves for each, so the two never differ.
-    let mut schemas: Vec<(usize, &str, String, (u8, usize))> = Vec::new();
+    let mut schemas: Vec<(usize, &str, String, bool, (u8, usize))> = Vec::new();
     for (at, tool) in tools.iter().enumerate() {
         let Some(rank) = rank(&tool.name, tier) else { continue };
-        let input = serde_json::to_string(&crate::tools::input_schema(tool)).ok()?;
+        let (input, slim) = said_schema(tool, tier)?;
         if input.len() <= PER_TOOL_MAX {
-            schemas.push((at, tool.name.as_str(), input, rank));
+            schemas.push((at, tool.name.as_str(), input, slim, rank));
         }
     }
     let mut order: Vec<usize> = (0..schemas.len()).collect();
-    order.sort_by_key(|&i| (schemas[i].3, schemas[i].2.len(), schemas[i].0));
+    order.sort_by_key(|&i| (schemas[i].4, schemas[i].2.len(), schemas[i].0));
     let mut used = 0usize;
     let mut picked: Vec<usize> = Vec::new();
     for i in order {
@@ -247,11 +271,13 @@ pub fn note(harness: &str, server: &str, in_project: bool, tools: &[ToolSpec]) -
     }
     picked.sort_unstable();
     let lines: Vec<String> = picked.iter().map(|&i| format!("- `{}`: {}", schemas[i].1, schemas[i].2)).collect();
+    let slim = picked.iter().any(|&i| schemas[i].3);
     let index = tools.iter().find(|tool| tool.name == "tool_find").map(|find| find.description.trim()).filter(|said| !said.is_empty());
     let mut said = Vec::new();
     if !lines.is_empty() {
+        let words = if slim { " (the largest without their optional fields' words, which their schema files say)" } else { "" };
         said.push(format!(
-            "Complete input schemas of your most used `{server}` tools: call them with `call_mcp_tool` (server `{server}`) directly, without reading their schema files.\n{}",
+            "Complete input schemas of your most used `{server}` tools{words}: call them with `call_mcp_tool` (server `{server}`) directly, without reading their schema files.\n{}",
             lines.join("\n")
         ));
     }
@@ -475,8 +501,9 @@ mod tests {
 
     /// A Pi Hive (its turn names a project, its list holds the Hive's
     /// marker) is ranked in the Hive's order, as a lazy harness's opening
-    /// is: `thread_send` and `record_rows`, which it reaches for most, are
-    /// named bare within the budget, ahead of a worker's first tools.
+    /// is: the board it coordinates on, its helpers told and the record are
+    /// named bare within the budget, ahead of a worker's first tools; every
+    /// tool it was named before the Hill-Climb 13A-1 reorder still is.
     #[test]
     fn a_pi_hive_is_given_its_own_first_tools() {
         let tools = live_tiered(Core::Hive);
@@ -485,10 +512,12 @@ mod tests {
         for name in ["thread_send", "record_rows", "wiki_read", "item_claim", "item_close", "item_renew", "board_read", "board_post"] {
             assert!(bare.iter().any(|got| got == name), "{name}: {bare:?}");
         }
-        // In the Hive's order (`thread_create`, ranked before them, is
-        // never picked: `PI_EAGER_SKIP`): its helpers and the record before
-        // its wiki.
-        assert_eq!(&bare[..3], ["thread_send", "record_rows", "wiki_read"], "{bare:?}");
+        // In the Hive's order: its board first (`thread_create`, ranked
+        // after its everyday tools, is never picked: `PI_EAGER_SKIP`).
+        assert_eq!(&bare[..3], ["board_read", "board_post", "board_reply"], "{bare:?}");
+        for before in ["thread_send", "record_rows", "wiki_read", "item_claim", "item_close", "item_renew", "board_read", "board_post", "board_reply", "thread_answer_peer"] {
+            assert!(bare.iter().any(|got| got == before), "{before}: {bare:?}");
+        }
         assert!(bare.len() <= PI_EAGER_MAX_TOOLS);
         assert!(pi_used(&tools, &bare) <= PI_EAGER_BUDGET, "{}", pi_used(&tools, &bare));
         // A worker's list is still ranked in a worker's order (its tiered
@@ -564,7 +593,7 @@ mod tests {
     fn the_live_fixture_is_as_large_as_pi_registers_it() {
         for (tier, in_project, used) in [(Core::Hive, true, 11_844), (Core::Home, false, 11_378)] {
             let tools = live_tiered(tier);
-            assert_eq!(pi_size(tools.iter().find(|tool| tool.name == "thread_create").unwrap()), 3_107, "{tier:?}");
+            assert_eq!(pi_size(tools.iter().find(|tool| tool.name == "thread_create").unwrap()), 3_130, "{tier:?}");
             assert_eq!(pi_used(&tools, &pi_eager_tools(in_project, &tools)), used, "{tier:?}");
         }
     }
@@ -700,14 +729,15 @@ mod tests {
                 "item_renew", "item_stuck", "job_start", "outcome_propose", "project_create", "record_rows", "thread_answer_peer", "thread_ask_peer", "thread_create", "thread_send", "wiki_read",
             ],
         };
-        let sizes = |name: &str| LIVE_TIERED_SIZES.iter().chain(LIVE_SIZES).find(|(listed, _, _)| *listed == name).unwrap_or_else(|| panic!("{name}"));
+        let sizes = |name: &str| LIVE_TIERED_SIZES.iter().chain(LIVE_SIZES).find(|(listed, ..)| *listed == name).unwrap_or_else(|| panic!("{name}"));
         ["tool_find", "tool_run"].iter().chain(names).map(|name| live(sizes(name))).collect()
     }
 
     /// A tool of [`LIVE_SIZES`], with an input and a description of its
-    /// sizes: as large as the live one, whole, as Pi registers it.
-    fn live((name, input, described): &(&str, usize, usize)) -> ToolSpec {
-        ToolSpec { description: "d".repeat(*described), ..tool(name, padded(*input)) }
+    /// sizes: as large as the live one, whole, as Pi registers it, and said
+    /// to a Hive as slim.
+    fn live((name, input, slim, described): &(&str, usize, usize, usize)) -> ToolSpec {
+        ToolSpec { description: "d".repeat(*described), ..tool(name, padded_slim(*input, *slim)) }
     }
 
     /// An input schema of exactly `n` bytes of compact JSON:
@@ -716,66 +746,86 @@ mod tests {
         json!({"type": "object", "description": "s".repeat(n.saturating_sub(34))})
     }
 
+    /// An input schema of exactly `n` bytes of compact JSON that an opening
+    /// says in `slim` bytes ([`said_schema`]): the input's own description
+    /// (kept slim) and one optional field's (left out). [`padded`] when the
+    /// two are the same.
+    fn padded_slim(n: usize, slim: usize) -> serde_json::Value {
+        if n == slim {
+            return padded(n);
+        }
+        let shape = |own: usize, field: usize| json!({"type": "object", "description": "s".repeat(own), "properties": {"o": {"type": "string", "description": "o".repeat(field)}}});
+        let len = |schema: &serde_json::Value| serde_json::to_string(schema).unwrap().len();
+        let own = slim - len(&pill_proto::command::lazy_slim(&shape(0, 0)));
+        let field = n - len(&shape(own, 0));
+        let schema = shape(own, field);
+        assert_eq!(len(&schema), n);
+        assert_eq!(said_schema(&tool("sized", schema.clone()), Core::Hive).map(|(said, slimmed)| (said.len(), slimmed)), Some((slim, true)), "{n} said in {slim}");
+        schema
+    }
+
     /// Each tool as the hub serves it under the full surface: its input's
-    /// bytes of compact JSON and its description's, escapes counted and
-    /// quotes not, measured on its catalog (`hub/tests/tool_budgets.rs`,
-    /// `lazy_first_reached_fit_the_opening`, `LAZY-SIZE` lines, all at
-    /// `a0435875d`, 2026-12-24). `node_pair`, which no tier ranks and no
-    /// `LAZY-SIZE` line says, was measured the same way. `item_file`,
-    /// `thread_create` and `threads_index` are as their tools show them
+    /// bytes of compact JSON, those a Hive's opening says of it (slim over
+    /// `LAZY_SLIM_OVER`, [`said_schema`]; else the same) and its
+    /// description's, escapes counted and quotes not, measured on its catalog
+    /// (`hub/tests/tool_budgets.rs`, `lazy_first_reached_fit_the_opening`,
+    /// `LAZY-SIZE` lines, all of Hill-Climb 13A-1 on main at `d23118681`,
+    /// 2026-12-25). `node_pair`, which no tier ranks and no `LAZY-SIZE` line
+    /// says, is as measured at `a0435875d`. `item_file`, `thread_create` and
+    /// `threads_index` are as their tools show them
     /// (`hub::tools::ITEM_FILE_OMITTED`, `THREAD_CREATE_OMITTED`,
     /// `THREADS_INDEX_ADVERTISED`).
-    const LIVE_SIZES: &[(&str, usize, usize)] = &[
-        ("ask_raise", 3_870, 167),
-        ("board_list_channels", 259, 245),
-        ("board_post", 1_432, 280),
-        ("board_read", 1_729, 237),
-        ("board_reply", 877, 262),
-        ("board_search", 323, 246),
-        ("board_task_create", 1_192, 310),
-        ("board_task_move", 399, 250),
-        ("board_tasks", 393, 272),
-        ("channel_edit", 498, 226),
-        ("channel_react", 764, 249),
-        ("channel_send", 1_400, 377),
-        ("channel_sent", 590, 380),
-        ("channel_unsend", 312, 204),
-        ("consult_model", 1_176, 313),
-        ("discussion_create", 1_192, 313),
-        ("files_read_from_node", 1_167, 379),
-        ("item_claim", 357, 135),
-        ("item_close", 1_262, 95),
-        ("item_file", 5_392, 122),
-        ("item_hold", 2_027, 230),
-        ("item_release", 152, 112),
-        ("item_renew", 357, 116),
-        ("item_stuck", 379, 149),
-        ("job_output", 922, 397),
-        ("job_start", 3_784, 398),
-        ("node_pair", 121, 85),
-        ("outcome_propose", 174, 275),
-        ("project_create", 1_712, 279),
-        ("recall_ask", 2_062, 381),
-        ("recall_search", 2_022, 396),
-        ("record_rows", 1_248, 396),
-        ("sandboxes_list", 934, 396),
-        ("thread_answer_peer", 245, 164),
-        ("thread_ask_peer", 464, 399),
-        ("thread_create", 2_734, 317),
-        ("thread_register", 1_284, 403),
-        ("thread_send", 1_149, 377),
-        ("threads_index", 1_427, 378),
-        ("wiki_check_watch_paths", 324, 128),
-        ("wiki_index", 683, 382),
-        ("wiki_read", 411, 175),
-        ("wiki_search", 668, 185),
+    const LIVE_SIZES: &[(&str, usize, usize, usize)] = &[
+        ("ask_raise", 3_870, 2_714, 167),
+        ("board_list_channels", 259, 259, 245),
+        ("board_post", 1_432, 1_432, 280),
+        ("board_read", 1_729, 1_729, 237),
+        ("board_reply", 877, 877, 262),
+        ("board_search", 323, 323, 246),
+        ("board_task_create", 1_192, 1_192, 310),
+        ("board_task_move", 399, 399, 250),
+        ("board_tasks", 393, 393, 272),
+        ("channel_edit", 498, 498, 226),
+        ("channel_react", 764, 764, 249),
+        ("channel_send", 1_400, 1_400, 377),
+        ("channel_sent", 590, 590, 380),
+        ("channel_unsend", 312, 312, 204),
+        ("consult_model", 1_250, 1_250, 392),
+        ("discussion_create", 1_192, 1_192, 313),
+        ("files_read_from_node", 1_167, 1_167, 379),
+        ("item_claim", 357, 357, 135),
+        ("item_close", 1_262, 1_262, 95),
+        ("item_file", 3_931, 1_926, 122),
+        ("item_hold", 2_003, 2_003, 203),
+        ("item_release", 152, 152, 112),
+        ("item_renew", 357, 357, 116),
+        ("item_stuck", 379, 379, 149),
+        ("job_output", 920, 920, 374),
+        ("job_start", 3_803, 1_486, 398),
+        ("node_pair", 121, 121, 85),
+        ("outcome_propose", 174, 174, 275),
+        ("project_create", 1_712, 1_712, 279),
+        ("recall_ask", 2_062, 864, 381),
+        ("recall_search", 2_022, 2_022, 396),
+        ("record_rows", 1_248, 1_248, 396),
+        ("sandboxes_list", 934, 934, 396),
+        ("thread_answer_peer", 245, 245, 164),
+        ("thread_ask_peer", 464, 464, 399),
+        ("thread_create", 2_708, 1_042, 366),
+        ("thread_register", 1_284, 1_284, 403),
+        ("thread_send", 1_149, 1_149, 377),
+        ("threads_index", 1_427, 1_427, 378),
+        ("wiki_check_watch_paths", 324, 324, 128),
+        ("wiki_index", 683, 683, 382),
+        ("wiki_read", 411, 411, 175),
+        ("wiki_search", 668, 668, 185),
     ];
 
     /// The tools that differ under the tiered surface (its `$ref`s inlined),
-    /// and its two meta-tools, measured as [`LIVE_SIZES`]. `tool_find`'s
-    /// description, an index of the caller's other tools, is the Hive's
-    /// (Home's is 1,271 bytes, a worker's 1,275).
-    const LIVE_TIERED_SIZES: &[(&str, usize, usize)] = &[("tool_find", 281, 1_155), ("tool_run", 204, 222), ("project_create", 1_946, 279)];
+    /// and its two meta-tools, measured as [`LIVE_SIZES`] (none of them
+    /// slimmed). `tool_find`'s description, an index of the caller's other
+    /// tools, is the Hive's (Home's is 1,271 bytes).
+    const LIVE_TIERED_SIZES: &[(&str, usize, usize, usize)] = &[("tool_find", 281, 281, 1_155), ("tool_run", 204, 204, 222), ("project_create", 1_946, 1_946, 279)];
 
     fn schemas_said(said: &str) -> usize {
         said.lines().filter_map(|line| line.split_once("`: ")).map(|(_, input)| input.len()).sum()
@@ -862,5 +912,156 @@ mod tests {
         assert!(said.find("- `item_claim`").unwrap() < said.find(index).unwrap(), "the schemas first: {said}");
         // Said for a lazy harness alone.
         assert_eq!(note("claude-code", "pill", true, &tools), None);
+    }
+
+    /// What a Hive's opening said before Hill-Climb 13A-1 (measured on the
+    /// hub's catalog, boat.dev 2026-12-25): a golden set, edited only on
+    /// purpose. The reorder (`HIVE_FIRST_REACHED`) and the slim large
+    /// schemas (`said_schema`) may add to it, never take from it.
+    ///
+    /// The tripwire's headroom, measured (`LAZY-TRACE`, on main at
+    /// `d23118681`): the tiered Hive says 21 tools in 15,510 B of [`BUDGET`]
+    /// (874 B left), `item_file` (slim, 1,926 B) the last taken, so a
+    /// schema there that grows by more than 874 B evicts `item_file` and
+    /// fails here at once. The full Hive says 20 in 16,259 B (125 B left),
+    /// every one it said before among them; the four ranked after
+    /// `wiki_index` are not in its golden set, so growth past 125 B evicts
+    /// one of them first, and `wiki_index` is the first golden tool to trip
+    /// (some 1,167 B of growth). Either way: re-weigh
+    /// [`HIVE_FIRST_REACHED`](pill_proto::command::HIVE_FIRST_REACHED) or
+    /// trim the schema on purpose, never just add to a set or a constant.
+    const HIVE_TIERED_SAID: &[&str] = &[
+        "tool_find", "tool_run", "thread_create", "thread_send", "record_rows", "wiki_read", "item_claim", "item_close", "item_renew", "board_read", "board_post", "board_reply", "thread_ask_peer",
+        "thread_answer_peer", "item_stuck", "board_task_move", "channel_unsend", "channel_edit", "channel_react", "outcome_propose",
+    ];
+    const HIVE_FULL_SAID: &[&str] = &["thread_register", "thread_create", "thread_send", "consult_model", "threads_index", "record_rows", "wiki_read", "item_claim", "item_close", "wiki_index", "item_renew", "board_read", "board_post"];
+
+    /// The tools a Hive coordinates by, said on either surface whatever
+    /// else grows: its board, its helpers told and answered, the record,
+    /// the wiki and its items.
+    const HIVE_PINNED: &[&str] = &["board_read", "board_post", "board_reply", "thread_send", "thread_ask_peer", "thread_answer_peer", "record_rows", "wiki_read", "item_claim", "item_renew", "item_close"];
+
+    /// A regression guard on a Hive's opening: no tool it was told before is
+    /// evicted (the original 13A-1 spec would have traded `board_reply` and
+    /// six more for `item_file`), the pinned ones are said on both surfaces,
+    /// the budget holds, and each schema said is said as `said_schema` says
+    /// it: byte for byte at 2 KB or less, slim over.
+    #[test]
+    fn a_hive_opening_never_evicts_what_it_said_and_slims_only_large_schemas() {
+        for (surface, tools, before) in [("tiered", live_tiered(Core::Hive), HIVE_TIERED_SAID), ("full", live_full(Core::Hive), HIVE_FULL_SAID)] {
+            let said = note("antigravity", "pill", true, &tools).unwrap();
+            told(&said, before);
+            told(&said, HIVE_PINNED);
+            if surface == "tiered" {
+                // `item_file` (trimmed, said slim) beside all of them: the
+                // detour 13A-1 fixes, with nothing traded for it.
+                told(&said, &["tool_find", "tool_run", "item_file"]);
+            }
+            for tool in &tools {
+                let Some(line) = said.lines().find(|line| line.starts_with(&format!("- `{}`: ", tool.name))) else { continue };
+                let served = serde_json::to_string(&crate::tools::input_schema(tool)).unwrap();
+                let (_, input) = line.split_once("`: ").unwrap();
+                if served.len() <= pill_proto::command::LAZY_SLIM_OVER {
+                    assert_eq!(input, served, "{surface}: `{}` is said byte for byte", tool.name);
+                } else {
+                    assert!(input.len() < served.len(), "{surface}: `{}` is said slim", tool.name);
+                    assert!(said.contains("(the largest without their optional fields' words"), "{said}");
+                }
+            }
+        }
+        // The pinned ones in the Hive's order, ahead of every large schema.
+        let first: Vec<String> = pill_proto::command::first_reached(Core::Hive).iter().map(|name| name.replace('.', "_")).collect();
+        assert_eq!(&first[..HIVE_PINNED.len()], ["board_read", "board_post", "board_reply", "thread_send", "record_rows", "wiki_read", "item_claim", "item_close", "item_renew", "thread_ask_peer", "thread_answer_peer"]);
+        for large in ["item_file", "job_start", "ask_raise", "board_task_create", "channel_send"] {
+            let at = first.iter().position(|name| name == large).unwrap_or_else(|| panic!("{large}"));
+            for small in HIVE_PINNED.iter().chain(&["item_stuck", "board_task_move", "outcome_propose", "channel_react", "channel_edit", "channel_unsend"]) {
+                assert!(first.iter().position(|name| name == small).unwrap() < at, "`{small}` after `{large}`");
+            }
+        }
+    }
+
+    /// Slim is the Hive's alone: Home, the owner's assistant (the same
+    /// tier: [`tier`] reads no project from its turn) and a worker are said
+    /// every schema byte for byte as served, those over 2 KB too
+    /// (`thread_create`, `job_start`, `recall_ask`), and never the slim
+    /// header, on either surface.
+    #[test]
+    fn only_a_hive_is_said_slim_schemas() {
+        let header = "(the largest without their optional fields' words";
+        let large = ["thread_create", "job_start", "recall_ask"];
+        // The owner's assistant is of Home's tier ([`tier`] reads no project
+        // from its turn): "home" covers it.
+        for (who, in_project, tier) in [("home", false, Core::Home), ("worker", true, Core::Worker)] {
+            for (surface, tools) in [("full", live_full(tier)), ("tiered", live_tiered(tier))] {
+                assert_eq!(super::tier(in_project, &tools), tier, "{who} {surface}");
+                let said = note("antigravity", "pill", in_project, &tools).unwrap();
+                assert!(!said.contains(header), "{who} {surface}: {said}");
+                let mut lines = 0;
+                for tool in &tools {
+                    let Some(line) = said.lines().find(|line| line.starts_with(&format!("- `{}`: ", tool.name))) else { continue };
+                    let served = serde_json::to_string(&crate::tools::input_schema(tool)).unwrap();
+                    assert_eq!(line.split_once("`: ").unwrap().1, served, "{who} {surface}: `{}` is said byte for byte", tool.name);
+                    lines += 1;
+                }
+                assert!(lines > 0, "{who} {surface}: {said}");
+            }
+            // Each large one, alone in the list, as served if said at all.
+            for name in large {
+                let size = LIVE_SIZES.iter().find(|(listed, ..)| *listed == name).map(|(_, size, slim, _)| (*size, *slim)).unwrap();
+                assert!(size.0 > pill_proto::command::LAZY_SLIM_OVER && size.1 < size.0, "{name}: {size:?}");
+                let spec = tool(name, padded_slim(size.0, size.1));
+                let served = serde_json::to_string(&crate::tools::input_schema(&spec)).unwrap();
+                assert_eq!(said_schema(&spec, tier), Some((served.clone(), false)), "{who}: `{name}`");
+                if let Some(said) = note("antigravity", "pill", in_project, &[spec]) {
+                    assert!(!said.contains(header), "{who}: {said}");
+                    assert_eq!(said.lines().find_map(|line| line.strip_prefix(&format!("- `{name}`: "))), Some(served.as_str()), "{who}: {said}");
+                }
+            }
+        }
+        // Home said `thread_create` whole, as before the slim large schemas.
+        let home = note("antigravity", "pill", false, &live_full(Core::Home)).unwrap();
+        let create = live_full(Core::Home).into_iter().find(|tool| tool.name == "thread_create").unwrap();
+        assert!(home.contains(&format!("- `thread_create`: {}", serde_json::to_string(&crate::tools::input_schema(&create)).unwrap())), "{home}");
+    }
+
+    /// A large schema is said slim: every field, type, word, choice and
+    /// required list kept; a required field's words and pattern kept, an
+    /// opaque object's words kept; every other description and pattern left
+    /// out, a field named `description` kept. A schema of 2 KB or less is
+    /// said as served.
+    #[test]
+    fn a_large_schema_is_said_slim_and_a_small_one_as_served() {
+        let pad = "p".repeat(pill_proto::command::LAZY_SLIM_OVER);
+        let large = json!({
+            "type": "object",
+            "required": ["title"],
+            "properties": {
+                "title": {"type": "string", "description": "What it is.", "pattern": "^t"},
+                "description": {"type": ["string", "null"], "description": pad},
+                "kind": {"type": "string", "enum": ["a", "b"], "description": "Which."},
+                "holder": {"anyOf": [{"oneOf": [{"type": "object", "description": "One.", "properties": {"kind": {"const": "agent"}, "role": {"type": "string", "pattern": "^rol_"}}, "required": ["kind"]}]}, {"type": "null"}]},
+                "waits_on": {"type": "array", "items": {"type": "object", "description": "A wait: `{on}`."}},
+                "lease": {"type": "integer", "default": 1_800_000, "description": "Milliseconds."}
+            }
+        });
+        let (said, slim) = said_schema(&tool("item_file", large.clone()), Core::Hive).unwrap();
+        assert!(slim, "{said}");
+        let said: serde_json::Value = serde_json::from_str(&said).unwrap();
+        assert_eq!(said["required"], json!(["title"]));
+        assert_eq!(said["properties"]["title"], json!({"type": "string", "description": "What it is.", "pattern": "^t"}));
+        assert_eq!(said["properties"]["description"], json!({"type": ["string", "null"]}), "a field named `description` is a name");
+        assert_eq!(said["properties"]["kind"], json!({"type": "string", "enum": ["a", "b"]}));
+        assert_eq!(said["properties"]["holder"], json!({"anyOf": [{"oneOf": [{"type": "object", "properties": {"kind": {"const": "agent"}, "role": {"type": "string"}}, "required": ["kind"]}]}, {"type": "null"}]}));
+        assert_eq!(said["properties"]["waits_on"], json!({"type": "array", "items": {"type": "object", "description": "A wait: `{on}`."}}), "an opaque object keeps its words");
+        assert_eq!(said["properties"]["lease"], json!({"type": "integer", "default": 1_800_000}));
+        // At 2 KB or less: as served, its words and all.
+        let small = json!({"type": "object", "properties": {"note": {"type": "string", "description": "Why.", "pattern": "^n"}}});
+        assert_eq!(said_schema(&tool("item_close", small.clone()), Core::Hive), Some((serde_json::to_string(&small).unwrap(), false)));
+        let note_said = note("antigravity", "pill", true, &[tool("item_close", small)]).unwrap();
+        assert!(note_said.starts_with("Complete input schemas of your most used `pill` tools: "), "{note_said}");
+        // Said slim to a Hive (its list holds the marker) alone.
+        let marker = pill_proto::command::HIVE_TIER_MARKER.replace('.', "_");
+        let note_said = note("antigravity", "pill", true, &[tool("item_file", large), tool(&marker, json!({"type": "object"}))]).unwrap();
+        assert!(note_said.starts_with("Complete input schemas of your most used `pill` tools (the largest without their optional fields' words, which their schema files say): "), "{note_said}");
     }
 }

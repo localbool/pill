@@ -7405,44 +7405,70 @@ pub const FIRST_REACHED: &[&str] = &[
 pub const HIVE_TIER_MARKER: &str = "outcome.propose";
 
 /// What a project's Hive (a thread offered [`HIVE_TIER_MARKER`]) reaches
-/// for first: registering, starting, telling and finding its helpers and a
-/// second opinion, then the record, the wiki, its items and the board it
-/// coordinates on, ahead of [`FIRST_REACHED`]'s worker order (which leaves
-/// `thread.create` out of the budget). Said in this order while each fits;
-/// one that does not is passed over and the next tried, so `item.file`
-/// (the largest) never keeps out the small ones before it. `board.post`,
-/// `board.reply`, `item.file` and `ask.raise` are always here (the
-/// handoffs, tasks and owner asks a Hive coordinates by:
-/// `hub/tests/tool_budgets.rs`, `HIVE_ALWAYS_FIRST_REACHED`); `ask.raise`
-/// last, so it never keeps out one before it.
+/// for first, ahead of [`FIRST_REACHED`]'s worker order. Said in this order
+/// while each fits; one that does not is passed over and the next tried. So
+/// that first-fit packing never trades an everyday tool for a large schema,
+/// the order is by size class as well as use:
+///
+/// - the everyday tools it coordinates by, each small: the board it hands
+///   off and merges on, its helpers told and answered, the record, the
+///   wiki and its own items;
+/// - `thread.create`, said slim (`LAZY_SLIM_OVER`, [`lazy_slim`]);
+/// - what only the full surface lists (registering, a second opinion, the
+///   threads' index, the wiki's, the board's tasks and search, an item let
+///   go), so the tiered list's packing never sees them;
+/// - the small tail of its core (stuck, a board task moved, an outcome
+///   proposed, the outward edits), ahead of every large schema;
+/// - `item.file`, said slim;
+/// - the rest the full surface lists, then the large ones by how often a
+///   Hive reaches for them (`job.start`, `ask.raise`, ...), last so none
+///   keeps out a tool before it.
+///
+/// `board.post` and `board.reply` (everyday), `item.file` (slim) and
+/// `ask.raise` (large) are always here, each in its own group: the
+/// handoffs, tasks and owner asks a Hive coordinates by
+/// (`hub/tests/tool_budgets.rs`, `HIVE_ALWAYS_FIRST_REACHED`).
+///
+/// Held by `node::lazy_tools`'s and `hub/tests/tool_budgets.rs`'s golden
+/// tests: every tool a Hive's opening said before is still said, on both
+/// surfaces, `item.file` too on the tiered one.
 pub const HIVE_FIRST_REACHED: &[&str] = &[
-    "thread.register",
-    "thread.create",
+    "board.read",
+    "board.post",
+    "board.reply",
     "thread.send",
-    "consult.model",
-    "threads.index",
     "record.rows",
     "wiki.read",
     "item.claim",
     "item.close",
-    "wiki.index",
     "item.renew",
-    "board.read",
-    "board.post",
-    "board.tasks",
-    "job.output",
-    "item.release",
-    "board.search",
-    "item.file",
-    "recall.ask",
-    "board.reply",
-    "wiki.check_watch_paths",
     "thread.ask_peer",
     "thread.answer_peer",
+    "thread.create",
+    "thread.register",
+    "consult.model",
+    "threads.index",
+    "wiki.index",
+    "board.tasks",
+    "item.release",
+    "board.search",
+    "item.stuck",
+    "board.task_move",
+    "outcome.propose",
+    "channel.react",
+    "channel.edit",
+    "channel.unsend",
+    "item.file",
+    "job.output",
+    "recall.ask",
+    "wiki.check_watch_paths",
     "item.hold",
     "board.list_channels",
     "wiki.search",
+    "job.start",
     "ask.raise",
+    "board.task_create",
+    "channel.send",
 ];
 
 /// What a thread outside every project (Home, the owner's own assistant)
@@ -7474,6 +7500,85 @@ pub fn first_reached(tier: Core) -> &'static [&'static str] {
         Core::Worker => FIRST_REACHED,
         Core::Hive => HIVE_FIRST_REACHED,
         Core::Home => HOME_FIRST_REACHED,
+    }
+}
+
+/// An input schema larger than this, in compact JSON, is said slim in a
+/// Hive's lazy opening ([`lazy_slim`], [`Core::Hive`] alone); one this size
+/// or smaller, and every schema said to Home or a worker, is said exactly
+/// as the tool server serves it.
+pub const LAZY_SLIM_OVER: usize = 2 * 1024;
+
+/// A large input schema as a Hive's lazy opening says it
+/// (`node::lazy_tools::note`, for [`Core::Hive`] alone): every property name, `type`, `enum`,
+/// `const`, `oneOf`/`anyOf`, `items`, `default` and `required` list kept;
+/// the `description` and `pattern` of the input itself and of a required
+/// top-level field kept; and an opaque object's description (one with no
+/// shape of its own, which its words alone say: `item_file`'s `waits_on`).
+/// Every other description and pattern (an optional field's, and any below
+/// a field) is left out. Display only: the tool server serves the schema
+/// whole, a call is read by it as ever, and the model may still read the
+/// schema file for the words left out. A property named `description` or
+/// `pattern` is a name, never dropped.
+pub fn lazy_slim(input: &Value) -> Value {
+    let Some(root) = input.as_object() else { return input.clone() };
+    let required: Vec<&str> = root.get("required").and_then(Value::as_array).map(|names| names.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+    let slim = root
+        .iter()
+        .map(|(key, value)| {
+            let value = match (key.as_str(), value) {
+                ("properties", Value::Object(fields)) => Value::Object(fields.iter().map(|(name, field)| (name.clone(), unsaid(field, required.contains(&name.as_str())))).collect()),
+                ("description" | "pattern", _) => value.clone(),
+                _ => unsaid_under(key, value),
+            };
+            (key.clone(), value)
+        })
+        .collect();
+    Value::Object(slim)
+}
+
+/// The keywords that give a schema a shape of its own: one with none of
+/// them (an object said in its words alone) keeps its description in
+/// [`lazy_slim`].
+const SHAPED_BY: [&str; 10] = ["properties", "patternProperties", "additionalProperties", "items", "oneOf", "anyOf", "allOf", "enum", "const", "$ref"];
+
+/// A schema with no description or pattern anywhere in it but an opaque
+/// object's description, or, `own` (a required top-level field), with its
+/// own description and pattern kept ([`lazy_slim`]).
+fn unsaid(schema: &Value, own: bool) -> Value {
+    match schema {
+        Value::Object(map) => {
+            let object = match map.get("type") {
+                Some(Value::String(kind)) => kind == "object",
+                Some(Value::Array(kinds)) => kinds.iter().any(|kind| kind == "object"),
+                _ => false,
+            };
+            let opaque = object && !SHAPED_BY.iter().any(|key| map.contains_key(*key));
+            Value::Object(
+                map.iter()
+                    .filter(|(key, value)| match key.as_str() {
+                        "description" => !value.is_string() || own || opaque,
+                        "pattern" => !value.is_string() || own,
+                        _ => true,
+                    })
+                    .map(|(key, value)| (key.clone(), unsaid_under(key, value)))
+                    .collect(),
+            )
+        }
+        Value::Array(list) => Value::Array(list.iter().map(|inner| unsaid(inner, false)).collect()),
+        other => other.clone(),
+    }
+}
+
+/// A keyword's value with nothing [`unsaid`] leaves out in any schema it
+/// holds: a map of names to schemas (`properties`, `$defs`...) keeps every
+/// name; a value that is data, not a schema (`enum`, `const`, `default`,
+/// `examples`, `required`), is kept as it is.
+fn unsaid_under(key: &str, value: &Value) -> Value {
+    match (key, value) {
+        ("enum" | "const" | "default" | "examples" | "required", _) => value.clone(),
+        ("properties" | "patternProperties" | "$defs" | "definitions", Value::Object(named)) => Value::Object(named.iter().map(|(name, schema)| (name.clone(), unsaid(schema, false))).collect()),
+        _ => unsaid(value, false),
     }
 }
 

@@ -594,13 +594,18 @@ pub use pill_proto::ask::CHANGES_RAISED_ELSEWHERE;
 /// before ([`argument_schemas`]).
 pub const THREAD_CREATE_OMITTED: &[&str] = &["origin", "anywhere", "speed"];
 
-/// The fields of `item_file` its thread's tool does not show: `source`,
-/// what the item came from. A deliberate display trim, approved with the
-/// wave's spec: a thread's `source` is not held to the caller the way
-/// `origin` is (a message on a channel, say), so hiding it takes the option
-/// away from a model that reads the tool. A call that sends it is still read
-/// whole ([`argument_schemas`]).
-pub const ITEM_FILE_OMITTED: &[&str] = &["source"];
+/// The fields of `item_file` its thread's tool does not show. Deliberate
+/// display trims, each approved with its wave's spec:
+///
+/// - `source`, what the item came from: a thread's `source` is not held to
+///   the caller the way `origin` is (a message on a channel, say), so
+///   hiding it takes the option away from a model that reads the tool.
+/// - `rank`, where it sits in its outcome's order (Hill-Climb 13A-1): an
+///   item is filed last and placed with `item_rank`, the Hive's and Home's
+///   tool for ordering work, never a worker's.
+///
+/// A call that sends either is still read whole ([`argument_schemas`]).
+pub const ITEM_FILE_OMITTED: &[&str] = &["source", "rank"];
 
 /// The fields of the hub's skills' tools their thread's tool does not
 /// show: who gets a new skill and where (`access`), which `skill_set_access`
@@ -621,6 +626,21 @@ pub const CARDS_SET_OMITTED: &[&str] = &["cards_app_installed"];
 /// whole union of what a wait may be on (the shape `wait_add` shows in
 /// full). Display only: each wait is read as before ([`argument_schemas`]).
 pub const ITEM_FILE_OPAQUE_WAITS: &str = "A wait: `{on, stuck_after?, when?, on_skip?}` as `item_wait` takes it, e.g. `{\"on\": {\"kind\": \"item\", \"item\": \"itm_…\"}}`.";
+
+/// What `item_file`'s tool says of `closes_on`, in place of the union of
+/// what proves an item done (every variant tag and its keys). Display only:
+/// it is read as before ([`argument_schemas`]).
+pub const ITEM_FILE_OPAQUE_CLOSES_ON: &str = "What proves an item done. `{kind}`: `manual` (default), `answer {ask?}`, `event {pattern}` or `check {name, version?}`.";
+
+/// What `item_file`'s tool says of each of its `things`, in place of the
+/// thing's whole shape. Display only: each is read as before
+/// ([`argument_schemas`]).
+pub const ITEM_FILE_OPAQUE_THINGS: &str = "`{key, kind?, relation?, source?, title?, url?}`.";
+
+/// What `item_file`'s tool says of `claim`, its own words first, in place
+/// of the claim's whole shape. Display only: it is read as before
+/// ([`argument_schemas`]).
+pub const ITEM_FILE_OPAQUE_CLAIM: &str = "File and claim in one step. `{thread?, lease?}`: Left out by a thread: itself; lease in ms.";
 
 /// The fields of `threads_index` its thread's tool shows: the everyday
 /// filters. Display only: every other filter (`ancestor_of`,
@@ -744,8 +764,11 @@ pub fn said_in_a_line(tool: &str, input: &mut Value) {
 /// `thread_create`, `item_file` and `contact_channel_cards_set` show none of
 /// the fields a thread leaves out ([`THREAD_CREATE_OMITTED`],
 /// [`ITEM_FILE_OMITTED`], [`CARDS_SET_OMITTED`]), and `item_file`
-/// each wait in a line ([`ITEM_FILE_OPAQUE_WAITS`]). Display only: what the
-/// record reads is unchanged, a call being read by the command's own schema
+/// each wait, each thing, what closes it and its claim in a line
+/// ([`ITEM_FILE_OPAQUE_WAITS`], [`ITEM_FILE_OPAQUE_THINGS`],
+/// [`ITEM_FILE_OPAQUE_CLOSES_ON`], [`ITEM_FILE_OPAQUE_CLAIM`]); its
+/// `holder` is shown whole. Display only: what the record reads is
+/// unchanged, a call being read by the command's own schema
 /// ([`argument_schemas`]).
 fn for_threads(command: &str, mut input: Value) -> Value {
     let speed_hidden = without_speed(&mut input);
@@ -753,8 +776,17 @@ fn for_threads(command: &str, mut input: Value) -> Value {
         "thread.create" => without_properties(&mut input, THREAD_CREATE_OMITTED),
         "item.file" => {
             without_properties(&mut input, ITEM_FILE_OMITTED);
-            if let Some(waits) = input.pointer_mut("/properties/waits_on").and_then(Value::as_object_mut) {
-                waits.insert("items".into(), json!({ "type": "object", "description": ITEM_FILE_OPAQUE_WAITS }));
+            for (list, said) in [("waits_on", ITEM_FILE_OPAQUE_WAITS), ("things", ITEM_FILE_OPAQUE_THINGS)] {
+                if let Some(field) = input.pointer_mut(&format!("/properties/{list}")).and_then(Value::as_object_mut) {
+                    field.insert("items".into(), json!({ "type": "object", "description": said }));
+                }
+            }
+            if let Some(Value::Object(properties)) = input.get_mut("properties") {
+                for (field, said) in [("closes_on", ITEM_FILE_OPAQUE_CLOSES_ON), ("claim", ITEM_FILE_OPAQUE_CLAIM)] {
+                    if properties.contains_key(field) {
+                        properties.insert(field.into(), json!({ "type": "object", "description": said }));
+                    }
+                }
             }
         }
         "contact_channel.cards_set" => without_properties(&mut input, CARDS_SET_OMITTED),
@@ -12875,6 +12907,33 @@ mod tests {
         }
         let waits = shown("item_file").input.pointer("/properties/waits_on/items/description").and_then(Value::as_str).map(str::to_owned);
         assert_eq!(waits.as_deref(), Some(ITEM_FILE_OPAQUE_WAITS));
+        // Each thing, what closes it and its claim in a line too, every
+        // variant tag and key named; read whole; `holder` shown whole.
+        let file = shown("item_file").input;
+        assert_eq!(file.pointer("/properties/things/items"), Some(&json!({ "type": "object", "description": ITEM_FILE_OPAQUE_THINGS })));
+        assert_eq!(file.pointer("/properties/closes_on"), Some(&json!({ "type": "object", "description": ITEM_FILE_OPAQUE_CLOSES_ON })));
+        assert_eq!(file.pointer("/properties/claim"), Some(&json!({ "type": "object", "description": ITEM_FILE_OPAQUE_CLAIM })));
+        for (said, names, at_most) in [
+            (ITEM_FILE_OPAQUE_CLOSES_ON, &["manual", "answer", "event", "check", "kind", "ask", "pattern", "name", "version"][..], 180),
+            (ITEM_FILE_OPAQUE_THINGS, &["key", "kind", "relation", "source", "title", "url"][..], 140),
+            (ITEM_FILE_OPAQUE_CLAIM, &["thread", "lease"][..], 120),
+        ] {
+            assert!(said.len() <= at_most && said.chars().count() <= FIELD_DESCRIPTION_CHARS, "{said}");
+            for name in names {
+                assert!(said.contains(name), "`{name}` is not named in {said}");
+            }
+        }
+        // Their own words first, whole, as a model read them before.
+        assert!(ITEM_FILE_OPAQUE_CLAIM.starts_with("File and claim in one step. "), "{ITEM_FILE_OPAQUE_CLAIM}");
+        assert!(ITEM_FILE_OPAQUE_CLOSES_ON.starts_with("What proves an item done. "), "{ITEM_FILE_OPAQUE_CLOSES_ON}");
+        let holder = file.pointer("/properties/holder").unwrap().to_string();
+        for kind in ["member", "outside", "agent", "system", "time", "none"] {
+            assert!(holder.contains(&format!("\"const\":\"{kind}\"")), "`holder` shows `{kind}`: {holder}");
+        }
+        let read = whole["item_file"].to_string();
+        for kind in ["\"answer\"", "\"event\"", "\"check\"", "\"manual\"", "\"relation\"", "\"lease\""] {
+            assert!(read.contains(kind), "`item_file` reads {kind}: {read}");
+        }
         let index = shown("threads_index");
         let listed = properties(&index.input);
         assert_eq!(listed, THREADS_INDEX_ADVERTISED.iter().map(|name| name.to_string()).collect::<HashSet<_>>());

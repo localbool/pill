@@ -226,7 +226,10 @@ fn said_in(tool: &str, input: &Value) -> Said {
 /// `ITEM_FILE_OMITTED`, `CARDS_SET_OMITTED`, every field of `threads_index` but
 /// `THREADS_INDEX_ADVERTISED`, the skills' fields their `skill_set_access`
 /// tool takes, `SKILLS_OMITTED`) and with nothing inside
-/// `item_file`'s `waits_on` (said in one line, `ITEM_FILE_OPAQUE_WAITS`).
+/// `item_file`'s `waits_on` and `things`, nor in its `closes_on` and
+/// `claim` but each one's own `description` (each said in one line,
+/// `ITEM_FILE_OPAQUE_WAITS`, `ITEM_FILE_OPAQUE_THINGS`,
+/// `ITEM_FILE_OPAQUE_CLOSES_ON`, `ITEM_FILE_OPAQUE_CLAIM`).
 /// Every other tool, and every field kept, as it is.
 fn as_advertised(tool: &str, raw: &Value) -> Value {
     let mut input = raw.clone();
@@ -261,8 +264,19 @@ fn as_advertised(tool: &str, raw: &Value) -> Value {
         required.retain(|name| name.as_str().is_some_and(keep));
     }
     if tool == "item_file" {
-        if let Some(Value::Object(waits)) = input.pointer_mut("/properties/waits_on") {
-            waits.remove("items");
+        // Each wait and each thing said in a line; what closes it and its
+        // claim too, the claim's own words first.
+        for list in ["waits_on", "things"] {
+            if let Some(Value::Object(field)) = input.pointer_mut(&format!("/properties/{list}")) {
+                field.remove("items");
+            }
+        }
+        if let Some(Value::Object(properties)) = input.get_mut("properties") {
+            for field in ["closes_on", "claim"] {
+                if let Some(Value::Object(shape)) = properties.get_mut(field) {
+                    shape.retain(|key, _| key == "description");
+                }
+            }
         }
     }
     input
@@ -439,23 +453,18 @@ mod budget {
     /// `assistant_a2a_send`, `git_account_add`), and the reads that had
     /// shrunk since too (`recall_read`, `board_read`); `project_create` and
     /// `board_post_many` fit 2 KB and are off the list.
+    ///
+    /// Hill-Climb 13A-1 (2026-12-21, boat.dev): `item_file` fits its 4 KB
+    /// (`LARGE_TOOLS`) and is off the list: each thing, what closes it and
+    /// its claim said in a line (`tools::ITEM_FILE_OPAQUE_THINGS`,
+    /// `ITEM_FILE_OPAQUE_CLOSES_ON`, `ITEM_FILE_OPAQUE_CLAIM`), `holder`
+    /// whole, `rank` not shown (`tools::ITEM_FILE_OMITTED`). Was 5568 (5553).
     pub const OVER_BUDGET: &[(&str, usize)] = &[
         // NI-W4 (2026-12-23, boat.dev): `secret_leases`, the approved Inbox
         // leases a job is given: one line and a bare list (134 B; each
         // lease's own fields are checked by the hub, not spelled out here).
         // It measured 4_094 B before, 2 B under its 4 KB.
         ("job_start", 4288), // 4228
-        // HM-3 (2026-12-10, Boat): `auto_dispatch`, the hub-direct
-        // dispatch opt-out on an item and a playbook step. Was 9920 (9861);
-        // playbook_create 2816 (2790); playbook_update 2368 (2365).
-        // Shown without `source` and with each wait in a line
-        // (`tools::ITEM_FILE_OMITTED`, `ITEM_FILE_OPAQUE_WAITS`), plus
-        // `lanes` and `touches` (Hive Check-In v2 Slice 3): was 10208 (10189).
-        // One-off role placement Slice 1 (#20765, 2026-12-18, boat.dev,
-        // itm_01MA5G4A26ZAWTZC7SZPQ47V0N): `target`, where the thread that
-        // takes it runs for this task alone, with `ExecTarget`'s words whole
-        // after the field's. Was 5376 (5344).
-        ("item_file", 5568), // ~5555
         // TP-3 (2026-12-17, boat.dev): tools now, measured as first
         // offered. `api_provider_add` carries a model's caps
         // (`ModelCapsPatch`) per model; the member's UI and notification
@@ -2365,7 +2374,8 @@ fn every_declared_core_tool_is_one_threads_are_offered() {
 const LAZY_BUDGET: usize = 16 * 1024;
 const LAZY_PER_TOOL_MAX: usize = 6 * 1024;
 
-/// The bytes of a tool's input schema as a lazy opening says it.
+/// The bytes of a tool's input schema as the tool server serves it to a
+/// lazy harness.
 fn lazy_input(tool: &ToolSpec) -> usize {
     if tool.input.is_object() { bytes(&tool.input) } else { bytes(&json!({ "type": "object" })) }
 }
@@ -2375,6 +2385,19 @@ fn lazy_input(tool: &ToolSpec) -> usize {
 /// this length takes the same room in what Pi registers.
 fn described(tool: &ToolSpec) -> usize {
     bytes(&tool.description) - 2
+}
+
+/// The bytes of a tool's input schema as a lazy opening of a thread of
+/// `tier` says it (`node::lazy_tools::said_schema`, said again here): a
+/// Hive's slim (`pill_proto::command::lazy_slim`) when over
+/// `LAZY_SLIM_OVER` and that is smaller; every other tier's, and any at
+/// `LAZY_SLIM_OVER` or less, as served.
+fn lazy_said(tool: &ToolSpec, tier: Core) -> usize {
+    let served = lazy_input(tool);
+    if tier != Core::Hive || served <= pill_proto::command::LAZY_SLIM_OVER {
+        return served;
+    }
+    served.min(bytes(&pill_proto::command::lazy_slim(&tool.input)))
 }
 
 /// How early `node::lazy_tools::rank` says a tool's schema to a thread of
@@ -2421,14 +2444,15 @@ fn lazy_tier(in_project: bool, list: &[ToolSpec]) -> Core {
 }
 
 /// What `node::lazy_tools::note` says of a list: each ranked schema under
-/// the per-tool cap, by rank, then size, then place in the list, each taken
-/// while it fits the budget and passed over when it does not (the next
-/// still tried). The names said, in that order, and the bytes they take.
+/// the per-tool cap as it is said ([`lazy_said`]: a Hive's large one slim), by
+/// rank, then size, then place in the list, each taken while it fits the
+/// budget and passed over when it does not (the next still tried). The
+/// names said, in that order, and the bytes they take.
 fn lazy_opening(list: &[ToolSpec], tier: Core) -> (Vec<String>, usize) {
     let mut ranked: Vec<((u8, usize), usize, usize, &str)> = Vec::new();
     for (at, tool) in list.iter().enumerate() {
         let Some(rank) = lazy_rank(&tool.name, tier) else { continue };
-        let size = lazy_input(tool);
+        let size = lazy_said(tool, tier);
         if size <= LAZY_PER_TOOL_MAX {
             ranked.push((rank, size, at, tool.name.as_str()));
         }
@@ -2445,8 +2469,10 @@ fn lazy_opening(list: &[ToolSpec], tier: Core) -> (Vec<String>, usize) {
     (said, used)
 }
 
-/// The Hive's first reached tools through `board_post`, in order: what a
-/// lazy opening tells it at least on the full surface.
+/// What a lazy opening tells a Hive at least on the full surface: golden
+/// (Hill-Climb 13A-1), every tool it said through `board_post` before
+/// `HIVE_FIRST_REACHED` put the board first. Edited only on purpose; never
+/// a tool taken out.
 const HIVE_FULL: &[&str] = &["thread_register", "thread_create", "thread_send", "consult_model", "threads_index", "record_rows", "wiki_read", "item_claim", "item_close", "wiki_index", "item_renew", "board_read", "board_post"];
 
 /// With the hub's own schemas, under the full surface and the tiered one
@@ -2463,10 +2489,24 @@ fn lazy_first_reached_fit_the_opening() {
     type Case = (&'static str, Core, AssistantCaller, ToolSurface, &'static [&'static str]);
     const HOME_FULL: &[&str] = &["thread_create", "thread_send", "consult_model", "threads_index", "thread_register", "record_rows", "recall_ask", "channel_send"];
     const HOME_TIERED: &[&str] = &["tool_find", "tool_run", "thread_create", "thread_send", "record_rows", "channel_send", "project_create", "discussion_create"];
-    // `item_file` (trimmed, 4.9 KB) is under the per-tool cap, but after
-    // the everyday board and item tools ranked before it, it does not fit
-    // the tiered Hive's budget: passed over, still found and read lazily.
-    const HIVE_TIERED: &[&str] = &["tool_find", "tool_run", "thread_create", "thread_send", "record_rows", "wiki_read", "item_claim", "item_close", "item_renew", "board_read", "board_post", "board_reply"];
+    // Golden (Hill-Climb 13A-1, measured on boat.dev 2026-12-25): every
+    // tool a tiered Hive's opening said before its reorder and slim large
+    // schemas, and `item_file`; `HIVE_FULL` is the full surface's. Edited
+    // only on purpose; never a tool taken out.
+    // Headroom (`LAZY-TRACE`, on main at `d23118681`): tiered, 21 tools in
+    // 15,510 B (874 B left), `item_file` (slim, 1,926 B) the last taken, so
+    // growth past 874 B evicts `item_file` and fails here at once; full, 20
+    // in 16,259 B (125 B left), every one said before among them, but the
+    // four after `wiki_index` are outside `HIVE_FULL`, so growth past 125 B
+    // evicts one of them unseen, and `HIVE_PREFIX_SPARE` is the first to
+    // fail (past 143 B). Either way re-weigh `HIVE_FIRST_REACHED` or trim on
+    // purpose, never bump a constant to pass.
+    const HIVE_TIERED: &[&str] = &[
+        "tool_find", "tool_run", "thread_create", "thread_send", "record_rows", "wiki_read", "item_claim", "item_close", "item_renew", "board_read", "board_post", "board_reply", "thread_ask_peer",
+        "thread_answer_peer", "item_stuck", "board_task_move", "channel_unsend", "channel_edit", "channel_react", "outcome_propose",
+        // Trimmed and said slim (1.9 KB), beside every one of them.
+        "item_file",
+    ];
     const WORKER_FULL: &[&str] = &["thread_register", "wiki_read", "record_rows", "recall_ask", "board_read", "item_claim", "item_close", "board_post", "board_reply"];
     // Listed its core alone: `thread_register` and `recall_ask` are run
     // through `tool_run`, so never said; `record_rows` (core, to read the
@@ -2496,10 +2536,12 @@ fn lazy_first_reached_fit_the_opening() {
             assert!(size <= LAZY_PER_TOOL_MAX, "{kind} {surface:?}: `{name}` is {size} B, over the {LAZY_PER_TOOL_MAX} B one schema may take");
         }
         for tool in list.iter().filter(|tool| lazy_rank(&tool.name, tier).is_some()) {
-            eprintln!("LAZY-SIZE {kind} {surface:?}: {} {} desc={}", tool.name, lazy_input(tool), described(tool));
+            eprintln!("LAZY-SIZE {kind} {surface:?}: {} {} said {} desc={}", tool.name, lazy_input(tool), lazy_said(tool, tier), described(tool));
         }
         let (said, used) = lazy_opening(&list, tier);
         eprintln!("LAZY {kind} {surface:?}: {used} B of {LAZY_BUDGET}: {}", said.join(", "));
+        let trace: Vec<String> = said.iter().map(|name| format!("{name} {}", lazy_said(list.iter().find(|tool| &tool.name == name).unwrap(), tier))).collect();
+        eprintln!("LAZY-TRACE {kind} {surface:?}: {} tools, {used} B: {}", said.len(), trace.join(", "));
         assert!(used <= LAZY_BUDGET, "{kind} {surface:?}: {used}");
         for name in wanted {
             assert!(said.iter().any(|said| said == name), "{kind} {surface:?}: `{name}` is not said in {used} B: {}", said.join(", "));
@@ -2518,17 +2560,17 @@ fn lazy_first_reached_fit_the_opening() {
 /// (`item_file`) and the owner's decisions it asks for (`ask_raise`).
 const HIVE_ALWAYS_FIRST_REACHED: &[&str] = &["board.post", "board.reply", "item.file", "ask.raise"];
 
-/// What the Hive's first reached tools through `board_post` leave of
-/// [`LAZY_BUDGET`] on the full surface, at least: without it, a few more
-/// words in any of them would drop `board_post` from the opening.
+/// What the Hive's first reached tools through the last of [`HIVE_FULL`]
+/// leave of [`LAZY_BUDGET`] on the full surface, at least: without it, a few
+/// more words in any of them would drop one of those from the opening.
 const HIVE_PREFIX_SPARE: usize = 1_024;
 
 /// A ratchet on the Hive's first reached tools: whatever else grows or is
 /// demoted, the tools it coordinates by stay in `HIVE_FIRST_REACHED`, each
 /// listed to the Hive under both surfaces and under the per-tool cap (so a
 /// lazy harness may be told it), and `board_post` is said in both of its
-/// openings, ranked ahead of the large `item_file` and `ask_raise`,
-/// with [`HIVE_PREFIX_SPARE`] left after it on the full one.
+/// openings, ranked ahead of the large `item_file` and `ask_raise`. On the
+/// full one, [`HIVE_PREFIX_SPARE`] is left after the last of [`HIVE_FULL`].
 #[test]
 fn a_hive_always_reaches_its_board_items_and_asks_first() {
     let first = pill_proto::command::first_reached(Core::Hive);
@@ -2550,21 +2592,22 @@ fn a_hive_always_reaches_its_board_items_and_asks_first() {
         }
         let (said, used) = lazy_opening(&list, Core::Hive);
         assert!(said.iter().any(|said| said == "board_post"), "{surface:?}: `board_post` is not said in {used} B: {}", said.join(", "));
-        // The full surface, where `board_post` is the last of thirteen: the
-        // schemas said up to it and with it leave room to grow.
+        // The full surface: the schemas said up to the last of `HIVE_FULL`
+        // and with it, as they are said, leave room to grow.
         if matches!(surface, ToolSurface::Full) {
-            let prefix: Vec<String> = first[..=at("board.post")].iter().map(|name| pill_hub::tools::tool_name(name)).collect();
-            assert_eq!(prefix, HIVE_FULL, "the tools measured are the thirteen, so one moved after `board_post` is no room gained");
+            let last = HIVE_FULL.iter().map(|name| first.iter().position(|declared| pill_hub::tools::tool_name(declared) == *name).unwrap_or_else(|| panic!("`{name}` is not first reached"))).max().unwrap();
+            let prefix: Vec<String> = first[..=last].iter().map(|name| pill_hub::tools::tool_name(name)).collect();
             let used: usize = prefix
                 .iter()
-                .map(|name| lazy_input(list.iter().find(|tool| tool.name == *name).unwrap_or_else(|| panic!("the Hive is not listed `{name}`"))))
+                .map(|name| lazy_said(list.iter().find(|tool| tool.name == *name).unwrap_or_else(|| panic!("the Hive is not listed `{name}`")), Core::Hive))
                 .sum();
             let spare = LAZY_BUDGET.saturating_sub(used);
-            eprintln!("LAZY hive Full prefix through board_post: {used} B of {LAZY_BUDGET} ({spare} B spare)");
+            eprintln!("LAZY hive Full prefix through {}: {used} B of {LAZY_BUDGET} ({spare} B spare)", prefix[last]);
             assert!(
                 spare >= HIVE_PREFIX_SPARE,
-                "the Hive's first {} tools, through `board_post`, take {used} B of {LAZY_BUDGET}: {spare} B spare, under {HIVE_PREFIX_SPARE} B. Shorten a field's words in one of them",
+                "the Hive's first {} tools, through `{}`, take {used} B of {LAZY_BUDGET}: {spare} B spare, under {HIVE_PREFIX_SPARE} B. Shorten a field's words in one of them",
                 prefix.len(),
+                prefix[last],
             );
         }
     }

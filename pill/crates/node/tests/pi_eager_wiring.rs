@@ -3,8 +3,10 @@
 //! tier the store says the thread is in:
 //!
 //! - **In a project** (its last turn named one, `drive::remember_project`)
-//!   with the Hive's marker in its list: the Hive's order, `thread_send`
-//!   and `record_rows` first, never the hub's meta-tools.
+//!   with the Hive's marker in its list: the Hive's order
+//!   (`first_reached(Core::Hive)`), its board first (`board_read`,
+//!   `board_post`, `board_reply`, then `thread_send` and `record_rows`),
+//!   never the hub's meta-tools.
 //! - **Outside every project** (its last turn named none): Home's order,
 //!   `thread_send`, `record_rows`, `channel_send`, and none of a project's
 //!   items, board or wiki.
@@ -22,7 +24,7 @@ use pill_node::engine::RunHook;
 use pill_node::lazy_tools::PI_DEFER_THRESHOLD;
 use pill_node::node::{Config, Shared};
 use pill_node::store::{Store, ThreadRow};
-use pill_proto::command::HIVE_TIER_MARKER;
+use pill_proto::command::{first_reached, Core, HIVE_TIER_MARKER};
 use pill_proto::wire::{AskBefore, Settings, ToolSpec};
 use pill_proto::{IdGen, ProjectId, ThreadId};
 use serde_json::json;
@@ -126,6 +128,17 @@ fn eager(shared: &Shared, chat: &str) -> Vec<String> {
     named.split(',').filter(|name| !name.is_empty()).map(str::to_owned).collect()
 }
 
+/// A Hive's names: led by its first-reached order (`HIVE_FIRST_REACHED`)
+/// as offered here, the ones over Pi's per-tool cap passed over, so its
+/// board first; never a list of names kept here alone.
+fn hive_first(names: &[String]) {
+    let offered: Vec<String> = first_reached(Core::Hive).iter().map(|name| name.replace('.', "_")).filter(|name| HIVE_TIERED.contains(&name.as_str()) && !OVERSIZED.contains(&name.as_str())).collect();
+    let lead = offered.len().min(names.len());
+    assert!(lead > 0, "{names:?}");
+    assert_eq!(&names[..lead], &offered[..lead], "{names:?}");
+    assert_eq!(&names[..5], ["board_read", "board_post", "board_reply", "thread_send", "record_rows"], "{names:?}");
+}
+
 fn no_meta(names: &[String]) {
     for meta in ["tool_find", "tool_run"] {
         assert!(!names.iter().any(|name| name == meta), "{meta}: {names:?}");
@@ -140,7 +153,7 @@ async fn a_pi_hive_in_its_project_is_given_the_hives_first_tools() {
     let project: ProjectId = ids.id(1);
     remember_project(&shared.store, &row.thread, Some(&project)).unwrap();
     let names = eager(&shared, &row.chat);
-    assert_eq!(&names[..2], ["thread_send", "record_rows"], "{names:?}");
+    hive_first(&names);
     no_meta(&names);
     // A project's board and wiki are named.
     assert!(names.iter().any(|name| name == "wiki_read") && names.iter().any(|name| name == "board_read"), "{names:?}");
@@ -173,7 +186,7 @@ async fn a_pi_helper_with_no_turn_of_its_own_is_in_its_parents_project() {
     let helper = pi_thread(&shared, &mut ids, "chat-pi-helper", &work, Some(parent.thread.clone()));
     assert!(pill_node::drive::project_of(&shared.store, &helper).is_some(), "the parent's project");
     let names = eager(&shared, &helper.chat);
-    assert_eq!(&names[..2], ["thread_send", "record_rows"], "{names:?}");
+    hive_first(&names);
     no_meta(&names);
     assert!(names.iter().any(|name| name == "wiki_read") && names.iter().any(|name| name == "board_read"), "the Hive's order, not Home's: {names:?}");
 }
