@@ -1751,6 +1751,240 @@ async fn a_harnesss_sessions_outlive_its_vm_and_stay_its_threads() {
     assert!(next.stop_for(other).await.unwrap() && !kept(other).exists());
 }
 
+/// OpenCode as far as its store goes: its sessions and its sign-in in one
+/// database, which it leaves with its log still beside it.
+const OPENCODE_STAND_IN: &str = r#"#!/usr/bin/env python3
+import os, sqlite3
+at = os.environ["HOME"] + "/.pill-harness/opencode/data/opencode"
+os.makedirs(at, exist_ok=True)
+db = sqlite3.connect(at + "/opencode.db", isolation_level=None)
+db.execute("pragma journal_mode = wal")
+db.execute("create table if not exists session (x)")
+db.execute("create table if not exists credential (x)")
+print("signed in", db.execute("select count(*) from credential").fetchone()[0])
+print("had", db.execute("select count(*) from session").fetchone()[0], flush=True)
+db.execute("insert into session values (1)")
+db.execute("insert into credential values ('a-sign-in')")
+os._exit(0)
+"#;
+
+/// The harnesses that keep their sessions on the VM's own disk go on with them in
+/// the thread's next VM, however the one before ended: stopped awake, stopped as
+/// it slept, or crashed. What they keep beside them, a sign-in among it, does not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_sessions_on_a_vms_own_disk_outlive_it_however_it_ends() {
+    use pill_node::vm::sessions;
+    let w = world(MockDriver::new(), true).await;
+    w.vm.run().unwrap();
+    let key = "thr_01JD000000000000000000003A";
+    let (upstream, _seen) = loopback_upstream();
+    let kinds = kinds(&w.scratch.0.join("home"), &upstream);
+    let bin = w.scratch.0.join("guest-bin");
+    // Each says what it has of the runs before, and adds its own.
+    let adds = |place: &str, beside: &str| format!("cd \"$HOME/.pill-harness\" || exit 3; mkdir -p \"$(dirname {place})\" \"$(dirname {beside})\"; echo a-sign-in > {beside}; echo \"had $(cat {place} 2>/dev/null | wc -l)\"; echo x >> {place}");
+    program(&bin.join("muse"), &adds("muse/data/muse/sessions/s/session.jsonl", "muse/data/muse/auth.json"));
+    program(&bin.join("antigravity"), &adds("antigravity/antigravity-cli/conversations/c.meta", "antigravity/antigravity-cli/acp_token.json"));
+    program(&bin.join("codex-security-codex"), &adds("codex-security/state/scans/r/s/report.md", "codex-security/state/codex-home/auth.json"));
+    write_executable(&bin.join("opencode"), OPENCODE_STAND_IN);
+    w.vm.keep_in(key).unwrap();
+    let run = |name: &str| {
+        let kind = kinds.iter().find(|kind| kind.name == name).unwrap();
+        let id = w.vm.assign(&isolation(key), &w.folder(key)).unwrap();
+        let at = bin.join(name).to_string_lossy().into_owned();
+        let argv: Vec<&str> = std::iter::once(at.as_str()).chain(kind.args.iter().map(String::as_str)).collect();
+        let mut cmd = harness_cmd(&w.vm, key, &id, &[], &argv);
+        cmd.envs(kind.env.iter().map(|(name, value)| (*name, value))).env("TMPDIR", &w.vm.env_for(key).unwrap()["TMPDIR"]).env("PILL_VM_HARNESS_PATH", &bin).current_dir(w.folder(key));
+        let said = cmd.output().unwrap();
+        let (out, err) = (String::from_utf8_lossy(&said.stdout).into_owned(), String::from_utf8_lossy(&said.stderr).into_owned());
+        assert!(said.status.success() && err.is_empty(), "{name}: {err}\n{out}");
+        let had = |of: &str| out.lines().find_map(|line| line.strip_prefix(of)).map(|n| n.trim().parse::<usize>().unwrap());
+        // OpenCode has no sign-in from the VM before, and none of its is lost in its own.
+        (id, had("had").unwrap_or_else(|| panic!("{name}: {out}")), had("signed in"))
+    };
+    let tmp = |id: &str| image::instances_dir(&w.scratch.0).join(id).join("tmp");
+    let store = w.scratch.0.join("vm").join("sessions").join(key);
+    let harnesses = ["opencode", "muse", "antigravity", "codex-security"];
+    let (muses, turns) = ("data/muse/sessions/s/session.jsonl", |at: PathBuf| std::fs::read_to_string(at).unwrap_or_default().lines().count());
+    // Muse Code's turns copied by the time each VM is to write its disks out.
+    let synced: Arc<std::sync::Mutex<Vec<usize>>> = Arc::default();
+    let sees = synced.clone();
+    *w.driver.at_sync.lock().unwrap() = Some(Box::new(move |dir| sees.lock().unwrap().push(turns(dir.join("tmp").join(sessions::MUSE.kept).join(muses)))));
+    let synced = || synced.lock().unwrap().drain(..).collect::<Vec<_>>();
+    // Written by what is no harness, at whose end nothing is copied: only as its VM
+    // sleeps or stops.
+    let adds_one = format!("echo x >> \"$HOME/.pill-harness/muse/{muses}\"");
+
+    // Stopped awake.
+    for name in harnesses {
+        let (_, had, signed_in) = run(name);
+        assert_eq!((had, signed_in), (0, (name == "opencode").then_some(0)), "{name}");
+    }
+    let (first, had, signed_in) = run("opencode");
+    assert_eq!((had, signed_in), (1, Some(1)), "its next run in the same VM has its own");
+    run_in(&w.vm, &first, &adds_one).await;
+    assert!(w.vm.stop(&first).await.unwrap());
+    assert_eq!(synced(), [2]);
+    let copied = |dir: &Path| {
+        let said = std::process::Command::new("grep").args(["-rl", "a-sign-in"]).arg(dir).output().unwrap();
+        assert!(said.stdout.is_empty(), "{}", String::from_utf8_lossy(&said.stdout));
+        std::fs::read_dir(dir).unwrap().flatten().map(|entry| entry.file_name().into_string().unwrap()).collect::<std::collections::BTreeSet<_>>()
+    };
+    let every: std::collections::BTreeSet<String> = sessions::ON_DISK.iter().map(|of| of.kept.to_owned()).collect();
+    assert_eq!(copied(&store), every);
+
+    // Stopped as it sleeps, with nothing to wake it.
+    for (name, before) in harnesses.iter().zip([2, 2, 1, 1]) {
+        let (id, had, signed_in) = run(name);
+        assert_ne!(id, first);
+        assert_eq!((had, signed_in), (before, (*name == "opencode").then_some(0)), "{name}");
+    }
+    let second = w.vm.id_for(key).unwrap();
+    run_in(&w.vm, &second, &adds_one).await;
+    w.clock.advance(6 * 60_000);
+    // (Not in the middle of the copy the last harness's end began: soon after.)
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while w.vm.report().active[0].state != VmState::Sleeping {
+        assert!(std::time::Instant::now() < until, "never put to sleep");
+        w.vm.tick().await;
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(synced(), [4]);
+    let boots = || w.driver.did().iter().filter(|did| matches!(did, Did::Boot { .. })).count();
+    let booted = boots();
+    assert!(w.vm.stop(&second).await.unwrap());
+    assert_eq!((boots(), copied(&store)), (booted, every.clone()), "it was not woken for them");
+
+    // Crashed, once a turn had ended: as that left them. (OpenCode does not run in
+    // this one, and has its own in the next all the same.)
+    let (third, had, _) = run("muse");
+    assert_eq!(had, 4);
+    let kept = tmp(&third).join(sessions::MUSE.kept).join(muses);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while turns(kept.clone()) != 5 {
+        assert!(std::time::Instant::now() < until, "not copied as its harness ended");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    w.driver.crash();
+    assert!(w.vm.stop(&third).await.unwrap());
+    assert!(synced().is_empty(), "nobody there to ask");
+    assert_eq!((run("muse").1, run("opencode").1), (5, 3));
+
+    // One that has no VM after this is asked for nothing, and nothing is kept.
+    assert!(w.vm.stop_for_good(key).await.unwrap());
+    assert!(synced().is_empty() && !store.exists());
+    // Nor of a thread that is on its machine again.
+    run("muse");
+    w.vm.let_out(key).unwrap();
+    let last = w.vm.id_for(key).unwrap();
+    std::fs::remove_dir_all(tmp(&last)).unwrap();
+    std::fs::create_dir(tmp(&last)).unwrap();
+    assert!(w.vm.stop(&last).await.unwrap());
+    assert_eq!(synced(), [0]);
+    assert!(!store.exists());
+}
+
+/// One copy of a VM's sessions at a time: a VM is not put to sleep for being idle
+/// in the middle of the one a harness's end began, and one that stops waits for
+/// that, then copies only what was written since.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_copy_under_way_is_waited_for_and_never_doubled() {
+    use pill_node::vm::sessions::MUSE;
+    let scratch = Scratch::new();
+    // The guest's Python says when it copies, and is held up while `hold` is there.
+    let (log, hold) = (scratch.0.join("log"), scratch.0.join("hold"));
+    let shim = format!("PATH=\"${{PATH#*:}}\"; export PATH\n[ \"$4\" = keep ] || exec python3 \"$@\"\necho start >> '{log}'; while [ -e '{hold}' ]; do sleep 0.02; done\npython3 \"$@\"; code=$?; echo end >> '{log}'; exit $code", log = log.display(), hold = hold.display());
+    program(&scratch.0.join("programs").join("python3"), &shim);
+    let w = world(MockDriver { programs: Some(scratch.0.join("programs")), ..MockDriver::new() }, true).await;
+    w.vm.run().unwrap();
+    let key = "thr_01JD000000000000000000003B";
+    let (upstream, _seen) = loopback_upstream();
+    let kinds = kinds(&w.scratch.0.join("home"), &upstream);
+    let kind = kinds.iter().find(|kind| kind.name == "muse").unwrap();
+    let bin = w.scratch.0.join("guest-bin");
+    let place = "data/muse/sessions/s/session.jsonl";
+    program(&bin.join("muse"), &format!("at=\"$HOME/.pill-harness/muse/{place}\"; mkdir -p \"$(dirname \"$at\")\"; echo x >> \"$at\""));
+    w.vm.keep_in(key).unwrap();
+    let id = w.vm.assign(&isolation(key), &w.folder(key)).unwrap();
+    let run = || {
+        let at = bin.join("muse").to_string_lossy().into_owned();
+        let argv: Vec<&str> = std::iter::once(at.as_str()).chain(kind.args.iter().map(String::as_str)).collect();
+        let mut cmd = harness_cmd(&w.vm, key, &id, &[], &argv);
+        cmd.envs(kind.env.iter().map(|(name, value)| (*name, value))).env("TMPDIR", &w.vm.env_for(key).unwrap()["TMPDIR"]).current_dir(w.folder(key));
+        let said = cmd.output().unwrap();
+        assert!(said.status.success(), "{}", String::from_utf8_lossy(&said.stderr));
+    };
+    let said = || std::fs::read_to_string(&log).unwrap_or_default().lines().map(str::to_owned).collect::<Vec<_>>();
+    let until = async |what: &str, holds: &dyn Fn() -> bool| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !holds() {
+            assert!(std::time::Instant::now() < end, "never {what}: {:?}", said());
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    std::fs::write(&hold, "").unwrap();
+    run();
+    until("copied as it ended", &|| said() == ["start"]).await;
+    // It is no command: its VM is idle, and yet not put to sleep.
+    w.clock.advance(6 * 60_000);
+    w.vm.tick().await;
+    assert_eq!((w.vm.report().active[0].state, said()), (VmState::Running, vec!["start".to_owned()]));
+    // The next command is not held up.
+    run_in(&w.vm, &id, &format!("echo x >> \"$HOME/.pill-harness/muse/{place}\"")).await;
+    // Its VM stops: that waits, and begins none beside it.
+    let (stopping, vm) = (id.clone(), w.vm.clone());
+    let stopped = tokio::spawn(async move { vm.stop(&stopping).await });
+    until("stopping", &|| w.vm.report().active.iter().any(|vm| vm.state == VmState::Stopping)).await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(!stopped.is_finished() && said() == ["start"], "{:?}", said());
+    std::fs::remove_file(&hold).unwrap();
+    assert!(stopped.await.unwrap().unwrap());
+    assert_eq!(said(), ["start", "end", "start", "end"]);
+    let store = w.scratch.0.join("vm").join("sessions").join(key).join(MUSE.kept).join(place);
+    assert_eq!(std::fs::read_to_string(store).unwrap().lines().count(), 2, "with what was written meanwhile");
+}
+
+/// As its node stops, a VM waits a moment for the copy under way and no longer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_that_stops_waits_a_moment_for_a_copy() {
+    let scratch = Scratch::new();
+    let log = scratch.0.join("log");
+    program(&scratch.0.join("programs").join("python3"), &format!("echo start >> '{}'; exec sleep 30", log.display()));
+    let w = world(MockDriver { programs: Some(scratch.0.join("programs")), ..MockDriver::new() }, true).await;
+    w.vm.run().unwrap();
+    let key = "thr_01JD000000000000000000003C";
+    w.vm.keep_in(key).unwrap();
+    let id = w.vm.assign(&isolation(key), &w.folder(key)).unwrap();
+    run_in(&w.vm, &id, "mkdir -p \"$HOME/.pill-harness/muse\"").await;
+    let started = std::time::Instant::now();
+    w.vm.sleep_all().await;
+    assert!(started.elapsed() < std::time::Duration::from_secs(4), "{:?}", started.elapsed());
+    assert_eq!((w.vm.report().active[0].state, std::fs::read_to_string(&log).unwrap().as_str()), (VmState::Sleeping, "start\n"));
+}
+
+/// A harness the guest has not is said to be missing, by the shell that would ready
+/// it, before it readies anything; and nothing says it ran in the VM.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_is_readied_for_a_harness_the_guest_has_not() {
+    let w = world(MockDriver::new(), true).await;
+    w.vm.run().unwrap();
+    let key = "thr_01JD000000000000000000003D";
+    let (upstream, _seen) = loopback_upstream();
+    let id = w.vm.assign(&isolation(key), &w.folder(key)).unwrap();
+    let env = w.vm.env_for(key).unwrap();
+    for kind in kinds(&w.scratch.0.join("home"), &upstream).iter().filter(|kind| ["opencode", "muse", "antigravity"].contains(&kind.name)) {
+        let at = w.scratch.0.join("no-such-folder").join(kind.name).to_string_lossy().into_owned();
+        let argv: Vec<&str> = std::iter::once(at.as_str()).chain(kind.args.iter().map(String::as_str)).collect();
+        let mut cmd = harness_cmd(&w.vm, key, &id, &["--mode-file", &env["PILL_VM_MODE_FILE"]], &argv);
+        cmd.envs(kind.env.iter().map(|(name, value)| (*name, value))).env("TMPDIR", &env["TMPDIR"]).current_dir(w.folder(key));
+        let said = cmd.stdin(std::process::Stdio::null()).output().unwrap();
+        let why = String::from_utf8_lossy(&said.stderr);
+        assert!(said.status.code() == Some(127) && why.contains("is not installed in the thread's Isolated VM"), "{}: {why}", kind.name);
+        assert!(!Path::new(&env["PILL_VM_MODE_FILE"]).exists(), "{}", kind.name);
+    }
+    let disk = image::instances_dir(&w.scratch.0).join(&id).join(pill_node::vm::mock::DISK);
+    assert!(disk.is_dir() && !disk.join(".pill-harness").exists());
+}
+
 /// A token whose claims say it lapses at `exp` (seconds), of account `acct-1`.
 fn chatgpt_token(exp: i64) -> String {
     use base64::Engine;

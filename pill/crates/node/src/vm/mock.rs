@@ -53,10 +53,21 @@ pub struct MockDriver {
     /// it saves together passes only once every one of their saves has
     /// begun (saves one after another wait on it for ever).
     pub save_gate: Option<Arc<tokio::sync::Barrier>>,
+    /// Asked as each VM is to write its disks out, with its folder: what is there
+    /// by then.
+    pub at_sync: Arc<Mutex<Option<AtSync>>>,
+    /// Where the guest looks for a program before this machine's own places.
+    pub programs: Option<std::path::PathBuf>,
     /// While set, a connection the node ends first is never seen to end on
     /// the guest's side, as a VMM that does not pass that end on has it.
     pub keeps_ended: Arc<std::sync::atomic::AtomicBool>,
 }
+
+pub type AtSync = Box<dyn FnMut(&std::path::Path) + Send>;
+
+/// Where a mock VM's own disk is, in its folder: its guest's home. It goes with
+/// the VM's folder, as its disk does.
+pub const DISK: &str = "mock-disk";
 
 /// A mock VM's guest, which [`MockDriver::crash`] ends.
 #[derive(Default)]
@@ -101,6 +112,9 @@ impl MockDriver {
 struct MockVm {
     crash: Arc<Crash>,
     id: String,
+    instance: std::path::PathBuf,
+    at_sync: Arc<Mutex<Option<AtSync>>>,
+    programs: Option<std::path::PathBuf>,
     state: std::path::PathBuf,
     restored: bool,
     can_save: bool,
@@ -145,7 +159,8 @@ impl MicroVmDriver for MockDriver {
         self.log.lock().unwrap().push(Did::Boot { id: spec.id.clone(), memory_mb: spec.memory_mb, cpus: spec.cpus, restored, shares: spec.shares.len() });
         let crash = Arc::new(Crash::default());
         self.up.lock().unwrap().push(crash.clone());
-        Ok(Box::new(MockVm { crash, id: spec.id.clone(), state: spec.state.clone(), restored, can_save: self.can_save, log: self.log.clone(), fail_save: self.fail_save.clone(), save_ms: self.save_ms.clone(), save_gate: self.save_gate.clone(), keeps_ended: self.keeps_ended.clone() }))
+        std::fs::create_dir_all(spec.instance.join(DISK))?;
+        Ok(Box::new(MockVm { crash, id: spec.id.clone(), instance: spec.instance.clone(), at_sync: self.at_sync.clone(), programs: self.programs.clone(), state: spec.state.clone(), restored, can_save: self.can_save, log: self.log.clone(), fail_save: self.fail_save.clone(), save_ms: self.save_ms.clone(), save_gate: self.save_gate.clone(), keeps_ended: self.keeps_ended.clone() }))
     }
 }
 
@@ -161,6 +176,9 @@ impl Running for MockVm {
 
     async fn sync(&self) {
         self.log.lock().unwrap().push(Did::Sync { id: self.id.clone() });
+        if let Some(asked) = self.at_sync.lock().unwrap().as_mut() {
+            asked(&self.instance);
+        }
     }
 
     async fn connect(&self) -> anyhow::Result<Box<dyn GuestStream>> {
@@ -172,7 +190,12 @@ impl Running for MockVm {
         // whatever the guest agent's own tasks still hold.
         let (ours, near) = tokio::io::duplex(1 << 16);
         let (far, theirs) = tokio::io::duplex(1 << 16);
-        let guest = tokio::spawn(pill_vm_guest::serve(theirs, pill_vm_guest::Runner::default()));
+        let mut base_env = vec![("HOME".to_owned(), self.instance.join(DISK).to_string_lossy().into_owned())];
+        if let Some(programs) = &self.programs {
+            base_env.push(("PATH".to_owned(), format!("{}:{}", programs.display(), std::env::var("PATH").unwrap_or_default())));
+        }
+        let runner = pill_vm_guest::Runner { base_env, ..pill_vm_guest::Runner::default() };
+        let guest = tokio::spawn(pill_vm_guest::serve(theirs, runner));
         // Each way on its own: a write toward a guest that has already
         // ended (the caller's end of input coming after its exit) fails,
         // and must not take with it what the guest said back that is not

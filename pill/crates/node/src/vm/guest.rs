@@ -9,8 +9,8 @@
 //! tool servers those the turn was given, through the proxy. Nothing else of the
 //! home is copied: what this module does not name does not go in. What the
 //! harness itself keeps (its sessions, its databases) is on the VM's own disk,
-//! there as long as the VM is; Pi's sessions are in the scratch folder, and outlive
-//! it (`super::sessions`).
+//! there as long as the VM is; its sessions outlive it (`super::sessions`): Pi's
+//! are in the scratch folder, the others' are copied there and back.
 //!
 //! A credential this module knows no way to keep on the machine is refused
 //! (`Plan::refused`, `Plan::without`), and the run with it.
@@ -21,6 +21,7 @@ use std::path::Path;
 use serde_json::{Map, Value, json};
 
 use super::egress::{self, Plan};
+use super::sessions::{self, quoted};
 use pill_vm_wire as wire;
 
 /// Where these harnesses keep what is theirs on the VM's own disk.
@@ -325,6 +326,7 @@ impl Run<'_> {
         self.give("OPENCODE_CONFIG", at);
         self.give("OPENCODE_CONFIG_CONTENT", Value::Object(inline).to_string());
         self.keeps_xdg("opencode", &["CONFIG", "DATA", "STATE", "CACHE"]);
+        self.guest.prepare = sessions::restore(&sessions::OPENCODE, self.tmp);
         // What its driver made up for this run, to be let in by its server.
         self.give_as_is(&["OPENCODE_PASSWORD", "OPENCODE_SERVER_PASSWORD", "OPENCODE_SERVER_USERNAME"]);
         let password = self.var("OPENCODE_PASSWORD").ok_or("OpenCode was started with no password for its server")?.to_owned();
@@ -366,7 +368,7 @@ impl Run<'_> {
         // Pill's own tools are the tool server's here, never the extension's,
         // which would need the thread's key.
         self.guest.without.extend(["PILL_TOOLS_AT"]);
-        let sessions = super::paths::below_in_guest(Path::new(self.tmp), &[super::sessions::PI]);
+        let sessions = super::paths::below_in_guest(Path::new(self.tmp), &[sessions::PI]);
         self.guest.prepare = format!("mkdir -p {}\n", quoted(&sessions));
         let mut argv = Vec::with_capacity(self.guest.argv.len() + 2);
         let mut keeps_none = false;
@@ -443,6 +445,7 @@ impl Run<'_> {
         self.give(zeron_harness::muse::SESSION_MCP_ADMISSION_ENV, "1");
         self.file("config/muse/settings.json", settings.to_string());
         self.keeps_xdg("muse", &["DATA", "STATE", "CACHE"]);
+        self.guest.prepare = sessions::restore(&sessions::MUSE, self.tmp);
         let config = self.home("config");
         self.give("XDG_CONFIG_HOME", config);
         // (Of Pill's own words, though one reads as a credential.)
@@ -513,11 +516,14 @@ impl Run<'_> {
         self.file(".gemini/antigravity-acp/settings.json", json!({ "auth": { "type": auth }, "artifactReviewPolicy": "always-proceed" }).to_string());
         let home = self.home(".gemini");
         self.give("GEMINI_HOME", home);
-        // What it keeps from one run to the next is on the VM's disk.
-        self.guest.prepare = format!(
+        // What it keeps from one run to the next is on the VM's disk. (The CLI
+        // alone notes a conversation's title, in `annotations`.)
+        let folders = if program == "antigravity-cli" { "conversations brain annotations" } else { "conversations brain" };
+        self.guest.prepare = sessions::restore(&sessions::ANTIGRAVITY, self.tmp);
+        self.guest.prepare += &format!(
             "kept=\"${{HOME:-/home/pill}}/.pill-harness/antigravity\"\n\
              mkdir -p \"$1/.gemini/{program}\" || exit 126\n\
-             for one in conversations brain; do\n\
+             for one in {folders}; do\n\
              \x20 mkdir -p \"$kept/{program}/$one\" && ln -s \"$kept/{program}/$one\" \"$1/.gemini/{program}/$one\" || exit 126\n\
              done\n"
         );
@@ -554,10 +560,6 @@ fn opencode_gateway(providers: Option<Value>, at: &str) -> Result<(String, Map<S
     Ok((base.ok_or("its settings name no provider that reads the run's key")?, kept))
 }
 
-fn quoted(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "'\\''"))
-}
-
 fn base64(bytes: &[u8]) -> String {
     use ::base64::Engine;
     ::base64::engine::general_purpose::STANDARD.encode(bytes)
@@ -565,12 +567,14 @@ fn base64(bytes: &[u8]) -> String {
 
 impl Guest {
     /// What the guest agent is asked to start: the harness, or a shell that
-    /// readies the run's home and becomes it.
+    /// readies the run's home and becomes it (and says so where there is none, as
+    /// the agent does of a harness it starts itself).
     pub fn launch(&self, tmp: &str) -> Vec<String> {
         if self.prepare.is_empty() {
             return self.argv.clone();
         }
-        let script = format!("{}shift\nexec \"$@\"\n", self.prepare);
+        // (Looked for first: nothing is readied for one that is not there.)
+        let script = format!("command -v \"$2\" >/dev/null 2>&1 || {{ echo \"pill: $2 is not installed in the thread's Isolated VM\" >&2; exit 127; }}\n{}shift\nexec \"$@\"\n", self.prepare);
         let home = super::paths::below_in_guest(Path::new(tmp), &[&self.dir]);
         ["/bin/sh".to_owned(), "-c".to_owned(), script, "pill".to_owned(), home].into_iter().chain(self.argv.iter().cloned()).collect()
     }

@@ -19,6 +19,14 @@
 //!
 //! They go with the thread, or as it runs on its machine again
 //! (`VmManager::let_out`), and by age as any session does (`crate::retention`).
+//!
+//! The other harnesses keep theirs in databases, or among what is no session
+//! ([`ON_DISK`]): those stay on the VM's own disk, where a database's locks and
+//! shared memory work, and are copied to the scratch folder and back by a program
+//! run in the guest (`disk_sessions.py`). To it ([`keep_argv`]) as a harness ends,
+//! before the VM sleeps and before it stops; from it ([`restore`]) before the
+//! harness first starts in a new VM. The copy stays there meanwhile: a thread
+//! that goes from one harness to another and back finds both.
 
 use std::io;
 use std::path::Path;
@@ -35,8 +43,114 @@ pub const CODEX: &str = "pill-codex-sessions";
 /// again, so it is one on both sides (as long as the VM is the same).
 pub const PI: &str = "pill-pi-sessions";
 
+/// A harness whose sessions are on the VM's own disk.
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+pub struct OnDisk {
+    /// Its folder there, in `~/.pill-harness`.
+    pub harness: &'static str,
+    /// The folder of the scratch folder its sessions are copied to.
+    pub kept: &'static str,
+    /// What of its own folder is copied, files or whole folders, and nothing
+    /// else: its sign-in, settings, caches and logs are beside them.
+    pub paths: &'static [&'static str],
+    /// The tables of its databases that hold a sign-in, by a word of their
+    /// names: copied with no row, and a file of `paths` named outright then as a
+    /// database or not at all. (They hold the run's stand-in alone, which is
+    /// no more kept than a credential.)
+    pub emptied: &'static [&'static str],
+}
+
+pub const OPENCODE: OnDisk = OnDisk {
+    harness: "opencode",
+    kept: "pill-opencode-sessions",
+    // (What a tool said that was too long for its session is in `tool-output`.)
+    paths: &["data/opencode/opencode.db", "data/opencode/tool-output"],
+    // `credential` (the sign-in `guest::Serves` hands it), `env_secret`, and
+    // `account`, `account_state` and `control_account` of versions before.
+    emptied: &["credential", "secret", "account"],
+};
+/// Its index of them (`session-index.db`) it makes again.
+pub const MUSE: OnDisk = OnDisk { harness: "muse", kept: "pill-muse-sessions", paths: &["data/muse/sessions"], emptied: &[] };
+/// Of both its programs.
+pub const ANTIGRAVITY: OnDisk = OnDisk {
+    harness: "antigravity",
+    kept: "pill-antigravity-sessions",
+    paths: &["antigravity-cli/conversations", "antigravity-cli/brain", "antigravity-cli/annotations", "antigravity-acp/conversations", "antigravity-acp/brain"],
+    emptied: &[],
+};
+/// Its scans and their history. (Its threads are Codex's, in [`CODEX`]; its
+/// sign-in is in `state/codex-home`.)
+pub const CODEX_SECURITY: OnDisk = OnDisk {
+    harness: "codex-security",
+    kept: "pill-codex-security-state",
+    paths: &["state/workbench.sqlite3", "state/scans", "state/validations", "state/policies", "state/imports"],
+    emptied: &[],
+};
+
+/// Every one there is.
+pub const ON_DISK: [OnDisk; 4] = [OPENCODE, MUSE, ANTIGRAVITY, CODEX_SECURITY];
+
 /// The folders of a VM's scratch folder that are kept.
-pub const KEPT: [&str; 3] = [CLAUDE, CODEX, PI];
+pub const KEPT: [&str; 3 + ON_DISK.len()] = {
+    let mut kept = [""; 3 + ON_DISK.len()];
+    (kept[0], kept[1], kept[2]) = (CLAUDE, CODEX, PI);
+    let mut at = 0;
+    while at < ON_DISK.len() {
+        kept[3 + at] = ON_DISK[at].kept;
+        at += 1;
+    }
+    kept
+};
+
+/// What copies them in the guest. (Python is in every image: the guest has no
+/// other program that copies a database in use.)
+const PROGRAM: &str = include_str!("disk_sessions.py");
+/// What it names a copy it set aside while the next takes its place.
+const ASIDE: &str = ".pill-before-";
+
+/// What the guest runs to copy the sessions on its disk to its scratch folder,
+/// `tmp` as it sees it: those of every harness that wrote any since the last time,
+/// `first`'s before the others', then the smallest. At most 1 GiB or 100,000 files
+/// of each are, in at most 60 seconds: what is over is as it was kept before, and
+/// the node says so. Where none of them ever ran it is a shell that looks, and no
+/// more.
+pub fn keep_argv(tmp: &str, first: Option<&OnDisk>) -> Vec<String> {
+    let script = "[ -d \"${HOME:-/home/pill}/.pill-harness\" ] || exit 0\nexec python3 -I -c \"$@\"\n";
+    let harnesses = serde_json::to_string(&ON_DISK).expect("plain data");
+    ["/bin/sh", "-c", script, "pill", PROGRAM, "keep", &harnesses, tmp].into_iter().chain(first.map(|of| of.harness)).map(str::to_owned).collect()
+}
+
+/// The mark of a VM's disk that has all that was kept of `of`.
+fn restored(of: &OnDisk) -> String {
+    format!(".pill-harness/{}/.pill-restored", of.harness)
+}
+
+/// Whose sessions the shell `argv` copies back before it starts its harness
+/// ([`restore`]): the harness that runs, where it keeps them on the VM's disk.
+pub fn started_by(argv: &[String]) -> Option<&'static OnDisk> {
+    ON_DISK.iter().find(|of| argv.iter().any(|arg| arg.contains(&restored(of))))
+}
+
+/// The lines of a shell that copy what is kept of `of` in the scratch folder `tmp`
+/// (as the guest sees it) to the VM's disk, before the harness starts: once for
+/// each VM. The harness starts whatever comes of it, afresh at worst: what was kept
+/// then stays as it is, and is asked for again as the harness next starts.
+pub fn restore(of: &OnDisk, tmp: &str) -> String {
+    let harnesses = serde_json::to_string(&[of]).expect("plain data");
+    format!(
+        "[ -e \"${{HOME:-/home/pill}}/{restored}\" ] || python3 -I -c {program} restore {harnesses} {tmp} </dev/null >&2 || echo \"pill: not every session of {harness} in the Isolated VM before this one could be taken along\" >&2\n",
+        harness = of.harness,
+        restored = restored(of),
+        program = quoted(PROGRAM),
+        harnesses = quoted(&harnesses),
+        tmp = quoted(tmp),
+    )
+}
+
+/// `text` as one word of a shell's.
+pub fn quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
 
 /// What a kept folder is called while a later VM's takes its place.
 const BEFORE: &str = ".before-";
@@ -50,7 +164,7 @@ pub fn take(tmp: &Path, store: &Path) -> io::Result<usize> {
     let Some(from) = open(tmp)? else { return Ok(0) };
     let (mut moved, mut failed) = (0, None);
     for name in KEPT {
-        match holds_any(&from, name.as_ref()).and_then(|any| if any { take_one(&from, store, name) } else { Ok(false) }) {
+        match mend(&from, name).and_then(|()| holds_any(&from, name.as_ref())).and_then(|any| if any { take_one(&from, store, name) } else { Ok(false) }) {
             Ok(taken) => moved += usize::from(taken),
             Err(err) => failed = failed.or(Some(err)),
         }
@@ -87,6 +201,13 @@ fn take_one(from: &at::Dir, store: &Path, name: &str) -> io::Result<bool> {
         tracing::info!(folder = %store.display(), error = %err, "the harness sessions a later VM's replaced could not be removed yet");
     }
     Ok(true)
+}
+
+/// Puts right what a copy in the guest that was cut short left (`disk_sessions.py`):
+/// where the later one had yet to come, the one it set aside is `name` again.
+fn mend(from: &at::Dir, name: &str) -> io::Result<()> {
+    let aside = format!("{ASIDE}{name}");
+    if !there(from, name)? && holds_any(from, aside.as_ref())? { rename(from, &aside, from, name) } else { Ok(()) }
 }
 
 /// Puts right what a [`take`] cut short left: what it had set aside is `name`
@@ -378,5 +499,752 @@ mod tests {
         write(tmp.join(CLAUDE).join("s.jsonl"), "x");
         assert!(take(&tmp, &store).is_err() && give(&store, &tmp).is_err());
         assert_eq!(names(&host), ["secret.jsonl"]);
+    }
+}
+
+/// What the guest runs, run here by the same shell: a VM's own disk is a folder,
+/// and so is the scratch folder it shares.
+#[cfg(all(test, unix))]
+mod disk_tests {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    use super::*;
+
+    const SECRET: &str = "stand-in-0f6e1c3a-for-a-credential";
+
+    struct Vm {
+        at: PathBuf,
+    }
+
+    impl Drop for Vm {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.at);
+        }
+    }
+
+    impl Vm {
+        fn new() -> Self {
+            // Its scratch folder's name is as odd as one may be.
+            let at = std::env::temp_dir().join(format!("pill-vm-disk-{}", uuid::Uuid::new_v4().simple()));
+            std::fs::create_dir_all(at.join("home")).unwrap();
+            std::fs::create_dir_all(at.join("it's shared")).unwrap();
+            Self { at }
+        }
+
+        /// The thread's next VM: its disk is blank, and it is given what was kept.
+        fn next(&self) -> Self {
+            let next = Self::new();
+            let store = next.at.join("store");
+            take(&self.shared(), &store).unwrap();
+            give(&store, &next.shared()).unwrap();
+            next
+        }
+
+        fn shared(&self) -> PathBuf {
+            self.at.join("it's shared")
+        }
+
+        fn disk(&self, of: &OnDisk) -> PathBuf {
+            self.at.join("home/.pill-harness").join(of.harness)
+        }
+
+        fn kept(&self, of: &OnDisk) -> PathBuf {
+            self.shared().join(of.kept)
+        }
+
+        fn run(&self, argv: &[String]) -> (bool, String) {
+            // Nothing of the folder it starts in is taken for its own.
+            std::fs::write(self.at.join("json.py"), "raise SystemExit('planted')").unwrap();
+            let out = Command::new(&argv[0]).args(&argv[1..]).current_dir(&self.at).env("HOME", self.at.join("home")).output().unwrap();
+            assert!(out.stdout.is_empty(), "its harness's own output: {}", String::from_utf8_lossy(&out.stdout));
+            (out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned())
+        }
+
+        fn keep(&self) -> (bool, String) {
+            self.run(&keep_argv(self.shared().to_str().unwrap(), None))
+        }
+
+        /// With no file of more than a few KiB written: a disk that is full, for
+        /// the large ones.
+        fn small_files_alone(argv: Vec<String>) -> Vec<String> {
+            ["/bin/sh", "-c", "ulimit -f 8; exec \"$@\"", "pill"].into_iter().map(str::to_owned).chain(argv).collect()
+        }
+
+        fn restore_small_files_alone(&self, of: &OnDisk) -> String {
+            let argv = ["/bin/sh", "-c", &restore(of, self.shared().to_str().unwrap())].map(str::to_owned).into();
+            let (ran, said) = self.run(&Self::small_files_alone(argv));
+            assert!(ran, "a harness starts whatever comes of it: {said}");
+            said
+        }
+
+        fn restore(&self, of: &OnDisk) -> String {
+            let (ran, said) = self.run(&["/bin/sh", "-c", &restore(of, self.shared().to_str().unwrap())].map(str::to_owned));
+            assert!(ran, "a harness starts whatever comes of it: {said}");
+            said
+        }
+    }
+
+    fn write(at: PathBuf, text: &str) {
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+
+    fn read(at: PathBuf) -> String {
+        std::fs::read_to_string(&at).unwrap_or_else(|err| panic!("{}: {err}", at.display()))
+    }
+
+    /// Every file and link below `dir`, by its place.
+    fn all(dir: &Path) -> Vec<String> {
+        fn into(dir: &Path, root: &Path, found: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).into_iter().flatten() {
+                let at = entry.unwrap().path();
+                if at.symlink_metadata().unwrap().is_dir() {
+                    into(&at, root, found);
+                } else {
+                    found.push(at.strip_prefix(root).unwrap().to_str().unwrap().to_owned());
+                }
+            }
+        }
+        let mut found = Vec::new();
+        into(dir, dir, &mut found);
+        found.sort();
+        found
+    }
+
+    fn holds(dir: &Path, text: &str) -> bool {
+        all(dir).iter().any(|place| std::fs::read(dir.join(place)).is_ok_and(|bytes| bytes.windows(text.len()).any(|at| at == text.as_bytes())))
+    }
+
+    fn database(at: &Path) -> rusqlite::Connection {
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        let db = rusqlite::Connection::open(at).unwrap();
+        db.pragma_update(None, "journal_mode", "wal").unwrap();
+        db
+    }
+
+    fn count(db: &rusqlite::Connection, table: &str) -> i64 {
+        db.query_row(&format!("select count(*) from {table}"), [], |row| row.get(0)).unwrap()
+    }
+
+    /// OpenCode's store as 2.6.7 makes it, as far as this goes: its sign-in is in
+    /// the one database its sessions are in.
+    fn opencode(vm: &Vm) -> rusqlite::Connection {
+        let db = database(&vm.disk(&OPENCODE).join("data/opencode/opencode.db"));
+        db.execute_batch(
+            "create table credential (id text primary key, value text not null);
+             create table env_secret (id text primary key, value text not null);
+             create table account (id text primary key, access_token text not null);
+             create table account_state (id integer primary key, active_account_id text references account(id));
+             create table control_account (email text, access_token text not null);
+             create table session_v2 (id text primary key, title text);",
+        )
+        .unwrap();
+        db
+    }
+
+    #[test]
+    fn each_harnesss_sessions_go_to_the_next_vm_and_nothing_beside_them_does() {
+        let vm = Vm::new();
+        let sessions = [
+            (&OPENCODE, "data/opencode/tool-output/tool_1"),
+            (&MUSE, "data/muse/sessions/2026/12/25/s/session.jsonl"),
+            (&ANTIGRAVITY, "antigravity-cli/conversations/c.meta"),
+            (&ANTIGRAVITY, "antigravity-cli/brain/c/.system_generated/logs/transcript.jsonl"),
+            (&ANTIGRAVITY, "antigravity-cli/annotations/c.pbtxt"),
+            (&ANTIGRAVITY, "antigravity-acp/conversations/d.meta"),
+            (&ANTIGRAVITY, "antigravity-acp/brain/d/plan.md"),
+            (&CODEX_SECURITY, "state/scans/app/scan-1/report.md"),
+            (&CODEX_SECURITY, "state/validations/app/v/result.json"),
+        ];
+        let beside = [
+            (&OPENCODE, "data/opencode/auth.json"),
+            (&OPENCODE, "data/opencode/mcp-auth.json"),
+            (&OPENCODE, "data/opencode/log/opencode.log"),
+            (&OPENCODE, "config/opencode/opencode.json"),
+            (&OPENCODE, "cache/opencode/models.json"),
+            (&OPENCODE, "state/opencode/kv.json"),
+            (&MUSE, "data/muse/auth.json"),
+            (&MUSE, "data/muse/settings.json"),
+            (&MUSE, "data/muse/local-tracing/bootstrap/cli.log"),
+            (&MUSE, "data/muse/plugins/cache/x/SKILL.md"),
+            (&MUSE, "data/muse/sessions/.msp-maintenance-owner.lock"),
+            (&MUSE, "state/muse/x"),
+            (&MUSE, "cache/muse/x"),
+            (&ANTIGRAVITY, "antigravity-acp/acp_token.json"),
+            (&ANTIGRAVITY, "antigravity-acp/google_accounts.json"),
+            (&ANTIGRAVITY, "antigravity-acp/settings.json"),
+            (&ANTIGRAVITY, "antigravity-cli/log/acp-server.log"),
+            // One that found its way in among them, too.
+            (&ANTIGRAVITY, "antigravity-acp/brain/d/acp_token.json"),
+            (&CODEX_SECURITY, "state/codex-home/auth.json"),
+            (&CODEX_SECURITY, "state/codex-home/config.toml"),
+            (&CODEX_SECURITY, "state/scan-locks/1.sqlite3"),
+            (&CODEX_SECURITY, "state/completion-locks/1.lock"),
+        ];
+        for (of, place) in sessions {
+            write(vm.disk(of).join(place), place);
+        }
+        for (of, place) in beside {
+            write(vm.disk(of).join(place), SECRET);
+        }
+        let db = opencode(&vm);
+        db.execute("insert into session_v2 values ('ses_1', 'kept')", []).unwrap();
+        database(&vm.disk(&ANTIGRAVITY).join("antigravity-acp/conversations/d.db")).execute_batch("create table steps (x); insert into steps values (1), (2)").unwrap();
+        database(&vm.disk(&CODEX_SECURITY).join("state/workbench.sqlite3")).execute_batch("create table scans (handoff_claim_token text); insert into scans values ('of no sign-in')").unwrap();
+        assert_eq!(vm.keep(), (true, String::new()));
+        assert!(!holds(&vm.shared(), SECRET));
+
+        let next = vm.next();
+        for of in &ON_DISK {
+            assert_eq!(next.restore(of), "");
+        }
+        assert!(!holds(&next.at, SECRET));
+        for (of, place) in sessions {
+            let at = next.disk(of).join(place);
+            assert_eq!(read(at.clone()), place);
+            assert_eq!(at.metadata().unwrap().permissions().mode() & 0o777, 0o600, "{place}");
+            assert_eq!(at.metadata().unwrap().modified().unwrap(), vm.disk(of).join(place).metadata().unwrap().modified().unwrap(), "{place}");
+        }
+        for (of, place) in beside {
+            assert!(!next.disk(of).join(place).exists(), "{place}");
+        }
+        let open = |of: &OnDisk, place: &str| rusqlite::Connection::open(next.disk(of).join(place)).unwrap();
+        assert_eq!(count(&open(&OPENCODE, "data/opencode/opencode.db"), "session_v2"), 1);
+        assert_eq!(count(&open(&ANTIGRAVITY, "antigravity-acp/conversations/d.db"), "steps"), 2);
+        assert_eq!(count(&open(&CODEX_SECURITY, "state/workbench.sqlite3"), "scans"), 1);
+        // Every one the table names has its folder among those the machine moves.
+        assert!(ON_DISK.iter().all(|of| KEPT.contains(&of.kept)) && KEPT.iter().all(|name| !name.is_empty()));
+    }
+
+    /// OpenCode's database, copied as OpenCode has it open and writes to it: with
+    /// what is only in its log yet, in one file, and with no sign-in, not even one
+    /// that was deleted from it and is in its unused pages still.
+    #[test]
+    fn a_database_in_use_is_copied_whole_and_without_its_sign_in() {
+        let vm = Vm::new();
+        let db = opencode(&vm);
+        db.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+        let old = format!("deleted-{SECRET}");
+        for (table, value) in [("credential", SECRET), ("env_secret", SECRET), ("account", SECRET), ("control_account", SECRET), ("credential", &old)] {
+            db.execute(&format!("insert into {table} values (?1, ?2)"), [value, &format!(r#"{{"type":"oauth","access":"{value}"}}"#)]).unwrap();
+        }
+        db.execute("insert into account_state values (1, ?1)", [SECRET]).unwrap();
+        db.execute("delete from credential where id = ?1", [&old]).unwrap();
+        for n in 0..500 {
+            db.execute("insert into session_v2 values (?1, 'said')", [format!("ses_{n}")]).unwrap();
+        }
+        assert!(holds(&vm.disk(&OPENCODE), SECRET) && holds(&vm.disk(&OPENCODE), &old));
+        assert_eq!(vm.keep(), (true, String::new()));
+        assert_eq!(all(&vm.shared()), [format!("{}/data/opencode/opencode.db", OPENCODE.kept)], "no log beside it, nor anything half made");
+        assert!(!holds(&vm.shared(), SECRET));
+        assert!(!all(&vm.disk(&OPENCODE)).iter().any(|place| place.starts_with(".pill-kept.db")));
+        // The run's own goes on with its sign-in.
+        assert_eq!((count(&db, "credential"), count(&db, "session_v2")), (1, 500));
+
+        let next = vm.next();
+        next.restore(&OPENCODE);
+        let copy = rusqlite::Connection::open(next.disk(&OPENCODE).join("data/opencode/opencode.db")).unwrap();
+        for table in ["credential", "env_secret", "account", "account_state", "control_account"] {
+            assert_eq!(count(&copy, table), 0, "{table}");
+        }
+        assert_eq!(count(&copy, "session_v2"), 500);
+        let said = |pragma: &str| copy.query_row(&format!("pragma {pragma}"), [], |row| row.get::<_, String>(0)).unwrap();
+        assert_eq!((said("integrity_check").as_str(), said("journal_mode").as_str()), ("ok", "wal"));
+    }
+
+    /// One that cannot be read as a database cannot be rid of its sign-in.
+    #[test]
+    fn what_may_hold_a_sign_in_is_copied_as_a_database_or_not_at_all() {
+        let vm = Vm::new();
+        write(vm.disk(&OPENCODE).join("data/opencode/opencode.db"), &format!("no database: {SECRET}"));
+        let (whole, said) = vm.keep();
+        assert!(!whole && said.contains("opencode.db"), "{said}");
+        assert_eq!(all(&vm.shared()), [""; 0]);
+    }
+
+    /// Once for each VM: what a VM's own disk has is newer than what it was given.
+    #[test]
+    fn a_vm_is_given_its_sessions_once() {
+        let of = &MUSE;
+        let place = "data/muse/sessions/s/session.jsonl";
+        let vm = Vm::new();
+        vm.restore(of);
+        write(vm.disk(of).join(place), "one");
+        assert!(vm.keep().0);
+        let next = vm.next();
+        next.restore(of);
+        write(next.disk(of).join(place), "one, two");
+        write(next.disk(of).join("data/muse/sessions/t/session.jsonl"), "another");
+        // Its next run in the same VM, before any was kept again.
+        next.restore(of);
+        assert_eq!(read(next.disk(of).join(place)), "one, two");
+        assert!(next.keep().0);
+        assert_eq!(read(next.kept(of).join(place)), "one, two");
+        // A VM from before its sessions were copied has its own, and nothing kept.
+        let old = Vm::new();
+        write(old.disk(of).join(place), "its own");
+        old.restore(of);
+        assert_eq!(read(old.disk(of).join(place)), "its own");
+        assert!(old.keep().0);
+        assert_eq!(read(old.kept(of).join(place)), "its own");
+        // One that was never given what is there for it does not take its place.
+        let unasked = old.next();
+        write(unasked.disk(of).join(place), "a command's");
+        let (whole, said) = unasked.keep();
+        assert!(!whole && said.contains("never given"), "{said}");
+        assert_eq!(read(unasked.kept(of).join(place)), "its own");
+        // Or one copied as it slept, before its harness ever started by this node:
+        // what it wrote since is not undone.
+        let slept = Vm::new();
+        write(slept.disk(of).join(place), "one");
+        assert!(slept.keep().0);
+        write(slept.disk(of).join(place), "one, two");
+        slept.restore(of);
+        assert_eq!(read(slept.disk(of).join(place)), "one, two");
+    }
+
+    /// OpenCode, then Muse Code in the next VM, then OpenCode again in a third.
+    #[test]
+    fn a_harness_that_did_not_run_in_a_vm_has_its_sessions_in_the_one_after() {
+        let vm = Vm::new();
+        opencode(&vm).execute("insert into session_v2 values ('ses_1', 'x')", []).unwrap();
+        assert!(vm.keep().0);
+        let second = vm.next();
+        second.restore(&MUSE);
+        write(second.disk(&MUSE).join("data/muse/sessions/s/session.jsonl"), "x");
+        assert!(second.keep().0);
+        let third = second.next();
+        third.restore(&OPENCODE);
+        assert_eq!(count(&rusqlite::Connection::open(third.disk(&OPENCODE).join("data/opencode/opencode.db")).unwrap(), "session_v2"), 1);
+        assert!(third.kept(&MUSE).exists() && !third.disk(&MUSE).exists());
+    }
+
+    /// Asked at each harness's end, as its VM sleeps and as it stops: nothing is
+    /// copied again that was not written since.
+    #[test]
+    fn what_was_not_written_since_is_not_copied_again() {
+        let vm = Vm::new();
+        let db = opencode(&vm);
+        assert!(vm.keep().0);
+        let made = || vm.kept(&OPENCODE).metadata().unwrap().ino();
+        let first = made();
+        assert!(vm.keep().0);
+        // (To root SQLite gives the log of a database its owner anew each time it
+        // opens it, which is a change. The guest runs nothing as root.)
+        // SAFETY: geteuid(2) asks one number of the system.
+        assert!(made() == first || unsafe { libc::geteuid() } == 0);
+        let first = made();
+        db.execute("insert into session_v2 values ('ses_1', 'x')", []).unwrap();
+        assert!(vm.keep().0 && made() != first);
+        // Of plain files alone, whoever asks.
+        let plain = Vm::new();
+        write(plain.disk(&MUSE).join("data/muse/sessions/s/session.jsonl"), "x");
+        let made = || plain.kept(&MUSE).metadata().unwrap().ino();
+        assert!(plain.keep().0);
+        let first = made();
+        assert!(plain.keep().0 && made() == first);
+        // Unless it is not there any more.
+        std::fs::remove_dir_all(vm.kept(&OPENCODE)).unwrap();
+        assert!(vm.keep().0 && vm.kept(&OPENCODE).exists());
+        // Where no harness ran, nothing is made at all.
+        let none = Vm::new();
+        assert_eq!(none.keep(), (true, String::new()));
+        assert!(all(&none.shared()).is_empty() && !none.at.join("home/.pill-harness").exists());
+    }
+
+    /// A copy cut short, wherever that was, leaves the one before it, here and on
+    /// the machine.
+    #[test]
+    fn a_copy_cut_short_loses_none_kept_before_it() {
+        let of = &MUSE;
+        let place = "data/muse/sessions/s/session.jsonl";
+        let (aside, following) = (format!("{ASIDE}{}", of.kept), format!(".pill-next-{}", of.kept));
+        let vm = Vm::new();
+        write(vm.disk(of).join(place), "one");
+        assert!(vm.keep().0);
+        // Half of the next is there.
+        write(vm.shared().join(&following).join(place), "o");
+        let next = vm.next();
+        assert_eq!(names(&next.shared()), [of.kept]);
+        // It had set the one before aside.
+        std::fs::rename(vm.shared().join(of.kept), vm.shared().join(&aside)).unwrap_err();
+        write(vm.kept(of).join(place), "one");
+        std::fs::rename(vm.kept(of), vm.shared().join(&aside)).unwrap();
+        let given = vm.next();
+        assert_eq!(read(given.kept(of).join(place)), "one", "put back by the machine");
+        std::fs::rename(given.kept(of), given.shared().join(&aside)).unwrap();
+        given.restore(of);
+        assert_eq!(read(given.disk(of).join(place)), "one", "and by the guest");
+        // The later one is there already: the one before goes.
+        write(given.shared().join(&aside).join(place), "older");
+        write(given.disk(of).join(place), "one, two");
+        assert!(given.keep().0);
+        assert_eq!((names(&given.shared()), read(given.kept(of).join(place))), (vec![of.kept.to_owned()], "one, two".to_owned()));
+        // A VM whose own were not all there yet as it stopped keeps what it was given.
+        let cut = given.next();
+        write(cut.disk(of).join(".pill-restoring").join(place), "on");
+        let (whole, said) = cut.keep();
+        assert!(!whole && said.contains("not all in this VM yet"), "and says so: {said}");
+        assert_eq!(read(cut.kept(of).join(place)), "one, two");
+        cut.restore(of);
+        assert_eq!(read(cut.disk(of).join(place)), "one, two");
+        assert!(!cut.disk(of).join(".pill-restoring").exists());
+        // Nor is one given the first of its folders and not yet the next kept in
+        // place of all of them.
+        let (cli, acp) = ("antigravity-cli/brain/c/plan.md", "antigravity-acp/brain/d/plan.md");
+        let both = Vm::new();
+        write(both.disk(&ANTIGRAVITY).join(cli), "c");
+        write(both.disk(&ANTIGRAVITY).join(acp), "d");
+        assert!(both.keep().0);
+        let half = both.next();
+        write(half.disk(&ANTIGRAVITY).join(cli), "c");
+        std::fs::create_dir(half.disk(&ANTIGRAVITY).join(".pill-restoring")).unwrap();
+        assert!(!half.keep().0);
+        assert_eq!(all(&half.kept(&ANTIGRAVITY)), [acp, cli]);
+        half.restore(&ANTIGRAVITY);
+        assert_eq!((read(half.disk(&ANTIGRAVITY).join(cli)), read(half.disk(&ANTIGRAVITY).join(acp))), ("c".to_owned(), "d".to_owned()));
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        names
+    }
+
+    /// One database that cannot be read keeps none of the others back, and is as it
+    /// was kept before.
+    #[test]
+    fn one_that_cannot_be_copied_is_as_it_was_kept_before() {
+        let vm = Vm::new();
+        let at = |name: &str| format!("antigravity-cli/conversations/{name}.db");
+        for name in ["a", "b"] {
+            database(&vm.disk(&ANTIGRAVITY).join(at(name))).execute_batch("create table steps (x); insert into steps values (1)").unwrap();
+        }
+        assert!(vm.keep().0);
+        std::fs::write(vm.disk(&ANTIGRAVITY).join(at("a")), [b"SQLite format 3\0".as_slice(), &[0xff; 4096]].concat()).unwrap();
+        database(&vm.disk(&ANTIGRAVITY).join(at("b"))).execute_batch("insert into steps values (2)").unwrap();
+        let (whole, said) = vm.keep();
+        assert!(!whole && said.contains(&at("a")), "{said}");
+        for (name, steps) in [("a", 1), ("b", 2)] {
+            assert_eq!(count(&rusqlite::Connection::open(vm.kept(&ANTIGRAVITY).join(at(name))).unwrap(), "steps"), steps, "{name}");
+        }
+        // Tried again, however little was written since.
+        assert!(!vm.keep().0);
+    }
+
+    /// No link is followed, from the VM's disk or back to it, nor where a kept
+    /// folder should be; and nothing but files and folders is copied.
+    #[test]
+    fn a_link_in_a_vm_leads_nowhere() {
+        let vm = Vm::new();
+        let host = vm.at.join("host");
+        write(host.join("sessions/x.jsonl"), SECRET);
+        let sessions = vm.disk(&MUSE).join("data/muse/sessions");
+        write(sessions.join("s/session.jsonl"), "x");
+        symlink(host.join("sessions/x.jsonl"), sessions.join("s/file")).unwrap();
+        symlink(host.join("sessions"), sessions.join("s/folder")).unwrap();
+        assert!(Command::new("mkfifo").arg(sessions.join("s/pipe")).status().unwrap().success());
+        // On the way to them.
+        std::fs::create_dir_all(vm.disk(&ANTIGRAVITY).join("antigravity-acp")).unwrap();
+        symlink(&host, vm.disk(&ANTIGRAVITY).join("antigravity-cli")).unwrap();
+        symlink(host.join("sessions"), vm.disk(&ANTIGRAVITY).join("antigravity-acp/brain")).unwrap();
+        write(host.join("brain/x"), SECRET);
+        assert_eq!(vm.keep(), (true, String::new()));
+        assert_eq!(all(&vm.shared()), [format!("{}/data/muse/sessions/s/session.jsonl", MUSE.kept)]);
+
+        // Where the kept folder should be: neither written through nor replaced.
+        let planted = Vm::new();
+        write(planted.disk(&MUSE).join("data/muse/sessions/s/session.jsonl"), "x");
+        symlink(&host, planted.kept(&MUSE)).unwrap();
+        assert!(!planted.keep().0);
+        assert!(planted.kept(&MUSE).symlink_metadata().unwrap().is_symlink());
+        assert_eq!(all(&host), ["brain/x", "sessions/x.jsonl"]);
+        // Nor read through, there or below.
+        let other = Vm::new();
+        symlink(&host, other.kept(&MUSE)).unwrap();
+        std::fs::create_dir_all(other.kept(&ANTIGRAVITY)).unwrap();
+        symlink(&host, other.kept(&ANTIGRAVITY).join("antigravity-cli")).unwrap();
+        other.restore(&MUSE);
+        other.restore(&ANTIGRAVITY);
+        assert!(!holds(&other.at.join("home"), SECRET));
+    }
+
+    /// What is kept as a harness's file, in `at` of `vm`'s kept folder.
+    fn in_kept(vm: &Vm, of: &OnDisk, at: &str) -> Option<String> {
+        std::fs::read_to_string(vm.kept(of).join(at)).ok()
+    }
+
+    /// A file that could not be given back is there still, whatever the harness
+    /// wrote and however often it was copied since; and so is each it had a newer
+    /// one of by the time it was.
+    #[test]
+    fn a_restore_that_fails_for_one_file_loses_none() {
+        let of = &ANTIGRAVITY;
+        let (a, b, other) = ("antigravity-cli/brain/a.md", "antigravity-cli/brain/b.md", "antigravity-acp/brain/c.md");
+        let large = "b".repeat(1 << 18);
+        let first = Vm::new();
+        for (place, text) in [(a, "a"), (b, large.as_str()), (other, "c")] {
+            write(first.disk(of).join(place), text);
+        }
+        assert!(first.keep().0);
+
+        let vm = first.next();
+        let said = vm.restore_small_files_alone(of);
+        assert!(said.contains(b) && said.contains("not every session of antigravity"), "{said}");
+        // Of a folder all or nothing; the other is there.
+        assert!(!vm.disk(of).join("antigravity-cli/brain").exists());
+        assert_eq!(read(vm.disk(of).join(other)), "c");
+        assert!(!vm.disk(of).join(".pill-restored").exists());
+        // Its harness starts afresh, and ends.
+        write(vm.disk(of).join(a), "a, anew");
+        write(vm.disk(of).join("antigravity-cli/brain/new.md"), "new");
+        write(vm.disk(of).join(other), "c, and on");
+        let before = all(&vm.shared());
+        let (whole, said) = vm.keep();
+        assert!(!whole && said.contains("not all in this VM yet"), "{said}");
+        assert_eq!((all(&vm.shared()), in_kept(&vm, of, b)), (before, Some(large.clone())));
+        // Asked again as it next starts: what is missing comes, nothing newer goes.
+        let said = vm.restore(of);
+        assert!(said.contains("set aside"), "{said}");
+        assert_eq!((read(vm.disk(of).join(a)), read(vm.disk(of).join(b)), read(vm.disk(of).join(other))), ("a, anew".to_owned(), large.clone(), "c, and on".to_owned()));
+        assert_eq!(vm.keep(), (true, String::new()));
+        assert_eq!((in_kept(&vm, of, a).as_deref(), in_kept(&vm, of, b), in_kept(&vm, of, other).as_deref()), (Some("a, anew"), Some(large), Some("c, and on")));
+        // The one it had a newer of, and not the one it had been given and went on with.
+        let aside = |vm: &Vm| all(&vm.kept(of).join(".pill-aside"));
+        assert_eq!((aside(&vm), in_kept(&vm, of, &format!(".pill-aside/1/{a}")).as_deref()), (vec![format!("1/{a}")], Some("a")));
+        // There as long as the thread is, and never in the way.
+        let next = vm.next();
+        assert_eq!(next.restore(of), "");
+        assert_eq!(read(next.disk(of).join(a)), "a, anew");
+        write(next.disk(of).join(a), "a, once more");
+        assert!(next.keep().0);
+        assert_eq!((aside(&next), in_kept(&next, of, a).as_deref()), (vec![format!("1/{a}")], Some("a, once more")));
+    }
+
+    /// Cut short, its harness makes a new database where the old one was to be: the
+    /// old is not copied over by it, and both are there in the end.
+    #[test]
+    fn a_restore_cut_short_loses_no_database_to_the_one_made_since() {
+        let place = "data/opencode/opencode.db";
+        let first = Vm::new();
+        let db = opencode(&first);
+        db.execute("insert into credential values ('x', ?1)", [SECRET]).unwrap();
+        for n in 0..400 {
+            db.execute("insert into session_v2 values (?1, 'said')", [format!("ses_{n}")]).unwrap();
+        }
+        assert!(first.keep().0);
+        let vm = first.next();
+        // As a kill leaves it, part of the copy there.
+        write(vm.disk(&OPENCODE).join(".pill-restoring").join(place), "half");
+        let fresh = opencode(&vm);
+        fresh.execute("insert into session_v2 values ('ses_new', 'x')", []).unwrap();
+        let held = |at: PathBuf| count(&rusqlite::Connection::open(at).unwrap(), "session_v2");
+        assert!(!vm.keep().0);
+        assert_eq!(held(vm.kept(&OPENCODE).join(place)), 400);
+        vm.restore(&OPENCODE);
+        assert_eq!(count(&fresh, "session_v2"), 1, "the one in use is let be");
+        assert_eq!(held(vm.kept(&OPENCODE).join(place)), 400, "until this VM's is there");
+        assert!(vm.keep().0);
+        let aside = vm.kept(&OPENCODE).join(".pill-aside/1").join(place);
+        assert_eq!((held(vm.kept(&OPENCODE).join(place)), held(aside)), (1, 400));
+        assert!(!holds(&vm.shared(), SECRET));
+    }
+
+    /// One that can never be given back holds up nothing for ever: from its second
+    /// time it is set aside, by its name alone.
+    #[test]
+    fn a_file_that_cannot_be_given_back_twice_is_set_aside() {
+        let of = &MUSE;
+        let (small, large) = ("data/muse/sessions/a/session.jsonl", "data/muse/sessions/b/session.jsonl");
+        let text = "b".repeat(1 << 18);
+        let first = Vm::new();
+        write(first.disk(of).join(small), "a");
+        write(first.disk(of).join(large), &text);
+        assert!(first.keep().0);
+        let vm = first.next();
+        for _ in 0..2 {
+            assert!(!vm.disk(of).join(".pill-restored").exists());
+            assert!(vm.restore_small_files_alone(of).contains(large));
+        }
+        assert_eq!(read(vm.disk(of).join(small)), "a");
+        assert!(vm.keep().0);
+        assert_eq!((in_kept(&vm, of, small).as_deref(), in_kept(&vm, of, large)), (Some("a"), None));
+        assert_eq!(in_kept(&vm, of, &format!(".pill-aside/1/{large}")), Some(text));
+        assert!(!vm.disk(of).join(".pill-restoring").exists());
+    }
+
+    /// Two older ones of two tries are both set aside, though another folder held
+    /// the restore up between them.
+    #[test]
+    fn what_a_restore_found_older_is_known_to_the_one_after() {
+        let of = &ANTIGRAVITY;
+        let (cli, acp) = ("antigravity-cli/brain/a.md", "antigravity-acp/brain/b.md");
+        let first = Vm::new();
+        write(first.disk(of).join(cli), "kept");
+        write(first.disk(of).join(acp), "kept");
+        assert!(first.keep().0);
+        let vm = first.next();
+        write(vm.disk(of).join(cli), "newer");
+        // No folder where the second is to go.
+        write(vm.disk(of).join("antigravity-acp"), "in the way");
+        assert!(vm.restore(of).contains("no folder"));
+        std::fs::remove_file(vm.disk(of).join("antigravity-acp")).unwrap();
+        vm.restore(of);
+        assert_eq!((read(vm.disk(of).join(cli)), read(vm.disk(of).join(acp))), ("newer".to_owned(), "kept".to_owned()));
+        assert!(vm.keep().0);
+        assert_eq!(in_kept(&vm, of, &format!(".pill-aside/1/{cli}")).as_deref(), Some("kept"));
+    }
+
+    /// A write that leaves a file its size and its time is a write.
+    #[test]
+    fn a_write_of_the_same_size_and_time_is_copied() {
+        let vm = Vm::new();
+        let at = vm.disk(&CODEX_SECURITY).join("state/workbench.sqlite3");
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        let db = rusqlite::Connection::open(&at).unwrap();
+        db.execute_batch("create table scans (x text); insert into scans values ('one')").unwrap();
+        let kept = || rusqlite::Connection::open(vm.kept(&CODEX_SECURITY).join("state/workbench.sqlite3")).unwrap().query_row("select x from scans", [], |row| row.get::<_, String>(0)).unwrap();
+        for text in ["two", "six", "ten"] {
+            assert!(vm.keep().0);
+            let before = at.metadata().unwrap();
+            db.execute("update scans set x = ?1", [text]).unwrap();
+            std::fs::File::options().write(true).open(&at).unwrap().set_modified(before.modified().unwrap()).unwrap();
+            let now = at.metadata().unwrap();
+            assert_eq!((now.len(), now.modified().unwrap(), now.ino()), (before.len(), before.modified().unwrap(), before.ino()));
+            assert!(vm.keep().0);
+            assert_eq!(kept(), text);
+        }
+    }
+
+    /// A database another holds to itself is as it was kept before, soon, and the
+    /// others are copied; and the harness asked for first is first, then the least.
+    #[test]
+    fn a_database_that_is_held_holds_up_no_other_harness() {
+        let vm = Vm::new();
+        let db = opencode(&vm);
+        db.execute("insert into session_v2 values ('ses_1', 'x')", []).unwrap();
+        assert!(vm.keep().0);
+        db.execute("insert into session_v2 values ('ses_2', 'x')", []).unwrap();
+        let session = "data/muse/sessions/s/session.jsonl";
+        write(vm.disk(&MUSE).join(session), "one");
+        db.execute_batch("pragma journal_mode = delete; begin exclusive").unwrap();
+        // Ended before it lets the database be: only what came before that is there.
+        let shared = vm.shared();
+        let ended_early = |first| ["timeout", "-s", "KILL", "1.5"].into_iter().map(str::to_owned).chain(keep_argv(shared.to_str().unwrap(), first)).collect::<Vec<_>>();
+        assert!(!vm.run(&ended_early(Some(&OPENCODE))).0);
+        assert!(!vm.kept(&MUSE).exists());
+        assert!(!vm.run(&ended_early(None)).0);
+        assert_eq!(in_kept(&vm, &MUSE, session).as_deref(), Some("one"));
+        write(vm.disk(&MUSE).join(session), "one, two");
+        let started = std::time::Instant::now();
+        let (whole, said) = vm.run(&keep_argv(shared.to_str().unwrap(), Some(&OPENCODE)));
+        assert!(!whole && said.contains("opencode.db") && started.elapsed().as_secs() < 20, "{said}");
+        assert_eq!(in_kept(&vm, &MUSE, session).as_deref(), Some("one, two"));
+        assert_eq!(count(&rusqlite::Connection::open(vm.kept(&OPENCODE).join("data/opencode/opencode.db")).unwrap(), "session_v2"), 1);
+        drop(db);
+        assert!(vm.keep().0);
+    }
+
+    /// One that is taken in the middle of its copy, and not let go, is let be soon:
+    /// SQLite's own copy waits for it without end.
+    #[test]
+    fn a_database_taken_in_the_middle_of_its_copy_is_let_be() {
+        let vm = Vm::new();
+        let place = "state/workbench.sqlite3";
+        let at = vm.disk(&CODEX_SECURITY).join(place);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        let mut db = rusqlite::Connection::open(&at).unwrap();
+        db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+        db.execute_batch("pragma synchronous = off; create table scans (x)").unwrap();
+        assert!(vm.keep().0);
+        // Of many parts, so that there is a middle.
+        db.execute_batch("with recursive n(i) as (select 1 union all select i + 1 from n where i < 64) insert into scans select randomblob(1048576) from n").unwrap();
+        let copy = vm.disk(&CODEX_SECURITY).join(".pill-kept.db");
+        // (Again where the copy was done before it could be taken.)
+        for _ in 0..5 {
+            db.execute("update scans set x = randomblob(1048576) where rowid = 1", []).unwrap();
+            let ended = std::sync::atomic::AtomicBool::new(false);
+            let ((whole, said), took, held) = std::thread::scope(|scope| {
+                let (db, copy, ended) = (&mut db, &copy, &ended);
+                let taken = scope.spawn(move || {
+                    while !copy.exists() && !ended.load(std::sync::atomic::Ordering::SeqCst) {
+                        std::thread::sleep(std::time::Duration::from_micros(200));
+                    }
+                    db.execute_batch("begin exclusive").is_ok()
+                });
+                let started = std::time::Instant::now();
+                let kept = vm.keep();
+                ended.store(true, std::sync::atomic::Ordering::SeqCst);
+                (kept, started.elapsed(), taken.join().unwrap())
+            });
+            if held {
+                db.execute_batch("rollback").unwrap();
+            }
+            if whole {
+                continue;
+            }
+            assert!(held && said.contains("it is in use") && took.as_secs() < 20, "{took:?}: {said}");
+            assert_eq!(count(&rusqlite::Connection::open(vm.kept(&CODEX_SECURITY).join(place)).unwrap(), "scans"), 0, "as it was kept before");
+            assert!(vm.keep().0, "and copied once it is let go");
+            return;
+        }
+        panic!("never taken in the middle of a copy");
+    }
+
+    /// Only a database has parts beside it.
+    #[test]
+    fn a_file_named_as_a_part_of_none_is_copied() {
+        let vm = Vm::new();
+        for name in ["notes", "notes-journal", "alone-wal"] {
+            write(vm.disk(&ANTIGRAVITY).join("antigravity-cli/brain/c").join(name), name);
+        }
+        assert!(vm.keep().0);
+        assert_eq!(all(&vm.kept(&ANTIGRAVITY).join("antigravity-cli/brain/c")), ["alone-wal", "notes", "notes-journal"]);
+    }
+
+    /// Nothing is written through a link in the place of a folder or of the lock,
+    /// nor anything but a file read.
+    #[test]
+    fn no_link_on_a_vms_disk_is_written_through() {
+        let of = &MUSE;
+        let place = "data/muse/sessions/s/session.jsonl";
+        let first = Vm::new();
+        write(first.disk(of).join(place), "x");
+        assert!(first.keep().0);
+        let vm = first.next();
+        let host = vm.at.join("host");
+        write(host.join("own"), "the host's");
+        std::fs::create_dir_all(vm.disk(of)).unwrap();
+        symlink(&host, vm.disk(of).join("data")).unwrap();
+        assert!(vm.restore(of).contains("no folder"));
+        assert_eq!(all(&host), ["own"]);
+        assert_eq!(in_kept(&vm, of, place).as_deref(), Some("x"));
+        // Nor the lock, in a VM where nothing else is amiss.
+        let lock = first.at.join("home/.pill-harness/.pill-sessions.lock");
+        assert!(first.keep().0);
+        std::fs::remove_file(&lock).unwrap();
+        symlink(host.join("own"), &lock).unwrap();
+        assert!(!first.keep().0);
+        assert_eq!(read(host.join("own")), "the host's");
+    }
+
+    /// The harness a launch is of is told by the shell that readies it.
+    #[test]
+    fn a_launch_says_whose_sessions_it_goes_on_with() {
+        for of in &ON_DISK {
+            let argv = ["/bin/sh", "-c", &restore(of, "/scratch"), "pill"].map(str::to_owned);
+            assert_eq!(started_by(&argv).map(|of| of.harness), Some(of.harness));
+        }
+        assert!(started_by(&["claude", "--print"].map(str::to_owned)).is_none());
+    }
+
+    /// Its harness starts all the same where nothing can be copied.
+    #[test]
+    fn a_harness_starts_whatever_comes_of_its_sessions() {
+        let vm = Vm::new();
+        write(vm.at.join("home/.pill-harness"), "no folder");
+        assert!(vm.restore(&MUSE).contains("not every session of muse"));
     }
 }

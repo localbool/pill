@@ -81,7 +81,7 @@ pub async fn one(manager: &VmManager, mut stream: Stream, grace: std::time::Dura
     }
     // Counted while it runs, and let go however it ends: a command that is
     // killed, times out or loses its guest never holds the VM awake.
-    let _counted = Counted::begin(manager, &id);
+    let counted = Counted::begin(manager, &id);
     let guest = async {
         let mut guest = manager.connect(&id).await?;
         write_frame(&mut guest, exec::REQUEST, &serde_json::to_vec(&via)?).await?;
@@ -90,7 +90,13 @@ pub async fn one(manager: &VmManager, mut stream: Stream, grace: std::time::Dura
     .await;
     match guest {
         Ok(guest) => pump(stream, guest, grace).await,
-        Err(err) => refuse(&mut stream, &format!("{err:#}")).await,
+        Err(err) => return refuse(&mut stream, &format!("{err:#}")).await,
+    }
+    drop(counted);
+    if launch.harness
+        && let Some(of) = super::sessions::started_by(&launch.request.argv)
+    {
+        manager.keep_ended_sessions(&id, of).await;
     }
 }
 
@@ -935,10 +941,12 @@ const CODEX_GUEST_DATABASES: &str = "/home/pill/.codex-databases";
 
 /// How Codex Security is started in the guest: by the Codex of its own, whose
 /// app-server its driver speaks to, with the folder of its workbench made
-/// first, for this user alone (it takes no other): on the VM's own disk, there
-/// as long as the VM is.
-fn codex_security_argv(argv: Vec<String>) -> Vec<String> {
-    let script = "CODEX_SECURITY_STATE_DIR=\"${HOME:-/home/pill}/.pill-harness/codex-security/state\"\nexport CODEX_SECURITY_STATE_DIR\n(umask 077 && mkdir -p \"$CODEX_SECURITY_STATE_DIR\") || exit 126\nexec codex-security-codex \"$@\"\n".to_owned();
+/// first, for this user alone (it takes no other): on the VM's own disk, with
+/// the scans of the VM before (`super::sessions`) in the scratch folder `tmp`.
+fn codex_security_argv(argv: Vec<String>, tmp: &str) -> Vec<String> {
+    let restore = if tmp.is_empty() { String::new() } else { super::sessions::restore(&super::sessions::CODEX_SECURITY, tmp) };
+    let there = "command -v codex-security-codex >/dev/null 2>&1 || { echo \"pill: codex-security is not installed in the thread's Isolated VM\" >&2; exit 127; }\n".to_owned();
+    let script = there + &restore + "CODEX_SECURITY_STATE_DIR=\"${HOME:-/home/pill}/.pill-harness/codex-security/state\"\nexport CODEX_SECURITY_STATE_DIR\n(umask 077 && mkdir -p \"$CODEX_SECURITY_STATE_DIR\") || exit 126\nexec codex-security-codex \"$@\"\n";
     ["/bin/sh".to_owned(), "-c".to_owned(), script, "pill".to_owned()].into_iter().chain(argv.into_iter().skip(1)).collect()
 }
 
@@ -1263,7 +1271,7 @@ fn harness(socket: &Path, vm: &str, args: HarnessArgs, argv: Vec<String>) -> i32
         hold_claude_to_its_own(&mut guest, &env);
     }
     if super::egress::program_of(&name) == super::egress::CODEX_SECURITY {
-        guest = codex_security_argv(guest);
+        guest = codex_security_argv(guest, &guest_tmp);
     }
     if let Some(special) = &special {
         env.retain(|name, _| !special.without.contains(&name.as_str()));
@@ -1283,6 +1291,7 @@ fn harness(socket: &Path, vm: &str, args: HarnessArgs, argv: Vec<String>) -> i32
         Ok(server) => server,
         Err(why) => return not_in_the_vm(&args, &name, &why),
     };
+    let in_a_shell = guest.first().is_some_and(|program| program == "/bin/sh");
     let launch = wire::LaunchVia { launch: Launch { request: Request { vm: vm.to_owned(), argv: guest, cwd: guest_cwd, env }, pty, harness: true }, loopback_egress };
     let mode_file = args.mode_file.clone();
     let started = {
@@ -1314,7 +1323,16 @@ fn harness(socket: &Path, vm: &str, args: HarnessArgs, argv: Vec<String>) -> i32
     // Its socket goes with its run, while it still holds the lock.
     drop(hold);
     match outcome {
-        Ok(Outcome::Exit(exit)) => exit.shell_code(),
+        Ok(Outcome::Exit(exit)) => {
+            // The shell that starts it found none (and said so): it ran nowhere.
+            if in_a_shell
+                && exit.shell_code() == 127
+                && let Some(file) = &args.mode_file
+            {
+                let _ = std::fs::remove_file(file);
+            }
+            exit.shell_code()
+        }
         Ok(Outcome::Stopped(signal)) => 128 + signal,
         Ok(Outcome::NotFound) => not_in_the_vm(&args, &name, &format!("{name} is not installed in the thread's Isolated VM")),
         Err(why) => {

@@ -258,3 +258,105 @@ async fn a_real_vms_root_is_its_own_and_a_users_sandbox_holds_in_it() {
     manager.stop(&vm).await.unwrap();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Two harnesses that keep their sessions on the VM's own disk, as far as this
+/// goes: each says how many turns it has had, and adds one. OpenCode's is a
+/// database its sign-in is in too.
+#[cfg(unix)]
+const KEEPS_SESSIONS: &str = r#"
+mkdir -p ~/.local/bin && cd ~/.local/bin || exit 1
+cat > muse <<'EOF'
+#!/bin/sh
+at="$XDG_DATA_HOME/muse/sessions/s"
+echo "had $(cat "$at/session.jsonl" 2>/dev/null | wc -l)"
+mkdir -p "$at" && echo x >> "$at/session.jsonl" && echo a-sign-in > "$XDG_DATA_HOME/muse/auth.json"
+EOF
+cat > opencode <<'EOF'
+#!/usr/bin/python3 -I
+import os, sqlite3
+at = os.environ["XDG_DATA_HOME"] + "/opencode"
+os.makedirs(at, exist_ok=True)
+db = sqlite3.connect(at + "/opencode.db", isolation_level=None)
+db.execute("pragma journal_mode = wal")
+db.execute("create table if not exists session (x)")
+db.execute("create table if not exists credential (x)")
+print("had", db.execute("select count(*) from session").fetchone()[0])
+print("signed-in", db.execute("select count(*) from credential").fetchone()[0], flush=True)
+db.execute("insert into session values (1)")
+db.execute("insert into credential values ('a-sign-in')")
+os._exit(0)
+EOF
+chmod +x muse opencode
+"#;
+
+/// What a harness keeps on a real VM's own disk is in the thread's next VM: when
+/// the one before was stopped awake, and when it was stopped as it slept. Its
+/// sign-in is not, nor ever in the folder the VM shares.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "boots a real VM: needs KVM or Apple's hypervisor, an image and the helpers"]
+async fn a_real_vms_harness_sessions_are_in_the_next_one() {
+    use pill_node::vm::{VmManager, config::SystemClock, exec, image, sessions, this_machines_driver};
+    use pill_proto::vm::{Isolation, VmSettings, exec::Request};
+
+    let root = std::path::PathBuf::from(format!("/tmp/pvs-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
+    std::fs::create_dir_all(root.join("work")).unwrap();
+    let root = std::fs::canonicalize(root).unwrap();
+    let (data, folder) = (root.join("node"), root.join("work"));
+    let machine = root.join("machine");
+    std::fs::create_dir_all(machine.join("muse")).unwrap();
+    std::fs::write(machine.join("muse/settings.json"), r#"{"schema_version":1,"endpoint_transport":{"base_url":"http://127.0.0.1:9/v1","auth":"bearer"}}"#).unwrap();
+    std::fs::write(machine.join("opencode.json"), r#"{"provider":{"pill":{"npm":"@ai-sdk/anthropic","options":{"baseURL":"http://127.0.0.1:9/v1","apiKey":"{env:PILL_MODEL_KEY}"},"models":{"m":{}}}}}"#).unwrap();
+    let built = std::env::var_os("PILL_VM_IMAGE").expect("PILL_VM_IMAGE names the guest image");
+    image::install(&data, std::path::Path::new(&built)).unwrap();
+    let manager = VmManager::new(&data, this_machines_driver(), std::sync::Arc::new(SystemClock), std::path::PathBuf::from(env!("CARGO_BIN_EXE_pill-node")));
+    manager.set_for_check();
+    manager.configure(VmSettings { enabled: true, network: VmNetwork::default(), ..VmSettings::default() }).await.unwrap();
+    let probe = manager.probe().await;
+    assert!(probe.available, "{probe:?}");
+    manager.run().unwrap();
+    let key = "thr_01JD0000000000000000000001";
+    manager.keep_in(key).unwrap();
+    let next = async || {
+        let vm = manager.assign(&Isolation { key: key.into(), compartment: None, label: "a test".into(), network: None }, &folder).unwrap();
+        let request = Request { vm: vm.clone(), argv: vec!["/bin/bash".into(), "-c".into(), KEEPS_SESSIONS.into()], cwd: folder.to_str().unwrap().into(), env: Default::default() };
+        let socket = manager.exec_socket();
+        let exit = tokio::task::spawn_blocking(move || exec::run(&socket, &request, std::io::empty(), &mut std::io::stderr(), &mut std::io::stderr())).await.unwrap().unwrap();
+        assert_eq!(exit.shell_code(), 0);
+        vm
+    };
+    let run = async |name: &str| {
+        let env = manager.env_for(key).unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_pill-node"));
+        command.args(["vm-exec", "--socket", &env["PILL_VM_SOCKET"], "--vm", &env["PILL_VM"], "--harness", "--egress", &env["PILL_VM_EGRESS"], "--", name, "serve", "--port", &port]);
+        command.envs(&env).env("XDG_CONFIG_HOME", &machine).env("META_API_KEY", "k").env("OPENCODE_CONFIG", machine.join("opencode.json")).env("OPENCODE_PASSWORD", "p").env("PILL_MODEL_KEY", "k");
+        let out = command.current_dir(&folder).stdin(std::process::Stdio::null()).output().await.unwrap();
+        let (out, err) = (String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned());
+        eprintln!("{name}: {out}{err}");
+        assert_eq!(err, "", "{name}");
+        let line = |of: &str| out.lines().find_map(|line| line.strip_prefix(of)).map(|n| n.trim().parse::<usize>().unwrap());
+        (line("had").unwrap_or_else(|| panic!("{name}: {out}")), line("signed-in"))
+    };
+    let first = next().await;
+    assert_eq!((run("muse").await.0, run("opencode").await), (0, (0, Some(0))));
+    assert_eq!((run("muse").await.0, run("opencode").await), (1, (1, Some(1))), "the same VM has its own");
+    assert!(manager.stop(&first).await.unwrap());
+    let store = data.join("vm").join("sessions").join(key);
+    let sessions_of = |of: &sessions::OnDisk| store.join(of.kept).is_dir();
+    assert!(sessions_of(&sessions::MUSE) && sessions_of(&sessions::OPENCODE));
+    let holds = std::process::Command::new("grep").args(["-rl", "a-sign-in"]).arg(&store).output().unwrap();
+    assert!(holds.stdout.is_empty(), "{}", String::from_utf8_lossy(&holds.stdout));
+
+    let second = next().await;
+    assert_ne!(second, first);
+    assert_eq!((run("muse").await.0, run("opencode").await), (2, (2, Some(0))));
+    manager.sleep_all().await;
+    assert!(manager.stop(&second).await.unwrap());
+
+    let third = next().await;
+    assert_eq!((run("muse").await.0, run("opencode").await), (3, (3, Some(0))));
+    assert!(manager.stop_for_good(key).await.unwrap() && !store.exists());
+    assert!(!image::instances_dir(&data).join(&third).exists());
+    let _ = std::fs::remove_dir_all(&root);
+}

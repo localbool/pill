@@ -341,20 +341,59 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> GuestStream for T {}
 /// How long the guest has to write its disks out before the VM sleeps.
 pub const SYNC_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// How long the guest has to copy its harness's sessions to its scratch folder
+/// as its VM stops, a copy under way among it.
+pub const KEEP_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+/// How long as its VM sleeps: with [`SYNC_GRACE`] it is within what a node that
+/// stops gives its VMs (`VMS_BOUND`, 7 seconds). Its disk stays: this is for a VM
+/// that is stopped without waking again, and most was copied as its harness ended.
+pub const KEEP_ASLEEP_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
+/// How long once a harness ended: nothing waits for it. A little more than the
+/// guest gives itself (`disk_sessions.py`, 60 seconds), which then says why.
+pub const KEEP_ENDED_GRACE: std::time::Duration = std::time::Duration::from_secs(65);
+
+/// Has the guest behind `stream` copy the harness sessions on its disk to its
+/// scratch folder `tmp`, `first`'s before the others', as the user of the folder
+/// `cwd`, its harness's. Let go before its end, what was copied before stays
+/// ([`super::sessions::keep_argv`]).
+pub async fn keep_sessions(stream: Box<dyn GuestStream>, tmp: &str, cwd: &str, first: Option<&super::sessions::OnDisk>) -> anyhow::Result<()> {
+    let argv = super::sessions::keep_argv(tmp, first);
+    let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+    match run_in_guest_at(stream, &argv, cwd).await? {
+        (0, _) => Ok(()),
+        (code, said) => anyhow::bail!("the guest could not copy them all (exit {code}): {said}"),
+    }
+}
+
 /// Runs `argv` in the guest through `stream`, input empty, to its end: its
 /// exit code, or why it did not run.
-pub async fn run_in_guest(mut stream: Box<dyn GuestStream>, argv: &[&str]) -> anyhow::Result<i32> {
+pub async fn run_in_guest(stream: Box<dyn GuestStream>, argv: &[&str]) -> anyhow::Result<i32> {
+    run_in_guest_at(stream, argv, "/").await.map(|(code, _)| code)
+}
+
+/// The most that is kept of what a command in the guest says of its errors.
+const SAID_MOST: usize = 512;
+
+/// As [`run_in_guest`], in the guest's folder `cwd`, whose owner runs it; and the
+/// end of what it said of its errors, on one line: the guest's words, for a log.
+async fn run_in_guest_at(mut stream: Box<dyn GuestStream>, argv: &[&str], cwd: &str) -> anyhow::Result<(i32, String)> {
     use pill_proto::vm::exec::{self, Request};
-    let request = Request { vm: String::new(), argv: argv.iter().map(|a| (*a).to_owned()).collect(), cwd: "/".into(), env: Default::default() };
+    let request = Request { vm: String::new(), argv: argv.iter().map(|a| (*a).to_owned()).collect(), cwd: cwd.into(), env: Default::default() };
     pill_vm_wire::write_frame(&mut stream, exec::REQUEST, &serde_json::to_vec(&request)?).await?;
     pill_vm_wire::write_frame(&mut stream, exec::STDIN_END, &[]).await?;
+    let mut said = Vec::new();
     while let Some((kind, body)) = pill_vm_wire::read_frame(&mut stream).await? {
         match kind {
             exec::EXIT => {
                 let exit: exec::Exit = serde_json::from_slice(&body)?;
-                return Ok(exit.shell_code());
+                let said = String::from_utf8_lossy(&said).trim().replace(char::is_control, " ");
+                return Ok((exit.shell_code(), said));
             }
             exec::ERROR => anyhow::bail!("{}", String::from_utf8_lossy(&body)),
+            exec::STDERR => {
+                said.extend_from_slice(&body);
+                said.drain(..said.len().saturating_sub(SAID_MOST));
+            }
             _ => {}
         }
     }

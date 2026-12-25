@@ -77,7 +77,9 @@ impl VmManager {
     /// reaper's look and the slot keeps it awake.
     async fn sleep_if_idle(&self, vm: &Vm, idle_sleep: u64) {
         let mut slot = vm.slot.lock().await;
-        if self.idle_for(vm, idle_sleep) {
+        // (Nor in the middle of a copy of its sessions: it is looked at again in a
+        // second.)
+        if self.idle_for(vm, idle_sleep) && vm.keeping.try_lock().is_ok() {
             self.sleep_held(vm, &mut slot).await;
         }
     }
@@ -100,8 +102,11 @@ impl VmManager {
         let id = vm.meta.read().unwrap_or_else(std::sync::PoisonError::into_inner).id.clone();
         let state = vm.dir.join("state");
         // The guest writes its disks out first, whatever comes next: a VM
-        // whose state cannot be saved ends, and a save can fail.
+        // whose state cannot be saved ends, and a save can fail. Before that,
+        // its harness's sessions are where the machine finds them: it may be
+        // stopped with no command waking it again.
         if running.gone().is_none() {
+            self.keep_disk_sessions(vm, running.as_ref(), driver::KEEP_ASLEEP_GRACE).await;
             running.sync().await;
         }
         // The VM's own driver says, not the one chosen now (a driver is

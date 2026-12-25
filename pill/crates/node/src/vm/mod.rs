@@ -189,6 +189,10 @@ struct Vm {
     /// of the machine, whatever the settings say since (0 asleep).
     allocated_memory_mb: AtomicU32,
     allocated_cpus: AtomicU32,
+    /// Held while its guest copies its harness sessions to its scratch folder: one
+    /// copy at a time. Whoever waits for it may hold `slot`; who has it never waits
+    /// for that. No command it runs is counted for it (`running`).
+    keeping: tokio::sync::Mutex<()>,
 }
 
 impl Vm {
@@ -1385,6 +1389,7 @@ impl VmManager {
             prewarmed: AtomicBool::new(false),
             allocated_memory_mb: AtomicU32::new(0),
             allocated_cpus: AtomicU32::new(0),
+            keeping: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -1810,6 +1815,66 @@ impl VmManager {
             Ok(0) => {}
             Ok(folders) => tracing::info!(thread = key, folders, "a thread's new VM has the harness sessions of the one before"),
             Err(err) => tracing::warn!(thread = key, error = %err, "a thread's harness sessions could not be given to its new VM: its harness starts afresh"),
+        }
+    }
+
+    /// Has the guest of `vm`, which `running` runs, copy the harness sessions on
+    /// its own disk to its scratch folder, where [`VmManager::take_sessions`]
+    /// finds them, within `within`: once a copy under way is done, and then only
+    /// what was written since. Without it what was copied before is kept.
+    async fn keep_disk_sessions(&self, vm: &Vm, running: &dyn Running, within: std::time::Duration) {
+        if let Some((tmp, cwd)) = self.keeps_disk_sessions(vm) {
+            let copied = async {
+                let _one = vm.keeping.lock().await;
+                driver::keep_sessions(running.connect().await?, &tmp, &cwd, None).await
+            };
+            Self::said_of_sessions(vm, tokio::time::timeout(within, copied).await);
+        }
+    }
+
+    /// As [`VmManager::keep_disk_sessions`], once the harness `of` in VM `id`
+    /// ended, so that a VM that crashes later loses none of that run's. It wakes no
+    /// VM and holds up no command; the VM is not put to sleep for being idle
+    /// meanwhile, and one that stops waits for it a while (`Vm::keeping`).
+    async fn keep_ended_sessions(&self, id: &str, of: &sessions::OnDisk) {
+        let Some(vm) = self.by_id(id) else { return };
+        let Some((tmp, cwd)) = self.keeps_disk_sessions(&vm) else { return };
+        // Reached first: whoever holds the slot may wait for the copy under way,
+        // which so never waits for the slot.
+        let stream = {
+            let slot = vm.slot.lock().await;
+            let Some(running) = slot.as_ref().filter(|running| running.gone().is_none()) else { return };
+            match tokio::time::timeout(driver::KEEP_ASLEEP_GRACE, running.connect()).await {
+                Ok(Ok(stream)) => stream,
+                Ok(Err(err)) => return Self::said_of_sessions(&vm, Ok(Err(err))),
+                Err(late) => return Self::said_of_sessions(&vm, Err(late)),
+            }
+        };
+        let _one = vm.keeping.lock().await;
+        // It slept or stopped meanwhile, and copied them itself.
+        if vm.state() != VmState::Running {
+            return;
+        }
+        let copied = tokio::time::timeout(driver::KEEP_ENDED_GRACE, driver::keep_sessions(stream, &tmp, &cwd, Some(of))).await;
+        Self::said_of_sessions(&vm, copied);
+    }
+
+    /// The scratch folder of `vm` and its thread's folder, as the guest sees
+    /// them, where its thread's sessions are kept at all.
+    fn keeps_disk_sessions(&self, vm: &Vm) -> Option<(String, String)> {
+        let (key, folder) = {
+            let meta = vm.meta.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+            (meta.key.clone(), meta.folder.clone())
+        };
+        if !self.is_kept_in(&key) {
+            return None;
+        }
+        Some((paths::host_to_guest_path(&vm.dir.join("tmp")).ok()?, paths::guest_cwd(&folder).unwrap_or_default()))
+    }
+
+    fn said_of_sessions(vm: &Vm, copied: Result<anyhow::Result<()>, tokio::time::error::Elapsed>) {
+        if let Err(err) = copied.unwrap_or_else(|_| Err(anyhow::anyhow!("the guest did not copy them in time"))) {
+            tracing::warn!(vm = %vm.dir.display(), error = %format!("{err:#}"), "the harness sessions on a VM's own disk could not all be copied out of it: those copied before are kept");
         }
     }
 
@@ -2352,6 +2417,7 @@ impl VmManager {
         if let Some(running) = slot.take() {
             // What the guest has yet to write of its harness's sessions.
             if keep && running.gone().is_none() {
+                self.keep_disk_sessions(&vm, running.as_ref(), driver::KEEP_GRACE).await;
                 running.sync().await;
             }
             if let Err(err) = running.stop().await {
