@@ -594,6 +594,16 @@ const SANDBOX_START_TRANSIENT: &[&str] = &[
     // ([`crate::sandbox_bin::PushLimiter`]): passes as they drain.
     crate::sandbox_bin::PUSH_NO_TURN,
     crate::sandbox_bin::PUSH_BREAKER_SAID,
+    // A script in the sandbox cut off by a signal (its provider paused or
+    // its sandbox stopped under it): `SIGHUP`, `SIGINT`, `SIGKILL`,
+    // `SIGPIPE`, `SIGTERM`, or one its exit does not say
+    // (`crate::sandbox_bin`). Never a crash's (134, 139).
+    "it exited 129",
+    "it exited 130",
+    "it exited 137",
+    "it exited 141",
+    "it exited 143",
+    "it was ended by a signal",
 ];
 
 /// HTTP statuses of a sandbox start that failed for now, as words of their
@@ -3630,6 +3640,29 @@ mod tests {
         // Refused for good beside it still wins.
         let refused = format!("{} came within 180 s (4 at once already); auth: exec: 401 unauthorized", crate::sandbox_bin::PUSH_NO_TURN);
         assert!(is_permanent_sandbox_start_error(&refused) && !is_transient_sandbox_start_error(&refused), "{refused}");
+    }
+
+    /// #itm_01MAPBHYPB67145P1G3S7QRKXA: a push of pill-node cut off by a
+    /// signal (its provider paused as a release rolled out) failed only for
+    /// now: its turn parks and is tried again. A crash, or a refusal for
+    /// good beside it, never is.
+    #[test]
+    fn a_push_of_pill_node_cut_by_a_signal_passes() {
+        let unsent = |said: &str| format!("pill-node 1.0.1-redpill.4 could not be sent into the sandbox in place of its 1.0.1-redpill.3: pill-node could not be put into Proxmox Threads 1's sandbox (release 1.0.1-redpill.4): part 4 of 36 could not be sent: {said}");
+        for said in ["it exited 143", "it exited 129", "it exited 130", "it exited 137", "it exited 141", "it was ended by a signal", "Terminated (it exited 143)", "Killed (it was ended by a signal)"] {
+            let why = unsent(said);
+            assert!(is_transient_sandbox_start_error(&why), "for now: {why}");
+            assert!(!is_permanent_sandbox_start_error(&why), "never for good: {why}");
+            assert!(crate::sandbox_links::transfer_wake_passes(&why), "a transfer waits it out too: {why}");
+            // Refused for good beside it still wins.
+            let refused = format!("{why}; auth: exec: 401 unauthorized");
+            assert!(is_permanent_sandbox_start_error(&refused) && !is_transient_sandbox_start_error(&refused), "{refused}");
+            assert!(!crate::sandbox_links::transfer_wake_passes(&refused), "{refused}");
+        }
+        for said in ["it exited 1", "it exited 127", "it exited 134", "it exited 139"] {
+            let why = unsent(said);
+            assert!(!is_transient_sandbox_start_error(&why), "never for now: {why}");
+        }
     }
 
     /// A plugin's `resume` that found the sandbox still stopping, as the hub

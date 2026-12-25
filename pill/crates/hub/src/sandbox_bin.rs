@@ -1470,11 +1470,27 @@ pub(crate) fn exec_failed(code: Option<i32>, out: &str, err: &str) -> String {
     }
     match said(out) {
         out if !out.is_empty() => out,
-        _ => match code {
-            Some(code) => format!("it exited {code}"),
-            None => "it was ended by a signal".into(),
-        },
+        _ => exit_said(code),
     }
+}
+
+/// A script's exit as it is said: its code, or that a signal ended it. Read
+/// again by a turn's sandbox start and a transfer's wake
+/// ([`crate::runner::sandbox_says_transient`]).
+fn exit_said(code: Option<i32>) -> String {
+    match code {
+        Some(code) => format!("it exited {code}"),
+        None => "it was ended by a signal".into(),
+    }
+}
+
+/// Whether an exit says the script was cut off from outside: ended by a
+/// signal itself (`None`), or by `SIGHUP`, `SIGINT`, `SIGKILL`, `SIGPIPE` or
+/// `SIGTERM` as a shell says it (128 and the signal). Never a fault of the
+/// program's own (`SIGILL`, `SIGABRT`, `SIGBUS`, `SIGFPE`, `SIGSEGV`), nor
+/// any other exit.
+fn is_signal_interrupted(code: Option<i32>) -> bool {
+    matches!(code, None | Some(129 | 130 | 137 | 141 | 143))
 }
 
 /// A plugin's error codes that say a failure on the way that may pass.
@@ -1514,7 +1530,9 @@ enum Step {
 /// What a script's failure (exit `code`, its stdout and stderr) is: the
 /// plugin's own JSON error, a transport's; else the sandbox's own word (a
 /// program not found, 127, or [`FINISH`]'s refusals, 3 to 5), its own;
-/// else plainly a transport's words, a transport's; else its own.
+/// else cut off by a signal ([`is_signal_interrupted`]), a transport's, its
+/// exit always said ([`exit_said`]); else plainly a transport's words, a
+/// transport's; else its own.
 fn classify(step: Step, code: Option<i32>, out: &str, err: &str) -> EnsureError {
     let message = exec_failed(code, out, err);
     if let Some((plugin, _)) = plugin_error(out) {
@@ -1523,6 +1541,11 @@ fn classify(step: Step, code: Option<i32>, out: &str, err: &str) -> EnsureError 
         return EnsureError::transport(plugin, transient, message);
     }
     let guests_word = code == Some(127) || (step == Step::Finish && matches!(code, Some(3..=5)));
+    if !guests_word && is_signal_interrupted(code) {
+        let exit = exit_said(code);
+        let message = if message.contains(&exit) { message } else { format!("{message} ({exit})") };
+        return EnsureError::transport(None, true, message);
+    }
     if !guests_word && (says_transport(err) || says_transport(out)) {
         return EnsureError::transport(None, true, message);
     }
@@ -2666,6 +2689,9 @@ mod tests {
         /// The plugin said it failed: its JSON error on stdout, its exit
         /// and its stderr.
         Plugin { code: &'static str, message: &'static str, exit: i32, stderr: &'static str },
+        /// The script ended with this exit (`None`: by a signal), this on
+        /// its stderr.
+        Ended(Option<i32>, &'static str),
         /// Half of what it is sent is run for real (a part cut short on
         /// the way, a `.tmp.<pid>` left behind), then [`Fault::Plugin`].
         HalfThen(Box<Fault>),
@@ -2697,6 +2723,7 @@ mod tests {
         async fn fault(&self, fault: Fault, script: &str, args: &[&str], stdin: Option<Vec<u8>>, within: Duration) -> Result<(Option<i32>, String, String), String> {
             match fault {
                 Fault::Unreached(why) => Err(why.to_owned()),
+                Fault::Ended(code, stderr) => Ok((code, String::new(), stderr.to_owned())),
                 Fault::Plugin { code, message, exit, stderr } => Ok((Some(exit), format!("{{\"error\":{{\"code\":\"{code}\",\"message\":\"{message}\"}}}}\n"), stderr.to_owned())),
                 Fault::HalfThen(then) => {
                     let half = stdin.map(|mut bytes| {
@@ -2770,6 +2797,8 @@ mod tests {
             ("a part twice", vec![("stage 1", Fault::HalfThen(Box::new(network("connection reset by peer")))), ("stage 1", Fault::Plugin { code: "http_503", message: "upstream 503", exit: 1, stderr: "" })], vec![("stage 0", 1), ("stage 1", 3), ("stage 2", 1)]),
             ("the first part, once", vec![("stage 0", Fault::HalfThen(Box::new(Fault::Plugin { code: "timeout", message: "exec timed out", exit: 1, stderr: "" })))], vec![("stage 0", 2), ("stage 1", 1)]),
             ("finish, its answer lost", vec![("finish", Fault::RanThen(Box::new(Fault::Unreached("connection reset"))))], vec![("finish", 2)]),
+            ("a part cut by a signal", vec![("stage 1", Fault::HalfThen(Box::new(Fault::Ended(Some(143), "")))), ("stage 1", Fault::Ended(None, "Terminated"))], vec![("stage 0", 1), ("stage 1", 3), ("stage 2", 1)]),
+            ("finish, cut by a signal", vec![("finish", Fault::Ended(None, "")), ("finish", Fault::Ended(Some(137), "Killed"))], vec![("stage 0", 1), ("finish", 3)]),
             ("finish, unreached", vec![("finish", Fault::Unreached("dial tcp: i/o timeout"))], vec![("finish", 2)]),
         ];
         for (case, faults, runs) in cases {
@@ -2875,6 +2904,76 @@ mod tests {
         assert_eq!(plugin_error("{\"error\":{\"code\":\"network\"}}\n"), Some((Some("network".into()), String::new())));
         assert_eq!(plugin_error_said("{\"error\":{\"code\":\"network\"}}"), Some("network".into()));
         assert_eq!(plugin_error_said(r#"{"error":{"code":"timeout","message":"exec timeout after 60s"}}"#), Some("exec timeout after 60s".into()), "its code once");
+    }
+
+    /// A script cut off by a signal, as its exit says (none, or a shell's
+    /// 128 and the signal), failed on the way at every step, its exit said
+    /// whatever else was; a normal exit, a program not found, one that
+    /// crashed and `FINISH`'s refusals are the sandbox's own.
+    #[test]
+    fn a_script_cut_by_a_signal_failed_on_the_way() {
+        for step in [Step::Probe, Step::Stage, Step::Finish] {
+            for code in [None, Some(129), Some(130), Some(137), Some(141), Some(143)] {
+                let exit = code.map_or("it was ended by a signal".to_owned(), |code| format!("it exited {code}"));
+                for (out, err, said) in [
+                    ("", "", exit.clone()),
+                    ("", "Terminated\n", format!("Terminated ({exit})")),
+                    ("", "Killed", format!("Killed ({exit})")),
+                    ("Terminated\n", "", format!("Terminated ({exit})")),
+                    ("", exit.as_str(), exit.clone()),
+                ] {
+                    let e = classify(step, code, out, err);
+                    assert_eq!((e.kind, e.code.as_deref(), e.transient), (EnsureErrorKind::Transport, None, true), "{step:?} {code:?} {out:?} {err:?}");
+                    assert_eq!(e.message, said, "{step:?} {code:?} {out:?} {err:?}");
+                    assert!(crate::runner::sandbox_says_transient(&e.message.to_lowercase()), "a turn waits it out: {e}");
+                }
+                // Said past what is shown: its exit all the same.
+                let e = classify(step, code, "", &"x".repeat(1_000));
+                assert!(e.message.ends_with(&format!("({exit})")), "{e}");
+                // The plugin's own error first, whatever the exit.
+                let e = classify(step, code, r#"{"error":{"code":"unauthorized","message":"m"}}"#, "");
+                assert_eq!((e.kind, e.code.as_deref(), e.transient), (EnsureErrorKind::Transport, Some("unauthorized"), false), "{step:?} {code:?}");
+            }
+        }
+        for code in [1, 2, 126, 127, 132, 134, 135, 136, 139] {
+            for err in ["", "Terminated"] {
+                let e = classify(Step::Stage, Some(code), "", err);
+                assert_eq!((e.kind, e.transient), (EnsureErrorKind::Guest, false), "{code} {err:?}");
+            }
+        }
+        for code in 3..=5 {
+            let e = classify(Step::Finish, Some(code), "", "");
+            assert_eq!((e.kind, e.transient), (EnsureErrorKind::Guest, false), "{code}");
+        }
+    }
+
+    /// A part cut by a signal at every try fails the push on the way, tried
+    /// three times in all and said with its exit; one that crashed is the
+    /// sandbox's own, never tried again.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_part_cut_by_a_signal_every_time_fails_on_the_way() {
+        if !tools_present(&["base64", "gzip", "sha256sum"]) {
+            eprintln!("skipped: this machine has no base64, gzip or sha256sum");
+            return;
+        }
+        let dir = scratch("cut-parts");
+        let data = dir.join("hub");
+        let bin = dir.join("pill-node-src");
+        fake_node(&bin, true, 60_000);
+        for (at, code, stderr, said) in [("143", Some(143), "", "part 2 of 3 could not be sent: it exited 143"), ("signal", None, "Terminated", "part 2 of 3 could not be sent: Terminated (it was ended by a signal)")] {
+            let cut = Fault::Ended(code, stderr);
+            let flaky = Flaky::new(&dir.join(at), &[("stage 1", cut.clone()), ("stage 1", cut.clone()), ("stage 1", cut)]);
+            let why = push_parts(&flaky, &data, &bin, 25_000).await.unwrap_err();
+            assert_eq!((why.kind, why.transient), (EnsureErrorKind::Transport, true), "{why}");
+            assert_eq!(why.message, said);
+            assert_eq!((flaky.runs("stage 1"), flaky.runs("finish")), (3, 0));
+        }
+        let flaky = Flaky::new(&dir.join("crashed"), &[("stage 1", Fault::Ended(Some(139), "Segmentation fault"))]);
+        let why = push_parts(&flaky, &data, &bin, 25_000).await.unwrap_err();
+        assert_eq!((why.kind, why.transient), (EnsureErrorKind::Guest, false), "{why}");
+        assert_eq!(flaky.runs("stage 1"), 1, "never tried again");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The sandbox's own refusals are never tried again, and what was kept
@@ -3727,25 +3826,29 @@ mod tests {
         let why = push_or_fall_back(&exec, None, &data, NO_WAIT, move |_| async move { Ok::<_, String>(b) }, Some(move |_: Arch| async move { Ok::<_, String>(b2) })).await.unwrap_err();
         assert!(why.message.contains("nor could the hub's own"), "{why}");
 
-        // A failure on the way: never fallen back on, said as it is.
-        struct Cut;
+        // A failure on the way (unreached, or cut by a signal): never
+        // fallen back on, said as it is.
+        struct Cut(Result<(Option<i32>, String, String), String>);
         impl Exec for Cut {
             async fn run(&self, script: &str, _: &[&str], _: Option<Vec<u8>>, _: Duration) -> Result<(Option<i32>, String, String), String> {
                 if script == PROBE {
                     return Ok((Some(0), "os=Linux\narch=x86_64\ngzip=0\nbase64=1\n".into(), String::new()));
                 }
-                Err("connection reset by peer".into())
+                self.0.clone()
             }
         }
-        let n = newer.clone();
-        let asked = std::sync::atomic::AtomicBool::new(false);
-        let fall_back = |_: Arch| {
-            asked.store(true, Ordering::SeqCst);
-            async { Err::<PathBuf, String>("the hub's own".into()) }
-        };
-        let why = push_or_fall_back(&Cut, None, &data, NO_WAIT, move |_| async move { Ok::<_, String>(n) }, Some(fall_back)).await.unwrap_err();
-        assert!(why.is_transport(), "{why}");
-        assert!(!asked.load(Ordering::SeqCst), "never fallen back on for a failure on the way");
+        let ended = |code: Option<i32>| Ok((code, String::new(), String::new()));
+        for (cut, said) in [(Err("connection reset by peer".to_owned()), "connection reset by peer"), (ended(Some(143)), "it exited 143"), (ended(None), "it was ended by a signal")] {
+            let n = newer.clone();
+            let asked = std::sync::atomic::AtomicBool::new(false);
+            let fall_back = |_: Arch| {
+                asked.store(true, Ordering::SeqCst);
+                async { Err::<PathBuf, String>("the hub's own".into()) }
+            };
+            let why = push_or_fall_back(&Cut(cut), None, &data, NO_WAIT, move |_| async move { Ok::<_, String>(n) }, Some(fall_back)).await.unwrap_err();
+            assert!(why.is_transport() && why.transient && why.message.ends_with(said), "{why}");
+            assert!(!asked.load(Ordering::SeqCst), "never fallen back on for a failure on the way: {said}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
