@@ -21,6 +21,7 @@ import { Select } from "../Select";
 import { toast } from "../kit/Toast";
 import { offersUnbind, reachRefusal, reachSetArgs, targetedRefusal, type TargetedRefusal } from "./resourceReach";
 import { oncePending, placeLane, wholeWriter } from "./writeLane";
+import { onHubSwitch } from "../shell/hubSwitch";
 import { parentStateFrom, resolveThreadReaching, sameReaching } from "./threadReach";
 
 /** The rows a reach reads, kept current: projects, compartments, threads and lines. */
@@ -460,12 +461,14 @@ export function askedOk(h: Asked | null): string {
  * Access set row by row, shared by the two ways a page draws it (`ReachSection`, `LReachSection`): what each row reads,
  * and each change. One change goes at a time, each built on the one before it: until the row's own echo of a change
  * comes back, the next is built on what was sent, never on the row as it was, so two rows changed in quick succession
- * never undo each other, and no row waits disabled (it keeps the focus). A change the hub refuses because it would take
- * the thing from threads that stand on it now is held (`held`) for the question; any other refusal puts the rows back
- * (`reset`) and comes back as its words, said through `reachRefusal` (a dotted name, an untitled thread, never an id).
+ * never undo each other, and no row waits disabled (it keeps the focus). The rows read what was sent until then too: a
+ * row back at its old value between the hub's answer and its echo would take a pick of that value for no change.
+ * A change the hub refuses because it would take the thing from threads that stand on it now is held (`held`) for the
+ * question; any other refusal puts the rows back (`reset`) and comes back as its words, said through `reachRefusal`
+ * (a dotted name, an untitled thread, never an id).
  * A row put back after it was picked (Cancel, Close, a refusal) has the focus again.
  */
-export function useReachEdit(props: { target: ReachTarget; row: Row; name: string; inherit?: { inheriting: boolean } }) {
+export function useReachEdit(props: { target: ReachTarget; row: Row; name: string; inherit?: { inheriting: boolean; from: Reach } }) {
   const { projects, compartments, name } = useReachRows();
   const channels = useRows("channel", () => ({ kind: "channel", order: [{ field: "name" }] }));
   const outside = useRows("thread", () => ({ kind: "thread", where: { project: null }, order: [{ field: "last_at", desc: true }] }));
@@ -475,7 +478,22 @@ export function useReachEdit(props: { target: ReachTarget; row: Row; name: strin
   // (`targetedRefusal`): null when the refusal is not that one.
   let targeted: TargetedRefusal | null = null;
   const { why, busy, act, setWhy, rejected, rev: actRev } = useAct("Not changed", (reason) => ((named = strandedNames(reason)), (targeted = targetedRefusal(reason)), reachRefusal(reason)));
-  const r = () => reachOf(props.row);
+  // One lane per thing (writeLane.ts): a place's is shared with every other row that writes the place (Work, At once,
+  // On). Each change is built on the last reach of this section that held until the row reaches the revision the hub
+  // applied it at (its answer's), never on the row as it was, so a later change never undoes the one before it.
+  const rev = () => Number(props.row.rev ?? 0);
+  const saved = () => reachOf(props.row);
+  // A thing that inherits (an Isolated VM, a provider) and sets none of its own is `null` in the lane: a change built on
+  // it starts from what it inherits (`inherit.from`).
+  const lane = wholeWriter<Reach | null>(props.target.kind === "place" ? placeLane(props.target.place) : `reach:${JSON.stringify(props.target)}`, rev, () => (props.inherit?.inheriting ? null : saved()));
+  // What the rows read: the lane's latest. The lane is no signal, so each write that answers says so (`answered`).
+  const [answered, setAnswered] = createSignal(0, { ownedWrite: true });
+  const latest = () => (answered(), lane.now());
+  // Another hub, or the copy gone back: the lane forgets what was sent (`resetWriteLanes`), and the rows read the row.
+  onCleanup(onHubSwitch(() => setAnswered((n) => n + 1)));
+  /** It sets none of its own now, as last sent. */
+  const inheriting = () => !!props.inherit && latest() === null;
+  const r = () => latest() ?? props.inherit?.from ?? saved();
   const p = () => r().projects;
   const t = () => r().threads;
   const live = () => projects().filter((x) => x.state !== "archived").map((x) => ({ value: str(x.id), name: str(x.name) }));
@@ -526,13 +544,6 @@ export function useReachEdit(props: { target: ReachTarget; row: Row; name: strin
       choiceIn(root?.closest("section") ?? null, at)?.focus();
     });
   };
-  // One lane per thing (writeLane.ts): a place's is shared with every other row that writes the place (Work, At once,
-  // On). Each change is built on the last reach of this section that held until the row reaches the revision the hub
-  // applied it at (its answer's), never on the row as it was, so a later change never undoes the one before it.
-  const rev = () => Number(props.row.rev ?? 0);
-  // A thing that inherits (an Isolated VM, a provider) and sets none of its own is `null` in the lane: a change built on
-  // it starts from what it inherits (the row's reach, as the page gives it).
-  const lane = wholeWriter<Reach | null>(props.target.kind === "place" ? placeLane(props.target.place) : `reach:${JSON.stringify(props.target)}`, rev, () => (props.inherit?.inheriting ? null : r()));
   /**
    * Sends a reach: `true` once it holds or is held for the member to answer; else the refusal's words. `force`: the
    * question this is the yes of (its `held()`), sent forced only while that question is still the one open.
@@ -578,7 +589,9 @@ export function useReachEdit(props: { target: ReachTarget; row: Row; name: strin
    * one built on the latest (`now`; what it inherits while it sets none of its own).
    */
   const set = (next: Reach | null | ((from: Reach) => Reach), force: Asked | null = null): Promise<Wrote> =>
-    lane.write(typeof next === "function" ? (from: Reach | null) => next(from ?? r()) : next, (v) => send(v, force));
+    lane
+      .write(typeof next === "function" ? (from: Reach | null) => next(from ?? r()) : next, (v) => send(v, force))
+      .then((out) => (setAnswered((n) => n + 1), out));
   // The question's yes, once until it answers (#23132 N2): the Confirm's own `busy` comes only once the write leaves
   // the lane, so a second press while it waits behind another write of the place would queue a second forced write.
   const [answering, setAnswering] = createSignal(false, { ownedWrite: true });
@@ -606,6 +619,7 @@ export function useReachEdit(props: { target: ReachTarget; row: Row; name: strin
     channels,
     why,
     busy,
+    inheriting,
     r,
     p,
     t,

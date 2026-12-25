@@ -1026,7 +1026,7 @@ test("a stranded change names its threads by title (untitled: a thread), whateve
   // Built on the last reach that held until the row reaches its applied revision, in the place's lane when it is a
   // place's (writeLane.ts wholeWriter; write-lane.test.mjs).
   // A thing that inherits (an Isolated VM, a provider) and sets none of its own is `null` in its lane (Thread Mobility S3).
-  assert.match(edit, /const lane = wholeWriter<Reach \| null>\(props\.target\.kind === "place" \? placeLane\(props\.target\.place\) : `reach:\$\{JSON\.stringify\(props\.target\)\}`, rev, \(\) => \(props\.inherit\?\.inheriting \? null : r\(\)\)\);/);
+  assert.match(edit, /const lane = wholeWriter<Reach \| null>\(props\.target\.kind === "place" \? placeLane\(props\.target\.place\) : `reach:\$\{JSON\.stringify\(props\.target\)\}`, rev, \(\) => \(props\.inherit\?\.inheriting \? null : saved\(\)\)\);/);
   assert.match(edit, /return \{ ok: true, rev: actRev\(\), out: true \};/);
   // N2 (#23132): the question's yes goes once until it answers, guarded before it enters the lane, and its button is
   // busy from the press (not only once the write leaves the lane); the guard's logic is write-lane.test.mjs's.
@@ -1103,6 +1103,7 @@ const flatSolid = {
     let value = v;
     return [() => value, (next) => (value = typeof next === "function" ? next(value) : next)];
   },
+  onCleanup: () => {},
   createMemo: (fn) => fn,
   For: stub,
   Show: stub,
@@ -1113,7 +1114,7 @@ const flatSolid = {
  * as `answers` says, recording what was sent. A refusal is said through the hook's own words (`say`), so the
  * threads it names are the question's.
  */
-async function reachEdit(answers) {
+async function reachEdit(answers, thing = {}) {
   const lane = await load("settings/writeLane");
   lane.resetLanes();
   const sent = [];
@@ -1143,12 +1144,44 @@ async function reachEdit(answers) {
     "./writeLane": lane,
     "./Form": { useAct, uid: () => "ra" },
     "../sync": { useRows: () => () => [] },
-    "@pill/sync": { reachOf: (row) => row.reach, tidy: (r) => r },
+    "./resourceReach": resourceReach,
+    "@pill/sync": { reachOf: (row) => row.reach, tidy: (r) => r, inherits: (t) => t.kind !== "place", reachSetOf: (target, _reach, force) => ({ target, inherit: true, force }) },
   });
   const row = { id: "plc_1", rev: 10, reach: { projects: { kind: "all" }, threads: { kind: "all_outside" }, except: [], lines: [] } };
-  const edit = reach.useReachEdit({ target: { kind: "place", place: "plc_1" }, row, name: "Spare box" });
-  return { lane, edit, sent };
+  const props = { target: { kind: "place", place: "plc_1" }, row, name: "Spare box", ...thing };
+  const edit = reach.useReachEdit(props);
+  return { lane, edit, sent, props };
 }
+
+test("a reach the hub took is what the rows read until its echo: a pick back in between is sent, never taken for no change", async () => {
+  const everywhere = { projects: { kind: "all" }, threads: { kind: "all_outside" }, except: [], lines: [] };
+  const home = { projects: { kind: "none" }, threads: { kind: "all_outside" }, except: [], lines: [] };
+  // A provider that follows Everywhere, kept to Personal & Home, then back before the row's echo of either.
+  const provider = { target: { kind: "sandbox_provider", provider: "sbx_1" }, row: { rev: 10, reach: everywhere }, inherit: { inheriting: true, from: everywhere } };
+  const { edit, sent, props } = await reachEdit([{ ok: true, rev: 11 }, { ok: true, rev: 12 }, { ok: true, rev: 13 }], provider);
+  assert.equal(edit.inheriting(), true);
+  assert.equal(await edit.set(home), true);
+  // The hub has answered; the row still says Everywhere (rev 10). Read as Everywhere, picking Everywhere is no change.
+  assert.equal(edit.inheriting(), false, "the row still at 10 reads as what was sent");
+  assert.deepEqual(edit.r(), home);
+  assert.equal(await edit.set(null), true);
+  assert.equal(edit.inheriting(), true);
+  // The first echo comes after the second write held: still what was sent last, never back to Personal & Home.
+  props.row = { rev: 11, reach: home };
+  props.inherit = { inheriting: false, from: everywhere };
+  assert.equal(edit.inheriting(), true, "the first write's echo never shows over the second");
+  assert.deepEqual(edit.r(), everywhere, "what it inherits, not the reach it had");
+  // Custom from there starts as what it inherits, not as Personal & Home.
+  assert.equal(await edit.set((from) => from), true);
+  assert.deepEqual(sent.at(-1).reach, everywhere);
+  // Caught up, the row is read again: a change made elsewhere shows.
+  props.row = { rev: 14, reach: home };
+  assert.deepEqual(edit.r(), home);
+  // A refusal shows nothing it was not given.
+  const no = await reachEdit([{ ok: false, why: "invalid", reason: "No" }], { ...provider });
+  assert.equal(typeof (await no.edit.set(home)), "string", "refused, in words");
+  assert.equal(no.edit.inheriting(), true);
+});
 
 test("Unbind pressed, then the question called off while the yes waits in the place's lane: nothing is unbound (#23779 Minor 2)", async () => {
   const stranded = { ok: false, why: "stranded", reason: "Spare box would leave out the thread Notes (thr_01M9TXDHNVSGE416VZ2Z9B9VY5) through its place: move them first, or force it to unbind them" };

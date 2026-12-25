@@ -825,6 +825,101 @@ test("a steer not in its transcript yet is drawn again after a reload, and forgo
   }
 });
 
+test("a steer kept through a reload stays drawn when the hub answers, with nothing newer, before the device's own pieces are read", async () => {
+  const kept = new Map();
+  globalThis.sessionStorage = {
+    getItem: (k) => (kept.has(k) ? kept.get(k) : null),
+    setItem: (k, v) => void kept.set(k, String(v)),
+    removeItem: (k) => void kept.delete(k),
+  };
+  // The real engine over a device whose read of the thread is held, and a hub the test plays (its messages not deflated).
+  const { Engine } = await load("../../sync/src/engine", { fflate: "const Inflate = class {};" });
+  let line;
+  class Hub {
+    static OPEN = 1;
+    readyState = 0;
+    bufferedAmount = 0;
+    sent = 0;
+    constructor() {
+      line = this;
+      setTimeout(() => ((this.readyState = 1), this.onopen?.({ type: "open" })), 0);
+    }
+    send() {
+      this.sent++;
+    }
+    close(code = 1000, reason = "") {
+      this.readyState = 3;
+      setTimeout(() => this.onclose?.({ type: "close", code, reason }), 0);
+    }
+    hub(frame) {
+      this.onmessage?.({ data: new Uint8Array([1, 0, ...new TextEncoder().encode(J(frame))]).buffer });
+    }
+  }
+  const until = async (ok, what) => {
+    for (let i = 0; i < 400 && !ok(); i++) await new Promise((r) => setTimeout(r, 5));
+    assert.ok(ok(), what);
+  };
+  const t = "thr_03100000000000000000000000";
+  const words = "deploy after the tests";
+  let engine;
+  let release;
+  try {
+    const now = Date.now();
+    const before = await load("thread/pending");
+    before.steeredNow(t, words, []);
+    await settle();
+    before.pendingFor(t, [at(20, "first"), ag(21)], [], "running", false, now);
+    assert.equal(JSON.parse(kept.get("pill.pending-steers.v1"))[0].since, 21);
+
+    // The page is loaded again. The thread went on to 40 before it was, and the device holds it all.
+    const after = await load("thread/pending");
+    const piece = (seq) => ({ seq, at: seq, block: seq, entry: { kind: "note", text: `p${seq}` } });
+    const reading = new Promise((r) => (release = r));
+    const nothing = async () => {};
+    const disk = {
+      loadFirst: async () => ({ member: "mem_1", have: { core: 5, open: 5, threads: 5 }, tails: { [t]: 40 }, rows: [], outbox: [], deltas: new Map(), slim: [] }),
+      loadRest: async () => ({ rows: [], deltas: new Map() }),
+      loadRuns: async () => (await reading, [{ thread: t, after: 0, last: 40, pieces: Array.from({ length: 40 }, (_, i) => piece(i + 1)), bytes: 2_000, live: false, touched: 1 }]),
+      loadOutbox: async () => [],
+      ...Object.fromEntries(["saveRoute", "save", "putCommand", "dropCommand", "replaceOutbox", "clear"].map((k) => [k, nothing])),
+      close() {},
+    };
+    const windows = [];
+    const post = (m) => m.op === "values" && windows.push(...m.values.filter((v) => v.sub === 7).map((v) => v.value));
+    engine = new Engine({ url: "wss://hub.example.com/", token: "t", disk, post, socket: Hub, locks: null, waitFirst: 10_000, saveEvery: 600_000, checkpointAfter: 600_000 });
+    await engine.start();
+    await until(() => line?.sent > 0, "the hello");
+    line.hub({ t: "welcome", member: "mem_1", rev: 5, version: 1, features: ["catch_up_parts"], hub_key: "hpk_0123456789abcdef0123", device: "dev_1" });
+    engine.handle({ op: "sub", sub: 7, what: { thread: t } });
+    // As the pane draws it (Thread.tsx `sentAhead`), at every window it is given and before the first.
+    let looked = 0;
+    const look = () => {
+      for (const w of [undefined, ...windows].slice(looked ? looked + 1 : 0)) {
+        looked = w ? looked + 1 : looked;
+        const turns = w?.pieces.length ? [at(20, "first"), ag(w.last)] : [];
+        const drawn = after.pendingFor(t, turns, [], "running", false, now + 1_000, after.transcriptRead(w, turns.length), w?.after ?? 0);
+        assert.deepEqual(drawn.map((x) => x.text), [words], `drawn over ${J(w && { ...w, pieces: w.pieces.length })}`);
+      }
+    };
+    look();
+    line.hub({ t: "pieces", thread: t, after: 40, pieces: [], live: true });
+    await until(() => engine.threads.run(t), "the hub's answer taken");
+    await new Promise((r) => setTimeout(r, 20));
+    look();
+    release();
+    await until(() => windows.at(-1)?.pieces.length === 40, "drawn from the device");
+    look();
+    await settle();
+    assert.equal(JSON.parse(kept.get("pill.pending-steers.v1") ?? "[]").length, 1, "still kept for the next reload");
+    after.forget(t);
+    before.forget(t);
+  } finally {
+    release?.();
+    engine?.stop();
+    delete globalThis.sessionStorage;
+  }
+});
+
 // Step 4 (Review 1, M2 and M3): a copy above the window, and a message handed over while the window loads.
 
 test("a message whose copy is above the window is scrolled past: no longer drawn at the end, nor kept", async () => {

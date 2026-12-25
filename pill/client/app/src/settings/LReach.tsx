@@ -40,14 +40,13 @@ export function LReachSection(props: {
   /**
    * A thing that inherits a reach (an Isolated VM: its machine's; a sandbox provider: everywhere): a "Mode" row first,
    * `same` (what it inherits, in words: "Same as machine", "Everywhere"), "Personal & Home only" or "Custom", and the
-   * rows below only while it sets its own. `inheriting`: it sets none of its own now. `said`: what it inherits, in a few
-   * words, under the Mode row while it follows it.
+   * rows below only while it sets its own. `inheriting`: it sets none of its own now. `from`: the reach it
+   * inherits. `said`: that, in a few words, under the Mode row while it follows it.
    */
-  inherit?: { inheriting: boolean; same: string; said?: string };
+  inherit?: { inheriting: boolean; from: Reach; same: string; said?: string };
   data?: Record<`data-${string}`, string>;
 }): JSX.Element {
-  const inheriting = () => !!props.inherit?.inheriting;
-  const { name, channels, why, busy, r, p, t, live, comps, threads, threadsPage, setThreadsOpen, sealed, except, only, inComps, someThreads, kinds, held, answering, unbind, asking, setAsking, reset, set, patch, pickProjects, pickHome, picking, dismiss, cancel, root } = useReachEdit(props);
+  const { name, channels, why, busy, inheriting, r, p, t, live, comps, threads, threadsPage, setThreadsOpen, sealed, except, only, inComps, someThreads, kinds, held, answering, unbind, asking, setAsking, reset, set, patch, pickProjects, pickHome, picking, dismiss, cancel, root } = useReachEdit(props);
   /** From a list's Done (`LSubset` says nothing itself): a refusal is said in a toast. */
   const patchList = (change: Partial<Reach>) => void patch(change).then((w) => w === true || toast({ text: typeof w === "string" && w ? w : "Not changed", tone: "fault" }));
   // Custom picked over Personal & Home only: its rows are what is edited now, so Mode says Custom though they match.

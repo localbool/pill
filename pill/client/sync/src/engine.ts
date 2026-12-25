@@ -551,6 +551,16 @@ export class Engine {
   /** Runs being read from the device, by thread. */
   private runReads = new Map<string, Promise<void>>();
   /**
+   * Of those, the threads not drawn until their run is in, whatever the hub sends meanwhile. Drawn from that alone, a
+   * window would say it is read and lack what the device holds: empty, where the hub had nothing newer.
+   */
+  private undrawn = new Set<string>();
+  /**
+   * The last read of runs from the device failed (a database that does not answer, say). Until one is read, threads
+   * are drawn from the hub at once, rather than each wait out a read of its own.
+   */
+  private runsFailed = false;
+  /**
    * While the second read is out: the rows the hub put or took since the start, and the collections it sent whole.
    * What the second read brings of them is older, and is not taken (`readRest`). Null once the second read is in.
    */
@@ -1200,17 +1210,30 @@ export class Engine {
       else if (t in this.savedTails) wanted.push(t);
     }
     if (wanted.length && this.disk.loadRuns) {
-      const read = this.disk
-        .loadRuns(wanted)
-        .then(
-          (runs) => this.takeDiskRuns(wanted, runs),
-          // Not read: the runs stay on the device, still counted as there (`savedTails`), and their threads are drawn.
-          () => this.drawThreads(wanted),
-        )
-        .finally(() => {
-          for (const t of wanted) if (this.runReads.get(t) === read) this.runReads.delete(t);
-        });
-      for (const t of wanted) this.runReads.set(t, read);
+      // Over before its threads are drawn: none is while it waits for its read (`undrawn`).
+      const over = (failed: boolean) => {
+        this.runsFailed = failed;
+        for (const t of wanted) {
+          if (this.runReads.get(t) !== read) continue;
+          this.runReads.delete(t);
+          this.undrawn.delete(t);
+        }
+      };
+      const read: Promise<void> = this.disk.loadRuns(wanted).then(
+        (runs) => (over(false), this.takeDiskRuns(wanted, runs)),
+        // Not read: the runs stay on the device, still counted as there (`savedTails`), and their threads are drawn, with
+        // those of any other read still out.
+        () => {
+          over(true);
+          const waiting = [...this.undrawn];
+          this.undrawn.clear();
+          this.drawThreads([...wanted, ...waiting]);
+        },
+      );
+      for (const t of wanted) {
+        this.runReads.set(t, read);
+        if (!this.runsFailed) this.undrawn.add(t);
+      }
       waits.push(read);
     } else if (wanted.length) {
       this.takeDiskRuns(wanted, []);
@@ -2514,9 +2537,8 @@ export class Engine {
         void this.readRuns([what.thread]);
       }
     }
-    // A thread whose run is still being read from the device is drawn when it is in, not empty first.
-    const reading = sub.thread !== undefined && this.runReads.has(sub.thread) && !this.threads.run(sub.thread);
-    if (answer && this.ready && !reading) this.refresh(sub);
+    // A thread whose run is still being read from the device is drawn when it is in (`undrawn`), not empty first.
+    if (answer && this.ready) this.refresh(sub);
     return sub;
   }
 
@@ -2902,7 +2924,7 @@ export class Engine {
     } else if (sub.list) {
       const held = this.lists.get(sub.list);
       if (held) out.push({ sub: sub.sub, value: sub.picks ? this.picksOf(sub, held.list) : held.list.keys });
-    } else if (sub.thread) {
+    } else if (sub.thread && !this.undrawn.has(sub.thread)) {
       out.push({ sub: sub.sub, value: this.window(sub.thread, sub.limit ?? 200, sub) });
     }
   }
@@ -3437,6 +3459,7 @@ export class Engine {
     }
     if (this.touchedThreads.size) {
       for (const thread of this.touchedThreads) {
+        if (this.undrawn.has(thread)) continue;
         for (const id of this.threadSubs.get(thread) ?? []) {
           const sub = this.subs.get(id);
           if (sub) {
@@ -3897,6 +3920,7 @@ export class Engine {
     this.cancelCheckpoint();
     this.threads.clear();
     this.savedTails = {};
+    this.undrawn.clear();
     this.lastRoute = null;
     this.deltas.clear();
     this.retiredKinds.clear();

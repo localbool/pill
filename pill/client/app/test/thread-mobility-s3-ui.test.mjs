@@ -119,6 +119,36 @@ const valueOf = (sec, row) => `(() => {
   const li = [...document.querySelectorAll(${J(sec)} + ' li')].find((l) => (l.querySelector('.us-row-n')?.textContent ?? '').trim() === ${J(row)});
   return li?.querySelector('select')?.value ?? null;
 })()`;
+/**
+ * Picks `value` once the row's last write has answered: a choice waits while one is out (a pick made then is put back,
+ * Form.tsx `LChoice`), and the hub's own rows show a write before its answer is back on the page. Picked as soon as it
+ * has, before the row's echo, on purpose: the change is still sent. The row keeps the value picked from then on (`kept`).
+ */
+async function pick(app, sec, row, value) {
+  const li = `[...document.querySelectorAll(${J(sec)} + ' li')].find((l) => (l.querySelector('.us-row-n')?.textContent ?? '').trim() === ${J(row)})`;
+  return app.run(`new Promise((done) => {
+    const t0 = performance.now();
+    const look = () => {
+      const li = ${li};
+      if (li && !li.querySelector('[aria-busy=true]')) {
+        const picked = ${choose(sec, row, value)};
+        const seen = (window.__picked = []);
+        const watch = () => {
+          if (window.__picked !== seen) return;
+          const now = ${valueOf(sec, row)};
+          if (now !== null && now !== seen.at(-1)) seen.push(now);
+          requestAnimationFrame(watch);
+        };
+        requestAnimationFrame(watch);
+        done(picked);
+      } else if (performance.now() - t0 > 15000) done(false);
+      else setTimeout(look, 0);
+    };
+    look();
+  })`);
+}
+/** The last row picked showed only the value picked since: never the old one again between the hub's answer and its echo. */
+const kept = async (app, value) => assert.deepEqual(await app.run(`window.__picked`), [value], `the row keeps what was picked: ${value}`);
 const rowNames = (sec) => `[...document.querySelectorAll(${J(sec)} + ' li .us-row-n')].map((e) => e.textContent.trim())`;
 
 /** The whole page in one shot: the frame made as tall as what it scrolls, shot, then put back. */
@@ -181,18 +211,18 @@ test("Thread Mobility S3: Isolated VM and provider access, the mid-thread picker
     assert.deepEqual(await app.run(rowNames(VM)), ["Mode"], "following the machine: only Mode");
     assert.deepEqual(await app.run(`[...document.querySelector(${J(VM)}).querySelectorAll('option')].map((o) => o.textContent.trim())`), ["Same as machine", "Personal & Home only", "Custom"]);
     // Two clicks: the Mode, then Personal & Home only.
-    assert.equal(await app.run(choose(VM, "Mode", "home")), true);
+    assert.equal(await pick(app, VM, "Mode", "home"), true);
     const said = `(() => ({ asked: document.querySelector('.u-confirm')?.textContent ?? '', toast: [...document.querySelectorAll('[class*=u-toast]')].map((t) => t.textContent.trim()).filter(Boolean).join(' | ') }))()`;
     assert.ok(await settle(() => vmReach()?.projects?.kind === "none" && vmReach()?.threads?.kind === "all_outside"), `kept to Personal & Home: ${J(vmReach())} ${J(await app.run(said))}`);
     await app.until(`${valueOf(VM, "Mode")} === 'home' && ${valueOf(VM, "Projects")} === 'none' && ${valueOf(VM, "Personal & Home")} === 'all_outside'`, 15_000);
-    assert.equal(await app.run(choose(VM, "Mode", "inherit")), true);
+    assert.equal(await pick(app, VM, "Mode", "inherit"), true);
     assert.ok(await settle(() => vmReach() === null), `back to the machine's: ${J(vmReach())}`);
     await app.until(`${valueOf(VM, "Mode")} === 'inherit'`, 15_000);
-    assert.equal(await app.run(choose(VM, "Mode", "custom")), true);
+    assert.equal(await pick(app, VM, "Mode", "custom"), true);
     assert.ok(await settle(() => vmReach() !== null && vmReach().projects?.kind === "all"), `its own, starting as the machine's: ${J(vmReach())}`);
     await app.until(`${valueOf(VM, "Mode")} === 'custom' && ${rowNames(VM)}.includes('Projects')`, 15_000);
     // Its own rows, set row by row: Personal & Home: None keeps it to projects' work.
-    assert.equal(await app.run(choose(VM, "Personal & Home", "none")), true);
+    assert.equal(await pick(app, VM, "Personal & Home", "none"), true);
     assert.ok(await settle(() => vmReach()?.threads?.kind === "none" && vmReach()?.projects?.kind === "all"), `Personal & Home: None: ${J(vmReach())}`);
     clean(await app.run(CLEAN(`document.querySelector('.us-page')`)), "machine page");
 
@@ -207,7 +237,7 @@ test("Thread Mobility S3: Isolated VM and provider access, the mid-thread picker
         await at(app, v, mode);
         await openPlaces(app, studio.id);
         await app.until(`!!document.querySelector(${J(VM)}) && ${valueOf(VM, "Mode")} === 'custom'`, 20_000);
-        assert.equal(await app.run(choose(VM, "Mode", "home")), true, `${tag}: Personal & Home only`);
+        assert.equal(await pick(app, VM, "Mode", "home"), true, `${tag}: Personal & Home only`);
         await app.until(`!!document.querySelector('.u-confirm')`, 15_000).catch(async (e) => assert.fail(`${tag}: ${e.message}: ${J(await app.run(said))}`));
         await pause(400);
         const asked = await app.run(question);
@@ -235,7 +265,7 @@ test("Thread Mobility S3: Isolated VM and provider access, the mid-thread picker
     step("the question's yes (Review 1 P2-4, N1-b): Save anyway sends the reach forced; the new reach holds and the discussion keeps where it runs");
     const targetOf = (id) => rows(app.hub, "thread").find((t) => t.id === id)?.target ?? null;
     assert.equal(targetOf(discussion.id), `vm:${studio.id}`, "control: still set to run there");
-    assert.equal(await app.run(choose(VM, "Mode", "home")), true);
+    assert.equal(await pick(app, VM, "Mode", "home"), true);
     await app.until(`!!document.querySelector('.u-confirm')`, 15_000).catch(async (e) => assert.fail(`${e.message}: ${J(await app.run(said))}`));
     await press("Save anyway");
     await app.until(`!document.querySelector('.u-confirm')`, 15_000);
@@ -252,7 +282,7 @@ test("Thread Mobility S3: Isolated VM and provider access, the mid-thread picker
     assert.ok(studioPlace, "Studio's place");
     const placeSet = (reach) => cmd(app.hub, "reach.set", { target: { kind: "place", place: studioPlace.id }, reach, force: true });
     assert.equal(placeSet({ projects: { kind: "all" }, threads: { kind: "none" } }).ok, true, "the machine kept to projects' work");
-    assert.equal(await app.run(choose(VM, "Mode", "inherit")), true);
+    assert.equal(await pick(app, VM, "Mode", "inherit"), true);
     await app.until(`!!document.querySelector('.u-confirm')`, 15_000).catch(async (e) => assert.fail(`${e.message}: ${J(await app.run(said))}`));
     assert.match(await app.run(`document.querySelector('.u-confirm').textContent`), /is set to run there and will stay blocked there until moved\./);
     await press("Save anyway");
@@ -292,9 +322,23 @@ test("Thread Mobility S3: Isolated VM and provider access, the mid-thread picker
     await app.until(`!!document.querySelector(${J(PROV)})`, 20_000);
     assert.equal(await app.run(valueOf(PROV, "Mode")), "inherit");
     assert.deepEqual(await app.run(`[...document.querySelector(${J(PROV)}).querySelectorAll('option')].map((o) => o.textContent.trim()).slice(0, 3)`), ["Everywhere", "Personal & Home only", "Custom"]);
-    assert.equal(await app.run(choose(PROV, "Mode", "home")), true);
+    assert.equal(await pick(app, PROV, "Mode", "home"), true);
     assert.ok(await settle(() => providerReach()?.projects?.kind === "none"), `the provider kept to Personal & Home: ${J(providerReach())}`);
-    assert.equal(await app.run(choose(PROV, "Mode", "inherit")), true);
+    await app.until(`!document.querySelector(${J(PROV)} + ' [aria-busy=true]')`, 15_000);
+    await pause(300);
+    await kept(app, "home");
+    // Picked again and again, each as soon as the one before it has answered: the hub ends at the last, every time.
+    for (let n = 0; n < 5; n++) {
+      assert.equal(await pick(app, PROV, "Mode", "inherit"), true);
+      assert.equal(await pick(app, PROV, "Mode", "home"), true);
+      assert.equal(await pick(app, PROV, "Mode", "inherit"), true);
+      assert.ok(await settle(() => providerReach() === null), `picked back as soon as the pick before it answered (${n}): ${J(providerReach())}`);
+      await pause(300);
+      await kept(app, "inherit");
+      assert.equal(await pick(app, PROV, "Mode", "home"), true);
+      assert.ok(await settle(() => providerReach()?.projects?.kind === "none"), `and kept to Personal & Home again (${n}): ${J(providerReach())}`);
+    }
+    assert.equal(await pick(app, PROV, "Mode", "inherit"), true);
     assert.ok(await settle(() => providerReach() === null), `the provider serves every work again: ${J(providerReach())}`);
     await app.until(`${valueOf(PROV, "Mode")} === 'inherit'`, 15_000);
     // The provider's forced path (Review 1 P2-4, Review 2 R1): now that MOBILITY-S2 landed, setting a project's
@@ -302,7 +346,7 @@ test("Thread Mobility S3: Isolated VM and provider access, the mid-thread picker
     // Personal & Home asks first. With nowhere isolated to fall back on, forcing keeps it there (N1-b): "Save anyway".
     const onProvider = cmd(app.hub, "thread.set_target", { thread: discussion.id, target: `sandbox:${provider.id}` });
     assert.equal(onProvider.ok, true, `setting discussion to provider sandbox must succeed post-S2: ${J(onProvider)}`);
-    assert.equal(await app.run(choose(PROV, "Mode", "home")), true);
+    assert.equal(await pick(app, PROV, "Mode", "home"), true);
     step("the provider's question: Save anyway, sent forced; the discussion keeps where it runs");
     await app.until(`!!document.querySelector('.u-confirm')`, 15_000).catch(async (e) => assert.fail(`${e.message}: ${J(await app.run(said))}`));
     assert.match(await app.run(`document.querySelector('.u-confirm').textContent`), /Home Offbox is in use[\s\S]*is set to run there and will stay blocked there until moved\./);

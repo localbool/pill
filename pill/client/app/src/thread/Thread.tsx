@@ -194,7 +194,7 @@ import { OPEN_MS, createThreadFollow } from "./follow";
 import { failureNews } from "./failureNews";
 import { RETRY_MS } from "./stopping";
 import { autoMore, newPager, resetPager } from "./autoMore";
-import { aheadOfQueue, awayOf, blockedByAsk, droppedHere, firstInlineKey, forget, headWait, idPart, inlinePendingFor, pendingFor, projectArchivedOf, takesNow, turnFailedAt, turnSince, turnTakes, turnUnsaid, waitCancelledAt } from "./pending";
+import { aheadOfQueue, awayOf, blockedByAsk, droppedHere, firstInlineKey, forget, headWait, idPart, inlinePendingFor, pendingFor, projectArchivedOf, takesNow, transcriptRead, turnFailedAt, turnSince, turnTakes, turnUnsaid, waitCancelledAt } from "./pending";
 import type { InlineTurn } from "./pending";
 import { isStopping, requestStop, settleStop } from "./stopping";
 import { liveEndOf, openTurnStart } from "./ranAhead";
@@ -2771,7 +2771,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   // while none streams) in the flow above the live end (`inlineCurrent`).
   const inlineQueued = createMemo(() => {
     const w = window() as Window | undefined;
-    const ready = !!w && !w.failed && !(w.loading && turns().length === 0);
+    const ready = transcriptRead(w, turns().length);
     const state = str(row()?.state);
     const taking = turnTakes(row());
     const liveTurn = liveEndKind() !== "waiting" && (running() || ranAhead());
@@ -2818,7 +2818,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   const placed = createMemo(() => {
     const w = window() as Window | undefined;
     // Not before the turns are read in: a card drawn at the end a moment, then moved into its turn, would jump.
-    const ready = !!w && !w.failed && !(w.loading && turns().length === 0);
+    const ready = transcriptRead(w, turns().length);
     const next = placeDeliverables(turns(), threadFiles.list(), { hasEarlier: !!w?.more });
     return (lastPlaced = keepPlacement(lastPlaced, ready ? next : { at: new Map(), loose: [], all: next.all }));
   });
@@ -3035,7 +3035,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     // Drawn again (another thread, a tab, a reload): until the transcript is read, nothing drawn as sent is matched to
     // a copy or let go of (pending.ts).
     const w = window() as Window | undefined;
-    const ready = !!w && !w.failed && !(w.loading && turns().length === 0);
+    const ready = transcriptRead(w, turns().length);
     // The message the running turn took, or may be taking while the hub has not said (`turnTakes`), still queued while
     // the node takes it: drawn as sent, never as queued.
     const taking = turnTakes(row());
@@ -3976,7 +3976,9 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   );
   // Show earlier stays the one button while older pieces come, page after page: it says so and is not pressed again,
   // and keeps the focus. Between pages read in one after another it holds a moment, so it does not flicker back.
-  const loading = () => !!window()?.loading;
+  // Older ones alone: a thread's first pieces on their way (`loading`, with nothing before them known: no `more`) are
+  // the pane opening, and held a moment as older ones they were said to be.
+  const loading = () => !!window()?.loading && !!window()?.more;
   const [busy, setBusy] = createSignal(false, { ownedWrite: true });
   let idle: ReturnType<typeof setTimeout> | undefined;
   createEffect(loading, (on) => {

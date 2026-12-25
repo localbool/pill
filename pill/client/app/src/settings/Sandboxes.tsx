@@ -1971,7 +1971,7 @@ function ProviderPage(props: { provider: Row; go: GoTo }): JSX.Element {
           target={{ kind: "sandbox_provider", provider: id() }}
           row={{ reach: (p().reach ?? null) as Row | null, rev: m.workspace()?.rev ?? 0 } as Row}
           name={str(p().name)}
-          inherit={{ inheriting: !p().reach, same: "Everywhere" }}
+          inherit={{ inheriting: !p().reach, from: reachOf(undefined), same: "Everywhere" }}
           data={{ "data-provider-reach": id() }}
         />
         <Show when={listed()}>

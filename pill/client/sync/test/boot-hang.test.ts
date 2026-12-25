@@ -176,6 +176,24 @@ test("a launch read that never answers fails once its time is up, and its connec
   assert.deepEqual(await next, []);
 });
 
+test("a read of threads' runs that never answers fails once its time is up, and its connection is let go for the next use", async () => {
+  const { factory, opens } = heldFactory();
+  const disk = new IdbDisk("runs-hang", factory, { openTimeoutMs: 300, loadRunsTimeoutMs: 100 });
+  const db = new Db();
+  succeed(opens[0]!, db);
+  const { ms, error } = await failsIn(disk.loadRuns(["thr_1"]));
+  assert.ok(error instanceof DiskTimeout, `a DiskTimeout, not ${String(error)}`);
+  assert.ok(ms < 1_000, `failed in ${ms} ms`);
+  await tick();
+  assert.equal(db.closed, 1, "the wedged connection is closed");
+  const next = disk.loadRuns(["thr_1"]).catch(() => null);
+  await tick();
+  assert.equal(opens.length, 2, "the next use opens afresh");
+  // Settled (failed, opened once more, timed out), so no open is left waiting out its time after the test.
+  opens[1]!.onerror?.({});
+  assert.equal(await next, null);
+});
+
 test("a healthy database reads and keeps as ever under the bounds", async () => {
   const disk = new IdbDisk("healthy-boot", indexedDB, { openTimeoutMs: 2_000, loadFirstTimeoutMs: 2_000 });
   assert.equal(await disk.loadFirst(), null, "nothing kept yet");

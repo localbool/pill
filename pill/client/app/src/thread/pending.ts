@@ -298,6 +298,9 @@ const seqOf = (key: string): number | null => {
   const m = /^[msty](\d+)$/.exec(key);
   return m ? Number(m[1]) : null;
 };
+/** Whether a thread's transcript is read, as its window says (`turns`: how many it draws): `pendingFor`'s `ready`. */
+export const transcriptRead = (w: { failed?: unknown; loading: boolean } | undefined, turns: number): boolean => !!w && !w.failed && !(w.loading && turns === 0);
+
 /** Where the transcript stands: its last seq, and the turns that have none. */
 function markOf(turns: Turn[]): { since: number; seenKeys?: Set<string> } {
   let since = 0;

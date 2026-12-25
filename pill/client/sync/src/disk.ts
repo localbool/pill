@@ -394,16 +394,19 @@ const STORES = ["base", "rows", "meta", "runs", "outbox"];
 export const OPEN_TIMEOUT_MS = 5_000;
 /** How long the launch's read (`loadFirst`) may take, opening included, before the start goes on without the copy. */
 export const LOAD_FIRST_TIMEOUT_MS = 8_000;
+/** How long a read of threads' runs (`loadRuns`) may take, opening included, before they are drawn from the hub alone. */
+export const LOAD_RUNS_TIMEOUT_MS = 8_000;
 
 /** Waits bounded by this disk (`IdbDisk`): left out, the defaults above. Tests make them short. */
 export interface IdbDiskOptions {
   openTimeoutMs?: number;
   loadFirstTimeoutMs?: number;
+  loadRunsTimeoutMs?: number;
   /** About how many characters of JSON one record of a base holds (`CHUNK_CHARS`). */
   chunkChars?: number;
 }
 
-/** The database did not answer in time (`OPEN_TIMEOUT_MS`, `LOAD_FIRST_TIMEOUT_MS`): opening again at once would wait as long again. */
+/** The database did not answer in time (`OPEN_TIMEOUT_MS`, `LOAD_FIRST_TIMEOUT_MS`, `LOAD_RUNS_TIMEOUT_MS`): opening again at once would wait as long again. */
 export class DiskTimeout extends Error {
   constructor(message: string) {
     super(message);
@@ -632,6 +635,7 @@ export class IdbDisk implements Disk {
   private closed = false;
   private readonly openTimeoutMs: number;
   private readonly loadFirstTimeoutMs: number;
+  private readonly loadRunsTimeoutMs: number;
   private readonly chunkChars: number;
 
   readonly name: string;
@@ -642,6 +646,7 @@ export class IdbDisk implements Disk {
     this.factory = factory;
     this.openTimeoutMs = opts.openTimeoutMs ?? OPEN_TIMEOUT_MS;
     this.loadFirstTimeoutMs = opts.loadFirstTimeoutMs ?? LOAD_FIRST_TIMEOUT_MS;
+    this.loadRunsTimeoutMs = opts.loadRunsTimeoutMs ?? LOAD_RUNS_TIMEOUT_MS;
     this.chunkChars = opts.chunkChars ?? CHUNK_CHARS;
     // Opened at once, as the first read follows. If this open fails, that read opens once more (`withDb`).
     this.open().catch(() => {});
@@ -747,9 +752,14 @@ export class IdbDisk implements Disk {
    * its connection is let go so the next use opens afresh. The engine starts without the copy then (`Engine.start`),
    * and dials: the hub's catch-up draws the screen, and the device's outbox is read again later (`tryAdopt`).
    */
-  async loadFirst(): Promise<First | null> {
+  loadFirst(): Promise<First | null> {
+    return this.bounded(this.readFirst(), this.loadFirstTimeoutMs, "reading the device's copy");
+  }
+
+  /** `read`, failed past `ms`: its connection is let go then, so the next use opens afresh. */
+  private async bounded<T>(read: Promise<T>, ms: number, what: string): Promise<T> {
     try {
-      return await within(this.readFirst(), this.loadFirstTimeoutMs, "reading the device's copy");
+      return await within(read, ms, what);
     } catch (e) {
       if (e instanceof DiskTimeout) this.letGo();
       throw e;
@@ -867,14 +877,16 @@ export class IdbDisk implements Disk {
     });
   }
 
+  /** Bounded as `loadFirst` is (`LOAD_RUNS_TIMEOUT_MS`): a thread is not drawn while its run is being read. */
   async loadRuns(threads: string[]): Promise<Run[]> {
     if (threads.length === 0) return [];
-    return this.withDb(async (db) => {
+    const read = this.withDb(async (db) => {
       const tx = db.transaction("runs", "readonly");
       const runs = tx.objectStore("runs");
-      const got = (await Promise.all(threads.map((t) => done(runs.get(t))))) as Array<Run | undefined>;
+      const got = (await readAll(tx, threads.map((t) => done(runs.get(t))))) as Array<Run | undefined>;
       return got.filter((r): r is Run => r !== undefined);
     });
+    return this.bounded(read, this.loadRunsTimeoutMs, "reading threads from the device");
   }
 
   async saveRoute(route: LastRoute): Promise<void> {

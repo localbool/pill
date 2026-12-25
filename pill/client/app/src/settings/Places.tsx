@@ -1044,7 +1044,7 @@ export function PlacesArea(props: AreaProps): JSX.Element {
             target={{ kind: "node_vm", node: id() }}
             row={{ reach: (vmOwnReach(p.n) ?? machineReach(p.n)) as unknown as Row, rev: Number(p.n.rev ?? 0) } as Row}
             name={`Isolated VM on ${machineName(p.n)}`}
-            inherit={{ inheriting: !p.n.vm_reach, same: "Same as machine", said: usedByWords(machineReach(p.n), reachNames) }}
+            inherit={{ inheriting: !p.n.vm_reach, from: machineReach(p.n), same: "Same as machine", said: usedByWords(machineReach(p.n), reachNames) }}
             data={{ "data-vm-reach": id() }}
           />
         </Show>
