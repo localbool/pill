@@ -52,7 +52,7 @@ const stateOf = (e: VaultEntry): string => (vaultSyncEnabled() ? syncStateWords(
 
 // ---- The page ----
 
-export function VaultList(props: { go: GoTo }): JSX.Element {
+export function VaultList(props: { go: GoTo; /** Over the search: the Vault password's rows, for a hub that has it. */ head?: JSX.Element }): JSX.Element {
   const m = useModel();
   void refreshVault(true);
   const all = createMemo(() => [...(vaultEntries() ?? [])].sort(byTitle));
@@ -112,6 +112,7 @@ export function VaultList(props: { go: GoTo }): JSX.Element {
   return (
     <LPage label="Vault" wide>
       <div class="vt-root">
+        {props.head}
         <div class="vt-top" data-vault="find">
           <Search value={query()} onInput={(t) => setQuery(t)} label="Search vault" placeholder="Search vault" class="vt-search" id="vt-q" controls="vt-results" />
           <Show when={holders().length > 1 && narrowed() === "all" && !onSources() && !typed()}>

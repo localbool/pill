@@ -19,13 +19,13 @@ import { Show, createMemo, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { PROVIDER_INFO, conflictPushes, remakes, entryAddresses, entryHosts, entryTitle, lastSyncWords, sourceWritesBack } from "@pill/sync";
 import type { VaultEntry } from "@pill/sync";
-import { send } from "../sync";
 import { Ic, str } from "../ui";
 import { Sheet } from "../kit/Sheet";
 import { Btn } from "../kit/Button";
 import { plainWords } from "../shell/refusals";
 import { useModel } from "../model";
 import { NO_LINE, lineUp, refreshVault, useNow, vaultSourcesOf } from "./vaultParts";
+import { vaultSend } from "./vaultLock";
 import { EntryMark, ManagerMark } from "./vaultMarks";
 
 /** One version's metadata as the sheet compares it; `known`: the hub told what it says, not its time alone. */
@@ -145,7 +145,7 @@ export function VaultConflictSheet(props: { entry: VaultEntry | null; onClose: (
     setWhy("");
     let no = "Not resolved";
     try {
-      const a = await send("vault.conflict_resolve", { name: e.name, resolution }).answer;
+      const a = await vaultSend("vault.conflict_resolve", { name: e.name, resolution }).answer;
       if (a.ok) {
         void refreshVault(true);
         if (mine === session) close();

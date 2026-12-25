@@ -709,7 +709,8 @@ const leave = (...to) => run(`void globalThis.__vaultGo(${J(to)})`);
 const wentTo = async () => JSON.parse(await run("JSON.stringify(globalThis.__vault.went)"));
 
 test("r3 P2-A: changes still waiting as a source's page is left all stand", async () => {
-  await open({ src: "vs_1p01", delay: "900", echo: "100" });
+  // Long enough that the first is still out once the three are made and the page is left, on a slow machine too.
+  await open({ src: "vs_1p01", delay: "4000", echo: "100" });
   await run(`document.querySelector('.vt-fold[data-fold="websites"]').open = true, true`);
   await click("#vt-sc-d-in");
   await type("bank.example");
@@ -719,13 +720,13 @@ test("r3 P2-A: changes still waiting as a source's page is left all stand", asyn
   await leave();
   assert.ok(await gone('[data-vault="source-head"]'), "the page is left");
   assert.equal((await sent("vault.source_update")).length, 1, "with two of the three still to go");
-  assert.ok(await until(`globalThis.__vault.sent.filter(([c]) => c === "vault.source_update").length === 3`));
+  assert.ok(await until(`globalThis.__vault.sent.filter(([c]) => c === "vault.source_update").length === 3`, 15_000));
   assert.deepEqual((await sent("vault.source_update")).map(({ id, ...change }) => change), [
     { scope: { vaults: ["Engineering", "Shared"], allow_domains: [], deny_domains: ["bank.example"] } },
     { schedule: { every: "manual" } },
     { scope: { vaults: ["Shared"], allow_domains: [], deny_domains: ["bank.example"] } },
   ]);
-  await sleep(1300);
+  await sleep(4400);
   await leave("sources", "vs_1p01");
   assert.ok(await until(`document.querySelector('[data-chips="vt-sc-d"] .vt-tk')?.textContent.trim() === "bank.example"`));
   assert.equal(await words('[data-seg="schedule"] [aria-checked="true"]'), "Manual");

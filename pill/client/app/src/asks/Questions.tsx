@@ -47,13 +47,15 @@ import { OWN } from "./ownParts";
 import { ProposalActions, ProposalCard } from "./ProposalCard";
 import { cardKind } from "./proposalFacts";
 import { SPEND_PART_HEADING, SpendApprovalPart, isLinkSpendPart } from "./SpendApprovalPart";
+import { VaultUnlockPart } from "./VaultUnlockPart";
+import { readVaultUnlock, unlockHeading } from "./vaultUnlock";
 import { OutwardDraftPart } from "./OutwardDraftPart";
 import { PreflightApprovalPart } from "./PreflightApprovalPart";
 import { SecretLeasePart } from "./SecretLeasePart";
 import { draftHeading, readOutwardDraft } from "./outwardDraft";
 import { readPreflight } from "./preflightApproval";
 import { leaseHeading, readSecretLease } from "./secretLease";
-import { SpendCardBadge } from "../settings/vaultParts";
+import { SpendCardBadge, vaultLabel } from "../settings/vaultParts";
 import { SKIP, WORDS, fileSendLabel, pickedOf, stagedValue } from "./rowAnswer";
 import type { Value } from "./when";
 
@@ -109,6 +111,10 @@ export function headingOf(p: Row): string {
     }
     case "secret_lease":
       return leaseHeading(readSecretLease(s));
+    case "vault_unlock": {
+      const x = readVaultUnlock(s);
+      return unlockHeading({ secret: x.secret, label: vaultLabel(x.secret) || x.label });
+    }
     default:
       return "Your answer";
   }
@@ -406,6 +412,9 @@ export function PartLead(props: { ask: Row; part: Row; id: string; disabled?: bo
         </Match>
         <Match when={k() === "secret_lease"}>
           <SecretLeasePart ask={props.ask} part={props.part} heading={false} live={false} />
+        </Match>
+        <Match when={k() === "vault_unlock"}>
+          <VaultUnlockPart ask={props.ask} part={props.part} live={false} />
         </Match>
         <Match when={k() === "spend"}>
           <dl class="kv akv-kv">

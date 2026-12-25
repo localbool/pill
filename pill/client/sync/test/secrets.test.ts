@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { carriesSecret, keptOffDevice } from "../src/disk.js";
+import { ALWAYS_SECRET, carriesSecret, keptOffDevice } from "../src/disk.js";
 import { PREDICT, drawnValue, keepsSecret } from "../src/predict.js";
 
 const SECRET = "pasted-and-kept-nowhere";
@@ -231,4 +231,19 @@ test("a pane of a Mac's settings is opened from memory only", () => {
   assert.ok(keptOffDevice("integration.open_privacy_pane", args));
   assert.ok(!carriesSecret("integration.open_privacy_pane", args));
   assert.ok(!keptOffDevice("integration.open_privacy_panes", args), "only that one");
+});
+
+test("the Vault password's commands, and all that may carry Settings' unlock, are never kept on the device (VP-2)", () => {
+  const each = [
+    "vault.lock_status", "vault.password_enable", "vault.password_change", "vault.password_disable", "vault.password_set_options",
+    "vault.settings_unlock", "vault.settings_lock", "vault.unlock_for_ask", "vault.source_add", "vault.source_update",
+    "vault.source_delete", "vault.source_sync", "vault.conflict_resolve", "secret.save", "secret.delete", "secret.set_policy",
+  ];
+  for (const name of each) {
+    assert.ok(ALWAYS_SECRET.includes(name), name);
+    // Whatever they carry, nothing included.
+    for (const args of [{}, { settings_token: "vsu_x" }, { ask: "a", part: "p", deny: true }]) assert.equal(keptOffDevice(name, args), true, name);
+  }
+  // And whatever command one of these is given on.
+  for (const k of ["settings_token", "recovery_key", "current_password", "new_password"]) assert.ok(carriesSecret("anything.else", { [k]: "x" }), k);
 });

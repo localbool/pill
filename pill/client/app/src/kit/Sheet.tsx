@@ -178,6 +178,10 @@ export interface SheetProps {
   /** Where the focus starts: a selector inside it. Left out, Close. */
   initialFocus?: string;
   class?: string;
+  /** On a phone, whether it may be pulled down now; not, it springs back. Left out, always. */
+  canDrag?: () => boolean;
+  /** Whether its Close is drawn now: not, while leaving would lose what is told once. Left out, always. */
+  canClose?: () => boolean;
   children: JSX.Element;
 }
 
@@ -209,13 +213,15 @@ export function Sheet(props: SheetProps): JSX.Element {
       >
         <Show when={isOpen()}>
           <Show when={phone()}>
-            <SheetGrab onDismiss={() => props.onClose()} />
+            <SheetGrab onDismiss={() => props.onClose()} canDismiss={() => props.canDrag?.() ?? true} />
           </Show>
           <div class="u-sheet-h">
             <DialogTitle id={tid}>{props.title}</DialogTitle>
-            <DialogClose class="u-ib u-sheet-x" aria-label="Close" title="Close">
-              <Ic i="i-x" class="u-ic" />
-            </DialogClose>
+            <Show when={props.canClose?.() ?? true}>
+              <DialogClose class="u-ib u-sheet-x" aria-label="Close" title="Close">
+                <Ic i="i-x" class="u-ic" />
+              </DialogClose>
+            </Show>
           </div>
           <div class="u-sheet-b">{props.children}</div>
           <Show when={props.foot}>

@@ -5,6 +5,7 @@ import { activePartIds } from "./when";
 import { isLinkSpendPart } from "./spendApproval";
 import { isCardApprovalPart } from "./cardApproval";
 import { primaryLabel } from "./native";
+import { isLockedSpendPart } from "./vaultLocked";
 import { initialOf, modelAnswer, modelAnswerWords, setupTicks } from "./askEdits";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
@@ -26,12 +27,15 @@ export const APPROVABLE = ["approve", "sign_off", "draft", "change", "spend"];
 /**
  * The parts read and answered on their own ask, never in passing (NI-P3): an outward draft (it goes outside as
  * edited), a pre-flight approval (a signature, a payment, a deploy), and a secret lease (the vault unlocked on this
- * device first). No row's tick, no sweep, no Take all, no A key ever answers one, nor does a recommendation stand for it.
+ * device first) or a vault item unlocked with the Vault password (VP-2). No row's tick, no sweep, no Take all, no A key ever answers one, nor does a recommendation stand for it.
  */
-export const REVIEW_FIRST: readonly string[] = ["outward_draft", "preflight_approval", "secret_lease"];
+export const REVIEW_FIRST: readonly string[] = ["outward_draft", "preflight_approval", "secret_lease", "vault_unlock"];
 
-/** Whether a part is one of those, or a share's approval: a public link's terms, and its password, are read on its ask. */
-export const reviewFirst = (p: Row): boolean => REVIEW_FIRST.includes(str((p.spec as Row | undefined)?.kind)) || isCardApprovalPart(p);
+/**
+ * Whether a part is one of those, a purchase whose yes is the Vault password (`vaultLocked.ts`), or a share's approval: a
+ * public link's terms, and its password, are read on its ask.
+ */
+export const reviewFirst = (p: Row): boolean => REVIEW_FIRST.includes(str((p.spec as Row | undefined)?.kind)) || isLockedSpendPart(p) || isCardApprovalPart(p);
 
 const kindOf = (p: Row) => str((p.spec as Row | undefined)?.kind);
 
@@ -84,7 +88,7 @@ export function recommendationOf(p: Row): { value: Row; label: string } | null {
  * open or close a follow-up (the card opens instead). */
 export function approvablePart(ask: Row): Row | null {
   // A spend approved in Link is approved there, never by a yes here (`spendApproval.ts`).
-  const part = openAsked(ask).find((p) => APPROVABLE.includes(kindOf(p)) && !isLinkSpendPart(p));
+  const part = openAsked(ask).find((p) => APPROVABLE.includes(kindOf(p)) && !isLinkSpendPart(p) && !isLockedSpendPart(p));
   // A proposed project asked from a sealed side, or that an older hub makes more of, is read on its ask first.
   if (part && !setupTicks(part)) return null;
   return part && branchesStay(ask, new Map([[str(part.id), { kind: "yes" }]])) ? part : null;

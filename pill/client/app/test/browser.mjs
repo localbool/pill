@@ -482,6 +482,8 @@ export async function openApp({ quiet = false, long = 0, entries = 0, threads = 
   // Once `watchFrames()`: every frame in a process of its own, and worker, the page starts is attached, its requests
   // watched too, then let run.
   let watchFrames = false;
+  // What the lines of what is watched carried, while it is watched: `{ sent, binary, data }` (`data` in base64 when `binary`).
+  const wsFrames = [];
   // A test that asks CDP for another scale than the launch's gets the launch's (asSent), never silently: said once,
   // or (strict) thrown at the call, before it is sent, so a `.catch` on the promise cannot swallow it.
   let warnedScale = false;
@@ -644,6 +646,7 @@ export async function openApp({ quiet = false, long = 0, entries = 0, threads = 
         if (onPaused) onPaused(m.params);
         else send("Debugger.resume", {}, m.sessionId).catch(() => {});
       } else if (m.method === "Network.loadingFailed") failures.push({ id: m.params.requestId ?? "", session: m.sessionId ?? "", blockedReason: m.params.blockedReason ?? "", error: m.params.errorText ?? "" });
+      else if (watchFrames && (m.method === "Network.webSocketFrameReceived" || m.method === "Network.webSocketFrameSent")) wsFrames.push({ sent: m.method.endsWith("Sent"), binary: m.params.response?.opcode === 2, data: m.params.response?.payloadData ?? "" });
       else if (m.method === "Target.attachedToTarget" && watchFrames) {
         const s = m.params.sessionId;
         send("Network.enable", {}, s)
@@ -732,6 +735,8 @@ export async function openApp({ quiet = false, long = 0, entries = 0, threads = 
     choosers,
     /** The requests seen since `Network.enable` was sent (`app.send("Network.enable")`): `{ url, type, session, id }`. */
     requests,
+    /** The WebSocket messages of the page and its workers since `watchFrames()`: `{ sent, binary, data }`, `data` in base64 when `binary`. */
+    wsFrames,
     /** The requests that failed, seen as `requests` are: `{ id, session, blockedReason, error }`. */
     failures,
     /** The downloads seen once `Browser.setDownloadBehavior` enabled their events: `{ guid, url, name, state }`. */
@@ -754,7 +759,7 @@ export async function openApp({ quiet = false, long = 0, entries = 0, threads = 
      * Another page, in a browser context of its own (nothing kept, as a new device), at `url`: its own run and
      * until, and close. For a pairing link opened on a second screen.
      */
-    async page(url, { width: w = width, height: h = height, script = "" } = {}) {
+    async page(url, { width: w = width, height: h = height, script = "", heard = false } = {}) {
       const { browserContextId } = await send("Target.createBrowserContext", {});
       const { targetId: t } = await send("Target.createTarget", { url: "about:blank", browserContextId });
       const { sessionId: s } = await send("Target.attachToTarget", { targetId: t, flatten: true });
@@ -762,6 +767,11 @@ export async function openApp({ quiet = false, long = 0, entries = 0, threads = 
       await send("Page.enable", {}, s);
       // `script`: run in every document of the page before its own, such as a stand-in for the network.
       if (script) await send("Page.addScriptToEvaluateOnNewDocument", { source: script }, s);
+      // Heard as the app's own page is, from its start (`said`).
+      if (heard) {
+        await send("Runtime.enable", {}, s);
+        await send("Log.enable", {}, s);
+      }
       await send("Page.navigate", { url }, s);
       const runOn = (expression, opts) => evalInSession(send, s, expression, { signal: opts?.signal });
       const untilOn = async (expression, ms = 10_000) => {

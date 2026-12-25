@@ -24,7 +24,9 @@ import { Decided, PartControls, RewriteWatch, answerEach, answerStart, answered,
 import { confirms, flushEdits } from "./askEditSend";
 import { SecretPart, focusSecretIn, isSecretPart } from "./SecretPart";
 import { CUA_PART_HEADING, ComputerUsePart, isComputerUsePart } from "./ComputerUsePart";
-import { SPEND_PART_HEADING, SpendApprovalPart, isLinkSpendPart } from "./SpendApprovalPart";
+import { SPEND_PART_HEADING, SpendApprovalPart, VaultSpendPart, isLinkSpendPart } from "./SpendApprovalPart";
+import { VaultUnlockPart } from "./VaultUnlockPart";
+import { isLockedSpendPart, isVaultUnlockPart } from "./vaultLocked";
 import { CONNECT_PART_HEADING, ConnectHeading, ConnectPart, drawsAsConnect } from "./ConnectPart";
 import { OutwardDraftPart, isOutwardDraftPart } from "./OutwardDraftPart";
 import { PreflightApprovalPart, isPreflightPart } from "./PreflightApprovalPart";
@@ -1739,6 +1741,52 @@ function AskOfRecord(props: { id: string }): JSX.Element {
               }
             >
             <Show
+              when={!isVaultUnlockPart(p())}
+              fallback={
+                <section class="akv-pt akq" data-part={str(p().id)} aria-labelledby={`akv-${props.id}-${str(p().id)}-h`}>
+                  <h2 class="akq-h" id={`akv-${props.id}-${str(p().id)}-h`} tabindex="-1">
+                    <Show when={numbers().get(str(p().id))}>{(n) => <span class="n num">{n()}</span>}</Show>
+                    <span class="akv-q">{headingOf(p())}</span>
+                  </h2>
+                  <div class="akq-b">
+                    <RewriteWatch ask={props.id} part={p()} />
+                    <VaultUnlockPart ask={ask()!} part={p()} live={partLive(p())} beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} />
+                    {/* Answered in words here too: words never unlock anything. */}
+                    <Show when={partLive(p())}>
+                      <div class="ask akv-ctl">
+                        <div class="pt">
+                          <PartControls ask={props.id} title={str(ask()!.title)} part={p()} first={false} always={false} words beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} />
+                        </div>
+                      </div>
+                    </Show>
+                  </div>
+                </section>
+              }
+            >
+            <Show
+              when={!isLockedSpendPart(p()) || !partLive(p())}
+              fallback={
+                <section class="akv-pt akq" data-part={str(p().id)} aria-labelledby={`akv-${props.id}-${str(p().id)}-h`}>
+                  <h2 class="akq-h" id={`akv-${props.id}-${str(p().id)}-h`} tabindex="-1">
+                    <Show when={numbers().get(str(p().id))}>{(n) => <span class="n num">{n()}</span>}</Show>
+                    <span class="akv-q">{headingOf(p())}</span>
+                  </h2>
+                  <div class="akq-b">
+                    <RewriteWatch ask={props.id} part={p()} />
+                    <VaultSpendPart ask={ask()!} part={p()} live={partLive(p())} beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} />
+                    {/* Answered in words here too: words never unlock anything. */}
+                    <Show when={partLive(p())}>
+                      <div class="ask akv-ctl">
+                        <div class="pt">
+                          <PartControls ask={props.id} title={str(ask()!.title)} part={p()} first={false} always={false} words beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} />
+                        </div>
+                      </div>
+                    </Show>
+                  </div>
+                </section>
+              }
+            >
+            <Show
               when={partLive(p())}
               fallback={<ReadPart ask={ask()!} part={p()} id={`akv-${props.id}-${str(p().id)}`} n={numbers().get(str(p().id)) ?? null} thread={threadId()} watch={() => ask()?.rev} />}
             >
@@ -1757,6 +1805,8 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                 notes={notesFor(p())}
                 rqOptTarget={rqOn() && optTarget() === str(p().id)}
               />
+            </Show>
+            </Show>
             </Show>
             </Show>
             </Show>

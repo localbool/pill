@@ -12,6 +12,7 @@ import { isLinkSpendPart } from "./spendApproval";
 import { OUTWARD_ROW } from "./outwardDraft";
 import { preflightRowWords } from "./preflightApproval";
 import { LEASE_ROW } from "./secretLease";
+import { UNLOCK_ROW, takesVaultPassword } from "./vaultLocked";
 import { isCardApprovalPart } from "./cardApproval";
 import type { Value } from "./when";
 import type { Held } from "./held";
@@ -196,6 +197,8 @@ export function rowAnswer(ask: Row, held: (part: string) => Held, pageNotes: (pa
     if (k === "outward_draft") return OUTWARD_ROW;
     if (k === "preflight_approval") return preflightRowWords(p.spec);
     if (k === "secret_lease") return LEASE_ROW;
+    // Nor what the Vault password answers: an item unlocked, or a purchase on a vault card while one is on (VP-2).
+    if (takesVaultPassword(p)) return UNLOCK_ROW;
     // Nor a share's approval: its link's terms, and the password it may get, are on its ask alone.
     if (isCardApprovalPart(p)) return SHARE_ROW;
     // Rewritten since the member read it, and not looked at since: nothing on it is ticked unseen.

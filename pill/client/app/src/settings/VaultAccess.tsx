@@ -22,8 +22,10 @@ import { Seg } from "../kit/Field";
 import { LSection } from "./DetailParts";
 import { SwitchIn } from "./Form";
 import type { Wrote } from "./Form";
+import { Paused } from "./VaultLockParts";
 import { CardChip, refreshVault, vaultEntries, vaultSourcesOf } from "./vaultParts";
 import { SetRow, TokenField } from "./vaultForm";
+import { vaultLockOn } from "./vaultLock";
 import { editPolicy, policyAhead, revOf } from "./vaultWrites";
 import type { PolicyEdit, PolicyStand, RowAt } from "./vaultWrites";
 
@@ -163,6 +165,8 @@ export function AccessSection(props: { entry: VaultEntry; source: VaultSource | 
   const overrides = () => !isCard() && !!props.source && own();
   const more = () => now().allow_domains.length > 0 || !now().allow_projects_list || allowed().length > 0;
   const use = () => (isCard() ? "card use" : "login use");
+  /** The Assistant's Always allow does nothing now: a Vault password is on. */
+  const paused = () => now().assistant.mode === "blanket" && vaultLockOn();
   return (
     <LSection
       name="Access"
@@ -172,8 +176,8 @@ export function AccessSection(props: { entry: VaultEntry; source: VaultSource | 
       action={overrides() ? { label: "Reset to source default", add: false, onPress: () => (more() ? setUnsetting(true) : void clear()) } : undefined}
     >
       <ul class="us-rows vt-set">
-        <SetRow name="Personal Assistant" data={{ "data-grant": "assistant" }}>
-          <Seg label={`Personal Assistant, ${use()}`} class="vt-seg" value={now().assistant.mode} options={ACCESS} onChange={(v) => void write((p) => ({ ...p, assistant: { ...p.assistant, mode: v } }))} />
+        <SetRow name="Personal Assistant" line={paused() ? <Paused /> : undefined} data={{ "data-grant": "assistant", ...(paused() ? { "data-paused": "" } : {}) }}>
+          <Seg label={`Personal Assistant, ${use()}${paused() ? ", paused" : ""}`} class="vt-seg" value={now().assistant.mode} options={ACCESS} onChange={(v) => void write((p) => ({ ...p, assistant: { ...p.assistant, mode: v } }))} />
         </SetRow>
         <Show when={isCard() && now().assistant.mode === "blanket"}>
           <SetRow name="Limit per use" sub>
@@ -190,10 +194,10 @@ export function AccessSection(props: { entry: VaultEntry; source: VaultSource | 
         </SetRow>
         <Show when={now().allow_projects_list}>
           <For each={allowed()} keyed={(p) => str(p.id)}>
-            {(p) => {
+            {(p, i) => {
               const id = () => str(p().id);
               return (
-                <SetRow name={str(p().name)} sub data={{ "data-project": id() }}>
+                <SetRow name={str(p().name)} sub line={vaultLockOn() ? <Paused brief={paused() || i() > 0} /> : undefined} data={{ "data-project": id() }}>
                   <Show when={isCard()} fallback={<span class="vt-val">{ACCESS_WORDS.blanket}</span>}>
                     <Cap id={`vt-p-${id()}`} name={str(p().name)} grant={now().projects[id()] ?? ASKS} onChange={(cap) => setProject(id(), (g) => ({ ...g, ...cap }))} />
                   </Show>
@@ -261,14 +265,22 @@ export function ProjectCards(props: { project: Row }): JSX.Element {
             {(e) => {
               const { now, write, why } = usePolicy(() => e.name);
               const grant = () => now().projects[id()] ?? ASKS;
+              const paused = () => grant().mode === "blanket" && vaultLockOn();
               const set = (part: Partial<PolicyGrant>) => {
                 const project = id();
                 void write((p) => withProject(p, project, (g) => ({ ...g, ...part })));
               };
               return (
                 <Show when={now().allow_projects_list}>
-                  <SetRow name={e.label || e.name} line={<CardChip meta={cardMetaOf(e.meta)} name={e.name} />} data={{ "data-secret": e.name }} fault={why()}>
-                    <Seg label={`${e.label || e.name}, card use`} class="vt-seg" value={grant().mode} options={ACCESS} onChange={(v) => set({ mode: v })} />
+                  <SetRow name={e.label || e.name} line={
+                      <>
+                        <CardChip meta={cardMetaOf(e.meta)} name={e.name} />
+                        <Show when={paused()}>
+                          <Paused />
+                        </Show>
+                      </>
+                    } data={{ "data-secret": e.name, ...(paused() ? { "data-paused": "" } : {}) }} fault={why()}>
+                    <Seg label={`${e.label || e.name}, card use${paused() ? ", paused" : ""}`} class="vt-seg" value={grant().mode} options={ACCESS} onChange={(v) => set({ mode: v })} />
                   </SetRow>
                   <Show when={grant().mode === "blanket"}>
                     <SetRow name="Limit per use" sub>

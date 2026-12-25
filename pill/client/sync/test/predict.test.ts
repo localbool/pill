@@ -2134,3 +2134,18 @@ test("a message sent with what it carries keeps the target it was queued for (NH
   const q = (r!.queued as Row[])[0]!;
   assert.deepEqual([q.id, q.local, q.carries, q.execution_target], ["cmd_att_target", true, true, target]);
 });
+
+// VP-2: with a Vault password on, a plain yes to a purchase on a vault card is refused by the hub (it takes the password
+// with it), so it is never drawn ahead; a no is, and so is a yes with none on, or to one with no vault card.
+test("ask.answer, ask.answer_many: a yes to a purchase on a locked vault card is never drawn ahead", () => {
+  const spend = (id: string, card?: string): Row => ({ id, state: "open", parts: [{ id: "s", spec: { kind: "spend", vendor: "Example Hosting", item: "Hosting", amount: 1250, currency: "USD", ...(card ? { card } : {}) } }] });
+  const at = (enabled: boolean): Record<string, Row> => ({ ...base(), "workspace:workspace": { id: "workspace", vault_lock: { enabled } }, "ask:ask_card": spend("ask_card", "TRAVEL_CARD"), "ask:ask_link": spend("ask_link") });
+  const one = (c: Record<string, Row>, ask: string, kind: string) => fold(c, [cmd("ask.answer", { ask, part: "s", value: { kind }, through: "web" })]).has(`ask:${ask}`);
+  const many = (c: Record<string, Row>, ask: string, kind: string) => fold(c, [cmd("ask.answer_many", { answers: [{ ask, part: "s", value: { kind } }], through: "web" })]).has(`ask:${ask}`);
+  for (const drawn of [one, many]) {
+    assert.equal(drawn(at(true), "ask_card", "yes"), false, "waits for the hub");
+    assert.equal(drawn(at(true), "ask_card", "no"), true);
+    assert.equal(drawn(at(true), "ask_link", "yes"), true);
+    assert.equal(drawn(at(false), "ask_card", "yes"), true);
+  }
+});

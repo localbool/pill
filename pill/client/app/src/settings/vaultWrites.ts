@@ -18,10 +18,10 @@
 
 import { createSignal, untrack } from "solid-js";
 import type { VaultPolicy, VaultSource } from "@pill/sync";
-import { send } from "../sync";
 import { plainWords } from "../shell/refusals";
 import type { Wrote } from "./Form";
 import { NO_LINE, lineUp } from "./vaultParts";
+import { vaultSend } from "./vaultLock";
 
 /** Something kept in the workspace's row, as the copy has it, and that row's own revision: the two come together. */
 export interface RowAt<S> {
@@ -63,7 +63,7 @@ function writesOf<S, C>(apply: (now: S, change: C) => S) {
       return (lines.get(id)?.waiting ?? []).reduce((now, edit) => apply(now, edit(now)), taken(id, at));
     },
     /** Makes `edit` to the row `read` reads, sent by `out`: true once the hub took it, else why not, in plain words. */
-    make(id: string, read: () => RowAt<S> | null, edit: (now: S) => C, out: (change: C) => ReturnType<typeof send>["answer"], fallback: string): Promise<Wrote> {
+    make(id: string, read: () => RowAt<S> | null, edit: (now: S) => C, out: (change: C) => ReturnType<typeof vaultSend>["answer"], fallback: string): Promise<Wrote> {
       if (!lineUp()) return Promise.resolve(NO_LINE);
       const l = lineOf(id);
       l.waiting.push(edit);
@@ -108,7 +108,7 @@ export const sourceAhead = (at: RowAt<VaultSource>): VaultSource => sources.ahea
 export function editSource(read: () => RowAt<VaultSource> | null, edit: SourceEdit, fallback = "Not saved"): Promise<Wrote> {
   const id = untrack(read)?.row.id;
   if (!id) return Promise.resolve(fallback);
-  return sources.make(id, read, edit, (patch) => send("vault.source_update", { id, ...patch }).answer, fallback);
+  return sources.make(id, read, edit, (patch) => vaultSend("vault.source_update", { id, ...patch }).answer, fallback);
 }
 
 // ---- Who may use a secret ----
@@ -130,7 +130,7 @@ export const policyAhead = (secret: string, at: RowAt<PolicyStand>): PolicyStand
 
 /** Makes `edit` to the policy of `secret` that `read` reads: true once the hub took it, else why not, in plain words. */
 export const editPolicy = (secret: string, read: () => RowAt<PolicyStand> | null, edit: PolicyEdit, fallback = "Not saved"): Promise<Wrote> =>
-  policies.make(secret, read, (now) => edit(now.policy), (next) => send("secret.set_policy", next as unknown as Record<string, unknown>).answer, fallback);
+  policies.make(secret, read, (now) => edit(now.policy), (next) => vaultSend("secret.set_policy", next as unknown as Record<string, unknown>).answer, fallback);
 
 /** A source just connected, until its row is in: its page opens on it at once, and is not yet one that is not found. */
 const [coming, setComing] = createSignal<{ id: string; rev: number } | null>(null, { ownedWrite: true });

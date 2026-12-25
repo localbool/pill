@@ -36,6 +36,8 @@ export class SecretIntakeError extends Error {
   constructor(
     message: string,
     readonly refused: boolean,
+    /** Set where the link is still good after the refusal (a wrong Vault password): the form again, its tries counted down. */
+    readonly spec: SecretIntakeSpec | null = null,
   ) {
     super(message);
     this.name = "SecretIntakeError";
@@ -123,7 +125,7 @@ export interface SecretIntakeOptions {
   tunnel?: TunnelOptions;
 }
 
-type Ask = { op: "get_spec" } | { op: "submit"; label?: string; payload: SecretPayload };
+type Ask = { op: "get_spec" } | { op: "submit"; label?: string; payload: SecretPayload | string; deny?: boolean; use_recovery_key?: boolean };
 
 /**
  * One ask on a line of its own: the frame sent once the line is open, the hub's `secret_intake_reply` awaited, the
@@ -143,7 +145,7 @@ export function secretIntake(link: SecretLink, ask: Ask, opts: SecretIntakeOptio
   const frame = () => {
     const a = pending!;
     pending = null;
-    return a.op === "get_spec" ? { ...base, op: "get_spec" as const } : { ...base, op: "submit" as const, ...(a.label ? { label: a.label } : {}), payload: a.payload as Json };
+    return a.op === "get_spec" ? { ...base, op: "get_spec" as const } : { ...base, op: "submit" as const, ...(a.label ? { label: a.label } : {}), payload: a.payload as Json, ...(a.deny ? { deny: true } : {}), ...(a.use_recovery_key ? { use_recovery_key: true } : {}) };
   };
   return new Promise((resolve, reject) => {
     let done = false;
@@ -180,7 +182,7 @@ export function secretIntake(link: SecretLink, ask: Ask, opts: SecretIntakeOptio
         ({ frame: got }) => {
           if (got.t === "secret_intake_reply") {
             if (got.ok) end(() => resolve(got));
-            else end(() => reject(new SecretIntakeError(got.error || "Refused", true)));
+            else end(() => reject(new SecretIntakeError(got.error || "Refused", true, got.spec ?? null)));
           } else if (got.t === "bye") end(() => reject(new SecretIntakeError(got.reason || "Refused", true)));
         },
         (err: unknown) => unreached(err instanceof Error ? err.message : String(err)),
@@ -203,4 +205,29 @@ export async function submitSecret(link: SecretLink, body: { label?: string; pay
   const r = await secretIntake(link, { op: "submit", ...(body.label ? { label: body.label } : {}), payload: body.payload }, opts);
   if (!r.kept) throw new SecretIntakeError("Not kept", true);
   return r.kept;
+}
+
+/** What unlocks one item from a link: the Vault password, or the recovery key; or a no, with neither. */
+export type VaultUnlockWith = { password: string } | { recovery_key: string } | { deny: true };
+
+/**
+ * Answers a `vault_unlock` link: resolves once it is unlocked for its one use, or said no to. A wrong password rejects
+ * with a {@link SecretIntakeError} whose `spec` says how many tries are left: the hub closed that line, and the next call
+ * opens another with the same token. With no `spec` the link is spent.
+ */
+export async function submitVaultUnlock(link: SecretLink, how: VaultUnlockWith, opts: SecretIntakeOptions = {}): Promise<SecretIntakeKept> {
+  const ask: Ask = "deny" in how ? { op: "submit", payload: "", deny: true } : "recovery_key" in how ? { op: "submit", payload: how.recovery_key, use_recovery_key: true } : { op: "submit", payload: how.password };
+  const r = await secretIntake(link, ask, opts);
+  if (!r.kept) throw new SecretIntakeError("Not unlocked", true);
+  return r.kept;
+}
+
+/**
+ * Sets the Vault password from a `vault_password_setup` link: resolves with the recovery key, which the hub tells this
+ * once and never again.
+ */
+export async function submitVaultPasswordSetup(link: SecretLink, password: string, opts: SecretIntakeOptions = {}): Promise<{ recoveryKey: string }> {
+  const r = await secretIntake(link, { op: "submit", payload: password }, opts);
+  if (!r.kept?.recovery_key) throw new SecretIntakeError("Not set", true);
+  return { recoveryKey: r.kept.recovery_key };
 }

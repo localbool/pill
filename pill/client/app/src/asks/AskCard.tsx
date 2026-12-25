@@ -68,7 +68,10 @@ import { filesLabel, storedFiles } from "./fileWords";
 import { SKIP, fileSendLabel, stagedValue } from "./rowAnswer";
 import { SecretPart, isSecretPart } from "./SecretPart";
 import { ComputerUsePart, isComputerUsePart } from "./ComputerUsePart";
-import { SpendApprovalPart, isLinkSpendPart } from "./SpendApprovalPart";
+import { SpendApprovalPart, VaultSpendPart, isLinkSpendPart } from "./SpendApprovalPart";
+import { VaultUnlockPart } from "./VaultUnlockPart";
+import { unlockDone } from "./vaultUnlock";
+import { isLockedSpendPart, isVaultUnlockPart } from "./vaultLocked";
 import { SpendCardBadge } from "../settings/vaultParts";
 import { ConnectPart, drawsAsConnect } from "./ConnectPart";
 import { OutwardDraftPart, isOutwardDraftPart } from "./OutwardDraftPart";
@@ -706,7 +709,7 @@ export function Acts(props: { ask: string; askRow?: Row; part: Row; first: boole
         {/* An outward draft, a pre-flight approval and a secret lease are answered on the ask's own page, by their own
             part: only Answer in words is offered here. */}
         {/* A share's approval has its buttons in its own part (`CardApprovalPart.tsx`). */}
-        <Match when={REVIEW_FIRST.includes(kind()) || props.wordsOnly}>{words()}</Match>
+        <Match when={REVIEW_FIRST.includes(kind()) || isLockedSpendPart(props.part) || props.wordsOnly}>{words()}</Match>
         {/* Computer use is set up where the machine's state and its actions are: the ask's own page. */}
         <Match when={kind() === "computer_use"}>
           <button type="button" class={props.first ? "btn pri" : "btn"} onClick={() => openAsk(props.ask)}>
@@ -990,6 +993,7 @@ export function decision(p: Row): { line: string; rest: string[]; dictated?: boo
   if (s === "outward_draft" && (kind === "yes" || kind === "no")) return { line: draftDone(p).word, rest: [] };
   if (s === "preflight_approval" && (kind === "yes" || kind === "no")) return { line: preflightDone(p, readPreflight(spec(p))).word, rest: [] };
   if (s === "secret_lease" && (kind === "yes" || kind === "no")) return { line: leaseDoneLine(p), rest: [] };
+  if (s === "vault_unlock" && (kind === "yes" || kind === "no")) return { line: unlockDone(p.answer).word, rest: [] };
   if (kind === "yes") return { line: s === "draft" ? "Sent" : s === "sign_off" ? "Signed off" : "Approved", rest: [] };
   if (kind === "always") return { line: "Approved, and from now on", rest: [] };
   if (kind === "no") return { line: s === "approve" ? "Declined" : s === "page" ? "Sent back" : "Not now", rest: [] };
@@ -1144,6 +1148,7 @@ const KINDS: Record<string, [string, string]> = {
   sign_off: ["i-sign", "Sign-off"],
   text: ["i-words", "Answer in words"],
   spend: ["i-card", "Spend"],
+  vault_unlock: ["i-lock", "Unlock"],
   pick: ["i-users", "Pick"],
   change: ["i-diff", "Change"],
   private: ["i-lock", "Private"],
@@ -1427,6 +1432,24 @@ function Part(props: { ask: string; askRow?: Row; title: string; part: Row; firs
         </div>
       }
     >
+    <Show
+      when={!isVaultUnlockPart(props.part) || props.pending}
+      fallback={
+        <div class="pt">
+          <Rewritten ask={props.ask} part={props.part} />
+          <VaultUnlockPart ask={props.askRow ?? { id: props.ask }} part={props.part} inline live={props.live} ensureActive={props.ensureActive} trail={props.trail?.()} />
+        </div>
+      }
+    >
+    <Show
+      when={!isLockedSpendPart(props.part) || !props.live || props.pending}
+      fallback={
+        <div class="pt">
+          <Rewritten ask={props.ask} part={props.part} />
+          <VaultSpendPart ask={props.askRow ?? { id: props.ask }} part={props.part} inline live={props.live} ensureActive={props.ensureActive} trail={props.trail?.()} />
+        </div>
+      }
+    >
     <div class={{ pt: true, apend: !!props.pending }} ref={(el: HTMLElement) => props.onEl?.(el)}>
       <Rewritten ask={props.ask} part={props.part} />
       {/* A spend naming a vault card (VC-3): the card as a badge, its brand, last four and label. */}
@@ -1524,6 +1547,8 @@ function Part(props: { ask: string; askRow?: Row; title: string; part: Row; firs
         </Show>
       </Show>
     </div>
+    </Show>
+    </Show>
     </Show>
     </Show>
     </Show>

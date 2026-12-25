@@ -25,6 +25,7 @@ import type { SealedSecretFieldHandle } from "../kit/SealedSecretField";
 import { toast } from "../kit/Toast";
 import { plainWords } from "../shell/refusals";
 import { NO_LINE, lineUp, refreshVault } from "./vaultParts";
+import { vaultSend } from "./vaultLock";
 import { ManagerMark } from "./vaultMarks";
 import { FieldWhy, Fold, PlainField, SegRow, TokenField, UnlockRow } from "./vaultForm";
 import { expectSource } from "./vaultWrites";
@@ -281,10 +282,10 @@ export function VaultSourceWizard(props: { open: boolean; onClose: () => void; g
     const name = str(built.args.label);
     setBusy(true);
     try {
-      const a = await send("vault.source_add", built.args).answer;
+      const a = await vaultSend("vault.source_add", built.args).answer;
       const id = a.ok ? str(((a as { output?: { id?: unknown } }).output ?? {}).id) : "";
       // Its first pull, whether or not the sheet is still there: one connected on a Manual schedule would else hold nothing.
-      if (id) void send("vault.source_sync", { id, mode: "pull" }).answer.then(() => refreshVault(true), () => {});
+      if (id) void vaultSend("vault.source_sync", { id, mode: "pull" }).answer.then(() => refreshVault(true), () => {});
       // Closed, or the page moved on, while it was out: said where the person is now, and nothing else changes.
       if (mine !== session) return void toast(a.ok ? { text: `${name} connected` } : { text: `${name} not connected`, tone: "fault" });
       if (!a.ok) {

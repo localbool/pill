@@ -70,7 +70,7 @@ export const FIRST: readonly string[] = ["workspace", "member", "project", "thre
  * is sent from memory and never kept on the device: a tab closed before it was answered loses it, and the member
  * pastes it again.
  */
-export const SECRET_ARGS: readonly string[] = ["secret", "password", "passphrase", "pasted", "caught", "token", "api_key", "refresh_token", "client_secret", "access_token", "id_token"];
+export const SECRET_ARGS: readonly string[] = ["secret", "password", "passphrase", "pasted", "caught", "token", "api_key", "refresh_token", "client_secret", "access_token", "id_token", "settings_token", "recovery_key", "current_password", "new_password"];
 
 /** Commands whose `key` argument is a pasted key (other commands' `key` is a plain name). */
 const KEYED: readonly string[] = ["account.add", "api_provider.add", "api_provider.update", "dictation.set_transcription", "sandbox_provider.add", "sandbox_provider.update", "plugin.attach"];
@@ -151,8 +151,33 @@ export function keptOffDevice(name: string, args: unknown): boolean {
  * answered (a code, or an account's own password) or the code its page showed handed over, and a password manager source added or changed (`vault.source_add`,
  * `vault.source_update`, VS-3: its `credential`, a token, a master password or a key file's passphrase, typed into the
  * wizard and sent once; kept off the device given or not).
+ *
+ * The Vault password's (VP-2): the password or the recovery key itself (`vault.password_*`, `vault.settings_unlock`,
+ * `vault.unlock_for_ask`), and every command that may carry Settings' unlock (`settings_token`), a password in all but
+ * name while it lasts. Kept off whether it carries one or not: replayed after a reload, each would act on a vault that
+ * has locked since.
  */
-const ALWAYS_SECRET: readonly string[] = ["account.finish_sign_in", "integration.profile_secret_set", "integration.owner_step_input", "secret.save", "vault.source_add", "vault.source_update"];
+export const ALWAYS_SECRET: readonly string[] = [
+  "account.finish_sign_in",
+  "integration.profile_secret_set",
+  "integration.owner_step_input",
+  "secret.save",
+  "secret.delete",
+  "secret.set_policy",
+  "vault.source_add",
+  "vault.source_update",
+  "vault.source_delete",
+  "vault.source_sync",
+  "vault.conflict_resolve",
+  "vault.lock_status",
+  "vault.password_enable",
+  "vault.password_change",
+  "vault.password_disable",
+  "vault.password_set_options",
+  "vault.settings_unlock",
+  "vault.settings_lock",
+  "vault.unlock_for_ask",
+];
 
 /**
  * Whether a command carries a secret: finishing a sign-in, an integration profile's secret set, an account, an API

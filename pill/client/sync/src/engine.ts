@@ -1273,8 +1273,9 @@ export class Engine {
       for (const t of part) this.asked.add(t);
       this.greetUp(out, `r:${req}`, { t: "get", req, what: "threads", threads: part });
     }
-    // Every command not yet answered goes again: through a relay, only as many as fit at once, the rest in turn. One
-    // that can never cross the relay is refused, so it is not sent again on every line after.
+    // Every command not yet answered goes again, those held in memory alone (`ALWAYS_SECRET`) too: one made with the line
+    // down, and one that went on the line before and whose answer was lost with it. Through a relay, only as many as fit
+    // at once, the rest in turn. One that can never cross the relay is refused, so it is not sent again on every line after.
     for (const w of [...this.waiting]) {
       if (w.doneAt !== undefined) continue;
       if (this.greetUp(out, `c:${w.id}`, commandFrame(w)) === "too_large") this.refuseTooLarge(w.id, commandFrame(w));

@@ -7,6 +7,7 @@ import type { Row } from "@pill/sync";
 import { warmPicture } from "./pictures";
 import { useRows, useRowsOf } from "./sync";
 import { str } from "./ui";
+import { vaultLockFrom } from "./settings/vaultLock";
 import { snoozedUntil } from "./shell/grouping";
 import { wakeAt, wakeNow } from "./shell/wake";
 import { makeSeen } from "./seen";
@@ -91,6 +92,8 @@ export function makeModel(): Model {
   const models = useRows("model", () => ({ kind: "model", order: [{ field: "name" }] }));
   const places = useRows("place", () => ({ kind: "place", order: [{ field: "name" }] }));
   const ws = useRows("workspace", () => ({ kind: "workspace" }));
+  // Whether a Vault password is on, for what answers an ask and for Settings' Vault.
+  vaultLockFrom(() => ws()[0]);
   const seen = makeSeen();
   // Quick review in the ⌘K palette, from any screen: its count read from these asks as the palette draws.
   onCleanup(registerQuickReviewPaletteCommand({ asks, askThreads, projectOf }));

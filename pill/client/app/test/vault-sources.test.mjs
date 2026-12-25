@@ -57,17 +57,17 @@ test("every owner-only command is sent as the wiki names it", () => {
   const w = code("settings/VaultSourceWizard.tsx");
   const c = code("settings/VaultConflictSheet.tsx");
   const v = code("settings/VaultEntry.tsx");
-  assert.match(code("settings/vaultWrites.ts"), /send\("vault\.source_update", \{ id, \.\.\.patch \}\)/);
-  assert.match(s, /send\("vault\.source_update", \{ id, credential \}\)/, "a credential goes alone, never built into another change");
-  assert.match(s, /send\("vault\.source_sync", \{ id: s\.id, mode, \.\.\.\(allowMass \? \{ allow_mass: true \} : \{\}\) \}\)/, "a mass removal goes through only when it was said");
-  assert.match(s, /send\("vault\.source_delete", \{ id: s\.id, keep_items: keepItems\(\) && keepItemsAllowed\(s\) \}\)/, "a live-fetch source keeps nothing (M8)");
+  assert.match(code("settings/vaultWrites.ts"), /vaultSend\("vault\.source_update", \{ id, \.\.\.patch \}\)/);
+  assert.match(s, /vaultSend\("vault\.source_update", \{ id, credential \}\)/, "a credential goes alone, never built into another change");
+  assert.match(s, /vaultSend\("vault\.source_sync", \{ id: s\.id, mode, \.\.\.\(allowMass \? \{ allow_mass: true \} : \{\}\) \}\)/, "a mass removal goes through only when it was said");
+  assert.match(s, /vaultSend\("vault\.source_delete", \{ id: s\.id, keep_items: keepItems\(\) && keepItemsAllowed\(s\) \}\)/, "a live-fetch source keeps nothing (M8)");
   assert.match(w, /send\("vault\.source_probe", only \? \{ provider: only \} : \{\}\)/);
-  assert.match(w, /send\("vault\.source_add", built\.args\)/);
-  assert.match(w, /send\("vault\.source_sync", \{ id, mode: "pull" \}\)/, "Connect & Sync pulls at once");
-  assert.match(c, /send\("vault\.conflict_resolve", \{ name: e\.name, resolution \}\)/);
+  assert.match(w, /vaultSend\("vault\.source_add", built\.args\)/);
+  assert.match(w, /vaultSend\("vault\.source_sync", \{ id, mode: "pull" \}\)/, "Connect & Sync pulls at once");
+  assert.match(c, /vaultSend\("vault\.conflict_resolve", \{ name: e\.name, resolution \}\)/);
   assert.match(c, /"keep_upstream"/);
   assert.match(c, /"push_local"/);
-  assert.match(v, /send\("secret\.save", \{ name: e\.name, kind: "password",[\s\S]*?replace: true \}\)/, "Edit password replaces, never adds");
+  assert.match(v, /vaultSend\("secret\.save", \{ name: e\.name, kind: "password",[\s\S]*?replace: true \}\)/, "Edit password replaces, never adds");
 });
 
 test("a synced login's first policy carries its source's default for the Assistant (VS-1 Review 2)", () => {
@@ -156,8 +156,8 @@ test("a list says facts in columns and states in words: no slug, no chip wall, n
 test("a page opened before its line is up waits for it, and is never said refused (cold reload)", () => {
   const p = code("settings/vaultParts.tsx");
   assert.match(p, /down: lineDown\(e\)/);
-  assert.match(p, /createRoot\(\(\) => createEffect\(link, \(\) => void \(owed && refreshVault\(true\)\)\)\)/, "every line that opens asks for what is owed");
-  assert.match(p, /if \(untrack\(link\) !== before\) return void refreshVault\(true\);/, "a line that opened while the read was out is not missed");
+  assert.match(p, /createRoot\(\(\) => createEffect\(link, \(\) => void \(owed && refreshVault\(true, \{ passive: true \}\)\)\)\)/, "every line that opens asks for what is owed");
+  assert.match(p, /if \(untrack\(link\) !== before\) return void refreshVault\(true, \{ passive: true \}\);/, "a line that opened while the read was out is not missed");
   assert.match(p, /\} else if \(!r\.down\) \{\s*owed = false;\s*setFault\(true\);/, "only a refusal is a fault");
 });
 
@@ -314,10 +314,10 @@ test("password manager sync is drawn only on the hub's word, and every way to on
   const parts = code("settings/vaultParts.tsx");
   assert.match(parts, /const FEATURE = "feat:vault_sync_ui";/);
   assert.match(parts, /export const vaultSyncEnabled = \(\): boolean => status\(\)\?\.features\?\.includes\(FEATURE\) === true;/, "the welcome's features and nothing else: no address, no storage, no build flag");
-  assert.match(parts, /export const vaultSourcesOf = [^\n]*vaultSyncEnabled\(\) \? sourcesOf\(workspace\?\.vault_sources\) : \[\]/);
+  assert.match(parts, /export const vaultSourcesOf = [^\n]*vaultSyncEnabled\(\) && !vaultShut\(\) \? sourcesOf\(workspace\?\.vault_sources\) : \[\]/);
   for (const f of ALL) assert.ok(!/feat:|import\.meta\.env|location\.(search|hash)/.test(f === "settings/vaultParts.tsx" ? code(f).replace(/const FEATURE = "[^"]*";/, "") : code(f)), `${f}: no other way to turn it on`);
   // Each file that sends one of its commands, and the one guard all of them are drawn behind.
-  const sends = ALL.filter((f) => /send\("vault\./.test(code(f))).sort();
+  const sends = ALL.filter((f) => /vaultSend\("vault\./.test(code(f))).sort();
   assert.deepEqual(sends, ["settings/VaultConflictSheet.tsx", "settings/VaultSourceWizard.tsx", "settings/VaultSources.tsx", "settings/vaultWrites.ts"]);
   const l = code("settings/VaultList.tsx");
   assert.match(l, /<Show when=\{vaultSyncEnabled\(\)\}>\s*<VaultSourceWizard[\s\S]*?<VaultConflictSheet[\s\S]*?<CredentialSheet[\s\S]*?<\/Show>/);

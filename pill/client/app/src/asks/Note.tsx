@@ -19,6 +19,7 @@ import { LEAD_LINES, takesNote } from "./lead";
 import { NoteChips, NoteClip, SavedAttached, noteZone } from "./NoteAttach";
 import { putNoteAway } from "./noteAttach";
 import { carriesNote, savedNoteFiles, savedRefs } from "./noteWords";
+import { isLockedSpendPart } from "./vaultLocked";
 
 /** Whether the part's note field is open (set, even empty), or its comment carries a file or a reference. */
 export const noting = (ask: string, part: string) => heldOf(ask, part).note !== undefined || carriesNote(heldOf(ask, part));
@@ -27,11 +28,14 @@ export const noting = (ask: string, part: string) => heldOf(ask, part).note !== 
 export const SURFACE = "article.ask, .sheet";
 let opened: { key: string; from: Element | null } | null = null;
 
+/** Whether a part takes a comment now: never one the Vault password answers, whose command carries none (`vault.unlock_for_ask`). */
+const takes = (part: Row): boolean => takesNote(str(((part.spec ?? {}) as Row).kind)) && !isLockedSpendPart(part);
+
 /** Opens the note field for a part that takes one. */
 export function NoteToggle(props: { ask: string; part: Row }): JSX.Element {
   const id = () => str(props.part.id);
   return (
-    <Show when={takesNote(str(((props.part.spec ?? {}) as Row).kind)) && !noting(props.ask, id())}>
+    <Show when={takes(props.part) && !noting(props.ask, id())}>
       <button
         type="button"
         class="lk"
@@ -50,7 +54,7 @@ export function NoteToggle(props: { ask: string; part: Row }): JSX.Element {
 /** The note field: typed or spoken, kept as it is typed, put away with its ×. */
 export function NoteField(props: { ask: string; part: Row }): JSX.Element {
   return (
-    <Show when={takesNote(str(((props.part.spec ?? {}) as Row).kind)) && noting(props.ask, str(props.part.id))}>
+    <Show when={takes(props.part) && noting(props.ask, str(props.part.id))}>
       <NoteBox ask={props.ask} part={str(props.part.id)} />
     </Show>
   );

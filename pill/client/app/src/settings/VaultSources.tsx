@@ -16,7 +16,7 @@ import {
   massHeld, misplacedTo, moveSource, nextSyncWords, pruneNodeSettings, scheduleWith, scopeNameProblem, sourceErrorWords, sourceHealth, sourceNeed, sourceWritesBack, syncErrorQuiet, syncedWords, wayHasCredential, wayOfSource, websiteFilterWords,
 } from "@pill/sync";
 import type { ConnectWay, Row, SourceHealth, SyncDirectionKind, SyncEvery, SyncModeKind, VaultEntry, VaultSource } from "@pill/sync";
-import { send, useHealth, useRows } from "../sync";
+import { useHealth, useRows } from "../sync";
 import { useModel } from "../model";
 import { Ic, str } from "../ui";
 import { Confirm, Sheet } from "../kit/Sheet";
@@ -31,10 +31,12 @@ import type { Wrote } from "./Form";
 import type { GoTo } from "./Settings";
 import { plainWords } from "../shell/refusals";
 import { HubAway, NO_LINE, lineUp, refreshVault, useLineAway, useNow, useSourcesIn, vaultEntries, vaultSourcesOf } from "./vaultParts";
+import { vaultLockOn, vaultSend } from "./vaultLock";
 import { EntryMark, ManagerMark } from "./vaultMarks";
 import { FieldWhy, Fold, PlainField, SegRow, SetRow, TokenField, UnlockRow } from "./vaultForm";
 import type { ListEdit } from "./vaultForm";
 import { ACCESS } from "./VaultAccess";
+import { Paused } from "./VaultLockParts";
 import { VaultConflictSheet } from "./VaultConflictSheet";
 import { showSourceItems } from "./vaultPlace";
 import { editSource, revOf, sourceAhead, sourceComing } from "./vaultWrites";
@@ -45,7 +47,7 @@ const reason = (a: unknown, fallback: string) => plainWords(str((a as { reason?:
 /** A credential put in place of the one kept (`vault.source_update`): true when the hub took it, else its refusal in plain words. */
 async function saveCredential(id: string, credential: string): Promise<Wrote> {
   try {
-    const a = await send("vault.source_update", { id, credential }).answer;
+    const a = await vaultSend("vault.source_update", { id, credential }).answer;
     return a.ok ? true : reason(a, "Not saved");
   } catch {
     return "Couldn't reach your hub. Try again.";
@@ -63,7 +65,7 @@ export async function syncSource(s: VaultSource, mode: "pull" | "push" | "both" 
     return false;
   }
   try {
-    const a = await send("vault.source_sync", { id: s.id, mode, ...(allowMass ? { allow_mass: true } : {}) }).answer;
+    const a = await vaultSend("vault.source_sync", { id: s.id, mode, ...(allowMass ? { allow_mass: true } : {}) }).answer;
     if (!a.ok) {
       toast({ text: reason(a, "Not synced"), tone: "fault" });
       return false;
@@ -664,7 +666,7 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
     setDelWhy("");
     let no = "Not disconnected";
     try {
-      const a = await send("vault.source_delete", { id: s.id, keep_items: keepItems() && keepItemsAllowed(s) }).answer;
+      const a = await vaultSend("vault.source_delete", { id: s.id, keep_items: keepItems() && keepItemsAllowed(s) }).answer;
       if (a.ok) {
         void refreshVault(true);
         if (mine !== session) return void toast({ text: `${s.label} disconnected` });
@@ -831,7 +833,7 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
                   <Show when={s().locality === "hub" && info().jit}>
                     <SegRow name="Storage" data="storage" value={s().mode} options={STORAGE} line={STORAGE_LINE[s().mode]} onChange={(v) => edit(() => ({ mode: v }))} />
                   </Show>
-                  <SegRow name="Default access" data="access" value={s().default_policy} options={ACCESS} onChange={(v) => edit(() => ({ default_policy: v }))} />
+                  <SegRow name="Default access" data="access" line={s().default_policy === "blanket" && vaultLockOn() ? <Paused /> : undefined} value={s().default_policy} options={ACCESS} onChange={(v) => edit(() => ({ default_policy: v }))} />
                 </ul>
               </LSection>
 

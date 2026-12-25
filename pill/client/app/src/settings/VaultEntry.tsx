@@ -13,7 +13,6 @@ import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { KIND_NAMES, PROVIDER_INFO, buildLoginEdit, cardMetaOf, editKeepsAll, entryFacts, entryHosts, entryTitle, lastSyncWords, loginDeletes, loginDirection, loginEdits } from "@pill/sync";
 import type { VaultEntry } from "@pill/sync";
-import { send } from "../sync";
 import { useModel } from "../model";
 import { Ic, str } from "../ui";
 import { Confirm, Sheet } from "../kit/Sheet";
@@ -25,6 +24,7 @@ import { LDanger, LEmpty, LPage } from "./DetailParts";
 import type { GoTo } from "./Settings";
 import { plainWords } from "../shell/refusals";
 import { CardChip, HubAway, KindChip, NO_LINE, lineUp, refreshVault, syncStateBad, syncStateWords, useLineAway, useNow, useSourcesIn, vaultEntries, vaultSourcesOf, vaultSyncEnabled } from "./vaultParts";
+import { vaultSend } from "./vaultLock";
 import { EntryMark, ManagerGlyph } from "./vaultMarks";
 import { FieldWhy } from "./vaultForm";
 import { AccessSection } from "./VaultAccess";
@@ -78,7 +78,7 @@ function EditLoginSheet(props: { entry: VaultEntry | null; /** Its manager takes
     setBusy(true);
     let no = "Not saved";
     try {
-      const a = await send("secret.save", { name: e.name, kind: "password", ...(e.label ? { label: e.label } : {}), value: built.value, replace: true }).answer;
+      const a = await vaultSend("secret.save", { name: e.name, kind: "password", ...(e.label ? { label: e.label } : {}), value: built.value, replace: true }).answer;
       if (a.ok) {
         void refreshVault(true);
         toast({ text: e.source_id ? `Sending to ${e.provider ? PROVIDER_INFO[e.provider].name : "your password manager"}` : `${entryTitle(e)} saved` });
@@ -219,7 +219,7 @@ export function VaultEntryPage(props: { name: string; go: GoTo }): JSX.Element {
     setDelWhy("");
     let no = "Not deleted";
     try {
-      const a = await send("secret.delete", { name: e.name }).answer;
+      const a = await vaultSend("secret.delete", { name: e.name }).answer;
       if (a.ok) {
         const read = refreshVault(true);
         if (mine === session) {

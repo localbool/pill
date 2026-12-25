@@ -12,7 +12,6 @@ import { Show, createSignal, onCleanup, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { buildPayload, nameFromLabel, payloadText, secretNameOk } from "@pill/sync";
 import type { SecretKind } from "@pill/sync";
-import { send } from "../sync";
 import { Ic, str } from "../ui";
 import { Confirm, Sheet } from "../kit/Sheet";
 import { Btn } from "../kit/Button";
@@ -24,6 +23,7 @@ import { plainWords } from "../shell/refusals";
 import { vaultChip } from "../thread/composerModel";
 import type { ComposerHold } from "../thread/composerHold";
 import { NO_LINE, lineUp, refreshVault, vaultEntries } from "./vaultParts";
+import { vaultSend } from "./vaultLock";
 import { FieldWhy } from "./vaultForm";
 
 const TITLES: Readonly<Partial<Record<SecretKind, { add: string; like: string }>>> = {
@@ -137,7 +137,7 @@ export function AddSheet(props: AddSheetProps): JSX.Element {
     const called = label().trim() || n;
     setBusy(true);
     try {
-      const a = await send("secret.save", { name: n, kind, ...(label().trim() ? { label: label().trim() } : {}), value, ...(replace ? { replace: true } : {}) }).answer;
+      const a = await vaultSend("secret.save", { name: n, kind, ...(label().trim() ? { label: label().trim() } : {}), value, ...(replace ? { replace: true } : {}) }).answer;
       if (a.ok) {
         void refreshVault(true);
         // Closed while it was out: kept all the same, so it is said.

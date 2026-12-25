@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { SecretIntakeError, SecretLinkError, getSecretSpec, secretLinkOf, secretRelayToConfirm, submitSecret, verifiedSecretLink } from "../src/secretIntake.js";
+import { SecretIntakeError, SecretLinkError, getSecretSpec, secretLinkOf, secretRelayToConfirm, submitSecret, submitVaultPasswordSetup, submitVaultUnlock, verifiedSecretLink } from "../src/secretIntake.js";
 import { base64urlEncode, hubIdFromKey } from "../src/pill_link/tunnel.js";
 import { PILL } from "./hub.js";
 
@@ -116,4 +116,49 @@ test("a link's hub is bound to its key before anything is shown or dialled (Revi
   await assert.rejects(verifiedSecretLink({ relay: "https://relay.example.org", hub: other, k, t: TOKEN }), (e: unknown) => e instanceof SecretLinkError && /another hub/.test(e.message));
   // A key that is no usable Ed25519 point: refused as malformed.
   await assert.rejects(verifiedSecretLink({ relay: "https://pill.link", hub, k: "A".repeat(43), t: TOKEN }), SecretLinkError);
+});
+
+// ---- The Vault password on a link (VP-2) ----
+
+const UNLOCK_SPEC = { title: "Pay for hosting", what: "Hosting renewal", requester: "Billing", name: "TRAVEL_CARD", secret_kind: "card", fields: [], expires_at: 1, mode: "vault_unlock", action: "card_fill", target: "Hetzner" };
+
+test("an unlock sends the password, or the recovery key said to be one, or a no with neither", async () => {
+  const kept = { t: "secret_intake_reply", ok: true, kept: { name: "TRAVEL_CARD", kind: "card", unlocked_until: 14_400_000 } };
+  const { Socket, log } = standIn((sent) => (sent.deny ? { ...kept, kept: { name: "TRAVEL_CARD", kind: "card", denied: true } } : kept));
+  const base = { t: "secret_intake", token: TOKEN, hub_key: KEY, op: "submit" };
+  assert.equal((await submitVaultUnlock(LINK, { password: "correct horse" }, { socketClass: Socket })).unlocked_until, 14_400_000);
+  await submitVaultUnlock(LINK, { recovery_key: "PRK1-AAAA" }, { socketClass: Socket });
+  assert.equal((await submitVaultUnlock(LINK, { deny: true }, { socketClass: Socket })).denied, true);
+  assert.deepEqual(log.sent, [
+    { ...base, payload: "correct horse" },
+    { ...base, payload: "PRK1-AAAA", use_recovery_key: true },
+    { ...base, payload: "", deny: true },
+  ]);
+});
+
+test("a wrong password says how many tries are left, and the next one is a new line with the same token", async () => {
+  let left = 3;
+  const { Socket, log } = standIn((sent) => {
+    if (sent.payload === "right") return { t: "secret_intake_reply", ok: true, kept: { name: "TRAVEL_CARD", kind: "card", unlocked_until: 1 } };
+    left -= 1;
+    return { t: "secret_intake_reply", ok: false, error: "that is not the Vault password", ...(left ? { spec: { ...UNLOCK_SPEC, attempts_remaining: left } } : {}) };
+  });
+  const wrong = (tries: number | null) => (e: unknown) => e instanceof SecretIntakeError && e.refused && (e.spec?.attempts_remaining ?? null) === tries;
+  await assert.rejects(submitVaultUnlock(LINK, { password: "wrong" }, { socketClass: Socket }), wrong(2));
+  await assert.rejects(submitVaultUnlock(LINK, { password: "wrong" }, { socketClass: Socket }), wrong(1));
+  assert.equal((await submitVaultUnlock(LINK, { password: "right" }, { socketClass: Socket })).name, "TRAVEL_CARD");
+  assert.equal(log.urls.length, 3, "a line for each try");
+  assert.equal(log.closed, 3, "each closed");
+  assert.deepEqual(new Set(log.sent.map((f) => f.token)), new Set([TOKEN]));
+  // The last wrong one spends the link: nothing to try again with.
+  left = 1;
+  await assert.rejects(submitVaultUnlock(LINK, { password: "wrong" }, { socketClass: Socket }), wrong(null));
+});
+
+test("a setup gives back the recovery key, and one without it is not taken as done", async () => {
+  const reply = (kept: Record<string, unknown>) => standIn(() => ({ t: "secret_intake_reply", ok: true, kept: { name: "vault-password", kind: "generic", ...kept } }));
+  const done = reply({ recovery_key: "PRK1-ABCD" });
+  assert.deepEqual(await submitVaultPasswordSetup(LINK, "correct horse", { socketClass: done.Socket }), { recoveryKey: "PRK1-ABCD" });
+  assert.deepEqual(done.log.sent, [{ t: "secret_intake", token: TOKEN, hub_key: KEY, op: "submit", payload: "correct horse" }]);
+  await assert.rejects(submitVaultPasswordSetup(LINK, "correct horse", { socketClass: reply({}).Socket }), SecretIntakeError);
 });

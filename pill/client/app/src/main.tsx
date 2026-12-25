@@ -62,6 +62,7 @@ import "./design/entity-hover.css";
 import "./design/asks-dismiss.css";
 import "./design/secret.css";
 import "./design/vault.css";
+import "./design/vault-password.css";
 import "./design/integrations.css";
 // Views and pinned Deliverables (Sidebar Pages S4): after the base and component sheets it refines.
 import "./design/views.css";

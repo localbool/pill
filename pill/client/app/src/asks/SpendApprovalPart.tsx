@@ -6,6 +6,9 @@
 // component for an ask's page in Inbox and for its card (a thread's, the phone's Inbox), open and settled alike, as
 // `ComputerUsePart.tsx` is for computer use. Its facts are a key-value ledger and its state a chip: no sentence for a
 // state, no status dot, no mid-dot.
+//
+// Here too, a purchase on a vault card while a Vault password is on (VP-2, `VaultSpendPart`): the same ledger, and the
+// password in place of a plain yes, which the hub would refuse. One step approves it and unlocks the card for it.
 
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
@@ -14,6 +17,11 @@ import { Btn, Chip, Spin, toast } from "../kit";
 import { Ic, str } from "../ui";
 import { plainWords } from "../shell/refusals";
 import { spendCheck } from "../settings/integrations/api";
+import { SpendCardBadge } from "../settings/vaultParts";
+import { moneyWords } from "../secret-form/vaultWords";
+import { VaultAnswer } from "./VaultUnlockPart";
+import type { VaultUnlockPartProps } from "./VaultUnlockPart";
+import { clean } from "./preflightApproval";
 import { answerFelt } from "./answerFelt";
 import { expectRev } from "./expect";
 import { release } from "./held";
@@ -227,6 +235,44 @@ export function SpendApprovalPart(props: SpendApprovalPartProps): JSX.Element {
           </p>
         </Show>
       </Show>
+    </section>
+  );
+}
+
+/** A purchase on a vault card, approved with the Vault password (`isLockedSpendPart`): open alone; answered, it reads as any spend does. */
+export function VaultSpendPart(props: VaultUnlockPartProps): JSX.Element {
+  const x = () => (props.part.spec ?? {}) as Row;
+  const facts = createMemo((): Array<[string, string]> =>
+    (
+      [
+        ["Merchant", clean(x().vendor, 160)],
+        ["For", clean(x().item, 240)],
+        ["Frequency", howOften(str(x().how_often))],
+      ] as Array<[string, string]>
+    ).filter(([, v]) => !!v),
+  );
+  return (
+    <section class={{ spa: true, "spa-inl": !!props.inline, "nip-inl": !!props.inline, "u-on-panel": !!props.inline }} data-part={str(props.part.id)} data-kind="spend" data-vault-card="" aria-label="Approve this spend">
+      <div class="spa-amount">
+        <strong class="num">{moneyWords(x().amount, x().currency)}</strong>
+      </div>
+      <dl class="spa-kv">
+        <For each={facts()}>
+          {([k, v]) => (
+            <div>
+              <dt>{k}</dt>
+              <dd>{v}</dd>
+            </div>
+          )}
+        </For>
+        <div>
+          <dt>Card</dt>
+          <dd>
+            <SpendCardBadge name={str(x().card)} />
+          </dd>
+        </div>
+      </dl>
+      <VaultAnswer ask={props.ask} part={props.part} yes="Unlock & Approve" live={props.live} trail={props.trail} beforeSend={props.beforeSend} ensureActive={props.ensureActive} />
     </section>
   );
 }

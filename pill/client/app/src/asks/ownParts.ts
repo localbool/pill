@@ -3,17 +3,18 @@
 // same list.
 
 import { isLinkSpendPart } from "./spendApproval";
+import { isLockedSpendPart } from "./vaultLocked";
 
 /**
  * The kinds answered by their own controls (a private value, a sign-in, a secret, computer use set up, an outward draft
- * sent as edited, a pre-flight approval, a secret lease), never through the bar.
+ * sent as edited, a pre-flight approval, a secret lease, a vault item unlocked), never through the bar.
  */
-export const OWN: ReadonlySet<string> = new Set(["private", "connect", "secret", "computer_use", "outward_draft", "preflight_approval", "secret_lease"]);
+export const OWN: ReadonlySet<string> = new Set(["private", "connect", "secret", "computer_use", "outward_draft", "preflight_approval", "secret_lease", "vault_unlock"]);
 
-/** Whether a part is answered by its own controls: one of `OWN`, or a spend approved in Link. */
+/** Whether a part is answered by its own controls: one of `OWN`, a spend approved in Link, or one on a vault card the Vault password locks. */
 export function isOwnPart(part: { spec?: unknown } | null | undefined): boolean {
   const kind = (part?.spec as { kind?: unknown } | null | undefined)?.kind;
-  return (typeof kind === "string" && OWN.has(kind)) || isLinkSpendPart(part);
+  return (typeof kind === "string" && OWN.has(kind)) || isLinkSpendPart(part) || isLockedSpendPart(part);
 }
 
 /**

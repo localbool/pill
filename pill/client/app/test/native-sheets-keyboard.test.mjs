@@ -115,7 +115,7 @@ test("the keyboard on a tablet's frame too; the kit menu's sheet a foot; a tap a
   assert.match(viewport, /const TAP_AWAY = "\.app\.r27 > \.th > \.msgs, \.app\.r27 > \.th > \.desk";/);
   assert.match(viewport, /on\(document, "pointerdown", tapDown/);
   assert.match(viewport, /wireSheetDrags\(document\)/);
-  assert.match(sheet, /<SheetGrab onDismiss=\{\(\) => props\.onClose\(\)\} \/>/);
+  assert.match(sheet, /<SheetGrab onDismiss=\{\(\) => props\.onClose\(\)\} canDismiss=\{\(\) => props\.canDrag\?\.\(\) \?\? true\} \/>/);
   assert.match(sheet, /<SheetGrab onDismiss=\{\(\) => props\.onCancel\(\)\} canDismiss=\{\(\) => !props\.busy\} \/>/, "a busy Confirm takes no drag");
   assert.match(sheet, /<AlertDialogBackdrop class="u-scrim" onClick=\{\(\) => !props\.busy && props\.onCancel\(\)\} \/>/, "nor a press on its scrim");
   assert.match(chips, /<SheetGrab onDismiss=\{close\}/);

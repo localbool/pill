@@ -127,13 +127,13 @@
 .bd .akv .ask.akv-ctl>.pt{margin-top:0}
 .bd .akv .ask.akv-ctl>.pt>:is(.acts,.nt,.aop):first-child{margin-top:0}
 /* Words beside a part with controls of its own: on the page itself, never a card round one link. */
-.bd .akv .akq-b>:is(.nip,.cnp)~.ask.akv-ctl{--step:var(--u-control-g);--surf:var(--u-ground);padding:0;background:none}
-.bd .akv .akq-b>:is(.nip,.cnp)~.ask.akv-ctl>.pt{padding-top:0}
-.bd .akv .akq-b>:is(.nip,.cnp)~.ask.akv-ctl>.pt>.acts>.lk{color:var(--u-text);text-decoration:underline;text-underline-offset:3px}
+.bd .akv .akq-b>:is(.nip,.cnp,[data-vault-card])~.ask.akv-ctl{--step:var(--u-control-g);--surf:var(--u-ground);padding:0;background:none}
+.bd .akv .akq-b>:is(.nip,.cnp,[data-vault-card])~.ask.akv-ctl>.pt{padding-top:0}
+.bd .akv .akq-b>:is(.nip,.cnp,[data-vault-card])~.ask.akv-ctl>.pt>.acts>.lk{color:var(--u-text);text-decoration:underline;text-underline-offset:3px}
 @media (pointer:coarse){
-  .bd .akv .akq-b>:is(.nip,.cnp)~.ask.akv-ctl>.pt>.acts>.lk{min-height:44px}
-  .bd .akv .akq-b>:is(.nip,.cnp)~.ask.akv-ctl>.pt>.nt>.acts button{min-width:44px;min-height:44px}
-  .bd .akv .akq-b>:is(.nip,.cnp)~.ask.akv-ctl>.pt>.nt .comp input{min-height:44px}
+  .bd .akv .akq-b>:is(.nip,.cnp,[data-vault-card])~.ask.akv-ctl>.pt>.acts>.lk{min-height:44px}
+  .bd .akv .akq-b>:is(.nip,.cnp,[data-vault-card])~.ask.akv-ctl>.pt>.nt>.acts button{min-width:44px;min-height:44px}
+  .bd .akv .akq-b>:is(.nip,.cnp,[data-vault-card])~.ask.akv-ctl>.pt>.nt .comp input{min-height:44px}
 }
 
 .bd .akv-nf{display:grid;justify-items:start;gap:8px}

@@ -756,7 +756,7 @@ test("a secret is sent in one ask.answer of its own: no note, never in a batch, 
   assert.match(part, /if \(n === nameNow\) return;\s*nameNow = n;\s*field\?\.clear\(false\);/, "rewritten under another name, the field is emptied");
   assert.match(src("asks/AskView.tsx"), /focusSecretIn\(/, "A on the ask's page focuses, never sends a secret");
   // The device: kept off it, and not drawn (Open point 20).
-  assert.match(readFileSync(resolve(HERE, "../../sync/src/predict.ts"), "utf8"), /if \(keepsSecret\(ask, a\)(?: \|\| leasesSecret\(ask, a\))?\) return \[\];/);
+  assert.match(readFileSync(resolve(HERE, "../../sync/src/predict.ts"), "utf8"), /if \(keepsSecret\(ask, a\)(?: \|\| leasesSecret\(ask, a(?:, vaultLocked\(ctx\))?\))?\) return \[\];/);
 });
 
 test("the legacy notice is gone, and the part takes its place", () => {

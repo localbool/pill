@@ -532,11 +532,12 @@ export interface PairAsk { t: "pair"; token: string; name: string; hub_key?: str
 /**
  * In place of a hello, from the `pill.link/secret` form (wiki `security/native-vault-cards-and-secret-forms` 3.3): a
  * one-time intake token's spec (`get_spec`), or the secret it asks for (`submit`). Its own line, never admitted to the
- * feed: answered `secret_intake_reply`. `payload` is the plain string or the typed object (`vault.ts`), sent once.
+ * feed: answered `secret_intake_reply`. `payload` is the plain string or the typed object (`vault.ts`), sent once; for an
+ * unlock or a setup, the Vault password (`use_recovery_key`: the recovery key), or nothing with `deny`.
  */
 export type SecretIntakeAsk =
   | { t: "secret_intake"; op: "get_spec"; token: string; hub_key?: string }
-  | { t: "secret_intake"; op: "submit"; token: string; hub_key?: string; label?: string; payload: Json };
+  | { t: "secret_intake"; op: "submit"; token: string; hub_key?: string; label?: string; payload: Json; deny?: boolean; use_recovery_key?: boolean };
 /** Whether this device is in use now: while one of a member's devices is, the others may keep quiet (`notifications_v1`). */
 export interface FocusFrame { t: "focus"; focused: boolean; surface?: string }
 /**
@@ -795,9 +796,43 @@ export interface SecretIntakeSpec {
   assistant_name?: string | null;
   /** The assistant's picture (`data:image/...;base64,...`), where one is set and at most 512 KiB. */
   assistant_picture?: string | null;
+  /** What the form is for; left out, a secret to keep (`intake`). */
+  mode?: SecretIntakeMode;
+  /** An unlock's: what the item is unlocked for, and where. */
+  action?: VaultUnlockAction | null;
+  target?: string | null;
+  /** A spend's, in minor units, with its currency. */
+  amount?: number | null;
+  currency?: string | null;
+  /** The card's label, never its number. */
+  card_label?: string | null;
+  /** An unlock's: how many wrong passwords the link still takes. */
+  attempts_remaining?: number | null;
 }
-/** Where a submitted secret was kept: its name, kind, label and safe metadata (never the value). */
-export interface SecretIntakeKept { name: string; kind: string; label?: string | null; meta?: Json }
+/** What a one-use end-to-end form is for (`SecretIntakeMode`). */
+export type SecretIntakeMode = "intake" | "vault_unlock" | "vault_password_setup";
+/** What a vault item is unlocked for (`VaultUnlockAction`); `use`: whichever its kind takes. */
+export type VaultUnlockAction = "card_fill" | "login_fill" | "totp" | "secret_env" | "use";
+/**
+ * Where a submitted secret was kept: its name, kind, label and safe metadata (never the value). An unlock's says until
+ * when it lasts, or that it was `denied`; a setup's, the recovery key, told this once.
+ */
+export interface SecretIntakeKept { name: string; kind: string; label?: string | null; meta?: Json; unlocked_until?: number | null; denied?: boolean; recovery_key?: string | null }
+/** The workspace row's `vault_lock` (`VaultLockSettings`): left out while no Vault password is on. */
+export interface VaultLockSettings { enabled: boolean; channels_may_unlock: boolean }
+/** An ask part that unlocks one vault item for one use (`PartSpec::VaultUnlock`). */
+export interface VaultUnlockSpec { kind: "vault_unlock"; secret: string; action?: VaultUnlockAction; reason: string; target?: string | null }
+/** The Vault password's commands and what each carries, as `pill_proto::vault` has them. None is ever kept on the device (`ALWAYS_SECRET`). */
+export interface VaultPasswordCommands {
+  "vault.lock_status": { settings_token?: string };
+  "vault.password_enable": { password: string };
+  "vault.password_change": { current_password?: string; recovery_key?: string; new_password: string; rotate_recovery_key?: boolean };
+  "vault.password_disable": { password?: string; recovery_key?: string };
+  "vault.password_set_options": { channels_may_unlock: boolean; settings_token?: string };
+  "vault.settings_unlock": { password?: string; recovery_key?: string };
+  "vault.settings_lock": { settings_token?: string };
+  "vault.unlock_for_ask": { ask: string; part: string; password?: string; recovery_key?: string; deny?: boolean; expect_rev?: number };
+}
 /** The answer to `secret_intake`: the spec, or where it was kept, or why not. Then the line closes. */
 export interface SecretIntakeReply { t: "secret_intake_reply"; ok: boolean; spec?: SecretIntakeSpec; kept?: SecretIntakeKept; error?: string }
 /** The answer to a read, as its tool gives it. */
@@ -949,7 +984,7 @@ export type HubFrame =
 export const CLIENT_FIELDS: Readonly<Record<ClientFrame["t"], readonly string[]>> = {
   hello: ["token", "have", "project", "tails", "parts", "version", "min_version", "max_version", "features"],
   pair: ["token", "name", "hub_key", "os", "client"],
-  secret_intake: ["op", "token", "hub_key", "label", "payload"],
+  secret_intake: ["op", "token", "hub_key", "label", "payload", "deny", "use_recovery_key"],
   view: ["project"],
   open: ["thread", "have"],
   close: ["thread"],

@@ -255,11 +255,17 @@ export function keepsSecret(ask: Row, a: Row): boolean {
  * Whether an answer lands on a `secret_lease` part (NI-P3): never drawn before the hub takes it, whatever its value. A
  * yes is refused while the vault is locked or its unlock ran out, and the lease it mints (its id, its expiry) is the
  * hub's alone to say: drawn ahead, the part would read approved, or even active, on a lease that was never issued.
+ * A `vault_unlock` part's likewise (VP-2): its yes is the hub's to give, with the Vault password. So is a plain yes to a
+ * `spend` on a vault card while one is on (`locked`), which the hub refuses; a no, and words, are drawn as any.
  */
-export function leasesSecret(ask: Row, a: Row): boolean {
+export function leasesSecret(ask: Row, a: Row, locked = false): boolean {
   const part = (ask.parts as Row[] | undefined)?.find((p) => p.id === a.part);
-  return ((part?.spec ?? {}) as Row).kind === "secret_lease";
+  const spec = (part?.spec ?? {}) as Row;
+  if (spec.kind === "secret_lease" || spec.kind === "vault_unlock") return true;
+  return locked && spec.kind === "spend" && !!spec.card && (a.value as Row | null | undefined)?.kind === "yes";
 }
+/** Whether a Vault password is on, as the workspace's row says. */
+const vaultLocked = (ctx: Context): boolean => ((ctx.get("workspace", "workspace")?.vault_lock ?? {}) as Row).enabled === true;
 
 /** A reference's kind on the wire, as the hub resolves it on an answer (`Resolved::kind`): an item is a task. */
 const RESOLVED_KIND: Record<string, string> = { item: "task" };
@@ -1945,7 +1951,7 @@ export const PREDICT: Record<string, Predict> = {
     const id = str(a.ask);
     const ask = id ? ctx.get("ask", id) : undefined;
     if (!id || !ask || !Array.isArray(ask.parts)) return [];
-    if (keepsSecret(ask, a) || leasesSecret(ask, a)) return [];
+    if (keepsSecret(ask, a) || leasesSecret(ask, a, vaultLocked(ctx))) return [];
     const row = answerOne(ask, a, ctx);
     // Closed by this answer: the thread that asked is told, and woken (`reduce/ask.rs::told_asker`).
     const woken = row === null ? answeredWakes(ctx, new Map([[id, ask]])) : [];
@@ -1984,7 +1990,7 @@ export const PREDICT: Record<string, Predict> = {
       const ask = drawn.has(id) ? drawn.get(id) : ctx.get("ask", id);
       if (!ask || !Array.isArray(ask.parts)) continue;
       // A secret lease's answer waits for the hub, here as alone (`leasesSecret`): the rest of the batch is drawn.
-      if (leasesSecret(ask, one)) continue;
+      if (leasesSecret(ask, one, vaultLocked(ctx))) continue;
       if (!drawn.has(id) && ask.state === "open") opened.set(id, ask);
       drawn.set(id, answerOne(ask, { ...one, through: a.through ?? "" }, ctx));
     }

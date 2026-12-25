@@ -11,9 +11,12 @@
 // Password manager sync is drawn only for a hub that says it is on (`vaultSyncEnabled`): for any other the vault is its
 // cards, secrets and one-time codes, and a source's address is the list.
 //
+// With a Vault password on (VP-2, `vaultLock.ts`) every page of it is the gate until this screen is unlocked
+// (VaultLockParts.tsx).
+//
 // Every change is the owner's: the hub refuses anyone else, and says so. No value is ever read back or shown.
 
-import { Show, createEffect, createMemo } from "solid-js";
+import { Show, createEffect, createMemo, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { KIND_NAMES, entryTitle } from "@pill/sync";
 import type { Row, VaultEntry } from "@pill/sync";
@@ -21,6 +24,9 @@ import { useModel } from "../model";
 import { phone } from "../route";
 import type { AreaDef, GoTo } from "./Settings";
 import { HubAway, refreshVault, useLineAway, vaultEntries, vaultSourcesOf, vaultSyncEnabled, vaultSyncKnown } from "./vaultParts";
+import { vaultPasswordOffered, vaultShut } from "./vaultLock";
+import { VaultGate, VaultLockRows, VaultLockSheets } from "./VaultLockParts";
+import type { LockSheet } from "./VaultLockParts";
 import { showSources } from "./vaultPlace";
 import { VaultList } from "./VaultList";
 import { VaultEntryPage } from "./VaultEntry";
@@ -55,17 +61,31 @@ export function VaultArea(props: { path: string[]; go: GoTo }): JSX.Element {
       .map((s) => [s.id, s.status.last_pull_at ?? 0, s.status.last_push_at ?? 0, s.status.item_count, s.status.conflict_count, s.status.pending_writebacks].join(":"))
       .join("|"),
   );
+  const [lockSheet, setLockSheet] = createSignal<LockSheet>("", { ownedWrite: true });
   let first = true;
   createEffect(pulled, () => {
     if (first) return void (first = false);
-    void refreshVault(true);
+    void refreshVault(true, { passive: true });
   });
   return (
     <div class={{ "vt-area": true, "vt-phone": phone() }}>
-      <Show when={sourceId() || secret()} fallback={<Show when={!unsaid()} fallback={<Show when={away()}>{<HubAway />}</Show>}>{<VaultList go={props.go} />}</Show>}>
-        <Show when={sourceId()} keyed fallback={<Show when={secret()} keyed>{(name) => <VaultEntryPage name={name} go={props.go} />}</Show>}>
-          {(id) => <VaultSourcePage id={id} go={props.go} />}
+      <Show when={!vaultShut()} fallback={<VaultGate />}>
+        <Show
+          when={sourceId() || secret()}
+          fallback={
+            <Show when={!unsaid()} fallback={<Show when={away()}>{<HubAway />}</Show>}>
+              {<VaultList go={props.go} head={<Show when={vaultPasswordOffered()}>{<VaultLockRows onSheet={setLockSheet} />}</Show>} />}
+            </Show>
+          }
+        >
+          <Show when={sourceId()} keyed fallback={<Show when={secret()} keyed>{(name) => <VaultEntryPage name={name} go={props.go} />}</Show>}>
+            {(id) => <VaultSourcePage id={id} go={props.go} />}
+          </Show>
         </Show>
+      </Show>
+      {/* Over the gate, never in what it shuts: the recovery key is told once. */}
+      <Show when={vaultPasswordOffered()}>
+        <VaultLockSheets sheet={lockSheet()} onClose={() => setLockSheet("")} />
       </Show>
     </div>
   );
@@ -73,7 +93,8 @@ export function VaultArea(props: { path: string[]; go: GoTo }): JSX.Element {
 
 export function vaultTitle(path: string[]): string {
   const name = path[0];
-  if (!name) return "Vault";
+  // Shut, the page says nothing of what it is a page of.
+  if (!name || vaultShut()) return "Vault";
   if (name === "sources" && (!path[1] || (vaultSyncKnown() && !vaultSyncEnabled()))) return "Vault";
   if (name === "sources" && path[1]) {
     // Read where the model is in reach (the Settings page's title); elsewhere the page's own name.

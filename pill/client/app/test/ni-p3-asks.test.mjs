@@ -404,7 +404,7 @@ test("each surface draws the three parts: the ask's page, its card and the bar's
     assert.match(view, new RegExp(`<${comp} ask=\\{ask\\(\\)!\\}`), `AskView: ${comp} drawn`);
     assert.match(code("asks/AskCard.tsx"), new RegExp(`<${comp} ask=\\{props.askRow \\?\\? \\{ id: props.ask \\}\\} part=\\{props.part\\} inline`), `AskCard: ${comp}`);
   }
-  assert.match(code("asks/ownParts.ts"), /export const OWN: ReadonlySet<string> = new Set\(\[[^\]]*"outward_draft", "preflight_approval", "secret_lease"\]\)/, "never answered through the bar");
+  assert.match(code("asks/ownParts.ts"), /export const OWN: ReadonlySet<string> = new Set\(\[[^\]]*"outward_draft", "preflight_approval", "secret_lease", "vault_unlock"\]\)/, "never answered through the bar");
   assert.match(view, /<RewriteWatch ask=\{props.id\} part=\{p\(\)\} \/>\s*<SecretLeasePart/);
 });
 

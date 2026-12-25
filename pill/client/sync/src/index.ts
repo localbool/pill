@@ -49,9 +49,9 @@ export type { UsageAsk } from "./protocol.js";
 export type { ContextTier, PeakWindow, WeekDay, UsageChange, UsageDelta, UsageDim, UsageDimGroup, UsageFilter, UsageGroup, UsageImporting, UsageRange, UsageRangeName, UsageSets, UsageTickFrame } from "./frames.js";
 export { TARGET_KINDS, VM_IDLE_SLEEP_MS, VM_MEMORY_GB, VM_MEMORY_MB, VM_SLEEP_MINUTES, allTargets, isMachine, kindOfTarget, memoryGb, sleepMinutes, targetLabel, targetsOf, vmOf, withCurrent } from "./targets.js";
 export type { ActiveVm, PlaceTarget, PlaceTargets, TargetGroup, TargetKind, VmState, VmView } from "./targets.js";
-export { SECRET_DEFAULT_RELAY, SecretIntakeError, SecretLinkError, getSecretSpec, secretIntake, secretLinkOf, secretRelayToConfirm, submitSecret } from "./secretIntake.js";
-export type { SecretIntakeOptions, SecretLink } from "./secretIntake.js";
-export type { SecretIntakeAsk, SecretIntakeKept, SecretIntakeReply, SecretIntakeSpec } from "./frames.js";
+export { SECRET_DEFAULT_RELAY, SecretIntakeError, SecretLinkError, getSecretSpec, secretIntake, secretLinkOf, secretRelayToConfirm, submitSecret, submitVaultPasswordSetup, submitVaultUnlock } from "./secretIntake.js";
+export type { SecretIntakeOptions, SecretLink, VaultUnlockWith } from "./secretIntake.js";
+export type { SecretIntakeAsk, SecretIntakeKept, SecretIntakeMode, SecretIntakeReply, SecretIntakeSpec, VaultLockSettings, VaultPasswordCommands, VaultUnlockAction, VaultUnlockSpec } from "./frames.js";
 export {
   BRAND_NAMES, DEFAULT_GRANT, FIELD_INPUTS, KIND_FIELDS, KIND_NAMES, MAX_CUSTOM_FIELDS, PICKED_KINDS, SECRET_KINDS,
   base32Of, base32Ok, buildPayload, cardBrand, cardLabel, cardLeast, cardMetaOf, cardMost, cardNumberProblem, cvvProblem, digitsOf,

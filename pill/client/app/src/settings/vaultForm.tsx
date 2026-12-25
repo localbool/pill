@@ -38,7 +38,7 @@ export function SetRow(props: { name: JSX.Element | string; id?: string; line?: 
  * A setting that is a choice of two or three, written at once. What it shows is its owner's to keep: a source's page draws
  * a change before the hub has it, and takes it back when refused (`vaultWrites.ts`). `locked`: said, not offered.
  */
-export function SegRow<T extends string>(props: { name: string; value: T; options: ReadonlyArray<{ value: T; name: string }>; onChange: (v: T) => Promise<Wrote>; locked?: boolean; data?: string; line?: string }): JSX.Element {
+export function SegRow<T extends string>(props: { name: string; value: T; options: ReadonlyArray<{ value: T; name: string }>; onChange: (v: T) => Promise<Wrote>; locked?: boolean; data?: string; line?: JSX.Element | string }): JSX.Element {
   const pick = async (v: T) => {
     const w = await props.onChange(v);
     if (w !== true) toast({ text: typeof w === "string" ? w : "Not saved", tone: "fault" });
