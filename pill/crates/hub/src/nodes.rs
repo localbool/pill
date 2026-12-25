@@ -4267,25 +4267,33 @@ impl Inner {
     /// once another connection took its place; one that does meanwhile is
     /// put right after ([`Inner::undo_overtaken_link_up`]).
     async fn link_up(&self, id: &NodeId, conn: u64, said: &[String], thread: Option<&ThreadId>, sandbox: bool) {
+        let speaks_mcp = said.iter().any(|f| f == pill_proto::wire::HUB_MCP_PROXY_FEATURE);
         {
             let _noting = self.noting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if self.outbox.connection(id) != Some(conn) {
                 return;
             }
             self.let_go_unsaid(id, said);
+            // A call that waits for it as a host hears it hosts none.
+            if let Some(mcp) = self.mcp.get().filter(|_| !speaks_mcp && !sandbox) {
+                mcp.note_unspeaking(id, conn);
+            }
         }
         // Looked at again before each, the lock let go of: one replaced
-        // since gives nothing more.
+        // since gives nothing more. Both at once: calls wait for a host to
+        // be sent what it hosts, never for the machines it may drive.
         if self.outbox.connection(id) != Some(conn) {
             return;
         }
-        self.remote_cua_link_up(id, conn, said, thread).await;
-        // One that does not speak them was let go of above, under the lock:
-        // never here, where it might be a newer connection's.
-        let Some(mcp) = self.mcp.get().filter(|_| said.iter().any(|f| f == pill_proto::wire::HUB_MCP_PROXY_FEATURE)) else { return };
-        if self.outbox.connection(id) == Some(conn) {
-            mcp.link_up(id, conn, said, sandbox).await;
-        }
+        let mcp_up = async {
+            // One that does not speak them was let go of above, under the
+            // lock: never here, where it might be a newer connection's.
+            let Some(mcp) = self.mcp.get().filter(|_| speaks_mcp) else { return };
+            if self.outbox.connection(id) == Some(conn) {
+                mcp.link_up(id, conn, said, sandbox).await;
+            }
+        };
+        tokio::join!(self.remote_cua_link_up(id, conn, said, thread), mcp_up);
     }
 
     /// A connection of `id`'s replaced or dropped during its link-up
@@ -9670,6 +9678,45 @@ mod silent_cut_tests {
         assert!(!mcp.catalog_sent_to(&node), "nor noted as sent it");
         mcp.link_up(&node, 4, &given, false).await;
         assert!(kinds_sent(&mut fourth).contains(&"mcp_host_catalog".to_owned()), "sent it by its own link-up");
+        world.end().await;
+    }
+
+    /// `itm_01MAPK56G839V7J40NDVBG4SVV`: a host is ready for the hub's MCP
+    /// calls without waiting for the machines it may drive to be read; one
+    /// that does not take them is known to at once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_host_is_ready_for_calls_while_its_machines_are_still_read() {
+        let world = World::start("link-up-together").await;
+        let mcp = with_mcp(&world);
+        let (node, inner) = (world.node.clone(), world.nodes.inner.clone());
+        let given: Vec<String> = GIVEN.iter().map(|f| (*f).to_owned()).collect();
+        let (line, mut sent) = inner.outbox.line();
+        assert!(inner.outbox.put(&node, 1, line).installed());
+        let (reached, go) = inner.outbox.pause_at(CUA_TARGETS_READ);
+        let linking = {
+            let (inner, node) = (inner.clone(), node.clone());
+            tokio::spawn(async move { inner.link_up(&node, 1, &given, None, false).await })
+        };
+        paused(&reached).await;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !mcp.hosts_now(&node) {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .expect("ready meanwhile");
+        assert!(!linking.is_finished());
+        go.notify_one();
+        linking.await.unwrap();
+        let sent = kinds_sent(&mut sent);
+        assert!(sent.contains(&"cua_targets".to_owned()) && sent.contains(&"mcp_host_catalog".to_owned()), "{sent:?}");
+        assert!(!mcp.unspeaking(&node));
+
+        // Back on an older Pill.
+        let (line, _older) = inner.outbox.line();
+        assert!(inner.outbox.put(&node, 2, line).installed());
+        inner.link_up(&node, 2, &[], None, false).await;
+        assert!(mcp.unspeaking(&node) && !mcp.hosts_now(&node));
         world.end().await;
     }
 

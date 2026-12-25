@@ -25,7 +25,10 @@
 //!   given (worked out again from the record when the hub forgot it: a
 //!   restart); and only while the record says now that the thread may use
 //!   it where it runs (on, its access, the thread live, its project's walls)
-//!   and its host is online and hosts the hub's servers. Between turns, from
+//!   and its host is online and hosts the hub's servers. A host on its way
+//!   back (its link dropped, or the hub started, a moment ago) or not yet
+//!   sent its catalog is waited for, briefly ([`HOST_RECONNECT_WAIT`]), and
+//!   the call held to the record again after. Between turns, from
 //!   the place that ran the thread's last turn, only what keeps a warm
 //!   session in step goes on: its opening, a ping, a list, and the
 //!   notifications [`pill_proto::MCP_ANY_TIME_NOTIFICATIONS`] names, by
@@ -186,6 +189,19 @@ pub const CATALOG_EVERY: Duration = Duration::from_secs(30);
 /// How long past a call's own time the hub waits for its host: the host
 /// answers its own time-out first.
 const CALL_GRACE: Duration = Duration::from_secs(5);
+
+/// How long a message waits for its host to be ready: back after its link
+/// dropped or the hub started ([`HOST_TRANSIENT_WINDOW`]), and sent its
+/// catalog. Well within what a harness waits for a handshake
+/// ([`pill_proto::MCP_PROXY_INIT_TIMEOUT_MS`]).
+pub const HOST_RECONNECT_WAIT: Duration = Duration::from_secs(5);
+/// How long after its link dropped, or after the hub started, a host not
+/// connected is taken to be on its way back. Past it, it is offline: a
+/// message for it is refused at once.
+pub const HOST_TRANSIENT_WINDOW: Duration = Duration::from_secs(30);
+/// The most hosts whose links' drops are remembered at once: past it, the
+/// one longest ago goes.
+const LAST_DOWN_MOST: usize = 256;
 
 /// How long a message relayed to its host node is waited for: its own time
 /// ([`pill_proto::mcp_proxy_wait_ms`]: an `initialize` handshake far
@@ -665,6 +681,9 @@ struct LinkSpeaks {
     /// The connection that said so: what is made for it goes on that one
     /// alone.
     conn: u64,
+    /// Its link-up is past its catalog ([`McpHub::link_up`]): messages go to
+    /// it from now on, never ahead of that. A sandbox's, sent none, at once.
+    ready: bool,
 }
 
 #[derive(Default)]
@@ -706,6 +725,15 @@ struct State {
     /// cancel, a close, their caller's link going or their server being
     /// taken away.
     listing: HashMap<String, Listing>,
+    /// Messages waiting for their host to be ready ([`McpHub::wait_host`]),
+    /// by the hub's own id: counted and stopped as `listing`'s are.
+    waiting_host: HashMap<String, WaitingHost>,
+    /// When each host's link last dropped, until it is ready again: at most
+    /// [`LAST_DOWN_MOST`], none kept long past [`HOST_TRANSIENT_WINDOW`].
+    last_down: HashMap<NodeId, Instant>,
+    /// Nodes connected without [`HUB_MCP_PROXY_FEATURE`], by the connection
+    /// that did not say it: never waited for on that one.
+    unspeaking: HashMap<NodeId, u64>,
     /// Sessions a View's MCP adapter holds with a `stdio_mcp` server on
     /// its host ([`McpHub::view_adapter_call`]), by their own key: whatever
     /// their server says of its own goes nowhere, an elicitation declined
@@ -736,11 +764,63 @@ struct Listing {
     _stop: oneshot::Sender<()>,
 }
 
+/// A message waiting for its host to be ready. Taking it out of
+/// [`State::waiting_host`] drops `stop`, which ends the wait: the message is
+/// never sent.
+#[derive(Debug)]
+struct WaitingHost {
+    host: NodeId,
+    caller: NodeId,
+    caller_call: String,
+    thread: ThreadId,
+    server: McpServerId,
+    session_id: Option<String>,
+    _stop: oneshot::Sender<()>,
+}
+
+/// How a host stands for a message to it now ([`McpHub::host_stands`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HostStands {
+    Ready,
+    /// Being welcomed, or taken to be on its way back: worth a short wait.
+    Coming,
+    /// Offline, or it does not host the hub's servers.
+    Away,
+}
+
+/// How a message's wait for its host ended ([`McpHub::wait_host`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HostWait {
+    Ready,
+    Away,
+    /// Cancelled, closed or its caller gone: never sent, no one to tell.
+    Stopped,
+}
+
 impl State {
     /// The messages of `thread` under way through the hub, over every server
     /// and kind: host calls and hosted servers' messages together.
     fn under_way(&self, thread: &ThreadId) -> usize {
-        self.pending.values().filter(|p| &p.thread == thread).count() + self.remote_calls.values().filter(|call| &call.thread == thread).count() + self.listing.values().filter(|waiting| &waiting.thread == thread).count()
+        self.pending.values().filter(|p| &p.thread == thread).count() + self.remote_calls.values().filter(|call| &call.thread == thread).count() + self.listing.values().filter(|waiting| &waiting.thread == thread).count() + self.waiting_host.values().filter(|waiting| &waiting.thread == thread).count()
+    }
+
+    /// Takes out every message waiting for its host that `which` names: its
+    /// wait ends and it is never sent.
+    fn stop_waiting_host(&mut self, which: impl Fn(&WaitingHost) -> bool) {
+        self.waiting_host.retain(|_, waiting| !which(waiting));
+    }
+
+    /// Notes that `host`'s link dropped now. Those that dropped longer than
+    /// `window` ago say nothing any more and go.
+    fn note_down(&mut self, host: &NodeId, window: Duration) {
+        self.last_down.retain(|_, at| at.elapsed() < window);
+        if !self.last_down.contains_key(host) && self.last_down.len() >= LAST_DOWN_MOST {
+            let oldest = self.last_down.iter().min_by_key(|(_, at)| **at).map(|(host, _)| host.clone());
+            if let Some(oldest) = oldest {
+                self.last_down.remove(&oldest);
+            }
+        }
+        self.last_down.insert(host.clone(), Instant::now());
     }
 
     /// Takes out every call waiting on a listing that `which` names: its
@@ -807,6 +887,15 @@ pub struct McpHub {
     state: Mutex<State>,
     next: AtomicU64,
     kick: tokio::sync::Notify,
+    /// When the hub started: its hosts are dialling again for a while after.
+    started: Instant,
+    /// Woken as a host becomes ready, or says it hosts none: what
+    /// [`McpHub::wait_host_simple`] waits on.
+    host_up: tokio::sync::Notify,
+    /// [`HOST_RECONNECT_WAIT`] and [`HOST_TRANSIENT_WINDOW`], in
+    /// milliseconds (others in tests).
+    host_reconnect_wait_ms: AtomicU64,
+    host_transient_window_ms: AtomicU64,
     /// Access changed: every given server is held to the record again.
     recheck: std::sync::atomic::AtomicBool,
     running: OnceLock<()>,
@@ -998,6 +1087,10 @@ impl McpHub {
             state: Mutex::default(),
             next: AtomicU64::new(0),
             kick: tokio::sync::Notify::new(),
+            started: Instant::now(),
+            host_up: tokio::sync::Notify::new(),
+            host_reconnect_wait_ms: AtomicU64::new(millis(HOST_RECONNECT_WAIT)),
+            host_transient_window_ms: AtomicU64::new(millis(HOST_TRANSIENT_WINDOW)),
             recheck: std::sync::atomic::AtomicBool::new(false),
             running: OnceLock::new(),
             me: OnceLock::new(),
@@ -1266,19 +1359,193 @@ impl McpHub {
     }
 
     /// Whether `node` hosts the hub's servers now: connected, speaking
-    /// them, and no sandbox's link.
+    /// them, no sandbox's link, and sent its catalog on the connection it
+    /// has (never on the word of one that connection replaced).
     pub fn hosts_now(&self, node: &NodeId) -> bool {
-        self.state().speaks.get(node).is_some_and(|speaks| !speaks.sandbox) && self.outbox.connected(node)
+        self.hosts_on(node).is_some()
+    }
+
+    /// What `node` said on the connection it hosts the hub's servers on now
+    /// ([`McpHub::hosts_now`]).
+    fn hosts_on(&self, node: &NodeId) -> Option<LinkSpeaks> {
+        let speaks = self.state().speaks.get(node).copied().filter(|speaks| !speaks.sandbox && speaks.ready)?;
+        (self.outbox.connection(node) == Some(speaks.conn)).then_some(speaks)
+    }
+
+    /// Sends a host a message for one of its servers (`integration`'s, or
+    /// one added by hand), on the connection its catalog went on alone: never
+    /// ahead of it on one that took its place, nor where that one said it
+    /// cannot hold the server. `false`: not sent ([`McpHub::why_unsent`]).
+    fn send_to_host(&self, host: &NodeId, integration: Option<&str>, text: String) -> bool {
+        let Some(on) = self.hosts_on(host) else { return false };
+        if on.runs_once && integration.is_some_and(|integration| self.held_in_sandbox(integration)) {
+            return false;
+        }
+        self.outbox.send_text_on(host, on.conn, text)
+    }
+
+    /// Why a message for `integration`'s server was not sent to `host`.
+    fn why_unsent(&self, host: &NodeId, integration: Option<&str>) -> Refusal {
+        if integration.is_some_and(|integration| self.cannot_hold(host, integration)) {
+            (MCP_ACCESS_DENIED, HOST_CANNOT_HOLD)
+        } else {
+            (MCP_HOST_OFFLINE, HOST_AWAY)
+        }
+    }
+
+    fn host_reconnect_wait(&self) -> Duration {
+        Duration::from_millis(self.host_reconnect_wait_ms.load(Ordering::Relaxed))
+    }
+
+    fn host_transient_window(&self) -> Duration {
+        Duration::from_millis(self.host_transient_window_ms.load(Ordering::Relaxed))
+    }
+
+    /// Tests only: how long a message waits for its host
+    /// ([`HOST_RECONNECT_WAIT`]).
+    #[cfg(test)]
+    pub(crate) fn set_host_reconnect_wait(&self, wait: Duration) {
+        self.host_reconnect_wait_ms.store(millis(wait), Ordering::Relaxed);
+    }
+
+    /// Tests only: how long a host is taken to be on its way back
+    /// ([`HOST_TRANSIENT_WINDOW`]).
+    #[cfg(test)]
+    pub(crate) fn set_host_transient_window(&self, window: Duration) {
+        self.host_transient_window_ms.store(millis(window), Ordering::Relaxed);
+    }
+
+    /// `node` connected on `conn` without [`HUB_MCP_PROXY_FEATURE`] (a Pill
+    /// from before it): whatever waits for it hears at once that it hosts
+    /// none. Nothing once a newer connection took its place.
+    pub fn note_unspeaking(&self, node: &NodeId, conn: u64) {
+        {
+            let mut state = self.state();
+            if self.outbox.connection(node) != Some(conn) {
+                return;
+            }
+            state.unspeaking.insert(node.clone(), conn);
+        }
+        self.host_up.notify_waiters();
+    }
+
+    /// Tests only: whether `node` is known to host none on the connection it
+    /// has ([`McpHub::note_unspeaking`]).
+    #[cfg(test)]
+    pub(crate) fn unspeaking(&self, node: &NodeId) -> bool {
+        let noted = self.state().unspeaking.get(node).copied();
+        noted.is_some() && noted == self.outbox.connection(node)
+    }
+
+    /// How `host` stands for a message to it now.
+    fn host_stands(&self, state: &mut State, host: &NodeId) -> HostStands {
+        let conn = self.outbox.connection(host);
+        let speaks = state.speaks.get(host).copied();
+        if speaks.is_some_and(|speaks| speaks.sandbox) {
+            return HostStands::Away;
+        }
+        if let Some(conn) = conn {
+            return if speaks.is_some_and(|speaks| speaks.ready && speaks.conn == conn) {
+                HostStands::Ready
+            } else if state.unspeaking.get(host) == Some(&conn) {
+                HostStands::Away
+            } else {
+                HostStands::Coming
+            };
+        }
+        // Its line gone, its end not said here yet ([`McpHub::link_down`]):
+        // it dropped just now.
+        if speaks.is_some() {
+            state.last_down.entry(host.clone()).or_insert_with(Instant::now);
+        }
+        let window = self.host_transient_window();
+        if self.started.elapsed() < window || state.last_down.get(host).is_some_and(|at| at.elapsed() < window) {
+            HostStands::Coming
+        } else {
+            HostStands::Away
+        }
+    }
+
+    /// Waits, at most `within`, for `host` to be ready: `true` at once when
+    /// it is; `false` at once when it is offline or hosts none, as soon as it
+    /// says so, or when it was not in time.
+    async fn wait_host_simple(&self, host: &NodeId, within: Duration) -> bool {
+        let came = async {
+            loop {
+                let notified = self.host_up.notified();
+                tokio::pin!(notified);
+                // Enabled before the look, so a host up between the two is
+                // not missed.
+                notified.as_mut().enable();
+                let stands = self.host_stands(&mut self.state(), host);
+                match stands {
+                    HostStands::Ready => return true,
+                    HostStands::Away => return false,
+                    HostStands::Coming => notified.await,
+                }
+            }
+        };
+        tokio::time::timeout(within, came).await.unwrap_or(false)
+    }
+
+    /// [`McpHub::wait_host_simple`] for `req` from `caller`, until `until`:
+    /// held to its thread's calls under way and its host's (its place
+    /// counted while it waits), and ended at once by a cancel of it, a close
+    /// of its session or its caller's link going. Never called holding a
+    /// place among the messages being checked. What it was admitted by is
+    /// old once this returns: checked again ([`McpHub::readmit`]).
+    async fn wait_host(&self, caller: &NodeId, req: &McpProxyReq, host: &NodeId, until: Instant) -> Result<HostWait, Refusal> {
+        let slot = self.id("mcp-host-wait");
+        let (stop, stopped) = oneshot::channel::<()>();
+        {
+            let mut state = self.state();
+            match self.host_stands(&mut state, host) {
+                HostStands::Ready => return Ok(HostWait::Ready),
+                HostStands::Away => return Ok(HostWait::Away),
+                HostStands::Coming => {}
+            }
+            // Its caller went before this was noted: nothing would stop it.
+            if !self.outbox.connected(caller) {
+                return Ok(HostWait::Stopped);
+            }
+            if state.under_way(&req.thread) >= MCP_PROXY_PER_THREAD_MOST {
+                return Err((MCP_BUSY, THREAD_BUSY));
+            }
+            let for_host = state.pending.values().filter(|p| &p.host == host).count() + state.waiting_host.values().filter(|waiting| &waiting.host == host).count();
+            if for_host >= MCP_PROXY_PER_HOST_MOST {
+                return Err((MCP_BUSY, BUSY));
+            }
+            state.waiting_host.insert(
+                slot.clone(),
+                WaitingHost { host: host.clone(), caller: caller.clone(), caller_call: req.call_id.clone(), thread: req.thread.clone(), server: req.server.clone(), session_id: req.session_id.clone(), _stop: stop },
+            );
+        }
+        let ready = tokio::select! {
+            ready = self.wait_host_simple(host, until.saturating_duration_since(Instant::now())) => ready,
+            _ = stopped => false,
+        };
+        // Still its own: not stopped meanwhile.
+        let held = self.state().waiting_host.remove(&slot).is_some();
+        Ok(match (held, ready) {
+            (false, _) => HostWait::Stopped,
+            (true, true) => HostWait::Ready,
+            (true, false) => HostWait::Away,
+        })
     }
 
     /// Whether `host` cannot hold `integration`'s `stdio_mcp` server: a
-    /// Windows machine, and a server held in its host's own sandbox
-    /// ([`crate::integrations::mcp_confined`]; one not in the catalog counts
-    /// as held).
+    /// Windows machine, as the connection it has now says (nothing is said
+    /// of one away, or back and not welcomed yet), and a server held in its
+    /// host's own sandbox ([`McpHub::held_in_sandbox`]).
     fn cannot_hold(&self, host: &NodeId, integration: &str) -> bool {
-        if !self.state().speaks.get(host).is_some_and(|speaks| speaks.runs_once) {
-            return false;
-        }
+        let speaks = self.state().speaks.get(host).copied().filter(|speaks| speaks.runs_once);
+        speaks.is_some_and(|speaks| self.outbox.connection(host) == Some(speaks.conn)) && self.held_in_sandbox(integration)
+    }
+
+    /// Whether `integration`'s `stdio_mcp` server runs only held in its
+    /// host's own sandbox ([`crate::integrations::mcp_confined`]; one not in
+    /// the catalog counts as held).
+    fn held_in_sandbox(&self, integration: &str) -> bool {
         let catalog = self.plugins.get().map_or(Known::BuiltIn, |plugins| plugins.for_agents());
         catalog.get(integration).is_none_or(crate::integrations::mcp_confined)
     }
@@ -1366,6 +1633,9 @@ impl McpHub {
         if !features.iter().any(|feature| feature == HUB_MCP_PROXY_FEATURE) {
             if self.outbox.connection(node) == Some(conn) {
                 self.link_down(node);
+                if !sandbox {
+                    self.note_unspeaking(node, conn);
+                }
             }
             return;
         }
@@ -1375,7 +1645,9 @@ impl McpHub {
                 return;
             }
             let runs_once = pill_proto::integrations_exec::CallsHeld::said(|said| features.iter().any(|feature| feature == said)).container;
-            state.speaks.insert(node.clone(), LinkSpeaks { sandbox, runs_once, conn });
+            // A host takes no message until its catalog is queued, below.
+            state.speaks.insert(node.clone(), LinkSpeaks { sandbox, runs_once, conn, ready: sandbox });
+            state.unspeaking.remove(node);
             state.catalogs.remove(node);
             state.owed.remove(node).unwrap_or_default()
         };
@@ -1387,6 +1659,17 @@ impl McpHub {
         self.run();
         if !sandbox {
             self.push_catalogs_on(Some(node), Some(conn), true).await;
+            // Ready even where the record could not be read: its catalog is
+            // worked out again soon ([`CATALOG_EVERY`]), and it may hold the
+            // one it had.
+            {
+                let mut state = self.state();
+                if let Some(speaks) = state.speaks.get_mut(node).filter(|speaks| speaks.conn == conn) {
+                    speaks.ready = true;
+                    state.last_down.remove(node);
+                }
+            }
+            self.host_up.notify_waiters();
         }
         self.revoke(Some((node, conn))).await;
     }
@@ -1403,7 +1686,13 @@ impl McpHub {
         let to_end: Vec<RemoteBound>;
         {
             let mut state = self.state();
-            state.speaks.remove(node);
+            if state.speaks.remove(node).is_some_and(|speaks| !speaks.sandbox) {
+                state.note_down(node, self.host_transient_window());
+            }
+            // Said by the connection it has now, it stands.
+            if state.unspeaking.get(node).copied() != self.outbox.connection(node) {
+                state.unspeaking.remove(node);
+            }
             state.catalogs.remove(node);
             let ids: Vec<String> = state.pending.iter().filter(|(_, p)| &p.caller == node || &p.host == node).map(|(id, _)| id.clone()).collect();
             for id in ids {
@@ -1428,6 +1717,7 @@ impl McpHub {
             // them ended on each server.
             state.abort_remote(|call| &call.caller == node);
             state.stop_listing(|waiting| &waiting.caller == node);
+            state.stop_waiting_host(|waiting| &waiting.caller == node);
             // Lists asked of it as a host fail where they wait.
             state.internal.retain(|_, (host, _)| *host != *node);
             let ended: Vec<SessionKey> = state.remote.iter().filter(|(_, bound)| &bound.caller == node).map(|(key, _)| key.clone()).collect();
@@ -1552,7 +1842,7 @@ impl McpHub {
         let link_provider = if sandbox_link && given.is_none() { self.link_provider.get().and_then(|of| of(caller)) } else { None };
         let (thread, server) = (req.thread.clone(), req.server.clone());
         let at = Calling { caller: caller.clone(), sandbox_link, link_provider, open, between };
-        let again = at.clone();
+        let checked_as = at.clone();
         let bridge = self.bridge();
         // What the thread may use there, worked out a moment ago for the
         // turn it was given: the record is read for the rest all the same.
@@ -1618,12 +1908,45 @@ impl McpHub {
                 return self.forward_sound(caller, req, plan, mark);
             }
         };
-        if !self.hosts_now(&host) {
-            return Err((MCP_HOST_OFFLINE, HOST_AWAY));
+        // Its host on its way back is waited for up to `wait_until` in all; a
+        // message that never left the hub for want of its host is relayed
+        // once more, every check made again.
+        let wait_until = Instant::now() + self.host_reconnect_wait();
+        let mut again = false;
+        loop {
+            // One known not to hold the server is not waited for: refused as
+            // it is relayed.
+            let cannot_hold = admit.source.as_ref().is_some_and(|(integration, _)| self.cannot_hold(&host, integration));
+            if !cannot_hold && (again || !self.hosts_now(&host)) {
+                // Waited for without holding its place among the messages
+                // being checked.
+                drop(permit.take());
+                match self.wait_host(caller, &req, &host, wait_until).await? {
+                    HostWait::Ready => {}
+                    HostWait::Away => return Err((MCP_HOST_OFFLINE, HOST_AWAY)),
+                    HostWait::Stopped => return Ok(()),
+                }
+                self.still(taken, caller, &req.thread)?;
+                admit = self.readmit(caller, &req, &checked_as, &host).await?;
+            }
+            let to = RelayTo { caller, host: &host, checked_as: &checked_as, taken, retry_until: (!again).then_some(wait_until) };
+            match self.relay(to, req, admit, &mut permit).await? {
+                Relayed::Done => return Ok(()),
+                Relayed::Unsent(back) => (req, admit) = *back,
+            }
+            again = true;
         }
+    }
+
+    /// A message admitted, held to its host ([`RelayTo`]) and handed to it:
+    /// its sign-in readied, its tool checked, every bound held. Handed back
+    /// under its caller's own id where it never left the hub and may be
+    /// relayed once more.
+    async fn relay(&self, to: RelayTo<'_>, mut req: McpProxyReq, mut admit: Admit, permit: &mut Option<tokio::sync::OwnedSemaphorePermit>) -> Result<Relayed, Refusal> {
+        let RelayTo { caller, host, checked_as, taken, retry_until } = to;
         // Before its sign-in is handed over: a host that cannot hold it is
         // given none.
-        if admit.source.as_ref().is_some_and(|(integration, _)| self.cannot_hold(&host, integration)) {
+        if admit.source.as_ref().is_some_and(|(integration, _)| self.cannot_hold(host, integration)) {
             return Err((MCP_ACCESS_DENIED, HOST_CANNOT_HOLD));
         }
         // Its session opened: a sign-in the hub keeps for it is renewed and
@@ -1631,19 +1954,10 @@ impl McpHub {
         // the messages being checked.
         if let Some((integration, profile)) = admit.source.as_ref().filter(|_| opens(&req.message)) {
             drop(permit.take());
-            self.sign_in_ready(integration, profile.as_ref(), &host).await?;
+            self.sign_in_ready(integration, profile.as_ref(), host).await?;
             // Checked again after the wait: signed out, taken away or moved
             // meanwhile, it is never opened.
-            let (bridge, given) = (self.bridge(), self.given(caller, &req.thread));
-            let (thread, server) = (req.thread.clone(), req.server.clone());
-            let (checked, _) = self.record.read(move |store| self::admit(store, Some(&bridge), None, &thread, &server, &again, given.as_ref())).await.map_err(|_| (MCP_HOST_OFFLINE, NOT_READY))?;
-            match checked {
-                Admitted::Yes { admit: now, .. } if !now.signed_in => return Err((MCP_ACCESS_DENIED, SIGNED_OUT)),
-                Admitted::Yes { admit: now, .. } if matches!(&now.reach, Reach::Host(at) if *at == host) => admit = *now,
-                Admitted::Yes { .. } => return Err((MCP_HOST_OFFLINE, NOT_READY)),
-                Admitted::NotGiven => return Err((MCP_ACCESS_DENIED, NOT_GIVEN)),
-                Admitted::TurnOver => return Err((MCP_ACCESS_DENIED, TURN_ENDED)),
-            }
+            admit = self.readmit(caller, &req, checked_as, host).await?;
         }
         // An Integration's server: a tool call is held to what its session
         // lists at the thread's level before it leaves the hub (the hub lists
@@ -1657,6 +1971,7 @@ impl McpHub {
             _ => None,
         };
         let mut hydrated = None;
+        let integration = admit.source.as_ref().map(|(integration, _)| integration.as_str());
         if let Some(Shape { method: Shaped::Call, policy, .. }) = &shape {
             let key = (req.thread.clone(), req.server.clone(), req.session_id.clone());
             let held = self.state().sessions.get(&key).and_then(|bound| bound.tools.clone());
@@ -1664,7 +1979,7 @@ impl McpHub {
                 Some(tools) => tools,
                 // Waited for without holding its place among the messages
                 // being checked.
-                None => match self.list_for_call(caller, &req, &host, permit.take()).await {
+                None => match self.list_for_call(caller, &req, host, integration, permit.take()).await {
                     Ok(tools) => {
                         hydrated = Some(tools.clone());
                         tools
@@ -1675,11 +1990,11 @@ impl McpHub {
                         if req.expects_reply {
                             self.outbox.send(caller, &HubFrame::McpProxyReply(McpProxyReply { call_id: req.call_id.clone(), session_id: req.session_id.clone(), message: None, error: Some(MCP_SESSION_GONE.to_owned()) }));
                         }
-                        return Ok(());
+                        return Ok(Relayed::Done);
                     }
                     // Cancelled, closed or taken away meanwhile: never sent,
                     // its caller told already where it still waits.
-                    Err(Listed::Stopped) => return Ok(()),
+                    Err(Listed::Stopped) => return Ok(Relayed::Done),
                     Err(Listed::Refused(refused)) => return Err(refused),
                 },
             };
@@ -1695,16 +2010,16 @@ impl McpHub {
         let caller_call = std::mem::replace(&mut req.call_id, hub_id.clone());
         let frame = HubFrame::McpProxyReq(req);
         let Some(text) = fitting(&frame) else { return Err((MCP_BUSY, TOO_LARGE)) };
-        let HubFrame::McpProxyReq(req) = frame else { return Err((MCP_HOST_OFFLINE, NOT_READY)) };
+        let HubFrame::McpProxyReq(mut req) = frame else { return Err((MCP_HOST_OFFLINE, NOT_READY)) };
         let mut moved = None;
         let evicted;
         let is_init = opens(&req.message);
-        let integration = if is_init { admit.source.as_ref().map(|(id, _)| id.clone()) } else { None };
+        let opening_of = if is_init { integration.map(str::to_owned) } else { None };
         let opened_session;
         {
             let mut state = self.state();
             let key = (req.thread.clone(), req.server.clone(), req.session_id.clone());
-            evicted = Self::room_for(&mut state, &key, &host, req.expects_reply)?;
+            evicted = Self::room_for(&mut state, &key, host, req.expects_reply)?;
             opened_session = is_init && !state.sessions.contains_key(&key);
             if req.expects_reply {
                 let deadline = Instant::now() + relay_wait(&req.message);
@@ -1722,7 +2037,7 @@ impl McpHub {
                         mark,
                         shape,
                         is_init,
-                        integration,
+                        integration: opening_of,
                         opened_session,
                         expiry_watch,
                         started: Instant::now(),
@@ -1739,7 +2054,7 @@ impl McpHub {
             if bound.tools.is_none() {
                 bound.tools = hydrated;
             }
-            if bound.host != host {
+            if bound.host != *host {
                 // The server moved to another host: the old one lets go.
                 moved = Some(std::mem::replace(&mut bound.host, host.clone()));
             }
@@ -1748,14 +2063,38 @@ impl McpHub {
             self.outbox.send(&old, &HubFrame::McpProxyClose(McpProxyClose { thread: req.thread.clone(), server: req.server.clone(), session_id: req.session_id.clone() }));
         }
         if let Some((thread, server, session_id)) = evicted {
-            self.outbox.send(&host, &HubFrame::McpProxyClose(McpProxyClose { thread, server, session_id }));
+            self.outbox.send(host, &HubFrame::McpProxyClose(McpProxyClose { thread, server, session_id }));
         }
-        if !self.outbox.send_text(&host, text) {
-            let key = (req.thread.clone(), req.server.clone(), req.session_id.clone());
-            Self::forget_unsent(&mut self.state(), &hub_id, &key, &host, opened_session);
-            return Err((MCP_HOST_OFFLINE, HOST_AWAY));
+        if self.send_to_host(host, integration, text) {
+            return Ok(Relayed::Done);
         }
-        Ok(())
+        let key = (req.thread.clone(), req.server.clone(), req.session_id.clone());
+        let held = Self::forget_unsent(&mut self.state(), &hub_id, &key, host, opened_session);
+        if req.expects_reply && !held {
+            // Cancelled, or failed to its caller, in between.
+            return Ok(Relayed::Done);
+        }
+        if retry_until.is_none_or(|until| until <= Instant::now()) {
+            return Err(self.why_unsent(host, integration));
+        }
+        req.call_id = caller_call;
+        Ok(Relayed::Unsent(Box::new((req, admit))))
+    }
+
+    /// `req`, admitted before a wait for `host` or its sign-in, held to the
+    /// record again after it: signed out, taken away, its turn over or its
+    /// server moved off `host` meanwhile, it is refused.
+    async fn readmit(&self, caller: &NodeId, req: &McpProxyReq, at: &Calling, host: &NodeId) -> Result<Admit, Refusal> {
+        let (bridge, given) = (self.bridge(), self.given(caller, &req.thread));
+        let (thread, server, at) = (req.thread.clone(), req.server.clone(), at.clone());
+        let (checked, _) = self.record.read(move |store| admit(store, Some(&bridge), None, &thread, &server, &at, given.as_ref())).await.map_err(|_| (MCP_HOST_OFFLINE, NOT_READY))?;
+        match checked {
+            Admitted::Yes { admit: now, .. } if !now.signed_in => Err((MCP_ACCESS_DENIED, SIGNED_OUT)),
+            Admitted::Yes { admit: now, .. } if matches!(&now.reach, Reach::Host(at) if at == host) => Ok(*now),
+            Admitted::Yes { .. } => Err((MCP_HOST_OFFLINE, NOT_READY)),
+            Admitted::NotGiven => Err((MCP_ACCESS_DENIED, NOT_GIVEN)),
+            Admitted::TurnOver => Err((MCP_ACCESS_DENIED, TURN_ENDED)),
+        }
     }
 
     /// The sign-in the hub keeps for a `stdio_mcp` server's profile
@@ -1791,12 +2130,15 @@ impl McpHub {
 
     /// A message that never reached its host: its call forgotten, and a
     /// session it opened here (`opened_session`) with it. Nothing to close
-    /// there: its host never heard of it.
-    fn forget_unsent(state: &mut State, hub_id: &str, key: &SessionKey, host: &NodeId, opened_session: bool) {
-        state.pending.remove(hub_id);
+    /// there: its host never heard of it. Whether the call was still under
+    /// way here (never so of a notification): one that was not was cancelled,
+    /// or its caller told already.
+    fn forget_unsent(state: &mut State, hub_id: &str, key: &SessionKey, host: &NodeId, opened_session: bool) -> bool {
+        let held = state.pending.remove(hub_id).is_some();
         if opened_session && state.sessions.get(key).is_some_and(|bound| &bound.host == host) {
             state.sessions.remove(key);
         }
+        held
     }
 
     /// A session `p` opened that never answered its `initialize` with a
@@ -1942,11 +2284,12 @@ impl McpHub {
             }
             return;
         }
-        // A hosted server's call, or one waiting on its listing: stopped
-        // where it waits.
+        // A hosted server's call, or one waiting on its listing or its
+        // host: stopped where it waits.
         let mut state = self.state();
         state.abort_remote(|call| &call.caller == caller && call.caller_call == cancel.call_id && call.thread == cancel.thread);
         state.stop_listing(|waiting| &waiting.caller == caller && waiting.caller_call == cancel.call_id && waiting.thread == cancel.thread);
+        state.stop_waiting_host(|waiting| &waiting.caller == caller && waiting.caller_call == cancel.call_id && waiting.thread == cancel.thread);
     }
 
     /// A caller's session ended (its harness went): its host ends it. Only
@@ -1976,6 +2319,7 @@ impl McpHub {
                 .collect();
             state.abort_remote(|call| &call.caller == caller && call.thread == close.thread && call.server == close.server && (close.session_id.is_none() || call.session_id == close.session_id));
             state.stop_listing(|waiting| &waiting.caller == caller && waiting.thread == close.thread && waiting.server == close.server && (close.session_id.is_none() || waiting.session_id == close.session_id));
+            state.stop_waiting_host(|waiting| &waiting.caller == caller && waiting.thread == close.thread && waiting.server == close.server && (close.session_id.is_none() || waiting.session_id == close.session_id));
             keys.into_iter().filter_map(|key| state.remote.remove(&key)).collect()
         };
         for bound in ended {
@@ -2245,7 +2589,9 @@ impl McpHub {
             return McpTestOutcome { status: McpServerStatus::Error, tool_count: None, error: Some(TEST_OFF.to_owned()) };
         }
         let host = &row.host_node;
-        if !self.hosts_now(host) {
+        // Takes them, its catalog sent or about to be (sent below first).
+        let takes = self.state().speaks.get(host).is_some_and(|speaks| !speaks.sandbox) && self.outbox.connected(host);
+        if !takes {
             // Connected but not speaking the hub's MCP servers: a Pill from
             // before them, to update; else away.
             return offline(if self.outbox.connected(host) { TEST_OLD_PILL } else { TEST_AWAY });
@@ -3362,10 +3708,10 @@ impl McpHub {
     async fn view_host_call(&self, host: &NodeId, call: &ViewMcpCall) -> Result<Value, ViewMcpError> {
         let (deadline, opened_by) = self.view_deadlines();
         let lost = if call.writes { ViewMcpError::Ambiguous } else { ViewMcpError::NotRun };
-        if !self.hosts_now(host) || self.cannot_hold(host, &call.integration) {
+        let left = |until: tokio::time::Instant| until.saturating_duration_since(tokio::time::Instant::now());
+        if !self.wait_host_simple(host, self.host_reconnect_wait().min(left(opened_by))).await || self.cannot_hold(host, &call.integration) {
             return Err(ViewMcpError::NotRun);
         }
-        let left = |until: tokio::time::Instant| until.saturating_duration_since(tokio::time::Instant::now());
         let profile_key = call.profile.as_ref().map_or(call.connection_id.as_str(), |p| p.as_str());
         let server = integration_server_id(&call.integration, profile_key);
         let key: SessionKey = (view_thread(), server, Some(format!("pill-view-{}", self.id("session"))));
@@ -3379,7 +3725,7 @@ impl McpHub {
         }
         let said = |elicited: &std::sync::atomic::AtomicBool| elicited.load(Ordering::SeqCst);
         let open = serde_json::json!({ "jsonrpc": "2.0", "id": "pill-view-open", "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "pill-hub-view", "version": env!("CARGO_PKG_VERSION") } } });
-        let opened = self.view_host_ask(host, &key, open, left(opened_by)).await.map_err(|_| ViewMcpError::NotRun)?;
+        let opened = self.view_host_ask(host, &call.integration, &key, open, left(opened_by)).await.map_err(|_| ViewMcpError::NotRun)?;
         if opened.get("result").is_none() || said(&elicited) {
             return Err(ViewMcpError::NotRun);
         }
@@ -3393,7 +3739,7 @@ impl McpHub {
             if left(opened_by).is_zero() {
                 return Err(ViewMcpError::NotRun);
             }
-            let listed = self.view_host_ask(host, &key, serde_json::json!({ "jsonrpc": "2.0", "id": format!("pill-view-list-{page}"), "method": "tools/list", "params": params }), left(opened_by)).await.map_err(|_| ViewMcpError::NotRun)?;
+            let listed = self.view_host_ask(host, &call.integration, &key, serde_json::json!({ "jsonrpc": "2.0", "id": format!("pill-view-list-{page}"), "method": "tools/list", "params": params }), left(opened_by)).await.map_err(|_| ViewMcpError::NotRun)?;
             if said(&elicited) {
                 return Err(ViewMcpError::NotRun);
             }
@@ -3413,7 +3759,7 @@ impl McpHub {
             return Err(ViewMcpError::NotRun);
         }
         let message = serde_json::json!({ "jsonrpc": "2.0", "id": "pill-view-call", "method": "tools/call", "params": { "name": call.tool, "arguments": Value::Object(call.args.clone()) } });
-        let answer = match self.view_host_ask(host, &key, message, left(deadline)).await {
+        let answer = match self.view_host_ask(host, &call.integration, &key, message, left(deadline)).await {
             Ok(answer) => answer,
             Err(HostAsk::NotSent) => return Err(ViewMcpError::NotRun),
             Err(HostAsk::Lost) => return Err(lost),
@@ -3429,13 +3775,13 @@ impl McpHub {
 
     /// One request of a View's own session to its server on `host`, its
     /// answer waited for at most `wait`.
-    async fn view_host_ask(&self, host: &NodeId, key: &SessionKey, message: Value, wait: Duration) -> Result<Value, HostAsk> {
+    async fn view_host_ask(&self, host: &NodeId, integration: &str, key: &SessionKey, message: Value, wait: Duration) -> Result<Value, HostAsk> {
         let id = self.id("view-ask");
         let (to, answer) = oneshot::channel();
         self.state().internal.insert(id.clone(), (host.clone(), to));
         let _asked = Asked { hub: self, id: id.clone() };
         let asked = HubFrame::McpProxyReq(McpProxyReq { call_id: id, thread: key.0.clone(), server: key.1.clone(), session_id: key.2.clone(), message, expects_reply: true });
-        if !self.outbox.send(host, &asked) {
+        if !serde_json::to_string(&asked).is_ok_and(|text| self.send_to_host(host, Some(integration), text)) {
             return Err(HostAsk::NotSent);
         }
         match tokio::time::timeout(wait, answer).await {
@@ -3458,7 +3804,7 @@ impl McpHub {
     /// call's own budget ([`MCP_PROXY_CALL_TIMEOUT_MS`]) and ended at once by
     /// a cancel of it, a close of its session, its caller's link going or
     /// its server being taken away ([`Listed::Stopped`]: never sent).
-    async fn list_for_call(&self, caller: &NodeId, req: &McpProxyReq, host: &NodeId, permit: Option<tokio::sync::OwnedSemaphorePermit>) -> Result<Arc<Vec<Value>>, Listed> {
+    async fn list_for_call(&self, caller: &NodeId, req: &McpProxyReq, host: &NodeId, integration: Option<&str>, permit: Option<tokio::sync::OwnedSemaphorePermit>) -> Result<Arc<Vec<Value>>, Listed> {
         let key: SessionKey = (req.thread.clone(), req.server.clone(), req.session_id.clone());
         let slot = self.id("mcp-listing");
         let (stop, stopped) = oneshot::channel::<()>();
@@ -3485,7 +3831,7 @@ impl McpHub {
         drop(permit);
         let budget = Duration::from_millis(self.call_budget_ms.load(Ordering::Relaxed));
         let listed = tokio::select! {
-            listed = tokio::time::timeout(budget, self.hydrate_host(host, &key)) => Some(listed),
+            listed = tokio::time::timeout(budget, self.hydrate_host(host, integration, &key)) => Some(listed),
             _ = stopped => None,
         };
         // Still its own: not stopped meanwhile.
@@ -3507,7 +3853,7 @@ impl McpHub {
     /// [`TOOLS_CACHE_BYTES_MOST`], one listing per session at once. A host
     /// that no longer holds the session says so ([`Hydrate::Gone`]): its
     /// caller opens it again and calls once more.
-    async fn hydrate_host(&self, host: &NodeId, key: &SessionKey) -> Result<Arc<Vec<Value>>, Hydrate> {
+    async fn hydrate_host(&self, host: &NodeId, integration: Option<&str>, key: &SessionKey) -> Result<Arc<Vec<Value>>, Hydrate> {
         let (lock, _forget) = self.one_listing(key);
         let _one = lock.lock().await;
         if let Some(tools) = self.state().sessions.get(key).and_then(|bound| bound.tools.clone()) {
@@ -3516,19 +3862,33 @@ impl McpHub {
         let mut given: Vec<Value> = Vec::new();
         let mut bytes = 0usize;
         let mut cursor: Option<Value> = None;
+        let mut waited = false;
         for _ in 0..HYDRATE_PAGES_MOST {
             let id = self.id("mcp-list");
             let params = cursor.as_ref().map_or_else(|| serde_json::json!({}), |cursor| serde_json::json!({ "cursor": cursor }));
             let message = serde_json::json!({ "jsonrpc": "2.0", "id": format!("pill-hub-{id}"), "method": "tools/list", "params": params });
-            let (to, answer) = oneshot::channel();
+            let (to, mut answer) = oneshot::channel();
             self.state().internal.insert(id.clone(), (host.clone(), to));
             // Its wait let go (answered, timed out, or the listing dropped
             // by its caller's cancel): the entry goes with it.
             let _asked = Asked { hub: self, id: id.clone() };
             let asked = HubFrame::McpProxyReq(McpProxyReq { call_id: id.clone(), thread: key.0.clone(), server: key.1.clone(), session_id: key.2.clone(), message, expects_reply: true });
-            if !self.outbox.send(host, &asked) {
+            let Some(asked) = fitting(&asked) else { return Err(Hydrate::Refused((MCP_BUSY, TOO_LARGE))) };
+            let mut sent = self.send_to_host(host, integration, asked.clone());
+            // Never sent: asked once more where its host is back shortly.
+            if !sent && !waited {
+                waited = true;
                 self.state().internal.remove(&id);
-                return Err(Hydrate::Refused((MCP_HOST_OFFLINE, HOST_AWAY)));
+                if self.wait_host_simple(host, self.host_reconnect_wait()).await {
+                    let (to, again) = oneshot::channel();
+                    answer = again;
+                    self.state().internal.insert(id.clone(), (host.clone(), to));
+                    sent = self.send_to_host(host, integration, asked);
+                }
+            }
+            if !sent {
+                self.state().internal.remove(&id);
+                return Err(Hydrate::Refused(self.why_unsent(host, integration)));
             }
             let reply = match tokio::time::timeout(HYDRATE_PAGE_WAIT, answer).await {
                 Ok(Ok(reply)) => reply,
@@ -4756,6 +5116,28 @@ fn runtime_key(runtime: &EffectiveRuntime) -> String {
 /// Now, in UTC milliseconds.
 fn now_ms() -> Millis {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| i64::try_from(since.as_millis()).unwrap_or(i64::MAX))
+}
+
+/// Where [`McpHub::relay`] hands an admitted message, and what it is held to
+/// again on the way.
+#[derive(Clone, Copy)]
+struct RelayTo<'a> {
+    caller: &'a NodeId,
+    host: &'a NodeId,
+    /// How it was admitted, for each later look at the record.
+    checked_as: &'a Calling,
+    taken: TurnMark,
+    /// Until when it may be relayed once more, should it never leave the
+    /// hub: none on its second go.
+    retry_until: Option<Instant>,
+}
+
+/// How [`McpHub::relay`] ended without a refusal.
+enum Relayed {
+    /// Sent, or no longer to be: its caller cancelled it or was told already.
+    Done,
+    /// Never sent: the message, and what it was admitted as.
+    Unsent(Box<(McpProxyReq, Admit)>),
 }
 
 /// How a call reached the hub: the link it came over (a cloud sandbox's or
@@ -8629,6 +9011,8 @@ mod tests {
     #[tokio::test]
     async fn the_hubs_own_listings_are_bounded_per_host_and_in_all() {
         let (hub, node, mut sent, dir) = a_hub("listing-cap").await;
+        // Its hosts never come: not waited for long.
+        hub.set_host_reconnect_wait(Duration::from_millis(10));
         let (host, other): (NodeId, NodeId) = (id("nod_", 40), id("nod_", 41));
         let fill = |hub: &McpHub, at: &NodeId, from: u8, n: usize| {
             let mut state = hub.state();
@@ -8640,7 +9024,7 @@ mod tests {
         };
         let held: &McpHub = &hub;
         fill(held, &host, 10, LISTINGS_PER_HOST_MOST);
-        let refused = hub.list_for_call(&node, &req("c-cold", serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "x" } })), &host, None).await;
+        let refused = hub.list_for_call(&node, &req("c-cold", serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "x" } })), &host, None, None).await;
         assert!(matches!(refused, Err(Listed::Refused((MCP_BUSY, LISTINGS_BUSY)))), "{refused:?}");
         assert_eq!(hub.state().listing.len(), LISTINGS_PER_HOST_MOST, "nothing more held");
         assert!(frames(&mut sent).is_empty(), "nothing asked of the host");
@@ -8653,17 +9037,17 @@ mod tests {
             let (stop, _) = oneshot::channel::<()>();
             hub.state().listing.insert(format!("shared-{n}"), Listing { host: host.clone(), caller: node.clone(), caller_call: format!("s-{n}"), thread: id("thr_", 10), server: id("mcp_", 2), session_id: Some("10-0".into()), request: None, _stop: stop });
         }
-        let through = hub.list_for_call(&node, &req("c-new", serde_json::json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "x" } })), &host, None).await;
+        let through = hub.list_for_call(&node, &req("c-new", serde_json::json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "x" } })), &host, None, None).await;
         assert!(!matches!(through, Err(Listed::Refused((MCP_BUSY, LISTINGS_BUSY)))), "shared calls counted once: {through:?}");
         // At the bound, a call joining a session already being listed adds
         // none and goes on; a call for one more session is refused.
         fill(held, &host, 50, 1);
         let (stop, _) = oneshot::channel::<()>();
         hub.state().listing.insert("own".into(), Listing { host: host.clone(), caller: node.clone(), caller_call: "own".into(), thread: id("thr_", 1), server: id("mcp_", 1), session_id: Some("s".into()), request: None, _stop: stop });
-        let joined = hub.list_for_call(&node, &req("c-join", serde_json::json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": { "name": "x" } })), &host, None).await;
+        let joined = hub.list_for_call(&node, &req("c-join", serde_json::json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": { "name": "x" } })), &host, None, None).await;
         assert!(!matches!(joined, Err(Listed::Refused((MCP_BUSY, LISTINGS_BUSY)))), "a session already listed: {joined:?}");
         let more = McpProxyReq { session_id: Some("another".into()), ..req("c-more", serde_json::json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": { "name": "x" } })) };
-        let refused = hub.list_for_call(&node, &more, &host, None).await;
+        let refused = hub.list_for_call(&node, &more, &host, None, None).await;
         assert!(matches!(refused, Err(Listed::Refused((MCP_BUSY, LISTINGS_BUSY)))), "one more session past the bound: {refused:?}");
         // Room on another machine, until the hub's whole bound.
         hub.state().listing.clear();
@@ -8676,7 +9060,7 @@ mod tests {
             fill(held, at, 60, room);
         }
         assert_eq!(hub.state().listing.len(), LISTINGS_MOST);
-        let refused = hub.list_for_call(&node, &req("c-cold-2", serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "x" } })), &id("nod_", 99), None).await;
+        let refused = hub.list_for_call(&node, &req("c-cold-2", serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "x" } })), &id("nod_", 99), None, None).await;
         assert!(matches!(refused, Err(Listed::Refused((MCP_BUSY, LISTINGS_BUSY)))), "every machine's together: {refused:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -8817,12 +9201,13 @@ mod tests {
     #[tokio::test]
     async fn a_call_waiting_on_its_listing_is_stopped_by_its_cancel_and_held_to_its_budget() {
         let (hub, node, mut sent, dir) = a_hub("listing-call").await;
+        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, conn: 1, ready: true });
         let thread: ThreadId = id("thr_", 1);
         let request = |call_id: &str| McpProxyReq { call_id: call_id.into(), thread: thread.clone(), server: id("mcp_", 1), session_id: Some("s".into()), message: serde_json::json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": { "name": "wipe" } }), expects_reply: true };
         let permit = hub.checking.clone().try_acquire_owned().unwrap();
         let waiting = {
             let (hub, node, req) = (hub.clone(), node.clone(), request("c-9"));
-            tokio::spawn(async move { hub.list_for_call(&node, &req, &node, Some(permit)).await })
+            tokio::spawn(async move { hub.list_for_call(&node, &req, &node, None, Some(permit)).await })
         };
         tokio::time::timeout(Duration::from_secs(5), async {
             while hub.state().internal.is_empty() {
@@ -8846,7 +9231,7 @@ mod tests {
         // A host that never answers: held to the call's own budget.
         hub.call_budget_ms.store(200, Ordering::Relaxed);
         let started = Instant::now();
-        let slow = hub.list_for_call(&node, &request("c-10"), &node, None).await;
+        let slow = hub.list_for_call(&node, &request("c-10"), &node, None, None).await;
         assert!(matches!(slow, Err(Listed::Refused((MCP_HOST_OFFLINE, TOO_SLOW)))), "{slow:?}");
         assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
         let state = hub.state();
@@ -9847,7 +10232,7 @@ mod tests {
     #[tokio::test]
     async fn a_views_stdio_call_is_its_own_session_on_its_host_and_declines_an_elicitation() {
         let (hub, node, mut sent, dir) = a_hub("view-host").await;
-        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, conn: 1 });
+        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, conn: 1, ready: true });
         let mut call = view_call("update_item", true, CapabilityTier::Standard, Some(node.clone()));
         call.integration = "openscad".into();
         let calling = {
@@ -10083,7 +10468,7 @@ mod tests {
         let (line, sent) = outbox.line();
         outbox.put(&node, 1, line);
         let hub = McpHub::new(record.clone(), keys, outbox, transcripts);
-        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, conn: 1 });
+        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, conn: 1, ready: true });
         let me = Actor::Member { member: owner };
         let command: Command = serde_json::from_value(serde_json::json!({ "name": "project.create", "args": { "name": "Docs" } })).unwrap();
         let Output::Created { row: project } = record.apply(Envelope::new("p-1".to_owned(), me.clone(), command)).await.unwrap().output else { panic!("no project") };
@@ -10224,7 +10609,7 @@ mod tests {
         outbox.put(&node, 1, line);
         let hub = McpHub::new(record.clone(), keys, outbox, transcripts);
         // The node hosts servers (a machine, not a sandbox).
-        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, conn: 1 });
+        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, conn: 1, ready: true });
         let me = Actor::Member { member: owner };
         let apply = |id: &str, command: serde_json::Value| {
             let (record, me, id) = (record.clone(), me.clone(), id.to_owned());
@@ -10452,5 +10837,516 @@ mod tests {
         let pinged = relayed(&hub, &node, &mut sent, req("p-1", serde_json::json!({ "jsonrpc": "2.0", "id": 5, "method": "ping" })), serde_json::json!({ "jsonrpc": "2.0", "result": {} })).await;
         assert_eq!(pinged["result"], serde_json::json!({}), "{pinged}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A thread of a project whose turns run at `caller`, given a server
+    /// (Perplexity's) run on another machine, `host`, up on connection 1:
+    /// what the tests of a host on its way back share.
+    struct AwayHost {
+        hub: Arc<McpHub>,
+        record: crate::record::Record,
+        me: pill_proto::Actor,
+        thread: ThreadId,
+        server: McpServerId,
+        host: NodeId,
+        caller: NodeId,
+        at_caller: tokio::sync::mpsc::Receiver<crate::outbox::Out>,
+        /// The host's first connection's, kept open.
+        _at_first: tokio::sync::mpsc::Receiver<crate::outbox::Out>,
+        dir: std::path::PathBuf,
+    }
+
+    impl AwayHost {
+        async fn new(name: &str) -> AwayHost {
+            use pill_proto::{Command, Envelope, Output};
+            let (hub, record, me, project, thread, host, _at_first, dir) = a_hub_with_a_thread(&format!("mcp-proxy-{name}")).await;
+            let pair: Command = serde_json::from_value(serde_json::json!({ "name": "node.pair", "args": { "name": "Laptop", "public_key": crate::keys::digest("a-laptops-key") } })).unwrap();
+            let Output::Created { row: caller } = record.apply(Envelope::new("pair-2".to_owned(), me.clone(), pair)).await.unwrap().output else { panic!("not paired") };
+            let caller: NodeId = caller.id.parse().unwrap();
+            let (line, at_caller) = hub.outbox.line();
+            hub.outbox.put(&caller, 1, line);
+            connected(&record, &me, &project, &host, "perplexity", "read_only").await;
+            let row = thread_row(&record, &thread).await;
+            let runtime = EffectiveRuntime::Node { node: caller.clone() };
+            let resolved = hub.resolve_turn(&row, Some(&runtime), &caller, false).await.unwrap();
+            let server = resolved.iter().find(|s| s.integration.as_deref() == Some("perplexity")).unwrap_or_else(|| panic!("given: {resolved:?}")).id.clone();
+            hub.state().note_given((caller.clone(), thread.clone()), Given { runtime, servers: vec![server.clone()], turn: None });
+            // It runs at its caller: the sweep keeps its sessions.
+            hub.transcripts.set(&thread, crate::transcripts::Meta::Link(Some(caller.clone())));
+            AwayHost { hub, record, me, thread, server, host, caller, at_caller, _at_first, dir }
+        }
+
+        /// The host's link gone, as its end says.
+        fn drop_host(&self) {
+            self.hub.outbox.drop_node(&self.host, "gone");
+            self.hub.link_down(&self.host);
+        }
+
+        /// The host's line put on `conn`, nothing said of it yet.
+        fn put_host(&self, conn: u64) -> tokio::sync::mpsc::Receiver<crate::outbox::Out> {
+            let (line, at_host) = self.hub.outbox.line();
+            assert!(self.hub.outbox.put(&self.host, conn, line).installed());
+            at_host
+        }
+
+        /// The host back on `conn`, its link-up done.
+        async fn raise_host(&self, conn: u64) -> tokio::sync::mpsc::Receiver<crate::outbox::Out> {
+            let at_host = self.put_host(conn);
+            self.hub.link_up(&self.host, conn, &[HUB_MCP_PROXY_FEATURE.to_owned()], false).await;
+            at_host
+        }
+
+        /// As [`AwayHost::raise_host`], on Windows: it cannot hold the
+        /// thread's server.
+        async fn raise_windows(&self, conn: u64) -> tokio::sync::mpsc::Receiver<crate::outbox::Out> {
+            let at_host = self.put_host(conn);
+            self.hub.link_up(&self.host, conn, &windows(), false).await;
+            at_host
+        }
+
+        /// A list asked for by the thread's harness: `n` its JSON-RPC id.
+        fn ask(&self, call_id: &str, n: u64) {
+            let message = serde_json::json!({ "jsonrpc": "2.0", "id": n, "method": "tools/list" });
+            self.hub.take_req(&self.caller, McpProxyReq { call_id: call_id.into(), thread: self.thread.clone(), server: self.server.clone(), session_id: Some("s".into()), message, expects_reply: true });
+        }
+
+        /// Until `n` messages wait for their host.
+        async fn waiting(&self, n: usize) {
+            let come = async {
+                while self.hub.state().waiting_host.len() != n {
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(10), come).await.unwrap_or_else(|_| panic!("{n} wait: {:?}", self.hub.state().waiting_host));
+        }
+
+        /// The caller's answer to `call_id`: its JSON-RPC code (none for a
+        /// result) and why.
+        async fn told(&mut self, call_id: &str) -> (Option<i64>, Option<String>) {
+            let reply = reply_to(&mut self.at_caller, call_id).await;
+            (reply.message.as_ref().and_then(|m| m.pointer("/error/code")).and_then(Value::as_i64), reply.error)
+        }
+    }
+
+    impl Drop for AwayHost {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// What a Windows machine that hosts the hub's servers says.
+    fn windows() -> Vec<String> {
+        [HUB_MCP_PROXY_FEATURE, pill_proto::integrations_exec::INTEGRATION_EGRESS_APPCONTAINER_FEATURE].map(str::to_owned).to_vec()
+    }
+
+    /// The next `n` requests a host is sent, with what else it is sent on the
+    /// way, in order.
+    async fn until_asked(at_host: &mut tokio::sync::mpsc::Receiver<crate::outbox::Out>, n: usize) -> Vec<HubFrame> {
+        let mut got = Vec::new();
+        while got.iter().filter(|frame| matches!(frame, HubFrame::McpProxyReq(_))).count() < n {
+            let item = tokio::time::timeout(Duration::from_secs(10), at_host.recv()).await.unwrap_or_else(|_| panic!("{n} asked: {got:?}")).expect("the line open");
+            if let crate::outbox::Out::Frame(text) = item {
+                got.push(serde_json::from_str(&text).unwrap());
+            }
+        }
+        got
+    }
+
+    /// `got` holds the host's catalog, and no request ahead of it.
+    fn catalog_first(got: &[HubFrame]) {
+        let first = got.iter().find(|frame| matches!(frame, HubFrame::McpHostCatalog(_) | HubFrame::McpProxyReq(_)));
+        assert!(matches!(first, Some(HubFrame::McpHostCatalog(_))), "its catalog first: {got:?}");
+    }
+
+    /// `itm_01MAPK56G839V7J40NDVBG4SVV`: calls made together as their host's
+    /// link drops and comes back all wait for it and go through, none told it
+    /// is offline; waiting, they hold no place among the messages being
+    /// checked and count with their thread's calls.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn calls_made_as_their_host_reconnects_all_wait_and_go_through() {
+        let mut at = AwayHost::new("host-back").await;
+        at.drop_host();
+        for n in 1..=4 {
+            at.ask(&format!("c-{n}"), n);
+        }
+        at.waiting(4).await;
+        assert_eq!(at.hub.checking.available_permits(), CHECKING_MOST, "their places let go while they wait");
+        assert_eq!(at.hub.state().under_way(&at.thread), 4, "counted with their thread's calls");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(replies(&mut at.at_caller).is_empty(), "none refused");
+
+        let mut at_host = at.raise_host(2).await;
+        let got = until_asked(&mut at_host, 4).await;
+        catalog_first(&got);
+        for frame in got {
+            let HubFrame::McpProxyReq(asked) = frame else { continue };
+            let answer = serde_json::json!({ "jsonrpc": "2.0", "id": asked.message["id"], "result": { "tools": [] } });
+            at.hub.take_reply(&at.host, McpProxyReply { call_id: asked.call_id, session_id: asked.session_id, message: Some(answer), error: None });
+        }
+        let mut answered: Vec<String> = Vec::new();
+        while answered.len() < 4 {
+            let more = replies(&mut at.at_caller);
+            assert!(more.iter().all(|reply| reply.error.is_none() && reply.message.as_ref().is_some_and(|m| m.get("error").is_none())), "{more:?}");
+            answered.extend(more.into_iter().map(|reply| reply.call_id));
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        answered.sort();
+        assert_eq!(answered, ["c-1", "c-2", "c-3", "c-4"]);
+        let state = at.hub.state();
+        assert_eq!((state.waiting_host.len(), state.pending.len(), state.last_down.len()), (0, 0, 0), "nothing left behind");
+    }
+
+    /// `itm_01MAPK56G839V7J40NDVBG4SVV`: a host connected but not yet sent
+    /// its catalog is waited for, whether its link had dropped or the new one
+    /// took its place outright: no call reaches it ahead of the catalog.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn no_call_reaches_a_host_ahead_of_its_catalog() {
+        for dropped in [true, false] {
+            let at = AwayHost::new(if dropped { "welcome-dropped" } else { "welcome-replaced" }).await;
+            assert!(at.hub.hosts_now(&at.host));
+            if dropped {
+                at.drop_host();
+            }
+            // Connected, its link-up not begun.
+            let mut at_host = at.put_host(2);
+            assert!(!at.hub.hosts_now(&at.host), "never on the word of the connection before");
+            at.ask("c-1", 1);
+            at.ask("c-2", 2);
+            at.waiting(2).await;
+            // Its catalog read, not sent yet.
+            let (reached, go) = at.hub.outbox.pause_at(CATALOGS_READ);
+            let linking = {
+                let (hub, host) = (at.hub.clone(), at.host.clone());
+                tokio::spawn(async move { hub.link_up(&host, 2, &[HUB_MCP_PROXY_FEATURE.to_owned()], false).await })
+            };
+            tokio::time::timeout(Duration::from_secs(10), reached.notified()).await.expect("its catalog is read");
+            assert!(at.hub.speaks(&at.host) && !at.hub.hosts_now(&at.host));
+            at.ask("c-3", 3);
+            at.ask("c-4", 4);
+            at.waiting(4).await;
+            assert!(!frames(&mut at_host).iter().any(|frame| matches!(frame, HubFrame::McpProxyReq(_))), "none ahead of it");
+            go.notify_one();
+            catalog_first(&until_asked(&mut at_host, 4).await);
+            linking.await.unwrap();
+        }
+    }
+
+    /// `itm_01MAPK56G839V7J40NDVBG4SVV`: a host away for longer than one on
+    /// its way back is, one that runs a Pill from before the hub's MCP
+    /// servers, and a sandbox are refused at once; one that never comes back,
+    /// once its wait is over.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_host_offline_or_without_the_hubs_servers_is_refused_at_once() {
+        let refused = || (Some(MCP_HOST_OFFLINE), Some(HOST_AWAY.to_owned()));
+        // Any wait outlives what its answer is waited for.
+        let forever = Duration::from_secs(600);
+        let mut at = AwayHost::new("host-away").await;
+        at.hub.set_host_reconnect_wait(forever);
+
+        // Being welcomed: waited for, until it says it hosts none.
+        at.drop_host();
+        let _older = at.put_host(2);
+        at.ask("c-1", 1);
+        at.waiting(1).await;
+        at.hub.link_up(&at.host, 2, &[], false).await;
+        assert_eq!(at.told("c-1").await, refused(), "woken as it says so");
+        assert!(at.hub.unspeaking(&at.host));
+        at.ask("c-2", 2);
+        assert_eq!(at.told("c-2").await, refused(), "an old Pill: no wait");
+        // An older connection's word says nothing of the one it has.
+        let _newer = at.put_host(3);
+        at.hub.note_unspeaking(&at.host, 2);
+        assert!(!at.hub.unspeaking(&at.host));
+
+        // Gone, longer ago than one on its way back.
+        at.drop_host();
+        at.hub.set_host_transient_window(Duration::ZERO);
+        at.ask("c-3", 3);
+        assert_eq!(at.told("c-3").await, refused(), "offline: no wait");
+        assert!(at.hub.state().waiting_host.is_empty());
+
+        // Dropped a moment ago, long after the hub started: waited for, and
+        // refused once that is over.
+        at.hub.set_host_transient_window(forever);
+        at.hub.set_host_reconnect_wait(Duration::from_millis(100));
+        at.ask("c-4", 4);
+        assert_eq!(at.told("c-4").await, refused(), "never back in time");
+
+        // A sandbox's link hosts none.
+        at.hub.state().speaks.insert(at.host.clone(), LinkSpeaks { sandbox: true, runs_once: false, conn: 9, ready: true });
+        let stands = at.hub.host_stands(&mut at.hub.state(), &at.host);
+        assert_eq!(stands, HostStands::Away);
+    }
+
+    /// A drop is remembered until its host is ready again, for the window
+    /// alone, and of at most [`LAST_DOWN_MOST`] hosts.
+    #[test]
+    fn what_is_remembered_of_dropped_hosts_is_bounded() {
+        let nth = |n: usize| -> NodeId { format!("nod_01ARZ3NDEKTSV4RRFF{n:08}").parse().unwrap() };
+        let mut state = State::default();
+        for n in 0..LAST_DOWN_MOST + 8 {
+            state.note_down(&nth(n), Duration::from_secs(600));
+        }
+        assert_eq!(state.last_down.len(), LAST_DOWN_MOST);
+        assert!(!state.last_down.contains_key(&nth(0)) && state.last_down.contains_key(&nth(LAST_DOWN_MOST + 7)), "the oldest went");
+        state.note_down(&nth(1), Duration::ZERO);
+        assert_eq!(state.last_down.keys().collect::<Vec<_>>(), [&nth(1)], "past the window, forgotten");
+    }
+
+    /// `itm_01MAPK56G839V7J40NDVBG4SVV`: a call whose caller cancels it, ends
+    /// its session or goes, whose server is taken away, or whose turn ends
+    /// while it waits for its host never reaches it once it is back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_call_let_go_while_its_host_is_away_never_reaches_it() {
+        for ends in ["cancel", "close", "caller", "access", "turn"] {
+            let mut at = AwayHost::new(&format!("host-wait-{ends}")).await;
+            if ends == "turn" {
+                written(&at.hub, &at.caller, &at.thread, 1, vec![turn_started()]).await;
+            }
+            at.drop_host();
+            at.ask("c-1", 1);
+            at.waiting(1).await;
+            let (thread, server) = (at.thread.clone(), at.server.clone());
+            let told = match ends {
+                "cancel" => {
+                    at.hub.take_cancel(&at.caller, &McpProxyCancel { call_id: "c-1".into(), thread, server });
+                    None
+                }
+                "close" => {
+                    at.hub.take_close(&at.caller, McpProxyClose { thread, server, session_id: Some("s".into()) });
+                    None
+                }
+                "caller" => {
+                    at.hub.outbox.drop_node(&at.caller, "gone");
+                    at.hub.link_down(&at.caller);
+                    // Back at once: still not what it asked before.
+                    let (line, again) = at.hub.outbox.line();
+                    at.hub.outbox.put(&at.caller, 2, line);
+                    at.at_caller = again;
+                    None
+                }
+                "access" => {
+                    let connection = at.record.read(|store| store.all::<IntegrationConnectionRow>()).await.unwrap().remove(0).id;
+                    let command: pill_proto::Command = serde_json::from_value(serde_json::json!({ "name": "integration.disconnect", "args": { "connection": connection } })).unwrap();
+                    at.record.apply(pill_proto::Envelope::new("d-1".to_owned(), at.me.clone(), command)).await.unwrap();
+                    Some((Some(MCP_ACCESS_DENIED), Some(NOT_GIVEN.to_owned())))
+                }
+                _ => {
+                    written(&at.hub, &at.caller, &at.thread, 2, vec![turn_ended()]).await;
+                    Some((Some(MCP_ACCESS_DENIED), Some(TURN_ENDED.to_owned())))
+                }
+            };
+            if told.is_none() {
+                assert!(at.hub.state().waiting_host.is_empty(), "{ends}: its wait ends at once");
+            }
+            let mut at_host = at.raise_host(2).await;
+            match told {
+                Some(told) => assert_eq!(at.told("c-1").await, told, "{ends}"),
+                None => {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    assert!(replies(&mut at.at_caller).is_empty(), "{ends}: no one to tell");
+                }
+            }
+            assert!(!frames(&mut at_host).iter().any(|frame| matches!(frame, HubFrame::McpProxyReq(_))), "{ends}: never sent");
+            assert_eq!(at.hub.state().under_way(&at.thread), 0, "{ends}");
+        }
+    }
+
+    /// Calls waiting for a host starve no one: with one place left among the
+    /// messages being checked, others are checked all the same; and a thread
+    /// has no more of them wait than it may have under way.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn calls_waiting_for_their_host_starve_no_other_and_are_bounded() {
+        let mut at = AwayHost::new("host-wait-room").await;
+        at.hub.set_host_reconnect_wait(Duration::from_secs(600));
+        at.drop_host();
+        let _held = at.hub.checking.clone().try_acquire_many_owned(CHECKING_MOST as u32 - 1).unwrap();
+        for n in 1..=MCP_PROXY_PER_THREAD_MOST {
+            at.ask(&format!("c-{n}"), n as u64);
+            at.waiting(n).await;
+            assert_eq!(at.hub.checking.available_permits(), 1, "its place let go");
+        }
+        at.ask("c-over", 99);
+        assert_eq!(at.told("c-over").await, (Some(MCP_BUSY), Some(THREAD_BUSY.to_owned())));
+        let other = McpProxyReq { server: id("mcp_", 7), ..req("c-other", serde_json::json!({ "jsonrpc": "2.0", "id": 100, "method": "tools/list" })) };
+        at.hub.take_req(&at.caller, McpProxyReq { thread: at.thread.clone(), ..other });
+        assert_eq!(at.told("c-other").await, (Some(MCP_ACCESS_DENIED), Some(NOT_GIVEN.to_owned())), "checked, never busy");
+    }
+
+    /// A line for the host on `conn`, up, its queue full: the next frame for
+    /// it cuts it, never sent.
+    async fn a_full_host(at: &AwayHost, conn: u64) -> tokio::sync::mpsc::Receiver<crate::outbox::Out> {
+        let (line, at_host) = at.hub.outbox.line();
+        assert!(at.hub.outbox.put(&at.host, conn, line.clone()).installed());
+        at.hub.link_up(&at.host, conn, &[HUB_MCP_PROXY_FEATURE.to_owned()], false).await;
+        while line.tx.capacity() > 0 {
+            assert!(at.hub.outbox.send_text(&at.host, "{}".into()));
+        }
+        assert!(at.hub.hosts_now(&at.host));
+        at_host
+    }
+
+    /// `itm_01MAPK56G839V7J40NDVBG4SVV`: a call, and a list the hub asks for
+    /// itself, whose host is lost just as they are sent (never queued for it)
+    /// go once more as it comes back, once each; a call failed or cancelled
+    /// in that moment does not.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn what_never_left_the_hub_is_sent_once_more_as_its_host_comes_back() {
+        let mut at = AwayHost::new("unsent").await;
+        // The host's end is said only later: its line alone is gone.
+        let _full = a_full_host(&at, 2).await;
+        at.ask("c-1", 1);
+        at.waiting(1).await;
+        assert!(!at.hub.outbox.connected(&at.host) && at.hub.speaks(&at.host));
+        at.hub.link_down(&at.host);
+        let mut at_host = at.raise_host(3).await;
+        let got = until_asked(&mut at_host, 1).await;
+        catalog_first(&got);
+        let Some(HubFrame::McpProxyReq(asked)) = got.last().cloned() else { panic!("{got:?}") };
+        let answer = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "result": { "tools": [] } });
+        at.hub.take_reply(&at.host, McpProxyReply { call_id: asked.call_id, session_id: asked.session_id, message: Some(answer), error: None });
+        assert_eq!(at.told("c-1").await, (None, None), "answered under its own id");
+        assert!(!frames(&mut at_host).iter().any(|frame| matches!(frame, HubFrame::McpProxyReq(_))), "once");
+
+        // The hub's own list, of a session it holds none of.
+        let _full = a_full_host(&at, 4).await;
+        let key: SessionKey = (at.thread.clone(), at.server.clone(), Some("unlisted".into()));
+        let listing = {
+            let (hub, host, key) = (at.hub.clone(), at.host.clone(), key.clone());
+            tokio::spawn(async move { hub.hydrate_host(&host, Some("perplexity"), &key).await })
+        };
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while at.hub.outbox.connected(&at.host) {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .expect("its host lost as it is asked");
+        at.hub.link_down(&at.host);
+        let mut at_host = at.raise_host(5).await;
+        let got = until_asked(&mut at_host, 1).await;
+        let Some(HubFrame::McpProxyReq(asked)) = got.last().cloned() else { panic!("{got:?}") };
+        assert_eq!(asked.message["method"], "tools/list");
+        let answer = serde_json::json!({ "jsonrpc": "2.0", "id": asked.message["id"], "result": { "tools": [{ "name": "search" }] } });
+        at.hub.take_reply(&at.host, McpProxyReply { call_id: asked.call_id, session_id: asked.session_id, message: Some(answer), error: None });
+        let tools = tokio::time::timeout(Duration::from_secs(10), listing).await.expect("listed").unwrap().unwrap();
+        assert_eq!(tools.len(), 1);
+        assert!(at.hub.state().internal.is_empty());
+
+        // Its host's link replaced, not dropped: its catalog goes first on the
+        // new one, whatever was asked meanwhile.
+        let mut at_host = at.put_host(6);
+        let listing = {
+            let (hub, host, key) = (at.hub.clone(), at.host.clone(), key.clone());
+            tokio::spawn(async move { hub.hydrate_host(&host, Some("perplexity"), &key).await })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!listing.is_finished() && frames(&mut at_host).is_empty(), "nothing on it yet");
+        assert!(!at.hub.send_to_host(&at.host, Some("perplexity"), "{}".into()));
+        at.hub.link_up(&at.host, 6, &[HUB_MCP_PROXY_FEATURE.to_owned()], false).await;
+        catalog_first(&until_asked(&mut at_host, 1).await);
+        listing.abort();
+
+        // One no longer under way as it is taken back is not sent again.
+        assert!(!McpHub::forget_unsent(&mut at.hub.state(), "mcp-gone", &key, &at.host, false));
+    }
+
+    /// `itm_01MAPK56G839V7J40NDVBG4SVV`: a View's call waits for its host as
+    /// a thread's does, and is not run where it never comes back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_views_call_waits_for_its_host() {
+        let at = AwayHost::new("view-host-back").await;
+        let call = || ViewMcpCall { integration: "openscad".into(), ..view_call("update_item", true, CapabilityTier::Standard, Some(at.host.clone())) };
+        at.drop_host();
+        let calling = {
+            let (hub, call) = (at.hub.clone(), call());
+            tokio::spawn(async move { hub.view_adapter_call(call).await })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!calling.is_finished(), "waited for");
+        let mut at_host = at.raise_host(2).await;
+        let got = until_asked(&mut at_host, 1).await;
+        catalog_first(&got);
+        assert!(matches!(got.last(), Some(HubFrame::McpProxyReq(asked)) if asked.message["method"] == "initialize"), "{got:?}");
+        calling.abort();
+
+        at.drop_host();
+        at.hub.set_host_reconnect_wait(Duration::from_millis(50));
+        assert_eq!(at.hub.view_adapter_call(call()).await, Err(ViewMcpError::NotRun));
+    }
+
+    /// `itm_01MAPK56G839V7J40NDVBG4SVV` with `#54761` n2: a host that cannot
+    /// hold a server is never waited for once it says so, and one that comes
+    /// back saying so is sent nothing that waited for it: no call, no list of
+    /// the hub's own, no View's. What an ended connection said counts for
+    /// nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_host_back_unable_to_hold_a_server_is_sent_nothing_that_waited() {
+        let refused = || (Some(MCP_ACCESS_DENIED), Some(HOST_CANNOT_HOLD.to_owned()));
+        let asked = |at_host: &mut tokio::sync::mpsc::Receiver<crate::outbox::Out>| frames(at_host).iter().any(|frame| matches!(frame, HubFrame::McpProxyReq(_)));
+        let mut at = AwayHost::new("back-on-windows").await;
+        at.hub.set_host_reconnect_wait(Duration::from_secs(600));
+        at.hub.set_view_budget(Duration::from_secs(60), Duration::from_secs(30));
+
+        // A call and a View's wait; it comes back unable to hold the server.
+        at.drop_host();
+        at.ask("c-1", 1);
+        at.waiting(1).await;
+        let viewing = {
+            let call = ViewMcpCall { integration: "perplexity".into(), ..view_call("update_item", true, CapabilityTier::Standard, Some(at.host.clone())) };
+            let hub = at.hub.clone();
+            tokio::spawn(async move { hub.view_adapter_call(call).await })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let mut at_host = at.raise_windows(2).await;
+        assert_eq!(at.told("c-1").await, refused());
+        assert_eq!(tokio::time::timeout(Duration::from_secs(10), viewing).await.expect("answered").unwrap(), Err(ViewMcpError::NotRun));
+        assert!(!asked(&mut at_host), "nothing asked of it");
+        // Held at the send itself, by the connection sent on.
+        assert!(!at.hub.send_to_host(&at.host, Some("perplexity"), "{}".into()));
+        assert!(at.hub.send_to_host(&at.host, Some("freecad"), "{}".into()) && at.hub.send_to_host(&at.host, None, "{}".into()), "what it can hold goes");
+
+        // Its catalog still being read: refused at once all the same.
+        let (reached, go) = at.hub.outbox.pause_at(CATALOGS_READ);
+        let mut at_host = at.put_host(3);
+        let linking = {
+            let (hub, host) = (at.hub.clone(), at.host.clone());
+            tokio::spawn(async move { hub.link_up(&host, 3, &windows(), false).await })
+        };
+        tokio::time::timeout(Duration::from_secs(10), reached.notified()).await.expect("its catalog is read");
+        at.ask("c-2", 2);
+        assert_eq!(at.told("c-2").await, refused(), "not waited for");
+        assert!(!linking.is_finished() && !asked(&mut at_host));
+        go.notify_one();
+        linking.await.unwrap();
+
+        // Its line gone, its end not said yet: what it said is no word on the
+        // connection to come, which can hold it.
+        at.hub.outbox.drop_node(&at.host, "gone");
+        at.ask("c-3", 3);
+        at.waiting(1).await;
+        at.hub.link_down(&at.host);
+        let mut at_host = at.raise_host(4).await;
+        catalog_first(&until_asked(&mut at_host, 1).await);
+
+        // The hub's own list, its host lost as it is asked and back unable to.
+        let _full = a_full_host(&at, 5).await;
+        let key: SessionKey = (at.thread.clone(), at.server.clone(), Some("unlisted".into()));
+        let listing = {
+            let (hub, host) = (at.hub.clone(), at.host.clone());
+            tokio::spawn(async move { hub.hydrate_host(&host, Some("perplexity"), &key).await })
+        };
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while at.hub.outbox.connected(&at.host) {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .expect("its host lost as it is asked");
+        at.hub.link_down(&at.host);
+        let mut at_host = at.raise_windows(6).await;
+        let listed = tokio::time::timeout(Duration::from_secs(10), listing).await.expect("answered").unwrap();
+        assert!(matches!(listed, Err(Hydrate::Refused((MCP_ACCESS_DENIED, HOST_CANNOT_HOLD)))), "{listed:?}");
+        assert!(!asked(&mut at_host) && at.hub.state().internal.is_empty());
     }
 }
