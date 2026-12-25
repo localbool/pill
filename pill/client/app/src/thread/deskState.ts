@@ -251,6 +251,16 @@ export function deskOver(f: DeskPlaceFacts): boolean {
   return f.away && deskPlace(f).band && !deskPlace({ ...f, away: false }).band;
 }
 
+/**
+ * Whether the band laid over (`deskOver`) covers the thread's foot, so the thread's scroll keeps clear of it (Thread's
+ * `msgs-over`). Not on a wide pane when it holds Jump to latest alone: the button floats in the gutter beside the composer
+ * then (thread-reading.css), over none of the thread, and a scroll padding would have a control in plain sight there read
+ * as hidden (follow.ts `hiddenAtEnd`) and the end taken back from the reader.
+ */
+export function deskCovers(f: DeskPlaceFacts): boolean {
+  return deskOver(f) && !(f.wide && !deskPlace(f).status);
+}
+
 /** What tells whether the thread's own end already says what stopped (`threadErrorAtEnd`). */
 export interface ErrorAtEndFacts {
   /** The thread's live end says Stuck (Thread's `ownLine`). */

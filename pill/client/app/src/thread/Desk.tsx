@@ -32,7 +32,7 @@ import { widthFor } from "../board/pillPal/cut";
 import { deskOver, deskPlace } from "./deskState";
 import type { DeskState } from "./deskState";
 
-export { deskBandStatus, deskOver, deskPlace, deskState, deskStatus, emptyThread, isMobileViewport, restsIn, threadErrorAtEnd } from "./deskState";
+export { deskBandStatus, deskCovers, deskOver, deskPlace, deskState, deskStatus, emptyThread, isMobileViewport, restsIn, threadErrorAtEnd } from "./deskState";
 export type { DeskPlace, DeskPlaceFacts, DeskState, ErrorAtEndFacts } from "./deskState";
 
 /** Heights, in CSS pixels, of the owner at each place it stands. */

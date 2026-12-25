@@ -26,7 +26,7 @@ import { SYNC_FRAMES, load, loadMany } from "./ts.mjs";
 import { openAppWithRoom as openApp } from "./browser.mjs";
 import { CAPSULES, FOOT_GAP, OWNER_SIDEBAR, PALS, onHub, setSidebar } from "./desk-band-foot.mjs";
 
-const { deskBandStatus, deskOver, deskPlace, restsIn, isMobileViewport, threadErrorAtEnd } = await load("thread/deskState", { "../shell/refusals": "const plainWords = (r, f) => String(r || f);" });
+const { deskBandStatus, deskCovers, deskOver, deskPlace, restsIn, isMobileViewport, threadErrorAtEnd } = await load("thread/deskState", { "../shell/refusals": "const plainWords = (r, f) => String(r || f);" });
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const J = JSON.stringify;
@@ -100,6 +100,8 @@ test("deskOver: the band laid over the thread's foot only when it is there becau
                   n++;
                   // Exactly: drawn now, and not drawn were the reader at the end.
                   assert.equal(got, deskPlace(f).band && !deskPlace({ ...f, away: false }).band, at);
+                  // It covers the thread's foot unless it is Jump to latest alone on a wide pane (in the gutter there).
+                  assert.equal(deskCovers(f), got && (!wide || deskPlace(f).status !== ""), `covers the foot: ${at}`);
                   // The pane never resizes as the end is let go of or held again: a band in its row (drawn and not laid
                   // over) is one at the end exactly when it is one away, whatever else holds.
                   if (!away) {
@@ -129,6 +131,9 @@ test("deskOver: the band laid over the thread's foot only when it is there becau
   // At rest with a composer, scrolled away: laid over on every pane.
   const rest = { state: "rest", status: "", perched: false, composer: true, away: true, errorAtEnd: false };
   for (const [wide, mobile] of [[true, false], [false, false], [false, true]]) assert.equal(deskOver({ ...rest, wide, mobile }), true, J({ wide, mobile }));
+  // Its button alone covers the thread's foot on a narrow pane and a phone; on a wide pane it floats in the gutter.
+  assert.deepEqual([[true, false], [false, false], [false, true]].map(([wide, mobile]) => deskCovers({ ...rest, wide, mobile })), [false, true, true]);
+  assert.equal(deskCovers({ ...live, wide: true, mobile: false }), true, "wide, a line on the band: it covers the foot");
   // Done says Done at the end too: its band keeps its row.
   assert.equal(deskOver({ ...rest, state: "done", status: "Done", wide: true, mobile: false }), false, "Done at the end too: in its row");
 });
@@ -369,9 +374,9 @@ test("Desk and Thread are wired to the rules", () => {
   assert.match(th, /errorAtEnd=\{errorAtEnd\(\)\}/);
   assert.match(th, /terminal=\{termOpen\(\)\}/, "the Desk told of an open Terminal");
   assert.match(th, /pals=\{!crafted\(\)\}/, "the Desk told whether pals are drawn");
-  assert.match(th, /deskOver\(\{[^\n]*\bpals: !crafted\(\) \}\)/, "and the thread's scroll padding by the same");
+  assert.match(th, /deskCovers\(\{[^\n]*\bpals: !crafted\(\) \}\)/, "and the thread's scroll padding by the same");
   assert.match(th, /"msgs-over-up": [^\n]*&& !mobile\(\) && !crafted\(\) \}/, "the taller padding only for a pal's taller band");
-  assert.match(th, /deskOver\(\{/, "the thread's scroll padding by deskOver too");
+  assert.match(th, /deskCovers\(\{/, "the thread's scroll padding by deskCovers");
   assert.match(th, /const deskOverFoot = createMemo\(deskOverAt\);/, "worked out once an update, however often the thread's class reads it");
   // Made after everything it reads (a memo is worked out as it is made): after the window's `detached`, the last of them.
   assert.ok(th.indexOf("const deskOverFoot = createMemo") > th.indexOf("const detached = createMemo"), "the memo made after what it reads");
@@ -715,10 +720,13 @@ async function deskAt(t, { width, height, kind, finger }) {
     console.log(`measured: ${where} at rest, scrolled up, the mini pill in the bottom corner: ${J(rested)}`);
     assert.ok(rested.dn && rested.map, `${where}: Jump to latest and the mini pill both drawn: ${J(rested)}`);
     assert.deepEqual([rested.over, rested.pos], [true, "absolute"], `${where}: at rest the band is there only because the reader scrolled away: laid over: ${J(rested)}`);
-    assert.equal(rested.spb, `${rested.bandH}px`, `${where}: the scroll padded by the band's height: ${J(rested)}`);
+    // On a wide pane the button is alone in the gutter, over none of the thread: no padding for it.
+    if (kind === "wide") assert.equal(rested.spb, "auto", `${where}: the button alone in the gutter, no scroll padding: ${J(rested)}`);
+    else assert.equal(rested.spb, `${rested.bandH}px`, `${where}: the scroll padded by the band's height: ${J(rested)}`);
     assert.equal(rested.covers, false, `${where}: the mini pill never covers Jump to latest: ${J(rested)}`);
     // The keyboard's focus moved to a control under the band (two buttons put in the turn there, Tab from one to the next):
-    // the thread scrolls it into view above the band, never leaves it under it (WCAG 2.2 SC 2.4.11).
+    // the thread scrolls it into view above the band, never leaves it under it (WCAG 2.2 SC 2.4.11). On a wide pane, whole
+    // in the thread's pane and beside the button in the gutter.
     const put = await app.run(`(() => {
       const s = ${MSGS}, band = document.querySelector('.th .desk-band').getBoundingClientRect();
       // The turn drawn across the band, and in it the last of its parts that reaches under the band: the buttons go right
@@ -744,12 +752,13 @@ async function deskAt(t, { width, height, kind, finger }) {
     const tabbed = await app.run(`(() => {
       const b = document.querySelector('.th .t-probe-b'), band = document.querySelector('.th .desk-band');
       const r = b.getBoundingClientRect(), br = band?.getBoundingClientRect();
-      return { focus: document.activeElement === b, bottom: Math.round(r.bottom), bandTop: br ? Math.round(br.top) : null, over: !!band?.classList.contains('over') };
+      return { focus: document.activeElement === b, right: Math.round(r.right), bottom: Math.round(r.bottom), foot: Math.round(${MSGS}.getBoundingClientRect().bottom), bandTop: br ? Math.round(br.top) : null, bandLeft: br ? Math.round(br.left) : null, over: !!band?.classList.contains('over') };
     })()`);
     console.log(`measured: ${where} Tab to a control under the band: ${J(tabbed)}`);
     assert.equal(tabbed.focus, true, `${where}: Tab moved the focus to the second button: ${J(tabbed)}`);
     assert.ok(tabbed.bandTop !== null && tabbed.over, `${where}: still scrolled away, the band laid over: ${J(tabbed)}`);
-    assert.ok(tabbed.bottom <= tabbed.bandTop + 1, `${where}: the focused control brought into view above the band: ${J(tabbed)}`);
+    if (kind === "wide") assert.ok(tabbed.bottom <= tabbed.foot + 1 && tabbed.right <= tabbed.bandLeft, `${where}: the focused control whole in the pane, clear of the button in the gutter: ${J(tabbed)}`);
+    else assert.ok(tabbed.bottom <= tabbed.bandTop + 1, `${where}: the focused control brought into view above the band: ${J(tabbed)}`);
     await app.run(`(document.querySelectorAll('.th .t-probe').forEach((e) => e.remove()), __pill.split.dismiss(), true)`);
     await app.until(`!document.querySelector('.map')`, 5_000);
     if (process.env.PILL_SHOTS) await app.shot(`${process.env.PILL_SHOTS}/desk-${width}x${height}.png`);
@@ -851,7 +860,7 @@ const FOCUS = `(() => {
     last: !!e.closest('[data-k]') && e.closest('[data-k]') === [...s.querySelectorAll(':scope > [data-k]')].pop(),
     what: e.getAttribute('aria-label') || e.textContent.trim().slice(0, 40) || e.className,
     top: Math.round(r.top), bottom: Math.round(r.bottom), band: b ? [Math.round(b.top), Math.round(b.bottom)] : null,
-    under: !!b && r.bottom > b.top + 1 && r.top < b.bottom - 1,
+    under: !!b && r.bottom > b.top + 1 && r.top < b.bottom - 1 && r.right > b.left + 1 && r.left < b.right - 1,
     seen: !!h && (h === e || e.contains(h) || h.contains(e) && s.contains(h)) && r.top >= sr.top - 1 && r.bottom <= sr.bottom + 1,
     gap: Math.round(${GAP}), dn: !!document.querySelector('.th .desk-dn'), y: Math.round(s.scrollTop),
   };
@@ -868,10 +877,14 @@ for (const f of [DESKTOP, TABLET])
   test(`the keyboard's focus taken back into the thread from Jump to latest, ${f.name} (${f.width}x${f.height}): the last reply's buttons are seen, not under the band; a control higher up never takes the reader to the end`, async (t) => {
     const app = await onHub(PALS, () => openApp({ width: f.width, height: f.height, signal: t.signal }));
     const where = `${f.name} ${f.width}x${f.height}`;
+    // A wide pane at rest: Jump to latest is alone in the gutter, over none of the thread, so nothing there is hidden.
+    const gutter = f === DESKTOP;
     try {
       await threadFor(app, f, `Focus ${where}`, { long: true });
       await scrollUp(app);
       await sleep(1_500);
+      const laid = await app.run(`({ wide: document.querySelector('.th .desk').hasAttribute('data-wide'), spb: getComputedStyle(${MSGS}).scrollPaddingBottom })`);
+      assert.deepEqual(laid, { wide: gutter, spb: gutter ? "auto" : "44px" }, `${where}: the thread's scroll keeps clear of a band over its foot only: ${J(laid)}`);
       const far = await app.run(GAP);
       assert.ok(far > 600, `${where}: scrolled far up: ${far}`);
 
@@ -918,11 +931,13 @@ for (const f of [DESKTOP, TABLET])
       }
       const names = seen.filter((x) => x.last).map((x) => x.what);
       assert.ok(names.includes("Fork thread from here") && names.includes("Copy reply"), `${where}: the last reply's Fork and Copy each took the focus: ${J(seen)}`);
-      assert.ok(seen[0].gap <= 1 && !seen[0].dn, `${where}: held at the end, the band gone: ${J(seen[0])}`);
+      if (gutter) assert.ok(seen.every((x) => x.dn), `${where}: nothing hidden, so the end is never taken back: ${J(seen)}`);
+      else assert.ok(seen[0].gap <= 1 && !seen[0].dn, `${where}: held at the end, the band gone: ${J(seen[0])}`);
 
       // Let go of within a few pixels of the end (waves/reviews #55569 m2): the keyboard's focus on a control in plain
-      // sight leaves the reader where they are; on one under the band it still takes the end back.
-      step(`${where}: let go of 5px from the end, the focus on a control in sight, then on one under the band`);
+      // sight leaves the reader where they are; on one under the band it still takes the end back. With the button in the
+      // gutter none is under it: the last control of all leaves them there too (waves/reviews #57217 m1).
+      step(`${where}: let go of 5px from the end, the focus on a control in sight, then on ${gutter ? "the last one of all" : "one under the band"}`);
       const nudge = async () => {
         await app.run(`(document.activeElement?.blur(), true)`);
         await app.send("Input.dispatchMouseEvent", { type: "mouseWheel", ...over, deltaX: 0, deltaY: -5 });
@@ -932,9 +947,9 @@ for (const f of [DESKTOP, TABLET])
         const at = await app.run(`({ gap: Math.round(${GAP}), dn: !!document.querySelector('.th .desk-dn') })`);
         assert.ok(at.gap > 1 && at.gap <= 8 && at.dn, `${where}: a few pixels from the end, let go of: ${J(at)}`);
       };
-      /** Puts the keyboard's focus on the first control in sight clear of the foot's padding, or the last one in it. */
+      /** Puts the keyboard's focus on the first control in sight clear of the thread's last 44px, or the last one in them. */
       const focusOn = (hidden) => app.run(`(async () => {
-        const s = ${MSGS}, sr = s.getBoundingClientRect(), foot = sr.bottom - parseFloat(getComputedStyle(s).scrollPaddingBottom);
+        const s = ${MSGS}, sr = s.getBoundingClientRect(), foot = sr.bottom - 44;
         const all = [...s.querySelectorAll('button, a[href], summary, [tabindex="0"]')].filter((e) => e.getClientRects().length && !e.closest('[inert]'));
         const e = ${hidden} ? all.filter((e) => e.getBoundingClientRect().bottom > foot + 12).pop() : all.find((e) => { const r = e.getBoundingClientRect(); return r.top >= sr.top && r.bottom < foot - 8; });
         if (!e) return null;
@@ -950,9 +965,10 @@ for (const f of [DESKTOP, TABLET])
       assert.ok(plain?.shown, `${where}: the keyboard's focus on a control in sight: ${J(plain)}`);
       assert.ok(plain.gap > 1 && plain.dn, `${where}: the end is not taken back: ${J(plain)}`);
       const under = await focusOn(true);
-      console.log(`measured: ${where} 5px from the end, a control under the band: ${J(under)}`);
-      assert.ok(under?.shown, `${where}: the keyboard's focus on a control under the band: ${J(under)}`);
-      assert.ok(under.gap <= 1 && !under.dn, `${where}: held at the end again, the band gone: ${J(under)}`);
+      console.log(`measured: ${where} 5px from the end, a control in the thread's last 44px: ${J(under)}`);
+      assert.ok(under?.shown, `${where}: the keyboard's focus on a control in the thread's last 44px: ${J(under)}`);
+      if (gutter) assert.ok(under.gap > 1 && under.dn, `${where}: nothing covers it, the end is not taken back: ${J(under)}`);
+      else assert.ok(under.gap <= 1 && !under.dn, `${where}: under the band: held at the end again, the band gone: ${J(under)}`);
     } finally {
       await app.close();
     }

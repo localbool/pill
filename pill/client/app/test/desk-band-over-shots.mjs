@@ -111,7 +111,8 @@ for (const [mode, theme] of MODES) {
     if (end.over || end.spb !== "auto") manifest.notes.push(`${f.name}-${theme}: at the end, a band laid over or a scroll padding: ${J(end)}`);
     await up(f);
     const away = await shot("scrolled-away", f, theme);
-    if (!away.over || away.pos !== "absolute" || away.spb !== `${away.bandH}px`) manifest.notes.push(`${f.name}-${theme}: scrolled away, the band not laid over as it should be: ${J(away)}`);
+    // On the desktop's wide pane the button is alone in the gutter, over none of the thread: no scroll padding.
+    if (!away.over || away.pos !== "absolute" || away.spb !== (f.name === "desktop" ? "auto" : `${away.bandH}px`)) manifest.notes.push(`${f.name}-${theme}: scrolled away, the band not laid over as it should be: ${J(away)}`);
     if (away.pane !== end.pane) manifest.notes.push(`${f.name}-${theme}: the pane resized as the end was let go of: ${end.pane} -> ${away.pane}`);
     if (f.mini) {
       await app.run(`(__pill.split.detach(${J(other)}, null), __pill.split.collapse(false), __pill.split.corner('bottom-end'), true)`);

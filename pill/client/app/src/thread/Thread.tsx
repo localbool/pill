@@ -215,7 +215,7 @@ import type { ActionFileTarget, FileActionParts } from "./actionFile";
 import { collectThreadHistoryPage } from "./composerHistory";
 import type { HistoryPage, HistorySource, RemoteHistoryMessage } from "./composerHistory";
 import { ENTRANCE_MS, calmClip, openedClip, palClip } from "../board/pillPal/Stage";
-import { DESK, Desk, DeskPal, deskOver, deskState, deskStatus, emptyThread, isMobileViewport, restsIn, threadErrorAtEnd } from "./Desk";
+import { DESK, Desk, DeskPal, deskCovers, deskState, deskStatus, emptyThread, isMobileViewport, restsIn, threadErrorAtEnd } from "./Desk";
 import { StaticAvatar } from "../board/RoleBotAvatar";
 import { normalizeRole, palSeedOf } from "../board/pillPal/traits";
 import type { OwnerPal } from "./Desk";
@@ -2951,13 +2951,14 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   // A Terminal open over the thread's foot (the Desk's band keeps its row above it then).
   // Only where the hub does not offer the Terminal's own screen, which takes this drawer's place.
   const termOpen = () => openFor() === props.id && !isolated() && !terminalOffered();
-  // The Desk's band laid over the thread's foot (`deskOver`): the thread's own scroll keeps clear of it (`msgs-over`,
-  // a scroll padding as tall as the band), so what the keyboard's focus brings into view is never left under it.
+  // The Desk's band covering the thread's foot (`deskCovers`): the thread's own scroll keeps clear of it (`msgs-over`,
+  // a scroll padding as tall as the band), so what the keyboard's focus brings into view is never left under it. Jump to
+  // latest alone in a wide pane's gutter covers nothing: no padding then.
   // Held as a memo (`deskOverFoot`, made once all it reads is: below).
   const deskOverAt = () =>
     !!row() &&
     !termOpen() &&
-    deskOver({ state: desk(), status: deskLine(), wide: wide(), mobile: mobile(), perched: !!perchOn(), composer: messageable(), away: away() && !detached(), errorAtEnd: errorAtEnd(), pals: !crafted() });
+    deskCovers({ state: desk(), status: deskLine(), wide: wide(), mobile: mobile(), perched: !!perchOn(), composer: messageable(), away: away() && !detached(), errorAtEnd: errorAtEnd(), pals: !crafted() });
   // At rest in a narrow tablet or desktop pane, it steps into the composer; never on a phone.
   const restIn = () => restsIn({ state: desk(), wide: wide(), mobile: mobile(), composer: messageable() });
   // "Move to" (T11): one item in More, one window (`MoveTo.tsx`) listing Home and every open project. A refusal is said
@@ -4931,7 +4932,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     document.addEventListener("keydown", onHopKey);
     onCleanup(() => document.removeEventListener("keydown", onHopKey));
   }
-  // The band laid over the thread's foot (`deskOverAt`), worked out once an update: the thread's class reads it twice,
+  // Whether the band covers the thread's foot (`deskOverAt`), worked out once an update: the thread's class reads it twice,
   // and a reply streaming in moves what it is worked out from (the Desk's line) on every piece. Made here, after
   // everything it reads (a memo is worked out as it is made).
   const deskOverFoot = createMemo(deskOverAt);
