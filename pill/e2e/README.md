@@ -331,6 +331,13 @@ prints; another app there is exit 3. `gate.json` lists the programs under
 that digest. With no manifest `--bin-dir` is used as it is and
 `bins.verified` is false.
 
+A release does this through `pill/scripts/release-connect-gate.sh`, on the
+programs and web app its Linux x86_64 tarball ships: `pill-redpill-release` (a
+`--build` on a VM of its own, a `--dist` with the `job_start` call it prints and
+`--connect-gate gate.json`) and `release.yml`'s `connect-matrix` job. Neither
+publishes without a `gate.json` that passed on those bytes, `dist_verified`
+true, when the integrations changed since the live release.
+
 `--known-waivers FILE` (none by default) lists breaches known before the
 release, one `id:kind` (Tier 1) or `id:code` (Tier 2) a line with `#`
 comments; they are subtracted from the verdict, and `gate.json` lists

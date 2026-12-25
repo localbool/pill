@@ -68,6 +68,7 @@ export const TRIGGER_PATHS = Object.freeze([
   "pill/e2e/integration-connect-ui-matrix.mjs",
   "pill/e2e/lib/integration-matrix",
   "pill/e2e/scripts/release-connect-matrix-gate.sh",
+  "pill/scripts/release-connect-gate.sh",
   "pill/e2e/scripts/seatbelt-smoke.sh",
   "pill/e2e/scripts/integration-matrix-macos.sh",
   "pill/client/app/test/integrations-live-node.mjs",

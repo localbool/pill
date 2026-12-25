@@ -11,8 +11,9 @@
 #   - a part builds its own arch and nothing else, and packs no tarball; the
 #     join compiles nothing and needs no secret;
 #   - a part that is missing, another version's, another arch's or holds more
-#     than its programs (a link, a device, a name that leads out) stops the
-#     join before it is unpacked, and so does a program missing from it;
+#     than its programs (a link, a device, a name that leads out), or that
+#     GNU tar and Python read differently, stops the join before it is
+#     unpacked, and so does a program missing from it;
 #   - the values and knobs that are refused.
 #
 #   bash pill/scripts/tests/build-release-macos-parts.sh
@@ -264,6 +265,25 @@ twice|holds an entry twice: bin/x86_64/pill
 KINDS
 printf 'not a tar' >"$tmp/junk/pill-v$version-macos-x86_64-part.tar"
 refused "a part that is no tar" "$tmp/junk" "cannot be read"
+# A header that is none after the first programs: Python's tarfile takes it
+# for the end and lists what came before; GNU tar, which unpacks it, does not.
+mkdir -p "$tmp/torn"
+cp "$tmp"/parts/* "$tmp/torn/"
+python3 -I - "$tmp/torn/pill-v$version-macos-x86_64-part.tar" <<'PY'
+import sys, tarfile
+path = sys.argv[1]
+with tarfile.open(path, "r:") as tar:
+    files = [m for m in tar.getmembers() if m.isreg()]
+with open(path, "r+b") as f:
+    # A program's own header, and the pax one before it if it has any.
+    f.seek(files[len(files) // 2].offset)
+    f.write(b"\xff" * 512)
+with tarfile.open(path, "r:") as tar:
+    assert 0 < len([m for m in tar.getmembers() if m.isreg()]) < len(files), "Python's reader saw it"
+PY
+is "a torn part, which Python's reader takes" "$?" 0
+refused "  ... is refused by GNU tar's" "$tmp/torn" "GNU tar cannot read it whole"
+if [ -e "$tmp/o-refused/bin/x86_64" ]; then bad "  ... before it is unpacked"; else ok "  ... before it is unpacked"; fi
 unpart x86_64; rm "$tmp/edit/bin/x86_64/pill-gateway"
 retar "$tmp/less" x86_64 bin/x86_64
 refused "a part that lacks a program" "$tmp/less" "not built: pill-gateway"

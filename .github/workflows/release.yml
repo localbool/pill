@@ -68,8 +68,8 @@
 #   release). The Developer ID's secrets: desktop's macOS leg and
 #   sign-macos-tarballs.
 #
-# Runners: prepare, app and the Linux x86_64 legs of build, rebuild and
-# desktop run on Boat CI's boat-xlarge (16 vCPU, 32 GB), public or private.
+# Runners: prepare, app, connect-matrix and the Linux x86_64 legs of build,
+# rebuild and desktop run on Boat CI's boat-xlarge (16 vCPU, 32 GB), public or private.
 # The jobs that only compare, sum, attest or draft follow the repository's
 # visibility: GitHub's hosted ubuntu-24.04 once public, boat-small while
 # private. Linux aarch64 runs on pill-linux-arm64-32c (32 vCPU, 128 GB,
@@ -86,13 +86,22 @@
 # same rule. The one workflow it calls that always runs on Boat CI (boat-large), public or
 # private, is the live-state gate, upgrade-rollback.yml.
 #
+# connect-matrix runs the Connect-Matrix gate, when what changed since the live
+# stable release touches the integrations, on the Linux x86_64 tarball's own
+# programs and web app once reproduce has matched them: none is built again,
+# and the job builds nothing any other takes, is given no secret and hands on
+# no artifact. It runs other people's programs, so it runs them as a user of
+# their own with no sudo and nothing of the runner's environment: they cannot
+# read the runner's tokens, which could replace what sums takes.
+#
 # Both are gated on live-state upgrade, migration and rollback
 # (upgrade-rollback.yml): records of earlier schema versions full of a
 # workspace's rows, a hub's five populated databases, and the watchdog
 # putting a failed release back to exactly the databases the old hub left.
 # And on the live harness smoke gate (harness-smoke.yml, pinned, with the
 # OPENROUTER_API_KEY secret): every built-in harness at its pin driven live.
-# Nothing is checksummed, attested or drafted unless both pass.
+# Nothing is checksummed, attested or drafted unless both pass, and
+# connect-matrix with them.
 
 name: release
 
@@ -1516,9 +1525,72 @@ jobs:
     secrets:
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
 
+  # The gate: every built-in integration's connect flow, on the programs the
+  # release ships (pill/scripts/release-connect-gate.sh). Skipped inside the
+  # job, never by a condition, when no integration code changed since the live
+  # stable release; what that cannot tell runs every built-in. `sums` needs
+  # it, so `attest` and `draft-release` do too.
+  connect-matrix:
+    name: Connect-Matrix gate
+    needs: [prepare, reproduce]
+    runs-on: boat-xlarge
+    timeout-minutes: 240
+    # GitHub's hosted runners' locale (C.UTF-8), whatever runs the job.
+    env:
+      LANG: C.UTF-8
+      LC_ALL: C.UTF-8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The live release's commit, to compare with.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: What changed since the live release
+        id: scope
+        env:
+          COMMIT: ${{ needs.prepare.outputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          # No live release that answers: no commit, and every built-in is tried.
+          from="$(curl -fsS --proto '=https' --max-time 30 --retry 3 -A pill-ci/1 https://releases.pill.dev/channels/stable.json | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).commit ?? ""')" || from=""
+          scope="$(bash pill/scripts/release-connect-gate.sh scope --from "$from" --to "$COMMIT")"
+          [ -n "$scope" ] || { echo "::error::what the Connect-Matrix gate must try could not be worked out"; exit 1; }
+          echo "scope=$scope" >>"$GITHUB_OUTPUT"
+          echo "Connect-Matrix gate: \`$scope\` (since \`${from:-no release}\`)" >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.scope.outputs.scope != 'skip'
+        with:
+          name: dist-linux-x86_64
+          path: ${{ runner.temp }}/dist
+      - name: Tools
+        if: steps.scope.outputs.scope != 'skip'
+        run: |
+          set -euo pipefail
+          bash pill/scripts/ci/setup-rust.sh
+          # What a seventh of the built-ins install with, for every user.
+          bash pill/scripts/ci/setup-uv.sh
+          # The runner's node is this user's alone to change: a tool folder
+          # open to all would let what the gate runs replace it.
+          [ ! -d "${RUNNER_TOOL_CACHE:-}" ] || sudo -n chmod -R go-w "$RUNNER_TOOL_CACHE"
+      - name: The gate, on the release's own programs
+        if: steps.scope.outputs.scope != 'skip'
+        env:
+          COMMIT: ${{ needs.prepare.outputs.commit_sha }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          SCOPE: ${{ steps.scope.outputs.scope }}
+        run: |
+          set -euo pipefail
+          bash pill/scripts/release-connect-gate.sh run-apart --user connect-gate --tarball "$RUNNER_TEMP/dist/pill-v$VERSION-linux-x86_64.tar.gz" \
+            --commit "$COMMIT" --scope "$SCOPE" --track stable --out "$RUNNER_TEMP/connect-gate"
+          node -e 'const g = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); console.log("```json\n" + JSON.stringify({ pass: g.pass, dist_verified: g.dist_verified, commit: g.bins.commit, tried: g.tried.length, waived: g.waived.length }, null, 2) + "\n```")' \
+            "$RUNNER_TEMP/connect-gate/gate.json" >>"$GITHUB_STEP_SUMMARY"
+
   sums:
     name: SHA256SUMS
-    needs: [prepare, build, package-macos-universal, reproduce, sign-macos-tarballs, desktop, vm-image, upgrade-rollback, harness-smoke]
+    needs: [prepare, build, package-macos-universal, reproduce, sign-macos-tarballs, desktop, vm-image, upgrade-rollback, harness-smoke, connect-matrix]
     # Every one must pass. A dry run signs no tarballs, and its skipped
     # sign-macos-tarballs would skip this job too without a condition of its
     # own: skipped is taken there, and on a tag only success is.
@@ -1532,6 +1604,7 @@ jobs:
       && needs.vm-image.result == 'success'
       && needs.upgrade-rollback.result == 'success'
       && needs.harness-smoke.result == 'success'
+      && needs.connect-matrix.result == 'success'
       && (needs.sign-macos-tarballs.result == 'success'
       || (needs.prepare.outputs.dry_run == 'true' && needs.sign-macos-tarballs.result == 'skipped')) }}
     runs-on: ${{ github.event.repository.private && 'boat-small' || 'ubuntu-24.04' }}

@@ -724,6 +724,9 @@ if [ "$mac_part" = join ]; then
     part="$parts/pill-v$version-macos-$a-part.tar"
     [ -f "$part" ] || { echo "build-release.sh: no $a part to join: $part is not there" >&2; exit 1; }
     check_part "$part" "$a" || exit 1
+    # And as the GNU tar that unpacks it reads it: Python's stops, saying
+    # nothing, at a header that is none.
+    "$(gnu_tar)" -tf "$part" >/dev/null || { echo "build-release.sh: $part: GNU tar cannot read it whole" >&2; exit 1; }
     rm -rf "${out:?}/bin/$a"
     "$(gnu_tar)" --no-same-owner -xpf "$part" -C "$out"
   done

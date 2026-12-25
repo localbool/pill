@@ -218,10 +218,15 @@
 #                         (a publish always does; see step 4a below)
 #   --print-job           print the job_start calls that build this release on
 #                         cloud sandboxes (its Linux files; each guest image
-#                         the cache here lacks, a job of its own) and the
-#                         --dist run that ships what they bring back, and
-#                         stop: no key, secret or builder is asked for,
-#                         nothing is built
+#                         the cache here lacks, a job of its own), the one
+#                         that runs the Connect-Matrix gate on them when it
+#                         is due (step 5a) and the --dist run that ships what
+#                         they bring back, and stop: no key, secret or
+#                         builder is asked for, nothing is built
+#   --connect-gate <f>    with --dist: the gate.json of the Connect-Matrix
+#                         gate run on that folder's Linux x86_64 tarball
+#                         (step 5a). A publish that is due the gate is refused
+#                         without it; a --build runs the gate itself
 #   --skip-vm-image       ship no guest image: nodes keep the image they
 #                         have, and one with none finds none in this release.
 #                         Refused (but in a dry run) unless the live release
@@ -314,6 +319,17 @@
 #      pill-vm-net's licence and notice files (tarball_helpers), and a web
 #      app built as the version its hub says (app/pill-build.json's
 #      app_version)
+#   5a. (a publish alone; a dry run only with --connect-gate) the
+#      Connect-Matrix gate, when what changed since the live release touches
+#      the integrations (pill/scripts/release-connect-gate.sh scope): both
+#      tiers on the programs and web app of the Linux x86_64 tarball itself,
+#      none of them built again. A --build runs it on a builder VM of its
+#      own, once the build's files are here and its warm base is saved: it
+#      runs other people's programs. A --dist brings its gate.json
+#      (--connect-gate), asked for before anything else is done. Either way
+#      gate.json must be a pass on those very bytes, at the release's commit,
+#      with dist_verified true. A gate that does not pass keeps the build's
+#      files, in a folder it names
 #   6. pill-release sums --dist; sign v<v> --channel redpill --seq <n> --key
 #      <key> --whats-new <changelog> --no-attestation
 #      (--interrupts-threads|--no-interrupts-threads) [--node-version <v>]
@@ -327,7 +343,7 @@
 #      and the endpoint it copies to).
 #
 # Tests (offline): pill/scripts/tests/pill-redpill-release.sh (GH,
-# PILL_HOME_RUST, PILL_BUILD_RELEASE, CURL, SYSCTL and
+# PILL_HOME_RUST, PILL_BUILD_RELEASE, PILL_CONNECT_GATE, CURL, SYSCTL and
 # PILL_REDPILL_CARGO_TOML stand in for the tools, build-release.sh and
 # pill/Cargo.toml; PILL_VM_IMAGE_CACHE and PILL_VM_IMAGE_ARCHES for the
 # guest images' cache and arches). Sourced, this file
@@ -338,6 +354,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
 home_rust="${PILL_HOME_RUST:-$here/home-rust}"
 build_release="${PILL_BUILD_RELEASE:-$here/build-release.sh}"
+connect_tool="${PILL_CONNECT_GATE:-$here/release-connect-gate.sh}"
 cua_sync="${PILL_CUA_SYNC:-$here/sync-cua-driver.sh}"
 cua_pin="${PILL_CUA_MANIFEST:-$repo/pill/packaging/cua-driver.json}"
 curl_bin="${CURL:-curl}"
@@ -1162,6 +1179,19 @@ fi
 SCRIPT
 }
 
+# How to run the Connect-Matrix gate on a built tarball with job_start: on a
+# sandbox of its own, sent the commit's tree and the tarball, so the programs
+# it runs are never where the release's files are made.
+connect_gate_job() { # dist-folder folder-for-it commit
+  local tarball="pill-v$version-linux-x86_64.tar.gz"
+  cat <<GATE
+  pill/scripts/release-connect-gate.sh stage --tarball $1/$tarball --commit $3 --into $2/gate
+
+  job_start(command: "cd pill && bash scripts/boat-rust-tools.sh >&2 && . scripts/boat-rust-env.sh && bash scripts/release-connect-gate.sh run --tarball ../connect-gate/$tarball --commit $3 --scope $gate_scope --track $channel_name --out ../connect-gate/out",
+    sandbox: {folder: "$2/gate", size: "xlarge", timeout_s: 14400, pull: {paths: ["connect-gate/out/gate.json"], to: "$2"}})
+GATE
+}
+
 # The job_start calls that build the release on cloud sandboxes instead of
 # the Home Sandbox, from this checkout at the commit, and the run that ships
 # what they bring back: the Linux release (build_script all), and each guest
@@ -1179,7 +1209,7 @@ SCRIPT
 # when this run had none (a --dry-run --build here opts out on its own),
 # unless the operator passed PILL_ALLOW_MISSING_PROVIDER_SECRETS=1.
 job_recipe() {
-  local full="${commit:-<sha>}" vars job ship recipe_optout=0 a triple images=""
+  local full="${commit:-<sha>}" vars job ship recipe_optout=0 a triple images="" gate=""
   [ "${PILL_ALLOW_MISSING_PROVIDER_SECRETS:-0}" != 1 ] || recipe_optout=1
   vars="version=$version sha=$sha app_version=$app_version epoch=$epoch allow_missing=0 linux_mode=$linux_mode"
   # A job's command, from the values and the step it is given. A reproducible
@@ -1209,6 +1239,18 @@ brings back 384 MiB at most, less than the release and an image together), with 
     done
   fi
   ship="pill/scripts/pill-redpill-release --version $version --dist <dir>/.pill-redpill-out/ship/dist --commit $full"
+  case "${gate_scope:-skip}" in
+    skip) ;;
+    *)
+      ship="$ship --connect-gate <dir>/connect-gate/out/gate.json"
+      gate="The Connect-Matrix gate is due (the integrations changed since the live release). Once the first job is done, run it
+on the programs that job built, none of them built again, with no secret, on a sandbox of its own:
+
+$(connect_gate_job "<dir>/.pill-redpill-out/ship/dist" "<dir>" "$full")
+
+"
+      ;;
+  esac
   # A dirty tree (--allow-dirty) is sent as it is, so the build is not the
   # commit's: the ship run says it interrupts, as a dirty build does here.
   if [ -n "$(git -C "$repo" status --porcelain 2>/dev/null)" ]; then ship="$ship --interrupts-threads"; fi
@@ -1235,7 +1277,7 @@ and stops if it does not boot. It leaves no program out (allow_missing=0, --allo
 refuses a tarball without Cua Driver (cua/) or the Isolated VM's helpers.
 
 $images
-then, once every job is done, ship it from this machine (guest images in that folder are kept in this machine's cache for
+${gate}then, once every job is done, ship it from this machine (guest images in that folder are kept in this machine's cache for
 the next release; the rest come from the cache), plus this run's other flags (--changelog, --key or
 --keychain-key, --seq, --node-seq, --releases-base, ...):
 
@@ -1297,6 +1339,8 @@ skip_vm=0
 allow_stale_vm=0
 rebuild_vm=0
 smoke_check=0
+connect_receipt=""
+gate_scope=""
 interrupts_flag=""
 node_version=""
 
@@ -1337,6 +1381,7 @@ while [ $# -gt 0 ]; do
     --skip-vm-image) skip_vm=1; shift ;;
     --allow-stale-vm-image) allow_stale_vm=1; shift ;;
     --harness-smoke-check) smoke_check=1; shift ;;
+    --connect-gate) need_value "$1" $#; connect_receipt="$2"; shift 2 ;;
     --rebuild-vm-image) rebuild_vm=1; shift ;;
     --interrupts-threads) [ "$interrupts_flag" != off ] || die "--interrupts-threads or --no-interrupts-threads, not both"; interrupts_flag=on; shift ;;
     --no-interrupts-threads) [ "$interrupts_flag" != on ] || die "--interrupts-threads or --no-interrupts-threads, not both"; interrupts_flag=off; shift ;;
@@ -1371,6 +1416,8 @@ commit_given=0
 [ -n "$dist" ] || { [ "$dry" = 1 ] && [ "$print_job" = 0 ]; } || build=1
 [ -z "$dist" ] || [ "$build" = 0 ] || die "--dist or --build, not both"
 if [ -n "$dist" ]; then [ -d "$dist" ] || die "--dist $dist: no such folder"; dist="$(cd "$dist" && pwd)"; fi
+[ -z "$connect_receipt" ] || [ -n "$dist" ] || die "--connect-gate is about --dist's tarball: a --build runs the gate itself"
+[ -z "$connect_receipt" ] || [ -f "$connect_receipt" ] || die "--connect-gate $connect_receipt: no such file"
 [ -z "$macos_tarball" ] || [ -f "$macos_tarball" ] || die "--macos-tarball $macos_tarball: no such file"
 [ -z "$macos_tarball" ] || [ "$include_macos" = 0 ] || die "--include-macos or --macos-tarball, not both"
 [ "$all_arches" = 0 ] || [ "$include_macos" = 1 ] || die "--all-arches shapes the macOS build: give it with --include-macos"
@@ -1709,6 +1756,36 @@ if [ "$build" = 1 ] || [ "$include_macos" = 1 ]; then
   app_version="$version${sha:++$sha}"
   epoch="$(git -C "$repo" log -1 --pretty=%ct 2>/dev/null || date +%s)"
   echo "built as:  v$version, commit ${sha:-none}; hub and web app say $app_version"
+fi
+# What the Connect-Matrix gate must try of this release: `skip`, `all` or the
+# built-ins' ids. A dirty tree's changes are in no diff: all of them. A
+# --dist publish with no gate.json stops here, before anything is done.
+gate_sha=""
+# Whether a gate.json is about a tarball of this release's.
+gate_clears() { # gate.json tarball
+  bash "$connect_tool" check --receipt "$1" --tarball "$2" --commit "$gate_sha" --scope "$gate_scope" --track "$channel_name"
+}
+if [ "$dry" = 0 ] || [ "$build" = 1 ] || [ -n "$connect_receipt" ]; then
+  gate_sha="$(git -C "$smoke_git" rev-parse --verify --quiet "${commit:-none}^{commit}" 2>/dev/null || true)"
+  gate_from=""
+  if [ "$live_state" = found ] && { [ "$allow_dirty" != 1 ] || [ -z "$(git -C "$repo" status --porcelain 2>/dev/null)" ]; }; then
+    gate_from="$(jq -r '.commit // empty' "$work/live.json")"
+  fi
+  gate_scope="$(bash "$connect_tool" scope --from "$gate_from" --to "${gate_sha:-none}" --repo "$smoke_git")" && [ -n "$gate_scope" ] \
+    || fail "what the Connect-Matrix gate must try could not be worked out (pill/scripts/release-connect-gate.sh scope)"
+  if [ "$gate_scope" = skip ]; then echo "connect gate: not due: no integration change since the live release"
+  else echo "connect gate: due ($gate_scope)"; fi
+  if [ "$dry" = 0 ] && [ -n "$dist" ] && [ "$gate_scope" != skip ] && [ -z "$connect_receipt" ]; then
+    { echo "The Connect-Matrix gate on --dist's tarball (<dir>: a new folder of this thread's):"; echo; connect_gate_job "$dist" "<dir>" "${gate_sha:-<sha>}"; echo; } >&2
+    fail "connect gate: the integrations changed since the live release, and nothing says --dist's programs passed the Connect-Matrix gate: run it (above), then this again with --connect-gate <dir>/connect-gate/out/gate.json"
+  fi
+  # Both here already: read before a macOS build is spent on them, and again
+  # on the files signed.
+  if [ "$gate_scope" != skip ] && [ -n "$connect_receipt" ]; then
+    [ -n "$gate_sha" ] || fail "connect gate: no commit to check: give --commit <sha> with --dist"
+    gate_clears "$connect_receipt" "$dist/pill-v$version-linux-x86_64.tar.gz" \
+      || fail "connect gate: $connect_receipt does not say this release's programs passed (above); nothing was built or signed"
+  fi
 fi
 if [ "$print_job" = 1 ]; then
   echo
@@ -2066,6 +2143,47 @@ said="$(check_tarballs "$work/dist" "$version" "$app_version")" || exit 1
 if [ "$allow_missing" = 1 ]; then helpers_said="; Cua Driver and the VM's helpers not required (--allow-missing dry run)"
 else helpers_said=", Cua Driver (cua/) and the Isolated VM's helpers"; fi
 echo "checked:   every tarball has pill, pill-hub and pill-node (Linux: pill-shim, pill-zoho-cliq, pill-quickbooks; macOS: PillNode.app)$helpers_said, and a web app built as $said"
+
+# --- 5a. The Connect-Matrix gate, on the tarball's own programs. ---
+
+# The gate stopped: the build's files are kept (the run's folder goes when it
+# ends), and how to go on from them is said.
+gate_stopped() { # why
+  local kept
+  kept="$(mktemp -d "${TMPDIR:-/tmp}/pill-redpill-dist.XXXXXX")"
+  cp "$work/dist/"* "$kept/"
+  { echo "To run the gate again on what was built (<dir>: a new folder of this thread's):"; echo; connect_gate_job "$kept" "<dir>" "$gate_sha"; echo; } >&2
+  fail "connect gate: $1; nothing was signed. The release's files are kept in $kept: a breach is fixed and built again; a gate that could not run is run again (above), then ship with --dist $kept --commit $gate_sha --connect-gate <dir>/connect-gate/out/gate.json"
+}
+# On a builder VM of its own: the build's is gone, its warm base saved.
+run_connect_gate() {
+  local tarball="pill-v$version-linux-x86_64.tar.gz"
+  bash "$connect_tool" stage --tarball "$work/dist/$tarball" --commit "$gate_sha" --repo "$smoke_git" --into "$work/gate-tree" >/dev/null \
+    || gate_stopped "the folder to run it in could not be made"
+  say "running the Connect-Matrix gate ($gate_scope) on $tarball, on a VM of its own"
+  if ! id="$("$cli" new "$work/gate-tree" --name pill-redpill-gate --wait "$home_wait" | tail -n 1)" || [[ ! "$id" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]]; then
+    id=""
+    gate_stopped "the Home Sandbox would not make a VM for it"
+  fi
+  "$cli" run "$id" bash scripts/release-connect-gate.sh run --tarball "../connect-gate/$tarball" --commit "$gate_sha" --scope "$gate_scope" --track "$channel_name" --out "$box_out/connect-gate" >&2 \
+    || gate_stopped "it did not pass on $id"
+  "$cli" get "$id" "$box_out/connect-gate/gate.json" "$work/gate.json" >/dev/null || gate_stopped "its gate.json could not be fetched from $id"
+  if "$cli" delete "$id" >/dev/null 2>&1; then say "deleted sandbox $id"; id=""; fi
+  connect_receipt="$work/gate.json"
+}
+if [ "$gate_scope" != skip ] && { [ "$dry" = 0 ] || [ -n "$connect_receipt" ]; }; then
+  [ -n "$gate_sha" ] || fail "connect gate: no commit to check: give --commit <sha> with --dist"
+  gate_ran=0
+  [ -n "$connect_receipt" ] || { run_connect_gate; gate_ran=1; }
+  # Wherever it ran: about these bytes, or it says nothing of this release.
+  gate_clears "$connect_receipt" "$work/dist/pill-v$version-linux-x86_64.tar.gz" || {
+    # A build's files are here alone: kept, as for a gate that did not pass.
+    [ "$gate_ran" = 0 ] || gate_stopped "its gate.json does not say this release's programs passed (above)"
+    fail "connect gate: $connect_receipt does not say this release's programs passed (above); nothing was signed"
+  }
+elif [ "$dry" = 1 ]; then
+  echo "connect gate: run before a publish (a dry run checks one given with --connect-gate)"
+fi
 
 # --- 6. Sums, sign, verify. ---
 

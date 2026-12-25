@@ -13,14 +13,19 @@
 //
 //   node pill/e2e/lib/integration-matrix/gate-verdict.mjs --out DIR --decision '<json>' \
 //     [--seatbelt-smoke pass|fail] [--tier1 EXIT] [--tier2 EXIT] [--expect all|ID,ID] [--known-waivers FILE] \
-//     [--error 'why']
+//     [--track redpill|stable] [--error 'why']
 //   node pill/e2e/lib/integration-matrix/gate-verdict.mjs --check-waivers FILE
 //   node pill/e2e/lib/integration-matrix/gate-verdict.mjs --check-only ID,ID
 //   node pill/e2e/lib/integration-matrix/gate-verdict.mjs --ui-plan all|ID,ID
+//   node pill/e2e/lib/integration-matrix/gate-verdict.mjs --installers all|ID,ID
 //   node pill/e2e/lib/integration-matrix/gate-verdict.mjs --stage-bins DIR --into DIR --need NAME,NAME \
 //     [--bin-manifest FILE --expected-commit SHA]
 //   node pill/e2e/lib/integration-matrix/gate-verdict.mjs --check-dist DIR [--bin-manifest FILE --expected-commit SHA]
 //   node pill/e2e/lib/integration-matrix/gate-verdict.mjs --dist-digest DIR
+//   node pill/e2e/lib/integration-matrix/gate-verdict.mjs --write-manifest FILE --programs DIR --need NAME,NAME \
+//     [--beside NAME,NAME] --app DIR --expected-commit SHA
+//   node pill/e2e/lib/integration-matrix/gate-verdict.mjs --check-receipt GATE_JSON --programs DIR --need NAME,NAME \
+//     --app DIR --expected-commit SHA --expect all|ID,ID --track redpill|stable
 //
 // `--expect` names what the tiers were to try, worked out here from the manifests and never from a report: each
 // built-in exactly once in Tier 1, and exactly once in every cell and phase of Tier 2. One missing, there twice or not
@@ -42,13 +47,35 @@
 // `--check-dist` says which built app a run opens, as `{ verified, sha256, files }`: `verified` only when the manifest
 // lists its digest and it is that one; a manifest that lists none leaves it unverified, and one that lists another is
 // exit 1. `--dist-digest` prints that digest, for whoever writes the manifest (`distDigest`).
+//
+// The last two are a release's (scripts/release-connect-gate.sh), about the programs and the web app its tarball holds.
+// `--write-manifest` writes theirs (`--beside`: programs the gate needs that no release ships), once the web app says it
+// was built from the commit. `--check-receipt` answers whether a gate.json is a pass of both tiers on those very bytes,
+// at that commit and on that track, the web app checked, that tried all `--expect` names and waived nothing the
+// known-waivers.txt beside this file does not; exit 1 says why not. `all` is this checkout's built-ins.
 
 import { createHash } from "node:crypto";
-import { accessSync, chmodSync, closeSync, constants, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, closeSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CELLS, coverageOf, gateBlocking, manifests, uiPlan } from "../../integration-connect-ui-matrix.mjs";
+import { loadCatalog, runsOn } from "./catalog.mjs";
 import { visibleBuiltIns } from "./gate-paths.mjs";
+
+const PLUGINS = fileURLToPath(new URL("../../../plugins/integrations", import.meta.url));
+
+/** The package managers an install runs, which a machine may lack. Homebrew is no Linux machine's to have. */
+const INSTALLERS = ["cargo", "npm", "uv"];
+
+/** What the built-ins `ids` install with on Linux: Tier 1 calls one missing the machine's fault, and passes. */
+export function installersOf(ids, catalog = loadCatalog(PLUGINS)) {
+  const asked = new Set(ids);
+  const used = new Set(catalog.filter((m) => asked.has(m.id) && runsOn(m, "linux")).map((m) => m.strategy));
+  return INSTALLERS.filter((t) => used.has(t));
+}
+
+/** The breaches known before a release: the waivers this checkout tracks. */
+const KNOWN_WAIVERS = fileURLToPath(new URL("./known-waivers.txt", import.meta.url));
 
 const LINE = /^[A-Za-z0-9][A-Za-z0-9._-]*:[A-Za-z0-9_.-]+$/;
 
@@ -183,7 +210,7 @@ export function judgeTier(tier, code, report, waivers = new Set(), expected = nu
 }
 
 /** gate.json: the decision, the Seatbelt smoke's verdict where it ran, each tier's verdict, the waived and new breaches across tiers, and the result. */
-export function gateReport({ decision, out, seatbeltSmoke = null, tier1 = null, tier2 = null, reports = {}, waivers = new Set(), waiversFile = null, error = null, expected = null, bins = null, dist = null }) {
+export function gateReport({ decision, out, track = null, seatbeltSmoke = null, tier1 = null, tier2 = null, reports = {}, waivers = new Set(), waiversFile = null, error = null, expected = null, bins = null, dist = null }) {
   const tiers = {};
   if (tier1 != null) tiers.tier1 = judgeTier("tier1", tier1, reports.tier1, waivers, expected);
   if (tier2 != null) tiers.tier2 = judgeTier("tier2", tier2, reports.tier2, waivers, expected);
@@ -199,6 +226,7 @@ export function gateReport({ decision, out, seatbeltSmoke = null, tier1 = null, 
   const pass = !error && checked && (decision?.run === false || (ran.length > 0 && ran.every((v) => v.pass)));
   return {
     decision,
+    ...(track ? { track } : {}),
     ...(error ? { error } : {}),
     ...(expected ? { tried: expected.map((m) => m.id) } : {}),
     ...(bins ? { bins } : {}),
@@ -262,9 +290,10 @@ function sha256Of(file) {
  * The digest of a built app's folder, `{ sha256, files }`: the sha256 of `sha256sum`'s own lines ("<sha256>  <path>\n")
  * for each file under it, by path in byte order. The same as, in the folder:
  * `find . -type f -printf '%P\0' | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum`. Throws on an empty folder, and on
- * a link or a name with a line break or backslash, which those lines could not say plainly.
+ * a link (the folder itself one too) or a name with a line break or backslash, which those lines could not say plainly.
  */
 export function distDigest(dir) {
+  if (!lstatSync(dir).isDirectory()) throw new Error(`the built app ${dir} is not a folder of its own`);
   const files = [];
   const walk = (at) => {
     for (const e of readdirSync(join(dir, at), { withFileTypes: true })) {
@@ -289,6 +318,60 @@ export function checkDist({ dir, manifest = null, expectedCommit = null }) {
   const got = distDigest(dir);
   if (want && got.sha256 !== want) throw new Error(`the built app in ${dir} has digest ${got.sha256}, the manifest says ${want}`);
   return { verified: !!want, ...got };
+}
+
+/** Throws unless the built app in `dir` says it was built from `commit`: by its stamp's commit, its version's `+<sha12>`, or both. */
+export function appCommit(dir, commit) {
+  const stamp = readJson(join(dir, "pill-build.json"));
+  if (!stamp) throw new Error("the web app says nothing of its build (pill-build.json)");
+  const of = /\+([0-9a-f]{12})$/.exec(String(stamp.app_version ?? ""))?.[1];
+  const said = [stamp.commit, of].filter(Boolean).map(String);
+  if (!said.length) throw new Error("the web app names no commit it was built from (pill-build.json)");
+  const other = said.find((c) => c !== commit && c !== commit.slice(0, 12));
+  if (other) throw new Error(`the web app was built from ${other}, not ${commit}`);
+}
+
+/** The manifest of a release's programs in `dir` (`names`) and its web app in `app`, both of `commit`. */
+export function releaseManifest({ dir, names, app, commit }) {
+  if (!isCommit(commit)) throw new Error("a manifest names the full commit");
+  // Before anything in it is read: a link would be hashed as what it points to.
+  if (!lstatSync(app).isDirectory()) throw new Error(`the web app ${app} is not a folder of its own`);
+  for (const n of names) if (!lstatSync(join(dir, n)).isFile()) throw new Error(`${n} is not a file of its own`);
+  appCommit(app, commit);
+  return { commit, binaries: Object.fromEntries(names.map((n) => [n, { sha256: sha256Of(join(dir, n)) }])), dist: { sha256: distDigest(app).sha256 } };
+}
+
+/**
+ * Why a gate.json does not say that these programs (`names` in `dir`) and this web app, of `commit`, passed both tiers
+ * on `track` with every built-in in `ids` tried, nothing waived but `waivers`: `[why]`, empty when it does. Read as
+ * whatever it holds: a file that is no gate's is refused, never thrown on.
+ */
+export function receiptProblems(g, { dir, names, app, commit, ids, track, waivers = new Set() }) {
+  const want = releaseManifest({ dir, names, app, commit });
+  const why = [];
+  if (g?.pass !== true || g.exit !== 0 || g.error) why.push(`it is not a pass${g?.error ? `: ${g.error}` : ""}`);
+  if (g?.decision?.run !== true) why.push("it says no gate was run");
+  if (!track || g?.track !== track) why.push(`it is of the ${g?.track ?? "(no)"} track, not ${track}`);
+  for (const t of ["tier1", "tier2"]) {
+    const v = g?.tiers?.[t];
+    if (v?.pass !== true) why.push(`${t} did not run and pass`);
+    // Every verdict says it, one way or the other.
+    if (v?.crashed !== false) why.push(`${t} has a check that did not run`);
+  }
+  // In each list it keeps of them: the run's, and each tier's own.
+  const lists = [g?.waived, g?.tiers?.tier1?.waived, g?.tiers?.tier2?.waived];
+  if (!lists.every(Array.isArray)) why.push("it does not say what it waived");
+  const ad = [...new Set(lists.filter(Array.isArray).flat().map((w) => String(w?.key)))].filter((key) => !waivers.has(key));
+  if (ad.length) why.push(`it waived what this checkout's known-waivers.txt does not: ${ad.slice(0, 5).join(", ")}${ad.length > 5 ? ", …" : ""}`);
+  if (g?.bins?.verified !== true) why.push("its programs were not checked against a manifest");
+  if (g?.bins?.commit !== commit) why.push(`it is of commit ${g?.bins?.commit ?? "(none)"}, not ${commit}`);
+  for (const n of names) if (g?.bins?.binaries?.[n]?.sha256 !== want.binaries[n].sha256) why.push(`it ran another ${n}`);
+  if (g?.dist_verified !== true) why.push("dist_verified is not true");
+  if (g?.dist?.sha256 !== want.dist.sha256) why.push("it opened another web app");
+  const tried = new Set(Array.isArray(g?.tried) ? g.tried : []);
+  const left = ids.filter((id) => !tried.has(id));
+  if (left.length) why.push(`${left.length} built-in(s) to try were not: ${left.slice(0, 5).join(", ")}${left.length > 5 ? ", …" : ""} (read from this checkout: check out ${commit.slice(0, 12)}, the release's commit, if it is at another)`);
+  return why;
 }
 
 const realOr = (path) => {
@@ -358,7 +441,7 @@ export function stageBins({ dir, into, need, manifest = null, expectedCommit = n
 // ------------------------------------------------------------------ the command line
 
 function parseArgs(argv) {
-  const o = { out: null, decision: null, seatbeltSmoke: null, tier1: null, tier2: null, waivers: null, error: null, check: null, expect: null, checkOnly: null, uiPlan: null, stage: null, into: null, need: null, checkDist: null, distDigest: null, binManifest: null, expectedCommit: null };
+  const o = { out: null, decision: null, seatbeltSmoke: null, tier1: null, tier2: null, waivers: null, error: null, check: null, expect: null, checkOnly: null, uiPlan: null, stage: null, into: null, need: null, checkDist: null, distDigest: null, binManifest: null, expectedCommit: null, writeManifest: null, checkReceipt: null, programs: null, beside: [], app: null, track: null, installers: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const val = () => {
@@ -385,6 +468,7 @@ function parseArgs(argv) {
       case "--expect": o.expect = val(); break;
       case "--check-only": o.checkOnly = val(); break;
       case "--ui-plan": o.uiPlan = val(); break;
+      case "--installers": o.installers = val(); break;
       case "--stage-bins": o.stage = val(); break;
       case "--check-dist": o.checkDist = val(); break;
       case "--dist-digest": o.distDigest = val(); break;
@@ -392,6 +476,15 @@ function parseArgs(argv) {
       case "--need": o.need = val().split(",").filter(Boolean); break;
       case "--bin-manifest": o.binManifest = val(); break;
       case "--expected-commit": o.expectedCommit = val(); break;
+      case "--write-manifest": o.writeManifest = val(); break;
+      case "--check-receipt": o.checkReceipt = val(); break;
+      case "--programs": o.programs = val(); break;
+      case "--beside": o.beside = val().split(",").filter(Boolean); break;
+      case "--app": o.app = val(); break;
+      case "--track":
+        o.track = val();
+        if (!["redpill", "stable"].includes(o.track)) throw new Error(`${a} is redpill or stable, got ${JSON.stringify(o.track)}`);
+        break;
       default: throw new Error(`unknown flag ${a}`);
     }
   }
@@ -407,6 +500,10 @@ export function main(argv = process.argv.slice(2)) {
   }
   if (o.checkOnly != null) {
     console.log(expectedBuiltIns(o.checkOnly).join(","));
+    return 0;
+  }
+  if (o.installers != null) {
+    console.log(installersOf(expectedBuiltIns(o.installers)).join(" "));
     return 0;
   }
   if (o.uiPlan != null) {
@@ -437,6 +534,25 @@ export function main(argv = process.argv.slice(2)) {
       return 1;
     }
   }
+  if (o.checkReceipt != null && !o.track) throw new Error("--check-receipt needs --track");
+  if (o.writeManifest != null || o.checkReceipt != null) {
+    if (!o.programs || !o.need?.length || !o.app || !o.expectedCommit) throw new Error("--write-manifest and --check-receipt need --programs, --need, --app and --expected-commit");
+    const release = { dir: resolve(o.programs), app: resolve(o.app), commit: o.expectedCommit };
+    try {
+      if (o.writeManifest != null) {
+        writeFileSync(o.writeManifest, JSON.stringify(releaseManifest({ ...release, names: [...o.need, ...o.beside] }), null, 2) + "\n");
+        return 0;
+      }
+      const g = readJson(o.checkReceipt);
+      const why = receiptProblems(g, { ...release, names: o.need, ids: expectedBuiltIns(o.expect ?? "all"), track: o.track, waivers: readWaivers(KNOWN_WAIVERS) });
+      if (why.length) throw new Error(`${o.checkReceipt} does not clear this release: ${why.join("; ")}`);
+      console.log(`connect gate: passed on this release's own programs (commit ${g.bins.commit}, dist_verified ${g.dist_verified}, ${g.tried.length} built-in(s) tried)`);
+      return 0;
+    } catch (e) {
+      console.error(`[connect-gate] ${e.message}`);
+      return 1;
+    }
+  }
   if (!o.out) throw new Error("--out is required");
   const out = resolve(o.out);
   mkdirSync(out, { recursive: true });
@@ -447,7 +563,7 @@ export function main(argv = process.argv.slice(2)) {
     const ids = new Set(expectedBuiltIns(o.expect));
     expected = manifests().filter((m) => ids.has(m.id));
   }
-  const g = gateReport({ expected, bins: readJson(join(out, "bins.json")), dist: readJson(join(out, "dist.json")), decision: o.decision, out, seatbeltSmoke: o.seatbeltSmoke, tier1: o.tier1, tier2: o.tier2, reports, waivers, waiversFile: o.waivers ? resolve(o.waivers) : null, error: o.error });
+  const g = gateReport({ expected, bins: readJson(join(out, "bins.json")), dist: readJson(join(out, "dist.json")), decision: o.decision, out, track: o.track, seatbeltSmoke: o.seatbeltSmoke, tier1: o.tier1, tier2: o.tier2, reports, waivers, waiversFile: o.waivers ? resolve(o.waivers) : null, error: o.error });
   writeFileSync(join(out, "gate.json"), JSON.stringify(g, null, 2) + "\n");
   const t = Object.entries(g.tiers).map(([k, v]) => `${k} exit ${v.exit}${v.waived.length ? ` (${v.waived.length} waived)` : ""}${v.new_breaches.length ? ` ${v.new_breaches.length} new` : ""}${v.unwaivable.length ? ` ${v.unwaivable.length} unwaivable` : ""}${v.coverage ? ` (tried ${v.coverage.swept}/${v.coverage.expected})` : ""}`);
   if (g.checks.seatbelt_smoke) t.unshift(`seatbelt smoke ${g.checks.seatbelt_smoke.status}`);

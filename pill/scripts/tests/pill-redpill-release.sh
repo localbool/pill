@@ -46,7 +46,13 @@
 # else the cache's kernel and a new root, else both; each arch's newest two
 # kept); with a built pill-release (PILL_RELEASE_REAL),
 # a redpill manifest signed and verified for real with both vm-image and
-# vm-source in it. Runs under macOS's /bin/bash 3.2 too.
+# vm-source in it. And the Connect-Matrix gate (release-connect-gate.sh,
+# stood in for): not due, nothing changes; due, --print-job prints its job and
+# the ship run takes its gate.json, a --dist publish without one is refused
+# before anything is done, a --build publish runs it on a VM of its own once
+# the build's is saved and gone, and one that does not pass, or a gate.json of
+# other bytes, signs nothing and keeps the files. Runs under macOS's
+# /bin/bash 3.2 too.
 #
 #   bash pill/scripts/tests/pill-redpill-release.sh
 set -uo pipefail
@@ -114,6 +120,27 @@ exit 9
 STUB
 export PILL_CUA_SYNC="$bin/sync-cua-driver" PILL_CUA_MANIFEST="$tmp/cua-pin.json"
 printf '{"tag":"cua-driver-rs-v0.1.0"}\n' >"$PILL_CUA_MANIFEST"
+
+# release-connect-gate.sh: scope prints FAKE_GATE_SCOPE (skip, not due, unless
+# set) or fails with none (FAKE_GATE_SCOPE=broken); stage makes the folder with
+# the tarball in it; check passes a gate.json that holds `pass` and the
+# tarball's own cksum.
+cat >"$bin/connect-gate" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+echo "connect-gate $*" >>"$CALLS"
+cmd="$1"; shift
+opt() { local want="$1"; shift; while [ $# -gt 0 ]; do [ "$1" = "$want" ] && { echo "$2"; return; }; shift; done; }
+tarball="$(opt --tarball "$@")"
+case "$cmd" in
+  scope) [ "${FAKE_GATE_SCOPE:-skip}" != broken ] || exit 1; echo "${FAKE_GATE_SCOPE:-skip}" ;;
+  stage) into="$(opt --into "$@")"; mkdir -p "$into/connect-gate"; cp "$tarball" "$into/connect-gate/" ;;
+  check) [ "$(cat "$(opt --receipt "$@")")" = "pass $(cksum <"$tarball")" ] || { echo "does not clear this release" >&2; exit 1; } ;;
+  *) exit 9 ;;
+esac
+STUB
+export PILL_CONNECT_GATE="$bin/connect-gate"
+unset FAKE_GATE_SCOPE
 
 # The parts of a guest image as build.sh leaves them (tiny), each named by
 # its sum in the manifest: mkparts <dir> <arch> [tag].
@@ -229,8 +256,24 @@ case "$1" in
     rc="${FAKE_HOME_PROBE:-0}"; [ "$rc" = 0 ] || echo "$me: no home host is configured" >&2; exit "$rc" ;;
   new)
     [ "${FAKE_HOME_NEW_RC:-0}" = 0 ] || { echo "$me: would not make a VM" >&2; exit "$FAKE_HOME_NEW_RC"; }
-    echo hsb-test1 ;;
+    case "$*" in
+      *" --name pill-redpill-gate "*)
+        [ "${FAKE_GATE_NEW_RC:-0}" = 0 ] || { echo "$me: would not make a VM" >&2; exit "$FAKE_GATE_NEW_RC"; }
+        # What it was sent, for its run.
+        rm -rf "$FAKE_BOX/gate-tree"; cp -R "$2" "$FAKE_BOX/gate-tree"; echo hsb-gate ;;
+      *) echo hsb-test1 ;;
+    esac ;;
   run)
+    if [ "$2" = hsb-gate ]; then
+      shift 5 # run hsb-gate bash scripts/release-connect-gate.sh run
+      while [ $# -gt 0 ]; do case "$1" in --tarball) t="$2" ;; --out) o="$2" ;; esac; shift 2; done
+      [ "${FAKE_GATE_RC:-0}" = 0 ] || { echo "new: tier2 exa:stuck-disabled" >&2; exit "$FAKE_GATE_RC"; }
+      mkdir -p "$FAKE_BOX$o"
+      # A gate that passed on other bytes than the release's.
+      [ "${FAKE_GATE_OTHER:-0}" = 0 ] || { echo "pass 1 2" >"$FAKE_BOX$o/gate.json"; exit 0; }
+      printf 'pass %s\n' "$(cksum <"$FAKE_BOX/gate-tree/pill/$t" 2>/dev/null || cksum <"$FAKE_BOX/gate-tree/${t#../}")" >"$FAKE_BOX$o/gate.json"
+      exit 0
+    fi
     script="$5"
     eval "$(head -n 1 <<<"$script")"
     # What the builder was handed of Antigravity's client secret.
@@ -3016,6 +3059,127 @@ for given in "TELEGRAM_APP_CREDS_IN=$TG_JSON" "TG_API_ID_IN=$TG_ID TG_API_HASH_I
   says_not "  ... never seen by any" "$tmp/gate-calls" "$TG_HASH"
   holds "  ... packed" test -s "$gw/out/app-dist.tar.gz"
 done
+
+# ------------------------------------------ the Connect-Matrix gate (5a)
+# What the gate's own tool answers is stood in for here (it is tested in
+# pill/e2e/test/release-connect-matrix-gate.test.mjs).
+PILL_VM_IMAGE_CACHE="$tmp/vm-cache-gate"
+mkdir -p "$PILL_VM_IMAGE_CACHE"
+"$bin/mkparts" "$PILL_VM_IMAGE_CACHE/x86_64-$(bash "$vm_tool" key "$here/../.." x86_64)" x86_64
+"$bin/mkparts" "$PILL_VM_IMAGE_CACHE/aarch64-$(bash "$vm_tool" key "$here/../.." aarch64)" aarch64
+cg_env=(env R2_ACCESS_KEY_ID=AKIDTEST R2_SECRET_ACCESS_KEY=SECRETR2VALUE R2_ENDPOINT=https://r2.test
+  HOME="$tmp/home" PATH="$bin:$PATH" CALLS="$log" PILL_HOME_RUST="$bin/home-rust" FAKE_BOX="$tmp/box"
+  PILL_TELEGRAM_API_ID="$TG_ID" PILL_TELEGRAM_API_HASH="$TG_HASH")
+cg() { # [VAR=value...] -- args: a run that may publish
+  local -a vars
+  vars=()
+  while [ "$1" != -- ]; do vars+=("$1"); shift; done
+  shift
+  "${cg_env[@]}" ${vars[@]+"${vars[@]}"} bash "$script" --pill-release "$bin/pill-release" --version 0.1.1-redpill.2 --changelog "$feed" --key "$key" "$@"
+}
+cg_dist=(--dist "$pubdist" --commit "$smoke_sha")
+cg_tar="$pubdist/pill-v0.1.1-redpill.2-linux-x86_64.tar.gz"
+printf 'pass %s\n' "$(cksum <"$cg_tar")" >"$tmp/gate.json"
+printf 'pass 1 2\n' >"$tmp/gate-other.json"
+: >"$log"
+exits "connect gate, not due: --dist publishes as ever" 0 cg PILL_HARNESS_SMOKE_GIT="$smokegit" -- "${cg_dist[@]}"
+says "  ... said" "$tmp/out" "connect gate: not due"
+says "  ... asked of this release's commit" "$log" " --to $smoke_sha "
+says_not "  ... no gate.json looked for" "$log" "connect-gate check"
+: >"$log"
+exits "connect gate, due: a --dist publish with no gate.json is refused" 1 cg PILL_HARNESS_SMOKE_GIT="$smokegit" FAKE_GATE_SCOPE=exa,github -- "${cg_dist[@]}"
+says "  ... said" "$tmp/err" "nothing says --dist's programs passed the Connect-Matrix gate"
+says "  ... how to stage it" "$tmp/err" "pill/scripts/release-connect-gate.sh stage --tarball $cg_tar --commit $smoke_sha --into <dir>/gate"
+says "  ... and the job that runs it" "$tmp/err" "bash scripts/release-connect-gate.sh run --tarball ../connect-gate/pill-v0.1.1-redpill.2-linux-x86_64.tar.gz --commit $smoke_sha --scope exa,github --track redpill --out ../connect-gate/out\","
+says_not "  ... nothing signed" "$log" "pill-release sign"
+says_not "  ... nor any smoke run asked for" "$log" "gh run"
+: >"$log"
+exits "  ... with a gate.json of other bytes: refused" 1 cg PILL_HARNESS_SMOKE_GIT="$smokegit" FAKE_GATE_SCOPE=all -- "${cg_dist[@]}" --connect-gate "$tmp/gate-other.json"
+says "  ... said" "$tmp/err" "does not say this release's programs passed"
+says_not "  ... nothing signed" "$log" "pill-release sign"
+: >"$log"
+exits "  ... with its own: published" 0 cg PILL_HARNESS_SMOKE_GIT="$smokegit" FAKE_GATE_SCOPE=all -- "${cg_dist[@]}" --connect-gate "$tmp/gate.json"
+says "  ... held to the commit, all that is due and this track" "$log" "--commit $smoke_sha --scope all --track redpill"
+says "  ... published" "$log" "PUBLISHED publish v0.1.1-redpill.2 --dist"
+nth() { grep -nF -- "$1" "$log" | head -n 1 | cut -d: -f1; }
+before_in_log() { [ -n "$(nth "$1")" ] && [ -n "$(nth "$2")" ] && [ "$(nth "$1")" -lt "$(nth "$2")" ]; }
+holds "  ... checked before it is signed" before_in_log "connect-gate check" "pill-release sign"
+says_not "  ... no builder" "$log" "home-rust"
+: >"$log"
+exits "connect gate: a scope that cannot be worked out stops the run" 1 cg PILL_HARNESS_SMOKE_GIT="$smokegit" FAKE_GATE_SCOPE=broken -- "${cg_dist[@]}"
+says_not "  ... nothing signed" "$log" "pill-release sign"
+exits "--connect-gate with --build" 2 cg -- --build --connect-gate "$tmp/gate.json"
+exits "--connect-gate that is not there" 2 cg -- "${cg_dist[@]}" --connect-gate "$tmp/no-such-gate.json"
+# Refused before a macOS build is spent on it, and taken with one.
+cg_mac() { cg PATH="$macbin:$bin:$PATH" PILL_BUILD_RELEASE="$bin/build-release" SYSCTL="$fake_sysctl" FAKE_UNAME_M=arm64 FAKE_ARM64=1 FAKE_GATE_SCOPE=all -- --dist "$dist" --dry-run --allow-dirty --include-macos --app-dist "$cg_app" --connect-gate "$1"; }
+cg_app="$tmp/cg-app"
+mkdir -p "$cg_app"; printf '<!doctype html>' >"$cg_app/index.html"
+printf '{"app_version":"0.1.1-redpill.2+%s"}\n' "$(git -C "$here/../.." rev-parse --short=12 HEAD)" >"$cg_app/pill-build.json"
+: >"$log"
+exits "--dist --include-macos with a gate.json of other bytes" 1 cg_mac "$tmp/gate-other.json"
+says "  ... said" "$tmp/err" "nothing was built or signed"
+says_not "  ... no macOS build" "$log" "leg-start macos"
+: >"$log"
+printf 'pass %s\n' "$(cksum <"$dist/pill-v0.1.1-redpill.2-linux-x86_64.tar.gz")" >"$tmp/gate-dist.json"
+cg_mac "$tmp/gate-dist.json" >"$tmp/out" 2>"$tmp/err" || true
+says "  ... with its own: on to the macOS build" "$log" "leg-start macos"
+exits "a dry run of --dist needs none" 0 cg FAKE_GATE_SCOPE=all -- --dist "$dist" --dry-run
+says "  ... said" "$tmp/out" "connect gate: run before a publish"
+exits "  ... and checks one it is given" 1 cg PILL_HARNESS_SMOKE_GIT="$smokegit" FAKE_GATE_SCOPE=all -- "${cg_dist[@]}" --dry-run --connect-gate "$tmp/gate-other.json"
+
+# --print-job: the gate's job after the release's, its gate.json in the ship run.
+cg_pj=(--allow-dirty --print-job)
+exits "--print-job, the gate not due" 0 cg -- "${cg_pj[@]}"
+says_not "  ... no word of it in the jobs" "$tmp/out" "release-connect-gate.sh"
+says_not "  ... nor in the ship run" "$tmp/out" "--connect-gate"
+exits "--print-job, the gate due" 0 cg FAKE_GATE_SCOPE=exa -- "${cg_pj[@]}"
+cg_job="$(sed -n 's/^  job_start(command: "\(.*\)",$/\1/p' "$tmp/out" | grep -F release-connect-gate.sh)"
+holds "  ... one job for it" test "$(grep -c . <<<"$cg_job")" = 1
+says "  ... sent the staged folder, its gate.json brought back" "$tmp/out" 'sandbox: {folder: "<dir>/gate", size: "xlarge", timeout_s: 14400, pull: {paths: ["connect-gate/out/gate.json"], to: "<dir>"}})'
+holds "  ... given no secret" sh -c "! grep -F 'release-connect-gate.sh run' -A 2 '$tmp/out' | grep -q secrets"
+says "  ... staged from what the first job built" "$tmp/out" "stage --tarball <dir>/.pill-redpill-out/ship/dist/pill-v0.1.1-redpill.2-linux-x86_64.tar.gz"
+holds "  ... the ship run takes it" sh -c "grep -F -- 'pill-redpill-release --version' '$tmp/out' | grep -qF -- '--connect-gate <dir>/connect-gate/out/gate.json'"
+holds "  ... the release's own build knows nothing of it" sh -c "! grep -F 'build_script all' '$tmp/out' | grep -q connect"
+
+# A --build publish: a clean checkout of its own, so the commit is what is built.
+cg_repo="$tmp/cg-repo"
+mkdir -p "$cg_repo/pill/scripts" "$cg_repo/pill/packaging" "$cg_repo/pill/changelog"
+# shellcheck disable=SC2046 # one path a word
+(cd "$here/../.." && tar --exclude=target --exclude='vm/image/out' -cf - $(bash "$vm_tool" key-paths)) | tar -xf - -C "$cg_repo"
+cp "$script" "$vm_tool" "$cg_repo/pill/scripts/"
+cp "$here/../packaging/harness-pins.json" "$cg_repo/pill/packaging/"
+cp "$feed" "$cg_repo/pill/changelog/redpill.json"
+git init -q "$cg_repo"
+git -C "$cg_repo" add -A
+git -C "$cg_repo" -c user.email=t@example.com -c user.name=t -c commit.gpgsign=false commit -q -m built
+cg_sha="$(git -C "$cg_repo" rev-parse HEAD)"
+cg_build() { # [VAR=value...]: a publish that builds
+  "${cg_env[@]}" PILL_HARNESS_SMOKE_GIT="$cg_repo" "$@" bash "$cg_repo/pill/scripts/pill-redpill-release" --pill-release "$bin/pill-release" --version 0.1.1-redpill.2 --changelog "$feed" --key "$key" --build
+}
+: >"$log"
+exits "connect gate, due: a --build publish runs it" 0 cg_build FAKE_GATE_SCOPE=all
+says "  ... on a VM of its own" "$log" "--name pill-redpill-gate --wait 600"
+says "  ... at the commit built" "$log" "home-rust run hsb-gate bash scripts/release-connect-gate.sh run --tarball ../connect-gate/pill-v0.1.1-redpill.2-linux-x86_64.tar.gz --commit $cg_sha --scope all --track redpill"
+holds "  ... once the build is saved warm" before_in_log save-end "home-rust run hsb-gate"
+holds "  ... and its VM gone" before_in_log "home-rust delete hsb-test1" "home-rust run hsb-gate"
+says_not "  ... its own VM never saved" "$log" "home-rust save hsb-gate"
+says "  ... but deleted" "$log" "home-rust delete hsb-gate"
+holds "  ... its gate.json checked, then signed" before_in_log "connect-gate check" "pill-release sign"
+says "  ... published" "$log" "PUBLISHED publish v0.1.1-redpill.2 --dist"
+for how in FAKE_GATE_RC=1 FAKE_GATE_RC=3 FAKE_GATE_NEW_RC=1 FAKE_GATE_OTHER=1; do
+  : >"$log"
+  exits "connect gate, $how: nothing ships" 1 cg_build FAKE_GATE_SCOPE=all "$how" TMPDIR="$tmp"
+  says_not "  ... nothing signed" "$log" "pill-release sign"
+  kept="$(sed -n "s/.*The release's files are kept in \([^:]*\): .*/\1/p" "$tmp/err")"
+  holds "  ... the release's files kept" test -f "$kept/pill-v0.1.1-redpill.2-linux-x86_64.tar.gz"
+  says "  ... and how to go on from them" "$tmp/err" "ship with --dist $kept --commit $cg_sha --connect-gate <dir>/connect-gate/out/gate.json"
+  [ "$how" = FAKE_GATE_NEW_RC=1 ] || says "  ... its VM deleted" "$log" "home-rust delete hsb-gate"
+done
+says "  ... a gate.json refused by check, said" "$tmp/err" "its gate.json does not say this release's programs passed"
+says "  ... after check read it" "$log" "connect-gate check"
+: >"$log"
+exits "connect gate, not due: a --build publish makes no VM for it" 0 cg_build
+says_not "  ... none" "$log" "pill-redpill-gate"
 
 echo "$passed passed, $failed failed"
 [ "$failed" = 0 ]

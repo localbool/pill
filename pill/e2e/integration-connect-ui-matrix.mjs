@@ -740,6 +740,25 @@ export async function optionsWait(app, most = OPTIONS_MS) {
 }
 
 /**
+ * The longest the page may take to draw what it owes at once (the sheet a press opens, the end of a refused call's
+ * spinner): a crowded machine draws it late, and one never drawn is a P1. A page on time is never waited on.
+ */
+export const DRAWN_MS = 20_000;
+
+const inTime = (app, expression, ms) =>
+  app.until(expression, ms).then(
+    () => true,
+    () => false,
+  );
+
+/** Whether the sheet a press opens is drawn. */
+export const sheetOpened = (app, ms = DRAWN_MS) => inTime(app, SHEET, ms);
+
+/** Whether a refused call is said as a fault, or at least nothing spins any more (the sheet back, or gone). */
+export const refusalSettled = (app, ms = DRAWN_MS) =>
+  inTime(app, `!!document.querySelector('.u-sheet .u-note.fault') || ![...document.querySelectorAll('.u-sheet .um-int-wait, .u-sheet .u-spin')].some((e) => e.getClientRects().length)`, ms);
+
+/**
  * Opens its sheet from the page's own Connect, picks the first way where there are several, fills what it asks with
  * made-up values, and presses the primary: the state then, or null where it could not go on.
  */
@@ -747,14 +766,13 @@ async function pressThrough(ctx, rec, m, { snapIdle, snapChallenge, fail = false
   const { app } = ctx;
   const find = (sev, code, what, state = "", more = {}) => rec.findings.push({ sev, code, what, ...(state ? { state } : {}), ...more });
   if (!already) await markSent(app, rec);
-  if (!already) await app.until(`!!document.querySelector('.us-page .um-int-connect')`, 8000).catch(() => {});
+  if (!already) await app.until(`!!document.querySelector('.us-page .um-int-connect')`, DRAWN_MS).catch(() => {});
   if (!already) await app.run(`(() => { const b = document.querySelector('.us-page .um-int-connect'); if (!b) return false; b.scrollIntoView({ block: 'center' }); b.click(); return true; })()`);
-  const opened = await app.until(SHEET, 8000).then(
-    () => true,
-    () => false,
-  );
+  const pressed = Date.now();
+  const opened = await sheetOpened(app);
+  rec.checks.sheetMs = Math.max(rec.checks.sheetMs ?? 0, Date.now() - pressed);
   if (!opened) {
-    find("P1", "sheet-not-open", "pressing Connect opened no sheet");
+    find("P1", "sheet-not-open", `pressing Connect opened no sheet in ${DRAWN_MS / 1000}s`);
     await snap(ctx, rec, "sheet-not-open", true);
     return null;
   }
@@ -1032,7 +1050,7 @@ async function closeAndCheck(ctx, rec, m, method) {
     for (const c of conns) execHub(ctx, "integration.disconnect", { connection: c.id });
   }
   // The page offers Connect again, and says nothing is connected (it redraws a moment after the rows go).
-  await app.until(`!!document.querySelector('.us-page .um-int-connect') || !!document.querySelector('.us-page .um-int-stuck')`, 8000).catch(() => {});
+  await app.until(`!!document.querySelector('.us-page .um-int-connect') || !!document.querySelector('.us-page .um-int-stuck')`, DRAWN_MS).catch(() => {});
   await sleep(200);
   const after = await app.run(INSPECT);
   if (!after.connectBtn && !after.stuck) find("P2", "page-after-close", "after the close its page offers no Connect");
@@ -1063,8 +1081,8 @@ async function errorPass(ctx, rec, m, raw) {
   const ready = await pressThrough(ctx, rec, m, { snapIdle: false, snapChallenge: false, fail: true, opened: real });
   if (!ready) return;
   // The refusal: said as a fault, or the stage back with its words. Never a spinner without end.
-  const ms = real ? 120_000 : 8000;
-  await app.until(`!!document.querySelector('.u-sheet .u-note.fault') || ![...document.querySelectorAll('.u-sheet .um-int-wait, .u-sheet .u-spin')].some((e) => e.getClientRects().length)`, ms).catch(() => {});
+  const ms = real ? 120_000 : DRAWN_MS;
+  await refusalSettled(app, ms);
   await sleep(500);
   await atRest(app);
   const f = await app.run(INSPECT);

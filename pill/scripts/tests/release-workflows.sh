@@ -10,6 +10,10 @@
 #   - the build and the rebuild are apart: neither side needs a job of the
 #     other's nor can take an artifact of the other's, and each is a clean,
 #     reproducible build (no cache, no fast mode);
+#   - connect-matrix: the Connect-Matrix gate runs the build's own tarball once
+#     reproduce matched it, is given no secret, hands on no artifact, is never
+#     skipped by a condition, and nothing is released unless it passes; its
+#     scope step fails safe (every built-in) with no live release to read;
 #   - the compare steps themselves, run as the workflows do: the same bytes
 #     pass, and a byte, a file or a side that is missing or differs does not.
 # Read without a YAML parser (the workflows' own two-space layout, checked as
@@ -146,7 +150,7 @@ for name in built | rebuilt | {"prepare", "app"}:
     assert jobs[name].cond is None, name
 
 # Every job after it is known, and every one that could release anything is.
-assert after == {"sign-macos-tarballs", "desktop", "sums", "attest", "draft-release"}, after
+assert after == {"sign-macos-tarballs", "desktop", "connect-matrix", "sums", "attest", "draft-release"}, after
 for name in after:
     assert gate in before(jobs, name), f"{name} does not wait for {gate}"
     # One that runs whatever failed before it asks for the gate itself.
@@ -274,6 +278,43 @@ for name, j in jobs.items():
 assert jobs["image"].up == {"vmimage-x86_64", "vmimage-aarch64"}
 PY
 
+exits "release.yml: the Connect-Matrix gate is on the release's own programs, and nothing is released without it" 0 env PYTHONPATH="$tmp" PYTHONDONTWRITEBYTECODE=1 python3 - "$workflow" <<'PY'
+import re, sys
+from graph import before, read, run
+jobs, text = read(sys.argv[1])
+gate = jobs["connect-matrix"]
+assert gate.cond is None and "reproduce" in gate.needs
+# The Linux x86_64 tarball reproduce compared, whole, and nothing else.
+due = "steps.scope.outputs.scope != 'skip'"
+assert gate.down == [("dist-linux-x86_64", due)], gate.down
+# It runs other people's programs: no secret, no permission, no environment,
+# nothing handed to a job after it, no cache.
+assert not gate.up
+for word in ("secrets.", "permissions:", "environment:", "actions/cache", "GITHUB_TOKEN", "github.token", "build-release.sh", "--build"):
+    assert word not in gate.text, word
+assert gate.text.count("persist-credentials: false") == gate.text.count("actions/checkout@") == 1
+call = " ".join(re.search(r"release-connect-gate\.sh run-apart (.*?)\n          node ", gate.text, re.S).group(1).replace("\\\n", " ").split())
+# As a user of its own, never the runner's: that one has sudo, and the tokens
+# of the run in its environment, which could replace what sums takes.
+assert "release-connect-gate.sh run " not in gate.text
+assert call == '--user connect-gate --tarball "$RUNNER_TEMP/dist/pill-v$VERSION-linux-x86_64.tar.gz" --commit "$COMMIT" --scope "$SCOPE" --track stable --out "$RUNNER_TEMP/connect-gate"', call
+# Only its own steps are skipped, and only when it is not due.
+assert re.findall(r"^        if: (.*)$", gate.text, re.M) == [due] * 3
+# What built-ins install with, and the runner's tools closed to the gate's
+# user, before it runs: without uv the matrix passes them untried.
+tools = gate.text.index("bash pill/scripts/ci/setup-uv.sh\n"), gate.text.index('sudo -n chmod -R go-w "$RUNNER_TOOL_CACHE"\n')
+assert tools[0] < tools[1] < gate.text.index("release-connect-gate.sh run-apart ")
+# A channel that hangs is one that does not answer.
+assert "--max-time 30 " in gate.text
+# The builds neither know of it nor wait for it.
+for name in ("build", "build-macos", "package-macos-universal", "rebuild", "rebuild-macos", "repackage-macos-universal", "reproduce"):
+    assert "connect" not in jobs[name].text and "connect-matrix" not in before(jobs, name), name
+for dry in ("true", "false"):
+    for how in ("failure", "cancelled", "skipped"):
+        got = run(jobs, {"connect-matrix": how}, dry)
+        assert {got[n] for n in ("sums", "attest", "draft-release")} == {"skipped"}, (how, dry, got)
+PY
+
 # ------------------------------------------------ the compare steps, run
 step() { # <workflow> <job> <step>: its run block
   awk -v j="  $2:" -v s="      - name: $3" '
@@ -317,6 +358,38 @@ sides; rm -rf "$rt/second"
 exits "reproduce: no second side" 1 compare
 sides; for s in first second; do mv "$rt/$s/pill-v1.2.3-macos-universal.tar.gz" "$rt/$s/pill-v1.2.2-macos-universal.tar.gz"; done
 exits "reproduce: another version's on both sides" 1 compare
+
+# The gate's scope step, run on a stand-in checkout: what the live channel says is
+# compared with the commit; a channel that does not answer, or says nothing a
+# commit can be read from, tries every built-in.
+step "$workflow" connect-matrix "What changed since the live release" >"$tmp/scope.sh"
+mkdir -p "$tmp/scope-bin"
+cat >"$tmp/scope-bin/curl" <<'FAKE'
+#!/bin/sh
+case "$*" in *" https://releases.pill.dev/channels/stable.json") ;; *) echo "unexpected: $*" >&2; exit 99 ;; esac
+[ "$LIVE" != down ] || exit 22
+printf '%s' "$LIVE"
+FAKE
+chmod +x "$tmp/scope-bin/curl"
+sg="$tmp/scope-repo"
+mkdir -p "$sg/pill/plugins/integrations/exa"
+sgit() { git -C "$sg" -c user.email=t@example.com -c user.name=t -c commit.gpgsign=false "$@"; }
+git init -q "$sg"
+echo 1 >"$sg/README.md"; sgit add README.md; sgit commit -q -m 1; sg_base="$(sgit rev-parse HEAD)"
+echo 2 >"$sg/README.md"; sgit add README.md; sgit commit -q -m 2; sg_docs="$(sgit rev-parse HEAD)"
+echo '{}' >"$sg/pill/plugins/integrations/exa/pill-plugin.json"; sgit add pill/plugins; sgit commit -q -m 3; sg_one="$(sgit rev-parse HEAD)"
+scope_step() { # <live> <commit>
+  : >"$tmp/gh-out"
+  # This checkout's script, reading the stand-in's history.
+  sed "s#bash pill/scripts/release-connect-gate.sh scope#bash $repo/pill/scripts/release-connect-gate.sh scope --repo $sg#" "$tmp/scope.sh" >"$tmp/scope-run.sh"
+  (cd "$sg" && env PATH="$tmp/scope-bin:$PATH" LIVE="$1" COMMIT="$2" GITHUB_OUTPUT="$tmp/gh-out" GITHUB_STEP_SUMMARY="$tmp/summary" bash -e "$tmp/scope-run.sh")
+}
+scoped() { if [ "$(cat "$tmp/gh-out")" = "scope=$2" ]; then ok "  ... $1"; else bad "  ... $1: $(cat "$tmp/gh-out")"; fi; }
+exits "connect-matrix: only documents changed" 0 scope_step "{\"commit\":\"$sg_base\"}" "$sg_docs"; scoped "not due" skip
+exits "connect-matrix: a built-in changed" 0 scope_step "{\"commit\":\"$sg_base\"}" "$sg_one"; scoped "that one" exa
+for live in down '' '{}' 'not json' '{"commit":null}' '{"commit":"ffffffffffffffffffffffffffffffffffffffff"}'; do
+  exits "connect-matrix: the live channel says '$live'" 0 scope_step "$live" "$sg_docs"; scoped "every built-in" all
+done
 
 step "$vm_workflow" version Version >"$tmp/vm-version.sh"
 vm_version() { # <version> <epoch>

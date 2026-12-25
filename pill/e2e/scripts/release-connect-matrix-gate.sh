@@ -68,8 +68,11 @@
 # How:            both tiers at once, each with a HOME of its own. Tier 2 runs
 #                 --ui-workers N browsers at a time over --ui-shards M parts of
 #                 each cell; by default what the machine's CPUs and memory
-#                 hold beside Tier 1 (6 on 16 CPUs). Every built-in must be in the reports exactly once a
-#                 cell: a gap is a crash, never waived.
+#                 hold beside Tier 1 (6 on 16 CPUs). Every built-in must be in
+#                 the reports exactly once in Tier 1, and once in each cell and
+#                 phase of Tier 2 (the macOS phase, with a stand-in Mac paired,
+#                 is the macOS-only ones' alone): a gap is a crash, never
+#                 waived.
 # Where:          --out DIR (reports + gate.json; default a temp folder)
 # Programs:       --bin-dir DIR: pill-hub, pill-node and, beside it, Pill's own
 #                 helpers and (Tier 2) stand_in_node or examples/stand_in_node,
@@ -85,7 +88,8 @@
 #                 --require-bin-dir: never that build; exit 3 instead.
 #                 "dist" is the digest of client/app/dist (gate-verdict.mjs
 #                 --dist-digest DIR prints it): another one there is exit 3.
-#                 gate.json's dist_verified is true only when it was checked
+#                 gate.json's dist_verified is true only when it was checked.
+#                 A release's own: pill/scripts/release-connect-gate.sh
 # Build:          --build compiles pill-hub, pill-node, Pill's own helpers
 #                 the node runs from beside it (pill-quickbooks,
 #                 pill-zoho-cliq) and stand_in_node (release, into
@@ -194,7 +198,7 @@ if [ "$run" = true ] && [ -z "$only" ]; then
 fi
 
 # gate.json, always through gate-verdict.mjs (JSON escaping, waivers): verdict [--tier1 N] [--tier2 N] [--expect all|ids] [--error why]
-verdict() { node "$verdict_js" --out "$out" --decision "$decision" ${waivers:+--known-waivers "$waivers"} "$@"; }
+verdict() { node "$verdict_js" --out "$out" --decision "$decision" --track "${track:-redpill}" ${waivers:+--known-waivers "$waivers"} "$@"; }
 
 if [ "$run" != true ]; then
   echo "skip: no integration/auth/setup-sheet/node-runner changes"

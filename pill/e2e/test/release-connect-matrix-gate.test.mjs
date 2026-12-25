@@ -11,8 +11,8 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SKIP_MESSAGE, TRIGGER_PATHS, changedPaths, decide, main, matchTrigger, normalizePath, INERT, builtInCatalog, parseArgs, parseFileList, visibleBuiltIns } from "../lib/integration-matrix/gate-paths.mjs";
 import { builtInHelpers } from "../lib/integration-matrix/probes.mjs";
-import { UNWAIVABLE, checkDist, distDigest, expectedBuiltIns, gateReport, isUnwaivable, judgeTier, parseWaivers, readBinManifest, stageBins, tier1Coverage, tierBreaches } from "../lib/integration-matrix/gate-verdict.mjs";
-import { AT_REST, CELLS, CHALLENGE_MS, OPTIONS_MS, REST_FRAMES, STUB, UNANSWERED, blockedSince, challengeShown, challengeTimes, coverageOf, gateBlocking, jobsOf, leftoverRecords, machineBlocked, manifests, markSent, markdown, mergeParts, optionsWait, secretEcho, secretsTyped, shardOf, syntheticSecret, uiPlan } from "../integration-connect-ui-matrix.mjs";
+import { UNWAIVABLE, checkDist, distDigest, expectedBuiltIns, gateReport, installersOf, isUnwaivable, judgeTier, parseWaivers, readBinManifest, receiptProblems, releaseManifest, stageBins, tier1Coverage, tierBreaches } from "../lib/integration-matrix/gate-verdict.mjs";
+import { AT_REST, CELLS, CHALLENGE_MS, DRAWN_MS, OPTIONS_MS, REST_FRAMES, STUB, UNANSWERED, blockedSince, challengeShown, challengeTimes, coverageOf, gateBlocking, jobsOf, leftoverRecords, machineBlocked, manifests, markSent, markdown, mergeParts, optionsWait, refusalSettled, secretEcho, secretsTyped, shardOf, sheetOpened, syntheticSecret, uiPlan } from "../integration-connect-ui-matrix.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const GATE = resolve(here, "../scripts/release-connect-matrix-gate.sh");
@@ -58,6 +58,7 @@ const TRIGGERED = [
   "pill/e2e/lib/integration-matrix/verdict.mjs",
   "pill/e2e/lib/integration-matrix/known-waivers.txt",
   "pill/e2e/scripts/release-connect-matrix-gate.sh",
+  "pill/scripts/release-connect-gate.sh",
   "pill/e2e/scripts/seatbelt-smoke.sh",
   "pill/e2e/scripts/integration-matrix-macos.sh",
   "pill/client/app/test/integrations-live-node.mjs",
@@ -1127,6 +1128,34 @@ test("Tier 2: a sheet is read once its sign-in options are in, and for no longer
   assert.ok(never.ms >= OPTIONS_MS && never.ms <= OPTIONS_MS + 100, `${never.ms}`);
 });
 
+test("Tier 2: a sheet, or the end of a refused call's spinner, drawn late on a crowded machine is no breach; one never drawn is, in bounded time", async (t) => {
+  assert.ok(DRAWN_MS > 8_000 && DRAWN_MS <= CHALLENGE_MS, "past the 8 s a crowded machine overran, and no longer than a challenge gets");
+  for (const [wait, looksAt] of [[sheetOpened, ".u-sheet"], [refusalSettled, ".um-int-wait"]]) {
+    const prompt = clockPage(t, () => true);
+    assert.equal(await wait(prompt), true);
+    assert.equal(Date.now(), 1_000, "on time: nothing waited");
+    const late = clockPage(t, (ms, expression) => ms >= 12_000 && expression.includes(looksAt));
+    assert.equal(await wait(late), true, "drawn after 12 s");
+    const never = clockPage(t, () => false);
+    assert.equal(await wait(never), false);
+    assert.deepEqual(never.waited, [DRAWN_MS]);
+  }
+  // The real node's own refusal keeps its longer bound.
+  const real = clockPage(t, (ms) => ms >= 60_000);
+  assert.equal(await refusalSettled(real, 120_000), true);
+});
+
+test("the help says a macOS-only built-in is swept once a phase, as the README does", () => {
+  const help = spawnSync("bash", [GATE, "--help"], { encoding: "utf8" }).stdout.replace(/\s+/g, " ");
+  assert.match(help, /exactly once in Tier 1, and once in each cell and phase of Tier 2/);
+  assert.doesNotMatch(help, /exactly once a cell/);
+  // What the coverage check holds the reports to.
+  const [mac] = manifests().filter((m) => !m.linux);
+  const one = swept([mac]);
+  assert.equal(coverageOf(one, [mac], CELLS).ok, true);
+  assert.deepEqual([one.length, coverageOf(one.filter((x) => x.phase === "linux"), [mac], CELLS).ok], [CELLS.length * 2, false]);
+});
+
 test("Tier 2: a code asked for is the challenge, never a step to press on past; and each wait is timed", async (t) => {
   // Telegram by phone: "Send code", then the code's field over a "Continue" that could be pressed.
   const look = (asked) => ({ open: true, primary: { label: "Continue", disabled: false }, widgets: { wait: [], code: "", qr: false, asked, fieldErrors: [], fault: [] } });
@@ -1332,7 +1361,7 @@ import { tmpdir } from "node:os";
 const [dir, tier, ...args] = process.argv.slice(2);
 const plan = JSON.parse(readFileSync(dir + "/plan.json", "utf8"));
 const mine = plan["tier" + tier];
-const said = { args, home: process.env.HOME, tmp: process.env.TMPDIR ?? null, pid: process.pid };
+const said = { args, home: process.env.HOME, tmp: process.env.TMPDIR ?? null, chrome: process.env.CHROME ?? null, names: Object.keys(process.env), pid: process.pid };
 writeFileSync(dir + "/started" + tier, JSON.stringify(said));
 const other = dir + "/started" + (tier === "1" ? "2" : "1");
 for (let i = 0; plan.meet && !existsSync(other); i++) {
@@ -1368,7 +1397,7 @@ function gateTree({ system = "Linux", cargo = null } = {}) {
   const bin = join(home, ".cargo/bin");
   const calls = join(dir, "cargo.calls");
   putBins(bin, ["cargo"], cargo ? cargo(dir) : cargoStub(calls, 0));
-  putBins(bin, ["uname"], `echo ${system}`);
+  putBins(bin, ["uname"], `if [ "\${1:-}" = -m ]; then echo x86_64; else echo ${system}; fi`);
   putBins(bin, ["chrome"], "exit 0");
   putBins(bin, ["npm"], `echo "$*" >>"${dir}/npm.calls"`);
   putBins(bin, ["node"], `case "$1" in\n*/integration-connect-matrix.mjs) t=1 ;;\n*/integration-connect-ui-matrix.mjs) t=2 ;;\n*) exec "${process.execPath}" --preserve-symlinks --preserve-symlinks-main "$@" ;;\nesac\nshift\nexec "${process.execPath}" "${dir}/tier.mjs" "${dir}" $t "$@"`);
@@ -1899,6 +1928,537 @@ test("gate on a Mac: stopped during the smoke, it takes the smoke's build with i
     assert.equal(await ended, 143);
     assert.throws(() => process.kill(pid, 0), /ESRCH/);
     assert.deepEqual([t.started(1), t.started(2)], [null, null]);
+  } finally {
+    t.done();
+  }
+});
+
+// ------------------------------------------------------------------ a release's own programs (scripts/release-connect-gate.sh)
+
+const RELEASE_GATE = resolve(PILL, "scripts/release-connect-gate.sh");
+const SHIPPED = T2_BINS.slice(0, -1);
+const TOP = "pill-v1.2.3-linux-x86_64";
+
+/** A release's tarball in `dir`, as package.sh lays it out: its programs, less `less`, and a web app that says `stamp`. */
+function releaseTarball(dir, { stamp = { commit: COMMIT, dirty: false, app_version: "" }, less = [], body = "exit 7", page = "<!doctype html>shipped" } = {}) {
+  const top = join(dir, "pack", TOP);
+  rmSync(join(dir, "pack"), { recursive: true, force: true });
+  putBins(top, [...SHIPPED, "pill"].filter((n) => !less.includes(n)), body);
+  mkdirSync(join(top, "app/assets"), { recursive: true });
+  writeFileSync(join(top, "app/index.html"), page);
+  writeFileSync(join(top, "app/assets/a.js"), "1");
+  if (stamp) writeFileSync(join(top, "app/pill-build.json"), JSON.stringify(stamp));
+  const file = join(dir, `${TOP}.tar.gz`);
+  execFileSync("tar", ["-czf", file, "-C", join(dir, "pack"), TOP]);
+  return { file, top };
+}
+
+/** `release-connect-gate.sh` in a gate tree of its own: `{ call(args, plan), tar, ... }`. */
+function releaseTree(options) {
+  const t = gateTree(options);
+  symlinkSync(RELEASE_GATE, join(t.pill, "scripts/release-connect-gate.sh"));
+  putBins(join(t.dir, "si"), ["stand_in_node"], "exit 8");
+  const call = (args, plan = { tier1: okT1(), tier2: okT2() }) => {
+    for (const f of ["started1", "started2", "cargo.calls", "npm.calls"]) rmSync(join(t.dir, f), { force: true });
+    writeFileSync(join(t.dir, "plan.json"), JSON.stringify(plan));
+    const r = spawnSync("bash", [join(t.pill, "scripts/release-connect-gate.sh"), ...args], { cwd: t.dir, encoding: "utf8", timeout: 60_000, env: t.env });
+    const calls = join(t.dir, "cargo.calls");
+    return { code: r.status, out: r.stdout, err: r.stderr, ran: [1, 2].filter((n) => existsSync(join(t.dir, `started${n}`))), cargo: existsSync(calls) ? readFileSync(calls, "utf8").trim().split("\n") : [] };
+  };
+  const receipt = join(t.out, "gate.json");
+  const runArgs = (file, extra = []) => ["run", "--tarball", file, "--commit", COMMIT, "--scope", "exa,imessage", "--track", "redpill", "--out", t.out, "--stand-in", join(t.dir, "si/stand_in_node"), ...extra];
+  const checkArgs = (file, extra = []) => ["check", "--receipt", receipt, "--tarball", file, "--commit", COMMIT, "--scope", "exa,imessage", "--track", "redpill", ...extra];
+  return { ...t, call, receipt, runArgs, checkArgs };
+}
+
+test("release: the gate runs the tarball's own programs and web app, nothing of the release built, dist_verified true", () => {
+  const t = releaseTree();
+  try {
+    const { file, top } = releaseTarball(t.dir);
+    const r = t.call(t.runArgs(file));
+    assert.deepEqual([r.code, r.ran, r.cargo], [0, [1, 2], []], r.err);
+    const g = JSON.parse(readFileSync(t.receipt, "utf8"));
+    assert.deepEqual([g.pass, g.dist_verified, g.bins.verified, g.bins.commit, g.tried], [true, true, true, COMMIT, ["exa", "imessage"]]);
+    for (const n of SHIPPED) assert.equal(g.bins.binaries[n].sha256, sha256(join(top, n)), n);
+    assert.equal(g.dist.sha256, distDigest(join(top, "app")).sha256);
+    assert.equal(readFileSync(join(t.dist, "index.html"), "utf8"), "<!doctype html>shipped", "the one Tier 2 opens");
+    assert.match(g.waivers_file, /known-waivers\.txt$/);
+    assert.match(t.started(1).args.join(" "), /--track redpill$/);
+    assert.match(r.out, /passed on this release's own programs .*dist_verified true/);
+    assert.equal(t.call(t.checkArgs(file)).code, 0);
+    // A Redpill builder has no git: its web app names the commit by its version alone.
+    const redpill = releaseTarball(t.dir, { stamp: { commit: null, dirty: null, app_version: `1.2.3-redpill.4+${COMMIT.slice(0, 12)}` } });
+    assert.equal(t.call(t.runArgs(redpill.file)).code, 0);
+  } finally {
+    t.done();
+  }
+});
+
+test("release: the UI tier's stand-in is the one thing compiled, and one that does not build stops it", () => {
+  for (const ok of [true, false]) {
+    const t = releaseTree({ cargo: (dir) => `echo "$*" >>"${dir}/cargo.calls"\n${ok ? `mkdir -p target/debug/examples; printf '#!/bin/sh\\nexit 8\\n' >target/debug/examples/stand_in_node; chmod 755 target/debug/examples/stand_in_node` : "exit 101"}` });
+    try {
+      const { file } = releaseTarball(t.dir);
+      const args = t.runArgs(file);
+      args.splice(args.indexOf("--stand-in"), 2);
+      const r = t.call(args);
+      assert.deepEqual([r.code, r.ran], ok ? [0, [1, 2]] : [3, []], r.err);
+      assert.deepEqual(r.cargo, [`build --locked -p pill-sync --example stand_in_node --target-dir ${join(t.pill, "target")}`]);
+    } finally {
+      t.done();
+    }
+  }
+});
+
+test("release: a tarball that is not the commit's, names none or lacks a program runs no tier; a gate that does not pass keeps its exit", () => {
+  const t = releaseTree();
+  try {
+    for (const [why, options] of [
+      ["another commit's", { stamp: { commit: "1".repeat(40), app_version: "" } }],
+      ["another commit's, by its version", { stamp: { commit: null, app_version: `1.2.3+${"1".repeat(12)}` } }],
+      ["two commits", { stamp: { commit: COMMIT, app_version: `1.2.3+${"1".repeat(12)}` } }],
+      ["no commit", { stamp: { commit: null, app_version: "1.2.3" } }],
+      ["no stamp", { stamp: null }],
+      ["no pill-node", { less: ["pill-node"] }],
+      ["no helper", { less: ["pill-quickbooks"] }],
+    ]) {
+      const r = t.call(t.runArgs(releaseTarball(t.dir, options).file));
+      assert.deepEqual([r.code, r.ran, existsSync(t.receipt)], [3, [], false], `${why}: ${r.err}`);
+    }
+    const { file } = releaseTarball(t.dir);
+    const breach = t.call(t.runArgs(file), { tier1: okT1(), tier2: okT2([P1]) });
+    assert.deepEqual([breach.code, breach.ran], [1, [1, 2]], breach.err);
+    assert.equal(t.call(t.runArgs(file), { tier1: { exit: 2 }, tier2: okT2() }).code, 3);
+    assert.equal(t.call(t.checkArgs(file)).code, 1, "its gate.json clears nothing");
+  } finally {
+    t.done();
+  }
+});
+
+test("release: a gate.json clears only the bytes it is about, whole, with all that was due tried", () => {
+  const t = releaseTree();
+  try {
+    const { file, top } = releaseTarball(t.dir);
+    assert.equal(t.call(t.runArgs(file)).code, 0);
+    const good = JSON.parse(readFileSync(t.receipt, "utf8"));
+    const app = join(top, "app");
+    const about = { dir: top, names: SHIPPED, app, commit: COMMIT, ids: ["exa", "imessage"], track: "redpill", waivers: new Set(["exa:raw-error"]) };
+    assert.deepEqual(receiptProblems(good, about), []);
+    assert.deepEqual(receiptProblems(good, { ...about, ids: ["exa"] }), [], "more tried than was due is fine");
+    for (const [change, why] of [
+      [(g) => (g.pass = false), /not a pass/],
+      [(g) => (g.exit = 3), /not a pass/],
+      [(g) => (g.error = "why"), /not a pass: why/],
+      [(g) => delete g.tiers.tier2, /tier2 did not run/],
+      [(g) => (g.tiers.tier1.pass = false), /tier1 did not run and pass/],
+      [(g) => (g.bins.verified = false), /not checked against a manifest/],
+      [(g) => (g.bins.commit = "1".repeat(40)), /it is of commit 1111/],
+      [(g) => (g.bins.binaries["pill-node"].sha256 = "0".repeat(64)), /it ran another pill-node/],
+      [(g) => delete g.bins.binaries["pill-zoho-cliq"], /it ran another pill-zoho-cliq/],
+      [(g) => (g.dist_verified = false), /dist_verified is not true/],
+      [(g) => (g.dist_verified = "true"), /dist_verified is not true/],
+      [(g) => (g.dist.sha256 = "0".repeat(64)), /another web app/],
+      [(g) => (g.tried = ["exa"]), /1 built-in\(s\) to try were not: imessage/],
+      [(g) => delete g.tried, /2 built-in\(s\) to try were not: .*check out c7535b37c52f, the release's commit/],
+      [(g) => (g.track = "stable"), /it is of the stable track, not redpill/],
+      [(g) => delete g.track, /it is of the \(no\) track/],
+      [(g) => (g.decision.run = false), /no gate was run/],
+      [(g) => delete g.decision, /no gate was run/],
+      [(g) => (g.tiers.tier2.crashed = true), /tier2 has a check that did not run/],
+      [(g) => delete g.tiers.tier1.crashed, /tier1 has a check that did not run/],
+      [(g) => (g.waived = [{ tier: "tier1", key: "exa:install_asset_404" }]), /waived what this checkout's known-waivers.txt does not: exa:install_asset_404/],
+      [(g) => (g.tiers.tier2.waived = [{ key: "exa:stuck-disabled" }]), /does not: exa:stuck-disabled/],
+      [(g) => (g.waived = [{}]), /does not: undefined/],
+      [(g) => delete g.waived, /does not say what it waived/],
+    ]) {
+      const g = structuredClone(good);
+      change(g);
+      assert.match(receiptProblems(g, about).join("; "), why);
+    }
+    const known = structuredClone(good);
+    known.waived = [{ tier: "tier2", key: "exa:raw-error" }];
+    known.tiers.tier2.waived = [{ key: "exa:raw-error" }];
+    assert.deepEqual(receiptProblems(known, about), [], "a breach this checkout knows of");
+    assert.match(receiptProblems(good, { ...about, track: undefined }).join(), /track/, "a track is always asked for");
+    for (const none of [null, {}, [], "pass"]) assert.ok(receiptProblems(none, about).length > 5, JSON.stringify(none));
+
+    assert.equal(t.call(t.checkArgs(file)).code, 0);
+    const all = t.call(["check", "--receipt", t.receipt, "--tarball", file, "--commit", COMMIT, "--scope", "all", "--track", "redpill"]);
+    assert.equal(all.code, 1, "two built-ins tried are not all of them");
+    const stable = t.call([...t.checkArgs(file).slice(0, -1), "stable"]);
+    assert.equal(stable.code, 1);
+    assert.match(stable.err, /it is of the redpill track, not stable/);
+    // Other bytes of the same version and commit: a program's, the web app's.
+    for (const other of [{ body: "exit 0" }, { page: "<!doctype html>another" }]) {
+      const r = t.call(t.checkArgs(releaseTarball(t.dir, other).file));
+      assert.equal(r.code, 1, r.err);
+      assert.match(r.err, /does not clear this release: .*another/);
+    }
+    writeFileSync(t.receipt, "{");
+    assert.equal(t.call(t.checkArgs(releaseTarball(t.dir).file)).code, 1);
+  } finally {
+    t.done();
+  }
+});
+
+test("release: the manifest is of the full commit, the programs and the web app's digest", () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "rel-")));
+  try {
+    const { top } = releaseTarball(dir);
+    const app = join(top, "app");
+    const m = releaseManifest({ dir: top, names: SHIPPED, app, commit: COMMIT });
+    assert.deepEqual(m, { commit: COMMIT, binaries: Object.fromEntries(SHIPPED.map((n) => [n, { sha256: sha256(join(top, n)) }])), dist: { sha256: distDigest(app).sha256 } });
+    const file = join(dir, "m.json");
+    writeFileSync(file, JSON.stringify(m));
+    assert.equal(checkDist({ dir: app, manifest: file, expectedCommit: COMMIT }).verified, true, "as the gate reads it");
+    for (const commit of [COMMIT.slice(0, 12), "0".repeat(40), ""]) assert.throws(() => releaseManifest({ dir: top, names: SHIPPED, app, commit }), /full commit/);
+    // The helpers named in the script are the node's own.
+    const named = /^programs=\((.*)\)$/m.exec(readFileSync(RELEASE_GATE, "utf8"))[1].split(" ");
+    assert.deepEqual([...named].sort(), [...SHIPPED].sort());
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("release: scope and stage, from a real checkout's history", { skip: !hasGit && "no git" }, () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "rel-")));
+  try {
+    const repo = join(dir, "repo");
+    const git = (...args) => execFileSync("git", ["-C", repo, "-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8" }).trim();
+    const commit = (path, text) => {
+      mkdirSync(dirname(join(repo, path)), { recursive: true });
+      writeFileSync(join(repo, path), text);
+      git("add", "-A");
+      git("commit", "-q", "-m", path);
+      return git("rev-parse", "HEAD");
+    };
+    mkdirSync(repo);
+    execFileSync("git", ["init", "-q", repo]);
+    const base = commit("README.md", "1");
+    const docs = commit("README.md", "2");
+    const one = commit("pill/plugins/integrations/exa/pill-plugin.json", "{}");
+    const shared = commit("pill/crates/node/src/integration_egress.rs", "1");
+    const scope = (from, to, env = {}) => {
+      const r = spawnSync("bash", [RELEASE_GATE, "scope", "--repo", repo, "--from", from, "--to", to], { encoding: "utf8", env: { ...process.env, ...env } });
+      assert.equal(r.status, 0, r.stderr);
+      return [r.stdout.trim(), r.stderr];
+    };
+    assert.equal(scope(base, docs)[0], "skip");
+    assert.equal(scope(docs, docs)[0], "skip");
+    assert.equal(scope(docs, one)[0], "exa");
+    assert.equal(scope(base, shared)[0], "all");
+    assert.match(scope(base, shared)[1], /MAC RUN OWED/);
+    // What cannot be told is everything, and never a skip.
+    for (const from of ["", "null", "HEAD~1", "f".repeat(40)]) assert.equal(scope(from, docs)[0], "all", from);
+    assert.equal(scope(base, "none")[0], "all");
+
+    const { file } = releaseTarball(dir);
+    writeFileSync(join(repo, "README.md"), "not committed");
+    const into = join(dir, "gate");
+    const stage = () => spawnSync("bash", [RELEASE_GATE, "stage", "--repo", repo, "--tarball", file, "--commit", one, "--into", into], { encoding: "utf8" });
+    assert.equal(stage().status, 0);
+    assert.equal(readFileSync(join(into, "README.md"), "utf8"), "2", "the commit's tree, never the checkout's changes");
+    assert.ok(!existsSync(join(into, "pill/crates")) && !existsSync(join(into, ".git")));
+    // The gate's programs and the web app alone, the same bytes: the rest only weighs on what a sandbox is sent.
+    const sent = join(dir, "sent");
+    mkdirSync(sent);
+    execFileSync("tar", ["-xzf", join(into, `connect-gate/${TOP}.tar.gz`), "-C", sent]);
+    const whole = join(dir, "pack", TOP);
+    assert.ok(existsSync(join(whole, "pill")), "the release has more");
+    assert.deepEqual(readdirSync(join(sent, TOP)).sort(), ["app", ...SHIPPED].sort());
+    assert.deepEqual(releaseManifest({ dir: join(sent, TOP), names: SHIPPED, app: join(sent, TOP, "app"), commit: COMMIT }), releaseManifest({ dir: whole, names: SHIPPED, app: join(whole, "app"), commit: COMMIT }));
+    assert.equal(stage().status, 2, "never into a folder that is there");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("release: bad calls exit 2, and only a Linux x86_64 release tarball is taken", () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "rel-")));
+  try {
+    const { file } = releaseTarball(dir);
+    const mac = join(dir, "pill-v1.2.3-macos-aarch64.tar.gz");
+    writeFileSync(mac, "x");
+    const run = ["--track", "redpill", "--out", join(dir, "o")];
+    for (const args of [
+      [],
+      ["publish"],
+      ["scope"],
+      ["run", "--tarball"],
+      ["run", "--tarball", join(dir, "none.tar.gz"), "--commit", COMMIT, "--scope", "all", ...run],
+      ["run", "--tarball", mac, "--commit", COMMIT, "--scope", "all", ...run],
+      ["run", "--tarball", file, "--commit", COMMIT.slice(0, 12), "--scope", "all", ...run],
+      ["run", "--tarball", file, "--commit", COMMIT, ...run],
+      ["run", "--tarball", file, "--commit", COMMIT, "--scope", "skip", ...run],
+      ["run", "--tarball", file, "--commit", COMMIT, "--scope", "all", "--track", "nightly", "--out", dir],
+      ["run", "--tarball", file, "--commit", COMMIT, "--scope", "all", "--track", "stable"],
+      ["check", "--tarball", file, "--commit", COMMIT, "--scope", "all", "--track", "redpill"],
+      ["check", "--receipt", file, "--tarball", file, "--commit", COMMIT, "--scope", "all"],
+      ["run-apart", "--tarball", file, "--commit", COMMIT, "--scope", "all", ...run],
+      ["run-apart", "--user", "root", "--tarball", file, "--commit", COMMIT, "--scope", "all", ...run],
+      ["run-apart", "--user", "a b", "--tarball", file, "--commit", COMMIT, "--scope", "all", ...run],
+      ["stage", "--tarball", file, "--commit", COMMIT],
+    ]) {
+      const r = spawnSync("bash", [RELEASE_GATE, ...args], { encoding: "utf8" });
+      assert.equal(r.status, 2, `${args.join(" ")}: ${r.stderr}`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** What only `own` changes in a release's folder before it is packed: `{ file, top }`. */
+function oddTarball(dir, own) {
+  const { file, top } = releaseTarball(dir);
+  own(top);
+  rmSync(file);
+  execFileSync("tar", ["-czf", file, "-C", join(dir, "pack"), TOP]);
+  return { file, top };
+}
+
+test("release: a program or a web app that is a link is refused before anything is hashed, sent or run", () => {
+  const t = releaseTree();
+  try {
+    const link = (from, to) => (top) => (rmSync(join(top, from), { recursive: true, force: true }), symlinkSync(to, join(top, from)));
+    for (const [why, own, says] of [
+      ["a program, to a file of the machine's", link("pill-hub", "/bin/sh"), /pill-hub is not a file/],
+      ["a program, to another shipped", link("pill-node", "pill-hub"), /pill-node is not a file/],
+      ["the web app", link("app", "/etc"), /app is not a folder/],
+      ["a program that is a folder", (top) => (rmSync(join(top, "pill-node")), mkdirSync(join(top, "pill-node"))), /pill-node is not a file/],
+    ]) {
+      const { file, top } = oddTarball(t.dir, own);
+      const r = t.call(t.runArgs(file));
+      assert.deepEqual([r.code, r.ran, existsSync(t.receipt)], [3, [], false], `${why}: ${r.err}`);
+      assert.match(r.err, says, why);
+      // And by whoever hashes them, were they to get there.
+      assert.throws(() => releaseManifest({ dir: top, names: SHIPPED, app: join(top, "app"), commit: COMMIT }), /of its own/, why);
+    }
+    const { top } = releaseTarball(t.dir);
+    symlinkSync(join(top, "app"), join(t.dir, "app-link"));
+    assert.throws(() => distDigest(join(t.dir, "app-link")), /not a folder of its own/);
+  } finally {
+    t.done();
+  }
+});
+
+test("release: staged on a Mac, the tarball holds no ._ file: its tar is told not to, and one that packs them is refused", { skip: !hasGit && "no git" }, () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "rel-")));
+  try {
+    const repo = join(dir, "repo");
+    mkdirSync(repo);
+    const git = (...args) => execFileSync("git", ["-C", repo, "-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8" }).trim();
+    git("init", "-q");
+    writeFileSync(join(repo, "README.md"), "1");
+    git("add", "-A");
+    git("commit", "-q", "-m", "1");
+    const { file, top } = releaseTarball(dir);
+    const real = execFileSync("sh", ["-c", "command -v tar"], { encoding: "utf8" }).trim();
+    // macOS's tar: a `._` file beside each it packs, unless it is told both ways not to (`deaf`: even then). It lists
+    // none of them, whatever it is told (measured on macOS 27, bsdtar 3.5.3: 2096 packed, 0 listed).
+    const mac = (deaf) => `case "$*" in --version) echo "bsdtar 3.5.3 - libarchive 3.7.4"; exit 0 ;; esac
+case " $* " in *" -tzf "*) ${real} "$@" | grep -v '/\\._'; exit 0 ;; *" -czf "*) ;; *) exec ${real} "$@" ;; esac
+echo "\${COPYFILE_DISABLE:-} $*" >>"${dir}/tar.calls"
+quiet=\${COPYFILE_DISABLE:-}
+for a in "$@"; do [ "$a" != --no-mac-metadata ] || quiet=1\$quiet; shift; [ "$a" = --no-mac-metadata ] || set -- "$@" "$a"; done
+if [ "$quiet" != 11 ] || [ ${deaf} = 1 ]; then
+  for d in "$@"; do case "$d" in */rcg.*) [ ! -d "$d" ] || printf x >"$d/${TOP}/app/._index.html" ;; esac; done
+fi
+exec ${real} "$@"`;
+    const stage = (into, deaf) => {
+      putBins(join(dir, "bin"), ["tar"], mac(deaf));
+      return spawnSync("bash", [RELEASE_GATE, "stage", "--repo", repo, "--tarball", file, "--commit", git("rev-parse", "HEAD"), "--into", into], { encoding: "utf8", env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}` } });
+    };
+    const ok = stage(join(dir, "gate"), 0);
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.match(readFileSync(join(dir, "tar.calls"), "utf8"), /^1 --no-xattrs --no-mac-metadata -czf /);
+    const sent = join(dir, "sent");
+    mkdirSync(sent);
+    execFileSync(real, ["-xzf", join(dir, `gate/connect-gate/${TOP}.tar.gz`), "-C", sent]);
+    assert.equal(distDigest(join(sent, TOP, "app")).sha256, distDigest(join(top, "app")).sha256, "the release's own web app");
+    const bad = stage(join(dir, "gate2"), 1);
+    assert.equal(bad.status, 3, bad.stderr);
+    assert.match(bad.stderr, /AppleDouble/);
+    assert.ok(!existsSync(join(dir, "gate2")), "nothing half-made left to send");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** `releaseTree` with a user `apart` for run-apart, by a stand-in sudo: `{ theirs, bin, calls, args(file), left() }`. */
+function apartTree() {
+  const t = releaseTree();
+  const theirs = realpathSync(mkdtempSync(join(tmpdir(), "apart-")));
+  const bin = dirname(t.env.CHROME);
+  const calls = join(t.dir, "sudo.calls");
+  // sudo to the user runs it in place, but what is under `closed`; what it may write is listed in `open`. To root:
+  // useradd, rm, and a pkill of all that names a folder of the user's.
+  const sudo = (rootable = false) => putBins(bin, ["sudo"], `echo "$*" >>"${calls}"
+u=root
+while :; do case "$1" in -n|-H) shift ;; -u) u="$2"; shift 2 ;; *) break ;; esac; done
+if [ "$u" = root ]; then case "$1" in useradd) : >"${theirs}/made"; exit 0 ;; pkill) exec pkill -KILL -f "${theirs}/gate[.]" ;; rm) exec "$@" ;; *) exit 1 ;; esac; fi
+case "$1 $2" in "sudo "*) exit ${rootable ? 0 : 1} ;; "test -w") grep -qxF "$3" "${theirs}/open" 2>/dev/null; exit ;; "${t.dir}/closed/"*) exit 126 ;; esac
+[ -e "${theirs}/made" ] || exit 1
+exec "$@"`);
+  sudo();
+  putBins(bin, ["id"], `[ -e "${theirs}/made" ]`);
+  putBins(bin, ["getent"], `echo "apart:x:1:1::${theirs}:/bin/bash"`);
+  return {
+    ...t,
+    theirs,
+    bin,
+    calls,
+    sudo,
+    args: (file) => ["run-apart", "--user", "apart", ...t.runArgs(file).slice(1)],
+    left: () => readdirSync(theirs).filter((n) => n.startsWith("gate.")),
+    done: () => (rmSync(theirs, { recursive: true, force: true }), t.done()),
+  };
+}
+
+test("release: run-apart runs the gate as a user who may not become root, with nothing of the caller's environment", () => {
+  const t = apartTree();
+  try {
+    Object.assign(t.env, { ACTIONS_RUNTIME_TOKEN: "secret", GITHUB_ENV: "/x", GITHUB_TOKEN: "secret", PILL_ANY: "1" });
+    const { file, top } = releaseTarball(t.dir);
+    const ok = t.call(t.args(file));
+    assert.deepEqual([ok.code, ok.ran], [0, [1, 2]], ok.err);
+    const g = JSON.parse(readFileSync(t.receipt, "utf8"));
+    assert.deepEqual([g.pass, g.track, g.dist_verified, g.bins.binaries["pill-hub"].sha256], [true, "redpill", true, sha256(join(top, "pill-hub"))]);
+    for (const n of [1, 2]) {
+      const names = t.started(n).names;
+      assert.deepEqual(names.filter((k) => /^(ACTIONS_|GITHUB_|RUNNER_|PILL_ANY)/.test(k)), [], "nothing of the runner's");
+      assert.ok(t.started(n).args.join(" ").includes(`${t.theirs}/gate.`), "in its own copy");
+    }
+    assert.equal(readFileSync(join(t.dist, "index.html"), "utf8"), "<!doctype html>", "the caller's checkout is as it was");
+    assert.deepEqual(t.left(), [], "its folder is gone");
+    const said = readFileSync(t.calls, "utf8");
+    assert.match(said, /^-n useradd --create-home --shell \/bin\/bash apart$/m);
+    assert.match(said, /^-n -H -u apart sudo -n true$/m);
+    assert.ok(said.indexOf("-n pkill -KILL -u apart") < said.indexOf("out/gate.json"), "nothing of its runs once its word is read");
+    assert.equal(t.call(t.checkArgs(file)).code, 0);
+
+    const breach = t.call(t.args(file), { tier1: okT1(), tier2: okT2([P1]) });
+    assert.equal(breach.code, 1, breach.err);
+    assert.equal(JSON.parse(readFileSync(t.receipt, "utf8")).pass, false, "what it said is brought back");
+    assert.deepEqual(t.left(), []);
+
+    t.sudo(true);
+    const root = t.call(t.args(file));
+    assert.deepEqual([root.code, root.ran], [3, []], root.err);
+    assert.match(root.err, /may become root/);
+  } finally {
+    t.done();
+  }
+});
+
+test("release: run-apart is refused where its user could write the node the caller runs next, or a folder it is in", () => {
+  const t = apartTree();
+  try {
+    const { file } = releaseTarball(t.dir);
+    const node = join(t.bin, "node");
+    for (const open of [node, t.bin, dirname(t.bin), ...(existsSync("/var/run/docker.sock") ? ["/var/run/docker.sock"] : [])]) {
+      writeFileSync(join(t.theirs, "open"), `${open}\n`);
+      const r = t.call(t.args(file));
+      assert.deepEqual([r.code, r.ran, t.left()], [3, [], []], `${open}: ${r.err}`);
+      assert.ok(r.err.includes(`apart may write ${open}: nothing is run as it`), r.err);
+    }
+    // A folder with the sticky bit (/tmp) lets it replace no one else's file.
+    writeFileSync(join(t.theirs, "open"), `${dirname(t.bin)}\n`);
+    chmodSync(dirname(t.bin), 0o1777);
+    assert.equal(t.call(t.args(file)).code, 0);
+  } finally {
+    t.done();
+  }
+});
+
+test("release: run-apart stopped leaves no process of its user's, and no folder", async () => {
+  const t = apartTree();
+  try {
+    const { file } = releaseTarball(t.dir);
+    for (const f of ["started1", "started2"]) rmSync(join(t.dir, f), { force: true });
+    writeFileSync(join(t.dir, "plan.json"), JSON.stringify({ tier1: { ...okT1(), hang: true }, tier2: { ...okT2(), hang: true } }));
+    const c = spawn("bash", [join(t.pill, "scripts/release-connect-gate.sh"), ...t.args(file)], { cwd: t.dir, env: t.env, stdio: "ignore" });
+    const ended = new Promise((res) => c.on("exit", (code) => res(code)));
+    for (let i = 0; i < 800 && !(t.started(1) && t.started(2)); i++) await new Promise((r) => setTimeout(r, 25));
+    const pids = [t.started(1).pid, t.started(2).pid];
+    assert.equal(t.left().length, 1);
+    c.kill("SIGTERM");
+    assert.equal(await ended, 143);
+    for (const pid of pids) assert.throws(() => process.kill(pid, 0), /ESRCH/);
+    assert.deepEqual(t.left(), []);
+  } finally {
+    t.done();
+  }
+});
+
+/** What the tiers say of a run of `ms` that found nothing. */
+const passOf = (ms) => ({ tier1: { exit: 0, report: { ...t1Report([]), results: ms.map((m) => ({ id: m.id })) } }, tier2: { exit: 0, report: { cells: CELLS.map((cell) => ({ cell })), records: swept(ms) } } });
+
+test("release: a package manager the built-ins in scope install with must run, or no tier does", () => {
+  assert.deepEqual(installersOf(["beancount", "exa", "github", "imessage"]), ["npm", "uv"]);
+  assert.deepEqual(installersOf(["github"]), [], "a download: none");
+  assert.deepEqual(installersOf(["x", "y"], [{ id: "x", strategy: "cargo", os: ["linux"] }, { id: "y", strategy: "uv", os: ["macos"] }]), ["cargo"], "one the catalog takes up later counts, a Mac's alone does not");
+  assert.deepEqual(installersOf([...visibleBuiltIns()]), ["npm", "uv"]);
+  const t = apartTree();
+  try {
+    const { file } = releaseTarball(t.dir);
+    const scoped = (args, scope) => args.map((a) => (a === "exa,imessage" ? scope : a));
+    const plan = passOf(pick("beancount"));
+    for (const args of [t.runArgs(file), t.args(file)]) {
+      for (const [tool, scope] of [["uv", "beancount"], ["npm", "exa,imessage"]]) {
+        // Not there at all looks the same to `command`: this machine may have one of its own further on.
+        putBins(t.bin, ["npm", "uv"], "exit 0");
+        putBins(t.bin, [tool], "exit 127");
+        const r = t.call(scoped(args, scope), plan);
+        assert.deepEqual([r.code, r.ran, existsSync(t.receipt)], [3, [], false], `${args[0]} ${tool}: ${r.err}`);
+        assert.match(r.err, new RegExp(`${tool} does not run here`));
+      }
+    }
+    // One in a folder of the caller's alone: copied to where the user can run it, and found there first.
+    putBins(t.bin, ["npm"], "exit 0");
+    rmSync(join(t.bin, "uv"));
+    const closed = join(t.dir, "closed");
+    putBins(closed, ["uv", "uvx"], `echo "$0" >>"${t.dir}/uv.at"`);
+    t.env.PATH = `${closed}:${t.env.PATH}`;
+    const ok = t.call(scoped(t.args(file), "beancount"), plan);
+    assert.deepEqual([ok.code, ok.ran], [0, [1, 2]], ok.err);
+    const at = readFileSync(join(t.dir, "uv.at"), "utf8").trim().split("\n");
+    assert.equal(at[0], join(closed, "uv"), "the caller's own look");
+    assert.match(at.at(-1), /\/gate\.\w{6}\/bin\/uv$/, "the user's");
+    // The user's PATH is held to it too: gone from there, it is no pass.
+    writeFileSync(join(closed, "uv"), `#!/bin/sh\ncase "$0" in ${closed}/*) exit 0 ;; esac\nexit 127\n`);
+    const hidden = t.call(scoped(t.args(file), "beancount"), plan);
+    assert.deepEqual([hidden.code, hidden.ran, t.left()], [3, [], []], hidden.err);
+  } finally {
+    t.done();
+  }
+});
+
+test("release: Chrome is the one there is: CHROME, else one on PATH, else the pinned one fetched", () => {
+  const t = releaseTree();
+  try {
+    const { file } = releaseTarball(t.dir);
+    const bin = dirname(t.env.CHROME);
+    delete t.env.CHROME;
+    mkdirSync(join(t.pill, "client/sync/bench"), { recursive: true });
+    writeFileSync(join(t.pill, "client/sync/bench/chrome.sh"), `echo fetched >>"${t.dir}/fetched"\necho "${bin}/chrome"\n`);
+    // Only what is found here counts: this machine may have one of its own.
+    putBins(bin, ["google-chrome-stable"], "exit 0");
+    assert.equal(t.call(t.runArgs(file)).code, 0);
+    assert.ok(!existsSync(join(t.dir, "fetched")), "one on PATH: none fetched");
+    assert.equal(t.started(2).chrome, join(bin, "google-chrome-stable"));
+  } finally {
+    t.done();
+  }
+});
+
+test("gate.json names the track the hubs were on, the default one too", () => {
+  const t = gateTree();
+  try {
+    putBins(t.release, T2_BINS.slice(0, -1));
+    putBins(join(t.release, "examples"), ["stand_in_node"]);
+    const plan = { tier1: okT1(), tier2: okT2() };
+    assert.equal(t.run(plan).gate.track, "redpill");
+    assert.equal(t.run(plan, ["--force", "--only", "exa,imessage", "--track", "stable"]).gate.track, "stable");
   } finally {
     t.done();
   }
