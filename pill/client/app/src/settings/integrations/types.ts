@@ -125,7 +125,7 @@ export interface RawWay {
   login_complete_args?: string[];
   /** It signs in to AWS IAM Identity Center (`auth.aws_sso`): the manifest's own object from a hub, `true` in the roster. */
   aws_sso?: boolean | Record<string, unknown>;
-  /** The hub signs this way in itself (`oauth_pkce` with a `token_env`): the program only ever gets a short-lived token. */
+  /** The hub signs this way in itself (`oauth_pkce` with a `token_env`), a CLI's or a `stdio_mcp` server's alike: the program gets what the hub hands its machine. */
   hub_signin?: boolean;
   /**
    * A built-in's one-click way in (`auth.local_secret_import`): the machine reads its one secret itself, read-only, from

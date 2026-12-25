@@ -9,7 +9,7 @@
 //   of a joined name, five tiers of rank, the shelf's own name as the tie-break, and the other name it was found by.
 // - State words, worst first; where it runs; who may use it.
 
-import { cleanDetails, failureCopy, noisy, redact, saysNoMore } from "./failureCopy";
+import { apiOff, cleanDetails, failureCopy, noisy, redact, saysNoMore } from "./failureCopy";
 import type { AccessPolicyRow, AuthKind, Category, CategoryId, ConnectionRow, Entry, Health, Level, Machine, Place, PluginRow, ProfileRow, RawInput, RawManifest, RawWay, Tier, Trigger } from "./types";
 import { AUTH_KINDS, LEVELS, PROFILE_AUTH_STATES, RETIRED_WORD, STATUS_WORD, UNLISTED_WORD } from "./types";
 import { checkFailureWords } from "../../shell/refusals";
@@ -54,8 +54,6 @@ export const HIDDEN_CATALOG_IDS: ReadonlySet<string> = new Set<string>(
   [
     "confluence",
     "flyctl",
-    "google-analytics",
-    "google-search-console",
     "heroku",
     "jira",
     "microsoft-sentinel",
@@ -687,12 +685,13 @@ const JSON_BODY = /^(?:\{|\[\s*[{"\]])/;
  * Why its last check failed, short and in words: one line, cut with an ellipsis, nothing secret-shaped (`redact`); ""
  * when it passed or never failed. A tool's noisy output (a box-drawn panel, log lines, its own "run `gh auth login`"
  * hint) is said by its first plain line (`failureCopy`); anything else is the tool's sentence without the raw JSON, ids
- * or docs link the node kept with it (`checkFailureWords`). The whole is kept for Details (`healthErrorDetails`).
+ * or docs link the node kept with it (`checkFailureWords`). A Google API turned off since is said as what to do
+ * (`apiOff`), as its setup says it. The whole is kept for Details (`healthErrorDetails`).
  */
 export function healthError(p: Pick<ProfileRow, "last_health_error">): string {
   const raw = redact(p.last_health_error).trim();
   if (!raw) return "";
-  const said = noisy(raw) && !JSON_BODY.test(raw) ? failureCopy(raw, HEALTH_ERROR_FALLBACK).summary : checkFailureWords(raw.replace(/\s+/g, " "), HEALTH_ERROR_FALLBACK);
+  const said = apiOff(raw) || (noisy(raw) && !JSON_BODY.test(raw) ? failureCopy(raw, HEALTH_ERROR_FALLBACK).summary : checkFailureWords(raw.replace(/\s+/g, " "), HEALTH_ERROR_FALLBACK));
   const one = said.replace(/\s+/g, " ").trim();
   return one.length > HEALTH_ERROR_MOST ? `${one.slice(0, HEALTH_ERROR_MOST - 1).trimEnd()}\u2026` : one;
 }

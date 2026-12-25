@@ -244,6 +244,8 @@ const toFoot = (app) => app.run(`(() => { document.querySelector('.u-sheet .u-sh
 
 /** What a sheet asking for the address must be: "Finish" its one primary, the page again plain under the field. */
 const PASTE_HINT = "Copy it from the address bar after you approve.";
+/** The same, where the hub asks for the address: nothing may answer there. */
+const PASTE_HUB_HINT = "After you approve, the page may not load. Copy its address from the address bar.";
 const PASTE_MISSED = "Paste the whole address from the address bar.";
 const PASTE_REFUSED = "that address carries no sign-in code: paste the whole address from the address bar";
 /** The same as the sheet says it: a sentence, closed with a full stop as the page's own errors are. */
@@ -403,7 +405,7 @@ async function walk(app, tag, mode) {
   // The hub asks for the address itself; then "Finish" pressed with nothing pasted.
   await app.run(`(() => { globalThis.__rmPaste = true; return true; })()`);
   if (!(await click(app, ".u-sheet", /^Continue to /))) missed.push(`c-paste-hub-${tag}: no Continue`);
-  await shot(app, "c-paste-hub", tag, { ready: `!!document.querySelector('.u-sheet input[type=url]')`, must: PASTE_MUST, check: pasteCheck({ says: PASTE_HINT, site: PINNED, caret }) });
+  await shot(app, "c-paste-hub", tag, { ready: `!!document.querySelector('.u-sheet input[type=url]')`, must: PASTE_MUST, check: pasteCheck({ says: PASTE_HUB_HINT, site: PINNED, caret }) });
   if (!(await click(app, ".u-sheet .u-sheet-f", /^Finish$/))) missed.push(`c-paste-empty-${tag}: no Finish`);
   await shot(app, "c-paste-empty", tag, { ready: `${text(".u-sheet")}.includes(${J(PASTE_MISSED)})`, must: PASTE_MUST, check: pasteCheck({ says: PASTE_MISSED, site: PINNED, caret: true }) });
   await setStub(app, "pending", { "integration.remote_mcp_oauth_finish": PASTE_REFUSED });

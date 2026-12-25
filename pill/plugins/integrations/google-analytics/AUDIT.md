@@ -1,6 +1,6 @@
 # Audit: Google Analytics (`dev.pill.google-analytics`)
 
-Audited 2026-12-18. The install, the server's start, its tool list and one call were run live in a clean cloud sandbox.
+Audited 2026-12-18. The install, the server's start, its tool list and one call were run live in a clean cloud sandbox. Sign-in re-audited 2026-12-23, from the pinned package's source and live the same way, when it moved to the member's own Google Desktop OAuth client.
 
 | | |
 |---|---|
@@ -20,13 +20,13 @@ Live, with the pinned version installed exactly as above (resolved alongside `go
 
 - `initialize` answered `serverInfo` `Google Analytics MCP Server` `1.1.1`, protocol `2025-06-18`.
 - `tools/list` returned 10 tools, every one annotated `readOnlyHint: true`, `destructiveHint: false`: `get_account_summaries`, `list_google_ads_links`, `get_property_details`, `list_property_annotations`, `list_key_events`, `get_custom_dimensions_and_metrics`, `run_report`, `run_realtime_report`, `run_funnel_report`, `run_conversions_report`.
-- `tools/call` `get_account_summaries` with a well-formed but unregistered service account key returned Google's own `401 Request had invalid authentication credentials` as an `isError` result. The key reached Google's token service and the error reached the caller, so the wiring holds end to end. `auth.test_mcp_tool` runs this same call after sign-in.
+- `tools/call` `get_account_summaries` with an `authorized_user` file of a well-formed but unregistered client in `GOOGLE_APPLICATION_CREDENTIALS` returned Google's own `invalid_client: The OAuth client was not found` as an `isError` result (2026-12-23). The file reached Google's token service and the error reached the caller. `auth.test_mcp_tool` runs this same call after sign-in.
 
 ## Read-only, held three ways
 
 1. **Write tools are never listed.** `env_overrides` sets `ANALYTICS_MCP_ALLOW_WRITE` to `false`, and `--allow-write` is blocked.
-2. **The key asks only for `https://www.googleapis.com/auth/analytics.readonly`.** Upstream adds `analytics.edit` only when writes are on (`analytics_mcp/tools/client.py`, `get_required_scopes`).
-3. **The member gives the service account the Viewer role only** (`setup_steps`). A Viewer can't change a property even with a wider scope.
+2. **The sign-in asks only for `https://www.googleapis.com/auth/analytics.readonly`.** Upstream adds `analytics.edit` only when writes are on (`analytics_mcp/tools/client.py`, `get_required_scopes`), and that scope can't be renewed under a sign-in that was never granted it.
+3. **A wider grant is refused.** The hub keeps a sign-in, and each renewal, only when Google granted no more than that scope.
 
 `capability_tiers` is `["read_only"]`.
 
@@ -50,15 +50,19 @@ Upstream's other modes start a web server (`--transport http`, `--host`, `--port
 
 ## Sign-in
 
-`api_key_guided` with one `file` secret, a Google Cloud service account's JSON key, given to the server as `GOOGLE_APPLICATION_CREDENTIALS`. Google's client library reads it through Application Default Credentials (`google.auth.default`). It is kept sealed and written to a private file only while the server runs, as for Firebase.
+`oauth_pkce`, run by the hub (`auth.oauth.token_format: google_authorized_user_file`), with the member's own Google Desktop OAuth client. No sign-in runs on the machine and no `gcloud` is needed.
 
-- No browser sign-in, and no `gcloud` on the machine. Upstream's README documents `gcloud auth application-default login`, which needs an OAuth client of the member's own and a local `gcloud`. A service account key is the same credential type, read the same way, and the cleanest to keep per profile.
+- The browser goes to Google with PKCE `S256`, a fresh `state`, `access_type=offline`, `prompt=consent` and `include_granted_scopes=false`, so access given to the same client for another integration is not added to this one. It comes back to a loopback address the member pastes into Pill (`redirect: loopback`, the only kind a Desktop client takes).
+- A sign-in Google grants more than the scope above is refused, never kept.
+- The hub keeps the tokens and the client secret sealed. It hands the machine that keeps the profile an `authorized_user` credentials JSON (`client_id`, `client_secret`, `refresh_token`), never the access token. The node keeps it with the profile's secrets and writes it to a private `0600` file for a run alone, its path in `GOOGLE_APPLICATION_CREDENTIALS`. The file is removed when the run ends, and the client secret and refresh token are scrubbed from output.
+- The server reads it through Application Default Credentials (`google.auth.default(scopes=...)` in `analytics_mcp/tools/client.py`), which takes `authorized_user` credentials, the same kind upstream's documented `gcloud auth application-default login` writes, and renews its own access token.
+- The hub renews the sign-in too. Once Google refuses it (access removed in the Google Account), the profile is signed out, the machine's copy is taken back, live sessions end and no thread is given the server.
 - `NO_GCE_CHECK` is `true`, so the library never probes a cloud metadata server for credentials.
-- Profiles are isolated (`xdg_env`). Each profile holds its own key, so each can reach a different set of properties.
+- Profiles are isolated (`xdg_env`). Each profile holds its own sign-in, so each can reach a different set of properties.
 
 ## Network and data
 
-- `analyticsdata.googleapis.com` (reports), `analyticsadmin.googleapis.com` (accounts, properties, links, annotations, custom fields) and `oauth2.googleapis.com` (the key's token exchange). No other host appears in the package's source.
+- `analyticsdata.googleapis.com` (reports), `analyticsadmin.googleapis.com` (accounts, properties, links, annotations, custom fields) and `oauth2.googleapis.com` (the server's token renewal). No other host appears in the package's source.
 - The server sends no telemetry. Its Google API calls carry the user agent `analytics-mcp/1.1.1`, as every Google client library call names its client. Pill's baseline switches off OpenTelemetry (`OTEL_SDK_DISABLED`), which `google-adk` would otherwise honor.
 - No triggers, no listener, no webhooks.
 

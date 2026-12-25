@@ -1009,7 +1009,7 @@ test("Email's own clients have no steps: the address stays under the fields, who
 test("showsInlineSetupGuide says exactly where the steps are drawn, for every built-in's OAuth ways", async () => {
   const K = await loadTsx("settings/integrations/SetupKinds", { "./catalog": C, "./SetupFields": { asksAnything: (w) => !!(w?.fields?.length || w?.secrets?.length) } });
   const shown = CATALOG.flatMap((e) => (e.setup.providers ?? [e.setup]).filter((w) => K.showsInlineSetupGuide(e, w)).map((w) => (w.id ? `${e.id}:${w.id}` : e.id)));
-  assert.deepEqual(shown.sort(), ["asana", "box", "front", "google-workspace", "hubspot", "pagerduty", "personio", "shiphero", "slack", "whoop", "xero", "zendesk", "zoho-cliq"]);
+  assert.deepEqual(shown.sort(), ["asana", "box", "front", "google-analytics", "google-search-console", "google-workspace", "hubspot", "pagerduty", "personio", "shiphero", "slack", "whoop", "xero", "zendesk", "zoho-cliq"]);
   for (const [folder, provider] of [["xero"], ["personio"], ["whoop"], ["zoho-cliq"], ["shiphero"], ["better-stack"], ["emails", "outlook_oauth"]]) {
     const { out, guided } = await drawn(folder, { provider });
     assert.equal(guided, out.some((l) => l.startsWith("S:")), folder);
@@ -1020,7 +1020,7 @@ test("showsInlineSetupGuide says exactly where the steps are drawn, for every bu
   assert.equal(K.showsInlineSetupGuide({ setupStepItems: [] }, { flow: "remote_mcp_oauth", remote_mcp_oauth: { client_id: "{client_id}" } }), false, "no steps to draw");
 });
 
-const GUIDED = [...Object.keys(OWN_APP), "personio", "whoop", "zoho-cliq", "google-workspace", "slack", "shiphero"];
+const GUIDED = [...Object.keys(OWN_APP), "personio", "whoop", "zoho-cliq", "google-analytics", "google-search-console", "google-workspace", "slack", "shiphero"];
 
 test("a page that makes the app ready-made leaves nowhere to put an address, and is linked once", async () => {
   for (const folder of ["google-workspace", "slack"]) {
@@ -1291,8 +1291,14 @@ test("stopped with an address on its way: the next try starts free, and the old 
 
 test("the paste always says where its address is found, the page is a plain press under it, and the foot's button waits as K21 asks", async () => {
   const sheet = await waiting({ start: started() });
-  assert.equal(sheet.field().hint, "Copy it from the address bar after you approve.", "asked for by the hub or opened by hand");
   const body = KINDS.slice(KINDS.indexOf("function RemoteKind"), KINDS.indexOf("\nfunction ", KINDS.indexOf("function RemoteKind") + 10));
+  // Read as it is written: the stand-in draws the field once, before the sign-in has started.
+  const hint = /hint=\{(started\(\)\?\.callback_mode === "paste" \? "[^"]+" : "[^"]+")\}/.exec(body)?.[1];
+  assert.ok(hint, "one hint for each way the address is asked for");
+  const says = (callback_mode) => new Function("started", `return ${hint};`)(() => callback_mode && { callback_mode });
+  assert.equal(says("paste"), "After you approve, the page may not load. Copy its address from the address bar.", "asked for by the hub: nothing may answer there");
+  assert.equal(says("hub"), "Copy it from the address bar after you approve.", "opened by hand");
+  assert.equal(sheet.field().hint, says(undefined));
   assert.match(body, /placeholder=\{siteOf\(started\(\)\?\.redirect_uri\) \? `Starts with \$\{siteOf\(started\(\)\?\.redirect_uri\)\}` : undefined\}/, "never an address that looks filled in");
   assert.match(body, /<Btn icon="i-open" onClick=\{\(\) => void openOut\(started\(\)\?\.authorize_url\)\}>\s+Open the page again/);
   assert.match(body, /get busy\(\) \{\s+return sending\(\);/, "read by the button alone, never as act is made");

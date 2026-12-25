@@ -1523,8 +1523,8 @@ fragment: what a service needs said there goes in `extra_params`, where it
 is checked and shown to the owner. A hosted server's sign-in
 (`remote_mcp_oauth`) takes no `oauth`: it never reads it. `scopes` is one list for every
 level, or a list per level: `{ "read_only": [...], "standard": [...] }`.
-`token_env` (optional) is the variable the access token reaches the
-program in when it runs (`SF_ACCESS_TOKEN`): a secret's variable, like
+`token_env` (optional) is the variable the access token (or what
+`token_format` says) reaches the program in when it runs (`SF_ACCESS_TOKEN`): a secret's variable, like
 `vault.session_env`, so it is never an input's, a profile's or the vault's
 own, and no `env_overrides` entry may name it.
 
@@ -1537,6 +1537,7 @@ These `oauth` keys are for `oauth_pkce` only, each optional:
 | `scope_delimiter` | What the scopes are joined with in the authorization address: `" "` (left out, RFC 6749) or `","` (Zoho). |
 | `scope_in_token_request` | `true`: the scopes are sent in each token request too (the code's and a renewal's), for a server that grants its own default where that request names none (Zendesk's `read write`). A sign-in or a renewal granted more than them, or whose answer does not say what it granted, is refused at every level, not Read-only alone. Needs `scopes` at every level offered. Left out: `false`. |
 | `redirect` | Where the browser comes back. `auto` (left out): the hub's own callback on the screen's `https://` origin where that origin's name is a public one, else a loopback address pasted back. `loopback`: always the loopback address pasted back, for a client that takes nothing else (Google's Desktop app clients). |
+| `token_format` | What `token_env` carries, for a way Pill signs in itself (`authorize_url` and `token_env`, no `login_args`). `access_token` (left out): the short-lived access token. `google_authorized_user_file`, a built-in's alone: the path of a private `0600` file made for the run alone, holding Google `authorized_user` credentials (`client_id`, `client_secret`, `refresh_token`), for a program that reads Application Default Credentials and renews its own access token (Google Analytics, Google Search Console). It needs `client_id`, and a `client_secret` naming one `required` text secret. The refresh token and client secret then reach the machine that keeps the profile, kept with its secrets and scrubbed from output. |
 | `use_pkce` | `false` for a confidential client whose server takes no PKCE (Intuit): no `code_challenge` is sent and no `code_verifier` traded. Needs `client_secret` or `broker_url`, and `false` is a built-in's alone. Left out: `true`. |
 | `discovery_url` | A built-in's alone. The server's OpenID discovery document; a `{select.part}` may name one per environment. Its `authorization_endpoint`, `token_endpoint` and `revocation_endpoint` are used over the addresses written here, each `https://` on a host `permissions.network` names. |
 | `broker_url` | A built-in's alone. The broker that keeps the client's secret, for a vendor that takes confidential clients alone. The hub calls it with small JSON bodies: `GET /client?env=`, `POST /token`, `/refresh` and `/revoke`. Needs `redirect_uri`, and never stands beside `client_id`, `client_secret` or `redirect`. |
@@ -1552,9 +1553,10 @@ discovery document names is held to the same rule as an `authorize_url`: no
 query and no fragment.
 
 A sign-in through a `broker_url` ends only on `invalid_grant`; any other
-refusal passes. When its profile is removed, its level lowered, its
-integration disconnected or another company signed in to in its place, the
-hub lets it go at once and revokes it at the vendor.
+refusal passes. When its profile is removed, moved to another machine or
+given another way in, its level lowered, its secrets cleared, its integration
+disconnected or another company signed in to in its place, the hub lets it go
+at once and revokes it at the vendor.
 
 
 `test_args` is a read-only call (`auth status`) that proves the sign-in

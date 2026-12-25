@@ -1621,12 +1621,18 @@ pub fn sign_in_keys(store: &SqliteStore, command: &Command) -> Result<Vec<String
     Ok(keys)
 }
 
-/// Lets go of each sign-in in `keys` the key store keeps, and of every
-/// session the hub holds with a hosted server under one of them. Whether
-/// all that was kept is gone.
+/// Lets go of each sign-in in `keys` the key store keeps, of every session
+/// the hub holds with a hosted server under one of them and every one a
+/// program's MCP server has on its machine, and of what a program's machines
+/// were handed ([`crate::integrations::oauth_pkce::let_go_soon`]: after any
+/// finish or delivery of it under way, never waited for here). Whether all
+/// that was kept is gone.
 pub fn forget_sign_ins(way: &WayIn, keys: &[String]) -> bool {
     let mut all = true;
     for key in keys {
+        // What each machine was handed of a program's own sign-in
+        // (`oauth_pkce`), so one signed in again is always handed over.
+        way.remote_mcp_oauth.cli.forget_marks(key);
         if way.keys.secret_set_at(key).is_none() {
             continue;
         }
@@ -1638,8 +1644,14 @@ pub fn forget_sign_ins(way: &WayIn, keys: &[String]) -> bool {
     if let Some(mcp) = way.mcp.get() {
         for key in keys {
             mcp.forget_remote_sign_in(key);
+            if let Some((integration, profile)) = crate::integrations::oauth_pkce::of_key(key) {
+                mcp.end_profile_sessions(&integration, &profile);
+            }
         }
         mcp.refresh_soon();
+    }
+    for key in keys {
+        crate::integrations::oauth_pkce::let_go_soon(way, key);
     }
     all
 }
@@ -1662,9 +1674,9 @@ pub(crate) async fn narrowing(way: &WayIn, profile: pill_proto::IntegrationProfi
     let entry = way.custom_plugins.for_owner().get(&row.integration_id)?.clone();
     if entry.manifest.runtime.mode != RuntimeMode::RemoteMcp {
         // A program's own sign-in the hub keeps: its scopes are its level's,
-        // so a lower level signs it out as well.
-        let kept = crate::integrations::oauth_pkce::signs_in(&entry, row.provider.as_deref()) && way.keys.secret_set_at(&crate::remote_mcp::token_key(&row.integration_id, Some(row.id.as_str()))).is_some();
-        return kept.then(|| (row.id.clone(), crate::remote_mcp::token_key(&row.integration_id, Some(row.id.as_str()))));
+        // so a lower level signs it out as well. None kept yet may be one
+        // being finished now: [`narrow`] waits for it, and sees.
+        return crate::integrations::oauth_pkce::signs_in(&entry, row.provider.as_deref()).then(|| (row.id.clone(), crate::remote_mcp::token_key(&row.integration_id, Some(row.id.as_str()))));
     }
     // An API key holds no level of its own: the hub holds each call to the
     // profile's level as it is made, so lowering it keeps the key.
@@ -1685,6 +1697,11 @@ pub(crate) async fn narrowing(way: &WayIn, profile: pill_proto::IntegrationProfi
 /// - the change made, the hub's sessions under it end and the profile is
 ///   told to sign in again ([`NARROWED_REASON`]), only where one was kept.
 pub(crate) async fn narrow(way: &WayIn, envelope: pill_proto::Envelope, profile: pill_proto::IntegrationProfileId, key: String) -> Result<Applied, Rejected> {
+    // A program's sign-in is let go, and its level lowered, with nothing
+    // else of it under way: one being finished or renewed is kept before
+    // this, and let go here, or finds the level lowered after.
+    let turn = way.remote_mcp_oauth.cli.turn(&key);
+    let _held = turn.lock().await;
     let store = RemoteMcpTokenStore::new(way.keys.clone());
     let held = way.keys.secret_set_at(&key).is_some();
     let kept = if held { store.load(&key).map(|(tokens, _)| tokens) } else { None };
@@ -1700,11 +1717,11 @@ pub(crate) async fn narrow(way: &WayIn, envelope: pill_proto::Envelope, profile:
                     mcp.refresh_soon();
                 }
                 // Revoked at its vendor as one removed is, unless a sign-in
-                // of this profile at the lower level is what lowered it: that
-                // one may be to the same company, and sees to this one.
-                if !way.remote_mcp_oauth.cli.finishing(profile.as_str()) {
-                    crate::integrations::oauth_broker::spawn_revokes(way, kept.clone().into_iter().collect());
-                }
+                // of this profile is being finished, which may be what
+                // lowered it: that one may be to the same company, and sees
+                // to this one.
+                let mine = way.remote_mcp_oauth.cli.leave_to_finish(profile.as_str(), kept.clone().into_iter().collect());
+                crate::integrations::oauth_broker::spawn_revokes(way, mine);
                 crate::integrations::oauth_pkce::forget_delivered(way, &profile).await;
                 mark_signed_out(way, &profile, NARROWED_REASON).await;
                 // Its sign-in let go: what a retention-bound integration

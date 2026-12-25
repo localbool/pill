@@ -1373,6 +1373,13 @@ impl WayIn {
         if matches!(envelope.command, Command::IntegrationProfileUpdate(_) | Command::IntegrationUpdate(_)) {
             built_on_heap(|| self.mark_moves_unchecked(&mut envelope.command)).await?;
         }
+        // A profile whose sign-in the hub hands its machine, moved to
+        // another one, renamed or given another way in: where it is signed
+        // in is noted before it moves.
+        let moving = match crate::integrations::oauth_pkce::moving(&envelope.command) {
+            Some(moving) => built_on_heap(|| crate::integrations::oauth_pkce::may_move(self, moving)).await,
+            None => Vec::new(),
+        };
         // A hosted MCP server's profile lowered to a narrower level: the
         // sign-in it holds (a broader grant) is let go before the level
         // changes (refused where it cannot be, kept again where the change is
@@ -1386,6 +1393,12 @@ impl WayIn {
                     return built_on_heap(|| crate::remote_mcp_oauth::narrow(self, envelope, profile, key)).await.map(|done| Applying::Answered(Box::new(done)));
                 }
             }
+        }
+        // Moved, its sign-in is let go and taken back from the machine it
+        // left, never copied to the next; renamed, it is taken back from
+        // under its old name.
+        if !moving.is_empty() {
+            return built_on_heap(|| crate::integrations::oauth_pkce::apply_move(self, envelope, moving)).await.map(|done| Applying::Answered(Box::new(done)));
         }
         // A profile removed, or a connection with its profiles: once kept,
         // each profile's secrets and folder are wiped off its machine (best

@@ -14,6 +14,9 @@
 //! - Its profile removed or QuickBooks disconnected: let go here at once,
 //!   wiped off the machine, and revoked at Intuit, tried again while the
 //!   broker is busy.
+//! - Moved to another machine, cleared, stopped or found gone: both of its
+//!   variables taken back from every machine, in one order each, and the
+//!   sign-in revoked once.
 //! - Held back from a member until it is offered.
 //!
 //! Every name, id and token here is synthetic.
@@ -304,10 +307,41 @@ impl World {
         handed
     }
 
-    /// The studio wipes a removed profile: its token and company with it.
+    /// The studio wipes a removed profile, and gives back what it was handed
+    /// for it, asked for apart (a machine away is asked again): in either
+    /// order.
     async fn wipes(&mut self, slug: &str) {
-        let order = self.answers(IntegrationResult::ProfileWiped { removed_secrets: true, removed_profile_dir: true }).await;
-        assert!(matches!(&order.op, IntegrationOp::ProfileWipe { integration_id, profile } if integration_id == "quickbooks" && profile == slug), "{:?}", order.op);
+        let (mut wiped, mut cleared) = (false, false);
+        while !(wiped && cleared) {
+            let order = tokio::time::timeout(QUICK, self.studio.until("the studio's order", order_of)).await.expect("the studio is asked");
+            let result = match &order.op {
+                IntegrationOp::ProfileWipe { integration_id, profile } if integration_id == "quickbooks" && profile == slug && !wiped => {
+                    wiped = true;
+                    IntegrationResult::ProfileWiped { removed_secrets: true, removed_profile_dir: true }
+                }
+                IntegrationOp::ProfileSecretClear { profile, keys, .. } if profile == slug && *keys == [TOKEN_ENV, REALM_ENV] && !cleared => {
+                    cleared = true;
+                    IntegrationResult::SecretsCleared { cleared: keys.clone() }
+                }
+                other => panic!("{other:?}"),
+            };
+            self.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result })).await;
+        }
+    }
+
+    /// What the hub has noted machines hold: none once all is given back.
+    fn noted(&self) -> Option<String> {
+        self.hub.keys.test_secret("remote_mcp:@handed").map(|(text, _)| text)
+    }
+
+    async fn nothing_noted(&self) {
+        for _ in 0..400 {
+            if self.noted().is_none() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("nothing left on any machine: {:?}", self.noted());
     }
 
     /// The revocations the broker is asked for, once there are `n`.
@@ -571,7 +605,9 @@ async fn a_lowered_level_revokes_its_sign_in_but_never_the_one_that_follows() {
     w.sign_in(&books, REALM).await;
     let lower = w.later("integration.profile_update", lowered.clone());
     w.clears().await;
-    lower.await.unwrap().unwrap();
+    // Its take-back runs under the sign-in's lock, which lowering holds
+    // already: taken a second time it would never be answered.
+    tokio::time::timeout(QUICK, lower).await.expect("lowered, never waiting on itself").unwrap().unwrap();
     assert!(w.kept(&books).is_none());
     assert_eq!(w.revoked_exactly(1).await, [rt(1)]);
 
@@ -598,4 +634,159 @@ async fn a_lowered_level_revokes_its_sign_in_but_never_the_one_that_follows() {
     tokio::time::sleep(Duration::from_millis(6_000)).await;
     assert_eq!(w.intuit.posted("/revoke").len(), 2, "the later try could end the new sign-in");
     assert_eq!(w.kept(&books).unwrap().refresh_token, Some(rt(4)));
+}
+
+const LAPTOP: &str = "nod_01JD0000000000000000000002";
+const LAPTOP_KEY: &str = "the-key-of-the-laptop";
+
+/// Whatever lets a sign-in of two variables go takes both back, in one order
+/// a machine, and revokes it at Intuit once: its profile moved to another
+/// machine, its secrets cleared by either variable, or the sign-in stopped
+/// as its machine is handed it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_way_out_takes_both_variables_back_and_revokes_once() {
+    let mut w = World::open("oauth-broker-ways-out").await;
+    let work = w.work.clone();
+    w.member.done("node.pair", json!({ "id": LAPTOP, "name": "laptop", "public_key": pill_hub::keys::digest(LAPTOP_KEY) }));
+
+    // Moved: signed out, never copied to the laptop.
+    w.sign_in(&work, REALM).await;
+    let noted = w.noted().expect("noted as it is handed over");
+    assert!(noted.contains(TOKEN_ENV) && noted.contains(REALM_ENV) && !noted.contains("qbo-") && !noted.contains(REALM), "each variable, and no value: {noted}");
+    w.member.done("integration.profile_update", json!({ "profile": work, "node": LAPTOP }));
+    w.clears().await;
+    assert!(w.kept(&work).is_none() && w.auth_state().await == ProfileAuthState::Expired);
+    assert_eq!(w.revoked_exactly(1).await, [rt(1)]);
+    w.nothing_noted().await;
+    w.member.done("integration.profile_update", json!({ "profile": work, "clear": ["node"] }));
+
+    // Cleared by the company's variable alone: the sign-in whole.
+    w.sign_in(&work, REALM).await;
+    let clear = w.later("integration.profile_secret_clear", json!({ "integration_id": "quickbooks", "profile_id": work, "keys": [REALM_ENV] }));
+    w.clears().await;
+    assert_eq!(clear.await.unwrap().unwrap()["output"]["cleared_keys"], json!([REALM_ENV]));
+    assert!(w.kept(&work).is_none());
+    assert_eq!(w.revoked_exactly(2).await, [rt(1), rt(2)]);
+    w.nothing_noted().await;
+
+    // Stopped as its machine is handed it.
+    let (flow, done) = w.finishing(&work, REALM);
+    let order = tokio::time::timeout(QUICK, w.studio.until("the studio's order", order_of)).await.expect("handed over");
+    assert!(matches!(&order.op, IntegrationOp::ProfileSecretSet { .. }), "{:?}", order.op);
+    w.member.done("integration.remote_mcp_oauth_cancel", json!({ "flow_id": flow }));
+    w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::SecretsSaved { saved: vec![TOKEN_ENV.into(), REALM_ENV.into()] } })).await;
+    w.clears().await;
+    let refused = done.await.unwrap().unwrap_err().to_string();
+    assert!(refused.contains("was stopped"), "{refused}");
+    assert!(w.kept(&work).is_none());
+    assert_eq!(w.revoked_exactly(3).await, [rt(1), rt(2), rt(3)]);
+    w.nothing_noted().await;
+}
+
+/// Orphans: what a machine still holds of a sign-in that is no longer kept
+/// (a hub stopped halfway through letting it go) is taken back on the next
+/// tick, both variables; so is one noted by its token's variable alone, once
+/// the hub hands the profile its sign-in again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_orphaned_sign_ins_variables_are_all_taken_back() {
+    let mut w = World::open("oauth-broker-orphan").await;
+    let work = w.work.clone();
+    let key = token_key("quickbooks", Some(&work));
+    w.sign_in(&work, REALM).await;
+    w.hub.keys.drop_secret(&key).unwrap();
+    let way = w.hub.way.clone();
+    let tick = tokio::spawn(async move { pill_hub::integrations::oauth_pkce::refresh_all(&way).await });
+    w.clears().await;
+    tick.await.unwrap();
+    w.nothing_noted().await;
+
+    // The list as a hub that knew of one variable wrote it.
+    w.sign_in(&work, REALM).await;
+    let mut noted: Vec<Value> = serde_json::from_str(&w.noted().unwrap()).unwrap();
+    noted.retain(|kept| kept["place"]["env"] == TOKEN_ENV);
+    noted.iter_mut().for_each(|kept| drop(kept.as_object_mut().unwrap().remove("current")));
+    assert_eq!(noted.len(), 1);
+    w.hub.keys.put_secret("remote_mcp:@handed", &json!(noted).to_string(), T0).unwrap();
+    w.clock.advance(HOUR);
+    w.passes().await;
+    assert!(w.noted().unwrap().contains(REALM_ENV), "noted with its token from then on");
+    w.member.done("integration.profile_remove", json!({ "profile": work }));
+    w.wipes("work").await;
+    w.nothing_noted().await;
+}
+
+/// A level its owner lowers while the next sign-in's code is traded: the
+/// sign-in before it, let go then, is revoked, and so is the new one, which
+/// is not kept. Neither is left at Intuit with nothing of it here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_level_lowered_while_a_code_is_traded_leaves_nothing_at_intuit() {
+    let mut w = World::open("oauth-broker-trade-lowered").await;
+    let books = w.profile_add("books", "standard");
+    w.sign_in(&books, REALM).await;
+    *w.intuit.during_trade.lock().unwrap() = Some(w.meanwhile("integration.profile_update", json!({ "profile": books, "capability_tier": "read_only" })));
+    let (_, done) = w.finishing(&books, REALM);
+    w.clears().await;
+    let refused = tokio::time::timeout(QUICK, done).await.expect("refused, the studio handed nothing").unwrap().unwrap_err().to_string();
+    assert!(refused.contains("level was lowered"), "{refused}");
+    assert!(w.kept(&books).is_none());
+    assert_eq!(w.revoked_exactly(2).await, [rt(1), rt(2)]);
+    w.nothing_noted().await;
+}
+
+/// Two sign-ins of one profile to one company finished at once, one of them
+/// lowering its level: the one refused revokes nothing, neither the sign-in
+/// before them nor its own grant, whether it ends before the other is kept
+/// or after. Revoking either could end the one kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_sign_ins_finished_at_once_never_revoke_the_company_kept() {
+    let mut w = World::open("oauth-broker-two-at-once").await;
+    let books = w.profile_add("books", "standard");
+    for (round, refused_first) in [true, false].into_iter().enumerate() {
+        if round > 0 {
+            w.member.done("integration.profile_update", json!({ "profile": books, "capability_tier": "standard" }));
+        }
+        w.sign_in(&books, REALM).await;
+
+        // At the level it has, held inside its trade.
+        let (go, wait) = tokio::sync::oneshot::channel::<()>();
+        *w.intuit.during_trade.lock().unwrap() = Some(Box::pin(async move { wait.await.unwrap() }));
+        let (_, same) = w.finishing(&books, REALM);
+        for _ in 0..400 {
+            if w.intuit.during_trade.lock().unwrap().is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(w.intuit.during_trade.lock().unwrap().is_none(), "being traded");
+
+        // The one that lowers it: the level lowered, the sign-in before let
+        // go, and its machine asked for that one.
+        let started = w.member.done("integration.remote_mcp_oauth_start", json!({ "integration_id": "quickbooks", "profile_id": books, "tier": "read_only", "callback_origin": "https://hub.example.com" }))["output"].clone();
+        let state = param(started["authorize_url"].as_str().unwrap(), "state").unwrap();
+        let lower = w.later("integration.remote_mcp_oauth_finish", json!({ "flow_id": started["flow_id"], "returned_url": format!("{PASTE}?code=c&state={state}&realmId={REALM}") }));
+        let order = tokio::time::timeout(QUICK, w.studio.until("the studio's order", order_of)).await.expect("asked for the one before");
+        assert!(matches!(&order.op, IntegrationOp::ProfileSecretClear { .. }), "{:?}", order.op);
+        let cleared = NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::SecretsCleared { cleared: vec![TOKEN_ENV.into(), REALM_ENV.into()] } });
+
+        let refused = if refused_first {
+            // Refused while nothing is kept: the other waits for the studio.
+            go.send(()).unwrap();
+            let refused = tokio::time::timeout(QUICK, same).await.expect("refused").unwrap().unwrap_err().to_string();
+            assert!(w.kept(&books).is_none());
+            w.studio.send(&cleared).await;
+            assert_eq!(w.keeps().await.1, REALM);
+            assert_eq!(lower.await.unwrap().unwrap()["output"]["state"], "done");
+            refused
+        } else {
+            w.studio.send(&cleared).await;
+            assert_eq!(w.keeps().await.1, REALM);
+            assert_eq!(lower.await.unwrap().unwrap()["output"]["state"], "done");
+            go.send(()).unwrap();
+            tokio::time::timeout(QUICK, same).await.expect("refused").unwrap().unwrap_err().to_string()
+        };
+        assert!(refused.contains("level was lowered"), "{refused}");
+        // Each round: the one before, the one refused, the one kept.
+        assert_eq!(w.kept(&books).unwrap().refresh_token, Some(rt(round as u32 * 3 + 3)));
+        assert!(w.revoked_exactly(0).await.is_empty(), "the company still signed in to, refused first: {refused_first}");
+    }
 }

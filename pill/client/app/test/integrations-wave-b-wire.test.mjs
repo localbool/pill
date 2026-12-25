@@ -145,6 +145,14 @@ test("a machine that is away does not hold a removal up, and says something stay
   const other = await A.removeProfile("gitlab", { id: "ipf_3" });
   assert.deepEqual(other, { ok: true, left: true, away: false });
   assert.equal(A.leftSays(other, "Studio", true), " Pill could not confirm its sign-in was removed from Studio.");
+  // Only a machine it was on before still keeps it (the hub's words): never said of the one it is on.
+  const held = /_ if spot\.node != here\.node => format!\("\{name\} ([^"]+)"\)/.exec(source("../../../crates/hub/src/integrations/oauth_pkce.rs"))?.[1];
+  assert.ok(held, "the hub's words");
+  globalThis.__wire.answers["integration.profile_secret_clear"] = { ok: false, reason: `QuickBooks ${held}` };
+  const earlier = await A.removeProfile("quickbooks", { id: "ipf_4" });
+  assert.deepEqual(earlier, { ok: true, left: true, away: false, earlier: true });
+  assert.equal(A.leftSays(earlier, "Studio", true), " Its sign-in is still on a machine it was on before.");
+  assert.deepEqual(await A.disconnectAll("quickbooks", "icn_4", [{ id: "ipf_4" }]), earlier, "disconnected: the same");
   assert.equal(A.leftSays({ left: true, away: true }, "Studio", true), " Its sign-in is still on Studio, which is not connected.");
   assert.equal(A.leftSays({ left: false, away: false }, "Studio", true), "");
   for (const f of ["Profile.tsx", "Detail.tsx"]) assert.doesNotMatch(source(`settings/integrations/${f}`), /which is not connected|on a machine that is not connected/, `${f}: the reason comes from leftSays`);

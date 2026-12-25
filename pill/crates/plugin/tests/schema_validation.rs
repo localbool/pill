@@ -2331,6 +2331,19 @@ fn an_oauth_token_variable_is_a_secret_variable() {
     for name in ["PATH", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "NODE_TLS_REJECT_UNAUTHORIZED", "HTTPS_PROXY", "DO_NOT_TRACK"] {
         cases.refused(&format!("an OAuth token in {name}"), template(), |m| m["auth"] = device(name), "/auth/oauth/token_env", "not");
     }
+    let pkce = |format: &str| json!({
+        "flow": "oauth_pkce",
+        "secrets": [{ "name": "client_secret", "env": "SF_CLIENT_SECRET", "label": "Client secret", "required": true }],
+        "oauth": { "authorize_url": "https://example.com/authorize", "token_url": "https://example.com/token", "client_id": "pill", "client_secret": "{client_secret}", "token_env": "SF_ACCESS_TOKEN", "token_format": format },
+    });
+    cases.valid("a sign-in handed over as its access token", template(), |m| m["auth"] = pkce("access_token"));
+    cases.refused("an owner's plugin handed what renews its sign-in", template(), |m| m["auth"] = pkce("google_authorized_user_file"), "/auth/oauth/token_format", "not");
+    cases.refused("one in a way of several", template(), |m| {
+        let mut way = pkce("google_authorized_user_file");
+        way.as_object_mut().unwrap().extend([("id".to_owned(), json!("browser")), ("name".to_owned(), json!("Browser"))]);
+        m["auth"] = json!({ "providers": [way, { "id": "device", "name": "Device", "flow": "device_code", "login_args": ["auth", "login"] }] });
+    }, "/auth/providers/0/oauth/token_format", "not");
+    cases.refused("a token format not in the list", template(), |m| m["auth"] = pkce("id_token"), "/auth/oauth/token_format", "enum");
     cases.refused("an OAuth key not in the list", template(), |m| m["auth"] = json!({ "flow": "device_code", "oauth": { "token_url": "https://example.com/token", "device_url": "https://example.com/device", "token_file": "x" } }), "/auth/oauth/token_file", "propertyNames");
 }
 

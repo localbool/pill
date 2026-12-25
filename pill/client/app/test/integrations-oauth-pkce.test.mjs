@@ -1,5 +1,5 @@
 // A program's own OAuth sign-in run by the hub (`oauth_pkce` with `auth.oauth.token_env`): Email's Google and
-// Microsoft ways and Zoho Cliq. Which ways the sheet signs in through the hub (`hubSignIn`, the roster's `hub_signin`),
+// Microsoft ways, Zoho Cliq, and the `stdio_mcp` servers Google Analytics and Google Search Console. Which ways the sheet signs in through the hub (`hubSignIn`, the roster's `hub_signin`),
 // that the sheet runs the hub's sign-in with the program added first and tested after, that the member's own client is
 // shown the addresses to allow, and that lowering such a profile's level asks first (it signs it out). No page.
 
@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 import { load } from "./ts.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -72,7 +73,7 @@ test("the hub signs in oauth_pkce ways with a token_env and no login of the prog
   assert.equal(types.hubSignIn(undefined), false);
 });
 
-test("the roster marks Email's Google and Outlook ways, Zendesk, Zoho Cliq and QuickBooks, and no other way", () => {
+test("the roster marks Email's Google and Outlook ways, Google Analytics, Search Console, QuickBooks, Zendesk and Zoho Cliq, and no other way", () => {
   const email = rosterOf("dev.pill.emails");
   const marked = email.auth.providers.filter((w) => w.hub_signin).map((w) => w.id);
   assert.deepEqual(marked, ["google_oauth", "outlook_oauth"]);
@@ -89,7 +90,7 @@ test("the roster marks Email's Google and Outlook ways, Zendesk, Zoho Cliq and Q
   // Every other built-in way is drawn as it was.
   const all = ROSTER.split("\n").filter((l) => l.trim().startsWith('{"id":"')).map((l) => JSON.parse(l.trim().replace(/,$/, "")));
   const others = all.flatMap((m) => [m.auth, ...(m.auth.providers ?? [])].filter((w) => w.hub_signin).map((w) => `${m.id}:${w.id ?? ""}`));
-  assert.deepEqual(others.sort(), ["dev.pill.emails:google_oauth", "dev.pill.emails:outlook_oauth", "dev.pill.quickbooks:", "dev.pill.zendesk:", "dev.pill.zoho-cliq:"].sort());
+  assert.deepEqual(others.sort(), ["dev.pill.emails:google_oauth", "dev.pill.emails:outlook_oauth", "dev.pill.google-analytics:", "dev.pill.google-search-console:", "dev.pill.quickbooks:", "dev.pill.zendesk:", "dev.pill.zoho-cliq:"].sort());
   // A program that runs its own browser sign-in (vdirsyncer's Google) is not one.
   assert.ok(!rosterOf("dev.pill.vdirsyncer").auth.providers.find((w) => w.id === "google").hub_signin);
 });
@@ -118,6 +119,47 @@ test("no secret or token variable reaches the sheet, and the manifests agree wit
   }
 });
 
+test("Google Analytics and Search Console: a stdio_mcp server signed in through the member's own Desktop client, no key file", () => {
+  const PERSONAL = "https://console.cloud.google.com/auth/overview/personal?clientType=desktop";
+  for (const [folder, scope, tool] of [
+    ["google-analytics", "https://www.googleapis.com/auth/analytics.readonly", "get_account_summaries"],
+    ["google-search-console", "https://www.googleapis.com/auth/webmasters.readonly", "list_sites"],
+  ]) {
+    const m = manifest(folder);
+    const r = rosterOf(`dev.pill.${folder}`);
+    assert.equal(r.runtime.mode, "stdio_mcp", folder);
+    assert.deepEqual(r.runtime.capability_tiers, ["read_only"], folder);
+    // What the hub is told: Google's credentials file, a loopback return, reading alone, no access of the client's added.
+    const o = m.auth.oauth;
+    assert.deepEqual([o.token_env, o.token_format, o.redirect, o.client_id, o.client_secret], ["GOOGLE_APPLICATION_CREDENTIALS", "google_authorized_user_file", "loopback", "{client_id}", "{client_secret}"], folder);
+    assert.deepEqual(o.scopes, { read_only: [scope] }, folder);
+    assert.deepEqual(o.extra_params, { access_type: "offline", prompt: "consent", include_granted_scopes: "false" }, folder);
+    assert.equal(m.auth.test_mcp_tool.name, tool, folder);
+    // What the sheet draws: the client's ID and secret (sealed, asked for), the loopback address, the hub's sign-in.
+    assert.equal(types.hubSignIn(r.auth), true, folder);
+    assert.equal(types.cliRedirect(r.auth, "https://hub.example.com", "/oauth/remote-mcp/callback"), "http://127.0.0.1:51180/", folder);
+    assert.deepEqual(r.auth.fields.map((f) => [f.name, f.label, f.create_url]), [["client_id", "OAuth client ID", PERSONAL]], folder);
+    assert.deepEqual(r.auth.secrets.map((s) => [s.name, s.label, s.kind ?? "text", s.required]), [["client_secret", "OAuth client secret", "text", true]], folder);
+    assert.equal(new RegExp(r.auth.fields[0].pattern).test(r.auth.fields[0].placeholder), true, folder);
+    // Four steps of one sentence, the APIs one press away, a personal and a work account each with its own page, and the
+    // button named as it reads; a client made for an AI agent is Google Workspace's alone.
+    assert.deepEqual(r.setup_steps.map((s) => s.url?.replace(/apiid=.*/, "apiid=")), ["https://console.cloud.google.com/flows/enableapi?apiid=", PERSONAL, "https://console.cloud.google.com/auth/clients", undefined], folder);
+    for (const s of r.setup_steps) assert.doesNotMatch(s.text, /\. [A-Z]|[Pp]ress |127\.0\.0\.1|redirect/i, `${folder}: one sentence, and nothing to register`);
+    assert.match(r.setup_steps[1].text, /personal account.*Personal Mode.*Desktop OAuth client/, folder);
+    assert.match(r.setup_steps[2].text, /Workspace work account.*Audience Internal.*Desktop OAuth client/, folder);
+    assert.match(r.setup_steps[3].text, new RegExp(`click Continue to ${r.name}\\.$`), folder);
+    // One client for the two that call Google's ordinary APIs, said where it is asked for.
+    const other = folder === "google-analytics" ? "Google Search Console" : "Google Analytics";
+    assert.match(r.auth.fields[0].hint, new RegExp(`^Reuse one from ${other} in the same Google Cloud project, but not Google Workspace's\\.$`), folder);
+    assert.doesNotMatch(JSON.stringify(r), /Calendar & Contacts/, `${folder}: names nothing that is held back`);
+    assert.equal(r.setup_url, PERSONAL, folder);
+    // A client from before the steps were drawn: the API to turn on is said beside the client's link.
+    assert.match(r.auth.fields[0].create_note, /Turn on the Google .* API in its project\.$/, folder);
+    const line = ROSTER.split("\n").find((l) => l.includes(`"id":"dev.pill.${folder}"`));
+    for (const word of ["service account", "service_account", "serviceaccounts", "isAgent", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_OAUTH_CLIENT_SECRET", "token_format"]) assert.ok(!line.toLowerCase().includes(word.toLowerCase()), `${folder} carries ${word}`);
+  }
+});
+
 test("the sheet runs the hub's sign-in for such a way, the program added first and tested after", () => {
   assert.match(KINDS, /function OauthKind\(p: \{ x: Setup \}\): JSX\.Element \{\n(\s*\/\/.*\n)*\s*if \(hubSignIn\(p\.x\.way\)\) return <RemoteKind x=\{p\.x\} cli \/>;/);
   const kind = KINDS.slice(KINDS.indexOf("function RemoteKind("), KINDS.indexOf("// ------------------------------------------------------------------ browser_session"));
@@ -131,6 +173,28 @@ test("the sheet runs the hub's sign-in for such a way, the program added first a
   assert.match(kind, /if \(cli\) return brokered\(x\.way\) \? \[\] : \[cliRedirect\(x\.way, hubCallbackOrigin\(\), REMOTE_MCP_CALLBACK_PATH\)\];/, "the one address the hub sends, alone");
   assert.match(kind, /redirects\(\)\.length === 1 \? "Redirect URI" : "Redirect URIs"/, "one address, said as one");
   assert.match(kind, /<Show when=\{!cli\}>\s*<div class="um-int-f" data-k="whose">/, "no closed-server line for Pill's own program");
+});
+
+test("a Desktop client is shown its steps and no redirect address; every other client of the member's own keeps one", () => {
+  // A line of its own, over the address the hub sends: Google's page for a Desktop client has no field to put one in.
+  assert.match(KINDS, /if \(cli && pagesOf\(x\.way\)\.some\(\(u\) => readyMade\(u, undefined\)\)\) return \[\];\n\s*\/\/[^\n]*\n\s*if \(cli\) return brokered\(x\.way\) \? \[\] : \[cliRedirect\(/);
+  assert.doesNotMatch(KINDS, /Allow this in your app's settings/);
+  const desktop = (w) => [...(w.fields ?? []), ...(w.secrets ?? [])].some((d) => /[?&]clientType=desktop(?:&|$)/.test(d.create_url ?? ""));
+  const ways = ROSTER.split("\n").filter((l) => l.trim().startsWith('{"id":"')).map((l) => JSON.parse(l.trim().replace(/,$/, ""))).flatMap((m) => [m.auth, ...(m.auth.providers ?? [])].filter((w) => w.hub_signin).map((w) => [`${m.id}:${w.id ?? ""}`, desktop(w)]));
+  assert.deepEqual(ways.filter(([, d]) => d).map(([id]) => id).sort(), ["dev.pill.google-analytics:", "dev.pill.google-search-console:"]);
+});
+
+test("\"Can do\" says Read-only once: a scope that is only the level again is not listed, any other is as it was", () => {
+  const [fn] = /export function scopesFor[\s\S]*?\n\}\n/.exec(source("settings/integrations/parts.tsx"));
+  const scopesFor = new Function(`${ts.transpile(fn.replace("export ", ""), { target: ts.ScriptTarget.ES2022 })}\nreturn scopesFor;`)();
+  for (const id of ["google-analytics", "google-search-console"]) assert.deepEqual(scopesFor(rosterOf(`dev.pill.${id}`).auth, "read_only"), [], id);
+  const email = rosterOf("dev.pill.emails").auth.providers;
+  assert.deepEqual(scopesFor(email.find((w) => w.id === "google_oauth"), "read_only"), ["https://mail.google.com/"], "more than reading: said");
+  assert.equal(scopesFor(email.find((w) => w.id === "outlook_oauth"), "read_only").length, 2);
+  assert.ok(scopesFor(rosterOf("dev.pill.zoho-cliq").auth, "read_only").length > 0);
+  const two = ["https://x.example.com/drive.readonly", "https://x.example.com/calendar.readonly"];
+  assert.deepEqual(scopesFor({ scopes: two }, "read_only"), two, "several say which data is read");
+  assert.deepEqual(scopesFor({ scopes: { standard: ["https://x.example.com/a.readonly"] } }, "standard"), ["https://x.example.com/a.readonly"], "under another level it says something");
 });
 
 test("the redirect shown is the one the hub sends: loopback where pinned or where no vendor takes the hub's name", () => {

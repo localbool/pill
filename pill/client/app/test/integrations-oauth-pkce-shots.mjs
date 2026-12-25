@@ -9,26 +9,40 @@
 //   d-zoho-waiting    the wait once Continue is pressed: the program added, the profile made, Zoho's page open,
 //                     "Paste address instead" pressed
 //   e-zoho-detail     Zoho Cliq's page: Read-only and Standard, the 30-second "New message" trigger
+//   f-analytics-*     Google Analytics' sheet, `idle`: the steps to the member's own Desktop client, each with its page,
+//                     and no redirect address (Google asks a Desktop client for none); `waiting`: the wait once Continue
+//                     is pressed, its 127.0.0.1 address to paste; `api-off`: signed in, but Google's check answers that
+//                     the API is off, said as what to do under the same steps, and no profile left behind; `again`: a
+//                     profile signed in before, with no steps and no page to make a second client
+//   g-search-console-*  Google Search Console's, the same
+// A sheet of theirs taller than its screen is taken twice: its top, and `-end`, scrolled to its last line. Beside each,
+// what a picture cannot hold still is measured (`CRAFT`): pill buttons, no outline or shadow at rest, one numbered list,
+// each page linked once and 44px to a finger, fields of one height, nothing wider than its room.
 //   f-zendesk-card    the catalog, Zendesk's card in view
 //   g-zendesk-detail  Zendesk's page
 //   h-zendesk-idle    Zendesk's sheet, nothing typed: the subdomain, the member's own public client (no secret)
-//   i-zendesk-acme    the same with "acme" typed: the link to that Zendesk's own OAuth clients page, its end cut
-//                     with an ellipsis where the line is too narrow
+//   i-zendesk-acme    the same with "acme" typed: its first step links to that Zendesk's own OAuth clients page, whole
 //
 // The four `integration.remote_mcp_oauth_*` calls and the machine's install are answered in the page, on its line to
 // the sync worker: the start says `hub` (Zoho Cliq's is refused, as the hub refuses it, without its client secret), a
-// poll says `pending`, a cancel is done, the install is had. Nothing reaches a vendor, and no tab opens (`window.open`
+// poll says `pending` (`done` once `__shotsDone` is set, and the check then fails as Google's does with an API off), a
+// cancel is done, the install is had. Nothing reaches a vendor, and no tab opens (`window.open`
 // stood in). The record's own commands (connect, the profile) go to the real hub.
-// Not a test: it says what it could not reach and goes on.
+// Not a test: it says what it could not reach or what is not as asked, goes on, and exits 1.
 //
 //   CHROME=… node test/integrations-oauth-pkce-shots.mjs [folder]   (default $SHOTS_DIR or /tmp/oauth-pkce-shots)
 //   SHOTS_VIEWS=desktop,tablet,phone  SHOTS_MODES=ink,paper  SHOTS_DIST=<built app>
-//   SHOTS_WALK=zendesk   (that program's pictures alone: `zendesk`, or `others`)
+//   SHOTS_WALKS=email,zoho,google,zendesk   (which sheets; default all)
 //   SHOTS_PRINT_ONLY=a-email-google,c-zoho-idle  SHOTS_PRINT_Q=40  SHOTS_PRINT_SCALE=0.6   (print those, small, as WebP)
 
+import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
+import { signInSeeded } from "./integrations-signed-in.mjs";
+
+const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
 
 const out = resolve(process.argv[2] ?? process.env.SHOTS_DIR ?? "/tmp/oauth-pkce-shots");
 mkdirSync(out, { recursive: true });
@@ -56,10 +70,20 @@ const STUB = `(() => {
       case "integration.remote_mcp_oauth_start": {
         // Zoho Cliq's sheet types a client secret before Continue: a start without it is refused, as the hub does.
         if (args.integration_id === "dev.pill.zoho-cliq" && !args.secrets?.client_secret) return { ok: false, reason: "enter the OAuth client secret" };
+        // A Google Desktop client comes back to the loopback address alone, pasted back.
+        if (/google-(analytics|search-console)$/.test(args.integration_id)) {
+          if (!args.secrets?.client_secret) return { ok: false, reason: "enter the OAuth client secret" };
+          return { ok: true, output: { kind: "integration_remote_mcp_oauth_started", flow_id: flow, authorize_url: "https://accounts.google.com/o/oauth2/v2/auth?client_id=shots&state=shots", redirect_uri: "http://127.0.0.1:51180/", callback_mode: "paste", expires_in_secs: 600 } };
+        }
         const redirect = (args.callback_origin || location.origin) + "/oauth/remote-mcp/callback";
         return { ok: true, output: { kind: "integration_remote_mcp_oauth_started", flow_id: flow, authorize_url: "https://accounts.zoho.eu/oauth/v2/auth?client_id=1000.SHOTS&state=shots", redirect_uri: redirect, callback_mode: "hub", expires_in_secs: 600 } };
       }
+      case "integration.profile_test": {
+        const api = /analytics$/.test(args.integration_id) ? ["get_account_summaries", "Google Analytics Admin API", "analyticsadmin"] : ["list_sites", "Google Search Console API", "searchconsole"];
+        return { ok: true, output: { kind: "integration_tested", ok: false, error: "its test tool " + api[0] + " failed: Error executing tool " + api[0] + ": 403 " + api[1] + " has not been used in project 123456789012 before or it is disabled. Enable it by visiting https://console.developers.google.com/apis/api/" + api[2] + ".googleapis.com/overview?project=123456789012 then retry. If you enabled this API recently, wait a few minutes for the action to propagate to our systems and retry." } };
+      }
       case "integration.remote_mcp_oauth_poll":
+        if (globalThis.__shotsDone) return { ok: true, output: { kind: "integration_remote_mcp_oauth", flow_id: flow, state: "done" } };
       case "integration.remote_mcp_oauth_finish":
         return { ok: true, output: { kind: "integration_remote_mcp_oauth", flow_id: flow, state: "pending" } };
       case "integration.remote_mcp_oauth_cancel":
@@ -164,8 +188,7 @@ const openSheet = async (app, integration, more = {}) => {
 };
 
 /** Zendesk: its card, its page, its sheet before and after a subdomain is typed. */
-async function walkZendesk(app, tag, mode) {
-  await open(app, mode);
+async function zendesk(app, tag) {
   await page(app);
   // Its shelf first: the page opens on what is connected.
   const tab = `document.querySelector('#um-int-tab-business_finance')`;
@@ -183,23 +206,128 @@ async function walkZendesk(app, tag, mode) {
   await openSheet(app, "zendesk");
   await shot(app, "h-zendesk-idle", tag, {
     ready: `${text(".u-sheet")}.includes('Subdomain')`,
-    must: ["Subdomain", "Client identifier", "An admin does this once for the team.", "Read-only", "Standard", "Redirect URI", "Continue to Zendesk"],
+    must: ["Subdomain", "Client identifier", "choose Add OAuth client", "Read-only", "Standard", "Redirect URI", "Continue to Zendesk"],
     never: ["OAuth client identifier", "Client secret", "{subdomain}", "{client_id}"],
   });
   if (!(await type(app, "subdomain", "acme", "Subdomain"))) missed.push(`i-${tag}: no Subdomain field`);
-  const link = `document.querySelector('.u-sheet .um-int-where a.um-int-link')`;
+  const link = `document.querySelector('.u-sheet .um-int-guide a.um-int-link')`;
   await app.until(`!!${link}`, 10_000).catch(() => missed.push(`i-${tag}: no link`));
   await app.run(`${link}?.scrollIntoView({ block: 'center' })`);
   await shot(app, "i-zendesk-acme", tag, { must: ["acme.zendesk.com", "Client identifier"] });
   const facts = await app.run(`(() => { const a = ${link}; if (!a) return null; const box = a.closest('.u-sheet').getBoundingClientRect(); const cut = [...a.querySelectorAll('*')].filter((e) => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).overflow !== 'visible' && !e.classList.contains('u-sr')).map((e) => ({ cls: e.className, ends: getComputedStyle(e).textOverflow })); const r = a.getBoundingClientRect(); return { href: a.href, inside: r.left >= box.left && r.right <= box.right + 0.5, cut }; })()`);
   notes.push(`i-zendesk-acme-${tag}: link ${J(facts)}`);
   if (facts?.href !== "https://acme.zendesk.com/admin/apps-integrations/apis/oauth-clients") missed.push(`i-${tag}: link is ${facts?.href}`);
-  if (!facts?.inside || facts.cut.some((c) => c.ends !== "ellipsis")) missed.push(`i-${tag}: link cut without an ellipsis, or past the sheet`);
+  if (!facts?.inside || facts.cut.length) missed.push(`i-${tag}: link cut, or past the sheet`);
   await closeSheets(app);
 }
 
-async function walk(app, tag, mode) {
+const WALKS = (process.env.SHOTS_WALKS ?? "email,zoho,google,zendesk").split(",");
+
+/** What is not as asked of a Google sheet's craft, in words. */
+const CRAFT = (finger, steps) => `(() => {
+  const sheet = document.querySelector('.u-sheet');
+  if (!sheet) return ['no sheet'];
+  const css = (e) => getComputedStyle(e);
+  const seen = (sel) => [...sheet.querySelectorAll(sel)].filter((e) => e.getClientRects().length && !e.closest('.u-sr'));
+  const bad = [];
+  const n = seen('.um-int-guide > li').length;
+  if (n !== ${steps}) bad.push(n + ' steps, not ${steps}');
+  const counts = seen('.um-int-steps').filter((l) => css(l.querySelector('li'), '::before').content !== 'none').length;
+  if (counts > 1) bad.push(counts + ' numbered lists');
+  const links = seen('a.um-int-link');
+  if (links.length !== (${steps} ? 3 : 0)) bad.push(links.length + ' links');
+  if (new Set(links.map((a) => a.href)).size < links.length) bad.push('one page linked twice');
+  if (links.some((a) => !a.closest('.um-int-guide'))) bad.push('a page outside the steps');
+  if (${finger}) for (const a of links) if (a.getBoundingClientRect().height < 44) bad.push('a link ' + a.getBoundingClientRect().height + 'px tall');
+  if (seen('.um-int-copy-row, [data-k=redirect]').length) bad.push('a redirect address');
+  const boxed = (e) => ['Top', 'Right', 'Bottom', 'Left'].some((s) => parseFloat(css(e)['border' + s + 'Width']) > 0 && !/rgba\\(0, 0, 0, 0\\)|transparent/.test(css(e)['border' + s + 'Color'])) || css(e).boxShadow !== 'none';
+  for (const b of seen('button')) {
+    // A finger's 44px holds a 36px pill, in a border that is not painted: the radius is the pill's.
+    if (boxed(b) && b !== document.activeElement) bad.push('an outlined button: ' + (b.textContent || b.ariaLabel));
+    if (b.matches('.u-btn, .u-ib') && parseFloat(css(b).borderTopLeftRadius) < Math.min(b.clientWidth, b.clientHeight) / 2 - 0.5) bad.push('a square button: ' + (b.textContent || b.ariaLabel));
+  }
+  const fields = new Set(seen('.um-int-inputs input.u-input, .um-int-inputs .um-secret-box').map((e) => Math.round(e.getBoundingClientRect().height)));
+  if (fields.size > 1) bad.push('fields of ' + [...fields].join(' and ') + 'px');
+  for (const e of seen('.um-int-setup, .um-int-setup *')) if (!/^(INPUT|TEXTAREA|SELECT|svg|path)$/i.test(e.tagName) && css(e).display !== 'inline' && css(e).textOverflow !== 'ellipsis' && e.scrollWidth > e.clientWidth + 1) bad.push('wider than its room: ' + (e.className || e.tagName));
+  return bad;
+})()`;
+/** What scrolls in the sheet: its body, or the sheet itself. */
+const BODY = `[document.querySelector('.u-sheet'), ...document.querySelectorAll('.u-sheet *')].find((e) => e && /auto|scroll/.test(getComputedStyle(e).overflowY) && e.scrollHeight > e.clientHeight + 1)`;
+const scrolled = (app, to) => app.run(`(() => { const b = ${BODY}; if (!b) return false; b.scrollTop = ${to}; return true; })()`);
+
+/** One Google sheet with its setup in sight: its picture, its craft, and its end where it is taller than its screen. */
+async function setup(app, name, tag, finger, steps, more) {
+  await app.run("document.activeElement?.blur()");
+  await scrolled(app, 0);
+  await shot(app, name, tag, more);
+  for (const b of await app.run(CRAFT(finger, steps))) missed.push(`${name}-${tag}: ${b}`);
+  if (await scrolled(app, "b.scrollHeight")) {
+    await shot(app, name, `${tag}-end`, {});
+    await scrolled(app, 0);
+  }
+}
+
+/** The hub's own command, as the member; and its rows of a kind. */
+const cmd = (app, name, args) => JSON.parse(execFileSync(HUB, ["cmd", name, J(args), "--data", app.hub], { stdio: ["ignore", "pipe", "pipe"] }).toString());
+const rows = (app, kind) => JSON.parse(execFileSync(HUB, ["get", "rows", J({ kind }), "--data", app.hub]).toString()).result.map((r) => r.row);
+const idOf = (o) => o?.result?.output?.row?.id ?? o?.output?.row?.id ?? o?.result?.row?.id ?? "";
+
+/** Google Analytics and Google Search Console: the member's own Desktop client, step by step, and every way it goes on. */
+async function google(app, tag, finger) {
+  for (const [id, name, key, api, reuse] of [
+    ["google-analytics", "Google Analytics", "f-analytics", "Google Analytics Admin API", "Google Search Console"],
+    ["google-search-console", "Google Search Console", "g-search-console", "Google Search Console API", "Google Analytics"],
+  ]) {
+    const never = ["ervice account", "so Pill cannot inspect its code", "{client_id}", "/oauth/remote-mcp/callback", "Choose file", "Redirect URI", "127.0.0.1", "in your app's settings", "googleapis.com/auth", "undefined"];
+    const asked = { must: ["Personal Mode", "Audience Internal", "OAuth client ID", "OAuth client secret", `Reuse one from ${reuse} in the same Google Cloud project`, "Read-only"], never: [...never, "Create a Google OAuth client", "Calendar & Contacts"] };
+    await closeSheets(app);
+    await openSheet(app, id);
+    await setup(app, `${key}-idle`, tag, finger, 4, { ready: `${text(".u-sheet")}.includes('OAuth client ID')`, must: [...asked.must, `Continue to ${name}`], never: asked.never });
+    const go = async (state) => {
+      if (!(await type(app, "client_id", "1234567890-abc123.apps.googleusercontent.com", "OAuth client ID"))) missed.push(`${key}-${state}-${tag}: no client ID field`);
+      if (!(await type(app, "client_secret", "GOCSPX-shots-0123456789"))) missed.push(`${key}-${state}-${tag}: no client secret field`);
+      if (!(await click(app, ".u-sheet", /^Continue to /))) missed.push(`${key}-${state}-${tag}: no Continue`);
+    };
+    await go("waiting");
+    await shot(app, `${key}-waiting`, tag, {
+      ready: `!!document.querySelector('.u-sheet input[type=url]')`,
+      must: [`Waiting for you to approve in ${name}.`, "Address you were sent to", "After you approve, the page may not load. Copy its address from the address bar.", "Finish", "Stop waiting"],
+      never: ["GOCSPX-shots", "Paste address instead"],
+    });
+    // Approved at Google, whose own check then answers that the API is off.
+    await app.run("(globalThis.__shotsDone = true)");
+    await setup(app, `${key}-api-off`, tag, finger, 4, {
+      ready: `!!document.querySelector('.u-sheet .um-int-fault')`,
+      must: [...asked.must, `${api} is off in its Google Cloud project. Turn it on, wait a few minutes, then try again.`, "Try again"],
+      never: [...asked.never, "Connected", "propagate to our systems"],
+    });
+    await app.run("(globalThis.__shotsDone = false, true)");
+    await closeSheets(app);
+    const left = rows(app, "integration_profile").filter((p) => p.integration_id === id && !p.removed_at);
+    if (left.length) missed.push(`${key}-api-off-${tag}: a profile left behind (${left.map((p) => p.auth_state).join(", ")})`);
+    // Signed in before: its client is made.
+    const connection = idOf(cmd(app, "integration.connect", { integration_id: id, default_node: rows(app, "node").find((n) => !n.revoked && !n.sandbox)?.id }));
+    const profile = idOf(cmd(app, "integration.profile_add", { integration_id: id, name: "Work", capability_tier: "read_only", fields: { client_id: "1234567890-abc123.apps.googleusercontent.com" } }));
+    if (!signInSeeded(HUB, app.hub, (p) => p.id === profile).signed.length) missed.push(`${key}-again-${tag}: not signed in`);
+    await page(app, id);
+    await app.until(`${text(".us-page")}.includes('Work') && !${text(".us-page")}.includes('Unchecked')`, 20_000).catch(() => missed.push(`${key}-again-${tag}: its page never said it is signed in`));
+    await openSheet(app, id, { again: profile });
+    await setup(app, `${key}-again`, tag, finger, 0, { ready: `${text(".u-sheet")}.includes('OAuth client ID')`, must: ["OAuth client ID", "OAuth client secret"], never: asked.never });
+    await closeSheets(app);
+    cmd(app, "integration.profile_remove", { profile });
+    if (connection) cmd(app, "integration.disconnect", { connection });
+  }
+}
+
+async function walk(app, tag, mode, finger) {
   await open(app, mode);
+  if (WALKS.includes("google")) await google(app, tag, finger);
+  if (WALKS.includes("email")) await email(app, tag);
+  if (WALKS.includes("zoho")) await zoho(app, tag);
+  if (WALKS.includes("zendesk")) await zendesk(app, tag);
+}
+
+async function email(app, tag) {
   // a: Email, Google: the member's own client, its links, and the addresses to allow.
   await openSheet(app, "emails", { provider: "google_oauth" });
   await shot(app, "a-email-google", tag, {
@@ -215,8 +343,11 @@ async function walk(app, tag, mode) {
     must: ["Microsoft account email", "Application (client) ID", "Client secret", "Redirect URI", "Continue to Outlook"],
     never: ["so Pill cannot inspect its code", "App password"],
   });
-  // c: Zoho Cliq: nine data centers, its two levels, the member's own client.
   await closeSheets(app);
+}
+
+async function zoho(app, tag) {
+  // c: Zoho Cliq: nine data centers, its two levels, the member's own client.
   await openSheet(app, "zoho-cliq");
   await shot(app, "c-zoho-idle", tag, {
     ready: `${text(".u-sheet")}.includes('Data center')`,
@@ -248,7 +379,6 @@ const VIEWS = [
   ["tablet", 834, 1194, true],
   ["phone", 390, 844, true],
 ].filter(([view]) => !process.env.SHOTS_VIEWS || process.env.SHOTS_VIEWS.split(",").includes(view));
-const WALKS = [["others", walk], ["zendesk", walkZendesk]].filter(([name]) => !process.env.SHOTS_WALK || process.env.SHOTS_WALK === name).map(([, go]) => go);
 const MODES = ["ink", "paper"].filter((m) => !process.env.SHOTS_MODES || process.env.SHOTS_MODES.split(",").includes(m));
 
 for (const [view, width, height, finger] of VIEWS) {
@@ -257,7 +387,7 @@ for (const [view, width, height, finger] of VIEWS) {
     await app.send("Page.addScriptToEvaluateOnNewDocument", { source: STUB });
     await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: finger });
     if (finger) await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
-    for (const mode of MODES) for (const go of WALKS) await go(app, `${view}-${mode === "ink" ? "dark" : "light"}`, mode).catch((e) => missed.push(`${view}-${mode}: ${String(e.message ?? e).slice(0, 300)}`));
+    for (const mode of MODES) await walk(app, `${view}-${mode === "ink" ? "dark" : "light"}`, mode, finger).catch((e) => missed.push(`${view}-${mode}: ${String(e.message ?? e).slice(0, 300)}`));
   } catch (e) {
     missed.push(`${view}: ${String(e.message ?? e).slice(0, 300)}`);
   } finally {
@@ -270,3 +400,4 @@ for (const p of printed) console.log(p);
 console.log(notes.join("\n"));
 console.log(`shots: ${taken.length} taken in ${out}`);
 console.log(missed.length ? `shots: not as asked:\n  ${missed.join("\n  ")}` : "shots: every picture as asked");
+process.exitCode = missed.length ? 1 : 0;

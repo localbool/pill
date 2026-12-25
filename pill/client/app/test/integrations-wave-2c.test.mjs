@@ -55,6 +55,30 @@ const byId = (id) => CAT.find((e) => e.id === id);
 
 // ------------------------------------------------------------------ failureCopy: one plain line, the rest under Details
 
+test("a Google API that is off in the project is said as what to do, however Google's answer comes", () => {
+  const google = (api, host) => `${api} has not been used in project 123456789012 before or it is disabled. Enable it by visiting https://console.developers.google.com/apis/api/${host}.googleapis.com/overview?project=123456789012 then retry. If you enabled this API recently, wait a few minutes for the action to propagate to our systems and retry.`;
+  const off = (api) => `${api} is off in its Google Cloud project. Turn it on, wait a few minutes, then try again.`;
+  const admin = google("Google Analytics Admin API", "analyticsadmin");
+  const search = google("Google Search Console API", "searchconsole");
+  for (const [said, api] of [
+    [`its test tool get_account_summaries failed: Error executing tool get_account_summaries: 403 ${admin} [reason: "SERVICE_DISABLED" domain: "googleapis.com"]`, "Google Analytics Admin API"],
+    [`its test tool list_sites failed: ${search}`, "Google Search Console API"],
+    [`its test tool list_sites failed: ${JSON.stringify({ error: { code: 403, message: search, status: "PERMISSION_DENIED" } })}`, "Google Search Console API"],
+    [google("Places API (New)", "places"), "Places API (New)"],
+    [google("YouTube Data API v3", "youtube"), "YouTube Data API v3"],
+  ]) {
+    for (const from of ["hub", "tool"]) {
+      const c = F.failureCopy(said, "Signed in, but its check did not pass. Try again.", from);
+      assert.equal(c.summary, off(api), from);
+      assert.match(c.details, /has not been used in project 123456789012/, "Google's own words, with its link, under Details");
+    }
+    // Turned off after it was set up: its profile's "Last error" says the same.
+    assert.equal(C.healthError({ last_health_error: said }), off(api));
+    assert.match(C.healthErrorDetails({ last_health_error: said }), /has not been used in project 123456789012/);
+  }
+  assert.equal(F.failureCopy("its test tool list_sites failed: 503 failed to connect", "F", "hub").summary, "F", "any other failure as it was");
+});
+
 test("a CLI's terminal sign-in hint is never the line: gh, az, cf; what is left of the sentence is", () => {
   const gh = F.failureCopy("You are not logged into any GitHub hosts. To log in, run: gh auth login", "GitHub did not accept that sign-in.");
   assert.equal(gh.summary, "You are not logged into any GitHub hosts");

@@ -14,7 +14,7 @@
   "built_in": true,
   "icon": "icon.svg",
   "summary": "Website and app traffic, conversions and audiences",
-  "about": "Runs GA4 reports, realtime views and funnels on the properties its service account may read.",
+  "about": "Runs GA4 reports, realtime views and funnels on the properties your Google account can open.",
   "tags": [
     "analytics",
     "ga4",
@@ -27,17 +27,37 @@
     "audiences",
     "marketing"
   ],
-  "setup_url": "https://console.cloud.google.com/iam-admin/serviceaccounts",
-  "setup_note": "Use a service account key, and add the account's email as a Viewer on each Analytics property agents may read.",
+  "setup_url": "https://console.cloud.google.com/auth/overview/personal?clientType=desktop",
+  "setup_note": "Make your own Google OAuth client, paste its client ID and secret, then sign in with Google.",
   "setup_steps": [
     {
-      "text": "In Google Cloud, turn on the Google Analytics Data API and the Google Analytics Admin API for a project."
+      "text": "Turn on the Google Analytics Data API and Admin API in a Google Cloud project.",
+      "url": "https://console.cloud.google.com/flows/enableapi?apiid=analyticsdata.googleapis.com,analyticsadmin.googleapis.com"
     },
     {
-      "text": "Create a service account in that project, add a JSON key under Keys, and choose the file below."
+      "text": "On a personal account, use Google's Personal Mode to create a Desktop OAuth client in that project.",
+      "url": "https://console.cloud.google.com/auth/overview/personal?clientType=desktop"
     },
     {
-      "text": "In Google Analytics, open Admin, then Property access management, and add the service account's email as a Viewer."
+      "text": "On a Workspace work account, choose Audience Internal instead, then create a Desktop OAuth client.",
+      "url": "https://console.cloud.google.com/auth/clients"
+    },
+    {
+      "text": "Paste its client ID and client secret below, then click Continue to Google Analytics."
+    }
+  ],
+  "tips": [
+    {
+      "title": "No Google review",
+      "text": "Personal Mode and Audience Internal need no verification by Google, and the sign-in does not expire after 7 days."
+    },
+    {
+      "title": "One client for several integrations",
+      "text": "The same Desktop client works for Google Analytics and Google Search Console once each one's API is on in its project. Keep Google Workspace on its own client marked for an AI-powered agent. Removing a shared client's access in your Google Account signs out every integration that uses it."
+    },
+    {
+      "title": "Read-only",
+      "text": "Pill asks Google for read-only Analytics access. Agents see the properties your Google account can open and can't change them."
     }
   ],
   "category": "business_finance",
@@ -324,19 +344,51 @@
     "default_profile": "default"
   },
   "auth": {
-    "flow": "api_key_guided",
-    "secrets": [
+    "flow": "oauth_pkce",
+    "fields": [
       {
-        "name": "service_account_key",
-        "env": "GOOGLE_APPLICATION_CREDENTIALS",
-        "label": "Service account key file",
-        "kind": "file",
-        "create_url": "https://console.cloud.google.com/iam-admin/serviceaccounts",
-        "create_label": "Create a service account key",
-        "create_note": "Under Keys, add a JSON key, then choose the file it downloads.",
-        "hint": "Add its email as a Viewer on each property agents may read. The file is kept sealed and written out only while Google Analytics runs."
+        "name": "client_id",
+        "label": "OAuth client ID",
+        "code": true,
+        "placeholder": "1234567890-abc123.apps.googleusercontent.com",
+        "pattern": "^[0-9]+-[a-z0-9]+\\.apps\\.googleusercontent\\.com$",
+        "create_url": "https://console.cloud.google.com/auth/overview/personal?clientType=desktop",
+        "create_label": "Create a Google OAuth client",
+        "create_note": "Personal Mode for Gmail, Audience Internal for Google Workspace. Turn on the Google Analytics Data API and Admin API in its project.",
+        "hint": "Reuse one from Google Search Console in the same Google Cloud project, but not Google Workspace's."
       }
     ],
+    "secrets": [
+      {
+        "name": "client_secret",
+        "env": "GOOGLE_OAUTH_CLIENT_SECRET",
+        "label": "OAuth client secret",
+        "kind": "text",
+        "required": true,
+        "placeholder": "GOCSPX-...",
+        "hint": "Shown with the client ID when Google creates the client."
+      }
+    ],
+    "oauth": {
+      "authorize_url": "https://accounts.google.com/o/oauth2/v2/auth",
+      "token_url": "https://oauth2.googleapis.com/token",
+      "revoke_url": "https://oauth2.googleapis.com/revoke",
+      "client_id": "{client_id}",
+      "client_secret": "{client_secret}",
+      "redirect": "loopback",
+      "token_env": "GOOGLE_APPLICATION_CREDENTIALS",
+      "token_format": "google_authorized_user_file",
+      "scopes": {
+        "read_only": [
+          "https://www.googleapis.com/auth/analytics.readonly"
+        ]
+      },
+      "extra_params": {
+        "access_type": "offline",
+        "prompt": "consent",
+        "include_granted_scopes": "false"
+      }
+    },
     "test_mcp_tool": {
       "name": "get_account_summaries",
       "arguments": {}
@@ -356,15 +408,15 @@
       "audiences"
     ],
     "quick_examples": [
-      "get_account_summaries: the accounts and properties this key can read",
+      "get_account_summaries: the accounts and properties this sign-in can read",
       "get_custom_dimensions_and_metrics: a property's custom fields, before filtering on one",
       "run_report: sessions and totalUsers by sessionDefaultChannelGroup for the last 28 days",
       "run_realtime_report: activeUsers by country right now"
     ],
     "safety_notes": [
-      "Read-only: write tools are never turned on, and the key asks only for the analytics.readonly scope.",
+      "Read-only: write tools are never turned on, and the sign-in asks only for the analytics.readonly scope.",
       "Reports use the property's Data API quota: prefer one report with several dimensions over many small ones.",
-      "Only properties where the service account's email was added are visible; a missing property means it was not added there."
+      "Only properties the signed-in Google account can open are visible; a missing property means that account has no access to it."
     ]
   },
   "permissions": {

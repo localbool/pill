@@ -3431,6 +3431,8 @@ impl Inner {
         let way = self.staging.get().map(|(way, _)| way.clone()).or_else(|| self.skills.get().map(|(way, _)| way.clone()));
         if let Some(way) = way.and_then(|way| way.upgrade()).filter(|_| present()) {
             crate::retention::on_node_welcomed(&way, &node);
+            // And what it holds of a sign-in let go while it was away.
+            crate::integrations::oauth_pkce::node_back(&way, &node);
         }
         // A harness the record names that this node has not installed, by
         // what it carries (noted as it was shown): on this connection alone,

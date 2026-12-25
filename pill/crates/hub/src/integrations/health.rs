@@ -753,7 +753,10 @@ async fn checked_once(way: &WayIn, entry: &Entry, row: &IntegrationProfileRow, n
         _ => Duration::from_millis(pill_proto::integrations_exec::EXEC_TIMEOUT_DEFAULT_MS),
     };
     match files.integration(node, op, wait + ANSWER_GRACE).await {
-        Ok(probed) => classify(entry, row.provider.as_deref(), &probed, true),
+        Ok(probed) => {
+            super::oauth_pkce::missed(way, node, &probed);
+            classify(entry, row.provider.as_deref(), &probed, true)
+        }
         Err(why) => Found::Broken { state: ProfileAuthState::Unreachable, transient: true, reason: format!("its machine did not answer the check: {why}") },
     }
 }

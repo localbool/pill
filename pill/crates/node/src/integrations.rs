@@ -5599,9 +5599,8 @@ fn check_required_secrets(run: &IntegrationRunSpec, kept: &BTreeMap<String, Stri
         return Ok(());
     }
     Err(format!(
-        "{} profile `{}` is missing required secret(s) ({}): save them on this machine in Settings, Integrations before running",
-        run.integration_id,
-        run.profile,
+        "{} ({}): save them on this machine in Settings, Integrations before running",
+        pill_proto::integrations_exec::missing_secrets_said(&run.integration_id, &run.profile),
         missing.join(", ")
     ))
 }
@@ -9574,6 +9573,37 @@ esac
         }
         let left = std::fs::read_to_string(profile.join("tmp/where")).unwrap();
         assert!(!Path::new(left.trim()).exists(), "removed after a timeout too");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A hub sign-in handed over as Google's `authorized_user` credentials
+    /// (`auth.oauth.token_format`): a private file for the run alone, its
+    /// client secret and refresh token scrubbed wherever one is printed
+    /// alone, its client's public id read as it is.
+    #[tokio::test]
+    async fn a_google_credentials_file_is_private_gone_after_the_run_and_its_parts_are_scrubbed() {
+        let (secret, refresh) = ("GOCSPX-synthetic-0123456789", "1//synthetic-refresh-0123456789");
+        let credentials = serde_json::json!({ "type": "authorized_user", "client_id": "123-abc.apps.googleusercontent.com", "client_secret": secret, "refresh_token": refresh }).to_string();
+        let mut parts = pill_proto::integrations_exec::secret_parts(&credentials);
+        parts.sort();
+        assert_eq!(parts, [refresh.to_owned(), secret.to_owned()], "its secret parts alone");
+        let dir = scratch("google-credentials");
+        let runner = runner(&dir, "ex-tool", &format!("#!/bin/sh\nF=\"$GOOGLE_APPLICATION_CREDENTIALS\"\necho \"path=$F\"\necho \"mode=$(ls -l \"$F\" | cut -c1-10)\"\nprintf 'whole=%s\\n' \"$(cat \"$F\")\"\ngrep -q '{refresh}' \"$F\" && echo \"read=yes\"\necho \"refresh={refresh}\"\necho \"secret={secret}\"\necho \"id=123-abc.apps.googleusercontent.com\"\n"));
+        keep(&runner, "example", "work", &serde_json::json!({ "GOOGLE_APPLICATION_CREDENTIALS": credentials }).to_string());
+        let mut run = spec("ex-tool", &[]);
+        run.secret_envs = vec!["GOOGLE_APPLICATION_CREDENTIALS".into()];
+        run.file_secret_envs = run.secret_envs.clone();
+        run.required_secret_envs = run.secret_envs.clone();
+        let out = ran(&runner, run.clone()).await;
+        let said: BTreeMap<&str, &str> = out.stdout.lines().filter_map(|line| line.split_once('=')).collect();
+        assert_eq!((said["mode"], said["read"]), ("-rw-------", "yes"), "{}", out.stdout);
+        assert_eq!((said["whole"], said["refresh"], said["secret"]), (REDACTED, REDACTED, REDACTED), "{}", out.stdout);
+        assert_eq!(said["id"], "123-abc.apps.googleusercontent.com", "a public id is read as it is");
+        assert!(!Path::new(said["path"]).exists(), "gone once the run ended");
+        // Taken back (signed out): the program is never started without it.
+        keep(&runner, "example", "work", "{}");
+        let refused = refusal(&runner, run).await;
+        assert!(refused.contains("missing required secret(s) (GOOGLE_APPLICATION_CREDENTIALS)"), "{refused}");
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -37,6 +37,27 @@
 //!   the nearest offered under it, as a hosted server's does; that level
 //!   asked for outright is refused.
 //!
+//! - Google Analytics, a `stdio_mcp` server whose way hands over Google's
+//!   `authorized_user` credentials (`token_format`): the machine handed the
+//!   member's own client, its secret and the refresh token, once until one
+//!   of them changes; its server given to a turn only while signed in;
+//!   opening a session renews and hands over first; a refresh token rotated
+//!   ends the sessions started with the old one, and a sign-in Google
+//!   refuses ends them all.
+//! - Those credentials last until they are revoked, so they never outlive
+//!   their sign-in on a machine: a profile moved (by itself or with its
+//!   connection) is signed out and its credentials taken back from the
+//!   machine it left, never copied to the next; one renamed is handed them
+//!   under its new name alone; cleared by its owner it is signed out on the
+//!   hub too, after a restart as before; a machine that says it lacks them
+//!   is handed them again; a sign-in called off, or its profile removed,
+//!   moved, renamed or lowered, while it is finished leaves nothing kept or
+//!   handed over, and a level lowered meanwhile is never raised again; one
+//!   made for a machine that still owes an earlier one is signed out as its
+//!   profile moves; what could not be noted as owed is asked for and never
+//!   said to be gone; and a machine away (a hub restarted meanwhile or not)
+//!   gives them back when it returns, or on a tick after it refused to.
+//!
 //! Every name, address and secret here is synthetic.
 //!
 //! Run with `cargo test -p pill-hub --test oauth_pkce_cli`.
@@ -47,12 +68,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use common::mcp::{code, reply, request_in, running};
 use common::*;
+use pill_hub::mcp_proxy::{integration_server_id, NOT_GIVEN, SIGNED_OUT};
 use pill_hub::remote_mcp::{token_key, DynTransport, HttpRequest, HttpResponse, RemoteMcpTokenStore, RemoteMcpTokens, Transport};
 use pill_hub::{Config, Hub, ManualClock};
-use pill_proto::integrations_exec::{IntegrationAnswer, IntegrationOp, IntegrationOrder, IntegrationResult, INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE};
-use pill_proto::wire::{HubFrame, NodeFrame};
-use pill_proto::{IntegrationProfileRow, ProfileAuthState};
+use pill_proto::integrations_exec::{IntegrationAnswer, IntegrationOp, IntegrationOrder, IntegrationResult, INTEGRATION_EXEC_FEATURE, INTEGRATION_MCP_PROBE_FEATURE, INTEGRATION_PROFILES_V2_FEATURE};
+use pill_proto::wire::{HubFrame, NodeFrame, HUB_MCP_PROXY_FEATURE};
+use pill_proto::{IntegrationProfileRow, McpProxyReply, ProfileAuthState, MCP_ACCESS_DENIED};
 use serde_json::{json, Value};
 
 const T0: i64 = 1_900_000_000_000;
@@ -75,6 +98,7 @@ fn plugins() -> &'static PathBuf {
         for (name, manifest) in [
             ("zoho-cliq", Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/zoho-cliq/pill-plugin.json")),
             ("zendesk", Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/zendesk/pill-plugin.json")),
+            (GA, Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/google-analytics/pill-plugin.json")),
         ] {
             let to = root.join("integrations").join(name);
             std::fs::create_dir_all(&to).unwrap();
@@ -102,6 +126,9 @@ struct Zoho {
     /// Run once, inside the next renewal's request: a sign-in kept while a
     /// renewal is in flight (after it read what is kept, before it saves).
     on_refresh: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Run once, inside the next code's trade: a profile changed while its
+    /// sign-in is finished, before anything is kept.
+    on_trade: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl Zoho {
@@ -142,11 +169,11 @@ impl Zoho {
 
 impl Transport for Zoho {
     async fn send(&self, request: HttpRequest) -> Result<HttpResponse, String> {
-        if String::from_utf8_lossy(&request.body).contains("grant_type=refresh_token") {
-            let meanwhile = self.on_refresh.lock().unwrap().take();
-            if let Some(meanwhile) = meanwhile {
-                meanwhile();
-            }
+        let renewal = String::from_utf8_lossy(&request.body).contains("grant_type=refresh_token");
+        let hook = if renewal { &self.on_refresh } else { &self.on_trade };
+        let meanwhile = hook.lock().unwrap().take();
+        if let Some(meanwhile) = meanwhile {
+            meanwhile();
         }
         let answer = self.answer(&request);
         self.seen.lock().unwrap().push(String::from_utf8_lossy(&request.body).into_owned());
@@ -173,13 +200,16 @@ fn order_of(frame: &HubFrame) -> Option<IntegrationOrder> {
 const STUDIO: &str = "nod_01JD0000000000000000000001";
 const STUDIO_KEY: &str = "the-key-of-the-studio";
 
-/// The studio on its line, saying what it runs.
+/// The studio on its line, saying what it runs, once the hub says so too: an
+/// order sent before that finds it away.
 async fn studio_on(hub: &Hub) -> StandIn {
     let address = format!("ws://{}", hub.node_address());
-    match StandIn::hello_full(&address, STUDIO, STUDIO_KEY, None, false, &[INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE]).await {
+    let node = match StandIn::hello_full(&address, STUDIO, STUDIO_KEY, None, false, &[INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE]).await {
         Greeted::Welcomed(node, _) => node,
         Greeted::Refused(why) => panic!("not welcomed: {why}"),
-    }
+    };
+    said_connected(hub, &STUDIO.parse().unwrap()).await;
+    node
 }
 
 struct World {
@@ -878,4 +908,942 @@ async fn a_program_profile_at_a_level_no_longer_offered_signs_in_at_the_nearest_
     assert!(matches!(&order.op, IntegrationOp::ProfileSecretSet { .. }), "{:?}", order.op);
     assert_eq!(done.await.unwrap().unwrap()["output"]["state"], "done");
     assert_eq!(w.profile().await.capability_tier, CapabilityTier::Standard, "kept at the level it signed in at");
+}
+
+// --------------------------------------------- Google Analytics (`stdio_mcp`)
+
+const GA: &str = "google-analytics";
+const GA_ENV: &str = "GOOGLE_APPLICATION_CREDENTIALS";
+const GA_CLIENT: &str = "1234567890-abc123.apps.googleusercontent.com";
+const GA_SECRET: &str = "GOCSPX-synthetic-0123456789";
+const GA_SCOPE: &str = "https://www.googleapis.com/auth/analytics.readonly";
+
+/// Google's token endpoint, scripted: a refresh token on a code's trade
+/// alone, unless `rotate` names the one its next renewal gives.
+#[derive(Default)]
+struct Google {
+    seen: Mutex<Vec<String>>,
+    minted: AtomicU32,
+    rotate: Mutex<Option<String>>,
+    refuse: Mutex<Option<String>>,
+}
+
+impl Google {
+    fn refreshes(&self) -> usize {
+        self.seen.lock().unwrap().iter().filter(|body| body.contains("grant_type=refresh_token")).count()
+    }
+}
+
+impl Transport for Google {
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, String> {
+        let body = String::from_utf8_lossy(&request.body).into_owned();
+        self.seen.lock().unwrap().push(body.clone());
+        let json = |status: u16, value: Value| Ok(HttpResponse { status, headers: vec![("content-type".into(), "application/json".into())], body: value.to_string().into_bytes() });
+        if request.url != "https://oauth2.googleapis.com/token" {
+            return json(404, json!({}));
+        }
+        if let Some(code) = self.refuse.lock().unwrap().clone() {
+            return json(400, json!({ "error": code }));
+        }
+        let n = self.minted.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut answer = json!({ "access_token": format!("ya29.at-{n}-0123456789"), "token_type": "Bearer", "expires_in": 3599, "scope": GA_SCOPE });
+        if body.contains("grant_type=authorization_code") {
+            answer["refresh_token"] = json!(format!("1//rt-{n}-0123456789"));
+        } else if let Some(rotated) = self.rotate.lock().unwrap().take() {
+            answer["refresh_token"] = json!(rotated);
+        }
+        json(200, answer)
+    }
+}
+
+/// What the studio is sent of the profile, in the order it is sent it.
+#[derive(Debug)]
+enum Sent {
+    Order(Box<IntegrationOrder>),
+    Closed(Option<String>),
+    Asked(pill_proto::McpProxyReq),
+}
+
+async fn sent(node: &mut StandIn) -> Sent {
+    node.until("an order, a close or a call", |frame| match frame {
+        HubFrame::Integration(order) => Some(Sent::Order(Box::new(order.clone()))),
+        HubFrame::McpProxyClose(close) => Some(Sent::Closed(close.session_id.clone())),
+        HubFrame::McpProxyReq(req) => Some(Sent::Asked(req.clone())),
+        _ => None,
+    })
+    .await
+}
+
+/// The credentials the studio is handed next, kept: read as JSON.
+async fn handed(node: &mut StandIn) -> Value {
+    let Sent::Order(order) = sent(node).await else { panic!("credentials handed over") };
+    let IntegrationOp::ProfileSecretSet { integration_id, profile, secrets } = &order.op else { panic!("credentials handed over: {:?}", order.op) };
+    assert_eq!((integration_id.as_str(), profile.as_str()), (GA, "work"));
+    assert_eq!(secrets.0.keys().collect::<Vec<_>>(), [GA_ENV], "nothing beside them");
+    let credentials = serde_json::from_str(&secrets.0[GA_ENV]).expect("JSON");
+    node.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::SecretsSaved { saved: vec![GA_ENV.into()] } })).await;
+    credentials
+}
+
+fn credentials(refresh: &str) -> Value {
+    json!({ "type": "authorized_user", "client_id": GA_CLIENT, "client_secret": GA_SECRET, "refresh_token": refresh })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stdio_servers_google_sign_in_is_handed_over_as_credentials_and_gates_its_server() {
+    plugins();
+    let scratch = Scratch::new("oauth-pkce-google-file");
+    let data = scratch.dir.join("hub");
+    std::fs::create_dir_all(&data).unwrap();
+    let clock = Arc::new(ManualClock::at(T0));
+    let mut config = Config::at(&data);
+    config.tick_ms = 50;
+    config.integration_health_ms = Some(10 * 365 * 24 * 3_600_000);
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let who = json!({ "kind": "member", "member": owner.to_string(), "key": hub.keys.local_key() });
+    let mut member = Client::connect(&hub.config.socket, who.clone());
+    let google = Arc::new(Google::default());
+    hub.way.remote_mcp_oauth_flows().set_transport(google.clone());
+    member.harness("a-harness");
+    member.done("node.pair", json!({ "id": STUDIO, "name": "studio", "public_key": pill_hub::keys::digest(STUDIO_KEY) }));
+    let address = format!("ws://{}", hub.node_address());
+    let mut studio = match StandIn::hello_full(&address, STUDIO, STUDIO_KEY, None, false, &["durable_steer", INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_MCP_PROBE_FEATURE, HUB_MCP_PROXY_FEATURE]).await {
+        Greeted::Welcomed(node, _) => node,
+        Greeted::Refused(why) => panic!("not welcomed: {why}"),
+    };
+    let project = member.created("project.create", json!({ "name": "Traffic" }));
+    member.done("integration.connect", json!({ "integration_id": GA, "default_node": STUDIO }));
+    let work = member.created("integration.profile_add", json!({ "integration_id": GA, "name": "Work", "slug": "work", "capability_tier": "read_only", "fields": { "client_id": GA_CLIENT } }));
+    member.done("integration.set_access", json!({ "place": { "kind": "project", "project": project }, "integration_id": GA, "all_profiles": true, "max_capability_tier": "read_only" }));
+    let key = token_key(GA, Some(&work));
+    let server = integration_server_id(GA, &work);
+    let tokens = RemoteMcpTokenStore::new(hub.keys.clone());
+    let kept = || tokens.load(&key).map(|(tokens, _)| tokens);
+    let later = |name: &'static str, args: Value| {
+        let (socket, who) = (hub.config.socket.clone(), who.clone());
+        tokio::task::spawn_blocking(move || Client::connect(&socket, who).cmd(name, args))
+    };
+
+    // ---------------------------------------------- signed out: given to no turn
+    let (_, turn) = running(&mut member, &mut studio, STUDIO, &project).await;
+    assert!(turn.mcp_servers.iter().all(|s| s.id != server), "{:?}", turn.mcp_servers);
+
+    // ------------------------------- the client's secret is asked for; the address
+    let start = |secrets: Value| json!({ "integration_id": GA, "profile_id": work, "secrets": secrets, "callback_origin": ORIGIN });
+    let refused = member.cmd("integration.remote_mcp_oauth_start", start(json!({}))).unwrap_err();
+    assert!(refused.to_string().contains("enter the OAuth client secret"), "{refused}");
+    let begin = |member: &mut Client, secrets: Value| {
+        let started = member.done("integration.remote_mcp_oauth_start", start(secrets))["output"].clone();
+        assert_eq!((started["callback_mode"].as_str(), started["redirect_uri"].as_str()), (Some("paste"), Some(PASTE)), "a Desktop client takes loopback alone: {started}");
+        let url = started["authorize_url"].as_str().unwrap().to_owned();
+        assert!(url.starts_with("https://accounts.google.com/o/oauth2/v2/auth?") && !url.contains(GA_SECRET), "{url}");
+        assert_eq!((param(&url, "scope").as_str(), param(&url, "access_type").as_str(), param(&url, "prompt").as_str(), param(&url, "include_granted_scopes").as_str()), (GA_SCOPE, "offline", "consent", "false"));
+        json!({ "flow_id": started["flow_id"], "returned_url": format!("{PASTE}?state={}&code=4%2Fcode-0123456789&scope={GA_SCOPE}", param(&url, "state")) })
+    };
+
+    // ------------------- a machine that echoes what it was handed: never said back
+    let done = later("integration.remote_mcp_oauth_finish", begin(&mut member, json!({ "client_secret": GA_SECRET })));
+    let Sent::Order(order) = sent(&mut studio).await else { panic!("credentials handed over") };
+    let IntegrationOp::ProfileSecretSet { secrets, .. } = &order.op else { panic!("{:?}", order.op) };
+    let echo = format!("disk full: {} / {GA_SECRET} / 1//rt-1-0123456789 / ya29.at-1-0123456789", secrets.0[GA_ENV]);
+    studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Refused { reason: echo } })).await;
+    let said = done.await.unwrap().unwrap_err().to_string();
+    assert!(said.contains("disk full"), "{said}");
+    for secret in [GA_SECRET, "rt-1-0123456789", "at-1-0123456789", "authorized_user"] {
+        assert!(!said.contains(secret), "{secret} said back: {said}");
+    }
+
+    // ----------------- signed in (the kept client's secret used again): given to turns
+    let done = later("integration.remote_mcp_oauth_finish", begin(&mut member, json!({})));
+    assert_eq!(handed(&mut studio).await, credentials("1//rt-2-0123456789"), "exactly Google's credentials, no access token");
+    assert_eq!(done.await.unwrap().unwrap()["output"]["state"], "done");
+    common::signed_in(&hub, &work).await;
+    let row = member.get("row", json!({ "kind": "integration_profile", "id": work })).to_string();
+    assert!(!row.contains("rt-2") && !row.contains(GA_SECRET), "{row}");
+    let (thread, turn) = running(&mut member, &mut studio, STUDIO, &project).await;
+    let given = turn.mcp_servers.iter().find(|s| s.id == server).expect("given once signed in");
+    assert!(!given.local, "through the hub on its own machine too");
+
+    // ------------------ a session opened: nothing handed again, renewed or not
+    let open = |session: &str| request_in(session, &thread, server.as_str(), session, json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }), true);
+    let answer = |req: &pill_proto::McpProxyReq| NodeFrame::McpProxyReply(McpProxyReply { call_id: req.call_id.clone(), session_id: req.session_id.clone(), message: Some(json!({ "jsonrpc": "2.0", "id": req.message["id"], "result": {} })), error: None });
+    for (session, renewals) in [("s-1", 0), ("s-2", 1)] {
+        studio.send(&open(session)).await;
+        match sent(&mut studio).await {
+            Sent::Asked(req) => {
+                assert_eq!(req.session_id.as_deref(), Some(session));
+                studio.send(&answer(&req)).await;
+            }
+            other => panic!("the same credentials are never handed over twice: {other:?}"),
+        }
+        assert_eq!(code(&reply(&mut studio, session).await), 0);
+        assert_eq!(google.refreshes(), renewals);
+        clock.advance(3_600_000);
+    }
+
+    // -------- its refresh token rotated: handed over, the old sessions ended, then opened
+    *google.rotate.lock().unwrap() = Some("1//rt-rotated-0123456789".into());
+    studio.send(&open("s-3")).await;
+    assert_eq!(handed(&mut studio).await, credentials("1//rt-rotated-0123456789"));
+    let mut ended = Vec::new();
+    let opened = loop {
+        match sent(&mut studio).await {
+            Sent::Closed(session) => ended.extend(session),
+            Sent::Asked(req) => break req,
+            other => panic!("{other:?}"),
+        }
+    };
+    ended.sort();
+    assert_eq!(ended, ["s-1", "s-2"], "started with the refresh token before");
+    assert_eq!(opened.session_id.as_deref(), Some("s-3"));
+    studio.send(&answer(&opened)).await;
+    assert_eq!(code(&reply(&mut studio, "s-3").await), 0);
+
+    // ------ Google refuses it for good: signed out, its sessions ended, given to no turn
+    clock.advance(3_600_000);
+    *google.refuse.lock().unwrap() = Some("invalid_grant".into());
+    studio.send(&open("s-4")).await;
+    assert!(matches!(sent(&mut studio).await, Sent::Closed(Some(session)) if session == "s-3"));
+    let Sent::Order(order) = sent(&mut studio).await else { panic!("taken back") };
+    assert!(matches!(&order.op, IntegrationOp::ProfileSecretClear { keys, .. } if keys == &[GA_ENV]), "{:?}", order.op);
+    studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::SecretsCleared { cleared: vec![GA_ENV.into()] } })).await;
+    let denied = reply(&mut studio, "s-4").await;
+    assert_eq!((code(&denied), denied.error.as_deref()), (MCP_ACCESS_DENIED, Some(SIGNED_OUT)));
+    assert!(kept().is_none());
+    studio.send(&request_in("late", &thread, server.as_str(), "s-3", json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }), true)).await;
+    let denied = reply(&mut studio, "late").await;
+    assert_eq!((code(&denied), denied.error.as_deref()), (MCP_ACCESS_DENIED, Some(NOT_GIVEN)), "a session from before too: an expired profile is no thread's");
+    let (_, turn) = running(&mut member, &mut studio, STUDIO, &project).await;
+    assert!(turn.mcp_servers.iter().all(|s| s.id != server), "{:?}", turn.mcp_servers);
+    *google.refuse.lock().unwrap() = None;
+
+    // -------------------------- signed in again, then let go with what was handed over
+    let done = later("integration.remote_mcp_oauth_finish", begin(&mut member, json!({ "client_secret": GA_SECRET })));
+    let again = handed(&mut studio).await;
+    assert!(done.await.unwrap().is_ok());
+    common::signed_in(&hub, &work).await;
+    let (thread, turn) = running(&mut member, &mut studio, STUDIO, &project).await;
+    assert!(turn.mcp_servers.iter().any(|s| s.id == server), "{:?}", turn.mcp_servers);
+    let was = kept().unwrap();
+    assert!(pill_hub::remote_mcp_oauth::forget_sign_ins(&hub.way, std::slice::from_ref(&key)));
+    cleared(&mut studio, "work").await;
+    // Its turn still running, its profile not marked yet: told why, its host asked nothing.
+    studio.send(&request_in("gone", &thread, server.as_str(), "s-5", json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }), true)).await;
+    let denied = reply(&mut studio, "gone").await;
+    assert_eq!((code(&denied), denied.error.as_deref()), (MCP_ACCESS_DENIED, Some(SIGNED_OUT)));
+    let (_, turn) = running(&mut member, &mut studio, STUDIO, &project).await;
+    assert!(turn.mcp_servers.iter().all(|s| s.id != server), "{:?}", turn.mcp_servers);
+    // The very same sign-in kept anew is handed over again.
+    tokens.save(&key, &was, clock.advance(0)).unwrap();
+    let asked = later("integration.profile_test", json!({ "integration_id": GA, "profile_id": work }));
+    assert_eq!(handed(&mut studio).await, again);
+    let Sent::Order(order) = sent(&mut studio).await else { panic!("its test") };
+    assert!(matches!(&order.op, IntegrationOp::Probe { .. }), "{:?}", order.op);
+    studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Probed { found: true, ok: true, reason: None } })).await;
+    assert_eq!(asked.await.unwrap().unwrap()["output"]["ok"], true);
+}
+
+/// The machine says what it was handed under `slug` is gone.
+async fn cleared(node: &mut StandIn, slug: &str) {
+    let order = loop {
+        match sent(node).await {
+            Sent::Order(order) => break order,
+            Sent::Closed(_) => {}
+            other => panic!("taken back: {other:?}"),
+        }
+    };
+    assert!(matches!(&order.op, IntegrationOp::ProfileSecretClear { integration_id, profile, keys } if integration_id == GA && profile == slug && keys == &[GA_ENV]), "{:?}", order.op);
+    node.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::SecretsCleared { cleared: vec![GA_ENV.into()] } })).await;
+}
+
+const LAPTOP: &str = "nod_01JD0000000000000000000002";
+const LAPTOP_KEY: &str = "the-key-of-the-laptop";
+
+/// A machine on its line, saying what it runs, as [`studio_on`].
+async fn on_line(hub: &Hub, id: &str, key: &str) -> StandIn {
+    let address = format!("ws://{}", hub.node_address());
+    let node = match StandIn::hello_full(&address, id, key, None, false, &["durable_steer", INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_MCP_PROBE_FEATURE, HUB_MCP_PROXY_FEATURE]).await {
+        Greeted::Welcomed(node, _) => node,
+        Greeted::Refused(why) => panic!("not welcomed: {why}"),
+    };
+    said_connected(hub, &id.parse().unwrap()).await;
+    node
+}
+
+/// Google Analytics, its one profile (`work`) following the connection's
+/// machine: the studio.
+struct Traffic {
+    scratch: Scratch,
+    hub: Hub,
+    member: Client,
+    who: Value,
+    clock: Arc<ManualClock>,
+    google: Arc<Google>,
+    studio: StandIn,
+    project: String,
+    connection: String,
+    work: String,
+    key: String,
+}
+
+fn traffic_config(scratch: &Scratch) -> Config {
+    let mut config = Config::at(scratch.dir.join("hub"));
+    config.tick_ms = 50;
+    config.integration_health_ms = Some(10 * 365 * 24 * 3_600_000);
+    config
+}
+
+impl Traffic {
+    async fn open(name: &str) -> Traffic {
+        plugins();
+        let scratch = Scratch::new(name);
+        std::fs::create_dir_all(scratch.dir.join("hub")).unwrap();
+        let clock = Arc::new(ManualClock::at(T0));
+        let config = traffic_config(&scratch);
+        let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = Hub::start(config, clock.clone()).await.unwrap();
+        let who = json!({ "kind": "member", "member": owner.to_string(), "key": hub.keys.local_key() });
+        let mut member = Client::connect(&hub.config.socket, who.clone());
+        let google = Arc::new(Google::default());
+        hub.way.remote_mcp_oauth_flows().set_transport(google.clone());
+        member.harness("a-harness");
+        for (id, name, key) in [(STUDIO, "studio", STUDIO_KEY), (LAPTOP, "laptop", LAPTOP_KEY)] {
+            member.done("node.pair", json!({ "id": id, "name": name, "public_key": pill_hub::keys::digest(key) }));
+        }
+        let studio = on_line(&hub, STUDIO, STUDIO_KEY).await;
+        let project = member.created("project.create", json!({ "name": "Traffic" }));
+        member.done("integration.connect", json!({ "integration_id": GA, "default_node": STUDIO }));
+        let work = member.created("integration.profile_add", json!({ "integration_id": GA, "name": "Work", "slug": "work", "capability_tier": "read_only", "fields": { "client_id": GA_CLIENT } }));
+        member.done("integration.set_access", json!({ "place": { "kind": "project", "project": project }, "integration_id": GA, "all_profiles": true, "max_capability_tier": "read_only" }));
+        let connection = hub.record.read(|store| store.all::<pill_proto::IntegrationConnectionRow>()).await.unwrap().into_iter().find(|c| c.integration_id == GA).unwrap().id.to_string();
+        let key = token_key(GA, Some(&work));
+        Traffic { scratch, hub, member, who, clock, google, studio, project, connection, work, key }
+    }
+
+    /// The hub stopped and started again on what it kept.
+    async fn restarted(self) -> Traffic {
+        let Traffic { scratch, hub, member, who, clock, google, studio, project, connection, work, key } = self;
+        drop(member);
+        studio.close().await;
+        hub.stop().await;
+        let hub = Hub::start(traffic_config(&scratch), clock.clone()).await.unwrap();
+        hub.way.remote_mcp_oauth_flows().set_transport(google.clone());
+        let member = Client::connect(&hub.config.socket, who.clone());
+        let studio = on_line(&hub, STUDIO, STUDIO_KEY).await;
+        Traffic { scratch, hub, member, who, clock, google, studio, project, connection, work, key }
+    }
+
+    fn later(&self, name: &'static str, args: Value) -> tokio::task::JoinHandle<Result<Value, Value>> {
+        let (socket, who) = (self.hub.config.socket.clone(), self.who.clone());
+        tokio::task::spawn_blocking(move || Client::connect(&socket, who).cmd(name, args))
+    }
+
+    fn kept(&self) -> Option<RemoteMcpTokens> {
+        RemoteMcpTokenStore::new(self.hub.keys.clone()).load(&self.key).map(|(tokens, _)| tokens)
+    }
+
+    /// What the hub has noted machines hold: none once all is given back.
+    fn noted(&self) -> Option<String> {
+        self.hub.keys.test_secret("remote_mcp:@handed").map(|(text, _)| text)
+    }
+
+    async fn profile(&self) -> IntegrationProfileRow {
+        let id = self.work.clone();
+        self.hub.record.read(move |store| store.find::<IntegrationProfileRow>(&id)).await.unwrap().unwrap()
+    }
+
+    /// The machine its connection names.
+    async fn default_node(&self) -> Option<String> {
+        let rows = self.hub.record.read(|store| store.all::<pill_proto::IntegrationConnectionRow>()).await.unwrap();
+        rows.into_iter().find(|c| c.integration_id == GA).unwrap().default_node_id.map(|node| node.to_string())
+    }
+
+    /// The studio's line goes, the laptop's in its place: the studio's own
+    /// back with [`on_line`].
+    async fn studio_away(&mut self) {
+        let laptop = on_line(&self.hub, LAPTOP, LAPTOP_KEY).await;
+        std::mem::replace(&mut self.studio, laptop).close().await;
+    }
+
+    /// A sign-in's flow, and its finish under way.
+    fn finishing(&mut self) -> (String, tokio::task::JoinHandle<Result<Value, Value>>) {
+        self.finishing_at(None)
+    }
+
+    /// As [`Traffic::finishing`], on `node` for a profile that names none.
+    fn finishing_at(&mut self, node: Option<&str>) -> (String, tokio::task::JoinHandle<Result<Value, Value>>) {
+        let started = self.member.done("integration.remote_mcp_oauth_start", json!({ "integration_id": GA, "profile_id": self.work, "node_id": node, "secrets": { "client_secret": GA_SECRET } }))["output"].clone();
+        let (flow, state) = (started["flow_id"].as_str().unwrap().to_owned(), param(started["authorize_url"].as_str().unwrap(), "state"));
+        let done = self.later("integration.remote_mcp_oauth_finish", json!({ "flow_id": flow, "returned_url": format!("{PASTE}?state={state}&code=4%2Fcode-0123456789&scope={GA_SCOPE}") }));
+        (flow, done)
+    }
+
+    /// Signed in, the studio keeping its credentials under `slug`: which.
+    async fn sign_in(&mut self, slug: &str) -> Value {
+        let (_, done) = self.finishing();
+        let credentials = keeps(&mut self.studio, slug).await;
+        assert_eq!(done.await.unwrap().unwrap()["output"]["state"], "done");
+        common::signed_in(&self.hub, &self.work).await;
+        credentials
+    }
+
+    async fn refresh(&self) {
+        pill_hub::integrations::oauth_pkce::refresh_all(&self.hub.way).await;
+    }
+
+    /// Waits until what the hub noted is as `wanted` says: a machine's
+    /// answer is taken in a task of its own.
+    async fn noted_until(&self, what: &str, wanted: impl Fn(Option<&str>) -> bool) {
+        let by = std::time::Instant::now() + QUICK;
+        while !wanted(self.noted().as_deref()) {
+            assert!(std::time::Instant::now() < by, "{what}: {:?}", self.noted());
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
+    async fn nothing_noted(&self) {
+        self.noted_until("nothing left on any machine", |noted| noted.is_none()).await;
+    }
+}
+
+/// The credentials a machine is handed next, unanswered: its order and them.
+async fn offered(node: &mut StandIn, slug: &str) -> (IntegrationOrder, Value) {
+    let order = loop {
+        match sent(node).await {
+            Sent::Order(order) => break order,
+            Sent::Closed(_) => {}
+            other => panic!("credentials handed over: {other:?}"),
+        }
+    };
+    let IntegrationOp::ProfileSecretSet { profile, secrets, .. } = &order.op else { panic!("credentials handed over: {:?}", order.op) };
+    assert_eq!(profile, slug);
+    let credentials = serde_json::from_str(&secrets.0[GA_ENV]).expect("JSON");
+    (*order, credentials)
+}
+
+async fn saved(node: &mut StandIn, order: &IntegrationOrder) {
+    node.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::SecretsSaved { saved: vec![GA_ENV.into()] } })).await;
+}
+
+async fn keeps(node: &mut StandIn, slug: &str) -> Value {
+    let (order, credentials) = offered(node, slug).await;
+    saved(node, &order).await;
+    credentials
+}
+
+/// The machine's next order answered as a test that passed (or did not).
+async fn probed(node: &mut StandIn, why: Option<&str>) {
+    let Sent::Order(order) = sent(node).await else { panic!("its test") };
+    assert!(matches!(&order.op, IntegrationOp::Probe { .. }), "{:?}", order.op);
+    node.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Probed { found: true, ok: why.is_none(), reason: why.map(str::to_owned) } })).await;
+}
+
+/// Nothing of the profile reaches the machine.
+async fn left_alone(node: &mut StandIn) {
+    if let Ok(frame) = tokio::time::timeout(std::time::Duration::from_millis(400), sent(node)).await {
+        panic!("sent nothing: {frame:?}");
+    }
+}
+
+/// R1 P2-1.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_moved_profile_is_signed_out_and_its_credentials_never_follow_it() {
+    let mut t = Traffic::open("oauth-pkce-move").await;
+    let mut laptop = on_line(&t.hub, LAPTOP, LAPTOP_KEY).await;
+
+    // ------------------------------- its connection's machine moved, then its own
+    for (command, there, back) in [
+        ("integration.update", json!({ "connection": t.connection, "default_node": LAPTOP }), json!({ "connection": t.connection, "default_node": STUDIO })),
+        ("integration.profile_update", json!({ "profile": t.work, "node": LAPTOP }), json!({ "profile": t.work, "clear": ["node"] })),
+    ] {
+        t.sign_in("work").await;
+        assert!(t.kept().is_some() && t.noted().is_some());
+        t.member.done(command, there);
+        assert!(t.kept().is_none(), "{command}: let go as it moves");
+        cleared(&mut t.studio, "work").await;
+        t.nothing_noted().await;
+        let row = t.profile().await;
+        assert_eq!((row.auth_state, row.auth_reason.as_deref()), (ProfileAuthState::Expired, Some("Moved to another machine, sign in again")), "{command}");
+        t.refresh().await;
+        left_alone(&mut laptop).await;
+
+        // Signed in again there, then out: nothing left on either.
+        let (_, done) = t.finishing();
+        keeps(&mut laptop, "work").await;
+        assert!(done.await.unwrap().is_ok());
+        let clear = t.later("integration.profile_secret_clear", json!({ "integration_id": GA, "profile_id": t.work, "keys": [GA_ENV] }));
+        cleared(&mut laptop, "work").await;
+        assert_eq!(clear.await.unwrap().unwrap()["output"]["cleared_keys"], json!([GA_ENV]));
+        t.nothing_noted().await;
+        left_alone(&mut t.studio).await;
+        t.member.done(command, back);
+    }
+
+    // ----------------------------- its machine away as it moves: asked once it is back
+    t.sign_in("work").await;
+    let studio = std::mem::replace(&mut t.studio, on_line(&t.hub, LAPTOP, LAPTOP_KEY).await);
+    studio.close().await;
+    t.member.done("integration.update", json!({ "connection": t.connection, "default_node": LAPTOP }));
+    assert!(t.kept().is_none());
+    t.refresh().await;
+    assert!(t.noted().unwrap().contains(STUDIO), "still owed");
+    left_alone(&mut t.studio).await;
+    let mut studio = on_line(&t.hub, STUDIO, STUDIO_KEY).await;
+    cleared(&mut studio, "work").await;
+    t.nothing_noted().await;
+}
+
+/// A move the hub never saw applied (it stopped right after): found by what
+/// was noted, and signed out rather than copied.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_move_the_hub_did_not_settle_is_settled_before_anything_is_handed_over() {
+    let mut t = Traffic::open("oauth-pkce-move-unseen").await;
+    t.sign_in("work").await;
+    // As if it had been handed over on another machine than it is on now.
+    let noted = t.noted().unwrap().replace(STUDIO, LAPTOP);
+    t.hub.keys.put_secret("remote_mcp:@handed", &noted, T0).unwrap();
+    let mut laptop = on_line(&t.hub, LAPTOP, LAPTOP_KEY).await;
+    let asked = t.later("integration.profile_test", json!({ "integration_id": GA, "profile_id": t.work }));
+    cleared(&mut laptop, "work").await;
+    cleared(&mut t.studio, "work").await;
+    let said = asked.await.unwrap().unwrap()["output"].clone();
+    assert!(said["ok"] == false && said["error"].as_str().unwrap().contains("not signed in"), "{said}");
+    assert!(t.kept().is_none());
+    t.nothing_noted().await;
+}
+
+/// R1 P2-2: cleared, renamed, or missing on its machine.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn credentials_cleared_renamed_or_lost_are_never_left_stale() {
+    let mut t = Traffic::open("oauth-pkce-clear").await;
+    let credentials = t.sign_in("work").await;
+    let test = |t: &Traffic| t.later("integration.profile_test", json!({ "integration_id": GA, "profile_id": t.work }));
+
+    // ------------------------ lost there: said, then handed over again
+    let asked = test(&t);
+    probed(&mut t.studio, Some("google-analytics profile `work` is missing required secret(s) (GOOGLE_APPLICATION_CREDENTIALS): save them on this machine")).await;
+    assert_eq!(asked.await.unwrap().unwrap()["output"]["ok"], false);
+    let asked = test(&t);
+    assert_eq!(keeps(&mut t.studio, "work").await, credentials);
+    probed(&mut t.studio, None).await;
+    assert_eq!(asked.await.unwrap().unwrap()["output"]["ok"], true);
+
+    // As an MCP server that could not be opened for want of them.
+    let (thread, turn) = running(&mut t.member, &mut t.studio, STUDIO, &t.project).await;
+    let server = integration_server_id(GA, &t.work);
+    assert!(turn.mcp_servers.iter().any(|s| s.id == server), "{:?}", turn.mcp_servers);
+    let open = |session: &str| request_in(session, &thread, server.as_str(), session, json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }), true);
+    t.studio.send(&open("s-1")).await;
+    let Sent::Asked(req) = sent(&mut t.studio).await else { panic!("opened") };
+    let error = Some("google-analytics profile `work` is missing required secret(s) (GOOGLE_APPLICATION_CREDENTIALS): save them".to_owned());
+    t.studio.send(&NodeFrame::McpProxyReply(McpProxyReply { call_id: req.call_id, session_id: req.session_id, message: None, error })).await;
+    assert_ne!(code(&reply(&mut t.studio, "s-1").await), 0);
+    t.studio.send(&open("s-2")).await;
+    assert_eq!(keeps(&mut t.studio, "work").await, credentials);
+    let req = loop {
+        match sent(&mut t.studio).await {
+            Sent::Asked(req) => break req,
+            Sent::Closed(_) => {}
+            other => panic!("opened: {other:?}"),
+        }
+    };
+    t.studio.send(&NodeFrame::McpProxyReply(McpProxyReply { call_id: req.call_id, session_id: req.session_id, message: Some(json!({ "jsonrpc": "2.0", "id": 1, "result": {} })), error: None })).await;
+    assert_eq!(code(&reply(&mut t.studio, "s-2").await), 0);
+
+    // ----------- renamed: gone under the old name, handed over under the new
+    t.member.done("integration.profile_update", json!({ "profile": t.work, "slug": "site" }));
+    cleared(&mut t.studio, "work").await;
+    assert!(t.kept().is_some(), "still signed in");
+    let asked = test(&t);
+    assert_eq!(keeps(&mut t.studio, "site").await, credentials);
+    probed(&mut t.studio, None).await;
+    assert_eq!(asked.await.unwrap().unwrap()["output"]["ok"], true);
+    t.noted_until("the new name alone", |noted| noted.is_some_and(|noted| noted.contains("\"site\"") && !noted.contains("\"work\""))).await;
+
+    // --- opened as its access is taken away: handed over, but never opened
+    t.member.done("integration.profile_update", json!({ "profile": t.work, "slug": "work" }));
+    cleared(&mut t.studio, "site").await;
+    t.studio.send(&open("s-3")).await;
+    let (order, _) = offered(&mut t.studio, "work").await;
+    t.member.done("integration.update", json!({ "connection": t.connection, "enabled": false }));
+    saved(&mut t.studio, &order).await;
+    let denied = t
+        .studio
+        .until("a refusal", |frame| match frame {
+            HubFrame::McpProxyReq(req) => panic!("never opened: {req:?}"),
+            HubFrame::McpProxyReply(reply) if reply.call_id == "s-3" => Some(reply.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(code(&denied), MCP_ACCESS_DENIED);
+    t.member.done("integration.update", json!({ "connection": t.connection, "enabled": true }));
+
+    // ------------- cleared by its owner: signed out for real, and stays so
+    let clear = t.later("integration.profile_secret_clear", json!({ "integration_id": GA, "profile_id": t.work }));
+    cleared(&mut t.studio, "work").await;
+    let Sent::Order(order) = sent(&mut t.studio).await else { panic!("everything else it keeps") };
+    assert!(matches!(&order.op, IntegrationOp::ProfileSecretClear { keys, .. } if keys.is_empty()), "{:?}", order.op);
+    t.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::SecretsCleared { cleared: Vec::new() } })).await;
+    assert_eq!(clear.await.unwrap().unwrap()["output"]["ok"], true);
+    assert!(t.kept().is_none());
+    let row = t.profile().await;
+    assert_eq!((row.auth_state, row.auth_reason.as_deref()), (ProfileAuthState::Expired, Some("Signed out")));
+    t.nothing_noted().await;
+    let mut t = t.restarted().await;
+    t.refresh().await;
+    left_alone(&mut t.studio).await;
+    let (_, turn) = running(&mut t.member, &mut t.studio, STUDIO, &t.project).await;
+    assert!(turn.mcp_servers.iter().all(|s| s.id != server), "{:?}", turn.mcp_servers);
+}
+
+/// S3 P2-1: whatever ends a sign-in while its machine is being handed it
+/// leaves nothing kept on the hub nor on the machine.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sign_in_ended_while_it_is_finished_leaves_nothing_behind() {
+    let mut t = Traffic::open("oauth-pkce-finish-race").await;
+    let other = "integration.profile_update";
+    for (what, said) in [("cancelled", "was stopped"), ("moved", "moved to another machine"), ("unpinned", "taken off its machine"), ("renamed", "was changed"), ("removed", "was removed")] {
+        let (flow, done) = t.finishing();
+        let (order, _) = offered(&mut t.studio, "work").await;
+        assert!(t.kept().is_some() && t.noted().is_some(), "{what}");
+        let update = match what {
+            "cancelled" => {
+                t.member.done("integration.remote_mcp_oauth_cancel", json!({ "flow_id": flow }));
+                None
+            }
+            "removed" => {
+                t.member.done("integration.profile_remove", json!({ "profile": t.work }));
+                None
+            }
+            "moved" => Some(t.later(other, json!({ "profile": t.work, "node": LAPTOP }))),
+            "unpinned" => Some(t.later("integration.update", json!({ "connection": t.connection, "clear": ["default_node"] }))),
+            _ => Some(t.later(other, json!({ "profile": t.work, "slug": "site" }))),
+        };
+        // Applied before the machine answers.
+        let by = std::time::Instant::now() + QUICK;
+        while update.is_some() && { let row = t.profile().await; row.slug == "work" && row.node_id.is_none() && t.default_node().await.is_some() } {
+            assert!(std::time::Instant::now() < by, "{what}");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        saved(&mut t.studio, &order).await;
+        // Taken back (and, removed, its folder wiped).
+        let mut wiped = what != "removed";
+        let mut gone = false;
+        while !(wiped && gone) {
+            let order = match sent(&mut t.studio).await {
+                Sent::Order(order) => order,
+                Sent::Closed(_) => continue,
+                other => panic!("{what}: {other:?}"),
+            };
+            let result = match &order.op {
+                IntegrationOp::ProfileSecretClear { profile, keys, .. } if profile == "work" && keys == &[GA_ENV] => {
+                    gone = true;
+                    IntegrationResult::SecretsCleared { cleared: vec![GA_ENV.into()] }
+                }
+                IntegrationOp::ProfileWipe { .. } => {
+                    wiped = true;
+                    IntegrationResult::ProfileWiped { removed_secrets: true, removed_profile_dir: false }
+                }
+                other => panic!("{what}: {other:?}"),
+            };
+            t.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result })).await;
+        }
+        let refused = done.await.unwrap().unwrap_err().to_string();
+        assert!(refused.contains(said), "{what}: {refused}");
+        if let Some(update) = update {
+            assert!(update.await.unwrap().is_ok(), "{what}");
+        }
+        assert!(t.kept().is_none(), "{what}: nothing kept");
+        t.nothing_noted().await;
+        t.refresh().await;
+        left_alone(&mut t.studio).await;
+        if what != "removed" {
+            assert_ne!(t.profile().await.auth_state, ProfileAuthState::Ok, "{what}");
+            t.member.done(other, json!({ "profile": t.work, "slug": "work", "clear": ["node"] }));
+            t.member.done("integration.update", json!({ "connection": t.connection, "default_node": STUDIO }));
+        }
+    }
+}
+
+/// S3 P2-1: a level lowered while its sign-in at a higher one is finished
+/// waits for it, then lets it go whole.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_level_lowered_while_a_sign_in_is_finished_keeps_no_broader_one() {
+    let mut w = World::open("oauth-pkce-finish-lowered").await;
+    let started = w.member.done("integration.remote_mcp_oauth_start", json!({ "integration_id": "zoho-cliq", "profile_id": w.work, "tier": "standard", "secrets": { "client_secret": SECRET } }))["output"].clone();
+    let (flow, state) = (started["flow_id"].as_str().unwrap().to_owned(), param(started["authorize_url"].as_str().unwrap(), "state"));
+    let done = w.later("integration.remote_mcp_oauth_finish", json!({ "flow_id": flow, "returned_url": format!("{PASTE}?state={state}&code=1000.code-high") }));
+    let order = tokio::time::timeout(QUICK, w.node().until("its token", order_of)).await.expect("handed over");
+    let lowered = w.later("integration.profile_update", json!({ "profile": w.work, "capability_tier": "read_only" }));
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    w.node().send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::SecretsSaved { saved: vec![ENV.into()] } })).await;
+    w.clears().await;
+    assert!(lowered.await.unwrap().is_ok());
+    let _ = done.await.unwrap();
+    assert!(w.kept().is_none(), "no broader sign-in under a narrower level");
+    let row = w.profile().await;
+    assert_eq!((row.capability_tier, row.auth_state), (pill_proto::CapabilityTier::ReadOnly, ProfileAuthState::Expired));
+    assert!(w.hub.keys.test_secret("remote_mcp:@handed").is_none());
+}
+
+/// S5b P2: a profile changed while its sign-in's code is traded, before
+/// anything is kept, is never written over: a level lowered stays lowered,
+/// one the sign-in was to raise stays as it is on a profile that changed
+/// otherwise, and the sign-in is refused, nothing kept or handed over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_level_lowered_while_a_code_is_traded_is_never_raised_again() {
+    let mut w = World::open("oauth-pkce-trade-lowered").await;
+    for (what, from, change, said) in [
+        ("lowered", "standard", json!({ "profile": w.work, "capability_tier": "read_only" }), "level was lowered"),
+        ("renamed", "read_only", json!({ "profile": w.work, "slug": "site" }), "was changed"),
+    ] {
+        w.member.done("integration.profile_update", json!({ "profile": w.work, "capability_tier": from }));
+        let started = w.member.done("integration.remote_mcp_oauth_start", json!({ "integration_id": "zoho-cliq", "profile_id": w.work, "tier": "standard", "secrets": { "client_secret": SECRET } }))["output"].clone();
+        let (flow, state) = (started["flow_id"].as_str().unwrap().to_owned(), param(started["authorize_url"].as_str().unwrap(), "state"));
+        let (socket, who) = (w.hub.config.socket.clone(), w.who.clone());
+        *w.zoho.on_trade.lock().unwrap() = Some(Box::new(move || {
+            tokio::task::block_in_place(|| Client::connect(&socket, who).done("integration.profile_update", change));
+        }));
+        let done = w.later("integration.remote_mcp_oauth_finish", json!({ "flow_id": flow, "returned_url": format!("{PASTE}?state={state}&code=1000.code-{what}") }));
+        let refused = tokio::time::timeout(QUICK, done).await.expect("refused, the studio asked nothing").unwrap().unwrap_err().to_string();
+        assert!(refused.contains(said), "{what}: {refused}");
+        assert!(w.zoho.on_trade.lock().unwrap().is_none(), "{what}: changed as it was traded");
+        assert_eq!(w.profile().await.capability_tier, pill_proto::CapabilityTier::ReadOnly, "{what}: never raised");
+        assert!(w.kept().is_none(), "{what}: nothing kept");
+        assert!(w.hub.keys.test_secret("remote_mcp:@handed").is_none(), "{what}: nothing handed over");
+        left_alone(w.node()).await;
+    }
+}
+
+/// R2 Minor 1: a machine that still owes an earlier sign-in, away as the
+/// next one is made for it: that one is the machine's all the same, and is
+/// signed out as its profile moves, never handed to the next machine.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sign_in_made_for_a_machine_that_owes_one_never_follows_its_profile() {
+    let mut t = Traffic::open("oauth-pkce-owed-move").await;
+    t.sign_in("work").await;
+    t.studio_away().await;
+    let said = t.later("integration.profile_secret_clear", json!({ "integration_id": GA, "profile_id": t.work, "keys": [GA_ENV] })).await.unwrap().unwrap_err().to_string();
+    assert!(said.contains("did not answer"), "as the app tells a machine away: {said}");
+    assert!(t.kept().is_none() && t.noted().unwrap().contains("\"owed\":true"));
+
+    let (_, done) = t.finishing();
+    assert!(done.await.unwrap().is_err(), "its machine is away");
+    assert!(t.kept().is_some(), "kept for when it is back");
+    assert!(t.noted().unwrap().contains("\"owed\":true"), "what it owed before stands");
+    t.member.done("integration.profile_update", json!({ "profile": t.work, "node": LAPTOP }));
+    assert!(t.kept().is_none(), "let go as it moves");
+    let row = t.profile().await;
+    assert_eq!((row.auth_state, row.auth_reason.as_deref()), (ProfileAuthState::Expired, Some("Moved to another machine, sign in again")));
+    t.refresh().await;
+    left_alone(&mut t.studio).await;
+    let mut studio = on_line(&t.hub, STUDIO, STUDIO_KEY).await;
+    cleared(&mut studio, "work").await;
+    t.nothing_noted().await;
+}
+
+/// S5b Minor 1: a profile on no machine of its own is renamed without being
+/// signed out, its old name alone taken back; put on another machine before
+/// it is handed over again, it is signed out as any other is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_profile_on_no_machine_of_its_own_is_renamed_still_signed_in() {
+    let mut t = Traffic::open("oauth-pkce-unpinned").await;
+    t.member.done("integration.update", json!({ "connection": t.connection, "clear": ["default_node"] }));
+    let (_, done) = t.finishing_at(Some(STUDIO));
+    keeps(&mut t.studio, "work").await;
+    assert_eq!(done.await.unwrap().unwrap()["output"]["state"], "done");
+    common::signed_in(&t.hub, &t.work).await;
+
+    t.member.done("integration.profile_update", json!({ "profile": t.work, "slug": "site" }));
+    cleared(&mut t.studio, "work").await;
+    assert!(t.kept().is_some(), "still signed in");
+    assert_eq!(t.profile().await.auth_state, ProfileAuthState::Ok);
+    t.noted_until("the new name alone", |noted| noted.is_some_and(|noted| noted.contains("\"site\"") && !noted.contains("\"work\""))).await;
+
+    let mut laptop = on_line(&t.hub, LAPTOP, LAPTOP_KEY).await;
+    t.member.done("integration.profile_update", json!({ "profile": t.work, "node": LAPTOP }));
+    assert!(t.kept().is_none(), "never copied to the next machine");
+    cleared(&mut t.studio, "site").await;
+    t.nothing_noted().await;
+    t.refresh().await;
+    left_alone(&mut laptop).await;
+}
+
+/// R2 Minor 2, S5b Minor 2: what a machine holds that could not be noted as
+/// owed is asked for all the same and never said to be gone; and a sign-in
+/// gone by itself (a hub stopped halfway through letting it go) is taken
+/// back on the next tick.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_could_not_be_noted_is_asked_for_and_never_said_to_be_gone() {
+    let mut t = Traffic::open("oauth-pkce-unnoted").await;
+    let list = "remote_mcp:@handed";
+    let clear = json!({ "integration_id": GA, "profile_id": t.work, "keys": [GA_ENV] });
+
+    // ------------------------------------------- the list cannot be written
+    t.sign_in("work").await;
+    let db = rusqlite::Connection::open(t.hub.config.keys_path()).unwrap();
+    db.busy_timeout(QUICK).unwrap();
+    db.execute_batch(&format!("CREATE TRIGGER full BEFORE UPDATE ON secret WHEN NEW.name = '{list}' BEGIN SELECT RAISE(ABORT, 'disk full'); END;")).unwrap();
+    let asked = t.later("integration.profile_secret_clear", clear.clone());
+    cleared(&mut t.studio, "work").await;
+    let said = asked.await.unwrap().unwrap_err().to_string();
+    assert!(said.contains("could not note") && said.contains("disk full"), "{said}");
+    assert!(t.kept().is_none());
+    db.execute_batch("DROP TRIGGER full;").unwrap();
+
+    // Cleared whole: everything else its machine keeps is cleared all the
+    // same, and only then is it said.
+    t.sign_in("work").await;
+    db.execute_batch(&format!("CREATE TRIGGER full BEFORE UPDATE ON secret WHEN NEW.name = '{list}' BEGIN SELECT RAISE(ABORT, 'disk full'); END;")).unwrap();
+    let asked = t.later("integration.profile_secret_clear", json!({ "integration_id": GA, "profile_id": t.work }));
+    cleared(&mut t.studio, "work").await;
+    let Sent::Order(order) = sent(&mut t.studio).await else { panic!("everything else it keeps") };
+    assert!(matches!(&order.op, IntegrationOp::ProfileSecretClear { keys, .. } if keys.is_empty()), "{:?}", order.op);
+    t.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::SecretsCleared { cleared: Vec::new() } })).await;
+    let said = asked.await.unwrap().unwrap_err().to_string();
+    assert!(said.contains("could not note") && said.contains("disk full"), "{said}");
+    db.execute_batch("DROP TRIGGER full;").unwrap();
+
+    // ---------------------------------------------- the list does not read
+    t.sign_in("work").await;
+    let noted = t.noted().unwrap();
+    t.hub.keys.put_secret(list, "not a list", T0).unwrap();
+    let asked = t.later("integration.profile_secret_clear", clear.clone());
+    cleared(&mut t.studio, "work").await;
+    let said = asked.await.unwrap().unwrap_err().to_string();
+    assert!(said.contains("could not note"), "{said}");
+    assert!(t.kept().is_none());
+
+    // It reads again: what it still says is held, with no sign-in kept, is
+    // taken back on the next tick.
+    t.hub.keys.put_secret(list, &noted, T0).unwrap();
+    let way = t.hub.way.clone();
+    let tick = tokio::spawn(async move { pill_hub::integrations::oauth_pkce::refresh_all(&way).await });
+    cleared(&mut t.studio, "work").await;
+    tick.await.unwrap();
+    t.nothing_noted().await;
+    let asked = t.later("integration.profile_secret_clear", clear);
+    cleared(&mut t.studio, "work").await;
+    assert_eq!(asked.await.unwrap().unwrap()["output"]["cleared_keys"], json!([GA_ENV]), "said to be gone once it is known to be");
+    t.nothing_noted().await;
+}
+
+/// S5d A1: a machine that answers and does not clear what it keeps is said to
+/// have refused, with its reason, and never to be away.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machine_that_refuses_to_clear_is_never_said_to_be_away() {
+    let mut t = Traffic::open("oauth-pkce-refused").await;
+    t.sign_in("work").await;
+    // A name it does not know beside it: refused whole, nothing signed out.
+    let refused = t.member.cmd("integration.profile_secret_clear", json!({ "integration_id": GA, "profile_id": t.work, "keys": [GA_ENV, "no_such_key"] })).unwrap_err().to_string();
+    assert!(refused.contains("no_such_key"), "{refused}");
+    assert!(t.kept().is_some() && t.profile().await.auth_state == ProfileAuthState::Ok);
+    left_alone(&mut t.studio).await;
+    let asked = t.later("integration.profile_secret_clear", json!({ "integration_id": GA, "profile_id": t.work, "keys": [GA_ENV] }));
+    let order = loop {
+        match sent(&mut t.studio).await {
+            Sent::Order(order) => break order,
+            Sent::Closed(_) => {}
+            other => panic!("taken back: {other:?}"),
+        }
+    };
+    assert!(matches!(&order.op, IntegrationOp::ProfileSecretClear { .. }), "{:?}", order.op);
+    t.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Refused { reason: "the disk is read-only".into() } })).await;
+    let said = asked.await.unwrap().unwrap_err().to_string();
+    assert!(said.contains("did not clear what it keeps (the disk is read-only)"), "{said}");
+    // The app's `AWAY` words.
+    for away in ["is away", "did not answer", "not connected", "offline"] {
+        assert!(!said.contains(away), "{away}: {said}");
+    }
+    assert!(t.kept().is_none(), "signed out all the same");
+    assert!(t.noted().unwrap().contains("\"owed\":true"), "and asked again");
+    let way = t.hub.way.clone();
+    let tick = tokio::spawn(async move { pill_hub::integrations::oauth_pkce::refresh_all(&way).await });
+    cleared(&mut t.studio, "work").await;
+    tick.await.unwrap();
+    t.nothing_noted().await;
+}
+
+/// S3 P2-2: a machine away while its sign-in is let go gives back what it
+/// holds once it returns, whether or not the hub restarted meanwhile, and is
+/// asked again where it did not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machine_away_gives_its_credentials_back_when_it_returns() {
+    let mut t = Traffic::open("oauth-pkce-owed").await;
+    t.sign_in("work").await;
+    let (_, turn) = running(&mut t.member, &mut t.studio, STUDIO, &t.project).await;
+    let server = integration_server_id(GA, &t.work);
+    assert!(turn.mcp_servers.iter().any(|s| s.id == server), "{:?}", turn.mcp_servers);
+
+    // ------------- Google refuses its renewal while the studio is away
+    let stand_in = on_line(&t.hub, LAPTOP, LAPTOP_KEY).await;
+    std::mem::replace(&mut t.studio, stand_in).close().await;
+    t.clock.advance(3_600_000);
+    *t.google.refuse.lock().unwrap() = Some("invalid_grant".into());
+    // Its line may be seen gone a moment later: refused either way.
+    t.refresh().await;
+    assert!(t.kept().is_none());
+    t.refresh().await;
+    assert!(t.noted().is_some_and(|noted| noted.contains("\"owed\":true") && !noted.contains("rt-") && !noted.contains(GA_SECRET)), "owed, and no secret noted: {:?}", t.noted());
+    *t.google.refuse.lock().unwrap() = None;
+
+    // Back: its server is ended there, though the hub holds no session of
+    // it, and its credentials asked for; refused, asked again on a tick.
+    t.studio = on_line(&t.hub, STUDIO, STUDIO_KEY).await;
+    let mut closed = false;
+    let order = loop {
+        match sent(&mut t.studio).await {
+            Sent::Closed(None) => closed = true,
+            Sent::Order(order) => break order,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert!(closed, "no process of it survives the machine's return");
+    assert!(matches!(&order.op, IntegrationOp::ProfileSecretClear { keys, .. } if keys == &[GA_ENV]), "{:?}", order.op);
+    t.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Refused { reason: "disk full".into() } })).await;
+    let way = t.hub.way.clone();
+    let tick = tokio::spawn(async move { pill_hub::integrations::oauth_pkce::refresh_all(&way).await });
+    cleared(&mut t.studio, "work").await;
+    tick.await.unwrap();
+    t.nothing_noted().await;
+
+    // ----- its profile removed while it is away, and the hub restarted since
+    t.sign_in("work").await;
+    let stand_in = on_line(&t.hub, LAPTOP, LAPTOP_KEY).await;
+    std::mem::replace(&mut t.studio, stand_in).close().await;
+    t.member.done("integration.profile_remove", json!({ "profile": t.work }));
+    assert!(t.kept().is_none());
+    t.noted_until("owed", |noted| noted.is_some_and(|noted| noted.contains("\"owed\":true"))).await;
+    let mut t = t.restarted().await;
+    cleared(&mut t.studio, "work").await;
+    t.nothing_noted().await;
+}
+
+/// A sign-in kept without what its program needs is signed out, never
+/// "retry"; and a hosted server's sign-in kept under the profile's key never
+/// lends its client's secret to the program's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sign_in_that_cannot_be_handed_over_is_signed_out() {
+    let mut t = Traffic::open("oauth-pkce-unusable").await;
+    t.sign_in("work").await;
+    let (thread, _) = running(&mut t.member, &mut t.studio, STUDIO, &t.project).await;
+    let server = integration_server_id(GA, &t.work);
+    let whole = t.kept().unwrap();
+    let tokens = RemoteMcpTokenStore::new(t.hub.keys.clone());
+    tokens.save(&t.key, &RemoteMcpTokens { refresh_token: None, ..whole.clone() }, T0).unwrap();
+    t.studio.send(&request_in("s-1", &thread, server.as_str(), "s-1", json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }), true)).await;
+    cleared(&mut t.studio, "work").await;
+    let denied = reply(&mut t.studio, "s-1").await;
+    assert_eq!((code(&denied), denied.error.as_deref()), (MCP_ACCESS_DENIED, Some(SIGNED_OUT)));
+    assert!(t.kept().is_none());
+    assert_eq!(t.profile().await.auth_state, ProfileAuthState::Expired);
+    t.nothing_noted().await;
+
+    let start = json!({ "integration_id": GA, "profile_id": t.work });
+    tokens.save(&t.key, &RemoteMcpTokens { resource: "https://mcp.example.com/mcp".into(), ..whole.clone() }, T0).unwrap();
+    let refused = t.member.cmd("integration.remote_mcp_oauth_start", start.clone()).unwrap_err();
+    assert!(refused.to_string().contains("enter the OAuth client secret"), "{refused}");
+    tokens.save(&t.key, &whole, T0).unwrap();
+    assert!(t.member.cmd("integration.remote_mcp_oauth_start", start).is_ok(), "the program's own is used again");
 }

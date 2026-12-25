@@ -185,11 +185,16 @@ export function Scopes(props: { lines: readonly string[]; code?: boolean; label?
   );
 }
 
-/** The scopes a way names for a level: a map by level, or one flat list (open point 24). */
+/**
+ * The scopes a way names for a level: a map by level, or one flat list (open point 24). None where the one scope says
+ * only the level again: Google's `https://www.googleapis.com/auth/analytics.readonly` under Read-only. Several say which
+ * data is read, and are listed.
+ */
 export function scopesFor(way: RawWay | undefined, level: Level): string[] {
   const s = way?.scopes;
   if (!s) return [];
-  return Array.isArray(s) ? s : (s[level] ?? []);
+  const own = Array.isArray(s) ? s : (s[level] ?? []);
+  return level === "read_only" && own.length === 1 && /:\/\/.*\.readonly$/.test(own[0]!) ? [] : own;
 }
 
 /**

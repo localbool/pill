@@ -17,14 +17,14 @@ const { BUNDLED_MANIFESTS } = await load("settings/integrations/roster.gen");
 const CAT = C.buildCatalog(BUNDLED_MANIFESTS);
 const items = CAT.map(C.findableEntry);
 
-const HELD = ["confluence", "flyctl", "google-analytics", "google-search-console", "heroku", "jira", "microsoft-sentinel", "netlify", "planetscale", "quickbooks", "railway", "vdirsyncer"];
+const HELD = ["confluence", "flyctl", "heroku", "jira", "microsoft-sentinel", "netlify", "planetscale", "quickbooks", "railway", "vdirsyncer"];
 /** Held back until they signed in on their vendors' hosted servers, and offered again since. */
 const BACK = ["datadog", "linear", "neon", "posthog", "sentry", "stripe", "supabase", "todoist"];
 
-test("the twelve held back, each by its catalog id and its manifest's, and no other", () => {
-  assert.equal(HELD.length, 12);
+test("the ten held back, each by its catalog id and its manifest's, and no other", () => {
+  assert.equal(HELD.length, 10);
   assert.deepEqual([...C.HIDDEN_CATALOG_IDS].sort(), HELD.flatMap((id) => [id, `dev.pill.${id}`]).sort());
-  for (const id of ["cloudflare", "dev.pill.cloudflare", "figma", "dev.pill.figma", "figma-code-connect", "stripe-link", "dev.pill.figma-code-connect", "dev.pill.stripe-link", ...BACK.flatMap((id) => [id, `dev.pill.${id}`])]) assert.equal(C.hidden(id), false, id);
+  for (const id of ["cloudflare", "dev.pill.cloudflare", "figma", "dev.pill.figma", "google-analytics", "dev.pill.google-search-console", "figma-code-connect", "stripe-link", "dev.pill.figma-code-connect", "dev.pill.stripe-link", ...BACK.flatMap((id) => [id, `dev.pill.${id}`])]) assert.equal(C.hidden(id), false, id);
 });
 
 test("the app and the hub hold back the same ones (HIDDEN_BUILT_IN_INTEGRATIONS)", () => {
@@ -46,7 +46,7 @@ test("each still ships, and none is in the catalog, by either id, bundled or as 
     for (const cat of [CAT, answered]) for (const by of [id, m.id]) assert.equal(C.entryOf(cat, by), undefined, by);
   }
   assert.equal(CAT.length, BUNDLED_MANIFESTS.length - HELD.length);
-  for (const id of ["cloudflare", "figma", "figma-code-connect", "stripe-link", ...BACK]) assert.ok(C.entryOf(CAT, id), `${id} is offered`);
+  for (const id of ["cloudflare", "figma", "google-analytics", "google-search-console", "figma-code-connect", "stripe-link", ...BACK]) assert.ok(C.entryOf(CAT, id), `${id} is offered`);
 });
 
 test("no search finds one, by its name, its tool or another name", () => {

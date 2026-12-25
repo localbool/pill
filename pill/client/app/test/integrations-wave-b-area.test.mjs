@@ -729,32 +729,32 @@ test("a connection made before its built-in was held back is listed Unlisted, by
   const conns = [
     { id: "k1", integration_id: "github", default_node_id: "nod_a" },
     { id: "k2", integration_id: "jira", default_node_id: "nod_a" },
-    { id: "k3", integration_id: "dev.pill.google-search-console" },
+    { id: "k3", integration_id: "dev.pill.netlify" },
     // Retired, a plugin's, and a custom one that only shares a held-back id.
     { id: "k4", integration_id: "docusign" },
     { id: "k5", integration_id: "com.example.weather", tier: "custom" },
     { id: "k6", integration_id: "confluence", tier: "custom" },
   ];
   assert.deepEqual(C.unlistedOf([]), [], "nothing connected, nothing listed");
-  assert.deepEqual(C.unlistedOf(conns).map(({ k, e }) => [k.id, e.id]), [["k2", "jira"], ["k3", "google-search-console"]]);
+  assert.deepEqual(C.unlistedOf(conns).map(({ k, e }) => [k.id, e.id]), [["k2", "jira"], ["k3", "netlify"]]);
   // Never two rows for one connection: not a built-in's, and not a retired one's.
   assert.deepEqual(AREA.builtInStates(CAT, conns, [], studio, 0).map((x) => x.k.id), ["k1"]);
   assert.deepEqual(C.removedOf(conns, C.shippedIds(BUNDLED_MANIFESTS)).map((k) => k.id), ["k4"]);
 
   const profiles = [{ id: "p1", integration_id: "jira", name: "Work", slug: "work", auth_state: "expired" }, { id: "p2", integration_id: "github", name: "Home", slug: "home", auth_state: "ok" }];
   const routine = (id, trigger_id, state = "on") => ({ id, name: id, state, when: { kind: "integration_trigger", integration_id: "jira", profile_id: "work", trigger_id }, scope: { kind: "workspace" } });
-  const [jira, gsc] = C.unlistedOf(conns);
+  const [jira, netlify] = C.unlistedOf(conns);
   const state = { word: "Unlisted", fault: false, why: "", notYet: true };
   // It still runs, so where it does is said; no page, whatever its sign-in's state no fault.
   assert.deepEqual(AREA.unlistedRow(jira, profiles, studio, [routine("r1", "issues.created"), routine("r2", "issues.created")], LIVE_IN), { key: "gone:k2", name: "Jira", icon: { id: "jira" }, profiles: "Work", on: "Mac Studio", triggers: jira.e.triggers[0].name, state, path: [], removed: conns[1] });
-  assert.deepEqual([C.settingsPathOf(jira.e), AREA.unlistedRow(gsc, profiles, studio, [], LIVE_IN).name], [[], "Google Search Console"]);
+  assert.deepEqual([C.settingsPathOf(jira.e), AREA.unlistedRow(netlify, profiles, studio, [], LIVE_IN).name], [[], "Netlify"]);
   // Listed, never counted as connected, and nothing that waits.
   assert.deepEqual(IR.integrationsWaiting([], [], [...builtIns(true).filter(C.readyHealth), state]), { waits: 0, says: "1 of 2 connected" });
   assert.match(area, /\.\.\.unlistedOf\(r\.connections\(\)\)\.map\(\(\) => UNLISTED\)/);
   // Its icon is drawn from its id wherever its row is: the table, a search's result, the phone.
   assert.equal((area.match(/<IntegrationIcon id=\{(?:r\(\)|props\.row)\.icon\.id\}/g) ?? []).length, 4);
   // Its confirm asks by the same name, and says neither that it is retired nor that it left the catalog.
-  assert.deepEqual(["jira", "dev.pill.google-search-console", "docusign", "papis"].map(C.pagelessName), ["Jira", "Google Search Console", "Docusign", "papis"]);
+  assert.deepEqual(["jira", "dev.pill.netlify", "docusign", "papis"].map(C.pagelessName), ["Jira", "Netlify", "Docusign", "papis"]);
   assert.match(area, /name: pagelessName\(k\.integration_id\), lead: leavingLead\(k, ps, machines\(\)\)/);
   assert.equal(AREA.unlistedRow(jira, profiles, studio, [routine("r1", "issues.created", "off")], LIVE_IN).triggers, "", "an Off routine uses no trigger");
 });

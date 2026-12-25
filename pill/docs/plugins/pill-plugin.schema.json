@@ -3362,6 +3362,7 @@
           "scope_delimiter",
           "scope_in_token_request",
           "redirect",
+          "token_format",
           "use_pkce",
           "discovery_url",
           "broker_url",
@@ -3421,6 +3422,14 @@
           ],
           "default": "auto",
           "description": "`oauth_pkce` only: where the browser comes back. `auto`: the hub's own callback on the screen's `https://` origin where its name is a public one, else a loopback address (`http://127.0.0.1:51180/`) pasted back. `loopback`: always the loopback address pasted back, for a client that takes nothing else (Google's Desktop app clients)."
+        },
+        "token_format": {
+          "enum": [
+            "access_token",
+            "google_authorized_user_file"
+          ],
+          "default": "access_token",
+          "description": "A way Pill signs in itself only (`oauth_pkce` with `authorize_url` and `token_env`, no `login_args`): what `token_env` carries. `access_token`: the short-lived access token. `google_authorized_user_file`, a built-in's alone: the path of a private file made for the run alone, holding Google `authorized_user` credentials (`client_id`, `client_secret`, `refresh_token`), for a program that reads Application Default Credentials. It needs `client_id`, and a `client_secret` naming a `required` text secret."
         },
         "scope_delimiter": {
           "enum": [
@@ -6430,9 +6439,10 @@
                       "discovery_url": false,
                       "broker_url": false,
                       "broker_env": false,
-                      "use_pkce": { "const": true }
+                      "use_pkce": { "const": true },
+                      "token_format": { "not": { "const": "google_authorized_user_file" } }
                     },
-                    "description": "What moves a sign-in off the addresses its manifest writes out, which its owner is shown, is a built-in's alone, and so is one with no PKCE."
+                    "description": "What moves a sign-in off the addresses its manifest writes out, which its owner is shown, is a built-in's alone, and so are one with no PKCE and one that hands the program what renews it."
                   },
                   "providers": {
                     "type": "array",
@@ -6445,7 +6455,8 @@
                             "discovery_url": false,
                             "broker_url": false,
                             "broker_env": false,
-                            "use_pkce": { "const": true }
+                            "use_pkce": { "const": true },
+                            "token_format": { "not": { "const": "google_authorized_user_file" } }
                           }
                         }
                       }

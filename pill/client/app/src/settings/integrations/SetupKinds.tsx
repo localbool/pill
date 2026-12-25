@@ -981,8 +981,9 @@ export const toolAnnotationsReadOnly = (way: RawWay | undefined): boolean =>
  * the vendor's server down or not reached, its refusal to register Pill, never only "could not start".
  *
  * `cli`: a program on a machine the hub signs in itself (`oauth_pkce` with a `token_env`: Email's Google and Microsoft
- * ways, Zoho Cliq). The same sign-in, with the program added to the machine first and tested there once the hub has
- * handed it its short-lived token. The member's own client always lists the addresses to allow.
+ * ways, Zoho Cliq; Google Analytics and Search Console). The same sign-in, with the program added to the machine first
+ * and tested there once the hub has handed it what it signs in with (a short-lived access token, or Google's
+ * credentials file). The member's own client is shown the address to allow, but for a Desktop client made ready.
  */
 export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
   const x = p.x;
@@ -1155,6 +1156,8 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
    */
   const redirects = (): string[] => {
     if (made && hasGuide && !cli && !!x.way.remote_mcp_oauth?.redirect_uri) return [];
+    // A Desktop client takes any loopback address as it is: Google's page has no field to put one in (`readyMade`).
+    if (cli && pagesOf(x.way).some((u) => readyMade(u, undefined))) return [];
     // A program's own sign-in: the one address the hub sends (`oauth_pkce::redirect_for`), never one it does not.
     if (cli) return brokered(x.way) ? [] : [cliRedirect(x.way, hubCallbackOrigin(), REMOTE_MCP_CALLBACK_PATH)];
     const spec = x.way.remote_mcp_oauth;
@@ -1282,7 +1285,8 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
                 type="url"
                 mono
                 placeholder={siteOf(started()?.redirect_uri) ? `Starts with ${siteOf(started()?.redirect_uri)}` : undefined}
-                hint="Copy it from the address bar after you approve."
+                // Asked for by the hub, the browser is sent where nothing may answer: its error page is no failure.
+                hint={started()?.callback_mode === "paste" ? "After you approve, the page may not load. Copy its address from the address bar." : "Copy it from the address bar after you approve."}
                 error={miss() || undefined}
                 disabled={sending()}
               />

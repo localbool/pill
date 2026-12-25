@@ -5558,7 +5558,6 @@ fn several_ways_in_read_as_one_integration() {
     assert!(datadog.field_envs().is_empty() && datadog.secret_envs().is_empty(), "a hosted server's sign-in keeps no variable and no key");
     let aliyun = by["alibaba-cloud"];
     assert!(!aliyun.field_envs().is_empty() && aliyun.field_envs().is_disjoint(&aliyun.secret_envs()), "a CLI's fields are its own variables, never a secret's");
-    assert_eq!(by["google-analytics"].auth.secrets[0].kind, integ::SecretKind::File, "a key file is sealed, not a path");
 }
 
 /// A `qr_code` way says where on the phone its code is scanned
@@ -7507,6 +7506,106 @@ fn an_oauth_pkce_ways_client_secret_extra_params_and_scope_delimiter_are_checked
     let mut own = base.clone();
     own.as_object_mut().unwrap().remove("token_env");
     assert!(!parse(pkce(own)).way(None).unwrap().hub_pkce());
+}
+
+/// `auth.oauth.token_format`: only for a way the hub signs in, Google's
+/// credentials file only for a built-in, with the member's own client and its
+/// required text secret; that file's variable is a file secret's.
+#[test]
+fn an_oauth_token_format_is_a_hub_sign_ins_alone_and_a_google_file_needs_its_client() {
+    let secret = |extra: Value| {
+        let mut secret = json!({ "name": "client_secret", "env": "EXAMPLE_CLIENT_SECRET", "label": "Client secret", "required": true });
+        secret.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        secret
+    };
+    let base = json!({ "authorize_url": "https://x.example.com/authorize", "token_url": "https://x.example.com/token", "client_id": "{client_id}", "client_secret": "{client_secret}", "token_env": "GOOGLE_APPLICATION_CREDENTIALS", "token_format": "google_authorized_user_file" });
+    let way = |oauth: Value, secret: Value| {
+        let mut manifest = cli_manifest();
+        set(&mut manifest, &["auth"], json!({ "flow": "oauth_pkce", "fields": [{ "name": "client_id", "label": "Client ID" }], "secrets": [secret], "oauth": oauth, "test_args": ["whoami"] }));
+        manifest
+    };
+    let without = |key: &str| {
+        let mut oauth = base.clone();
+        oauth.as_object_mut().unwrap().remove(key);
+        oauth
+    };
+    let plain = || secret(json!({}));
+    let good = parse(way(base.clone(), plain()));
+    // Right in all but whose it is: what renews a sign-in is handed to a
+    // built-in alone (Google Analytics and Search Console, below).
+    let alone = "auth.oauth.token_format google_authorized_user_file is a built-in's alone: a plugin of your own is given the access token alone";
+    for allow_built_in in [false, true] {
+        assert_eq!(good.check(None, allow_built_in).unwrap_err(), [alone], "{allow_built_in}");
+    }
+    assert_eq!(good.way(None).unwrap().oauth.unwrap().token_format, Some(integ::OauthTokenFormat::GoogleAuthorizedUserFile));
+    assert_eq!(good.file_secret_envs().into_iter().collect::<Vec<_>>(), ["GOOGLE_APPLICATION_CREDENTIALS"], "a private file, never the bytes");
+    assert!(good.secret_envs().contains("GOOGLE_APPLICATION_CREDENTIALS"));
+    // The access token itself, said or left out: in the variable.
+    let mut said = base.clone();
+    said["token_format"] = json!("access_token");
+    for oauth in [said, without("token_format")] {
+        let manifest = parse(way(oauth, plain()));
+        assert_eq!(manifest.check(None, true), Ok(()));
+        assert!(manifest.file_secret_envs().is_empty());
+    }
+    assert_eq!(parse(way(without("token_format"), plain())).way(None).unwrap().oauth.unwrap().token_format, None);
+    // Beside a secret kept as a file: both.
+    let mut both = way(base.clone(), plain());
+    both["auth"]["secrets"].as_array_mut().unwrap().push(json!({ "name": "key", "env": "EXAMPLE_KEY_FILE", "label": "Key", "kind": "file" }));
+    assert_eq!(parse(both).file_secret_envs().into_iter().collect::<Vec<_>>(), ["EXAMPLE_KEY_FILE", "GOOGLE_APPLICATION_CREDENTIALS"]);
+
+    says(&wrong(way(without("client_id"), plain())), "auth.oauth.token_format google_authorized_user_file needs oauth.client_id");
+    let needs_secret = "auth.oauth.token_format google_authorized_user_file needs oauth.client_secret";
+    says(&wrong(way(without("client_secret"), plain())), needs_secret);
+    says(&wrong(way(base.clone(), secret(json!({ "required": false })))), needs_secret);
+    says(&wrong(way(base.clone(), secret(json!({ "kind": "file" })))), needs_secret);
+    let hubs_own = "auth.oauth.token_format is for a way Pill signs in itself";
+    says(&wrong(way(without("token_env"), plain())), hubs_own);
+    says(&wrong(way(without("authorize_url"), plain())), hubs_own);
+    let mut own_login = way(base.clone(), plain());
+    own_login["auth"]["login_args"] = json!(["auth", "login"]);
+    says(&wrong(own_login), hubs_own);
+    let mut device = cli_manifest();
+    set(&mut device, &["auth"], json!({ "flow": "device_code", "oauth": { "token_url": "https://x.example.com/token", "device_url": "https://x.example.com/device", "token_env": "EXAMPLE_ACCESS_TOKEN", "token_format": "access_token" } }));
+    says(&wrong(device), hubs_own);
+    let mut unknown = base.clone();
+    unknown["token_format"] = json!("id_token");
+    assert!(IntegrationManifest::from_value(way(unknown, plain())).is_err());
+}
+
+/// Google Analytics and Google Search Console sign in with the member's own
+/// Google Desktop client, through the hub, at Google's read-only scope
+/// alone; no key file is asked for anywhere.
+#[test]
+fn google_analytics_and_search_console_sign_in_through_the_members_own_desktop_client() {
+    const PERSONAL: &str = "https://console.cloud.google.com/auth/overview/personal?clientType=desktop";
+    for (id, scope, test, api) in [
+        ("google-analytics", "https://www.googleapis.com/auth/analytics.readonly", "get_account_summaries", "analyticsdata.googleapis.com,analyticsadmin.googleapis.com"),
+        ("google-search-console", "https://www.googleapis.com/auth/webmasters.readonly", "list_sites", "searchconsole.googleapis.com"),
+    ] {
+        let manifest = track4(id);
+        assert_eq!(manifest.runtime.mode, integ::RuntimeMode::StdioMcp, "{id}");
+        assert_eq!(manifest.runtime.capability_tiers, vec![integ::CapabilityTier::ReadOnly], "{id}");
+        let way = manifest.way(None).unwrap();
+        assert!(way.hub_pkce(), "{id}");
+        assert_eq!(way.test_mcp_tool.as_ref().map(|tool| tool.name.as_str()), Some(test), "{id}");
+        let oauth = way.oauth.unwrap();
+        assert_eq!((oauth.token_env.as_deref(), oauth.token_format, oauth.redirect), (Some("GOOGLE_APPLICATION_CREDENTIALS"), Some(integ::OauthTokenFormat::GoogleAuthorizedUserFile), Some(integ::OauthRedirect::Loopback)), "{id}");
+        assert_eq!(oauth.scopes.for_tier(integ::CapabilityTier::ReadOnly), [scope], "{id}");
+        let extra: Vec<(&str, &str)> = oauth.extra_params.iter().map(|(key, value)| (key.as_str(), value.as_str())).collect();
+        assert_eq!(extra, [("access_type", "offline"), ("include_granted_scopes", "false"), ("prompt", "consent")], "{id}");
+        assert_eq!(manifest.file_secret_envs().into_iter().collect::<Vec<_>>(), ["GOOGLE_APPLICATION_CREDENTIALS"], "{id}");
+        assert_eq!(way.secrets.iter().map(|secret| (secret.name.as_str(), secret.kind, secret.required)).collect::<Vec<_>>(), [("client_secret", integ::SecretKind::Text, true)], "{id}: no key file");
+        assert!(manifest.permissions.network.iter().any(|host| host == "oauth2.googleapis.com"), "{id}: the server renews its own access token");
+        // Not marked for an AI agent: only Google Workspace's own MCP servers take such a client.
+        assert_eq!((manifest.setup_url.as_deref(), way.fields[0].create_url.as_deref()), (Some(PERSONAL), Some(PERSONAL)), "{id}");
+        assert_eq!(manifest.setup_steps[0].url.as_deref(), Some(format!("https://console.cloud.google.com/flows/enableapi?apiid={api}").as_str()), "{id}");
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(id);
+        for file in ["pill-plugin.json", "AUDIT.md"] {
+            let text = std::fs::read_to_string(folder.join(file)).unwrap().to_lowercase();
+            assert!(!text.contains("service account") && !text.contains("service_account"), "{id}/{file}");
+        }
+    }
 }
 
 /// Google Cloud and Firebase sign in with a Google account alone (owner,

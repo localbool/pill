@@ -4044,6 +4044,13 @@ pub fn ansi_hold(text: &str) -> usize {
     if ended { 0 } else { text.len() - at }
 }
 
+/// What a machine says of a run whose profile lacks a secret its way in
+/// requires, before it names which: the hub reads it there to hand over
+/// again what it keeps for that profile.
+pub fn missing_secrets_said(integration: &str, profile: &str) -> String {
+    format!("{integration} profile `{profile}` is missing required secret(s)")
+}
+
 /// Every form of every secret of at least [`MIN_SECRET_LEN`] bytes that
 /// [`scrub`] replaces, longest first.
 pub fn scrub_forms(secrets: &[String]) -> Vec<String> {

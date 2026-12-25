@@ -1206,6 +1206,9 @@ impl Hub {
         // owner's approved plugins (Bridge 1).
         mcp_hub.set_custom_plugins(way.custom_plugins.clone());
         mcp_hub.set_sessions(&supervised);
+        // A program's own sign-in the hub keeps (`oauth_pkce`), renewed and
+        // handed to its machine as its MCP server is opened there.
+        mcp_hub.set_way(Arc::downgrade(&way));
         nodes.serve_mcp(mcp_hub.clone());
         way.set_mcp(mcp_hub.clone());
         nodes.set_lines(way.lines.clone());

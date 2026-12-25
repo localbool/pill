@@ -27,17 +27,37 @@
     "impressions",
     "organic-search"
   ],
-  "setup_url": "https://console.cloud.google.com/iam-admin/serviceaccounts",
-  "setup_note": "Use a service account key, and add the account's email as a user on each Search Console property agents may read.",
+  "setup_url": "https://console.cloud.google.com/auth/overview/personal?clientType=desktop",
+  "setup_note": "Make your own Google OAuth client, paste its client ID and secret, then sign in with Google.",
   "setup_steps": [
     {
-      "text": "In Google Cloud, turn on the Google Search Console API for a project."
+      "text": "Turn on the Google Search Console API in a Google Cloud project.",
+      "url": "https://console.cloud.google.com/flows/enableapi?apiid=searchconsole.googleapis.com"
     },
     {
-      "text": "Create a service account in that project, add a JSON key under Keys, and choose the file below."
+      "text": "On a personal account, use Google's Personal Mode to create a Desktop OAuth client in that project.",
+      "url": "https://console.cloud.google.com/auth/overview/personal?clientType=desktop"
     },
     {
-      "text": "In Search Console, open Settings, then Users and permissions, and add the service account's email as a Restricted user."
+      "text": "On a Workspace work account, choose Audience Internal instead, then create a Desktop OAuth client.",
+      "url": "https://console.cloud.google.com/auth/clients"
+    },
+    {
+      "text": "Paste its client ID and client secret below, then click Continue to Google Search Console."
+    }
+  ],
+  "tips": [
+    {
+      "title": "No Google review",
+      "text": "Personal Mode and Audience Internal need no verification by Google, and the sign-in does not expire after 7 days."
+    },
+    {
+      "title": "One client for several integrations",
+      "text": "The same Desktop client works for Google Analytics and Google Search Console once each one's API is on in its project. Keep Google Workspace on its own client marked for an AI-powered agent. Removing a shared client's access in your Google Account signs out every integration that uses it."
+    },
+    {
+      "title": "Read-only",
+      "text": "Pill asks Google for read-only Search Console access. Agents see the sites your Google account can open and can't change them."
     }
   ],
   "category": "business_finance",
@@ -78,19 +98,51 @@
     "default_profile": "default"
   },
   "auth": {
-    "flow": "api_key_guided",
-    "secrets": [
+    "flow": "oauth_pkce",
+    "fields": [
       {
-        "name": "service_account_key",
-        "env": "GOOGLE_APPLICATION_CREDENTIALS",
-        "label": "Service account key file",
-        "kind": "file",
-        "create_url": "https://console.cloud.google.com/iam-admin/serviceaccounts",
-        "create_label": "Create a service account key",
-        "create_note": "Under Keys, add a JSON key, then choose the file it downloads.",
-        "hint": "Add its email as a Restricted user on each property agents may read. The file is kept sealed and written out only while Search Console runs."
+        "name": "client_id",
+        "label": "OAuth client ID",
+        "code": true,
+        "placeholder": "1234567890-abc123.apps.googleusercontent.com",
+        "pattern": "^[0-9]+-[a-z0-9]+\\.apps\\.googleusercontent\\.com$",
+        "create_url": "https://console.cloud.google.com/auth/overview/personal?clientType=desktop",
+        "create_label": "Create a Google OAuth client",
+        "create_note": "Personal Mode for Gmail, Audience Internal for Google Workspace. Turn on the Google Search Console API in its project.",
+        "hint": "Reuse one from Google Analytics in the same Google Cloud project, but not Google Workspace's."
       }
     ],
+    "secrets": [
+      {
+        "name": "client_secret",
+        "env": "GOOGLE_OAUTH_CLIENT_SECRET",
+        "label": "OAuth client secret",
+        "kind": "text",
+        "required": true,
+        "placeholder": "GOCSPX-...",
+        "hint": "Shown with the client ID when Google creates the client."
+      }
+    ],
+    "oauth": {
+      "authorize_url": "https://accounts.google.com/o/oauth2/v2/auth",
+      "token_url": "https://oauth2.googleapis.com/token",
+      "revoke_url": "https://oauth2.googleapis.com/revoke",
+      "client_id": "{client_id}",
+      "client_secret": "{client_secret}",
+      "redirect": "loopback",
+      "token_env": "GOOGLE_APPLICATION_CREDENTIALS",
+      "token_format": "google_authorized_user_file",
+      "scopes": {
+        "read_only": [
+          "https://www.googleapis.com/auth/webmasters.readonly"
+        ]
+      },
+      "extra_params": {
+        "access_type": "offline",
+        "prompt": "consent",
+        "include_granted_scopes": "false"
+      }
+    },
     "test_mcp_tool": {
       "name": "list_sites",
       "arguments": {}
@@ -109,13 +161,13 @@
       "ctr"
     ],
     "quick_examples": [
-      "list_sites: the properties this key can read and its permission on each",
+      "list_sites: the properties this sign-in can read and its permission on each",
       "search_analytics: top queries for a site over the last 28 days",
       "detect_quick_wins: queries ranking just off page one with impressions to gain",
       "index_inspect: why one URL is or isn't indexed"
     ],
     "safety_notes": [
-      "Read-only: sitemap and site changes are never listed, and the key asks only for the webmasters.readonly scope.",
+      "Read-only: sitemap and site changes are never listed, and the sign-in asks only for the webmasters.readonly scope.",
       "URL inspection has a small daily quota per property: inspect a handful of URLs, not a whole site.",
       "Recent days are provisional: Google finalizes search data after about three days."
     ]

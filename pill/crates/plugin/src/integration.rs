@@ -2140,6 +2140,11 @@ pub struct IntegrationOauth {
     /// that takes nothing else (Google's Desktop app clients).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redirect: Option<OauthRedirect>,
+    /// A way the hub signs in ([`AuthWay::hub_pkce`]) only: what
+    /// `token_env` carries. Left out (`access_token`): the short-lived
+    /// access token itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_format: Option<OauthTokenFormat>,
     /// `oauth_pkce` only: `false` for a confidential client whose server
     /// takes no PKCE (Intuit): no `code_challenge` is sent, no
     /// `code_verifier` traded. A built-in's alone. Left out: `true`.
@@ -2195,6 +2200,22 @@ impl OauthReturnParam {
     pub fn takes(&self, value: &str) -> bool {
         !value.is_empty() && value.len() <= OAUTH_RETURN_VALUE_MOST && !value.chars().any(pill_proto::breaks_line) && Regex::new(&format!("^(?:{})$", self.pattern)).is_ok_and(|pattern| pattern.is_match(value))
     }
+}
+
+/// What a hub sign-in hands the program in `auth.oauth.token_env`
+/// (`auth.oauth.token_format`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OauthTokenFormat {
+    /// The access token itself, in the variable.
+    #[default]
+    AccessToken,
+    /// The path of a Google `authorized_user` credentials file (the JSON
+    /// Application Default Credentials reads: the member's own client, its
+    /// secret and the refresh token), for a program that renews its access
+    /// token itself. A built-in's alone. A file secret: a private `0600` file made for the run
+    /// alone ([`IntegrationManifest::file_secret_envs`]).
+    GoogleAuthorizedUserFile,
 }
 
 /// Where an `oauth_pkce` sign-in's browser comes back (`auth.oauth.redirect`).
@@ -3284,8 +3305,9 @@ impl AuthWay<'_> {
     /// Whether the hub itself signs this way in (`oauth_pkce` with an
     /// `authorize_url` (or a `discovery_url`) and a `token_env`, and no `login_args` of the
     /// program's own): it keeps the sign-in sealed in its key store,
-    /// renews it, and hands the program a short-lived access token in
-    /// `token_env` before each run. A way whose program signs itself in
+    /// renews it, and hands the program a short-lived access token (or
+    /// what `token_format` says) in `token_env` before each run. A way whose
+    /// program signs itself in
     /// (`vdirsyncer discover`, a stdio server's own browser) is not one.
     pub fn hub_pkce(&self) -> bool {
         self.flow == AuthFlow::OauthPkce && self.login_args.is_empty() && self.oauth.is_some_and(|oauth| oauth.authorizes() && oauth.token_env.is_some())
@@ -4719,10 +4741,18 @@ impl IntegrationManifest {
     }
 
     /// The variables of the secrets kept as a file (`kind: file`, a
-    /// service account's JSON): the program is given a path to a `0600`
-    /// file made for its run alone, never the bytes.
+    /// service account's JSON; a hub sign-in's credentials file,
+    /// [`OauthTokenFormat::GoogleAuthorizedUserFile`]): the program is given
+    /// a path to a `0600` file made for its run alone, never the bytes.
     pub fn file_secret_envs(&self) -> BTreeSet<String> {
-        self.auth.ways().iter().flat_map(|way| way.secrets.iter().filter(|secret| secret.kind == SecretKind::File).map(|secret| secret.env.clone())).collect()
+        self.auth
+            .ways()
+            .iter()
+            .flat_map(|way| {
+                let signed_in = way.oauth.filter(|oauth| oauth.token_format == Some(OauthTokenFormat::GoogleAuthorizedUserFile)).and_then(|oauth| oauth.token_env.clone());
+                way.secrets.iter().filter(|secret| secret.kind == SecretKind::File).map(|secret| secret.env.clone()).chain(signed_in)
+            })
+            .collect()
     }
 
     /// The variables of the secrets a profile's secret config file holds
@@ -7402,6 +7432,20 @@ impl IntegrationManifest {
             if oauth.redirect.is_some() && way.flow != AuthFlow::OauthPkce {
                 wrong.push(format!("{at}.oauth.redirect is for flow oauth_pkce"));
             }
+            if let Some(format) = oauth.token_format {
+                if !way.hub_pkce() {
+                    wrong.push(format!("{at}.oauth.token_format is for a way Pill signs in itself: flow oauth_pkce with an authorize_url and a token_env, and no login_args"));
+                }
+                if format == OauthTokenFormat::GoogleAuthorizedUserFile {
+                    if oauth.client_id.is_none() {
+                        wrong.push(format!("{at}.oauth.token_format google_authorized_user_file needs oauth.client_id"));
+                    }
+                    let named = oauth.client_secret.as_deref().and_then(whole_placeholder);
+                    if !named.is_some_and(|name| way.secrets.iter().any(|secret| secret.name == name && secret.kind == SecretKind::Text && secret.required)) {
+                        wrong.push(format!("{at}.oauth.token_format google_authorized_user_file needs oauth.client_secret to name one required text secret of this way whole: {{client_secret}}"));
+                    }
+                }
+            }
             if let Some(delimiter) = &oauth.scope_delimiter {
                 if way.flow != AuthFlow::OauthPkce {
                     wrong.push(format!("{at}.oauth.scope_delimiter is for flow oauth_pkce"));
@@ -7450,6 +7494,11 @@ impl IntegrationManifest {
                 // It would go unsaid there too, and leave a sign-in one check short.
                 if oauth.use_pkce == Some(false) {
                     wrong.push(format!("{at}.oauth.use_pkce false is a built-in's alone: a plugin of your own signs in with PKCE"));
+                }
+                // Nor is the owner told that the program would be given what
+                // renews the sign-in, and the client's secret, to keep.
+                if oauth.token_format == Some(OauthTokenFormat::GoogleAuthorizedUserFile) {
+                    wrong.push(format!("{at}.oauth.token_format google_authorized_user_file is a built-in's alone: a plugin of your own is given the access token alone"));
                 }
             }
         }

@@ -263,6 +263,12 @@ pub fn auth_rejected(message: &Value) -> bool {
 
 /// What a caller is told of a hosted server whose sign-in is gone.
 pub const SIGNED_OUT: &str = "this integration is signed out, or its sign-in expired: the owner signs in again in Settings, Integrations";
+/// How long opening a `stdio_mcp` server's session waits for its sign-in to
+/// be renewed and handed to its machine ([`McpHub::sign_in_ready`]): within
+/// what a harness waits for a handshake
+/// ([`pill_proto::MCP_PROXY_INIT_TIMEOUT_MS`]). The renewal goes on past it,
+/// so the next try finds it done.
+const SIGN_IN_READY_WAIT: Duration = Duration::from_secs(10);
 /// What a caller is told of a hosted server that could not be reached.
 pub const REMOTE_AWAY: &str = "this hosted MCP server could not be reached, or answered with an error: try again shortly";
 /// What a caller is told when a server answered nothing to a request.
@@ -809,6 +815,8 @@ pub struct McpHub {
     /// The owner's plugins, whose approved ones are bridged with the
     /// built-ins ([`McpHub::set_custom_plugins`]).
     plugins: OnceLock<Arc<CustomPlugins>>,
+    /// The way in ([`McpHub::set_way`]).
+    way: OnceLock<Weak<crate::way_in::WayIn>>,
     /// How hosted servers are reached ([`McpHub::set_remote_transport`]):
     /// public HTTPS alone, made as first needed.
     transport: OnceLock<SharedTransport>,
@@ -990,6 +998,7 @@ impl McpHub {
             checking: Arc::new(tokio::sync::Semaphore::new(CHECKING_MOST)),
             link_provider: OnceLock::new(),
             plugins: OnceLock::new(),
+            way: OnceLock::new(),
             transport: OnceLock::new(),
             view_budget: Mutex::new(VIEW_CALL_BUDGET),
             refreshing: Mutex::default(),
@@ -1051,6 +1060,13 @@ impl McpHub {
     /// sandbox's link is known only by its node row.
     pub fn set_link_provider(&self, provider: LinkProvider) {
         let _ = self.link_provider.set(provider);
+    }
+
+    /// The way in, for a sign-in the hub renews and hands to a `stdio_mcp`
+    /// server's machine ([`McpHub::sign_in_ready`]). The first set stays;
+    /// with none, such a server's session is not opened.
+    pub fn set_way(&self, way: Weak<crate::way_in::WayIn>) {
+        let _ = self.way.set(way);
     }
 
     /// The owner's plugins: their approved ones are bridged as the
@@ -1516,6 +1532,7 @@ impl McpHub {
         let link_provider = if sandbox_link && given.is_none() { self.link_provider.get().and_then(|of| of(caller)) } else { None };
         let (thread, server) = (req.thread.clone(), req.server.clone());
         let at = Calling { caller: caller.clone(), sandbox_link, link_provider, open, between };
+        let again = at.clone();
         let bridge = self.bridge();
         // What the thread may use there, worked out a moment ago for the
         // turn it was given: the record is read for the rest all the same.
@@ -1534,7 +1551,7 @@ impl McpHub {
         if let (Some(runtime), Some(bridged)) = (memo_at, computed) {
             self.remember(&req.thread, &runtime, generation, bridged, fresh);
         }
-        let (admit, regiven) = match checked {
+        let (mut admit, regiven) = match checked {
             Admitted::Yes { admit, regiven } => (*admit, regiven),
             Admitted::NotGiven => return Err((MCP_ACCESS_DENIED, NOT_GIVEN)),
             Admitted::TurnOver => return Err((MCP_ACCESS_DENIED, TURN_ENDED)),
@@ -1568,7 +1585,10 @@ impl McpHub {
             return Err((MCP_INVALID_REQUEST, NO_BATCH));
         }
         let host = match admit.reach {
-            Reach::Host(host) => host,
+            // Signed out since its turn was given it: its host may still
+            // hold what it was started with, so nothing more is passed on.
+            Reach::Host(_) if !admit.signed_in => return Err((MCP_ACCESS_DENIED, SIGNED_OUT)),
+            Reach::Host(ref host) => host.clone(),
             Reach::Remote(plan) => {
                 let mark = self.still(taken, caller, &req.thread)?;
                 return self.forward_remote(caller, req, plan, mark, initialized);
@@ -1580,6 +1600,25 @@ impl McpHub {
         };
         if !self.hosts_now(&host) {
             return Err((MCP_HOST_OFFLINE, HOST_AWAY));
+        }
+        // Its session opened: a sign-in the hub keeps for it is renewed and
+        // on its machine first. Waited for without holding its place among
+        // the messages being checked.
+        if let Some((integration, profile)) = admit.source.as_ref().filter(|_| opens(&req.message)) {
+            drop(permit.take());
+            self.sign_in_ready(integration, profile.as_ref(), &host).await?;
+            // Checked again after the wait: signed out, taken away or moved
+            // meanwhile, it is never opened.
+            let (bridge, given) = (self.bridge(), self.given(caller, &req.thread));
+            let (thread, server) = (req.thread.clone(), req.server.clone());
+            let (checked, _) = self.record.read(move |store| self::admit(store, Some(&bridge), None, &thread, &server, &again, given.as_ref())).await.map_err(|_| (MCP_HOST_OFFLINE, NOT_READY))?;
+            match checked {
+                Admitted::Yes { admit: now, .. } if !now.signed_in => return Err((MCP_ACCESS_DENIED, SIGNED_OUT)),
+                Admitted::Yes { admit: now, .. } if matches!(&now.reach, Reach::Host(at) if *at == host) => admit = *now,
+                Admitted::Yes { .. } => return Err((MCP_HOST_OFFLINE, NOT_READY)),
+                Admitted::NotGiven => return Err((MCP_ACCESS_DENIED, NOT_GIVEN)),
+                Admitted::TurnOver => return Err((MCP_ACCESS_DENIED, TURN_ENDED)),
+            }
         }
         // An Integration's server: a tool call is held to what its session
         // lists at the thread's level before it leaves the hub (the hub lists
@@ -1692,6 +1731,37 @@ impl McpHub {
             return Err((MCP_HOST_OFFLINE, HOST_AWAY));
         }
         Ok(())
+    }
+
+    /// The sign-in the hub keeps for a `stdio_mcp` server's profile
+    /// (`oauth_pkce`, [`crate::integrations::oauth_pkce::signs_in`]),
+    /// renewed where due and handed to `host` where it has not been
+    /// ([`crate::integrations::oauth_pkce::ensure_fresh`]), before a session
+    /// of it is opened there: never opened to fail for want of its
+    /// credentials. Nothing for any other server. Its own task, so a wait cut
+    /// short never loses a refresh token rotated meanwhile.
+    async fn sign_in_ready(&self, integration: &str, profile: Option<&IntegrationProfileId>, host: &NodeId) -> Result<(), Refusal> {
+        use crate::integrations::oauth_pkce;
+        let catalog = self.plugins.get().map_or(Known::BuiltIn, |plugins| plugins.for_agents());
+        let Some(entry) = catalog.get(integration).filter(|entry| entry.manifest.auth.ways().iter().any(|way| way.hub_pkce())).cloned() else { return Ok(()) };
+        let Some(wanted) = profile.cloned() else { return Err((MCP_ACCESS_DENIED, SIGNED_OUT)) };
+        let row = self.record.read(move |store| store.find::<IntegrationProfileRow>(wanted.as_str())).await.map_err(|_| (MCP_HOST_OFFLINE, NOT_READY))?;
+        let Some(row) = row else { return Err((MCP_ACCESS_DENIED, NOT_GIVEN)) };
+        if !oauth_pkce::signs_in(&entry, row.provider.as_deref()) {
+            return Ok(());
+        }
+        let Some(way) = self.way.get().and_then(Weak::upgrade) else { return Err((MCP_HOST_OFFLINE, NOT_READY)) };
+        let (key, name, host) = (crate::remote_mcp::token_key(integration, Some(row.id.as_str())), entry.name().to_owned(), host.clone());
+        let readied = tokio::spawn(async move { oauth_pkce::ensure_fresh(&way, &entry, &row, &host).await });
+        match tokio::time::timeout(SIGN_IN_READY_WAIT, readied).await {
+            Ok(Ok(Ok(()))) => Ok(()),
+            Ok(Ok(Err(why))) => {
+                eprintln!("pill-hub: {name}'s MCP server was not opened: {why}");
+                // Still signed in: its machine or the provider did not answer.
+                Err(if program_signed_in(&RemoteMcpTokenStore::new(self.keys.clone()), &key) { (MCP_HOST_OFFLINE, NOT_READY) } else { (MCP_ACCESS_DENIED, SIGNED_OUT) })
+            }
+            Ok(Err(_)) | Err(_) => Err((MCP_HOST_OFFLINE, NOT_READY)),
+        }
     }
 
     /// A message that never reached its host: its call forgotten, and a
@@ -1942,15 +2012,24 @@ impl McpHub {
     /// `end_sessions`, its server's sessions ended.
     fn profile_now_good(&self, integration: &str, profile: &IntegrationProfileId, end_sessions: bool) {
         let server = integration_server_id(integration, profile.as_str());
-        let to_host: Vec<(NodeId, HubFrame)> = {
+        {
             let mut state = self.state();
             state.expired_said.remove(profile);
             for pending in state.pending.values_mut().filter(|pending| pending.server == server) {
                 pending.expiry_watch = None;
             }
-            if !end_sessions {
-                return;
-            }
+        }
+        if end_sessions {
+            self.end_profile_sessions(integration, profile);
+        }
+    }
+
+    /// Every session a profile's `stdio_mcp` server holds, ended here and on
+    /// its host: its secret changed, or its sign-in was let go.
+    pub(crate) fn end_profile_sessions(&self, integration: &str, profile: &IntegrationProfileId) {
+        let server = integration_server_id(integration, profile.as_str());
+        let to_host: Vec<(NodeId, HubFrame)> = {
+            let mut state = self.state();
             let keys: Vec<SessionKey> = state.sessions.keys().filter(|(_, at, _)| *at == server).cloned().collect();
             keys.into_iter()
                 .filter_map(|key| {
@@ -1965,10 +2044,30 @@ impl McpHub {
         }
     }
 
+    /// A profile's `stdio_mcp` server ended on `host` for every thread that
+    /// was given it, whether or not the hub still holds a session of it
+    /// there: `host` was away while its sign-in was let go.
+    pub(crate) fn close_profile_on(&self, integration: &str, profile: &IntegrationProfileId, host: &NodeId) {
+        let server = integration_server_id(integration, profile.as_str());
+        let threads: HashSet<ThreadId> = {
+            let mut state = self.state();
+            state.sessions.retain(|(_, at, _), bound| *at != server || bound.host != *host);
+            state.given.iter().filter(|(_, given)| given.servers.contains(&server)).map(|((_, thread), _)| thread.clone()).collect()
+        };
+        for thread in threads {
+            self.outbox.send(host, &HubFrame::McpProxyClose(McpProxyClose { thread, server: server.clone(), session_id: None }));
+        }
+    }
+
     /// A host's answer: to the caller that waits for it, under its own id.
     /// Only from the host it was sent to; its whole frame held to
     /// [`MCP_PROXY_REPLY_MOST`].
     pub fn take_reply(&self, host: &NodeId, reply: McpProxyReply) {
+        // Not started for want of the sign-in the hub handed over: handed
+        // over again before the next session is opened.
+        if let (Some(why), Some(way)) = (&reply.error, self.way.get().and_then(Weak::upgrade)) {
+            way.remote_mcp_oauth.cli.missed(host, why);
+        }
         // A list the hub asked for itself: to where it waits.
         let asked = {
             let mut state = self.state();
@@ -2263,6 +2362,11 @@ impl McpHub {
     /// ([`McpProxyClose`] with no session: every one). `only`: what was
     /// given at that node or link alone (it came back on that connection,
     /// and is told on no other that did not say it takes them).
+    ///
+    /// One signed out stays given (a call to it is answered
+    /// [`SIGNED_OUT`], and it goes on once signed in again), but no process
+    /// started under its last sign-in does: its sessions are closed on its
+    /// host, on one that came back whether or not the hub still holds any.
     async fn revoke(&self, only: Option<(&NodeId, u64)>) {
         let given: Vec<((NodeId, ThreadId), Given)> = self.state().given.iter().filter(|((node, _), _)| only.is_none_or(|(only, _)| only == node)).map(|(key, given)| (key.clone(), given.clone())).collect();
         if given.is_empty() {
@@ -2270,10 +2374,11 @@ impl McpHub {
         }
         let asked = given.clone();
         let bridge = self.bridge();
-        let lost = match self
+        let (lost, signed_out) = match self
             .record
             .read(move |store| {
                 let mut lost = Vec::new();
+                let mut signed_out: Vec<(ThreadId, McpServerId, NodeId)> = Vec::new();
                 // What each thread may use where it runs, worked out once
                 // for every server it was given, at every place.
                 let mut known: HashMap<(ThreadId, String), Bridged> = HashMap::new();
@@ -2284,16 +2389,18 @@ impl McpHub {
                         if let Some(computed) = computed {
                             known.entry(at).or_insert(computed);
                         }
-                        if admitted.is_none() {
-                            lost.push((node.clone(), thread.clone(), server.clone()));
+                        match admitted {
+                            None => lost.push((node.clone(), thread.clone(), server.clone())),
+                            Some(Admit { signed_in: false, reach: Reach::Host(host), .. }) => signed_out.push((thread.clone(), server.clone(), host)),
+                            Some(_) => {}
                         }
                     }
                 }
-                Ok(lost)
+                Ok((lost, signed_out))
             })
             .await
         {
-            Ok(lost) => lost,
+            Ok(found) => found,
             Err(err) => {
                 eprintln!("pill-hub: the MCP servers turns were given could not be checked again: {err}");
                 self.recheck.store(true, Ordering::Release);
@@ -2308,6 +2415,12 @@ impl McpHub {
         let mut unheard: Vec<RemoteCall> = Vec::new();
         {
             let mut state = self.state();
+            for (thread, server, host) in signed_out {
+                let mut hosts: HashSet<NodeId> = only.map(|(only, _)| only).filter(|only| **only == host).cloned().into_iter().collect();
+                let keys: Vec<SessionKey> = state.sessions.keys().filter(|(t, s, _)| *t == thread && *s == server).cloned().collect();
+                hosts.extend(keys.iter().filter_map(|key| state.sessions.remove(key)).map(|bound| bound.host));
+                to.extend(hosts.into_iter().map(|host| (host, HubFrame::McpProxyClose(McpProxyClose { thread: thread.clone(), server: server.clone(), session_id: None }))));
+            }
             for (node, thread, server) in lost {
                 if let Some(given) = state.given.get_mut(&(node.clone(), thread.clone())) {
                     given.servers.retain(|held| *held != server);
@@ -3231,6 +3344,11 @@ impl McpHub {
         let elicited = Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.state().view_sessions.insert(key.clone(), ViewSession { host: host.clone(), elicited: elicited.clone() });
         let _end = ViewHostEnd { hub: self, key: key.clone(), host: host.clone() };
+        // A sign-in the hub keeps for it, on its machine before it is opened.
+        match tokio::time::timeout_at(opened_by, self.sign_in_ready(&call.integration, call.profile.as_ref(), host)).await {
+            Ok(Ok(())) => {}
+            _ => return Err(ViewMcpError::NotRun),
+        }
         let said = |elicited: &std::sync::atomic::AtomicBool| elicited.load(Ordering::SeqCst);
         let open = serde_json::json!({ "jsonrpc": "2.0", "id": "pill-view-open", "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "pill-hub-view", "version": env!("CARGO_PKG_VERSION") } } });
         let opened = self.view_host_ask(host, &key, open, left(opened_by)).await.map_err(|_| ViewMcpError::NotRun)?;
@@ -4461,6 +4579,10 @@ pub struct Admit {
     pub policy: Option<ToolPolicy>,
     /// An Integration's server: one message at a time.
     pub bridged: bool,
+    /// Signed in now ([`BridgedServer::signed_in`]); a hosted server's is
+    /// held to its sign-in as it is called, a server added by hand and
+    /// pill-router's Sound server have none.
+    pub signed_in: bool,
     /// An Integration's server's integration and profile ([`BridgedServer::source`]).
     pub source: Option<(String, Option<IntegrationProfileId>)>,
     /// An Integration's server's name, as its thread is given it
@@ -4857,8 +4979,8 @@ pub fn authorize_with(store: &SqliteStore, bridge: Option<&Bridge>, thread: &Thr
 /// next message of a turn, [`McpHub::memo`]).
 ///
 /// An Integration's server is found by its id whether or not it is signed
-/// in now (a hosted one signed out mid-turn is answered [`SIGNED_OUT`] when
-/// it is called); a server added by hand is left out only for an
+/// in now (one signed out mid-turn is answered [`SIGNED_OUT`] when it is
+/// called); a server added by hand is left out only for an
 /// Integration of its name the thread is given ([`bridged_for`]'s: signed
 /// in), never for one signed out.
 fn authorize_known(store: &SqliteStore, bridge: Option<&Bridge>, known: Option<Bridged>, thread: &ThreadId, server: &McpServerId, runtime: &EffectiveRuntime) -> Result<(Option<Admit>, Option<Bridged>), StoreError> {
@@ -4872,7 +4994,7 @@ fn authorize_known(store: &SqliteStore, bridge: Option<&Bridge>, known: Option<B
         // Given to its turn already: still its own with no account free or
         // a look that failed, so what it rendered can be asked for.
         let plan = sound_mcp::plan_held(store, &audience)?;
-        return Ok((plan.map(|plan| Admit { reach: Reach::Sound(plan), policy: None, bridged: true, source: None, name: None, tool_most: usize::MAX }), known));
+        return Ok((plan.map(|plan| Admit { reach: Reach::Sound(plan), policy: None, bridged: true, signed_in: true, source: None, name: None, tool_most: usize::MAX }), known));
     }
     let bridged: Option<Bridged> = match (bridge, known) {
         (Some(_), Some(known)) if matches!(audience, Audience::Work(_)) => Some(known),
@@ -4885,7 +5007,7 @@ fn authorize_known(store: &SqliteStore, bridge: Option<&Bridge>, known: Option<B
             Reach::Host(_) => Some(stdio_policy(found.tier)),
             Reach::Remote(_) | Reach::Sound(_) => None,
         };
-        return Ok((Some(Admit { reach: found.reach.clone(), policy, bridged: true, source: Some(found.source.clone()), name: Some(found.name.clone()), tool_most: tool_name_most(&found.name) }), bridged));
+        return Ok((Some(Admit { reach: found.reach.clone(), policy, bridged: true, signed_in: found.signed_in, source: Some(found.source.clone()), name: Some(found.name.clone()), tool_most: tool_name_most(&found.name) }), bridged));
     }
     let Some(server) = store.find::<McpServerRow>(server.as_str())? else { return Ok((None, bridged)) };
     if found.clone().any(|b| b.signed_in && b.name == server.name) {
@@ -4894,7 +5016,7 @@ fn authorize_known(store: &SqliteStore, bridge: Option<&Bridge>, known: Option<B
     if !access_policy::allows(server.on, &server.access, &audience, Some(&runtime)) || !host_ok(store, &server.host_node)? {
         return Ok((None, bridged));
     }
-    Ok((Some(Admit { reach: Reach::Host(server.host_node), policy: None, bridged: false, source: None, name: None, tool_most: usize::MAX }), bridged))
+    Ok((Some(Admit { reach: Reach::Host(server.host_node), policy: None, bridged: false, signed_in: true, source: None, name: None, tool_most: usize::MAX }), bridged))
 }
 
 // ------------------------------------------------- Integrations (Bridge 1)
@@ -4928,9 +5050,10 @@ pub struct BridgedServer {
     pub reach: Reach,
     pub tier: CapabilityTier,
     pub local: bool,
-    /// Given to a turn: a `stdio_mcp` server, or a hosted one signed in (or
-    /// signing in with nothing). One signed out is only ever found by id,
-    /// for a call to be answered [`SIGNED_OUT`].
+    /// Given to a turn: a hosted server signed in (or signing in with
+    /// nothing), or a `stdio_mcp` one, signed in where the hub keeps its
+    /// sign-in ([`program_signed_in`]). One signed out is only ever found by
+    /// id, for a call to be answered [`SIGNED_OUT`].
     pub signed_in: bool,
     /// The integration it serves, and the profile it runs as (none for a
     /// connection with no profiles): what a call through it taints its
@@ -5090,6 +5213,15 @@ pub(crate) fn remote_servers(entry: &crate::integrations::Entry, profile: Option
 /// usable), or one that signs in with nothing.
 pub(crate) fn remote_ready(entry: &crate::integrations::Entry, profile: Option<&IntegrationProfileRow>, tokens: Option<&RemoteMcpTokenStore>) -> bool {
     remote_servers(entry, profile, tokens).is_ok_and(|reached| reached.servers.iter().any(|(_, signed_in)| *signed_in))
+}
+
+/// Whether the hub keeps a program's own sign-in (`oauth_pkce`) under
+/// `token_key`: one made for no server's address (`resource`), as
+/// [`crate::integrations::oauth_pkce`] makes them. A hosted server's kept
+/// there from before the integration ran as a program is not one: its
+/// profile is signed out until it signs in again.
+pub(crate) fn program_signed_in(tokens: &RemoteMcpTokenStore, token_key: &str) -> bool {
+    tokens.load(token_key).is_some_and(|(kept, _)| kept.resource.is_empty())
 }
 
 /// The profile key one server of a bundle's id is worked out from
@@ -5262,7 +5394,8 @@ fn alias_listed(result: &mut Value, most: usize) {
 ///   ([`crate::integrations::hosting_node`]), that machine paired and not
 ///   revoked, and its run plannable. `local` where the turn runs on that
 ///   machine itself (`in_place`, `node`), unless the hub must hold it
-///   ([`crate::integrations::mcp_held_by_hub`]).
+///   ([`crate::integrations::mcp_held_by_hub`]). One the hub signs in itself
+///   (`oauth_pkce`), only once its profile is signed in.
 /// - `remote_mcp`: called by the hub from anywhere, only once its profile
 ///   is signed in (or it signs in with nothing); never `local`.
 ///
@@ -5282,8 +5415,8 @@ pub(crate) fn bridged_tier(entry: &crate::integrations::Entry, granted: Capabili
     crate::integrations::effective_tier(entry, granted)
 }
 
-/// Every Integration's MCP server [`bridged_for`] works out, a hosted one
-/// signed out too (`signed_in: false`). `resolving`: for a turn being
+/// Every Integration's MCP server [`bridged_for`] works out, one signed out
+/// too (`signed_in: false`). `resolving`: for a turn being
 /// given them, so a `stdio_mcp` run its host could not plan is left out;
 /// a call's check needs no run planned (its host was sent one, or not).
 #[allow(clippy::too_many_arguments)]
@@ -5332,7 +5465,11 @@ fn bridged(store: &SqliteStore, bridge: &Bridge, row: &Thread, runtime: &Effecti
                     if !host_ok(store, &host)? || (resolving && crate::integrations::plan_mcp_run(entry, profile).is_err()) {
                         continue;
                     }
-                    vec![(Reach::Host(host), true, None)]
+                    // One the hub signs in itself is given only while the
+                    // hub keeps a sign-in of its own for it.
+                    let signs_in = crate::integrations::oauth_pkce::signs_in(entry, profile.and_then(|p| p.provider.as_deref()));
+                    let signed_in = !signs_in || bridge.tokens.as_ref().is_some_and(|tokens| program_signed_in(tokens, &crate::remote_mcp::token_key(&connection.integration_id, profile.map(|p| p.id.as_str()))));
+                    vec![(Reach::Host(host), signed_in, None)]
                 }
                 (RuntimeMode::RemoteMcp, _) => {
                     let Ok(RemoteServers { auth, token_key, servers }) = remote_servers(entry, profile, bridge.tokens.as_ref()) else { continue };
@@ -7427,6 +7564,72 @@ mod tests {
                 assert!(composed(&server.name, &name) <= HARNESS_TOOL_NAME_MOST, "{} {name}", server.name);
             }
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A `stdio_mcp` server the hub signs in itself (`oauth_pkce`, Google
+    /// Analytics) is given only while the hub keeps a sign-in of its own for
+    /// its profile: none, a hosted server's (its `resource`), and one let go
+    /// are signed out, each still found by id so a call is told so; a
+    /// server the hub does not sign in is as before.
+    #[tokio::test]
+    async fn a_stdio_server_the_hub_signs_in_is_given_only_while_signed_in() {
+        use pill_proto::{Actor, Command, Envelope, Output};
+        const GA: &str = "google-analytics";
+        let dir = crate::nodes::door_tests::scratch("mcp-proxy-stdio-pkce");
+        let (record, owner, node, transcripts) = crate::nodes::door_tests::with_a_node(&dir).await;
+        let keys = Arc::new(Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap());
+        let hub = McpHub::new(record.clone(), keys.clone(), Outbox::default(), transcripts);
+        let me = Actor::Member { member: owner };
+        let apply = |id: &str, command: serde_json::Value| {
+            let (record, me, id) = (record.clone(), me.clone(), id.to_owned());
+            async move { record.apply(Envelope::new(id, me, serde_json::from_value::<Command>(command).unwrap())).await.unwrap().output }
+        };
+        let Output::Created { row: project } = apply("p-1", serde_json::json!({ "name": "project.create", "args": { "name": "Ops" } })).await else { panic!("no project") };
+        let Output::Created { row: thread } = apply("t-1", serde_json::json!({ "name": "thread.create", "args": { "title": "traffic", "project": project.id } })).await else { panic!("no thread") };
+        let thread: ThreadId = thread.id.parse().unwrap();
+        for id in [GA, "perplexity"] {
+            apply(&format!("c-{id}"), serde_json::json!({ "name": "integration.connect", "args": { "integration_id": id, "default_node": node } })).await;
+            apply(&format!("a-{id}"), serde_json::json!({ "name": "integration.set_access", "args": { "place": { "kind": "project", "project": project.id }, "integration_id": id, "all_profiles": true, "max_capability_tier": "read_only" } })).await;
+        }
+        let Output::Created { row: profile } = apply("pa-1", serde_json::json!({ "name": "integration.profile_add", "args": { "integration_id": GA, "name": "Work", "slug": "work", "capability_tier": "read_only", "fields": { "client_id": "123-abc.apps.googleusercontent.com" } } })).await else { panic!("no profile") };
+        let row = record.read(move |store| store.find::<Thread>(thread.as_str())).await.unwrap().unwrap();
+        let server = integration_server_id(GA, &profile.id);
+        // Whether it is found, whether it is signed in, whether a turn is given it, and what a call is held to.
+        let stands = || {
+            let (record, bridge, row, server, runtime) = (record.clone(), hub.bridge(), row.clone(), server.clone(), EffectiveRuntime::Node { node: node.clone() });
+            async move {
+                record
+                    .read(move |store| {
+                        let all = bridged(store, &bridge, &row, &runtime, None, false, false)?;
+                        assert!(all.iter().any(|s| s.source.0 == "perplexity" && s.signed_in), "a server the hub does not sign in, as before");
+                        let given = bridged_for(store, &bridge, &row, &runtime, None, false)?.iter().any(|s| s.id == server);
+                        let admit = authorize_with(store, Some(&bridge), &row.id, &server, &runtime)?.expect("found by its id");
+                        let found = all.iter().find(|s| s.id == server).expect("worked out");
+                        assert_eq!((found.signed_in, found.local), (admit.signed_in, false));
+                        Ok((admit.signed_in, given))
+                    })
+                    .await
+                    .unwrap()
+            }
+        };
+        let (store, key) = (RemoteMcpTokenStore::new(keys.clone()), crate::remote_mcp::token_key(GA, Some(&profile.id)));
+        assert_eq!(stands().await, (false, false), "nothing kept");
+        let hosted = signed_in("at-hosted");
+        assert!(!hosted.resource.is_empty());
+        store.save(&key, &hosted, now_ms()).unwrap();
+        assert_eq!(stands().await, (false, false), "a hosted server's sign-in is never the program's");
+        let own = RemoteMcpTokens { resource: String::new(), ..signed_in("ya29.own") };
+        store.save(&crate::remote_mcp::token_key(GA, None), &own, now_ms()).unwrap();
+        assert_eq!(stands().await, (false, false), "another profile's is not this one's");
+        store.save(&key, &own, now_ms()).unwrap();
+        assert_eq!(stands().await, (true, true));
+        keys.drop_secret(&key).unwrap();
+        assert_eq!(stands().await, (false, false), "let go");
+        // With no key store to ask, never taken as signed in.
+        let (bridge, runtime) = (Bridge::built_in(now_ms()), EffectiveRuntime::Node { node: node.clone() });
+        let given = record.read(move |store| bridged_for(store, &bridge, &row, &runtime, None, false)).await.unwrap();
+        assert!(given.iter().all(|s| s.source.0 != GA));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

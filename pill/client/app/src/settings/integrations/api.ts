@@ -1016,8 +1016,14 @@ const NOTHING_KEPT = /no profile|not found|nothing (is )?kept|no secrets?|has no
 export const AWAY = /\bis away\b|did not answer|not connected|offline|runs a pill\.dev from before/i;
 export const awayReason = (reason: string): boolean => AWAY.test(reason);
 
-/** What forgetting a profile's secrets came to: gone (or there were none), left on a machine away, or left on a refusal. */
-export type Forgot = "gone" | "away" | "kept";
+/** A refusal that says only a machine the profile was on before still keeps its sign-in (`oauth_pkce::still_held`). */
+const EARLIER = /\ba machine it was on before\b/;
+
+/**
+ * What forgetting a profile's secrets came to: gone (or there were none), left on a machine away, left on one the
+ * profile was on before, or left on a refusal.
+ */
+export type Forgot = "gone" | "away" | "earlier" | "kept";
 
 /**
  * Forgets every secret a profile keeps on its machine before its row goes (P1-2): a new profile that takes the same
@@ -1028,14 +1034,15 @@ export async function forgetSecrets(integration: string, profile: string, node?:
   if (!profile) return "gone";
   const a = await profileSecretClear({ integration, profile, ...(node ? { node } : {}) });
   if (a.ok || NOTHING_KEPT.test(a.reason)) return "gone";
+  if (EARLIER.test(a.reason)) return "earlier";
   return awayReason(a.reason) ? "away" : "kept";
 }
 
 /**
  * What a removal answers: done, and whether something stayed on a machine (`left`): because it was away (`away`), or
- * because it refused for another reason.
+ * because it refused for another reason. `earlier`: only one the profile was on before still keeps it.
  */
-export type Removed = { ok: true; left: boolean; away: boolean } | { ok: false; reason: string };
+export type Removed = { ok: true; left: boolean; away: boolean; earlier?: true } | { ok: false; reason: string };
 
 /**
  * Revokes a paired browser's pairing on its machine, its profile named (with 2+ browsers the hub needs it), and only
@@ -1065,7 +1072,7 @@ export async function removeProfile(integration: string, p: Pick<ProfileRow, "id
   }
   const forgot = await forgetSecrets(integration, p.id, opts.node || p.node_id || undefined);
   const a = await profileRemove(p.id);
-  return a.ok ? { ok: true, left: away || forgot !== "gone", away: away || forgot === "away" } : a;
+  return a.ok ? { ok: true, left: away || forgot !== "gone", away: away || forgot === "away", ...(forgot === "earlier" && !away ? { earlier: true as const } : {}) } : a;
 }
 
 /**
@@ -1075,6 +1082,7 @@ export async function removeProfile(integration: string, p: Pick<ProfileRow, "id
 export async function disconnectAll(integration: string, connection: string, profiles: ReadonlyArray<Pick<ProfileRow, "id" | "fields" | "node_id">>, opts: { pair?: boolean; node?: string } = {}): Promise<Removed> {
   let left = false;
   let away = false;
+  let earlier = false;
   for (const p of profiles) {
     if (opts.pair) {
       const r = await revokeBrowser(integration, p);
@@ -1084,15 +1092,17 @@ export async function disconnectAll(integration: string, connection: string, pro
     const forgot = await forgetSecrets(integration, p.id, p.node_id || opts.node || undefined);
     if (forgot !== "gone") left = true;
     if (forgot === "away") away = true;
+    if (forgot === "earlier") earlier = true;
   }
   const a = await disconnect(connection);
-  return a.ok ? { ok: true, left, away } : a;
+  return a.ok ? { ok: true, left, away, ...(earlier && !away ? { earlier: true as const } : {}) } : a;
 }
 
 /** The toast's second sentence after a removal that left something on a machine: why, in words. */
-export function leftSays(r: { left: boolean; away: boolean }, machine: string, one: boolean): string {
+export function leftSays(r: { left: boolean; away: boolean; earlier?: true }, machine: string, one: boolean): string {
   if (!r.left) return "";
   if (r.away) return one ? ` Its sign-in is still on ${machine}, which is not connected.` : " A sign-in is still on a machine that is not connected.";
+  if (one && r.earlier) return " Its sign-in is still on a machine it was on before.";
   return one ? ` Pill could not confirm its sign-in was removed from ${machine}.` : " Pill could not confirm every sign-in was removed from its machine.";
 }
 

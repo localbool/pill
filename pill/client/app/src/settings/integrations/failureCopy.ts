@@ -305,10 +305,22 @@ export function noisy(reason: unknown): boolean {
 }
 
 /**
+ * Google's answer where the project behind a sign-in or a key has not turned an API on (`403 Google Analytics Admin API
+ * has not been used in project 123 before or it is disabled. Enable it by visiting …`), by the API's own name.
+ */
+const API_OFF = /(?:^|[\s:"'(])((?:[A-Z][\w&-]{0,30} ){1,6}API(?: v\d+(?:\.\d+)?| \(New\))?) has not been used in project\b/;
+
+/** What to do about an API that is off, whatever stands around Google's words; "" for any other failure. */
+export const apiOff = (reason: unknown): string => {
+  const api = API_OFF.exec(redact(reason).replace(/\s+/g, " "))?.[1];
+  return api ? `${api} is off in its Google Cloud project. Turn it on, wait a few minutes, then try again.` : "";
+};
+
+/**
  * A failure as the member reads it, nothing secret-shaped in it (`redact`): plain words whole (`toolFailureWords` for a
  * tool's own check or install, `plainWords` for the hub's sentence); a terminal's noise (`noisy`) by its first plain
  * line, with frames, logs, JSON and terminal sign-in hints left out, as is a failure with a stack trace in it, the trace
- * never said; `fallback` where nothing is plain. `details` is
+ * never said; `fallback` where nothing is plain. A Google API that is off is said as what to do (`apiOff`). `details` is
  * what the tool said, cleaned (`cleanDetails`), where it says more than the line shown (`saysNoMore`).
  */
 export function failureCopy(reason: unknown, fallback: string, from: "hub" | "tool" = "tool"): FailureCopy {
@@ -316,7 +328,7 @@ export function failureCopy(reason: unknown, fallback: string, from: "hub" | "to
   // Plain words (the hub's own sentences, a tool's one line) are said whole, every sentence of them ("X refused this
   // API key. Check it was copied whole, or make a new one."), as they always were; only a terminal's noise or a
   // stack trace is read a line at a time.
-  let summary = noisy(reason) || traced(reason) ? "" : say(redact(reason));
+  let summary = apiOff(reason) || (noisy(reason) || traced(reason) ? "" : say(redact(reason)));
   for (const line of summary ? [] : sayingLines(reason).slice(0, 8)) {
     summary = say(line);
     if (summary) break;

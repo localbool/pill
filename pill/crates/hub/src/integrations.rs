@@ -672,8 +672,6 @@ pub fn catalog_id(manifest_id: &str, folder: &str) -> String {
 pub const HIDDEN_BUILT_IN_INTEGRATIONS: &[&str] = &[
     "confluence",
     "flyctl",
-    "google-analytics",
-    "google-search-console",
     "heroku",
     "jira",
     "microsoft-sentinel",
@@ -1825,9 +1823,9 @@ pub fn plan_owner_step(entry: &Entry, profile: &str, provider: Option<&str>, ste
 fn required_secret_envs_for(manifest: &IntegrationManifest, provider: Option<&str>, secret_envs: &[String]) -> Vec<String> {
     type Names = std::collections::BTreeSet<String>;
     // A way the hub signs in itself (`oauth_pkce`, [`pill_plugin::integration::AuthWay::hub_pkce`])
-    // requires its access token, and what its return must hand over beside
-    // it, alone: its client secret stays sealed on the hub and never reaches
-    // the machine.
+    // requires what it hands over alone (its access token or credentials
+    // file, and what its return must hand over beside it): its client secret
+    // never reaches the machine under a variable of its own.
     let required = |way: &pill_plugin::integration::AuthWay<'_>| -> Names {
         if way.hub_pkce() {
             return way.oauth.into_iter().flat_map(|oauth| oauth.required_envs()).collect();
@@ -1958,8 +1956,11 @@ pub fn mcp_confined(entry: &Entry) -> bool {
 /// of its data (`retention`): only a call through the hub taints its thread
 /// with the integration and profile it ran as, so a purge reaches what the
 /// thread did with it (`architecture/integrations/retention-enforcement`).
+/// And every server the hub signs in itself (`oauth_pkce`,
+/// [`pill_plugin::integration::AuthWay::hub_pkce`]): only a session opened
+/// through the hub has its sign-in renewed and handed over first.
 pub fn mcp_held_by_hub(entry: &Entry, tier: CapabilityTier) -> bool {
-    tier == CapabilityTier::ReadOnly || entry.manifest.retention.is_some()
+    tier == CapabilityTier::ReadOnly || entry.manifest.retention.is_some() || entry.manifest.auth.ways().iter().any(|way| way.hub_pkce())
 }
 
 /// Whether an integration may be reached from another machine, a sandbox
@@ -2636,6 +2637,7 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
         }
     }
     let result = files.integration(&host, op, Duration::from_millis(timeout_ms) + grace).await?;
+    oauth_pkce::missed(way, &host, &result);
     match result {
         // `out.live_view_url` is for the sessions' memory alone: `answer`
         // below names each field it says, and never that one.
@@ -6328,12 +6330,36 @@ async fn setup_command(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> 
                 Some(Value::Array(keys)) => keys.iter().map(|key| key.as_str().map(str::to_owned).ok_or_else(|| Rejected::invalid("`keys` are the secrets' names, as text"))).collect::<Result<_, _>>()?,
                 Some(_) => return Err(Rejected::invalid("`keys` is a list of the secrets' names")),
             };
+            // A sign-in the hub keeps and hands over (`oauth_pkce`), cleared
+            // whole or by any variable it is handed in: signed out for real,
+            // never handed over again behind the owner's back.
+            let envs = target.row.as_ref().map(|row| oauth_pkce::handed_envs(&target.entry, row.provider.as_deref())).unwrap_or_default();
+            let (handed, keys): (Vec<String>, Vec<String>) = keys.into_iter().partition(|key| envs.contains(key));
             // None named: every one the profile's way in asks for.
+            // Worked out first: a name it does not know signs nothing out.
             let named = if keys.is_empty() { secret_names(&target.entry, provider).into_iter().collect() } else { named_secrets(&target.entry, provider, keys.clone())? };
+            // Why some of it may still be on a machine: said once everything
+            // else asked for is cleared too.
+            let mut held = None;
+            if let Some(row) = target.row.as_ref().filter(|_| !envs.is_empty() && (!handed.is_empty() || keys.is_empty())) {
+                held = oauth_pkce::clear(way, &target.entry, row, &target.node).await.map_err(failed)?;
+                if keys.is_empty() && !handed.is_empty() {
+                    return match held {
+                        Some(why) => Err(failed(why)),
+                        None => Ok(Applied { revision: way.record.revision(), events: Vec::new(), output: Output::IntegrationSecretsCleared { ok: true, cleared_keys: handed }, replayed: false }),
+                    };
+                }
+            }
             let envs: Vec<String> = if keys.is_empty() { Vec::new() } else { named.iter().map(|(_, env)| env.clone()).collect() };
             let op = IntegrationOp::ProfileSecretClear { integration_id: target.entry.id.clone(), profile: slug_of(target.row.as_ref()), keys: envs };
-            match files.integration(&target.node, op, Duration::from_millis(PAIR_STEP_MS) + ANSWER_GRACE).await.map_err(failed)? {
-                IntegrationResult::SecretsCleared { cleared } => Output::IntegrationSecretsCleared { ok: true, cleared_keys: named.into_iter().filter(|(_, env)| cleared.contains(env)).map(|(key, _)| key).collect() },
+            let answered = files.integration(&target.node, op, Duration::from_millis(PAIR_STEP_MS) + ANSWER_GRACE).await;
+            if let Some(why) = held {
+                return Err(failed(why));
+            }
+            match answered.map_err(failed)? {
+                IntegrationResult::SecretsCleared { cleared } => {
+                    Output::IntegrationSecretsCleared { ok: true, cleared_keys: handed.into_iter().chain(named.into_iter().filter(|(_, env)| cleared.contains(env)).map(|(key, _)| key)).collect() }
+                }
                 IntegrationResult::Refused { reason } => return Err(failed(reason)),
                 other => return Err(failed(format!("the machine answered something else: {}", kind(&other)))),
             }
@@ -6359,6 +6385,7 @@ async fn setup_command(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> 
                 Ok(()) => probe(way, actor, &target.node, op).await.map_err(failed)?,
                 Err(reason) => IntegrationResult::Refused { reason },
             };
+            oauth_pkce::missed(way, &target.node, &probed);
             checked(way, &target, &probed).await;
             match probed {
                 IntegrationResult::Probed { found: false, reason, .. } => Output::IntegrationTested { ok: false, summary: None, error: Some(reason.unwrap_or_else(|| format!("{} is not installed on that machine", target.entry.name()))) },
@@ -9073,6 +9100,14 @@ mod tests {
         assert_eq!(required("emails", Some("outlook_oauth")), v(&["HIMALAYA_ACCESS_TOKEN"]));
         assert_eq!(required("emails", Some("outlook")), v(&["HIMALAYA_PASSWORD"]));
         assert_eq!(required("zoho-cliq", None), v(&["ZOHO_CLIQ_ACCESS_TOKEN"]));
+        // Google's credentials file, kept as a file for the run alone.
+        for id in ["google-analytics", "google-search-console"] {
+            let entry = catalog.get(id).unwrap();
+            assert_eq!(required(id, None), v(&["GOOGLE_APPLICATION_CREDENTIALS"]), "{id}");
+            assert!(oauth_pkce::signs_in(entry, None) && mcp_held_by_hub(entry, CapabilityTier::Standard), "{id}: opened through the hub alone");
+            let run = plan_mcp_run(entry, None).unwrap();
+            assert_eq!((run.file_secret_envs, run.required_secret_envs), (v(&["GOOGLE_APPLICATION_CREDENTIALS"]), v(&["GOOGLE_APPLICATION_CREDENTIALS"])), "{id}");
+        }
         // QuickBooks' company comes with its token: neither runs alone.
         assert_eq!(required("quickbooks", None), v(&["QBO_ACCESS_TOKEN", "QBO_REALM_ID"]));
         assert!(oauth_pkce::signs_in(catalog.get("zoho-cliq").unwrap(), None) && oauth_pkce::signs_in(catalog.get("emails").unwrap(), Some("google_oauth")));
@@ -10547,12 +10582,12 @@ mod tests {
         }
     }
 
-    /// The built-ins held back: exactly twelve, sorted, each one carried
+    /// The built-ins held back: exactly ten, sorted, each one carried
     /// (so one connected before still runs), told by its catalog id or its
     /// manifest's in any case, and never one whose name only begins alike.
     #[test]
-    fn the_hidden_built_ins_are_twelve_shipped_ones_known_by_either_id() {
-        assert_eq!(HIDDEN_BUILT_IN_INTEGRATIONS.len(), 12);
+    fn the_hidden_built_ins_are_ten_shipped_ones_known_by_either_id() {
+        assert_eq!(HIDDEN_BUILT_IN_INTEGRATIONS.len(), 10);
         assert!(HIDDEN_BUILT_IN_INTEGRATIONS.windows(2).all(|w| w[0] < w[1]), "sorted, each once: {HIDDEN_BUILT_IN_INTEGRATIONS:?}");
         let embedded = Catalog::load_embedded();
         for id in HIDDEN_BUILT_IN_INTEGRATIONS {
@@ -10562,7 +10597,7 @@ mod tests {
                 assert!(is_hidden_built_in(&said), "{said:?}");
             }
         }
-        for id in ["cloudflare", "dev.pill.cloudflare", "figma", "dev.pill.figma", "figma-code-connect", "dev.pill.stripe-link", "datadog", "neon", "stripe", "dev.pill.todoist", "linear", "dev.pill.sentry", "supabase", "github", "com.example.jira", "dev.pill.", ""] {
+        for id in ["cloudflare", "dev.pill.cloudflare", "figma", "dev.pill.figma", "google-analytics", "dev.pill.google-search-console", "figma-code-connect", "dev.pill.stripe-link", "datadog", "neon", "stripe", "dev.pill.todoist", "linear", "dev.pill.sentry", "supabase", "github", "com.example.jira", "dev.pill.", ""] {
             assert!(!is_hidden_built_in(id), "{id:?}");
         }
         // A review hub offers the ones it names, and no other.
