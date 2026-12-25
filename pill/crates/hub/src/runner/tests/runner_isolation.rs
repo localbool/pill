@@ -757,11 +757,17 @@ async fn hub_that_runs(name: &str) -> (crate::Hub, Actor, std::path::PathBuf) {
 
 /// [`hub_that_runs`], its turns in `harness`.
 async fn hub_that_runs_in(name: &str, harness: &str) -> (crate::Hub, Actor, std::path::PathBuf) {
-    let dir = folder(name);
     let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+    hub_that_runs_with(name, harness, clock, |_| {}).await
+}
+
+/// [`hub_that_runs_in`], by `clock`, its config changed by `set`.
+async fn hub_that_runs_with(name: &str, harness: &str, clock: Arc<crate::ManualClock>, set: impl FnOnce(&mut crate::Config)) -> (crate::Hub, Actor, std::path::PathBuf) {
+    let dir = folder(name);
     let mut config = crate::Config::at(&dir);
     config.ghost_turn_ms = 600_000;
     config.harness = Some(harness.into());
+    set(&mut config);
     let member = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
     let hub = crate::Hub::start(config, clock).await.unwrap();
     (hub, Actor::Member { member }, dir)
@@ -776,17 +782,23 @@ struct StandIn {
 impl StandIn {
     /// A machine the owner paired, connected.
     async fn connect(hub: &crate::Hub, owner: &Actor, conn: u64) -> StandIn {
-        let pair = Command::NodePair(serde_json::from_value(serde_json::json!({ "name": "A machine", "public_key": format!("sha256:{}", "02".repeat(32)) })).unwrap());
-        let node: NodeId = match hub.record.apply(pill_proto::Envelope::new("pair", owner.clone(), pair)).await.unwrap().output {
+        let stand_in = StandIn::pair(hub, owner, "A machine", "02", conn).await;
+        hub.settle().await;
+        stand_in
+    }
+
+    /// The machine `name`, of the key `key` (two hex digits), paired by the
+    /// owner and connected at once, what that starts not waited for.
+    async fn pair(hub: &crate::Hub, owner: &Actor, name: &str, key: &str, conn: u64) -> StandIn {
+        let pair = Command::NodePair(serde_json::from_value(serde_json::json!({ "name": name, "public_key": format!("sha256:{}", key.repeat(32)) })).unwrap());
+        let node: NodeId = match hub.record.apply(pill_proto::Envelope::new(format!("pair-{key}"), owner.clone(), pair)).await.unwrap().output {
             Output::Created { row } => row.id.parse().unwrap(),
             other => panic!("{other:?}"),
         };
         // Known to the hub as its hello would have it known.
         let nodes = hub.record.read(|store| store.all::<pill_proto::Node>()).await.unwrap();
         hub.keys.mirror(&nodes, &[]);
-        let stand_in = StandIn::attach(hub, node, conn);
-        hub.settle().await;
-        stand_in
+        StandIn::attach(hub, node, conn)
     }
 
     /// `node` on connection `conn`, saying hello on it.
@@ -1315,8 +1327,11 @@ fn one_short_reader_is_left_to_the_loop() {
 
 /// The owner's `thread.<what>` of `args`, once the record has it.
 async fn owner_does(hub: &crate::Hub, owner: &Actor, what: &str, args: serde_json::Value) {
+    // Asked for again, it is done again, never answered with the last time's.
+    static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nth = ASKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let command = serde_json::from_value(serde_json::json!({ "name": what, "args": args })).unwrap();
-    hub.record.apply(pill_proto::Envelope::new(format!("{what}-{args}"), owner.clone(), command)).await.unwrap_or_else(|why| panic!("{what} {args}: {why:?}"));
+    hub.record.apply(pill_proto::Envelope::new(format!("{what}-{args}-{nth}"), owner.clone(), command)).await.unwrap_or_else(|why| panic!("{what} {args}: {why:?}"));
 }
 
 async fn steer(hub: &crate::Hub, owner: &Actor, thread: &ThreadId, text: &str) {
@@ -1409,6 +1424,275 @@ async fn a_turn_is_prepared_again_for_what_changed_and_always_for_what_it_runs_o
     say(&hub, &owner, &still, "go").await;
     node.started(&still, 1).await;
     assert_eq!(gate.reads(), 1);
+    stopped(hub, dir).await;
+}
+
+/// A machine paired to a place that is off, and connected, after a turn was
+/// last read for: never sent that turn, though it was prepared again as
+/// often as it may be for what changed, and knew nothing of the machine.
+/// The turn waits, and a machine that takes work runs it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_machine_paired_to_a_place_that_is_off_is_never_sent_a_turn_prepared_before_it() {
+    let (hub, owner, dir) = hub_that_runs("paired-off").await;
+    // The turn runs at a place that is on and names no machine, so any
+    // connected one may be picked for it: with every place off, the record
+    // would hold it in its queue.
+    for name in ["Anywhere", "Off machine"] {
+        owner_does(&hub, &owner, "place.add", serde_json::json!({ "name": name, "where": "away", "at_once": 8, "when_full": { "then": "next" } })).await;
+    }
+    let places = hub.record.read(|store| store.all::<pill_proto::Place>()).await.unwrap();
+    let place = places.into_iter().find(|place| place.name == "Off machine").unwrap().id;
+    owner_does(&hub, &owner, "place.update", serde_json::json!({ "place": place, "state": "off" })).await;
+
+    let thread = resting_thread(&hub, &owner, "Early").await;
+    let gate = dispatch::prep_gate::hold(&thread);
+    say(&hub, &owner, &thread, "go").await;
+    let last = usize::from(PREP_AGAIN_MOST) + 1;
+    for read in 1..last {
+        reading(&gate, read).await;
+        owner_does(&hub, &owner, "thread.rename", serde_json::json!({ "thread": thread, "title": format!("Changed {read}") })).await;
+        gate.let_one_by();
+    }
+    reading(&gate, last).await;
+    let off = StandIn::pair(&hub, &owner, "Off machine", "03", 1).await;
+    let linked = hub.record.read(move |store| store.find::<pill_proto::Place>(place.as_str())).await.unwrap().unwrap();
+    assert_eq!((linked.node.as_ref(), linked.state), (Some(&off.node), pill_proto::PlaceState::Off), "its place is off");
+    gate.let_one_by();
+
+    within("it is read for again, or sent", || async { (gate.reads() > last || !off.told(&thread).is_empty()).then_some(()) }).await;
+    assert!(off.told(&thread).is_empty(), "sent to a machine whose place is off: {:?}", off.told(&thread));
+    gate.release();
+    off.caught_up(&hub).await;
+    assert!(off.told(&thread).is_empty(), "nothing of it is sent there: {:?}", off.told(&thread));
+    let row = row_of(&hub, &thread).await;
+    assert_eq!((row.state, row.node.as_ref(), heads(&row)), (ThreadState::Running, None, vec!["go"]), "it waits, placed nowhere");
+
+    let on = StandIn::pair(&hub, &owner, "On machine", "04", 2).await;
+    on.started(&thread, 1).await;
+    on.caught_up(&hub).await;
+    assert_eq!(on.told(&thread), ["start go"]);
+    assert!(off.told(&thread).is_empty());
+    stopped(hub, dir).await;
+}
+
+/// The machine a turn was placed on paused, or its place switched off,
+/// before the turn is handed: it is not sent there, but to the other
+/// machine that takes work, once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_placed_on_a_machine_paused_or_switched_off_since_goes_to_another() {
+    for paused in [true, false] {
+        let (hub, owner, dir) = hub_that_runs(&format!("placed-then-off-{paused}")).await;
+        let (first, other) = two_machines(&hub, &owner).await;
+        let thread = resting_thread(&hub, &owner, "Placed").await;
+        let (reached, go) = hub.nodes.outbox().pause_at("dispatch:placed");
+        say(&hub, &owner, &thread, "go").await;
+        tokio::time::timeout(SOON, reached.notified()).await.expect("its turn is placed");
+        if paused {
+            owner_does(&hub, &owner, "node.pause", serde_json::json!({ "node": first.node })).await;
+        } else {
+            let places = hub.record.read(|store| store.all::<pill_proto::Place>()).await.unwrap();
+            let place = places.into_iter().find(|place| place.node.as_ref() == Some(&first.node)).unwrap().id;
+            owner_does(&hub, &owner, "place.update", serde_json::json!({ "place": place, "state": "off" })).await;
+        }
+        go.notify_one();
+        other.started(&thread, 1).await;
+        other.caught_up(&hub).await;
+        first.caught_up(&hub).await;
+        assert_eq!(other.told(&thread), ["start go"], "paused: {paused}");
+        assert!(first.told(&thread).is_empty(), "paused: {paused}: {:?}", first.told(&thread));
+        assert_eq!(row_of(&hub, &thread).await.node.as_ref(), Some(&other.node));
+        stopped(hub, dir).await;
+    }
+}
+
+/// The machines `One` and `Two`, connected: the one a turn that may run on
+/// either is placed on, then the other. Of two as busy as each other, that
+/// is the one whose id is first.
+async fn two_machines(hub: &crate::Hub, owner: &Actor) -> (StandIn, StandIn) {
+    let one = StandIn::pair(hub, owner, "One", "03", 1).await;
+    let two = StandIn::pair(hub, owner, "Two", "04", 2).await;
+    hub.settle().await;
+    if one.node < two.node { (one, two) } else { (two, one) }
+}
+
+/// A machine that stops taking work from other places once a turn another
+/// thread started was placed on it: the turn goes to the other machine,
+/// once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_a_thread_started_goes_past_a_machine_closed_to_other_places_since_it_was_placed() {
+    let (hub, owner, dir) = hub_that_runs("placed-then-closed").await;
+    let (first, other) = two_machines(&hub, &owner).await;
+    let starter = resting_thread(&hub, &owner, "Starter").await;
+    let thread = resting_thread(&hub, &Actor::Thread { thread: starter }, "Started").await;
+    let (reached, go) = hub.nodes.outbox().pause_at("dispatch:placed");
+    say(&hub, &owner, &thread, "go").await;
+    tokio::time::timeout(SOON, reached.notified()).await.expect("its turn is placed");
+    owner_does(&hub, &owner, "node.remote_commands_configure", serde_json::json!({ "node": first.node, "enabled": false })).await;
+    go.notify_one();
+    other.started(&thread, 1).await;
+    other.caught_up(&hub).await;
+    first.caught_up(&hub).await;
+    assert_eq!(other.told(&thread), ["start go"]);
+    assert!(first.told(&thread).is_empty(), "{:?}", first.told(&thread));
+    stopped(hub, dir).await;
+}
+
+/// A machine switched off and on again each time a turn is placed on it: the
+/// turn is prepared again so many times, a little later each time, never on
+/// what was read while the machine was off, then waits as one with nowhere
+/// to run. Its wait is the one it began with before the machine came.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_whose_machine_goes_off_each_time_it_is_placed_waits_in_the_end() {
+    const BEGAN: Millis = 1_900_000_000_000;
+    let clock = Arc::new(crate::ManualClock::at(BEGAN));
+    let (hub, owner, dir) = hub_that_runs_with("flapping", "a-harness", clock.clone(), |_| {}).await;
+    // Let in at a place that names no machine, so any connected one may be
+    // picked for it: at no place, it is refused once a machine has one.
+    owner_does(&hub, &owner, "place.add", serde_json::json!({ "name": "Anywhere", "where": "away", "at_once": 8, "when_full": { "then": "next" } })).await;
+    let thread = resting_thread(&hub, &owner, "Flapping").await;
+    let first = dispatch::prep_gate::hold(&thread);
+    first.release();
+    say(&hub, &owner, &thread, "go").await;
+    // Read for, and no more being prepared: the runner has placed it nowhere,
+    // so it waits from now. Only then does the clock move on.
+    within("it waits for a machine", || async { (first.reads() > 0 && preps(&hub).await.1.is_empty()).then_some(()) }).await;
+    drop(first);
+    assert_eq!(row_of(&hub, &thread).await.state, ThreadState::Running);
+    clock.advance(5_000);
+
+    let gate = dispatch::prep_gate::hold(&thread);
+    let mut let_by = 0;
+    let (mut reached, mut go) = hub.nodes.outbox().pause_at("dispatch:placed");
+    let node = StandIn::pair(&hub, &owner, "Flaps", "03", 1).await;
+    let mut waits = Vec::new();
+    for round in 0..=WITHHELD_MOST {
+        // Read for until it is placed there, however often that takes.
+        let placed = async {
+            loop {
+                tokio::select! {
+                    () = reached.notified() => return,
+                    () = tokio::time::sleep(Duration::from_millis(5)) => {}
+                }
+                if gate.reads() > let_by {
+                    let_by += 1;
+                    gate.let_one_by();
+                }
+            }
+        };
+        tokio::time::timeout(SOON, placed).await.unwrap_or_else(|_| panic!("round {round}: never placed on a machine that is on"));
+        let next = (round < WITHHELD_MOST).then(|| hub.nodes.outbox().pause_at("dispatch:placed"));
+        owner_does(&hub, &owner, "node.pause", serde_json::json!({ "node": node.node })).await;
+        let began = Instant::now();
+        go.notify_one();
+        let Some(next) = next else { break };
+        (reached, go) = next;
+        // Read again, the machine off; on again before that read is used.
+        reading(&gate, let_by + 1).await;
+        waits.push(began.elapsed());
+        owner_does(&hub, &owner, "node.resume", serde_json::json!({ "node": node.node })).await;
+    }
+    for (given_back, waited) in waits.iter().enumerate() {
+        assert!(*waited >= dispatch::withheld_wait(given_back as u8 + 1), "given back {} times: read again after {waited:?}", given_back + 1);
+    }
+    node.caught_up(&hub).await;
+    assert_eq!(gate.reads(), let_by, "given back no more");
+    assert_eq!(preps(&hub).await.1, Vec::<ThreadId>::new(), "nor is it being prepared");
+    assert!(node.told(&thread).is_empty(), "{:?}", node.told(&thread));
+    let row = row_of(&hub, &thread).await;
+    assert_eq!((row.state, row.node.as_ref(), heads(&row)), (ThreadState::Running, None, vec!["go"]), "it waits");
+
+    // Its time runs out from when it first waited: a wait begun anew since
+    // is another one, which this check says nothing of.
+    tell(&hub, Msg::NoNodeCheck { thread: thread.clone(), since: BEGAN });
+    within("its wait is over", || async { (row_of(&hub, &thread).await.state != ThreadState::Running).then_some(()) }).await;
+    let row = row_of(&hub, &thread).await;
+    assert_eq!(heads(&row), ["go"], "its message still queued");
+    drop(gate);
+    stopped(hub, dir).await;
+}
+
+#[test]
+fn a_turn_given_back_is_prepared_again_at_once_then_later_each_time() {
+    assert_eq!((1..=WITHHELD_MOST).map(|times| dispatch::withheld_wait(times).as_millis()).collect::<Vec<_>>(), [0, 250, 500, 1_000]);
+}
+
+/// A stand-in grant broker: the sessions leases are asked for, each given.
+async fn a_broker() -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let asked: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let kept = asked.clone();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let kept = kept.clone();
+            tokio::spawn(async move {
+                let (mut read, mut chunk) = (Vec::new(), [0u8; 4096]);
+                let (head, body) = loop {
+                    let Ok(n @ 1..) = stream.read(&mut chunk).await else { return };
+                    read.extend_from_slice(&chunk[..n]);
+                    let text = String::from_utf8_lossy(&read).into_owned();
+                    let Some((head, body)) = text.split_once("\r\n\r\n") else { continue };
+                    let length: usize = head.lines().find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length:").and_then(|n| n.trim().parse().ok())).unwrap_or(0);
+                    if body.len() >= length {
+                        break (head.to_owned(), body.to_owned());
+                    }
+                };
+                let (status, answer) = if head.starts_with("POST /v1/grants/antigravity ") {
+                    let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+                    kept.lock().unwrap().push(body["session"].as_str().unwrap().to_owned());
+                    (200, serde_json::json!({ "account_id": "ag-1", "access_token": "ya29.one", "token_type": "Bearer", "expires_at_ms": 1_900_003_600_000i64, "project_id": "proj-1" }))
+                } else {
+                    (404, serde_json::json!({}))
+                };
+                let answer = answer.to_string();
+                let _ = stream.write_all(format!("HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}", answer.len()).as_bytes()).await;
+            });
+        }
+    });
+    (url, asked)
+}
+
+/// A turn of Antigravity placed on a machine paused since: no account is
+/// leased for that machine, and what the record says of the turn waiting for
+/// one stands until it is leased where it runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_account_is_leased_for_a_machine_paused_since_the_turn_was_placed() {
+    let (url, asked) = a_broker().await;
+    let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+    let (hub, owner, dir) = hub_that_runs_with("placed-then-leased", "antigravity", clock, |config| {
+        config.antigravity_grant_broker = Some(crate::grant_broker::BrokerSettings { url, key: None });
+    })
+    .await;
+    let (first, other) = two_machines(&hub, &owner).await;
+    let thread = resting_thread(&hub, &owner, "Leased").await;
+    let gate = dispatch::prep_gate::hold(&thread);
+    say(&hub, &owner, &thread, "go").await;
+    reading(&gate, 1).await;
+    // As a hub that stopped while the turn waited for a lease left it.
+    let wait = serde_json::json!({ "thread": thread, "turn": turn_of(&row_of(&hub, &thread).await), "wait": { "harness": "antigravity", "kind": "broker", "since": 1_900_000_000_000i64, "attempt": 1 } });
+    hub.record.hub("a-lease-wait", Command::HubLeaseWait(serde_json::from_value(wait).unwrap())).await.unwrap();
+    let (reached, go) = hub.nodes.outbox().pause_at("dispatch:placed");
+    gate.let_one_by();
+    // The row moved under it: read again, then placed.
+    reading(&gate, 2).await;
+    gate.let_one_by();
+    tokio::time::timeout(SOON, reached.notified()).await.expect("its turn is placed");
+    owner_does(&hub, &owner, "node.pause", serde_json::json!({ "node": first.node })).await;
+    go.notify_one();
+    reading(&gate, 3).await;
+    assert_eq!(*asked.lock().unwrap(), Vec::<String>::new(), "nothing leased for the machine that is paused");
+    assert!(row_of(&hub, &thread).await.lease_wait.is_some(), "nor is the record told it waits for none");
+    gate.release();
+
+    other.started(&thread, 1).await;
+    other.caught_up(&hub).await;
+    first.caught_up(&hub).await;
+    let asked = asked.lock().unwrap().clone();
+    assert!(asked.len() == 1 && asked[0].contains(other.node.as_str()), "leased once, where it runs: {asked:?}");
+    assert_eq!(other.told(&thread), ["start go"]);
+    assert!(first.told(&thread).is_empty(), "{:?}", first.told(&thread));
+    assert_eq!(row_of(&hub, &thread).await.lease_wait, None);
     stopped(hub, dir).await;
 }
 

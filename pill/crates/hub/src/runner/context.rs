@@ -3265,14 +3265,8 @@ pub(super) fn ready(store: &SqliteStore, thread: &ThreadId, given: Option<Runs>,
     let ask_before = ask_before_of(workspace.as_ref(), role.as_ref());
     let on_assistant = owners_assistant(workspace.as_ref(), &row);
     let places = store.all::<Place>()?;
-    // A place linked to its node by id is withheld by that id below.
-    let mut withheld = withheld_nodes(&places);
     let nodes = store.all::<pill_proto::Node>()?;
-    // A node paused or turned off takes no new turn.
-    withheld.extend(nodes.iter().filter(|n| !n.state.takes_work()).map(|n| n.id.clone()));
-    // Nor, for a thread another runs there from elsewhere, a machine that
-    // takes no work from other places.
-    withheld.extend(crate::targets::exec_withheld(store, &row, &nodes)?);
+    let withheld = withheld_from(store, &row, &places, &nodes)?;
     let providers = workspace.as_ref().map(|w| w.sandbox_providers.clone()).unwrap_or_default();
     let machines = MachineReach { reaching: crate::reach::reaching(store, &row)?, providers, places, nodes };
     let preamble = store.registry_preamble(thread, now)?;
@@ -3496,9 +3490,9 @@ pub(super) fn ready_bounded(
 /// Not everything [`ready`] reads is in it: its opening may be as old as its
 /// preparation in what the wiki, the integrations, the models, the accounts
 /// and the contacts say, as may the compartments its line is in. Where it is
-/// placed is judged by the record as it is placed (`hub::placement_gate`),
-/// and its sign-in, its list of tools and the folders of its line are read
-/// as it is handed.
+/// placed is judged by the record as it is placed (`hub::placement_gate`,
+/// [`withheld_now`]), and its sign-in, its list of tools and the folders of
+/// its line are read as it is handed.
 pub(super) fn prep_basis(store: &SqliteStore, thread: &ThreadId) -> Result<Vec<u64>, StoreError> {
     let Some(row) = store.find::<Thread>(thread.as_str())? else { return Ok(Vec::new()) };
     let role = match &row.role {
@@ -3511,9 +3505,10 @@ pub(super) fn prep_basis(store: &SqliteStore, thread: &ThreadId) -> Result<Vec<u
     };
     let workspace = store.find::<Workspace>(WORKSPACE_KEY)?.map(|workspace| workspace.rev.0);
     let mut basis = vec![row.rev.0, role.unwrap_or(0), project.unwrap_or(0), workspace.unwrap_or(0), u64::from(reads_only_of(store, &row)?)];
-    // A node's row is written as it is seen: only whether it takes work.
+    // A node's row is written as it is seen: only whether it takes work, and
+    // from other places too ([`withheld_from`]).
     let places = store.all::<Place>()?.into_iter().map(|place| format!("{}:{}", place.id, place.rev.0));
-    let nodes = store.all::<pill_proto::Node>()?.into_iter().map(|node| format!("{}:{}", node.id, node.state.takes_work()));
+    let nodes = store.all::<pill_proto::Node>()?.into_iter().map(|node| format!("{}:{}:{}", node.id, node.state.takes_work(), node.remote_commands));
     let mut tables: Vec<u64> = places.chain(nodes).map(|row| pill_proto::fnv1a64(row.as_bytes())).collect();
     // The record gives them in no order it promises.
     tables.sort_unstable();
@@ -3631,6 +3626,28 @@ impl MachineReach {
         }
         pill_record::machine_out_of_reach(name, pill_record::OutOfReach::of(&self.places, node, row, false), &self.reaching)
     }
+}
+
+/// The nodes `row`'s turn is not sent to: those no thread is
+/// ([`withheld_nodes`]), one paused or turned off, which takes no new turn,
+/// and, for a thread another runs there from elsewhere, a machine that
+/// takes no work from other places ([`crate::targets::exec_withheld`]).
+fn withheld_from(store: &SqliteStore, row: &Thread, places: &[Place], nodes: &[pill_proto::Node]) -> Result<Vec<NodeId>, StoreError> {
+    let mut withheld = withheld_nodes(places);
+    withheld.extend(nodes.iter().filter(|n| !n.state.takes_work()).map(|n| n.id.clone()));
+    withheld.extend(crate::targets::exec_withheld(store, row, nodes)?);
+    Ok(withheld)
+}
+
+/// Whether `node` takes no turn of `row` as the record says now, by the rule
+/// its turn was prepared with ([`Ready::withheld`]): asked of the machine a
+/// turn was placed on as it is handed, since it may have been paired, paused
+/// or switched off after what the turn was prepared from was read. The
+/// thread is judged as it is in this same read, `row` only where it is gone.
+pub(super) fn withheld_now(store: &SqliteStore, row: &Thread, node: &NodeId) -> Result<bool, StoreError> {
+    let now = store.find::<Thread>(row.id.as_str())?;
+    let (places, nodes) = (store.all::<Place>()?, store.all::<pill_proto::Node>()?);
+    Ok(withheld_from(store, now.as_ref().unwrap_or(row), &places, &nodes)?.contains(node))
 }
 
 /// The nodes no thread is sent to: each named by a place that is switched

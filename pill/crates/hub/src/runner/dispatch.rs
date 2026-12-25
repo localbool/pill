@@ -65,6 +65,22 @@ const WALLS_MOVED: &str = "whose words it may be told changed as it was made rea
 /// could not be read for is, the first time ([`unread_wait`]).
 const PREP_LOOK_AGAIN: Duration = Duration::from_millis(250);
 
+/// How many times a turn is given back because the machine it was placed on
+/// takes no turn any more ([`withheld_now`]), and prepared again: at once
+/// the first time, a little later each time after ([`withheld_wait`]). Past
+/// them, a machine still switched on and off under it, it waits for one as
+/// a turn with nowhere to run does.
+pub(super) const WITHHELD_MOST: u8 = 4;
+
+/// How long before a turn given back `times` times over (from one) is
+/// prepared again.
+pub(super) fn withheld_wait(times: u8) -> Duration {
+    match times {
+        0 | 1 => Duration::ZERO,
+        more => unread_wait(more - 1),
+    }
+}
+
 /// How many times a turn the record cannot be read for is looked at again
 /// (about half a minute in all): past them it is left to the stale sweep.
 const UNREAD_MOST: u8 = 9;
@@ -244,6 +260,20 @@ struct Due {
     handed: bool,
 }
 
+/// A turn [`Runner::dispatch_prepared`] did not hand, nothing of it sent.
+/// But for [`GivenBack::Walled`], nothing of it is told the record either,
+/// and what it waits for is as it was.
+enum GivenBack {
+    /// The machine it was placed on takes no turn as the record is now
+    /// ([`withheld_now`]).
+    Withheld(Box<Due>),
+    /// Whether it does could not be read, and why.
+    Unread(String),
+    /// Whose words it may be told changed as it was placed
+    /// ([`access_held`]).
+    Walled,
+}
+
 /// What a look at a thread's turn finds ([`Runner::dispatch_due`]).
 enum Look {
     /// It is still to be sent.
@@ -296,6 +326,9 @@ struct PrepAsk {
     /// Times it was looked at again in a moment: the record could not be
     /// read for it, or its walls moved past [`PREP_AGAIN_MOST`].
     unread: u8,
+    /// Times it was given back for the machine it was placed on
+    /// ([`GivenBack::Withheld`]).
+    withheld: u8,
     /// Asked for since with what the record said it runs on (`runs`): what
     /// was prepared before is of no use.
     reask: bool,
@@ -2594,6 +2627,13 @@ impl Runner {
         }
         let wait = unread_wait(ask.unread);
         eprintln!("pill-hub: thread {thread}'s turn could not be made ready ({why}); looked at again in {} ms", wait.as_millis());
+        self.look_in(thread, key, resent, ask, wait);
+        Ok(())
+    }
+
+    /// Has `thread`'s turn looked at again after `wait`, held as being
+    /// prepared meanwhile.
+    fn look_in(&mut self, thread: &ThreadId, key: Option<PrepKey>, resent: bool, ask: PrepAsk, wait: Duration) {
         let preps = &mut self.chunked.preps;
         preps.generation += 1;
         let generation = preps.generation;
@@ -2604,7 +2644,6 @@ impl Runner {
         })
         .abort_handle();
         self.put_in_flight(thread, Prep { key, ask, generation, joined: false, resent, task });
-        Ok(())
     }
 
     /// What a thread's turn needs was read ([`Runner::prepare_dispatch`]):
@@ -2671,7 +2710,7 @@ impl Runner {
             if key.is_some_and(|key| key.turn != now.turn) && !ask.reask {
                 ask.runs = None;
             }
-            (ask.again, ask.walled) = (0, 0);
+            (ask.again, ask.walled, ask.withheld) = (0, 0, 0);
             self.prepare_dispatch(thread, due, ask);
             return After::Again;
         }
@@ -2707,12 +2746,27 @@ impl Runner {
         let Some(ready) = got.ready else { return After::Tell(ask.held) };
         self.chunked.preps.hop(thread, Hop::Prepared);
         let handed = due.handed;
-        let mut walled = false;
-        Box::pin(self.dispatch_prepared(thread, due, *ready, got.context, got.access, &mut walled)).await;
-        // Its walls moved as it was placed: nothing of its turn was sent. It
-        // is prepared from the record as it is now, in a moment.
-        if walled {
-            return self.unread(thread, Some(now), handed, ask, WALLS_MOVED);
+        match Box::pin(self.dispatch_prepared(thread, due, *ready, got.context, got.access, ask.withheld < WITHHELD_MOST)).await {
+            None => {}
+            // What is read next knows of that machine, so the turn is placed
+            // on another, or waits. However often it was prepared again
+            // before, that read is held to what changed since at least once:
+            // the machine may take work again by then.
+            Some(GivenBack::Withheld(due)) => {
+                ask.withheld += 1;
+                ask.again = ask.again.min(PREP_AGAIN_MOST - 1);
+                let wait = withheld_wait(ask.withheld);
+                if wait.is_zero() {
+                    self.prepare_dispatch(thread, *due, ask);
+                } else {
+                    self.look_in(thread, key, resent, ask, wait);
+                }
+                return After::Again;
+            }
+            Some(GivenBack::Unread(why)) => return self.unread(thread, key, resent, ask, &why),
+            // Its walls moved as it was placed: nothing of its turn was sent.
+            // It is prepared from the record as it is now, in a moment.
+            Some(GivenBack::Walled) => return self.unread(thread, Some(now), handed, ask, WALLS_MOVED),
         }
         if !ask.held.is_empty() && self.still_to_start(thread, now.turn.as_ref()).await {
             return keep_waiting(Some(now), handed, ask.held);
@@ -2999,11 +3053,15 @@ impl Runner {
 
     /// Places and hands `thread`'s turn, which is still to be sent (`due`,
     /// read a moment ago), with what was prepared for it off this loop.
+    /// Given back where the machine it was placed on takes no turn as the
+    /// record is now: it is to be prepared again. Not where it was given
+    /// back as often as it may be (`gives_back` false): it waits then, as
+    /// one with nowhere to run.
+    ///
     /// `access`: whose words it might be told as it was prepared
     /// ([`prep_access`]). Where that moved as it was placed, no turn is sent,
-    /// nor its opening noted, and `walled` says so: it is to be prepared
-    /// again.
-    async fn dispatch_prepared(&mut self, thread: &ThreadId, due: Due, ready: Ready, told: Option<ContextRead>, access: u64, walled: &mut bool) {
+    /// nor its opening noted, and it is given back too.
+    async fn dispatch_prepared(&mut self, thread: &ThreadId, due: Due, ready: Ready, told: Option<ContextRead>, access: u64, gives_back: bool) -> Option<GivenBack> {
         let Due { row, view, message, handed } = due;
         // Its row is the one read last, never the one it was prepared from.
         let Ready { row: _, runs, opening, preamble, quiet_after_ms, place, ask_before, reads_only, place_node, place_flexible, fallback_places, withheld, placing, gate, machines, input, caller, share, recall_held, tools: exposed, on_assistant, queued_helpers, context: policy, no_ai_attribution } = ready;
@@ -3165,7 +3223,7 @@ impl Runner {
             if lasting && self.refused.get(thread) == Some(&message.id) {
                 self.placement_refused.insert(thread.clone(), message.id.clone());
             }
-            return;
+            return None;
         }
         #[cfg(test)]
         self.outbox.paused("dispatch:placed").await;
@@ -3220,6 +3278,29 @@ impl Runner {
             }
             other => other,
         };
+        // The machine it was placed on, judged as the record is now: what the
+        // turn was prepared from may be older than that machine's pairing,
+        // or than its being paused or switched off. Before anything is asked
+        // for the turn there (a lease of its account), told the record, or
+        // let go of what it waits for. A cloud sandbox's link is no machine
+        // of the record's. One sent on this connection already never comes
+        // here ([`Runner::dispatch_due`]).
+        let node = match node {
+            Some(at) if !in_sandbox => {
+                let (of, on) = (row.clone(), at.clone());
+                match self.record.read_fast(move |store| withheld_now(store, &of, &on)).await {
+                    Ok(false) => Some(at),
+                    Ok(true) if gives_back => return Some(GivenBack::Withheld(Box::new(Due { row, view, message, handed }))),
+                    Ok(true) => {
+                        let name = self.keys.nodes().into_iter().find(|n| n.id == at).map_or_else(|| "its machine".to_owned(), |n| n.name);
+                        why = Some(format!("{name} takes no work now"));
+                        None
+                    }
+                    Err(err) => return Some(GivenBack::Unread(format!("whether its machine takes work: {err}"))),
+                }
+            }
+            other => other,
+        };
         // Whether the row says it waits for a lease this hub has not yet
         // cleared: each clear below says it is over once, never twice.
         let mut lease_row_shown = row.lease_wait.is_some();
@@ -3246,7 +3327,7 @@ impl Runner {
                 };
                 self.later(Duration::from_millis(wait), Msg::NoNodeCheck { thread: thread.clone(), since });
             }
-            return;
+            return None;
         };
         self.waiting.remove(thread);
         self.wait_why.remove(thread);
@@ -3262,7 +3343,7 @@ impl Runner {
         // Sent on this connection already, and not yet answered. What an
         // earlier connection was sent may never have arrived.
         if self.handed.get(thread).is_some_and(|(to, on, sent, _)| *to == node && *on == connection && *sent == message.id) {
-            return;
+            return None;
         }
         // Its node is closing under this hub's own stop (Track C): nothing
         // is handed, nor kept as handed. What it would take (a carry-on
@@ -3275,13 +3356,13 @@ impl Runner {
             if !self.lease_still_held(thread, &message.id) {
                 self.clear_lease_wait(thread, row.turn.as_ref().filter(|_| lease_row_shown)).await;
             }
-            return;
+            return None;
         }
         // A turn waiting to read again what it starts from waits, before
         // anything more is read for it: held for that, no more for a lease.
         if self.signin_held.get(thread).is_some_and(|held| held.message == message.id && held.until > self.clock.now()) {
             self.clear_lease_wait(thread, row.turn.as_ref().filter(|_| lease_row_shown)).await;
-            return;
+            return None;
         }
         // B129: a model Antigravity cannot run where it is signed in is
         // refused before anything is leased or granted for it, or any turn
@@ -3293,7 +3374,7 @@ impl Runner {
                 self.lease_wait_said.remove(thread);
                 self.signin_held.remove(thread);
                 self.fail_turn(thread, &message.id, &why).await;
-                return;
+                return None;
             }
         }
         // Antigravity on a lease from the grant broker, where its node's
@@ -3303,21 +3384,21 @@ impl Runner {
         let leased_harness = runs.harness.clone().or_else(|| self.config.harness.clone()).filter(|h| self.grants.leases_antigravity() && pill_proto::api::harness_id(h) == "antigravity");
         if let Some(harness) = leased_harness {
             if self.lease_still_held(thread, &message.id) {
-                return;
+                return None;
             }
             let (routing, accounts, lease_model) = match self.lease_context(&harness, runs.model.clone(), runs.effort.as_deref()).await {
                 Ok(context) => context,
                 Err(err) => {
                     self.clear_lease_wait(thread, row.turn.as_ref().filter(|_| lease_row_shown)).await;
                     self.hold_signin(thread, &message.id, &format!("what its lease is asked with could not be read from the record ({err})")).await;
-                    return;
+                    return None;
                 }
             };
             let turn_key = row.turn.as_ref().map(|turn| turn.to_string());
             let turn = crate::grants::TurnOf { thread: Some(thread.as_str()), message: Some(&message.id), turn: turn_key.as_deref(), model: lease_model.as_deref(), keeps_grant: false };
             if let Some(request) = self.grants.lease_needed(&node, &harness, &routing, &accounts, &turn, self.clock.now()) {
                 self.ask_lease(node, thread.clone(), message.id.clone(), harness, request);
-                return;
+                return None;
             }
         }
         // Leased, or no lease to wait for (the broker no longer leases, or
@@ -3357,15 +3438,15 @@ impl Runner {
             // read, the first of the two, did.
             Err(err) => {
                 self.hold_signin(thread, &message.id, &format!("where its heavy jobs run could not be read from the record ({err})")).await;
-                return;
+                return None;
             }
             Ok(Err(StartRead::HeavyJobs(err))) => {
                 self.hold_signin(thread, &message.id, &format!("where its heavy jobs run could not be read from the record ({err})")).await;
-                return;
+                return None;
             }
             Ok(Err(StartRead::Signin(err))) => {
                 self.hold_signin(thread, &message.id, &format!("its sign-in could not be read from the record ({err})")).await;
-                return;
+                return None;
             }
         };
         // Codex Security: never an Antigravity, Google or Gemini model or
@@ -3385,7 +3466,7 @@ impl Runner {
                 crate::codex_security::TurnCheck::Refuse(why) => {
                     self.signin_held.remove(thread);
                     self.fail_turn(thread, &message.id, &why).await;
-                    return;
+                    return None;
                 }
                 crate::codex_security::TurnCheck::Probe { address, key } => {
                     let now = self.clock.now();
@@ -3397,7 +3478,7 @@ impl Runner {
                     crate::codex_security::probe_in_background(address, key, move || {
                         let _ = tx.send(Msg::SigninRetry { thread: waiting, message: about });
                     });
-                    return;
+                    return None;
                 }
             }
         }
@@ -3415,7 +3496,7 @@ impl Runner {
             };
             if runs.harness.as_deref().or(self.config.harness.as_deref()).is_some_and(on_gateway) {
                 self.hold_gateway_link(thread, &message.id).await;
-                return;
+                return None;
             }
         }
         // A handoff that needs a distilled brief nothing has written yet:
@@ -3427,7 +3508,7 @@ impl Runner {
         // a node that takes the hub's handoffs.
         let handoff_opening_tokens = if speaks.cross_harness { crate::handoff::opening_tokens(&serde_json::to_string(&opening).unwrap_or_default()) + HANDOFF_OPENING_MARGIN } else { 0 };
         if self.handoff_brief_held(thread, &row, &message, (speaks.cross_harness, in_sandbox, share == PathShare::Hub, reads_only, host_changed), &runs, workspace.as_ref(), &accounts, &models, handoff_opening_tokens).await {
-            return;
+            return None;
         }
         self.signin_held.remove(thread);
         self.busy.insert(thread.clone(), node.clone());
@@ -3435,13 +3516,13 @@ impl Runner {
         let Some(harness) = harness else {
             let why = "no harness is named for this thread: its role names none and its model does not decide it";
             self.fail_turn(thread, &message.id, why).await;
-            return;
+            return None;
         };
         let token = match self.tokens.for_thread(thread, self.clock.now()) {
             Ok(token) => token,
             Err(err) => {
                 self.fail_turn(thread, &message.id, &format!("the hub could not make the thread's token: {err}")).await;
-                return;
+                return None;
             }
         };
         // Where the turn runs goes to the record before anything of it is
@@ -3497,7 +3578,7 @@ impl Runner {
             if let Err(Rejected::Invalid { reason }) = started {
                 if let Some(why) = placement_refusal(&reason) {
                     self.refuse_placing(thread, &message.id, why).await;
-                    return;
+                    return None;
                 }
             }
             self.chunked.preps.hop(thread, Hop::Placed);
@@ -3801,7 +3882,7 @@ impl Runner {
         if let Some(instructions) = self.compaction_due(thread, &row, speaks.hub_compact, &auth_harness, starts_fresh || fork_carryover || rotated.is_some() || purge_owed || makes_it, policy) {
             let send = CompactSend { node: node.clone(), connection, speaks, after_seq: view_now.last_seq, harness: auth_harness.clone(), runs: runs.clone(), workspace: workspace.clone(), accounts: accounts.clone(), model_row: model_row.clone(), models: models.clone(), token: token.clone(), quiet_after_ms, ask_before, reads_only, in_sandbox, sandbox_provider: sandbox_provider.clone(), isolated: isolated.clone(), host_access: host_access_of(&caller, &row, on_assistant, reads_only, isolated.is_some()), on_assistant, window: policy.window, prompt_cache_ttl: policy.cache_ttl_for(&row), no_ai_attribution, instructions, waiting: message.id.clone(), folder_threads: folder_threads.clone() };
             if Box::pin(self.send_compaction(thread, &row, send)).await {
-                return;
+                return None;
             }
         }
         if stamp_nudge {
@@ -3863,8 +3944,7 @@ impl Runner {
             if !handed {
                 self.transcripts.set(thread, Meta::Sent(view.sent.clone()));
             }
-            *walled = true;
-            return;
+            return Some(GivenBack::Walled);
         };
         if opening.is_some() {
             self.openings.insert(message.id.clone(), (digest, view_now.last_seq));
@@ -4147,7 +4227,7 @@ impl Runner {
             // leaves failed its last turn.
             self.handoff_refused.insert(thread.clone());
             self.fail_turn(thread, &message.id, &why).await;
-            return;
+            return None;
         }
         // A handoff still pending from an earlier try is superseded first,
         // before anything below notes where the thread runs.
@@ -4244,7 +4324,7 @@ impl Runner {
                     self.project_pulses_pending.remove(&message.id);
                     self.stale_work.restore_advisory(thread, &stale_key);
                     self.fail_turn(thread, &message.id, &why).await;
-                    return;
+                    return None;
                 }
             }
         } else {
@@ -4321,7 +4401,7 @@ impl Runner {
                         self.handoff_refused.insert(thread.clone());
                     }
                     self.fail_turn(thread, &message.id, &why).await;
-                    return;
+                    return None;
                 }
             }
         };
@@ -4349,7 +4429,7 @@ impl Runner {
                         self.handoff_refused.insert(thread.clone());
                     }
                     self.fail_turn(thread, &message.id, &format!("the hub could not lease the thread's slot: {why}")).await;
-                    return;
+                    return None;
                 }
             }
         } else {
@@ -4598,6 +4678,7 @@ impl Runner {
         signal_once(&mut self.signalled, self.signals.as_ref(), thread, &message.id, signal);
         // A file steered into this turn is routed by what its model takes.
         self.turn_input.insert(thread.clone(), (input, share));
+        None
     }
 
     /// Names a thread given none by the small model Naming runs on
