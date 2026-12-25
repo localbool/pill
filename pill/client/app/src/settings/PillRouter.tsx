@@ -127,7 +127,7 @@ export function useRouterConnect() {
       const got = await the().read<Probed>("pill_router.probe", { url: url().trim(), ...(k ? { api_key: k } : {}) });
       if (mine === probeSeq) setFound(probeWords(got));
     } catch (e) {
-      if (mine === probeSeq) setFound({ words: routerRefusal(e, "Couldn't test it. Check the address"), bad: true });
+      if (mine === probeSeq) setFound({ words: routerRefusal(e, "Couldn't test it. Check the address."), bad: true });
     } finally {
       if (mine === probeSeq) setTesting(false);
     }

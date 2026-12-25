@@ -65,6 +65,16 @@ export const onOpenProviders = (open: () => void) => (openProviders = open);
 /** A refusal as this screen says it: never a field's, a model's or a command's name. */
 const useSaid = (fallback: string) => useAct(fallback, plainError);
 
+/**
+ * Drops `said`'s refusal once what it answers is `gone` from the page, one that lands after that too: hidden alone, it
+ * would come back, no longer true, with the row or the button it answered.
+ */
+const dropWhen = (said: ReturnType<typeof useSaid>, gone: () => boolean) =>
+  createEffect(
+    () => gone() && !!said.why(),
+    (stale) => void (stale && said.setWhy("")),
+  );
+
 const size = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.round(n / 1e6)} MB`);
 const FORMATS = [
   { value: "audio_transcriptions", name: "Transcriptions endpoint" },
@@ -103,7 +113,8 @@ function useDictation() {
   return { row, t, c, channels, vocab, status, refresh };
 }
 
-function CloudForm(props: { t: Row; status: Status | null }): JSX.Element {
+/** `onSend`: told as it is sent. `offs`: how often Turn off was pressed, which clears what a send was refused with. */
+function CloudForm(props: { t: Row; status: Status | null; onSend: () => void; offs: number }): JSX.Element {
   const presets = () => props.status?.presets ?? [];
   const [provider, setProvider] = createSignal(str(props.t.provider) || "openrouter");
   const preset = () => presets().find((p) => p.id === provider());
@@ -113,6 +124,10 @@ function CloudForm(props: { t: Row; status: Status | null }): JSX.Element {
   const [key, setKey] = createSignal("");
   const [language, setLanguage] = createSignal(str(props.t.language));
   const act = useSaid("Not saved");
+  createEffect(
+    () => props.offs,
+    () => void act.setWhy(""),
+  );
   const pick = (id: string) => {
     setProvider(id);
     const p = presets().find((x) => x.id === id);
@@ -127,7 +142,8 @@ function CloudForm(props: { t: Row; status: Status | null }): JSX.Element {
   const keyKept = () => same() && !!props.status?.key_present;
   const ids = { p: uid("cp"), m: uid("cm"), b: uid("cb"), f: uid("cf"), k: uid("ck"), l: uid("cl") };
   const can = () => !!model().trim() && !!base().trim() && (keyKept() || !!key() || /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])/.test(base()));
-  const submit = () =>
+  const submit = () => {
+    props.onSend();
     void act
       .act("dictation.set_transcription", {
         mode: "api",
@@ -139,6 +155,7 @@ function CloudForm(props: { t: Row; status: Status | null }): JSX.Element {
         ...(key() ? { key: key() } : {}),
       })
       .then((ok) => ok && setKey(""));
+  };
   return (
     <form
       class="u-set-form"
@@ -867,10 +884,16 @@ function ModelRow(props: { m: CatalogItem; t: Row; status: Status | null; go: Go
   );
 }
 
-/** The page "Transcription": the hub's models or a cloud provider; Turn off last, unless it is off. */
+/** The page "Transcription": the hub's models or a cloud provider; Turn off last, unless it is off, its refusal under it. */
 function TranscriptionPage(props: { go: Go; d: ReturnType<typeof useDictation>; hub: string }): JSX.Element {
   const act = useSaid("Not changed");
+  const off = useSaid("Not changed");
+  // One refusal at a time: what is pressed next clears Turn off's, as Turn off clears a model's and the Cloud form's
+  // own (kept in the form, so it goes with its tab).
+  const [offs, setOffs] = createSignal(0);
+  const rows: typeof act = { ...act, act: (...a) => (off.setWhy(""), act.act(...a)) };
   const mode = () => str(props.d.t().mode) || "off";
+  dropWhen(off, () => mode() === "off");
   const [shown, setShown] = createSignal<string | null>(null);
   const tab = () => shown() ?? (mode() === "off" ? "local" : mode());
   return (
@@ -886,11 +909,11 @@ function TranscriptionPage(props: { go: Go; d: ReturnType<typeof useDictation>; 
           <SegmentedControlItem value="api">Cloud</SegmentedControlItem>
         </SegmentedControl>
       </div>
-      <Show when={tab() === "local"} fallback={<Sec title="Cloud" id={uid("vk")} class="u-set-sec"><CloudForm t={props.d.t()} status={props.d.status()} /></Sec>}>
+      <Show when={tab() === "local"} fallback={<Sec title="Cloud" id={uid("vk")} class="u-set-sec"><CloudForm t={props.d.t()} status={props.d.status()} onSend={() => off.setWhy("")} offs={offs()} /></Sec>}>
         <Sec title={`Models on ${props.hub}`} id={uid("vm")} class="u-set-sec">
           <ul class="u-list" aria-label="Models">
             <For each={props.d.status()?.catalog ?? []} keyed={(m) => m.id}>
-              {(m) => <ModelRow m={m()} t={props.d.t()} status={props.d.status()} go={props.go} act={act} />}
+              {(m) => <ModelRow m={m()} t={props.d.t()} status={props.d.status()} go={props.go} act={rows} />}
             </For>
           </ul>
           <Why why={act.why()} />
@@ -903,7 +926,8 @@ function TranscriptionPage(props: { go: Go; d: ReturnType<typeof useDictation>; 
       </Show>
       <Show when={mode() !== "off"}>
         <div class="u-set-foot">
-          <Btn onClick={() => void act.act("dictation.set_transcription", { mode: "off" })}>Turn off</Btn>
+          <Btn onClick={() => (act.setWhy(""), setOffs((n) => n + 1), void off.act("dictation.set_transcription", { mode: "off" }))}>Turn off</Btn>
+          <Why why={off.why()} />
         </div>
       </Show>
     </div>
@@ -912,8 +936,8 @@ function TranscriptionPage(props: { go: Go; d: ReturnType<typeof useDictation>; 
 
 /**
  * A model the hub holds: its details, Use, and Remove last behind a confirm (or, in use, why it can't go yet). What is
- * refused is said under what was pressed, in its own words, and one at a time (`only`); a Remove refused as the model is
- * put in use elsewhere is said by that sentence alone.
+ * refused is said under what was pressed, in its own words, one at a time (`only`), and goes with it (`dropWhen`): a
+ * Remove refused as the model is put in use elsewhere is said by that sentence alone.
  */
 function ModelPage(props: { id: string; go: Go; d: ReturnType<typeof useDictation>; hub: string }): JSX.Element {
   const runner = useSaid("Not changed");
@@ -933,6 +957,9 @@ function ModelPage(props: { id: string; go: Go; d: ReturnType<typeof useDictatio
     if (v.runner === "missing" || v.runner === "auto_installable") return "Not installed";
     return "";
   };
+  dropWhen(runner, () => !runnerSays());
+  dropWhen(removal, inUse);
+  dropWhen(use, () => !has("use"));
   const remove = () =>
     void removal.act("dictation.local_model_remove", { model_id: props.id }).then((ok) => {
       setAsking(false);
@@ -973,7 +1000,7 @@ function ModelPage(props: { id: string; go: Go; d: ReturnType<typeof useDictatio
               </li>
             </Show>
           </ul>
-          <Why why={runner.why()} />
+          <Why why={runnerSays() ? runner.why() : ""} />
         </Sec>
         <Show when={has("use")}>
           <div class="u-set-foot">
@@ -983,14 +1010,14 @@ function ModelPage(props: { id: string; go: Go; d: ReturnType<typeof useDictatio
             <Why why={use.why()} />
           </div>
         </Show>
-        <Show when={inUse()} fallback={
-          <Show when={has("remove")}>
-            <div class="u-set-danger">
-              <Btn kind="danger" onClick={() => (only(removal).setWhy(""), setAsking(true))}>{`Remove ${m()!.label}`}</Btn>
-            </div>
-          </Show>
-        }>
-          <p class="u-set-lead" role="status">In use. To remove it, choose another model first.</p>
+        {/* Always here, so a screen reader hears it as the model is put in use; until then an empty line, not drawn. */}
+        <p class={inUse() ? "u-set-lead" : "u-sr"} role="status">
+          {inUse() ? "In use. To remove it, choose another model first." : ""}
+        </p>
+        <Show when={!inUse() && has("remove")}>
+          <div class="u-set-danger">
+            <Btn kind="danger" onClick={() => (only(removal).setWhy(""), setAsking(true))}>{`Remove ${m()!.label}`}</Btn>
+          </div>
         </Show>
         <Why why={asking() || inUse() ? "" : removal.why()} />
         <Confirm

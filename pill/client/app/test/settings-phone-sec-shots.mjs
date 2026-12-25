@@ -27,13 +27,14 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { openApp } from "./browser.mjs";
 import { rows } from "./deliverables-seed.mjs";
+import { IN_USE, INSTALLED, REFUSED, RUNNER_COMING, overcommitted, pluginWorld, refuseAll, voiceWorld } from "./settings-refusal-world.mjs";
 
 const J = JSON.stringify;
 const wait = (ms = 400) => new Promise((r) => setTimeout(r, ms));
 const out = resolve(process.argv[2] ?? "shots");
 const beforeDist = process.argv[3] ? resolve(process.argv[3]) : null;
-// Background auto-compact, the one switch with no hint, is drawn only where the hub offers it (features.rs, Redpill): the
-// demo's hub is a Stable one, so it is told to by name.
+// Background auto-compact, the one switch with no hint, is drawn only where the hub says it offers it (features.rs), as
+// every hub now does. Asked for by name here, so its state is drawn whatever that list says.
 process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: "background_compaction" });
 mkdirSync(out, { recursive: true });
 
@@ -172,14 +173,21 @@ const RED = `(() => {
   const p = document.createElement('i'); p.style.color = 'var(--u-fault)'; document.querySelector('.us-page, .pjp').append(p); const fault = getComputedStyle(p).color; p.remove();
   return [...document.querySelectorAll(':is(.us-page, .pjp) :is(.q, .why, .u-set-lead, .u-set-none, .us-lead, .us-none, [role=status])')].filter((e) => e.getClientRects().length && e.getAttribute('role') !== 'alert' && !e.matches('.bad, .fault, .u-set-fail, .danger') && getComputedStyle(e).color === fault).map((e) => e.className + ': ' + e.textContent.trim().slice(0, 60));
 })()`;
+/** Auto-settle's sheet: where its title, each row's name and its refusal start, where its rows end, and Save's two sides. */
+const EDGES = `(() => {
+  const r1 = (n) => Math.round(n * 10) / 10;
+  const sheet = document.querySelector('.us-sheet');
+  const start = (e) => { const g = document.createRange(); g.selectNodeContents(e); return [e.textContent.trim(), r1(g.getBoundingClientRect().left)]; };
+  const save = [...sheet.querySelectorAll('.u-sheet-f button')].at(-1).getBoundingClientRect();
+  return {
+    starts: [...sheet.querySelectorAll('h2, .us-row-n, .why')].map(start),
+    ends: [...sheet.querySelectorAll('.us-row')].map((e) => r1(e.getBoundingClientRect().right)),
+    save: [r1(save.left), r1(save.right)],
+  };
+})()`;
 /** The one-line rows of the page's lists that end in no button: their heights, each once. */
 const ROWS = `[...new Set([...document.querySelectorAll('.us-page .u-set-col .u-list > li')].filter((l) => l.getClientRects().length && l.querySelector(':scope > .u-row') && !l.querySelector('.u-row-s, .u-row .u-btn, .u-switch, .sel')).map((l) => Math.round(l.getBoundingClientRect().height * 10) / 10))]`;
 
-/** What the stand-in for the hub refuses with (`NESTED`), and the hub's own words for a model in use (record's dictation.rs). */
-const REFUSED = "The hub couldn't save this change. Try again in a moment.";
-const IN_USE = "it is the model in use: choose another model, or turn dictation off, first";
-
-const VOICE_MODEL = "#/settings/voice/transcription/";
 const DIALOG = "[role=alertdialog]";
 
 /** Every state on one build: what each measures, its pictures (`-before` when it is the other build) and what is wrong. */
@@ -251,6 +259,8 @@ async function pass(dist, isBefore) {
         if (said.open) failed.push("the confirm still open: not answered");
         if (why) failed.push(`a refusal said as well: ${J(why.words)}`);
         if (said.all.filter((t) => t === wants.status).length !== 1 || said.times !== 1) failed.push(`${J(wants.status)} said ${said.times} times, as a status ${J(said.all)}`);
+      } else if (wants.quiet) {
+        if (why) failed.push(`a refusal still said: ${J(why.words)}, under ${J(why.over)}`);
       } else if (does && !wants.none) {
         if (!why?.words) failed.push("no refusal said");
         else {
@@ -263,6 +273,12 @@ async function pass(dist, isBefore) {
           if (wants.over && !wants.over.test(why.over)) failed.push(`the refusal under ${J(why.over)}, not ${wants.over}`);
           if (why.color !== why.fault || why.color === why.hint) failed.push(`the refusal in ${why.color}, not the fault colour ${why.fault}`);
         }
+      }
+      if (wants.edges) {
+        const at = await app.run(EDGES);
+        if (Math.max(...at.starts.map(([, x]) => x)) - Math.min(...at.starts.map(([, x]) => x)) > 1) failed.push(`the sheet's words start apart: ${J(at.starts)}`);
+        if (at.ends.some((x) => Math.abs(x - at.save[1]) > 1)) failed.push(`the sheet's rows end at ${J(at.ends)}, Save at ${at.save[1]}`);
+        if (phone && Math.abs(at.starts[0][1] - at.save[0]) > 1) failed.push(`Save starts at ${at.save[0]}, the title at ${at.starts[0][1]}`);
       }
       if (col && !got) failed.push("no column measured");
       else if (got) {
@@ -329,32 +345,9 @@ async function pass(dist, isBefore) {
 
     // The rest of the places a refusal stands: the page driven as a person does, its command answered by a stand-in for
     // the hub that refuses it (the hub's own refusals need states the demo does not hold). Nothing is sent, so nothing is
-    // kept. A command only: a read (`c.read`) is refused where a state says so.
-    const refuseAll = `(() => { const c = __pill.the(); c.send = () => ({ answer: Promise.resolve({ ok: false, reason: ${J(REFUSED)}, rejected: { why: 'refused' } }) }); return true; })()`;
-    // The demo holds no speech model: the hub's own list, its first model said to be here as `model` has it, on that
-    // model's own page. `taken`: put in use elsewhere as Remove is answered, so the hub refuses it in its own words.
-    const voiceModel = async (model, taken) => {
-      const id = await app.run(`(async () => {
-        const c = __pill.the(), read = c.dictationStatus.bind(c), row = c.row.bind(c), watch = c.watchRow.bind(c);
-        const here = (a) => { const s = a.status ?? a; s.catalog = s.catalog.map((m, i) => (i ? m : { ...m, ...${J(model)} })); return a; };
-        c.dictationStatus = async () => here(await read());
-        const id = (await c.dictationStatus().then((a) => a.status ?? a)).catalog[0].id;
-        let used = false;
-        const told = new Set();
-        const as = (kind, r) => (kind === 'dictation' && used ? { ...r, transcription: { ...r?.transcription, mode: 'local', local_model: id } } : r);
-        c.row = (kind, key) => as(kind, row(kind, key));
-        c.watchRow = (kind, key, fn) => { const say = () => fn(as(kind, row(kind, key))); if (kind === 'dictation') told.add(say); const stop = watch(kind, key, (r, ...rest) => fn(as(kind, r), ...rest)); return () => (told.delete(say), stop()); };
-        if (${!!taken}) c.send = () => ({ answer: new Promise((done) => { used = true; for (const say of told) say(); setTimeout(() => done({ ok: false, reason: ${J(IN_USE)}, rejected: { why: 'invalid' } }), 100); }) });
-        return id;
-      })()`);
-      // The area drawn again, so it reads through the stand-ins.
-      await app.run(`(location.hash = '#/settings/models', true)`);
-      await app.until(`${TITLE} === 'Models'`, 10_000);
-      await app.run(`(location.hash = ${J(VOICE_MODEL)} + ${J(id)}, true)`);
-      await app.until(`[...document.querySelectorAll('.us-page .u-set-col .u-row-n')].some((n) => n.textContent.trim() === 'Size' && n.getClientRects().length)`, 10_000);
-      await wait(400);
-    };
-    const INSTALLED = { state: "installed", runner: "available" };
+    // kept. A command only: a read (`c.read`) is refused where a state says so. A voice model on the hub, a plugin's
+    // checked file and an overcommitted machine are settings-refusal-world.mjs's.
+    const IN_USE_MEANWHILE = { inUse: false, taken: { inUse: true }, reason: IN_USE };
     const TRANSCRIPTION = ["#/settings/voice/transcription", /^Transcription$/];
     const NESTED = [
       ["refused-cloud", ...TRANSCRIPTION, { in: "u-set-form", gap: 8 }, async () => { await press(/^Cloud$/); await type(".us-page .u-set-form input", "example-1"); await wait(200); await press(/^(Save|Use this provider)$/); }],
@@ -363,11 +356,18 @@ async function pass(dist, isBefore) {
       // Its own two sentences whole, their last stop with them.
       ["refused-install", "#/settings/models", /^Models$/, { in: "u-set-install", gap: 0, under: 8, words: REFUSED }, () => press(/^Install$/)],
       // A voice model's own page: each refusal under what was pressed, in that button's own words.
-      ["refused-voice-use", ...TRANSCRIPTION, { in: "u-set-foot", gap: 8, words: "Not changed", over: /^Use$/ }, async () => { await voiceModel(INSTALLED); await press(/^Use$/); }],
-      ["refused-voice-model", ...TRANSCRIPTION, { in: "u-set-col", gap: 8, words: "Not removed", over: /^Remove / }, async () => { await voiceModel(INSTALLED); await press(/^Remove /); await press(/^Remove$/, DIALOG); }],
+      ["refused-voice-use", ...TRANSCRIPTION, { in: "u-set-foot", gap: 8, words: "Not changed", over: /^Use$/ }, async () => { await voiceWorld(app); await press(/^Use$/); }],
+      ["refused-voice-model", ...TRANSCRIPTION, { in: "u-set-col", gap: 8, words: "Not removed", over: /^Remove / }, async () => { await voiceWorld(app); await press(/^Remove /); await press(/^Remove$/, DIALOG); }],
       // Put in use elsewhere meanwhile: what stands in Remove's place says why, once, and no refusal repeats it.
-      ["refused-voice-in-use", ...TRANSCRIPTION, { status: "In use. To remove it, choose another model first." }, async () => { await voiceModel(INSTALLED, true); await press(/^Remove /); await press(/^Remove$/, DIALOG); }],
-      ["refused-voice-runner", ...TRANSCRIPTION, { in: "u-set-sec", gap: 8, words: "Not changed" }, async () => { await voiceModel({ state: "installed", runner: "downloading", received: 40, total_bytes: 100 }); await press(/^Cancel$/); }],
+      ["refused-voice-in-use", ...TRANSCRIPTION, { status: "In use. To remove it, choose another model first." }, async () => { await voiceWorld(app, IN_USE_MEANWHILE); await press(/^Remove /); await press(/^Remove$/, DIALOG); }],
+      // Then another model chosen elsewhere: Remove is back, its old refusal not with it.
+      ["voice-freed", ...TRANSCRIPTION, { quiet: true }, async () => { await voiceWorld(app, IN_USE_MEANWHILE); await press(/^Remove /); await press(/^Remove$/, DIALOG); await app.until(`/choose another model/i.test(document.querySelector('.us-page').innerText) && !document.querySelector(${J(DIALOG)})`, 5_000); await wait(400); await app.run(`window.__voice.set({ inUse: false })`); }],
+      ["refused-voice-runner", ...TRANSCRIPTION, { in: "u-set-sec", gap: 8, words: "Not changed" }, async () => { await voiceWorld(app, { model: RUNNER_COMING }); await press(/^Cancel$/); }],
+      // The download ends once Cancel is refused: the Runner row goes, and its refusal with it.
+      ["voice-runner-done", ...TRANSCRIPTION, { quiet: true }, async () => { await voiceWorld(app, { model: RUNNER_COMING }); await press(/^Cancel$/); await app.until(`!!${REFUSAL}`, 5_000); await app.run(`window.__voice.set({ model: ${J(INSTALLED)} })`); }],
+      // Turn off, refused, under the button on either tab.
+      ["refused-off", ...TRANSCRIPTION, { in: "u-set-foot", gap: 8, words: "Not changed", over: /^Turn off$/ }, async () => { await voiceWorld(app, { inUse: true, page: "transcription" }); await press(/^Turn off$/); }],
+      ["refused-off-cloud", ...TRANSCRIPTION, { in: "u-set-foot", gap: 8, words: "Not changed", over: /^Turn off$/ }, async () => { await voiceWorld(app, { inUse: true, page: "transcription" }); await press(/^Cloud$/); await press(/^Turn off$/); }],
       ...(harness
         ? [
             ["refused-source", "#/settings/models/codex", /^Codex$/, { in: "hx-src-b", gap: 12 }, () => press(/^Account$/, ".us-page .hx-seg")],
@@ -382,23 +382,30 @@ async function pass(dist, isBefore) {
         : []),
       ["refused-model", "#/settings/models/provider/OpenRouter", /^OpenRouter$/, { in: "acx-models", gap: 8 }, async () => { await app.run(`(document.querySelector('.us-page .acx-models .acx-m .u-switch').click(), true)`); }],
     ];
-    const refused = (act) => async () => {
+    const refused = (act, wantsNone = false) => async () => {
       await app.run(refuseAll);
       await act();
-      await app.until(`!!${REFUSAL}`, 5_000).catch(() => null);
+      await app.until(`!!${REFUSAL}`, wantsNone ? 600 : 5_000).catch(() => null);
       await app.run(`(${REFUSAL}?.scrollIntoView({ block: 'center' }), true)`);
       await wait(400);
     };
-    for (const vp of VIEWPORTS) for (const mode of MODES) for (const [page, hash, title, wants, act] of NESTED) await visit(vp, mode, page, hash, title, false, { wants, does: refused(act) });
+    for (const vp of VIEWPORTS) for (const mode of MODES) for (const [page, hash, title, wants, act] of NESTED) await visit(vp, mode, page, hash, title, false, { wants, does: refused(act, !!wants.quiet) });
 
     // Settings' other pages, drawn in no such column.
     const git = rows(app.hub, "git_account")[0]?.id;
     if (!git) throw new Error("the demo holds no Git account");
     const set = (sel, value, root = ".us-page") => app.run(`(() => { const s = [...document.querySelectorAll(${J(root)} + ' ' + ${J(sel)})].find((e) => e.tagName !== 'SELECT' || [...e.options].some((o) => o.value === ${J(value)})); s.value = ${J(value)}; for (const e of ['input', 'change']) s.dispatchEvent(new Event(e, { bubbles: true })); return true; })()`);
+    const settle = async () => { await set("select", "custom"); await app.until(`!!document.querySelector('.u-sheet .us-step-n')`, 5_000); };
+    const machine = rows(app.hub, "node").find((n) => n.microvm?.available === true && n.vm?.enabled !== false)?.id;
+    if (!machine) throw new Error("the demo holds no machine with an Isolated VM");
     const OTHER = [
       ["refused-memory", "#/settings/memory/search", /^Search memory$/, { in: "mmq", gap: 12 }, async () => { await app.run(`(__pill.the().read = () => Promise.reject(new Error(${J(REFUSED)})), true)`); await type(".us-page .mmqf input", "deploys"); await press(/^Search$/, ".us-page .mmqf"); }],
       // Its own check: more than a year.
-      ["refused-settle", "#/settings/general", /^General$/, { in: "u-sheet-b", gap: 8, words: "From 1 minute to 365 days" }, async () => { await set("select", "custom"); await app.until(`!!document.querySelector('.u-sheet .us-step-n')`, 5_000); await set("select", "days", ".u-sheet"); await set(".us-step-n", "999", ".u-sheet"); await press(/^Save$/, ".u-sheet"); }],
+      ["settle", "#/settings/general", /^General$/, { quiet: true, edges: true }, settle],
+      ["refused-settle", "#/settings/general", /^General$/, { in: "u-sheet-b", gap: 8, words: "From 1 minute to 365 days", edges: true }, async () => { await settle(); await set("select", "days", ".u-sheet"); await set(".us-step-n", "999", ".u-sheet"); await press(/^Save$/, ".u-sheet"); }],
+      // Under a section's own buttons: Add plugin, and Fit to this machine.
+      ["refused-plugin", "#/settings/integrations", /^Integrations$/, { gap: 8, words: REFUSED, over: /^Add plugin$/ }, async () => { await pluginWorld(app); await press(/^Add plugin$/, ".us-page .um-int-add-out"); }],
+      ["refused-fit", "#/settings/places", /^Places$/, { in: "us-sec", gap: 8, over: /^Fit to this machine$/ }, async () => { await overcommitted(app, machine); await press(/^Fit to this machine$/); }],
       ["refused-git", "#/settings/integrations", /^Integrations$/, { in: "us-danger", gap: 8 }, async () => {
         // An account's own page, at its address: Integrations draws no row that opens it.
         await app.run(`(location.hash = ${J(`#/settings/integrations/git/${git}`)}, true)`);
@@ -406,7 +413,7 @@ async function pass(dist, isBefore) {
       }],
       ["refused-project", `#/settings/projects/${app.world.projects[0]}`, /./, { gap: 8 }, async () => { await press(/^Stop$/, ".pjp"); await press(/^Stop/, DIALOG); await press(/^Cancel$/, DIALOG); }],
     ];
-    for (const vp of VIEWPORTS) for (const mode of MODES) for (const [page, hash, title, wants, act] of OTHER) await visit(vp, mode, page, hash, title, false, { col: false, wants, does: refused(act) });
+    for (const vp of VIEWPORTS) for (const mode of MODES) for (const [page, hash, title, wants, act] of OTHER) await visit(vp, mode, page, hash, title, false, { col: false, wants, does: refused(act, !!wants.quiet) });
 
     // The hub's key changed, the real way (hub-key-changed-more-shots.mjs): the kept key put back as another hub's, then
     // loaded again. Last, as the line is held from then on. Nothing of `pill.hub` is printed.

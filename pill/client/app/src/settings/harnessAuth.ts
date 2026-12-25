@@ -338,18 +338,18 @@ const ROUTER_REFUSALS: ReadonlyArray<readonly [RegExp, string]> = [
   [/requires an API key/i, "pill-router needs an API key"],
   // A TLS handshake that failed, by its class: what is wrong with the certificate, and what to do. Only an untrusted
   // one is fixed by trusting its CA, and the hub reads the system's certificates once, as it starts.
-  [/UnknownIssuer|certificate was not trusted/i, "pill-router's certificate isn't trusted. Add its CA to the system certificates on the hub's machine and restart the hub, or use http:// on a private network"],
-  [/NotValidForName|does not match this address/i, "pill-router's certificate isn't for this address. Use one whose subjectAltName lists this host or IP"],
-  [/CaUsedAsEndEntity|is a CA certificate/i, "pill-router shows a CA certificate as its own. Serve a server certificate signed by that CA"],
-  [/certificate is expired or not yet valid/i, "pill-router's certificate has expired or isn't valid yet. Renew it on pill-router"],
-  [/did not speak TLS/i, "Nothing speaks TLS at this https:// address. Use http:// on this machine, your private network or your tailnet"],
-  [/TLS handshake failed/i, "pill-router's TLS handshake failed. Check its certificate, or use http:// on a private network"],
+  [/UnknownIssuer|certificate was not trusted/i, "pill-router's certificate isn't trusted. Add its CA to the system certificates on the hub's machine and restart the hub, or use http:// on a private network."],
+  [/NotValidForName|does not match this address/i, "pill-router's certificate isn't for this address. Use one whose subjectAltName lists this host or IP."],
+  [/CaUsedAsEndEntity|is a CA certificate/i, "pill-router shows a CA certificate as its own. Serve a server certificate signed by that CA."],
+  [/certificate is expired or not yet valid/i, "pill-router's certificate has expired or isn't valid yet. Renew it on pill-router."],
+  [/did not speak TLS/i, "Nothing speaks TLS at this https:// address. Use http:// on this machine, your private network or your tailnet."],
+  [/TLS handshake failed/i, "pill-router's TLS handshake failed. Check its certificate, or use http:// on a private network."],
   [/could not be reached at its address/i, "Nothing answered at this address"],
   // A lease's own (`grant_broker`): `pill-router [at <url>] cannot be reached: …` (the hub leaves the address off a
   // thread's screen), `… did not answer within 30 s`.
   [/pill-router(?: at \S+)? cannot be reached/i, "Nothing answered at pill-router's address"],
   [/did not answer (?:in time|within)/i, "pill-router didn't answer in time"],
-  [/with a redirect/i, "pill-router sent a redirect. Give the address it answers at"],
+  [/with a redirect/i, "pill-router sent a redirect. Give the address it answers at."],
   [/names another service|is not pill-router/i, "Something other than pill-router answers at this address"],
   [/cannot go in a header/i, "That key has characters a key can't have"],
   [/JSON the hub cannot read|answer could not be read|answer is larger than|answered \d+ at/i, "pill-router answered in a way the hub can't read"],

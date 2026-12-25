@@ -856,33 +856,33 @@ test("the hub's words about pill-router are said plainly, the same on the connec
     ["pill-router requires an API key for /v1/models", "pill-router needs an API key"],
     ["pill-router could not be reached at its address", "Nothing answered at this address"],
     ["pill-router did not answer in time", "pill-router didn't answer in time"],
-    ["pill-router answered 302 with a redirect, which the hub never follows: give the address it answers at", "pill-router sent a redirect. Give the address it answers at"],
+    ["pill-router answered 302 with a redirect, which the hub never follows: give the address it answers at", "pill-router sent a redirect. Give the address it answers at."],
     ["the server at this address is not pill-router (its /v1/capabilities names another service)", "Something other than pill-router answers at this address"],
     ["pill-router answered /v1/capabilities with JSON the hub cannot read", "pill-router answered in a way the hub can't read"],
     ["pill-router answered 500 at /v1/capabilities", "pill-router answered in a way the hub can't read"],
     // A failed TLS handshake, by its class, as the hub says each (`pill_router::tls_refused`).
     [
       "pill-router's TLS certificate was not trusted (UnknownIssuer): add its CA to the system certificates on the hub's machine and restart the hub, or use http:// on a private network",
-      "pill-router's certificate isn't trusted. Add its CA to the system certificates on the hub's machine and restart the hub, or use http:// on a private network",
+      "pill-router's certificate isn't trusted. Add its CA to the system certificates on the hub's machine and restart the hub, or use http:// on a private network.",
     ],
     [
       "pill-router's TLS certificate does not match this address (NotValidForName): use a certificate whose subjectAltName lists this host or IP",
-      "pill-router's certificate isn't for this address. Use one whose subjectAltName lists this host or IP",
+      "pill-router's certificate isn't for this address. Use one whose subjectAltName lists this host or IP.",
     ],
     [
       "pill-router's TLS certificate is a CA certificate, not a server certificate (CaUsedAsEndEntity): serve a leaf certificate (CA:FALSE) signed by that CA",
-      "pill-router shows a CA certificate as its own. Serve a server certificate signed by that CA",
+      "pill-router shows a CA certificate as its own. Serve a server certificate signed by that CA.",
     ],
-    ["pill-router's TLS certificate is expired or not yet valid: renew the certificate on pill-router", "pill-router's certificate has expired or isn't valid yet. Renew it on pill-router"],
+    ["pill-router's TLS certificate is expired or not yet valid: renew the certificate on pill-router", "pill-router's certificate has expired or isn't valid yet. Renew it on pill-router."],
     [
       "pill-router did not speak TLS at this https:// address: use http:// on this machine, a private network, or your tailnet",
-      "Nothing speaks TLS at this https:// address. Use http:// on this machine, your private network or your tailnet",
+      "Nothing speaks TLS at this https:// address. Use http:// on this machine, your private network or your tailnet.",
     ],
-    ["pill-router's TLS handshake failed: invalid peer certificate: BadSignature", "pill-router's TLS handshake failed. Check its certificate, or use http:// on a private network"],
+    ["pill-router's TLS handshake failed: invalid peer certificate: BadSignature", "pill-router's TLS handshake failed. Check its certificate, or use http:// on a private network."],
     // The lease's own, with the broker's address before it.
     [
       "pill-router at https://router.example: pill-router's TLS certificate was not trusted (UnknownIssuer): add its CA to the system certificates on the hub's machine and restart the hub, or use http:// on a private network",
-      "pill-router's certificate isn't trusted. Add its CA to the system certificates on the hub's machine and restart the hub, or use http:// on a private network",
+      "pill-router's certificate isn't trusted. Add its CA to the system certificates on the hub's machine and restart the hub, or use http:// on a private network.",
     ],
     // The broker's own when nothing answered, or not in time (`grant_broker.rs`), its address taken off.
     ["pill-router at https://pill-router.tail:8443 cannot be reached: client error (Connect)", "Nothing answered at pill-router's address"],

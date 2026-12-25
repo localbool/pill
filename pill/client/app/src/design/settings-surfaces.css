@@ -29,8 +29,13 @@ html[data-u-at] .us-page .slink-default {
   color: var(--u-fault);
 }
 /* And 8 under the rows, the buttons or the section it answers, where nothing else holds it off them. */
-:is(.us-page, .pjp, .us-sheet) :is(.us-rows, .ppu, .pjacts) + .why[role="alert"],
+:is(.us-page, .pjp, .us-sheet) :is(.us-rows, .us-acts, .ppu, .pjacts) + .why[role="alert"],
 .us-page .us-col > .why[role="alert"] {
+  margin-top: 8px;
+}
+/* The same 8 over a button that answers a fault said above it. The phone's sentence has its own room, and so has the one
+   over a machine's Storage buttons (node-storage.css), at every size. */
+html[data-u-at="desk"] .us-page .us-sec:not(.nsto) > .us-none.fault + .us-acts {
   margin-top: 8px;
 }
 
@@ -69,8 +74,10 @@ html[data-u-at="phone"] .us-page .popts.sub {
   border-radius: var(--u-r-window);
   background: var(--u-panel);
 }
-/* In a confirm the sheet is the surface: what stops stands on its edges. */
-html[data-u-at="phone"] .u-confirm .us-rows.us-stops {
+/* In a confirm the sheet is the surface: what stops stands on its edges. Auto-settle's Amount and Unit the same, on the
+   edges its title, its refusal and Save stand on. */
+html[data-u-at="phone"] .u-confirm .us-rows.us-stops,
+html[data-u-at="phone"] .us-sheet .us-rows {
   padding: 0;
   border-radius: 0;
   background: none;

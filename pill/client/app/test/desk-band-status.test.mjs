@@ -285,13 +285,13 @@ test("threadErrorAtEnd tells a failed turn as turnFailure does", async () => {
 // (`runner/dispatch.rs` around `grant_broker.rs`'s, the TLS ones `pill_router::tls_refused`'s).
 const ROUTER_AT = "https://pill-router.tail:8443";
 const leaseFailed = (cause, asked = " (asked 3 times over 6s)") => `Antigravity's account could not be leased: ${cause}${asked}`;
-const TRUST = "pill-router's certificate isn't trusted. Add its CA to the system certificates on the hub's machine and restart the hub, or use http:// on a private network";
+const TRUST = "pill-router's certificate isn't trusted. Add its CA to the system certificates on the hub's machine and restart the hub, or use http:// on a private network.";
 const LEASE_FAILURES = [
   [leaseFailed(`pill-router at ${ROUTER_AT}: pill-router's TLS certificate was not trusted (UnknownIssuer): add its CA to the system certificates on the hub's machine and restart the hub, or use http:// on a private network`), TRUST],
-  [leaseFailed(`pill-router at ${ROUTER_AT}: pill-router's TLS certificate does not match this address (NotValidForName): use a certificate whose subjectAltName lists this host or IP`), "pill-router's certificate isn't for this address. Use one whose subjectAltName lists this host or IP"],
-  [leaseFailed(`pill-router at ${ROUTER_AT}: pill-router's TLS certificate is a CA certificate, not a server certificate (CaUsedAsEndEntity): serve a leaf certificate (CA:FALSE) signed by that CA`), "pill-router shows a CA certificate as its own. Serve a server certificate signed by that CA"],
-  [leaseFailed(`pill-router at ${ROUTER_AT}: pill-router's TLS certificate is expired or not yet valid: renew the certificate on pill-router`), "pill-router's certificate has expired or isn't valid yet. Renew it on pill-router"],
-  [leaseFailed(`pill-router at ${ROUTER_AT}: pill-router's TLS handshake failed: invalid peer certificate: BadSignature`, ""), "pill-router's TLS handshake failed. Check its certificate, or use http:// on a private network"],
+  [leaseFailed(`pill-router at ${ROUTER_AT}: pill-router's TLS certificate does not match this address (NotValidForName): use a certificate whose subjectAltName lists this host or IP`), "pill-router's certificate isn't for this address. Use one whose subjectAltName lists this host or IP."],
+  [leaseFailed(`pill-router at ${ROUTER_AT}: pill-router's TLS certificate is a CA certificate, not a server certificate (CaUsedAsEndEntity): serve a leaf certificate (CA:FALSE) signed by that CA`), "pill-router shows a CA certificate as its own. Serve a server certificate signed by that CA."],
+  [leaseFailed(`pill-router at ${ROUTER_AT}: pill-router's TLS certificate is expired or not yet valid: renew the certificate on pill-router`), "pill-router's certificate has expired or isn't valid yet. Renew it on pill-router."],
+  [leaseFailed(`pill-router at ${ROUTER_AT}: pill-router's TLS handshake failed: invalid peer certificate: BadSignature`, ""), "pill-router's TLS handshake failed. Check its certificate, or use http:// on a private network."],
   [leaseFailed(`pill-router at ${ROUTER_AT} cannot be reached: client error (Connect)`), "Nothing answered at pill-router's address"],
   [leaseFailed(`pill-router at ${ROUTER_AT} did not answer within 30 s`), "pill-router didn't answer in time"],
   // A long address: the record keeps the first 300 characters of a cause, the tries cut off with the rest.

@@ -194,7 +194,7 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
     } catch (e) {
       if (gone) return;
       const f = faultWord(e);
-      if (f.retry) setErr("Not sent. Enter it again");
+      if (f.retry) setErr("Not sent. Enter it again.");
       else setState({ at: "fault", ...f });
     } finally {
       if (!gone) setBusy(false);

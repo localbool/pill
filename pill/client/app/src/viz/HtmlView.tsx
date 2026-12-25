@@ -671,8 +671,8 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
     setSending(true);
     setWhy("");
     const failed = () => {
-      setWhy("Not sent. Try again");
-      announce("Not sent. Try again", { urgent: true });
+      setWhy("Not sent. Try again.");
+      announce("Not sent. Try again.", { urgent: true });
     };
     send("thread.send_attached", { thread: props.thread, events })
       .answer.then((a) => (a.ok ? setHeld([]) : failed()))
