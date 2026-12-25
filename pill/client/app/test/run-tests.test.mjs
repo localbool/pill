@@ -1,7 +1,7 @@
 // tools/run-tests.mjs runs every test file in exactly one of its three passes, the ones that read the clock and the
 // browser ones a file at a time, and names what failed; tools/built-dist.mjs takes dist/ as built only while the
-// sources, the version, NODE_ENV and dist/ itself are those of the last whole build that wrote it, so `test:built`
-// never tests an old build.
+// sources, the version, NODE_ENV, VITE_* and dist/ itself are those of the last whole build that wrote it, so
+// `test:built` never tests an old build.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
@@ -193,6 +193,20 @@ test("a build under another NODE_ENV is not this one's; unset and empty are the 
   assert.equal(build(), null);
   assert.equal(stale(app, { NODE_ENV: "" }), null);
   assert.match(stale(app, { NODE_ENV: "development" }), /sources changed/);
+});
+
+test("a build under other VITE_* variables is not this one's; one set empty is not one unset", () => {
+  const { app, build } = appFixture();
+  const review = { VITE_PILL_REVIEW: "on" };
+  assert.equal(build({ env: review }), null);
+  assert.equal(stale(app, review), null);
+  for (const env of [{}, { VITE_PILL_REVIEW: "off" }, { VITE_PILL_REVIEW: "" }, { ...review, VITE_OTHER: "1" }]) assert.match(stale(app, env), /sources changed/, JSON.stringify(env));
+  assert.equal(stale(app, { ...review, PATH: "/bin" }), null, "only what Vite reads");
+  assert.equal(build(), null);
+  assert.match(stale(app, review), /sources changed/);
+  // The order they were set in says nothing.
+  assert.equal(build({ env: { VITE_A: "1", VITE_B: "2" } }), null);
+  assert.equal(stale(app, { VITE_B: "2", VITE_A: "1" }), null);
 });
 
 test("a build that wrote its files elsewhere (--outDir) vouches for no dist/, there or not", () => {

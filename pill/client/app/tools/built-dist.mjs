@@ -34,12 +34,14 @@ function* filesUnder(root, rel) {
   for (const name of readdirSync(join(root, rel)).sort()) yield* filesUnder(root, `${rel}/${name}`);
 }
 
-/** The sources' key: every input file's path and bytes, the version the build is stamped as, and the NODE_ENV it is built under. */
+/** The sources' key: every input file's path and bytes, the version the build is stamped as, and the NODE_ENV and VITE_* it is built under. */
 export function sourceKey(app = APP, env = process.env) {
   const hash = createHash("sha256");
   const add = (text) => hash.update(`${Buffer.byteLength(text)}:`).update(text);
   add(env.PILL_APP_VERSION?.trim() ?? "");
   add(env.NODE_ENV ?? "");
+  // Vite puts these in the bundle. One set empty is not one unset: it stands over the same name in a .env file.
+  for (const name of Object.keys(env).filter((n) => n.startsWith("VITE_")).sort()) add(`${name}=${env[name]}`);
   const dotenv = readdirSync(app).filter((name) => name.startsWith(".env")).sort();
   for (const input of [...INPUTS, ...dotenv]) {
     for (const file of filesUnder(app, input)) {
