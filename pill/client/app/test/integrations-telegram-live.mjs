@@ -271,5 +271,7 @@ export async function openSheet(app, more = {}) {
   await sleep(300);
   await app.run(`(__pill.integrations.openSetup(${J({ integration: "telegram", ...more })}), true)`);
   await app.until(`!!${SHEET}`, 10_000);
+  // Opened before the hub's catalog came, it shows a skeleton first: read once its sign-in options are in.
+  await app.until(`!${SHEET}?.querySelector('.u-sk')`, 15_000);
   await sleep(400);
 }

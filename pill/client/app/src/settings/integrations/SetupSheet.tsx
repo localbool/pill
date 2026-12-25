@@ -41,6 +41,7 @@ import {
   install as installCall,
   integrationRows,
   bareExit,
+  catalogWaits,
   ownerStep,
   ownerStepComplete,
   nodeCapabilities,
@@ -397,19 +398,25 @@ function SetupSheet(props: { request: SetupRequest }): JSX.Element {
     stood = true;
     setRising(is);
   };
+  const profiles = () => profilesOf(rows.profiles(), entry()?.id ?? "");
+  /** The profile signed in again. */
+  const again = (): ProfileRow | undefined => (req.again ? profiles().find((x) => x.id === req.again || x.slug === req.again) : undefined);
+  /** It has a profile already, so this one is another: read as the frame reads it, for the same title. */
+  const more = () => !req.again && !!connectionOf(rows.connections(), entry()?.id ?? "") && profiles().length > 0;
   /**
-   * The profile signed in again, while its way in is not known yet: it signed in one of several ways, the entry does not
-   * list that one among several, and no hub's catalog has come (the bundled one draws Telegram with its one way from
-   * before). The frame reads the ways once too: drawn now, it would say this Pill no longer offers that way, or ask for
-   * what the way never took.
+   * Whether the ways in are not known yet: no hub's catalog has come, and the bundled entry may lack some (Telegram's
+   * has only its one way from before), or does not list the way asked for among several. The frame reads the ways once
+   * too: drawn now, it would keep the old form, or say this Pill no longer offers that way. A profile signed in again
+   * waits for its own way alone: one from before the ways has the old one, which is there.
    */
-  const waiting = (): ProfileRow | undefined => {
+  const waiting = (): boolean => {
     const e = entry();
-    if (!req.again || !e || !rowsIn()) return undefined;
-    const p = profilesOf(rows.profiles(), e.id).find((x) => x.id === req.again || x.slug === req.again);
+    if (!e || !rowsIn()) return false;
     const ways = e.setup.providers ?? [];
-    const known = catalog.loaded() || (ways.length > 1 && ways.some((w) => w.id === p?.provider));
-    return p?.provider && (rising() || !known) ? p : undefined;
+    const unlisted = (way?: string) => !!way && !(ways.length > 1 && ways.some((w) => w.id === way));
+    const way = req.again ? again()?.provider : req.provider;
+    if (req.again && !way) return false;
+    return rising() || (!catalog.loaded() && (unlisted(way) || (!req.again && catalogWaits(e.id))));
   };
   // Once the frame is drawn it stays, on the entry it was drawn with: a list that reloads as the sign-in makes its rows,
   // or a catalog read again, must never take the frame down, which would take back what it made.
@@ -440,17 +447,19 @@ function SetupSheet(props: { request: SetupRequest }): JSX.Element {
           <Note fault>That integration is not in the catalog.</Note>
         </SheetShell>
       </Show>
-      <Show when={instead() === "wait" && waiting()}>{(p) => <AgainWait entry={entry()!} again={p()} catalog={catalog} open={open()} onClose={close} onRise={rise} onGone={gone} />}</Show>
+      <Show when={instead() === "wait"}>
+        <CatalogWait entry={entry()!} again={again()} more={more()} catalog={catalog} open={open()} onClose={close} onRise={rise} onGone={gone} />
+      </Show>
       <For each={framed()}>{(e) => <Frame request={req} entry={e} catalog={catalog} rows={rows} machines={machines} model={model} open={open} setOpen={setOpen} inPlace={stood} />}</For>
     </>
   );
 }
 
-/** How long "Sign in again" waits on the catalog before it offers to try again: a read the hub never answers has no end. */
+/** How long a sign-in waits on the catalog before it offers to try again: a read the hub never answers has no end. */
 const CATALOG_WAIT_MS = 8000;
 
-/** "Sign in again" until the hub's catalog says which ways in there are: the wait, or that it did not come. */
-function AgainWait(props: { entry: Entry; again: ProfileRow; catalog: CatalogList; open: boolean; onClose: () => void; onRise: (rising: boolean) => void; onGone: () => void }): JSX.Element {
+/** A sign-in until the hub's catalog says which ways in there are: the wait, or that it did not come. */
+function CatalogWait(props: { entry: Entry; again?: ProfileRow; more: boolean; catalog: CatalogList; open: boolean; onClose: () => void; onRise: (rising: boolean) => void; onGone: () => void }): JSX.Element {
   const [late, setLate] = createSignal(false, { ownedWrite: true });
   const stuck = createMemo(() => late() || props.catalog.failed());
   // Once offered, Try again stays: busy, with the focus it had (K21), while the catalog is read anew, pressed or not.
@@ -464,6 +473,7 @@ function AgainWait(props: { entry: Entry; again: ProfileRow; catalog: CatalogLis
   const up = setTimeout(() => props.onRise(false), phone() ? 320 : 160);
   onCleanup(() => clearTimeout(up));
   onCleanup(() => props.onGone());
+  const title = () => titleOf({ name: props.entry.name, kind: kindOf(props.entry.setup), again: props.again, more: props.more });
   const lost = "Sign-in options did not load.";
   const again = () => {
     if (!stuck()) return;
@@ -476,7 +486,7 @@ function AgainWait(props: { entry: Entry; again: ProfileRow; catalog: CatalogLis
       title={
         <span class="um-int-sheet-t">
           <IntegrationIcon id={props.entry.id} size={26} />
-          <span>{titleOf({ name: props.entry.name, kind: kindOf(props.entry.setup), again: props.again, more: false })}</span>
+          <span>{title()}</span>
         </span>
       }
       onClose={props.onClose}

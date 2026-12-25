@@ -1,8 +1,8 @@
 // Telegram's sign-in in the app is drawn only on a hub that says it offers it (`#54672`): never on an older hub, which
 // refuses both of its ways' ids, nor on a newer one told to leave it out, nor before a hub has said anything. There
 // Telegram has the one way in from before, and no way's id is sent. And what the sheet writes when the way is changed
-// after a failed try, or an update is refused, against a hub that keeps the real one's rules. And "Sign in again" opened
-// before the hub's catalog has come: the wait, the try again, and only then the form or the word that it is gone. No page.
+// after a failed try, or an update is refused, against a hub that keeps the real one's rules. And a sign-in opened (Connect,
+// a new profile, "Sign in again") before the hub's catalog has come: the wait, the try again, and only then the form or the word that it is gone. No page.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -231,7 +231,7 @@ test("the password's field keeps its spaces, no other does, and nothing opens a 
   assert.doesNotMatch(readFileSync(resolve(here, "../../../desktop/src/main.rs"), "utf8"), /telegram|"tg"/i);
 });
 
-// ------------------------------------------------------------------ "Sign in again" before the catalog has come
+// ------------------------------------------------------------------ a sign-in opened before the catalog has come
 
 // The browser's Solid, so effects run (Node's export is the server build).
 const SOLID_AT = import.meta.resolve("solid-js").replace(/server(\.dev)?\.js$/, "solid.js");
@@ -351,8 +351,8 @@ async function sheetModule() {
     assert.equal(text.split(before).length, 2, `the rig reads the sheet at: ${before.trim()}`);
     text = text.replace(before, `${code}${before}`);
   };
-  hook('\n  return (\n    <>\n      <Show when={instead() === "none"}>', "\n  globalThis.__tgSheet = { instead, framed, waiting, close, gone, rise, open };");
-  hook("\n  return (\n    <SheetShell\n      open={props.open}\n", "\n  globalThis.__tgWait = { stuck, offered, again, lost };");
+  hook('\n  return (\n    <>\n      <Show when={instead() === "none"}>', "\n  globalThis.__tgSheet = { instead, framed, waiting, again, more, close, gone, rise, open };");
+  hook("\n  return (\n    <SheetShell\n      open={props.open}\n", "\n  globalThis.__tgWait = { stuck, offered, again, lost, title };");
   const js = ts.transpileModule(text, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.React, jsxFactory: "__h", jsxFragmentFactory: "__F" } }).outputText;
   const body = js.replace(/^import\s+\{([^}]*)\}\s+from\s+["']([^"']+)["'];?\s*$/gm, (_, names, spec) => {
     const list = names.split(",").map((n) => n.trim()).filter(Boolean).map((n) => n.replace(/\s+as\s+/, ": "));
@@ -361,13 +361,15 @@ async function sheetModule() {
   assert.doesNotMatch(body, /^import\s/m);
   globalThis.__tgAny = anything;
   const at = join(mkdtempSync(join(tmpdir(), "pill-tg-sheet-")), "SetupSheet.mjs");
-  writeFileSync(at, `const __h = () => null; const __F = null;\n${body}\nexport { SetupSheet as __Sheet, AgainWait as __Wait };`);
+  writeFileSync(at, `const __h = () => null; const __F = null;\n${body}\nexport { SetupSheet as __Sheet, CatalogWait as __Wait };`);
   return (deps) => ((globalThis.__tgDeps = deps), import(`${pathToFileURL(at).href}?${Math.random()}`));
 }
 const sheetWith = await sheetModule();
+/** Connect, with no profile yet. */
+const CONNECT = { profile: null, request: { integration: "telegram" } };
 const LOGIN = { id: "ipf_1", slug: "personal", integration_id: "telegram", name: "Personal", provider: "telegram_login" };
 
-async function againSheet({ features, profile = LOGIN, request = { integration: "telegram", again: "ipf_1" }, came = false, rowsIn = true } = {}) {
+async function openedSheet({ features, profile = LOGIN, connected = !!profile, request = { integration: "telegram", again: "ipf_1" }, came = false, rowsIn = true } = {}) {
   const c = await heldCatalog(features);
   if (came) {
     c.reads[0].ok(c.answer);
@@ -381,7 +383,7 @@ async function againSheet({ features, profile = LOGIN, request = { integration: 
     "./catalog": C,
     "./types": await load("settings/integrations/types"),
     "./launch": { setupRequest: () => req, closeSetup: () => said.closed++ },
-    "./api": { ...c.api, useCatalog: () => c.catalog, integrationRows: () => ({ profiles: () => (loaded() ? [profile] : []), profilesLoaded: loaded }), useMachines: () => () => [] },
+    "./api": { ...c.api, useCatalog: () => c.catalog, integrationRows: () => ({ connections: () => (loaded() && connected ? [{ id: "icn_1", integration_id: profile?.integration_id ?? "telegram" }] : []), profiles: () => (loaded() && profile ? [profile] : []), profilesLoaded: loaded }), useMachines: () => () => [] },
   });
   const r = { ...c, said, setLoaded };
   SOLID.createRoot((dispose) => {
@@ -395,7 +397,8 @@ async function againSheet({ features, profile = LOGIN, request = { integration: 
   if (r.sheet.instead() === "wait") {
     SOLID.createRoot((dispose) => {
       r.unwait = dispose;
-      S.__Wait({ entry: telegram(c.catalog()), again: profile, catalog: c.catalog, open: true, onClose: r.sheet.close, onRise: r.sheet.rise, onGone: r.sheet.gone });
+      // Its props as the sheet gives them, read off the sheet itself.
+      S.__Wait({ entry: c.catalog().find((e) => e.id === request.integration), again: r.sheet.again(), more: r.sheet.more(), catalog: c.catalog, open: true, onClose: r.sheet.close, onRise: r.sheet.rise, onGone: r.sheet.gone });
     });
     await settle();
     r.wait = globalThis.__tgWait;
@@ -405,7 +408,7 @@ async function againSheet({ features, profile = LOGIN, request = { integration: 
 
 test("sign in again before the catalog: the wait, never the frame; then the ways the hub offers", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const r = await againSheet();
+  const r = await openedSheet();
   t.after(() => r.dispose());
   assert.equal(r.stands(), "loading", "neither the pasted session's form nor \"does not offer now\"");
   // The catalog comes while the wait's sheet is still on its way up: it comes to rest first.
@@ -429,7 +432,7 @@ test("sign in again before the catalog: the wait, never the frame; then the ways
 
 test("a hub that does not offer the way is said so only once its catalog has come", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const r = await againSheet({ features: ["app_version"] });
+  const r = await openedSheet({ features: ["app_version"] });
   t.after(() => r.dispose());
   assert.equal(r.stands(), "loading");
   t.mock.timers.tick(320);
@@ -441,12 +444,13 @@ test("a hub that does not offer the way is said so only once its catalog has com
 
 test("a catalog that fails, or never answers, is said, and Try again waits anew", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const r = await againSheet();
+  const r = await openedSheet();
   t.after(() => r.dispose());
   r.reads[0].no();
   await settle();
   assert.equal(r.stands(), "retry");
   assert.equal(r.wait.lost, "Sign-in options did not load.");
+  assert.equal(r.wait.title(), "Sign in to Telegram again");
   r.wait.again();
   await settle();
   assert.deepEqual([r.stands(), r.reads.length], ["loading", 2]);
@@ -466,7 +470,7 @@ test("a catalog that fails, or never answers, is said, and Try again waits anew"
 });
 
 test("Try again, once offered, stays through a new read, pressed or not, and a press meanwhile sends nothing", async (t) => {
-  const r = await againSheet();
+  const r = await openedSheet();
   t.after(() => r.dispose());
   assert.deepEqual([r.stands(), r.wait.offered()], ["loading", false], "none on the first wait");
   r.reads[0].no();
@@ -485,7 +489,7 @@ const AWS_WAY = R.BUNDLED_MANIFESTS.find((m) => m.folder === "aws").auth.provide
 test("a way the bundled list does not have, among several it has, is waited for too", async (t) => {
   // An app from before the way was added: drawn at once, the sheet would start on another way, or on none.
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const r = await againSheet({ profile: { ...LOGIN, integration_id: "aws", provider: "a_newer_way" }, request: { integration: "aws", again: "ipf_1" } });
+  const r = await openedSheet({ profile: { ...LOGIN, integration_id: "aws", provider: "a_newer_way" }, request: { integration: "aws", again: "ipf_1" } });
   t.after(() => r.dispose());
   assert.equal(r.stands(), "loading");
   t.mock.timers.tick(320);
@@ -494,30 +498,114 @@ test("a way the bundled list does not have, among several it has, is waited for 
   assert.match(r.stands(), /^frame:.+,/, "the hub's word is in: drawn, whatever it lists");
 });
 
-test("the wait is only for a sign-in again whose way is not known: every other sheet opens as it did", async () => {
+test("the wait is only for ways not known yet: every other sheet opens at once", async () => {
   for (const [what, o, stands] of [
     ["the catalog is in", { came: true }, "frame:telegram_login,session_string"],
-    ["a new profile", { request: { integration: "telegram" } }, "frame:one way"],
+    ["Connect, the catalog in", { ...CONNECT, came: true }, "frame:telegram_login,session_string"],
+    ["Connect to one the bundled list has whole", { profile: null, request: { integration: "aws" } }, /^frame:.+,/],
+    ["Connect to one with a single way", { profile: null, request: { integration: "linear" } }, "frame:one way"],
+    ["another profile of one the bundled list has whole", { profile: { ...LOGIN, integration_id: "aws", provider: AWS_WAY }, request: { integration: "aws" } }, /^frame:.+,/],
+    ["a way asked for that the bundled list has", { profile: null, request: { integration: "aws", provider: AWS_WAY } }, /^frame:.+,/],
     ["a profile from before the ways", { profile: { ...LOGIN, provider: undefined } }, "frame:one way"],
     ["an entry the bundled list has whole", { profile: { ...LOGIN, integration_id: "aws", provider: AWS_WAY }, request: { integration: "aws", again: "ipf_1" } }, /^frame:.+,/],
     ["the rows are not in", { rowsIn: false }, ""],
     ["no such integration", { request: { integration: "nothing-by-this-name" } }, "none"],
   ]) {
-    const r = await againSheet(o);
+    const r = await openedSheet(o);
     if (typeof stands === "string") assert.equal(r.stands(), stands, what);
     else assert.match(r.stands(), stands, what);
     r.dispose();
   }
 });
 
+test("the entries that wait are those a hub's catalog adds ways to: Telegram's alone today", () => {
+  assert.deepEqual(R.BUNDLED_MANIFESTS.filter(A.waitsForCatalog).map((m) => m.folder), ["telegram"]);
+  for (const id of ["telegram", "dev.pill.telegram"]) assert.equal(A.catalogWaits(id), true, id);
+  for (const id of ["aws", "dev.pill.aws", "github", "linear", "cloudflare", "flighty", "a-plugin-of-my-own", ""]) assert.equal(A.catalogWaits(id), false, id);
+  // Off the manifest, not a name: any other one that signs in in the app waits as well.
+  const next = { id: "dev.pill.next", auth: { legacy_provider: "old", providers: [{ id: "new", flow: "qr_code", telegram_auth: { modes: ["qr"] } }, { id: "old", flow: "api_key_guided" }] } };
+  assert.equal(A.waitsForCatalog(next), true);
+  assert.equal(A.waitsForCatalog({ ...next, auth: { flow: "api_key_guided" } }), false);
+});
+
+test("Connect and a new profile before the catalog: the wait under the frame's own title, then the ways the hub offers", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const [what, o, title] of [
+    ["the first", CONNECT, "Connect Telegram"],
+    ["another", { request: CONNECT.request }, "New Telegram profile"],
+    ["a profile whose connection is gone", { connected: false, request: CONNECT.request }, "Connect Telegram"],
+  ]) {
+    for (const [features, ways] of [[[OFFERED], "frame:telegram_login,session_string"], [["app_version"], "frame:one way"]]) {
+      const r = await openedSheet({ ...o, features });
+      const at = `${what}, ${features}`;
+      assert.deepEqual([r.stands(), r.wait.offered(), r.wait.title()], ["loading", false, title], at);
+      // In while the sheet is still on its way up: it comes to rest first.
+      r.reads[0].ok(r.answer);
+      await settle();
+      assert.equal(r.stands(), "loading", at);
+      t.mock.timers.tick(320);
+      await settle();
+      assert.equal(r.stands(), ways, at);
+      r.unwait();
+      await settle();
+      assert.deepEqual(r.said, { cancelled: 0, closed: 0 }, at);
+      r.dispose();
+    }
+  }
+  // The frame's title is made of the same two words.
+  assert.match(source("settings/integrations/SetupSheet.tsx"), /titleOf\(\{ name: e\.name, kind: kind\(\), again, more: !first && hadProfiles \}\)/);
+});
+
+test("Connect with a catalog that fails, or never answers: said, tried again, and closed once", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const r = await openedSheet(CONNECT);
+  t.after(() => r.dispose());
+  t.mock.timers.tick(7_999);
+  await settle();
+  assert.equal(r.stands(), "loading");
+  t.mock.timers.tick(1);
+  await settle();
+  assert.deepEqual([r.stands(), r.wait.offered(), r.wait.title()], ["retry", true, "Connect Telegram"]);
+  r.wait.again();
+  await settle();
+  assert.deepEqual([r.stands(), r.wait.offered(), r.reads.length], ["loading", true, 2], "sent past the one never answered");
+  r.reads[1].no();
+  await settle();
+  assert.equal(r.stands(), "retry");
+  r.wait.again();
+  await settle();
+  r.reads[2].ok(r.answer);
+  await settle();
+  assert.equal(r.stands(), "frame:telegram_login,session_string");
+  const gone = await openedSheet(CONNECT);
+  gone.sheet.close();
+  gone.unwait();
+  await settle();
+  assert.deepEqual([gone.said.cancelled, gone.said.closed, gone.sheet.open()], [1, 1, false]);
+  gone.dispose();
+});
+
+test("a way asked for that the bundled list does not have is waited for, whatever the integration", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const request of [{ integration: "aws", provider: "a_newer_way" }, { integration: "linear", provider: "a_newer_way" }]) {
+    const r = await openedSheet({ profile: null, request });
+    assert.equal(r.stands(), "loading", request.integration);
+    t.mock.timers.tick(320);
+    r.reads[0].ok(r.answer);
+    await settle();
+    assert.match(r.stands(), /^frame:/, "the hub's word is in: drawn, whatever it lists");
+    r.dispose();
+  }
+});
+
 test("the wait closed, or gone with its screen, ends the request once", async () => {
-  const r = await againSheet();
+  const r = await openedSheet();
   r.sheet.close();
   r.unwait();
   await settle();
   assert.deepEqual([r.said.cancelled, r.said.closed, r.sheet.open()], [1, 1, false]);
   r.dispose();
-  const gone = await againSheet();
+  const gone = await openedSheet();
   gone.unwait();
   await settle();
   assert.deepEqual([gone.said.cancelled, gone.said.closed], [1, 1], "no old sheet is drawn by the next screen");

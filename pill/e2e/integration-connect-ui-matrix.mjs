@@ -419,6 +419,7 @@ const INSPECT = `(() => {
     code: words(sheet.querySelector(".um-int-code-v")),
     codeLink: sheet.querySelector(".um-int-code ~ .um-int-say a, .um-int-say .um-int-link, a.um-int-link")?.getAttribute("href") || "",
     qr: !!sheet.querySelector(".um-int-qr svg, .um-int-qr canvas, .um-int-qr img"),
+    asked: [...sheet.querySelectorAll('input[autocomplete="one-time-code"]')].some(vis),
     wait: [...sheet.querySelectorAll(".um-int-wait")].filter(vis).map(words),
     spin: [...sheet.querySelectorAll(".u-spin")].filter(vis).length,
     fault: [...sheet.querySelectorAll(".u-note.fault")].filter(vis).map(words),
@@ -632,6 +633,8 @@ const claims = (w) => ((w ?? "").replace(/Not connected|Added integrations/g, ""
 
 const text = (sel) => `(document.querySelector(${J(sel)})?.innerText ?? '')`;
 const SHEET = `[...document.querySelectorAll('.u-sheet')].some((s) => s.getClientRects().length)`;
+/** The top sheet still loads its sign-in options: a skeleton shows, and no fault says they did not come. */
+const LOADING = `(() => { const s = [...document.querySelectorAll('.u-sheet')].at(-1); return !!s && !s.querySelector('.u-note.fault') && [...s.querySelectorAll('.u-sk')].some((e) => e.getClientRects().length); })()`;
 
 /** Drives one manifest through its checks in one cell: the record. */
 async function sweepOne(ctx, m, { phase, expectOffer }) {
@@ -672,7 +675,7 @@ async function sweepOne(ctx, m, { phase, expectOffer }) {
     const closes = opts.closes === "all" || rep ? CLOSES : [CLOSES[opts.index(m.id) % CLOSES.length]];
     for (const [i, method] of closes.entries()) {
       await setStub(app, { mode: "hang", hangAt: m.flow === "none" ? "install" : "probe", kind: m.flow });
-      const r = await pressThrough(ctx, rec, m, { snapIdle: i === 0, snapChallenge: i === 0 });
+      const r = await pressThrough(ctx, rec, m, { snapIdle: i === 0, snapChallenge: i === 0, opening: { attempt: i + 1, of: closes.length, method } });
       if (!r) break;
       const c = await closeAndCheck(ctx, rec, m, method);
       rec.closes.push(c);
@@ -720,13 +723,29 @@ async function closeAnySheet(app) {
   await sleep(300);
 }
 
+/** The longest a sheet's sign-in options may load before it is read as it stands. */
+export const OPTIONS_MS = 15_000;
+
+/**
+ * Waits until the sheet's sign-in options are in, or are said not to have come: `{ ms, settled }`. A sheet opened before
+ * the hub's catalog came shows a skeleton first, where that catalog may change its ways in.
+ */
+export async function optionsWait(app, most = OPTIONS_MS) {
+  const t = Date.now();
+  const settled = await app.until(`!${LOADING}`, most).then(
+    () => true,
+    () => false,
+  );
+  return { ms: Date.now() - t, settled };
+}
+
 /**
  * Opens its sheet from the page's own Connect, picks the first way where there are several, fills what it asks with
  * made-up values, and presses the primary: the state then, or null where it could not go on.
  */
-async function pressThrough(ctx, rec, m, { snapIdle, snapChallenge, fail = false, opened: already = false }) {
+async function pressThrough(ctx, rec, m, { snapIdle, snapChallenge, fail = false, opened: already = false, opening = { attempt: 1, of: 1, method: "" } }) {
   const { app } = ctx;
-  const find = (sev, code, what, state = "") => rec.findings.push({ sev, code, what, ...(state ? { state } : {}) });
+  const find = (sev, code, what, state = "", more = {}) => rec.findings.push({ sev, code, what, ...(state ? { state } : {}), ...more });
   if (!already) await markSent(app, rec);
   if (!already) await app.until(`!!document.querySelector('.us-page .um-int-connect')`, 8000).catch(() => {});
   if (!already) await app.run(`(() => { const b = document.querySelector('.us-page .um-int-connect'); if (!b) return false; b.scrollIntoView({ block: 'center' }); b.click(); return true; })()`);
@@ -739,6 +758,9 @@ async function pressThrough(ctx, rec, m, { snapIdle, snapChallenge, fail = false
     await snap(ctx, rec, "sheet-not-open", true);
     return null;
   }
+  const options = await optionsWait(app);
+  rec.checks.optionsMs = Math.max(rec.checks.optionsMs ?? 0, options.ms);
+  if (!options.settled) rec.checks.optionsLate = true;
   // Measured once the sheet has come to rest (a phone's slides up from below the screen).
   await atRest(app);
   await sleep(250);
@@ -787,20 +809,22 @@ async function pressThrough(ctx, rec, m, { snapIdle, snapChallenge, fail = false
   const want = challengeOf(m.flow);
   const steps = [ready.primary.label];
   let ch;
+  let shown;
   for (let k = 0; k < 3; k++) {
-    const shown = await challengeShown(app, want, steps, k ? 4000 : 6000);
+    shown = await challengeShown(app, want, steps, k ? 4000 : 6000);
     ch = shown.ch;
     if (!shown.moved || k === 2) break;
     steps.push(await press());
   }
   if (steps.length > 1) rec.checks.steps = steps;
   // Stopped by the sheet's own field checks (made-up values it refuses): said, and nothing reached the hub.
-  if (ch.open && ch.widgets.fieldErrors.length && !ch.widgets.wait.length && !ch.widgets.spin && !ch.widgets.code && !ch.widgets.qr) {
+  if (ch.open && ch.widgets.fieldErrors.length && !ch.widgets.wait.length && !ch.widgets.spin && !ch.widgets.code && !ch.widgets.qr && !ch.widgets.asked) {
     rec.checks.validation = ch.widgets.fieldErrors;
     if (snapChallenge) await snap(ctx, rec, "validation", false);
     return ch;
   }
   rec.checks.challenge = summarize(ch);
+  if (ch.open) (rec.checks.challengeMs ??= []).push({ ...opening, ms: shown.ms, shown: shown.up });
   checkEcho(rec, ch, "challenge");
   if (snapChallenge) addFaults(rec, ch, "challenge");
   if (!ch.open) {
@@ -820,8 +844,11 @@ async function pressThrough(ctx, rec, m, { snapIdle, snapChallenge, fail = false
   }
   else {
     const missing = want.check(ch);
-    if (missing) find(want.sev, "challenge-missing", missing, "challenge");
-    if (!ch.widgets.wait.length && !ch.widgets.spin && !ch.widgets.code && !ch.widgets.qr && !ch.widgets.fault.length) find("P2", "no-progress", `after "${ready.primary.label}" nothing shows it is waiting, and nothing says what to do`, "challenge");
+    if (missing) {
+      find(want.sev, "challenge-missing", `${missing} (${openingWords(opening)}, ${shown.ms}ms after the press)`, "challenge", { ...opening, challengeMs: shown.ms, seen: summarize(ch) });
+      await snap(ctx, rec, `challenge-missing-${opening.attempt}-${opening.method || "open"}`, true);
+    }
+    if (!ch.widgets.wait.length && !ch.widgets.spin && !ch.widgets.code && !ch.widgets.qr && !ch.widgets.asked && !ch.widgets.fault.length) find("P2", "no-progress", `after "${ready.primary.label}" nothing shows it is waiting, and nothing says what to do`, "challenge");
     if (ch.widgets.fault.length) find("P2", "fault-while-waiting", `says a fault while the machine's answer is only held: ${ch.widgets.fault.join(" ")}`, "challenge");
   }
   // Invariant 3: nothing says Connected while the probe is held, on the sheet, the page behind it, or the hub.
@@ -835,27 +862,43 @@ async function pressThrough(ctx, rec, m, { snapIdle, snapChallenge, fail = false
   return ch;
 }
 
+/** Which of a record's openings, in words: "opening 3 of 5, closed by esc". */
+const openingWords = (o) => `opening ${o.attempt} of ${o.of}${o.method ? `, closed by ${o.method}` : ""}`;
+
+/** The nearest-rank percentile of numbers sorted low to high; 0 of none. */
+const rank = (sorted, p) => sorted[Math.max(0, Math.ceil((p / 100) * sorted.length) - 1)] ?? 0;
+
+/** How long the challenges took to show across the records' openings (`checks.challengeMs`), and how many never did. */
+export function challengeTimes(records) {
+  const all = records.flatMap((r) => r.checks?.challengeMs ?? []);
+  const ms = all.filter((o) => o.shown).map((o) => o.ms).sort((a, b) => a - b);
+  return { openings: all.length, shown: ms.length, p50: rank(ms, 50), p95: rank(ms, 95), max: ms.at(-1) ?? 0 };
+}
+
 /** The longest a challenge is waited for: a crowded machine draws one late, and one never drawn is a P1. */
 export const CHALLENGE_MS = 20_000;
 
 /**
- * The sheet once the primary was pressed: `{ ch, moved }`, `moved` when it only readied a next step (a new primary, not
- * in `steps`). Looked at after `first` ms or once `want.ready`; then, only while nothing on the sheet says why there is
+ * The sheet once the primary was pressed: `{ ch, moved, up, ms }`, `moved` when it only readied a next step (a new
+ * primary, not in `steps`; never one under a code asked for, which is the challenge itself), `up` whether `want.ready`
+ * came, `ms` how long that took or was waited for. Looked at after `first` ms or once `want.ready`; then, only while nothing on the sheet says why there is
  * no challenge (it closed, moved on, refused a field or says a fault), waited for up to CHALLENGE_MS in all.
  */
 export async function challengeShown(app, want, steps, first, { most = CHALLENGE_MS, pause = 600 } = {}) {
-  const end = Date.now() + most;
+  const start = Date.now();
+  const end = start + most;
   for (let ms = first; ; ms = Math.min(first, end - Date.now())) {
     const up = await app.until(want.ready, ms).then(
       () => true,
       () => false,
     );
+    const took = Date.now() - start;
     await sleep(pause);
     await atRest(app);
     const ch = await app.run(INSPECT);
     const w = ch.widgets ?? {};
-    const moved = !!(ch.open && ch.primary && !ch.primary.disabled && !steps.includes(ch.primary.label) && !w.wait?.length && !w.code && !w.qr);
-    if (up || moved || !ch.open || w.fieldErrors?.length || w.fault?.length || Date.now() >= end) return { ch, moved };
+    const moved = !!(ch.open && ch.primary && !ch.primary.disabled && !steps.includes(ch.primary.label) && !w.wait?.length && !w.code && !w.qr && !w.asked);
+    if (up || moved || !ch.open || w.fieldErrors?.length || w.fault?.length || Date.now() >= end) return { ch, moved, up, ms: took };
   }
 }
 
@@ -1150,7 +1193,7 @@ function checkEcho(rec, f, state) {
 
 function summarize(s) {
   if (!s?.open) return { open: false };
-  return { title: s.title, primary: s.primary, fields: s.fields.length, ways: s.ways.length, code: s.widgets.code, qr: s.widgets.qr, wait: s.widgets.wait.slice(0, 2), fault: s.widgets.fault.slice(0, 2), runsOn: s.widgets.runsOn.slice(0, 120), proseWords: s.proseWords, rect: s.rect };
+  return { title: s.title, primary: s.primary, fields: s.fields.length, ways: s.ways.length, code: s.widgets.code, qr: s.widgets.qr, asked: s.widgets.asked, wait: s.widgets.wait.slice(0, 2), fault: s.widgets.fault.slice(0, 2), runsOn: s.widgets.runsOn.slice(0, 120), proseWords: s.proseWords, rect: s.rect };
 }
 
 function addFaults(rec, s, state) {
@@ -1181,7 +1224,10 @@ export function markdown(report) {
   const kinds = [...new Set(all.map((m) => m.kind))].sort();
   lines.push(`# Integration connect-flow UI matrix (Tier 2)`, "");
   lines.push(`- Manifests: ${all.length} · cells: ${cells.map((c) => c.cell).join(", ")} · records: ${records.length}`);
-  lines.push(`- P1: ${count(records, "P1")} · P2: ${count(records, "P2")} · UX notes: ${records.reduce((n, r) => n + (r.ux?.length ?? 0), 0)}`, "");
+  lines.push(`- P1: ${count(records, "P1")} · P2: ${count(records, "P2")} · UX notes: ${records.reduce((n, r) => n + (r.ux?.length ?? 0), 0)}`);
+  const took = challengeTimes(records);
+  if (took.openings) lines.push(`- Challenge shown after its press: p50 ${took.p50}ms · p95 ${took.p95}ms · max ${took.max}ms (${took.shown} of ${took.openings} openings)`);
+  lines.push("");
   lines.push(`## Coverage (manifests swept clean / swept, a cell; a macOS-only one counts once, clean only if both its phases are)`, "");
   lines.push(`| Auth flow | n | ${cells.map((c) => c.cell).join(" | ")} |`, `|---|---|${cells.map(() => "---").join("|")}|`);
   for (const k of kinds) {

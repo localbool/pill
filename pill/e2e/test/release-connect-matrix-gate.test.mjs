@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { SKIP_MESSAGE, TRIGGER_PATHS, changedPaths, decide, main, matchTrigger, normalizePath, INERT, builtInCatalog, parseArgs, parseFileList, visibleBuiltIns } from "../lib/integration-matrix/gate-paths.mjs";
 import { builtInHelpers } from "../lib/integration-matrix/probes.mjs";
 import { UNWAIVABLE, checkDist, distDigest, expectedBuiltIns, gateReport, isUnwaivable, judgeTier, parseWaivers, readBinManifest, stageBins, tier1Coverage, tierBreaches } from "../lib/integration-matrix/gate-verdict.mjs";
-import { AT_REST, CELLS, REST_FRAMES, STUB, UNANSWERED, blockedSince, challengeShown, coverageOf, gateBlocking, jobsOf, leftoverRecords, machineBlocked, manifests, markSent, markdown, mergeParts, secretEcho, secretsTyped, shardOf, syntheticSecret, uiPlan } from "../integration-connect-ui-matrix.mjs";
+import { AT_REST, CELLS, CHALLENGE_MS, OPTIONS_MS, REST_FRAMES, STUB, UNANSWERED, blockedSince, challengeShown, challengeTimes, coverageOf, gateBlocking, jobsOf, leftoverRecords, machineBlocked, manifests, markSent, markdown, mergeParts, optionsWait, secretEcho, secretsTyped, shardOf, syntheticSecret, uiPlan } from "../integration-connect-ui-matrix.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const GATE = resolve(here, "../scripts/release-connect-matrix-gate.sh");
@@ -1098,6 +1098,73 @@ test("Tier 2: a challenge drawn late is waited for; one the sheet explains away 
   }
   const never = appOf(Infinity, [sheet()]);
   assert.equal((await shown(never, 30)).ch.widgets.code, "", "never drawn: given up on, for the check to say so");
+});
+
+/** A page whose `until` answers from `at(ms)`, on a clock of its own: `{ until, waited }`. */
+function clockPage(t, at) {
+  let now = 1_000;
+  t.mock.method(Date, "now", () => now);
+  const t0 = now;
+  const waited = [];
+  return {
+    waited,
+    until: async (expression, ms) => {
+      waited.push(ms);
+      for (const end = now + ms; now <= end; now += 50) {
+        const v = at(now - t0, expression);
+        if (v) return v;
+      }
+      throw new Error(`not in time: ${expression}`);
+    },
+  };
+}
+
+test("Tier 2: a sheet is read once its sign-in options are in, and for no longer than its bound", async (t) => {
+  assert.deepEqual(await optionsWait(clockPage(t, () => true)), { ms: 0, settled: true });
+  assert.deepEqual(await optionsWait(clockPage(t, (ms) => ms >= 2_000)), { ms: 2_000, settled: true });
+  const never = await optionsWait(clockPage(t, () => false));
+  assert.equal(never.settled, false);
+  assert.ok(never.ms >= OPTIONS_MS && never.ms <= OPTIONS_MS + 100, `${never.ms}`);
+});
+
+test("Tier 2: a code asked for is the challenge, never a step to press on past; and each wait is timed", async (t) => {
+  // Telegram by phone: "Send code", then the code's field over a "Continue" that could be pressed.
+  const look = (asked) => ({ open: true, primary: { label: "Continue", disabled: false }, widgets: { wait: [], code: "", qr: false, asked, fieldErrors: [], fault: [] } });
+  const shown = (at, asked) => {
+    const page = clockPage(t, (ms) => ms >= at);
+    return challengeShown({ ...page, run: async (x) => (x.includes("requestAnimationFrame") ? true : look(asked)) }, { ready: "READY" }, ["Send code"], 6000, { pause: 0 });
+  };
+  const { ch, ...asked } = await shown(300, true);
+  assert.deepEqual([asked, ch.widgets.asked], [{ moved: false, up: true, ms: 300 }, true]);
+  // The same foot with no field: a step only readied, pressed on.
+  assert.equal((await shown(Infinity, false)).moved, true);
+  // Late, past the first look: still timed from the press, and one never drawn says how long it was given.
+  assert.deepEqual([(await shown(9_000, true)).up, (await shown(9_000, true)).ms >= 9_000], [true, true]);
+  const never = await shown(Infinity, true);
+  assert.equal(never.up, false);
+  assert.ok(never.ms >= CHALLENGE_MS, `${never.ms}`);
+});
+
+test("Tier 2: the report says how long the challenges took, and which opening missed", () => {
+  const opened = (ms, shown = true, attempt = 1) => ({ attempt, of: 5, method: "esc", ms, shown });
+  const what = "the QR never shows, nor a code asked for (opening 3 of 5, closed by esc, 15010ms after the press)";
+  const records = [
+    { id: "telegram", kind: "ways:qr_code", cell: "phone-dark", phase: "linux", checks: { challengeMs: [opened(900), opened(100), opened(15_010, false, 3)] }, findings: [{ sev: "P1", code: "challenge-missing", what, state: "challenge", attempt: 3, of: 5, method: "esc", challengeMs: 15_010 }], ux: [] },
+    { id: "telegram", kind: "ways:qr_code", cell: "phone-light", phase: "linux", checks: { challengeMs: [opened(300)] }, findings: [], ux: [] },
+    { id: "aws", cell: "phone-light", phase: "linux", findings: [], ux: [] },
+  ];
+  assert.deepEqual(challengeTimes(records), { openings: 4, shown: 3, p50: 300, p95: 900, max: 900 });
+  assert.deepEqual(challengeTimes([]), { openings: 0, shown: 0, p50: 0, p95: 0, max: 0 });
+  const md = markdown({ cells: [], records, all: [] });
+  assert.match(md, /^- Challenge shown after its press: p50 300ms · p95 900ms · max 900ms \(3 of 4 openings\)$/m);
+  assert.ok(md.includes(what));
+  assert.doesNotMatch(markdown({ cells: [], records: [], all: [] }), /Challenge shown/);
+  assert.deepEqual(gateBlocking(records).map((b) => `${b.id}:${b.code}`), ["telegram:challenge-missing"]);
+});
+
+test("a missing Telegram challenge is never a known waiver", () => {
+  const known = parseWaivers(readFileSync(resolve(here, "../lib/integration-matrix/known-waivers.txt"), "utf8"));
+  assert.ok(!known.has("telegram:challenge-missing"));
 });
 
 test("Tier 2 itself: a bad count is refused, and workers that cannot run leave gaps that fail --gate", () => {

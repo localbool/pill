@@ -322,6 +322,9 @@ function readSignIn(s: Record<string, unknown>): PluginSignIn {
 /** An object's own values that are said: `undefined` and `null` left out, so they never cover a value said elsewhere. */
 const said = <T extends object>(o: T | undefined): Partial<T> => Object.fromEntries(Object.entries(o ?? {}).filter(([, v]) => v !== undefined && v !== null)) as Partial<T>;
 
+/** A manifest's catalog slug: its folder, or its id without `dev.pill.`. */
+const slugOf = (m: RawManifest): string => m.folder || m.id.replace(/^dev\.pill\./, "");
+
 /**
  * The hub's manifests laid over the bundled roster's, each over the one of the same catalog id: what the hub says
  * wins, and what it leaves out (`per_machine` and the vendor's server under `runtime`, a vault's
@@ -333,10 +336,9 @@ const said = <T extends object>(o: T | undefined): Partial<T> => Object.fromEntr
  * out from the manifest, never in a hub's answer), so it is kept beside the hub's `profiles`.
  */
 export function mergeManifests(bundled: readonly RawManifest[], hub: readonly RawManifest[]): RawManifest[] {
-  const key = (m: RawManifest) => m.folder || m.id.replace(/^dev\.pill\./, "");
-  const base = new Map(bundled.map((m) => [key(m), m]));
+  const base = new Map(bundled.map((m) => [slugOf(m), m]));
   return hub.map((h) => {
-    const b = base.get(key(h));
+    const b = base.get(slugOf(h));
     if (!b) return h;
     const { providers: _p, providers_label: _l, legacy_provider: _v, ...oneWay } = b.auth ?? {};
     const apart = !!h.auth?.flow && !!b.auth?.flow && h.auth.flow !== b.auth.flow;
@@ -363,6 +365,18 @@ export function beforeInAppLogin(m: RawManifest): RawManifest {
   if (!way) return m;
   const { id: _i, name: _n, note: _o, ...own } = way;
   return { ...m, auth: { ...shared, ...own } } as RawManifest;
+}
+
+/** Whether a manifest is drawn with fewer ways in than it has until a hub says it offers them (`beforeInAppLogin`). */
+export const waitsForCatalog = (m: RawManifest): boolean => beforeInAppLogin(m) !== m;
+
+/**
+ * Whether the bundled entry of `id` (its slug, or `dev.pill.<slug>`) may lack ways in the hub's catalog has: its sign-in
+ * waits for that catalog. False for any other, whose bundled ways are whole, and for one that is not bundled.
+ */
+export function catalogWaits(id: string): boolean {
+  const m = BUNDLED_MANIFESTS.find((b) => slugOf(b) === id.replace(/^dev\.pill\./, ""));
+  return !!m && waitsForCatalog(m);
 }
 
 /**
