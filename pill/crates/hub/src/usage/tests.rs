@@ -3155,7 +3155,9 @@ mod by_thread {
     use super::super::scope::{projects_asked, resolve, EventScope, Links, Seen};
     use super::super::zone::{DAY_MS, HOUR_MS};
     use super::super::{Keep, Requests};
-    use super::{ask, count, opus, utc, Scratch, NOW};
+    #[cfg(unix)]
+    use super::count;
+    use super::{ask, opus, utc, Scratch, NOW};
     use pill_gateway::hub::RequestRecord;
     use pill_proto::usage::UsageChange;
 
