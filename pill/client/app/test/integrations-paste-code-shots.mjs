@@ -4,7 +4,7 @@
 //
 //   gcp-1-ready      as it opens: its level, the machine it runs on, "Continue in browser"
 //   gcp-3-code       the page open, the field for its code
-//   gcp-4-filled     a code pasted: "Finish sign-in" ready
+//   gcp-4-filled     a code pasted: "Finish" ready
 //   gcp-5-miss       a code with a space in it, said at the field
 //   gcp-6-failed     a code that did not work
 //   firebase-3-code  the same step with the session ID its page shows too
@@ -75,7 +75,7 @@ async function shot(app, name, tag, must, way = "") {
     const f = document.querySelector(${J(FIELD)}), b = document.querySelector('.u-sheet .um-int-paste-row > .u-btn'), c = document.querySelector('.u-sheet .um-int-session');
     if (!f || !b) return [];
     const out = [], r = (e) => e.getBoundingClientRect(), drawn = (e) => { const s = getComputedStyle(e); return r(e).height - (s.backgroundClip === 'padding-box' ? parseFloat(s.borderTopWidth) + parseFloat(s.borderBottomWidth) : 0); };
-    if (Math.abs(r(b).left - r(f).left) > 1) out.push('Open page again ' + (r(b).left - r(f).left) + "px off the field's edge");
+    if (Math.abs(r(b).left - r(f).left) > 1) out.push('Open the page again ' + (r(b).left - r(f).left) + "px off the field's edge");
     if (c && Math.abs(r(c).right - r(f).right) > 1) out.push('Session ID ' + (r(c).right - r(f).right) + "px off the field's end");
     if (c && Math.abs(drawn(b) - drawn(c)) > 0.5) out.push('the row is drawn ' + drawn(b) + ' and ' + drawn(c) + ' high');
     if (c && Math.abs(r(b).top - r(c).top) > 1) out.push('the row wraps');
@@ -107,14 +107,14 @@ async function walk(app, tag, mode) {
   await open(app, mode, "gcp");
   await shot(app, "gcp-1-ready", tag, ["Connect Google Cloud", "Continue in browser"]);
   await click(app, /^Continue in browser$/);
-  await shot(app, "gcp-3-code", tag, ["Verification code", "Open page again", "Stop waiting"]);
+  await shot(app, "gcp-3-code", tag, ["Verification code", "Open the page again", "Stop waiting"]);
   await paste(app, GOOD);
-  await shot(app, "gcp-4-filled", tag, ["Finish sign-in"]);
+  await shot(app, "gcp-4-filled", tag, ["Finish"]);
   await paste(app, "4/0Ab two");
-  await click(app, /^Finish sign-in$/);
+  await click(app, /^Finish$/);
   await shot(app, "gcp-5-miss", tag, ["with no spaces"]);
   await paste(app, "4/wrong");
-  await click(app, /^Finish sign-in$/);
+  await click(app, /^Finish$/);
   await shot(app, "gcp-6-failed", tag, ["That code did not work", "Try again"]);
   await open(app, mode, "gcp", null, true);
   await shot(app, "gcp-9-old-hub", tag, ["not in the catalog", "Close"]);
@@ -122,7 +122,7 @@ async function walk(app, tag, mode) {
   await click(app, /^Continue in browser$/);
   await shot(app, "firebase-3-code", tag, ["Session ID", SESSION, "Verification code"]);
   await paste(app, GOOD);
-  await click(app, /^Finish sign-in$/);
+  await click(app, /^Finish$/);
   await shot(app, "firebase-8-done", tag, ["Connected", "Profile name", "Done"]);
   const beside = (id, more) => () => {
     hub(app, "integration.connect", { integration_id: id, default_node: rows(app, "node").find((n) => !n.revoked && !n.sandbox)?.id });

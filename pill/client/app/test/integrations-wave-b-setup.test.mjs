@@ -1430,7 +1430,7 @@ test("#24889 N2: the companion the gone copy names is Detail's own (signsInWith 
   assert.match(SHEET, /import \{[^}]*\bsignsInWith\b[^}]*\} from "\.\/catalog";/);
   const c = SHEET.slice(SHEET.indexOf("const companion = "), SHEET.indexOf("const goneCase = "));
   assert.doesNotMatch(c, /wayOf\(|requires_integrations/, "never the chosen way's requires_integrations");
-  assert.match(source(`${DIR}/Detail.tsx`), /const need = \(\) => signsInWith\(catalog\(\), e\(\)\);\s*const tied = \(\) => !!need\(\) && e\(\)\.tier !== "remote";/);
+  assert.match(source(`${DIR}/Detail.tsx`), /const need = \(\) => signsInWith\(catalog\(\), e\(\)\);\s*const tied = \(\) => !!need\(\);/);
   // One rule, in one place: Detail re-exports the catalog's.
   const detail = source(`${DIR}/Detail.tsx`);
   assert.match(detail, /\bsignsInWith\b[^}]*\} from "\.\/catalog";/);
@@ -2613,10 +2613,11 @@ function factsOf(entry) {
   return facts.map((f) => [f.k, f.v === null ? codes.shift() : f.v, ...(f.help ? [f.help] : [])]);
 }
 
-test("a hosted server's Add sheet says whose server it is, never a tool nor a download (CoinGecko, Kiwi)", () => {
-  const closed = ["Source", "Closed", "Pill cannot inspect it."];
-  assert.deepEqual(factsOf(shipped("coingecko")), [["Server", "mcp.api.coingecko.com"], ["Run by", "CoinGecko"], closed]);
-  assert.deepEqual(factsOf(shipped("kiwi")).map(([k]) => k), ["Server", "Run by", "Source"]);
+test("a hosted server's Add sheet says where the server is, never who runs it, a tool or a download (CoinGecko, Kiwi)", () => {
+  const closed = ["Source", "Pill cannot inspect it"];
+  assert.deepEqual(factsOf(shipped("coingecko")), [["Server", "mcp.api.coingecko.com"], closed]);
+  assert.deepEqual(factsOf(shipped("kiwi")).map(([k]) => k), ["Server", "Source"]);
+  assert.deepEqual(factsOf({ ...shipped("coingecko"), runs: {} }), [["Server", "Hosted"], closed], "no one address: never an empty one");
   // The member's own server: no vendor's name nor address.
   const own = shipped("coingecko");
   assert.deepEqual(factsOf({ ...own, runs: { ...own.runs, customHost: true, host: undefined } }), [["Server", "Your server"], closed]);

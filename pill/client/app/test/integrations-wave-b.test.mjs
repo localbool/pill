@@ -90,16 +90,21 @@ test("one rule for an entry whose every profile keeps its own machine (Rulings 8
   for (const f of ["SetupSheet.tsx", "Detail.tsx"]) assert.doesNotMatch(source(`settings/integrations/${f}`), /e\.perMachine \|\||\(e\.perMachine\b|if \(e\.perMachine/, `${f} reads eachMachine, not perMachine alone`);
 });
 
-test("a vendor's own server is said by the integration's name, never by its source's GitHub owner", () => {
+test("a hosted server is said by where it runs, never by who runs it: not its namesake, not its source's GitHub owner", () => {
   const remote = CAT.filter((e) => e.tier === "remote");
   assert.ok(remote.length > 0);
   for (const e of remote) {
     assert.equal(C.vendorOf(e), e.name);
     // A server the member runs (`allow_custom_host`, Splunk's) is theirs, never the vendor's.
-    assert.equal(C.runsOn(e, { id: "k", integration_id: e.id }, [], []), e.runs.customHost ? "Your server" : `${e.name}'s servers`);
-    assert.equal(C.licenseSays(e), e.runs.customHost ? "Run on your own server" : `Run by ${e.name} on its own servers`);
+    const on = C.runsOn(e, { id: "k", integration_id: e.id }, [], []);
+    if (e.runs.customHost) assert.equal(on, "Your server");
+    // Google Workspace's nine servers: no one address, and none made up.
+    else if (!e.runs.host) assert.equal(on, "Hosted server", e.id);
+    else assert.match(on, /^[a-z0-9-]+(\.[a-z0-9-]+)+$/, `${e.id}: its address, filled in`);
+    assert.equal(C.licenseSays(e), e.runs.customHost ? "Run on your own server" : "Run on a hosted server");
   }
   assert.ok(remote.some((e) => e.runs.customHost), "Splunk: the member's own server");
+  assert.deepEqual(remote.filter((e) => !e.runs.customHost && !e.runs.host).map((e) => e.id), ["google-workspace"], "every other one has an address to say");
   assert.doesNotMatch(source("settings/integrations/SetupSheet.tsx"), /cap\(e\.runs\.by\)/);
 });
 
@@ -313,9 +318,28 @@ test("the reason beside the state: short for a second line, in full for a hover,
   assert.equal(C.withReason("", ""), "");
 });
 
-test("where it runs: a vendor's servers, each profile's machine for the per-machine four, the reasons a machine cannot", () => {
+test("where it runs: a hosted server's address, each profile's machine for the per-machine four, the reasons a machine cannot", () => {
   const ms = [M(), M({ id: "nod_b", name: "Build box", os: "Linux", hub: false }), M({ id: "nod_c", name: "Laptop", os: "Windows", hub: false, connected: false })];
-  assert.equal(C.runsOn(byId("notion"), K(), [], ms), "Notion's servers");
+  assert.equal(C.runsOn(byId("notion"), K(), [], ms), "mcp.notion.com");
+  assert.equal(C.runsOn(byId("frame-io"), K(), [], ms), byId("frame-io").runs.host, "Adobe runs it: its address says no name");
+  // A region's or a sandbox's server is the one the profile signed in to, never the default's.
+  const pd = (region, id = "ipf_1") => P({ id, integration_id: "pagerduty", ...(region ? { fields: { region } } : {}) });
+  assert.equal(C.runsOn(byId("pagerduty"), K(), [pd("")], ms), "mcp.pagerduty.com", "none kept: the way's default");
+  assert.equal(C.runsOn(byId("pagerduty"), K(), [pd("eu")], ms), "mcp.eu.pagerduty.com");
+  assert.equal(C.runsOn(byId("pagerduty"), K(), [pd("eu"), pd("eu", "ipf_2")], ms), "mcp.eu.pagerduty.com", "said once");
+  assert.equal(C.runsOn(byId("pagerduty"), K(), [pd("us"), pd("eu", "ipf_2")], ms), "2 servers", "never two addresses in a column");
+  // Its page's own row says the same server, by the same profiles; "Hosted" alone where there is no one address.
+  const mix = byId("mixpanel");
+  const eu = [P({ integration_id: "mixpanel", fields: { region: "eu" } })];
+  assert.equal(C.runsOn(mix, K(), eu, ms), "mcp-eu.mixpanel.com");
+  assert.deepEqual(C.serverRow(mix, eu), { says: "mcp-eu.mixpanel.com", address: true }, "never the default region's");
+  assert.deepEqual(C.serverRow(mix), { says: "mcp.mixpanel.com", address: true }, "not connected yet: the way's default");
+  assert.deepEqual(C.serverRow(mix, []), { says: "mcp.mixpanel.com", address: true });
+  assert.deepEqual(C.serverRow(byId("pagerduty"), [pd("us"), pd("eu", "ipf_2")]), { says: "2 servers", address: false });
+  assert.deepEqual(C.serverRow(byId("google-workspace")), { says: "Hosted", address: false });
+  assert.deepEqual(C.serverRow(byId("splunk"), [P({ fields: { endpoint: "https://acme.splunkcloud.com:8089/services/mcp" } })]), { says: "Your server", address: false });
+  assert.equal(C.runsOn(byId("pagerduty"), K(), [pd("gone")], ms), "Hosted server", "an address that cannot be filled is never guessed");
+  assert.equal(C.runsOn({ ...byId("notion"), runs: {} }, K(), [], ms), "Hosted server");
   const yb = byId("your-browser");
   assert.equal(C.runsOn(yb, K({ integration_id: "your-browser" }), [P({ node_id: "nod_a" }), P({ id: "ipf_2", node_id: "nod_b" })], ms), "Mac Studio and Build box");
   assert.deepEqual(C.eligible(byId("imessage"), ms).map((e) => e.why), ["", "Needs a Mac", "Needs a Mac"]);
@@ -379,7 +403,7 @@ test("Linear, Sentry and Supabase sign in on their vendors' own servers: one pre
     // A profile kept from its CLI at Admin signs in again at the highest level offered now.
     assert.equal(C.startLevel(e, "admin"), "standard", id);
     assert.equal(e.proxyOptIn, false, `${id}: a vendor's own server has no other-machines switch`);
-    assert.equal(C.runsOn(e, { id: "k", integration_id: id }, [], []), `${e.name}'s servers`);
+    assert.equal(C.runsOn(e, { id: "k", integration_id: id }, [], []), host, id);
   }
   // The manifest names the vendor's published source where there is one; no screen reads it for a hosted server.
   assert.deepEqual(Object.keys(hosts).map((id) => byId(id).runs.source), [undefined, "https://github.com/getsentry/toolkit", "https://github.com/supabase/mcp"]);

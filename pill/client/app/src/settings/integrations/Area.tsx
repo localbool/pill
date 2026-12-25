@@ -24,7 +24,7 @@ import type { GoTo } from "../areaPage";
 import { placesUsing, usePlaces } from "./AccessSheet";
 import type { PlaceRef } from "./AccessSheet";
 import { browserOnline, disconnect, integrationRows, useCatalog, useListsPlugins, useMachines, usePlugins, useShipped } from "./api";
-import { CATEGORIES, FIRST_CATEGORY, REMOVED, UNLISTED, cap, catalogId, categoryOf, count, entryOf, findableEntry, findablePlugin, findableRemoved, health, inCategory, liveRoutine, machineName, pagelessName, pluginHealth, profilesSay, removedHosts, removedLead, removedLeft, removedOf, resultsSay, retiredName, runsOn, said, search, triggerIn, triggersSay, unlistedOf, STATUS_WORD, statusHint, statusShort, withReason } from "./catalog";
+import { CATEGORIES, FIRST_CATEGORY, HOSTED_SERVER, REMOVED, UNLISTED, YOUR_SERVER, cap, catalogId, categoryOf, count, entryOf, findableEntry, findablePlugin, findableRemoved, health, inCategory, liveRoutine, machineName, pagelessName, pluginHealth, profilesSay, removedHosts, removedLead, removedLeft, removedOf, resultsSay, retiredName, runsOn, said, search, triggerIn, triggersSay, unlistedOf, STATUS_WORD, statusHint, statusShort, withReason } from "./catalog";
 import { StopsRows, hostsOf, stopsWith, wakesOf, wokenNames } from "./Detail";
 import type { StopGroup } from "./Detail";
 import { CatRow, IntegrationIcon, RowTitle } from "./parts";
@@ -193,11 +193,14 @@ function useConnected() {
 /**
  * A Connected row's second line on a phone: "Work and Personal, on Mac Studio"; a plugin "On Mac mini". Profiles keep
  * their own case (a Git login "dev-sam" stays as it is); only "On" is capitalized, where no profile comes before it. A
- * machine's own words keep their case ("Mac Studio"); "Any machine" is a phrase, so it reads "on any machine". A profile
- * named after its machine (Docker's "Mac Studio") is said once: "On Mac Studio".
+ * machine's own words keep their case ("Mac Studio"), as a server's address does; "Any machine", "Your server" and
+ * "Hosted server" are phrases, so they read "on any machine", "on your server" and "on a hosted server". A profile named
+ * after its machine (Docker's "Mac Studio") is said once: "On Mac Studio". A hosted server's row says its profiles alone:
+ * its address is on its page, and would wrap the line here.
  */
-export function connectedSecond(r: Pick<ConnectedRow, "profiles" | "on">): string {
-  const on = r.on && /^Any /.test(r.on) ? r.on.charAt(0).toLowerCase() + r.on.slice(1) : r.on;
+export function connectedSecond(r: Pick<ConnectedRow, "profiles" | "on" | "tier">): string {
+  if (r.tier === "remote" && r.profiles) return r.profiles;
+  const on = r.on === HOSTED_SERVER ? "a hosted server" : r.on === YOUR_SERVER || /^Any /.test(r.on) ? r.on.charAt(0).toLowerCase() + r.on.slice(1) : r.on;
   const profiles = r.profiles && r.profiles !== r.on ? r.profiles : "";
   const where = on ? `on ${on}` : "";
   return profiles ? [profiles, where].filter(Boolean).join(", ") : cap(where);
@@ -207,7 +210,7 @@ export function connectedSecond(r: Pick<ConnectedRow, "profiles" | "on">): strin
  * That line with its state's reason. The reason takes the machine's place ("Work, signed out"), so the line stays short and
  * no machine's name is cut in two; the machine is on its page. Where the machine is what does not answer, it stays.
  */
-export function phoneLine(r: Pick<ConnectedRow, "profiles" | "on" | "state">): string {
+export function phoneLine(r: Pick<ConnectedRow, "profiles" | "on" | "state" | "tier">): string {
   const why = statusShort(r.state);
   return withReason(connectedSecond(!why || /^Not answering/.test(why) ? r : { profiles: r.profiles, on: "" }), why);
 }

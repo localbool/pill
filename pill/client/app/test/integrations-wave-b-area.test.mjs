@@ -281,6 +281,10 @@ test("Area's pure parts: each built-in connection with its entry and state; a ch
   assert.equal(line("", "Build server", { status: "Not working", why: "Remove it, then add it again." }), "Not working");
   assert.equal(line("", "", { why: "Its machine was removed" }), "Its machine was removed");
   assert.equal(line("Phone", "Studio server", { word: "Disconnected", status: "Unchecked", why: "Phone" }), "Phone, unchecked");
+  // A hosted service's line is its profiles alone, its address on its page; the reason still follows them.
+  const hosted = (profiles, state) => A.phoneLine({ profiles, on: "mcp-eu.mixpanel.com", tier: "remote", state: { word: "Connected", fault: false, why: "", ...state } });
+  assert.equal(hosted("Work"), "Work");
+  assert.equal(hosted("Work", { word: "Needs attention", fault: true, status: "Signed out", why: "Work is signed out." }), "Work, signed out");
   const machines = [{ id: "nod_a", name: "Mac Studio", os: "macOS", connected: true, hub: true, sandboxes: false, screen: true }];
   const conns = [
     { id: "k1", integration_id: "github", default_node_id: "nod_a" },

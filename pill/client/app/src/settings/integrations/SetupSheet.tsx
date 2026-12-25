@@ -26,6 +26,7 @@ import { Btn, Confirm, Field, Live, Note, Seg, Select, Sheet as KitSheet, Skelet
 import { go, hashOf, place, settingsAt } from "../../route";
 import { clearLeaving } from "../../kit/motion";
 import { useModel } from "../../model";
+import { asSentence } from "../../shell/refusals";
 import { Ic, str } from "../../ui";
 import { FaultNote, IntegrationIcon, Scopes, scopesFor } from "./parts";
 import { failureCopy } from "./failureCopy";
@@ -1542,7 +1543,7 @@ function Frame(props: FrameProps): JSX.Element {
         const a = await profileUpdate({ profile: m.profile, name: said });
         setBusy(false);
         if (!a.ok) {
-          setMiss(words(a.reason, "That name could not be saved. Try again."));
+          setMiss(asSentence(words(a.reason, "That name could not be saved. Try again.")));
           return;
         }
       }

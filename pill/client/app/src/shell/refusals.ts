@@ -94,6 +94,16 @@ export function plainWords(reason: unknown, fallback: string): string {
   return endStop(said);
 }
 
+/**
+ * Words said as a sentence, closed with a full stop where nothing closes them: `plainWords` leaves it off for a toast or
+ * a state, but a field's error stands beside sentences of the page's own ("Paste the code first."). A stop inside a closing quote or
+ * bracket closes them too. "" stays "".
+ */
+export function asSentence(text: string): string {
+  const said = text.trim();
+  return !said || /[.!?…]["'”’)\]]*$/.test(said) ? said : `${said}.`;
+}
+
 // npm's own lines in a tool's failure, today's (`npm error`) and before v9's (`npm ERR!`), each up to the next.
 const NPM_LINE = /\bnpm (?:error|ERR!)\s*/;
 // An npm line that says nothing of why: its code, syscall, path, errno, or where its log went.

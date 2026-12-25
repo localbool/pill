@@ -109,6 +109,9 @@ test("the sheet: a server with no screen will do, a phone starts on its number, 
   assert.deepEqual([login.fields, login.secrets], [undefined, undefined]);
   assert.match(roster, /"id":"telegram_login","name":"QR code or phone","note":"[^"]*","flow":"qr_code","telegram_auth":\{"modes":\["qr","phone"\]\}\}/);
   assert.doesNotMatch(kind, /api_id|api_hash|useInputs|secrets:/);
+  // What stands under a field is a sentence, whoever said it: the sheet's check, the hub's refusal, Telegram's own word.
+  assert.match(kind, /return asSentence\(miss\(\) \|\| \(q && edited\(\) !== q\.seq && !busy\(\) \? \(q\.error \?\? ""\) : ""\)\);/);
+  assert.equal(kind.match(/miss\(\)/g).length, 1, "never drawn past it");
 });
 
 test("a machine's own word on the sign-in: false only where the hub says so", () => {

@@ -372,14 +372,14 @@ export function toolSays(e: Pick<Entry, "runs">): { name?: string; program?: str
 }
 
 /**
- * Who runs a vendor's own server, in words: the integration's own name ("Notion", "CourtListener"). The owner of its
- * source on GitHub is never that word ("freelawproject" is not a vendor's name).
+ * The service a hosted server signs in to, in words: the integration's own name ("Notion", "CourtListener"), never the
+ * owner of its source on GitHub ("freelawproject"). Not who runs the server: Adobe runs Frame.io's.
  */
 export const vendorOf = (e: Pick<Entry, "name">): string => e.name;
 
-/** "Open source, MIT"; a vendor's server says whose it is. */
+/** "Open source, MIT"; a hosted server says where it runs, never who runs it. */
 export function licenseSays(e: Pick<Entry, "tier" | "runs" | "name">): string {
-  if (e.tier === "remote") return e.runs.customHost ? "Run on your own server" : `Run by ${vendorOf(e)} on its own servers`;
+  if (e.tier === "remote") return e.runs.customHost ? "Run on your own server" : "Run on a hosted server";
   return e.runs.license ? `Open source, ${e.runs.license}` : "Open source";
 }
 
@@ -567,10 +567,9 @@ export const GONE_IN = "a machine that is gone";
 export const machineName = (machines: readonly Machine[], id: string | undefined): string => machines.find((m) => m.id === id)?.name ?? GONE;
 /**
  * Where a hosted MCP server's sign-in is kept (an OAuth sign-in or an API key alike): the hub's own key store, never a
- * paired machine. The hub's machine by name where it is listed, else "This hub" ("this hub" inside a sentence).
+ * paired machine. The hub's machine by name where it is listed, else "This hub".
  */
 export const hubName = (machines: readonly Machine[]): string => machines.find((m) => m.hub)?.name ?? "This hub";
-export const hubIn = (machines: readonly Machine[]): string => machines.find((m) => m.hub)?.name ?? "this hub";
 /** A machine's name inside a sentence: "The sign-in never leaves a machine that is gone." */
 export const machineIn = (machines: readonly Machine[], id: string | undefined): string => machines.find((m) => m.id === id)?.name ?? GONE_IN;
 
@@ -586,9 +585,29 @@ export const eachMachine = (e: Pick<Entry, "id" | "perMachine"> & Partial<Pick<E
 /** The machine a profile is on: its own where the entry keeps one for each profile, else the connection's. */
 export const profileMachine = (k: ConnectionRow | undefined, p: ProfileRow | undefined): string => p?.node_id || k?.default_node_id || "";
 
-/** Where it runs, in words: a vendor's servers, the machines its profiles are on, or its one machine. */
+/** Where a hosted server runs, where no address of its own can be said. */
+export const YOUR_SERVER = "Your server";
+export const HOSTED_SERVER = "Hosted server";
+
+/**
+ * Where a hosted server is, as the list says it: the address its profiles reach (a region's or a sandbox's is its own; the
+ * way's default with none), "2 servers" where they reach several, "Hosted server" where no one address can be said.
+ */
+export function serverOn(e: Pick<Entry, "runs" | "setup">, profiles: readonly Pick<ProfileRow, "fields">[] = []): string {
+  if (e.runs.customHost) return YOUR_SERVER;
+  const hosts = new Set((profiles.length ? profiles : [undefined]).map((p) => serverHost(e.runs.host, e.setup, p?.fields)).filter(Boolean));
+  return hosts.size > 1 ? `${hosts.size} servers` : ([...hosts][0] ?? HOSTED_SERVER);
+}
+
+/** The same on its page's own "Server" row, and whether it is an address: there "Hosted" alone, "Server" being said. */
+export function serverRow(e: Pick<Entry, "runs" | "setup">, profiles?: readonly Pick<ProfileRow, "fields">[]): { says: string; address: boolean } {
+  const on = serverOn(e, profiles);
+  return { says: on === HOSTED_SERVER ? "Hosted" : on, address: on.includes(".") };
+}
+
+/** Where it runs, in words: a hosted server's own (`serverOn`), the machines its profiles are on, or its one machine. */
 export function runsOn(e: Entry, k: ConnectionRow | undefined, profiles: readonly ProfileRow[], machines: readonly Machine[]): string {
-  if (e.tier === "remote") return e.runs.customHost ? "Your server" : `${vendorOf(e)}'s servers`;
+  if (e.tier === "remote") return serverOn(e, profiles);
   if (eachMachine(e) && profiles.length) return said([...new Set(profiles.map((p) => profileMachine(k, p)))].map((id) => machineName(machines, id)), "machines");
   return k?.default_node_id ? machineName(machines, k.default_node_id) : "";
 }

@@ -259,7 +259,7 @@ test("the sheet's hosted sign-in is the hub's: inputs asked first, the secret se
   assert.match(body, /const f = useInputs\(x, \{ guided: hasGuide, guide: guided \? guide : undefined, onEnter: \(\) => void go\(\) \}\);/, "the way's fields and secrets, with the steps that hold their links");
   assert.match(body, /\{f\.el\(\)\}/);
   assert.doesNotMatch(body, /<TierChip/, "no Official Remote MCP chip on the sheet");
-  assert.ok(body.includes(", so Pill cannot inspect its code."), "who runs it, said in words");
+  assert.ok(body.includes(", so Pill cannot inspect its code."), "said in words, with no operator named");
   assert.match(body, /remoteMcpOauthStart\(\{ integration: x\.entry\.id, profile: made\.id, provider: x\.provider \|\| undefined, fields, secrets: startSecrets, tier: x\.level\(\), origin: hubCallbackOrigin\(\) \}\)/);
   // Zoho Cliq: "working" takes the sealed field off the page and its cleanup empties it, so the secret is read
   // (and its field emptied) before the stage moves, never after the awaits; the one copy is let go however a try ends.
@@ -288,6 +288,7 @@ test("the sheet's hosted sign-in is the hub's: inputs asked first, the secret se
   // A hosted server's sign-in runs nothing on a machine; a program's own (`cli`, `oauth_pkce` with a `token_env`) adds
   // the program first and tests it there after, and only then.
   assert.match(body, /if \(cli\) \{\n\s+const added = await x\.install\(\);/);
+  assert.match(body, /return takeBack\(\);\n\s+\}\n(?:\s+\/\/[^\n]*\n)*\s+setSending\(true\);\n\s+setMiss\(""\);\n\s+if \(cli\) \{/, "signed in: the paste is over, whichever way it came back, an old refusal with it");
   assert.match(body, /if \(cli\) \{\n\s+\/\/ The hub handed the machine its token: the program's own test, there\.\n\s+const t = await profileTest\(/);
   assert.equal(body.match(/install\(|profileTest\(/g).length, 2, "nowhere else");
   assert.doesNotMatch(body, /window\.open\(/);
@@ -356,7 +357,7 @@ test("lowering a hosted MCP server's level asks first, and its signed-out row sa
   assert.equal(C.serverHost("{region.mcp}", pagerduty, { region: "eu" }), "mcp.eu.pagerduty.com");
   assert.equal(C.serverHost("mcp.notion.com", {}), "mcp.notion.com");
   assert.equal(C.serverHost("{nope.x}", pagerduty), "", "never a raw placeholder");
-  assert.match(source("settings/integrations/Detail.tsx"), /serverHost\(e\(\)\.runs\.host, e\(\)\.setup\)/);
+  assert.match(source("settings/integrations/Detail.tsx"), /serverRow\(e\(\), props\.profiles\)/);
   assert.equal(P.signInState({ auth: "api_key_guided", tier: "remote" }, k, { id: "ipr_1", name: "Work", auth_state: "expired", auth_reason: "probe: HTTP 401 from api.example.com" }, []).why, "Signed out", "another kind's reason (a probe's output) is never shown");
 });
 
@@ -401,6 +402,7 @@ test("why a hosted sign-in could not start is said plainly: the vendor down, not
   for (const reason of [offline, refused, refusedOnce, noDcr]) for (const own of [false, true]) assert.doesNotMatch(said(reason, own), /https?:|\/|answered|\d{3}|data center/, reason);
 });
 
+const { asSentence, plainWords } = await load("shell/refusals");
 const { inFlight } = await load("settings/integrations/inFlight");
 const { madeRows } = await load("settings/integrations/madeRows");
 
@@ -486,8 +488,11 @@ async function remoteSheet({ start, end = { state: "done" }, again = false, conn
     perms: false,
   };
   const Inputs = function Inputs() {};
+  const WayLine = function WayLine() {};
+  const lines = [];
   const h = (type, props) => {
     if (type === Inputs && form) props?.ref?.(form);
+    if (type === WayLine) lines.push(props);
     if (props?.label === "Address you were sent to") field = props;
     if (type === "div" && props?.onKeyDown) {
       keyDown = props.onKeyDown;
@@ -495,7 +500,7 @@ async function remoteSheet({ start, end = { state: "done" }, again = false, conn
     }
     return null;
   };
-  const K = await loadTsx("settings/integrations/SetupKinds", { "solid-js": { createSignal: signal, createEffect: (of, then) => effects.push(() => then(of())), onCleanup: () => {} }, "../../kit": { phone: () => phone }, "./api": api, "./remoteWords": words, "./profileWrites": writes, "./SetupFields": { openOut: () => {}, Inputs } }, h);
+  const K = await loadTsx("settings/integrations/SetupKinds", { "solid-js": { createSignal: signal, createEffect: (of, then) => effects.push(() => then(of())), onCleanup: () => {} }, "../../kit": { phone: () => phone }, "../../shell/refusals": { asSentence }, "./api": api, "./remoteWords": words, "./profileWrites": writes, "./SetupFields": { openOut: () => {}, Inputs, WayLine } }, h);
   const rows = { connections: connected ? ["con_had"] : [], profiles: again ? ["ipr_again"] : [] };
   const sent = [];
   const holds = [];
@@ -546,7 +551,8 @@ async function remoteSheet({ start, end = { state: "done" }, again = false, conn
     level: () => "standard",
     say: () => {},
     Can: () => null,
-    words: (r, f) => f,
+    // The frame's `words` (`failureCopy`) says a hub's plain sentence through `plainWords`: a capital, no full stop.
+    words: (r, f) => plainWords(r, "") || f,
     use: (p) => (parts = p),
     install: async () => {
       await rpc("install", () => {});
@@ -587,6 +593,8 @@ async function remoteSheet({ start, end = { state: "done" }, again = false, conn
     paste: (v) => field.onInput(v),
     enter: (more = {}) => keyDown({ key: "Enter", isComposing: false, preventDefault() {}, target: {}, ...more }),
     field: () => field,
+    /** Presses a quiet line of the sheet's by its words ("Paste address instead"). */
+    pick: (what) => lines.findLast((l) => l.words === what).onPick(),
     /** How often the pasted address's field was given the caret; `focusOn` says what has it ("body": dropped). */
     focused: () => focused,
     focusOn: (what) => (globalThis.document.activeElement = what === "body" ? globalThis.document.body : what),
@@ -1165,7 +1173,8 @@ test("a refused address is said, frees Finish and can be sent again; the caret g
     answers[n](no);
     await waitFor(() => !act.busy, { label: "Finish free again" });
     await tick(20);
-    assert.ok(sheet.said.includes(no), "the hub's own words");
+    assert.ok(sheet.said.includes("That address carries no sign-in code: paste the whole address from the address bar."), "the hub's own words, closed as the page's own are");
+    assert.ok(!sheet.said.includes(no), "never as the hub wrote it for its logs");
     assert.equal(sheet.stage(), "working", "still waiting: put right in place");
     assert.equal(sheet.focused(), caret, `focus on ${where}`);
   }
@@ -1188,6 +1197,61 @@ test("a program's sign-in: Finish stays busy once its address is taken, until it
   assert.deepEqual(sheet.finished, []);
   tested({ ok: true });
   await waitFor(() => sheet.finished.length === 1, { label: "connected" });
+});
+
+test("a program's sign-in the vendor sent back by itself, the paste open: Finish is busy and the field held until its test has ended", async () => {
+  let end;
+  let tested;
+  const sheet = await waiting({ start: started(), cli: true, end: new Promise((r) => (end = r)), finish: async () => "that address carries no sign-in code", test: () => new Promise((r) => (tested = r)) });
+  sheet.pick("Paste address instead");
+  const act = sheet.act();
+  assert.deepEqual([act.label, act.busy], ["Finish", false], "still to be pasted, or not");
+  // A wrong address, refused, and still said as the vendor sends the member back.
+  sheet.paste("http://127.0.0.1:51180/");
+  act.on();
+  await waitFor(() => sheet.said.includes("That address carries no sign-in code."), { label: "the refusal said" });
+  assert.equal(act.busy, false);
+  sheet.said.length = 0;
+  end({ state: "done" });
+  await waitFor(() => tested, { label: "the program's test on its way" });
+  assert.ok(sheet.said.includes(""), "the refusal is gone: its address is no longer needed");
+  assert.equal(act.busy, true, "nothing is left to paste");
+  assert.equal(sheet.stage(), "working");
+  sheet.paste(BACK);
+  act.on();
+  sheet.enter();
+  await tick();
+  assert.deepEqual(finishes(sheet), ["http://127.0.0.1:51180/"], "an address pasted now is never sent");
+  tested({ ok: true });
+  await waitFor(() => sheet.finished.length === 1, { label: "connected" });
+});
+
+test("a program whose test failed after the vendor's return: Try again starts with Finish free", async () => {
+  let end;
+  const sheet = await waiting({ cli: true, end: new Promise((r) => (end = r)), test: async () => ({ ok: false, reason: "" }) });
+  end({ state: "done" });
+  await waitFor(() => sheet.stage() === "failed", { label: "the test's failure" });
+  assert.equal(sheet.act().label, "Try again");
+  // The same answer ends the new try at once, so its Finish is read as it starts.
+  sheet.said.length = 0;
+  sheet.act().on();
+  assert.equal(sheet.stage(), "working");
+  assert.ok(sheet.said.includes(false) && !sheet.said.includes(true), "nothing is on its way");
+});
+
+test("Paste address instead gives the field the caret, but on a phone", async () => {
+  for (const [phone, caret] of [[false, 1], [true, 0]]) {
+    const sheet = await waiting({ start: started(), phone });
+    assert.equal(sheet.act().label, "Open the page again", "the hub takes the return itself");
+    sheet.effects();
+    await tick(20);
+    assert.equal(sheet.focused(), 0, "nothing to type in yet");
+    sheet.pick("Paste address instead");
+    assert.equal(sheet.act().label, "Finish");
+    sheet.effects();
+    await tick(20);
+    assert.equal(sheet.focused(), caret, `phone ${phone}`);
+  }
 });
 
 test("the field takes the caret as it comes, but on a phone", async () => {

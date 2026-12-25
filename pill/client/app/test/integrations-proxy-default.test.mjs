@@ -76,12 +76,12 @@ test("default on: a built-in tool, a machine's own tool and MCP server, and a pl
     assert.equal(e.proxyAllowed, true, `${id}: a manifest can no longer shut it`);
     assert.equal(e.proxyOptIn, true, `${id}: the owner's switch`);
     assert.equal(D.othersOn({ default_node_id: "m" }), true, `${id}: nothing said is on`);
-    assert.match(D.runsSays(e, { default_node_id: "m" }, 0, studio), /^Agents on other machines and in cloud sandboxes use it through Pill\./, id);
+    assert.match(D.othersSays(e, true, ["Mac Studio"]), /^Agents on other machines and in cloud sandboxes use it through Pill\./, id);
   }
   // A vendor's hosted server: the hub calls it for every machine, with no switch.
   const notion = byId("notion");
   assert.equal(notion.proxyOptIn, false);
-  assert.match(D.runsSays(notion, { default_node_id: "m" }, 1, studio), /Agents everywhere use it through Pill\./);
+  assert.match(detail, /<Show when=\{e\(\)\.tier !== "remote"\}>\s*<RunsOn /, "nor a Runs on");
   // A plugin of each mode, on its connection with nothing said.
   for (const mode of ["cli", "stdio_mcp", "remote_mcp"]) assert.equal(G.pluginProxyOn({ runs: runs(mode) }, {}), true, mode);
   // The switch reads the same word on both pages, and its label is one.
@@ -91,8 +91,7 @@ test("default on: a built-in tool, a machine's own tool and MCP server, and a pl
 });
 
 test("the owner's off: only `proxy_allowed: false` on the connection keeps it to its machine", () => {
-  for (const id of ["github", "docker", "dia"]) assert.equal(D.runsSays(byId(id), { default_node_id: "m", proxy_allowed: false }, 0, studio), "Only threads on Mac Studio can use it.", id);
-  assert.equal(D.runsSays(byId("docker"), { proxy_allowed: false }, 0, studio), "Only threads on its own machine can use it.");
+  for (const id of ["github", "docker", "dia"]) assert.equal(D.othersSays(byId(id), D.othersOn({ default_node_id: "m", proxy_allowed: false }), ["Mac Studio"]), "Only threads on Mac Studio can use it.", id);
   assert.equal(D.othersOn({ proxy_allowed: false }), false);
   assert.equal(G.pluginProxyOn({ runs: runs("stdio_mcp", { local_host_only: true }) }, { proxy_allowed: false }), false);
   // Off holds at once, on both pages; on again asks first.
@@ -103,7 +102,7 @@ test("the owner's off: only `proxy_allowed: false` on the connection keeps it to
 test("Runs on says a machine's own entry (local_host_only) is reached from elsewhere when on", () => {
   for (const id of ["docker", "dia", "freecad", "tailscale"]) {
     assert.equal(byId(id).local, true, id);
-    assert.equal(D.runsSays(byId(id), { default_node_id: "m" }, 0, studio), "Agents on other machines and in cloud sandboxes use it through Pill. It always runs on Mac Studio.", id);
+    assert.equal(D.othersSays(byId(id), true, ["Mac Studio"]), "Agents on other machines and in cloud sandboxes use it through Pill. It always runs on Mac Studio.", id);
   }
   assert.doesNotMatch(detail, /if \(e\.local \|\| /, "no local_host_only short cut");
 });

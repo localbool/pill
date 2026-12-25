@@ -185,7 +185,7 @@ test("a sign-in its machine could not finish says why, and never blames the code
     await openSheet(app, "gcp");
     await toField(app, "gcp");
     await paste(app, OFFLINE);
-    assert.ok(await press(app, /^Finish sign-in$/));
+    assert.ok(await press(app, /^Finish$/));
     assert.ok(await until(async () => (await words(app)).includes(OFFLINE_SAYS)), await words(app));
     assert.doesNotMatch(await words(app), /That code did not work|exit code/);
     await nothingLeft(app, "gcp");
@@ -201,8 +201,8 @@ test("Google Cloud: the pasted code goes once to the waiting program, and the pr
     await toField(app, "gcp");
     assert.match(await words(app), /Waiting for code\s+accounts\.google\.com/);
     assert.doesNotMatch(await words(app), /Session ID/, "Google Cloud names no session");
-    assert.deepEqual((await buttons(app)).map((b) => b.t).sort(), ["Finish sign-in", "Stop waiting"], "Stop waiting stands in for Cancel");
-    assert.ok((await buttons(app)).find((b) => b.t === "Finish sign-in").off, "nothing to finish with yet");
+    assert.deepEqual((await buttons(app)).map((b) => b.t).sort(), ["Finish", "Stop waiting"], "Stop waiting stands in for Cancel");
+    assert.ok((await buttons(app)).find((b) => b.t === "Finish").off, "nothing to finish with yet");
     // The field takes the focus in the frame that first draws it (SetupKinds.tsx), and headless Chrome's next frame can
     // come over a second after the field is in the page: waited for here, and still asserted below.
     await until(() => app.run(`document.activeElement === document.querySelector(${J(FIELD)})`));
@@ -210,19 +210,19 @@ test("Google Cloud: the pasted code goes once to the waiting program, and the pr
     assert.deepEqual([box.focus, box.off, box.spell, box.border], [true, "off", "false", "0px"], J(box));
     assert.ok(box.radius >= 16, `a pill: ${box.radius}`);
 
-    assert.ok(await press(app, /^Open page again$/));
+    assert.ok(await press(app, /^Open the page again$/));
     assert.equal((await app.run("globalThis.__pasteOpened")).length, 2, "again, only when asked");
 
     // Not a code: said at the field, and nothing sent.
     await paste(app, "two words");
-    assert.ok(await press(app, /^Finish sign-in$/));
+    assert.ok(await press(app, /^Finish$/));
     assert.ok(await until(async () => /no spaces/.test(await words(app))));
     assert.equal((await sent(app, "integration.owner_step_input")).length, 0);
 
     // Refused before the program had it: the field is back, for another paste.
     await app.run(`(globalThis.__pasteRefuse = "the machine is busy: try again", true)`);
     await paste(app, GOOD);
-    assert.ok(await press(app, /^Finish sign-in$/));
+    assert.ok(await press(app, /^Finish$/));
     assert.ok(await until(async () => /The machine is busy/.test(await words(app))), await words(app));
     assert.equal(await app.run(`document.querySelector(${J(FIELD)}).value`), "", "the code sent is not kept in the field");
 
@@ -253,7 +253,7 @@ test("Firebase: its session ID shows beside the field, and its second step takes
     await sleep(700);
     assert.ok(await app.run(`!!document.querySelector(${J(FIELD)})`), "its first step has ended, and the sheet still waits for the code");
     await paste(app, GOOD);
-    assert.ok(await press(app, /^Finish sign-in$/));
+    assert.ok(await press(app, /^Finish$/));
     assert.ok(await until(async () => /Checking code/.test(await words(app))), await words(app));
     assert.ok(await until(async () => /Profile name/.test(await words(app))), `connected: ${await words(app)}`);
     assert.match(await words(app), /^Connected$/m, "no account came back: said to be connected, never as the product");
@@ -275,7 +275,7 @@ test("a second Google account signs in beside the first, on the one connection",
       assert.match(await words(app), /^New .+ profile$/m, "a second profile's sheet");
       await toField(app, id);
       await paste(app, GOOD);
-      assert.ok(await press(app, /^Finish sign-in$/));
+      assert.ok(await press(app, /^Finish$/));
       assert.ok(await until(async () => /Profile name/.test(await words(app))), `${id}: ${await words(app)}`);
       assert.deepEqual(made(app, id), { connections: 1, profiles: 2 }, id);
       assert.ok(await press(app, /^Done$/));
@@ -315,7 +315,7 @@ test("a code that does not work, Stop waiting and Escape leave nothing behind, a
       await toField(app, id);
       assert.deepEqual(made(app, id), { connections: 1, profiles: 1 }, `${id}: made for the sign-in under way`);
       await paste(app, "4/wrong");
-      assert.ok(await press(app, /^Finish sign-in$/));
+      assert.ok(await press(app, /^Finish$/));
       assert.ok(await until(async () => /That code did not work\. Try again for a new one/.test(await words(app))), `${id}: ${await words(app)}`);
       assert.doesNotMatch(await words(app), /exit code|Login failed/, "in plain words");
       assert.equal(await app.run(`!!document.querySelector(${J(FIELD)})`), false, "a spent code's field is gone");

@@ -138,6 +138,7 @@ const closeSheets = async (app) => {
 
 // A section's id is its heading's (LSection): the section is the one it labels.
 const HOST = "section[aria-labelledby=int-host]";
+const RUNS = "section[aria-labelledby=int-runs]";
 const SWITCH = `document.querySelector('${HOST} [role=switch], ${HOST} .u-switch')`;
 const switchOn = `(() => { const s = ${SWITCH}; return !!s && (s.getAttribute('aria-checked') === 'true' || s.dataset.state === 'checked' || s.hasAttribute('data-checked')); })()`;
 const caption = `(document.querySelector('${HOST} .um-int-say')?.textContent ?? '')`;
@@ -210,11 +211,11 @@ async function walk(app, tag, mode, w) {
   await closeSheets(app);
   set("dia", true);
 
-  // Notion, a vendor's own server: no switch, the hub calls it for every machine.
+  // Notion, a vendor's own server: no Runs on and no switch, the hub calls it for every machine; What runs says where.
   await settings(app, "integrations", "notion");
-  await app.until(`!!document.querySelector('${HOST}')`, 12_000).catch(() => {});
-  await scrollTo(app, HOST);
-  await shot(app, "detail-notion-hosted", `!${SWITCH} && ${caption}.includes('Agents everywhere use it through Pill')`, tag);
+  await app.until(`!!document.querySelector('${RUNS}')`, 12_000).catch(() => {});
+  await scrollTo(app, RUNS);
+  await shot(app, "detail-notion-hosted", `!document.querySelector('${HOST}') && !${SWITCH} && document.querySelector('${RUNS}')?.textContent.includes('Sign-in kept on')`, tag);
 
   // A connection from before integrations: Remote access, host machine only.
   if (w.legacy) {

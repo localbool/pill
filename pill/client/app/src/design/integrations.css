@@ -351,6 +351,9 @@ html[data-mode="paper"] .um-int-ic {
   gap: 8px;
   min-width: 0;
 }
+.um-int-tool > code {
+  font: var(--u-t-code);
+}
 
 /* ── add custom plugin: one choice, one form, and what came of it ─────────────────────────────────────────── */
 :is(.u-col, .us-col) > * + .um-int-add {
@@ -494,7 +497,8 @@ html[data-u-at="phone"] .um-int-add-out > .us-sec + .us-sec {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px 16px;
+  /* "Open the page again" and a session's pill share a 390px phone's line: 16px between them would wrap it. */
+  gap: 8px;
 }
 .um-int-paste-now {
   gap: 2px 16px;
@@ -1392,8 +1396,9 @@ html[data-mode="paper"] .um-int-tg .um-int-qr {
 }
 .um-int-way:not([data-back]) > span {
   text-decoration: underline;
-  text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
-  text-underline-offset: 3px;
+  text-decoration-color: color-mix(in srgb, currentColor 72%, transparent);
+  /* Clear of a "g": "Use a session string instead". */
+  text-underline-offset: 4px;
 }
 .um-int-way > .u-ic {
   flex: none;

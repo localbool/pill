@@ -18,13 +18,14 @@ import { CopyButton } from "../../kit/Code";
 import { PLACE_WORDS } from "../../kit/permission";
 import { qrSvg } from "../../qr";
 import { Ic } from "../../ui";
+import { asSentence } from "../../shell/refusals";
 import { hubSaidFeatures, hubTakesSignInCodes } from "../../sync";
 import { LRow, LRows } from "../DetailParts";
 import { Apart, FaultNote, ToolSays } from "./parts";
 import { checkFailedAfterSignIn } from "./setupEnd";
 import { REMOTE_MCP_CALLBACK_PATH, REMOTE_MCP_PASTE_REDIRECT, connect, connectionOf, disconnect, hubCallbackOrigin, install, integrationRows, onRemoteMcpCallback, openPrivacyPane, ownerStep, profileTest, readStepOutput, remoteMcpOauthCancel, remoteMcpOauthStart, telegramLack, updateConnection, waitRemoteMcpOauth } from "./api";
 import type { PrivacyPane, RemoteMcpOauthStarted, RemoteMcpOauthWait, StepFound, StepPrompt, TelegramMode } from "./api";
-import { AUTH_STATE_WORD, VAULT_UNLOCKS, brokered, cap, cliRedirect, eachMachine, entryOf, fillUrl, hubSignIn, licenseSays, linkLabel, osWord, pastesCode, selectVars, serverHost, vendorOf, versionSays } from "./catalog";
+import { AUTH_STATE_WORD, VAULT_UNLOCKS, brokered, cap, cliRedirect, eachMachine, entryOf, fillUrl, hubSignIn, licenseSays, linkLabel, osWord, pastesCode, selectVars, serverHost, serverRow, versionSays } from "./catalog";
 import { valuesSent } from "./profileWrites";
 import { LINK_ID } from "./stripeLink";
 import { remoteStartWords } from "./remoteWords";
@@ -363,6 +364,7 @@ function NoneKind(p: { x: Setup }): JSX.Element {
   });
   const by = () => x.entry.runs.by;
   const ver = versionSays(x.entry);
+  const server = serverRow(x.entry);
   return (
     <>
       <Apart entry={x.entry} catalog={x.catalog()} onGo={x.goTo} />
@@ -370,9 +372,9 @@ function NoneKind(p: { x: Setup }): JSX.Element {
         facts={
           hosted
             ? [
-                { k: "Server", v: x.entry.runs.customHost ? "Your server" : <code>{serverHost(x.entry.runs.host, x.entry.setup)}</code> },
-                ...(x.entry.runs.customHost ? [] : [{ k: "Run by", v: vendorOf(x.entry) }]),
-                { k: "Source", v: "Closed", help: "Pill cannot inspect it." },
+                // Where it runs, never who runs it, as its page says it.
+                { k: "Server", v: server.address ? <code>{server.says}</code> : server.says },
+                { k: "Source", v: "Pill cannot inspect it" },
               ]
             : [
                 {
@@ -450,7 +452,7 @@ export const codeMiss = (code: string): string =>
  * A program's own sign-in from any browser, with nothing listening on its machine (gcloud, Firebase): its page opens
  * here, the member approves there, and pastes the code it shows. The program either waits for that code (`gcloud`, on
  * its standard input) or takes it in a second step (`firebase login <code>`); the sheet is the same for both
- * (`Flow.code`). The code is held only in its field: read once as Finish sign-in is pressed, and the field emptied
+ * (`Flow.code`). The code is held only in its field: read once as Finish is pressed, and the field emptied
  * before it is sent. Stopping, closing or running out takes back what the sheet made, as any live sign-in does.
  *
  * A hub that takes no such code (`hubTakesSignInCodes`) is asked for nothing: the sheet says to update it, with no
@@ -481,7 +483,7 @@ function PasteKind(p: { x: Setup }): JSX.Element {
     const first = !found().url && !!f.url;
     setFound(f);
     if (!first) return;
-    // Opened once, by itself; a browser that holds it back leaves "Open page again" beside the field.
+    // Opened once, by itself; a browser that holds it back leaves "Open the page again" beside the field.
     openOut(f.url);
     x.say("Sign-in page open");
     // Held as long as a live session runs. A second step (`firebase login <code>`) waits on no session of the
@@ -514,7 +516,7 @@ function PasteKind(p: { x: Setup }): JSX.Element {
     const said = await t.send(given);
     if (!said || !x.live(gen)) return;
     setSent(false);
-    setMiss(said);
+    setMiss(asSentence(said));
   };
   // A sign-in that failed, ran out or was stopped has spent its page and its code: neither is left on the idle sheet.
   // Not `sent`: the failure's own sentence turns on it, until the next try.
@@ -548,7 +550,7 @@ function PasteKind(p: { x: Setup }): JSX.Element {
     act: () =>
       working(x)
         ? asks()
-          ? { label: "Finish sign-in", on: () => void finish(), disabled: !code().trim() }
+          ? { label: "Finish", on: () => void finish(), disabled: !code().trim() }
           : null
         : behind()
           ? null
@@ -598,7 +600,7 @@ function PasteKind(p: { x: Setup }): JSX.Element {
           </div>
           <div class="um-int-paste-row">
             <Btn icon="i-open" onClick={() => void openOut(found().url)}>
-              Open page again
+              Open the page again
             </Btn>
             <Show when={found().session}>
               {(id) => (
@@ -1077,6 +1079,10 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
         else x.to("failed", end.away ? lost : x.words(end.reason, closedIt));
         return takeBack();
       }
+      // Signed in, by the address pasted or the vendor's own way back: nothing is left to paste while it is finished,
+      // and an address refused before it is put right.
+      setSending(true);
+      setMiss("");
       if (cli) {
         // The hub handed the machine its token: the program's own test, there.
         const t = await profileTest(x.entry.id, made.id, x.host());
@@ -1111,7 +1117,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
     // again meanwhile: this answer is not the new try's.
     if (!said || !x.live(gen)) return;
     setSending(false);
-    setMiss(x.words(said, said));
+    setMiss(asSentence(x.words(said, said)));
     // The field was held while the address was out, which drops a caret in it: given back, never taken from a control
     // the member has moved to.
     requestAnimationFrame(() => {
@@ -1755,10 +1761,10 @@ function TelegramKind(p: { x: Setup }): JSX.Element {
       <span>{`${waitsOn()}…`}</span>
     </>
   );
-  /** What stands under the field: this sheet's own check, else what Telegram said of the last answer. */
+  /** What stands under the field, a sentence: this sheet's own check, else what Telegram said of the last answer. */
   const wrong = () => {
     const q = prompt();
-    return miss() || (q && edited() !== q.seq && !busy() ? (q.error ?? "") : "");
+    return asSentence(miss() || (q && edited() !== q.seq && !busy() ? (q.error ?? "") : ""));
   };
   /** The one thing asked for now. Enter does what the primary does. */
   function Ask(o: { label: string; value: string; onInput: (v: string) => void; error: string; hint?: string; placeholder?: string; type?: "tel"; inputmode?: string; autocomplete: string }): JSX.Element {

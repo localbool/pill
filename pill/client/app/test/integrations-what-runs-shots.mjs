@@ -5,7 +5,7 @@
 //   1-comes-with-pill-<id>     "What runs" of a helper of Pill's own (Zoho Cliq): By Pill, Comes with Pill
 //   2-own-install-<id>         "What runs" of a program the member installs (Tailscale, Google Cloud): Your own install
 //   3-add-sheet-<id>           the Add sheet of one with no sign-in: KiCad (the same), FFmpeg (Homebrew's) and CoinGecko
-//                              (a hosted server: its address and who runs it, no tool nor version)
+//                              (a hosted server: its address, never who runs it, no tool nor version)
 //   4-pinned-<id>              "What runs" of a program of Pill's it downloads (Dia Browser, UK Legislation): Pinned, checked
 //   5-homebrew-<id>            "What runs" of one Homebrew installs (FFmpeg): Homebrew or your own install
 //
@@ -36,7 +36,7 @@ const PAGES = [
   { name: "2-own-install", id: "gcp", must: [HELD], never: [CHECKED, "Pinned"] },
   { name: "3-add-sheet", id: "kicad", sheet: true, must: ["by KiCad", HELD], never: [CHECKED, "Pinned", "Homebrew"] },
   { name: "3-add-sheet", id: "ffmpeg", sheet: true, must: ["by FFmpeg", BREW], never: [CHECKED, "Pinned"] },
-  { name: "3-add-sheet", id: "coingecko", sheet: true, must: ["Server mcp.api.coingecko.com", "Run by CoinGecko", "Closed", "Pill cannot inspect it."], never: [CHECKED, "Pinned", "Tool", "Version"] },
+  { name: "3-add-sheet", id: "coingecko", sheet: true, must: ["Server mcp.api.coingecko.com", "Source Pill cannot inspect it"], never: ["Run by", "Closed", CHECKED, "Pinned", "Tool", "Version"] },
   { name: "4-pinned", id: "dia", must: ["By Pill", "Pinned", CHECKED], never: [HELD, "pill-tech"] },
   { name: "4-pinned", id: "uk-legislation", must: ["By Pill", "Pinned", CHECKED], never: [HELD, "pill-tech"] },
   { name: "5-homebrew", id: "ffmpeg", must: ["By FFmpeg", BREW], never: [CHECKED, "Pinned"] },

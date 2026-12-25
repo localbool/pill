@@ -1245,7 +1245,7 @@ chip:
 |---|---|---|
 | `open_source_cli` | Nothing | **What runs**: the tool, who makes it and its license under **Source** |
 | `open_source_mcp` | Nothing | **What runs**: the tool, who makes it and its license under **Source** |
-| `official_remote_mcp` | Nothing | **What runs**: **Server**, **Run by** the vendor, and **Source** ("Pill cannot inspect it"); the sign-in sheet says who runs the server and that its code is closed |
+| `official_remote_mcp` | Nothing | **What runs**: **Server** (the address its profiles reach, "2 servers" where they reach several, "Hosted" where a service has no one address, or "Your server"), **Sign-in kept on** once it has a profile, and **Source: Pill cannot inspect it**, never who runs it. The list of connected integrations says the same server under **Runs on** ("Hosted server" where there is no one address); the sign-in sheet says where the server runs and that Pill cannot inspect its code |
 | `custom` | A **Custom** chip, outlined, beside its name | Its page's **What it runs** (see [Adding your own](#adding-your-own)) |
 
 Search still finds a hosted server by "Official Remote MCP". pill prefers

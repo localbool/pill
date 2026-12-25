@@ -12,6 +12,8 @@
 //   3a-phone-idle         the phone number
 //   3b-phone-code         the code, and where Telegram sent it
 //   3c-phone-code-wrong   a wrong one
+//   3d-phone-code-refused one its machine would not take, in its own words (owner_step.rs), closed as a sentence: the one
+//                         answer stood in here, as a sign-in reaches it only by losing a race
 //   4a-password           the cloud password, with the account's hint
 //   4b-password-wrong     a wrong one
 //   4c-checking           signed in, the profile being checked
@@ -59,6 +61,23 @@ async function shot(app, name, tag, { must = [], never = [], page = false } = {}
   notes.push(`${name}-${tag}: ${bad.length ? `NOT AS ASKED ${bad.join("; ")} | ${words.replace(/\s+/g, " ").slice(0, 500)}` : "ok"}`);
   if (bad.length) missed.push(`${name}-${tag}: ${bad.join("; ")}`);
 }
+
+/** The machine's own words for an answer it was not asked for (`owner_step.rs`), as it writes them for its logs. */
+const REFUSED = "that sign-in is not asking for that now";
+/** While `__tgRefuse` is set, the page's line to the sync worker answers what is typed with it. */
+const REFUSE = `(() => {
+  const Real = globalThis.Worker;
+  globalThis.Worker = class extends Real {
+    postMessage(m, ...rest) {
+      if (globalThis.__tgRefuse && m?.op === "cmd" && m.name === "integration.owner_step_input") {
+        const why = globalThis.__tgRefuse;
+        const data = { op: "answer", answer: { id: m.id, ok: false, reason: why, rejected: { kind: "invalid", why } } };
+        return void setTimeout(() => this.dispatchEvent(new MessageEvent("message", { data })), 40);
+      }
+      return super.postMessage(m, ...rest);
+    }
+  };
+})();`;
 
 const load = async (app, mode) => {
   await app.send("Page.navigate", { url: "about:blank" });
@@ -138,10 +157,16 @@ async function walk(app, node, bare, tag, mode) {
   await press(app, /^Send code$/);
   await until(() => field(app, "Code"), 60_000);
   await shot(app, "3b-phone-code", tag, { must: ["Sent to your Telegram app", "Continue", "Stop waiting"] });
+  await app.run(`(globalThis.__tgRefuse = ${J(REFUSED)}, true)`);
+  await type(app, "Code", "00000");
+  await press(app, /^Continue$/);
+  await until(async () => /not asking for that/.test(await sheetText(app)));
+  await shot(app, "3d-phone-code-refused", tag, { must: ["That sign-in is not asking for that now."] });
+  await app.run("(globalThis.__tgRefuse = '', true)");
   await type(app, "Code", "00000");
   await press(app, /^Continue$/);
   await until(async () => /not right/.test(await sheetText(app)));
-  await shot(app, "3c-phone-code-wrong", tag, { must: ["That code is not right"] });
+  await shot(app, "3c-phone-code-wrong", tag, { must: ["That code is not right."] });
   await type(app, "Code", CODE);
   await press(app, /^Continue$/);
   await until(() => passwordField(app));
@@ -149,7 +174,7 @@ async function walk(app, node, bare, tag, mode) {
   await typePassword(app, "a wrong one");
   await press(app, /^Continue$/);
   await until(async () => /not right/.test(await sheetText(app)));
-  await shot(app, "4b-password-wrong", tag, { must: ["That password is not right", "Your hint: my dog"] });
+  await shot(app, "4b-password-wrong", tag, { must: ["That password is not right.", "Your hint: my dog"] });
   await typePassword(app, PASSWORD);
   await press(app, /^Continue$/);
   await until(async () => /Signed in\./.test(await sheetText(app)));
@@ -185,6 +210,7 @@ for (const [view, width, height, finger] of VIEWS) {
   const app = await openApp({ width, height, plugins: true });
   const nodes = [];
   try {
+    await app.send("Page.addScriptToEvaluateOnNewDocument", { source: REFUSE });
     if (finger) await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
     nodes.push(await telegramNode(app));
     nodes.push(await telegramNode(app, { name: "Bare server", holds: false }));

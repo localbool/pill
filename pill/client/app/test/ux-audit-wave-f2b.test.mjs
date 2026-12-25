@@ -194,8 +194,8 @@ test("UX-20(2): Discuss, Open and Dismiss go in one .ask-trail whenever two or m
 // ── UX-20(3): a profile keeps its own case ──────────────────────────────────────────────────────────────────────────
 
 test("UX-20(3): the phone's second line keeps a login's case and capitalizes On only where no profile comes first", async () => {
-  const A = await loadTsx("settings/integrations/Area", { "./catalog": { cap }, "../../ui": { str } });
-  const s = (profiles, on) => A.connectedSecond({ profiles, on });
+  const A = await loadTsx("settings/integrations/Area", { "./catalog": { cap, HOSTED_SERVER: "Hosted server", YOUR_SERVER: "Your server" }, "../../ui": { str } });
+  const s = (profiles, on, tier) => A.connectedSecond({ profiles, on, tier });
   assert.equal(s("dev-sam", ""), "dev-sam");
   assert.equal(s("ops-bot", "Mac Studio"), "ops-bot, on Mac Studio");
   assert.equal(s("dev-sam, ops-bot", ""), "dev-sam, ops-bot");
@@ -203,6 +203,11 @@ test("UX-20(3): the phone's second line keeps a login's case and capitalizes On 
   assert.equal(s("", "Mac mini"), "On Mac mini");
   assert.equal(s("", "Any machine"), "On any machine");
   assert.equal(s("Mac Studio", "Mac Studio"), "On Mac Studio", "a profile named after its machine is said once");
+  for (const on of ["mcp-eu.mixpanel.com", "2 servers", "Hosted server", "Your server"]) assert.equal(s("Northfield", on, "remote"), "Northfield", `${on}: its page says where it is`);
+  assert.equal(s("", "mcp.notion.com", "remote"), "On mcp.notion.com", "no profile yet: where it is");
+  assert.equal(s("", "Hosted server", "remote"), "On a hosted server");
+  assert.equal(s("", "Your server", "remote"), "On your server");
+  assert.equal(s("Work", "Mac Studio", "mcp"), "Work, on Mac Studio", "a machine is still said");
   assert.equal(s("", ""), "");
   const area = read("settings/integrations/Area.tsx");
   assert.match(area, /withReason\(connectedSecond\(/, "the phone's row reads it");

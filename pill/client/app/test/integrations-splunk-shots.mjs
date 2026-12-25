@@ -2,7 +2,7 @@
 // Layer 3 (engineering/ui-quality-gate), at desktop (1440x900, a mouse), tablet (834x1194, a finger) and phone (390x844,
 // a finger), in Ink (dark) and Paper (light), against the branch's own hub and stand-in node:
 //
-//   a-splunk-page        Splunk's page before it is connected: What runs says "Your server" (Server and Run by), never
+//   a-splunk-page        Splunk's page before it is connected: What runs says "Your server" once, with no operator, never
 //                        a vendor host, a brace or an empty <code>
 //   b-splunk-setup       Connect Splunk: the MCP server URL (typed bare, finished to https:// as the hub reads it), the
 //                        encrypted token's sealed field, the level, and its sign-in kept on the hub
@@ -149,7 +149,7 @@ function seed(app) {
 async function before(app, tag, mode) {
   await open(app, mode);
   await page(app, ["splunk"]);
-  await shot(app, "a-splunk-page", tag, { scope: ".us-page", ready: `${text(".us-page")}.toLowerCase().includes('what runs')`, must: ["Splunk", "What runs", "Your server"], never: ["undefined", "{endpoint", "splunk.com", "on its own servers"] });
+  await shot(app, "a-splunk-page", tag, { scope: ".us-page", ready: `${text(".us-page")}.toLowerCase().includes('what runs')`, must: ["Splunk", "What runs", "Your server"], never: ["undefined", "{endpoint", "splunk.com", "on its own servers", "Run by"] });
 
   await openSheet(app, "splunk");
   await typeUrl(app, TYPED);
@@ -166,7 +166,7 @@ async function before(app, tag, mode) {
 async function after(app, tag, mode) {
   await open(app, mode);
   await page(app, ["splunk"]);
-  await shot(app, "c-splunk-connected", tag, { scope: ".us-page", ready: `${text(".us-page")}.includes('Security')`, must: ["Splunk", "Security", "Your server", "runs on your own server"], never: ["undefined", "{endpoint", "on its own servers"] });
+  await shot(app, "c-splunk-connected", tag, { scope: ".us-page", ready: `${text(".us-page")}.includes('Security')`, must: ["Splunk", "Security", "Your server", "Sign-in kept on"], never: ["undefined", "{endpoint", "on its own servers", "runs on your own server", "Runs on", "RUNS ON"] });
   await page(app, ["splunk", "security"]);
   await shot(app, "d-splunk-profile", tag, { scope: ".us-page", ready: `${text(".us-page")}.includes('MCP server URL')`, must: ["Security", "MCP server URL", KEPT, "Read-only"], never: ["undefined", "{endpoint"] });
 }

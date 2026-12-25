@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { load } from "./ts.mjs";
 
-const { plainWords, toolFailureWords } = await load("shell/refusals");
+const { asSentence, plainWords, toolFailureWords } = await load("shell/refusals");
 const { linkWord, lineFault, forgetHub, keepHub, heldHub, holdHub, signInAgain, HUB_KEY, inDesktop, showSignInAgain } = await load("shell/link");
 
 test("a plugin's or a sandbox's own words are kept", () => {
@@ -42,6 +42,20 @@ test("one sentence is said without its last stop; two or more keep it, so none r
   // A tool's own words the same.
   assert.equal(toolFailureWords("Error: access denied to registry.npmjs.org.", ""), "Access denied to registry.npmjs.org");
   assert.equal(toolFailureWords("Error: access denied. Sign in at registry.npmjs.org.", ""), "Access denied. Sign in at registry.npmjs.org.");
+});
+
+test("a field's error is closed as a sentence, once; a toast's words stay as they were", () => {
+  const hub = "that address carries no sign-in code: paste the whole address from the address bar";
+  assert.equal(asSentence(plainWords(hub, "")), "That address carries no sign-in code: paste the whole address from the address bar.");
+  assert.equal(asSentence(plainWords(`${hub}.`, "")), asSentence(plainWords(hub, "")), "with the hub's own full stop or without");
+  for (const said of ["Paste the code first.", "Really?", "Stop!", "Still checking…"]) assert.equal(asSentence(said), said, "closed already");
+  for (const said of ['It said "no."', "It said “no.”", "Not now (try later.)", "It said 'stop!'"]) assert.equal(asSentence(said), said, "closed inside its quote or bracket");
+  assert.equal(asSentence('It said "no"'), 'It said "no".');
+  assert.equal(asSentence("Not saved (busy)"), "Not saved (busy).");
+  assert.equal(asSentence("  Not saved \n"), "Not saved.");
+  assert.equal(asSentence(""), "", "no error is no sentence");
+  assert.equal(asSentence("   "), "");
+  assert.equal(plainWords("that name is taken.", ""), "That name is taken", "plainWords still leaves it off");
 });
 
 test("ids, command and field names, JSON, stacks and panics are never shown", () => {

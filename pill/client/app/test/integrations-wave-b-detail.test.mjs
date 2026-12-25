@@ -218,10 +218,9 @@ test("#14665 P2-1: an entry's switch starts on, and the owner turns it off at on
   const resend = byId("resend");
   const studio = [mac("m", "Mac Studio")];
   // Nothing said on the connection: the manifest's word, so on, and the page says agents elsewhere use it.
-  assert.equal(D.runsSays(resend, { default_node_id: "m" }, 1, studio), "Agents on other machines and in cloud sandboxes use it through Pill. The sign-in never leaves Mac Studio.");
   assert.equal(D.othersSays(resend, true, ["Mac Studio"]), "Agents on other machines and in cloud sandboxes use it through Pill. It always runs on Mac Studio.");
   // The owner's off wins over the manifest, as the hub's `proxy_allowed_for` reads it.
-  assert.equal(D.runsSays(resend, { default_node_id: "m", proxy_allowed: false }, 1, studio), "Only threads on Mac Studio can use it.");
+  assert.equal(D.othersSays(resend, D.othersOn({ default_node_id: "m", proxy_allowed: false }), ["Mac Studio"]), "Only threads on Mac Studio can use it.");
   // The switch reads the connection (on unless it says false); off writes `proxy_allowed: false` with no confirm; and
   // one that is on is never disabled, so it can be turned off even where a machine cannot hold calls from elsewhere.
   assert.match(detail, /const on = \(\) => othersOn\(props\.k\);/);
@@ -399,29 +398,28 @@ test("Health's action is the fix, and a paired browser's is Test connection", ()
 test("Runs on says a machine that is gone in the middle of a sentence, and nothing it cannot hold (Layer 3 #14296, Review 2 minor)", () => {
   assert.equal(C.machineName([], "nod_x"), "A machine that is gone", "on its own, a row's value");
   assert.equal(C.machineIn([], "nod_x"), "a machine that is gone", "inside a sentence");
-  const notion = byId("notion");
   const studio = [mac("m", "Mac Studio")];
-  // A hosted server's sign-in is the hub's to keep (IC-3 V-1): never the machine the connection names.
-  assert.equal(D.runsSays(notion, { default_node_id: "nod_x" }, 1, studio), "Notion runs the tool on its own servers. Agents everywhere use it through Pill. The sign-in stays on this hub.");
-  assert.equal(D.runsSays(notion, { default_node_id: "m" }, 1, studio), "Notion runs the tool on its own servers. Agents everywhere use it through Pill. The sign-in stays on this hub.", "never the connection's machine");
-  assert.equal(D.runsSays(notion, { default_node_id: "m" }, 1, [...studio, { ...mac("h", "Home server"), hub: true }]), "Notion runs the tool on its own servers. Agents everywhere use it through Pill. The sign-in stays on Home server.", "the hub's machine by name");
-  assert.equal(D.runsSays(notion, {}, 0, studio), "Notion runs the tool on its own servers. Agents everywhere use it through Pill.", "no sign-in yet: unsaid");
-  const bu = byId("browser-use-cloud");
-  assert.equal(D.runsSays(bu, { default_node_id: "m" }, 1, studio), "Browser Use Cloud runs the tool on its own servers. Agents everywhere use it through Pill. The sign-in stays on this hub.", "an API key alike");
+  // A hosted server's sign-in is the hub's to keep (IC-3 V-1): never the machine the connection names, and said in What
+  // runs once there is one, with no Runs on of its own.
+  const runs = detail.slice(detail.indexOf("function WhatRuns"), detail.indexOf("\nfunction ", detail.indexOf("function WhatRuns") + 10));
+  assert.match(runs, /<Show when=\{props\.profiles\?\.length\}>\s*<LRow name="Sign-in kept on" value=\{hubName\(machines\(\)\)\} \/>/);
+  assert.match(detail, /<Show when=\{e\(\)\.tier !== "remote"\}>\s*<RunsOn entry/);
+  assert.equal(detail.match(/Sign-in kept on/g).length, 1);
+  assert.doesNotMatch(detail, /runs outside Pill|Agents everywhere/, "rows, never a paragraph");
   assert.equal(C.hubName(studio), "This hub");
   assert.equal(C.hubName([...studio, { ...mac("h", "Home server"), hub: true }]), "Home server");
   // Default on (#26009): OpenSCAD and FFmpeg are reached from elsewhere until the owner turns other machines off.
   for (const id of ["openscad", "ffmpeg"]) {
-    assert.equal(D.runsSays(byId(id), { default_node_id: "m" }, 0, studio), "Agents on other machines and in cloud sandboxes use it through Pill. It always runs on Mac Studio.", id);
-    assert.equal(D.runsSays(byId(id), { default_node_id: "m", proxy_allowed: false }, 0, studio), "Only threads on Mac Studio can use it.", `${id}: the owner's off`);
+    assert.equal(D.othersSays(byId(id), true, ["Mac Studio"]), "Agents on other machines and in cloud sandboxes use it through Pill. It always runs on Mac Studio.", id);
+    assert.equal(D.othersSays(byId(id), false, ["Mac Studio"]), "Only threads on Mac Studio can use it.", `${id}: the owner's off`);
   }
   // A machine's own entry (Docker, Dia) is said to be reachable when on: no short cut for local_host_only.
   for (const id of ["docker", "dia", "tailscale", "your-browser"]) {
     assert.equal(byId(id).local, true, id);
-    assert.equal(D.runsSays(byId(id), { default_node_id: "m" }, 0, studio), "Agents on other machines and in cloud sandboxes use it through Pill. It always runs on Mac Studio.", id);
-    assert.equal(D.runsSays(byId(id), { default_node_id: "m", proxy_allowed: false }, 1, studio), "Only threads on Mac Studio can use it.", id);
+    assert.match(D.othersSays(byId(id), true, ["Mac Studio"]), /^Agents on other machines and in cloud sandboxes use it through Pill\. /, id);
+    assert.equal(D.othersSays(byId(id), false, ["Mac Studio"]), "Only threads on Mac Studio can use it.", id);
   }
-  assert.doesNotMatch(detail, /e\.local \|\| !/, "no local_host_only short cut in runsSays");
+  assert.doesNotMatch(detail, /e\.local \|\| !/, "no local_host_only short cut");
   // Every other machine named inside a sentence goes through machineIn.
   assert.doesNotMatch(detail, /The sign-in never leaves \$\{here\(\)\}|moved to \$\{machineName\(/);
   assert.match(detail, /const names = \(\) => hosts\(\)\.map\(\(id\) => machineIn\(machines\(\), id\)\);/);
@@ -481,7 +479,7 @@ test("Disconnect is last, and its confirm lists what stops", () => {
   assert.match(detail, /<p class="us-none">Nothing uses it now\.<\/p>/);
   // Each profile's secrets forgotten (and each browser revoked) before the connection goes (P1-2).
   assert.match(detail, /const a = await disconnectAll\(props\.entry\.id, props\.k\.id, props\.profiles, /);
-  const end = detail.indexOf("<WhatRuns entry={e()} go={props.go} />\n      <Leave");
+  const end = detail.indexOf("<WhatRuns entry={e()} profiles={profiles()} go={props.go} />\n      <Leave");
   assert.ok(end > 0, "Disconnect follows What runs");
 });
 
@@ -1222,7 +1220,7 @@ test("P2-2 (Review 1 #24427): Move is drawn off a machine that is gone whenever 
   assert.match(detail, /const goneDefault = \(\) => !!props\.k\.default_node_id && machines\.loaded\(\) && !machines\(\)\.some\(\(m\) => m\.id === props\.k\.default_node_id\);/);
   assert.match(detail, /return goneDefault\(\) \? \[\{ value: props\.k\.default_node_id!, name: here\(\), disabled: true \}, \.\.\.live\] : live;/);
   // So one live machine and the gone one make two options: the choice is drawn, and "A machine that is gone" is its value.
-  assert.match(detail, /when=\{e\(\)\.tier !== "remote" && !e\(\)\.local && !tied\(\) && options\(\)\.length > 1\}/);
+  assert.match(detail, /when=\{!e\(\)\.local && !tied\(\) && options\(\)\.length > 1\}/);
   assert.match(detail, /<LChoice\s+name="Machine"\s+value=\{props\.k\.default_node_id \?\? ""\}\s+options=\{options\(\)\}/);
 });
 
@@ -1261,11 +1259,11 @@ test("Shopify's device-code sheet asks for what it needs before its sign-in (Rev
   assert.match(device, /secrets: f\.secrets, clear: f\.clear/);
 });
 
-test("a vendor's hosted server: no Official Remote MCP chip in the head or What runs; who runs it stays a fact", () => {
+test("a vendor's hosted server: no Official Remote MCP chip in the head or What runs; where it runs is the fact, never who runs it", () => {
   assert.doesNotMatch(detail, /<TierChip|um-int-tierline/, "no tier chip, no line kept for one");
   const runs = detail.slice(detail.indexOf("function WhatRuns"), detail.indexOf("\nfunction ", detail.indexOf("function WhatRuns") + 10));
-  assert.match(runs, /<LRow name="Server" end=\{<code>\{serverHost\(e\(\)\.runs\.host, e\(\)\.setup\)\}<\/code>\} \/>/);
-  assert.match(runs, /<LRow name="Run by" value=\{vendorOf\(e\(\)\)\} \/>/, "Run by keeps the vendor, nothing at its end");
+  assert.match(runs, /<LRow name="Server" end=\{<code title=\{server\(\)\.says\}>\{server\(\)\.says\}<\/code>\} \/>/, "an address in code");
+  assert.doesNotMatch(detail, /Run by|vendorOf/, "never who runs it: Adobe runs Frame.io's");
   assert.match(runs, /<LRow name="Source" value="Pill cannot inspect it" \/>/);
   assert.equal(C.tierChip("remote"), "", "the catalog's word for it is none");
 });

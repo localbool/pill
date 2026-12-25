@@ -6,6 +6,15 @@
 //   b-byo-idle         PagerDuty's sheet: the member's own OAuth client (its service region, its client ID and
 //                      secret, each with the link to make it)
 //   b-operator-idle    Frame.io's sheet, whose server Adobe runs: it says where the server runs, and names no operator
+//   b-operator-page    Frame.io's page before it is connected: What runs says its Server and that Pill cannot inspect its source,
+//                      never who runs it
+//   b-servers-page     Google Workspace's page: several servers, so no one address: "Hosted"
+//   b-hosted-list      the Connected list: each hosted server by the address its profile reaches (Notion's, Mixpanel's
+//                      in Europe), "2 servers" where its profiles reach two (Intercom's), Splunk's as the member's own;
+//                      on a phone, their profiles alone
+//   b-hosted-page      Notion's page, connected: What runs says its server and where the sign-in is kept, with no Runs on
+//   b-region-page      Mixpanel's, connected in Europe: the server the list names, never the default region's
+//   b-regions-page     Intercom's, connected in two regions: "2 servers"
 //   c-waiting          the wait, the vendor's page open: "Paste address instead" on the sheet's text edge (measured)
 //   c-waiting-paste    the same, "Paste address instead" pressed: "Finish" the primary, the page
 //                      again a plain press under the field
@@ -155,6 +164,24 @@ const PASTE_EDGE = `(() => {
   r.selectNodeContents(b);
   return { words: r.getBoundingClientRect().left, sheet: line.getBoundingClientRect().left, tall: b.getBoundingClientRect().height };
 })()`;
+/** The Connected table's chevrons, each centred on its row's words to within a pixel (none on a phone, whose rows are the kit's). */
+const CHEVRONS = `[...document.querySelectorAll('.um-int-conn tbody > tr')].flatMap((tr) => {
+  const mid = (e) => { const r = e.getBoundingClientRect(); return (r.top + r.bottom) / 2; };
+  const ic = tr.querySelector('td.end > .ic'), name = tr.querySelector('.um-int-name');
+  if (!ic || !name) return [];
+  const off = mid(ic) - mid(name);
+  return Math.abs(off) > 1 ? ['the chevron of ' + name.textContent.trim() + ' is ' + off.toFixed(1) + 'px off its words'] : [];
+})`;
+/** The Server row's value: an address in the interface's own code face, whole; words in none. */
+const serverFace = (server) => `(() => {
+  const code = [...document.querySelectorAll('.us-page .us-row-e > code')].find((c) => c.textContent === ${J(server)});
+  if (!${J(server)}.includes('.')) return code ? ['words drawn as code'] : [];
+  if (!code) return ['no address in code'];
+  const s = getComputedStyle(code), probe = document.body.appendChild(Object.assign(document.createElement('span'), { style: 'font: var(--u-t-code)' }));
+  const want = getComputedStyle(probe).fontFamily;
+  probe.remove();
+  return [...(s.fontFamily === want ? [] : ['the address is in ' + s.fontFamily + ', not ' + want]), ...(code.scrollWidth > code.clientWidth ? ['the address is cut short'] : [])];
+})()`;
 /** Clicks the last visible, enabled button in `scope` whose words match. */
 const click = (app, scope, re) =>
   app.run(`(() => { const re = new RegExp(${J(re.source)}, ${J(re.flags)}); const b = [...document.querySelectorAll(${J(`${scope} button`)})].filter((b) => b.getClientRects().length && !b.disabled && re.test((b.textContent || '').trim())).at(-1); if (!b) return false; b.scrollIntoView({ block: 'center' }); b.click(); return true; })()`);
@@ -219,6 +246,8 @@ const toFoot = (app) => app.run(`(() => { document.querySelector('.u-sheet .u-sh
 const PASTE_HINT = "Copy it from the address bar after you approve.";
 const PASTE_MISSED = "Paste the whole address from the address bar.";
 const PASTE_REFUSED = "that address carries no sign-in code: paste the whole address from the address bar";
+/** The same as the sheet says it: a sentence, closed with a full stop as the page's own errors are. */
+const PASTE_REFUSED_SAID = "That address carries no sign-in code: paste the whole address from the address bar.";
 const PINNED = /^Starts with 127\.0\.0\.1:51180$/;
 const PASTE_MUST = ["Waiting for you to approve in Better Stack.", "Address you were sent to", "Open the page again", "Stop waiting", "Finish"];
 /** `says`: the one line under the field. `site`: what the empty field says its address starts with. `caret`: in the field. */
@@ -234,7 +263,7 @@ const pasteCheck = ({ says, site, caret }) => `(() => {
   if (under.map(words).join() !== 'Open the page again') out.push('under the field "' + under.map(words).join() + '"');
   if (under.some((b) => b.matches('.pri'))) out.push('the page again drawn as a primary');
   const lines = [...document.querySelectorAll('.u-sheet .um-int-group[data-k="paste"] .u-field-h')].map(words).filter(Boolean);
-  if (lines.join('|').toLowerCase().replace(/\\.$/, '') !== ${J(says.toLowerCase().replace(/\.$/, ""))}) out.push('under the field it says "' + lines.join('|') + '"');
+  if (lines.join('|') !== ${J(says)}) out.push('under the field it says "' + lines.join('|') + '"');
   const input = document.querySelector('.u-sheet input[type=url]');
   const hold = input?.placeholder ?? '';
   if (!${site}.test(hold)) out.push('the empty field says "' + hold + '"');
@@ -294,6 +323,16 @@ function seed(app) {
   const c = cmd(hub, "integration.connect", { integration_id: "notion" });
   const p = cmd(hub, "integration.profile_add", { integration_id: "notion", name: "Work", slug: "work", account_label: "sam@northfield.example", capability_tier: "standard" });
   notes.push(`seed: connect notion ${c?.ok === false ? J(c).slice(0, 200) : "ok"}; profile ${idOf(p) || J(p).slice(0, 200)}`);
+  // Beside it in the Connected list: a server in another region than the default's, and one the member runs.
+  for (const [id, fields] of [["mixpanel", { region: "eu" }], ["splunk", { endpoint: "https://acme.splunkcloud.com:8089/services/mcp" }]]) {
+    const k = cmd(hub, "integration.connect", { integration_id: id });
+    const q = cmd(hub, "integration.profile_add", { integration_id: id, name: "Northfield", slug: "northfield", fields });
+    notes.push(`seed: connect ${id} ${k?.ok === false ? J(k).slice(0, 200) : "ok"}; profile ${idOf(q) || J(q).slice(0, 200)}`);
+  }
+  // One whose two profiles are in two regions, on two servers.
+  const two = cmd(hub, "integration.connect", { integration_id: "intercom" });
+  const made = [["US team", "us"], ["EU team", "eu"]].map(([name, region]) => cmd(hub, "integration.profile_add", { integration_id: "intercom", name, slug: region, fields: { region } }));
+  notes.push(`seed: connect intercom ${two?.ok === false ? J(two).slice(0, 200) : "ok"}; profiles ${made.map((q) => idOf(q) || J(q).slice(0, 200)).join(", ")}`);
   // Signed in, so lowering its level is what signs it out.
   notes.push(`seed: signed in ${J(signInSeeded(HUB, hub))}`);
   return idOf(p);
@@ -316,6 +355,34 @@ async function walk(app, tag, mode) {
   await closeSheets(app);
   await openSheet(app, "frame-io");
   await shot(app, "b-operator-idle", tag, { ready: `${text(".u-sheet")}.includes('Continue to')`, must: ["Continue to Frame.io", "This server runs outside Pill at "], never: ["runs this server"] });
+
+  // Its page, and the pages of hosted servers connected: where each runs, never who runs it.
+  await closeSheets(app);
+  const operator = ["Run by", "'s servers", "\u2019s servers", "its own servers", "undefined", "{region"];
+  const settings = (...path) => app.run(`(__pill.go({ project: null, screen: ${J({ kind: "settings-page", area: "integrations", path })} }), true)`);
+  const section = async (id) => {
+    await app.until(`!!document.getElementById(${J(id)})`, 15_000).catch(() => {});
+    await app.run(`(() => { document.getElementById(${J(id)})?.scrollIntoView({ block: 'center' }); return true; })()`);
+  };
+  await settings("frame-io");
+  await section("int-runs");
+  await shot(app, "b-operator-page", tag, { scope: ".us-page", ready: `${text(".us-page")}.includes('mcp.frame.io')`, must: ["Server", "mcp.frame.io", "Source", "Pill cannot inspect it"], never: operator });
+  // Google Workspace's nine servers: no one address, never an empty row.
+  await settings("google-workspace");
+  await section("int-runs");
+  await shot(app, "b-servers-page", tag, { scope: ".us-page", ready: `${text(".us-page")}.includes('Google Workspace') && ${text(".us-page")}.includes('Pill cannot inspect it')`, must: ["Server", "Hosted", "Source", "Pill cannot inspect it"], never: ["Run by", "Hosted server", "gmailmcp", "undefined"] });
+  await settings();
+  // A tablet's column beside the settings is too narrow for Runs on (integrations.css): the list leaves it out there.
+  const wide = tag.startsWith("desktop");
+  const where = wide ? ["mcp.notion.com", "mcp-eu.mixpanel.com", "2 servers", "Your server"] : ["Mixpanel", "Northfield", "Intercom", "EU team and US team"];
+  await shot(app, "b-hosted-list", tag, { scope: ".us-page", ready: `${text(".us-page")}.includes(${J(where[0])})`, must: where, never: [...operator, ...(wide ? [] : ["mcp.notion.com", "mcp-eu.mixpanel.com", "your server"])], check: CHEVRONS });
+  // Connected, each page names the server the list does, in the code face, and where the sign-in is kept: rows alone.
+  const prose = ["runs outside Pill", "Agents everywhere", "Runs on", "RUNS ON"];
+  for (const [name, id, server, ...no] of [["b-hosted-page", "notion", "mcp.notion.com"], ["b-region-page", "mixpanel", "mcp-eu.mixpanel.com", "mcp.mixpanel.com"], ["b-regions-page", "intercom", "2 servers", "mcp.intercom.com", "mcp.eu.intercom.com"]]) {
+    await settings(id);
+    await section("int-runs");
+    await shot(app, name, tag, { scope: ".us-page", ready: `${text(".us-page")}.includes('Sign-in kept on')`, must: ["Server", server, "Sign-in kept on", "This hub", "Source", "Pill cannot inspect it"], never: [...operator, ...prose, ...no], check: serverFace(server) });
+  }
 
   // c: the wait, the vendor's page open; pasting the address one press away.
   await closeSheets(app);
@@ -342,7 +409,7 @@ async function walk(app, tag, mode) {
   await setStub(app, "pending", { "integration.remote_mcp_oauth_finish": PASTE_REFUSED });
   await typeAddress(app, "http://127.0.0.1:51180/");
   await pressEnter(app);
-  await shot(app, "c-paste-refused", tag, { ready: `${text(".u-sheet")}.includes('no sign-in code')`, must: PASTE_MUST, check: pasteCheck({ says: PASTE_REFUSED, site: PINNED, caret: true }) });
+  await shot(app, "c-paste-refused", tag, { ready: `${text(".u-sheet")}.includes('no sign-in code')`, must: PASTE_MUST, check: pasteCheck({ says: PASTE_REFUSED_SAID, site: PINNED, caret: true }) });
   await busyKeepsFocus(app, tag);
   await app.run(`(() => { globalThis.__rmPaste = false; return true; })()`);
   await click(app, ".u-sheet", /^Stop waiting$/);
@@ -398,11 +465,10 @@ for (const [view, width, height, finger] of VIEWS) {
       await walk(app, `${view}-${mode === "ink" ? "dark" : "light"}`, mode).catch((e) => missed.push(`${view}-${mode}: ${String(e.message ?? e).slice(0, 300)}`));
       // Put back at Standard for the next pass (the hub signed it out as it was lowered).
       const rows = JSON.parse(execFileSync(HUB, ["get", "rows", J({ kind: "integration_profile" }), "--data", app.hub]).toString()).result.map((r) => r.row);
-      const work = rows.find((p) => p.integration_id === "notion" && p.slug === "work");
-      if (work) cmd(app.hub, "integration.profile_remove", { profile: work.id });
+      const seeded = ["notion", "mixpanel", "splunk", "intercom"];
+      for (const p of rows.filter((p) => seeded.includes(p.integration_id))) cmd(app.hub, "integration.profile_remove", { profile: p.id });
       const conns = JSON.parse(execFileSync(HUB, ["get", "rows", J({ kind: "integration_connection" }), "--data", app.hub]).toString()).result.map((r) => r.row);
-      const notion = conns.find((c) => c.integration_id === "notion");
-      if (notion) cmd(app.hub, "integration.disconnect", { connection: notion.id });
+      for (const c of conns.filter((c) => seeded.includes(c.integration_id))) cmd(app.hub, "integration.disconnect", { connection: c.id });
     }
   } catch (e) {
     missed.push(`${view}: ${String(e.message ?? e).slice(0, 300)}`);

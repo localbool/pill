@@ -65,14 +65,15 @@ test("Splunk's server is the member's own: no vendor host, never a brace", () =>
   assert.equal(C.licenseSays(splunk), "Run on your own server");
   assert.equal(C.serverHost(splunk.runs.host, splunk.setup), "", "nothing to draw in a <code>");
   const mac = { id: "m", name: "Mac Studio", os: "macOS", connected: true, hub: false, sandboxes: false, screen: true };
-  assert.equal(D.runsSays(splunk, { default_node_id: "m" }, 1, [mac]), "Splunk runs on your own server. Agents everywhere use it through Pill. The sign-in stays on this hub.");
+  assert.equal(C.runsOn(splunk, { default_node_id: "m" }, [], [mac]), "Your server", "never the machine its connection names");
+  assert.deepEqual(C.serverRow(splunk), { says: "Your server", address: false });
 });
 
 test("every other hosted server keeps its vendor host and words", () => {
   const bu = byId("browser-use-cloud");
   assert.equal(bu.runs.customHost, false);
   assert.equal(bu.runs.host, "api.browser-use.com");
-  assert.equal(C.licenseSays(bu), "Run by Browser Use Cloud on its own servers");
+  assert.equal(C.licenseSays(bu), "Run on a hosted server");
   for (const e of CAT.filter((e) => e.id !== "splunk")) assert.equal(e.runs.customHost, false, e.id);
   // A host filled from a select's part stays a template for `serverHost` to fill (PayPal's `{environment.host}`).
   const paypal = byId("paypal");
@@ -98,7 +99,8 @@ test("hostOf: a template naming an input a member types has no host; a select's 
 
 test("the page draws 'Your server' for a server at the member's own address", () => {
   const detail = source(`${DIR}/Detail.tsx`);
-  assert.match(detail, /<Show when=\{!e\(\)\.runs\.customHost\} fallback=\{<><LRow name="Server" value="Your server" \/><LRow name="Run by" value="Your server" \/><\/>\}>/);
+  assert.match(detail, /const server = \(\) => serverRow\(e\(\), props\.profiles\);/);
+  assert.match(detail, /<Show when=\{server\(\)\.address\} fallback=\{<LRow name="Server" value=\{server\(\)\.says\} \/>\}>/, "words, never in a <code>");
   // The roster keeps the flag (and nothing else of the key's spec).
   const gen = readFileSync(resolve(SRC, "../tools/gen-integrations-roster.mjs"), "utf8");
   assert.match(gen, /if \(a\.remote_mcp_api_key\?\.allow_custom_host === true\) w\.remote_mcp_api_key = \{ allow_custom_host: true \};/);

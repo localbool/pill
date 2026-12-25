@@ -344,7 +344,11 @@ export function mergeManifests(bundled: readonly RawManifest[], hub: readonly Ra
     const auth = h.auth || b.auth ? { ...said(under), ...said(h.auth) } : undefined;
     if (auth && !apart && b.auth?.vault && h.auth?.vault) auth.vault = { ...said(b.auth.vault), ...said(h.auth.vault) };
     const account = b.profiles?.account_fields;
-    return { ...said(b), ...said(h), runtime: { ...said(b.runtime), ...said(h.runtime) }, ...(auth ? { auth } : {}), ...(account ? { profiles: { ...(h.profiles ?? b.profiles), account_fields: account } } : {}) } as RawManifest;
+    const runtime = { ...said(b.runtime), ...said(h.runtime) };
+    // A service of several hosted servers (Google Workspace's nine) names no one address in its manifest; the hub gives
+    // its first server's (Gmail's), which is not where the service runs.
+    if (b.tier === "official_remote_mcp" && !b.runtime?.remote_mcp_url) delete runtime.remote_mcp_url;
+    return { ...said(b), ...said(h), runtime, ...(auth ? { auth } : {}), ...(account ? { profiles: { ...(h.profiles ?? b.profiles), account_fields: account } } : {}) } as RawManifest;
   });
 }
 

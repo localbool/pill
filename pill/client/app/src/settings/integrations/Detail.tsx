@@ -36,7 +36,7 @@ import { gitLabel, gitRows } from "../Git";
 import { plainWords } from "../../shell/refusals";
 import { browserIdOf, browserOnline, connectionOf, disconnectAll, hostBlocked, hostConnected, integrationRows, lastTested, leftSays, nodeCapabilities, noteTested, pairPoll, pairStep, profilesOf, sandboxesIntegrations, secretLeaseLock, setAutoReauth, testProfiles, triggerRuntime, updateConnection, useCatalog, useMachines, useRules } from "./api";
 import type { HostBlocked } from "./api";
-import { AUTH_STATE_WORD, EACH_MACHINE as EACH, VAULT_LOCKED, VAULT_OPEN, isGitForge, isLeaseVault, vaultAtRest, accessSays, authStateOf, authTone, autoReauthEligible, autoReauthState, cap, checkedAt, checkedSays, count, eachMachine, eligible, entryOf, failingProfile, health, healthError, healthErrorDetails, howSays, hubIn, hubName, levelWord, licenseSays, liveRoutine, machineIn, machineName, needs, policyFor, profileMachine, profilesSay, routinePlace, said, serverHost, signsInWith, triggerIn, vaultOpenUntil, vendorOf, versionSays, statusHint, STATUS_WORD, withReason } from "./catalog";
+import { AUTH_STATE_WORD, EACH_MACHINE as EACH, VAULT_LOCKED, VAULT_OPEN, isGitForge, isLeaseVault, vaultAtRest, accessSays, authStateOf, authTone, autoReauthEligible, autoReauthState, cap, checkedAt, checkedSays, count, eachMachine, eligible, entryOf, failingProfile, health, healthError, healthErrorDetails, howSays, hubName, levelWord, licenseSays, liveRoutine, machineIn, machineName, needs, policyFor, profileMachine, profilesSay, routinePlace, said, serverRow, signsInWith, triggerIn, vaultOpenUntil, versionSays, statusHint, STATUS_WORD, withReason } from "./catalog";
 import type { ConnectionRow, Entry, Health, Machine, ProfileRow, Trigger } from "./types";
 import { openSetup } from "./launch";
 import { Apart, ErrorDetailsRow, IntegrationIcon, ToolSays } from "./parts";
@@ -173,20 +173,6 @@ export function othersCannot(e: Pick<Entry, "auth">, blocked: ReadonlyArray<{ na
  * The owner's `proxy_allowed: false` on its connection is the only off; a manifest can no longer shut it.
  */
 export const othersOn = (k: Pick<ConnectionRow, "proxy_allowed"> | undefined): boolean => k?.proxy_allowed !== false;
-
-/**
- * Runs on's sentence where one machine keeps it: who may use it, and where it (or its sign-in) stays. A machine that is
- * no longer listed is "a machine that is gone" inside the sentence; none named at all is left unsaid. Only the owner's
- * off (`proxy_allowed: false`) keeps it to its own machine, a machine's own entry (Docker, Dia) as any other.
- */
-export function runsSays(e: Pick<Entry, "tier" | "name"> & { runs?: Pick<Entry["runs"], "customHost"> }, k: Pick<ConnectionRow, "default_node_id" | "proxy_allowed">, signs: number, machines: readonly Machine[]): string {
-  const at = k.default_node_id ? machineIn(machines, k.default_node_id) : "";
-  const kept = !at ? "" : signs ? ` The sign-in never leaves ${at}.` : ` It always runs on ${at}.`;
-  // A hosted server's sign-in (OAuth or an API key) is the hub's to keep, never a paired machine's.
-  if (e.tier === "remote") return `${e.runs?.customHost ? `${e.name} runs on your own server.` : `${e.name} runs the tool on its own servers.`} Agents everywhere use it through Pill.${signs ? ` The sign-in stays on ${hubIn(machines)}.` : ""}`;
-  if (!othersOn(k)) return at ? `Only threads on ${at} can use it.` : "Only threads on its own machine can use it.";
-  return `Agents on other machines and in cloud sandboxes use it through Pill.${kept}`;
-}
 
 /**
  * The confirm before other machines may use it again. A machine's own entry (Docker, Tailscale, Dia) says it acts with
@@ -346,22 +332,30 @@ export function useWakes(e: () => Pick<Entry, "id" | "manifestId" | "triggers">)
   return createMemo(() => wakesOf(routines(), e(), places()));
 }
 
-/** A section of rows of a plain fact each: "What runs". */
-function WhatRuns(props: { entry: Entry; go: GoTo }): JSX.Element {
+/**
+ * A section of rows of a plain fact each: "What runs". Connected, a hosted server's is the one its `profiles` reach (the
+ * Connected list says the same), and where their sign-in is kept: the hub, never a paired machine.
+ */
+function WhatRuns(props: { entry: Entry; profiles?: readonly ProfileRow[]; go: GoTo }): JSX.Element {
   const catalog = useCatalog();
+  const machines = useMachines();
   const e = () => props.entry;
   const need = () => (e().tier === "remote" ? undefined : signsInWith(catalog(), e()));
   const ext = () => (e().auth === "extension_pair" ? e().setup.extension_pair : undefined);
   const ver = () => versionSays(e());
+  const server = () => serverRow(e(), props.profiles);
   return (
     <LSection name="What runs" id="int-runs">
       <Show
         when={e().tier !== "remote"}
         fallback={
           <LRows label="What runs">
-            <Show when={!e().runs.customHost} fallback={<><LRow name="Server" value="Your server" /><LRow name="Run by" value="Your server" /></>}>
-              <LRow name="Server" end={<code>{serverHost(e().runs.host, e().setup)}</code>} />
-              <LRow name="Run by" value={vendorOf(e())} />
+            {/* Where it runs, never who runs it: an integration's name is not always its operator's (Frame.io is Adobe's). */}
+            <Show when={server().address} fallback={<LRow name="Server" value={server().says} />}>
+              <LRow name="Server" end={<code title={server().says}>{server().says}</code>} />
+            </Show>
+            <Show when={props.profiles?.length}>
+              <LRow name="Sign-in kept on" value={hubName(machines())} />
             </Show>
             <LRow name="Source" value="Pill cannot inspect it" />
           </LRows>
@@ -557,7 +551,10 @@ function Connected(props: { entry: Entry; k: ConnectionRow; go: GoTo }): JSX.Ele
           </LRows>
         </LSection>
       </Show>
-      <RunsOn entry={e()} k={props.k} profiles={profiles()} along={along()} />
+      {/* A hosted server runs on no machine of the member's: What runs says where it is. */}
+      <Show when={e().tier !== "remote"}>
+        <RunsOn entry={e()} k={props.k} profiles={profiles()} along={along()} />
+      </Show>
       <Show when={e().triggers.length}>
         <LSection name="Triggers" id="int-triggers">
           <LRows label="Triggers">
@@ -604,7 +601,7 @@ function Connected(props: { entry: Entry; k: ConnectionRow; go: GoTo }): JSX.Ele
           </LRows>
         </LSection>
       </Show>
-      <WhatRuns entry={e()} go={props.go} />
+      <WhatRuns entry={e()} profiles={profiles()} go={props.go} />
       <Leave entry={e()} k={props.k} profiles={profiles()} along={along()} wakes={wokenNames(wakes())} go={props.go} />
       <Show when={place()}>
         {(pl) => <AccessSheet open={placeOpen()} onClose={() => setPlaceOpen(false)} integration={e().id} name={e().name} levels={e().levels} profiles={profiles()} place={pl()} />}
@@ -931,7 +928,7 @@ function RunsOn(props: { entry: Entry; k: ConnectionRow; profiles: readonly Prof
   const machines = useMachines();
   const catalog = useCatalog();
   const e = () => props.entry;
-  // No machine named at all (a vendor's server set up before one was asked for) is said as that, never as one gone.
+  // No machine named at all is said as that, never as one gone.
   const here = () => (props.k.default_node_id ? machineName(machines(), props.k.default_node_id) : "No machine yet");
   /** The same, inside a sentence. */
   const hereIn = () => machineIn(machines(), props.k.default_node_id);
@@ -972,7 +969,7 @@ function RunsOn(props: { entry: Entry; k: ConnectionRow; profiles: readonly Prof
     return goneDefault() ? [{ value: props.k.default_node_id!, name: here(), disabled: true }, ...live] : live;
   };
   const need = () => signsInWith(catalog(), e());
-  const tied = () => !!need() && e().tier !== "remote";
+  const tied = () => !!need();
   const [moving, setMoving] = createSignal<string | null>(null);
   const [moveWhy, setMoveWhy] = createSignal("");
   const [moveBusy, setMoveBusy] = createSignal(false);
@@ -996,7 +993,6 @@ function RunsOn(props: { entry: Entry; k: ConnectionRow; profiles: readonly Prof
     toast(`${e().name} moved to ${machineIn(machines(), to)}`);
   };
 
-  const says = () => runsSays(e(), props.k, props.profiles.length, machines());
   // Who else may use it is the owner's switch on every entry a machine runs, a machine's own (Docker, Dia) included: on
   // by default, off only where the owner turned it off (`proxy_allowed: false`). Where a machine that keeps it cannot
   // hold a call from elsewhere in its own sandbox yet (Ruling 42), the hub refuses calls from elsewhere there and the
@@ -1023,8 +1019,8 @@ function RunsOn(props: { entry: Entry; k: ConnectionRow; profiles: readonly Prof
           <>
             <LRows label="Runs on">
               <Show
-                when={e().tier !== "remote" && !e().local && !tied() && options().length > 1}
-                fallback={<LRow name={e().tier === "remote" ? "Sign-in kept on" : "Machine"} line={tied() ? `Moves with ${need()!.name}` : undefined} value={e().tier === "remote" ? hubName(machines()) : here()} />}
+                when={!e().local && !tied() && options().length > 1}
+                fallback={<LRow name="Machine" line={tied() ? `Moves with ${need()!.name}` : undefined} value={here()} />}
               >
                 <LChoice
                   name="Machine"
@@ -1040,22 +1036,16 @@ function RunsOn(props: { entry: Entry; k: ConnectionRow; profiles: readonly Prof
                   }}
                 />
               </Show>
-              <Show when={e().proxyOptIn}>
-                <Others />
-              </Show>
+              <Others />
             </LRows>
-            <Show when={e().proxyOptIn} fallback={<p class="um-int-say">{says()}</p>}>
-              <p class={gate().open ? "um-int-say" : "um-int-say um-int-cannot"}>{othersLine()}</p>
-            </Show>
+            <p class={gate().open ? "um-int-say" : "um-int-say um-int-cannot"}>{othersLine()}</p>
           </>
         }
       >
-        <Show when={e().proxyOptIn} fallback={<p class="um-int-say">{othersSays(e(), false, names())}</p>}>
-          <LRows label="Runs on">
-            <Others />
-          </LRows>
-          <p class={gate().open ? "um-int-say" : "um-int-say um-int-cannot"}>{othersLine()}</p>
-        </Show>
+        <LRows label="Runs on">
+          <Others />
+        </LRows>
+        <p class={gate().open ? "um-int-say" : "um-int-say um-int-cannot"}>{othersLine()}</p>
       </Show>
       <Confirm
         open={asking()}
