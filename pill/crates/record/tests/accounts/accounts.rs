@@ -1241,6 +1241,7 @@ fn a_harness_shipped_as_a_default_is_available_until_a_member_adds_it() {
             target: None,
             context_window: None,
             auto_compact_cold_over: None,
+            auto_rotate_over: None,
             prompt_cache_ttl: None,
             speed: None,
             source: None,

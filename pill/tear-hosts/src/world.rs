@@ -184,6 +184,7 @@ impl Rec {
             compact: Compact::default(),
             context_window: None,
             auto_compact_cold_over: None,
+            auto_rotate_over: None,
             prompt_cache_ttl: None,
             text: String::new(),
             auto_dispatch: None,

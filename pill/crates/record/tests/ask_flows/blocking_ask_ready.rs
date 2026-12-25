@@ -26,7 +26,7 @@ use crate::common;
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
-use pill_record::{CheckInDigest, CHECK_IN, DISPATCH_COOLDOWN_MS, TOLD};
+use pill_record::{CheckInDigest, CHECK_IN, EVENT_COALESCE_MS, TOLD};
 
 const DEPLOY: &str = "deploy_prod";
 const SENDBLUE: &str = "dev.pill.sendblue";
@@ -181,6 +181,7 @@ fn set_at_once(w: &mut World, role: &RoleId, at_once: u32) -> Applied {
             compact: None,
             context_window: None,
             auto_compact_cold_over: None,
+            auto_rotate_over: None,
             prompt_cache_ttl: None,
             text: None,
             clear: Vec::new(),
@@ -365,7 +366,7 @@ fn a_blocking_ask_keeps_an_ungated_item_out_of_ready_and_friction() {
     assert_eq!(lab.w.item(&ship).behind, 1, "the premise: one waits behind it");
     // Past the startup grace of the items' own Hive workers (filing one
     // opened or told one, `hub::Placers::being_placed`): Hive's to place.
-    lab.w.pass(DISPATCH_COOLDOWN_MS);
+    lab.w.pass(EVENT_COALESCE_MS);
     assert_eq!(lab.ready(&ship), (true, 1), "the premise: ready before the ask");
     // Claimed work keeps the project active: its check-ins open.
     let lights = lab.file("Keep the lights on", false, &[]);
@@ -481,7 +482,7 @@ fn a_resolved_wait_does_not_wake_hive_for_an_item_a_blocking_ask_holds() {
     lab.hive_asks(&prep, true, None);
     settle(&mut lab.w, &project);
     // Past the cooldown, so a wake would open a check-in, not fold into a mark.
-    lab.w.pass(DISPATCH_COOLDOWN_MS);
+    lab.w.pass(EVENT_COALESCE_MS);
 
     lab.w.close(&prep, "Done by hand.");
     assert!(lab.w.item(&follow).open_waits().next().is_none(), "the premise: its wait resolved");
@@ -1107,7 +1108,7 @@ fn a_non_blocking_ask_leaves_an_ungated_item_ready() {
     let item = lab.file("Write the notes", false, &[]);
     // Past the startup grace of the items' own Hive workers (filing one
     // opened or told one, `hub::Placers::being_placed`): Hive's to place.
-    lab.w.pass(DISPATCH_COOLDOWN_MS);
+    lab.w.pass(EVENT_COALESCE_MS);
     lab.hive_asks(&item, false, None);
     assert_eq!(lab.ready(&item), (true, 1));
 }
@@ -1119,7 +1120,7 @@ fn any_open_ask_about_a_gated_item_holds_it_back() {
     let item = lab.file("Ship to the Mac", false, &[DEPLOY]);
     // Past the startup grace of the items' own Hive workers (filing one
     // opened or told one, `hub::Placers::being_placed`): Hive's to place.
-    lab.w.pass(DISPATCH_COOLDOWN_MS);
+    lab.w.pass(EVENT_COALESCE_MS);
     assert_eq!(lab.ready(&item), (true, 1), "the premise: gated, no ask, ready");
     lab.hive_asks(&item, false, Some(DEPLOY));
     assert_eq!(lab.ready(&item), (false, 0));
@@ -1236,7 +1237,7 @@ fn a_blocking_ask_from_another_projects_thread_holds_the_item_back() {
     assert_eq!(thread_row(&lab.w, &far).project.as_ref(), Some(&autumn), "the premise: asked from another project");
     lab.hive_asks(&prep, true, None);
     settle(&mut lab.w, &project);
-    lab.w.pass(DISPATCH_COOLDOWN_MS);
+    lab.w.pass(EVENT_COALESCE_MS);
 
     lab.w.close(&prep, "Done by hand.");
     assert!(lab.w.item(&follow).open_waits().next().is_none(), "the premise: its wait resolved");
@@ -1357,10 +1358,10 @@ fn a_reclaimed_item_a_blocking_ask_holds_is_not_offered_to_hive() {
     };
     // Past the grace in which the worker Hive was opened with for the
     // reclaim places it (`Placers::being_placed`).
-    lab.w.pass(DISPATCH_COOLDOWN_MS);
+    lab.w.pass(EVENT_COALESCE_MS);
     assert_eq!(recover(&lab), vec![free.clone()], "only the free item needs recovery");
     withdraw(&mut lab.w, &hive, &ask);
-    lab.w.pass(DISPATCH_COOLDOWN_MS);
+    lab.w.pass(EVENT_COALESCE_MS);
     let mut both = vec![held, free];
     both.sort();
     assert_eq!(recover(&lab), both, "withdrawn: both need recovery");

@@ -12,7 +12,7 @@ use crate::common;
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
-use pill_record::{CHECK_IN, CHECK_IN_LINE, DIGEST_HEAD, DISPATCH_COOLDOWN_MS, DISPATCH_LINE, MICRO_CHECK_IN_LINE, TOLD};
+use pill_record::{CHECK_IN, CHECK_IN_LINE, DIGEST_HEAD, EVENT_COALESCE_MS, DISPATCH_LINE, MICRO_CHECK_IN_LINE, TOLD};
 
 /// What a trailing edge's check-in is told (`hub::PENDING_LINE`).
 const PENDING: &str = "Work came while a check-in ran or just after one";
@@ -119,6 +119,7 @@ fn set_at_once(role: &RoleId, at_once: u32) -> Command {
         target: None,
         context_window: None,
         auto_compact_cold_over: None,
+        auto_rotate_over: None,
         prompt_cache_ttl: None,
         speed: None,
         source: None,
@@ -202,7 +203,7 @@ fn a_due_beat_opens_before_a_trailing_edge_on_the_same_tick() {
     assert_eq!(row.check_in.as_ref(), Some(&periodic));
     assert_eq!(row.hive_beat_at, Some(w.now));
     // Nothing more past the cooldown: one check-in, not two.
-    w.pass(DISPATCH_COOLDOWN_MS);
+    w.pass(EVENT_COALESCE_MS);
     assert!(events_of(&w.tick(), EventKind::ThreadCreated).is_empty());
 }
 
@@ -218,13 +219,13 @@ fn an_event_check_in_under_way_defers_the_beat_never_drops_it() {
     let beat = project_row(&w, &launch).hive_beat_at;
 
     // More room with nothing under way: an event's check-in, at once.
-    w.pass(MINUTE);
+    w.pass(EVENT_COALESCE_MS);
     w.ok(w.member(), set_at_once(&workhorse, 4));
     let event = project_row(&w, &launch).check_in.expect("an event's check-in");
     assert!(told_lines(&thread_row(&w, &event)).contains(&DISPATCH_LINE.to_owned()), "{:?}", told_lines(&thread_row(&w, &event)));
 
     // The beat comes due while it waits: deferred, nothing written.
-    w.pass(9 * MINUTE);
+    w.pass(10 * MINUTE - EVENT_COALESCE_MS);
     let events = w.tick();
     assert!(checked_in(&events).is_empty(), "{events:?}");
     assert!(events_of(&events, EventKind::ThreadCreated).is_empty());
@@ -244,7 +245,7 @@ fn an_event_check_in_under_way_defers_the_beat_never_drops_it() {
     w.ok(w.member(), set_at_once(&workhorse, 6));
     assert!(project_row(&w, &launch).dispatch_pending);
     end(&mut w, &periodic, HowEnded::Completed);
-    w.pass(DISPATCH_COOLDOWN_MS);
+    w.pass(EVENT_COALESCE_MS);
     let tick = w.tick();
     assert!(checked_in(&tick).is_empty(), "the beat is not due yet");
     let trailing = project_row(&w, &launch).check_in.unwrap();
@@ -269,7 +270,7 @@ fn a_micro_check_in_under_way_defers_the_beat() {
     w.pass(10 * MINUTE);
     beat_settles(&mut w, &launch);
     let beat = project_row(&w, &launch).hive_beat_at;
-    w.pass(MINUTE);
+    w.pass(EVENT_COALESCE_MS);
     for n in 0..3 {
         let failed = serde_json::json!({ "name": "hub.sandbox_job_failed", "args": { "project": launch, "job": format!("job_01JD000000000000000000000{n}"), "queue": "Sandbox queue: total 4/4 (6 queued)" } });
         w.hub(serde_json::from_value(failed).unwrap()).unwrap();
@@ -277,7 +278,7 @@ fn a_micro_check_in_under_way_defers_the_beat() {
     let micro = project_row(&w, &launch).check_in.expect("a micro check-in");
     assert!(told_lines(&thread_row(&w, &micro)).contains(&MICRO_CHECK_IN_LINE.to_owned()), "{:?}", told_lines(&thread_row(&w, &micro)));
 
-    w.pass(9 * MINUTE);
+    w.pass(10 * MINUTE - EVENT_COALESCE_MS);
     let events = w.tick();
     assert!(checked_in(&events).is_empty(), "{events:?}");
     assert!(events_of(&events, EventKind::ThreadCreated).is_empty());
@@ -324,7 +325,7 @@ fn with_the_schedule_off_a_trailing_edge_still_opens() {
     w.ok(w.member(), set_at_once(&workhorse, 4));
     assert!(project_row(&w, &launch).dispatch_pending);
     end(&mut w, &event, HowEnded::Completed);
-    w.pass(DISPATCH_COOLDOWN_MS);
+    w.pass(EVENT_COALESCE_MS);
     let tick = w.tick();
     assert!(checked_in(&tick).is_empty(), "no schedule");
     let trailing = project_row(&w, &launch).check_in.unwrap();

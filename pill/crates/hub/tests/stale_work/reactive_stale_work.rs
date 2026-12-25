@@ -4486,6 +4486,28 @@ async fn overlap_only_by_default_a_topic_match_never_wakes_a_thread_at_rest() {
     world.stop().await;
 }
 
+/// A project whose policy says `all` (`check_in_policy.stale_work_idle_wakes`)
+/// wakes the page at rest for a change on its topic, on a hub that does not
+/// by default; read as each change is planned, with no restart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_projects_policy_wakes_a_thread_at_rest_for_its_topic() {
+    let mut world = World::start_config("reactive-stale-work-policy-all-e2e", 32, false, |config| config.stale_wake_idle_topic = false).await;
+    let p = pricing(&mut world, "Launch");
+    assert!(!view_of(&world, &p.project).await.wake_idle_topic, "by default only an overlap wakes one");
+    world.client.done("project.set_check_in_policy", json!({ "project": p.project, "stale_work_idle_wakes": "all" }));
+    assert!(view_of(&world, &p.project).await.wake_idle_topic);
+    world.quiet().await;
+    reprice(&mut world, &p);
+    let page = thread_id(&p.page);
+    world
+        .until("the page's stale-work wake", |frame| match frame {
+            HubFrame::StartTurn(turn) if turn.thread == page && has_notice(&turn.message.text) => Some(()),
+            _ => None,
+        })
+        .await;
+    world.stop().await;
+}
+
 // ======================================= bursts (itm_01MAFXSKHYD5857DZAHBZ40MCM)
 
 fn many(n: usize, from: i64) -> Vec<ThreadId> {

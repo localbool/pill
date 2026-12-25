@@ -2077,6 +2077,26 @@ pub const DEFAULT_FAILED_RECLAIM_MINS: u32 = 30;
 /// An open, unclaimed item untouched this many days is stale, when the
 /// policy names nothing.
 pub const DEFAULT_STALE_ITEM_DAYS: u32 = 30;
+/// How long after a check-in an event may open another, in seconds, when
+/// the policy names nothing: a burst within it drains in one check-in.
+pub const DEFAULT_EVENT_COALESCE_SECS: u32 = 180;
+/// The least that window may be, and what `0` leaves of it.
+pub const EVENT_COALESCE_SECS_LEAST: u32 = 30;
+/// The most that window may be.
+pub const EVENT_COALESCE_SECS_MOST: u32 = 600;
+/// After [`EMPTY_MICRO_CHECK_INS_MOST`] event check-ins in a row that
+/// placed nothing, none opens for this many minutes, when the policy names
+/// nothing.
+pub const DEFAULT_EMPTY_MICRO_BACKOFF_MINS: u32 = 15;
+/// The least minutes that backoff may be, `0` (off) aside.
+pub const EMPTY_MICRO_BACKOFF_MINS_LEAST: u32 = 5;
+/// The most minutes that backoff may be.
+pub const EMPTY_MICRO_BACKOFF_MINS_MOST: u32 = 60;
+/// How many event check-ins in a row that placed nothing start the backoff.
+pub const EMPTY_MICRO_CHECK_INS_MOST: u32 = 2;
+/// The most items each list of a project's micro check-in marks keeps: the
+/// ready ones left by event check-ins that placed nothing, among others.
+pub const MICRO_LEFT_KEPT: usize = 256;
 
 fn is_false(b: &bool) -> bool {
     !*b
@@ -2084,6 +2104,25 @@ fn is_false(b: &bool) -> bool {
 
 fn is_true(b: &bool) -> bool {
     *b
+}
+
+/// Which changes wake an idle thread as stale work.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[schemars(inline)]
+pub enum StaleIdleWakeMode {
+    // Only one that overlaps its work: the same deliverable, a file it works
+    // on or an item it holds. One on the same topic is told next turn.
+    #[default]
+    OverlapOnly,
+    // One on the same topic too.
+    All,
+}
+
+impl StaleIdleWakeMode {
+    fn is_default(&self) -> bool {
+        *self == StaleIdleWakeMode::default()
+    }
 }
 
 /// How the hub runs a project's check-ins and dispatch. Every field left
@@ -2141,6 +2180,25 @@ pub struct CheckInPolicy {
     /// under its threads.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub path_conflict_exempt_roles: Vec<RoleId>,
+    /// Seconds after a check-in before an event may open another, so a
+    /// burst drains in one: default 180; `0` leaves the least, 30.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_coalesce_secs: Option<u32>,
+    /// Whether an item's event goes to the live Hive thread that owns the
+    /// item (holding its claim, or the last to claim or file it) rather
+    /// than opening a fresh check-in: default on. Never to a member's own
+    /// discussion.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub route_item_events_to_owner: bool,
+    /// Which changes wake an idle thread as stale work: default
+    /// `overlap_only`.
+    #[serde(default, skip_serializing_if = "StaleIdleWakeMode::is_default")]
+    pub stale_work_idle_wakes: StaleIdleWakeMode,
+    /// Minutes no event check-in opens after two in a row placed nothing:
+    /// default 15; `0`, never held back. Asks for Hive always come through,
+    /// and new ready work ends it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub empty_micro_backoff_mins: Option<u32>,
 }
 
 impl Default for CheckInPolicy {
@@ -2155,6 +2213,10 @@ impl Default for CheckInPolicy {
             failed_reclaim_mins: None,
             reactive_stale_work: true,
             path_conflict_exempt_roles: Vec::new(),
+            event_coalesce_secs: None,
+            route_item_events_to_owner: true,
+            stale_work_idle_wakes: StaleIdleWakeMode::default(),
+            empty_micro_backoff_mins: None,
         }
     }
 }
@@ -2184,6 +2246,20 @@ impl CheckInPolicy {
     /// never by failure (the idle timers still apply).
     pub fn failed_reclaim_mins(&self) -> u32 {
         self.failed_reclaim_mins.unwrap_or(DEFAULT_FAILED_RECLAIM_MINS)
+    }
+    /// How long after a check-in an event may open another, never under
+    /// [`EVENT_COALESCE_SECS_LEAST`].
+    pub fn event_coalesce_ms(&self) -> Millis {
+        let secs = self.event_coalesce_secs.unwrap_or(DEFAULT_EVENT_COALESCE_SECS);
+        Millis::from(secs.clamp(EVENT_COALESCE_SECS_LEAST, EVENT_COALESCE_SECS_MOST)) * 1_000
+    }
+    /// How long event check-ins are held back once enough in a row placed
+    /// nothing; none: never.
+    pub fn empty_micro_backoff_ms(&self) -> Option<Millis> {
+        match self.empty_micro_backoff_mins.unwrap_or(DEFAULT_EMPTY_MICRO_BACKOFF_MINS) {
+            0 => None,
+            mins => Some(Millis::from(mins) * 60_000),
+        }
     }
 }
 
@@ -2224,12 +2300,46 @@ pub struct MicroCheckInMarks {
     /// Each trigger's (and key's) last micro check-in.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub last_fired: BTreeMap<String, Millis>,
+    /// The check-in an event last opened or was told to, until its turn is
+    /// scored: whether it placed anything counts below.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened: Option<ThreadId>,
+    /// How many event check-ins in a row completed placing nothing.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub empty_in_a_row: u32,
+    /// When the last of them ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub empty_at: Option<Millis>,
+    /// The ready items those were shown and left, none held in the ledger,
+    /// at most [`MICRO_LEFT_KEPT`]: one ready that is not among them is new,
+    /// and ends the backoff.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<ItemId>,
+    /// The ready items a micro digest told `opened` names, where it was not
+    /// shown all that is ready (`Project::check_in_shown`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub named: Vec<ItemId>,
+    /// Items the ledger holds whose wait came since the last check-in, at
+    /// most [`MICRO_LEFT_KEPT`]: the next opens for them all the same, once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub readied: Vec<ItemId>,
 }
 
 impl MicroCheckInMarks {
     /// Nothing remembered.
     pub fn is_empty(&self) -> bool {
-        self.recent_closes.is_empty() && self.last_fired.is_empty()
+        *self == MicroCheckInMarks::default()
+    }
+
+    /// Hive placed work, or new work came: the empty check-ins counted so
+    /// far count no more. Whether that changed anything.
+    pub fn placed(&mut self) -> bool {
+        if self.empty_in_a_row == 0 && self.empty_at.is_none() && self.left.is_empty() {
+            return false;
+        }
+        (self.empty_in_a_row, self.empty_at) = (0, None);
+        self.left.clear();
+        true
     }
 }
 
@@ -2352,7 +2462,9 @@ pub struct CheckInHold {
     pub item: ItemId,
     pub reason: String,
     pub recheck_condition: String,
-    /// Periodic check-ins it still lasts: 2, then 1, then it expires.
+    /// Periodic check-ins it still lasts: 2, then 1, then it expires. With
+    /// the periodic check-in off, each counts [`DEFAULT_HIVE_HEARTBEAT_MINS`]
+    /// from `updated_at` instead.
     pub remaining_check_ins: u8,
     pub updated_at: Millis,
     /// An item of the project whose close ends the hold at once: the item
@@ -4015,6 +4127,10 @@ impl PromptCacheTtl {
 /// thread would compact on nearly every cold resume.
 pub const AUTO_COMPACT_COLD_OVER_MIN: u64 = 10_000;
 
+/// The fewest context tokens `auto_rotate_over` may name: under it a
+/// thread would start a fresh session after nearly every turn.
+pub const AUTO_ROTATE_OVER_MIN: u64 = 30_000;
+
 /// The system's own work. Each is done by a role that is built in at
 /// workspace scope and is the same for every project.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -4172,6 +4288,11 @@ pub struct Role {
     /// compacted before its next turn. None: never.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_compact_cold_over: Option<u64>,
+    /// Context tokens in use at which a project thread of it, idle and
+    /// quiet, starts its next turn on a fresh session told a continuity
+    /// brief. Never nudged, nor cut mid-turn. None: never.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_rotate_over: Option<u64>,
     /// Its Claude Code threads' prompt cache lifetime ([`PromptCacheTtl`]),
     /// unless a thread names its own. None: the CLI's own choice.
     #[serde(default, skip_serializing_if = "Option::is_none")]

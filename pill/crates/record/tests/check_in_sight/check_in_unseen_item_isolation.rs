@@ -22,7 +22,7 @@ use crate::common;
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
-use pill_record::{CheckInDigest, SqliteStore, DISPATCH_COOLDOWN_MS};
+use pill_record::{CheckInDigest, SqliteStore, EVENT_COALESCE_MS};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -293,7 +293,7 @@ fn lapse(w: &mut World, trios: &[&Trio]) {
     }
     // Past the grace in which the worker Hive was opened with for a lapse
     // places it (`Placers::being_placed`): the digest names it from here.
-    w.pass(DISPATCH_COOLDOWN_MS);
+    w.pass(EVENT_COALESCE_MS);
 }
 
 /// Items `owner` owes in `side`'s project, filed while it is there: one

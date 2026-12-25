@@ -23,7 +23,7 @@ use crate::common;
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
-use pill_record::{CheckInDigest, CHECK_IN, CHECK_IN_LINE, DIGEST_HEAD, DISPATCH_COOLDOWN_MS, MICRO_DIGEST_HEAD, TOLD};
+use pill_record::{CheckInDigest, CHECK_IN, CHECK_IN_LINE, DIGEST_HEAD, EVENT_COALESCE_MS, MICRO_DIGEST_HEAD, TOLD};
 
 const SENDBLUE: &str = "dev.pill.sendblue";
 const OWNER_PHONE: &str = "+1 555 0100";
@@ -425,7 +425,7 @@ fn a_roles_ready_count_counts_only_items_the_work_sees() {
     assert_eq!(w.item(&theirs).thread.as_ref(), Some(&brief), "the premise: owed by the brief");
     // Past the startup grace of the items' own Hive workers (filing one
     // opened or told one, `hub::Placers::being_placed`): Hive's to place.
-    w.pass(DISPATCH_COOLDOWN_MS);
+    w.pass(EVENT_COALESCE_MS);
     let (digest, text, _) = read(&w, &launch, None);
     assert_eq!(workhorse_ready(&digest, &w, &launch), 2, "the premise: both counted before the move: {text}");
 
@@ -480,6 +480,7 @@ fn set_at_once(w: &mut World, role: &RoleId, at_once: Option<u32>) -> Applied {
             target: None,
             context_window: None,
             auto_compact_cold_over: None,
+            auto_rotate_over: None,
             prompt_cache_ttl: None,
             speed: None,
             source: None,
@@ -961,7 +962,7 @@ fn lapsed_while_at_work(w: &mut World, launch: &ProjectId, outcome: &OutcomeId, 
     w.tick();
     let row = w.item(&item);
     assert!(row.claim.is_none() && row.past_claims.last().is_some_and(|p| &p.thread == lapser), "the premise: lapsed: {row:?}");
-    w.pass(DISPATCH_COOLDOWN_MS);
+    w.pass(EVENT_COALESCE_MS);
     item
 }
 

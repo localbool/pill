@@ -1269,6 +1269,7 @@ impl Hub {
             compacted_in: Default::default(),
             idle_compact: Default::default(),
             pre_expiry_tried_at: Default::default(),
+            wiki_compact_asked: Default::default(),
             pre_expiry_due: Default::default(),
             standalone_compacted: Default::default(),
             observed_cache_ttl: Default::default(),
@@ -2345,10 +2346,10 @@ impl Hub {
     /// For tests: asks for a standalone compaction of `thread` now, for its
     /// turn that ended at `after_turn_at`, as
     /// [`runner::Runner::schedule_standalone_compaction`]'s timer does once
-    /// it is due (no caller of the hub's own schedules one yet).
+    /// it is due.
     #[doc(hidden)]
     pub fn compact_standalone(&self, thread: &pill_proto::ThreadId, after_turn_at: pill_proto::Millis, instructions: Option<String>) {
-        let _ = self.runner.send(Msg::StandaloneCompactDue { thread: thread.clone(), after_turn_at, instructions });
+        let _ = self.runner.send(Msg::StandaloneCompactDue { thread: thread.clone(), after_turn_at, instructions, wiki: false });
     }
 
     /// Stops gracefully, for a stop or a restart: the messages channels

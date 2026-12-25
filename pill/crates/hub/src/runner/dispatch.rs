@@ -7374,7 +7374,7 @@ impl Runner {
     /// made there, on a connected node that runs a compaction of the hub's
     /// own, in a harness with `/compact`, not moving, forking, rotating,
     /// purging or handing off, not holding background work, nothing of it
-    /// handed or running. Signed in, slotted and configured as its next
+    /// handed or running, its last turn completed. Signed in, slotted and configured as its next
     /// turn would be ([`Runner::send_compaction`]), its cache lifetime kept.
     /// False where it is not sent.
     pub(super) async fn send_standalone_compaction(&mut self, thread: &ThreadId, instructions: Option<String>) -> bool {
@@ -7413,6 +7413,12 @@ impl Runner {
         };
         let Some(Ready { row, runs, quiet_after_ms, ask_before, reads_only, placing, gate, caller, on_assistant, context: policy, no_ai_attribution, withheld, .. }) = ready else { return false };
         if !matches!(row.state, ThreadState::Warm | ThreadState::Asleep) || !row.queued.is_empty() || row.holds_work || row.rotation.rotation_pending.is_some() {
+            return false;
+        }
+        // Only after a turn that completed, whoever asks: one stopped at a
+        // limit, cut or failed is carried on from what its node was handed
+        // last, which a compaction would write over.
+        if row.last_turn.as_ref().is_none_or(|last| last.how != HowEnded::Completed) {
             return false;
         }
         // Rewound and not gone on since: its next turn starts a session

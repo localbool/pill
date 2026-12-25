@@ -1573,6 +1573,7 @@ fn end_check_in_holds(ctx: &mut Ctx, item: &Item, closed: bool) -> R<Vec<ItemId>
         return Ok(Vec::new());
     }
     row.check_in_shown.retain(|shown| !ended.contains(shown));
+    row.micro_check_in_marks.left.retain(|left| !ended.contains(left));
     row.check_in_ledger.updated_at = Some(ctx.now);
     ctx.put(&mut row)?;
     let l = &row.check_in_ledger;
@@ -1597,6 +1598,9 @@ fn item_claimed(ctx: &mut Ctx, id: &str) -> R<()> {
     let Some(project) = item.project.clone() else { return Ok(()) };
     if item.claim.is_none() {
         return Ok(());
+    }
+    if hive_acting(ctx, &project)? {
+        crate::check_in_ops::hive_placed(ctx, &project)?;
     }
     // Claimed again: a lapse its worker was told and has not taken up yet
     // is news no more.
@@ -6339,8 +6343,14 @@ fn react(ctx: &mut Ctx, event: &Event) -> R<()> {
             auto_dispatch_everywhere(ctx, event.kind.as_str())?;
         }
         E::QueueCancelled => queued_turn_dropped(ctx, event)?,
+        E::ThreadMoved | E::ThreadRemoved => retell_owner_lines(ctx, event)?,
+        // A message put back after its thread was parked, or its turn failed.
+        E::ThreadMessageQueued if event.detail["folded"] == true => retell_owner_lines(ctx, event)?,
         E::TurnEnded | E::ThreadParked | E::ThreadArchived => {
             ctx.room = true;
+            // What it was told of items it owns and never read goes on
+            // first, before what it reserved is let go of.
+            retell_owner_lines(ctx, event)?;
             // A turn is activity: the claims its thread holds are idle
             // from now, nudged again only after another stretch. One that
             // failed did nothing for them: their idle clock runs on, so a
@@ -6836,9 +6846,22 @@ pub(crate) const LAPSE_RESOLVED: &str = "superseded: lease lapse resolved before
 /// and in either case, or at rest, no longer places the item
 /// ([`Item::placing`]). One running a turn is never archived and keeps
 /// placing it.
+///
+/// So too for a Hive thread told of it as the item's owner ([`tell_owner`]):
+/// only this item's lapses go, and it is never archived.
 fn prune_stale_lapse_tells(ctx: &mut Ctx, project: &ProjectId, item: &ItemId) -> R<()> {
     let scope = ReactionScope::Item { item: item.clone() };
-    for mut worker in scope_workers(ctx, project, &scope)? {
+    let mut told: Vec<(Thread, bool)> = scope_workers(ctx, project, &scope)?.into_iter().map(|worker| (worker, false)).collect();
+    if let Some(row) = ctx.get::<Item>(item.as_str())? {
+        for (id, _) in owner_candidates(&row) {
+            if let Some(owner) = ctx.get::<Thread>(id.as_str())?.filter(|t| t.project.as_ref() == Some(project) && t.queued.iter().any(is_owner_message)) {
+                if !told.iter().any(|(had, _)| had.id == owner.id) {
+                    told.push((owner, true));
+                }
+            }
+        }
+    }
+    for (mut worker, owner) in told {
         if !matches!(worker.state, ThreadState::Warm | ThreadState::Asleep | ThreadState::Queued | ThreadState::Running) {
             continue;
         }
@@ -6847,7 +6870,11 @@ fn prune_stale_lapse_tells(ctx: &mut Ctx, project: &ProjectId, item: &ItemId) ->
         let mut kept: Vec<QueuedMessage> = Vec::with_capacity(worker.queued.len());
         for message in &worker.queued {
             let told = message.id.starts_with(TOLD) && matches!(message.by, Actor::Hub) && message.attachments.is_empty() && waits(&worker, message);
-            let pruned = if told { without_lapse_lines(&scope, &message.text) } else { None };
+            let pruned = match (told, owner) {
+                (false, _) => None,
+                (true, true) => without_owner_lapse(item, message),
+                (true, false) => without_lapse_lines(&scope, &message.text),
+            };
             match pruned {
                 None => kept.push(message.clone()),
                 Some(None) => dropped.push(message.id.clone()),
@@ -6873,7 +6900,8 @@ fn prune_stale_lapse_tells(ctx: &mut Ctx, project: &ProjectId, item: &ItemId) ->
             ThreadState::Warm | ThreadState::Asleep => worker.turn.is_some() || crate::reduce::check_ins::queued(ctx, &worker.id)?,
             _ => false,
         };
-        let archivable = worker.state != ThreadState::Running
+        let archivable = !owner
+            && worker.state != ThreadState::Running
             && at_rest_after
             && worker.last_turn.is_none()
             && (worker.state == ThreadState::Queued || !waits_in_queue)
@@ -6948,6 +6976,30 @@ fn without_lapse_lines(scope: &ReactionScope, text: &str) -> Option<Option<Strin
         !said.is_empty() && !standing_line(Some(scope), said)
     });
     Some(substantive.then(|| heading.into_iter().chain(told.into_iter().flatten()).collect::<Vec<_>>().join("\n")))
+}
+
+/// [`without_lapse_lines`] for what a thread was told of the items it owns
+/// ([`is_owner_message`]): the lapses of `item` alone taken out, and where
+/// that item stands with them once nothing else is said of it.
+fn without_owner_lapse(item: &ItemId, message: &QueuedMessage) -> Option<Option<String>> {
+    if !is_owner_message(message) {
+        return None;
+    }
+    let told = owner_lines(&message.text);
+    let gone: Vec<&str> = told.iter().filter(|(of, line)| of == item && line.starts_with(LEASE_LAPSED_PREFIX)).map(|(_, line)| *line).collect();
+    if gone.is_empty() {
+        return None;
+    }
+    if gone.len() == told.len() {
+        return Some(None);
+    }
+    let said_still = told.iter().any(|(of, line)| of == item && !gone.contains(line));
+    let focus = format!("(`{item}`): ");
+    let kept = message.text.lines().filter(|line| {
+        let line = line.strip_prefix("- ").unwrap_or(line);
+        !gone.contains(&line) && (said_still || !(line.starts_with(TASK_FOCUS) && line.contains(&focus)))
+    });
+    Some(Some(kept.collect::<Vec<_>>().join("\n")))
 }
 
 fn lapse_resource_leases(ctx: &mut Ctx) -> R<()> {
@@ -7131,7 +7183,9 @@ fn age_notices(ctx: &mut Ctx) -> R<()> {
 /// never what happens to the project's work. The project's current
 /// check-in hears of it while it can still take a turn soon (queued for its
 /// next one, never steered, so a turn that read the board before this came
-/// still hears of it); else a fresh one opens, told it. Not held back by a
+/// still hears of it); an item's event goes to the agent-opened Hive thread
+/// that owns the item, if one is there ([`owning_coordinator`]); else a
+/// fresh one opens, told it. Not held back by a
 /// cooldown, as [`wake_dispatch`] is: what is told here is never dropped.
 /// `hive.told` says which thread heard of it.
 pub(crate) fn tell_hive(ctx: &mut Ctx, project: &ProjectId, about: RowRef, why: &str) -> R<ThreadId> {
@@ -7186,6 +7240,20 @@ fn tell_hive_lines_in(ctx: &mut Ctx, project: &ProjectId, about: RowRef, scope: 
     let mark = crate::reduce::routine::routine_mark(ctx, &ctx.actor.clone())?;
     let not_but = |row: Option<Thread>| row.filter(|t| Some(&t.id) != but);
     let mut target = not_but(told_check_in(ctx, project, &scope, why)?);
+    // An item with no worker of its own: the Hive thread that owns it hears
+    // of it, warm, before one is opened cold ([`owning_coordinator`]).
+    if target.is_none() && about.kind == RowKind::Item {
+        if let (ReactionScope::Item { item }, Some(owner)) = (&scope, owning_coordinator(ctx, project, &scope, why, but)?) {
+            match tell_owner(ctx, &owner, item, &lines)? {
+                Folded::Added { left_out } => {
+                    told_owner(ctx, about, &scope, &owner.id, why);
+                    return Ok((owner.id, left_out));
+                }
+                Folded::AlreadyWaiting => return Ok((owner.id, false)),
+                Folded::Full => {}
+            }
+        }
+    }
     // A fresh worker for one item or outcome only while the Hive has room for
     // one more side by side; else the project's check-in hears it. A
     // routine's run's word on an item or outcome keeps its own scope even
@@ -7303,12 +7371,335 @@ fn fold_into(ctx: &mut Ctx, row: &Thread, lines: &[&str], react: &str, mark: Opt
     })
 }
 
+/// The Hive thread an event on the item `scope` names goes to rather than
+/// a fresh hidden worker opened cold for it: the one that owns the item,
+/// while it can take a turn on it soon. None unless the project routes
+/// events so (`CheckInPolicy::route_item_events_to_owner`).
+///
+/// An owner is a thread in the project's Hive role that an agent or the hub
+/// opened and no member took as theirs ([`Thread::members_discussion`]: what
+/// happens to work is never told in a member's own discussion, HM-1). It
+/// holds the item's claim; or, at work or its prompt cache still warm
+/// ([`cache_warm`]: a thread stays `Warm` for good after its turn), it is
+/// the last that let its claim go, else the last that filed or reported it.
+/// A hidden worker owns only what it holds the claim of: it is done once its
+/// turn is.
+///
+/// Never one parked, whose last turn failed, blocked on an ask or told its
+/// fill already ([`may_be_told`], [`may_fold`]), one that does not see the
+/// item, the thread acting itself, nor `but`. Never for an agent's question
+/// (a check-in answers those) nor on a routine's run's behalf, whose word
+/// waits apart ([`scope_separates_marks`]); nor one whose own doing is a
+/// routine's run's (`routine::thread_mark`): it would place what is
+/// nobody's run's as that run's (invariant 9).
+fn owning_coordinator(ctx: &Ctx, project: &ProjectId, scope: &ReactionScope, why: &str, but: Option<&ThreadId>) -> R<Option<Thread>> {
+    let ReactionScope::Item { item } = scope else { return Ok(None) };
+    if why.starts_with(QUESTION_FROM) || !ctx.get::<Project>(project.as_str())?.is_some_and(|p| p.check_in_policy.route_item_events_to_owner) {
+        return Ok(None);
+    }
+    if crate::reduce::routine::routine_mark(ctx, &ctx.actor.clone())?.is_some() {
+        return Ok(None);
+    }
+    let (Some(item), Some(hive)) = (ctx.get::<Item>(item.as_str())?, may::project_role(ctx, project, ProjectRole::Hive)?) else { return Ok(None) };
+    for (id, holds) in owner_candidates(&item) {
+        if Some(id) == but || ctx.actor.thread() == Some(id) {
+            continue;
+        }
+        let Some(row) = ctx.get::<Thread>(id.as_str())? else { continue };
+        if row.project.as_ref() != Some(project) || row.role.as_ref() != Some(&hive.id) || row.members_discussion() {
+            continue;
+        }
+        let there = match row.state {
+            ThreadState::Running | ThreadState::Queued => holds || !is_check_in(&row),
+            ThreadState::Warm => holds || (!is_check_in(&row) && cache_warm(&row, &hive, ctx.now)),
+            ThreadState::Asleep => holds,
+            ThreadState::Parked | ThreadState::Archived => false,
+        };
+        if there
+            && may_fold(&row)
+            && may_be_told(ctx, &row, why)?
+            && crate::reduce::routine::thread_mark(ctx, id)?.is_none()
+            && Viewer::thread(ctx, &row)?.sees_item(ctx, &item)?
+        {
+            return Ok(Some(row));
+        }
+    }
+    Ok(None)
+}
+
+/// The threads that may own `item`, each once, the likeliest first, and
+/// whether each holds its claim: the holder, then those that let its claim
+/// go, the last first, then those that filed or reported it, the last first.
+fn owner_candidates(item: &Item) -> Vec<(&ThreadId, bool)> {
+    let holder = item.claim.iter().map(|claim| (&claim.thread, true));
+    let before = item.past_claims.iter().rev().map(|past| (&past.thread, false));
+    let filed = item.sources.iter().rev().filter_map(|source| match &source.from {
+        SourceOf::Thread { thread } => Some((thread, false)),
+        _ => None,
+    });
+    let mut out: Vec<(&ThreadId, bool)> = Vec::new();
+    for (id, holds) in holder.chain(before).chain(filed) {
+        if !out.iter().any(|(had, _)| *had == id) {
+            out.push((id, holds));
+        }
+    }
+    out
+}
+
+/// Whether `row`'s last turn ended within its prompt cache's lifetime, so a
+/// turn now reads its context cached: an hour where it, or its role `hive`,
+/// is set so and runs on Claude Code (other harnesses ignore the setting),
+/// else five minutes. Past it, a turn there costs its whole context afresh,
+/// more than the check-in it would save.
+fn cache_warm(row: &Thread, hive: &Role, now: Millis) -> bool {
+    let harness = row.harness.as_ref().or(hive.harness.as_ref());
+    let set = match harness {
+        Some(harness) if pill_proto::api::harness_id(harness) == "claude-code" => row.prompt_cache_ttl.or(hive.prompt_cache_ttl),
+        _ => None,
+    };
+    let lives = set.unwrap_or(PromptCacheTtl::Short5m).ttl_ms();
+    row.last_turn.as_ref().is_some_and(|last| now.saturating_sub(last.at) < lives)
+}
+
+/// Tells `owner` ([`owning_coordinator`]) `lines` of `item` for its next
+/// turn, never steered: where the item stands once beside them, and what to
+/// do with them ([`OWNER_REACT_LINE`]). They wait in a message of their own
+/// ([`is_owner_message`]), each line ending with its item ([`owner_line`]):
+/// never joined into what else waits there, nor anything into them, so no
+/// routine's run's mark nor member's instruction passes between the two,
+/// and what no turn read can be told on ([`retell_owner_lines`]).
+///
+/// An item nobody holds is its to place meanwhile ([`Placer::Told`]) only
+/// when it is at rest, its turn on it about to start. One at work or waiting
+/// for room may be long at something else: the item stays anyone's to place
+/// until it is told ([`reserve_told`]).
+fn tell_owner(ctx: &mut Ctx, owner: &Thread, item: &ItemId, lines: &[&str]) -> R<Folded> {
+    let mut row = owner.clone();
+    let at = (0..row.queued.len()).rev().find(|&at| {
+        let message = &row.queued[at];
+        waits(&row, message) && message.id.starts_with(TOLD) && message.attachments.is_empty() && is_owner_message(message)
+    });
+    let waiting = at.map_or("", |at| row.queued[at].text.as_str());
+    let mut fresh: Vec<String> = Vec::new();
+    for line in lines {
+        let line = format!("- {}", owner_line(item, line));
+        if !waiting.lines().any(|had| had == line) && !fresh.contains(&line) {
+            fresh.push(line);
+        }
+    }
+    if fresh.is_empty() {
+        return Ok(Folded::AlreadyWaiting);
+    }
+    let room = MAX_FOLDED_LINES.saturating_sub(told_lines(&row)).saturating_sub(usize::from(at.is_none()));
+    if room == 0 {
+        return Ok(Folded::Full);
+    }
+    let left_out = fresh.len() > room;
+    fresh.truncate(room);
+    if fresh.len() < room && !waiting.contains(item.as_str()) {
+        fresh.extend(item_focus(ctx, item)?.map(|focus| format!("- {focus}")));
+    }
+    match at {
+        Some(at) => {
+            for line in &fresh {
+                row.queued[at].text.push('\n');
+                row.queued[at].text.push_str(line);
+            }
+            crate::reduce::run::put_queue_changed(ctx, &mut row)?;
+        }
+        None => push_told(ctx, &mut row, format!("What happened:\n{}\n- {OWNER_REACT_LINE}", fresh.join("\n")), &[], None, None)?,
+    }
+    if matches!(row.state, ThreadState::Warm | ThreadState::Asleep) {
+        reserve_for_owner(ctx, item, &row.id)?;
+    }
+    Ok(Folded::Added { left_out })
+}
+
+/// Whether a message is what a thread was told of the items it owns
+/// ([`tell_owner`]), as it was queued or put back since (`failed-`,
+/// `folded-`): the hub's, saying what to do with them.
+fn is_owner_message(message: &QueuedMessage) -> bool {
+    matches!(message.by, Actor::Hub) && message.text.lines().any(|line| line.strip_prefix("- ") == Some(OWNER_REACT_LINE))
+}
+
+/// `line` of `item` as its owner is told it: on one line, ending with the
+/// item's id, so each line says which item it is of ([`owner_lines`]).
+fn owner_line(item: &ItemId, line: &str) -> String {
+    let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    let named = format!("(`{item}`)");
+    if line.ends_with(&named) {
+        line
+    } else {
+        format!("{line} {named}")
+    }
+}
+
+/// What an owner's message ([`is_owner_message`]) tells it of each item, in
+/// order: never where an item stands, nor what to do.
+fn owner_lines(text: &str) -> Vec<(ItemId, &str)> {
+    text.lines()
+        .filter_map(|line| line.strip_prefix("- "))
+        .filter(|line| *line != OWNER_REACT_LINE && !line.starts_with(TASK_FOCUS))
+        .filter_map(|line| {
+            let (_, id) = line.strip_suffix("`)")?.rsplit_once("(`")?;
+            Some((ItemId::parse(id).ok()?, line))
+        })
+        .collect()
+}
+
+/// An open, unclaimed item is `owner`'s to place, told of it and about to
+/// start on it ([`Placer::Told`]). Never taken from a thread placing it now.
+fn reserve_for_owner(ctx: &mut Ctx, item: &ItemId, owner: &ThreadId) -> R<()> {
+    let Some(mut row) = ctx.get::<Item>(item.as_str())? else { return Ok(()) };
+    if row.state == ItemState::Open && row.claim.is_none() && row.placing.as_ref() != Some(owner) && !placing_active(ctx, &row)? {
+        row.placing = Some(owner.clone());
+        ctx.put_item(&mut row)?;
+    }
+    Ok(())
+}
+
+/// `thread`'s turn completed with items it owns told to it meanwhile
+/// ([`tell_owner`], which left them anyone's while it was busy): its next
+/// turn, about to start, is on those still nobody's.
+fn reserve_told(ctx: &mut Ctx, thread: &Thread, event: &Event) -> R<()> {
+    if event.kind != EventKind::TurnEnded || event.detail["how"] != "completed" || thread.state != ThreadState::Warm {
+        return Ok(());
+    }
+    let items: BTreeSet<ItemId> = told_waiting(thread).filter(|m| is_owner_message(m)).flat_map(|m| owner_lines(&m.text)).map(|(item, _)| item).collect();
+    for item in items {
+        reserve_for_owner(ctx, &item, &thread.id)?;
+    }
+    Ok(())
+}
+
+/// Why what a thread was told of the items it owns is taken out of its queue
+/// ([`retell_owner_lines`]).
+const TOLD_ON: &str = "told on to the project's Hive: its owner will not read it soon";
+
+/// How each line that asks Hive to place, unblock or recover an item starts:
+/// moot once that item is closed or dropped ([`tell_on`]). Any other line of
+/// an item (`Closed: `, `Skipped, `, a message or a report on it) is news
+/// whatever became of it, as one added later is until it is listed here.
+const MOOT_ONCE_SETTLED: [&str; 13] = [
+    "Filed, and nobody has it: ",
+    "Handed back to Hive: ",
+    "Handed on, for Hive to place: ",
+    "Let go of, and nobody has it: ",
+    "Ready, and nobody has it: ",
+    "Overlap settled, ready and nobody has it: ",
+    "Hold ended as ",
+    "A wait resolved: ",
+    "Woken: ",
+    "Sent back: ",
+    "Stuck: ",
+    "The hub could not start ",
+    LEASE_LAPSED_PREFIX,
+];
+
+/// What a Hive thread was told of the items it owns ([`tell_owner`]) and no
+/// turn of its read, once none will soon: it was archived, parked, moved out
+/// of the project or removed, its turn failed (a provider down may keep it
+/// from another for hours), or its turn ended with an ask of its own that
+/// blocks it, open till a person answers. Taken out of its queue, so it
+/// never hears it twice, and told to the project's Hive as if it had never
+/// owned them ([`tell_hive_but`]): to another owner, else a check-in. What
+/// is told to Hive is never dropped ([`tell_hive`]).
+///
+/// Told on as the hub's, each line as the routine's run it was told as (or
+/// none), never as whoever archived the thread ([`with_acting_for`] would
+/// leave an outer mark). A line that asks to place or recover an item closed
+/// or dropped since is news no more ([`MOOT_ONCE_SETTLED`]), never one that
+/// says it closed; nor is any about an item out of the project, or of its
+/// work's sight, since, nor a lapse of one claimed again. A project that is
+/// archived, or has no Hive, has nobody to tell: the lines stay where they
+/// are.
+fn retell_owner_lines(ctx: &mut Ctx, event: &Event) -> R<()> {
+    let row = match event.kind {
+        EventKind::ThreadRemoved => removed_thread(ctx, &event.row.id)?,
+        _ => ctx.get::<Thread>(&event.row.id)?,
+    };
+    let Some(mut row) = row.filter(|row| row.queued.iter().any(is_owner_message)) else { return Ok(()) };
+    let project = match event.kind {
+        EventKind::ThreadMoved if event.detail["from"] == event.detail["to"] => return Ok(()),
+        EventKind::ThreadMoved => event.detail["from"].as_str().and_then(|id| ProjectId::parse(id).ok()),
+        EventKind::TurnEnded if event.detail["how"] != "failed" && blocked_by(ctx, &row.id)?.is_none() => return Ok(()),
+        // Put back: only once no turn is coming ([`E::ThreadMessageQueued`]).
+        EventKind::ThreadMessageQueued if !(row.state == ThreadState::Parked || (matches!(row.state, ThreadState::Warm | ThreadState::Asleep) && failed_last(&row))) => return Ok(()),
+        _ => row.project.clone(),
+    };
+    let Some(project) = project else { return Ok(()) };
+    if ctx.get::<Project>(project.as_str())?.is_none_or(|p| p.state == ProjectState::Archived) || may::project_role(ctx, &project, ProjectRole::Hive)?.is_none() {
+        return Ok(());
+    }
+    let taking = row.may_take().map(str::to_owned);
+    let (told, kept): (Vec<QueuedMessage>, Vec<QueuedMessage>) =
+        std::mem::take(&mut row.queued).into_iter().partition(|m| is_owner_message(m) && taking.as_deref() != Some(m.id.as_str()));
+    if told.is_empty() {
+        return Ok(());
+    }
+    row.queued = kept;
+    let owner = row.id.clone();
+    if event.kind != EventKind::ThreadRemoved {
+        if row.cut_for.as_ref().is_some_and(|cut| cut.message.as_ref().is_some_and(|m| told.iter().any(|t| t.id == *m))) {
+            row.cut_for = None;
+        }
+        if row.state == ThreadState::Queued && row.queued.is_empty() {
+            crate::reduce::run::cancel_queued_turn_wait(ctx, &mut row, TOLD_ON)?;
+        } else {
+            crate::reduce::run::put_queue_changed(ctx, &mut row)?;
+        }
+        for message in &told {
+            ctx.emit(EventKind::ThreadQueuedCancelled, ctx::row_ref(&row), json!({ "message": message.id, "why": TOLD_ON }));
+        }
+    }
+    let by = std::mem::replace(&mut ctx.actor, Actor::Hub);
+    let acting_for = ctx.acting_for.take();
+    let done = tell_on(ctx, &project, &owner, &told);
+    ctx.actor = by;
+    ctx.acting_for = acting_for;
+    done
+}
+
+/// Each line of an owner's messages told to `project`'s Hive, never back to
+/// `owner` ([`retell_owner_lines`], which acts as the hub).
+fn tell_on(ctx: &mut Ctx, project: &ProjectId, owner: &ThreadId, told: &[QueuedMessage]) -> R<()> {
+    let mut work = None;
+    for message in told {
+        ctx.acting_for = message.from_routine.clone();
+        for (id, line) in owner_lines(&message.text) {
+            let Some(item) = ctx.get::<Item>(id.as_str())? else { continue };
+            let settled = !matches!(item.state, ItemState::Open | ItemState::Later);
+            let moot = settled && MOOT_ONCE_SETTLED.iter().any(|starts| line.starts_with(starts));
+            if moot || item.project.as_ref() != Some(project) || (line.starts_with(LEASE_LAPSED_PREFIX) && item.claim.is_some()) || !seen_by_project_work(ctx, project, &item, &mut work)? {
+                continue;
+            }
+            tell_hive_but(ctx, project, ctx::row_ref(&item), line, Some(owner))?;
+        }
+    }
+    Ok(())
+}
+
+/// A thread's row as it was when it was removed: kept, marked gone.
+fn removed_thread(ctx: &Ctx, id: &str) -> R<Option<Thread>> {
+    let sql = format!("SELECT body FROM {} WHERE id = ? AND gone = 1", crate::schema::table(RowKind::Thread));
+    let body: Option<String> = ctx.conn.prepare_cached(&sql)?.query_row([id], |row| row.get(0)).optional()?;
+    Ok(body.and_then(|body| serde_json::from_str(&body).ok()))
+}
+
+/// `hive.told` for the thread that owns the item told of it ([`tell_owner`]).
+fn told_owner(ctx: &mut Ctx, about: RowRef, scope: &ReactionScope, owner: &ThreadId, why: &str) {
+    ctx.emit(EventKind::HiveTold, about, json!({ "thread": owner, "opened": false, "why": why, "check_in": false, "owner": true, "scope": scope }));
+}
+
 /// The end of [`tell_hive_lines`]: the worker told reserves what its scope
 /// names, and `hive.told` says which thread heard of it.
 fn told_hive(ctx: &mut Ctx, about: RowRef, scope: &ReactionScope, thread: ThreadId, opened: bool, why: &str, left_out: bool) -> R<(ThreadId, bool)> {
     // An item's worker told of it places it: no check-in woken meanwhile
     // counts it ready. (Never once it fell back to the project's.)
     reserve_for_scope(ctx, scope, &thread)?;
+    if why.starts_with(QUESTION_FROM) {
+        crate::check_in_ops::asked(ctx, &thread)?;
+    }
     ctx.emit(
         EventKind::HiveTold,
         about,
@@ -7374,9 +7765,10 @@ fn same_mark(row: &Thread, waiting: &QueuedMessage, mark: Option<&RoutineId>) ->
 /// may be told into ([`told_anyway`]): the hub's, told in the app (a told
 /// message never came on a channel), not the one its running turn
 /// took, and on a project's check-in or an outcome's worker, marked as
-/// what is told now is ([`same_mark`]).
+/// what is told now is ([`same_mark`]). Never what it was told of the items
+/// it owns, which waits apart ([`tell_owner`]).
 fn told_open_for(row: &Thread, mark: Option<&RoutineId>) -> Option<usize> {
-    told_open_where(row, |waiting| same_mark(row, waiting, mark))
+    told_open_where(row, |waiting| same_mark(row, waiting, mark) && !is_owner_message(waiting))
 }
 
 /// [`told_open_for`], whatever routine's run what waits is: for saying
@@ -7467,6 +7859,12 @@ fn may_be_told(ctx: &Ctx, thread: &Thread, why: &str) -> R<bool> {
         return Ok(false);
     }
     Ok(!(why.starts_with(QUESTION_FROM) && thread.state == ThreadState::Running))
+}
+
+/// Whether an agent's question waits in what a thread was told for its next
+/// turn ([`QUESTION_FROM`]).
+pub(crate) fn question_waits(thread: &Thread) -> bool {
+    told_waiting(thread).any(|m| m.text.lines().filter_map(|line| line.strip_prefix("- ")).any(|line| line.starts_with(QUESTION_FROM)))
 }
 
 /// How many lines a hidden worker has been told that no turn took yet.
@@ -7865,44 +8263,46 @@ fn told_carrying_marked(ctx: &mut Ctx, thread: &ThreadId, whys: &[&str], may_ste
             message.directed_by = if message.from_routine.is_none() { crate::reduce::direct::joined([message.directed_by.as_ref(), directed.as_ref()].into_iter()) } else { None };
             crate::reduce::run::put_queue_changed(ctx, &mut row)?;
         }
-        None => {
-            let message = QueuedMessage {
-                id: format!("{TOLD}{}", ctx.ids.ulid(ctx.now)),
-                text,
-                by: Actor::Hub,
-                at: ctx.now,
-                via: None,
-                via_id: None,
-                via_from: None,
-                via_group: None,
-                via_event: Default::default(),
-                attachments: dedup_attachments(attachments),
-                mentions: Vec::new(),
-                via_reply_to: None,
-                via_reply_to_text: None,
-                via_parts: Vec::new(),
-                from_routine: mark,
-                via_from_name: None,
-                job_ended: Vec::new(),
-                execution_target: None,
-                directed_by: None,
-                attached: Some(false),
-            };
-            let mut message = message;
-            if message.from_routine.is_none() {
-                message.directed_by = directed;
-            }
-            row.queued.push(message.clone());
-            // A Hive thread waiting in the queue: what it was told may
-            // change what its turn is for, and so where it stands.
-            crate::reduce::run::put_queue_changed(ctx, &mut row)?;
-            ctx.emit(
-                EventKind::ThreadMessageQueued,
-                ctx::row_ref(&row),
-                json!({ "message": message.id, "waiting": row.queued.len() }),
-            );
-        }
+        None => push_told(ctx, &mut row, text, attachments, directed, mark)?,
     }
+    Ok(())
+}
+
+/// A told message of its own, at the end of `row`'s queue, for a turn of its
+/// own: as routine `mark`'s run's doing, or carrying a member's direct
+/// instruction (`directed`), never both.
+fn push_told(ctx: &mut Ctx, row: &mut Thread, text: String, attachments: &[AttachmentMeta], directed: Option<DirectAuth>, mark: Option<RoutineId>) -> R<()> {
+    let message = QueuedMessage {
+        id: format!("{TOLD}{}", ctx.ids.ulid(ctx.now)),
+        text,
+        by: Actor::Hub,
+        at: ctx.now,
+        via: None,
+        via_id: None,
+        via_from: None,
+        via_group: None,
+        via_event: Default::default(),
+        attachments: dedup_attachments(attachments),
+        mentions: Vec::new(),
+        via_reply_to: None,
+        via_reply_to_text: None,
+        via_parts: Vec::new(),
+        directed_by: if mark.is_none() { directed } else { None },
+        from_routine: mark,
+        via_from_name: None,
+        job_ended: Vec::new(),
+        execution_target: None,
+        attached: Some(false),
+    };
+    row.queued.push(message.clone());
+    // A Hive thread waiting in the queue: what it was told may
+    // change what its turn is for, and so where it stands.
+    crate::reduce::run::put_queue_changed(ctx, row)?;
+    ctx.emit(
+        EventKind::ThreadMessageQueued,
+        ctx::row_ref(row),
+        json!({ "message": message.id, "waiting": row.queued.len() }),
+    );
     Ok(())
 }
 
@@ -8217,6 +8617,10 @@ pub(crate) const READY_FOCUS: &str = "Ready, unclaimed, with room: ";
 /// (`check_in_ops::micro_check_in`): act on that one event alone.
 pub const MICRO_CHECK_IN_LINE: &str = "Micro check-in: act only on what the digest above names (place, unblock, reclaim, answer or route it) within the rules, in one batch where you can; answer an ask raised for Hive with `ask_answer`, never a second message to the thread that asked; leave everything else to the periodic check-in. Then end the turn.";
 
+/// What the Hive thread that owns an item is told to do with what happened
+/// to it ([`tell_owner`]): that alone, as it has its own work under way.
+pub const OWNER_REACT_LINE: &str = "React (your items): re-place, advance or settle the items named here if they need you; leave other ready work to the project's own check-in. If nothing needs you, end the turn.";
+
 /// Whether a line the hub told a hidden worker of `scope` is one any fresh
 /// worker of that scope is told again anyway: a standing line, or where
 /// its own item, outcome or ready work stands. Told on to another worker
@@ -8224,7 +8628,7 @@ pub const MICRO_CHECK_IN_LINE: &str = "Micro check-in: act only on what the dige
 /// item or outcome, or a routine whose title only starts the same way, is
 /// what happened, never standing.
 pub(crate) fn standing_line(scope: Option<&ReactionScope>, line: &str) -> bool {
-    if [REACT_LINE, ROUTINE_REACT_LINE, DISPATCH_LINE, PENDING_LINE, MICRO_CHECK_IN_LINE].contains(&line)
+    if [REACT_LINE, ROUTINE_REACT_LINE, OWNER_REACT_LINE, DISPATCH_LINE, PENDING_LINE, MICRO_CHECK_IN_LINE].contains(&line)
         || check_in_line(line)
         || line.starts_with(READY_FOCUS)
         || crate::check_in::is_digest(line)
@@ -8240,10 +8644,17 @@ pub(crate) fn standing_line(scope: Option<&ReactionScope>, line: &str) -> bool {
     line.starts_with(focus) && line.contains(&format!("(`{id}`): "))
 }
 
-/// How long after a check-in last ran an event may open another: a burst
-/// of closes or filings wakes Hive once, not once each. The schedule
+/// How long a Hive thread told of an item is given to start its turn on it
+/// ([`Placers::being_placed`]), and the least a project's window between
+/// event check-ins may be. How long after a check-in an event may open
+/// another is that window (`CheckInPolicy::event_coalesce_ms`): a burst of
+/// closes or filings wakes Hive once, not once each. The schedule
 /// (`hive_heartbeat_mins`) is not held back by it.
-pub const DISPATCH_COOLDOWN_MS: i64 = 30_000;
+pub const DISPATCH_COOLDOWN_MS: i64 = EVENT_COALESCE_SECS_LEAST as i64 * 1_000;
+
+/// A project's window between event check-ins when its policy names none
+/// (`CheckInPolicy::event_coalesce_ms`).
+pub const EVENT_COALESCE_MS: i64 = DEFAULT_EVENT_COALESCE_SECS as i64 * 1_000;
 
 /// A hidden check-in the hub opened with Hive. Only `hidden` makes one: a
 /// discussion kept from before check-ins were hidden, named the same, is a
@@ -8492,6 +8903,7 @@ pub(crate) fn open_check_in_for_with_attachments(ctx: &mut Ctx, project: &Projec
         if told_by_opener && opener_mark.is_none() {
             row.dispatch_pending = false;
             row.check_in_shown.clear();
+            row.micro_check_in_marks.readied.clear();
             ctx.project_check_in_told.push(project.id.clone());
         }
         ctx.put(&mut row)?;
@@ -9291,7 +9703,10 @@ fn readied_about(ctx: &Ctx, project: &ProjectId, items: &Readied) -> R<RowRef> {
 /// hand-on (`item.hold`, `item.batch`) drops their routine mark. `items`
 /// count as news to it ([`shown_and_seen`]) even if the last check-in was
 /// shown them and left them, as a check-in hold that ends unshows its
-/// item ([`end_check_in_holds`]). One the Hive thread acting readied and
+/// item ([`end_check_in_holds`]), and though the ledger holds them: what an
+/// item waited for coming is why Hive would look at it again, so the next
+/// check-in opens for it once, its hold still standing for Hive to judge
+/// (`MicroCheckInMarks::readied`). One the Hive thread acting readied and
 /// so reserved ([`reserve_for_hive`]) is let go first ([`let_go`]): told
 /// to none, reserved for none, else that check-in would pass it by while
 /// that thread runs, and clear the mark. A project no check-in would open
@@ -9307,10 +9722,18 @@ fn unblock_to_check_in(ctx: &mut Ctx, project: &ProjectId, items: &[ItemId]) -> 
     if row.state != ProjectState::Active || held(&row) || may::project_role(ctx, project, ProjectRole::Hive)?.is_none() {
         return Ok(());
     }
-    let shown = row.check_in_shown.len();
+    let before = row.clone();
     row.check_in_shown.retain(|item| !items.contains(item));
-    if row.check_in_shown.len() != shown || !row.dispatch_pending {
-        row.dispatch_pending = true;
+    let held = crate::check_in_ops::ledger_held(ctx, &row)?;
+    let marks = &mut row.micro_check_in_marks;
+    marks.left.retain(|item| !items.contains(item));
+    for item in items.iter().filter(|item| held.contains(*item)) {
+        if marks.readied.len() < MICRO_LEFT_KEPT && !marks.readied.contains(item) {
+            marks.readied.push(item.clone());
+        }
+    }
+    row.dispatch_pending = true;
+    if row != before {
         ctx.put(&mut row)?;
     }
     Ok(())
@@ -9331,7 +9754,9 @@ fn unblock_to_check_in(ctx: &mut Ctx, project: &ProjectId, items: &[ItemId]) -> 
 /// ([`mark_pending`]) unless that thread was shown it as ready as it
 /// opened. Told to none, none is reserved: a check-in may follow, or none
 /// may (the project held, or with no Hive), where nothing is held back
-/// either. What another thread reserved is never taken from it.
+/// either. Nor for a thread told as the item's owner while it is busy: it
+/// stays anyone's until that thread's turn is over, as [`tell_owner`] has it
+/// ([`reserve_told`]). What another thread reserved is never taken from it.
 fn wake_readied(ctx: &mut Ctx, project: &ProjectId, about: RowRef, lines: &[&str], readied: &[(ItemId, Vec<String>)]) -> R<Option<ThreadId>> {
     let Some(by) = hive_actor(ctx, project)? else {
         return wake_dispatch_lines(ctx, project, about, lines, false);
@@ -9348,8 +9773,19 @@ fn wake_readied(ctx: &mut Ctx, project: &ProjectId, about: RowRef, lines: &[&str
     };
     let opened = ctx.events[before..].iter().any(|e| e.kind == EventKind::HiveTold && e.detail["opened"] == true);
     let mark = crate::reduce::routine::routine_mark(ctx, &ctx.actor.clone())?;
+    // Read of all its queue, as `heard` is below: a turn just let in may be
+    // taking the head of it (`Thread::may_take`), and is busy all the same.
+    let busy_owner_of = match ctx.get::<Thread>(told.as_str())? {
+        Some(row) if told != by && matches!(row.state, ThreadState::Running | ThreadState::Queued) => {
+            row.queued.iter().filter(|m| is_owner_message(m)).flat_map(|m| owner_lines(&m.text)).map(|(item, _)| item).collect()
+        }
+        _ => BTreeSet::new(),
+    };
     let mut unheard = false;
     for (id, said) in handed {
+        if busy_owner_of.contains(id) {
+            continue;
+        }
         // A thread is never told its own doing ([`told`]): what it readied
         // and would be told of stays its own to place.
         let mut heard = told == by;
@@ -9426,6 +9862,9 @@ enum Dispatched {
     /// An item's or an outcome's live worker was told the line for its next
     /// turn (it waited on none of it already, and was not full).
     Told(ThreadId),
+    /// The Hive thread that owns the item was told the line for its next
+    /// turn ([`owning_coordinator`]).
+    Owner(ThreadId),
     /// Nothing opened, and why: the hub is paused, the project is held or
     /// has no Hive, or a check-in ran too lately.
     Passed(&'static str),
@@ -9512,7 +9951,7 @@ fn dispatch_with(ctx: &mut Ctx, project: &Project, scope: &ReactionScope, lines:
         return Ok(Dispatched::Opened(open_periodic_thread(ctx, project, &opened, (&told, at_work), lines, &ready)?));
     }
     if let Some(at) = last_check_in_at(ctx, &project.id)? {
-        if ctx.now.saturating_sub(at) < DISPATCH_COOLDOWN_MS {
+        if ctx.now.saturating_sub(at) < project.check_in_policy.event_coalesce_ms() {
             mark_pending(ctx, &project.id)?;
             return Ok(Dispatched::Passed("cooldown"));
         }
@@ -9647,6 +10086,15 @@ fn scoped_dispatch(ctx: &mut Ctx, project: &Project, scope: &ReactionScope, line
         }
         return Ok(Dispatched::Coalesced(thread.state.as_str(), Some(thread.id)));
     }
+    // An item with no worker of its own: the Hive thread that owns it hears
+    // of it, warm, before one is opened cold ([`owning_coordinator`]).
+    if let (ReactionScope::Item { item }, Some(owner)) = (scope, owning_coordinator(ctx, &project.id, scope, why, None)?) {
+        match tell_owner(ctx, &owner, item, lines)? {
+            Folded::Added { .. } => return Ok(Dispatched::Owner(owner.id)),
+            Folded::AlreadyWaiting => return Ok(Dispatched::Coalesced(owner.state.as_str(), Some(owner.id))),
+            Folded::Full => {}
+        }
+    }
     // Past the Hive's room for side-by-side workers: the project's check-in
     // takes it, as any work for the project. A routine's run's never does
     // (as [`dispatch_with`]): the project is marked for a check-in of the
@@ -9670,13 +10118,15 @@ fn scoped_dispatch(ctx: &mut Ctx, project: &Project, scope: &ReactionScope, line
 
 /// Wakes a project's Hive at once to place ready work, for `why`, in a
 /// hidden worker for the scope `about` names ([`reaction_scope`]), never
-/// behind an outcome's keeper or a discussion that is busy. An item's or an
+/// behind an outcome's keeper or a member's discussion. An item with none
+/// goes to the Hive thread that owns it, when one is there
+/// ([`owning_coordinator`]). An item's or an
 /// outcome's event goes to that scope's worker ([`scoped_dispatch`]): events
 /// on distinct items and outcomes run side by side. The project's own
 /// (`periodic`, a slot freed, work that waited) is its check-in: coalesced
 /// while one is under way (one not yet taken up is told `why` too); an
-/// event (`periodic` false) opens none within [`DISPATCH_COOLDOWN_MS`] of
-/// the last check-in. What an event could not open a check-in for marks the
+/// event (`periodic` false) opens none within the project's window
+/// (`CheckInPolicy::event_coalesce_ms`) of the last check-in. What an event could not open a check-in for marks the
 /// project, and one opens as soon as it may. A project that is not active,
 /// or has no Hive, is not woken.
 pub(crate) fn wake_dispatch(
@@ -9726,6 +10176,10 @@ fn wake_dispatch_lines_with(ctx: &mut Ctx, project: &ProjectId, about: RowRef, l
             );
             Some(thread)
         }
+        Dispatched::Owner(thread) => {
+            told_owner(ctx, about, &scope, &thread, why);
+            Some(thread)
+        }
         Dispatched::Coalesced(_, Some(thread)) => Some(thread),
         Dispatched::Coalesced(_, None) | Dispatched::Passed(_) => None,
     })
@@ -9749,8 +10203,10 @@ fn count_stalled_kept(ctx: &mut Ctx, project: &ProjectId) -> R<()> {
 /// ([`dispatch`]): never for a project that is not active, is held, has no
 /// Hive or while the hub is paused; one not yet taken up is told the lines
 /// too (one turn), one running is left to finish and marked to follow
-/// ([`mark_pending`]), and none opens within [`DISPATCH_COOLDOWN_MS`] of
-/// the last. The thread opened or told, if any.
+/// ([`mark_pending`]), and none opens within the project's window
+/// (`CheckInPolicy::event_coalesce_ms`) of the last. A mark the project had
+/// already stays: this one is shown none of that work. The thread opened or
+/// told, if any.
 pub(crate) fn micro_dispatch(ctx: &mut Ctx, project: &ProjectId, lines: &[&str]) -> R<Option<ThreadId>> {
     let Some(row) = ctx.get::<Project>(project.as_str())? else { return Ok(None) };
     if row.state != ProjectState::Active || held(&row) || may::project_role(ctx, project, ProjectRole::Hive)?.is_none() {
@@ -9778,12 +10234,21 @@ pub(crate) fn micro_dispatch(ctx: &mut Ctx, project: &ProjectId, lines: &[&str])
         return Ok(None);
     }
     if let Some(at) = last_check_in_at(ctx, project)? {
-        if ctx.now.saturating_sub(at) < DISPATCH_COOLDOWN_MS {
+        if ctx.now.saturating_sub(at) < row.check_in_policy.event_coalesce_ms() {
             mark_pending(ctx, project)?;
             return Ok(None);
         }
     }
-    Ok(Some(open_check_in(ctx, &row, lines)?))
+    let thread = open_check_in(ctx, &row, lines)?;
+    // Told to act on its digest alone: work marked before it opened, or a
+    // held item whose wait came, still waits for a check-in shown it.
+    if row.dispatch_pending || !row.micro_check_in_marks.readied.is_empty() {
+        let mut after: Project = ctx.need(project.as_str())?;
+        after.dispatch_pending = row.dispatch_pending;
+        after.micro_check_in_marks.readied = row.micro_check_in_marks.readied;
+        ctx.put(&mut after)?;
+    }
+    Ok(Some(thread))
 }
 
 /// Whether a project may be woken for work now: active and not held.
@@ -10215,7 +10680,9 @@ pub(crate) fn role_room(ctx: &Ctx, role: &Role) -> R<(bool, String)> {
 /// none under way and the cooldown past, whatever the schedule says: a
 /// trailing edge, opened once, and only while an item is ready
 /// ([`ready_now`]) that the project's last check-in was not shown and left
-/// ([`shown_and_seen`]);
+/// ([`shown_and_seen`]), nor its ledger holds back (but for one whose wait
+/// came since, `MicroCheckInMarks::readied`), and never while the last ones
+/// placed nothing (`check_in_ops::backs_off`: the mark stays till then);
 /// else the mark is just cleared (`project.hive_checked_in`, `passed`).
 ///
 /// One tick weighs a few projects at most ([`CheckInSweep::most`]): the
@@ -10281,8 +10748,9 @@ fn check_in_with(ctx: &mut Ctx, mut project: Project, sweep: &mut CheckInSweep) 
     if sweep.waits(&project.id, ctx.now) {
         return Ok(heavy);
     }
-    if project.dispatch_pending && !held(&project) && active_check_in(ctx, &project.id)?.is_none() {
-        let cooled = last_check_in_at(ctx, &project.id)?.is_none_or(|at| ctx.now.saturating_sub(at) >= DISPATCH_COOLDOWN_MS);
+    if project.dispatch_pending && !held(&project) && !sweep.backed_off_lately(&project.id, ctx.now) && active_check_in(ctx, &project.id)?.is_none() {
+        let window = project.check_in_policy.event_coalesce_ms();
+        let cooled = last_check_in_at(ctx, &project.id)?.is_none_or(|at| ctx.now.saturating_sub(at) >= window);
         if cooled {
             heavy = true;
             // Only for ready work Hive has not taken in: an item it could
@@ -10290,11 +10758,20 @@ fn check_in_with(ctx: &mut Ctx, mut project: Project, sweep: &mut CheckInSweep) 
             // and left. Open work alone (any thread running) is the
             // schedule's to look at. What is ready is read once: the
             // check-in it opens is told it as read here, nothing written
-            // between.
+            // between. Nor one Hive holds back in its ledger on purpose,
+            // unless what it waited for came since.
             let ready = ready_now(ctx, &project.id)?;
             let shown = shown_and_seen(ctx, &project.id)?;
-            if ready.iter().any(|item| !shown.contains(&item.id)) {
-                wake_dispatch_lines_with(ctx, &project.id, ctx::row_ref(&project), &[PENDING_LINE], false, Some(ready))?;
+            let on_purpose = crate::check_in_ops::ledger_held(ctx, &project)?;
+            let readied = &project.micro_check_in_marks.readied;
+            if ready.iter().any(|item| !shown.contains(&item.id) && (!on_purpose.contains(&item.id) || readied.contains(&item.id))) {
+                if crate::check_in_ops::backs_off(ctx, &project.id)? {
+                    // The last ones placed nothing and nothing new is ready:
+                    // the mark stays, and one opens once that is over.
+                    sweep.backed_off.insert(project.id.clone(), ctx.now);
+                } else if let Some(thread) = wake_dispatch_lines_with(ctx, &project.id, ctx::row_ref(&project), &[PENDING_LINE], false, Some(ready))? {
+                    crate::check_in_ops::event_opened(ctx, &project.id, &thread)?;
+                }
             } else {
                 // Placed meanwhile, or all that is ready the last check-in
                 // took in and left: nothing to open one for. Said, as a
@@ -10304,6 +10781,7 @@ fn check_in_with(ctx: &mut Ctx, mut project: Project, sweep: &mut CheckInSweep) 
                 // with an event).
                 let about = ctx::row_ref(&project);
                 project.dispatch_pending = false;
+                project.micro_check_in_marks.readied.clear();
                 ctx.put(&mut project)?;
                 ctx.emit(
                     EventKind::ProjectHiveCheckedIn,
@@ -10319,9 +10797,10 @@ fn check_in_with(ctx: &mut Ctx, mut project: Project, sweep: &mut CheckInSweep) 
 /// How many projects one tick weighs for a check-in ([`CheckInSweep::most`]).
 const SWEEP_MOST: usize = 4;
 
-/// How long a project passed over as inactive is let be while nothing of it
-/// changes: what time alone brings (a Horizon check due) is seen this much
-/// later at most.
+/// How long a project passed over as inactive, or whose check-in waits for
+/// the backoff after empty ones, is let be while nothing of it changes: what
+/// time alone brings (a Horizon check due, the backoff over) is seen this
+/// much later at most.
 const PASSED_OVER_FOR_MS: Millis = 10_000;
 
 /// How long a check-in asked to be prepared is waited for before it is asked
@@ -10351,6 +10830,9 @@ pub(crate) struct CheckInSweep {
     /// The projects due but passed over as inactive, and when: let be until
     /// something of theirs changes ([`CheckInSweep::changed`]).
     passed: HashMap<ProjectId, Millis>,
+    /// The projects marked for a check-in that waits for the backoff after
+    /// empty ones to end, and when: let be as those passed over are.
+    backed_off: HashMap<ProjectId, Millis>,
     /// The check-ins being prepared: when each was asked for, and how many
     /// times it was for nothing.
     asked: HashMap<ProjectId, (Millis, u32)>,
@@ -10360,7 +10842,7 @@ pub(crate) struct CheckInSweep {
 
 impl Default for CheckInSweep {
     fn default() -> Self {
-        CheckInSweep { most: SWEEP_MOST, budget: None, prepares: false, after: None, passed: HashMap::new(), asked: HashMap::new(), wanted: Vec::new(), prepared: HashMap::new() }
+        CheckInSweep { most: SWEEP_MOST, budget: None, prepares: false, after: None, passed: HashMap::new(), backed_off: HashMap::new(), asked: HashMap::new(), wanted: Vec::new(), prepared: HashMap::new() }
     }
 }
 
@@ -10388,6 +10870,7 @@ impl CheckInSweep {
     /// What a tick that was undone had taken on is let go: it is due still.
     pub(crate) fn undone(&mut self) {
         self.passed.clear();
+        self.backed_off.clear();
         self.asked.clear();
         self.wanted.clear();
         self.prepared.clear();
@@ -10397,7 +10880,7 @@ impl CheckInSweep {
     /// row's project is read by its key; an event of a kind that names none
     /// may be about any.
     pub(crate) fn changed(&mut self, conn: &rusqlite::Connection, events: &[Event]) {
-        if self.passed.is_empty() {
+        if self.passed.is_empty() && self.backed_off.is_empty() {
             return;
         }
         for event in events {
@@ -10417,10 +10900,16 @@ impl CheckInSweep {
                 _ => None,
             };
             match project {
-                Some(project) => self.passed.retain(|passed, _| passed.as_str() != project),
-                None => self.passed.clear(),
+                Some(project) => {
+                    self.passed.retain(|passed, _| passed.as_str() != project);
+                    self.backed_off.retain(|backed, _| backed.as_str() != project);
+                }
+                None => {
+                    self.passed.clear();
+                    self.backed_off.clear();
+                }
             }
-            if self.passed.is_empty() {
+            if self.passed.is_empty() && self.backed_off.is_empty() {
                 return;
             }
         }
@@ -10428,6 +10917,10 @@ impl CheckInSweep {
 
     fn passed_lately(&self, project: &ProjectId, now: Millis) -> bool {
         self.passed.get(project).is_some_and(|at| (0..PASSED_OVER_FOR_MS).contains(&now.saturating_sub(*at)))
+    }
+
+    fn backed_off_lately(&self, project: &ProjectId, now: Millis) -> bool {
+        self.backed_off.get(project).is_some_and(|at| (0..PASSED_OVER_FOR_MS).contains(&now.saturating_sub(*at)))
     }
 
     /// Whether the project's check-in is being prepared, asked for lately.
@@ -10704,7 +11197,7 @@ fn periodic_beat(ctx: &mut Ctx, mut project: Project, every: Millis, sweep: &mut
     let detail = match dispatch(ctx, &project, &whole, &[CHECK_IN_LINE], true)? {
         Dispatched::Opened(thread) => json!({ "thread": thread, "opened": true, "coalesced": null }),
         Dispatched::Coalesced(why, thread) => json!({ "thread": thread, "opened": false, "coalesced": why }),
-        Dispatched::Told(thread) => json!({ "thread": thread, "opened": false, "coalesced": "told" }),
+        Dispatched::Told(thread) | Dispatched::Owner(thread) => json!({ "thread": thread, "opened": false, "coalesced": "told" }),
         Dispatched::Passed(why) => json!({ "thread": null, "opened": false, "coalesced": null, "passed": why }),
     };
     Ok((beaten(ctx, &project.id, detail)?, true))
@@ -11246,6 +11739,10 @@ enum Placer {
     /// A hidden worker for this item between turns, told of it lately and
     /// free to take its next turn.
     Starting(ItemId),
+    /// A Hive thread between turns told lately of items it owns
+    /// ([`tell_owner`]) and free to take its next turn: what it was told,
+    /// which names each.
+    Told(String),
     /// Neither: it places nothing now.
     Idle,
 }
@@ -11280,6 +11777,7 @@ impl Placers {
         Ok(match placer {
             Placer::Active => true,
             Placer::Starting(scoped) => scoped == item.id,
+            Placer::Told(text) => text.contains(item.id.as_str()),
             Placer::Idle => false,
         })
     }
@@ -11295,19 +11793,21 @@ fn placer(ctx: &Ctx, thread: &ThreadId) -> R<Placer> {
         ThreadState::Warm | ThreadState::Asleep => {}
         _ => return Ok(Placer::Idle),
     }
-    let Some(ReactionScope::Item { item }) = worker_scope(&row) else {
-        return Ok(Placer::Idle);
+    let scoped = match worker_scope(&row) {
+        Some(ReactionScope::Item { item }) => Some(item),
+        _ => None,
     };
     // The grace runs from the later of the tell and the worker's last turn
     // end, so a line told mid-turn still covers the gap until its next turn
     // is wanted. Lines joined into a waiting told message keep its first
     // `at`: the grace may end sooner, failing open towards check-ins.
     let ended = row.last_turn.as_ref().map_or(0, |t| t.at);
-    let fresh = told_waiting(&row).any(|m| ctx.now.saturating_sub(m.at.max(ended)) < DISPATCH_COOLDOWN_MS);
-    if !fresh || failed_last(&row) || blocked_by(ctx, &row.id)?.is_some() {
+    let fresh = told_waiting(&row).filter(|m| ctx.now.saturating_sub(m.at.max(ended)) < DISPATCH_COOLDOWN_MS && (scoped.is_some() || m.text.contains(OWNER_REACT_LINE)));
+    let told = fresh.map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n");
+    if told.is_empty() || failed_last(&row) || blocked_by(ctx, &row.id)?.is_some() {
         return Ok(Placer::Idle);
     }
-    Ok(Placer::Starting(item))
+    Ok(scoped.map_or(Placer::Told(told), Placer::Starting))
 }
 
 /// An open, unclaimed item its own hidden worker was just opened for, or
@@ -11447,6 +11947,7 @@ fn release_reserved(ctx: &mut Ctx, project: &ProjectId, thread: &Thread, event: 
             && match &current {
                 Placer::Active => how != Some("failed"),
                 Placer::Starting(scoped) => how == Some("completed") && *scoped == item.id,
+                Placer::Told(text) => how == Some("completed") && text.contains(item.id.as_str()),
                 Placer::Idle => false,
             };
         if keep {
@@ -11554,6 +12055,10 @@ fn item_held(ctx: &mut Ctx, event: &Event) -> R<()> {
     // yet is news no more, and never joins what it is told of this.
     prune_stale_lapse_tells(ctx, &project, &id)?;
     if hive_acting(ctx, &project)? {
+        // Handed to a role the hub starts it in: Hive placed it.
+        if ctx.get::<Item>(&event.row.id)?.map_or(Ok(false), |item| hub_starts(ctx, &item))? {
+            crate::check_in_ops::hive_placed(ctx, &project)?;
+        }
         return Ok(());
     }
     let swept = auto_dispatch(ctx, &project, event.kind.as_str())?;
@@ -11590,7 +12095,7 @@ fn item_held(ctx: &mut Ctx, event: &Event) -> R<()> {
         return Ok(());
     };
     let batch = event.detail["batch"].as_bool() == Some(true);
-    let ledger_holds = batch && row.check_in_ledger.holds.iter().any(|h| h.item == item.id && h.remaining_check_ins > 0);
+    let ledger_holds = batch && row.check_in_ledger.holds.iter().any(|h| h.item == item.id && crate::check_in_ops::hold_lasts(&row, h, ctx.now));
     if row.state != ProjectState::Active || held(&row) || ledger_holds || !outcome_open(ctx, &item)? {
         return Ok(());
     }
@@ -11719,6 +12224,7 @@ fn slot_freed(ctx: &mut Ctx, event: &Event) -> R<()> {
     // is paused or stopped: the reservation ends with the turn, not with
     // the project's next active turn end.
     if hive.as_ref().is_some_and(|h| thread.role.as_ref() == Some(&h.id)) {
+        reserve_told(ctx, &thread, event)?;
         release_reserved(ctx, &project, &thread, event)?;
     }
     if !wakeable(ctx, &project)? {
@@ -11792,6 +12298,15 @@ fn slot_freed(ctx: &mut Ctx, event: &Event) -> R<()> {
     let (not_deferred, deferred) = swept.not_deferred();
     let (not_placing, placing) = not_placing(ctx, &project)?;
     let (not_unseen, unseen_ids) = not_unseen(ctx, &project)?;
+    // Nor one Hive holds back in its check-in ledger on purpose: it is
+    // looked at again as the hold ends, never at each slot freed meanwhile.
+    let policy: Project = ctx.need(project.as_str())?;
+    let window = policy.check_in_policy.event_coalesce_ms();
+    let on_purpose = crate::check_in_ops::ledger_held(ctx, &policy)?;
+    let (not_held, held_ids) = match on_purpose.is_empty() {
+        true => ("", None),
+        false => (" AND id NOT IN (SELECT value FROM json_each(?))", Some(Sql::Text(json!(on_purpose).to_string()))),
+    };
     const PLACEABLE: &str = "project = ? AND state = 'open' AND claim_thread IS NULL \
          AND IFNULL(waits_open, 0) = 0 AND IFNULL(said_stuck, 0) = 0 \
          AND (json_extract(body, '$.gate') IS NULL OR json_extract(body, '$.gate') = '[]')";
@@ -11835,6 +12350,8 @@ fn slot_freed(ctx: &mut Ctx, event: &Event) -> R<()> {
     } else {
         return Ok(());
     };
+    let which = format!("{which}{not_held}");
+    args.extend(held_ids);
     if hive_turn_ended {
         return hive_turn_left_unplaced(ctx, &project, &thread, &which, &args, clean_waits);
     }
@@ -11857,6 +12374,12 @@ fn slot_freed(ctx: &mut Ctx, event: &Event) -> R<()> {
             return Ok(());
         }
     }
+    // The last check-ins events opened placed nothing, and nothing new is
+    // ready since: a freed slot opens none for a while. The project is
+    // marked, so one opens once that is over ([`check_in_with`]).
+    if crate::check_in_ops::backs_off(ctx, &project)? {
+        return mark_pending(ctx, &project);
+    }
     let plural = if ready == 1 { "" } else { "s" };
     let name = ctx.get::<Role>(role.as_str())?.map_or_else(|| role.to_string(), |r| r.name);
     let why = format!("Room in `{name}`: {ready} ready, unclaimed item{plural} for it");
@@ -11867,7 +12390,7 @@ fn slot_freed(ctx: &mut Ctx, event: &Event) -> R<()> {
     // within the cooldown of the last, the project is only marked
     // (`dispatch`) and the digest would be read for nothing.
     let opens = active_check_in(ctx, &project)?.is_none()
-        && last_check_in_at(ctx, &project)?.is_none_or(|at| ctx.now.saturating_sub(at) >= DISPATCH_COOLDOWN_MS);
+        && last_check_in_at(ctx, &project)?.is_none_or(|at| ctx.now.saturating_sub(at) >= window);
     let micro = match opens {
         true => crate::check_in_ops::capacity_digest(ctx, &project, &role).unwrap_or_else(|why| {
             eprintln!("pill-record: the capacity micro digest of {project} was not counted ({why:?})");
@@ -11880,6 +12403,9 @@ fn slot_freed(ctx: &mut Ctx, event: &Event) -> R<()> {
         lines.push(digest);
     }
     let told = wake_dispatch_lines(ctx, &project, ctx::row_ref(&thread), &lines, false)?;
+    if let Some(told) = &told {
+        crate::check_in_ops::event_opened(ctx, &project, told)?;
+    }
     // Marked fired only once told: a check-in full of lines already, or
     // one steered, heard none of it, and the key stays free.
     if let (Some((key, digest)), Some(told)) = (&micro, &told) {
@@ -16941,8 +17467,8 @@ mod unblock_flush_tests {
     use pill_proto::*;
     use serde_json::{json, Value};
 
-    use super::{flush_unblock_wakes, Mark};
-    use crate::ctx::PendingUnblockWake;
+    use super::{flush_unblock_wakes, is_owner_message, owner_lines, tell_owner, told_with_mark, Mark};
+    use crate::ctx::{Ctx, PendingUnblockWake};
     use crate::{RecordStore, SqliteStore};
 
     const NOW: Millis = 10 * 60 * 60 * 1000;
@@ -17042,6 +17568,53 @@ mod unblock_flush_tests {
 
     fn made_threads(events: &[Event]) -> usize {
         events.iter().filter(|e| e.kind == EventKind::ThreadCreated).count()
+    }
+
+    /// What a thread is told of the items it owns waits in a message of its
+    /// own, whichever comes first: a routine's run's word there stays that
+    /// run's alone, and a member's instruction is never lost by it.
+    #[test]
+    fn what_an_owner_is_told_waits_apart_from_all_else() {
+        let mut s = Scene::new();
+        let item = s.ready("Print the invites");
+        let routine: RoutineId = "rtn_01JD00000000000000000000ZZ".parse().unwrap();
+        let member = match &s.member {
+            Actor::Member { member } => member.clone(),
+            _ => unreachable!(),
+        };
+        for owner_first in [false, true] {
+            for (mark, directed) in [(Some(routine.clone()), None), (None, Some(DirectAuth::of(member.clone(), &s.hive)))] {
+                let coord: ThreadId = s.made(Some(&s.hive.clone()), "thread.create", json!({ "project": s.project, "title": "Coord" })).parse().unwrap();
+                let queued = s
+                    .store
+                    .with_ctx(Actor::Hub, NOW, |ctx| {
+                        let owned = |ctx: &mut Ctx| {
+                            let owner: Thread = ctx.need(coord.as_str())?;
+                            tell_owner(ctx, &owner, &item, &["Let go of, and nobody has it"]).map(|_| ())
+                        };
+                        let word = |ctx: &mut Ctx, line: &str| told_with_mark(ctx, &coord, &[line], &[], directed.clone(), mark.clone());
+                        if owner_first {
+                            owned(ctx)?;
+                            word(ctx, "One word")?;
+                        } else {
+                            word(ctx, "One word")?;
+                            owned(ctx)?;
+                        }
+                        word(ctx, "Another word")?;
+                        owned(ctx)?;
+                        Ok(ctx.need::<Thread>(coord.as_str())?.queued)
+                    })
+                    .unwrap();
+                let case = format!("owner first: {owner_first}, {mark:?}, {directed:?}");
+                assert_eq!(queued.len(), 2, "{case}: {queued:?}");
+                let (owns, rest): (Vec<_>, Vec<_>) = queued.into_iter().partition(is_owner_message);
+                assert_eq!((owns.len(), rest.len()), (1, 1), "{case}");
+                assert!(owns[0].from_routine.is_none() && owns[0].directed_by.is_none() && !owns[0].text.contains("word"), "{case}: {:?}", owns[0]);
+                assert_eq!(owner_lines(&owns[0].text), [(item.clone(), format!("Let go of, and nobody has it (`{item}`)").as_str())], "{case}: once, naming its item");
+                assert_eq!((&rest[0].from_routine, &rest[0].directed_by), (&mark, &directed), "{case}: {:?}", rest[0]);
+                assert!(rest[0].text.contains("One word") && rest[0].text.contains("Another word") && !rest[0].text.contains(item.as_str()), "{case}: {:?}", rest[0]);
+            }
+        }
     }
 
     /// Every way an item stops being Hive's to place between its wake and

@@ -668,6 +668,11 @@ fn label(key: &str) -> String {
         "picks_up" => "picks up",
         "auto_dispatch" => "auto start tasks",
         "auto_compact_cold_over" => "compact when idle over",
+        "auto_rotate_over" => "fresh session when idle over",
+        "event_coalesce_secs" => "check-in window, in seconds",
+        "route_item_events_to_owner" => "task events go to their owner",
+        "stale_work_idle_wakes" => "stale work wakes",
+        "empty_micro_backoff_mins" => "pause after empty check-ins, in minutes",
         "prompt_cache_ttl" => "prompt cache lifetime",
         other => other,
     };
@@ -684,6 +689,7 @@ fn label(key: &str) -> String {
 const ENUM_FIELDS: &[&str] = &[
     "input", "kind", "op", "mode", "format", "wire_format", "scope", "state", "status", "level", "effort", "sight", "access", "policy", "style",
     "tone", "transport", "reasoning", "sandbox", "approval", "priority", "visibility", "badge_source", "preview_privacy", "sound",
+    "stale_work_idle_wakes",
 ];
 
 /// Whether a field's text is a choice among the record's own words, so
@@ -1378,7 +1384,7 @@ pub(crate) fn model_at_speed(model: String, speed: Option<&str>) -> String {
 /// by its label in words. Read off the role as it is and as it would be, so
 /// a field emptied reads as changed and one set to what it is does not.
 pub(crate) fn role_changes(was: &Role, will: &Role) -> Vec<&'static str> {
-    let fields: [(&'static str, bool); 22] = [
+    let fields: [(&'static str, bool); 23] = [
         ("Name", was.name != will.name),
         ("Model", was.model != will.model),
         ("Harness", was.harness != will.harness),
@@ -1399,6 +1405,7 @@ pub(crate) fn role_changes(was: &Role, will: &Role) -> Vec<&'static str> {
         ("Context compaction", was.compact != will.compact),
         ("Context window", was.context_window != will.context_window),
         ("Compact when idle over", was.auto_compact_cold_over != will.auto_compact_cold_over),
+        ("Fresh session when idle over", was.auto_rotate_over != will.auto_rotate_over),
         ("Prompt cache lifetime", was.prompt_cache_ttl != will.prompt_cache_ttl),
         ("When to use", was.text != will.text),
     ];
@@ -1504,6 +1511,10 @@ pub(crate) fn role_words(ctx: &Ctx, was: &Role, will: &Role) -> R<(String, Strin
             },
             "Compact when idle over" => match role.auto_compact_cold_over {
                 Some(tokens) => format!("{tokens} tokens, idle over 5 minutes"),
+                None => "Never".to_owned(),
+            },
+            "Fresh session when idle over" => match role.auto_rotate_over {
+                Some(tokens) => format!("{tokens} tokens, quiet for 5 minutes"),
                 None => "Never".to_owned(),
             },
             "Prompt cache lifetime" => match role.prompt_cache_ttl {
@@ -1675,6 +1686,7 @@ fn role_facts(role: &Role, label: &str, named: &dyn Fn(&str) -> String) -> Vec<R
             Some(ContextWindow::Default) | None => ("Default".to_owned(), true),
         },
         "Compact when idle over" => (role.auto_compact_cold_over.map_or_else(|| "Never".to_owned(), tokens), role.auto_compact_cold_over.is_none()),
+        "Fresh session when idle over" => (role.auto_rotate_over.map_or_else(|| "Never".to_owned(), tokens), role.auto_rotate_over.is_none()),
         "Prompt cache lifetime" => match role.prompt_cache_ttl {
             Some(PromptCacheTtl::Long1h) => ("1 hour".to_owned(), false),
             Some(PromptCacheTtl::Short5m) => ("5 minutes".to_owned(), false),
@@ -2133,6 +2145,9 @@ mod tests {
         }
         assert!(after.contains("Input: chat input audio"), "{after}");
         assert!(after.contains("Enabled: off"), "a switch turned off is still said: {after}");
+        let policy = serde_json::json!({ "project": "Spring launch", "stale_work_idle_wakes": "overlap_only" });
+        let (_, after) = words_with("project.set_check_in_policy", &policy, &nobody);
+        assert!(after.contains("Stale work wakes: overlap only"), "{after}");
     }
 
     /// A held photo's ask names a known contact by name, but a sender who
@@ -2328,7 +2343,7 @@ mod tests {
             "may_use": { "connections": [ids[1].0], "places": [ids[2].0] }, "may_decide": ["spends", "deploy"],
             "picks_up": { "outcomes": [ids[3].0], "closes_on": ["check", "answer"] },
             "reads_only": true, "drafts_outward": true, "auto_dispatch": false, "asks_first": "commands",
-            "at_once": 3, "compact": "never", "context_window": "200k", "auto_compact_cold_over": 60_000, "prompt_cache_ttl": "1h", "stuck_if_silent": 30,
+            "at_once": 3, "compact": "never", "context_window": "200k", "auto_compact_cold_over": 60_000, "auto_rotate_over": 150_000, "prompt_cache_ttl": "1h", "stuck_if_silent": 30,
             "target": format!("vm:{}", ids[4].0)
         });
         let (_, fields) = fields_with("role.create", &args, &named);
@@ -2356,6 +2371,7 @@ mod tests {
                 ("Context compaction", "Never"),
                 ("Context window", "200k tokens"),
                 ("Compact when idle over", "60k tokens"),
+                ("Fresh session when idle over", "150k tokens"),
                 ("Prompt cache lifetime", "1 hour"),
                 ("Source", "pill-router"),
                 ("Scope", "Cobalt"),

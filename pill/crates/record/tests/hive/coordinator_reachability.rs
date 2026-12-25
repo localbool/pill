@@ -33,7 +33,7 @@ use common::*;
 use pill_proto::attach::SendAttached;
 use pill_proto::command::*;
 use pill_proto::*;
-use pill_record::{CheckInRetention, SqliteStore, CHECK_IN, CHECK_IN_IDLE_GRACE, DISPATCH_COOLDOWN_MS};
+use pill_record::{CheckInRetention, SqliteStore, CHECK_IN, CHECK_IN_IDLE_GRACE, EVENT_COALESCE_MS};
 
 fn thread_row(w: &World, id: &ThreadId) -> Thread {
     w.store.find::<Thread>(id.as_str()).unwrap().unwrap()
@@ -419,6 +419,7 @@ fn with_no_room_for_a_scoped_worker_the_report_goes_to_the_projects_check_in() {
             compact: None,
             context_window: None,
             auto_compact_cold_over: None,
+            auto_rotate_over: None,
             prompt_cache_ttl: None,
             text: None,
             clear: Vec::new(),
@@ -646,6 +647,7 @@ fn at_once(role: &RoleId, at_once: u32) -> Command {
         compact: None,
         context_window: None,
         auto_compact_cold_over: None,
+        auto_rotate_over: None,
         prompt_cache_ttl: None,
         text: None,
         clear: Vec::new(),
@@ -750,7 +752,7 @@ fn a_reroute_into_a_fresh_project_check_in_keeps_a_pending_dispatch() {
     assert!(project_row(&w, &project).dispatch_pending);
 
     // Past the cooldown: the trailing dispatch, once.
-    w.pass(DISPATCH_COOLDOWN_MS);
+    w.pass(EVENT_COALESCE_MS);
     let tick = w.tick();
     let opened: Vec<&Event> = events_of(&tick, EventKind::HiveTold).into_iter().filter(|e| e.detail["check_in"] == true).collect();
     assert_eq!(opened.len(), 1, "{tick:?}");
@@ -794,7 +796,7 @@ fn carried_reroute(put_back: bool) -> (World, ProjectId, ThreadId, ThreadId) {
     assert_eq!(thread_row(&w, &c0).state, ThreadState::Archived);
 
     // Past the cooldown, more room in the role wakes Hive: C1, opened for it.
-    w.pass(DISPATCH_COOLDOWN_MS + 1_000);
+    w.pass(EVENT_COALESCE_MS + 1_000);
     let raised = w.ok(w.member(), at_once(&workhorse, 2));
     let c1 = project_row(&w, &project).check_in.expect("a check-in");
     assert_ne!(c1, c0, "an event-driven check-in opened: {:?}", raised.events);
@@ -839,7 +841,7 @@ fn carried_reroute(put_back: bool) -> (World, ProjectId, ThreadId, ThreadId) {
 fn trailing_after(w: &mut World, fresh: &ThreadId) -> usize {
     run(w, fresh);
     end(w, fresh, HowEnded::Completed);
-    w.pass(DISPATCH_COOLDOWN_MS + 1_000);
+    w.pass(EVENT_COALESCE_MS + 1_000);
     let tick = w.tick();
     events_of(&tick, EventKind::HiveTold).into_iter().filter(|e| e.detail["check_in"] == true).count()
 }

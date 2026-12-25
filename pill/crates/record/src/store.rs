@@ -1810,6 +1810,25 @@ impl SqliteStore {
         )?)
     }
 
+    /// The project threads at rest (warm or asleep) of roles that rotate a
+    /// quiet session by its context (`Role::auto_rotate_over`), each with
+    /// its role's mark and its context at it or over. Read through the
+    /// index on a thread's role and state, for those roles alone: with none
+    /// (the default), no thread is read.
+    pub fn threads_over_rotation_mark(&self) -> Result<Vec<(Thread, u64)>, StoreError> {
+        let mut found = Vec::new();
+        for role in ctx::list::<Role>(&self.conn, "json_extract(body, '$.auto_rotate_over') IS NOT NULL", &[])? {
+            let Some(over) = role.auto_rotate_over else { continue };
+            let threads = ctx::list::<Thread>(
+                &self.conn,
+                "role = ?1 AND state IN ('warm', 'asleep') AND project IS NOT NULL AND json_extract(body, '$.context.used') >= ?2",
+                &[Sql::Text(role.id.to_string()), Sql::Integer(i64::try_from(over).unwrap_or(i64::MAX))],
+            )?;
+            found.extend(threads.into_iter().map(|thread| (thread, over)));
+        }
+        Ok(found)
+    }
+
     /// The asks still open, read through the index on their state: no
     /// other ask is read.
     pub fn open_asks(&self) -> Result<Vec<Ask>, StoreError> {

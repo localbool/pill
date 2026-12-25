@@ -12,7 +12,7 @@ use crate::common;
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
-use pill_record::{CheckInRetention, SqliteStore, CHECK_IN, CHECK_IN_IDLE_GRACE, DIGEST_HEAD, DISPATCH_COOLDOWN_MS, TOLD};
+use pill_record::{CheckInRetention, SqliteStore, CHECK_IN, CHECK_IN_IDLE_GRACE, DIGEST_HEAD, EVENT_COALESCE_MS, TOLD};
 
 const OVERLOADED: &str = "the provider answered 529: overloaded";
 
@@ -376,7 +376,7 @@ fn stuck_and_lapsed_or_reclaimed_items_are_named_past_the_ready_list() {
     assert_eq!(project_row(&w, &project).last_check_in_rev, Some(since), "no check-in moved the delta on");
     // Past the grace in which the workers Hive was opened with for the
     // lapse and the reclaim place them (`Placers::being_placed`).
-    w.pass(DISPATCH_COOLDOWN_MS);
+    w.pass(EVENT_COALESCE_MS);
 
     let (digest, text) = w.store.check_in_digest(&project, w.now, None, Some(&pill_record::ReadGate::open())).unwrap();
     assert!(text.len() <= pill_record::DIGEST_MOST_BYTES, "{} bytes", text.len());
@@ -680,6 +680,7 @@ fn set_at_once(w: &mut World, role: &RoleId, at_once: u32) {
             target: None,
             context_window: None,
             auto_compact_cold_over: None,
+            auto_rotate_over: None,
             prompt_cache_ttl: None,
             speed: None,
             source: None,
@@ -750,7 +751,7 @@ fn needs_recovery_leaves_out_an_item_its_own_worker_places() {
     let mut w = World::new();
     let l = lapsed(&mut w);
     assert!(!needs_recovery(&w, &l.project, &l.item), "within the grace: its worker is about to place it");
-    w.pass(DISPATCH_COOLDOWN_MS);
+    w.pass(EVENT_COALESCE_MS);
     assert!(needs_recovery(&w, &l.project, &l.item), "past the grace: named");
     let started = w.hub(Command::HubTurnWanted(TurnWanted { thread: l.worker.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
     assert_eq!(started.output, Output::Started);
@@ -765,13 +766,13 @@ fn needs_recovery_leaves_out_an_item_its_own_worker_places() {
 fn needs_recovery_leaves_out_items_under_a_parked_outcome() {
     let mut w = World::new();
     let l = lapsed(&mut w);
-    w.pass(DISPATCH_COOLDOWN_MS);
+    w.pass(EVENT_COALESCE_MS);
     assert!(needs_recovery(&w, &l.project, &l.item), "the premise: named");
     w.ok(w.member(), Command::OutcomePark(OutcomePark { outcome: l.outcome.clone(), wake: None }));
-    w.pass(DISPATCH_COOLDOWN_MS);
+    w.pass(EVENT_COALESCE_MS);
     assert!(!needs_recovery(&w, &l.project, &l.item), "parked: not named");
     w.ok(w.member(), Command::OutcomeResume(OnOutcome { outcome: l.outcome.clone() }));
-    w.pass(DISPATCH_COOLDOWN_MS);
+    w.pass(EVENT_COALESCE_MS);
     assert!(needs_recovery(&w, &l.project, &l.item), "resumed: named again");
 }
 
@@ -871,7 +872,7 @@ fn an_item_needing_recovery_moved_under_a_finished_outcome_reopens_it() {
     w.ok(w.member(), Command::ItemMove(ItemMove { item: l.item.clone(), outcome: Some(done.clone()), project: None, rank: None }));
     assert_eq!(w.item(&l.item).outcome.as_ref(), Some(&done), "the premise: under it");
     assert_eq!(w.store.find::<Outcome>(done.as_str()).unwrap().unwrap().state, OutcomeState::Open, "owed under it again: reopened");
-    w.pass(DISPATCH_COOLDOWN_MS);
+    w.pass(EVENT_COALESCE_MS);
     assert!(needs_recovery(&w, &l.project, &l.item), "named, under an open outcome");
 }
 

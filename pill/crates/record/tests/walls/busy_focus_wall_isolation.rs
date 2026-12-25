@@ -21,7 +21,7 @@ use crate::common;
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
-use pill_record::{SqliteStore, DISPATCH_COOLDOWN_MS, TOLD};
+use pill_record::{SqliteStore, EVENT_COALESCE_MS, TOLD};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
@@ -235,6 +235,7 @@ fn set_at_once(w: &mut World, role: &RoleId, at_once: u32) {
             target: None,
             context_window: None,
             auto_compact_cold_over: None,
+            auto_rotate_over: None,
             prompt_cache_ttl: None,
             speed: None,
             source: None,
@@ -767,7 +768,7 @@ fn an_ungoverned_claims_own_scope_and_lanes_still_count() {
     let walled = probe(&mut w, "Beside its thread's paths", &[], &[CLIENTS_DIR], &[]);
     // Past the startup grace of the items' own Hive workers (filing one
     // opened or told one, `hub::Placers::being_placed`): Hive's to place.
-    w.pass(DISPATCH_COOLDOWN_MS);
+    w.pass(EVENT_COALESCE_MS);
 
     let (digest, text) = w.store.check_in_digest(&open.project, w.now, None, Some(&pill_record::ReadGate::open())).unwrap();
     let conflict = |id: &ItemId| digest.ready.iter().find(|r| r.item == *id).unwrap_or_else(|| panic!("{id} not ready in {text}")).conflict.clone();

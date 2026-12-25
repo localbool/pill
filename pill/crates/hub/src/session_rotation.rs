@@ -16,6 +16,10 @@
 //!   a job may run on for hours. It is nudged again every policy interval
 //!   (hourly by default) until it rotates, and marked due by itself once it
 //!   drains idle.
+//! - **Over its role's mark** (`Role::auto_rotate_over`, off by default): a
+//!   project's thread, no channel's, whose context is at the mark or over is
+//!   marked due once it is idle and quiet, as above ([`over_mark_due`]).
+//!   Never nudged, and never while it works.
 //! - **Rotated**: on a node that rotates sessions (`session_rotation`), the
 //!   runner hands its next turn `fresh_session` with a continuity brief
 //!   ([`brief`]) apart from the message's context. Only once the node says
@@ -160,6 +164,22 @@ pub fn decide(row: &Thread, policy: EffectiveRotation, busy: Option<&str>, now: 
         Some(at) if policy.nudge_ms > 0 && now.saturating_sub(at) >= policy.nudge_ms => Action::Nudge { first: false },
         Some(_) => Action::Nothing,
     }
+}
+
+/// Whether a project's thread is due by its context alone: at `over`
+/// (`Role::auto_rotate_over`) or past it, after a turn that completed, idle
+/// ([`busy_reason`]) and quiet for [`QUIET_BEFORE_DUE_MS`], with no rotation
+/// asked for yet. One that rotates by its channel's policy never is. A busy
+/// one is left alone: it is looked at again, never told to wrap up.
+pub fn over_mark_due(row: &Thread, workspace: &Workspace, over: u64, now: Millis) -> bool {
+    let Some(last) = row.last_turn.as_ref().filter(|last| last.how == HowEnded::Completed) else { return false };
+    row.project.is_some()
+        && channel_of(row, workspace).is_none()
+        && matches!(row.state, ThreadState::Warm | ThreadState::Asleep)
+        && !row.rotation.is_pending()
+        && busy_reason(row).is_none()
+        && row.context.as_ref().is_some_and(|context| context.used >= over)
+        && now.saturating_sub(row.last_at.unwrap_or(last.at).max(last.at)) >= QUIET_BEFORE_DUE_MS
 }
 
 /// `ms` as hours and minutes: `4h`, `5h 30m`, `45m`.
@@ -704,11 +724,17 @@ pub async fn sweep(record: &Record, now: Millis) -> Swept {
         .read(|store| {
             let Some(workspace) = store.find::<Workspace>(WORKSPACE_KEY)? else { return Ok(None) };
             let threads = store.rotation_threads(workspace.assistant_thread.as_ref())?;
-            Ok(Some((workspace, threads)))
+            let marked = store.threads_over_rotation_mark()?;
+            Ok(Some((workspace, threads, marked)))
         })
         .await;
-    let Ok(Some((workspace, threads))) = read else { return Swept::default() };
+    let Ok(Some((workspace, threads, marked))) = read else { return Swept::default() };
     let mut swept = Swept::default();
+    for (row, over) in &marked {
+        if over_mark_due(row, &workspace, *over, now) && mark_due(record, row).await {
+            swept.due.push(row.id.clone());
+        }
+    }
     for row in &threads {
         let Some(policy) = policy_for(row, &workspace) else { continue };
         let busy = busy_reason(row);
@@ -717,8 +743,7 @@ pub async fn sweep(record: &Record, now: Millis) -> Swept {
         match decide(row, policy, busy, now) {
             Action::Nothing => {}
             Action::Due => {
-                let step = SessionRotationStep { thread: thread.clone(), step: RotationStep::Due };
-                if record.hub(format!("rotation:{thread}:{generation}:due"), Command::HubSessionRotation(step)).await.is_ok() {
+                if mark_due(record, row).await {
                     swept.due.push(thread.clone());
                 }
             }
@@ -741,7 +766,15 @@ pub async fn sweep(record: &Record, now: Millis) -> Swept {
     swept
 }
 
-/// Looks at channel and assistant threads' sessions every `every`, for as
+/// Marks a thread's rotation due: its next turn starts a fresh session.
+async fn mark_due(record: &Record, row: &Thread) -> bool {
+    let (thread, generation) = (&row.id, row.rotation.session_generation);
+    let step = SessionRotationStep { thread: thread.clone(), step: RotationStep::Due };
+    record.hub(format!("rotation:{thread}:{generation}:due"), Command::HubSessionRotation(step)).await.is_ok()
+}
+
+/// Looks at the sessions of channel and assistant threads, and of threads
+/// over their role's mark ([`over_mark_due`]), every `every`, for as
 /// long as the hub runs.
 pub fn keep(record: Record, clock: Arc<dyn crate::clock::Clock>, every: Duration) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
@@ -1469,6 +1502,90 @@ mod tests {
             SessionRotation { session_started_at: Some(T0 + 7 * HOUR), rotation_nudged_at: None, rotation_pending: None, session_generation: 1, started_by: Some("turn1:m1".into()) }
         );
         assert!(r.sweep_at(T0 + 10 * HOUR).await.due.is_empty(), "a fresh session has its own four hours");
+    }
+
+    /// Due by its context alone: at its role's mark, idle and quiet after a
+    /// turn that completed; never a channel's thread, a busy one or one
+    /// outside a project.
+    #[test]
+    fn a_quiet_project_thread_over_its_mark_is_due() {
+        let ws = workspace();
+        let quiet = T0 + QUIET_BEFORE_DUE_MS;
+        let row: Thread = serde_json::from_value(serde_json::json!({
+            "id": "thr_01ARZ3NDEKTSV4RRFFQ69G5FA1", "project": "prj_01ARZ3NDEKTSV4RRFFQ69G5FA3", "state": "warm",
+            "origin": { "kind": "thread", "thread": "thr_01ARZ3NDEKTSV4RRFFQ69G5FA7" }, "rev": 1, "created_rev": 1,
+            "context": { "used": 150_000, "limit": 1_000_000 },
+            "last_turn": { "turn": "trn_01ARZ3NDEKTSV4RRFFQ69G5FA2", "how": "completed", "at": T0 },
+        }))
+        .unwrap();
+        assert!(over_mark_due(&row, &ws, 150_000, quiet));
+        assert!(!over_mark_due(&row, &ws, 150_001, quiet), "under its mark");
+        assert!(!over_mark_due(&row, &ws, 150_000, quiet - 1), "not quiet yet");
+        let not = |why: &str, change: &dyn Fn(&mut Thread)| {
+            let mut row = row.clone();
+            change(&mut row);
+            assert!(!over_mark_due(&row, &ws, 150_000, quiet), "{why}");
+        };
+        not("a piece since its turn", &|t| t.last_at = Some(T0 + 1));
+        not("running", &|t| t.state = ThreadState::Running);
+        not("archived", &|t| t.state = ThreadState::Archived);
+        not("holding work", &|t| t.holds_work = true);
+        not("waiting on helpers", &|t| t.waits_on_helpers = vec!["thr_01ARZ3NDEKTSV4RRFFQ69G5FA9".parse().unwrap()]);
+        not("its last turn failed", &|t| t.last_turn.as_mut().unwrap().how = HowEnded::Failed);
+        not("never ran", &|t| t.last_turn = None);
+        not("outside a project", &|t| t.project = None);
+        not("due already", &|t| t.rotation.rotation_pending = Some(PendingSessionRotation::asked(T0, None, RotationBy::Policy, true, 0)));
+        not("a channel's", &|t| t.origin = thread().origin);
+    }
+
+    /// Through the sweep: with no mark on its role a project's thread over
+    /// any size is let be; with one, it is marked due once quiet, never
+    /// nudged while it works, and once.
+    #[tokio::test]
+    async fn the_sweep_marks_a_quiet_thread_over_its_roles_mark_due_and_never_nudges() {
+        let mut r = Rec::new("over-mark");
+        let create: pill_proto::command::ProjectCreate = serde_json::from_value(serde_json::json!({ "name": "Launch" })).unwrap();
+        let project = match r.member(Command::ProjectCreate(create)).await {
+            Output::Created { row } => row.id,
+            other => panic!("{other:?}"),
+        };
+        let of = project.clone();
+        let roles = r.record.read(|store| store.all::<Role>()).await.unwrap();
+        let role = roles.into_iter().find(|role| role.project_role == Some(ProjectRole::Hive) && matches!(&role.scope, Scope::Project { project } if project.as_str() == of)).expect("its Hive").id;
+        let mut threads = Vec::new();
+        for title in ["Quiet", "Busy"] {
+            let create = serde_json::from_value(serde_json::json!({ "title": title, "project": project })).unwrap();
+            let thread: ThreadId = match r.member(Command::ThreadCreate(create)).await {
+                Output::Created { row } => row.id.parse().unwrap(),
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(r.row(&thread).await.role.as_ref(), Some(&role), "a discussion with its Hive");
+            let wanted = pill_proto::command::TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false };
+            r.hub(Command::HubTurnWanted(wanted)).await;
+            let turn = r.row(&thread).await.turn.expect("a turn");
+            let progress = serde_json::from_value(serde_json::json!({ "thread": thread, "turn": turn, "last_seq": 1, "last_at": T0, "context": { "used": 400_000, "limit": 1_000_000 } })).unwrap();
+            r.hub(Command::HubProgress(progress)).await;
+            r.turn(&thread).await;
+            assert_eq!(r.row(&thread).await.context.map(|context| context.used), Some(400_000), "the premise");
+            threads.push(thread);
+        }
+        let (quiet, busy) = (&threads[0], &threads[1]);
+        r.holds_work(busy, true).await;
+        assert_eq!(r.sweep_at(T0 + HOUR).await, Swept::default(), "no mark: let be, whatever its size");
+
+        let set = serde_json::from_value(serde_json::json!({ "role": role, "auto_rotate_over": 200_000 })).unwrap();
+        r.member(Command::RoleUpdate(set)).await;
+        let swept = r.sweep_at(T0 + HOUR).await;
+        assert_eq!((swept.due, swept.nudged), (vec![quiet.clone()], vec![]));
+        assert_eq!(r.row(quiet).await.rotation.rotation_pending.map(|pending| pending.by), Some(RotationBy::Policy));
+        // Past the four hours a channel's thread is nudged at: still left
+        // alone while it works, nothing told to it.
+        assert_eq!(r.sweep_at(T0 + 9 * HOUR).await, Swept::default());
+        let row = r.row(busy).await;
+        assert!(row.queued.is_empty() && row.rotation.rotation_nudged_at.is_none() && !row.rotation.is_pending(), "{row:?}");
+        // Its work over, it is quiet: due.
+        r.holds_work(busy, false).await;
+        assert_eq!(r.sweep_at(T0 + 10 * HOUR).await.due, vec![busy.clone()]);
     }
 
     #[tokio::test]

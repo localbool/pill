@@ -28,7 +28,7 @@ use crate::common;
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
-use pill_record::{SqliteStore, DISPATCH_COOLDOWN_MS};
+use pill_record::{SqliteStore, EVENT_COALESCE_MS};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
@@ -194,7 +194,7 @@ fn a_broad_touch_kept_from_before_reads_as_kept_its_fanout_is_friction_until_nar
         .map(|leaf| w.file(w.member(), touching(&outcome, &workhorse, &format!("Beside the sweep: {leaf}"), &[&format!("pill/crates/hub/src/{leaf}")])).0)
         .collect();
     let read = |w: &World| {
-        let (digest, text) = w.store.check_in_digest(&project, w.now + DISPATCH_COOLDOWN_MS, None, Some(&pill_record::ReadGate::open())).unwrap();
+        let (digest, text) = w.store.check_in_digest(&project, w.now + EVENT_COALESCE_MS, None, Some(&pill_record::ReadGate::open())).unwrap();
         let conflicts: Vec<Option<String>> = ready
             .iter()
             .map(|id| digest.ready.iter().find(|r| r.item == *id).unwrap_or_else(|| panic!("{id} not ready in {text}")).conflict.clone())
@@ -266,7 +266,7 @@ fn beside(tag: &str, claimed: (&[&str], &[&str]), kept: Option<&str>, ready: &[(
         assert_eq!(written, 1);
     }
     let items: Vec<ItemId> = ready.iter().enumerate().map(|(n, scope)| w.file(w.member(), on(&format!("Ready {n}"), *scope)).0).collect();
-    let (digest, text) = w.store.check_in_digest(&project, w.now + DISPATCH_COOLDOWN_MS, None, Some(&pill_record::ReadGate::open())).unwrap();
+    let (digest, text) = w.store.check_in_digest(&project, w.now + EVENT_COALESCE_MS, None, Some(&pill_record::ReadGate::open())).unwrap();
     let conflicts = items
         .iter()
         .map(|id| digest.ready.iter().find(|r| r.item == *id).unwrap_or_else(|| panic!("{id} not ready in {text}")).conflict.clone())

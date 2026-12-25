@@ -1072,6 +1072,7 @@ fn a_routines_question_on_a_check_in_stands_as_an_agent_call() {
             target: None,
             context_window: None,
             auto_compact_cold_over: None,
+            auto_rotate_over: None,
             prompt_cache_ttl: None,
             speed: None,
         }),

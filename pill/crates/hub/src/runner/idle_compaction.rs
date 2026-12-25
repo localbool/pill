@@ -195,6 +195,30 @@ pub(crate) fn pre_expiry_compact_due(check: &PreExpiryCheck) -> bool {
         && check.compact == pill_proto::Compact::Auto
 }
 
+/// How long after a wiki review's turn its discussion is compacted: long
+/// enough for a message right after it to come first, far inside the
+/// shortest prompt cache lifetime.
+pub(crate) const WIKI_COMPACT_AFTER: Duration = Duration::from_secs(15);
+
+/// Whether the discussion `row` of a project's wiki reviews is compacted
+/// warm after the turn it just ended: its schedule says so (on by default)
+/// and its context is at its mark or over, the next review goes on in it
+/// (it is the schedule's own, with reviews left in it), it is at rest after
+/// a turn that completed, nothing queued nor held running, and its role
+/// compacts `auto` in a `harness` that compacts natively.
+pub(crate) fn wiki_warm_compact(row: &Thread, schedule: &pill_proto::wiki::WikiReviewSchedule, compact: pill_proto::Compact, harness: &str) -> bool {
+    schedule.warm_compact
+        && schedule.last_thread.as_ref() == Some(&row.id)
+        && schedule.thread_runs < pill_proto::wiki::WIKI_REVIEW_THREAD_MOST
+        && row.context.as_ref().is_some_and(|context| context.used >= schedule.warm_compact_over())
+        && matches!(row.state, ThreadState::Warm | ThreadState::Asleep)
+        && row.last_turn.as_ref().is_some_and(|last| last.how == HowEnded::Completed)
+        && row.queued.is_empty()
+        && !row.holds_work
+        && compact == pill_proto::Compact::Auto
+        && harness_compacts(harness)
+}
+
 impl Runner {
     /// How long `row`'s prompt cache lives in `harness`
     /// ([`effective_cache_ttl`]): its own or its role's lifetime `set`,
@@ -449,26 +473,69 @@ impl Runner {
     /// own, `after` from now, for its turn that ended at `after_turn_at`
     /// (a warm wiki thread compacted shortly after its turn, say): run
     /// whatever the workspace's idle compaction says, `instructions` told
-    /// to `/compact` (none: the checkpoint). Its own timer
+    /// to `/compact` (none: the checkpoint). `wiki`: a wiki review's, run
+    /// only while that review's settings still ask for it. Its own timer
     /// ([`Msg::StandaloneCompactDue`]), never a pre-expiry look's, so the
     /// two never cancel each other; a later turn's end makes it stale.
-    #[allow(dead_code)]
-    pub(crate) fn schedule_standalone_compaction(&mut self, thread: &ThreadId, after_turn_at: Millis, after: Duration, instructions: Option<String>) {
-        self.later(after, Msg::StandaloneCompactDue { thread: thread.clone(), after_turn_at, instructions });
+    pub(crate) fn schedule_standalone_compaction(&mut self, thread: &ThreadId, after_turn_at: Millis, after: Duration, instructions: Option<String>, wiki: bool) {
+        self.later(after, Msg::StandaloneCompactDue { thread: thread.clone(), after_turn_at, instructions, wiki });
+    }
+
+    /// A turn of `thread` completed: a wiki review's discussion whose context
+    /// is worth it ([`wiki_warm_compact`]) is compacted [`WIKI_COMPACT_AFTER`]
+    /// on, its prompt cache still hot, so the next review reads a short
+    /// checkpoint. Asked for once a turn; whatever comes to the thread
+    /// meanwhile goes first ([`Runner::on_standalone_compact_due`]).
+    pub(super) async fn wiki_compact_after_turn(&mut self, thread: &ThreadId) {
+        let Some(last) = self.wiki_compact_worth(thread).await else { return };
+        if self.wiki_compact_asked.insert(thread.clone(), last) == Some(last) {
+            return;
+        }
+        self.schedule_standalone_compaction(thread, last, Duration::from_millis(self.config.wiki_compact_after_ms), Some(WIKI_CHECKPOINT.to_owned()), true);
+    }
+
+    /// When the last turn of `thread`, a wiki review's discussion, ended, if
+    /// it is worth compacting now ([`wiki_warm_compact`]): judged on its
+    /// row, role and schedule as they stand.
+    async fn wiki_compact_worth(&self, thread: &ThreadId) -> Option<Millis> {
+        let (id, default_harness) = (thread.clone(), self.config.harness.clone());
+        let read = self
+            .record
+            .read_fast(move |store| {
+                let Some(row) = store.find::<Thread>(id.as_str())?.filter(opened_for_wiki_review) else { return Ok(None) };
+                let Some(project) = &row.project else { return Ok(None) };
+                let schedule = store.find::<pill_proto::wiki::WikiReviewSchedule>(project.as_str())?;
+                let role = match &row.role {
+                    Some(role) => store.find::<Role>(role.as_str())?,
+                    None => None,
+                };
+                let harness = row.harness.clone().or_else(|| role.as_ref().and_then(|role| role.harness.clone())).or(default_harness).unwrap_or_default();
+                Ok(schedule.filter(|schedule| wiki_warm_compact(&row, schedule, ContextPolicy::of(role.as_ref()).compact, &harness)).and(row.last_turn).map(|last| last.at))
+            })
+            .await;
+        read.unwrap_or_else(|err| {
+            eprintln!("pill-hub: thread {thread} could not be read for its wiki review's compaction ({err}); it is not compacted");
+            None
+        })
     }
 
     /// [`Runner::schedule_standalone_compaction`]'s time come: compacted
     /// standalone where the thread is still idle after that very turn and
     /// nothing of it is in flight ([`Runner::send_standalone_compaction`]
-    /// judges the rest). Sent, no pre-expiry one follows it for that turn;
+    /// judges the rest); a wiki review's (`wiki`) only while it is still
+    /// worth it: its schedule or role may have been changed since it was
+    /// asked for. Sent, no pre-expiry one follows it for that turn;
     /// a member's `thread.compact` waiting is left waiting unless it is what
     /// this one is told ([`Compacting::carried_ask`]).
-    pub(super) async fn on_standalone_compact_due(&mut self, thread: &ThreadId, after_turn_at: Millis, instructions: Option<String>) {
+    pub(super) async fn on_standalone_compact_due(&mut self, thread: &ThreadId, after_turn_at: Millis, instructions: Option<String>, wiki: bool) {
         if self.compaction_in_flight(thread) {
             return;
         }
         let Some(row) = self.thread(thread).await else { return };
         if row.last_turn.as_ref().map(|last| last.at) != Some(after_turn_at) {
+            return;
+        }
+        if wiki && self.wiki_compact_worth(thread).await != Some(after_turn_at) {
             return;
         }
         if Box::pin(self.send_standalone_compaction(thread, instructions)).await {
@@ -499,6 +566,63 @@ mod tests {
             compact: Compact::Auto,
             waiting: false,
         }
+    }
+
+    /// A wiki review's discussion is compacted warm only where the next
+    /// review goes on in it, its context is worth it, and it is at rest
+    /// after a turn that completed.
+    #[test]
+    fn a_wiki_reviews_discussion_is_compacted_warm_where_the_next_review_goes_on_in_it() {
+        const THREAD: &str = "thr_01ARZ3NDEKTSV4RRFFQ69G5FA1";
+        let thread: Thread = serde_json::from_value(serde_json::json!({
+            "id": THREAD, "state": "warm", "rev": 1, "created_rev": 1,
+            "origin": { "kind": "hub", "why": pill_proto::WIKI_REVIEW_WHY },
+            "context": { "used": 40_000, "limit": 1_000_000 },
+            "last_turn": { "turn": "trn_01ARZ3NDEKTSV4RRFFQ69G5FA2", "how": "completed", "at": 1_000 },
+        }))
+        .unwrap();
+        let schedule: pill_proto::wiki::WikiReviewSchedule =
+            serde_json::from_value(serde_json::json!({ "project": "prj_01ARZ3NDEKTSV4RRFFQ69G5FA3", "last_thread": THREAD, "thread_runs": 1, "rev": 1, "created_rev": 1 })).unwrap();
+        let due = |row: &Thread, schedule: &pill_proto::wiki::WikiReviewSchedule| wiki_warm_compact(row, schedule, Compact::Auto, "claude-code");
+        assert!(due(&thread, &schedule), "on by default, at forty thousand");
+        assert!(wiki_warm_compact(&thread, &schedule, Compact::Auto, "codex"));
+        assert!(!wiki_warm_compact(&thread, &schedule, Compact::Auto, "opencode"), "no native compaction");
+        for compact in [Compact::Ask, Compact::Never] {
+            assert!(!wiki_warm_compact(&thread, &schedule, compact, "claude-code"));
+        }
+
+        let row = |change: &dyn Fn(&mut Thread)| {
+            let mut row = thread.clone();
+            change(&mut row);
+            due(&row, &schedule)
+        };
+        assert!(row(&|t| t.state = ThreadState::Asleep));
+        assert!(!row(&|t| t.context.as_mut().unwrap().used = 39_999), "under its mark");
+        assert!(!row(&|t| t.context = None));
+        assert!(!row(&|t| t.last_turn.as_mut().unwrap().how = HowEnded::Failed));
+        assert!(!row(&|t| t.last_turn.as_mut().unwrap().how = HowEnded::Interrupted));
+        assert!(!row(&|t| t.last_turn = None));
+        assert!(!row(&|t| t.holds_work = true));
+        assert!(!row(&|t| t.state = ThreadState::Running));
+
+        let on = |change: &dyn Fn(&mut pill_proto::wiki::WikiReviewSchedule)| {
+            let mut on = schedule.clone();
+            change(&mut on);
+            due(&thread, &on)
+        };
+        assert!(!on(&|s| s.warm_compact = false), "turned off");
+        assert!(!on(&|s| s.warm_compact_over = Some(40_001)) && on(&|s| s.warm_compact_over = Some(10_000)));
+        assert!(!on(&|s| s.last_thread = None), "an earlier review's discussion");
+        assert!(!on(&|s| s.thread_runs = pill_proto::wiki::WIKI_REVIEW_THREAD_MOST), "the next review opens another");
+    }
+
+    /// Fifteen seconds is far inside the shortest cache lifetime, and before
+    /// any pre-expiry look can come.
+    #[test]
+    fn a_wiki_compaction_comes_while_the_cache_is_hot() {
+        let after = WIKI_COMPACT_AFTER.as_millis() as Millis;
+        assert!(after * 10 <= COLD_BOUNDARY_MS);
+        assert!(after < pre_expiry_trigger_ms(COLD_BOUNDARY_MS, 180_000), "the longest lead");
     }
 
     const HOUR: Millis = LONG_CACHE_TTL_MS;

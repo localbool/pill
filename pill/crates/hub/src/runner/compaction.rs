@@ -36,6 +36,10 @@ const LOST_CLOSES_MOST: usize = 16;
 /// checklist.
 pub(crate) const CHECKPOINT: &str = "Keep a concise checkpoint: the decisions made and why; current state and files or artifacts changed; open jobs or checks with their ids and status; and the next step.";
 
+/// What a wiki review's discussion keeps when it is compacted warm, between
+/// reviews ([`Runner::wiki_compact_after_turn`]).
+pub(crate) const WIKI_CHECKPOINT: &str = "Keep a concise wiki-review checkpoint: the pages rewritten or verified, by slug, and what changed in each; the slugs still flagged and why; the asks still open, with their ids; and conventions this wiki follows. Drop page bodies and tool output: the next review reads what it needs again.";
+
 /// A compaction turn handed to a node and not yet ended.
 #[derive(Clone, Debug)]
 pub struct Compacting {
@@ -880,6 +884,7 @@ impl Runner {
         self.compact_asked.remove(thread);
         self.compacted_in.remove(thread);
         self.pre_expiry_tried_at.remove(thread);
+        self.wiki_compact_asked.remove(thread);
         self.pre_expiry_due.remove(thread);
         self.standalone_compacted.remove(thread);
         self.observed_cache_ttl.remove(thread);

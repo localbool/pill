@@ -77,7 +77,9 @@ pub struct Config {
     /// work (`stale_work::ReactivePolicy::wake_idle_topic`). Off: only
     /// concrete overlap (the same deliverable, a path it works on, an item
     /// it holds) cold-wakes one; a topic match is told on its next turn,
-    /// and a running thread is steered all the same.
+    /// and a running thread is steered all the same. On, it is so in every
+    /// project; off, in those whose policy asks for it
+    /// (`CheckInPolicy::stale_work_idle_wakes`: `all`).
     pub stale_wake_idle_topic: bool,
     /// How long a turn may wait for a node to run it before it is called
     /// failed.
@@ -162,6 +164,11 @@ pub struct Config {
     /// ([`crate::runner::compaction::COMPACT_DEADLINE`], fifteen minutes).
     /// Only a debug build reads `PILL_HUB_COMPACT_DEADLINE_MS`, for its tests.
     pub compact_deadline_ms: u64,
+    /// How long after a wiki review's turn its discussion is compacted
+    /// warm (`runner::idle_compaction::WIKI_COMPACT_AFTER`, fifteen
+    /// seconds). Only a debug build reads `PILL_HUB_WIKI_COMPACT_AFTER_MS`,
+    /// for its tests.
+    pub wiki_compact_after_ms: u64,
     /// How long what the record tells a Hive thread gathers before a turn
     /// is asked for, so what comes close together is one turn.
     pub gather_ms: u64,
@@ -695,6 +702,7 @@ impl Config {
             long_cache_ttl_ms: crate::runner::idle_compaction::LONG_CACHE_TTL_MS,
             pre_expiry_lead_ms: None,
             compact_deadline_ms: crate::runner::compaction::COMPACT_DEADLINE.as_millis() as u64,
+            wiki_compact_after_ms: crate::runner::idle_compaction::WIKI_COMPACT_AFTER.as_millis() as u64,
             gather_ms: 3_000,
             quiet_after_ms: Some(u64::from(pill_proto::DEFAULT_STUCK_IF_SILENT_MINS) * 60_000),
             registry_nudge_ms: pill_proto::DEFAULT_REGISTRY_NUDGE_MS,
@@ -870,6 +878,10 @@ impl Config {
         #[cfg(debug_assertions)]
         if let Some(ms) = number("PILL_HUB_COMPACT_DEADLINE_MS")? {
             config.compact_deadline_ms = ms;
+        }
+        #[cfg(debug_assertions)]
+        if let Some(ms) = number("PILL_HUB_WIKI_COMPACT_AFTER_MS")? {
+            config.wiki_compact_after_ms = ms;
         }
         if let Some(ms) = number("PILL_HUB_NO_NODE_MS")? {
             config.no_node_ms = ms;

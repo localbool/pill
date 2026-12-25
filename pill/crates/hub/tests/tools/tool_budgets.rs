@@ -527,7 +527,9 @@ mod budget {
         // +`prompt_cache_ttl` (opt-in 1h prompt cache): its field and its
         // type, beside the multi-source `source`. Measured with both on
         // boat.dev (#51574, job_01MAG9Q5ST7BZB6CH0TZJHS23V): ~1% over.
-        ("role_create", 5100), // 5043
+        // +`auto_rotate_over` (#51636 Wave B, 2026-12-24, Home Sandbox Heavy 2,
+        // job_01MAMRPEX2RKE8E8YG7QHRQBWZ): one number and its line. Was 5100.
+        ("role_create", 5248), // 5187
         ("place_add", 4224), // 4205
         ("wait_remove", 4224), // 4208
         // Phase 3.2 (2026-12-18, boat.dev, waves/active #24220 Step 4): a
@@ -539,7 +541,8 @@ mod budget {
         // same two fields, and `clear` naming them. Was 4480 (4474).
         // +`prompt_cache_ttl` and `clear` naming it (#51574), beside the
         // multi-source `source` (+45): the same job, ~1% over.
-        ("role_update", 5000), // 4953
+        // +`auto_rotate_over` and `clear` naming it: the same job. Was 5000.
+        ("role_update", 5056), // 5031
         // A reader's text may be sent as `reader` (Integrations S2 follow-up,
         // reader runs). Measured again on Boat (2026-12-13, reader
         // residuals): 3963, lowered to its ceiling. Was 4000 (3993).
@@ -633,6 +636,11 @@ mod budget {
         // (boat.dev job_01MACTQQRKE9B5YYJWG07GYCC2): `deliverable` says
         // other fields are ignored, measured 2148 B.
         ("deliverable_register", 2176), // 2148
+        // Hive check-in coalescing (#51636 Wave B, 2026-12-24, Home Sandbox
+        // Heavy 2): the window between event check-ins, owner routing, which
+        // stale work wakes idle threads, and the pause after empty ones, a
+        // line each. The Hive's alone and never core. Was under 2 KB.
+        ("project_set_check_in_policy", 2624), // 2571
     ];
 }
 

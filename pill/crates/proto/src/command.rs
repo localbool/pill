@@ -861,6 +861,19 @@ pub struct ProjectSetCheckInPolicy {
     /// helper chain).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path_conflict_exempt_roles: Option<Vec<RoleId>>,
+    /// Seconds between event check-ins (30-600, default 180; 0: 30).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_coalesce_secs: Option<u32>,
+    /// Item events go to the item's live Hive owner (default on).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route_item_events_to_owner: Option<bool>,
+    /// Which stale work wakes idle threads (default `overlap_only`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stale_work_idle_wakes: Option<crate::rows::StaleIdleWakeMode>,
+    /// Minutes' pause after two empty event check-ins (5-60, default 15; 0
+    /// off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub empty_micro_backoff_mins: Option<u32>,
 }
 
 /// One of a project's sandbox jobs failed (the hub's job runner).
@@ -2587,6 +2600,9 @@ pub struct RoleCreate {
     /// Tokens over which a thread idle 5+ min compacts first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_compact_cold_over: Option<u64>,
+    /// Tokens at which a quiet idle thread's session rotates (30000+).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_rotate_over: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_cache_ttl: Option<crate::rows::PromptCacheTtl>,
     /// When to use it: when other agents should hand work to this role
@@ -2628,6 +2644,7 @@ pub enum RoleField {
     Target,
     ContextWindow,
     AutoCompactColdOver,
+    AutoRotateOver,
     /// With none, the CLI's own choice.
     PromptCacheTtl,
 }
@@ -2706,6 +2723,8 @@ pub struct RoleUpdate {
     pub context_window: Option<ContextWindow>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_compact_cold_over: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_rotate_over: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_cache_ttl: Option<crate::rows::PromptCacheTtl>,
     /// When to use it, for the other agents. Also taken as `when_to_use`.

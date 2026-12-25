@@ -32,7 +32,7 @@ use crate::common;
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
-use pill_record::{SqliteStore, DISPATCH_COOLDOWN_MS};
+use pill_record::{SqliteStore, EVENT_COALESCE_MS};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -418,7 +418,7 @@ fn a_check_in_kept_in_another_project_is_never_told_the_projects_work() {
 
     // A filing, past the cooldown: told in the project's own.
     names_check_in(&w, &db, &launch, &moved);
-    w.pass(DISPATCH_COOLDOWN_MS + 1);
+    w.pass(EVENT_COALESCE_MS + 1);
     let filed = w.ok(w.member(), Command::ItemFile(held_for(&outcome, "Draft the release notes", &workhorse)));
     let told = told_in(&filed.events);
     assert!(!told.is_empty(), "Hive is told: {:?}", filed.events);
@@ -462,7 +462,7 @@ fn a_check_in_kept_in_another_project_never_holds_a_freed_slot_back() {
     run(&mut w, &shown);
     end(&mut w, &shown, HowEnded::Completed);
     assert_eq!(project_row(&w, &launch).check_in_shown, vec![notes.clone()], "the premise: left ready with room");
-    w.pass(DISPATCH_COOLDOWN_MS);
+    w.pass(EVENT_COALESCE_MS);
     w.tick();
 
     // Its own: a freed slot wakes nobody.
@@ -473,7 +473,7 @@ fn a_check_in_kept_in_another_project_never_holds_a_freed_slot_back() {
     // Read as moved into the vault: it took nothing in for this project.
     let vault_hive = w.project_role(&vault, ProjectRole::Hive);
     moved_before(&w, &db, &shown, &vault, &vault_hive, true);
-    w.pass(DISPATCH_COOLDOWN_MS);
+    w.pass(EVENT_COALESCE_MS);
     run(&mut w, &worker);
     let ended = end(&mut w, &worker, HowEnded::Completed);
     let told = told_in(&ended.events);

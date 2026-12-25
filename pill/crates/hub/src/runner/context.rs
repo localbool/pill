@@ -982,7 +982,7 @@ pub(super) fn seat_of(store: &SqliteStore, row: &Thread) -> Result<Seat, StoreEr
 
 /// Whether the hub opened a thread for a Hive Review of the wiki
 /// (`pill_proto::WIKI_REVIEW_WHY`), whatever its seat.
-fn opened_for_wiki_review(row: &Thread) -> bool {
+pub(super) fn opened_for_wiki_review(row: &Thread) -> bool {
     matches!(&row.origin, pill_proto::ThreadOrigin::Hub { why, .. } if why == pill_proto::WIKI_REVIEW_WHY)
 }
 

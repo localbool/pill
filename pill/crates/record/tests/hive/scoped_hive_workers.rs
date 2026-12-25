@@ -17,7 +17,7 @@ use crate::common;
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
-use pill_record::{CHECK_IN, CHECK_IN_LINE, DISPATCH_COOLDOWN_MS, DISPATCH_LINE, FAILED, REACT_LINE, SCOPED_FANOUT, TOLD};
+use pill_record::{CHECK_IN, CHECK_IN_LINE, EVENT_COALESCE_MS, DISPATCH_LINE, FAILED, REACT_LINE, SCOPED_FANOUT, TOLD};
 
 fn thread_row(w: &World, id: &ThreadId) -> Thread {
     w.store.find::<Thread>(id.as_str()).unwrap().unwrap()
@@ -173,6 +173,7 @@ fn set_hive_at_once(w: &mut World, role: &RoleId, at_once: u32) {
             target: None,
             context_window: None,
             auto_compact_cold_over: None,
+            auto_rotate_over: None,
             prompt_cache_ttl: None,
             speed: None,
             source: None,
@@ -806,7 +807,7 @@ fn an_item_worker_about_to_start_holds_its_item_for_a_cooldown() {
     assert!(project_row(&w, &project).check_in.is_none());
 
     // It never started: the item is Hive's to place again.
-    w.pass(DISPATCH_COOLDOWN_MS);
+    w.pass(EVENT_COALESCE_MS);
     let ended = turn(&mut w, &worker, HowEnded::Completed);
     let told = woken(&ended);
     assert_eq!(told.len(), 1, "{:?}", ended.events);
@@ -897,7 +898,7 @@ fn an_item_released_again_early_in_a_long_turn_stays_its_workers_into_the_next_t
     assert_eq!(w.item(&item).placing, Some(scoped.clone()), "its running worker is told: reserved again");
 
     // Turn 1 runs on well past the grace from that tell.
-    w.pass(DISPATCH_COOLDOWN_MS + 5_000);
+    w.pass(EVENT_COALESCE_MS + 5_000);
     end(&mut w, &scoped);
     assert_ne!(thread_row(&w, &scoped).state, ThreadState::Archived, "what it was told waits for it");
     assert_eq!(w.item(&item).placing, Some(scoped.clone()), "kept across turn 1's end");

@@ -6748,6 +6748,7 @@ fn edited_summary(spec: &PartSpec) -> Option<String> {
                 bits.extend(a.at_once.map(|n| format!("{n} at once")));
                 bits.extend(a.context_window.map(|w| format!("{} context", w.as_str())));
                 bits.extend(a.auto_compact_cold_over.map(|n| format!("compact when idle over {n} tokens")));
+                bits.extend(a.auto_rotate_over.map(|n| format!("fresh session when idle over {n} tokens")));
                 bits.extend(a.prompt_cache_ttl.map(|t| format!("{} prompt cache", t.as_str())));
                 bits.join(", ")
             }
@@ -6769,8 +6770,12 @@ fn edited_summary(spec: &PartSpec) -> Option<String> {
                     bits.push("default context".to_owned());
                 }
                 bits.extend(a.auto_compact_cold_over.map(|n| format!("compact when idle over {n} tokens")));
+                bits.extend(a.auto_rotate_over.map(|n| format!("fresh session when idle over {n} tokens")));
                 if a.clear.contains(&RoleField::AutoCompactColdOver) {
                     bits.push("never compact when idle".to_owned());
+                }
+                if a.clear.contains(&RoleField::AutoRotateOver) {
+                    bits.push("no fresh session by context".to_owned());
                 }
                 bits.extend(a.prompt_cache_ttl.map(|t| format!("{} prompt cache", t.as_str())));
                 if a.clear.contains(&RoleField::PromptCacheTtl) {
@@ -7519,6 +7524,10 @@ mod role_change_summary_tests {
         assert!(said(Command::RoleUpdate(set)).ends_with("compact when idle over 80000 tokens"));
         let cleared: RoleUpdate = serde_json::from_value(json!({ "role": role, "clear": ["auto_compact_cold_over"] })).unwrap();
         assert!(said(Command::RoleUpdate(cleared)).ends_with("never compact when idle"));
+        let rotates: RoleUpdate = serde_json::from_value(json!({ "role": role, "auto_rotate_over": 150_000 })).unwrap();
+        assert!(said(Command::RoleUpdate(rotates)).ends_with("fresh session when idle over 150000 tokens"));
+        let never: RoleUpdate = serde_json::from_value(json!({ "role": role, "clear": ["auto_rotate_over"] })).unwrap();
+        assert!(said(Command::RoleUpdate(never)).ends_with("no fresh session by context"));
     }
 }
 

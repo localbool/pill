@@ -14,7 +14,7 @@ use crate::common;
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
-use pill_record::{CHECK_IN, CHECK_IN_IDLE_GRACE, CHECK_IN_LINE, DIGEST_HEAD, DISPATCH_COOLDOWN_MS, DISPATCH_LINE, JOB_ENDED_MSG, REACT_LINE, TOLD};
+use pill_record::{CHECK_IN, CHECK_IN_IDLE_GRACE, CHECK_IN_LINE, DIGEST_HEAD, EVENT_COALESCE_MS, DISPATCH_LINE, JOB_ENDED_MSG, REACT_LINE, TOLD};
 
 fn project_row(w: &World, id: &ProjectId) -> Project {
     w.store.find::<Project>(id.as_str()).unwrap().unwrap()
@@ -152,6 +152,7 @@ fn set_at_once(role: &RoleId, at_once: Option<u32>) -> Command {
         target: None,
         context_window: None,
         auto_compact_cold_over: None,
+        auto_rotate_over: None,
         prompt_cache_ttl: None,
         speed: None,
         source: None,
@@ -1399,7 +1400,7 @@ fn filing_wakes_hive_unless_hive_filed_it_mid_turn() {
     // Placed, nothing is left: its next turn's end wakes nobody.
     drain(&mut w, &launch);
     w.claim(&worker, &mine, HOUR).unwrap();
-    w.pass(DISPATCH_COOLDOWN_MS);
+    w.pass(EVENT_COALESCE_MS);
     assert_eq!(w.hub(wants(&hive)).unwrap().output, Output::Started);
     assert!(opened(&end(&mut w, &hive, HowEnded::Completed).events).is_empty());
 
@@ -1457,7 +1458,7 @@ fn a_released_claim_wakes_hive_and_distinct_tasks_never_wait() {
 
     // Distinct tasks just after: each opens its own worker at once, told
     // where its own task stands.
-    w.pass(DISPATCH_COOLDOWN_MS / 2);
+    w.pass(EVENT_COALESCE_MS / 2);
     for title in ["Shoot the photos", "Book the venue", "Print the menus"] {
         let (item, events) = member_files(&mut w, held_for(&outcome, title, &workhorse));
         assert_eq!(opened(&events).len(), 1, "{events:?}");
@@ -1527,7 +1528,7 @@ fn a_freed_slot_with_ready_work_wakes_hive() {
 
     // Another worker still runs: the role has no room, nobody is woken.
     drain(&mut w, &launch);
-    w.pass(DISPATCH_COOLDOWN_MS);
+    w.pass(EVENT_COALESCE_MS);
     let second = w.thread(Some(&launch), "Second worker");
     assert_eq!(w.hub(wants(&second)).unwrap().output, Output::Started);
     let queued = w.hub(wants(&worker)).unwrap();
@@ -1785,7 +1786,7 @@ fn work_that_came_while_hive_was_busy_gets_one_check_in_after() {
     assert!(events_of(&w.tick(), EventKind::ThreadCreated).is_empty(), "not within the cooldown");
 
     // Past the cooldown: one, at once.
-    w.pass(DISPATCH_COOLDOWN_MS);
+    w.pass(EVENT_COALESCE_MS);
     let tick = w.tick();
     assert_eq!(opened(&tick).len(), 1, "{tick:?}");
     let trailing = thread_row(&w, &project_row(&w, &launch).check_in.unwrap());
@@ -1796,19 +1797,21 @@ fn work_that_came_while_hive_was_busy_gets_one_check_in_after() {
     end(&mut w, &trailing.id, HowEnded::Completed);
 
     // More room within the cooldown after it: the same, once.
-    w.pass(DISPATCH_COOLDOWN_MS / 3);
+    w.pass(EVENT_COALESCE_MS / 3);
     let raised = w.ok(w.member(), set_at_once(&workhorse, Some(6)));
     assert!(opened(&raised.events).is_empty());
     assert!(project_row(&w, &launch).dispatch_pending);
-    w.pass(DISPATCH_COOLDOWN_MS);
+    w.pass(EVENT_COALESCE_MS);
     assert_eq!(opened(&w.tick()).len(), 1);
     let again = project_row(&w, &launch).check_in.unwrap();
     run(&mut w, &again);
     end(&mut w, &again, HowEnded::Completed);
 
-    // Nothing came meanwhile: no more, however many ticks.
+    // Nothing came meanwhile: no more, however many ticks (the schedule,
+    // due by then, turned off).
+    w.ok(w.member(), set_check_in(&launch, Some(0)));
     for _ in 0..4 {
-        w.pass(DISPATCH_COOLDOWN_MS);
+        w.pass(EVENT_COALESCE_MS);
         assert!(events_of(&w.tick(), EventKind::ThreadCreated).is_empty());
     }
 }

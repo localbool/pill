@@ -4030,6 +4030,9 @@ pub struct ProjectView {
     pub work: HashMap<ThreadId, ActiveWork>,
     /// The project's name: its words say nothing of one thread's work.
     pub name: String,
+    /// Its policy wakes an idle thread for a change on the same topic too
+    /// (`CheckInPolicy::stale_work_idle_wakes`: `all`).
+    pub wake_idle_topic: bool,
 }
 
 /// A batch of changes read against the record in one read: each change,
@@ -4651,6 +4654,7 @@ const LINKED_DELIVERABLES_MOST: u32 = 500;
 pub fn project_view(store: &SqliteStore, project: &ProjectId, now: Millis) -> Result<ProjectView, pill_record::StoreError> {
     let mut view = ProjectView::default();
     let Some(row) = store.find::<Project>(project.as_str())? else { return Ok(view) };
+    view.wake_idle_topic = row.check_in_policy.stale_work_idle_wakes == pill_proto::StaleIdleWakeMode::All;
     view.name = row.name.clone();
     let memory_enabled = row.settings.memory.on;
     let mut folders: Vec<String> = row.settings.sent.folders.iter().map(|f| f.path.clone()).collect();

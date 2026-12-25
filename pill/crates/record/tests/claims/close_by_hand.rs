@@ -261,6 +261,7 @@ fn a_thread_at_home_is_not_told_to_claim_a_projectless_item_it_may_not_pick_up()
             target: None,
             context_window: None,
             auto_compact_cold_over: None,
+            auto_rotate_over: None,
             prompt_cache_ttl: None,
             speed: None,
             source: None,

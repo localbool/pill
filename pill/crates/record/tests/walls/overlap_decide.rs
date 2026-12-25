@@ -181,7 +181,7 @@ impl Lab {
             let turn = self.w.store.find::<Thread>(thread.id.as_str()).unwrap().unwrap().turn;
             self.w.hub(Command::HubTurnEnd(TurnEnd { thread: thread.id.clone(), turn, how: HowEnded::Completed, reason: None })).unwrap();
         }
-        self.w.pass(pill_record::DISPATCH_COOLDOWN_MS + 1);
+        self.w.pass(pill_record::EVENT_COALESCE_MS + 1);
     }
 
     /// The thing `a` and `b` are recorded as overlapping about, and the

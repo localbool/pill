@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
-use pill_record::{SqliteStore, CHECK_IN, DISPATCH_COOLDOWN_MS, MICRO_DIGEST_HEAD, TOLD};
+use pill_record::{SqliteStore, CHECK_IN, EVENT_COALESCE_MS, MICRO_DIGEST_HEAD, TOLD};
 use rusqlite::types::Value as Sql;
 use rusqlite::Connection;
 use serde_json::{json, Value};
@@ -281,7 +281,7 @@ fn each_exempt_lead_is_weighed_by_its_own_helpers_in_one_pass() {
         .collect();
     // Past the startup grace of the items' own Hive workers (each item
     // filed opened one, told of it, `hub::Placers::being_placed`): Hive's to place.
-    w.pass(DISPATCH_COOLDOWN_MS);
+    w.pass(EVENT_COALESCE_MS);
     let held = |w: &World| beside.iter().map(|item| conflict(w, &project, item).is_some()).collect::<Vec<_>>();
     assert_eq!(held(&w), vec![true, false, false, false, false], "only lead 0's writer holds, and only its lead's claim");
     assert!(conflict(&w, &project, &beside[0]).unwrap().contains("svc/alpha/src/lib.rs"), "{:?}", conflict(&w, &project, &beside[0]));
@@ -306,7 +306,7 @@ fn a_writer_under_an_archived_helper_never_holds_the_leads_claim() {
     let (beside, _) = w.file(w.member(), held_for(&outcome, "Beside zeta", &workhorse, false, &["svc/zeta/src/lib.rs"], &[]));
     // Past the startup grace of the items' own Hive workers (each item
     // filed opened one, told of it, `hub::Placers::being_placed`): Hive's to place.
-    w.pass(DISPATCH_COOLDOWN_MS);
+    w.pass(EVENT_COALESCE_MS);
     let held = conflict(&w, &project, &beside);
     assert!(held.as_deref().is_some_and(|why| why.contains("svc/zeta/src/lib.rs")), "the premise: held while the writer works under a live helper, {held:?}");
 
@@ -359,7 +359,7 @@ fn a_writer_under_a_helper_behind_a_sealed_wall_straddles_it_and_holds_nothing()
     let (beside, _) = w.file(w.member(), held_for(&outcome, "Beside eta", &workhorse, false, &["svc/eta/src/lib.rs"], &[]));
     // Past the startup grace of the items' own Hive workers (each item
     // filed opened one, told of it, `hub::Placers::being_placed`): Hive's to place.
-    w.pass(DISPATCH_COOLDOWN_MS);
+    w.pass(EVENT_COALESCE_MS);
     assert!(conflict(&w, &project, &beside).is_some(), "the premise: held while seen helpers write");
 
     w.ok(w.member(), Command::ThreadMove(ThreadMove { thread: walled.clone(), project: Some(sealed.clone()) }));
@@ -426,7 +426,7 @@ fn a_slot_freed_in_the_cooldown_marks_the_project_and_its_edge_opens_once() {
     let opened = check_ins(&w, &project).len();
 
     // Within the cooldown: marked, nothing fired, nothing opened.
-    w.pass(DISPATCH_COOLDOWN_MS / 3);
+    w.pass(EVENT_COALESCE_MS / 3);
     let ended = turn(&mut w, &worker, HowEnded::Completed);
     assert!(events_of(&ended.events, EventKind::ProjectMicroCheckIn).is_empty(), "{:?}", ended.events.iter().map(|e| e.kind).collect::<Vec<_>>());
     assert!(events_of(&ended.events, EventKind::HiveTold).is_empty());
@@ -437,7 +437,7 @@ fn a_slot_freed_in_the_cooldown_marks_the_project_and_its_edge_opens_once() {
 
     // Its trailing edge, past the cooldown: one check-in, told the line
     // and what is ready.
-    w.pass(DISPATCH_COOLDOWN_MS);
+    w.pass(EVENT_COALESCE_MS);
     w.tick();
     let after = check_ins(&w, &project);
     assert_eq!(after.len(), opened + 1, "the trailing edge opens one");
@@ -449,7 +449,7 @@ fn a_slot_freed_in_the_cooldown_marks_the_project_and_its_edge_opens_once() {
 
     // Past the cooldown, none under way: the capacity digest rides the wake.
     drain(&mut w, &project);
-    w.pass(DISPATCH_COOLDOWN_MS + 1_000);
+    w.pass(EVENT_COALESCE_MS + 1_000);
     let ended = turn(&mut w, &worker, HowEnded::Completed);
     let micro = events_of(&ended.events, EventKind::ProjectMicroCheckIn);
     assert_eq!(micro.len(), 1, "{:?}", ended.events.iter().map(|e| e.kind).collect::<Vec<_>>());
@@ -469,7 +469,7 @@ fn a_slot_freed_beside_a_running_check_in_fires_nothing() {
     let wanted = w.hub(Command::HubTurnWanted(TurnWanted { thread: check_in.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
     assert_eq!(wanted.output, Output::Started);
     assert_eq!(thread_row(&w, &check_in).state, ThreadState::Running, "the premise: the check-in runs");
-    w.pass(DISPATCH_COOLDOWN_MS * 2);
+    w.pass(EVENT_COALESCE_MS * 2);
     let ended = turn(&mut w, &worker, HowEnded::Completed);
     assert!(events_of(&ended.events, EventKind::ProjectMicroCheckIn).is_empty());
     let row = project_row(&w, &project);
@@ -507,7 +507,7 @@ fn the_digest_counts_slots_lanes_and_what_is_ready_as_before() {
     assert!(dispatched(&filed).is_empty(), "the premise: held back beside claimed work");
     // Past the startup grace of the items' own Hive workers (each item
     // filed opened one, told of it, `hub::Placers::being_placed`): Hive's to place.
-    w.pass(DISPATCH_COOLDOWN_MS);
+    w.pass(EVENT_COALESCE_MS);
 
     let (digest, text) = w.store.check_in_digest(&project, w.now, None, Some(&pill_record::ReadGate::open())).unwrap();
     let summed: i64 = digest.roles.iter().filter_map(|r| r.free).sum();
@@ -737,7 +737,7 @@ fn a_busy_record_ends_a_turn_ticks_and_reads_its_check_in_within_budget() {
         "hub.turn_ended",
         |w| {
             drain(w, &project);
-            w.pass(DISPATCH_COOLDOWN_MS + 1_000);
+            w.pass(EVENT_COALESCE_MS + 1_000);
             let wanted = w.hub(Command::HubTurnWanted(TurnWanted { thread: worker.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
             assert_eq!(wanted.output, Output::Started, "{:?}", wanted.output);
         },

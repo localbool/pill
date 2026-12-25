@@ -5081,7 +5081,7 @@ impl Runner {
             if ranked.is_empty() {
                 continue;
             }
-            let policy = ReactivePolicy { source_cascade_depth: change.depth, wake_idle_topic: self.config.stale_wake_idle_topic };
+            let policy = ReactivePolicy { source_cascade_depth: change.depth, wake_idle_topic: view.wake_idle_topic || self.config.stale_wake_idle_topic };
             let ctx = PlanContext { project: &change.project, project_folders: &view.folders, source_label: &change.label, policy, now };
             let running: std::collections::HashSet<ThreadId> = ranked.iter().filter(|(_, running)| *running).map(|(found, _)| found.thread_id.clone()).collect();
             let no_wake = |thread: &ThreadId| change.wakes_nothing || queued_now.contains(thread);

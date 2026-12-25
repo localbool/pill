@@ -16,7 +16,7 @@
 //! Nothing here names a lane, a role or a channel of its own: every name
 //! is the project's.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use pill_proto::command::{BatchAction, ItemBatch, ItemSetScope, ProjectSetCheckInPolicy, SandboxJobFailed, BATCH_ITEMS_MOST};
 use pill_proto::*;
@@ -267,6 +267,28 @@ pub(crate) fn set_policy(ctx: &mut Ctx, a: &ProjectSetCheckInPolicy) -> R<Output
     if let Some(on) = a.reactive_stale_work {
         policy.reactive_stale_work = on;
         changed.push("reactive_stale_work");
+    }
+    if let Some(secs) = a.event_coalesce_secs {
+        if secs != 0 && !(EVENT_COALESCE_SECS_LEAST..=EVENT_COALESCE_SECS_MOST).contains(&secs) {
+            return invalid(format!("`event_coalesce_secs` is {EVENT_COALESCE_SECS_LEAST} to {EVENT_COALESCE_SECS_MOST}, or 0 for the least"));
+        }
+        policy.event_coalesce_secs = Some(secs);
+        changed.push("event_coalesce_secs");
+    }
+    if let Some(on) = a.route_item_events_to_owner {
+        policy.route_item_events_to_owner = on;
+        changed.push("route_item_events_to_owner");
+    }
+    if let Some(mode) = a.stale_work_idle_wakes {
+        policy.stale_work_idle_wakes = mode;
+        changed.push("stale_work_idle_wakes");
+    }
+    if let Some(mins) = a.empty_micro_backoff_mins {
+        if mins != 0 && !(EMPTY_MICRO_BACKOFF_MINS_LEAST..=EMPTY_MICRO_BACKOFF_MINS_MOST).contains(&mins) {
+            return invalid(format!("`empty_micro_backoff_mins` is {EMPTY_MICRO_BACKOFF_MINS_LEAST} to {EMPTY_MICRO_BACKOFF_MINS_MOST}, or 0 to never hold check-ins back"));
+        }
+        policy.empty_micro_backoff_mins = Some(mins);
+        changed.push("empty_micro_backoff_mins");
     }
     if let Some(roles) = &a.path_conflict_exempt_roles {
         policy.path_conflict_exempt_roles = exempt_roles(ctx, &project.id, roles)?;
@@ -803,6 +825,7 @@ impl Pass {
             return Ok(());
         }
         row.check_in_ledger.holds = ledger.holds;
+        forget_left_held(&mut row);
         row.check_in_ledger.updated_at = Some(ctx.now);
         ctx.put(&mut row)?;
         let l = &row.check_in_ledger;
@@ -1397,13 +1420,157 @@ fn micro_digest(lines: Vec<Line>) -> String {
     crate::check_in::fit_lines(MICRO_DIGEST_HEAD, lines, None, MICRO_DIGEST_MOST_BYTES)
 }
 
+/// Whether a hold of `project`'s check-in ledger still holds its item back:
+/// check-ins it lasts are left. The periodic check-in counts them down; with
+/// it off nothing would, so each lasts as long as the default interval, from
+/// when the hold was written.
+pub(crate) fn hold_lasts(project: &Project, hold: &CheckInHold, now: Millis) -> bool {
+    let left = Millis::from(hold.remaining_check_ins);
+    left > 0 && (hive_heartbeat_ms(project).is_some() || now.saturating_sub(hold.updated_at) < left * Millis::from(DEFAULT_HIVE_HEARTBEAT_MINS) * 60_000)
+}
+
+/// The items `project`'s check-in ledger holds back now: each on purpose,
+/// with why and until what. A hold run out ([`hold_lasts`]), or whose
+/// `release_item` closed (what it waited for came), holds nothing any more.
+pub(crate) fn ledger_held(ctx: &Ctx, project: &Project) -> R<BTreeSet<ItemId>> {
+    let mut work = None;
+    let mut held = BTreeSet::new();
+    for hold in project.check_in_ledger.holds.iter().filter(|hold| hold_lasts(project, hold, ctx.now)) {
+        if !crate::check_in::released_by_close(ctx, &project.id, hold, &mut work)? {
+            held.insert(hold.item.clone());
+        }
+    }
+    Ok(held)
+}
+
+/// What the ledger holds now is no longer among what the empty check-ins
+/// left (`MicroCheckInMarks::left`): however its hold ends, the item is news
+/// then ([`backs_off`]).
+pub(crate) fn forget_left_held(project: &mut Project) {
+    let holds = &project.check_in_ledger.holds;
+    project.micro_check_in_marks.left.retain(|left| !holds.iter().any(|hold| hold.item == *left));
+}
+
+/// The ready items only Hive places (the hub starts none of them itself)
+/// that the project's work sees, held back in the ledger or not.
+fn hives_ready(ctx: &Ctx, project: &ProjectId, busy: Option<&hub::Busy>) -> R<Vec<Item>> {
+    let mut work = None;
+    let mut out = Vec::new();
+    for item in hub::ready_now_with_busy(ctx, project, busy)? {
+        if !hub::hub_starts(ctx, &item)? && hub::seen_by_project_work(ctx, project, &item, &mut work)? {
+            out.push(item);
+        }
+    }
+    Ok(out)
+}
+
+/// Whether `project`'s event check-ins are held back now: the last
+/// [`EMPTY_MICRO_CHECK_INS_MOST`] or more in a row placed nothing, the last
+/// of them within the policy's `empty_micro_backoff_mins`, and nothing is
+/// ready for Hive that they were not shown and left (held in the ledger
+/// aside, unless what it waited for came since: `MicroCheckInMarks::readied`).
+/// New ready work ends it at once: what was counted is forgotten. An ask for
+/// Hive is never held back: it does not come through here.
+pub(crate) fn backs_off(ctx: &mut Ctx, project: &ProjectId) -> R<bool> {
+    let Some(mut row) = ctx.get::<Project>(project.as_str())? else { return Ok(false) };
+    let Some(backoff) = row.check_in_policy.empty_micro_backoff_ms() else { return Ok(false) };
+    let marks = &row.micro_check_in_marks;
+    if marks.empty_in_a_row < EMPTY_MICRO_CHECK_INS_MOST || marks.empty_at.is_none_or(|at| ctx.now.saturating_sub(at) >= backoff) {
+        return Ok(false);
+    }
+    let held = ledger_held(ctx, &row)?;
+    let old = |id: &ItemId| marks.left.contains(id) || (held.contains(id) && !marks.readied.contains(id));
+    if hives_ready(ctx, project, None)?.iter().all(|item| old(&item.id)) {
+        return Ok(true);
+    }
+    row.micro_check_in_marks.placed();
+    ctx.put(&mut row)?;
+    Ok(false)
+}
+
+/// Hive placed work of `project` itself: the empty event check-ins counted
+/// so far count no more.
+pub(crate) fn hive_placed(ctx: &mut Ctx, project: &ProjectId) -> R<()> {
+    let Some(mut row) = ctx.get::<Project>(project.as_str())? else { return Ok(()) };
+    if row.micro_check_in_marks.placed() {
+        ctx.put(&mut row)?;
+    }
+    Ok(())
+}
+
+/// An event opened `thread`, the project's check-in, or was told to it:
+/// whether its turn places anything counts ([`event_check_in_scored`]).
+/// Never a periodic check-in, which has the whole project to look at, nor
+/// one with a question to answer ([`asked`]).
+pub(crate) fn event_opened(ctx: &mut Ctx, project: &ProjectId, thread: &ThreadId) -> R<()> {
+    let Some(mut row) = ctx.get::<Project>(project.as_str())? else { return Ok(()) };
+    if row.check_in.as_ref() != Some(thread) || row.periodic_pending.as_ref().is_some_and(|pending| pending.thread == *thread) || row.micro_check_in_marks.opened.as_ref() == Some(thread) {
+        return Ok(());
+    }
+    if ctx.get::<Thread>(thread.as_str())?.is_some_and(|t| hub::question_waits(&t)) {
+        return Ok(());
+    }
+    row.micro_check_in_marks.opened = Some(thread.clone());
+    row.micro_check_in_marks.named.clear();
+    ctx.put(&mut row)
+}
+
+/// `thread`, a check-in, was told an agent's question, or an ask for Hive:
+/// its turn has that to answer, so placing nothing says nothing of the
+/// events that opened it ([`event_opened`]).
+pub(crate) fn asked(ctx: &mut Ctx, thread: &ThreadId) -> R<()> {
+    let Some(project) = ctx.get::<Thread>(thread.as_str())?.and_then(|t| t.project) else { return Ok(()) };
+    let Some(mut row) = ctx.get::<Project>(project.as_str())? else { return Ok(()) };
+    if row.micro_check_in_marks.opened.as_ref() != Some(thread) {
+        return Ok(());
+    }
+    row.micro_check_in_marks.opened = None;
+    row.micro_check_in_marks.named.clear();
+    ctx.put(&mut row)
+}
+
+/// A turn of `thread`, a check-in of `project`, was scored (`outcome`;
+/// `acted`: it placed, took back or closed work, or raised or answered an
+/// ask). Acting forgets the empty check-ins counted. Completed without, one
+/// an event opened ([`event_opened`]) counts one more, with the ready items
+/// it was shown and left, beside those the empty ones before it did: all
+/// that was ready (`Project::check_in_shown`), or only what its micro digest
+/// named (`MicroCheckInMarks::named`: a burst of closes, failing sandbox
+/// jobs). Never one it was not shown, nor one held in the ledger, news once
+/// its hold ends. One failed or cut short read nothing out: it counts
+/// neither way.
+pub(crate) fn event_check_in_scored(ctx: &Ctx, project: &mut Project, thread: &ThreadId, outcome: &str, acted: bool) -> R<()> {
+    let marks = &mut project.micro_check_in_marks;
+    let by_event = marks.opened.as_ref() == Some(thread);
+    let mut shown = Vec::new();
+    if by_event {
+        marks.opened = None;
+        shown = std::mem::take(&mut marks.named);
+    }
+    if acted {
+        marks.placed();
+    } else if by_event && outcome == "completed" {
+        marks.empty_in_a_row = marks.empty_in_a_row.saturating_add(1);
+        marks.empty_at = Some(ctx.now);
+        shown.append(&mut marks.left);
+        if project.check_in.as_ref() == Some(thread) {
+            shown.extend(project.check_in_shown.iter().cloned());
+        }
+        let held = ledger_held(ctx, project)?;
+        let ready = hives_ready(ctx, &project.id, None)?.into_iter().map(|item| item.id);
+        project.micro_check_in_marks.left = ready.filter(|id| shown.contains(id) && !held.contains(id)).take(MICRO_LEFT_KEPT).collect();
+    }
+    Ok(())
+}
+
 /// Opens (or tells) a micro check-in for `trigger` ([`hub::micro_dispatch`]),
-/// unless the project turned them off or `key` fired within `quiet_ms`.
+/// unless the project turned them off, `key` fired within `quiet_ms` or
+/// event check-ins are held back ([`backs_off`]).
 /// Never stops what triggered it: one that cannot open is left undone.
-/// Whether one opened or was told.
-fn micro_check_in(ctx: &mut Ctx, project: &ProjectId, trigger: &str, key: &str, quiet_ms: Millis, digest: String) -> R<bool> {
+/// `named`: the ready items the digest names. Whether one opened or was told.
+fn micro_check_in(ctx: &mut Ctx, project: &ProjectId, trigger: &str, key: &str, quiet_ms: Millis, digest: String, named: &[ItemId]) -> R<bool> {
     let Some(row) = ctx.get::<Project>(project.as_str())? else { return Ok(false) };
-    if !may_fire(ctx, &row, key, quiet_ms) {
+    if !may_fire(ctx, &row, key, quiet_ms) || backs_off(ctx, project)? {
         return Ok(false);
     }
     let mark = Mark::take(ctx)?;
@@ -1422,6 +1589,14 @@ fn micro_check_in(ctx: &mut Ctx, project: &ProjectId, trigger: &str, key: &str, 
     };
     mark.keep(ctx)?;
     fired(ctx, project, trigger, Some(key), &thread, digest.len())?;
+    if !named.is_empty() {
+        let mut row: Project = ctx.need(project.as_str())?;
+        if row.micro_check_in_marks.opened.as_ref() == Some(&thread) {
+            row.micro_check_in_marks.named.extend(named.iter().cloned());
+            row.micro_check_in_marks.named.truncate(MICRO_LEFT_KEPT);
+            ctx.put(&mut row)?;
+        }
+    }
     Ok(true)
 }
 
@@ -1442,6 +1617,9 @@ pub(crate) fn fired(ctx: &mut Ctx, project: &ProjectId, trigger: &str, key: Opti
         row.micro_check_in_marks.last_fired.retain(|_, at| now.saturating_sub(*at) < MARK_KEPT_MS);
         row.micro_check_in_marks.last_fired.insert(key.to_owned(), now);
         ctx.put(&mut row)?;
+        event_opened(ctx, project, thread)?;
+    } else {
+        asked(ctx, thread)?;
     }
     ctx.emit(EventKind::ProjectMicroCheckIn, ctx::row_ref(&row), json!({ "trigger": trigger, "thread": thread, "bytes": bytes }));
     Ok(())
@@ -1482,7 +1660,9 @@ fn free_room(ctx: &Ctx, project: &ProjectId) -> R<Vec<String>> {
 /// project's work sees ([`hub::seen_by_project_work`]) are kept or
 /// counted: one it does not see never opens a micro check-in, nor counts
 /// towards one. As it opens, only what it still sees is named or counted,
-/// the newest closes first (this one always named, first).
+/// the newest closes first (this one always named, first). None opens while
+/// everything ready for Hive is held back in the ledger ([`ledger_held`]):
+/// there is nothing to place.
 /// Whether a micro check-in opened, or was told, for this burst: then it is
 /// the one Hive thread the close wakes (`hub::item_done`).
 pub(crate) fn note_closed(ctx: &mut Ctx, item: &str) -> R<bool> {
@@ -1510,7 +1690,8 @@ pub(crate) fn note_closed(ctx: &mut Ctx, item: &str) -> R<bool> {
     let burst: Vec<ItemId> = marks.recent_closes.iter().map(|c| c.item.clone()).collect();
     ctx.put(&mut row)?;
     // Counted only when one may open: never read for nothing.
-    if burst.len() < CLOSE_BURST_MOST || !may_fire(ctx, &row, "close_burst", hub::DISPATCH_COOLDOWN_MS) {
+    let quiet_ms = row.check_in_policy.event_coalesce_ms();
+    if burst.len() < CLOSE_BURST_MOST || !may_fire(ctx, &row, "close_burst", quiet_ms) {
         return Ok(false);
     }
     // Each still there and still seen (one moved out of sight since it
@@ -1531,11 +1712,21 @@ pub(crate) fn note_closed(ctx: &mut Ctx, item: &str) -> R<bool> {
     // Ready now, seen, and waiting on one of them before: unblocked by the
     // burst.
     let busy = hub::Busy::of(ctx, &project)?;
-    let mut unblocked = Vec::new();
+    let held = ledger_held(ctx, &row)?;
+    if !held.is_empty() {
+        let ready = hives_ready(ctx, &project, Some(&busy))?;
+        if !ready.is_empty() && ready.iter().all(|item| held.contains(&item.id)) {
+            return Ok(false);
+        }
+    }
+    let (mut unblocked, mut ready_named) = (Vec::new(), Vec::new());
     for item in hub::ready_now_with_busy(ctx, &project, Some(&busy))? {
         let waited = item.waits_on.iter().any(|w| matches!(&w.on, WaitOn::Item { item: on } if closes.contains(on)));
-        if waited && hub::seen_by_project_work(ctx, &project, &item, &mut work)? {
+        if waited && !held.contains(&item.id) && hub::seen_by_project_work(ctx, &project, &item, &mut work)? {
             unblocked.push(ready_words(ctx, &busy, &item)?);
+            if ready_named.len() < MICRO_NAMED {
+                ready_named.push(item.id);
+            }
         }
     }
     let (named_total, unblocked_total) = (named.len(), unblocked.len());
@@ -1548,7 +1739,7 @@ pub(crate) fn note_closed(ctx: &mut Ctx, item: &str) -> R<bool> {
     lines.push(Line::of("Closed", named.into_iter().rev().take(MICRO_NAMED).collect(), named_total).with_floor(1));
     lines.push(Line::of("Newly unblocked", unblocked.into_iter().take(MICRO_NAMED).collect(), unblocked_total));
     lines.push(Line::of("Free capacity", room, room_total));
-    let fired = micro_check_in(ctx, &project, "close_burst", "close_burst", hub::DISPATCH_COOLDOWN_MS, micro_digest(lines))?;
+    let fired = micro_check_in(ctx, &project, "close_burst", "close_burst", quiet_ms, micro_digest(lines), &ready_named)?;
     if fired {
         let mut row: Project = ctx.need(project.as_str())?;
         row.micro_check_in_marks.recent_closes.clear();
@@ -1562,11 +1753,13 @@ pub(crate) fn note_closed(ctx: &mut Ctx, item: &str) -> R<bool> {
 /// and ready work only Hive places waits for it, the micro digest that
 /// names that work, with the key it fires under (`capacity:<role>`). The
 /// caller tells it with the wake it sends anyway (`hub::slot_freed`), then
-/// marks it [`fired`]. None: off, too soon after the last, or not enough.
+/// marks it [`fired`]. Work held back in the check-in ledger waits for no
+/// one: it is neither named nor counted ([`ledger_held`]). None: off, too
+/// soon after the last, or not enough.
 pub(crate) fn capacity_digest(ctx: &Ctx, project: &ProjectId, role: &RoleId) -> R<Option<(String, String)>> {
     let Some(row) = ctx.get::<Project>(project.as_str())? else { return Ok(None) };
     let key = format!("capacity:{role}");
-    if !may_fire(ctx, &row, &key, hub::DISPATCH_COOLDOWN_MS) {
+    if !may_fire(ctx, &row, &key, row.check_in_policy.event_coalesce_ms()) {
         return Ok(None);
     }
     let Some(role) = ctx.get::<Role>(role.as_str())? else { return Ok(None) };
@@ -1585,15 +1778,15 @@ pub(crate) fn capacity_digest(ctx: &Ctx, project: &ProjectId, role: &RoleId) -> 
     // what the project's work sees (`hub::seen_by_project_work`), so none
     // opens while only work it does not see waits.
     let busy = hub::Busy::of(ctx, project)?;
-    let mut work = None;
+    let held = ledger_held(ctx, &row)?;
     let mut waiting = Vec::new();
-    for item in hub::ready_now_with_busy(ctx, project, Some(&busy))? {
+    for item in hives_ready(ctx, project, Some(&busy))? {
         let fits = match &item.holder {
             Holder::Agent { role: Some(held) } => *held == role.id,
             Holder::Agent { role: None } | Holder::None => true,
             _ => false,
         };
-        if fits && !hub::hub_starts(ctx, &item)? && hub::seen_by_project_work(ctx, project, &item, &mut work)? {
+        if fits && !held.contains(&item.id) {
             waiting.push(ready_words(ctx, &busy, &item)?);
         }
     }
@@ -1637,7 +1830,7 @@ pub(crate) fn sandbox_job_failed(ctx: &mut Ctx, a: &SandboxJobFailed) -> R<Outpu
         if let Some(queue) = a.queue.as_deref().map(flat).filter(|q| !q.is_empty()) {
             lines.push(Line::of("Sandbox queue", vec![cut(&queue, 600)], 1));
         }
-        micro_check_in(ctx, &a.project, "sandbox_failures", "sandbox_failures", SANDBOX_FAILURE_QUIET_MS, micro_digest(lines))?;
+        micro_check_in(ctx, &a.project, "sandbox_failures", "sandbox_failures", SANDBOX_FAILURE_QUIET_MS, micro_digest(lines), &[])?;
     }
     Ok(Output::Done)
 }

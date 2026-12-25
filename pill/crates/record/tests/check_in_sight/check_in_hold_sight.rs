@@ -19,7 +19,7 @@ use crate::common;
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
-use pill_record::{CheckInDigest, CHECK_IN, CHECK_IN_LINE, DIGEST_HEAD, DISPATCH_COOLDOWN_MS, TOLD};
+use pill_record::{CheckInDigest, CHECK_IN, CHECK_IN_LINE, DIGEST_HEAD, EVENT_COALESCE_MS, TOLD};
 
 const GHOST_ITEM: &str = "itm_01JD0000000000000000000000";
 const SENDBLUE: &str = "dev.pill.sendblue";
@@ -327,7 +327,7 @@ fn holds_on_items_the_work_does_not_see_are_left_out_of_the_digest() {
     let Desk { mut w, launch, .. } = d;
     // Past the startup grace of the items' own Hive workers (filing one
     // opened or told one, `hub::Placers::being_placed`): Hive's to place.
-    w.pass(DISPATCH_COOLDOWN_MS);
+    w.pass(EVENT_COALESCE_MS);
     let hidden = [(&his, "his"), (&hers, "hers"), (&walled, "walled")];
 
     let (digest, text, json) = read(&w, &launch, None);

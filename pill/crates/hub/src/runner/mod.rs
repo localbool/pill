@@ -214,7 +214,8 @@ pub enum Msg {
     /// ([`Runner::schedule_standalone_compaction`]): run for the turn that
     /// ended at `after_turn_at` whatever the workspace's idle compaction
     /// says, telling `/compact` `instructions` (none: the checkpoint).
-    StandaloneCompactDue { thread: ThreadId, after_turn_at: Millis, instructions: Option<String> },
+    /// `wiki`: a wiki review's, weighed again as it is due.
+    StandaloneCompactDue { thread: ThreadId, after_turn_at: Millis, instructions: Option<String>, wiki: bool },
     /// A thread's Claude Code requests were seen writing its prompt cache for
     /// `ttl`, the newest that did at `at`, read off its node's usage: what
     /// its pre-expiry compaction is timed against first
@@ -770,6 +771,9 @@ pub(crate) struct Runner {
     /// refused, failed, past its deadline, its node lost, parked): never
     /// tried twice for one turn.
     pub pre_expiry_tried_at: HashMap<ThreadId, Millis>,
+    /// The last turn's end each wiki review's discussion was asked to be
+    /// compacted after ([`Runner::wiki_compact_after_turn`]): once a turn.
+    pub wiki_compact_asked: HashMap<ThreadId, Millis>,
     /// The last turn's end each thread's pending pre-expiry look is for:
     /// one look a thread, the latest asked.
     pub pre_expiry_due: HashMap<ThreadId, Millis>,
@@ -1735,7 +1739,7 @@ impl Runner {
                 Msg::CompactDue { thread, message } => Box::pin(self.on_compact_due(&thread, &message)).await,
                 Msg::PreExpiryCompactDue { thread, after_turn_at } => Box::pin(self.on_pre_expiry_due(&thread, after_turn_at)).await,
                 Msg::PreExpiryCompactSweep => Box::pin(self.on_pre_expiry_sweep()).await,
-                Msg::StandaloneCompactDue { thread, after_turn_at, instructions } => Box::pin(self.on_standalone_compact_due(&thread, after_turn_at, instructions)).await,
+                Msg::StandaloneCompactDue { thread, after_turn_at, instructions, wiki } => Box::pin(self.on_standalone_compact_due(&thread, after_turn_at, instructions, wiki)).await,
                 Msg::CacheTtlObserved { node, thread, ttl, at } => self.on_cache_ttl_observed(&node, thread, ttl, at),
                 Msg::StandaloneLostDue { node, thread, message } => self.on_standalone_lost_due(&node, &thread, &message),
                 Msg::Delegation(due) => Box::pin(self.on_delegation(due)).await,
@@ -3080,6 +3084,7 @@ impl Runner {
                     // where the workspace asks ([`idle_compaction`]).
                     if event.detail["how"].as_str() == Some(HowEnded::Completed.as_str()) {
                         Box::pin(self.pre_expiry_after_turn(&thread)).await;
+                        Box::pin(self.wiki_compact_after_turn(&thread)).await;
                     }
                 }
                 // Its place in the queue is gone (Cancel wait, its project

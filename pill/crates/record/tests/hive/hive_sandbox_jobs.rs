@@ -189,6 +189,7 @@ fn set_role(w: &mut World, role: &RoleId, reads_only: Option<bool>, asks_first: 
             target: None,
             context_window: None,
             auto_compact_cold_over: None,
+            auto_rotate_over: None,
             prompt_cache_ttl: None,
             speed: None,
             source: None,

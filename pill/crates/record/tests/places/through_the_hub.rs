@@ -170,6 +170,7 @@ fn what_an_earlier_hub_kept_of_gemini_cli_is_dropped_when_the_hub_starts() {
                 target: None,
                 context_window: None,
                 auto_compact_cold_over: None,
+                auto_rotate_over: None,
                 prompt_cache_ttl: None,
                 speed: None,
                 source: None,

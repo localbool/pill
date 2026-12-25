@@ -32,6 +32,7 @@ fn update(role: &RoleId) -> RoleUpdate {
         target: None,
         context_window: None,
         auto_compact_cold_over: None,
+        auto_rotate_over: None,
         prompt_cache_ttl: None,
         speed: None,
         source: None,
@@ -61,6 +62,7 @@ fn create(project: &ProjectId, name: &str) -> RoleCreate {
         target: None,
         context_window: None,
         auto_compact_cold_over: None,
+        auto_rotate_over: None,
         prompt_cache_ttl: None,
         speed: None,
         source: None,
@@ -192,6 +194,47 @@ fn a_cold_boundary_threshold_is_at_least_ten_thousand_tokens_and_hive_may_set_it
     made_cold.auto_compact_cold_over = Some(120_000);
     let role: RoleId = made(&w.ok(World::agent(&hive), Command::RoleCreate(made_cold)));
     assert_eq!(role_row(&w, &role).auto_compact_cold_over, Some(120_000));
+}
+
+/// `auto_rotate_over`: unset by default, at least thirty thousand tokens,
+/// set and cleared by Hive as how the role compacts is, and said in the
+/// role's event.
+#[test]
+fn a_quiet_rotation_threshold_is_at_least_thirty_thousand_tokens_and_off_by_default() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let hive = w.hive(&launch);
+    let workhorse = w.project_role(&launch, ProjectRole::Workhorse);
+    assert!(w.store.all::<Role>().unwrap().iter().all(|role| role.auto_rotate_over.is_none()), "no role rotates by context unasked");
+    assert!(serde_json::to_value(role_row(&w, &workhorse)).unwrap().get("auto_rotate_over").is_none(), "unset, nothing said");
+
+    for tokens in [0, 29_999] {
+        let mut low = update(&workhorse);
+        low.auto_rotate_over = Some(tokens);
+        let refused = w.refused(w.member(), Command::RoleUpdate(low));
+        assert!(matches!(refused, Rejected::Invalid { .. }) && refused.to_string().contains("auto_rotate_over"), "{tokens}: {refused:?}");
+        let mut low = create(&launch, &format!("Low {tokens}"));
+        low.auto_rotate_over = Some(tokens);
+        assert!(matches!(w.refused(w.member(), Command::RoleCreate(low)), Rejected::Invalid { .. }));
+    }
+
+    let mut set = update(&workhorse);
+    set.auto_rotate_over = Some(AUTO_ROTATE_OVER_MIN);
+    let applied = w.ok(World::agent(&hive), Command::RoleUpdate(set.clone()));
+    assert_eq!(role_row(&w, &workhorse).auto_rotate_over, Some(30_000));
+    assert_eq!(events_of(&applied.events, EventKind::RoleUpdated)[0].detail["auto_rotate_over"], 30_000);
+
+    let mut both = set;
+    both.clear = vec![RoleField::AutoRotateOver];
+    assert!(matches!(w.refused(w.member(), Command::RoleUpdate(both)), Rejected::Invalid { .. }));
+    let never: RoleUpdate = serde_json::from_value(serde_json::json!({ "role": workhorse, "clear": ["auto_rotate_over"] })).unwrap();
+    w.ok(World::agent(&hive), Command::RoleUpdate(never));
+    assert_eq!(role_row(&w, &workhorse).auto_rotate_over, None);
+
+    let mut made_so = create(&launch, "Long runner");
+    made_so.auto_rotate_over = Some(200_000);
+    let role: RoleId = made(&w.ok(World::agent(&hive), Command::RoleCreate(made_so)));
+    assert_eq!(role_row(&w, &role).auto_rotate_over, Some(200_000));
 }
 
 #[test]

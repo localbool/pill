@@ -16,7 +16,7 @@ use crate::common;
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
-use pill_record::{RecordStore, SqliteStore, CHECK_IN, DISPATCH_COOLDOWN_MS, CHECK_IN_LINE, DIGEST_HEAD, DIGEST_MOST_BYTES, TOLD};
+use pill_record::{RecordStore, SqliteStore, CHECK_IN, EVENT_COALESCE_MS, CHECK_IN_LINE, DIGEST_HEAD, DIGEST_MOST_BYTES, TOLD};
 
 /// Every message waiting in the project's threads taken, as a turn would.
 fn drain(w: &mut World, project: &ProjectId) {
@@ -767,7 +767,7 @@ fn slot_freed_beside_a_prepared_check_in(name: &str, told: bool) -> (String, Vec
     // Past the cooldown, and on, short of the next beat.
     let mut after = Vec::new();
     for _ in 0..5 {
-        b.w.pass(DISPATCH_COOLDOWN_MS);
+        b.w.pass(EVENT_COALESCE_MS);
         let had = check_ins(&b.w, &project).len();
         b.w.tick();
         if check_ins(&b.w, &project).len() > had {

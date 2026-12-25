@@ -16,7 +16,7 @@ use crate::common;
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
-use pill_record::{RecordStore, CHECK_IN, DISPATCH_COOLDOWN_MS, DISPATCH_LINE, TOLD};
+use pill_record::{RecordStore, CHECK_IN, EVENT_COALESCE_MS, DISPATCH_LINE, TOLD};
 
 fn project_row(w: &World, id: &ProjectId) -> Project {
     w.store.find::<Project>(id.as_str()).unwrap().unwrap()
@@ -104,6 +104,7 @@ fn set_at_once(role: &RoleId, at_once: Option<u32>) -> Command {
         target: None,
         context_window: None,
         auto_compact_cold_over: None,
+        auto_rotate_over: None,
         prompt_cache_ttl: None,
         speed: None,
         source: None,
@@ -257,7 +258,7 @@ fn a_freed_slot_wakes_hive_only_for_work_its_last_check_in_was_not_shown() {
 
     // After it, past the cooldown: the mark is cleared, nothing opened. The
     // tick says so, so the project's row is never ahead of the record.
-    w.pass(DISPATCH_COOLDOWN_MS);
+    w.pass(EVENT_COALESCE_MS);
     let before = w.store.revision();
     let tick = w.tick();
     assert!(events_of(&tick, EventKind::ThreadCreated).is_empty());
@@ -341,7 +342,7 @@ fn a_backlog_left_for_room(heartbeat: Option<u32>) {
     assert!(project_row(&w, &launch).check_in_shown.is_empty(), "the photos were left for want of room");
 
     // The notes' worker's turn ends: room for the photos, Hive woken.
-    w.pass(DISPATCH_COOLDOWN_MS);
+    w.pass(EVENT_COALESCE_MS);
     let ended = end(&mut w, &placed, HowEnded::Completed);
     let told = opened(&ended.events);
     assert_eq!(told.len(), 1, "{:?}", ended.events);
@@ -385,7 +386,7 @@ fn slot_freed_while_a_check_in_runs(how: HowEnded) {
     assert!(project_row(&w, &launch).dispatch_pending, "marked while it runs");
     end(&mut w, &check_in, how);
 
-    w.pass(DISPATCH_COOLDOWN_MS);
+    w.pass(EVENT_COALESCE_MS);
     let tick = w.tick();
     assert!(!project_row(&w, &launch).dispatch_pending);
     if how == HowEnded::Completed {
@@ -492,12 +493,14 @@ fn work_that_waited_gets_a_check_in_only_for_what_hive_could_place() {
     end(&mut w, &first, HowEnded::Completed);
 
     // Past the cooldown: only the gated item is ready, and the worker runs.
-    w.pass(DISPATCH_COOLDOWN_MS);
+    w.pass(EVENT_COALESCE_MS);
     let tick = w.tick();
     assert!(events_of(&tick, EventKind::ThreadCreated).is_empty(), "{tick:?}");
     assert!(!project_row(&w, &launch).dispatch_pending, "the mark is cleared");
+    // The schedule, due by then, turned off.
+    w.ok(w.member(), set_check_in(&launch, Some(0)));
     for _ in 0..3 {
-        w.pass(DISPATCH_COOLDOWN_MS);
+        w.pass(EVENT_COALESCE_MS);
         assert!(events_of(&w.tick(), EventKind::ThreadCreated).is_empty());
     }
 }
@@ -1140,7 +1143,7 @@ fn work_under_a_parked_outcome_wakes_hive_only_once_it_resumes() {
     let (nested, events) = filed(&mut w, member, held_for(&beneath, "Pick the autumn photos", &workhorse));
     assert!(opened(&events).is_empty(), "{events:?}");
     assert!(check_in_thread(&w, &launch).is_none());
-    w.pass(DISPATCH_COOLDOWN_MS);
+    w.pass(EVENT_COALESCE_MS);
 
     // A slot freed, past the cooldown: nobody.
     assert_eq!(w.hub(wants(&worker)).unwrap().output, Output::Started);
@@ -1157,7 +1160,7 @@ fn work_under_a_parked_outcome_wakes_hive_only_once_it_resumes() {
     assert!(check_in_thread(&w, &launch).is_none(), "no check-in for parked work");
 
     // Resumed: Hive is woken, told of both.
-    w.pass(DISPATCH_COOLDOWN_MS);
+    w.pass(EVENT_COALESCE_MS);
     let resumed = w.ok(w.member(), Command::OutcomeResume(OnOutcome { outcome: parked.clone() }));
     assert_eq!(opened(&resumed.events).len(), 1, "{:?}", resumed.events);
     let lines = told_lines(&check_in_thread(&w, &launch).expect("a check-in")).join("\n");

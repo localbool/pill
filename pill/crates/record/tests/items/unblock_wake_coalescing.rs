@@ -18,7 +18,7 @@ use crate::common;
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
-use pill_record::{DISPATCH_COOLDOWN_MS, DISPATCH_LINE, MICRO_CHECK_IN_LINE, REACT_LINE, TOLD};
+use pill_record::{EVENT_COALESCE_MS, DISPATCH_LINE, MICRO_CHECK_IN_LINE, REACT_LINE, TOLD};
 
 /// The hub's cap on lines folded into a worker not yet taken up
 /// (`hub::MAX_FOLDED_LINES`).
@@ -719,7 +719,7 @@ fn a_suppressed_close_burst_never_swallows_what_was_readied() {
                 w.close(step, "done");
             }
             let closed = w.close(&steps[2], "done");
-            assert!(w.now.saturating_sub(at) < DISPATCH_COOLDOWN_MS, "within the cooldown");
+            assert!(w.now.saturating_sub(at) < EVENT_COALESCE_MS, "within the cooldown");
             assert!(events_of(&closed.events, EventKind::ProjectMicroCheckIn).is_empty(), "{why:?} {titles:?}: {:?}", closed.events);
             let told = told_ready(&closed);
             assert_eq!(told.len(), 1, "{why:?} {titles:?}: {told:?}");

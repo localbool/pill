@@ -1381,6 +1381,7 @@ pub(crate) fn built_in_roles(ctx: &mut Ctx) -> R<()> {
             target: None,
             context_window: None,
             auto_compact_cold_over: None,
+            auto_rotate_over: None,
             prompt_cache_ttl: None,
             speed: None,
             source: None,
@@ -1474,6 +1475,7 @@ fn role_create_fields(ctx: &Ctx, a: &RoleCreate) -> R<Vec<Fallback>> {
     picks_up_exists(ctx, &a.scope, &a.picks_up)?;
     silence_ok(a.stuck_if_silent)?;
     cold_over_ok(a.auto_compact_cold_over)?;
+    rotate_over_ok(a.auto_rotate_over)?;
     if let Some(target) = &a.target {
         super::targets::check_role_target(ctx, &a.scope, target)?;
     }
@@ -1516,6 +1518,7 @@ pub(crate) fn role_made(a: &RoleCreate, id: RoleId, fallbacks: Vec<Fallback>) ->
         target: a.target.clone(),
         context_window: a.context_window,
         auto_compact_cold_over: a.auto_compact_cold_over,
+        auto_rotate_over: a.auto_rotate_over,
         prompt_cache_ttl: a.prompt_cache_ttl,
         source: a.source.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned),
     }
@@ -1530,6 +1533,18 @@ fn cold_over_ok(tokens: Option<u64>) -> R<()> {
             "`auto_compact_cold_over` is at least {} tokens; empty it with `clear` to never compact at a cold boundary",
             pill_proto::AUTO_COMPACT_COLD_OVER_MIN
         )),
+        _ => Ok(()),
+    }
+}
+
+/// A quiet rotation threshold of at least
+/// [`pill_proto::AUTO_ROTATE_OVER_MIN`] tokens: under it a thread would
+/// start a fresh session after nearly every turn.
+fn rotate_over_ok(tokens: Option<u64>) -> R<()> {
+    match tokens {
+        Some(tokens) if tokens < pill_proto::AUTO_ROTATE_OVER_MIN => {
+            invalid(format!("`auto_rotate_over` is at least {} tokens; empty it with `clear` to never rotate by context", pill_proto::AUTO_ROTATE_OVER_MIN))
+        }
         _ => Ok(()),
     }
 }
@@ -1594,6 +1609,7 @@ pub(crate) fn role_update(ctx: &mut Ctx, a: &RoleUpdate) -> R<Output> {
     let was_auto_dispatch = row.auto_dispatch;
     let was_target = row.target.clone();
     let (was_context_window, was_cold_over, was_ttl) = (row.context_window, row.auto_compact_cold_over, row.prompt_cache_ttl);
+    let was_rotate_over = row.auto_rotate_over;
     let was_source = row.source.clone();
     members_alone(ctx, "role.update", role_update_members_alone(a))?;
     let mut row = role_updated(ctx, row, a)?;
@@ -1613,6 +1629,10 @@ pub(crate) fn role_update(ctx: &mut Ctx, a: &RoleUpdate) -> R<Output> {
     if row.auto_compact_cold_over != was_cold_over {
         said["auto_compact_cold_over"] = json!(row.auto_compact_cold_over);
         said["was_auto_compact_cold_over"] = json!(was_cold_over);
+    }
+    if row.auto_rotate_over != was_rotate_over {
+        said["auto_rotate_over"] = json!(row.auto_rotate_over);
+        said["was_auto_rotate_over"] = json!(was_rotate_over);
     }
     if row.prompt_cache_ttl != was_ttl {
         said["prompt_cache_ttl"] = json!(row.prompt_cache_ttl);
@@ -1674,6 +1694,7 @@ pub(crate) fn role_update_between(was: &Role, will: &Role) -> RoleUpdate {
     let auto_compact_cold_over = opt(was.auto_compact_cold_over != will.auto_compact_cold_over, will.auto_compact_cold_over.is_none(), RoleField::AutoCompactColdOver)
         .then_some(will.auto_compact_cold_over)
         .flatten();
+    let auto_rotate_over = opt(was.auto_rotate_over != will.auto_rotate_over, will.auto_rotate_over.is_none(), RoleField::AutoRotateOver).then_some(will.auto_rotate_over).flatten();
     let prompt_cache_ttl = opt(was.prompt_cache_ttl != will.prompt_cache_ttl, will.prompt_cache_ttl.is_none(), RoleField::PromptCacheTtl).then_some(will.prompt_cache_ttl).flatten();
     RoleUpdate {
         role: will.id.clone(),
@@ -1698,6 +1719,7 @@ pub(crate) fn role_update_between(was: &Role, will: &Role) -> RoleUpdate {
         target,
         context_window,
         auto_compact_cold_over,
+        auto_rotate_over,
         prompt_cache_ttl,
         source,
     }
@@ -1729,6 +1751,7 @@ fn role_updated(ctx: &Ctx, mut row: Role, a: &RoleUpdate) -> R<Role> {
         (a.target.is_some(), RoleField::Target, "target"),
         (a.context_window.is_some(), RoleField::ContextWindow, "context_window"),
         (a.auto_compact_cold_over.is_some(), RoleField::AutoCompactColdOver, "auto_compact_cold_over"),
+        (a.auto_rotate_over.is_some(), RoleField::AutoRotateOver, "auto_rotate_over"),
         (a.prompt_cache_ttl.is_some(), RoleField::PromptCacheTtl, "prompt_cache_ttl"),
     ];
     for (given, field, name) in both {
@@ -1753,6 +1776,7 @@ fn role_updated(ctx: &Ctx, mut row: Role, a: &RoleUpdate) -> R<Role> {
             RoleField::Target => row.target = None,
             RoleField::ContextWindow => row.context_window = None,
             RoleField::AutoCompactColdOver => row.auto_compact_cold_over = None,
+            RoleField::AutoRotateOver => row.auto_rotate_over = None,
             RoleField::PromptCacheTtl => row.prompt_cache_ttl = None,
         }
     }
@@ -1896,6 +1920,10 @@ fn role_updated(ctx: &Ctx, mut row: Role, a: &RoleUpdate) -> R<Role> {
     cold_over_ok(a.auto_compact_cold_over)?;
     if let Some(tokens) = a.auto_compact_cold_over {
         row.auto_compact_cold_over = Some(tokens);
+    }
+    rotate_over_ok(a.auto_rotate_over)?;
+    if let Some(tokens) = a.auto_rotate_over {
+        row.auto_rotate_over = Some(tokens);
     }
     if let Some(ttl) = a.prompt_cache_ttl {
         row.prompt_cache_ttl = Some(ttl);

@@ -641,7 +641,7 @@ fn a_close_burst_always_names_the_close_it_fires_for() {
     for item in &items[..10] {
         w.close(item, "done");
     }
-    w.pass(31_000);
+    w.pass(pill_record::EVENT_COALESCE_MS);
     let last = &items[10];
     let before = item_wakes(&w, last);
     let closed = w.close(last, "done");
@@ -683,7 +683,7 @@ fn a_close_burst_over_its_bytes_keeps_the_close_it_fires_for() {
     for item in &items[..10] {
         w.close(item, "done");
     }
-    w.pass(31_000);
+    w.pass(pill_record::EVENT_COALESCE_MS);
     let closed = w.close(&items[10], "done");
     let micro = events_of(&closed.events, EventKind::ProjectMicroCheckIn);
     assert_eq!(micro.len(), 1);

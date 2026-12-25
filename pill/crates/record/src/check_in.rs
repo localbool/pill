@@ -2752,6 +2752,13 @@ fn digest_inner(
     // (`seen`), one no longer there never. The project's own row keeps
     // them all (the member's too), for `open_periodic` to prune.
     let mut ledger = project.check_in_ledger.clone();
+    // One whose time is up, the periodic check-in off, reads as expired
+    // everywhere below.
+    for hold in &mut ledger.holds {
+        if !crate::check_in_ops::hold_lasts(project, hold, ctx.now) {
+            hold.remaining_check_ins = 0;
+        }
+    }
     let mut waiting = Vec::with_capacity(ledger.pending_asks.len());
     for pending in std::mem::take(&mut ledger.pending_asks) {
         if let Some(ask) = ctx.get::<Ask>(pending.ask.as_str())? {
@@ -4534,7 +4541,7 @@ pub(crate) fn opened_row(ctx: &Ctx, mut row: Project, count_down: bool, horizon:
 /// Whether a hold's `release_item` is closed and seen by the project's
 /// work, as `hub::end_check_in_holds` ends one: a dropped one ends nothing,
 /// and one held from the work is never read.
-fn released_by_close(ctx: &Ctx, project: &ProjectId, hold: &CheckInHold, work: &mut Option<crate::reduce::sight::Viewer>) -> R<bool> {
+pub(crate) fn released_by_close(ctx: &Ctx, project: &ProjectId, hold: &CheckInHold, work: &mut Option<crate::reduce::sight::Viewer>) -> R<bool> {
     let Some(release) = &hold.release_item else { return Ok(false) };
     let Some(releasing) = ctx.get::<Item>(release.as_str())? else { return Ok(false) };
     Ok(releasing.state == ItemState::Closed && crate::hub::seen_by_project_work(ctx, project, &releasing, work)?)
@@ -4846,6 +4853,7 @@ pub(crate) fn set_ledger(ctx: &mut Ctx, a: &ProjectSetCheckInLedger) -> R<Output
     }
     ledger.updated_at = Some(ctx.now);
     project.check_in_ledger = ledger;
+    crate::check_in_ops::forget_left_held(&mut project);
     ctx.put(&mut project)?;
     let l = &project.check_in_ledger;
     ctx.emit(
@@ -4966,6 +4974,7 @@ struct Done {
     reclaims: u32,
     closes: u32,
     asks_raised: u32,
+    asks_answered: u32,
 }
 
 /// Whether a holder is one of the project's roles that takes handed work,
@@ -4993,7 +5002,9 @@ pub(crate) const DONE_BY_WHERE: &str = "json_extract(actor, '$.thread') = ?2";
 /// - released: a claim it let go of, or another thread's claim its hold
 ///   cleared;
 /// - closed: an item closed or dropped;
-/// - asked: an ask raised.
+/// - asked: an ask raised;
+/// - answered: an ask answered (kept by no scorecard: it says only that the
+///   turn did something).
 fn done_by(ctx: &Ctx, project: &ProjectId, thread: &ThreadId, start_rev: u64) -> R<Done> {
     let events = crate::store::read_events_since_where(ctx.conn, Revision(start_rev), DONE_BY_WHERE, &[Sql::Text(thread.to_string())])?;
     let mut roles = HashMap::new();
@@ -5025,6 +5036,7 @@ fn done_by(ctx: &Ctx, project: &ProjectId, thread: &ThreadId, start_rev: u64) ->
             EventKind::ItemReleased | EventKind::ItemClaimReclaimed => done.reclaims += 1,
             EventKind::ItemClosed | EventKind::ItemDropped => done.closes += 1,
             EventKind::AskRaised => done.asks_raised += 1,
+            EventKind::AskAnswered => done.asks_answered += 1,
             _ => {}
         }
     }
@@ -5070,6 +5082,8 @@ pub(crate) fn scored(ctx: &mut Ctx, a: &CheckInScored) -> R<Output> {
     project.check_in_scorecards.push(card.clone());
     let over = project.check_in_scorecards.len().saturating_sub(CHECK_IN_SCORECARDS_KEPT);
     project.check_in_scorecards.drain(..over);
+    let acted = done.dispatches + done.reclaims + done.closes + done.asks_raised + done.asks_answered > 0;
+    crate::check_in_ops::event_check_in_scored(ctx, &mut project, &a.thread, &a.outcome, acted)?;
     ctx.put(&mut project)?;
     ctx.emit(EventKind::ProjectCheckInScored, ctx::row_ref(&project), serde_json::to_value(&card).unwrap_or_default());
     Ok(Output::Done)

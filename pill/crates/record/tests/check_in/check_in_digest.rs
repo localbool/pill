@@ -11,7 +11,7 @@ use crate::common;
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
-use pill_record::{RecordStore, CHECK_IN, CHECK_IN_LINE, DIGEST_HEAD, DIGEST_MOST_BYTES, DISPATCH_COOLDOWN_MS, TOLD, UNASKED_ON_MEMBER_LABEL};
+use pill_record::{RecordStore, CHECK_IN, CHECK_IN_LINE, DIGEST_HEAD, DIGEST_MOST_BYTES, EVENT_COALESCE_MS, TOLD, UNASKED_ON_MEMBER_LABEL};
 
 /// Every message waiting in the project's threads taken, as a turn would.
 fn drain(w: &mut World, project: &ProjectId) {
@@ -469,6 +469,7 @@ fn set_at_once(role: &RoleId, at_once: u32) -> Command {
         target: None,
         context_window: None,
         auto_compact_cold_over: None,
+        auto_rotate_over: None,
         prompt_cache_ttl: None,
         speed: None,
         source: None,
@@ -1506,7 +1507,7 @@ fn a_workers_hand_back_stays_placeable_until_hive_notes_it() {
     w.ok(World::agent(&hive), hand_on(&taken, &reviewer, Some("parked for the merge")));
     let (plain, _) = w.file(World::agent(&hive), held_for(&outcome, "Unplaced", &workhorse));
     // Past the startup grace of the worker Hive was woken with to place it.
-    w.pass(DISPATCH_COOLDOWN_MS);
+    w.pass(EVENT_COALESCE_MS);
 
     let actionable = |w: &World| {
         let (page, _) = digest_paged(w, &project, None, CheckInStateArgs { actionable_only: true, ..CheckInStateArgs::default() });
@@ -1575,7 +1576,7 @@ fn a_workers_note_stays_placeable_however_it_was_handed_on() {
     w.ok(World::agent(&worker), hand_on(&twice, &hive_role, Some("Step 1 done")));
     w.ok(World::agent(&worker), hand_on(&twice, &hive_role, Some("Step 1 done, needs a review")));
     // Past the startup grace of the worker Hive was woken with to place them.
-    w.pass(DISPATCH_COOLDOWN_MS);
+    w.pass(EVENT_COALESCE_MS);
 
     let all = [&lapsed, &own_role, &no_role, &twice];
     let of_workhorse = |digest: &pill_record::CheckInDigest| digest.roles.iter().find(|r| r.role == workhorse).map(|r| (r.ready, r.actionable)).unwrap();
@@ -1612,7 +1613,7 @@ fn an_item_hive_claimed_and_handed_on_with_a_note_is_noted() {
     let (members, _) = w.file(World::agent(&hive), held_for(&outcome, "The member's", &workhorse));
     w.ok(w.member(), hand_on(&members, &workhorse, Some("not before Monday")));
     let (plain, _) = w.file(World::agent(&hive), held_for(&outcome, "Unplaced", &workhorse));
-    w.pass(DISPATCH_COOLDOWN_MS);
+    w.pass(EVENT_COALESCE_MS);
 
     let (digest, text) = digest_now(&w, &project);
     assert_eq!(ids(&digest), [plain, hives.clone(), members], "{text}");
@@ -1640,7 +1641,7 @@ fn a_note_is_its_writers_once_their_thread_is_removed() {
         w.ok(w.member(), Command::ThreadRemove(OnThread { thread: thread.clone() }.into()));
         assert!(w.store.find::<Thread>(thread.as_str()).unwrap().is_none(), "the premise");
     }
-    w.pass(DISPATCH_COOLDOWN_MS);
+    w.pass(EVENT_COALESCE_MS);
 
     let (digest, text) = digest_now(&w, &project);
     assert_eq!(ids(&digest), [done, placed], "{text}");
@@ -1780,7 +1781,7 @@ fn a_roles_actionable_count_matches_the_placeable_ready_items() {
     w.file(w.member(), second);
     // Past the startup grace of the items' own Hive workers (filing one
     // opened or told one, `hub::Placers::being_placed`): Hive's to place.
-    w.pass(DISPATCH_COOLDOWN_MS);
+    w.pass(EVENT_COALESCE_MS);
 
     let parity = |w: &World| {
         let (digest, text) = digest_now(w, &project);
@@ -1983,7 +1984,7 @@ fn a_paged_check_in_state_never_shows_or_counts_an_unseen_item() {
     assert_eq!(w.item(&unseen).thread.as_ref(), Some(&worker), "the premise");
     // Past the startup grace of the items' own Hive workers (filing one
     // opened or told one, `hub::Placers::being_placed`): Hive's to place.
-    w.pass(DISPATCH_COOLDOWN_MS);
+    w.pass(EVENT_COALESCE_MS);
     let all = CheckInStateArgs { role: Some("workhorse".into()), ready_limit: Some(50), ..CheckInStateArgs::default() };
 
     let (digest, _) = digest_paged(&w, &project, None, all.clone());

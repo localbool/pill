@@ -33,7 +33,7 @@ use crate::common;
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
-use pill_record::{SqliteStore, DISPATCH_COOLDOWN_MS, FAILED, FOLDED};
+use pill_record::{SqliteStore, EVENT_COALESCE_MS, FAILED, FOLDED};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
@@ -152,7 +152,7 @@ fn probe(w: &mut World, outcome: &OutcomeId, role: &RoleId, title: &str, scope: 
 /// read past the startup grace of the items' own Hive workers (filing one
 /// opened or told one, `hub::Placers::being_placed`), so what is ready is Hive's.
 fn conflict(w: &World, project: &ProjectId, item: &ItemId) -> Option<String> {
-    let (digest, text) = w.store.check_in_digest(project, w.now + DISPATCH_COOLDOWN_MS, None, Some(&pill_record::ReadGate::open())).unwrap();
+    let (digest, text) = w.store.check_in_digest(project, w.now + EVENT_COALESCE_MS, None, Some(&pill_record::ReadGate::open())).unwrap();
     digest.ready.iter().find(|r| r.item == *item).unwrap_or_else(|| panic!("{item} not ready in {text}")).conflict.clone()
 }
 

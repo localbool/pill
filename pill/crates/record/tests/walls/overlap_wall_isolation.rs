@@ -36,7 +36,7 @@ use crate::common;
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
-use pill_record::{Said, SqliteStore, Transcripts, CHECK_IN, DISPATCH_COOLDOWN_MS};
+use pill_record::{Said, SqliteStore, Transcripts, CHECK_IN, EVENT_COALESCE_MS};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -231,7 +231,7 @@ struct Row {
 /// the startup grace of the items' own Hive workers (filing one opened or
 /// told one, `hub::Placers::being_placed`), so what is ready is Hive's to place.
 fn digest_of(w: &mut World, side: &Side, probe: &ItemId) -> (Row, String, String) {
-    w.pass(DISPATCH_COOLDOWN_MS);
+    w.pass(EVENT_COALESCE_MS);
     let (digest, text) = w.store.check_in_digest(&side.project, w.now, None, Some(&pill_record::ReadGate::open())).unwrap();
     let row = digest
         .ready
@@ -248,7 +248,7 @@ fn digest_of(w: &mut World, side: &Side, probe: &ItemId) -> (Row, String, String
 /// Every ready row of the project's check-in as written, past the item
 /// workers' startup grace as [`digest_of`] reads it.
 fn ready_rows(w: &mut World, side: &Side) -> String {
-    w.pass(DISPATCH_COOLDOWN_MS);
+    w.pass(EVENT_COALESCE_MS);
     let (digest, _) = w.store.check_in_digest(&side.project, w.now, None, Some(&pill_record::ReadGate::open())).unwrap();
     serde_json::to_string(&digest.ready).unwrap()
 }
@@ -1077,6 +1077,7 @@ fn set_at_once(role: &RoleId, at_once: Option<u32>) -> Command {
         target: None,
         context_window: None,
         auto_compact_cold_over: None,
+        auto_rotate_over: None,
         prompt_cache_ttl: None,
         speed: None,
         source: None,
@@ -1123,7 +1124,7 @@ fn a_freed_slot_never_wakes_hive_for_a_straddler() {
         let worker = w.thread_in(&open.project, &open.role, "Worker");
         drain(&mut w, &open.project);
 
-        w.pass(DISPATCH_COOLDOWN_MS);
+        w.pass(EVENT_COALESCE_MS);
         run(&mut w, &worker);
         let ended = end(&mut w, &worker, HowEnded::Completed);
         let room = told_why(&ended.events, "Room in");
@@ -1137,7 +1138,7 @@ fn a_freed_slot_never_wakes_hive_for_a_straddler() {
             end(&mut w, &check_in, HowEnded::Completed);
         }
 
-        w.pass(DISPATCH_COOLDOWN_MS);
+        w.pass(EVENT_COALESCE_MS);
         run(&mut w, &worker);
         let again = end(&mut w, &worker, HowEnded::Completed);
         assert!(opened(&again.events).is_empty(), "moved: {moved}: {:?}", again.events);
@@ -1156,7 +1157,7 @@ fn more_room_in_a_role_never_wakes_hive_for_a_straddler() {
         });
         w.ok(w.member(), set_at_once(&open.role, Some(1)));
         drain(&mut w, &open.project);
-        w.pass(DISPATCH_COOLDOWN_MS);
+        w.pass(EVENT_COALESCE_MS);
         let raised = w.ok(w.member(), set_at_once(&open.role, Some(3)));
         assert_eq!(told_why(&raised.events, "More room in"), !moved, "moved: {moved}: {:?}", events_of(&raised.events, EventKind::HiveTold));
         if moved {

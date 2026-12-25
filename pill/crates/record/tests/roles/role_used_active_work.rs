@@ -28,7 +28,7 @@ use std::path::PathBuf;
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
-use pill_record::{RecordStore, SqliteStore, DISPATCH_COOLDOWN_MS};
+use pill_record::{RecordStore, SqliteStore, EVENT_COALESCE_MS};
 use serde_json::{json, Value};
 
 // ----------------------------------------------------------------- setup
@@ -420,7 +420,7 @@ fn the_capacity_digest_counts_waiting_workers() {
                 s.w.ok(s.w.member(), Command::ThreadQueuedCancel(QueuedOne { thread: thread.id.clone(), message: message.id.clone() }));
             }
         }
-        s.w.pass(DISPATCH_COOLDOWN_MS * 2);
+        s.w.pass(EVENT_COALESCE_MS * 2);
         s.run(&passing);
         let ended = s.end(&passing);
         let fired = events_of(&ended.events, EventKind::ProjectMicroCheckIn).iter().any(|e| e.detail["trigger"] == "capacity_freed");

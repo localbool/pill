@@ -116,6 +116,7 @@ fn set_at_once(w: &mut World, role: &RoleId, at_once: u32) -> Applied {
             target: None,
             context_window: None,
             auto_compact_cold_over: None,
+            auto_rotate_over: None,
             prompt_cache_ttl: None,
             speed: None,
             source: None,
@@ -1045,6 +1046,7 @@ fn the_hub_is_turned_off_or_on_per_item_and_per_role() {
         target: None,
         context_window: None,
         auto_compact_cold_over: None,
+        auto_rotate_over: None,
         prompt_cache_ttl: None,
         speed: None,
         source: None,
@@ -1289,7 +1291,7 @@ fn an_item_hive_readies_mid_turn_with_no_check_in_told_is_reserved_for_no_one() 
     // schedule's next, the one that follows for what came meanwhile is
     // shown it, while the merge train still runs.
     end(&mut w, &check_in);
-    w.pass(MINUTE);
+    w.pass(pill_record::EVENT_COALESCE_MS);
     w.tick();
     assert_eq!(thread_row(&w, &train).state, ThreadState::Running, "the premise: the closer still runs");
     let follows = hive_workers(&w, &project)
@@ -1443,6 +1445,7 @@ fn a_role_turned_back_on_starts_its_ready_items() {
         target: None,
         context_window: None,
         auto_compact_cold_over: None,
+        auto_rotate_over: None,
         prompt_cache_ttl: None,
         speed: None,
         source: None,

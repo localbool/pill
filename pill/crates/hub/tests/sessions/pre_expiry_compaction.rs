@@ -1017,7 +1017,151 @@ async fn a_standalone_compaction_asked_by_a_caller_leaves_the_members_ask_and_no
     let asked = turn_of(&mut w.node, &thread).await;
     let instructions = asked.compact.clone().expect("the member's ask still waits").instructions.unwrap_or_default();
     assert!(instructions.contains("wip/export"), "{instructions}");
+
+    // After a turn that failed none is sent, whoever asks: that turn is
+    // carried on from what its node was handed last.
+    w.client.done("workspace.set_idle_compact", json!({ "mode": "off" }));
+    begun(&mut w.node, &thread, &asked, seq).await;
+    ended_at(&mut w.node, &thread, seq + 1, TurnOutcome::Completed).await;
+    let two = turn_of(&mut w.node, &thread).await;
+    begun(&mut w.node, &thread, &two, seq + 2).await;
+    ended_at(&mut w.node, &thread, seq + 3, TurnOutcome::Failed).await;
+    let client = &mut w.client;
+    let failed = wait("the failed end, in the record", SOON, || client.thread(thread.as_str()).0["last_turn"].as_object().filter(|last| last["how"] == "failed").and_then(|last| last["at"].as_i64()));
+    hub.compact_standalone(&thread, failed, Some("Keep the page's plan.".into()));
+    no_turn_of(&mut w.node, &thread, Duration::from_millis(COLD_MS)).await;
     hub.stop().await;
+}
+
+/// How long after a wiki review's turn these hubs compact it.
+const WIKI_AFTER_MS: u64 = 1_200;
+
+/// A wiki review started by hand in `w`'s project: its thread, now `w`'s,
+/// and its turn.
+async fn wiki_review(w: &mut World) -> StartTurn {
+    let project = w.row()["project"].clone();
+    w.client.done("wiki.review_start", json!({ "project": project }));
+    let turn = tokio::time::timeout(QUICK, w.node.until("the review's turn", |frame| if let HubFrame::StartTurn(turn) = frame { Some(turn.clone()) } else { None })).await.expect("in time");
+    w.thread = turn.thread.clone();
+    turn
+}
+
+/// `turn` of `w`'s thread run to its end (`how`), its context at `context`.
+async fn runs_at(w: &mut World, turn: &StartTurn, seq: u64, context: u64, how: TurnOutcome) -> u64 {
+    let thread = w.thread.clone();
+    begun(&mut w.node, &thread, turn, seq).await;
+    w.node.send(&NodeFrame::Context(ContextFrame { thread: thread.clone(), used: Some(context), limit: Some(1_000_000), at: now_ms() })).await;
+    w.node.send(&NodeFrame::Entry(piece(&thread, seq + 1, EntryBody::Text { text: "Two pages rewritten.".into() }))).await;
+    w.node.until("the reply, acknowledged", |frame| acked(frame, &thread, seq + 1)).await;
+    let client = &mut w.client;
+    wait("its context, in the record", SOON, || (used(&client.thread(thread.as_str()).0) == Some(context)).then_some(()));
+    ended_at(&mut w.node, &thread, seq + 2, how).await;
+    seq + 3
+}
+
+/// A wiki review's discussion, the workspace's idle compaction off: shortly
+/// after its turn it is compacted standalone, told to keep a review's
+/// checkpoint; once for that turn, no pre-expiry one following it with the
+/// setting on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wiki_reviews_discussion_is_compacted_once_while_warm() {
+    let after = WIKI_AFTER_MS.to_string();
+    for (name, mode) in [("wiki-warm-compact", None), ("wiki-warm-compact-idle", Some("idle"))] {
+        let mut w = world_with(name, mode, json!({}), &[("PILL_HUB_WIKI_COMPACT_AFTER_MS", &after)]).await;
+        let turn = wiki_review(&mut w).await;
+        let seq = runs_at(&mut w, &turn, 1, 60_000, TurnOutcome::Completed).await;
+        let ended = Instant::now();
+        let thread = w.thread.clone();
+        let compact = turn_of(&mut w.node, &thread).await;
+        assert!(ended.elapsed() >= Duration::from_millis(WIKI_AFTER_MS - 300), "{name}: a message right after comes first: {:?}", ended.elapsed());
+        let instructions = compact.compact.clone().unwrap_or_else(|| panic!("{name}: a compaction")).instructions.unwrap_or_default();
+        assert!(instructions.contains("wiki-review checkpoint") && instructions.contains("still flagged"), "{name}: {instructions}");
+        begun(&mut w.node, &thread, &compact, seq).await;
+        w.node.send(&NodeFrame::Entry(piece(&thread, seq + 1, compaction(60_000, 8_000)))).await;
+        ended_at(&mut w.node, &thread, seq + 2, TurnOutcome::Completed).await;
+        no_turn_of(&mut w.node, &thread, Duration::from_millis(COLD_MS * 2)).await;
+        assert_eq!(turns_started(&mut w), 1, "{name}: no turn of the record's");
+    }
+}
+
+/// Under its mark, turned off, or its turn failed: never compacted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wiki_reviews_discussion_not_worth_it_is_left_as_it_is() {
+    let after = WIKI_AFTER_MS.to_string();
+    for (name, set, context, how) in [
+        ("wiki-warm-small", json!({}), 39_999, TurnOutcome::Completed),
+        ("wiki-warm-off", json!({ "warm_compact": false }), 90_000, TurnOutcome::Completed),
+        ("wiki-warm-over", json!({ "warm_compact_over": 100_000 }), 90_000, TurnOutcome::Completed),
+        ("wiki-warm-failed", json!({}), 90_000, TurnOutcome::Failed),
+    ] {
+        let mut w = world_with(name, None, json!({}), &[("PILL_HUB_WIKI_COMPACT_AFTER_MS", &after)]).await;
+        if set != json!({}) {
+            let mut set = set;
+            set["project"] = w.row()["project"].clone();
+            w.client.done("wiki.review_schedule_set", set);
+        }
+        let turn = wiki_review(&mut w).await;
+        runs_at(&mut w, &turn, 1, context, how).await;
+        let thread = w.thread.clone();
+        no_turn_of(&mut w.node, &thread, Duration::from_millis(WIKI_AFTER_MS * 2)).await;
+    }
+}
+
+/// Turned off, its mark raised, or its role set to compact never while the
+/// compaction it was asked for waits: never sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wiki_reviews_compaction_goes_by_its_settings_as_it_is_due() {
+    // Long enough for a change to come first on a slow machine.
+    const AFTER_MS: u64 = 4_000;
+    let after = AFTER_MS.to_string();
+    for (name, set, role) in [
+        ("wiki-due-off", json!({ "warm_compact": false }), json!({})),
+        ("wiki-due-over", json!({ "warm_compact_over": 100_000 }), json!({})),
+        ("wiki-due-never", json!({}), json!({ "compact": "never" })),
+    ] {
+        let mut w = world_with(name, None, json!({}), &[("PILL_HUB_WIKI_COMPACT_AFTER_MS", &after)]).await;
+        let turn = wiki_review(&mut w).await;
+        runs_at(&mut w, &turn, 1, 60_000, TurnOutcome::Completed).await;
+        let ended = Instant::now();
+        let row = w.row();
+        for (command, mut args, key) in [("wiki.review_schedule_set", set, "project"), ("role.update", role, "role")] {
+            if args != json!({}) {
+                args[key] = row[key].clone();
+                w.client.done(command, args);
+            }
+        }
+        assert!(ended.elapsed() < Duration::from_millis(AFTER_MS - 1_000), "{name}: the premise: changed before it is due");
+        let thread = w.thread.clone();
+        no_turn_of(&mut w.node, &thread, Duration::from_millis(AFTER_MS + 1_500)).await;
+    }
+}
+
+/// A message to a wiki review's discussion before its compaction is due
+/// runs first, as itself: the compaction asked for the turn before does
+/// nothing, then or while it runs; the one after its own end does. Settled
+/// before its time, it is never compacted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_comes_to_a_wiki_review_first_goes_before_its_compaction() {
+    let after = WIKI_AFTER_MS.to_string();
+    let mut w = world_with("wiki-warm-race", None, json!({}), &[("PILL_HUB_WIKI_COMPACT_AFTER_MS", &after)]).await;
+    let turn = wiki_review(&mut w).await;
+    let seq = runs_at(&mut w, &turn, 1, 60_000, TurnOutcome::Completed).await;
+    let thread = w.thread.clone();
+    w.send("Look at the shipping page too");
+    let next = turn_of(&mut w.node, &thread).await;
+    assert!(next.compact.is_none() && next.message.text.contains("shipping page"), "{:?} {}", next.compact, next.message.text);
+    begun(&mut w.node, &thread, &next, seq).await;
+    no_turn_of(&mut w.node, &thread, Duration::from_millis(WIKI_AFTER_MS * 2)).await;
+    ended_at(&mut w.node, &thread, seq + 1, TurnOutcome::Completed).await;
+    let compact = turn_of(&mut w.node, &thread).await;
+    assert!(compact.compact.is_some(), "after its own end: {}", compact.message.text);
+
+    let mut w = world_with("wiki-warm-settled", None, json!({}), &[("PILL_HUB_WIKI_COMPACT_AFTER_MS", &after)]).await;
+    let turn = wiki_review(&mut w).await;
+    runs_at(&mut w, &turn, 1, 60_000, TurnOutcome::Completed).await;
+    let thread = w.thread.clone();
+    w.client.done("thread.archive", json!({ "thread": thread }));
+    no_turn_of(&mut w.node, &thread, Duration::from_millis(WIKI_AFTER_MS * 2)).await;
 }
 
 /// The node of an idle compaction gone and staying away: the thread shows no
