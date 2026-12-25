@@ -30,12 +30,15 @@ const box = (sel) => `(() => { const e = ${sel}; if (!e) return null; const r = 
 const escape = `(() => { const t = document.activeElement ?? document.body; t.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); return true; })()`;
 const typeInto = (sel, value) => `(() => { const el = ${sel}; el.focus(); const set = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value').set; set.call(el, ${J(value)}); el.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`;
 
+/**
+ * Voice's page, Cleanup's model chip marked, once every row over it is drawn ("Skip short dictations" and "Short under"
+ * come only with the hub's dictation status), as popover-viewport-clamp.test.mjs waits: a chip placed before them moves.
+ */
 async function cleanupChip(app) {
   await app.run(`__pill.go({ project: null, screen: { kind: "settings-page", area: "voice" } })`);
   const cleanup = `[...document.querySelectorAll('.us-page .u-set-voice section')].find((s) => s.querySelector('h2')?.textContent === 'Cleanup')`;
-  await app.until(`!!(${cleanup})?.querySelector('.u-mp-chip')`, 20_000);
+  await app.until(`(() => { const s = ${cleanup}; return !!s?.querySelector('.u-mp-chip') && !!s.querySelector('[role=switch][aria-label="Skip short dictations"]') && !!s.querySelector('.u-set-short-ctrl input'); })()`, 20_000);
   await app.run(`(() => { document.querySelectorAll('[data-mp-probe]').forEach((e) => e.removeAttribute('data-mp-probe')); const c = (${cleanup}).querySelector('.u-mp-chip'); c.setAttribute('data-mp-probe', ''); return true; })()`);
-  await wait(300);
 }
 
 /**

@@ -287,9 +287,14 @@ const measure = (app) =>
     };
   })()`);
 
+/** The chip still where `chipTo` put it: a page that moved under it fails here, not as a room or a dock gone wrong. */
+function assertChipPlaced(got, what) {
+  assert.ok(Math.abs((got.chip.top + got.chip.bottom) / 2 - got.placed) <= 1.5, `${what}: the chip where it was placed, the page not moved under it: ${J(got)}`);
+}
+
 function assertFits(got, what) {
   assert.ok(got, `${what}: the picker is open`);
-  assert.ok(Math.abs((got.chip.top + got.chip.bottom) / 2 - got.placed) <= 1.5, `${what}: the chip where it was placed, the page not moved under it: ${J(got)}`);
+  assertChipPlaced(got, what);
   assert.ok(got.slot, `${what}: the picker is a ui-sdk part (data-slot), so it takes the room: ${J(got)}`);
   assert.equal(got.inside, true, `${what}: the picker inside the window: ${J(got)}`);
   assert.deepEqual(got.partsOut, [], `${what}: search, strip, list and dock inside the picker and the window: ${J(got)}`);
@@ -652,6 +657,7 @@ async function shortRoom(app, label) {
     const got = await measure(app);
     console.log(`${label} short room (${chose}): ${J(got)}`);
     const at = J(got);
+    assertChipPlaced(got, label);
     assert.ok(got.slot, `${label}: a ui-sdk part: ${at}`);
     assert.equal(got.inside, true, `${label}: the picker inside the window: ${at}`);
     assert.ok(Math.abs(got.box.h - Math.min(got.natural, got.room)) <= 1.5, `${label}: held to the room its side leaves: ${at}`);
