@@ -419,14 +419,15 @@ fn hive_naming_an_unseen_item_to_hold_reads_as_a_ghost() {
     let refused = w.refused(World::agent(&hive), holding(None, &[(&theirs, "new words", "a new condition")], &[]));
     read_alike(&refused, theirs.as_str(), &missing, "a sealed project's item");
 
-    // Positive controls: a seen closed item is refused as not open, a seen
-    // item held in the same words as a conflict, new words renew it.
+    // Positive controls: a seen closed item is skipped as not open, a seen
+    // item held in the same words as the same words (Wave 5C: left out,
+    // never refused), new words renew it.
     let done = ready_work(&mut w, &launch, &outcome, "Already printed");
     w.close(&done, "printed");
-    let refused = w.refused(World::agent(&hive), holding(None, &[(&done, "new words", "a new condition")], &[]));
-    assert!(matches!(refused, Rejected::Invalid { .. }), "a seen closed item: {refused:?}");
-    let refused = w.refused(World::agent(&hive), holding(None, &[(&seen, &reason("seen"), &recheck("seen"))], &[]));
-    assert!(matches!(refused, Rejected::Conflict { .. }), "a seen item held in the same words: {refused:?}");
+    let skipped = w.ok(World::agent(&hive), holding(None, &[(&done, "new words", "a new condition")], &[])).output;
+    assert_eq!(skipped, Output::LedgerSet { adjusted: vec![], skipped: vec![LedgerSkipped { item: done.clone(), why: "not_open".into() }] }, "a seen closed item");
+    let skipped = w.ok(World::agent(&hive), holding(None, &[(&seen, &reason("seen"), &recheck("seen"))], &[])).output;
+    assert_eq!(skipped, Output::LedgerSet { adjusted: vec![], skipped: vec![LedgerSkipped { item: seen.clone(), why: "same_words".into() }] }, "a seen item held in the same words");
     w.ok(World::agent(&hive), holding(None, &[(&seen, "new words", "a new condition")], &[]));
     assert_eq!(stored(&w, &launch).iter().find(|h| h.item == seen).unwrap().reason, "new words");
 
@@ -480,18 +481,21 @@ fn holds_a_hive_does_not_see_are_never_counted_against_it() {
     let (digest, _, _) = read(&w, &launch, None);
     assert_eq!(digest.ledger.holds.len(), CHECK_IN_HOLDS_MOST, "its digest names the most");
 
-    // One past what it sees is refused, as it would be with none hidden.
-    let over = w.refused(World::agent(&hive), holding(None, &upserts[CHECK_IN_HOLDS_MOST..], &[]));
-    assert!(matches!(&over, Rejected::Invalid { .. }), "{over:?}");
+    // One past what it sees is left out (Wave 5C: skipped, never refused),
+    // as it would be with none hidden.
+    let full = || LedgerSkipped { item: items[CHECK_IN_HOLDS_MOST].clone(), why: format!("at_most_{CHECK_IN_HOLDS_MOST}_holds") };
+    let over = w.ok(World::agent(&hive), holding(None, &upserts[CHECK_IN_HOLDS_MOST..], &[])).output;
+    assert_eq!(over, Output::LedgerSet { adjusted: vec![], skipped: vec![full()] });
     assert_eq!(stored(&w, &launch).len(), CHECK_IN_HOLDS_MOST + 3, "left as it was");
 
     // Neither is stuck: a call adding no hold is accepted, by either.
     w.ok(World::agent(&hive), Command::ProjectSetCheckInLedger(ProjectSetCheckInLedger { commitments: Some(vec!["Ship it".into()]), ..Default::default() }));
     w.ok(w.member(), Command::ProjectSetCheckInLedger(ProjectSetCheckInLedger { project: Some(launch.clone()), commitments: Some(vec!["Ship it".into()]), ..Default::default() }));
     w.ok(w.member(), holding(Some(&launch), &[(&items[0], "the member's words", "the member's condition")], &[]));
-    // The member counts every hold: past the most, adding one is refused.
-    let refused = w.refused(w.member(), holding(Some(&launch), &[upserts[CHECK_IN_HOLDS_MOST]], &[]));
-    assert!(matches!(&refused, Rejected::Invalid { .. }), "{refused:?}");
+    // The member counts every hold: past the most, adding one is left out.
+    let over = w.ok(w.member(), holding(Some(&launch), &[upserts[CHECK_IN_HOLDS_MOST]], &[])).output;
+    assert_eq!(over, Output::LedgerSet { adjusted: vec![], skipped: vec![full()] });
+    assert_eq!(stored(&w, &launch).len(), CHECK_IN_HOLDS_MOST + 3, "left as it was");
     // Letting go of one to hold another leaves no more: accepted.
     w.ok(World::agent(&hive), holding(None, &[upserts[CHECK_IN_HOLDS_MOST]], &[&items[1]]));
     assert_eq!(stored(&w, &launch).len(), CHECK_IN_HOLDS_MOST + 3);

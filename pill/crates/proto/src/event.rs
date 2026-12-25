@@ -1485,6 +1485,15 @@ pub enum Output {
         node: crate::ids::NodeId,
         reminder: String,
     },
+    /// A check-in ledger was set, with what was changed to fit: text cut
+    /// at a word (`adjusted`), and holds left out (`skipped`), never the
+    /// whole call refused for them. A call with neither is `Done`.
+    LedgerSet {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        adjusted: Vec<LedgerAdjusted>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        skipped: Vec<LedgerSkipped>,
+    },
     /// What `item.batch` did, item by item: a refused item never undoes
     /// another.
     Batched {
@@ -2432,6 +2441,24 @@ impl Rejected {
     pub fn board(reason: crate::board::BoardReason, message: impl Into<String>, next: Vec<String>) -> Rejected {
         Rejected::Board { reason, message: message.into(), next, retry_after: None }
     }
+}
+
+/// Text a check-in ledger cut at a word to fit: where it was in the call
+/// (`commitments[2]`, `upsert_holds[0].reason`), and its characters before
+/// and after.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LedgerAdjusted {
+    pub path: String,
+    pub was: usize,
+    pub now: usize,
+}
+
+/// A hold a check-in ledger left out, the rest of the call applied: its
+/// item, and why (`not_open`, `claimed`, `same_words`, `at_most_32_holds`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LedgerSkipped {
+    pub item: ItemId,
+    pub why: String,
 }
 
 /// One item of an `item.batch`: whether it went through, the worker a

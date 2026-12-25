@@ -7523,6 +7523,15 @@ mod tests {
         }
     }
 
+    /// `job.start`'s `thread`, not required by its schema (the hub fills a
+    /// thread's own in), is still what the record reads.
+    fn thread_filled(command: &str, mut args: Value) -> Value {
+        if command == "job.start" {
+            args["thread"] = json!("thr_01M9A5T4XQ0S44Q5BAK8ENDVZC");
+        }
+        args
+    }
+
     /// The settings that touch a machine, as `containment::touched` weighs
     /// them: started, set up or opened to more work on one. Named with
     /// rows that are not there, each still says so.
@@ -7619,7 +7628,7 @@ mod tests {
                         continue;
                     }
                     let defs = spec.args.get("$defs").cloned().unwrap_or_default();
-                    let args = least(&defs, &spec.args);
+                    let args = thread_filled(spec.name, least(&defs, &spec.args));
                     let Ok(command) = serde_json::from_value::<Command>(json!({ "name": spec.name, "args": args.clone() })) else {
                         wrong.push(format!("{}: its least arguments do not read: {args}", spec.name));
                         continue;
@@ -7680,7 +7689,7 @@ mod tests {
             }
             typed.push(spec.name);
             let id = format!("{prefix}01M9A5T4XQ0S44Q5BAK8ENDVZC");
-            let mut args = least(&defs, &spec.args);
+            let mut args = thread_filled(spec.name, least(&defs, &spec.args));
             if top.is_some() {
                 args["id"] = json!(id);
             } else {

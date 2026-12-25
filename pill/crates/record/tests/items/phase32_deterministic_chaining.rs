@@ -855,7 +855,8 @@ fn a_second_wait_on_the_same_item_sets_its_condition() {
 }
 
 /// M5: the same words with a new `release_item` change only that: the
-/// hold lasts no longer for it, and the same words alone are refused.
+/// hold lasts no longer for it, and the same words alone change nothing,
+/// left out as `same_words` (Hill-Climb Wave 5C), never refused.
 #[test]
 fn a_new_release_item_alone_renews_nothing() {
     let mut w = World::new();
@@ -877,8 +878,12 @@ fn a_new_release_item_alone_renews_nothing() {
     w.ok(w.member(), ledger(Some(&l.project), &held, Some(&b)));
     let hold = project_row(&w, &l.project).check_in_ledger.holds[0].clone();
     assert_eq!((hold.release_item, hold.remaining_check_ins), (Some(b.clone()), 1));
-    assert!(matches!(w.refused(w.member(), ledger(Some(&l.project), &held, Some(&b))), Rejected::Conflict { .. }));
-    assert!(matches!(w.refused(w.member(), ledger(Some(&l.project), &held, None)), Rejected::Conflict { .. }));
+    for release in [Some(&b), None] {
+        let again = w.ok(w.member(), ledger(Some(&l.project), &held, release));
+        assert_eq!(again.output, Output::LedgerSet { adjusted: vec![], skipped: vec![LedgerSkipped { item: held.clone(), why: "same_words".into() }] }, "{release:?}");
+        let kept = project_row(&w, &l.project).check_in_ledger.holds[0].clone();
+        assert_eq!((kept.release_item, kept.remaining_check_ins), (Some(b.clone()), 1), "renewed nothing: {release:?}");
+    }
 }
 
 #[test]

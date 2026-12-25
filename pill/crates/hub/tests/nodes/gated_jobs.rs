@@ -201,11 +201,14 @@ async fn a_yes_starts_the_job_under_the_id_the_thread_is_told() {
     assert_eq!(out["ok"], true, "{out}");
     assert_eq!(out["result"]["job"], job.as_str(), "{out}");
 
-    // An id the thread gives is refused, and nothing is asked: a job's id
-    // is the record's to mint (#7197).
+    // An id the thread gives is let go of, never used: a job's id is the
+    // record's to mint (#7197). The call is asked as one with none, and
+    // says so (Hill-Climb Wave 5C); its `thread` left out is the caller's.
     let given = "job_01JZ0000000000000000000002";
-    let refused = worker.cmd("job.start", json!({ "id": given, "thread": thread, "command": "cargo check" })).expect_err("a thread chose a job's id");
-    assert_eq!(refused["error"].as_str(), Some(pill_record::CHOSEN_ID_REFUSED), "{refused}");
+    let ignored = worker.done("job.start", json!({ "id": given, "command": "cargo check" }));
+    assert_eq!(ignored["id_ignored"], true, "{ignored}");
+    let (again, _) = raised(&ignored);
+    assert_ne!(kept_job(&mut member, &again), given);
     assert_eq!(job_ids(&mut member), vec![job.clone()]);
     assert!(!told(&mut member, &thread).contains(given));
 }
@@ -545,9 +548,9 @@ async fn a_job_said_yes_to_reads_as_approved_until_the_hub_starts_it_or_cannot()
 }
 
 /// A declined job's id is never asked again by its thread: the thread
-/// names no job's id (#7197), so it is refused, nothing is asked, and the
-/// id still reads as the declined ask. Asked again with none, the new ask
-/// keeps an id of its own.
+/// names no job's id (#7197), so one it gives is let go of (Wave 5C) and
+/// the new ask keeps an id of its own; the id still reads as the declined
+/// ask.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_declined_jobs_id_is_never_asked_again_by_its_thread() {
     let (_scratch, hub, mut member, t0) = started("gated-jobs-again").await;
@@ -558,8 +561,11 @@ async fn a_declined_jobs_id_is_never_asked_again_by_its_thread() {
     let given = kept_job(&mut member, &first);
     answer(&mut member, &first, &part, "no").unwrap_or_else(|refused| panic!("{refused}"));
     assert!(refused(&read_job(&mut worker, &given)).contains("was declined"));
-    let again = worker.cmd("job.start", json!({ "id": given, "thread": thread, "command": "cargo build" })).expect_err("a thread chose a job's id");
-    assert_eq!(again["error"].as_str(), Some(pill_record::CHOSEN_ID_REFUSED), "{again}");
+    let again = worker.done("job.start", json!({ "id": given, "thread": thread, "command": "cargo build -q" }));
+    assert_eq!(again["id_ignored"], true, "{again}");
+    let (again, _) = raised(&again);
+    assert_ne!(again, first);
+    assert_ne!(kept_job(&mut member, &again), given, "a declined id is never asked again");
     assert!(refused(&read_job(&mut worker, &given)).contains("was declined"));
     let (anew, _) = raised(&worker.done("job.start", json!({ "thread": thread, "command": "cargo build" })));
     assert_ne!(first, anew);

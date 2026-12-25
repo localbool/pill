@@ -265,10 +265,14 @@ pub async fn search(record: &Record, with: &ReadWith<'_>, actor: &Actor, args: V
     // Who said each, as the member reads it.
     let named = speakers_named(record, found.iter().map(|hit| (hit.speaker.clone(), hit.thread.clone()))).await?;
 
+    // Each hit's cursor, kept beside it: a thread's page cut to the cap
+    // reads on from the last it kept.
+    let mut keys: Vec<String> = Vec::with_capacity(found.len());
     let hits: Vec<ThreadSearchHit> = found
         .into_iter()
         .filter_map(|hit| {
             let thread = candidates.get(&hit.thread)?;
+            keys.push(format!("{}:{}", hit.at, hit.id));
             let speaker = named.name(&hit.speaker, &hit.thread);
             Some(ThreadSearchHit {
                 thread_id: hit.thread,
@@ -286,7 +290,11 @@ pub async fn search(record: &Record, with: &ReadWith<'_>, actor: &Actor, args: V
             })
         })
         .collect();
-    answer(query, hits, more, next_cursor)
+    let whole = answer(query, hits, more, next_cursor)?;
+    Ok(match actor {
+        Actor::Thread { .. } => capped(whole, &keys, crate::reads::THREAD_PAGE_CAP),
+        _ => whole,
+    })
 }
 
 /// Who said what, as the member reads it: a member by name (the owner as
@@ -336,8 +344,121 @@ async fn speakers_named(record: &Record, entries: impl Iterator<Item = (String, 
         .map_err(|err| err.to_string())
 }
 
+/// The characters of an excerpt or snippet a capped page keeps.
+const CAPPED_WORDS_MOST: usize = 160;
+
+/// A thread's page of hits held to `cap` bytes (Hill-Climb Wave 5C): its
+/// free text first (each excerpt cut short, then left out, then each
+/// snippet cut short), then hits from its end, `next_cursor` reading on
+/// from the last kept and `more.hits` counting those left off. At least
+/// one hit is kept.
+fn capped(mut page: Value, keys: &[String], cap: usize) -> Value {
+    use crate::projection::json_bytes;
+    let cut = |page: &mut Value, key: &str, most: Option<usize>| {
+        for hit in page["hits"].as_array_mut().into_iter().flatten() {
+            let Some(map) = hit.as_object_mut() else { continue };
+            match most {
+                Some(most) => {
+                    if let Some(short) = map.get(key).and_then(Value::as_str).and_then(|text| pill_proto::cut_at_word(text, most)) {
+                        map.insert(key.to_owned(), Value::String(balanced(short)));
+                    }
+                }
+                None => drop(map.remove(key)),
+            }
+        }
+    };
+    for (key, most) in [("excerpt", Some(CAPPED_WORDS_MOST)), ("excerpt", None), ("snippet", Some(CAPPED_WORDS_MOST))] {
+        if json_bytes(&page) <= cap {
+            return page;
+        }
+        cut(&mut page, key, most);
+    }
+    let reserve = 120;
+    let total = page["hits"].as_array().map_or(0, Vec::len);
+    let mut kept = total;
+    while kept > 1 && json_bytes(&page) + reserve > cap {
+        kept -= 1;
+        if let Some(hits) = page["hits"].as_array_mut() {
+            hits.truncate(kept);
+        }
+    }
+    if kept < total {
+        page["has_more"] = Value::Bool(true);
+        if let Some(key) = keys.get(kept - 1) {
+            page["next_cursor"] = Value::String(key.clone());
+        }
+        page["more"] = serde_json::json!({ "hits": total - kept });
+    }
+    page
+}
+
+/// A cut snippet whose last `[` opens a mark its cut closed off: cut
+/// again before that `[`, so every `[found]` it shows is whole.
+fn balanced(cut: String) -> String {
+    let body = cut.strip_suffix('…').unwrap_or(&cut);
+    match (body.rfind('['), body.rfind(']')) {
+        (Some(open), close) if close.is_none_or(|close| close < open) => format!("{}…", body[..open].trim_end()),
+        _ => cut,
+    }
+}
+
 fn answer(query: String, hits: Vec<ThreadSearchHit>, has_more: bool, next_cursor: Option<String>) -> Result<Value, String> {
     serde_json::to_value(ThreadsSearchResult { query, hits, has_more, next_cursor }).map_err(|err| err.to_string())
+}
+
+#[cfg(test)]
+mod capped_page {
+    use super::*;
+    use serde_json::json;
+
+    fn page(hits: usize, words: usize) -> (Value, Vec<String>) {
+        let text = "found words in what was said ".repeat(words);
+        let hits: Vec<Value> = (0..hits).map(|n| json!({ "thread_id": format!("thr_01JD{n:022}"), "title": "A thread", "at": 1_000 - n, "snippet": text, "excerpt": text, "speaker": "Agent" })).collect();
+        let keys = (0..hits.len()).map(|n| format!("{}:hit{n}", 1_000 - n)).collect();
+        (json!({ "query": "found", "hits": hits, "has_more": false }), keys)
+    }
+
+    /// A small page is whole; a big one loses its free text first, then
+    /// its last hits, reading on from the last it kept.
+    #[test]
+    fn a_threads_page_is_held_to_the_cap() {
+        let (small, keys) = page(2, 2);
+        assert_eq!(capped(small.clone(), &keys, 3_800), small);
+
+        let (big, keys) = page(4, 20);
+        let cut = capped(big, &keys, 3_800);
+        assert!(crate::projection::json_bytes(&cut) <= 3_800, "{cut}");
+        assert_eq!(cut["hits"].as_array().unwrap().len(), 4, "free text went first: {cut}");
+        assert!(cut["hits"][0].get("excerpt").is_none() || cut["hits"][0]["excerpt"].as_str().unwrap().chars().count() <= CAPPED_WORDS_MOST);
+        assert_eq!(cut["has_more"], false);
+
+        let (many, keys) = page(60, 20);
+        let cut = capped(many, &keys, 3_800);
+        assert!(crate::projection::json_bytes(&cut) <= 3_800, "{} B", crate::projection::json_bytes(&cut));
+        let kept = cut["hits"].as_array().unwrap().len();
+        assert!((1..60).contains(&kept));
+        assert_eq!(cut["has_more"], true);
+        assert_eq!(cut["more"]["hits"], 60 - kept);
+        assert_eq!(cut["next_cursor"], keys[kept - 1]);
+    }
+
+    /// A snippet cut inside a long unspaced token keeps its marks whole:
+    /// a `[` its cut left open is cut off too.
+    #[test]
+    fn a_cut_snippet_never_leaves_a_mark_open() {
+        let token = format!("{}[found]{}", "x".repeat(155), "y".repeat(40));
+        let (mut many, keys) = page(60, 20);
+        for hit in many["hits"].as_array_mut().unwrap() {
+            hit["snippet"] = json!(token);
+        }
+        let cut = capped(many, &keys, 3_800);
+        let snippet = cut["hits"][0]["snippet"].as_str().unwrap();
+        assert!(snippet.ends_with('…'), "{snippet}");
+        assert_eq!(snippet.matches('[').count(), snippet.matches(']').count(), "{snippet}");
+        assert_eq!(balanced("before [fou…".to_owned()), "before…");
+        assert_eq!(balanced("a [found] b…".to_owned()), "a [found] b…");
+        assert_eq!(balanced("[found] and [ag…".to_owned()), "[found] and…");
+    }
 }
 
 /// The most threads `thread.find` reads beside the origin when it follows

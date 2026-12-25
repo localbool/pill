@@ -5156,6 +5156,7 @@ pub struct QueueMove {
 pub const JOB_COMMAND_MOST: usize = 8_000;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = thread_left_out)]
 pub struct JobStart {
     #[serde(default)]
     pub id: Option<JobId>,
@@ -5186,6 +5187,17 @@ pub struct JobStart {
     /// Folder to run in (absolute or `~/...`); remote default: home. Not with `sandbox`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+}
+
+/// `job_start`'s schema says no `thread` as required (Hill-Climb Wave
+/// 5C): a thread that leaves it out runs the job as its own, the hub
+/// filling it in before the record reads the call (`hub::tools`,
+/// `job_start_filled`), so a strict client (Pi's Ajv) never refuses one
+/// without it. What the record takes is unchanged.
+fn thread_left_out(schema: &mut schemars::Schema) {
+    if let Some(serde_json::Value::Array(required)) = schema.get_mut("required") {
+        required.retain(|name| name.as_str() != Some("thread"));
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -7844,7 +7856,7 @@ commands! {
     "project.archive" => ProjectArchive(OnProject), Anyone, None, "Archive a project. Check impact first with `lifecycle_preflight`. Confirm via `ask_raise` before archiving existing records (even if told \"go\"); skip only for a throwaway you just created.";
     "project.set_target" => ProjectSetTarget(ProjectSetTarget), Member, None, "Set where a project's threads run (`sandbox:<provider>`; `sandbox:auto` or `sandbox:<provider>,<provider>,...` for sandboxes tried in order; `vm:<node>` or `node:<node>`), unless a thread names its own; or none, for where the workspace's new runs start. A node is named only where its place reaches the project.";
     "project.set_vm_network" => ProjectSetVmNetwork(ProjectSetVmNetwork), Member, None, "Set how a project's threads' Isolated VMs reach the network (`on`, `lan`, `tailnet`), unless a thread names its own; or none, for the node's default. It only narrows the node's default.";
-    "project.set_check_in_ledger" => ProjectSetCheckInLedger(ProjectSetCheckInLedger), Anyone, None, "What Hive carries between check-ins: holds (renewed only in new words), commitments, pending asks, efficiency marks. The member or its Hive.";
+    "project.set_check_in_ledger" => ProjectSetCheckInLedger(ProjectSetCheckInLedger), Anyone, None, "What Hive carries between check-ins: holds, commitments, asks, efficiency marks; long text cut, stale holds skipped. The member or its Hive.";
     "project.set_check_in_policy" => ProjectSetCheckInPolicy(ProjectSetCheckInPolicy), Anyone, None, "Set a project's check-in policy: lane WIP limits (new starts only; claims already over one stay until they end or are reclaimed), nudge and reclaim timers, stale-item days (0 turns a timer off), micro check-ins, stale-work pushes, path-exempt roles. Only the fields named change. The member or its Hive.";
     "project.set_notifications" => ProjectSetNotifications(crate::notifications::ProjectSetNotifications), Member, None, "Set whether a project notifies the member (`can_notify`, *Can notify you*) and whether its agents may ping him with `notify_user` (`agent_pings_enabled`). Only the fields named change. A thread's call is asked of the member, and his alone to answer.";
     "card.set_public_links" => CardSetPublicLinks(crate::cards::CardSetPublicLinks), Member, None, "Turn a project's (or, with no `project`, the member's own Assistant's) blanket approval for public pill.link card shares on or off: on, its agents make a card a public link without asking each time. A thread's call applies at once on the member's direct word; else, or from an Isolated VM, he is asked, his alone to answer.";

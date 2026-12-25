@@ -2067,10 +2067,18 @@ async fn answer_project_check_in_state(record: &Record, with: &ReadWith<'_>, sig
         }
     }
     // Said only past the bar: a healthy project's state is not a byte longer.
-    if let Some(signal) = token_signal {
+    if let Some(signal) = &token_signal {
         state["token_signal"] = json!(signal);
     }
-    Ok(state)
+    // A thread's is held to the page cap (Wave 5C); the member's
+    // app reads it whole. Its Markdown digest, rendered again
+    // within what room the cap leaves it, keeps the hub's lines
+    // (`pill_record::render_within`).
+    let refit = |most: usize| pill_record::render_within(&digest, &hub_lines, most);
+    Ok(match sight.thread {
+        Some(_) => capped_check_in_state(state, THREAD_PAGE_CAP, Some(&refit)),
+        None => state,
+    })
 }
 
 /// `lifecycle.preflight`, for [`read_seen_here`].
@@ -6904,8 +6912,314 @@ async fn record_rows_from(record: &Record, sight: Sight, asked: RecordRowsArgs, 
     Ok(answer)
 }
 
+/// The characters a string in a capped check-in state's digest, scorecards
+/// or queue keeps, cut at a word. The ledger's words are never cut: a Hive
+/// writes them back.
+const CHECK_IN_STATE_WORDS_MOST: usize = 120;
+
+/// The bytes a capped check-in state keeps for its `digest_markdown` before
+/// it gives up whole ledger rows for it (less when the digest says less).
+const CHECK_IN_MARKDOWN_FLOOR: usize = 1_800;
+
+/// The lists of a check-in state kept oldest first: their oldest rows go
+/// first. Every other list (the ledger's commitments among them, in the
+/// order Hive gave) loses its last.
+const CHECK_IN_STATE_OLDEST_FIRST: &[&str] = &["scorecards", "ledger.holds", "ledger.pending_asks"];
+
+/// The ledger's lists, as a capped check-in state gives up whole rows of
+/// them for its Markdown digest.
+const CHECK_IN_LEDGER_LISTS: &[&str] = &["ledger.holds", "ledger.pending_asks", "ledger.commitments"];
+
+/// A thread's `project.check_in_state` held to at most `cap` bytes, as
+/// close to whole as fits, measured as sent (`more` and `note` included):
+///
+/// 1. under the cap, as it is;
+/// 2. what it says twice goes: the digest's own `ledger` and `scorecards`,
+///    and its `rules_page`, whole or not at all as the Markdown says it
+///    (its bytes in `more`: with no Rules line, `wiki_read` has it);
+/// 3. the lists `digest_markdown` already says: the digest's, then its
+///    delta's, then the top-level `scorecards` (every `*_count` kept);
+/// 4. whole ledger rows (holds and asks oldest first, commitments from the
+///    end), only while the Markdown digest would have less than
+///    [`CHECK_IN_MARKDOWN_FLOOR`] bytes; a ledger's words are never cut;
+/// 5. the Markdown digest fit to the room left: rendered again within it
+///    (`refit`, each section keeping its first entries and saying `+N
+///    more`), or, with no digest to render, cut at a line;
+/// 6. past that, long words outside the ledger, then rows from the
+///    longest list.
+///
+/// `more` counts what each list left off (`digest_markdown_bytes`: the
+/// Markdown's bytes left off); a partial ledger list says so in `note`.
+pub(crate) fn capped_check_in_state(mut answer: Value, cap: usize, refit: Option<&dyn Fn(usize) -> String>) -> Value {
+    use crate::projection::json_bytes;
+    if json_bytes(&answer) <= cap {
+        return answer;
+    }
+    let mut more = serde_json::Map::new();
+    if let Some(digest) = answer.get_mut("digest").and_then(Value::as_object_mut) {
+        digest.remove("ledger");
+        digest.remove("scorecards");
+        if let Some(rules) = digest.remove("rules_page") {
+            more.insert("digest.rules_page_bytes".into(), json!(rules["body"].as_str().map_or(0, str::len)));
+        }
+    }
+    let markdown = answer.get("digest_markdown").and_then(Value::as_str).unwrap_or_default().to_owned();
+    if !markdown.is_empty() {
+        for (pointer, prefix) in [("/digest", "digest"), ("/digest/delta", "digest.delta")] {
+            if json_bytes(&told(&answer, &more, cap)) <= cap {
+                break;
+            }
+            drop_lists(&mut answer, pointer, prefix, &mut more);
+        }
+        if json_bytes(&told(&answer, &more, cap)) > cap {
+            if let Some(cards) = answer.as_object_mut().and_then(|map| map.remove("scorecards")) {
+                let left = cards.as_array().map_or(0, Vec::len);
+                if left > 0 {
+                    more.insert("scorecards".into(), json!(left));
+                }
+            }
+        }
+    }
+    if json_bytes(&told(&answer, &more, cap)) <= cap {
+        return told(&answer, &more, cap);
+    }
+    // The room the Markdown digest has, as JSON says its words.
+    let room_for = |answer: &Value, more: &serde_json::Map<String, Value>| {
+        let mut probe = answer.clone();
+        probe["digest_markdown"] = json!("");
+        cap.saturating_sub(json_bytes(&told(&probe, more, cap)))
+    };
+    let wanted = string_bytes(&markdown).min(CHECK_IN_MARKDOWN_FLOOR);
+    while !markdown.is_empty() && room_for(&answer, &more) < wanted {
+        let Some(path) = longest_of(&answer, CHECK_IN_LEDGER_LISTS) else { break };
+        pop_row(&mut answer, &path, &mut more);
+    }
+    if !markdown.is_empty() {
+        let mut room = room_for(&answer, &more);
+        let mut fitted = false;
+        for _ in 0..12 {
+            let text = fit_markdown(&markdown, room, refit);
+            let mut tried = more.clone();
+            let cut = markdown.len().saturating_sub(text.len());
+            if cut > 0 {
+                tried.insert("digest_markdown_bytes".into(), json!(cut));
+            }
+            let mut probe = answer.clone();
+            match text.is_empty() {
+                true => drop(probe.as_object_mut().and_then(|map| map.remove("digest_markdown"))),
+                false => probe["digest_markdown"] = json!(text),
+            }
+            let over = json_bytes(&told(&probe, &tried, cap)).saturating_sub(cap);
+            if over == 0 {
+                answer = probe;
+                more = tried;
+                fitted = true;
+                break;
+            }
+            if room == 0 {
+                break;
+            }
+            room = room.saturating_sub(over.max(8));
+        }
+        // Never fit in its tries: left out, so the cap holds whatever else.
+        if !fitted {
+            drop_markdown(&mut answer, &mut more, &markdown);
+        }
+    }
+    if json_bytes(&told(&answer, &more, cap)) > cap {
+        for key in ["digest", "scorecards", "sandbox_queue"] {
+            if let Some(part) = answer.get_mut(key) {
+                cut_long_words(part, CHECK_IN_STATE_WORDS_MOST);
+            }
+        }
+    }
+    while json_bytes(&told(&answer, &more, cap)) > cap {
+        let Some(path) = longest_list(&answer) else { break };
+        pop_row(&mut answer, &path, &mut more);
+    }
+    if json_bytes(&told(&answer, &more, cap)) > cap {
+        drop_markdown(&mut answer, &mut more, &markdown);
+    }
+    told(&answer, &more, cap)
+}
+
+/// The Markdown digest left out whole, its bytes counted in `more`.
+fn drop_markdown(answer: &mut Value, more: &mut serde_json::Map<String, Value>, markdown: &str) {
+    if answer.as_object_mut().and_then(|map| map.remove("digest_markdown")).is_some() && !markdown.is_empty() {
+        more.insert("digest_markdown_bytes".into(), json!(markdown.len()));
+    }
+}
+
+/// `answer` as it is sent: with `more` and its `note` when anything was
+/// left off. A partial ledger list says it must not be written back whole
+/// (`project_set_check_in_ledger` replaces each list it is given).
+fn told(answer: &Value, more: &serde_json::Map<String, Value>, cap: usize) -> Value {
+    let mut out = answer.clone();
+    if more.is_empty() {
+        return out;
+    }
+    let mut note = format!("cut to fit {cap} B: `more` counts what each list left off (`digest_markdown` says the digest's rows; `*_count` are whole)");
+    let partial: Vec<&str> = ["ledger.commitments", "ledger.pending_asks"].into_iter().filter(|list| more.contains_key(*list)).collect();
+    if !partial.is_empty() {
+        note.push_str(&format!(". {} here are partial: never write them back whole", partial.join(" and ")));
+    }
+    out["more"] = Value::Object(more.clone());
+    out["note"] = json!(note);
+    out
+}
+
+/// Each non-empty list directly in the object at `pointer` taken out, its
+/// length counted in `more` under `prefix.key`.
+fn drop_lists(answer: &mut Value, pointer: &str, prefix: &str, more: &mut serde_json::Map<String, Value>) {
+    let Some(map) = answer.pointer_mut(pointer).and_then(Value::as_object_mut) else { return };
+    let lists: Vec<String> = map.iter().filter(|(_, value)| value.as_array().is_some_and(|list| !list.is_empty())).map(|(key, _)| key.clone()).collect();
+    for key in lists {
+        let left = map.remove(&key).and_then(|list| list.as_array().map(Vec::len)).unwrap_or(0);
+        more.insert(format!("{prefix}.{key}"), json!(left));
+    }
+}
+
+/// One whole row of the list at dotted `path` taken out (its oldest, or
+/// its last by priority), counted in `more`.
+fn pop_row(answer: &mut Value, path: &str, more: &mut serde_json::Map<String, Value>) {
+    let pointer = format!("/{}", path.replace('.', "/"));
+    let Some(list) = answer.pointer_mut(&pointer).and_then(Value::as_array_mut).filter(|list| !list.is_empty()) else { return };
+    match CHECK_IN_STATE_OLDEST_FIRST.contains(&path) {
+        true => drop(list.remove(0)),
+        false => drop(list.pop()),
+    }
+    let left = more.get(path).and_then(Value::as_u64).unwrap_or(0) + 1;
+    more.insert(path.to_owned(), json!(left));
+}
+
+/// Of the dotted `paths`, the non-empty list that takes the most bytes.
+fn longest_of(answer: &Value, paths: &[&str]) -> Option<String> {
+    paths
+        .iter()
+        .filter_map(|path| {
+            let list = answer.pointer(&format!("/{}", path.replace('.', "/")))?;
+            list.as_array().filter(|rows| !rows.is_empty()).map(|_| (crate::projection::json_bytes(list), *path))
+        })
+        .max_by_key(|(size, _)| *size)
+        .map(|(_, path)| path.to_owned())
+}
+
+/// A string's bytes as JSON says it, its quotes aside.
+fn string_bytes(text: &str) -> usize {
+    crate::projection::json_bytes(&json!(text)).saturating_sub(2)
+}
+
+/// The Markdown digest in at most `room` bytes as JSON says it: whole when
+/// it fits; else rendered again within it (`refit`), its raw bytes brought
+/// down until its escaped form fits; with no digest to render, its first
+/// whole lines. Empty when nothing fits.
+fn fit_markdown(markdown: &str, room: usize, refit: Option<&dyn Fn(usize) -> String>) -> String {
+    if string_bytes(markdown) <= room {
+        return markdown.to_owned();
+    }
+    match refit {
+        Some(render) => {
+            let mut most = room;
+            for _ in 0..12 {
+                let text = render(most);
+                let size = string_bytes(&text);
+                if size <= room {
+                    return text;
+                }
+                most = most.saturating_sub((size - room).max(8));
+                if most == 0 {
+                    break;
+                }
+            }
+            String::new()
+        }
+        None => {
+            let mut kept = String::new();
+            for line in markdown.lines() {
+                let next = if kept.is_empty() { line.to_owned() } else { format!("{kept}\n{line}") };
+                if string_bytes(&next) > room {
+                    break;
+                }
+                kept = next;
+            }
+            kept
+        }
+    }
+}
+
+/// Every string in `value` over `most` characters cut at a word, ending
+/// in `…`; ids and other short words are left.
+fn cut_long_words(value: &mut Value, most: usize) {
+    match value {
+        Value::String(text) => {
+            if let Some(cut) = pill_proto::registry::cut_at_word(text, most) {
+                *text = cut;
+            }
+        }
+        Value::Array(list) => list.iter_mut().for_each(|inner| cut_long_words(inner, most)),
+        Value::Object(map) => map.values_mut().for_each(|inner| cut_long_words(inner, most)),
+        _ => {}
+    }
+}
+
+/// The dotted path of the non-empty list in `value` that takes the most
+/// bytes, reached through objects alone (a list inside a row is the row's).
+fn longest_list(value: &Value) -> Option<String> {
+    fn walk(value: &Value, at: &str, best: &mut Option<(usize, String)>) {
+        let Value::Object(map) = value else { return };
+        for (key, inner) in map {
+            let path = if at.is_empty() { key.clone() } else { format!("{at}.{key}") };
+            match inner {
+                Value::Array(list) if !list.is_empty() => {
+                    let size = crate::projection::json_bytes(inner);
+                    if best.as_ref().is_none_or(|(most, _)| size > *most) {
+                        *best = Some((size, path));
+                    }
+                }
+                Value::Object(_) => walk(inner, &path, best),
+                _ => {}
+            }
+        }
+    }
+    let mut best = None;
+    walk(value, "", &mut best);
+    best.map(|(_, path)| path)
+}
+
 /// The most closed items one page of `items.closed` gives.
 const CLOSED_MOST: u32 = 200;
+
+/// The bytes a thread's page of closed items, or its check-in state, is
+/// held to (Hill-Climb Wave 5C): under [`crate::projection::AGENT_READ_BYTE_CAP`]
+/// with room for the harness's own wrapping, so no answer spills to disk.
+pub(crate) const THREAD_PAGE_CAP: usize = 3_800;
+
+/// The characters of a closed item's long text (`body`, `drop_note`, its
+/// proof's note) a thread's `full` list gives: longer is cut, and
+/// `<key>_truncated` says so. One read by its `id` stays whole.
+const CLOSED_FULL_TEXT_MOST: usize = 2_000;
+
+/// A closed item of a thread's `full` list, its long text cut to
+/// [`CLOSED_FULL_TEXT_MOST`] characters.
+fn capped_full_closed_item(mut row: Value) -> Value {
+    fn cap(map: &mut serde_json::Map<String, Value>, key: &str) {
+        let Some(text) = map.get(key).and_then(Value::as_str) else { return };
+        let (cut, truncated) = crate::projection::truncate_utf8_chars(text, CLOSED_FULL_TEXT_MOST);
+        if truncated {
+            map.insert(key.to_owned(), json!(cut));
+            map.insert(format!("{key}_truncated"), json!(true));
+        }
+    }
+    if let Some(map) = row.as_object_mut() {
+        cap(map, "body");
+        cap(map, "drop_note");
+        cap(map, "stuck_reason");
+    }
+    if let Some(what) = row.pointer_mut("/proof/what").and_then(Value::as_object_mut) {
+        cap(what, "note");
+    }
+    row
+}
 
 /// The keys a brief closed item may hold ([`brief_closed_item`]): an open
 /// item's brief keys, and when and how it closed.
@@ -6960,8 +7274,8 @@ fn brief_closed_item(row: Value) -> Value {
 /// changed first (by `rev`, ties by id), 20 for a thread's list unless it
 /// names a `limit` (at most [`CLOSED_MOST`]), each `brief`
 /// ([`brief_closed_item`]) unless it asks `full` or names `fields`, a
-/// thread's list held near [`crate::projection::AGENT_READ_BYTE_CAP`]
-/// bytes, with `total`, `truncated`, `remaining`, `next_cursor` and a
+/// thread's list held to [`THREAD_PAGE_CAP`] bytes (a `full` one's long
+/// text cut to [`CLOSED_FULL_TEXT_MOST`] characters), with `total`, `truncated`, `remaining`, `next_cursor` and a
 /// `note` saying how to read on. One item by its `id` is whole.
 async fn items_closed(record: &Record, sight: &Sight, asked: ItemsClosedArgs) -> Result<Value, String> {
     use crate::projection;
@@ -7093,7 +7407,7 @@ fn sources_told(store: &SqliteStore, sight: &Sight, items: &mut [pill_proto::Ite
 /// One page of closed items, as [`items_closed`] pages them for a thread
 /// (`agent`) or a member who named how.
 fn closed_page(rev: Revision, project: &ProjectId, mut items: Vec<pill_proto::Item>, asked: &ItemsClosedArgs, agent: bool, cursor: crate::projection::RowsCursor) -> Result<Value, String> {
-    use crate::projection::{self, EntryKeys, AGENT_READ_BYTE_CAP, NOTE_RESERVE};
+    use crate::projection::{self, EntryKeys, NOTE_RESERVE};
     use pill_proto::reads::ReadView;
     let fields = projection::has_fields(&asked.fields);
     let list = asked.id.is_none();
@@ -7128,6 +7442,10 @@ fn closed_page(rev: Revision, project: &ProjectId, mut items: Vec<pill_proto::It
     }
     if view == ReadView::Brief {
         page = page.into_iter().map(brief_closed_item).collect();
+    } else if agent && list && !fields {
+        // `fields` picks from whole items (`projection::effective_view`):
+        // only a thread's plain `full` list has its long text cut.
+        page = page.into_iter().map(capped_full_closed_item).collect();
     }
     let checked = match &entry_keys {
         Some(entry_keys) => projection::check_fields(&asked.fields, entry_keys, view)?,
@@ -7143,7 +7461,7 @@ fn closed_page(rev: Revision, project: &ProjectId, mut items: Vec<pill_proto::It
     if list && (agent || view == ReadView::Brief) {
         answer["view"] = json!(view);
         let overhead = projection::json_bytes(&answer) + NOTE_RESERVE + checked.note_bytes();
-        let (kept, _) = projection::cap_json_array(page, AGENT_READ_BYTE_CAP, overhead);
+        let (kept, _) = projection::cap_json_array(page, THREAD_PAGE_CAP, overhead);
         page = kept;
     }
     let reached = start + page.len();
@@ -10702,7 +11020,7 @@ mod sight_among_parity {
 #[cfg(test)]
 mod closed_items_paging {
     use super::*;
-    use crate::projection::{parse_rows_cursor, AGENT_READ_BYTE_CAP};
+    use crate::projection::parse_rows_cursor;
 
     const PROJECT: &str = "prj_01JD0000000000000000000001";
 
@@ -10758,7 +11076,7 @@ mod closed_items_paging {
     #[test]
     fn a_threads_list_is_brief_bounded_and_pages_by_cursor() {
         let first = page(many(60), json!({}), true);
-        assert!(first.to_string().len() <= AGENT_READ_BYTE_CAP, "{} B", first.to_string().len());
+        assert!(first.to_string().len() <= THREAD_PAGE_CAP, "{} B", first.to_string().len());
         assert_eq!(first["view"], "brief");
         assert_eq!(first["total"], 60);
         assert_eq!(first["truncated"], true);
@@ -10791,7 +11109,7 @@ mod closed_items_paging {
             pages += 1;
             assert!(pages <= 60, "a cursor that never moves on: stopped at {at}");
             let next = page(many(60), json!({ "cursor": at }), true);
-            assert!(next.to_string().len() <= AGENT_READ_BYTE_CAP);
+            assert!(next.to_string().len() <= THREAD_PAGE_CAP);
             let got = ids(&next);
             assert!(!got.is_empty());
             seen.extend(got);
@@ -10832,7 +11150,14 @@ mod closed_items_paging {
         let full = page(many(30), json!({ "view": "full", "limit": 50 }), true);
         assert_eq!(full["view"], "full");
         assert_eq!(full["items"].as_array().unwrap().len(), 1, "one whole item fills the cap; at least one is kept");
-        assert_eq!(full["items"][0]["body"].as_str().unwrap().len(), 4_000);
+        // Its long text is cut to 2,000 characters and says so (Wave 5C).
+        let row = &full["items"][0];
+        assert_eq!(row["body"].as_str().unwrap().chars().count(), CLOSED_FULL_TEXT_MOST + 3);
+        assert_eq!(row["body_truncated"], true);
+        assert_eq!(row["proof"]["what"]["note"].as_str().unwrap().chars().count(), CLOSED_FULL_TEXT_MOST + 3);
+        assert_eq!(row["proof"]["what"]["note_truncated"], true);
+        assert_eq!(row["drop_note"], "d".repeat(500), "short text stays whole");
+        assert!(row.get("drop_note_truncated").is_none());
         assert_eq!(full["next_cursor"], format!("rev:30:{}", id(30)));
         let member = page(many(250), json!({ "limit": 5_000, "view": "full" }), false);
         assert_eq!(member["items"].as_array().unwrap().len(), 200, "at most 200");
@@ -10865,6 +11190,19 @@ mod closed_items_paging {
         assert_eq!(brief["items"][0], json!({ "id": id(5), "closed_at": 1_005 }));
         let asked = args(json!({ "fields": ["nothing_here"] }));
         assert!(closed_page(Revision(1), &project(), many(2), &asked, true, parse_rows_cursor(None).unwrap()).is_err());
+    }
+
+    /// `fields` picks from whole items: a body past 2,000 characters a
+    /// thread names is given whole, never cut as a plain `full` list's is.
+    #[test]
+    fn fields_pick_long_text_whole() {
+        let picked = page(many(3), json!({ "fields": ["id", "body"] }), true);
+        let row = &picked["items"][0];
+        assert_eq!(row["id"], id(3));
+        assert_eq!(row["body"].as_str().unwrap().len(), 4_000, "{row}");
+        assert!(row.get("body_truncated").is_none(), "{row}");
+        let full = page(many(3), json!({ "view": "full" }), true);
+        assert_eq!(full["items"][0]["body_truncated"], true);
     }
 
     /// The new arguments read as before when left out; an old caller's
@@ -13466,5 +13804,291 @@ mod rewind_targets {
         assert_eq!(counts(1), (4, 4), "the member's turn running now is one");
         drop(transcripts);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod check_in_state_cap {
+    use super::*;
+    use crate::projection::json_bytes;
+
+    fn row(n: usize, words: usize) -> Value {
+        json!({ "item": format!("itm_01JD{n:022}"), "title": "word ".repeat(words).trim_end(), "rank": n })
+    }
+
+    /// A state as `project.check_in_state` answers it, with `rows` in each
+    /// list and a Markdown digest of `lines` lines (no digest to render it
+    /// again: the line-cut fallback).
+    fn state(rows: usize, lines: usize) -> Value {
+        let list: Vec<Value> = (0..rows).map(|n| row(n, 8)).collect();
+        let ledger = json!({ "holds": list.clone(), "commitments": ["Ship the kit by Friday"], "pending_asks": [] });
+        let scorecards: Vec<Value> = (0..rows).map(|n| json!({ "at": n, "outcome": "completed" })).collect();
+        let markdown: Vec<String> = (0..lines).map(|n| format!("- line {n} of the digest, a ready item and its holder")).collect();
+        json!({
+            "project": "prj_01JD0000000000000000000001",
+            "digest_markdown": markdown.join("\n"),
+            "ledger": ledger,
+            "scorecards": scorecards,
+            "digest": { "ready": list.clone(), "ready_count": rows, "stale": list, "stale_count": rows, "ledger": ledger, "scorecards": scorecards, "free_slots": 3 },
+            "sandbox_queue": null,
+        })
+    }
+
+    /// One under the cap is answered as it is.
+    #[test]
+    fn a_small_state_is_whole() {
+        let small = state(1, 3);
+        assert!(json_bytes(&small) <= THREAD_PAGE_CAP);
+        assert_eq!(capped_check_in_state(small.clone(), THREAD_PAGE_CAP, None), small);
+    }
+
+    /// Over the cap, what it says twice goes first: the digest's copies of
+    /// the ledger and scorecards, then its rows (said by the Markdown),
+    /// its counts kept; the Markdown, the ledger and scorecards stay whole
+    /// while they fit.
+    #[test]
+    fn copies_go_first_and_counts_stay() {
+        let capped = capped_check_in_state(state(12, 10), THREAD_PAGE_CAP, None);
+        assert!(json_bytes(&capped) <= THREAD_PAGE_CAP, "{} B", json_bytes(&capped));
+        assert_eq!(capped["digest"]["ready_count"], 12);
+        assert_eq!(capped["digest"]["free_slots"], 3);
+        assert!(capped["digest"].get("ledger").is_none() && capped["digest"].get("ready").is_none(), "{capped}");
+        assert_eq!(capped["more"]["digest.ready"], 12);
+        assert_eq!(capped["more"]["digest.stale"], 12);
+        assert_eq!(capped["ledger"]["holds"].as_array().unwrap().len(), 12, "the ledger stays whole: {capped}");
+        assert_eq!(capped["scorecards"].as_array().unwrap().len(), 12, "scorecards stay while they fit");
+        assert_eq!(capped["digest_markdown"].as_str().unwrap().lines().count(), 10);
+        assert!(capped["note"].as_str().unwrap().contains("3800 B"));
+    }
+
+    /// The project's `rules` page goes whole from an answer over the cap,
+    /// its bytes counted, never cut in the middle of a rule; under the cap
+    /// it stays.
+    #[test]
+    fn the_rules_page_goes_whole_or_stays_whole() {
+        let page = json!({ "version": 3, "body": "- Never skip review.\n".repeat(50) });
+        let mut small = state(1, 3);
+        small["digest"]["rules_page"] = page.clone();
+        assert_eq!(capped_check_in_state(small, THREAD_PAGE_CAP, None)["digest"]["rules_page"], page);
+        for (rows, lines) in [(12, 10), (40, 200)] {
+            let mut over = state(rows, lines);
+            over["digest"]["rules_page"] = page.clone();
+            let capped = capped_check_in_state(over, THREAD_PAGE_CAP, None);
+            assert!(json_bytes(&capped) <= THREAD_PAGE_CAP, "{} B", json_bytes(&capped));
+            assert!(capped["digest"].get("rules_page").is_none(), "{capped}");
+            assert_eq!(capped["more"]["digest.rules_page_bytes"], page["body"].as_str().unwrap().len());
+        }
+    }
+
+    /// Far over, with no digest to render again: the scorecards go, then
+    /// whole ledger rows (oldest first, their words never cut) until the
+    /// Markdown has its floor, then the Markdown is cut at a line; the
+    /// answer is strictly under the cap.
+    #[test]
+    fn a_large_state_keeps_markdown_room_and_whole_ledger_words() {
+        let mut big = state(40, 200);
+        big["ledger"]["holds"] = Value::Array((0..40).map(|n| row(n, 60)).collect());
+        let capped = capped_check_in_state(big, THREAD_PAGE_CAP, None);
+        assert!(json_bytes(&capped) <= THREAD_PAGE_CAP, "{} B", json_bytes(&capped));
+        let more = &capped["more"];
+        assert_eq!(more["scorecards"], 40, "{more}");
+        assert!(capped.get("scorecards").is_none());
+        let holds = capped["ledger"]["holds"].as_array().unwrap();
+        assert_eq!(more["ledger.holds"].as_u64().unwrap() as usize + holds.len(), 40, "{more}");
+        // The oldest go first; what is kept is whole.
+        for hold in holds {
+            assert_eq!(hold["title"].as_str().unwrap().split(' ').count(), 60, "{hold}");
+        }
+        if let Some(last) = holds.last() {
+            assert_eq!(last["rank"], 39);
+        }
+        let markdown = capped["digest_markdown"].as_str().unwrap();
+        assert!(markdown.len() >= CHECK_IN_MARKDOWN_FLOOR - 300, "{} B of Markdown", markdown.len());
+        assert!(markdown.starts_with("- line 0 "), "its first lines are kept");
+        assert!(more["digest_markdown_bytes"].as_u64().unwrap() > 0);
+        assert_eq!(capped["digest"]["ready_count"], 40);
+    }
+
+    /// M-1: `more` and `note` are counted as sent, however many lists were
+    /// cut: the answer is never over the cap.
+    #[test]
+    fn many_cut_lists_still_fit_the_cap() {
+        let mut wide = state(4, 120);
+        let digest = wide["digest"].as_object_mut().unwrap();
+        for n in 0..40 {
+            digest.insert(format!("a_list_with_a_long_name_{n:02}"), json!([n, n + 1]));
+        }
+        wide["ledger"]["commitments"] = json!((0..12).map(|n| format!("commitment {n}: {}", "word ".repeat(30))).collect::<Vec<_>>());
+        wide["ledger"]["pending_asks"] = json!((0..8).map(|n| json!({ "ask": format!("ask_01JD{n:022}"), "note": "word ".repeat(30) })).collect::<Vec<_>>());
+        let capped = capped_check_in_state(wide, THREAD_PAGE_CAP, None);
+        assert!(json_bytes(&capped) <= THREAD_PAGE_CAP, "{} B", json_bytes(&capped));
+        assert!(capped["more"].as_object().unwrap().len() >= 40, "{}", capped["more"]);
+        // A partial ledger list says it must not be written back whole.
+        let note = capped["note"].as_str().unwrap();
+        if capped["more"].get("ledger.commitments").is_some() {
+            assert!(note.contains("ledger.commitments") && note.contains("never write them back whole"), "{note}");
+            // Commitments go from the end: any kept are Hive's first ones.
+            if let Some(first) = capped["ledger"]["commitments"].get(0) {
+                assert!(first.as_str().unwrap().starts_with("commitment 0:"), "{first}");
+            }
+        }
+    }
+
+    /// Acceptance (Step 3 audit P1-1, Review 2 residual): a busy, real
+    /// digest with every section full (5 roles, board ready threads, a
+    /// delta, 2 failed + 4 stalled claims, 2 Hive asks + 4 owner asks, 3
+    /// stale items, 3 lanes, 12 ready items, 6 holds with long reasons, 6
+    /// commitments, 3 tracked asks, 10 real-size scorecards and a live
+    /// sandbox queue) is answered to a thread strictly within 3,800 B; its
+    /// Markdown, rendered again within the room left, still names a ready
+    /// item and a held one by id, and no ledger words are cut.
+    #[test]
+    fn a_real_digest_keeps_its_markdown_and_whole_ledger_words() {
+        use pill_proto::{CheckInHold, CheckInLedger, CheckInPendingAsk, CheckInScorecard};
+        let at = 1_800_000_000_000;
+        let item = |n: usize| -> pill_proto::ItemId { format!("itm_01M9X{n:021}").parse().unwrap() };
+        let ready: Vec<pill_record::ReadyItem> = (0..12)
+            .map(|n| pill_record::ReadyItem {
+                item: item(n),
+                title: format!("Hill-climb wave item {n}: bound the read that spills to disk and say how to page on"),
+                outcome_rank: Some("a0".into()),
+                outcome_place: Some(1),
+                role: Some("workhorse".into()),
+                behind: 0,
+                tag: "auto_dispatch",
+                overlaps: None,
+                held: None,
+                lanes: vec!["hub".into()],
+                conflict: None,
+                handed_back: None,
+                hold_note: None,
+                noted: false,
+            })
+            .collect();
+        let words = |n: usize, what: &str| format!("{what} {n}: {}", "the review is waiting on the sandbox run and the merge train lane before it can move again ".repeat(3)).chars().take(230).collect::<String>();
+        let ledger = CheckInLedger {
+            holds: (20..26).map(|n| CheckInHold { item: item(n), reason: words(n, "reason"), recheck_condition: words(n, "recheck"), remaining_check_ins: 2, updated_at: at, release_item: None }).collect(),
+            commitments: (0..6).map(|n| words(n, "commitment").chars().take(150).collect()).collect(),
+            pending_asks: (0..3).map(|n| CheckInPendingAsk { ask: format!("ask_01M9X{n:021}").parse().unwrap(), note: words(n, "note").chars().take(150).collect(), recorded_at: at }).collect(),
+            efficiency_marks: Vec::new(),
+            updated_at: Some(at),
+        };
+        let scorecards: Vec<CheckInScorecard> = (0..10)
+            .map(|n| CheckInScorecard {
+                thread: format!("thr_01M9X{n:021}").parse().unwrap(),
+                at: at - n as i64 * 600_000,
+                duration_ms: 123_456,
+                tool_calls: 42,
+                read_calls: 17,
+                free_slots_before: 12,
+                free_slots_after: 3,
+                dispatches: 9,
+                reclaims: 1,
+                closes: 2,
+                asks_raised: 1,
+                outcome: "completed".into(),
+            })
+            .collect();
+        let id = |prefix: &str, n: usize| format!("{prefix}_01M9X{n:021}");
+        let roles: Vec<pill_record::RoleRoom> = ["workhorse", "reviewer", "computer-use", "writer", "creative"]
+            .iter()
+            .enumerate()
+            .map(|(n, name)| pill_record::RoleRoom { role: id("rol", n).parse().unwrap(), name: (*name).into(), active: 12, at_once: Some(15), free: Some(3), ready: 4, actionable: 2 })
+            .collect();
+        let board = pill_record::BoardDepth { open: 14, claimed: 6, blocked: 2, ready_threads: vec![("waves/active".into(), 5), ("ops/prompt-hillclimb".into(), 2), ("waves/merges".into(), 1)], leases: 6 };
+        let delta = pill_record::Delta {
+            since_rev: 5_300_000,
+            closed: (0..4).map(|n| format!("Closed wave item {n} `{}`", item(40 + n))).collect(),
+            closed_count: 4,
+            asks_raised: vec![format!("May we ship the redpill `{}`", id("ask", 50))],
+            asks_raised_count: 1,
+            asks_answered: vec![format!("Approve the merge batch `{}`", id("ask", 51))],
+            asks_answered_count: 1,
+            unblocked: vec![format!("Unblocked review `{}`", item(52))],
+            unblocked_count: 1,
+            free_slots_was: Some(2),
+            failed_turns: 3,
+            claims_lapsed: 1,
+            claims_reclaimed: 1,
+            items_stuck: 1,
+        };
+        let stalled: Vec<pill_record::StalledClaim> = (0..6)
+            .map(|n| {
+                let mut claim = pill_record::StalledClaim::named(item(60 + n), format!("Stalled wave item {n}: waiting on its sandbox run"));
+                claim.role = Some("workhorse".into());
+                claim.thread = Some(id("thr", 60 + n).parse().unwrap());
+                claim.idle_ms = Some(3_600_000);
+                claim.lease_left_ms = 900_000;
+                claim.nudged = n % 2 == 0;
+                claim.idle_check_ins = 2;
+                claim.failed = n < 2;
+                claim.failed_ms = (n < 2).then_some(1_200_000);
+                claim.failure_reason = (n < 2).then(|| "the harness exited with code 1 before its first tool call".into());
+                claim
+            })
+            .collect();
+        let open_ask = |n: usize, title: &str| pill_record::OpenAsk { ask: id("ask", n).parse().unwrap(), title: format!("{title} {n}"), age_ms: 7_200_000 };
+        let stale: Vec<pill_record::StaleItem> = (0..3).map(|n| pill_record::StaleItem { item: item(80 + n), title: format!("An old idea nobody picked up {n}"), has_outcome: n != 0 }).collect();
+        let lanes: Vec<pill_record::LaneLoad> = ["runner.rs", "crates/harness", "jobs.rs"].iter().map(|lane| pill_record::LaneLoad { lane: (*lane).into(), used: 1, limit: 1 }).collect();
+        let queue = "Sandbox queue: 14 running on boat.dev (cap 50), 3 waiting; the longest wait 4m12s; Home Sandbox: 2 running, 0 waiting".to_owned();
+        // Some of its fields are the record's own (`release_item_states`):
+        // set one by one on its default.
+        let mut digest = pill_record::CheckInDigest::default();
+        digest.at = at;
+        digest.roles = roles;
+        digest.free_slots = 15;
+        digest.board = board;
+        digest.delta = Some(delta);
+        digest.stalled = stalled;
+        digest.stalled_count = 6;
+        digest.failed_count = 2;
+        digest.asks_for_hive = (0..2).map(|n| open_ask(70 + n, "Hive: pick the next merge batch")).collect();
+        digest.asks_for_hive_count = 2;
+        digest.member_asks = (0..4).map(|n| open_ask(72 + n, "Owner: approve the redpill release notes")).collect();
+        digest.member_asks_count = 4;
+        digest.stale = stale;
+        digest.stale_count = 3;
+        digest.stale_days = 30;
+        digest.lanes = lanes;
+        digest.ready = ready;
+        digest.ready_count = 12;
+        digest.ledger = ledger;
+        digest.scorecards = scorecards;
+        // A compact `rules` page, near the most the digest inlines.
+        digest.rules_page = Some(pill_record::DigestRulesPage { version: 3, body: "- Never skip review.\n".repeat(55).trim().to_owned() });
+        let markdown = pill_record::render_within(&digest, &[queue.as_str()], pill_record::DIGEST_MOST_BYTES);
+        assert!(markdown.len() > 6_000, "a busy digest: {} B", markdown.len());
+        let answer = json!({
+            "project": "prj_01M9X000000000000000000001",
+            "digest_markdown": markdown,
+            "ledger": &digest.ledger,
+            "scorecards": &digest.scorecards,
+            "digest": &digest,
+            "sandbox_queue": { "line": queue },
+        });
+        assert!(json_bytes(&answer) > 9_000, "a heavy state: {} B", json_bytes(&answer));
+        let refit = |most: usize| pill_record::render_within(&digest, &[queue.as_str()], most);
+        let capped = capped_check_in_state(answer, THREAD_PAGE_CAP, Some(&refit));
+        assert!(json_bytes(&capped) <= THREAD_PAGE_CAP, "{} B: {capped}", json_bytes(&capped));
+        let said = capped["digest_markdown"].as_str().expect("the Markdown digest is kept");
+        let line = |label: &str| said.lines().find(|line| line.trim_start().starts_with(label)).unwrap_or_else(|| panic!("no {label} line: {said}")).to_owned();
+        let ready_line = line("Ready, unclaimed");
+        assert!((0..12).any(|n| ready_line.contains(item(n).as_str())), "a ready item by id: {said}");
+        let held_line = line("Held");
+        assert!((20..26).any(|n| held_line.contains(item(n).as_str())), "a held item by id: {said}");
+        assert!(capped["more"]["digest_markdown_bytes"].as_u64().unwrap() > 0);
+        assert!(capped["note"].is_string() && capped["more"].is_object());
+        // So tight an answer has no room for the rules: gone from both.
+        assert!(capped["digest"].get("rules_page").is_none() && !said.contains("Never skip review"), "{capped}");
+        assert!(capped["more"]["digest.rules_page_bytes"].as_u64().unwrap() > 1_000);
+        // Every ledger row kept is whole, word for word.
+        for hold in capped["ledger"]["holds"].as_array().into_iter().flatten() {
+            let n: usize = hold["item"].as_str().unwrap()[9..].parse().unwrap();
+            assert_eq!(hold["reason"], words(n, "reason"));
+            assert_eq!(hold["recheck_condition"], words(n, "recheck"));
+        }
+        for (at, commitment) in capped["ledger"]["commitments"].as_array().into_iter().flatten().enumerate() {
+            assert_eq!(commitment.as_str().unwrap(), words(at, "commitment").chars().take(150).collect::<String>());
+        }
     }
 }

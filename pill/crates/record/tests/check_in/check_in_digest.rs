@@ -248,8 +248,10 @@ fn a_hold_lives_two_check_ins_unless_renewed_with_new_words() {
 
     w.ok(World::agent(&hive), hive_says(hold(&item, "waiting on proofs", "the proofs are back")));
     assert_eq!(project_row(&w, &project).check_in_ledger.holds[0].remaining_check_ins, 2);
-    let same = w.refused(World::agent(&hive), hive_says(hold(&item, "waiting on proofs", "the proofs are back")));
-    assert!(matches!(same, Rejected::Conflict { .. }), "{same:?}");
+    // The same words again renew nothing, and refuse nothing either: the
+    // hold is skipped, said so (Wave 5C).
+    let same = w.ok(World::agent(&hive), hive_says(hold(&item, "waiting on proofs", "the proofs are back")));
+    assert_eq!(same.output, Output::LedgerSet { adjusted: vec![], skipped: vec![LedgerSkipped { item: item.clone(), why: "same_words".into() }] });
 
     let (_, digest) = scheduled(&mut w, &project);
     assert_eq!(project_row(&w, &project).check_in_ledger.holds[0].remaining_check_ins, 1);
@@ -259,8 +261,11 @@ fn a_hold_lives_two_check_ins_unless_renewed_with_new_words() {
     let (_, digest) = scheduled(&mut w, &project);
     assert_eq!(project_row(&w, &project).check_in_ledger.holds[0].remaining_check_ins, 0);
     assert!(section(&digest, "Held").contains("EXPIRED"), "{digest}");
-    // Expired, the same words are refused; new ones hold it two more.
-    w.refused(World::agent(&hive), hive_says(hold(&item, "waiting on proofs", "the proofs are back")));
+    // Expired, the same words are skipped and renew nothing; new ones hold
+    // it two more.
+    let same = w.ok(World::agent(&hive), hive_says(hold(&item, "waiting on proofs", "the proofs are back")));
+    assert!(matches!(&same.output, Output::LedgerSet { skipped, .. } if skipped[0].why == "same_words"), "{:?}", same.output);
+    assert_eq!(project_row(&w, &project).check_in_ledger.holds[0].remaining_check_ins, 0);
     w.ok(World::agent(&hive), hive_says(hold(&item, "the printer is closed", "the printer opens on Monday")));
     assert_eq!(project_row(&w, &project).check_in_ledger.holds[0].remaining_check_ins, 2);
 
@@ -278,6 +283,75 @@ fn a_hold_lives_two_check_ins_unless_renewed_with_new_words() {
     }
     scheduled(&mut w, &project);
     assert!(project_row(&w, &project).check_in_ledger.holds.is_empty());
+}
+
+/// Hill-Climb Wave 5C: text past its bound is cut at a word and said in
+/// `adjusted`, never refused; a hold on an item claimed or no longer open
+/// is skipped and the rest of the call applied; holds let go of make room
+/// before the 32-hold bound, and one past it is skipped, not the call.
+#[test]
+fn long_words_are_cut_and_holds_that_cannot_be_are_skipped() {
+    let mut w = World::new();
+    let (project, hive, outcome, workhorse) = launch(&mut w);
+    let (open, _) = w.file(World::agent(&hive), held_for(&outcome, "Print the kit", &workhorse));
+    let (claimed, _) = w.file(World::agent(&hive), held_for(&outcome, "Ship the kit", &workhorse));
+    let worker = w.thread_in(&project, &workhorse, "A worker");
+    w.claim(&worker, &claimed, HOUR).unwrap();
+    let ask = raise(&mut w, &hive, "May we print?");
+
+    let long = "the printer said it would call back once the proofs are checked ".repeat(5);
+    let mut set = hold(&open, &long, "the proofs are back");
+    set.upsert_holds.as_mut().unwrap().push(CheckInHoldInput { item: claimed.clone(), reason: "waiting".into(), recheck_condition: "later".into(), release_item: None });
+    set.commitments = Some(vec!["Ship the kit by Friday".into(), long.clone()]);
+    set.pending_asks = Some(vec![CheckInPendingAskInput { ask: ask.clone(), note: long.clone() }]);
+    let done = w.ok(World::agent(&hive), Command::ProjectSetCheckInLedger(set));
+    let Output::LedgerSet { adjusted, skipped } = &done.output else { panic!("{:?}", done.output) };
+    assert_eq!(skipped, &[LedgerSkipped { item: claimed.clone(), why: "claimed".into() }]);
+    let was = long.trim().chars().count();
+    let paths: Vec<(&str, usize, usize)> = adjusted.iter().map(|a| (a.path.as_str(), a.was, a.now)).collect();
+    assert_eq!(paths.iter().map(|(path, ..)| *path).collect::<Vec<_>>(), ["upsert_holds[0].reason", "commitments[1]", "pending_asks[0].note"], "{adjusted:?}");
+    assert!(paths.iter().all(|(_, from, _)| *from == was), "{adjusted:?}");
+    let kept = project_row(&w, &project).check_in_ledger;
+    assert_eq!(kept.holds.len(), 1, "the claimed item is not held");
+    let reason = &kept.holds[0].reason;
+    assert!(reason.chars().count() <= CHECK_IN_HOLD_WORDS_MOST && reason.ends_with('…') && reason.starts_with("the printer said"), "{reason}");
+    assert!(!reason.trim_end_matches('…').ends_with(' '), "cut at a word: {reason}");
+    assert_eq!(adjusted[0].now, reason.chars().count());
+    assert_eq!(kept.commitments[0], "Ship the kit by Friday");
+    assert!(kept.commitments[1].chars().count() <= CHECK_IN_COMMITMENT_MOST && kept.commitments[1].ends_with('…'));
+    assert!(kept.pending_asks[0].note.chars().count() <= CHECK_IN_ASK_NOTE_MOST && kept.pending_asks[0].note.ends_with('…'));
+
+    // Closed, it is skipped too; nothing else in the call is lost.
+    w.close(&open, "printed");
+    let mut again = hold(&open, "the printer is closed", "it opens");
+    again.commitments = Some(vec!["Ship on Monday".into()]);
+    let done = w.ok(World::agent(&hive), Command::ProjectSetCheckInLedger(again));
+    assert!(matches!(&done.output, Output::LedgerSet { skipped, adjusted } if adjusted.is_empty() && skipped[0].why == "not_open"), "{:?}", done.output);
+    assert_eq!(project_row(&w, &project).check_in_ledger.commitments, ["Ship on Monday"]);
+
+    // At the bound: holds let go of first make room; one past it is
+    // skipped, the rest kept.
+    let items: Vec<ItemId> = (0..=CHECK_IN_HOLDS_MOST).map(|n| w.file(World::agent(&hive), held_for(&outcome, &format!("Kit {n}"), &workhorse)).0).collect();
+    let full = |items: &[ItemId]| ProjectSetCheckInLedger {
+        upsert_holds: Some(items.iter().map(|item| CheckInHoldInput { item: item.clone(), reason: "the courier".into(), recheck_condition: "booked".into(), release_item: None }).collect()),
+        ..ledger(None)
+    };
+    assert_eq!(items.iter().collect::<std::collections::HashSet<_>>().len(), items.len(), "each filed anew");
+    // The closed item's hold, still in the ledger until a check-in opens,
+    // is let go of first: it takes no room.
+    let mut first = full(&items);
+    first.remove_holds = Some(vec![open.clone()]);
+    let done = w.ok(World::agent(&hive), Command::ProjectSetCheckInLedger(first));
+    let Output::LedgerSet { skipped, .. } = &done.output else { panic!("{:?}", done.output) };
+    assert_eq!(skipped, &[LedgerSkipped { item: items[CHECK_IN_HOLDS_MOST].clone(), why: format!("at_most_{CHECK_IN_HOLDS_MOST}_holds") }]);
+    assert_eq!(project_row(&w, &project).check_in_ledger.holds.len(), CHECK_IN_HOLDS_MOST);
+    let mut swap = full(&items[CHECK_IN_HOLDS_MOST..]);
+    swap.remove_holds = Some(vec![items[0].clone()]);
+    let done = w.ok(World::agent(&hive), Command::ProjectSetCheckInLedger(swap));
+    assert_eq!(done.output, Output::Done);
+    let holds = project_row(&w, &project).check_in_ledger.holds;
+    assert_eq!(holds.len(), CHECK_IN_HOLDS_MOST);
+    assert!(holds.iter().any(|h| h.item == items[CHECK_IN_HOLDS_MOST]) && !holds.iter().any(|h| h.item == items[0]));
 }
 
 /// Commitments and asks waited on are kept whole as given; an ask answered

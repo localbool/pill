@@ -1016,7 +1016,9 @@ pub fn strips_chosen_id(command: &str) -> bool {
 /// offering it only invites a refusal. For `board.post_many`, no post's
 /// `id` either. What a thread still sends is read by the command's whole
 /// schema ([`argument_schemas`]) and refused by the record
-/// (`pill_record::CHOSEN_ID_REFUSED`), the same for every id; the
+/// (`pill_record::CHOSEN_ID_REFUSED`), the same for every id, but
+/// `job_start`'s, which the hub lets go of before the record reads the call
+/// and says so (`id_ignored`, [`job_start_filled`]); the
 /// integrations a command makes are read from it whole too
 /// ([`by_whole_schema`], `Tools::makes`). An `id` that names a live row
 /// (`outward.record`, `assistant.subscription.upsert`) or a model
@@ -1826,6 +1828,20 @@ pub fn take_job_wait(arguments: &mut Value) -> Result<Option<std::time::Duration
             None => Err("`wait_ms` is a whole number of milliseconds".to_owned()),
         },
     }
+}
+
+/// A thread's `job_start` read as meant (Hill-Climb Wave 5C): an `id` it
+/// chose is let go of, never refused (the record mints a job's id, and
+/// the answer says `id_ignored`), and with no `thread` the job is the
+/// caller's own (its schema says it is not required:
+/// `pill_proto::command::JobStart`). True when an `id` was let go of.
+pub(crate) fn job_start_filled(arguments: &mut Value, caller: &ThreadId) -> bool {
+    let Value::Object(fields) = arguments else { return false };
+    let ignored = fields.remove(MADE_ID).is_some_and(|id| !id.is_null());
+    if fields.get("thread").is_none_or(Value::is_null) {
+        fields.insert("thread".to_owned(), json!(caller));
+    }
+    ignored
 }
 
 /// The commands whose tools say the optional top-level `idempotency_key`
@@ -7728,6 +7744,7 @@ impl Tools {
         if let Err(why) = crate::tool_args::normalized(&frame.tool, &mut arguments) {
             return (String::new(), Some(why), ArgsWrong::Shape);
         }
+        let id_ignored = frame.tool == "job_start" && job_start_filled(&mut arguments, &frame.thread);
         // A tool that is no command and no read is refused before anything
         // is read for it.
         let read = self.reads.get(&frame.tool).copied();
@@ -7966,6 +7983,9 @@ impl Tools {
                     // collides with it.
                     if let Some(asked) = checked.filter(|_| !(deduped && frame.tool == "ask_raise")) {
                         crate::collision::attach(&self.way.record, &self.way.remembered, &frame.thread, &frame.tool, asked, &mut answer).await;
+                    }
+                    if id_ignored {
+                        answer["id_ignored"] = json!(true);
                     }
                     (answer.to_string(), None, ArgsWrong::None)
                 }
@@ -11587,6 +11607,11 @@ mod tests {
                 id => id,
             };
             let mut args = least(&defs, &spec.args);
+            // `job_start`'s `thread`, not required of a thread, is filled
+            // in as the hub fills it (`job_start_filled`).
+            if spec.name == "job.start" {
+                args["thread"] = json!(thread);
+            }
             if top.is_some() {
                 args[MADE_ID] = id;
             } else {

@@ -284,6 +284,33 @@ pub struct StalledClaim {
     pub(crate) sweep_eligible: bool,
 }
 
+impl StalledClaim {
+    /// A governed claim on `item`, every other word empty and never due
+    /// for the idle sweep: a digest built outside this crate (a test of
+    /// the hub's) sets the public fields on it, `sweep_eligible` aside.
+    #[doc(hidden)]
+    pub fn named(item: ItemId, title: String) -> StalledClaim {
+        StalledClaim {
+            item,
+            title,
+            role: None,
+            thread: None,
+            ungoverned: false,
+            idle_ms: None,
+            lease_left_ms: 0,
+            nudged: false,
+            idle_check_ins: 0,
+            failed: false,
+            failed_ms: None,
+            failure_reason: None,
+            queued_count: 0,
+            interrupted_ms: None,
+            interrupted_reason: None,
+            sweep_eligible: false,
+        }
+    }
+}
+
 /// An open item said to be stuck.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct StuckItem {
@@ -3735,11 +3762,27 @@ pub fn with_queue_line(digest: &CheckInDigest, queue: &str) -> String {
 /// same [`DIGEST_MOST_BYTES`]: the sections give up entries for them. An
 /// empty line is left out; none, and it is [`render`].
 pub fn with_hub_lines(digest: &CheckInDigest, lines: &[&str]) -> String {
+    render_hub_lines(digest, lines, DIGEST_MOST_BYTES, false)
+}
+
+/// [`with_hub_lines`] in at most `most` bytes (never more than
+/// [`DIGEST_MOST_BYTES`]): the sections give up their last entries (each
+/// says its `+N more`) as they do to fit [`DIGEST_MOST_BYTES`], so a
+/// smaller answer keeps every section's first entries rather than only
+/// the first sections. What a thread's `project.check_in_state` says when
+/// it is held to its page cap (Hill-Climb Wave 5C).
+///
+/// So small an answer never gives up the last ready item or the last hold
+/// it names while another section still has an entry to give: those two
+/// are what a Hive acts on ([`PROTECTED_LAST`]).
+pub fn render_within(digest: &CheckInDigest, lines: &[&str], most: usize) -> String {
+    render_hub_lines(digest, lines, most.min(DIGEST_MOST_BYTES), true)
+}
+
+fn render_hub_lines(digest: &CheckInDigest, lines: &[&str], most: usize, protect_last: bool) -> String {
     let said: Vec<String> = lines.iter().map(|line| line.trim()).filter(|line| !line.is_empty()).map(|line| format!("  {}", cut(line, QUEUE_LINE_CHARS))).collect();
-    if said.is_empty() {
-        return render(digest);
-    }
-    render_with(digest, Some(&said.join("\n")))
+    let last = (!said.is_empty()).then(|| said.join("\n"));
+    render_lines(digest, last.as_deref(), most, protect_last)
 }
 
 /// A role's ready items as the Roles line says them: how many placeable
@@ -3752,6 +3795,14 @@ fn ready_of(r: &RoleRoom) -> String {
 }
 
 fn render_with(digest: &CheckInDigest, last: Option<&str>) -> String {
+    render_lines(digest, last, DIGEST_MOST_BYTES, false)
+}
+
+/// The sections whose last entry [`render_within`] keeps while any other
+/// section still has one to give.
+const PROTECTED_LAST: &[&str] = &[READY_LINE, "Held"];
+
+fn render_lines(digest: &CheckInDigest, last: Option<&str>, most: usize, protect_last: bool) -> String {
     let head = DIGEST_HEAD.to_owned();
     let mut lines: Vec<Line> = Vec::new();
 
@@ -4173,11 +4224,11 @@ fn render_with(digest: &CheckInDigest, last: Option<&str>) -> String {
     if let Some((at, rules)) = rules_line {
         // Fitting as it stands, nothing past it gives up an entry, so it
         // is said whole.
-        if lines_size(&head, &lines, last.as_deref()) + 1 + rules.render().len() <= DIGEST_MOST_BYTES {
+        if lines_size(&head, &lines, last.as_deref()) + 1 + rules.render().len() <= most {
             lines.insert(at, rules);
         }
     }
-    fit_lines(&head, lines, last.as_deref(), DIGEST_MOST_BYTES)
+    fit_lines_keeping(&head, lines, last.as_deref(), most, if protect_last { PROTECTED_LAST } else { &[] })
 }
 
 /// Time left on an efficiency mark, in its one largest unit rounded up:
@@ -4213,17 +4264,20 @@ fn lines_size(head: &str, lines: &[Line], last: Option<&str>) -> usize {
 /// gives up its last entry (counted in its `+N more`) until it fits; once
 /// none has, the longest line with any; and whatever is left over a single
 /// line's own words is cut on a character.
-pub(crate) fn fit_lines(head: &str, mut lines: Vec<Line>, last: Option<&str>, most: usize) -> String {
+pub(crate) fn fit_lines(head: &str, lines: Vec<Line>, last: Option<&str>, most: usize) -> String {
+    fit_lines_keeping(head, lines, last, most, &[])
+}
+
+/// [`fit_lines`], where a line labeled in `keep_last` gives up its last
+/// entry only once no other line has one to give.
+fn fit_lines_keeping(head: &str, mut lines: Vec<Line>, last: Option<&str>, most: usize, keep_last: &[&str]) -> String {
     let size = |lines: &[Line]| lines_size(head, lines, last);
+    let kept = |l: &Line| l.entries.len() == 1 && keep_last.contains(&l.label.as_ref());
     while size(&lines) > most {
-        let past_floor = lines.iter().enumerate().filter(|(_, l)| l.entries.len() > l.floor).max_by_key(|(_, l)| l.render().len()).map(|(at, _)| at);
-        let at = match past_floor {
-            Some(at) => at,
-            None => match lines.iter().enumerate().filter(|(_, l)| !l.entries.is_empty()).max_by_key(|(_, l)| l.render().len()) {
-                Some((at, _)) => at,
-                None => break,
-            },
-        };
+        let gives = lines.iter().any(|l| !l.entries.is_empty() && !kept(l));
+        let open = |l: &Line| !l.entries.is_empty() && (!gives || !kept(l));
+        let longest_of = |pick: &dyn Fn(&Line) -> bool| lines.iter().enumerate().filter(|(_, l)| pick(l)).max_by_key(|(_, l)| l.render().len()).map(|(at, _)| at);
+        let Some(at) = longest_of(&|l: &Line| open(l) && l.entries.len() > l.floor).or_else(|| longest_of(&open)) else { break };
         let longest = &mut lines[at];
         longest.entries.pop();
         longest.more += 1;
@@ -4423,7 +4477,28 @@ pub(crate) fn words(what: &str, text: &str, most: usize) -> R<String> {
     Ok(text.to_owned())
 }
 
+/// Trimmed words, refused empty; past `most` characters cut at a word
+/// (ending in `…`), with what was cut said for the caller at `path`.
+fn fitted(what: &str, path: impl FnOnce() -> String, text: &str, most: usize) -> R<(String, Option<LedgerAdjusted>)> {
+    let text = text.trim();
+    if text.is_empty() {
+        return invalid(format!("{what} is empty: name it"));
+    }
+    Ok(match pill_proto::cut_at_word(text, most) {
+        Some(cut) => {
+            let adjusted = LedgerAdjusted { path: path(), was: text.chars().count(), now: cut.chars().count() };
+            (cut, Some(adjusted))
+        }
+        None => (text.to_owned(), None),
+    })
+}
+
 /// `project.set_check_in_ledger`: the member, or the project's own Hive.
+///
+/// Text over its bound is cut at a word, never refused (`adjusted`); a
+/// hold on an item no longer open, or claimed, one in the same words as
+/// it is held already, or one past [`CHECK_IN_HOLDS_MOST`] is left out
+/// and the rest applied (`skipped`), its holds let go of first.
 pub(crate) fn set_ledger(ctx: &mut Ctx, a: &ProjectSetCheckInLedger) -> R<Output> {
     let mut project = project_named(ctx, a.project.as_ref())?;
     // The Hive thread that keeps it, or none for the member.
@@ -4470,9 +4545,27 @@ pub(crate) fn set_ledger(ctx: &mut Ctx, a: &ProjectSetCheckInLedger) -> R<Output
         }
         ledger.holds.retain(|hold| &hold.item != item);
     }
-    for input in a.upsert_holds.iter().flatten() {
-        let reason = words("a hold's `reason`", &input.reason, CHECK_IN_HOLD_WORDS_MOST)?;
-        let recheck = words("a hold's `recheck_condition`", &input.recheck_condition, CHECK_IN_HOLD_WORDS_MOST)?;
+    // Bounded by the holds the caller sees, never by those it is kept
+    // from: a count of both would tell a Hive of those, so the stored
+    // list may hold more than the most. A call that leaves no more holds
+    // than there were is never cut short for the most, so neither the
+    // member nor a Hive is stuck behind holds the other placed: a new
+    // hold past the most is left out (`skipped`), never refused.
+    let before = match (&viewer, work.as_mut()) {
+        (Some(viewer), Some(work)) => seen_holds(ctx, viewer, work, &project.check_in_ledger.holds)?,
+        _ => project.check_in_ledger.holds.len(),
+    };
+    let room = before.max(CHECK_IN_HOLDS_MOST);
+    let mut held = match (&viewer, work.as_mut()) {
+        (Some(viewer), Some(work)) => seen_holds(ctx, viewer, work, &ledger.holds)?,
+        _ => ledger.holds.len(),
+    };
+    let mut adjusted = Vec::new();
+    let mut skipped = Vec::new();
+    let skip = |skipped: &mut Vec<LedgerSkipped>, item: &ItemId, why: &str| skipped.push(LedgerSkipped { item: item.clone(), why: why.to_owned() });
+    for (at, input) in a.upsert_holds.iter().flatten().enumerate() {
+        let (reason, cut_reason) = fitted("a hold's `reason`", || format!("upsert_holds[{at}].reason"), &input.reason, CHECK_IN_HOLD_WORDS_MOST)?;
+        let (recheck, cut_recheck) = fitted("a hold's `recheck_condition`", || format!("upsert_holds[{at}].recheck_condition"), &input.recheck_condition, CHECK_IN_HOLD_WORDS_MOST)?;
         // An item it does not see is refused as a ghost is, word for word,
         // ahead of whether it is this project's, open and unclaimed, or
         // held already in the same words: none of those is told of it.
@@ -4484,8 +4577,14 @@ pub(crate) fn set_ledger(ctx: &mut Ctx, a: &ProjectSetCheckInLedger) -> R<Output
         let Some(item) = ctx.get::<Item>(input.item.as_str())?.filter(|i| i.project.as_ref() == Some(&project.id)) else {
             return invalid(format!("{} is no item of this project", input.item));
         };
-        if item.state != ItemState::Open || item.claim.is_some() {
-            return invalid(format!("{} is not open and unclaimed: there is nothing to hold", item.id));
+        // Nothing to hold: it moved on since the digest said it.
+        if item.state != ItemState::Open {
+            skip(&mut skipped, &item.id, "not_open");
+            continue;
+        }
+        if item.claim.is_some() {
+            skip(&mut skipped, &item.id, "claimed");
+            continue;
         }
         // The item whose close ends the hold: seen as the held item is
         // (one it does not see is refused as a ghost, word for word), and
@@ -4509,6 +4608,7 @@ pub(crate) fn set_ledger(ctx: &mut Ctx, a: &ProjectSetCheckInLedger) -> R<Output
                 return invalid(format!("{release} is {} already: it will not close to end the hold", releasing.state.as_str()));
             }
         }
+        let full = held >= room;
         match ledger.holds.iter_mut().find(|hold| hold.item == item.id) {
             // The same words with a new `release_item`: that alone changes,
             // and the hold lasts no longer for it.
@@ -4520,11 +4620,11 @@ pub(crate) fn set_ledger(ctx: &mut Ctx, a: &ProjectSetCheckInLedger) -> R<Output
                 hold.release_item = input.release_item.clone();
                 hold.updated_at = ctx.now;
             }
+            // A hold is renewed only in new words: the same again changes
+            // nothing, and it runs out as it would have.
             Some(hold) if hold.reason == reason && hold.recheck_condition == recheck => {
-                return conflict(format!(
-                    "{} is held already for the same reason and until the same condition: place it, or hold it again only with a new reason or recheck condition",
-                    item.id
-                ));
+                skip(&mut skipped, &item.id, "same_words");
+                continue;
             }
             Some(hold) => {
                 hold.reason = reason;
@@ -4535,33 +4635,35 @@ pub(crate) fn set_ledger(ctx: &mut Ctx, a: &ProjectSetCheckInLedger) -> R<Output
                     hold.release_item = input.release_item.clone();
                 }
             }
-            None => ledger.holds.push(CheckInHold {
-                item: item.id,
-                reason,
-                recheck_condition: recheck,
-                remaining_check_ins: CHECK_IN_HOLD_CHECK_INS,
-                updated_at: ctx.now,
-                release_item: input.release_item.clone(),
-            }),
+            None if full => {
+                skip(&mut skipped, &item.id, &format!("at_most_{CHECK_IN_HOLDS_MOST}_holds"));
+                continue;
+            }
+            None => {
+                ledger.holds.push(CheckInHold {
+                    item: item.id,
+                    reason,
+                    recheck_condition: recheck,
+                    remaining_check_ins: CHECK_IN_HOLD_CHECK_INS,
+                    updated_at: ctx.now,
+                    release_item: input.release_item.clone(),
+                });
+                held += 1;
+            }
         }
-    }
-    // Bounded by the holds the caller sees, never by those it is kept
-    // from: a count of both would tell a Hive of those, so the stored
-    // list may hold more than the most. A call that leaves no more holds
-    // than there were is never refused for the most, so neither the
-    // member nor a Hive is stuck behind holds the other placed.
-    let (before, after) = match (&viewer, work.as_mut()) {
-        (Some(viewer), Some(work)) => (seen_holds(ctx, viewer, work, &project.check_in_ledger.holds)?, seen_holds(ctx, viewer, work, &ledger.holds)?),
-        _ => (project.check_in_ledger.holds.len(), ledger.holds.len()),
-    };
-    if after > CHECK_IN_HOLDS_MOST && after > before {
-        return invalid(format!("at most {CHECK_IN_HOLDS_MOST} holds: place or release some first"));
+        adjusted.extend(cut_reason.into_iter().chain(cut_recheck));
     }
     if let Some(commitments) = &a.commitments {
         if commitments.len() > CHECK_IN_COMMITMENTS_MOST {
             return invalid(format!("at most {CHECK_IN_COMMITMENTS_MOST} commitments"));
         }
-        ledger.commitments = commitments.iter().map(|c| words("a commitment", c, CHECK_IN_COMMITMENT_MOST)).collect::<R<_>>()?;
+        let mut kept = Vec::with_capacity(commitments.len());
+        for (at, commitment) in commitments.iter().enumerate() {
+            let (text, cut) = fitted("a commitment", || format!("commitments[{at}]"), commitment, CHECK_IN_COMMITMENT_MOST)?;
+            kept.push(text);
+            adjusted.extend(cut);
+        }
+        ledger.commitments = kept;
     }
     if let Some(pending) = &a.pending_asks {
         if pending.len() > CHECK_IN_PENDING_ASKS_MOST {
@@ -4581,7 +4683,7 @@ pub(crate) fn set_ledger(ctx: &mut Ctx, a: &ProjectSetCheckInLedger) -> R<Output
         // those.
         let mut sight = viewer.as_ref().map(|_| AskSight::new(&project.id, None));
         let mut tracked = Vec::new();
-        for input in pending {
+        for (at, input) in pending.iter().enumerate() {
             match (&viewer, sight.as_mut()) {
                 (Some(viewer), Some(sight)) => {
                     viewer.ask_seen(ctx, &input.ask)?;
@@ -4601,15 +4703,19 @@ pub(crate) fn set_ledger(ctx: &mut Ctx, a: &ProjectSetCheckInLedger) -> R<Output
             if !ours {
                 return invalid(format!("{} is no ask of this project", input.ask));
             }
-            let note = input.note.trim();
-            if note.chars().count() > CHECK_IN_ASK_NOTE_MOST {
-                return invalid(format!("an ask's note is over {CHECK_IN_ASK_NOTE_MOST} characters"));
-            }
             if tracked.iter().any(|t: &CheckInPendingAsk| t.ask == input.ask) {
                 continue;
             }
+            let note = input.note.trim();
+            let note = match pill_proto::cut_at_word(note, CHECK_IN_ASK_NOTE_MOST) {
+                Some(cut) => {
+                    adjusted.push(LedgerAdjusted { path: format!("pending_asks[{at}].note"), was: note.chars().count(), now: cut.chars().count() });
+                    cut
+                }
+                None => note.to_owned(),
+            };
             let recorded_at = ledger.pending_asks.iter().find(|p| p.ask == input.ask).map_or(ctx.now, |p| p.recorded_at);
-            tracked.push(CheckInPendingAsk { ask: input.ask.clone(), note: note.to_owned(), recorded_at });
+            tracked.push(CheckInPendingAsk { ask: input.ask.clone(), note, recorded_at });
         }
         // A Hive replaces only what it sees: an ask the member tracks that
         // it is kept from (refused it when named, or left out of its
@@ -4640,7 +4746,10 @@ pub(crate) fn set_ledger(ctx: &mut Ctx, a: &ProjectSetCheckInLedger) -> R<Output
         ctx::row_ref(&project),
         json!({ "holds": l.holds.len(), "commitments": l.commitments.len(), "pending_asks": l.pending_asks.len(), "by": ctx.actor }),
     );
-    Ok(Output::Done)
+    if adjusted.is_empty() && skipped.is_empty() {
+        return Ok(Output::Done);
+    }
+    Ok(Output::LedgerSet { adjusted, skipped })
 }
 
 /// An efficiency mark's key: `[a-z0-9._/-]`, 1 to

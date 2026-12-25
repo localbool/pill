@@ -259,9 +259,13 @@ async fn a_tiered_worker_finds_runs_and_calls_its_other_tools_as_a_direct_call_w
     let (said, schema) = missing.rsplit_once("\nThe input schema of `item_file`: ").unwrap_or_else(|| panic!("{missing}"));
     assert!(said.contains("\nExpected: item_file(") && serde_json::from_str::<Value>(schema).is_ok(), "{missing}");
     // (b) Read whole and refused for what it asked (an id a thread may not
-    // choose): no line.
-    let chosen = call(&mut w, "chosen-id", &tid, "job_start", json!({ "id": "job_01JD0000000000000000000001", "thread": tid, "command": "true" })).await.unwrap_err();
+    // choose): no line. `job_start`'s id alone is let go of, said so, and
+    // the job run (Hill-Climb Wave 5C).
+    let chosen = call(&mut w, "chosen-id", &tid, "item_file", json!({ "id": "itm_01JD0000000000000000000001", "title": "Mine" })).await.unwrap_err();
     assert!(chosen.contains(pill_record::CHOSEN_ID_REFUSED) && !chosen.contains("Expected:"), "{chosen}");
+    let let_go = call(&mut w, "chosen-job-id", &tid, "job_start", json!({ "id": "job_01JD0000000000000000000001", "thread": tid, "command": "true" })).await.expect("a job's chosen id is let go of");
+    assert_eq!(let_go["id_ignored"], true, "{let_go}");
+    assert_ne!(let_go["op"], "job_01JD0000000000000000000001", "{let_go}");
     // (d) A deliverable tool's refusal, said as JSON, still reads as JSON
     // before the schema line.
     let typed = call(&mut w, "shape-json", &tid, TOOL_RUN, json!({ "name": "deliverable_inspect", "args": { "deliverable": 5 } })).await.unwrap_err();

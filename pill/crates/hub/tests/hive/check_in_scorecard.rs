@@ -178,9 +178,12 @@ async fn a_hive_reads_its_check_in_state_and_keeps_its_ledger_within_its_compart
     assert!(markdown.contains(&format!("  {}: none [filtered: 0 of 1 ready match; from 0]", pill_record::READY_LINE)), "{markdown}");
     let bad = read(&mut hive, "project.check_in_state", json!({ "ready_limit": "many" })).expect_err("a limit that is no number");
     assert!(bad.to_string().contains("ready_limit"), "{bad}");
-    // The same words again are refused; an empty reason too.
-    let same = hive.cmd("project.set_check_in_ledger", json!({ "upsert_holds": [{ "item": item, "reason": "waiting on proofs", "recheck_condition": "the proofs are back" }] })).expect_err("renewed in the same words");
-    assert_eq!(same["rejected"]["why"], "conflict", "{same}");
+    // The same words again renew nothing and are skipped, said so (Wave
+    // 5C); an empty reason is refused.
+    let same = hive.done("project.set_check_in_ledger", json!({ "upsert_holds": [{ "item": item, "reason": "waiting on proofs", "recheck_condition": "the proofs are back" }] }));
+    assert_eq!(same["output"]["kind"], "ledger_set", "{same}");
+    assert_eq!(same["output"]["skipped"], json!([{ "item": item, "why": "same_words" }]), "{same}");
+    assert!(same["output"].get("adjusted").is_none(), "{same}");
     let empty = hive.cmd("project.set_check_in_ledger", json!({ "upsert_holds": [{ "item": item, "reason": " ", "recheck_condition": "x" }] })).expect_err("an empty reason");
     assert_eq!(empty["rejected"]["why"], "invalid", "{empty}");
     // A sealed project's ledger is no project at all to it.
