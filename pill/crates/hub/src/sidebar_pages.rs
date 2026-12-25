@@ -239,6 +239,21 @@ fn refused(why: impl Into<String>) -> Rejected {
     Rejected::invalid(why)
 }
 
+/// An `expected_sha256` as the hub names a bundle (`sha256:` and 64
+/// lowercase hex digits): given with `sha256:` (in any case) or bare, its
+/// digits in either case.
+fn expected_bundle(given: &str) -> Result<String, String> {
+    let given = given.trim();
+    let hex = match given.get(..7) {
+        Some(prefix) if prefix.eq_ignore_ascii_case("sha256:") => &given[7..],
+        _ => given,
+    };
+    if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("`expected_sha256` is a sha256: 64 hex digits, `sha256:` before them or not".into());
+    }
+    Ok(format!("sha256:{}", hex.to_ascii_lowercase()))
+}
+
 /// The hashes a command names without their bytes, and the page it names.
 fn hashes_named(command: &Command) -> (Option<pill_proto::SidebarPageId>, Vec<String>) {
     match command {
@@ -326,14 +341,33 @@ pub fn prepare_kept(pages: &SidebarPages, actor: &Actor, named: &HashSet<String>
                     }
                 }
             }
+            // A `path` is read into `html` on the way in, from the
+            // publishing thread's own machine (`WayIn::read_sidebar_page_path`);
+            // one still here was never read.
+            if up.path.is_some() {
+                return Err(refused("a `path` is read from a thread's own folder: send the page's `html`"));
+            }
             // A pin: no bundle, no actions, nothing to lint or stage (so no
             // smoke check or preflight follows: `staged.html` stays none).
             if up.deliverable.is_some() || up.wiki_page.is_some() {
-                if up.html.is_some() || !up.bundle_sha256.is_empty() || up.actions.as_ref().is_some_and(|a| !a.is_empty()) || up.contracts.as_ref().is_some_and(|c| !c.is_empty()) {
+                if up.html.is_some() || up.expected_sha256.is_some() || !up.bundle_sha256.is_empty() || up.actions.as_ref().is_some_and(|a| !a.is_empty()) || up.contracts.as_ref().is_some_and(|c| !c.is_empty()) {
                     let what = if up.deliverable.is_some() { "deliverable" } else { "wiki doc" };
-                    return Err(refused(format!("a pinned {what} carries no `html` or `actions`: pin it alone, or publish a View of its own")));
+                    return Err(refused(format!("a pinned {what} carries no `html` or `actions` (nor `expected_sha256`): pin it alone, or publish a View of its own")));
                 }
                 return Ok(staged);
+            }
+            // The bundle exactly as tested: its hash checked before it is
+            // linted, so a mismatch is told first and nothing is staged.
+            if let Some(expected) = up.expected_sha256.take() {
+                let expected = expected_bundle(&expected).map_err(refused)?;
+                let got = match &up.html {
+                    Some(html) => Pages::blob_of(html),
+                    None if !up.bundle_sha256.is_empty() => up.bundle_sha256.clone(),
+                    None => return Err(refused("`expected_sha256` checks a bundle: send the page's `html` or its `path`")),
+                };
+                if got != expected {
+                    return Err(refused(format!("the bundle's sha256 is {got}, not the expected {expected}: nothing was published")));
+                }
             }
             // The slots the View declares after this publish: those it sends,
             // else those it has (`contracts` left out keeps them).
@@ -840,7 +874,7 @@ A View is a small tool the member's agents build on demand and pin to a project'
 - A project wiki doc pins the same way, to its own project's sidebar alone: `wiki_page: "wk_..."` (title from the doc, icon `book-open`). This is not `wiki_pin`: a sidebar pin never puts the doc in agents' prompts, and unpinning it leaves the doc as it is.
 
 ## Publish
-`sidebar_page_upsert` with `slug` (kebab-case, unique on its sidebar), `title` (the sidebar label: at most 24 characters, no "Dashboard" suffix, no project name), `icon` (one of `icons`), `layout` (`reading` 760px for forms, `wide` 960px for dashboards and trackers, the default; `full` only for Kanban boards and dense grids) and `html`: one pre-bundled `index.html`, 2 MiB at most, every asset inlined as a `data:` URI, every script and style inline. The same `slug` (or `page`) publishes a new version; it goes live at once. It is linted first: a problem refuses the publish and says the line, the rule and the fix. Rename, re-icon, move or reorder with `sidebar_page_update_meta`; hide with `sidebar_page_archive`; bring back an older version with `sidebar_page_revert` (a new version; history is kept). After a member reports a broken View, read `sidebar_page_diagnostics`, then `sidebar_page_read` with `html: true`, fix and publish again.
+`sidebar_page_upsert` with `slug` (kebab-case, unique on its sidebar), `title` (the sidebar label: at most 24 characters, no "Dashboard" suffix, no project name), `icon` (one of `icons`), `layout` (`reading` 760px for forms, `wide` 960px for dashboards and trackers, the default; `full` only for Kanban boards and dense grids) and `html`: one pre-bundled `index.html`, 2 MiB at most, every asset inlined as a `data:` URI, every script and style inline. Publishing the bundle you built and tested? Send its `path` instead (relative, in your folder; absolute, any file your thread may read; a job's pulled file too): it is read byte for byte, never retyped, and `expected_sha256` (its sha256) refuses any other bundle. The same `slug` (or `page`) publishes a new version; it goes live at once. It is linted first: a problem refuses the publish and says the line, the rule and the fix. Rename, re-icon, move or reorder with `sidebar_page_update_meta`; hide with `sidebar_page_archive`; bring back an older version with `sidebar_page_revert` (a new version; history is kept). After a member reports a broken View, read `sidebar_page_diagnostics`, then `sidebar_page_read` with `html: true`, fix and publish again.
 
 ## The canvas
 - The host draws the title bar, the menu and the skeleton; your page starts below them. No `<h1>` (start at `<h2>`), no back button.
@@ -1121,6 +1155,54 @@ mod tests {
         assert_eq!(serde_json::to_value(entry.kind).unwrap(), "folder");
         assert!(keys(serde_json::to_value(pill_proto::wire::FolderPage { after: Some("a".into()), ..Default::default() }).unwrap(), &["path", "entries", "after"]));
         assert!(keys(serde_json::to_value(pill_proto::wire::FilePiece { text: Some("a".into()), base64: Some("YQ==".into()), ..Default::default() }).unwrap(), &["path", "offset", "size", "length", "text", "base64"]));
+    }
+
+    /// The bundle exactly as tested: `expected_sha256` (bare or with
+    /// `sha256:`, either case) checked against the bundle's hash before it
+    /// is linted, and a mismatch stages nothing; a `path` never read on
+    /// the way in, or a hash with no bundle to check, is refused.
+    #[test]
+    fn an_expected_sha256_refuses_any_other_bundle_before_its_lint() {
+        let (pages, dir) = pages();
+        let none = HashSet::new();
+        let hash = Pages::blob_of(PAGE);
+        let upsert = |html: Option<&str>, expected: Option<String>| {
+            Command::SidebarPageUpsert(pill_proto::SidebarPageUpsert { slug: Some("board".into()), title: Some("Board".into()), html: html.map(String::from), expected_sha256: expected, ..Default::default() })
+        };
+        for given in [hash.clone(), hash[7..].to_owned(), hash[7..].to_ascii_uppercase(), format!("  {hash} "), format!("Sha256:{}", &hash[7..]), format!("SHA256:{}", hash[7..].to_ascii_uppercase())] {
+            let mut up = upsert(Some(PAGE), Some(given.clone()));
+            let staged = prepare(&pages, &agent(), &none, &mut up).unwrap_or_else(|why| panic!("{given}: {why}"));
+            let Command::SidebarPageUpsert(kept) = &up else { unreachable!() };
+            assert_eq!((kept.bundle_sha256.as_str(), kept.expected_sha256.as_ref(), kept.html.as_ref()), (hash.as_str(), None, None), "{given}");
+            assert_eq!(staged.html(), Some(PAGE));
+        }
+        let other = format!("sha256:{}", "ab".repeat(32));
+        let why = prepare(&pages, &agent(), &none, &mut upsert(Some(PAGE), Some(other.clone()))).unwrap_err().to_string();
+        assert!(why.contains(&format!("the bundle's sha256 is {hash}, not the expected {other}")), "{why}");
+        // Told before the lint: a bundle that breaks a rule, mismatched.
+        let bad = "<h1>Board</h1>";
+        let why = prepare(&pages, &agent(), &none, &mut upsert(Some(bad), Some(hash.clone()))).unwrap_err().to_string();
+        assert!(why.contains("not the expected") && !why.contains("[h1]"), "{why}");
+        for (given, said) in [("sha256:00", "64 hex digits"), ("z".repeat(64).as_str(), "64 hex digits"), ("", "64 hex digits"), ("sha256", "64 hex digits"), ("é".repeat(40).as_str(), "64 hex digits")] {
+            let why = prepare(&pages, &agent(), &none, &mut upsert(Some(PAGE), Some(given.to_owned()))).unwrap_err().to_string();
+            assert!(why.contains(said), "{given}: {why}");
+        }
+        let why = prepare(&pages, &agent(), &none, &mut upsert(None, Some(hash.clone()))).unwrap_err().to_string();
+        assert!(why.contains("send the page's `html` or its `path`"), "{why}");
+        // A kept bundle named by its hash is checked as it is named.
+        let mut named = upsert(None, Some(other.clone()));
+        if let Command::SidebarPageUpsert(up) = &mut named {
+            up.bundle_sha256 = hash.clone();
+        }
+        assert!(prepare(&pages, &member(), &none, &mut named).unwrap_err().to_string().contains("not the expected"));
+        // A `path` the way in never read.
+        let mut unread = upsert(None, None);
+        if let Command::SidebarPageUpsert(up) = &mut unread {
+            up.path = Some("dist/index.html".into());
+        }
+        assert!(prepare(&pages, &agent(), &none, &mut unread).unwrap_err().to_string().contains("a `path` is read from a thread's own folder"));
+        assert_eq!(files_in(&dir), 0, "nothing refused or uncommitted was written");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

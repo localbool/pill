@@ -199,6 +199,14 @@ pub(crate) fn upsert(ctx: &mut Ctx, a: &SidebarPageUpsert) -> R<Output> {
     if a.origin.is_some() && !matches!(ctx.actor, Actor::Hub) {
         return not_allowed(ORIGIN_HUB_ONLY);
     }
+    // A file's `path` and the hash it must have are the hub's to read and
+    // check before the record is told (`WayIn::read_sidebar_page_path`
+    // reads the path into `html`, `sidebar_pages::prepare` checks the hash
+    // and takes both off); never taken here, so none is kept in the log or
+    // silently ignored.
+    if a.path.is_some() || a.expected_sha256.is_some() {
+        return invalid("a page's `path` and `expected_sha256` are read and checked by the hub, never the record: send it through the hub");
+    }
     let caller = caller_of(ctx.conn, &ctx.actor)?;
     // Compared with a View named by `page` alone: said of anything else, it
     // is refused, never passed over.

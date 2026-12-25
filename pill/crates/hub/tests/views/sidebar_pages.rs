@@ -1517,3 +1517,155 @@ async fn a_half_publish_is_held_to_the_slots_or_bundle_the_view_keeps() {
     let page = hub.record.read(|store| store.all::<SidebarPage>()).await.unwrap().into_iter().find(|p| p.slug == "tasks").unwrap();
     assert_eq!(page.contracts.iter().map(|s| s.slot.as_str()).collect::<Vec<_>>(), ["rows"]);
 }
+
+fn read_order(frame: &pill_proto::wire::HubFrame) -> Option<pill_proto::wire::ReadFile> {
+    match frame {
+        pill_proto::wire::HubFrame::ReadFile(order) => Some(order.clone()),
+        _ => None,
+    }
+}
+
+/// A View published from the file its thread built and tested (`path`),
+/// never retyped into the call: read on the thread's own machine in the
+/// folder it works in, linted, smoke checked and kept exactly as inline
+/// `html` is, byte for byte, its hash the file's. `expected_sha256`
+/// refuses any other bundle (told before its lint), and nothing of a
+/// refused one is published. `html` and `path` together, a pin with
+/// either, the member's `path`, a path that climbs out, a file over 2 MiB
+/// or not UTF-8: each refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_worker_publishes_a_view_from_its_tested_file_byte_for_byte() {
+    use pill_hub::pictures::base64_encode;
+    use pill_proto::wire::{FilePiece, NodeFrame};
+    let t0 = 1_900_000_000_000;
+    let Started { _scratch, hub, mut member, .. } = start("sidebar-pages-path", t0).await;
+    let node_id: NodeId = IdGen::new().id(1);
+    let key = "the-key-this-node-was-given";
+    member.done("node.pair", json!({ "id": node_id, "name": "the studio", "public_key": pill_hub::keys::digest(key) }));
+    let evals = member.created("project.create", json!({ "name": "Model evals" }));
+    let worker = ThreadId::parse(&member.created("thread.create", json!({ "project": evals, "title": "Builds the leaderboard", "folder": "/work/evals" }))).unwrap();
+    let (mut node, _) = StandIn::welcomed(&format!("ws://{}", hub.node_address()), node_id.as_str(), key).await;
+    wait("the node, connected", SOON, || (member.get("nodes", json!({}))["nodes"][0]["connected"] == true).then_some(()));
+    let mut client = as_thread(&hub, &worker, t0);
+    let hash = format!("sha256:{:x}", Sha256::digest(PAGE.as_bytes()));
+    let published = || {
+        let record = hub.record.clone();
+        async move { record.read(|store| store.all::<SidebarPage>()).await.unwrap() }
+    };
+
+    // Refused before any machine is asked.
+    let other = format!("sha256:{}", "ab".repeat(32));
+    for (args, why) in [
+        (json!({ "slug": "leaderboard", "title": "Leaderboard", "html": PAGE, "path": "dist/index.html" }), "not both"),
+        (json!({ "deliverable": "del_01M9A5T4XQ0S44Q5BAK8ENDVZC", "path": "dist/index.html" }), "a pin carries no"),
+        (json!({ "slug": "leaderboard", "title": "Leaderboard", "path": "../../etc/passwd" }), "climb"),
+        (json!({ "slug": "leaderboard", "title": "Leaderboard", "html": PAGE, "expected_sha256": "not-a-hash" }), "64 hex digits"),
+        (json!({ "slug": "leaderboard", "title": "Leaderboard", "html": PAGE, "expected_sha256": other }), "not the expected"),
+        // A mismatch is told before the bundle's lint.
+        (json!({ "slug": "leaderboard", "title": "Leaderboard", "html": PAGE.replace("<h2>", "<h1>"), "expected_sha256": hash }), "not the expected"),
+        (json!({ "deliverable": "del_01M9A5T4XQ0S44Q5BAK8ENDVZC", "expected_sha256": hash }), "nor `expected_sha256`"),
+    ] {
+        let refused = command_refused(&mut client, "sidebar_page.upsert", args.clone());
+        assert!(refused.contains(why), "{args}: {refused}");
+    }
+    let refused = command_refused(&mut member, "sidebar_page.upsert", json!({ "project": evals, "slug": "leaderboard", "title": "Leaderboard", "path": "dist/index.html" }));
+    assert!(refused.contains("a `path` is read from a thread's own folder"), "{refused}");
+    assert!(published().await.is_empty(), "nothing refused was published");
+
+    // Each publish below reads its file on the node: served `bytes`, of
+    // the size the node says.
+    let socket = hub.config.socket.clone();
+    let publish = |args: Value| {
+        let (socket, token) = (socket.clone(), hub.tokens.for_thread(&worker, t0).unwrap());
+        tokio::task::spawn_blocking(move || Client::connect(&socket, json!({ "kind": "thread", "token": token })).cmd("sidebar_page.upsert", args))
+    };
+    async fn serve(node: &mut StandIn, bytes: &[u8], size: u64) -> pill_proto::wire::ReadFile {
+        let order = node.until("the View's file, read on the node", read_order).await;
+        node.send(&NodeFrame::FilePiece(FilePiece { id: order.id.clone(), path: order.path.clone(), size, base64: Some(base64_encode(bytes)), length: bytes.len() as u64, ..FilePiece::default() })).await;
+        order
+    }
+
+    // The tested file, by its path in the folder it works in, its hash
+    // given as the tool's caller had it (bare and upper case too).
+    let pending = publish(json!({ "slug": "leaderboard", "title": "Leaderboard", "icon": "kanban", "path": "dist/index.html", "expected_sha256": hash[7..].to_ascii_uppercase() }));
+    let order = serve(&mut node, PAGE.as_bytes(), PAGE.len() as u64).await;
+    assert_eq!(order.thread.as_ref(), Some(&worker));
+    assert_eq!(order.path, "/work/evals/dist/index.html", "in its folder");
+    let done = pending.await.unwrap().expect("published from its file");
+    let page = SidebarPageId::parse(&id_in(&done, "spg_")).unwrap();
+    let rows = published().await;
+    assert_eq!((rows.len(), rows[0].bundle_sha256.as_str(), rows[0].version), (1, hash.as_str(), 1));
+    let back = read(&mut client, "sidebar_page.read", json!({ "page": page, "html": true }));
+    assert_eq!(back["html"], PAGE, "byte for byte: {back}");
+
+    // A file that is not the bundle tested: refused, version 1 stays live.
+    let edited = PAGE.replace("Release board", "Release board v2");
+    let pending = publish(json!({ "page": page, "path": "dist/index.html", "expected_sha256": hash }));
+    serve(&mut node, edited.as_bytes(), edited.len() as u64).await;
+    let refused = said_of(&pending.await.unwrap().unwrap_err());
+    assert!(refused.contains("not the expected") && refused.contains(&hash), "{refused}");
+    // Over a bundle's 2 MiB: refused from the first piece.
+    let pending = publish(json!({ "page": page, "path": "dist/huge.html" }));
+    serve(&mut node, PAGE.as_bytes(), (SIDEBAR_PAGE_BUNDLE_MOST + 1) as u64).await;
+    let refused = said_of(&pending.await.unwrap().unwrap_err());
+    assert!(refused.contains("over the"), "{refused}");
+    // Not text.
+    let pending = publish(json!({ "page": page, "path": "dist/index.html" }));
+    serve(&mut node, &[0xff, 0xfe, 0x00], 3).await;
+    let refused = said_of(&pending.await.unwrap().unwrap_err());
+    assert!(refused.contains("not UTF-8"), "{refused}");
+    // A lint problem in the file: told as inline `html`'s is.
+    let bad = PAGE.replace("<h2>", "<h1>").replace("</h2>", "</h1>");
+    let pending = publish(json!({ "page": page, "path": "dist/index.html" }));
+    serve(&mut node, bad.as_bytes(), bad.len() as u64).await;
+    let refused = said_of(&pending.await.unwrap().unwrap_err());
+    assert!(refused.contains("[h1]"), "{refused}");
+    let rows = published().await;
+    assert_eq!((rows[0].version, rows[0].bundle_sha256.as_str()), (1, hash.as_str()), "nothing refused was published");
+
+    // The edited file without a hash to hold it: a new version, its own.
+    let pending = publish(json!({ "page": page, "path": "dist/index.html", "note": "v2 label" }));
+    serve(&mut node, edited.as_bytes(), edited.len() as u64).await;
+    pending.await.unwrap().expect("v2 published");
+    let rows = published().await;
+    assert_eq!((rows[0].version, rows[0].bundle_sha256.clone()), (2, format!("sha256:{:x}", Sha256::digest(edited.as_bytes()))));
+
+    // A bundle of exactly 2 MiB, read in the pieces the hub asks for:
+    // published whole, its hash the file's, held by a mixed-case prefix.
+    let pad = SIDEBAR_PAGE_BUNDLE_MOST - PAGE.len();
+    let most = PAGE.replace("<div class=\"card\" id=\"rows\"></div>", &format!("<div class=\"card\" id=\"rows\">{}</div>", "x".repeat(pad)));
+    assert_eq!(most.len(), SIDEBAR_PAGE_BUNDLE_MOST);
+    let most_hash = format!("{:x}", Sha256::digest(most.as_bytes()));
+    let pending = publish(json!({ "page": page, "path": "dist/index.html", "expected_sha256": format!("Sha256:{most_hash}") }));
+    let mut pieces = 0;
+    loop {
+        let order = node.until("a piece of the 2 MiB file", read_order).await;
+        let start = order.offset as usize;
+        let end = (start + order.length.unwrap_or(u64::MAX).min(most.len() as u64) as usize).min(most.len());
+        let piece = &most.as_bytes()[start..end];
+        node.send(&NodeFrame::FilePiece(FilePiece { id: order.id.clone(), path: order.path.clone(), offset: order.offset, size: most.len() as u64, base64: Some(base64_encode(piece)), length: piece.len() as u64, ..FilePiece::default() })).await;
+        pieces += 1;
+        if end >= most.len() {
+            break;
+        }
+    }
+    assert!(pieces > 1, "read in pieces: {pieces}");
+    pending.await.unwrap().expect("a 2 MiB bundle is published");
+    let rows = published().await;
+    assert_eq!((rows[0].version, rows[0].bundle_sha256.clone()), (3, format!("sha256:{most_hash}")), "byte for byte");
+
+    // A blank `path` (a harness's empty optional) is no path: beside
+    // `html` the page publishes, and alone it is never a file's read.
+    for blank in ["", "   "] {
+        let page_v = PAGE.replace("Release board", &format!("Release board [{}]", blank.len()));
+        command(&mut client, "sidebar_page.upsert", json!({ "page": page, "html": page_v, "path": blank }));
+    }
+    let alone = command_refused(&mut client, "sidebar_page.upsert", json!({ "slug": "another", "title": "Another", "path": "" }));
+    assert!(alone.contains("needs its `html`") && !alone.contains("could not be read"), "{alone}");
+    assert_eq!(published().await.len(), 1, "no second page");
+}
+
+/// What a refusal says, in words.
+fn said_of(refused: &Value) -> String {
+    refused["error"].as_str().map(str::to_owned).unwrap_or_else(|| refused.to_string())
+}

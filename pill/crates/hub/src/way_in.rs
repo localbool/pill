@@ -3292,6 +3292,10 @@ impl WayIn {
         self.keep_page(&mut envelope.command)?;
         // So is a reader's text.
         self.keep_reader(&mut envelope.command)?;
+        // A View published from a file in the thread's folder (`path`):
+        // read as it is into `html` first, so it is linted, checked against
+        // `expected_sha256` and staged exactly as inline `html` would be.
+        Box::pin(self.read_sidebar_page_path(&envelope.actor, &mut envelope.command)).await?;
         // So is a sidebar page's: its bundle linted, its scripts and its
         // datasets checked and hashed off the runtime, the record given
         // their hashes alone; the bytes are written once it took them.
@@ -4570,6 +4574,42 @@ impl WayIn {
                 ));
             }
         }
+        Ok(())
+    }
+
+    /// `sidebar_page.upsert` with `path`: the View's `index.html` read from
+    /// the publishing thread's own machine, as `wiki.asset_upload` reads a
+    /// file ([`crate::files::Files::thread_file`]: its folders alone, a
+    /// cloud sandbox's there, never past `..`), at most a bundle's 2 MiB
+    /// (more is refused before it is read whole), as UTF-8 text, and put in
+    /// `html`. So the bundle tested is the bundle published, byte for byte,
+    /// with no thread retyping it. A thread's alone; with `html` too, or on
+    /// a pin, refused; a blank `path` is none. Every other command is left
+    /// as it is.
+    async fn read_sidebar_page_path(&self, actor: &Actor, command: &mut Command) -> Result<(), Rejected> {
+        let Command::SidebarPageUpsert(up) = command else { return Ok(()) };
+        // Blank is absent: a harness may fill an optional string with "".
+        let Some(path) = up.path.take().filter(|path| !path.trim().is_empty()) else { return Ok(()) };
+        if up.html.is_some() {
+            return Err(Rejected::invalid("give the page once: its `html` or a `path`, not both"));
+        }
+        if up.deliverable.is_some() || up.wiki_page.is_some() {
+            return Err(Rejected::invalid("a pin carries no `html` or `path`: pin it alone, or publish a View of its own"));
+        }
+        let Actor::Thread { thread } = actor else {
+            return Err(Rejected::invalid("a `path` is read from a thread's own folder: send the page's `html`"));
+        };
+        let files = self.files.get().ok_or_else(|| Rejected::invalid("this hub reads no files on its machines yet: send the page's `html`"))?;
+        let own_only = matches!(self.sender_of(actor).await, crate::attachments::Sender::Contact(_));
+        let most = pill_proto::SIDEBAR_PAGE_BUNDLE_MOST as u64;
+        // A contact's conversation is told no more of its machine than
+        // that the file could not be read there, as every reader says.
+        let (_, bytes) = files.thread_file(&self.record, thread, &path, own_only, most).await.map_err(|why| match (&why, own_only) {
+            (crate::files::FileError::Machine(_), true) => Rejected::invalid(format!("{} could not be read from this conversation's folder", path.trim())),
+            _ => Rejected::invalid(format!("{} could not be read: {why}", path.trim())),
+        })?;
+        let html = String::from_utf8(bytes).map_err(|_| Rejected::invalid(format!("{} is not UTF-8 text: a View's `index.html` is", path.trim())))?;
+        up.html = Some(html);
         Ok(())
     }
 

@@ -623,7 +623,10 @@ mod budget {
         // Was under 2 KB. Sidebar-pinned wiki docs (#30646, 2026-12-19,
         // boat.dev job_01MA7C60XDH8VJS3MCSXYHWPRK): `wiki_page`, its id's
         // pattern and one line, measured 2350 B.
-        ("sidebar_page_upsert", 2368), // 2350
+        // Publish from a file (itm_01MAEJND48VMEW87H25EBHDE8D, 2026-12-22,
+        // boat.dev job_01MAF510WQ6FBV8TRJHGXDHTES): `path` and
+        // `expected_sha256`, one line each, measured 2542 B.
+        ("sidebar_page_upsert", 2560), // 2542
         // Deliverable outcome linking (#44641, 2026-12-21, boat.dev
         // job_01MACNQ96NNCC4JR5HEPM2TJAC): `outcome`'s one line (link, or
         // move with `deliverable`), measured 2125 B. Was under 2 KB. Step 4
@@ -1531,6 +1534,9 @@ mod ceilings {
     // the member's settings, deferred, never core; the last kept from the
     // Hive, `HIVE_EXCLUDED`): home 549, owner 592; byte ceilings +2_000 B
     // after NI-W2 (+2) and folder access (+3) together reached 553_309 B.
+    // Sidebar Views from a file (`sidebar_page_upsert`'s `path` and
+    // `expected_sha256`, itm_01MAEJND48VMEW87H25EBHDE8D) add 192 B to every
+    // tier, within every tier's byte ceiling: none raised.
     pub const HOME_TOOLS: usize = 549;
     pub const HOME_BYTES: usize = 555_000;
     pub const OWNER_TOOLS: usize = 592;

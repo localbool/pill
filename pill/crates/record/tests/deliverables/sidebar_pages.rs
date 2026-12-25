@@ -111,6 +111,15 @@ fn a_thread_publishes_its_projects_page_and_publishes_it_again() {
     assert!(matches!(&bare, Rejected::Invalid { reason } if reason.contains("needs its `html`")), "{bare:?}");
     let bytes = w.refused(me.clone(), Command::SidebarPageUpsert(SidebarPageUpsert { html: Some("<main></main>".into()), ..publish(Some(&launch), "other", 3) }));
     assert!(matches!(&bytes, Rejected::Invalid { reason } if reason.contains("kept by the hub")), "{bytes:?}");
+    // Nor a file's path or the hash it must have: the hub reads and checks
+    // them and takes them off first; never kept in the log or ignored.
+    for unread in [
+        SidebarPageUpsert { path: Some("dist/index.html".into()), ..publish(Some(&launch), "other", 3) },
+        SidebarPageUpsert { expected_sha256: Some(format!("sha256:{:064x}", 3)), ..publish(Some(&launch), "other", 3) },
+    ] {
+        let why = w.refused(me.clone(), Command::SidebarPageUpsert(unread));
+        assert!(matches!(&why, Rejected::Invalid { reason } if reason.contains("read and checked by the hub")), "{why:?}");
+    }
     // An icon off the list, an emoji title, a bad slug.
     for bad in [
         SidebarPageUpsert { icon: Some("\u{1F680}".into()), ..publish(Some(&launch), "other", 3) },

@@ -837,6 +837,12 @@ pub struct SidebarPageUpsert {
     /// One pre-bundled `index.html`, 2 MiB at most.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub html: Option<String>,
+    /// Or a file in your folder, read as is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Refuse unless the bundle's sha256 is this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_sha256: Option<String>,
     /// Filled by the hub.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub bundle_sha256: String,
