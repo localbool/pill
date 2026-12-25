@@ -174,11 +174,6 @@
 @container (max-width:499px){.acapl li[data-cap=hive_mind]{grid-template-columns:minmax(0,1fr);gap:8px;padding-block:10px}.acapl li[data-cap=hive_mind] .ahm{justify-items:stretch}.acapl li[data-cap=hive_mind] [data-slot=segmented-control].aseg.ahms{display:flex;width:100%}.acapl li[data-cap=hive_mind] .aseg.ahms>[data-slot=segmented-control-item]{flex:1 1 0;padding:0 6px}}
 @media (pointer:coarse){
   .acapl li[data-cap=hive_mind] .aseg.ahms>[data-slot=segmented-control-item]{min-height:44px}
-  /* Under a finger a capability's select is as wide as its words, 36px drawn in a 44px target, as every pill select is
-     (r5c-polish.css, whose own rules leave the Assistant's selects out for the ones that fill their row). */
-  .acapl .sel.pd-sel.asel{display:inline-grid;grid-template-columns:minmax(0,1fr);align-items:center;min-height:44px}
-  :root .acapl .sel.pd-sel.pd-sel.asel>select{grid-area:1/1;box-sizing:border-box;width:100%;height:44px;min-height:44px;contain:inline-size;contain-intrinsic-inline-size:0;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
-  :root .acapl .sel.pd-sel.pd-sel.pd-sel.asel>.sel-v{grid-area:1/1;position:relative;inset:auto;translate:none;min-width:0}
 }
 
 /* Where it runs: Places' three classes, each target by name */
@@ -419,7 +414,10 @@ html[data-u-at="phone"] .apd [data-f=line] .aseg>:is(button,[data-slot=segmented
   .asx.astk .amh .ib{width:44px;height:44px}
   .asx.astk :is(.ait,.btn,.asel select,.ainp,.aseg>*,.amng,.athi,.atabs [data-slot=tabs-tab]){min-height:44px}
   .asx.astk .amh>.amm :is(.pkc,.u-mp-chip){height:44px}
-  .asx.astk .chip.styc{height:44px}
+  /* A Style chip and its label beside it, one 44px line: stacked or beside the list (a 13-inch iPad on its side) alike. The
+     phone's label stands over its chip and keeps picker.css's 24px. */
+  .asx .chip.styc{height:44px}
+  .asx:not(.aphn) .styk{min-height:44px}
   .asx.astk .rth{--tap:44px}
 }
 /* a narrow detail (a split view, a small window): a key's row and a channel's heading wrap, as on a phone */
@@ -439,11 +437,12 @@ html[data-u-at="phone"] .apd [data-f=line] .aseg>:is(button,[data-slot=segmented
 .asx.aphn :is(.alp,.adp){--step:var(--control-g);--surf:var(--ground);--u-surf:var(--u-ground);--u-step:var(--control-g);--u-hover:color-mix(in srgb,var(--control-g) 60%,transparent)}
 /* So does a message as it came: Paper's bubble is the ground's own colour, seen only on the panel a phone has not. It is a
    step past the outgoing one (--step here), so the two sides differ. What stands on one held with a file (its button, the
-   opened picture) takes the ground. */
+   opened picture) takes the ground: by its colour alone, here and for Open thread below, as the shorthand would take back
+   the clip that keeps a button's fill off its clear edge. */
 .scr[data-mode=paper] .asx.aphn{--bub-in:var(--control)}
-.scr[data-mode=paper] .asx.aphn .abub.aatt :is(.btn,.aph){background:var(--surf)}
+.scr[data-mode=paper] .asx.aphn .abub.aatt :is(.btn,.aph){background-color:var(--surf)}
 /* Ink's ground is too near its card for Open thread to read as a button: raised off the card instead. */
-.scr[data-mode=ink] .asx.aphn .athc>.btn{background:var(--control)}
+.scr[data-mode=ink] .asx.aphn .athc>.btn{background-color:var(--control)}
 .asx.aphn .ait{min-height:44px;padding:12px 10px}
 .asx.aphn .adh{grid-template-columns:auto minmax(0,1fr);row-gap:12px;padding:4px 16px 12px}
 .asx.aphn .adh>.aseg{grid-column:1/-1;justify-self:start}
@@ -457,6 +456,9 @@ html[data-u-at="phone"] .apd [data-f=line] .aseg>:is(button,[data-slot=segmented
 .asx.aphn :is(.btn,.asel select,.ainp,.aseg>*){min-height:44px}
 .asx.aphn .akv>.ain{flex-wrap:wrap}
 .asx.aphn .akv>.ain .ak{width:100%}
+/* The Style chip as a tablet draws it, 36px in its 44px target: the board's phone chip (`.phn .chip`) leaves a clear
+   10px edge, a 24px pill. */
+.asx.aphn .chip.styc{height:44px;margin-inline:-4px;border-width:4px}
 .asx.aphn .atabs{margin:0 calc(var(--phx,16px) * -1);padding:0 var(--phx,16px)}
 .asx.aphn .atabs [data-slot=tabs-tab]{height:44px}
 .asx.aphn .amng{min-height:44px}
@@ -553,6 +555,29 @@ html[data-u-at="phone"] .apd [data-f=line] .aseg>:is(button,[data-slot=segmented
     box-shadow: none;
   }
 }
+/* Under a finger a pill beside a select is drawn as it is (r5c-polish.css), 36px in a 44px target: a channel's Style
+   chips, its Change and Add and Fresh after, a contact's Voice, and every one-line field of a page (quiet hours, a
+   pre-approval's Match, a group's name, Add your contact's address), but a name renamed in place, in its title's size, and
+   the Pre-approve sheet's (`.apd`, drawn inside the page), 44px as its own Where it runs is.
+   `:not(.lnlink)` also keeps this over a row button's own fill, whose shorthand would take the clip back. The minutes'
+   field reaches over its pill, clear edge and sides, so it takes the whole 44 both ways however short its words. */
+@media (pointer:coarse){
+  .asx :is(.lnsty .chip.styc,.lnv>.u-btn.quiet:not(.lnlink),.lnnum,.styv>.fld,.ainp:not(textarea,.arn-in,.apd *)){box-sizing:border-box;height:44px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
+  .asx .lnnum .u-input{height:44px;min-width:44px;max-width:96px;margin:-4px -12px;padding-inline:12px}
+  /* The pages' buttons too, as Settings' are (settings2.css): Undo, Add as you, Conversation, Reply once, an expiry.
+     `:root` and the `:not()` weigh it with `.asx .btn.ghost:hover`, whose shorthand would take the clip back. Not the
+     Pre-approve sheet's nor a sheet's foot (theirs, settings2.css), a row's plain link, nor the channel setup's. */
+  :root .asx :is(.btn,.u-btn):not(.u-mp-chip,.u-mp-place,.lnlink,.apd *,.u-sheet-f>*,.asetup *){box-sizing:border-box;height:44px;min-height:44px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
+  /* Set expiry's rows, wrapped: 8px apart as its buttons are side by side, by their clear edges alone. */
+  .asx .aacts[role=group]:not(.arm){row-gap:0}
+  /* A field's placeholder is the interface's 13px, as Settings' are, its typed words 16px still (iOS zooms on less): not
+     a name's being renamed, in its title's size. A mouse's is 13px already. The figures stay the field's
+     own, all one width, which `font` alone would undo. */
+  .asx :is(.ainp:not(textarea,.arn-in,.apd *),.lnnum .u-input)::placeholder{font:var(--t-ui);font-variant-numeric:inherit}
+}
+/* The phone's buttons as wide as the page (a request's foot, the first time's Set up a channel) paint 40, as a sheet's
+   foot does. */
+html[data-u-at="phone"] :is(.u-phone-foot.arqf,.awel-go)>.btn{box-sizing:border-box;height:44px;border-block:2px solid transparent;border-radius:20px/22px;background-clip:padding-box}
 /* The head holds the state: the name (and the account and address under it), and the one state word at its end. */
 .adh.lnh>.lnk{gap:0}
 .adh.lnh>.lnk>.ameta{margin-top:2px}

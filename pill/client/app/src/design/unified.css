@@ -1533,8 +1533,8 @@ html[data-u-at="phone"] textarea.u-input {
 /* A one-line field's placeholder in the interface's 13px wherever its own words are 16px (the phone's, iOS's zoom
    guard under a finger), as on the desktop (#26945); a mouse's fields keep their own. A code field keeps the code face,
    New project's name its title size (it reads as the project's title beside its icon), and a field drawn inside a
-   pill of its own (Assistant's Fresh after, `.lnnum`) its own: it is as wide as its placeholder, so a smaller one
-   would take it under a finger's 44. A text area keeps its own. */
+   pill of its own (Assistant's Fresh after, `.lnnum`) is as wide as its placeholder, so a smaller one would take it
+   under a finger's 44: assistant.css says its 13px, where the field reaches over its pill. A text area keeps its own. */
 @media (pointer: coarse) {
   input.u-input:not(.mono, .np-name, .lnnum > .u-input)::placeholder {
     font: var(--u-t-ui);

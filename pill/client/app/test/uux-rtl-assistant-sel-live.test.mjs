@@ -25,7 +25,7 @@ const WORDS = "Ask before every outside message";
 const sel = (id) =>
   `<span class="sel pd-sel asel" data-p="${id}"><select aria-label="${id}"><option selected>${WORDS}</option><option>Never</option></select><span class="sel-v" aria-hidden="true">${WORDS}</span><svg class="ic" viewBox="0 0 14 14"><path d="M3 5l4 4 4-4" fill="none" stroke="currentColor"/></svg></span>`;
 const FRAMES = [
-  { name: "wiring", html: `<div class="apd"><div class="awir">${sel("wiring")}</div></div>` },
+  { name: "wiring", html: `<div class="apd"><div class="awir awcmp"><div class="awirr">${sel("wiring")}</div></div></div>` },
   { name: "capability", html: `<div class="apd"><ul class="acapl"><li><div class="acn">Messages<span class="aq">Outside</span></div>${sel("capability")}</li></ul></div>` },
   { name: "bare", html: `<div>${sel("bare")}</div>` },
 ];

@@ -98,13 +98,13 @@ test("a finger's select: its own words unpainted, a 36px pill in a 44px box, the
   const coarse = "@media (pointer:coarse){ :root .sel.pd-sel";
   const ink = rule(POLISH, ":root .sel.pd-sel.pd-sel.pd-sel>select", coarse);
   assert.deepEqual(ink, { "-webkit-text-fill-color": "transparent", "text-shadow": "none" }, "every Select's own words unpainted, its color kept");
-  const sel = rule(POLISH, ":root .sel.pd-sel.pd-sel.pd-sel:not(.asel)>select", coarse);
+  const sel = rule(POLISH, ":root .sel.pd-sel.pd-sel.pd-sel:not(:where(.awcmp) .asel)>select", coarse);
   assert.equal(sel.height, "44px");
   assert.equal(sel["border-block"], "4px solid transparent");
   assert.equal(sel["background-clip"], "padding-box");
   assert.equal(sel["border-radius"], "18px/22px", "the painted 36 has true 18px round ends");
   assert.equal(sel.color, undefined, "the select keeps its own ink: the fault colour still says a choice waits (ruling 47)");
-  assert.equal(sel.border, undefined, "the assistant's lined wiring select (.asel) keeps its own border and radius");
+  assert.equal(sel.border, undefined, "no whole border set: a page's own rules on its sides stand");
   // #26944: the pill is as wide as its 13px words, never the 16px select's (nor WebKit's longest option): the select's
   // width is contained, with no intrinsic width of its own (WebKit's menu list ignores a bare inline-size containment
   // before Safari 26.2 and on field-sizing:fixed selects), in one grid cell with the words, which it fills.
@@ -113,11 +113,11 @@ test("a finger's select: its own words unpainted, a 36px pill in a 44px box, the
   assert.equal(sel["grid-area"], "1/1");
   assert.equal(sel.width, "100%", "the select takes the whole pill's tap");
   assert.equal(sel.position, undefined, "in flow: every page's own min-width on the select still stands");
-  const box = rule(POLISH, ":root .sel.pd-sel.pd-sel.pd-sel:not(.asel)", coarse);
+  const box = rule(POLISH, ":root .sel.pd-sel.pd-sel.pd-sel:not(:where(.awcmp) .asel)", coarse);
   assert.equal(box.display, "inline-grid");
   assert.equal(box["grid-template-columns"], "minmax(0,1fr)");
   assert.equal(box.width, undefined, "a page's full-width select (.plc .pdefs, .db .snz-row) keeps its width");
-  const flow = rule(POLISH, ":root .sel.pd-sel.pd-sel.pd-sel:not(.asel)>.sel-v", coarse);
+  const flow = rule(POLISH, ":root .sel.pd-sel.pd-sel.pd-sel:not(:where(.awcmp) .asel)>.sel-v", coarse);
   assert.equal(flow["grid-area"], "1/1");
   assert.equal(flow.position, "relative", "the words in flow size the pill, painted over the select");
   // Settings → Harnesses (`.u-set-col.acx.hx-page`, no `.s10g`) caps a long custom API provider's name under a finger too.

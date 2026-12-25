@@ -53,7 +53,7 @@ const GROUNDS = `(sel) => {
   const ground = on ? getComputedStyle(on).backgroundColor : null;
   const lum = (c) => { const [r, g, b] = c.match(/[\\d.]+/g).slice(0, 3).map((v) => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
   const step = clear(own.backgroundColor) || !ground ? 1 : ((a, b) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05))(lum(own.backgroundColor), lum(ground));
-  return { fill: own.backgroundColor, on: ground, step: Math.round(step * 100) / 100, border: own.borderTopWidth, radius: own.borderTopLeftRadius, shadow: own.boxShadow, h: Math.round(el.getBoundingClientRect().height) };
+  return { fill: own.backgroundColor, on: ground, step: Math.round(step * 100) / 100, border: own.borderTopWidth, radius: own.borderTopLeftRadius, clip: own.backgroundClip, shadow: own.boxShadow, h: Math.round(el.getBoundingClientRect().height) };
 }`;
 /** The least a tone steps off another in the kit: Paper's --control on its panel (app.css). */
 const LEAST = 1.08;
@@ -87,8 +87,9 @@ test("the Assistant's Requests and Approved: each side's bubble, Open thread, Sh
         const apart = contrast(them.fill, mine.fill);
         assert.ok(apart >= LEAST, `${frame} ${mode}: the two sides' bubbles differ: ${J({ them: them.fill, mine: mine.fill, apart })}`);
         const open = await see("Open thread", ".asx .athc>.btn");
-        assert.deepEqual([open.border, open.shadow, parseFloat(open.radius) >= open.h / 2], ["0px", "none", true], `a flat pill: ${J(open)}`);
-        if (frame === "phone") assert.ok(open.h >= 44, `a finger's height: ${J(open)}`);
+        // A finger's is 36px painted in its 44: a clear 4px edge above and below, the fill kept off it, 18px round where it paints.
+        if (finger) assert.deepEqual([open.border, open.clip, open.radius, open.h, open.shadow], ["4px", "padding-box", "18px 22px", 44, "none"], `${frame} ${mode}: a flat pill, 36 in 44: ${J(open)}`);
+        else assert.deepEqual([open.border, open.shadow, parseFloat(open.radius) >= open.h / 2], ["0px", "none", true], `a flat pill: ${J(open)}`);
         if (frame === "phone" && mode === "ink") assert.ok(open.step >= 1.15, `phone ink: Open thread is raised off its card: ${J(open)}`);
         await go("requests", asId("arq", 1));
         await see("a request's bubble", ".asx .amsgs .abub:not(.aatt)");

@@ -131,8 +131,9 @@
 .sel.pd-sel.pd-sel:is([dir=rtl],[dir=rtl] *)>.ic{right:auto;left:11px}
 @media (pointer:coarse){
   :root .sel.pd-sel.pd-sel.pd-sel>select{-webkit-text-fill-color:transparent;text-shadow:none}
-  /* The pill's own box, but the assistant's wiring select (`.asel`), which fills its row in the Pre-approve sheet
-     (a capability's own pill is sized the same way in assistant.css). */
+  /* The pill's own box, the assistant's selects (`.asel`) too, but the one that fills its row as a field: Where it runs
+     in the Pre-approve sheet (`.awcmp`; in `:where()`, so the exception weighs as one class, as other sheets' ties
+     with these rules count on). */
   /* The pill as wide as its 13px words (#26944), never the select's: the 16px words iOS needs (and WebKit's longest
      option) once sized it, a gap of 40-100px before the chevron and a picker wider than its card. The select and its
      words share one cell; the select's own width is contained, so the words say how wide, while every page's own
@@ -140,15 +141,15 @@
      `contain:inline-size` alone is ignored by WebKit's menu list (RenderMenuList) unless the select is
      `field-sizing:content` (Safari 26.2 on), so on iOS/iPadOS 17-26.1 and on `field-sizing:fixed` selects (Usage's time
      zone) it still measured its longest option; `contain-intrinsic-inline-size:0` gives it no width of its own there. */
-  :root .sel.pd-sel.pd-sel.pd-sel:not(.asel){display:inline-grid;grid-template-columns:minmax(0,1fr);align-items:center;min-height:44px}
-  :root .sel.pd-sel.pd-sel.pd-sel:not(.asel)>select{grid-area:1/1;justify-self:stretch;width:100%;contain:inline-size;contain-intrinsic-inline-size:0;flex:1 1 auto;box-sizing:border-box;height:44px;border-block:4px solid transparent;border-inline-width:0;border-radius:18px/22px;background-clip:padding-box;padding-inline:12px 32px}
+  :root .sel.pd-sel.pd-sel.pd-sel:not(:where(.awcmp) .asel){display:inline-grid;grid-template-columns:minmax(0,1fr);align-items:center;min-height:44px}
+  :root .sel.pd-sel.pd-sel.pd-sel:not(:where(.awcmp) .asel)>select{grid-area:1/1;justify-self:stretch;width:100%;contain:inline-size;contain-intrinsic-inline-size:0;flex:1 1 auto;box-sizing:border-box;height:44px;border-block:4px solid transparent;border-inline-width:0;border-radius:18px/22px;background-clip:padding-box;padding-inline:12px 32px}
   :root .sel.pd-sel.pd-sel.pd-sel[data-fixed]>select{padding-inline:12px}
   :root .sel.pd-sel.pd-sel.pd-sel>.sel-v{display:block;position:absolute;inset-inline:0;top:50%;translate:0 -50%;box-sizing:border-box;max-width:100%;padding-inline:12px 32px;overflow:hidden;text-align:start;color:var(--u-text,var(--text));font:var(--u-t-ui,var(--t-ui));text-overflow:ellipsis;white-space:nowrap;pointer-events:none}
   /* Its words start where the words' direction starts (`text-align:start`, above): a native select resets its own to
      `start`, but this span inherited the board's `.scr` alignment (board9c.css, `left` until itm_01MADMSY), so right to left a pill wider
      than its words (a phone's full-width one, a tablet's 180px) drew them flush left against the chevron. */
   /* In the pill's cell, in flow: what sizes it, painted over the select (positioned), a press passing through. */
-  :root .sel.pd-sel.pd-sel.pd-sel:not(.asel)>.sel-v{grid-area:1/1;position:relative;inset:auto;translate:none;min-width:0}
+  :root .sel.pd-sel.pd-sel.pd-sel:not(:where(.awcmp) .asel)>.sel-v{grid-area:1/1;position:relative;inset:auto;translate:none;min-width:0}
   /* The harness API-provider picker's cap (above, outside this query) is on the pill and its select under every
      pointer; under a finger the words and chevron size the pill in its grid, so the pill's cap holds here too, on both
      pages, at this query's weight. */
