@@ -85,6 +85,9 @@ function relayHub() {
   return { k: raw.toString("base64url"), hub: out };
 }
 
+/** Connect on the relay's question, pressed until it is taken: a press in its first half second is let go (SignIn.tsx, `UNREAD_MS`). */
+const CONNECT = `(() => { const q = document.querySelector('.gate [data-relay-confirm]'); [...(q?.querySelectorAll('button') ?? [])].find((b) => b.textContent.trim() === 'Connect via this relay')?.click(); return !q; })()`;
+
 // Every CSP violation a document sees, kept where the test reads it.
 const WATCH = `window.__csp = []; document.addEventListener('securitypolicyviolation', (e) => window.__csp.push(e.effectiveDirective + ' ' + e.blockedURI + ' ' + (e.sourceFile || '') + ':' + e.lineNumber));`;
 
@@ -535,7 +538,7 @@ test("on a static host: a bare visit is a calm sign-in page, pill.link's redirec
       await bare.run(`(() => { const f = document.querySelector('.gate form'); const i = f.querySelector('input'); i.value = ${JSON.stringify(pasted)}; i.dispatchEvent(new Event('input', { bubbles: true })); f.requestSubmit(); return true; })()`);
       await bare.until(`!!document.querySelector('.gate [data-relay-confirm]')`, 10_000);
       assert.equal(await bare.run(`document.querySelector('[data-relay]').textContent`), "http://127.0.0.1:1");
-      await bare.run(`([...document.querySelectorAll('.gate [data-relay-confirm] button')].find((b) => b.textContent.trim() === 'Connect via this relay').click(), true)`);
+      await bare.until(CONNECT);
       await bare.until(`document.querySelector('#si-e')?.textContent === 'Hub unreachable'`, 30_000);
       assert.deepEqual(await bare.run(`window.__csp`), []);
     } finally {
@@ -573,7 +576,7 @@ test("on a static host: a bare visit is a calm sign-in page, pill.link's redirec
       assert.equal(await opened.run(`localStorage.getItem('pill.hub')`), null);
 
       step("connected: through the relay it names; Retry tries the same link, from memory, and the address stays clean");
-      await opened.run(`([...document.querySelectorAll('.gate [data-relay-confirm] button')].find((b) => b.textContent.trim() === 'Connect via this relay').click(), true)`);
+      await opened.until(CONNECT);
       await opened.until(`document.querySelector('#si-e')?.textContent === 'Hub unreachable'`, 30_000);
       const dialled = await opened.run(`window.__dials.length`);
       assert.ok(dialled > 0, "the relay was dialled once confirmed");

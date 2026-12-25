@@ -814,8 +814,6 @@ button.hb{border:0;text-align:start;font:inherit;color:inherit}
    so both grow: a 16px phone sheet becomes 20 where a field (or a search) hangs, its title and its foot with it; the foot
    is 8 at its left, so its buttons' words are on the sheet's text x. A sheet does not grow again for a panel inside it that has grown. (A pill hangs
    at its left only, so only that side grows for it: --shx left, --shr right) */
-.phn .sheet:has(:is(.gkr.ger .fld,.mtp>.srch):not(:is(.ffr,.sec) *)){--shx:20px;--shr:20px}
-.phn :is(.ffr,.sec):has(.gkr.ger .fld){padding-inline:20px}
 /* @end */
 /* the one padding rule on this board's own cards: a card in a thread pads 24, so its words and its buttons'
    boxes start on the agent's name (16a's final pass; 28 stood 4px right of it) and 20 on a phone (8 clear). Every card in a thread takes it, so the cards' words keep one x

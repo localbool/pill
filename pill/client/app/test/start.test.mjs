@@ -6,6 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash, generateKeyPairSync } from "node:crypto";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
@@ -249,6 +250,7 @@ test("a device the address gives no hub: the sign-in page says where to pair, wh
     assert.ok(await app.run(submit(".gate form", "input", "127.0.0.1:1")));
     await app.until(`document.querySelector('.gate #si-e')?.textContent === 'No answer from this address'`, 20_000);
     assert.equal(await app.run(`document.querySelector('.gate button[type=submit]').textContent.trim()`), "Try again");
+    assert.equal(await app.run(`document.querySelector('.gate input').value`), "127.0.0.1:1", "what was typed is there to try again");
 
     step("signed in");
     assert.ok(await app.run(submit(".gate form", "input", `http://localhost:${app.port}`)));
@@ -340,6 +342,204 @@ test("a screen the hub serves with no token: not paired yet, where to pair, and 
       assert.equal(await tab.run(`location.hash`), "", "the link leaves the address as soon as it is read");
     } finally {
       await tab.close();
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+// The iOS app as the page sees it. `?scan=` is what its camera answers: a code's text, or a fault (`!DENIED`, or with its
+// words `!UNAVAILABLE:No view to present from`).
+const PHONE_APP = `(() => {
+  window.__scans = 0;
+  const plugin = {
+    vaultGet: async () => ({ value: null }), vaultSet: async () => ({}), vaultDelete: async () => ({}), biometricsAvailable: async () => ({ kind: "none" }),
+    keyboardInset: async () => ({ height: 0 }), appUrlOpen: async () => ({ url: null }), getPendingShare: async () => ({ share: null }), quickAnswersTake: async () => ({ answers: [] }),
+    qrScan: async () => { window.__scans++; const s = new URLSearchParams(location.search).get("scan") ?? ""; if (s.startsWith("!")) { const [code, words] = s.slice(1).split(":"); throw Object.assign(new Error(words ?? s), { code }); } return { text: s || null }; },
+    addListener: () => ({ remove() {} }),
+  };
+  window.Capacitor = { isNativePlatform: () => true, getPlatform: () => "ios", registerPlugin: () => plugin };
+})();`;
+const buttons = `[...document.querySelectorAll('.gate .gc button')].map((b) => b.textContent.trim())`;
+const pressed = (words) => `(() => { const b = [...document.querySelectorAll('.gate .gc button')].find((b) => b.textContent.trim() === ${JSON.stringify(words)}); b?.click(); return !!b; })()`;
+
+test("the phone app: the code is scanned first, the field a press away and ready to type in, and no state is a dead end", async (t) => {
+  const app = await openApp({ gate: true, width: 390, height: 844, signal: t.signal });
+  const open = (q, size = {}) => app.page(`http://127.0.0.1:${app.port}/${q}`, { script: PHONE_APP, ...size });
+  try {
+    step("scan first: where the code is, and no field yet");
+    const page = await open("");
+    try {
+      await page.until(`!!document.querySelector('.gate form')`, 30_000);
+      assert.match(await page.run(`document.querySelector('.gate h1').textContent`), /^Pair this /);
+      assert.deepEqual(await page.run(`[...document.querySelectorAll('#si-h b')].map((b) => b.textContent)`), ["Settings", "Devices", "Pair a device"], "the way there as those screens name it");
+      assert.deepEqual(await page.run(buttons), ["Scan QR code", "Use a pairing link"]);
+      assert.equal(await page.run(`document.querySelector('.gate input')`), null);
+      // No WebGL in this Chrome: the flat capsule, and no canvas of a drawing lost before it showing under it.
+      await page.until(`document.querySelector('.gate .gcp').dataset.how === 'flat'`);
+      assert.deepEqual(await page.run(`['canvas', '.gcf'].map((s) => getComputedStyle(document.querySelector('.gate .gcp > ' + s)).visibility)`), ["hidden", "visible"]);
+
+      step("a scan given up says nothing");
+      await page.run(pressed("Scan QR code"));
+      await page.until(`window.__scans === 1`);
+      assert.equal(await page.run(`document.querySelector('.gate .si-n')`), null);
+
+      step("the field: focused in the same press, so the keys come with it; and a scan from there");
+      assert.equal(await page.run(`(${pressed("Use a pairing link")}, document.activeElement === document.querySelector('.gate input'))`), true);
+      assert.deepEqual(await page.run(buttons), ["Continue", "Scan QR code"]);
+      assert.equal(await page.run(`document.querySelector('.gate input').getAttribute('aria-describedby')`), "si-h");
+      assert.ok(await page.run(submit(".gate form", "input", "127.0.0.1:1")));
+      await page.until(`document.querySelector('.gate #si-e')?.textContent === 'No answer from this address'`, 20_000);
+      assert.equal(await page.run(`document.querySelector('.gate input').value`), "127.0.0.1:1");
+      await page.run(pressed("Scan QR code"));
+      await page.until(`window.__scans === 2 && !document.querySelector('.gate #si-e')`);
+      assert.equal(await page.run(`document.querySelector('.gate input').value`), "127.0.0.1:1", "a scan given up comes back to the field as it was");
+      assert.equal(await page.run(`document.querySelector('.gate #si-e')`), null, "what was wrong with an address is not said of the code");
+
+      step("no scan while an address is asked: its late answer would land on the scan");
+      await page.run(`(() => { const f = window.fetch; window.fetch = (u, o) => String(u?.url ?? u).endsWith('/pill.json') ? new Promise((r) => { window.__answer = () => { window.fetch = f; r(new Response('', { status: 404 })); }; }) : f(u, o); return true; })()`);
+      const off = `[...document.querySelectorAll('.gate .gc button')].map((b) => b.disabled)`;
+      assert.ok(await page.run(submit(".gate form", "input", "127.0.0.1:1")));
+      await page.until(`!!window.__answer && document.querySelector('.gate button[aria-busy=true]')?.textContent.trim() === 'Connecting…'`);
+      assert.deepEqual(await page.run(off), [true, true]);
+      await page.run(pressed("Scan QR code"));
+      assert.equal(await page.run(`window.__scans`), 2, "a press then opens no camera");
+      await page.run(`(window.__answer(), true)`);
+      await page.until(`document.querySelector('.gate #si-e')?.textContent === 'No workspace at this address'`);
+      assert.deepEqual(await page.run(off), [false, false], "answered, both are there again");
+    } finally {
+      await page.close();
+    }
+
+    step("a camera it may not use: said, with both ways still there and the link offered first; with no camera, the field at once");
+    const denied = await open("?scan=!DENIED");
+    try {
+      await denied.until(`!!document.querySelector('.gate form')`, 30_000);
+      await denied.run(pressed("Scan QR code"));
+      await denied.until(`/^Pill can't use the camera/.test(document.querySelector('.gate .si-n[role=status]')?.textContent ?? '')`);
+      assert.deepEqual(await denied.run(buttons), ["Scan QR code", "Use a pairing link"]);
+      assert.equal(await denied.run(`document.querySelector('.gate .gc .btn.pri').textContent.trim()`), "Use a pairing link");
+    } finally {
+      await denied.close();
+    }
+    const none = await open("?scan=!UNAVAILABLE");
+    try {
+      await none.until(`!!document.querySelector('.gate form')`, 30_000);
+      await none.run(pressed("Scan QR code"));
+      await none.until(`!!document.querySelector('.gate input') && /no camera/.test(document.querySelector('.gate .si-n')?.textContent ?? '')`);
+      assert.deepEqual(await none.run(buttons), ["Continue"], "no scan offered with nothing to scan with");
+    } finally {
+      await none.close();
+    }
+    // iOS, with no view in a window to open the scanner from: a moment's trouble, not a phone with no camera.
+    const moment = await open("?scan=!UNAVAILABLE:No%20view%20to%20present%20from");
+    try {
+      await moment.until(`!!document.querySelector('.gate form')`, 30_000);
+      await moment.run(pressed("Scan QR code"));
+      await moment.until(`/^Couldn't open the camera\\. Try again/.test(document.querySelector('.gate .si-n')?.textContent ?? '')`);
+      assert.deepEqual(await moment.run(buttons), ["Scan QR code", "Use a pairing link"], "Scan stays, to try again");
+    } finally {
+      await moment.close();
+    }
+
+    step("a scanned link whose hub is not reached: Retry, and Cancel back to the start, with nothing kept");
+    const link = `http://127.0.0.1:1/#k=hpk_0123456789abcdef0123&t=pt_scanned`;
+    const lost = await open(`?scan=${encodeURIComponent(link)}`);
+    try {
+      await lost.until(`!!document.querySelector('.gate form')`, 30_000);
+      await lost.run(pressed("Scan QR code"));
+      await lost.until(`document.querySelector('#si-e')?.textContent === 'Hub unreachable'`, 30_000);
+      assert.deepEqual(await lost.run(buttons), ["Retry", "Cancel"]);
+      await lost.run(pressed("Cancel"));
+      await lost.until(`!!document.querySelector('.gate form')`, 10_000);
+      assert.deepEqual(await lost.run(buttons), ["Scan QR code", "Use a pairing link"]);
+      assert.equal(await lost.run(`document.querySelector('.gate #si-e')`), null);
+      assert.equal(await lost.run(`localStorage.getItem('pill.hub')`), null);
+    } finally {
+      await lost.close();
+    }
+
+    step("a phone held sideways, and a small one: no part over another, nothing past the sides");
+    for (const size of [{ width: 844, height: 390 }, { width: 844, height: 390, rtl: true }, { width: 667, height: 375 }, { width: 320, height: 568 }]) {
+      const short = await open("", size);
+      try {
+        await short.until(`!!document.querySelector('.gate form')`, 30_000);
+        if (size.rtl) await short.run(`(document.documentElement.dir = 'rtl', true)`);
+        for (const typing of [false, true]) {
+          if (typing) await short.run(pressed("Use a pairing link"));
+          const m = await short.run(`(() => { const r = (s) => { const b = document.querySelector(s).getBoundingClientRect(); return { l: b.left, t: b.top, r: b.right, b: b.bottom }; }; return { mark: r('.gate .wmk'), words: r('.gate .si-w'), acts: r('.gate .si-a'), first: Math.min(...[...document.querySelectorAll('.gate .si-a > *')].map((e) => e.getBoundingClientRect().top)), foot: r('.gate .gft'), w: innerWidth }; })()`);
+          const at = `${size.width}x${size.height}${size.rtl ? ", right to left" : ""}${typing ? ", the field" : ""}: ${JSON.stringify(m)}`;
+          assert.ok(m.words.b <= Math.min(m.acts.t, m.first) + 0.5 && m.acts.b <= m.foot.t + 0.5, `words, actions, foot, in that order (${at})`);
+          assert.ok(m.words.t >= m.mark.b || m.words.l >= m.mark.r || m.words.r <= m.mark.l, `the words clear of the lockup (${at})`);
+          assert.ok(m.acts.l >= 0 && m.acts.r <= m.w, `inside the window (${at})`);
+        }
+      } finally {
+        await short.close();
+      }
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+/** A pairing link through `relay`, for a hub that is not there: a key, and the hub id it gives (sha256, 20 bytes, base32). */
+const relayLink = (relay) => {
+  const key = generateKeyPairSync("ed25519").publicKey.export({ format: "der", type: "spki" }).subarray(-32);
+  const id = createHash("sha256").update("pill-link/v1/hub-id").update(key).digest().subarray(0, 20);
+  const bits = [...id].map((b) => b.toString(2).padStart(8, "0")).join("");
+  const hub = bits.match(/.{5}/g).map((b) => "abcdefghijklmnopqrstuvwxyz234567"[parseInt(b, 2)]).join("");
+  return `${relay}/pair/${hub}#k=${key.toString("base64url")}&t=pd_x`;
+};
+// Every socket the page opens, every button a click reaches and when it was pressed, and when the relay's question came.
+const HEARD = `(() => {
+  window.__dials = []; window.__clicks = []; window.__asked = 0;
+  window.WebSocket = class extends window.WebSocket { constructor(u, p) { super(u, p); window.__dials.push(String(u)); } };
+  addEventListener("click", (e) => window.__clicks.push({ on: e.target.closest?.("button")?.textContent.trim() ?? "", at: e.timeStamp, real: e.isTrusted }), true);
+  new MutationObserver(() => { if (!window.__asked && document.querySelector("[data-relay-confirm]")) window.__asked = performance.now(); }).observe(document, { childList: true, subtree: true });
+})();`;
+
+test("the phone app: a second tap where Continue was confirms no relay unread, and a later one does", async (t) => {
+  const app = await openApp({ gate: true, width: 390, height: 844, signal: t.signal });
+  const tap = async ({ x, y }) => {
+    await app.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y, id: 1 }] });
+    await app.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  };
+  try {
+    await app.send("Page.addScriptToEvaluateOnNewDocument", { source: PHONE_APP + HEARD });
+    await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+    for (const [width, height] of [[390, 844], [320, 568]]) {
+      step(`${width} x ${height}: two taps at Continue's centre`);
+      await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: true });
+      let at;
+      // The second tap has to land within the guard to say anything of it: on a busy machine it may come late, and the
+      // two are tapped again.
+      for (let tries = 1; ; tries++) {
+        await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?try=${width}-${tries}` });
+        await app.until(`location.search === '?try=${width}-${tries}' && !!document.querySelector('.gate form')`, 30_000);
+        await app.run(pressed("Use a pairing link"));
+        await app.run(`(() => { const i = document.querySelector('.gate input'); i.value = ${JSON.stringify(relayLink("http://127.0.0.1:1"))}; i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+        at = await app.run(`(() => { const r = document.querySelector('.gate button[type=submit]').getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`);
+        await app.run(`(window.__clicks.length = 0, true)`);
+        await tap(at);
+        await app.until(`window.__asked > 0`);
+        await tap(at);
+        await app.until(`window.__clicks.length === 2`);
+        const [first, second] = await app.run(`window.__clicks`);
+        assert.deepEqual([first.on, second.on], ["Continue", "Connect via this relay"], "Connect stands where Continue did");
+        assert.ok(first.real && second.real, "taps, not scripted clicks");
+        if (second.at - (await app.run(`window.__asked`)) < 450) break;
+        assert.ok(tries < 5, "no second tap landed in time");
+      }
+      await new Promise((r) => setTimeout(r, 700));
+      assert.equal(await app.run(`document.querySelector('[data-relay]')?.textContent`), "http://127.0.0.1:1", "the question is still up");
+      assert.deepEqual(await app.run(`window.__dials`), [], "nothing dialled");
+      assert.equal(await app.run(`document.activeElement === document.querySelector('[data-relay-confirm]')`), true, "focus on the question, not on Connect");
+
+      step(`${width} x ${height}: read, then Connect`);
+      await tap(at);
+      await app.until(`document.querySelector('#si-e')?.textContent === 'Hub unreachable'`, 30_000);
+      const dials = await app.run(`window.__dials`);
+      assert.ok(dials.length > 0 && dials.every((u) => u.startsWith("ws://127.0.0.1:1/")), `the relay it names was dialled, and no other: ${JSON.stringify(dials)}`);
     }
   } finally {
     await app.close();

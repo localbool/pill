@@ -34,6 +34,7 @@ const signIn = await load("home/SignIn", {
   "../kit/Making": "const Sweep = null;",
   "../platform": "class QrScanError extends Error {}\nconst getPlatform = () => ({});\nconst isConnectOnly = () => globalThis.__connectOnly === true;\nconst parsePairingText = () => null;",
   "./legal": "const LEGAL_LINKS = [];",
+  "./PairCapsule": "const PairCapsule = null;",
 });
 
 /** This page as loaded from `origin`: its address and whether the browser calls it secure. */
@@ -65,6 +66,20 @@ test("mixedContent and refusesPlain: an https browser page refuses plain http to
   assert.equal(signIn.refusesPlain(), false);
   pageAt("tauri://localhost/");
   assert.equal(signIn.refusesPlain(), false);
+});
+
+test("relayPieces: a relay's origin breaks between its names, the last two in one piece, and joins to what it was", () => {
+  const of = (origin) => {
+    const { scheme, host } = signIn.relayPieces(origin);
+    assert.equal(scheme + host.join(""), origin, "nothing added, nothing lost");
+    return [scheme, ...host];
+  };
+  assert.deepEqual(of("https://relay.harbour-studio.example"), ["https://", "relay.", "harbour-studio.example"]);
+  assert.deepEqual(of("https://a.b.harbour-studio.example:8443"), ["https://", "a.", "b.", "harbour-studio.example:8443"]);
+  // A name made to look like pill.link at a glance: what it really belongs to is still one piece, at the end.
+  assert.deepEqual(of("https://pill.link.evil.example"), ["https://", "pill.", "link.", "evil.example"]);
+  assert.deepEqual(of("http://localhost:7421"), ["http://", "localhost:7421"]);
+  assert.deepEqual(of("http://[::1]:7421"), ["http://", "[::1]:7421"]);
 });
 
 test("ask: a plain tailnet address on an https page is mixedContent before anything is fetched", async () => {

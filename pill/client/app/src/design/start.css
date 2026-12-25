@@ -32,51 +32,154 @@ button.gr:hover{background:var(--u-hover,var(--control-g))}
 .gs-phn .gsh{min-height:44px}
 .gs-phn .gs-guide{display:inline-flex;align-items:center;min-height:44px}
 
-/* ---------- the sign-in page: the lockup in its corner, the form in the middle ---------- */
+/* ---------- the gate: the frame of a screen with no app behind it yet. The sign-in page and its pairing screens
+   (home/SignIn.tsx, `.si`), and the first sync's (shell/InitialSync.tsx, `.isg`, sync.css) ---------- */
 .gate{position:relative;display:grid;align-items:center;min-width:0;min-height:var(--app-h,min(100%,100dvh));max-height:var(--app-h,min(100%,100dvh));padding:var(--u-safe-t,env(safe-area-inset-top,0px)) env(safe-area-inset-right,0px) var(--u-safe-b,env(safe-area-inset-bottom,0px)) env(safe-area-inset-left,0px);overflow-y:auto;overscroll-behavior:contain;box-sizing:border-box;background:var(--ground);color:var(--text)}
 .gth{position:absolute;top:var(--u-safe-t,env(safe-area-inset-top,0px));left:env(safe-area-inset-left,0px);display:flex;align-items:center;padding:12px 16px 8px 8px}
 .gth .wmk{margin-right:0}
-/* a phone: the frame's flex column (`.phn`, scoped in 9c/9a, which outranks the unscoped `.gate`) put the form at the top,
-   under the absolute lockup. Here the lockup takes its own row, so its 8px clear space is the form's top edge */
+/* a phone: the frame's flex column (`.phn`, scoped in 9c/9a, which outranks the unscoped `.gate`) put the words at the top,
+   under the absolute lockup. Here the lockup takes its own row, so its 8px clear space is their top edge */
 .gate.phn{display:grid;grid-template-rows:auto minmax(0,1fr) auto;align-items:start;max-width:none;margin:0}
 .gate.phn>.gth{position:static;justify-self:start}
-/* the foot: pill.dev's privacy policy, terms and support, quiet, centred on the bottom edge: a row of the frame's own
-   on every layout, under the form, never over it (a phone held sideways is short: the frame scrolls instead) */
-.gate:has(>.gft):not(.phn){grid-template-rows:1fr auto}
-.gft{display:flex;flex-wrap:wrap;justify-content:center;gap:4px 8px;padding:8px 16px 12px}
-.gft>a{display:inline-flex;align-items:center;min-height:32px;padding:0 8px;border-radius:8px;color:var(--text-2);text-decoration:none;font:var(--t-ui)}
-.gft>a:hover{color:var(--text);background:var(--control-g)}
-.gft>a:focus-visible{outline:2px solid var(--text);outline-offset:-2px}
-.gate.phn>.gft{padding-bottom:8px}
-@media (pointer:coarse){.gft>a{min-height:44px}}
 .gc{display:grid;gap:20px;align-content:start;justify-items:center;justify-self:center;width:100%;max-width:328px;min-height:306px;padding:0 16px;text-align:center;box-sizing:border-box}
 .gc h1{margin:0;font:var(--t-title);letter-spacing:-.01em}
-.gc .gkv{justify-self:stretch;width:100%;text-align:start}
-.gkv{display:grid;--lw:72px;--fx:12px}
-.gkr{display:grid;grid-template-columns:var(--lw) minmax(0,1fr);column-gap:16px;align-items:center;min-height:32px}
-.gkk{color:var(--text-2);white-space:nowrap;font:var(--t-ui)}
-.gkw{display:flex;min-width:0}
-.gkw>.fld{flex:1}
-.gkr.ger{grid-template-columns:minmax(0,320px);row-gap:4px;align-items:start;padding:4px 0 8px}
-.gkr.ger>.gkk{line-height:20px}
-.gkr.ger>.gkw{flex-direction:column;align-items:stretch;gap:4px}
-.gkr.ger>.gkw>.fld{flex:none;margin-inline:0;padding:0 var(--fx)}
-.frf{color:var(--text);white-space:normal;text-wrap:pretty;font:var(--t-ui)}
-.gkw>.gph{color:var(--text-2);white-space:normal;text-wrap:pretty;font:var(--t-ui)}
-/* the phone app: Scan QR code first, the address under it */
-.gsc{display:grid;gap:8px;justify-items:stretch;justify-self:stretch;width:100%}
-.gsc>.btn{min-height:44px}
-/* opened from a pairing link: what the hub said, and the wait for a signed-in device */
 .gpr{min-height:0}
-.gpw{display:flex;align-items:center;gap:10px;margin:0;color:var(--text-2);font:var(--t-ui);text-wrap:pretty}
+
+/* ---------- the sign-in page and its pairing screens. Three parts between the lockup and the foot: the words, the
+   capsule, what is done here. The capsule takes what room the other two leave, and gives it all back to a keyboard. A
+   phone reads down from the words to the thumb, as the first sync does after it; a wider window has the capsule over the
+   words, as the sync has there; a short one has them side by side. From state to state the parts keep their places ---------- */
+/* `--si-tap` a control's height; `--si-in` how far in words stand in one, clear of its round end */
+.gate.si{--si-tap:44px;--si-in:18px;--si-gap:8px;grid-template-rows:auto 1fr auto;align-items:stretch;overflow-x:hidden}
+.gate.si>.gth{position:static;justify-self:start}
+.si .gc{display:flex;flex-direction:column;align-items:stretch;justify-content:center;gap:0;max-width:392px;min-height:auto}
+/* the capsule's shadow ends well above its place's foot: the words close up to it */
+.gcp{container-type:size;position:relative;order:-1;flex:1 1 0;min-height:0;max-height:380px;margin-bottom:-20px;pointer-events:none}
+.gcp[data-none]{visibility:hidden}
+/* drawn past its place, where there is only air; the words and the buttons stand over it */
+.gcp>canvas{position:absolute;left:50%;top:50%;translate:-50% calc(-50% + var(--si-down,0px));transition:translate .7s var(--u-ease)}
+/* lying, it is half as tall: over the words, it comes down to them as it lies */
+.gcp[data-cap=held]{--si-down:28px}
+/* the flat one stands in for it: what a lost drawing left behind is not shown under it */
+.gcp[data-how=flat]>canvas{visibility:hidden}
+.si-w,.si-a{position:relative;z-index:1}
+.si-w{display:grid;justify-items:center;align-content:start;gap:8px;text-wrap:balance}
+/* connecting, then waiting for approval: the same height, so nothing moves as the words come */
+.gpg{min-height:116px}
+.si-w h1{font:600 32px/40px var(--u-sans);letter-spacing:-.025em}
+.gate.si .si-w p{margin:0;color:var(--u-text-2);font:var(--u-t-read);text-wrap:balance}
+/* its line ends after the way there, never inside it */
+.gate.si .si-w .si-mk{text-wrap:wrap}
+.si-mk>span{white-space:nowrap}
+.si-w b{font-weight:600;color:var(--u-text);white-space:nowrap}
+.si-w .gpg{gap:8px;align-content:start}
+.gate.si .si-w .si-as{margin-top:-8px}
+.si-w .gpg>.mks{max-width:120px;margin-top:8px}
+/* the sweep is all that moves here while it waits: in the text's own colour, so it is seen in Light too */
+.si .mks{background:color-mix(in srgb,var(--u-text) 14%,transparent)}
+.si .mks>.sytf{background:var(--u-text)}
+/* where the code is: the way there, as those screens name it */
+.si-at{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:0 4px}
+.si-at>.ic{width:16px;height:16px;color:var(--u-text-2)}
+
+.si-a{display:grid;grid-template-columns:minmax(0,1fr);align-content:end;min-height:calc(var(--si-tap) * 2 + var(--si-gap));margin-top:24px}
+/* one shape for all that is pressed here; `.pri` is what is offered first, and the rest a flat step off the ground */
+.gate.si .si-b{width:100%;min-width:0;height:var(--si-tap);min-height:0;gap:8px;font:var(--u-t-bar)}
+.gate.si .si-b:not(.pri){background:var(--u-control-g);color:var(--u-text)}
+.si-b+.si-b{margin-top:var(--si-gap)}
+.si-b>.ic{width:20px;height:20px}
+/* asking: a step down from an action, and the sweep over it says the rest */
+.gate.si .si-b:disabled{opacity:1;background:var(--u-control-g);color:var(--u-text-2);cursor:default}
+.gate.si .si-b:disabled:active{transform:none}
+.si-l{padding-inline:var(--si-in);margin-bottom:8px;color:var(--u-text-2);font:var(--u-t-ui);text-align:start}
+.gate.si .si-f{--fld-fill:var(--u-control-g);height:var(--si-tap);padding:0 var(--si-in);border-radius:var(--u-r-pill);background:var(--fld-fill);transition:background-color .15s}
+.gate.si .si-f:focus-within{--fld-fill:color-mix(in srgb,var(--u-text) 8%,var(--u-control-g))}
+/* the same step in Light is a grey that reads as off */
+.gate.si[data-mode=paper] .si-f:focus-within{--fld-fill:color-mix(in srgb,var(--u-text) 4%,var(--u-control-g))}
+.si-f input{font:var(--u-t-read)}
+.si-f input::placeholder{color:var(--u-text-2);opacity:1}
+.si-s{display:grid;align-items:center;min-height:20px;margin:8px var(--si-in);text-align:start}
+.si-s>.gst{max-width:120px}
+.frf{display:block;color:var(--u-text);font:var(--u-t-ui);text-wrap:pretty}
+/* what went wrong with the camera, or with the link that brought this screen back */
+.si-n{display:grid;grid-template-columns:20px minmax(0,1fr);gap:10px;margin:0 0 12px;padding:14px var(--si-in) 14px 16px;border-radius:var(--u-r-window);background:var(--u-panel);color:var(--u-text);font:var(--u-t-ui);text-align:start;text-wrap:pretty}
+.si-n>.ic{width:20px;height:20px}
+
 /* a pairing link through a relay other than pill.link: where it goes, confirmed before it pairs */
-.grc{display:grid;gap:20px;justify-items:center;justify-self:stretch;width:100%}
+.grc{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
 .grc:focus{outline:none}
-.grv{min-width:0;color:var(--text);overflow-wrap:anywhere;user-select:all}
-.gra{display:flex;flex-wrap:wrap;justify-content:center;gap:8px}
-.phn .gra{flex-direction:column;align-self:stretch;justify-self:stretch}
-.phn .gkr.ger{grid-template-columns:minmax(0,1fr);padding-top:8px}
-.phn .gkr{min-height:44px}
-.phn .gc:has(.gkr.ger .fld){padding-inline:20px}
+.gkv{display:grid;gap:10px;padding:14px var(--si-in);border-radius:var(--u-r-window);background:var(--u-panel);text-align:start}
+.gkr{display:grid;grid-template-columns:36px minmax(0,1fr);column-gap:14px;align-items:baseline}
+.gkk{color:var(--u-text-2);font:var(--u-t-ui)}
+.gkw{display:flex;min-width:0}
+.grv{min-width:0;color:var(--u-text);font:var(--u-t-code);overflow-wrap:anywhere;user-select:all}
+/* a line ends between the names of the host, never at a hyphen in one: whose relay it is is read in one piece */
+.grs{color:var(--u-text-2)}
+.grs,.grh{white-space:nowrap}
+.grl{display:inline-block;max-width:100%}
+.gra{display:grid}
+
+/* the foot: pill.dev's privacy policy, terms and support, centred on the bottom edge: a row of the frame's own on every
+   layout, under the actions, never over them (a phone held sideways is short: the frame scrolls instead). Small, and a
+   clear step away from what is pressed above it, so a thumb never takes one for the other */
+.gft{display:flex;flex-wrap:wrap;justify-content:center;gap:4px 8px;padding:20px 16px 12px}
+.gft>a{display:inline-flex;align-items:center;min-height:32px;padding:0 12px;border-radius:var(--u-r-pill);color:var(--text-2);text-decoration:none;font:var(--u-t-small)}
+.gft>a:hover{color:var(--text);background:var(--control-g)}
+.gate.phn>.gft{padding-bottom:0}
+
+/* a finger */
+@media (pointer:coarse){.gate.si{--si-tap:52px;--si-in:20px}.gft>a{min-height:44px}}
+.gate.si.phn{--si-tap:52px;--si-in:20px}
+/* a phone: the words first, and the buttons at the foot */
+.si.phn .gc{justify-content:flex-start;max-width:none;padding:12px 20px 0}
+.si.phn .gcp{--si-down:0px;order:0;max-height:none;margin-bottom:0}
+.si.phn .si-w h1{font:var(--u-t-page);letter-spacing:-.02em}
+.si.phn :is(.si-w,.gpg){min-height:108px}
+/* a title alone (a fault that says the whole of it at the field): no room kept for words that do not come */
+.si.phn .si-w.si-t{min-height:0}
+.si.phn .si-a{margin-top:0}
+/* with the keys up the foot goes: the field and Continue have the room */
+html[data-u-kb] .si>.gft{display:none}
+html[data-u-kb] .si .gc{padding-bottom:12px}
+/* a short window, a phone held sideways: the capsule beside the rest, the lockup in the corner over it, and the two
+   buttons on one row, so all of it is on screen at once */
+@media (min-width:601px) and (max-height:559.98px){
+  .gate.si{grid-template-rows:1fr auto}
+  .gate.si>.gth{position:absolute;top:auto;left:auto;align-self:start}
+  .si .gc{display:grid;grid-template:"cap ." 1fr "cap words" auto "cap acts" auto "cap ." 1fr/minmax(0,1fr) minmax(0,392px);justify-items:stretch;column-gap:24px;max-width:760px;padding-block:12px 0}
+  /* past the lockup, whose clear space its cap would stand in; as tall as the page, so it is one size whatever is beside it */
+  .si .gcp{--si-down:0px;grid-area:cap;max-height:none;margin:0;margin-inline-start:88px}
+  /* as tall as what is in them, never less: past the window the page scrolls */
+  .si-w{grid-area:words}
+  .si-w .gpg{min-height:108px}
+  .si-w h1{font:var(--u-t-page);letter-spacing:-.02em}
+  .si-a{grid-area:acts;min-height:auto;margin-top:16px}
+  .si-a:empty{min-height:var(--si-tap)}
+  .si-a,.gra{grid-template-columns:repeat(2,minmax(0,1fr));column-gap:var(--si-gap)}
+  :is(.si-a,.gra)>:not(.si-b),.si-b:only-of-type{grid-column:1/-1}
+  .si-b+.si-b{margin-top:0}
+  .gate.si .si-b{padding-inline:8px}
+  .gft{padding-block:12px 0}
+}
+
+/* the capsule where it cannot be drawn: its two halves in their own two finishes, champagne and porcelain, each shaded
+   across as a round thing is, so both stand clear of a dark ground and a light one. It takes the drawn one's poses */
+.gcf{--l:min(64cqh,72cqw,264px);position:absolute;inset:0;display:grid;justify-items:center;align-content:center;translate:0 var(--si-down,0px);rotate:12deg;transition:rotate .7s var(--u-ease),translate .7s var(--u-ease);animation:gcf-in .3s ease-out}
+.gcf>i{position:relative;width:calc(var(--l) * .37);height:calc(var(--l) * .5);border-radius:3px 3px 999px 999px;background:linear-gradient(rgb(18 19 17/.34),transparent 7%),linear-gradient(90deg,#b7b2a5,#eae6dc 14%,#f6f3ec 30%,#e9e5da 56%,#cdc8bb 82%,#aaa597);translate:0 10%;transition:translate .5s var(--u-ease)}
+.gcf>i:first-child{width:calc(var(--l) * .4);border-radius:999px 999px 3px 3px;background:linear-gradient(transparent 41%,rgb(18 19 17/.3) 41% 42%,rgb(255 255 255/.4) 42% 43%,transparent 43% 96%,rgb(18 19 17/.3) 96% 97%,transparent 97%),linear-gradient(90deg,#736a5a,#a99c85 10%,#efe8da 24%,#d2c6b0 38%,#a5977f 56%,#877a64 72%,#c4b89f 88%,#8b7f69);translate:0 -10%}
+.gcf b{position:absolute;left:50%;top:48%;width:calc(var(--l) * .42);translate:-50% -50%;rotate:-90deg;color:#1c1d1a;font:600 calc(var(--l) * .066)/1.12 var(--u-sans);text-align:center;text-wrap:balance;opacity:0;transition:opacity .3s ease-out}
+.gcp:is([data-cap=near],[data-cap=held])>.gcf>i{translate:0 1%}
+.gcp:is([data-cap=near],[data-cap=held])>.gcf>i:first-child{translate:0 -1%}
+.gcp[data-cap=off]>.gcf>i:first-child{translate:12% -14%;rotate:-14deg}
+/* waiting for approval: it lies, cap to the right, with this device's name to read */
+.gcp[data-cap=held]>.gcf{rotate:86deg}
+.gcp[data-cap=held]>.gcf b{opacity:1}
+/* its shadow, on the floor under it whichever way it stands */
+.gcp[data-how=flat]::before{content:"";position:absolute;left:50%;top:calc(50% + min(38cqh,43cqw,146px));width:min(52cqh,58cqw,214px);aspect-ratio:7;translate:-50% -50%;border-radius:50%;background:radial-gradient(closest-side,rgb(0 0 0/.62),rgb(0 0 0/.36) 40%,rgb(0 0 0/.1) 72%,transparent);transition:top .7s var(--u-ease),width .7s var(--u-ease)}
+.gate[data-mode=paper] .gcp[data-how=flat]::before{background:radial-gradient(closest-side,rgb(18 19 17/.26),rgb(18 19 17/.15) 40%,rgb(18 19 17/.04) 72%,transparent)}
+.gcp[data-how=flat][data-cap=held]::before{top:calc(50% + min(20cqh,23cqw,82px) + var(--si-down,0px));width:min(70cqh,78cqw,288px)}
+@keyframes gcf-in{from{opacity:0}}
+@media (prefers-reduced-motion:reduce){.gcp>canvas,.gcf,.gcf>i,.gcf b,.gcp[data-how=flat]::before{transition:none}.gcf{animation:none}}
+
 /* A finger: Getting started's steps and its guide link are 44px targets on every width (the phone's sheet had them). */
 @media (pointer:coarse){.gs .gs-steps button.gr{min-height:44px}.gs .gs-guide{display:inline-flex;align-items:center;min-height:44px}}

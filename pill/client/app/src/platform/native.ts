@@ -113,12 +113,18 @@ const CONTEXT_ID = /^[\x21-\x7e]{1,128}$/;
 /** The most lock-screen answers handed over at once (the native queues keep 50). */
 const MOST_ANSWERS = 50;
 
-/** A QR scan's rejection as a reason (`DENIED` and Android's `PERMISSION_DENIED`, `UNAVAILABLE`, `BUSY`); null with no code. */
+/** What iOS says, with `UNAVAILABLE` as for a missing camera, when for a moment there is no view to open a sheet from. */
+const NO_VIEW = "No view to present from";
+
+/**
+ * A QR scan's rejection as a reason (`DENIED` and Android's `PERMISSION_DENIED`, `UNAVAILABLE`, `BUSY`); null with no
+ * code. `unavailable` is no camera, for good; iOS with no view just then is an `error`, which may be tried again.
+ */
 export function qrFault(e: unknown): QrScanFault | null {
   const code = isObj(e) || e instanceof Error ? (e as { code?: unknown }).code : undefined;
   if (typeof code !== "string" || !code) return null;
   if (code === "DENIED" || code === "PERMISSION_DENIED") return "denied";
-  if (code === "UNAVAILABLE") return "unavailable";
+  if (code === "UNAVAILABLE") return (e as { message?: unknown }).message === NO_VIEW ? "error" : "unavailable";
   if (code === "BUSY") return "busy";
   return "error";
 }

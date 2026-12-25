@@ -24,6 +24,8 @@ export interface Cap {
   print?: string;
   /** How much of the print is there, 0 to 1. */
   inked?: number;
+  /** The print stands in the middle of the body, a name of several words on two lines: larger than on one. */
+  mid?: boolean;
 }
 export interface Scene {
   caps: readonly Cap[];
@@ -158,8 +160,12 @@ export function warm(then: () => void): void {
 }
 
 let pen: CanvasRenderingContext2D | null = null;
+/** Before a row's words: they stand in the middle (`Cap.mid`). And where that is on the panel, which ends under the cap. */
+const MID = "\u0001";
+const MID_X = 400;
 /** The row a name is printed on: set in the page's own face, fitted to the panel, the first time it is asked for. */
-function printed(g: GL, words: string): number {
+function printed(g: GL, print: string, mid = false): number {
+  const words = mid ? MID + print : print;
   let row = g.words.indexOf(words);
   if (row < 0) {
     row = g.used.indexOf(Math.min(...g.used));
@@ -178,7 +184,9 @@ function setRow(g: GL, row: number, words: string): void {
   }
   pen.clearRect(0, 0, PW, PH);
   if (words) {
-    let size = 236;
+    const mid = words.startsWith(MID);
+    const lines = mid ? words.slice(1).replace(/\s+(?=\S+$)/, "\n").split("\n") : [words];
+    let size = lines.length > 1 ? 150 : 236;
     pen.fillStyle = "#fff";
     pen.textBaseline = "middle";
     const set = () => {
@@ -188,12 +196,14 @@ function setRow(g: GL, row: number, words: string): void {
       } catch {}
     };
     set();
-    const w = pen.measureText(words).width;
+    const w = Math.max(...lines.map((x) => pen!.measureText(x).width));
     if (w > PW - 40) {
       size = Math.max(72, Math.floor((size * (PW - 40)) / w));
       set();
     }
-    pen.fillText(words, 20, PH / 2 + size * 0.03, PW - 40);
+    const half = Math.min(w, PW - 40) / 2;
+    pen.textAlign = mid ? "center" : "start";
+    lines.forEach((x, i) => pen!.fillText(x, mid ? Math.max(20 + half, MID_X) : 20, PH / 2 + size * (0.03 + (i - (lines.length - 1) / 2) * 0.96), PW - 40));
   }
   g.gl.bindTexture(g.gl.TEXTURE_2D, g.tex);
   g.gl.texSubImage2D(g.gl.TEXTURE_2D, 0, 0, row * PH, g.gl.RED, g.gl.UNSIGNED_BYTE, pen.canvas);
@@ -201,6 +211,10 @@ function setRow(g: GL, row: number, words: string): void {
 /** The page's face came in: what was set in another is set again. */
 export function reprint(): void {
   if (held) held.words.fill("\u0000");
+}
+/** What was drawn on is let go of, once nothing on the page draws: a few MB at a phone's size. The next draw makes its own. */
+export function shrink(): void {
+  if (held) held.cv.width = held.cv.height = 16;
 }
 
 const f = {
@@ -318,7 +332,7 @@ export function draw(to: HTMLCanvasElement, s: Scene, look: Look, spp: number, b
     f.ccol.set([...F.cap.rgb, F.cap.metal ? 1 : 0], i * 4);
     f.cmat.set([F.cap.rough, F.cap.flutes, F.cap.depth, F.cap.lathe], i * 4);
     f.bcol.set([...F.body.rgb, F.body.glass ? 1 : 0], i * 4);
-    f.bmat.set([F.body.rough, F.body.metal ? 1 : 0, c.print ? (c.inked ?? 1) : 0, c.print ? printed(g, c.print) : 0], i * 4);
+    f.bmat.set([F.body.rough, F.body.metal ? 1 : 0, c.print ? (c.inked ?? 1) : 0, c.print ? printed(g, c.print, c.mid) : 0], i * 4);
     f.ink.set(F.ink, i * 3);
   };
   const lens = ((cam.lens ?? 22) * Math.PI) / 180;

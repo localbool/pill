@@ -727,9 +727,9 @@ test("the native bridge calls PillNative and believes only well-formed answers",
 });
 
 test("a QR scan says why the camera could not be used; a cancel says nothing; the device says whether it is secure", async () => {
-  const coded = (code) => Object.assign(new Error("x"), { code });
-  for (const [code, reason] of [["DENIED", "denied"], ["PERMISSION_DENIED", "denied"], ["UNAVAILABLE", "unavailable"], ["BUSY", "busy"], ["WEIRD", "error"]]) {
-    const b = native.createNativeBridge("ios", mockPlugin({ qrScan: coded(code) }).plugin);
+  const coded = (code, words = "x") => Object.assign(new Error(words), { code });
+  for (const [code, reason, words] of [["DENIED", "denied"], ["PERMISSION_DENIED", "denied"], ["UNAVAILABLE", "unavailable"], ["BUSY", "busy"], ["WEIRD", "error"], ["UNAVAILABLE", "error", "No view to present from"]]) {
+    const b = native.createNativeBridge("ios", mockPlugin({ qrScan: coded(code, words) }).plugin);
     await assert.rejects(b.scanQr(), (e) => {
       assert.ok(e instanceof platform.QrScanError, e.name);
       assert.equal(e.reason, reason, code);

@@ -17,10 +17,9 @@
 /* A join command being made (Places, Add a machine): about the room its two lines and their note take. */
 .pdg>.pjw{min-height:96px;padding:16px;border-radius:10px;box-shadow:inset 0 0 0 1px var(--line)}
 
-/* The sign-in page: Continue while it asks the address, and the wait for a pairing to be approved. */
+/* The sign-in page: the line over Continue while it asks the address, and the wait for a pairing to be approved. */
 .gc .gst{justify-self:stretch;width:100%;max-width:240px;margin-inline:auto}
 .gpg{display:grid;justify-items:center;gap:12px;justify-self:stretch;width:100%;margin:0}
 .gpg>.gpw{justify-content:center;text-align:center}
 .gpg>.mks{max-width:240px}
 .gpg>.gph{margin:0;color:var(--text-2);font:var(--t-ui);text-wrap:pretty}
-.gc .gst.off{visibility:hidden}

@@ -1499,6 +1499,11 @@ test("sign-in: a scan the camera can't run says why; a cancel says nothing", () 
   const signIn = source("home/SignIn.tsx");
   assert.match(signIn, /setScanWhy\(scanFaultWords\(e instanceof QrScanError \? e\.reason : "error"\)\)/);
   assert.match(signIn, /\/\/ Cancelled: nothing to say\.\n\s+if \(text === null\) return;/);
+  // iOS says `UNAVAILABLE` of two things, told apart by their words (`qrFault`): only a missing camera takes Scan off the page.
+  const swift = readFileSync(resolve(SRC, "../../../mobile/ios/PillNativePlugin/PillNativePlugin.swift"), "utf8");
+  const scan = swift.slice(swift.indexOf("@objc func qrScan("), swift.indexOf("// MARK: - Haptics"));
+  assert.deepEqual([...scan.matchAll(/call\.reject\("([^"]+)", "UNAVAILABLE"\)/g)].map((m) => m[1]), ["This device has no camera", "No view to present from"]);
+  assert.match(source("platform/native.ts"), /const NO_VIEW = "No view to present from";/);
 });
 
 test("connect-only: Scan QR code pairs through the pairing screen, never by itself; the app never runs a node", () => {

@@ -1,15 +1,20 @@
-// The sign-in page (board 10i, "In the app: the address first"), drawn when
-// this device holds no hub yet and the address it was opened from gives it
-// none: the address, and what is wrong with it. Opened from a pairing link, it
-// pairs instead (`Pairing`): the hub holds the request while a signed-in member
-// approves or denies it (Settings, Devices), and this screen waits. A link
-// through a relay other than pill.link pairs only once confirmed here.
+// The sign-in page, drawn when this device holds no hub yet and the address it
+// was opened from gives it none. The phone app scans a pairing code first, a
+// pasted link one press away; a browser asks for the link or the address, and
+// says what is wrong with it. Opened from a pairing link, it pairs instead
+// (`Pairing`): the hub holds the request while a signed-in member approves or
+// denies it (Settings, Devices), and this screen waits. A link through a relay
+// other than pill.link pairs only once confirmed here. All of it stands in one
+// frame (`Frame`): the words, the capsule, and what is done here at the foot, so
+// from one state to the next only the words and the capsule's cap move.
 
-import { Show, createSignal, onSettled } from "solid-js";
+import { Show, createSignal, flush, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { PairError, PairLinkError, isLoopbackHost, pageIsSecure, pair, pairRelay, parsePairLink, relayLineUrl, withScheme } from "@pill/sync";
-import { LOCKUP } from "../ui";
+import { Ic, LOCKUP } from "../ui";
 import { Sweep } from "../kit/Making";
+import { PairCapsule } from "./PairCapsule";
+import type { CapStage } from "./PairCapsule";
 import { QrScanError, getPlatform, isConnectOnly, parsePairingText } from "../platform";
 import { LEGAL_LINKS } from "./legal";
 import type { QrScanFault } from "../platform";
@@ -260,11 +265,35 @@ const SAID: Record<Fault, string> = {
 };
 
 /**
+ * The frame the sign-in page and the pairing screens share. The lockup stands where the app's own does, so it does not
+ * move as this screen signs in, and pill.dev's own pages (privacy, terms, support) are at the foot of each.
+ */
+function Frame(props: { phone: boolean; mode: "ink" | "paper"; children: JSX.Element }): JSX.Element {
+  return (
+    <div class="bd">
+      <div class={{ scr: true, pd: true, gate: true, si: true, phn: props.phone }} data-mode={props.mode}>
+        <header class="gth">
+          <span class="wmk" role="img" aria-label="pill.dev" innerHTML={LOCKUP} />
+        </header>
+        {props.children}
+        <nav class="gft" aria-label="pill.dev">
+          {LEGAL_LINKS.map((l) => (
+            <a href={l.href} target="_blank" rel="noopener noreferrer">
+              {l.short}
+            </a>
+          ))}
+        </nav>
+      </div>
+    </div>
+  );
+}
+
+/**
  * Opened from a pairing link: pairs, then waits while a signed-in member approves this screen. A link through a
  * relay other than pill.link asks first, showing the relay and the hub it names: it pairs only once confirmed, and
  * Cancel drops it (`onCancel`). A hub not reached says so with Retry, which tries the same link again (kept in
- * memory: the address lost it as soon as it was read). A hub that said no hands over to the sign-in page
- * (`onRefused`).
+ * memory: the address lost it as soon as it was read), and with Cancel, as the phone app has no other way back. A hub
+ * that said no hands over to the sign-in page (`onRefused`).
  */
 export function Pairing(props: {
   link: Link;
@@ -274,7 +303,7 @@ export function Pairing(props: {
   mode: "ink" | "paper";
   onSignedIn: (c: Config) => void;
   onRefused: (fault: Fault) => void;
-  /** Cancel on the relay's question: the link is dropped, and the sign-in page opens. */
+  /** Cancel on the relay's question, or on a hub not reached: the link is dropped, and the sign-in page opens. */
   onCancel: () => void;
 }): JSX.Element {
   const [state, setState] = createSignal<"asking" | "waiting" | "confirm" | Fault>("asking", { ownedWrite: true });
@@ -310,70 +339,117 @@ export function Pairing(props: {
   };
   onSettled(() => void go());
   const fault = () => (state() === "asking" || state() === "waiting" || state() === "confirm" ? null : (state() as Fault));
+  const cap = (): CapStage => (fault() ? "off" : state() === "confirm" ? "open" : state() === "waiting" ? "held" : "near");
   return (
-    <div class="bd">
-      <div class={{ scr: true, pd: true, gate: true, phn: props.phone }} data-mode={props.mode}>
-        <header class="gth">
-          <span class="wmk" role="img" aria-label="pill.dev" innerHTML={LOCKUP} />
-        </header>
-        <div class="gc gpr">
-          <h1>Sign in</h1>
+    <Frame phone={props.phone} mode={props.mode}>
+      <div class="gc gpr">
+        <div class="si-w">
           <Show
             when={fault()}
             fallback={
               <Show
-                when={state() === "confirm" && relay()}
+                when={state() === "confirm"}
                 fallback={
                   // Connecting to the hub, then waiting for a signed-in device to approve this one: a hairline sweep
-                  // under the words, never a dot.
+                  // under the words, never a dot. The name is the one the approval shows (Settings, Devices).
                   <div class="gpg" role="status" aria-live="polite">
-                    <p class="gpw" data-pairing={state()}>
+                    <h1 class="gpw" data-pairing={state()}>
                       {state() === "waiting" ? "Waiting for approval" : "Connecting to hub…"}
-                    </p>
-                    <Sweep />
+                    </h1>
                     <Show when={state() === "waiting"}>
                       <p class="gph">Approve this screen on a signed-in device</p>
+                      <p class="si-as">
+                        It shows there as <b>{deviceName()}</b>
+                      </p>
                     </Show>
+                    <Sweep />
                   </div>
                 }
               >
-                {(r) => <RelayConfirm relay={r()} onConnect={connect} onCancel={() => props.onCancel()} />}
+                <h1>Check this relay</h1>
+                <p class="gph" id="rc-d">
+                  This link pairs through a relay other than <b>pill.link</b>
+                </p>
               </Show>
             }
           >
-            <p class="frf" id="si-e" role="alert">
-              {fault() === "unreachable" ? "Hub unreachable" : SAID[fault()!]}
-            </p>
-            <button type="button" class="btn pri" onClick={() => void go()}>
-              Retry
-            </button>
+            <div role="alert">
+              <h1 id="si-e">{fault() === "unreachable" ? "Hub unreachable" : SAID[fault()!]}</h1>
+            </div>
+            <Show when={fault() === "unreachable"}>
+              <p class="gph">Check that the hub is running and this device is online</p>
+            </Show>
           </Show>
         </div>
+        <PairCapsule at={cap()} name={deviceName()} />
+        <div class="si-a">
+          <Show when={fault()}>
+            <button type="button" class="btn pri si-b" onClick={() => void go()}>
+              Retry
+            </button>
+            <button type="button" class="btn si-b" onClick={() => props.onCancel()}>
+              Cancel
+            </button>
+          </Show>
+          <Show when={state() === "confirm" && relay()}>{(r) => <RelayConfirm relay={r()} onConnect={connect} onCancel={() => props.onCancel()} />}</Show>
+        </div>
       </div>
-    </div>
+    </Frame>
   );
 }
 
 /**
+ * A relay's origin in the pieces a line may end between: its scheme, each name of its host, and the last two with the
+ * port as one, since whose relay it is is read there (`https://`, `relay.`, `harbour-studio.example:8443`). Joined, they
+ * are the origin as it was.
+ */
+export function relayPieces(origin: string): { scheme: string; host: string[] } {
+  const at = origin.indexOf("://");
+  const scheme = at < 0 ? "" : origin.slice(0, at + 3);
+  const names = origin.slice(scheme.length).split(".");
+  return { scheme, host: [...names.slice(0, -2).map((n) => `${n}.`), names.slice(-2).join(".")] };
+}
+
+/** How long (ms) the relay's question is up before Connect takes a press: longer than a double tap, shorter than a read. */
+const UNREAD_MS = 500;
+
+/**
  * A relay other than pill.link, before it pairs: the relay's canonical origin and the hub its key names, both as
  * written, so a link someone else made is never followed unseen. Focus moves to the question as it opens (the
- * pairing line or a pasted address it replaces may have held it), so a screen reader says it; never to Connect, so
- * a stray Enter cannot confirm.
+ * pairing line or a pasted address it replaces may have held it), so a screen reader says it, by the words over the
+ * capsule (`rc-d`, Pairing's); never to Connect, so a stray Enter cannot confirm. Nor can a stray tap: on a phone
+ * Connect stands where the sign-in page's Continue did, so a press in its first `UNREAD_MS` is let go.
  */
 function RelayConfirm(props: { relay: RelayAsk; onConnect: () => void; onCancel: () => void }): JSX.Element {
   let box: HTMLDivElement | undefined;
-  onSettled(() => box?.focus());
+  // When it was first drawn; until then nobody has seen it.
+  let shown = Infinity;
+  onSettled(() => {
+    box?.focus();
+    const frame = requestAnimationFrame(() => (shown = performance.now()));
+    return () => cancelAnimationFrame(frame);
+  });
+  // By when it was pressed, not when it is heard: a page busy drawing hears a tap late. One let go gives the focus a
+  // press brings to Connect back to the question.
+  const connect = (e: MouseEvent) => {
+    if (e.timeStamp - shown < UNREAD_MS) box?.focus();
+    else props.onConnect();
+  };
   return (
     <div class="grc" data-relay-confirm="" role="group" aria-labelledby="rc-d" tabindex="-1" ref={(el) => (box = el)}>
-      <p class="gpw" id="rc-d">
-        This link pairs through a relay other than pill.link
-      </p>
       <div class="gkv">
         <div class="gkr">
           <span class="gkk">Relay</span>
           <span class="gkw">
             <code class="grv" id="rc-r" data-relay={props.relay.relay}>
-              {props.relay.relay}
+              <span class="grs">{relayPieces(props.relay.relay).scheme}</span>
+              {relayPieces(props.relay.relay).host.map((piece) => (
+                <>
+                  <wbr />
+                  {/* one too long for a phone's line starts on its own, and breaks where it must */}
+                  <span class={piece.length > 24 ? "grl" : "grh"}>{piece}</span>
+                </>
+              ))}
             </code>
           </span>
         </div>
@@ -387,10 +463,10 @@ function RelayConfirm(props: { relay: RelayAsk; onConnect: () => void; onCancel:
         </div>
       </div>
       <div class="gra">
-        <button type="button" class="btn pri" aria-describedby="rc-d rc-r" onClick={() => props.onConnect()}>
+        <button type="button" class="btn pri si-b" aria-describedby="rc-d rc-r" onClick={connect}>
           Connect via this relay
         </button>
-        <button type="button" class="btn" onClick={() => props.onCancel()}>
+        <button type="button" class="btn si-b" onClick={() => props.onCancel()}>
           Cancel
         </button>
       </div>
@@ -420,16 +496,23 @@ export function scannedLink(text: string | null): { link: Link; at: string } | n
 
 /** What the sign-in page says when the camera can't scan. */
 export function scanFaultWords(why: QrScanFault): string {
-  if (why === "denied") return "Pill can't use the camera. Allow camera access in Settings, or paste the pairing link.";
+  if (why === "denied") return `Pill can't use the camera. Allow it in this ${thisDevice()}'s settings, or use a pairing link.`;
   if (why === "unavailable") return "This device has no camera to scan with. Paste the pairing link instead.";
   // A scan already open, a share sheet of the app's up, or the scanner's present dropped by the system.
   if (why === "busy") return "Couldn't open the camera while something else is open. Close it and try again.";
   return "Couldn't open the camera. Try again, or paste the pairing link.";
 }
 
+/** What the phone app pairs, as its first screen names it. */
+function thisDevice(): string {
+  const name = deviceName();
+  return /^(iPhone|iPad|Android)/.test(name) ? name : "device";
+}
+
 /**
  * The sign-in page. `fault`: what is wrong with `address`, or null when nothing is: a page served by a host with no
- * hub behind it (`appOnly`) opens with no address and says where a pairing link is made.
+ * hub behind it (`appOnly`) opens with no address and says where a pairing link is made. With a camera (`scan`: the
+ * phone app) the code is scanned first, and the field comes at a press; a browser shows the field at once.
  */
 export function SignIn(props: { address: string; fault: Fault | null; phone: boolean; mode: "ink" | "paper"; onSignedIn: (c: Config) => void; onLink?: (link: Link, at: string) => void; scan?: boolean }): JSX.Element {
   const [fault, setFault] = createSignal<Fault | null>(props.fault);
@@ -437,13 +520,24 @@ export function SignIn(props: { address: string; fault: Fault | null; phone: boo
   // The phone app pairs by its camera first: the pairing code a signed-in screen shows (Settings, Devices).
   const scans = () => props.scan ?? isConnectOnly();
   const [scanWhy, setScanWhy] = createSignal("");
+  // Not allowed the camera: another scan is refused the same way, so the link is what is offered first. With none, no
+  // scan is offered at all.
+  const [camera, setCamera] = createSignal<"" | "denied" | "none">("");
+  // The field: always there in a browser, on the phone app once asked for.
+  const [asked, setAsked] = createSignal(false);
+  const typing = () => !scans() || asked();
   const scan = async () => {
+    // What was said of the last try, or of an address, is not said of this one.
     setScanWhy("");
+    setFault(null);
+    setCamera("");
     let text: string | null;
     try {
       text = await getPlatform().scanQr();
     } catch (e) {
-      // The camera could not be used: said, so the button never seems to do nothing.
+      // The camera could not be used: said, so the button never seems to do nothing. With none, the field is the way.
+      if (e instanceof QrScanError && e.reason === "unavailable") (setAsked(true), setCamera("none"));
+      if (e instanceof QrScanError && e.reason === "denied") setCamera("denied");
       return void setScanWhy(scanFaultWords(e instanceof QrScanError ? e.reason : "error"));
     }
     // Cancelled: nothing to say.
@@ -453,10 +547,24 @@ export function SignIn(props: { address: string; fault: Fault | null; phone: boo
     props.onLink(got.link, got.at);
   };
   let input: HTMLInputElement | undefined;
+  /** From the code to the field: what was said of the one is not said of the other. */
+  const type = () => {
+    setScanWhy("");
+    setFault(null);
+    setAsked(true);
+    // In the same press, or iOS keeps its keyboard down.
+    flush();
+    input?.focus();
+  };
+  // What was typed, kept as this page draws again: a fault said under it once emptied the field, and "Try again" then had
+  // nothing to try. Null until something is: the page's own address, which may still be on its way.
+  const [typed, setTyped] = createSignal<string | null>(null);
   // Where a pairing link is made: for a screen the hub serves unpaired, and always on a page with no hub behind it
   // (no address of its own), whatever went wrong there: a new pairing link is what it needs.
   // Never under a plain tailnet address this page refused: what it needs is the tailnet's https name, said above.
   const hint = () => fault() !== "mixedContent" && (fault() === "notPaired" || !props.address);
+  // What was wrong is not said of the try under way: said again after it, it is heard again.
+  const said = () => (busy() ? null : fault());
   const submit = async (e: SubmitEvent) => {
     e.preventDefault();
     if (busy()) return;
@@ -470,74 +578,110 @@ export function SignIn(props: { address: string; fault: Fault | null; phone: boo
     else props.onSignedIn(got);
   };
   return (
-    <div class="bd">
-      <div class={{ scr: true, pd: true, gate: true, phn: props.phone }} data-mode={props.mode}>
-        <header class="gth">
-          <span class="wmk" role="img" aria-label="pill.dev" innerHTML={LOCKUP} />
-        </header>
-        <form class="gc" onSubmit={submit}>
-          <h1>Sign in</h1>
-          <Show when={scans()}>
-            <div class="gsc">
-              <button type="button" class="btn pri" onClick={() => void scan()}>
-                Scan QR code
-              </button>
-              <Show when={scanWhy()}>
-                <span class="frf" role="status">
-                  {scanWhy()}
+    <Frame phone={props.phone} mode={props.mode}>
+      <form class="gc" onSubmit={submit}>
+        <div class={{ "si-w": true, "si-t": !scans() && !hint() }}>
+          <h1>{scans() ? `Pair this ${thisDevice()}` : "Sign in"}</h1>
+          <Show
+            when={scans()}
+            fallback={
+              <Show when={hint()}>
+                <p class="gph si-mk" id="si-h">
+                  Make a pairing link in <b>Settings, Devices</b> <span>on a signed-in screen</span>
+                </p>
+              </Show>
+            }
+          >
+            <p class="gph" id="si-h">
+              On a signed-in device, open{" "}
+              <span class="si-at">
+                <b>Settings</b>
+                <Ic i="i-chev" />
+                <b>Devices</b>
+                <Ic i="i-chev" />
+                <b>Pair a device</b>
+              </span>
+            </p>
+          </Show>
+        </div>
+        <PairCapsule at={busy() ? "near" : "open"} name={deviceName()} />
+        <div class="si-a">
+          <Show when={scanWhy()}>
+            <p class="si-n" role="status">
+              <Ic i="i-fault" />
+              <span>{scanWhy()}</span>
+            </p>
+          </Show>
+          <Show
+            when={typing()}
+            fallback={
+              <>
+                <Show when={fault()}>
+                  <p class="si-n" role="status">
+                    <Ic i="i-fault" />
+                    <span id="si-e">{SAID[fault()!]}</span>
+                  </p>
+                </Show>
+                <button type="button" class={{ btn: true, "si-b": true, pri: camera() !== "denied" }} aria-describedby="si-h" onClick={() => void scan()}>
+                  <Ic i="i-qr" />
+                  Scan QR code
+                </button>
+                <button type="button" class={{ btn: true, "si-b": true, pri: camera() === "denied" }} onClick={() => type()}>
+                  Use a pairing link
+                </button>
+              </>
+            }
+          >
+            <label class="si-l" for="si-i">
+              Pairing link or hub address
+            </label>
+            <div class="fld si-f">
+              <input
+                ref={(el) => (input = el)}
+                id="si-i"
+                type="text"
+                inputmode="url"
+                enterkeyhint="go"
+                value={typed() ?? props.address}
+                autocomplete="url"
+                autocapitalize="off"
+                autocorrect="off"
+                spellcheck="false"
+                placeholder="https://pill.link/…"
+                aria-invalid={said() ? "true" : undefined}
+                aria-describedby={said() && hint() ? "si-e si-h" : said() ? "si-e" : hint() ? "si-h" : undefined}
+                onInput={(e) => {
+                  setTyped(e.currentTarget.value);
+                  setFault(null);
+                }}
+              />
+            </div>
+            {/* One line for how it goes: a hairline sweep while the address is asked, then what was wrong. Its room is kept
+                while there is neither, so nothing moves. */}
+            <div class="si-s">
+              <Show when={busy()}>
+                <Sweep class="gst" />
+              </Show>
+              <Show when={said()}>
+                <span class="frf" id="si-e" role="status">
+                  {SAID[said()!]}
                 </span>
               </Show>
             </div>
+            <button type="submit" class="btn pri si-b" disabled={busy()} aria-busy={busy() ? "true" : undefined}>
+              {busy() ? "Connecting…" : fault() === "unreachable" ? "Try again" : "Continue"}
+            </button>
+            <Show when={scans() && camera() !== "none"}>
+              {/* It scans, as on the page before, and a scan given up comes back to the field with what was typed. Not
+                  while an address is asked: its answer would land on the scan. */}
+              <button type="button" class="btn si-b" disabled={busy()} onClick={() => void scan()}>
+                <Ic i="i-qr" />
+                Scan QR code
+              </button>
+            </Show>
           </Show>
-          <div class="gkv gkf">
-            <div class="gkr ger">
-              <span class="gkk" aria-hidden="true">
-                Address
-              </span>
-              <span class="gkw">
-                <label class="fld">
-                  <span class="sr">Address</span>
-                  <input
-                    ref={(el) => (input = el)}
-                    type="text"
-                    inputmode="url"
-                    value={props.address}
-                    autocomplete="url"
-                    autocapitalize="off"
-                    autocorrect="off"
-                    spellcheck="false"
-                    aria-invalid={fault() ? "true" : undefined}
-                    aria-describedby={fault() && hint() ? "si-e si-h" : fault() ? "si-e" : hint() ? "si-h" : undefined}
-                    onInput={() => setFault(null)}
-                  />
-                </label>
-                <Show when={fault()}>
-                  <span class="frf" id="si-e" role="status">
-                    {SAID[fault()!]}
-                  </span>
-                </Show>
-                <Show when={hint()}>
-                  <span class="gph q" id="si-h">
-                    Make a pairing link in Settings, Devices on a signed-in screen
-                  </span>
-                </Show>
-              </span>
-            </div>
-          </div>
-          <button type="submit" class={scans() ? "btn" : "btn pri"} disabled={busy()} aria-busy={busy() ? "true" : undefined}>
-            {busy() ? "Connecting…" : fault() === "unreachable" ? "Try again" : "Continue"}
-          </button>
-          {/* Asking the address: a hairline sweep under Continue, its row kept while idle so nothing moves. */}
-          <Sweep class={busy() ? "gst" : "gst off"} />
-        </form>
-        <nav class="gft" aria-label="pill.dev">
-          {LEGAL_LINKS.map((l) => (
-            <a href={l.href} target="_blank" rel="noopener noreferrer">
-              {l.short}
-            </a>
-          ))}
-        </nav>
-      </div>
-    </div>
+        </div>
+      </form>
+    </Frame>
   );
 }

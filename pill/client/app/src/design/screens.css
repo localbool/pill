@@ -1566,21 +1566,14 @@
 :where(.s10e) .gkk,.gkk:where(.s10e){color:var(--text-2);white-space:nowrap}
 :where(.s10e) .gkw,.gkw:where(.s10e){display:flex;min-width:0}
 :where(.s10e) .gkw>.fld,.gkw:where(.s10e)>.fld,.gkw>.fld:where(.s10e){flex:1}
-:where(.s10e) .gkr.ger,.gkr.ger:where(.s10e){grid-template-columns:minmax(0,320px);row-gap:4px;align-items:start;padding:4px 0 8px}
-:where(.s10e) .gkr.ger>.gkk,.gkr.ger:where(.s10e)>.gkk,.gkr.ger>.gkk:where(.s10e){line-height:20px}
-:where(.s10e) .gkr.ger>.gkw,.gkr.ger:where(.s10e)>.gkw,.gkr.ger>.gkw:where(.s10e){flex-direction:column;align-items:stretch;gap:4px}
 
-:where(.s10e) .fld:is(.gkr.ger>.gkw>:where(.fld)),.gkr.ger>.gkw>.fld:where(.s10e){flex:none;margin-inline:0;padding:0 var(--fx)}
 :where(.s10e) .frf,.frf:where(.s10e){color:var(--text);white-space:normal;text-wrap:pretty}
 :where(.s10e) .frf.q,.frf.q:where(.s10e){color:var(--text-2)}
 .phn :where(.s10e) .gkr,.phn .gkr:where(.s10e){min-height:44px}
 
 .phn :where(.s10e) :is(.fld,.srch),.phn :is(.fld,.srch):where(.s10e){position:relative}
 .phn :where(.s10e) :is(.fld,.srch)::before,.phn :is(.fld,.srch):where(.s10e)::before{content:"";position:absolute;inset:min(0px,calc(50% - 22px)) 0;border-radius:inherit}
-.phn :where(.s10e) .gkr.ger,.phn .gkr.ger:where(.s10e){grid-template-columns:minmax(0,1fr);padding-top:8px}
 
-.phn :where(.s10e) .sheet:has(:is(.gkr.ger .fld,.mtp>.srch):not(:is(.ffr,.sec) *)),.phn .sheet:has(:is(.gkr.ger .fld,.mtp>.srch):not(:is(.ffr,.sec) *)):where(.s10e){--shx:20px;--shr:20px}
-.phn :where(.s10e) :is(.ffr,.sec):has(.gkr.ger .fld),.phn :is(.ffr,.sec):has(.gkr.ger .fld):where(.s10e){padding-inline:20px}
 
 :where(.s10e) .scrim,.scrim:where(.s10e){position:absolute;inset:0;z-index:4;background:var(--shade)}
 :where(.s10e) .sheet,.sheet:where(.s10e){position:absolute;left:0;right:0;bottom:0;z-index:5;display:flex;flex-direction:column;max-height:calc(100% - 48px);border-radius:12px 12px 0 0;background:var(--panel);--step:var(--control);--surf:var(--panel)}
@@ -2055,21 +2048,14 @@
 :where(.s10g) .gkk,.gkk:where(.s10g){color:var(--text-2);white-space:nowrap}
 :where(.s10g) .gkw,.gkw:where(.s10g){display:flex;min-width:0}
 :where(.s10g) .gkw>.fld,.gkw:where(.s10g)>.fld,.gkw>.fld:where(.s10g){flex:1}
-:where(.s10g) .gkr.ger,.gkr.ger:where(.s10g){grid-template-columns:minmax(0,320px);row-gap:4px;align-items:start;padding:4px 0 8px}
-:where(.s10g) .gkr.ger>.gkk,.gkr.ger:where(.s10g)>.gkk,.gkr.ger>.gkk:where(.s10g){line-height:20px}
-:where(.s10g) .gkr.ger>.gkw,.gkr.ger:where(.s10g)>.gkw,.gkr.ger>.gkw:where(.s10g){flex-direction:column;align-items:stretch;gap:4px}
 
-:where(.s10g) .fld:is(.gkr.ger>.gkw>:where(.fld)),.gkr.ger>.gkw>.fld:where(.s10g){flex:none;margin-inline:0;padding:0 var(--fx)}
 :where(.s10g) .frf,.frf:where(.s10g){color:var(--text);white-space:normal;text-wrap:pretty}
 :where(.s10g) .frf.q,.frf.q:where(.s10g){color:var(--text-2)}
 .phn :where(.s10g) .gkr,.phn .gkr:where(.s10g){min-height:44px}
 
 .phn :where(.s10g) :is(.fld,.srch),.phn :is(.fld,.srch):where(.s10g){position:relative}
 .phn :where(.s10g) :is(.fld,.srch)::before,.phn :is(.fld,.srch):where(.s10g)::before{content:"";position:absolute;inset:min(0px,calc(50% - 22px)) 0;border-radius:inherit}
-.phn :where(.s10g) .gkr.ger,.phn .gkr.ger:where(.s10g){grid-template-columns:minmax(0,1fr);padding-top:8px}
 
-.phn :where(.s10g) .sheet:has(:is(.gkr.ger .fld,.mtp>.srch):not(:is(.ffr,.sec) *)),.phn .sheet:has(:is(.gkr.ger .fld,.mtp>.srch):not(:is(.ffr,.sec) *)):where(.s10g){--shx:20px;--shr:20px}
-.phn :where(.s10g) :is(.ffr,.sec):has(.gkr.ger .fld),.phn :is(.ffr,.sec):has(.gkr.ger .fld):where(.s10g){padding-inline:20px}
 
 :where(.s10g) .fld:is(.gkv :where(.fld)),.gkv .fld:where(.s10g){height:32px}
 :where(.s10g) input:is(.gkv .fld :where(input)){height:30px}
@@ -2140,7 +2126,7 @@
 :where(.s10g) .ask:not(.phn *):has(.acts>.btn),.ask:not(.phn *):has(.acts>.btn):where(.s10g){padding:24px}
 
 :where(.s10g) .ask:not(.phn *):has(.acts>.btn):is(.msgs :where(.ask)),.msgs .ask:not(.phn *):has(.acts>.btn):where(.s10g){padding:24px}
-:where(.s10g) .sec:not(.phn *):has(.set>.btn:first-child,.kv>.chips,.kv>.pk,.gkr.ger .fld,.set>.fld),.sec:not(.phn *):has(.set>.btn:first-child,.kv>.chips,.kv>.pk,.gkr.ger .fld,.set>.fld):where(.s10g){padding-inline:24px}
+:where(.s10g) .sec:not(.phn *):has(.set>.btn:first-child,.kv>.chips,.kv>.pk,.set>.fld),.sec:not(.phn *):has(.set>.btn:first-child,.kv>.chips,.kv>.pk,.set>.fld):where(.s10g){padding-inline:24px}
 
 .phn :where(.s10g) .set>.btn:only-child,.phn .set:where(.s10g)>.btn:only-child,.phn .set>.btn:only-child:where(.s10g){margin-left:auto}
 
