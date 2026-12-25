@@ -387,6 +387,26 @@ test("C: a sheet's head and a table's cells keep their uneven room by the words'
   assert.match(rules(css("design/usage2.css"), /^\.uu-svg$/)[0][1], /^direction: ltr;/);
 });
 
+// ------------------------------------------------------------------------------------------------- the probe itself
+
+test("the probe given up on says why, not what the stopped hub's CLI answers", async () => {
+  const { settled } = await import("./rtl-bidi-probe.mjs");
+  const app = { hub: resolve(here, "no-such-hub"), demoLog: () => "realistic: settled" };
+  await assert.rejects(settled(app, "thr_x", { signal: AbortSignal.abort(new Error("the test was given up on")) }), /^Error: the test was given up on$/);
+});
+
+test("a changes card that never came is said first, however long its machine's answer", async () => {
+  const { openChanges } = await import("./rtl-bidi-probe.mjs");
+  const app = {
+    run: async () => ({ asked: "x".repeat(1000) }),
+    until: async (expression) => {
+      throw new Error(`not in time: ${expression}`);
+    },
+  };
+  // As runProbes says a failure: its first 240 characters.
+  await assert.rejects(openChanges(app, "prj_x", "thr_x"), (e) => /^not in time: .*pz-d'\)\.length === 3; now \{"asked":"x+$/.test(e.message.slice(0, 240)));
+});
+
 // ------------------------------------------------------------------------------------------------- live
 
 const HUB = resolve(here, "../../../target/release/pill-hub");

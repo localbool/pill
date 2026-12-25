@@ -4,14 +4,16 @@
 // seeded.json and hub/owner) and never one a hub is running on; and a folder an older hub left (thread tokens kept
 // unsealed) is refused in words that say what to do, then seeded fresh with --reset. A folder that holds other files
 // is never seeded into, nor marked; keys sealed under another master key are refused in their own words; and the
-// Studio server is started again once if it stops, and the demo stops if it stops again.
+// Studio server is started again once if it stops, and the demo stops if it stops again. A demo stopped while it starts
+// takes its hub with it, and one whose hub goes while it is seeded keeps no seeded.json.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { connect } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { LEASE, RICH_PROJECTS, RICH_SWARMS, RICH_THREADS } from "../demo/rich.mjs";
@@ -24,6 +26,22 @@ const rows = (hub, kind) => JSON.parse(execFileSync(HUB, ["get", "rows", JSON.st
 const nodesNow = (hub) => JSON.parse(execFileSync(HUB, ["get", "nodes", "{}", "--data", hub]).toString()).result.nodes;
 /** Removes a test's folder, with retries: the hub may still be writing as it stops on a slow disk. */
 const cleanup = (dir) => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/** `end` once it comes, else `late` after `ms`; its timer never keeps the tests running. */
+const within = (end, ms, late) => Promise.race([end, new Promise((r) => setTimeout(() => r(late()), ms).unref())]);
+/** Whether a hub answers on a demo folder's command socket now. */
+const answers = (data) =>
+  new Promise((res) => {
+    const c = connect(join(data, "hub", "hub.sock"));
+    c.once("connect", () => (c.destroy(), res(true)));
+    c.once("error", () => res(false));
+  });
+/** Waits up to `ms` for a demo folder's hub to stop answering; whether it did. */
+const hubGone = async (data, ms = 10_000) => {
+  for (const end = Date.now() + ms; await answers(data); await sleep(50)) if (Date.now() > end) return false;
+  return true;
+};
 
 /** The longest lease the hub grants a claim (`MAX_ITEM_LEASE_MS`), read from its own source. */
 const MAX_LEASE = (() => {
@@ -70,10 +88,12 @@ function demo(args, until, ms = 120_000) {
     if (child.exitCode !== null || child.signalCode !== null) return;
     const gone = new Promise((r) => child.once("exit", r));
     child.kill("SIGTERM");
-    await Promise.race([gone, new Promise((r) => setTimeout(r, 5_000))]);
-    await new Promise((r) => setTimeout(r, 200));
+    await Promise.race([gone, sleep(5_000)]);
+    // Its hub too, which may outlive it: no longer answering, then a moment to close its files.
+    await hubGone(args[args.indexOf("--dir") + 1]);
+    await sleep(200);
   };
-  return { done, stop, sees, ended, log: () => log };
+  return { done, stop, sees, ended, pid: child.pid, kill: (signal) => child.kill(signal), log: () => log };
 }
 
 test("the rich seed goes in whole and holds every state the screens draw", async () => {
@@ -333,7 +353,12 @@ test("keys sealed under another master key are refused in words that say what to
     chmodSync(key, 0o600);
     writeFileSync(key, "ab".repeat(32) + "\n");
     chmodSync(key, 0o400);
+    // The last hub's hold on its log, kept as one slow to leave keeps it.
+    const held = openSync(join(data, "hub.log"), "r+");
     const other = await demo(["--dir", data, "--lean"], null, 60_000).done;
+    writeSync(held, "a last line\n", 100_000);
+    closeSync(held);
+    assert.ok(!readFileSync(join(data, "hub.log")).includes(0), "the last hub's lines go to its own log, not into this one's");
     assert.equal(other.code, 1, other.log.slice(-2000));
     assert.match(other.log, /sealed under a different master key than this hub has/);
     assert.match(other.log, /PILL_MASTER_KEY_HEX or PILL_KEY_FILE/);
@@ -373,6 +398,58 @@ test("the Studio server is started again once if it stops, and the demo stops if
     const { code, log: after } = await Promise.race([d.ended, new Promise((r) => setTimeout(() => r({ code: null, log: d.log() }), 30_000))]);
     assert.equal(code, 1, after.slice(-2000));
     assert.match(after, /the Studio server stopped again/);
+  } finally {
+    await d.stop();
+    await cleanup(dir);
+  }
+});
+
+test("a demo stopped while it starts takes its hub with it", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "pill-seed-"));
+  try {
+    for (const [name, signal, reached] of [
+      ["its hub coming up", "SIGTERM", (d, data) => existsSync(join(data, "hub.log"))],
+      ["its nodes dialling in", "SIGTERM", (d) => /node: Studio server is up/.test(d.log())],
+      ["its nodes dialling in, by Ctrl-C", "SIGINT", (d) => /node: Studio server is up/.test(d.log())],
+    ]) {
+      const data = join(dir, name.replace(/\W+/g, "-"));
+      const d = demo(["--dir", data, "--bare"], null, 60_000);
+      for (const end = Date.now() + 60_000; !reached(d, data) && Date.now() < end; ) await sleep(5);
+      assert.ok(reached(d, data), `${name}: not reached: ${d.log().slice(-2000)}`);
+      d.kill(signal);
+      const { code } = await within(d.ended, 15_000, () => ({ code: "still running" }));
+      assert.equal(code, 0, `${name}: stopped by its own handler (null: by the signal itself): ${d.log().slice(-2000)}`);
+      assert.doesNotMatch(d.log(), /app: http/, `${name}: stopped before it was up`);
+      // Long enough for a hub left behind to come up and answer.
+      await sleep(2_000);
+      assert.ok(await hubGone(data), `${name}: its hub still answers`);
+    }
+  } finally {
+    await cleanup(dir);
+  }
+});
+
+test("a demo whose hub goes while it is seeded keeps no seeded.json", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "pill-seed-"));
+  const data = join(dir, "data");
+  const d = demo(["--dir", data, "--lean"], null, 120_000);
+  try {
+    // Mid-seed: its first project is in, and seeded.json, written as the seed ends, is not there.
+    const seeding = () => {
+      try {
+        return rows(join(data, "hub"), "project").length > 0;
+      } catch {
+        return false;
+      }
+    };
+    for (const end = Date.now() + 60_000; !seeding() && Date.now() < end; ) await sleep(20);
+    execFileSync("pkill", ["-KILL", "-P", String(d.pid), "-f", "pill-hub run"]);
+    assert.ok(!existsSync(join(data, "seeded.json")), `the hub was stopped mid-seed: ${d.log().slice(-2000)}`);
+    const { code, log } = await within(d.ended, 90_000, () => ({ code: "still running", log: d.log() }));
+    assert.ok(!existsSync(join(data, "seeded.json")), "nothing kept of a seed whose hub was gone");
+    assert.equal(code, 1, log.slice(-2000));
+    // The seed ran to its end, refused, and the demo then heard its hub was gone: no error of the seed's own ended it.
+    assert.match(log, /the hub stopped/, log.slice(-2000));
   } finally {
     await d.stop();
     await cleanup(dir);

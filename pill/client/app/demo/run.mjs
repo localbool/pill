@@ -103,6 +103,23 @@ const REMOTE = process.argv.includes("--remote-commands");
 // --plugins <dir>: the folder of built-in channel plugins the hub installs (`PILL_HUB_PLUGINS`), e.g. ../../plugins.
 const PLUGINS = arg("plugins", "") ? resolve(arg("plugins", "")) : "";
 let stopping = false;
+/** The running hub ([`startHub`]). */
+let hub;
+/**
+ * Stops the demo: each child it started is stopped as it exits (its own `exit` handler, set as it is started). The hub is
+ * asked here too, so twice: one that hears both skips its drain. Two so close may be heard as one, and it then drains, so it
+ * may outlive this script by a moment either way.
+ */
+const stop = () => {
+  stopping = true;
+  hub?.removeAllListeners("exit");
+  hub?.kill("SIGTERM");
+  process.exit(0);
+};
+// Before the first await: a signal nothing handles ends this script without its `exit` handlers, the hub and nodes left
+// running. One that comes while the seed runs (`execFileSync`) is heard as the seed ends.
+process.on("SIGINT", stop);
+process.on("SIGTERM", stop);
 /** Settings given for the hub: an object of `PILL_HUB_…` (or `PILL_KEYCHAIN`) names to strings, `from` who gave it. */
 const hubSettings = (given, from) => {
   if (!given || typeof given !== "object" || Array.isArray(given)) throw new Error(`${from} is a JSON object`);
@@ -173,6 +190,8 @@ function cli(args) {
   try {
     return JSON.parse(execFileSync(HUB, [...args, "--data", DATA], { env: clean(), stdio: ["ignore", "pipe", "pipe"] }).toString());
   } catch (e) {
+    // Ctrl-C reaches the command and the hub too: stopped here, not seeded on against a hub that is gone.
+    if (e.signal === "SIGINT") stop();
     try {
       return JSON.parse(String(e.stdout));
     } catch {
@@ -206,6 +225,9 @@ const addr = (name) => (existsSync(join(DATA, name)) ? readFileSync(join(DATA, n
  */
 function stderrFile(name, prefix, onText = () => {}) {
   const path = join(DIR, name);
+  // A file of its own each time: the last one may still be written by a hub on its way out, whose next line, put at its old
+  // place in a file cut short, would leave a hole of NULs over this child's first ones.
+  rmSync(path, { force: true });
   // Its owner's alone, as device.json is.
   const fd = openSync(path, "w+", 0o600);
   const chunk = Buffer.alloc(64 * 1024);
@@ -265,7 +287,6 @@ function stderrFile(name, prefix, onText = () => {}) {
     },
   };
 }
-let hub;
 /** The running hub's stderr ([`stderrFile`]): `hub.log`. */
 let hubLog;
 /** How many times a hub has come up: a node started before the last one lost its line to a restart. */
@@ -300,8 +321,8 @@ async function startHub(at = { nodes: "127.0.0.1:0", clients: HUB_CLIENTS }, mor
   while (!addr("clients.addr") || !addr("nodes.addr") || !(await hubListening(join(DATA, "hub.sock")))) await new Promise((r) => setTimeout(r, 50));
   hubStarts++;
 }
+process.on("exit", () => hub?.kill("SIGTERM"));
 await startHub();
-process.on("exit", () => hub.kill("SIGTERM"));
 const CLIENTS = addr("clients.addr");
 const OWNER = readFileSync(join(DATA, "owner"), "utf8").trim();
 console.log(`hub: clients at ${CLIENTS}, nodes at ${addr("nodes.addr")}`);
@@ -413,6 +434,10 @@ if (!existsSync(seedFile)) {
     const { seedRealistic } = await import("./realistic.mjs");
     out.realistic = seedRealistic({ cmd, made, rows, owner: OWNER, place: rows("place").find((r) => r.name === "This Mac")?.id ?? null });
   }
+  // A stop asked for, or a hub gone, while the seed ran is heard here: what was seeded without a hub is not kept. Twice:
+  // signals and children's exits are heard as the event loop polls, and the first only ends the turn the seed held; the
+  // second comes after the next poll. (A timer may come before it.)
+  for (let i = 0; i < 2; i++) await new Promise((r) => setImmediate(r));
   saveSeeded(out);
   console.log(`seeded${[RICH && "rich", REALISTIC && "realistic"].filter(Boolean).map((w) => ` (${w})`).join("")} in ${Date.now() - t0} ms: ${JSON.stringify(out).slice(0, 300)}`);
   if (out.rich?.refused?.length) console.error(`rich seed: ${out.rich.refused.length} commands refused: ${JSON.stringify(out.rich.refused).slice(0, 1500)}`);
@@ -576,6 +601,7 @@ console.log("node: Studio server is up");
   const pausedHere = homeState === "running";
   if (pausedHere) cmd("node.pause", { node: home.node });
   const away = spawn(NODE, ["--hub", addr("nodes.addr"), "--node", home.node, "--key", home.key, "--carries", JSON.stringify({ harnesses: [{ name: "claude-code", installed: true, version: "1" }] }), "--os", "Ubuntu 24.04", "--microvm", JSON.stringify(NO_KVM)], { stdio: ["ignore", "pipe", "ignore"] });
+  process.on("exit", () => away.kill("SIGTERM"));
   await new Promise((res) => {
     createInterface({ input: away.stdout }).once("line", () => res());
     setTimeout(res, 5000);
@@ -1007,11 +1033,18 @@ if (world.rich || world.realistic) {
   // Paired first, dialled in only once each turn being handed out has its machine: one the hub was already placing
   // knows no box to keep off, and given to it (the idlest there) would run for ever with nothing told, as with the Home
   // server above. A turn placed from here on knows its place is off.
-  const placing = new Set(rows("thread").filter((t) => t.state === "running" && !t.node).map((t) => t.id));
-  for (const end = Date.now() + 30_000; placing.size; await new Promise((r) => setTimeout(r, 100))) {
-    for (const t of rows("thread")) if (t.node || t.state !== "running") placing.delete(t.id);
-    if (placing.size && Date.now() > end) {
-      console.error(`node: ${placing.size} turn(s) had no machine 30 s after the Linux build box was paired; starting it anyway`);
+  let placing = null;
+  for (const end = Date.now() + 30_000; ; await new Promise((r) => setTimeout(r, 100))) {
+    const all = rows("thread");
+    // A read that failed (no rows at all) says nothing: try again.
+    if (all.length) {
+      const unplaced = new Set(all.filter((t) => t.state === "running" && !t.node).map((t) => t.id));
+      placing = placing ? placing.filter((id) => unplaced.has(id)) : [...unplaced];
+      if (!placing.length) break;
+    }
+    if (Date.now() > end) {
+      const why = placing ? `${placing.length} turn(s) had no machine` : "no thread could be read";
+      console.error(`node: ${why} 30 s after the Linux build box was paired; starting it anyway`);
       break;
     }
   }
@@ -1473,17 +1506,7 @@ server.on("upgrade", (req, socket, head) => {
 if (CONTAINER) console.log("container: ready");
 else server.listen(PORT, "127.0.0.1", () => console.log(`app: http://127.0.0.1:${server.address().port}/`));
 
-const stop = () => {
-  stopping = true;
-  node.kill("SIGTERM");
-  hub.removeAllListeners("exit");
-  hub.kill("SIGTERM");
-  process.exit(0);
-};
-process.on("SIGINT", stop);
 process.on("uncaughtException", (e) => {
   console.error(e);
   stop();
 });
-process.on("SIGTERM", stop);
-

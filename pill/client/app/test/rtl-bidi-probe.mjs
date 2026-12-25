@@ -113,14 +113,16 @@ const UNREAD = `try { localStorage.setItem('pill.seen.threads', '{"base":0,"at":
 
 /** Waits for the seed to come to rest: every realistic thread's first turn told, and `thread`'s own (a lean one, which
  * that line does not count). Until then rows sit under Working, and a thread may hold no changes yet. */
-async function settled(app, thread, { ms = 240_000, signal = null } = {}) {
+export async function settled(app, thread, { ms = 240_000, signal = null } = {}) {
   const end = Date.now() + ms;
   const told = () => {
     const t = rows(app.hub, "thread").find((x) => x.id === thread);
     return !!t?.last_turn && !t.turn;
   };
-  while (!(app.demoLog().includes("realistic: settled") && told())) {
+  for (;;) {
+    // First: an abort stops the hub `told` asks, whose error would hide why.
     signal?.throwIfAborted();
+    if (app.demoLog().includes("realistic: settled") && told()) return;
     if (Date.now() > end) throw new Error(`the seed did not settle in ${ms / 1000} s: ${app.demoLog().slice(-1500)}`);
     await wait(500);
   }
@@ -230,10 +232,11 @@ const changesNow = (app, thread) =>
     .catch((e) => String(e?.message ?? e));
 /** A turn's changes with a review note on a changed line: its first file opened to its patch in diffs' shadow root. */
 const NOTE = "Check this range against the edge before 14 shards move.";
-async function openChanges(app, project, thread) {
+export async function openChanges(app, project, thread) {
   await app.run(`(__pill.drafts.note(${J(thread)}, ${J(NOTE)}, { path: "gateway/gateway.yaml", line: 4 }), __pill.go({ project: ${J(project)}, screen: { kind: "thread", id: ${J(thread)} } }), true)`);
   await app.until(`document.querySelectorAll('.th .chg .pzfl > .pz-d').length === 3`, 20_000).catch(async (e) => {
-    throw new Error(`${J(await changesNow(app, thread))} ${e.message}`);
+    // What was waited for first: a failure is said cut short (`runProbes`), and the machine's answer may be long.
+    throw new Error(`${e.message}; now ${J(await changesNow(app, thread))}`);
   });
   const row = `document.querySelector('.th .chg .pzfl > .pz-d:first-child')`;
   await app.run(`(() => { const b = ${row}.querySelector('.cfx'); if (b.getAttribute('aria-expanded') !== 'true') b.click(); return true; })()`);
