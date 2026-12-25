@@ -366,13 +366,15 @@ fn pulled_on_hub(setup: &SandboxSetup, job: &JobId) -> PathBuf {
 /// job alone is said to have lost it, and only once it is gone. Said
 /// destroyed whatever the job's state (`Running` changes nothing else of a
 /// job that runs, or ended: never fails one that still runs), and only of
-/// the sandbox the record says it keeps.
+/// the sandbox the record says it keeps, on the provider it keeps it on:
+/// one that broke before its job failed over is not the one it keeps.
 async fn said_kept_destroyed(record: &Record, destroyed: Vec<crate::sandboxes::Leased>) {
     for kept in destroyed.into_iter().filter(|l| l.kept) {
         let Ok(job) = JobId::parse(&kept.job) else { continue };
         let of = job.clone();
-        let keeps = record.read(move |store| Ok(store.find::<Job>(of.as_str())?.and_then(|row| row.sandbox_id))).await.ok().flatten();
-        if keeps.as_deref() != Some(kept.sandbox.as_str()) {
+        let (sandbox, provider) = (kept.sandbox.clone(), kept.provider.clone());
+        let keeps = record.read(move |store| Ok(store.find::<Job>(of.as_str())?.is_some_and(|row| row.sandbox_id.as_deref() == Some(sandbox.as_str()) && row.placement.as_ref().is_none_or(|p| p.provider.as_str() == provider)))).await.unwrap_or(false);
+        if !keeps {
             continue;
         }
         let command = Command::HubJobState(JobStateSet { job: job.clone(), state: JobState::Running, exit_code: None, reason: None, placement: None, output_bytes: 0, output_tail: None, sandbox_id: None, sandbox_destroyed: true });
@@ -1957,6 +1959,9 @@ struct SandboxSetup {
     active: Arc<crate::sandboxes::ActiveJobs>,
     state_dir: String,
     look_every: Duration,
+    /// How long a sandbox has to be running once made or woken
+    /// ([`JobRun::running_within`]).
+    running_within: Duration,
     /// Which provider each sandbox job runs on, and when
     /// (`crate::placement`): every provider's cap and the workspace's.
     scheduler: Arc<crate::placement::Scheduler>,
@@ -1996,8 +2001,9 @@ impl SandboxSetup {
 }
 
 /// How a hub's sandbox jobs are paced: how often a command is looked at,
-/// how many run at once when the workspace sets none (None: as many as its
-/// heavy-job providers run together, 16 to 64), how soon a failed destroy
+/// how long a sandbox has to be running once made or woken, how many run
+/// at once when the workspace sets none (None: as many as its heavy-job
+/// providers run together, 16 to 64), how soon a failed destroy
 /// is first tried again and the longest between two tries, how sandboxes
 /// never answered for are looked for, how often a job waiting for a slot
 /// says so, how many jobs that send a folder may be on their way to their first
@@ -2006,6 +2012,7 @@ impl SandboxSetup {
 /// least one; [`PACKS_PER_NODE`]), and the scheduler's own pace.
 struct SandboxPace {
     look_every: Duration,
+    running_within: Duration,
     at_once: Option<usize>,
     retry_destroys_first: Duration,
     retry_destroys: Duration,
@@ -2813,7 +2820,7 @@ impl Jobs {
     /// places' lists), so what jobs make and destroy is never listed stale.
     pub fn use_shared_sandboxes(&self, sandboxes: Arc<Sandboxes>, keys: Arc<Keys>, data: &Path) {
         let at_once = crate::placement::hub_jobs_at_once_env(std::env::var("PILL_HUB_SANDBOX_JOBS").ok().as_deref());
-        let pace = SandboxPace { look_every: LOOK_EVERY, at_once, retry_destroys_first: RETRY_DESTROYS_FIRST, retry_destroys: RETRY_DESTROYS, creates: CreatesPace::DEFAULT, progress_every: WAIT_PROGRESS_EVERY, spool_permits: PRE_SLOT_SPOOL_PERMITS, spool_per_node: PACKS_PER_NODE, placement: crate::placement::Pace::default() };
+        let pace = SandboxPace { look_every: LOOK_EVERY, running_within: crate::sandboxes::RUNNING_WITHIN, at_once, retry_destroys_first: RETRY_DESTROYS_FIRST, retry_destroys: RETRY_DESTROYS, creates: CreatesPace::DEFAULT, progress_every: WAIT_PROGRESS_EVERY, spool_permits: PRE_SLOT_SPOOL_PERMITS, spool_per_node: PACKS_PER_NODE, placement: crate::placement::Pace::default() };
         self.use_sandboxes_with_shared(sandboxes, keys, data, SANDBOX_STATE_DIR, pace, Arc::new(crate::clock::SystemClock));
     }
 
@@ -2824,7 +2831,7 @@ impl Jobs {
 
     fn use_sandboxes_with_shared(&self, sandboxes: Arc<Sandboxes>, keys: Arc<Keys>, data: &Path, state_dir: &str, pace: SandboxPace, clock: Arc<dyn crate::clock::Clock>) {
         self.use_keys(keys.clone());
-        let SandboxPace { look_every, at_once, retry_destroys_first, retry_destroys, creates, progress_every, spool_permits, spool_per_node, placement } = pace;
+        let SandboxPace { look_every, running_within, at_once, retry_destroys_first, retry_destroys, creates, progress_every, spool_permits, spool_per_node, placement } = pace;
         let (scheduler, mut notices) = crate::placement::Scheduler::new_with_override(at_once, placement, Some(data.join("sandbox-minutes.json")));
         let setup = SandboxSetup {
             sandboxes,
@@ -2838,6 +2845,7 @@ impl Jobs {
             active: Arc::new(crate::sandboxes::ActiveJobs::new(data.join("sandbox-active-jobs.json"))),
             state_dir: state_dir.to_owned(),
             look_every,
+            running_within,
             scheduler: scheduler.clone(),
             progress_every: progress_every.max(Duration::from_millis(10)),
             retry_destroys_first: retry_destroys_first.min(retry_destroys),
@@ -3756,6 +3764,28 @@ impl Jobs {
         })
     }
 
+    /// Where a sandbox job made its own sandbox to keep is told which one
+    /// it keeps, right before its command's start is asked
+    /// ([`JobRun::on_kept`]): `recorded` set, and the record told
+    /// ([`Jobs::kept_sandbox`], its placement the `n`th).
+    fn kept_sink(&self, job: &JobId, n: u32, recorded: &Arc<AtomicBool>) -> crate::sandboxes::KeptSink {
+        let (me, job, recorded) = (self.me.clone(), job.clone(), recorded.clone());
+        Arc::new(move |sandbox| {
+            let (me, job, recorded) = (me.clone(), job.clone(), recorded.clone());
+            Box::pin(async move {
+                recorded.store(true, Ordering::Release);
+                let Some(jobs) = me.upgrade() else { return };
+                // Tests alone: whether the ledger held the sandbox by the
+                // time the record is told the job keeps it.
+                #[cfg(test)]
+                if let Some(setup) = jobs.sandboxes.get() {
+                    kept_probe::seen(&setup.ledger, &sandbox);
+                }
+                jobs.kept_sandbox(&job, &sandbox, n).await;
+            })
+        })
+    }
+
     /// All a job that runs printed so far written to disk, waited on (not
     /// only every `SAVE_EVERY`): nothing, where it is all there already or
     /// nothing is kept on disk.
@@ -4376,7 +4406,7 @@ impl Jobs {
             start_asked: None,
             state_dir: noted.state_dir.clone(),
             look_every: setup.look_every,
-            running_within: crate::sandboxes::RUNNING_WITHIN,
+            running_within: setup.running_within,
             read_most: crate::sandboxes::READ_MOST,
             closed_inbound: provider.closed_inbound(),
             pull_to: asked.pull.is_some().then(|| pulled_on_hub(setup, &row.id)),
@@ -4384,6 +4414,8 @@ impl Jobs {
             shape: Default::default(),
             resumes: provider.effective_capabilities().resume,
             active: Some(crate::sandboxes::ActiveRun { journal: setup.active.clone(), entry: noted.clone(), read_to: Some(self.read_sink(&row.id)), flush: Some(self.flush_sink(&row.id)) }),
+            // Told before its command's start was asked, before the restart.
+            on_kept: None,
         };
         let left = u64::try_from(noted.deadline_epoch_ms.saturating_sub(crate::job_output::now_ms())).unwrap_or(0);
         let until = tokio::time::Instant::now() + Duration::from_millis(left);
@@ -4942,8 +4974,9 @@ impl Jobs {
         // not the work (a command that exits non-zero, or runs past its
         // timeout, fails by its own doing).
         let sandbox_failed = sandbox_side && !end.not_given && end.state == JobState::Failed && end.exit_code.is_none() && !end.timed_out;
-        // A kept sandbox destroyed before its command started is said so
-        // with its end, never left for a preview or a run in it to find.
+        // A sandbox it was to keep, destroyed before its command started,
+        // was never told to the record: said with its end, it changes
+        // nothing there.
         self.state_destroyed(&job, end.state, end.exit_code, end.reason, end.sandbox_destroyed).await;
         // Its end is recorded: a sandbox it keeps is the member's from now
         // on, never destroyed at the hub's next start; and no hub that
@@ -5501,6 +5534,8 @@ impl Jobs {
                         }
                     }
                 };
+                // Set once the record is told which sandbox it keeps.
+                let kept_recorded = Arc::new(AtomicBool::new(false));
                 let mut run = JobRun {
                     program,
                     env,
@@ -5524,7 +5559,7 @@ impl Jobs {
                     start_asked: placed.unlocks.as_ref().map(crate::vault_unlock::JobUnlocks::spent_flag),
                     state_dir: setup.state_dir.clone(),
                     look_every: setup.look_every,
-                    running_within: crate::sandboxes::RUNNING_WITHIN,
+                    running_within: setup.running_within,
                     read_most: crate::sandboxes::READ_MOST,
                     closed_inbound: provider.closed_inbound(),
                     pull_to: asked.pull.is_some().then(|| pulled_on_hub(&setup, &row.id)),
@@ -5555,6 +5590,12 @@ impl Jobs {
                         read_to: Some(self.read_sink(&row.id)),
                         flush: Some(self.flush_sink(&row.id)),
                     }),
+                    // The sandbox it keeps is its thread's from its command's
+                    // start on: the record says which, so it can be
+                    // previewed, run in again and destroyed while the job
+                    // still runs. Never before: one that breaks on its way up
+                    // is destroyed, and the job may go on in another.
+                    on_kept: (asked.keep && asked.sandbox.is_none()).then(|| self.kept_sink(&row.id, placements, &kept_recorded)),
                 };
                 // The point of no return: nothing is made, nor run in a
                 // sandbox kept, for a job nobody waits for any more (its
@@ -5622,6 +5663,8 @@ impl Jobs {
                         // that stops from here on destroys it when it starts
                         // again (and says so of a job that keeps it), so it
                         // is never left running with nothing knowing of it.
+                        // The record hears of one it keeps right before its
+                        // command starts (`on_kept`).
                         // This hub's own, first of all: known here even if
                         // the disk can note neither.
                         let pair = (provider.id.to_string(), sandbox.clone());
@@ -5630,16 +5673,6 @@ impl Jobs {
                         creating.answered();
                         // Made: the provider's lists no longer hold all it has.
                         setup.sandboxes.forget_lists(provider);
-                        // The sandbox it keeps is its thread's from now on: the
-                        // record says which, so it can be previewed, run in
-                        // again and destroyed while the job still runs.
-                        // Tests alone: whether the ledger held the sandbox by
-                        // the time the record is told the job keeps it.
-                        #[cfg(test)]
-                        kept_probe::seen(&setup.ledger, &sandbox);
-                        if asked.keep {
-                            self.kept_sandbox(&row.id, &sandbox, placements).await;
-                        }
                         // A base asked for and not the one it started from: said
                         // plainly, never left to a build failing later.
                         if let Some(warning) = image_warning(&provider.name, asked.image.as_deref(), image.as_deref(), grant.reason, hide) {
@@ -5653,9 +5686,9 @@ impl Jobs {
                         if let Err(end) = Box::pin(self.secrets_given(row, placed, stop, &mut leased_env, &leased_hidden, &mut run)).await {
                             let (_halt, halted) = watch::channel(true);
                             let let_go = crate::sandboxes::run_in(&run, sandbox, true, crate::sandboxes::job_deadline(asked), &printed, halted, Some(&setup.ledger)).await;
-                            if !asked.keep || let_go.sandbox_destroyed {
-                                setup.made().remove(&pair);
-                            }
+                            // Never started: destroyed, or doomed in the
+                            // ledger, which holds it until it is.
+                            setup.made().remove(&pair);
                             setup.sandboxes.forget_lists(provider);
                             drop(grant);
                             break JobEnd { sandbox_destroyed: let_go.sandbox_destroyed, ..end };
@@ -5663,7 +5696,9 @@ impl Jobs {
                         let until = crate::sandboxes::job_deadline(asked);
                         let granted = grant.at;
                         let (reached, ran) = crate::sandboxes::run_in_reached(&run, sandbox, true, until, &printed, stop.clone(), Some(&setup.ledger)).await;
-                        if !asked.keep || ran.sandbox_destroyed {
+                        // Held on only where it is kept: any other is
+                        // destroyed, or doomed in the ledger until it is.
+                        if !asked.keep || !kept_recorded.load(Ordering::Acquire) {
                             setup.made().remove(&pair);
                         }
                         // Destroyed (or kept, and its state changed) by now.
@@ -5682,14 +5717,12 @@ impl Jobs {
                         if reached == crate::sandboxes::Reached::Started {
                             scheduler.succeeded_since(&provider.id, granted);
                         }
+                        // Its command may have run, or it never could for no
+                        // fault of its sandbox (stopped, out of time, its
+                        // folder not read here): it ends there. A sandbox that
+                        // failed it before its start always fails over, one it
+                        // was to keep too, and is counted below.
                         if !ran.fail_over {
-                            // A sandbox kept for it that failed before its
-                            // command's start was asked counts against the
-                            // provider too, though the job ends there (a kept
-                            // one never fails over).
-                            if reached == crate::sandboxes::Reached::SandboxFailed && !*stop.borrow() {
-                                scheduler.failed(&provider.id);
-                            }
                             break ran;
                         }
                         // Stopped meanwhile: it ends as it did, the provider
@@ -8907,7 +8940,7 @@ mod tests {
     /// destroy tried again soon.
     fn test_pace(at_once: usize, progress_every: Duration) -> SandboxPace {
         let placement = crate::placement::Pace { cooldown: Duration::from_millis(150), breaker_after: 3, breaker_open: Duration::from_secs(2), requeue_most: Duration::from_millis(900), tick: Duration::from_millis(20), save_every: Duration::from_millis(200), followup_at_once: crate::placement::DEFAULT_FOLLOWUP_AT_ONCE };
-        SandboxPace { look_every: Duration::from_millis(40), at_once: Some(at_once), retry_destroys_first: Duration::from_millis(100), retry_destroys: Duration::from_millis(200), creates: CreatesPace { every: Duration::from_millis(50), settle_after: SETTLE_AFTER, give_up: SETTLE_AFTER * 5 }, progress_every, spool_permits: PRE_SLOT_SPOOL_PERMITS, spool_per_node: PACKS_PER_NODE, placement }
+        SandboxPace { look_every: Duration::from_millis(40), running_within: crate::sandboxes::RUNNING_WITHIN, at_once: Some(at_once), retry_destroys_first: Duration::from_millis(100), retry_destroys: Duration::from_millis(200), creates: CreatesPace { every: Duration::from_millis(50), settle_after: SETTLE_AFTER, give_up: SETTLE_AFTER * 5 }, progress_every, spool_permits: PRE_SLOT_SPOOL_PERMITS, spool_per_node: PACKS_PER_NODE, placement }
     }
 
     /// A shell line that waits while `gate` is there: a job held open until
@@ -8924,7 +8957,9 @@ mod tests {
     /// and `image` beside it is the base its `create` says it started from
     /// (none said without it). `upload-lost` holding a number has that many
     /// pieces of a folder sent go unanswered (a gateway's 504), and
-    /// `upload-refused` refuses every one for good. `list` names each with
+    /// `upload-refused` refuses every one for good. `never-running` holding a
+    /// number has the first that many it made stay `starting` for good.
+    /// `list` names each with
     /// the job it was made for (`--job`), or fails with `list-fails` beside
     /// it; `create-held` holds every `create` once its sandbox is made, and
     /// `create-lost` fails the next one then, with the code it holds.
@@ -8939,7 +8974,7 @@ create) echo "$*" >> "$here/created-with"; if [ -f "$here/create-fails" ]; then 
   if [ -f "$here/image" ]; then echo "{\"id\":\"$n\",\"state\":\"starting\",\"image\":\"$(cat "$here/image")\"}"; else echo "{\"id\":\"$n\",\"state\":\"starting\"}"; fi ;;
 list) if [ -f "$here/list-fails" ]; then echo '{"error":{"code":"busy","message":"try later"}}'; exit 1; fi
   s=""; for b in "$root"/*; do if [ -d "$b" ]; then n=$(basename "$b"); j=""; if [ -f "$here/job-$n" ]; then j=",\"kind\":\"job\",\"job\":\"$(cat "$here/job-$n")\""; fi; s="$s${s:+,}{\"id\":\"$n\"$j}"; fi; done; echo "{\"sandboxes\":[$s],\"next\":null}" ;;
-status) shift; if [ -f "$here/stopped" ]; then echo "{\"id\":\"$1\",\"state\":\"stopped\"}"; elif [ -d "$root/$1" ]; then echo "{\"id\":\"$1\",\"state\":\"running\"}"; else echo '{"error":{"code":"not_found"}}'; exit 1; fi ;;
+status) shift; if [ -f "$here/stopped" ]; then echo "{\"id\":\"$1\",\"state\":\"stopped\"}"; elif [ -f "$here/never-running" ] && head -n "$(cat "$here/never-running")" "$here/made" | grep -qxF "$1"; then echo "{\"id\":\"$1\",\"state\":\"starting\"}"; elif [ -d "$root/$1" ]; then echo "{\"id\":\"$1\",\"state\":\"running\"}"; else echo '{"error":{"code":"not_found"}}'; exit 1; fi ;;
 exec) shift; id="$1"; shift; cd "$root/$id" || exit 1
   case "$*" in *"mv -f"*) if [ -f "$here/upload-refused" ]; then echo '{"error":{"code":"invalid_input","message":"refused for good"}}'; exit 1; fi
     if [ -f "$here/upload-lost" ]; then n=$(cat "$here/upload-lost"); if [ "$n" -gt 0 ]; then echo $((n - 1)) > "$here/upload-lost"
@@ -11415,6 +11450,164 @@ esac
     }
 
     #[cfg(unix)]
+    /// Test A: a job that keeps its sandbox, pinned to a provider whose first
+    /// one never reaches `running` in time, is run once in a fresh one there,
+    /// from the archive already on the hub, and keeps that one: the first is
+    /// destroyed, and the record never names it.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_kept_sandbox_not_running_within_its_time_is_replaced_once_by_a_fresh_one_it_keeps() {
+        let mut w = World::new("kept-fresh-boot").await;
+        let mut pace = test_pace(SANDBOX_JOBS_AT_ONCE, WAIT_PROGRESS_EVERY);
+        pace.running_within = Duration::from_secs(1);
+        let (jobs, plugin, machine) = w.sandboxed_at(pace, false).await;
+        let folder = machine.folder.clone();
+        std::fs::write(folder.join("hello.txt"), "hello from the folder\n").unwrap();
+        std::fs::write(plugin.join("never-running"), "1").unwrap();
+        let mock = w.provider_id("Mock").await;
+        let job = w.sandbox_job("cat hello.txt", json!({ "provider": mock, "keep": true })).await;
+        jobs.start(job.clone()).await;
+        w.pack_once(&jobs, &job, &folder).await;
+        let row = w.ended(&job).await;
+        let text = all_text(&jobs, &job);
+        assert_eq!((row.state, row.exit_code), (JobState::Done, Some(0)), "{text} {:?}", row.log);
+        assert!(text.contains("hello from the folder\n"), "{text}");
+        assert_eq!(text.matches(&format!("{}the sandbox was not running within 1 s{FRESH_TAIL}", fresh_line("Mock"))).count(), 1, "{text}");
+        let made = lines(&plugin.join("made"));
+        assert_eq!(made.len(), 2, "{text}");
+        assert_eq!(lines(&plugin.join("destroyed")), [made[0].clone()], "the broken one alone");
+        assert!(plugin.join("boxes").join(&made[1]).is_dir());
+        assert_eq!((row.sandbox_id.as_deref(), row.sandbox_destroyed), (Some(made[1].as_str()), false), "{row:?}");
+        assert!(row.keeps_sandbox(&mock, &made[1]), "{row:?}");
+        assert_eq!((super::kept_probe::noted(&made[0]), super::kept_probe::noted(&made[1])), (None, Some(true)), "told of the one that ran it alone, the ledger holding it by then");
+        assert_eq!(orders_sent(&w.sent()), 0, "its folder is never packed or read again");
+        assert_eq!(uploads(&w), 0, "no archive is left on the hub");
+        let setup = jobs.sandboxes.get().unwrap();
+        assert_eq!(*setup.made(), HashSet::from([(mock.to_string(), made[1].clone())]), "the one kept alone is held as made");
+        let held = emptied(|| setup.ledger.all()).await;
+        assert!(held.is_empty(), "the member's once its end is recorded: {held:?}");
+    }
+
+    #[cfg(unix)]
+    /// Test B: a job that keeps its sandbox, its first provider out of
+    /// capacity and its second making only sandboxes that never reach
+    /// `running` (the first and the fresh one after it), goes back to wait
+    /// for the first rather than fail, and keeps the one made there. The
+    /// second is counted against once, and both of its are destroyed.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_kept_sandbox_never_running_on_the_overflow_sends_its_job_back_to_the_full_provider() {
+        let mut w = World::new("kept-boot-requeue").await;
+        let mut pace = test_pace(SANDBOX_JOBS_AT_ONCE, WAIT_PROGRESS_EVERY);
+        pace.running_within = Duration::from_secs(1);
+        pace.placement.requeue_most = Duration::from_secs(120);
+        pace.placement.breaker_after = 2;
+        pace.placement.breaker_open = Duration::from_secs(120);
+        let (jobs, primary, secondary, _) = w.two_providers_paced(pace).await;
+        let (first, second) = (w.provider_id("Primary").await, w.provider_id("Secondary").await);
+        let set: Command = serde_json::from_value(json!({ "name": "sandbox_provider.update", "args": { "provider": second, "overflow": "when_full" } })).unwrap();
+        assert!(matches!(w.member(set).await, pill_proto::Output::Done));
+        create_fails(&primary, "capacity_exhausted", "full");
+        std::fs::write(secondary.join("never-running"), "2").unwrap();
+        let job = w.sandbox_job("echo ran", json!({ "upload": false, "keep": true })).await;
+        jobs.start(job.clone()).await;
+        // Both of Secondary's failed it, and it waits for Primary again.
+        for _ in 0..2400 {
+            if all_text(&jobs, &job).contains("asking again in ") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let text = all_text(&jobs, &job);
+        assert!(text.contains("asking again in "), "{text}");
+        let broken = lines(&secondary.join("made"));
+        assert_eq!(broken.len(), 2, "a fresh one after the first, never a third: {text}");
+        assert_eq!(lines(&secondary.join("destroyed")), broken, "{text}");
+        assert_eq!(text.matches(&fresh_line("Secondary")).count(), 1, "{text}");
+        let row = w.row(&job).await;
+        assert!(!row.state.ended() && row.sandbox_id.is_none(), "still to run, keeping none yet: {row:?} {text}");
+        let scheduler = jobs.sandboxes.get().unwrap().scheduler.clone();
+        assert!(!scheduler.breaker_open(&second), "counted once, for two sandboxes: {text}");
+        // Primary has room.
+        std::fs::remove_file(primary.join("create-fails")).unwrap();
+        let row = w.ended(&job).await;
+        let text = all_text(&jobs, &job);
+        assert_eq!((row.state, row.exit_code), (JobState::Done, Some(0)), "{text} {:?}", row.log);
+        assert!(text.contains("ran\n"), "{text}");
+        let made = lines(&primary.join("made"));
+        assert_eq!(made.len(), 1, "{text}");
+        assert_eq!((row.sandbox_id.as_deref(), row.sandbox_destroyed), (Some(made[0].as_str()), false), "{row:?}");
+        assert_eq!(row.placement.as_ref().map(|p| &p.provider), Some(&first), "{row:?}");
+        assert!(row.keeps_sandbox(&first, &made[0]), "{row:?}");
+        assert!(lines(&primary.join("destroyed")).is_empty(), "kept: never destroyed");
+        assert_eq!(lines(&secondary.join("made")), broken, "Secondary is never asked again");
+        // Its one count stands: the next failure is its second in a row.
+        scheduler.failed(&second);
+        assert!(scheduler.breaker_open(&second), "counted against it once: {text}");
+    }
+
+    #[cfg(unix)]
+    /// Test C: a sandbox to be kept that broke before its start, and whose
+    /// destroy fails too, never holds its job back: it fails over and keeps
+    /// the one that ran it. The broken one stays doomed past its job's end,
+    /// and once destroyed the one kept is never said destroyed for it.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_doomed_kept_sandbox_never_holds_back_its_jobs_failover_nor_marks_the_one_kept() {
+        let mut w = World::new("kept-doomed-failover").await;
+        let (jobs, primary, secondary, _) = w.two_providers().await;
+        // Its retries of failed destroys run from the hub's start.
+        jobs.sweep().await;
+        std::fs::write(primary.join("stopped"), "").unwrap();
+        std::fs::write(primary.join("fail-destroy"), "").unwrap();
+        let (first, second) = (w.provider_id("Primary").await, w.provider_id("Secondary").await);
+        let job = w.sandbox_job("echo ran", json!({ "upload": false, "keep": true })).await;
+        jobs.start(job.clone()).await;
+        let row = w.ended(&job).await;
+        let text = all_text(&jobs, &job);
+        assert_eq!((row.state, row.exit_code), (JobState::Done, Some(0)), "{text} {:?}", row.log);
+        assert!(text.contains("could not be destroyed yet, and is tried again soon") && text.contains("failing over to Secondary\n"), "{text}");
+        let (broken, kept) = (lines(&primary.join("made")), lines(&secondary.join("made")));
+        assert_eq!((broken.len(), kept.len()), (1, 1), "{text}");
+        assert_eq!((row.sandbox_id.as_deref(), row.sandbox_destroyed), (Some(kept[0].as_str()), false), "{row:?}");
+        // The one kept is let go of as its job's end is recorded; the broken
+        // one never is.
+        let ledger = &jobs.sandboxes.get().unwrap().ledger;
+        until("the one kept is let go of", || !ledger.all().iter().any(|l| l.sandbox == kept[0])).await;
+        assert_eq!(ledger.all().iter().map(|l| (l.provider.clone(), l.sandbox.clone(), l.doomed)).collect::<Vec<_>>(), [(first.to_string(), broken[0].clone(), true)]);
+        assert_eq!(*jobs.sandboxes.get().unwrap().made(), HashSet::from([(second.to_string(), kept[0].clone())]));
+        // The outage clears: it is destroyed, and nothing said of the other.
+        std::fs::remove_file(primary.join("fail-destroy")).unwrap();
+        let held = emptied(|| ledger.all()).await;
+        assert!(held.is_empty(), "{held:?}");
+        assert_eq!(lines(&primary.join("destroyed")), broken);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let row = w.row(&job).await;
+        assert!(!row.sandbox_destroyed && row.keeps_sandbox(&second, &kept[0]), "the one it keeps is live: {row:?}");
+        assert!(lines(&secondary.join("destroyed")).is_empty() && secondary.join("boxes").join(&kept[0]).is_dir());
+    }
+
+    /// A doomed sandbox of the same id as the one its job keeps, on another
+    /// provider (each names its own), is destroyed with nothing said of the
+    /// one kept.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[cfg(target_os = "linux")]
+    async fn a_sandbox_of_the_same_id_on_another_provider_destroyed_never_marks_the_one_kept() {
+        let mut w = World::new("kept-same-id").await;
+        let (jobs, _, secondary, _) = w.two_providers().await;
+        let (first, second) = (w.provider_id("Primary").await, w.provider_id("Secondary").await);
+        let job = w.sandbox_job("true", json!({ "upload": false, "keep": true, "provider": second })).await;
+        jobs.start(job.clone()).await;
+        assert_eq!(w.ended(&job).await.state, JobState::Done);
+        let kept = lines(&secondary.join("made")).remove(0);
+        let leased = |provider: &pill_proto::SandboxProviderId| crate::sandboxes::Leased { provider: provider.to_string(), sandbox: kept.clone(), job: job.to_string(), doomed: true, kept: true };
+        said_kept_destroyed(&w.record, vec![leased(&first)]).await;
+        assert!(!w.row(&job).await.sandbox_destroyed, "another provider's");
+        said_kept_destroyed(&w.record, vec![leased(&second)]).await;
+        assert!(w.row(&job).await.sandbox_destroyed, "the one it keeps");
+    }
+
+    #[cfg(unix)]
     /// A sandbox that refuses its folder for good (not one that did not
     /// answer) is never replaced by a fresh one: the job fails there.
     #[cfg(target_os = "linux")]
@@ -11786,10 +11979,10 @@ esac
     }
 
     #[cfg(unix)]
-    /// A sandbox kept for its job (`keep`) that fails before the command
-    /// starts never fails over (the record already named it the job's kept
-    /// sandbox), and is destroyed and said so, yet counts against its
-    /// provider all the same: after enough in a row its breaker opens.
+    /// A sandbox made for a job that keeps it (`keep`), failing before the
+    /// command starts, is destroyed and never named the job's: the job fails
+    /// over and keeps the one that ran it. It counts against its provider
+    /// all the same: after enough in a row its breaker opens.
     #[cfg(target_os = "linux")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_kept_sandbox_failing_before_the_command_starts_counts_against_its_provider() {
@@ -11798,39 +11991,41 @@ esac
         pace.placement.breaker_open = Duration::from_secs(120);
         let (jobs, primary, secondary, _) = w.two_providers_paced(pace).await;
         std::fs::write(primary.join("stopped"), "").unwrap();
-        let first = w.provider_id("Primary").await;
+        let (first, second) = (w.provider_id("Primary").await, w.provider_id("Secondary").await);
         let scheduler = jobs.sandboxes.get().unwrap().scheduler.clone();
-        for n in 1..=3 {
+        for n in 1..=4usize {
             let job = w.sandbox_job("echo ran", json!({ "upload": false, "keep": true })).await;
             jobs.start(job.clone()).await;
             let row = w.ended(&job).await;
             let text = all_text(&jobs, &job);
-            assert_eq!(row.state, JobState::Failed, "{text}");
-            assert_eq!(row.log.as_deref(), Some("the sandbox is stopped"), "{text}");
-            assert!(row.sandbox_id.is_some() && row.sandbox_destroyed, "destroyed, and said so: {row:?}");
-            assert!(!text.contains("failing over"), "kept: never failed over: {text}");
-            assert_eq!(scheduler.breaker_open(&first), n == 3, "job {n}: {text}");
+            assert_eq!(row.state, JobState::Done, "job {n}: {text} {:?}", row.log);
+            // The fourth goes straight to Secondary: Primary's breaker is open.
+            assert_eq!(text.contains("failing over to Secondary"), n <= 3, "job {n}: {text}");
+            assert!(text.contains("sandbox: on Secondary (failover)\n"), "job {n}: {text}");
+            let ran_in = lines(&secondary.join("made"));
+            assert_eq!(ran_in.len(), n, "job {n}: {text}");
+            assert_eq!((row.sandbox_id.as_deref(), row.sandbox_destroyed), (Some(ran_in[n - 1].as_str()), false), "job {n}: it keeps the one that ran it: {row:?}");
+            assert!(row.keeps_sandbox(&second, &ran_in[n - 1]), "job {n}: {row:?}");
+            assert_eq!(scheduler.breaker_open(&first), n >= 3, "job {n}: {text}");
+            assert_eq!(lines(&primary.join("made")).len(), n.min(3), "job {n}: never made on Primary while its breaker is open");
+            assert_eq!(lines(&primary.join("destroyed")), lines(&primary.join("made")), "job {n}: the broken one is destroyed");
         }
-        assert!(lines(&secondary.join("made")).is_empty());
-        let job = w.sandbox_job("echo ran", json!({ "upload": false, "keep": true })).await;
-        jobs.start(job.clone()).await;
-        let row = w.ended(&job).await;
-        let text = all_text(&jobs, &job);
-        assert_eq!(row.state, JobState::Done, "{text} {:?}", row.log);
-        assert!(text.contains("sandbox: on Secondary (failover)\n"), "{text}");
-        assert_eq!(lines(&primary.join("made")).len(), 3, "never made on Primary while its breaker is open");
+        assert!(lines(&secondary.join("destroyed")).is_empty(), "kept: never destroyed");
+        // Held as made only while kept live.
+        let held: HashSet<(String, String)> = lines(&secondary.join("made")).into_iter().map(|id| (second.to_string(), id)).collect();
+        assert_eq!(*jobs.sandboxes.get().unwrap().made(), held);
     }
 
     #[cfg(unix)]
     /// P2-3: a sandbox made for a job that keeps it (`keep`), broken before
-    /// the command starts, is destroyed, and the job's end says so in the
-    /// same write: the record still names it (the job's, so never failed
-    /// over), yet never as one it keeps, so nothing previews it or runs in
-    /// it again, and nothing of it is left noted. One whose destroy failed
-    /// ends not said destroyed, and is said so once a later try destroys it.
+    /// the command starts, is destroyed and, with no provider left to take
+    /// the job, the job fails naming none: the record never hears of it, so
+    /// nothing previews it or runs in it again, and nothing of it is left
+    /// noted. One whose destroy failed is noted doomed until a later try
+    /// destroys it.
     #[cfg(target_os = "linux")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_kept_sandbox_broken_before_its_start_ends_its_job_said_destroyed() {
+    async fn a_kept_sandbox_broken_before_its_start_is_destroyed_and_never_named_its_jobs() {
         let mut w = World::new("sandbox-kept-broken").await;
         let (jobs, plugin, _) = w.sandboxed().await;
         // Its retries of failed destroys run from the hub's start.
@@ -11844,46 +12039,41 @@ esac
         let made = lines(&plugin.join("made"));
         assert_eq!(made.len(), 1, "{text}");
         assert_eq!((row.state, row.exit_code), (JobState::Failed, None), "{text}");
-        assert_eq!(row.sandbox_id.as_deref(), Some(made[0].as_str()), "the record names it: {row:?}");
-        assert!(row.sandbox_destroyed, "said destroyed as it ended: {row:?}");
-        let provider = row.placement.as_ref().expect("placed").provider.clone();
-        assert!(row.kept_sandbox(&provider, &made[0]) && !row.keeps_sandbox(&provider, &made[0]), "never one it keeps: {row:?}");
-        assert!(!row.keeps_sandbox_at(&provider, &made[0], pill_proto::Millis::MAX), "never previewed or run in again: {row:?}");
+        assert_eq!(row.log.as_deref(), Some("the sandbox is stopped"), "{text}");
+        assert_eq!((row.sandbox_id.as_deref(), row.sandbox_destroyed), (None, false), "the record never heard of it: {row:?}");
+        assert_eq!(super::kept_probe::noted(&made[0]), None, "nor was it told");
         assert_eq!(lines(&plugin.join("destroyed")), made, "{text}");
         let held = emptied(|| ledger.all()).await;
         assert!(held.is_empty(), "nothing left noted: {held:?}");
+        assert!(jobs.sandboxes.get().unwrap().made().is_empty(), "nor held as made still");
 
-        // Its destroy fails: it ends not said destroyed (it may still be
-        // there), noted to be destroyed again, and said so once it is.
+        // Its destroy fails: named no more than the other (it may still be
+        // there), and noted to be destroyed again.
         std::fs::write(plugin.join("fail-destroy"), "").unwrap();
         let job = w.sandbox_job("echo never", json!({ "upload": false, "keep": true })).await;
         jobs.start(job.clone()).await;
         let row = w.ended(&job).await;
         let text = all_text(&jobs, &job);
         let made = lines(&plugin.join("made"));
-        assert_eq!((row.state, row.sandbox_id.as_deref()), (JobState::Failed, Some(made[1].as_str())), "{text} {row:?}");
-        assert!(!row.sandbox_destroyed, "not yet gone: {row:?}");
+        assert_eq!((row.state, row.sandbox_id.as_deref()), (JobState::Failed, None), "{text} {row:?}");
         assert!(text.contains("could not be destroyed yet, and is tried again soon"), "{text}");
-        assert!(ledger.all().iter().any(|l| l.sandbox == made[1] && l.kept && l.doomed), "{:?}", ledger.all());
+        assert_eq!(ledger.all().iter().map(|l| (l.sandbox.clone(), l.kept, l.doomed)).collect::<Vec<_>>(), [(made[1].clone(), true, true)], "held until it is gone");
+        assert!(jobs.sandboxes.get().unwrap().made().is_empty(), "by the ledger alone");
         std::fs::remove_file(plugin.join("fail-destroy")).unwrap();
-        for _ in 0..400 {
-            if w.row(&job).await.sandbox_destroyed && ledger.all().is_empty() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        let row = w.row(&job).await;
-        assert!(row.sandbox_destroyed && row.state == JobState::Failed, "{row:?}");
+        let held = emptied(|| ledger.all()).await;
+        assert!(held.is_empty(), "{held:?}");
         assert!(lines(&plugin.join("destroyed")).contains(&made[1]));
-        assert!(ledger.all().is_empty(), "{:?}", ledger.all());
+        let row = w.row(&job).await;
+        assert_eq!((row.state, row.sandbox_id.as_deref(), row.sandbox_destroyed), (JobState::Failed, None, false), "{row:?}");
     }
 
     /// TEAR-W12-FU2 #1: a kept sandbox the hub notes doomed (its destroy
-    /// failed, as its keeper broke before its start or at the hub's start
-    /// again), while the record still says it is not destroyed, is never
+    /// failed, as it broke before its keeper's start or at the hub's start
+    /// again), while the record does not say it is destroyed, is never
     /// run in again: a job naming it fails at once, saying it was already
     /// destroyed, asking nothing of the plugin; the note stays, and once
-    /// the outage clears it is destroyed and its keeper said so.
+    /// the outage clears it is destroyed and its keeper said so (one that
+    /// broke before its keeper's start was never named its keeper's).
     #[cfg(target_os = "linux")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_doomed_kept_sandbox_is_never_run_in_again_and_still_destroyed() {
@@ -11918,8 +12108,9 @@ esac
                 jobs.start(keeper.clone()).await;
                 let row = w.ended(&keeper).await;
                 assert_eq!(row.state, JobState::Failed, "{row:?}");
+                assert_eq!(row.sandbox_id, None, "never named its keeper's: {row:?}");
                 std::fs::remove_file(plugin.join("stopped")).unwrap();
-                (keeper, row.sandbox_id.clone().expect("named"))
+                (keeper, lines(&plugin.join("made")).remove(0))
             };
             assert!(ledger.all().iter().any(|l| l.sandbox == kept && l.kept && l.doomed), "at_restart {at_restart}: {:?}", ledger.all());
             assert!(!w.row(&keeper).await.sandbox_destroyed, "at_restart {at_restart}: not said destroyed yet");
@@ -11940,12 +12131,12 @@ esac
             // The outage clears: destroyed, and its keeper said so.
             std::fs::remove_file(plugin.join("fail-destroy")).unwrap();
             for _ in 0..400 {
-                if w.row(&keeper).await.sandbox_destroyed && ledger.all().is_empty() {
+                if w.row(&keeper).await.sandbox_destroyed == at_restart && ledger.all().is_empty() {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
-            assert!(w.row(&keeper).await.sandbox_destroyed, "at_restart {at_restart}");
+            assert_eq!(w.row(&keeper).await.sandbox_destroyed, at_restart, "said so of the one its keeper is named to keep alone");
             assert!(ledger.all().is_empty(), "{:?}", ledger.all());
             assert!(lines(&plugin.join("destroyed")).contains(&kept));
         }
