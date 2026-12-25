@@ -9,7 +9,7 @@ import type { Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { allTargets, targetsOf } from "@pill/sync";
 import type { PlaceTarget, PlaceTargets, Row } from "@pill/sync";
-import { link, read, useHealth, useRows } from "../sync";
+import { lineDown, link, read, useHealth, useRows } from "../sync";
 import { useModel } from "../model";
 import { Select } from "../Select";
 import { str } from "../ui";
@@ -39,7 +39,8 @@ function kept(scope: string, targets: PlaceTargets): void {
 /**
  * `places.targets` for some work (a project, a thread, or the workspace with neither), read again whenever what it
  * is drawn from changes: a node (its state, its VM, its name), the workspace (its providers and default), the
- * project, a node coming or going. `null` until the first answer; a hub that cannot answer gives no targets.
+ * project, a node coming or going. `null` until the first answer (the line down is none); a hub that cannot answer
+ * gives no targets.
  */
 export function useTargets(scope?: () => TargetScope | null): Accessor<PlaceTargets | null> {
   const m = useModel();
@@ -84,7 +85,8 @@ export function useTargets(scope?: () => TargetScope | null): Accessor<PlaceTarg
           kept(scope, targets);
           if (live) setGot({ scope, targets });
         })
-        .catch(() => live && setGot((was) => (was && was.scope === scope ? was : { scope, targets: NONE })));
+        // The line down is no answer: still none, and the next line (`link` in the key) asks again.
+        .catch((e) => live && !lineDown(e) && setGot((was) => (was && was.scope === scope ? was : { scope, targets: NONE })));
     }, 40);
     return () => {
       live = false;

@@ -5,7 +5,10 @@
 // work again, and reads again when a compartment is sealed or a project moves between compartments. The picker
 // offers the models the device's own reach serves while it is whole, and those the hub's `reaching` serves while the
 // device's is incomplete (a parent not come yet, removed, or past what it watches); a hub that says none leaves the
-// device's. CHROME=… node --test test/picker-reaching.test.mjs
+// device's. And the place chip names where the work is set to run from its first draw: the same words before the answer
+// as after it, never the thread's place (where it last ran), nor while the line is down (#64000 m3). The list it opens
+// before the answer is the one the answer gives, and a pick from it says where it runs, never a place.
+// CHROME=… node --test test/picker-reaching.test.mjs
 
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
@@ -29,13 +32,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const STUBS = {
   sync: `
     import { createSignal } from "solid-js";
-    const [link] = createSignal(0);
+    const [link, setLink] = createSignal(0);
     export { link };
+    export const lineDown = (e) => ["offline", "the line dropped"].includes(e?.message);
     let answer = () => ({ groups: [] });
     const rows = new Map();
     const rowsOf = (kind) => (rows.has(kind) ? rows : rows.set(kind, createSignal([]))).get(kind);
-    export const ctl = { reads: [], answer: (f) => (answer = f), setRows: (kind, r) => rowsOf(kind)[1](() => r) };
-    export const read = (name, args) => (ctl.reads.push([name, args]), Promise.resolve(answer(name, args)));
+    export const ctl = { reads: [], answer: (f) => (answer = f), setRows: (kind, r) => rowsOf(kind)[1](() => r), redial: () => setLink((n) => n + 1) };
+    export const read = (name, args) => (ctl.reads.push([name, args]), new Promise((ok) => ok(answer(name, args))));
     export const useHealth = () => () => null;
     export const useRows = (kind) => rowsOf(kind)[0];
     export const useRow = () => () => null;
@@ -45,8 +49,10 @@ const STUBS = {
     import { createSignal } from "solid-js";
     const [projects, setProjects] = createSignal([]);
     const [models, setModels] = createSignal([]);
-    export const ctlM = { setProjects: (p) => setProjects(() => p), setModels: (m) => setModels(() => m) };
-    const M = { projects, models, places: () => [], workspace: () => ({}) };
+    const [places, setPlaces] = createSignal([]);
+    const [workspace, setWorkspace] = createSignal({});
+    export const ctlM = { setProjects: (p) => setProjects(() => p), setModels: (m) => setModels(() => m), setPlaces: (p) => setPlaces(() => p), setWorkspace: (w) => setWorkspace(() => w) };
+    const M = { projects, models, places, workspace };
     export const useModel = () => M;`,
   route: `export const phone = () => false; export const place = () => ""; export const stepInFlight = () => false;`,
   ui: `
@@ -56,7 +62,11 @@ const STUBS = {
     export const str = (v) => (typeof v === "string" ? v : v == null ? "" : String(v));
     export const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : "");`,
   Select: `export const Select = () => null;`,
-  "thread/ExecBadge": `export const useExecEnv = () => ({ nodes: () => [], workspace: () => ({}), offline: () => false }); export const AgentManagedPill = () => null;`,
+  "thread/ExecBadge": `
+    import { useRows } from "prs:sync";
+    import { useModel } from "prs:model";
+    export const useExecEnv = () => ({ nodes: useRows("node"), workspace: useModel().workspace, offline: () => new Set() });
+    export const AgentManagedPill = () => null;`,
   // The pickers' shared reads (`usePickerData`), with the real catalogue (`makeCatalogue`) worked out over them, once.
   "thread/pickerData": `
     import { createRoot, createSignal } from "solid-js";
@@ -86,6 +96,7 @@ function stubs() {
     name: "picker-reaching-stubs",
     enforce: "pre",
     async resolveId(source, importer, options) {
+      if (source.startsWith("prs:")) return `\0${source}`; // one stand-in read by another
       if (!importer || !source.startsWith(".")) return null;
       const r = await this.resolve(source, importer, { ...options, skipSelf: true });
       const path = r?.id?.split("?")[0];
@@ -103,7 +114,7 @@ function stubs() {
 const ENTRY = `
 import { createEffect, createRoot, createSignal, flush } from "solid-js";
 import { render } from "@solidjs/web";
-import { reachingWork } from "@pill/sync";
+import { reachingOf, reachingWork } from "@pill/sync";
 import { useTargets } from "../src/settings/PlaceTargetPicker";
 import { Picker } from "../src/thread/Picker";
 import { ctl } from "../src/sync";
@@ -251,6 +262,141 @@ window.__picker = async () => {
   out.reads = ctl.reads.map(([name, args]) => [name, args.thread ?? null]);
   return out;
 };
+// The place chip of a thread opened again, from its first draw until the hub's answer is in: every word it said, and
+// every name it was given. The thread last ran at "This Mac", a place whose machine goes by "Studio".
+window.__placeChip = async () => {
+  const N1 = "nod_1", N2 = "nod_2";
+  const nodes = [
+    { id: N1, name: "Studio", state: "running", microvm: { available: true }, vm: { enabled: true } },
+    { id: N2, name: "Loft", state: "running" },
+  ];
+  const places = [{ id: "plc_1", name: "This Mac", node: N1, kind: "node", state: "on", at_once: 4 }, { id: "plc_2", name: "Loft", node: N2, kind: "node", state: "on", at_once: 4 }];
+  const pool = { id: "sbx_1", name: "Cloud pool", kind: "custom", capabilities: { endpoint: true } };
+  ctl.setRows("node", nodes);
+  ctlM.setPlaces(places);
+  ctlM.setWorkspace({ hub_state: "running", sandbox_providers: [pool] });
+  const t = (kind, target, label) => ({ kind, target, label, available: true });
+  const hub = () => ({
+    groups: [
+      { kind: "sandbox", name: "Sandbox providers", targets: [t("sandbox", "sandbox:sbx_1", "Cloud pool")] },
+      { kind: "vm", name: "Isolated VMs on machines", targets: [t("vm", "vm:" + N1, "Studio, Isolated VM")] },
+      { kind: "node", name: "Machines (direct)", targets: [t("node", "node:" + N2, "Loft"), t("node", "node:" + N1, "Studio")] },
+    ],
+  });
+  const settled = async (value, where, between, more = {}) => {
+    const root = document.body.appendChild(document.createElement("div"));
+    const said = [];
+    const named = [];
+    const look = () => {
+      const chip = root.querySelector(".pkc.plc");
+      const word = chip?.textContent.trim() ?? null;
+      const name = chip?.getAttribute("aria-label") ?? null;
+      if (said.at(-1) !== word) said.push(word);
+      if (named.at(-1) !== name) named.push(name);
+    };
+    const eye = new MutationObserver(look);
+    const n = ctl.reads.length;
+    const stop = render(() => <Picker value={{ model: null, harness: null, effort: null, place: "plc_1", ...value }} onChange={() => {}} where={{ project: null, thread: "thr_1", ...where }} {...more} />, root);
+    flush();
+    look();
+    const early = ctl.reads.length === n;
+    eye.observe(root, { subtree: true, childList: true, characterData: true, attributes: true });
+    await sleep(SETTLE);
+    if (between) {
+      between();
+      flush();
+      await sleep(SETTLE);
+    }
+    look();
+    eye.disconnect();
+    const reads = ctl.reads.length - n;
+    stop();
+    root.remove();
+    return { said, named, early, reads };
+  };
+  const out = {};
+  ctl.answer(hub);
+  out.none = await settled({}, {});
+  out.inheritsMachine = await settled({}, { inherited: "node:" + N1 });
+  out.inheritsSandbox = await settled({}, { inherited: "sandbox:auto" });
+  out.set = await settled({ target: "vm:" + N1 }, { inherited: "node:" + N2 });
+  // Its parent swept: the device's reach fails closed, and only the hub's answer says what the work reaches.
+  const none = () => undefined;
+  const swept = { reaching: reachingOf({ id: "thr_1", parent: { thread: "thr_swept" } }, { thread: none, project: none, compartment: none }), reachingIncomplete: true };
+  const told = () => ({ ...hub(), reaching: work(side(null, null, false, "thr_1")) });
+  ctl.answer(told);
+  out.sweptSet = await settled({ target: "node:" + N1 }, { inherited: "node:" + N2 }, null, swept);
+  out.sweptInherits = await settled({}, { inherited: "node:" + N1 }, null, swept);
+  // Two providers tried in order: the first and its count, in their parts from the first draw.
+  const both = { hub_state: "running", sandbox_providers: [{ ...pool, id: "sbx_2", name: "Lab" }, pool] };
+  ctlM.setWorkspace(both);
+  ctl.answer(() => ({ groups: [{ kind: "sandbox", name: "Sandbox providers", targets: [t("sandbox", "sandbox:sbx_2", "Lab"), t("sandbox", "sandbox:sbx_1", "Cloud pool"), t("sandbox", "sandbox:auto", "Lab → Cloud pool")] }, ...hub().groups.slice(1)] }));
+  out.chain = await settled({}, { inherited: "sandbox:auto" });
+  ctlM.setWorkspace({ hub_state: "running", sandbox_providers: [pool] });
+  // Opened with the line down, then dialled again: still no answer until the hub gives one.
+  ctl.answer(() => {
+    throw new Error("offline");
+  });
+  out.offline = await settled({}, {}, () => {
+    ctl.answer(hub);
+    ctl.redial();
+  });
+  // A hub that offers no targets: its places are the choice, so the thread's place is what the chip says.
+  ctl.answer(() => ({ groups: [] }));
+  out.older = await settled({}, {});
+  // The chip pressed before the answer: the list then, and the same list once the answer is in, still open.
+  const LIST = ".pkp.plp";
+  const list = () => {
+    const pop = document.querySelector(LIST);
+    if (!pop) return null;
+    const words = (e) => e.textContent.trim();
+    return {
+      name: pop.getAttribute("aria-label"),
+      head: words(pop.querySelector(".pkh")),
+      groups: [...pop.querySelectorAll(".pkgl")].map(words),
+      options: [...pop.querySelectorAll("[role=option]")].map((o) => [words(o), o.getAttribute("aria-selected") === "true", o.getAttribute("aria-disabled") === "true" || o.hasAttribute("data-disabled")]),
+    };
+  };
+  // \`down\`: no answer because the line is down, until it is dialled again.
+  const pressed = async (value, where, { pick, down, more = {} } = {}) => {
+    let tell = () => (ctl.answer(hub), ctl.redial(), flush());
+    if (down)
+      ctl.answer(() => {
+        throw new Error("offline");
+      });
+    else ctl.answer(() => new Promise((ok) => (tell = () => ok(hub()))));
+    const root = document.body.appendChild(document.createElement("div"));
+    const picks = [];
+    const stop = render(() => <Picker value={{ model: null, harness: null, effort: null, place: "plc_1", ...value }} onChange={(c) => picks.push([c.target ?? null, c.place ?? null])} where={{ project: null, thread: "thr_1", ...where }} {...more} />, root);
+    flush();
+    await sleep(SETTLE);
+    root.querySelector(".pkc.plc").click();
+    for (let i = 0; i < 100 && !document.querySelector(LIST + " [role=option]"); i++) await sleep(20);
+    const seen = { chip: root.querySelector(".pkc.plc").textContent.trim(), reading: list() };
+    if (pick) {
+      [...document.querySelectorAll(LIST + " [role=option]")].find((o) => o.textContent.trim() === pick)?.click();
+      await sleep(50);
+    }
+    tell();
+    await sleep(SETTLE);
+    seen.answered = list();
+    seen.picks = picks;
+    stop();
+    root.remove();
+    await sleep(50);
+    return seen;
+  };
+  out.openNone = await pressed({}, {});
+  out.openSet = await pressed({ target: "vm:" + N1 }, { inherited: "node:" + N2 });
+  out.openSwept = await pressed({ target: "vm:" + N1 }, { inherited: "node:" + N2 }, { more: swept });
+  out.openDown = await pressed({}, {}, { down: true });
+  out.openPick = await pressed({}, {}, { pick: "Loft" });
+  out.openPickDown = await pressed({}, {}, { pick: "Loft", down: true });
+  ctl.setRows("node", []);
+  ctlM.setPlaces([]);
+  ctlM.setWorkspace({});
+  return out;
+};
 window.__ready = true;
 `;
 
@@ -329,6 +475,42 @@ test("the picker offers what the device's reach serves while it is whole, and wh
   // Neither says a reach: every model is offered.
   assert.deepEqual(p["thr_old:noLocal"], ["Open model", "Vault model", "Free model"], "no reach anywhere: the whole catalogue");
   assert.ok(p.reads.some(([name, thread]) => name === "places.targets" && thread === "thr_hand"), J(p.reads));
+});
+
+test("the place chip says where the work is set to run from its first draw, never where it last ran (#64000 m3)", async () => {
+  const c = await chrome.run("window.__placeChip()");
+  for (const [what, word] of [
+    ["none", "Any place"],
+    ["inheritsMachine", "Studio"],
+    ["inheritsSandbox", "Cloud sandbox"],
+    ["set", "Studio, Isolated VM"],
+    ["sweptSet", "Studio"],
+    ["sweptInherits", "Studio"],
+    ["offline", "Any place"],
+  ]) {
+    assert.equal(c[what].early, true, `${what}: watched from before the hub is asked`);
+    assert.deepEqual(c[what].said, [word], `${what}: one word throughout`);
+    assert.deepEqual(c[what].named, [`Where it runs: ${word}`], `${what}: and one name`);
+  }
+  assert.deepEqual(c.chain.said, ["Lab+1 failover"], "providers in order: the first and its count throughout, never the whole order for a moment");
+  assert.deepEqual(c.chain.named, ["Where it runs: Lab → Cloud pool"]);
+  assert.equal(c.none.reads, 1);
+  assert.equal(c.offline.reads, 2, "asked again on the next line");
+  assert.equal(c.older.said.at(-1), "This Mac", "a hub that offers no targets: the thread's place, once it has said so");
+  // Pressed before the answer, it opens the list the answer gives, on what the chip says: never the places, with the
+  // one it last ran at ticked. The list stays as it is when the answer comes.
+  const listed = ["Cloud pool", "Studio, Isolated VM", "Loft", "Studio"];
+  for (const [what, chip, first, ticked] of [
+    ["openNone", "Any place", "Anywhere with room, Where new runs start", "Anywhere with room, Where new runs start"],
+    ["openSet", "Studio, Isolated VM", "Loft, Where new runs start", "Studio, Isolated VM"],
+    ["openSwept", "Studio, Isolated VM", "Loft, Where new runs start", "Studio, Isolated VM"],
+    ["openDown", "Any place", "Anywhere with room, Where new runs start", "Anywhere with room, Where new runs start"],
+  ]) {
+    assert.equal(c[what].chip, chip, what);
+    assert.deepEqual(c[what].reading, { name: "Where it runs", head: "Where it runs", groups: ["Sandbox providers", "Isolated VMs on machines", "Machines (direct)"], options: [first, ...listed].map((w) => [w, w === ticked, false]) }, what);
+    assert.deepEqual(c[what].answered, c[what].reading, `${what}: the same list once the answer is in`);
+  }
+  for (const what of ["openPick", "openPickDown"]) assert.deepEqual(c[what].picks, [["node:nod_2", "plc_1"]], `${what}: a pick made then is where it runs, never a place`);
 });
 
 // ------------------------------------------------------------------------------------------------ the page

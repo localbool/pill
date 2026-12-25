@@ -402,7 +402,7 @@ test("FU: a thread's target the targets do not list is said: a pool of cloud san
   assert.equal(X.unlistedTarget(t, `node:${N2}`), "No longer available", "no workspace given");
   // The composer's picker: the chip says it, never Any place; the listbox keeps it as a row after the first choice.
   const src = source("thread/Picker.tsx");
-  assert.match(src, /const unlisted = \(\) => \(hasTargets\(\) \? unlistedTarget\(targets\(\), props\.value\.target, m\.workspace\(\)\) : null\);/);
+  assert.match(src, /const unlisted = \(\) => \(waiting\(\) \? \(before\(\)\?\.unlisted \?\? null\) : hasTargets\(\) \? unlistedTarget\(targets\(\), props\.value\.target, m\.workspace\(\)\) : null\);/);
   assert.match(src, /const placeName = \(\) => \(hasTargets\(\) \? \(unlisted\(\) \?\? \(targetName\(\) \|\| inheritedName\(\) \|\| "Any place"\)\)/, "the chip says it, never Any place");
   assert.match(src, /<Show when=\{unlisted\(\)\}>\s*\{\(label\) => \(\s*<ListboxItem value=\{props\.value\.target!\}[^>]*>\s*<PlaceWords label=\{label\(\)\} /);
   assert.ok(src.indexOf("<PlaceWords label={label()}") > src.indexOf('hint="Where new runs start"'), "after Anywhere with room");

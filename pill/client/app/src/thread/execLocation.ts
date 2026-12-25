@@ -9,8 +9,8 @@
 import { allTargets, isMachine, vmOf } from "@pill/sync";
 import type { PlaceTargets, Row } from "@pill/sync";
 import { LOST_TARGET } from "./lostTarget";
-import { machineLabel } from "../settings/placesWords";
-import { failoverChain } from "./failover";
+import { displayPlaceTargets, machineLabel } from "../settings/placesWords";
+import { failoverChain, offeredChain } from "./failover";
 import type { FailoverChain } from "./failover";
 
 export { LOST_TARGET };
@@ -244,6 +244,74 @@ function stuckFromRows(nodes: readonly Row[], scope: WorkScope, home: string | n
     return !!n && isMachine(n) && !!scope.covers && !scope.covers(n);
   };
   return stuck(str(home)) || stuck(str(inherited));
+}
+
+/**
+ * What `places.targets` will list for some work, from the synced rows alone (crates/proto/src/targets.rs
+ * `Places::targets`): each provider, `sandbox:auto` said as its order where two or more run threads, each machine's
+ * Isolated VM that can run, each machine; in the hub's groups and order (its own machine first, then by name), each
+ * available as far as the rows say. `reached`: whether the work reaches a row's `reach`; none, the whole workspace.
+ */
+function targetsFromRows(nodes: readonly Row[], workspace: Row | null | undefined, places: readonly Row[], reached: ((row: Row | undefined) => boolean) | null, offline?: ReadonlySet<string> | null): PlaceTargets {
+  const own = (reach: unknown): boolean => !reached || reached({ reach } as Row);
+  const running = str(workspace?.hub_state || "running") === "running";
+  const up = (n: Row) => running && !offline?.has(str(n.id)) && str(n.state || "running") === "running";
+  const providers = ((workspace?.sandbox_providers as Row[] | undefined) ?? []).filter((p) => p && str(p.id) && (!p.reach || own(p.reach)));
+  const threads = providers.filter(sandboxRunsThreads);
+  // One that runs threads takes one only while the hub can run its plugin (`sandboxTakesThreads`), a sandbox connected or
+  // not; any other, once one of its sandboxes is connected.
+  const takes = (p: Row) => running && (sandboxRunsThreads(p) ? sandboxTakesThreads(p) : nodes.some((n) => n && !n.revoked && str(n.sandbox) === str(p.id) && up(n)));
+  const local = str(workspace?.local_node);
+  const first = (n: Row) => (local && str(n.id) === local ? 0 : 1);
+  const by = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+  const machines = nodes.filter(isMachine).sort((a, b) => first(a) - first(b) || by(str(a.name).toLowerCase(), str(b.name).toLowerCase()) || by(str(a.id), str(b.id)));
+  const covers = (n: Row) => !reached || reached(places.find((p) => p && str(p.node) === str(n.id)));
+  const groups: PlaceTargets["groups"] = [
+    {
+      kind: "sandbox",
+      name: "Sandbox providers",
+      targets: [
+        ...providers.map((p) => ({ target: `sandbox:${str(p.id)}`, kind: "sandbox" as const, label: str(p.name), available: takes(p) })),
+        ...(threads.length >= 2 ? [{ target: "sandbox:auto", kind: "sandbox" as const, label: threads.map((p) => str(p.name)).join(" → "), available: threads.some(takes) }] : []),
+      ],
+    },
+    {
+      kind: "vm",
+      name: "Isolated VMs on machines",
+      targets: machines
+        .filter((n) => vmOf(n).available && vmOf(n).enabled && (n.vm_reach ? own(n.vm_reach) : covers(n)))
+        .map((n) => ({ target: `vm:${str(n.id)}`, kind: "vm" as const, label: `${str(n.name)}, Isolated VM`, available: up(n) })),
+    },
+    { kind: "node", name: "Machines (direct)", targets: machines.filter(covers).map((n) => ({ target: `node:${str(n.id)}`, kind: "node" as const, label: str(n.name), available: up(n) })) },
+  ];
+  return displayPlaceTargets({ groups: groups.filter((g) => g.targets.length) }, str(workspace?.local_node) || null);
+}
+
+/**
+ * What the place chip and its open list say before `places.targets` answers, from the rows alone, so both say the same
+ * once that comes: the target set, else where new work starts (`home`), else what it inherits, each named as the answer
+ * will name it; empty where none is ("Any place"). Never the thread's place: that is where it last ran, not where it is
+ * set to run (#64000 m3). `chain`: providers tried in order, in their parts, as the chip draws them. `targets`: what the
+ * list offers meanwhile. `unlisted`: a target set and not among them, as {@link unlistedTarget} says it where the rows
+ * hold what it names; one they do not hold may only not have come yet, so it says its kind ("Machine", "Isolated VM",
+ * "Cloud sandbox"), never lost and never what the work would otherwise inherit.
+ */
+export function placeBeforeTargets(i: Parameters<typeof placeChoiceBeforeTargets>[0]): { words: string; chain: FailoverChain | null; targets: PlaceTargets; unlisted: string | null } {
+  const scoped = !!(str(i.where?.thread) || str(i.where?.project));
+  const targets = targetsFromRows(i.nodes, i.workspace, i.places, scoped ? (i.reached ?? null) : null, i.offline);
+  const labelOf = (target: string): string => allTargets(targets).find((t) => t.target === target)?.label ?? "";
+  const chainOf = (target: string): FailoverChain | null => (labelOf(target) ? offeredChain(allTargets(targets), target) : (targetWords(target, [], i.workspace)?.chain ?? null));
+  const set = str(i.target);
+  const held = set.startsWith("sandbox:") ? !!i.workspace : i.nodes.some((n) => n && str(n.id) === set.slice(set.indexOf(":") + 1));
+  const unlisted = held ? unlistedTarget(targets, set, i.workspace) : (targetWords(set, i.nodes, i.workspace)?.words ?? null);
+  if (unlisted) return { words: unlisted, chain: unlisted === LOST_TARGET ? null : chainOf(set), targets, unlisted };
+  const home = str(i.home);
+  const starts = !!home && (!!labelOf(home) || (home.startsWith("sandbox:") && ((i.workspace?.sandbox_providers as Row[] | undefined) ?? []).some(sandboxRunsThreads)));
+  for (const target of [set || (starts ? home : ""), str(i.inherited)]) {
+    const words = target && (labelOf(target) || sandboxTargetName(target, i.workspace, targets));
+    if (words) return { words, chain: chainOf(target), targets, unlisted };
+  }
+  return { words: "", chain: null, targets, unlisted };
 }
 
 // ------------------------------------------------------------ where one runs

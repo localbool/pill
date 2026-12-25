@@ -28,7 +28,7 @@ import { isOn, serves } from "./modelHarnesses";
 import { usePickerData } from "./pickerData";
 import { rowsFor, withModel, withPlace } from "./pickRows";
 import { holdPage } from "./scrollHold";
-import { LOST_TARGET, agentManagedAt, agentManagedNodeOf, mobilityLock, placeChoiceBeforeTargets, sandboxRunsThreads, sandboxTargetName, showPlacePicker, startsStuck, targetWords, unlistedTarget } from "./execLocation";
+import { LOST_TARGET, agentManagedAt, agentManagedNodeOf, mobilityLock, placeBeforeTargets, placeChoiceBeforeTargets, sandboxRunsThreads, sandboxTargetName, showPlacePicker, startsStuck, targetWords, unlistedTarget } from "./execLocation";
 import { offeredChain } from "./failover";
 import type { FailoverChain } from "./failover";
 import { FailoverBadge, FailoverOrder } from "./FailoverBadge";
@@ -135,25 +135,29 @@ export function Picker(props: { value: Choice; onChange: (c: Choice) => void; al
   // a provider runs threads (as the hub checks a discussion target: `targets.rs` `check`).
   const home = () => {
     const h = props.where?.home;
-    if (!h || !targets()) return null;
-    if (allTargets(targets()!).some((t) => t.target === h)) return h;
+    const t = listed();
+    if (!h || !t) return null;
+    if (allTargets(t).some((x) => x.target === h)) return h;
     return h.startsWith("sandbox:") && ((m.workspace()?.sandbox_providers as Row[] | undefined) ?? []).some(sandboxRunsThreads) ? h : null;
   };
   // What is shown as chosen: the pick, else where it starts while nothing is picked.
   const shown = () => props.value.target ?? home();
   // A target's words as the answer lists them; a cloud sandbox it does not list, as the header says it (never "Any
   // place", nor where it would otherwise inherit, for a thread set to run in one).
-  const named = (target: string | null | undefined) => (targets() && target ? targetLabel(targets()!, target) || sandboxTargetName(target, m.workspace(), targets()) : "");
+  const named = (target: string | null | undefined) => {
+    const t = listed();
+    return t && target ? targetLabel(t, target) || sandboxTargetName(target, m.workspace(), t) : "";
+  };
   const targetName = () => named(shown());
   const inheritedName = () => named(props.where?.inherited);
   // A target picked before that the targets do not list: a pool of cloud sandboxes ("Cloud sandbox"), else one no
   // longer offered (its machine revoked or disconnected). Kept and said, never read as where it inherits, so the member
-  // sees it and can move it. Only once the targets answer.
-  const unlisted = () => (hasTargets() ? unlistedTarget(targets(), props.value.target, m.workspace()) : null);
+  // sees it and can move it. Before the targets answer, as the rows say it (`placeBeforeTargets`).
+  const unlisted = () => (waiting() ? (before()?.unlisted ?? null) : hasTargets() ? unlistedTarget(targets(), props.value.target, m.workspace()) : null);
   // A target as an order of providers, when it is one: as the answer lists it, else (a list of providers it never
   // lists) by the providers' own names.
   const chainOf = (target: string | null | undefined): FailoverChain | null => {
-    const t = targets();
+    const t = listed();
     if (!t || !target) return null;
     return targetLabel(t, target) ? offeredChain(allTargets(t), target) : (targetWords(target, [], m.workspace())?.chain ?? null);
   };
@@ -212,21 +216,34 @@ export function Picker(props: { value: Choice; onChange: (c: Choice) => void; al
   const env = readsTargets ? useExecEnv() : null;
   // The thread's row, for the node it lives on: its pane already holds it, so it is read at once.
   const threadRow = readsTargets ? useRow("thread", () => props.where?.thread ?? null) : () => null;
+  // Not answered yet: the synced rows stand for the answer, for whether there is a choice, for the chip's name and for
+  // the list it opens, so what a press finds is what the chip said, and stays under the finger when the answer comes.
+  const waiting = () => readsTargets && targets() === null;
+  const fromRows = () => ({
+    nodes: env!.nodes(),
+    workspace: env!.workspace(),
+    offline: env!.offline(),
+    places: m.places(),
+    where: props.where,
+    thread: threadRow(),
+    reached: reaching() ? inReach : null,
+    target: props.value.target,
+    home: props.where?.home,
+    inherited: props.where?.inherited,
+  });
+  // While the device cannot read the work's reach whole (a parent swept, say), it fails closed: every machine would read
+  // as out of reach, and a sound one set as no longer available. What is said and listed leaves the reach out then: the
+  // hub's own comes with its answer, and it refuses a pick the work does not reach.
+  const before = createMemo(() => {
+    if (!waiting()) return null;
+    const rows = fromRows();
+    return placeBeforeTargets(props.reachingIncomplete ? { ...rows, reached: null } : rows);
+  });
+  /** The targets as this picker names and lists them: the hub's answer, else what the rows say it will be. */
+  const listed = () => targets() ?? before()?.targets ?? null;
   const showPlaceChoice = () => {
     const t = targets();
-    if (readsTargets && t === null)
-      return placeChoiceBeforeTargets({
-        nodes: env!.nodes(),
-        workspace: env!.workspace(),
-        offline: env!.offline(),
-        places: m.places(),
-        where: props.where,
-        thread: threadRow(),
-        reached: reaching() ? inReach : null,
-        target: props.value.target,
-        home: props.where?.home,
-        inherited: props.where?.inherited,
-      });
+    if (waiting()) return placeChoiceBeforeTargets(fromRows());
     const known = t && t.groups.length ? t : null;
     // Where new work would start is unavailable (a job-only sandbox as a project's discussions' target): kept, so it
     // can be moved.
@@ -264,7 +281,7 @@ export function Picker(props: { value: Choice; onChange: (c: Choice) => void; al
           </ListboxItem>
         )}
       </Show>
-      <For each={targets()?.groups ?? []}>
+      <For each={listed()?.groups ?? []}>
         {(g) => (
           <ListboxGroup>
             <ListboxGroupLabel class="pkgl">{g.name}</ListboxGroupLabel>
@@ -280,7 +297,9 @@ export function Picker(props: { value: Choice; onChange: (c: Choice) => void; al
       </For>
     </Listbox>
   );
-  const whereWord = () => (hasTargets() ? "Where it runs" : "Place");
+  /** Whether it chooses among targets; a hub that answers with none leaves its places to choose from. */
+  const byTarget = () => waiting() || hasTargets();
+  const whereWord = () => (byTarget() ? "Where it runs" : "Place");
   // Where it runs: its own chip, beside the model's (or alone, with no model to pick), and only when there is a choice.
   const [popOpen, setPopOpen] = createSignal(false);
   // On a phone the place popover is a sheet over the page: the page behind holds still under it too.
@@ -308,10 +327,13 @@ export function Picker(props: { value: Choice; onChange: (c: Choice) => void; al
   createEffect(placeShown, (shown) => {
     if (!shown) setPopOpen(false);
   });
-  const placeName = () => (hasTargets() ? (unlisted() ?? (targetName() || inheritedName() || "Any place")) : place() ? str(place()!.name) : "Any place");
+  // Its place (where it last ran) is said only by a hub that offers no targets, never while the answer is on its way
+  // (#64000 m3: a thread opened again read "This Mac" for a moment, then "Any place").
+  const placeName = () => (hasTargets() ? (unlisted() ?? (targetName() || inheritedName() || "Any place")) : waiting() ? before()?.words || "Any place" : place() ? str(place()!.name) : "Any place");
   // What the chip says is an order of providers: the first, how many stand behind it, and the whole order as its name
   // and tooltip. The same choice `placeName` makes, in its parts.
   const placeChain = createMemo(() => {
+    if (waiting()) return before()?.chain ?? null;
     if (!hasTargets()) return null;
     if (unlisted()) return unlistedChain();
     return chainOf(targetName() ? shown() : props.where?.inherited);
@@ -408,7 +430,7 @@ export function Picker(props: { value: Choice; onChange: (c: Choice) => void; al
           <div class="pkr">
             <div class="pkpl">
               <p class="pkh">{whereWord()}</p>
-              <Show when={hasTargets()} fallback={places()}>
+              <Show when={byTarget()} fallback={places()}>
                 {where()}
               </Show>
             </div>

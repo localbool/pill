@@ -167,6 +167,93 @@ test("where new work would start is kept when the rows already say it cannot run
   assert.equal(X.placeChoiceBeforeTargets({ nodes: [studio], workspace: { hub_state: "running", sandbox_providers: [] }, places, where: { thread: null, project: null }, inherited: `sandbox:${POOL}` }), false);
 });
 
+test("the chip's name before the answer is the one the answer will give (#64000 m3)", () => {
+  const LAB = "sbx_01JD0000000000000000000004";
+  const cloud = { id: POOL, name: "Cloud pool", kind: "custom", capabilities: { endpoint: true } };
+  const lab = { id: LAB, name: "Lab", kind: "custom", capabilities: { endpoint: true } };
+  const ws = (...sandbox_providers) => ({ hub_state: "running", local_node: N1, sandbox_providers });
+  const nodes = [node(N1, "Studio server", vmOn), node(N2, "Home server"), node(SB, "pool box", { sandbox: POOL })];
+  const places = [place(P1, "This Mac", N1), place(P2, "Home place", N2, { projects: { kind: "only", projects: [OTHER] }, threads: { kind: "none" } })];
+  const before = (more) => X.placeBeforeTargets({ nodes, places, workspace: ws(cloud), where: { thread: T1 }, thread: { id: T1, node: N1, place: P1 }, reached: null, ...more });
+  const at = (more) => before(more).words;
+  // Nothing set and nothing inherited: no name ("Any place"), never the place it last ran at.
+  assert.equal(at({}), "");
+  assert.equal(at({ inherited: `node:${N1}` }), "Studio server", "the machine's name, not its place's");
+  assert.equal(at({ inherited: `vm:${N1}` }), "Studio server, Isolated VM");
+  assert.equal(at({ inherited: `sandbox:${POOL}` }), "Cloud pool");
+  assert.equal(at({ inherited: "sandbox:auto" }), "Cloud sandbox", "one provider that runs threads: not listed as an order");
+  assert.equal(at({ workspace: ws(lab, cloud), inherited: "sandbox:auto" }), "Lab → Cloud pool", "two: said as their order, as the hub says it");
+  // Providers tried in order come in their parts, as the chip draws them: listed as an order, or a list the hub never lists.
+  const parts = { primary: "Lab", count: 1, full: "Lab → Cloud pool" };
+  for (const [how, more] of Object.entries({ inherited: { inherited: "sandbox:auto" }, home: { home: "sandbox:auto" }, set: { target: "sandbox:auto" }, list: { target: `sandbox:${LAB},${POOL}` } })) {
+    const { primary, count, full } = before({ workspace: ws(lab, cloud), ...more }).chain ?? {};
+    assert.deepEqual({ primary, count, full }, parts, how);
+  }
+  assert.equal(before({ inherited: `sandbox:${POOL}` }).chain, null, "one provider is no order");
+  // An arrow in a provider's own name is no step in the order: it is read by the providers' names, as the answer's is.
+  for (const more of [{ inherited: "sandbox:auto" }, { target: `sandbox:${LAB},${POOL}` }]) {
+    const { primary, failovers, count } = before({ workspace: ws({ ...lab, name: "Rack → Lab" }, cloud), ...more }).chain ?? {};
+    assert.deepEqual({ primary, failovers, count }, { primary: "Rack → Lab", failovers: ["Cloud pool"], count: 1 });
+  }
+  assert.equal(before({ target: "sandbox:sbx_gone" }).chain, null);
+  // What is set, then where new work starts, then what it inherits.
+  assert.equal(at({ target: `node:${N2}`, home: `node:${N1}`, inherited: "sandbox:auto" }), "Home server");
+  assert.equal(at({ home: `node:${N2}`, inherited: "sandbox:auto" }), "Home server");
+  assert.equal(at({ home: "sandbox:auto", inherited: `node:${N1}` }), "Cloud sandbox");
+  assert.equal(at({ home: "node:nod_gone", inherited: `node:${N1}` }), "Studio server", "a start no longer there: what it inherits");
+  // The hub's own machine named by its container reads "Pill hub", as the answer is drawn.
+  const boxed = [node(N1, "box-node-1a2b", vmOn), nodes[1]];
+  assert.equal(at({ nodes: boxed, inherited: `node:${N1}` }), "Pill hub");
+  assert.equal(at({ nodes: boxed, inherited: `vm:${N1}` }), "Pill hub, Isolated VM");
+  // Reach: a machine, a VM or a provider the project does not reach is not named; a VM's own reach comes before its machine's.
+  const reached = reachedBy(work(PRJ));
+  const inPrj = { where: { project: PRJ, thread: null }, thread: null, reached };
+  const none = { projects: { kind: "none" }, threads: { kind: "none" } };
+  assert.equal(at({ ...inPrj, inherited: `node:${N2}` }), "");
+  assert.equal(at({ where: { thread: null, project: null }, reached, inherited: `node:${N2}` }), "Home server", "work named nowhere: the whole workspace");
+  assert.equal(at({ ...inPrj, nodes: [node(N1, "Studio server", { ...vmOn, vm_reach: none })], inherited: `vm:${N1}` }), "");
+  assert.equal(at({ ...inPrj, workspace: ws(lab, { ...cloud, reach: none }), inherited: "sandbox:auto" }), "Cloud sandbox");
+  // Set, and the rows hold it but it cannot be offered: said so at once. One the rows do not hold may only not be in yet:
+  // its kind, never lost, never what the work inherits.
+  assert.equal(at({ nodes: [nodes[0], node(N2, "Home server", { revoked: true })], target: `node:${N2}` }), "No longer available");
+  assert.equal(at({ target: "sandbox:sbx_gone" }), "No longer available");
+  for (const more of [{}, { inherited: "sandbox:auto" }, { nodes: [], workspace: undefined, inherited: `node:${N2}` }]) {
+    assert.equal(at({ ...more, target: "node:nod_new" }), "Machine");
+    assert.equal(at({ ...more, target: "vm:nod_new" }), "Isolated VM");
+  }
+  assert.equal(at({ workspace: undefined, target: `sandbox:${POOL}`, inherited: `node:${N1}` }), "Cloud sandbox");
+  // What the open list offers meanwhile: the hub's groups in the hub's order (its own machine first, then by name), each
+  // available as far as the rows say.
+  const list = (more) => before(more).targets.groups.map((g) => [g.name, g.targets.map((t) => `${t.label}${t.available ? "" : " (Unavailable)"}`)]);
+  const zed = node("nod_01JD000000000000000000000Z", "attic", vmOn);
+  assert.deepEqual(list({ nodes: [nodes[1], zed, nodes[0], nodes[2]], workspace: ws(lab, cloud) }), [
+    ["Sandbox providers", ["Lab", "Cloud pool", "Lab → Cloud pool"]],
+    ["Isolated VMs on machines", ["Studio server, Isolated VM", "attic, Isolated VM"]],
+    ["Machines (direct)", ["Studio server", "attic", "Home server"]],
+  ]);
+  assert.deepEqual(list({ offline: new Set([N1]) }), [
+    ["Sandbox providers", ["Cloud pool"]],
+    ["Isolated VMs on machines", ["Studio server, Isolated VM (Unavailable)"]],
+    ["Machines (direct)", ["Studio server (Unavailable)", "Home server"]],
+  ]);
+  const jobs = { id: LAB, name: "Lab", kind: "custom" };
+  assert.deepEqual(list({ nodes: [], workspace: ws(jobs) }), [["Sandbox providers", ["Lab (Unavailable)"]]], "a provider for jobs alone, none connected");
+  assert.deepEqual(list({ nodes: [node(SB, "lab box", { sandbox: LAB })], workspace: ws(jobs) }), [["Sandbox providers", ["Lab"]]], "one connected takes work");
+  assert.deepEqual(list({ nodes: [nodes[1]], workspace: { ...ws(cloud), hub_state: "paused" } }), [["Sandbox providers", ["Cloud pool (Unavailable)"]], ["Machines (direct)", ["Home server (Unavailable)"]]], "a paused hub starts nothing");
+  // A provider built in is offered once the hub is known to run its plugin (`count`), as the answer says it; tried in
+  // order, while any of them can take a thread.
+  const boat = { id: LAB, name: "Cloud sandboxes", kind: "integrated", plugin: "boat.dev" };
+  const second = { ...boat, id: POOL, name: "Second" };
+  assert.deepEqual(list({ nodes: [], workspace: ws(boat) }), [["Sandbox providers", ["Cloud sandboxes (Unavailable)"]]], "its plugin never answered");
+  assert.deepEqual(list({ nodes: [], workspace: ws({ ...boat, count: 0 }) }), [["Sandbox providers", ["Cloud sandboxes"]]]);
+  assert.deepEqual(list({ nodes: [], workspace: ws(boat, second) }), [["Sandbox providers", ["Cloud sandboxes (Unavailable)", "Second (Unavailable)", "Cloud sandboxes → Second (Unavailable)"]]]);
+  assert.deepEqual(list({ nodes: [], workspace: ws(boat, { ...second, count: 0 }) }), [["Sandbox providers", ["Cloud sandboxes (Unavailable)", "Second", "Cloud sandboxes → Second"]]]);
+  // A target set and not among them is kept in the list, said as the chip says it, once the rows hold what it names.
+  assert.equal(before({ target: "sandbox:sbx_gone" }).unlisted, "No longer available");
+  assert.equal(before({ target: "node:nod_new" }).unlisted, "Machine", "one the rows do not hold yet: a row of its own too, so the list has it ticked");
+  assert.equal(before({ target: `node:${N2}` }).unlisted, null);
+});
+
 test("a turn says Running once a node has taken it, or once its own cloud sandbox is ready", () => {
   const studio = node(N1, "Studio server", vmOn);
   // A provider for jobs alone: a thread runs only in its pool, a sandbox connected as a node.
