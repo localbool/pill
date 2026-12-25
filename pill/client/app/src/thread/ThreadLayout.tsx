@@ -21,9 +21,11 @@ import type { JSX } from "@solidjs/web";
 import { collapseGhost, expandFrom, type Rect } from "../shell/spatialTransition";
 import { morphing } from "../shell/morph";
 import { shieldHolder } from "../shell/dragShield";
+import { escapeTaken } from "../asks/PinFrame";
 import { BESIDE, PANEL_KEY, PANEL_WIDTH, panelMode, pressPanel } from "./lineage";
 import type { PanelMode } from "./lineage";
 import { composing } from "../shell/inlineRename";
+import { typingIn } from "../shell/typing";
 import { paneOwnsKey } from "./paneScope";
 import "./thread-lineage.css";
 
@@ -248,7 +250,7 @@ export { fileWidth, fileWidthSettled };
  * The file beside the thread: the thread's one side region (11.2), placed at the pane's end. Its start edge is a
  * separator (`role="separator"`, its width as its value): dragged, or moved 16 at a time with the arrow keys. Under
  * 900px of host it lies over the pane's end with a scrim, and Escape closes it. Closing returns the focus to what
- * opened it.
+ * opened it. Expanded in place, Escape goes back to the Side Panel.
  */
 export function FileFrame(props: {
   host: Accessor<number>;
@@ -257,6 +259,8 @@ export function FileFrame(props: {
   onClose: () => boolean | Promise<boolean>;
   /** The file is Expanded (or in Compare) over the thread's pane, in place: no separator, the pane's whole width. */
   expanded?: boolean;
+  /** Expanded in place goes back to the Side Panel, once its close steps said go on. */
+  onCollapse?: () => void | Promise<void>;
   children: JSX.Element;
 }): JSX.Element {
   const opener = typeof document !== "undefined" ? (document.activeElement as HTMLElement | null) : null;
@@ -268,8 +272,15 @@ export function FileFrame(props: {
     queueMicrotask(() => opener?.isConnected && opener.focus({ preventScroll: true }));
   };
   const onKey = (e: KeyboardEvent) => {
-    if (e.key !== "Escape" || e.defaultPrevented || composing(e) || m() !== "over") return;
+    if (e.key !== "Escape" || e.defaultPrevented || composing(e) || m() === "beside") return;
     if (!paneOwnsKey(box, e)) return;
+    // Expanded in place steps back to the Side Panel, as "Back to the thread" does; a field, a toast and anything open
+    // over the file keep their own Escape.
+    if (m() === "expanded") {
+      if (typingIn(e.target, { anyField: true }) || escapeTaken(e, box)) return;
+      e.preventDefault();
+      return void props.onCollapse?.();
+    }
     if (document.querySelector('[role="menu"]:not([data-closed]), [role="dialog"][aria-modal="true"]:not([data-closed]), dialog[open]')) return;
     e.preventDefault();
     void close();

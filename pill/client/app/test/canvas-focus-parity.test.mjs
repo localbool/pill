@@ -1,6 +1,6 @@
 // Iter 1.6 · Canvas-first real estate, native iPad and desktop focus, one-click proposal to edit
 // (itm_01MA85H3RK9W9FXC4SFQ5Q1SHJ, waves/active #30840 · Step 0 spec #33823). Held here:
-//   1. Expanded (`DeliverablePage`, never a phone, the Side Panel or a pinned View) folds the app's sidebar for focus:
+//   1. Expanded (`expandedFocus.ts`: at its own address, over its thread or in Files; never a phone, the Side Panel or a pinned View) folds the app's sidebar for focus:
 //      ephemeral (never `pill.sidebar.collapsed.v1`), back as it was once the file is left; one toggle in the bar's
 //      start, in step with Cmd/Ctrl+\ and the edge strip;
 //   2. a document's outline starts put away at every width, its Outline tool in the strip at every width;
@@ -32,6 +32,7 @@ const J = JSON.stringify;
 
 const sidebar = read("shell/SidebarResize.tsx");
 const page = read("deliverables/DeliverablePage.tsx");
+const focus = read("deliverables/expandedFocus.ts");
 const surface = code(read("deliverables/DeliverableSurface.tsx"));
 const banner = code(read("deliverables/notes/ProposalBanner.tsx"));
 const docs = code(read("deliverables/office/DocumentEditor.tsx"));
@@ -48,7 +49,8 @@ const [sheetModel, surfaceModel] = await loadMany(["deliverables/office/sheetMod
 
 describe("1 · the app's sidebar folds for focus while a file is Expanded", () => {
   test("a hold, never kept: toggles under it only peek; the last release leaves the member's own fold", () => {
-    assert.match(sidebar, /export function holdSidebarFocus\(\): \(\) => void \{/);
+    assert.match(sidebar, /export function holdSidebarFocus\(on: \(\) => boolean = \(\) => true\): \(\) => void \{/);
+    assert.match(sidebar, /const focusHolds = \(\): number => focusHolders\(\)\.filter\(\(on\) => on\(\)\)\.length;/, "read as the column is drawn");
     assert.match(sidebar, /const folded = \(\): boolean => \(focusHolds\(\) > 0 \? !focusPeek\(\) : collapsed\(\)\);/);
     assert.match(sidebar, /return dragKind\(\) \? dragOff\(\) : folded\(\);/, "sidebarOff draws the hold");
     // Under a hold fold and unfold set the peek, never the kept fold (`commitCollapsed` writes COLLAPSED_KEY).
@@ -63,13 +65,22 @@ describe("1 · the app's sidebar folds for focus while a file is Expanded", () =
     assert.match(sidebar, /<Show when=\{folded\(\) \|\| dragKind\(\) === "pull"\}>\s*<Pull \/>/);
   });
 
-  test("DeliverablePage holds it while mounted and hands the bar its toggle; no other host does", () => {
-    assert.match(page, /onCleanup\(holdSidebarFocus\(\)\);/);
-    // A pop-out (Wave N3, `pop`) has no sidebar to fold either.
-    assert.match(page, /appSidebar=\{(?:pop \|\| )?phone\(\) \? null : \{ open: !sidebarOff\(\), onToggle: toggleSidebar \}\}/);
-    for (const f of ["thread/Thread.tsx", "views/PinnedDeliverableScreen.tsx", "asks/NoticeView.tsx", "files/Files.tsx"]) {
+  test("one helper holds it for every Expanded and hands the bar its toggle; a pinned View and a notice never do", () => {
+    // A window of its own (Wave N3, `pop`) counts as folded, so its bar has the paid sessions' pill; never a phone.
+    assert.match(focus, /onCleanup\(holdSidebarFocus\(\(\) => !phone\(\) && on\(\)\)\);/);
+    // It has no sidebar to bring out: no toggle, and nothing said of the edge.
+    assert.match(focus, /const folds = \(\) => !pop && !phone\(\) && on\(\);/);
+    assert.match(focus, /appSidebar: \(\) => \(folds\(\) \? \{ open: !sidebarOff\(\), onToggle: toggleSidebar \} : null\),/);
+    // Its three hosts: the file at its own address, over its thread (never one of two panes, nor a thread's own window), and in Files.
+    for (const [f, on] of [["deliverables/DeliverablePage.tsx", "useExpandedFocus();"], ["thread/Thread.tsx", "useExpandedFocus(() => !!beside()?.view && !props.split && !isPopoutWindow());"], ["files/Files.tsx", "useExpandedFocus(() => !!fileAt() && !!fileView());"]]) {
+      const host = read(f);
+      assert.ok(host.includes(`const focus = ${on}`), f);
+      assert.ok(host.includes("onPhase={focus.onPhase}") && host.includes("appSidebar={focus.appSidebar()}"), `${f}: the phase and the toggle`);
+      assert.doesNotMatch(host, /holdSidebarFocus|holdDlvEdge/, `${f}: by the helper alone`);
+    }
+    for (const f of ["views/PinnedDeliverableScreen.tsx", "asks/NoticeView.tsx"]) {
       const p = resolve(SRC, f);
-      if (existsSync(p)) assert.doesNotMatch(readFileSync(p, "utf8"), /holdSidebarFocus|appSidebar=/, `${f} never folds the sidebar`);
+      if (existsSync(p)) assert.doesNotMatch(readFileSync(p, "utf8"), /holdSidebarFocus|useExpandedFocus|appSidebar=/, `${f} never folds the sidebar`);
     }
     // The toggle: the bar's start, a disc with a pressed state, never on a phone, the Side Panel or a card.
     assert.match(surface, /<Show when=\{props\.appSidebar && props\.placement !== "mobile" && props\.placement !== "panel" && props\.placement !== "inline"\}>\s*<button\s+type="button"\s+class="dlv-icon-btn dlv-sb-toggle"\s+aria-label="Sidebar"/);

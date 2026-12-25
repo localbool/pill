@@ -2,7 +2,7 @@
  * A file Expanded with no room kept for the folded column's strip, said on the document's root (`data-u-dlv-edge`):
  * `toggle` while its bar's own sidebar toggle (`.dlv-sb-toggle`) is drawn (no strip, no room for one), `opening` while
  * it is still opening (no room, so the file never jumps as it draws; the strip stays over the skeleton). Said by
- * `DeliverablePage`, read by `design/sidebar-ux.css` (#42252). A `:has(>.main.dlv-page .dlv-sb-toggle)` on the app's
+ * `expandedFocus.ts`, read by `design/sidebar-ux.css` (#42252). A `:has(>.main.dlv-page .dlv-sb-toggle)` on the app's
  * frame did the same, re-tested on every change anywhere in the app (css-has-perf.test.mjs).
  * Counted, so a page that goes as the next comes takes nothing from the next. No imports: a leaf.
  */

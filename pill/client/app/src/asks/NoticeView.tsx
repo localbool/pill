@@ -52,6 +52,7 @@ import type { DeliverablePlacement } from "../deliverables/adapterContract";
 import { placementCloses } from "../deliverables/surfaceModel";
 import type { DeliverablePinRecord, DeliverableRevisionRecord } from "../deliverables/types";
 import type { DeliverablePending, DeliverableSaveCheck } from "../deliverables/DeliverableSurface";
+import { filesPlaceAt } from "../files/threadFile";
 import { useViews } from "../views/data";
 import { deliverablePinState, pinOf } from "../views/model";
 import { toggleDeliverablePin, unpinRow } from "../views/pins";
@@ -361,9 +362,10 @@ export function NoticeView(props: { id: string }): JSX.Element {
     const sendsTo = loadedOf(p.deliverable) ? sendBackThread(p.deliverable) : fromThread();
     return noticePinModel({ pin: l, pinnedSeq: seqOf(p.deliverable, p.revision), headSeq: seqOf(p.deliverable, l.head_revision), drafts: startTakes(p.deliverable), fromThread: !!sendsTo });
   };
+  /** The file's address in Files; none for a path that can't be made whole (its thread's folder not known). */
   const inFilesOf = (id: string) => {
-    const s = loadedOf(id)?.deliverable.source;
-    return s?.kind === "node" && s.node ? { node: s.node, path: s.path } : null;
+    const d = loadedOf(id)?.deliverable;
+    return d?.source?.kind === "node" ? filesPlaceAt(d.thread ?? null, d.source.path, d.source.node) : null;
   };
   const inbox = () => ({ project: place().project, screen: { kind: "needs" as const } });
   /** Back: to the screen the notice was opened from (a thread, a search), else its Inbox. Beside the list, it closes. */

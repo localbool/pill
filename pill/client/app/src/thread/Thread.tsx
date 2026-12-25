@@ -88,9 +88,11 @@ import type { FindHit, TurnLike } from "./search/model";
 import { besideOf, closeBeside, keepReading, leaveBeside, mayLeaveBeside, openBeside, sameTarget, setBesideCheck, setBesideRev, setBesideView, takeReading, type Beside, type Reading } from "./besideStore";
 import { targetKey, type DeliverableTarget } from "../deliverables/DeliverableView";
 import { SharedSurface, remountSurface } from "../deliverables/sharedSurface";
+import { useExpandedFocus } from "../deliverables/expandedFocus";
+import { sidebarReturns } from "../shell/SidebarResize";
 import { placementCloses } from "../deliverables/surfaceModel";
 import type { Place } from "../route";
-import { offersPopout, openInNewWindow, popoutShortcutLabel, threadPopoutTarget } from "../shell/popout";
+import { isPopoutWindow, offersPopout, openInNewWindow, popoutShortcutLabel, threadPopoutTarget } from "../shell/popout";
 import type { DeliverablePlacement } from "../deliverables/adapterContract";
 import { LooseDeliverables, TurnDeliverables, deliverableRefreshKey, openDeliverable, useThreadDeliverables } from "./DeliverableCard";
 // Metered media and 3D renders (NI-W7): their cards at the end of the flow, their rows in the background group.
@@ -198,7 +200,8 @@ import { isStopping, requestStop, settleStop } from "./stopping";
 import { liveEndOf, openTurnStart } from "./ranAhead";
 import { Inline, titled } from "../md/inline";
 import { Words } from "../md/Words";
-import { FILE_HASH, filesPlaceOf, openKeptFile, openThreadFile, parseFileHash, threadNode } from "../files/threadFile";
+import { markFile } from "../files/explorer";
+import { FILE_HASH, filesPlaceAt, filesPlaceOf, openKeptFile, openThreadFile, parseFileHash, threadNode } from "../files/threadFile";
 import type { ActionDetail, Block, HandoffTurn, SubagentRun, SubagentTraceItem, TraceRow, Turn, WorkItem } from "./blocks";
 import { HandoffSeam } from "./HandoffSeam";
 import { STATE } from "./blocks";
@@ -5769,11 +5772,27 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
            */
           let was: Beside | null = null;
           const b = (): Beside => (was = beside() ?? was)!;
+          /**
+           * A machine's file's address in Files: none while its path is the thread's own (`out/index.html`) and the
+           * thread's folder is not known here (its node chose one). Files can't read such a path; the thread can.
+           */
+          const nodeFilesAt = (t: DeliverableTarget) => (t.kind === "node" ? filesPlaceAt(props.id, t.path, t.node) : null);
+          /** Goes to that address. It is a file, shown here already: Files opens it in its reader, no folder read first. */
+          const toFiles = (at: { node: string; path: string }, view?: "expanded" | "compare") => {
+            markFile(at.node, at.path);
+            go({ project: null, screen: { kind: "files", node: at.node, path: at.path, ...(view ? { view } : {}) } });
+          };
+          /** Open in Files, for a file that has that address. */
+          const openFiles = () => {
+            const at = nodeFilesAt(b().target);
+            return at ? () => toFiles(at) : undefined;
+          };
           /** Whether the file has an address of its own to be Expanded at (else it is Expanded in place). */
-          const routedOf = (t: DeliverableTarget) => t.kind === "deliverable" || t.kind === "page" || (t.kind === "node" && !!t.node);
+          const routedOf = (t: DeliverableTarget) => t.kind === "deliverable" || t.kind === "page" || !!nodeFilesAt(t);
           /** Expanded (or Compare) from beside the thread: to the file's own address where it has one, else in place. */
           const expand = async (p: "fullpage" | "compare") => {
             const t = b().target;
+            const at = nodeFilesAt(t);
             const routed = routedOf(t);
             if (!routed || phone()) return setBesideView(props.id, p === "compare" ? "compare" : "expanded");
             // Expanding from beside the thread pushes an entry: Back returns here, with the file still beside. A
@@ -5784,11 +5803,11 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
             if (t.kind !== "node") keepForBack(props.id, readingNow(), (sc) => sc.kind === "deliverable" && sc.id === (t.kind === "deliverable" ? t.id : (t as { page: string }).page));
             if (t.kind === "deliverable") go({ project: routeProject(), screen: { kind: "deliverable", id: t.id, ...(b().rev ? { rev: b().rev! } : {}), ...(p === "compare" ? { view: "compare" as const } : {}) } });
             else if (t.kind === "page") go({ project: routeProject(), screen: { kind: "deliverable", id: t.page, page: true } });
-            else if (t.kind === "node" && t.node) {
+            else if (at) {
               // Files shows the file with its own reader: the thread's screen and its file go, close steps first (R-5).
               if (!(await mayLeaveBeside(props.id))) return;
-              keepForBack(props.id, readingNow(), (sc) => sc.kind === "files" && sc.path === t.path);
-              go({ project: null, screen: { kind: "files", node: t.node, path: t.path, view: p === "compare" ? "compare" : "expanded" } });
+              keepForBack(props.id, readingNow(), (sc) => sc.kind === "files" && sc.path === at.path);
+              toFiles(at, p === "compare" ? "compare" : "expanded");
             }
           };
           // On a phone a file opens its Full screen, never a panel over the thread (2.1).
@@ -5799,6 +5818,17 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
            */
           const movedInPlace = (from: DeliverablePlacement, to: DeliverablePlacement) => {
             if (placementCloses(from, to)) remountSurface();
+          };
+          /**
+           * Expanded in place, the file takes the window as one at its own address does: the sidebar folds, back as it was
+           * once the file is in the panel again, closed, or the thread is left. Never one of two panes: the other thread is
+           * read beside it.
+           */
+          const focus = useExpandedFocus(() => !!beside()?.view && !props.split && !isPopoutWindow());
+          /** Expanded in place back to the Side Panel, its close steps already run: the file is mounted again. */
+          const toPanel = () => {
+            setBesideView(props.id, undefined);
+            remountSurface();
           };
           // Pin to sidebar from beside the thread (Sidebar Pages S4, Surface 5), as Expanded and Files offer it: a
           // Deliverable on its own project's sidebar (Home's for one of no project), once read so whether it is archived
@@ -5821,16 +5851,17 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
               const r = shownRecord();
               return r ? deliverablePinState(deliverablePin(), r.archived) : null;
             }
-            if (t.kind === "node" && t.node) return { pinned: !!filePin(views(), t.node, t.path, null) };
-            return null;
+            const at = nodeFilesAt(t);
+            return at ? { pinned: !!filePin(views(), at.node, at.path, null) } : null;
           };
           const toggleSidebarPin = (pinned: boolean) => {
             const t = b().target;
             if (t.kind === "deliverable") return void toggleDeliverablePin(views, t.id, pinScope(), pinned);
-            if (t.kind === "node" && t.node) void toggleFilePin(views, { node: t.node, path: t.path, name: t.path.split("/").pop() || t.path }, null, pinned);
+            const at = nodeFilesAt(t);
+            if (at) void toggleFilePin(views, { node: at.node, path: at.path, name: at.path.split("/").pop() || at.path }, null, pinned);
           };
           return (
-            <FileFrame host={layout.host} phone={phone()} expanded={!!b().view && !phone()} onClose={() => leaveBeside(props.id)}>
+            <FileFrame host={layout.host} phone={phone()} expanded={!!b().view && !phone()} onClose={() => leaveBeside(props.id)} onCollapse={async () => void ((await mayLeaveBeside(props.id)) && toPanel())}>
               {/* The app's one shared surface (sharedSurface.tsx): Expanded at its own address takes the same mount. */}
               <SharedSurface
                 // False once the file was closed (Close, Escape, the lineage): the shared surface lets it go at once.
@@ -5851,8 +5882,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
                 // The surface ran its close steps already: Expanded in place goes back to the panel, else the file goes.
                 onClose={() => {
                   if (!b().view || phone()) return closeBeside(props.id);
-                  setBesideView(props.id, undefined);
-                  remountSurface();
+                  toPanel();
                 }}
                 onPlacementChange={(p) => {
                   const from = surfacePlacement();
@@ -5867,10 +5897,12 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
                   void expand(p);
                   if (inPlace) movedInPlace(from, p);
                 }}
-                canShowBeside={!!b().view && fileMode(layout.host(), false) === "beside"}
-                onOpenInFiles={b().target.kind === "node" && (b().target as { node?: string | null }).node ? () => go({ project: null, screen: { kind: "files", node: (b().target as { node: string }).node, path: (b().target as { path: string }).path } }) : undefined}
+                canShowBeside={!!b().view && fileMode(layout.host() - sidebarReturns(), false) === "beside"}
+                onOpenInFiles={openFiles()}
                 onSaid={(w) => toast(w)}
                 onLoaded={(l) => setRecord(l.deliverable)}
+                onPhase={focus.onPhase}
+                appSidebar={focus.appSidebar()}
                 sidebarPin={sidebarPin()}
                 onToggleSidebarPin={toggleSidebarPin}
                 onUnpinSidebar={deliverablePin() ? () => void unpinRow(deliverablePin()!) : undefined}

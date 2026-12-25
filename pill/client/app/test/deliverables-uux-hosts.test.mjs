@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 import { loadMany } from "./ts.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -177,6 +178,254 @@ describe("the file beside a thread", () => {
     const layout = code(read("thread/ThreadLayout.tsx"));
     assert.match(layout, /void Promise\.resolve\(i\.closeFile\?\.\(\) \?\? true\)\.then\(\(ok\) => \{\s*if \(!ok\) return;/);
     assert.match(layout, /if \(!\(await props\.onClose\(\)\)\) return;/);
+  });
+});
+
+// itm_01MAKTN084: a file a thread's own machine keeps by a path of the thread's (`out/index.html`), its folder not known
+// here, has no address in Files. The wiring runs as the source has it, over the real `filesPlaceAt` and `markFile`.
+const fileRows = { "thread:thr_loose": { id: "thr_loose", node: "nod_mac" }, "thread:thr_site": { id: "thr_site", node: "nod_mac", folder: "/work/site" } };
+const went = [];
+const opened = {};
+globalThis.__filesAt = { rows: fileRows, went, opened };
+const [files, known] = await loadMany(["files/threadFile", "files/explorer"], {
+  "../sync": "const the = () => ({ row: (kind, key) => globalThis.__filesAt.rows[kind + ':' + key] }), read = async () => { throw new Error('no'); };",
+  "../deliverables/overlayStore": "const openDeliverableOverlay = () => {};",
+  "../ui": "const str = (v) => (typeof v === 'string' ? v : v == null ? '' : String(v));",
+  "../route": "const go = (p) => globalThis.__filesAt.went.push(p), place = () => ({ project: null, screen: { kind: 'none' } }), onLeave = () => () => {};",
+  "../kit/Toast": "const toast = () => {}, dismissToast = () => {};",
+  "../thread/besideStore": "const openBeside = (t, b) => ((globalThis.__filesAt.opened[t] = b), true);",
+});
+const js = (text) => ts.transpileModule(text, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
+const cut = (text, from, to) => {
+  const a = text.indexOf(from);
+  const z = text.indexOf(to, a);
+  assert.ok(a > 0 && z > a, `${from} … ${to}`);
+  return text.slice(a, z);
+};
+const thread = read("thread/Thread.tsx");
+const WIRING = js(`${cut(thread, "const nodeFilesAt =", "// On a phone a file opens its Full screen")}\n${cut(thread, "const sidebarPin = () =>", "return (\n            <FileFrame")}`);
+
+/** The Side Panel of `thread` showing `target`, its pieces as `Thread.tsx` writes them; what they did is in `did`. */
+function panel(threadId, target, { phone = false, stays = false } = {}) {
+  const did = { views: [], went: [], kept: [], pins: [] };
+  const deps = {
+    props: { id: threadId },
+    b: () => ({ target }),
+    phone: () => phone,
+    filesPlaceAt: files.filesPlaceAt,
+    markFile: known.markFile,
+    go: (p) => did.went.push(p),
+    setBesideView: (_t, v) => did.views.push(v),
+    mayLeaveBeside: async () => !stays,
+    keepForBack: (_t, _r, on) => did.kept.push(on),
+    readingNow: () => null,
+    routeProject: () => null,
+    shownRecord: () => null,
+    deliverablePin: () => null,
+    deliverablePinState: () => null,
+    pinScope: () => null,
+    views: () => [],
+    filePin: (_v, node, path) => did.pins.find((p) => p.node === node && p.path === path) ?? null,
+    toggleFilePin: (_v, f) => did.pins.push(f),
+    toggleDeliverablePin: () => {},
+  };
+  return { did, ...new Function(...Object.keys(deps), `${WIRING}\nreturn { routedOf, expand, openFiles, sidebarPin, toggleSidebarPin };`)(...Object.values(deps)) };
+}
+const node = (path, on = "nod_mac") => ({ kind: "node", node: on, path, thread: "thr_loose" });
+
+describe("a machine's file goes to Files only by a whole path", () => {
+  test("a thread's own path with no folder known: Expanded (and Compare) in place; no Open in Files, no pin", async () => {
+    const p = panel("thr_loose", node("chong-prototype/index.html"));
+    assert.equal(p.routedOf(node("chong-prototype/index.html")), false);
+    await p.expand("fullpage");
+    await p.expand("compare");
+    assert.deepEqual(p.did.views, ["expanded", "compare"]);
+    assert.deepEqual(p.did.went, [], "never sent to Files, which can't read it");
+    assert.equal(p.openFiles(), undefined);
+    assert.equal(p.sidebarPin(), null);
+    p.toggleSidebarPin(true);
+    assert.deepEqual(p.did.pins, []);
+    assert.equal(known.isKnownFile("nod_mac", "chong-prototype/index.html"), false);
+  });
+
+  test("the same path once the thread's folder is known: Files, by the whole path, as a file", async () => {
+    const p = panel("thr_site", node("out/index.html"));
+    const whole = "/work/site/out/index.html";
+    assert.equal(p.routedOf(node("out/index.html")), true);
+    await p.expand("fullpage");
+    assert.deepEqual(p.did.views, []);
+    assert.deepEqual(p.did.went, [{ project: null, screen: { kind: "files", node: "nod_mac", path: whole, view: "expanded" } }]);
+    assert.equal(known.isKnownFile("nod_mac", whole), true, "no folder read of it first");
+    assert.equal(p.did.kept.length, 1);
+    assert.equal(p.did.kept[0]({ kind: "files", path: whole }), true, "Back's place is kept while Files shows it");
+    assert.equal(p.did.kept[0]({ kind: "files", path: "out/index.html" }), false);
+    p.openFiles()();
+    assert.deepEqual(p.did.went.at(-1), { project: null, screen: { kind: "files", node: "nod_mac", path: whole } });
+    assert.deepEqual(p.sidebarPin(), { pinned: false });
+    p.toggleSidebarPin(true);
+    assert.deepEqual(p.did.pins, [{ node: "nod_mac", path: whole, name: "index.html" }]);
+    assert.deepEqual(p.sidebarPin(), { pinned: true });
+  });
+
+  test("a whole path: Files, as it is written (a % is the name's own); its close steps can keep it", async () => {
+    const path = "/srv/a%20b.html";
+    const p = panel("thr_loose", node(path));
+    await p.expand("compare");
+    assert.deepEqual(p.did.went, [{ project: null, screen: { kind: "files", node: "nod_mac", path, view: "compare" } }]);
+    assert.equal(known.isKnownFile("nod_mac", path), true);
+    const held = panel("thr_loose", node("/srv/b.html"), { stays: true });
+    await held.expand("fullpage");
+    assert.deepEqual(held.did.went, []);
+    const nowhere = panel("thr_loose", node("/srv/c.html", null));
+    assert.equal(nowhere.routedOf(node("/srv/c.html", null)), false, "no machine known");
+    const phone = panel("thr_loose", node(path), { phone: true });
+    await phone.expand("fullpage");
+    assert.deepEqual([phone.did.views, phone.did.went], [["expanded"], []], "a phone's is in place");
+  });
+
+  test("a file opened with no thread: Files by a whole path alone; a page is known a file, a folder a reply links to is not", async () => {
+    went.length = 0;
+    await files.openThreadFile(null, "out/index.html", null, { node: "nod_mac" });
+    assert.deepEqual(went, [], "a relative path never goes to Files");
+    await files.openThreadFile(null, "/srv/out/page.html", null, { node: "nod_mac" });
+    assert.deepEqual(went.at(-1), { project: null, screen: { kind: "files", node: "nod_mac", path: "/srv/out/page.html" } });
+    assert.equal(known.isKnownFile("nod_mac", "/srv/out/page.html"), true);
+    for (const folder of ["src", ".github", "pill.dev"]) {
+      await files.openThreadFile("thr_site", folder);
+      assert.deepEqual(went.at(-1), { project: null, screen: { kind: "files", node: "nod_mac", path: `/work/site/${folder}` } });
+      assert.equal(known.isKnownFile("nod_mac", `/work/site/${folder}`), false, `${folder}: Files reads which it is`);
+    }
+    await files.openThreadFile("thr_loose", "out/index.html");
+    assert.deepEqual(opened.thr_loose, { target: { kind: "node", node: "nod_mac", path: "out/index.html", thread: "thr_loose" } });
+  });
+
+  test("a notice's Open in Files: a whole path, one its thread's folder makes whole, never a relative one", () => {
+    const src = js(cut(read("asks/NoticeView.tsx"), "const inFilesOf =", "const inbox ="));
+    const at = (thread, source) => new Function("loadedOf", "filesPlaceAt", `${src}\nreturn inFilesOf("del_1");`)(() => ({ deliverable: { thread, source } }), files.filesPlaceAt);
+    assert.equal(at("thr_loose", { kind: "node", node: "nod_mac", path: "out/index.html" }), null);
+    assert.equal(at(undefined, { kind: "node", node: "nod_mac", path: "out/index.html" }), null);
+    assert.deepEqual(at("thr_site", { kind: "node", node: "nod_mac", path: "out/index.html" }), { node: "nod_mac", path: "/work/site/out/index.html" });
+    assert.deepEqual(at(undefined, { kind: "node", node: "nod_mac", path: "/srv/a%20b.html" }), { node: "nod_mac", path: "/srv/a%20b.html" });
+    assert.equal(at("thr_site", { kind: "artifact", attachment: "att_1" }), null);
+  });
+});
+
+// Review 1 P2-1 and Minor 1 (#67042): the frame's own handler, and `escapeTaken` as `PinFrame.tsx` has it, over stand-ins
+// for the page: what is open over the file, and what the key was pressed on.
+describe("Escape on a file Expanded in place", () => {
+  class El {
+    constructor(sel = [], inside = []) {
+      this.sel = sel;
+      this.inside = inside;
+    }
+    closest(q) {
+      return [this, ...this.inside].find((e) => e.sel.some((s) => q.split(",").some((one) => one.trim().startsWith(s)))) ?? null;
+    }
+    contains(o) {
+      return o === this || !!o?.inside?.includes(this);
+    }
+  }
+  const pin = read("asks/PinFrame.tsx");
+  const taken = js(cut(pin, "const OVER =", "export function PinFrame(").replace("export function", "function"));
+  const layout = read("thread/ThreadLayout.tsx");
+  const frame = layout.indexOf("export function FileFrame(");
+  const handler = js(cut(layout.slice(frame), "const onKey =", 'if (typeof document !== "undefined")'));
+
+  const pinned = js(cut(pin, "const onKey =", 'document.addEventListener("keydown", onKey)'));
+
+  /**
+   * One Escape: what the frame did (`collapse`, `close` or nothing; `back` for a pinned file, `pin`), and whether it took
+   * the key. The page refuses a selector with `:popover-open` in it, as a browser that does not know it does (iPadOS 16).
+   */
+  function escape({ mode = "expanded", target = new El(), open = [], field = false, pin: overAsk = false } = {}) {
+    const did = [];
+    const box = new El([".dlp"]);
+    const known = (q) => {
+      if (q.includes(":popover-open")) throw new SyntaxError(`'${q}' is not a valid selector`);
+    };
+    const document = { querySelectorAll: (q) => (known(q), open), querySelector: (q) => (known(q), null) };
+    const deps = { KEEP_LIVE: ".u-toasts, [data-announcer]", Element: El, document, composing: () => false, m: () => mode, paneOwnsKey: () => true, box, typingIn: () => field, props: { onCollapse: () => did.push("collapse"), onEscape: () => did.push("back") }, close: () => did.push("close") };
+    const onKey = new Function(...Object.keys(deps), `${taken}\n${overAsk ? pinned : handler}\nreturn onKey;`)(...Object.values(deps));
+    const e = { key: "Escape", defaultPrevented: false, target, preventDefault: () => (e.defaultPrevented = true) };
+    onKey(e);
+    return { did, taken: e.defaultPrevented };
+  }
+
+  test("nothing over it: back to the Side Panel; over the thread's end it closes, beside it the key is no one's", () => {
+    assert.deepEqual(escape(), { did: ["collapse"], taken: true });
+    assert.deepEqual(escape({ mode: "over" }), { did: ["close"], taken: true });
+    assert.deepEqual(escape({ mode: "beside" }), { did: [], taken: false });
+  });
+  test("a toast, a field, a menu, a confirm, a popover or a dialog keeps its own", () => {
+    const none = { did: [], taken: false };
+    assert.deepEqual(escape({ target: new El([], [new El([".u-toasts"])]) }), none, "the focus on a toast");
+    assert.deepEqual(escape({ field: true }), none, "a field");
+    for (const s of ['[role="menu"]', '[role="alertdialog"]', '[data-slot="popover-content"]', "dialog[open]"]) assert.deepEqual(escape({ open: [new El([s])] }), none, `${s} open`);
+    assert.deepEqual(escape({ target: new El([], [new El(['[role="menu"]'])]) }), none, "a menu that closed on this very key");
+    assert.deepEqual(escape({ open: [new El(['[role="menu"]', "[inert]"])] }), { did: ["collapse"], taken: true }, "what is inert is not over it");
+  });
+  test("a browser with no `:popover-open` (iPadOS 16): Escape still goes back, over the thread and over an ask, and a popover keeps its own", () => {
+    assert.deepEqual(escape(), { did: ["collapse"], taken: true });
+    assert.deepEqual(escape({ pin: true }), { did: ["back"], taken: true });
+    const popover = [new El(['[data-slot="popover-content"]'])];
+    for (const over of [false, true]) assert.deepEqual(escape({ pin: over, open: popover }), { did: [], taken: false });
+  });
+  test("a menu and a confirm are looked for, and a popover only while it is open", () => {
+    const over = /const OVER = '([^\n]*)';/.exec(pin)[1];
+    for (const s of ['[role="menu"]', '[role="dialog"][aria-modal="true"]', '[role="alertdialog"]', "dialog[open]", '[data-slot="popover-content"][data-open]']) assert.ok(over.includes(s), s);
+    assert.doesNotMatch(over, /:popover-open/);
+    assert.match(code(pin), /if \(escapeTaken\(e, box\)\) return;/, "a pinned file asks the same");
+  });
+});
+
+// The sidebar's hold as `SidebarResize.tsx` has it (#67304 D1): each host says whether its file is Expanded now.
+describe("the sidebar held folded by a file Expanded", () => {
+  function sidebar(kept) {
+    const src = js(`${cut(read("shell/SidebarResize.tsx"), "const [focusHolders,", "/** A focus hold is in force now").replaceAll("export function", "function")}`);
+    const signal = (v) => [() => v, (n) => (v = typeof n === "function" ? n(v) : n)];
+    return new Function("createSignal", "untrack", "collapsed", `${src}\nreturn { folded, hold: holdSidebarFocus, drop: dropSidebarPeek, peek: setFocusPeek };`)(signal, (f) => f(), () => kept);
+  }
+  test("folded only while the file is; then as the member kept it, folded or not", () => {
+    for (const kept of [false, true]) {
+      const s = sidebar(kept);
+      let expanded = false;
+      const release = s.hold(() => expanded);
+      assert.equal(s.folded(), kept, "in the Side Panel: the member's own");
+      expanded = true;
+      assert.equal(s.folded(), true);
+      s.peek(true);
+      assert.equal(s.folded(), false, "peeked out");
+      s.drop();
+      assert.equal(s.folded(), false, "a peek lasts while the file is Expanded");
+      expanded = false;
+      s.drop();
+      assert.equal(s.folded(), kept);
+      expanded = true;
+      assert.equal(s.folded(), true, "the next time it folds afresh");
+      release();
+      release();
+      assert.equal(s.folded(), kept, "its host gone");
+    }
+  });
+  test("one host going as the next comes: held throughout, let go once with the last", () => {
+    const s = sidebar(false);
+    const a = s.hold();
+    const b = s.hold();
+    a();
+    assert.equal(s.folded(), true);
+    b();
+    assert.equal(s.folded(), false);
+  });
+});
+
+describe("the More menu of a file the hub keeps no deliverable of", () => {
+  test("Open in new window only by a deliverable's id; Dim paper never on a web page", () => {
+    const surface = read("deliverables/DeliverableSurface.tsx");
+    const kept = new RegExp(/const HUB_DELIVERABLE = \/(.*)\/;/.exec(surface)[1]);
+    assert.ok(kept.test("del_01MAKTN084PK6G8588TDZRCGWG"));
+    for (const id of ["file:nod_01MAKTN084PK6G8588TDZRCGWG:/srv/index.html", "file::out/index.html", "page:pag_01MAKTN084PK6G8588TDZRCGWG", "att:att_01MAKTN084PK6G8588TDZRCGWG", "local:index.html"]) assert.ok(!kept.test(id), id);
+    assert.match(surface, /<Show when=\{HUB_DELIVERABLE\.test\(props\.deliverable\.id\) && popoutMenu\.offers\(/);
+    assert.match(surface, /<Show when=\{props\.theme === "dark" && adapter\(\)\.kind !== "html"\}>\s*<MenuCheckboxItem class="mi" value="dim"/);
   });
 });
 
@@ -358,7 +607,7 @@ describe("DL-3B-UI #3: one surface beside the thread and Expanded (#16411, 2.2, 
     const toPage = expand.indexOf('if (t.kind === "deliverable") go(');
     const leave = expand.indexOf("if (!(await mayLeaveBeside(props.id))) return;");
     assert.ok(toPage > 0 && leave > toPage, "the close steps only on the way to Files, after the deliverable's and page's own address");
-    assert.ok(expand.indexOf('else if (t.kind === "node" && t.node) {') < leave);
+    assert.ok(expand.indexOf("else if (at) {") > toPage && expand.indexOf("else if (at) {") < leave);
     // Expanded at its own address keeps the same mount; only a move in place that ran the close steps mounts it again.
     assert.match(thread, /if \(inPlace\) movedInPlace\(from, p\);/);
     assert.match(thread, /if \(placementCloses\(from, to\)\) remountSurface\(\);/);

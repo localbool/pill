@@ -530,12 +530,16 @@ test("`data-u-dlv-edge` stands for the frame `:has()` it replaced: the phases, t
   // The page: `appSidebar` and `toggle` on the same condition (not a pop-out, not a phone; its placements are fullpage,
   // compare or a phone's mobile), held while mounted and let go at once with it.
   const page = src("deliverables/DeliverablePage.tsx");
-  assert.match(page, /appSidebar=\{pop \|\| phone\(\) \? null : \{ open: !sidebarOff\(\), onToggle: toggleSidebar \}\}/);
+  const focus = src("deliverables/expandedFocus.ts");
+  assert.match(focus, /const folds = \(\) => !pop && !phone\(\) && on\(\);/);
+  assert.match(focus, /appSidebar: \(\) => \(folds\(\) \? \{ open: !sidebarOff\(\), onToggle: toggleSidebar \} : null\),/);
+  assert.match(page, /const focus = useExpandedFocus\(\);/);
+  assert.match(page, /appSidebar=\{focus\.appSidebar\(\)\}/);
   assert.match(page, /const placement = \(\): DeliverablePlacement => \(props\.view === "compare" \? "compare" : phone\(\) \? "mobile" : "fullpage"\);/);
-  assert.match(page, /const edgeKind = createMemo<DlvEdgeKind \| null>\(\(\) => \(pop \|\| phone\(\) \? null : viewPhase\(\) === "ready" \? "toggle" : viewPhase\(\) === "opening" \? "opening" : null\)\);/);
-  assert.match(page, /createEffect\(edgeKind, \(kind\) => \(kind \? holdDlvEdge\(kind\) : undefined\)\);/);
-  assert.match(page, /onPhase=\{setViewPhase\}/);
-  assert.equal((page.match(/holdDlvEdge\(/g) ?? []).length, 1);
+  assert.match(focus, /const edgeKind = createMemo<DlvEdgeKind \| null>\(\(\) => \(!folds\(\) \? null : viewPhase\(\) === "ready" \? "toggle" : viewPhase\(\) === "opening" \? "opening" : null\)\);/);
+  assert.match(focus, /createRenderEffect\(edgeKind, \(kind\) => \(kind \? holdDlvEdge\(kind\) : undefined\)\);/);
+  assert.match(page, /onPhase=\{focus\.onPhase\}/);
+  assert.equal((focus.match(/holdDlvEdge\(/g) ?? []).length, 1);
 
   // The shared surface says the phase to the host holding it, and again at once to the next host of the same file.
   const shared = src("deliverables/sharedSurface.tsx");
@@ -545,7 +549,7 @@ test("`data-u-dlv-edge` stands for the frame `:has()` it replaced: the phases, t
 
   // A pinned Deliverable draws no toggle and says no edge: folded by hand, its strip stays.
   const pinned = src("views/PinnedDeliverableScreen.tsx");
-  assert.doesNotMatch(pinned, /appSidebar|holdDlvEdge|dlvEdgeRoot/);
+  assert.doesNotMatch(pinned, /appSidebar|holdDlvEdge|dlvEdgeRoot|useExpandedFocus/);
   // The rules, after both the mouse's and the finger's room, on the root's attribute alone.
   const ux = src("design/sidebar-ux.css").replace(/\/\*[\s\S]*?\*\//g, "");
   const pad = ":root[data-u-dlv-edge] .bd .app.r27.sb-off{padding-inline-start:var(--u-safe-start)}";

@@ -480,13 +480,20 @@ html[data-mode="paper"] .dla-review-chip{--dlv-over:color-mix(in srgb,var(--u-te
 .dlv .dlv-tools .dla-page-tools>.dla-page-full{border-radius:var(--u-r-pill,999px)}
 .dlv-tool-row:has(.dla-page-tools),.dlv-bottom:has(.dla-page-tools){padding-inline:var(--u-gutter)}
 /* Expanded under 880px, its bar starts with the sidebar's toggle, a glyph inside its box (8px in with a mouse, 13px in
-   under a finger): the line starts under that glyph, where the bar's own first mark is, never 8px or 13px before it. */
+   under a finger): the line starts under that glyph, where the bar's own first mark is, never 8px or 13px before it.
+   Under 600px the bar draws the toggle only while the sidebar is out (deliverables.css). */
 @container dlv (min-width:600px){
   .dlv:has(>.dlv-bar .dlv-sb-toggle) .dlv-tool-row:has(.dla-page-tools){padding-inline-start:calc(var(--u-gutter) + 8px)}
+}
+@container dlv (max-width:599px){
+  .dlv:has(>.dlv-bar .dlv-sb-toggle[aria-pressed=true]) .dlv-tool-row:has(.dla-page-tools){padding-inline-start:calc(var(--u-gutter) + 8px)}
 }
 @media (pointer:coarse){
   @container dlv (min-width:600px){
     .dlv:has(>.dlv-bar .dlv-sb-toggle) .dlv-tool-row:has(.dla-page-tools){padding-inline-start:calc(var(--u-gutter) + 13px)}
+  }
+  @container dlv (max-width:599px){
+    .dlv:has(>.dlv-bar .dlv-sb-toggle[aria-pressed=true]) .dlv-tool-row:has(.dla-page-tools){padding-inline-start:calc(var(--u-gutter) + 13px)}
   }
 }
 .dlv-tool-row .dlv-tools:has(>.dla-page-tools),.dlv-bottom>.dlv-tools:has(>.dla-page-tools){flex:1 1 auto;margin:0}

@@ -102,8 +102,8 @@ test("P2-2: the Side Panel's shared surface gets the pin props", () => {
   assert.match(block, /pinOf\(views\(\), t\.id, pinScope\(\)\)/);
   assert.match(block, /toggleDeliverablePin\(views, t\.id, pinScope\(\), pinned\)/);
   // A machine's file: on Home's sidebar, as Files pins it.
-  assert.match(block, /filePin\(views\(\), t\.node, t\.path, null\)/);
-  assert.match(block, /toggleFilePin\(views, \{ node: t\.node, path: t\.path, name: [^}]+\}, null, pinned\)/);
+  assert.match(block, /filePin\(views\(\), at\.node, at\.path, null\)/);
+  assert.match(block, /toggleFilePin\(views, \{ node: at\.node, path: at\.path, name: [^}]+\}, null, pinned\)/);
   // Expanded keeps the same rule.
   assert.match(read("deliverables/DeliverablePage.tsx"), /deliverablePinState\(pin\(\), r\.archived\)/);
 });

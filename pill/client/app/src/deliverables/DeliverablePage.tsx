@@ -2,11 +2,11 @@
 // `…/compare`, a revision at `?rev=`, a note at `?note=`), and a page an agent made before the terms were locked at
 // `#/page/<id>`, opened as the Markdown deliverable it is (16.2). On a phone it is the file's Full screen. Back goes
 // where it was opened from; "Show beside the thread" puts it back beside its thread. While it is mounted the app's
-// sidebar is held folded for focus (desktop and tablet; `holdSidebarFocus`, never kept), and the bar's start has its
+// sidebar is held folded for focus (desktop and tablet; `expandedFocus.ts`, never kept), and the bar's start has its
 // toggle; Back, or leaving any other way, lets go and the sidebar is as the member kept it.
 
 import type { JSX } from "@solidjs/web";
-import { createEffect, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
+import { createEffect, createSignal, onSettled } from "solid-js";
 import { go, goBack, leaveCheckInFlight, onLeave, parentOf, phone, place, previousPlace, replacePlace, setUpPlace, stepInFlight, type Place } from "../route";
 import { backLabelFor, liveNames } from "../shell/backLabel";
 import { shownPlace } from "../shell/shownPlace";
@@ -20,15 +20,14 @@ import { markSwipeBackCommitted } from "../shell/spatialTransition";
 import { ReaderTrouble } from "../files/ReaderTrouble";
 import { deliverableReason } from "./hubBridge";
 import type { DeliverablePlacement } from "./adapterContract";
-import type { DeliverableTarget, DlvViewPhase } from "./DeliverableView";
-import { holdDlvEdge, type DlvEdgeKind } from "./dlvEdgeRoot";
+import type { DeliverableTarget } from "./DeliverableView";
+import { useExpandedFocus } from "./expandedFocus";
 import { SharedSurface } from "./sharedSurface";
 import type { DeliverableSaveCheck } from "./DeliverableSurface";
 import type { DeliverableRecord } from "./types";
 import { useViews } from "../views/data";
 import { deliverablePinState, pinOf } from "../views/model";
 import { toggleDeliverablePin, unpinRow } from "../views/pins";
-import { holdSidebarFocus, sidebarOff, toggleSidebar } from "../shell/SidebarResize";
 import { isPopoutWindow } from "../shell/popout";
 
 /** How long a landed file waits, out of sight, for the screen to say it may be left: past it, it is seen again while it asks. */
@@ -42,16 +41,9 @@ export function DeliverablePage(props: { id: string; page?: boolean; rev?: strin
   let check: (() => Promise<boolean>) | null = null;
   /** Its save state: null when nothing in it is unsaved. */
   let save: DeliverableSaveCheck | null = null;
-  // Canvas first: the sidebar folds while the file is Expanded, back as it was once it is left (a phone keeps its drawer).
-  onCleanup(holdSidebarFocus());
-  // Where the file is (sharedSurface.tsx says it again as it is handed here already drawn), and with it the window's
-  // edge (`data-u-dlv-edge`, sidebar-ux.css): folded, no strip and no room for one while the bar's own toggle is drawn
-  // (DeliverableSurface draws it on `appSidebar` below, outside a phone's placement), no room while it opens, the strip
-  // as ever once it failed (its trouble has no toggle). A pop-out and a phone have no column to fold. Let go as the page
-  // goes, at once: never left on the root while the surface waits, parked, for its next host (`HANDOFF_MS`).
-  const [viewPhase, setViewPhase] = createSignal<DlvViewPhase>("opening", { ownedWrite: true });
-  const edgeKind = createMemo<DlvEdgeKind | null>(() => (pop || phone() ? null : viewPhase() === "ready" ? "toggle" : viewPhase() === "opening" ? "opening" : null));
-  createEffect(edgeKind, (kind) => (kind ? holdDlvEdge(kind) : undefined));
+  // Canvas first: the sidebar folds while the file is Expanded, back as it was once it is left. Where the file is
+  // (`onPhase`) sharedSurface.tsx says again as it is handed here already drawn.
+  const focus = useExpandedFocus();
   const target = (): DeliverableTarget => (props.page ? { kind: "page", page: props.id } : { kind: "deliverable", id: props.id, rev: props.rev ?? null, compare: props.compare ?? null });
   const placement = (): DeliverablePlacement => (props.view === "compare" ? "compare" : phone() ? "mobile" : "fullpage");
   const here = () => place().screen as Extract<ReturnType<typeof place>["screen"], { kind: "deliverable" }>;
@@ -165,9 +157,8 @@ export function DeliverablePage(props: { id: string; page?: boolean; rev?: strin
         onCopyLink={() => void copyText(shareableHref(location.href)).then((ok) => toast(ok ? "Copied" : "Copying did not work. Select it and copy by hand."))}
         onSaid={(w) => toast(w)}
         onLoaded={(l) => setRecord(l.deliverable)}
-        onPhase={setViewPhase}
-        // A pop-out has no sidebar to fold (Wave N3).
-        appSidebar={pop || phone() ? null : { open: !sidebarOff(), onToggle: toggleSidebar }}
+        onPhase={focus.onPhase}
+        appSidebar={focus.appSidebar()}
         sidebarPin={sidebarPin()}
         onToggleSidebarPin={(pinned) => void toggleDeliverablePin(views, props.id, pinScope(), pinned)}
         onUnpinSidebar={pin() ? () => void unpinRow(pin()!) : undefined}

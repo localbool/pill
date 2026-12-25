@@ -89,6 +89,11 @@ export function defaultSidebarWidth(viewportWidth: number, sides = 0): number {
   return clampSidebarWidth(raw, vw, sides);
 }
 
+/** What a column `colW` wide takes from the pane of a window `viewportWidth` wide: itself, the rail and the grid's gaps. */
+export function columnTakes(viewportWidth: number, colW: number): number {
+  return RAIL_W + sidebarGap(viewportWidth) * 2 + colW;
+}
+
 /** What a drag of the open column's edge shows now. */
 export interface EdgeDrag {
   /** Pushed in far enough to fold away if let go here. */

@@ -40,6 +40,24 @@ export function inertAround(el: HTMLElement): () => void {
   };
 }
 
+/** What takes Escape before a file under it: a menu, a modal, a confirm, or a popover (never the toasts' own host). */
+const OVER = '[role="menu"], [role="dialog"][aria-modal="true"], [role="alertdialog"], dialog[open], [data-slot="popover-content"][data-open]';
+
+/**
+ * Whether an Escape is someone else's than the file's in `box`, shown over what it was opened from: a toast's (or the
+ * announcer's) beside it, or that of a menu, a popover or a dialog open over the file or inside it. The file's own dialog
+ * (the overlay it stands in) and anything gone inert behind it do not count.
+ */
+export function escapeTaken(e: KeyboardEvent, box: Element | null | undefined): boolean {
+  const at = e.target instanceof Element ? e.target : null;
+  if (at?.closest(KEEP_LIVE)) return true;
+  const frames = (el: Element) => el === box || el.contains(box ?? null);
+  for (const el of document.querySelectorAll(OVER)) if (!el.closest("[inert]") && !frames(el)) return true;
+  // One that closed on this very key (its own handler ran first) still holds the key's target.
+  const from = at?.closest('[role="menu"], [role="dialog"][aria-modal="true"], [role="alertdialog"], dialog, [data-slot="popover-content"]');
+  return !!from && !frames(from);
+}
+
 /** `unsaved` and `steps`: the file's unsaved work and its close steps, for a file a finger pulls away (`onEscape` runs them itself). */
 export function PinFrame(props: { placement: string; onEscape: () => void; unsaved?: () => boolean; steps?: () => Promise<boolean>; children: JSX.Element }): JSX.Element {
   let box: HTMLDivElement | undefined;
@@ -49,19 +67,7 @@ export function PinFrame(props: { placement: string; onEscape: () => void; unsav
     const undo = inertAround(box);
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented || composing(e)) return;
-      // Escape on a toast (or the announcer) beside the frame is the toast's, not the file's.
-      if (e.target instanceof Element && e.target.closest(KEEP_LIVE)) return;
-      // A menu or a dialog open over the file (or inside it) takes Escape first, a confirm's too; the frame's own dialog
-      // (the overlay it stands in) and anything gone inert behind it do not.
-      const OVER = '[role="menu"], [role="dialog"][aria-modal="true"], [role="alertdialog"], dialog[open]';
-      const frames = (el: Element) => el === box || el.contains(box ?? null);
-      for (const el of document.querySelectorAll(OVER)) {
-        if (el.closest("[inert]") || frames(el)) continue;
-        return;
-      }
-      // One that closed on this very key (its own handler ran first) still holds the key's target.
-      const at = e.target instanceof Element ? e.target.closest(OVER) : null;
-      if (at && !frames(at)) return;
+      if (escapeTaken(e, box)) return;
       e.preventDefault();
       props.onEscape();
     };

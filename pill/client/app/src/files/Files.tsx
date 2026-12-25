@@ -45,6 +45,7 @@ import { Ic, str } from "../ui";
 import { ReadStopped, bytesOfBase64 } from "../attach/transfer";
 import { DeliverableView } from "../deliverables/DeliverableView";
 import type { DeliverableSaveCheck } from "../deliverables/DeliverableSurface";
+import { useExpandedFocus } from "../deliverables/expandedFocus";
 import { findNodeDeliverable, nodeFileAddress, stagesForDrag } from "../deliverables/hubBridge";
 import { fileBrief, seedNewDraft } from "../deliverables/threadBrief";
 import type { DeliverableRecord, DeliverableSelector } from "../deliverables/types";
@@ -1168,6 +1169,8 @@ export function Files(): JSX.Element {
     if (sc.kind !== "files") return;
     replacePlace({ project: null, screen: { ...sc, ...(v ? { view: v } : { view: undefined }) } });
   };
+  /** Expanded or in Compare the file takes the window, as it does from beside its thread: the sidebar folds meanwhile. */
+  const focus = useExpandedFocus(() => !!fileAt() && !!fileView());
   /** The reader's way out, from its own bar or from what it says went wrong: out of Expanded / Compare, else the file closed. */
   // The phone's file closes by the app's one Back (to where it was opened from); the desktop's to its folder.
   const backLabel = () => (fileView() ? "Back to Files" : phone() ? `Back to ${backWhere()}` : `Back to ${folderName()}`);
@@ -1233,6 +1236,8 @@ export function Files(): JSX.Element {
       onOpenThread={match?.thread ? () => go({ project: match.project ?? null, screen: { kind: "thread", id: match.thread! } }) : undefined}
       placement={onPhone ? "mobile" : fileView() === "compare" ? "compare" : fileView() === "expanded" ? "fullpage" : "panel"}
       onPlacementChange={(p) => setFileView(p === "fullpage" ? "expanded" : p === "compare" ? "compare" : null)}
+      onPhase={focus.onPhase}
+      appSidebar={focus.appSidebar()}
       context="files"
       closeLabel="Close file"
       backLabel={backLabel()}

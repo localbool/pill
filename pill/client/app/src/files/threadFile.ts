@@ -43,6 +43,7 @@ export type { Kind, Directive, FileTarget, MediaAs } from "./fileLinks";
 import { absoluteIn, extOf, kindOf, nameOf, pathOfHref, PICTURE, MEDIA, HEIF, previewsBeside, mayDrawHeic, safeMediaType } from "./fileLinks";
 import type { Kind, MediaAs } from "./fileLinks";
 import { decodeHeic } from "./heicDecode";
+import { markFile } from "./explorer";
 import { openKey } from "./openKey";
 export { openKey } from "./openKey";
 
@@ -480,13 +481,23 @@ export function threadFolder(thread: string | null, row?: Row | null): string | 
  * absolute under the thread's folder. Null when either is not known.
  */
 export function filesPlaceOf(thread: string | null, path: string, node?: string | null, row?: Row | null): { node: string; path: string } | null {
+  return filesPlaceAt(thread, pathOfHref(path), node, row);
+}
+
+/** As `filesPlaceOf`, for a path as it is (a file beside a thread, a deliverable's source), never a link's: a `%` in it is its own. */
+export function filesPlaceAt(thread: string | null, path: string, node?: string | null, row?: Row | null): { node: string; path: string } | null {
   const on = nodeFor(thread, node, row);
-  const abs = absoluteIn(threadFolder(thread, row), pathOfHref(path));
+  const abs = absoluteIn(threadFolder(thread, row), path);
   return on && abs ? { node: on, path: abs } : null;
 }
 
-/** Opens a file on a machine in Files, with the file in the reader (2.5): one pushed entry, Back returns. */
+/**
+ * Opens a file on a machine in Files, with the file in the reader (2.5): one pushed entry, Back returns. A path only a
+ * file has (a web page, a photo) opens there at once; any other may be a folder a reply links to (`src`), so Files
+ * reads which it is, as it does an address.
+ */
 export function openInFiles(node: string, path: string): void {
+  if (kindOf(path) !== "text") markFile(node, path);
   go({ project: null, screen: { kind: "files", node, path } });
 }
 
@@ -504,7 +515,9 @@ function openInSurface(thread: string | null, target: DeliverableTarget, fallbac
     });
     return;
   }
-  if (target.kind === "node" && target.node) return openInFiles(target.node, target.path);
+  // A path that can't be made whole has no Files address: never sent there as it is.
+  const at = target.kind === "node" ? filesPlaceAt(null, target.path, target.node) : null;
+  if (at) return openInFiles(at.node, at.path);
   fallback?.();
 }
 

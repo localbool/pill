@@ -67,7 +67,7 @@ function handler(js, opts = {}) {
   const props = { layout: { mode: () => "over", dismiss: shut }, onClose: shut, onEscape: shut };
   const document = { querySelector: () => null, querySelectorAll: () => [] };
   const box = new Element();
-  const onKey = new Function("composing", "props", "m", "close", "document", "Element", "KEEP_LIVE", "box", "paneOwnsKey", "big", "closeBig", "mode", `return ${js}`)(
+  const onKey = new Function("composing", "props", "m", "close", "document", "Element", "KEEP_LIVE", "box", "paneOwnsKey", "big", "closeBig", "mode", "escapeTaken", `return ${js}`)(
     R.composing,
     props,
     () => "over",
@@ -80,6 +80,8 @@ function handler(js, opts = {}) {
     () => Boolean(opts.big),
     () => void closedBig.n++,
     () => opts.mode ?? "over",
+    // Nothing is open over a pinned file, and no toast has the focus (`PinFrame.tsx`).
+    () => false,
   );
   return { onKey, closed, closedBig };
 }

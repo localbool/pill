@@ -7,6 +7,7 @@ import { load } from "./ts.mjs";
 
 const R = await load("shell/sidebarResize");
 const T = await load("shell/threadOrder");
+const L = await load("thread/sidePanel");
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -46,6 +47,15 @@ test("the column's width is clamped to its bounds, and leaves the main pane 320p
   assert.equal(R.MAX_COL_W, 560);
   assert.equal(R.clampSidebarWidth(560, 2560), 560);
   assert.equal(R.clampSidebarWidth(561, 2560), 560);
+});
+
+test("a file fits beside its thread by the pane there is once the column is back, not the whole window an Expanded file has", () => {
+  const pane = (vw) => vw - R.columnTakes(vw, R.defaultSidebarWidth(vw));
+  assert.deepEqual([834, 1180, 1199, 1200, 1440].map(pane), [510, 852, 867, 908, 1100]);
+  // From 900 (`fileMode`): never on an iPad on its side, though its folded pane is 1180.
+  assert.deepEqual([834, 1180, 1199, 1200, 1440].map((vw) => L.fileMode(pane(vw), false)), ["over", "over", "over", "beside", "beside"]);
+  // A column the member drew wide takes more: 480 of 1300.
+  assert.equal(L.fileMode(1300 - R.columnTakes(1300, 480), false), "over");
 });
 
 test("until the member sets a width, the column takes a fifth of the window: never under 232 nor over 480, and leaves the main pane room", () => {

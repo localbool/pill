@@ -169,7 +169,7 @@
   .bd .app.r27>.sb-pull>.sb-grip{width:26px;height:56px;border-start-end-radius:12px;border-end-end-radius:12px}
   .bd .app.r27>.sb-pull>.sb-grip>svg{width:14px;height:14px}
 }
-/* A file Expanded (`DeliverablePage`) brings the column back from its own bar (`.dlv-sb-toggle`, with Cmd/Ctrl+\): no
+/* A file Expanded (`deliverables/expandedFocus.ts`) brings the column back from its own bar (`.dlv-sb-toggle`, with Cmd/Ctrl+\): no
    strip on the window's edge and no room for one (#42252), under a mouse (16px) or a finger (44px) alike, so the pane
    starts on the window's start edge (a phone on its side keeps its notch's room, `--u-safe-start`) and the strip never
    lies over the sheet's column A or a document's margin. The page says so on the root (`data-u-dlv-edge`,

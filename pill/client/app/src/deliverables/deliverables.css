@@ -1124,12 +1124,17 @@ html[data-mode="paper"] .dlv :is(.dlv-office-viewswitch>.dlv-tool,.dla-seg>.dla-
 html[data-mode="paper"] .dlv-bar .dlv-head-btn{--dlv-over:color-mix(in srgb,var(--u-text) 14%,var(--u-ground))}
 /* A narrow surface (a phone, a Side Panel, a small window): the pill is its plate, the dot and the count, its words in
    its name; the sidebar's toggle gives the name its room (Cmd/Ctrl+\ still brings the sidebar, and with the toggle
-   hidden the window-edge strip is drawn again: sidebar-ux.css hides it only beside a toggle in sight). */
+   hidden the window-edge strip is drawn again: sidebar-ux.css hides it only beside a toggle in sight), but not while
+   the sidebar is out: on an iPad upright that is what made the surface this narrow, and it is the way to put it back.
+   Compare is its glyph then, as under 440px: the word's room is the name's. */
 @container dlv (max-width:599px){
   .dlv-pill-word,.dlv-pill-review,.dlv-proposal-sum{display:none}
   .dlv-pill-n{display:inline;font-weight:600}
   .dlv-pill-plate{padding:0 8px}
-  .dlv-bar .dlv-sb-toggle{display:none}
+  .dlv-bar .dlv-sb-toggle:not([aria-pressed=true]){display:none}
+  .dlv-bar:has(.dlv-sb-toggle[aria-pressed=true]) .dlv-compare-btn{min-width:var(--u-tap);padding-inline:6px}
+  .dlv-bar:has(.dlv-sb-toggle[aria-pressed=true]) .dlv-compare-btn>.ic{display:block}
+  .dlv-bar:has(.dlv-sb-toggle[aria-pressed=true]) .dlv-compare-word{display:none}
   .dlv-bar .dlv-head-btn{padding-inline:8px}
   .dlv-bar .dlv-head-word{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 }

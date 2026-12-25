@@ -4,7 +4,7 @@
 // column takes a fifth of the window and follows it as it is resized. A phone keeps its drawer. The pure part is
 // `sidebarResize.ts`.
 //
-// A file Expanded (`DeliverablePage`) holds the column folded for focus while it is mounted (`holdSidebarFocus`): the
+// A file Expanded (`deliverables/expandedFocus.ts`) holds the column folded for focus while it is (`holdSidebarFocus`): the
 // canvas takes the window. The hold is ephemeral: it never writes the kept fold (`COLLAPSED_KEY`), the edge, the strip
 // and Cmd/Ctrl+\ only peek the column out or put it away again meanwhile, and once the last hold is let go (Back, the
 // file left any way) the column is as the member last kept it.
@@ -20,6 +20,7 @@ import {
   TOUCH_PULL_OPEN_DX,
   clampSidebarWidth,
   clearSidebarWidth,
+  columnTakes,
   defaultSidebarWidth,
   edgeDelta,
   edgeDrag,
@@ -58,28 +59,36 @@ const kept = loadSidebar(store());
  */
 const [chosen, setChosen] = createSignal<number | null>(kept.width, { ownedWrite: true });
 const [collapsed, setCollapsed] = createSignal(kept.collapsed, { ownedWrite: true });
+/** The hosts of a file that may be Expanded, each saying whether it is now (`holdSidebarFocus`). */
+const [focusHolders, setFocusHolders] = createSignal<ReadonlyArray<() => boolean>>([], { ownedWrite: true });
 /** How many Expanded files hold the column folded for focus now (one at a time but for a moment between two). */
-const [focusHolds, setFocusHolds] = createSignal(0, { ownedWrite: true });
+const focusHolds = (): number => focusHolders().filter((on) => on()).length;
 /** Under a focus hold: the member peeked the column out (the edge strip, its key, the bar's toggle). Never kept. */
 const [focusPeek, setFocusPeek] = createSignal(false, { ownedWrite: true });
 /** Folded as drawn now, a drag aside: a focus hold folds it unless peeked out; else the member's kept fold. */
 const folded = (): boolean => (focusHolds() > 0 ? !focusPeek() : collapsed());
 
 /**
- * Holds the column folded while an Expanded file is mounted (non-phone: a phone keeps its drawer, `sidebarOff`). Returns
- * the release; the last release puts the column back as the member kept it. Never written to `localStorage`.
+ * Holds the column folded while `on` says a file is Expanded (non-phone: a phone keeps its drawer, `sidebarOff`): read as
+ * the column is drawn, so it folds and comes back in the frame the file does. Returns the release; with the last hold
+ * gone the column is as the member kept it. Never written to `localStorage`.
  */
-export function holdSidebarFocus(): () => void {
-  if (untrack(focusHolds) === 0) setFocusPeek(false);
-  setFocusHolds(untrack(focusHolds) + 1);
+export function holdSidebarFocus(on: () => boolean = () => true): () => void {
+  const mine = () => on();
+  setFocusHolders((all) => [...all, mine]);
   let held = true;
   return () => {
     if (!held) return;
     held = false;
-    const left = Math.max(0, untrack(focusHolds) - 1);
-    setFocusHolds(left);
+    const left = untrack(focusHolders).filter((other) => other !== mine && untrack(other)).length;
+    setFocusHolders((all) => all.filter((other) => other !== mine));
     if (left === 0) setFocusPeek(false);
   };
+}
+
+/** Puts a peek away once no file holds the column: the next one Expanded folds it afresh. */
+export function dropSidebarPeek(): void {
+  if (untrack(focusHolds) === 0) setFocusPeek(false);
 }
 
 /** A focus hold is in force now (an Expanded file is mounted). */
@@ -206,6 +215,12 @@ export const sidebarWidth = (): number => {
   return c === null ? defaultSidebarWidth(vw(), sides()) : clampSidebarWidth(c, vw(), sides());
 };
 
+/**
+ * What the pane gives back to the column once no file is Expanded: 0 while the column is out, or where the member keeps
+ * it folded. The room a thread has beside its file is the pane's less this.
+ */
+export const sidebarReturns = (): number => (!phone() && focusHolds() > 0 && folded() && !collapsed() ? columnTakes(vw(), sidebarWidth()) : 0);
+
 /** For the shell: `--col-w`, which its grid draws the column at. */
 export const sidebarStyle = (): { "--col-w": string } => ({ "--col-w": `${sidebarWidth()}px` });
 
@@ -231,7 +246,7 @@ function resetWidth(): void {
 
 /** An Expanded file's own sidebar toggle, when it is drawn (a narrow surface hides it, deliverables.css; an ask read
  * in full over the pane, `.rd`, hides the pane and so the toggle with it). */
-const DLV_TOGGLE = ".app.r27 > .main.dlv-page .dlv-sb-toggle";
+const DLV_TOGGLE = ".app.r27 > :is(.main, .th) .dlv-sb-toggle";
 
 /**
  * Where a focus that went with the column lands: an Expanded file's own sidebar toggle while it is drawn (the strip is

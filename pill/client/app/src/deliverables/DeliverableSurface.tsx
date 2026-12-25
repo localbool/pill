@@ -327,7 +327,7 @@ export interface DeliverableSurfaceProps {
   /** Whether the file is pinned to the sidebar, as a View: More offers Pin to sidebar or Unpin from sidebar. */
   sidebarPin?: { pinned: boolean; disabled?: boolean } | null;
   /**
-   * Expanded only (`DeliverablePage`, never a phone, the Side Panel or a pinned View): the app's sidebar, held folded
+   * Expanded only (`expandedFocus.ts`; never a phone, the Side Panel or a pinned View): the app's sidebar, held folded
    * for focus while the file is Expanded, and its one-press toggle at the bar's start (as Cmd/Ctrl+\ and the edge strip).
    */
   appSidebar?: { open: boolean; onToggle: () => void } | null;
@@ -2568,7 +2568,8 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
                     <Show when={adapterMenu().length > 0}>
                       <MenuSeparator />
                     </Show>
-                    <Show when={props.theme === "dark"}>
+                    {/* A web page keeps its own ground: nothing in its view dims. */}
+                    <Show when={props.theme === "dark" && adapter().kind !== "html"}>
                       <MenuCheckboxItem class="mi" value="dim" checked={dim()} onCheckedChange={(on: boolean) => setDim(on)}>
                         Dim paper
                       </MenuCheckboxItem>
@@ -2603,8 +2604,9 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
                         Start thread
                       </MenuItem>
                     </Show>
-                    {/* Its own window (Wave N3): never on a phone, nor in its own pop-out. */}
-                    <Show when={popoutMenu.offers(`deliverable:${props.deliverable.id}`)}>
+                    {/* Its own window (Wave N3): never on a phone, nor in its own pop-out, nor for a file the hub keeps no
+                        deliverable of (a machine's file, an old page): a window has only the id to open it by. */}
+                    <Show when={HUB_DELIVERABLE.test(props.deliverable.id) && popoutMenu.offers(`deliverable:${props.deliverable.id}`)}>
                       <MenuItem class="mi" value="popout">
                         <span>Open in new window</span>
                         <span class="mt num">{popoutMenu.shortcut()}</span>
