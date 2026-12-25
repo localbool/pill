@@ -248,6 +248,9 @@ const DANGEROUS_ENV = new Set([
   // ImageMagick's configuration and coder folders, and the install folder it
   // reads both from (the node's own strict `policy.xml` on a proxied run).
   'MAGICK_CONFIGURE_PATH', 'MAGICK_CODER_MODULE_PATH', 'MAGICK_CODER_FILTER_PATH', 'MAGICK_HOME',
+  // OpenSSL's configuration and native modules, the roots Git and gRPC trust,
+  // and whether Node's own `fetch` reads the proxy variables.
+  'OPENSSL_CONF', 'OPENSSL_MODULES', 'OPENSSL_ENGINES', 'GIT_SSL_CAINFO', 'GIT_SSL_CAPATH', 'NODE_USE_ENV_PROXY', 'GRPC_DEFAULT_SSL_ROOTS_FILE_PATH',
 ]);
 const DANGEROUS_ENV_PREFIXES = ['LD_', 'DYLD_', 'XDG_', 'GIT_CONFIG_KEY_', 'GIT_CONFIG_VALUE_', 'NPM_CONFIG_', 'LUA_INIT_', 'BASH_FUNC_', 'BUN_INSPECT_'];
 const DANGEROUS_ENV_WORDS = ['SKIP_VERIFY', 'NO_VERIFY', 'TLS_REJECT_UNAUTHORIZED', 'DISABLE_SSL', 'INSECURE', 'SKIP_TLS_VERIFY', 'SSL_VERIFY', 'TLS_VERIFY', 'VERIFY_SSL', 'STRICT_SSL', 'CHECK_CERTIFICATE', 'SSLKEYLOG'];

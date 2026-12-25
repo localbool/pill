@@ -6226,6 +6226,23 @@ impl Catalog {
         self
     }
 
+    /// The tools as a hub that offers no secret leases
+    /// (`vault_lease::FEATURE`) lists them: `job_start`'s `secret_leases` and
+    /// `integration_exec`'s `secret_lease` said nothing of. What a call's
+    /// arguments are read against is as it was, so one naming either is told
+    /// why it is refused.
+    pub fn without_vault_leases(mut self) -> Catalog {
+        for (tool, field) in [("job_start", "secret_leases"), (crate::integrations::EXEC_TOOL, "secret_lease")] {
+            for spec in self.list.iter_mut().filter(|spec| spec.name == tool) {
+                if let Some(properties) = spec.input.get_mut("properties").and_then(Value::as_object_mut) {
+                    properties.remove(field);
+                }
+            }
+        }
+        self.digest = digest_of(&self.list);
+        self
+    }
+
     /// Every tool, as a thread on the full surface is listed them.
     pub fn list(&self) -> &[ToolSpec] {
         &self.list
@@ -7440,6 +7457,28 @@ impl Tools {
         Box::pin(self.held_for(thread, caller, flags))
     }
 
+    /// A `job_start`'s leases held for the job it starts: the command they
+    /// are held for, or none where the call names none. One the record took
+    /// already (its idempotency key given again) holds nothing: named as it
+    /// was, it is given back its first answer, its leases that job's, spent
+    /// or not. On the heap, as [`Tools::dispatch_on_heap`] says: every call
+    /// of a tool runs through the frame that awaits this.
+    fn staged_on_heap<'a>(&'a self, frame: &'a ToolCallFrame, key: Option<&'a str>, leases: &'a [crate::integrations::vault_lease::LeaseAsk], arguments: &'a mut Value) -> crate::deliverables::OnHeap<'a, Result<Option<String>, String>> {
+        Box::pin(async move {
+            if leases.is_empty() {
+                return Ok(None);
+            }
+            let by = command_id(&frame.thread, &frame.call, "job.start", key);
+            let asked = by.clone();
+            if self.way.record.read(move |store| store.recorded(&asked)).await.unwrap_or(false) {
+                crate::integrations::vault_lease::name_job_leases_again(&self.way, leases, arguments).await;
+                return Ok(None);
+            }
+            crate::integrations::vault_lease::stage_job_leases(&self.way, &frame.thread, &by, leases, arguments).await?;
+            Ok(Some(by))
+        })
+    }
+
     /// Does one call of a tool by its name, as a direct call or `tool_run`
     /// does it: its answer, or its error and how that error bears on its
     /// arguments ([`ArgsWrong`]: not at all, their shape, or refused for
@@ -7709,6 +7748,10 @@ impl Tools {
         } else {
             Vec::new()
         };
+        let offers_leases = self.way.offers_feature(crate::integrations::vault_lease::FEATURE);
+        if !job_leases.is_empty() && !offers_leases {
+            return (String::new(), Some(crate::integrations::vault_lease::NOT_OFFERED.into()), ArgsWrong::Refused);
+        }
         // An integration the thread is not offered is never borrowed, by a
         // command or by a read that names one.
         if read.is_none() || self.integration_reads.contains(&frame.tool) {
@@ -7730,12 +7773,10 @@ impl Tools {
         // Its leases, once it may be called at all: each checked, then held
         // for this job alone, named in its `secrets` as `lease:<id>` before
         // the record reads it, and taken only as the job starts.
-        let staged_by = (!job_leases.is_empty()).then(|| command_id(&frame.thread, &frame.call, "job.start", key.as_deref()));
-        if let Some(by) = &staged_by {
-            if let Err(why) = crate::integrations::vault_lease::stage_job_leases(&self.way, &frame.thread, by, &job_leases, &mut arguments).await {
-                return (String::new(), Some(why), ArgsWrong::None);
-            }
-        }
+        let staged_by = match self.staged_on_heap(frame, key.as_deref(), &job_leases, &mut arguments).await {
+            Ok(by) => by,
+            Err(why) => return (String::new(), Some(why), ArgsWrong::None),
+        };
         // From here the call does its work: a read (one that writes too),
         // or a command sent to the record. Given up on by its node before
         // now, it does nothing.
@@ -7919,9 +7960,19 @@ impl Tools {
                     Rejected::Invalid { .. } | Rejected::AskRefused { .. } => ArgsWrong::Refused,
                     _ => ArgsWrong::None,
                 };
-                (String::new(), Some(refusal(&rejected)), wrong)
+                let mut why = refusal(&rejected);
+                if !offers_leases {
+                    why = crate::integrations::vault_lease::without_unlock_said(&why);
+                }
+                (String::new(), Some(why), wrong)
             }
         }
+    }
+
+    /// Every tool this hub lists, whoever asks.
+    #[cfg(all(test, unix))]
+    pub(crate) fn listed(&self) -> &[ToolSpec] {
+        &self.list
     }
 
     /// The questions put to other models running: the hub wires them once
@@ -8556,6 +8607,29 @@ mod tests {
         differ.sort_unstable();
         assert_eq!(differ, ["ask_raise", "secret_intake_link"]);
         assert!(off.list.iter().any(|tool| tool.name == "secret_intake_link" && tool.input["properties"]["name"].is_object()));
+    }
+
+    /// NI-W4: a hub that offers no secret leases lists its tools without the
+    /// two arguments that take one. Nothing else of any tool differs, and
+    /// what a call is read against never does.
+    #[test]
+    fn the_arguments_that_take_a_lease_are_in_no_tool_until_leases_are_offered() {
+        let (on, off) = (Catalog::build(None), Catalog::build(None).without_vault_leases());
+        assert_eq!(on.schemas, off.schemas);
+        assert_ne!(on.digest, off.digest);
+        assert_eq!(on.list.len(), off.list.len());
+        let mut differ = Vec::new();
+        for (with, without) in on.list.iter().zip(&off.list) {
+            assert_eq!((&with.name, &with.description), (&without.name, &without.description));
+            if with.input != without.input {
+                let mut less = with.input.clone();
+                let taken = ["secret_lease", "secret_leases"].map(|field| less["properties"].as_object_mut().unwrap().remove(field).is_some());
+                assert_eq!(less, without.input, "{}", with.name);
+                differ.push((with.name.as_str(), taken));
+            }
+        }
+        differ.sort_unstable();
+        assert_eq!(differ, [(crate::integrations::EXEC_TOOL, [true, false]), ("job_start", [false, true])]);
     }
 
     /// MCP tool parity Wave 1: every integration management tool, setup

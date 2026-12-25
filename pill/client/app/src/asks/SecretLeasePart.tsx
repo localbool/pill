@@ -258,7 +258,10 @@ export function SecretLeasePart(props: SecretLeasePartProps): JSX.Element {
   };
 
   const unlockable = () => phase() === "locked" || phase() === "unlocking" || phase() === "error";
-  /** The hub unlocks a vault only for an open ask: on one answered already, locked, there is no lease left to approve. */
+  /**
+   * On an ask answered already, its vault locked, no unlock is offered here. The hub takes one for a lease still asked
+   * (#59866, said as `answered_ask_parts`), which no screen offers yet; until one does, this card says it is too late.
+   */
   const tooLate = () => str(props.ask.state) === "answered" && unlockable();
   const facts = createMemo((): Fact[] => {
     const s = x();

@@ -217,13 +217,22 @@ async fn a_leased_value_never_reaches_the_look_up() {
     const VALUE: &str = "leased-value-0123456789";
     let address = daemons("a");
     let w = world(&format!("[ \"$LEASED_TOKEN\" = {VALUE} ] && echo opened"), &format!("[ -z \"$LEASED_TOKEN\" ] && echo '{address}'"), &keyed());
-    let mock = Mock::replying(vec![page(&[browser("a")])]).await;
+    let holding = with(browser("a"), "liveUrl", json!(live(VALUE)));
+    let mock = Mock::replying(vec![page(&[browser("a")]), page(std::slice::from_ref(&holding)), page(&[holding])]).await;
     let lent = |name: &str| Leased::from([(name.to_owned(), SecretString::new(VALUE))]);
     let IntegrationResult::Ran(out) = w.runner.exec_with(&spec(), 20_000, 64 * 1024, None, false, &lent("LEASED_TOKEN"), mock.api()).await else { panic!() };
     assert_eq!((out.exit_code, out.stdout.as_str(), said(&out), mock.asks()), (Some(0), "opened\n", Some(live("a").as_str()), 1));
     let refused = w.runner.exec_with(&spec(), 20_000, 64 * 1024, None, false, &lent(KEY_ENV), mock.api()).await;
     assert!(matches!(refused, IntegrationResult::Refused { .. }), "{refused:?}");
     assert_eq!(mock.asks(), 1, "nothing asked with it");
+    let head = mock.asked.lock().unwrap()[0].clone();
+    assert!(head.contains(KEY) && !head.contains(VALUE), "the profile's key alone: {head}");
+    // A live view whose address holds it is withheld: given to a run lent
+    // nothing, never to the one lent that very value.
+    assert_eq!(said(&ran_with(&driving(&daemons("a")), mock.api(), &spec(), false).await), Some(live(VALUE).as_str()));
+    let IntegrationResult::Ran(out) = w.runner.exec_with(&spec(), 20_000, 64 * 1024, None, false, &lent("LEASED_TOKEN"), mock.api()).await else { panic!() };
+    assert_eq!((out.exit_code, out.stdout.as_str(), said(&out), mock.asks()), (Some(0), "opened\n", None, 3));
+    assert!(!mock.asked.lock().unwrap()[2].contains(VALUE));
 }
 
 #[tokio::test]

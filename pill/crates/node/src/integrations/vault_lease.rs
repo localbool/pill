@@ -33,6 +33,8 @@ use serde_json::Value;
 use tokio::sync::OwnedMutexGuard;
 use zeroize::{Zeroize, Zeroizing};
 
+use super::local_import::wipes_of;
+use super::owner_step::PROFILE_REMOVED;
 use super::{bounded, refused, Ended, Prepared, Runner};
 
 /// How long opening a vault may take, every step of it together (its server
@@ -158,11 +160,33 @@ pub(crate) fn key_of(runner: &Runner, run: &IntegrationRunSpec) -> VaultKey {
     (runner.data.clone(), run.integration_id.trim().to_ascii_lowercase(), run.profile.clone())
 }
 
-/// The turn on a vault's profile, under the same name as its session's key
-/// ([`key_of`]): held through every step that opens, reads or locks it.
-async fn turn_of(runner: &Runner, run: &IntegrationRunSpec) -> OwnedMutexGuard<()> {
+/// How many times a vault's profile was removed so far ([`wipes_of`]), under
+/// the same name as its session's key ([`key_of`]): read as an order comes.
+fn removals_of(runner: &Runner, run: &IntegrationRunSpec) -> u64 {
     let (_, integration, profile) = key_of(runner, run);
-    runner.profile_lock(&integration, &profile).lock_owned().await
+    wipes_of(runner, &integration, &profile)
+}
+
+/// The turn on a vault's profile, under the same name as its session's key
+/// ([`key_of`]): held through every step that opens, reads or locks it. None
+/// when the profile was removed since `removals` was read ([`removals_of`]):
+/// nothing is run for it then, as preparing a step would make its folder
+/// again, and what was held of it is dropped.
+async fn turn_of(runner: &Runner, run: &IntegrationRunSpec, removals: u64) -> Option<OwnedMutexGuard<()>> {
+    let key = key_of(runner, run);
+    let turn = runner.profile_lock(&key.1, &key.2).lock_owned().await;
+    if removals_of(runner, run) != removals {
+        VaultSessionCache::evict(&key);
+        return None;
+    }
+    Some(turn)
+}
+
+/// A profile removed, or its kept secrets cleared: the session of a vault
+/// open for it dropped now (zeroed), never held to its deadline. Nothing is
+/// run for it. Called with the profile's turn held.
+pub(super) fn forget(runner: &Runner, integration: &str, profile: &str) {
+    VaultSessionCache::evict(&(runner.data.clone(), integration.trim().to_ascii_lowercase(), profile.to_owned()));
 }
 
 // ------------------------------------------------------------- the steps
@@ -263,6 +287,24 @@ fn own_run(run: &IntegrationRunSpec) -> IntegrationRunSpec {
     own
 }
 
+/// The certificate roots this machine's own `SSL_CERT_FILE` names, told to
+/// `bw` where it reads them: it is a Node.js program, which reads
+/// `NODE_EXTRA_CA_CERTS` alone, so a server of the member's own authority
+/// could not be reached otherwise. Beside the roots it has, never in place of
+/// checking. `SSL_CERT_FILE` is the host's own ([`PASSTHROUGH_ENV`]), and
+/// neither is ever a manifest's, an agent's or a lease's to set
+/// (`DANGEROUS_ENV`).
+///
+/// [`PASSTHROUGH_ENV`]: pill_proto::integrations_exec::PASSTHROUGH_ENV
+pub(super) fn trust_the_hosts_roots(run: &IntegrationRunSpec, env: &mut BTreeMap<String, String>) {
+    if run.program != "bw" || VaultKind::of_integration(&run.integration_id) != Some(VaultKind::Bitwarden) {
+        return;
+    }
+    if let Some(roots) = env.get("SSL_CERT_FILE").filter(|file| std::path::Path::new(file).is_absolute()).cloned() {
+        env.insert("NODE_EXTRA_CA_CERTS".into(), roots);
+    }
+}
+
 /// That `run` is `kind`'s own integration and program.
 fn check_kind(run: &IntegrationRunSpec, kind: VaultKind) -> Result<(), String> {
     if VaultKind::of_integration(&run.integration_id) != Some(kind) {
@@ -330,7 +372,10 @@ pub(super) async fn unlock(runner: &Runner, run: &IntegrationRunSpec, kind: Vaul
     }
     let ttl = ttl_secs.clamp(1, VAULT_SESSION_MOST_SECS);
     let run = own_run(run);
-    let _turn = turn_of(runner, &run).await;
+    // Read before its turn is waited for: a profile removed meanwhile is
+    // given no credential, and its folder is never made again.
+    let removals = removals_of(runner, &run);
+    let Some(_turn) = turn_of(runner, &run, removals).await else { return refused(PROFILE_REMOVED) };
     let key = key_of(runner, &run);
     // A new unlock replaces whatever was open.
     VaultSessionCache::evict(&key);
@@ -343,7 +388,7 @@ pub(super) async fn unlock(runner: &Runner, run: &IntegrationRunSpec, kind: Vaul
     match opened {
         Ok((session, ttl)) => {
             let id = VaultSessionCache::put(key.clone(), session, Duration::from_secs(ttl.into()));
-            expire_later(runner, &run, kind, key, id, ttl);
+            expire_later(runner, &run, kind, key, id, ttl, removals);
             IntegrationResult::VaultUnlocked { expires_in_secs: ttl }
         }
         Err(why) => refused(&runner.redact(&why)),
@@ -358,7 +403,8 @@ pub(super) async fn fetch(runner: &Runner, run: &IntegrationRunSpec, kind: Vault
         return refused(&why);
     }
     let run = own_run(run);
-    let turn = turn_of(runner, &run).await;
+    let removals = removals_of(runner, &run);
+    let Some(turn) = turn_of(runner, &run, removals).await else { return refused(PROFILE_REMOVED) };
     let key = key_of(runner, &run);
     // Out of the cache before anything runs: nothing reads it again.
     let Some(session) = VaultSessionCache::take(&key) else { return refused(LOCKED) };
@@ -381,21 +427,30 @@ pub(super) async fn fetch(runner: &Runner, run: &IntegrationRunSpec, kind: Vault
 
 /// [`pill_proto::integrations_exec::IntegrationOp::VaultLock`]: the session
 /// dropped from memory (zeroed) and, for Bitwarden, `bw lock` run, best
-/// effort.
+/// effort. With no session held and no folder of the profile's here (it was
+/// removed, or never opened) there is nothing to lock: nothing is run, as
+/// preparing it would make the folder again.
 pub(super) async fn lock(runner: &Runner, run: &IntegrationRunSpec, kind: VaultKind) -> IntegrationResult {
     if let Err(why) = check_kind(run, kind) {
         return refused(&why);
     }
     let run = own_run(run);
-    let _turn = turn_of(runner, &run).await;
+    let removals = removals_of(runner, &run);
+    let Some(_turn) = turn_of(runner, &run, removals).await else { return refused(PROFILE_REMOVED) };
     let key = key_of(runner, &run);
     let session = VaultSessionCache::take(&key);
     VaultSessionCache::evict(&key);
-    if kind == VaultKind::Bitwarden {
+    if kind == VaultKind::Bitwarden && (session.is_some() || has_folder(runner, &run).await) {
         bw_lock(runner, &run, session.as_deref().map(String::as_str)).await;
     }
     drop(session);
     IntegrationResult::VaultLocked
+}
+
+/// Whether the run's profile has its folder on this machine.
+async fn has_folder(runner: &Runner, run: &IntegrationRunSpec) -> bool {
+    let Ok(folder) = runner.profile_dir(&run.integration_id, &run.profile) else { return false };
+    tokio::fs::symlink_metadata(folder).await.is_ok()
 }
 
 /// A fetch's session, held until the vault is locked again: [`Relock::finish`]
@@ -444,13 +499,14 @@ impl Drop for Relock {
 }
 
 /// At an unlock's deadline: its session, if still held, dropped and the
-/// vault locked (`bw lock`).
-fn expire_later(runner: &Runner, run: &IntegrationRunSpec, kind: VaultKind, key: VaultKey, id: u64, ttl: u32) {
+/// vault locked (`bw lock`). Nothing is run for a profile removed since
+/// `removals` was read, as the unlock came.
+fn expire_later(runner: &Runner, run: &IntegrationRunSpec, kind: VaultKind, key: VaultKey, id: u64, ttl: u32, removals: u64) {
     let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
     let (runner, run) = (runner.clone(), run.clone());
     handle.spawn(async move {
         tokio::time::sleep(Duration::from_secs(ttl.into())).await;
-        let _turn = turn_of(&runner, &run).await;
+        let Some(_turn) = turn_of(&runner, &run, removals).await else { return };
         let Some(session) = VaultSessionCache::take_if(&key, id) else { return };
         if kind == VaultKind::Bitwarden {
             bw_lock(&runner, &run, Some(session.as_str())).await;
@@ -581,6 +637,25 @@ impl Selector {
         word.split_once(':').filter(|(head, _)| head.trim_end().eq_ignore_ascii_case("field")).map(|(_, name)| name.trim())
     }
 
+    /// Refuses a name that asks for a part of its item in words this machine
+    /// would not read as one: after any `#`, or a sign that looks like one,
+    /// its first word is a part's but the whole is no part (`GitHub#totp
+    /// code`, `GitHub#totp#`, `GitHub＃totp`). Read as a name alone it would
+    /// lend the password in place of what it says. Any other `#` is only in
+    /// the name (`C# deploy key`).
+    fn misnamed(name: &str) -> Result<(), String> {
+        const LOOK_ALIKES: &[char] = &['\u{ff03}', '\u{fe5f}', '\u{266f}'];
+        for (at, sign) in name.char_indices().filter(|(_, c)| *c == '#' || LOOK_ALIKES.contains(c)) {
+            let rest = &name[at + sign.len_utf8()..];
+            let first: String = rest.chars().skip_while(|c| !c.is_alphanumeric()).take_while(|c| c.is_alphanumeric()).collect();
+            let part = ["password", "username", "totp", "notes", "field"].iter().any(|word| first.eq_ignore_ascii_case(word));
+            if part && (sign != '#' || Selector::of(rest).is_err()) {
+                return Err("that name asks for a part of its item in a way this machine does not read: end it with #password, #username, #totp, #notes or #field:<name>. Where that is the item's own name, give the item's id as `item_name`".into());
+            }
+        }
+        Ok(())
+    }
+
     fn word(&self) -> String {
         match self {
             Selector::Password => "password".into(),
@@ -611,10 +686,14 @@ fn bw_target(target: &str) -> Result<(String, Selector), String> {
 /// (`#username`, `#totp`, `#field:<name>`, a secret's `#<key>`) holds for the
 /// id too, unless the id names its own. For Bitwarden any one word after the
 /// last `#` asks for a part, as does `field:`, whatever its case: one that is
-/// no part is refused, never read as the password instead. A `#` with more
-/// words after it, or none, is only in the item's name (`C# deploy key`) and
-/// asks for nothing.
+/// no part is refused, never read as the password instead. So is a part
+/// with more after it, or asked for with a sign that only looks like a `#`
+/// ([`Selector::misnamed`]). Any other `#` with more words after it, or none,
+/// is only in the item's name (`C# deploy key`) and asks for nothing.
 fn fetch_target(kind: VaultKind, item_name: &str, item_ref: Option<&str>) -> Result<Zeroizing<String>, String> {
+    if kind == VaultKind::Bitwarden {
+        Selector::misnamed(item_name)?;
+    }
     let Some(id) = item_ref.map(str::trim).filter(|said| !said.is_empty()) else { return Ok(Zeroizing::new(item_name.to_owned())) };
     if id.contains('#') {
         return Ok(Zeroizing::new(id.to_owned()));
@@ -1057,8 +1136,8 @@ esac
         let (runner, log) = runner(&dir, "bw", FAKE_BW);
         std::fs::write(format!("{}.slowlock", log.display()), "").unwrap();
         let run = spec("bitwarden", "bw");
-        let turn = turn_of(&runner, &run).await;
-        drop(Relock { runner: runner.clone(), run: run.clone(), kind: VaultKind::Bitwarden, session: Some(Zeroizing::new(SESSION.to_owned())), turn: Some(turn) });
+        let turn = turn_of(&runner, &run, removals_of(&runner, &run)).await;
+        drop(Relock { runner: runner.clone(), run: run.clone(), kind: VaultKind::Bitwarden, session: Some(Zeroizing::new(SESSION.to_owned())), turn });
         unlocked(unlock_bw(&runner, PASSWORD, None, 60).await);
         let said = calls(&log);
         let locked = said.iter().position(|line| line == "locked").unwrap_or_else(|| panic!("{said:?}"));
@@ -1104,6 +1183,33 @@ esac
         for name in ["GitHub#usrname", "GitHub#bogus", "GitHub#Bogus", "GitHub#BOGUS", "GitHub # bogus", "GitHub#2fa", "GitHub#field:", "GitHub#Field: ", long.as_str()] {
             assert!(of(bw, name, "i1").is_err(), "{name}: never the password in its place");
         }
+        // More after a part, or a sign that only looks like a `#`: refused by
+        // its id, by its name alone and with the id's own part.
+        for name in [
+            "GitHub#totp code",
+            "GitHub #TOTP (30s)",
+            "GitHub#totp#",
+            "GitHub#totp#password",
+            "GitHub# (totp) code",
+            "GitHub#username: octocat",
+            "GitHub#notes, please",
+            "GitHub#field API key",
+            "GitHub\u{ff03}totp",
+            "GitHub\u{ff03} TOTP code",
+            "GitHub\u{fe5f}password",
+            "GitHub\u{266f}field:pin",
+            "GitHub\u{ff03}totp#password",
+        ] {
+            for id in [None, Some("i1"), Some("i1#totp")] {
+                let why = fetch_target(bw, name, id).map(|target| target.to_string()).unwrap_err();
+                assert!(why.contains("does not read"), "{name} {id:?}: {why}");
+            }
+        }
+        // A `#` in the name alone, whatever is after it, asks for nothing.
+        for name in ["C# deploy key", "F# and C# signing keys", "Team #1 login", "C\u{ff03} deploy key", "C\u{266f} deploy key", "Item # 7 passwords"] {
+            assert_eq!(of(bw, name, "i1").unwrap(), "i1", "{name}");
+        }
+        assert_eq!(of(bw, "C# deploy key#totp", "i1").unwrap(), "i1#totp", "and a part after one");
         assert_eq!(of(VaultKind::OpenBao, "The app#api_key", "secret/app").unwrap(), "secret/app#api_key");
         let dir = scratch("bw-ref");
         let (runner, _log) = runner(&dir, "bw", FAKE_BW);
@@ -1175,6 +1281,123 @@ esac
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    fn wipe(runner: &Runner, integration: &str) -> tokio::task::JoinHandle<IntegrationResult> {
+        let (runner, integration_id) = (runner.clone(), integration.to_owned());
+        tokio::spawn(async move { runner.answer(IntegrationOp::ProfileWipe { integration_id, profile: "work".into() }).await })
+    }
+
+    /// An order that waited behind its profile's removal runs nothing: no
+    /// credential reaches a program, and the folder is not made again.
+    #[tokio::test]
+    async fn an_order_behind_a_removal_runs_nothing_and_makes_no_folder() {
+        for (integration, program, kind, script, credential) in [("bitwarden", "bw", VaultKind::Bitwarden, FAKE_BW, PASSWORD), ("openbao", "bao", VaultKind::OpenBao, FAKE_BAO, TOKEN)] {
+            let dir = scratch("behind-removal");
+            let (runner, log) = runner(&dir, program, script);
+            let run = spec(integration, program);
+            let folder = runner.profile_dir(integration, "work").unwrap();
+            let orders = [
+                IntegrationOp::VaultUnlock { run: run.clone(), vault_kind: kind, credential: SecretString::new(credential), ttl_secs: 60, server: None },
+                IntegrationOp::VaultFetchItem { run: run.clone(), vault_kind: kind, item_name: "github".into(), item_ref: None },
+                IntegrationOp::VaultLock { run: run.clone(), vault_kind: kind },
+            ];
+            for order in orders {
+                let said = format!("{integration} {}", match &order {
+                    IntegrationOp::VaultUnlock { .. } => "unlock",
+                    IntegrationOp::VaultFetchItem { .. } => "fetch",
+                    _ => "lock",
+                });
+                // Turns are given in the order asked: the removal's first.
+                let busy = runner.profile_lock(integration, "work").lock_owned().await;
+                let removal = wipe(&runner, integration);
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                let order = tokio::spawn({
+                    let runner = runner.clone();
+                    async move { runner.answer(order).await }
+                });
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                drop(busy);
+                assert!(matches!(removal.await.unwrap(), IntegrationResult::ProfileWiped { .. }), "{said}");
+                assert_eq!(refusal(order.await.unwrap()), PROFILE_REMOVED, "{said}");
+                assert!(!folder.exists(), "{said}: its folder is made again");
+                assert!(!VaultSessionCache::is_live(&key_of(&runner, &run)), "{said}");
+            }
+            assert_eq!(calls(&log), Vec::<String>::new(), "{integration}: nothing ran");
+            // Added again under the same name: it opens as any profile does.
+            assert_eq!(unlocked(runner.answer(IntegrationOp::VaultUnlock { run, vault_kind: kind, credential: SecretString::new(credential), ttl_secs: 60, server: None }).await), 60);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// `#64596` P2-2: a lock that comes after its profile's removal, as the
+    /// hub's own does once it hears an order was refused, has nothing to
+    /// lock: nothing is run, and the folder is not made again. One for a
+    /// profile that is here still runs.
+    #[tokio::test]
+    async fn a_lock_after_a_removal_runs_nothing_and_makes_no_folder() {
+        for (integration, program, kind, script, credential) in [("bitwarden", "bw", VaultKind::Bitwarden, FAKE_BW, PASSWORD), ("openbao", "bao", VaultKind::OpenBao, FAKE_BAO, TOKEN)] {
+            let dir = scratch("lock-after-removal");
+            let (runner, log) = runner(&dir, program, script);
+            let run = spec(integration, program);
+            let folder = runner.profile_dir(integration, "work").unwrap();
+            let lock = || runner.answer(IntegrationOp::VaultLock { run: run.clone(), vault_kind: kind });
+            unlocked(runner.answer(IntegrationOp::VaultUnlock { run: run.clone(), vault_kind: kind, credential: SecretString::new(credential), ttl_secs: 60, server: None }).await);
+            assert!(folder.exists());
+            assert!(matches!(lock().await, IntegrationResult::VaultLocked));
+            assert!(matches!(lock().await, IntegrationResult::VaultLocked), "locked already");
+            let locks = calls(&log).iter().filter(|line| line.starts_with("lock")).count();
+            assert_eq!(locks, if kind == VaultKind::Bitwarden { 2 } else { 0 }, "{integration}: {:?}", calls(&log));
+            assert!(matches!(wipe(&runner, integration).await.unwrap(), IntegrationResult::ProfileWiped { .. }));
+            let ran = calls(&log).len();
+            assert!(matches!(lock().await, IntegrationResult::VaultLocked), "{integration}");
+            assert!(!folder.exists(), "{integration}: its folder is made again");
+            assert_eq!(calls(&log).len(), ran, "{integration}: nothing ran");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// `#64596` P2-3: `bw`, and it alone, is told the roots the host trusts
+    /// under the name it reads, and only a whole path.
+    #[test]
+    fn only_bitwardens_program_is_told_the_hosts_roots_its_own_way() {
+        let told = |integration: &str, program: &str, roots: Option<&str>| {
+            let mut env: BTreeMap<String, String> = roots.map(|roots| ("SSL_CERT_FILE".to_owned(), roots.to_owned())).into_iter().collect();
+            trust_the_hosts_roots(&spec(integration, program), &mut env);
+            assert_eq!(env.get("SSL_CERT_FILE").map(String::as_str), roots, "left as it was");
+            env.remove("NODE_EXTRA_CA_CERTS")
+        };
+        assert_eq!(told("bitwarden", "bw", Some("/etc/roots.pem")).as_deref(), Some("/etc/roots.pem"));
+        for (integration, program, roots) in [("bitwarden", "bw", None), ("bitwarden", "bw", Some("roots.pem")), ("bitwarden", "other", Some("/etc/roots.pem")), ("openbao", "bao", Some("/etc/roots.pem")), ("example", "bw", Some("/etc/roots.pem"))] {
+            assert_eq!(told(integration, program, roots), None, "{integration} {program} {roots:?}");
+        }
+        // Never another's to say.
+        assert!(pill_proto::integrations_exec::env_reserved("NODE_EXTRA_CA_CERTS") && ephemeral_env_reserved(&spec("bitwarden", "bw"), "NODE_EXTRA_CA_CERTS"));
+    }
+
+    /// A profile removed, or its secrets cleared, while its vault is open:
+    /// the session goes at once, and its deadline runs nothing after.
+    #[tokio::test]
+    async fn a_removal_drops_an_open_vaults_session_and_its_deadline_makes_no_folder() {
+        let dir = scratch("open-removal");
+        let (runner, log) = runner(&dir, "bw", FAKE_BW);
+        let key = key_of(&runner, &spec("bitwarden", "bw"));
+        let folder = runner.profile_dir("bitwarden", "work").unwrap();
+        assert_eq!(unlocked(unlock_bw(&runner, PASSWORD, None, 1).await), 1);
+        assert!(VaultSessionCache::is_live(&key) && folder.exists());
+        assert!(matches!(wipe(&runner, "bitwarden").await.unwrap(), IntegrationResult::ProfileWiped { removed_profile_dir: true, .. }));
+        assert!(!VaultSessionCache::is_live(&key), "none held past the removal");
+        let ran = calls(&log).len();
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        assert!(!folder.exists(), "its deadline made no folder");
+        assert_eq!(calls(&log).len(), ran, "nor ran anything");
+        // Its kept secrets cleared: the same, its folder left as it is.
+        assert_eq!(unlocked(unlock_bw(&runner, PASSWORD, None, 60).await), 60);
+        runner.answer(IntegrationOp::ProfileSecretClear { integration_id: "bitwarden".into(), profile: "work".into(), keys: Vec::new() }).await;
+        assert!(!VaultSessionCache::is_live(&key));
+        assert_eq!(refusal(fetch_of(&runner, "bitwarden", "bw", VaultKind::Bitwarden, "github").await), LOCKED);
+        assert!(folder.exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[tokio::test]
     async fn an_ordinary_run_never_sees_the_session() {
         let dir = scratch("bw-exec");
@@ -1234,8 +1457,8 @@ esac
     async fn a_leased_value_reaches_the_environment_alone_and_is_scrubbed() {
         use base64::Engine as _;
         let dir = scratch("ephemeral");
-        let (runner, _log) = runner(&dir, "ex-tool", "#!/bin/sh\nif [ \"$LEASED_X\" = 'lease-secret-value-1' ]; then echo present; fi\necho \"got=$LEASED_X\"\nprintf '%s' \"$LEASED_X\" | base64\n");
-        match exec(&runner, spec("example", "ex-tool"), leased("LEASED_X", LEASED)).await {
+        let (runner, _log) = runner(&dir, "ex-tool", "#!/bin/sh\nif [ \"$LEASED_VALUE\" = 'lease-secret-value-1' ]; then echo present; fi\necho \"got=$LEASED_VALUE\"\nprintf '%s' \"$LEASED_VALUE\" | base64\n");
+        match exec(&runner, spec("example", "ex-tool"), leased("LEASED_VALUE", LEASED)).await {
             IntegrationResult::Ran(out) => {
                 assert!(out.stdout.contains("present"), "{out:?}");
                 assert!(!out.stdout.contains(LEASED), "{out:?}");
@@ -1259,8 +1482,8 @@ esac
         let (runner, _log) = runner(&dir, "ex-tool", &format!("#!/bin/sh\ntouch '{}'\n", marker.display()));
         let mut worded = spec("example", "ex-tool");
         worded.argv = vec![format!("--token={LEASED}")];
-        let reason = refusal(exec(&runner, worded, leased("LEASED_X", LEASED)).await);
-        assert!(reason.contains("LEASED_X") && !reason.contains(LEASED), "{reason}");
+        let reason = refusal(exec(&runner, worded, leased("LEASED_VALUE", LEASED)).await);
+        assert!(reason.contains("LEASED_VALUE") && !reason.contains(LEASED), "{reason}");
         let mut kept = spec("example", "ex-tool");
         kept.secret_envs = vec!["MY_TOKEN".into()];
         let reason = refusal(exec(&runner, kept, leased("MY_TOKEN", LEASED)).await);
@@ -1269,9 +1492,9 @@ esac
             let reason = refusal(exec(&runner, spec("example", "ex-tool"), leased(name, LEASED)).await);
             assert!(reason.contains("cannot carry a leased secret") && !reason.contains(LEASED), "{name}: {reason}");
         }
-        let reason = refusal(exec(&runner, spec("example", "ex-tool"), leased("LEASED_X", "abc")).await);
+        let reason = refusal(exec(&runner, spec("example", "ex-tool"), leased("LEASED_VALUE", "abc")).await);
         assert!(reason.contains("too short"), "{reason}");
-        let many: BTreeMap<String, SecretString> = (0..=EPHEMERAL_SECRETS_MOST).map(|i| (format!("LEASED_{i}"), SecretString::new(format!("{LEASED}-{i}")))).collect();
+        let many: BTreeMap<String, SecretString> = (0..=EPHEMERAL_SECRETS_MOST).map(|i| (format!("LEASED{i}_VALUE"), SecretString::new(format!("{LEASED}-{i}")))).collect();
         let reason = refusal(exec(&runner, spec("example", "ex-tool"), many).await);
         assert!(reason.contains("at most"), "{reason}");
         assert!(!marker.exists(), "nothing ran");

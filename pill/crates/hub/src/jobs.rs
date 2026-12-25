@@ -48,7 +48,7 @@
 //! split across two pieces held back until it is whole. A sandbox job's go
 //! to its sandbox on the start's stdin (`sandboxes::start_line`).
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -56,7 +56,7 @@ use std::time::Duration;
 
 use pill_proto::command::JobStateSet;
 use pill_proto::wire::{FilePiece, HubFrame, JobOut, JobOutKind, JobStream, ReadFile, RunJob, StopJob};
-use pill_proto::{Command, Job, JobId, JobSandbox, JobState, Node, NodeId, Place, Project, SandboxProvider, Thread, ThreadId, Workspace, WORKSPACE_KEY};
+use pill_proto::{Command, EventKind, Job, JobId, JobSandbox, JobState, Node, NodeId, Place, Project, RowKind, RowRef, SandboxProvider, Thread, ThreadId, Workspace, WORKSPACE_KEY};
 use serde_json::Value;
 use tokio::sync::{mpsc, watch};
 
@@ -759,6 +759,15 @@ fn leased_and_kept(row: &Job) -> (std::collections::BTreeMap<String, String>, st
     row.secrets.iter().map(|(env, name)| (env.clone(), name.clone())).partition(|(_, name)| crate::integrations::vault_lease::is_job_lease(name))
 }
 
+/// The command that made the first event of `kind` about `row`, as the
+/// record's history says.
+fn cause_of(store: &pill_record::SqliteStore, row: &RowRef, kind: EventKind) -> Result<Option<String>, pill_record::StoreError> {
+    Ok(store.events_of_kinds(row, &[kind])?.into_iter().next().and_then(|event| match event.cause {
+        pill_proto::Cause::Command { id } => Some(id),
+        pill_proto::Cause::Tick => None,
+    }))
+}
+
 /// The forms leased values are hidden in from what their job prints: each as
 /// it is, and as base64, a URL or JSON would write it, as a machine hides
 /// them from an integration's run
@@ -780,16 +789,17 @@ fn longest_first(hidden: &mut Vec<String>) {
 }
 
 /// A node job's leases, let go of when it did not start
-/// ([`Jobs::unstage_job`]): one that failed its checks spent none, so its
+/// ([`Jobs::unstage_by`]): one that failed its checks spent none, so its
 /// thread may use them for another.
 struct LetGo<'a> {
     jobs: &'a Jobs,
-    row: Job,
+    /// The command they are held for ([`Jobs::started_by`]).
+    by: String,
 }
 
 impl Drop for LetGo<'_> {
     fn drop(&mut self) {
-        self.jobs.unstage_job(&self.row);
+        self.jobs.unstage_by(&self.by);
     }
 }
 
@@ -2373,6 +2383,8 @@ struct Placed {
     /// Its secret leases (its variables to `lease:<id>`, NI-W4): taken only
     /// once a sandbox is there to run it in ([`Jobs::sandbox_job`]).
     leased: std::collections::BTreeMap<String, String>,
+    /// The command they are held for ([`Jobs::started_by`]).
+    leased_by: String,
 }
 
 /// In tests: where a thread works in the sandbox over a link.
@@ -2719,19 +2731,48 @@ impl Jobs {
         self.staged().retain(|_, held| held.by != by);
     }
 
+    /// Those of `leases` held for the job the command `by` was to start, let
+    /// go: the member said no to it. One held for another job stays.
+    pub(crate) fn unstage_declined(&self, by: &str, leases: &BTreeSet<&str>) {
+        self.staged().retain(|lease, held| held.by != by || !leases.contains(lease.as_str()));
+    }
+
+    /// The command `row`'s leases are held for: the one that started it, or,
+    /// for a job started on a yes, the one that asked for it, as the record's
+    /// own history says. Empty, which holds nothing, for a job that names no
+    /// lease or whose command is not known.
+    pub(crate) async fn started_by(&self, row: &Job) -> String {
+        if leased_and_kept(row).0.is_empty() {
+            return String::new();
+        }
+        let job = RowRef::new(RowKind::Job, row.id.to_string());
+        let read = self.record.read(move |store| {
+            let Some(started) = cause_of(store, &job, EventKind::JobAsked)? else { return Ok(None) };
+            match started.strip_prefix("setting-approved:").and_then(|rest| rest.rsplit_once(':')) {
+                Some((ask, _)) => cause_of(store, &RowRef::new(RowKind::Ask, ask.to_owned()), EventKind::AskRaised),
+                None => Ok(Some(started)),
+            }
+        });
+        read.await.ok().flatten().unwrap_or_default()
+    }
+
     /// The leases `row` names, held for it no more: it ended, having taken
-    /// them or not.
-    fn unstage_job(&self, row: &Job) {
-        self.unstage_leases(row.secrets.values().filter_map(|name| name.strip_prefix(crate::integrations::vault_lease::JOB_LEASE_PREFIX)));
+    /// them or not. Those held for another job stay.
+    async fn unstage_job(&self, row: &Job) {
+        let by = self.started_by(row).await;
+        if !by.is_empty() {
+            self.unstage_by(&by);
+        }
     }
 
     /// The leases a job names (`leased`: its variables to `lease:<id>`), each
-    /// held for a job of `thread`, in its variables' order.
-    fn held_leases(&self, thread: &ThreadId, leased: &std::collections::BTreeMap<String, String>) -> Result<HeldLeases, String> {
+    /// held for a job of `thread` and for the very command that starts it
+    /// (`by`, [`Jobs::started_by`]), in its variables' order.
+    fn held_leases(&self, thread: &ThreadId, by: &str, leased: &std::collections::BTreeMap<String, String>) -> Result<HeldLeases, String> {
         let staged = self.staged();
         let mut held = HeldLeases { way: None, leases: Vec::with_capacity(leased.len()) };
         for (env, name) in leased {
-            let one = name.strip_prefix(crate::integrations::vault_lease::JOB_LEASE_PREFIX).and_then(|lease| staged.get(lease)).filter(|one| &one.thread == thread);
+            let one = name.strip_prefix(crate::integrations::vault_lease::JOB_LEASE_PREFIX).and_then(|lease| staged.get(lease)).filter(|one| &one.thread == thread && one.by == by);
             let Some(one) = one else {
                 return Err(format!("its secret lease for `{env}` is no longer held (used already, ended, or the hub started again): ask for a new one"));
             };
@@ -2743,8 +2784,8 @@ impl Jobs {
 
     /// Whether every lease a job names could be given to it now, its item
     /// read (waited for): nothing is taken.
-    async fn leases_ready(&self, thread: &ThreadId, leased: &std::collections::BTreeMap<String, String>) -> Result<(), String> {
-        let held = self.held_leases(thread, leased)?;
+    async fn leases_ready(&self, thread: &ThreadId, by: &str, leased: &std::collections::BTreeMap<String, String>) -> Result<(), String> {
+        let held = self.held_leases(thread, by, leased)?;
         let Some(way) = &held.way else { return Ok(()) };
         for (_, asked) in &held.leases {
             crate::integrations::vault_lease::could_take(way, thread, asked, asked.target_host.as_deref().unwrap_or_default()).await?;
@@ -2753,11 +2794,12 @@ impl Jobs {
     }
 
     /// The leased values a job is given as it starts (`leased`: its variables
-    /// to `lease:<id>`), taken once, only for its own thread and hosts: all
+    /// to `lease:<id>`), taken once, only for its own thread and hosts, and
+    /// the command they are held for (`by`): all
     /// of them, or none is spent
     /// ([`crate::integrations::vault_lease::take_all`]).
-    pub(crate) async fn take_staged_leases(&self, thread: &ThreadId, leased: &std::collections::BTreeMap<String, String>) -> Result<Vec<(String, String)>, String> {
-        let held = self.held_leases(thread, leased)?;
+    pub(crate) async fn take_staged_leases(&self, thread: &ThreadId, by: &str, leased: &std::collections::BTreeMap<String, String>) -> Result<Vec<(String, String)>, String> {
+        let held = self.held_leases(thread, by, leased)?;
         let Some(way) = &held.way else { return Ok(Vec::new()) };
         let wanted: Vec<_> = held.leases.iter().map(|(_, asked)| (asked, asked.target_host.as_deref().unwrap_or_default())).collect();
         let values = crate::integrations::vault_lease::take_all(way, thread, &wanted).await?;
@@ -4493,9 +4535,10 @@ impl Jobs {
             })
             .await;
         let Ok(Some((row, isolated, providers, project, workspace, named, remote, reaching))) = read else { return };
+        let leased_by = self.started_by(&row).await;
         if row.state != JobState::Queued {
             if row.state.ended() {
-                self.unstage_job(&row);
+                self.unstage_by(&leased_by);
             }
             return;
         }
@@ -4506,7 +4549,7 @@ impl Jobs {
             if self.inner().stops.contains_key(&job) {
                 return;
             }
-            self.unstage_job(&row);
+            self.unstage_by(&leased_by);
             self.keep(&job, None);
             self.fail(&job, None, SANDBOX_THREAD_GONE).await;
             return;
@@ -4527,7 +4570,7 @@ impl Jobs {
                 if row.sandbox.is_some() && self.inner().stops.contains_key(&job) {
                     return;
                 }
-                self.unstage_job(&row);
+                self.unstage_by(&leased_by);
                 self.keep(&job, None);
                 self.fail(&job, None, &format!("It was not given its secrets, so it never ran: {why}")).await;
                 return;
@@ -4549,11 +4592,11 @@ impl Jobs {
                 stopped
             };
             self.keep(&job, None);
-            let run = tokio::spawn(self.clone().run_in_sandbox(row, asked, Placed { providers, project, isolated, workspace, secret_env, hidden, unlocks, reaching, leased }, stopped));
+            let run = tokio::spawn(self.clone().run_in_sandbox(row, asked, Placed { providers, project, isolated, workspace, secret_env, hidden, unlocks, reaching, leased, leased_by }, stopped));
             self.note_run(&run);
             return;
         }
-        let _let_go = LetGo { jobs: self, row: row.clone() };
+        let _let_go = LetGo { jobs: self, by: leased_by.clone() };
         // A remote command goes to the machine it names, never the one its
         // thread runs on: checked again right before it is sent, failing
         // closed (never in an Isolated VM's stead, never to a machine that
@@ -4619,7 +4662,7 @@ impl Jobs {
         // job's start is held for each.
         if !leased.is_empty() {
             let not_given = |why: String| format!("It was not given its secrets, so it never ran: {why}");
-            if let Err(why) = Box::pin(self.leases_ready(&row.thread, &leased)).await {
+            if let Err(why) = Box::pin(self.leases_ready(&row.thread, &leased_by, &leased)).await {
                 drop(unlocks);
                 self.fail(&job, None, &not_given(why)).await;
                 return;
@@ -4647,7 +4690,7 @@ impl Jobs {
                 self.fail(&job, None, &not_given(why)).await;
                 return;
             }
-            match Box::pin(self.take_staged_leases(&row.thread, &leased)).await {
+            match Box::pin(self.take_staged_leases(&row.thread, &leased_by, &leased)).await {
                 Ok(mut taken) => {
                     hidden.extend(leased_forms(&taken));
                     longest_first(&mut hidden);
@@ -4963,7 +5006,7 @@ impl Jobs {
     async fn sandbox_job_ended_as(self: &Arc<Self>, row: &Job, end: JobEnd, verified: &mut Verified, sandbox_side: bool) {
         let job = row.id.clone();
         // Its leases, taken or not, are held for it no more.
-        self.unstage_job(row);
+        self.unstage_job(row).await;
         self.finish(&job).await;
         // Its receipt, kept before its end is recorded: a thread woken by
         // that end finds it at once (`job.find_verified`).
@@ -5138,7 +5181,7 @@ impl Jobs {
         }
         // A lease it could not be given now fails it before anything is
         // packed or asked for. None is taken until a sandbox is there.
-        if let Err(why) = Box::pin(self.leases_ready(&row.thread, &placed.leased)).await {
+        if let Err(why) = Box::pin(self.leases_ready(&row.thread, &placed.leased_by, &placed.leased)).await {
             return JobEnd::not_given(&why);
         }
         // A sandbox named that the hub is still to destroy (its destroy
@@ -5645,7 +5688,7 @@ impl Jobs {
                 // A lease ended while it waited (expired, revoked, its vault
                 // locked): said now, before a sandbox is made for nothing.
                 if leased_env.is_none() {
-                    if let Err(why) = Box::pin(self.leases_ready(&row.thread, &placed.leased)).await {
+                    if let Err(why) = Box::pin(self.leases_ready(&row.thread, &placed.leased_by, &placed.leased)).await {
                         grant.discard_unstarted();
                         break JobEnd::not_given(&why);
                     }
@@ -5888,7 +5931,7 @@ impl Jobs {
             return Err(JobEnd::stopped());
         }
         if taken.is_none() {
-            self.leases_ready(&row.thread, &placed.leased).await.map_err(not_given)?;
+            self.leases_ready(&row.thread, &placed.leased_by, &placed.leased).await.map_err(not_given)?;
             // Stopped while they were read.
             if *stop.borrow() {
                 return Err(JobEnd::stopped());
@@ -5907,7 +5950,7 @@ impl Jobs {
             return Ok(());
         }
         if taken.is_none() {
-            let values = self.take_staged_leases(&row.thread, &placed.leased).await?;
+            let values = self.take_staged_leases(&row.thread, &placed.leased_by, &placed.leased).await?;
             let _ = hidden.set(leased_forms(&values));
             *taken = Some(values);
         }
@@ -7546,15 +7589,17 @@ mod tests {
         }
 
         /// A job of the leases' own thread given every one of them, held for
-        /// it by the command `by` and started: on the node, or, with
+        /// it by the command that made it and started: on the node, or, with
         /// `sandbox`, that command in one.
-        async fn leased_job(&mut self, jobs: &Arc<Jobs>, lent: &crate::integrations::vault_lease::lent::Lent, by: &str, sandbox: Option<&str>) -> (Job, JobId) {
-            jobs.stage_leases(&lent.way, &lent.thread, by, lent.staged()).unwrap();
+        async fn leased_job(&mut self, jobs: &Arc<Jobs>, lent: &crate::integrations::vault_lease::lent::Lent, sandbox: Option<&str>) -> (Job, JobId) {
             let mut args = json!({ "thread": lent.thread, "command": sandbox.unwrap_or("env"), "secrets": lent.secrets() });
             if sandbox.is_some() {
                 args["sandbox"] = json!({ "upload": false });
             }
             let job = JobId::parse(&self.made("job.start", args).await).unwrap();
+            let by = jobs.started_by(&self.row(&job).await).await;
+            assert!(!by.is_empty(), "the record says which command made it");
+            jobs.stage_leases(&lent.way, &lent.thread, &by, lent.staged()).unwrap();
             jobs.start(job.clone()).await;
             (self.row(&job).await, job)
         }
@@ -7573,8 +7618,7 @@ mod tests {
 
         /// As [`World::leased_job`], given the kept `github-token` beside
         /// its leases.
-        async fn leased_and_kept_job(&mut self, jobs: &Arc<Jobs>, lent: &crate::integrations::vault_lease::lent::Lent, by: &str, sandbox: Option<&str>) -> (Job, JobId) {
-            jobs.stage_leases(&lent.way, &lent.thread, by, lent.staged()).unwrap();
+        async fn leased_and_kept_job(&mut self, jobs: &Arc<Jobs>, lent: &crate::integrations::vault_lease::lent::Lent, sandbox: Option<&str>) -> (Job, JobId) {
             let mut secrets = lent.secrets();
             secrets.insert("GH_TOKEN".into(), "github-token".into());
             let mut args = json!({ "thread": lent.thread, "command": sandbox.unwrap_or("env"), "secrets": secrets });
@@ -7582,6 +7626,8 @@ mod tests {
                 args["sandbox"] = json!({ "upload": false });
             }
             let job = JobId::parse(&self.made("job.start", args).await).unwrap();
+            let by = jobs.started_by(&self.row(&job).await).await;
+            jobs.stage_leases(&lent.way, &lent.thread, &by, lent.staged()).unwrap();
             jobs.start(job.clone()).await;
             (self.row(&job).await, job)
         }
@@ -7720,23 +7766,23 @@ mod tests {
         jobs.use_keys(w.keys());
         let thread = w.thread_job(None).await.0;
         let lent = crate::integrations::vault_lease::lent::Lent::new("node-job", &thread, &[VALUE]).await;
-        let (row, _) = w.leased_job(&jobs, &lent, "before", None).await;
+        let (row, _) = w.leased_job(&jobs, &lent, None).await;
         assert_eq!((row.state, row.log.as_deref()), (JobState::Failed, Some(JOB_ENV_OLD_NODE)));
         assert_eq!(lent.statuses().await, vec![Some(Active)]);
         jobs.note_features(&w.node, &[pill_proto::wire::JOB_ENV_FEATURE.to_owned()]);
         assert!(w.outbox.take(&w.node, 1));
-        let (row, _) = w.leased_job(&jobs, &lent, "away", None).await;
+        let (row, _) = w.leased_job(&jobs, &lent, None).await;
         assert_eq!((row.state, row.log.as_deref()), (JobState::Failed, Some("Its machine is away")));
         assert_eq!(lent.statuses().await, vec![Some(Active)], "nothing spent");
         let (line, rx) = w.outbox.line();
         w.outbox.put(&w.node, 2, line);
         w.rx = rx;
-        let (_, job) = w.leased_job(&jobs, &lent, "there", None).await;
+        let (_, job) = w.leased_job(&jobs, &lent, None).await;
         let order = w.sent().into_iter().find_map(|f| match f {
             HubFrame::RunJob(r) if r.job == job => Some(r),
             _ => None,
         });
-        assert_eq!(order.expect("sent").env.get("API_KEY_0").map(String::as_str), Some(VALUE));
+        assert_eq!(order.expect("sent").env.get("API0_KEY").map(String::as_str), Some(VALUE));
         assert_eq!(lent.statuses().await, vec![Some(Used)]);
         // As it is, and as base64, a URL and JSON write it.
         let base64 = base64::engine::general_purpose::STANDARD.encode(VALUE);
@@ -7795,19 +7841,19 @@ mod tests {
 
         // Its lease alone is no unlock of its kept secret.
         jobs.note_features(&w.node, &[pill_proto::wire::JOB_ENV_FEATURE.to_owned()]);
-        let (row, _) = w.leased_and_kept_job(&jobs, &lent, "locked", None).await;
+        let (row, _) = w.leased_and_kept_job(&jobs, &lent, None).await;
         assert!(row.state == JobState::Failed && row.log.as_deref().is_some_and(|why| why.contains(locked)), "{:?}", row.log);
         assert_eq!(lent.statuses().await, vec![Some(Active)]);
 
         // A machine from before, then one away: both are left whole.
         w.unlocked_token(&keys, &key, &thread).await;
         jobs.note_features(&w.node, &[]);
-        let (row, _) = w.leased_and_kept_job(&jobs, &lent, "before", None).await;
+        let (row, _) = w.leased_and_kept_job(&jobs, &lent, None).await;
         assert_eq!((row.state, row.log.as_deref()), (JobState::Failed, Some(JOB_ENV_OLD_NODE)));
         assert_eq!((keys.unlocks_unused(), lent.statuses().await), (1, vec![Some(Active)]));
         jobs.note_features(&w.node, &[pill_proto::wire::JOB_ENV_FEATURE.to_owned()]);
         assert!(w.outbox.take(&w.node, 1));
-        let (row, _) = w.leased_and_kept_job(&jobs, &lent, "away", None).await;
+        let (row, _) = w.leased_and_kept_job(&jobs, &lent, None).await;
         assert_eq!((row.state, row.log.as_deref()), (JobState::Failed, Some("Its machine is away")));
         assert_eq!((keys.unlocks_unused(), lent.statuses().await), (1, vec![Some(Active)]));
         let (line, rx) = w.outbox.line();
@@ -7816,7 +7862,7 @@ mod tests {
 
         // The unlock lapses after it is taken, before the job is sent.
         clock.left.store(1, Ordering::SeqCst);
-        let (row, _) = w.leased_and_kept_job(&jobs, &lent, "lapsed", None).await;
+        let (row, _) = w.leased_and_kept_job(&jobs, &lent, None).await;
         let asked = 1 - clock.left.swap(MANY, Ordering::SeqCst);
         assert!(row.state == JobState::Failed && row.log.as_deref().is_some_and(|why| why.contains(locked)), "{:?}", row.log);
         assert!(asked >= 3, "asked as it was taken, right before the job was sent, and as it went back: {asked}");
@@ -7825,13 +7871,13 @@ mod tests {
 
         // Sent with both, each is used up.
         w.unlocked_token(&keys, &key, &thread).await;
-        let (_, job) = w.leased_and_kept_job(&jobs, &lent, "there", None).await;
+        let (_, job) = w.leased_and_kept_job(&jobs, &lent, None).await;
         let order = w.sent().into_iter().find_map(|frame| match frame {
             HubFrame::RunJob(run) if run.job == job => Some(run),
             _ => None,
         });
         let env = order.expect("sent").env;
-        assert_eq!((env.get("GH_TOKEN").map(String::as_str), env.get("API_KEY_0").map(String::as_str)), (Some(GIVEN), Some(LEASED)));
+        assert_eq!((env.get("GH_TOKEN").map(String::as_str), env.get("API0_KEY").map(String::as_str)), (Some(GIVEN), Some(LEASED)));
         assert_eq!((keys.unlocks_unused(), lent.statuses().await), (0, vec![Some(Used)]));
         jobs.out(&w.node, said(&job, JobOutKind::Printed { stream: JobStream::Stdout, text: format!("[{GIVEN}] [{LEASED}]\n") })).await;
         jobs.out(&w.node, said(&job, JobOutKind::Ended { exit_code: Some(0), stopped: false })).await;
@@ -7843,7 +7889,7 @@ mod tests {
         let lent = crate::integrations::vault_lease::lent::Lent::new("node-job-both-revoked", &thread, &[LEASED]).await;
         w.unlocked_token(&keys, &key, &thread).await;
         lent.way.send(lent.member.clone(), None, "integration.secret_lease_revoke", json!({ "ask": lent.leases[0].ask, "part": "p1", "lease_id": lent.leases[0].lease_id }), vec![]).await.unwrap();
-        let (row, _) = w.leased_and_kept_job(&jobs, &lent, "revoked", None).await;
+        let (row, _) = w.leased_and_kept_job(&jobs, &lent, None).await;
         assert!(row.state == JobState::Failed && row.log.as_deref().is_some_and(|why| why.contains("never ran")), "{:?}", row.log);
         assert_eq!((keys.unlocks_unused(), lent.statuses().await), (1, vec![Some(Revoked)]));
         lent.end();
@@ -7869,16 +7915,16 @@ mod tests {
         let thread = w.thread_on_the_node().await;
         let lent = crate::integrations::vault_lease::lent::Lent::new("sandbox-job-both", &thread, &[LEASED]).await;
         w.unlocked_token(&keys, &key, &thread).await;
-        let command = "echo \"kept $GH_TOKEN leased $API_KEY_0\"";
+        let command = "echo \"kept $GH_TOKEN leased $API0_KEY\"";
         for dir in [&primary, &secondary] {
             create_fails(dir, "boom", "no sandbox today");
         }
-        let (_, job) = w.leased_and_kept_job(&jobs, &lent, "none-made", Some(command)).await;
+        let (_, job) = w.leased_and_kept_job(&jobs, &lent, Some(command)).await;
         let row = w.ended(&job).await;
         assert_eq!(row.state, JobState::Failed, "{}", all_text(&jobs, &job));
         assert_eq!((keys.unlocks_unused(), lent.statuses().await), (1, vec![Some(Active)]), "{:?}", row.log);
         std::fs::remove_file(secondary.join("create-fails")).unwrap();
-        let (_, job) = w.leased_and_kept_job(&jobs, &lent, "made", Some(command)).await;
+        let (_, job) = w.leased_and_kept_job(&jobs, &lent, Some(command)).await;
         let row = w.ended(&job).await;
         let text = all_text(&jobs, &job);
         assert_eq!(row.state, JobState::Done, "{text} {:?}", row.log);
@@ -7898,17 +7944,18 @@ mod tests {
         const VALUE: &str = "sandbox-leased-value-0123456789";
         let mut w = World::new("sandbox-lease").await;
         let (jobs, primary, secondary, _machine) = w.two_providers().await;
-        let thread = w.thread_on_the_node().await;
+        let project = w.made("project.create", json!({ "name": "Shop" })).await;
+        let thread = w.thread_in(Some(&project)).await;
         let lent = crate::integrations::vault_lease::lent::Lent::new("sandbox-job", &thread, &[VALUE]).await;
-        let command = "printf 'raw %s\\n' \"$API_KEY_0\"; printf '%s' \"$API_KEY_0\" | base64 -w0; echo ' ran'";
+        let command = "printf 'raw %s\\n' \"$API0_KEY\"; printf '%s' \"$API0_KEY\" | base64 -w0; echo ' ran'";
         for dir in [&primary, &secondary] {
             create_fails(dir, "boom", "no sandbox today");
         }
-        for by in ["none-made", "made"] {
-            let (_, job) = w.leased_job(&jobs, &lent, by, Some(command)).await;
+        for run in ["none-made", "made"] {
+            let (_, job) = w.leased_job(&jobs, &lent, Some(command)).await;
             let row = w.ended(&job).await;
             let text = all_text(&jobs, &job);
-            if by == "none-made" {
+            if run == "none-made" {
                 assert_eq!(row.state, JobState::Failed, "{text}");
                 assert_eq!(lent.statuses().await, vec![Some(Active)], "nothing spent: {text}");
                 std::fs::remove_file(secondary.join("create-fails")).unwrap();
@@ -7922,15 +7969,48 @@ mod tests {
         lent.end();
         // Ended before a sandbox was there: said, and none is made.
         let lent = crate::integrations::vault_lease::lent::Lent::new("sandbox-ended", &thread, &[VALUE]).await;
-        jobs.stage_leases(&lent.way, &thread, "ended", lent.staged()).unwrap();
         lent.way.send(lent.member.clone(), None, "integration.secret_lease_revoke", json!({ "ask": lent.leases[0].ask, "part": "p1", "lease_id": lent.leases[0].lease_id }), vec![]).await.unwrap();
-        let job = JobId::parse(&w.made("job.start", json!({ "thread": thread, "command": command, "sandbox": { "upload": false }, "secrets": lent.secrets() })).await).unwrap();
-        jobs.start(job.clone()).await;
+        let failures = async |w: &World| {
+            let of = project.clone();
+            w.record.read(move |store| Ok(store.find::<Project>(&of)?.unwrap().recent_sandbox_failures.len())).await.unwrap()
+        };
+        for _ in 0..200 {
+            if failures(&w).await == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(failures(&w).await, 1, "the one no provider made a sandbox for");
+        let (_, job) = w.leased_job(&jobs, &lent, Some(command)).await;
         let row = w.ended(&job).await;
         let text = all_text(&jobs, &job);
         assert!(row.state == JobState::Failed && row.log.as_deref().is_some_and(|why| why.contains("never ran")), "{text} {:?}", row.log);
         assert!(!text.contains("sandbox: made"), "{text}");
         assert_eq!(lent.statuses().await, vec![Some(Revoked)]);
+        // Its lease's doing, never told as its sandbox's failure.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(failures(&w).await, 1);
+        lent.end();
+    }
+
+    /// A lease held for one job is never given to another of the same thread
+    /// that names it, nor let go as that one ends (`#55933` Minor 4).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_lease_held_for_one_job_is_never_anothers() {
+        let mut w = World::new("job-lease-by").await;
+        let jobs = w.jobs(Duration::from_secs(5));
+        jobs.use_keys(w.keys());
+        let thread = w.thread_job(None).await.0;
+        let lent = crate::integrations::vault_lease::lent::Lent::new("held-by", &thread, &["held-value-0123456789"]).await;
+        jobs.note_features(&w.node, &[pill_proto::wire::JOB_ENV_FEATURE.to_owned()]);
+        jobs.stage_leases(&lent.way, &thread, "another command", lent.staged()).unwrap();
+        let job = JobId::parse(&w.made("job.start", json!({ "thread": thread, "command": "env", "secrets": lent.secrets() })).await).unwrap();
+        jobs.start(job.clone()).await;
+        let row = w.row(&job).await;
+        assert!(row.state == JobState::Failed && row.log.as_deref().is_some_and(|why| why.contains("no longer held")), "{:?} {:?}", row.state, row.log);
+        assert!(!w.sent().iter().any(|f| matches!(f, HubFrame::RunJob(r) if r.job == job)), "never sent");
+        assert!(jobs.holds_lease(&lent.leases[0].lease_id), "still held for the one it was");
+        assert_eq!(lent.statuses().await, vec![Some(pill_proto::SecretLeaseStatus::Active)]);
         lent.end();
     }
 
@@ -7952,10 +8032,11 @@ mod tests {
         let leases = &lent.way.secret_leases;
         assert!(leases.begin_fetch(&lent.leases[0].lease_id), "its item is being read");
         w.unlocked_token(&keys, &key, &thread).await;
-        jobs.stage_leases(&lent.way, &thread, "stopped", lent.staged()).unwrap();
         let mut secrets = lent.secrets();
         secrets.insert("GH_TOKEN".into(), "github-token".into());
         let job = JobId::parse(&w.made("job.start", json!({ "thread": thread, "command": "env", "secrets": secrets })).await).unwrap();
+        let by = jobs.started_by(&w.row(&job).await).await;
+        jobs.stage_leases(&lent.way, &thread, &by, lent.staged()).unwrap();
         let start = tokio::spawn({
             let (jobs, job) = (jobs.clone(), job.clone());
             async move { jobs.start(job).await }
@@ -8007,7 +8088,7 @@ mod tests {
                 jobs.start(job.clone()).await;
                 job
             } else {
-                w.leased_and_kept_job(&jobs, &lent, ends, Some("echo it ran")).await.1
+                w.leased_and_kept_job(&jobs, &lent, Some("echo it ran")).await.1
             };
             for _ in 0..400 {
                 if lines(&primary.join("made")).len() > n {
@@ -8060,12 +8141,12 @@ mod tests {
         w.unlocked_token(&keys, &key, &thread).await;
         for (n, keep) in [false, true].into_iter().enumerate() {
             std::fs::write(primary.join("create-held"), "").unwrap();
-            let by = format!("stopped-{n}");
-            jobs.stage_leases(&lent.way, &thread, &by, lent.staged()).unwrap();
             let mut secrets = lent.secrets();
             secrets.insert("GH_TOKEN".into(), "github-token".into());
             let args = json!({ "thread": thread, "command": "echo it ran", "secrets": secrets, "sandbox": { "upload": false, "keep": keep } });
             let job = JobId::parse(&w.made("job.start", args).await).unwrap();
+            let by = jobs.started_by(&w.row(&job).await).await;
+            jobs.stage_leases(&lent.way, &thread, &by, lent.staged()).unwrap();
             jobs.start(job.clone()).await;
             for _ in 0..400 {
                 if lines(&primary.join("made")).len() > n {

@@ -4135,6 +4135,10 @@ pub const DANGEROUS_ENV: &[&str] = &[
     // run, and a manifest that set any of them could load another policy or
     // coder in its place.
     "MAGICK_CONFIGURE_PATH", "MAGICK_CODER_MODULE_PATH", "MAGICK_CODER_FILTER_PATH", "MAGICK_HOME",
+    // OpenSSL's own configuration and the native modules it loads, the roots
+    // Git and gRPC trust, and whether Node's own `fetch` reads the proxy
+    // variables, which the node alone says.
+    "OPENSSL_CONF", "OPENSSL_MODULES", "OPENSSL_ENGINES", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "NODE_USE_ENV_PROXY", "GRPC_DEFAULT_SSL_ROOTS_FILE_PATH",
 ];
 
 /// Prefixes of the same kind.
@@ -4194,11 +4198,50 @@ pub fn env_reserved(name: &str) -> bool {
         || TELEMETRY_BASELINE.iter().any(|(var, _)| *var == upper)
 }
 
+/// Whether `name` is of the family of variables `run`'s own program reads:
+/// its first word is that of the integration, the program or a variable the
+/// run sets (`STRIPE_CLI_UNIX_SOCKET`, for `stripe`), or one starts the
+/// other (`EDGAR_IDENTITY`, for `edgartools`).
+fn of_the_programs_own(run: &IntegrationRunSpec, name: &str) -> bool {
+    let first = |said: &str| said.split(|c: char| !c.is_ascii_alphanumeric()).find(|word| !word.is_empty()).unwrap_or_default().to_ascii_uppercase();
+    let word = first(name);
+    let id = run.integration_id.rsplit('.').next().unwrap_or_default();
+    let program = run.program.rsplit(['/', '\\']).next().unwrap_or_default();
+    let joined = |said: &str| said.chars().filter(char::is_ascii_alphanumeric).collect::<String>();
+    let set = run.secret_envs.iter().chain(&run.file_secret_envs).chain(&run.required_secret_envs);
+    let set = set.chain(run.profile_env.keys()).chain(run.env_defaults.keys()).chain(run.profile_dirs.keys()).chain(run.profile_files.keys());
+    let families = [first(id), first(program), first(&joined(id)), first(&joined(program))].into_iter().chain(set.map(|var| first(var)));
+    let starts = |long: &str, short: &str| short.len() >= 4 && long.starts_with(short);
+    !word.is_empty() && families.filter(|family| !family.is_empty()).any(|family| family == word || starts(&family, &word) || starts(&word, &family))
+}
+
+/// Whether a variable's name says it holds a credential, by its last word:
+/// never where a program connects, what it loads or whom it acts for.
+fn says_a_credential(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    let last = upper.rsplit('_').next().unwrap_or_default();
+    ["PAT", "PASSPHRASE"].contains(&last) || ["KEY", "TOKEN", "SECRET", "PASSWORD"].iter().any(|word| last.ends_with(word))
+}
+
+/// Whether a variable's name says it holds a plain value or a sign-in's
+/// name, by its last word: a name of the agent's own (`LEASED_VALUE`,
+/// `DB_USER`).
+fn says_a_value(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    ["VALUE", "USER", "USERNAME", "LOGIN", "EMAIL"].contains(&upper.rsplit('_').next().unwrap_or_default())
+}
+
 /// Whether a leased value may not go in `name` for `run`, in any case: what
 /// the isolation, the baseline or pill itself sets ([`env_reserved`],
-/// `PATH`, `HOME`, `LD_*`, `DYLD_*`, any `PILL_*`), and any variable the
-/// run's own profile, defaults, folders, files or kept secrets set. Read by
-/// the hub before a one-shot lease is taken, and again by the node.
+/// `PATH`, `HOME`, `LD_*`, `DYLD_*`, any `PILL_*`), any variable the
+/// run's own profile, defaults, folders, files or kept secrets set, and any
+/// other whose name does not say what it holds: only one that says a
+/// credential ([`says_a_credential`]), or, outside the program's own family
+/// ([`of_the_programs_own`]), a value or a sign-in's name
+/// ([`says_a_value`]). A program reads settings under other tools' names too
+/// (`firebase` sends its kept token to `FIRESTORE_URL`), so no list of the
+/// bad ones would do. Read by the hub before a one-shot lease is taken, and
+/// again by the node.
 pub fn ephemeral_env_reserved(run: &IntegrationRunSpec, name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
     env_reserved(name)
@@ -4206,6 +4249,7 @@ pub fn ephemeral_env_reserved(run: &IntegrationRunSpec, name: &str) -> bool {
         || ["LD_", "DYLD_", "PILL_"].iter().any(|prefix| upper.starts_with(prefix))
         || run.secret_envs.iter().chain(&run.file_secret_envs).chain(&run.required_secret_envs).any(|said| said.eq_ignore_ascii_case(name))
         || run.profile_env.keys().chain(run.env_defaults.keys()).chain(run.profile_dirs.keys()).chain(run.profile_files.keys()).any(|said| said.eq_ignore_ascii_case(name))
+        || !(says_a_credential(name) || (says_a_value(name) && !of_the_programs_own(run, name)))
 }
 
 /// Whether `server` may be set as a Bitwarden profile's own server: an
@@ -13414,6 +13458,36 @@ mod tests {
             assert!(ephemeral_env_reserved(&run, name), "{name}");
         }
         assert!(!ephemeral_env_reserved(&run, "CLOUDFLARE_API_TOKEN"));
+    }
+
+    /// `#62999`: nor in a setting the program reads and the run leaves
+    /// unset: it could send the run's own kept key elsewhere. A credential of
+    /// the program's own, and a name that is none of its, are taken.
+    #[test]
+    fn a_leased_value_never_steers_the_program_it_is_given_to() {
+        let run = |id: &str, program: &str, kept: &str| IntegrationRunSpec { integration_id: id.into(), program: program.into(), secret_envs: vec![kept.into()], ..IntegrationRunSpec::default() };
+        for (id, program, kept, steers) in [
+            ("stripe", "stripe", "STRIPE_API_KEY", &["STRIPE_CLI_UNIX_SOCKET", "stripe_cli_unix_socket", "STRIPE_DEVICE_NAME"][..]),
+            ("dev.pill.bigcapital", "bigcapital", "BIGCAPITAL_API_KEY", &["BIGCAPITAL_ORGANIZATION_ID", "BIGCAPITAL_BASE_URL"][..]),
+            ("dev.pill.edgartools", "edgartools", "OTHER_KEY", &["EDGAR_IDENTITY", "EDGARTOOLS_CACHE"][..]),
+            ("github", "/opt/bin/gh", "GH_TOKEN", &["GH_HOST", "GITHUB_API_URL"][..]),
+            ("google-cloud", "gcloud", "CLOUDSDK_AUTH_ACCESS_TOKEN", &["CLOUDSDK_API_ENDPOINT_OVERRIDES_STORAGE", "GCLOUD_PROJECT"][..]),
+            // Another tool's name, read all the same: its kept Google token
+            // goes to whatever `FIRESTORE_URL` says.
+            ("dev.pill.firebase", "firebase", "FIREBASE_TOKEN", &["FIRESTORE_URL", "FIREBASE_USER", "GOOGLE_APPLICATION_CREDENTIALS"][..]),
+        ] {
+            let run = run(id, program, kept);
+            for name in steers.iter().chain(&["AWS_ENDPOINT_URL", "GIT_DIR", "GIT_PAGER", "OPENSSL_CONF", "KUBECONFIG", "DOCKER_HOST", "DATABASE_URL", "openssl_conf"]) {
+                assert!(ephemeral_env_reserved(&run, name), "{id}: {name}");
+            }
+            for name in ["LEASED_VALUE", "NEW_PASSWORD", "DB_USER", "OTHER_API_KEY", "SMTP_LOGIN", "VALUE"] {
+                assert!(!ephemeral_env_reserved(&run, name), "{id}: {name}");
+            }
+        }
+        let cloudflare = IntegrationRunSpec { integration_id: "cloudflare".into(), program: "cf".into(), ..IntegrationRunSpec::default() };
+        for (name, taken) in [("CLOUDFLARE_API_TOKEN", true), ("CF_API_KEY", true), ("CLOUDFLARE_BASE_URL", false), ("CLOUDFLARE_COMPAT", false), ("CLOUDFLARE_ACCOUNT_ID", false)] {
+            assert_eq!(!ephemeral_env_reserved(&cloudflare, name), taken, "{name}");
+        }
     }
 
     /// Wave 4C (`itm_01MACF5FHAGMHZMXFQ89ATHBZS`): macOS is asked by an

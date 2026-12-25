@@ -908,7 +908,7 @@ fn unusable_words(row: &IntegrationProfileRow, in_vm: bool) -> String {
     match row.auth_state {
         ProfileAuthState::MissingBinary => format!("{} is not installed on its machine: the member installs it in Settings", row.name),
         ProfileAuthState::PermissionRevoked => format!("{} is missing a permission on its machine: the member allows it again in Settings", row.name),
-        ProfileAuthState::Locked => format!("{} is locked: the member unlocks it in Inbox", row.name),
+        ProfileAuthState::Locked => format!("{} is locked{UNLOCKED_IN_INBOX}", row.name),
         // Its check found a permission macOS has not asked for. No test has
         // macOS ask: only the member's press in its setup does.
         ProfileAuthState::Unchecked if row.auth_reason.as_deref().is_some_and(|reason| reason.contains(integrations_exec::LOCAL_PERMISSION_NOT_ASKED)) => {
@@ -1353,7 +1353,7 @@ pub(crate) fn request_access(ctx: &mut Ctx, a: &IntegrationRequestAccess) -> R<O
         return invalid(format!("{integration_id} is switched off: the member turns it on in Settings"));
     }
     if connection.vault_state.is_some_and(|vault| !vault.open_at(ctx.now)) {
-        return invalid(format!("{integration_id} is locked: the member unlocks it in Inbox"));
+        return invalid(format!("{integration_id} is locked{UNLOCKED_IN_INBOX}"));
     }
     let reason = a.reason.trim().to_owned();
     if reason.chars().count() > ACCESS_REASON_MOST {

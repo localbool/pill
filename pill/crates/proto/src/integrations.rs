@@ -40,6 +40,10 @@ pub const ACCESS_REASON_MOST: usize = 2_000;
 /// How long an "Allow once" grant lasts at most: 24 hours. It ends sooner
 /// when its thread is archived or gone.
 pub const ALLOW_ONCE_FOR_MS: Millis = 24 * 60 * 60 * 1_000;
+/// What a locked vault's refusal says after "is locked": where the member
+/// unlocks it. Left out by a hub that offers no unlock there
+/// (`feat:vault_lease`).
+pub const UNLOCKED_IN_INBOX: &str = ": the member unlocks it in Inbox";
 /// The key of Personal & Home among places.
 pub const HOME_PLACE: &str = "home";
 

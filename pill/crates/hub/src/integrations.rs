@@ -2458,6 +2458,9 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
     // An approved Inbox secret lease (NI-W4), checked for its shape now and
     // taken only once every other check passed, right before it runs.
     let secret_lease = vault_lease::exec_lease_arg(args)?;
+    if secret_lease.is_some() && !way.offers_feature(vault_lease::FEATURE) {
+        return Err(vault_lease::NOT_OFFERED.into());
+    }
     // The built-ins and the owner's approved plugins: one in test is never run.
     let entry = way.custom_plugins.for_agents().get(&integration).ok_or_else(|| format!("no integration `{integration}` in the catalog: `integration_catalog` lists them"))?.clone();
     // An MCP server is used through its MCP tools, wherever its caller is:
@@ -2936,11 +2939,15 @@ async fn list(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, Str
     // run through the render tools.
     let narrow = query.is_some() && total <= CATALOG_NARROW_MOST;
     let renders = way.offers_feature(media_render::FEATURE);
+    let leases = way.offers_feature(vault_lease::FEATURE);
     for one in &mut listed {
         let Some(entry) = one["id"].as_str().and_then(|id| known.get(id)) else { continue };
         let Some(fields) = one.as_object_mut() else { continue };
         if narrow {
             fields.extend(usage_hints(entry, renders));
+        }
+        if !leases {
+            vault_lease::leave_out_unlock(fields);
         }
         if let Some(marker) = media_render::catalog_marker(&entry.id).filter(|_| renders) {
             fields.insert("media_render".into(), marker);
@@ -3787,6 +3794,7 @@ async fn suggest(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, 
     let known = way.custom_plugins.for_agents();
     let (code_sign_in, connected) = (way.offers_feature(CODE_SIGN_IN), connected_ids(way).await?);
     let renders = way.offers_feature(media_render::FEATURE);
+    let leases = way.offers_feature(vault_lease::FEATURE);
     let ranked: Vec<(usize, Entry)> = rank_among(&known, &task, |e| !is_hidden_built_in(&e.id) && told_of(e, code_sign_in, &connected)).into_iter().map(|(score, e)| (score, e.clone())).collect();
     let (id, now) = (thread.clone(), way.clock.now());
     let tokens = crate::remote_mcp::RemoteMcpTokenStore::new(way.keys.clone());
@@ -3810,6 +3818,9 @@ async fn suggest(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, 
                     if !renders {
                         fields.remove("safety_notes");
                         fields.extend(usage_hints(entry, renders));
+                    }
+                    if !leases {
+                        vault_lease::leave_out_unlock(fields);
                     }
                 }
                 out.push(one);

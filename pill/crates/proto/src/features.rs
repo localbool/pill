@@ -137,7 +137,9 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     hidden("terminal", "Terminal: a screen of its own, and its launchers"),
     hidden("pill_link_cards", "Interactive pill.link cards"),
     hidden("vault_sync_ui", "Password manager sync in Settings, Vault"),
-    hidden("vault_lease", "Bitwarden & OpenBao single-item secret lease & per-lease inbox unlock (NI-W4)"),
+    // Its agents' tools wait for it too: a hub that does not say it names no
+    // lease in `job_start` or `integration_exec`, and takes none.
+    redpill("vault_lease", "Bitwarden & OpenBao single-item secret lease & per-lease inbox unlock (NI-W4)"),
     // Said too, whatever is said here, by a hub with one set: a locked vault
     // always has the screens that open it.
     hidden("vault_password", "The optional Vault password: set in Settings, Vault, and asked for at each use of an item (VP-1)"),

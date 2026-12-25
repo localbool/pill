@@ -1883,6 +1883,8 @@ impl Runner {
             }
             IntegrationOp::ProfileSecretClear { integration_id, profile, keys } => {
                 let _turn = self.profile_lock(&integration_id, &profile).lock_owned().await;
+                // A vault open for it is open no more ([`vault_lease`]).
+                vault_lease::forget(self, &integration_id, &profile);
                 self.secrets_clear(&integration_id, &profile, &keys).unwrap_or_else(|why| refused(&why))
             }
             // A built-in way's secret read on this machine from an app
@@ -1899,6 +1901,8 @@ impl Runner {
                 wacli::disarm(self, &integration_id, &profile, true).await;
                 // A one-click read under way for it keeps nothing ([`local_import`]).
                 local_import::note_wipe(self, &integration_id, &profile);
+                // A vault open for it is open no more ([`vault_lease`]).
+                vault_lease::forget(self, &integration_id, &profile);
                 // A sign-in under way for it is ended before its folder goes,
                 // so none writes a login back there ([`owner_step`]).
                 owner_step::end_removed(self, &integration_id, &profile).await;
@@ -2512,6 +2516,7 @@ impl Runner {
             }
             env.insert(PYTHON_SAFE_PATH.0.to_owned(), PYTHON_SAFE_PATH.1.to_owned());
         }
+        vault_lease::trust_the_hosts_roots(run, &mut env);
         // Its seed files, before the program first runs: non-secret, inside
         // the profile's folder alone, never through a link.
         seed_profile(&dir, &run.seed_files, &dir_text)?;
@@ -10674,10 +10679,10 @@ done
         }
         let offline = ran(&runner, run.clone()).await;
         assert!(offline.stdout.contains("http=unset\nhttps=unset\nall=unset\nlower=unset\nno=unset|unset\nnode=unset"), "{offline:?}");
-        // A manifest's own switch never turns Node's proxy on for an offline run.
+        // A manifest never turns Node's proxy on, or off, itself.
         let mut switched = run.clone();
         switched.env_defaults.insert("NODE_USE_ENV_PROXY".into(), "1".into());
-        assert!(ran(&runner, switched).await.stdout.contains("node=unset"), "cleared for a run with no proxy");
+        assert!(refusal(&runner, switched).await.contains("may not be set by an integration"));
         run.allowed_hosts = vec!["api.example.com".into(), "*.example.org".into()];
         let hosted = ran(&runner, run.clone()).await;
         let said: BTreeMap<&str, &str> = hosted.stdout.lines().filter_map(|line| line.split_once('=')).collect();
