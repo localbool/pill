@@ -16,7 +16,8 @@
     "node": ">=22.4"
   },
   "scripts": {
-    "build": "tsc -p .",
+    "build": "node node_modules/typescript/bin/tsc -p .",
+    "typecheck": "node node_modules/typescript7/bin/tsc --noEmit -p .",
     "stand-in": "cargo build --quiet --release --manifest-path ../../Cargo.toml -p pill-sync --example stand_in --example stand_in_node && cargo build --quiet --release --manifest-path ../../Cargo.toml -p pill-hub --bin pill-hub && cargo build --quiet --release --manifest-path ../../Cargo.toml -p pill-plugin --bin pill-sendblue && cargo build --quiet --release --manifest-path ../../Cargo.toml -p pill-link-server --bin pill-link",
     "test": "npm run build && npm run stand-in && node --test --test-concurrency=1 --test-timeout=120000 --test-reporter=spec \"dist/test/*.test.js\"",
     "test:pbt": "npm run build && node --test --test-concurrency=1 --test-reporter=spec \"dist/test/*.pbt.test.js\"",
@@ -32,6 +33,7 @@
     "@anomaly/tear": "0.4.0",
     "@types/node": "24.19.2",
     "fake-indexeddb": "6.2.8",
-    "typescript": "6.0.3"
+    "typescript": "6.0.3",
+    "typescript7": "npm:typescript@7.1.2"
   }
 }
