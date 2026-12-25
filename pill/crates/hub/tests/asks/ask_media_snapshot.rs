@@ -1166,6 +1166,7 @@ async fn an_ask_names_a_kept_file_only_while_the_hub_has_it() {
     pill_hub::attachments::remember(&stores.uploads, &away).unwrap();
     let gone = keep("gone.pdf");
     std::fs::remove_file(&gone.path).unwrap();
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut bad = vec![format!("att_{}", "0".repeat(26)), away.id.to_string(), gone.id.to_string()];
     #[cfg(unix)]
     {
