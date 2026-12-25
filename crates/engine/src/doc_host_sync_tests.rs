@@ -168,6 +168,20 @@ async fn until_as(what: impl std::fmt::Display, mut condition: impl FnMut() -> b
     .unwrap_or_else(|_| panic!("dispatcher failed to make progress: never {what}"));
 }
 
+/// Until the dispatcher runs no pass for a second.
+async fn until_quiet(host: &DocHost) {
+    let passes = || host.inner.scheduler_passes.load(Ordering::Relaxed);
+    let end = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let before = passes();
+        tokio::time::sleep(SYNC_PASS_SPACING * 10).await;
+        if passes() == before {
+            return;
+        }
+        assert!(std::time::Instant::now() < end, "the dispatcher never stopped passing");
+    }
+}
+
 fn host_config(relay: &Relay) -> DocHostConfig {
     DocHostConfig {
         device_id: "host".into(),
@@ -680,7 +694,7 @@ async fn an_engine_start_knows_whose_chats_its_stored_wakes_are() {
 }
 
 /// Eight chats fill two disk pages, and their connections close with their
-/// wakes still owed (the saves are slow) while the scan is past them all. The
+/// wakes still owed (the saves outlast the hold) while the scan is past them all. The
 /// page left to read is empty: the scan must go round again for them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn wakes_owed_behind_a_disk_scan_are_taken_up_again() {
@@ -721,6 +735,8 @@ async fn wakes_owed_behind_a_disk_scan_are_taken_up_again() {
                 1 if !*release.borrow() && handles.iter().filter(|h| started(h)).count() == CHATS => {
                     release.send_replace(true);
                     wait(&|| handles.iter().all(|h| lock(&h.chat2).as_ref().is_some_and(|c| c.caught_up())));
+                    // (Held for their receipts long enough.)
+                    handles.iter().for_each(|h| h.wake_held_since.store(1, Ordering::Release));
                 }
                 // ...which closes them, and ends once they are closed.
                 2 if *release.borrow() => {
@@ -778,6 +794,239 @@ async fn wakes_that_failed_a_read_behind_a_disk_scan_are_retried() {
     assert_eq!(relay.joins.load(Ordering::SeqCst), 0);
     set_epoch(epoch.into());
     until(|| store.sync_work_counts().unwrap() == (0, 0)).await;
+    host.shutdown_workers().await;
+}
+
+#[test]
+fn a_retry_waits_longer_each_time_and_only_for_the_same_work() {
+    let mut retries = SyncRetries::default();
+    let now = tokio::time::Instant::now;
+    assert_eq!(retries.next(), None);
+    let mut wait = SYNC_RETRY_MIN;
+    for _ in 0..12 {
+        let before = now();
+        retries.failed("chat", Some(7));
+        let until = retries.next().unwrap();
+        assert!(until >= before + wait && until <= now() + wait);
+        assert!(retries.holds("chat", Some(7), None, before));
+        assert!(!retries.take_due(before), "due before its wait ended");
+        // Due once: a retry whose work is gone must not wake the dispatcher
+        // again and again.
+        assert!(retries.take_due(until));
+        assert!(!retries.holds("chat", Some(7), None, until));
+        assert!(!retries.take_due(until));
+        assert_eq!(retries.next(), None);
+        wait = (wait * 2).min(SYNC_RETRY_MAX);
+    }
+    assert_eq!(wait, SYNC_RETRY_MAX);
+
+    retries.failed("chat", Some(7));
+    assert!(!retries.holds("chat", Some(8), None, now()), "a newer wake waited for an older one");
+    assert!(!retries.holds("other", Some(7), None, now()));
+    // The newer wake starts over.
+    retries.failed("chat", Some(8));
+    assert!(retries.next().unwrap() <= now() + SYNC_RETRY_MIN);
+    retries.succeeded("chat");
+    assert!(!retries.holds("chat", Some(8), None, now()));
+    assert_eq!(retries.next(), None);
+
+    // Work that never comes back is forgotten.
+    retries.failed("gone", None);
+    let until = retries.next().unwrap();
+    retries.take_due(until);
+    retries.take_due(until + SYNC_RETRY_MAX * 10);
+    assert!(retries.0.is_empty());
+}
+
+/// Chats that stay unreadable are tried less and less often, not on every
+/// pass, and sync once they can be read, though nothing says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unreadable_chats_back_off_and_recover() {
+    let _budget_guard = SYNC_TEST_LOCK.lock().await;
+    const CHATS: usize = 6;
+    let relay = relay(Hold::Checkpoint).await;
+    relay.release.send_replace(true);
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(DocsStore::open(dir.path()).unwrap());
+    let epoch = crate::chat2_host::CHAT2_DOC_EPOCH;
+    for i in 0..CHATS {
+        let id = format!("unread-{i}");
+        let snapshot = SessionDoc::init(&id).unwrap().export_snapshot().unwrap();
+        store.save_snapshot_with_cursor(&id, &snapshot, 0, epoch).unwrap();
+        store.initialize_chat_outbox(&id, &[]).unwrap();
+        store.schedule_sync_job(&id, "wake").unwrap();
+    }
+    // An epoch no read accepts, set past the store so it signals nothing.
+    let set_epoch = |epoch: i64| {
+        let db = rusqlite::Connection::open(dir.path().join("docs.sqlite3")).unwrap();
+        db.busy_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(db.execute("UPDATE snapshots SET epoch = ?1 WHERE doc_id LIKE 'unread-%'", [epoch]).unwrap(), CHATS);
+    };
+    set_epoch(-1);
+    let host = host(store.clone(), &relay);
+    let passes = || host.inner.scheduler_passes.load(Ordering::Relaxed);
+    // Retries come 0.2, 0.6, 1.4 and 3 s in, then 6.2 s in.
+    tokio::time::sleep(Duration::from_millis(1_800)).await;
+    let before = passes();
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let ran = passes() - before;
+    assert!(ran <= 16, "{ran} passes in 4 s for chats that can't be read");
+    assert_eq!(relay.joins.load(Ordering::SeqCst), 0);
+    set_epoch(epoch.into());
+    until(|| store.sync_work_counts().unwrap() == (0, 0)).await;
+    until_quiet(&host).await;
+    host.shutdown_workers().await;
+}
+
+/// A wake that can't become durable (its save never lands) keeps its
+/// connection for a while, then joins again less and less often.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wake_that_cannot_become_durable_does_not_rejoin_in_a_loop() {
+    let _budget_guard = SYNC_TEST_LOCK.lock().await;
+    let relay = relay(Hold::Checkpoint).await;
+    relay.release.send_replace(true);
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(DocsStore::open(dir.path()).unwrap());
+    store.initialize_chat_outbox("owed", &[]).unwrap();
+    store.schedule_sync_job("owed", "wake").unwrap();
+    // No snapshot is saved while this is held.
+    let saves = store.snapshot_writer.clone().lock_owned().await;
+    let host = host(store.clone(), &relay);
+    let joins = || relay.joins.load(Ordering::SeqCst);
+    let handle = || lock(&host.inner.handles).get("owed").cloned();
+    until(|| handle().is_some_and(|h| h.wake_held_since.load(Ordering::Acquire) != 0)).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(joins(), 1, "the connection closed with its wake owed");
+    assert!(handle().unwrap().sync_started.load(Ordering::Acquire));
+
+    // Every hold from here on has run out as it starts.
+    let end = std::time::Instant::now() + Duration::from_secs(4);
+    while std::time::Instant::now() < end {
+        if let Some(handle) = handle() {
+            handle.wake_held_since.store(1, Ordering::Release);
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let rejoined = joins() - 1;
+    // After 0.2, 0.4, 0.8, 1.6 and 3.2 s.
+    assert!((1..=5).contains(&rejoined), "joined again {rejoined} times in 4 s");
+    assert_eq!(store.sync_work_counts().unwrap(), (0, 1));
+
+    drop(saves);
+    until(|| store.sync_work_counts().unwrap() == (0, 0)).await;
+    until_quiet(&host).await;
+    host.shutdown_workers().await;
+}
+
+/// A viewed, caught-up chat needs no passes, so when its wake can't be read
+/// the failure itself must bring the dispatcher back to it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_viewed_chats_wake_survives_a_failed_read() {
+    let _budget_guard = SYNC_TEST_LOCK.lock().await;
+    let relay = relay(Hold::Checkpoint).await;
+    relay.release.send_replace(true);
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(DocsStore::open(dir.path()).unwrap());
+    let host = host(store.clone(), &relay);
+    let handle = host.open("viewed").unwrap();
+    let _view = handle.watch_messages();
+    until(|| lock(&handle.chat2).as_ref().is_some_and(|c| c.caught_up())).await;
+    until(|| !store.has_pending_chat_updates("viewed").unwrap()).await;
+    until_quiet(&host).await;
+
+    // Past the store, so it signals nothing. The disk scan doesn't read the
+    // column: only the chat's own wake read fails.
+    let db = rusqlite::Connection::open(dir.path().join("docs.sqlite3")).unwrap();
+    db.busy_timeout(Duration::from_secs(10)).unwrap();
+    db.execute_batch(
+        "BEGIN IMMEDIATE;
+         INSERT INTO chat_sync_jobs(doc_id, kind, version) VALUES ('viewed', 'wake', 1000);
+         ALTER TABLE chat_sync_jobs RENAME COLUMN version TO unreadable;
+         COMMIT;",
+    )
+    .unwrap();
+    assert!(store.sync_job_version("viewed", "wake").is_err());
+    let before = host.inner.scheduler_passes.load(Ordering::Relaxed);
+    host.kick_sync();
+    until(|| host.inner.scheduler_passes.load(Ordering::Relaxed) > before).await;
+    // Past any pass the kick alone leads to.
+    tokio::time::sleep(SYNC_PASS_SPACING * 6).await;
+    db.execute_batch("ALTER TABLE chat_sync_jobs RENAME COLUMN unreadable TO version;").unwrap();
+    until(|| store.sync_job_version("viewed", "wake").unwrap().is_none()).await;
+    assert_eq!(relay.joins.load(Ordering::SeqCst), 1, "the wake needed another connection");
+    until_quiet(&host).await;
+    host.shutdown_workers().await;
+}
+
+/// Rows that can never be admitted stay on disk, here a page and more of
+/// another device's legacy chats with updates to send. Going round again
+/// after every scan that spans pages would never end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rows_that_cannot_be_admitted_do_not_keep_the_scan_going() {
+    let _budget_guard = SYNC_TEST_LOCK.lock().await;
+    const CHATS: usize = 6;
+    let relay = relay(Hold::Checkpoint).await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(DocsStore::open(dir.path()).unwrap());
+    let workspace = workspace(store.clone());
+    for i in 0..CHATS {
+        let id = format!("legacy-{i}");
+        legacy_chat(&workspace, &id, "another-host", Some(1));
+        // (A batch id is unique across chats: a repeated one adds no row.)
+        store.enqueue_chat_update(&id, &format!("batch-{i}"), b"update").unwrap();
+    }
+    assert_eq!(store.sync_work_counts().unwrap(), (CHATS as u64, 0));
+    let host = DocHost::with_workspace(store.clone(), host_config(&relay), workspace);
+    until(|| host.inner.scheduler_passes.load(Ordering::Relaxed) >= 2).await;
+    until_quiet(&host).await;
+    // An event has them looked at once more, not for good.
+    let before = host.inner.scheduler_passes.load(Ordering::Relaxed);
+    host.kick_sync();
+    until(|| host.inner.scheduler_passes.load(Ordering::Relaxed) >= before + 2).await;
+    until_quiet(&host).await;
+    assert_eq!(store.sync_work_counts().unwrap(), (CHATS as u64, 0));
+    assert_eq!(relay.joins.load(Ordering::SeqCst), 0);
+    host.shutdown_workers().await;
+}
+
+/// A full page of cold chats waits for a slot, and the scan ends on the empty
+/// page after them. They must not depend on the warm set being over its cap
+/// (as it is at 28 connections) to be looked at again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cold_chats_waiting_for_a_slot_are_not_stranded_by_a_larger_warm_cap() {
+    let _budget_guard = SYNC_TEST_LOCK.lock().await;
+    let relay = relay(Hold::Backfill).await;
+    relay.release.send_replace(true);
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(DocsStore::open(dir.path()).unwrap());
+    let host = host(store.clone(), &relay);
+    host.inner.warm_doc_cap.store(2 * ACTIVE_SYNC_CAP, Ordering::Relaxed);
+    let mut writers = Vec::new();
+    let mut handles = Vec::new();
+    for n in 0..ACTIVE_SYNC_CAP {
+        let id = format!("writer-{n:02}");
+        store.initialize_chat_outbox(&id, &[]).unwrap();
+        let handle = host.open(&id).unwrap();
+        writers.push(handle.writer());
+        handles.push(handle);
+    }
+    until(|| handles.iter().all(|h| lock(&h.chat2).as_ref().is_some_and(|c| c.caught_up()))).await;
+    until_quiet(&host).await;
+    for n in 0..4 {
+        let id = format!("cold-{n}");
+        store.initialize_chat_outbox(&id, &[]).unwrap();
+        host.enqueue_wakeup(&id).unwrap();
+    }
+    // Past the passes those events lead to.
+    tokio::time::sleep(SYNC_PASS_SPACING * 10).await;
+    assert_eq!(relay.joins.load(Ordering::SeqCst), ACTIVE_SYNC_CAP);
+    // A slot that comes free with time alone: nothing signals it.
+    handles[0].last_access.store(now_ms() - SYNC_IDLE_MS - 1, Ordering::Release);
+    handles[0].writers.fetch_sub(1, Ordering::AcqRel);
+    until(|| store.sync_work_counts().unwrap() == (0, 0)).await;
+    until_quiet(&host).await;
+    // (Its writer's own drop counts down once more.)
+    handles[0].writers.fetch_add(1, Ordering::AcqRel);
     host.shutdown_workers().await;
 }
 

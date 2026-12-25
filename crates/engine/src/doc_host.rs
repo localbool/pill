@@ -112,6 +112,12 @@ const SYNC_ADMISSION_BATCH: usize = 4;
 /// while a pass leaves work in flight.
 const SYNC_PASS_SPACING: std::time::Duration = std::time::Duration::from_millis(100);
 const SYNC_CATCH_UP_QUANTUM_MS: i64 = 300_000;
+/// How long a connection with nothing else to do stays open for its wake to
+/// become durable. Closing it any sooner only has the wake join again.
+const WAKE_RECEIPT_HOLD_MS: i64 = 10_000;
+/// The wait after sync work fails, doubled by each failure in a row.
+const SYNC_RETRY_MIN: std::time::Duration = std::time::Duration::from_millis(200);
+const SYNC_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(30);
 /// A quiesce for a Cloud sleep the stop never followed lifts after this.
 const QUIESCE_LEASE: std::time::Duration = std::time::Duration::from_secs(180);
 
@@ -130,6 +136,83 @@ static SYNC_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(()
 enum SyncAdmission {
     Join,
     Seed,
+}
+
+/// Sync work that failed, by chat, and when the dispatcher tries it again.
+/// Without the wait, work that never succeeds (a chat that can't be read, a
+/// wake that can't become durable) ran, and logged, on every pass.
+#[derive(Default)]
+struct SyncRetries(HashMap<String, SyncRetry>);
+
+struct SyncRetry {
+    until: tokio::time::Instant,
+    wait: std::time::Duration,
+    /// `until` still has to wake the dispatcher.
+    armed: bool,
+    /// The wake that failed to become durable. A newer one doesn't wait.
+    wake: Option<i64>,
+    failed_at: i64,
+}
+
+impl SyncRetries {
+    /// The key for the disk scan's own read: no chat has an empty id.
+    const DISK_SCAN: &str = "";
+
+    fn failed(&mut self, id: &str, wake: Option<i64>) {
+        let wait = self
+            .0
+            .get(id)
+            .filter(|last| last.wake == wake)
+            .map_or(SYNC_RETRY_MIN, |last| (last.wait * 2).min(SYNC_RETRY_MAX));
+        let retry = SyncRetry {
+            until: tokio::time::Instant::now() + wait,
+            wait,
+            armed: true,
+            wake,
+            failed_at: now_ms(),
+        };
+        self.0.insert(id.to_string(), retry);
+    }
+
+    fn succeeded(&mut self, id: &str) {
+        self.0.remove(id);
+    }
+
+    /// Whether this work still waits in the pass at `now`. What the next pass
+    /// would try goes along with this one: chats that failed together retry
+    /// together, not in a pass each. Someone asking for the chat
+    /// since it failed (`handle`, if it has a sync request) ends the wait.
+    fn holds(
+        &self,
+        id: &str,
+        wake: Option<i64>,
+        handle: Option<&ChatDocHandle>,
+        now: tokio::time::Instant,
+    ) -> bool {
+        self.0.get(id).is_some_and(|retry| {
+            retry.wake == wake
+                && retry.until > now + SYNC_PASS_SPACING
+                && !handle.is_some_and(|h| h.last_access.load(Ordering::Relaxed) > retry.failed_at)
+        })
+    }
+
+    /// When the dispatcher must run next for a retry.
+    fn next(&self) -> Option<tokio::time::Instant> {
+        self.0.values().filter(|retry| retry.armed).map(|retry| retry.until).min()
+    }
+
+    /// Whether any wait has ended ([`Self::holds`]) since the last call. An entry outlives its
+    /// wait, so a retry that fails too waits longer, but not for good: its
+    /// work may be gone (the chat deleted, the wake retired elsewhere).
+    fn take_due(&mut self, now: tokio::time::Instant) -> bool {
+        self.0.retain(|_, retry| retry.armed || now < retry.until + SYNC_RETRY_MAX * 10);
+        let mut due = false;
+        for retry in self.0.values_mut().filter(|retry| retry.armed && retry.until <= now + SYNC_PASS_SPACING) {
+            retry.armed = false;
+            due = true;
+        }
+        due
+    }
 }
 
 /// Queued-attachment transfer pacing: chunk pushes are bounded per call (a
@@ -311,6 +394,9 @@ struct DocHostInner {
     /// How many times the sync scheduler ran [`DocHost::wakeup_is_durable`].
     #[cfg(test)]
     wake_checks: AtomicUsize,
+    /// Stands in for [`WARM_DOC_CAP`].
+    #[cfg(test)]
+    warm_doc_cap: AtomicUsize,
     /// Drains between their quiesce check and the end of their dispatch (a
     /// run they start is registered — and Working — by then).
     dispatching: Arc<AtomicUsize>,
@@ -1056,6 +1142,9 @@ pub struct ChatDocHandle {
     /// The captured wake's durability mark: 1 + the persister's change count
     /// when the wake was first checked after its catch-up. 0 = not set.
     wake_durable_mark: AtomicU64,
+    /// Since when only the captured wake's receipt has kept this connection
+    /// open ([`WAKE_RECEIPT_HOLD_MS`]). 0 = something else does.
+    wake_held_since: AtomicI64,
     sync_cancel: Mutex<CancellationToken>,
     writers: Arc<AtomicUsize>,
     pub(crate) persistence: Option<Arc<crate::chat_persistence::ChatPersistence>>,
@@ -1718,6 +1807,8 @@ impl DocHost {
                 quiesce_generation: AtomicU64::new(0),
                 #[cfg(test)]
                 wake_checks: AtomicUsize::new(0),
+                #[cfg(test)]
+                warm_doc_cap: AtomicUsize::new(WARM_DOC_CAP),
                 dispatching: Arc::new(AtomicUsize::new(0)),
                 workspace: OnceLock::new(),
                 repos: OnceLock::new(),
@@ -2668,6 +2759,7 @@ impl DocHost {
             sync_wake_version: AtomicI64::new(0),
             sync_wake_ticket: AtomicU64::new(0),
             wake_durable_mark: AtomicU64::new(0),
+            wake_held_since: AtomicI64::new(0),
             sync_cancel: Mutex::new(CancellationToken::new()),
             writers: Arc::new(AtomicUsize::new(0)),
             persistence,
@@ -2877,10 +2969,12 @@ impl DocHost {
     /// waiting for a slot, reconciliation or a disk page still to go, a
     /// failed write to retry, a pinned warm set over budget) arms one
     /// [`SYNC_PASS_SPACING`] timer, since those advance with time and
-    /// client state rather than events. With none of that, nothing wakes it: an idle engine runs no
-    /// pass at all. Passes stay at least [`SYNC_PASS_SPACING`] apart, which
-    /// bounds admissions to [`SYNC_ADMISSION_BATCH`] per spacing however
-    /// fast events arrive.
+    /// client state rather than events. Work that failed (a store read, a
+    /// wake that didn't become durable) waits out a growing delay of its own
+    /// instead ([`SyncRetries`]). With none of that, nothing wakes it: an
+    /// idle engine runs no pass at all. Passes stay at least
+    /// [`SYNC_PASS_SPACING`] apart, which bounds admissions to
+    /// [`SYNC_ADMISSION_BATCH`] per spacing however fast events arrive.
     fn spawn_sync_scheduler(&self) {
         let weak = Arc::downgrade(&self.inner);
         let kick = self.inner.sync_kick.clone();
@@ -2900,12 +2994,18 @@ impl DocHost {
             // Something may be owed behind `disk_cursor`: the scan goes round
             // once more from the top when it ends. A disk scan spans passes,
             // so a chat it has gone by can lose its connection (its wake not
-            // yet durable), get a new wake or fail a store read before the
-            // scan's last page, and that page alone would leave nothing to
-            // start another scan. Set by events and failures, not by every
+            // yet durable), get a new wake, fail a store read or be left
+            // waiting for a slot before the scan's last page, and that page
+            // alone would leave nothing to start another scan. Set by events,
+            // retries coming due and chats waiting for a slot, not by every
             // scan that spans passes: rows that stay (a chat that can't be
             // admitted) would keep an idle engine scanning for good.
             let mut rescan = false;
+            // Store reads that failed, and wakes that closed a connection
+            // without becoming durable. Apart, so that a chat that reads
+            // fine doesn't clear its wake's growing wait.
+            let mut reads = SyncRetries::default();
+            let mut wakes = SyncRetries::default();
             // (winner, fairness turn). Reserve a released slot until teardown
             // ends; a disk-page change must not steal it from the winner.
             let mut handoff: Option<(String, bool)> = None;
@@ -2918,8 +3018,10 @@ impl DocHost {
             let mut stopping_ids = HashSet::new();
             loop {
                 if let Some(last) = last_pass {
+                    let retry_at = reads.next().into_iter().chain(wakes.next()).min();
                     tokio::select! {
                         _ = tokio::time::sleep_until(last + SYNC_PASS_SPACING), if busy => {}
+                        _ = tokio::time::sleep_until(retry_at.unwrap_or(last)), if retry_at.is_some() => {}
                         _ = kick.notified() => rescan = true,
                         Ok(()) = jobs.changed() => rescan = true,
                         Ok(()) = outbox.changed() => rescan = true,
@@ -2940,7 +3042,10 @@ impl DocHost {
                     // However fast events come, passes keep their spacing.
                     tokio::time::sleep_until(last + SYNC_PASS_SPACING).await;
                 }
-                last_pass = Some(tokio::time::Instant::now());
+                let pass_at = tokio::time::Instant::now();
+                last_pass = Some(pass_at);
+                rescan |= reads.take_due(pass_at);
+                rescan |= wakes.take_due(pass_at);
                 // Whatever changes from here on wakes the next pass. The timer
                 // may have won over a change that is taken in here.
                 rescan |= jobs.borrow_and_update().has_changed();
@@ -3011,12 +3116,20 @@ impl DocHost {
                 if disk_cursor.is_empty() {
                     rescan = false;
                 }
-                let durable = match host.inner.store.pending_sync_docs(&disk_cursor, 4) {
-                    Ok(page) => page,
-                    Err(error) => {
-                        tracing::warn!(%error, "durable sync discovery deferred");
-                        busy = true;
-                        Vec::new()
+                // A failed read clears the cursor, so its retry scans from the top.
+                let durable = if reads.holds(SyncRetries::DISK_SCAN, None, None, pass_at) {
+                    Vec::new()
+                } else {
+                    match host.inner.store.pending_sync_docs(&disk_cursor, 4) {
+                        Ok(page) => {
+                            reads.succeeded(SyncRetries::DISK_SCAN);
+                            page
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "durable sync discovery deferred");
+                            reads.failed(SyncRetries::DISK_SCAN, None);
+                            Vec::new()
+                        }
                     }
                 };
                 // A full page may have more behind it: the scan goes on. A
@@ -3060,26 +3173,37 @@ impl DocHost {
                 }
                 let mut waiting = Vec::new();
                 for (id, handle) in candidates {
+                    if reads.holds(&id, None, handle.as_deref(), pass_at) {
+                        continue;
+                    }
                     let wake_version = match host.inner.store.sync_job_version(&id, "wake") {
                         Ok(version) => version,
                         Err(error) => {
                             tracing::warn!(chat = %id, %error, "sync admission deferred: wake read failed");
-                            busy = true;
-                            rescan = true;
+                            reads.failed(&id, None);
                             continue;
                         }
                     };
+                    // Only the wake itself waits: updates to send or a viewer
+                    // are work of their own.
+                    if wake_version.is_none() {
+                        wakes.succeeded(&id);
+                    } else if wakes.holds(&id, wake_version, handle.as_deref(), pass_at)
+                        && !handle.as_ref().is_some_and(|h| h.sync_protected())
+                        && !host.inner.store.has_pending_chat_updates(&id).unwrap_or(true)
+                    {
+                        continue;
+                    }
                     let admission = match &handle {
                         Some(h) => host.prepare_sync_admission(h, wake_version),
                         None => host.prepare_stored_sync_admission(&id, wake_version),
                     };
                     match admission {
                         Ok(Some(_)) => waiting.push((id, handle, wake_version)),
-                        Ok(None) => {},
+                        Ok(None) => reads.succeeded(&id),
                         Err(error) => {
                             tracing::warn!(chat = %id, %error, "sync admission eligibility deferred");
-                            busy = true;
-                            rescan = true;
+                            reads.failed(&id, None);
                         }
                     }
                 }
@@ -3104,12 +3228,25 @@ impl DocHost {
                     // acknowledge focus here.
                     handle.sync_focus_served.fetch_max(handle.last_focus.load(Ordering::Acquire), Ordering::AcqRel);
                     let mut captured = handle.sync_wake_version.load(Ordering::Acquire);
-                    let pending_wake = host
-                        .inner
-                        .store
-                        .sync_job_version(&handle.chat_id, "wake")
-                        .ok()
-                        .flatten();
+                    // Unread, a wake may still be owed: the retry looks again,
+                    // since nothing else might run a pass for a viewed chat.
+                    let wake_read = if reads.holds(&handle.chat_id, None, None, pass_at) {
+                        None
+                    } else {
+                        match host.inner.store.sync_job_version(&handle.chat_id, "wake") {
+                            Ok(version) => {
+                                reads.succeeded(&handle.chat_id);
+                                Some(version)
+                            }
+                            Err(error) => {
+                                tracing::warn!(chat = %handle.chat_id, %error, "wake check deferred: wake read failed");
+                                reads.failed(&handle.chat_id, None);
+                                None
+                            }
+                        }
+                    };
+                    let pending_wake = wake_read.flatten();
+                    let mut wake_owed = wake_read != Some(None);
                     if let Some(version) = pending_wake.filter(|v| *v != captured) {
                         // Keep the healthy transport. Retirement of this wake
                         // requires a read started after its version was seen.
@@ -3118,6 +3255,7 @@ impl DocHost {
                             handle.sync_wake_ticket.store(ticket, Ordering::Release);
                             handle.sync_wake_version.store(version, Ordering::Release);
                             handle.wake_durable_mark.store(0, Ordering::Release);
+                            handle.wake_held_since.store(0, Ordering::Release);
                             captured = version;
                         }
                     }
@@ -3132,18 +3270,22 @@ impl DocHost {
                         && pending_wake == Some(captured)
                         && lock(&handle.chat2).as_ref().is_some_and(|c|
                             c.catch_up_completed(handle.sync_wake_ticket.load(Ordering::Acquire)));
-                    if wake_read_complete && host.wakeup_is_durable(handle)
+                    if wake_read_complete
+                        && host.wakeup_is_durable(handle)
+                        && host
+                            .inner
+                            .store
+                            .complete_sync_job(&handle.chat_id, "wake", captured)
+                            .is_ok()
                     {
-                        let _ =
-                            host.inner
-                                .store
-                                .complete_sync_job(&handle.chat_id, "wake", captured);
+                        wake_owed = false;
+                        wakes.succeeded(&handle.chat_id);
                     }
                     let caught_up = lock(&handle.chat2).as_ref().is_some_and(|c| c.caught_up());
                     // A quiet document can still be receiving its checkpoint
                     // or commands. Incomplete catch-up only yields via rotate's
                     // explicit service deadline, never the short reuse grace.
-                    let idle = caught_up
+                    let done = caught_up
                         && !handle.sync_protected()
                         && handle.relay_lets_socket_close()
                         && (now_ms() - handle.last_access.load(Ordering::Relaxed) >= SYNC_IDLE_MS
@@ -3153,11 +3295,25 @@ impl DocHost {
                             .store
                             .has_pending_chat_updates(&handle.chat_id)
                             .unwrap_or(true);
-                    if idle {
+                    // A wake not yet durable keeps the connection a while: once
+                    // closed, it could only join again for the same wake.
+                    let held = done && wake_owed && {
+                        let now = now_ms();
+                        let _ = handle.wake_held_since.compare_exchange(0, now, Ordering::AcqRel, Ordering::Acquire);
+                        now - handle.wake_held_since.load(Ordering::Acquire) < WAKE_RECEIPT_HOLD_MS
+                    };
+                    if !(done && wake_owed) {
+                        handle.wake_held_since.store(0, Ordering::Release);
+                    }
+                    if done && !held {
+                        if wake_owed && pending_wake == Some(captured) {
+                            wakes.failed(&handle.chat_id, pending_wake);
+                        }
                         handle.sync_requested.store(false, Ordering::Release);
                         stopping_ids.insert(handle.chat_id.clone());
                         stopping.push(host.inner.tasks.spawn(host.stop_sync_owned(handle.clone())));
                     } else if !(caught_up && pending_wake.is_none() && handle.sync_protected()) {
+                        // (An unread wake on such a connection waits for its retry.)
                         unsettled = true;
                     }
                 }
@@ -3242,8 +3398,16 @@ impl DocHost {
                     victims.sort_by_key(|(protected, writer, focus, started, h, _, _)|
                         (*protected, *writer, *focus, *started, h.chat_id.clone()));
                     if let Some((protected, _, _, _, handle, caught_up, pending)) = victims.into_iter().next() {
-                        let unfinished = protected || !caught_up || pending
-                            || host.inner.store.sync_job_version(&handle.chat_id, "wake").map_or(true, |v| v.is_some());
+                        let wake = host.inner.store.sync_job_version(&handle.chat_id, "wake");
+                        let unfinished = protected || !caught_up || pending || wake.as_ref().map_or(true, |v| v.is_some());
+                        // Only its wake is left to do: with more such chats
+                        // than slots, each would take the next one's in turn.
+                        if !protected && caught_up && !pending
+                            && let Ok(Some(version)) = wake
+                            && version == handle.sync_wake_version.load(Ordering::Acquire)
+                        {
+                            wakes.failed(&handle.chat_id, Some(version));
+                        }
                         handle.sync_requested.store(unfinished, Ordering::Release);
                         handle.sync_wait_since.store(now, Ordering::Release);
                         handoff = winner.map(|id| (id, fair));
@@ -3284,8 +3448,7 @@ impl DocHost {
                             }
                             Err(error) => {
                                 tracing::warn!(chat = %id, %error, "durable sync work deferred");
-                                busy = true;
-                                rescan = true;
+                                reads.failed(&id, None);
                                 continue;
                             }
                         },
@@ -3297,11 +3460,11 @@ impl DocHost {
                         Ok(None) => continue,
                         Err(error) => {
                             tracing::warn!(chat = %id, %error, "sync admission recheck failed");
-                            busy = true;
-                            rescan = true;
+                            reads.failed(&id, None);
                             continue;
                         }
                     };
+                    reads.succeeded(&id);
                     if handle.sync_started.swap(true, Ordering::AcqRel) {
                         continue;
                     }
@@ -3316,6 +3479,7 @@ impl DocHost {
                     handle.sync_last_started.store(now_ms(), Ordering::Release);
                     handle.sync_wake_version.store(wake_version.unwrap_or(0), Ordering::Release);
                     handle.wake_durable_mark.store(0, Ordering::Release);
+                    handle.wake_held_since.store(0, Ordering::Release);
                     handle.sync_wake_ticket.store(0, Ordering::Release);
                     match action {
                         SyncAdmission::Join => {
@@ -3327,6 +3491,10 @@ impl DocHost {
                         }
                     }
                 }
+                // A cold chat left waiting for a slot is known only from this
+                // page of the scan: `busy` alone would end on the last page
+                // with the chat behind it.
+                rescan |= waiting.iter().any(|(_, handle, _)| handle.is_none());
                 // Work in flight advances with time and client state (catch-up,
                 // idle grace, service quanta, teardown), not with events.
                 busy |= !waiting.is_empty()
@@ -4364,7 +4532,7 @@ impl DocHost {
             )
         };
         let over = |(count, estimate): (usize, usize)| {
-            count > WARM_DOC_CAP || estimate > zeron_doc::DOC_LRU_BYTE_BUDGET
+            count > self.warm_doc_cap() || estimate > zeron_doc::DOC_LRU_BYTE_BUDGET
         };
         let by_age = |handles: &HashMap<String, Arc<ChatDocHandle>>| -> Vec<(i64, String)> {
             handles
@@ -4557,10 +4725,17 @@ impl DocHost {
         self.inner.tasks.spawn_blocking(move || host.evict_over_budget()).await.unwrap_or(false)
     }
 
+    fn warm_doc_cap(&self) -> usize {
+        let cap = WARM_DOC_CAP;
+        #[cfg(test)]
+        let cap = self.inner.warm_doc_cap.load(Ordering::Relaxed).max(cap);
+        cap
+    }
+
     /// Whether the warm set is over its cap or its byte budget now.
     fn over_budget(&self) -> bool {
         let handles = lock(&self.inner.handles);
-        handles.len() > WARM_DOC_CAP
+        handles.len() > self.warm_doc_cap()
             || handles.values().map(|h| h.resident_estimate()).sum::<usize>() > zeron_doc::DOC_LRU_BYTE_BUDGET
     }
 
