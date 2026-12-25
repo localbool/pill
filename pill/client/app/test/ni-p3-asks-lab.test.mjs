@@ -241,6 +241,13 @@ test("a look at the page that is lost is made again; a navigation refused is sai
   assert.match(await navigating(undefined), /\n  navigation failed: Page\.navigate \(id \d+\): no answer from the browser after \d+ ms$/);
 });
 
+test("a test can end the wait itself, once it has seen enough", async () => {
+  const page = await labPage(stuckBrowser(() => undefined, [asks("1", "http://lab/never.js")]));
+  const { message } = await failure(openLab(page, "http://127.0.0.1:1/", { ms: 600_000, lookMs: 40, enough: () => page.watch.asked.size === 1 }));
+  assert.match(message, /\n  pending requests \(1\): GET http:\/\/lab\/never\.js/);
+  assert.equal(page.pending(), 0);
+});
+
 test("a page that crashed, or a browser that went, is said at once, not waited for", async () => {
   await serving(
     (_, res) => res.end(),

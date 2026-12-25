@@ -325,9 +325,10 @@ async function whyNotDrawn(page, url, ms) {
 
 /**
  * Opens `url` in `page` (`labPage`) and waits up to `ms` for the lab to have drawn. Not drawn by then, or its page or
- * browser gone (said at once), it throws, saying `what` was opened and what everything was doing (`whyNotDrawn`).
+ * browser gone (said at once), it throws, saying `what` was opened and what everything was doing (`whyNotDrawn`). A test
+ * of that ends the wait itself: once `enough()` is true, whatever the machine's speed.
  */
-export async function openLab(page, url, { what = url, ms = 30_000, askMs = 5_000, lookMs = 2_000 } = {}) {
+export async function openLab(page, url, { what = url, ms = 30_000, askMs = 5_000, lookMs = 2_000, enough = () => false } = {}) {
   const t0 = performance.now();
   const left = () => ms - (performance.now() - t0);
   page.watch.reset();
@@ -346,7 +347,7 @@ export async function openLab(page, url, { what = url, ms = 30_000, askMs = 5_00
     unseen = "";
     const drawn = await page.run("!!window.__nipLab", { timeoutMs: Math.min(askMs, Math.max(500, left())) }).catch((e) => void (unseen = e.message));
     if (drawn) return;
-    if (page.gone() || left() <= 0) break;
+    if (page.gone() || left() <= 0 || enough()) break;
     await new Promise((r) => setTimeout(r, Math.min(100, left())));
   }
   const waited = Math.round(performance.now() - t0);
