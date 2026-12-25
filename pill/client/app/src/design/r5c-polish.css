@@ -124,10 +124,12 @@
    editor's link field (DocumentEditor.tsx, an `<input>`), the slide editor's Position nudge group
    (PresentationEditor.tsx, icon buttons only), the `<bdi dir="ltr">` number readouts (a table's size, a shape's inches,
    the media, image and 3D adapters' time, zoom and size), a PDF's page (PdfAdapter.tsx's `.dla-pdf-page`: its form's
-   own lists are native `.pdfe-field` selects, never a `.sel`), and a provenance chip's Latin name (`<bdi class="hv-src-n">`,
-   words only). That chip's Arabic or Hebrew name is the inverse, a `<bdi dir="rtl">` leaf in a page of either
-   direction, inside which the test matches: words only too. No select and no sideways strip (whose fades mirror by the
-   same test) lives in any of them, so the test stays true for both. */
+   own lists are native `.pdfe-field` selects, never a `.sel`), and a Latin name that runs its own way: a provenance
+   chip's (`<bdi class="hv-src-n">`), a sidebar row's (`.row > .one`: Sidebar.tsx, SidebarSlot.tsx) and a Home row's
+   name and last words (`.htr .one`, App.tsx), words only, a row's icons beside them. An Arabic or Hebrew one of these
+   is the inverse, a `dir="rtl"` leaf in a page of either direction, inside which the test matches: words only too. No
+   select and no sideways strip (whose fades mirror by the same test) lives in any of them, so the test stays true for
+   both. */
 .sel.pd-sel.pd-sel:is([dir=rtl],[dir=rtl] *)>.ic{right:auto;left:11px}
 @media (pointer:coarse){
   :root .sel.pd-sel.pd-sel.pd-sel>select{-webkit-text-fill-color:transparent;text-shadow:none}

@@ -466,8 +466,8 @@ describe("UX-37(3): a Home row's preview drops a table's pipes and separator row
 
   test("App: the row's line is the cleaned words, and none is drawn when none are left", () => {
     const app = code(read("App.tsx"));
-    assert.match(app, /<Show when=\{cleanWords\(str\(row\(\)\.last_line\)\)\}>\s*\{\(line\) => <span class="ht-line one">\{line\(\)\}<\/span>\}\s*<\/Show>/);
-    assert.doesNotMatch(app, /<span class="ht-line one">\{str\(row\(\)\.last_line\)\}<\/span>/);
+    assert.match(app, /<Show when=\{cleanWords\(str\(row\(\)\.last_line\)\)\}>\s*\{\(line\) => <span class="ht-line one" dir=\{nameDir\(line\(\)\)\}>\{line\(\)\}<\/span>\}\s*<\/Show>/);
+    assert.doesNotMatch(app, /<span class="ht-line one"[^>]*>\{str\(row\(\)\.last_line\)\}<\/span>/);
     assert.match(app, /import \{ cleanWords \} from "\.\/attach\/entityMeta";/);
   });
 });

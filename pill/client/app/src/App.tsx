@@ -90,6 +90,7 @@ import { NewTargetPicker } from "./shell/NewTargetPicker";
 import { useOpenOnBoot } from "./settings/OpenOnRow";
 import { isPopoutWindow, takePopoutClick, threadPopoutTarget, usePopoutNavigation } from "./shell/popout";
 import { PopoutBar } from "./shell/PopoutBar";
+import { nameDir } from "./hive/provenance";
 
 // Screens off the first screen's path, each its own chunk: loaded the first time it is opened, or once the app is
 // idle after its first screen (`preloadScreens`), so the boot parses and runs only what it draws. Settings, Runs,
@@ -411,7 +412,7 @@ function HomeThreads(): JSX.Element {
                             onPointerDown={() => warm(key)}
                           >
                             <span class="ht-top">
-                              <span class="ht-name one">{threadTitle(row().title)}</span>
+                              <span class="ht-name one" dir={nameDir(threadTitle(row().title))}>{threadTitle(row().title)}</span>
                               <Show when={hasDraft(key)}>
                                 <span class="dft">Draft</span>
                               </Show>
@@ -436,7 +437,7 @@ function HomeThreads(): JSX.Element {
                             {/* Its last words as a preview reads them: a table's pipes and separator rows (one cut
                                 short too) and Markdown's marks dropped (UX-37(3)); nothing drawn when none are left. */}
                             <Show when={cleanWords(str(row().last_line))}>
-                              {(line) => <span class="ht-line one">{line()}</span>}
+                              {(line) => <span class="ht-line one" dir={nameDir(line())}>{line()}</span>}
                             </Show>
                           </button>
                           <SwipeLead thread={key} name={str(row().title) || "New thread"} pinned={pinned()} row={row()} />

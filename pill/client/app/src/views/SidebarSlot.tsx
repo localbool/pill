@@ -19,6 +19,7 @@ import { ICONS, ICON_NAMES } from "../sidebar-pages/icons";
 import { iconOf, pinnedIn, reorderOf, slotOf, stepOf, titleOf, viewCap, type ViewRow } from "./model";
 import { openView, openViews, useOpenView, useWikiSlugs } from "./data";
 import { reorderView } from "./commands";
+import { nameDir } from "../hive/provenance";
 
 /** A stroke icon from the kit's 24 (never a picture, never an emoji): drawn inline, in the text colour. */
 export function ViewIcon(props: { name: string; class?: string }): JSX.Element {
@@ -190,7 +191,7 @@ export function SidebarSlot(props: { project: string | null; views: Accessor<Vie
               onKeyDown={(e) => onKey(e, v())}
               onPointerDown={(e) => onDown(e, v())}
             >
-              <span class="one">{titleOf(v())}</span>
+              <span class="one" dir={nameDir(titleOf(v()))}>{titleOf(v())}</span>
               <span class="vw-trail" aria-hidden="true">
                 <ViewIcon name={iconOf(v(), ICON_NAMES)} />
               </span>
@@ -201,7 +202,7 @@ export function SidebarSlot(props: { project: string | null; views: Accessor<Vie
       <Show when={slot().all !== null}>
         <li class="vw-li vw-all">
           <button type="button" class="row vw-row" aria-current={place().screen.kind === "views" && (place().project ?? null) === props.project ? "page" : undefined} onClick={() => openViews(props.project)}>
-            <span class="one">{`All views (${slot().all})`}</span>
+            <span class="one" dir="ltr">{`All views (${slot().all})`}</span>
             <span class="vw-trail" aria-hidden="true">
               <ViewIcon name="layers" />
             </span>

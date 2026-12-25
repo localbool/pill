@@ -697,6 +697,63 @@ test("a long swipe settles on the column at its narrowest, where the actions fil
   }
 });
 
+// A name far longer than the row, swiped: its box once took the whole name's width and ran on under the pills with no "…"
+// (the sidebar's RTL polish, Review 1, waves/reviews #64413). In either script, on a page of either direction.
+for (const [what, width, height] of [["phone", 390, 844], ["iPad in portrait", 834, 1194]]) {
+  test(`a long name in either script on ${what === "phone" ? "a" : "an"} ${what}, swiped: inside its row, cut with an ellipsis, clear of More and Settle, left to right and right to left`, async (t) => {
+    const app = await openApp({ width, height, signal: t.signal });
+    try {
+      await touchOnly(app);
+      const project = app.world.projects[0];
+      const made = [
+        ["ltr", `${LONG_THREAD}, then the notes for everyone who was away`],
+        ["rtl", "إعادة بناء خط توقيع الإصدارات بحيث يشحن كل ملف مع مجموع اختباري وسجل تدقيق كامل قبل أن يصل إلى أي جهاز"],
+      ].map(([way, title]) => {
+        const id = madeId(cmd(app.hub, "thread.create", { project, title }));
+        assert.ok(id, `made: ${title}`);
+        cmd(app.hub, "thread.pin", { thread: id, on: true });
+        return { way, id };
+      });
+      await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "none" } })`);
+      const li = (id) => `document.querySelector('${ROWS}[data-row-id="${id}"]')`;
+      await app.until(made.map(({ id }) => `!!${li(id)}`).join(" && "), 20_000);
+      for (const dir of ["ltr", "rtl"]) {
+        const rtl = dir === "rtl";
+        await app.run(`(document.documentElement.dir = ${J(dir)}, true)`);
+        await sleep(1_300);
+        for (const { way, id } of made) {
+          await step(`${what} ${dir}: a long ${way} name swiped open`);
+          const row = li(id);
+          await app.run(reveal(row));
+          await sleep(200);
+          const rest = await app.run(heightNow(row));
+          const b = await app.run(`(() => { const r = (${row}).getBoundingClientRect(); return { left: r.left, right: r.right }; })()`);
+          await swipeAt(app, row, rtl ? b.left + 24 : b.right - 24, rtl ? 110 : -110);
+          const g = await app.run(geometry(row));
+          const n = await app.run(`(() => {
+            const l = ${row}, one = l.querySelector('.row .one'), t = one.firstChild, s = getComputedStyle(one), f = l.querySelector(':scope > .row'), fs = getComputedStyle(f), fb = f.getBoundingClientRect(), b = one.getBoundingClientRect(), col = l.closest('.col');
+            const at = (k) => { const r = document.createRange(); r.setStart(t, k); r.setEnd(t, k + 1); const q = r.getBoundingClientRect(); return q.left >= b.left - 1 && q.right <= b.right + 1; };
+            return { way: s.direction, how: s.textOverflow, first: at(0), last: at(t.length - 1), end: ${rtl} ? fb.left + parseFloat(fs.paddingLeft) : fb.right - parseFloat(fs.paddingRight), wide: col.scrollWidth - col.clientWidth };
+          })()`);
+          const at = `${dir} page, ${way} name: ${J({ rest, g, n })}`;
+          assert.equal(n.way, way, at);
+          assert.ok(rest.lines === 2 && g.lines === 1 && g.h === rest.h, `two lines at rest, one swiped, the row's height kept: ${at}`);
+          assert.ok(g.one.left >= g.li.left - 0.5 && g.one.right <= g.li.right + 0.5, `inside its row: ${at}`);
+          assert.ok(rtl ? g.one.left >= n.end - 0.5 : g.one.right <= n.end + 0.5, `within its face's words: ${at}`);
+          assert.ok(g.one.cut && n.how === "ellipsis" && n.first && !n.last, `cut at its own end with an ellipsis, its first letter kept: ${at}`);
+          assert.equal(g.pills.length, 2, `More and Settle: ${at}`);
+          assert.ok(g.pills.every((p) => (rtl ? g.one.left >= p.right : g.one.right <= p.left)), `clear of both pills: ${at}`);
+          assert.equal(n.wide, 0, `the column no wider: ${at}`);
+          await shutRow(app);
+        }
+      }
+      for (const { id } of made) assert.notEqual(rows(app.hub, "thread").find((t) => t.id === id)?.state, "archived", "nothing settled");
+    } finally {
+      await app.close();
+    }
+  });
+}
+
 // A phone Inbox row, swiped (the polish round's delta review, waves/active #56196): its band and its words end at the
 // screen's edge together, and what waits on the ask is never cut for its title.
 test("the phone Inbox, a row swiped: right, its title runs to where the lit band ends; left, \"3 behind\" stays whole and the title gives way", async (t) => {
@@ -1366,6 +1423,9 @@ test("with a mouse a row's hover shows its `···` menu and Settle: no tray Mor
     const project = app.world.projects[0];
     await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "none" } })`);
     const list = await app.until(`(() => { const l = (${names}); return l.length >= 3 && l; })()`, 20_000);
+    // Reading the names scrolled the column, which puts its own scroll back for a second after a project opens
+    // (`RESTORE_FOR_MS`, shell/sidebarScroll.ts): past that the row stands still, and the mouse is moved to where it is.
+    await sleep(1_300);
     const ROW = list[0];
     // Aimed once the row has stood still for 200ms, and again only if it moved from under the mouse all the same: the
     // sidebar may still be filling in above the list as it is read (a section's 46px). A row that stood still and shows

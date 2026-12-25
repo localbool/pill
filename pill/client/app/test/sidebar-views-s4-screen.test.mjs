@@ -7,6 +7,8 @@
 //   3. P2-1: a pin moved to Home from its own screen lands on itself at the address the hub gave it (S7-f re-slugs a
 //      pin moved out of its Deliverable's project to an opaque `del-…`), never on "View not found".
 //   4. P2-3: a finger reorders a View in the sidebar: held, then dragged, the browser's pan does not cancel it.
+// And a View's long name in the sidebar's slot, in either script on either page: cut inside its row, clear of its icon
+// (the RTL polish's Review 1, waves/reviews #64413).
 //
 //   CHROME=… node --test test/sidebar-views-s4-screen.test.mjs   (needs pill/target/release/pill-hub and a vite build)
 
@@ -732,5 +734,44 @@ test("pill.data in a mounted View: the hub answers a filter's state and project 
     assert.deepEqual(await fed("outcomes", ["id"]), ["given", ""], slug);
     // No such project (or one it may not see): no rows, never a refusal.
     assert.deepEqual(await list({ filter: { project: "prj_01JD0000000000000000000009" } }), [], `${slug}: a project it does not see`);
+  }
+});
+
+test("a View's long name in the sidebar, in either script on either page: cut inside its row, clear of its icon, the column never wider", async () => {
+  // As long as a member may give one (60 characters).
+  const names = [["Release signing pipeline checksums for every shipped build", "ltr"], ["خط توقيع الإصدارات ومجموع الاختبار لكل ملف يصل إلى الأجهزة", "rtl"]];
+  await away();
+  await go({ kind: "none" });
+  await app.until("document.querySelectorAll('.col li.vw-li > button.vw-row[data-view]').length >= 2", 20_000);
+  const ids = await app.run("[...document.querySelectorAll('.col li.vw-li > button.vw-row[data-view]')].slice(0, 2).map((b) => b.dataset.view)");
+  const were = ids.map((id) => rows(app.hub, "sidebar_page").find((r) => r.id === id).title);
+  const row = (id) => `document.querySelector('.col li.vw-li > button.vw-row[data-view="${id}"]')`;
+  try {
+    ids.forEach((id, i) => cmd(app.hub, "sidebar_page.update_meta", { page: id, title: names[i][0] }));
+    await app.until(ids.map((id, i) => `${row(id)}?.querySelector('.one')?.textContent === ${J(names[i][0])}`).join(" && "), 20_000);
+    for (const page of ["ltr", "rtl"]) {
+      await app.run(`(document.documentElement.dir = ${J(page)}, true)`);
+      await sleep(300);
+      for (const [i, id] of ids.entries()) {
+        const m = await app.run(`(() => {
+          const b = ${row(id)}; const n = b.querySelector('.one'); const s = getComputedStyle(n); const t = n.firstChild; const col = b.closest('.col');
+          const box = (e) => { const r = e.getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, b: r.bottom }; };
+          const at = (k) => { const r = document.createRange(); r.setStart(t, k); r.setEnd(t, k + 1); return box(r); };
+          const o = box(n); const inside = (r) => r.l >= o.l - 1 && r.r <= o.r + 1;
+          col.scrollLeft = ${page === "ltr" ? 80 : -80}; const slid = col.scrollLeft; col.scrollLeft = 0;
+          return { way: s.direction, row: box(b), name: o, icon: box(b.querySelector('.vw-trail')), cut: n.scrollWidth > n.clientWidth + 1, how: s.textOverflow, first: inside(at(0)), last: inside(at(t.length - 1)), slid, wide: col.scrollWidth - col.clientWidth };
+        })()`);
+        const at = `${names[i][1]} name, ${page} page: ${J(m)}`;
+        assert.equal(m.way, names[i][1], at);
+        assert.ok(m.name.l >= m.row.l - 0.5 && m.name.r <= m.row.r + 0.5, `inside its row: ${at}`);
+        assert.ok(m.cut && m.how === "ellipsis" && m.first && !m.last, `cut at its own end with an ellipsis, its first letter kept: ${at}`);
+        assert.ok((page === "ltr" ? m.icon.l - m.name.r : m.name.l - m.icon.r) >= 7.5, `8px clear of its icon: ${at}`);
+        assert.ok(page === "ltr" ? m.icon.r <= m.row.r : m.icon.l >= m.row.l, `its icon in the row: ${at}`);
+        assert.deepEqual([m.wide, m.slid], [0, 0], `the column does not scroll sideways: ${at}`);
+      }
+    }
+  } finally {
+    await app.run("(document.documentElement.removeAttribute('dir'), true)");
+    ids.forEach((id, i) => cmd(app.hub, "sidebar_page.update_meta", { page: id, title: were[i] }));
   }
 });

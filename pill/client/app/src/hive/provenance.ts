@@ -206,37 +206,51 @@ export function isolate(words: string): string {
   return own ? `${FSI}${own}${PDI}` : "";
 }
 
+/** Marks that say a direction and draw nothing (LRM, RLM, ALM): kept in a name, but no name on their own. */
+const BIDI_MARKS = /[\u200E\u200F\u061C]/g;
+
+/** Words with none of their own embedding, override or isolate controls, then trimmed (a control may hide a space). */
+const plain = (words: string): string => {
+  const own = words.replace(BIDI_CONTROLS, "").trim();
+  return own.replace(BIDI_MARKS, "").trim() ? own : "";
+};
+
 /** A source's name as every part of its chip says it (its words, their direction, its tooltip): trimmed, never blank. */
 export function sourceName(title: string | null | undefined): string {
-  return (title ?? "").trim() || "another discussion";
+  return plain(title ?? "") || "another discussion";
 }
 
-/** Letters of the right-to-left scripts (Hebrew, Arabic, Syriac, Thaana, N'Ko, Samaritan, Mandaic, Adlam). */
-const RTL_LETTER = /[\p{Script=Hebrew}\p{Script=Arabic}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}\p{Script=Samaritan}\p{Script=Mandaic}\p{Script=Adlam}]/u;
+/**
+ * A letter of a right-to-left script (Hebrew, Arabic, Syriac, Thaana, N'Ko, Samaritan, Mandaic, Adlam), or RLM or ALM.
+ * By `Script_Extensions`, so a letter several of them share (the tatweel, U+0640) counts. No script newer than
+ * Unicode 9: an older Safari refuses the whole expression over a name it does not know.
+ */
+const RTL_FIRST = /[\u200F\u061C\p{Script_Extensions=Hebrew}\p{Script_Extensions=Arabic}\p{Script_Extensions=Syriac}\p{Script_Extensions=Thaana}\p{Script_Extensions=Nko}\p{Script_Extensions=Samaritan}\p{Script_Extensions=Mandaic}\p{Script_Extensions=Adlam}]/u;
 
 /**
- * Which way a name runs, by its first letter (HTML's `dir="auto"`, worked out here): said as the name's own `dir`, so
- * it is cut at its own end. Chrome keeps a `dir="auto"` element's first reading when its words change in place (a
- * Discussion renamed under a drawn chip), so the direction is never left to it.
+ * Which way a name runs, by its first letter or direction mark (LRM, RLM, ALM), whichever comes first (HTML's
+ * `dir="auto"`, worked out here): said as the name's own `dir`, so it is cut at its own end. Chrome keeps a `dir="auto"`
+ * element's first reading when its words change in place (a Discussion renamed under a drawn chip or in the sidebar), so
+ * the direction is never left to it.
  */
 export function nameDir(words: string): "ltr" | "rtl" {
-  const first = /\p{L}/u.exec(words);
-  return first && RTL_LETTER.test(first[0]) ? "rtl" : "ltr";
+  const first = /[\p{L}\u200E\u200F\u061C]/u.exec(words);
+  return first && RTL_FIRST.test(first[0]) ? "rtl" : "ltr";
 }
 
 /**
  * A chip's words: "from '<Discussion>', 2m ago" (the time said by the caller's clock words), for a `title` tooltip.
- * The quoted name is isolated (FSI…PDI), as the chip's own `<bdi>` is: an Arabic or Hebrew name never pulls the
- * time's number across it, nor the words around it out of order.
+ * The name is isolated (FSI…PDI) inside its quotes, as the chip's own `<bdi>` is: an Arabic or Hebrew name never pulls
+ * the time's number across it, nor the words around it out of order.
  */
 export function chipWords(sourceTitle: string, ago: string): string {
-  const name = isolate(`'${sourceName(sourceTitle)}'`);
+  const name = `'${isolate(sourceName(sourceTitle))}'`;
   return ago ? `from ${name}, ${ago}` : `from ${name}`;
 }
 
 /** A chip's tooltip: what it is, then where it came from; what it is isolated too (a decision's title may be RTL). */
 export function chipTitle(what: string | undefined, sourceTitle: string, ago: string): string {
-  const w = isolate((what ?? "").trim());
+  const w = isolate(plain(what ?? ""));
   return w ? `${w} \u2014 ${chipWords(sourceTitle, ago)}` : chipWords(sourceTitle, ago);
 }
 

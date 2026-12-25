@@ -395,8 +395,9 @@ html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th:has(>.term)>.cmp
 @media (pointer:coarse){.bd .app.r27>.col{--row-r:22px}}
 .bd .app.r27>.col li>.row,
 .bd .app.r27>.col .tfl>.cl>.fh{border-radius:var(--row-r)}
-/* A two-line title breaks into even lines, never one word alone on its second; past two it is cut as before. */
-.bd .app.r27>.col li>.row>.one{text-wrap:balance}
+/* A two-line title breaks into even lines, never one word alone on its second; past two it is cut as before. The style
+   alone: `text-wrap` would let a name kept to one line wrap too (a View's, views.css). */
+.bd .app.r27>.col li>.row>.one{text-wrap-style:balance}
 /* Every row's words start on E and what it ends with ends on the end edge: a nav row's count, a View's icon, Draft, Show
    N more's token, a settled Outcome's title. The rows with more at their end (threads, ranked Outcomes) add to it. */
 .bd .app.r27:not(.phn)>.col li>.row{padding-inline:var(--side-in)}
@@ -404,6 +405,14 @@ html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th:has(>.term)>.cmp
    error): it aligns by the words' direction, never the physical `left` the column would hand down to it (right to left
    it stood at the column's far end). */
 .bd .app.r27>.col{text-align:start}
+/* A row's name runs its own way (its `dir`, by its first letter: Sidebar.tsx, SidebarSlot.tsx), so it is cut at its own
+   end, and every line of it stands on the column's start edge, by the page's direction (`match-parent`), one line or
+   two. Against the page that edge is the name's own end, and Chrome draws a clamped line's "…" past its last word
+   without moving the line: the box runs 12px on into the row's own start padding, so the "…" hangs there, seen, and no
+   word leaves the edge. WebKit cuts the line to fit its "…" and hangs nothing. */
+:is(.col,.srl) li>.row>.one[dir]{text-align:-webkit-match-parent;text-align:match-parent}
+:is(.col,.srl) li>.row:not([dir=rtl] *)>.one[dir=rtl],
+:is(.col,.srl) li>.row:is([dir=rtl] *)>.one[dir=ltr]{padding-inline-end:12px;margin-inline-end:-12px}
 .bd .app.r27:not(.phn)>.col>.pj,
 .bd .app.r27:not(.phn)>.col>section:not(.tfl)>:is(h3.cl,.cl-h){padding-inline-start:var(--side-in)}
 /* With a mouse a head's buttons (a project's menu, a half's tools) draw their glyphs 12px inside their own boxes: the rest

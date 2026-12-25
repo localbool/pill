@@ -137,7 +137,11 @@ const TOOLS = `
     const g = document.createRange();
     if (!n) return null;
     g.selectNodeContents(n);
-    const rs = [...g.getClientRects()].filter((b) => b.width > 1);
+    // A title is measured as far as it shows: a line, or a word wider than its column, is cut at the title's own end (its
+    // dir) and runs on past the "…" unseen. Its start is never cut, so one that drifts is still told.
+    const c = getComputedStyle(e), o = box(e), l = o.left + parseFloat(c.paddingLeft), z = o.right - parseFloat(c.paddingRight), cut = c.overflowX === 'hidden' && c.textOverflow === 'ellipsis';
+    const shown = (b) => { const x = cut && c.direction === 'rtl' ? Math.max(b.left, l) : b.left, y = cut && c.direction === 'ltr' ? Math.min(b.right, z) : b.right; return new DOMRect(x, b.top, Math.max(0, y - x), b.height); };
+    const rs = [...g.getClientRects()].map(shown).filter((b) => b.width > 1);
     return rs.length ? { left: Math.min(...rs.map((b) => b.left)), right: Math.max(...rs.map((b) => b.right)), top: rs[0].top, bottom: rs[0].bottom, lines: new Set(rs.map((b) => Math.round(b.top / 4))).size, first: rs[0].width, last: rs.at(-1).width } : null;
   };`;
 

@@ -87,6 +87,7 @@ import { hubListsDiscussion } from "../thread/messageable";
 import { SidebarSlot } from "../views/SidebarSlot";
 import { useViews } from "../views/data";
 import { hasPinned, openWikiPin } from "../views/model";
+import { nameDir } from "../hive/provenance";
 
 const SHOWN = 6;
 
@@ -544,15 +545,17 @@ function SideRow(props: { name: string; lead?: RowLead | null; tip?: string; cou
       onPointerDown={() => props.onHover?.()}
       onFocus={() => props.onHover?.()}
     >
-      <span class={props.more ? "one num" : "one"} title={props.starved || undefined}>
-        <Show when={props.lead}>
-          {(l) => (
-            // Said by the row's own words for a screen reader (`said`); the count drawn, never part of its words.
-            <span class="nda" aria-hidden="true" data-n={l().count > 1 ? String(l().count) : undefined}>
-              <Ic i={l().icon} class="ic s" />
-            </span>
-          )}
-        </Show>
+      {/* Beside the words, never in them: it stands at the column's start, whichever way the words run. */}
+      <Show when={props.lead}>
+        {(l) => (
+          // Said by the row's own words for a screen reader (`said`); the count drawn, never part of its words.
+          <span class="nda" aria-hidden="true" data-n={l().count > 1 ? String(l().count) : undefined}>
+            <Ic i={l().icon} class="ic s" />
+          </span>
+        )}
+      </Show>
+      {/* The name runs its own way, so its two lines are cut at its own end; never `dir="auto"` (see `nameDir`). */}
+      <span class={props.more ? "one num" : "one"} dir={nameDir(props.name)} title={props.starved || undefined}>
         {props.name}
       </span>
       <Show when={props.draft}>

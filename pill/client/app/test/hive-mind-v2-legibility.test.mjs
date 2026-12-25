@@ -7,8 +7,8 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
 import { openAppWithRoom as openApp } from "./browser.mjs";
@@ -16,6 +16,7 @@ import { cmd as hubCmd, rows as hubRows } from "./deliverables-seed.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const source = (path) => readFileSync(resolve(SRC, path), "utf8");
+const J = JSON.stringify;
 
 const D = await load("hive/decisions");
 const C = await load("hive/collisions");
@@ -188,9 +189,9 @@ test("HM-6's context lines are read from their block, their source matched to a 
   assert.equal(P.ageWords("3 hours ago"), "3 hours ago");
   // The quoted name isolated (FSI…PDI), as the chip's own <bdi> is: a tooltip never scrambles a right-to-left name
   // with the time's number.
-  assert.equal(P.chipWords("DB choice", "2m ago"), "from \u2068'DB choice'\u2069, 2m ago");
-  assert.equal(P.chipWords("", ""), "from \u2068'another discussion'\u2069");
-  assert.equal(P.chipWords("  خطة الإصدار 2 ", "3m ago"), "from \u2068'خطة الإصدار 2'\u2069, 3m ago");
+  assert.equal(P.chipWords("DB choice", "2m ago"), "from '\u2068DB choice\u2069', 2m ago", "the quotes the sentence's, outside the isolate");
+  assert.equal(P.chipWords("", ""), "from '\u2068another discussion\u2069'");
+  assert.equal(P.chipWords("  خطة الإصدار 2 ", "3m ago"), "from '\u2068خطة الإصدار 2\u2069', 3m ago");
   assert.equal(P.isolate("x"), "\u2068x\u2069");
   // A name's own direction, by its first letter (never left to Chrome's `dir="auto"`, which keeps its first reading
   // when a drawn chip's name changes in place).
@@ -200,16 +201,34 @@ test("HM-6's context lines are read from their block, their source matched to a 
   assert.equal(P.nameDir("Release v2 — إصدار"), "ltr");
   assert.equal(P.nameDir("123 ..."), "ltr", "no letter at all: left to right");
   assert.equal(P.isolate(""), "");
-  assert.equal(P.chipTitle("Decision: מסד נתונים 2", "DB choice", "2m ago"), "\u2068Decision: מסד נתונים 2\u2069 \u2014 from \u2068'DB choice'\u2069, 2m ago");
-  assert.equal(P.chipTitle("", "DB choice", ""), "from \u2068'DB choice'\u2069");
+  assert.equal(P.chipTitle("Decision: מסד נתונים 2", "DB choice", "2m ago"), "\u2068Decision: מסד נתונים 2\u2069 \u2014 from '\u2068DB choice\u2069', 2m ago");
+  assert.equal(P.chipTitle("", "DB choice", ""), "from '\u2068DB choice\u2069'");
   // A name's own direction controls are dropped, so none closes the isolate early or takes its PDI.
   assert.equal(P.isolate("a\u2069b\u2067c\u2068d\u2066e\u202Ef\u202Ag\u202C"), "\u2068abcdefg\u2069");
-  assert.equal(P.chipWords("خطة\u2069 2", "3m ago"), "from \u2068'خطة 2'\u2069, 3m ago");
+  assert.equal(P.chipWords("خطة\u2069 2", "3m ago"), "from '\u2068خطة 2\u2069', 3m ago");
   assert.equal(P.isolate("\u2068\u2069"), "", "nothing but controls is nothing");
-  assert.equal(P.chipTitle("\u202E", "DB choice", ""), "from \u2068'DB choice'\u2069", "nor does it leave a dash behind");
+  assert.equal(P.chipTitle("\u202E", "DB choice", ""), "from '\u2068DB choice\u2069'", "nor does it leave a dash behind");
   // A padded or blank name reads the same on the chip, for its direction and in its tooltip.
   assert.equal(P.sourceName("  DB choice "), "DB choice");
   for (const blank of ["", "   ", null, undefined]) assert.equal(P.sourceName(blank), "another discussion");
+  // So does one of nothing but controls or marks, a space between them or not: in the words, their way and the tooltip.
+  for (const none of ["\u2068 \u2069", "\u202E", " \u2067\u2069 ", "\u200F", "\u2068\u200E \u2069"]) {
+    assert.equal(P.sourceName(none), "another discussion", J(none));
+    assert.equal(P.nameDir(P.sourceName(none)), "ltr", J(none));
+    assert.equal(P.chipWords(none, "2m ago"), "from '\u2068another discussion\u2069', 2m ago", J(none));
+    assert.equal(P.chipTitle(none, none, ""), "from '\u2068another discussion\u2069'", J(none));
+  }
+  assert.equal(P.sourceName("\u2068 DB choice \u2069"), "DB choice", "the space its controls hid is trimmed");
+  assert.equal(P.sourceName("\u200F123"), "\u200F123", "a mark beside words of its own stays: it says their way");
+  // The tatweel is a letter several scripts share, and a mark says the way before any letter does.
+  assert.equal(P.nameDir("\u0640إعادة"), "rtl", "tatweel first");
+  assert.equal(P.nameDir("\u200F123"), "rtl", "RLM");
+  assert.equal(P.nameDir("\u061C123"), "rtl", "ALM");
+  assert.equal(P.nameDir("\u200Eإعادة"), "ltr", "LRM");
+  assert.equal(P.nameDir("\u200FRelease"), "rtl", "a mark before a Latin letter");
+  assert.equal(P.nameDir("Release \u200F"), "ltr", "a letter before a mark");
+  for (const [script, word] of [["Syriac", "ܫܠܡܐ"], ["Thaana", "ދިވެހި"], ["N'Ko", "ߒߞߏ"], ["Samaritan", "ࠀࠁ"], ["Mandaic", "ࡀࡁ"], ["Adlam", "𞤀𞤣"]]) assert.equal(P.nameDir(word), "rtl", script);
+  for (const word of ["Ω release", "релиз", "发布", "リリース"]) assert.equal(P.nameDir(word), "ltr", word);
   const pieces = [{ entry: { text: "hi" } }, { entry: { content: [{ text: text }] } }];
   assert.equal(P.contextInPieces(pieces).length, 2);
   assert.deepEqual(P.contextInPieces(null), []);
@@ -657,7 +676,7 @@ test("long names in either script are cut at their own end, keeping their first 
       for (const c of [hebrew, off]) {
         assert.deepEqual([c.dir, c.cut, c.last, c.digitIn], ["rtl", false, true, true], `${dir}: the mixed-script name whole, its number inside it (${J(c)})`);
         if (c.ageAfter !== null) assert.equal(c.ageAfter, true, `${dir}: the age's number after the name, never pulled into it (${J(c)})`);
-        assert.ok(c.title.includes(`\u2068'${MIXED_HEBREW}'\u2069`), `${dir}: the tooltip isolates the name (${J(c.title)})`);
+        assert.ok(c.title.includes(`'\u2068${MIXED_HEBREW}\u2069'`), `${dir}: the tooltip isolates the name (${J(c.title)})`);
       }
     }
     await app.run(`(() => { ${STRIP}.querySelector('[data-probe]')?.remove(); document.documentElement.removeAttribute('dir'); return true; })()`);
@@ -699,7 +718,7 @@ for (const [view, width, height] of [["phone", 390, 844], ["tablet", 834, 1194]]
         const s = ${STRIP}; const a = document.activeElement; const sr = s.getBoundingClientRect(); const r = a.getBoundingClientRect();
         const rtl = s.matches(':is([dir=rtl],[dir=rtl] *)'); const start = s.hasAttribute('data-more-start'); const end = s.hasAttribute('data-more-end');
         const fadeL = rtl ? end : start; const fadeR = rtl ? start : end;
-        return { chip: [...s.querySelectorAll('.hv-chip a.hv-src')].indexOf(a), left: Math.round(r.left - sr.left), right: Math.round(sr.right - r.right), width: Math.round(r.width), room: Math.round(sr.width - 80), fadeL, fadeR, at: s.scrollLeft, keyed: a.matches(':focus-visible'), cue: ${CUE("a")}, others: [...s.querySelectorAll('.hv-chip a.hv-src')].filter((x) => x !== a).map((x) => ${CUE("x")}) };
+        return { chip: [...s.querySelectorAll('.hv-chip a.hv-src')].indexOf(a), left: Math.round(r.left - sr.left), right: Math.round(sr.right - r.right), width: Math.round(r.width), room: Math.round(sr.width - 80), fadeL, fadeR, at: s.scrollLeft, down: s.scrollHeight - s.clientHeight, line: Math.round((sr.bottom - a.querySelector('.hv-src-t').getBoundingClientRect().bottom) * 10) / 10, keyed: a.matches(':focus-visible'), cue: ${CUE("a")}, others: [...s.querySelectorAll('.hv-chip a.hv-src')].filter((x) => x !== a).map((x) => ${CUE("x")}) };
       })()`;
       for (const dir of ["ltr", "rtl"]) {
         if (dir === "rtl") {
@@ -724,6 +743,7 @@ for (const [view, width, height] of [["phone", 390, 844], ["tablet", 834, 1194]]
         // The app draws no focus ring: one 2px line under all the keyed chip's words, and under no other chip's.
         assert.equal(w.cue, "line 2px, ring none", `${view} ${dir}: the keyed chip says so by its line (${J(w)})`);
         assert.ok(w.others.every((c) => c === "no line, ring none"), `${view} ${dir}: it alone (${J(w)})`);
+        assert.ok(w.down <= 0 && w.line >= 0, `${view} ${dir}: the 2px line whole inside the strip, which never scrolls down for it (${J(w)})`);
         const fits = w.width <= w.room;
         const startClear = dir === "rtl" ? w.right >= (w.fadeR ? 39 : 0) : w.left >= (w.fadeL ? 39 : 0);
         const endClear = dir === "rtl" ? w.left >= (w.fadeL ? 39 : 0) : w.right >= (w.fadeR ? 39 : 0);
@@ -753,6 +773,14 @@ test("on the desktop: a chip's words underlined under the pointer; Asked by's fr
     const cues = await app.run(`[...document.querySelectorAll('.th .hv-chips a.hv-src')].map((a) => ${CUE("a")})`);
     assert.deepEqual(cues, ["line 1px, ring none", "no line, ring none", "no line, ring none"], "one line under all its words, and it alone");
     await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 890 });
+    // The keys' 2px line, on the chips' shortest row (a mouse's: no 44px box around it): whole inside the strip.
+    await app.run(`(() => { document.querySelector('.th .hv-chips a.hv-src').focus(); return true; })()`);
+    for (const type of ["rawKeyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9, nativeVirtualKeyCode: 9 });
+    await app.until(`document.activeElement === document.querySelectorAll('.th .hv-chips a.hv-src')[1]`, 5_000);
+    const keyed = await app.run(`(() => { const s = document.querySelector('.th .hv-chips'); const a = document.activeElement; return { cue: ${CUE("a")}, down: s.scrollHeight - s.clientHeight, line: s.getBoundingClientRect().bottom - a.querySelector('.hv-src-t').getBoundingClientRect().bottom }; })()`);
+    assert.equal(keyed.cue, "line 2px, ring none", J(keyed));
+    assert.ok(keyed.down <= 0 && keyed.line >= 0, `the 2px line whole inside the strip, which never scrolls down for it (${J(keyed)})`);
+    await app.run(`(() => { document.activeElement?.blur?.(); return true; })()`);
 
     // A Home thread with a sub-agent's run (the demo's action language turn), opened as its own screen.
     const made = await app.run(`__pill.the().send("thread.create", { project: null, title: "Asked by arrow", harness: "claude-code" }).answer`);
@@ -791,6 +819,13 @@ test("the strip's fades and room, in its styles and its component", () => {
   assert.match(css.slice(rtlEnd), /^[^}]*mask-image: linear-gradient\(to left/);
   assert.match(css.slice(rtlStart), /^[^}]*mask-image: linear-gradient\(to right/);
   assert.ok(both > rtlEnd && both > rtlStart, "both ends after the mirrored ones: equal weight, so the later wins");
+  // A sideways scroller clips downward too: the keyed chip's 2px line is drawn in its bottom padding.
+  const pads = [...css.matchAll(/(?:^|\n)([^\n{}]*\.hv-chips) \{([^}]*)\}/g)].flatMap(([, sel, body]) => [...body.matchAll(/(?:^|[;\s])(padding(?:-bottom|-block|-block-end)?):\s*([^;]+);/g)].map(([, prop, v]) => ({ sel, prop, v: v.trim().split(/\s+/) })));
+  assert.ok(pads.some((p) => p.sel === ".hv-chips" && p.prop === "padding"), "the strip says its padding");
+  for (const { sel, prop, v } of pads) {
+    const bottom = prop === "padding" ? (v[2] ?? v[0]) : prop === "padding-block" ? (v[1] ?? v[0]) : v[0];
+    assert.ok(/^[\d.]+px$/.test(bottom) && parseFloat(bottom) >= 2, `${sel} { ${prop} }: ${bottom} at the bottom, 2px at least`);
+  }
   assert.match(css, /scroll-padding-inline: 40px;/, "a focused chip scrolls in clear of the fades");
   assert.match(css, /\.hv-chips::after \{[^}]*width: 16px;/, "the last chip scrolls out from under the fade");
   // The app draws no focus ring (no-focus-outline.css): the keyed chip's cue is a line under its whole row of words,
@@ -824,4 +859,268 @@ test("the strip's fades and room, in its styles and its component", () => {
   const ends = source("hive/moreEnds.ts");
   assert.match(ends, /addEventListener\("scroll", mark/);
   assert.match(ends, /watchStripBoxes\(el, mark, later\)/, "its size and each chip's box marked at once, its mutations a frame later");
+});
+
+// ------------------------------------------------------------------ the sidebar's names, either way of writing
+
+const LONG_ARABIC_ROW = `${LONG_ARABIC} قبل أن يصل إلى أي جهاز، ثم مراجعة السجلات القديمة وحذف المفاتيح المنتهية وإبلاغ الفريق بالنتيجة النهائية`;
+const LONG_LATIN_ROW = `${LONG_LATIN} before it reaches any machine, then review the old logs, retire the expired keys and tell the whole team how it went`;
+
+/** Two frames, so a change of direction or words is laid out and drawn. */
+const drawn = (app) => app.run(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))`);
+/**
+ * Past the second the column holds the place it kept for a project just opened (`RESTORE_FOR_MS`, sidebarScroll.ts):
+ * until then a row scrolled into view is put back out of it before its picture is taken.
+ */
+const columnAtRest = () => new Promise((r) => setTimeout(r, 1_300));
+const turn = async (app, dir) => {
+  await app.run(`(() => { document.documentElement.dir = ${J(dir)}; return true; })()`);
+  await drawn(app);
+};
+
+/**
+ * A name as drawn: its way, its lines, its first and last letters, and where its first line's words stand (`from` to
+ * `to`, by a Range: a name running against the page has a box 12px wider than its words, room for its hanging "…").
+ */
+const NAME_PROBE = (sel) => `(() => {
+  const n = document.querySelector(${J(sel)}); n.scrollIntoView({ block: 'center' });
+  const t = [...n.childNodes].find((c) => c.nodeType === 3 && c.data.trim()); const b = n.getBoundingClientRect(); const s = getComputedStyle(n);
+  const at = (i) => { const r = document.createRange(); r.setStart(t, i); r.setEnd(t, i + 1); return r.getBoundingClientRect(); };
+  const inside = (r) => r.width > 0 && r.left >= b.left - 1 && r.right <= b.right + 1 && r.top >= b.top - 2 && r.bottom <= b.bottom + 2;
+  const all = document.createRange(); all.selectNodeContents(t);
+  const top = [...all.getClientRects()].filter((r) => r.width > 0 && r.top < b.top + 18);
+  return { words: n.textContent, attr: n.getAttribute('dir'), direction: s.direction, lines: Math.round(n.clientHeight / 20), cut: n.scrollHeight > n.clientHeight + 1 || n.scrollWidth > n.clientWidth + 1,
+    first: inside(at(0)), last: inside(at(t.length - 1)), from: Math.min(...top.map((r) => r.left)), to: Math.max(...top.map((r) => r.right)),
+    box: { x: b.left, y: b.top, w: b.width, h: b.height }, held: n.__held === true };
+})()`;
+
+/**
+ * Which end of a cut name's last line its "…" is drawn at, read off the picture: the letters' boxes say the same however
+ * it is cut. All three of its dots, or it is a "…" cut short: the two outermost marks at that end are dots, alike and on
+ * one height, and the third, as far in again, begins with one more (a dot alone, or one touching the letter beside it).
+ * ELLIPSIS_SHOTS=<folder> keeps each picture whose "…" is not at one end alone.
+ */
+async function ellipsisAt(app, { x, y, w, h }) {
+  const clip = { x: Math.max(0, x - 1), y: y + h - 20, width: w + 2, height: 20, scale: 1 };
+  const { data } = await app.send("Page.captureScreenshot", { format: "png", clip });
+  const end = await app.run(`(async () => {
+    const i = new Image(); i.src = 'data:image/png;base64,${data}'; await i.decode();
+    const c = document.createElement('canvas'); c.width = i.naturalWidth; c.height = i.naturalHeight; const x = c.getContext('2d'); x.drawImage(i, 0, 0);
+    const d = x.getImageData(0, 0, c.width, c.height).data; const k = c.height / 20;
+    const lum = (p) => (d[p * 4] * 3 + d[p * 4 + 1] * 6 + d[p * 4 + 2]) / 10; const ground = lum(0);
+    const ink = Array.from({ length: c.width }, (_, cx) => { const ys = []; for (let cy = 0; cy < c.height; cy++) if (Math.abs(lum(cy * c.width + cx) - ground) > 40) ys.push(cy / k); return ys; });
+    const marks = [];
+    ink.forEach((ys, cx) => { if (!ys.length) return; const m = marks.at(-1); if (m && m.to === cx - 1) { m.to = cx; m.ys.push(...ys); } else marks.push({ from: cx, to: cx, ys: [...ys] }); });
+    if (!marks.length) return 'nothing drawn';
+    const dot = (m) => m && (m.to - m.from + 1) / k <= 3.5 && Math.max(...m.ys) - Math.min(...m.ys) <= 3;
+    const near = (a, b) => Math.abs(a - b) / k <= 0.5;
+    /** The marks from one end inwards; "step" is how far the second of two stands in from the first, "edge" a mark's columns from that end. */
+    const dots = ([a, b, c], step, edge) => {
+      if (!c || !dot(a) || !dot(b) || Math.abs(Math.min(...a.ys) - Math.min(...b.ys)) > 0.5 || !near(a.to - a.from, b.to - b.from) || !near(step(b, c), step(a, b))) return false;
+      const [top, bottom] = [Math.min(...b.ys) - 0.5, Math.max(...b.ys) + 0.5];
+      return edge(c).slice(0, b.to - b.from + 1).every((cx) => ink[cx].every((y) => y >= top && y <= bottom));
+    };
+    const columns = (m) => Array.from({ length: m.to - m.from + 1 }, (_, i) => m.from + i);
+    const left = dots(marks.slice(0, 3), (a, b) => b.from - a.from, columns);
+    const right = dots(marks.slice(-3).reverse(), (a, b) => a.to - b.to, (m) => columns(m).reverse());
+    return left && right ? 'both' : left ? 'left' : right ? 'right' : 'neither';
+  })()`);
+  if (process.env.ELLIPSIS_SHOTS && end !== "left" && end !== "right") writeFileSync(join(process.env.ELLIPSIS_SHOTS, `${end.replace(" ", "-")}-${Math.round(x)}-${Math.round(y)}-${Math.round(w)}.png`), Buffer.from(data, "base64"));
+  return end;
+}
+
+/**
+ * A name in sight, as it stands (`NAME_PROBE`), and which end its "…" is at. The seed's own threads work on as this runs, and
+ * a row above may grow or go between the measure and the picture, which is then of another line, or of none: taken again
+ * until the name stands where it was measured. Read then without scrolling: `NAME_PROBE` brings a name that moved back to
+ * where it was, and it would seem never to have left.
+ */
+async function pictured(app, sel) {
+  await app.run(NAME_PROBE(sel));
+  for (let i = 0; i < 20; i++) {
+    await drawn(app);
+    const c = await app.run(NAME_PROBE(sel));
+    const ends = await ellipsisAt(app, c.box);
+    const after = await app.run(`(() => { const b = document.querySelector(${J(sel)})?.getBoundingClientRect(); return b ? { x: b.left, y: b.top, w: b.width, h: b.height } : null; })()`);
+    if (J(after) === J(c.box)) return { ...c, ends };
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error(`never at rest: ${sel}`);
+}
+
+/** A name two lines long or cut short, on a page of either direction: at the page's start, cut at its own end. */
+async function cutAtItsEnd(app, sel, { words, way, page, lines, where }) {
+  const c = await pictured(app, sel);
+  const at = `${where}, ${page} page: ${J(c)}`;
+  assert.equal(c.words, words, at);
+  assert.deepEqual([c.attr, c.direction, c.lines, c.cut], [way, way, lines, true], `runs its own way, cut to its lines: ${at}`);
+  assert.deepEqual([c.first, c.last], [true, false], `its first letter shows and its last does not: ${at}`);
+  assert.equal(c.ends, way === "rtl" ? "left" : "right", `its "…" at its own end: ${at}`);
+  return c;
+}
+
+for (const [view, width, height] of [["desktop", 1440, 900], ["tablet", 834, 1194], ["phone", 390, 844]]) {
+  test(`the sidebar's long names in either script are cut at their own end and stand on the column's start edge, long or short, on either page, renamed in place too (${view}, ${width}x${height})`, async (t) => {
+    const finger = view !== "desktop";
+    const app = await openApp({ width, height, hover: !finger, signal: t.signal });
+    try {
+      if (width <= 600) await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 2, mobile: true });
+      if (finger) await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+      const cobalt = hubRows(app.hub, "project").find((p) => p.name === "Cobalt")?.id;
+      await app.run(`window.__pill.go({ project: ${J(cobalt)}, screen: { kind: "none" } })`);
+      const ROWS = `[...document.querySelectorAll('.col section[aria-label=Discussions] li.trw[data-row-id]')]`;
+      // Discussions of its own, idle and pinned first: one of the seed's leaves the list as its turn begins.
+      const [a, b, plain, hebrew] = ["Row name one", "Row name two", "Row name three", "Row name four"].map((title) => {
+        const id = hubCmd(app.hub, "thread.create", { project: cobalt, title, harness: "claude-code" })?.result?.output?.row?.id;
+        assert.ok(id, `${title} made`);
+        hubCmd(app.hub, "thread.pin", { thread: id, on: true });
+        return id;
+      });
+      await app.until(`${J([a, b, plain, hebrew])}.every((id) => ${ROWS}.some((li) => li.dataset.rowId === id))`, 20_000);
+      await columnAtRest();
+      const one = (id) => `.col section[aria-label=Discussions] li.trw[data-row-id="${id}"] > .row > .one`;
+      const rename = async (names) => {
+        for (const [id, title] of names) hubCmd(app.hub, "thread.rename", { thread: id, title });
+        await app.until(names.map(([id, title]) => `document.querySelector(${J(one(id))})?.textContent === ${J(title)}`).join(" && "), 20_000);
+        await drawn(app);
+      };
+      await rename([[plain, "Release notes"], [hebrew, MIXED_HEBREW], [a, LONG_LATIN_ROW], [b, LONG_ARABIC_ROW]]);
+      // Held, to know a rename changes the words of the same element (what Chrome's `dir="auto"` never reads again).
+      await app.run(`(() => { for (const s of ${J([one(a), one(b)])}) document.querySelector(s).__held = true; return true; })()`);
+      const both = async (latin, arabic, when) => {
+        for (const page of ["ltr", "rtl"]) {
+          await turn(app, page);
+          const la = await cutAtItsEnd(app, one(latin), { words: LONG_LATIN_ROW, way: "ltr", page, lines: 2, where: `${view}, ${when}, Latin` });
+          const ar = await cutAtItsEnd(app, one(arabic), { words: LONG_ARABIC_ROW, way: "rtl", page, lines: 2, where: `${view}, ${when}, Arabic` });
+          const shorts = [];
+          for (const id of [plain, hebrew]) shorts.push(await app.run(NAME_PROBE(one(id))));
+          assert.deepEqual(shorts.map((c) => [c.direction, c.lines, c.cut]), [["ltr", 1, false], ["rtl", 1, false]], `${view}, ${when}: a short name each way, whole (${J(shorts)})`);
+          assert.ok(la.held && ar.held, `${view}, ${when}: the same elements`);
+          // Every name's words begin their first line on one edge, the column's start: long or short, whichever way they run.
+          const edges = [la, ar, ...shorts].map((c) => (page === "ltr" ? c.from : c.to));
+          assert.ok(Math.max(...edges) - Math.min(...edges) <= 1, `${view}, ${when}, ${page} page: one start edge (${J({ edges, la, ar, shorts })})`);
+        }
+        await turn(app, "ltr");
+      };
+      await both(a, b, "as drawn");
+      await rename([[a, LONG_ARABIC_ROW], [b, LONG_LATIN_ROW]]);
+      await both(b, a, "renamed in place");
+      // Where a line breaks sets the room left for its "…": a range of widths, each way (one width alone may hide a lost one).
+      if (view !== "desktop") return;
+      const sweep = async (step) => {
+        const wrong = [];
+        for (const page of ["ltr", "rtl"]) {
+          await turn(app, page);
+          for (let w = 150; w <= 270; w += step) {
+            await app.run(`(() => { for (const s of ${J([one(a), one(b)])}) document.querySelector(s).style.maxWidth = '${w}px'; return true; })()`);
+            await drawn(app);
+            for (const [id, end] of [[a, "left"], [b, "right"]]) {
+              const c = await pictured(app, one(id));
+              const got = c.ends;
+              if (got !== end || !c.first || c.last) wrong.push({ page, w, want: end, got, first: c.first, last: c.last });
+            }
+          }
+        }
+        return wrong;
+      };
+      const wrong = await sweep(8);
+      assert.deepEqual(wrong, [], `the "…" at each name's own end at every width: ${J(wrong)}`);
+      // And the check sees one that is lost: without its 12px of room (the alignment kept), a name running against the page
+      // loses its "…" at some width, and one running with it never does.
+      await app.run(`(() => { const s = document.createElement('style'); s.id = 'no-room'; s.textContent = '.col li>.row>.one[dir][dir]{padding-inline-end:0!important;margin-inline-end:0!important}'; document.head.append(s); return true; })()`);
+      const lost = await sweep(24);
+      await app.run(`(() => { document.getElementById('no-room').remove(); return true; })()`);
+      const against = (x) => (x.page === "ltr" ? "left" : "right") === x.want;
+      for (const page of ["ltr", "rtl"]) assert.ok(lost.some((x) => x.page === page && against(x)), `${page} page: a lost "…" is seen: ${J(lost)}`);
+      assert.deepEqual(lost.filter((x) => !against(x)), [], "a name running with the page needs no room");
+    } finally {
+      await app.close();
+    }
+  });
+}
+
+test("a draft's files stand at the column's start beside its words, whichever way they run, Draft 8px or more past them and gone under Discard; Home's names and last words are cut at their own end (1440x900)", async (t) => {
+  const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
+  try {
+    const [one, two] = ["Home name one", "Home name two"].map((title) => {
+      const made = hubCmd(app.hub, "thread.create", { title, harness: "claude-code" });
+      const id = hubRows(app.hub, "thread").find((t) => t.title === title && !t.project)?.id;
+      assert.ok(id, J(made));
+      hubCmd(app.hub, "thread.pin", { thread: id, on: true });
+      return id;
+    });
+    const DRAFT = `document.querySelector('.col li.ndr > .row')`;
+    for (const [words, way] of [[LONG_ARABIC_ROW, "rtl"], [LONG_LATIN_ROW, "ltr"]]) {
+      await app.run(`__pill.go({ project: null, screen: { kind: "new" } })`);
+      await app.until(`document.querySelector('#nt-t')?.textContent === "New thread" && !!document.querySelector('#msg')`, 20_000);
+      const text = `[[pill:att:att_01ARZ3NDEKTSV4RRFFQ69G5FAY:Shot.png]]\n${words}`;
+      await app.run(`(() => { const t = document.querySelector('#msg'); t.focus(); t.value = ${J(text)}; t.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`);
+      await app.run(`__pill.go({ project: null, screen: { kind: "thread", id: ${J(one)} } })`);
+      await app.until(`${DRAFT}?.querySelector('.one')?.textContent.startsWith(${J(words.slice(0, 20))}) && !!${DRAFT}.querySelector('.nda') && !!document.querySelector('.col li.trw > .tr-at')`, 20_000);
+      await columnAtRest();
+      for (const page of ["ltr", "rtl"]) {
+        await turn(app, page);
+        const c = await app.run(`(() => { const row = ${DRAFT}; const box = (s) => { const r = row.querySelector(s).getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, b: r.bottom }; }; const s = getComputedStyle(row); const r = row.getBoundingClientRect();
+          // The words by a Range, never their box: against the page it runs 12px on, under the icon's column.
+          const g = document.createRange(); g.selectNodeContents(row.querySelector('.one')); const n = box('.one'); const lines = [...g.getClientRects()].filter((q) => q.width > 0 && q.bottom <= n.b + 1); const first = lines.filter((q) => q.top < n.t + 18);
+          return { way: getComputedStyle(row.querySelector('.one')).direction, icon: box('.nda'), words: { l: Math.min(...first.map((q) => q.left)), r: Math.max(...first.map((q) => q.right)), t: n.t, b: n.b }, name: n, draft: box('.dft'), time: (({ left, right }) => ({ l: left, r: right }))(document.querySelector('.col li.trw > .tr-at').getBoundingClientRect()), start: s.direction === 'rtl' ? r.right - parseFloat(s.paddingRight) : r.left + parseFloat(s.paddingLeft) }; })()`);
+        const at = `${way} words, ${page} page: ${J(c)}`;
+        assert.equal(c.way, way, at);
+        // Icon, words, Draft: in the page's order, clear of one another, the icon on the words' first line.
+        const [from, mid] = page === "ltr" ? [c.icon.l, c.words] : [c.icon.r, c.words];
+        assert.ok(Math.abs(from - c.start) <= 1, `the icon at the row's start: ${at}`);
+        assert.ok(page === "ltr" ? c.icon.r <= mid.l : c.icon.l >= mid.r, `the words after it: ${at}`);
+        assert.ok((page === "ltr" ? c.draft.l - c.name.r : c.name.l - c.draft.r) >= 7.5, `Draft 8px or more past the name's box: ${at}`);
+        assert.ok(Math.abs(page === "ltr" ? c.draft.r - c.time.r : c.draft.l - c.time.l) <= 1, `Draft ends on the times' edge: ${at}`);
+        assert.ok(Math.abs(c.icon.t - c.words.t) <= 1 && Math.abs(c.icon.b - c.icon.t - 20) <= 1, `on their first line: ${at}`);
+        assert.ok(Math.abs((page === "ltr" ? c.words.l - c.icon.r : c.icon.l - c.words.r) - 6) <= 1, `6px from it: ${at}`);
+        const n = await pictured(app, ".col li.ndr > .row > .one");
+        assert.deepEqual([n.first, n.lines, n.cut], [true, 2, true], J(n));
+        assert.equal(n.ends, way === "rtl" ? "left" : "right", `cut at its own end: ${J(n)}`);
+        // Against the page the "…" hangs toward the icon's column: the icon is on the first line alone, so on the second
+        // nothing is there for it to touch.
+        assert.ok(c.icon.b <= c.words.b - 19, `the icon ends above the line the "…" is on: ${at}`);
+        // Hovered, Discard stands in Draft's place, and none of Draft is left beside it.
+        const on = `(() => { const li = ${DRAFT}.closest('li'); const x = li.querySelector(':scope > .ndx'); const d = getComputedStyle(${DRAFT}.querySelector('.dft')); return { discard: getComputedStyle(x).display, draft: d.opacity }; })()`;
+        const mouse = (x, y) => app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+        await mouse((n.box.x + n.box.w / 2), n.box.y + 10);
+        await app.until(`${DRAFT}.closest('li').matches(':hover')`, 5_000);
+        assert.deepEqual(await app.run(on), { discard: "flex", draft: "0" }, `hovered: ${at}`);
+        await mouse(720, 890);
+        await app.until(`!${DRAFT}.closest('li').matches(':hover')`, 5_000);
+        assert.deepEqual(await app.run(on), { discard: "none", draft: "1" }, `at rest: ${at}`);
+      }
+      await turn(app, "ltr");
+    }
+
+    // Home's list: one line each, run and cut the same way.
+    const wide = (w) => Array(4).fill(w).join(" ");
+    hubCmd(app.hub, "thread.rename", { thread: one, title: wide(LONG_ARABIC) });
+    hubCmd(app.hub, "thread.rename", { thread: two, title: wide(LONG_LATIN) });
+    await app.run(`__pill.go({ project: null, screen: { kind: "none" } })`);
+    const name = (id) => `.htl li[data-row-id="${id}"] .ht-name`;
+    await app.until(`document.querySelector(${J(name(one))})?.textContent === ${J(wide(LONG_ARABIC))} && document.querySelector(${J(name(two))})?.textContent === ${J(wide(LONG_LATIN))}`, 20_000);
+    for (const page of ["ltr", "rtl"]) {
+      await turn(app, page);
+      await cutAtItsEnd(app, name(one), { words: wide(LONG_ARABIC), way: "rtl", page, lines: 1, where: "Home, Arabic" });
+      await cutAtItsEnd(app, name(two), { words: wide(LONG_LATIN), way: "ltr", page, lines: 1, where: "Home, Latin" });
+      // Its last words are cut by the same rule, where a thread has any.
+      const words = await app.run(`[...document.querySelectorAll('.htl .htr .one')].map((e) => ({ dir: e.getAttribute('dir'), align: getComputedStyle(e).textAlign }))`);
+      assert.ok(words.length >= 2 && words.every((l) => l.dir && l.align === (page === "ltr" ? "left" : "right")), `Home's words at the page's start: ${J(words)}`);
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+test("a sidebar name says its own way from its words, never by `dir=\"auto\"`, its icons beside it", () => {
+  const side = source("shell/Sidebar.tsx");
+  assert.match(side, /<span class=\{props\.more \? "one num" : "one"\} dir=\{nameDir\(props\.name\)\} title=\{props\.starved \|\| undefined\}>\s*\{props\.name\}\s*<\/span>/, "words alone in it");
+  assert.match(source("views/SidebarSlot.tsx"), /<span class="one" dir=\{nameDir\(titleOf\(v\(\)\)\)\}>\{titleOf\(v\(\)\)\}<\/span>/);
+  assert.match(source("App.tsx"), /<span class="ht-name one" dir=\{nameDir\(/);
+  assert.match(source("App.tsx"), /<span class="ht-line one" dir=\{nameDir\(line\(\)\)\}>/);
+  const css = source("design/sidebar-ux.css");
+  assert.match(css, /:is\(\.col,\.srl\) li>\.row>\.one\[dir\]\{text-align:-webkit-match-parent;text-align:match-parent\}/, "on the column's start edge");
+  assert.match(css, /:is\(\.col,\.srl\) li>\.row:not\(\[dir=rtl\] \*\)>\.one\[dir=rtl\],\n:is\(\.col,\.srl\) li>\.row:is\(\[dir=rtl\] \*\)>\.one\[dir=ltr\]\{padding-inline-end:12px;margin-inline-end:-12px\}/, "room for the \"…\" of a name running against the page");
+  assert.match(source("design/app.css"), /\.htr \.one\[dir\]\{text-align:-webkit-match-parent;text-align:match-parent\}/);
 });

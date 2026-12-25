@@ -448,6 +448,9 @@ html:is([data-u-kb],[data-u-kb-bar]) [popover]:not([data-keyboard]):has(>.u-menu
 .home-th>.home-msgs{padding:8px 8px 16px}
 .htl{list-style:none;margin:0;padding:0;display:grid;gap:2px}
 .htr{display:grid;gap:2px;width:100%;padding:10px 12px;border:0;border-radius:10px;background:none;color:var(--text);font:var(--t-ui);text-align:start;cursor:pointer}
+/* A name and its last words run their own way (their `dir`, by their first letter), cut at their own end; each stands
+   at the row's start, by the page's direction. */
+.htr .one[dir]{text-align:-webkit-match-parent;text-align:match-parent}
 .htr:hover{background:var(--control-g)}
 .ht-top{display:flex;align-items:center;gap:8px;min-width:0}
 .ht-name{flex:1 1 auto;min-width:0;font:var(--t-name);color:var(--text)}
@@ -1685,9 +1688,13 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 .phn .col li.ndr>.row{padding-inline-end:48px;min-height:44px;box-sizing:border-box}
 .phn .col li.ndr>.ndx{display:flex;inset-inline-end:0;height:44px;padding-inline-start:0;background:none}
 .phn .col li.ndr>.ndx .ib{width:44px;height:44px}
-/* The files a new draft carries: an outline picture or clip at the start of its words (how many, beside words of its
-   own), as tall as their first line so it sits on it; quiet, never in the way of Draft or Discard at the end. */
-.col li.ndr .nda{display:inline-flex;align-items:center;gap:2px;height:20px;margin-inline-end:6px;vertical-align:top;color:var(--text-2);font:var(--t-time)}
+/* The files a new draft carries: an outline picture or clip before its words (how many, beside words of its own), as
+   tall as their first line so it sits on it; quiet, never in the way of Draft or Discard at the end. A column of its
+   own at the row's start: the words run their own way beside it (`.one`'s `dir`), so it never moves to their far side. */
+.col li.ndr>.row:has(>.nda){grid-template-columns:max-content minmax(0,1fr) max-content max-content}
+.col li.ndr>.row:has(>.nda)>.one{grid-column:2}
+.col li.ndr>.row:has(>.nda)>.dft{grid-column:3}
+.col li.ndr .nda{grid-column:1;grid-row:1;align-self:start;display:inline-flex;align-items:center;gap:2px;height:20px;margin-inline-end:6px;color:var(--text-2);font:var(--t-time)}
 .col li.ndr .nda>.ic{flex:none}
 .col li.ndr .nda[data-n]::after{content:attr(data-n);font-variant-numeric:tabular-nums}
 

@@ -75,7 +75,8 @@ a.hv-src:focus-visible > .hv-src-t {
 /* The strip on a Discussion's screen: one line of chips, scrolling sideways inside itself when they run past the pane
    (never stacking down under the head, never scrolling the page). A chip the keys reach scrolls in clear of the fades:
    `scroll-padding-inline` for a scroll that heeds it, and `focusClear` (ProvenanceChips.tsx) for Chrome's focus scroll,
-   which stops at the strip's edge. */
+   which stops at the strip's edge. Its bottom padding stays 2px at least: a sideways scroller clips downward too, and
+   the keyed chip's 2px line is drawn there (`margin-block-end: -2px`, above). */
 .hv-chips {
   display: flex;
   flex-wrap: nowrap;
